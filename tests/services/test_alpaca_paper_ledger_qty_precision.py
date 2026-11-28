@@ -40,24 +40,24 @@ def _load_migration():
 
 
 class _Recorder:
-    """Stands in for ``alembic.op``: records ``alter_column`` calls."""
+    """Stands in for ``alembic.op``: records ``execute`` and ``alter_column``."""
 
-    def __init__(self, refused_rows: int = 0) -> None:
-        self.alters: list[dict[str, Any]] = []
-        self._refused = refused_rows
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, Any]] = []
 
     def alter_column(self, table: str, column: str, **kwargs: Any) -> None:
-        self.alters.append({"table": table, "column": column, **kwargs})
+        self.calls.append(("alter", {"table": table, "column": column, **kwargs}))
 
-    def get_bind(self) -> _Recorder:
-        return self
+    def execute(self, sql: Any) -> None:
+        self.calls.append(("execute", str(sql)))
 
-    def execute(self, statement: Any) -> _Recorder:
-        self.statement = str(statement)
-        return self
+    @property
+    def alters(self) -> list[dict[str, Any]]:
+        return [payload for kind, payload in self.calls if kind == "alter"]
 
-    def scalar_one(self) -> int:
-        return self._refused
+    @property
+    def executed(self) -> list[str]:
+        return [payload for kind, payload in self.calls if kind == "execute"]
 
 
 # ---------------------------------------------------------------------------
@@ -111,33 +111,46 @@ def test_upgrade_widens_exactly_the_quantity_and_price_columns(monkeypatch) -> N
 
 
 @pytest.mark.unit
-def test_downgrade_refuses_when_a_row_has_digits_beyond_8_decimals(
-    monkeypatch,
-) -> None:
+def test_downgrade_guards_before_any_column_is_narrowed(monkeypatch) -> None:
     module = _load_migration()
-    recorder = _Recorder(refused_rows=2)
+    recorder = _Recorder()
     monkeypatch.setattr(module, "op", recorder)
 
-    with pytest.raises(RuntimeError, match="refusing downgrade"):
-        module.downgrade()
-    assert recorder.alters == []  # nothing narrowed when refused
-    assert "round(filled_qty, 8)" in recorder.statement
+    module.downgrade()
+
+    # The guard is the first call: a refused downgrade aborts before narrowing.
+    assert recorder.calls[0][0] == "execute"
+    guard = recorder.executed[0]
+    assert "RAISE EXCEPTION USING MESSAGE" in guard
+    for column in WIDENED:
+        assert f"round({column}, 8)" in guard
+        assert f"abs({column}) >= 1000000000000" in guard
+    assert [c[0] for c in recorder.calls[1:]] == ["alter"] * len(WIDENED)
 
 
 @pytest.mark.unit
-def test_downgrade_narrows_back_when_every_value_fits(monkeypatch) -> None:
+def test_downgrade_narrows_back_to_numeric_20_8(monkeypatch) -> None:
     module = _load_migration()
-    recorder = _Recorder(refused_rows=0)
+    recorder = _Recorder()
     monkeypatch.setattr(module, "op", recorder)
 
     module.downgrade()
 
     assert [a["column"] for a in recorder.alters] == list(WIDENED)
     for alter in recorder.alters:
+        assert alter["existing_type"].precision == 38
+        assert alter["existing_type"].scale == 18
         assert alter["type_"].precision == 20
         assert alter["type_"].scale == 8
-    # The guard covers the magnitude Numeric(20, 8) cannot hold, too.
-    assert "abs(qty_delta) >= 1000000000000" in recorder.statement
+
+
+@pytest.mark.unit
+def test_migration_carries_the_expand_contract_marker_above_each_contract_op() -> None:
+    lines = MIGRATION_PATH.read_text().splitlines()
+    marker = "# expand-contract: contract-step 7195"
+    for index, line in enumerate(lines):
+        if line.lstrip().startswith(("op.alter_column(", "op.execute(")):
+            assert lines[index - 1].strip() == marker, (index + 1, lines[index - 1])
 
 
 # ---------------------------------------------------------------------------
