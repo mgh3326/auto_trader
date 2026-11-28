@@ -56,7 +56,6 @@ from app.services.retro_v1.envelope import (
     check_limit,
     check_symbol,
     dec,
-    decode_cursor,
     guarded,
     iso,
     make_ref,
@@ -431,6 +430,27 @@ def _hints(group: MoverGroup) -> dict[str, str]:
     return {"change_rate": code if code in UNKNOWN_REASONS else "missing_data"}
 
 
+_CURSOR_RE: Final = re.compile(r"o(\d{1,9})a(\d{1,18})-([0-9a-f]{8})")
+_EPOCH: Final = datetime(1970, 1, 1, tzinfo=UTC)
+
+
+def _encode_paged_cursor(offset: int, cutoff: datetime, digest: str) -> str:
+    micros = (cutoff - _EPOCH) // timedelta(microseconds=1)
+    return f"o{offset}a{micros}-{digest}"
+
+
+def _decode_paged_cursor(
+    cursor: str | None, digest: str
+) -> tuple[int, datetime | None]:
+    """(offset, pinned cutoff) from a cursor of this listing; (0, None) without one."""
+    if cursor is None:
+        return 0, None
+    match = _CURSOR_RE.fullmatch(cursor)
+    if not match or match.group(3) != digest:
+        raise RetroReadError("validation_error")
+    return int(match.group(1)), _EPOCH + timedelta(microseconds=int(match.group(2)))
+
+
 async def read_us_mover_causes(
     session: AsyncSession,
     *,
@@ -462,16 +482,20 @@ async def read_us_mover_causes(
     if cutoff is not None and cutoff > generated_at:
         # A future cutoff cannot give a stable answer: later rows may still arrive.
         raise RetroReadError("validation_error")
-    cutoff_value = cutoff or generated_at
     digest = params_digest(
         op=OPERATION,
         day=day,
-        as_of=cutoff_value.isoformat(),
         symbol=db_symbol or "",
         session=chosen_session or "",
         side=chosen_side or "",
     )
-    offset = decode_cursor(cursor, digest)
+    offset, cursor_cutoff = _decode_paged_cursor(cursor, digest)
+    if cursor_cutoff is not None and cutoff is not None and cursor_cutoff != cutoff:
+        # The cursor pins the cutoff of its first page; a different as_of is another listing.
+        raise RetroReadError("validation_error")
+    # The cutoff is resolved once per listing and carried in the cursor, so the
+    # default (generation time) cannot move between pages.
+    cutoff_value = cursor_cutoff or cutoff or generated_at
     unknowns = Unknowns()
     complete = True
     rows: list[tuple[dict[str, Any], dict[str, str]]] = []
@@ -633,6 +657,10 @@ async def read_us_mover_causes(
         offset=offset,
         unknowns=unknowns,
     )
+    if response["next_cursor"] is not None:
+        response["next_cursor"] = _encode_paged_cursor(
+            offset + len(response["data"]), cutoff_value, digest
+        )
     response["rule_parameters"] = {
         "session_date": day.isoformat(),
         "as_of_cutoff": iso(cutoff_value),

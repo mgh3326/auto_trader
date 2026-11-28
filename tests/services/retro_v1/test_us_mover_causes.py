@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from pathlib import Path
 from types import SimpleNamespace
 from uuid import UUID
 
@@ -499,3 +501,83 @@ async def test_options_are_read_by_their_own_statement_for_the_session_date() ->
     compiled = [s for s in session.statements if "FROM market_events" in s]
     assert len(compiled) == 2, session.statements  # causes and options, separately
     assert any("event_date = " in s for s in compiled)
+
+
+@pytest.mark.asyncio
+async def test_default_cutoff_pages_through_the_whole_listing() -> None:
+    movers = [mover_row(symbol=name) for name in ("AAA", "BBB", "CCC")]
+    first = await read(reader_session(movers), as_of=None, limit=1)
+    assert first["next_cursor"] is not None
+    pinned = first["rule_parameters"]["as_of_cutoff"]
+    seen = [first["data"][0]["symbol"]]
+    cursor = first["next_cursor"]
+    while cursor is not None:
+        page = await read_us_mover_causes(
+            reader_session(movers), date=DAY.isoformat(), limit=1, cursor=cursor
+        )
+        assert page["rule_parameters"]["as_of_cutoff"] == pinned
+        seen += [r["symbol"] for r in page["data"]]
+        cursor = page["next_cursor"]
+    assert seen == ["AAA", "BBB", "CCC"]
+
+
+@pytest.mark.asyncio
+async def test_a_cursor_with_another_cutoff_is_refused() -> None:
+    movers = [mover_row(symbol=name) for name in ("AAA", "BBB")]
+    first = await read(reader_session(movers), limit=1)
+    with pytest.raises(RetroReadError) as err:
+        await read(
+            reader_session(movers),
+            limit=1,
+            cursor=first["next_cursor"],
+            as_of="2026-11-20T15:30:00Z",
+        )
+    assert err.value.code == "validation_error"
+
+
+@pytest.mark.asyncio
+async def test_a_late_cause_stored_later_changes_only_late_causes() -> None:
+    late = event_row(
+        2,
+        first_received_at=at(15, 10),
+        published_at=at(14, 50),
+        published_precision="second",
+        provider_created_at=None,
+    )
+    for base in ([], [event_row(1)]):
+        before = await read(reader_session([mover_row()], base))
+        after = await read(reader_session([mover_row()], [*base, late]))
+        validate(after, "UsMoverCausesResponse")
+
+        def without_late(response):
+            return json.dumps(
+                [
+                    {k: v for k, v in r.items() if k != "late_causes"}
+                    for r in response["data"]
+                ],
+                sort_keys=True,
+            )
+
+        assert without_late(before) == without_late(after)
+        assert before["data"][0]["late_causes"] == 0
+        assert after["data"][0]["late_causes"] == 1
+
+
+def test_a_late_cause_never_changes_cause_state_or_causes() -> None:
+    attributed = cause(provider=at(14, 20), received=at(14, 25))
+    late = cause(provider=at(14, 50), received=at(15, 10))
+    assert judge([late]).state == judge([]).state == "none_received"
+    assert judge([attributed, late]).state == judge([attributed]).state == "attributed"
+    assert judge([attributed, late]).causes == judge([attributed]).causes
+
+
+def test_late_causes_is_read_by_no_scoring_or_research_code() -> None:
+    root = Path(__file__).resolve().parents[3]
+    hits = []
+    for base in ("app", "research", "scripts"):
+        for path in (root / base).rglob("*.py"):
+            if path.name == "us_mover_causes.py":
+                continue
+            if "late_causes" in path.read_text():
+                hits.append(str(path.relative_to(root)))
+    assert hits == []

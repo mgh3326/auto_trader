@@ -1227,7 +1227,7 @@ paths:
           type: string
           pattern: ^[A-Za-z0-9_.:\-]+$
           maxLength: 128
-          description: Code or opaque reference only; no raw exception or broker message.
+          description: Opaque; carries the cutoff of its listing, so a cursor with another as_of is invalid.
       responses:
         '200':
           description: Read-only result
@@ -3736,6 +3736,7 @@ components:
         late_causes:
           type: integer
           minimum: 0
+          description: Retro-only count of causes received after as_of whose provider time precedes it. It never changes cause_state or causes[] and is not a scoring input.
         causes:
           type: array
           items:
