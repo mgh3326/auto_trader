@@ -484,6 +484,72 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /trading/api/retro/v1/manual_paper_orders:
+    get:
+      operationId: manual_paper_orders
+      description: 'Count and rows share one read-only snapshot. Manual Alpaca paper
+        ledger orders only (never live), one row per order. A sell is paired only
+        through an explicit link recorded on the sell. Fees are never booked here.'
+      parameters:
+      - name: venue
+        in: query
+        required: false
+        schema:
+          type: string
+          enum:
+          - alpaca_paper
+          - alpaca_paper_crypto
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 500
+          default: 100
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          type: string
+          pattern: '^[A-Za-z0-9_.:\-]{1,128}$'
+      responses:
+        '200':
+          description: Read-only result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ManualPaperOrdersResponse'
+        '401':
+          description: auth_missing or auth_invalid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: scope_denied
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: feature_off
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: validation_error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: timeout, upstream_unavailable or schema_mismatch
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /trading/api/retro/v1/get_bars:
     get:
       operationId: get_bars
@@ -2030,6 +2096,159 @@ components:
             items:
               $ref: '#/components/schemas/RoundTripRow'
       description: total counts mock round trips before pagination, or null with count_unavailable. Page length is never total.
+      unevaluatedProperties: false
+    ManualPaperOrderRow:
+      description: One manual Alpaca paper ledger order. A null is explained by an
+        unknown with its dotted data path. fee and net_pnl are never booked here
+        (fee_reason and net_pnl_reason are always fee_unverified).
+      type: object
+      additionalProperties: false
+      required:
+      - order_ref
+      - venue
+      - symbol
+      - side
+      - mode
+      - basis
+      - lifecycle_state
+      - currency
+      - unit
+      - broker_order_bound
+      - requested_quantity
+      - requested_notional
+      - filled_quantity
+      - average_fill_price
+      - submitted_at
+      - broker_fill_time
+      - broker_fill_time_basis
+      - fee
+      - fee_reason
+      - net_pnl
+      - net_pnl_reason
+      - pair_state
+      - pair_reason
+      - paired_order_ref
+      - gross_price_pnl
+      properties:
+        order_ref:
+          type: string
+          pattern: '^[A-Za-z0-9_.:\-]+$'
+          maxLength: 64
+        venue:
+          type: string
+          enum:
+          - alpaca_paper
+          - alpaca_paper_crypto
+        symbol:
+          type: string
+          pattern: '^[A-Za-z0-9_.:/\-]{1,32}$'
+        side:
+          type: string
+          enum:
+          - buy
+          - sell
+        mode:
+          type: string
+          const: mock
+        basis:
+          type: string
+          const: recorded
+        lifecycle_state:
+          type: string
+          enum:
+          - planned
+          - previewed
+          - validated
+          - submitted
+          - filled
+          - position_reconciled
+          - sell_validated
+          - closed
+          - final_reconciled
+          - anomaly
+          - stale_preview_cleanup_required
+          - canceled
+        currency:
+          type: string
+          enum:
+          - USD
+          - KRW
+        unit:
+          type: string
+          const: currency
+        broker_order_bound:
+          description: true when the ledger holds a broker order binding; the number itself is never exposed.
+          type: boolean
+        requested_quantity:
+          $ref: '#/components/schemas/DecimalValue'
+        requested_notional:
+          $ref: '#/components/schemas/DecimalValue'
+        filled_quantity:
+          $ref: '#/components/schemas/DecimalValue'
+        average_fill_price:
+          $ref: '#/components/schemas/DecimalValue'
+        submitted_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        broker_fill_time:
+          description: The ledger keeps no broker fill timestamp for manual orders, so this is null until it does.
+          type:
+          - string
+          - 'null'
+          format: date-time
+        broker_fill_time_basis:
+          type:
+          - string
+          - 'null'
+          enum:
+          - broker_filled_at
+          - null
+        fee:
+          $ref: '#/components/schemas/DecimalValue'
+        fee_reason:
+          type: string
+          const: fee_unverified
+        net_pnl:
+          $ref: '#/components/schemas/DecimalValue'
+        net_pnl_reason:
+          type: string
+          const: fee_unverified
+        pair_state:
+          type: string
+          enum:
+          - paired
+          - unpaired
+        pair_reason:
+          type:
+          - string
+          - 'null'
+          enum:
+          - unpaired_manual_order
+          - ambiguous_manual_link
+          - null
+        paired_order_ref:
+          type:
+          - string
+          - 'null'
+          pattern: '^[A-Za-z0-9_.:\-]+$'
+          maxLength: 64
+        gross_price_pnl:
+          description: Price P&L (sell average minus buy average, times the matched quantity). Given only for an explicitly paired sell.
+          $ref: '#/components/schemas/DecimalValue'
+    ManualPaperOrdersResponse:
+      allOf:
+      - $ref: '#/components/schemas/Envelope'
+      - type: object
+        required:
+        - data
+        properties:
+          data:
+            type: array
+            items:
+              $ref: '#/components/schemas/ManualPaperOrderRow'
+      description: total counts manual paper orders before pagination, or null with count_unavailable. Page length is never total.
       unevaluatedProperties: false
     GetBarsResponse:
       allOf:

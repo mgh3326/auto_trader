@@ -1,0 +1,290 @@
+"""``manual_paper_orders`` — manual Alpaca paper ledger orders, one row each (read only).
+
+The manual operator submit path (``alpaca_paper_submit_order``) writes only
+``review.alpaca_paper_order_ledger``: no ``mock_strategy_orders`` episode and no
+``execution_ledger`` row. ``mock_round_trips`` therefore never shows these
+orders. This reader lists them so a paper round trip done by hand leaves a
+retro/v1 trace.
+
+Scope is the manual origin only. The manual packet is the sole non-automated
+submitter and derives its key from the economics alone (``rob73-`` for equities,
+``rob74-crypto-`` for crypto); automated submits fold in the decision identity
+and use a different prefix. Lab-account orders are not in this venue set.
+
+A sell is paired with a buy only through an explicit link: the sell's preview
+payload names the buy's ``client_order_id`` (``source_buy_client_order_id``,
+written only from a trusted source argument). Same account mode and symbol are
+required, and a buy named by two sells is ambiguous for all of them. Nothing is
+paired by guessing.
+
+Fees are never booked here (hk 6890), so ``fee`` and ``net_pnl`` are always
+null with ``fee_reason=fee_unverified``. Gross price P&L appears only on the
+sell of an explicit pair. The ledger keeps no broker fill timestamp for manual
+orders, so ``broker_fill_time`` is null with a ``not_recorded`` unknown.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from decimal import Decimal, localcontext
+from typing import Any
+
+from sqlalchemy import or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.review import AlpacaPaperOrderLedger
+from app.services.retro_v1.envelope import (
+    DEFAULT_LIMIT,
+    MAX_SOURCE_ROWS,
+    RetroReadError,
+    Row,
+    Unknowns,
+    build_response,
+    check_limit,
+    dec,
+    decode_cursor,
+    guarded,
+    iso,
+    latest,
+    make_ref,
+    params_digest,
+    read_snapshot,
+)
+
+#: Venue is the ledger account mode: the two paper accounts this reader covers.
+VENUE_CURRENCY = {"alpaca_paper": "USD", "alpaca_paper_crypto": "USD"}
+#: The manual submit keys (economics-only, see module docstring).
+MANUAL_KEY_PREFIXES = ("rob73-", "rob74-crypto-")
+#: Execution rows only: plan, preview and validation rows are not orders.
+EXECUTION_RECORD_KIND = "execution"
+#: The one explicit link a sell can carry (preview payload key).
+LINK_KEY = "source_buy_client_order_id"
+_ZERO = Decimal("0")
+
+
+def _venue_of(row: Any) -> str | None:
+    if row.account_mode not in VENUE_CURRENCY:
+        return None
+    if not str(row.client_order_id or "").startswith(MANUAL_KEY_PREFIXES):
+        return None
+    if row.record_kind != EXECUTION_RECORD_KIND or row.broker != "alpaca":
+        return None
+    return row.account_mode
+
+
+def _wanted_venues(venue: str | None) -> tuple[str, ...]:
+    return (venue,) if venue is not None else tuple(VENUE_CURRENCY)
+
+
+def _decimal(value: Any) -> Decimal | None:
+    """A ledger numeric as ``Decimal``; a float is never trusted to be exact."""
+    if value is None or isinstance(value, bool | float):
+        return None
+    try:
+        parsed = value if isinstance(value, Decimal) else Decimal(str(value))
+    except (ArithmeticError, ValueError):
+        return None
+    return parsed if parsed.is_finite() else None
+
+
+def _link_target(row: Any) -> str | None:
+    payload = row.preview_payload
+    if not isinstance(payload, dict):
+        return None
+    value = payload.get(LINK_KEY)
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return None
+
+
+def _resolve_pairs(rows: list[Any]) -> dict[int, tuple[str, str | None, Any]]:
+    """``row.id -> (pair_state, pair_reason, counterpart_row)`` from explicit links only."""
+    buys = {
+        (r.account_mode, r.execution_symbol, r.client_order_id): r
+        for r in rows
+        if r.side == "buy"
+    }
+    # buy.id -> every sell that explicitly names it, in ledger order.
+    named_by: dict[int, list[Any]] = {}
+    buy_of_sell: dict[int, Any] = {}
+    for sell in rows:
+        if sell.side != "sell":
+            continue
+        target = _link_target(sell)
+        buy = (
+            buys.get((sell.account_mode, sell.execution_symbol, target))
+            if target is not None
+            else None
+        )
+        if buy is not None:
+            buy_of_sell[sell.id] = buy
+            named_by.setdefault(buy.id, []).append(sell)
+
+    pairs: dict[int, tuple[str, str | None, Any]] = {}
+    for sell in rows:
+        buy = buy_of_sell.get(sell.id)
+        if buy is None:
+            continue
+        sells = named_by[buy.id]
+        if len(sells) == 1:
+            pairs[sell.id] = ("paired", None, buy)
+            pairs[buy.id] = ("paired", None, sell)
+        else:
+            for claimant in sells:
+                pairs[claimant.id] = ("unpaired", "ambiguous_manual_link", None)
+            pairs[buy.id] = ("unpaired", "ambiguous_manual_link", None)
+    for row in rows:
+        if row.id not in pairs:
+            pairs[row.id] = ("unpaired", "unpaired_manual_order", None)
+    return pairs
+
+
+def _gross_price_pnl(buy: Any, sell: Any) -> Decimal | None:
+    """``(sell_avg - buy_avg) x min(filled)``, exact; ``None`` if not provable."""
+    buy_qty = _decimal(buy.filled_qty)
+    sell_qty = _decimal(sell.filled_qty)
+    buy_avg = _decimal(buy.filled_avg_price)
+    sell_avg = _decimal(sell.filled_avg_price)
+    if None in (buy_qty, sell_qty, buy_avg, sell_avg):
+        return None
+    if buy_qty <= _ZERO or sell_qty <= _ZERO:
+        return None
+    quantity = min(buy_qty, sell_qty)
+    # Enough precision that a product of two 8-decimal ledger values stays exact.
+    with localcontext() as context:
+        context.prec = 80
+        return (sell_avg - buy_avg) * quantity
+
+
+def _order_row(
+    row: Any, pair: tuple[str, str | None, Any]
+) -> tuple[dict[str, Any], dict[str, str]]:
+    venue = _venue_of(row)
+    assert venue is not None  # filtered before pairing
+    pair_state, pair_reason, counterpart = pair
+    paired_ref = (
+        make_ref("manual_order", counterpart.client_order_id)
+        if counterpart is not None
+        else None
+    )
+    gross = None
+    gross_applies = pair_state == "paired" and row.side == "sell"
+    if gross_applies and counterpart is not None:
+        gross = _gross_price_pnl(counterpart, row)
+    notional_sized = row.requested_notional is not None
+    hints: dict[str, str] = {
+        "requested_quantity": "not_applicable" if notional_sized else "not_recorded",
+        "requested_notional": "not_recorded" if notional_sized else "not_applicable",
+        "filled_quantity": "not_recorded",
+        "average_fill_price": "not_recorded",
+        "submitted_at": "not_recorded",
+        "broker_fill_time": "not_recorded",
+        "broker_fill_time_basis": "not_recorded",
+        "fee": "not_recorded",
+        "net_pnl": "not_recorded",
+        "paired_order_ref": "not_applicable",
+        "pair_reason": "not_applicable",
+        "gross_price_pnl": "not_recorded" if gross_applies else "not_applicable",
+    }
+    out: dict[str, Any] = {
+        "order_ref": make_ref("manual_order", row.client_order_id),
+        "venue": venue,
+        "symbol": row.execution_symbol,
+        "side": row.side,
+        "mode": "mock",
+        "basis": "recorded",
+        "lifecycle_state": row.lifecycle_state,
+        "currency": VENUE_CURRENCY[venue],
+        "unit": "currency",
+        "broker_order_bound": row.broker_order_id is not None,
+        "requested_quantity": dec(row.requested_qty),
+        "requested_notional": dec(row.requested_notional),
+        "filled_quantity": dec(row.filled_qty),
+        "average_fill_price": dec(row.filled_avg_price),
+        "submitted_at": iso(row.submitted_at),
+        # The ledger keeps no broker fill timestamp for manual orders.
+        "broker_fill_time": None,
+        "broker_fill_time_basis": None,
+        # Fees are booked by hk 6890; until then no fee figure is claimed.
+        "fee": None,
+        "fee_reason": "fee_unverified",
+        "net_pnl": None,
+        "net_pnl_reason": "fee_unverified",
+        "pair_state": pair_state,
+        "pair_reason": pair_reason,
+        "paired_order_ref": paired_ref,
+        "gross_price_pnl": dec(gross),
+    }
+    return out, hints
+
+
+async def read_manual_paper_orders(
+    session: AsyncSession,
+    *,
+    venue: str | None = None,
+    limit: int = DEFAULT_LIMIT,
+    cursor: str | None = None,
+) -> dict[str, Any]:
+    check_limit(limit)
+    if venue is not None and venue not in VENUE_CURRENCY:
+        raise RetroReadError("validation_error")
+    digest = params_digest(op="manual_paper_orders", venue=venue)
+    offset = decode_cursor(cursor, digest)
+    unknowns = Unknowns()
+    as_of = datetime.now(UTC)
+    order = AlpacaPaperOrderLedger
+    async with read_snapshot(session):
+
+        async def read() -> list[Any]:
+            # One row past the cap: a read that reaches it is cut off, so the
+            # orders it would show are incomplete and must not be presented.
+            accounts = list(_wanted_venues(venue))
+            stmt = (
+                select(order)
+                .where(
+                    order.record_kind == EXECUTION_RECORD_KIND,
+                    order.broker == "alpaca",
+                    order.account_mode.in_(accounts),
+                    or_(
+                        *(
+                            order.client_order_id.startswith(prefix)
+                            for prefix in MANUAL_KEY_PREFIXES
+                        )
+                    ),
+                )
+                .order_by(order.id)
+                .limit(MAX_SOURCE_ROWS + 1)
+            )
+            return list((await session.execute(stmt)).scalars().all())
+
+        found, ok = await guarded(
+            session, unknowns, "source.alpaca_paper_order_ledger", read, []
+        )
+
+    complete = ok and len(found) <= MAX_SOURCE_ROWS
+    if ok and not complete:
+        unknowns.note("source.alpaca_paper_order_ledger", "unavailable")
+    # Re-assert the predicates in Python: defence in depth, as the other readers do.
+    manual = (
+        [row for row in found if _venue_of(row) in _wanted_venues(venue)]
+        if complete
+        else []
+    )
+    pairs = _resolve_pairs(manual)
+    manual.sort(key=lambda row: (row.created_at, row.id))
+    rows: list[Row] = [_order_row(row, pairs[row.id]) for row in manual]
+    return build_response(
+        as_of=as_of,
+        data_as_of=latest(
+            value
+            for row in manual
+            for value in (row.submitted_at, row.reconciled_at, row.created_at)
+        ),
+        rows=rows,
+        total=len(rows) if complete else None,
+        limit=limit,
+        cursor=cursor,
+        digest=digest,
+        offset=offset,
+        unknowns=unknowns,
+    )

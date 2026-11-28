@@ -30,6 +30,7 @@ OPERATIONS = {
     "session_observation": ("date",),
     "mock_experiments": (),
     "mock_round_trips": (),
+    "manual_paper_orders": (),
     "get_bars": ("symbol", "tf", "from", "to"),
     "data_gaps": (),
 }
@@ -46,6 +47,7 @@ READERS = {
     "session_observation": readers.read_session_observation,
     "mock_experiments": readers.read_mock_experiments,
     "mock_round_trips": readers.read_mock_round_trips,
+    "manual_paper_orders": readers.read_manual_paper_orders,
     "get_bars": readers.read_get_bars,
     "data_gaps": readers.read_data_gaps,
 }
@@ -72,6 +74,8 @@ def _query(request: Request, operation: str) -> dict[str, Any]:
         allowed.add("strategy_id")
     if operation == "mock_round_trips":
         allowed.update(("strategy_id", "venue"))
+    if operation == "manual_paper_orders":
+        allowed.add("venue")
     if operation in {"retro_symbol", "retro_symbol_events", "get_bars"}:
         allowed.add("market")
     if set(params) - allowed or any(k not in params for k in required):

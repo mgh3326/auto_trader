@@ -394,6 +394,19 @@ set-difference upsert하고 DB 상태로 응답한다 (excluded만 제외, pendi
 - **범위**: 필터는 `strategy_id`와 네 모의 venue(`alpaca_paper`·`alpaca_paper_crypto`·`binance_spot_demo`·`binance_futures_demo`)다. kiwoom/KIS 모의 원장은 이 연산 범위 밖이며 후속 작업이다. 기존 `mock_experiments`(집계)와 별개다.
 - **테스트·예제**: `tests/services/retro_v1/test_mock_round_trips.py`, `contracts/retro/v1/examples/mock_round_trips.yaml`.
 
+### retro/v1 수동 모의 주문 읽기 `manual_paper_orders` (hk 7196)
+
+호환 확장이다 — 새 경로(`/trading/api/retro/v1/manual_paper_orders`)와 새 스키마만 더한다. 기존 경로·필드·열거와 `mock_round_trips` 골든은 바이트 동일하며 `consumers.lock`은 그대로다(소비자 게이트 통과 확인, 핀 갱신은 호환 확장 → 소비자 커밋 → 핀 갱신 순서). 🔴 `mock_round_trips`에 섹션을 더하지 않은 이유: 그 리더는 `mock_strategy_orders` 에피소드만 읽고, 수동 주문은 다른 표(`review.alpaca_paper_order_ledger`)에만 있으며 에피소드 개념이 없다.
+
+- **소스와 범위**: `review.alpaca_paper_order_ledger`의 `record_kind='execution'`·`broker='alpaca'` 행 중 수동 원점 주문만 한 행이다. 수동 제출 경로(`alpaca_paper_submit_order`)는 자동 경로와 다른 키 접두 `rob73-`(주식)·`rob74-crypto-`(암호화폐)를 쓰므로, 이 접두로 원점을 고른다(자동 제출은 결정 식별을 섞은 `rob842a-` 접두). 레저는 원점 값을 저장하지 않으므로 이 접두가 판별 기준이다. 접두 밖의 주문은 이 리더 범위가 아니다. 계정 모드 `alpaca_paper`·`alpaca_paper_crypto`만 venue 값이며 `alpaca_paper_lab`은 범위 밖이다. 모의 전용이고 `mode=mock`, `basis=recorded`로 고정된다.
+- **행**: 주문당 한 행. `order_ref`는 원장 `client_order_id`의 해시다(원문 키·브로커 주문번호 비노출). 수량·가격·금액은 정확한 decimal 문자열이며 소수 아홉 자리도 그대로 보존한다. `lifecycle_state`는 레저 CHECK의 열거 그대로다. `broker_order_bound`는 브로커 주문 결속 여부만 낸다.
+- **브로커 체결 시각**: 수동 주문 행은 브로커 체결 시각을 저장하지 않는다. 그래서 `broker_fill_time`·`broker_fill_time_basis`는 항상 null이고 unknown `not_recorded`다. 레저가 체결 시각을 기록하는 순간 이 리더를 바꾼다. 제출·갱신 시각(`submitted_at`)을 체결 시각으로 대신하지 않는다.
+- **짝짓기(명시 링크만)**: 매도 행의 `preview_payload.source_buy_client_order_id`가 같은 계정 모드·같은 심볼의 매수 행 `client_order_id`와 정확히 같을 때만 짝이다. 그 키는 신뢰된 인자에서만 기록되며, 현재 수동 경로는 쓰지 않는다. 링크가 없으면 `pair_state=unpaired`+`pair_reason=unpaired_manual_order`다. 한 매수를 두 매도가 함께 가리키면 모두 `ambiguous_manual_link`다. 추측 짝짓기는 없다. 그래서 2026-11-29 BTC/USD 왕복(레저 85 매수, 87 매도)은 링크가 없으면 두 행 모두 `unpaired_manual_order`로 보인다.
+- **수수료·순손익**: 수수료는 hk 6890이 원장에 기록하기 전까지 주장하지 않는다. `fee`·`net_pnl`은 항상 null이며 `fee_reason`·`net_pnl_reason`은 `fee_unverified`다. 원장의 `fee_amount` 값이 있어도 이 리더는 읽지 않는다.
+- **총 가격 손익**: 명시적으로 짝지어진 매도 행에만 `gross_price_pnl = (매도 평균가 − 매수 평균가) × min(매수 체결 수량, 매도 체결 수량)`을 정확한 decimal로 낸다(반올림 없이 80자리 문맥). 짝이 없거나 가격·수량이 없으면 null이다.
+- **읽기 전용·상한·실패**: 다른 retro/v1 리더와 같은 `REPEATABLE READ READ ONLY` 스냅샷, 8초 statement timeout, 5,000행 상한, SELECT 전용 가드를 따른다. 읽기 실패·상한은 `total=null`+`count_unavailable`과 소스 unknown이다. `venue`는 `alpaca_paper`·`alpaca_paper_crypto`만 받는다.
+- **테스트·예제**: `tests/services/retro_v1/test_manual_paper_orders.py`(두 주문 예제 — 레저 85·87 모양, 아홉 자리 매도 수량, 짝·모호·비짝·수수료 미주장·원문 비노출·상한·실패), `contracts/retro/v1/examples/manual_paper_orders.yaml`(합성 값).
+
 ## 유지 규약
 
 새 기능·안전 경계·계약을 추가하거나 변경할 때에는 관련 분야 계약을 같은 PR에서 갱신하고, 필요하면 루트 `AGENTS.md`의 최소 하드룰과 명시적 필독 목록도 함께 갱신한다.
