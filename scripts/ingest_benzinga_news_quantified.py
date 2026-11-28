@@ -119,8 +119,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         help=(
             "Walk back this many days (ending at --to-date, default US/Eastern "
-            "today) in weekly windows, stopping at the first older window with "
-            "no rows."
+            "today) in weekly windows. Without --symbols it stops at the first "
+            "older window with no rows."
         ),
     )
     parser.add_argument(

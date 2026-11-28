@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from copy import deepcopy
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -22,6 +23,10 @@ from app.services.benzinga_news_quantified.ingestion import (
 )
 from app.services.market_events.query_service import MarketEventsQueryService
 from app.services.market_events.repository import MarketEventsRepository
+from app.services.retro_v1 import retro_symbol_events as rse
+from app.services.retro_v1.market import select_market
+from app.services.spike_attribution.materials import _load_market_event_evidence
+from tests.services.spike_attribution.test_attribute import make_event
 
 NOW = datetime(2026, 11, 29, 14, 0, tzinfo=UTC)
 DAY = date(2019, 3, 8)  # a date no other test writes
@@ -172,3 +177,23 @@ async def test_round_trip_idempotency_and_filled_reactions(db_session):
     assert served["reaction_1m"].actual == Decimal("0.123456789012345")
     assert served["reaction_5m"].actual is None
     assert served["reaction_5m"].reason == "empty"
+
+    # Category-less readers do not see the row.
+    unfiltered = await MarketEventsQueryService(db_session).list_for_date(
+        DAY, market="us", symbol="NVDA"
+    )
+    assert "news_reaction" not in {e.category for e in unfiltered.events}
+    statement = rse.events_statement(
+        select_market("NVDA", "us"), ("NVDA",), DAY, DAY, NOW + timedelta(days=1)
+    )
+    rows = (await db_session.execute(statement)).all()
+    assert "news_reaction" not in {row.category for row in rows}
+    spike = replace(
+        make_event(),
+        market="us",
+        symbol="NVDA",
+        window_start_exclusive=datetime(2019, 3, 7, 21, 0, tzinfo=UTC),
+        window_end_inclusive=datetime(2019, 3, 8, 21, 0, tzinfo=UTC),
+    )
+    evidence, _availability = await _load_market_event_evidence(db_session, spike)
+    assert [i for i in evidence if i.source.endswith(":news_reaction")] == []

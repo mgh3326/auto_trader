@@ -131,9 +131,6 @@ class _Repo:
     async def mark_partition_succeeded(self, _partition, *, event_count):
         return None
 
-    async def mark_partition_pending(self, _partition):
-        return None
-
     async def mark_partition_failed(self, _partition, **_kwargs):
         return None
 

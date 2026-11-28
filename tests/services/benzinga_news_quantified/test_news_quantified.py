@@ -625,10 +625,6 @@ class FakeRepo:
         partition.event_count = event_count
         partition.error = None
 
-    async def mark_partition_pending(self, partition):
-        partition.status = "pending"
-        partition.event_count = 0
-
     async def mark_partition_failed(self, partition, *, error=None, failure_code=None):
         assert (error is None) != (failure_code is None)
         partition.status = "failed"
@@ -715,8 +711,9 @@ async def test_first_ingest_writes_events_revisions_and_partitions():
     assert repo.partitions[EDT_DAY].status == "succeeded"
     assert repo.partitions[EDT_DAY].event_count == 4
     assert repo.partitions[EST_DAY].event_count == 5
-    # A day inside the window without a row is never recorded as complete.
-    assert repo.partitions[date(2026, 11, 1)].status == "pending"
+    # A day inside the window without a row gets no partition: it is not
+    # complete, and a pending row would read as stuck forever.
+    assert sorted(repo.partitions) == [EDT_DAY, EST_DAY]
     assert set(repo.locks) == {ingestion.WRITER_LOCK_KEY}
 
 
@@ -957,12 +954,13 @@ async def test_an_empty_window_records_nothing():
 
 
 @pytest.mark.asyncio
-async def test_symbol_filtered_read_never_completes_or_downgrades_a_day():
+async def test_symbol_filtered_read_writes_no_partition_and_downgrades_none():
     repo = FakeRepo()
     window = (EST_DAY, EST_DAY)
 
     await _ingest(repo, [[news_row()]], window=window, symbols=("NVDA",))
-    assert repo.partitions[EST_DAY].status == "pending"
+    assert repo.partitions == {}
+    assert repo.revision_count() == 1
 
     await _ingest(repo, [BOUNDARY_ROWS[4:]], window=window)
     assert repo.partitions[EST_DAY].status == "succeeded"
@@ -970,6 +968,23 @@ async def test_symbol_filtered_read_never_completes_or_downgrades_a_day():
     await _ingest(repo, [[news_row()]], window=window, symbols=("NVDA",), at=LATER)
     assert repo.partitions[EST_DAY].status == "succeeded"
     assert repo.partitions[EST_DAY].event_count == 5
+
+
+@pytest.mark.asyncio
+async def test_a_failed_filtered_read_leaves_a_complete_day_alone():
+    repo = FakeRepo()
+    window = (EST_DAY, EST_DAY)
+    await _ingest(repo, [BOUNDARY_ROWS[4:]], window=window)
+
+    result = await _ingest(
+        repo,
+        benzinga_http.BenzingaHTTPError("x", status_code=503),
+        window=window,
+        symbols=("NVDA",),
+    )
+
+    assert result.status == "failed"
+    assert repo.partitions[EST_DAY].status == "succeeded"
 
 
 @pytest.mark.asyncio
@@ -1104,12 +1119,13 @@ def test_backfill_windows_are_weeks_newest_first():
         ingestion.backfill_windows(date(2026, 11, 29), 0)
 
 
-async def _backfill(client, repo, days=70):
+async def _backfill(client, repo, days=70, symbols=()):
     return await ingestion.backfill_news_reaction(
         None,
         EST_DAY,
         days,
         client=client,
+        symbols=symbols,
         repo=repo,
         clock=lambda: OBSERVED,
     )
@@ -1129,6 +1145,19 @@ async def test_backfill_stops_at_the_first_empty_older_window():
     # The empty week may be past the plan's history: nothing is recorded for it.
     assert date(2026, 10, 17) not in repo.partitions
     assert sum(w.main_rows.get("EDT", 0) for w in result.windows) == 2
+
+
+@pytest.mark.asyncio
+async def test_filtered_backfill_walks_past_a_quiet_week():
+    # Newest week has rows, the middle one is quiet, an older one has rows.
+    client = FakeClient([BOUNDARY_ROWS[4:]], [], [BOUNDARY_ROWS[:4]], [])
+
+    result = await _backfill(client, FakeRepo(), days=28, symbols=("NVDA", "AAPL"))
+
+    assert result.stopped_reason == "days_exhausted"
+    assert len(client.calls) == 4
+    assert result.oldest_date_with_data == EDT_DAY
+    assert result.oldest_date_queried == date(2026, 10, 10)
 
 
 @pytest.mark.asyncio

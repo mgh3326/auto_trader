@@ -45,6 +45,11 @@ CATEGORIES: frozenset[str] = frozenset(
     }
 )
 
+#: Categories a market_events reader returns only when asked for by name
+#: (hk 7188): their volume would swamp a category-less read or exceed its row
+#: and bind-parameter limits.
+OPT_IN_CATEGORIES: frozenset[str] = frozenset({"news_reaction"})
+
 MARKETS: frozenset[str] = frozenset({"us", "kr", "crypto", "global"})
 
 STATUSES: frozenset[str] = frozenset(

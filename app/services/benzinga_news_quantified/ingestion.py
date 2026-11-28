@@ -19,12 +19,11 @@ Idempotency and revisions (the hk 6513 path):
 Partition state (``benzinga`` / ``news_reaction`` / ``us`` per event date):
 
 * ``succeeded`` only for an unfiltered read that stored at least one row for the
-  date. A zero-row date is never recorded as complete (``pending``), and a
-  window that returned no rows at all writes no partition: it may simply lie
-  beyond the history the plan serves.
-* A symbol-filtered read covers only its subset: ``pending``, never downgrading
-  a ``succeeded`` day.
-* A failed read or write records a closed failure on the window's dates.
+  date. Nothing else is written for a successful read: no partition for a
+  zero-row date (never recorded as complete) or for a symbol-filtered read
+  (it covers only a subset). A ``pending`` row would read as stuck forever.
+* A failed read or write records a closed failure on the window's dates; a
+  failed symbol-filtered read leaves a ``succeeded`` day alone.
 
 Nothing is skipped for being ``succeeded``: every run re-reads its window.
 
@@ -306,20 +305,18 @@ async def _record_success(
     repository: MarketEventsRepository,
     counts_by_date: Counter[date],
     dates: Sequence[date],
-    *,
-    filtered: bool,
 ) -> None:
+    """Complete the dates of an unfiltered read that stored rows."""
     await _lock_writer(repository)
     for day in dates:
+        if not counts_by_date[day]:
+            continue
         partition = await repository.get_or_create_partition(
             source=SOURCE, category=CATEGORY, market=MARKET, partition_date=day
         )
-        if not filtered and counts_by_date[day] > 0:
-            await repository.mark_partition_succeeded(
-                partition, event_count=counts_by_date[day]
-            )
-        elif partition.status != STATUS_SUCCEEDED:
-            await repository.mark_partition_pending(partition)
+        await repository.mark_partition_succeeded(
+            partition, event_count=counts_by_date[day]
+        )
 
 
 async def ingest_news_reaction_window(
@@ -411,8 +408,9 @@ async def ingest_news_reaction_window(
             result.written += counts["written"]
             result.unchanged += counts["unchanged"]
             result.stale_skipped += counts["stale_skipped"]
-        await _record_success(repository, counts_by_date, dates, filtered=filtered)
-        await _commit(db)
+        if not filtered:
+            await _record_success(repository, counts_by_date, dates)
+            await _commit(db)
     except Exception as exc:
         logger.exception("benzinga news_reaction write failed")
         if db is not None:
@@ -462,8 +460,10 @@ async def backfill_news_reaction(
 ) -> BackfillResult:
     """Walk back week by week until the provider has nothing older.
 
-    Stops at the first window older than the newest one that returns no rows, at
-    the first failed window, or after ``days``.
+    An unfiltered walk stops at the first window older than the newest one that
+    returns no rows. A symbol-filtered walk does not: a quiet week for a few
+    tickers says nothing about the history the plan serves, so it covers all
+    ``days``. Either stops at the first failed window.
     """
     results: list[WindowResult] = []
     stopped = STOP_DAYS_EXHAUSTED
@@ -481,7 +481,7 @@ async def backfill_news_reaction(
         if result.status == STATUS_FAILED:
             stopped = STOP_FAILED
             break
-        if result.rows_fetched == 0 and index > 0:
+        if not symbols and result.rows_fetched == 0 and index > 0:
             stopped = STOP_EMPTY_WINDOW
             break
     dated = [r.oldest_event_date for r in results if r.oldest_event_date]

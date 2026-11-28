@@ -398,27 +398,31 @@ KR Naver 업종과 US Yahoo Finance Industry/Sector를 `symbol_sectors` 테이�
   writer 전체에 advisory lock 하나를 트랜잭션마다 잡고 200행씩 커밋한다(중단되면 그대로 다시 실행한다). 한 조회에서
   같은 정체성이 두 번 오면 `created`·hash 순으로 결정적으로 하나를 고르고 `duplicate_conflicts` 로 센다.
 - **파티션** `(benzinga, news_reaction, us, event_date)`: 필터 없는 조회가 그 날짜에 1행 이상 저장하면
-  `succeeded`. 0행인 날짜는 완료로 기록하지 않고(`pending`), 행이 하나도 없는 창은 파티션을 쓰지 않는다(요금제
-  이력 밖일 수 있다). `--symbols` 조회는 `pending` 이며 `succeeded` 를 내리지 않는다. 실패는 v2 닫힌 코드
+  `succeeded`. 그 밖의 성공 조회는 파티션을 쓰지 않는다 — 0행인 날짜(완료로 주장하지 않는다. 요금제 이력 밖일 수
+  있다)와 `--symbols` 조회(부분집합). `pending` 행은 만들지 않는다(과거 날짜의 `pending` 은 영구 stuck 으로
+  보인다). 실패한 `--symbols` 조회는 `succeeded` 를 내리지 않는다. 실패는 v2 닫힌 코드
   (`timeout|transport|quota|http_4xx|http_5xx|bad_response|unparseable`) 또는 `storage_error:<클래스>`.
   `succeeded` 파티션도 매 실행 다시 읽는다(`--force` 없음 — 반응 값이 시간이 지나며 채워진다).
 - **CLI**: `--date` 또는 `--from-date/--to-date`(기본 ET 오늘, 하루 단위 창), `--backfill-days N`(`--to-date` 에서
-  끝나는 N일을 최신부터 7일 창으로. 가장 최신 창보다 오래된 창이 처음 0행이면 `empty_window` 로 멈추고, 실패하면
-  `failed`, 소진하면 `days_exhausted`. `oldest_date_reached` 보고), `--symbols`, `--max-pages`, `--commit`.
+  끝나는 N일을 최신부터 7일 창으로. 필터 없는 조회는 가장 최신 창보다 오래된 창이 처음 0행이면 `empty_window` 로
+  멈춘다. `--symbols` 백필은 조용한 주가 요금제 이력의 끝이 아니므로 N일을 전부 돈다. 실패하면 `failed`, 소진하면
+  `days_exhausted`. `oldest_date_reached` 보고), `--symbols`, `--max-pages`, `--commit`.
 - **DAG 사본**: `deploy/dagu/at-benzinga-news-quantified/`(캘린더와 같은 주기: 장전 07:30 ET, 장중 30분). 장전은
   ET 3일 전~오늘을 다시 읽어 늦게 채워지는 반응 값을 revision 으로 받는다. **미등록**이며 `EXPECTED_SOURCES` 에
   넣지 않았다.
-- 🔴 **첫 `--commit` 백필은 hk 7194(일반 `market_events` 리더가 `news_reaction` 을 기본 제외)가 반영될 때까지
-  짧은 기간만 한다.**
-- **알려진 한계**: `market_events` 를 카테고리 필터 없이 읽는 표면(`/trading/api/market-events/*`, /invest 캘린더·
-  discover 캘린더, 리포트 market 스냅샷 collector)과 retro/v1 `retro_symbol_events`(원천 `benzinga`, 5,000행
-  상한)는 이 행들도 읽는다 — 이 PR 은 리더를 바꾸지 않았고 심볼 필터 없는 대량 백필은 그 표면의 행 수를 크게
-  늘린다. `retro_symbol_events` 는 캘린더 normalizer 로만 과거 판본을 재구성하므로, 컷오프 뒤에 개정된
-  `news_reaction` 판본은 `excluded_unproven` 이다.
-- **범위 밖**: 점수화·리더 변경(hk 7189), MCP, 주문, 스케줄 등록.
+- 🔴 **opt-in 카테고리** (`taxonomy.OPT_IN_CATEGORIES = {"news_reaction"}`): 카테고리를 지정하지 않은 리더는 이 행을
+  읽지 않는다. 적용한 리더: ① `MarketEventsQueryService` 의 목록 조회(`/trading/api/market-events/today`·`/range`,
+  /invest 캘린더, discover 캘린더, 리포트 market 스냅샷 collector — `category=news_reaction` 을 지정하면 돌려준다.
+  값 조회는 event id 10,000개씩 나눠 asyncpg 인자 상한 32,767 아래다), ② retro/v1 `retro_symbol_events` 의 사건
+  읽기와 `collection` 파티션 투영(`collection.partition_statements`, 운영자 `--show-collection` 읽기 공유), ③ spike
+  attribution 의 `market_events` 증거 읽기. 새 카테고리 없는 리더는 같은 상수로 제외한다.
+- **적용하지 않은 곳**(행 수만 센다, hk 7194): freshness 서비스의 `(source, category, market)` 행과 coverage
+  matrix 의 `totalEvents`, 그 행에서 파생하는 retro `data_gaps` 항목.
+- **범위 밖**: 점수화(hk 7189), MCP, 주문, 스케줄 등록.
 - **테스트**: `tests/services/benzinga_news_quantified/`(문서 예시 픽스처·EST/EDT 경계 합성 픽스처, 페이지·검사·
   idempotency·revision·redaction; DB 왕복 `test_ingestion_db.py` 는 CI), `tests/test_benzinga_news_quantified_cli.py`,
-  `tests/scripts/test_dagu_benzinga_news_quantified_dags.py`.
+  `tests/scripts/test_dagu_benzinga_news_quantified_dags.py`, `tests/services/market_events/test_opt_in_categories.py`
+  (opt-in 제외·값 조회 인자 상한).
 
 ### 공식 이벤트 공통 형식 v2 (hk 6406, 설계 §2)
 
