@@ -76,6 +76,9 @@ SOURCES: frozenset[str] = frozenset(
         "forexfactory",
         "wisefn",
         "tradingview",
+        # hk 7202: tvscreener economic calendar (actual/forecast/previous).
+        # Not a retired triple: see MARKET_EVENT_RETIRED_TRIPLES.
+        "tradingview_calendar",
         "benzinga",
         "benzinga_pro",
         "kis_ksd",

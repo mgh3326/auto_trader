@@ -1,0 +1,31 @@
+# 경제 캘린더 DAG 사본 (hk 7202) — 등록은 merge 후 설계 세션이 한다.
+#
+# tvscreener get_economic_calendar 를 KST 날짜 창(오늘-1 ~ 오늘+7)으로 매시 받아
+# market_events(source=tradingview_calendar)에 쓴다. 실제치(actual)는 발표 전에는 비어 있고
+# 발표 뒤 다음 실행에서 채워지므로, 창 전체를 매번 다시 읽는다. 같은 내용은 아무것도 쓰지 않고
+# 값이 바뀐 것만 market_event_revisions 에 새 판본이 붙는다.
+#
+# 날짜: 스케줄이 Asia/Seoul 이므로 날짜도 KST 로 계산한다. 공급자 창은 UTC 날짜 단위라
+# CLI 가 하루 앞선 UTC 날짜부터 받고 KST 날짜로 다시 거른다.
+#
+# 게이트: 키·게이트가 없다(공개 엔드포인트). DB 접근은 api env 파일로만 한다.
+# 미등록 사본이며 freshness 기대 소스(expected_sources)에도 넣지 않는다 — 등록 전에는
+# 빈 파티션이 '누락'으로 보이지 않게 하려는 결정이다.
+description: "Economic calendar hourly (tvscreener actual/forecast/previous -> market_events)"
+schedule: "CRON_TZ=Asia/Seoul 0 6-23 * * *"
+max_active_runs: 1
+hist_retention_days: 60
+worker_selector:
+  host: pi
+steps:
+  - name: economic-calendar
+    command: docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.collect_economic_calendar --from-date $(TZ=Asia/Seoul date -d '1 day ago' +%F) --to-date $(TZ=Asia/Seoul date -d '7 days' +%F) --countries KR,US,CN,JP,EU --commit
+    timeout_sec: 600
+    retry_policy:
+      limit: 1
+      interval_sec: 60
+handler_on:
+  success:
+    command: 'logger -t at-dagu-economic-calendar "dag=at-economic-calendar-hourly status=success"'
+  failure:
+    command: 'logger -t at-dagu-economic-calendar "dag=at-economic-calendar-hourly status=failure"'

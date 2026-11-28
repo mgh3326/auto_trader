@@ -9,6 +9,7 @@
 - KR/US Category Normalization & Lazy Fill (ROB-512)
 - Save+ 뉴스 그림자 비교 소스·개인 관심도 스냅샷 (hk 6694)
 - Market Events Ingestion Foundation (ROB-128)
+- 경제 캘린더 — tradingview_calendar (hk 7202)
 - Benzinga calendar ingestion (hk 6513)
 - Crypto exchange notices (hk 6787)
 - KIS KSD dividend calendar (hk 6583)
@@ -191,6 +192,46 @@ KR Naver 업종과 US Yahoo Finance Industry/Sector를 `symbol_sectors` 테이�
 창을 `session_segment_of`가 해당 날짜에 내는 경계와 대조한다. 진단은 read-only이며 mismatch가 하나라도
 있으면 exit 1, 그 밖에는 exit 0이다. HTTP 실패는 `unavailable` verdict로 출력한다.
 `deploy/dagu/at-naver-disclosures/`는 평일 07:30–20:00 KST 5분 주기의 미등록 사본이다.
+
+### 경제 캘린더 — tradingview_calendar (hk 7202)
+
+`scripts/collect_economic_calendar.py [--from-date D] [--to-date D] [--countries KR,US,CN,JP,EU] [--commit]`
+은 tvscreener 0.8.2 `get_economic_calendar`(익명 공개 엔드포인트, 키 없음)를 KST 날짜 창으로 읽어
+`market_events`에 쓴다. 기본은 드라이런이며 DB 세션을 열지 않고, `--commit`만 쓴다. 창은 최대 31일이다.
+
+- **출처·카테고리·시장**: source `tradingview_calendar`, category `economic`. 시장은 KR→`kr`, US→`us`,
+  CN·JP·EU→`global`이다. 이 source는 `MARKET_EVENT_RETIRED_TRIPLES`에 없어 prune이 지우지 않는다
+  (`tests/services/market_events/test_economic_calendar.py`가 고정한다). `EXPECTED_SOURCES`에는 넣지 않았다:
+  DAG 사본은 미등록이므로 빈 파티션이 '누락'으로 보이지 않게 한다(Benzinga 캘린더와 같은 결정). 등록할 때 함께 정한다.
+- **반환 필드와 시각 의미(라이브러리 DataFrame)**: `date` = 발표 시각, UTC, 분 정밀도. `reference_date` = 기간 기준일, UTC.
+  `actual`·`forecast`·`previous` = float64이며 없으면 NaN. `period` 텍스트(예: `Nov. 2026`, `w/o Nov. 16, 2026`),
+  `unit`·`scale` 텍스트, `importance` = `low`|`medium`|`high`, `ticker` = 지표 코드(예: `ECONOMICS:KRINTR`, 없을 수 있음),
+  `id` = 문자열. 라이브러리는 원본 JSON을 주지 않으므로 발표 시각의 원문 오프셋은 공개 API로 얻을 수 없다.
+  라이브러리가 정규화한 UTC 값을 `raw_payload_json.release_time_raw`에 둔다.
+- **창**: 라이브러리는 UTC 날짜 단위(양끝 포함)다. KST 날짜 D는 UTC `[D-1 15:00, D 15:00)`이므로 기본 함수는
+  UTC 날짜 `from-1 .. to`를 요청하고, 결과를 발표 시각의 KST 날짜로 다시 거른다. 창 밖 행은 `outside_window`로 센다.
+- **키와 행**: `source_event_id` = 엔드포인트 `id`. 없으면 건너뛴다(`no_provider_id`). `event_date` = 발표 시각의 KST
+  날짜(파티션 날짜). 발표 시각은 `published_at`(UTC), `published_precision`(`minute`|`second`), `published_offset`
+  `+00:00`과 `release_time_utc`에 둔다. 지표 코드는 종목이 아니므로 `symbol`은 비우고 원문 payload에만 둔다.
+  `importance` 열은 low=1, medium=2, high=3이며 `/invest`의 고영향 판정(3)과 맞춘다.
+- **값**: `market_event_values`에 행 하나(`metric_name` = `actual`, `period` = 공급자 텍스트). `actual`·`forecast`·
+  `previous`는 정확한 decimal로 저장한다(라이브러리 float의 최단 repr, 공급자 표기 정밀도 안에서 정확하다).
+  값이 없으면 NULL이고 `value_details.missing`에 사유가 있다: `not_released`(발표 시각이 관측 시각보다 늦은 actual),
+  `not_provided`(그 밖). 0은 0이다(예: 도쿄 CPI MoM `0.0`). `value_details.first_observed_at`은 각 값이 처음 보인
+  실행의 관측 시각이며 재수집이 덮지 않는다.
+- **개정**: 정규 내용(제목·국가·통화·지표·기간·단위·발표 시각·값)을 sha256으로 해시한다. 최신 개정과 같으면 아무것도
+  쓰지 않는다. 다르면 `market_event_revisions`에 판본을 붙이고(관측 시각 = 그 실행), 현재 행을 갱신한다.
+  `first_received_at`은 최초 삽입에서 고정된다. 1회차에 actual이 없고 2회차에 있으면 2회차가 개정이다.
+- **파티션**: 요청 국가의 시장 × KST 날짜마다 하나다. 수집 성공은 행 0건이어도 `succeeded`(공급자가 정상 응답했다는 뜻).
+  조회 실패는 그 창의 모든 파티션을 `failed`(`economic_calendar_fetch_failed:<예외 이름>`)로 남기고 아무것도 쓰지 않는다.
+  쓰기 실패는 그 파티션만 롤백하고 `failed`(`economic_calendar_write_failed:<예외 이름>`)로 남긴다. 🔴 `succeeded`
+  파티션도 매번 다시 읽는다. 개정은 재조회로만 보이기 때문이다.
+- **읽기**: `/invest` 캘린더의 중복 제거(`calendar_service._source_priority`)는 `tradingview_calendar`를 `tradingview`와
+  같은 우선순위(20, ForexFactory 10보다 높음)로 둔다. 다른 읽기 경로는 바뀌지 않았다. 다만 KR·US 국가의 행은
+  market `kr`·`us`로 저장되므로 그 시장의 `/invest` 캘린더에 그대로 나타난다. 이것은 읽기 변경이 아니라 데이터
+  배치의 결과이며 PR에 명시했다.
+- **범위 밖**: 전략·점수 입력, 스케줄러 등록(DAG 사본은 `deploy/dagu/at-economic-calendar/` 미등록), tvscreener의
+  다른 기능, 기존 행 삭제, `ForexFactory`·`tradingview`(prune 대상) 행의 처리.
 
 ### Benzinga calendar ingestion (hk 6513)
 

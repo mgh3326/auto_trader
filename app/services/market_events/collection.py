@@ -74,7 +74,16 @@ FAILURE_CODES: Final = frozenset(
 )
 #: Sources whose collectors write ingestion partitions.
 PARTITIONED_SOURCES: Final = frozenset(
-    {"benzinga", "dart", "finnhub", "forexfactory", "sec", "tradingview", "wisefn"}
+    {
+        "benzinga",
+        "dart",
+        "finnhub",
+        "forexfactory",
+        "sec",
+        "tradingview",
+        "tradingview_calendar",  # hk 7202: the economic calendar collector
+        "wisefn",
+    }
 )
 #: Official-event sources with a collector, per market, for the operator read.
 COLLECTOR_SOURCES_BY_MARKET: Final[dict[str, tuple[str, ...]]] = {
