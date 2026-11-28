@@ -14,10 +14,13 @@ price reaction measured around it — without the provider product name (the
 are read as UTC **by observation, not by documentation** (design decision on
 hk 7188, 2026-11-29: in 1000 sampled rows of 11-06..11-27 every
 ``NewsSess=Main`` row fell inside 14:30-21:00 UTC and ``PUBt == RECt``). Every
-page is re-checked: each ``Main`` row must fall inside that day's XNYS regular
-session when read as UTC. If any does not, the page's offset-less instants stay
-null with ``timezone_check_failed``. Raw strings are always kept. A value that
-carries its own offset is converted as stated and needs no check.
+page is re-checked: each ``Main`` row, read as UTC, must fall inside the
+standard 09:30-16:00 America/New_York band of its date. The band is **not** cut
+short on an early-close day: the provider keeps labelling ``Main`` up to 16:00
+ET there (measured on 11-27). A full holiday or weekend has no ``Main`` rows to
+expect. If any ``Main`` row fails, the page's offset-less instants stay null with
+``timezone_check_failed``. Raw strings are always kept. A value that carries its
+own offset is converted as stated and needs no check.
 
 ``event_date`` is the US/Eastern date of the publish instant. Without an
 instant it is the calendar date the provider wrote in ``PUBt``, else the
@@ -33,7 +36,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, time
 from decimal import Decimal, InvalidOperation
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -46,7 +49,10 @@ from app.services.benzinga_calendars.normalizers import (
     bounded_payload,
     content_hash,
 )
-from app.services.market_events.session_calendar import regular_session_bounds
+from app.services.market_events.session_calendar import (
+    SessionStatus,
+    trading_session_status,
+)
 
 CATEGORY = "news_reaction"
 #: Namespace for our own annotations inside the provider payload.
@@ -63,6 +69,9 @@ ZONE_BASIS_STATED = "offset stated in the value"
 
 #: ``NewsSess`` value of a regular-session item (compared case-insensitively).
 MAIN_SESSION = "main"
+#: The Eastern wall-clock band of ``Main`` items, early-close days included.
+MAIN_BAND_OPEN = time(9, 30)
+MAIN_BAND_CLOSE = time(16, 0)
 
 # Closed ``event_date_basis`` values.
 BASIS_EASTERN_INSTANT = "eastern_publish_instant"
@@ -151,7 +160,7 @@ class ProviderInstant:
 
 @dataclass
 class TimezoneCheck:
-    """``Main`` rows of one page against the XNYS regular session.
+    """``Main`` rows of one page against the standard regular-session band.
 
     ``main_rows`` and ``outside_session`` are keyed by the Eastern offset of the
     row's day (``EST`` / ``EDT``).
@@ -194,22 +203,29 @@ def parse_provider_instant(value: Any, *, zone_trusted: bool) -> ProviderInstant
     return ProviderInstant(raw, parsed.replace(tzinfo=UTC), None, ZONE_BASIS_OBSERVED)
 
 
+def _main_band(day: date) -> tuple[datetime, datetime]:
+    """UTC bounds of the standard band on one Eastern date (DST-aware)."""
+    return (
+        datetime.combine(day, MAIN_BAND_OPEN, tzinfo=_EASTERN).astimezone(UTC),
+        datetime.combine(day, MAIN_BAND_CLOSE, tzinfo=_EASTERN).astimezone(UTC),
+    )
+
+
 def check_page_timezone(
     rows: Sequence[Mapping[str, Any]],
     *,
-    session_bounds: Callable[..., tuple[datetime, datetime] | None] = (
-        regular_session_bounds
-    ),
+    session_status: Callable[..., SessionStatus] = trading_session_status,
 ) -> TimezoneCheck:
     """Test the UTC reading of one page against its ``Main`` rows (pure).
 
     Only rows that rest on that reading count: a US ticker, ``NewsSess=Main``
-    and an offset-less ``PUBt``. The session is that Eastern day's, bounds
-    included, early closes honoured; a day the calendar cannot confirm as a
-    session counts as outside.
+    and an offset-less ``PUBt``. Each must fall inside 09:30-16:00 ET of its
+    date, bounds included, whether or not the exchange closes early that day. A
+    ``Main`` row on a full holiday or weekend, or on a date the calendar cannot
+    classify, counts as outside. Rows of other sessions are never judged.
     """
     check = TimezoneCheck()
-    bounds_by_day: dict[date, tuple[datetime, datetime] | None] = {}
+    status_by_day: dict[date, SessionStatus] = {}
     for row in rows:
         session = _text(row.get("NewsSess"))
         if session is None or session.casefold() != MAIN_SESSION:
@@ -225,11 +241,11 @@ def check_page_timezone(
         eastern = publish.utc.astimezone(_EASTERN)
         regime = "EDT" if eastern.dst() else "EST"
         day = eastern.date()
-        if day not in bounds_by_day:
-            bounds_by_day[day] = session_bounds("us", day)
-        bounds = bounds_by_day[day]
+        if day not in status_by_day:
+            status_by_day[day] = session_status("us", day)
+        opens, closes = _main_band(day)
         check.main_rows[regime] = check.main_rows.get(regime, 0) + 1
-        if bounds is None or not bounds[0] <= publish.utc <= bounds[1]:
+        if status_by_day[day] != "open" or not opens <= publish.utc <= closes:
             check.outside_session[regime] = check.outside_session.get(regime, 0) + 1
             check.first_outside = check.first_outside or publish.raw
     return check

@@ -157,7 +157,7 @@ def _record_check(result: WindowResult, page: int, check: TimezoneCheck) -> None
     result.first_outside_session = result.first_outside_session or check.first_outside
     logger.warning(
         "benzinga news_reaction timezone check failed (window %s..%s, page %d): "
-        "%d of %d Main rows outside the XNYS regular session read as UTC "
+        "%d of %d Main rows outside 09:30-16:00 ET of a trading day read as UTC "
         "(first PUBt %s); this page's instants are left null",
         result.from_date,
         result.to_date,

@@ -368,8 +368,11 @@ KR Naver 업종과 US Yahoo Finance Industry/Sector를 `symbol_sectors` 테이�
   (`RECt`, `_auto_trader.receive_time`)에 둔다. `first_received_at` 은 우리 최초 insert 시각이다. 값 자체에
   오프셋이 있으면 그 오프셋을 쓴다(`offset stated in the value`).
 - 🔴 **페이지 검사**: 페이지마다, US 심볼의 `NewsSess=Main`(대소문자 무시) 행의 오프셋 없는 `PUBt` 를 UTC 로 읽은
-  값이 그 ET 날짜의 XNYS 정규장(양끝 포함, 조기 폐장 반영) 안이어야 한다. 하나라도 밖이면(비거래일·달력 미상
-  포함) 그 페이지의 모든 행은 `provider_created_at` null, 시각 사유 `timezone_check_failed`,
+  값이 그 ET 날짜의 표준 정규장 시간대 **09:30–16:00 America/New_York**(양끝 포함, 서머타임 반영) 안이어야 한다.
+  **조기 폐장일에도 16:00 ET 까지다** — 제공자는 그날도 16:00 ET 까지 `Main` 으로 표지한다(2026-11-27 실측, 폐장
+  13:00 ET, `Main` 행이 18시·20시 UTC). 전일 휴장·주말에는 `Main` 행을 기대하지 않는다(그날의 다른 세션 행은
+  판정하지 않는다). 하나라도 밖이면(휴장·주말의 `Main` 행, 달력 미상 포함) 그 페이지의 모든 행은
+  `provider_created_at` null, 시각 사유 `timezone_check_failed`,
   `_auto_trader.timezone_check="failed"` 이고 경고 로그와 CLI `timezone_check`(EST/EDT 별 검사 수·밖의 수)에
   보고한다. `Main` 행이 없는 페이지는 반증이 없으므로 통과다. 같은 레코드를 나중에 통과 페이지에서 읽으면 revision
   으로 채우고, 이미 채운 레코드를 실패 페이지가 같은 내용으로 다시 읽으면 아무것도 쓰지 않는다. 내용이 바뀐 실패
@@ -397,6 +400,8 @@ KR Naver 업종과 US Yahoo Finance Industry/Sector를 `symbol_sectors` 테이�
 - **DAG 사본**: `deploy/dagu/at-benzinga-news-quantified/`(캘린더와 같은 주기: 장전 07:30 ET, 장중 30분). 장전은
   ET 3일 전~오늘을 다시 읽어 늦게 채워지는 반응 값을 revision 으로 받는다. **미등록**이며 `EXPECTED_SOURCES` 에
   넣지 않았다.
+- 🔴 **첫 `--commit` 백필은 hk 7194(일반 `market_events` 리더가 `news_reaction` 을 기본 제외)가 반영될 때까지
+  짧은 기간만 한다.**
 - **알려진 한계**: `market_events` 를 카테고리 필터 없이 읽는 표면(`/trading/api/market-events/*`, /invest 캘린더·
   discover 캘린더, 리포트 market 스냅샷 collector)과 retro/v1 `retro_symbol_events`(원천 `benzinga`, 5,000행
   상한)는 이 행들도 읽는다 — 이 PR 은 리더를 바꾸지 않았고 심볼 필터 없는 대량 백필은 그 표면의 행 수를 크게

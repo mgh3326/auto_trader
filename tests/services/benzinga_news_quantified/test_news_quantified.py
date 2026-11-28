@@ -37,6 +37,7 @@ def load(name: str) -> list[dict]:
 
 DOC_ROW = load("newsquantified_doc_example.json")[0]
 BOUNDARY_ROWS = load("session_boundary_rows.json")
+EARLY_CLOSE_ROWS = load("early_close_rows.json")
 
 
 def news_row(**changes) -> dict:
@@ -326,10 +327,11 @@ def test_boundary_fixture_passes_on_both_eastern_offsets():
         ("2026-11-06 21:00:00.001", "EST"),
         # An Eastern wall time mislabelled as UTC lands before the open.
         ("2026-11-06 10:00:00.000", "EST"),
-        # Day after Thanksgiving closes at 13:00 ET (18:00 UTC).
-        ("2026-11-27 18:00:00.001", "EST"),
-        # Not a session at all (Saturday).
+        # The early-close day still ends at 16:00 ET for ``Main``.
+        ("2026-11-27 21:00:00.001", "EST"),
+        # No ``Main`` item is expected on a Saturday or on Thanksgiving.
         ("2026-11-07 15:00:00.000", "EST"),
+        ("2026-11-26 15:00:00.000", "EST"),
     ],
 )
 def test_one_main_row_outside_the_session_distrusts_the_page(stamp, regime):
@@ -342,16 +344,47 @@ def test_one_main_row_outside_the_session_distrusts_the_page(stamp, regime):
     assert check.first_outside == stamp
 
 
-def test_early_close_session_bounds_are_honoured():
-    rows = [news_row(PUBt="2026-11-27 18:00:00.000", NewsSess="MAIN")]
-    check = normalizer.check_page_timezone(rows)
+def test_main_rows_after_an_early_close_still_pass():
+    from app.services.market_events.session_calendar import regular_session_bounds
+
+    # The exchange really closes at 13:00 ET (18:00 UTC) that day.
+    assert regular_session_bounds("us", date(2026, 11, 27))[1].hour == 18
+
+    check = normalizer.check_page_timezone(EARLY_CLOSE_ROWS)
+
     assert check.trusted
+    assert check.main_rows == {"EST": 5}
+    for row in EARLY_CLOSE_ROWS:
+        item = normalize(deepcopy(row), zone_trusted=check.trusted)
+        assert item.event["provider_created_at"] is not None
+        assert item.event["event_date"] == date(2026, 11, 27)
+
+
+def test_main_row_is_matched_case_insensitively():
+    check = normalizer.check_page_timezone([news_row(NewsSess="MAIN")])
     assert check.main_rows == {"EST": 1}
 
 
-def test_unknown_calendar_day_is_not_trusted():
+def test_a_full_holiday_page_of_other_sessions_keeps_its_instants():
+    rows = [
+        news_row(PUBt=f"2026-11-26 {clock}", NewsSess=session)
+        for clock, session in (
+            ("09:00:00.000", "Pre"),
+            ("15:00:00.000", "Pre"),
+            ("22:00:00.000", "After-Hours"),
+        )
+    ]
+
+    check = normalizer.check_page_timezone(rows)
+
+    assert check.trusted
+    assert check.main_rows == {}
+
+
+@pytest.mark.parametrize("status", ["closed", "unknown"])
+def test_a_main_row_needs_a_confirmed_trading_day(status):
     check = normalizer.check_page_timezone(
-        [news_row()], session_bounds=lambda market, day: None
+        [news_row()], session_status=lambda market, day: status
     )
     assert not check.trusted
 
