@@ -542,7 +542,10 @@ if [[ "$1" == image && ( "$2" == ls || "$2" == inspect ) ]]; then exit 0; fi
 if [[ "$1" == inspect ]]; then
   name="${@: -1}"
   [[ -f "$FAKE_SG/single.$name" ]] || exit 1
-  case "$*" in *State.Running*) echo true ;; *Config.Image*) cat "$FAKE_SG/single.$name" ;; esac
+  case "$*" in
+    *State.Running*) if [[ -f "$FAKE_SG/stopped.$name" ]]; then echo false; else echo true; fi ;;
+    *Config.Image*) cat "$FAKE_SG/single.$name" ;;
+  esac
   exit 0
 fi
 printf 'docker %s\\n' "$*" >> "$FAKE_CALLS"
@@ -1016,6 +1019,24 @@ def seed_trend(
 
 def trend_recorded(env: dict) -> list[str]:
     return env["trend_calls"].read_text().splitlines()
+
+
+def test_a_stopped_trend_pair_is_not_managed_by_the_deploy(deploy_env: dict) -> None:
+    """Operator-stopped pair: the deploy neither starts it nor counts it as drifted."""
+    set_fleet(
+        deploy_env,
+        api=(DIGEST_B, "none"),
+        mcp=(DIGEST_B, "none"),
+        singletons=REF_B,
+        marker=REF_B,
+    )
+    seed_trend(deploy_env, REF_A)
+    for name in ("at-trend-demo", "at-trend-watch"):
+        (deploy_env["sg"] / f"stopped.{name}").write_text("")
+    result = deploy(deploy_env, "main")
+    assert result.returncode == 0, result.stderr
+    assert "already deployed" in result.stdout
+    assert trend_recorded(deploy_env) == []
 
 
 def test_trend_pair_converges_after_the_singletons_on_a_forward_deploy(

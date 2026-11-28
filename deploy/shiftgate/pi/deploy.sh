@@ -125,7 +125,8 @@ verified_deploy_image() {
 
 container_exists() { docker inspect --format '{{.Id}}' "$1" >/dev/null 2>&1; }
 
-# trend 쌍(hk 7185): 둘 다 없으면 건너뛴다(성공). 하나만 있으면 실패한다. 둘 다 있으면 그 digest 로 실행 중이어야 한다.
+# trend 쌍(hk 7185): 둘 다 없으면 건너뛴다(성공). 하나만 있으면 실패한다. 둘 다 있어도 하나라도 멈춰 있으면
+# 배포가 관리하지 않는다(swap-trend-pair.sh 도 시작하지 않는다). 둘 다 실행 중이면 그 digest 여야 한다.
 trend_pair_at() {
   local ref="$1" name present=0 rc=0
   for name in "${TREND_CONTAINERS[@]}"; do
@@ -133,6 +134,12 @@ trend_pair_at() {
   done
   if ((present == 0)); then return 0; fi
   if ((present == 1)); then printf 'trend pair incomplete: only one of %s exists\n' "${TREND_CONTAINERS[*]}" >&2; return 1; fi
+  for name in "${TREND_CONTAINERS[@]}"; do
+    if [[ "$(docker inspect --format '{{.State.Running}}' "$name" 2>/dev/null || true)" != true ]]; then
+      printf 'trend pair not running (%s): not managed by this deploy\n' "$name" >&2
+      return 0
+    fi
+  done
   for name in "${TREND_CONTAINERS[@]}"; do
     [[ "$(singleton_image "$name" 2>/dev/null || true)" == "$ref" ]] || { printf 'not at target: %s\n' "$name" >&2; rc=1; }
   done
@@ -165,8 +172,9 @@ singleton_image() {
   printf '%s\n' "$image"
 }
 
-# 세 컴포넌트가 모두 ref 의 digest 인지 확인한다. 어긋난 이름을 stderr 로 알리고 어긋남이 있으면 1.
-all_at() {
+# 핵심 컴포넌트(at-api, at-mcp, at-upbit-ws)가 모두 ref 의 digest 인지 확인한다. 어긋난 이름을 stderr 로 알리고 어긋남이 있으면 1.
+# 롤백의 분기 판단은 이것만 쓴다: trend 데모 쌍의 정지·반쪽 상태가 앱 롤백을 막거나 잘못된 방향으로 돌리면 안 된다.
+core_at() {
   local ref="$1" digest="${1#*@}" name rc=0 active
   for name in "${SHIFTGATE_SERVICES[@]}"; do
     active="$(sg_active "$name")" || { printf 'cannot read state of %s\n' "$name" >&2; rc=1; continue; }
@@ -175,6 +183,13 @@ all_at() {
   for name in "${SINGLETONS[@]}"; do
     [[ "$(singleton_image "$name" 2>/dev/null || true)" == "$ref" ]] || { printf 'not at target: %s\n' "$name" >&2; rc=1; }
   done
+  return "$rc"
+}
+
+# 핵심 컴포넌트와 trend 쌍 모두 ref 의 digest 인지 확인한다(전진 배포의 수렴 확인과 '이미 배포됨' 판정).
+all_at() {
+  local ref="$1" rc=0
+  core_at "$ref" || rc=1
   trend_pair_at "$ref" || rc=1
   return "$rc"
 }
@@ -347,14 +362,26 @@ move_shiftgate_service() {
   fi
 }
 
-converge() {
+# 핵심 컴포넌트를 ref 로 옮기고 확인한다.
+converge_core() {
   local ref="$1" mode="$2" service
   for service in "${SHIFTGATE_SERVICES[@]}"; do
     move_shiftgate_service "$service" "$ref" "$mode" || fail_stage "shiftgate $mode $service" "$?"
   done
   "$SWAP_SINGLETONS" "$ref" || fail_stage "swap-singletons" "$?"
+  core_at "$ref" || fail_stage "verify target ${ref#*@}" 1
+}
+
+# trend 데모 쌍을 ref 로 옮기고 확인한다. 실패하면 배포 단계가 실패한다(이미 옮긴 핵심 컴포넌트는 되돌리지 않는다).
+converge_trend() {
+  local ref="$1"
   "$SWAP_TREND_PAIR" "$ref" || fail_stage "swap-trend-pair" "$?"
-  all_at "$ref" || fail_stage "verify target ${ref#*@}" 1
+  trend_pair_at "$ref" || fail_stage "verify target ${ref#*@}" 1
+}
+
+converge() {
+  converge_core "$1" "$2"
+  converge_trend "$1"
 }
 
 acquire_host_lock || exit "$?"
@@ -363,12 +390,14 @@ if [[ "$ROLLBACK" == true ]]; then
   python_ok || exit 78
   marker="$(read_marker "$DEPLOYED_DIGEST_FILE")"
   is_ref "$marker" || { printf 'deployed-digest is missing or invalid; nothing to roll back to\n' >&2; exit 78; }
-  if all_at "$marker" 2>/dev/null; then
+  if core_at "$marker" 2>/dev/null; then
     previous="$(read_marker "$DEPLOYED_DIGEST_PREVIOUS_FILE")"
     is_ref "$previous" || { printf 'deployed-digest.previous is missing or invalid; no earlier complete release is recorded\n' >&2; exit 78; }
-    printf 'all components are at the recorded release; completing rollback to %s\n' "$previous" >&2
-    converge "$previous" rollback
+    printf 'all core components are at the recorded release; completing rollback to %s\n' "$previous" >&2
+    converge_core "$previous" rollback
+    # 마커를 먼저 옮긴다: 뒤의 trend 쌍 단계가 실패해도 다음 --rollback 이 핵심 컴포넌트를 다시 앞으로 밀지 않는다.
     write_marker "$previous" || fail_stage "write deployed-digest" "$?"
+    converge_trend "$previous"
     printf 'rollback OK: %s\n' "$previous"
   else
     printf 'components differ from the recorded release; converging them to %s (deployed-digest unchanged)\n' "$marker" >&2

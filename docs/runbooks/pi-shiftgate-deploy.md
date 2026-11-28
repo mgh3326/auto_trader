@@ -15,7 +15,7 @@ pi(Debian 12, aarch64)의 AT 앱 컨테이너를 `shiftgate`(https://github.com/
 - `deploy/shiftgate/pi/services.cutover.yaml` — 컷오버 1단계 전용. `services.yaml` 과 `binds` 두 줄(임시 포트 8100/8865)만 다르다.
 - `deploy/shiftgate/pi/deploy.sh <tag>` / `deploy.sh --rollback` — 일상 배포와 복구의 유일한 진입점.
 - `deploy/shiftgate/pi/swap-singletons.sh <image@digest>` — `deploy.sh` 가 부르는 싱글턴 교체(직접 부르지 않는다).
-- `deploy/shiftgate/pi/swap-trend-pair.sh <image@digest>` — `deploy.sh` 가 부르는 trend 쌍(`at-trend-demo`, `at-trend-watch`) 교체(직접 부르지 않는다). 두 컨테이너의 실행 명세(인자·env 파일·플래그)는 이 스크립트에만 있다. 준비 신호는 러너의 틱 결과 줄(`"decision_ts"`)과 감시자의 heartbeat 줄(`"verdict"`)이다. Docker health 는 쓰지 않는다: 이미지의 HEALTHCHECK 가 `localhost:8000/healthz` 를 찌르는데 러너는 HTTP 를 열지 않는다. 호스트에 쌍이 없으면 건너뛰고, 하나만 있으면 실패한다.
+- `deploy/shiftgate/pi/swap-trend-pair.sh <image@digest>` — `deploy.sh` 가 부르는 trend 쌍(`at-trend-demo`, `at-trend-watch`) 교체(직접 부르지 않는다). 두 컨테이너의 실행 명세(인자·env 파일·플래그)는 이 스크립트에만 있다. 준비 신호는 러너의 틱 결과 줄(`"decision_ts"`, 알림 이벤트나 데이터 조회 실패가 없어야 한다)과 감시자의 heartbeat 줄(`"verdict": "ok"`)이다. 러너는 SIGINT 로 멈춘다(운영자 정지로 취급되어 비정상 정지 알림이 나가지 않는다). 쌍이 정지되어 있으면 아무것도 시작하지 않고 건너뛴다. 옛 컨테이너 로그는 `-prev` 를 지우기 전에 `AT_RUN_DIR` 아래에 보관한다. Docker health 는 쓰지 않는다: 이미지의 HEALTHCHECK 가 `localhost:8000/healthz` 를 찌르는데 러너는 HTTP 를 열지 않는다. 호스트에 쌍이 없으면 건너뛰고, 하나만 있으면 실패한다.
 - `deploy/shiftgate/pi/host-lock.sh` — 배포 스크립트들이 source 하는 호스트 배포 잠금.
 - `deploy/shiftgate/pi/follow.sh` + `at-follow.service` / `at-follow.timer` — 자동 배포(hk 6037, §4.1). `deploy` 태그가 새 digest 를 가리키면 스스로 다시 검증한 뒤 `deploy.sh` 로 설치한다. 설치 전 DB 백업은 없다(hk 6466) — 백업은 Dagu 일일 잡 `at-pg-backup`(매일 04:30 KST, `deploy/dagu/at-maintenance/at-pg-backup.yaml`)이 맡는다.
 

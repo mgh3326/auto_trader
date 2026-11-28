@@ -7,6 +7,7 @@ pi 호스트·docker·DB·브로커 접근 없이 돈다. 가짜 docker 는 컨�
 from __future__ import annotations
 
 import os
+import re
 import stat
 import subprocess
 from pathlib import Path
@@ -25,10 +26,10 @@ PINNED = f"{IMAGE}@sha256:{'1' * 64}"
 RUNNER = "at-trend-demo"
 WATCHER = "at-trend-watch"
 
-# 준비 신호 라인: 러너는 완료된 틱의 JSON(decision_ts 포함), 감시자는 heartbeat 기록(verdict 포함).
+# 준비 신호 라인: 러너는 완료된 틱의 JSON(decision_ts 포함), 감시자는 verdict ok 인 heartbeat 기록.
 READY_RUNNER = '{"decision_ts": 1764374400000, "decisions": [], "events": []}'
 READY_WATCHER = '{"runner_seen": true, "verdict": "ok"}'
-BLOCKED_RUNNER = '{"error_class": "RuntimeError", "event": "blocked"}'
+BLOCKED_RUNNER = '{"event": "blocked", "error_class": "RuntimeError"}'
 
 RUNNER_RUN = (
     f"run -d --name {RUNNER} --restart unless-stopped --network host "
@@ -46,6 +47,7 @@ WATCHER_RUN = (
     f"{PINNED} python -m scripts.binance_trend_heartbeat_watch --loop --miss-minutes 10 "
     "--poll-seconds 60"
 )
+RUNNER_KILL = f"kill --signal INT {RUNNER}"
 
 FAKE_DOCKER = r"""#!/usr/bin/env bash
 S="$FAKE_STATE"
@@ -64,6 +66,10 @@ case "$cmd" in
     name="${@: -1}"
     [[ "${FAKE_STOP_FAIL:-}" != "$name" ]] || exit 1
     echo false > "$S/r/$name" ;;
+  kill)
+    name="${@: -1}"
+    [[ "${FAKE_STOP_FAIL:-}" != "$name" ]] || exit 1
+    echo false > "$S/r/$name" ;;
   rename)
     [[ -f "$S/c/$1" ]] || exit 1
     mv "$S/c/$1" "$S/c/$2"; mv "$S/r/$1" "$S/r/$2"; mv "$S/i/$1" "$S/i/$2"; mv "$S/l/$1" "$S/l/$2" ;;
@@ -78,6 +84,7 @@ case "$cmd" in
     echo true > "$S/r/$name" ;;
   logs)
     name="${@: -1}"
+    [[ "${FAKE_LOGS_FAIL:-}" != "$name" ]] || exit 1
     cat "$S/l/$name" 2>/dev/null ;;
   run)
     name=""; prev=""; image=""
@@ -179,17 +186,22 @@ def last_index_of(log: list[str], line: str) -> int:
     return matches[-1]
 
 
-# --- 쌍이 없을 때·하나만 있을 때 ---------------------------------------------------------------
+def mutating(log: list[str]) -> list[str]:
+    return [
+        line
+        for line in log
+        if line.startswith(("stop", "kill", "rename", "run", "start", "rm"))
+    ]
+
+
+# --- 쌍이 없을 때·하나만 있을 때·멈춰 있을 때 ------------------------------------------------------
 
 
 def test_absent_pair_is_skipped_without_error_and_logged(host: dict) -> None:
     result = swap(host, PINNED)
     assert result.returncode == 0, result.stderr
     assert "absent" in result.stdout and "skipped" in result.stdout
-    assert not any(
-        line.startswith(("stop", "rename", "run", "start", "rm"))
-        for line in calls(host)
-    )
+    assert mutating(calls(host)) == []
 
 
 def test_only_one_container_present_fails_loudly_and_changes_nothing(
@@ -199,9 +211,7 @@ def test_only_one_container_present_fails_loudly_and_changes_nothing(
     result = swap(host, PINNED)
     assert result.returncode == 1
     assert "incomplete" in result.stderr and "half pair" in result.stderr
-    assert not any(
-        line.startswith(("stop", "rename", "run", "start")) for line in calls(host)
-    )
+    assert mutating(calls(host)) == []
     assert exists(host, RUNNER) and image_of(host, RUNNER) == OLD
 
 
@@ -209,17 +219,40 @@ def test_watcher_only_present_also_fails_loudly(host: dict) -> None:
     seed(host, WATCHER, OLD)
     result = swap(host, PINNED)
     assert result.returncode == 1
-    assert not any(line.startswith(("stop", "run")) for line in calls(host))
+    assert mutating(calls(host)) == []
 
 
-def test_interrupted_layout_with_only_backup_refuses_with_recovery_hint(
-    host: dict,
-) -> None:
+def test_a_stopped_pair_is_never_started_or_swapped(host: dict) -> None:
+    """Operator-stopped or retired-but-kept containers must stay off: the deploy never starts an order sender."""
+    seed(host, RUNNER, OLD, running=False)
+    seed(host, WATCHER, OLD, running=False)
+    result = swap(host, PINNED)
+    assert result.returncode == 0, result.stderr
+    assert "not running" in result.stdout and "not started" in result.stdout
+    assert mutating(calls(host)) == []
+    assert not running(host, RUNNER) and not running(host, WATCHER)
+
+
+def test_one_stopped_container_also_means_the_pair_is_left_alone(host: dict) -> None:
+    seed(host, RUNNER, OLD, running=True)
+    seed(host, WATCHER, OLD, running=False)
+    result = swap(host, PINNED)
+    assert result.returncode == 0, result.stderr
+    assert mutating(calls(host)) == []
+    assert not running(host, WATCHER)
+
+
+def test_leftover_prev_refuses_before_touching_anything(host: dict) -> None:
+    """A -prev left by an interrupted or unfinished swap may hold the only copy of its logs."""
+    seed(host, RUNNER, PINNED)
+    seed(host, WATCHER, PINNED)
     seed(host, f"{RUNNER}-prev", OLD, running=False)
     result = swap(host, PINNED)
     assert result.returncode == 1
-    assert f"docker rename {RUNNER}-prev {RUNNER}" in result.stderr
-    assert not any(line.startswith("run ") for line in calls(host))
+    assert "interrupted or unfinished" in result.stderr
+    assert "docker rename" in result.stderr and "docker logs" in result.stderr
+    assert mutating(calls(host)) == []
+    assert exists(host, f"{RUNNER}-prev")
 
 
 # --- 정상 교체: 순서와 실행 명세 -----------------------------------------------------------------
@@ -233,13 +266,9 @@ def test_forward_swap_runs_the_acceptance_order_with_the_exact_run_spec(
     result = swap(host, PINNED)
     assert result.returncode == 0, result.stderr
     log = calls(host)
-    # 1 감시자 정지 → 2 러너 정지 → 3 두 옛 컨테이너 보관
-    assert index_of(log, f"stop -t 60 {WATCHER}") < index_of(
-        log, f"stop -t 60 {RUNNER}"
-    )
-    assert index_of(log, f"stop -t 60 {RUNNER}") < index_of(
-        log, f"rename {RUNNER} {RUNNER}-prev"
-    )
+    # 1 감시자 정지 → 2 러너를 SIGINT 로 정지 → 3 두 옛 컨테이너 보관
+    assert index_of(log, f"stop -t 60 {WATCHER}") < index_of(log, RUNNER_KILL)
+    assert index_of(log, RUNNER_KILL) < index_of(log, f"rename {RUNNER} {RUNNER}-prev")
     assert index_of(log, f"rename {RUNNER} {RUNNER}-prev") < index_of(
         log, f"rename {WATCHER} {WATCHER}-prev"
     )
@@ -248,19 +277,84 @@ def test_forward_swap_runs_the_acceptance_order_with_the_exact_run_spec(
     assert index_of(log, WATCHER_RUN) < last_index_of(
         log, f"rm -f {RUNNER}-prev {WATCHER}-prev"
     )
+    # SIGTERM 으로 러너를 멈추지 않는다(비정상 정지 알림을 피한다).
+    assert f"stop -t 60 {RUNNER}" not in log
     assert image_of(host, RUNNER) == PINNED and image_of(host, WATCHER) == PINNED
     assert running(host, RUNNER) and running(host, WATCHER)
     assert not exists(host, f"{RUNNER}-prev") and not exists(host, f"{WATCHER}-prev")
     assert "trend pair swapped" in result.stdout
 
 
+def test_old_container_logs_are_kept_before_the_old_containers_are_removed(
+    host: dict,
+) -> None:
+    seed(host, RUNNER, OLD, log="old runner tick history")
+    seed(host, WATCHER, OLD, log="old watcher heartbeats")
+    result = swap(host, PINNED)
+    assert result.returncode == 0, result.stderr
+    kept = sorted(host["run"].glob("trend-old-at-trend-demo-prev-*.log"))
+    assert kept, list(host["run"].iterdir())
+    assert "old runner tick history" in kept[0].read_text()
+    assert oct(kept[0].stat().st_mode & 0o777) == "0o600"
+
+
+def test_old_logs_that_cannot_be_saved_keep_the_old_containers(host: dict) -> None:
+    seed(host, RUNNER, OLD)
+    seed(host, WATCHER, OLD)
+    result = swap(host, PINNED, FAKE_LOGS_FAIL=f"{RUNNER}-prev")
+    assert result.returncode == 1
+    assert "old containers were kept" in result.stderr
+    assert exists(host, f"{RUNNER}-prev") and exists(host, f"{WATCHER}-prev")
+    assert running(host, RUNNER) and image_of(host, RUNNER) == PINNED
+
+
 def test_runner_is_started_only_after_its_first_tick_is_visible(host: dict) -> None:
-    """The watcher is not started before the runner's tick line exists (ready = decision_ts line)."""
+    """The watcher is not started before the runner's tick line exists."""
     seed(host, RUNNER, OLD)
     seed(host, WATCHER, OLD)
     result = swap(host, PINNED, FAKE_RUNNER_LOG=BLOCKED_RUNNER)
-    assert result.returncode == 1  # 첫 틱이 blocked 뿐이면 준비되지 않은 것이다
+    assert result.returncode == 1
     assert WATCHER_RUN not in calls(host)
+
+
+# --- 첫 틱·첫 heartbeat 가 건강하지 않으면 실패한다 ---------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "tick",
+    [
+        '{"decision_ts": 1, "events": [{"detail": null, "event": "exposure_mismatch"}]}',
+        '{"decision_ts": 1, "events": [{"detail": "x", "event": "exit_position_uncertain"}]}',
+        '{"decision_ts": 1, "events": [{"detail": null, "event": "partial_entry_stop_breached"}]}',
+        '{"decision_ts": 1, "decisions": [{"detail": "x", "reason": "data_fetch_failed", "symbol": "BTCUSDT"}]}',
+        '{"decision_ts": 1, "events": [{"detail": "conflict_week_limit_reached", "event": "entry_refused"}]}',
+    ],
+)
+def test_a_first_tick_with_an_alert_event_or_failed_fetch_restores_the_old_pair(
+    host: dict, tick: str
+) -> None:
+    seed(host, RUNNER, OLD)
+    seed(host, WATCHER, OLD)
+    result = swap(host, PINNED, FAKE_RUNNER_LOG=tick)
+    assert result.returncode == 1
+    assert "alert event or a failed data fetch" in result.stderr
+    assert WATCHER_RUN not in calls(host)
+    assert image_of(host, RUNNER) == OLD and running(host, RUNNER)
+    assert image_of(host, WATCHER) == OLD and running(host, WATCHER)
+
+
+def test_a_watcher_that_is_not_verdict_ok_is_never_accepted(host: dict) -> None:
+    """unreadable / absent / missed are not the ready state: the old pair comes back."""
+    for verdict in ("unreadable", "absent", "missed"):
+        seed(host, RUNNER, OLD)
+        seed(host, WATCHER, OLD)
+        bad = f'{{"runner_seen": false, "verdict": "{verdict}"}}'
+        result = swap(host, PINNED, FAKE_WATCHER_LOG=bad)
+        assert result.returncode == 1, verdict
+        assert image_of(host, WATCHER) == OLD and running(host, WATCHER), verdict
+        assert image_of(host, RUNNER) == OLD and running(host, RUNNER), verdict
+        for name in (RUNNER, WATCHER):
+            (host["state"] / "c" / f"{name}-prev").unlink(missing_ok=True)
 
 
 # --- 복원 -------------------------------------------------------------------------------------
@@ -274,14 +368,23 @@ def test_runner_never_ticks_restores_old_pair_in_reverse_order(host: dict) -> No
     log = calls(host)
     assert RUNNER_RUN in log
     assert WATCHER_RUN not in log  # 새 감시자는 띄우지 않았다
-    # 복원 순서: 러너 먼저(새 것 제거 → 옛 것 되돌림), 그 다음 감시자
-    restore_runner = index_of(log, f"rm -f {RUNNER}")
-    restore_watcher_first = log.index(f"rename {WATCHER}-prev {WATCHER}")
-    assert restore_runner < restore_watcher_first
+    # 복원 순서: 새 러너를 정지한 뒤 제거하고 옛 러너를 되돌린 다음에 감시자를 되돌린다.
+    assert index_of(log, f"rm -f {RUNNER}") < index_of(
+        log, f"rename {WATCHER}-prev {WATCHER}"
+    )
     assert image_of(host, RUNNER) == OLD and running(host, RUNNER)
     assert image_of(host, WATCHER) == OLD and running(host, WATCHER)
     assert not exists(host, f"{RUNNER}-prev") and not exists(host, f"{WATCHER}-prev")
     assert list(host["run"].glob(f"swap-failure-{RUNNER}-*.log"))  # 실패 로그 보존
+
+
+def test_the_new_runner_is_stopped_with_sigint_before_it_is_removed(host: dict) -> None:
+    seed(host, RUNNER, OLD)
+    seed(host, WATCHER, OLD)
+    swap(host, PINNED, FAKE_RUNNER_LOG=BLOCKED_RUNNER)
+    log = calls(host)
+    assert log.count(RUNNER_KILL) == 2  # 옛 러너 정지 + 실패한 새 러너 정지
+    assert index_of(log, f"rm -f {RUNNER}") > index_of(log, RUNNER_RUN)
 
 
 def test_watcher_never_heartbeats_restores_both_and_removes_new_watcher(
@@ -326,7 +429,7 @@ def test_pair_already_at_the_image_is_skipped(host: dict) -> None:
     result = swap(host, PINNED)
     assert result.returncode == 0, result.stderr
     assert "already at image" in result.stdout
-    assert not any(line.startswith(("stop", "run", "rename")) for line in calls(host))
+    assert mutating(calls(host)) == []
 
 
 def test_a_partly_current_pair_is_swapped_as_a_whole(host: dict) -> None:
@@ -389,6 +492,19 @@ def test_script_never_touches_machine_id_or_host_pid_or_the_worker() -> None:
     assert "at-worker" not in text
 
 
+def test_unhealthy_tick_vocabulary_matches_the_runner_alert_vocabulary() -> None:
+    """The first-tick check must name every event the runner alerts on (control.classify_event)."""
+    from app.services.brokers.binance.trend import control
+
+    text = SWAP_TREND.read_text()
+    match = re.search(r"UNHEALTHY_TICK_PATTERN='\"event\": \"\(([^)]*)\)\"", text)
+    assert match, "pattern not found"
+    names = set(match.group(1).split("|")) - {"[a-z_]*_uncertain"}
+    expected = set(control._ALERT_EVENTS) | set(control._ABORTED_EVENTS)
+    assert expected <= names, expected - names
+    assert "[a-z_]*_uncertain" in match.group(1)  # *_uncertain 은 접미사 규칙
+
+
 def test_script_is_the_only_place_that_names_the_trend_run_spec() -> None:
     code = [
         line
@@ -405,6 +521,12 @@ def test_deploy_wires_the_pair_into_converge_and_the_convergence_check() -> None
     assert "readonly TREND_CONTAINERS=(at-trend-demo at-trend-watch)" in text
     assert '"$SWAP_TREND_PAIR" "$ref" || fail_stage "swap-trend-pair" "$?"' in text
     assert 'trend_pair_at "$ref" || rc=1' in text
+
+
+def test_rollback_chooses_its_branch_on_core_components_only() -> None:
+    text = DEPLOY_SH.read_text()
+    assert 'if core_at "$marker" 2>/dev/null; then' in text
+    assert 'all_at "$marker"' not in text
 
 
 def test_runbook_names_the_pair_and_installs_the_script() -> None:
