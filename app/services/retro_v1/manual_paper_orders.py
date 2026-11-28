@@ -55,8 +55,10 @@ from app.services.retro_v1.envelope import (
 VENUE_CURRENCY = {"alpaca_paper": "USD", "alpaca_paper_crypto": "USD"}
 #: The manual submit keys (economics-only, see module docstring).
 MANUAL_KEY_PREFIXES = ("rob73-", "rob74-crypto-")
-#: Execution rows only: plan, preview and validation rows are not orders.
-EXECUTION_RECORD_KIND = "execution"
+#: Order rows only: plan, preview and validation rows are not orders. A final
+#: reconcile flips the order's execution row to ``reconcile`` in place
+#: (``AlpacaPaperLedgerService.record_final_reconcile``), so both kinds are orders.
+ORDER_RECORD_KINDS = ("execution", "reconcile")
 #: The one explicit link a sell can carry (preview payload key).
 LINK_KEY = "source_buy_client_order_id"
 _ZERO = Decimal("0")
@@ -67,9 +69,14 @@ def _venue_of(row: Any) -> str | None:
         return None
     if not str(row.client_order_id or "").startswith(MANUAL_KEY_PREFIXES):
         return None
-    if row.record_kind != EXECUTION_RECORD_KIND or row.broker != "alpaca":
+    if row.record_kind not in ORDER_RECORD_KINDS or row.broker != "alpaca":
         return None
     return row.account_mode
+
+
+def _has_repeated_order_key(rows: list[Any]) -> bool:
+    keys = [(row.account_mode, row.client_order_id) for row in rows]
+    return len(keys) != len(set(keys))
 
 
 def _wanted_venues(venue: str | None) -> tuple[str, ...]:
@@ -242,7 +249,7 @@ async def read_manual_paper_orders(
             stmt = (
                 select(order)
                 .where(
-                    order.record_kind == EXECUTION_RECORD_KIND,
+                    order.record_kind.in_(ORDER_RECORD_KINDS),
                     order.broker == "alpaca",
                     order.account_mode.in_(accounts),
                     or_(
@@ -270,6 +277,13 @@ async def read_manual_paper_orders(
         if complete
         else []
     )
+    if _has_repeated_order_key(manual):
+        # An execution row re-inserted after a final-reconcile flip shares the key
+        # with the flipped row, and the key is the only link a sell has. The
+        # population cannot be told apart, so none of it is presented as complete.
+        unknowns.note("source.alpaca_paper_order_ledger", "incomplete_evidence")
+        complete = False
+        manual = []
     pairs = _resolve_pairs(manual)
     manual.sort(key=lambda row: (row.created_at, row.id))
     rows: list[Row] = [_order_row(row, pairs[row.id]) for row in manual]

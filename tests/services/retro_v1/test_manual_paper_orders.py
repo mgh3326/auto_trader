@@ -318,6 +318,36 @@ async def test_pagination_pages_the_population_and_rejects_a_foreign_cursor():
 
 
 @pytest.mark.asyncio
+async def test_a_final_reconciled_order_stays_listed():
+    # record_final_reconcile flips the execution row to record_kind=reconcile in place.
+    flipped = order(
+        85, BUY_COID, record_kind="reconcile", lifecycle_state="final_reconciled"
+    )
+    response = await read_manual_paper_orders(FakeSession({ROUTE: [flipped]}))
+    validate(response, "ManualPaperOrdersResponse")
+    assert response["total"] == 1
+    (row,) = response["data"]
+    assert row["lifecycle_state"] == "final_reconciled"
+    assert row["order_ref"] == make_ref("manual_order", BUY_COID)
+
+
+@pytest.mark.asyncio
+async def test_a_key_shared_by_two_rows_is_incomplete_not_guessed():
+    flipped = order(
+        85, BUY_COID, record_kind="reconcile", lifecycle_state="final_reconciled"
+    )
+    reinserted = order(86, BUY_COID)
+    response = await read_manual_paper_orders(
+        FakeSession({ROUTE: [flipped, reinserted]})
+    )
+    validate(response, "ManualPaperOrdersResponse")
+    assert response["total"] is None
+    assert response["data"] == []
+    fields = {(u["field"], u["reason"]) for u in response["unknowns"]}
+    assert ("source.alpaca_paper_order_ledger", "incomplete_evidence") in fields
+
+
+@pytest.mark.asyncio
 async def test_empty_population_is_a_real_zero():
     response = await read_manual_paper_orders(FakeSession({ROUTE: []}))
     validate(response, "ManualPaperOrdersResponse")
