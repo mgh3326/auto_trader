@@ -347,6 +347,8 @@ tests/services/strategy_sleeves/test_attribution.py
 tests/services/strategy_sleeves/test_attribution_kiwoom.py
 tests/services/strategy_sleeves/test_book.py
 tests/services/test_alpaca_paper_ledger_claim.py
+tests/services/test_alpaca_paper_ledger_qty_precision.py
+tests/services/test_alpaca_paper_ledger_qty_precision_db.py
 tests/services/test_alpaca_paper_ledger_service.py
 tests/services/test_alpaca_paper_order_application.py
 tests/services/test_alpaca_paper_reconcile_guard.py

@@ -1230,7 +1230,7 @@ class AlpacaPaperOrderLedger(Base):
     settlement_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True))
 
     # ROB-90: signed quantity effect (buy positive, sell negative, preview/validation null)
-    qty_delta: Mapped[float | None] = mapped_column(Numeric(20, 8))
+    qty_delta: Mapped[Decimal | None] = mapped_column(Numeric(38, 18))
 
     # Signal provenance (kept separate from execution)
     signal_symbol: Mapped[str | None] = mapped_column(Text)
@@ -1254,9 +1254,9 @@ class AlpacaPaperOrderLedger(Base):
     side: Mapped[str] = mapped_column(Text, nullable=False)
     order_type: Mapped[str] = mapped_column(Text, nullable=False, default="limit")
     time_in_force: Mapped[str | None] = mapped_column(Text)
-    requested_qty: Mapped[float | None] = mapped_column(Numeric(20, 8))
+    requested_qty: Mapped[Decimal | None] = mapped_column(Numeric(38, 18))
     requested_notional: Mapped[float | None] = mapped_column(Numeric(20, 4))
-    requested_price: Mapped[float | None] = mapped_column(Numeric(20, 8))
+    requested_price: Mapped[Decimal | None] = mapped_column(Numeric(38, 18))
     currency: Mapped[str] = mapped_column(Text, nullable=False, default="USD")
 
     # Sanitized event payloads
@@ -1267,8 +1267,8 @@ class AlpacaPaperOrderLedger(Base):
     broker_order_id: Mapped[str | None] = mapped_column(Text)
     submitted_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True))
     order_status: Mapped[str | None] = mapped_column(Text)
-    filled_qty: Mapped[float | None] = mapped_column(Numeric(20, 8))
-    filled_avg_price: Mapped[float | None] = mapped_column(Numeric(20, 8))
+    filled_qty: Mapped[Decimal | None] = mapped_column(Numeric(38, 18))
+    filled_avg_price: Mapped[Decimal | None] = mapped_column(Numeric(38, 18))
 
     # Cancel tracking
     cancel_status: Mapped[str | None] = mapped_column(Text)
