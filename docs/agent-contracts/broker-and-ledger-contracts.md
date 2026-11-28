@@ -74,6 +74,8 @@ paper endpoint·예상 계정 검증·기본 비활성·호출별 confirm은 유
 
 **주의**: 서비스는 브로커 mutation 없음. 직접 SQL INSERT/UPDATE/DELETE 금지.
 
+**수량·가격 정밀도 (hk 7195)**: `requested_qty`, `requested_price`, `filled_qty`, `filled_avg_price`, `qty_delta`는 `Numeric(38, 18)`이다(마이그레이션 `20261129_hk7195_alpaca_qty_scale`, 추가형; 이전 `Numeric(20, 8)`은 Alpaca 암호화폐의 9자리 소수를 잘랐다 — 2026-11-29 페이퍼 매도 0.000698249 BTC가 0.00069825로 저장됨). `requested_notional`은 금액이라 `Numeric(20, 4)`로 그대로다. 쓰는 경로(`claim_submit`·`record_submit`·`record_status`·`record_close`·`record_final_reconcile`과 그 호출자 — 주문 응용 계층의 preview, 재대사 서비스의 `_book_transition`)는 브로커 값을 `Decimal(str(...))`로만 받아 정확한 십진 문자열로 저장하며 float을 거치지 않는다. 체결 판정의 수량 비교도 Decimal이다. 이전에 잘린 행은 저장된 그대로 두며 소급 보정하지 않는다. downgrade는 이 다섯 열에 8자리를 넘는 값이나 `Numeric(20, 8)`이 담을 수 없는 크기의 행이 하나라도 있으면 거부한다.
+
 **Alpaca paper crypto 청산 수량 (hk 6784; 2026-11-27 범위)**: 청산 크기는 proven `net_received_qty`가 있으면 사용하고, 없으면 `floor_to_increment(gross_filled_qty * (1 - 0.0025))`로 보수적으로 계산한다. `qty_available`은 주문 전송 상한이다. 가용량이 wanted 수량보다 작으면 그 실행에서는 주문을 보내지 않고 `broker_qty_unavailable`을 보고한다. episode 잔량은 계좌 가용량으로 덮어쓰지 않으며, proven sell fills만 잔량에서 차감한다. 같은 실행에서 생성되거나 재개한 leg도 기존 처리 규칙을 따른다. 수수료 귀속·ledger fee writes/backfill과 fee-derived net P&L은 hk 6890으로 이관됐다.
 
 **Alpaca paper 프리·애프터 모의 제출 — `extended_hours` (hk 6497)**: `alpaca_paper_preview_order`와

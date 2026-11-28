@@ -26,6 +26,7 @@ from zoneinfo import ZoneInfo
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.market_events.taxonomy import OPT_IN_CATEGORIES
 from app.services.spike_attribution.attribute import rule_eligibility
 from app.services.spike_attribution.contract import (
     ELIGIBILITY_JUDGED_NOT_RELEVANT,
@@ -406,6 +407,7 @@ async def _load_market_event_evidence(
         FROM market_events
         WHERE event_date BETWEEN :lo AND :hi
           AND market = :market
+          AND category <> ALL(CAST(:opt_in AS text[]))
           AND (
                 symbol = :symbol
              OR (
@@ -425,6 +427,7 @@ async def _load_market_event_evidence(
                 "market": event.market,
                 "symbol": event.symbol,
                 "names": list(names),
+                "opt_in": sorted(OPT_IN_CATEGORIES),
             },
         )
     ).all()
