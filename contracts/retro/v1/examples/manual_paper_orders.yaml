@@ -1,0 +1,97 @@
+# Synthetic values shaped like two manual paper ledger rows (buy then sell, both
+# filled). Quantities are stored at the post-hk 7195 scale, Numeric(38,18).
+operation: manual_paper_orders
+request:
+  path: /trading/api/retro/v1/manual_paper_orders
+  query:
+    venue: alpaca_paper_crypto
+status: 200
+response:
+  as_of: '2026-01-06T00:00:00Z'
+  data_as_of: '2026-01-05T14:31:00Z'
+  timezone: KST
+  total: 2
+  truncated: false
+  limit: 100
+  cursor: null
+  next_cursor: null
+  unknowns:
+  - field: data.0.requested_notional
+    reason: not_applicable
+  - field: data.0.broker_fill_time
+    reason: not_recorded
+  - field: data.0.broker_fill_time_basis
+    reason: not_recorded
+  - field: data.0.fee
+    reason: not_recorded
+  - field: data.0.net_pnl
+    reason: not_recorded
+  - field: data.0.paired_order_ref
+    reason: not_applicable
+  - field: data.0.gross_price_pnl
+    reason: not_applicable
+  - field: data.1.requested_notional
+    reason: not_applicable
+  - field: data.1.broker_fill_time
+    reason: not_recorded
+  - field: data.1.broker_fill_time_basis
+    reason: not_recorded
+  - field: data.1.fee
+    reason: not_recorded
+  - field: data.1.net_pnl
+    reason: not_recorded
+  - field: data.1.paired_order_ref
+    reason: not_applicable
+  - field: data.1.gross_price_pnl
+    reason: not_applicable
+  data:
+  - order_ref: manual_order-3f9c1a7e02b4d86e5a10
+    venue: alpaca_paper_crypto
+    symbol: BTC/USD
+    side: buy
+    mode: mock
+    basis: recorded
+    lifecycle_state: filled
+    currency: USD
+    unit: currency
+    broker_order_bound: true
+    requested_quantity: '0.20000000'
+    requested_notional: null
+    filled_quantity: '0.20000000'
+    average_fill_price: '64000.12345678'
+    submitted_at: '2026-01-05T14:29:00Z'
+    broker_fill_time: null
+    broker_fill_time_basis: null
+    fee: null
+    fee_reason: fee_unverified
+    net_pnl: null
+    net_pnl_reason: fee_unverified
+    pair_state: unpaired
+    pair_reason: unpaired_manual_order
+    paired_order_ref: null
+    gross_price_pnl: null
+  - order_ref: manual_order-8b2e5d10c7f3a96b4e21
+    venue: alpaca_paper_crypto
+    symbol: BTC/USD
+    side: sell
+    mode: mock
+    basis: recorded
+    lifecycle_state: filled
+    currency: USD
+    unit: currency
+    broker_order_bound: true
+    requested_quantity: '0.123456789'
+    requested_notional: null
+    filled_quantity: '0.123456789'
+    average_fill_price: '64100.00000001'
+    submitted_at: '2026-01-05T14:31:00Z'
+    broker_fill_time: null
+    broker_fill_time_basis: null
+    fee: null
+    fee_reason: fee_unverified
+    net_pnl: null
+    net_pnl_reason: fee_unverified
+    pair_state: unpaired
+    pair_reason: unpaired_manual_order
+    paired_order_ref: null
+    gross_price_pnl: null
