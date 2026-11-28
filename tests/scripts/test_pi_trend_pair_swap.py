@@ -238,16 +238,18 @@ def test_a_stopped_pair_is_never_started_or_swapped(host: dict) -> None:
     seed(host, WATCHER, OLD, running=False)
     result = swap(host, PINNED)
     assert result.returncode == 0, result.stderr
-    assert "not running" in result.stdout and "not started" in result.stdout
+    assert "stopped" in result.stdout and "not started" in result.stdout
     assert mutating(calls(host)) == []
     assert not running(host, RUNNER) and not running(host, WATCHER)
 
 
-def test_one_stopped_container_also_means_the_pair_is_left_alone(host: dict) -> None:
+def test_a_mixed_pair_is_refused_and_never_started_or_swapped(host: dict) -> None:
+    """One running and one stopped is a state for the operator: neither skipped silently nor restarted."""
     seed(host, RUNNER, OLD, running=True)
     seed(host, WATCHER, OLD, running=False)
     result = swap(host, PINNED)
-    assert result.returncode == 0, result.stderr
+    assert result.returncode == 1
+    assert "mixed" in result.stderr
     assert mutating(calls(host)) == []
     assert not running(host, WATCHER)
 
@@ -442,6 +444,20 @@ def test_restore_decides_from_live_state_not_only_from_bookkeeping() -> None:
     text = SWAP_TREND.read_text()
     restore = text[text.index("restore_one() {") : text.index("restore_pair() {")]
     assert 'exists "$prev"' in restore
+
+
+def test_a_restore_that_cannot_restore_the_runner_stops_the_new_watcher_and_says_so(
+    host: dict,
+) -> None:
+    """The new watcher started before the failure: the restore stops it instead of leaving it monitoring an unverified runner."""
+    seed(host, RUNNER, OLD)
+    seed(host, WATCHER, OLD)
+    result = swap(
+        host, PINNED, FAKE_WATCHER_LOG=BLOCKED_RUNNER, FAKE_NEW_STOP_FAIL=RUNNER
+    )
+    assert result.returncode == 1
+    assert "the new watcher was stopped too" in result.stderr
+    assert not running(host, WATCHER)
 
 
 @pytest.mark.parametrize("gate_rc", [1, 2])

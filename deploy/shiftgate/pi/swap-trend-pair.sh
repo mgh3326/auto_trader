@@ -201,7 +201,16 @@ restore_one() {
 # (감시자가 정체를 모르는 러너를 감시하게 두지 않는다).
 restore_pair() {
   if ! restore_one "$RUNNER"; then
-    printf 'the runner could not be restored: the watcher stays stopped; check %s by hand before anything else\n' "$RUNNER" >&2
+    # 감시자가 이미 새로 떠 있었다면 그것도 멈춘다. 그렇지 않으면 정체 모를 러너를 감시하며 돌게 된다.
+    if [[ "$STARTED" == *" ${WATCHER} "* ]] && is_running "$WATCHER"; then
+      if stop_watcher; then
+        printf 'the runner could not be restored; the new watcher was stopped too. Check %s by hand before anything else\n' "$RUNNER" >&2
+      else
+        printf 'the runner could not be restored, and the new watcher %s is still running; stop it by hand\n' "$WATCHER" >&2
+      fi
+    else
+      printf 'the runner could not be restored: the watcher stays stopped; check %s by hand before anything else\n' "$RUNNER" >&2
+    fi
     return 1
   fi
   restore_one "$WATCHER"
@@ -244,10 +253,15 @@ if ! exists "$RUNNER" || ! exists "$WATCHER"; then
     "$RUNNER" "$(exists "$RUNNER" && echo yes || echo no)" "$WATCHER" "$(exists "$WATCHER" && echo yes || echo no)" >&2
   exit 1
 fi
-if ! is_running "$RUNNER" || ! is_running "$WATCHER"; then
-  printf 'trend pair not running (%s running=%s, %s running=%s); not started and not swapped\n' \
-    "$RUNNER" "$(is_running "$RUNNER" && echo yes || echo no)" "$WATCHER" "$(is_running "$WATCHER" && echo yes || echo no)"
+if ! is_running "$RUNNER" && ! is_running "$WATCHER"; then
+  printf 'trend pair stopped (both containers are down); not started and not swapped\n'
   exit 0
+fi
+if ! is_running "$RUNNER" || ! is_running "$WATCHER"; then
+  # 한쪽만 도는 상태는 운영자가 판단해야 한다: 주문을 보내는 러너를 조용히 건너뛰거나 되살리지 않는다.
+  printf 'trend pair is mixed (%s running=%s, %s running=%s); refusing. Resolve it by hand.\n' \
+    "$RUNNER" "$(is_running "$RUNNER" && echo yes || echo no)" "$WATCHER" "$(is_running "$WATCHER" && echo yes || echo no)" >&2
+  exit 1
 fi
 if at_image "$RUNNER" && at_image "$WATCHER"; then
   printf 'trend pair already at image, skipped: %s\n' "$IMAGE"

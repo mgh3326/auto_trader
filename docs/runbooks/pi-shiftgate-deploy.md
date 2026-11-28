@@ -294,7 +294,9 @@ GitHub 인증 없는 읽기는 시간당 60회 한도다. follow.sh 는 digest �
 /root/at-run/shiftgate-pi/deploy.sh --abandon-pending-rollback "<사유>"
 ```
 
-핵심 컴포넌트(`at-api`, `at-mcp`, `at-upbit-ws`)가 이미 대기 목표에 있을 때만 동작한다(아니면 거부한다). 목표를 `deployed-digest` 로 기록하고 대기 파일을 지운다. **trend 쌍은 수렴시키지 않는다**: 출력된 쌍 상태를 운영자가 직접 확인하고 처리한 뒤에만 믿는다. 파일을 손으로 지우는 것과 달리 이 명령은 마커를 함께 맞춘다.
+핵심 컴포넌트(`at-api`, `at-mcp`, `at-upbit-ws`)가 이미 대기 목표에 있을 때만 동작한다(아니면 거부한다). 목표를 `deployed-digest` 로 기록하고 대기 파일을 지운다. **trend 쌍은 수렴시키지 않는다**: 출력된 쌍 상태를 운영자가 직접 확인하고 처리한 뒤에만 믿는다. 파일을 손으로 지우는 것과 달리 이 명령은 마커를 함께 맞춘다. 버린 릴리스는 `.previous` 에서도 지운다: 그 뒤 평범한 `--rollback` 은 `no earlier complete release is recorded` 로 거부된다.
+
+**trend 쌍 상태 확인과 trend 없는 롤백.** `deploy.sh --status` 는 쌍 상태를 닫힌 집합(`absent`, `leftover`, `incomplete`, `stopped`, `mixed`, `running_at_target`, `running_other`, `running`)으로 출력하고 모드별 판정(forward·rollback·marker)을 함께 보여 준다(읽기 전용). `deploy.sh --rollback --without-trend` 는 trend 쌍을 건드리지 않고 핵심 컴포넌트만 롤백 목표로 옮긴다. 쌍이 멈춰 있거나 어긋나 롤백이 막힐 때 쓴다. 출력된 쌍 상태를 확인하고 쌍은 운영자가 따로 처리한다.
 
 - 어떤 컴포넌트가 그 digest 와 다르면(전진 배포가 중간에 실패한 경우) **다른 컴포넌트만** 그 digest 로 되돌린다. 보관된 이전 색이 그 digest 이면 pull 없이 `shiftgate rollback`, 아니면 그 digest 로 `shiftgate deploy`. 이미 맞는 컴포넌트와 `deployed-digest` 는 건드리지 않는다.
 - 세 컴포넌트가 모두 그 digest 이면(끝난 릴리스를 되돌릴 때) `deployed-digest.previous` 로 완결 롤백하고, 세 컴포넌트를 확인한 **뒤에** 마커를 맞바꾼다(`previous` 가 없으면 exit 78).
