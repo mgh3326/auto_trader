@@ -1152,6 +1152,120 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /trading/api/retro/v1/us_mover_causes:
+    get:
+      operationId: us_mover_causes
+      description: >-
+        Why a US mover moved, as known by as_of, for one ET session date. One row
+        per symbol x session x side that the mover observation log first captured
+        by as_of (only rows whose first receipt is at or before as_of). Causes are
+        the stored events of the same symbol: Benzinga WIIM (wiim), Benzinga Pro
+        breaking news (breaking_news) and SEC disclosures (disclosure). Benzinga
+        option activity of the session date is listed as options. A cause is in the
+        window of its mover's session or the preceding window: the provider publish
+        instant lies in [session start minus 12 hours, session end) in ET, the
+        session hours being the US calendar's. A date-only publish time is placed
+        by its ET date. A cause received after as_of is excluded and counted in
+        late_causes when its provider lower bound precedes as_of. A cause written
+        after as_of is rebuilt from the revision current at as_of when its link is
+        proven; otherwise it is unproven and makes its row unknown (a receipt-selected
+        read finds causes moved to another symbol or date by a later revision). cause_state is closed:
+        attributed (a cause received by as_of and before the capture),
+        received_after_capture (only causes received after the capture), unknown (a
+        read failed, or a cause in the window cannot be placed or received-timed),
+        none_received. No headline, payload or broker text is returned.
+      parameters:
+      - name: date
+        in: query
+        required: true
+        schema:
+          type: string
+          format: date
+      - name: as_of
+        in: query
+        required: false
+        schema:
+          type: string
+          format: date-time
+          pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?Z$
+          description: Knowledge cutoff, UTC RFC 3339, not later than the generation time. Default is the generation time. The response as_of is the generation time; the cutoff is echoed in rule_parameters.as_of_cutoff.
+      - name: symbol
+        in: query
+        required: false
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9_.:/\-]{1,32}$
+      - name: session
+        in: query
+        required: false
+        schema:
+          type: string
+          enum:
+          - us_pre
+          - us_regular
+          - us_post
+      - name: side
+        in: query
+        required: false
+        schema:
+          type: string
+          enum:
+          - up
+          - down
+          - active
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 500
+          default: 100
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9_.:\-]+$
+          maxLength: 128
+          description: Opaque; carries the cutoff of its listing, so a cursor with another as_of is invalid.
+      responses:
+        '200':
+          description: Read-only result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UsMoverCausesResponse'
+        '401':
+          description: auth_missing or auth_invalid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: scope_denied
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: feature_off
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: validation_error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: timeout, upstream_unavailable or schema_mismatch
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
 components:
   schemas:
     DecimalValue:
@@ -3441,6 +3555,232 @@ components:
         or null with count_unavailable when an event or bar read failed or was
         cut off. Page length is never total.
       unevaluatedProperties: false
+    UsMoverCauseState:
+      description: >-
+        attributed - a cause in the window was received by as_of and before the
+        capture. unknown - a read failed, or a cause in the window cannot be placed
+        in time or received-timed, and none attributed. received_after_capture -
+        only causes received after the capture. none_received - no cause in the
+        window was received by as_of.
+      type: string
+      enum:
+      - attributed
+      - received_after_capture
+      - none_received
+      - unknown
+    UsMoverCause:
+      type: object
+      additionalProperties: false
+      required:
+      - source
+      - category
+      - event_ref
+      - first_received_at
+      - received_before_capture
+      - published_precision
+      properties:
+        source:
+          type: string
+          enum:
+          - benzinga
+          - benzinga_pro
+          - sec
+        category:
+          type: string
+          enum:
+          - wiim
+          - breaking_news
+          - disclosure
+        event_ref:
+          type: string
+          pattern: ^evt-[0-9a-f]{20}$
+        published_at:
+          type: string
+          format: date-time
+          description: Provider publish instant when the precision is second or minute.
+        published_date:
+          type: string
+          format: date
+          description: Provider publish date when only the date is stored.
+        published_precision:
+          type: string
+          enum:
+          - second
+          - minute
+          - date
+        first_received_at:
+          type: string
+          format: date-time
+        received_before_capture:
+          type: boolean
+    UsMoverOption:
+      type: object
+      additionalProperties: false
+      required:
+      - category
+      - event_ref
+      - event_date
+      - first_received_at
+      properties:
+        category:
+          type: string
+          enum:
+          - option_activity
+        event_ref:
+          type: string
+          pattern: ^evt-[0-9a-f]{20}$
+        event_date:
+          type: string
+          format: date
+        published_at:
+          type: string
+          format: date-time
+        published_date:
+          type: string
+          format: date
+        published_precision:
+          type: string
+          enum:
+          - second
+          - minute
+          - date
+        first_received_at:
+          type: string
+          format: date-time
+    UsMoverRow:
+      type: object
+      additionalProperties: false
+      required:
+      - market
+      - symbol
+      - session
+      - side
+      - mover_ref
+      - first_captured_at
+      - sources
+      - best_rank
+      - change_rate
+      - dollar_volume
+      - asset_type
+      - cause_window_start
+      - cause_window_end
+      - cause_state
+      - late_causes
+      - causes
+      - options
+      properties:
+        market:
+          type: string
+          const: us
+        symbol:
+          type: string
+          pattern: ^[A-Za-z0-9_.:\-]{1,32}$
+        session:
+          type: string
+          enum:
+          - us_pre
+          - us_regular
+          - us_post
+        side:
+          type: string
+          enum:
+          - up
+          - down
+          - active
+        mover_ref:
+          type: string
+          pattern: ^mover-[0-9a-f]{20}$
+        first_captured_at:
+          type: string
+          format: date-time
+          description: First receipt of the mover row (the capture).
+        sources:
+          type: array
+          items:
+            type: string
+            pattern: ^[a-z_]{1,40}$
+        best_rank:
+          type: integer
+          minimum: 1
+          description: Best rank among the rows received by as_of.
+        change_rate:
+          $ref: '#/components/schemas/DecimalValue'
+          description: Stored change rate of the first capture.
+        dollar_volume:
+          $ref: '#/components/schemas/DecimalValue'
+          description: Stored dollar volume of the first capture.
+        asset_type:
+          type:
+          - string
+          - 'null'
+          enum:
+          - common_stock
+          - etf
+          - leveraged_etf
+          - right_or_warrant
+          - unknown
+          - null
+        cause_window_start:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: Session start minus the 12 hour lookback; null when the session hours are unknown.
+        cause_window_end:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: Session end; null when the session hours are unknown.
+        cause_state:
+          $ref: '#/components/schemas/UsMoverCauseState'
+        late_causes:
+          type: integer
+          minimum: 0
+          description: Retro-only count of causes received after as_of whose provider time precedes it. It never changes cause_state or causes[] and is not a scoring input.
+        causes:
+          type: array
+          items:
+            $ref: '#/components/schemas/UsMoverCause'
+        options:
+          type: array
+          items:
+            $ref: '#/components/schemas/UsMoverOption'
+    UsMoverCausesRule:
+      description: The inputs of the cause window used for this response.
+      type: object
+      additionalProperties: false
+      required:
+      - session_date
+      - as_of_cutoff
+      - cause_lookback_hours
+      properties:
+        session_date:
+          type: string
+          format: date
+        as_of_cutoff:
+          type: string
+          format: date-time
+          description: The knowledge cutoff that the rows were judged at.
+        cause_lookback_hours:
+          type: integer
+          const: 12
+    UsMoverCausesResponse:
+      allOf:
+      - $ref: '#/components/schemas/Envelope'
+      - type: object
+        required:
+        - data
+        - rule_parameters
+        properties:
+          data:
+            type: array
+            items:
+              $ref: '#/components/schemas/UsMoverRow'
+          rule_parameters:
+            $ref: '#/components/schemas/UsMoverCausesRule'
+      description: total counts every mover row before pagination, or null with
+        count_unavailable when a source read failed or was cut off.
   securitySchemes:
     RetroReadToken:
       type: apiKey

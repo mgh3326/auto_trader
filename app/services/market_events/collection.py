@@ -37,6 +37,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.market_events import MarketEventIngestionPartition
 from app.services.market_events.expected_sources import EXPECTED_SOURCES
 from app.services.market_events.session_calendar import trading_session_status
+from app.services.market_events.taxonomy import OPT_IN_CATEGORIES
 
 MAX_GAPS: Final = 200
 #: Longest operator-read window, inclusive of both ends: the day-by-day scan is
@@ -190,7 +191,13 @@ def partition_statements(
 ) -> tuple[Select[Any], Select[Any]]:
     """``(window rows, newest collected date per source)`` — SELECTs only."""
     p = MarketEventIngestionPartition
-    scope = (p.market == market, p.source.in_(names))
+    scope = (
+        p.market == market,
+        p.source.in_(names),
+        # An opt-in category's partitions say nothing about the source's events
+        # that a category-less reader shows (hk 7188).
+        p.category.not_in(sorted(OPT_IN_CATEGORIES)),
+    )
     window = (
         select(
             p.source,

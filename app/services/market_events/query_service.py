@@ -20,9 +20,13 @@ from app.schemas.market_events import (
 )
 from app.services.disclosures.timing import StoredDisclosureRow
 from app.services.market_events.taxonomy import (
+    OPT_IN_CATEGORIES,
     validate_category,
     validate_market,
 )
+
+#: Ids per values query: asyncpg rejects a statement over 32,767 arguments.
+VALUE_QUERY_CHUNK = 10_000
 
 
 def _normalize_symbol_filter(symbol: str | None) -> str | None:
@@ -276,6 +280,8 @@ class MarketEventsQueryService:
         )
         if category is not None:
             stmt = stmt.where(MarketEvent.category == category)
+        else:
+            stmt = stmt.where(MarketEvent.category.not_in(sorted(OPT_IN_CATEGORIES)))
         if market is not None:
             stmt = stmt.where(MarketEvent.market == market)
         if source is not None:
@@ -290,10 +296,11 @@ class MarketEventsQueryService:
         # calendar latency on dense ranges.
         values_by_event_id: dict[int, list[MarketEventValue]] = {}
         event_ids = [row.id for row in rows]
-        if event_ids:
+        for start in range(0, len(event_ids), VALUE_QUERY_CHUNK):
+            chunk = event_ids[start : start + VALUE_QUERY_CHUNK]
             values_stmt = (
                 select(MarketEventValue)
-                .where(MarketEventValue.event_id.in_(event_ids))
+                .where(MarketEventValue.event_id.in_(chunk))
                 .order_by(MarketEventValue.id.asc())
             )
             value_rows = (await self.db.execute(values_stmt)).scalars().all()
