@@ -61,8 +61,10 @@ USAGE
 }
 
 IMAGE=""
+STATUS_ONLY=false
 while (($#)); do
   case "$1" in
+    --status) STATUS_ONLY=true; shift ;;
     --wait-attempts) [[ $# -ge 2 && "$2" =~ ^[0-9]+$ ]] || { usage; exit 2; }; WAIT_ATTEMPTS="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     -*) usage; exit 2 ;;
@@ -105,7 +107,39 @@ truth_gate_run() {
 
 exists() { docker inspect --format '{{.Id}}' "$1" >/dev/null 2>&1; }
 
-is_running() { [[ "$(docker inspect --format '{{.State.Running}}' "$1" 2>/dev/null || true)" == true ]]; }
+is_running() {
+  [[ "$(docker inspect --format '{{.State.Running}}' "$1" 2>/dev/null || true)" == true ]] \
+    && [[ "$(docker inspect --format '{{.State.Restarting}}' "$1" 2>/dev/null || true)" != true ]]
+}
+
+# 쌍 상태 판독기(단일 출처): 닫힌 토큰 하나를 stdout 에 낸다. deploy.sh 도 이것을 쓴다.
+#   absent        둘 다 없음
+#   leftover      <이름>-prev 잔재가 있다(교체가 끝나지 않았다)
+#   mixed         하나만 있거나, 하나만 실행 중이거나, 재시작 루프 중인 것이 있다
+#   stopped       둘 다 있고 둘 다 멈춰 있다
+#   at_target     둘 다 실행 중이고 둘 다 목표 이미지다
+#   off_target    둘 다 실행 중인데 목표가 아닌 이미지가 있다
+trend_status() {
+  local ref="$1" name present=0 running=0 at=0 restarting=0 image
+  for name in "$RUNNER" "$WATCHER"; do
+    if exists "${name}-prev"; then printf 'leftover\n'; return 0; fi
+  done
+  for name in "$RUNNER" "$WATCHER"; do
+    if exists "$name"; then present=$((present + 1)); fi
+    if [[ "$(docker inspect --format '{{.State.Restarting}}' "$name" 2>/dev/null || true)" == true ]]; then
+      restarting=$((restarting + 1))
+    fi
+    if is_running "$name"; then
+      running=$((running + 1))
+      image="$(docker inspect --format '{{.Config.Image}}' "$name" 2>/dev/null || true)"
+      if [[ "$image" == "$ref" ]]; then at=$((at + 1)); fi
+    fi
+  done
+  if ((present == 0)); then printf 'absent\n'; return 0; fi
+  if ((present == 1 || restarting > 0 || running == 1)); then printf 'mixed\n'; return 0; fi
+  if ((running == 0)); then printf 'stopped\n'; return 0; fi
+  if ((at == 2)); then printf 'at_target\n'; else printf 'off_target\n'; fi
+}
 
 at_image() {
   [[ "$(docker inspect --format '{{.Config.Image}}' "$1" 2>/dev/null)" == "$IMAGE" ]] && is_running "$1"
@@ -201,16 +235,11 @@ restore_one() {
 # (감시자가 정체를 모르는 러너를 감시하게 두지 않는다).
 restore_pair() {
   if ! restore_one "$RUNNER"; then
-    # 감시자가 이미 새로 떠 있었다면 그것도 멈춘다. 그렇지 않으면 정체 모를 러너를 감시하며 돌게 된다.
-    if [[ "$STARTED" == *" ${WATCHER} "* ]] && is_running "$WATCHER"; then
-      if stop_watcher; then
-        printf 'the runner could not be restored; the new watcher was stopped too. Check %s by hand before anything else\n' "$RUNNER" >&2
-      else
-        printf 'the runner could not be restored, and the new watcher %s is still running; stop it by hand\n' "$WATCHER" >&2
-      fi
-    else
-      printf 'the runner could not be restored: the watcher stays stopped; check %s by hand before anything else\n' "$RUNNER" >&2
-    fi
+    # 새 감시자가 떠 있으면 멈추지 않는다: 러너를 감시하는 유일한 탐지기다. 실제 상태를 말한다.
+    local watcher_state="stopped"
+    if is_running "$WATCHER"; then watcher_state="running"; fi
+    printf 'the runner could not be restored; check %s by hand before anything else. The new watcher %s is %s and the old one is %s-prev.\n' \
+      "$RUNNER" "$WATCHER" "$watcher_state" "$WATCHER" >&2
     return 1
   fi
   restore_one "$WATCHER"
@@ -233,40 +262,37 @@ on_signal() {
   exit 1
 }
 
+if [[ "$STATUS_ONLY" == true ]]; then
+  # 읽기 전용: 잠금을 잡지 않고 컨테이너를 건드리지 않는다.
+  trend_status "$IMAGE"
+  exit 0
+fi
+
 # shellcheck source=host-lock.sh
 source "${SCRIPT_DIRECTORY}/host-lock.sh"
 acquire_host_lock || exit "$?"
 trap on_signal INT TERM HUP
 
-# 0. -prev 잔재는 이전 교체가 끝나지 않았다는 뜻이다. 그 로그가 아직 보관되지 않았을 수 있으므로 손대지 않는다.
-if exists "${RUNNER}-prev" || exists "${WATCHER}-prev"; then
-  printf 'interrupted or unfinished trend swap: %s-prev or %s-prev exists. Keep its logs (docker logs --timestamps <name>-prev > file), then either remove it (docker rm -f <name>-prev) or restore it (docker rename <name>-prev <name> && docker start <name>) by hand, then rerun\n' \
-    "$RUNNER" "$WATCHER" >&2
-  exit 1
-fi
-if ! exists "$RUNNER" && ! exists "$WATCHER"; then
-  printf 'trend pair absent on this host (neither %s nor %s exists); skipped\n' "$RUNNER" "$WATCHER"
-  exit 0
-fi
-if ! exists "$RUNNER" || ! exists "$WATCHER"; then
-  printf 'trend pair incomplete: %s present=%s, %s present=%s; refusing to swap a half pair\n' \
-    "$RUNNER" "$(exists "$RUNNER" && echo yes || echo no)" "$WATCHER" "$(exists "$WATCHER" && echo yes || echo no)" >&2
-  exit 1
-fi
-if ! is_running "$RUNNER" && ! is_running "$WATCHER"; then
-  printf 'trend pair stopped (both containers are down); not started and not swapped\n'
-  exit 0
-fi
-if ! is_running "$RUNNER" || ! is_running "$WATCHER"; then
-  # 한쪽만 도는 상태는 운영자가 판단해야 한다: 주문을 보내는 러너를 조용히 건너뛰거나 되살리지 않는다.
-  printf 'trend pair is mixed (%s running=%s, %s running=%s); refusing. Resolve it by hand.\n' \
-    "$RUNNER" "$(is_running "$RUNNER" && echo yes || echo no)" "$WATCHER" "$(is_running "$WATCHER" && echo yes || echo no)" >&2
-  exit 1
-fi
-if at_image "$RUNNER" && at_image "$WATCHER"; then
-  printf 'trend pair already at image, skipped: %s\n' "$IMAGE"
-  exit 0
-fi
+# 0. 상태 판독 한 번으로 분기한다. 판단은 토큰으로만 한다.
+state="$(trend_status "$IMAGE")"
+case "$state" in
+  leftover)
+    printf 'interrupted or unfinished trend swap: %s-prev or %s-prev exists. Keep its logs (docker logs --timestamps <name>-prev > file), then either remove it (docker rm -f <name>-prev) or restore it (docker rename <name>-prev <name> && docker start <name>) by hand, then rerun\n' \
+      "$RUNNER" "$WATCHER" >&2
+    exit 1 ;;
+  absent)
+    printf 'trend pair absent on this host (neither %s nor %s exists); skipped\n' "$RUNNER" "$WATCHER"
+    exit 0 ;;
+  mixed)
+    printf 'trend pair is mixed (%s and %s are not both present and running); refusing. Resolve it by hand.\n' "$RUNNER" "$WATCHER" >&2
+    exit 1 ;;
+  stopped)
+    printf 'trend pair stopped on this host (both containers are down); not started and not swapped\n'
+    exit 0 ;;
+  at_target)
+    printf 'trend pair already at image, skipped: %s\n' "$IMAGE"
+    exit 0 ;;
+esac
 
 # 1. 감시자 정지
 STOPPED+="$WATCHER "

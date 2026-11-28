@@ -57,7 +57,7 @@ usage: deploy.sh [--allow-unverified REASON] <tag>
   --allow-unverified REASON  CI 증거만 면제하는 기록되는 우회(이미지 고정은 그대로).
   --rollback  세 컴포넌트(at-api, at-mcp, at-upbit-ws)와 trend 쌍(있을 때)을 deployed-digest 로 수렴시키고, 이미 같으면 deployed-digest.previous 로 되돌린다.
   환경 변수: AT_DEPLOY_GATE_PYTHON AT_DEPLOY_GATE_SCRIPT AT_FOLLOW_VERIFIED_DIGEST(follow.sh 전용) AT_SHIFTGATE_BIN AT_SHIFTGATE_CONFIG AT_SWAP_SINGLETONS AT_SWAP_TREND_PAIR AT_RUN_DIR AT_IMAGE_PRUNE_ENABLED(0 이면 오래된 이미지 정리를 끈다)
-  종료 코드: 2 사용법 · 75 다른 배포가 잠금을 잡음 · 78 게이트/설정 거부 · 그 밖은 실패한 단계의 코드(3 = shiftgate recover 필요)
+  종료 코드: 2 사용법 · 75 다른 배포가 잠금을 잡거나 롤백이 대기 중(다음 틱에 다시) · 78 게이트/설정 거부 · 그 밖은 실패한 단계의 코드(3 = shiftgate recover 필요)
 USAGE
 }
 
@@ -151,63 +151,52 @@ container_exists() { docker inspect --format '{{.Id}}' "$1" >/dev/null 2>&1; }
 #   running_at_target 둘 다 실행 중이고 둘 다 목표 이미지다
 #   running_other     둘 다 실행 중인데 목표 이미지가 아닌 것이 있다
 #   running           목표 없이 조회했다(--status 에서만 나온다)
+# 쌍 상태는 swap-trend-pair.sh --status 가 낸다(단일 판독기, 닫힌 토큰). 판독 실패는 unknown 으로 두고 실패로 본다.
 trend_state() {
-  local ref="${1:-}" name present=0 live=0 at=0 image
-  for name in "${TREND_CONTAINERS[@]}"; do
-    if container_exists "${name}-prev"; then printf 'leftover\n'; return 0; fi
-    if container_exists "$name"; then present=$((present + 1)); fi
-  done
-  if ((present == 0)); then printf 'absent\n'; return 0; fi
-  if ((present == 1)); then printf 'incomplete\n'; return 0; fi
-  for name in "${TREND_CONTAINERS[@]}"; do
-    if [[ "$(docker inspect --format '{{.State.Running}}' "$name" 2>/dev/null || true)" == true ]]; then
-      live=$((live + 1))
-      image="$(docker inspect --format '{{.Config.Image}}' "$name" 2>/dev/null || true)"
-      if [[ -n "$ref" && "$image" == "$ref" ]]; then at=$((at + 1)); fi
-    fi
-  done
-  if ((live == 0)); then printf 'stopped\n'; return 0; fi
-  if ((live == 1)); then printf 'mixed\n'; return 0; fi
-  if [[ -z "$ref" ]]; then printf 'running\n'; return 0; fi
-  if ((at == 2)); then printf 'running_at_target\n'; else printf 'running_other\n'; fi
+  local ref="$1" out
+  out="$("$SWAP_TREND_PAIR" --status "$ref" 2>/dev/null)" || out=""
+  printf '%s\n' "${out:-unknown}"
 }
 
 # 모드별 판정 표: 상태 → ok | unmanaged | swap | fail.
 #   forward  전진 배포 전 수렴: 멈춘 쌍은 이 배포가 관리하지 않는다(unmanaged). 어긋난 실행 쌍은 교체한다(swap).
 #   rollback 롤백 전 수렴: 멈춘 쌍은 옛 릴리스에 멈춘 것이므로 수렴으로 치지 않는다(fail).
 #   marker   deployed-digest 를 옮기기 직전 확인: ok 또는 unmanaged 일 때만 옮긴다. swap 은 교체 뒤에야 ok 가 된다.
+# 모드별 판정 표(상태 → ok | warn | fail). 교체 뒤의 상태를 본다(롤백은 교체 전에 멈춘 쌍도 따로 막는다).
+#   forward   absent·at_target → ok. stopped → warn: 이 배포가 관리하지 않는 쌍이다. 그 밖 → fail.
+#   rollback  absent·at_target → ok. 그 밖(stopped 포함) → fail: 롤백은 쌍을 목표로 옮겨졌을 때만 끝난다.
 mode_verdict() {
   local mode="$1" state="$2"
   case "$mode:$state" in
-    forward:absent|rollback:absent|marker:absent) echo ok ;;
-    forward:stopped|marker:stopped) echo unmanaged ;;
-    rollback:stopped) echo fail ;;
-    forward:running_other|rollback:running_other) echo swap ;;
-    *:running_at_target) echo ok ;;
+    forward:absent|forward:at_target|rollback:absent|rollback:at_target) echo ok ;;
+    forward:stopped) echo warn ;;
     *) echo fail ;;
   esac
 }
 
 # 마커 확인(수렴 뒤): ok 또는 unmanaged 면 통과한다. 쌍을 목표로 옮기지 못했다면 실패한다.
+# 전진 배포의 수렴 확인: forward 표로 판정한다(warn 은 통과시키되 알린다).
 trend_pair_at() {
   local ref="$1" state verdict
   state="$(trend_state "$ref")"
-  verdict="$(mode_verdict marker "$state")"
+  verdict="$(mode_verdict forward "$state")"
   case "$verdict" in
     ok) return 0 ;;
-    unmanaged) printf 'trend pair is %s: not managed by this deploy\n' "$state" >&2; return 0 ;;
+    warn) printf 'trend pair is %s: not managed by this deploy\n' "$state" >&2; return 0 ;;
     *) printf 'trend pair is %s, not at target %s\n' "$state" "${ref#*@}" >&2; return 1 ;;
   esac
 }
 
 # 롤백 전 확인: 멈춘 쌍과 어긋난 쌍은 롤백 목표로 수렴시킬 수 없다는 사실을 알리고 실패한다.
+# 롤백 전 확인: 멈춘 쌍, 어긋난 쌍, 반쪽 쌍은 시작하지 않고 롤백을 대기 상태로 둔다.
 trend_rollback_guard() {
   local ref="$1" state
   state="$(trend_state "$ref")"
-  if [[ "$(mode_verdict rollback "$state")" == fail ]]; then
-    printf 'trend pair is %s; a rollback needs it converged to %s. Start it by hand, or use --rollback --without-trend to leave the pair as it is\n' "$state" "${ref#*@}" >&2
-    return 1
-  fi
+  case "$state" in
+    stopped|mixed|leftover|unknown)
+      printf 'trend pair is %s; deploy does not start or restart it, so the rollback stays pending. Finish it with deploy.sh --rollback --without-trend (it leaves the pair as it is) after checking the pair\n' "$state" >&2
+      return 1 ;;
+  esac
   return 0
 }
 
@@ -439,10 +428,16 @@ converge_core() {
 
 # trend 데모 쌍을 ref 로 옮기고 확인한다. 실패하면 배포 단계가 실패한다(이미 옮긴 핵심 컴포넌트는 되돌리지 않는다).
 converge_trend() {
-  local ref="$1" mode="${2:-forward}"
+  local ref="$1" mode="${2:-forward}" state verdict
   if [[ "$mode" == rollback ]]; then trend_rollback_guard "$ref" || fail_stage "trend pair check" 1; fi
   "$SWAP_TREND_PAIR" "$ref" || fail_stage "swap-trend-pair" "$?"
-  trend_pair_at "$ref" || fail_stage "verify target ${ref#*@}" 1
+  state="$(trend_state "$ref")"
+  verdict="$(mode_verdict "$mode" "$state")"
+  case "$verdict" in
+    ok) ;;
+    warn) printf 'trend pair is %s: not managed by this deploy\n' "$state" >&2 ;;
+    *) printf 'trend pair is %s after the swap, not at target %s\n' "$state" "${ref#*@}" >&2; fail_stage "verify target ${ref#*@}" 1 ;;
+  esac
 }
 
 converge() {
@@ -457,10 +452,14 @@ converge() {
 PENDING_ROLLBACK_FILE="${RUN_DIRECTORY}/rollback-pending"
 
 # --without-trend (롤백 전용): trend 쌍을 건드리지 않고 핵심 컴포넌트만 되돌린다. 쌍의 상태는 출력한다.
+# --without-trend(롤백 전용): trend 쌍을 건드리지 않는다. 쌍의 상태와 이 줄을 기록한다(rollback-trend-left, 0600).
 trend_step() {
-  local target="$1" mode="$2"
+  local target="$1" mode="$2" state
   if [[ "$WITHOUT_TREND" == true ]]; then
-    printf 'leaving the trend pair as it is (--without-trend): trend pair is %s\n' "$(trend_state "$target")" >&2
+    state="$(trend_state "$target")"
+    printf 'leaving the trend pair as it is (--without-trend): trend pair is %s\n' "$state" >&2
+    ( umask 077; printf '%s\t%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$target" "$state" >>"${RUN_DIRECTORY}/rollback-trend-left" ) \
+      || { printf 'could not record the trend-left line in %s/rollback-trend-left\n' "$RUN_DIRECTORY" >&2; return 1; }
     return 0
   fi
   converge_trend "$target" "$mode"
@@ -480,9 +479,14 @@ write_pending_rollback() {
 clear_pending_rollback() { rm -f "$PENDING_ROLLBACK_FILE"; }
 
 if [[ "$STATUS" == true ]]; then
-  state="$(trend_state "")"
-  printf 'trend pair: %s\n' "$state"
-  for mode in forward rollback marker; do
+  ref="$(read_marker "$DEPLOYED_DIGEST_FILE")"
+  if ! is_ref "$ref"; then
+    printf 'trend pair: unknown (no deployed-digest recorded)\n'
+    exit 0
+  fi
+  state="$(trend_state "$ref")"
+  printf 'trend pair: %s (checked against deployed-digest %s)\n' "$state" "${ref#*@}"
+  for mode in forward rollback; do
     printf '  %s: %s\n' "$mode" "$(mode_verdict "$mode" "$state")"
   done
   exit 0
@@ -512,10 +516,20 @@ fi
 
 if [[ "$ROLLBACK" == true ]]; then
   python_ok || exit 78
+  if [[ "$WITHOUT_TREND" == true && ! -e "$PENDING_ROLLBACK_FILE" ]]; then
+    printf -- '--without-trend only finishes a pending rollback, and there is none\n' >&2
+    exit 78
+  fi
   # 대기 중인 롤백이 있으면 마커와 무관하게 그 목표로 이어서 수렴한다. 마커는 둘 다 수렴한 뒤에만 옮긴다.
   if [[ -e "$PENDING_ROLLBACK_FILE" ]]; then
     pending="$(read_marker "$PENDING_ROLLBACK_FILE")"
     is_ref "$pending" || { printf 'rollback-pending is invalid; not guessing a target: %s\n' "$PENDING_ROLLBACK_FILE" >&2; exit 78; }
+    if [[ "$WITHOUT_TREND" == true ]]; then
+      core_at "$pending" 2>/dev/null || {
+        printf 'the core is not at the pending target %s; --without-trend needs it there (finish --rollback first)\n' "$pending" >&2
+        exit 78
+      }
+    fi
     printf 'resuming the pending rollback to %s\n' "$pending" >&2
     converge_core "$pending" rollback
     trend_step "$pending" rollback
@@ -537,9 +551,12 @@ if [[ "$ROLLBACK" == true ]]; then
     clear_pending_rollback || fail_stage "clear rollback-pending" "$?"
     printf 'rollback OK: %s\n' "$previous"
   else
+    # 핵심 컴포넌트가 마커와 다르다(중간에 끊긴 전진 배포 등). 목표를 먼저 기록해야 재시도가 롤백을 한 번 더 하지 않는다.
     printf 'components differ from the recorded release; converging them to %s (deployed-digest unchanged)\n' "$marker" >&2
+    write_pending_rollback "$marker" || fail_stage "record pending rollback" "$?"
     converge_core "$marker" rollback
     trend_step "$marker" rollback
+    clear_pending_rollback || fail_stage "clear rollback-pending" "$?"
     printf 'rollback OK: %s\n' "$marker"
   fi
   exit 0
@@ -548,7 +565,7 @@ fi
 # 전진 배포는 대기 중인 롤백이 끝난 뒤에만 한다(두 흐름이 같은 컨테이너를 서로 다른 목표로 옮기지 않게 한다).
 if [[ -e "$PENDING_ROLLBACK_FILE" ]]; then
   printf 'a rollback is pending (%s). Finish it with deploy.sh --rollback; if that is blocked by the trend pair, use deploy.sh --rollback --without-trend, or record the target with deploy.sh --abandon-pending-rollback REASON (only when the core is at the target). Then deploy again.\n' "$PENDING_ROLLBACK_FILE" >&2
-  exit 78
+  exit 75
 fi
 
 # 1. 게이트 — 여기서 실패하면 아래 어떤 명령도 실행되지 않는다.

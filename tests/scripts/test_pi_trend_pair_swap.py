@@ -67,6 +67,7 @@ case "$cmd" in
     [[ -f "$S/c/$name" ]] || exit 1
     case "$*" in
       *State.Running*) cat "$S/r/$name" ;;
+      *State.Restarting*) if [[ -f "$S/x/$name" ]]; then echo true; else echo false; fi ;;
       *Config.Image*) cat "$S/i/$name" ;;
       *) echo "id-$name" ;;
     esac ;;
@@ -207,6 +208,49 @@ def mutating(log: list[str]) -> list[str]:
 # --- 쌍이 없을 때·하나만 있을 때·멈춰 있을 때 ------------------------------------------------------
 
 
+@pytest.mark.parametrize(
+    ("setup", "token"),
+    [
+        ("none", "absent"),
+        ("prev", "leftover"),
+        ("mixed", "mixed"),
+        ("one", "mixed"),
+        ("restarting", "mixed"),
+        ("stopped", "stopped"),
+        ("at_target", "at_target"),
+        ("off_target", "off_target"),
+    ],
+)
+def test_status_prints_one_closed_token_and_touches_nothing(
+    host: dict, setup: str, token: str
+) -> None:
+    if setup == "prev":
+        seed(host, f"{RUNNER}-prev", OLD, running=False)
+    if setup == "mixed":
+        seed(host, RUNNER, PINNED, running=True)
+        seed(host, WATCHER, PINNED, running=False)
+    if setup == "one":
+        seed(host, RUNNER, PINNED, running=True)
+    if setup == "restarting":
+        seed(host, RUNNER, PINNED, running=True)
+        seed(host, WATCHER, PINNED, running=True)
+        (host["state"] / "x" / WATCHER).parent.mkdir(exist_ok=True)
+        (host["state"] / "x" / WATCHER).write_text("")
+    if setup == "stopped":
+        seed(host, RUNNER, PINNED, running=False)
+        seed(host, WATCHER, PINNED, running=False)
+    if setup == "at_target":
+        seed(host, RUNNER, PINNED)
+        seed(host, WATCHER, PINNED)
+    if setup == "off_target":
+        seed(host, RUNNER, OLD)
+        seed(host, WATCHER, OLD)
+    result = swap(host, "--status", PINNED)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == token
+    assert mutating(calls(host)) == []
+
+
 def test_absent_pair_is_skipped_without_error_and_logged(host: dict) -> None:
     result = swap(host, PINNED)
     assert result.returncode == 0, result.stderr
@@ -220,7 +264,7 @@ def test_only_one_container_present_fails_loudly_and_changes_nothing(
     seed(host, RUNNER, OLD)
     result = swap(host, PINNED)
     assert result.returncode == 1
-    assert "incomplete" in result.stderr and "half pair" in result.stderr
+    assert "mixed" in result.stderr
     assert mutating(calls(host)) == []
     assert exists(host, RUNNER) and image_of(host, RUNNER) == OLD
 
@@ -446,7 +490,7 @@ def test_restore_decides_from_live_state_not_only_from_bookkeeping() -> None:
     assert 'exists "$prev"' in restore
 
 
-def test_a_restore_that_cannot_restore_the_runner_stops_the_new_watcher_and_says_so(
+def test_a_restore_that_cannot_restore_the_runner_reports_the_watchers_real_state(
     host: dict,
 ) -> None:
     """The new watcher started before the failure: the restore stops it instead of leaving it monitoring an unverified runner."""
@@ -456,8 +500,10 @@ def test_a_restore_that_cannot_restore_the_runner_stops_the_new_watcher_and_says
         host, PINNED, FAKE_WATCHER_LOG=BLOCKED_RUNNER, FAKE_NEW_STOP_FAIL=RUNNER
     )
     assert result.returncode == 1
-    assert "the new watcher was stopped too" in result.stderr
-    assert not running(host, WATCHER)
+    assert "The new watcher" in result.stderr and "is running" in result.stderr
+    assert running(
+        host, WATCHER
+    )  # the live watcher is the only detector on the runner; it is not stopped
 
 
 @pytest.mark.parametrize("gate_rc", [1, 2])
