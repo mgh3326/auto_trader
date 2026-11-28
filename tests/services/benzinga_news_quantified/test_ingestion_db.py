@@ -124,7 +124,10 @@ async def test_round_trip_idempotency_and_filled_reactions(db_session):
     assert len(values) == 18
     assert values["reaction_1m"].actual is None
     assert values["reaction_1m"].value_details == {"actual": None, "reason": "empty"}
-    assert values["pre_vwap"].value_details == {"actual": "189.751854093609"}
+    assert values["pre_vwap"].value_details == {
+        "actual": "189.751854093609",
+        "first_observed_at": NOW.isoformat(),
+    }
     partition = (
         await db_session.execute(
             select(MarketEventIngestionPartition).where(
@@ -151,7 +154,14 @@ async def test_round_trip_idempotency_and_filled_reactions(db_session):
     assert current.fetched_at == NOW + timedelta(hours=2)
     values = await _values(db_session, current.id)
     assert len(values) == 18
-    assert values["reaction_1m"].value_details == {"actual": "0.123456789012345"}
+    # The reaction that arrived on the third read is dated by that read; the
+    # value present since the first read keeps the first time.
+    assert values["reaction_1m"].value_details == {
+        "actual": "0.123456789012345",
+        "first_observed_at": (NOW + timedelta(hours=2)).isoformat(),
+    }
+    assert values["pre_vwap"].value_details["first_observed_at"] == NOW.isoformat()
+    assert (await _revisions(db_session))[-1].observed_at == NOW + timedelta(hours=2)
 
     # The shared reader returns the exact decimal, not the rounded column.
     day = await MarketEventsQueryService(db_session).list_for_date(

@@ -9,6 +9,8 @@ Idempotency and revisions (the hk 6513 path):
 * Different (reactions fill in over time) → one revision is appended and the
   current row and its values are replaced.
 * An observation older than the newest revision never overwrites it.
+* Each value is stamped with when it was first seen; an unchanged value keeps
+  that time across later revisions.
 * A page whose timezone check fails stores null instants; the same record read
   later on a passing page is upgraded by a revision, never the reverse.
 * One advisory lock serializes compare-and-append between concurrent runs; rows
@@ -57,6 +59,7 @@ from app.services.benzinga_news_quantified.normalizer import (
     TimezoneCheck,
     check_page_timezone,
     normalize_news_row,
+    with_observed_times,
 )
 from app.services.market_events.repository import (
     CollectionFailure,
@@ -242,12 +245,11 @@ async def _write_chunk(
     counts: Counter[str] = Counter()
     await _lock_writer(repository)
     for item in chunk:
-        event = item.event
         identity = {
             "source": SOURCE,
             "category": CATEGORY,
             "market": MARKET,
-            "source_event_id": event["source_event_id"],
+            "source_event_id": item.event["source_event_id"],
         }
         latest = await repository.latest_revision(**identity)
         if latest is not None:
@@ -257,6 +259,11 @@ async def _write_chunk(
             if latest.observed_at > observed_at:
                 counts["stale_skipped"] += 1
                 continue
+        event, values = with_observed_times(
+            item,
+            previous_payload=None if latest is None else latest.raw_payload_json,
+            observed_at=observed_at,
+        )
         appended = await repository.append_revision(
             **identity,
             content_hash=item.content_hash,
@@ -268,9 +275,7 @@ async def _write_chunk(
             raise RuntimeError(
                 f"revision for {event['source_event_id']} was not recorded"
             )
-        await repository.upsert_event_with_values(
-            event, item.values, replace_values=True
-        )
+        await repository.upsert_event_with_values(event, values, replace_values=True)
         counts["written"] += 1
     return counts
 

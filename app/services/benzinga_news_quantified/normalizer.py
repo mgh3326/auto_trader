@@ -26,6 +26,11 @@ own offset is converted as stated and needs no check.
 instant it is the calendar date the provider wrote in ``PUBt``, else the
 provider's ``Date`` field; ``_auto_trader.event_date_basis`` records which.
 
+**Observation time.** Reactions fill in after publication, so every stored
+value carries ``value_details.first_observed_at``: when this exact value was
+first seen (:func:`with_observed_times`). A value that arrives or changes later
+gets the later read's time, never the article's ``first_received_at``.
+
 **Numbers** are exact: the provider's decimal string is stored in
 ``value_details.actual`` (the shared ``Numeric(28, 8)`` column rounds), and a
 value that cannot be read is null with a closed reason, never 0.
@@ -57,6 +62,8 @@ from app.services.market_events.session_calendar import (
 CATEGORY = "news_reaction"
 #: Namespace for our own annotations inside the provider payload.
 ANNOTATION_KEY = "_auto_trader"
+#: Annotation holding ``{metric_name: first observation of its current value}``.
+OBSERVED_MAP_KEY = "value_first_observed_at"
 
 # Closed reasons for an instant that stays null.
 TIME_MISSING = "missing"
@@ -352,6 +359,41 @@ def _symbol(row: Mapping[str, Any]) -> str | None:
     return symbol
 
 
+def with_observed_times(
+    item: NormalizedNews,
+    *,
+    previous_payload: Mapping[str, Any] | None,
+    observed_at: datetime,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """``(event, values)`` stamped with when each present value was first seen.
+
+    ``previous_payload`` is the newest stored version of the record. A value it
+    already held, unchanged, keeps its time; a value that is new or different is
+    dated ``observed_at``. A null value has no time. The times also go into the
+    event payload, so every revision keeps the ones it was written with (pure).
+    """
+    previous = previous_payload or {}
+    earlier = (previous.get(ANNOTATION_KEY) or {}).get(OBSERVED_MAP_KEY) or {}
+    stamps: dict[str, str] = {}
+    values: list[dict[str, Any]] = []
+    for (metric, key, _unit), value in zip(METRICS, item.values, strict=True):
+        current = value["value_details"]["actual"]
+        if current is None:
+            values.append(value)
+            continue
+        before, _reason = exact_value(previous, key)
+        unchanged = before is not None and format(before, "f") == current
+        stamp = (earlier.get(metric) if unchanged else None) or (
+            observed_at.astimezone(UTC).isoformat()
+        )
+        stamps[metric] = stamp
+        details = {**value["value_details"], "first_observed_at": stamp}
+        values.append({**value, "value_details": details})
+    payload = dict(item.event["raw_payload_json"])
+    payload[ANNOTATION_KEY] = {**payload[ANNOTATION_KEY], OBSERVED_MAP_KEY: stamps}
+    return {**item.event, "raw_payload_json": payload}, values
+
+
 def normalize_news_row(
     row: dict[str, Any],
     *,
@@ -437,6 +479,7 @@ __all__ = [
     "CATEGORY",
     "MARKET",
     "METRICS",
+    "OBSERVED_MAP_KEY",
     "SOURCE",
     "TIME_ZONE_CHECK_FAILED",
     "ZONE_BASIS_OBSERVED",
@@ -450,4 +493,5 @@ __all__ = [
     "normalize_news_row",
     "parse_provider_instant",
     "resolve_event_date",
+    "with_observed_times",
 ]

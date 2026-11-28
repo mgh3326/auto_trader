@@ -749,8 +749,78 @@ async def test_filled_reactions_append_one_revision_and_replace_values():
     latest = repo.upserts[-1]
     value = next(v for v in latest["values"] if v["metric_name"] == "reaction_1m")
     assert value["actual"] == Decimal("0.4210000000000001")
-    assert value["value_details"] == {"actual": "0.4210000000000001"}
+    assert value["value_details"] == {
+        "actual": "0.4210000000000001",
+        "first_observed_at": LATER.isoformat(),
+    }
     assert latest["replace_values"] is True
+
+
+def _details(upsert: dict, metric: str) -> dict:
+    return next(
+        value["value_details"]
+        for value in upsert["values"]
+        if value["metric_name"] == metric
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_reaction_filled_later_is_dated_by_the_later_read():
+    repo = FakeRepo()
+    first = news_row(**{"1_Minute%": "0.5", "5_Minutes%": ""})
+    await _ingest(repo, [[first]], at=OBSERVED)
+    assert "first_observed_at" not in _details(repo.upserts[0], "reaction_5m")
+
+    await _ingest(repo, [[{**first, "5_Minutes%": "0.9"}]], at=LATER)
+
+    (revisions,) = repo.revisions.values()
+    assert [r.observed_at for r in revisions] == [OBSERVED, LATER]
+    latest = repo.upserts[-1]
+    # The late value carries the later read, not the article's first receipt.
+    assert _details(latest, "reaction_5m")["first_observed_at"] == LATER.isoformat()
+    # The value seen on the first read keeps its own time.
+    assert _details(latest, "reaction_1m")["first_observed_at"] == OBSERVED.isoformat()
+    stamps = revisions[-1].raw_payload_json["_auto_trader"]["value_first_observed_at"]
+    assert stamps["reaction_1m"] == OBSERVED.isoformat()
+    assert stamps["reaction_5m"] == LATER.isoformat()
+    assert "reaction_10m" not in stamps
+    before = revisions[0].raw_payload_json["_auto_trader"]["value_first_observed_at"]
+    assert "reaction_5m" not in before
+
+
+@pytest.mark.asyncio
+async def test_a_changed_or_returning_value_is_dated_again():
+    repo = FakeRepo()
+    reads = ["0.5", "0.7", "", "0.7"]
+    times = [OBSERVED + timedelta(hours=hour) for hour in range(len(reads))]
+    for text, at in zip(reads, times, strict=True):
+        await _ingest(repo, [[news_row(**{"1_Minute%": text})]], at=at)
+
+    seen = [
+        _details(upsert, "reaction_1m").get("first_observed_at")
+        for upsert in repo.upserts
+    ]
+    assert seen == [
+        times[0].isoformat(),
+        times[1].isoformat(),
+        None,
+        times[3].isoformat(),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_timezone_upgrade_keeps_the_value_times():
+    bad = news_row(
+        PUBt="2026-11-06 10:00:00.000", NewsSess="Main", ResourceID="redacted-bad"
+    )
+    row = news_row(**{"1_Minute%": "0.5"})
+    repo = FakeRepo()
+    await _ingest(repo, [[row, bad]], at=OBSERVED)
+    await _ingest(repo, [[row]], at=LATER)
+
+    latest = repo.upserts[-1]
+    assert latest["event"]["provider_created_at"] is not None
+    assert _details(latest, "reaction_1m")["first_observed_at"] == OBSERVED.isoformat()
 
 
 @pytest.mark.asyncio

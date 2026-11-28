@@ -385,6 +385,14 @@ KR Naver 업종과 US Yahoo Finance Industry/Sector를 `symbol_sectors` 테이�
   (`USD/share`), `volume_ratio`(`ratio`). 정확한 십진 문자열은 `value_details.actual`(공용 `Numeric(28,8)` 열은
   반올림한다), 읽을 수 없으면 `actual` null + `reason` ∈ `field_absent|empty|not_numeric|out_of_range`. 0 으로
   채우지 않는다. `NewsSess`·`Topics`·`AnalystAction*`·`EPS*` 등 나머지 필드는 길이를 제한한 payload 에 남는다.
+- 🔴 **반응 값은 두 조건을 모두 지난 뒤에만 읽는다**: 30초~120분 반응은 그 창이 끝났고 우리가 그 값을 실제로 본 뒤에만
+  쓸 수 있다. **전략·점수 입력은 `publish_instant + window` 이전에도, 그 값의 관측 시각 이전에도 반응을 읽지 않는다.**
+  `publish_instant`(`provider_created_at`)가 null 이면 창의 끝을 증명할 수 없으므로 쓰지 않는다. 관측 시각은 값마다
+  `value_details.first_observed_at`(UTC ISO) — **지금 값**을 처음 본 읽기의 시각이다. 나중에 채워지거나 바뀐 값은 그
+  나중 읽기의 revision(`observed_at`)과 같은 시각을 갖고 `first_received_at` 으로 앞당기지 않는다. 그대로인 값은 뒤의
+  revision 을 지나도 시각을 유지하고, null 값에는 시각이 없다. 각 판본의 시각은 revision payload
+  `_auto_trader.value_first_observed_at` 에 남는다. 같은 규칙이 VWAP·종가·거래량 비율에도 적용된다(장중·마감 뒤에
+  정해지는 값이다). 백필로 처음 본 과거 값의 관측 시각은 백필 시각이다.
 - **revision**: 제공자 레코드의 canonical hash 가 최신 revision 과 같으면 event·값·revision 쓰기 0, 다르면
   revision 1행을 더하고 `replace_values=True` 로 현재 행을 갱신한다. 더 오래된 관측은 최신 revision 을 덮지 않는다.
   writer 전체에 advisory lock 하나를 트랜잭션마다 잡고 200행씩 커밋한다(중단되면 그대로 다시 실행한다). 한 조회에서
