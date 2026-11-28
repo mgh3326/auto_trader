@@ -21,6 +21,7 @@ OPERATIONS = {
     "retro_decisions",
     "retro_timeline",
     "session_observation",
+    "us_mover_causes",
     "mock_experiments",
     "mock_round_trips",
     "get_bars",
@@ -65,7 +66,7 @@ def walk(value):
 def test_operations_and_envelopes():
     spec = document()
     operations = [v for p in spec["paths"].values() for v in p.values()]
-    assert len(operations) == 14
+    assert len(operations) == 15
     assert {o["operationId"] for o in operations} == OPERATIONS
     assert spec["security"] == [{"RetroReadToken": []}]
     assert spec["components"]["securitySchemes"]["RetroReadToken"] == {

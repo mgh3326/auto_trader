@@ -394,6 +394,20 @@ set-difference upsert하고 DB 상태로 응답한다 (excluded만 제외, pendi
 - **범위**: 필터는 `strategy_id`와 네 모의 venue(`alpaca_paper`·`alpaca_paper_crypto`·`binance_spot_demo`·`binance_futures_demo`)다. kiwoom/KIS 모의 원장은 이 연산 범위 밖이며 후속 작업이다. 기존 `mock_experiments`(집계)와 별개다.
 - **테스트·예제**: `tests/services/retro_v1/test_mock_round_trips.py`, `contracts/retro/v1/examples/mock_round_trips.yaml`.
 
+### retro/v1 미국 급등 원인 읽기 `us_mover_causes` (hk 7189)
+
+호환 확장이다 — 새 경로(`/trading/api/retro/v1/us_mover_causes`)와 새 스키마만 더하고 기존 경로·필드·열거는 바이트 동일하며 `consumers.lock`은 그대로다(소비자 게이트 통과 확인, 핀 갱신은 호환 확장 → 소비자 커밋 → 핀 갱신 순서). 🔴 읽기 전용이다: `app/services/retro_v1/us_mover_causes.py`가 같은 `REPEATABLE READ READ ONLY` 스냅샷(8초 timeout) 안에서 SELECT만 하고, MCP·스케줄러·writer·수집을 호출하지 않는다.
+
+- **질의**: `date`(필수, ET 세션 날짜), `as_of`(UTC RFC 3339, 기본은 생성 시각), `symbol`, `session`(`us_pre|us_regular|us_post`), `side`(`up|down|active`), `limit`, `cursor`.
+- **행**: 종목 × 세션 × 방향 하나, `as_of`까지 **최초 수신된** 움직임 행(`invest_momentum_event_snapshots`, `first_received_at <= as_of`)만 낸다. 같은 키의 여러 캡처는 `sources`로 묶고 `first_captured_at`·`change_rate`·`dollar_volume`·`asset_type`은 가장 이른 캡처의 저장값이며 `best_rank`는 `as_of`까지 받은 행 중 최고 순위다. 값이 없으면 null과 사유이고 0으로 채우지 않는다.
+- **원인 창 규칙**: 원인의 **제공자 발행 시각**이 `[세션 시작 − 12시간, 세션 끝)`(ET, 세션 시각은 `session_windows.us_window`의 미국 달력)에 있으면 세션 또는 직전 창의 원인이다. 발행 날짜만 저장된 원인은 ET 날짜로 놓는다. 세션 시각을 모르면 `cause_state=unknown`이다.
+- **원인 종류(닫힌 목록)**: Benzinga WIIM(`benzinga`/`wiim`), Benzinga Pro 속보(`benzinga_pro`/`breaking_news`), SEC 공시(`sec`/`disclosure`). Benzinga 옵션 활동(`benzinga`/`option_activity`)은 질의 날짜의 것만 `options[]`에 붙는다. NewsQuantified 범주는 이 트리에 이름이 없어(hk 7188 진행 중) 아직 넣지 않는다. 속보는 저장된 첫 심볼 하나에만 연결된다(`market_events.symbols`가 비어 있음).
+- **컷오프**: `first_received_at > as_of`인 원인은 보이지 않는다. 창 안에 있고 제공자 시각이 `as_of`보다 이르지만 수신이 `as_of` 뒤인 원인은 제외하고 행의 `late_causes`에 센다(날짜만 있는 원인의 하한은 ET 00:00). 원인이 `as_of` 뒤에 다시 쓰였으면 `as_of` 당시 개정(`market_event_revisions`의 마지막 `observed_at <= as_of`)의 `provider_created_at`을 쓰고, 그 개정이 없으면 놓을 수 없는 원인이다. 개정 원문 페이로드는 응답에 나가지 않는다. 종목 연결은 현재 행의 `symbol`을 읽으므로, 뒤 개정이 다른 종목으로 옮긴 원인은 보이지 않는다(`retro_symbol_events`와 같은 한계).
+- **`cause_state`(닫힌 4개, 이 순서로 판정)**: `attributed` — `as_of`까지 수신되고 캡처 **이전**에 받은 원인이 있다. `unknown` — 원인 읽기가 실패했거나, 창 안의 원인이 놓이거나 수신 시각이 확인되지 않아 귀속을 증명할 수 없다(이미 `attributed`인 행은 그렇지 않다). `received_after_capture` — 캡처 뒤에 받은 원인만 있다. `none_received` — `as_of`까지 받은 창 안의 원인이 없다. 각 원인에는 `received_before_capture`(수신 시각과 캡처 시각 비교)가 있다.
+- **`options[]`**: 질의 날짜의 `option_activity` 행 중 `as_of`까지 수신된 것의 저장 필드(범주, 참조, 날짜, 발행 시각·정밀도, 최초 수신). 원문 페이로드와 옵션 값 행은 없다. 뒤에 다시 쓰여 `as_of` 당시 값을 증명할 수 없는 옵션은 빠지고 `source.options`로 표시한다.
+- **단위와 제한**: 가격·금액은 정확한 decimal 문자열이다. 행의 최대 수(소스 5,000행)에 닿거나 읽기가 실패하면 `total=null`과 `count_unavailable`이다. 응답에는 헤드라인·원문 페이로드·브로커 문자열이 없고 참조와 닫힌 코드만 있다.
+- **테스트**: `tests/services/retro_v1/test_us_mover_causes.py`(순수 판정·개정 컷오프·읽기 필터·상한·실패, 계약 스키마 검증), `tests/routers/test_retro_v1_http.py::test_us_mover_causes_checks_its_query_and_renames_session`(질의 검증·`session`→`session_name`), `contracts/retro/v1/examples/us_mover_causes.yaml`. 가드(`test_guards.py`)는 새 읽기를 같은 스냅샷 규칙으로 검사한다.
+
 ## 유지 규약
 
 새 기능·안전 경계·계약을 추가하거나 변경할 때에는 관련 분야 계약을 같은 PR에서 갱신하고, 필요하면 루트 `AGENTS.md`의 최소 하드룰과 명시적 필독 목록도 함께 갱신한다.

@@ -361,3 +361,43 @@ async def test_session_observation_requires_date_and_parses_its_integers(
         "date": "2026-01-05",
         "symbols": "005930,BRK.B",
     }
+
+
+@pytest.mark.asyncio
+async def test_us_mover_causes_checks_its_query_and_renames_session(
+    client, monkeypatch
+):
+    headers = {"X-Retro-Read-Token": "retro-secret"}
+    mock = AsyncMock(return_value={"data": []})
+    monkeypatch.setitem(retro_v1.READERS, "us_mover_causes", mock)
+    path = f"{retro_v1.PREFIX}/us_mover_causes"
+    for query in (
+        "",
+        "?date=2026-1-5",
+        "?date=2026-01-05&as_of=2026-01-05",
+        "?date=2026-01-05&as_of=2026-01-05T15:00:00%2B09:00",
+        "?date=2026-01-05&market=us",
+        "?date=2026-01-05&limit=501",
+        "?date=2026-01-05&symbols=ABC",
+    ):
+        response = await client.get(path + query, headers=headers)
+        assert response.status_code == 422, query
+    mock.assert_not_awaited()
+    query = {
+        "date": "2026-01-05",
+        "as_of": "2026-01-05T15:00:00Z",
+        "session": "us_regular",
+        "side": "up",
+        "symbol": "ABC",
+        "limit": "7",
+    }
+    response = await client.get(path, params=query, headers=headers)
+    assert response.status_code == 200
+    assert mock.await_args.kwargs == {
+        "date": "2026-01-05",
+        "as_of": "2026-01-05T15:00:00Z",
+        "session_name": "us_regular",
+        "side": "up",
+        "symbol": "ABC",
+        "limit": 7,
+    }
