@@ -1,56 +1,51 @@
 """``us_mover_causes`` — which stored cause, received by a cutoff, explains a US mover (hk 7189).
 
 Read-only. A US mover row is one symbol x session x side that the mover
-observation log first captured by ``as_of``. Its causes are the stored events
-for the same symbol: Benzinga WIIM, Benzinga Pro breaking news and SEC
-disclosures (``CAUSE_PAIRS``); Benzinga option activity of the session date is
+observation log first captured by the cutoff ``as_of``. Its causes are the stored
+events of the same symbol: Benzinga WIIM, Benzinga Pro breaking news and SEC
+disclosures (``CAUSE_PAIRS``). Benzinga option activity of the session date is
 listed as ``options``.
 
-Cause window (the rule the contract states): a cause is in the window of its
-mover's session, or the preceding window, i.e. the provider publish instant is
-in ``[session start - CAUSE_LOOKBACK, session end)`` in ET. A cause published
-only as a date is placed by its date (ET) and its lower bound for the late test
-is 00:00 ET of that date. The session hours come from the broker-independent
-US calendar in ``session_windows.us_window``; a session whose hours are unknown
-gives ``cause_state=unknown``.
+Cause window: a cause is in the window of its mover's session or the preceding
+window, i.e. its provider publish instant lies in
+``[session start - CAUSE_LOOKBACK, session end)`` in ET, the session hours coming
+from the US calendar (``session_windows.us_window``). A date-only publish time is
+placed by its ET date; its late-test lower bound is 00:00 ET of that date.
 
 Cutoff rules:
 
-* a cause is shown only when its first receipt is at or before ``as_of``;
-* a cause whose provider time is in the window and that was received after
-  ``as_of`` is excluded and counted in ``late_causes`` when its provider lower
-  bound precedes ``as_of``;
-* the values of a cause written after ``as_of`` come from the revision that was
-  current at ``as_of`` (its ``provider_created_at``); when no such revision
-  exists the cause cannot be placed and it makes the row ``unknown``;
-* the symbol link is read from the current row (the same stated limit as
-  ``retro_symbol_events``: a later revision that moved the event to another
-  symbol is not listed for an earlier ``as_of``).
+* a mover is captured only by rows whose first receipt is at or before the cutoff
+  (SQL); each (symbol, session, side) is one database aggregate of those rows;
+* a cause received after the cutoff is never shown; when its provider time is in
+  the window and precedes the cutoff it is counted in ``late_causes``;
+* a cause received by the cutoff whose stored row was written after the cutoff is
+  unproven: its symbol link and values may have changed (SEC unions tickers into
+  ``symbols`` without a revision). It makes its row ``unknown``. The revision log
+  is not used to rebuild it: the link cannot be re-derived from the revision
+  columns, and no payload is returned.
 
-``cause_state`` is decided in this order: ``attributed`` (a cause received by
-``as_of`` and before the capture), ``unknown`` (a read failed or a cause in the
-window cannot be placed or received-timed), ``received_after_capture`` (only
-causes received after the capture), else ``none_received``.
+``cause_state``: ``attributed`` (a cause received by the cutoff and before the
+capture), ``unknown`` (a read failed, or an unproven cause is in the window),
+``received_after_capture`` (only causes received after the capture), else
+``none_received``.
 
-Nothing from a headline, a payload or a broker message is returned: refs and
-closed codes only.
+Nothing from a headline, a payload or a broker message is returned.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any, Final
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, or_, select, text, tuple_
+from sqlalchemy import and_, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import settings
 from app.core.symbol import to_db_symbol
-from app.models.market_events import MarketEvent, MarketEventRevision
+from app.models.market_events import MarketEvent
 from app.services.retro_v1.envelope import (
     DEFAULT_LIMIT,
     MAX_SOURCE_ROWS,
@@ -99,13 +94,23 @@ OPTION_PAIR: Final = ("benzinga", "option_activity")
 CAUSE_STATES: Final = frozenset(
     {"attributed", "received_after_capture", "none_received", "unknown"}
 )
-#: Symbol-date candidates are read from the day before to the day after.
+#: Cause candidates are read from the day before to the day after.
 _DAYS_BEFORE: Final = 2
 _DAYS_AFTER: Final = 1
-_SURFACE_PARTS: Final = 4
+#: One row per (symbol, session, side): the aggregate is done by the database, so
+#: the row cap applies to groups, never to raw collector runs. Benzinga Pro rows
+#: that the collector marked ``excluded`` are not movers and stay out.
 _MOVER_SQL: Final = """
-    SELECT symbol, surface, order_type, rank, change_rate, trade_value,
-           asset_type, source, first_received_at, field_reasons
+    SELECT symbol,
+           split_part(surface, ':', 3) AS session,
+           order_type AS side,
+           min(first_received_at) AS first_captured_at,
+           min(rank) AS best_rank,
+           array_agg(DISTINCT source ORDER BY source) AS sources,
+           (array_agg(change_rate ORDER BY first_received_at, rank))[1] AS change_rate,
+           (array_agg(trade_value ORDER BY first_received_at, rank))[1] AS trade_value,
+           (array_agg(asset_type ORDER BY first_received_at, rank))[1] AS asset_type,
+           (array_agg(field_reasons ORDER BY first_received_at, rank))[1] AS field_reasons
     FROM public.invest_momentum_event_snapshots
     WHERE market = 'us'
       AND trading_date = :day
@@ -114,8 +119,10 @@ _MOVER_SQL: Final = """
       AND order_type <> 'excluded'
       AND surface LIKE 'us:%'
       AND (CAST(:symbol AS TEXT) IS NULL OR symbol = :symbol)
-      AND (CAST(:benzinga_pro AS BOOLEAN) OR source <> 'benzinga_pro')
-    ORDER BY symbol, surface, first_received_at, rank
+      AND (CAST(:session AS TEXT) IS NULL OR split_part(surface, ':', 3) = :session)
+      AND (CAST(:side AS TEXT) IS NULL OR order_type = :side)
+    GROUP BY symbol, split_part(surface, ':', 3), order_type
+    ORDER BY symbol, session, side
     LIMIT :cap
 """
 
@@ -125,11 +132,12 @@ _MOVER_SQL: Final = """
 # --------------------------------------------------------------------------
 @dataclass(frozen=True, slots=True)
 class CauseFact:
-    """One stored event, resolved to the values known at the cutoff.
+    """One stored event with its provider publish time and receipt.
 
     ``provider_at`` is set when the stored precision is second or minute;
-    ``provider_date`` when only a date is stored. Both ``None`` means the
-    provider publish time is not known as of the cutoff.
+    ``provider_date`` when only a date is stored; both ``None`` means the provider
+    publish time is not known. ``as_of_known`` is False when the stored row was
+    written after the cutoff (its link and values may differ from then).
     """
 
     source: str
@@ -139,19 +147,23 @@ class CauseFact:
     provider_at: datetime | None
     provider_date: date | None
     precision: str | None
+    as_of_known: bool = True
 
 
 @dataclass(frozen=True, slots=True)
-class Capture:
-    """One mover snapshot row received at or before the cutoff."""
+class MoverGroup:
+    """One (symbol, session, side) aggregate, computed by the database."""
 
-    source: str
-    rank: int
+    symbol: str
+    session: str
+    side: str
+    first_captured_at: datetime
+    best_rank: int
+    sources: tuple[str, ...]
     change_rate: Any
     trade_value: Any
     asset_type: str | None
     field_reasons: Mapping[str, Any] | None
-    first_received_at: datetime
 
 
 @dataclass(frozen=True, slots=True)
@@ -200,25 +212,33 @@ def judge_row(
     unproven = 0
     for fact in causes:
         placed = _placed(fact, lo, hi)
+        if fact.received_at is None:
+            # Visibility at the cutoff cannot be decided without a receipt time.
+            if placed is not False:
+                unproven += 1
+            continue
+        if fact.received_at > as_of:
+            # Not visible at the cutoff. Only the late count depends on the window.
+            bound = _lower_bound(fact)
+            if placed and bound is not None and bound < as_of:
+                late += 1
+            continue
+        if not fact.as_of_known:
+            # Written after the cutoff: its link and values cannot be shown.
+            if placed is not False:
+                unproven += 1
+            continue
         if placed is None:
             unproven += 1
             continue
         if not placed:
-            continue
-        if fact.received_at is None:
-            unproven += 1
-            continue
-        if fact.received_at > as_of:
-            bound = _lower_bound(fact)
-            if bound is not None and bound < as_of:
-                late += 1
             continue
         counted.append(fact)
     counted.sort(key=lambda f: (f.received_at, f.event_ref))
     before = tuple(f.received_at < captured_at for f in counted)
     if any(before):
         state = "attributed"
-    elif read_failed or unproven:
+    elif unproven or read_failed:
         state = "unknown"
     elif counted:
         state = "received_after_capture"
@@ -227,63 +247,26 @@ def judge_row(
     return Judgement(state, tuple(counted), late, before)
 
 
-def cause_facts(row: Any, revisions: Sequence[Any], as_of: datetime) -> CauseFact:
-    """Resolve one stored event to its values at ``as_of`` (pure, no I/O).
-
-    A row not written after the cutoff is its own version. A row written after
-    it uses the latest revision observed at or before the cutoff; without one the
-    cause has no provable provider time.
-    """
-    ref = event_ref(row.event_uuid)
-    received = row.first_received_at
-    unproven = CauseFact(row.source, row.category, ref, received, None, None, None)
-    if row.updated_at is not None and row.updated_at <= as_of:
-        if row.published_precision in ("second", "minute") and row.published_at:
-            instant = row.published_at
-            return CauseFact(
-                row.source,
-                row.category,
-                ref,
-                received,
-                instant,
-                None,
-                row.published_precision,
-            )
-        if row.published_precision == "date" and row.published_date is not None:
-            return CauseFact(
-                row.source,
-                row.category,
-                ref,
-                received,
-                None,
-                row.published_date,
-                "date",
-            )
-        if row.provider_created_at is not None:
-            return CauseFact(
-                row.source,
-                row.category,
-                ref,
-                received,
-                row.provider_created_at,
-                None,
-                "second",
-            )
-        return unproven
-    known = [r for r in revisions if r.observed_at <= as_of]
-    if not known:
-        return unproven
-    as_of_revision = max(known, key=lambda r: r.revision_seq)
-    if as_of_revision.provider_created_at is None:
-        return unproven
+def cause_fact(row: Any, as_of: datetime) -> CauseFact:
+    """The stored provider time and receipt of one event, read against the cutoff."""
+    at: datetime | None = None
+    day: date | None = None
+    precision: str | None = None
+    if row.published_precision in ("second", "minute") and row.published_at:
+        at, precision = row.published_at, row.published_precision
+    elif row.published_precision == "date" and row.published_date is not None:
+        day, precision = row.published_date, "date"
+    elif row.provider_created_at is not None:
+        at, precision = row.provider_created_at, "second"
     return CauseFact(
-        row.source,
-        row.category,
-        ref,
-        received,
-        as_of_revision.provider_created_at,
-        None,
-        "second",
+        source=row.source,
+        category=row.category,
+        event_ref=event_ref(row.event_uuid),
+        received_at=row.first_received_at,
+        provider_at=at,
+        provider_date=day,
+        precision=precision,
+        as_of_known=row.updated_at is None or row.updated_at <= as_of,
     )
 
 
@@ -338,52 +321,47 @@ def parse_side(value: str | None) -> str | None:
 
 
 def parse_as_of(value: str | None) -> datetime | None:
+    """An RFC 3339 UTC cutoff; a pattern match that is not a real instant is invalid."""
     if value is None:
         return None
     if not isinstance(value, str) or not re.fullmatch(
         r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z", value
     ):
         raise RetroReadError("validation_error")
-    return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(UTC)
-
-
-def split_surface(surface: str) -> tuple[str, str] | None:
-    """``us:<source>:<session>:<side>`` -> (session, side) or None when malformed."""
-    parts = surface.split(":")
-    if len(parts) != _SURFACE_PARTS or parts[0] != "us":
-        return None
-    session = parts[2]
-    if session not in SESSIONS:
-        return None
-    return session, parts[3]
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        raise RetroReadError("validation_error") from None
+    return parsed.astimezone(UTC)
 
 
 # --------------------------------------------------------------------------
 # reads
 # --------------------------------------------------------------------------
-def _candidate_statement(symbols: Sequence[str], day: date) -> Any:
+def _event_columns() -> tuple[Any, ...]:
     e = MarketEvent
-    pairs = [
-        and_(e.source == s, e.category == c) for s, c in (*CAUSE_PAIRS, OPTION_PAIR)
-    ]
     return (
-        select(
-            e.id,
-            e.event_uuid,
-            e.source,
-            e.category,
-            e.market,
-            e.source_event_id,
-            e.symbol,
-            e.symbols,
-            e.event_date,
-            e.first_received_at,
-            e.updated_at,
-            e.published_at,
-            e.published_date,
-            e.published_precision,
-            e.provider_created_at,
-        )
+        e.id,
+        e.event_uuid,
+        e.source,
+        e.category,
+        e.symbol,
+        e.symbols,
+        e.event_date,
+        e.first_received_at,
+        e.updated_at,
+        e.published_at,
+        e.published_date,
+        e.published_precision,
+        e.provider_created_at,
+    )
+
+
+def _cause_statement(symbols: Sequence[str], day: date) -> Any:
+    e = MarketEvent
+    pairs = [and_(e.source == s, e.category == c) for s, c in CAUSE_PAIRS]
+    return (
+        select(*_event_columns())
         .where(
             e.market == "us",
             or_(*pairs),
@@ -396,80 +374,61 @@ def _candidate_statement(symbols: Sequence[str], day: date) -> Any:
     )
 
 
-def _revision_statement(
-    keys: Sequence[tuple[str, str, str, str]], as_of: datetime
-) -> Any:
-    r = MarketEventRevision
+def _option_statement(symbols: Sequence[str], day: date) -> Any:
+    e = MarketEvent
     return (
-        select(
-            r.source,
-            r.category,
-            r.market,
-            r.source_event_id,
-            r.revision_seq,
-            r.observed_at,
-            r.provider_created_at,
-        )
+        select(*_event_columns())
         .where(
-            tuple_(r.source, r.category, r.market, r.source_event_id).in_(list(keys)),
-            r.observed_at <= as_of,
+            e.market == "us",
+            e.source == OPTION_PAIR[0],
+            e.category == OPTION_PAIR[1],
+            or_(e.symbol.in_(list(symbols)), e.symbols.overlap(list(symbols))),
+            e.event_date == day,
         )
-        .order_by(r.source, r.category, r.market, r.source_event_id, r.revision_seq)
+        .order_by(e.id)
         .limit(MAX_SOURCE_ROWS)
     )
 
 
 async def _rows(session: AsyncSession, sql: str, params: dict[str, Any]) -> list[Any]:
-    statement = text(sql)
-    return list((await session.execute(statement, params)).mappings().all())
+    return list((await session.execute(text(sql), params)).mappings().all())
 
 
-@dataclass(slots=True)
-class _Group:
-    symbol: str
-    session: str
-    side: str
-    captures: list[Capture]
+async def _select(session: AsyncSession, statement: Any) -> list[Any]:
+    return list((await session.execute(statement)).all())
 
 
-def _groups(found: Iterable[Mapping[str, Any]]) -> tuple[list[_Group], bool]:
-    """Group snapshot rows per symbol x session x side; malformed surfaces skip."""
-    table: dict[tuple[str, str, str], _Group] = {}
+def _groups(found: Sequence[Mapping[str, Any]]) -> tuple[list[MoverGroup], bool]:
+    """Typed groups from the database aggregate; a malformed key is skipped."""
+    groups: list[MoverGroup] = []
     malformed = False
     for row in found:
-        parsed = split_surface(str(row["surface"]))
-        if parsed is None or row["order_type"] != parsed[1]:
+        session, side = row["session"], row["side"]
+        if session not in SESSIONS or side not in SIDES:
             malformed = True
             continue
-        session, side = parsed
-        if side not in SIDES:
-            malformed = True
-            continue
-        key = (str(row["symbol"]), session, side)
-        group = table.setdefault(key, _Group(*key, captures=[]))
-        group.captures.append(
-            Capture(
-                source=str(row["source"]),
-                rank=int(row["rank"]),
+        groups.append(
+            MoverGroup(
+                symbol=str(row["symbol"]),
+                session=session,
+                side=side,
+                first_captured_at=row["first_captured_at"],
+                best_rank=int(row["best_rank"]),
+                sources=tuple(sorted(str(s) for s in row["sources"] or ())),
                 change_rate=row["change_rate"],
                 trade_value=row["trade_value"],
                 asset_type=row["asset_type"],
                 field_reasons=row["field_reasons"],
-                first_received_at=row["first_received_at"],
             )
         )
-    return list(table.values()), malformed
+    return groups, malformed
 
 
-def _row_hints(capture: Capture) -> dict[str, str]:
-    """Closed reasons for a null stored value, taken from the capture's own codes."""
-    hints: dict[str, str] = {}
-    reasons = capture.field_reasons or {}
-    if isinstance(reasons, Mapping):
-        for name in ("change_rate",):
-            code = safe_code(reasons.get(name), fallback=None)
-            hints[name] = code if code in UNKNOWN_REASONS else "missing_data"
-    return hints
+def _hints(group: MoverGroup) -> dict[str, str]:
+    """Closed reasons for null stored values, from the capture's own codes."""
+    reasons = group.field_reasons if isinstance(group.field_reasons, Mapping) else {}
+    code = safe_code(reasons.get("change_rate"), fallback=None)
+    return {"change_rate": code if code in UNKNOWN_REASONS else "missing_data"}
 
 
 async def read_us_mover_causes(
@@ -484,7 +443,7 @@ async def read_us_mover_causes(
     cursor: str | None = None,
     **extra: Any,
 ) -> dict[str, Any]:
-    """Contract ``us_mover_causes``: one row per mover that was captured by ``as_of``.
+    """Contract ``us_mover_causes``: one row per mover captured by the cutoff.
 
     ``session`` arrives as ``session_name``: the router renames it because the
     first positional argument is the database session.
@@ -498,21 +457,27 @@ async def read_us_mover_causes(
     chosen_side = parse_side(side)
     db_symbol = None
     if symbol is not None:
-        db_symbol = to_db_symbol(check_symbol(symbol))
+        db_symbol = to_db_symbol(check_symbol(symbol).upper())
+    generated_at = datetime.now(UTC)
+    if cutoff is not None and cutoff > generated_at:
+        # A future cutoff cannot give a stable answer: later rows may still arrive.
+        raise RetroReadError("validation_error")
+    cutoff_value = cutoff or generated_at
     digest = params_digest(
         op=OPERATION,
         day=day,
-        as_of=cutoff.isoformat() if cutoff else "",
+        as_of=cutoff_value.isoformat(),
         symbol=db_symbol or "",
         session=chosen_session or "",
         side=chosen_side or "",
     )
     offset = decode_cursor(cursor, digest)
     unknowns = Unknowns()
+    complete = True
+    rows: list[tuple[dict[str, Any], dict[str, str]]] = []
+    captured_times: list[datetime] = []
     async with read_snapshot(session):
-        generated_at = datetime.now(UTC)
-        as_of_value = cutoff or generated_at
-        mover_found, movers_ok = await guarded(
+        found, movers_ok = await guarded(
             session,
             unknowns,
             "source.movers",
@@ -521,23 +486,21 @@ async def read_us_mover_causes(
                 _MOVER_SQL,
                 {
                     "day": day,
-                    "as_of": as_of_value,
+                    "as_of": cutoff_value,
                     "symbol": db_symbol,
-                    "benzinga_pro": bool(
-                        settings.SESSION_MINUTES_BENZINGA_PRO_MOVERS_ENABLED
-                    ),
+                    "session": chosen_session,
+                    "side": chosen_side,
                     "cap": MAX_SOURCE_ROWS,
                 },
             ),
             [],
         )
-        complete = movers_ok
-        if movers_ok and len(mover_found) >= MAX_SOURCE_ROWS:
+        complete &= movers_ok
+        if movers_ok and len(found) >= MAX_SOURCE_ROWS:
             unknowns.note("source.movers", "incomplete_evidence")
             complete = False
-        groups, malformed = _groups(mover_found)
-        if malformed:
-            unknowns.note("source.movers", "incomplete_evidence")
+        groups, malformed = _groups(found)
+        # The database applies these filters too; the reader does not trust that alone.
         groups = [
             g
             for g in groups
@@ -545,78 +508,68 @@ async def read_us_mover_causes(
             and (chosen_session is None or g.session == chosen_session)
             and (chosen_side is None or g.side == chosen_side)
         ]
+        if malformed:
+            unknowns.note("source.movers", "incomplete_evidence")
         symbols = sorted({g.symbol for g in groups})
 
         causes_by_symbol: dict[str, list[CauseFact]] = {}
         options_by_symbol: dict[str, list[CauseFact]] = {}
-        options_incomplete = False
         read_failed = False
         if symbols:
-            candidates, candidates_ok = await guarded(
+            cause_rows, causes_ok = await guarded(
                 session,
                 unknowns,
                 "source.causes",
-                lambda: _candidates(session, symbols, day),
+                lambda: _select(session, _cause_statement(symbols, day)),
                 [],
             )
-            read_failed = not candidates_ok
-            if candidates_ok and len(candidates) >= MAX_SOURCE_ROWS:
+            read_failed = not causes_ok
+            complete &= causes_ok
+            if causes_ok and len(cause_rows) >= MAX_SOURCE_ROWS:
                 unknowns.note("source.causes", "incomplete_evidence")
                 complete = False
                 read_failed = True
-            keys = [
-                (r.source, r.category, r.market, r.source_event_id)
-                for r in candidates
-                if r.source_event_id
-            ]
-            revisions, revisions_ok = await guarded(
+            option_rows, options_ok = await guarded(
                 session,
                 unknowns,
-                "source.event_revisions",
-                lambda: _revisions(session, keys, as_of_value),
+                "source.options",
+                lambda: _select(session, _option_statement(symbols, day)),
                 [],
             )
-            read_failed = read_failed or not revisions_ok
-            by_key: dict[tuple[str, str, str, str], list[Any]] = {}
-            for r in revisions:
-                by_key.setdefault(
-                    (r.source, r.category, r.market, r.source_event_id), []
-                ).append(r)
-            for row in candidates:
-                key = (row.source, row.category, row.market, row.source_event_id)
-                fact = cause_facts(row, by_key.get(key, []), as_of_value)
-                linked = {row.symbol, *(row.symbols or ())} & set(symbols)
-                for sym in linked:
-                    if (row.source, row.category) == OPTION_PAIR:
-                        if row.event_date != day or fact.received_at is None:
-                            continue
-                        if fact.received_at > as_of_value:
-                            continue
-                        if (
-                            row.updated_at is not None
-                            and row.updated_at > as_of_value
-                            and fact.precision is None
-                        ):
-                            # written after the cutoff, no as-of version proven
-                            options_incomplete = True
-                            continue
-                        options_by_symbol.setdefault(sym, []).append(fact)
-                    else:
-                        causes_by_symbol.setdefault(sym, []).append(fact)
-        if options_incomplete:
-            unknowns.note("source.options", "incomplete_evidence")
+            complete &= options_ok
+            options_incomplete = not options_ok
+            if options_ok and len(option_rows) >= MAX_SOURCE_ROWS:
+                unknowns.note("source.options", "incomplete_evidence")
+                complete = False
+                options_incomplete = True
 
-        rows = []
-        captured_times: list[datetime] = []
+            for row in cause_rows:
+                if (row.source, row.category) not in CAUSE_PAIRS:
+                    continue
+                fact = cause_fact(row, cutoff_value)
+                for sym in {row.symbol, *(row.symbols or ())} & set(symbols):
+                    causes_by_symbol.setdefault(sym, []).append(fact)
+            for row in option_rows:
+                if (row.source, row.category) != OPTION_PAIR or row.event_date != day:
+                    continue
+                fact = cause_fact(row, cutoff_value)
+                if fact.received_at is None or fact.received_at > cutoff_value:
+                    continue
+                if not fact.as_of_known:
+                    options_incomplete = True
+                    continue
+                for sym in {row.symbol, *(row.symbols or ())} & set(symbols):
+                    options_by_symbol.setdefault(sym, []).append(fact)
+            if options_incomplete:
+                unknowns.note("source.options", "incomplete_evidence")
+
         for group in groups:
-            first = min(group.captures, key=lambda c: (c.first_received_at, c.rank))
-            captured_at = first.first_received_at
-            captured_times.append(captured_at)
             window = us_window(SESSIONS[group.session], day)
+            captured_times.append(group.first_captured_at)
             judged = judge_row(
-                captured_at=captured_at,
+                captured_at=group.first_captured_at,
                 window=window,
-                as_of=as_of_value,
+                as_of=cutoff_value,
                 causes=causes_by_symbol.get(group.symbol, []),
                 read_failed=read_failed,
             )
@@ -624,7 +577,12 @@ async def read_us_mover_causes(
                 options_by_symbol.get(group.symbol, []),
                 key=lambda f: (f.received_at, f.event_ref),
             )
-            hints: dict[str, str] = _row_hints(first)
+            hints = _hints(group)
+            if group.asset_type not in ASSET_TYPES:
+                hints["asset_type"] = "missing_data"
+            if window.start is None:
+                hints["cause_window_start"] = "missing_data"
+                hints["cause_window_end"] = "missing_data"
             row: dict[str, Any] = {
                 "market": "us",
                 "symbol": group.symbol,
@@ -634,13 +592,13 @@ async def read_us_mover_causes(
                     "mover",
                     f"{day.isoformat()}|{group.session}|{group.side}|{group.symbol}",
                 ),
-                "first_captured_at": iso(captured_at),
-                "sources": sorted({c.source for c in group.captures}),
-                "best_rank": min(c.rank for c in group.captures),
-                "change_rate": dec(first.change_rate),
-                "dollar_volume": dec(first.trade_value),
-                "asset_type": first.asset_type
-                if first.asset_type in ASSET_TYPES
+                "first_captured_at": iso(group.first_captured_at),
+                "sources": list(group.sources),
+                "best_rank": group.best_rank,
+                "change_rate": dec(group.change_rate),
+                "dollar_volume": dec(group.trade_value),
+                "asset_type": group.asset_type
+                if group.asset_type in ASSET_TYPES
                 else None,
                 "cause_window_start": iso(
                     window.start - CAUSE_LOOKBACK if window.start else None
@@ -654,11 +612,6 @@ async def read_us_mover_causes(
                 ],
                 "options": [_option_item(f, day) for f in options],
             }
-            if first.asset_type not in ASSET_TYPES:
-                hints.setdefault("asset_type", "missing_data")
-            if window.start is None:
-                hints["cause_window_start"] = "missing_data"
-                hints["cause_window_end"] = "missing_data"
             rows.append((row, hints))
 
     rows.sort(
@@ -668,11 +621,10 @@ async def read_us_mover_causes(
             item[0]["symbol"],
         )
     )
-    data_as_of = max(captured_times, default=None)
     total = len(rows) if complete else None
     response = build_response(
-        as_of=as_of_value,
-        data_as_of=data_as_of,
+        as_of=generated_at,
+        data_as_of=max(captured_times, default=None),
         rows=rows,
         total=total,
         limit=limit,
@@ -683,35 +635,20 @@ async def read_us_mover_causes(
     )
     response["rule_parameters"] = {
         "session_date": day.isoformat(),
+        "as_of_cutoff": iso(cutoff_value),
         "cause_lookback_hours": int(CAUSE_LOOKBACK.total_seconds() // 3600),
     }
     return response
-
-
-async def _candidates(
-    session: AsyncSession, symbols: Sequence[str], day: date
-) -> list[Any]:
-    return list((await session.execute(_candidate_statement(symbols, day))).all())
-
-
-async def _revisions(
-    session: AsyncSession,
-    keys: Sequence[tuple[str, str, str, str]],
-    as_of: datetime,
-) -> list[Any]:
-    if not keys:
-        return []
-    return list((await session.execute(_revision_statement(keys, as_of))).all())
 
 
 __all__ = [
     "ASSET_TYPES",
     "CAUSE_LOOKBACK",
     "CAUSE_PAIRS",
-    "CAUSE_STATES",
     "CauseFact",
     "Judgement",
-    "cause_facts",
+    "MoverGroup",
+    "cause_fact",
     "judge_row",
     "read_us_mover_causes",
 ]

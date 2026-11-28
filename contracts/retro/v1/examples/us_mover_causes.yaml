@@ -19,6 +19,7 @@ response:
   unknowns: []
   rule_parameters:
     session_date: '2026-11-20'
+    as_of_cutoff: '2026-11-20T15:00:00Z'
     cause_lookback_hours: 12
   data:
   - market: us

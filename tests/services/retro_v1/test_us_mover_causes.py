@@ -10,15 +10,16 @@ from uuid import UUID
 import pytest
 
 from app.services.retro_v1 import RetroReadError, read_us_mover_causes
+from app.services.retro_v1.envelope import MAX_SOURCE_ROWS
 from app.services.retro_v1.retro_symbol_events import event_ref
 from app.services.retro_v1.session_windows import UNKNOWN_WINDOW, Window, us_window
 from app.services.retro_v1.us_mover_causes import (
+    _MOVER_SQL,
     CAUSE_LOOKBACK,
     CauseFact,
-    cause_facts,
+    cause_fact,
     judge_row,
     parse_as_of,
-    split_surface,
 )
 from tests.services.retro_v1.support import FakeSession, operational_error, validate
 
@@ -40,6 +41,7 @@ def cause(
     received: datetime | None = None,
     provider_date: date | None = None,
     precision: str | None = None,
+    as_of_known: bool = True,
 ) -> CauseFact:
     if precision is None and provider is not None:
         precision = "second"
@@ -53,6 +55,7 @@ def cause(
         provider_at=provider,
         provider_date=provider_date,
         precision=precision,
+        as_of_known=as_of_known,
     )
 
 
@@ -115,16 +118,15 @@ def test_an_attributed_cause_overrides_an_unplaced_one() -> None:
 def test_a_cause_published_before_the_lookback_is_out_of_the_window() -> None:
     lo = REGULAR.start - CAUSE_LOOKBACK
     too_early = cause(provider=lo - timedelta(minutes=1), received=at(14, 25))
-    result = judge([too_early])
-    assert result.state == "none_received"
+    assert judge([too_early]).state == "none_received"
 
 
 def test_the_lookback_edge_is_inclusive_and_the_session_end_exclusive() -> None:
     lo = REGULAR.start - CAUSE_LOOKBACK
-    at_edge = cause(provider=lo, received=at(14, 25))
-    assert judge([at_edge]).state == "attributed"
-    at_end = cause(provider=REGULAR.end, received=at(14, 25))
-    assert judge([at_end]).state == "none_received"
+    assert judge([cause(provider=lo, received=at(14, 25))]).state == "attributed"
+    assert judge([cause(provider=REGULAR.end, received=at(14, 25))]).state == (
+        "none_received"
+    )
 
 
 def test_a_date_only_publish_time_is_placed_by_its_et_date() -> None:
@@ -149,10 +151,11 @@ def test_a_cause_published_after_the_cutoff_is_not_late() -> None:
     assert result.causes == ()
 
 
-def test_a_cause_received_after_the_cutoff_is_not_shown() -> None:
-    result = judge([cause(provider=at(14, 20), received=at(15, 5))])
-    assert result.causes == ()
-    assert result.late_causes == 1
+def test_a_late_cause_does_not_make_the_row_unknown() -> None:
+    late = cause(provider=at(14, 50), received=at(15, 10))
+    attributed = cause(provider=at(14, 20), received=at(14, 25))
+    assert judge([late, attributed]).state == "attributed"
+    assert judge([late]).state == "none_received"
 
 
 def test_a_session_without_known_hours_is_unknown_and_shows_nothing() -> None:
@@ -172,8 +175,24 @@ def test_a_lone_attributed_cause_keeps_its_received_before_capture_flag() -> Non
     assert result.before_capture == (True, False)
 
 
+def test_a_cause_written_after_the_cutoff_is_unproven_when_received_before_it() -> None:
+    rewritten = cause(provider=at(14, 20), received=at(14, 25), as_of_known=False)
+    assert judge([rewritten]).state == "unknown"
+    attributed = cause(provider=at(14, 20), received=at(14, 25))
+    assert judge([rewritten, attributed]).state == "attributed"
+
+
+def test_a_cause_written_after_the_cutoff_and_received_after_it_only_counts_late() -> (
+    None
+):
+    later = cause(provider=at(14, 50), received=at(15, 10), as_of_known=False)
+    result = judge([later])
+    assert result.state == "none_received"
+    assert result.late_causes == 1
+
+
 # --------------------------------------------------------------------------
-# revision cutoff (pure)
+# stored row to fact (pure)
 # --------------------------------------------------------------------------
 def row(**kw):
     values = {
@@ -193,37 +212,18 @@ def row(**kw):
     return SimpleNamespace(**values)
 
 
-def revision(seq: int, observed: datetime, provider: datetime | None):
-    return SimpleNamespace(
-        revision_seq=seq, observed_at=observed, provider_created_at=provider
-    )
-
-
 def test_a_row_written_before_the_cutoff_is_its_own_version() -> None:
-    fact = cause_facts(row(), [], AS_OF)
+    fact = cause_fact(row(), AS_OF)
     assert fact.provider_at == at(14, 20)
     assert fact.precision == "second"
     assert fact.received_at == at(14, 25)
+    assert fact.as_of_known is True
 
 
-def test_a_row_written_after_the_cutoff_takes_the_as_of_revision() -> None:
-    later = row(updated_at=at(15, 30), provider_created_at=at(15, 20))
-    revisions = [
-        revision(1, at(14, 25), at(14, 20)),
-        revision(2, at(15, 30), at(15, 20)),
-    ]
-    fact = cause_facts(later, revisions, AS_OF)
-    assert fact.provider_at == at(14, 20)  # not the later revision's value
-    assert fact.precision == "second"
-
-
-def test_a_row_written_after_the_cutoff_without_an_as_of_revision_is_unproven() -> None:
-    later = row(updated_at=at(15, 30))
-    fact = cause_facts(later, [revision(2, at(15, 30), at(15, 20))], AS_OF)
-    assert fact.provider_at is None
-    assert fact.provider_date is None
-    assert fact.precision is None
-    assert judge([fact]).state == "unknown"
+def test_a_row_written_after_the_cutoff_is_not_known_as_of_it() -> None:
+    fact = cause_fact(row(updated_at=at(15, 30)), AS_OF)
+    assert fact.as_of_known is False
+    assert fact.provider_at == at(14, 20)  # the provider publish instant is kept
 
 
 def test_a_stored_minute_or_date_precision_is_kept_as_stored() -> None:
@@ -233,39 +233,41 @@ def test_a_stored_minute_or_date_precision_is_kept_as_stored() -> None:
         published_at=None,
         provider_created_at=None,
     )
-    fact = cause_facts(dated, [], AS_OF)
+    fact = cause_fact(dated, AS_OF)
     assert fact.provider_date == DAY
     assert fact.precision == "date"
 
 
-def test_the_cutoff_string_must_be_rfc3339_utc() -> None:
+def test_the_cutoff_string_must_be_rfc3339_utc_and_a_real_instant() -> None:
     assert parse_as_of("2026-11-20T15:00:00Z") == AS_OF
     assert parse_as_of(None) is None
-    for bad in ("2026-11-20", "2026-11-20T15:00:00", "2026-11-20T15:00:00+09:00"):
-        with pytest.raises(RetroReadError):
+    for bad in (
+        "2026-11-20",
+        "2026-11-20T15:00:00",
+        "2026-11-20T15:00:00+09:00",
+        "2026-02-30T00:00:00Z",
+        "2026-11-20T25:00:00Z",
+    ):
+        with pytest.raises(RetroReadError) as err:
             parse_as_of(bad)
-
-
-def test_a_surface_names_its_session_and_side() -> None:
-    assert split_surface("us:alpaca_screener:us_regular:up") == ("us_regular", "up")
-    assert split_surface("stock:KRX:ALL:up") is None
-    assert split_surface("us:alpaca_screener:regular:up") is None
+        assert err.value.code == "validation_error"
 
 
 # --------------------------------------------------------------------------
 # fake-session reader
 # --------------------------------------------------------------------------
 def mover_row(**kw):
+    """One database aggregate row per (symbol, session, side)."""
     values = {
         "symbol": "ABC",
-        "surface": "us:alpaca_screener:us_regular:up",
-        "order_type": "up",
-        "rank": 3,
+        "session": "us_regular",
+        "side": "up",
+        "first_captured_at": CAPTURED,
+        "best_rank": 3,
+        "sources": ["alpaca_screener"],
         "change_rate": Decimal("12.5000"),
         "trade_value": Decimal("2500000.00"),
         "asset_type": "common_stock",
-        "source": "alpaca_screener",
-        "first_received_at": CAPTURED,
         "field_reasons": None,
     }
     values.update(kw)
@@ -294,20 +296,18 @@ def event_row(id_: int, **kw):
     return SimpleNamespace(**values)
 
 
-def reader_session(movers, events=(), revisions=()):
+def reader_session(movers, events=()):
     return FakeSession(
         {
             "invest_momentum_event_snapshots": list(movers),
             "FROM market_events": list(events),
-            "FROM market_event_revisions": list(revisions),
         }
     )
 
 
 async def read(session, **kw):
-    return await read_us_mover_causes(
-        session, date=DAY.isoformat(), as_of="2026-11-20T15:00:00Z", **kw
-    )
+    kw.setdefault("as_of", "2026-11-20T15:00:00Z")
+    return await read_us_mover_causes(session, date=DAY.isoformat(), **kw)
 
 
 @pytest.mark.asyncio
@@ -324,8 +324,25 @@ async def test_reader_attributes_a_mover_to_its_wiim_cause() -> None:
     assert item["best_rank"] == 3
     assert item["change_rate"] == "12.5000"
     assert item["dollar_volume"] == "2500000.00"
+    assert response["rule_parameters"]["as_of_cutoff"] == "2026-11-20T15:00:00Z"
     assert response["data_as_of"] == "2026-11-20T14:31:00Z"
     assert "headline" not in str(response) and "title" not in str(response)
+
+
+@pytest.mark.asyncio
+async def test_the_response_as_of_is_the_generation_time_not_the_cutoff() -> None:
+    response = await read(reader_session([mover_row()]))
+    assert response["as_of"] != "2026-11-20T15:00:00Z"
+    assert response["rule_parameters"]["as_of_cutoff"] == "2026-11-20T15:00:00Z"
+
+
+@pytest.mark.asyncio
+async def test_a_cutoff_later_than_generation_is_refused_before_any_read() -> None:
+    session = reader_session([])
+    with pytest.raises(RetroReadError) as err:
+        await read(session, as_of="2999-01-01T00:00:00Z")
+    assert err.value.code == "validation_error"
+    assert session.statements == []
 
 
 @pytest.mark.asyncio
@@ -346,7 +363,7 @@ async def test_reader_excludes_a_late_cause_and_counts_it() -> None:
 
 
 @pytest.mark.asyncio
-async def test_reader_marks_a_failed_cause_read_unknown() -> None:
+async def test_reader_marks_a_failed_cause_read_unknown_and_the_total_null() -> None:
     session = FakeSession(
         {
             "invest_momentum_event_snapshots": [mover_row()],
@@ -359,7 +376,8 @@ async def test_reader_marks_a_failed_cause_read_unknown() -> None:
     assert {"field": "source.causes", "reason": "upstream_error"} in response[
         "unknowns"
     ]
-    assert response["total"] == 1
+    assert response["total"] is None
+    assert {"field": "total", "reason": "count_unavailable"} in response["unknowns"]
 
 
 @pytest.mark.asyncio
@@ -373,9 +391,21 @@ async def test_reader_nulls_the_total_when_the_mover_read_fails() -> None:
 
 
 @pytest.mark.asyncio
-async def test_reader_marks_the_total_unknown_at_the_row_cap() -> None:
-    from app.services.retro_v1.envelope import MAX_SOURCE_ROWS
+async def test_the_mover_query_aggregates_per_symbol_session_side_in_the_database() -> (
+    None
+):
+    session = reader_session([mover_row()])
+    await read(session)
+    mover = [s for s in session.statements if "invest_momentum_event_snapshots" in s]
+    assert mover, session.statements
+    assert "GROUP BY" in mover[0]
+    assert "min(first_received_at)" in mover[0]
+    assert "LIMIT" in mover[0]
+    assert "split_part(surface, ':', 3)" in mover[0]
 
+
+@pytest.mark.asyncio
+async def test_reader_marks_the_total_unknown_at_the_group_cap() -> None:
     many = [mover_row(symbol=f"S{i:04d}") for i in range(MAX_SOURCE_ROWS)]
     response = await read(reader_session(many))
     assert response["total"] is None
@@ -386,40 +416,14 @@ async def test_reader_marks_the_total_unknown_at_the_row_cap() -> None:
 async def test_reader_filters_by_session_side_and_symbol() -> None:
     movers = [
         mover_row(),
-        mover_row(
-            symbol="XYZ", surface="us:alpaca_screener:us_post:down", order_type="down"
-        ),
+        mover_row(symbol="XYZ", session="us_post", side="down"),
     ]
-    session = reader_session(movers)
-    only_post = await read(session, session_name="us_post")
+    only_post = await read(reader_session(movers), session_name="us_post")
     assert [r["symbol"] for r in only_post["data"]] == ["XYZ"]
     only_up = await read(reader_session(movers), side="up")
     assert [r["symbol"] for r in only_up["data"]] == ["ABC"]
-    only_abc = await read(reader_session(movers), symbol="ABC")
+    only_abc = await read(reader_session(movers), symbol="abc")
     assert [r["symbol"] for r in only_abc["data"]] == ["ABC"]
-
-
-@pytest.mark.asyncio
-async def test_reader_takes_the_first_capture_and_its_best_rank() -> None:
-    movers = [
-        mover_row(
-            source="alpaca_screener",
-            rank=7,
-            first_received_at=CAPTURED + timedelta(minutes=5),
-            change_rate=Decimal("9.0"),
-        ),
-        mover_row(
-            source="toss_rankings",
-            rank=2,
-            first_received_at=CAPTURED,
-            change_rate=Decimal("12.5"),
-        ),
-    ]
-    (item,) = (await read(reader_session(movers)))["data"]
-    assert item["sources"] == ["alpaca_screener", "toss_rankings"]
-    assert item["best_rank"] == 2
-    assert item["change_rate"] == "12.5"
-    assert item["first_captured_at"] == "2026-11-20T14:31:00Z"
 
 
 @pytest.mark.asyncio
@@ -448,6 +452,15 @@ async def test_reader_lists_option_activity_of_the_session_date_only() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_row_rewritten_after_the_cutoff_makes_the_mover_unknown() -> None:
+    rewritten = event_row(5, updated_at=at(15, 30))
+    response = await read(reader_session([mover_row()], [rewritten]))
+    validate(response, "UsMoverCausesResponse")
+    assert response["data"][0]["cause_state"] == "unknown"
+    assert response["data"][0]["causes"] == []
+
+
+@pytest.mark.asyncio
 async def test_reader_rejects_bad_parameters_before_any_read() -> None:
     session = reader_session([])
     for kw in (
@@ -461,6 +474,11 @@ async def test_reader_rejects_bad_parameters_before_any_read() -> None:
     assert session.statements == []  # refused before the snapshot opens
 
 
+def test_the_mover_sql_excludes_excluded_rows_and_cuts_on_groups() -> None:
+    assert "order_type <> 'excluded'" in _MOVER_SQL
+    assert "benzinga_pro" not in _MOVER_SQL.split("WHERE")[1].split("GROUP BY")[0]
+
+
 def test_the_session_order_and_sides_are_closed_for_the_contract() -> None:
     from app.services.retro_v1.us_mover_causes import CAUSE_STATES, SESSIONS, SIDES
 
@@ -472,3 +490,12 @@ def test_the_session_order_and_sides_are_closed_for_the_contract() -> None:
         "none_received",
         "unknown",
     }
+
+
+@pytest.mark.asyncio
+async def test_options_are_read_by_their_own_statement_for_the_session_date() -> None:
+    session = reader_session([mover_row()])
+    await read(session)
+    compiled = [s for s in session.statements if "FROM market_events" in s]
+    assert len(compiled) == 2, session.statements  # causes and options, separately
+    assert any("event_date = " in s for s in compiled)
