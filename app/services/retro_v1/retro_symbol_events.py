@@ -56,6 +56,7 @@ from app.services.market_events.session_calendar import (
     regular_session_bounds,
     trading_session_status,
 )
+from app.services.market_events.taxonomy import OPT_IN_CATEGORIES
 from app.services.retro_v1.daily_bars import Bar
 from app.services.retro_v1.envelope import (
     DEFAULT_LIMIT,
@@ -442,6 +443,7 @@ def events_statement(
         .where(
             e.market == market.key,
             e.source.in_(SOURCES_BY_MARKET[market.key]),
+            e.category.not_in(sorted(OPT_IN_CATEGORIES)),
             or_(e.symbol.in_(spellings), e.symbols.overlap(list(spellings))),
             or_(and_(e.event_date >= start, e.event_date <= end), revised_later),
         )

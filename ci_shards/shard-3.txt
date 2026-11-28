@@ -147,6 +147,8 @@ tests/services/action_report/test_candidate_universe_collector_evidence.py
 tests/services/analysis_snapshot_bundle/test_capture.py
 tests/services/benzinga_calendars/test_benzinga_calendars.py
 tests/services/benzinga_calendars/test_ingestion_db.py
+tests/services/benzinga_news_quantified/test_ingestion_db.py
+tests/services/benzinga_news_quantified/test_news_quantified.py
 tests/services/brokers/binance/demo/test_credential_identity.py
 tests/services/brokers/binance/demo/test_ledger_durable_claim.py
 tests/services/brokers/binance/demo/test_ledger_service.py
@@ -268,6 +270,7 @@ tests/services/market_events/test_backfill_policy.py
 tests/services/market_events/test_benzinga_pro_freshness.py
 tests/services/market_events/test_dart_symbol_backfill.py
 tests/services/market_events/test_earnings_decision_time.py
+tests/services/market_events/test_opt_in_categories.py
 tests/services/market_events/test_sec_edgar.py
 tests/services/market_events/test_session_calendar.py
 tests/services/market_events/test_us_earnings_coverage.py

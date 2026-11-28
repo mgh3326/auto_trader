@@ -38,8 +38,17 @@ CATEGORIES: frozenset[str] = frozenset(
         "congress_trade",
         "analyst_insight",
         "breaking_news",
+        # hk 7188: one news item with the price reaction measured around it
+        # (Benzinga NewsQuantified). Named for what the row holds, not for the
+        # provider product; distinct from breaking_news and wiim.
+        "news_reaction",
     }
 )
+
+#: Categories a market_events reader returns only when asked for by name
+#: (hk 7188): their volume would swamp a category-less read or exceed its row
+#: and bind-parameter limits.
+OPT_IN_CATEGORIES: frozenset[str] = frozenset({"news_reaction"})
 
 MARKETS: frozenset[str] = frozenset({"us", "kr", "crypto", "global"})
 

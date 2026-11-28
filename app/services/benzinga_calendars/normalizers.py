@@ -129,6 +129,11 @@ def _json_safe(value: Any) -> Any:
     return str(value)
 
 
+def bounded_payload(value: Any) -> Any:
+    """Public name of the payload bounding rule, shared with hk 7188."""
+    return _json_safe(value)
+
+
 def content_hash(row: dict[str, Any]) -> str:
     """Canonical hash of one provider record.
 
@@ -1112,6 +1117,7 @@ __all__ = [
     "MARKET",
     "NormalizedRow",
     "SOURCE",
+    "bounded_payload",
     "content_hash",
     "normalize_row",
 ]
