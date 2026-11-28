@@ -382,6 +382,33 @@ async def test_a_sell_naming_a_withheld_buy_is_ambiguous_not_unpaired():
 
 
 @pytest.mark.asyncio
+async def test_a_buy_named_by_a_withheld_sell_is_ambiguous_not_paired():
+    # A final-reconciled sell names the buy; a re-inserted execution row shares
+    # the sell's key, so that key is withheld and the sell proves no pair.
+    link = {"source_buy_client_order_id": BUY_COID}
+    flipped = order(
+        102,
+        SELL_COID,
+        side="sell",
+        at=SELL_AT,
+        record_kind="reconcile",
+        lifecycle_state="final_reconciled",
+        preview_payload=link,
+    )
+    reinserted = order(103, SELL_COID, side="sell", at=SELL_AT)
+    response = await read_manual_paper_orders(
+        FakeSession({ROUTE: [order(101, BUY_COID), flipped, reinserted]})
+    )
+    validate(response, "ManualPaperOrdersResponse")
+    (row,) = response["data"]
+    assert row["order_ref"] == make_ref("manual_order", BUY_COID)
+    assert row["pair_state"] == "unpaired"
+    assert row["pair_reason"] == "ambiguous_manual_link"
+    assert row["paired_order_ref"] is None
+    assert response["total"] is None
+
+
+@pytest.mark.asyncio
 async def test_empty_population_is_a_real_zero():
     response = await read_manual_paper_orders(FakeSession({ROUTE: []}))
     validate(response, "ManualPaperOrdersResponse")

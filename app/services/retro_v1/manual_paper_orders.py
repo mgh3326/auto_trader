@@ -114,51 +114,54 @@ def _resolve_pairs(
 ) -> dict[int, tuple[str, str | None, Any]]:
     """``row.id -> (pair_state, pair_reason, counterpart_row)`` from explicit links only.
 
-    A key in ``withheld`` is ambiguous: a buy with that key is not a counterpart,
-    and a sell that names it is ambiguous rather than unpaired.
+    A key in ``withheld`` is ambiguous: its rows never pair, a buy with that key is
+    not a counterpart, and a buy named by a withheld sell is ambiguous too.
     """
     buys = {
         (r.account_mode, r.execution_symbol, r.client_order_id): r
         for r in rows
         if r.side == "buy" and (r.account_mode, r.client_order_id) not in withheld
     }
-    # buy.id -> every sell that explicitly names it, in ledger order.
     named_by: dict[int, list[Any]] = {}
-    buy_of_sell: dict[int, Any] = {}
-    ambiguous_sells: set[int] = set()
+    buy_by_id: dict[int, Any] = {}
+    ambiguous: set[int] = set()
     for sell in rows:
         if sell.side != "sell":
             continue
         target = _link_target(sell)
-        if target is not None and (sell.account_mode, target) in withheld:
-            ambiguous_sells.add(sell.id)
-            continue
         buy = (
             buys.get((sell.account_mode, sell.execution_symbol, target))
             if target is not None
             else None
         )
+        if (sell.account_mode, sell.client_order_id) in withheld:
+            # A withheld sell proves no pair, so the buy it names is ambiguous.
+            if buy is not None:
+                ambiguous.add(buy.id)
+            continue
+        if target is not None and (sell.account_mode, target) in withheld:
+            ambiguous.add(sell.id)
+            continue
         if buy is not None:
-            buy_of_sell[sell.id] = buy
             named_by.setdefault(buy.id, []).append(sell)
+            buy_by_id[buy.id] = buy
 
     pairs: dict[int, tuple[str, str | None, Any]] = {}
-    for sell in rows:
-        buy = buy_of_sell.get(sell.id)
-        if buy is None:
-            continue
-        sells = named_by[buy.id]
-        if len(sells) == 1:
+    for buy_id, sells in named_by.items():
+        buy = buy_by_id[buy_id]
+        if buy_id in ambiguous or len(sells) > 1:
+            ambiguous.add(buy_id)
+            ambiguous.update(sell.id for sell in sells)
+        else:
+            (sell,) = sells
             pairs[sell.id] = ("paired", None, buy)
             pairs[buy.id] = ("paired", None, sell)
-        else:
-            for claimant in sells:
-                pairs[claimant.id] = ("unpaired", "ambiguous_manual_link", None)
-            pairs[buy.id] = ("unpaired", "ambiguous_manual_link", None)
     for row in rows:
-        if row.id in ambiguous_sells:
+        if row.id in pairs:
+            continue
+        if row.id in ambiguous:
             pairs[row.id] = ("unpaired", "ambiguous_manual_link", None)
-        elif row.id not in pairs:
+        else:
             pairs[row.id] = ("unpaired", "unpaired_manual_order", None)
     return pairs
 
