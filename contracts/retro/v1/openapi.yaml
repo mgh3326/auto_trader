@@ -1167,8 +1167,9 @@ paths:
         session hours being the US calendar's. A date-only publish time is placed
         by its ET date. A cause received after as_of is excluded and counted in
         late_causes when its provider lower bound precedes as_of. A cause written
-        after as_of cannot be shown as it was at as_of (its link may have changed)
-        and makes its row unknown; the revision log is not used. cause_state is closed:
+        after as_of is rebuilt from the revision current at as_of when its link is
+        proven; otherwise it is unproven and makes its row unknown (a receipt-selected
+        read finds causes moved to another symbol or date by a later revision). cause_state is closed:
         attributed (a cause received by as_of and before the capture),
         received_after_capture (only causes received after the capture), unknown (a
         read failed, or a cause in the window cannot be placed or received-timed),

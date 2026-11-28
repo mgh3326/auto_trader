@@ -12,13 +12,14 @@ from uuid import UUID
 import pytest
 
 from app.services.retro_v1 import RetroReadError, read_us_mover_causes
-from app.services.retro_v1.envelope import MAX_SOURCE_ROWS
+from app.services.retro_v1.envelope import MAX_SOURCE_ROWS, params_digest
 from app.services.retro_v1.retro_symbol_events import event_ref
 from app.services.retro_v1.session_windows import UNKNOWN_WINDOW, Window, us_window
 from app.services.retro_v1.us_mover_causes import (
     _MOVER_SQL,
     CAUSE_LOOKBACK,
     CauseFact,
+    _encode_paged_cursor,
     cause_fact,
     judge_row,
     parse_as_of,
@@ -61,13 +62,22 @@ def cause(
     )
 
 
-def judge(causes, *, captured=CAPTURED, as_of=AS_OF, read_failed=False, window=REGULAR):
+def judge(
+    causes,
+    *,
+    captured=CAPTURED,
+    as_of=AS_OF,
+    read_failed=False,
+    window=REGULAR,
+    link_unproven=False,
+):
     return judge_row(
         captured_at=captured,
         window=window,
         as_of=as_of,
         causes=causes,
         read_failed=read_failed,
+        link_unproven=link_unproven,
     )
 
 
@@ -299,10 +309,25 @@ def event_row(id_: int, **kw):
 
 
 def reader_session(movers, events=()):
+    """Fake database: the rewritten-cause read applies its updated_at predicate."""
+    events = list(events)
+
+    def market_events(sql):
+        # Mirrors the SQL predicates the reader's statements use.
+        if "market_events.updated_at >" in sql:
+            return [e for e in events if e.updated_at > AS_OF]
+        if "market_events.event_date = " in sql:
+            return [e for e in events if e.event_date == DAY]
+        return [
+            e
+            for e in events
+            if DAY - timedelta(days=2) <= e.event_date <= DAY + timedelta(days=1)
+        ]
+
     return FakeSession(
         {
             "invest_momentum_event_snapshots": list(movers),
-            "FROM market_events": list(events),
+            "FROM market_events": market_events,
         }
     )
 
@@ -499,7 +524,7 @@ async def test_options_are_read_by_their_own_statement_for_the_session_date() ->
     session = reader_session([mover_row()])
     await read(session)
     compiled = [s for s in session.statements if "FROM market_events" in s]
-    assert len(compiled) == 2, session.statements  # causes and options, separately
+    assert len(compiled) == 3, session.statements  # causes, rewritten causes, options
     assert any("event_date = " in s for s in compiled)
 
 
@@ -581,3 +606,111 @@ def test_late_causes_is_read_by_no_scoring_or_research_code() -> None:
             if "late_causes" in path.read_text():
                 hits.append(str(path.relative_to(root)))
     assert hits == []
+
+
+def test_a_rewritten_row_is_unproven_even_when_placed_outside_the_window() -> None:
+    # Its as-of placement is unknown, so it may have been inside the window.
+    outside_now = cause(provider=at(10, 0), received=at(14, 25), as_of_known=False)
+    assert judge([outside_now]).state == "unknown"
+
+
+def test_a_link_unproven_day_makes_an_unattributed_mover_unknown() -> None:
+    attributed = cause(provider=at(14, 20), received=at(14, 25))
+    assert judge([], link_unproven=True).state == "unknown"
+    assert judge([attributed], link_unproven=True).state == "attributed"
+
+
+@pytest.mark.asyncio
+async def test_a_cause_moved_away_after_the_cutoff_makes_the_old_mover_unknown() -> (
+    None
+):
+    moved = event_row(
+        7,
+        symbol="XYZ",
+        first_received_at=at(14, 25),
+        updated_at=at(15, 30),
+    )
+    response = await read(reader_session([mover_row()], [moved]))
+    validate(response, "UsMoverCausesResponse")
+    assert response["data"][0]["cause_state"] == "unknown"
+
+
+@pytest.mark.asyncio
+async def test_a_malformed_mover_group_makes_the_total_null() -> None:
+    response = await read(reader_session([mover_row(session="us_open")]))
+    validate(response, "UsMoverCausesResponse")
+    assert response["total"] is None
+    assert {"field": "total", "reason": "count_unavailable"} in response["unknowns"]
+
+
+@pytest.mark.asyncio
+async def test_an_option_without_a_receipt_time_notes_incomplete_options() -> None:
+    option = event_row(
+        8,
+        category="option_activity",
+        source_event_id="o-8",
+        event_date=DAY,
+        first_received_at=None,
+    )
+    response = await read(reader_session([mover_row()], [option]))
+    validate(response, "UsMoverCausesResponse")
+    assert response["data"][0]["options"] == []
+    assert {"field": "source.options", "reason": "incomplete_evidence"} in response[
+        "unknowns"
+    ]
+
+
+_DAY_DIGEST = params_digest(
+    op="us_mover_causes", day=DAY, symbol="", session="", side=""
+)
+
+
+@pytest.mark.asyncio
+async def test_a_forged_cursor_with_a_future_cutoff_is_refused() -> None:
+    future = datetime(2999, 1, 1, tzinfo=UTC)
+    cursor = _encode_paged_cursor(0, future, _DAY_DIGEST)
+    with pytest.raises(RetroReadError) as err:
+        await read_us_mover_causes(
+            reader_session([mover_row()]), date=DAY.isoformat(), cursor=cursor
+        )
+    assert err.value.code == "validation_error"
+
+
+@pytest.mark.asyncio
+async def test_a_cursor_whose_cutoff_overflows_is_a_validation_error() -> None:
+    cursor = f"o0a{'9' * 18}-{_DAY_DIGEST}"
+    with pytest.raises(RetroReadError) as err:
+        await read_us_mover_causes(
+            reader_session([mover_row()]), date=DAY.isoformat(), cursor=cursor
+        )
+    assert err.value.code == "validation_error"
+
+
+@pytest.mark.asyncio
+async def test_a_cause_moved_to_another_date_after_the_cutoff_makes_the_mover_unknown() -> (
+    None
+):
+    moved = event_row(
+        9,
+        event_date=DAY + timedelta(days=5),
+        first_received_at=at(14, 25),
+        updated_at=at(15, 30),
+    )
+    response = await read(reader_session([mover_row()], [moved]))
+    validate(response, "UsMoverCausesResponse")
+    assert response["data"][0]["cause_state"] == "unknown"
+
+
+@pytest.mark.asyncio
+async def test_a_provider_time_moved_out_of_the_window_after_the_cutoff_is_unknown() -> (
+    None
+):
+    moved = event_row(
+        10,
+        provider_created_at=datetime(2026, 11, 19, 0, 0, tzinfo=UTC),
+        first_received_at=at(14, 25),
+        updated_at=at(15, 30),
+    )
+    response = await read(reader_session([mover_row()], [moved]))
+    validate(response, "UsMoverCausesResponse")
+    assert response["data"][0]["cause_state"] == "unknown"

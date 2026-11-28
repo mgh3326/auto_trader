@@ -41,11 +41,11 @@ from datetime import UTC, date, datetime, time, timedelta
 from typing import Any, Final
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, or_, select, text
+from sqlalchemy import and_, or_, select, text, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.symbol import to_db_symbol
-from app.models.market_events import MarketEvent
+from app.models.market_events import MarketEvent, MarketEventRevision
 from app.services.retro_v1.envelope import (
     DEFAULT_LIMIT,
     MAX_SOURCE_ROWS,
@@ -66,6 +66,12 @@ from app.services.retro_v1.envelope import (
 )
 from app.services.retro_v1.retro_symbol_events import event_ref
 from app.services.retro_v1.session_windows import Window, us_window
+from app.services.retro_v1.symbol_event_versions import (
+    StoredEvent,
+    StoredRevision,
+    Version,
+    resolve_link_outcome,
+)
 
 OPERATION: Final = "us_mover_causes"
 _ET: Final = ZoneInfo("America/New_York")
@@ -200,8 +206,13 @@ def judge_row(
     as_of: datetime,
     causes: Sequence[CauseFact],
     read_failed: bool,
+    link_unproven: bool = False,
 ) -> Judgement:
-    """Decide ``cause_state`` for one mover row. Pure: no database, no clock."""
+    """Decide ``cause_state`` for one mover row. Pure: no database, no clock.
+
+    ``link_unproven`` is set when a cause of the session date was written after the
+    cutoff and its previous symbol is unknown, so this mover may have lost a link.
+    """
     if window.start is None or window.end is None:
         return Judgement("unknown", (), 0, ())
     lo = window.start - CAUSE_LOOKBACK
@@ -223,9 +234,9 @@ def judge_row(
                 late += 1
             continue
         if not fact.as_of_known:
-            # Written after the cutoff: its link and values cannot be shown.
-            if placed is not False:
-                unproven += 1
+            # Written after the cutoff: its link and as-of placement are unknown
+            # (the current placement may differ from the one at the cutoff).
+            unproven += 1
             continue
         if placed is None:
             unproven += 1
@@ -237,7 +248,7 @@ def judge_row(
     before = tuple(f.received_at < captured_at for f in counted)
     if any(before):
         state = "attributed"
-    elif unproven or read_failed:
+    elif unproven or read_failed or link_unproven:
         state = "unknown"
     elif counted:
         state = "received_after_capture"
@@ -344,6 +355,7 @@ def _event_columns() -> tuple[Any, ...]:
         e.event_uuid,
         e.source,
         e.category,
+        e.source_event_id,
         e.symbol,
         e.symbols,
         e.event_date,
@@ -371,6 +383,111 @@ def _cause_statement(symbols: Sequence[str], day: date) -> Any:
         .order_by(e.event_date, e.id)
         .limit(MAX_SOURCE_ROWS)
     )
+
+
+def _rewritten_statement(day: date, cutoff: datetime) -> Any:
+    """Causes received from day-2 00:00 ET to the cutoff whose row was written after it.
+
+    Selected by receipt time, not by event_date or symbol: a revision can move the
+    event to another date or symbol, and then neither current filter finds it.
+    """
+    e = MarketEvent
+    pairs = [and_(e.source == s, e.category == c) for s, c in CAUSE_PAIRS]
+    lo = datetime.combine(day - timedelta(days=_DAYS_BEFORE), time(0), tzinfo=_ET)
+    return (
+        select(*_event_columns())
+        .where(
+            e.market == "us",
+            or_(*pairs),
+            e.updated_at > cutoff,
+            or_(
+                e.first_received_at.is_(None),
+                and_(e.first_received_at >= lo, e.first_received_at <= cutoff),
+            ),
+        )
+        .order_by(e.id)
+        .limit(MAX_SOURCE_ROWS)
+    )
+
+
+def _revision_statement(
+    keys: Sequence[tuple[str, str, str, str]], cutoff: datetime
+) -> Any:
+    """Revisions observed by the cutoff of the given rewritten rows (with payloads)."""
+    r = MarketEventRevision
+    return (
+        select(
+            r.source,
+            r.category,
+            r.market,
+            r.source_event_id,
+            r.revision_seq,
+            r.observed_at,
+            r.provider_created_at,
+            r.raw_payload_json,
+        )
+        .where(
+            tuple_(r.source, r.category, r.market, r.source_event_id).in_(list(keys)),
+            r.observed_at <= cutoff,
+        )
+        .order_by(r.source, r.category, r.market, r.source_event_id, r.revision_seq)
+        .limit(MAX_SOURCE_ROWS)
+    )
+
+
+def _stored_event(row: Any) -> StoredEvent:
+    return StoredEvent(
+        id=row.id,
+        event_uuid=row.event_uuid,
+        source=row.source,
+        category=row.category,
+        market="us",
+        source_event_id=row.source_event_id,
+        source_url=None,
+        symbol=row.symbol,
+        symbols=tuple(row.symbols) if row.symbols else None,
+        event_date=row.event_date,
+        status=None,
+        first_received_at=row.first_received_at,
+        updated_at=row.updated_at,
+        published_at=row.published_at,
+        published_date=row.published_date,
+        published_precision=row.published_precision,
+    )
+
+
+def _as_of_fact(
+    row: Any, version: Version, revisions: Sequence[StoredRevision]
+) -> CauseFact:
+    """The cause as the resolved version shows it; the publish time must be proven."""
+    publication = version.publication
+    at: datetime | None = None
+    day: date | None = None
+    precision: str | None = None
+    if publication.precision in ("second", "minute") and publication.at is not None:
+        at, precision = publication.at, publication.precision
+    elif publication.precision == "date" and publication.day is not None:
+        day, precision = publication.day, "date"
+    else:
+        rev = next(
+            (r for r in revisions if r.revision_seq == version.version_seq), None
+        )
+        if rev is not None and rev.provider_created_at is not None:
+            at, precision = rev.provider_created_at, "second"
+    return CauseFact(
+        source=row.source,
+        category=row.category,
+        event_ref=event_ref(row.event_uuid),
+        received_at=row.first_received_at,
+        provider_at=at,
+        provider_date=day,
+        precision=precision,
+        as_of_known=True,
+    )
+
+
+async def _no_rows() -> list[Any]:
+    return []
 
 
 def _option_statement(symbols: Sequence[str], day: date) -> Any:
@@ -448,7 +565,11 @@ def _decode_paged_cursor(
     match = _CURSOR_RE.fullmatch(cursor)
     if not match or match.group(3) != digest:
         raise RetroReadError("validation_error")
-    return int(match.group(1)), _EPOCH + timedelta(microseconds=int(match.group(2)))
+    try:
+        pinned = _EPOCH + timedelta(microseconds=int(match.group(2)))
+    except OverflowError:
+        raise RetroReadError("validation_error") from None
+    return int(match.group(1)), pinned
 
 
 async def read_us_mover_causes(
@@ -490,6 +611,9 @@ async def read_us_mover_causes(
         side=chosen_side or "",
     )
     offset, cursor_cutoff = _decode_paged_cursor(cursor, digest)
+    if cursor_cutoff is not None and cursor_cutoff > generated_at:
+        # A forged or edited cursor cannot move the cutoff into the future either.
+        raise RetroReadError("validation_error")
     if cursor_cutoff is not None and cutoff is not None and cursor_cutoff != cutoff:
         # The cursor pins the cutoff of its first page; a different as_of is another listing.
         raise RetroReadError("validation_error")
@@ -534,11 +658,13 @@ async def read_us_mover_causes(
         ]
         if malformed:
             unknowns.note("source.movers", "incomplete_evidence")
+            complete = False
         symbols = sorted({g.symbol for g in groups})
 
         causes_by_symbol: dict[str, list[CauseFact]] = {}
         options_by_symbol: dict[str, list[CauseFact]] = {}
         read_failed = False
+        link_unproven = False
         if symbols:
             cause_rows, causes_ok = await guarded(
                 session,
@@ -549,6 +675,74 @@ async def read_us_mover_causes(
             )
             read_failed = not causes_ok
             complete &= causes_ok
+            rewritten_rows, rewritten_ok = await guarded(
+                session,
+                unknowns,
+                "source.rewritten_causes",
+                lambda: _select(session, _rewritten_statement(day, cutoff_value)),
+                [],
+            )
+            read_failed = read_failed or not rewritten_ok
+            complete &= rewritten_ok
+            if rewritten_ok and len(rewritten_rows) >= MAX_SOURCE_ROWS:
+                unknowns.note("source.rewritten_causes", "incomplete_evidence")
+                complete = False
+                read_failed = True
+            rewritten_keys = [
+                (r.source, r.category, r.market, r.source_event_id)
+                for r in rewritten_rows
+                if r.source_event_id
+            ]
+            revision_rows, revisions_ok = await guarded(
+                session,
+                unknowns,
+                "source.rewritten_revisions",
+                lambda: (
+                    _select(session, _revision_statement(rewritten_keys, cutoff_value))
+                    if rewritten_keys
+                    else _no_rows()
+                ),
+                [],
+            )
+            if revisions_ok and len(revision_rows) >= MAX_SOURCE_ROWS:
+                unknowns.note("source.rewritten_revisions", "incomplete_evidence")
+                complete = False
+                revisions_ok = False
+            revisions_by_key: dict[tuple[str, str, str, str], list[StoredRevision]] = {}
+            for r in revision_rows if revisions_ok else []:
+                revisions_by_key.setdefault(
+                    (r.source, r.category, r.market, r.source_event_id), []
+                ).append(
+                    StoredRevision(
+                        revision_seq=r.revision_seq,
+                        observed_at=r.observed_at,
+                        provider_created_at=r.provider_created_at,
+                        raw_payload=r.raw_payload_json,
+                    )
+                )
+            movers = frozenset(symbols)
+            rewritten_ids: set[int] = set()
+            for row in rewritten_rows:
+                rewritten_ids.add(row.id)
+                if (row.source, row.category) not in CAUSE_PAIRS:
+                    continue
+                key = (row.source, row.category, "us", row.source_event_id)
+                revs = revisions_by_key.get(key, [])
+                if not revisions_ok and row.source_event_id:
+                    outcome, version = "unproven", None
+                else:
+                    outcome, version = resolve_link_outcome(
+                        _stored_event(row), revs, cutoff_value, movers
+                    )
+                if outcome == "version" and version is not None:
+                    fact = _as_of_fact(row, version, revs)
+                    if fact.precision is None or fact.received_at is None:
+                        link_unproven = True
+                        continue
+                    for sym in set(version.symbols or ()) & movers:
+                        causes_by_symbol.setdefault(sym, []).append(fact)
+                elif outcome == "unproven":
+                    link_unproven = True
             if causes_ok and len(cause_rows) >= MAX_SOURCE_ROWS:
                 unknowns.note("source.causes", "incomplete_evidence")
                 complete = False
@@ -570,6 +764,9 @@ async def read_us_mover_causes(
             for row in cause_rows:
                 if (row.source, row.category) not in CAUSE_PAIRS:
                     continue
+                if row.id in rewritten_ids:
+                    # Resolved above against the cutoff, by id: the current row is not used.
+                    continue
                 fact = cause_fact(row, cutoff_value)
                 for sym in {row.symbol, *(row.symbols or ())} & set(symbols):
                     causes_by_symbol.setdefault(sym, []).append(fact)
@@ -577,7 +774,10 @@ async def read_us_mover_causes(
                 if (row.source, row.category) != OPTION_PAIR or row.event_date != day:
                     continue
                 fact = cause_fact(row, cutoff_value)
-                if fact.received_at is None or fact.received_at > cutoff_value:
+                if fact.received_at is None:
+                    options_incomplete = True
+                    continue
+                if fact.received_at > cutoff_value:
                     continue
                 if not fact.as_of_known:
                     options_incomplete = True
@@ -596,6 +796,7 @@ async def read_us_mover_causes(
                 as_of=cutoff_value,
                 causes=causes_by_symbol.get(group.symbol, []),
                 read_failed=read_failed,
+                link_unproven=link_unproven,
             )
             options = sorted(
                 options_by_symbol.get(group.symbol, []),

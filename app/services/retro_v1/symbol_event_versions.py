@@ -405,3 +405,33 @@ def resolve_version(
         event, version_seq=None, version_state="unchanged_since_cutoff"
     )
     return replace(current, stored_at=row_write)
+
+
+class _EveryCandidate:
+    """A candidate set that holds every symbol: the probe reads the link, it does not test it."""
+
+    def __contains__(self, item: object) -> bool:
+        return True
+
+
+def resolve_link_outcome(
+    event: StoredEvent,
+    revisions: Sequence[StoredRevision],
+    cutoff: datetime,
+    candidates: Collection[str],
+) -> tuple[str, Version | None]:
+    """Closed outcome of ``event`` against ``candidates`` at ``cutoff`` (hk 7189).
+
+    ``version``: the version known at the cutoff links the event to one of the
+    candidate symbols; ``not_linked``: it links to other symbols only;
+    ``unproven``: no version, or no symbol the version proves. The version is
+    resolved without a candidate test (``_EveryCandidate``), so a rebuilt symbol
+    outside the candidates is reported as ``not_linked`` instead of unproven.
+    ``resolve_version`` itself is unchanged and keeps its callers' answers.
+    """
+    version = resolve_version(event, revisions, cutoff, _EveryCandidate())
+    if version is None or version.symbols is None:
+        return "unproven", None
+    if any(symbol in candidates for symbol in version.symbols):
+        return "version", version
+    return "not_linked", version
