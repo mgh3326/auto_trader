@@ -28,8 +28,11 @@ logger = logging.getLogger(__name__)
 
 UPBIT_HOST = "api-manager.upbit.com"
 BITHUMB_HOST = "api.bithumb.com"
+# Notices moved to the feed host: api.bithumb.com/v1/notices answers 302 to
+# feed-api.bithumb.com (observed 2026-11-29); redirects stay refused, so call it directly.
+BITHUMB_FEED_HOST = "feed-api.bithumb.com"
 UPBIT_URL = f"https://{UPBIT_HOST}/api/v1/announcements"
-BITHUMB_NOTICES_URL = f"https://{BITHUMB_HOST}/v1/notices"
+BITHUMB_NOTICES_URL = f"https://{BITHUMB_FEED_HOST}/v1/notices"
 BITHUMB_MARKETS_URL = f"https://{BITHUMB_HOST}/v1/market/all"
 UPBIT_SOURCE = "upbit_notice"
 BITHUMB_SOURCE = "bithumb_notice"
@@ -324,7 +327,7 @@ class CryptoNoticeClient:
         )
         notices = await _request_json(
             BITHUMB_NOTICES_URL,
-            expected_host=BITHUMB_HOST,
+            expected_host=BITHUMB_FEED_HOST,
             params={"count": 20},
             client_factory=self._client_factory,
         )
