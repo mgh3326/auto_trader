@@ -1,0 +1,49 @@
+operation: us_mover_causes
+request:
+  path: /trading/api/retro/v1/us_mover_causes
+  query:
+    date: '2026-11-20'
+    as_of: '2026-11-20T15:00:00Z'
+    session: us_regular
+    side: up
+status: 200
+response:
+  as_of: '2026-11-20T15:00:00Z'
+  data_as_of: '2026-11-20T14:31:00Z'
+  timezone: KST
+  total: 1
+  truncated: false
+  limit: 100
+  cursor: null
+  next_cursor: null
+  unknowns: []
+  rule_parameters:
+    session_date: '2026-11-20'
+    as_of_cutoff: '2026-11-20T15:00:00Z'
+    cause_lookback_hours: 12
+  data:
+  - market: us
+    symbol: SYN1
+    session: us_regular
+    side: up
+    mover_ref: mover-0123456789abcdef0123
+    first_captured_at: '2026-11-20T14:31:00Z'
+    sources:
+    - alpaca_screener
+    best_rank: 3
+    change_rate: '12.5000'
+    dollar_volume: '2500000.00'
+    asset_type: common_stock
+    cause_window_start: '2026-11-20T02:30:00Z'
+    cause_window_end: '2026-11-20T21:00:00Z'
+    cause_state: attributed
+    late_causes: 0
+    causes:
+    - source: benzinga
+      category: wiim
+      event_ref: evt-0123456789abcdef0123
+      first_received_at: '2026-11-20T14:20:00Z'
+      received_before_capture: true
+      published_at: '2026-11-20T14:19:00Z'
+      published_precision: second
+    options: []

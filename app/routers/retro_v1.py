@@ -28,6 +28,7 @@ OPERATIONS = {
     "retro_decisions": ("from", "to"),
     "retro_timeline": ("market", "date"),
     "session_observation": ("date",),
+    "us_mover_causes": ("date",),
     "mock_experiments": (),
     "mock_round_trips": (),
     "get_bars": ("symbol", "tf", "from", "to"),
@@ -44,6 +45,7 @@ READERS = {
     "retro_decisions": readers.read_retro_decisions,
     "retro_timeline": readers.read_retro_timeline,
     "session_observation": readers.read_session_observation,
+    "us_mover_causes": readers.read_us_mover_causes,
     "mock_experiments": readers.read_mock_experiments,
     "mock_round_trips": readers.read_mock_round_trips,
     "get_bars": readers.read_get_bars,
@@ -68,6 +70,8 @@ def _query(request: Request, operation: str) -> dict[str, Any]:
         allowed.add("symbol")
     if operation == "session_observation":
         allowed.update(("market", "symbols", *INTEGER_PARAMS))
+    if operation == "us_mover_causes":
+        allowed.update(("as_of", "symbol", "session", "side"))
     if operation == "mock_experiments":
         allowed.add("strategy_id")
     if operation == "mock_round_trips":
@@ -114,7 +118,15 @@ def _query(request: Request, operation: str) -> dict[str, Any]:
     if operation == "retro_scoreboard" and "cursor" in result:
         if not re.fullmatch(r"o[0-9]{1,11}", result["cursor"]):
             raise RetroReadError("validation_error")
+    if operation == "us_mover_causes" and "session" in result:
+        # ``session`` would clash with the reader's AsyncSession argument.
+        result["session_name"] = result.pop("session")
     if "tf" in result and result["tf"] not in {"1m", "5m", "60m", "1d"}:
+        raise RetroReadError("validation_error")
+    if "as_of" in result and not re.fullmatch(
+        r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?Z",
+        result["as_of"],
+    ):
         raise RetroReadError("validation_error")
     if "known_cutoff" in result and not re.fullmatch(
         r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?Z",
