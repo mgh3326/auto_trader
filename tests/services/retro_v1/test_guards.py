@@ -12,6 +12,7 @@ from app.services.retro_v1 import (
     RetroReadError,
     read_data_gaps,
     read_get_bars,
+    read_manual_paper_orders,
     read_mock_experiments,
     read_mock_round_trips,
     read_retro_day,
@@ -211,6 +212,7 @@ async def test_every_reader_runs_in_a_read_only_repeatable_read_snapshot_with_se
         (read_retro_trades, {"from_": day, "to": day}, FakeSession),
         (read_mock_experiments, {}, FakeSession),
         (read_mock_round_trips, {}, FakeSession),
+        (read_manual_paper_orders, {}, FakeSession),
         (
             read_get_bars,
             {"symbol": "005930", "tf": "1d", "from_": day, "to": day},
@@ -240,7 +242,7 @@ async def test_every_reader_runs_in_a_read_only_repeatable_read_snapshot_with_se
             ),
         ),
     ]
-    assert len(calls) == 13
+    assert len(calls) == 14
     for reader, kwargs, make in calls:
         session = make()
         response = await reader(session, **kwargs)
