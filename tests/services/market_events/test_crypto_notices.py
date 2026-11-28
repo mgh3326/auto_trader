@@ -582,6 +582,10 @@ async def test_bithumb_client_requests_the_largest_supported_notice_window():
 
     await CryptoNoticeClient(client_factory=Client).fetch_bithumb()
     assert calls[1][1] == {"count": 20}
+    # hk 7193: notices are read from the feed host directly; api.bithumb.com
+    # answers 302 for /v1/notices and redirects are refused. Markets stay put.
+    assert calls[0][0] == "https://api.bithumb.com/v1/market/all"
+    assert calls[1][0] == "https://feed-api.bithumb.com/v1/notices"
 
 
 @pytest.mark.asyncio
