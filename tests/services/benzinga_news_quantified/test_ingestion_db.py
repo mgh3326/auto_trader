@@ -135,11 +135,11 @@ async def test_round_trip_idempotency_and_filled_reactions(db_session):
         )
     ).scalar_one()
     assert (partition.status, partition.event_count) == ("succeeded", 1)
-    updated_at = event.updated_at
 
     again = await _ingest(db_session, [ROW], at=NOW + timedelta(hours=1))
     assert (again.written, again.unchanged) == (0, 1)
-    assert (await _event(db_session)).updated_at == updated_at
+    # An event upsert would have moved ``fetched_at`` to the later observation.
+    assert (await _event(db_session)).fetched_at == NOW
     assert len(await _revisions(db_session)) == 1
 
     filled = {**ROW, "1_Minute%": "0.123456789012345"}
@@ -148,6 +148,7 @@ async def test_round_trip_idempotency_and_filled_reactions(db_session):
     assert [r.revision_seq for r in await _revisions(db_session)] == [1, 2]
     current = await _event(db_session)
     assert current.first_received_at == NOW
+    assert current.fetched_at == NOW + timedelta(hours=2)
     values = await _values(db_session, current.id)
     assert len(values) == 18
     assert values["reaction_1m"].value_details == {"actual": "0.123456789012345"}
