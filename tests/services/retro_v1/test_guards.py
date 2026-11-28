@@ -23,6 +23,7 @@ from app.services.retro_v1 import (
     read_retro_timeline,
     read_retro_trades,
     read_session_observation,
+    read_us_mover_causes,
 )
 from app.services.retro_v1.envelope import dec, read_snapshot
 from tests.services.retro_v1.session_observation_support import (
@@ -40,6 +41,7 @@ from tests.services.retro_v1.symbol_events_support import (
 )
 from tests.services.retro_v1.test_other_readers import gap_session
 from tests.services.retro_v1.test_retro_timeline import timeline_session
+from tests.services.retro_v1.test_us_mover_causes import mover_row
 
 pytestmark = pytest.mark.unit
 
@@ -220,6 +222,12 @@ async def test_every_reader_runs_in_a_read_only_repeatable_read_snapshot_with_se
         (read_retro_timeline, {"market": "kr", "date": day}, timeline_session),
         # every source read of the default population: KR, US and futures
         (read_session_observation, {"date": date(2026, 11, 25)}, observation_session),
+        # mover rows and cause rows: the cause and revision reads run as well
+        (
+            read_us_mover_causes,
+            {"date": date(2026, 11, 20)},
+            lambda: FakeSession({"invest_momentum_event_snapshots": [mover_row()]}),
+        ),
         # an event row makes the revision and provenance reads run too
         (
             read_retro_symbol_events,
@@ -234,7 +242,7 @@ async def test_every_reader_runs_in_a_read_only_repeatable_read_snapshot_with_se
             ),
         ),
     ]
-    assert len(calls) == 13
+    assert len(calls) == 14
     for reader, kwargs, make in calls:
         session = make()
         response = await reader(session, **kwargs)

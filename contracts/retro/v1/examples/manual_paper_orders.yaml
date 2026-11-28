@@ -1,5 +1,5 @@
 # Synthetic values shaped like two manual paper ledger rows (buy then sell, both
-# filled). The sell quantity has nine decimals to show exact-decimal preservation.
+# filled). Quantities are the stored 8-decimal ledger values (Numeric(20,8)).
 operation: manual_paper_orders
 request:
   path: /trading/api/retro/v1/manual_paper_orders
@@ -7,8 +7,8 @@ request:
     venue: alpaca_paper_crypto
 status: 200
 response:
-  as_of: '2026-11-29T00:00:00Z'
-  data_as_of: '2026-11-28T14:31:00Z'
+  as_of: '2026-01-06T00:00:00Z'
+  data_as_of: '2026-01-05T14:31:00Z'
   timezone: KST
   total: 2
   truncated: false
@@ -59,7 +59,7 @@ response:
     requested_notional: null
     filled_quantity: '0.20000000'
     average_fill_price: '64000.12345678'
-    submitted_at: '2026-11-28T14:29:00Z'
+    submitted_at: '2026-01-05T14:29:00Z'
     broker_fill_time: null
     broker_fill_time_basis: null
     fee: null
@@ -80,11 +80,11 @@ response:
     currency: USD
     unit: currency
     broker_order_bound: true
-    requested_quantity: '0.123456789'
+    requested_quantity: '0.12345678'
     requested_notional: null
-    filled_quantity: '0.123456789'
+    filled_quantity: '0.12345678'
     average_fill_price: '64100.00000001'
-    submitted_at: '2026-11-28T14:31:00Z'
+    submitted_at: '2026-01-05T14:31:00Z'
     broker_fill_time: null
     broker_fill_time_basis: null
     fee: null

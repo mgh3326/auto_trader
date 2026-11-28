@@ -74,9 +74,14 @@ def _venue_of(row: Any) -> str | None:
     return row.account_mode
 
 
-def _has_repeated_order_key(rows: list[Any]) -> bool:
-    keys = [(row.account_mode, row.client_order_id) for row in rows]
-    return len(keys) != len(set(keys))
+def _repeated_order_keys(rows: list[Any]) -> set[tuple[str, str]]:
+    """``(account_mode, client_order_id)`` keys carried by more than one row."""
+    seen: set[tuple[str, str]] = set()
+    repeated: set[tuple[str, str]] = set()
+    for row in rows:
+        key = (row.account_mode, row.client_order_id)
+        (repeated if key in seen else seen).add(key)
+    return repeated
 
 
 def _wanted_venues(venue: str | None) -> tuple[str, ...]:
@@ -104,20 +109,30 @@ def _link_target(row: Any) -> str | None:
     return None
 
 
-def _resolve_pairs(rows: list[Any]) -> dict[int, tuple[str, str | None, Any]]:
-    """``row.id -> (pair_state, pair_reason, counterpart_row)`` from explicit links only."""
+def _resolve_pairs(
+    rows: list[Any], withheld: set[tuple[str, str]]
+) -> dict[int, tuple[str, str | None, Any]]:
+    """``row.id -> (pair_state, pair_reason, counterpart_row)`` from explicit links only.
+
+    A key in ``withheld`` is ambiguous: a buy with that key is not a counterpart,
+    and a sell that names it is ambiguous rather than unpaired.
+    """
     buys = {
         (r.account_mode, r.execution_symbol, r.client_order_id): r
         for r in rows
-        if r.side == "buy"
+        if r.side == "buy" and (r.account_mode, r.client_order_id) not in withheld
     }
     # buy.id -> every sell that explicitly names it, in ledger order.
     named_by: dict[int, list[Any]] = {}
     buy_of_sell: dict[int, Any] = {}
+    ambiguous_sells: set[int] = set()
     for sell in rows:
         if sell.side != "sell":
             continue
         target = _link_target(sell)
+        if target is not None and (sell.account_mode, target) in withheld:
+            ambiguous_sells.add(sell.id)
+            continue
         buy = (
             buys.get((sell.account_mode, sell.execution_symbol, target))
             if target is not None
@@ -141,7 +156,9 @@ def _resolve_pairs(rows: list[Any]) -> dict[int, tuple[str, str | None, Any]]:
                 pairs[claimant.id] = ("unpaired", "ambiguous_manual_link", None)
             pairs[buy.id] = ("unpaired", "ambiguous_manual_link", None)
     for row in rows:
-        if row.id not in pairs:
+        if row.id in ambiguous_sells:
+            pairs[row.id] = ("unpaired", "ambiguous_manual_link", None)
+        elif row.id not in pairs:
             pairs[row.id] = ("unpaired", "unpaired_manual_order", None)
     return pairs
 
@@ -277,16 +294,19 @@ async def read_manual_paper_orders(
         if complete
         else []
     )
-    if _has_repeated_order_key(manual):
-        # An execution row re-inserted after a final-reconcile flip shares the key
-        # with the flipped row, and the key is the only link a sell has. The
-        # population cannot be told apart, so none of it is presented as complete.
+    # Two rows under one key (an execution row re-inserted after a final-reconcile
+    # flip) cannot be told apart by the key, which is the only link a sell has.
+    # Withhold only those rows; every other order stays listed, and the total is
+    # unknown because the withheld rows are not counted.
+    withheld = _repeated_order_keys(manual)
+    if withheld:
         unknowns.note("source.alpaca_paper_order_ledger", "incomplete_evidence")
-        complete = False
-        manual = []
-    pairs = _resolve_pairs(manual)
-    manual.sort(key=lambda row: (row.created_at, row.id))
-    rows: list[Row] = [_order_row(row, pairs[row.id]) for row in manual]
+    pairs = _resolve_pairs(manual, withheld)
+    shown = [
+        row for row in manual if (row.account_mode, row.client_order_id) not in withheld
+    ]
+    shown.sort(key=lambda row: (row.created_at, row.id))
+    rows: list[Row] = [_order_row(row, pairs[row.id]) for row in shown]
     return build_response(
         as_of=as_of,
         data_as_of=latest(
@@ -295,7 +315,7 @@ async def read_manual_paper_orders(
             for value in (row.submitted_at, row.reconciled_at, row.created_at)
         ),
         rows=rows,
-        total=len(rows) if complete else None,
+        total=len(rows) if complete and not withheld else None,
         limit=limit,
         cursor=cursor,
         digest=digest,

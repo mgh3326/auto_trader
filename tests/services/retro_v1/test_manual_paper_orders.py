@@ -18,8 +18,8 @@ pytestmark = pytest.mark.unit
 ROUTE = "FROM review.alpaca_paper_order_ledger"
 BUY_COID = "rob74-crypto-1111111111111111"
 SELL_COID = "rob74-crypto-2222222222222222"
-BROKER_BUY_ID = "synthetic-broker-order-85"
-BROKER_SELL_ID = "synthetic-broker-order-87"
+BROKER_BUY_ID = "synthetic-broker-order-buy"
+BROKER_SELL_ID = "synthetic-broker-order-sell"
 BUY_AT = datetime(2026, 11, 28, 14, 29, tzinfo=UTC)
 SELL_AT = datetime(2026, 11, 28, 14, 31, tzinfo=UTC)
 
@@ -34,7 +34,7 @@ def order(
     symbol: str = "BTC/USD",
     **kw: object,
 ) -> AlpacaPaperOrderLedger:
-    """A synthetic execution row shaped like ledger ids 85 (buy) and 87 (sell)."""
+    """A synthetic execution row: a buy or a sell with 8-decimal ledger values."""
     values: dict[str, object] = {
         "id": id_,
         "client_order_id": cid,
@@ -48,11 +48,11 @@ def order(
         "instrument_type": "crypto",
         "side": side,
         "order_type": "limit",
-        "requested_qty": Decimal("0.2") if side == "buy" else Decimal("0.123456789"),
+        "requested_qty": Decimal("0.2") if side == "buy" else Decimal("0.12345678"),
         "requested_notional": None,
         "requested_price": None,
         "currency": "USD",
-        "filled_qty": Decimal("0.2") if side == "buy" else Decimal("0.123456789"),
+        "filled_qty": Decimal("0.2") if side == "buy" else Decimal("0.12345678"),
         "filled_avg_price": (
             Decimal("64000.12345678") if side == "buy" else Decimal("64100.00000001")
         ),
@@ -68,8 +68,8 @@ def order(
 
 
 def pair_example() -> list[AlpacaPaperOrderLedger]:
-    """Ledger ids 85 (buy) and 87 (sell): the manual path writes no explicit link."""
-    return [order(85, BUY_COID), order(87, SELL_COID, side="sell", at=SELL_AT)]
+    """A synthetic buy and sell with no explicit link: the manual path writes none."""
+    return [order(101, BUY_COID), order(102, SELL_COID, side="sell", at=SELL_AT)]
 
 
 def row_of(response: dict, cid: str) -> dict:
@@ -103,9 +103,9 @@ async def test_two_order_example_shows_both_rows_unpaired_with_fee_unverified():
     assert buy["requested_quantity"] == "0.2"
     assert buy["filled_quantity"] == "0.2"
     assert buy["average_fill_price"] == "64000.12345678"
-    # nine decimals survive the exact-decimal encoding; nothing is rounded here
-    assert sell["requested_quantity"] == "0.123456789"
-    assert sell["filled_quantity"] == "0.123456789"
+    # the sell's stored 8-decimal values are encoded as exact decimal strings
+    assert sell["requested_quantity"] == "0.12345678"
+    assert sell["filled_quantity"] == "0.12345678"
     assert sell["average_fill_price"] == "64100.00000001"
 
 
@@ -123,7 +123,7 @@ async def test_references_are_opaque_and_no_broker_order_number_is_exposed():
 @pytest.mark.asyncio
 async def test_a_lone_buy_is_unpaired():
     response = await read_manual_paper_orders(
-        FakeSession({ROUTE: [order(85, BUY_COID)]})
+        FakeSession({ROUTE: [order(101, BUY_COID)]})
     )
     validate(response, "ManualPaperOrdersResponse")
     (row,) = response["data"]
@@ -136,14 +136,14 @@ async def test_a_lone_buy_is_unpaired():
 @pytest.mark.asyncio
 async def test_explicit_link_pairs_both_rows_and_gives_gross_price_pnl_only_then():
     sell = order(
-        87,
+        102,
         SELL_COID,
         side="sell",
         at=SELL_AT,
         preview_payload={"source_buy_client_order_id": BUY_COID},
     )
     response = await read_manual_paper_orders(
-        FakeSession({ROUTE: [order(85, BUY_COID), sell]})
+        FakeSession({ROUTE: [order(101, BUY_COID), sell]})
     )
     validate(response, "ManualPaperOrdersResponse")
     buy = row_of(response, BUY_COID)
@@ -154,8 +154,8 @@ async def test_explicit_link_pairs_both_rows_and_gives_gross_price_pnl_only_then
     assert buy["gross_price_pnl"] is None
     assert sold["pair_state"] == "paired"
     assert sold["paired_order_ref"] == make_ref("manual_order", BUY_COID)
-    # (64100.00000001 - 64000.12345678) x min(0.2, 0.123456789), exact
-    assert sold["gross_price_pnl"] == "12.33043732359548847"
+    # (64100.00000001 - 64000.12345678) x min(0.2, 0.12345678), exact
+    assert sold["gross_price_pnl"] == "12.3304364247065994"
     assert sold["fee"] is None and sold["net_pnl"] is None
 
 
@@ -179,7 +179,7 @@ async def test_a_buy_named_by_two_sells_is_ambiguous_for_all_of_them():
         ),
     ]
     response = await read_manual_paper_orders(
-        FakeSession({ROUTE: [order(85, BUY_COID), *sells]})
+        FakeSession({ROUTE: [order(101, BUY_COID), *sells]})
     )
     validate(response, "ManualPaperOrdersResponse")
     for row in response["data"]:
@@ -191,14 +191,14 @@ async def test_a_buy_named_by_two_sells_is_ambiguous_for_all_of_them():
 @pytest.mark.asyncio
 async def test_a_link_to_a_missing_or_other_account_buy_is_not_a_pair():
     dangling = order(
-        87,
+        102,
         SELL_COID,
         side="sell",
         at=SELL_AT,
         preview_payload={"source_buy_client_order_id": "rob74-crypto-9999999999999999"},
     )
     other_account = order(
-        87,
+        102,
         SELL_COID,
         side="sell",
         at=SELL_AT,
@@ -207,7 +207,7 @@ async def test_a_link_to_a_missing_or_other_account_buy_is_not_a_pair():
     )
     for sell in (dangling, other_account):
         response = await read_manual_paper_orders(
-            FakeSession({ROUTE: [order(85, BUY_COID), sell]})
+            FakeSession({ROUTE: [order(101, BUY_COID), sell]})
         )
         validate(response, "ManualPaperOrdersResponse")
         assert all(r["pair_state"] == "unpaired" for r in response["data"])
@@ -220,7 +220,7 @@ async def test_rows_outside_the_manual_origin_are_not_listed():
     lab = order(91, "rob73-6666666666666666", account_mode="alpaca_paper_lab")
     plan = order(92, "rob73-7777777777777777", record_kind="plan")
     response = await read_manual_paper_orders(
-        FakeSession({ROUTE: [automated, lab, plan, order(85, BUY_COID)]})
+        FakeSession({ROUTE: [automated, lab, plan, order(101, BUY_COID)]})
     )
     validate(response, "ManualPaperOrdersResponse")
     assert response["total"] == 1
@@ -229,7 +229,7 @@ async def test_rows_outside_the_manual_origin_are_not_listed():
 
 @pytest.mark.asyncio
 async def test_a_stored_fee_amount_is_still_not_claimed():
-    row = order(85, BUY_COID, fee_amount=Decimal("0.5"))
+    row = order(101, BUY_COID, fee_amount=Decimal("0.5"))
     response = await read_manual_paper_orders(FakeSession({ROUTE: [row]}))
     validate(response, "ManualPaperOrdersResponse")
     assert response["data"][0]["fee"] is None
@@ -239,7 +239,7 @@ async def test_a_stored_fee_amount_is_still_not_claimed():
 @pytest.mark.asyncio
 async def test_a_notional_sized_order_explains_its_null_quantity():
     row = order(
-        85,
+        101,
         BUY_COID,
         requested_qty=None,
         requested_notional=Decimal("500.00"),
@@ -257,7 +257,7 @@ async def test_a_notional_sized_order_explains_its_null_quantity():
 @pytest.mark.asyncio
 async def test_venue_filter_and_invalid_venue():
     rows = [
-        order(85, BUY_COID),
+        order(101, BUY_COID),
         order(
             86,
             "rob73-8888888888888888",
@@ -298,7 +298,7 @@ async def test_a_read_at_the_cap_is_cut_off_and_never_counted():
 
 @pytest.mark.asyncio
 async def test_pagination_pages_the_population_and_rejects_a_foreign_cursor():
-    rows = [order(85, BUY_COID), order(87, SELL_COID, side="sell", at=SELL_AT)]
+    rows = [order(101, BUY_COID), order(102, SELL_COID, side="sell", at=SELL_AT)]
     first = await read_manual_paper_orders(FakeSession({ROUTE: rows}), limit=1)
     validate(first, "ManualPaperOrdersResponse")
     assert first["total"] == 2 and first["truncated"] is True
@@ -321,7 +321,7 @@ async def test_pagination_pages_the_population_and_rejects_a_foreign_cursor():
 async def test_a_final_reconciled_order_stays_listed():
     # record_final_reconcile flips the execution row to record_kind=reconcile in place.
     flipped = order(
-        85, BUY_COID, record_kind="reconcile", lifecycle_state="final_reconciled"
+        101, BUY_COID, record_kind="reconcile", lifecycle_state="final_reconciled"
     )
     response = await read_manual_paper_orders(FakeSession({ROUTE: [flipped]}))
     validate(response, "ManualPaperOrdersResponse")
@@ -332,19 +332,53 @@ async def test_a_final_reconciled_order_stays_listed():
 
 
 @pytest.mark.asyncio
-async def test_a_key_shared_by_two_rows_is_incomplete_not_guessed():
+async def test_a_key_shared_by_two_rows_withholds_only_that_key():
     flipped = order(
-        85, BUY_COID, record_kind="reconcile", lifecycle_state="final_reconciled"
+        101, BUY_COID, record_kind="reconcile", lifecycle_state="final_reconciled"
     )
-    reinserted = order(86, BUY_COID)
+    reinserted = order(103, BUY_COID)
+    unrelated = order(
+        104,
+        "rob73-9999999999999999",
+        symbol="SPY",
+        account_mode="alpaca_paper",
+        instrument_type="equity_us",
+    )
     response = await read_manual_paper_orders(
-        FakeSession({ROUTE: [flipped, reinserted]})
+        FakeSession({ROUTE: [flipped, reinserted, unrelated]})
     )
     validate(response, "ManualPaperOrdersResponse")
+    # the unrelated order survives; the duplicated key is withheld, not guessed
+    assert [r["order_ref"] for r in response["data"]] == [
+        make_ref("manual_order", "rob73-9999999999999999")
+    ]
     assert response["total"] is None
-    assert response["data"] == []
     fields = {(u["field"], u["reason"]) for u in response["unknowns"]}
     assert ("source.alpaca_paper_order_ledger", "incomplete_evidence") in fields
+
+
+@pytest.mark.asyncio
+async def test_a_sell_naming_a_withheld_buy_is_ambiguous_not_unpaired():
+    flipped = order(
+        101, BUY_COID, record_kind="reconcile", lifecycle_state="final_reconciled"
+    )
+    reinserted = order(103, BUY_COID)
+    sell = order(
+        102,
+        SELL_COID,
+        side="sell",
+        at=SELL_AT,
+        preview_payload={"source_buy_client_order_id": BUY_COID},
+    )
+    response = await read_manual_paper_orders(
+        FakeSession({ROUTE: [flipped, reinserted, sell]})
+    )
+    validate(response, "ManualPaperOrdersResponse")
+    (row,) = response["data"]
+    assert row["order_ref"] == make_ref("manual_order", SELL_COID)
+    assert row["pair_state"] == "unpaired"
+    assert row["pair_reason"] == "ambiguous_manual_link"
+    assert row["gross_price_pnl"] is None
 
 
 @pytest.mark.asyncio
