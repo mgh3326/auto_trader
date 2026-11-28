@@ -13,13 +13,15 @@
 # 교체 순서(hk 7185 Acceptance 1):
 #   0. 옛 컨테이너의 로그를 보관할 수 있는지 확인하고(교체 중 로그가 사라지지 않도록) -prev 잔재가 없는지 본다.
 #   1. 감시자 정지      — 러너가 사라졌다고 heartbeat_missed 를 내지 않도록 감시자를 먼저 끈다.
-#   2. 러너 정지        — SIGINT 로 끈다. 러너는 SIGINT 를 운영자 정지로 취급하고, SIGTERM 은 비정상 정지 알림을 낸다.
+#   2. 러너 정지        — docker stop -t 60 (SIGTERM, 60초 뒤 SIGKILL). 러너는 SIGTERM 을 비정상 정지로 보고 stopped 알림을 낸다.
+#      운영자 결정으로 받아들인 결과다(runbook 규칙 5).
 #   3. 두 옛 컨테이너를 <이름>-prev 로 보관.
-#   4. 새 러너 시작 → 첫 틱 대기. 첫 틱에 알림 이벤트나 데이터 조회 실패가 있으면 실패한다.
-#   5. 새 감시자 시작 → verdict 가 ok 인 첫 heartbeat 대기.
-#   6. 둘 다 준비되면 옛 컨테이너의 로그를 보관한 뒤에만 -prev 를 제거한다.
+#   4. 계정 truth gate(일회용 컨테이너, 읽기 전용) — 종료 코드 0 만 PASS. 아니면 새 러너를 띄우지 않고 옛 쌍을 되돌린다.
+#   5. 새 러너 시작 → 첫 틱 대기. 첫 틱에 알림 이벤트나 데이터 조회 실패가 있으면 실패한다.
+#   6. 새 감시자 시작 → verdict 가 ok 인 첫 heartbeat 대기.
+#   7. 둘 다 준비되면 옛 컨테이너의 로그를 보관한 뒤에만 -prev 를 제거한다.
 # 실패하면 새로 띄운 것을 정지한 뒤 지우고, 옛 쌍을 러너 → 감시자 순서로 복원한다(정지 순서의 역순).
-# 신호를 받아도 같은 복원을 한다.
+# 신호를 받아도 같은 복원을 한다. 자동 재시작 정책은 없다(운영자 결정 항목 1).
 #
 # 쌍이 호스트에 없으면(레인 은퇴 등) 건너뛰고 건너뛴 사실을 출력한다(exit 0). 하나만 있으면 exit 1 로 실패한다.
 #
@@ -34,6 +36,9 @@ set -Eeuo pipefail
 readonly IMAGE_REPOSITORY="ghcr.io/mgh3326/auto_trader"
 readonly RUNNER="at-trend-demo"
 readonly WATCHER="at-trend-watch"
+readonly TRUTH_GATE="at-trend-truth-gate"
+# 러너와 truth gate 가 같이 쓰는 데모 플래그. 운영자 항목 2 에 따라 두 실행이 같은 값을 쓴다.
+readonly -a TREND_RUNNER_ENV=(-e BINANCE_TREND_DEMO_ENABLED=true -e BINANCE_TREND_ALERT_ENABLED=true -e BINANCE_FUTURES_DEMO_ENABLED=true)
 SCRIPT_DIRECTORY="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RUN_DIRECTORY="${AT_RUN_DIR:-/root/at-run}"
 ENV_API="${AT_ENV_API:-/srv/at/secrets/.env.api}"
@@ -68,20 +73,32 @@ done
 
 # --- 실행 명세: 여기서만 정한다 -------------------------------------------------------------------
 
+# 자동 재시작 정책은 없다(운영자 결정 decision/2026-11-29/at-deploy-grant-and-7185 항목 1): 호스트가 재부팅되면
+# 쌍은 다음 배포나 수동 시작 전까지 내려가 있다.
 runner_run() {
-  docker run -d --name "$RUNNER" --restart unless-stopped --network host \
+  docker run -d --name "$RUNNER" --network host \
     --user appuser --workdir /app \
     --env-file "$ENV_API" --env-file "$ENV_SCHEDULER" \
-    -e BINANCE_TREND_DEMO_ENABLED=true -e BINANCE_TREND_ALERT_ENABLED=true -e BINANCE_FUTURES_DEMO_ENABLED=true \
+    "${TREND_RUNNER_ENV[@]}" \
     "$IMAGE" python -m scripts.binance_trend_demo --loop --confirm-demo >/dev/null
 }
 
 watcher_run() {
-  docker run -d --name "$WATCHER" --restart unless-stopped --network host \
+  docker run -d --name "$WATCHER" --network host \
     --user appuser --workdir /app \
     --env-file "$ENV_API" --env-file "$ENV_SCHEDULER" \
     -e BINANCE_TREND_ALERT_ENABLED=true \
     "$IMAGE" python -m scripts.binance_trend_heartbeat_watch --loop --miss-minutes 10 --poll-seconds 60 >/dev/null
+}
+
+# 계정 truth gate(읽기 전용, 운영자 항목 2): 새 이미지에서 일회용 컨테이너로 같은 env 파일과 러너 플래그를 쓴다.
+# 종료 코드 0 만 PASS 다. 그 밖(2 = FAIL, 시작 실패, 크래시)은 모두 실패로 보고 새 러너를 띄우지 않는다.
+truth_gate_run() {
+  docker run --rm --name "$TRUTH_GATE" --network host \
+    --user appuser --workdir /app \
+    --env-file "$ENV_API" --env-file "$ENV_SCHEDULER" \
+    "${TREND_RUNNER_ENV[@]}" \
+    "$IMAGE" python -m scripts.binance_trend_truth_gate --confirm-demo
 }
 
 # --- 상태 조회·대기·정지 ---------------------------------------------------------------------------
@@ -108,19 +125,15 @@ wait_for_line() {
   return 1
 }
 
-# 러너 정지: SIGINT 는 러너가 운영자 정지로 취급한다. docker stop(SIGTERM)은 비정상 정지 알림을 낸다.
+# 러너 정지: docker stop -t 60 (운영자 항목 4). docker stop 은 SIGTERM 을 보내고 60초 뒤에만 SIGKILL 한다.
+# 60초는 진행 중인 틱(바 조회·주문 대사)을 끝내고 프로세스가 나갈 시간이다. 프로세스가 나가면 세션 advisory
+# 잠금(auto_trader:binance_trend_runner)이 풀린다. 러너는 SIGTERM 을 비정상 정지로 보고 stopped 알림을 낸다
+# (runbook 규칙 5). 이 알림은 운영자 결정으로 받아들인다. 명령이 실패하면 호출자가 옛 컨테이너를 지우지 않는다.
 stop_runner() {
-  local name="$1" waited=0
+  local name="$1"
   is_running "$name" || return 0
-  docker kill --signal INT "$name" >/dev/null || return 1
-  until ! is_running "$name"; do
-    if ((waited >= STOP_TIMEOUT_SECONDS)); then
-      printf '%s did not exit within %s seconds after SIGINT\n' "$name" "$STOP_TIMEOUT_SECONDS" >&2
-      return 1
-    fi
-    sleep 1
-    waited=$((waited + 1))
-  done
+  docker stop -t "$STOP_TIMEOUT_SECONDS" "$name" >/dev/null || return 1
+  ! is_running "$name"
 }
 
 stop_watcher() {
@@ -150,37 +163,52 @@ STOPPED=" "
 RENAMED=" "
 STARTED=" "
 
+# 복원은 bookkeeping 이 아니라 살아 있는 상태에서 결정한다. rename 이 성공하고 기록 전에 신호가 와도 <이름>-prev 가 보이므로
+# 되돌린다. 새로 띄운 것을 지우기 전에는 반드시 정지를 확인하고, 정지하지 못하면 이름을 점유한 채 그대로 두고 실패한다.
 restore_one() {
-  local name="$1"
+  local name="$1" prev="${1}-prev"
   if [[ "$STARTED" == *" ${name} "* ]]; then
     # 새 것을 지우기 전에 멈춘다. 틱 중간에 SIGKILL 이 떨어지면 주문 의도가 sending 으로 남을 수 있다.
     if [[ "$name" == "$RUNNER" ]]; then
-      stop_runner "$name" || { printf 'could not stop the new %s; leaving it running for the operator\n' "$name" >&2; return 1; }
+      stop_runner "$name" || {
+        printf 'NEW RUNNER STILL RUNNING: %s could not be stopped, so it was not removed and the old runner was not restored; it may keep placing demo orders. Stop %s by hand now.\n' "$name" "$name" >&2
+        return 1
+      }
     else
-      stop_watcher || { printf 'could not stop the new %s; leaving it running for the operator\n' "$name" >&2; return 1; }
+      stop_watcher || {
+        printf 'NEW WATCHER STILL RUNNING: %s could not be stopped; stop it by hand.\n' "$name" >&2
+        return 1
+      }
     fi
     docker rm -f "$name" >/dev/null 2>&1 || true
   fi
-  if [[ "$RENAMED" == *" ${name} "* ]]; then
-    docker rename "${name}-prev" "$name" && docker start "$name" >/dev/null \
+  if exists "$prev"; then
+    if exists "$name"; then
+      printf 'RESTORE BLOCKED: %s exists next to %s-prev; resolve it by hand\n' "$name" "$name" >&2
+      return 1
+    fi
+    docker rename "$prev" "$name" && docker start "$name" >/dev/null \
       || { printf 'RESTORE FAILED for %s: rename/start %s-prev by hand\n' "$name" "$name" >&2; return 1; }
     printf 'restored: %s\n' "$name" >&2
-  elif [[ "$STOPPED" == *" ${name} "* ]]; then
+  elif [[ "$STOPPED" == *" ${name} "* ]] && exists "$name"; then
     docker start "$name" >/dev/null \
       || { printf 'RESTORE FAILED for %s: start by hand\n' "$name" >&2; return 1; }
     printf 'restarted: %s\n' "$name" >&2
   fi
 }
 
-# 정지 순서의 역순: 감시자를 먼저 껐으므로 러너가 먼저 돌아와야 한다.
+# 정지 순서의 역순: 감시자를 먼저 껐으므로 러너가 먼저 돌아와야 한다. 러너를 되돌리지 못했으면 감시자는 멈춘 채 둔다
+# (감시자가 정체를 모르는 러너를 감시하게 두지 않는다).
 restore_pair() {
-  local rc=0
-  restore_one "$RUNNER" || rc=1
-  restore_one "$WATCHER" || rc=1
-  return "$rc"
+  if ! restore_one "$RUNNER"; then
+    printf 'the runner could not be restored: the watcher stays stopped; check %s by hand before anything else\n' "$RUNNER" >&2
+    return 1
+  fi
+  restore_one "$WATCHER"
 }
 
 fail() {
+  trap - INT TERM HUP
   printf 'trend pair swap FAILED at %s; restoring the previous pair\n' "$1" >&2
   if ! restore_pair; then
     printf 'trend pair restore incomplete; check both containers by hand\n' >&2
@@ -190,6 +218,7 @@ fail() {
 }
 
 on_signal() {
+  trap - INT TERM HUP
   printf 'trend pair swap interrupted by a signal; restoring the previous pair\n' >&2
   restore_pair || printf 'trend pair restore incomplete; check both containers by hand\n' >&2
   exit 1
@@ -236,7 +265,15 @@ docker rename "$RUNNER" "${RUNNER}-prev" || fail "rename $RUNNER"
 RENAMED+="$RUNNER "
 docker rename "$WATCHER" "${WATCHER}-prev" || fail "rename $WATCHER"
 RENAMED+="$WATCHER "
-# 4. 새 러너와 첫 틱
+# 4. truth gate 가 PASS 해야만 새 러너를 띄운다. FAIL 이면 옛 쌍을 되돌린다.
+gate_out="$(umask 077; mktemp "${RUN_DIRECTORY}/truth-gate-XXXXXX.json")" || fail "truth gate output file"
+if truth_gate_run >"$gate_out" 2>&1; then
+  printf 'truth gate PASS (%s)\n' "$gate_out"
+else
+  printf 'truth gate did not PASS (exit %s); the new runner was not started (%s)\n' "$?" "$gate_out" >&2
+  fail "truth gate"
+fi
+# 5. 새 러너와 첫 틱
 STARTED+="$RUNNER "
 runner_run || fail "docker run $RUNNER"
 tick="$(wait_for_line "$RUNNER" '"decision_ts"')" || { save_failure_logs "$RUNNER"; fail "first tick of $RUNNER"; }
@@ -245,11 +282,15 @@ if grep -Eq -- "$UNHEALTHY_TICK_PATTERN" <<<"$tick"; then
   fail "first tick of $RUNNER reported an alert event or a failed data fetch"
 fi
 printf 'runner first tick OK: %s -> %s\n' "$RUNNER" "$IMAGE"
-# 5. 새 감시자와 verdict ok 인 첫 heartbeat
+# 6. 새 감시자와 verdict ok 인 첫 heartbeat
 STARTED+="$WATCHER "
 watcher_run || fail "docker run $WATCHER"
 wait_for_line "$WATCHER" '"verdict": "ok"' >/dev/null || { save_failure_logs "$WATCHER"; fail "first heartbeat of $WATCHER"; }
-# 6. 둘 다 준비된 뒤에만 옛 컨테이너의 로그를 보관하고 지운다. 보관에 실패하면 옛 컨테이너를 남기고 실패로 끝낸다.
+# 여기가 커밋 지점이다: 둘 다 준비되었다. 이후에는 신호로 복원하지 않는다(새 쌍을 지우면 안 된다).
+trap - INT TERM HUP
+STARTED=" "
+RENAMED=" "
+# 7. 둘 다 준비된 뒤에만 옛 컨테이너의 로그를 보관하고 지운다. 보관에 실패하면 옛 컨테이너를 남기고 실패로 끝낸다.
 if ! save_old_logs "${RUNNER}-prev" || ! save_old_logs "${WATCHER}-prev"; then
   printf 'the new pair is healthy and running, but the old containers were kept because their logs could not be saved; save and remove %s-prev and %s-prev by hand\n' \
     "$RUNNER" "$WATCHER" >&2

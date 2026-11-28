@@ -384,20 +384,52 @@ converge() {
   converge_trend "$1"
 }
 
+# 롤백 대기 기록(hk 7185, 운영자 결정 항목 A): 롤백을 시작하기 전에 목표 digest 를 이 파일에 쓴다.
+# 마커(deployed-digest, deployed-digest.previous)는 핵심 컴포넌트와 trend 쌍이 둘 다 목표에 수렴한 뒤에만 옮긴다.
+# 그래서 중간 실패 뒤의 --rollback 은 마커를 보고 판단하지 않고 이 파일의 목표로 이어서 수렴한다. 파일이 있는 동안
+# 전진 배포는 거부한다.
+PENDING_ROLLBACK_FILE="${RUN_DIRECTORY}/rollback-pending"
+
+write_pending_rollback() {
+  local target="$1" tmp
+  is_ref "$target" || { printf 'refusing to record pending rollback %s\n' "$target" >&2; return 1; }
+  mkdir -p "$RUN_DIRECTORY" || return 1
+  tmp="$(mktemp "${RUN_DIRECTORY}/.rollback-pending.XXXXXX")" || return 1
+  if ! printf '%s\n' "$target" >"$tmp" || ! mv -f "$tmp" "$PENDING_ROLLBACK_FILE"; then
+    rm -f "$tmp"
+    return 1
+  fi
+}
+
+clear_pending_rollback() { rm -f "$PENDING_ROLLBACK_FILE"; }
+
 acquire_host_lock || exit "$?"
 
 if [[ "$ROLLBACK" == true ]]; then
   python_ok || exit 78
+  # 대기 중인 롤백이 있으면 마커와 무관하게 그 목표로 이어서 수렴한다. 마커는 둘 다 수렴한 뒤에만 옮긴다.
+  if [[ -e "$PENDING_ROLLBACK_FILE" ]]; then
+    pending="$(read_marker "$PENDING_ROLLBACK_FILE")"
+    is_ref "$pending" || { printf 'rollback-pending is invalid; not guessing a target: %s\n' "$PENDING_ROLLBACK_FILE" >&2; exit 78; }
+    printf 'resuming the pending rollback to %s\n' "$pending" >&2
+    converge_core "$pending" rollback
+    converge_trend "$pending"
+    write_marker "$pending" || fail_stage "write deployed-digest" "$?"
+    clear_pending_rollback || fail_stage "clear rollback-pending" "$?"
+    printf 'rollback OK: %s\n' "$pending"
+    exit 0
+  fi
   marker="$(read_marker "$DEPLOYED_DIGEST_FILE")"
   is_ref "$marker" || { printf 'deployed-digest is missing or invalid; nothing to roll back to\n' >&2; exit 78; }
   if core_at "$marker" 2>/dev/null; then
     previous="$(read_marker "$DEPLOYED_DIGEST_PREVIOUS_FILE")"
     is_ref "$previous" || { printf 'deployed-digest.previous is missing or invalid; no earlier complete release is recorded\n' >&2; exit 78; }
     printf 'all core components are at the recorded release; completing rollback to %s\n' "$previous" >&2
+    write_pending_rollback "$previous" || fail_stage "record pending rollback" "$?"
     converge_core "$previous" rollback
-    # 마커를 먼저 옮긴다: 뒤의 trend 쌍 단계가 실패해도 다음 --rollback 이 핵심 컴포넌트를 다시 앞으로 밀지 않는다.
-    write_marker "$previous" || fail_stage "write deployed-digest" "$?"
     converge_trend "$previous"
+    write_marker "$previous" || fail_stage "write deployed-digest" "$?"
+    clear_pending_rollback || fail_stage "clear rollback-pending" "$?"
     printf 'rollback OK: %s\n' "$previous"
   else
     printf 'components differ from the recorded release; converging them to %s (deployed-digest unchanged)\n' "$marker" >&2
@@ -405,6 +437,12 @@ if [[ "$ROLLBACK" == true ]]; then
     printf 'rollback OK: %s\n' "$marker"
   fi
   exit 0
+fi
+
+# 전진 배포는 대기 중인 롤백이 끝난 뒤에만 한다(두 흐름이 같은 컨테이너를 서로 다른 목표로 옮기지 않게 한다).
+if [[ -e "$PENDING_ROLLBACK_FILE" ]]; then
+  printf 'a rollback is pending (%s): finish it with deploy.sh --rollback before deploying\n' "$PENDING_ROLLBACK_FILE" >&2
+  exit 78
 fi
 
 # 1. 게이트 — 여기서 실패하면 아래 어떤 명령도 실행되지 않는다.

@@ -1117,6 +1117,68 @@ def test_rollback_also_converges_the_trend_pair_to_the_previous_release(
     assert marker(deploy_env) == REF_A
 
 
+def pending_rollback(env: dict) -> str | None:
+    path = env["run"] / "rollback-pending"
+    return path.read_text().strip() if path.exists() else None
+
+
+def test_a_trend_failure_after_the_core_rolled_back_keeps_the_markers_and_the_pending_target(
+    deploy_env: dict,
+) -> None:
+    """Operator decision A: markers move only after core and trend both converge; the target is recorded first."""
+    set_fleet(
+        deploy_env,
+        api=(DIGEST_B, DIGEST_A),
+        mcp=(DIGEST_B, DIGEST_A),
+        singletons=REF_B,
+        marker=REF_B,
+        previous_marker=REF_A,
+    )
+    seed_trend(deploy_env, REF_B)
+    result = deploy(deploy_env, "--rollback", FAKE_TREND_RC="1")
+    assert result.returncode == 1
+    assert "swap-trend-pair" in result.stderr
+    assert (
+        fleet_digests(deploy_env)["at-api"] == f"sha256:{DIGEST_A}"
+    )  # the core did roll back
+    assert marker(deploy_env) == REF_B
+    assert marker(deploy_env, "deployed-digest.previous") == REF_A
+    assert pending_rollback(deploy_env) == REF_A
+
+
+def test_a_retried_rollback_resumes_the_pending_target_and_clears_it(
+    deploy_env: dict,
+) -> None:
+    set_fleet(
+        deploy_env,
+        api=(DIGEST_B, DIGEST_A),
+        mcp=(DIGEST_B, DIGEST_A),
+        singletons=REF_B,
+        marker=REF_B,
+        previous_marker=REF_A,
+    )
+    seed_trend(deploy_env, REF_B)
+    assert deploy(deploy_env, "--rollback", FAKE_TREND_RC="1").returncode == 1
+    result = deploy(deploy_env, "--rollback")
+    assert result.returncode == 0, result.stderr
+    assert marker(deploy_env) == REF_A
+    assert marker(deploy_env, "deployed-digest.previous") == REF_B
+    assert pending_rollback(deploy_env) is None
+    assert trend_recorded(deploy_env) == [f"trend {REF_A}", f"trend {REF_A}"]
+    assert fleet_digests(deploy_env)["at-api"] == f"sha256:{DIGEST_A}"
+
+
+def test_a_forward_deploy_refuses_while_a_rollback_is_pending(deploy_env: dict) -> None:
+    (deploy_env["run"] / "rollback-pending").write_text(REF_A + "\n")
+    before = fleet_digests(deploy_env)
+    result = deploy(deploy_env, "main")
+    assert result.returncode == 78
+    assert "rollback is pending" in result.stderr
+    assert recorded(deploy_env) == []
+    assert fleet_digests(deploy_env) == before
+    assert marker(deploy_env) == REF_A
+
+
 def test_scripts_are_valid_bash_and_executable() -> None:
     for script in (DEPLOY_SH, SWAP_SH, HOST_LOCK):
         assert script.stat().st_mode & stat.S_IXUSR

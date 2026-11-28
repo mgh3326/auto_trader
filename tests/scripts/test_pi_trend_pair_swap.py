@@ -32,7 +32,7 @@ READY_WATCHER = '{"runner_seen": true, "verdict": "ok"}'
 BLOCKED_RUNNER = '{"event": "blocked", "error_class": "RuntimeError"}'
 
 RUNNER_RUN = (
-    f"run -d --name {RUNNER} --restart unless-stopped --network host "
+    f"run -d --name {RUNNER} --network host "
     "--user appuser --workdir /app "
     "--env-file /srv/at/secrets/.env.api --env-file /srv/at/secrets/.env.scheduler "
     "-e BINANCE_TREND_DEMO_ENABLED=true -e BINANCE_TREND_ALERT_ENABLED=true "
@@ -40,14 +40,22 @@ RUNNER_RUN = (
     f"{PINNED} python -m scripts.binance_trend_demo --loop --confirm-demo"
 )
 WATCHER_RUN = (
-    f"run -d --name {WATCHER} --restart unless-stopped --network host "
+    f"run -d --name {WATCHER} --network host "
     "--user appuser --workdir /app "
     "--env-file /srv/at/secrets/.env.api --env-file /srv/at/secrets/.env.scheduler "
     "-e BINANCE_TREND_ALERT_ENABLED=true "
     f"{PINNED} python -m scripts.binance_trend_heartbeat_watch --loop --miss-minutes 10 "
     "--poll-seconds 60"
 )
-RUNNER_KILL = f"kill --signal INT {RUNNER}"
+RUNNER_STOP = f"stop -t 60 {RUNNER}"
+TRUTH_GATE_RUN = (
+    "run --rm --name at-trend-truth-gate --network host "
+    "--user appuser --workdir /app "
+    "--env-file /srv/at/secrets/.env.api --env-file /srv/at/secrets/.env.scheduler "
+    "-e BINANCE_TREND_DEMO_ENABLED=true -e BINANCE_TREND_ALERT_ENABLED=true "
+    "-e BINANCE_FUTURES_DEMO_ENABLED=true "
+    f"{PINNED} python -m scripts.binance_trend_truth_gate --confirm-demo"
+)
 
 FAKE_DOCKER = r"""#!/usr/bin/env bash
 S="$FAKE_STATE"
@@ -65,6 +73,7 @@ case "$cmd" in
   stop)
     name="${@: -1}"
     [[ "${FAKE_STOP_FAIL:-}" != "$name" ]] || exit 1
+    if [[ "${FAKE_NEW_STOP_FAIL:-}" == "$name" && "$(cat "$S/c/$name" 2>/dev/null)" == "new $name" ]]; then exit 1; fi
     echo false > "$S/r/$name" ;;
   kill)
     name="${@: -1}"
@@ -94,6 +103,7 @@ case "$cmd" in
       prev="$arg"
     done
     [[ "${FAKE_RUN_FAIL:-}" != "$name" ]] || exit 1
+    if [[ "$name" == at-trend-truth-gate ]]; then exit "${FAKE_GATE_RC:-0}"; fi
     echo "new $name" > "$S/c/$name"
     echo true > "$S/r/$name"
     echo "$image" > "$S/i/$name"
@@ -266,19 +276,23 @@ def test_forward_swap_runs_the_acceptance_order_with_the_exact_run_spec(
     result = swap(host, PINNED)
     assert result.returncode == 0, result.stderr
     log = calls(host)
-    # 1 감시자 정지 → 2 러너를 SIGINT 로 정지 → 3 두 옛 컨테이너 보관
-    assert index_of(log, f"stop -t 60 {WATCHER}") < index_of(log, RUNNER_KILL)
-    assert index_of(log, RUNNER_KILL) < index_of(log, f"rename {RUNNER} {RUNNER}-prev")
+    # 1 감시자 정지 → 2 러너 정지(docker stop -t 60) → 3 두 옛 컨테이너 보관
+    assert index_of(log, f"stop -t 60 {WATCHER}") < index_of(log, RUNNER_STOP)
+    assert index_of(log, RUNNER_STOP) < index_of(log, f"rename {RUNNER} {RUNNER}-prev")
     assert index_of(log, f"rename {RUNNER} {RUNNER}-prev") < index_of(
         log, f"rename {WATCHER} {WATCHER}-prev"
     )
-    # 4 새 러너 → 5 새 감시자 → 7 옛 것 제거
+    # 4 truth gate → 5 새 러너 → 6 새 감시자 → 7 옛 것 제거
+    assert index_of(log, f"rename {WATCHER} {WATCHER}-prev") < index_of(
+        log, TRUTH_GATE_RUN
+    )
+    assert index_of(log, TRUTH_GATE_RUN) < index_of(log, RUNNER_RUN)
     assert index_of(log, RUNNER_RUN) < index_of(log, WATCHER_RUN)
     assert index_of(log, WATCHER_RUN) < last_index_of(
         log, f"rm -f {RUNNER}-prev {WATCHER}-prev"
     )
-    # SIGTERM 으로 러너를 멈추지 않는다(비정상 정지 알림을 피한다).
-    assert f"stop -t 60 {RUNNER}" not in log
+    # 자동 재시작 정책이 없다(운영자 결정 항목 1).
+    assert not any("--restart" in line for line in log)
     assert image_of(host, RUNNER) == PINNED and image_of(host, WATCHER) == PINNED
     assert running(host, RUNNER) and running(host, WATCHER)
     assert not exists(host, f"{RUNNER}-prev") and not exists(host, f"{WATCHER}-prev")
@@ -378,13 +392,83 @@ def test_runner_never_ticks_restores_old_pair_in_reverse_order(host: dict) -> No
     assert list(host["run"].glob(f"swap-failure-{RUNNER}-*.log"))  # 실패 로그 보존
 
 
-def test_the_new_runner_is_stopped_with_sigint_before_it_is_removed(host: dict) -> None:
+def test_the_new_runner_is_stopped_with_docker_stop_before_it_is_removed(
+    host: dict,
+) -> None:
     seed(host, RUNNER, OLD)
     seed(host, WATCHER, OLD)
     swap(host, PINNED, FAKE_RUNNER_LOG=BLOCKED_RUNNER)
     log = calls(host)
-    assert log.count(RUNNER_KILL) == 2  # 옛 러너 정지 + 실패한 새 러너 정지
+    assert log.count(RUNNER_STOP) == 2  # 옛 러너 정지 + 실패한 새 러너 정지
     assert index_of(log, f"rm -f {RUNNER}") > index_of(log, RUNNER_RUN)
+
+
+def test_a_new_runner_that_cannot_be_stopped_is_not_removed_and_the_watcher_stays_down(
+    host: dict,
+) -> None:
+    """Restore never removes a runner it could not stop, never renames the old one into its name, and leaves the watcher stopped."""
+    seed(host, RUNNER, OLD)
+    seed(host, WATCHER, OLD)
+    result = swap(
+        host, PINNED, FAKE_RUNNER_LOG=BLOCKED_RUNNER, FAKE_NEW_STOP_FAIL=RUNNER
+    )
+    assert result.returncode == 1
+    assert "NEW RUNNER STILL RUNNING" in result.stderr
+    log = calls(host)
+    assert f"rm -f {RUNNER}" not in log  # the new runner was not removed
+    assert WATCHER_RUN not in log and f"start -- {WATCHER}" not in log
+    assert (
+        exists(host, RUNNER)
+        and (host["state"] / "c" / RUNNER).read_text().strip() == f"new {RUNNER}"
+    )
+    assert exists(
+        host, f"{RUNNER}-prev"
+    )  # the old runner was not renamed back into the taken name
+    assert not running(
+        host, WATCHER
+    )  # the watcher stays down, not monitoring an unverified runner
+
+
+def test_the_trap_is_disarmed_before_the_old_containers_are_removed() -> None:
+    """Static: once both new containers are healthy the commit point disarms the signal restore."""
+    text = SWAP_TREND.read_text()
+    disarm = text.index('trap - INT TERM HUP\nSTARTED=" "')
+    assert disarm < text.index('docker rm -f "${RUNNER}-prev"')
+    assert disarm < text.index('save_old_logs "${RUNNER}-prev"')
+
+
+def test_restore_decides_from_live_state_not_only_from_bookkeeping() -> None:
+    """Static: a -prev that exists is renamed back even if the bookkeeping never recorded the rename."""
+    text = SWAP_TREND.read_text()
+    restore = text[text.index("restore_one() {") : text.index("restore_pair() {")]
+    assert 'exists "$prev"' in restore
+
+
+@pytest.mark.parametrize("gate_rc", [1, 2])
+def test_gate_fail_keeps_the_old_pair_and_never_starts_the_new_runner(
+    host: dict, gate_rc: int
+) -> None:
+    """Operator decision: a truth gate that is not PASS (exit 0) restores the old pair; nothing new starts."""
+    seed(host, RUNNER, OLD)
+    seed(host, WATCHER, OLD)
+    result = swap(host, PINNED, FAKE_GATE_RC=str(gate_rc))
+    assert result.returncode == 1
+    assert "truth gate" in result.stderr
+    log = calls(host)
+    assert TRUTH_GATE_RUN in log
+    assert RUNNER_RUN not in log and WATCHER_RUN not in log
+    assert image_of(host, RUNNER) == OLD and running(host, RUNNER)
+    assert image_of(host, WATCHER) == OLD and running(host, WATCHER)
+    assert not exists(host, f"{RUNNER}-prev") and not exists(host, f"{WATCHER}-prev")
+
+
+def test_gate_pass_lets_the_swap_continue(host: dict) -> None:
+    seed(host, RUNNER, OLD)
+    seed(host, WATCHER, OLD)
+    result = swap(host, PINNED, FAKE_GATE_RC="0")
+    assert result.returncode == 0, result.stderr
+    assert "truth gate PASS" in result.stdout
+    assert image_of(host, RUNNER) == PINNED
 
 
 def test_watcher_never_heartbeats_restores_both_and_removes_new_watcher(
@@ -490,6 +574,13 @@ def test_script_never_touches_machine_id_or_host_pid_or_the_worker() -> None:
     assert "machine-id" not in text
     assert "--pid" not in text
     assert "at-worker" not in text
+
+
+def test_script_has_no_restart_policy_and_stops_the_runner_with_docker_stop() -> None:
+    text = SWAP_TREND.read_text()
+    assert "--restart" not in text
+    assert "docker kill" not in text
+    assert 'docker stop -t "$STOP_TIMEOUT_SECONDS" "$name"' in text
 
 
 def test_unhealthy_tick_vocabulary_matches_the_runner_alert_vocabulary() -> None:
