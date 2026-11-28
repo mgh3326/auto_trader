@@ -241,11 +241,13 @@ def _derive_lifecycle_state(
         return LIFECYCLE_SUBMITTED
     if status in _OPEN_STATUSES:
         if filled_qty is not None:
+            # Exact decimal comparison: crypto fills carry 9 decimals, and a
+            # float round-trip here would be the only float on the ledger path.
             try:
-                qty = float(filled_qty)
-            except (TypeError, ValueError):
-                qty = 0.0
-            if qty > 0:
+                qty = Decimal(str(filled_qty))
+            except (ArithmeticError, TypeError, ValueError):
+                qty = Decimal(0)
+            if not qty.is_nan() and qty > 0:
                 return LIFECYCLE_ANOMALY
         return LIFECYCLE_SUBMITTED
     if status == "canceled":
