@@ -1,0 +1,258 @@
+"""Result, manifest and markdown output, plus the outside-repo and marker rules.
+
+Everything written is derived from the result dict, so the JSON and markdown
+cannot disagree. Decimal fields are fixed-precision strings. Timestamps appear
+only in the validation marker, never in the result or manifest, so rerunning on
+the same bars produces byte-identical result and manifest files.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Mapping, Sequence
+from datetime import UTC, date, datetime
+from decimal import ROUND_HALF_EVEN, Decimal
+from pathlib import Path
+from typing import Any
+
+from .fetch import ALLOWED_HOST
+from .rules import COSTS_BP, ET, RULE_VERSION, Bar, SymbolRuleResult
+
+MANIFEST_SCHEMA = "orb-replay-manifest/v1"
+RESULT_SCHEMA = "orb-replay-result/v1"
+MARKER_SCHEMA = "orb-replay-validation-marker/v1"
+_FOUR_PLACES = Decimal("0.0001")
+
+
+def assert_outside_repo(out_dir: Path, repo_root: Path) -> Path:
+    """Refuse an output directory inside the repository (resolved, symlinks followed)."""
+    resolved = out_dir.expanduser().resolve()
+    root = repo_root.resolve()
+    if resolved == root or root in resolved.parents:
+        raise ValueError("output directory must be outside the repository")
+    return resolved
+
+
+def _dec(value: Decimal | None) -> str | None:
+    if value is None:
+        return None
+    return format(value.quantize(_FOUR_PLACES, rounding=ROUND_HALF_EVEN), "f")
+
+
+def _exact(value: Decimal | None) -> str | None:
+    return None if value is None else format(value, "f")
+
+
+def _digest(bars: Sequence[Bar]) -> tuple[int, str]:
+    rows = []
+    for bar in sorted(bars, key=lambda item: item.start):
+        rows.append(
+            [
+                bar.start.astimezone(ET).isoformat(),
+                _exact(bar.open),
+                _exact(bar.high),
+                _exact(bar.low),
+                _exact(bar.close),
+                _exact(bar.volume),
+            ]
+        )
+    blob = json.dumps(rows, separators=(",", ":"), ensure_ascii=True)
+    return len(rows), hashlib.sha256(blob.encode("ascii")).hexdigest()
+
+
+def build_manifest(
+    *,
+    sessions: Sequence[date],
+    bars_by_symbol: Mapping[str, Mapping[date, Sequence[Bar]]],
+) -> dict[str, Any]:
+    """Input manifest: fetched bar count and a SHA-256 per symbol-day."""
+    symbols: dict[str, Any] = {}
+    for symbol in sorted(bars_by_symbol):
+        days = []
+        total = 0
+        for day in sorted(sessions):
+            count, sha = _digest(bars_by_symbol[symbol].get(day, ()))
+            total += count
+            days.append({"session_date": day.isoformat(), "bars": count, "sha256": sha})
+        symbols[symbol] = {"fetched_bars": total, "days": days}
+    return {
+        "schema": MANIFEST_SCHEMA,
+        "source": {
+            "host": ALLOWED_HOST,
+            "endpoint": "/v2/stocks/bars",
+            "timeframe": "1Min",
+            "feed": "sip",
+            "adjustment": "raw",
+        },
+        "sessions": [day.isoformat() for day in sorted(sessions)],
+        "symbols": symbols,
+    }
+
+
+def _trade_dict(trade: Any) -> dict[str, Any]:
+    return {
+        "session_date": trade.session_date.isoformat(),
+        "signal_time_et": trade.signal_time,
+        "entry_time_et": trade.entry_time,
+        "entry_price": _exact(trade.entry_price),
+        "exit_time_et": trade.exit_time,
+        "exit_price": _exact(trade.exit_price),
+        "gross_bp": _dec(trade.gross_bp),
+    }
+
+
+def _symbol_dict(result: SymbolRuleResult) -> dict[str, Any]:
+    return {
+        "symbol": result.symbol,
+        "n": result.n,
+        "sessions": result.sessions,
+        "scored_days": result.scored_days,
+        "trade_days": result.trade_days,
+        "no_trade_days": result.no_trade_days,
+        "incomplete_days": result.incomplete_days,
+        "incomplete": [
+            {"session_date": day.isoformat(), "reason": reason}
+            for day, reason in result.incomplete
+        ],
+        "trades": [_trade_dict(trade) for trade in result.trades],
+        "costs": [
+            {
+                "cost_bp": stats.cost_bp,
+                "total_bp": _dec(stats.total_bp),
+                "mean_bp": _dec(stats.mean_bp),
+                "win_rate": _dec(stats.win_rate),
+                "max_drawdown_bp": _dec(stats.max_drawdown_bp),
+            }
+            for stats in result.costs
+        ],
+    }
+
+
+def build_result(
+    *,
+    period: str,
+    start: date,
+    end: date,
+    sessions: Sequence[date],
+    results: Mapping[str, Mapping[int, SymbolRuleResult]],
+) -> dict[str, Any]:
+    """Per symbol and N results, ordered by symbol then N. No timestamps."""
+    rows = []
+    for symbol in sorted(results):
+        for n in sorted(results[symbol]):
+            rows.append(_symbol_dict(results[symbol][n]))
+    return {
+        "schema": RESULT_SCHEMA,
+        "rule_version": RULE_VERSION,
+        "period": {"name": period, "start": start.isoformat(), "end": end.isoformat()},
+        "sessions": len(sessions),
+        "costs_bp": list(COSTS_BP),
+        "symbols": sorted(results),
+        "results": rows,
+    }
+
+
+def render_markdown(result: Mapping[str, Any]) -> str:
+    """Markdown view of the result dict. Contains only numbers and session dates."""
+    period = result["period"]
+    lines = [
+        "# ORB 1-bar vs 2-bar replay (hk 7197)",
+        "",
+        f"- rule: `{result['rule_version']}` (fixed; not tuned)",
+        f"- period: {period['name']} {period['start']}..{period['end']}",
+        f"- XNYS sessions in period: {result['sessions']}",
+        "- data: Alpaca SIP 1-minute bars, adjustment=raw",
+        "- costs: round-trip bp subtracted per trade",
+        "",
+    ]
+    for row in result["results"]:
+        lines += [
+            f"## {row['symbol']} - N={row['n']}",
+            "",
+            "| sessions | scored | trade days | no-trade days | incomplete days |",
+            "|---:|---:|---:|---:|---:|",
+            f"| {row['sessions']} | {row['scored_days']} | {row['trade_days']} "
+            f"| {row['no_trade_days']} | {row['incomplete_days']} |",
+            "",
+            "| cost bp | total bp | mean bp | win rate | max drawdown bp |",
+            "|---:|---:|---:|---:|---:|",
+        ]
+        for cost in row["costs"]:
+            lines.append(
+                f"| {cost['cost_bp']} | {cost['total_bp']} | {cost['mean_bp']} "
+                f"| {cost['win_rate']} | {cost['max_drawdown_bp']} |"
+            )
+        lines += [
+            "",
+            "| date | signal (ET) | entry (ET) | entry price | exit (ET) | exit price | gross bp |",
+            "|---|---|---|---:|---|---:|---:|",
+        ]
+        for trade in row["trades"]:
+            lines.append(
+                f"| {trade['session_date']} | {trade['signal_time_et']} | {trade['entry_time_et']} "
+                f"| {trade['entry_price']} | {trade['exit_time_et']} | {trade['exit_price']} "
+                f"| {trade['gross_bp']} |"
+            )
+        if row["incomplete"]:
+            lines += ["", "Incomplete (unscored) days:", ""]
+            lines += [
+                f"- {item['session_date']}: {item['reason']}"
+                for item in row["incomplete"]
+            ]
+        lines.append("")
+    return "\n".join(lines)
+
+
+def write_outputs(
+    out_dir: Path, *, result: Mapping[str, Any], manifest: Mapping[str, Any]
+) -> list[Path]:
+    """Write ``result.json``, ``report.md`` and ``manifest.json`` into ``out_dir``."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    written = []
+    for name, body in (
+        ("result.json", json.dumps(result, indent=2, sort_keys=True) + "\n"),
+        ("report.md", render_markdown(result)),
+        ("manifest.json", json.dumps(manifest, indent=2, sort_keys=True) + "\n"),
+    ):
+        path = out_dir / name
+        path.write_text(body, encoding="utf-8")
+        written.append(path)
+    return written
+
+
+def marker_path(out_dir: Path) -> Path:
+    """The validation marker sits next to the output directory, not inside it."""
+    return out_dir.parent / f"{out_dir.name}.validation-marker.json"
+
+
+def open_validation_marker(out_dir: Path) -> int:
+    """Record a validation run before any fetch. Returns this run's index (1 = first)."""
+    path = marker_path(out_dir)
+    previous = 0
+    if path.exists():
+        try:
+            previous = int(
+                json.loads(path.read_text(encoding="utf-8")).get("run_count", 0)
+            )
+        except (ValueError, TypeError, AttributeError):
+            previous = 0
+    run_count = previous + 1
+    _write_marker(path, out_dir.name, run_count, "started")
+    return run_count
+
+
+def close_validation_marker(out_dir: Path, run_count: int, status: str) -> None:
+    _write_marker(marker_path(out_dir), out_dir.name, run_count, status)
+
+
+def _write_marker(path: Path, output_name: str, run_count: int, status: str) -> None:
+    body = {
+        "schema": MARKER_SCHEMA,
+        "output": output_name,
+        "run_count": run_count,
+        "status": status,
+        "updated_at": datetime.now(UTC).isoformat(),
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(body, indent=2, sort_keys=True) + "\n", encoding="utf-8")
