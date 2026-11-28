@@ -38,6 +38,10 @@ CATEGORIES: frozenset[str] = frozenset(
         "congress_trade",
         "analyst_insight",
         "breaking_news",
+        # hk 7188: one news item with the price reaction measured around it
+        # (Benzinga NewsQuantified). Named for what the row holds, not for the
+        # provider product; distinct from breaking_news and wiim.
+        "news_reaction",
     }
 )
 
