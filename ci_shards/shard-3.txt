@@ -584,6 +584,7 @@ tests/test_stock_detail_service.py
 tests/test_symbol_sectors_service.py
 tests/test_trade_retrospective_aggregate.py
 tests/test_trade_retrospective_schema.py
+tests/test_tvscreener_0_8_surface.py
 tests/test_tvscreener_capabilities.py
 tests/test_upbit_market_websocket.py
 tests/test_upbit_ohlcv_cache.py
