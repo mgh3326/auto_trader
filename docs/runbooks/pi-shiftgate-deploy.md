@@ -7,6 +7,7 @@ pi(Debian 12, aarch64)의 AT 앱 컨테이너를 `shiftgate`(https://github.com/
 | `at-api` | shiftgate blue/green (`shiftgate-at-api-blue/green`, 색 포트 18000/28000, 호스트 네트워크) | HAProxy `127.0.0.1:8000` (cloudflared 터널 앞단) |
 | `at-mcp` | shiftgate blue/green (`shiftgate-at-mcp-blue/green`, 색 포트 18765/28765, 호스트 네트워크) | HAProxy `100.90.137.33:8765` (tailnet 전용) |
 | `at-upbit-ws` | shiftgate 범위 밖 싱글턴(HTTP 아님 — shiftgate docs/design.md "gap"). `swap-singletons.sh` 가 이름 보관·정지·새 run·상태 확인·실패 시 복원 | 없음 |
+| `at-trend-demo` + `at-trend-watch` | Binance trend 데모 러너와 그 heartbeat 감시자 쌍(hk 7185). `swap-trend-pair.sh` 가 실행 명세를 소유하고 감시자 정지 → 러너 정지 → 보관 → 새 러너의 첫 틱 → 새 감시자의 첫 heartbeat → 옛 것 제거 순으로 교체한다. 호스트에 쌍이 없으면 건너뛴다 | 없음 |
 
 레포 파일(운영자가 호스트에 복사한다. 레포는 아무것도 설치·실행·스케줄하지 않는다 — 타이머도 설계 세션이 §4.1 절차로 설치한다):
 
@@ -14,6 +15,7 @@ pi(Debian 12, aarch64)의 AT 앱 컨테이너를 `shiftgate`(https://github.com/
 - `deploy/shiftgate/pi/services.cutover.yaml` — 컷오버 1단계 전용. `services.yaml` 과 `binds` 두 줄(임시 포트 8100/8865)만 다르다.
 - `deploy/shiftgate/pi/deploy.sh <tag>` / `deploy.sh --rollback` — 일상 배포와 복구의 유일한 진입점.
 - `deploy/shiftgate/pi/swap-singletons.sh <image@digest>` — `deploy.sh` 가 부르는 싱글턴 교체(직접 부르지 않는다).
+- `deploy/shiftgate/pi/swap-trend-pair.sh <image@digest>` — `deploy.sh` 가 부르는 trend 쌍(`at-trend-demo`, `at-trend-watch`) 교체(직접 부르지 않는다). 두 컨테이너의 실행 명세(인자·env 파일·플래그)는 이 스크립트에만 있다. 준비 신호는 러너의 틱 결과 줄(`"decision_ts"`)과 감시자의 heartbeat 줄(`"verdict"`)이다. Docker health 는 쓰지 않는다: 이미지의 HEALTHCHECK 가 `localhost:8000/healthz` 를 찌르는데 러너는 HTTP 를 열지 않는다. 호스트에 쌍이 없으면 건너뛰고, 하나만 있으면 실패한다.
 - `deploy/shiftgate/pi/host-lock.sh` — 배포 스크립트들이 source 하는 호스트 배포 잠금.
 - `deploy/shiftgate/pi/follow.sh` + `at-follow.service` / `at-follow.timer` — 자동 배포(hk 6037, §4.1). `deploy` 태그가 새 digest 를 가리키면 스스로 다시 검증한 뒤 `deploy.sh` 로 설치한다. 설치 전 DB 백업은 없다(hk 6466) — 백업은 Dagu 일일 잡 `at-pg-backup`(매일 04:30 KST, `deploy/dagu/at-maintenance/at-pg-backup.yaml`)이 맡는다.
 
@@ -47,7 +49,7 @@ shiftgate --config /etc/shiftgate/services.yaml status
 
 ```bash
 install -d -m 0755 /root/at-run/shiftgate-pi
-install -m 0755 deploy/shiftgate/pi/deploy.sh deploy/shiftgate/pi/swap-singletons.sh deploy/shiftgate/pi/host-lock.sh deploy/shiftgate/pi/follow.sh scripts/deploy_ci_gate.py /root/at-run/shiftgate-pi/
+install -m 0755 deploy/shiftgate/pi/deploy.sh deploy/shiftgate/pi/swap-singletons.sh deploy/shiftgate/pi/swap-trend-pair.sh deploy/shiftgate/pi/host-lock.sh deploy/shiftgate/pi/follow.sh scripts/deploy_ci_gate.py /root/at-run/shiftgate-pi/
 python3 -c 'import sys; print(sys.version_info >= (3, 11))'
 gh auth status
 ```
@@ -220,7 +222,7 @@ gh workflow run promote-deploy.yml --ref main -f promote_sha="<40자 SHA>" -f ap
 **1회성 설치와 켜기** — 설계 세션이 pi 에서 root 로 한다. 먼저 전제를 확인한다 **[live check]**: GHCR 읽기 로그인(§1), Python 3.11 이상. DB 백업은 Dagu 일일 잡 `at-pg-backup` 이 맡으며 follow 는 백업을 기다리지 않는다:
 
 ```bash
-install -m 0755 deploy/shiftgate/pi/follow.sh deploy/shiftgate/pi/deploy.sh deploy/shiftgate/pi/host-lock.sh deploy/shiftgate/pi/swap-singletons.sh scripts/deploy_ci_gate.py /root/at-run/shiftgate-pi/
+install -m 0755 deploy/shiftgate/pi/follow.sh deploy/shiftgate/pi/deploy.sh deploy/shiftgate/pi/host-lock.sh deploy/shiftgate/pi/swap-singletons.sh deploy/shiftgate/pi/swap-trend-pair.sh scripts/deploy_ci_gate.py /root/at-run/shiftgate-pi/
 install -m 0644 deploy/shiftgate/pi/at-follow.service deploy/shiftgate/pi/at-follow.timer /etc/systemd/system/
 systemctl daemon-reload
 ```
@@ -297,6 +299,8 @@ GitHub 인증 없는 읽기는 시간당 60회 한도다. follow.sh 는 digest �
 shiftgate recover at-api
 shiftgate recover at-mcp
 ```
+
+trend 쌍(`at-trend-demo`, `at-trend-watch`)도 `deploy.sh --rollback` 이 마커의 digest 로 같은 규칙으로 되돌린다(`swap-trend-pair.sh` 가 역순으로 복원한다: 새 러너 제거 → 옛 러너 복원 → 감시자). 쌍 중 하나만 있으면 `deploy.sh` 는 실패하므로 손으로 한 컨테이너만 지우지 않는다.
 
 싱글턴은 `swap-singletons.sh` 가 이전 컨테이너를 `<이름>-prev` 로 보관한다(한 세대). 실패한 교체는 스크립트가 알아서 복원한다. 교체가 옛 컨테이너를 보관한 직후 끊겨 `at-upbit-ws` 가 없고 `-prev` 만 있으면 스크립트가 거부하며 복구 명령을 출력한다 — 그 명령(`docker rename <이름>-prev <이름> && docker start <이름>`)을 실행한 뒤 다시 한다. 손으로 위의 롤백 단계를 흉내 내지 않는다(어느 세대가 최신인지 잘못 고르면 마커와 어긋난다).
 

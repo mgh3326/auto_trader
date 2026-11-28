@@ -146,6 +146,7 @@ tests/scripts/test_pi_created_gc_fake_docker.py
 tests/scripts/test_pi_follow.py
 tests/scripts/test_pi_shiftgate_deploy.py
 tests/scripts/test_pi_shiftgate_image_prune.py
+tests/scripts/test_pi_trend_pair_swap.py
 tests/scripts/test_post_watch_triage_reply.py
 tests/scripts/test_rob837_reconcile_upbit_proposal.py
 tests/scripts/test_upbit_krw_shadow_runbook.py

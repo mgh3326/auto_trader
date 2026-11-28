@@ -180,6 +180,7 @@ pi(shiftgate)의 AT 앱은 `main` 커밋이 스스로 배포된다. 흐름: main
 - **신뢰 경계**: `deploy` 태그 쓰기 권한(Actions `GITHUB_TOKEN`, GHCR 패키지 쓰기)은 신뢰 경계다. follow 의 재확인은 "main 조상 + 전체 스위트 초록"까지다.
   hk 쪽 자동 재승격(결정에 A 로 답하면 dispatch)은 후속 작업이다. 런북: `docs/runbooks/pi-shiftgate-deploy.md` §4.1.
 - **이미지 정리 (hk 6437)**: 성공한 전진 배포(수동·`follow.sh` 모두)는 `deployed-digest` 를 쓴 뒤 오래된 `auto_trader` 이미지를 정리한다. 현재·이전 digest 와 컨테이너가 쓰는 이미지는 남긴다. 끄는 스위치는 `AT_IMAGE_PRUNE_ENABLED`(기본 1)이며 규칙은 `docs/runbooks/pi-shiftgate-deploy.md` §4.2 에 있다. 롤백·실패 경로는 정리하지 않는다.
+- **trend 쌍 (hk 7185)**: `deploy.sh` 는 `at-upbit-ws` 다음에 Binance trend 데모 쌍(`at-trend-demo`, `at-trend-watch`)을 같은 digest 로 교체하고, 수렴 확인과 `--rollback` 에 같은 규칙으로 넣는다. 실행 명세(인자·env 파일·플래그)는 `deploy/shiftgate/pi/swap-trend-pair.sh` 에만 있다. 쌍이 없으면 건너뛰고, 하나만 있으면 실패한다. 순서는 감시자 정지 → 러너 정지 → 보관 → 새 러너의 첫 틱(`decision_ts` 줄) → 새 감시자의 첫 heartbeat(`verdict` 줄) → 옛 것 제거이며, 실패하면 옛 쌍을 러너 → 감시자 순으로 복원한다.
 - **테스트**: `tests/ci/test_promote_deploy.py`, `tests/ci/test_promote_deploy_workflow.py`, `tests/scripts/test_pi_follow.py`, `tests/scripts/test_deploy_ci_gate_anonymous.py`.
 
 ## 문제 해결

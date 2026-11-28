@@ -1,0 +1,422 @@
+"""hk 7185: swap-trend-pair.sh — at-trend-demo 와 at-trend-watch 쌍 교체를 가짜 docker 로 검증한다.
+
+pi 호스트·docker·DB·브로커 접근 없이 돈다. 가짜 docker 는 컨테이너 상태를 파일로 들고, 호출 순서를 기록한다.
+실행 명세(인자·env 파일·플래그)는 스크립트 안에만 있으므로 여기서 정확한 `docker run` 줄을 고정한다.
+"""
+
+from __future__ import annotations
+
+import os
+import stat
+import subprocess
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[2]
+PI = REPO / "deploy" / "shiftgate" / "pi"
+SWAP_TREND = PI / "swap-trend-pair.sh"
+DEPLOY_SH = PI / "deploy.sh"
+RUNBOOK = REPO / "docs" / "runbooks" / "pi-shiftgate-deploy.md"
+
+IMAGE = "ghcr.io/mgh3326/auto_trader"
+OLD = f"{IMAGE}@sha256:{'9' * 64}"
+PINNED = f"{IMAGE}@sha256:{'1' * 64}"
+RUNNER = "at-trend-demo"
+WATCHER = "at-trend-watch"
+
+# 준비 신호 라인: 러너는 완료된 틱의 JSON(decision_ts 포함), 감시자는 heartbeat 기록(verdict 포함).
+READY_RUNNER = '{"decision_ts": 1764374400000, "decisions": [], "events": []}'
+READY_WATCHER = '{"runner_seen": true, "verdict": "ok"}'
+BLOCKED_RUNNER = '{"error_class": "RuntimeError", "event": "blocked"}'
+
+RUNNER_RUN = (
+    f"run -d --name {RUNNER} --restart unless-stopped --network host "
+    "--user appuser --workdir /app "
+    "--env-file /srv/at/secrets/.env.api --env-file /srv/at/secrets/.env.scheduler "
+    "-e BINANCE_TREND_DEMO_ENABLED=true -e BINANCE_TREND_ALERT_ENABLED=true "
+    "-e BINANCE_FUTURES_DEMO_ENABLED=true "
+    f"{PINNED} python -m scripts.binance_trend_demo --loop --confirm-demo"
+)
+WATCHER_RUN = (
+    f"run -d --name {WATCHER} --restart unless-stopped --network host "
+    "--user appuser --workdir /app "
+    "--env-file /srv/at/secrets/.env.api --env-file /srv/at/secrets/.env.scheduler "
+    "-e BINANCE_TREND_ALERT_ENABLED=true "
+    f"{PINNED} python -m scripts.binance_trend_heartbeat_watch --loop --miss-minutes 10 "
+    "--poll-seconds 60"
+)
+
+FAKE_DOCKER = r"""#!/usr/bin/env bash
+S="$FAKE_STATE"
+printf '%s\n' "$*" >> "$S/log"
+cmd="$1"; shift
+case "$cmd" in
+  inspect)
+    name="${@: -1}"
+    [[ -f "$S/c/$name" ]] || exit 1
+    case "$*" in
+      *State.Running*) cat "$S/r/$name" ;;
+      *Config.Image*) cat "$S/i/$name" ;;
+      *) echo "id-$name" ;;
+    esac ;;
+  stop)
+    name="${@: -1}"
+    [[ "${FAKE_STOP_FAIL:-}" != "$name" ]] || exit 1
+    echo false > "$S/r/$name" ;;
+  rename)
+    [[ -f "$S/c/$1" ]] || exit 1
+    mv "$S/c/$1" "$S/c/$2"; mv "$S/r/$1" "$S/r/$2"; mv "$S/i/$1" "$S/i/$2"; mv "$S/l/$1" "$S/l/$2" ;;
+  rm)
+    for name in "$@"; do
+      [[ "$name" == -* ]] && continue
+      rm -f "$S/c/$name" "$S/r/$name" "$S/i/$name" "$S/l/$name"
+    done ;;
+  start)
+    name="${@: -1}"
+    [[ -f "$S/c/$name" ]] || exit 1
+    echo true > "$S/r/$name" ;;
+  logs)
+    name="${@: -1}"
+    cat "$S/l/$name" 2>/dev/null ;;
+  run)
+    name=""; prev=""; image=""
+    for arg in "$@"; do
+      [[ "$prev" == --name ]] && name="$arg"
+      [[ "$arg" == ghcr.io/* ]] && image="$arg"
+      prev="$arg"
+    done
+    [[ "${FAKE_RUN_FAIL:-}" != "$name" ]] || exit 1
+    echo "new $name" > "$S/c/$name"
+    echo true > "$S/r/$name"
+    echo "$image" > "$S/i/$name"
+    case "$name" in
+      at-trend-demo) printf '%s\n' "$FAKE_RUNNER_LOG" > "$S/l/$name" ;;
+      at-trend-watch) printf '%s\n' "$FAKE_WATCHER_LOG" > "$S/l/$name" ;;
+    esac ;;
+  ps) ;;
+  *) exit 42 ;;
+esac
+"""
+
+
+def executable(path: Path, body: str) -> Path:
+    path.write_text(body)
+    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+    return path
+
+
+@pytest.fixture
+def host(tmp_path: Path) -> dict:
+    state = tmp_path / "state"
+    for sub in ("c", "r", "i", "l"):
+        (state / sub).mkdir(parents=True)
+    (state / "log").write_text("")
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    executable(bindir / "docker", FAKE_DOCKER)
+    run = tmp_path / "run"
+    run.mkdir()
+    env = {
+        "PATH": f"{bindir}:/usr/bin:/bin",
+        "HOME": str(tmp_path / "home"),
+        "FAKE_STATE": str(state),
+        "AT_RUN_DIR": str(run),
+        "AT_TREND_WAIT_ATTEMPTS": "2",
+        "AT_TREND_WAIT_SLEEP": "0",
+        "FAKE_RUNNER_LOG": READY_RUNNER,
+        "FAKE_WATCHER_LOG": READY_WATCHER,
+    }
+    return {"state": state, "run": run, "env": env, "tmp": tmp_path}
+
+
+def seed(
+    host: dict, name: str, image: str, *, running: bool = True, log: str = ""
+) -> None:
+    state = host["state"]
+    (state / "c" / name).write_text(f"old {name}\n")
+    (state / "r" / name).write_text("true\n" if running else "false\n")
+    (state / "i" / name).write_text(image + "\n")
+    (state / "l" / name).write_text(log + "\n")
+
+
+def calls(host: dict) -> list[str]:
+    return (host["state"] / "log").read_text().splitlines()
+
+
+def exists(host: dict, name: str) -> bool:
+    return (host["state"] / "c" / name).exists()
+
+
+def running(host: dict, name: str) -> bool:
+    path = host["state"] / "r" / name
+    return path.exists() and path.read_text().strip() == "true"
+
+
+def image_of(host: dict, name: str) -> str:
+    return (host["state"] / "i" / name).read_text().strip()
+
+
+def swap(host: dict, *args: str, **extra: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["bash", str(SWAP_TREND), *args],
+        env={**host["env"], **extra},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def index_of(log: list[str], line: str) -> int:
+    matches = [i for i, value in enumerate(log) if value == line]
+    assert matches, (line, log)
+    return matches[0]
+
+
+def last_index_of(log: list[str], line: str) -> int:
+    matches = [i for i, value in enumerate(log) if value == line]
+    assert matches, (line, log)
+    return matches[-1]
+
+
+# --- 쌍이 없을 때·하나만 있을 때 ---------------------------------------------------------------
+
+
+def test_absent_pair_is_skipped_without_error_and_logged(host: dict) -> None:
+    result = swap(host, PINNED)
+    assert result.returncode == 0, result.stderr
+    assert "absent" in result.stdout and "skipped" in result.stdout
+    assert not any(
+        line.startswith(("stop", "rename", "run", "start", "rm"))
+        for line in calls(host)
+    )
+
+
+def test_only_one_container_present_fails_loudly_and_changes_nothing(
+    host: dict,
+) -> None:
+    seed(host, RUNNER, OLD)
+    result = swap(host, PINNED)
+    assert result.returncode == 1
+    assert "incomplete" in result.stderr and "half pair" in result.stderr
+    assert not any(
+        line.startswith(("stop", "rename", "run", "start")) for line in calls(host)
+    )
+    assert exists(host, RUNNER) and image_of(host, RUNNER) == OLD
+
+
+def test_watcher_only_present_also_fails_loudly(host: dict) -> None:
+    seed(host, WATCHER, OLD)
+    result = swap(host, PINNED)
+    assert result.returncode == 1
+    assert not any(line.startswith(("stop", "run")) for line in calls(host))
+
+
+def test_interrupted_layout_with_only_backup_refuses_with_recovery_hint(
+    host: dict,
+) -> None:
+    seed(host, f"{RUNNER}-prev", OLD, running=False)
+    result = swap(host, PINNED)
+    assert result.returncode == 1
+    assert f"docker rename {RUNNER}-prev {RUNNER}" in result.stderr
+    assert not any(line.startswith("run ") for line in calls(host))
+
+
+# --- 정상 교체: 순서와 실행 명세 -----------------------------------------------------------------
+
+
+def test_forward_swap_runs_the_acceptance_order_with_the_exact_run_spec(
+    host: dict,
+) -> None:
+    seed(host, RUNNER, OLD)
+    seed(host, WATCHER, OLD)
+    result = swap(host, PINNED)
+    assert result.returncode == 0, result.stderr
+    log = calls(host)
+    # 1 감시자 정지 → 2 러너 정지 → 3 두 옛 컨테이너 보관
+    assert index_of(log, f"stop -t 60 {WATCHER}") < index_of(
+        log, f"stop -t 60 {RUNNER}"
+    )
+    assert index_of(log, f"stop -t 60 {RUNNER}") < index_of(
+        log, f"rename {RUNNER} {RUNNER}-prev"
+    )
+    assert index_of(log, f"rename {RUNNER} {RUNNER}-prev") < index_of(
+        log, f"rename {WATCHER} {WATCHER}-prev"
+    )
+    # 4 새 러너 → 5 새 감시자 → 7 옛 것 제거
+    assert index_of(log, RUNNER_RUN) < index_of(log, WATCHER_RUN)
+    assert index_of(log, WATCHER_RUN) < last_index_of(
+        log, f"rm -f {RUNNER}-prev {WATCHER}-prev"
+    )
+    assert image_of(host, RUNNER) == PINNED and image_of(host, WATCHER) == PINNED
+    assert running(host, RUNNER) and running(host, WATCHER)
+    assert not exists(host, f"{RUNNER}-prev") and not exists(host, f"{WATCHER}-prev")
+    assert "trend pair swapped" in result.stdout
+
+
+def test_runner_is_started_only_after_its_first_tick_is_visible(host: dict) -> None:
+    """The watcher is not started before the runner's tick line exists (ready = decision_ts line)."""
+    seed(host, RUNNER, OLD)
+    seed(host, WATCHER, OLD)
+    result = swap(host, PINNED, FAKE_RUNNER_LOG=BLOCKED_RUNNER)
+    assert result.returncode == 1  # 첫 틱이 blocked 뿐이면 준비되지 않은 것이다
+    assert WATCHER_RUN not in calls(host)
+
+
+# --- 복원 -------------------------------------------------------------------------------------
+
+
+def test_runner_never_ticks_restores_old_pair_in_reverse_order(host: dict) -> None:
+    seed(host, RUNNER, OLD)
+    seed(host, WATCHER, OLD)
+    result = swap(host, PINNED, FAKE_RUNNER_LOG=BLOCKED_RUNNER)
+    assert result.returncode == 1
+    log = calls(host)
+    assert RUNNER_RUN in log
+    assert WATCHER_RUN not in log  # 새 감시자는 띄우지 않았다
+    # 복원 순서: 러너 먼저(새 것 제거 → 옛 것 되돌림), 그 다음 감시자
+    restore_runner = index_of(log, f"rm -f {RUNNER}")
+    restore_watcher_first = log.index(f"rename {WATCHER}-prev {WATCHER}")
+    assert restore_runner < restore_watcher_first
+    assert image_of(host, RUNNER) == OLD and running(host, RUNNER)
+    assert image_of(host, WATCHER) == OLD and running(host, WATCHER)
+    assert not exists(host, f"{RUNNER}-prev") and not exists(host, f"{WATCHER}-prev")
+    assert list(host["run"].glob(f"swap-failure-{RUNNER}-*.log"))  # 실패 로그 보존
+
+
+def test_watcher_never_heartbeats_restores_both_and_removes_new_watcher(
+    host: dict,
+) -> None:
+    seed(host, RUNNER, OLD)
+    seed(host, WATCHER, OLD)
+    result = swap(host, PINNED, FAKE_WATCHER_LOG=BLOCKED_RUNNER)
+    assert result.returncode == 1
+    assert image_of(host, RUNNER) == OLD and running(host, RUNNER)
+    assert image_of(host, WATCHER) == OLD and running(host, WATCHER)
+    assert not exists(host, f"{WATCHER}-prev") and not exists(host, f"{RUNNER}-prev")
+
+
+def test_new_runner_failing_to_start_restores_the_old_pair(host: dict) -> None:
+    seed(host, RUNNER, OLD)
+    seed(host, WATCHER, OLD)
+    result = swap(host, PINNED, FAKE_RUN_FAIL=RUNNER)
+    assert result.returncode == 1
+    assert image_of(host, RUNNER) == OLD and running(host, RUNNER)
+    assert image_of(host, WATCHER) == OLD and running(host, WATCHER)
+
+
+def test_stop_failure_before_any_rename_restarts_what_was_stopped(host: dict) -> None:
+    seed(host, RUNNER, OLD)
+    seed(host, WATCHER, OLD)
+    result = swap(host, PINNED, FAKE_STOP_FAIL=RUNNER)
+    assert result.returncode == 1
+    assert not any(
+        line.startswith("rename") for line in calls(host)
+    )  # 보관 전에 멈췄다
+    assert image_of(host, RUNNER) == OLD and running(host, RUNNER)
+    assert running(host, WATCHER)  # 먼저 정지했던 감시자는 되돌아왔다
+
+
+# --- 이미 맞는 이미지·호스트 잠금·인자 -----------------------------------------------------------
+
+
+def test_pair_already_at_the_image_is_skipped(host: dict) -> None:
+    seed(host, RUNNER, PINNED)
+    seed(host, WATCHER, PINNED)
+    result = swap(host, PINNED)
+    assert result.returncode == 0, result.stderr
+    assert "already at image" in result.stdout
+    assert not any(line.startswith(("stop", "run", "rename")) for line in calls(host))
+
+
+def test_a_partly_current_pair_is_swapped_as_a_whole(host: dict) -> None:
+    seed(host, RUNNER, PINNED)
+    seed(host, WATCHER, OLD)
+    result = swap(host, PINNED)
+    assert result.returncode == 0, result.stderr
+    assert image_of(host, WATCHER) == PINNED
+
+
+@pytest.mark.parametrize(
+    "bad", ["main", f"{IMAGE}:main", "sha256:" + "1" * 64, f"{IMAGE}@sha256:abc"]
+)
+def test_anything_but_a_pinned_image_is_refused_without_touching_docker(
+    host: dict, bad: str
+) -> None:
+    seed(host, RUNNER, OLD)
+    result = swap(host, bad)
+    assert result.returncode == 2
+    assert calls(host) == []
+
+
+def test_host_lock_held_by_another_deploy_stops_before_docker(host: dict) -> None:
+    seed(host, RUNNER, OLD)
+    seed(host, WATCHER, OLD)
+    lock = host["run"] / "shiftgate-deploy.lock"
+    lock.mkdir()
+    (lock / "pid").write_text(f"{os.getpid()}\n")  # 살아 있는 다른 소유자
+    result = swap(host, PINNED)
+    assert result.returncode == 75
+    assert calls(host) == []
+
+
+def test_script_output_never_echoes_the_run_spec_env_values(host: dict) -> None:
+    seed(host, RUNNER, OLD)
+    seed(host, WATCHER, OLD)
+    result = swap(host, PINNED, FAKE_RUNNER_LOG=BLOCKED_RUNNER)
+    text = result.stdout + result.stderr
+    for value in (
+        "BINANCE_TREND_DEMO_ENABLED",
+        "BINANCE_FUTURES_DEMO_ENABLED",
+        "--confirm-demo",
+    ):
+        assert value not in text
+
+
+# --- 정적 계약 --------------------------------------------------------------------------------
+
+
+def test_script_is_valid_bash_and_executable() -> None:
+    assert os.access(SWAP_TREND, os.X_OK)
+    subprocess.run(["bash", "-n", str(SWAP_TREND)], check=True)
+
+
+def test_script_never_touches_machine_id_or_host_pid_or_the_worker() -> None:
+    """The trend pair are singleton containers too: the same bans as swap-singletons.sh apply."""
+    text = SWAP_TREND.read_text()
+    assert "machine-id" not in text
+    assert "--pid" not in text
+    assert "at-worker" not in text
+
+
+def test_script_is_the_only_place_that_names_the_trend_run_spec() -> None:
+    code = [
+        line
+        for line in DEPLOY_SH.read_text().splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+    names = [line for line in code if "at-trend-demo" in line]
+    assert names == ["readonly TREND_CONTAINERS=(at-trend-demo at-trend-watch)"], names
+    assert not any("binance_trend" in line for line in code)
+
+
+def test_deploy_wires_the_pair_into_converge_and_the_convergence_check() -> None:
+    text = DEPLOY_SH.read_text()
+    assert "readonly TREND_CONTAINERS=(at-trend-demo at-trend-watch)" in text
+    assert '"$SWAP_TREND_PAIR" "$ref" || fail_stage "swap-trend-pair" "$?"' in text
+    assert 'trend_pair_at "$ref" || rc=1' in text
+
+
+def test_runbook_names_the_pair_and_installs_the_script() -> None:
+    text = RUNBOOK.read_text()
+    assert "swap-trend-pair.sh" in text
+    assert "at-trend-demo" in text and "at-trend-watch" in text
+    script_installs = [
+        line
+        for line in text.splitlines()
+        if line.startswith("install -m") and "swap-singletons.sh" in line
+    ]
+    assert len(script_installs) == 2, script_installs  # 두 설치 절차 모두
+    assert all(
+        "deploy/shiftgate/pi/swap-trend-pair.sh" in line for line in script_installs
+    )

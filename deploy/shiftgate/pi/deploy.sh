@@ -9,7 +9,9 @@
 #      (shiftgate 는 같은 digest 라도 비활성 색을 지우고 다시 만들어 보관된 롤백 대상을 잃는다).
 #   3. swap-singletons.sh                : at-upbit-ws 를 같은 digest 로 교체(이미 그 이미지면 건너뜀).
 #      at-worker 는 hk 5753 에 TaskIQ worker 은퇴로 이 배포 경로에서 빠졌다. 컨테이너 정지는 설계 세션이 한다.
-#   4. 세 컴포넌트(at-api, at-mcp, at-upbit-ws)가 모두 그 digest 인지 다시 확인한 뒤에만
+#   3b. swap-trend-pair.sh               : Binance trend 데모 쌍(at-trend-demo, at-trend-watch)을 같은 digest 로 교체(hk 7185).
+#      쌍이 호스트에 없으면 건너뛴다. 하나만 있으면 실패한다. 순서·실행 명세·복원은 그 스크립트가 정한다.
+#   4. 네 컴포넌트(at-api, at-mcp, at-upbit-ws, 그리고 trend 쌍이 있으면 그 둘)가 모두 그 digest 인지 다시 확인한 뒤에만
 #      /root/at-run/deployed-digest 를 갱신한다.
 #   5. (hk 6437) 마커를 쓴 성공 뒤에만 오래된 auto_trader 이미지를 정리한다: 현재·이전 digest 와 컨테이너가 쓰는 이미지는 남긴다.
 #      AT_IMAGE_PRUNE_ENABLED=0 이면 끈다. 복구·롤백·실패 경로는 정리하지 않는다.
@@ -37,6 +39,9 @@ DEPLOYED_DIGEST_FILE="${RUN_DIRECTORY}/deployed-digest"
 DEPLOYED_DIGEST_PREVIOUS_FILE="${DEPLOYED_DIGEST_FILE}.previous"
 readonly SHIFTGATE_SERVICES=(at-api at-mcp)
 readonly SINGLETONS=(at-upbit-ws)
+# Binance trend 데모 쌍(hk 7185): 호스트에 없으면 건너뛰고, 하나만 있으면 실패한다. 교체 스크립트는 교체·복원 규칙을 가진다.
+readonly TREND_CONTAINERS=(at-trend-demo at-trend-watch)
+SWAP_TREND_PAIR="${AT_SWAP_TREND_PAIR:-${SCRIPT_DIRECTORY}/swap-trend-pair.sh}"
 # 성공한 전진 배포 뒤의 오래된 이미지 정리 스위치(hk 6437, task 934 규칙). 1 기본, 0 끔, 그 밖의 값은 경고 후 건너뜀.
 readonly IMAGE_PRUNE_ENABLED="${AT_IMAGE_PRUNE_ENABLED-1}"
 
@@ -47,8 +52,8 @@ usage: deploy.sh [--allow-unverified REASON] <tag>
   <tag>  ghcr.io/mgh3326/auto_trader 의 태그(예: main). 게이트가 그 태그를 불변 digest 로 고정한다.
          digest 를 직접 받지 않는다: 게이트는 태그만 받아 이미지의 SHA 를 확인한다.
   --allow-unverified REASON  CI 증거만 면제하는 기록되는 우회(이미지 고정은 그대로).
-  --rollback  세 컴포넌트(at-api, at-mcp, at-upbit-ws)를 deployed-digest 로 수렴시키고, 이미 같으면 deployed-digest.previous 로 되돌린다.
-  환경 변수: AT_DEPLOY_GATE_PYTHON AT_DEPLOY_GATE_SCRIPT AT_FOLLOW_VERIFIED_DIGEST(follow.sh 전용) AT_SHIFTGATE_BIN AT_SHIFTGATE_CONFIG AT_SWAP_SINGLETONS AT_RUN_DIR AT_IMAGE_PRUNE_ENABLED(0 이면 오래된 이미지 정리를 끈다)
+  --rollback  세 컴포넌트(at-api, at-mcp, at-upbit-ws)와 trend 쌍(있을 때)을 deployed-digest 로 수렴시키고, 이미 같으면 deployed-digest.previous 로 되돌린다.
+  환경 변수: AT_DEPLOY_GATE_PYTHON AT_DEPLOY_GATE_SCRIPT AT_FOLLOW_VERIFIED_DIGEST(follow.sh 전용) AT_SHIFTGATE_BIN AT_SHIFTGATE_CONFIG AT_SWAP_SINGLETONS AT_SWAP_TREND_PAIR AT_RUN_DIR AT_IMAGE_PRUNE_ENABLED(0 이면 오래된 이미지 정리를 끈다)
   종료 코드: 2 사용법 · 75 다른 배포가 잠금을 잡음 · 78 게이트/설정 거부 · 그 밖은 실패한 단계의 코드(3 = shiftgate recover 필요)
 USAGE
 }
@@ -118,6 +123,22 @@ verified_deploy_image() {
 
 # --- 컴포넌트 현재 상태(읽기 전용) --------------------------------------------------------------
 
+container_exists() { docker inspect --format '{{.Id}}' "$1" >/dev/null 2>&1; }
+
+# trend 쌍(hk 7185): 둘 다 없으면 건너뛴다(성공). 하나만 있으면 실패한다. 둘 다 있으면 그 digest 로 실행 중이어야 한다.
+trend_pair_at() {
+  local ref="$1" name present=0 rc=0
+  for name in "${TREND_CONTAINERS[@]}"; do
+    container_exists "$name" && present=$((present + 1)) || true
+  done
+  if ((present == 0)); then return 0; fi
+  if ((present == 1)); then printf 'trend pair incomplete: only one of %s exists\n' "${TREND_CONTAINERS[*]}" >&2; return 1; fi
+  for name in "${TREND_CONTAINERS[@]}"; do
+    [[ "$(singleton_image "$name" 2>/dev/null || true)" == "$ref" ]] || { printf 'not at target: %s\n' "$name" >&2; rc=1; }
+  done
+  return "$rc"
+}
+
 # shiftgate status --json 에서 서비스의 "<active> <previous> <rollback_available> <pending>" 한 줄을 낸다.
 # 읽을 수 없거나 서비스가 없으면 실패한다(모르는 상태에서 건너뛰지 않는다).
 sg_state() {
@@ -154,6 +175,7 @@ all_at() {
   for name in "${SINGLETONS[@]}"; do
     [[ "$(singleton_image "$name" 2>/dev/null || true)" == "$ref" ]] || { printf 'not at target: %s\n' "$name" >&2; rc=1; }
   done
+  trend_pair_at "$ref" || rc=1
   return "$rc"
 }
 
@@ -331,6 +353,7 @@ converge() {
     move_shiftgate_service "$service" "$ref" "$mode" || fail_stage "shiftgate $mode $service" "$?"
   done
   "$SWAP_SINGLETONS" "$ref" || fail_stage "swap-singletons" "$?"
+  "$SWAP_TREND_PAIR" "$ref" || fail_stage "swap-trend-pair" "$?"
   all_at "$ref" || fail_stage "verify target ${ref#*@}" 1
 }
 

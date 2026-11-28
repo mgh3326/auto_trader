@@ -525,6 +525,16 @@ printf 'swap %s\\n' "$*" >> "$FAKE_CALLS"
 [[ -z "$FAKE_SWAP_NOOP" ]] || exit 0
 for name in at-upbit-ws; do printf '%s\\n' "$1" > "$FAKE_SG/single.$name"; done
 """
+# hk 7185: the trend pair is a separate script; its calls go to their own log so the singleton lists stay as they were.
+FAKE_TREND = """#!/usr/bin/env bash
+printf 'trend %s\\n' "$*" >> "$FAKE_TREND_CALLS"
+[[ "${FAKE_TREND_RC:-0}" == 0 ]] || exit "$FAKE_TREND_RC"
+[[ -z "${FAKE_TREND_NOOP:-}" ]] || exit 0
+for name in at-trend-demo at-trend-watch; do
+  [[ -f "$FAKE_SG/single.$name" ]] && printf '%s\\n' "$1" > "$FAKE_SG/single.$name"
+done
+exit 0
+"""
 FAKE_DOCKER_DEPLOY = """#!/usr/bin/env bash
 # hk 6437: 이미지 정리의 읽기 전용 조회(image ls/inspect)는 배포 동작이 아니므로 호출 기록에 넣지 않는다.
 # docker ps 와 image rm 은 그대로 기록한다(실패 시 상태 출력 검사가 ps 를 본다).
@@ -554,6 +564,9 @@ def deploy_env(tmp_path: Path) -> dict:
     gate.write_text(FAKE_GATE_OK)
     shiftgate = executable(tmp_path / "shiftgate", FAKE_SHIFTGATE)
     swapper = executable(tmp_path / "swap.sh", FAKE_SWAP)
+    trend = executable(tmp_path / "trend.sh", FAKE_TREND)
+    trend_calls = tmp_path / "trend_calls"
+    trend_calls.write_text("")
     env = {
         "PATH": f"{bindir}:/usr/bin:/bin",
         "HOME": str(tmp_path / "home"),
@@ -563,13 +576,16 @@ def deploy_env(tmp_path: Path) -> dict:
         "AT_SHIFTGATE_BIN": str(shiftgate),
         "AT_SHIFTGATE_CONFIG": "/etc/shiftgate/services.yaml",
         "AT_SWAP_SINGLETONS": str(swapper),
+        "AT_SWAP_TREND_PAIR": str(trend),
         "FAKE_CALLS": str(calls),
+        "FAKE_TREND_CALLS": str(trend_calls),
         "FAKE_SG": str(sg),
     }
     fixture = {
         "env": env,
         "run": run,
         "calls": calls,
+        "trend_calls": trend_calls,
         "gate": gate,
         "tmp": tmp_path,
         "sg": sg,
@@ -991,6 +1007,95 @@ def test_usage_errors_touch_nothing(deploy_env: dict, args: list[str]) -> None:
     assert recorded(deploy_env) == []
 
 
+def seed_trend(
+    fixture: dict, ref: str, names=("at-trend-demo", "at-trend-watch")
+) -> None:
+    for name in names:
+        (fixture["sg"] / f"single.{name}").write_text(ref + "\n")
+
+
+def trend_recorded(env: dict) -> list[str]:
+    return env["trend_calls"].read_text().splitlines()
+
+
+def test_trend_pair_converges_after_the_singletons_on_a_forward_deploy(
+    deploy_env: dict,
+) -> None:
+    seed_trend(deploy_env, REF_A)
+    result = deploy(deploy_env, "main")
+    assert result.returncode == 0, result.stderr
+    assert trend_recorded(deploy_env) == [f"trend {REF_B}"]
+    assert all(
+        (deploy_env["sg"] / f"single.{name}").read_text().strip() == REF_B
+        for name in ("at-trend-demo", "at-trend-watch")
+    )
+    assert marker(deploy_env) == REF_B
+
+
+def test_a_failed_trend_swap_stops_before_the_marker_and_names_the_stage(
+    deploy_env: dict,
+) -> None:
+    seed_trend(deploy_env, REF_A)
+    result = deploy(deploy_env, "main", FAKE_TREND_RC="1")
+    assert result.returncode == 1
+    assert "swap-trend-pair" in result.stderr
+    assert marker(deploy_env) == REF_A
+    assert trend_recorded(deploy_env) == [f"trend {REF_B}"]
+
+
+def test_a_drifted_trend_pair_is_not_mistaken_for_a_deployed_release(
+    deploy_env: dict,
+) -> None:
+    set_fleet(
+        deploy_env,
+        api=(DIGEST_B, "none"),
+        mcp=(DIGEST_B, "none"),
+        singletons=REF_B,
+        marker=REF_B,
+    )
+    seed_trend(deploy_env, REF_A)  # 옛 이미지로 표류한 쌍
+    result = deploy(deploy_env, "main")
+    assert result.returncode == 0, result.stderr
+    assert "already deployed" not in result.stdout
+    assert trend_recorded(deploy_env) == [f"trend {REF_B}"]
+    assert marker(deploy_env) == REF_B
+
+
+def test_a_trend_pair_with_only_one_container_is_never_verified_at_target(
+    deploy_env: dict,
+) -> None:
+    set_fleet(
+        deploy_env,
+        api=(DIGEST_B, "none"),
+        mcp=(DIGEST_B, "none"),
+        singletons=REF_B,
+        marker=REF_B,
+    )
+    seed_trend(deploy_env, REF_A, names=("at-trend-demo",))
+    result = deploy(deploy_env, "main", FAKE_TREND_NOOP="1")
+    assert result.returncode == 1
+    assert "verify target" in result.stderr
+    assert marker(deploy_env) == REF_B
+
+
+def test_rollback_also_converges_the_trend_pair_to_the_previous_release(
+    deploy_env: dict,
+) -> None:
+    set_fleet(
+        deploy_env,
+        api=(DIGEST_B, DIGEST_A),
+        mcp=(DIGEST_B, DIGEST_A),
+        singletons=REF_B,
+        marker=REF_B,
+        previous_marker=REF_A,
+    )
+    seed_trend(deploy_env, REF_B)
+    result = deploy(deploy_env, "--rollback")
+    assert result.returncode == 0, result.stderr
+    assert trend_recorded(deploy_env) == [f"trend {REF_A}"]
+    assert marker(deploy_env) == REF_A
+
+
 def test_scripts_are_valid_bash_and_executable() -> None:
     for script in (DEPLOY_SH, SWAP_SH, HOST_LOCK):
         assert script.stat().st_mode & stat.S_IXUSR
@@ -1240,6 +1345,6 @@ def test_no_pi_deploy_code_starts_or_swaps_at_worker() -> None:
 
     Comments may still describe history; executable lines may not.
     """
-    for path in (DEPLOY_SH, SWAP_SH):
+    for path in (DEPLOY_SH, SWAP_SH, PI / "swap-trend-pair.sh"):
         offenders = [line for line in _code_lines(path) if "at-worker" in line]
         assert offenders == [], (path.name, offenders)
