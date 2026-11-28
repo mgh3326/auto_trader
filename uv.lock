@@ -349,7 +349,7 @@ requires-dist = [
     { name = "taskiq-fastapi", specifier = ">=0.3.4,<1.0.0" },
     { name = "taskiq-redis", specifier = ">=1.0.0,<2.0.0" },
     { name = "tenacity", specifier = ">=9.0.0,<10.0.0" },
-    { name = "tvscreener", specifier = ">=0.3.0" },
+    { name = "tvscreener", specifier = ">=0.8.2,<0.9" },
     { name = "uvicorn", specifier = ">=0.52.1,<0.53.0" },
     { name = "websockets", specifier = ">=15,<17.0" },
     { name = "yfinance", specifier = ">=1.8.0,<1.9.0" },
@@ -3043,15 +3043,16 @@ wheels = [
 
 [[package]]
 name = "tvscreener"
-version = "0.3.0"
+version = "0.8.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "pandas" },
     { name = "requests" },
+    { name = "websocket-client" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/84/df/bd820831320c1a98f0d5d9a8d1042525389f395cc16421506ee03b09e271/tvscreener-0.3.0.tar.gz", hash = "sha256:074e6471197384a41752c62ebbcc2bed91da4c5b834ff0b5cc11415c45dab0c1", size = 199598, upload-time = "2026-03-28T22:01:29.571Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/66/6c/eea9918afb9b8635d13d240084d3281109a5e860e3fd997900737e926d16/tvscreener-0.8.2.tar.gz", hash = "sha256:474898652acda6764a8a08e628d8083a1048eaac853a8ff5b9e6c29911b072d7", size = 248550, upload-time = "2026-11-01T19:30:53.643Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ca/2c/7c54d79c47e35539d67bb38dbc7757364e873c3c08f1d38ee5f4bf0c4ec3/tvscreener-0.3.0-py3-none-any.whl", hash = "sha256:70abcc3d05fdff86e8aa096d4d5c33251c90872eb1cc3e52f606687fe69fa9db", size = 206497, upload-time = "2026-03-28T22:01:28.044Z" },
+    { url = "https://files.pythonhosted.org/packages/1d/d1/cd7bfac4752bc45c3ec006f1aa28671046a6ba973419d991ae3cd9577793/tvscreener-0.8.2-py3-none-any.whl", hash = "sha256:c6455d4c9d03ab2e32da661524c921736d52085306a64c281e1bf05888f9ea9c", size = 266098, upload-time = "2026-11-01T19:30:51.837Z" },
 ]
 
 [[package]]
