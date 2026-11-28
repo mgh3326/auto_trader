@@ -288,6 +288,14 @@ GitHub 인증 없는 읽기는 시간당 60회 한도다. follow.sh 는 digest �
 
 롤백 대기 기록: `--rollback` 은 목표 digest 를 `/root/at-run/rollback-pending` 에 먼저 쓰고 핵심 컴포넌트와 trend 쌍을 그 목표로 옮긴다. 마커(`deployed-digest`, `.previous`)는 둘 다 수렴한 뒤에만 옮기며, 그 뒤 파일을 지운다. 중간에 실패하면 같은 `deploy.sh --rollback` 을 다시 실행한다. 이 파일이 있는 동안 `deploy.sh <tag>` 전진 배포는 거부된다. 파일을 손으로 지우지 않는다.
 
+**막힌 롤백에서 빠져나오기** (`--abandon-pending-rollback`). 대기 목표의 trend 쌍 게이트가 통과하지 못하면(예: 목표 이미지가 truth gate 도입 전에 빌드됐다) `--rollback` 은 계속 실패하고 전진 배포는 거부된다. 이때 운영자가 다음을 실행한다:
+
+```bash
+/root/at-run/shiftgate-pi/deploy.sh --abandon-pending-rollback "<사유>"
+```
+
+핵심 컴포넌트(`at-api`, `at-mcp`, `at-upbit-ws`)가 이미 대기 목표에 있을 때만 동작한다(아니면 거부한다). 목표를 `deployed-digest` 로 기록하고 대기 파일을 지운다. **trend 쌍은 수렴시키지 않는다**: 출력된 쌍 상태를 운영자가 직접 확인하고 처리한 뒤에만 믿는다. 파일을 손으로 지우는 것과 달리 이 명령은 마커를 함께 맞춘다.
+
 - 어떤 컴포넌트가 그 digest 와 다르면(전진 배포가 중간에 실패한 경우) **다른 컴포넌트만** 그 digest 로 되돌린다. 보관된 이전 색이 그 digest 이면 pull 없이 `shiftgate rollback`, 아니면 그 digest 로 `shiftgate deploy`. 이미 맞는 컴포넌트와 `deployed-digest` 는 건드리지 않는다.
 - 세 컴포넌트가 모두 그 digest 이면(끝난 릴리스를 되돌릴 때) `deployed-digest.previous` 로 완결 롤백하고, 세 컴포넌트를 확인한 **뒤에** 마커를 맞바꾼다(`previous` 가 없으면 exit 78).
 

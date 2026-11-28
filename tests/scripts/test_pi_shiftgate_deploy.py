@@ -1179,6 +1179,81 @@ def test_a_forward_deploy_refuses_while_a_rollback_is_pending(deploy_env: dict) 
     assert marker(deploy_env) == REF_A
 
 
+def test_an_abandoned_pending_rollback_records_its_target_and_unblocks_the_forward_deploy(
+    deploy_env: dict,
+) -> None:
+    """The exit path for a blocked rollback: the core is at the target, the trend step cannot pass."""
+    set_fleet(
+        deploy_env,
+        api=(DIGEST_B, DIGEST_A),
+        mcp=(DIGEST_B, DIGEST_A),
+        singletons=REF_B,
+        marker=REF_B,
+        previous_marker=REF_A,
+    )
+    seed_trend(deploy_env, REF_B)
+    assert deploy(deploy_env, "--rollback", FAKE_TREND_RC="1").returncode == 1
+    result = deploy(
+        deploy_env, "--abandon-pending-rollback", "target predates the truth gate"
+    )
+    assert result.returncode == 0, result.stderr
+    assert marker(deploy_env) == REF_A
+    assert marker(deploy_env, "deployed-digest.previous") == REF_B
+    assert pending_rollback(deploy_env) is None
+    # The forward deploy is no longer refused.
+    forward = deploy(deploy_env, "main")
+    assert forward.returncode == 0, forward.stderr
+    assert marker(deploy_env) == REF_B
+
+
+def test_abandon_refuses_while_the_core_is_not_at_the_pending_target(
+    deploy_env: dict,
+) -> None:
+    set_fleet(
+        deploy_env,
+        api=(DIGEST_B, DIGEST_A),
+        mcp=(DIGEST_B, DIGEST_A),
+        singletons=REF_B,
+        marker=REF_B,
+        previous_marker=REF_A,
+    )
+    (deploy_env["run"] / "rollback-pending").write_text(REF_A + "\n")
+    result = deploy(deploy_env, "--abandon-pending-rollback", "reason")
+    assert result.returncode == 78
+    assert "not at the pending target" in result.stderr
+    assert pending_rollback(deploy_env) == REF_A
+    assert marker(deploy_env) == REF_B
+
+
+def test_abandon_without_a_pending_rollback_refuses(deploy_env: dict) -> None:
+    result = deploy(deploy_env, "--abandon-pending-rollback", "reason")
+    assert result.returncode == 78
+    assert "no pending rollback" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--abandon-pending-rollback"],
+        [
+            "--abandon-pending-rollback",
+            "  ",
+        ],
+        ["--abandon-pending-rollback", "r", "main"],
+    ],
+)
+def test_abandon_usage_errors_touch_nothing(deploy_env: dict, args: list[str]) -> None:
+    result = deploy(deploy_env, *args)
+    assert result.returncode == 2
+    assert recorded(deploy_env) == []
+
+
+def test_the_runbook_documents_the_abandon_exit_path() -> None:
+    text = RUNBOOK.read_text()
+    assert "--abandon-pending-rollback" in text
+    assert "rollback-pending" in text
+
+
 def test_scripts_are_valid_bash_and_executable() -> None:
     for script in (DEPLOY_SH, SWAP_SH, HOST_LOCK):
         assert script.stat().st_mode & stat.S_IXUSR
@@ -1289,7 +1364,11 @@ def test_runbook_adapter_commands_match_script_usage() -> None:
         script_flags(SWAP_SH),
         gate_flags(),
     )
-    assert deploy_flags == {"--allow-unverified", "--rollback"}
+    assert deploy_flags == {
+        "--allow-unverified",
+        "--rollback",
+        "--abandon-pending-rollback",
+    }
     assert swap_flags == {"--wait-attempts"}
     assert {
         "--image",
@@ -1304,9 +1383,10 @@ def test_runbook_adapter_commands_match_script_usage() -> None:
             assert tokens[0] == "/root/at-run/shiftgate-pi/deploy.sh"
             flags = {t for t in tokens[1:] if t.startswith("--")}
             assert flags <= deploy_flags, command
-            assert tokens[-1] in ("main", "--rollback"), (
-                "deploy.sh 의 인자는 digest 가 아니라 태그(또는 --rollback)다"
-            )
+            assert (
+                tokens[-1] in ("main", "--rollback")
+                or "--abandon-pending-rollback" in tokens
+            ), "deploy.sh 의 인자는 digest 가 아니라 태그(또는 --rollback)다"
             used.add("rollback" if "--rollback" in tokens else "deploy")
             if "--rollback" in tokens:
                 assert tokens == [tokens[0], "--rollback"], command

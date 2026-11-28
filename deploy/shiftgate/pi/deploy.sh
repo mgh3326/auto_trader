@@ -49,6 +49,7 @@ usage() {
   cat >&2 <<'USAGE'
 usage: deploy.sh [--allow-unverified REASON] <tag>
        deploy.sh --rollback
+       deploy.sh --abandon-pending-rollback REASON
   <tag>  ghcr.io/mgh3326/auto_trader 의 태그(예: main). 게이트가 그 태그를 불변 digest 로 고정한다.
          digest 를 직접 받지 않는다: 게이트는 태그만 받아 이미지의 SHA 를 확인한다.
   --allow-unverified REASON  CI 증거만 면제하는 기록되는 우회(이미지 고정은 그대로).
@@ -61,16 +62,20 @@ USAGE
 ALLOW_UNVERIFIED=""
 TAG=""
 ROLLBACK=false
+ABANDON_REASON=""
 while (($#)); do
   case "$1" in
     --allow-unverified) [[ $# -ge 2 ]] || { usage; exit 2; }; ALLOW_UNVERIFIED="$2"; shift 2 ;;
     --rollback) ROLLBACK=true; shift ;;
+    --abandon-pending-rollback) [[ $# -ge 2 && -n "${2// /}" ]] || { usage; exit 2; }; ABANDON_REASON="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     -*) usage; exit 2 ;;
     *) [[ -z "$TAG" ]] || { usage; exit 2; }; TAG="$1"; shift ;;
   esac
 done
-if [[ "$ROLLBACK" == true ]]; then
+if [[ -n "$ABANDON_REASON" ]]; then
+  [[ "$ROLLBACK" == false && -z "$TAG" && -z "$ALLOW_UNVERIFIED" ]] || { usage; exit 2; }
+elif [[ "$ROLLBACK" == true ]]; then
   [[ -z "$TAG" && -z "$ALLOW_UNVERIFIED" ]] || { usage; exit 2; }
 else
   [[ -n "$TAG" && "$TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] || { usage; exit 2; }
@@ -404,6 +409,24 @@ write_pending_rollback() {
 clear_pending_rollback() { rm -f "$PENDING_ROLLBACK_FILE"; }
 
 acquire_host_lock || exit "$?"
+
+# 막힌 롤백에서 빠져나오는 운영자 경로(hk 7185 검토): 핵심 컴포넌트가 이미 대기 목표에 있을 때만 그 목표를 배포된
+# 릴리스로 기록하고 대기 파일을 지운다. trend 쌍은 수렴시키지 않는다(목표 이미지가 truth gate 를 통과하지 못할 수 있다).
+# 쌍 상태는 출력하며, 쌍을 확인하기 전에는 믿지 않는다.
+if [[ -n "$ABANDON_REASON" ]]; then
+  [[ -e "$PENDING_ROLLBACK_FILE" ]] || { printf 'no pending rollback to abandon\n' >&2; exit 78; }
+  pending="$(read_marker "$PENDING_ROLLBACK_FILE")"
+  is_ref "$pending" || { printf 'rollback-pending is invalid; not guessing a target: %s\n' "$PENDING_ROLLBACK_FILE" >&2; exit 78; }
+  core_at "$pending" 2>/dev/null || {
+    printf 'the core is not at the pending target %s; finish --rollback first (recording it now would name a release that is not running)\n' "$pending" >&2
+    exit 78
+  }
+  write_marker "$pending" || fail_stage "write deployed-digest" "$?"
+  clear_pending_rollback || fail_stage "clear rollback-pending" "$?"
+  printf 'abandoned the pending rollback to %s (reason: %s). The trend pair was not converged: check it by hand.\n' "$pending" "$ABANDON_REASON" >&2
+  trend_pair_at "$pending" || true
+  exit 0
+fi
 
 if [[ "$ROLLBACK" == true ]]; then
   python_ok || exit 78
