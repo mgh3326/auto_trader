@@ -547,7 +547,7 @@ fi
 
 # 전진 배포는 대기 중인 롤백이 끝난 뒤에만 한다(두 흐름이 같은 컨테이너를 서로 다른 목표로 옮기지 않게 한다).
 if [[ -e "$PENDING_ROLLBACK_FILE" ]]; then
-  printf 'a rollback is pending (%s): finish it with deploy.sh --rollback before deploying\n' "$PENDING_ROLLBACK_FILE" >&2
+  printf 'a rollback is pending (%s). Finish it with deploy.sh --rollback; if that is blocked by the trend pair, use deploy.sh --rollback --without-trend, or record the target with deploy.sh --abandon-pending-rollback REASON (only when the core is at the target). Then deploy again.\n' "$PENDING_ROLLBACK_FILE" >&2
   exit 78
 fi
 

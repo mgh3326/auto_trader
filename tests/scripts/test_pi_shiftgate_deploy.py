@@ -1174,6 +1174,10 @@ def test_a_forward_deploy_refuses_while_a_rollback_is_pending(deploy_env: dict) 
     result = deploy(deploy_env, "main")
     assert result.returncode == 78
     assert "rollback is pending" in result.stderr
+    assert (
+        "--without-trend" in result.stderr
+        and "--abandon-pending-rollback" in result.stderr
+    )
     assert recorded(deploy_env) == []
     assert fleet_digests(deploy_env) == before
     assert marker(deploy_env) == REF_A
