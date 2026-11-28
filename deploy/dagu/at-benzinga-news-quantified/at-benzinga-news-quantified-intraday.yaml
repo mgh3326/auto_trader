@@ -1,0 +1,23 @@
+# 미등록 사본 — 저장소가 등록하지 않는다 (hk 7188). 등록은 설계 세션이 한다.
+#
+# 장중 30분 간격: ET 당일 뉴스를 다시 읽어 새 기사를 넣고, 채워진 가격 반응은 revision 으로 남긴다.
+# 날짜: 스케줄이 America/New_York 이므로 --date 도 ET 오늘이다.
+# 게이트·키는 premarket DAG 과 같다.
+description: "Benzinga NewsQuantified intraday (today: publish/receive times and 30s-120m reactions)"
+schedule: "CRON_TZ=America/New_York */30 9-16 * * 1-5"
+max_active_runs: 1
+hist_retention_days: 60
+worker_selector:
+  host: pi
+steps:
+  - name: intraday
+    command: docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api --env-file /root/at-secrets/.env.benzinga -e BENZINGA_CALENDARS_ENABLED=true "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.ingest_benzinga_news_quantified --date $(TZ=America/New_York date +%F) --commit
+    timeout_sec: 900
+    retry_policy:
+      limit: 1
+      interval_sec: 60
+handler_on:
+  success:
+    command: 'logger -t at-dagu-benzinga-news-quantified "dag=at-benzinga-news-quantified-intraday status=success"'
+  failure:
+    command: 'logger -t at-dagu-benzinga-news-quantified "dag=at-benzinga-news-quantified-intraday status=failure"'

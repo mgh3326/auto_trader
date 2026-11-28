@@ -65,6 +65,10 @@ tests/research/data_plane/test_data_plane_collect.py
 tests/research/kr_boosting/test_kr_boosting_sim.py
 tests/research/kr_corpus/d3_engine/test_d3_engine_core.py
 tests/research/kr_corpus/test_kr_a0_exact_binding.py
+tests/research/orb_replay/test_cli.py
+tests/research/orb_replay/test_fetch.py
+tests/research/orb_replay/test_rules.py
+tests/research/orb_replay/test_sessions.py
 tests/research/rob1391_us_resubmit_shadow/test_calendar_and_costs.py
 tests/research/rob1391_us_resubmit_shadow/test_cli.py
 tests/research/rob1391_us_resubmit_shadow/test_engine.py
@@ -121,6 +125,7 @@ tests/scripts/test_binance_spot_demo_smoke.py
 tests/scripts/test_collect_krx_official_daily.py
 tests/scripts/test_dagu_at_batch_dags.py
 tests/scripts/test_dagu_benzinga_calendars_dags.py
+tests/scripts/test_dagu_benzinga_news_quantified_dags.py
 tests/scripts/test_dagu_benzinga_pro_dag.py
 tests/scripts/test_dagu_daily_candles_and_night_sweep_dags.py
 tests/scripts/test_dagu_daily_plan_bundle_dag.py
