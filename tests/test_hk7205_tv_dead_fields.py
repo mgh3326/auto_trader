@@ -14,6 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pandas as pd
 import pytest
 
 from app.mcp_server.tooling.screening import crypto as screening_crypto
@@ -234,3 +235,119 @@ def test_kr_provider_mapping_reads_working_column_and_treats_nan_as_missing() ->
     nan_row = provider_row_from_mapping({**base, "dividend_yield_current": math.nan})
     assert nan_row is not None
     assert nan_row.dividend_yield is None
+
+
+# --- review round 1 (PR #2727): NaN must not block the fallback; 0 must not fall through
+
+
+_KR_BASE_ROW = {
+    "symbol": "KRX:005930",
+    "name": "005930",
+    "description": "삼성전자",
+    "price": 80_000.0,
+}
+
+
+def test_builder_nan_working_column_falls_back_to_next_column() -> None:
+    row = provider_row_from_mapping(
+        {**_KR_BASE_ROW, "dividend_yield_current": math.nan, "dividend_yield": 2.5}
+    )
+    assert row is not None
+    assert row.dividend_yield is not None
+    assert float(row.dividend_yield) == pytest.approx(2.5)
+
+
+def test_builder_zero_working_column_is_kept_not_replaced() -> None:
+    row = provider_row_from_mapping(
+        {**_KR_BASE_ROW, "dividend_yield_current": 0.0, "dividend_yield": 2.5}
+    )
+    assert row is not None
+    assert row.dividend_yield is not None
+    assert float(row.dividend_yield) == pytest.approx(0.0)
+
+
+@pytest.mark.asyncio
+async def test_kr_live_normaliser_nan_working_column_falls_back() -> None:
+    from unittest.mock import AsyncMock
+
+    from app.mcp_server.tooling.screening import kr as kr_screening
+
+    universe = [
+        {"code": "005930", "short_code": "005930", "name": "삼성전자", "market": "kr"}
+    ]
+    df = pd.DataFrame(
+        [
+            {
+                "symbol": "KRX:005930",
+                "name": "Samsung Electronics",
+                "description": "Samsung Electronics",
+                "price": 80_000,
+                "dividend_yield_current": math.nan,
+                "dividend_yield": 2.5,
+            }
+        ]
+    )
+    with (
+        patch.object(
+            kr_screening, "fetch_stock_all_cached", AsyncMock(return_value=universe)
+        ),
+        patch.object(
+            kr_screening, "fetch_valuation_all_cached", AsyncMock(return_value={})
+        ),
+    ):
+        rows = await kr_screening._normalize_kr_results(df, market="kr")
+
+    assert rows
+    assert rows[0]["dividend_yield"] == pytest.approx(2.5)
+
+
+def test_capability_dividend_alias_resolves_to_the_us_proven_field_first() -> None:
+    # DIVIDENDS_YIELD is the column the US valuation provider already reads in
+    # production; the capability alias is shared with US and must resolve there.
+    from app.services.tvscreener_capabilities import _STOCK_CAPABILITY_ALIASES
+
+    assert _STOCK_CAPABILITY_ALIASES["dividend_yield"][0] == "DIVIDENDS_YIELD"
+
+
+class _EmptyCoinService:
+    def __init__(self, timeout=None) -> None:
+        pass
+
+    async def query_coin_screener(self, **_kwargs):
+        return pd.DataFrame()
+
+
+class _UnnamedCoinService:
+    def __init__(self, timeout=None) -> None:
+        pass
+
+    async def query_coin_screener(self, **_kwargs):
+        return pd.DataFrame({"market_cap_calc": [1.0]})
+
+
+@pytest.mark.asyncio
+async def test_empty_coin_screener_is_unavailable_not_absent() -> None:
+    with (
+        patch.object(
+            screening_crypto, "_import_tvscreener", return_value=_fake_crypto_module()
+        ),
+        patch.object(screening_crypto, "TvScreenerService", _EmptyCoinService),
+    ):
+        caps, reason = await screening_crypto._fetch_coin_market_caps()
+
+    assert caps is None
+    assert reason == "coin_market_cap_unavailable"
+
+
+@pytest.mark.asyncio
+async def test_coin_screener_without_name_column_is_unavailable() -> None:
+    with (
+        patch.object(
+            screening_crypto, "_import_tvscreener", return_value=_fake_crypto_module()
+        ),
+        patch.object(screening_crypto, "TvScreenerService", _UnnamedCoinService),
+    ):
+        caps, reason = await screening_crypto._fetch_coin_market_caps()
+
+    assert caps is None
+    assert reason == "coin_market_cap_unavailable"

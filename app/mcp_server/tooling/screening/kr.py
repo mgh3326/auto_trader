@@ -351,6 +351,19 @@ async def _execute_kr_query(
     )
 
 
+def _first_finite_float(mapping: Any, *keys: str) -> float | None:
+    """First key whose value parses to a finite float (hk 7205 review).
+
+    ``_get_first_present`` stops at the first non-None value, so a NaN in an
+    earlier column blocked every later fallback; NaN is not a value here.
+    """
+    for key in keys:
+        value = _to_optional_float(mapping.get(key))
+        if value is not None:
+            return value
+    return None
+
+
 async def _normalize_kr_results(
     df: Any,
     *,
@@ -433,13 +446,11 @@ async def _normalize_kr_results(
             ),
             # hk 7205: DIVIDEND_YIELD_FORWARD (deprecated, no data) is no longer
             # requested; the resolved current yield column is read instead.
-            "dividend_yield": _to_optional_float(
-                _get_first_present(
-                    row,
-                    "dividend_yield_current",
-                    "dividend_yield",
-                    "dividends_yield_fy",
-                )
+            "dividend_yield": _first_finite_float(
+                row,
+                "dividend_yield_current",
+                "dividend_yield",
+                "dividends_yield_fy",
             ),
             "market": base.get("market") or market,
             "country": str(row.get("country", "")).strip()

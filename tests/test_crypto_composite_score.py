@@ -650,7 +650,14 @@ class TestCryptoScreenStocksTvScreenerContract:
             market_codes: list[str],
         ) -> list[dict[str, object]]:
             assert market_codes == ["KRW-BTC"]
-            return [{"market": "KRW-BTC", "acc_trade_volume_24h": 10_000.0}]
+            # hk 7205: trade amount comes from the Upbit ticker, not VALUE_TRADED.
+            return [
+                {
+                    "market": "KRW-BTC",
+                    "acc_trade_volume_24h": 10_000.0,
+                    "acc_trade_price_24h": 900_000_000_000.0,
+                }
+            ]
 
         async def mock_fetch_ohlcv(symbol: str, market_type: str, count: int):
             assert symbol == "KRW-BTC"

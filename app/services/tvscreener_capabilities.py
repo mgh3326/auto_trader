@@ -43,11 +43,13 @@ _STOCK_CAPABILITY_ALIASES: dict[str, tuple[str, ...]] = {
     "market_cap": ("MARKET_CAPITALIZATION", "MARKET_CAP_BASIC"),
     "pe": ("PRICE_TO_EARNINGS_RATIO_TTM", "PRICE_TO_EARNINGS_TTM"),
     "pbr": ("PRICE_TO_BOOK_FQ", "PRICE_TO_BOOK_MRQ", "PRICE_BOOK_CURRENT"),
-    # hk 7205: DIVIDEND_YIELD_FORWARD is deprecated (no data); the working
-    # current yield is DIVIDENDS_YIELD_CURRENT.
+    # hk 7205: DIVIDEND_YIELD_FORWARD is deprecated (no data). This alias is shared
+    # with US, so it resolves DIVIDENDS_YIELD first: the field the US valuation
+    # provider already reads in production. The KR writer reads
+    # DIVIDENDS_YIELD_CURRENT directly (measured KR coverage 2680/4000).
     "dividend_yield": (
-        "DIVIDENDS_YIELD_CURRENT",
         "DIVIDENDS_YIELD",
+        "DIVIDENDS_YIELD_CURRENT",
         "DIVIDENDS_YIELD_FY",
     ),
     "sector": ("SECTOR",),

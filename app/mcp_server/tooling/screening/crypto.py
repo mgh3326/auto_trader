@@ -270,12 +270,14 @@ async def _fetch_coin_market_caps() -> tuple[dict[str, float] | None, str | None
         logger.warning("coin market cap lookup failed: %s", exc)
         return None, _COIN_MARKET_CAP_UNAVAILABLE_REASON
 
-    caps: dict[str, float] = {}
+    # An empty or unnamed frame means the screener did not answer usably, which is
+    # not proof that the coins are absent: report it as unavailable (hk 7205 review).
     if df is None or df.empty or "name" not in df.columns:
-        return caps, None
+        return None, _COIN_MARKET_CAP_UNAVAILABLE_REASON
     cap_column = "market_cap_calc" if "market_cap_calc" in df.columns else None
     if cap_column is None:
         return None, _COIN_MARKET_CAP_UNAVAILABLE_REASON
+    caps: dict[str, float] = {}
     for name, cap in zip(df["name"], df[cap_column], strict=False):
         base = _coin_base_from_name(name)
         value = _to_optional_float(cap)
