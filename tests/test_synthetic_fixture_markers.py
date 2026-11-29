@@ -1,5 +1,6 @@
 """Keep the public provider fixture directories explicitly marked synthetic."""
 
+import ast
 import json
 from pathlib import Path
 
@@ -88,3 +89,30 @@ def test_naver_stock_financial_values_are_invented() -> None:
     assert stock[0]["frgnHoldCnt"] == "10000"
     assert stock[0]["listedStockCnt"] == "1000000"
     assert stock[0]["marketSum"] == "12500000.0"
+
+
+def test_economic_calendar_db_test_uses_the_synthetic_fixture_id() -> None:
+    rows = json.loads(
+        (
+            REPO
+            / "tests/fixtures/tvscreener_economic_calendar/economic_calendar_2026-11-26_27.json"
+        ).read_text()
+    )
+    synthetic_rate = next(
+        row["id"]
+        for row in rows
+        if row["country"] == "KR" and row["title"] == "Synthetic event 01"
+    )
+    db_test = ast.parse(
+        (REPO / "tests/services/market_events/test_economic_calendar_db.py").read_text()
+    )
+    rate_id = next(
+        ast.literal_eval(node.value)
+        for node in db_test.body
+        if isinstance(node, ast.Assign)
+        and any(
+            isinstance(target, ast.Name) and target.id == "KR_RATE_ID"
+            for target in node.targets
+        )
+    )
+    assert rate_id == synthetic_rate
