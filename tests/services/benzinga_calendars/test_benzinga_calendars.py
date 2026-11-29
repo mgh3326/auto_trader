@@ -544,6 +544,35 @@ async def test_client_flattens_nested_short_interest_map():
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+async def test_short_interest_read_ends_on_the_exact_empty_object_page():
+    # hk 7289: the live endpoint answers a page past the end with ``{}``.
+    payload = load("short_interest.json")
+    client, _ = _client([_FakeResponse(payload), _FakeResponse({})])
+    rows = await client.fetch(
+        "short_interest",
+        from_date=date(2026, 1, 1),
+        to_date=date(2026, 1, 31),
+        symbols="AAPL",
+    )
+    assert [row["symbol"] for row in rows] == ["AAPL"]
+
+
+@pytest.mark.unit
+def test_short_interest_bad_symbol_block_still_fails_closed():
+    from app.services.benzinga_calendars import spec
+    from app.services.benzinga_calendars.client import extract_rows
+    from app.services.benzinga_http import BenzingaContractError
+
+    endpoint = spec.CALENDAR_ENDPOINTS["short_interest"]
+    assert extract_rows(endpoint, {}) == []
+    with pytest.raises(BenzingaContractError):
+        extract_rows(endpoint, {"shortInterestData": {"AAPL": {"data": "x"}}})
+    with pytest.raises(BenzingaContractError):
+        extract_rows(endpoint, {"unexpected": []})
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 async def test_short_interest_requires_symbols_before_any_request():
     from app.services.benzinga_http import BenzingaContractError
 

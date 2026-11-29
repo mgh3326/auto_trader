@@ -153,6 +153,12 @@ def extract_rows(endpoint: CalendarEndpoint, payload: Any) -> list[dict[str, Any
         )
     if endpoint.row_key is not None and isinstance(payload, list) and not payload:
         return []
+    # hk 7289: the short-interest endpoint (nested symbol map) answers a page past
+    # the end with an exact empty object ``{}`` (checked 2026-11-29 for AAPL:
+    # page 0 = 13 rows, pages 1 and 5 = ``{}``). Only that exact shape ends a
+    # read; ``{"shortInterestData": ...}`` with a bad block still fails closed.
+    if endpoint.nested_symbol_map and isinstance(payload, dict) and not payload:
+        return []
     if endpoint.row_key is None:
         rows = payload
     else:
