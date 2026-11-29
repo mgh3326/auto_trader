@@ -536,6 +536,9 @@ class _FakeDB:
 class _FakeRepo:
     """Records the calls the writer makes; no database."""
 
+    # Revisions persist across instances within one test, as in the database.
+    store: dict = {}
+
     def __init__(self, db) -> None:
         self.db = db
         self.latest = None
@@ -546,11 +549,18 @@ class _FakeRepo:
     async def lock_revision_identity(self, **_kwargs) -> None:
         return None
 
-    async def latest_revision(self, **_kwargs):
-        return self.latest
+    async def latest_revision(self, *, market, source_event_id, **_kwargs):
+        if self.latest is not None:
+            return self.latest
+        return _FakeRepo.store.get((market, source_event_id))
 
     async def append_revision(self, **kwargs) -> bool:
         self.appended.append(kwargs)
+        _FakeRepo.store[(kwargs["market"], kwargs["source_event_id"])] = (
+            SimpleNamespace(
+                content_hash=kwargs["content_hash"], observed_at=kwargs["observed_at"]
+            )
+        )
         return True
 
     async def get_provider_event(self, **_kwargs):
@@ -647,6 +657,28 @@ async def test_a_country_subset_run_leaves_the_shared_partition_pending(
         p["status"] for p in result.partitions if p["market"] == "global"
     }
     assert global_statuses == {"pending"}
+
+
+@pytest.mark.asyncio
+async def test_the_write_report_counts_each_outcome_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(ec, "MarketEventsRepository", _FakeRepo)
+    _FakeRepo.store = {}
+    rows = _rows()
+    report = await ec.collect_economic_calendar(
+        date(2026, 11, 26),
+        date(2026, 11, 27),
+        ("KR", "US", "CN", "JP", "EU"),
+        observed_at=OBSERVED,
+        fetch_rows=_fake_fetch(rows),
+    )
+    first = await ec.write_economic_calendar(_FakeDB(), report)
+    # Ten rows are in the window; each is a first insert on the first write.
+    assert first.written == {"inserted": 10}
+
+    again = await ec.write_economic_calendar(_FakeDB(), report)
+    assert again.written == {"unchanged": 10}
 
 
 @pytest.mark.asyncio

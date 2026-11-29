@@ -765,7 +765,8 @@ async def write_economic_calendar(
         counts: Counter[str] = Counter()
         try:
             for record in records:
-                counts[await _write_record(repo, record, observed_at=observed)]
+                outcome = await _write_record(repo, record, observed_at=observed)
+                counts[outcome] += 1
             if (market, day) in partial:
                 status = await _leave_partial(db, repo, market=market, day=day)
             else:
