@@ -1,5 +1,6 @@
 """Keep the public provider fixture directories explicitly marked synthetic."""
 
+import json
 from pathlib import Path
 
 import pytest
@@ -33,3 +34,57 @@ def test_fixture_directory_readme_marks_synthetic(relative_dir: str) -> None:
     assert readme.is_file(), relative_dir
     assert MARKER in readme.read_text(encoding="utf-8"), relative_dir
     assert "; not a capture." in readme.read_text(encoding="utf-8"), relative_dir
+
+
+def test_naver_valuation_replaces_nested_capture_values() -> None:
+    valuation_dir = REPO / "tests/fixtures/naver_valuation/2026-11-27"
+    integration = json.loads((valuation_dir / "integration_005930.json").read_text())
+    assert [row["foreignerPureBuyQuant"] for row in integration["dealTrendInfos"]] == [
+        "+100",
+        "-101",
+        "+102",
+        "-103",
+        "+104",
+    ]
+    assert [row["tit"] for row in integration["researches"]] == [
+        "가상 리서치 제목 1",
+        "가상 리서치 제목 2",
+        "가상 리서치 제목 3",
+        "가상 리서치 제목 4",
+        "가상 리서치 제목 5",
+    ]
+    assert {row["bnm"] for row in integration["researches"]} == {"가상증권"}
+    assert [row["closePrice"] for row in integration["industryCompareInfo"]] == [
+        "1,200",
+        "1,300",
+        "1,400",
+        "1,500",
+        "1,600",
+        "1,700",
+    ]
+    basic = json.loads((valuation_dir / "basic_005930.json").read_text())
+    assert basic["overMarketPriceInfo"]["overPrice"] == "12,750"
+    assert basic["overMarketPriceInfo"]["compareToPreviousClosePrice"] == "250"
+    assert basic["overMarketPriceInfo"]["fluctuationsRatio"] == "2.00"
+
+
+def test_naver_research_metadata_replaces_capture_values() -> None:
+    research = json.loads(
+        (
+            REPO / "tests/fixtures/naver_research/2026-11-27/detail-industry-47246.json"
+        ).read_text()
+    )
+    assert research["analystName"] == "가상애널리스트"
+    assert research["readCount"] == "17"
+
+
+def test_naver_stock_financial_values_are_invented() -> None:
+    stock = json.loads(
+        (
+            REPO
+            / "tests/fixtures/naver_stock/domestic_stock_default_down_2026-11-24.json"
+        ).read_text()
+    )
+    assert stock[0]["frgnHoldCnt"] == "10000"
+    assert stock[0]["listedStockCnt"] == "1000000"
+    assert stock[0]["marketSum"] == "12500000.0"

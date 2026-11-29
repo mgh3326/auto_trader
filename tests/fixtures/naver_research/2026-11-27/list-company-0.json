@@ -1,15 +1,15 @@
 {
   "hasNext": true,
-  "totalCount": "90526",
+  "totalCount": "7",
   "items": [
     {
       "nid": "7249001",
       "title": "가상 보고서 제목",
       "content": "가상 상세 설명입니다.",
       "brokerName": "가상증권",
-      "brokerCode": "66",
-      "writeDate": "2026-11-26",
-      "readCount": "3136",
+      "brokerCode": "72",
+      "writeDate": "2026-06-15",
+      "readCount": "17",
       "itemCode": "724900",
       "itemName": "테스트종목A",
       "goalPrice": "12345",

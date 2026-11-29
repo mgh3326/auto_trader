@@ -84,7 +84,8 @@ def test_previous_stored_day_is_compared_and_its_date_is_shown() -> None:
 
     eps_prev = _target(view, "EPS")["vs_previous_day"]
     assert eps_prev["delta"] is None
-    assert eps_prev["reason"] == "current_missing"
+    assert eps_prev["reason"] == "missing"
+    assert _target(view, "EPS")["current"]["value"] == "1250.00"
 
 
 def test_zero_base_gives_no_percentage_with_a_reason() -> None:

@@ -13,8 +13,10 @@ FETCHED = datetime(2026, 11, 25, 7, 0, tzinfo=UTC)
 
 
 def load_fixture(name: str) -> str:
-    name = name.replace("724900_", "005930_").replace("724901_", "000660_").replace(
-        "724902_", "028300_"
+    name = (
+        name.replace("724900_", "005930_")
+        .replace("724901_", "000660_")
+        .replace("724902_", "028300_")
     )
     return (FIXTURES / name).read_text(encoding="utf-8")
 

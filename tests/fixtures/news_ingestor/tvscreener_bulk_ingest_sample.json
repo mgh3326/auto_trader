@@ -179,7 +179,7 @@
       "fingerprint": "b3b9359ccdf0565199632af873edc92a0486d7a2eb659279afe89832c3698910",
       "market": "us",
       "source": "http_tvscreener_news_us",
-      "title": "가상 보고서 제목 26",
+      "title": "가상 LSE 단독 기사",
       "url": "https://example.invalid/news/SYNTHETIC_NEWS_004",
       "canonical_url": "https://example.invalid/news/SYNTHETIC_NEWS_004",
       "publisher": "Synthetic Publisher",
@@ -194,32 +194,24 @@
         "is_exclusive": false,
         "permission": "provider",
         "tv_related_symbols": [
-          "NYSE:SYN1B"
+          "LSE:SYNTH"
         ],
         "related_symbols_unsupported": [
-          "LSE:VOD"
+          "LSE:SYNTH"
         ],
-        "stock_candidates": [
-          {
-            "market": "us",
-            "symbol": "SYN1B",
-            "source": "tv_related_symbol",
-            "match_type": "tv_related",
-            "confidence": 0.9
-          }
-        ],
+        "stock_candidates": [],
         "seed_symbol": "NASDAQ:SYN1A",
         "seed_market": "us",
         "tv_item": {
           "id": "SYNTHETIC_NEWS_004",
-          "title": "가상 보고서 제목 26",
+          "title": "가상 LSE 단독 기사",
           "published": 40,
           "urgency": 41,
           "permission": "provider",
           "relatedSymbols": [
             {
-              "symbol": "NYSE:SYN1B",
-              "logoid": "synthetic-004"
+              "symbol": "LSE:SYNTH",
+              "logoid": "synthetic-lse"
             }
           ],
           "isExclusive": false,
@@ -236,7 +228,7 @@
       "fingerprint": "2e0a226dc4a58270b44a05924c254297037819d0dda034b9612e8caa8e789d41",
       "market": "us",
       "source": "http_tvscreener_news_us",
-      "title": "가상 보고서 제목 33",
+      "title": "가상 무종목 기사",
       "url": "https://example.invalid/news/SYNTHETIC_NEWS_005",
       "canonical_url": "https://example.invalid/news/SYNTHETIC_NEWS_005",
       "publisher": "Synthetic Publisher",
@@ -250,33 +242,18 @@
         "urgency": 44,
         "is_exclusive": false,
         "permission": "public",
-        "tv_related_symbols": [
-          "KOSDAQ:724901"
-        ],
+        "tv_related_symbols": [],
         "related_symbols_unsupported": [],
-        "stock_candidates": [
-          {
-            "market": "kr",
-            "symbol": "724901",
-            "source": "tv_related_symbol",
-            "match_type": "tv_related",
-            "confidence": 0.9
-          }
-        ],
+        "stock_candidates": [],
         "seed_symbol": "NASDAQ:SYN1A",
         "seed_market": "us",
         "tv_item": {
           "id": "SYNTHETIC_NEWS_005",
-          "title": "가상 보고서 제목 33",
+          "title": "가상 무종목 기사",
           "published": 47,
           "urgency": 48,
           "permission": "public",
-          "relatedSymbols": [
-            {
-              "symbol": "KOSDAQ:724901",
-              "logoid": "synthetic-005"
-            }
-          ],
+          "relatedSymbols": [],
           "isExclusive": false,
           "storyPath": "/news/SYNTHETIC_NEWS_005/",
           "provider": {

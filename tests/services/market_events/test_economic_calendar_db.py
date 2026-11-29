@@ -1,7 +1,7 @@
 """DB-backed: the economic calendar writes revisions dated by the run that saw them (hk 7202).
 
 Runs in CI against the run-owned test database. Not run locally (host rule).
-The fixture is the twelve-row real-output sample used by the pure tests; run 1
+The fixture is the twelve-row synthetic sample used by the pure tests; run 1
 clears the KR actual to model "not released yet", run 2 restores it.
 
 ``market_event_revisions`` is append-only (a trigger refuses DELETE for every
@@ -41,7 +41,7 @@ FIXTURE = (
     / "tvscreener_economic_calendar"
     / "economic_calendar_2026-11-26_27.json"
 )
-KR_RATE_ID = "1001661147101"
+KR_RATE_ID = "7249101"
 RUN_1 = datetime(2026, 11, 26, 0, 0, tzinfo=UTC)  # before the 01:00 UTC release
 RUN_2 = datetime(2026, 11, 27, 6, 0, tzinfo=UTC)
 RUN_3 = datetime(2026, 11, 28, 6, 0, tzinfo=UTC)

@@ -1,16 +1,16 @@
 {
   "hasNext": true,
-  "totalCount": "43543",
+  "totalCount": "7",
   "items": [
     {
       "nid": "7249001",
       "title": "가상 보고서 제목",
       "content": "가상 상세 설명입니다.",
       "brokerName": "가상증권",
-      "brokerCode": "66",
-      "writeDate": "2026-11-26",
-      "analystName": "강태호",
-      "readCount": "2685",
+      "brokerCode": "72",
+      "writeDate": "2026-06-15",
+      "analystName": "가상애널리스트",
+      "readCount": "17",
       "industry": "construction",
       "industryKoreanName": "건설"
     }

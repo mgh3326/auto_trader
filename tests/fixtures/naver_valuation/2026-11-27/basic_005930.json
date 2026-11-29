@@ -16,7 +16,7 @@
   "fluctuationsRatio": "2.04",
   "marketStatus": "CLOSE",
   "marketStatusDetailType": "close",
-  "localTradedAt": "2026-11-27T20:05:24+09:00",
+  "localTradedAt": "2026-06-15T15:30:00+09:00",
   "tradeStopType": {
     "code": "1",
     "text": "운영.Trading",
@@ -24,7 +24,7 @@
   },
   "tradableStatus": "tradable",
   "tradableStatusCode": "ok",
-  "tradableStatusUpdatedAt": "2026-11-27T08:01:45.3+09:00",
+  "tradableStatusUpdatedAt": "2026-06-15T08:00:00.000+09:00",
   "stockExchangeType": {
     "code": "KS",
     "zoneId": "Asia/Seoul",
@@ -96,15 +96,15 @@
   "overMarketPriceInfo": {
     "tradingSessionType": "AFTER_MARKET",
     "overMarketStatus": "CLOSE",
-    "overPrice": "179,400",
+    "overPrice": "12,750",
     "compareToPreviousPrice": {
       "code": "2",
       "text": "상승",
       "name": "테스트종목A"
     },
-    "compareToPreviousClosePrice": "8,100",
-    "fluctuationsRatio": "4.73",
-    "localTradedAt": "2026-11-27T20:00:00+09:00",
+    "compareToPreviousClosePrice": "250",
+    "fluctuationsRatio": "2.00",
+    "localTradedAt": "2026-06-15T18:00:00+09:00",
     "tradeStopType": {
       "code": "1",
       "text": "운영.Trading",
@@ -112,7 +112,7 @@
     },
     "tradableStatus": "tradable",
     "tradableStatusCode": "ok",
-    "tradableStatusUpdatedAt": "2026-11-27T07:10:13.967+09:00"
+    "tradableStatusUpdatedAt": "2026-06-15T08:00:00.000+09:00"
   },
   "marketSessionType": "afterMarket",
   "isWtsOrderable": true

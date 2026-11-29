@@ -1,7 +1,7 @@
 {
   "raw_meta": {
     "hasNext": true,
-    "totalCount": "43534",
+    "totalCount": "7",
     "size": "5",
     "index": "0"
   },
@@ -9,9 +9,9 @@
     {
       "nid": "7249001",
       "title": "가상 보고서 제목",
-      "broker": "유진투자증권",
-      "broker_code": "63",
-      "write_date": "2026-11-26",
+      "broker": "가상증권",
+      "broker_code": "72",
+      "write_date": "2026-06-15",
       "item_code": "724900",
       "item_name": "테스트종목A",
       "goal_price": null,
@@ -24,9 +24,9 @@
     {
       "nid": "7249004",
       "title": "가상 보고서 제목",
-      "broker": "iM증권",
-      "broker_code": "61",
-      "write_date": "2026-11-26",
+      "broker": "가상증권",
+      "broker_code": "72",
+      "write_date": "2026-06-15",
       "item_code": "724900",
       "item_name": "테스트종목A",
       "goal_price": null,
@@ -39,9 +39,9 @@
     {
       "nid": "7249007",
       "title": "가상 보고서 제목",
-      "broker": "유진투자증권",
-      "broker_code": "63",
-      "write_date": "2026-11-26",
+      "broker": "가상증권",
+      "broker_code": "72",
+      "write_date": "2026-06-15",
       "item_code": "724900",
       "item_name": "테스트종목A",
       "goal_price": null,
@@ -54,9 +54,9 @@
     {
       "nid": "7249010",
       "title": "가상 보고서 제목",
-      "broker": "유진투자증권",
-      "broker_code": "63",
-      "write_date": "2026-11-26",
+      "broker": "가상증권",
+      "broker_code": "72",
+      "write_date": "2026-06-15",
       "item_code": "724900",
       "item_name": "테스트종목A",
       "goal_price": null,
@@ -69,9 +69,9 @@
     {
       "nid": "7249013",
       "title": "가상 보고서 제목",
-      "broker": "유진투자증권",
-      "broker_code": "63",
-      "write_date": "2026-11-26",
+      "broker": "가상증권",
+      "broker_code": "72",
+      "write_date": "2026-06-15",
       "item_code": "724900",
       "item_name": "테스트종목A",
       "goal_price": null,

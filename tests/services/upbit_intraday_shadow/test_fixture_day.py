@@ -34,8 +34,10 @@ EXPECTED = {
     },
     **{
         (market, f"C_downside:N{n}_X{x}", bar): ("signal", ())
-        for market, bars in (("KRW-BTC", ("11-25 10:30", "11-25 16:30")),
-                             ("KRW-XRP", ("11-25 10:30",)))
+        for market, bars in (
+            ("KRW-BTC", ("11-25 10:30", "11-25 16:30")),
+            ("KRW-XRP", ("11-25 10:30",)),
+        )
         for n in (16, 32)
         for x in (3, 5)
         for bar in bars

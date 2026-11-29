@@ -5,8 +5,8 @@
     "researchId": 7249001,
     "title": "가상 보고서 제목",
     "brokerName": "가상증권",
-    "writeDate": "2026-09-29",
-    "readCount": "690",
+    "writeDate": "2026-06-15",
+    "readCount": "17",
     "attachUrl": "https://example.invalid/synthetic/report.pdf",
     "content": "가상 상세 설명입니다.",
     "opinion": "StrongBuy",
@@ -23,8 +23,8 @@
       "researchId": 7249007,
       "title": "가상 보고서 제목",
       "brokerName": "가상증권",
-      "writeDate": "2026-09-29",
-      "readCount": "690",
+      "writeDate": "2026-06-15",
+      "readCount": "17",
       "endUrl": "https://example.invalid/synthetic/report.pdf"
     },
     {
@@ -35,8 +35,8 @@
       "researchId": 7249009,
       "title": "가상 보고서 제목",
       "brokerName": "가상증권",
-      "writeDate": "2026-09-23",
-      "readCount": "48571",
+      "writeDate": "2026-06-15",
+      "readCount": "17",
       "endUrl": "https://example.invalid/synthetic/report.pdf"
     },
     {
@@ -47,8 +47,8 @@
       "researchId": 7249011,
       "title": "가상 보고서 제목",
       "brokerName": "가상증권",
-      "writeDate": "2026-09-23",
-      "readCount": "37701",
+      "writeDate": "2026-06-15",
+      "readCount": "17",
       "endUrl": "https://example.invalid/synthetic/report.pdf"
     },
     {
@@ -59,8 +59,8 @@
       "researchId": 7249013,
       "title": "가상 보고서 제목",
       "brokerName": "가상증권",
-      "writeDate": "2026-09-22",
-      "readCount": "29279",
+      "writeDate": "2026-06-15",
+      "readCount": "17",
       "endUrl": "https://example.invalid/synthetic/report.pdf"
     },
     {
@@ -71,8 +71,8 @@
       "researchId": 7249015,
       "title": "가상 보고서 제목",
       "brokerName": "가상증권",
-      "writeDate": "2026-09-07",
-      "readCount": "60989",
+      "writeDate": "2026-06-15",
+      "readCount": "17",
       "endUrl": "https://example.invalid/synthetic/report.pdf"
     }
   ]

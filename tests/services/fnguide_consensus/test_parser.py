@@ -68,7 +68,7 @@ def test_header_labels_are_kept_as_the_page_gives_them() -> None:
     assert target["VAL1"].column_label == "당기순이익"
     assert parsed.headers["cnsTrend"][0] == {
         "ID": "ACC_NM",
-            "NM": "2026/11/25",
+        "NM": "2026/11/25",
         "DIGIT": "0",
     }
 

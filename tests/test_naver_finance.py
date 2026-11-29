@@ -1280,7 +1280,7 @@ class TestFetchInvestmentOpinions:
         assert result["count"] == 10
         first = result["opinions"][0]
         assert first["firm"] == "가상증권"
-        assert first["date"] == "2026-09-29"
+        assert first["date"] == "2026-06-15"
         assert first["title"] == "가상 보고서 제목"
         assert first["rating"] == "Strong Buy"
         assert first["rating_bucket"] == "buy"
@@ -1290,7 +1290,7 @@ class TestFetchInvestmentOpinions:
         assert result["consensus"]["buy_count"] == 1
         assert result["consensus"]["strong_buy_count"] == 1
         assert result["consensus"]["window_months"] == 60
-        assert result["consensus"]["newest_opinion_date"] == "2026-09-29"
+        assert result["consensus"]["newest_opinion_date"] == "2026-06-15"
 
     async def test_limit_applied(self, monkeypatch: pytest.MonkeyPatch) -> None:
         stub = _research_json_stub(
@@ -1753,7 +1753,7 @@ class TestResearchContractEdges:
         assert skipped == {}
         assert len(items) == 10
         assert items[0]["research_id"] == 7249001
-        assert items[0]["date"] == "2026-09-29"
+        assert items[0]["date"] == "2026-06-15"
         assert items[0]["firm"] == "가상증권"
 
 
