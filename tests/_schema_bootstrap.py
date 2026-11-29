@@ -3325,3 +3325,22 @@ def _hk7302_krx_short_ddl() -> tuple[str, ...]:
 
 
 _DDL_STATEMENTS = _DDL_STATEMENTS + _hk7302_krx_short_ddl()
+
+
+def _hk7356_upbit_exec_candidates_ddl() -> tuple[str, ...]:
+    """hk 7356 insert-only guard DDL, read from the production migration (one source)."""
+    import importlib.util
+    from pathlib import Path
+
+    path = (
+        Path(__file__).resolve().parents[1]
+        / "alembic/versions/20261129_hk7356_upbit_exec_candidates.py"
+    )
+    spec = importlib.util.spec_from_file_location("hk7356_upbit_exec_migration", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.GUARD_DDL
+
+
+_DDL_STATEMENTS = _DDL_STATEMENTS + _hk7356_upbit_exec_candidates_ddl()

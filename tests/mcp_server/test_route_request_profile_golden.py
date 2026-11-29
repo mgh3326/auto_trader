@@ -150,7 +150,10 @@ _6664_TOOLS = {"get_kr_flow_signals", "get_kr_investor_rankings"}
 # hk 7203: DEFAULT-only anonymous US peers and option-IV reads, advisory on the
 # DEFAULT route like the hk 6664 KR reads.
 _7203_TOOLS = {"get_us_option_iv", "get_us_peers"}
-_DEFAULT_ONLY_READ_TOOLS = _6664_TOOLS | _7203_TOOLS
+# hk 7356: default-off Upbit candidate snapshot, advisory on the DEFAULT route
+# (registered only when its gate is on).
+_7356_TOOLS = {"get_upbit_exec_candidates"}
+_DEFAULT_ONLY_READ_TOOLS = _6664_TOOLS | _7203_TOOLS | _7356_TOOLS
 
 
 def _undo_3717(
@@ -224,7 +227,11 @@ def test_route_request_is_byte_identical_to_main(
                 kr_tools_seen_on_default.update(allowed & _DEFAULT_ONLY_READ_TOOLS)
             else:
                 assert not allowed & _DEFAULT_ONLY_READ_TOOLS, (profile, case)
-    assert _DEFAULT_ONLY_READ_TOOLS <= kr_tools_seen_on_default
+    if gates_enabled:
+        assert _DEFAULT_ONLY_READ_TOOLS <= kr_tools_seen_on_default
+    else:
+        assert _6664_TOOLS | _7203_TOOLS <= kr_tools_seen_on_default
+        assert not _7356_TOOLS & kr_tools_seen_on_default
     undone = _undo_6664(undone)
     # hk 1040: no kr/us route on any profile still blocks the tool, and at
     # least one moved; with the move undone every byte (crypto included) must

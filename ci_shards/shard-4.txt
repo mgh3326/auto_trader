@@ -386,6 +386,14 @@ tests/services/test_upbit_market_event.py
 tests/services/test_upbit_wallet_status.py
 tests/services/test_us_peers_iv.py
 tests/services/test_us_symbol_universe_names.py
+tests/services/upbit_exec_candidates/test_book.py
+tests/services/upbit_exec_candidates/test_events.py
+tests/services/upbit_exec_candidates/test_migration_shape.py
+tests/services/upbit_exec_candidates/test_public_book.py
+tests/services/upbit_exec_candidates/test_ranking.py
+tests/services/upbit_exec_candidates/test_service.py
+tests/services/upbit_exec_candidates/test_static_guard.py
+tests/services/upbit_exec_candidates/test_store_db.py
 tests/services/upbit_intraday_shadow/test_candidates.py
 tests/services/upbit_intraday_shadow/test_fixture_day.py
 tests/services/upbit_intraday_shadow/test_outcomes.py
