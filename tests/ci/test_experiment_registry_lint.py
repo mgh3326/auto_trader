@@ -73,6 +73,44 @@ def test_fixed_valid_session_shadow_window_is_registered(repo: Path) -> None:
     assert lint.run(repo) == []
 
 
+def test_fixed_valid_session_test_must_start_after_validation_folds(repo: Path) -> None:
+    def overlap(manifest: dict) -> None:
+        manifest["splits"]["folds"] = [
+            {
+                "train": ["2026-01-01", "2026-10-31"],
+                "validate": ["2026-11-01", "2026-12-07"],
+            }
+        ]
+
+    _rewrite_manifest(repo, "HK-7245-ORB", overlap)
+    assert any(
+        "test period must start after every validation period" in item
+        for item in lint.run(repo)
+    )
+
+
+def test_fixed_session_period_shape_cannot_be_used_for_a_date_window_kind(
+    repo: Path,
+) -> None:
+    def mismatch(manifest: dict) -> None:
+        manifest["splits"]["test"]["kind"] = "sealed_period"
+
+    _rewrite_manifest(repo, "HK-7245-ORB", mismatch)
+    assert any(
+        "period shape must match the test kind" in item for item in lint.run(repo)
+    )
+
+
+def test_unhashable_test_kind_is_a_lint_error_not_an_exception(repo: Path) -> None:
+    def malformed(manifest: dict) -> None:
+        manifest["splits"]["test"]["kind"] = []
+
+    _rewrite_manifest(repo, "HK-7245-ORB", malformed)
+    assert any(
+        "period shape must match the test kind" in item for item in lint.run(repo)
+    )
+
+
 def test_report_citing_unregistered_hash_fails(repo: Path) -> None:
     _write_report(repo, "research/some_study/REPORT.md", sha="ab" * 32)
     problems = lint.run(repo)

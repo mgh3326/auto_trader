@@ -446,10 +446,9 @@ def _validate_splits(value: Any, where: str, errors: Errors) -> None:
         errors.add(where, f"gap_sessions must be an integer >= {MIN_GAP_SESSIONS}")
     folds = value.get("folds")
     test = value.get("test")
-    prospective = isinstance(test, dict) and test.get("kind") in {
-        "prospective_seal",
-        "fixed_valid_sessions",
-    }
+    prospective = isinstance(test, dict) and _member(
+        test.get("kind"), {"prospective_seal": None, "fixed_valid_sessions": None}
+    )
     if not isinstance(folds, list):
         errors.add(where, "folds must be a list")
     elif not folds and not prospective:
@@ -467,7 +466,8 @@ def _validate_splits(value: Any, where: str, errors: Errors) -> None:
                     if fold["train"][1] >= fold["validate"][0]:
                         errors.add(w, "train must end before validate starts")
     if _closed_keys(test, TEST_KEYS, f"{where}.test", errors):
-        if not _member(test.get("kind"), TEST_KINDS):
+        test_kind = test.get("kind")
+        if not _member(test_kind, TEST_KINDS):
             errors.add(f"{where}.test", f"kind must be one of {sorted(TEST_KINDS)}")
         period = test.get("period")
         valid_session_window = (
@@ -479,22 +479,33 @@ def _validate_splits(value: Any, where: str, errors: Errors) -> None:
             and period.get("valid_sessions", 0) > 0
             and _is_str(period.get("validity_rule"))
         )
-        if not (_date_range(period) or valid_session_window or _is_pending(period)):
+        if test_kind == "fixed_valid_sessions":
+            valid_period = valid_session_window or _is_pending(period)
+        else:
+            valid_period = _date_range(period) or _is_pending(period)
+        if not valid_period:
             errors.add(
                 f"{where}.test",
-                "period must be a date range, fixed valid-session window, or pending object",
+                "period shape must match the test kind",
             )
         for k in ("exposure_audit", "seal_rule"):
             if not (_is_str(test.get(k)) or _is_pending(test.get(k))):
                 errors.add(f"{where}.test", f"{k} must be a string or a pending object")
+        test_start = (
+            period[0]
+            if _date_range(period)
+            else period.get("start")
+            if valid_session_window
+            else None
+        )
         if (
             isinstance(folds, list)
             and folds
-            and _date_range(period)
+            and _is_date(test_start)
             and all(
                 isinstance(f, dict) and _date_range(f.get("validate")) for f in folds
             )
-            and max(f["validate"][1] for f in folds) >= period[0]
+            and max(f["validate"][1] for f in folds) >= test_start
         ):
             errors.add(
                 f"{where}.test", "test period must start after every validation period"

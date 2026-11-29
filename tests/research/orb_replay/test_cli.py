@@ -814,53 +814,11 @@ def test_bar_parser_is_used_by_the_fake_transport_shape() -> None:
     assert bar.start.astimezone(ET).strftime("%H:%M") == "09:40"
 
 
-def test_confirmatory_refuses_before_seal_without_reading_registry_or_credentials(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    result = run(
-        [
-            "--period",
-            "confirmatory",
-            "--open-confirmatory",
-            "--test-look",
-            "1",
-            "--out",
-            str(tmp_path / "out"),
-        ],
-        today=date(2026, 12, 6),
-        registry_path=tmp_path / "does-not-exist.json",
-        environ={},
-        client_factory=_no_client,
-    )
+def test_long_confirmatory_cli_is_not_exposed(tmp_path: Path) -> None:
+    with pytest.raises(SystemExit) as caught:
+        run(["--period", "confirmatory", "--out", str(tmp_path / "out")])
 
-    assert result == 2
-    assert "2026-12-07 ET" in capsys.readouterr().err
-
-
-def test_confirmatory_refuses_unregistered_second_look_before_credentials(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    registry = tmp_path / "registry.json"
-    registry.write_text(json.dumps({"hypotheses": []}), encoding="utf-8")
-    result = run(
-        [
-            "--period",
-            "confirmatory",
-            "--open-confirmatory",
-            "--test-look",
-            "2",
-            "--out",
-            str(tmp_path / "out"),
-        ],
-        today=date(2026, 12, 7),
-        repo_root=tmp_path,
-        registry_path=registry,
-        environ={},
-        client_factory=_no_client,
-    )
-
-    assert result == 2
-    assert "no registered experiment matches" in capsys.readouterr().err
+    assert caught.value.code == 2
 
 
 def test_shadow_refuses_before_start_without_credentials_or_network(
@@ -902,6 +860,141 @@ def test_shadow_rejects_finalization_without_registered_look_before_credentials(
 
     assert result == 2
     assert "HK-7245-ORB is not registered" in capsys.readouterr().err
+
+
+def test_shadow_missing_credentials_does_not_claim_the_final_look(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    claims = tmp_path / "claims"
+    result = run(
+        ["--period", "shadow", "--finalize-shadow", "--out", str(tmp_path / "final")],
+        today=date(2027, 2, 1),
+        environ={},
+        client_factory=_no_client,
+        claim_dir=claims,
+    )
+
+    assert result == 2
+    assert "missing environment variables" in capsys.readouterr().err
+    assert not claims.exists()
+
+
+def test_shadow_not_ready_does_not_claim_the_final_look(tmp_path: Path) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        day = datetime.fromisoformat(request.url.params["start"]).astimezone(ET).date()
+        return httpx.Response(
+            200,
+            json={
+                "bars": {symbol: _shadow_rows(day) for symbol in DEFAULT_SYMBOLS},
+                "next_page_token": None,
+            },
+        )
+
+    claims = tmp_path / "claims"
+    result = run(
+        [
+            "--period",
+            "shadow",
+            "--finalize-shadow",
+            "--request-pause",
+            "0",
+            "--out",
+            str(tmp_path / "final"),
+        ],
+        today=date(2026, 12, 7),
+        environ=ENV,
+        client_factory=_factory(handler),
+        sleep=_no_sleep,
+        claim_dir=claims,
+    )
+
+    assert result == 2
+    assert not claims.exists()
+    assert not (tmp_path / "final").exists()
+    assert not (tmp_path / "final.shadow-input.json").exists()
+
+
+def test_shadow_finalization_scores_only_frozen_common_dates_and_survives_n2_trades(
+    tmp_path: Path,
+) -> None:
+    missing_day = date(2026, 12, 7)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        params = request.url.params
+        if request.url.path.endswith("/v2/stocks/bars"):
+            day = datetime.fromisoformat(params["start"]).astimezone(ET).date()
+            symbols = params["symbols"].split(",")
+            if day == missing_day:
+                symbols.remove("NVDA")
+            return httpx.Response(
+                200,
+                json={
+                    "bars": {symbol: _shadow_rows(day) for symbol in symbols},
+                    "next_page_token": None,
+                },
+            )
+        assert request.url.path.endswith("/v2/stocks/quotes")
+        return httpx.Response(
+            200, json={"quotes": {params["symbols"]: []}, "next_page_token": None}
+        )
+
+    out = tmp_path / "final"
+    claims = tmp_path / "claims"
+    result = run(
+        [
+            "--period",
+            "shadow",
+            "--finalize-shadow",
+            "--request-pause",
+            "0",
+            "--out",
+            str(out),
+        ],
+        today=date(2027, 3, 1),
+        environ=ENV,
+        client_factory=_factory(handler),
+        sleep=_no_sleep,
+        claim_dir=claims,
+    )
+
+    assert result == 0
+    payload = json.loads((out / "result.json").read_text(encoding="utf-8"))
+    assert payload["sessions"] == 41
+    assert payload["daily_capital"]["sample"]["common_complete_sessions"] == 40
+    assert payload["daily_capital"]["sample"]["scheduled_sessions"] == 41
+    assert "n2_adoptable_on_h2_alone" not in payload["daily_capital"]["decision"]
+    assert "H1" not in payload["daily_capital"]["decision"]
+    assert payload["experiment"]["test_look"] == 1
+    assert payload["experiment"]["cumulative_k"] == 1
+    qqq_n1 = next(
+        row for row in payload["results"] if row["symbol"] == "QQQ" and row["n"] == 1
+    )
+    assert len(qqq_n1["trades"]) == 40
+    assert all(
+        trade["session_date"] != missing_day.isoformat() for trade in qqq_n1["trades"]
+    )
+    markdown = (out / "report.md").read_text(encoding="utf-8")
+    assert "Experiment-Manifest-Sha256:" in markdown
+    assert "Experiment-Test-Look: yes" in markdown
+    assert "detection target: +7 bp/day" in markdown
+    assert "decision threshold: +2 bp/day after costs" in markdown
+    assert "adoptable on H2 alone" not in markdown
+    assert list(claims.glob("*.json"))
+
+
+def _shadow_rows(day: date) -> list[dict[str, Any]]:
+    rows = _session_rows(day)
+    for row in rows:
+        stamp = datetime.fromisoformat(row["t"]).astimezone(ET)
+        minute = stamp.hour * 60 + stamp.minute
+        if minute in {9 * 60 + 40, 9 * 60 + 41}:
+            row["c"] = 101.0
+            row["h"] = 101.5
+        if minute == 9 * 60 + 42:
+            row["o"] = 100.0
+        if minute == 10 * 60:
+            row["o"] = 101.0
+    return rows
 
 
 def test_shadow_interim_writes_operations_only_without_replaying_signals(

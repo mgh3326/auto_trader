@@ -296,18 +296,19 @@
       "status": "sealed",
       "registered_at": "2026-11-29",
       "manifest": "research/experiments/manifests/hk-7245-orb-h1-h2.json",
-      "manifest_sha256": "08b1971542a2d253c492b57eb19fdd50e65f10773501de1a1bd5653e2b1bb181",
+      "manifest_sha256": "14b86610acdde5428308d4f0b8481f602a3322e34c777398a5145da5f17dd744",
       "previous_manifest_sha256": [
-        "d7379cc9a3ff4cb39393524423a2478c4d2d410bf60fe2d91245d5f27cc1d5f4"
+        "d7379cc9a3ff4cb39393524423a2478c4d2d410bf60fe2d91245d5f27cc1d5f4",
+        "08b1971542a2d253c492b57eb19fdd50e65f10773501de1a1bd5653e2b1bb181"
       ],
       "k": 1,
       "test_looks": [
         {
           "seq": 1,
           "at": "2026-11-29",
-          "manifest_sha256": "08b1971542a2d253c492b57eb19fdd50e65f10773501de1a1bd5653e2b1bb181",
+          "manifest_sha256": "14b86610acdde5428308d4f0b8481f602a3322e34c777398a5145da5f17dd744",
           "report": "research/experiments/reports/hk-7245-orb-shadow-look-plan.md",
-          "report_sha256": "f67c9deb80c9ca9c7fd01ae9b59853eb1754d4c088cabeaf1570ac3f6642e366"
+          "report_sha256": "7b220cef5d8ed889cce4b8cc7b416cff45e6bf1f8ca0aa256eaa07f8abe505a3"
         }
       ]
     }

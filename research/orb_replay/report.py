@@ -166,6 +166,7 @@ def build_result(
     exploration_sessions: Sequence[date] = (),
     daily_capital: Mapping[str, Any] | None = None,
     shadow_metadata: Mapping[str, Any] | None = None,
+    experiment_metadata: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Per symbol and N results, ordered by symbol then N. No timestamps."""
     rows = []
@@ -188,6 +189,8 @@ def build_result(
         result["daily_capital"] = _json_value(daily_capital)
     if shadow_metadata is not None:
         result["shadow"] = _json_value(shadow_metadata)
+    if experiment_metadata is not None:
+        result["experiment"] = _json_value(experiment_metadata)
     return result
 
 
@@ -206,6 +209,7 @@ def render_markdown(result: Mapping[str, Any]) -> str:
     ]
     shadow = result.get("shadow")
     if isinstance(shadow, Mapping):
+        experiment = result.get("experiment", {})
         lines += [
             "## Fixed 40-session shadow",
             "",
@@ -216,8 +220,17 @@ def render_markdown(result: Mapping[str, Any]) -> str:
             "- The 85-session exploration and any sealed window are never mixed with this sample.",
             "- This sample is neither adoption evidence nor reusable for a later confirmation.",
             "- Interim checks contain operational quality only and no P&L.",
+            f"- detection target: +{shadow['detection_target_bp_per_day']} bp/day; "
+            f"decision threshold: +{shadow['decision_threshold_bp_per_day']} bp/day after costs.",
             "",
         ]
+        if isinstance(experiment, Mapping):
+            lines += [
+                f"Experiment-Manifest-Sha256: {experiment['manifest_sha256']}",
+                "Experiment-Test-Look: yes",
+                f"- experiment: {experiment['hypothesis_id']}; test look {experiment['test_look']}; cumulative k={experiment['cumulative_k']}",
+                "",
+            ]
         verdict = result.get("daily_capital", {}).get("shadow_verdict")
         if isinstance(verdict, Mapping):
             lines += [f"- terminal verdict: **{verdict['value']}**", ""]
@@ -333,13 +346,22 @@ def render_markdown(result: Mapping[str, Any]) -> str:
             )
         decision = capital["decision"]
         sensitivity = decision["cost_sensitive_sign_flip_at_25bp"]
+        if isinstance(shadow, Mapping):
+            h1_status = decision["H1_descriptive"]
+            h2_status = decision["H2_descriptive"]
+            n2_label = "nonnegative for separate-confirmation consideration"
+        else:
+            h1_status = decision["H1"]
+            h2_status = decision["H2"]
+            n2_label = "adoptable on H2 alone"
         lines += [
             "",
             "### Registered decision rule",
             "",
-            f"- 10 bp target: +{decision['target_bp_per_day']} bp/day; H1 {decision['H1']}; H2 {decision['H2']}",
+            f"- 10 bp decision threshold: +{decision['target_bp_per_day']} bp/day; H1 {h1_status}; H2 {h2_status}",
             f"- N=2 absolute mean at 10 bp: {decision['n2_absolute_mean_bp_per_day_at_10bp']} bp/day; "
-            f"adoptable on H2 alone: {decision['n2_adoptable_on_h2_alone']}",
+            f"{n2_label}: "
+            f"{decision['n2_nonnegative_for_separate_confirmation'] if isinstance(shadow, Mapping) else decision['n2_adoptable_on_h2_alone']}",
             f"- 25 bp sign flip: H1={sensitivity['H1']}, N=2 absolute={sensitivity['N2_absolute']}",
             f"- missing common sessions hold: {decision['hold_for_missing_common_sessions']}",
         ]

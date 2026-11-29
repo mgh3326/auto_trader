@@ -1,7 +1,7 @@
 {
   "manifest_format": "experiment-manifest/v1",
   "hypothesis_id": "HK-7245-ORB",
-  "version": 2,
+  "version": 3,
   "title": "ORB H1/H2 fixed 40-valid-session shadow for QQQ and NVDA",
   "status": "sealed",
   "question": "During the fixed 40-common-valid-session shadow, what do the descriptive H1 N=1 versus cash and paired H2 N=2 minus N=1 daily-capital series show at 0/10/25 bp costs? This is not adoption evidence.",
@@ -11,13 +11,13 @@
   "hashes": {
     "orb_replay_rule_sha256": "e09c23e41505fec86e51daaf9022be1e2454bf1db6609ba585f8bededdda8519",
     "orb_replay_daily_capital_sha256": "d5cad4c80c2512c629f439ae7da653fd8367437c0535f96a83300f1593ff1bd4",
-    "orb_replay_cli_sha256": "e6d0bb8baf8adf4fc5cde88f77de4155827a61f958c7aeebd3dd81a4c19520cc",
-    "orb_replay_report_sha256": "09eab87825b49e7836497e12aad3f5d1025cfe76f47ad6bffafd40fb684193e6",
+    "orb_replay_cli_sha256": "004edde3f38b261937948870354cc7c21878146fae5f5f2302aa03156328580b",
+    "orb_replay_report_sha256": "cbb2db8a8655641ff7de1930e0387696355593989ce58bcc2d34af6faa446aa4",
     "orb_replay_fetch_sha256": "f46a72f47e207c19d91f25d5bbabbccdc6dd613118686434a726bff585ce9daa",
     "exploration_result_sha256": "8d621e028bf62750e75e62b80641edc9a850c898df5aeefa87d983ae43436880",
     "exploration_manifest_sha256": "763fa762d5da9394a4c7cbeaefba6a9b467789222b9d655305eb68d304a375d2",
     "orb_replay_sessions_sha256": "0c88ca1a8c2b70bb166935268b40a311e055bcce0e251a6289837c979ca80277",
-    "orb_replay_sessions_code_sha256": "0c88ca1a8c2b70bb166935268b40a311e055bcce0e251a6289837c979ca80277"
+    "orb_replay_sessions_code_sha256": "6dc853826061db7870748f438821d7e384164de68790038590b40ca2ab7b1a8c"
   },
   "features": [
     {
@@ -66,7 +66,7 @@
         "validity_rule": "both QQQ and NVDA have complete 09:30..10:00 ET bars"
       },
       "exposure_audit": "The 85-session 2026-06-01..2026-09-30 SIP exploration was viewed and is permanently excluded. Eight 2026-11 diagnostic dates were hand-computed and are excluded. The shadow sample is neither adoption evidence nor reusable for any later confirmation; no exploration or sealed window is mixed in.",
-      "seal_rule": "Spec frozen 2026-11-29 before the 2026-12-07 ET start. If start moves, write the reason and new start date into this manifest before sealing. Exactly the first 40 common-valid sessions are evaluated once; interim checks never inspect signals or P&L. One registered final look is consumed before data fetch. No extension or reuse."
+      "seal_rule": "Spec frozen before the 2026-12-07 ET start. If start moves, write the reason and new start date into this manifest before sealing. Exactly the first 40 common-valid sessions are evaluated once; interim checks never inspect signals or P&L. For finalization, credentials and 40-session readiness are checked first; exact bars are frozen in a hashed immutable snapshot, then one registered final look is consumed before scoring. Missing credentials or insufficient readiness do not consume the look. No extension or reuse."
     }
   },
   "candidate_policies": [

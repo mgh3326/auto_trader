@@ -13,7 +13,9 @@ PERIODS: dict[str, tuple[date, date]] = {
     "validation": (date(2026, 10, 1), date(2026, 11, 27)),
 }
 
-CONFIRMATORY_START = date(2026, 12, 7)
+SHADOW_START = date(2026, 12, 7)
+# The historical planner output uses this name; it is not a registered CLI mode.
+CONFIRMATORY_START = SHADOW_START
 
 
 def xnys_sessions(start: date, end: date) -> list[date]:

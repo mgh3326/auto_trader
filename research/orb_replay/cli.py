@@ -34,7 +34,7 @@ from .fetch import (
     load_credentials,
 )
 from .rules import ET, Bar, replay_symbol, session_completeness
-from .sessions import CONFIRMATORY_START, PERIODS, xnys_sessions
+from .sessions import PERIODS, SHADOW_START, xnys_sessions
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_SYMBOLS = ("NVDA", "QQQ")
@@ -74,18 +74,11 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m research.orb_replay", description=__doc__
     )
-    parser.add_argument(
-        "--period", choices=sorted((*PERIODS, "confirmatory", "shadow")), required=True
-    )
+    parser.add_argument("--period", choices=sorted((*PERIODS, "shadow")), required=True)
     parser.add_argument(
         "--open-validation",
         action="store_true",
         help="required for --period validation; records a marker so a second run is visible",
-    )
-    parser.add_argument(
-        "--open-confirmatory",
-        action="store_true",
-        help="required to open a registered prospective confirmatory look",
     )
     parser.add_argument(
         "--finalize-shadow",
@@ -147,38 +140,11 @@ def run(
     if args.finalize_shadow:
         print("--finalize-shadow is only valid with --period shadow", file=sys.stderr)
         return 2
-    if args.period == "confirmatory":
-        current_date = today or datetime.now(ET).date()
-        if current_date < CONFIRMATORY_START:
-            print(
-                f"confirmatory refuses to read dates before the prospective seal starts "
-                f"{CONFIRMATORY_START.isoformat()} ET",
-                file=sys.stderr,
-            )
-            return 2
-        if not args.open_confirmatory:
-            print(
-                "confirmatory refuses to run without --open-confirmatory",
-                file=sys.stderr,
-            )
-            return 2
-        if args.exclude_dates is not None:
-            print(
-                "confirmatory sample dates are sealed and cannot be excluded",
-                file=sys.stderr,
-            )
-            return 2
-    elif args.open_confirmatory:
-        print(
-            "--open-confirmatory is only valid with --period confirmatory",
-            file=sys.stderr,
-        )
-        return 2
     if args.period == "validation" and not args.open_validation:
         print("validation refuses to run without --open-validation", file=sys.stderr)
         return 2
     registered_look: RegisteredLook | None = None
-    if args.period in {"validation", "confirmatory"}:
+    if args.period == "validation":
         if args.test_look is None or args.test_look < 1:
             print(
                 f"{args.period} refuses to run without a positive --test-look",
@@ -227,23 +193,13 @@ def run(
     except (OSError, UnicodeError, ValueError) as exc:
         print(f"refused: invalid --exclude-dates file: {exc}", file=sys.stderr)
         return 2
-    if args.period == "confirmatory":
-        try:
-            selected_registry = (
-                registry_path or repo_root / "research/experiments/registry.json"
-            )
-            start, end = _confirmatory_period(selected_registry, repo_root)
-        except (OSError, UnicodeError, ValueError, json.JSONDecodeError) as exc:
-            print(f"refused: {exc}", file=sys.stderr)
-            return 2
-    else:
-        start, end = PERIODS[args.period]
+    start, end = PERIODS[args.period]
     sealed_sessions = xnys_sessions(start, end)
     if not sealed_sessions:
         print("refused: the period has no XNYS sessions", file=sys.stderr)
         return 2
     exploration_sessions = sorted(set(sealed_sessions) & excluded_dates)
-    if args.period in {"validation", "confirmatory"}:
+    if args.period == "validation":
         if registered_look is None:
             print(
                 f"refused: {args.period} registration is unavailable", file=sys.stderr
@@ -280,7 +236,7 @@ def run(
         print("refused: no XNYS sessions remain after excluding dates", file=sys.stderr)
         return 2
 
-    if args.period in {"validation", "confirmatory"}:
+    if args.period == "validation":
         try:
             report.validate_validation_marker(out_dir, marker_base=marker_base)
         except (OSError, ValueError) as exc:
@@ -293,7 +249,7 @@ def run(
         print(f"refused: {exc}", file=sys.stderr)
         return 2
 
-    if args.period in {"validation", "confirmatory"}:
+    if args.period == "validation":
         assert registered_look is not None
         try:
             _claim_validation_look(
@@ -400,20 +356,15 @@ def _run_shadow(
 ) -> int:
     """Collect operational shadow coverage; calculate P&L only on finalization."""
     current_date = today or datetime.now(ET).date()
-    if current_date < CONFIRMATORY_START:
+    if current_date < SHADOW_START:
         print(
-            f"shadow refuses to read dates before {CONFIRMATORY_START.isoformat()} ET",
+            f"shadow refuses to read dates before {SHADOW_START.isoformat()} ET",
             file=sys.stderr,
         )
         return 2
-    if (
-        args.open_validation
-        or args.open_confirmatory
-        or args.test_look
-        or args.exclude_dates
-    ):
+    if args.open_validation or args.test_look or args.exclude_dates:
         print(
-            "shadow does not accept validation/confirmatory look options",
+            "shadow does not accept validation look options",
             file=sys.stderr,
         )
         return 2
@@ -444,111 +395,150 @@ def _run_shadow(
         except (OSError, UnicodeError, ValueError, json.JSONDecodeError) as exc:
             print(f"refused: {exc}", file=sys.stderr)
             return 2
-        try:
-            _claim_validation_look(registered_look, claim_dir or _default_claim_dir())
-        except (FileExistsError, OSError, ValueError) as exc:
-            print(f"refused: {exc}", file=sys.stderr)
-            return 2
-
     try:
         key_id, secret = load_credentials(environ)
     except MissingCredentials as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 2
 
-    scheduled = xnys_sessions(CONFIRMATORY_START, current_date)
+    scheduled = xnys_sessions(SHADOW_START, current_date)
     if not scheduled:
         print(
             "refused: no XNYS sessions have elapsed in the shadow window",
             file=sys.stderr,
         )
         return 2
-    client = client_factory() if client_factory is not None else build_client()
-    bars_by_symbol: dict[str, dict[date, list[Bar]]] = {
-        symbol: {} for symbol in args.symbols
-    }
-    excluded: dict[str, list[dict[str, str]]] = {symbol: [] for symbol in args.symbols}
-    common_sessions: list[date] = []
-    scanned: list[date] = []
-    try:
-        with client:
-            for index, day in enumerate(scheduled):
-                if index and args.request_pause > 0:
-                    sleep(args.request_pause)
-                fetched = fetch_session_bars(
-                    client,
-                    symbols=args.symbols,
-                    session_date=day,
-                    key_id=key_id,
-                    secret=secret,
-                )
-                scanned.append(day)
-                day_complete = True
-                for symbol in args.symbols:
-                    bars = list(fetched.get(symbol, []))
-                    bars_by_symbol[symbol][day] = bars
-                    reason = session_completeness(day, bars)
-                    if reason:
-                        day_complete = False
-                        excluded[symbol].append(
-                            {"session_date": day.isoformat(), "reason": reason}
-                        )
-                if day_complete:
-                    common_sessions.append(day)
-                if len(common_sessions) == 40:
-                    break
-            if args.finalize_shadow and len(common_sessions) == 40:
-                quote_evidence: dict[tuple[str, date, int], dict[str, Any]] = {}
-                for day_index, day in enumerate(common_sessions):
-                    if day_index and args.request_pause > 0:
-                        sleep(args.request_pause)
-                    for symbol in args.symbols:
-                        quote_evidence[(symbol, day, 1)] = {
-                            "quotes": fetch_session_quotes(
-                                client,
-                                symbol=symbol,
-                                session_date=day,
-                                key_id=key_id,
-                                secret=secret,
-                            )
-                        }
-    except FetchError as exc:
-        print(f"fetch failed: {exc}", file=sys.stderr)
-        return 1
-
-    if args.finalize_shadow and len(common_sessions) != 40:
-        print(
-            f"refused: only {len(common_sessions)} common complete sessions are available; need 40",
-            file=sys.stderr,
-        )
-        return 2
-
-    if not args.finalize_shadow:
+    snapshot_path = out_dir.with_name(f"{out_dir.name}.shadow-input.json")
+    snapshot_sha256: str | None = None
+    if args.finalize_shadow and snapshot_path.exists():
         try:
-            report.write_shadow_operations(
-                out_dir,
-                start=CONFIRMATORY_START,
-                through=scanned[-1],
-                scheduled=scanned,
-                common_sessions=common_sessions,
-                excluded=excluded,
-                target_sessions=40,
-            )
-        except (OSError, FileExistsError) as exc:
+            scanned, bars_by_symbol = _read_shadow_snapshot(snapshot_path)
+        except (OSError, UnicodeError, ValueError, json.JSONDecodeError) as exc:
+            print(f"refused: invalid frozen shadow input: {exc}", file=sys.stderr)
+            return 2
+    else:
+        client = client_factory() if client_factory is not None else build_client()
+        bars_by_symbol: dict[str, dict[date, list[Bar]]] = {
+            symbol: {} for symbol in args.symbols
+        }
+        scanned = []
+        common_sessions: list[date] = []
+        try:
+            with client:
+                for index, day in enumerate(scheduled):
+                    if index and args.request_pause > 0:
+                        sleep(args.request_pause)
+                    fetched = fetch_session_bars(
+                        client,
+                        symbols=args.symbols,
+                        session_date=day,
+                        key_id=key_id,
+                        secret=secret,
+                    )
+                    scanned.append(day)
+                    day_complete = True
+                    for symbol in args.symbols:
+                        bars = list(fetched.get(symbol, []))
+                        bars_by_symbol[symbol][day] = bars
+                        if session_completeness(day, bars) is not None:
+                            day_complete = False
+                    if day_complete:
+                        common_sessions.append(day)
+                    if args.finalize_shadow and len(common_sessions) == 40:
+                        break
+        except FetchError as exc:
+            print(f"fetch failed: {exc}", file=sys.stderr)
+            return 1
+
+        excluded = _shadow_exclusions(scanned, bars_by_symbol, args.symbols)
+        if not args.finalize_shadow:
+            try:
+                report.write_shadow_operations(
+                    out_dir,
+                    start=SHADOW_START,
+                    through=scanned[-1],
+                    scheduled=scanned,
+                    common_sessions=common_sessions,
+                    excluded=excluded,
+                    target_sessions=40,
+                )
+            except (OSError, FileExistsError) as exc:
+                print(
+                    f"refused: cannot write shadow operations report: {type(exc).__name__}",
+                    file=sys.stderr,
+                )
+                return 2
             print(
-                f"refused: cannot write shadow operations report: {type(exc).__name__}",
+                f"wrote operational shadow report {out_dir} ({len(common_sessions)}/40 valid sessions)"
+            )
+            return 0
+
+        if len(common_sessions) != 40:
+            print(
+                f"refused: only {len(common_sessions)} common complete sessions are available; need 40; no look consumed",
                 file=sys.stderr,
             )
             return 2
-        print(
-            f"wrote operational shadow report {out_dir} ({len(common_sessions)}/40 valid sessions)"
-        )
-        return 0
+        snapshot_payload = _shadow_snapshot_payload(scanned, bars_by_symbol)
+        try:
+            snapshot_sha256 = _write_or_verify_shadow_snapshot(
+                snapshot_path, snapshot_payload
+            )
+        except (OSError, ValueError) as exc:
+            print(f"refused: cannot freeze shadow input: {exc}", file=sys.stderr)
+            return 2
 
-    results = {
-        symbol: replay_symbol(symbol, scanned, bars_by_symbol[symbol])
-        for symbol in args.symbols
-    }
+    common_sessions, excluded = _validate_shadow_snapshot(
+        scanned, bars_by_symbol, args.symbols
+    )
+    snapshot_sha256 = hashlib.sha256(snapshot_path.read_bytes()).hexdigest()
+    if scanned[-1] > current_date:
+        print(
+            "refused: frozen shadow input extends beyond the current ET date",
+            file=sys.stderr,
+        )
+        return 2
+    if len(common_sessions) != 40:
+        print(
+            f"refused: frozen input has {len(common_sessions)} common complete sessions; need 40; no look consumed",
+            file=sys.stderr,
+        )
+        return 2
+    if not args.finalize_shadow:
+        # This branch is only possible for a malformed caller state.
+        return 2
+    if registered_look is None:
+        print(
+            "refused: terminal shadow look registration is unavailable", file=sys.stderr
+        )
+        return 2
+    try:
+        _claim_validation_look(registered_look, claim_dir or _default_claim_dir())
+    except (FileExistsError, OSError, ValueError) as exc:
+        print(f"refused: {exc}", file=sys.stderr)
+        return 2
+
+    # The validated immutable in-memory snapshot is opened for scoring only now.
+    quote_evidence: dict[tuple[str, date, int], dict[str, Any]] = {}
+    quote_client = client_factory() if client_factory is not None else build_client()
+    with quote_client:
+        for day_index, day in enumerate(common_sessions):
+            if day_index and args.request_pause > 0:
+                sleep(args.request_pause)
+            for symbol in args.symbols:
+                try:
+                    quotes = fetch_session_quotes(
+                        quote_client,
+                        symbol=symbol,
+                        session_date=day,
+                        key_id=key_id,
+                        secret=secret,
+                    )
+                except FetchError:
+                    quotes = []
+                quote_evidence[(symbol, day, 1)] = {"quotes": quotes}
+
+    results = _shadow_results(scanned, common_sessions, bars_by_symbol, excluded)
     daily_capital = daily_capital_metrics(
         sessions=scanned, results=results, derive_sample_size=False
     )
@@ -558,24 +548,7 @@ def _run_shadow(
         primary["bootstrap"]["H1"]["blocks"]["5"],
         primary["bootstrap"]["H2"]["blocks"]["5"],
     )
-    n2_absolute = (
-        sum(
-            (
-                outcome.trade.gross_bp - Decimal(10)
-                for outcome in results["QQQ"][2].trades
-            ),
-            Decimal(0),
-        )
-        / 2
-        + sum(
-            (
-                outcome.trade.gross_bp - Decimal(10)
-                for outcome in results["NVDA"][2].trades
-            ),
-            Decimal(0),
-        )
-        / 2
-    )
+    n2_absolute = primary["n2_mean_bp_per_day"]
     missing_hold = daily_capital["decision"]["hold_for_missing_common_sessions"]
     if missing_hold:
         verdict = "redesign"
@@ -586,14 +559,28 @@ def _run_shadow(
     elif (
         h1["lower_97_5_bp_per_day"] > Decimal(2)
         and h2["lower_97_5_bp_per_day"] > Decimal(2)
+        and n2_absolute is not None
         and n2_absolute >= 0
     ):
         verdict = "separate confirmation"
     else:
         verdict = "redesign"
+    shadow_decision = daily_capital.get("decision")
+    if isinstance(shadow_decision, dict):
+        shadow_decision.pop("n2_adoptable_on_h2_alone", None)
+        for hypothesis in ("H1", "H2"):
+            status = shadow_decision.pop(hypothesis)
+            shadow_decision[f"{hypothesis}_descriptive"] = {
+                "pass": "bounds_above_threshold",
+                "below_target": "bounds_below_threshold",
+                "inconclusive": "bounds_overlap_threshold",
+            }[status]
+        shadow_decision["n2_nonnegative_for_separate_confirmation"] = (
+            n2_absolute is not None and n2_absolute >= 0
+        )
     daily_capital["shadow_verdict"] = {
         "value": verdict,
-        "decision_rule": "descriptive 5-session block-bootstrap bounds at 10 bp against +2 bp/day; N=2 also requires nonnegative absolute net return",
+        "decision_rule": "descriptive 5-session block-bootstrap bounds at 10 bp against +2 bp/day; N=2 nonnegative absolute return is reported only for possible separate confirmation",
         "missing_sessions_hold": missing_hold,
         "adoption_evidence": False,
         "reusable_for_later_confirmation": False,
@@ -601,7 +588,7 @@ def _run_shadow(
     results = _attach_quote_evidence(results, quote_evidence)
     final = report.build_result(
         period="shadow",
-        start=CONFIRMATORY_START,
+        start=SHADOW_START,
         end=scanned[-1],
         sessions=scanned,
         results=results,
@@ -617,6 +604,15 @@ def _run_shadow(
             "paper_trial_record_separate": True,
             "adoption_evidence": False,
             "reusable_for_later_confirmation": False,
+            "detection_target_bp_per_day": "7",
+            "decision_threshold_bp_per_day": "2",
+            "input_snapshot_sha256": snapshot_sha256,
+        },
+        experiment_metadata={
+            "hypothesis_id": registered_look.hypothesis_id,
+            "manifest_sha256": registered_look.manifest_sha256,
+            "test_look": registered_look.test_look,
+            "cumulative_k": registered_look.test_look,
         },
     )
     input_manifest = report.build_manifest(
@@ -634,6 +630,187 @@ def _run_shadow(
         f"wrote final shadow report {out_dir} (40 common complete sessions; verdict={verdict})"
     )
     return 0
+
+
+def _shadow_exclusions(
+    sessions: Sequence[date],
+    bars_by_symbol: Mapping[str, Mapping[date, Sequence[Bar]]],
+    symbols: Sequence[str],
+) -> dict[str, list[dict[str, str]]]:
+    excluded: dict[str, list[dict[str, str]]] = {symbol: [] for symbol in symbols}
+    common = {
+        day
+        for day in sessions
+        if all(
+            session_completeness(day, bars_by_symbol[symbol].get(day, ())) is None
+            for symbol in symbols
+        )
+    }
+    for symbol in symbols:
+        for day in sessions:
+            reason = session_completeness(day, bars_by_symbol[symbol].get(day, ()))
+            if reason is not None:
+                excluded[symbol].append(
+                    {"session_date": day.isoformat(), "reason": reason}
+                )
+            elif day not in common:
+                excluded[symbol].append(
+                    {
+                        "session_date": day.isoformat(),
+                        "reason": "other_symbol_incomplete",
+                    }
+                )
+    return excluded
+
+
+def _shadow_results(
+    scheduled: Sequence[date],
+    common: Sequence[date],
+    bars_by_symbol: Mapping[str, Mapping[date, Sequence[Bar]]],
+    excluded: Mapping[str, Sequence[Mapping[str, str]]],
+) -> dict[str, dict[int, Any]]:
+    from dataclasses import replace
+
+    results: dict[str, dict[int, Any]] = {}
+    excluded_dates = set(scheduled) - set(common)
+    for symbol in DEFAULT_SYMBOLS:
+        scored = replay_symbol(
+            symbol,
+            common,
+            {day: list(bars_by_symbol[symbol].get(day, ())) for day in common},
+        )
+        reasons = {
+            date.fromisoformat(item["session_date"]): item["reason"]
+            for item in excluded[symbol]
+        }
+        incomplete = tuple((day, reasons[day]) for day in sorted(excluded_dates))
+        results[symbol] = {
+            n: replace(
+                result,
+                sessions=len(scheduled),
+                incomplete_days=len(incomplete),
+                incomplete=incomplete,
+            )
+            for n, result in scored.items()
+        }
+    return results
+
+
+def _shadow_snapshot_payload(
+    sessions: Sequence[date],
+    bars_by_symbol: Mapping[str, Mapping[date, Sequence[Bar]]],
+) -> dict[str, Any]:
+    return {
+        "schema": "orb-replay-shadow-input/v1",
+        "start": SHADOW_START.isoformat(),
+        "sessions": [day.isoformat() for day in sessions],
+        "symbols": {
+            symbol: {
+                day.isoformat(): [
+                    {
+                        "start": bar.start.isoformat(),
+                        "open": format(bar.open, "f"),
+                        "high": format(bar.high, "f"),
+                        "low": format(bar.low, "f"),
+                        "close": format(bar.close, "f"),
+                        "volume": None
+                        if bar.volume is None
+                        else format(bar.volume, "f"),
+                    }
+                    for bar in bars_by_symbol[symbol].get(day, ())
+                ]
+                for day in sessions
+            }
+            for symbol in DEFAULT_SYMBOLS
+        },
+    }
+
+
+def _write_or_verify_shadow_snapshot(path: Path, payload: Mapping[str, Any]) -> str:
+    encoded = json.dumps(payload, sort_keys=True, indent=2) + "\n"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with path.open("x", encoding="utf-8") as stream:
+            stream.write(encoded)
+            stream.flush()
+            os.fsync(stream.fileno())
+    except FileExistsError:
+        if path.read_text(encoding="utf-8") != encoded:
+            raise ValueError("a different frozen snapshot already exists at this path")
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _read_shadow_snapshot(
+    path: Path,
+) -> tuple[list[date], dict[str, dict[date, list[Bar]]]]:
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    if (
+        type(payload) is not dict
+        or payload.get("schema") != "orb-replay-shadow-input/v1"
+    ):
+        raise ValueError("unexpected snapshot schema")
+    if payload.get("start") != SHADOW_START.isoformat():
+        raise ValueError("snapshot start does not match the sealed shadow start")
+    sessions = [date.fromisoformat(value) for value in payload.get("sessions", [])]
+    if not sessions or sessions != sorted(set(sessions)):
+        raise ValueError("snapshot sessions must be sorted and unique")
+    expected = xnys_sessions(SHADOW_START, sessions[-1])
+    if sessions != expected:
+        raise ValueError(
+            "snapshot dates are not a contiguous XNYS span from the shadow start"
+        )
+    symbol_payload = payload.get("symbols")
+    if type(symbol_payload) is not dict or set(symbol_payload) != set(DEFAULT_SYMBOLS):
+        raise ValueError("snapshot must contain exactly NVDA and QQQ")
+    bars: dict[str, dict[date, list[Bar]]] = {symbol: {} for symbol in DEFAULT_SYMBOLS}
+    for symbol in DEFAULT_SYMBOLS:
+        rows_by_day = symbol_payload[symbol]
+        if type(rows_by_day) is not dict or set(rows_by_day) != {
+            day.isoformat() for day in sessions
+        }:
+            raise ValueError(f"snapshot dates are incomplete for {symbol}")
+        for day in sessions:
+            parsed = []
+            for row in rows_by_day[day.isoformat()]:
+                try:
+                    parsed.append(
+                        Bar(
+                            start=datetime.fromisoformat(row["start"]),
+                            open=Decimal(row["open"]),
+                            high=Decimal(row["high"]),
+                            low=Decimal(row["low"]),
+                            close=Decimal(row["close"]),
+                            volume=None
+                            if row["volume"] is None
+                            else Decimal(row["volume"]),
+                        )
+                    )
+                except (KeyError, TypeError, ValueError) as exc:
+                    raise ValueError(
+                        f"snapshot has malformed {symbol} bar data"
+                    ) from exc
+            bars[symbol][day] = parsed
+    common, _ = _validate_shadow_snapshot(sessions, bars, DEFAULT_SYMBOLS)
+    if len(common) != 40 or common[-1] != sessions[-1]:
+        raise ValueError(
+            "snapshot must end exactly at its 40th common-complete session"
+        )
+    return sessions, bars
+
+
+def _validate_shadow_snapshot(
+    sessions: Sequence[date],
+    bars: Mapping[str, Mapping[date, Sequence[Bar]]],
+    symbols: Sequence[str],
+) -> tuple[list[date], dict[str, list[dict[str, str]]]]:
+    excluded = _shadow_exclusions(sessions, bars, symbols)
+    excluded_dates = {
+        date.fromisoformat(row["session_date"])
+        for rows in excluded.values()
+        for row in rows
+    }
+    common = [day for day in sessions if day not in excluded_dates]
+    return common, excluded
 
 
 def _attach_quote_evidence(
@@ -805,41 +982,6 @@ def _validation_sample_hashes(
             [day.isoformat() for day in sorted(excluded_sessions)]
         ),
     }
-
-
-def _confirmatory_period(registry_path: Path, repo_root: Path) -> tuple[date, date]:
-    """Read the fixed seal range from a sealed HK-7245 manifest."""
-    registry = json.loads(registry_path.read_text(encoding="utf-8"))
-    for hypothesis in registry.get("hypotheses", []):
-        if type(hypothesis) is not dict or hypothesis.get("id") != "HK-7245-ORB":
-            continue
-        relative_manifest = hypothesis.get("manifest")
-        if not isinstance(relative_manifest, str):
-            break
-        manifest_path = (repo_root / relative_manifest).resolve()
-        try:
-            manifest_path.relative_to(repo_root.resolve())
-        except ValueError as exc:
-            raise ValueError(
-                "confirmatory manifest must stay inside the repository"
-            ) from exc
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        if manifest.get("status") != "sealed":
-            raise ValueError("confirmatory period is not sealed")
-        period = manifest.get("splits", {}).get("test", {}).get("period")
-        if (
-            type(period) is not list
-            or len(period) != 2
-            or not all(isinstance(value, str) for value in period)
-        ):
-            raise ValueError("sealed confirmatory manifest must pin a two-date period")
-        start, end = date.fromisoformat(period[0]), date.fromisoformat(period[1])
-        if start != CONFIRMATORY_START or end < start:
-            raise ValueError(
-                "confirmatory manifest must start on the registered seal date"
-            )
-        return start, end
-    raise ValueError("HK-7245-ORB is not registered")
 
 
 def _default_claim_dir() -> Path:

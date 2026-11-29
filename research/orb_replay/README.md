@@ -86,9 +86,12 @@ The `shadow` period is a fixed 40-valid-session operational experiment. Before
 and first-receipt availability; this path does not evaluate
 signals or P&L. The one final result requires `--finalize-shadow`, exactly 40
 common-complete sessions, a sealed manifest and its single registered look.
-That final look is claimed once before fetching. The first 40 common-complete
-sessions are used; missing sessions are listed separately and never filled with
-zero. The 85-session exploration and any later sealed window are never mixed.
+The final command checks credentials and 40-session readiness first, writes a
+hashed immutable bar snapshot beside the output directory, then claims the look
+before scoring that frozen input. Missing credentials or fewer than 40 valid
+sessions do not consume the look. The first 40 common-complete sessions are
+used; missing sessions are listed separately and never filled with zero. The
+85-session exploration and any later sealed window are never mixed.
 
 The shadow report also compares the first Alpaca SIP ask after the assumed
 entry-bar start and the first SIP bid after 10:00 ET with the bar-assumed prices.
