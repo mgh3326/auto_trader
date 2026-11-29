@@ -30,6 +30,7 @@ READ_ENDPOINTS = frozenset(
             for path in (
                 "/fapi/v1/order",
                 "/fapi/v1/openOrders",
+                "/fapi/v1/openAlgoOrders",
                 "/fapi/v3/positionRisk",
                 "/fapi/v1/income",
                 "/fapi/v1/klines",
@@ -45,6 +46,14 @@ LEVERAGE = 1
 
 class ReadinessError(ValueError):
     """A preflight failure whose message is safe to show to the operator."""
+
+
+class OrderNotSent(ReadinessError):
+    """The transport did not dispatch the order."""
+
+
+class OrderRejected(ReadinessError):
+    """Binance definitively rejected authentication before accepting the order."""
 
 
 @dataclass(frozen=True)
@@ -82,6 +91,8 @@ class ReadinessClient:
         signed: bool = True,
         confirm: bool = False,
         quote_started: float | None = None,
+        quote_time_ms: int | None = None,
+        entry_deadline_ms: int | None = None,
     ) -> object:
         method = "POST" if confirm else "GET"
         if (host, path) not in READ_ENDPOINTS:
@@ -92,7 +103,7 @@ class ReadinessClient:
             or path != "/fapi/v1/order"
             or not signed
         ):
-            raise ReadinessError("send_gate_closed")
+            raise OrderNotSent("send_gate_closed")
         if confirm and (
             fields is None
             or set(fields)
@@ -115,7 +126,7 @@ class ReadinessClient:
             or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", fields["quantity"])
             or Decimal(fields["quantity"]) <= 0
         ):
-            raise ReadinessError("order_shape_invalid")
+            raise OrderNotSent("order_shape_invalid")
         params = urlencode(
             {
                 **(fields or {}),
@@ -143,14 +154,30 @@ class ReadinessClient:
             or url.host != host
             or url.path != path
         ):
-            raise ReadinessError("unexpected_request")
-        if quote_started is not None and not 0 <= time.monotonic() - quote_started <= 2:
-            raise ReadinessError("entry_reference_stale")
+            raise OrderNotSent("unexpected_request")
+        if quote_started is not None:
+            now_ms = time.time_ns() // 1_000_000
+            if (
+                quote_time_ms is None
+                or not 0 <= now_ms - quote_time_ms <= 2000
+                or not 0 <= time.monotonic() - quote_started <= 2
+            ):
+                raise OrderNotSent("entry_reference_stale")
+            if entry_deadline_ms is None or now_ms >= entry_deadline_ms:
+                raise OrderNotSent("entry_expired")
         try:
             response = await self._http.send(request, follow_redirects=False)
             body = response.json()
         except (httpx.HTTPError, ValueError):
             raise ReadinessError("account_read_failed") from None
+        if (
+            confirm
+            and response.status_code == 400
+            and isinstance(body, dict)
+            and type(body.get("code")) is int
+            and body["code"] in {-1021, -1022}
+        ):
+            raise OrderRejected(f"binance_{body['code']}")
         if isinstance(body, dict) and body.get("code") == -2015:
             raise ReadinessError("account_read_failed_minus_2015")
         if not response.is_success or (isinstance(body, dict) and "code" in body):

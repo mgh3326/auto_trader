@@ -1,6 +1,6 @@
 """Append-only Binance USD-M pilot journal (hk 7393)."""
 
-# expand-contract: expand-step 7393
+# expand-contract: contract-step 7393
 
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import JSONB
@@ -26,7 +26,9 @@ def upgrade() -> None:
             server_default=sa.func.now(),
             nullable=False,
         ),
-        sa.CheckConstraint("kind IN ('claim','outcome','kill')", name="kind"),
+        sa.CheckConstraint(
+            "kind IN ('claim','outcome','kill','exit_due')", name="kind"
+        ),
         schema="review",
     )
     op.execute("""

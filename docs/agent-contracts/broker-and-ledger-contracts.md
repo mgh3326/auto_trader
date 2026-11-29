@@ -1476,3 +1476,12 @@ derives the account reference from the account number and application signing
 secret. A unique claim per signal and route protects retries after account
 configuration or signing-secret changes. The CLI addresses one configured
 account per native route.
+
+The runner checks regular and conditional algo orders account-wide. A committed
+exit decision remains due until flat. Each new exit attempt follows terminal
+evidence for prior attempts and a new account position read. Time and expiry
+exits do not depend on historical candles. To recover a claim without sending
+an order, use `reconcile --claim <client-order-id> --confirm`. Only exact
+terminal query-order evidence resolves the claim. A local pre-dispatch refusal
+or an explicit Binance timestamp or signature rejection is recorded separately
+as zero exposure. An ambiguous POST or order lookup remains unresolved.

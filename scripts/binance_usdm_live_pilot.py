@@ -32,6 +32,8 @@ from app.services.brokers.binance.usdm_live_pilot.journal import Journal, open_j
 from app.services.brokers.binance.usdm_live_pilot.readiness import (
     LEVERAGE,
     UNIVERSE,
+    OrderNotSent,
+    OrderRejected,
     ReadinessClient,
     ReadinessError,
 )
@@ -165,14 +167,13 @@ async def stop_touched(
         return price <= limit if held > 0 else price >= limit
 
     if any(
-        bar.close_ts == decision
-        and decision > entered.timestamp() * 1000
+        entered.timestamp() * 1000 < bar.close_ts <= decision
         and crossed(decimal(bar.close_text))
         for bar in bars
     ):
         return True
     end = int(now.timestamp() // 60) * 60_000
-    start = max(end - 1440 * 60_000, int(entered.timestamp() // 60) * 60_000)
+    start = int(entered.timestamp() // 60) * 60_000
     try:
         for cursor in range(start, end, 500 * 60_000):
             stop = min(end, cursor + 500 * 60_000)
@@ -260,8 +261,19 @@ async def send(
     signal: str,
     exit_order: bool,
     quote_started: float | None = None,
+    quote_time_ms: int | None = None,
     reference: Decimal | None = None,
-) -> None:
+    entry_key: str | None = None,
+) -> bool:
+    await journal.check()
+    if not exit_order and (
+        reference is None
+        or qty * reference > ENTRY_CAP / BUFFER
+        or quote_started is None
+        or quote_time_ms is None
+        or dt.datetime.now(dt.UTC) >= EXPIRY
+    ):
+        raise ReadinessError("entry_envelope_changed")
     key = "p4-" + hashlib.sha256(f"{fingerprint}:{signal}".encode()).hexdigest()[:30]
     claim = {
         "key": key,
@@ -273,16 +285,10 @@ async def send(
         "time": dt.datetime.now(dt.UTC).isoformat(),
         "reference": str(reference) if reference is not None else None,
     }
+    if entry_key is not None:
+        claim["entry_key"] = entry_key
     if not await journal.append(f"claim:{key}", "claim", claim):
-        return
-    await journal.check()
-    if not exit_order and (
-        reference is None
-        or qty * reference > ENTRY_CAP / BUFFER
-        or quote_started is None
-        or dt.datetime.now(dt.UTC) >= EXPIRY
-    ):
-        raise ReadinessError("entry_envelope_changed")
+        return False
     fields = {
         "symbol": symbol,
         "side": side,
@@ -294,11 +300,26 @@ async def send(
     }
     try:
         await client.request(
-            ORDER, fields=fields, confirm=True, quote_started=quote_started
+            ORDER,
+            fields=fields,
+            confirm=True,
+            quote_started=quote_started,
+            quote_time_ms=quote_time_ms,
+            entry_deadline_ms=int(EXPIRY.timestamp() * 1000)
+            if not exit_order
+            else None,
         )
+    except (OrderNotSent, OrderRejected) as exc:
+        await journal.append(
+            f"outcome:{key}",
+            "outcome",
+            {"qty": "0", "notional": "0", "overrun": False, "reason": str(exc)},
+        )
+        return isinstance(exc, OrderRejected)
     except ReadinessError:
         pass
     await settle(client, journal, claim)
+    return True
 
 
 def status(events: dict[str, dict]) -> dict:
@@ -361,8 +382,9 @@ async def run_tick(
     positions = holdings(events)
     if state["uncertain"]:
         raise ReadinessError("unresolved_claims")
-    if await read(client, "v1/openOrders") != []:
-        raise ReadinessError("open_orders_present")
+    for path in ("v1/openOrders", "v1/openAlgoOrders"):
+        if await read(client, path) != []:
+            raise ReadinessError("open_orders_present")
     wire_positions = await read(client, "v3/positionRisk")
     if not isinstance(wire_positions, list):
         raise ReadinessError("positions_invalid")
@@ -383,61 +405,87 @@ async def run_tick(
     now = dt.datetime.now(dt.UTC)
     decision = int(now.timestamp() * 1000) // FOUR_HOUR_MS * FOUR_HOUR_MS
     recovered_overrun = state["fill_overruns"] != status(prior_events)["fill_overruns"]
-    for symbol in sorted(UNIVERSE, key=lambda value: (value not in positions, value)):
-        if symbol not in positions and (
-            manage_only
-            or state["killed"]
-            or recovered_overrun
-            or len(positions) >= MAX_POSITIONS
-            or now >= EXPIRY
-        ):
-            continue
-        bars = await signal_bars(client, symbol, decision)
-        trend = momentum_sign(
-            bars, decision_ts=decision, lookback_days=SEAL_LOOKBACK_DAYS
-        )
+
+    def lot_filters(symbol: str) -> dict:
         (market,) = (row for row in info["symbols"] if row["symbol"] == symbol)
-        filters = {row["filterType"]: row for row in market["filters"]}
-        lot = filters["MARKET_LOT_SIZE"]
-        step = decimal(lot["stepSize"])
-        if symbol in positions:
-            held, claim, evidence = positions[symbol]
-            side = "SELL" if held > 0 else "BUY"
-            entered = dt.datetime.fromisoformat(claim["time"])
-            timed_out = now - entered >= dt.timedelta(days=30)
-            if not (
-                trend == side
-                or timed_out
-                or now >= EXPIRY
-                or await stop_touched(
+        return {row["filterType"]: row for row in market["filters"]}
+
+    def mandatory_exit(position: tuple[Decimal, dict, dict]) -> bool:
+        _, claim, _ = position
+        entered = dt.datetime.fromisoformat(claim["time"])
+        return (
+            now >= EXPIRY
+            or now - entered >= dt.timedelta(days=30)
+            or f"exit_due:{claim['key']}" in events
+        )
+
+    for symbol in sorted(
+        positions, key=lambda value: (not mandatory_exit(positions[value]), value)
+    ):
+        held, claim, evidence = positions[symbol]
+        side = "SELL" if held > 0 else "BUY"
+        if not mandatory_exit(positions[symbol]):
+            try:
+                bars = await signal_bars(client, symbol, decision)
+                trend = momentum_sign(
+                    bars, decision_ts=decision, lookback_days=SEAL_LOOKBACK_DAYS
+                )
+                due = trend == side or await stop_touched(
                     client,
                     symbol,
                     held=held,
                     entry=decimal(evidence["avg_price"]),
-                    entered=entered,
+                    entered=dt.datetime.fromisoformat(claim["time"]),
                     now=now,
                     decision=decision,
                     bars=bars,
                 )
-            ):
+            except (ReadinessError, KeyError, TypeError, ValueError, InvalidOperation):
                 continue
-            qty = floor_to_step(abs(held), step)
-            if qty != abs(held):
-                raise ReadinessError("exit_lot_mismatch")
-            await client.check(
-                expected_fingerprint=fingerprint, require_available=False
-            )
-            await send(
-                client,
-                journal,
-                fingerprint,
-                symbol=symbol,
-                side=side,
-                qty=qty,
-                signal=f"exit:{claim['key']}:{decision}:{qty}",
-                exit_order=True,
-            )
-            return  # Reconcile account and journal again before another send.
+            if not due:
+                continue
+        step = decimal(lot_filters(symbol)["MARKET_LOT_SIZE"]["stepSize"])
+        qty = floor_to_step(abs(held), step)
+        if qty != abs(held):
+            raise ReadinessError("exit_lot_mismatch")
+        await client.check(expected_fingerprint=fingerprint, require_available=False)
+        entry_key = claim["key"]
+        await journal.append(
+            f"exit_due:{entry_key}", "exit_due", {"entry_key": entry_key}
+        )
+        attempt = 1 + sum(
+            key.startswith("claim:") and value.get("entry_key") == entry_key
+            for key, value in events.items()
+        )
+        if await send(
+            client,
+            journal,
+            fingerprint,
+            symbol=symbol,
+            side=side,
+            qty=qty,
+            signal=f"exit:{entry_key}:{attempt}",
+            exit_order=True,
+            entry_key=entry_key,
+        ):
+            return
+
+    if (
+        manage_only
+        or state["killed"]
+        or recovered_overrun
+        or len(positions) >= MAX_POSITIONS
+        or now >= EXPIRY
+    ):
+        return
+    for symbol in sorted(UNIVERSE - positions.keys()):
+        bars = await signal_bars(client, symbol, decision)
+        trend = momentum_sign(
+            bars, decision_ts=decision, lookback_days=SEAL_LOOKBACK_DAYS
+        )
+        filters = lot_filters(symbol)
+        lot = filters["MARKET_LOT_SIZE"]
+        step = decimal(lot["stepSize"])
         sigma = realized_vol_annual(bars, decision_ts=decision)
         if trend is None or sigma is None:
             continue
@@ -463,7 +511,7 @@ async def run_tick(
             <= account.available_usdt
         ):
             continue
-        await send(
+        if await send(
             client,
             journal,
             fingerprint,
@@ -473,12 +521,28 @@ async def run_tick(
             signal=f"entry:{symbol}:{decision}",
             exit_order=False,
             quote_started=quote_started,
+            quote_time_ms=quote["time"],
             reference=price,
-        )
-        return  # One send at most per manual invocation.
+        ):
+            return  # One send at most per manual invocation.
 
 
-async def execute(command: str, settings: PilotSettings) -> None:
+async def recover_claim(
+    client: ReadinessClient, journal: Journal, claim_key: str
+) -> None:
+    events = await journal.events()
+    claim = events.get(f"claim:{claim_key}")
+    if claim is None:
+        raise ReadinessError("unknown_claim")
+    if f"outcome:{claim_key}" not in events and not await settle(
+        client, journal, claim
+    ):
+        raise ReadinessError("claim_still_unresolved")
+
+
+async def execute(
+    command: str, settings: PilotSettings, claim_key: str | None = None
+) -> None:
     key = settings.key.get_secret_value()
     secret = settings.secret.get_secret_value()
     if not key.strip() or not secret.strip():
@@ -499,9 +563,15 @@ async def execute(command: str, settings: PilotSettings) -> None:
                         expected_fingerprint=settings.fingerprint,
                         require_available=False,
                     )
-                    await run_tick(
-                        client, journal, settings, manage_only=command == "manage-only"
-                    )
+                    if claim_key is not None:
+                        await recover_claim(client, journal, claim_key)
+                    else:
+                        await run_tick(
+                            client,
+                            journal,
+                            settings,
+                            manage_only=command == "manage-only",
+                        )
                 finally:
                     await client.aclose()
             print(json.dumps(status(await journal.events()), sort_keys=True))
@@ -517,16 +587,20 @@ async def execute(command: str, settings: PilotSettings) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "command", choices=("readiness", "run-once", "manage-only", "status", "kill")
+        "command",
+        choices=("readiness", "run-once", "manage-only", "status", "kill", "reconcile"),
     )
     parser.add_argument("--confirm", action="store_true")
+    parser.add_argument("--claim")
     args = parser.parse_args()
+    if (args.command == "reconcile") != bool(args.claim):
+        parser.error("--claim is required for reconcile")
     if os.environ.get("BINANCE_USDM_LIVE_PILOT_ENABLED") != "true" or not args.confirm:
         print("REFUSED: requires BINANCE_USDM_LIVE_PILOT_ENABLED=true and --confirm")
         return 2
     try:
         assert_limits_locked()
-        asyncio.run(execute(args.command, PilotSettings(_env_file=None)))
+        asyncio.run(execute(args.command, PilotSettings(_env_file=None), args.claim))
     except ValidationError:
         print("REFUSED: invalid pilot settings")
         return 2
