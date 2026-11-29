@@ -25,6 +25,7 @@ from typing import Any
 from app.services.brokers.kis.circuit_breaker import KISCircuitOpen
 from app.services.brokers.kis.futures_read import FuturesRead
 from app.services.brokers.kis.pre_send import PreSendFreshnessError
+from app.services.brokers.kis.send_outcome import OrderSendOutcomeTracker
 from app.services.brokers.kis.vts_distributed_gate import DistributedGateUnavailable
 from app.services.kis_futures_mock import constants as C  # noqa: N812
 
@@ -140,7 +141,7 @@ class FuturesOrders:
 
     async def _post(
         self, path: str, tr: str, body: dict[str, str], api_name: str
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any] | None:
         _enabled()
         if (
             not getattr(self._parent, "_is_mock_client", False)
@@ -156,6 +157,7 @@ class FuturesOrders:
             "authorization": f"Bearer {self._parent._settings.kis_access_token}",
             "tr_id": tr,
         }
+        send_outcome = OrderSendOutcomeTracker()
         try:
             data = await self._parent._request_with_rate_limit(
                 "POST",
@@ -168,12 +170,16 @@ class FuturesOrders:
                 # 주문은 절대 다시 POST 하지 않는다 (ROB-645).
                 retry_request_errors=False,
                 max_retries_override=0,
+                send_outcome=send_outcome,
             )
         except _PRE_DISPATCH_TYPES as exc:
             raise FuturesPreDispatchError(type(exc).__name__) from exc
         if not isinstance(data, dict):
             raise RuntimeError("futures mock order response is not an object")
-        return data
+        # The shared parser can return an HTTP 500 body and defaults a missing
+        # status to 200. Only the observed wire status can qualify this body.
+        status = (send_outcome.protocol_evidence or {}).get("status_code")
+        return data if type(status) is int and 200 <= status < 300 else None
 
     async def place(
         self,
@@ -183,7 +189,7 @@ class FuturesOrders:
         side: str,
         quantity: int,
         price: Decimal,
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any] | None:
         """지정가 1건. 호출자가 닫힌 상품·상한·가드를 이미 판정했어야 한다."""
         if side not in C.SLL_BUY_DVSN or quantity != 1 or price <= 0:
             raise FuturesPreDispatchError("order_shape")
@@ -201,7 +207,9 @@ class FuturesOrders:
         }
         return await self._post(C.ORDER_PATH, C.TR_PLACE, body, "futures_place_order")
 
-    async def cancel(self, *, account: str, original_order_no: str) -> dict[str, Any]:
+    async def cancel(
+        self, *, account: str, original_order_no: str
+    ) -> dict[str, Any] | None:
         """원주문 전량 취소. 원주문 번호는 호출자가 자기 원장에서 가져온다."""
         if not original_order_no or not original_order_no.isascii():
             raise FuturesPreDispatchError("order_shape")

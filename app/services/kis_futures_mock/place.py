@@ -192,8 +192,7 @@ def classify_response(
         and isinstance(rt_cd, str)
         and _FAILURE_RT_CD.fullmatch(rt_cd)
     ):
-        # Only a text code proves a rejection. The transport passes an HTTP 500
-        # body on without its status, so a number is not taken as new evidence.
+        # The futures transport only forwards bodies with observed HTTP 2xx status.
         msg_cd = response.get("msg_cd")
         if isinstance(msg_cd, str) and msg_cd.strip():
             return "rejected", None
