@@ -1520,6 +1520,10 @@ class Settings(BaseSettings):
     us_top_stocks_min_market_cap: float = 2_000_000_000
     us_top_stocks_min_turnover: float = 1_000_000
 
+    BITHUMB_API_KEY: SecretStr | None = None
+    BITHUMB_API_SECRET: SecretStr | None = None
+    BITHUMB_LIVE_PILOT_ENABLED: str = "false"
+
     # Naver Remote-Debug Audit (ROB-323)
     remote_debug_audit_enabled: bool = False
 
