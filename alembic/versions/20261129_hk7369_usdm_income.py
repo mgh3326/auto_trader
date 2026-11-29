@@ -21,7 +21,13 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "20261129_hk7369_usdm_income"
-down_revision: str | Sequence[str] | None = "20261129_hk7326_dbsec_md"
+# origin/main forked at hk7314: hk7326_dbsec_md and hk7360_us_pfwd are sibling
+# heads. Depending on both keeps this revision the single head until main
+# consolidates the fork; the tuple resolves either way it is repaired.
+down_revision: str | Sequence[str] | None = (
+    "20261129_hk7326_dbsec_md",
+    "20261129_hk7360_us_pfwd",
+)
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
