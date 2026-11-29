@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Mapping, Sequence
-from datetime import date, datetime
+from datetime import date, datetime, time
 from decimal import Decimal, InvalidOperation
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -63,17 +63,40 @@ def load_credentials(environ: Mapping[str, str] | None = None) -> tuple[str, str
     return key_id, secret
 
 
-def session_window_utc(session_date: date) -> tuple[str, str]:
-    """RFC 3339 UTC bounds for 09:30 ET to 10:01 ET on ``session_date``.
+def session_window_utc(
+    session_date: date,
+    *,
+    start_et: time = time(9, 30),
+    end_et: time = time(10, 1),
+) -> tuple[str, str]:
+    """Return RFC 3339 UTC bounds for an ET minute-bar window.
 
-    The end is one minute past the 10:00 exit bar; the engine filters the window
-    itself, so the request bounds are only a fetch hint.
+    Bounds select bar start timestamps in ``[start_et, end_et)``. The ORB
+    default remains 09:30–10:01 ET, which includes the 10:00 exit bar. A close
+    window ending at 16:00 ET includes starts through 15:59.
     """
+    for name, value in (("start_et", start_et), ("end_et", end_et)):
+        if not isinstance(value, time) or value.tzinfo is not None:
+            raise ValueError(f"{name} must be a naive ET time")
+        if value.second or value.microsecond:
+            raise ValueError(f"{name} must be on a whole minute")
+    if start_et >= end_et:
+        raise ValueError("start_et must be before end_et")
     start = datetime(
-        session_date.year, session_date.month, session_date.day, 9, 30, tzinfo=ET
+        session_date.year,
+        session_date.month,
+        session_date.day,
+        start_et.hour,
+        start_et.minute,
+        tzinfo=ET,
     )
     end = datetime(
-        session_date.year, session_date.month, session_date.day, 10, 1, tzinfo=ET
+        session_date.year,
+        session_date.month,
+        session_date.day,
+        end_et.hour,
+        end_et.minute,
+        tzinfo=ET,
     )
     fmt = "%Y-%m-%dT%H:%M:%SZ"
     return start.astimezone(_UTC).strftime(fmt), end.astimezone(_UTC).strftime(fmt)
@@ -134,11 +157,13 @@ def fetch_session_bars(
     session_date: date,
     key_id: str,
     secret: str,
+    start_et: time = time(9, 30),
+    end_et: time = time(10, 1),
 ) -> dict[str, list[Bar]]:
     """All 1-minute SIP bars for each symbol on one session, paged to the end."""
     if not symbols:
         raise ValueError("at least one symbol is required")
-    start, end = session_window_utc(session_date)
+    start, end = session_window_utc(session_date, start_et=start_et, end_et=end_et)
     params: dict[str, str] = {
         "symbols": ",".join(symbols),
         "timeframe": "1Min",

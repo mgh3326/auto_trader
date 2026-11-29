@@ -1,0 +1,121 @@
+{
+  "manifest_format": "experiment-manifest/v1",
+  "hypothesis_id": "HK-7323-us-close-momentum",
+  "version": 6,
+  "title": "US regular-session close momentum from prior close to 15:30 ET",
+  "status": "sealed",
+  "question": "On the survivor-biased AT SPY/QQQ sample, does the previous regular close to 15:30 ET return predict the 15:30 open to 16:00 ET return, and is the directional association stronger on predeclared large-move days?",
+  "markets": [
+    "us"
+  ],
+  "hashes": {
+    "preregistration_text": "docs/research/7323-us-close-momentum.md",
+    "dataset": "Alpaca SIP 1-minute raw bars, SPY and QQQ, XNYS regular session, 2016-01-04 through 2024-12-31; fetched after merge by the design session; output remains outside the repository",
+    "code_sha256": "4dce3321e069ee862a66544faea150c5faf5a5a0222f235cacda8dc524cfcf5c",
+    "leveraged_etf_aum_condition": "not present in the authorized AT corpus; omitted from this registered version. A later inclusion requires a new manifest version before any look.",
+    "code_hash_method": "SHA-256 over sorted relative path + NUL + bytes + NUL for research/orb_replay/fetch.py and research/us_close_momentum/*.py"
+  },
+  "features": [
+    {
+      "name": "prior_close_to_1530_return",
+      "available_at": "15:30 ET, using the 15:30 minute bar open and the prior XNYS session's final regular-session bar close; require the full 15:00-15:59 bar set on both sessions, otherwise UNKNOWN",
+      "source": "Alpaca SIP raw 1-minute OHLCV, fetched through research.orb_replay.fetch; no other provider"
+    },
+    {
+      "name": "large_move_flag",
+      "available_at": "15:30 ET, computed from prior_close_to_1530_return",
+      "source": "absolute prior_close_to_1530_return >= 1.00%; fixed threshold, not fitted"
+    }
+  ],
+  "labels": [
+    {
+      "name": "return_1530_to_1600",
+      "definition": "15:59 minute bar close divided by the 15:30 minute bar open minus 1; the 15:30 open is the decision-time price and the 15:59 bar closes at 16:00 ET; require all 30 bars starting 15:30..15:59, otherwise UNKNOWN",
+      "horizon_sessions": 1
+    }
+  ],
+  "calendar": {
+    "us": "XNYS"
+  },
+  "splits": {
+    "scheme": "2016-01-04 through 2024-12-31 is exploration only. No tuning or test-window claim; report descriptive results only. Every symbol uses the same XNYS session dates. The previous close is taken from the prior XNYS session's captured close-window bars; any missing/early-close prior session makes the feature UNKNOWN. 2025+ is sealed and is never read in this task.",
+    "rules_doc": "docs/research/experiment-split-leakage-rules.md",
+    "purge_sessions": 1,
+    "gap_sessions": 5,
+    "folds": [
+      {
+        "train": [
+          "2016-01-04",
+          "2019-12-23"
+        ],
+        "validate": [
+          "2020-01-02",
+          "2024-12-31"
+        ]
+      }
+    ],
+    "test": {
+      "kind": "sealed_period",
+      "period": [
+        "2025-01-02",
+        "2025-12-31"
+      ],
+      "exposure_audit": "This task reads only the named AT Alpaca SIP corpus for 2016-2024. Existing exposure outside the repository is unknown; therefore 2025+ remains sealed and untouched.",
+      "seal_rule": "No 2025+ row may be fetched, read, summarized, plotted, or used for feature decisions in this task. Any later test requires a separately frozen implementation and registry test_looks entry with k incremented before opening any test row."
+    }
+  },
+  "candidate_policies": [
+    {
+      "id": "A_price_only",
+      "description": "For each complete day, take the sign of the previous-close-to-15:30 return (long if positive, short if negative) and hold from the 15:30 open to the 15:59 close. A zero feature is a non-entry. Research simulation only; no order or fill claim."
+    },
+    {
+      "id": "B_price_plus_rebalance_condition",
+      "description": "Condition A on public leveraged-ETF AUM-derived rebalance direction only if that field is already available with point-in-time provenance in authorized AT data before the first look. It is absent from the registered corpus and is omitted in this version; absence is UNKNOWN, never false or zero."
+    },
+    {
+      "id": "C_matched_price_filter",
+      "description": "Price-only filter calibrated on a predeclared calibration slice to match B's active-session count and directional exposure, then frozen for the exploration slice. Because B's AUM condition is omitted in this version, C is also NOT EVALUATED; do not fabricate a threshold or treat missing B activity as zero."
+    }
+  ],
+  "costs_fills": {
+    "cost_table": "0, 2, and 5 basis points round trip, subtracted from each entered session's directional return; same costs for every evaluated candidate",
+    "fill_models": [
+      "diagnostic price mark at the 15:30 bar open and 15:59 bar close; no broker fill or capacity claim"
+    ]
+  },
+  "tuning_budget": {
+    "max_configurations": 1,
+    "search": "none; fixed 15:30 decision, 16:00 close, 1.00% large-move threshold and 0/2/5 bp costs"
+  },
+  "seeds": [
+    7323
+  ],
+  "metrics": {
+    "primary": "mean directional return in basis points per complete entered session for A, net of each fixed cost; descriptive only",
+    "secondary": [
+      "complete and incomplete session counts by symbol and reason",
+      "non-entry days",
+      "directional hit rate",
+      "mean directional return on >=1.00% large-move days",
+      "paired SPY/QQQ date coverage"
+    ],
+    "family": [
+      "A price-only directional momentum on SPY and QQQ",
+      "large-move subset of A"
+    ],
+    "alpha": "descriptive; no significance threshold",
+    "delta_min": "0"
+  },
+  "stopping_rules": [
+    "Do not read any 2025+ data.",
+    "Missing bars, missing previous close, and early-close prior sessions are UNKNOWN and excluded with explicit reasons; never forward-fill or convert to zero.",
+    "A/B/C results are reported separately; B and C remain NOT EVALUATED when the public AUM condition is unavailable.",
+    "Report results only for this two-symbol survivor-biased AT sample; Quantus and TradingView are references, never verdict evidence.",
+    "No orders, live or paper execution, or scheduler registration."
+  ],
+  "cumulative_k": {
+    "prior_k": 0,
+    "source": "registry"
+  }
+}

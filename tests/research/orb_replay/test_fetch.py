@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, time
 from decimal import Decimal
 from urllib.parse import parse_qs, urlsplit
 
@@ -47,6 +47,19 @@ def _fetch(handler, symbols=("NVDA", "QQQ")) -> dict:
         )
 
 
+def _fetch_window(handler, *, start_et: time, end_et: time) -> dict:
+    with _client(handler) as client:
+        return fetch_session_bars(
+            client,
+            symbols=("SPY", "QQQ"),
+            session_date=DAY,
+            key_id=KEY,
+            secret=SECRET,
+            start_et=start_et,
+            end_et=end_et,
+        )
+
+
 def test_pages_follow_next_page_token_and_send_the_contract_params() -> None:
     seen: list[dict[str, list[str]]] = []
 
@@ -79,6 +92,8 @@ def test_pages_follow_next_page_token_and_send_the_contract_params() -> None:
     assert first["adjustment"] == ["raw"]
     assert first["timeframe"] == ["1Min"]
     assert first["symbols"] == ["NVDA,QQQ"]
+    assert first["start"] == ["2026-06-01T13:30:00Z"]
+    assert first["end"] == ["2026-06-01T14:01:00Z"]
     assert len(result["NVDA"]) == 2
     assert [bar.start.strftime("%H:%M") for bar in result["NVDA"]] == ["09:30", "09:31"]
     assert len(result["QQQ"]) == 1
@@ -165,6 +180,43 @@ def test_session_window_is_utc_and_follows_daylight_time() -> None:
 
     assert summer == ("2026-06-01T13:30:00Z", "2026-06-01T14:01:00Z")
     assert winter == ("2026-11-02T14:30:00Z", "2026-11-02T15:01:00Z")
+
+
+def test_close_window_is_half_open_and_follows_daylight_time() -> None:
+    summer = session_window_utc(date(2026, 6, 1), start_et=time(15), end_et=time(16))
+    winter = session_window_utc(date(2026, 11, 2), start_et=time(15), end_et=time(16))
+
+    assert summer == ("2026-06-01T19:00:00Z", "2026-06-01T20:00:00Z")
+    assert winter == ("2026-11-02T20:00:00Z", "2026-11-02T21:00:00Z")
+
+
+def test_close_window_is_passed_to_alpaca_without_changing_feed() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        params = parse_qs(urlsplit(str(request.url)).query)
+        assert params["start"] == ["2026-06-01T19:00:00Z"]
+        assert params["end"] == ["2026-06-01T20:00:00Z"]
+        assert params["feed"] == ["sip"]
+        assert params["adjustment"] == ["raw"]
+        assert params["timeframe"] == ["1Min"]
+        return httpx.Response(200, json={"bars": {}, "next_page_token": None})
+
+    assert _fetch_window(handler, start_et=time(15), end_et=time(16)) == {
+        "SPY": [],
+        "QQQ": [],
+    }
+
+
+@pytest.mark.parametrize(
+    ("start_et", "end_et"),
+    [
+        (time(16), time(15)),
+        (time(15, 0, 1), time(16)),
+        (time(15, tzinfo=ET), time(16)),
+    ],
+)
+def test_session_window_rejects_invalid_et_bounds(start_et, end_et) -> None:
+    with pytest.raises(ValueError):
+        session_window_utc(DAY, start_et=start_et, end_et=end_et)
 
 
 def test_only_the_allowed_host_is_reachable() -> None:

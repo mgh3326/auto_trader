@@ -163,6 +163,8 @@ def test_remaining_surface_matches_audit_and_reviewed_exceptions(monkeypatch):
     expected["default"].update({"get_kr_flow_signals", "get_kr_investor_rankings"})
     # hk 7203: anonymous TradingView US peers and option IV reads (DEFAULT only).
     expected["default"].update({"get_us_option_iv", "get_us_peers"})
+    # hk 7356: default-off Upbit watch-vs-executable candidate snapshot.
+    expected["default"].add("get_upbit_exec_candidates")
     # hk 6751: default-off KR daily plan storage and publication.
     expected["default"].update(
         {

@@ -1,0 +1,137 @@
+{
+  "manifest_format": "experiment-manifest/v1",
+  "hypothesis_id": "hk-7339-us-etf-taa",
+  "version": 1,
+  "title": "US ETF monthly tactical allocation replication: HAA balanced, HAA simple, BAA-G12, DAA against SPY and 60/40",
+  "question": "Does any of the four rules, replicated from its hk 7339 rule text with next-session fills and 30 bp costs, beat passive SPY in CAGR over 2021-01-04 to 2024-12-31?",
+  "status": "sealed",
+  "markets": [
+    "us"
+  ],
+  "hashes": {
+    "rule_text": "hk doc results/2026-11-29/at-m1-quantus-details; body sha256 1e23134ae0971756814893335cff1181028352bd048391a10da1014e54755e2c",
+    "code_sha": "fa73d578cc3b4694a5d6a4300006fe0ac69a3fd2",
+    "data_spec_sha256": "07a3977c3f612813f296b5f43ca89200161d30ee75567d99cfdc54e446c419f4",
+    "data": "yfinance download auto_adjust=True, Close; 19 tickers listed in research/us_etf_taa/data.py SPEC; raw files outside the repository; the fetch file sha256 and fetch time are recorded in the report",
+    "papers": "SSRN 4346906 (HAA), SSRN 4166845 (BAA-G12), SSRN 3212862 (DAA) cited by the rule text; primary papers not retrieved; secondary cross-check only, see research/us_etf_taa/README.md"
+  },
+  "features": [
+    {
+      "name": "month-end adjusted close",
+      "available_at": "close of the last trading session of each month, known at that close",
+      "source": "yfinance auto_adjust=True Close"
+    },
+    {
+      "name": "signal-session adjusted close",
+      "available_at": "close of the signal session: last trading session of the month (primary) or two sessions before it (sensitivity)",
+      "source": "yfinance auto_adjust=True Close"
+    }
+  ],
+  "labels": [
+    {
+      "name": "monthly holding return net of cost",
+      "definition": "NAV change from the trade session close to the next trade session close, truncated at the window end, net of bp costs on traded notional",
+      "horizon_sessions": 23
+    }
+  ],
+  "calendar": {
+    "us": "XNYS"
+  },
+  "splits": {
+    "scheme": "no fitting: one fixed configuration per rule; the 2008-08-01 to 2020-12-31 exploration is descriptive only (train span 2008-2014 and validate span 2015-2020 hold no fitted parameter); test window opened after this manifest is registered",
+    "rules_doc": "docs/research/experiment-split-leakage-rules.md",
+    "purge_sessions": 23,
+    "gap_sessions": 23,
+    "folds": [
+      {
+        "train": [
+          "2008-08-01",
+          "2014-12-31"
+        ],
+        "validate": [
+          "2015-01-01",
+          "2020-12-31"
+        ]
+      }
+    ],
+    "test": {
+      "kind": "sealed_period",
+      "period": [
+        "2021-01-01",
+        "2024-12-31"
+      ],
+      "exposure_audit": "the 2021-2024 window is not used by any earlier experiment in this repository for these ETFs; the exploration run reads prices only up to 2020-12-31 by slicing before computation",
+      "seal_rule": "any change to a rule, the ticker sets, the cost table, the windows or the signal definition is a new manifest version and a new look"
+    }
+  },
+  "candidate_policies": [
+    {
+      "id": "haa-balanced",
+      "description": "HAA balanced, Quantus rule text: TIP canary, top 4 of 8, defense max(BIL, IEF)"
+    },
+    {
+      "id": "haa-simple",
+      "description": "HAA simple: TIP and SPY canary, 100% SPY else max(BIL, IEF)"
+    },
+    {
+      "id": "baa-g12",
+      "description": "BAA-G12: 13612W canaries SPY, VWO, VEA, BND; top 6 of 12 attack; top 3 of 7 defense with BIL swap"
+    },
+    {
+      "id": "daa",
+      "description": "DAA: 13612W canaries VWO, BND; 0/50/100% defense; top 6 of 12 risk assets"
+    },
+    {
+      "id": "spy-passive",
+      "description": "control: 100% SPY, monthly rebalance"
+    },
+    {
+      "id": "60-40-spy-ief",
+      "description": "control: 60% SPY, 40% IEF, monthly rebalance"
+    }
+  ],
+  "costs_fills": {
+    "cost_table": "30 bp primary and 10 bp secondary per traded notional; pre-trade value basis; initial purchase costed",
+    "fill_models": [
+      "next trade session close after the signal session; no same-bar fill",
+      "between trades holdings drift with prices; no intraday or slippage beyond the bp cost"
+    ]
+  },
+  "tuning_budget": {
+    "max_configurations": 8,
+    "search": "none",
+    "notes": "four rules, each at two declared signal days: month-end (primary) and two sessions early (reported variant); no parameter is selected from data"
+  },
+  "seeds": [
+    7339
+  ],
+  "metrics": {
+    "primary": "test-window CAGR at 30 bp minus SPY passive CAGR at 30 bp, same window and engine; a rule passes if the difference is greater than delta_min",
+    "secondary": [
+      "CAGR at 10 bp",
+      "max drawdown",
+      "worst calendar year",
+      "turnover (sum of absolute weight changes, buys plus sells, per year)",
+      "excess CAGR over 60/40 SPY/IEF at 30 bp",
+      "signal-day variant (two sessions before month-end) excess and CAGR"
+    ],
+    "family": [
+      "haa-balanced",
+      "haa-simple",
+      "baa-g12",
+      "daa"
+    ],
+    "alpha": "0.05 (descriptive; the decision uses the point estimate against delta_min, no p-value)",
+    "delta_min": "0.0"
+  },
+  "stopping_rules": [
+    "one test look for all four rules and both benchmarks; no re-run with a changed rule or cost after reading the test result",
+    "a missing price after inception in the test window suspends the affected rule for that window; no proxy is used",
+    "any change to rule text, universe, cost, window or signal definition is a new manifest version and a new look",
+    "no broker, database, credential, order or scheduler action belongs to this hypothesis"
+  ],
+  "cumulative_k": {
+    "prior_k": 0,
+    "source": "registry"
+  }
+}

@@ -37,6 +37,7 @@ def _upgrade(sync_conn) -> None:
         for path in (
             "20261129_hk7246_upbit_squeeze_shadow.py",
             "20261129_hk7266_squeeze_timing.py",
+            "20261129_hk7303_squeeze_v4.py",
         ):
             runpy.run_path(str(VERSIONS / path))["upgrade"]()
 
@@ -140,6 +141,48 @@ async def test_admission_stamps_after_commit_and_rejects_a_delayed_commit(
         )
     ).one()
     assert tuple(receipt) == (admitted, deadline + MINUTE)
+
+
+async def test_v4_window_admits_receipts_after_the_v3_end(timing_session):
+    # Between 2027-01-24 (manifest v3 end) and 2027-02-01 (manifest v4 end).
+    late_open = datetime(2027, 1, 25, 12, tzinfo=UTC)
+    deadline = late_open + BAR
+    await _set_clock(timing_session, recorder.EARLIEST_START)
+    await recorder.activate(timing_session)
+    await _set_clock(timing_session, deadline)
+    await writer.insert_bar(timing_session, _decision(late_open))
+    await timing_session.commit()
+    await _set_clock(timing_session, deadline + timedelta(seconds=1))
+    await writer.admit_committed(timing_session, markets=[MARKET])
+    assert (
+        await timing_session.execute(text(f"SELECT count(*) FROM {ADMISSIONS}"))
+    ).scalar_one() == 1
+
+
+async def test_v4_admissions_table_still_rejects_out_of_slot_receipts(timing_session):
+    await _set_clock(timing_session, recorder.EARLIEST_START)
+    await recorder.activate(timing_session)
+    await _set_clock(timing_session, OPENED + 2 * BAR)
+    await writer.insert_bar(timing_session, _decision(OPENED))
+    await timing_session.commit()
+    # 45 minutes after the bar opened is outside its 15-minute receipt slot
+    # [open+15m, open+30m); only the bar-timing clause can reject it.
+    late = OPENED + 3 * BAR
+    with pytest.raises(DBAPIError, match="check constraint"):
+        async with timing_session.begin_nested():
+            await timing_session.execute(
+                text(f"""
+                INSERT INTO {ADMISSIONS} (
+                    market, bar_open_at, received_at, label_start_at, is_release
+                ) VALUES (:market, :opened, :late, :label, false)
+            """),
+                {
+                    "market": MARKET,
+                    "opened": OPENED,
+                    "late": late,
+                    "label": late,
+                },
+            )
 
 
 async def test_late_decision_cannot_enter_earlier_label(timing_session):
@@ -387,10 +430,21 @@ async def test_activation_receipt_survives_retry_and_rejects_mutation(timing_ses
             await timing_session.execute(text(f"DELETE FROM {activation}"))
 
 
+async def test_activation_at_the_v4_cutoff_is_inclusive(timing_session):
+    await _set_clock(timing_session, recorder.ACTIVATION_CUTOFF)
+    report = await recorder.activate(timing_session)
+    assert recorder.operational_summary(report)["status"] == "ok"
+    assert (
+        await timing_session.execute(
+            text("SELECT activated_at FROM research.upbit_squeeze_shadow_activation")
+        )
+    ).scalar_one() == recorder.ACTIVATION_CUTOFF
+
+
 async def test_late_activation_refuses_collection_and_closes_without_a_look(
     timing_session,
 ):
-    await _set_clock(timing_session, recorder.EARLIEST_START + MINUTE)
+    await _set_clock(timing_session, recorder.ACTIVATION_CUTOFF + MINUTE)
     report = await recorder.activate(timing_session)
     assert recorder.operational_summary(report)["error"] == "activation_cutoff_missed"
     await _set_clock(timing_session, recorder.WINDOW_END)

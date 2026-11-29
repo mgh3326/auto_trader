@@ -672,6 +672,26 @@ _KIWOOM_MOCK_ACCOUNT_MODE = "kiwoom_mock"
 _KIWOOM_MOCK_US_ACCOUNT_MODE = "kiwoom_mock_us"
 
 
+def _kiwoom_sleeve_kwargs(group: Any, rung: Any) -> dict[str, Any]:
+    """hk 5421: the sleeve a Kiwoom mock rung is sent for, and the rung itself.
+
+    Only the Kiwoom mock adapters read these: the place path checks the
+    sleeve's exit quantity and budget on the shared account, excluding the
+    rung being sent from the sleeve's open orders. Every other account mode
+    gets nothing, so its submit call is unchanged.
+    """
+    if group.account_mode not in {
+        _KIWOOM_MOCK_ACCOUNT_MODE,
+        _KIWOOM_MOCK_US_ACCOUNT_MODE,
+    }:
+        return {}
+    sleeve_id = getattr(group, "sleeve_id", None)
+    rung_id = getattr(rung, "id", None)
+    if sleeve_id is None or rung_id is None:
+        return {}
+    return {"sleeve_id": int(sleeve_id), "sleeve_rung_id": int(rung_id)}
+
+
 def _kiwoom_mock_refusal(error_code: str, message: str) -> dict[str, Any]:
     """Pre-send refusal in the shape ``_classify_submit`` reads."""
     return {
@@ -806,6 +826,8 @@ async def _place_kiwoom_mock_proposal_order(
         rung=kwargs.get("rung"),
         correlation_id=kwargs.get("correlation_id"),
         pre_send_hook=kwargs.get("pre_send_hook"),
+        sleeve_id=kwargs.get("sleeve_id"),
+        sleeve_rung_id=kwargs.get("sleeve_rung_id"),
     )
     if dry_run:
         return _adapt_kiwoom_preview_response(response)
@@ -880,6 +902,8 @@ async def _place_kiwoom_mock_us_proposal_order(
         rung=kwargs.get("rung"),
         correlation_id=kwargs.get("correlation_id"),
         pre_send_hook=kwargs.get("pre_send_hook"),
+        sleeve_id=kwargs.get("sleeve_id"),
+        sleeve_rung_id=kwargs.get("sleeve_rung_id"),
     )
     if dry_run:
         return response
@@ -1243,6 +1267,15 @@ async def preview_loss_cut_confirmation(
 def _default_correlation_mint(
     *, group: OrderProposal, rung: OrderProposalRung, now: datetime
 ) -> str:
+    discriminator: int | str = rung.rung_index
+    if _kiwoom_sleeve_kwargs(group, rung).get("sleeve_rung_id") is not None:
+        # hk 5421: a sleeve rung on a shared Kiwoom mock account names itself,
+        # matching the send key the place path builds for it.
+        from app.services.strategy_sleeves.shared_account import (
+            sleeve_rung_discriminator,
+        )
+
+        discriminator = sleeve_rung_discriminator(rung.rung_index, rung.id)
     return live_correlation_id(
         account_scope=group.account_mode,
         symbol=group.symbol,
@@ -1250,7 +1283,7 @@ def _default_correlation_mint(
         price=rung.limit_price if rung.limit_price is not None else Decimal("0"),
         quantity=rung.quantity,
         kst_trade_day=now_kst().strftime("%Y-%m-%d"),
-        rung=rung.rung_index,
+        rung=discriminator,
     )
 
 
@@ -1881,6 +1914,7 @@ async def _revalidate_place_rung(
                         if parking_sell_ctx is not None
                         else {}
                     ),
+                    **_kiwoom_sleeve_kwargs(group, rung),
                 )
             )
     except Exception as exc:  # noqa: BLE001 - broker call; ambiguous, not a void

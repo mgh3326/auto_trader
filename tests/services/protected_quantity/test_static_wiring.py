@@ -212,11 +212,13 @@ _CALLER_CLASSIFICATION = {
         "mock_only",
         1,
     ),
-    "app/services/kiwoom_mock_place.py:place_kiwoom_mock_order._post:place_sell_order": (
+    # hk 5421: the send closures live in the tails a confirmed place runs
+    # under the shared-account lock; the senders themselves are unchanged.
+    "app/services/kiwoom_mock_place.py:_kr_after_signal._post:place_sell_order": (
         "mock_only",
         1,
     ),
-    "app/services/kiwoom_mock_place.py:place_kiwoom_mock_us_order._post:place_sell_order": (
+    "app/services/kiwoom_mock_place.py:_us_after_signal._post:place_sell_order": (
         "mock_only",
         1,
     ),

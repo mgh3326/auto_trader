@@ -109,7 +109,7 @@ def _parser() -> argparse.ArgumentParser:
     create.add_argument(
         "--account-mode",
         required=True,
-        choices=["kis_live", "toss_live", "upbit", "kiwoom_mock"],
+        choices=["kis_live", "toss_live", "upbit", "kiwoom_mock", "kiwoom_mock_us"],
     )
     create.add_argument(
         "--market", required=True, choices=["equity_kr", "equity_us", "crypto"]

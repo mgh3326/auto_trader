@@ -1,7 +1,7 @@
 {
   "manifest_format": "experiment-manifest/v1",
   "hypothesis_id": "HK-7246-upbit-squeeze",
-  "version": 3,
+  "version": 5,
   "title": "Upbit KRW-BTC 15m squeeze release and next-hour realized variance",
   "status": "sealed",
   "question": "After a timely confirmed BB(20,2) squeeze release (ON to OFF) on Upbit KRW-BTC 15-minute bars, is 60-minute realized variance starting at the first full minute after the post-commit decision receipt larger than matched controls? This is direction-neutral and does not imply tradable return.",
@@ -9,7 +9,10 @@
   "hashes": {
     "rules": "app/services/upbit_squeeze_shadow/rules.py",
     "forward_window_start": "max(2026-11-29T00:00:00Z, independent activation receipt)",
-    "exploratory_markets": "KRW-ETH and KRW-XRP are exploratory and excluded from the registered hypothesis"
+    "exploratory_markets": "KRW-ETH and KRW-XRP are exploratory and excluded from the registered hypothesis",
+    "activation_cutoff": "2026-12-01T00:00:00Z",
+    "decision_ref": "hk:doc/decision/2026-11-29/at-7303-squeeze-v4-registration",
+    "supersedes": "version 3 (canonical sha256 a456587d11a47da48922bef0134c1c76ee398c5d398727febdecd3dc112b4dd2), version 4 (canonical sha256 58820aa80bb8887218ea977535aa46417cfdbdb274250735e76479e35aa9e108): its activation cutoff 2026-11-29T00:00:00Z passed with no activation receipt and no sample collected; v4 changes only the activation cutoff and the exclusive window end"
   },
   "features": [
     {"name": "squeeze_state", "available_at": "after a complete 15-minute bar is received; any missing 1-minute candle makes the 15-minute state UNKNOWN", "source": "Upbit 1-minute candles stored in public.crypto_candles_1m"},
@@ -28,14 +31,14 @@
     "folds": [],
     "test": {
       "kind": "prospective_seal",
-      "period": ["2026-11-29", "2027-01-24"],
-      "exposure_audit": "no result or interim metric has been inspected; the independent activation receipt anchors effective start. This rollout missed its activation cutoff and refuses collection",
-      "seal_rule": "Activation must be at or before 2026-11-29T00:00:00Z to preserve eight complete weeks. Effective start is inclusive; 2027-01-24T00:00:00Z is exclusive. If fewer than eight complete weeks elapsed from effective start or fewer than 30 eligible KRW-BTC releases exist at the end, close INSUFFICIENT_SAMPLE with no look. Otherwise stay SEALED. Later settlement cannot admit later decisions."
+      "period": ["2026-11-29", "2027-02-01"],
+      "exposure_audit": "no result or interim metric has been inspected; the independent activation receipt anchors effective start. Version 3 was never activated; version 4 is registered before any activation and before any sample is read",
+      "seal_rule": "Activation must be at or before 2026-12-01T00:00:00Z. Effective start is inclusive; 2027-02-01T00:00:00Z is exclusive. An activation at the cutoff leaves 62 days, so the eight-complete-week minimum holds for any activation on or before it. If fewer than eight complete weeks elapsed from effective start or fewer than 30 eligible KRW-BTC releases exist at the end, close INSUFFICIENT_SAMPLE with no look. Otherwise stay SEALED. Later settlement cannot admit later decisions."
     }
   },
   "sample_predicates": {
     "earliest_start_inclusive": "2026-11-29T00:00:00Z",
-    "end_exclusive": "2027-01-24T00:00:00Z",
+    "end_exclusive": "2027-02-01T00:00:00Z",
     "effective_start": "max(earliest_start_inclusive, activation_receipt)",
     "decision_deadline_minutes_after_close_exclusive": 15,
     "minimum_complete_weeks": 8,

@@ -1,0 +1,128 @@
+{
+  "manifest_format": "experiment-manifest/v1",
+  "hypothesis_id": "HK-7301",
+  "version": 2,
+  "title": "USD-M Carver EWMAC baseline vs TREND-TSMOM, offline exploration",
+  "question": "On the same four USD-M contracts, risk budget and costs, do Carver EWMAC 16/64 (fixed risk, and volatility-targeted size) and the existing TREND-TSMOM rule (60-day sign, volatility-capped size, 10% hard stop) earn net-of-fee-and-funding returns that differ by year, drawdown, turnover and funding share?",
+  "status": "draft",
+  "markets": [
+    "crypto"
+  ],
+  "hashes": {
+    "evaluation_contract": "docs/research/experiment-split-leakage-rules.md",
+    "cost_table": "taker fee 0.0005 per side on traded notional plus 2 bps slippage per side (engine constants in research/usdm_trend_baseline/costs.py)",
+    "reference_rule": "app/services/brokers/binance/trend/constants.py SEAL_LOOKBACK_DAYS=60 SEAL_HARD_STOP_FRACTION=0.10 SIGMA_STAR=0.60 EWMA_SPAN_DAYS=20, read as a specification and re-expressed in research code, not imported",
+    "dataset_manifest": {
+      "pending": "the archive manifest.jsonl sha256 of each downloaded file is recorded in the run output, because the files do not exist before the fetch"
+    },
+    "code_sha": {
+      "pending": "recorded per run as the commit that contains research/usdm_trend_baseline"
+    }
+  },
+  "features": [
+    {
+      "name": "daily trade-price close and open",
+      "available_at": "daily close: 23:00 UTC hourly bar close; decisions use the close of the previous UTC day only",
+      "source": "data.binance.vision futures/um monthly klines 1h, CHECKSUM verified"
+    },
+    {
+      "name": "mark-price open at funding settlement",
+      "available_at": "the settlement hour open, used only to value funding on an open position",
+      "source": "data.binance.vision futures/um monthly markPriceKlines 1h, CHECKSUM verified"
+    },
+    {
+      "name": "funding rate",
+      "available_at": "its calc_time",
+      "source": "data.binance.vision futures/um monthly fundingRate, CHECKSUM verified"
+    }
+  ],
+  "labels": [
+    {
+      "name": "net daily equity return",
+      "definition": "daily change of portfolio equity after trade P&L, fees, slippage and funding, on the common window after warm-up",
+      "horizon_sessions": 1
+    }
+  ],
+  "calendar": {
+    "crypto": "24/7"
+  },
+  "splits": {
+    "scheme": "descriptive exploration on the verified complete-data window 2023-02-25..2024-12-31, the longest UTC span on which all four symbols have complete trade klines, mark klines and funding (day-level check, 2026-11-29). The 256-day warm-up sits inside it, so trading starts 2023-11-17. No fitting, no parameter search, no test-set look",
+    "rules_doc": "docs/research/experiment-split-leakage-rules.md",
+    "purge_sessions": 1,
+    "gap_sessions": 5,
+    "folds": [],
+    "test": {
+      "kind": "prospective_seal",
+      "period": {
+        "pending": "an operator-sealed confirmation epoch is set only after this exploration note; the 2025+ archive is not read by this experiment"
+      },
+      "exposure_audit": "exploration outputs are shown in the note and cannot be used as confirmation data",
+      "seal_rule": "a new manifest version and a new output directory before any confirmation"
+    }
+  },
+  "candidate_policies": [
+    {
+      "id": "v1-ewmac-fixed",
+      "description": "EWMAC 16/64 forecast, capped at +-20, exposure = w * forecast / 10 with w = 0.25 per symbol; cap |exposure| at 2w"
+    },
+    {
+      "id": "v2-ewmac-voltarget",
+      "description": "the same EWMAC forecast with exposure = w * forecast / 10 * 0.60 / sigma_ann, sigma from an EWM std of daily returns with span 36; cap |exposure| at 2w"
+    },
+    {
+      "id": "v3-trend-l60",
+      "description": "existing TREND-TSMOM rule re-expressed on daily closes: sign of close_t / close_(t-60d) - 1; size w * min(1, 0.60 / sigma_hat) with sigma_hat an EWM std of daily returns with span 20; 10% hard stop from entry on 1h trade bars; signal-flip and 30-day time exits; two consecutive hard stops block entries until the UTC day changes"
+    },
+    {
+      "id": "cash",
+      "description": "unspent capital earns zero"
+    }
+  ],
+  "costs_fills": {
+    "cost_table": "taker 0.0005 per side on traded notional plus slippage 2 bps per side, both on trade price",
+    "fill_models": [
+      "daily decision on the close of the previous UTC day, executed at the 00:00 UTC hourly open (trade price)",
+      "hard stop on 1h trade low or high: filled at the stop price, or at the bar open when the bar gaps through it",
+      "funding at each fundingRate calc_time, snapped to the hour when within 1 second (archive timestamps carry up to 47 ms of jitter); payment = -quantity * mark_open * rate, using the position held before any change in that hour"
+    ]
+  },
+  "tuning_budget": {
+    "max_configurations": 3,
+    "search": "none; exactly the three configurations above, no sweep",
+    "notes": "EWMAC 16/64 is fixed by the brief; L=60 and the 10% stop are the CT-5 seal values"
+  },
+  "seeds": [
+    7301
+  ],
+  "metrics": {
+    "primary": "net return after fees, slippage and funding, per variant, per UTC year and full window",
+    "secondary": [
+      "max drawdown of daily equity",
+      "Sharpe of daily equity returns",
+      "turnover as traded notional over mean equity",
+      "funding share of absolute P&L",
+      "mean and maximum absolute mark-to-trade basis in bps"
+    ],
+    "family": [
+      "v1-ewmac-fixed",
+      "v2-ewmac-voltarget",
+      "v3-trend-l60"
+    ],
+    "alpha": "0.05",
+    "delta_min": {
+      "pending": "exploration has no confirmation threshold; it is set only in a later sealed manifest"
+    }
+  },
+  "stopping_rules": [
+    "Amendment v2 (2026-11-29, before any performance output): the pre-registered window 2020-10-01..2024-12-31 is recorded as unverified. Archive gaps stop the fail-closed loader: trade klines SOLUSDT and XRPUSDT 2022-02-26..28 and 2022-04-01..02; mark klines BTCUSDT 2021-07-01, 2021-07-24..27, 2022-07-31, 2022-10-02, 2023-02-24; ETHUSDT 2022-10-02, 2023-02-24; SOLUSDT and XRPUSDT 2021-07-01, 2021-07-24..27, 2022-10-02, 2023-02-24. No value is filled and no performance is reported for that window",
+    "No broker call, order, credential, database write or scheduler registration",
+    "A missing hourly bar, a missing funding interval or a checksum mismatch stops the run as unverified; no value is filled",
+    "The engine refuses any archive window that ends after 2025-01-01",
+    "No statistical promotion or live decision follows from exploration output"
+  ],
+  "cumulative_k": {
+    "prior_k": 0,
+    "source": "registry"
+  }
+}

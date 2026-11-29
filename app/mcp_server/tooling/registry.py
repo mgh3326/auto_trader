@@ -452,6 +452,13 @@ def register_all_tools(mcp: FastMCP, profile: McpProfile = McpProfile.DEFAULT) -
         # pattern. No live profile or lane allowlist lists these names.
         if settings.daily_plan_enabled:
             register_daily_plan_tools(mcp)
+        # hk 7356: read-only Upbit watch-vs-executable candidate snapshot.
+        if settings.upbit_exec_candidates_enabled:
+            from app.mcp_server.tooling.upbit_exec_candidates_registration import (
+                register_upbit_exec_candidates_tools,
+            )
+
+            register_upbit_exec_candidates_tools(mcp)
         if settings.nh_mock_mcp_enabled:
             from app.mcp_server.tooling.orders_nh_mock_variants import (
                 register as register_nh_mock,

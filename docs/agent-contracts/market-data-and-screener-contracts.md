@@ -5,7 +5,9 @@
 ## 목차
 
 - KR 공매도·대차·신용 일별 수집 (hk 7288)
+- KRX 공매도 잔고 운영자 추출 이관 (hk 7347)
 - get_orderbook 암호화폐 시각·시장 추론 (hk 6371)
+- KRX 일별 공매도 횡단면 — 거래일별 공매도·업틱 규칙 분할 (hk 7302)
 - KRX Open API 일별 매매 — 공식 종가·거래 없음 사실 (hk 6586)
 - KR/US Category Normalization & Lazy Fill (ROB-512)
 - Save+ 뉴스 그림자 비교 소스·개인 관심도 스냅샷 (hk 6694)
@@ -34,6 +36,7 @@
 - PIT 데이터 플레인 — universe·일봉·기업행위 일별 파티션 (ROB-1443)
 - KR 부스팅 베이스라인·동결 대조군 (ROB-1441)
 - Upbit KRW 15분 봉 장중 신호 사전등록·과거 재생 (hk 6035)
+- Upbit 녹화 호가 주문 방식 재생 — 테이커 vs 지정가 대기 (hk 6024)
 - 세션 분봉 타임라인 — research 분봉 수집·커버리지 진단 (hk 6145)
 - 미국 데이마켓 Toss 1분봉 — `TOSS_INTEGRATED` venue·달력 기반 `US_DAY` (hk 6322)
 - KIS 주간거래 분봉 — `KIS_DAY` venue·달력 기반 `US_DAY` (hk 7037)
@@ -45,6 +48,7 @@
 - FnGuide 컨센서스·추정치·투자지표 일별 스냅샷 (hk 6508)
 - KR 관리·시장경고·정리매매·거래정지 플래그 (hk 6503)
 - Upbit 원화장 장중 그림자 신호·가상 원장 기록기 (hk 6036)
+- Upbit 관찰 vs 실행 가능 후보 스냅샷 (hk 7356)
 
 ## 기준 원문 계약
 
@@ -61,6 +65,17 @@
 - **경계**: 수집 패키지는 Toss 클라이언트 중 세 읽기 메서드만 노출하는 `KrShortCreditReadView`(`view.py`)로만 Toss에 닿는다. 주문·계좌·원장·승인·MCP·라우터·태스크 모듈에 도달하지 않는다(정적 가드 `tests/services/test_kr_short_credit_static_guard.py`). 스케줄 등록은 없다. Dagu 사본은 `deploy/dagu/at-kr-short-credit/`(평일 19:30 KST, 미등록)이며 정적 테스트가 등록되지 않았음을 고정한다.
 - **미확인**: 실제 응답에서 `null`·누락 필드의 빈도와 공급자 확정 시각은 운영자 라이브 스모크 전에는 확정하지 않는다. CI DB 왕복 테스트는 `tests/services/test_kr_short_credit_db.py`다.
 
+### KRX 공매도 잔고 운영자 추출 이관 (hk 7347)
+
+`scripts/import_krx_short_balance.py <file.csv.gz> [--commit]`는 KRX MDCSTAT30501(공매도 잔고) 운영자 추출본을 `public.kr_krx_short_balance_daily`에 옮긴다. 추출본은 레포 밖에 있으며 레포는 데이터를 커밋하지 않는다. 기본은 드라이런이고 DB 세션을 열지 않는다. `--commit`만 쓴다. 종료 코드는 0 전 행 유효, 1 거부 행 존재 또는 쓰기 실패, 2 사용법·형식 오류다.
+
+- **키·값**: 키는 `(trade_date, market, symbol)`다. 시장은 `KOSPI`·`KOSDAQ`(추출본 `mkt` 1·2)다. 잔고 수량·상장주식수·잔고 금액(KRW)·시가총액(KRW)은 정확한 decimal이다. `balance_ratio_pct`는 **퍼센트**다(0.06 = 0.06%). 추출본의 이름 열은 읽지 않으며 저장하지 않는다.
+- **거부**: 날짜·시장·종목(`[0-9A-Z]{6}`이 아님)·수량·비율이 형식에 맞지 않는 행, 열 수가 다른 행, 같은 거래일·시장·종목의 중복(첫 행 유지), `available_at`을 계산할 수 없는 행(XKRX 달력이 두 후속 세션을 확인하지 못함)은 사유별로 세고 저장하지 않는다. 거래일 오름차순이 아닌 파일과 헤더 불일치는 형식 오류로 전체를 중단한다.
+- **시각(PIT)**: `available_at`은 거래일 T 다음 두 번째 XKRX 세션의 09:00 KST다. 이 규칙은 `available_at_basis='inferred_t_plus_2_sessions'`로 표시한 **잠정 규칙**이다. KRX가 실제 공표 시각을 측정하기 전까지 관측된 사실로 읽지 않는다. `backfilled`는 항상 true다. `first_received_at`은 가져온 실행 시각이며 최초 insert에서만 정해지고 재실행은 바꾸지 않는다. `source_sha256`은 추출 파일 바이트의 sha256이다.
+- **읽기**: 소비자는 `app/services/krx_short_balance/reader.py::read_visible_balance(session, symbol, decision_time)`만 쓴다. `available_at <= decision_time` 조건은 SQL 문장 안에 있고, `decision_time`은 시간대가 있어야 한다. 보이는 행이 없으면 `None`이며 0으로 채우지 않는다. 결과는 보이는 행 중 가장 최근 거래일 하나다.
+- **쓰기 규율**: 유일한 writer는 `app/services/krx_short_balance/store.py`(`ON CONFLICT DO NOTHING`)다. 테이블은 UPDATE·DELETE·TRUNCATE를 모든 역할에서 거부한다. `at_app`에는 조건부 SELECT·INSERT만 준다(하드룰 18). downgrade는 행이 있으면 거부한다.
+- **경계**: 가져오기 패키지와 CLI는 브로커·주문·승인·MCP·라우터·태스크 모듈을 import하지 않는다(`tests/services/test_krx_short_balance_static_guard.py`). 스케줄 등록은 없고, 전략·점수 입력으로 연결하지 않았다. 운영 추출 실행은 머지 뒤 설계 세션이 pi에서 한다.
+
 ### KR 시장-wide 일일 맥락 — breadth·투자자별 순매수·예수금/신용잔고 (hk 6786)
 
 `scripts/collect_kr_market_daily.py [--date YYYY-MM-DD] [--dry-run|--commit]`는 기본 드라이런인 수동 수집기다. Naver 공개 JSON만 읽으며 요청은 전체 작업에서 초당 1회 이하, 호스트는 `m.stock.naver.com`과 `stock.naver.com`으로 제한하고 redirect를 따르지 않는다. 응답 `Content-Type`은 `application/json`이어야 한다. HTTP/shape/decimal 오류는 breadth·투자자·예수금/신용별 타입 오류로 남고 수집 CLI는 실패 종료(1)한다. 404를 정상 빈 데이터로 취급하지 않는다.
@@ -71,6 +86,21 @@
 - 세 테이블은 추가형 마이그레이션으로 만들고 `Numeric`에 십진 값을 저장한다. `(market, trade_date, observed_at)`, `(market, trade_date, investor_code)`, `bizdate` 키를 insert-only로 유지한다. breadth의 `session_label`은 관측 시각과 함께 보존한다. `first_received_at`은 최초 관측이며 재수집이 덮어쓰지 않는다. 다운그레이드는 어느 테이블이든 행이 남아 있으면 거부한다. `at_app`이 있을 때 `SELECT, INSERT`만 조건부 부여한다.
 - `read_market_daily_context(session, today)`는 최신 breadth, 지정한 오늘의 KOSPI/KOSDAQ 투자자 그룹, 독립 business date가 붙은 최신 예수금/신용 자료를 제공한다. 소스가 없으면 값은 `null`이고 각 블록에 닫힌 `reason`을 넣는다. 이 저장소는 기존 closing summary나 intraday alert에 배선하지 않는다.
 - `deploy/dagu/at-kr-market-daily/`는 평일 15:40·18:30 KST 수집을 적은 정적 복사본일 뿐 등록하지 않는다. 주문·계좌 경로, 장중 반복 폴링, KRX/KOFIA 대체 원천은 범위 밖이다.
+
+### KRX 일별 공매도 횡단면 — 거래일별 공매도·업틱 규칙 분할 (hk 7302)
+
+`scripts/collect_krx_short_daily.py [--date YYYY-MM-DD | --from-date D --to-date D] [--market kospi|kosdaq] [--min-interval-seconds S] [--dry-run|--commit]`는 KRX 데이터 포털의 공매도 화면(MDCSTAT301)이 쓰는 요청 형식을 그대로 보내 거래일별 종목 횡단면을 `public.krx_short_daily`에 저장하는 수동 수집기다. 기본은 드라이런이며 DB 세션을 열지 않는다. 🔴 로그인하지 않는다. 화면 요청에 필요한 세션은 화면 주소를 먼저 GET해서 얻고, 로그인·OTP·안티봇 우회·도전 응답 해결을 구현하지 않는다. 그런 단계가 요구되면 중단하고 보고한다. 주문·계좌·원장·승인 경로를 import하지 않는다(정적 테스트 `tests/services/krx_short_daily/test_static_guard.py`가 전이 import 폐쇄로 고정하고, 기존 로그인 스크레이퍼 `app.services.krx`에도 닿지 않는다).
+
+- **출처와 요청**: 호스트는 `data.krx.co.kr` 하나이고 허용 URL은 정확히 두 개다 — 화면 주소(`/comm/srt/srtLoader/index.cmd?screenId=MDCSTAT301`, GET)와 데이터 주소(`/comm/bldAttendant/getJsonData.cmd`, POST). 소켓 열기 전에 검사하며 리다이렉트는 따르지 않는다(3xx는 실패). `bld`는 `dbms/MDC_OUT/STAT/srt/MDCSTAT30101_OUT`, 거래일 `trdDd`는 YYYYMMDD. `mktId`는 KOSPI `STK`, KOSDAQ `KSQ`다. 🔴 **KOSDAQ의 `KSQ`는 아직 캡처 응답으로 확인되지 않았다** — 등록 전 첫 드라이런에서 KOSDAQ 행이 나오는지 확인해야 한다. 한 종목 코드가 두 시장 응답에 모두 나타나면(화면이 시장 ID를 무시하고 같은 목록을 돌려준 경우) 세션 전체가 `cross_market_duplicate`로 실패하고 아무것도 쓰지 않는다. 실행당 화면 주소 GET은 한 번이고 세션 쿠키를 같은 실행의 모든 요청이 쓴다. 모든 HTTP 요청(화면 GET과 데이터 POST) 앞에서 최소 간격(기본 2초, 하한 1초)을 기다린다. 주말 날짜는 요청하지 않는다. `--commit`은 두 시장을 모두 요청할 때만 허용하며(`--market`과 함께 쓰면 거부), 반쪽 횡단면을 쓰지 않게 한다.
+- **응답 형태**: `OutBlock_1`(행 배열)과 `CURRENT_DATETIME`(예: `2026.11.26 PM 11:08:16`). 행에는 거래일 필드가 없다. 거래일은 요청한 `trdDd`이고, 응답 날짜와 대조하지 않는다. `CURRENT_DATETIME`은 제공자가 응답을 만든 시각이며 거래 시각이 아니다. 12시간제(AM/PM)를 KST로 읽어 `provider_observed_at`에 두고 원문은 `provider_time_raw`에 남긴다. 형식이 다르면 시각은 NULL이고 `field_reasons.provider_observed_at`에 사유가 남는다(추측하지 않는다).
+- **컬럼과 숫자**: 종목 코드 `ISU_CD`는 KRX 6자리 단축코드(`[0-9A-Z]{6}`, DB CHECK와 같음)여야 하며 아니면 행을 거부한다. 공매도 거래량·대금(`CVSRTSELL_*`), 업틱규칙 적용분(`UPTICKRULE_APPL_*`)과 제외분(`UPTICKRULE_EXCPT_*`), 전체 거래량·대금(`ACC_*`), 비율(`TRDVOL_WT`·`TRDVAL_WT`, 퍼센트)을 정확한 `Decimal`로 저장한다. 쉼표는 제거한다. 빈 값·`-`는 NULL이고 `field_reasons`에 `empty`, 없는 키는 `missing`, 해석 불가는 `unparsable`, 음수는 `negative`로 남는다. **보고된 0은 0이다**(공매도가 없었던 날은 사실이다). 적용분과 제외분의 합이 공매도 전체와 다르면 값은 그대로 두고 `field_reasons`에 `_uptick_split_vol`/`_uptick_split_val: sum_mismatch`를 남긴다(행을 버리지 않는다).
+- **빈 응답**: `OutBlock_1`이 빈 배열이면 휴장일이거나 아직 공개되지 않은 날이다. 거래 없음으로 읽지 않으며 그 시장이 빈 세션은 전체를 쓰지 않는다(종료 코드 4, 단일 날짜 실행일 때). 행이 있었는데 전부 거부되면 실패다.
+- **쓰기 규율**: 세션 하나는 두 시장을 모두 가져오고 파싱한 뒤, 두 시장 사이에 같은 종목이 없음을 확인한 뒤에만 쓴다. 한 시장이라도 실패하면 그 세션은 아무것도 쓰지 않는다(반쪽 횡단면이 완전한 날처럼 읽히지 않게). 유일한 writer는 `app/services/krx_short_daily/store.py`이고 `ON CONFLICT (symbol, session_date) DO NOTHING`만 쓴다. 재실행은 기존 행과 `first_received_at`을 바꾸지 않는다. 테이블은 UPDATE·DELETE·TRUNCATE를 모든 역할에서 트리거로 거부하며(하드룰 18: `at_app`에 조건부 `SELECT, INSERT`만), downgrade는 행이 하나라도 있으면 거부한다.
+- **PIT 시계**: 거래일 = 요청 `trdDd`(응답에 없음). `first_received_at` = 우리 수신 시각(세션 응답을 받은 뒤, 쓰기 직전). `provider_observed_at` = 제공자 응답 시각(12시간제 KST, 거래 시각 아님). 이미 저장된 행은 소급해 다시 쓰지 않는다.
+- **방지선**: 수집기는 주문·승인·스케줄러를 연결하지 않으며 신호·점수 입력이 아니다. 판단은 AT 데이터만으로 한다(TradingView·외부 사이트 결과는 판정이 아니다). 매 실행 요청 사이 최소 간격을 지킨다.
+- **잔고 시계열은 별도 소스**: 샘플의 `bal_*` 열(`krx_short_balance_head.csv`의 `date,mkt,code,name,bal_qty,list_shrs,bal_amt,mktcap,bal_rto`)은 로그인이 필요한 별도 시계열이다. 이 PR은 구현하지 않으며 잔고 소스를 수집기·테이블에 섞지 않는다.
+- **DAG 사본**: `deploy/dagu/at-krx-short-daily/`(화–토 08:30 KST, 최근 7일 창을 다시 읽음)는 등록되지 않는다. 늦게 공개되거나 실패했던 날은 다음 실행이 채운다. 이미 저장된 날짜는 0행이다. 등록은 KOSDAQ 확인 뒤 운영자가 한다.
+- **테스트**: `tests/services/krx_short_daily/`(합성 픽스처 `tests/fixtures/krx_short_daily/`, 실제 응답 샘플은 커밋하지 않는다), `tests/scripts/test_collect_krx_short_daily_cli.py`, DB 왕복은 `test_store_db.py`(CI).
 
 ### KRX Open API 일별 매매 — 공식 종가·거래 없음 사실 (hk 6586)
 
@@ -1205,6 +1235,14 @@ Internet Archive 캡처(2008→) + 자체 일별 스냅샷으로 상장 구간 �
 - 🔴 봉 없는 슬롯(무거래)은 NaN 이며 채우지 않는다. 진입 봉이 없는 신호는 결과에서 빼고 건수를 센다. 생존 편향(상장폐지 마켓 없음)·경고 이력 부재는 보고서가 방향과 함께 밝힌다.
 - 2026-11-22 결과: 세 계열 `NOT_SUPPORTED`(`docs/research/6035-upbit-intraday-signals.md`). 후속 hk 6036(라이브 shadow 기록기)은 신호 효과 가정 없이 발화·미발화·체결 가능 가격의 전향 기록 범위다. 이 연구는 어떤 주문·알림·정책도 바꾸지 않는다.
 
+### Upbit 녹화 호가 주문 방식 재생 — 테이커 vs 지정가 대기 (hk 6024)
+
+`research/upbit_book_replay/` — pi 의 fillwire Upbit 공개 녹화 파일(`/var/lib/fillwire-rec/recordings/upbit/<UTC 날짜>/<마켓>.jsonl[.gz]`, DB 아님)을 읽어 5분 격자 결정마다 `taker_now`·`join_touch`·`inside_tick`·`wait_then_cross`(60초 대기 후 전환)를 크기(100k/1M/5M KRW)·방향별 독립 반사실로 재생하고, 실행 비용(미체결분은 지평의 반대편 최우선으로 완료)·체결률·가격 개선·체결 후 마크아웃을 낸다. 연구 전용: 파일 읽기만 하고 `app`·DB·브로커·네트워크·스케줄러 import 가 없다(정적 시험). 출력은 레포와 녹화 루트 밖이어야 한다(CLI 가 거부).
+
+- 🔴 **호가 터치는 체결이 아니다.** 체결은 셋뿐이다: 도착 프레임(결정 + 1초 이후 첫 프레임)의 표시 수량 테이커 소진, 지정가를 엄격히 넘은 반대편 시작 기록 체결(`through`), 같은 가격의 반대편 시작 체결이 도착 때 앞에 있던 표시 수량을 먼저 소진한 뒤의 초과분(`queue`, 앞선 취소 무시). 단절 중·만료 이후는 체결 없음, 모르는 값은 빈 값이다.
+- 🔴 대조 모드(`execsim_parity=True`: 큐 규칙 끔, 관통은 어느 편이든)의 `taker_now` 는 fillwire `cmd/execsim -venue upbit`(8359ec8) `through` 와 같은 체결을 낸다(합성 골든 `tests/fixtures/upbit_book_replay/`). execsim 은 BTC/ETH/SOL/XRP·테이커 계획만 받으므로 대기 전략과 `KRW-USDT` 는 이 재생이 맡는다.
+- 사전등록 `HK-6024`(sealed, k=0): 탐색 2026-11-17~23(기술 통계, 열람 아님), 간격 11-24~29, 전향 시험 2026-11-30~12-13 을 2026-12-15 01:00Z 이후 한 번만 연다. `PREREG.md`·`cli.py`·`records.py`·`replay.py`·`metrics.py`·`ticks.py` 는 매니페스트가 sha256 으로 핀하고, `test` 는 핀 불일치·조기 실행·registry 에 이 매니페스트 해시의 열람이 정확히 하나(k = 1)가 아님·재실행(`test_look.done`)·`--confirm-test-look` 없음을 거부한다. 실행 명령은 `research/upbit_book_replay/README.md`.
+
 ### Upbit KRW shadow 순수 규칙 라이브러리 (hk 5888, 5852 설계 §9 T1)
 
 `app/services/upbit_krw_strategy/` — `docs/design/5852-upbit-krw-shadow-strategy.md` 의 유니버스 U1–U5, 두 신호 계열(추세·눌림목), 크기, 청산·익절 사다리, 일일 적격과 `candidate_set_sha256` 을 순수 함수로만 구현한다. 🔴 DB·브로커·네트워크·설정·스케줄러 import 가 없다(`tests/services/upbit_krw_strategy/test_static_boundary.py` 가 import 목록과 import 뒤 `sys.modules` 를 모두 검사). 허용되는 앱 밖 import 는 `app.core.upbit_tick`, `research.crypto_universe.universe`(`Dockerfile.api` 가 이미 싣는 두 파일) 둘뿐이다. 주문·게이트웨이 의도·테이블·일일 잡(T4)은 이 패키지 범위 밖이다.
@@ -1531,6 +1569,8 @@ DELL·URBN 이 프리마켓(04:xx ET) 급락 목록에 있었지만 그 세션�
 - **쓰기 경로(운영자 수동)**: `scripts/sync_kr_trading_flags.py --source kis-master|naver-intraday [--dry-run]`. 소스 실패·형식 오류는 쓰기 전에 종료 코드 1. 네이버 목록은 상태가 있는 종목만 준다. 목록에 없는 종목은 "해제"의 증거가 아니므로 아무것도 쓰지 않는다. 스케줄 등록은 없다. DAG 사본은 `deploy/dagu/at-kr-trading-flags/`(등록 안 됨): 장중 10분 간격 보조 + 월–금 07:00 일 기준값. 두 DAG 는 함께 등록한다. kis-master 쓰기는 한 카테고리의 대부분(20행 이상, 50% 초과)이 `unmapped` 이면 거부한다.
 - **범위 밖**: 주문 경로, Upbit, US, KRX 거래정지 마스터(`halted_suspect` 의 `krx_halt_master: unavailable` 는 그대로다), 스냅샷 전용 스크리너(`screen_stocks_snapshot`), KOSDAQ 의 `투자주의환기종목여부`(별도 필드).
 
+- **Toss 스냅샷 차이 보고 (hk 7348)**: `scripts/diagnose_kr_trading_flags_toss.py --snapshot F --candidates F`는 저장된 6503 `trading_halt`·`delisting_trade` 상태와 Toss 비공식 스냅샷(정지 = `tradingSuspended` 또는 `krxTradingSuspended`, 정리매매 = `clearance`)을 종목별로 대조하고, #925 목록과 규칙 상한 후보 파일을 비교해 후보가 빠진 이유를 한 가지로 나눈다. 읽기 전용 트랜잭션, SELECT 전용, 8초 제한이며 어떤 표도 쓰지 않는다. 행이 없는 상태는 `unknown`이고 `none`이 아니다. 6503 행이 96시간보다 오래되면 `unknown`이다. Toss 코드는 `A` + 6자리 단축코드이며 그 밖의 행은 건너뛴다. `nxtSupported`는 이 보고가 읽지 않는다. 런북 `docs/runbooks/kr-trading-flags-toss-diff.md`.
+
 ### Upbit 원화장 장중 그림자 신호·가상 원장 기록기 (hk 6036)
 
 `app/services/upbit_intraday_shadow/` + 수동 CLI `scripts/upbit_intraday_shadow.py` 는 hk 6035 동결 규칙을 마감된 15분 봉에 적용해 **전향 증거만** 쌓는다. 6035 는 세 계열 모두 `NOT_SUPPORTED` 였으므로 이 행들은 매매 신호·알림·정책 입력이 아니다. 🔴 주문·미리보기·승인·원장 모듈을 import 하지 않고(정적 import 폐쇄 + 새 인터프리터 로드 검사 `tests/services/upbit_intraday_shadow/test_static_boundary.py`), 스케줄러 등록 없음(하드룰 6: `deploy/dagu/at-upbit-intraday-shadow/` 는 미등록 복사본, 등록은 마이그레이션 적용 뒤 설계 세션).
@@ -1551,10 +1591,24 @@ DELL·URBN 이 프리마켓(04:xx ET) 급락 목록에 있었지만 그 세션�
 - **고정 규칙**: BB(20,2)는 종가 SMA20 ± 모집단 표준편차 2배, KC(EMA20, 1.5×Wilder ATR20)는 종가 EMA20 ± ATR 1.5배다. EMA와 ATR은 첫 20개 유효 값의 단순 평균으로 시드하고 TR에는 전봉 종가 갭을 포함한다. 완전봉 100개 연속 warmup 이전, 입력 결손 이후 재워밍 중, 또는 불완전 15분봉은 UNKNOWN 이다. BB 양 밴드가 KC 안에 엄격히 들어가면 ON, 나머지 계산 가능한 상태는 OFF다. 이벤트는 두 인접 상태가 알려진 ON→OFF 한 건이며 방향 신호가 아니다.
 - **기록 형태 (hk 7266)**: `research.upbit_squeeze_shadow_bars`의 v2 상태 행은 입력을 읽고 상태를 결정한 뒤 커밋한다. 별도 트랜잭션에서 DB `clock_timestamp()`로 적격 결정 영수증을 기록하며, 라벨은 이 영수증을 기준으로 삼는다. 인접한 영속 상태를 기준으로 ON→OFF를 판정한다. UNKNOWN은 이벤트 연결을 끊고, 완전하지만 warmup이 짧았던 봉은 이후 수치 계산에 포함한다. 다음 15분 마감까지 영수증이 없으면 해당 슬롯은 커버리지 집계에만 들어간다. release와 대조군 모두 결정 영수증 시각 이상인 최초 정분부터 60개 1분 수익률을 사용한다. 기준 가격은 직전 분의 종가다. 구버전 행은 v2 표본에서 제외한다.
 - **커버리지**: collector는 실제로 탐색을 마친 시장별 반개구간 `[covered_from, covered_until)`과 완료 시각을 캔들과 같은 트랜잭션으로 append한다. 끝점은 탐색 상한과 마지막 수집 가능 분의 open + 1분 중 이른 값이다. recorder는 커밋된 구간의 합집합에서 필요한 15분 또는 60분과 직전 분을 확인한 뒤 확정한다. 구간 안에서 실제로 빠진 분은 UNKNOWN 또는 `missing_minutes`로 보존한다. `research.upbit_squeeze_shadow_source_checks`의 후속 출처 확인은 별도로 append하며 최초 판정을 수정하지 않는다.
-- **사전등록**: `HK-7246-upbit-squeeze` manifest v3은 결정 시각과 라벨 경계를 등록한다. `--activate`가 독립 영수증을 한 번 기록하며 시작은 max(2026-11-29T00:00:00Z, 활성화 영수증), 끝은 2027-01-24T00:00:00Z exclusive다. 끝에서 8주 또는 KRW-BTC 적격 release 30개가 부족하면 `INSUFFICIENT_SAMPLE`로 닫고 열람하지 않는다. 사전 질문은 KRW-BTC release의 60분 실현분산이 같은 UTC 요일·UTC 시각·직전 실현분산 quintile의 대조군보다 큰지다. 한쪽 97.5% 구간의 하한이 0보다 크면 지원, 상한이 0보다 작으면 미지원, 그 외는 불확정이다. 창의 UNKNOWN 비율이 5%를 넘으면 판정 보류다. ETH/XRP는 탐색용이다. 8주를 확보하려면 2026-11-29T00:00:00Z까지 활성화해야 한다. 현재 롤아웃은 이 시각을 지나므로 `--activate`가 `activation_cutoff_missed`를 반환하고 표본 수집을 시작하지 않는다. 새 전향 등록은 별도 승인 사항이다. k=0이며 창 종료 뒤에는 이미 적격인 행의 라벨 정산만 이어갈 수 있다.
+- **사전등록**: `HK-7246-upbit-squeeze` manifest v5(v3·v4를 대체, 결정 `hk:doc/decision/2026-11-29/at-7303-squeeze-v4-registration`)는 결정 시각과 라벨 경계를 등록한다. `--activate`가 독립 영수증을 한 번 기록하며 시작은 max(2026-11-29T00:00:00Z, 활성화 영수증), 끝은 2027-02-01T00:00:00Z exclusive다. 활성화 기한은 2026-12-01T00:00:00Z(포함)이며, 이 시각 이전 활성화는 끝까지 62일 이상이라 8주 조건을 만족한다. v3의 기한 2026-11-29T00:00:00Z는 활성화 영수증 없이 지나갔고, v4는 그 뒤 기한·끝 값만 바꾼다(판정 규칙·대조군·UNKNOWN 규칙·INSUFFICIENT_SAMPLE 규칙은 그대로다). 끝에서 8주 또는 KRW-BTC 적격 release 30개가 부족하면 `INSUFFICIENT_SAMPLE`로 닫고 열람하지 않는다. 사전 질문은 KRW-BTC release의 60분 실현분산이 같은 UTC 요일·UTC 시각·직전 실현분산 quintile의 대조군보다 큰지다. 한쪽 97.5% 구간의 하한이 0보다 크면 지원, 상한이 0보다 작으면 미지원, 그 외는 불확정이다. 창의 UNKNOWN 비율이 5%를 넘으면 판정 보류다. ETH/XRP는 탐색용이다. 기한 뒤의 `--activate`는 `activation_cutoff_missed`를 반환하고 표본 수집을 시작하지 않는다. 기한과 끝의 SQL 값은 마이그레이션 `20261129_hk7303_squeeze_v4`가 `research.activate_upbit_squeeze`·`close_upbit_squeeze`·`admit_upbit_squeeze`와 두 창 CHECK(closure·admissions)에서 바꾼다. 행은 재작성하지 않으며, 다운그레이드는 2027-01-24 이후 행이 있으면 거부한다. 새 전향 등록은 별도 승인 사항이다. k=0이며 창 종료 뒤에는 이미 적격인 행의 라벨 정산만 이어갈 수 있다.
 - **쓰기**: 연구 영수증과 관측은 append-only이며 UPDATE·DELETE·TRUNCATE를 거부한다. `at_app`은 활성화·결정 영수증·종료 표를 조회하며, DB 함수로만 이 표에 기록한다. CLI의 기본 dry-run은 읽기 전용이며 모든 모드는 운영 상태만 내보낸다. `--commit`이 관측 및 종료를 기록한다. `--markets` 기본값은 KRW-BTC/ETH/XRP다.
 - **Dagu**: 매시 1·16·31·46분(24/7, UTC 정렬 15분 마감 1분 후) 실행 복사본을 둔다. 이 PR은 DAG 등록·설치, 운영 데이터 조회, 마이그레이션 적용을 하지 않는다.
 - **테스트**: pure minute fixture의 완전성·warmup·전환·결손 RV·decimal 및 BTC candle→state→release→60분 outcome end-to-end, writer 멱등 SQL, 경계 import, migration shape, registry lint, DAG 복사본 검사를 둔다. DB 왕복은 CI다.
+
+### Upbit 관찰 vs 실행 가능 후보 스냅샷 (hk 7356)
+
+라이브 세션이 Upbit 원화 후보를 "보는 것"과 "지금 실행 가능한 것"으로 나눠 읽는 읽기 표면이다(dots, hk 6667 comment 40336). 🔴 주문·미리보기·취소·승인·원장 경로가 없고 어떤 게이트도 바꾸지 않는다. 패키지는 `app/services/upbit_exec_candidates/`(순수 `ranking`·`book`·`events`·`snapshot`, SELECT 전용 `reader`, 유일한 writer `store`, 공개 호가 GET `public_book`, 조립 `service`)이고 정적 테스트가 브로커·주문·승인·원장·라우터·태스크 모듈 도달이 없음을 import 폐쇄로 고정한다.
+
+- **가격 순위(DB만)**: 저장된 1분봉 `crypto_candles_1m`(Upbit spot KRW 종목)만 읽는다. 기준 시각(anchor)은 읽은 시각 직전에 마감된 1분봉의 시작(UTC)이다. 끝 가격은 anchor 이하 10분 안의 최신 봉 종가, 시작 가격은 `anchor − L` 이하 30분 안의 최신 봉 종가이며 L은 **1h·24h** 두 개다. 상대강도 = 종목 수익률 − KRW-BTC 수익률(%p, 소수 4자리). 24h 거래대금 = `(anchor − 24h, anchor]` 봉의 `quote_volume` 합(KRW, 정확한 decimal)이다. 24h 시작 봉이 없으면 창 전체 수집을 증명할 수 없어 `value_coverage_incomplete`, `quote_volume` NULL 봉이 있으면 `value_null_quote_volume`으로 null이다. BTC 수익률을 모르면 상대강도는 `benchmark_unknown`, 최근 10분 안에 봉이 없으면 `no_recent_bar`, 시작 종가가 0 이하이면 `invalid_close`로 null이다. 최근 봉이 없는 종목도 모집단(`universe_size` = 저장된 Upbit KRW spot 종목 수)에 남는다. 순위는 1이 가장 크고 동률은 같은 순위(1,2,2,4)이며 null은 순위가 없다(0으로 세지 않는다). 🔴 **강도 순위와 거래대금 순위는 둘 다 남기며 주문 우선순위가 아니다.** 후보는 각 순위(1h 강도·24h 강도·24h 거래대금)의 상위 `limit`(1–30, 기본 10) 합집합이고 종목 코드 순으로 나열한다.
+- **실행 가능 판정(읽는 시점)**: 후보마다 ① Upbit 공개 `GET https://api.upbit.com/v1/orderbook?markets=…`(호스트·경로 고정, 인증 없음, 리다이렉트 거부, 30종목 단위, 숫자는 문자열로 디코드해 정확한 decimal) — 수신 시각, 거래소 `timestamp`(Upbit 문서상 조회 시각, hk 6371), 최우선 매수·매도, 스프레드(bp, mid 기준), 양쪽 10·25bp 안 호가 금액(KRW). 반환된 모든 단계가 띠 안이면 그 금액은 하한이고 `depth_truncated`로 표시한다. ② `upbit_symbol_universe` 의 market_event 상태(hk 6026, `load_market_event_states`). ③ 저장된 Upbit 공지(hk 6787 `upbit_notice`/`crypto_exchange_notice`, 제목에서 한 종목으로 귀속된 행만). 유의·거래지원 종료 공지는 최근 30일을 읽고, 입출금 공지는 기간과 무관하게 종목별 가장 최근 중단/재개 공지 하나를 더 읽는다(30일보다 오래된 중단이 재개 없이 남아 있으면 여전히 중단이다). 공지 피드는 가장 최근 `first_received_at`이 48시간보다 오래됐거나 행이 없거나 읽지 못하면 unknown이다(수집 실행 기록이 없어 쓰는 대리 지표).
+- **닫힌 사유**: 호가 `spread_wide`(> 25bp), `depth_thin`(25bp 띠 양쪽 중 작은 쪽 < 5,000,000 KRW), `stale_book`(거래소 시각 없음 또는 수신 시각과 5초 넘게 차이), `book_unavailable`(조회 실패·응답에 종목 없음·빈 쪽·교차/잠김·판독 불가) / 이벤트 `warning`(market_event 유의, 또는 저장된 관측보다 새 유의 지정 공지), `caution`(주의 타입이 하나라도 켜짐 — 이 스냅샷은 매수 측 리더 규칙보다 엄격하게 실행 불가로 둔다), `unknown_event_state`(market_event 미상·stale·행 없음, 또는 공지 피드 unknown), `deposit_withdrawal_suspended`(마지막 입출금 공지가 중단), `delisting_notice`(거래지원 종료 공지). 사유가 하나라도 있으면 `executable=false`다. 이 기준값은 관찰 라벨이며 주문 게이트가 아니다.
+- **분리 표기**: 행마다 `price`(순위·수익률·상대강도·거래대금, 미상 사유), `book`, `events`를 따로 싣고 `book_reasons`와 `event_reasons`를 나눈다. `executable_on_book`은 이벤트 사유를 뺀 판정이고, `event_changed_judgement`는 호가로는 실행 가능하지만 이벤트 때문에 실행 불가가 된 경우다. `event_change_since_previous`는 직전 저장 스냅샷 대비 추가·해제된 이벤트 사유다. 직전 스냅샷이 없으면 `previous: null`, 직전 스냅샷에 그 종목이 후보로 없었으면 `previous: "not_a_candidate"`이고 `added`·`removed`는 null이다(그때 읽지 않은 사유를 새로 생긴 것으로 세지 않는다). 🔴 **입출금 중단은 거래정지가 아니다**: 별도 플래그 `deposit_withdrawal`(`suspended|resumed|none_noticed|unknown`)이며 `trading_halt_inferred_from_deposit_withdrawal`은 항상 false다. 🔴 **토큰 언락 소스는 연결되어 있지 않다**(#7316): `token_unlock = {state: "unknown", reason: "source_absent"}`이고 `none`으로 쓰지 않는다. 판정을 막지는 않는다.
+- **저장(추가 전용)**: `public.upbit_exec_candidate_snapshots`(헤더: 관측·anchor 시각, `origin` `mcp|cli`, 규칙 버전 `hk7356-v1`, 기준값 `params`, 개수, 공지 피드 상태, 경고)와 `public.upbit_exec_candidate_rows`(종목별 핵심 열 + 전체 행 `payload`). 마이그레이션 `20261129_hk7356_upbit_exec`(추가형), 트리거가 두 표의 UPDATE·DELETE·TRUNCATE를 모든 역할에 거부하고, `at_app`에는 조건부 SELECT·INSERT(+시퀀스)만, downgrade는 행이 있으면 거부한다. CHECK가 사유를 닫힌 목록으로 묶고 `executable = (사유 0개)`를 강제한다. 유일한 writer는 `store.insert_snapshot`이다.
+- **MCP**: `get_upbit_exec_candidates(limit=10)` — DEFAULT 프로필에만, `UPBIT_EXEC_CANDIDATES_ENABLED`(기본 false) 뒤에 등록된다. 레인 광고는 `config/mcp_lane_allowlists/crypto.txt`의 `spec:upbit-exec-candidates`. 호출마다 스냅샷을 저장해 나중 회고가 세션이 본 것을 읽게 한다. 저장이 실패해도 읽은 결과는 돌려주며 `persisted=false`·`persist_error`(예외 클래스)로 드러낸다. route_request 분류는 읽기 전용 자문 묶음이다.
+- **CLI**: `uv run python -m scripts.upbit_exec_candidates [--limit N] [--dry-run|--commit]` — 기본 드라이런은 같은 읽기(DB + 공개 호가 GET)를 하고 출력만 하며 아무것도 저장하지 않는다. `--commit`만 저장한다(`origin=cli`). 스케줄러·DAG 등록 없음.
+- **알려진 한계**: 후보 모집단은 1분봉 수집기(hk 6701)가 모으는 종목(보유 ∪ BTC/XRP/ETH ∪ 24h 거래대금 상위 N)뿐이다. 여러 종목을 함께 적은 공지는 종목으로 귀속되지 않아 반영되지 않는다. 호가는 Upbit 기본 단계 수만 받으므로 깊이는 하한일 수 있다. 신규·추가·감축 구분, 보유 여부, 지갑 상태 API(인증 필요)는 범위 밖이다.
+- **테스트**: `tests/services/upbit_exec_candidates/`(순수 순위·호가·이벤트·조립, 공개 GET 계약, 정적 경계, 마이그레이션 모양, DB 왕복은 CI의 `test_store_db.py`), `tests/mcp_server/test_upbit_exec_candidates_tool.py`, `tests/scripts/test_upbit_exec_candidates_cli.py`.
 
 ### Upbit 원화 1분봉 저장소 수집기 (hk 6701)
 

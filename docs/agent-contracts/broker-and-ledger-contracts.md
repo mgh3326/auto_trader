@@ -1185,6 +1185,7 @@ Kiwoom **모의투자** 전용 MCP order/account lifecycle. KR 8개 도구는 `a
 
 - **MCP 도구**: `app/mcp_server/tooling/orders_kiwoom_variants.py` — `kiwoom_mock_preview_order`, `kiwoom_mock_place_order`, `kiwoom_mock_modify_order`, `kiwoom_mock_cancel_order`, `kiwoom_mock_get_order_history`, `kiwoom_mock_get_order_detail`, `kiwoom_mock_get_positions`, `kiwoom_mock_get_orderable_cash`
 - **주문 원장·송신 예약 (hk 4712/4722/4734)**: confirmed place 는 귀속 신호 → preflight → `order_send_intents` 예약(KR `account_scope='kiwoom_mock'`·US `'kiwoom_mock_us'`) → POST → `review.kiwoom_mock_order_ledger` 행 → 신호 결과 순서다. 원장 단일 writer는 `app/services/kiwoom_mock_order_ledger_service.py`의 `KiwoomMockOrderLedgerService`이고 `accepted`는 broker order id가 있어야 하며, 송신 후 불명은 `uncertain`으로 남기고 재송신하지 않는다. modify/cancel은 이 원장·제안 place 경로 밖이다.
+- **여러 전략이 한 계좌 (hk 5421)**: 확정 place 는 preflight 부터 원장 행까지 계좌별 advisory lock 아래에서 돌고, 예약 직전에 sleeve 매도 수량(자기 귀속 보유 − 자기 미체결 매도)과 sleeve 예산을 검사한다. sleeve 없는 매도는 sleeve 지분이 있는 종목에서 거부되고, 종목의 귀속을 증명할 수 없으면 모든 sleeve 매도를 거부한다. 정본은 승인·shadow 계약의 「Kiwoom 모의 한 계좌를 여러 전략이 나눠 쓰기」.
 - **대사 CLI**: `scripts/kiwoom_mock_auto_reconcile.py` — 기본 dry-run, `--apply-terminal-only`는 시장별 terminal 게이트, `--apply`(KR full)는 두 full 게이트 뒤에서만 `execution_ledger` 델타와 reconcile-run 행을 쓰고, 부킹한 델타마다 `review.trades`·`TradeJournal`·FIFO 청산·실현손익을 같은 트랜잭션에 투영한다 (hk 4802 — 위 Execution Ledger HTTP Ingest의 Kiwoom 모의 행 참조).
 - **클라이언트**: `app/services/brokers/kiwoom/` — `client.KiwoomMockClient` (transport, host allowlist), `domestic_orders.KiwoomDomesticOrderClient` (buy/sell/modify/cancel), `domestic_account.KiwoomDomesticAccountClient` (orderable-amount/balance/order-status/order-detail)
 - **스모크 CLI**: `scripts/kiwoom_mock_smoke.py` (default-disabled, 3 modes: preflight/preview/full)
@@ -1277,7 +1278,7 @@ The Stage 1 account, balance, and quote reads remain on the pinned mock data hos
 - **B-HOST deployment (#1046)**: only the DEFAULT MCP blue/green pair mounts the host `/etc/machine-id` read-only. A lease-identity failure after T1 withdraws only the unclaimed intent; no broker send occurs, and the same-key replay rule remains intact. A read-only, one-shot T14 witness runs from the deployed image digest with `--pid=host` and no network. Different-namespace death proof fails closed: it needs the scanner in the kernel initial PID namespace, equal to the inode measured on the host, and an exact read of every `/proc/*/ns/pid` link; a sibling container, a different namespace, or one unreadable link is neither verified nor proven. Under default container security other users' links are unreadable, so that proof stays unavailable until the operator decides witness privileges. No T14 transition CLI exists, and the witness alone never releases an uncertain reservation. See `docs/runbooks/nhplug-mock-smoke.md`.
 - **Identity and uniqueness**: all retained key versions are checked before account binding writes. The account reference stays stable across rotation. The order-number UNIQUE premise is exactly account reference plus trading day plus broker order number; this vendor premise remains B-VENDOR until confirmed. Intent, claim, fence, and evidence columns are protected by DB constraints and transition triggers. Service code is the only normal ledger writer.
 - **MCP surface (#849)**: `app/mcp_server/tooling/orders_nh_mock_variants.py` declares nine `nh_mock_*` tools (preview/place/modify/cancel, order history/detail, positions, orderable cash, reconcile). They register only in the DEFAULT profile when `NH_MOCK_MCP_ENABLED=true` (default false); no live profile, lane allowlist, or TradingCodex profile lists them. Every check lives in `app/services/nhplug_mock/operations.py` (design actor O): limit-only grammar (the exact string "limit" plus a positive integer price) before any network or DB access, exact `dry_run`/`confirm`, a required idempotency key, all Stage 2 gates, credentials by key name, the retained key registry, and a fresh `/n2/acctinfo` acct_type=03 check before T1. Modify and cancel need a same-day place/modify row this ledger dispatched whose broker number is bound, plus a complete all-scope listing that still shows the order open; `amend_scope` comes from that listing. The one send site is `_dispatch_new_intent` calling the #711 dispatcher, and the caller answer is read back from the durable row. History, detail, and reconcile report empty or incomplete listings as unknown. `nh_mock_reconcile_orders` defaults to a read-only dry run; its confirmed run does V recovery, T9b, candidate recording, and T11/T12 through the ledger service and never sends. Reconcile answers `reconciled` only when every targeted row (sending/uncertain plus bound rows) is resolved; an incomplete scope or unverified bound row is `unknown`, otherwise any row left sending/uncertain is `partial` (some resolved) or `uncertain` (none); with none unresolved, an `anomaly` or `requires_manual_review` row is `needs_review` and is never counted as resolved; all with `success=false` and the rows named (#942). The dry run predicts the same words in `would_be_status` and says `verification_pending`, never `reconciled`, while bound or listed rows still need the confirmed ledger checks. Order detail on an incomplete all-scope listing is `success=false`, `status=unknown`, `reason=order_listing_incomplete`. Static guard and mutant tests: `tests/services/brokers/nhplug/test_static_guard.py`, `tests/services/nhplug_mock/test_nh_mock_mutants.py`, `tests/services/nhplug_mock/test_nh_mock_status_honesty.py`.
-- **Existing Stage 1 boundary**: the vendor nhplug SDK and NHPLUG_BASE_URL/NHPLUG_AUTH_URL overrides remain forbidden. The old read smoke is still limited to its operator-created three-key file, and the live same-key risk remains. No real order smoke is run by builders or testers; operator-desk performs it after merge.
+- **Existing Stage 1 boundary**: the vendor nhplug SDK and NHPLUG_BASE_URL/NHPLUG_AUTH_URL overrides remain forbidden. The old read smoke is still limited to its operator-created three-key file, and the live same-key risk remains. No mock order smoke is run by spawned builders or testers; after merge the operator or the AT design session performs it (operator decision 2026-11-29, `decision/2026-11-29/at-nh-mock-smoke-design-session`).
 
 ### 토스증권 Open API (ROB-529)
 
@@ -1413,3 +1414,40 @@ retro/v1 `retro_scoreboard` 읽기(hk 3817): `app/services/account_value/retro_s
 조회 입력이며 `--symbol` 지정 시 `--price`가 필수다. 주문을 만들지 않는다. 출력은 계좌를 마스킹하고 금액·수량을 정확한
 10진 문자열로 표시한다. 누락·판독 실패·조회 실패는 `null`과 사유로 표시한다.
 모의 계좌 실조회는 배포 뒤 운영자가 수행한다.
+
+### Mock signal fan-out (hk 7314)
+
+`python -m scripts.mock_signal_fanout` records one immutable UUID, product,
+session, symbol, side, strategy, observation time and exact reference price.
+`fan-out <uuid> --dry-run` reads the signal and reports route eligibility without
+writing or contacting a broker. A route marked eligible still runs the native
+account, session and order checks at confirmation. Confirm requires
+`--confirm --quantity <shares> --price <limit>`, runs manually, and uses the
+existing mock-only Kiwoom KR/US, KIS and NH place handlers. Existing env and
+per-call confirmation gates apply. Initial equity routing is regular-session
+only.
+
+Alpaca Paper (equities and crypto) and Binance Spot/Futures Demo stay in shadow
+in this increment.
+`bind-batch` links an existing entry by exact venue, account reference and client
+order ID after validating its product, symbol, side and strategy. The existing
+batch runners produce those journal rows independently. `show` returns one
+signal with per-account children and reads current native evidence by exact
+journal key. It reports reference and fill currencies and computes a delta
+only when they match. Missing evidence stays null.
+
+The append-only review tables grant `at_app` SELECT and INSERT when that role
+exists. Downgrade holds exclusive locks and refuses to drop populated tables.
+The first confirmation fixes quantity and limit price for all its routes.
+After the account lock where applicable, the CLI rechecks the current session
+before committing each route claim. Only the claim winner may call the handler.
+The claim stores native lookup keys, allowing `show` to recover an exact
+ledger match after interruption. An ambiguous or absent match requires native
+ledger review. Re-running confirmation skips existing claims.
+
+Kiwoom uses its native shared-account lock. The CLI serializes KIS and NH by
+configured account and leaves reconciliation to the native service. It
+derives the account reference from the account number and application signing
+secret. A unique claim per signal and route protects retries after account
+configuration or signing-secret changes. The CLI addresses one configured
+account per native route.

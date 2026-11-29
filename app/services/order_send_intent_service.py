@@ -158,6 +158,20 @@ class OrderSendIntentService:
         )
         return [k for (k,) in rows.all()]
 
+    async def existing_keys(
+        self, *, account_scope: str, idempotency_keys: list[str]
+    ) -> set[str]:
+        """hk 5421: which of ``idempotency_keys`` still hold a reservation (read)."""
+        if not idempotency_keys:
+            return set()
+        rows = await self._db.execute(
+            select(OrderSendIntent.idempotency_key).where(
+                OrderSendIntent.account_scope == account_scope,
+                OrderSendIntent.idempotency_key.in_(idempotency_keys),
+            )
+        )
+        return {k for (k,) in rows.all()}
+
     async def list_reservations(
         self, *, account_scope: str
     ) -> list[OrderSendIntentReservation]:

@@ -33,6 +33,7 @@ get_top_stocks	prompt
 get_toss_ai_signal	prompt
 get_toss_buy_balance	prompt
 get_trading_policy	prompt
+get_upbit_exec_candidates	spec:upbit-exec-candidates
 investment_report_create	prompt
 investment_report_generate_from_bundle	prompt
 kis_live_place_order	prompt

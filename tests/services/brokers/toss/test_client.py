@@ -292,6 +292,74 @@ async def test_get_order_retries_once_after_invalid_token() -> None:
 
 
 @pytest.mark.asyncio
+async def test_get_order_retries_once_after_revoked_token() -> None:
+    calls = 0
+    failed_tokens: list[str | None] = []
+    seen_auth: list[str] = []
+
+    class TokenManager(_TokenManager):
+        async def get_access_token(
+            self, *, force_reissue: bool = False, failed_token: str | None = None
+        ) -> str:
+            failed_tokens.append(failed_token)
+            return "token-2" if force_reissue else "token-1"
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        seen_auth.append(request.headers["Authorization"])
+        if calls == 1:
+            return httpx.Response(
+                401,
+                json={
+                    "error": {
+                        "requestId": "req",
+                        "code": "token-revoked",
+                        "message": "replaced by a newer token",
+                        "data": None,
+                    }
+                },
+                request=request,
+            )
+        return httpx.Response(
+            200,
+            json=_json(
+                {
+                    "orderId": "ord-1",
+                    "symbol": "AAPL",
+                    "side": "BUY",
+                    "orderType": "LIMIT",
+                    "timeInForce": "DAY",
+                    "status": "FILLED",
+                    "price": "190",
+                    "quantity": "1",
+                    "orderAmount": None,
+                    "currency": "USD",
+                    "orderedAt": "2026-06-12T00:00:00Z",
+                    "canceledAt": None,
+                    "execution": {"filledQuantity": "1"},
+                }
+            ),
+            request=request,
+        )
+
+    client = TossReadClient(
+        token_manager=TokenManager(),
+        account_seq=1,
+        transport=httpx.MockTransport(handler),
+    )
+    try:
+        order = await client.get_order("ord-1")
+    finally:
+        await client.aclose()
+
+    assert order.order_id == "ord-1"
+    assert calls == 2
+    assert seen_auth == ["Bearer token-1", "Bearer token-2"]
+    assert failed_tokens == [None, "token-1"]
+
+
+@pytest.mark.asyncio
 async def test_reissued_token_retry_publishes_its_http_failure(monkeypatch) -> None:
     calls = 0
     health_writes: list[dict[str, object]] = []

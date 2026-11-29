@@ -28,7 +28,10 @@ SUPPORTED_MARKETS = frozenset(DEFAULT_MARKETS)
 PRE_REGISTERED_MARKET = "KRW-BTC"
 LOOKBACK_BARS = 120
 EARLIEST_START = datetime(2026, 11, 29, tzinfo=UTC)
-WINDOW_END = datetime(2027, 1, 24, tzinfo=UTC)
+# Manifest v4: activation must be at or before this instant (enforced by
+# research.activate_upbit_squeeze); the window end is exclusive.
+ACTIVATION_CUTOFF = datetime(2026, 12, 1, tzinfo=UTC)
+WINDOW_END = datetime(2027, 2, 1, tzinfo=UTC)
 MINIMUM_WEEKS = timedelta(weeks=8)
 MINIMUM_RELEASES = 30
 LABEL_DURATION = timedelta(minutes=60)

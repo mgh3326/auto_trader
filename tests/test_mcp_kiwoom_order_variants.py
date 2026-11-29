@@ -6,6 +6,8 @@ Mirrors the patterns in tests/test_mcp_kis_order_variants.py.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 from typing import Any
 
 import fakeredis.aioredis
@@ -179,6 +181,47 @@ class FakeKiwoomPlaceRecorder:
         self.record_error: Exception | None = None
         self.release_error: Exception | None = None
         self.lookup_error: Exception | None = None
+        # hk 5421: the shared-account lock and the sleeves read. Kept apart
+        # from ``events`` so the existing ordering assertions stay as they are.
+        self.account_lock = asyncio.Lock()
+        self.lock_events: list[str] = []
+        self.lock_error: Exception | None = None
+        self.stakes: list[Any] = []
+        self.stakes_error: Exception | None = None
+        self.stake_reads: list[dict[str, Any]] = []
+        self.sleeve_sends: list[dict[str, Any]] = []
+        self.sleeve_send_error: Exception | None = None
+        self.reservation_lookup_error: Exception | None = None
+
+    @contextlib.asynccontextmanager
+    async def account_exclusive(self):
+        if self.lock_error is not None:
+            raise self.lock_error
+        async with self.account_lock:
+            self.lock_events.append("lock")
+            try:
+                yield
+            finally:
+                self.lock_events.append("unlock")
+
+    async def record_sleeve_send(self, **kwargs: Any) -> None:
+        self.events.append("sleeve_send")
+        if self.sleeve_send_error is not None:
+            raise self.sleeve_send_error
+        self.sleeve_sends.append(kwargs)
+
+    async def has_reservation(self, idempotency_key: str) -> bool:
+        if self.reservation_lookup_error is not None:
+            raise self.reservation_lookup_error
+        return idempotency_key in self.reserved
+
+    async def load_shared_account_stakes(
+        self, *, symbol: str, exclude_rung_id: int | None
+    ) -> list[Any]:
+        self.stake_reads.append({"symbol": symbol, "exclude_rung_id": exclude_rung_id})
+        if self.stakes_error is not None:
+            raise self.stakes_error
+        return list(self.stakes)
 
     async def reserve(self, *, idempotency_key: str, symbol: str, side: str):
         from app.services.kiwoom_mock_order_ledger_service import SendReservation

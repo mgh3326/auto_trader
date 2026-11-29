@@ -96,9 +96,14 @@ tests/research/test_kr_backfill_kiwoom_payload.py
 tests/research/toss_phase2/test_collect.py
 tests/research/toss_phase2/test_load.py
 tests/research/trade_retro/test_positions.py
+tests/research/us_etf_taa/test_us_etf_taa.py
 tests/research/us_stage_b/test_engine.py
 tests/research/us_stage_b/test_isolation.py
 tests/research/us_universe/test_us_universe_symdir.py
+tests/research/usdm_trend_baseline/test_usdm_data.py
+tests/research/usdm_trend_baseline/test_usdm_engine.py
+tests/research/usdm_trend_baseline/test_usdm_metrics_and_guard.py
+tests/research/usdm_trend_baseline/test_usdm_signals.py
 tests/research_contracts/test_dfc_2c_4h_v21.py
 tests/routers/test_alpaca_paper_ledger_router.py
 tests/routers/test_benzinga_pro_ingest.py
@@ -329,9 +334,7 @@ tests/services/paper_validation/test_service_transitions.py
 tests/services/protected_quantity/test_auto_follow.py
 tests/services/quotes_consumer/test_ladder.py
 tests/services/research/test_alpaca_track_seal_registration.py
-tests/services/research/test_research_campaign_bridge_observer_effect.py
 tests/services/research/test_research_db_write_guard.py
-tests/services/research/test_rob944_campaign_controller.py
 tests/services/research/test_rob974_r2_launcher.py
 tests/services/research/test_rob984_cp8_actual_integration.py
 tests/services/research_candles/test_dart_minute_trigger.py

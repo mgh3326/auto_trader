@@ -1249,6 +1249,7 @@
       "get_trading_policy",
       "get_trading_scoreboard",
       "get_upbit_altseason",
+      "get_upbit_exec_candidates",
       "get_upbit_index",
       "get_us_option_iv",
       "get_us_peers",

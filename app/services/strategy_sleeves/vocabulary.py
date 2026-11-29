@@ -192,5 +192,8 @@ LEDGER_IDENTITY: dict[str, tuple[str, str]] = {
     # hk 5637 (3795 T1m-b): Kiwoom mock fills are execution_ledger rows with
     # broker "kiwoom" and account_mode "mock" (hk 4734).
     "kiwoom_mock": ("kiwoom", "mock"),
+    # hk 5421: the US mock account books into the same broker/mode pair; the
+    # sleeve's USD currency and its own place rows keep KR fills out.
+    "kiwoom_mock_us": ("kiwoom", "mock"),
 }
 assert {mode for mode, _market in SLEEVE_ACCOUNT_MARKETS} == set(LEDGER_IDENTITY)
