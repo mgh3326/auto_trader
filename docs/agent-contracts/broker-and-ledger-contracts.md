@@ -1415,6 +1415,43 @@ retro/v1 `retro_scoreboard` 읽기(hk 3817): `app/services/account_value/retro_s
 10진 문자열로 표시한다. 누락·판독 실패·조회 실패는 `null`과 사유로 표시한다.
 모의 계좌 실조회는 배포 뒤 운영자가 수행한다.
 
+### Mock signal fan-out (hk 7314)
+
+`python -m scripts.mock_signal_fanout` records one immutable UUID, product,
+session, symbol, side, strategy, observation time and exact reference price.
+`fan-out <uuid> --dry-run` reads the signal and reports route eligibility without
+writing or contacting a broker. A route marked eligible still runs the native
+account, session and order checks at confirmation. Confirm requires
+`--confirm --quantity <shares> --price <limit>`, runs manually, and uses the
+existing mock-only Kiwoom KR/US, KIS and NH place handlers. Existing env and
+per-call confirmation gates apply. Initial equity routing is regular-session
+only.
+
+Alpaca Paper (equities and crypto) and Binance Spot/Futures Demo stay in shadow
+in this increment.
+`bind-batch` links an existing entry by exact venue, account reference and client
+order ID after validating its product, symbol, side and strategy. The existing
+batch runners produce those journal rows independently. `show` returns one
+signal with per-account children and reads current native evidence by exact
+journal key. It reports reference and fill currencies and computes a delta
+only when they match. Missing evidence stays null.
+
+The append-only review tables grant `at_app` SELECT and INSERT when that role
+exists. Downgrade holds exclusive locks and refuses to drop populated tables.
+The first confirmation fixes quantity and limit price for all its routes.
+After the account lock where applicable, the CLI rechecks the current session
+before committing each route claim. Only the claim winner may call the handler.
+The claim stores native lookup keys, allowing `show` to recover an exact
+ledger match after interruption. An ambiguous or absent match requires native
+ledger review. Re-running confirmation skips existing claims.
+
+Kiwoom uses its native shared-account lock. The CLI serializes KIS and NH by
+configured account and leaves reconciliation to the native service. It
+derives the account reference from the account number and application signing
+secret. A unique claim per signal and route protects retries after account
+configuration or signing-secret changes. The CLI addresses one configured
+account per native route.
+
 ## Bithumb 연구 관측 (hk 7391)
 
 - `app/services/brokers/bithumb/` REST 표면은 고정 `GET` 경로만 사용한다. 공개 호가·최근 체결·1분봉·두 종류의 경보와, 인증이 필요한 계좌·입출금 현황·`orders/chance`를 조회한다. JWT HS256 키는 설정의 `BITHUMB_API_KEY`와 `BITHUMB_API_SECRET`에 둔다.
