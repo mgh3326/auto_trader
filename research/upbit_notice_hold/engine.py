@@ -117,13 +117,29 @@ def classify_notice_state(
             )
         return "not_collected", None, None
 
-    known = [
-        event
-        for event in notices
-        if event.symbol == symbol
-        and _utc(event.provider_at) <= decision
-        and _utc(event.available_at) <= decision
-    ]
+    known_by_identity: dict[tuple[str, str, str], Notice] = {}
+    for event in notices:
+        if (
+            event.symbol != symbol
+            or _utc(event.provider_at) > decision
+            or _utc(event.available_at) > decision
+        ):
+            continue
+        identity = (event.source, event.source_event_id, event.symbol)
+        previous = known_by_identity.get(identity)
+        if previous is None or (_utc(event.available_at), _utc(event.provider_at)) > (
+            _utc(previous.available_at),
+            _utc(previous.provider_at),
+        ):
+            known_by_identity[identity] = event
+        elif (
+            previous is not None
+            and (_utc(event.available_at), _utc(event.provider_at))
+            == (_utc(previous.available_at), _utc(previous.provider_at))
+            and event.kind != previous.kind
+        ):
+            raise ValueError("ambiguous notice revisions share the same effective time")
+    known = list(known_by_identity.values())
     known.sort(
         key=lambda item: (
             _utc(item.provider_at),
@@ -225,28 +241,67 @@ def evaluate(
         collector_start_at=collector_start_at,
         coverage_windows=coverage_windows,
     )
-    signal_rows = [
-        row
-        for row in classified
-        if row.candidate.disposition == "signal"
-        and row.candidate.net_return is not None
-    ]
-    selected = [row for row in signal_rows if not row.candidate.preseen_spike]
-    candidate_ids = [row.candidate.candidate_id for row in selected]
+    signal_rows = [row for row in classified if row.candidate.disposition == "signal"]
+    judged = [row for row in signal_rows if not row.candidate.preseen_spike]
+    candidate_ids = [row.candidate.candidate_id for row in judged]
     if len(candidate_ids) != len(set(candidate_ids)):
         raise ValueError("candidate_id values must be unique")
     study_shapes = {
         (row.candidate.family, row.candidate.config_id, row.candidate.horizon_bars)
-        for row in selected
+        for row in judged
     }
     if len(study_shapes) > 1:
         raise ValueError("evaluate one family, config_id, and horizon at a time")
-    if any(row.candidate.matched_price_control is None for row in selected):
+    scored = [
+        row
+        for row in judged
+        if row.eligible_for_comparison and row.candidate.net_return is not None
+    ]
+    if any(
+        row.candidate.net_return is not None
+        and row.candidate.matched_price_control is None
+        for row in judged
+    ):
         raise ValueError(
             "each signal candidate requires a pre-registered matched_price_control value"
         )
 
-    scored = [row for row in selected if row.eligible_for_comparison]
+    counts: dict[str, int] = defaultdict(int)
+    for row in judged:
+        counts[row.notice_state] += 1
+    coverage = {
+        "candidate_counts_by_state": dict(sorted(counts.items())),
+        "judged_candidates": len(judged),
+        "scored_candidates": len(scored),
+        "excluded_unknown_or_uncollected": len(judged) - len(scored),
+        "non_signal_excluded": len(classified) - len(signal_rows),
+        "pending_outcome_excluded": sum(
+            row.candidate.net_return is None for row in judged
+        ),
+        "preseen_spike_excluded": sum(
+            row.candidate.preseen_spike for row in signal_rows
+        ),
+    }
+    if (
+        coverage["scored_candidates"] + coverage["excluded_unknown_or_uncollected"]
+        != coverage["judged_candidates"]
+    ):
+        raise AssertionError(
+            "scored and excluded candidate counts must equal judged count"
+        )
+
+    if not scored:
+        return {
+            "status": "insufficient_evidence",
+            "reason": "no_scored_candidates",
+            "coverage": coverage,
+            "assumptions": [
+                "same existing candidates and exits across arms",
+                "returns must already include registered costs",
+                "no notice is asserted only inside the caller's declared collector coverage",
+                "C membership is supplied by a previously registered price-only control",
+            ],
+        }
     a_rows = scored
     b_rows = [row for row in scored if row.notice_state == "no_notice"]
     c_rows = [row for row in scored if row.candidate.matched_price_control]
@@ -277,11 +332,8 @@ def evaluate(
         for row in active
         if row.candidate.net_return is not None and row.candidate.net_return > 0
     ]
-    counts: dict[str, int] = defaultdict(int)
-    for row in classified:
-        counts[row.notice_state] += 1
-
     return {
+        "status": "scored",
         "arms": {
             "A_price_only": arm(a_rows),
             "B_price_plus_notice_hold": arm(b_rows),
@@ -296,16 +348,7 @@ def evaluate(
                 -sum(avoided, Decimal("0")) - sum(missed, Decimal("0"))
             ),
         },
-        "coverage": {
-            "candidate_counts_by_state": dict(sorted(counts.items())),
-            "scored_candidates": len(scored),
-            "excluded_unknown_or_uncollected": sum(
-                not row.eligible_for_comparison for row in classified
-            ),
-            "preseen_spike_excluded": sum(
-                row.candidate.preseen_spike for row in signal_rows
-            ),
-        },
+        "coverage": coverage,
         "assumptions": [
             "same existing candidates and exits across arms",
             "returns must already include registered costs",

@@ -13,7 +13,7 @@ import hashlib
 import json
 from collections.abc import Sequence
 from datetime import datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from sqlalchemy import text
@@ -114,7 +114,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return 2
     print(json.dumps(payload, sort_keys=True))
-    return 0
+    result = payload.get("result")
+    return (
+        3
+        if isinstance(result, dict) and result.get("status") == "insufficient_evidence"
+        else 0
+    )
 
 
 def _aware_datetime(value: str) -> datetime:
@@ -163,20 +168,37 @@ def _evaluate_registered_input(path: Path, look: int) -> dict[str, object]:
     if report_hash != look_record["report_sha256"]:
         raise ValueError("registered report hash mismatch")
 
-    # The registry and immutable report are checked before the data file opens.
-    payload = json.loads(path.read_text(encoding="utf-8"))
+    # Bind the exact snapshot bytes before parsing any candidate membership.
+    snapshot_hash = manifest["hashes"]["dataset_manifest"]["snapshot_sha256"]
+    snapshot_bytes = path.read_bytes()
+    if hashlib.sha256(snapshot_bytes).hexdigest() != snapshot_hash:
+        raise ValueError("registered snapshot hash mismatch")
+    payload = json.loads(snapshot_bytes)
     test_period = manifest["splits"]["test"]["period"]
     if payload["look"] != look or payload["window"] != test_period:
         raise ValueError("input window does not match registered test look")
+    period_start = _aware_datetime(test_period["start"])
+    period_end = _aware_datetime(test_period["end"])
+    if period_start >= period_end:
+        raise ValueError("registered test period must have start before end")
+
+    candidate_rows = payload["candidates"]
+    candidate_decisions = [
+        _aware_datetime(row["decision_at"]) for row in candidate_rows
+    ]
+    if any(
+        not period_start <= decision < period_end for decision in candidate_decisions
+    ):
+        raise ValueError("candidate decision_at is outside registered test period")
 
     candidates = [
         Candidate(
             candidate_id=str(row["candidate_id"]),
             symbol=str(row["symbol"]),
-            decision_at=_aware_datetime(row["decision_at"]),
+            decision_at=decision_at,
             family=str(row["family"]),
             config_id=str(row["config_id"]),
-            net_return=Decimal(row["net_return"])
+            net_return=_decimal(row["net_return"])
             if row.get("net_return") is not None
             else None,
             horizon_bars=int(row["horizon_bars"]),
@@ -190,7 +212,7 @@ def _evaluate_registered_input(path: Path, look: int) -> dict[str, object]:
             ),
             preseen_spike=_bool_value(row, "preseen_spike", default=False),
         )
-        for row in payload["candidates"]
+        for row, decision_at in zip(candidate_rows, candidate_decisions, strict=True)
     ]
     notices = [
         Notice(
@@ -238,6 +260,18 @@ def _bool_value(
     if value is not None and type(value) is not bool:
         raise ValueError(f"{key} must be a JSON boolean")
     return value
+
+
+def _decimal(value: object) -> Decimal:
+    if not isinstance(value, str):
+        raise ValueError("net_return must be a decimal string")
+    try:
+        parsed = Decimal(value)
+    except InvalidOperation as exc:
+        raise ValueError("net_return must be a decimal string") from exc
+    if not parsed.is_finite():
+        raise ValueError("net_return must be finite")
+    return parsed
 
 
 if __name__ == "__main__":

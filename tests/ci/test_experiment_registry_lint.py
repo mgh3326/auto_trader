@@ -215,6 +215,57 @@ def test_reregistered_manifest_version_passes(repo: Path) -> None:
     assert lint.run(repo) == []
 
 
+def test_manifest_accepts_half_open_utc_period_and_snapshot_hash(repo: Path) -> None:
+    _rewrite_manifest(
+        repo,
+        "ROB-1411",
+        lambda m: (
+            m["hashes"].update(dataset_manifest={"snapshot_sha256": "a" * 64}),
+            m["splits"]["test"].update(
+                period={
+                    "start": "2024-01-01T00:00:00Z",
+                    "end": "2025-01-01T00:00:00Z",
+                }
+            ),
+        ),
+    )
+    assert lint.run(repo) == []
+
+
+@pytest.mark.parametrize(
+    ("period", "dataset_hash", "needle"),
+    [
+        (
+            {"start": "2024-01-01T00:00:00", "end": "2025-01-01T00:00:00Z"},
+            "a" * 64,
+            "period must be",
+        ),
+        (
+            {"start": "2025-01-01T00:00:00Z", "end": "2024-01-01T00:00:00Z"},
+            "a" * 64,
+            "period must be",
+        ),
+        (
+            {"start": "2024-01-01T00:00:00Z", "end": "2025-01-01T00:00:00Z"},
+            "not-a-hash",
+            "snapshot_sha256",
+        ),
+    ],
+)
+def test_manifest_rejects_invalid_snapshot_binding(
+    repo: Path, period: dict, dataset_hash: str, needle: str
+) -> None:
+    _rewrite_manifest(
+        repo,
+        "ROB-1411",
+        lambda m: (
+            m["hashes"].update(dataset_manifest={"snapshot_sha256": dataset_hash}),
+            m["splits"]["test"].update(period=period),
+        ),
+    )
+    assert any(needle in problem for problem in lint.run(repo))
+
+
 def test_heartbeat_schema_violation_fails(repo: Path) -> None:
     path = repo / lint.HEARTBEAT_PATH
     config = json.loads(path.read_text())

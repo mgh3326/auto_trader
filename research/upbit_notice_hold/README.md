@@ -17,8 +17,14 @@ period), `collector_start_at`, `coverage_windows` (complete intervals with a
 known baseline), `notices` (provider and first-receipt times, plus revision
 observation time when present), and `candidates` (existing candidate metadata,
 net return, horizon, and previously registered matched-control membership).
-All timestamps must be timezone-aware; returns are decimal strings. The CLI
-prints metrics to stdout and does not write files or database rows.
+Before any test-window read, the sealed manifest records the exact snapshot
+SHA-256 and a half-open UTC test period (`start` inclusive, `end` exclusive).
+The CLI verifies snapshot bytes before parsing, checks each candidate decision
+time against that interval, and accepts only finite decimal strings for
+returns. It reports `insufficient_evidence` with exit code 3 when no judged
+candidate has both a known coverage state and a completed outcome; input or
+registration refusal exits 2, and successful scoring exits 0. The CLI prints
+metrics to stdout and does not write files or database rows.
 
 ## Read-only pi API container command
 

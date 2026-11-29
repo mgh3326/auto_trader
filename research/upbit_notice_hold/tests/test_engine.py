@@ -111,6 +111,26 @@ def test_revision_is_not_available_before_its_observation_time():
     assert classify_notice_state(decision_at=ts(5), **kwargs)[0] == "no_notice"
 
 
+def test_latest_non_release_revision_replaces_prior_warning_version():
+    original = notice("warning_designation", provider_day=1, received_day=1, key="w1")
+    revision = Notice(
+        symbol="AAA",
+        kind="other",
+        provider_at=ts(2),
+        first_received_at=ts(1),
+        source="upbit_notice",
+        source_event_id="w1",
+        revision_observed_at=ts(3),
+    )
+    assert classify_notice_state(
+        symbol="AAA",
+        decision_at=ts(4),
+        collector_start_at=ts(1),
+        notices=[original, revision],
+        coverage_windows=[CoverageWindow(ts(1), ts(5))],
+    ) == ("no_notice", None, None)
+
+
 def test_before_collector_start_is_not_yet_collected_and_stale_snapshot_is_unknown():
     assert (
         classify_notice_state(
@@ -216,6 +236,90 @@ def test_evaluation_refuses_to_invent_a_price_matched_control():
     candidate = Candidate("a", "AAA", ts(4), "A_breakout", "cfg", Decimal("0.01"), 4)
     with pytest.raises(ValueError, match="pre-registered matched_price_control"):
         evaluate([candidate], [], collector_start_at=ts(1))
+
+
+def test_coverage_counts_judged_candidates_and_exclusions_consistently():
+    candidates = [
+        Candidate(
+            "scored",
+            "AAA",
+            ts(4),
+            "A",
+            "cfg",
+            Decimal("0.1"),
+            1,
+            matched_price_control=False,
+        ),
+        Candidate(
+            "unknown",
+            "BBB",
+            ts(6),
+            "A",
+            "cfg",
+            Decimal("0.2"),
+            1,
+            matched_price_control=False,
+        ),
+        Candidate(
+            "pending", "CCC", ts(4), "A", "cfg", None, 1, matched_price_control=False
+        ),
+        Candidate(
+            "preseen",
+            "DDD",
+            ts(4),
+            "A",
+            "cfg",
+            Decimal("0.3"),
+            1,
+            matched_price_control=False,
+            preseen_spike=True,
+        ),
+        Candidate(
+            "not-signal",
+            "EEE",
+            ts(4),
+            "A",
+            "cfg",
+            Decimal("0.4"),
+            1,
+            disposition="hold",
+        ),
+    ]
+    result = evaluate(
+        candidates,
+        [],
+        collector_start_at=ts(1),
+        coverage_windows=[CoverageWindow(ts(1), ts(5))],
+    )
+    coverage = result["coverage"]
+    assert coverage["judged_candidates"] == 3
+    assert coverage["scored_candidates"] == 1
+    assert coverage["excluded_unknown_or_uncollected"] == 2
+    assert coverage["non_signal_excluded"] == 1
+    assert coverage["pending_outcome_excluded"] == 1
+    assert coverage["preseen_spike_excluded"] == 1
+    assert (
+        coverage["scored_candidates"] + coverage["excluded_unknown_or_uncollected"]
+        == coverage["judged_candidates"]
+    )
+
+
+def test_no_scored_candidates_returns_insufficient_evidence_without_arms():
+    candidate = Candidate(
+        "unknown",
+        "AAA",
+        ts(4),
+        "A",
+        "cfg",
+        Decimal("0.1"),
+        1,
+        matched_price_control=False,
+    )
+    result = evaluate([candidate], [], collector_start_at=ts(1))
+    assert result["status"] == "insufficient_evidence"
+    assert result["reason"] == "no_scored_candidates"
+    assert "arms" not in result
+    assert "hold_effect" not in result
 
 
 def test_naive_timestamps_are_rejected():

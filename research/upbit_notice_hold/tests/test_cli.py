@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 import sys
 from types import ModuleType, SimpleNamespace
@@ -6,6 +7,101 @@ from types import ModuleType, SimpleNamespace
 import pytest
 
 from research.upbit_notice_hold import cli
+
+
+def _registered_cli_fixture(
+    tmp_path, monkeypatch, snapshot_bytes, *, registered_snapshot_sha256=None
+):
+    root = tmp_path / "repo"
+    manifest_path = root / "manifest.json"
+    report_path = root / "report.md"
+    manifest = {
+        "status": "sealed",
+        "hashes": {
+            "dataset_manifest": {
+                "snapshot_sha256": registered_snapshot_sha256
+                or hashlib.sha256(snapshot_bytes).hexdigest()
+            }
+        },
+        "splits": {
+            "test": {
+                "period": {
+                    "start": "2024-01-01T00:00:00Z",
+                    "end": "2025-01-01T00:00:00Z",
+                }
+            }
+        },
+    }
+    manifest_path.parent.mkdir(parents=True)
+    manifest_bytes = json.dumps(
+        manifest, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    ).encode()
+    manifest_path.write_bytes(manifest_bytes)
+    report_path.write_bytes(b"registered report\n")
+    manifest_hash = hashlib.sha256(manifest_bytes).hexdigest()
+    report_hash = hashlib.sha256(report_path.read_bytes()).hexdigest()
+    registry_path = root / "registry.json"
+    registry_path.write_text(
+        json.dumps(
+            {
+                "hypotheses": [
+                    {
+                        "id": cli.HYPOTHESIS_ID,
+                        "status": "running",
+                        "k": 1,
+                        "manifest": "manifest.json",
+                        "manifest_sha256": manifest_hash,
+                        "test_looks": [
+                            {
+                                "seq": 1,
+                                "manifest_sha256": manifest_hash,
+                                "report": "report.md",
+                                "report_sha256": report_hash,
+                            }
+                        ],
+                    }
+                ]
+            }
+        )
+    )
+    monkeypatch.setattr(cli, "ROOT", root)
+    monkeypatch.setattr(cli, "REGISTRY_PATH", registry_path)
+    snapshot_path = root / "snapshot.json"
+    snapshot_path.write_bytes(snapshot_bytes)
+    return snapshot_path
+
+
+def _snapshot(*, decision_at="2024-06-01T00:00:00Z", net_return="0.1"):
+    return json.dumps(
+        {
+            "look": 1,
+            "window": {
+                "start": "2024-01-01T00:00:00Z",
+                "end": "2025-01-01T00:00:00Z",
+            },
+            "collector_start_at": "2024-01-01T00:00:00Z",
+            "coverage_windows": [
+                {
+                    "start_at": "2024-01-01T00:00:00Z",
+                    "end_at": "2025-01-01T00:00:00Z",
+                }
+            ],
+            "notices": [],
+            "candidates": [
+                {
+                    "candidate_id": "c1",
+                    "symbol": "KRW-BTC",
+                    "decision_at": decision_at,
+                    "family": "existing",
+                    "config_id": "fixed",
+                    "net_return": net_return,
+                    "horizon_bars": 1,
+                    "matched_price_control": False,
+                }
+            ],
+        },
+        separators=(",", ":"),
+    ).encode()
 
 
 def test_cli_requires_explicit_read_only_preflight():
@@ -102,3 +198,43 @@ def test_unregistered_look_is_rejected_before_input_file_is_opened(
     assert cli.main(["--input-json", str(missing_input), "--look", "1"]) == 2
     assert '"error": "ValueError"' in capsys.readouterr().out
     assert not missing_input.exists()
+
+
+def test_snapshot_hash_mismatch_is_rejected_before_json_parsing(tmp_path, monkeypatch):
+    snapshot_path = _registered_cli_fixture(
+        tmp_path, monkeypatch, b"not json", registered_snapshot_sha256="0" * 64
+    )
+    with pytest.raises(ValueError, match="registered snapshot hash mismatch"):
+        cli._evaluate_registered_input(snapshot_path, 1)
+
+
+def test_candidate_outside_registered_half_open_period_is_rejected(
+    tmp_path, monkeypatch
+):
+    snapshot = _snapshot(decision_at="2025-01-01T00:00:00Z")
+    snapshot_path = _registered_cli_fixture(tmp_path, monkeypatch, snapshot)
+    with pytest.raises(ValueError, match="outside registered test period"):
+        cli._evaluate_registered_input(snapshot_path, 1)
+
+
+@pytest.mark.parametrize("value", ["NaN", "Infinity", "abc"])
+def test_non_finite_or_invalid_return_is_reported_as_input_error(
+    tmp_path, monkeypatch, capsys, value
+):
+    snapshot = _snapshot(net_return=value)
+    snapshot_path = _registered_cli_fixture(tmp_path, monkeypatch, snapshot)
+    assert cli.main(["--input-json", str(snapshot_path), "--look", "1"]) == 2
+    assert '"mode": "registered_study_read_only"' in capsys.readouterr().out
+
+
+def test_insufficient_evidence_uses_exit_code_three(monkeypatch, capsys):
+    monkeypatch.setattr(
+        cli,
+        "_evaluate_registered_input",
+        lambda *_: {
+            "mode": "registered_study_read_only",
+            "result": {"status": "insufficient_evidence"},
+        },
+    )
+    assert cli.main(["--input-json", "snapshot.json", "--look", "1"]) == 3
+    assert '"status": "insufficient_evidence"' in capsys.readouterr().out

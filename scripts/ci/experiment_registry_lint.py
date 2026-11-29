@@ -172,6 +172,25 @@ def _is_date(value: Any) -> bool:
     return True
 
 
+def _utc_period(value: Any) -> bool:
+    """A half-open interval with explicit UTC ISO-8601 endpoints."""
+    if not isinstance(value, dict) or set(value) != {"start", "end"}:
+        return False
+    parsed: list[dt.datetime] = []
+    for key in ("start", "end"):
+        item = value[key]
+        if not isinstance(item, str):
+            return False
+        try:
+            timestamp = dt.datetime.fromisoformat(item.replace("Z", "+00:00"))
+        except ValueError:
+            return False
+        if timestamp.tzinfo is None or timestamp.utcoffset() != dt.timedelta(0):
+            return False
+        parsed.append(timestamp)
+    return parsed[0] < parsed[1]
+
+
 def _member(value: Any, allowed: frozenset[str] | dict[str, Any]) -> bool:
     return isinstance(value, str) and value in allowed
 
@@ -376,7 +395,24 @@ def _validate_section(key: str, value: Any, where: str, errors: Errors) -> None:
             errors.add(where, "must be a non-empty object")
             return
         for name, item in value.items():
-            if not (_is_str(item) or _is_pending(item)):
+            if (
+                name == "dataset_manifest"
+                and isinstance(item, dict)
+                and not _is_pending(item)
+            ):
+                if not _closed_keys(
+                    item, frozenset({"snapshot_sha256"}), f"{where}.{name}", errors
+                ):
+                    continue
+                if not (
+                    isinstance(item.get("snapshot_sha256"), str)
+                    and SHA_RE.fullmatch(item["snapshot_sha256"])
+                ):
+                    errors.add(
+                        f"{where}.{name}.snapshot_sha256",
+                        "must be 64 lowercase sha256 hex characters",
+                    )
+            elif not (_is_str(item) or _is_pending(item)):
                 errors.add(f"{where}.{name}", "must be a string or a pending object")
     elif key == "features":
         if not isinstance(value, list) or not value:
@@ -509,9 +545,10 @@ def _validate_splits(value: Any, where: str, errors: Errors) -> None:
         if not _member(test.get("kind"), TEST_KINDS):
             errors.add(f"{where}.test", f"kind must be one of {sorted(TEST_KINDS)}")
         period = test.get("period")
-        if not (_date_range(period) or _is_pending(period)):
+        if not (_date_range(period) or _utc_period(period) or _is_pending(period)):
             errors.add(
-                f"{where}.test", "period must be a date range or a pending object"
+                f"{where}.test",
+                "period must be a date range, a half-open UTC period, or a pending object",
             )
         for k in ("exposure_audit", "seal_rule"):
             if not (_is_str(test.get(k)) or _is_pending(test.get(k))):
