@@ -356,6 +356,31 @@ async def test_realized_loss_uses_broker_trade_day(run_context):
     }
 
 
+def test_daily_sell_loss_rounds_up_to_readable_scale():
+    basis = Decimal("90000000.123456789012")
+    quantities = (Decimal("0.00005001"), Decimal("0.00004999"))
+    fills = [
+        {
+            "uuid": f"fill-{day}",
+            "created_at": f"2026-12-{day}T12:00:00+09:00",
+            "volume": str(quantity),
+            "funds": str(80000000 * quantity),
+        }
+        for day, quantity in zip((16, 17), quantities, strict=True)
+    ]
+    losses = lifecycle._realized_loss_by_day(
+        {"trades": fills, "trades_count": 2},
+        {"side": "ask", "basis": str(basis)},
+        Decimal("0.0001"),
+        Decimal("8000"),
+        Decimal(0),
+    )
+    for day, quantity in zip((16, 17), quantities, strict=True):
+        recorded = lifecycle.decimal_amount(str(losses[f"2026-12-{day}"]))
+        exact = (basis - 80000000) * quantity
+        assert exact <= recorded < exact + Decimal("1e-18")
+
+
 @pytest.mark.asyncio
 async def test_small_exec_records_websocket_frame_that_arrives_after_ack(
     run_context, monkeypatch

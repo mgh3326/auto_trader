@@ -147,7 +147,7 @@ def _realized_loss_by_day(
                 if details["side"] == "ask"
                 else share
             )
-            losses[day] = charge
+            losses[day] = charge.quantize(Decimal("1e-18"), rounding=ROUND_CEILING)
         return losses
 
 
