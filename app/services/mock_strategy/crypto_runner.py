@@ -505,7 +505,7 @@ async def _booked_entry_net_for_exit(
         return None
 
     match = match_crypto_fee(
-        FeeLeg(entry.broker_order_id, symbol, entry.side, evidence.filled_qty),
+        FeeLeg(evidence.broker_order_id, symbol, entry.side, evidence.filled_qty),
         fills=feeds.fills,
         activities=feeds.activities,
         read_since=feeds.since,
@@ -536,6 +536,36 @@ async def _booked_entry_net_for_exit(
         )
         entry.meta = stored.meta
     return verified(entry.meta)
+
+
+async def _persist_gross_exit(
+    recorder: Any,
+    entry: Any,
+    evidence: FillEvidence,
+    *,
+    sold: Decimal,
+    proceeds: Decimal,
+    dry_run: bool,
+    closed: bool = False,
+    residual_qty: str = "unproven",
+) -> None:
+    """Persist gross P&L from proven sell fills without claiming receipt finality."""
+    if dry_run or not sold:
+        return
+    pnl = proceeds - positive(evidence.price) * sold
+    if entry.side == "short":
+        pnl = -pnl
+    await recorder.update(
+        entry.client_order_id,
+        status="closed" if closed else "filled",
+        closed_at=datetime.now(UTC) if closed else None,
+        exit_price=proceeds / sold,
+        realized_pnl=pnl,
+        meta={
+            "pnl_basis": "gross_closed_quantity_excludes_fees_and_funding",
+            "residual_qty": residual_qty,
+        },
+    )
 
 
 async def close_due(
@@ -691,6 +721,14 @@ async def close_due(
                         raise BelowVenueMinimum("safe estimate exhausted by haircut")
                     dispatch_cap = rules.floor(estimated - haircut, price)
                 except BelowVenueMinimum:
+                    await _persist_gross_exit(
+                        recorder,
+                        entry,
+                        evidence,
+                        sold=sold,
+                        proceeds=proceeds,
+                        dry_run=dry_run,
+                    )
                     results.append(
                         {
                             "client_order_id": entry.client_order_id,
@@ -700,6 +738,14 @@ async def close_due(
                     )
                     continue
                 if sold >= dispatch_cap and not in_flight:
+                    await _persist_gross_exit(
+                        recorder,
+                        entry,
+                        evidence,
+                        sold=sold,
+                        proceeds=proceeds,
+                        dry_run=dry_run,
+                    )
                     results.append(
                         {
                             "client_order_id": entry.client_order_id,
@@ -714,6 +760,15 @@ async def close_due(
                 held = attributed_held
                 remaining = held - sold
                 if remaining < 0:
+                    await _persist_gross_exit(
+                        recorder,
+                        entry,
+                        evidence,
+                        sold=sold,
+                        proceeds=proceeds,
+                        dry_run=dry_run,
+                        residual_qty="unknown",
+                    )
                     results.append(
                         {
                             "client_order_id": entry.client_order_id,
@@ -723,6 +778,15 @@ async def close_due(
                         }
                     )
                     continue
+            await _persist_gross_exit(
+                recorder,
+                entry,
+                evidence,
+                sold=sold,
+                proceeds=proceeds,
+                dry_run=dry_run,
+                residual_qty=str(remaining) if attribution_proven else "unproven",
+            )
             if in_flight:
                 results.append(
                     {
@@ -832,6 +896,15 @@ async def close_due(
                 if proof.filled_qty:
                     proceeds += proof.filled_qty * positive(proof.price)
                 remaining -= proof.filled_qty
+                await _persist_gross_exit(
+                    recorder,
+                    entry,
+                    evidence,
+                    sold=sold,
+                    proceeds=proceeds,
+                    dry_run=dry_run,
+                    residual_qty=str(remaining) if attribution_proven else "unproven",
+                )
                 if not attribution_proven:
                     if remaining > 0:
                         try:
@@ -846,21 +919,6 @@ async def close_due(
                                 }
                             )
                             continue
-                    if not dry_run and sold:
-                        pnl = proceeds - positive(evidence.price) * sold
-                        if entry.side == "short":
-                            pnl = -pnl
-                        await recorder.update(
-                            entry.client_order_id,
-                            status="filled",
-                            closed_at=None,
-                            exit_price=proceeds / sold,
-                            realized_pnl=pnl,
-                            meta={
-                                "pnl_basis": "gross_closed_quantity_excludes_fees_and_funding",
-                                "residual_qty": "unproven",
-                            },
-                        )
                     results.append(
                         {
                             "client_order_id": entry.client_order_id,
@@ -885,19 +943,15 @@ async def close_due(
                         )
                         continue
             if not dry_run and sold:
-                pnl = proceeds - positive(evidence.price) * sold
-                if entry.side == "short":
-                    pnl = -pnl
-                await recorder.update(
-                    entry.client_order_id,
-                    status="filled" if remaining else "closed",
-                    closed_at=None if remaining else datetime.now(UTC),
-                    exit_price=proceeds / sold,
-                    realized_pnl=pnl,
-                    meta={
-                        "pnl_basis": "gross_closed_quantity_excludes_fees_and_funding",
-                        "residual_qty": str(remaining),
-                    },
+                await _persist_gross_exit(
+                    recorder,
+                    entry,
+                    evidence,
+                    sold=sold,
+                    proceeds=proceeds,
+                    dry_run=dry_run,
+                    closed=not remaining,
+                    residual_qty=str(remaining),
                 )
             results.append(
                 {

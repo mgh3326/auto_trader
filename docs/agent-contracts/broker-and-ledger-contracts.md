@@ -125,6 +125,8 @@ non-trade 필드). 어떤 주문도 보내거나 바꾸지 않으며 청산 크�
   않는다. 이 사유는 매처가 해당 leg의 FILL 날짜가 covered start 이전임을 직접 관측한 경우에만 쓴다. FILL
   누락·수량 불일치·식별 불가로 인한 `fee_fill_set_incomplete`는 주문 생성일로 추측해 닫지 않고 재조회한다.
   수수료 합계가 아직 등급 요율과 맞지 않더라도 UTC 체결일 D 뒤 D+2까지는 `fee_pending_eod`로 재조회한다.
+  등급 요율과 맞는 합계도 예외가 아니다: 뒤늦은 게시 전의 부분 합계가 낮은 유효 등급에 우연히 맞을 수 있으므로,
+  어떤 수수료 합계도 D+2까지 청산 수량 증거로 기록하지 않고 D+3부터 완전히 읽힌 피드의 합계를 확정값으로 쓴다.
   경계를 정할 수 없는 날짜가 상한 페이지에 있거나 페이지 토큰을 잃으면 기존처럼 실패하며 아무것도 쓰지 않는다.
 - **전략 에피소드**: `refresh-fees` 는 **closed** Alpaca crypto 진입만 처리한다(수수료는 청산 뒤에 게시된다).
   leg 별 수수료를 journal meta 에 한 번만 기록하고(`record_fee_evidence`), 모든 leg 의 수수료가 기록되고 매도
@@ -135,7 +137,8 @@ non-trade 필드). 어떤 주문도 보내거나 바꾸지 않으며 청산 크�
   기존 `PENDING_FEE_DAYS = 2`일이다. 활동이 없거나 부분 합계가 일치하지 않으면 UTC 체결일 D 뒤 D+2까지
   기다린 후(D+3부터) `fee_activity_missing` 또는 `fee_activity_coverage_incomplete`를
   닫힌 사유로 보존하고, `fee_activity_unattributable` 등 다른 닫힌 fee 사유도 다시 읽지
-  않는다. `fee_fill_set_incomplete`는 증거 지연일 수 있어 다시 읽는다. 새 피드 읽기는 net P&L 사유가 아니라
+  않는다. 낮은 유효 요율에 맞는 부분 합계도 D+2까지 pending 이며, D+3의 완전한 피드 읽기에서 최종 합계를 확인한다.
+  `fee_fill_set_incomplete`는 증거 지연일 수 있어 다시 읽는다. 새 피드 읽기는 net P&L 사유가 아니라
   수수료가 없고 은퇴되지 않은 양수 체결량의 leg별로 선택하며, 매도 leg는 에피소드 entry 결정일과 별도
   범위로 본다. 이미 fee 가 기록된 leg 는 절대 바꾸지 않는다. `close-due` 는 이 meta 키를 쓰지 않는다.
   gross `realized_pnl`·상태·수량은 불변이다. `status` 는 `rejected`/`canceled` 진입을 `episode_open` 대신

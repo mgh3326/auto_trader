@@ -13,6 +13,7 @@ import httpx
 import pytest
 
 from app.services.alpaca_paper_crypto_fee_feeds import FeeFeeds
+from app.services.mock_strategy import crypto_runner
 from app.services.mock_strategy.crypto_brokers import FillEvidence, PreDispatchRefusal
 from app.services.mock_strategy.crypto_orders import MarketRules, binance_rules
 from app.services.mock_strategy.crypto_runner import close_due, run_lists
@@ -39,8 +40,17 @@ def signals():
     }
 
 
-def _observed_base_fee_feed(*, broker_order_id, quantity, price, fee="0.000001751"):
-    fill_time = datetime(2026, 11, 28, 12, tzinfo=UTC)
+def _observed_base_fee_feed(
+    *,
+    broker_order_id,
+    quantity,
+    price,
+    fee="0.000001751",
+    fill_date=date(2026, 11, 20),
+):
+    fill_time = datetime.combine(fill_date, datetime.min.time(), UTC) + timedelta(
+        hours=12
+    )
     return FeeFeeds(
         date(2015, 1, 1),
         (
@@ -58,7 +68,7 @@ def _observed_base_fee_feed(*, broker_order_id, quantity, price, fee="0.00000175
                 id="cfee-1",
                 activity_type="CFEE",
                 activity_sub_type="",
-                date="2026-11-28",
+                date=fill_date.isoformat(),
                 symbol="COIN0/USD",
                 status="executed",
                 qty=f"-{fee}",
@@ -73,6 +83,17 @@ def _fee_feed_reader(template):
         return FeeFeeds(since, template.fills, template.activities)
 
     return read
+
+
+def _freeze_crypto_runner_today(monkeypatch, today):
+    original_datetime = datetime
+
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return original_datetime(today.year, today.month, today.day, 12, tzinfo=tz)
+
+    monkeypatch.setattr(crypto_runner, "datetime", FrozenDateTime)
 
 
 class Recorder:
@@ -487,8 +508,6 @@ async def test_alpaca_close_preserves_old_sell_until_fee_proves_episode_quantity
     )
     assert unknown["orders"][0]["status"] == "net_received_unproven"
     assert len(broker.calls) == calls_before
-    assert entry.status == "filled"
-
     broker.fee_feeds = _fee_feed_reader(
         _observed_base_fee_feed(
             broker_order_id=entry.broker_order_id,
@@ -507,6 +526,208 @@ async def test_alpaca_close_preserves_old_sell_until_fee_proves_episode_quantity
     )
     assert proven["orders"][0]["status"] == "closed"
     assert len(broker.calls) == calls_before
+
+
+@pytest.mark.asyncio
+async def test_alpaca_exit_does_not_book_a_recent_tier_matching_fee_sum(monkeypatch):
+    _freeze_crypto_runner_today(monkeypatch, date(2026, 11, 30))
+    recorder = Recorder()
+    broker = Broker(recorder)
+    broker.unknown_received_qty = True
+    broker.mark = Decimal("30000")
+
+    async def nano_rules(symbol):
+        return MarketRules(Decimal("0.000000001"), Decimal("0.000000001"), Decimal("0"))
+
+    broker.rules = nano_rules
+    await run_lists(
+        signals(),
+        venue="alpaca_paper_crypto",
+        asof=ASOF,
+        broker=broker,
+        recorder=recorder,
+        dry_run=False,
+        confirm=True,
+        now=DECISION,
+    )
+    entry = next(row for row in recorder.rows.values() if row.side == "buy")
+    for row in recorder.rows.values():
+        if row.side == "buy" and row.client_order_id != entry.client_order_id:
+            row.status = "closed"
+    proof = broker.orders[entry.client_order_id]
+    broker.orders[entry.client_order_id] = FillEvidence(
+        proof.broker_order_id,
+        proof.status,
+        Decimal("0.0007"),
+        Decimal("30000"),
+        proof.terminal,
+    )
+    broker.fee_feeds = _fee_feed_reader(
+        _observed_base_fee_feed(
+            broker_order_id=proof.broker_order_id,
+            quantity=Decimal("0.0007"),
+            price=Decimal("30000"),
+            fee="0.0000007",
+            fill_date=date(2026, 11, 28),
+        )
+    )
+    calls_before = len(broker.calls)
+
+    result = await close_due(
+        venue="alpaca_paper_crypto",
+        asof=DECISION + timedelta(days=3),
+        broker=broker,
+        recorder=recorder,
+        dry_run=False,
+        confirm=True,
+    )
+
+    assert result["orders"][0]["status"] == "net_received_unproven"
+    assert entry.meta.get("net_received_qty") is None
+    assert entry.meta["fee_evidence_reason"] == "fee_pending_eod"
+    assert len(broker.calls) == calls_before + 1
+    assert broker.calls[-1].qty == Decimal("0.00069824")
+
+
+@pytest.mark.asyncio
+async def test_alpaca_exit_uses_recovered_order_id_from_fresh_fill_evidence():
+    class DetachedRecorder(Recorder):
+        async def list_due(self, *, venue, asof, account_ref):
+            rows = await super().list_due(
+                venue=venue, asof=asof, account_ref=account_ref
+            )
+            return [copy(row) for row in rows]
+
+    recorder = DetachedRecorder()
+    broker = Broker(recorder)
+    broker.unknown_received_qty = True
+    broker.mark = Decimal("30000")
+
+    async def nano_rules(symbol):
+        return MarketRules(Decimal("0.000000001"), Decimal("0.000000001"), Decimal("0"))
+
+    broker.rules = nano_rules
+    await run_lists(
+        signals(),
+        venue="alpaca_paper_crypto",
+        asof=ASOF,
+        broker=broker,
+        recorder=recorder,
+        dry_run=False,
+        confirm=True,
+        now=DECISION,
+    )
+    entry = next(row for row in recorder.rows.values() if row.side == "buy")
+    for row in recorder.rows.values():
+        if row.side == "buy" and row.client_order_id != entry.client_order_id:
+            row.status = "closed"
+    proof = broker.orders[entry.client_order_id]
+    broker.orders[entry.client_order_id] = FillEvidence(
+        proof.broker_order_id,
+        proof.status,
+        Decimal("0.0007"),
+        Decimal("30000"),
+        proof.terminal,
+    )
+    entry.broker_order_id = None
+    broker.fee_feeds = _fee_feed_reader(
+        _observed_base_fee_feed(
+            broker_order_id=proof.broker_order_id,
+            quantity=Decimal("0.0007"),
+            price=Decimal("30000"),
+        )
+    )
+    calls_before = len(broker.calls)
+
+    result = await close_due(
+        venue="alpaca_paper_crypto",
+        asof=DECISION + timedelta(days=3),
+        broker=broker,
+        recorder=recorder,
+        dry_run=False,
+        confirm=True,
+    )
+
+    assert result["orders"][0]["status"] == "closed"
+    assert (
+        recorder.rows[entry.client_order_id].meta["net_received_qty"] == "0.000698249"
+    )
+    assert len(broker.calls) == calls_before + 1
+    assert broker.calls[-1].qty == Decimal("0.000698249")
+
+
+@pytest.mark.asyncio
+async def test_alpaca_exit_reconciles_gross_pnl_after_pending_sell_fills():
+    recorder = Recorder()
+    broker = Broker(recorder)
+    broker.unknown_received_qty = True
+    broker.mark = Decimal("30000")
+
+    async def nano_rules(symbol):
+        return MarketRules(Decimal("0.000000001"), Decimal("0.000000001"), Decimal("0"))
+
+    broker.rules = nano_rules
+    await run_lists(
+        signals(),
+        venue="alpaca_paper_crypto",
+        asof=ASOF,
+        broker=broker,
+        recorder=recorder,
+        dry_run=False,
+        confirm=True,
+        now=DECISION,
+    )
+    entry = next(row for row in recorder.rows.values() if row.side == "buy")
+    for row in recorder.rows.values():
+        if row.side == "buy" and row.client_order_id != entry.client_order_id:
+            row.status = "closed"
+    proof = broker.orders[entry.client_order_id]
+    broker.orders[entry.client_order_id] = FillEvidence(
+        proof.broker_order_id,
+        proof.status,
+        Decimal("0.0007"),
+        Decimal("30000"),
+        proof.terminal,
+    )
+
+    broker.pending = True
+    pending = await close_due(
+        venue="alpaca_paper_crypto",
+        asof=DECISION + timedelta(days=3),
+        broker=broker,
+        recorder=recorder,
+        dry_run=False,
+        confirm=True,
+    )
+    assert pending["orders"][0]["status"] == "close_pending"
+    exit_order = broker.calls[-1]
+    pending_proof = broker.orders[exit_order.client_order_id]
+    broker.mark = Decimal("30100")
+    broker.orders[exit_order.client_order_id] = FillEvidence(
+        pending_proof.broker_order_id,
+        "FILLED",
+        exit_order.qty,
+        Decimal("30100"),
+        True,
+    )
+    calls_before_recovery = len(broker.calls)
+
+    recovered = await close_due(
+        venue="alpaca_paper_crypto",
+        asof=DECISION + timedelta(days=3),
+        broker=broker,
+        recorder=recorder,
+        dry_run=False,
+        confirm=True,
+    )
+
+    assert recovered["orders"][0]["status"] == "net_received_unproven"
+    assert len(broker.calls) == calls_before_recovery
+    assert entry.status == "filled"
+    assert getattr(entry, "closed_at", None) is None
+    assert entry.exit_price == Decimal("30100")
+    assert entry.realized_pnl == exit_order.qty * Decimal("100")
+    assert entry.meta["residual_qty"] == "unproven"
 
 
 @pytest.mark.asyncio
