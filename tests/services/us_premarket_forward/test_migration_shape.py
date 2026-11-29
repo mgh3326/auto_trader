@@ -22,7 +22,7 @@ def test_revision_chains_after_the_current_head() -> None:
     source = MIGRATION.read_text()
     assert 'revision: str = "20261129_hk7360_us_pfwd"' in source
     assert (
-        'down_revision: str | Sequence[str] | None = "20261129_hk7302_krx_short"'
+        'down_revision: str | Sequence[str] | None = "20261129_hk7356_upbit_exec"'
         in source
     )
 
