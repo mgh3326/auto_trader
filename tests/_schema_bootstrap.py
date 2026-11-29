@@ -218,7 +218,9 @@ from app.models.rung_reason_vocabulary import RUNG_VOID_REASON_GROUPS, sql_in_li
 # v83 (hk 7095): first_received_at on the three daily candle tables, their
 # append-only revision tables and guards, loaded from the production migration
 # 20261129_hk7095_daily_rcpt.
-SCHEMA_BOOTSTRAP_VERSION = 83
+# v84 (hk 7347): insert-only trigger guard for kr_krx_short_balance_daily, loaded
+# from the production migration 20261129_hk7347_krx_short_bal.
+SCHEMA_BOOTSTRAP_VERSION = 84
 
 # ---- constraints + enums (moved verbatim from conftest.py) ----
 MARKET_VALUATION_SOURCE_CHECK_NAME = "ck_market_valuation_snapshots_source"
@@ -2685,6 +2687,25 @@ def _sleeve_kiwoom_ddl() -> tuple[str, ...]:
 _DDL_STATEMENTS = _DDL_STATEMENTS + _sleeve_kiwoom_ddl()
 
 
+def _sleeve_kiwoom_us_ddl() -> tuple[str, ...]:
+    """hk 5421 CHECK and send-table guard DDL, read from the migration (one source)."""
+    import importlib.util
+    from pathlib import Path
+
+    path = (
+        Path(__file__).resolve().parents[1]
+        / "alembic/versions/20261129_hk5421_sleeve_kiwoom_us.py"
+    )
+    spec = importlib.util.spec_from_file_location("hk5421_sleeve_migration", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return (*module.CHECK_DDL, *module.GUARD_DDL)
+
+
+_DDL_STATEMENTS = _DDL_STATEMENTS + _sleeve_kiwoom_us_ddl()
+
+
 def _hk5441_upbit_gateway_ddl() -> tuple[str, ...]:
     """hk 5441 DDL, read from the production migration (one source).
 
@@ -3120,6 +3141,27 @@ def _hk7288_short_credit_ddl() -> tuple[str, ...]:
 _DDL_STATEMENTS = _DDL_STATEMENTS + _hk7288_short_credit_ddl()
 
 
+def _hk7347_krx_short_balance_ddl() -> tuple[str, ...]:
+    """hk 7347 insert-only guard DDL, read from the production migration (one source)."""
+    import importlib.util
+    from pathlib import Path
+
+    path = (
+        Path(__file__).resolve().parents[1]
+        / "alembic/versions/20261129_hk7347_krx_short_bal.py"
+    )
+    spec = importlib.util.spec_from_file_location(
+        "hk7347_krx_short_bal_migration", path
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.GUARD_DDL
+
+
+_DDL_STATEMENTS = _DDL_STATEMENTS + _hk7347_krx_short_balance_ddl()
+
+
 def _hk7119_loss_freeze_ddl() -> tuple[str, ...]:
     """hk 7119 kill-row DDL, read from the production migration (one source)."""
     import importlib.util
@@ -3306,3 +3348,41 @@ async def apply_test_schema(conn) -> None:
     for stmt in _DDL_STATEMENTS:
         await conn.execute(text(stmt))
     await _assert_approval_dispatch_schema_contract(conn)
+
+
+def _hk7302_krx_short_ddl() -> tuple[str, ...]:
+    """hk 7302 insert-only guard DDL, read from the production migration (one source)."""
+    import importlib.util
+    from pathlib import Path
+
+    path = (
+        Path(__file__).resolve().parents[1]
+        / "alembic/versions/20261129_hk7302_krx_short_daily.py"
+    )
+    spec = importlib.util.spec_from_file_location("hk7302_krx_short_migration", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.GUARD_DDL
+
+
+_DDL_STATEMENTS = _DDL_STATEMENTS + _hk7302_krx_short_ddl()
+
+
+def _hk7356_upbit_exec_candidates_ddl() -> tuple[str, ...]:
+    """hk 7356 insert-only guard DDL, read from the production migration (one source)."""
+    import importlib.util
+    from pathlib import Path
+
+    path = (
+        Path(__file__).resolve().parents[1]
+        / "alembic/versions/20261129_hk7356_upbit_exec_candidates.py"
+    )
+    spec = importlib.util.spec_from_file_location("hk7356_upbit_exec_migration", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.GUARD_DDL
+
+
+_DDL_STATEMENTS = _DDL_STATEMENTS + _hk7356_upbit_exec_candidates_ddl()

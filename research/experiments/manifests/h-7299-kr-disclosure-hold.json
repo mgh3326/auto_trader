@@ -1,0 +1,146 @@
+{
+  "manifest_format": "experiment-manifest/v1",
+  "hypothesis_id": "H-7299-kr-disclosure-hold",
+  "version": 1,
+  "title": "KR disclosure-HOLD first round: skip a selected buy candidate when a dilution disclosure was received before the decision time",
+  "status": "draft",
+  "question": "For a KR buy candidate already selected by the first-15-minute price rule, does holding the entry when an official dilution disclosure (rights issue, convertible bond, bond with warrant) was received before 09:15 KST improve net return against entering anyway and against a price-only filter with the same entry count, on identical candidates, times, exits and costs?",
+  "markets": [
+    "kr"
+  ],
+  "hashes": {
+    "prereg_doc_sha256": "fcf73aeac6bfa5759b92357a0f2f8f614d441e3cbf6ede66d21136ba856e47e5",
+    "prereg_doc": "research/kr_disclosure_hold/PREREG.md",
+    "dataset_inputs_sha256": {
+      "pending": "the run records the sha256 of the canonical rows it read; fixed at the first test look"
+    },
+    "evaluation_contract_sha256": {
+      "pending": "the evaluation contract is the verdict section of PREREG.md; its hash is fixed at the first test look"
+    },
+    "code_sha": {
+      "pending": "fixed at the first test look commit"
+    },
+    "cost_table": "round trip 0.40 percent of notional (ROB-1054/1055 cost table)"
+  },
+  "features": [
+    {
+      "name": "first_15m_traded_value",
+      "available_at": "09:15 KST on the decision session",
+      "source": "research.kr_candles_1m value, KRX venue"
+    },
+    {
+      "name": "relative_return_15m",
+      "available_at": "09:15 KST on the decision session",
+      "source": "research.kr_candles_1m close and open, universe median"
+    },
+    {
+      "name": "breakout_flag",
+      "available_at": "09:15 KST on the decision session",
+      "source": "research.kr_candles_1m high 09:00-09:04"
+    },
+    {
+      "name": "dilution_disclosure_receipt",
+      "available_at": "max(receipt time, first_received_at), date precision only when time unknown",
+      "source": "market_events source dart, category disclosure"
+    },
+    {
+      "name": "dart_ingestion_partition_status",
+      "available_at": "partition status as read at run time",
+      "source": "market_event_ingestion_partitions"
+    }
+  ],
+  "labels": [
+    {
+      "name": "net_return_entry_09_15_to_next_session_1519",
+      "definition": "exit low of the 15:19 KST bar on the next XKRX session over entry high of the 09:15 KST bar, minus 0.004",
+      "horizon_sessions": 1
+    }
+  ],
+  "calendar": {
+    "kr": "XKRX"
+  },
+  "splits": {
+    "scheme": "design window then sealed test window; no fitted parameter, so the design window is for mechanics and sample planning only",
+    "rules_doc": "docs/research/experiment-split-leakage-rules.md",
+    "purge_sessions": 1,
+    "gap_sessions": 5,
+    "folds": [
+      {
+        "train": [
+          "2026-01-02",
+          "2026-06-30"
+        ],
+        "validate": [
+          "2026-07-01",
+          "2026-09-30"
+        ]
+      }
+    ],
+    "test": {
+      "kind": "sealed_period",
+      "period": [
+        "2026-10-01",
+        "2026-11-27"
+      ],
+      "exposure_audit": "the design window (2026-01-02..2026-09-30) was read by ROB-1054 and ROB-1055 for other hypotheses; this hypothesis has no verdict in it",
+      "seal_rule": "first look on this hypothesis; the run refuses the window unless the registry holds a test look for this manifest hash"
+    }
+  },
+  "candidate_policies": [
+    {
+      "id": "A_price_only",
+      "description": "control: every filled breakout (or pullback control) candidate, entered at 09:15 KST"
+    },
+    {
+      "id": "B_price_plus_hold",
+      "description": "candidate: A minus candidates with a dilution disclosure received before 09:15 KST within 5 prior sessions or the decision day"
+    },
+    {
+      "id": "C_matched_price_filter",
+      "description": "control: per session, remove the same count as B removed, lowest traded value first"
+    }
+  ],
+  "costs_fills": {
+    "cost_table": "0.40 percent round trip",
+    "fill_models": [
+      "entry at the high of the 09:15 KST KRX bar (conservative)",
+      "exit at the low of the 15:19 KST KRX bar on the next session (conservative)",
+      "no bar or zero volume: unfilled, reported as a fill-rate loss"
+    ]
+  },
+  "tuning_budget": {
+    "max_configurations": 1,
+    "search": "none: the candidate generator, hold window and cost are fixed here",
+    "notes": "any other configuration tried counts toward k"
+  },
+  "seeds": [
+    7299
+  ],
+  "metrics": {
+    "primary": "median net return of B versus A and C per leg, after costs",
+    "secondary": [
+      "mean net",
+      "share positive",
+      "top25 minus bottom25 mean",
+      "max drawdown",
+      "fill rate",
+      "losses avoided and gains missed",
+      "entry slippage",
+      "sample counts per state and kind"
+    ],
+    "family": [
+      "H-7299 KR disclosure hold: breakout leg",
+      "H-7299 KR disclosure hold: pullback control leg"
+    ],
+    "alpha": "0.05",
+    "delta_min": "0"
+  },
+  "stopping_rules": [
+    "INSUFFICIENT when A has fewer than 30 filled trades, the skipped set has fewer than 10 trades, or the unknown-state share exceeds 20 percent",
+    "stop after the first test look; any rule change is a new manifest version"
+  ],
+  "cumulative_k": {
+    "prior_k": 0,
+    "source": "registry"
+  }
+}

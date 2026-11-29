@@ -260,6 +260,8 @@ def test_read_only_bucket_has_no_phantom_tools():
         # settings.ORDER_PROPOSALS_ENABLED (default off) like the proposal
         # surface it supports.
         "get_parking_exclusion",
+        # hk 7356: gated by settings.upbit_exec_candidates_enabled (default off).
+        "get_upbit_exec_candidates",
     }
     phantom = READ_ONLY_ADVISORY_TOOLS - default - _FLAG_GATED_OR_OPTIONAL
     assert not phantom, (
@@ -340,3 +342,14 @@ def test_lane_tools_registered_in_proposal_enabled_default(monkeypatch):
         assert not missing, (
             f"lane {lane!r} references unregistered tools: {sorted(missing)}"
         )
+
+
+def test_gated_upbit_exec_candidates_tool_is_classified_advisory():
+    # hk 7356: the gate is off by default, so the DEFAULT sweep above never sees
+    # this tool; classify it explicitly.
+    from app.mcp_server.tooling.upbit_exec_candidates_registration import (
+        UPBIT_EXEC_CANDIDATES_TOOL_NAMES,
+    )
+
+    assert UPBIT_EXEC_CANDIDATES_TOOL_NAMES <= READ_ONLY_ADVISORY_TOOLS
+    assert UPBIT_EXEC_CANDIDATES_TOOL_NAMES.isdisjoint(MUTATION_TOOLS)

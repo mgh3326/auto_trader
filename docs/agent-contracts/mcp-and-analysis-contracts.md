@@ -641,6 +641,10 @@ DB 접근 전에 순서대로 비활성 404, `RETRO_API_READ_TOKEN` 미설정 40
 - **알려진 한계**: 종목 연결은 현재 행에서 읽으므로, 뒤 개정이 다른 종목으로 옮긴 사건은 목록에 없다. Upbit 지정·해제의 종류와 `effective_at` 은 응답에 없다(`effective_at` 은 기록된 원천만).
 - **테스트·예제**: `tests/services/retro_v1/test_retro_symbol_events.py`, `test_retro_symbol_events_receipts.py`(hk 7095 최초 수신·개정, 기존 행 골든), `test_retro_symbol_events_db.py`(CI — 설계 §6 세 샘플의 저장→조회→retro), `test_guards.py`, `tests/contracts/test_retro_v1_contract.py`, `tests/routers/test_retro_v1_http.py`, `contracts/retro/v1/examples/retro_symbol_events.yaml`.
 
+### Upbit 관찰 vs 실행 가능 후보 스냅샷 도구 `get_upbit_exec_candidates` (hk 7356)
+
+DEFAULT 프로필에만, 기본 off `UPBIT_EXEC_CANDIDATES_ENABLED` 뒤에 등록된다. `crypto.txt` 레인에 `spec:upbit-exec-candidates`로 광고한다. 주문 경로가 없고 호출마다 자기 추가 전용 스냅샷만 저장한다. 규칙·사유·저장 계약의 정본은 `docs/agent-contracts/market-data-and-screener-contracts.md`의 같은 제목 절이다.
+
 ### KR 수급·이벤트 읽기 도구 (hk 6664)
 
 `get_kr_flow_signals(symbol, days=20)`와 `get_kr_investor_rankings(investor="foreign", side="buy", limit=20)`는 DEFAULT 프로필에서만 등록되는 읽기 전용 MCP 도구다. `config/mcp_lane_allowlists/kr.txt`만 두 도구를 광고한다(`spec:kr-flow-signals`). DB·주문·원장 쓰기와 스케줄러 연결은 없다.
