@@ -21,12 +21,25 @@ it does not tune anything.
 | file | role |
 |---|---|
 | `rules.py` | pure engine: bars in, per-day and per-symbol results out (no I/O) |
+| `capital.py` | reusable 50:50 daily-capital metrics, paired H2 decomposition, block bootstrap and sample-size planner (no I/O beyond the XNYS calendar helper) |
 | `fetch.py` | Alpaca `GET /v2/stocks/bars`, one session per request, paged by `next_page_token` |
 | `sessions.py` | XNYS session dates from `exchange_calendars` |
 | `report.py` | result, manifest and markdown; outside-repo check; validation marker |
 | `cli.py` | `python -m research.orb_replay` |
 
 No import from `app/`, no database, no scheduler.
+
+`daily_capital_metrics` keeps QQQ and NVDA paired on common-complete dates,
+reports H1 N=1 versus cash and same-date H2 N=2 minus N=1 at 0/10/25 bp,
+separates symbol-level exclusions, and asserts the H2 decomposition sums exactly.
+The deterministic circular block bootstrap preserves date pairing. The
+independent-day `plan_sample_size` reports counts only; it does not register or
+open a forward period. Tests live in `tests/research/orb_replay/test_capital.py`.
+
+The hk 7245 ORB N=1/N=2 × RVOL family was closed after negative exploration.
+No shadow, validation period, forward seal, or test look is registered. See
+[`docs/research/7245-orb-negative-result.md`](../../docs/research/7245-orb-negative-result.md)
+for the evidence boundary and the final verdict.
 
 ## Data source
 

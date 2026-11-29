@@ -66,6 +66,7 @@ tests/research/data_plane/test_data_plane_collect.py
 tests/research/kr_boosting/test_kr_boosting_sim.py
 tests/research/kr_corpus/d3_engine/test_d3_engine_core.py
 tests/research/kr_corpus/test_kr_a0_exact_binding.py
+tests/research/orb_replay/test_capital.py
 tests/research/orb_replay/test_cli.py
 tests/research/orb_replay/test_fetch.py
 tests/research/orb_replay/test_rules.py
