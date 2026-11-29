@@ -525,8 +525,6 @@ async def test_empty_population_is_a_real_zero():
 
 @pytest.mark.asyncio
 async def test_orb_allowlist_and_explicit_same_session_pair():
-    from app.services.orb_paper_order_ids import ORB_SOURCE_KEY
-
     buy_id = "orbp-20261130-QQQ-entry"
     sell_id = "orbp-20261130-QQQ-exit"
     equity = {"account_mode": "alpaca_paper", "symbol": "QQQ"}
@@ -536,7 +534,7 @@ async def test_orb_allowlist_and_explicit_same_session_pair():
             102,
             sell_id,
             side="sell",
-            preview_payload={ORB_SOURCE_KEY: buy_id},
+            preview_payload={"source_buy_client_order_id": buy_id},
             **equity,
         ),
         order(103, "orbp-20261130-QQQ-entry-extra", **equity),
@@ -554,7 +552,7 @@ async def test_orb_allowlist_and_explicit_same_session_pair():
             109,
             "orbp-20261129-QQQ-exit",
             side="sell",
-            preview_payload={ORB_SOURCE_KEY: buy_id},
+            preview_payload={"source_buy_client_order_id": buy_id},
             **equity,
         ),
     ]

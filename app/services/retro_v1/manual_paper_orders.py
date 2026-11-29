@@ -42,7 +42,6 @@ from app.services.alpaca_paper_crypto_fee_evidence import (
 )
 from app.services.orb_paper_order_ids import (
     ORB_ORDER_ID_PATTERN,
-    ORB_SOURCE_KEY,
     ORB_SYMBOLS,
 )
 from app.services.retro_v1.envelope import (
@@ -132,7 +131,7 @@ def _link_target(row: Any) -> str | None:
         expected = key.removesuffix("-exit") + "-entry"
         return (
             expected
-            if key.endswith("-exit") and payload.get(ORB_SOURCE_KEY) == expected
+            if key.endswith("-exit") and payload.get(LINK_KEY) == expected
             else None
         )
     value = payload.get(LINK_KEY)

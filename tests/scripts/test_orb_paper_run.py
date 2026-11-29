@@ -18,7 +18,7 @@ from app.services import alpaca_paper_ledger_service as ledger_module
 from app.services.brokers.alpaca.config import AlpacaPaperSettings
 from app.services.brokers.alpaca.exceptions import AlpacaPaperEndpointError
 from app.services.brokers.alpaca.schemas import Order
-from app.services.orb_paper_order_ids import ORB_SOURCE_KEY, orb_client_order_id
+from app.services.orb_paper_order_ids import orb_client_order_id
 from research.orb_replay.rules import Bar
 from scripts import orb_paper_run as runner
 
@@ -127,6 +127,9 @@ class Ledger:
     def __init__(self):
         self.rows = {}
         self.metadata = {}
+        self.events = []
+        self.competing = []
+        self.sell_source = None
 
     async def get_by_client_order_id(self, cid):
         return self.rows.get(cid)
@@ -134,13 +137,55 @@ class Ledger:
     async def claim_submit(self, client_order_id, preview_payload, **kwargs):
         if client_order_id in self.rows:
             return SimpleNamespace(won=False, row=self.rows[client_order_id])
-        row = SimpleNamespace(id=len(self.rows) + 1)
+        row = SimpleNamespace(
+            id=len(self.rows) + 1,
+            broker_order_id=None,
+            submitted_at=None,
+            lifecycle_state="submitted",
+            filled_qty=None,
+            error_summary=None,
+        )
         self.rows[client_order_id] = row
         self.metadata[client_order_id] = preview_payload
         return SimpleNamespace(won=True, row=row)
 
-    reserve_sell_and_claim = claim_submit
-    record_submit = AsyncMock()
+    async def acquire_sell_reservation_lock(self, **kwargs):
+        self.events.append("lock")
+
+    async def list_open_sells(self, *, for_update=False, **kwargs):
+        self.events.append(("open", for_update))
+        return self.competing
+
+    async def reserve_sell_and_claim(self, client_order_id, preview_payload, **kwargs):
+        self.sell_source = kwargs.get("orb_terminal_entry")
+        if "source_client_order_id" in kwargs:
+            preview_payload = {
+                **preview_payload,
+                "source_buy_client_order_id": kwargs["source_client_order_id"],
+            }
+        self.events.append("reserve")
+        return await self.claim_submit(client_order_id, preview_payload)
+
+    async def bind_orb_submit(self, client_order_id, *, broker_order_id, submitted_at):
+        row = self.rows[client_order_id]
+        row.broker_order_id = broker_order_id
+        row.submitted_at = submitted_at
+        return True
+
+    async def reject_unbound_orb_submit(self, client_order_id, *, reason):
+        row = self.rows[client_order_id]
+        row.error_summary = reason
+        row.lifecycle_state = "anomaly"
+        row.filled_qty = Decimal(0)
+        return True
+
+    async def record_submit(
+        self, client_order_id, order, *, lifecycle_state_override, **kwargs
+    ):
+        row = self.rows[client_order_id]
+        row.lifecycle_state = lifecycle_state_override
+        row.broker_order_id = order["id"]
+
     record_cancel = AsyncMock()
 
 
@@ -307,7 +352,7 @@ async def test_market_entry_and_exit_use_shared_signal_and_record_evidence(
     assert len(report["opening_rvol"]["baseline_opening_volumes"]) == 14
     assert report["opening_rvol"]["rvol"] == "2"
     assert ledger.metadata[ENTRY_ID]["opening_rvol"] == report["opening_rvol"]
-    assert ledger.metadata[EXIT_ID][ORB_SOURCE_KEY] == ENTRY_ID
+    assert ledger.metadata[EXIT_ID]["source_buy_client_order_id"] == ENTRY_ID
     assert ledger.metadata[ENTRY_ID]["signal_feed"] == "iex"
     assert (
         ledger.metadata[ENTRY_ID]["variant_sha256"]
@@ -344,7 +389,7 @@ async def test_uncertain_buy_is_never_resent_even_after_restart(variant, ledger)
     report = await simulate(variant, clock, 28, orders)
     await simulate(variant, clock, 28, orders, report)
     assert [request.client_order_id for _, request in broker.sent] == [ENTRY_ID]
-    assert broker.lookups == [ENTRY_ID, ENTRY_ID, ENTRY_ID]
+    assert len(broker.lookups) > 3 and set(broker.lookups) == {ENTRY_ID}
     assert broker.canceled == []
     assert report["entry"]["status"] == "uncertain"
     assert report["entry"]["next_check"]
@@ -528,3 +573,187 @@ async def test_partial_entry_exits_only_its_terminal_quantity(variant, ledger):
     assert (
         report["gross_paper_pnl_usd"] is None
     )  # The fake exit reports a mismatching fill.
+
+
+@pytest.mark.asyncio
+async def test_exit_reads_position_under_locked_sell_snapshot(variant, ledger):
+    clock = Clock()
+    broker = SimulatedPaper(clock)
+    get_position = broker.get_position
+
+    async def observed_position(symbol):
+        ledger.events.append("position")
+        return await get_position(symbol)
+
+    broker.get_position = observed_position
+    await simulate(variant, clock, 28, orders_for(broker, clock))
+    assert ledger.events == ["lock", ("open", True), "position", "reserve"]
+
+
+@pytest.mark.asyncio
+async def test_exit_reserves_canonical_terminal_buy_capacity(variant, ledger):
+    clock = Clock()
+    broker = SimulatedPaper(clock)
+    await simulate(variant, clock, 28, orders_for(broker, clock))
+    assert ledger.metadata[EXIT_ID].get("source_buy_client_order_id") == ENTRY_ID
+    assert ledger.sell_source.broker_order_id == BROKER_ID
+    assert ledger.sell_source.filled_qty == Decimal(2)
+
+
+@pytest.mark.asyncio
+async def test_late_ack_does_not_downgrade_already_booked_fill(variant, ledger):
+    clock = Clock()
+    broker = SimulatedPaper(clock)
+    submit = broker.submit_order
+
+    async def concurrently_booked(request):
+        order = await submit(request)
+        if request.side == "buy":
+            row = ledger.rows[ENTRY_ID]
+            row.lifecycle_state = "filled"
+            row.filled_qty = order.filled_qty
+        return order
+
+    broker.submit_order = concurrently_booked
+    await simulate(variant, clock, 28, orders_for(broker, clock))
+    row = ledger.rows[ENTRY_ID]
+    assert row.lifecycle_state == "filled"
+    assert row.filled_qty == Decimal(2)
+    assert row.broker_order_id == BROKER_ID
+
+
+@pytest.mark.asyncio
+async def test_lost_post_ack_binds_order_and_timestamp_from_get(variant, ledger):
+    clock = Clock()
+    broker = SimulatedPaper(clock)
+    submit = broker.submit_order
+
+    async def lose_buy_ack(request):
+        order = await submit(request)
+        if request.side == "buy":
+            raise TimeoutError("response was lost")
+        return order
+
+    broker.submit_order = lose_buy_ack
+    await simulate(variant, clock, 28, orders_for(broker, clock))
+    row = ledger.rows[ENTRY_ID]
+    assert row.broker_order_id == BROKER_ID
+    assert row.submitted_at == EXIT - runner.MINUTE
+    assert sum(request.side == "buy" for _, request in broker.sent) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("no_order", [True, False])
+async def test_exit_validation_rejection_releases_only_positive_no_order(
+    variant, ledger, no_order
+):
+    from app.services.brokers.alpaca.exceptions import AlpacaPaperRequestError
+
+    clock = Clock()
+    broker = SimulatedPaper(clock)
+    submit = broker.submit_order
+
+    async def reject_exit(request):
+        if request.side == "sell":
+            broker.sent.append((clock(), request))
+            message = (
+                "requested asset is not fractionable"
+                if no_order
+                else "client_order_id must be unique"
+            )
+            raise AlpacaPaperRequestError(
+                "HTTP 422: " + json.dumps({"code": 42210000, "message": message}),
+                status_code=422,
+            )
+        return await submit(request)
+
+    broker.submit_order = reject_exit
+    report = await simulate(variant, clock, 28, orders_for(broker, clock))
+    row = ledger.rows[EXIT_ID]
+    assert row.lifecycle_state == ("anomaly" if no_order else "submitted")
+    assert row.filled_qty == (Decimal(0) if no_order else None)
+    assert report["exit"]["status"] == ("rejected" if no_order else "uncertain")
+    if no_order:
+        await simulate(variant, clock, 28, orders_for(broker, clock), report)
+        assert report["exit"]["status"] == "rejected"
+        assert sum(request.side == "sell" for _, request in broker.sent) == 1
+
+
+@pytest.mark.asyncio
+async def test_transient_first_exit_get_still_cancels_open_entry(variant, ledger):
+    from app.services.brokers.alpaca.exceptions import AlpacaPaperRequestError
+
+    clock = Clock()
+    broker = SimulatedPaper(clock, cancel_entry=True)
+    get_order = broker.get_order_by_client_order_id
+
+    async def fail_once(cid):
+        if clock() == EXIT and cid == ENTRY_ID and not broker.lookups:
+            broker.lookups.append(cid)
+            raise AlpacaPaperRequestError("HTTP 502", status_code=502)
+        return await get_order(cid)
+
+    broker.get_order_by_client_order_id = fail_once
+    report = await simulate(variant, clock, 28, orders_for(broker, clock))
+    assert broker.canceled == [(EXIT + timedelta(seconds=1), BROKER_ID)]
+    assert report["entry"]["status"] == "not_filled"
+
+
+@pytest.mark.asyncio
+async def test_restart_retries_unacknowledged_cancel(variant, ledger):
+    clock = Clock()
+    broker = SimulatedPaper(clock, cancel_entry=True)
+    cancel = broker.cancel_order
+
+    async def lose_cancel_before_broker(order_id):
+        raise TimeoutError("DELETE did not reach broker")
+
+    broker.cancel_order = lose_cancel_before_broker
+    orders = orders_for(broker, clock)
+    report = await simulate(variant, clock, 28, orders)
+    broker.cancel_order = cancel
+    report = await simulate(variant, clock, 28, orders, report)
+    assert len(broker.canceled) == 1
+    assert report["entry"]["cancel_acknowledged_at"] == broker.canceled[0][0]
+    assert report["entry"]["status"] == "not_filled"
+
+
+@pytest.mark.asyncio
+async def test_late_start_has_unevaluated_signal_window(variant, ledger):
+    clock = Clock()
+    clock.at = EXIT + timedelta(seconds=1)
+    broker = SimulatedPaper(clock)
+    report = await simulate(variant, clock, 28, orders_for(broker, clock))
+    assert report["signal_status"] == "signal_window_not_evaluated"
+    assert report["next_check"]
+    assert broker.sent == []
+
+
+@pytest.mark.asyncio
+async def test_unreflected_competing_sell_fill_blocks_exit(variant, ledger):
+    clock = Clock()
+    broker = SimulatedPaper(clock)
+    competing_id = "rob73-competing"
+    ledger.competing.append(
+        SimpleNamespace(
+            client_order_id=competing_id,
+            position_snapshot={
+                "snapshot_kind": "sell_claim_baseline",
+                "qty": "2",
+                "qty_available": "2",
+            },
+        )
+    )
+    broker.orders[competing_id] = Order(
+        id=BROKER_ID,
+        client_order_id=competing_id,
+        symbol="QQQ",
+        side="sell",
+        type="market",
+        time_in_force="day",
+        status="filled",
+        filled_qty=Decimal(2),
+    )
+    report = await simulate(variant, clock, 28, orders_for(broker, clock))
+    assert [request.side for _, request in broker.sent] == ["buy"]
+    assert report["exit"]["status"] == "position_unverified"

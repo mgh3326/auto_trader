@@ -48,8 +48,9 @@ endpoint, both account suffixes, and an active and unblocked paper account.
 
 The signal uses closed bars. A 09:58 ET signal can enter in the 09:59 minute.
 When a signal arrives after its entry minute the runner records the delay.
-At 10:00 ET, it checks the entry by client ID. A terminal fill can produce one
-market exit for its filled shares. For an open entry the runner requests
+At 10:00 ET, it checks the entry by client ID and retries a transient read
+within the exit window. A terminal fill can produce one market exit reserved
+against the exact entry in the shared ledger. For an open entry the runner requests
 cancellation and waits briefly for a terminal result. A confirmed zero fill
 is recorded as `not_filled`. A terminal partial fill can produce an exit for
 its proven quantity. Broker and DB latency can move a send within its minute.
@@ -60,7 +61,9 @@ review. The runner only submits during the regular session.
 To stop, press Ctrl-C. Inspect both deterministic IDs by broker GET and
 check the paper position, especially if the report shows an interrupted or
 uncertain leg. A committed claim keeps its ID after a restart. The runner never
-posts that order again. A late or interrupted exit may leave a paper position
+posts that order again. If a cancellation attempt lacked an acknowledgement,
+a resume in the exit window can cancel after a fresh GET still shows an open
+entry without a pending cancellation. A late or interrupted exit may leave a paper position
 open. The foreground runner stops attempting new sends after the 10:00 minute.
 
 ## After the session

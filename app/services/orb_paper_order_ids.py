@@ -13,6 +13,3 @@ def orb_client_order_id(session: date, symbol: str, leg: OrbLeg) -> str:
         raise ValueError("invalid ORB symbol or leg")
     session_key = session.isoformat().replace("-", "")
     return f"orbp-{session_key}-{symbol}-{leg}"
-
-
-ORB_SOURCE_KEY = "orb_source_buy_client_order_id"

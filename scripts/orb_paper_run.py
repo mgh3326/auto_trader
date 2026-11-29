@@ -11,7 +11,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 from uuid import UUID
 
 import httpx
@@ -23,7 +23,6 @@ from app.services.brokers.alpaca.exceptions import (
     AlpacaPaperRequestError,
 )
 from app.services.orb_paper_order_ids import (
-    ORB_SOURCE_KEY,
     ORB_SYMBOLS,
     OrbLeg,
     orb_client_order_id,
@@ -45,6 +44,37 @@ from research.orb_replay.rvol import (
     opening_volume,
 )
 from research.orb_replay.sessions import xnys_sessions
+
+if TYPE_CHECKING:
+    from app.services.brokers.alpaca.schemas import Order
+
+
+def _proven_validation_rejection(exc: AlpacaPaperRequestError) -> bool:
+    """Recognize explicit no-order validation responses, leaving duplicates ambiguous."""
+    if exc.status_code not in {400, 403, 422}:
+        return False
+    prefix = f"HTTP {exc.status_code}: "
+    if not str(exc).startswith(prefix):
+        return False
+    try:
+        body = json.loads(str(exc)[len(prefix) :])
+    except ValueError:
+        return False
+    if not isinstance(body, dict) or type(body.get("code")) is not int:
+        return False
+    message = body.get("message")
+    if not isinstance(message, str):
+        return False
+    return (exc.status_code, body["code"], message) in {
+        (400, 40010000, "request body format is invalid"),
+        (422, 40010001, "notional must be > 0"),
+        (422, 42210000, "requested asset is not fractionable"),
+    } or (
+        exc.status_code == 403
+        and body["code"] == 40310000
+        and message.startswith("insufficient qty available for order")
+    )
+
 
 SIGNAL_FEED = "iex"
 BACKTEST_FEED = "sip"
@@ -218,6 +248,17 @@ class PaperOrders:
                 side,
             ):
                 raise ValueError("order identity unavailable")
+            from app.services.alpaca_paper_ledger_service import (
+                AlpacaPaperLedgerService,
+            )
+
+            async with self.sessions() as db:
+                if not await AlpacaPaperLedgerService(db).bind_orb_submit(
+                    cid,
+                    broker_order_id=str(UUID(order.id)),
+                    submitted_at=order.submitted_at,
+                ):
+                    raise ValueError("ledger order identity unavailable")
         except Exception as exc:
             _pending(
                 report,
@@ -239,6 +280,16 @@ class PaperOrders:
             if row is None:
                 return False
             report["ledger_row_id"] = row.id
+            if getattr(row, "error_summary", None) in {
+                "orb_send_window_elapsed",
+                "orb_broker_validation_rejected",
+            }:
+                report["no_order_proven"] = True
+                _pending(
+                    report,
+                    "rejected",
+                    "Review the terminal no-order outcome before manual recovery.",
+                )
             payload = getattr(row, "preview_payload", None) or {}
             for key in (
                 "signal_bar_start",
@@ -262,9 +313,14 @@ class PaperOrders:
         notional: Decimal | None,
         metadata: dict,
         save: Callable[[], None],
+        source_order: Order | None = None,
     ):
         from app.models.trading import InstrumentType
-        from app.services.alpaca_paper_ledger_service import AlpacaPaperLedgerService
+        from app.services.alpaca_paper_ledger_service import (
+            AlpacaPaperLedgerService,
+            OrbTerminalEntry,
+        )
+        from app.services.alpaca_paper_submit_service import sell_fill_is_reflected
         from app.services.brokers.alpaca.schemas import OrderRequest
 
         cid = report["client_order_id"]
@@ -272,38 +328,9 @@ class PaperOrders:
         if cid != orb_client_order_id(start.date(), symbol, leg):
             raise ValueError("unexpected ORB order identity")
         if await self.existing(report):
+            if report.get("no_order_proven"):
+                return None
             return await self.lookup(report, symbol=symbol, side=side)
-
-        position = None if leg == "entry" else await self.broker.get_position(symbol)
-        if leg == "exit" and (
-            position is None
-            or position.symbol != symbol
-            or position.side != "long"
-            or position.qty_available is None
-            or not position.qty_available.is_finite()
-            or not position.qty.is_finite()
-            or qty is None
-        ):
-            _pending(
-                report,
-                "position_unverified",
-                "Confirm the ORB fill and sellable paper position.",
-            )
-            return None
-
-        market = await self.broker.get_clock()
-        checked_at = self.clock()
-        if (
-            not market.is_open
-            or not start <= checked_at < deadline
-            or abs(checked_at - market.timestamp) > FRESH_CLOCK
-        ):
-            _pending(
-                report,
-                "outside_send_window",
-                "Check the Alpaca regular-session clock and order status.",
-            )
-            return None
 
         # The preview payload binds the exact intended economics and decision
         # evidence to the durable claim. This runner owns only its ORB IDs.
@@ -319,6 +346,86 @@ class PaperOrders:
         }
         async with self.sessions() as db:
             ledger = AlpacaPaperLedgerService(db)
+            position = None
+            source_id = orb_client_order_id(start.date(), symbol, "entry")
+            if leg == "exit":
+                if (
+                    source_order is None
+                    or qty is None
+                    or source_order.filled_qty != qty
+                    or (
+                        source_order.client_order_id,
+                        source_order.symbol,
+                        source_order.side,
+                    )
+                    != (source_id, symbol, "buy")
+                    or source_order.status not in TERMINAL_STATUSES
+                ):
+                    raise ValueError("ORB exit requires the exact terminal entry")
+                await ledger.acquire_sell_reservation_lock(
+                    account_mode="alpaca_paper", execution_symbol=symbol
+                )
+                competing = await ledger.list_open_sells(
+                    account_mode="alpaca_paper",
+                    execution_symbol=symbol,
+                    for_update=True,
+                )
+                filled_sells = []
+                for row in competing:
+                    if row.client_order_id == cid:
+                        report["ledger_row_id"] = row.id
+                        await db.rollback()
+                        return await self.lookup(report, symbol=symbol, side=side)
+                    try:
+                        observed = await self.broker.get_order_by_client_order_id(
+                            row.client_order_id
+                        )
+                    except AlpacaPaperRequestError:
+                        continue  # the row remains locked and its hold remains counted
+                    if (
+                        observed is not None
+                        and observed.status == "filled"
+                        and (observed.client_order_id, observed.symbol, observed.side)
+                        == (row.client_order_id, symbol, "sell")
+                    ):
+                        filled_sells.append((row, observed.model_dump(mode="json")))
+                position = await self.broker.get_position(symbol)
+                if (
+                    position is None
+                    or position.symbol != symbol
+                    or position.side != "long"
+                    or position.qty_available is None
+                    or not position.qty_available.is_finite()
+                    or not position.qty.is_finite()
+                    or any(
+                        not sell_fill_is_reflected(
+                            row,
+                            observed,
+                            position_qty=position.qty,
+                            position_available=position.qty_available,
+                        )
+                        for row, observed in filled_sells
+                    )
+                ):
+                    _pending(
+                        report,
+                        "position_unverified",
+                        "Confirm the ORB fill and reflected sellable paper position.",
+                    )
+                    return None
+            market = await self.broker.get_clock()
+            checked_at = self.clock()
+            if (
+                not market.is_open
+                or not start <= checked_at < deadline
+                or abs(checked_at - market.timestamp) > FRESH_CLOCK
+            ):
+                _pending(
+                    report,
+                    "outside_send_window",
+                    "Check the Alpaca regular-session clock and order status.",
+                )
+                return None
             if leg == "entry":
                 claim = await ledger.claim_submit(
                     **claim_fields,
@@ -327,11 +434,23 @@ class PaperOrders:
                     requested_notional=notional,
                 )
             else:
+                assert (
+                    position is not None
+                    and source_order is not None
+                    and qty is not None
+                )
                 claim = await ledger.reserve_sell_and_claim(
                     **claim_fields,
                     requested_qty=qty,
                     position_qty=position.qty,
                     position_available=position.qty_available,
+                    source_client_order_id=source_id,
+                    orb_terminal_entry=OrbTerminalEntry(
+                        session=start.date(),
+                        broker_order_id=source_order.id,
+                        status=source_order.status,
+                        filled_qty=qty,
+                    ),
                 )
             if claim.row is not None:
                 report["ledger_row_id"] = claim.row.id
@@ -361,10 +480,8 @@ class PaperOrders:
                 not start <= sent_at < deadline
                 or abs(sent_at - market.timestamp) > FRESH_CLOCK
             ):
-                await ledger.record_submit_failure(
-                    cid,
-                    order_status="rejected",
-                    error_summary="orb_send_window_elapsed",
+                report["no_order_proven"] = await ledger.reject_unbound_orb_submit(
+                    cid, reason="orb_send_window_elapsed"
                 )
                 _pending(
                     report,
@@ -382,17 +499,28 @@ class PaperOrders:
                 ):
                     raise ValueError("broker order echo mismatch")
                 _observe(report, order, self.clock)
-                payload = order.model_dump(mode="json")
-                # Bind the acknowledgement now. The existing reconcile service
-                # books quantity and price from subsequent broker evidence.
-                await ledger.record_submit(
+                if not await ledger.bind_orb_submit(
                     cid,
-                    {"id": order.id, "status": order.status},
-                    raw_response=payload,
-                    lifecycle_state_override="submitted",
-                )
+                    broker_order_id=str(UUID(order.id)),
+                    submitted_at=order.submitted_at,
+                ):
+                    raise ValueError("ledger order identity unavailable")
                 return order
             except Exception as exc:
+                if (
+                    isinstance(exc, AlpacaPaperRequestError)
+                    and _proven_validation_rejection(exc)
+                    and await ledger.reject_unbound_orb_submit(
+                        cid, reason="orb_broker_validation_rejected"
+                    )
+                ):
+                    report["no_order_proven"] = True
+                    _pending(
+                        report,
+                        "rejected",
+                        "Review the proven broker validation rejection before manual recovery.",
+                    )
+                    return None
                 _pending(
                     report,
                     "uncertain",
@@ -407,6 +535,7 @@ class PaperOrders:
 
         try:
             await self.broker.cancel_order(str(UUID(order.id)))
+            report["cancel_acknowledged_at"] = self.clock()
             async with self.sessions() as db:
                 await AlpacaPaperLedgerService(db).record_cancel(
                     report["client_order_id"],
@@ -491,6 +620,12 @@ async def run_symbol(
         return
 
     if not existing:
+        if clock() >= exit_at:
+            report["signal_status"] = "signal_window_not_evaluated"
+            report["next_check"] = (
+                "Review the IEX signal window in the separate replay."
+            )
+            return
         try:
             baseline = await bars.opening_baseline(symbol, day)
         except (FetchError, httpx.HTTPError, ValueError) as exc:
@@ -500,7 +635,7 @@ async def run_symbol(
                 "Check IEX data for all 14 prior XNYS opening windows."
             )
         await _wait_until(start + 6 * MINUTE, clock, sleep)
-        report["signal_status"] = "no_signal"
+        report["signal_status"] = "signal_window_not_evaluated"
         rvol = None
         while clock() < exit_at:
             try:
@@ -592,30 +727,46 @@ async def run_symbol(
                         )
                 save()
                 break
-            report["signal_status"] = "no_signal"
+            if closed_through == exit_at - 2 * MINUTE:
+                report["signal_status"] = "no_signal"
+                break
             await sleep(1)
 
     if report.get("signal_status") in {
         "data_unavailable",
         "missing_or_duplicate_iex_bars",
         "signal_received_too_late",
+        "signal_window_not_evaluated",
     }:
         report["next_check"] = (
             "Review closed IEX bars and their availability in the signal window."
         )
-    if orders is None or "ledger_row_id" not in entry:
+    if orders is None or "ledger_row_id" not in entry or entry.get("no_order_proven"):
         return
 
     for key in ("signal_bar_start", "signal_known_at"):
         if key in entry:
             exit_leg.setdefault(key, entry[key])
     await _wait_until(exit_at, clock, sleep)
-    order = await orders.lookup(entry, symbol=symbol, side="buy")
+    initial_read_by = min(
+        clock() + timedelta(seconds=CANCEL_SETTLE_SECONDS), exit_at + MINUTE
+    )
+    order = None
+    while clock() < initial_read_by:
+        order = await orders.lookup(entry, symbol=symbol, side="buy")
+        if order is not None:
+            break
+        await sleep(1)
     if order is not None and order.status in KNOWN_OPEN_BROKER_STATUSES:
-        if not entry.get("cancel_requested_at"):
-            entry["cancel_requested_at"] = clock()
+        if (
+            clock() < exit_at + MINUTE
+            and order.status != "pending_cancel"
+            and not entry.get("cancel_acknowledged_at")
+        ):
+            entry["cancel_attempted_at"] = clock()
             save()
             await orders.cancel(entry, order)
+            save()
         settle_by = min(
             clock() + timedelta(seconds=CANCEL_SETTLE_SECONDS), exit_at + MINUTE
         )
@@ -662,12 +813,12 @@ async def run_symbol(
             notional=None,
             metadata={
                 **metadata,
-                ORB_SOURCE_KEY: entry["client_order_id"],
                 "signal_bar_start": _encode(entry.get("signal_bar_start")),
                 "signal_known_at": _encode(entry.get("signal_known_at")),
                 "opening_rvol": report.get("opening_rvol") or entry.get("opening_rvol"),
             },
             save=save,
+            source_order=order,
         )
     else:
         _pending(
@@ -677,7 +828,7 @@ async def run_symbol(
         )
 
     save()
-    if "ledger_row_id" in exit_leg:
+    if "ledger_row_id" in exit_leg and not exit_leg.get("no_order_proven"):
         while clock() < exit_at + MINUTE:
             exit_order = await orders.lookup(exit_leg, symbol=symbol, side="sell")
             if exit_order is not None and exit_order.status in TERMINAL_STATUSES:

@@ -803,7 +803,7 @@ class AlpacaPaperSubmitCoordinator:
         for row, order_dict, status in evidence:
             if status in KNOWN_OPEN_BROKER_STATUSES:
                 continue
-            if status == "filled" and not _filled_is_reflected(
+            if status == "filled" and not sell_fill_is_reflected(
                 row,
                 order_dict,
                 position_qty=position_qty,
@@ -972,7 +972,7 @@ def _to_decimal(value: Any) -> Decimal | None:
         return None
 
 
-def _filled_is_reflected(
+def sell_fill_is_reflected(
     row: Any,
     order: dict[str, Any],
     *,
