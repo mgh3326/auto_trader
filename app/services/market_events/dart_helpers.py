@@ -34,8 +34,8 @@ from pathlib import Path
 from typing import Any
 
 from app.core.config import settings
-from app.core.symbol import KR_SHORT_CODE
 from app.services.disclosures.dart import _get_client
+from app.services.market_events.dart_symbol_resolution import normalize_dart_corp_name
 
 logger = logging.getLogger(__name__)
 
@@ -56,26 +56,6 @@ _TIMED_RECEIPT_RE = re.compile(
 # take before the list is refused as incomplete. 50 pages is 5,000 filings.
 DART_LIST_PAGE_COUNT = 100
 DART_LIST_MAX_PAGES = 50
-
-
-def normalize_dart_corp_name(value: Any) -> str:
-    """Collapse whitespace for exact DART registry company-name matching."""
-    if value is None:
-        return ""
-    text = str(value)
-    if text in {"nan", "<NA>", "NaT"}:
-        return ""
-    return " ".join(text.split())
-
-
-def _listed_stock_code(value: Any) -> str | None:
-    """Return the registry's KRX short code when it is well formed, else None.
-
-    A listed issuer can carry an alphanumeric short code (e.g. 0256C0), so the
-    shared ``KR_SHORT_CODE`` rule decides, not a digit-only check (hk 7031).
-    """
-    code = normalize_dart_corp_name(value)
-    return code if KR_SHORT_CODE.fullmatch(code) else None
 
 
 def dart_row_stock_code(row: dict[str, Any]) -> str:
