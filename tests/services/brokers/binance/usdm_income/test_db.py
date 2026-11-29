@@ -15,13 +15,16 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
-from app.core.db import AsyncSessionLocal
+from app.core.db import AsyncSessionLocal, engine
 from app.services.brokers.binance.futures_demo.dto import FuturesDemoIncomeEntry
 from app.services.brokers.binance.usdm_income.store import (
     income_row_values,
     insert_income_rows,
     list_income_records,
 )
+from tests._run_owned_database import validate_run_owned_database_url
+
+validate_run_owned_database_url(engine.url)
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
