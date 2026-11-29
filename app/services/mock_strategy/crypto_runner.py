@@ -12,8 +12,8 @@ import httpx
 
 from app.monitoring.execution_metrics import execution_stage, record_execution_stage
 from app.services.alpaca_paper_crypto_fee_evidence import (
-    RETIRED_FEE_REASONS,
     BASE_FEE_SLACK,
+    RETIRED_FEE_REASONS,
     FeeLeg,
     booked_fee_is_consistent,
     exact_decimal,
@@ -831,7 +831,7 @@ async def close_due(
                 sold += proof.filled_qty
                 if proof.filled_qty:
                     proceeds += proof.filled_qty * positive(proof.price)
-                remaining = (held if attribution_proven else dispatch_cap) - sold
+                remaining -= proof.filled_qty
                 if not attribution_proven:
                     if remaining > 0:
                         try:
