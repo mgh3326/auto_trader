@@ -13,7 +13,7 @@ import hashlib
 import json
 import time
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock
 from urllib.parse import urlencode
@@ -46,7 +46,7 @@ class MemoryJournal:
 
 @pytest.fixture
 def run_context(monkeypatch):
-    clock = MagicMock()
+    clock = MagicMock(wraps=datetime)
     clock.now.return_value = NOW
     monkeypatch.setattr(lifecycle, "datetime", clock)
     journal = MemoryJournal()
@@ -111,6 +111,15 @@ async def test_live_probe_claim_query_cancel_and_partial_fill(run_context):
             "executed_volume": "0.00005",
             "executed_funds": "4750",
             "paid_fee": "4.75",
+            "trades_count": 1,
+            "trades": [
+                {
+                    "uuid": "synthetic-trade",
+                    "created_at": NOW.isoformat(),
+                    "volume": "0.00005",
+                    "funds": "4750",
+                }
+            ],
         }
 
     async def cancel(claim):
@@ -127,7 +136,9 @@ async def test_live_probe_claim_query_cancel_and_partial_fill(run_context):
     assert terminal["claim"] == claim
     assert terminal["details"]["outcome"] == "filled_before_cancel"
     assert terminal["details"]["executed_quantity"] == "0.00005"
-    assert terminal["details"]["loss_charge"] == "4.75"
+    assert terminal["details"]["loss_by_kst_day"] == {
+        NOW.date().isoformat(): "4.750000000000000000"
+    }
     assert [row["kind"] for row in journal.rows].count("cancel_uncertain") == 1
     stream = next(row for row in journal.rows if row["kind"] == "myOrder")
     assert stream["details"]["events"][0]["trade_quantity"] == "0.00005"
@@ -211,7 +222,11 @@ async def test_unresolved_cancel_recovers_by_query_only(run_context, monkeypatch
 async def test_daily_loss_blocks_dispatch(run_context):
     journal, client, socket = run_context
     socket.recv.side_effect = asyncio.Queue().get
-    await journal.append("terminal", "synthetic-order", {"loss_charge": "9999"})
+    await journal.append(
+        "terminal",
+        "synthetic-order",
+        {"loss_by_kst_day": {NOW.date().isoformat(): "9999"}},
+    )
     with pytest.raises(PilotRejected, match="daily_loss_limit"):
         await lifecycle.Pilot(journal, client, "true").execute(PROBE, confirm=True)
     client.submit.assert_not_awaited()
@@ -226,3 +241,164 @@ async def test_twenty_claims_block_next_order(run_context):
     with pytest.raises(PilotRejected, match="daily_order_limit"):
         await lifecycle.Pilot(journal, client, "true").execute(PROBE, confirm=True)
     client.submit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "before,after,reason",
+    [
+        (NOW, NOW + timedelta(seconds=6), "stale_probe_orderbook"),
+        (
+            NOW.replace(hour=23, minute=59, second=59),
+            (NOW + timedelta(days=1)).replace(hour=0, minute=0, second=0),
+            "kst_day_changed",
+        ),
+        (
+            NOW.replace(day=31, hour=23, minute=59, second=59),
+            datetime(2027, 1, 1, tzinfo=KST),
+            "pilot_expired",
+        ),
+    ],
+)
+async def test_send_fence_after_claim_commit(
+    run_context, monkeypatch, before, after, reason
+):
+    journal, client, socket = run_context
+    socket.recv.side_effect = asyncio.Queue().get
+    clock = lifecycle.datetime
+    clock.now.return_value = before
+    client.orderbook.return_value[0]["timestamp"] = int(before.timestamp() * 1000)
+    append = journal.append
+
+    async def slow_append(kind, claim, details):
+        await append(kind, claim, details)
+        if kind == "claim":
+            clock.now.return_value = after
+
+    monkeypatch.setattr(journal, "append", slow_append)
+    client.submit.side_effect = httpx.ReadTimeout("unexpected POST")
+    monkeypatch.setattr(lifecycle, "_QUERY_ATTEMPTS", 1)
+    with pytest.raises(PilotRejected, match=reason):
+        await lifecycle.Pilot(journal, client, "true").execute(PROBE, confirm=True)
+    client.submit.assert_not_awaited()
+    assert journal.rows[-1]["details"]["outcome"] == "not_sent"
+
+
+@pytest.mark.asyncio
+async def test_documented_post_tick_rejection_is_terminal(run_context, monkeypatch):
+    journal, client, socket = run_context
+    socket.recv.side_effect = asyncio.Queue().get
+    request = httpx.Request("POST", "https://api.bithumb.com/v2/orders")
+    response = httpx.Response(
+        400, json={"error": {"name": "invalid_price_bid"}}, request=request
+    )
+    client.submit.side_effect = httpx.HTTPStatusError(
+        "synthetic invalid tick", request=request, response=response
+    )
+    monkeypatch.setattr(lifecycle, "_QUERY_ATTEMPTS", 1)
+    await lifecycle.Pilot(journal, client, "true").execute(PROBE, confirm=True)
+    assert journal.rows[-1]["kind"] == "terminal"
+    assert journal.rows[-1]["details"]["outcome"] == "rejected"
+    client.query.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_realized_loss_uses_broker_trade_day(run_context):
+    journal, client, _ = run_context
+    claim = "synthetic-claim"
+    await journal.append(
+        "claim",
+        claim,
+        {
+            "market": "KRW-BTC",
+            "side": "ask",
+            "quantity": "0.002",
+            "basis": "5000000",
+            "probe": False,
+        },
+    )
+    client.query.return_value = {
+        "client_order_id": claim,
+        "uuid": "synthetic-order",
+        "market": "KRW-BTC",
+        "side": "ask",
+        "state": "done",
+        "executed_volume": "0.002",
+        "executed_funds": "6000",
+        "paid_fee": "2",
+        "trades_count": 2,
+        "trades": [
+            {
+                "uuid": "trade-1",
+                "created_at": "2026-12-16T23:59:59+09:00",
+                "volume": "0.001",
+                "funds": "3000",
+            },
+            {
+                "uuid": "trade-2",
+                "created_at": "2026-12-17T00:00:01+09:00",
+                "volume": "0.001",
+                "funds": "3000",
+            },
+        ],
+    }
+    assert await lifecycle.Pilot(journal, client, "true").recover() == [
+        {"claim": claim, "terminal": True}
+    ]
+    assert journal.rows[-1]["details"]["loss_by_kst_day"] == {
+        "2026-12-16": "2001.000000000000000000",
+        "2026-12-17": "2001.000000000000000000",
+    }
+
+
+@pytest.mark.asyncio
+async def test_small_exec_records_websocket_frame_that_arrives_after_ack(
+    run_context, monkeypatch
+):
+    journal, client, socket = run_context
+    frames = asyncio.Queue()
+    socket.recv.side_effect = frames.get
+    append = journal.append
+
+    async def submit(claim, *_):
+        return {"order_id": "synthetic-order", "client_order_id": claim}
+
+    async def append_with_delayed_frame(kind, claim, details):
+        await append(kind, claim, details)
+        if kind == "ack":
+            event = {
+                "type": "myOrder",
+                "code": "KRW-BTC",
+                "side": "buy",
+                "state": "done",
+                "client_order_id": claim,
+            }
+            asyncio.get_running_loop().call_later(
+                0.01, frames.put_nowait, json.dumps(event)
+            )
+
+    client.submit.side_effect = submit
+    monkeypatch.setattr(journal, "append", append_with_delayed_frame)
+    intent = OrderIntent(
+        PROBE.market, PROBE.side, PROBE.price, PROBE.quantity, True, False
+    )
+    await lifecycle.Pilot(journal, client, "true").execute(intent, confirm=True)
+    assert [row["kind"] for row in journal.rows] == ["claim", "ack", "myOrder"]
+
+
+def test_downgrade_locks_journal_before_evidence_check(monkeypatch):
+    import importlib.util
+    from pathlib import Path
+
+    path = Path("alembic/versions/20261129_hk7392_bithumb_pilot.py")
+    spec = importlib.util.spec_from_file_location("pilot_migration", path)
+    assert spec is not None and spec.loader is not None
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    execute = MagicMock()
+    monkeypatch.setattr(migration.op, "execute", execute)
+    migration.downgrade()
+    lock, evidence_check, drop, *_ = [call.args[0] for call in execute.call_args_list]
+    assert lock == "LOCK TABLE review.bithumb_pilot_events IN ACCESS EXCLUSIVE MODE"
+    assert "SELECT 1 FROM review.bithumb_pilot_events" in evidence_check
+    assert drop == "DROP TABLE review.bithumb_pilot_events"

@@ -5,7 +5,7 @@ import json
 import time
 from collections.abc import Mapping
 from datetime import datetime
-from decimal import Decimal, localcontext
+from decimal import ROUND_CEILING, Decimal, localcontext
 from typing import Any
 from uuid import uuid4
 
@@ -27,6 +27,7 @@ from .pilot_policy import (
 )
 
 _QUERY_ATTEMPTS = 8
+_SMALL_EXEC_OBSERVATION_SECONDS = 2
 _BROKER_ERRORS = (httpx.HTTPError, PilotRejected, ValueError, TimeoutError)
 
 
@@ -73,6 +74,83 @@ def _shape(row: Mapping[str, Any], started: float) -> dict[str, Any]:
     }
 
 
+def _definitive_price_rejection(exc: Exception, side: str) -> str | None:
+    if not isinstance(exc, httpx.HTTPStatusError) or exc.response.status_code != 400:
+        return None
+    try:
+        code = _object(_object(exc.response.json()).get("error")).get("name")
+    except ValueError:
+        return None
+    # Bithumb documents these as failed price-unit validation before placement.
+    if isinstance(code, str) and code in ("invalid_price", f"invalid_price_{side}"):
+        return code
+    return None
+
+
+def _realized_loss_by_day(
+    row: Mapping[str, Any],
+    details: Mapping[str, Any],
+    quantity: Decimal,
+    funds: Decimal,
+    fee: Decimal,
+) -> dict[str, Decimal]:
+    if not quantity:
+        if funds or fee or row.get("trades") or row.get("trades_count", 0) != 0:
+            raise PilotRejected("inconsistent_fill_totals")
+        return {}
+    trades = row.get("trades")
+    if (
+        not isinstance(trades, list)
+        or type(row.get("trades_count")) is not int
+        or len(trades) != row["trades_count"]
+    ):
+        raise PilotRejected("incomplete_fill_evidence")
+    with localcontext() as context:
+        context.prec = 110
+        by_day: dict[str, tuple[Decimal, Decimal]] = {}
+        trade_ids = set()
+        for raw in trades:
+            trade = _object(raw)
+            trade_id = trade.get("uuid")
+            timestamp = trade.get("created_at")
+            if (
+                not isinstance(trade_id, str)
+                or not trade_id
+                or trade_id in trade_ids
+                or not isinstance(timestamp, str)
+            ):
+                raise PilotRejected("invalid_fill_evidence")
+            trade_ids.add(trade_id)
+            executed = datetime.fromisoformat(timestamp)
+            if executed.tzinfo is None:
+                raise PilotRejected("missing_fill_timezone")
+            day = executed.astimezone(KST).date().isoformat()
+            volume = decimal_amount(trade.get("volume"))
+            proceeds = decimal_amount(trade.get("funds"))
+            if not volume or not proceeds:
+                raise PilotRejected("invalid_fill_evidence")
+            volume_so_far, proceeds_so_far = by_day.get(day, (Decimal(0), Decimal(0)))
+            by_day[day] = volume_so_far + volume, proceeds_so_far + proceeds
+        if (
+            sum(t[0] for t in by_day.values()) != quantity
+            or sum(t[1] for t in by_day.values()) != funds
+        ):
+            raise PilotRejected("incomplete_fill_evidence")
+        basis = decimal_amount(details["basis"])
+        losses = {}
+        for day, (volume, proceeds) in by_day.items():
+            share = (fee * proceeds / funds).quantize(
+                Decimal("1e-18"), rounding=ROUND_CEILING
+            )
+            charge = (
+                max(Decimal(0), basis * volume + share - proceeds)
+                if details["side"] == "ask"
+                else share
+            )
+            losses[day] = charge
+        return losses
+
+
 class Pilot:
     def __init__(
         self, journal: PilotJournal, client: PilotClient, enabled: str
@@ -117,16 +195,14 @@ class Pilot:
         await self.journal.append("query", claim, observation)
         if state == "wait":
             return False
-        with localcontext() as context:
-            context.prec = 110
-            loss = fee
-            if details["side"] == "ask":
-                loss = max(
-                    Decimal(0),
-                    decimal_amount(details["basis"]) * quantity + fee - funds,
-                )
+        losses = _realized_loss_by_day(row, details, quantity, funds, fee)
         await self.journal.append(
-            "terminal", claim, {**observation, "loss_charge": str(loss)}
+            "terminal",
+            claim,
+            {
+                **observation,
+                "loss_by_kst_day": {day: str(loss) for day, loss in losses.items()},
+            },
         )
         return True
 
@@ -161,9 +237,13 @@ class Pilot:
         return outcomes
 
     async def _stream_events(
-        self, socket: ClientConnection, claim: str, started: float, intent: OrderIntent
-    ) -> list[dict[str, Any]]:
-        events = []
+        self,
+        socket: ClientConnection,
+        claim: str,
+        started: float,
+        intent: OrderIntent,
+        observations: asyncio.Queue[dict[str, Any]],
+    ) -> None:
         try:
             for _ in range(128):
                 data = _object(json.loads(await socket.recv(), parse_float=Decimal))
@@ -203,14 +283,24 @@ class Pilot:
                     or decimal_amount(event.get("trade_quantity", "0"))
                 ):
                     event["outcome"] = "filled_before_cancel"
-                events.append(event)
+                observations.put_nowait(event)
                 if state in ("done", "cancel"):
                     break
         except (WebSocketException, ValueError):
             pass
-        except asyncio.CancelledError:
-            return events
-        return events
+
+    async def _observe_small_exec(
+        self, claim: str, observations: asyncio.Queue[dict[str, Any]]
+    ) -> None:
+        deadline = asyncio.get_running_loop().time() + _SMALL_EXEC_OBSERVATION_SECONDS
+        while (remaining := deadline - asyncio.get_running_loop().time()) > 0:
+            try:
+                event = await asyncio.wait_for(observations.get(), timeout=remaining)
+            except TimeoutError:
+                break
+            await self.journal.append("myOrder", claim, {"events": [event]})
+            if event["state"] in ("done", "cancel"):
+                break
 
     async def execute(self, intent: OrderIntent, *, confirm: bool) -> str:
         now = datetime.now(KST)
@@ -232,23 +322,28 @@ class Pilot:
         claim = str(uuid4())
         started = time.monotonic()
         async with self.client.stream(intent.market) as socket:
+            observations: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
             stream = asyncio.create_task(
-                self._stream_events(socket, claim, started, intent)
+                self._stream_events(socket, claim, started, intent, observations)
             )
             try:
-                return await self._dispatch(
-                    intent, notional, confirm, now, today, claim, started
+                await self._dispatch(
+                    intent, notional, confirm, now, events, claim, started
                 )
+                if not intent.probe:
+                    await self._observe_small_exec(claim, observations)
+                return claim
             finally:
                 stream.cancel()
                 try:
-                    observations = await stream
+                    await stream
                 except asyncio.CancelledError:
-                    observations = []
-                if observations:
-                    await self.journal.append(
-                        "myOrder", claim, {"events": observations}
-                    )
+                    pass
+                if not observations.empty():
+                    buffered = []
+                    while not observations.empty():
+                        buffered.append(observations.get_nowait())
+                    await self.journal.append("myOrder", claim, {"events": buffered})
 
     async def _dispatch(
         self,
@@ -256,10 +351,10 @@ class Pilot:
         notional: Decimal,
         confirm: bool,
         now: datetime,
-        today: list[Mapping[str, Any]],
+        events: list[Mapping[str, Any]],
         claim: str,
         started: float,
-    ) -> str:
+    ) -> None:
         quote_timestamp = None
         if intent.probe:
             book = await self.client.orderbook(intent.market)
@@ -318,8 +413,12 @@ class Pilot:
                 raise PilotRejected("insufficient_krw")
             loss = sum(
                 (
-                    decimal_amount(row["details"]["loss_charge"])
-                    for row in today
+                    decimal_amount(
+                        row["details"]
+                        .get("loss_by_kst_day", {})
+                        .get(now.date().isoformat(), "0")
+                    )
+                    for row in events
                     if row["kind"] == "terminal"
                 ),
                 Decimal(0),
@@ -333,15 +432,6 @@ class Pilot:
             if loss >= MAX_DAILY_LOSS_KRW or loss + reserved_loss > MAX_DAILY_LOSS_KRW:
                 raise PilotRejected("daily_loss_limit")
 
-        current = datetime.now(KST)
-        authorize(self.enabled, confirm, current)
-        if intent.probe and (
-            type(quote_timestamp) is not int
-            or not 0 <= int(current.timestamp() * 1000) - quote_timestamp <= 5000
-        ):
-            raise PilotRejected("stale_probe_orderbook")
-        if now.date() != current.date():
-            raise PilotRejected("kst_day_changed")
         details = {
             "market": intent.market,
             "side": intent.side,
@@ -354,18 +444,43 @@ class Pilot:
         }
         await self.journal.append("claim", claim, details)
         try:
+            current = datetime.now(KST)
+            authorize(self.enabled, confirm, current)
+            if intent.probe and (
+                type(quote_timestamp) is not int
+                or not 0 <= int(current.timestamp() * 1000) - quote_timestamp <= 5000
+            ):
+                raise PilotRejected("stale_probe_orderbook")
+            if now.date() != current.date():
+                raise PilotRejected("kst_day_changed")
+        except PilotRejected as exc:
+            await self.journal.append(
+                "terminal",
+                claim,
+                {"outcome": "not_sent", "reason": str(exc), "loss_charge": "0"},
+            )
+            raise
+        try:
             ack = _identity(
                 await self.client.submit(claim, intent), claim, id_field="order_id"
             )
-        except _BROKER_ERRORS:
+        except _BROKER_ERRORS as exc:
+            code = _definitive_price_rejection(exc, intent.side)
+            if code is not None:
+                await self.journal.append(
+                    "terminal",
+                    claim,
+                    {"outcome": "rejected", "code": code, "loss_charge": "0"},
+                )
+                return
             await self.journal.append("submit_uncertain", claim, {})
             await self._poll(claim, details, started)
-            return claim
+            return
         await self.journal.append(
             "ack", claim, {**_shape(ack, started), "order_id": ack["order_id"]}
         )
         if not intent.probe:
-            return claim
+            return
 
         details["order_id"] = ack["order_id"]
         for attempt in range(_QUERY_ATTEMPTS):
@@ -373,7 +488,7 @@ class Pilot:
                 await asyncio.sleep(1)
             try:
                 if await self._observe(claim, details, started):
-                    return claim
+                    return
                 break
             except _BROKER_ERRORS:
                 continue
@@ -395,4 +510,4 @@ class Pilot:
             else:
                 await self.journal.append("cancel_uncertain", claim, {})
         await self._poll(claim, details, started)
-        return claim
+        return

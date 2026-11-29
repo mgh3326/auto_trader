@@ -64,6 +64,8 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     # expand-contract: contract-step 7392
+    op.execute("LOCK TABLE review.bithumb_pilot_events IN ACCESS EXCLUSIVE MODE")
+    # expand-contract: contract-step 7392
     op.execute("""
         DO $$ BEGIN
             IF EXISTS (SELECT 1 FROM review.bithumb_pilot_events) THEN
