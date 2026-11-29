@@ -85,6 +85,11 @@ tests/research/trade_retro/test_markouts.py
 tests/research/upbit_intraday/test_fetch_data.py
 tests/research/upbit_intraday/test_rules.py
 tests/research/upbit_intraday/test_run.py
+tests/research/us_earnings_gap/test_cli_end_to_end.py
+tests/research/us_earnings_gap/test_corpus_reader.py
+tests/research/us_earnings_gap/test_guards_cli.py
+tests/research/us_earnings_gap/test_sessions_events.py
+tests/research/us_earnings_gap/test_stats_providers_study.py
 tests/research/us_stage_b/test_cli.py
 tests/research/us_stage_b/test_verdict.py
 tests/research/us_universe/test_us_universe_pit.py
