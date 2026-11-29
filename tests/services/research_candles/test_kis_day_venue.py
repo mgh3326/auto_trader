@@ -239,3 +239,4 @@ def test_alembic_has_one_head() -> None:
     script = ScriptDirectory.from_config(Config(str(REPO / "alembic.ini")))
     heads = script.get_heads()
     assert heads == ["20261129_hk7372_upbit_pilot"], heads
+    assert script.get_revision(heads[0]).down_revision == "20261129_hk7314_mock_signal"
