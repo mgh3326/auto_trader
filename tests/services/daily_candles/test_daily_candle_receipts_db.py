@@ -466,6 +466,7 @@ async def test_retro_reads_the_value_held_at_the_cutoff(db: AsyncSession) -> Non
     await db.commit()
 
 
+#: The KR upsert before hk 7095, kept to compare behaviour and cost.
 _PREVIOUS_UPSERT = """
     INSERT INTO public.kr_candles_1d
         (time, symbol, venue, open, high, low, close, volume, value, source)
@@ -480,6 +481,62 @@ _PREVIOUS_UPSERT = """
        OR EXCLUDED.source = 'toss_fallback'
        OR EXCLUDED.source = public.kr_candles_1d.source
 """
+
+
+def _previous_params(r: DailyCandleRow) -> dict[str, Any]:
+    return {
+        "time": r.time_utc,
+        "symbol": r.symbol,
+        "venue": r.partition,
+        "open": r.open,
+        "high": r.high,
+        "low": r.low,
+        "close": r.close,
+        "volume": r.volume,
+        "value": r.value,
+        "source": r.source,
+    }
+
+
+_SOURCES = ("kis", "toss", "toss_fallback", "yahoo_fallback", "yahoo", "nhplug")
+
+
+async def test_the_source_precedence_matches_the_previous_upsert(
+    db: AsyncSession,
+) -> None:
+    """Every stored/incoming source pair ends in the same bar as before hk 7095."""
+    pairs = [(stored, incoming) for stored in _SOURCES for incoming in _SOURCES]
+
+    def rows(tag: str, second: bool) -> list[DailyCandleRow]:
+        return [
+            _row(
+                f"{tag}{n:02d}",
+                source=pair[1] if second else pair[0],
+                close=102.0 if second else 101.0,
+            )
+            for n, pair in enumerate(pairs)
+        ]
+
+    async def previous(batch: list[DailyCandleRow]) -> None:
+        await db.execute(text(_PREVIOUS_UPSERT), [_previous_params(r) for r in batch])
+        await db.commit()
+
+    async def current(batch: list[DailyCandleRow]) -> None:
+        await _write(db, batch)
+
+    ends: list[list[tuple[Any, ...]]] = []
+    for write in (previous, current):
+        tag = _symbol("Z7095M")
+        await write(rows(tag, False))
+        await write(rows(tag, True))
+        end = []
+        for n, pair in enumerate(pairs):
+            (bar,) = await _stored(db, f"{tag}{n:02d}")
+            end.append((pair, bar["close"], bar["source"]))
+        ends.append(end)
+    assert ends[0] == ends[1]
+    # the matrix holds both outcomes, so the equality is not vacuous
+    assert {close for _, close, _ in ends[1]} == {101, 102}
 
 
 async def test_cost_against_the_previous_upsert(db: AsyncSession) -> None:
@@ -498,22 +555,7 @@ async def test_cost_against_the_previous_upsert(db: AsyncSession) -> None:
         ]
 
     async def previous(rows: list[DailyCandleRow]) -> None:
-        payload = [
-            {
-                "time": r.time_utc,
-                "symbol": r.symbol,
-                "venue": r.partition,
-                "open": r.open,
-                "high": r.high,
-                "low": r.low,
-                "close": r.close,
-                "volume": r.volume,
-                "value": r.value,
-                "source": r.source,
-            }
-            for r in rows
-        ]
-        await db.execute(text(_PREVIOUS_UPSERT), payload)
+        await db.execute(text(_PREVIOUS_UPSERT), [_previous_params(r) for r in rows])
         await db.commit()
 
     async def current(rows: list[DailyCandleRow]) -> None:
