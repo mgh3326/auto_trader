@@ -73,6 +73,25 @@ PAPER_RESEARCH_FILES = {
     "research/upbit_intraday/frozen_selection.json",
 }
 
+# hk 7299 KR disclosure-HOLD first round: the read-only study package, plus the
+# registry and its one manifest, which the study reads to refuse an unregistered run.
+KR_DISCLOSURE_HOLD_FILES = {
+    "research/kr_disclosure_hold/__init__.py",
+    "research/kr_disclosure_hold/spec.py",
+    "research/kr_disclosure_hold/events.py",
+    "research/kr_disclosure_hold/market.py",
+    "research/kr_disclosure_hold/arms.py",
+    "research/kr_disclosure_hold/data.py",
+    "research/kr_disclosure_hold/run.py",
+    "research/kr_disclosure_hold/v2_spec.py",
+    "research/kr_disclosure_hold/v2_engine.py",
+    "research/kr_disclosure_hold/v2_data.py",
+    "research/kr_disclosure_hold/v2_run.py",
+    "research/kr_disclosure_hold/PREREG_V2.md",
+    "research/experiments/registry.json",
+    "research/experiments/manifests/h-7299-kr-disclosure-hold-v2.json",
+}
+
 
 # --- the Dockerfile final stage and .dockerignore ------------------------------
 
@@ -287,6 +306,7 @@ def research_scope_violations(files: dict[str, Path], workdir: str) -> list[str]
         if rel.startswith("research/")
         and not rel.startswith("research/nautilus_scalping/")
         and rel not in PAPER_RESEARCH_FILES
+        and rel not in KR_DISCLOSURE_HOLD_FILES
         and rel != "research/__init__.py"
     )
 
@@ -510,6 +530,28 @@ def test_only_execution_research_dependencies_are_added(real_image) -> None:
                 "research/upbit_intraday/frozen_selection.json",
             ),
             "/app/research/upbit_intraday",
+        ),
+        (
+            (
+                "research/kr_disclosure_hold/__init__.py",
+                "research/kr_disclosure_hold/spec.py",
+                "research/kr_disclosure_hold/events.py",
+                "research/kr_disclosure_hold/market.py",
+                "research/kr_disclosure_hold/arms.py",
+                "research/kr_disclosure_hold/data.py",
+                "research/kr_disclosure_hold/run.py",
+                "research/kr_disclosure_hold/v2_spec.py",
+                "research/kr_disclosure_hold/v2_engine.py",
+                "research/kr_disclosure_hold/v2_data.py",
+                "research/kr_disclosure_hold/v2_run.py",
+                "research/kr_disclosure_hold/PREREG_V2.md",
+            ),
+            "/app/research/kr_disclosure_hold",
+        ),
+        (("research/experiments/registry.json",), "/app/research/experiments"),
+        (
+            ("research/experiments/manifests/h-7299-kr-disclosure-hold-v2.json",),
+            "/app/research/experiments/manifests",
         ),
     ]
 

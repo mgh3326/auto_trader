@@ -72,7 +72,10 @@ from app.services.brokers.toss.rate_limiter import (
 )
 from app.services.brokers.toss.transport import DEFAULT_TOSS_BASE_URL, build_toss_client
 
-_TOKEN_CODES = {"invalid-token", "expired-token"}
+# "token-revoked" (HTTP 401): the token was replaced by a newer issuance for the
+# same client (Toss keeps one valid token per client). Seen 2026-11-29 on the pi:
+# a stale cached token stayed in use and every Toss read failed until reissue.
+_TOKEN_CODES = {"invalid-token", "expired-token", "token-revoked"}
 _GET_REISSUABLE_NON_JSON_STATUSES = {403}
 PreSendHook = Callable[[], Awaitable[None]]
 ResponseObserver = Callable[[TossApiGroup, int, TossRateLimitHeaders], None]
