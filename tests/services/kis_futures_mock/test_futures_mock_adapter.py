@@ -6,8 +6,10 @@ import asyncio
 from decimal import Decimal
 from types import SimpleNamespace
 
+import httpx
 import pytest
 
+from app.services.brokers.kis.base import BaseKISClient
 from app.services.brokers.kis.circuit_breaker import KISCircuitOpen
 from app.services.brokers.kis.futures_orders import (
     FuturesOrders,
@@ -15,6 +17,7 @@ from app.services.brokers.kis.futures_orders import (
 )
 from app.services.brokers.kis.pre_send import PreSendFreshnessError
 from app.services.kis_futures_mock import constants as C  # noqa: N812
+from app.services.kis_futures_mock.place import classify_response
 
 
 def run(coro):
@@ -168,6 +171,22 @@ def test_non_object_response_is_an_error_not_an_ack():
         place(Bad())
 
 
+def test_an_http_500_body_with_a_numeric_code_is_not_a_rejection():
+    # The shared parser hands an HTTP 500 JSON body on without its status.
+    body = {"rt_cd": "1", "msg_cd": 50000000, "msg1": "internal error"}
+
+    class ServerError(Parent):
+        async def _request_with_rate_limit(self, *args, **kwargs):
+            data, _ = BaseKISClient._parse_kis_response(
+                self, httpx.Response(500, json=body), kwargs["api_name"]
+            )
+            return data
+
+    response = place(ServerError())
+    assert response == body
+    assert classify_response(response) == ("uncertain", None)
+
+
 def test_only_the_mock_tr_ids_exist():
     assert {C.TR_PLACE, C.TR_CANCEL} == {"VTTO1101U", "VTTO1103U"}
     import inspect
@@ -221,6 +240,39 @@ def test_daily_history_uses_mock_get_and_complete_pagination(monkeypatch):
         assert params["ACNT_PRDT_CD"] == "03"
     assert parent.calls[1][2]["headers"]["tr_cont"] == "N"
     assert parent.calls[1][2]["params"]["CTX_AREA_NK200"] == "b"
+
+
+def test_daily_history_can_read_back_to_an_earlier_day(monkeypatch):
+    monkeypatch.setenv("KIS_FUTURES_READ_ENABLED", "true")
+    parent = Parent()
+
+    async def fetch(method, url, **kwargs):
+        parent.calls.append((method, url, kwargs))
+        return {"rt_cd": "0", "output1": []}, {"tr_cont": "D"}
+
+    parent._request_with_rate_limit_with_headers = fetch
+    run(
+        FuturesOrders(parent).daily_history(
+            account="12345678", trading_day="20261126", start_day="20261124"
+        )
+    )
+    ((method, _, request),) = parent.calls
+    assert method == "GET" and request["headers"]["tr_id"] == "VTTO5201R"
+    assert request["params"]["STRT_ORD_DT"] == "20261124"
+    assert request["params"]["END_ORD_DT"] == "20261126"
+
+
+@pytest.mark.parametrize("start_day", ["20261127", "2026-11-24", "20261131", ""])
+def test_daily_history_refuses_a_bad_start_day(monkeypatch, start_day):
+    monkeypatch.setenv("KIS_FUTURES_READ_ENABLED", "true")
+    parent = Parent()
+    with pytest.raises(ValueError):
+        run(
+            FuturesOrders(parent).daily_history(
+                account="12345678", trading_day="20261126", start_day=start_day
+            )
+        )
+    assert parent.calls == []
 
 
 def test_daily_history_refuses_incomplete_page(monkeypatch):
