@@ -1433,16 +1433,21 @@ in this increment.
 order ID after validating its product, symbol, side and strategy. The existing
 batch runners produce those journal rows independently. `show` returns one
 signal with per-account children and reads current native evidence by exact
-journal key. Fill-price delta is fill price minus the recorded reference in
-the instrument's quote currency. Missing evidence stays null.
+journal key. It reports reference and fill currencies and computes a delta
+only when they match. Missing evidence stays null.
 
-The two append-only review tables grant `at_app` SELECT and INSERT when that
-role exists. A native route's claim commits before the place handler is called.
-Only the claim winner may call the handler. A claim without a result requires
-native ledger review. Re-running confirmation skips an existing claim even
-after an interrupted dispatch. Kiwoom uses its native shared-account lock. The CLI serializes KIS and NH
-confirmation by configured account and leaves reconciliation to the native
-service. It derives the account reference from the configured
-account number and the application signing secret. A separate unique claim per signal and
-route protects retries after account configuration or signing-secret changes.
-This increment addresses one configured account per native route.
+The append-only review tables grant `at_app` SELECT and INSERT when that role
+exists. Downgrade holds exclusive locks and refuses to drop populated tables.
+The first confirmation fixes quantity and limit price for all its routes.
+After the account lock where applicable, the CLI rechecks the current session
+before committing each route claim. Only the claim winner may call the handler.
+The claim stores native lookup keys, allowing `show` to recover an exact
+ledger match after interruption. An ambiguous or absent match requires native
+ledger review. Re-running confirmation skips existing claims.
+
+Kiwoom uses its native shared-account lock. The CLI serializes KIS and NH by
+configured account and leaves reconciliation to the native service. It
+derives the account reference from the account number and application signing
+secret. A unique claim per signal and route protects retries after account
+configuration or signing-secret changes. The CLI addresses one configured
+account per native route.

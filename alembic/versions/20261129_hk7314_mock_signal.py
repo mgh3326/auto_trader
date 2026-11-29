@@ -9,7 +9,7 @@ down_revision = "20261129_hk5421_sleeve_kiwoom_us"
 branch_labels = None
 depends_on = None
 
-_TABLES = ("mock_fanout_signals", "mock_fanout_events")
+_TABLES = ("mock_fanout_signals", "mock_fanout_terms", "mock_fanout_events")
 
 
 def upgrade() -> None:
@@ -24,6 +24,14 @@ def upgrade() -> None:
             reference_price numeric NOT NULL
                 CHECK (reference_price > 0 AND reference_price < 'Infinity'::numeric),
             observed_at timestamptz NOT NULL
+        )
+    """)
+    op.execute("""
+        CREATE TABLE review.mock_fanout_terms (
+            signal_id uuid PRIMARY KEY REFERENCES review.mock_fanout_signals (signal_id),
+            quantity bigint NOT NULL CHECK (quantity > 0),
+            limit_price numeric NOT NULL
+                CHECK (limit_price > 0 AND limit_price < 'Infinity'::numeric)
         )
     """)
     op.execute("""
@@ -43,7 +51,9 @@ def upgrade() -> None:
                 'filled', 'partially_filled', 'uncertain'
             )),
             native_key text,
-            recorded_at timestamptz NOT NULL DEFAULT now(),
+            lookup_keys text[],
+            reason_code text CHECK (reason_code ~ '^[a-z][a-z0-9_]{0,63}$'),
+            recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
             PRIMARY KEY (signal_id, route, account_ref, phase)
         )
     """)
@@ -89,6 +99,23 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # Hold locks until the migration ends so the emptiness check fences inserts.
+    op.execute("""
+        LOCK TABLE review.mock_fanout_events, review.mock_fanout_terms,
+                   review.mock_fanout_signals IN ACCESS EXCLUSIVE MODE
+    """)
+    op.execute("""
+        DO $$
+        BEGIN
+            IF EXISTS (SELECT FROM review.mock_fanout_events)
+               OR EXISTS (SELECT FROM review.mock_fanout_terms)
+               OR EXISTS (SELECT FROM review.mock_fanout_signals) THEN
+                RAISE EXCEPTION 'Cannot downgrade populated mock fan-out tables'
+                    USING ERRCODE = 'restrict_violation';
+            END IF;
+        END;
+        $$
+    """)
     for table in reversed(_TABLES):
         op.drop_table(table, schema="review")
     op.execute("DROP FUNCTION review.reject_mock_fanout_mutation()")

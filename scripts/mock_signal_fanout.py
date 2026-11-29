@@ -2,12 +2,13 @@
 
 import argparse
 import asyncio
+import hashlib
 import hmac
 import json
 import math
 import os
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from uuid import UUID
 
@@ -18,6 +19,7 @@ from app.services.mock_signal_fanout import (
     Signal,
     append_event,
     bind_batch_order,
+    bind_confirmation,
     get_signal,
     project_signal,
     record_signal,
@@ -107,12 +109,108 @@ async def native_place(
     return {}
 
 
+def native_lookup_keys(
+    route: str, signal: Signal, quantity: int, price: Decimal, moment: datetime
+) -> list[str]:
+    rung = signal.signal_id.hex
+    if route == "nh_mock":
+        return [rung]
+    if route == "kis_mock":
+        from app.core.timezone import KST
+        from app.mcp_server.tooling.shared import resolve_market_type
+        from app.services.kis_mock_attribution import mint_correlation_id
+        from app.services.market_events.session_calendar import regular_session_bounds
+
+        market = "kr" if signal.product == "kr_equity" else "us"
+        _, symbol = resolve_market_type(signal.symbol, None)
+        bounds = regular_session_bounds(market, moment.date())
+        last_moment = bounds[1] - timedelta(microseconds=1) if bounds else moment
+        # A US regular session can cross midnight in Korea, where KIS dates its keys.
+        return [
+            mint_correlation_id(
+                symbol=symbol,
+                side=signal.side,
+                price=float(price),
+                quantity=float(quantity),
+                kst_trade_day=day,
+                rung=int.from_bytes(hashlib.sha256(rung.encode()).digest(), "big"),
+            )
+            for day in sorted(
+                {
+                    point.astimezone(KST).date().isoformat()
+                    for point in (moment, last_moment)
+                }
+            )
+        ]
+
+    from app.services.kiwoom_mock_attribution import (
+        ACCOUNT_SCOPE,
+        ACCOUNT_SCOPE_US,
+        mint_correlation_id,
+    )
+    from app.services.kiwoom_mock_order_ledger_service import (
+        kr_trading_day,
+        us_trading_day,
+    )
+
+    is_us = route == "kiwoom_mock_us"
+    day = (us_trading_day if is_us else kr_trading_day)(moment)
+    return [
+        mint_correlation_id(
+            account_scope=ACCOUNT_SCOPE_US if is_us else ACCOUNT_SCOPE,
+            symbol=signal.symbol,
+            side=signal.side,
+            price=float(price) if is_us else int(price),
+            quantity=quantity,
+            kst_trade_day=f"{day[:4]}-{day[4:6]}-{day[6:]}",
+            rung=rung,
+        )
+    ]
+
+
+def dispatch_outcome(route: str, result: dict) -> tuple[str, str | None, str | None]:
+    ledger_id = result.get("ledger_id", result.get("ledger_row_id"))
+    key = str(ledger_id) if type(ledger_id) is int and ledger_id > 0 else None
+    status = result.get("status", result.get("ledger_status"))
+    if result.get("ledger_tracking_unavailable") is True:
+        return "uncertain", key, None
+    if (
+        route == "kiwoom_mock_us"
+        and status == "submitted"
+        and result.get("ledger_status") == "accepted"
+        and key is not None
+    ):
+        return "accepted", key, None
+    if (
+        route == "nh_mock"
+        and status == "rejected_before_send"
+        and result.get("sent") is False
+    ):
+        reason = result.get("error")
+        if not isinstance(reason, str) or not re.fullmatch(
+            r"[a-z][a-z0-9_]{0,63}", reason
+        ):
+            reason = "native_not_submitted"
+        return "not_submitted", key, reason
+    if status in {
+        "accepted",
+        "rejected",
+        "not_submitted",
+        "canceled",
+        "filled",
+        "partially_filled",
+        "cancelled",
+    }:
+        return status, key, None
+    return "uncertain", key, None
+
+
 async def fan_out(sessions, signal: Signal, args: argparse.Namespace) -> dict:
     from app.core.config import settings
 
     if args.confirm and (
         args.quantity is None
-        or args.quantity <= 0
+        or not 0 < args.quantity <= 2**53
         or args.price is None
         or not args.price.is_finite()
         or args.price <= 0
@@ -155,59 +253,63 @@ async def fan_out(sessions, signal: Signal, args: argparse.Namespace) -> dict:
                 plans[route] = "mock_account_unconfigured"
     if not args.confirm:
         return {"signal_id": signal.signal_id, "plan": plans}
+    async with sessions.begin() as session:
+        await bind_confirmation(session, signal.signal_id, args.quantity, args.price)
     for route, disposition in plans.items():
         account_ref = account_refs.get(route, "unbound")
-        async with sessions.begin() as session:
-            if disposition != "eligible_for_native_checks":
+        if disposition != "eligible_for_native_checks":
+            async with sessions.begin() as session:
                 await append_event(
                     session, signal.signal_id, route, account_ref, "shadow", disposition
                 )
-                continue
-            claimed = await append_event(
-                session, signal.signal_id, route, account_ref, "claimed", "pending"
-            )
-        if not claimed:
             continue
-        async with sessions.begin() as session:
+        async with sessions.begin() as result_session:
             # Kiwoom already holds its native shared-account lock through the POST.
             if route in {"kis_mock", "nh_mock"}:
-                await session.execute(
+                await result_session.execute(
                     text("SELECT pg_advisory_xact_lock(hashtext(:account_ref), 7314)"),
                     {"account_ref": account_ref},
                 )
-            status = route_plan(signal, route, datetime.now(UTC))
-            ledger_id = None
-            if status == "eligible_for_native_checks":
-                try:
-                    result = await native_place(
-                        route, signal, args.quantity, args.price
+            async with sessions.begin() as claim_session:
+                moment = datetime.now(UTC)
+                disposition = route_plan(signal, route, moment)
+                if disposition != "eligible_for_native_checks":
+                    await append_event(
+                        claim_session,
+                        signal.signal_id,
+                        route,
+                        account_ref,
+                        "shadow",
+                        disposition,
                     )
-                except Exception:
-                    result = {}
-                ledger_id = result.get("ledger_id", result.get("ledger_row_id"))
-                native = result.get("status", result.get("ledger_status"))
-                if result.get("ledger_tracking_unavailable") is True:
-                    status = "uncertain"
-                elif native in {
-                    "accepted",
-                    "rejected",
-                    "not_submitted",
-                    "canceled",
-                    "filled",
-                    "partially_filled",
-                    "cancelled",
-                }:
-                    status = native
-                else:
-                    status = "uncertain"
+                    continue
+                claimed = await append_event(
+                    claim_session,
+                    signal.signal_id,
+                    route,
+                    account_ref,
+                    "claimed",
+                    "pending",
+                    lookup_keys=native_lookup_keys(
+                        route, signal, args.quantity, args.price, moment
+                    ),
+                )
+            if not claimed:
+                continue
+            try:
+                result = await native_place(route, signal, args.quantity, args.price)
+            except Exception:
+                result = {}
+            status, ledger_key, reason = dispatch_outcome(route, result)
             await append_event(
-                session,
+                result_session,
                 signal.signal_id,
                 route,
                 account_ref,
                 "result",
                 status,
-                str(ledger_id) if type(ledger_id) is int and ledger_id > 0 else None,
+                ledger_key,
+                reason_code=reason,
             )
     async with sessions() as session:
         return await project_signal(session, signal.signal_id)
