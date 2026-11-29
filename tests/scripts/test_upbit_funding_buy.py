@@ -3,6 +3,7 @@ import sqlite3
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -66,7 +67,7 @@ def test_cancel_requires_complete_uuid_bound_fill_evidence():
 
 @pytest.mark.asyncio
 async def test_cross_refusal_keeps_passive_order_until_deadline(tmp_path, monkeypatch):
-    from app.mcp_server.tooling import order_execution
+    from app.mcp_server.tooling import live_order_ledger, order_execution
     from app.services.brokers.upbit import client, orders
 
     current = datetime.now(UTC)
@@ -123,7 +124,37 @@ async def test_cross_refusal_keeps_passive_order_until_deadline(tmp_path, monkey
                 "trades": [],
             }
         )
-        return {"broker_status": "accepted"}
+        return await live_order_ledger._record_live_order(
+            broker="upbit",
+            account_scope="upbit_live",
+            market="crypto",
+            normalized_symbol=policy.market,
+            exchange=None,
+            market_symbol=policy.market,
+            side="buy",
+            order_kind="limit",
+            currency="KRW",
+            order_no=sent["uuid"],
+            order_time=None,
+            rt_cd="0",
+            response_message=None,
+            dry_run_result={
+                "price": kwargs["price"],
+                "quantity": kwargs["quantity"],
+                "estimated_value": kwargs["price"] * kwargs["quantity"],
+            },
+            execution_result=sent.copy(),
+            reason=None,
+            exit_reason=None,
+            thesis=kwargs["thesis"],
+            strategy=kwargs["strategy"],
+            target_price=None,
+            stop_loss=None,
+            min_hold_days=None,
+            notes=None,
+            indicators_snapshot=None,
+            idempotency_key=key,
+        )
 
     async def lookup(_key):
         return sent.copy()
@@ -142,6 +173,10 @@ async def test_cross_refusal_keeps_passive_order_until_deadline(tmp_path, monkey
     monkeypatch.setattr(funding.Runner, "check_account", lambda self: None)
     monkeypatch.setattr(client, "order_chance", chance)
     monkeypatch.setattr(client, "fetch_multiple_current_prices", ticker)
+    monkeypatch.setattr(
+        live_order_ledger, "_save_live_order_ledger", AsyncMock(return_value=1)
+    )
+    monkeypatch.setattr(live_order_ledger, "publish_place_time_forecast", AsyncMock())
     monkeypatch.setattr(order_execution, "_place_order_impl", place)
     monkeypatch.setattr(orders, "fetch_order_by_identifier", lookup)
     monkeypatch.setattr(orders, "fetch_order_detail", lookup)
