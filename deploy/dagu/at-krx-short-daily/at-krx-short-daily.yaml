@@ -1,5 +1,6 @@
 # KRX 일별 공매도 횡단면 수집의 Dagu 복사본이며 저장소가 등록하지 않는다.
-# 평일 세션은 다음 날 아침(화–토 08:30 KST)에 전날 날짜로 수집한다. 월–금 세션 전부를 덮는다.
+# 화–토 08:30 KST에 최근 7일 창(전날까지)을 다시 읽는다. 아직 공개되지 않았거나 실패했던 날은
+# 다음 실행이 자동으로 채운다. 이미 저장된 날짜는 0행으로 남는다(ON CONFLICT DO NOTHING).
 # 인증 키가 필요 없다. KOSDAQ 시장 ID(KSQ)는 아직 캡처 응답으로 확인되지 않았으므로,
 # 등록 전에 --dry-run 으로 KOSDAQ 행이 나오는지 먼저 확인한다.
 description: "KRX daily short-selling cross-section (manual collection implementation)"
@@ -13,7 +14,7 @@ steps:
   - name: collect
     script: |
       rc=0
-      docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.collect_krx_short_daily --date "$(TZ=Asia/Seoul date -d yesterday +%F)" --commit || rc=$?
+      docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.collect_krx_short_daily --from-date "$(TZ=Asia/Seoul date -d '7 days ago' +%F)" --to-date "$(TZ=Asia/Seoul date -d yesterday +%F)" --commit || rc=$?
       exit "$rc"
     timeout_sec: 300
 handler_on:

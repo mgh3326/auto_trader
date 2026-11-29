@@ -36,6 +36,14 @@ def _exit_code(status: str) -> int:
     return {"ok": EXIT_OK, "no_rows": EXIT_NO_ROWS}.get(status, EXIT_FAILED)
 
 
+def _cross_market_overlap(rows: Sequence[dict[str, Any]]) -> int:
+    """Count symbols that appear under more than one market in the same session."""
+    markets_by_symbol: dict[str, set[str]] = {}
+    for row in rows:
+        markets_by_symbol.setdefault(row["symbol"], set()).add(row["market"])
+    return sum(1 for markets in markets_by_symbol.values() if len(markets) > 1)
+
+
 def _split_mismatch_count(rows: Sequence[dict[str, Any]]) -> int:
     return sum(
         1
@@ -85,10 +93,17 @@ async def collect_short_daily(
         rows.extend(parsed.rows)
 
     statuses = {entry["status"] for entry in market_results.values()}
+    overlap = _cross_market_overlap(rows)
+    error_code: str | None = None
     if "failed" in statuses:
         status = "failed"
     elif "no_rows" in statuses:
         status = "no_rows"
+    elif overlap:
+        # A symbol in two markets means the screen ignored the market id; the day is not
+        # a valid cross-section and must not be written (the table cannot be corrected).
+        status = "failed"
+        error_code = "cross_market_duplicate"
     else:
         status = "ok"
 
@@ -98,9 +113,12 @@ async def collect_short_daily(
         "session_date": session_date,
         "markets": market_results,
         "rows": len(rows),
+        "overlap_symbols": overlap,
         "dry_run": session is None,
         "inserted": None,
     }
+    if error_code is not None:
+        result["error_code"] = error_code
     if status != "ok" or session is None:
         return result
 

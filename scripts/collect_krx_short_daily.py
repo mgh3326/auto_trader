@@ -2,13 +2,17 @@
 """Collect the KRX daily short-selling cross-section for a date or a range (hk 7302).
 
 Dry-run is the default and never opens a database session. ``--commit`` inserts new
-rows only, one session at a time; an existing (symbol, session_date) row is never
-overwritten. Requests are throttled (``--min-interval-seconds``, floor 1.0) and
-weekend dates are skipped; a holiday that the screen answers with no rows is
-reported as ``no_rows`` and nothing is written for it.
+rows only, one session at a time, and only for the full cross-section: a one-market
+commit is refused because a half day cannot be corrected later (the table is
+insert-only). An existing (symbol, session_date) row is never overwritten.
 
-Exit codes: 0 ok, 1 fetch/parse failure in any session, 4 a single requested session
-returned no rows (nothing written). No credential is read: the screen needs none.
+Every screen request, including the one referer GET, is spaced by
+``--min-interval-seconds`` (floor 1.0). Weekend dates are skipped. A holiday or an
+unpublished session comes back as ``no_rows`` and writes nothing.
+
+Exit codes: 0 ok, 1 fetch/parse failure or cross-market overlap in any session,
+4 a single requested session returned no rows (nothing written). No credential is
+read: the screen needs none.
 """
 
 from __future__ import annotations
@@ -50,13 +54,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--market",
         choices=MARKETS,
         default=None,
-        help="Limit to one market (default: both).",
+        help="Dry-run one market only (a commit needs both markets).",
     )
     parser.add_argument(
         "--min-interval-seconds",
         type=float,
         default=2.0,
-        help=f"Minimum gap between screen requests (floor {MIN_INTERVAL_FLOOR}).",
+        help=f"Minimum gap between every screen request (floor {MIN_INTERVAL_FLOOR}).",
     )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
@@ -74,6 +78,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         parser.error("--from-date must not be after --to-date")
     if args.min_interval_seconds < MIN_INTERVAL_FLOOR:
         parser.error(f"--min-interval-seconds must be at least {MIN_INTERVAL_FLOOR}")
+    if args.commit and args.market:
+        # A one-market session written today would look like a complete day and cannot
+        # be corrected later. Commit only the full cross-section.
+        parser.error("--commit needs both markets; drop --market to commit")
     args.dry_run = not args.commit
     args.markets = (args.market,) if args.market else MARKETS
     return args
@@ -85,25 +93,24 @@ def session_dates(start: date, end: date) -> list[date]:
     return [day for day in days if day.weekday() < 5]
 
 
-class ThrottledClient:
-    """Enforces a minimum gap between screen requests; the sleep is injectable."""
+class RequestPacer:
+    """Awaited by the client before every screen request, so every request is spaced.
 
-    def __init__(
-        self, client: Any, *, min_interval: float, sleep: Any = asyncio.sleep
-    ) -> None:
-        self._client = client
+    The sleep is injectable for tests. The first request of a run is not delayed.
+    """
+
+    def __init__(self, *, min_interval: float, sleep: Any = asyncio.sleep) -> None:
         self._min_interval = min_interval
         self._sleep = sleep
         self._last: float | None = None
 
-    async def fetch_day(self, market: str, session_date: date) -> dict[str, Any]:
+    async def __call__(self) -> None:
         loop = asyncio.get_running_loop()
         if self._last is not None:
             wait = self._min_interval - (loop.time() - self._last)
             if wait > 0:
                 await self._sleep(wait)
         self._last = loop.time()
-        return await self._client.fetch_day(market, session_date)
 
 
 def _json_default(value: Any) -> str:
@@ -123,36 +130,39 @@ def _combined_exit(codes: list[int], *, single_day: bool) -> int:
 
 
 async def run(args: argparse.Namespace) -> int:
-    client = ThrottledClient(KrxShortClient(), min_interval=args.min_interval_seconds)
     dates = session_dates(args.from_date, args.to_date)
     codes: list[int] = []
-    for session_date in dates:
-        try:
-            if args.commit:
-                from app.core.db import AsyncSessionLocal
+    pacer = RequestPacer(min_interval=args.min_interval_seconds)
+    async with KrxShortClient(pace=pacer) as client:
+        for session_date in dates:
+            try:
+                if args.commit:
+                    from app.core.db import AsyncSessionLocal
 
-                async with AsyncSessionLocal() as session:
+                    async with AsyncSessionLocal() as session:
+                        result = await collect_short_daily(
+                            session_date=session_date,
+                            markets=args.markets,
+                            client=client,
+                            session=session,
+                        )
+                        if result["status"] == "ok":
+                            await session.commit()
+                else:
                     result = await collect_short_daily(
-                        session_date=session_date,
-                        markets=args.markets,
-                        client=client,
-                        session=session,
+                        session_date=session_date, markets=args.markets, client=client
                     )
-                    if result["status"] == "ok":
-                        await session.commit()
-            else:
-                result = await collect_short_daily(
-                    session_date=session_date, markets=args.markets, client=client
+            except Exception as exc:  # noqa: BLE001 - report the class only
+                logger.error(
+                    "KRX short-selling collection failed: %s", type(exc).__name__
                 )
-        except Exception as exc:  # noqa: BLE001 - report the class only
-            logger.error("KRX short-selling collection failed: %s", type(exc).__name__)
-            result = {
-                "status": "failed",
-                "exit_code": EXIT_FAILED,
-                "session_date": session_date,
-            }
-        codes.append(int(result["exit_code"]))
-        print(json.dumps(result, ensure_ascii=False, default=_json_default))
+                result = {
+                    "status": "failed",
+                    "exit_code": EXIT_FAILED,
+                    "session_date": session_date,
+                }
+            codes.append(int(result["exit_code"]))
+            print(json.dumps(result, ensure_ascii=False, default=_json_default))
     return _combined_exit(codes, single_day=len(dates) == 1)
 
 

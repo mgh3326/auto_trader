@@ -23,6 +23,15 @@ def test_commit_turns_off_the_dry_run() -> None:
     assert args.dry_run is False
 
 
+def test_a_one_market_commit_is_refused_so_a_half_day_is_never_written() -> None:
+    with pytest.raises(SystemExit):
+        cli.parse_args(["--date", "2026-11-25", "--market", "kospi", "--commit"])
+    # a one-market dry run stays allowed for checking the market id
+    assert cli.parse_args(["--date", "2026-11-25", "--market", "kosdaq"]).markets == (
+        "kosdaq",
+    )
+
+
 def test_a_range_needs_both_ends_and_must_not_be_inverted() -> None:
     with pytest.raises(SystemExit):
         cli.parse_args(["--from-date", "2026-11-25"])
@@ -49,19 +58,17 @@ def test_combined_exit_codes() -> None:
 
 
 @pytest.mark.asyncio
-async def test_the_throttle_waits_between_consecutive_requests() -> None:
+async def test_the_pacer_waits_between_consecutive_requests_and_not_before_the_first() -> (
+    None
+):
     waits: list[float] = []
 
     async def fake_sleep(seconds: float) -> None:
         waits.append(seconds)
 
-    class Inner:
-        async def fetch_day(self, market: str, session_date: date) -> dict:
-            return {"market": market}
-
-    throttled = cli.ThrottledClient(Inner(), min_interval=2.0, sleep=fake_sleep)
-    await throttled.fetch_day("kospi", date(2026, 11, 25))
-    await throttled.fetch_day("kosdaq", date(2026, 11, 25))
+    pacer = cli.RequestPacer(min_interval=2.0, sleep=fake_sleep)
+    await pacer()  # first request of the run: no wait
+    await pacer()  # immediately after: waits almost the full interval
 
     assert len(waits) == 1
     assert 0 < waits[0] <= 2.0
