@@ -153,6 +153,7 @@ staleness 비교가 영원히 거짓이라 복구 스캔에서 보이지 않는�
    하나로 허용한다. 체결·저널·실현손익은 기존 게이트 뒤에 남는다.
    hk 5946의 명시 운영자 결정(2026-11-21, `decision-request/2026-11-21/at-futures-expansion` Q1–Q12 및 `decision-request/2026-11-21/at-futures-t3-values`)은 KIS 국내 선물 **모의(주간)** 주문의 place/cancel 경로만 예외로 허용한다 — 미니 KOSPI200 선물 한정, 지정가·1계약·동시 1포지션, 기본 off `KIS_FUTURES_MOCK_ENABLED`(정확히 `"true"`) AND 호출별 confirm 이중 게이트, 어떤 CLI·env 로도 올릴 수 없는 잠금 상수(계약 명목 50,000,000 KRW·일일 손실 한도 1,000,000 KRW·방향 인식 가드 0.02)다. 기존 상한과 기존 손실매도 가드는 바뀌지 않고, 옵션·야간 세션·실계좌·일반 KOSPI200 선물·자동 롤오버·스케줄러는 허용되지 않는다(실계좌는 새 결정이 필요하다).
    hk 5441의 명시 운영자 결정(2026-11-20, `decision/2026-11-20/at-5438-d1-d19` D3)은 의도 게이트웨이의 `upbit_live` forwarder만 예외다 — `EXECUTION_INTENT_GATEWAY_UPBIT_LIVE_ENABLED`(기본 false) AND 위임장 AND 계좌 kill 행 `ACTIVE` AND 호출별 confirm 헤더가 모두 필요하고, 기존 게이트·`LOCKED_ENVELOPE`·손실매도 가드·쿨다운·loss_cut 상수는 바뀌지 않는다.
+   hk 7372의 명시 운영자 결정(2026-11-29, `decision/2026-11-29/at-live-pilots-approved`)은 Upbit P1 실행 품질 파일럿만 허용한다. `UPBIT_EXECUTION_PILOT_ENABLED`가 정확히 `true`이고 호출별 `--confirm`이 있어야 한다. KRW-BTC·KRW-ETH, 주문당 50,000 KRW, KST 하루 40건·실현손실 50,000 KRW, 총 노출 1,000,000 KRW, 종료일 2026-12-31 KST를 고정한다. 기존 실주문 가드에 계좌 지문, 킬 스위치, 추가 전용 선점 기록을 더한다. 송신 결과가 불명확하면 예약을 유지하고 재송신하지 않는다. 손실매도는 운영자 카드 경로로 남긴다.
 5. **레저 쓰기는 서비스 레이어 경유만**: `alpaca_paper_order_ledger`,
    `binance_demo_order_ledger`, `kis_live_order_ledger`, `live_order_ledger`,
    `toss_live_order_ledger` 등 주문 레저에 직접 SQL INSERT/UPDATE/DELETE 금지.

@@ -58,6 +58,15 @@ async def fetch_open_orders(market: str | None = None) -> list[dict[str, Any]]:
     return await _client._request_with_auth("GET", url, query_params=params)
 
 
+async def fetch_pending_orders(market: str) -> list[dict[str, Any]]:
+    """Read the first page of ordinary and reserved open orders for a market."""
+    return await _client._request_with_auth(
+        "GET",
+        f"{_client.UPBIT_REST}/orders/open",
+        query_params={"market": market, "states[]": ["wait", "watch"], "limit": 1},
+    )
+
+
 async def cancel_orders(
     order_uuids: list[str],
     *,

@@ -1,0 +1,6 @@
+description: Manual Upbit P1 execution quality pilot dry-run
+max_active_runs: 1
+steps:
+  - name: run-once
+    command: uv run python -m scripts.upbit_execution_pilot run-once
+    timeout_sec: 180
