@@ -19,11 +19,16 @@ Idempotency and revisions (the hk 6513 path):
 Partition state (``benzinga`` / ``news_reaction`` / ``us`` per event date):
 
 * ``succeeded`` only for an unfiltered read that stored at least one row for the
-  date. Nothing else is written for a successful read: no partition for a
-  zero-row date (never recorded as complete) or for a symbol-filtered read
-  (it covers only a subset). A ``pending`` row would read as stuck forever.
-* A failed read or write records a closed failure on the window's dates; a
-  failed symbol-filtered read leaves a ``succeeded`` day alone.
+  date. A ``pending`` row is never written: it would read as stuck forever.
+* An unfiltered read is a full read of its window. A date it stored nothing for
+  is not complete, so no row is created for it; a stale non-``succeeded`` row
+  from an earlier failed read is deleted instead, so a later full read
+  supersedes the failure. A ``succeeded`` row is left alone.
+* A symbol-filtered read covers only a subset of the day. It writes no partition
+  state, on success or failure: a complete day stays complete, a failed day
+  stays as it was.
+* A failed unfiltered read or write records a closed failure on the window's
+  dates.
 
 Nothing is skipped for being ``succeeded``: every run re-reads its window.
 
@@ -287,14 +292,15 @@ async def _record_failure(
     error: str | None = None,
     failure_code: CollectionFailure | None = None,
 ) -> None:
+    # A failed subset read says nothing about any day, complete or not: it
+    # writes no partition state.
+    if filtered:
+        return
     await _lock_writer(repository)
     for day in dates:
         partition = await repository.get_or_create_partition(
             source=SOURCE, category=CATEGORY, market=MARKET, partition_date=day
         )
-        # A failed subset read says nothing about an already complete day.
-        if filtered and partition.status == STATUS_SUCCEEDED:
-            continue
         if failure_code is not None:
             await repository.mark_partition_failed(partition, failure_code=failure_code)
         else:
@@ -306,17 +312,28 @@ async def _record_success(
     counts_by_date: Counter[date],
     dates: Sequence[date],
 ) -> None:
-    """Complete the dates of an unfiltered read that stored rows."""
+    """Settle the dates of an unfiltered read of its whole window.
+
+    A date with stored rows is ``succeeded``. A date without any is not complete:
+    a stale non-``succeeded`` row from an earlier failed read is deleted so it
+    cannot read as failed forever. No row is created for it, and a ``succeeded``
+    row is left alone.
+    """
     await _lock_writer(repository)
     for day in dates:
-        if not counts_by_date[day]:
+        if counts_by_date[day]:
+            partition = await repository.get_or_create_partition(
+                source=SOURCE, category=CATEGORY, market=MARKET, partition_date=day
+            )
+            await repository.mark_partition_succeeded(
+                partition, event_count=counts_by_date[day]
+            )
             continue
-        partition = await repository.get_or_create_partition(
+        stale = await repository.find_partition(
             source=SOURCE, category=CATEGORY, market=MARKET, partition_date=day
         )
-        await repository.mark_partition_succeeded(
-            partition, event_count=counts_by_date[day]
-        )
+        if stale is not None and stale.status != STATUS_SUCCEEDED:
+            await repository.delete_partition(stale)
 
 
 async def ingest_news_reaction_window(
@@ -369,6 +386,11 @@ async def ingest_news_reaction_window(
     result.pages = len(pages)
     result.rows_fetched = sum(len(page) for page in pages)
     if not result.rows_fetched:
+        # An empty unfiltered read is still a full read: it supersedes an
+        # earlier failure on those dates. A filtered one says nothing.
+        if not filtered:
+            await _record_success(repository, Counter(), dates)
+            await _commit(db)
         return result
 
     items = _normalize(pages, observed_at=observed_at, result=result)
