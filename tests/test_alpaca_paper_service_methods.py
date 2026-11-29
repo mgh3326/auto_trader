@@ -360,6 +360,33 @@ async def test_list_fills_uses_activities_executions_endpoint():
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+async def test_list_fills_keeps_malformed_quantity_with_safe_activity_identity():
+    row = {
+        "activity_type": "FILL",
+        "cum_qty": "0.0007",
+        "id": "20261128100000000::00000000-0000-4000-8000-000000000002",
+        "leaves_qty": "0",
+        "price": "64000",
+        "qty": "",
+        "side": "buy",
+        "symbol": "BTC/USD",
+        "transaction_time": "2026-11-28T10:00:00.000Z",
+        "order_id": "synthetic-btc-buy",
+        "type": "fill",
+        "order_status": "filled",
+    }
+    svc = _make_service(_mock_transport([row]))
+
+    (fill,) = await svc.list_fills(page_size=100, direction="desc")
+
+    assert fill.id == row["id"]
+    assert fill.order_id == "synthetic-btc-buy"
+    assert fill.activity_type == "FILL"
+    assert fill.qty is None
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 async def test_list_account_activities_reads_one_documented_fee_type():
     # Documented CFEE payload: https://docs.alpaca.markets/docs/crypto-fees
     activity = {

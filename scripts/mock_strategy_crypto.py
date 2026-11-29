@@ -167,7 +167,11 @@ async def execute(args: argparse.Namespace) -> dict:
     broker = (
         FixtureMarket(args.market_fixture)
         if args.market_fixture
-        else await build_broker(args.venue, confirm=args.confirm)
+        else await build_broker(
+            args.venue,
+            confirm=args.confirm,
+            read_only=args.command == "refresh-fees" and args.dry_run,
+        )
     )
     try:
         if args.dry_run and args.command == "run":
