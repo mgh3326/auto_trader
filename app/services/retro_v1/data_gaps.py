@@ -32,6 +32,7 @@ from app.services.market_events.session_calendar import (
     regular_session_bounds,
     trading_session_status,
 )
+from app.services.market_events.taxonomy import OPT_IN_CATEGORIES
 from app.services.market_valuation_snapshots.freshness import valuation_state
 from app.services.market_valuation_snapshots.repository import (
     MarketValuationSnapshotsRepository,
@@ -662,6 +663,11 @@ async def read_data_gaps(
             newest: list[datetime | None] = []
             present = set()
             for item in response.rows:
+                # Opt-in rows (news_reaction) are high-volume per-article rows,
+                # not calendar coverage: they never make a gap or clear one
+                # (hk 7194).
+                if item.category in OPT_IN_CATEGORIES:
+                    continue
                 present.add((item.source, item.category, item.market))
                 row, last = market_event_gap(item)
                 newest.append(last)

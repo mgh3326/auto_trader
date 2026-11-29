@@ -364,3 +364,67 @@ async def test_freshness_aggregates_mixed_partition_states(
     assert dart.stale is True
     assert any("failed partition" in warning for warning in resp.warnings)
     assert any("stale" in warning for warning in resp.warnings)
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_news_reaction_partitions_leave_day_state_and_matrix_alone(
+    db_session: AsyncSession,
+) -> None:
+    # hk 7194: a failed news_reaction partition is not calendar coverage. The
+    # day state, the coverage matrix and its totals read the same with or
+    # without it, and an explicit request still sees it.
+    from app.services.invest_coverage_service import _calendar_surfaces
+
+    monday = date(2026, 8, 3)
+    await _clear_partitions_for_dates(db_session, monday)
+    fresh = datetime.now(UTC) - timedelta(hours=1)
+    _add_partition(
+        db_session,
+        source="finnhub",
+        category="earnings",
+        market="us",
+        partition_date=monday,
+        status="succeeded",
+        event_count=12,
+        finished_at=fresh,
+    )
+    await db_session.flush()
+    svc = MarketEventsFreshnessService(db_session)
+    before_states = await svc.get_per_day_states(monday, monday)
+    before_matrix = await svc.get_coverage_matrix(monday, monday)
+    before_surfaces = await _calendar_surfaces(
+        db_session, "us", monday, datetime.now(UTC)
+    )
+
+    _add_partition(
+        db_session,
+        source="benzinga",
+        category="news_reaction",
+        market="us",
+        partition_date=monday,
+        status="failed",
+        finished_at=fresh,
+        last_error="unparseable",
+    )
+    await db_session.flush()
+
+    after_states = await svc.get_per_day_states(monday, monday)
+    after_matrix = await svc.get_coverage_matrix(monday, monday)
+    after_surfaces = await _calendar_surfaces(
+        db_session, "us", monday, datetime.now(UTC)
+    )
+    assert after_states == before_states
+    assert after_matrix.coverage == before_matrix.coverage
+    assert not any(row.category == "news_reaction" for row in after_matrix.partitions)
+    assert [s.counts for s in after_surfaces] == [s.counts for s in before_surfaces]
+    assert [s.state for s in after_surfaces] == [s.state for s in before_surfaces]
+
+    explicit_states = await svc.get_per_day_states(monday, monday, include_opt_in=True)
+    explicit_surfaces = await _calendar_surfaces(
+        db_session, "us", monday, datetime.now(UTC), include_opt_in=True
+    )
+    assert explicit_states[monday] == "error"
+    assert explicit_surfaces[0].counts.partial == (
+        before_surfaces[0].counts.partial + 1
+    )
