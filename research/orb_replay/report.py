@@ -8,11 +8,13 @@ the same bars produces byte-identical result and manifest files.
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
 import tempfile
 from collections.abc import Mapping, Sequence
+from contextlib import contextmanager
 from datetime import UTC, date, datetime
 from decimal import ROUND_HALF_EVEN, Decimal
 from pathlib import Path
@@ -252,34 +254,22 @@ def open_validation_marker(out_dir: Path, *, marker_base: Path | None = None) ->
     marker_base = marker_base or out_dir
     path = marker_path(marker_base)
     output_name = marker_base.name
-    previous = 0
-    if path.exists():
-        try:
-            marker = json.loads(path.read_text(encoding="utf-8"))
-            if (
-                type(marker) is not dict
-                or marker.get("schema") != MARKER_SCHEMA
-                or marker.get("output") != output_name
-                or type(marker.get("run_count")) is not int
-                or marker["run_count"] < 1
-                or marker.get("status") not in {"started", "completed", "failed"}
-                or not isinstance(marker.get("updated_at"), str)
-            ):
-                raise ValueError("marker fields do not match the validation schema")
-            previous = marker["run_count"]
-        except (
-            OSError,
-            UnicodeError,
-            json.JSONDecodeError,
-            ValueError,
-            TypeError,
-        ) as exc:
-            raise ValueError(
-                f"validation marker is unreadable or invalid: {path}"
-            ) from exc
-    run_count = previous + 1
-    _write_marker(path, output_name, run_count, "started")
-    return run_count
+    with _marker_lock(path):
+        marker = _read_marker(path, output_name)
+        previous = marker["run_count"] if marker is not None else 0
+        run_count = previous + 1
+        _write_marker(path, output_name, run_count, "started")
+        return run_count
+
+
+def validate_validation_marker(
+    out_dir: Path, *, marker_base: Path | None = None
+) -> None:
+    """Check an existing marker without allocating a run or changing its bytes."""
+    marker_base = marker_base or out_dir
+    path = marker_path(marker_base)
+    with _marker_lock(path):
+        _read_marker(path, marker_base.name)
 
 
 def close_validation_marker(
@@ -290,7 +280,49 @@ def close_validation_marker(
     marker_base: Path | None = None,
 ) -> None:
     marker_base = marker_base or out_dir
-    _write_marker(marker_path(marker_base), marker_base.name, run_count, status)
+    path = marker_path(marker_base)
+    with _marker_lock(path):
+        marker = _read_marker(path, marker_base.name)
+        if (
+            marker is not None
+            and marker["run_count"] == run_count
+            and marker["status"] == "started"
+        ):
+            _write_marker(path, marker_base.name, run_count, status)
+
+
+@contextmanager
+def _marker_lock(path: Path):
+    """Serialize marker allocation and completion across local processes."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = path.with_name(f".{path.name}.lock")
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+
+def _read_marker(path: Path, output_name: str) -> dict[str, Any] | None:
+    try:
+        marker = json.loads(path.read_text(encoding="utf-8"))
+        if (
+            type(marker) is not dict
+            or marker.get("schema") != MARKER_SCHEMA
+            or marker.get("output") != output_name
+            or type(marker.get("run_count")) is not int
+            or marker["run_count"] < 1
+            or marker.get("status") not in {"started", "completed", "failed"}
+            or not isinstance(marker.get("updated_at"), str)
+        ):
+            raise ValueError("marker fields do not match the validation schema")
+        return marker
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeError, json.JSONDecodeError, ValueError, TypeError) as exc:
+        raise ValueError(f"validation marker is unreadable or invalid: {path}") from exc
 
 
 def _write_marker(path: Path, output_name: str, run_count: int, status: str) -> None:
