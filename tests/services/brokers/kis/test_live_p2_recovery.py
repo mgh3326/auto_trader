@@ -231,3 +231,88 @@ async def test_candidate_with_unreadable_time_never_proves_absence(
         journal, events, lambda: now, confirm=True, account_ref="a" * 64
     ) == "unresolved"
     assert (await journal.snapshot(now)).pending == ("claim",)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("missing", ["excg_id_dvsn_cd", "ord_dvsn_cd"])
+async def test_candidate_with_missing_match_field_never_proves_absence(
+    journal, monkeypatch, missing
+):
+    # A row matching on every returned field but missing one match field
+    # cannot be ruled out — absence is not proven and the leg stays open.
+    now = _CLAIMED + timedelta(seconds=90)
+    notify = AsyncMock(return_value=True)
+    row = {key: value for key, value in _OPEN.items() if key != missing}
+    monkeypatch.setattr(
+        recovery.broker, "daily_orders", AsyncMock(return_value=[row])
+    )
+    monkeypatch.setattr(recovery.broker, "notify_unresolved", notify)
+
+    events = list((await journal.snapshot(now)).events)
+    assert await recovery.recover_leg(
+        journal, events, lambda: now, confirm=True, account_ref="a" * 64
+    ) == "unresolved"
+    assert (await journal.snapshot(now)).pending == ("claim",)
+
+
+@pytest.mark.asyncio
+async def test_contradicting_row_does_not_disprove_absence(journal, monkeypatch):
+    # A present, differing match field is a validated contradiction: the row
+    # provably belongs to another order and absence still closes the leg.
+    now = _CLAIMED + timedelta(seconds=90)
+    rows = [_OPEN | {"excg_id_dvsn_cd": "KRX"}]
+    monkeypatch.setattr(
+        recovery.broker, "daily_orders", AsyncMock(return_value=rows)
+    )
+
+    events = list((await journal.snapshot(now)).events)
+    assert await recovery.recover_leg(
+        journal, events, lambda: now, confirm=True, account_ref="a" * 64
+    ) == "rejected"
+
+
+@pytest.mark.asyncio
+async def test_send_attempt_widens_recovery_window_to_bind_late_order(
+    journal, monkeypatch
+):
+    # A throttle resubmit stamps send_attempt; an order accepted inside the
+    # widened window binds instead of being read as absence.
+    resend_at = _CLAIMED + timedelta(seconds=12)
+    now = resend_at + timedelta(seconds=90)
+    await journal.append("claim", "send_attempt", resend_at, {"resubmit": True})
+    late = _OPEN | {"ord_tmd": "080115", "odno": "0000000007"}
+    monkeypatch.setattr(
+        recovery.broker, "daily_orders", AsyncMock(return_value=[late])
+    )
+    monkeypatch.setattr(
+        recovery.broker, "owns_pilot_order", AsyncMock(return_value=True)
+    )
+    monkeypatch.setattr(
+        recovery.broker, "ensure_order_ledger", AsyncMock(return_value=True)
+    )
+
+    events = list((await journal.snapshot(now)).events)
+    assert await recovery.recover_leg(
+        journal, events, lambda: now, confirm=True, account_ref="a" * 64
+    ) == "open"
+    kinds = [event.kind for event in (await journal.snapshot(now)).events]
+    assert "ack" in kinds
+    assert "rejected" not in kinds
+
+
+@pytest.mark.asyncio
+async def test_late_order_without_send_attempt_still_proves_absence(
+    journal, monkeypatch
+):
+    # With no recorded resubmit, every send is bounded by the claim: a
+    # matching row accepted after the window cannot be this leg's order.
+    now = _CLAIMED + timedelta(seconds=90)
+    late = _OPEN | {"ord_tmd": "080115", "odno": "0000000007"}
+    monkeypatch.setattr(
+        recovery.broker, "daily_orders", AsyncMock(return_value=[late])
+    )
+
+    events = list((await journal.snapshot(now)).events)
+    assert await recovery.recover_leg(
+        journal, events, lambda: now, confirm=True, account_ref="a" * 64
+    ) == "rejected"

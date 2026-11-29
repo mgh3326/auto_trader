@@ -29,6 +29,7 @@ EventKind = Literal[
     "cancelled",
     "rejected",
     "cost_update",
+    "send_attempt",
 ]
 _TERMINAL = frozenset({"filled", "cancelled", "rejected"})
 
@@ -369,6 +370,11 @@ class PilotJournal:
                     previous.payload[key] for key in keys
                 ):
                     raise PilotJournalBlocked("confirmed broker identity changed")
+            elif kind == "send_attempt":
+                if "ack" in kinds:
+                    raise PilotJournalBlocked(
+                        "send attempt requires no confirmed order"
+                    )
             elif kind == "cancel_claim":
                 if "ack" not in kinds or "cancel_claim" in kinds:
                     raise PilotJournalBlocked(
@@ -394,6 +400,6 @@ class PilotJournal:
                     fill_price - order["entry_price"] if order["side"] == "sell" else 0
                 )
                 payload = _with_cost(payload | {"gross_realized_pnl": str(gross)}, cost)
-            elif kind not in {"unresolved", "cancelled", "rejected"}:
+            elif kind not in {"unresolved", "cancelled", "rejected", "send_attempt"}:
                 raise ValueError("unknown pilot event")
             await self._write(db, signal_id, kind, now, payload)
