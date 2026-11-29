@@ -133,6 +133,7 @@ class Books:
                         [
                             {"ticket": str(uuid4())},
                             {"type": "orderbook", "codes": [self.market]},
+                            {"format": "DEFAULT"},
                         ]
                     )
                 )

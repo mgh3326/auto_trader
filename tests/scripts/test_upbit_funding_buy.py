@@ -204,3 +204,45 @@ def test_cli_dry_run_uses_only_public_book(tmp_path, monkeypatch, capsys):
     assert output["dry_run"] is True
     assert output["planned_limit_buy_price"] == "1500"
     assert not funding.STATE.exists()
+
+
+@pytest.mark.asyncio
+async def test_websocket_requests_default_format_and_uses_received_book(monkeypatch):
+    from contextlib import asynccontextmanager
+
+    import websockets.asyncio.client
+
+    current = datetime.now(UTC)
+    market = "KRW-USDT"
+    subscription = []
+
+    class Socket:
+        async def send(self, message):
+            subscription.extend(json.loads(message))
+
+        async def __aiter__(self):
+            yield json.dumps(
+                {
+                    "type": "orderbook",
+                    "code": market,
+                    "timestamp": int(current.timestamp() * 1000),
+                    "orderbook_units": [{"bid_price": 1500, "ask_price": 1501}],
+                }
+            )
+
+    @asynccontextmanager
+    async def connect(*_args, **_kwargs):
+        yield Socket()
+
+    async def no_rest(_markets):
+        pytest.fail("a fresh streaming book should serve this read")
+
+    monkeypatch.setattr(websockets.asyncio.client, "connect", connect)
+    monkeypatch.setattr(funding, "now", lambda: current)
+    monkeypatch.setattr(funding, "fetch_orderbooks", no_rest)
+    books = funding.Books(market)
+    await books.stream()
+
+    assert subscription[-1] == {"format": "DEFAULT"}
+    book = await books.read()
+    assert (book.source, book.bid, book.ask) == ("websocket", 1500, 1501)
