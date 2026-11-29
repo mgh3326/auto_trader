@@ -357,6 +357,7 @@ tests/services/strategy_sleeves/test_intent_orders.py
 tests/services/strategy_sleeves/test_report.py
 tests/services/strategy_sleeves/test_upbit_krw_shadow_rules.py
 tests/services/test_account_routing.py
+tests/services/test_alpaca_paper_crypto_fee_evidence.py
 tests/services/test_alpaca_paper_final_review.py
 tests/services/test_alpaca_paper_ledger_execution_asset_class.py
 tests/services/test_alpaca_paper_market_evidence.py

@@ -1163,7 +1163,8 @@ class AlpacaPaperOrderLedger(Base):
             "'fee_activity_symbol_mismatch','fee_activity_type_unknown','fee_currency_ambiguous',"
             "'fee_fill_set_incomplete','fee_activity_coverage_incomplete',"
             "'broker_order_id_missing',"
-            "'fee_exceeds_filled_quantity')",
+            "'fee_exceeds_filled_quantity',"
+            "'fee_activity_unattributable','fee_pending_eod')",
             name="alpaca_paper_ledger_fee_evidence_reason",
         ),
         CheckConstraint(

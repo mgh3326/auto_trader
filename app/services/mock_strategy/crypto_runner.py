@@ -11,6 +11,13 @@ from typing import Any
 import httpx
 
 from app.monitoring.execution_metrics import execution_stage, record_execution_stage
+from app.services.alpaca_paper_crypto_fee_evidence import (
+    FeeLeg,
+    booked_fee_is_consistent,
+    exact_decimal,
+    match_crypto_fee,
+    round_trip_net_pnl,
+)
 from app.services.brokers.binance.demo.errors import BinanceDemoOrderNotFound
 from app.services.mock_strategy.crypto_brokers import (
     CryptoBroker,
@@ -25,7 +32,11 @@ from app.services.mock_strategy.crypto_orders import (
     strategy_id,
 )
 from app.services.mock_strategy.crypto_signals import BASELINE, HORIZONS
-from app.services.mock_strategy.recorder import OrderIntent
+from app.services.mock_strategy.recorder import (
+    OrderIntent,
+    merge_fee_evidence,
+    merge_net_pnl,
+)
 from research.stock_selection.dataset import decision_at
 
 
@@ -721,3 +732,190 @@ async def close_due(
                 }
             )
     return {"dry_run": dry_run, "orders": results}
+
+
+#: Leg statuses after which the broker adds no fill (``planned`` was never sent).
+_FINISHED_LEGS = ("filled", "canceled", "rejected", "closed")
+
+
+async def refresh_fees(
+    *,
+    venue: str,
+    broker: Any,
+    recorder: Any,
+    dry_run: bool = True,
+    confirm: bool = False,
+    today: date | None = None,
+) -> dict:
+    """Book the fees of closed Alpaca episodes and then their net P&L.
+
+    Alpaca posts crypto fees after the day ends, so this runs after the close.
+    It reads activity feeds and writes only fee and net P&L journal meta: no
+    order is sent and no status, quantity or gross P&L changes. Re-running it
+    never rewrites a booked fee or a recorded net P&L.
+    """
+    if venue != "alpaca_paper_crypto":
+        raise ValueError("fee refresh is Alpaca paper crypto only")
+    if not dry_run:
+        require_enabled(venue, confirm=confirm)
+    rows = await recorder.list_orders(venue=venue, account_ref=broker.account_ref)
+    entries = [
+        row
+        for row in rows
+        if row.strategy_id.startswith("rob1474.crypto.")
+        and row.side == "buy"
+        and row.status == "closed"
+        and row.meta.get("net_pnl") is None
+    ]
+    if not entries:
+        return {"dry_run": dry_run, "orders": []}
+    today = today or datetime.now(UTC).date()
+    feeds = await broker.fee_feeds(min(_first_fill_bound(row) for row in entries))
+    results = []
+    for entry in entries:
+        try:
+            results.append(
+                await _refresh_episode(
+                    entry,
+                    rows,
+                    feeds,
+                    broker=broker,
+                    recorder=recorder,
+                    dry_run=dry_run,
+                    today=today,
+                )
+            )
+        except Exception as exc:  # one episode never stops the others
+            results.append(
+                {
+                    "client_order_id": entry.client_order_id,
+                    "status": "unresolved",
+                    "error_class": type(exc).__name__,
+                }
+            )
+    return {"dry_run": dry_run, "orders": results}
+
+
+def _first_fill_bound(entry: Any) -> date:
+    """A date no fill of this episode can precede (its decision day, less one)."""
+    horizon = entry.meta.get("horizon")
+    if entry.exit_due_at is None or not isinstance(horizon, int):
+        return date(2015, 1, 1)
+    return (entry.exit_due_at - timedelta(days=horizon + 1)).date()
+
+
+async def _refresh_episode(
+    entry: Any,
+    rows: list,
+    feeds: Any,
+    *,
+    broker: Any,
+    recorder: Any,
+    dry_run: bool,
+    today: date,
+) -> dict:
+    exits = [
+        row for row in rows if row.episode_id == entry.episode_id and row.side == "sell"
+    ]
+    reason, legs, buy, sells = None, [], None, []
+    for leg in (entry, *exits):
+        if leg.status == "planned":
+            continue
+        filled = exact_decimal(leg.meta.get("filled_qty", "0"))
+        if leg.status not in _FINISHED_LEGS:
+            reason = reason or "exit_leg_unresolved"
+            continue
+        if filled is None or (leg is entry and filled <= 0):
+            reason = reason or "fill_evidence_missing"
+            continue
+        if filled == 0:
+            continue
+        symbol = broker.execution_symbol(leg.symbol)
+        meta = leg.meta
+        if meta.get("fee_amount") is None:
+            match = match_crypto_fee(
+                FeeLeg(leg.broker_order_id, symbol, leg.side, filled),
+                fills=feeds.fills,
+                activities=feeds.activities,
+                read_since=feeds.since,
+                today=today,
+            )
+            fee = None
+            if match.booked:
+                fee = {
+                    "fee_amount": format(match.amount, "f"),
+                    "fee_currency": match.currency,
+                    "net_received_qty": None
+                    if match.net_received_qty is None
+                    else format(match.net_received_qty, "f"),
+                }
+            if dry_run:
+                meta = merge_fee_evidence(meta, fee=fee, reason=match.reason) or meta
+            else:
+                stored = await recorder.record_fee_evidence(
+                    leg.client_order_id,
+                    account_ref=broker.account_ref,
+                    fee=fee,
+                    reason=match.reason,
+                )
+                meta = stored.meta
+        amount = exact_decimal(meta.get("fee_amount"))
+        net_received = exact_decimal(meta.get("net_received_qty"))
+        legs.append(
+            {
+                "client_order_id": leg.client_order_id,
+                "fee_amount": meta.get("fee_amount"),
+                "fee_currency": meta.get("fee_currency"),
+                "reason": meta.get("fee_evidence_reason"),
+            }
+        )
+        if amount is None:
+            reason = reason or "fee_unbooked"
+        elif leg.entry_price is None:
+            reason = reason or "fill_evidence_missing"
+        elif not booked_fee_is_consistent(
+            symbol=symbol,
+            side=leg.side,
+            filled_qty=filled,
+            average_price=leg.entry_price,
+            fee_amount=amount,
+            fee_currency=meta.get("fee_currency"),
+            net_received_qty=net_received,
+        ):
+            reason = reason or "fee_fill_mismatch"
+        elif leg is entry:
+            buy = (filled, leg.entry_price, net_received)
+        else:
+            sells.append((filled, leg.entry_price, amount))
+    net_pnl = None
+    if reason is None and buy is not None:
+        value = round_trip_net_pnl(
+            buy_qty=buy[0],
+            buy_price=buy[1],
+            buy_net_received_qty=buy[2],
+            exits=sells,
+        )
+        if value is None:
+            reason = "round_trip_incomplete"
+        else:
+            net_pnl = format(value, "f")
+    if dry_run:
+        final = merge_net_pnl(entry.meta, net_pnl=net_pnl, reason=reason) or entry.meta
+    else:
+        final = (
+            await recorder.record_net_pnl(
+                entry.client_order_id,
+                account_ref=broker.account_ref,
+                net_pnl=net_pnl,
+                reason=reason,
+            )
+        ).meta
+    return {
+        "client_order_id": entry.client_order_id,
+        "status": "net_pnl_recorded"
+        if final.get("net_pnl") is not None
+        else "net_pnl_unknown",
+        "net_pnl": final.get("net_pnl"),
+        "net_pnl_reason": final.get("net_pnl_reason"),
+        "legs": legs,
+    }

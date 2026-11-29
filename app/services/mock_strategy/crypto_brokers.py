@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Protocol
 
+from app.services.alpaca_paper_crypto_fee_feeds import (
+    FeeFeeds,
+    read_crypto_fee_feeds,
+)
 from app.services.brokers.alpaca.schemas import OrderRequest
 from app.services.brokers.alpaca.service import AlpacaPaperBrokerService
 from app.services.brokers.binance.demo.quantity import venue_order_quantity
@@ -414,6 +418,10 @@ class AlpacaCryptoPaper:
 
     async def price(self, symbol: str) -> Decimal:
         return await self.pricing.price(symbol)
+
+    async def fee_feeds(self, since: date) -> FeeFeeds:
+        """Read-only FILL/CFEE/FEE feeds of this identity-checked paper account."""
+        return await read_crypto_fee_feeds(self.client, since=since)
 
     async def available_qty(self, order: Any) -> Decimal:
         position = await self.client.get_position(

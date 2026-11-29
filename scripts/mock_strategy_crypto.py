@@ -11,7 +11,11 @@ from pathlib import Path
 
 from app.services.mock_strategy.crypto_brokers import VENUES, build_broker
 from app.services.mock_strategy.crypto_orders import MarketRules, positive
-from app.services.mock_strategy.crypto_runner import close_due, run_lists
+from app.services.mock_strategy.crypto_runner import (
+    close_due,
+    refresh_fees,
+    run_lists,
+)
 from app.services.mock_strategy.crypto_signals import HORIZONS, daily_lists
 from app.services.mock_strategy.recorder import MockStrategyRecorder
 from research.stock_selection.dataset import decision_at
@@ -60,11 +64,28 @@ class FixtureMarket:
         pass
 
 
+def _net_pnl_fields(row) -> dict:
+    """Fee-based net P&L of an Alpaca crypto episode, on its entry row only."""
+    if row.venue != "alpaca_paper_crypto" or row.side != "buy":
+        return {}
+    value = row.meta.get("net_pnl")
+    reason = None
+    if value is None:
+        reason = row.meta.get("net_pnl_reason") or (
+            "fee_refresh_pending" if row.status == "closed" else "episode_open"
+        )
+    return {"net_pnl": value, "net_pnl_reason": reason}
+
+
 def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(description=__doc__)
-    result.add_argument("command", choices=("run", "close-due", "status"))
+    result.add_argument(
+        "command", choices=("run", "close-due", "status", "refresh-fees")
+    )
     result.add_argument("--venue", required=True, choices=VENUES)
-    result.add_argument("--asof", required=True, type=date.fromisoformat)
+    result.add_argument(
+        "--asof", type=date.fromisoformat, help="required except for refresh-fees"
+    )
     inputs = result.add_mutually_exclusive_group()
     inputs.add_argument("--panel-root", type=Path)
     inputs.add_argument("--cache-dir", type=Path, help="mock_data_refresh root")
@@ -82,6 +103,8 @@ def parser() -> argparse.ArgumentParser:
 async def execute(args: argparse.Namespace) -> dict:
     if args.market_fixture and (not args.dry_run or args.command != "run"):
         raise ValueError("market fixtures require run --dry-run")
+    if args.command == "refresh-fees" and args.venue != "alpaca_paper_crypto":
+        raise ValueError("refresh-fees is Alpaca paper crypto only")
     if args.command == "close-due" and args.dry_run:
         if not args.account_ref:
             raise ValueError("close-due --dry-run requires --account-ref")
@@ -118,6 +141,7 @@ async def execute(args: argparse.Namespace) -> dict:
                     "realized_pnl": str(r.realized_pnl)
                     if r.realized_pnl is not None
                     else None,
+                    **_net_pnl_fields(r),
                 }
                 for r in rows
                 if r.strategy_id.startswith("rob1474.crypto.")
@@ -157,6 +181,14 @@ async def execute(args: argparse.Namespace) -> dict:
         async with recorder.account_lock(
             venue=args.venue, account_ref=broker.account_ref
         ):
+            if args.command == "refresh-fees":
+                return await refresh_fees(
+                    venue=args.venue,
+                    broker=broker,
+                    recorder=recorder,
+                    dry_run=args.dry_run,
+                    confirm=args.confirm,
+                )
             if args.command == "run":
                 return await run_lists(
                     payload,
@@ -187,7 +219,10 @@ def main(argv: list[str] | None = None) -> int:
     from app.monitoring.execution_metrics import configure_execution_metrics_logging
 
     configure_execution_metrics_logging()
-    args = parser().parse_args(argv)
+    command = parser()
+    args = command.parse_args(argv)
+    if args.command != "refresh-fees" and args.asof is None:
+        command.error("the following arguments are required: --asof")
     try:
         result = asyncio.run(execute(args))
     except Exception as exc:  # noqa: BLE001 - never print transport/credential-bearing errors

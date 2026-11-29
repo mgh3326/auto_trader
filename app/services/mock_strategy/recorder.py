@@ -87,6 +87,44 @@ def _record_absence(
     return True
 
 
+NET_PNL_BASIS = "cash_flows_with_every_fee_booked"
+
+
+def merge_fee_evidence(
+    meta: dict, *, fee: dict | None, reason: str | None
+) -> dict | None:
+    """The leg's new meta, or None when nothing changes.
+
+    ``fee`` is a proven ``fee_amount``/``fee_currency``/``net_received_qty``.
+    A booked fee is never rewritten and a pending reason never touches a value.
+    """
+    if meta.get("fee_amount") is not None:
+        return None
+    if fee is not None:
+        return {**meta, **fee, "fee_evidence_reason": None}
+    if meta.get("fee_evidence_reason") == reason:
+        return None
+    return {**meta, "fee_evidence_reason": reason}
+
+
+def merge_net_pnl(
+    meta: dict, *, net_pnl: str | None, reason: str | None
+) -> dict | None:
+    """The entry's new meta, or None; a recorded net P&L is never rewritten."""
+    if meta.get("net_pnl") is not None:
+        return None
+    if net_pnl is not None:
+        return {
+            **meta,
+            "net_pnl": net_pnl,
+            "net_pnl_reason": None,
+            "net_pnl_basis": NET_PNL_BASIS,
+        }
+    if meta.get("net_pnl_reason") == reason:
+        return None
+    return {**meta, "net_pnl_reason": reason}
+
+
 def record_alpaca_absence(row: MockStrategyOrder) -> bool:
     return _record_absence(row, "alpaca_paper")
 
@@ -270,6 +308,59 @@ class MockStrategyRecorder:
                 return
             row.meta = {**row.meta, "symbol_change": event}
             await session.flush()
+
+    async def record_fee_evidence(
+        self,
+        client_order_id: str,
+        *,
+        account_ref: str,
+        fee: dict | None,
+        reason: str | None,
+    ) -> MockStrategyOrder:
+        """Journal an Alpaca paper crypto leg's fee under the row lock."""
+        return await self._merge_crypto_meta(
+            client_order_id,
+            account_ref,
+            lambda meta: merge_fee_evidence(meta, fee=fee, reason=reason),
+        )
+
+    async def record_net_pnl(
+        self,
+        client_order_id: str,
+        *,
+        account_ref: str,
+        net_pnl: str | None,
+        reason: str | None,
+    ) -> MockStrategyOrder:
+        """Journal an episode's net P&L (or why it is unknown) on its entry."""
+        return await self._merge_crypto_meta(
+            client_order_id,
+            account_ref,
+            lambda meta: merge_net_pnl(meta, net_pnl=net_pnl, reason=reason),
+        )
+
+    async def _merge_crypto_meta(
+        self, client_order_id: str, account_ref: str, merge
+    ) -> MockStrategyOrder:
+        # Only ``meta`` moves: status, intent and gross P&L stay as they are.
+        async with self._sessions() as session, session.begin():
+            row = (
+                await session.scalars(
+                    select(MockStrategyOrder)
+                    .where(
+                        MockStrategyOrder.client_order_id == client_order_id,
+                        MockStrategyOrder.venue == "alpaca_paper_crypto",
+                        MockStrategyOrder.account_ref == account_ref,
+                    )
+                    .with_for_update()
+                )
+            ).one()
+            merged = merge(row.meta)
+            if merged is not None:
+                row.meta = merged
+                await session.flush()
+            session.expunge(row)
+            return row
 
     async def confirm_alpaca_absence(
         self, client_order_id: str, *, account_ref: str

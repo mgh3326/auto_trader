@@ -141,6 +141,25 @@ fees/funding/FX, and is not a net-return claim. An unavailable/rejected close
 does not mark the entry closed. Review blocked/uncertain entries manually using
 the exact broker order/client ID; never reset their status to planned.
 
+**Alpaca fees and net P&L (hk 6890).** Alpaca posts crypto fees (`CFEE`/`FEE`
+activities, no order id) after the day ends. After the fill day has passed, run
+
+```bash
+uv run python -m scripts.mock_strategy refresh-fees --venue alpaca_paper_crypto --confirm [--dry-run]
+```
+
+It only reads activity feeds and writes fee and net P&L journal meta on **closed**
+episodes; it never sends an order or changes status, quantity or gross P&L. The
+same gates as `close-due` apply, `--asof` is not used. `status` shows `net_pnl`
+or `net_pnl_reason` on Alpaca entry rows. A fee is booked once and never rewritten.
+Net P&L needs every leg's fee and exits that sold exactly the quantity received
+after the base-asset buy fee; otherwise the reason stays (for example
+`round_trip_incomplete` when the conservative 0.25% exit sizing left a residual).
+Order-ledger rows are booked separately with
+`python -m scripts.reconcile_alpaca_paper_crypto_fees` (preview; `--commit` writes).
+The matching rule and its limits are in
+`docs/agent-contracts/broker-and-ledger-contracts.md` (hk 6890).
+
 **Binance spot demo "order does not exist" (hk 5910, `decision/2026-11-21/at-binance-demo-not-found`).**
 Only for `binance_spot_demo`: when `close-due` looks an unbound `sending`/`uncertain`
 entry or close leg up by its client order ID and Binance answers HTTP 400 with body

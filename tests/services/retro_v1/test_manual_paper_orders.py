@@ -236,6 +236,113 @@ async def test_a_stored_fee_amount_is_still_not_claimed():
     assert response["data"][0]["fee_reason"] == "fee_unverified"
 
 
+def booked_pair(
+    *, sold: str = "0.1995", **changes: object
+) -> list[AlpacaPaperOrderLedger]:
+    """A linked buy and sell whose fees the ledger service has booked (hk 6890)."""
+    buy = order(
+        101,
+        BUY_COID,
+        filled_avg_price=Decimal("64000"),
+        fee_amount=Decimal("0.000500000000000000"),
+        fee_currency="BTC",
+        net_received_qty=Decimal("0.199500000000000000"),
+    )
+    sell_values: dict[str, object] = {
+        "side": "sell",
+        "at": SELL_AT,
+        "preview_payload": {"source_buy_client_order_id": BUY_COID},
+        "filled_qty": Decimal(sold),
+        "filled_avg_price": Decimal("65000"),
+        # 25 bps of 0.1995 x 65000
+        "fee_amount": Decimal("32.42") if sold == "0.1995" else Decimal("16.25"),
+        "fee_currency": "USD",
+        **changes,
+    }
+    return [buy, order(102, SELL_COID, **sell_values)]
+
+
+@pytest.mark.asyncio
+async def test_booked_fees_replace_fee_unverified_and_give_net_pnl():
+    response = await read_manual_paper_orders(FakeSession({ROUTE: booked_pair()}))
+    validate(response, "ManualPaperOrdersResponse")
+    buy = row_of(response, BUY_COID)
+    sell = row_of(response, SELL_COID)
+    assert (buy["fee"], buy["fee_currency"], buy["fee_reason"]) == (
+        "0.000500000000000000",
+        "BTC",
+        "fee_booked",
+    )
+    assert (sell["fee"], sell["fee_currency"], sell["fee_reason"]) == (
+        "32.42",
+        "USD",
+        "fee_booked",
+    )
+    # 0.1995 x 65000 - 32.42 - 0.2 x 64000; no USD value for the BTC fee
+    assert Decimal(sell["net_pnl"]) == Decimal("135.08")
+    assert sell["net_pnl_reason"] == "net_computed"
+    assert (buy["net_pnl"], buy["net_pnl_reason"]) == (None, "not_paired_sell")
+    assert {"field": "data.0.net_pnl", "reason": "not_applicable"} in (
+        response["unknowns"]
+    )
+    assert not any(
+        u["field"] in {"data.0.fee", "data.1.fee", "data.1.net_pnl"}
+        for u in response["unknowns"]
+    )
+
+
+@pytest.mark.asyncio
+async def test_net_pnl_is_null_with_a_reason_when_the_round_trip_is_partial():
+    response = await read_manual_paper_orders(
+        FakeSession({ROUTE: booked_pair(sold="0.1")})
+    )
+    validate(response, "ManualPaperOrdersResponse")
+    sell = row_of(response, SELL_COID)
+    assert sell["fee"] == "16.25"
+    assert (sell["net_pnl"], sell["net_pnl_reason"]) == (
+        None,
+        "round_trip_incomplete",
+    )
+    assert {"field": "data.1.net_pnl", "reason": "incomplete_evidence"} in (
+        response["unknowns"]
+    )
+
+
+@pytest.mark.asyncio
+async def test_one_unbooked_fee_leaves_net_pnl_unverified():
+    rows = booked_pair()
+    rows[0].fee_amount = None
+    response = await read_manual_paper_orders(FakeSession({ROUTE: rows}))
+    validate(response, "ManualPaperOrdersResponse")
+    sell = row_of(response, SELL_COID)
+    assert sell["fee_reason"] == "fee_booked"
+    assert (sell["net_pnl"], sell["net_pnl_reason"]) == (None, "fee_unverified")
+    assert row_of(response, BUY_COID)["fee_reason"] == "fee_unverified"
+    assert "fee_currency" not in row_of(response, BUY_COID)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"filled_qty": Decimal("0.3")},  # the fill moved after booking
+        {"fee_evidence_reason": "fee_pending_eod"},
+        {"fee_currency": "BTC"},
+        {"account_mode": "alpaca_paper"},
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_fee_that_no_longer_matches_its_row_is_not_claimed(changes):
+    rows = booked_pair()
+    for key, value in changes.items():
+        setattr(rows[1], key, value)
+    response = await read_manual_paper_orders(FakeSession({ROUTE: rows}))
+    validate(response, "ManualPaperOrdersResponse")
+    sell = row_of(response, SELL_COID)
+    assert (sell["fee"], sell["fee_reason"]) == (None, "fee_unverified")
+    assert (sell["net_pnl"], sell["net_pnl_reason"]) == (None, "fee_unverified")
+    assert "fee_currency" not in sell
+
+
 @pytest.mark.asyncio
 async def test_a_notional_sized_order_explains_its_null_quantity():
     row = order(
