@@ -14,6 +14,7 @@ from app.services.kis_live_p2_journal import (
     PilotEvent,
     PilotJournal,
     PilotJournalBlocked,
+    group_order_events,
 )
 from app.services.kis_live_p2_recovery import recover_leg
 
@@ -145,7 +146,7 @@ async def run_once(
             return {"status": "account_binding_mismatch"}
         if snapshot.pending:
             signal = snapshot.pending[0]
-            events = [event for event in snapshot.events if event.signal_id == signal]
+            events = group_order_events(snapshot.events)[signal]
             status = await recover_leg(
                 journal, events, clock, confirm=True, account_ref=account_ref
             )

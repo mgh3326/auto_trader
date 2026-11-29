@@ -178,3 +178,59 @@ async def test_blocked_marketable_buy_is_observation_only(monkeypatch):
     assert state.orders_today == 0 and not state.pending
     assert state.events[0].payload["book"] == book
     assert state.events[0].payload["last_trade"] == "70000"
+
+
+@pytest.mark.asyncio
+async def test_pending_claim_is_recovered_after_a_same_signal_ceiling_observation(
+    monkeypatch,
+):
+    monkeypatch.setenv(GATE, "true")
+    monkeypatch.setattr(runner.broker, "configured_account_reference", lambda: "a" * 64)
+    journal = PilotJournal(session_factory=FakeDatabase().session)
+    signal = "p2-20261201-nxt_pre-005930-buy"
+    await journal.observe_buy_ceiling(
+        signal, _NOW, {"reason": "blocked_by_buy_ceiling"}
+    )
+    await journal.claim(
+        signal,
+        _NOW,
+        {
+            "symbol": "005930",
+            "side": "buy",
+            "price": 70000,
+            "session": "nxt_pre",
+            "account_ref": "a" * 64,
+        },
+    )
+    await journal.append(
+        signal, "ack", _NOW, {"order_no": "0000000001", "branch_no": "99999"}
+    )
+    history = AsyncMock(
+        return_value=[
+            {
+                "pdno": "005930",
+                "sll_buy_dvsn_cd": "02",
+                "ord_dvsn_cd": "00",
+                "ord_qty": "1",
+                "ord_unpr": "70000",
+                "excg_id_dvsn_cd": "NXT",
+                "ord_dt": "20261201",
+                "ord_tmd": "080101",
+                "odno": "0000000001",
+                "ord_gno_brno": "99999",
+                "tot_ccld_qty": "0",
+                "rmn_qty": "0",
+                "cnc_cfrm_qty": "1",
+            }
+        ]
+    )
+    monkeypatch.setattr(runner.broker, "daily_orders", history)
+    monkeypatch.setattr(
+        runner.broker, "ensure_order_ledger", AsyncMock(return_value=True)
+    )
+    result = await runner.run_once(
+        journal, session="nxt_pre", symbol="005930", confirm=True, clock=lambda: _NOW
+    )
+    assert result == {"status": "cancelled", "signal_id": signal}
+    history.assert_awaited_once()
+    assert not (await journal.snapshot(_NOW)).pending

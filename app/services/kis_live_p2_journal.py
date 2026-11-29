@@ -61,7 +61,7 @@ def _stamp(now: datetime) -> datetime:
     return now.astimezone(KST)
 
 
-def _group(events: tuple[PilotEvent, ...]) -> dict[str, list[PilotEvent]]:
+def group_order_events(events: tuple[PilotEvent, ...]) -> dict[str, list[PilotEvent]]:
     groups: dict[str, list[PilotEvent]] = defaultdict(list)
     for event in events:
         if event.kind not in {"kill", "buy_ceiling"}:
@@ -104,7 +104,7 @@ def _snapshot(now: datetime, events: tuple[PilotEvent, ...]) -> PilotSnapshot:
     costs: list[FillCost] = []
     gross = Decimal(0)
     orders_today = 0
-    for signal_id, group in _group(events).items():
+    for signal_id, group in group_order_events(events).items():
         kinds = {event.kind for event in group}
         if not kinds & _TERMINAL:
             pending.append(signal_id)
@@ -129,7 +129,7 @@ def _snapshot(now: datetime, events: tuple[PilotEvent, ...]) -> PilotSnapshot:
 
 
 def _check_position_admission(snapshot: PilotSnapshot, payload: dict[str, Any]) -> None:
-    groups = _group(snapshot.events)
+    groups = group_order_events(snapshot.events)
     entries = {}
     exited = set()
     for signal_id, group in groups.items():
@@ -288,7 +288,7 @@ class PilotJournal:
         self, signal_id: str, kind: EventKind, now: datetime, payload: dict[str, Any]
     ) -> None:
         async with self._transaction() as db:
-            group = _group(await self._read(db)).get(signal_id)
+            group = group_order_events(await self._read(db)).get(signal_id)
             if not group:
                 raise PilotJournalBlocked("signal has no durable claim")
             if now.utcoffset() is None or now < group[-1].at:
