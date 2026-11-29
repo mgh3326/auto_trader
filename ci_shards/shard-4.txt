@@ -67,6 +67,7 @@ tests/research/test_event_coverage_artifact_paths.py
 tests/research/test_kr_backfill_hard_ratio_guards.py
 tests/research/test_kr_backfill_no_public_dml.py
 tests/research/test_kr_backfill_surface_runtime.py
+tests/research/test_kr_futures_sessions.py
 tests/research/test_paper_forward.py
 tests/research/test_screener_bakeoff_contract.py
 tests/research/trade_retro/test_canonical_entry.py
@@ -109,6 +110,7 @@ tests/scripts/test_dagu_kr_short_credit.py
 tests/scripts/test_dagu_upbit_1m_dag.py
 tests/scripts/test_dagu_upbit_intraday_shadow_dag.py
 tests/scripts/test_diagnose_session_coverage_us_decisions.py
+tests/scripts/test_dockerfile_api_ships_kr_futures_sessions.py
 tests/scripts/test_dockerfile_api_ships_nautilus_scalping.py
 tests/scripts/test_execution_mandates_cli.py
 tests/scripts/test_invest_reports_us_schedule_cli.py

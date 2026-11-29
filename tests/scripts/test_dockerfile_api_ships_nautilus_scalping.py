@@ -92,6 +92,15 @@ KR_DISCLOSURE_HOLD_FILES = {
     "research/experiments/manifests/h-7299-kr-disclosure-hold-v2.json",
 }
 
+KR_FUTURES_SESSIONS_FILES = {
+    "research/kr_futures_sessions/__init__.py",
+    "research/kr_futures_sessions/engine.py",
+    "research/kr_futures_sessions/cli.py",
+    "research/kr_futures_sessions/README.md",
+    "research/kr_futures_sessions/PREREG.md",
+    "research/experiments/manifests/hk-7315-futures-day-night.json",
+}
+
 
 # --- the Dockerfile final stage and .dockerignore ------------------------------
 
@@ -307,6 +316,7 @@ def research_scope_violations(files: dict[str, Path], workdir: str) -> list[str]
         and not rel.startswith("research/nautilus_scalping/")
         and rel not in PAPER_RESEARCH_FILES
         and rel not in KR_DISCLOSURE_HOLD_FILES
+        and rel not in KR_FUTURES_SESSIONS_FILES
         and rel != "research/__init__.py"
     )
 
@@ -552,6 +562,11 @@ def test_only_execution_research_dependencies_are_added(real_image) -> None:
         (
             ("research/experiments/manifests/h-7299-kr-disclosure-hold-v2.json",),
             "/app/research/experiments/manifests",
+        ),
+        (("research/kr_futures_sessions/",), "/app/research/kr_futures_sessions"),
+        (
+            ("research/experiments/manifests/hk-7315-futures-day-night.json",),
+            "/app/research/experiments/manifests/hk-7315-futures-day-night.json",
         ),
     ]
 
