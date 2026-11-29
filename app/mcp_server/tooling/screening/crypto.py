@@ -292,7 +292,9 @@ async def _fetch_coin_market_caps() -> tuple[dict[str, float] | None, str | None
             continue
         usd_caps[base] = value
     if not usd_caps:
-        return {}, None
+        # No usable cap at all means the field did not answer; only a non-empty
+        # frame that simply lacks a base means "coin not in the universe" (hk 7205).
+        return None, _COIN_MARKET_CAP_UNAVAILABLE_REASON
     try:
         quote = await get_usd_krw_rate_details()
     except Exception as exc:  # noqa: BLE001 — no rate, no KRW cap (never a USD number)

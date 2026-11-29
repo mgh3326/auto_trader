@@ -459,3 +459,36 @@ async def test_coin_market_caps_unavailable_without_a_usd_krw_rate() -> None:
 
     assert caps is None
     assert reason == "coin_market_cap_fx_unavailable"
+
+
+@pytest.mark.asyncio
+async def test_coin_frame_with_no_usable_cap_is_unavailable_not_absent() -> None:
+    """A frame of names with null/NaN/zero caps is an unanswered field, not absence.
+
+    Before the fix this returned ({}, None), which every row then reported as
+    "coin not in the coin universe" (a false absence reason).
+    """
+    no_values = pd.DataFrame(
+        {
+            "name": ["BTCUSD", "ETHUSD", "XRPUSD"],
+            "market_cap_calc": [None, float("nan"), 0.0],
+        }
+    )
+
+    class _NoValueCoinService:
+        def __init__(self, timeout=None) -> None:
+            pass
+
+        async def query_coin_screener(self, **_kwargs):
+            return no_values
+
+    with (
+        patch.object(
+            screening_crypto, "_import_tvscreener", return_value=_fake_crypto_module()
+        ),
+        patch.object(screening_crypto, "TvScreenerService", _NoValueCoinService),
+    ):
+        caps, reason = await screening_crypto._fetch_coin_market_caps()
+
+    assert caps is None
+    assert reason == "coin_market_cap_unavailable"
