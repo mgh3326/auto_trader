@@ -91,6 +91,12 @@ SCORE_SOURCE_SCREENER = "screener_prior_day"
 EVENT_BENZINGA_EARNINGS = "benzinga_earnings"
 EVENT_SEC_8K_2_02 = "sec_8k_2_02"
 EVENT_PROVIDERS = (EVENT_BENZINGA_EARNINGS, EVENT_SEC_8K_2_02)
+# Benzinga release clock, read in America/New_York (hk 7300 mapping, vendored).
+BENZINGA_BMO_KNOWN_AT = time(7, 0)
+BENZINGA_AMC_KNOWN_AT = time(16, 5)
+EVENT_LOOKBACK_DAYS = 7  # provider rows considered: event_date in [day - N, day]
+SEC_FORMS = ("8-K", "8-K/A")
+SEC_ITEM_2_02 = "2.02"
 
 # Events count when released after the previous regular close and before the
 # decision time (the window (previous close, decision]).
@@ -102,6 +108,13 @@ HORIZON_MINUTES: Mapping[str, int] = {"5m": 5, "30m": 30, "120m": 120}
 HORIZON_SESSION_CLOSE = "session_close"
 HORIZONS = (*HORIZON_MINUTES, HORIZON_SESSION_CLOSE)
 LABEL_GRACE = timedelta(minutes=15)  # wait this long after a horizon before judging
+# A coverage-type unmeasured label (the exit bar is absent, the entry bar is absent)
+# is written only this long after its horizon end, so a collector outage can
+# recover and the label is retried until then. Structural reasons are immediate.
+LABEL_FINAL_AFTER = timedelta(days=5)
+# Inputs are settled only this long after the decision time: a record run earlier
+# than this could miss rows committed after its read (see the record gate).
+SETTLE_LAG = timedelta(minutes=20)
 
 NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "auto_trader:us-premarket-forward")
 
@@ -112,6 +125,9 @@ REASON_NO_USABLE_EVENT = "no_usable_event"
 
 ENTRY_MEASURED = "measured"
 ENTRY_NO_BAR = "no_recent_bar"
+COVERAGE_REASONS = frozenset(
+    {ENTRY_NO_BAR, "exit_bar_missing", "exit_price_zero", "entry_price_zero"}
+)
 
 # ---- pinned rule hash -------------------------------------------------------
 
@@ -133,6 +149,14 @@ def _rule_payload() -> dict[str, object]:
         "entry_max_bar_age_seconds": int(ENTRY_MAX_BAR_AGE.total_seconds()),
         "horizon_minutes": dict(HORIZON_MINUTES),
         "label_grace_seconds": int(LABEL_GRACE.total_seconds()),
+        "label_final_after_seconds": int(LABEL_FINAL_AFTER.total_seconds()),
+        "coverage_reasons": sorted(COVERAGE_REASONS),
+        "benzinga_bmo_known_at": BENZINGA_BMO_KNOWN_AT.isoformat(),
+        "benzinga_amc_known_at": BENZINGA_AMC_KNOWN_AT.isoformat(),
+        "event_lookback_days": EVENT_LOOKBACK_DAYS,
+        "sec_forms": list(SEC_FORMS),
+        "sec_item_2_02": SEC_ITEM_2_02,
+        "settle_lag_seconds": int(SETTLE_LAG.total_seconds()),
     }
 
 
@@ -161,8 +185,6 @@ def signal_id(
     return uuid.uuid5(NAMESPACE, key)
 
 
-BENZINGA_BMO_KNOWN_AT = time(7, 0)
-BENZINGA_AMC_KNOWN_AT = time(16, 5)
 _CLOCK_RE = re.compile(r"^(\d{2}):(\d{2})(?::(\d{2}))?$")
 
 

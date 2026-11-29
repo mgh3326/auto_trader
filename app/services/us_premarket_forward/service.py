@@ -87,6 +87,14 @@ async def plan_slot(
     decision = rules.decision_at(day, slot)
     if decision > now:
         return _refused("decision_in_future", decision_at=decision.isoformat()), []
+    if now < decision + rules.SETTLE_LAG:
+        # Rows committed after a run's read are invisible to it, and a signal is
+        # frozen on first insert, so the inputs must have settled before recording.
+        return _refused(
+            "inputs_not_settled",
+            decision_at=decision.isoformat(),
+            settles_at=(decision + rules.SETTLE_LAG).isoformat(),
+        ), []
 
     today = regular_session_bounds(MARKET, day)
     previous = previous_trading_session(MARKET, day)
@@ -308,6 +316,15 @@ async def plan_labels(
                     horizon=horizon,
                     segment_end_at=seg_end,
                 )
+                if (
+                    label.status == "unmeasured"
+                    and label.reason in rules.COVERAGE_REASONS
+                    and now < end + rules.LABEL_FINAL_AFTER
+                ):
+                    # A coverage gap may still recover (a collector outage): keep
+                    # retrying and write nothing until the final window.
+                    pending += 1
+                    continue
                 outcome_counts[f"{horizon}:{label.status}:{label.reason}"] += 1
                 rows.append(
                     {
@@ -349,3 +366,29 @@ async def label_day(
         summary["written"] = 0
         summary["dry_run"] = True
     return summary
+
+
+async def label_window(
+    session: AsyncSession,
+    *,
+    end: date,
+    days: int,
+    now: datetime,
+    commit: bool,
+) -> dict[str, Any]:
+    """Label the last ``days`` calendar dates ending at ``end`` (catch-up).
+
+    Each date is an independent pass: labels already written are skipped, and a
+    coverage gap waits for its final window, so repeating the window is safe.
+    """
+    summaries: list[dict[str, Any]] = []
+    for offset in range(days):
+        day = end - timedelta(days=offset)
+        summaries.append(await label_day(session, day=day, now=now, commit=commit))
+    return {
+        "status": "planned",
+        "window_end": end.isoformat(),
+        "days": summaries,
+        "dry_run": not commit,
+        "written": sum(int(item.get("written", 0)) for item in summaries),
+    }

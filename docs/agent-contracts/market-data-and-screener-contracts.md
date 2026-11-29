@@ -1334,12 +1334,14 @@ ROB-888 주석도 같은 근거를 설명한다: 장후 KRX 종가는 overlay �
 
 `app/services/us_premarket_forward/`(규칙·읽기·쓰기·서비스), 수동 CLI
 `scripts/us_premarket_forward.py`(`record`·`label`, 기본 드라이런, `--commit`만 쓴다),
-미등록 Dagu 사본 `deploy/dagu/at-us-premarket-forward/`(판단 시각 2분 뒤 실행 세 개와 매일 21:00 ET 라벨 한 개).
+미등록 Dagu 사본 `deploy/dagu/at-us-premarket-forward/`(판단 시각 20분 뒤 실행 세 개와 매일 21:00 ET에 최근 5일을 다시 보는 라벨 한 개).
 🔴 주문·승인·원장·브로커·MCP·라우터·태스크 경로를 import하지 않는다(정적 테스트). 스케줄러 등록 없음.
 규칙 정본은 `rules.py`이며 `RULE_SHA256`이 모든 신호 행에 남는다. 상수를 바꾸면 해시가 바뀐다.
 
 - **판단 시각**(뉴욕 벽시계, 평일 XNYS 거래일만): `pre` 08:00 ET(`US_PRE`), `regular` 09:35 ET(`US_REGULAR`),
-  `post` 16:05 ET(`US_POST`). 거래일이 아니면 `skipped`, 판단 시각이 아직 오지 않았으면 `refused`(쓰기 0).
+  `post` 16:05 ET(`US_POST`). 거래일이 아니면 `skipped`, 판단 시각이 아직 오지 않았으면 `refused`(쓰기 0). 판단 시각 뒤 20분
+  (`SETTLE_LAG`)이 지나기 전에는 `inputs_not_settled`로 거부한다. 신호는 첫 삽입에서 고정되므로 입력이 정착하기 전에
+  읽은 값을 얼리지 않는다.
 - **후보**: 당일 US 급등락 관측(`invest_momentum_event_snapshots`, `trading_date` = ET 거래일)의 종목 중
   `snapshot_at`과 `first_received_at`이 판단 시각 이하인 행. 여기에 판단 시각 이전 마지막 스크리너 스냅샷의
   거래대금 상위 30종목(`computed_at` 이하)을 더한다. Benzinga Pro·Benzinga 시장 상승·하락 행
@@ -1359,7 +1361,10 @@ ROB-888 주석도 같은 근거를 설명한다: 장후 KRX 종가는 overlay �
   등)의 마지막 1분봉 종가(같은 시작 시각의 거래소가 둘이면 거래소 이름 순으로 앞선 것). 없으면 `no_recent_bar`, 가격 0으로 채우지 않는다.
 - **결과 라벨**: 진입 거래소·구간과 같은 봉만 쓴다. 호라이즌 `5m`·`30m`·`120m`는 판단 + h에 끝나는 봉의 종가,
   `session_close`는 구간 마지막 봉의 종가다. 구간 끝을 넘는 호라이즌은 값이 아니라 `window_crosses_session_end`다.
-  라벨은 호라이즌 끝 + 15분 이후에만 쓴다(그 전에는 대기). 구간 끝은 `US_PRE` 정규장 개장, `US_REGULAR` XNYS 마감
+  라벨은 호라이즌 끝 + 15분 이후에만 쓴다(그 전에는 대기). 봉 결측(`exit_bar_missing`·`no_recent_bar` 등 coverage
+  사유)의 `unmeasured` 라벨은 호라이즌 끝 + 5일(`LABEL_FINAL_AFTER`) 뒤에만 쓴다. 그 전에는 다음 실행이 다시 시도한다
+  (수집기 장애 복구 여지). 구간 초과 같은 구조적 사유는 즉시 쓴다. 이 창은 수집 정착의 증명이 아니라 시간 창이다.
+  `label --days-back 5`가 최근 5일을 다시 본다. 구간 끝은 `US_PRE` 정규장 개장, `US_REGULAR` XNYS 마감
   (조기 폐장 반영), `US_POST` 20:00 ET다.
 - **식별자**: `signal_id = uuid5(전략 버전, 판단 시각, 종목, 대조군)`. 같은 판단을 다시 실행해도 같은 값이며, 나중에
   hk 7314가 같은 신호를 모의 계좌에 나눠 줄 수 있다.

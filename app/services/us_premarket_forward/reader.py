@@ -8,7 +8,6 @@ the live recorder could not have seen.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -20,10 +19,6 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.us_premarket_forward import rules
-
-_EVENT_LOOKBACK_DAYS = 7
-_SEC_FORMS = ("8-K", "8-K/A")
-_ITEM_2_02 = re.compile(r"^2\.02$")
 
 
 @dataclass(frozen=True)
@@ -205,7 +200,7 @@ def _has_item_2_02(raw: object) -> bool:
     items = raw.get("items")
     if not isinstance(items, str):
         return False
-    return any(_ITEM_2_02.match(part.strip()) for part in items.split(","))
+    return any(part.strip() == rules.SEC_ITEM_2_02 for part in items.split(","))
 
 
 def _event_fact(row: Any) -> rules.EventFact | None:
@@ -268,9 +263,9 @@ async def event_facts(
         _EVENTS_SQL,
         {
             "symbols": symbol_list,
-            "from_date": day - timedelta(days=_EVENT_LOOKBACK_DAYS),
+            "from_date": day - timedelta(days=rules.EVENT_LOOKBACK_DAYS),
             "to_date": day,
-            "sec_forms": list(_SEC_FORMS),
+            "sec_forms": list(rules.SEC_FORMS),
         },
     )
     pairs: list[tuple[str, rules.EventFact]] = []

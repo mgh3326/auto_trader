@@ -1,8 +1,8 @@
 # hk 7360: 이 파일은 Dagu 복사본이며 저장소가 등록하지 않는다. 등록은 설계 세션이 운영자 승인 뒤에 한다.
-# 09:35 ET 판단 시각의 신호 행을 기록한다(판단 시각 2분 뒤 실행).
+# 09:35 ET 판단 시각의 신호 행을 기록한다(판단 시각 20분 뒤 실행; 입력 정착 전에는 기록하지 않는다).
 description: "US premarket forward record, 09:35 ET decision slot (hk 7360)"
 schedule:
-  - "CRON_TZ=America/New_York 37 9 * * 1-5"
+  - "CRON_TZ=America/New_York 55 9 * * 1-5"
 max_active_runs: 1
 hist_retention_days: 60
 worker_selector:

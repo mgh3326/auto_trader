@@ -1,5 +1,5 @@
 # hk 7360: 이 파일은 Dagu 복사본이며 저장소가 등록하지 않는다. 등록은 설계 세션이 운영자 승인 뒤에 한다.
-# 그날 기록된 신호의 결과 라벨을 기록한다(20:00 ET 이후 여유 시간이 지난 호라이즌만).
+# 최근 5일의 기록된 신호 결과 라벨을 기록한다(누락된 날을 다음 실행이 다시 본다)(20:00 ET 이후 여유 시간이 지난 호라이즌만).
 description: "US premarket forward labels, daily after the post window (hk 7360)"
 schedule:
   - "CRON_TZ=America/New_York 0 21 * * 1-5"
@@ -11,7 +11,7 @@ steps:
   - name: label
     script: |
       rc=0
-      docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.us_premarket_forward label --date "$(TZ=America/New_York date +%F)" --commit || rc=$?
+      docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.us_premarket_forward label --date "$(TZ=America/New_York date +%F)" --days-back 5 --commit || rc=$?
       exit "$rc"
     timeout_sec: 240
 handler_on:

@@ -2,7 +2,7 @@
 # 08:00 ET 판단 시각의 신호 행을 기록한다(판단 시각 2분 뒤 실행; 그 전에 받은 자료만 쓴다).
 description: "US premarket forward record, 08:00 ET decision slot (hk 7360)"
 schedule:
-  - "CRON_TZ=America/New_York 2 8 * * 1-5"
+  - "CRON_TZ=America/New_York 20 8 * * 1-5"
 max_active_runs: 1
 hist_retention_days: 60
 worker_selector:

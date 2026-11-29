@@ -15,17 +15,17 @@ ROOT = (
 
 EXPECTED = {
     "at-us-premarket-forward-pre.yaml": (
-        "CRON_TZ=America/New_York 2 8 * * 1-5",
+        "CRON_TZ=America/New_York 20 8 * * 1-5",
         "record --date",
         "--slot pre --commit",
     ),
     "at-us-premarket-forward-regular.yaml": (
-        "CRON_TZ=America/New_York 37 9 * * 1-5",
+        "CRON_TZ=America/New_York 55 9 * * 1-5",
         "record --date",
         "--slot regular --commit",
     ),
     "at-us-premarket-forward-post.yaml": (
-        "CRON_TZ=America/New_York 7 16 * * 1-5",
+        "CRON_TZ=America/New_York 25 16 * * 1-5",
         "record --date",
         "--slot post --commit",
     ),
@@ -50,14 +50,16 @@ def test_dag_copy_is_unregistered_and_runs_the_cli(name: str) -> None:
     (step,) = doc["steps"]
     script = step["script"]
     assert "-m scripts.us_premarket_forward" in script
+    if command.startswith("label"):
+        assert "--days-back 5" in script
     assert command in script
     assert flags in script
     assert '"$(cat /root/at-run/deployed-digest)"' in script
 
 
-def test_record_slots_run_two_minutes_after_their_decision_time() -> None:
+def test_record_slots_run_twenty_minutes_after_their_decision_time() -> None:
     # The recorder reads only receipts no later than the decision time; running
-    # two minutes after it lets the completed bars arrive first.
+    # twenty minutes after it: SETTLE_LAG, the gate that refuses earlier runs.
     decision_et = {
         "at-us-premarket-forward-pre.yaml": (8, 0),
         "at-us-premarket-forward-regular.yaml": (9, 35),
@@ -66,4 +68,5 @@ def test_record_slots_run_two_minutes_after_their_decision_time() -> None:
     for name, (hour, minute) in decision_et.items():
         fields = yaml.safe_load((ROOT / name).read_text())["schedule"][0].split()
         minute_field, hour_field = fields[-5], fields[-4]  # skip the CRON_TZ= prefix
-        assert (int(hour_field), int(minute_field)) == (hour, minute + 2), name
+        expected = (hour, minute + 20)
+        assert (int(hour_field), int(minute_field)) == expected, name

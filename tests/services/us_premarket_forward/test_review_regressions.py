@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import ast
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -263,3 +263,126 @@ def test_zero_exit_close_is_unmeasured_not_a_measured_label() -> None:
     assert label.status == "unmeasured"
     assert label.reason == "exit_price_zero"
     assert label.exit_price is None and label.return_rate is None
+
+
+# ---- PR #2779 mergewake findings (head 78ba754) ---------------------------------
+
+
+def _signal_row_for_labels(decision: datetime) -> reader.RecordedSignal:
+    return reader.RecordedSignal(
+        signal_id=rules.signal_id(decision=decision, symbol="AAPL", arm="B"),
+        decision_at=decision,
+        session_segment="US_PRE",
+        symbol="AAPL",
+        entry_venue="NASD",
+        entry_bar_at=decision - timedelta(minutes=1),
+        entry_price=Decimal("101"),
+    )
+
+
+@pytest.mark.asyncio
+async def test_missing_exit_bar_stays_pending_until_the_final_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Coverage reasons are never frozen on the first look: a collector outage must
+    # be able to recover, so an absent exit bar waits LABEL_FINAL_AFTER.
+    decision = datetime(2026, 11, 30, 13, 0, tzinfo=UTC)
+
+    async def recorded(session: Any, *, day: date, version: str):
+        return [_signal_row_for_labels(decision)]
+
+    async def labeled(session: Any, *, day: date, version: str):
+        return set()
+
+    async def label_bars(session: Any, *, symbols, segment, start, end):
+        return {}  # no exit bar at all
+
+    monkeypatch.setattr(reader, "recorded_signals", recorded)
+    monkeypatch.setattr(reader, "labeled_horizons", labeled)
+    monkeypatch.setattr(reader, "label_bars", label_bars)
+
+    early = datetime(2026, 11, 30, 13, 20, tzinfo=UTC)  # 5m grace has passed
+    rows_early, summary_early = await service.plan_labels(
+        _Session(), day=date(2026, 11, 30), now=early
+    )
+    assert not [r for r in rows_early if r["horizon"] == "5m"]
+    assert summary_early["labels_pending"] >= 1
+
+    final = (
+        decision + timedelta(minutes=5) + rules.LABEL_FINAL_AFTER + timedelta(hours=1)
+    )
+    rows_final, _ = await service.plan_labels(
+        _Session(), day=date(2026, 11, 30), now=final
+    )
+    five = [r for r in rows_final if r["horizon"] == "5m"]
+    assert five and five[0]["status"] == "unmeasured"
+    assert five[0]["reason"] == "exit_bar_missing"
+
+
+def test_rule_hash_covers_every_recorder_constant(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    baseline = rules._rule_payload()
+    changes = {
+        "BENZINGA_BMO_KNOWN_AT": time(7, 30),
+        "BENZINGA_AMC_KNOWN_AT": time(16, 30),
+        "EVENT_LOOKBACK_DAYS": 8,
+        "SEC_FORMS": ("8-K",),
+        "SEC_ITEM_2_02": "2.03",
+        "SETTLE_LAG": timedelta(minutes=30),
+    }
+    for name, value in changes.items():
+        monkeypatch.setattr(rules, name, value)
+        assert rules._rule_payload() != baseline, f"{name} is not pinned by RULE_SHA256"
+        monkeypatch.undo()
+
+
+@pytest.mark.asyncio
+async def test_record_refuses_before_inputs_settle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    decision = datetime(2026, 11, 30, 13, 0, tzinfo=UTC)
+
+    async def momentum_rows(session: Any, *, day: date, decision: datetime):
+        return [
+            reader.MomentumRow(
+                symbol="AAPL",
+                snapshot_at=decision - timedelta(minutes=5),
+                rank=1,
+                change_rate=Decimal("6.00"),
+                source="alpaca_screener",
+            )
+        ]
+
+    async def screener_rows(session: Any, *, day: date, decision: datetime):
+        return []
+
+    async def event_facts(session: Any, *, symbols, day: date, decision: datetime):
+        return []
+
+    async def entry_bars(session: Any, *, symbols, segment: str, decision: datetime):
+        return {}
+
+    monkeypatch.setattr(reader, "momentum_rows", momentum_rows)
+    monkeypatch.setattr(reader, "screener_rows", screener_rows)
+    monkeypatch.setattr(reader, "event_facts", event_facts)
+    monkeypatch.setattr(reader, "entry_bars", entry_bars)
+
+    report, rows = await service.plan_slot(
+        _Session(),
+        day=date(2026, 11, 30),
+        slot="pre",
+        now=decision + timedelta(minutes=5),
+    )
+    assert report["status"] == "refused"
+    assert report["reason"] == "inputs_not_settled"
+    assert rows == []
+
+
+def test_label_cli_covers_the_recent_window() -> None:
+    from scripts import us_premarket_forward as cli
+
+    default = cli._parse_args(["label", "--date", "2026-11-30"])
+    assert default.days_back == 1
+    widened = cli._parse_args(["label", "--date", "2026-11-30", "--days-back", "5"])
+    assert widened.days_back == 5

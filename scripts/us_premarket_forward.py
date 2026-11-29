@@ -39,6 +39,13 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
 
     label = sub.add_parser("label", help="plan (and with --commit write) due labels")
     label.add_argument("--date", required=True, type=date.fromisoformat)
+    label.add_argument(
+        "--days-back",
+        type=int,
+        default=1,
+        choices=range(1, 15),
+        help="also label the previous N-1 calendar dates (catch-up, 1..14)",
+    )
     label.add_argument("--commit", action="store_true", help="write label rows")
     return parser.parse_args(argv)
 
@@ -55,9 +62,10 @@ async def _run(args: argparse.Namespace, now: datetime) -> dict[str, object]:
                     commit=args.commit,
                 )
             else:
-                report = await service.label_day(
+                report = await service.label_window(
                     session,
-                    day=args.date,
+                    end=args.date,
+                    days=args.days_back,
                     now=now,
                     commit=args.commit,
                 )
