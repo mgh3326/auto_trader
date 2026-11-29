@@ -204,8 +204,9 @@ def realized_variance(
 ) -> Decimal | None:
     """Sum squared close-to-close log returns for every minute in [start,end).
 
-    ``start`` is the event bar close; 60 following one-minute candles produce 60
-    returns. A missing candle (including the last expected minute) is unknown.
+    ``start`` is the first labeled minute open. Sixty one-minute candles
+    and the immediately preceding close produce 60 returns. Any missing
+    candle makes the result unknown.
     """
     if start.tzinfo is None or end.tzinfo is None or end <= start:
         raise ValueError("realized variance range must be positive and timezone-aware")
@@ -215,7 +216,7 @@ def realized_variance(
     by_time = {row.time.astimezone(UTC): row for row in minute_rows}
     count = int((end - start) / MINUTE)
     previous = by_time.get(start - MINUTE)
-    # The event bar close is the close of the last minute ending at ``start``.
+    # The baseline is the close of the last minute ending at ``start``.
     if previous is None:
         return None
     total = ZERO

@@ -1555,3 +1555,101 @@ def test_schema_accepts_canceled_state():
         lifecycle_state="canceled",
     )
     assert line.lifecycle_state == "canceled"
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_orb_ack_updates_only_identity_and_compares_existing_binding():
+    from datetime import UTC, datetime
+
+    from app.services.alpaca_paper_ledger_service import AlpacaPaperLedgerService
+
+    db = SimpleNamespace(
+        execute=AsyncMock(return_value=SimpleNamespace(rowcount=1)),
+        commit=AsyncMock(),
+    )
+    service = AlpacaPaperLedgerService(db)
+    assert await service.bind_orb_submit(
+        "orbp-20261129-QQQ-entry",
+        broker_order_id="bound-id",
+        submitted_at=datetime.now(UTC),
+    )
+    sql = str(db.execute.await_args.args[0])
+    values, conditions = sql.split(" SET ", 1)[1].split(" WHERE ", 1)
+    assert (
+        values
+        == "broker_order_id=:broker_order_id, submitted_at=coalesce(review.alpaca_paper_order_ledger.submitted_at, :coalesce_1), updated_at=now()"
+    )
+    assert (
+        "broker_order_id IS NULL" in conditions and "broker_order_id = " in conditions
+    )
+    db.commit.assert_awaited_once()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_orb_no_order_release_guards_identity_state_and_positive_fills():
+    from app.services.alpaca_paper_ledger_service import AlpacaPaperLedgerService
+
+    db = SimpleNamespace(
+        execute=AsyncMock(return_value=SimpleNamespace(rowcount=0)),
+        commit=AsyncMock(),
+    )
+    service = AlpacaPaperLedgerService(db)
+    assert not await service.reject_unbound_orb_submit(
+        "orbp-20261129-QQQ-exit", reason="orb_broker_validation_rejected"
+    )
+    stmt = db.execute.await_args.args[0]
+    conditions = str(stmt).split(" WHERE ", 1)[1]
+    assert "broker_order_id IS NULL" in conditions
+    assert "submitted_at IS NULL" in conditions
+    assert "lifecycle_state = " in conditions
+    assert "filled_qty IS NULL OR" in conditions and "filled_qty = " in conditions
+    params = stmt.compile().params
+    assert params["filled_qty"] == 0 and params["order_status"] == "rejected"
+    assert "submitted_at" not in params
+    assert "terminalized_at" in str(stmt).split(" WHERE ", 1)[0]
+
+
+@pytest.mark.unit
+def test_orb_terminal_partial_authority_is_exact_and_fails_closed():
+    from dataclasses import replace
+    from datetime import date
+    from decimal import Decimal
+
+    from app.models.trading import InstrumentType
+    from app.services.alpaca_paper_ledger_service import (
+        AlpacaPaperLedgerService,
+        OrbTerminalEntry,
+    )
+
+    source = SimpleNamespace(
+        account_mode="alpaca_paper",
+        execution_venue="alpaca_paper",
+        execution_asset_class="us_equity",
+        instrument_type=InstrumentType.equity_us,
+        side="buy",
+        client_order_id="orbp-20261130-QQQ-entry",
+        execution_symbol="QQQ",
+        broker_order_id="bound-id",
+        filled_qty=Decimal("0.75"),
+    )
+    evidence = OrbTerminalEntry(
+        date(2026, 11, 30), "bound-id", "canceled", Decimal("0.75")
+    )
+
+    def validate(proof):
+        return AlpacaPaperLedgerService._validated_orb_terminal_entry(
+            source,
+            evidence=proof,
+            exit_id="orbp-20261130-QQQ-exit",
+            symbol="QQQ",
+            requested_qty=Decimal("0.75"),
+        )
+
+    assert validate(evidence) == Decimal("0.75")
+    assert validate(replace(evidence, status="partially_filled")) is None
+    assert validate(replace(evidence, broker_order_id="wrong")) is None
+    assert validate(replace(evidence, session=date(2026, 11, 29))) is None
+    source.filled_qty = Decimal("1")
+    assert validate(evidence) is None

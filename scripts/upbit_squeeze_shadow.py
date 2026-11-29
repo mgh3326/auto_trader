@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Manual Upbit 15-minute squeeze forward shadow recorder (hk 7246).
+"""Manual Upbit 15-minute squeeze forward shadow recorder (hk 7266).
 
 Usage: python -m scripts.upbit_squeeze_shadow
        python -m scripts.upbit_squeeze_shadow --markets KRW-BTC,KRW-ETH,KRW-XRP --commit
 
-Default mode reads the shared one-minute candle store and previews the exact
-append-only rows without writing. KRW-BTC is pre-registered; ETH and XRP are
-labelled exploratory. This recorder has no order path and is not registered.
+Default mode checks committed coverage and candle inputs read-only. All modes
+report operational status only. Activate explicitly with --activate before
+recording. KRW-BTC is pre-registered. ETH and XRP are exploratory.
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ from collections.abc import Sequence
 from app.services.upbit_squeeze_shadow.recorder import (
     DEFAULT_MARKETS,
     SUPPORTED_MARKETS,
+    activate,
     operational_summary,
     run_once,
 )
@@ -40,8 +41,19 @@ def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     result.add_argument("--markets", type=parse_markets, default=list(DEFAULT_MARKETS))
     mode = result.add_mutually_exclusive_group()
-    mode.add_argument("--dry-run", action="store_true", default=True)
-    mode.add_argument("--commit", action="store_true")
+    mode.add_argument(
+        "--dry-run", action="store_true", help="Read-only operational check (default)"
+    )
+    mode.add_argument(
+        "--commit",
+        action="store_true",
+        help="Record certified observations and settle eligible labels",
+    )
+    mode.add_argument(
+        "--activate",
+        action="store_true",
+        help="Write the activation receipt by the registered cutoff",
+    )
     return result
 
 
@@ -49,6 +61,8 @@ async def run(args: argparse.Namespace) -> dict:
     from app.core.db import AsyncSessionLocal
 
     async with AsyncSessionLocal() as session:
+        if args.activate:
+            return await activate(session)
         return await run_once(session, markets=args.markets, commit=args.commit)
 
 

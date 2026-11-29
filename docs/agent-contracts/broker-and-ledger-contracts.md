@@ -161,6 +161,24 @@ non-trade 필드). 어떤 주문도 보내거나 바꾸지 않으며 청산 크�
 (https://docs.alpaca.markets/docs/fractional-trading, 2026-11-25 확인). 게이트(env·confirm·paper URL·계좌
 suffix)와 ROB-1474 전략 CLI는 바뀌지 않았다. 야간(24/5) 세션과 KIS·Kiwoom·실계좌는 범위 밖이다.
 
+### ORB Alpaca Paper foreground runner (hk 7267)
+
+`scripts.orb_paper_run`은 QQQ·NVDA 정규장 한 세션의 수동 foreground CLI다.
+기본 dry-run이며 주문·취소는 정확히 `ORB_PAPER_RUNNER_ENABLED=true`와 호출별
+`--confirm`, 고정 Alpaca paper URL, 예상 계좌 suffix 2개 검증 뒤에만 허용한다.
+스케줄 등록 없이 동작한다. hk 7262 출처 SHA-256과 등록된 공유 rule revision을
+가진 동결 variant가 필요하다. 실시간 신호와 현재 및 과거 14개 정규장 RVOL 창에
+IEX를 사용한다. SIP 연구 출처와 IEX 신호·paper 체결 P&L은 별도로 기록한다.
+hk 7245 shadow는 세션 날짜로만 연결한다.
+
+`orbp-YYYYMMDD-<QQQ|NVDA>-<entry|exit>`는 Alpaca paper 전용이며 실행 원장 claim
+승자만 market DAY 주문을 보낸다. 불확실한 전송은 해당 ID로 GET만 한다. exit는 동일
+세션·심볼의 terminal buy 체결량과 브로커 매도 가용량을 확인한다. 원장 기록은
+`AlpacaPaperLedgerService`, 체결 부킹은 기존 reconcile 서비스가 맡는다.
+retro/v1 `manual_paper_orders`가 정확한 ORB ID 형식을 명시적으로 허용하고 exit의
+명시 링크로만 entry를 짝짓는다. 실행·중지·사후 점검은
+[ORB Paper 런북](../runbooks/orb-paper-runner.md)을 따른다.
+
 ### ROB-1474 US paper 전략 에피소드
 
 `review.mock_strategy_orders`는 네 paper/demo venue의 전략 귀속과 전송 journal이다.

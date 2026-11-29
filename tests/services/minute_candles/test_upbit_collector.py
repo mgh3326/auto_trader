@@ -254,9 +254,9 @@ async def test_fast_market_is_committed_while_another_fetch_is_still_running(
 async def test_collector_stores_exchange_bar_time_separately_from_receive_time(
     monkeypatch,
 ) -> None:
-    now = datetime(2026, 11, 26, 15, 2, 8, tzinfo=UTC)
+    now = datetime(2026, 11, 26, 12, 16, tzinfo=UTC)
     received_at = now - timedelta(seconds=2)
-    bar_at = datetime(2026, 11, 26, 15, 1, tzinfo=UTC)
+    bar_at = datetime(2026, 11, 26, 12, 14, tzinfo=UTC)
     page = CandlePage((candle("KRW-BTC", bar_at),), received_at)
     data = FakeData(
         {
@@ -265,9 +265,14 @@ async def test_collector_stores_exchange_bar_time_separately_from_receive_time(
         }
     )
 
+    coverage = {}
+
     class Session:
-        async def execute(self, statement, _payload=None):
+        async def execute(self, statement, payload=None):
             sql = str(statement)
+            if "INSERT INTO public.upbit_minute_collection_coverage" in sql:
+                coverage[payload["market"]] = payload["covered_until"]
+                assert "clock_timestamp()" in sql
             if "INSERT INTO public.crypto_instruments" in sql:
                 return None
             if "crypto_instruments.id" in sql:
@@ -305,6 +310,7 @@ async def test_collector_stores_exchange_bar_time_separately_from_receive_time(
     btc_row = next(row for row in captured if row.time_utc == bar_at)
     assert btc_row.time_utc == bar_at
     assert btc_row.source_event_at == received_at
+    assert coverage["KRW-BTC"] == datetime(2026, 11, 26, 12, 15, tzinfo=UTC)
 
 
 @pytest.mark.asyncio
@@ -317,6 +323,7 @@ async def test_collector_skips_market_with_latest_closed_bar() -> None:
     class Session:
         async def execute(self, statement, _payload=None):
             sql = str(statement)
+            assert "INSERT INTO public.upbit_minute_collection_coverage" not in sql
             if "INSERT INTO public.crypto_instruments" in sql:
                 return None
             if "crypto_instruments.id" in sql:
@@ -430,9 +437,13 @@ async def test_incomplete_first_run_does_not_write_and_next_run_fills_window(
     class Session:
         def __init__(self) -> None:
             self.rows: set[tuple[str, datetime]] = set()
+            self.certified_btc = False
 
-        async def execute(self, statement, _payload=None):
+        async def execute(self, statement, payload=None):
             sql = str(statement)
+            if "INSERT INTO public.upbit_minute_collection_coverage" in sql:
+                self.certified_btc |= payload["market"] == "KRW-BTC"
+                return None
             if "INSERT INTO public.crypto_instruments" in sql:
                 return None
             if "crypto_instruments.id" in sql:
@@ -486,6 +497,7 @@ async def test_incomplete_first_run_does_not_write_and_next_run_fills_window(
     )
 
     assert session.rows == set()
+    assert session.certified_btc is False
     first_btc = next(row for row in first.markets if row.market == "KRW-BTC")
     assert first_btc.pages == 2
     assert first_btc.reached_boundary is False
@@ -514,6 +526,7 @@ async def test_incomplete_first_run_does_not_write_and_next_run_fills_window(
     assert session.rows == {
         ("KRW-BTC", now - timedelta(minutes=minute)) for minute in range(2, 9)
     }
+    assert session.certified_btc is True
     second_btc = next(row for row in second.markets if row.market == "KRW-BTC")
     assert second_btc.pages == 7
     assert second_btc.reached_boundary is True
@@ -530,9 +543,16 @@ async def test_large_backlog_advances_checkpoint_from_oldest_window_each_run(
     class Session:
         def __init__(self) -> None:
             self.rows = {("KRW-BTC", checkpoint)}
+            self.coverage: list[tuple[datetime, datetime]] = []
 
-        async def execute(self, statement, _payload=None):
+        async def execute(self, statement, payload=None):
             sql = str(statement)
+            if "INSERT INTO public.upbit_minute_collection_coverage" in sql:
+                if payload["market"] == "KRW-BTC":
+                    self.coverage.append(
+                        (payload["covered_from"], payload["covered_until"])
+                    )
+                return None
             if "INSERT INTO public.crypto_instruments" in sql:
                 return None
             if "crypto_instruments.id" in sql:
@@ -609,6 +629,11 @@ async def test_large_backlog_advances_checkpoint_from_oldest_window_each_run(
     assert [len(data.cursors) for data in page_sources] == [8, 7]
     assert page_sources[0].cursors[0] == checkpoint + timedelta(minutes=cap_minutes)
     assert page_sources[1].cursors[0] == now
+    cap = checkpoint + timedelta(minutes=cap_minutes)
+    assert session.coverage == [
+        (checkpoint + timedelta(minutes=1), cap),
+        (cap, now - timedelta(minutes=1)),
+    ]
 
 
 @pytest.mark.asyncio

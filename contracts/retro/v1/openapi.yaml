@@ -488,7 +488,8 @@ paths:
     get:
       operationId: manual_paper_orders
       description: 'Count and rows share one read-only snapshot. Manual Alpaca paper
-        ledger orders only (never live), one row per order. A sell is paired only
+        ledger orders and foreground ORB paper ledger orders in the dedicated per-session
+        namespace, one row per order. A sell is paired only
         through an explicit link recorded on the sell. A booked crypto fee is
         reported; this operation never books one.'
       parameters:

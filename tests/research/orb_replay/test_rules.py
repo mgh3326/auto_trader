@@ -17,6 +17,7 @@ from research.orb_replay.rules import (
     DayOutcome,
     Trade,
     evaluate_day,
+    opening_range_signal,
     replay_symbol,
     summarize,
 )
@@ -320,3 +321,17 @@ def test_replay_counts_sum_to_sessions() -> None:
 def test_replay_rejects_duplicate_sessions() -> None:
     with pytest.raises(ValueError):
         replay_symbol("NVDA", [DAY, DAY], {})
+
+
+def test_closed_prefix_and_replay_share_the_last_eligible_two_bar_signal() -> None:
+    bars = make_day(closes={"09:57": "101", "09:58": "102"})
+    through_0958 = [
+        bar for bar in bars if (bar.start.hour, bar.start.minute) <= (9, 58)
+    ]
+    signal = opening_range_signal(DAY, through_0958, 2)
+    assert signal is not None
+    assert (
+        signal.start.strftime("%H:%M") == _trade(evaluate_day(DAY, bars)[2]).signal_time
+    )
+    assert opening_range_signal(DAY, through_0958[:-1], 2) is None
+    assert opening_range_signal(DAY, through_0958[:1] + through_0958[2:], 2) is None

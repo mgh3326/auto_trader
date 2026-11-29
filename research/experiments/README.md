@@ -17,7 +17,7 @@ order, ledger, scheduler or database change.
 
 ## Manifest format `experiment-manifest/v1`
 
-A manifest is one JSON object with exactly these keys. Its identity is the
+A manifest is one JSON object with these keys. Its identity is the
 sha256 of its canonical JSON (`json.dumps(obj, sort_keys=True,
 separators=(",", ":"), ensure_ascii=False)`); print it with
 `python3 scripts/ci/experiment_registry_lint.py --print-hash <file>`.
@@ -42,6 +42,7 @@ Write decimals as strings so the hash is stable.
 | `seeds` | list of integers |
 | `metrics` | `{primary, secondary, family, alpha, delta_min}`; primary is net return vs cash at equal capital after costs unless the pre-registration says otherwise; `family` is the multiple-comparison family |
 | `stopping_rules` | list of rules that stop the experiment or the ML track |
+| `sample_predicates` (optional) | Prospective timing rules. For the Upbit squeeze seal, this pins the inclusive earliest UTC start, exclusive UTC end, activation rule, decision deadline, complete-week and release minimums, and label duration. |
 | `cumulative_k` | `{prior_k, source: "registry"}`: looks already spent by earlier versions; the live count is the registry's `k` |
 
 In a `draft` manifest the sections `hashes`, `features`, `labels`,

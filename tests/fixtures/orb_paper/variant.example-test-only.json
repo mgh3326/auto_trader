@@ -1,0 +1,12 @@
+{
+  "name": "example-test-only",
+  "n": 1,
+  "rvol_threshold": "1.5",
+  "symbols": ["QQQ", "NVDA"],
+  "notional_usd": "1000",
+  "sizing": "notional",
+  "rule_engine_revision": "test-double-only",
+  "source_task": 7262,
+  "source_artifact_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "example_only": true
+}

@@ -30,6 +30,9 @@ class Row:
     record_kind: str = "execution"
     cancel_status: str | None = None
     canceled_at: Any = None
+    account_mode: str = "alpaca_paper"
+    side: str = "buy"
+    broker_order_id: str | None = None
 
 
 class Ledger:
@@ -68,6 +71,13 @@ class Ledger:
             ),
             None,
         )
+
+    async def bind_orb_submit(self, client_order_id, *, broker_order_id, submitted_at):
+        row = await self.get_execution_by_client_order_id(client_order_id)
+        if row is None or row.broker_order_id not in (None, broker_order_id):
+            return False
+        row.broker_order_id = broker_order_id
+        return True
 
     async def record_status(
         self, client_order_id: str, order: dict[str, Any], **_: Any
@@ -845,3 +855,64 @@ async def test_bulk_limit_applies_after_eligibility_filters() -> None:
     assert result["count"] == 1
     assert result["reconciled"][0]["ledger_id"] == 201
     assert eligible.lifecycle_state == "filled"
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("already", [Decimal(0), Decimal(1)])
+async def test_orb_terminal_partial_exit_preserves_expiry_with_zero_or_positive_delta(
+    already,
+):
+    from app.services.alpaca_paper_reconcile_service import AlpacaPaperReconcileService
+
+    cid = "orbp-20261130-QQQ-exit"
+    order = filled_order(status="expired").model_copy(
+        update={
+            "client_order_id": cid,
+            "symbol": "QQQ",
+            "side": "sell",
+            "qty": Decimal(2),
+            "filled_qty": Decimal(1),
+        }
+    )
+    row = Row(
+        client_order_id=cid, execution_symbol="QQQ", side="sell", filled_qty=already
+    )
+    ledger = Ledger([row])
+    broker = Broker(order)
+    service = AlpacaPaperReconcileService(ledger, broker)
+    result = (await service.reconcile(client_order_id=cid, dry_run=False))[
+        "reconciled"
+    ][0]
+    assert result["action"] == "booked_anomaly"
+    assert Decimal(result["delta_qty"]) == 1 - already
+    assert row.filled_qty == 1
+    assert ledger.status_calls[-1]["status"] == "expired"
+    assert row.broker_order_id == order.id
+    assert broker.fill_calls
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_orb_reconcile_does_not_book_a_conflicting_broker_order():
+    from app.services.alpaca_paper_reconcile_service import AlpacaPaperReconcileService
+
+    cid = "orbp-20261130-QQQ-exit"
+    order = filled_order().model_copy(
+        update={"client_order_id": cid, "symbol": "QQQ", "side": "sell"}
+    )
+    row = Row(
+        client_order_id=cid,
+        execution_symbol="QQQ",
+        side="sell",
+        broker_order_id="c47c7834-0eb5-45cf-bcd4-033260ee61a0",
+    )
+    ledger = Ledger([row])
+    broker = Broker(order)
+    service = AlpacaPaperReconcileService(ledger, broker)
+    result = (await service.reconcile(client_order_id=cid, dry_run=False))[
+        "reconciled"
+    ][0]
+    assert result["reason"] == "orb_order_identity_mismatch"
+    assert ledger.status_calls == [] and broker.fill_calls == []
+    assert row.filled_qty == 0

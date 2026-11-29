@@ -82,6 +82,10 @@ tests/research/kr_corpus/d3_engine/test_d3_engine_acceptance.py
 tests/research/kr_corpus/d3_engine/test_d3_primary.py
 tests/research/kr_delist_repair/test_kr_delist_export.py
 tests/research/kr_delist_repair/test_kr_delist_sources.py
+tests/research/orb_rvol/test_extract_guard.py
+tests/research/orb_rvol/test_metrics.py
+tests/research/orb_rvol/test_outcomes.py
+tests/research/orb_rvol/test_selection.py
 tests/research/rob1391_us_resubmit_shadow/test_mutants.py
 tests/research/rob1391_us_resubmit_shadow/test_stats_report.py
 tests/research/selection_sweep/test_sweep.py
@@ -458,6 +462,7 @@ tests/test_hk6510_us_movers_migration.py
 tests/test_hk6579_benzinga_pro_migration.py
 tests/test_hk6663_us_mover_sources_migration.py
 tests/test_hk7246_upbit_squeeze_shadow_migration_db.py
+tests/test_hk7266_upbit_squeeze_timing_db.py
 tests/test_import_contracts.py
 tests/test_integration.py
 tests/test_intraday_order_review_tasks.py

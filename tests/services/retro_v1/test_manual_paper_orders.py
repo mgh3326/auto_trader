@@ -521,3 +521,45 @@ async def test_empty_population_is_a_real_zero():
     validate(response, "ManualPaperOrdersResponse")
     assert response["total"] == 0
     assert response["data"] == []
+
+
+@pytest.mark.asyncio
+async def test_orb_allowlist_and_explicit_same_session_pair():
+    buy_id = "orbp-20261130-QQQ-entry"
+    sell_id = "orbp-20261130-QQQ-exit"
+    equity = {"account_mode": "alpaca_paper", "symbol": "QQQ"}
+    rows = [
+        order(101, buy_id, **equity),
+        order(
+            102,
+            sell_id,
+            side="sell",
+            preview_payload={"source_buy_client_order_id": buy_id},
+            **equity,
+        ),
+        order(103, "orbp-20261130-QQQ-entry-extra", **equity),
+        order(104, "orbp-20261131-QQQ-entry", **equity),
+        order(105, "orbp-20261129-SPY-entry", **equity),
+        order(106, "orbp-20261129-NVDA-entry", **equity),
+        order(107, "orbp-20261129-QQQ-exit", side="buy", **equity),
+        order(
+            108,
+            "orbp-20261129-QQQ-entry",
+            account_mode="alpaca_paper_crypto",
+            symbol="QQQ",
+        ),
+        order(
+            109,
+            "orbp-20261129-QQQ-exit",
+            side="sell",
+            preview_payload={"source_buy_client_order_id": buy_id},
+            **equity,
+        ),
+    ]
+    response = await read_manual_paper_orders(FakeSession({ROUTE: rows}))
+    validate(response, "ManualPaperOrdersResponse")
+    assert response["total"] == 3
+    assert row_of(response, sell_id)["paired_order_ref"] == make_ref(
+        "manual_order", buy_id
+    )
+    assert row_of(response, "orbp-20261129-QQQ-exit")["paired_order_ref"] is None
