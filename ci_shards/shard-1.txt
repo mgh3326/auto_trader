@@ -615,6 +615,7 @@ tests/test_us_intraday_candles_read_service.py
 tests/test_validated_run_card_citation.py
 tests/test_watch_triage_readonly_settings.py
 tests/test_websocket_monitor_ledger_sink.py
+tests/unit/services/daily_candles/test_repository_receipts.py
 tests/unit/services/daily_candles/test_sync_service.py
 tests/unit/services/daily_candles/test_yahoo_us_fallback.py
 tests/upbit_public_read_model/test_market_warnings.py

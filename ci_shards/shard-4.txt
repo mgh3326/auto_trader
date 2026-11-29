@@ -432,6 +432,7 @@ tests/test_fundamentals_screener.py
 tests/test_fundamentals_sources_naver.py
 tests/test_hk6036_upbit_shadow_migration_db.py
 tests/test_hk6406_event_format_migration.py
+tests/test_hk7095_daily_receipts_migration_db.py
 tests/test_ingest_validated_run_card_cli.py
 tests/test_invest_api_scalping_router.py
 tests/test_invest_app_spa_router_safety.py
