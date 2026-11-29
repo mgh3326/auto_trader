@@ -132,6 +132,7 @@ tests/scripts/test_binance_futures_demo_smoke.py
 tests/scripts/test_binance_spot_demo_d2_remediation_cli.py
 tests/scripts/test_binance_spot_demo_d2_root_reconcile_cli.py
 tests/scripts/test_binance_spot_demo_smoke.py
+tests/scripts/test_binance_usdm_demo_roundtrip.py
 tests/scripts/test_collect_benzinga_short_interest_cli.py
 tests/scripts/test_collect_krx_official_daily.py
 tests/scripts/test_collect_krx_short_daily_cli.py
