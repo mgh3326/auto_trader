@@ -305,6 +305,23 @@
       "test_looks": []
     },
     {
+      "id": "HK-7301",
+      "title": "USD-M Carver EWMAC baseline vs TREND-TSMOM (exploration)",
+      "tracker": "hk 7301",
+      "markets": [
+        "crypto"
+      ],
+      "status": "draft",
+      "registered_at": "2026-11-29",
+      "manifest": "research/experiments/manifests/hk-7301.json",
+      "manifest_sha256": "ecfb9f67893781ec0516d3c98f0776230e46795b58351b799af0a7f56bfe8cf4",
+      "previous_manifest_sha256": [
+        "b4c964df3dbab183cf58189686b490336d38349e7e5b2f9d05cd55217bae994c"
+      ],
+      "k": 0,
+      "test_looks": []
+    },
+    {
       "id": "hk-7339-us-etf-taa",
       "title": "US ETF monthly tactical allocation replication: HAA balanced, HAA simple, BAA-G12, DAA against SPY and 60/40",
       "tracker": "hk 7339",
