@@ -435,6 +435,8 @@ DEFAULT 프로필에만 등록되는 읽기 전용 MCP 도구 두 개다(`config
 - **`get_us_option_iv(symbol)`**: `term_structure`(만기 종류·기간·일수·내재변동성)와 가장 가까운 상장 만기(뉴욕 날짜 기준 오늘 이후)의 `smile`(행사가 → IV)을 준다. 내재변동성은 소수 분수 정확한 십진 문자열(0.27 = 27%)이다. 옵션 스캐너는 최종가·거래량·미결제약정을 주지 않으므로 응답 `caveats`에 그 사실을 싣는다. 행의 값이 비유한(NaN)이면 행을 버리고 `dropped_nonfinite_points`로 센다.
 - **실패 계약**: 모든 실패는 `success=false`와 닫힌 `error_code`(`provider_unavailable`·`no_data`·`unsupported_symbol`)와 `error_class`다. 빈 결과를 성공으로 돌려주지 않는다. 제공자 404는 `no_data`, 전송 실패·5xx·시간 초과는 `provider_unavailable`이다. 제공자 대기 시간은 30초로 제한하고, 도구 데드라인이 남은 만큼(5초 여유)으로 더 줄인다. 제공자 원문 메시지는 응답에 싣지 않는다.
 - **범위 밖**: 저장, 스케줄, KR 종목, 점수·계획 입력, tvscreener의 다른 기능. 응답 값은 관측이며 주문·정책 경로에 연결되지 않는다.
+- **실행기 한도 (hk 7208)**: 제공자 호출은 전용 4-slot 실행기에서 돌고, 슬롯은 호출자가 기다리기를 멈춘 뒤에도 스레드가 끝날 때까지 유지된다. 슬롯이 모두 찬 호출은 스레드를 시작하지 않고 `provider_unavailable`(`ExecutorSaturated`)이다. 공용 기본 실행기는 쓰지 않는다.
+- **ValueError 분류 (hk 7208)**: `get_peers`의 `ValueError`는 "`… is unknown or has no industry`" 문구일 때만 `unsupported_symbol`(`NoIndustry`)이다. 그 밖의 `ValueError`는 제공자·파싱 실패로 `provider_unavailable`(`error_class=ValueError`)이다.
 - **알려진 제한**: 공개 스냅샷은 당시 관측 시점을 보장하지 않으며, 응답의 `fetched_at`은 우리 수신 시각이다. 검색 결과의 거래소 목록(NASDAQ·NYSE·AMEX·NYSEARCA·BATS)과 자산 유형(stock·fund)은 공개 응답 형태에 기반한 가정이며 라이브 확인 대상이다.
 
 ## 유지 규약
