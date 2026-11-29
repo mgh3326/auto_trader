@@ -24,5 +24,11 @@ def xnys_sessions(start: date, end: date) -> list[date]:
     import pandas as pd
 
     calendar = xcals.get_calendar("XNYS")
+    if start < calendar.first_session.date() or end > calendar.last_session.date():
+        calendar = xcals.get_calendar(
+            "XNYS",
+            start=pd.Timestamp(start) - pd.Timedelta(days=1),
+            end=pd.Timestamp(end) + pd.Timedelta(days=1),
+        )
     index = calendar.sessions_in_range(pd.Timestamp(start), pd.Timestamp(end))
     return [stamp.date() for stamp in index]

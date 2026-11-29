@@ -46,3 +46,9 @@ def test_sessions_are_ascending_and_unique() -> None:
 def test_reversed_range_is_refused() -> None:
     with pytest.raises(ValueError):
         xnys_sessions(date(2026, 6, 2), date(2026, 6, 1))
+
+
+def test_requested_calendar_range_extends_beyond_default_calendar_end() -> None:
+    sessions = xnys_sessions(date(2030, 1, 2), date(2030, 1, 2))
+
+    assert sessions == [date(2030, 1, 2)]

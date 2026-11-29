@@ -15,7 +15,8 @@
     "orb_replay_report_sha256": "aa800df2bd94eda86c46b25e78ff1f7f3227291bd1afdae8c1f9168b0be10b17",
     "exploration_window_daily_series_sha256": {
       "pending": "Run and freeze the complete 2026-06-01..2026-09-30 Alpaca SIP exploration first; hash the common-date H1 and paired H2 daily series and their exclusions before sealing."
-    }
+    },
+    "orb_replay_sessions_sha256": "0c88ca1a8c2b70bb166935268b40a311e055bcce0e251a6289837c979ca80277"
   },
   "features": [
     {
