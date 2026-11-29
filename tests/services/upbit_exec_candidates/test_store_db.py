@@ -135,7 +135,7 @@ async def test_reasons_are_closed_and_match_executable(db_session) -> None:
         notice_feed={"state": "empty", "newest_received_at": None},
     )
     snapshot_id = await service.persist(db_session, built, origin="mcp")
-    for executable, reasons in ((True, "{spread_wide}"), (False, "{not_a_reason}")):
+    for executable, reasons in ((True, ["spread_wide"]), (False, ["not_a_reason"])):
         with pytest.raises(IntegrityError):
             await db_session.execute(
                 text(
