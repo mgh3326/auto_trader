@@ -642,8 +642,31 @@ def test_a_failure_that_carries_an_order_number_stays_uncertain(msg_cd):
     assert h.recorder.rows[0][0] == "uncertain" and h.c.released == []
 
 
-@pytest.mark.parametrize("output", [{}, {"ODNO": ""}, {"ODNO": "  "}, None])
-def test_a_failure_without_a_usable_order_number_is_still_a_rejection(output):
+@pytest.mark.parametrize("msg_cd", ["40240000", 40240000])
+@pytest.mark.parametrize(
+    "output",
+    [
+        {"ODNO": 12345},
+        {"ODNO": 0},
+        {"ODNO": "../x"},
+        {"ODNO": ["0000012345"]},
+        [{"ODNO": "0000012345"}],
+        "0000012345",
+    ],
+)
+def test_a_failure_with_an_unreadable_order_number_stays_uncertain(output, msg_cd):
+    response = {"rt_cd": "1", "msg_cd": msg_cd, "output": output}
+    assert classify_response(response) == ("uncertain", None)
+    h = Harness(response=response)
+    assert place(h)["status"] == "uncertain" and h.c.sends == 1
+    assert h.recorder.rows[0][0] == "uncertain" and h.c.released == []
+
+
+@pytest.mark.parametrize(
+    "output",
+    [{}, {"ODNO": ""}, {"ODNO": "  "}, {"ODNO": None}, None, [], ""],
+)
+def test_a_failure_that_names_no_order_is_still_a_rejection(output):
     response = {"rt_cd": "1", "msg_cd": "40240000", "output": output}
     assert classify_response(response) == ("rejected", None)
 

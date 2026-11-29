@@ -182,17 +182,29 @@ def classify_response(
     rt_cd = response.get("rt_cd")
     output = response.get("output")
     order_no = output.get("ODNO") if isinstance(output, dict) else None
-    if not (isinstance(order_no, str) and _SAFE_ORDER_NO.fullmatch(order_no.strip())):
-        order_no = None
     if rt_cd == "0":
-        if order_no is not None:
+        if isinstance(order_no, str) and _SAFE_ORDER_NO.fullmatch(order_no.strip()):
             return "accepted", order_no.strip()
         return "uncertain", None
-    # A failure that also names an order contradicts itself: not a proven rejection.
-    if order_no is None and isinstance(rt_cd, str) and _FAILURE_RT_CD.fullmatch(rt_cd):
+    # A failure that may also name an order contradicts itself: not a proven rejection.
+    if (
+        not _may_name_an_order(output)
+        and isinstance(rt_cd, str)
+        and _FAILURE_RT_CD.fullmatch(rt_cd)
+    ):
         if (_msg_cd(response) or "").strip():
             return "rejected", None
     return "uncertain", None
+
+
+def _may_name_an_order(output: Any) -> bool:
+    """False only when the answer provably carries no order number."""
+    if isinstance(output, dict):
+        order_no = output.get("ODNO")
+        if isinstance(order_no, str):
+            return bool(order_no.strip())
+        return order_no is not None
+    return output not in (None, "", [])
 
 
 def _msg_cd(response: Any) -> str | None:
