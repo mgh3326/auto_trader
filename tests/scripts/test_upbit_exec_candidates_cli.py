@@ -25,8 +25,33 @@ def test_bad_arguments_exit(argv) -> None:
 
 @pytest.mark.asyncio
 async def test_dry_run_never_stores(monkeypatch) -> None:
+    from datetime import UTC, datetime
+
     from app.services.upbit_exec_candidates import service
-    from tests.mcp_server.test_upbit_exec_candidates_tool import _built, _Session
+
+    class _Session:
+        rolled_back = False
+
+        async def rollback(self) -> None:
+            self.rolled_back = True
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc) -> None:
+            return None
+
+    now = datetime(2030, 3, 4, 9, 8, 30, tzinfo=UTC)
+
+    def _built() -> service.BuiltSnapshot:
+        return service.BuiltSnapshot(
+            observed_at=now,
+            anchor_at=service.anchor_for(now),
+            rows=[],
+            universe_size=0,
+            benchmark_known=False,
+            notice_feed={"state": "empty", "newest_received_at": None},
+        )
 
     session = _Session()
     monkeypatch.setattr("app.core.db.AsyncSessionLocal", lambda: session)

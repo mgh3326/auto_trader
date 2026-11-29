@@ -118,7 +118,8 @@ async def test_update_delete_and_truncate_are_refused(db_session) -> None:
         "TRUNCATE public.upbit_exec_candidate_rows",
     ):
         with pytest.raises(DBAPIError):
-            await db_session.execute(text(statement), {"s": snapshot_id})
+            params = {"s": snapshot_id} if ":s" in statement else {}
+            await db_session.execute(text(statement), params)
         await db_session.rollback()
 
 
