@@ -8,7 +8,10 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "20261129_hk7406_tv_alerts"
-down_revision: str | Sequence[str] | None = "20261129_hk7314_mock_signal"
+down_revision: str | Sequence[str] | None = (
+    "20261129_hk7326_dbsec_md",
+    "20261129_hk7360_us_pfwd",
+)
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

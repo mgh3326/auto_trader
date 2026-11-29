@@ -23,6 +23,9 @@ _ROB974 = "research.nautilus_scalping.rob974_features"
 EXTRA_ALLOWED = {
     "strategy.py": (f"{_BARS}.strategy", _ROB974),
     "history.py": (f"{_BARS}.bars", _ROB974),
+    # The TradingView comparison is a pure projection over complete 1m bars;
+    # it uses the shared aggregator and never reaches broker/order surfaces.
+    "tradingview_comparison.py": (_ROB974,),
     "exposure.py": (f"{_FUTURES}.dto",),
     # CT-5a: alerting is the one module allowed to reach the ops webhook. It
     # sends a Discord embed and nothing else; no broker, account or order code.
