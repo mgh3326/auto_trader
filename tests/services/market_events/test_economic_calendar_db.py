@@ -3,11 +3,16 @@
 Runs in CI against the run-owned test database. Not run locally (host rule).
 The fixture is the twelve-row real-output sample used by the pure tests; run 1
 clears the KR actual to model "not released yet", run 2 restores it.
+
+``market_event_revisions`` is append-only (a trigger refuses DELETE for every
+role), so these tests cannot clean revisions up. Each test therefore gives the
+KR rate decision its own provider id; the revision log is keyed by that id.
 """
 
 from __future__ import annotations
 
 import json
+import uuid
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -42,6 +47,12 @@ RUN_2 = datetime(2026, 11, 27, 6, 0, tzinfo=UTC)
 RUN_3 = datetime(2026, 11, 28, 6, 0, tzinfo=UTC)
 
 
+@pytest.fixture
+def rate_id() -> str:
+    """A provider id no other test uses, so this test's revision log starts at 1."""
+    return f"{KR_RATE_ID}-{uuid.uuid4().hex[:12]}"
+
+
 @pytest_asyncio.fixture(autouse=True)
 async def _market_events_lock():
     async with market_events_test_lock():
@@ -50,12 +61,9 @@ async def _market_events_lock():
 
 @pytest_asyncio.fixture(autouse=True)
 async def _clean_economic_rows(db_session, _market_events_lock):
-    # market_event_values rows cascade from their event, so only this source's
-    # events are deleted here.
+    # market_event_values rows cascade from their event. Revisions are
+    # append-only and are never deleted; the per-test provider id keeps them apart.
     await db_session.execute(delete(MarketEvent).where(MarketEvent.source == ec.SOURCE))
-    await db_session.execute(
-        delete(MarketEventRevision).where(MarketEventRevision.source == ec.SOURCE)
-    )
     await db_session.execute(
         delete(MarketEventIngestionPartition).where(
             MarketEventIngestionPartition.source == ec.SOURCE
@@ -65,8 +73,8 @@ async def _clean_economic_rows(db_session, _market_events_lock):
     yield
 
 
-def _fixture_rows(*, kr_actual: float | None) -> list[dict]:
-    """The library's row shape, with the KR actual set as the test needs."""
+def _fixture_rows(*, kr_actual: float | None, rate_id: str) -> list[dict]:
+    """The library's row shape, with the KR actual and id set as the test needs."""
     frame = pd.DataFrame(json.loads(FIXTURE.read_text(encoding="utf-8")))
     frame["date"] = pd.to_datetime(frame["date"], utc=True, format="ISO8601")
     frame["reference_date"] = pd.to_datetime(
@@ -78,6 +86,7 @@ def _fixture_rows(*, kr_actual: float | None) -> list[dict]:
     rows = ec.frame_to_rows(frame)
     for row in rows:
         if row["id"] == KR_RATE_ID:
+            row["id"] = rate_id
             row["actual"] = float("nan") if kr_actual is None else kr_actual
     return rows
 
@@ -96,25 +105,25 @@ async def _collect_and_write(db_session, *, rows: list[dict], observed: datetime
     return await ec.write_economic_calendar(db_session, report)
 
 
-async def _kr_rate(db_session) -> MarketEvent:
+async def _kr_rate(db_session, rate_id: str) -> MarketEvent:
     return (
         await db_session.execute(
             select(MarketEvent).where(
                 MarketEvent.source == ec.SOURCE,
-                MarketEvent.source_event_id == KR_RATE_ID,
+                MarketEvent.source_event_id == rate_id,
             )
         )
     ).scalar_one()
 
 
-async def _revisions(db_session) -> list[MarketEventRevision]:
+async def _revisions(db_session, rate_id: str) -> list[MarketEventRevision]:
     return list(
         (
             await db_session.execute(
                 select(MarketEventRevision)
                 .where(
                     MarketEventRevision.source == ec.SOURCE,
-                    MarketEventRevision.source_event_id == KR_RATE_ID,
+                    MarketEventRevision.source_event_id == rate_id,
                 )
                 .order_by(MarketEventRevision.revision_seq)
             )
@@ -125,28 +134,32 @@ async def _revisions(db_session) -> list[MarketEventRevision]:
 @pytest.mark.asyncio
 @pytest.mark.integration
 async def test_an_actual_that_appears_later_is_a_revision_dated_by_that_run(
-    db_session,
+    db_session, rate_id
 ):
     # Run 1: the rate decision has no actual yet.
     first = await _collect_and_write(
-        db_session, rows=_fixture_rows(kr_actual=None), observed=RUN_1
+        db_session,
+        rows=_fixture_rows(kr_actual=None, rate_id=rate_id),
+        observed=RUN_1,
     )
     assert {p["status"] for p in first.partitions} == {"succeeded"}
-    event = await _kr_rate(db_session)
+    event = await _kr_rate(db_session, rate_id)
     assert event.first_received_at == RUN_1
     assert event.status == "scheduled"
-    (revision_1,) = await _revisions(db_session)
+    (revision_1,) = await _revisions(db_session, rate_id)
     assert revision_1.revision_seq == 1
     assert revision_1.observed_at == RUN_1
 
     # Run 2: the actual is present. That is a revision dated by run 2.
     await _collect_and_write(
-        db_session, rows=_fixture_rows(kr_actual=3.25), observed=RUN_2
+        db_session,
+        rows=_fixture_rows(kr_actual=3.25, rate_id=rate_id),
+        observed=RUN_2,
     )
-    revisions = await _revisions(db_session)
+    revisions = await _revisions(db_session, rate_id)
     assert [r.revision_seq for r in revisions] == [1, 2]
     assert revisions[-1].observed_at == RUN_2
-    event = await _kr_rate(db_session)
+    event = await _kr_rate(db_session, rate_id)
     assert event.first_received_at == RUN_1  # insert-only
     assert event.status == "released"
 
@@ -171,22 +184,26 @@ async def test_an_actual_that_appears_later_is_a_revision_dated_by_that_run(
 @pytest.mark.asyncio
 @pytest.mark.integration
 async def test_an_identical_re_read_writes_no_revision_and_no_event_change(
-    db_session,
+    db_session, rate_id
 ):
     await _collect_and_write(
-        db_session, rows=_fixture_rows(kr_actual=3.25), observed=RUN_1
+        db_session,
+        rows=_fixture_rows(kr_actual=3.25, rate_id=rate_id),
+        observed=RUN_1,
     )
-    before = await _kr_rate(db_session)
+    before = await _kr_rate(db_session, rate_id)
     updated_before = before.updated_at
 
     result = await _collect_and_write(
-        db_session, rows=_fixture_rows(kr_actual=3.25), observed=RUN_3
+        db_session,
+        rows=_fixture_rows(kr_actual=3.25, rate_id=rate_id),
+        observed=RUN_3,
     )
 
     assert result.written.get("unchanged", 0) > 0
     assert result.written.get("revised", 0) == 0
-    assert [r.revision_seq for r in await _revisions(db_session)] == [1]
-    after = await _kr_rate(db_session)
+    assert [r.revision_seq for r in await _revisions(db_session, rate_id)] == [1]
+    after = await _kr_rate(db_session, rate_id)
     assert after.updated_at == updated_before
 
 
