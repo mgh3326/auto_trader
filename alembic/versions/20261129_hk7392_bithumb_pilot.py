@@ -6,7 +6,7 @@ from sqlalchemy.dialects import postgresql
 from alembic import op
 
 revision = "20261129_hk7392_bithumb_pilot"
-down_revision = ("20261129_hk7326_dbsec_md", "20261129_hk7360_us_pfwd")
+down_revision = "20261129_hk7315_merge_heads"
 branch_labels = None
 depends_on = None
 
