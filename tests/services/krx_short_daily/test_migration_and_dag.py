@@ -20,7 +20,7 @@ def test_migration_chains_from_the_current_head_and_grants_insert_and_select_onl
     text = MIGRATION.read_text(encoding="utf-8")
     assert 'revision: str = "20261129_hk7302_krx_short"' in text
     assert (
-        'down_revision: str | Sequence[str] | None = "20261129_hk7288_short_credit"'
+        'down_revision: str | Sequence[str] | None = "20261129_hk7303_squeeze_v4"'
         in text
     )
     assert "GRANT SELECT, INSERT ON" in text
