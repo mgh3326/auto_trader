@@ -1,0 +1,92 @@
+{
+  "source": "https://api-manager.upbit.com/api/v1/announcements?os=web&page=1&per_page=20&category=all",
+  "captured_for": "hk 7423 read-only shape check (2026-11-30); subset of a real category=all page",
+  "data": {
+    "total_pages": 303,
+    "total_count": 6055,
+    "fixed_notices": [
+      {
+        "listed_at": "2026-10-30T11:38:57+09:00",
+        "first_listed_at": "2022-08-25T20:00:02+09:00",
+        "id": 2895,
+        "uuid": "2895",
+        "title": "특정금융정보법에 따른 미신고 가상자산사업자와의 입출금 제한 및 유의사항 (2026.10.30 추가)",
+        "category": "안내",
+        "need_new_badge": false,
+        "need_update_badge": false
+      }
+    ],
+    "notices": [
+      {
+        "listed_at": "2026-11-27T16:31:20+09:00",
+        "first_listed_at": "2026-11-27T16:31:20+09:00",
+        "id": 6840,
+        "uuid": "c92329d8-c684-4eb2-b415-e1cd16514692",
+        "title": "대시(DASH) 출금 일시 중단 안내 (11/29 18:00 ~)",
+        "category": "입출금",
+        "need_new_badge": false,
+        "need_update_badge": false
+      },
+      {
+        "listed_at": "2026-11-27T16:02:33+09:00",
+        "first_listed_at": "2026-11-27T16:02:33+09:00",
+        "id": 6839,
+        "uuid": "a921a6a0-5d13-4fc1-9d50-4b6c568ca746",
+        "title": "이니시아(INIT) 거래 유의 종목 지정 기간 연장 안내",
+        "category": "거래",
+        "need_new_badge": false,
+        "need_update_badge": false
+      },
+      {
+        "listed_at": "2026-11-27T15:55:02+09:00",
+        "first_listed_at": "2026-11-27T12:01:06+09:00",
+        "id": 6834,
+        "uuid": "16759fe9-6926-4b1a-ad70-498c35a5b24f",
+        "title": "케이젠(KGEN), 플레어(FLR) 신규 거래지원 안내 (BTC, USDT 마켓) (KGEN 거래지원 개시 시점 추가 변경 안내)",
+        "category": "거래",
+        "need_new_badge": false,
+        "need_update_badge": false
+      },
+      {
+        "listed_at": "2026-11-27T15:30:04+09:00",
+        "first_listed_at": "2026-11-27T15:30:04+09:00",
+        "id": 6838,
+        "uuid": "019ff3f0-6880-4526-81fe-3c9954e97c4d",
+        "title": "레이(REI) 거래 유의 종목 지정 안내",
+        "category": "거래",
+        "need_new_badge": false,
+        "need_update_badge": false
+      },
+      {
+        "listed_at": "2026-11-27T15:30:03+09:00",
+        "first_listed_at": "2026-11-27T15:30:03+09:00",
+        "id": 6837,
+        "uuid": "5c33aa58-6e4a-4933-94e8-252aac3048da",
+        "title": "시빅(CVC) 거래 유의 종목 지정 안내",
+        "category": "거래",
+        "need_new_badge": false,
+        "need_update_badge": false
+      },
+      {
+        "listed_at": "2026-11-27T12:00:54+09:00",
+        "first_listed_at": "2026-11-27T12:00:54+09:00",
+        "id": 6833,
+        "uuid": "6969f793-c020-4414-bcfb-43353446850f",
+        "title": "해달프로토콜(HAEDAL) KRW 마켓 디지털 자산 추가",
+        "category": "거래",
+        "need_new_badge": false,
+        "need_update_badge": false
+      },
+      {
+        "listed_at": "2026-11-27T10:00:00+09:00",
+        "first_listed_at": "2026-11-27T10:00:00+09:00",
+        "id": 6814,
+        "uuid": "26874a2d-c3df-45b5-8fae-4cd0a4768d97",
+        "title": "업비트 라운지 운영 일시 중단 안내 (12/3 9:00 ~ 12:00)",
+        "category": "안내",
+        "need_new_badge": false,
+        "need_update_badge": false
+      }
+    ]
+  }
+}

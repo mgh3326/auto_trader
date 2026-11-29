@@ -105,6 +105,55 @@ def test_score_crypto_news_keeps_crypto_specific_stories_with_broad_tech_terms(
 
 
 @pytest.mark.unit
+def test_matched_terms_are_whole_words_not_substrings():
+    """'eth' inside 'Tether' and 'sec' inside 'second' are not matches."""
+    from app.services.crypto_news_relevance_service import score_crypto_news_article
+
+    scored = score_crypto_news_article(
+        _article(
+            "Tether adds $10M in Bitdeer stock after holding through an 87% drop",
+            feed_source="rss_coindesk",
+        )
+    )
+
+    assert "eth" not in scored.matched_terms
+    assert "ether" not in scored.matched_terms
+    assert "tether" in scored.matched_terms
+
+
+@pytest.mark.unit
+def test_substring_only_hits_do_not_promote_non_crypto_text():
+    from app.services.crypto_news_relevance_service import score_crypto_news_article
+
+    scored = score_crypto_news_article(
+        _article(
+            "Second quarter security solution revenue beats estimates",
+            summary="The solution ships in the second half.",
+            feed_source="rss_decrypt",
+        )
+    )
+
+    assert "sec" not in scored.matched_terms
+    assert scored.include_in_briefing is False
+
+
+@pytest.mark.unit
+def test_plural_crypto_terms_still_match_as_explicit_forms():
+    from app.services.crypto_news_relevance_service import score_crypto_news_article
+
+    scored = score_crypto_news_article(
+        _article(
+            "Spot Bitcoin ETFs log inflows as stablecoins and tokens rally",
+            feed_source="rss_decrypt",
+        )
+    )
+
+    assert "etfs" in scored.matched_terms
+    assert "stablecoins" in scored.matched_terms
+    assert "tokens" in scored.matched_terms
+
+
+@pytest.mark.unit
 def test_rank_crypto_news_for_briefing_orders_relevant_items_and_keeps_exclusions():
     from app.services.crypto_news_relevance_service import rank_crypto_news_for_briefing
 

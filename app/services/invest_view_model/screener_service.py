@@ -2494,7 +2494,13 @@ async def build_screener_results(
                 min_turnover=filters.get("min_turnover"),  # type: ignore[arg-type]
                 now=now,
             )
-            if _snapshot_load_result is not None:
+            if (
+                _snapshot_load_result is not None
+                and _snapshot_load_result.partition_date is not None
+            ):
+                # hk 7418: a partition_date=None result is the determinate
+                # "partition absent" verdict — keep the missing path so it
+                # never reads as "no candidates" or scores 0.
                 _snapshot_check_result = _snapshot_load_result.rows
             _snapshot_empty_warning = (
                 "최신 시세 스냅샷 기준 지지선 근접 조건에 맞는 종목이 없습니다 "
@@ -2664,9 +2670,22 @@ async def build_screener_results(
         # filter and cannot bound the live get_support_resistance fan-out safely.
         _snapshot_check_result = []
         _snapshot_state_override = "missing"
-        _snapshot_empty_warning = (
-            "시세 스냅샷이 아직 적재되지 않아 지지선 근접 후보를 표시할 수 없습니다."
-        )
+        if (
+            _snapshot_load_result is not None
+            and _snapshot_load_result.degradation_reason == "snapshot_partition_absent"
+        ):
+            # hk 7418: the partition lookup succeeded and found zero
+            # support-computed rows — the scheduleless producer
+            # (build_support_proximity_snapshots) has never committed. Say
+            # which closed reason instead of implying stale data or an
+            # honest "no candidates" outcome.
+            _snapshot_empty_warning = (
+                "지지선 근접 스냅샷 파티션이 아직 생성되지 않았습니다 "
+                "(생산자 build_support_proximity_snapshots 미커밋 — 수동 레버, "
+                "DAG 미등록). 값을 만들지 않고 후보 0건으로도 표시하지 않습니다."
+            )
+        else:
+            _snapshot_empty_warning = "시세 스냅샷이 아직 적재되지 않아 지지선 근접 후보를 표시할 수 없습니다."
 
     if (
         preset_id == "oversold_recovery"

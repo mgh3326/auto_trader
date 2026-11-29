@@ -193,6 +193,7 @@ class ScreenerFreshnessPrimary(BaseModel):
     degradationReason: (
         Literal[
             "snapshot_missing",
+            "snapshot_partition_absent",
             "coverage_below_floor",
             "older_fallback",
             "healthy_no_matches",

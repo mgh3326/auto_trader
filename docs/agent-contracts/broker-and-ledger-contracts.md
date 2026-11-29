@@ -360,6 +360,15 @@ due 에피소드별 증거 실패는 다른 청산을 막지 않고, 프로세�
 - 🔴 **체결 스트림은 어떤 원장에도 쓰지 않는다**: `execution_ledger`·`binance_demo_order_ledger` 등 쓰기 없음, 체결 증거로 쓰지 않는다(대조용 관측, V8/P7 몫). 재연결은 지수 백오프(최대 30초)이고 호스트 위반은 재시도하지 않는다. `serverShutdown` 수신 시 재연결한다.
 - **테스트**: `tests/services/brokers/binance/spot_demo_streams/`(문서 형태 fixture·호스트 allowlist·파서·collector·게이트 off·정적 가드). 런북 `docs/runbooks/binance-spot-demo-streams.md`. 실연결 스모크(P5–P7)는 병합 뒤 설계 세션이 모의 전용으로 수행한다.
 
+### Binance USD-M 공개 시세 WS 대 REST shadow (hk 7403)
+
+수동·기록 전용 Python collector `app/services/brokers/binance/usdm_quote_shadow/`와 CLI `scripts/binance_usdm_quote_compare.py`는 P4/TREND의 UTC 4h 봉 마감 시각 또는 `--once` 요청에서 BTCUSDT·ETHUSDT·SOLUSDT·XRPUSDT별 비교 행을 append-only JSONL로 남긴다. 운용 스케줄러 등록이나 P4 실행기 wiring은 없다. `--duration`은 다음 4h 봉 마감마다 기록한다. gate `BINANCE_USDM_QUOTE_COMPARE_ENABLED`는 정확히 `true`여야 한다.
+
+- **데이터·출처**: USDⓈ-M 라우팅 규칙에 따라 `fstream.binance.com/public/stream`의 `@bookTicker`와 `fstream.binance.com/market/stream`의 `@aggTrade`, `https://fapi.binance.com/fapi/v1/ticker/bookTicker?symbol=...`의 공개 응답만 읽는다([stream routing](https://developers.binance.me/en/docs/products/derivatives-trading-usds-futures/websocket-market-streams/Important-WebSocket-Change-Notice), [USDⓈ-M REST market data](https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/market-data/rest-api)). 행은 WS bid/ask·이벤트/수신 시각·최근 aggTrade, REST bid/ask·요청/응답 시각, 양쪽 spread, mid 차이 bp, WS staleness, 직전 행 이후 재연결 공백(ms)을 담는다. 가격과 파생 decimal은 정확한 decimal 문자열이고 결측·오류는 `null` 및 예외 클래스 코드로 남긴다. 기본 기록 위치는 `data/records/binance_usdm_quote_compare/`이며 UTC 날짜별 JSONL이다.
+- **네트워크 경계**: `USDM_PUBLIC_QUOTE_STREAM_HOSTS`와 `USDM_PUBLIC_QUOTE_REST_HOSTS`는 읽기 전용의 좁은 상수이며 `PUBLIC_HOSTS`, Spot/Futures Demo 서명 host allowlist와 분리된다. WS는 category별 정확한 `wss` host/path/channel 조합만 dial 전에 검사하고, 연결 request의 host/path도 확인해 redirect를 거부하며 `proxy=None`을 쓴다. REST는 정확한 `https://fapi.binance.com/fapi/v1/ticker/bookTicker`만, unsigned GET·redirect off·환경 proxy off로 사용한다. signed client·order·user stream·ledger import와 호출은 없다. live public quotes는 참고값이며 demo quote나 demo fill 증거로 쓰지 않는다.
+- **보존·검증**: JSONL append 외 DB migration·레저 쓰기는 없다. 실패는 해당 시세를 null로 기록하고 collector를 계속하는 fail-soft다. tests `tests/services/brokers/binance/usdm_quote_shadow/`는 문서 URL을 붙인 fixture·호스트/파서/비교·gate·static boundary를 고정한다. 같은 비교가 실제로 의사결정을 바꿀 만큼 유의미한 차이를 보인 뒤에만 후속 단계로 Go(fillwire) 버전을 검토한다.
+- **Dagu**: `deploy/dagu/at-binance-usdm-quote-compare/`는 미등록 복사본이다. 코드나 이 PR은 스케줄러에 등록하지 않는다.
+
 ### Binance Demo 라이브 실행 루프 — 전략 플러그형 (ROB-993)
 
 실시간 1m→4h bar 집계(H1 오프라인 builder `research/nautilus_scalping/rob974_features.py`의
@@ -1569,6 +1578,34 @@ derives the account reference from the account number and application signing
 secret. A unique claim per signal and route protects retries after account
 configuration or signing-secret changes. The CLI addresses one configured
 account per native route.
+### KIS live NXT 파일럿 P2 (hk 7373)
+
+운영자 결정 `decision/2026-11-29/at-live-pilots-approved`의 첫 증분은
+`EXCG_ID_DVSN_CD=NXT`로만 주문·취소한다. KRX 애프터마켓은
+`unsupported_by_documented_api`다. 일반 KIS MCP 주문은 기존 자동 라우팅을 사용한다.
+
+- `python -m scripts.kis_live_p2_nxt run-once --session nxt_pre --symbol 005930`는
+  dry-run이다. 전송은 기본 off `KIS_LIVE_P2_NXT_ENABLED="true"`와 호출별 `--confirm`
+  뒤에서 기존 KIS 승인 해시, 주문 의도 예약, 매수 경고와 손실매도 가드를 사용한다.
+  `status`와 `kill`은 공유 PostgreSQL journal을 사용한다. Dagu 사본은 미등록이다.
+- 고정 종목은 005930·000270이고 유효한 NXT 호가와 적격 증거가 필요하다.
+  KST 날짜와 종목 순서 홀짝으로 매수 최우선 bid/ask를 교대한다. 매도는 매수 체결 증거
+  1주에 대응하는 최우선 bid 지정가다. 1주, 300,000원/주, KST 일 10주문,
+  비용 반영 손실 100,000원, 2026-12-31 종료를 적용한다.
+- 신규 주문 종료는 프리 08:35, 애프터 19:45 KST다. 확인된 주문번호의 잔량 취소는
+  프리 08:45, 애프터 19:55 KST 전에 보낸다. claim당 주문·취소는 각각 한 번이다.
+  일별 조회는 명시 종료 헤더까지 읽고, 응답을 잃은 주문은 종목·방향·수량·가격·NXT·
+  claim 시각에 맞는 단일 주문만 확인한다. 미확정이면 저널과 운영자 알림에 남기며
+  새 주문을 차단한다. 단일 후보가 있어도 KIS 원장에 이미 저장된 파일럿 signal과
+  주문 식별자가 독립적으로 일치해야 귀속한다. 확인이 없으면 미확정 상태를 유지한다.
+  같은 계좌의 KST 주문일로 완전 조회하며 취소 컷오프 전에도 제한된 간격으로 재조회한다.
+  공유 저널의 계좌 참조가 다른 설정은 거부한다. 운영자 조작은 status와 kill이다.
+- 기존 매수 상한이 최우선 ask 진입을 막으면 호가, 마지막 체결가, 차단 사유를
+  `blocked_by_buy_ceiling` 관측으로 기록한다. 주문 claim이나 일 한도를 소비하지 않는다.
+- 저널의 모든 호가·주문·응답·체결·취소 이벤트는 signal ID에 묶인다. 체결은 양성
+  브로커 증거가 있어야 기록한다. 정확한 체결시각 미확인은 `[unverified]`다.
+  비용은 거래대금 × (0.015% + 매도 0.20%) 원 단위 올림에 1틱을 더해 예약한다.
+  확인된 fee/tax는 별도 기록하고 예약액과 실측 합계 중 큰 값을 적용한다.
 
 ## Bithumb P5 라이브 주문 파일럿 (hk 7392)
 
@@ -1601,3 +1638,58 @@ account per native route.
 - JWT는 settings에서 받은 키로 서명한다. REST는 `api.bithumb.com`, Private v2 WS는
   `ws-api.bithumb.com` 고정이며 리디렉션은 거부한다. hk 7391 조회 클라이언트가
   선행 머지되면 중복 인증·조회 코드를 통합한다.
+
+## KIS US 주간거래 라이브 파일럿 P6 (hk 7422)
+
+운영자 결정 `decision/2026-11-30/at-p6-us-daymarket`(파일럿 규칙은
+`decision/2026-11-29/at-live-pilots-approved`)은 수동 러너
+`python -m scripts.kis_us_daymarket_pilot {readiness,run-once,status,kill}`만 허용한다.
+`run-once`는 기본 dry-run이며 송신에는 기본 off `KIS_US_DAYMARKET_PILOT_ENABLED`의 정확한
+`"true"`와 실행별 `--confirm`이 모두 필요하다. `readiness`(계좌 참조·USD 주문가능금액·세션 창·
+호가)와 `status`는 읽기 전용이고, `kill`은 공유 저널에 영구 중지 이벤트를 추가한다.
+스케줄 연결은 없고 `deploy/dagu/at-kis-us-daymarket-pilot/`는 미등록 미리보기 사본이다.
+
+- **잠금 상수** (`app/services/kis_us_daymarket_pilot/limits.py`, CLI·env로 바꿀 수 없음):
+  NVDA·SPLG만, 주문당 1주 지정가, 주당 300 USD 이하, KST 일 10주문, 수수료 포함 일 실현손실
+  100 USD, 2026-12-31 종료. `assert_limits_locked`가 네트워크·DB 전에 독립 리터럴과 대조한다.
+  매수 claim은 청산 슬롯이 남아 있고 두 다리 예약 비용을 더해도 손실 한도에 닿지 않을 때만
+  허용한다. 비용은 다리당 0.25 %, 매도 규제 수수료 0.01 %(최소 0.02 USD), 1틱 0.01 USD를
+  센트 단위 올림으로 예약하고 브로커가 보고한 수수료와 큰 값을 쓴다.
+- **세션 창**: Toss US 달력의 `dayMarket` 창과 같은 KST 날짜의 10:00–17:30의 교집합이다.
+  달력을 읽지 못하거나 교집합이 없으면 주문하지 않는다. 진입 매수는 창 종료 30분 전까지만
+  보내고 미체결 진입은 종료 20분 전에 취소해, 체결된 진입이 청산을 보낼 시간을 남긴다.
+  청산 매도는 종료 15분 전까지 보내고 미체결 청산은 종료 5분 전부터 취소한다. 창이 닫힌
+  뒤에는 취소도 보내지 않는다.
+- **KIS 표면** (`app/services/brokers/kis/overseas_daytime.py`, 공식 샘플
+  https://github.com/koreainvestment/open-trading-api `examples_llm/overseas_stock/`
+  `daytime_order`·`daytime_order_rvsecncl`·`inquire_asking_price`): 주문
+  `POST /uapi/overseas-stock/v1/trading/daytime-order` TR `TTTS6036U`/`TTTS6037U`,
+  `ORD_DVSN="00"`, `ORD_SVR_DVSN_CD="0"`. 취소 `daytime-order-rvsecncl` TR `TTTS6038U`
+  `RVSE_CNCL_DVSN_CD="02"`. 호가 `HHDFS76200100` EXCD `BAQ`/`BAY`/`BAA`
+  (`pbid1`/`pask1`/`vbid1`/`vask1`). 기존 live `KISClient` 위에서만 동작하고 모의 클라이언트는
+  요청 전에 거부한다. 호스트 allowlist는 바뀌지 않았다. 송신은 재시도 없이 한 번이다.
+  `rt_cd="0"`과 주문번호가 있어야 accepted, 송신 경계가 미생성을 증명할 때만 rejected, 그 밖은
+  unknown이다.
+- **한 라운드**: 계좌에 그 종목 보유가 0일 때만(조회 실패는 거부) 최우선 매수호가로 1주
+  지정가 매수하고, 체결되면 최우선 매도호가로 1주 지정가 매도한다. 그래서 손실매도 가드가
+  읽는 계좌 평단이 파일럿 진입가와 같다. USD 주문가능금액은 정규화된 미국 증거금 행의
+  `frcr_gnrl_ord_psbl_amt`이며 0·누락·모호한 행은 미확인으로 주문하지 않는다. 매도는 기존
+  `evaluate_sell_price_guards`(평단×1.01 하한·시장성 띠)를 그대로 통과하고 파일럿 진입가 미만으로는
+  보내지 않으며(라운드 손실을 두 다리 비용으로 묶는다), 가드·진입가·호가 불가로 막히면 청산
+  마감까지 다시 읽고 그래도 막히면 보내지 않는다. 매도는 기존 보호 수량 lease를 송신 동안 잡고
+  `release_live_sell_lease_preserving_outcome`으로 풀어 송신 결과를 보존한다. 체결된
+  진입을 청산하지 못하면 숨기지 않고 `position_report` 이벤트와 `position_carried`(종료 코드 2)로
+  보고한다. 미체결 주문은 창 종료 전에 취소한다.
+- **저널** (`review.kis_us_daymarket_pilot_events`, 마이그레이션
+  `20261130_hk7422_kis_us_daymarket`): append-only이며 UPDATE·DELETE·TRUNCATE는 트리거가
+  모든 역할에 거부한다. `at_app`은 조건부 SELECT·INSERT만 받는다. downgrade는 행이 있으면
+  거부한다. 단일 advisory lock 아래에서 claim을 커밋한 뒤 그 `signal_id`(클라이언트 주문 키)로
+  한 번 송신한다. `uq_kis_us_daymarket_once`가 signal당 claim·취소 claim을 하나로 묶는다.
+  결과 불명 송신은 재송신하지 않고 pending으로 남아 모든 새 claim을 막는다. 저널의 계좌 참조와
+  다른 설정은 거부한다.
+- **증거와 원장**: 체결은 기존 해외 일별 주문 조회(TTTS3035R)의 해당 주문번호·종목 한 행으로만
+  기록하며 조회 실패는 미확정이다. accepted 주문은 `review.live_order_ledger`의 서비스 writer
+  (`_save_live_order_ledger`, `strategy=kis_us_daymarket_pilot_p6`, `idempotency_key=signal_id`)로
+  기록되고, 체결·저널·실현손익은 기존 evidence-first `live_reconcile_orders`만 부킹한다.
+  [unverified] 주간거래 주문이 TTTS3035R에 나타나는 형태와 호가 `dhms`의 시간대는 첫 운영자
+  실행에서 확인한다.

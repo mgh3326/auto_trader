@@ -49,6 +49,7 @@ import { InvestDiscoverRoute } from "./pages/desktop/DesktopDiscoverPage";
 import { CalendarRoute } from "./pages/desktop/DesktopCalendarPage";
 import { CoverageRoute } from "./pages/desktop/DesktopCoveragePage";
 import { DesktopScreenerPage } from "./pages/desktop/DesktopScreenerPage";
+import { DesktopSectorStrengthPage } from "./pages/desktop/DesktopSectorStrengthPage";
 import { DesktopMarketPage } from "./pages/desktop/DesktopMarketPage";
 import { InvestInsightsRoute } from "./pages/InsightsRoute";
 import { FxMacroRoute } from "./pages/desktop/FxMacroPage";
@@ -116,6 +117,7 @@ export const router = createBrowserRouter(
     { path: "/crypto", element: <DesktopCryptoPage /> },
     { path: "/crypto/:pair", element: <CryptoPairRedirect /> },
     { path: "/screener", element: <DesktopScreenerPage /> },
+    { path: "/sectors", element: <DesktopSectorStrengthPage /> },
     { path: "/scalping", element: <ScalpingRoute /> },
     { path: "/reports", element: <InvestmentReportsRoute /> },
     { path: "/reports/:reportUuid", element: <InvestmentReportBundleRoute /> },
