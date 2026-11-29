@@ -56,15 +56,30 @@ class Policy:
     total_krw: Decimal
     max_price: Decimal
     deadline: datetime
+    target_qty: Decimal
+    mode: str
 
     @classmethod
     def read(cls, path: Path) -> Policy:
         data = json.loads(path.read_text(), parse_float=Decimal)
-        if set(data) != {"market", "total_krw", "max_price", "deadline_kst"}:
+        if set(data) != {
+            "market",
+            "total_krw",
+            "max_price",
+            "deadline_kst",
+            "target_qty",
+            "mode",
+        }:
             raise ValueError("invalid_policy_fields")
         market = data["market"]
         total = number(data["total_krw"])
         price = number(data["max_price"])
+        quantity = number(data["target_qty"])
+        mode = data["mode"]
+        if mode not in ("top_up", "new"):
+            raise ValueError("invalid_mode")
+        if not quantity or quantity % VOLUME_STEP:
+            raise ValueError("invalid_target_qty")
         deadline = datetime.fromisoformat(data["deadline_kst"])
         kst = ZoneInfo("Asia/Seoul")
         if deadline.utcoffset() != timedelta(hours=9):
@@ -74,8 +89,47 @@ class Policy:
         if not timedelta(0) < deadline - now() <= MAX_DURATION:
             raise ValueError("deadline_cap")
         return cls(
-            market, total.normalize(), price.normalize(), deadline.astimezone(kst)
+            market,
+            total.normalize(),
+            price.normalize(),
+            deadline.astimezone(kst),
+            quantity.normalize(),
+            mode,
         )
+
+
+@dataclass(frozen=True)
+class OrderTerms:
+    balance: Decimal
+    minimum: Decimal
+    fee_rate: Decimal
+
+    @classmethod
+    async def read(cls, market: str) -> OrderTerms:
+        from app.services.brokers.upbit.client import order_chance
+
+        chance = await order_chance(market)
+        base = chance["ask_account"]
+        if base["currency"] != market.split("-", 1)[1]:
+            raise ValueError("base_currency_mismatch")
+        balance = number(base["balance"]) + number(base["locked"])
+        minimum = number(chance["market"]["bid"]["min_total"])
+        fee_rate = max(number(chance[key]) for key in ("bid_fee", "maker_bid_fee"))
+        if minimum <= 0 or fee_rate >= 1:
+            raise ValueError("invalid_order_chance")
+        return cls(balance, minimum, fee_rate)
+
+    def quantity_to_acquire(self, policy: Policy) -> Decimal:
+        balance_credit = self.balance if policy.mode == "top_up" else Decimal(0)
+        return max(Decimal(0), policy.target_qty - balance_credit).quantize(
+            VOLUME_STEP, rounding=ROUND_DOWN
+        )
+
+    def order_volume(
+        self, quantity: Decimal, budget: Decimal, price: Decimal
+    ) -> Decimal:
+        affordable = max(Decimal(0), budget) / ((1 + self.fee_rate) * price)
+        return min(quantity, affordable).quantize(VOLUME_STEP, rounding=ROUND_DOWN)
 
 
 @dataclass(frozen=True)
@@ -187,7 +241,16 @@ class Journal:
                 (kind, encode(body), claim, now().isoformat()),
             )
 
-    def start(self, policy: Policy, account: str, book: Book) -> None:
+    def start(
+        self,
+        policy: Policy,
+        account: str,
+        book: Book,
+        *,
+        balance: Decimal,
+        quantity_to_acquire: Decimal,
+        cross_before_deadline: bool,
+    ) -> None:
         unresolved = self.db.execute("""
             SELECT 1 FROM events c WHERE c.kind='claim' AND NOT EXISTS (
                 SELECT 1 FROM events e WHERE e.claim=c.claim
@@ -203,7 +266,15 @@ class Journal:
         ).fetchone()
         if seen:
             raise ValueError("policy_already_started")
-        self.add("start", policy=policy_data, account_ref=account, book=asdict(book))
+        self.add(
+            "start",
+            policy=policy_data,
+            account_ref=account,
+            book=asdict(book),
+            starting_balance=balance,
+            quantity_to_acquire=quantity_to_acquire,
+            cross_before_deadline=cross_before_deadline,
+        )
 
 
 @dataclass(frozen=True)
@@ -267,10 +338,17 @@ def evidence(row: dict, policy: Policy, claim: Claim) -> Evidence:
 
 
 def target(
-    policy: Policy, book: Book, claim: Claim | None, current: datetime
+    policy: Policy,
+    book: Book,
+    claim: Claim | None,
+    current: datetime,
+    *,
+    cross_before_deadline: bool = False,
 ) -> Decimal | None:
     crossing = (
-        policy.deadline - current <= CROSS_WINDOW and book.ask <= policy.max_price
+        cross_before_deadline
+        and timedelta(0) < policy.deadline - current <= CROSS_WINDOW
+        and book.ask <= policy.max_price
     )
     if crossing and (claim is None or claim.price < book.ask):
         return book.ask
@@ -284,12 +362,22 @@ def live_enabled() -> bool:
 
 
 class Runner:
-    def __init__(self, policy: Policy, books: Books, journal: Journal, account: str):
+    def __init__(
+        self,
+        policy: Policy,
+        books: Books,
+        journal: Journal,
+        account: str,
+        *,
+        cross_before_deadline: bool = False,
+    ):
         self.stopping = False
         self.policy = policy
         self.books = books
         self.journal = journal
         self.account = account
+        self.cross_before_deadline = cross_before_deadline
+        self.working_evidence: Evidence | None = None
         self.claim: Claim | None = None
         self.qty = self.funds = self.fee = Decimal(0)
 
@@ -305,15 +393,17 @@ class Runner:
         if not live_enabled() or configured_upbit_account_ref() != self.account:
             raise ValueError("live_gate_or_account_mismatch")
 
-    def stop_reason(self) -> str | None:
+    def stop_reason(self, goal: Decimal) -> str | None:
         if self.stopping:
             return "signal"
         if (STATE / "kill").exists():
             return "kill"
         if now() >= self.policy.deadline:
             return "deadline"
+        if self.qty >= goal:
+            return "target_reached"
         if self.remaining <= 0:
-            return "filled"
+            return "budget_exhausted"
         return None
 
     async def refresh(self) -> None:
@@ -343,6 +433,7 @@ class Runner:
             uuid=claim.uuid,
             **asdict(result),
         )
+        self.working_evidence = None if terminal else result
         if terminal:
             self.qty += result.qty
             self.funds += result.funds
@@ -384,30 +475,44 @@ class Runner:
         from app.mcp_server.tooling.order_execution import _place_order_impl
         from app.services.brokers.upbit.client import (
             fetch_multiple_current_prices,
-            order_chance,
         )
 
         if confirm is not True:
             raise ValueError("confirmation_required")
         self.check_account()
-        chance = await order_chance(self.policy.market)
-        minimum = number(chance["market"]["bid"]["min_total"])
-        fee_rate = max(number(chance[key]) for key in ("bid_fee", "maker_bid_fee"))
-        if minimum <= 0 or fee_rate >= 1:
-            raise ValueError("invalid_order_chance")
-        self.journal.start(self.policy, self.account, arrival)
+        terms = await OrderTerms.read(self.policy.market)
+        self.check_account()
+        goal = terms.quantity_to_acquire(self.policy)
+        self.journal.start(
+            self.policy,
+            self.account,
+            arrival,
+            balance=terms.balance,
+            quantity_to_acquire=goal,
+            cross_before_deadline=self.cross_before_deadline,
+        )
         reason = "stopped"
         failed = False
         attempts = replacements = 0
         next_attempt = 0.0
         last_send = float("-inf")
         try:
-            while (reason := self.stop_reason()) is None:
+            while (reason := self.stop_reason(goal)) is None:
                 await self.refresh()
-                if reason := self.stop_reason():
+                if reason := self.stop_reason(goal):
                     break
                 book = await self.books.read()
-                price = target(self.policy, book, self.claim, now())
+                if book.bid > self.policy.max_price:
+                    self.journal.add("price_cap", book=asdict(book))
+                    reason = "price_cap"
+                    break
+                price = target(
+                    self.policy,
+                    book,
+                    self.claim,
+                    now(),
+                    cross_before_deadline=self.cross_before_deadline,
+                )
                 if price is None or monotonic() < max(
                     next_attempt, last_send + REPRICE_SECONDS
                 ):
@@ -451,9 +556,7 @@ class Runner:
                     continue
 
                 def order_args(price: Decimal) -> tuple[dict, Decimal]:
-                    volume = (self.remaining / ((1 + fee_rate) * price)).quantize(
-                        VOLUME_STEP, rounding=ROUND_DOWN
-                    )
+                    volume = terms.order_volume(goal - self.qty, self.remaining, price)
                     return {
                         "symbol": self.policy.market,
                         "market": "crypto",
@@ -469,8 +572,11 @@ class Runner:
                     }, volume
 
                 args, volume = order_args(price)
-                if volume * price < minimum:
-                    reason = "remaining_below_minimum"
+                if volume * price < terms.minimum:
+                    reason = (
+                        self.stop_reason(goal)
+                        or "remaining_budget_or_quantity_below_minimum"
+                    )
                     break
                 preview = await _place_order_impl(**args, dry_run=True)
                 if (
@@ -490,8 +596,11 @@ class Runner:
                     await self.cancel()
                     replacements += 1
                     args, volume = order_args(price)
-                    if volume * price < minimum:
-                        reason = "remaining_below_minimum"
+                    if volume * price < terms.minimum:
+                        reason = (
+                            self.stop_reason(goal)
+                            or "remaining_budget_or_quantity_below_minimum"
+                        )
                         break
                     preview = await _place_order_impl(**args, dry_run=True)
                 if (
@@ -507,7 +616,7 @@ class Runner:
                         reason="existing_validation_refused_after_cancel",
                     )
                     continue
-                if self.stop_reason() or not book.fresh():
+                if self.stop_reason(goal) or not book.fresh():
                     continue
 
                 key = str(uuid4())
@@ -526,7 +635,7 @@ class Runner:
                 async def fence(book: Book = book) -> None:
                     nonlocal passed, last_send
                     self.check_account()
-                    if passed or self.stop_reason() or not book.fresh():
+                    if passed or self.stop_reason(goal) or not book.fresh():
                         from app.services.brokers.kis.pre_send import (
                             PreSendFreshnessError,
                         )
@@ -564,8 +673,10 @@ class Runner:
                 await self.refresh()
         except Exception as exc:
             failed = True
-            reason = type(exc).__name__
-            self.journal.add("stopped_on_error", error=reason)
+            reason = "order_state_uncertain" if self.claim else type(exc).__name__
+            self.journal.add(
+                "stopped_on_error", reason=reason, error=type(exc).__name__
+            )
         finally:
             if self.claim is not None:
                 try:
@@ -577,15 +688,23 @@ class Runner:
                         error=type(exc).__name__,
                     )
             mid = (arrival.ask + arrival.bid) / 2
-            average = self.funds / self.qty if self.qty else None
+            observed = self.working_evidence
+            acquired = self.qty + (observed.qty if observed else 0)
+            spent = self.funds + (observed.funds if observed else 0)
+            fee = self.fee + (observed.fee if observed else 0)
+            average = spent / acquired if acquired else None
             summary = {
                 "reason": reason,
                 "failed": failed,
                 "attempts": attempts,
                 "replacements": replacements,
-                "filled_qty": self.qty,
-                "funds": self.funds,
-                "fee": self.fee,
+                "starting_balance": terms.balance,
+                "quantity_to_acquire": goal,
+                "acquired_qty": acquired,
+                "remaining_qty": max(Decimal(0), goal - acquired),
+                "quantities_final": self.claim is None,
+                "funds": spent,
+                "fee": fee,
                 "remaining_krw": None if self.claim else self.remaining,
                 "unresolved_claim": self.claim.key if self.claim else None,
                 "arrival_mid_bps": None
@@ -606,23 +725,58 @@ async def run(args: argparse.Namespace) -> int:
     if policy.max_price > arrival.ask * ASK_MULTIPLIER:
         raise ValueError("arrival_ask_cap")
     if not args.confirm:
-        price = target(policy, arrival, None, now())
+        terms = await OrderTerms.read(policy.market)
+        goal = terms.quantity_to_acquire(policy)
+        book = arrival if arrival.fresh() else await books.read(rest=True)
+        price = target(
+            policy,
+            book,
+            None,
+            now(),
+            cross_before_deadline=args.cross_before_deadline,
+        )
+        if price is not None and price == book.ask and goal:
+            from app.services.brokers.upbit.client import fetch_multiple_current_prices
+
+            last = (
+                await fetch_multiple_current_prices([policy.market], use_cache=False)
+            ).get(policy.market)
+            if last is None or price > number(last):
+                price = (
+                    book.bid if last is not None and book.bid <= number(last) else None
+                )
+        if price is not None and (not book.fresh() or not is_on_upbit_krw_tick(price)):
+            price = None
+        volume = (
+            terms.order_volume(goal, policy.total_krw, price)
+            if price is not None
+            else Decimal(0)
+        )
+        first_order = None
+        fee = Decimal(0)
+        if price is not None and volume * price >= terms.minimum:
+            fee = volume * price * terms.fee_rate
+            first_order = {
+                "side": "buy",
+                "type": "limit",
+                "price": price,
+                "volume": volume,
+            }
         print(
             encode(
                 {
                     "dry_run": True,
-                    "book": asdict(arrival),
+                    "book": asdict(book),
                     "policy": asdict(policy),
-                    "planned_limit_buy_price": price,
-                    "indicative_volume_before_fee": None
-                    if price is None
-                    else (policy.total_krw / price).quantize(
-                        VOLUME_STEP, rounding=ROUND_DOWN
-                    ),
-                    "price_on_tick": None
-                    if price is None
-                    else is_on_upbit_krw_tick(price),
-                    "max_budget_krw": policy.total_krw,
+                    "current_balance": terms.balance,
+                    "quantity_to_acquire": goal,
+                    "expected_quantity": volume if first_order else Decimal(0),
+                    "estimated_fee_krw": fee,
+                    "estimated_total_krw": volume * price + fee
+                    if first_order
+                    else Decimal(0),
+                    "first_order": first_order,
+                    "cross_before_deadline": args.cross_before_deadline,
                     "live_env_enabled": live_enabled(),
                     "killed": (STATE / "kill").exists(),
                 }
@@ -645,7 +799,13 @@ async def run(args: argparse.Namespace) -> int:
         journal = Journal(STATE / "journal.sqlite3")
         stream = asyncio.create_task(books.stream())
         try:
-            runner = Runner(policy, books, journal, account)
+            runner = Runner(
+                policy,
+                books,
+                journal,
+                account,
+                cross_before_deadline=args.cross_before_deadline,
+            )
             loop = asyncio.get_running_loop()
             for signum in (signal.SIGINT, signal.SIGTERM):
                 loop.add_signal_handler(signum, setattr, runner, "stopping", True)
@@ -668,6 +828,7 @@ def main() -> int:
     command = commands.add_parser("run")
     command.add_argument("--policy", type=Path, required=True)
     command.add_argument("--confirm", action="store_true")
+    command.add_argument("--cross-before-deadline", action="store_true")
     commands.add_parser("status")
     commands.add_parser("kill")
     args = parser.parse_args()
