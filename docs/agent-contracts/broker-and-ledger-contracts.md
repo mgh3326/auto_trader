@@ -288,6 +288,30 @@ leg를 새 심볼로 보내고(echo 검증 포함) 저널 `meta.symbol_change`�
 - **CLI**: `scripts/binance_futures_demo_smoke.py` (default-disabled, 5 modes)
 - **런북**: `docs/runbooks/binance-futures-demo-smoke.md`
 
+### Binance USD-M Demo DOGEUSDT round trip (hk 7405)
+
+운영자 결정 `decision/2026-11-29/at-hk7405-demo-scope`와 설계 세션의 exact-tag 제외 확인.
+수동 CLI `python -m scripts.binance_usdm_demo_roundtrip {preview,run,status,recover}`는
+`demo-fapi.binance.com`의 DOGEUSDT 한 종목만 사용한다. `preview`와 `status`는 읽기 전용이다.
+모든 모드는 `BINANCE_FUTURES_DEMO_ENABLED`가 정확히 `true`일 때만 동작하고, 주문 가능한
+`run`과 `recover`는 호출마다 `--confirm`이 필요하다. 스케줄러 연결은 없다.
+
+- 공용 원장의 `usdm_futures` root 중 `metadata.source == "hk7405-demo-roundtrip"`인 행만 전용 cap 1에
+  포함한다. 기존 smoke cap 1과 TREND cap 4는 이 정확한 태그만 제외하며 기존 행의 포함 조건을 유지한다.
+  같은 종목에 대한 기존 open root 차단과 공유 원자적 예약 잠금은 유지한다. TREND 상태 테이블이나
+  다른 종목의 포지션을 조회하거나 쓰지 않는다. 기존 stale-reservation reconciler도 전용 root를 해제하지 않는다.
+- 진입 전 DOGEUSDT 포지션·일반 및 조건부 미체결 0, one-way·isolated·1x를 읽어 확인한다. 설정은 읽기만 한다.
+  진입은 5초 이내 REST ask의 +20bp 이내 LIMIT IOC이며 venue minimum보다 1% 여유를 두고
+  lot step에 올림하되 지정가 명목 10 USDT를 초과하면 거부한다. 청산은 신선한 bid의 -20bp 이내
+  reduceOnly LIMIT IOC이고 원장 잔량과 동일한 브로커 잔량만 사용하며 최대 3회 시도한다.
+- 고정된 주문당 ID가 원장 claim 키다. 모든 POST 전에 claim을 커밋한다. 응답이 불명확하거나
+  프로세스가 중단되면 `recover --confirm`이 해당 ID를 조회하며 동일 claim을 다시 보내지 않는다.
+  IOC 종결 증거에서 실제 체결, 체결 평균가와 취소 잔량을 기록한다. 마지막 청산 뒤 DOGEUSDT
+  포지션과 미체결이 모두 0이어야 대사를 완료한다.
+- 주문별 `userTrades` 수량·commission을 확인하고 거래 ID별 `REALIZED_PNL`과 `COMMISSION`
+  income을 대사한다. 주문 시간 범위의 `FUNDING_FEE` 행을 기록한다. 정산 시각을 지나지 않았으면
+  `funding_not_exercised`로 기록한다. 증거가 불완전하면 기존 claim을 보존하고 종료한다.
+
 ### ROB-1474 crypto paper 수동 에피소드
 
 `app/services/mock_strategy/crypto_*`와 `scripts.mock_strategy`의 crypto venue
