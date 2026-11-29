@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -17,6 +18,45 @@ from research.orb_replay.fetch import KEY_ENV, SECRET_ENV, parse_bar
 from research.orb_replay.rules import ET
 
 ENV = {KEY_ENV: "key-sentinel", SECRET_ENV: "secret-sentinel"}
+
+
+def _registered_registry(root: Path, *, test_look: int = 1) -> Path:
+    """Build a registry fixture pinned to the checked-in replay rule source."""
+    experiments = root / "research" / "experiments"
+    manifests = experiments / "manifests"
+    manifests.mkdir(parents=True, exist_ok=True)
+    rule_hash = hashlib.sha256(
+        (Path(report.__file__).with_name("rules.py")).read_bytes()
+    ).hexdigest()
+    manifest = {"hashes": {"orb_replay_rule_sha256": rule_hash}}
+    manifest_path = manifests / "orb.json"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    canonical = json.dumps(
+        manifest, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    ).encode("utf-8")
+    manifest_hash = hashlib.sha256(canonical).hexdigest()
+    registry = {
+        "hypotheses": [
+            {
+                "id": "ORB-7197",
+                "manifest": "research/experiments/manifests/orb.json",
+                "manifest_sha256": manifest_hash,
+                "k": 1,
+                "test_looks": [
+                    {
+                        "seq": test_look,
+                        "at": "2026-11-29",
+                        "manifest_sha256": manifest_hash,
+                        "report": "research/experiments/reports/orb-look.md",
+                        "report_sha256": "0" * 64,
+                    }
+                ],
+            }
+        ]
+    }
+    registry_path = experiments / "registry.json"
+    registry_path.write_text(json.dumps(registry), encoding="utf-8")
+    return registry_path
 
 
 def _no_client() -> httpx.Client:
@@ -175,7 +215,16 @@ def test_tuning_run_writes_result_report_and_manifest(tmp_path: Path, capsys) ->
 def test_rerun_on_the_same_bars_is_byte_identical(tmp_path: Path) -> None:
     handler, _ = _handler()
     first, second = tmp_path / "a", tmp_path / "b"
-    args = ["--period", "validation", "--open-validation", "--request-pause", "0"]
+    args = [
+        "--period",
+        "validation",
+        "--open-validation",
+        "--test-look",
+        "1",
+        "--request-pause",
+        "0",
+    ]
+    registry = _registered_registry(tmp_path / "repo")
 
     assert (
         run(
@@ -183,6 +232,7 @@ def test_rerun_on_the_same_bars_is_byte_identical(tmp_path: Path) -> None:
             environ=ENV,
             client_factory=_factory(handler),
             sleep=_no_sleep,
+            registry_path=registry,
         )
         == 0
     )
@@ -192,6 +242,7 @@ def test_rerun_on_the_same_bars_is_byte_identical(tmp_path: Path) -> None:
             environ=ENV,
             client_factory=_factory(handler),
             sleep=_no_sleep,
+            registry_path=registry,
         )
         == 0
     )
@@ -207,15 +258,26 @@ def test_validation_marker_makes_a_second_run_visible(tmp_path: Path, capsys) ->
         "--period",
         "validation",
         "--open-validation",
+        "--test-look",
+        "1",
         "--out",
         str(out),
         "--request-pause",
         "0",
     ]
-
+    registry = _registered_registry(tmp_path / "repo")
     assert (
-        run(args, environ=ENV, client_factory=_factory(handler), sleep=_no_sleep) == 0
+        run(
+            args,
+            environ=ENV,
+            client_factory=_factory(handler),
+            sleep=_no_sleep,
+            registry_path=registry,
+        )
+        == 0
     )
+    original_result = (out / "result.json").read_bytes()
+
     marker = tmp_path / "validation.validation-marker.json"
     first = json.loads(marker.read_text(encoding="utf-8"))
     assert first["run_count"] == 1
@@ -223,11 +285,20 @@ def test_validation_marker_makes_a_second_run_visible(tmp_path: Path, capsys) ->
     assert "warning" not in capsys.readouterr().err
 
     assert (
-        run(args, environ=ENV, client_factory=_factory(handler), sleep=_no_sleep) == 0
+        run(
+            [*args, "--force-new-run-id"],
+            environ=ENV,
+            client_factory=_factory(handler),
+            sleep=_no_sleep,
+            registry_path=registry,
+        )
+        == 0
     )
     second = json.loads(marker.read_text(encoding="utf-8"))
     assert second["run_count"] == 2
     assert "validation run 2" in capsys.readouterr().err
+    assert (out / "result.json").read_bytes() == original_result
+    assert len([path for path in tmp_path.glob("validation-*") if path.is_dir()]) == 1
 
 
 def test_a_fetch_failure_exits_1_and_marks_the_validation_run_failed(
@@ -241,6 +312,8 @@ def test_a_fetch_failure_exits_1_and_marks_the_validation_run_failed(
             "--period",
             "validation",
             "--open-validation",
+            "--test-look",
+            "1",
             "--out",
             str(out),
             "--request-pause",
@@ -249,6 +322,7 @@ def test_a_fetch_failure_exits_1_and_marks_the_validation_run_failed(
         environ=ENV,
         client_factory=_factory(handler),
         sleep=_no_sleep,
+        registry_path=_registered_registry(tmp_path / "repo"),
     )
 
     assert code == 1
@@ -290,6 +364,175 @@ def test_outside_repo_check_refuses_the_repo_and_anything_inside_it(
         report.assert_outside_repo(tmp_path / "elsewhere", repo)
         == (tmp_path / "elsewhere").resolve()
     )
+
+
+def test_unregistered_validation_look_refuses_before_network(
+    tmp_path: Path, capsys
+) -> None:
+    registry = tmp_path / "registry.json"
+    registry.write_text('{"hypotheses": []}', encoding="utf-8")
+    code = run(
+        [
+            "--period",
+            "validation",
+            "--open-validation",
+            "--test-look",
+            "1",
+            "--out",
+            str(tmp_path / "v"),
+        ],
+        environ=ENV,
+        client_factory=_no_client,
+        sleep=_no_sleep,
+        registry_path=registry,
+    )
+    assert code == 2
+    err = capsys.readouterr().err
+    assert "no registered experiment" in err
+    assert "hashes.orb_replay_rule_sha256" in err
+    assert "seq: 1" in err
+    assert not (tmp_path / "v").exists()
+
+
+def test_validation_excluded_dates_are_exploration_and_not_fetched(
+    tmp_path: Path,
+) -> None:
+    handler, calls = _handler()
+    out = tmp_path / "validation"
+    exclude = tmp_path / "seen.txt"
+    exclude.write_text("2026-10-01\n", encoding="utf-8")
+    code = run(
+        [
+            "--period",
+            "validation",
+            "--open-validation",
+            "--test-look",
+            "1",
+            "--exclude-dates",
+            str(exclude),
+            "--out",
+            str(out),
+            "--request-pause",
+            "0",
+        ],
+        environ=ENV,
+        client_factory=_factory(handler),
+        sleep=_no_sleep,
+        registry_path=_registered_registry(tmp_path / "repo"),
+    )
+    assert code == 0
+    assert calls["n"] == 40
+    result = json.loads((out / "result.json").read_text(encoding="utf-8"))
+    manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+    markdown = (out / "report.md").read_text(encoding="utf-8")
+    assert result["sessions"] == 40
+    assert result["exploration_sessions"] == ["2026-10-01"]
+    assert "2026-10-01" not in manifest["sessions"]
+    assert manifest["exploration_sessions"] == ["2026-10-01"]
+    assert "Exploration dates (excluded from validation)" in markdown
+
+
+def test_outputs_refuse_overwrite_and_force_uses_new_directory(
+    tmp_path: Path, capsys
+) -> None:
+    handler, _ = _handler()
+    out = tmp_path / "tuning"
+    args = ["--period", "tuning", "--out", str(out), "--request-pause", "0"]
+    assert (
+        run(args, environ=ENV, client_factory=_factory(handler), sleep=_no_sleep) == 0
+    )
+    original = (out / "result.json").read_bytes()
+    assert run(args, environ=ENV, client_factory=_no_client, sleep=_no_sleep) == 2
+    assert "output already exists" in capsys.readouterr().err
+    assert (out / "result.json").read_bytes() == original
+
+    file_out = tmp_path / "existing-file"
+    file_out.write_text("preserve", encoding="utf-8")
+    assert (
+        run(
+            ["--period", "tuning", "--out", str(file_out)],
+            environ=ENV,
+            client_factory=_no_client,
+            sleep=_no_sleep,
+        )
+        == 2
+    )
+    assert file_out.read_text(encoding="utf-8") == "preserve"
+
+    code = run(
+        [*args, "--force-new-run-id"],
+        environ=ENV,
+        client_factory=_factory(handler),
+        sleep=_no_sleep,
+    )
+    assert code == 0
+    new_dirs = [path for path in tmp_path.iterdir() if path.is_dir() and path != out]
+    assert len(new_dirs) == 1
+    assert (out / "result.json").read_bytes() == original
+    assert (new_dirs[0] / "result.json").exists()
+
+
+def test_invalid_validation_marker_fails_closed_and_writer_is_atomic(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = tmp_path / "validation"
+    marker = report.marker_path(out)
+    marker.write_text("{partial", encoding="utf-8")
+    with pytest.raises(ValueError, match="unreadable or invalid"):
+        report.open_validation_marker(out)
+    assert marker.read_text(encoding="utf-8") == "{partial"
+
+    real_replace = report.os.replace
+    observed = {"temporary_exists": False}
+
+    def replace(source, destination):
+        observed["temporary_exists"] = Path(source).exists()
+        real_replace(source, destination)
+
+    monkeypatch.setattr(report.os, "replace", replace)
+    report._write_marker(marker, out.name, 1, "started")
+    assert observed["temporary_exists"]
+    saved = json.loads(marker.read_text(encoding="utf-8"))
+    assert saved["run_count"] == 1
+    original = marker.read_bytes()
+
+    def fail_replace(source, destination):
+        raise OSError("simulated rename failure")
+
+    monkeypatch.setattr(report.os, "replace", fail_replace)
+    with pytest.raises(OSError, match="simulated rename failure"):
+        report._write_marker(marker, out.name, 2, "completed")
+    assert marker.read_bytes() == original
+    assert not list(tmp_path.glob(f".{marker.name}.*"))
+
+
+def test_unreadable_validation_marker_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = tmp_path / "validation"
+    marker = report.marker_path(out)
+    marker.write_text(
+        json.dumps(
+            {
+                "schema": report.MARKER_SCHEMA,
+                "output": out.name,
+                "run_count": 1,
+                "status": "completed",
+                "updated_at": "2026-11-29T00:00:00+00:00",
+            }
+        ),
+        encoding="utf-8",
+    )
+    read_text = Path.read_text
+
+    def unreadable(path: Path, *args, **kwargs):
+        if path == marker:
+            raise PermissionError("denied")
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", unreadable)
+    with pytest.raises(ValueError, match="unreadable or invalid"):
+        report.open_validation_marker(out)
 
 
 def test_bar_parser_is_used_by_the_fake_transport_shape() -> None:
