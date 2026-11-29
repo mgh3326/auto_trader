@@ -48,7 +48,7 @@ class FakeSession:
 def test_snapshot_insert_is_on_conflict_do_nothing_and_returns_id() -> None:
     stmt = (
         pg_insert(FnguideSnapshot)
-        .values(symbol="005930", page="Consensus")
+        .values(symbol="724900", page="Consensus")
         .on_conflict_do_nothing(constraint="uq_fnguide_snapshots_symbol_page_date")
         .returning(FnguideSnapshot.id)
     )
@@ -63,7 +63,7 @@ def test_snapshot_insert_is_on_conflict_do_nothing_and_returns_id() -> None:
 @pytest.mark.asyncio
 async def test_first_write_inserts_snapshot_values_and_reports() -> None:
     session = FakeSession()
-    parsed = parse_fixture("005930_consensus.html", symbol="005930")
+    parsed = parse_fixture("724900_consensus.html", symbol="724900")
 
     outcome = await FnguideSnapshotWriter(session).write_page(parsed)
 
@@ -77,7 +77,7 @@ async def test_first_write_inserts_snapshot_values_and_reports() -> None:
 @pytest.mark.asyncio
 async def test_same_day_rerun_writes_zero_new_rows() -> None:
     session = FakeSession()
-    parsed = parse_fixture("005930_consensus.html", symbol="005930")
+    parsed = parse_fixture("724900_consensus.html", symbol="724900")
     writer = FnguideSnapshotWriter(session)
 
     await writer.write_page(parsed)
@@ -93,7 +93,7 @@ async def test_same_day_rerun_writes_zero_new_rows() -> None:
 @pytest.mark.asyncio
 async def test_no_values_page_is_stored_with_its_reason() -> None:
     session = FakeSession()
-    parsed = parse_fixture("028300_consensus.html", symbol="028300")
+    parsed = parse_fixture("724902_consensus.html", symbol="724902")
 
     outcome = await FnguideSnapshotWriter(session).write_page(parsed)
 

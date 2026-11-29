@@ -579,6 +579,7 @@ tests/test_stock_detail_orders.py
 tests/test_strategy_events_import_safety.py
 tests/test_symbol_analysis_authority.py
 tests/test_symbol_analysis_derived.py
+tests/test_synthetic_fixture_markers.py
 tests/test_t1175_ledger_quarantine_migration.py
 tests/test_taskiq_broker.py
 tests/test_toss_consumer_transport.py

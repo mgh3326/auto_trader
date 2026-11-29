@@ -98,11 +98,7 @@ class TestTvscreenerSchemaContract:
         feed_sources = sorted({a.feed_source for a in request.articles})
         assert all(fs.startswith("http_tvscreener_news_") for fs in feed_sources)
         # publisher → source mapping per app/schemas/news.py
-        assert {a.source for a in request.articles} >= {
-            "Dow Jones Newswires",
-            "Reuters",
-            "CoinDesk",
-        }
+        assert {a.source for a in request.articles} == {"Synthetic Publisher"}
 
     def test_news_bulk_ingest_request_preserves_raw_metadata(self):
         from app.schemas.news import NewsBulkIngestRequest
@@ -199,12 +195,16 @@ class TestTvscreenerServiceContract:
             "http_tvscreener_news_crypto",
         }
         rel_keys = {(r.market, r.symbol) for r in relations}
-        assert ("kr", "005930") in rel_keys
-        assert ("us", "AAPL") in rel_keys
-        assert ("crypto", "BTCUSDT") in rel_keys
+        assert ("kr", "724900") in rel_keys
+        assert ("us", "SYN1A") in rel_keys
+        assert ("crypto", "SYNTHUSDT") in rel_keys
         assert not any(market == "uk" for market, _ in rel_keys)
         assert {r.source for r in relations} == {"tv_related_symbol"}
         assert run is not None and run.inserted_count == 5
+        no_relation_titles = {"가상 LSE 단독 기사", "가상 무종목 기사"}
+        no_relation_ids = {a.id for a in articles if a.title in no_relation_titles}
+        assert len(no_relation_ids) == 2
+        assert not any(r.article_id in no_relation_ids for r in relations)
 
     @pytest.mark.integration
     def test_bulk_ingest_is_idempotent_by_run_uuid(self):
@@ -272,6 +272,30 @@ class TestParseTradingviewSymbol:
 
 @pytest.mark.unit
 class TestTvscreenerCandidateFallback:
+    def test_synthetic_fixture_unsupported_and_empty_symbol_cases_create_no_relations(
+        self,
+    ):
+        from app.schemas.news import NewsBulkIngestRequest
+        from app.services.news_payload_normalizer import (
+            _related_symbol_values_from_ingestor_payload,
+        )
+
+        articles = NewsBulkIngestRequest.model_validate(_load_fixture()).articles
+        unsupported, empty = articles[3:5]
+
+        assert (
+            _related_symbol_values_from_ingestor_payload(
+                article_id=42, article_data=unsupported
+            )
+            == []
+        )
+        assert (
+            _related_symbol_values_from_ingestor_payload(
+                article_id=43, article_data=empty
+            )
+            == []
+        )
+
     def test_falls_back_to_tv_related_symbols_when_stock_candidates_missing(self):
         from app.schemas.news import NewsBulkIngestRequest
         from app.services.news_payload_normalizer import (

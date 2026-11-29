@@ -41,7 +41,8 @@ FIXTURE = json.loads(
     (ROOT / "tests/fixtures/alpaca_paper_crypto_fee_activities.json").read_text()
 )
 BUY = FIXTURE["observed_btc_buy"]
-TODAY = date(2026, 11, 29)
+# Past PENDING_FEE_DAYS of the 2026-11-28 fills, so a matching fee is final (hk 7225).
+TODAY = date(2026, 12, 1)
 
 
 def fill(**changes) -> Fill:
@@ -210,6 +211,26 @@ async def test_documented_json_through_the_real_broker_service_books_the_fee():
     assert report["items"][0]["write"] == "booked"
     assert ledger.rows[1].fee_amount == Decimal("0.000001751")
     assert {method for method, _ in transport.requests} == {"GET"}
+
+
+@pytest.mark.asyncio
+async def test_a_matching_fee_inside_the_posting_window_stays_pending():
+    # hk 7225: a sum that matches a valid rate can still be a partial posting, so
+    # inside PENDING_FEE_DAYS of the fill day it is recorded as pending, not booked.
+    transport = DocumentedTransport()
+    broker = AlpacaPaperBrokerService(
+        transport=transport,
+        settings=AlpacaPaperSettings(
+            api_key="pk-test", api_secret="sk-test", base_url=PAPER_TRADING_BASE_URL
+        ),
+    )
+    ledger = Ledger(ledger_row(1))
+    report = await AlpacaPaperCryptoFeeBackfill(ledger, broker).run(
+        commit=True, today=date(2026, 11, 29)
+    )
+    assert report["items"][0]["write"] == "pending_recorded"
+    assert report["items"][0]["reason"] == "fee_pending_eod"
+    assert ledger.rows[1].fee_amount is None
 
 
 def ledger_row(ledger_id: int, **changes) -> SimpleNamespace:

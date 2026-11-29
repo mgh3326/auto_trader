@@ -993,6 +993,22 @@ api.upbit.com market/all·candles/days) 밖의 URL 을 소켓 전에 거부한�
   경계(2025-01-01)로 exploration/holdout 분리.
 - **테스트**: `tests/research/crypto_universe/`. 런북 대신 `research/crypto_universe/README.md`.
 
+### Binance public archive research reader (hk 7259)
+
+`research.binance_archive`는 수동 공개 데이터 다운로드와 1분봉 reader다. `app/`, DB,
+브로커·계좌·자격증명·스케줄러에 연결하지 않는다. `research.crypto_universe.public_http`
+의 `check_url`/`make_urllib_fetch`를 공유하며 허용 호스트는 `data.binance.vision`뿐이다.
+허용 경로는 Spot monthly/daily klines, Spot monthly `aggTrades`, USD-M monthly
+`fundingRate` 아카이브이며 검사 후에만 소켓을 연다. 인증 헤더나 redirect는 없다.
+
+- **CLI**: `uv run python -m research.binance_archive fetch --root DIR --symbols BTCUSDT,ETHUSDT --from YYYY-MM --to YYYY-MM --kinds klines_1m,aggTrades,fundingRate`.
+  이전 달은 월별 ZIP, 현재 달 1분봉은 날짜별 ZIP을 가져온다. 월별 게시 대기 중인
+  현재/가장 최근 월의 `aggTrades`·`fundingRate`는 `deferred`로 보고한다. 최신 완료 월의
+  1분봉 월별 ZIP이 아직 없으면 일별 ZIP으로 대체한다.
+- **검증·게시**: 각 원본 `.CHECKSUM`의 SHA-256이 정확히 일치해야 한다. ZIP은 같은 파일시스템의 임시 파일에 완전히 쓴 뒤 no-replace hard link로 게시하므로 부분 다운로드가 최종 경로에 나타나지 않는다. `<root>/binance/<kind>/<symbol>/<YYYY-MM>.zip`은 write-once이며 현재 달의 일별 1분봉은 `<YYYY-MM-DD>.zip`을 쓴다. `<root>/binance/manifest.jsonl`은 URL·SHA-256·바이트 수·가능한 경우 행 수·수집 시각을 추가만 한다. root는 git checkout 밖이어야 한다. flock으로 동시 실행을 직렬화하고 manifest가 있는 재실행은 기존 파일을 다시 받지 않는다. 중단으로 마지막 JSONL 행이 잘렸으면 다음 append가 줄 경계를 복구해 torn fragment와 새 레코드를 별도 줄로 둔다.
+- **Reader**: `read_klines_1m(root, symbol, start, end)`는 요청 범위와 겹치는 월/일 shard만 manifest SHA-256 확인 후 읽고, CSV를 순회하며 `[start, end)` UTC 봉만 구성한다. timestamp는 `crypto_universe`와 같은 기준(`10^14` 미만 ms, 이상 µs)으로 해석하며 open time, OHLCV, quote volume, trade count를 낸다. 잘못된 manifest hash는 읽기를 거부한다.
+- **범위 밖**: 공개하지 않은 Binance 호스트·다른 경로, 현물/선물 주문 또는 인증 API, 기존 `crypto_universe` 산출물 변경, scheduler 연결. 테스트는 `tests/research/binance_archive/`의 합성 ZIP fixture만 사용하고 네트워크에 접속하지 않는다.
+
 ### 실험 레지스트리·manifest·heartbeat (ROB-1429)
 
 전략 실험(백테스트·부스팅 베이스라인·TFT 도전자·forward shadow)은 테스트 데이터를 읽기 전에
@@ -1476,6 +1492,17 @@ DELL·URBN 이 프리마켓(04:xx ET) 급락 목록에 있었지만 그 세션�
 - **쓰기**: 두 표의 유일한 writer 는 `writer.py`, `ON CONFLICT DO NOTHING` 삽입뿐이라 재실행은 첫 수신 시각과 값을 바꾸지 않는다. 어떤 live·mock 체결 표와도 분리돼 있고 그 표를 읽거나 쓰지 않는다. 마이그레이션 `20261125_hk6036_upbit_shadow`(추가형, `at_app` 조건부 GRANT SELECT·INSERT·schema USAGE, downgrade 는 행이 있으면 거부).
 - **실행**: 기본은 드라이런(DB 접근 0, 후보·가상 행 출력), `--commit` 만 쓴다. `--catchup-bars`(기본 4, 최대 96), `--markets`. 시장 하나의 실패는 `errors` 에 남기고 계속하며 종료 코드 1. 실계좌·전략·게이트 변경 없음.
 - **테스트**: `tests/services/upbit_intraday_shadow/`(2026-11-25 BTC·XRP·SAHARA 녹화 봉 재생, 터치=진입 아님, 동결 해시), `tests/test_hk6036_upbit_shadow_migration_db.py`(DB 부분은 CI), `tests/scripts/test_dagu_upbit_intraday_shadow_dag.py`. 이미지에는 `research/upbit_intraday` 의 규칙·fetch·선택 파일과 `research/crypto_universe/public_http.py` 만 더 싣는다.
+
+### Upbit 15분 squeeze forward shadow recorder (hk 7246)
+
+`app/services/upbit_squeeze_shadow/` 와 `scripts.upbit_squeeze_shadow` 는 `public.crypto_candles_1m`에서 UTC 경계 15분 OHLC를 만들고, 사전등록된 KRW-BTC 질문의 전향 관측만 기록한다. Upbit 는 체결 없는 분의 캔들을 만들지 않으므로 15개 분 캔들이 모두 있을 때만 완전봉이다. 결손은 UNKNOWN 이며 0봉으로 보거나 채우지 않는다. 주문·제안·승인·체결·알림 경로가 없고, `deploy/dagu/at-upbit-squeeze-shadow/`는 미등록 복사본이다.
+
+- **고정 규칙**: BB(20,2)는 종가 SMA20 ± 모집단 표준편차 2배, KC(EMA20, 1.5×Wilder ATR20)는 종가 EMA20 ± ATR 1.5배다. EMA와 ATR은 첫 20개 유효 값의 단순 평균으로 시드하고 TR에는 전봉 종가 갭을 포함한다. 완전봉 100개 연속 warmup 이전, 입력 결손 이후 재워밍 중, 또는 불완전 15분봉은 UNKNOWN 이다. BB 양 밴드가 KC 안에 엄격히 들어가면 ON, 나머지 계산 가능한 상태는 OFF다. 이벤트는 두 인접 상태가 알려진 ON→OFF 한 건이며 방향 신호가 아니다.
+- **기록 형태**: `research.upbit_squeeze_shadow_bars`는 매 닫힌 봉의 UTC open/close, 계산 최초 시각 `first_received_at`, ON/OFF/UNKNOWN 및 사유, 정확한 decimal 문자열로 전달되는 BB/KC, release 여부, 직전 60분 실현분산(매칭용)을 저장한다. first-seen UNKNOWN verdict는 후속 캔들 도착으로 바뀌지 않는다. `research.upbit_squeeze_shadow_outcomes`는 eligible 행의 봉 마감 뒤 60분 제곱 로그수익률 합을 한 번 기록하고, 향후 60개 분 중 하나라도 빠지면 값은 NULL, `missing_reason='missing_minutes'`다. 독립적인 사후 출처 확인은 `research.upbit_squeeze_shadow_source_checks`에 `checked_at`, 분 존재 여부(출처/저장소), `source_no_trade` 또는 `collection_miss`로 별도 append하며 최초 verdict를 수정하지 않는다. recorder 실행 중 Upbit 조회는 금지다.
+- **사전등록**: `HK-7246-upbit-squeeze`는 sealed, `k=0`이다. 관측은 첫 배포일부터 시작하고 고정 종료일은 2027-01-24로 연장하지 않는다(등록 허용 경계 2026-11-29). 사전 질문은 KRW-BTC에서 release 이후 60분 실현분산이 같은 UTC 요일·UTC 시각·직전 실현분산 quintile의 대조군보다 큰지다. 고정 종료 시점까지 배포 후 8주 또는 30개 이벤트가 부족하면 `INSUFFICIENT_SAMPLE`로 닫고 열람·연장하지 않는다. 한쪽 97.5% 구간의 하한이 0보다 크면 지원, 상한이 0보다 작으면 미지원, 그 외는 불확정이다. 창의 UNKNOWN 15분봉 비율이 5%를 넘으면 판정 보류다. ETH/XRP 기록은 탐색용이고 가설 판정에서 제외한다. 결과가 지지되어도 방향이나 순수익 주장이 되지 않는다.
+- **쓰기**: bars/outcomes/source-checks writer는 `writer.py`다. collector는 성공한 시장별 1분 커버리지 receipt를 캔들 행과 같은 트랜잭션으로 append하며 recorder는 이를 경계로 삼는다. bars/outcomes/source-checks는 append-only이며 UPDATE·DELETE·TRUNCATE를 거부하고 `at_app`은 조건부 SELECT·INSERT만 받는다. CLI는 행 수·release·분산·시각을 출력하지 않고 운영 상태만 내보낸다. 기본 dry-run, `--commit`만 append하며 `--markets` 기본값은 KRW-BTC/ETH/XRP다.
+- **Dagu**: 매시 1·16·31·46분(24/7, UTC 정렬 15분 마감 1분 후) 실행 복사본을 둔다. 이 PR은 DAG 등록·설치, 운영 데이터 조회, 마이그레이션 적용을 하지 않는다.
+- **테스트**: pure minute fixture의 완전성·warmup·전환·결손 RV·decimal 및 BTC candle→state→release→60분 outcome end-to-end, writer 멱등 SQL, 경계 import, migration shape, registry lint, DAG 복사본 검사를 둔다. DB 왕복은 CI다.
 
 ### Upbit 원화 1분봉 저장소 수집기 (hk 6701)
 

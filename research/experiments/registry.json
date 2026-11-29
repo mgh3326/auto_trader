@@ -270,6 +270,23 @@
       "test_looks": []
     },
     {
+      "id": "HK-7246-upbit-squeeze",
+      "title": "Upbit KRW-BTC 15m squeeze release and next-hour realized variance",
+      "tracker": "HK-7246",
+      "markets": [
+        "crypto"
+      ],
+      "status": "sealed",
+      "registered_at": "2026-11-29",
+      "manifest": "research/experiments/manifests/hk-7246-upbit-squeeze.json",
+      "manifest_sha256": "4494ab88c66ab50823afd52ff1a83fd80ddc85985d91b475d6bc71ed177a33f1",
+      "previous_manifest_sha256": [
+        "8bd02a67ce244138469dc90c8a50cf49cb58a561d4a0442f3ba9a64e5c0bd3b5"
+      ],
+      "k": 0,
+      "test_looks": []
+    },
+    {
       "id": "HK-7245-ORB",
       "title": "ORB H1/H2 daily-capital comparison for QQQ and NVDA",
       "tracker": "hk 7245",

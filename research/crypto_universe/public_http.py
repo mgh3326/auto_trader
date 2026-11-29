@@ -24,7 +24,12 @@ from dataclasses import dataclass
 # the whole path exactly.
 ALLOWED_ENDPOINTS: dict[str, tuple[str, ...]] = {
     # Binance public data archive (static zip files) and its S3 key listing.
-    "data.binance.vision": ("/data/spot/",),
+    "data.binance.vision": (
+        "/data/spot/monthly/klines/",
+        "/data/spot/daily/klines/",
+        "/data/spot/monthly/aggTrades/",
+        "/data/futures/um/monthly/fundingRate/",
+    ),
     "s3-ap-northeast-1.amazonaws.com": ("/data.binance.vision",),
     # Binance public market-data mirror (no trading endpoints exist there).
     "data-api.binance.vision": ("/api/v3/exchangeInfo",),

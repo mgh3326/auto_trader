@@ -85,10 +85,10 @@ async def test_build_investor_flow_snapshots_warns_and_skips_empty_or_invalid_ro
 @pytest.mark.unit
 def test_403550_naver_fixture_loads_and_has_expected_shape():
     fixture = json.loads((_FIXTURE_DIR / "403550_naver_sample.json").read_text())
-    assert fixture["symbol"] == "403550"
+    assert fixture["symbol"] == "724900"
     assert fixture["source"] == "naver_finance"
     payloads = fixture["rows"]
     assert len(payloads) == 10
-    assert payloads[0]["date"] == "2026-05-12"
+    assert payloads[0]["date"] == "2026-05-20"
     assert isinstance(payloads[0]["foreign_net"], int)
     assert isinstance(payloads[0]["institutional_net"], int)

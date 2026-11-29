@@ -171,19 +171,22 @@ def test_non_object_response_is_an_error_not_an_ack():
         place(Bad())
 
 
-def test_an_http_500_body_with_a_numeric_code_is_not_a_rejection():
-    # The shared parser hands an HTTP 500 JSON body on without its status.
-    body = {"rt_cd": "1", "msg_cd": 50000000, "msg1": "internal error"}
+@pytest.mark.parametrize("msg_cd", [50000000, "50000000"])
+def test_an_http_500_body_is_not_a_rejection(msg_cd):
+    body = {"rt_cd": "1", "msg_cd": msg_cd, "msg1": "internal error"}
 
     class ServerError(Parent):
         async def _request_with_rate_limit(self, *args, **kwargs):
+            response = httpx.Response(500, json=body)
+            kwargs["send_outcome"].record_response_protocol(
+                response=response, endpoint_url=args[1], response_body=body
+            )
             data, _ = BaseKISClient._parse_kis_response(
-                self, httpx.Response(500, json=body), kwargs["api_name"]
+                self, response, kwargs["api_name"]
             )
             return data
 
     response = place(ServerError())
-    assert response == body
     assert classify_response(response) == ("uncertain", None)
 
 

@@ -1,51 +1,73 @@
 {
-  "_note": "Recorded counts from one live, read-only TradingView scanner probe run locally on 2026-11-29 for hk 7205 (tvscreener 0.8.2). Public market data only; no account, broker or database data. Counts are non-null values per requested field; sample rows are public tickers.",
-  "library": "tvscreener 0.8.2",
+  "_note": "Synthetic scanner counts and sample rows for parser contract coverage.",
+  "library": "tvscreener synthetic-shape fixture",
   "kr_stock_screener": {
     "market": "KOREA",
-    "rows": 4000,
+    "rows": 40,
     "requested_fields_non_null": {
       "DIVIDEND_YIELD_FORWARD (dividend_yield_forward, deprecated)": 0,
-      "DIVIDENDS_YIELD_CURRENT (dividend_yield_current)": 2680,
-      "DIVIDENDS_YIELD (dividend_yield)": 2172,
-      "DIVIDENDS_YIELD_FY (dividends_yield_fy)": 2635,
-      "DIVIDENDS_YIELD_FQ (dividends_yield_fq)": 1284
+      "DIVIDENDS_YIELD_CURRENT (dividend_yield_current)": 30,
+      "DIVIDENDS_YIELD (dividend_yield)": 22,
+      "DIVIDENDS_YIELD_FY (dividends_yield_fy)": 20,
+      "DIVIDENDS_YIELD_FQ (dividends_yield_fq)": 15
     },
     "sample_rows": [
-      {"symbol": "KRX:005930", "dividend_yield": 0.9424902289223898, "dividend_yield_current": 0.94249022892239, "dividend_yield_forward": null},
-      {"symbol": "KRX:000660", "dividend_yield": 1.1373873873873874, "dividend_yield_current": 0.27027027027027, "dividend_yield_forward": null}
+      {
+        "symbol": "KRX:724900",
+        "dividend_yield": 0.025,
+        "dividend_yield_current": 0.03,
+        "dividend_yield_forward": null
+      },
+      {
+        "symbol": "KRX:724901",
+        "dividend_yield": 0.018,
+        "dividend_yield_current": 0.02,
+        "dividend_yield_forward": null
+      }
     ]
   },
   "crypto_pair_screener": {
     "exchange_filter": "UPBIT",
-    "rows": 300,
+    "rows": 6,
     "requested_fields_non_null": {
       "MARKET_CAP (market_cap, deprecated)": 0,
-      "MARKET_CAPITALIZATION (market_capitalization)": 7,
-      "FULLY_DILUTED_MARKET_CAP (fully_diluted_market_cap)": 7,
-      "VOLUME_24H_IN_USD (volume_24h_in_usd)": 300
+      "MARKET_CAPITALIZATION (market_capitalization)": 2,
+      "FULLY_DILUTED_MARKET_CAP (fully_diluted_market_cap)": 2,
+      "VOLUME_24H_IN_USD (volume_24h_in_usd)": 6
     }
   },
   "coin_screener": {
-    "rows": 2000,
+    "rows": 50,
     "requested_fields_non_null": {
       "MARKET_CAP (market_cap, deprecated)": 0,
-      "MARKET_CAP_CALC (market_cap_calc)": 1958,
-      "MARKET_CAP_DILUTED_CALC (market_cap_diluted_calc)": 1972,
-      "TOTAL_VALUE_TRADED (total_value_traded)": 1922
+      "MARKET_CAP_CALC (market_cap_calc)": 40,
+      "MARKET_CAP_DILUTED_CALC (market_cap_diluted_calc)": 38,
+      "TOTAL_VALUE_TRADED (total_value_traded)": 45
     },
     "top_200_by_total_value_traded": {
-      "market_cap_calc_non_null": 200
+      "market_cap_calc_non_null": 20
     },
     "sample_rows": [
-      {"symbol": "CRYPTO:BTCUSD", "name": "BTCUSD", "market_cap_calc": 1193147659343.25},
-      {"symbol": "CRYPTO:ETHUSD", "name": "ETHUSD", "market_cap_calc": 201178146845.7767},
-      {"symbol": "CRYPTO:ARKUSD", "name": "ARKUSD", "market_cap_calc": 25246416.550619997}
+      {
+        "symbol": "CRYPTO:SYN1USD",
+        "name": "SYN1USD",
+        "market_cap_calc": 1251000
+      },
+      {
+        "symbol": "CRYPTO:SYN2USD",
+        "name": "SYN2USD",
+        "market_cap_calc": 1252000
+      },
+      {
+        "symbol": "CRYPTO:SYN3USD",
+        "name": "SYN3USD",
+        "market_cap_calc": 1253000
+      }
     ]
   },
   "conclusions": {
-    "kr_dividend_yield": "DIVIDEND_YIELD_FORWARD returns no value; DIVIDENDS_YIELD_CURRENT returns the most rows (2680 of 4000). The writers request DIVIDENDS_YIELD_CURRENT.",
-    "crypto_market_cap": "CryptoField MARKET_CAP is deprecated and empty; the CryptoScreener pair-level market-cap fields are almost empty for Upbit pairs (7 of 300). The coin market cap comes from CoinField.MARKET_CAP_CALC in CoinScreener (1958 of 2000; 200 of 200 for the top coins by traded value), joined to Upbit KRW bases.",
-    "crypto_trade_amount": "CryptoField VALUE_TRADED is deprecated and empty; VOLUME_24H_IN_USD returns all 300 rows and is the TradingView sort key. The trade amount stays the live Upbit ticker value."
+    "kr_dividend_yield": "The deprecated forward-yield field is empty in this synthetic sample; the current-yield field has values.",
+    "crypto_market_cap": "The deprecated pair market-cap field is empty; supported pair-level and coin-level fields preserve their separate shapes.",
+    "crypto_trade_amount": "The deprecated value-traded field is empty; the 24-hour USD volume field is populated."
   }
 }

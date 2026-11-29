@@ -12,7 +12,7 @@ from tests.services.fnguide_consensus._helpers import OBSERVED, parse_fixture
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
 
-SYMBOLS = ("005930", "028300")
+SYMBOLS = ("724900", "724902")
 
 
 async def _clean(session) -> None:
@@ -39,7 +39,7 @@ async def _count(session, model) -> int:
 async def test_same_day_rerun_keeps_every_row_count(db_session) -> None:
     await _clean(db_session)
     writer = FnguideSnapshotWriter(db_session)
-    parsed = parse_fixture("005930_consensus.html", symbol="005930")
+    parsed = parse_fixture("724900_consensus.html", symbol="724900")
 
     first = await writer.write_page(parsed)
     await db_session.commit()
@@ -62,11 +62,11 @@ async def test_same_day_rerun_keeps_every_row_count(db_session) -> None:
 
 async def test_no_values_snapshot_round_trips_with_its_reason(db_session) -> None:
     await _clean(db_session)
-    parsed = parse_fixture("028300_consensus.html", symbol="028300")
+    parsed = parse_fixture("724902_consensus.html", symbol="724902")
     await FnguideSnapshotWriter(db_session).write_page(parsed)
     await db_session.commit()
 
-    view = await read_latest_consensus(db_session, "028300")
+    view = await read_latest_consensus(db_session, "724902")
     assert view is not None
     assert view["reason"] == "all_consensus_values_null"
     assert view["items"] == []
@@ -75,14 +75,14 @@ async def test_no_values_snapshot_round_trips_with_its_reason(db_session) -> Non
 
 async def test_read_returns_target_price_revision(db_session) -> None:
     await _clean(db_session)
-    parsed = parse_fixture("005930_consensus.html", symbol="005930")
+    parsed = parse_fixture("724900_consensus.html", symbol="724900")
     await FnguideSnapshotWriter(db_session).write_page(parsed)
     await db_session.commit()
 
-    view = await read_latest_consensus(db_session, "005930")
+    view = await read_latest_consensus(db_session, "724900")
     assert view is not None
     target = view["revision"]["목표주가"]
-    assert target["current"]["value"] == "458181.82"
+    assert target["current"]["value"] == "12345.67"
     assert {e["column_key"] for e in target["vs_earlier"]} == {
         "VAL2",
         "VAL3",

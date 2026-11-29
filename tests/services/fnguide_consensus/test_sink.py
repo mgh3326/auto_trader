@@ -66,7 +66,7 @@ async def test_transient_error_is_retried_then_written() -> None:
     writer = FakeWriter([_transient(), None])
     sink = cli.build_page_sink(FakeSession(), writer, written, errors, sleep=_no_sleep)
 
-    await sink(parse_fixture("005930_consensus.html", symbol="005930"))
+    await sink(parse_fixture("724900_consensus.html", symbol="724900"))
 
     assert errors == []
     assert len(written) == 1
@@ -80,7 +80,7 @@ async def test_integrity_error_is_recorded_at_once_and_not_retried() -> None:
     writer = FakeWriter([_integrity()])
     sink = cli.build_page_sink(FakeSession(), writer, written, errors, sleep=_no_sleep)
 
-    await sink(parse_fixture("005930_consensus.html", symbol="005930"))
+    await sink(parse_fixture("724900_consensus.html", symbol="724900"))
 
     assert written == []
     assert errors[0]["kind"] == "IntegrityError"
@@ -96,7 +96,7 @@ async def test_transient_error_gives_up_after_the_retry_budget() -> None:
         FakeSession(), writer, written, errors, retries=2, sleep=_no_sleep
     )
 
-    await sink(parse_fixture("005930_consensus.html", symbol="005930"))
+    await sink(parse_fixture("724900_consensus.html", symbol="724900"))
 
     assert written == []
     assert errors[0]["attempts"] == 3
@@ -110,7 +110,7 @@ async def test_consecutive_failures_abort_the_run() -> None:
     sink = cli.build_page_sink(
         FakeSession(), writer, written, errors, failure_limit=5, sleep=_no_sleep
     )
-    parsed = parse_fixture("005930_consensus.html", symbol="005930")
+    parsed = parse_fixture("724900_consensus.html", symbol="724900")
 
     for _ in range(4):
         await sink(parsed)
@@ -126,7 +126,7 @@ async def test_a_success_resets_the_consecutive_failure_count() -> None:
     sink = cli.build_page_sink(
         FakeSession(), writer, written, errors, failure_limit=3, sleep=_no_sleep
     )
-    parsed = parse_fixture("005930_consensus.html", symbol="005930")
+    parsed = parse_fixture("724900_consensus.html", symbol="724900")
 
     for _ in range(5):
         await sink(parsed)  # never three in a row, so no abort
@@ -172,10 +172,10 @@ class FakeUniverseSession:
 async def test_universe_keeps_six_digit_codes_and_counts_the_rest() -> None:
     from app.services.fnguide_consensus.universe import load_kr_stock_symbols
 
-    session = FakeUniverseSession(["000660", "005930"], 3)
+    session = FakeUniverseSession(["724901", "724900"], 3)
     loaded = await load_kr_stock_symbols(session)
 
-    assert loaded.symbols == ["000660", "005930"]
+    assert loaded.symbols == ["724901", "724900"]
     assert loaded.excluded_non_numeric == 3
     assert "^[0-9]{6}$" in session.statements[0]
     assert "NOT (kr_symbol_universe.symbol ~ '^[0-9]{6}$')" in session.statements[1]

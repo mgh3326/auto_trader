@@ -76,7 +76,7 @@ paper endpoint·예상 계정 검증·기본 비활성·호출별 confirm은 유
 
 **수량·가격 정밀도 (hk 7195)**: `requested_qty`, `requested_price`, `filled_qty`, `filled_avg_price`, `qty_delta`는 `Numeric(38, 18)`이다(마이그레이션 `20261129_hk7195_alpaca_qty_scale`, 추가형; 이전 `Numeric(20, 8)`은 Alpaca 암호화폐의 9자리 소수를 잘랐다 — 2026-11-29 페이퍼 매도 0.000698249 BTC가 0.00069825로 저장됨). `requested_notional`은 금액이라 `Numeric(20, 4)`로 그대로다. 쓰는 경로(`claim_submit`·`record_submit`·`record_status`·`record_close`·`record_final_reconcile`과 그 호출자 — 주문 응용 계층의 preview, 재대사 서비스의 `_book_transition`)는 브로커 값을 `Decimal(str(...))`로만 받아 정확한 십진 문자열로 저장하며 float을 거치지 않는다. 체결 판정의 수량 비교도 Decimal이다. 이전에 잘린 행은 저장된 그대로 두며 소급 보정하지 않는다. downgrade는 이 다섯 열에 8자리를 넘는 값이나 `Numeric(20, 8)`이 담을 수 없는 크기의 행이 하나라도 있으면 거부한다.
 
-**Alpaca paper crypto 청산 수량 (hk 6784; 2026-11-27 범위)**: 청산 크기는 proven `net_received_qty`가 있으면 사용하고, 없으면 `floor_to_increment(gross_filled_qty * (1 - 0.0025))`로 보수적으로 계산한다. `qty_available`은 주문 전송 상한이다. 가용량이 wanted 수량보다 작으면 그 실행에서는 주문을 보내지 않고 `broker_qty_unavailable`을 보고한다. episode 잔량은 계좌 가용량으로 덮어쓰지 않으며, proven sell fills만 잔량에서 차감한다. 같은 실행에서 생성되거나 재개한 leg도 기존 처리 규칙을 따른다. 수수료 귀속·ledger fee writes/backfill과 fee-derived net P&L은 아래 hk 6890 항목이 소유하며, 이 청산 크기 규칙(보수적 0.25%)은 수수료 증거로 바뀌지 않는다.
+**Alpaca paper crypto 청산 수량 (hk 6784, hk 7225)**: 청산 크기는 증거 우선이다. 우선 브로커가 반환한 episode별 `held_qty`를 쓰고, 없으면 entry journal meta의 `net_received_qty`를 hk 6890의 `booked_fee_is_consistent`로 같은 fill·base-asset fee와 대조해 검증된 경우 사용한다. 열린 terminal buy에도 `close_due`가 hk 6890 matcher를 fee-feed에 적용하고, 확인된 fee meta는 기존 `record_fee_evidence` 경로로 기록한다. 둘 다 없으면 새 매도 전송 상한으로만 `floor_to_increment(gross_filled_qty * (1 - 0.0025)) - max(quantity_increment, BASE_FEE_SLACK)`를 계산하고 다시 venue increment에 내림한다. 이 하한은 episode의 총 보유량이나 종료 증거가 아니다: 그 상한만 팔았더라도 episode는 열린 상태로 두고 `net_received_unproven / receipt_evidence_required_to_close`를 반환한다. 기존 proven sell fills가 추정 전송 상한을 넘으면 이를 보존하고 새 주문 없이 같은 명시 사유로 막는다. 이후 정확한 fee 증거가 생기면 그 `net_received_qty`에서 proven sell fills를 빼 실제 잔량을 재계산한다. 정확한 net이 sell fills보다 작으면 `exit_attribution_conflict`이며 새 주문을 보내지 않는다. Alpaca crypto 수량은 최대 소수점 9자리지만 fee 반올림 규칙 자체는 문서화되지 않았고, hk 6890은 관측된 0.0007 BTC 사례에서 fee가 요율 계산보다 1e-9 높았음을 기록한다. 따라서 추정은 hk 6890의 base-fee 허용 오차(1e-8)와 venue increment 중 큰 값을 빼 엄격한 하한을 쓴다. 안전 추정이 최소 주문 조건을 만족하지 못하면 주문하지 않고 `exit_quantity_unavailable / safe_estimate_below_minimum`을 반환한다. `qty_available`은 별도 전송 상한이며, 가용량이 wanted 수량보다 작으면 주문하지 않고 `broker_qty_unavailable`을 보고한다. episode 잔량은 계좌 가용량으로 덮어쓰지 않으며, proven sell fills만 잔량에서 차감한다. 같은 실행에서 생성되거나 재개한 leg도 이 규칙을 따른다. 기존 journal 행·열린 episode는 재작성하지 않는다. 수수료 귀속·ledger fee writes/backfill과 fee-derived net P&L은 아래 hk 6890 항목이 소유한다.
 
 **Alpaca paper crypto 수수료·순손익 (hk 6890)**: 순수 규칙 `app/services/alpaca_paper_crypto_fee_evidence.py`,
 피드 읽기 `alpaca_paper_crypto_fee_feeds.py`(GET 전용), 백필 `alpaca_paper_crypto_fee_backfill.py`, 수동 CLI
@@ -125,6 +125,8 @@ non-trade 필드). 어떤 주문도 보내거나 바꾸지 않으며 청산 크�
   않는다. 이 사유는 매처가 해당 leg의 FILL 날짜가 covered start 이전임을 직접 관측한 경우에만 쓴다. FILL
   누락·수량 불일치·식별 불가로 인한 `fee_fill_set_incomplete`는 주문 생성일로 추측해 닫지 않고 재조회한다.
   수수료 합계가 아직 등급 요율과 맞지 않더라도 UTC 체결일 D 뒤 D+2까지는 `fee_pending_eod`로 재조회한다.
+  등급 요율과 맞는 합계도 예외가 아니다: 뒤늦은 게시 전의 부분 합계가 낮은 유효 등급에 우연히 맞을 수 있으므로,
+  어떤 수수료 합계도 D+2까지 청산 수량 증거로 기록하지 않고 D+3부터 완전히 읽힌 피드의 합계를 확정값으로 쓴다.
   경계를 정할 수 없는 날짜가 상한 페이지에 있거나 페이지 토큰을 잃으면 기존처럼 실패하며 아무것도 쓰지 않는다.
 - **전략 에피소드**: `refresh-fees` 는 **closed** Alpaca crypto 진입만 처리한다(수수료는 청산 뒤에 게시된다).
   leg 별 수수료를 journal meta 에 한 번만 기록하고(`record_fee_evidence`), 모든 leg 의 수수료가 기록되고 매도
@@ -135,11 +137,16 @@ non-trade 필드). 어떤 주문도 보내거나 바꾸지 않으며 청산 크�
   기존 `PENDING_FEE_DAYS = 2`일이다. 활동이 없거나 부분 합계가 일치하지 않으면 UTC 체결일 D 뒤 D+2까지
   기다린 후(D+3부터) `fee_activity_missing` 또는 `fee_activity_coverage_incomplete`를
   닫힌 사유로 보존하고, `fee_activity_unattributable` 등 다른 닫힌 fee 사유도 다시 읽지
-  않는다. `fee_fill_set_incomplete`는 증거 지연일 수 있어 다시 읽는다. 새 피드 읽기는 net P&L 사유가 아니라
+  않는다. 낮은 유효 요율에 맞는 부분 합계도 D+2까지 pending 이며, D+3의 완전한 피드 읽기에서 최종 합계를 확인한다.
+  `fee_fill_set_incomplete`는 증거 지연일 수 있어 다시 읽는다. 새 피드 읽기는 net P&L 사유가 아니라
   수수료가 없고 은퇴되지 않은 양수 체결량의 leg별로 선택하며, 매도 leg는 에피소드 entry 결정일과 별도
   범위로 본다. 이미 fee 가 기록된 leg 는 절대 바꾸지 않는다. `close-due` 는 이 meta 키를 쓰지 않는다.
   gross `realized_pnl`·상태·수량은 불변이다. `status` 는 `rejected`/`canceled` 진입을 `episode_open` 대신
-  `episode_not_filled`로 표시한다.
+  `episode_not_filled`로 표시한다. **hk 7225 추가**: Alpaca paper crypto `close-due` 는 새 매도 수량을 정하기 전 열린
+  terminal buy entry 의 fee 증거도 같은 matcher 로 확인하고 `record_fee_evidence` 에 한 번 기록할 수 있다.
+  이는 검증된 `net_received_qty` 가 실제 episode 잔량임을 증명할 때만 sizing/잔량 대사에 쓰인다. 추정 상한은
+  새 sell leg 전송에만 적용하며 entry 종료나 net P&L 증거가 아니다. sell-leg fee 와 fee-derived net P&L 은
+  기존처럼 closed episode 의 `refresh-fees` 가 처리한다. gross `realized_pnl`·수량을 소급 재작성하지 않는다.
 
 **Alpaca paper 프리·애프터 모의 제출 — `extended_hours` (hk 6497)**: `alpaca_paper_preview_order`와
 `alpaca_paper_submit_order`는 선택 인자 `extended_hours: bool = False`를 받는다. 기본값은 기존 요청 본문·
@@ -860,7 +867,7 @@ allowlist change exists because `get_holdings` is already live-kr core.
 - 🔴 **잠금 상수**(`constants.LOCKED_LIMITS`, env·CLI·인자로 바꿀 수 없다): 1계약·동시 1포지션·계약 명목 50,000,000 KRW(`가격 × 50,000 × 수량`)·일일 손실 한도 1,000,000 KRW·방향 인식 가드 `g=0.02`·지정가만·야간 없음·옵션 없음·자동 롤오버 없음. `assert_limits_locked` 가 파이프라인 시작 시 독립 리터럴과 대조하고, DB CHECK 가 1계약·명목·지정가·닫힌 상품을 반복한다(올리려면 새 운영자 결정 + 상수 + 마이그레이션). 기존 `kis_mock` 상한과 기존 손실매도 가드는 바뀌지 않았다.
 - **닫힌 상품 집합**: 미니 KOSPI200 선물 하나(`MF200`, 승수 50,000, 호가 0.02pt, 틱 가치 1,000원 — [KRX 상품명세](https://open.krx.co.kr/contents/OPN/01/01040204/OPN01040204.jsp) 2026-11-21 확인). 네트워크 전에 단축코드 형식(`A05` + 연도 끝자리 + 월 2자리)으로 거르고, 그 뒤 종목마스터(`fo_idx_code_mts.mst`, T1 `futures_master`)의 행(상품종류 `B`, 이름 `미니F YYYYMM`, 기초자산 `KOSPI200`)으로 확정한다 — 결제월은 연도 문자 규칙을 추측하지 않고 마스터 이름에서만 얻는다. DB 심볼은 `MF200.YYMM`(`app/core/symbol.py` 의 `to_futures_contract_symbol`/`parse_futures_contract_symbol`).
 - **송신 순서**(확정 경로): 잠금 상수 → 형태·닫힌 상품 → env 게이트 → 호스트·계좌 → **귀속 확정**(strategy 필수, placeholder 금지 — 정의는 `kis_mock_attribution` 하나) → 마스터로 계약 확정 → **귀속 신호 행 커밋**(`review.kis_futures_mock_signal_ledger`, 실패하면 전송 없음) → 세션·포지션·일일 손실·명목·가드 판정(`rules.decide`) → **`order_send_intents` 예약 커밋**(자기 scope `kis_futures_mock`, 같은 키는 UNIQUE 위반 → 전송 없음) → 전송 직전 세션 재확인 → POST **한 번**(`retry_request_errors=False`·`max_retries_override=0`). 거부는 전부 전송 0건이고, 예약은 **송신하지 않았음이 증명된 경우에만** 풀린다(`FuturesPreDispatchError`: env·호스트·계좌·토큰·서킷·분산 게이트·pre-send 신선도). 그 밖의 모든 예외는 `uncertain` 이고 예약을 유지하며 다시 보내지 않는다.
-- **응답 분류**: `rt_cd=="0"` 이고 안전한 `ODNO` 가 있을 때만 `accepted`(주문번호 증명), `rt_cd` 가 `1`–`9` 한 자리이고 **문자열** `msg_cd` 가 있고 **응답에 주문번호가 전혀 없을 때만**(`output` 이 없음·빈 값이거나 `ODNO` 가 없음·빈 문자열) `rejected`, 그 밖(주문번호 없는 ACK·실패 코드와 함께 온 `ODNO`(형식·타입이 틀린 값 포함)·판독 불가한 `output`·공백이나 여러 자리 `rt_cd`·판독 불가·예외)은 `uncertain`. 숫자 `msg_cd`(hk 6752): JSON 정수는 **거절 증거가 아니다**(`uncertain` — 공용 파서가 HTTP 500 JSON 본문을 상태 없이 넘긴다). 8자리 JSON 정수는 원장 `response_code` 기록과 읽기 진단에서만 8자리 문자열과 같은 코드로 읽고(`futures_read.protocol_msg_cd`), 다른 자릿수의 정수·bool·실수는 코드가 아니다. 숫자 코드만으로 `accepted` 가 되지 않는다. 알려진 한계(hk 6752 이전부터): 문자열 `msg_cd` 를 실은 HTTP 500 본문은 상태를 구분하지 못해 `rejected` 가 된다. **`accepted` 는 체결이 아니다.** 원장 쓰기가 브로커 응답 뒤에 실패해도 예외를 올려 재시도를 부르지 않고 `ledger_recorded=false`·`reconcile_required` 로 드러낸다.
+- **응답 분류**: 주문·취소 전송기가 실제 HTTP 2xx 상태를 확인한 JSON 객체만 아래 분류에 사용한다. 5xx를 포함한 비 2xx, 상태 누락, 판독 불가 본문은 `uncertain`으로 예약을 유지하고 재전송하지 않는다. `rt_cd=="0"` 이고 안전한 `ODNO` 가 있을 때만 `accepted`(주문번호 증명), `rt_cd` 가 `1`–`9` 한 자리이고 **문자열** `msg_cd` 가 있고 **응답에 주문번호가 전혀 없을 때만**(`output` 이 없음·빈 값이거나 `ODNO` 가 없음·빈 문자열) `rejected`, 그 밖(주문번호 없는 ACK·실패 코드와 함께 온 `ODNO`(형식·타입이 틀린 값 포함)·판독 불가한 `output`·공백이나 여러 자리 `rt_cd`·판독 불가·예외)은 `uncertain`. 숫자 `msg_cd`(hk 6752): JSON 정수는 **거절 증거가 아니다**(`uncertain`). 8자리 JSON 정수는 원장 `response_code` 기록과 읽기 진단에서만 8자리 문자열과 같은 코드로 읽고(`futures_read.protocol_msg_cd`), 다른 자릿수의 정수·bool·실수는 코드가 아니다. 숫자 코드만으로 `accepted` 가 되지 않는다. **`accepted` 는 체결이 아니다.** 원장 쓰기가 브로커 응답 뒤에 실패해도 예외를 올려 재시도를 부르지 않고 `ledger_recorded=false`·`reconcile_required` 로 드러낸다.
 - **원장**(`review.kis_futures_mock_order_ledger`·`..._signal_ledger`, 마이그레이션 `20261121_hk5946_futures_mock`, 추가형): 유일 writer 는 `FuturesMockOrderLedgerService`/`attribution`(AST 테스트). 🔴 `execution_ledger` 에 쓰지 않는다(CHECK 확장 금지, 설계 §4). T3 는 `accepted`/`rejected`/`uncertain` 주문 행만 쓰고 체결·정산 열(`filled_qty`·`avg_fill_price`·`fee`·`realized_pnl_krw`·`reconciled_at`)은 nullable 로 T4/T5 가 쓴다. 같은 `client_order_id`(결정적 `kfm-<sha20>`, 거래일·내용·rung)의 재기록은 첫 행을 돌려주고 내용이 다르면 충돌이다. 취소 키는 원주문에서 결정(`kfmc-…`)되어 원주문당 취소는 한 번이다.
 - **세션·달력**(Q7·Q12): XKRX 주식 달력을 쓰지 않는다. `session_calendar.KNOWN_RANGE` 밖은 `calendar_unknown`, 범위 안의 비세션은 `calendar_closed`, 주간 08:45–15:45(최종거래일 15:20, 최종거래일 = 결제월 둘째 목요일·휴장이면 앞당김 — KRX 명세) 밖은 `session_closed`. 최종거래일에는 신규 진입을 거부하고 청산만 허용하며 그 뒤는 `contract_expired`. 🔴 시드 범위(2026-11-23~2026-12-30)는 작성자가 공휴일(12-25)만 반영했고 **KRX 공지로 확인하지 않았다** — 범위를 넓히거나 고칠 때는 KRX 공지로 이 파일을 PR 로 수정한다.
 - **방향 인식 가드**(설계 §6): 신규 진입은 가드 대상이 아니다. 청산은 브로커 잔고(`inquire-balance`)의 같은 종목 포지션 방향으로 판정한다 — 롱 청산 매도가 `진입가×(1−0.02)` 미만이거나 숏 청산 매수가 `진입가×(1+0.02)` 초과면 `requires_human_card`, 진입가·방향·포지션이 미상이면 `entry_price_unverified`/`position_ambiguous`(면제가 아니라 거부). 잔고 읽기가 실패하거나 행이 판독 불가면 `positions_unverified` 로 거부한다. 같은 방향 추가·다른 종목 보유는 `max_open_positions_exceeded`.
