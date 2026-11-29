@@ -1,7 +1,10 @@
+from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal
 from typing import Any
 
 import httpx
+from pydantic import ValidationError
 
 from app.services.brokers.alpaca.config import AlpacaPaperSettings
 from app.services.brokers.alpaca.endpoints import (
@@ -33,6 +36,68 @@ from app.services.brokers.client_order_ids import (
 )
 
 _ORDER_NOT_FOUND = object()
+
+
+@dataclass(frozen=True)
+class _UnreadableFill:
+    """A malformed FILL row with only safe attribution fields retained."""
+
+    id: str | None = None
+    activity_type: str = "FILL"
+    symbol: str | None = None
+    qty: Any = None
+    price: Any = None
+    side: str | None = None
+    transaction_time: datetime | None = None
+    order_id: str | None = None
+    cum_qty: Any = None
+    leaves_qty: Any = None
+    order_status: str | None = None
+
+
+def _parse_fill_activity(item: Any) -> Fill | _UnreadableFill:
+    try:
+        return Fill.model_validate(item)
+    except ValidationError:
+        if not isinstance(item, dict):
+            return _UnreadableFill()
+
+    def text_field(key: str) -> str | None:
+        value = item.get(key)
+        return value if isinstance(value, str) else None
+
+    def decimal_field(key: str) -> Decimal | None:
+        value = item.get(key)
+        if value is None or isinstance(value, bool | float):
+            return None
+        try:
+            parsed = Decimal(str(value))
+        except (ArithmeticError, ValueError):
+            return None
+        return parsed if parsed.is_finite() else None
+
+    raw_time = item.get("transaction_time")
+    transaction_time = raw_time if isinstance(raw_time, datetime) else None
+    if transaction_time is None and isinstance(raw_time, str):
+        try:
+            transaction_time = datetime.fromisoformat(raw_time.replace("Z", "+00:00"))
+        except ValueError:
+            pass
+
+    # Do not keep or report the payload. Retaining this bounded set lets the
+    # fee matcher conservatively identify the affected order and close it.
+    return _UnreadableFill(
+        id=text_field("id"),
+        symbol=text_field("symbol"),
+        qty=decimal_field("qty"),
+        price=decimal_field("price"),
+        side=text_field("side"),
+        transaction_time=transaction_time,
+        order_id=text_field("order_id"),
+        cum_qty=decimal_field("cum_qty"),
+        leaves_qty=decimal_field("leaves_qty"),
+        order_status=text_field("order_status"),
+    )
 
 
 class AlpacaPaperBrokerService:
@@ -302,7 +367,7 @@ class AlpacaPaperBrokerService:
         data = await self._request("GET", "/v2/account/activities/FILL", params=params)
         if not data:
             return []
-        return [Fill.model_validate(item) for item in data]
+        return [_parse_fill_activity(item) for item in data]
 
     async def list_account_activities(
         self,

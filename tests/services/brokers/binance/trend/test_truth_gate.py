@@ -303,7 +303,8 @@ def test_neither_gate_file_can_reach_an_order_or_a_write():
     module_imports = _import_modules(MODULE)
     assert module_imports == {"__future__", "dataclasses", "typing", "constants"}
     # The CLI must construct the client and open a read-only session; nothing
-    # else from the app may enter this file.
+    # else from the app may enter this file. hk 7369 adds the income-evidence
+    # block: stored-row reads only, still no writes.
     assert _import_modules(SCRIPT) == {
         "__future__",
         "argparse",
@@ -312,10 +313,14 @@ def test_neither_gate_file_can_reach_an_order_or_a_write():
         "datetime",
         "json",
         "os",
+        "typing",
         "app.core.db",
         "app.services.brokers.binance.trend.executor",
         "app.services.brokers.binance.trend.state",
         "app.services.brokers.binance.trend.truth_gate",
+        "app.services.brokers.binance.usdm_income.attribution",
+        "app.services.brokers.binance.usdm_income.store",
+        "app.services.brokers.binance.usdm_income.types",
     }
 
 
@@ -356,6 +361,13 @@ def test_cli_prints_one_verdict_line_and_maps_the_exit_code(monkeypatch, capsys)
     async def fake_gate(*, client, state):
         return report
 
+    class FakeState:
+        async def list_held_signal_windows(self):
+            return ()
+
+    async def fake_records(factory):
+        return ()
+
     class FakeClient:
         @classmethod
         def from_env(cls):
@@ -366,16 +378,93 @@ def test_cli_prints_one_verdict_line_and_maps_the_exit_code(monkeypatch, capsys)
 
     monkeypatch.setattr(gate_cli, "run_truth_gate", fake_gate)
     monkeypatch.setattr(gate_cli, "TrendDemoClient", FakeClient)
-    monkeypatch.setattr(gate_cli, "TrendStateService", lambda factory: object())
+    monkeypatch.setattr(gate_cli, "TrendStateService", lambda factory: FakeState())
+    monkeypatch.setattr(gate_cli, "list_income_records", fake_records)
     monkeypatch.setattr(gate_cli, "AsyncSessionLocal", lambda: None)
     code = asyncio.run(gate_cli._run(argparse.Namespace(confirm_demo=True)))
     line = json.loads(capsys.readouterr().out.strip())
     assert code == 0
     assert line["event"] == "trend_truth_gate" and line["verdict"] == "PASS"
     assert line["checks"] == [{"name": "demo_host_identity", "ok": True, "detail": "x"}]
+    # hk 7369: the income evidence block rides along without touching checks.
+    assert line["income"]["windows"] == 0 and line["income"]["rows"] == 0
+    assert line["income"]["positions"] == [] and line["income"]["unattributed"] == []
 
     report = truth_gate.TruthGateReport(
         (truth_gate.GateCheck("demo_host_identity", False, "x"),)
     )
     code = asyncio.run(gate_cli._run(argparse.Namespace(confirm_demo=True)))
     assert code == 2
+
+
+def test_income_evidence_degrades_to_error_class_never_raises(monkeypatch):
+    class BrokenState:
+        async def list_held_signal_windows(self):
+            raise RuntimeError("https://x/?signature=SECRET")
+
+    evidence = asyncio.run(gate_cli._income_evidence(state=BrokenState()))
+    assert evidence == {"error": "RuntimeError"}
+
+
+def test_income_evidence_is_time_bounded(monkeypatch):
+    # A locked review.binance_usdm_income must degrade, never block the gate.
+    monkeypatch.setattr(gate_cli, "_INCOME_EVIDENCE_TIMEOUT_S", 0.01)
+
+    class SlowState:
+        async def list_held_signal_windows(self):
+            await asyncio.sleep(1)
+            return ()
+
+    evidence = asyncio.run(gate_cli._income_evidence(state=SlowState()))
+    assert evidence == {"error": "TimeoutError"}
+
+
+def test_income_evidence_reattributes_stored_rows_at_read_time(monkeypatch):
+    # hk 7369 review fix: the stored signal_key/attribution columns are the
+    # first observation only — the gate re-derives the claim against the
+    # windows proven now, so a row collected before its fill was proven still
+    # lands on the position.
+    import datetime as dt
+    from decimal import Decimal
+
+    from app.services.brokers.binance.usdm_income.types import IncomeRecord
+
+    entered = dt.datetime(2026, 11, 20, tzinfo=dt.UTC)
+    record = IncomeRecord(
+        id=1,
+        tran_id="t1",
+        income_type="FUNDING_FEE",
+        symbol="XRPUSDT",
+        income=Decimal("-0.5"),
+        asset="USDT",
+        income_time=entered + dt.timedelta(hours=1),
+        trade_id=None,
+        info=None,
+        signal_key=None,
+        attribution="no_window",
+        first_received_at=entered,
+        created_at=entered,
+    )
+
+    class State:
+        async def list_held_signal_windows(self):
+            return (
+                SimpleNamespace(
+                    signal_key="sig-1",
+                    symbol="XRPUSDT",
+                    side="BUY",
+                    entered_at=entered,
+                    exit_at=None,
+                ),
+            )
+
+    async def fake_records(factory):
+        return (record,)
+
+    monkeypatch.setattr(gate_cli, "list_income_records", fake_records)
+    evidence = asyncio.run(gate_cli._income_evidence(state=State()))
+    assert evidence["rows"] == 1 and evidence["windows"] == 1
+    assert evidence["positions"][0]["signal_key"] == "sig-1"
+    assert evidence["positions"][0]["funding_fee"] == "-0.5"
+    assert evidence["positions"][0]["rows_by_type"] == {"FUNDING_FEE": 1}
+    assert evidence["unattributed"] == []

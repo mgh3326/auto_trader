@@ -225,6 +225,13 @@ class FakeState:
             )
         )
 
+    async def list_held_signal_windows(self):
+        return tuple(
+            self._snap_signal(r)
+            for r in self.signals.values()
+            if r.entry_qty > 0 and r.entered_at is not None
+        )
+
     def _book(self, now, exclude=None) -> EntryBook:
         active = [
             ActiveSlot(r.symbol, r.entry_notional_usdt or D(0))
