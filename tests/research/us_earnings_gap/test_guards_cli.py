@@ -86,7 +86,11 @@ ALLOWED_THIRD_PARTY_ROOTS = {
     "app.core.symbol",
     "research.us_intraday_corpus",
 }
-ALLOWED_APP_MODULES = {"app.core.symbol", "app.services.benzinga_calendars.client"}
+ALLOWED_APP_MODULES = {
+    "app.core.symbol",
+    "app.services.benzinga_calendars.client",
+    "app.services.benzinga_http",
+}
 
 
 def test_package_imports_only_the_allowed_surfaces():
@@ -178,6 +182,7 @@ def test_fetch_benzinga_without_a_key_exits_2_and_names_only_the_variable(
     monkeypatch, tmp_path, capsys
 ):
     monkeypatch.delenv("BENZINGA_API_KEY", raising=False)
+    monkeypatch.setenv("BENZINGA_CALENDARS_ENABLED", "true")
     rc = main(["fetch-benzinga", "--out", str(tmp_path / "b.json")])
     err = capsys.readouterr().err
     assert rc == 2
@@ -224,3 +229,31 @@ def test_year_windows_cover_the_exploration_window_exactly():
     assert len(windows) == 9
     assert windows[0] == (date(2016, 1, 1), date(2016, 12, 31))
     assert windows[-1] == (date(2024, 1, 1), date(2024, 12, 31))
+
+
+@pytest.mark.parametrize("gate_value", [None, "", "1", "TRUE", "yes"])
+def test_fetch_benzinga_refuses_unless_the_calendar_gate_is_exactly_true(
+    monkeypatch, tmp_path, capsys, gate_value
+):
+    """The default-off gate is checked before the key is read and before the client exists."""
+    import app.services.benzinga_calendars.client as bz_client
+
+    constructed: list[object] = []
+
+    class _Recorder:
+        def __init__(self, *args, **kwargs):
+            constructed.append(args or kwargs)
+
+    monkeypatch.setattr(bz_client, "BenzingaCalendarClient", _Recorder)
+    monkeypatch.setenv("BENZINGA_API_KEY", "not-a-real-key")
+    if gate_value is None:
+        monkeypatch.delenv("BENZINGA_CALENDARS_ENABLED", raising=False)
+    else:
+        monkeypatch.setenv("BENZINGA_CALENDARS_ENABLED", gate_value)
+
+    rc = main(["fetch-benzinga", "--out", str(tmp_path / "b.json")])
+
+    assert rc == 2
+    assert constructed == []
+    assert not (tmp_path / "b.json").exists()
+    assert "BENZINGA_CALENDARS_ENABLED" in capsys.readouterr().err

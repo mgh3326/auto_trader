@@ -68,7 +68,14 @@ def _year_windows(start: date, end: date) -> list[tuple[date, date]]:
 def fetch_benzinga_earnings(
     out_path: Path, *, start: date, end: date
 ) -> dict[str, object]:
-    """Fetch Benzinga earnings per calendar year and write one snapshot each."""
+    """Fetch Benzinga earnings per calendar year and write one snapshot each.
+
+    The repository's default-off gate (BENZINGA_CALENDARS_ENABLED, exact "true")
+    is checked first, before the key is read and before the client is built.
+    """
+    from app.services.benzinga_http import require_calendars_enabled
+
+    require_calendars_enabled()  # raises BenzingaGateOff; no network, no key read
     api_key = require_env(BENZINGA_KEY_ENV)
     from app.services.benzinga_calendars.client import BenzingaCalendarClient
 

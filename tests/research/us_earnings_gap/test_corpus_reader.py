@@ -151,3 +151,15 @@ def test_timestamps_are_stored_in_utc_regardless_of_input_zone(tmp_path):
     agg = aggregate_table(_table([row]))[("AAA", DAY)]
     assert agg.open_ts.tzinfo is not None
     assert agg.open_ts == _et_utc(9, 30)
+
+
+def test_window_entirely_before_exploration_is_refused_not_inverted():
+    from research.us_earnings_gap.corpus import check_window
+
+    with pytest.raises(ValueError):
+        check_window(date(2010, 1, 1), date(2012, 12, 31))
+    # A window that straddles the start is clipped, not refused.
+    assert check_window(date(2010, 1, 1), date(2016, 6, 30)) == (
+        date(2016, 1, 1),
+        date(2016, 6, 30),
+    )

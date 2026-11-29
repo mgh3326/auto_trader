@@ -63,7 +63,13 @@ def check_window(start: date, end: date) -> tuple[date, date]:
             f"end {end} reaches past the exploration window {EXPLORATION_END}; "
             "the holdout from 2025-01-01 is sealed"
         )
-    return max(start, EXPLORATION_START), end
+    clipped = max(start, EXPLORATION_START)
+    if clipped > end:
+        raise ValueError(
+            f"window {start}..{end} lies entirely before the exploration window "
+            f"{EXPLORATION_START}; nothing to read"
+        )
+    return clipped, end
 
 
 def aggregate_table(table: object) -> dict[tuple[str, date], SessionAgg]:

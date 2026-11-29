@@ -78,9 +78,11 @@ def _read_symbols(path: Path) -> list[str]:
 
 
 def cmd_fetch_benzinga(args: argparse.Namespace) -> int:
+    from app.services.benzinga_http import BenzingaGateOff
+
     try:
         info = fetch_benzinga_earnings(args.out, start=args.start, end=args.end)
-    except MissingCredential as exc:
+    except (MissingCredential, BenzingaGateOff) as exc:
         print(str(exc), file=sys.stderr)
         return 2
     print(json.dumps(info, sort_keys=True))
