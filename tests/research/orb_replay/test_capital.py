@@ -3,14 +3,20 @@
 from __future__ import annotations
 
 from datetime import date, datetime
-from decimal import Decimal
+from decimal import Decimal, localcontext
 
 from research.orb_replay.capital import (
     _bootstrap_mean_bounds,
     _required_sessions,
     daily_capital_metrics,
 )
-from research.orb_replay.rules import ET, Bar, replay_symbol
+from research.orb_replay.rules import (
+    ET,
+    Bar,
+    SymbolRuleResult,
+    Trade,
+    replay_symbol,
+)
 
 
 def _bars(
@@ -122,6 +128,67 @@ def test_daily_capital_pairing_costs_and_decomposition_sum() -> None:
         "n1_only_saved_cost": Decimal(5),
         "no_trade": Decimal(0),
     }
+
+
+def test_long_decimal_gross_returns_preserve_exact_daily_decomposition() -> None:
+    day = date(2026, 6, 1)
+
+    def result(symbol: str, n: int, gross_bp: str | None) -> SymbolRuleResult:
+        trades = (
+            (
+                Trade(
+                    session_date=day,
+                    signal_time="09:40",
+                    entry_time="09:41",
+                    entry_price=Decimal(1),
+                    exit_time="10:00",
+                    exit_price=Decimal(1),
+                    gross_bp=Decimal(gross_bp),
+                ),
+            )
+            if gross_bp is not None
+            else ()
+        )
+        return SymbolRuleResult(
+            symbol=symbol,
+            n=n,
+            sessions=1,
+            scored_days=1,
+            trade_days=len(trades),
+            no_trade_days=int(not trades),
+            incomplete_days=0,
+            incomplete=(),
+            trades=trades,
+            costs=(),
+        )
+
+    results = {
+        "QQQ": {
+            1: result("QQQ", 1, "0.628506075157038124561834918"),
+            2: result("QQQ", 2, "0.614318478338508743123609820"),
+        },
+        "NVDA": {
+            1: result("NVDA", 1, "0.479285904672810803283011435"),
+            2: result("NVDA", 2, None),
+        },
+    }
+
+    output = daily_capital_metrics(sessions=[day], results=results, replicates=10)
+
+    for cost in output["costs"]:
+        row = cost["days"][0]
+        pieces = row["decomposition_bp"]
+        with localcontext() as context:
+            context.prec = 60
+            assert row["difference_bp"] == sum(
+                (
+                    pieces["both_trade_entry_delay"],
+                    pieces["n1_only_avoided_pnl"],
+                    pieces["n1_only_saved_cost"],
+                    pieces["no_trade"],
+                ),
+                Decimal(0),
+            )
 
 
 def test_block_bootstrap_is_deterministic() -> None:

@@ -10,7 +10,7 @@
   ],
   "hashes": {
     "orb_replay_rule_sha256": "35f83c1e13d223aa3fcf2cc535f87c416a0aa445416b44c4af3faa81a40d6952",
-    "orb_replay_daily_capital_sha256": "9a08c85c09050087c7e5f1c22bd60f2b26ecd7561ad4ef275dc9ee7610b8368b",
+    "orb_replay_daily_capital_sha256": "d5cad4c80c2512c629f439ae7da653fd8367437c0535f96a83300f1593ff1bd4",
     "orb_replay_cli_sha256": "ab4956fea030e7fafbe4ab24b3d66e8aae3618753ba17d66049112732f68abe3",
     "orb_replay_report_sha256": "aa800df2bd94eda86c46b25e78ff1f7f3227291bd1afdae8c1f9168b0be10b17",
     "exploration_window_daily_series_sha256": {

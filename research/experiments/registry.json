@@ -279,7 +279,7 @@
       "status": "draft",
       "registered_at": "2026-11-29",
       "manifest": "research/experiments/manifests/hk-7245-orb-h1-h2.json",
-      "manifest_sha256": "09c889838ef3b64af76e7ea4255673d5d890b8650a7dfc42aa6638dc93b7017e",
+      "manifest_sha256": "d7379cc9a3ff4cb39393524423a2478c4d2d410bf60fe2d91245d5f27cc1d5f4",
       "previous_manifest_sha256": [],
       "k": 0,
       "test_looks": []

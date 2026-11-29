@@ -7,7 +7,7 @@ import random
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
-from decimal import ROUND_CEILING, Decimal
+from decimal import ROUND_CEILING, Decimal, localcontext
 
 from .rules import COSTS_BP, SymbolRuleResult
 from .sessions import CONFIRMATORY_START, xnys_sessions
@@ -126,35 +126,37 @@ def daily_capital_metrics(
         rows: list[CapitalDay] = []
         both_trade_count = n1_only_count = no_trade_count = 0
         for day in common:
-            n1 = Decimal(0)
-            n2 = Decimal(0)
-            delay = Decimal(0)
-            avoided = Decimal(0)
-            saved_cost = Decimal(0)
-            for symbol in symbols:
-                weight = WEIGHTS[symbol]
-                g1 = trades_by_symbol[symbol][1].get(day)
-                g2 = trades_by_symbol[symbol][2].get(day)
-                if g1 is not None:
-                    n1 += weight * (g1 - cost)
-                if g2 is not None:
-                    n2 += weight * (g2 - cost)
-                if g1 is not None and g2 is not None:
-                    both_trade_count += 1
-                    delay += weight * (g2 - g1)
-                elif g1 is not None:
-                    n1_only_count += 1
-                    avoided -= weight * g1
-                    saved_cost += weight * cost
-                else:
-                    no_trade_count += 1
-            difference = n2 - n1
-            decomposition = delay + avoided + saved_cost
-            if difference != decomposition:
-                raise AssertionError(
-                    "paired H2 decomposition does not sum to the daily difference"
-                )
-            no_trade = Decimal(0)
+            with localcontext() as context:
+                context.prec = 60
+                n1 = Decimal(0)
+                n2 = Decimal(0)
+                delay = Decimal(0)
+                avoided = Decimal(0)
+                saved_cost = Decimal(0)
+                for symbol in symbols:
+                    weight = WEIGHTS[symbol]
+                    g1 = trades_by_symbol[symbol][1].get(day)
+                    g2 = trades_by_symbol[symbol][2].get(day)
+                    if g1 is not None:
+                        n1 += weight * (g1 - cost)
+                    if g2 is not None:
+                        n2 += weight * (g2 - cost)
+                    if g1 is not None and g2 is not None:
+                        both_trade_count += 1
+                        delay += weight * (g2 - g1)
+                    elif g1 is not None:
+                        n1_only_count += 1
+                        avoided -= weight * g1
+                        saved_cost += weight * cost
+                    else:
+                        no_trade_count += 1
+                difference = n2 - n1
+                decomposition = delay + avoided + saved_cost
+                if difference != decomposition:
+                    raise AssertionError(
+                        "paired H2 decomposition does not sum to the daily difference"
+                    )
+                no_trade = Decimal(0)
             rows.append(
                 CapitalDay(
                     day, n1, n2, difference, delay, avoided, saved_cost, no_trade
@@ -192,6 +194,21 @@ def daily_capital_metrics(
                 else None,
                 "blocks": block_bounds,
             }
+        with localcontext() as context:
+            context.prec = 60
+            decomposition_totals = {
+                "both_trade_entry_delay": sum(
+                    (row.both_trade_delay_bp for row in rows), Decimal(0)
+                ),
+                "n1_only_avoided_pnl": sum(
+                    (row.n1_only_avoided_bp for row in rows), Decimal(0)
+                ),
+                "n1_only_saved_cost": sum(
+                    (row.n1_only_saved_cost_bp for row in rows), Decimal(0)
+                ),
+                "no_trade": sum((row.no_trade_bp for row in rows), Decimal(0)),
+                "difference": sum((row.difference_bp for row in rows), Decimal(0)),
+            }
         output_costs.append(
             {
                 "cost_bp": cost,
@@ -220,19 +237,7 @@ def daily_capital_metrics(
                     }
                     for row in rows
                 ],
-                "decomposition_totals_bp": {
-                    "both_trade_entry_delay": sum(
-                        (row.both_trade_delay_bp for row in rows), Decimal(0)
-                    ),
-                    "n1_only_avoided_pnl": sum(
-                        (row.n1_only_avoided_bp for row in rows), Decimal(0)
-                    ),
-                    "n1_only_saved_cost": sum(
-                        (row.n1_only_saved_cost_bp for row in rows), Decimal(0)
-                    ),
-                    "no_trade": sum((row.no_trade_bp for row in rows), Decimal(0)),
-                    "difference": sum((row.difference_bp for row in rows), Decimal(0)),
-                },
+                "decomposition_totals_bp": decomposition_totals,
                 "bootstrap": bootstrap,
             }
         )
