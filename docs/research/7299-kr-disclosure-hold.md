@@ -2,10 +2,10 @@
 
 ## Current version: v2 on daily bars (hk 7374)
 
-Status: manifest v7 pre-registered, draft, k = 0. No window has been read under v7.
-The registry's current manifest is v7 (`research/experiments/manifests/h-7299-kr-disclosure-hold-v2.json`
-— the file name keeps v2 — hash `ed36ab5759122384e95f02ea2de53708f158595779874120dc5942bd0afbc295`,
-`version` 7). `previous_manifest_sha256` holds the v1 to v6 hashes. Pre-registration:
+Status: manifest v8 pre-registered, draft, k = 0. No window has been read under v8.
+The registry's current manifest is v8 (`research/experiments/manifests/h-7299-kr-disclosure-hold-v2.json`
+— the file name keeps v2 — hash `6c4c8baca39aefc69c26ff464ef8fd6bdbfc3399366242ca096a92444255829d`,
+`version` 8). `previous_manifest_sha256` holds the v1 to v7 hashes. Pre-registration:
 `research/kr_disclosure_hold/PREREG_V2.md` (sha256 `29743066323b0d9537c3dcedf4cf2d4388bb3b223e546d0168cb57ad4a6e3824`).
 
 Version 4 answered review round 2 before any read: the design output has counts only (no returns,
@@ -15,11 +15,14 @@ outside the repository, and both code and contract pins filled and matching this
 the prior-exposure resolution (`hashes.exposure_resolution`, status `resolved`, a decision reference and a statement),
 validated before the reservation. Version 6 restricts the sealed read to the exact
 test window (lookback included) and pins the look ledger path in the manifest (`hashes.look_ledger`).
-Version 7 resolves NULL-symbol KR dilution receipts at read time with the shared hk 4591 exact-name
+Version 7 introduced NULL-symbol KR dilution receipt resolution at read time with the shared hk 4591 exact-name
 resolver. It records `stored` or `inferred_name_registry` per receipt and counts unresolved receipts
 by the resolver's closed reasons. Only `corp_cls` `유` and `코` enter the v2 receipt set. The registry
-is fetched by the API container using its existing OpenDART configuration. No test look was taken;
-`k` remains 0.
+is fetched by the API container using its existing OpenDART configuration. Version 8 also accepts
+OpenDART official-list classes `Y`/`K`, verifies an inferred registry row against the filing's
+`corp_code`, and makes unresolved receipt dates incomplete for hold coverage. A judged run requires
+one available registry snapshot before it reserves the look; the snapshot digest is included with
+the input hashes. No test look was taken; `k` remains 0.
 
 Version 3 answers review findings on PR 2764 before any read: the design run's reads are capped
 at 2026-06-30 and decisions whose exit reaches 2026-07-01 are purged; and the public filing instant
@@ -62,13 +65,13 @@ docker exec -e AT_CODE_SHA=<commit sha> <api-container> \
 ```
 
 The test window `2026-07-01..2026-11-27` is refused unless the registry holds a test look for the
-current v7 manifest hash, both pins are filled and equal to this code, `--as-of` is after the last exit has
+current v8 manifest hash, both pins are filled and equal to this code, `--as-of` is after the last exit has
 settled, and a reservation is written to `--look-ledger`. Before the first test look, in one commit:
 
 1. Fill the pins in the manifest: `code_files_sha256` (print it with
    `python -c "from research.kr_disclosure_hold.v2_run import code_files_sha256 as f; print(f())"`)
    and `evaluation_contract_sha256` (the same with `evaluation_contract_sha256`). Fill `dataset_inputs_sha256`
-   from the first run's output. That is a manifest change: `version` 8, the v7 hash moved to
+   from the first run's output. That is a manifest change: `version` 9, the v8 hash moved to
    `previous_manifest_sha256`, the new hash set in the registry.
 2. Append `{seq, at, manifest_sha256, report, report_sha256}` to `test_looks` and set `k` to 1.
 3. Run `python3 scripts/ci/experiment_registry_lint.py`.
@@ -91,23 +94,24 @@ The look commit fills `hashes.look_ledger` with the same persistent path, which 
 The design output reports counts only (`judged: false`, no returns, no verdict). Only the exact registered test window is judged and reserves the look. A partial slice that
 overlaps `2026-07-01..2026-11-27` is refused before any read, dry runs included.
 
-### Design-window symbol-resolution coverage (v7)
+### Design-window symbol-resolution coverage
 
-The parent v6 design run found 1,973 eligible dilution receipts, all with a NULL stored symbol.
-This worktree has no Pi API container and the deployment contract provides no SSH, tunnel, or
-deployment-key route to Pi, so the v7 database-backed design run has not been performed here.
-The reader's output contains the exact counts; populate this table from that read-only run before
-using the v7 study output as a coverage report.
+The Pi read-only v7 run at head `31a2ecabc` produced output SHA-256
+`8145a298ff00ab260d7dea77a44a62206b2779944043dc41725ef7aaa3b18a2b`.
+It found 1,646 eligible receipts among 1,653 raw receipt rows; all 1,646 had NULL stored symbols.
+The current v8 code additionally includes official-list classes `Y`/`K`, verifies inferred rows
+against filing `corp_code`, and uses unresolved dates as incomplete hold coverage. Its exact v8
+breakdown needs a fresh read-only Pi run; no test look was taken.
 
-| Basis / unresolved reason | Count in v7 design window |
+| Basis / unresolved reason | Count in v7 design run |
 |---|---:|
-| Eligible KR receipts (`corp_cls` `유` or `코`) | 1,973 (parent v6 baseline) |
-| Resolved: `stored` | pending Pi design run |
-| Resolved: `inferred_name_registry` | pending Pi design run |
-| Unresolved: `no_registry_match` | pending Pi design run |
-| Unresolved: `unlisted` | pending Pi design run |
-| Unresolved: `ambiguous_corp_name` | pending Pi design run |
-| Unresolved: `registry_unavailable` | pending Pi design run |
+| Eligible KR receipts | 1,646 |
+| Resolved: `stored` | 0 |
+| Resolved: `inferred_name_registry` | 1,581 |
+| Unresolved: `no_registry_match` | 35 |
+| Unresolved: `unlisted` | 25 |
+| Unresolved: `ambiguous_corp_name` | 5 |
+| Unresolved: `registry_unavailable` | 0 |
 
 Before that look, settle the open exposure point in `PREREG_V2.md` (the 2026-10-01..11-27 part of the
 test window: whether other hypotheses read it). The report carries the two lint markers, the manifest hash

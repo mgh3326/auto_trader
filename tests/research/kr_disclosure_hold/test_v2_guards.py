@@ -10,6 +10,7 @@ import json
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -30,6 +31,7 @@ V3_MANIFEST_SHA = "82e41047fa4ccffd32bd67749cde4755e5bc1af0ad35d713e0cedad88d37f
 V4_MANIFEST_SHA = "e74a1c0327a3a0cffed9b55d9971cb1e0ceb353446e24ebe98cdc1f98921f4b2"
 V5_MANIFEST_SHA = "a00795250766f0b10b1bbe56a67d58d8aa1d0f400802926a3b2574c6c5033e68"
 V6_MANIFEST_SHA = "89aa5103dceceb806869c8c320db823b35bfd882de22e380d302d4425459f116"
+V7_MANIFEST_SHA = "ed36ab5759122384e95f02ea2de53708f158595779874120dc5942bd0afbc295"
 
 
 def _weekday(_market: str, day: date) -> bool:
@@ -49,6 +51,7 @@ def test_registry_points_at_v2_and_keeps_the_v1_hash_as_previous():
         V4_MANIFEST_SHA,
         V5_MANIFEST_SHA,
         V6_MANIFEST_SHA,
+        V7_MANIFEST_SHA,
     ]
     assert entry["k"] == 0 and entry["test_looks"] == []
 
@@ -56,7 +59,7 @@ def test_registry_points_at_v2_and_keeps_the_v1_hash_as_previous():
 def test_v2_registry_and_manifest_agree_and_version_is_one_plus_previous():
     digest = v2_run.check_registration_v2()
     manifest = json.loads((REPO / spec.MANIFEST_RELPATH_V2).read_text(encoding="utf-8"))
-    assert manifest["version"] == 7
+    assert manifest["version"] == 8
     assert digest == run_mod.registry_entry()["manifest_sha256"]
 
 
@@ -81,7 +84,16 @@ def test_daily_bar_statement_is_a_single_select_on_the_venue_krx():
     assert "public.kr_candles_1d" in SQL_DAILY_BARS
     assert_select(SQL_RECEIPTS_V2)
     assert "corp_cls" in SQL_RECEIPTS_V2
-    assert "IN ('유', '코')" in SQL_RECEIPTS_V2
+    assert "IN ('Y', 'K', '유', '코')" in SQL_RECEIPTS_V2
+    assert "corp_code" in SQL_RECEIPTS_V2
+
+
+def test_test_look_code_pin_includes_symbol_resolution_dependencies():
+    assert {
+        "app/services/market_events/dart_symbol_resolution.py",
+        "app/services/market_events/dart_helpers.py",
+        "app/core/symbol.py",
+    } <= set(v2_run.CODE_FILES)
 
 
 @pytest.mark.parametrize(
@@ -110,7 +122,7 @@ def test_assemble_maps_bars_to_kst_session_dates_and_collected_days():
         {
             "symbol": "000660",
             "rcept_no": "20260302000001",
-            "corp_cls": "유",
+            "corp_cls": "Y",
             "event_date": date(2026, 3, 2),
             "published_at": None,
             "published_precision": None,
@@ -165,6 +177,7 @@ def test_null_symbols_resolve_by_exact_name_and_report_closed_reasons():
             "report_nm": "유상증자결정",
             "rcept_dt_text": None,
             "corp_name": "  Synthetic   Listed Co ",
+            "corp_code": "00000001",
             "corp_cls": "유",
         },
         {
@@ -191,6 +204,7 @@ def test_null_symbols_resolve_by_exact_name_and_report_closed_reasons():
             "report_nm": "신주인수권부사채권발행결정",
             "rcept_dt_text": None,
             "corp_name": "Synthetic Unlisted Co",
+            "corp_code": "00000002",
             "corp_cls": "유",
         },
         {
@@ -218,6 +232,20 @@ def test_null_symbols_resolve_by_exact_name_and_report_closed_reasons():
             "rcept_dt_text": None,
             "corp_name": "Unsupported class",
             "corp_cls": "기타",
+        },
+        {
+            "rcept_no": "R6",
+            "symbol": None,
+            "event_date": day,
+            "published_at": None,
+            "published_precision": None,
+            "first_received_at": None,
+            "title": "유상증자결정",
+            "report_nm": "유상증자결정",
+            "rcept_dt_text": None,
+            "corp_name": "Synthetic Listed Co",
+            "corp_code": "99999999",
+            "corp_cls": "Y",
         },
     ]
     loaded = assemble_v2(
@@ -268,12 +296,19 @@ def test_null_symbols_resolve_by_exact_name_and_report_closed_reasons():
             "basis": None,
             "reason": "ambiguous_corp_name",
         },
+        {
+            "rcept_no": "R6",
+            "event_date": day.isoformat(),
+            "symbol": None,
+            "basis": None,
+            "reason": "no_registry_match",
+        },
     ]
     assert loaded.symbol_resolution_counts == {
-        "eligible_receipts": 4,
+        "eligible_receipts": 5,
         "resolved": {"stored": 0, "inferred_name_registry": 1},
         "unresolved": {
-            "no_registry_match": 1,
+            "no_registry_match": 2,
             "unlisted": 1,
             "ambiguous_corp_name": 1,
             "registry_unavailable": 0,
@@ -306,6 +341,97 @@ def test_unavailable_registry_counts_null_symbol_receipts_without_guessing():
     )
     assert loaded.study.receipts == {}
     assert loaded.symbol_resolution_counts["unresolved"]["registry_unavailable"] == 1
+
+
+def test_judged_run_requires_historical_issuer_identity_for_inferred_holds():
+    day = date(2026, 3, 2)
+    loaded = assemble_v2(
+        window=(day, day),
+        bar_rows=[],
+        receipt_rows=[
+            {
+                "rcept_no": "R1",
+                "symbol": None,
+                "event_date": day,
+                "title": "유상증자결정",
+                "report_nm": "유상증자결정",
+                "corp_name": "Synthetic Listed Co",
+                "corp_cls": "K",
+            }
+        ],
+        partition_rows=[(day, "succeeded")],
+        is_session=_weekday,
+        corp_registry={
+            "Synthetic Listed Co": [
+                {"corp_code": "00000001", "stock_code": "005930"}
+            ]
+        },
+        judged=True,
+    )
+    assert loaded.study.receipts == {}
+    assert loaded.study.collected_days == frozenset()
+    assert loaded.symbol_resolution_counts["unresolved"]["no_registry_match"] == 1
+
+
+def test_judged_run_rejects_unavailable_registry_before_reserving_look(
+    tmp_path, monkeypatch, capsys
+):
+    ledger = tmp_path / "look-ledger.jsonl"
+    monkeypatch.setattr(v2_run, "check_registration_v2", lambda: "a" * 64)
+    monkeypatch.setattr(v2_run, "check_test_window_v2", lambda *_args: None)
+    monkeypatch.setattr(v2_run, "check_test_pins", lambda *_args: None)
+    monkeypatch.setattr(v2_run, "check_look_ledger", lambda *_args: None)
+    monkeypatch.setattr(v2_run, "required_as_of", lambda *_args: date(2026, 12, 1))
+    monkeypatch.setattr(v2_run, "fetch_registry_snapshot", lambda: None)
+    reserved = False
+
+    def reserve(*_args):
+        nonlocal reserved
+        reserved = True
+
+    monkeypatch.setattr(v2_run, "reserve_look", reserve)
+    code = v2_run.main(
+        [
+            "--window",
+            "test",
+            "--as-of",
+            "2026-12-02",
+            "--look-ledger",
+            str(ledger),
+            "--out",
+            str(tmp_path / "result.json"),
+        ]
+    )
+    assert code == 3
+    assert not reserved
+    assert not ledger.exists()
+    assert "registry is unavailable" in capsys.readouterr().err
+
+
+def test_design_run_passes_the_preflight_registry_snapshot_to_the_reader(
+    tmp_path, monkeypatch
+):
+    registry = {"Synthetic Co": [{"corp_code": "00000001", "stock_code": "005930"}]}
+    received = {}
+
+    monkeypatch.setattr(v2_run, "fetch_registry_snapshot", lambda: registry)
+
+    async def load(_window, _is_session, **kwargs):
+        received.update(kwargs)
+        return SimpleNamespace(
+            study=object(),
+            row_counts={},
+            input_sha256={},
+            symbol_resolution_counts={},
+            receipt_symbol_resolution=[],
+        )
+
+    monkeypatch.setattr(v2_run, "load_inputs_v2", load)
+    monkeypatch.setattr(v2_run, "run_study", lambda *_args, **_kwargs: {"legs": {}})
+    out_path = tmp_path / "design.json"
+    assert v2_run.main(["--window", "design", "--out", str(out_path)]) == 0
+    assert received["corp_registry"] is registry
+    assert received["judged"] is False
 
 
 def test_a_design_window_is_read_only_up_to_the_label_limit():

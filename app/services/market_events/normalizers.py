@@ -228,7 +228,7 @@ def normalize_dart_disclosure_row(
     symbol_resolution_reason: str | None = None
     if not stock_code:
         symbol, symbol_resolution_reason = resolve_dart_symbol_by_name(
-            corp_name, corp_registry
+            corp_name, corp_registry, corp_code=row.get("corp_code")
         )
 
     if not rcept_no or not rcept_dt:

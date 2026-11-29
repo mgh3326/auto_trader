@@ -71,6 +71,8 @@ CODE_FILES = (
     "research/kr_disclosure_hold/v2_data.py",
     "research/kr_disclosure_hold/v2_run.py",
     "app/services/market_events/dart_symbol_resolution.py",
+    "app/services/market_events/dart_helpers.py",
+    "app/core/symbol.py",
     "app/services/market_events/session_calendar.py",
 )
 # The verdict section of the pre-registration is the evaluation contract.
@@ -115,6 +117,13 @@ def check_registration_v2() -> str:
     if manifest["hashes"]["prereg_doc_sha256"] != prereg_sha256():
         raise GuardError("the pre-registration file differs from the manifest pin")
     return digest
+
+
+def fetch_registry_snapshot():
+    """Fetch one validated OpenDART registry snapshot for the whole run."""
+    from app.services.market_events.dart_helpers import fetch_dart_corp_registry
+
+    return asyncio.run(fetch_dart_corp_registry())
 
 
 def is_exact_test_window(window: tuple[date, date]) -> bool:
@@ -399,12 +408,26 @@ def main(argv: list[str] | None = None) -> int:
                     f"test window refused: --as-of must be {needed.isoformat()} or later, "
                     "after the last decision's exit has settled"
                 )
+        corp_registry = fetch_registry_snapshot()
+        if judged and not corp_registry:
+            raise GuardError(
+                "test window refused: OpenDART corp registry is unavailable; no look was reserved"
+            )
+        if judged:
             reserve_look(check_ledger_path(args.look_ledger), digest, args.as_of)
     except GuardError as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 3
 
-    loaded = asyncio.run(load_inputs_v2(window, is_trading_session, as_of=args.as_of))
+    loaded = asyncio.run(
+        load_inputs_v2(
+            window,
+            is_trading_session,
+            corp_registry=corp_registry,
+            judged=judged,
+            as_of=args.as_of,
+        )
+    )
     study = run_study(loaded.study, judged=judged)
     document = {
         **plan,

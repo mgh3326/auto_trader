@@ -299,14 +299,15 @@
       "status": "draft",
       "registered_at": "2026-11-29",
       "manifest": "research/experiments/manifests/h-7299-kr-disclosure-hold-v2.json",
-      "manifest_sha256": "ed36ab5759122384e95f02ea2de53708f158595779874120dc5942bd0afbc295",
+      "manifest_sha256": "6c4c8baca39aefc69c26ff464ef8fd6bdbfc3399366242ca096a92444255829d",
       "previous_manifest_sha256": [
         "296181131d6aef6173cf4c250ce125d1bc79315252be16d452abd921c2f42ee8",
         "9e761e7a55c5535e38fc39296b50da20c8b8373cbd5377faf3fc9e5671c78a88",
         "82e41047fa4ccffd32bd67749cde4755e5bc1af0ad35d713e0cedad88d37f982",
         "e74a1c0327a3a0cffed9b55d9971cb1e0ceb353446e24ebe98cdc1f98921f4b2",
         "a00795250766f0b10b1bbe56a67d58d8aa1d0f400802926a3b2574c6c5033e68",
-        "89aa5103dceceb806869c8c320db823b35bfd882de22e380d302d4425459f116"
+        "89aa5103dceceb806869c8c320db823b35bfd882de22e380d302d4425459f116",
+        "ed36ab5759122384e95f02ea2de53708f158595779874120dc5942bd0afbc295"
       ],
       "k": 0,
       "test_looks": []

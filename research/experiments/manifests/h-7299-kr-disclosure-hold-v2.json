@@ -1,7 +1,7 @@
 {
   "manifest_format": "experiment-manifest/v1",
   "hypothesis_id": "H-7299-kr-disclosure-hold",
-  "version": 7,
+  "version": 8,
   "title": "KR disclosure-HOLD on daily bars (v2): skip a selected buy candidate when a dilution disclosure was known before the KRX open",
   "status": "draft",
   "question": "For a KR buy candidate that a daily-bar rule has already selected at the D-1 close, does holding the entry at the D open (skipping it) when an official dilution disclosure (rights issue, convertible bond, bond with warrant) was known before the open improve net return against entering anyway and against a price-only filter that removes the same number of entries, on identical candidates, fills, exits and costs?",
@@ -13,7 +13,7 @@
     "prereg_doc": "research/kr_disclosure_hold/PREREG_V2.md",
     "bar_table": "public.kr_candles_1d, venue KRX, session date = KST date of time",
     "dataset_inputs_sha256": {
-      "pending": "the run records the sha256 of canonical rows and read-time symbol resolution outcomes; fixed at the first test look"
+      "pending": "the run records the sha256 of canonical rows, the registry snapshot and read-time symbol resolution outcomes; fixed at the first test look"
     },
     "evaluation_contract_sha256": {
       "pending": "sha256 of the verdict section of PREREG_V2.md; filled in the test-look commit, before the look"
