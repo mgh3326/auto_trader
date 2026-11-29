@@ -8,11 +8,17 @@ from app.services import kis_live_p2_adapter as broker
 from app.services.kis_live_p2_evidence import (
     BrokerOrderIdentity,
     OrderClaim,
+    absence_proven,
     read_confirmed_order,
     resolve_lost_ack,
     session_deadlines,
 )
 from app.services.kis_live_p2_journal import PilotEvent, PilotJournal
+
+#: A complete-absence read only proves no order once the send window plus a
+#: broker-visibility margin has passed — an order accepted inside the window
+#: cannot race the read (hk 7436).
+_ABSENCE_PROOF_MARGIN = timedelta(seconds=60)
 
 
 async def recover_leg(
@@ -60,7 +66,29 @@ async def recover_leg(
         return await unresolved("complete_daily_history_unavailable")
     if ack is None:
         identity = resolve_lost_ack(claim, rows, complete=True)
-        if identity is None or not await broker.owns_pilot_order(
+        if identity is None:
+            # hk 7436: a *complete* daily-order read (terminal headers, all
+            # pages) with no row that could be this claim's order proves the
+            # order never reached KIS, once the send window plus a visibility
+            # margin has passed — an order accepted inside the window cannot
+            # race the read. The leg then ends as rejected instead of
+            # blocking every later run.
+            if not absence_proven(claim, rows):
+                return await unresolved("no_independently_bound_broker_order")
+            if now < claim.sent_through + _ABSENCE_PROOF_MARGIN:
+                return "open"
+            await journal.append(
+                signal_id,
+                "rejected",
+                clock(),
+                {
+                    "reason": "daily_orders_complete_absence",
+                    "venue": "NXT",
+                    "terminal_source": "daily_order_readback",
+                },
+            )
+            return "rejected"
+        if not await broker.owns_pilot_order(
             claim=claim, identity=identity, repair_branch=True
         ):
             return await unresolved("no_independently_bound_broker_order")
