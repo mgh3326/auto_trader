@@ -86,6 +86,8 @@ tests/research/trade_retro/test_markouts.py
 tests/research/upbit_intraday/test_fetch_data.py
 tests/research/upbit_intraday/test_rules.py
 tests/research/upbit_intraday/test_run.py
+tests/research/us_close_momentum/test_cli.py
+tests/research/us_close_momentum/test_engine.py
 tests/research/us_earnings_gap/test_cli_end_to_end.py
 tests/research/us_earnings_gap/test_corpus_reader.py
 tests/research/us_earnings_gap/test_guards_cli.py
@@ -153,6 +155,7 @@ tests/scripts/test_deploy_ci_gate_anonymous.py
 tests/scripts/test_list_recent_watch_events_cli.py
 tests/scripts/test_mcp_tool_usage_audit.py
 tests/scripts/test_mock_data_refresh.py
+tests/scripts/test_mock_signal_fanout.py
 tests/scripts/test_perf_compare_sentry.py
 tests/scripts/test_policy_table_halt_suspect.py
 tests/scripts/test_protected_positions.py
