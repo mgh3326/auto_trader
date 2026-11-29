@@ -24,6 +24,7 @@ if TYPE_CHECKING:
 REST_ORIGIN = "https://openapi.dbsec.co.kr:8443"
 WS_URL = "wss://openapi.dbsec.co.kr:17070/websocket"
 TOKEN_PATH = "/oauth2/token"
+_TOKEN_REJECTIONS = ("IGW00121", "IGW00122", "IGW00123")
 REST_PATHS = MappingProxyType(
     {"FOPRICE": "/api/v1/quote/kr-futureoption/inquiry/price"}
 )
@@ -68,6 +69,7 @@ class DBSECConfig:
     enabled: str
     app_key: str = field(repr=False)
     app_secret: str = field(repr=False)
+    issuance_mode: str = "self"
 
     @classmethod
     def from_settings(cls, settings: Settings) -> DBSECConfig:
@@ -77,6 +79,7 @@ class DBSECConfig:
             settings.dbsec_app_secret.get_secret_value()
             if settings.dbsec_app_secret
             else "",
+            settings.broker_token_issuance_mode,
         )
 
     def check(self) -> None:
@@ -178,10 +181,20 @@ class DBSECClient:
             try:
                 response = await client.send(request, follow_redirects=False)
                 received = datetime.now(UTC)
-                response.raise_for_status()
                 payload = response.json()
             except (httpx.HTTPError, ValueError):
                 raise DBSECError("DB Securities REST request failed") from None
+        if (
+            token is not None
+            and response.status_code == 400
+            and isinstance(payload, dict)
+            and payload.get("rsp_cd") in _TOKEN_REJECTIONS
+        ):
+            if self._tokens is not None and self._config.issuance_mode == "self":
+                await self._tokens.clear_token(failed_token=token)
+            raise DBSECError("DB Securities cached token rejected")
+        if not response.is_success:
+            raise DBSECError("DB Securities REST request failed")
         if not isinstance(payload, dict):
             raise DBSECError("Invalid DB Securities REST response")
         return payload, received
@@ -202,6 +215,13 @@ class DBSECClient:
 
             key_hash = hashlib.sha256(self._config.app_key.encode()).hexdigest()
             self._tokens = RedisTokenManager(f"dbsec:marketdata:{key_hash}")
+        if self._config.issuance_mode != "self":
+            token = await self._tokens.get_token(force_redis_check=True)
+            if token is None:
+                raise DBSECError(
+                    "DB Securities token cache miss in read-only issuance mode"
+                )
+            return token
         return await self._tokens.refresh_token_with_lock(self._issue_token)
 
     async def day_quote(self, symbol: str) -> Observation:

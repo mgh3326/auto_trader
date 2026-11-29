@@ -1960,5 +1960,6 @@ KR 단축코드만(hk 6970): `validator.KR_SHORT_CODE`와 같은 `[0-9A-Z]{6}`�
 ## DB증권 미니 KOSPI200 선물 시세 수집 (hk 7326)
 
 - `python -m scripts.collect_dbsec_mini_futures --session day|night --symbol CONTRACT`는 기본 dry run이다. `--commit` 시 설정의 `DBSEC_MARKETDATA_ENABLED`가 정확히 `true`여야 하고 DB증권 모의 앱 키를 사용한다. REST 호스트는 운영·모의 공용이며 키의 종류를 검증하는 읽기 전용 응답은 [unverified]다. WS는 모의 포트 17070으로 고정한다. Dagu 사본은 미등록 수동 실행용이다.
+- OAuth 발급과 거부 토큰 무효화는 `BROKER_TOKEN_ISSUANCE_MODE=self`에서만 한다. 다른 모드는 DB증권 전용 Redis 키에서 읽고 토큰이 없으면 종료한다. 야간 수신은 DB 쓰기와 독립적으로 진행하며, 수신 마감 후 큐를 비운다. 연결 조기 종료나 큐 초과 시 이미 기록한 행을 보존하고 실패로 보고한다.
 - 허용 표면은 OAuth 토큰 발급, 주간 현재가 `FOPRICE` (시장구분 `KF`), 야간 시세 구독 `F40/F41`이다. 종목코드는 해당 세션의 DB증권 미니 계약 코드를 지정한다. 야간 미니 WS 접두어 `EK`는 REST 시장구분에서 가져온 [unverified] 값이며, 야간 모의 스트림의 실제 수신은 [unverified]다. 주문·계좌 TR 및 운영 WS 포트는 허용하지 않는다.
 - `research.dbsec_mini_futures_day_quotes`, `research.dbsec_mini_futures_night_events`는 append-only다. PIT 조회에는 UTC `first_received_at`을 사용한다. `FOPRICE`의 공급자 시간은 [unverified]이며 날짜와 시간을 NULL로 저장한다. `F41`에는 호가 시간만 문서화돼 공급자 날짜는 [unverified]로 NULL을 유지한다. `F40`의 공급자 날짜·시간은 원문 달력 성분으로 보존한다. 자정 경계에서 날짜 의미, 시간대, 와이어 날짜·시간 형식은 [unverified]이며 파서는 YYYYMMDD/HHMMSS를 기대한다. 가격과 수량은 공급자 문자열로 보존한다.

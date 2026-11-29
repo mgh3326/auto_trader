@@ -1,0 +1,138 @@
+import asyncio
+from importlib.util import module_from_spec, spec_from_file_location
+from pathlib import Path
+from unittest.mock import AsyncMock, Mock, patch
+
+import httpx
+import pytest
+
+from app.services.brokers.dbsec import market_data as md
+from scripts import collect_dbsec_mini_futures as cli
+
+SYMBOL = "ZZ000001"
+
+
+@pytest.mark.parametrize("has_rows", [False, True])
+def test_downgrade_guards_both_tables_before_drop(has_rows):
+    spec = spec_from_file_location(
+        "dbsec_migration", "alembic/versions/20261129_hk7326_dbsec_marketdata.py"
+    )
+    migration = module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    operations = Mock()
+    connection = operations.get_bind.return_value
+    connection.execute.return_value.scalar_one.side_effect = [False, has_rows]
+    with patch.object(migration, "op", operations):
+        if has_rows:
+            with pytest.raises(RuntimeError, match="contains observations"):
+                migration.downgrade()
+            operations.drop_table.assert_not_called()
+        else:
+            migration.downgrade()
+    statements = [str(call.args[0]) for call in connection.execute.call_args_list]
+    assert "ACCESS EXCLUSIVE" in statements[0]
+    for table in (migration._DAY, migration._NIGHT):
+        assert f"research.{table}" in statements[0]
+        assert any(
+            "EXISTS" in sql and f"research.{table}" in sql for sql in statements[1:]
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["cache_only", "gatewayd"])
+async def test_non_owner_gets_cache_only(mode):
+    client = md.DBSECClient(md.DBSECConfig("true", "key", "secret", issuance_mode=mode))
+    client._tokens = AsyncMock()
+    client._tokens.get_token.side_effect = [None, "cached"]
+    with pytest.raises(md.DBSECError, match="cache miss"):
+        await client._get_token()
+    assert await client._get_token() == "cached"
+    client._tokens.refresh_token_with_lock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["self", "cache_only"])
+async def test_rest_token_rejection(mode):
+    transport = httpx.MockTransport(
+        lambda _: httpx.Response(400, json={"rsp_cd": "IGW00123"})
+    )
+    client = md.DBSECClient(
+        md.DBSECConfig("true", "key", "secret", issuance_mode=mode), transport=transport
+    )
+    tokens = AsyncMock()
+    client._tokens = tokens
+    with patch.object(
+        client, "_get_token", new_callable=AsyncMock, return_value="rejected"
+    ) as token:
+        with pytest.raises(md.DBSECError, match="cached token rejected"):
+            await client.day_quote(SYMBOL)
+    token.assert_awaited_once()
+    if mode == "self":
+        tokens.clear_token.assert_awaited_once_with(failed_token="rejected")
+    else:
+        tokens.clear_token.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_night_receives_and_drains_while_writer_stalls():
+    first_write = asyncio.Event()
+    all_received = asyncio.Event()
+    written = []
+
+    async def observations():
+        yield 1
+        await first_write.wait()
+        yield 2
+        yield 3
+        all_received.set()
+        await asyncio.Future()
+
+    async def write(observation):
+        if observation == 1:
+            first_write.set()
+            await all_received.wait()
+            await asyncio.sleep(0.04)
+        written.append(observation)
+
+    async with asyncio.timeout(1):
+        assert await cli._capture_night(observations(), 0.03, write) == 3
+    assert written == [1, 2, 3]
+
+
+@pytest.mark.asyncio
+async def test_early_night_eof_reports_incomplete_after_draining():
+    async def observations():
+        yield 1
+
+    write = AsyncMock()
+    with pytest.raises(md.DBSECError, match="closed before"):
+        await cli._capture_night(observations(), 10, write)
+    write.assert_awaited_once_with(1)
+
+
+@pytest.mark.asyncio
+async def test_night_writer_overflow_reports_gap(monkeypatch):
+    monkeypatch.setattr(cli, "_NIGHT_BUFFER_CAPACITY", 2)
+
+    async def observations():
+        for item in range(3):
+            yield item
+
+    write = AsyncMock()
+    with pytest.raises(md.DBSECError, match="buffer overflow"):
+        await cli._capture_night(observations(), 10, write)
+    assert [call.args for call in write.await_args_list] == [(0,), (1,)]
+
+
+def test_dagu_pi_copy_invokes_deployed_app():
+    from yaml import safe_load
+
+    path = Path("deploy/dagu/at-dbsec-mini-futures/at-dbsec-mini-futures.yaml")
+    dag = safe_load(path.read_text())
+    assert "schedule" not in dag
+    assert dag["worker_selector"] == {"host": "pi"}
+    run = dag["steps"][0]["run"]
+    assert "docker run --rm --init --network host --workdir /app" in run
+    assert "--env-file /root/at-secrets/.env.api" in run
+    assert "$(cat /root/at-run/deployed-digest)" in run
+    assert '/app/.venv/bin/python -m scripts.collect_dbsec_mini_futures "$@"' in run

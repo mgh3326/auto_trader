@@ -73,6 +73,20 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    connection = op.get_bind()
+    connection.execute(
+        sa.text(
+            f"LOCK TABLE research.{_DAY}, research.{_NIGHT} IN ACCESS EXCLUSIVE MODE"
+        )
+    )
+    for table in (_DAY, _NIGHT):
+        populated = connection.execute(
+            sa.text(f"SELECT EXISTS (SELECT 1 FROM research.{table})")
+        ).scalar_one()
+        if populated:
+            raise RuntimeError(
+                f"refusing to downgrade: research.{table} contains observations"
+            )
     op.drop_table(_NIGHT, schema="research")
     op.drop_table(_DAY, schema="research")
     op.execute("DROP FUNCTION research.dbsec_marketdata_insert_only()")

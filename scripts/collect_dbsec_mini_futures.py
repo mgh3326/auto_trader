@@ -4,14 +4,63 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import aclosing
 
 from app.services.brokers.dbsec.market_data import (
     DBSECClient,
     DBSECConfig,
     DBSECError,
+    Observation,
     validate_symbol,
 )
+
+_NIGHT_BUFFER_CAPACITY = 1024
+
+
+async def _capture_night(
+    stream: AsyncGenerator[Observation],
+    seconds: float,
+    write: Callable[[Observation], Awaitable[None]],
+) -> int:
+    # Reserve one extra slot so the receiver can always signal completion.
+    pending: asyncio.Queue[Observation | None] = asyncio.Queue(
+        _NIGHT_BUFFER_CAPACITY + 1
+    )
+
+    async def receive() -> None:
+        timeout = asyncio.timeout(seconds)
+        try:
+            async with aclosing(stream), timeout:
+                async for observation in stream:
+                    if pending.qsize() >= _NIGHT_BUFFER_CAPACITY:
+                        raise DBSECError(
+                            "DB Securities night capture incomplete: buffer overflow"
+                        )
+                    pending.put_nowait(observation)
+            raise DBSECError(
+                "DB Securities night stream closed before capture deadline"
+            )
+        except TimeoutError:
+            if not timeout.expired():
+                raise
+        finally:
+            pending.put_nowait(None)
+
+    receiver = asyncio.create_task(receive())
+    count = 0
+    try:
+        while (observation := await pending.get()) is not None:
+            await write(observation)
+            count += 1
+        await receiver
+    finally:
+        if not receiver.done():
+            receiver.cancel()
+        await asyncio.gather(receiver, return_exceptions=True)
+    if count == 0:
+        raise DBSECError("DB Securities night stream yielded zero observations")
+    return count
 
 
 async def _collect(args: argparse.Namespace) -> int:
@@ -23,30 +72,18 @@ async def _collect(args: argparse.Namespace) -> int:
 
     from app.core.db import AsyncSessionLocal
 
-    count = 0
-    async with (
-        DBSECClient(config) as client,
-        AsyncSessionLocal() as db,
-    ):
-        if args.session == "day":
-            await append_observation(db, await client.day_quote(args.symbol))
-            await db.commit()
-            return 1
+    async with DBSECClient(config) as client, AsyncSessionLocal() as db:
 
-        async with aclosing(client.night_stream(args.symbol)) as stream:
-            deadline = asyncio.get_running_loop().time() + args.seconds
-            while asyncio.get_running_loop().time() < deadline:
-                try:
-                    async with asyncio.timeout_at(deadline):
-                        observation = await anext(stream)
-                except (StopAsyncIteration, TimeoutError):
-                    break
-                await append_observation(db, observation)
-                await db.commit()
-                count += 1
-    if count == 0:
-        raise DBSECError("DB Securities night stream yielded zero observations")
-    return count
+        async def write(observation: Observation) -> None:
+            await append_observation(db, observation)
+            await db.commit()
+
+        if args.session == "day":
+            await write(await client.day_quote(args.symbol))
+            return 1
+        return await _capture_night(
+            client.night_stream(args.symbol), args.seconds, write
+        )
 
 
 def main() -> int:

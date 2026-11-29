@@ -1,6 +1,8 @@
 # Unregistered manual copy. Select the session and vendor-listed contract code.
 description: "DB Securities mini KOSPI200 futures research capture"
 max_active_runs: 1
+worker_selector:
+  host: pi
 params:
   - SESSION: day
   - SYMBOL: ""
@@ -13,4 +15,5 @@ steps:
       if [ "${COMMIT}" = "true" ]; then
         set -- "$@" --commit
       fi
-      exec python -m scripts.collect_dbsec_mini_futures "$@"
+      exec docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api \
+        "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.collect_dbsec_mini_futures "$@"
