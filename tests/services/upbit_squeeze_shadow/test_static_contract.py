@@ -94,6 +94,24 @@ def test_v4_migration_moves_only_the_cutoff_and_window_end() -> None:
     assert "restore the 2027-01-24" in migration
 
 
+def test_v4_admissions_predicate_keeps_bar_timing_clauses_both_ways() -> None:
+    import runpy
+
+    path = ROOT / "alembic/versions/20261129_hk7303_squeeze_v4.py"
+    ns = runpy.run_path(str(path))
+    for end in (ns["V4_WINDOW_END"], ns["V3_WINDOW_END"]):
+        predicate = ns["_admissions_predicate"](end)
+        assert "received_at >= bar_open_at + interval '15 minutes'" in predicate
+        assert "received_at < bar_open_at + interval '30 minutes'" in predicate
+        assert "received_at >= TIMESTAMPTZ '2026-11-29 00:00:00+00'" in predicate
+        assert f"received_at < TIMESTAMPTZ '{end}'" in predicate
+    # Upgrade drops the v3 combined CHECK by its window literal, then re-adds the
+    # full predicate with the v4 end; downgrade restores the v3 predicate.
+    assert ns["_admissions_predicate"](ns["V4_WINDOW_END"]) != (
+        ns["_admissions_predicate"](ns["V3_WINDOW_END"])
+    )
+
+
 def test_operational_summary_does_not_expose_research_values() -> None:
     from app.services.upbit_squeeze_shadow import recorder
 

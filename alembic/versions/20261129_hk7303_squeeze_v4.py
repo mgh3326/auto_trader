@@ -9,9 +9,12 @@ Manifest v3 required activation by 2026-11-29T00:00:00Z and ended the window at
 the activation cutoff to 2026-12-01T00:00:00Z and the exclusive window end to
 2027-02-01T00:00:00Z. The earliest start 2026-11-29T00:00:00Z is unchanged.
 
-Only the SQL literals of the three research functions and the two window CHECK
-constraints change. Rows are never rewritten. Downgrade is refused when a row
-exists after the v3 window end, because the v3 CHECKs would reject it.
+Only the SQL literals of the three research functions and the window end of the
+two window CHECK constraints change. The admissions CHECK is rebuilt from the
+full v3 predicate, so its bar-timing clauses (received inside the 15-minute slot
+after the bar closed) are kept on upgrade and restored on downgrade. Rows are
+never rewritten. Downgrade is refused when a row exists after the v3 window end,
+because the v3 CHECKs would reject it.
 """
 
 # expand-contract: contract-step 7303
@@ -131,6 +134,21 @@ def _drop_window_checks(window_end: str) -> None:
     """)
 
 
+def _admissions_predicate(window_end: str) -> str:
+    """The full v3 admissions row predicate, with only the window end swapped.
+
+    The v3 table CHECK is one combined predicate: the two bar-timing clauses
+    (received within the 15-minute slot after the bar closed) and the window
+    bounds. The bar-timing clauses must survive every swap.
+    """
+    return (
+        "received_at >= bar_open_at + interval '15 minutes' "
+        "AND received_at < bar_open_at + interval '30 minutes' "
+        f"AND received_at >= TIMESTAMPTZ '{EARLIEST_START}' "
+        f"AND received_at < TIMESTAMPTZ '{window_end}'"
+    )
+
+
 def _add_window_checks(window_end: str) -> None:
     op.execute(
         f"ALTER TABLE {CLOSURE} ADD CONSTRAINT ck_upbit_squeeze_shadow_closure_window "
@@ -138,8 +156,7 @@ def _add_window_checks(window_end: str) -> None:
     )
     op.execute(
         f"ALTER TABLE {ADMISSIONS} ADD CONSTRAINT ck_upbit_squeeze_shadow_admissions_window "
-        f"CHECK (received_at >= TIMESTAMPTZ '{EARLIEST_START}' "
-        f"AND received_at < TIMESTAMPTZ '{window_end}')"
+        f"CHECK ({_admissions_predicate(window_end)})"
     )
 
 
