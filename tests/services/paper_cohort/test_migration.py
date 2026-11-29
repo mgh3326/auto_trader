@@ -233,6 +233,8 @@ async def test_real_postgresql_upgrade_downgrade_upgrade_single_head() -> None:
                 )
             )
             # hk 3800 tables are post-boundary metadata; let their migration create them.
+            # hk 5421 table is post-boundary metadata; let its migration create it.
+            await connection.execute(text("DROP TABLE review.kiwoom_mock_sleeve_sends"))
             await connection.execute(text("DROP TABLE review.account_external_flows"))
             await connection.execute(text("DROP TABLE review.account_value_snapshots"))
             # ROB-1263 tables are post-boundary metadata, not parent objects.
