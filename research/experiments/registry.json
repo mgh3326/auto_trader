@@ -279,10 +279,12 @@
       "status": "sealed",
       "registered_at": "2026-11-29",
       "manifest": "research/experiments/manifests/hk-7246-upbit-squeeze.json",
-      "manifest_sha256": "a456587d11a47da48922bef0134c1c76ee398c5d398727febdecd3dc112b4dd2",
+      "manifest_sha256": "feb7f90fe119e0e0dd9337e9594e2bebe2946356c904f1da538f69c4716a0aa3",
       "previous_manifest_sha256": [
         "8bd02a67ce244138469dc90c8a50cf49cb58a561d4a0442f3ba9a64e5c0bd3b5",
-        "4494ab88c66ab50823afd52ff1a83fd80ddc85985d91b475d6bc71ed177a33f1"
+        "4494ab88c66ab50823afd52ff1a83fd80ddc85985d91b475d6bc71ed177a33f1",
+        "a456587d11a47da48922bef0134c1c76ee398c5d398727febdecd3dc112b4dd2",
+        "58820aa80bb8887218ea977535aa46417cfdbdb274250735e76479e35aa9e108"
       ],
       "k": 0,
       "test_looks": []
