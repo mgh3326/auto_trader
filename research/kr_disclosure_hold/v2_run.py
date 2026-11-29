@@ -48,7 +48,11 @@ from research.kr_disclosure_hold.run import (
     manifest_sha256,
     registry_entry,
 )
-from research.kr_disclosure_hold.v2_data import load_inputs_v2, read_plan
+from research.kr_disclosure_hold.v2_data import (
+    LOOKBACK_CALENDAR_DAYS,
+    load_inputs_v2,
+    read_plan,
+)
 from research.kr_disclosure_hold.v2_engine import run_study
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -121,15 +125,21 @@ def is_exact_test_window(window: tuple[date, date]) -> bool:
 
 
 def check_window_scope(window: tuple[date, date]) -> None:
-    """A window that overlaps the sealed period must be exactly the registered test window.
+    """Only the registered test window may read the sealed period, lookback included.
 
-    A partial slice would be judged on a smaller population and would use up the one look,
-    so it is refused before any read, dry runs included.
+    The study reads from ``LOOKBACK_CALENDAR_DAYS`` before the window start to the read end
+    (``read_plan``). Any other window whose read interval touches the sealed period is
+    refused before any read, dry runs included: a partial slice, a window after the seal
+    whose lookback reaches back into it, or a slice that crosses the seal.
     """
-    if _overlaps(window, spec.TEST_WINDOW) and not is_exact_test_window(window):
+    start, _end = window
+    read_from = start - timedelta(days=LOOKBACK_CALENDAR_DAYS)
+    read_to = read_plan(window)
+    touches_seal = _overlaps((read_from, read_to), spec.TEST_WINDOW)
+    if touches_seal and not is_exact_test_window(window):
         raise GuardError(
-            "a window that overlaps the sealed test period must be exactly the registered "
-            "test window; partial slices are refused"
+            "a window whose data read (including the lookback) touches the sealed test period "
+            "must be exactly the registered test window; this window is refused"
         )
 
 
@@ -199,6 +209,19 @@ def required_as_of(window: tuple[date, date], is_session) -> date:
         f"no exit session found within {_EXIT_SEARCH_DAYS} days of the window end; "
         "the calendar cannot classify the window's exit"
     )
+
+
+def check_look_ledger(path: Path, manifest: dict[str, Any]) -> None:
+    """The ledger is the one path the manifest pins; any other path could reserve a second look."""
+    pinned = manifest["hashes"].get("look_ledger")
+    if not isinstance(pinned, str) or not pinned.strip():
+        raise GuardError(
+            "test window refused: manifest pin look_ledger is still pending"
+        )
+    if Path(pinned).expanduser().resolve() != path.expanduser().resolve():
+        raise GuardError(
+            "test window refused: --look-ledger is not the manifest-pinned ledger"
+        )
 
 
 def check_ledger_path(path: Path) -> Path:
@@ -357,7 +380,10 @@ def main(argv: list[str] | None = None) -> int:
             raise GuardError("--out is required for a real run")
         out_path = check_out_path(args.out)
         if judged:
-            check_test_pins(_load_json(spec.MANIFEST_RELPATH_V2))
+            manifest = _load_json(spec.MANIFEST_RELPATH_V2)
+            check_test_pins(manifest)
+            if args.look_ledger is not None:
+                check_look_ledger(args.look_ledger, manifest)
             if args.as_of is None:
                 raise GuardError(
                     "test window refused: --as-of is required for the test look"

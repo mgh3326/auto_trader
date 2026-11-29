@@ -24,6 +24,7 @@ V1_MANIFEST_SHA = "296181131d6aef6173cf4c250ce125d1bc79315252be16d452abd921c2f42
 V2_MANIFEST_SHA = "9e761e7a55c5535e38fc39296b50da20c8b8373cbd5377faf3fc9e5671c78a88"
 V3_MANIFEST_SHA = "82e41047fa4ccffd32bd67749cde4755e5bc1af0ad35d713e0cedad88d37f982"
 V4_MANIFEST_SHA = "e74a1c0327a3a0cffed9b55d9971cb1e0ceb353446e24ebe98cdc1f98921f4b2"
+V5_MANIFEST_SHA = "a00795250766f0b10b1bbe56a67d58d8aa1d0f400802926a3b2574c6c5033e68"
 
 
 def _weekday(_market: str, day: date) -> bool:
@@ -41,6 +42,7 @@ def test_registry_points_at_v2_and_keeps_the_v1_hash_as_previous():
         V2_MANIFEST_SHA,
         V3_MANIFEST_SHA,
         V4_MANIFEST_SHA,
+        V5_MANIFEST_SHA,
     ]
     assert entry["k"] == 0 and entry["test_looks"] == []
 
@@ -48,7 +50,7 @@ def test_registry_points_at_v2_and_keeps_the_v1_hash_as_previous():
 def test_v2_registry_and_manifest_agree_and_version_is_one_plus_previous():
     digest = v2_run.check_registration_v2()
     manifest = json.loads((REPO / spec.MANIFEST_RELPATH_V2).read_text(encoding="utf-8"))
-    assert manifest["version"] == 5
+    assert manifest["version"] == 6
     assert digest == run_mod.registry_entry()["manifest_sha256"]
 
 
@@ -313,3 +315,26 @@ def test_no_exit_within_the_search_bound_is_a_refusal_not_a_hang():
         v2_run.required_as_of(
             (date(2026, 11, 20), date(2026, 11, 27)), lambda _m, _d: False
         )
+
+
+# ---- round 5: the lookback counts, and the ledger is the pinned path -------------------
+
+
+def test_a_window_after_the_seal_is_refused_because_its_lookback_reads_the_test_period():
+    # 2026-11-28..30 is not in the test window, but its 60-day lookback reads back into it.
+    with pytest.raises(run_mod.GuardError, match="lookback"):
+        v2_run.check_window_scope((date(2026, 11, 28), date(2026, 11, 30)))
+
+
+def test_the_look_ledger_must_be_the_manifest_pinned_path(tmp_path):
+    manifest = json.loads((REPO / spec.MANIFEST_RELPATH_V2).read_text(encoding="utf-8"))
+    pinned = tmp_path / "pinned-ledger.jsonl"
+    # Pending until the look commit: refused.
+    manifest["hashes"]["look_ledger"] = {"pending": "the canonical ledger path"}
+    with pytest.raises(run_mod.GuardError, match="pending"):
+        v2_run.check_look_ledger(pinned, manifest)
+    # Pinned: only that path passes; any other path is a second look and is refused.
+    manifest["hashes"]["look_ledger"] = str(pinned)
+    v2_run.check_look_ledger(pinned, manifest)
+    with pytest.raises(run_mod.GuardError, match="manifest-pinned"):
+        v2_run.check_look_ledger(tmp_path / "other.jsonl", manifest)

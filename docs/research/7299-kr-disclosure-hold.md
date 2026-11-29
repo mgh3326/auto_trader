@@ -2,18 +2,19 @@
 
 ## Current version: v2 on daily bars (hk 7355)
 
-Status: manifest v5 pre-registered, draft, k = 0. No window has been read under v5.
-The registry's current manifest is v5 (`research/experiments/manifests/h-7299-kr-disclosure-hold-v2.json`
-— the file name keeps v2 — hash `a00795250766f0b10b1bbe56a67d58d8aa1d0f400802926a3b2574c6c5033e68`,
-`version` 5). `previous_manifest_sha256` holds the v1, v2, v3 and v4 hashes. Pre-registration:
-`research/kr_disclosure_hold/PREREG_V2.md` (sha256 `d737ff2b3aa12ad1163dd44d87b49526f8693636e8574a1a8fd759db9174f5d3`).
+Status: manifest v6 pre-registered, draft, k = 0. No window has been read under v6.
+The registry's current manifest is v6 (`research/experiments/manifests/h-7299-kr-disclosure-hold-v2.json`
+— the file name keeps v2 — hash `89aa5103dceceb806869c8c320db823b35bfd882de22e380d302d4425459f116`,
+`version` 6). `previous_manifest_sha256` holds the v1 to v5 hashes. Pre-registration:
+`research/kr_disclosure_hold/PREREG_V2.md` (sha256 `29743066323b0d9537c3dcedf4cf2d4388bb3b223e546d0168cb57ad4a6e3824`).
 
 Version 4 answered review round 2 before any read: the design output has counts only (no returns,
 arm metrics or verdict); an exit not yet loaded is purged, not dropped; the test look needs an
 `--as-of` after the last exit has settled, one reservation per manifest hash in an append-only ledger
 outside the repository, and both code and contract pins filled and matching this code. Version 5 adds
 the prior-exposure resolution (`hashes.exposure_resolution`, status `resolved`, a decision reference and a statement),
-validated before the reservation.
+validated before the reservation. Version 6 restricts the sealed read to the exact
+test window (lookback included) and pins the look ledger path in the manifest (`hashes.look_ledger`).
 
 Version 3 answers review findings on PR 2764 before any read: the design run's reads are capped
 at 2026-06-30 and decisions whose exit reaches 2026-07-01 are purged; and the public filing instant
@@ -62,7 +63,7 @@ settled, and a reservation is written to `--look-ledger`. Before the first test 
 1. Fill the pins in the manifest: `code_files_sha256` (print it with
    `python -c "from research.kr_disclosure_hold.v2_run import code_files_sha256 as f; print(f())"`)
    and `evaluation_contract_sha256` (the same with `evaluation_contract_sha256`). Fill `dataset_inputs_sha256`
-   from the first run's output. That is a manifest change: `version` 6, the v5 hash moved to
+   from the first run's output. That is a manifest change: `version` 7, the v6 hash moved to
    `previous_manifest_sha256`, the new hash set in the registry.
 2. Append `{seq, at, manifest_sha256, report, report_sha256}` to `test_looks` and set `k` to 1.
 3. Run `python3 scripts/ci/experiment_registry_lint.py`.

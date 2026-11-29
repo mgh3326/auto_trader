@@ -1,11 +1,17 @@
 # KR disclosure-HOLD v2 on daily bars — pre-registration (hk 7355)
 
 Status: draft, k = 0. Hypothesis `H-7299-kr-disclosure-hold`; manifest file
-`research/experiments/manifests/h-7299-kr-disclosure-hold-v2.json`, version 5. Manifest v1
+`research/experiments/manifests/h-7299-kr-disclosure-hold-v2.json`, version 6. Manifest v1
 (`h-7299-kr-disclosure-hold.json`, intraday 09:00–09:15 bars), manifest v2 (the first daily
-version), manifest v3 and manifest v4 are superseded before any test look was made; their hashes
-are kept in `previous_manifest_sha256`. No window has been read under this version. v1
+version), manifest v3, manifest v4 and manifest v5 are superseded before any test look was made; their
+hashes are kept in `previous_manifest_sha256`. No window has been read under this version. v1
 (`PREREG.md`) stays as written.
+
+**Change from v5 (review round 5, before any read).** Only the registered test window may read the
+sealed period, lookback included: a window whose data read (60 calendar days before its start, to its
+read end) touches 2026-07-01..2026-11-27 must be exactly that window. The one look ledger is the path
+pinned in the manifest (`hashes.look_ledger`); any other `--look-ledger` path is refused, so the look
+cannot be reserved twice under another path.
 
 **Change from v4 (review round 4, before any read).** The test look also requires the prior-exposure
 question for 2026-10-01..2026-11-27 to be resolved in the manifest (`hashes.exposure_resolution`:
@@ -209,7 +215,9 @@ after-hours venues, or the live buy gate.
   the look is refused before any read if `as_of` is earlier than that cutoff. A test look
   therefore covers the whole registered window, not a smaller population.
 - **One look per manifest.** A test look appends a reservation to `--look-ledger`, an
-  append-only file outside the repository, before any row is read. The read, the check and the
+  append-only file outside the repository, before any row is read. The ledger is the single path
+  pinned in the manifest (`hashes.look_ledger`, filled at the test-look commit); any other path is
+  refused. The read, the check and the
   append run under an exclusive lock on a sidecar file, so concurrent runs cannot both reserve it.
   A second test reservation for the same manifest hash is refused, and a corrupt ledger line is a
   refusal that names the line. A reservation is kept even if the run fails later.
