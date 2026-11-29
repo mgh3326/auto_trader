@@ -596,7 +596,9 @@ async def close_due(
                     filled_qty=evidence.filled_qty,
                     average_price=evidence.price,
                     fee_amount=fee_amount,
-                    fee_currency=fee_currency if isinstance(fee_currency, str) else None,
+                    fee_currency=fee_currency
+                    if isinstance(fee_currency, str)
+                    else None,
                     net_received_qty=net_received,
                 ):
                     held = net_received
