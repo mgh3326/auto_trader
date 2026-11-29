@@ -12,11 +12,12 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
+from app.services.alpaca_paper_crypto_fee_feeds import FeeFeeds
 from app.services.mock_strategy.crypto_brokers import FillEvidence, PreDispatchRefusal
 from app.services.mock_strategy.crypto_orders import MarketRules, binance_rules
 from app.services.mock_strategy.crypto_runner import close_due, run_lists
 from app.services.mock_strategy.crypto_signals import BASELINE
-from app.services.mock_strategy.recorder import OrderIntent
+from app.services.mock_strategy.recorder import OrderIntent, merge_fee_evidence
 
 pytestmark = pytest.mark.unit
 ASOF = date(2023, 12, 31)
@@ -36,6 +37,42 @@ def signals():
             }
         },
     }
+
+
+def _observed_base_fee_feed(*, broker_order_id, quantity, price, fee="0.000001751"):
+    fill_time = datetime(2026, 11, 28, 12, tzinfo=UTC)
+    return FeeFeeds(
+        date(2015, 1, 1),
+        (
+            SimpleNamespace(
+                order_id=broker_order_id,
+                symbol="COIN0/USD",
+                side="buy",
+                qty=quantity,
+                price=price,
+                transaction_time=fill_time,
+            ),
+        ),
+        (
+            SimpleNamespace(
+                id="cfee-1",
+                activity_type="CFEE",
+                activity_sub_type="",
+                date="2026-11-28",
+                symbol="COIN0/USD",
+                status="executed",
+                qty=f"-{fee}",
+                net_amount="0",
+            ),
+        ),
+    )
+
+
+def _fee_feed_reader(template):
+    async def read(since):
+        return FeeFeeds(since, template.fills, template.activities)
+
+    return read
 
 
 class Recorder:
@@ -89,6 +126,12 @@ class Recorder:
         for key, value in kwargs.items():
             if value is not None:
                 setattr(row, key, value)
+        self.writes += 1
+        return row
+
+    async def record_fee_evidence(self, cid, *, account_ref, fee, reason):
+        row = self.rows[cid]
+        row.meta = merge_fee_evidence(row.meta, fee=fee, reason=reason) or row.meta
         self.writes += 1
         return row
 
@@ -334,11 +377,12 @@ async def test_alpaca_crypto_exit_never_exceeds_received_quantity(book_fee, expe
         proof.terminal,
     )
     if book_fee:
-        entry.meta.update(
-            fee_amount="0.000001751",
-            fee_currency="COIN0",
-            net_received_qty="0.000698249",
+        broker.fee_feed = _observed_base_fee_feed(
+            broker_order_id=proof.broker_order_id,
+            quantity=Decimal("0.0007"),
+            price=Decimal("30000"),
         )
+        broker.fee_feeds = _fee_feed_reader(broker.fee_feed)
     sent_before_exit = len(broker.calls)
     result = await close_due(
         venue="alpaca_paper_crypto",
@@ -353,6 +397,189 @@ async def test_alpaca_crypto_exit_never_exceeds_received_quantity(book_fee, expe
     assert len(exits) == 1
     assert exits[0].qty == expected
     assert exits[0].qty <= Decimal("0.000698249")
+    if book_fee:
+        assert entry.meta["net_received_qty"] == "0.000698249"
+        assert result["orders"][0]["status"] == "closed"
+    else:
+        assert result["orders"][0]["status"] == "net_received_unproven"
+        assert entry.status == "filled"
+        broker.fee_feed = _observed_base_fee_feed(
+            broker_order_id=proof.broker_order_id,
+            quantity=Decimal("0.0007"),
+            price=Decimal("30000"),
+        )
+        broker.fee_feeds = _fee_feed_reader(broker.fee_feed)
+        second = await close_due(
+            venue="alpaca_paper_crypto",
+            asof=DECISION + timedelta(days=3),
+            broker=broker,
+            recorder=recorder,
+            dry_run=False,
+            confirm=True,
+        )
+        assert second["orders"][0]["status"] == "closed"
+        assert broker.calls[-1].qty == Decimal("0.000000009")
+
+
+@pytest.mark.asyncio
+async def test_alpaca_close_preserves_old_sell_until_fee_proves_episode_quantity():
+    recorder = Recorder()
+    broker = Broker(recorder)
+    broker.unknown_received_qty = True
+    broker.mark = Decimal("30000")
+
+    async def nano_rules(symbol):
+        return MarketRules(Decimal("0.000000001"), Decimal("0.000000001"), Decimal("0"))
+
+    broker.rules = nano_rules
+    await run_lists(
+        signals(),
+        venue="alpaca_paper_crypto",
+        asof=ASOF,
+        broker=broker,
+        recorder=recorder,
+        dry_run=False,
+        confirm=True,
+        now=DECISION,
+    )
+    entries = [row for row in recorder.rows.values() if row.side == "buy"]
+    entry = entries[0]
+    for other in entries[1:]:
+        other.status = "closed"
+    broker.orders[entry.client_order_id] = FillEvidence(
+        entry.broker_order_id,
+        "FILLED",
+        Decimal("0.0007"),
+        Decimal("30000"),
+        True,
+    )
+    old_exit = OrderIntent(
+        strategy_id=entry.strategy_id,
+        venue=entry.venue,
+        account_ref=entry.account_ref,
+        episode_id=entry.episode_id,
+        symbol=entry.symbol,
+        side="sell",
+        qty=Decimal("0.00069825"),
+        notional=Decimal("20.9475"),
+        client_order_id="old-exit-with-fill",
+        exit_due_at=None,
+        meta={"entry_client_order_id": entry.client_order_id},
+    )
+    recorder.rows[old_exit.client_order_id] = SimpleNamespace(
+        **asdict(old_exit), status="filled"
+    )
+    broker.orders[old_exit.client_order_id] = FillEvidence(
+        "old-broker-exit",
+        "FILLED",
+        Decimal("0.00069825"),
+        Decimal("30000"),
+        True,
+    )
+    calls_before = len(broker.calls)
+    unknown = await close_due(
+        venue="alpaca_paper_crypto",
+        asof=DECISION + timedelta(days=3),
+        broker=broker,
+        recorder=recorder,
+        dry_run=False,
+        confirm=True,
+    )
+    assert unknown["orders"][0]["status"] == "net_received_unproven"
+    assert len(broker.calls) == calls_before
+    assert entry.status == "filled"
+
+    broker.fee_feeds = _fee_feed_reader(
+        _observed_base_fee_feed(
+            broker_order_id=entry.broker_order_id,
+            quantity=Decimal("0.0007"),
+            price=Decimal("30000"),
+            fee="0.00000175",
+        )
+    )
+    proven = await close_due(
+        venue="alpaca_paper_crypto",
+        asof=DECISION + timedelta(days=3),
+        broker=broker,
+        recorder=recorder,
+        dry_run=False,
+        confirm=True,
+    )
+    assert proven["orders"][0]["status"] == "closed"
+    assert len(broker.calls) == calls_before
+
+
+@pytest.mark.asyncio
+async def test_alpaca_exit_estimate_exhausted_by_haircut_returns_closed_reason():
+    recorder = Recorder()
+    broker = Broker(recorder)
+    broker.unknown_received_qty = True
+    await run_lists(
+        signals(),
+        venue="alpaca_paper_crypto",
+        asof=ASOF,
+        broker=broker,
+        recorder=recorder,
+        dry_run=False,
+        confirm=True,
+        now=DECISION,
+    )
+    entries = [row for row in recorder.rows.values() if row.side == "buy"]
+    entry = entries[0]
+    for other in entries[1:]:
+        other.status = "closed"
+    proof = broker.orders[entry.client_order_id]
+    broker.orders[entry.client_order_id] = FillEvidence(
+        proof.broker_order_id,
+        proof.status,
+        Decimal("0.002"),
+        proof.price,
+        proof.terminal,
+    )
+
+    async def coarse_rules(symbol):
+        return MarketRules(Decimal("0.001"), Decimal("0.001"), Decimal("0"))
+
+    broker.rules = coarse_rules
+    calls_before = len(broker.calls)
+    result = await close_due(
+        venue="alpaca_paper_crypto",
+        asof=DECISION + timedelta(days=3),
+        broker=broker,
+        recorder=recorder,
+        dry_run=False,
+        confirm=True,
+    )
+    assert result["orders"][0] == {
+        "client_order_id": entry.client_order_id,
+        "status": "exit_quantity_unavailable",
+        "reason": "safe_estimate_below_minimum",
+    }
+    assert len(broker.calls) == calls_before
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        "exit_attribution_conflict",
+        "exit_quantity_unavailable",
+        "net_received_unproven",
+    ],
+)
+def test_unproven_exit_cli_status_returns_nonzero(monkeypatch, capsys, status):
+    from scripts import mock_strategy_crypto
+
+    async def execute(_args):
+        return {"orders": [{"status": status}]}
+
+    monkeypatch.setattr(mock_strategy_crypto, "execute", execute)
+    assert (
+        mock_strategy_crypto.main(
+            ["close-due", "--venue", "alpaca_paper_crypto", "--asof", ASOF.isoformat()]
+        )
+        == 1
+    )
+    assert f'"status": "{status}"' in capsys.readouterr().out
 
 
 @pytest.mark.asyncio

@@ -452,6 +452,91 @@ async def run_lists(
     }
 
 
+async def _booked_entry_net_for_exit(
+    entry: Any,
+    evidence: FillEvidence,
+    *,
+    broker: Any,
+    recorder: Any,
+    dry_run: bool,
+    today: date,
+    feeds_by_since: dict[date, Any],
+) -> Decimal | None:
+    """Return the entry's fee-proven received quantity, booking it if ready."""
+    execution_symbol = getattr(broker, "execution_symbol", None)
+    if not callable(execution_symbol):
+        return None
+    symbol = execution_symbol(entry.symbol)
+
+    def verified(meta: dict) -> Decimal | None:
+        amount = exact_decimal(meta.get("fee_amount"))
+        net_received = exact_decimal(meta.get("net_received_qty"))
+        currency = meta.get("fee_currency")
+        if booked_fee_is_consistent(
+            symbol=symbol,
+            side=entry.side,
+            filled_qty=evidence.filled_qty,
+            average_price=evidence.price,
+            fee_amount=amount,
+            fee_currency=currency if isinstance(currency, str) else None,
+            net_received_qty=net_received,
+        ):
+            return net_received
+        return None
+
+    net_received = verified(entry.meta)
+    if net_received is not None:
+        return net_received
+
+    read_feeds = getattr(broker, "fee_feeds", None)
+    if not callable(read_feeds):
+        return None
+    since = _first_fill_bound(entry)
+    if since not in feeds_by_since:
+        try:
+            feeds_by_since[since] = await read_feeds(since)
+        except Exception:
+            # The estimate remains a safe dispatch bound when fee evidence is
+            # temporarily unreadable; a failed read never becomes proof.
+            feeds_by_since[since] = None
+    feeds = feeds_by_since[since]
+    if feeds is None:
+        return None
+
+    match = match_crypto_fee(
+        FeeLeg(entry.broker_order_id, symbol, entry.side, evidence.filled_qty),
+        fills=feeds.fills,
+        activities=feeds.activities,
+        read_since=feeds.since,
+        today=today,
+    )
+    fee = None
+    if match.booked:
+        fee = {
+            "fee_amount": format(match.amount, "f"),
+            "fee_currency": match.currency,
+            "net_received_qty": None
+            if match.net_received_qty is None
+            else format(match.net_received_qty, "f"),
+        }
+    if dry_run:
+        entry.meta = (
+            merge_fee_evidence(entry.meta, fee=fee, reason=match.reason) or entry.meta
+        )
+    else:
+        store_fee = getattr(recorder, "record_fee_evidence", None)
+        if not callable(store_fee):
+            return None
+        stored = await store_fee(
+            entry.client_order_id,
+            account_ref=broker.account_ref,
+            fee=fee,
+            reason=match.reason,
+        )
+        entry.meta = stored.meta
+    return verified(entry.meta)
+
+
 async def close_due(
     *,
     venue: str,
@@ -469,6 +554,8 @@ async def close_due(
         venue=venue, asof=asof, account_ref=broker.account_ref
     )
     results = []
+    feeds_by_since: dict[date, Any] = {}
+    today = datetime.now(UTC).date()
     for entry in entries:
         try:
             if not entry.strategy_id.startswith(
@@ -575,64 +662,66 @@ async def close_due(
                 await broker.rules(entry.symbol),
                 await broker.price(entry.symbol),
             )
-            held = (
-                evidence.held_qty
-                if evidence.held_qty is not None
-                else evidence.filled_qty
-            )
-            if venue == "alpaca_paper_crypto" and evidence.held_qty is None:
-                fee_amount = exact_decimal(entry.meta.get("fee_amount"))
-                net_received = exact_decimal(entry.meta.get("net_received_qty"))
-                fee_currency = entry.meta.get("fee_currency")
-                execution_symbol = getattr(broker, "execution_symbol", None)
-                if booked_fee_is_consistent(
-                    symbol=(
-                        execution_symbol(entry.symbol)
-                        if callable(execution_symbol)
-                        else entry.symbol
-                    ),
-                    side=entry.side,
-                    filled_qty=evidence.filled_qty,
-                    average_price=evidence.price,
-                    fee_amount=fee_amount,
-                    fee_currency=fee_currency
-                    if isinstance(fee_currency, str)
-                    else None,
-                    net_received_qty=net_received,
-                ):
-                    held = net_received
-                else:
-                    try:
-                        estimated = rules.floor(
-                            evidence.filled_qty * Decimal("0.9975"), price
-                        )
-                    except BelowVenueMinimum:
-                        results.append(
-                            {
-                                "client_order_id": entry.client_order_id,
-                                "status": "exit_quantity_unavailable",
-                                "reason": "safe_estimate_below_minimum",
-                            }
-                        )
-                        continue
+            attributed_held = evidence.held_qty
+            attribution_proven = attributed_held is not None
+            if venue != "alpaca_paper_crypto" and attributed_held is None:
+                attributed_held = evidence.filled_qty
+                attribution_proven = True
+            elif venue == "alpaca_paper_crypto" and attributed_held is None:
+                attributed_held = await _booked_entry_net_for_exit(
+                    entry,
+                    evidence,
+                    broker=broker,
+                    recorder=recorder,
+                    dry_run=dry_run,
+                    today=today,
+                    feeds_by_since=feeds_by_since,
+                )
+                attribution_proven = attributed_held is not None
+            if attributed_held is None:
+                try:
+                    estimated = rules.floor(
+                        evidence.filled_qty * Decimal("0.9975"), price
+                    )
                     # Fee rounding is not documented. Bound it by hk 6890's
-                    # accepted base-fee slack as well as the venue's quantity
-                    # increment; Alpaca accepts at most 9 quantity decimals.
-                    held = estimated - max(rules.step, BASE_FEE_SLACK)
-                    try:
-                        held = rules.floor(held, price)
-                    except BelowVenueMinimum:
-                        results.append(
-                            {
-                                "client_order_id": entry.client_order_id,
-                                "status": "exit_quantity_unavailable",
-                                "reason": "safe_estimate_below_minimum",
-                            }
-                        )
-                        continue
-            remaining = held - sold
-            if remaining < 0:
-                raise ValueError("close fills exceed attributed entry")
+                    # accepted base-fee slack as well as the venue increment.
+                    haircut = max(rules.step, BASE_FEE_SLACK)
+                    if estimated <= haircut:
+                        raise BelowVenueMinimum("safe estimate exhausted by haircut")
+                    dispatch_cap = rules.floor(estimated - haircut, price)
+                except BelowVenueMinimum:
+                    results.append(
+                        {
+                            "client_order_id": entry.client_order_id,
+                            "status": "exit_quantity_unavailable",
+                            "reason": "safe_estimate_below_minimum",
+                        }
+                    )
+                    continue
+                if sold >= dispatch_cap and not in_flight:
+                    results.append(
+                        {
+                            "client_order_id": entry.client_order_id,
+                            "status": "net_received_unproven",
+                            "reason": "receipt_evidence_required_to_close",
+                            "residual_qty": "unknown",
+                        }
+                    )
+                    continue
+                remaining = dispatch_cap - sold
+            else:
+                held = attributed_held
+                remaining = held - sold
+                if remaining < 0:
+                    results.append(
+                        {
+                            "client_order_id": entry.client_order_id,
+                            "status": "exit_attribution_conflict",
+                            "reason": "proven_sell_fills_exceed_net_received",
+                            "residual_qty": "unknown",
+                        }
+                    )
+                    continue
             if in_flight:
                 results.append(
                     {
@@ -663,6 +752,16 @@ async def close_due(
                     # Only an actual residual after at least one proven exit is dust.
                     if not sold:
                         raise
+                    if not attribution_proven:
+                        results.append(
+                            {
+                                "client_order_id": entry.client_order_id,
+                                "status": "net_received_unproven",
+                                "reason": "receipt_evidence_required_to_close",
+                                "residual_qty": "unknown",
+                            }
+                        )
+                        continue
             if qty is not None:
                 await broker.closeable(entry, qty)
                 close_id = client_id(
@@ -731,7 +830,45 @@ async def close_due(
                 sold += proof.filled_qty
                 if proof.filled_qty:
                     proceeds += proof.filled_qty * positive(proof.price)
-                remaining = held - sold
+                remaining = (held if attribution_proven else dispatch_cap) - sold
+                if not attribution_proven:
+                    if remaining > 0:
+                        try:
+                            rules.floor(remaining, price)
+                        except BelowVenueMinimum:
+                            pass
+                        else:
+                            results.append(
+                                {
+                                    "client_order_id": leg.client_order_id,
+                                    "status": "close_partial",
+                                }
+                            )
+                            continue
+                    if not dry_run and sold:
+                        pnl = proceeds - positive(evidence.price) * sold
+                        if entry.side == "short":
+                            pnl = -pnl
+                        await recorder.update(
+                            entry.client_order_id,
+                            status="filled",
+                            closed_at=None,
+                            exit_price=proceeds / sold,
+                            realized_pnl=pnl,
+                            meta={
+                                "pnl_basis": "gross_closed_quantity_excludes_fees_and_funding",
+                                "residual_qty": "unproven",
+                            },
+                        )
+                    results.append(
+                        {
+                            "client_order_id": entry.client_order_id,
+                            "status": "net_received_unproven",
+                            "reason": "receipt_evidence_required_to_close",
+                            "residual_qty": "unknown",
+                        }
+                    )
+                    continue
                 try:
                     if remaining:
                         rules.floor(remaining, price)
