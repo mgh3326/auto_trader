@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 from datetime import date, datetime, timedelta
-from decimal import ROUND_DOWN, Decimal
+from decimal import ROUND_DOWN, Decimal, InvalidOperation
 from typing import Any
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -374,7 +374,7 @@ async def _run_once(journal: Journal, lock, *, account: str, confirm: bool) -> d
 
     round_index = len(buys) + sum(
         row["kind"] == "decision"
-        and row.get("reason") == "no_inside_tick"
+        and row.get("reason") in {"no_inside_tick", "entry_blocked_by_buy_price_guard"}
         and row.get("side") == "buy"
         for row in events
     )
@@ -490,6 +490,28 @@ async def _run_once(journal: Journal, lock, *, account: str, confirm: bool) -> d
     preview = await _place_order_impl(**args, dry_run=True)
     approval = preview.get("approval_hash")
     if not isinstance(approval, str) or not approval:
+        message = preview.get("error")
+        prefix = (
+            f"Order preview failed: Buy price {float(price)} exceeds current price "
+        )
+        if side == "buy" and isinstance(message, str) and message.startswith(prefix):
+            try:
+                last_trade = decimal(message.removeprefix(prefix))
+            except (InvalidOperation, ValueError):
+                last_trade = Decimal(0)
+            if 0 < last_trade < price:
+                return await record(
+                    "decision",
+                    signal_id=signal,
+                    side=side,
+                    market=market,
+                    arm=arm,
+                    reason="entry_blocked_by_buy_price_guard",
+                    price=price,
+                    guard_current_price=last_trade,
+                    book=book,
+                    receipt_at=receipt.isoformat(),
+                )
         return await record(
             "decision",
             signal_id=signal,

@@ -448,3 +448,59 @@ async def test_entry_leaves_a_daily_exit_slot(monkeypatch):
         "state": "order_cap"
     }
     book.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_preview_buy_price_guard_records_round_and_advances_to_join_touch(
+    monkeypatch,
+):
+    from app.mcp_server.tooling import order_execution
+    from app.services import upbit_orderbook
+    from app.services.brokers.upbit import client, orders
+    from app.services.strategy_sleeves import account_binding
+
+    monkeypatch.setenv(pilot.ENABLE, "true")
+    monkeypatch.setattr(pilot, "now", lambda: NOW)
+    monkeypatch.setattr(
+        account_binding, "configured_upbit_account_ref", lambda: "account"
+    )
+    monkeypatch.setattr(
+        client, "fetch_my_coins", AsyncMock(return_value=[{"currency": "KRW"}])
+    )
+    monkeypatch.setattr(orders, "fetch_pending_orders", AsyncMock(return_value=[]))
+    book = {
+        "market": "KRW-BTC",
+        "timestamp": int(NOW.timestamp() * 1000),
+        "orderbook_units": [{"bid_price": 100000000, "ask_price": 100001000}],
+    }
+    monkeypatch.setattr(
+        upbit_orderbook, "fetch_orderbook", AsyncMock(return_value=book)
+    )
+    place = AsyncMock(
+        side_effect=[
+            {
+                "success": False,
+                "error": "Order preview failed: Buy price 100001000.0 exceeds current price 100000000.0",
+            },
+            {"success": False, "error": "synthetic unrelated refusal"},
+        ]
+    )
+    monkeypatch.setattr(order_execution, "_place_order_impl", place)
+    journal = FakeJournal()
+    await journal.enroll("account", at=NOW)
+
+    skipped = await pilot.run_once(journal, account="account", confirm=True)
+    assert skipped["reason"] == "entry_blocked_by_buy_price_guard"
+    assert skipped["arm"] == "taker_now"
+    assert skipped["book"] == book
+    assert skipped["guard_current_price"] == Decimal(100000000)
+    assert skipped["receipt_at"] == NOW.isoformat()
+
+    result = await pilot.run_once(journal, account="account", confirm=True)
+    assert result["reason"] == "approval_preview_refused"
+    assert [call.kwargs["price"] for call in place.await_args_list] == [
+        100001000,
+        100000000,
+    ]
+    assert all(call.kwargs["dry_run"] for call in place.await_args_list)
+    assert all(row["kind"] != "claim" for row in await journal.events())
