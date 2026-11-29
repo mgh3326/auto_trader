@@ -38,9 +38,11 @@ import math
 from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any
+
+import httpx
 
 from app.core.timezone import today_kst
 from app.models.market_events import MarketEventIngestionPartition
@@ -57,6 +59,15 @@ KST = timezone(timedelta(hours=9), name="KST")
 #: the market the other macro sources already use. Sending a country to a
 #: market the taxonomy does not know would fail validation, so this stays closed.
 COUNTRY_MARKETS: Mapping[str, str] = {"KR": "kr", "US": "us"}
+
+#: Every country a market's partition covers. A run that requests only some of
+#: them has read part of a shared market (CN, JP and EU share ``global``), so it
+#: must not complete that partition (hk 7202 review, the symbol-filter rule).
+COUNTRIES_BY_MARKET: Mapping[str, frozenset[str]] = {
+    "kr": frozenset({"KR"}),
+    "us": frozenset({"US"}),
+    "global": frozenset({"CN", "JP", "EU"}),
+}
 
 #: Importance tag stored in the integer ``importance`` column. ``3`` is the
 #: value the /invest calendar reads as high impact.
@@ -313,17 +324,30 @@ def build_value_payload(
     record: EconomicEventRecord,
     *,
     observed_at: datetime,
-    prior_first_observed: Mapping[str, str],
+    prior_first_observed: Mapping[str, Mapping[str, Any]],
 ) -> dict[str, Any]:
-    """The one value row for an event, with first-observed times carried forward."""
+    """The one value row for an event, with each value's first-observed time.
+
+    ``prior_first_observed`` maps a field to ``{"at": iso, "value": text|None}``
+    from the stored row. A field keeps its earlier time only while its value is
+    unchanged. A changed value is first observed by this run. ``value`` is None
+    for rows written before values were recorded, and those keep their time.
+    """
     first: dict[str, str] = {}
+    seen_values: dict[str, str] = {}
     for name in VALUE_FIELDS:
-        if record.values[name] is None:
+        text = _decimal_text(record.values[name])
+        if text is None:
             continue
-        first[name] = prior_first_observed.get(name) or observed_at.isoformat()
+        seen_values[name] = text
+        prior = prior_first_observed.get(name) or {}
+        carried = prior.get("at")
+        unchanged = prior.get("value") in (None, text)
+        first[name] = carried if (carried and unchanged) else observed_at.isoformat()
     details = {
         **record.value_base,
         "first_observed_at": first,
+        "observed_values": seen_values,
     }
     return {
         "metric_name": "actual",
@@ -346,25 +370,136 @@ def frame_to_rows(frame: Any) -> list[dict[str, Any]]:
     return [dict(record) for record in frame.to_dict(orient="records")]
 
 
+class EconomicCalendarBadResponse(RuntimeError):
+    """The endpoint answered, but the body is not a result list.
+
+    tvscreener's own reader returns an empty frame for an error envelope
+    (``response.json().get("result") or []``), which would be recorded as a
+    successful, empty day. This read fails instead.
+    """
+
+
+class EconomicCalendarTruncated(RuntimeError):
+    """The body reached the endpoint's per-request limit, so it may be cut short."""
+
+
+_IMPORTANCE_BY_CODE: Mapping[int, str] = {-1: "low", 0: "medium", 1: "high"}
+
+
+def _utc_from_text(value: Any) -> datetime | None:
+    """A UTC instant from the endpoint's ISO text; naive text is UTC, as the library reads it."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
+
+
+def _raw_row(event: Mapping[str, Any]) -> dict[str, Any]:
+    """One endpoint object in the row shape ``normalize_economic_row`` reads."""
+    code = event.get("importance")
+    if isinstance(code, bool):
+        importance = None
+    elif isinstance(code, int):
+        importance = _IMPORTANCE_BY_CODE.get(code)
+    else:
+        importance = code if code in IMPORTANCE_RANK else None
+    provider_id = event.get("id")
+    return {
+        "date": _utc_from_text(event.get("date")),
+        "country": event.get("country"),
+        "currency": event.get("currency"),
+        "title": event.get("title"),
+        "indicator": event.get("indicator"),
+        "period": event.get("period") or None,
+        "actual": event.get("actual"),
+        "forecast": event.get("forecast"),
+        "previous": event.get("previous"),
+        "unit": event.get("unit"),
+        "scale": event.get("scale"),
+        "importance": importance,
+        "category": event.get("category"),
+        "ticker": event.get("ticker"),
+        "source": event.get("source"),
+        "reference_date": _utc_from_text(event.get("referenceDate")),
+        "id": None if provider_id is None else str(provider_id),
+    }
+
+
+def _read_result_list(
+    url: str, params: Mapping[str, str], *, headers: Mapping[str, str], timeout: float
+) -> list[dict[str, Any]]:
+    """GET the calendar endpoint; return its ``result`` objects or raise.
+
+    Redirects are not followed. A non-JSON body, a missing or non-list
+    ``result``, or a non-object item is a bad response, never an empty day.
+    """
+    response = httpx.get(
+        url,
+        params=dict(params),
+        headers=dict(headers),
+        timeout=timeout,
+        follow_redirects=False,
+    )
+    response.raise_for_status()
+    payload = response.json()
+    if not isinstance(payload, dict) or not isinstance(payload.get("result"), list):
+        raise EconomicCalendarBadResponse("result list missing from a 200 body")
+    events = payload["result"]
+    if any(not isinstance(item, dict) for item in events):
+        raise EconomicCalendarBadResponse("result contains a non-object item")
+    return events
+
+
 async def fetch_economic_calendar_rows(
     from_kst: date, to_kst: date, countries: Sequence[str]
 ) -> list[dict[str, Any]]:
-    """Fetch one KST window via ``tvscreener.get_economic_calendar``.
+    """Read one KST window from the endpoint tvscreener reads, with its URL and headers.
 
-    The library takes UTC days, so the request starts one UTC day earlier: a
-    KST day begins at 15:00 UTC on the day before. Rows are filtered to the
-    KST window afterwards.
+    The request matches ``tvscreener.get_economic_calendar``: the same endpoint,
+    headers, timeout, countries join and all importance levels. The window is
+    UTC days ``from-1 .. to`` (the library's own day boundaries), and the rows are
+    filtered to the KST window by the caller. The library's public wrapper is not
+    called because it hides an error envelope as an empty result. A body that
+    reaches the library's per-request limit fails rather than being split.
     """
-    import tvscreener
+    from tvscreener import calendars as library
 
-    frame = await asyncio.to_thread(
-        tvscreener.get_economic_calendar,
-        from_kst - timedelta(days=1),
-        to_kst,
-        countries=list(countries),
-        importance=None,
+    start = datetime.combine(from_kst - timedelta(days=1), time(), tzinfo=UTC)
+    end = datetime.combine(to_kst, time(23, 59, 59), tzinfo=UTC)
+    params = {
+        "countries": ",".join(c.upper() for c in countries),
+        "from": start.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+        "to": end.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+    }
+    events = await asyncio.to_thread(
+        _read_result_list,
+        library.ECONOMIC_CALENDAR_URL,
+        params,
+        headers=library.REQUEST_HEADERS,
+        timeout=library.REQUEST_TIMEOUT,
     )
-    return frame_to_rows(frame)
+    if len(events) >= library.ECONOMIC_CALENDAR_LIMIT:
+        raise EconomicCalendarTruncated(
+            f"{len(events)} events reached the per-request limit"
+        )
+    by_id: dict[str, dict[str, Any]] = {}
+    rows: list[dict[str, Any]] = []
+    for event in events:
+        key = event.get("id")
+        if key is None:
+            rows.append(_raw_row(event))
+        else:
+            by_id[str(key)] = event  # the library keeps the last of a repeated id
+    rows.extend(_raw_row(event) for event in by_id.values())
+    return rows
 
 
 # -- collection --------------------------------------------------------------
@@ -382,6 +517,7 @@ class CollectionReport:
     observed_at: datetime | None = None
     records: list[EconomicEventRecord] = field(default_factory=list)
     partitions: list[tuple[str, date]] = field(default_factory=list)
+    partial_partitions: list[tuple[str, date]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -439,6 +575,11 @@ async def collect_economic_calendar(
     ]
     markets = sorted({market_for_country(c) for c in normalized_countries})
     report.partitions = [(market, day) for market in markets for day in days]
+    report.partial_partitions = [
+        (market, day)
+        for market, day in report.partitions
+        if not COUNTRIES_BY_MARKET.get(market, frozenset()) <= set(normalized_countries)
+    ]
 
     fetch = fetch_rows or fetch_economic_calendar_rows
     try:
@@ -485,6 +626,14 @@ async def _write_record(
     )
     if latest is not None and latest.content_hash == record.content_hash:
         return "unchanged"
+    if (
+        latest is not None
+        and latest.observed_at is not None
+        and latest.observed_at > observed_at
+    ):
+        # A newer observation already holds this row. An older read must not
+        # append a revision or write the row back to its earlier content.
+        return "stale"
     appended = await repo.append_revision(
         source=SOURCE,
         category=CATEGORY,
@@ -500,7 +649,7 @@ async def _write_record(
         # row anyway would leave the revision log disagreeing with it.
         raise RuntimeError(f"economic calendar revision for {sid} was not recorded")
 
-    prior: dict[str, str] = {}
+    prior: dict[str, dict[str, Any]] = {}
     existing = await repo.get_provider_event(
         source=SOURCE, category=CATEGORY, market=record.market, source_event_id=sid
     )
@@ -509,7 +658,13 @@ async def _write_record(
             existing.id, metric_name="actual", period=record.period
         )
         if stored is not None and isinstance(stored.value_details, dict):
-            prior = dict(stored.value_details.get("first_observed_at") or {})
+            details = stored.value_details
+            stored_values = details.get("observed_values")
+            for name, at in (details.get("first_observed_at") or {}).items():
+                value = (
+                    stored_values.get(name) if isinstance(stored_values, dict) else None
+                )
+                prior[name] = {"at": at, "value": value}
     value = build_value_payload(
         record, observed_at=observed_at, prior_first_observed=prior
     )
@@ -552,6 +707,26 @@ async def _mark_partition(
     await db.commit()
 
 
+async def _leave_partial(
+    db: Any, repo: MarketEventsRepository, *, market: str, day: date
+) -> str:
+    """A run that read only some of a shared market's countries completes nothing.
+
+    The rows it wrote stay. A partition that is already ``succeeded`` keeps its
+    status and count, and any other is left ``pending`` for a run that covers
+    every country.
+    """
+    partition = await repo.get_or_create_partition(
+        source=SOURCE, category=CATEGORY, market=market, partition_date=day
+    )
+    if partition.status == "succeeded":
+        await db.commit()
+        return "succeeded_kept"
+    await repo.mark_partition_pending(partition)
+    await db.commit()
+    return "pending"
+
+
 async def write_economic_calendar(
     db: Any,
     report: CollectionReport,
@@ -578,6 +753,7 @@ async def write_economic_calendar(
             )
         return out
 
+    partial = set(report.partial_partitions)
     by_partition: dict[tuple[str, date], list[EconomicEventRecord]] = {}
     for record in report.records:
         by_partition.setdefault((record.market, record.partition_date), []).append(
@@ -590,15 +766,18 @@ async def write_economic_calendar(
         try:
             for record in records:
                 counts[await _write_record(repo, record, observed_at=observed)]
-            await _mark_partition(
-                db,
-                repo,
-                market=market,
-                day=day,
-                failure=None,
-                event_count=len(records),
-            )
-            status = "succeeded"
+            if (market, day) in partial:
+                status = await _leave_partial(db, repo, market=market, day=day)
+            else:
+                await _mark_partition(
+                    db,
+                    repo,
+                    market=market,
+                    day=day,
+                    failure=None,
+                    event_count=len(records),
+                )
+                status = "succeeded"
             out.written.update(counts)
         except Exception as exc:
             await db.rollback()

@@ -33,6 +33,7 @@ FIXTURE = (
     / "economic_calendar_2026-11-26_27.json"
 )
 OBSERVED = datetime(2026, 11, 29, 6, 0, tzinfo=UTC)
+LATER_RUN = datetime(2026, 12, 1, 6, 0, tzinfo=UTC)
 
 
 def _library_frame(rows: list[dict] | None = None) -> pd.DataFrame:
@@ -262,7 +263,7 @@ def test_first_observed_time_is_carried_forward_and_set_for_new_values() -> None
     carried = ec.build_value_payload(
         record,
         observed_at=later,
-        prior_first_observed={"actual": OBSERVED.isoformat()},
+        prior_first_observed={"actual": {"at": OBSERVED.isoformat(), "value": "3.25"}},
     )
     details = carried["value_details"]["first_observed_at"]
     assert details["actual"] == OBSERVED.isoformat()  # kept from the earlier run
@@ -370,40 +371,83 @@ async def test_a_fetch_failure_is_reported_by_name_and_writes_nothing() -> None:
     assert "secret" not in json.dumps(report.to_dict())
 
 
+def _raw_endpoint_events() -> list[dict]:
+    """The fixture rows as the endpoint returns them (ISO Z times, importance codes)."""
+    codes = {"low": -1, "medium": 0, "high": 1}
+    out = []
+    for row in json.loads(FIXTURE.read_text(encoding="utf-8")):
+        release = datetime.fromisoformat(row["date"]).astimezone(UTC)
+        reference = datetime.fromisoformat(row["reference_date"]).astimezone(UTC)
+        out.append(
+            {
+                "id": int(row["id"]),
+                "date": release.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+                "referenceDate": reference.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+                "country": row["country"],
+                "currency": row["currency"],
+                "title": row["title"],
+                "indicator": row["indicator"],
+                "period": row["period"],
+                "actual": row["actual"],
+                "forecast": row["forecast"],
+                "previous": row["previous"],
+                "unit": row["unit"],
+                "scale": row["scale"],
+                "importance": codes[row["importance"]],
+                "category": row["category"],
+                "ticker": row["ticker"],
+                "source": row["source"],
+            }
+        )
+    return out
+
+
+class _FakeResponse:
+    def __init__(self, payload):
+        self._payload = payload
+
+    def raise_for_status(self):
+        return None
+
+    def json(self):
+        return self._payload
+
+
 @pytest.mark.asyncio
-async def test_the_default_fetch_calls_the_library_with_utc_days_and_no_network(
+async def test_the_default_fetch_reads_the_library_endpoint_with_its_window(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import tvscreener
+    import httpx
+    from tvscreener import calendars as library
 
     calls: list[dict] = []
 
-    def fake_library(start, end, countries=None, importance=None):
-        calls.append(
-            {
-                "start": start,
-                "end": end,
-                "countries": countries,
-                "importance": importance,
-            }
-        )
-        return _library_frame()
+    def fake_get(url, **kwargs):
+        calls.append({"url": url, **kwargs})
+        return _FakeResponse({"result": _raw_endpoint_events()})
 
-    monkeypatch.setattr(tvscreener, "get_economic_calendar", fake_library)
+    monkeypatch.setattr(httpx, "get", fake_get)
 
     rows = await ec.fetch_economic_calendar_rows(
         date(2026, 11, 26), date(2026, 11, 27), ("KR", "US", "CN", "JP", "EU")
     )
 
-    assert calls == [
-        {
-            "start": date(2026, 11, 25),
-            "end": date(2026, 11, 27),
-            "countries": ["KR", "US", "CN", "JP", "EU"],
-            "importance": None,  # every importance level, tagged per row
-        }
-    ]
+    assert len(calls) == 1
+    call = calls[0]
+    assert call["url"] == library.ECONOMIC_CALENDAR_URL
+    assert call["params"] == {
+        "countries": "KR,US,CN,JP,EU",
+        "from": "2026-11-25T00:00:00.000Z",  # one UTC day before the KST window
+        "to": "2026-11-27T23:59:59.000Z",
+    }
+    assert call["follow_redirects"] is False
+    assert call["headers"] == library.REQUEST_HEADERS
     assert len(rows) == 12
+    kr = next(r for r in rows if r["country"] == "KR")
+    assert kr["importance"] == "medium"
+    record = ec.normalize_economic_row(kr, observed_at=OBSERVED)
+    assert record.values["actual"] == Decimal("3.25")
+    assert record.event["release_time_utc"] == datetime(2026, 11, 26, 1, tzinfo=UTC)
 
 
 def test_window_validation_rejects_reversed_and_long_windows() -> None:
@@ -476,6 +520,147 @@ def test_the_calendar_prefers_the_new_source_the_way_it_prefers_tradingview() ->
         kept = _dedupe_calendar_events(list(order), date(2026, 11, 26))
         assert len(kept) == 1
         assert kept[0].source == "tradingview_calendar"
+
+
+# -- fixes from the review of head b7ced6d -----------------------------------
+
+
+class _FakeDB:
+    async def commit(self) -> None:
+        return None
+
+    async def rollback(self) -> None:
+        return None
+
+
+class _FakeRepo:
+    """Records the calls the writer makes; no database."""
+
+    def __init__(self, db) -> None:
+        self.db = db
+        self.latest = None
+        self.appended: list[dict] = []
+        self.upserted: list[dict] = []
+        self.partitions: dict = {}
+
+    async def lock_revision_identity(self, **_kwargs) -> None:
+        return None
+
+    async def latest_revision(self, **_kwargs):
+        return self.latest
+
+    async def append_revision(self, **kwargs) -> bool:
+        self.appended.append(kwargs)
+        return True
+
+    async def get_provider_event(self, **_kwargs):
+        return None
+
+    async def get_value(self, *_args, **_kwargs):
+        return None
+
+    async def upsert_event_with_values(self, event, values, **_kwargs):
+        self.upserted.append(event)
+        return None
+
+    async def get_or_create_partition(
+        self, *, source, category, market, partition_date
+    ):
+        return self.partitions.setdefault(
+            (market, partition_date), SimpleNamespace(status=None, event_count=0)
+        )
+
+    async def mark_partition_succeeded(self, partition, *, event_count) -> None:
+        partition.status = "succeeded"
+        partition.event_count = event_count
+
+    async def mark_partition_failed(self, partition, **_kwargs) -> None:
+        partition.status = "failed"
+
+    async def mark_partition_pending(self, partition) -> None:
+        partition.status = "pending"
+        partition.event_count = 0
+
+
+@pytest.mark.asyncio
+async def test_an_http_200_error_body_is_a_failure_not_an_empty_success(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import httpx
+    import requests
+
+    def error_body(url, **_kwargs):
+        return _FakeResponse({"error": "rate limited"})
+
+    # The library reads through requests; this read reads through httpx. Both
+    # are patched, so the old path would reach the same error body.
+    monkeypatch.setattr(httpx, "get", error_body)
+    monkeypatch.setattr(requests, "get", error_body)
+
+    report = await ec.collect_economic_calendar(
+        date(2026, 11, 26),
+        date(2026, 11, 26),
+        ("KR",),
+        observed_at=OBSERVED,
+    )
+
+    assert report.fetch_error == "EconomicCalendarBadResponse"
+    assert report.records == []
+
+
+def test_a_changed_value_restarts_its_first_observed_time() -> None:
+    row = _row("Interest Rate Decision", "KR")
+    row["forecast"] = 3.5  # the provider revised the forecast on a later read
+    record = ec.normalize_economic_row(row, observed_at=LATER_RUN)
+
+    payload = ec.build_value_payload(
+        record,
+        observed_at=LATER_RUN,
+        prior_first_observed={
+            "forecast": {"at": OBSERVED.isoformat(), "value": "3.25"},
+            "previous": {"at": OBSERVED.isoformat(), "value": "3.0"},
+        },
+    )
+
+    first = payload["value_details"]["first_observed_at"]
+    assert first["forecast"] == LATER_RUN.isoformat()  # the new number, first seen now
+    assert first["previous"] == OBSERVED.isoformat()  # unchanged, keeps its time
+
+
+@pytest.mark.asyncio
+async def test_a_country_subset_run_leaves_the_shared_partition_pending(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(ec, "MarketEventsRepository", _FakeRepo)
+    rows = [r for r in _rows() if r["country"] == "CN"]
+    report = await ec.collect_economic_calendar(
+        date(2026, 11, 26),
+        date(2026, 11, 27),
+        ("CN",),
+        observed_at=OBSERVED,
+        fetch_rows=_fake_fetch(rows),
+    )
+
+    result = await ec.write_economic_calendar(_FakeDB(), report)
+
+    global_statuses = {
+        p["status"] for p in result.partitions if p["market"] == "global"
+    }
+    assert global_statuses == {"pending"}
+
+
+@pytest.mark.asyncio
+async def test_an_older_observation_does_not_revert_a_newer_row() -> None:
+    row = _row("Interest Rate Decision", "KR")
+    record = ec.normalize_economic_row(row, observed_at=OBSERVED)
+    repo = _FakeRepo(_FakeDB())
+    repo.latest = SimpleNamespace(content_hash="newer-content", observed_at=LATER_RUN)
+
+    outcome = await ec._write_record(repo, record, observed_at=OBSERVED)
+
+    assert outcome == "stale"
+    assert repo.appended == []
+    assert repo.upserted == []
 
 
 # -- boundary ----------------------------------------------------------------

@@ -208,8 +208,12 @@ KR Naver 업종과 US Yahoo Finance Industry/Sector를 `symbol_sectors` 테이�
   `unit`·`scale` 텍스트, `importance` = `low`|`medium`|`high`, `ticker` = 지표 코드(예: `ECONOMICS:KRINTR`, 없을 수 있음),
   `id` = 문자열. 라이브러리는 원본 JSON을 주지 않으므로 발표 시각의 원문 오프셋은 공개 API로 얻을 수 없다.
   라이브러리가 정규화한 UTC 값을 `raw_payload_json.release_time_raw`에 둔다.
-- **창**: 라이브러리는 UTC 날짜 단위(양끝 포함)다. KST 날짜 D는 UTC `[D-1 15:00, D 15:00)`이므로 기본 함수는
-  UTC 날짜 `from-1 .. to`를 요청하고, 결과를 발표 시각의 KST 날짜로 다시 거른다. 창 밖 행은 `outside_window`로 센다.
+- **읽기와 창**: 라이브러리의 공개 래퍼 `get_economic_calendar`는 오류 본문(HTTP 200 + `result` 없음)을
+  `response.json().get("result") or []`로 빈 결과로 바꾼다. 그래서 같은 엔드포인트·헤더·시간 제한·국가 목록을
+  쓰되 직접 읽고, `result`가 목록이 아니면 `EconomicCalendarBadResponse`로 실패한다(성공 0건이 아니다). 라이브러리의
+  요청 한도(`ECONOMIC_CALENDAR_LIMIT`)에 닿으면 자르지 않고 `EconomicCalendarTruncated`로 실패한다. 창은 라이브러리와
+  같은 UTC 날짜 단위(양끝 포함)이며 KST 날짜 D는 UTC `[D-1 15:00, D 15:00)`이므로 요청은 UTC 날짜 `from-1 .. to`다.
+  결과는 발표 시각의 KST 날짜로 다시 거른다. 창 밖 행은 `outside_window`로 센다.
 - **키와 행**: `source_event_id` = 엔드포인트 `id`. 없으면 건너뛴다(`no_provider_id`). `event_date` = 발표 시각의 KST
   날짜(파티션 날짜). 발표 시각은 `published_at`(UTC), `published_precision`(`minute`|`second`), `published_offset`
   `+00:00`과 `release_time_utc`에 둔다. 지표 코드는 종목이 아니므로 `symbol`은 비우고 원문 payload에만 둔다.
@@ -217,12 +221,16 @@ KR Naver 업종과 US Yahoo Finance Industry/Sector를 `symbol_sectors` 테이�
 - **값**: `market_event_values`에 행 하나(`metric_name` = `actual`, `period` = 공급자 텍스트). `actual`·`forecast`·
   `previous`는 정확한 decimal로 저장한다(라이브러리 float의 최단 repr, 공급자 표기 정밀도 안에서 정확하다).
   값이 없으면 NULL이고 `value_details.missing`에 사유가 있다: `not_released`(발표 시각이 관측 시각보다 늦은 actual),
-  `not_provided`(그 밖). 0은 0이다(예: 도쿄 CPI MoM `0.0`). `value_details.first_observed_at`은 각 값이 처음 보인
-  실행의 관측 시각이며 재수집이 덮지 않는다.
+  `not_provided`(그 밖). 0은 0이다(예: 도쿄 CPI MoM `0.0`). `value_details.first_observed_at`은 각 값(actual,
+  forecast, previous)이 **그 값으로** 처음 보인 실행의 관측 시각이다. 값이 바뀌면 그 실행이 새 시각을 받는다. 값이
+  그대로면 시각을 유지한다. `value_details.observed_values`에 마지막으로 본 값 텍스트를 함께 둔다.
 - **개정**: 정규 내용(제목·국가·통화·지표·기간·단위·발표 시각·값)을 sha256으로 해시한다. 최신 개정과 같으면 아무것도
   쓰지 않는다. 다르면 `market_event_revisions`에 판본을 붙이고(관측 시각 = 그 실행), 현재 행을 갱신한다.
   `first_received_at`은 최초 삽입에서 고정된다. 1회차에 actual이 없고 2회차에 있으면 2회차가 개정이다.
-- **파티션**: 요청 국가의 시장 × KST 날짜마다 하나다. 수집 성공은 행 0건이어도 `succeeded`(공급자가 정상 응답했다는 뜻).
+  더 오래된 관측(같은 행의 최신 개정보다 관측 시각이 이른 읽기)은 `stale`로 건너뛴다. 최신 행을 되돌리지 않는다.
+- **파티션**: 요청 국가의 시장 × KST 날짜마다 하나다. 시장은 `COUNTRIES_BY_MARKET`의 국가를 **모두** 요청해야
+  완료된다(`global` = CN·JP·EU). 일부만 요청한 실행은 그 시장의 파티션을 `succeeded`로 만들지 않는다. 이미
+  `succeeded`면 그대로 두고, 아니면 `pending`으로 둔다(행은 쓴다). 수집 성공은 행 0건이어도 `succeeded`(공급자가 정상 응답했다는 뜻).
   조회 실패는 그 창의 모든 파티션을 `failed`(`economic_calendar_fetch_failed:<예외 이름>`)로 남기고 아무것도 쓰지 않는다.
   쓰기 실패는 그 파티션만 롤백하고 `failed`(`economic_calendar_write_failed:<예외 이름>`)로 남긴다. 🔴 `succeeded`
   파티션도 매번 다시 읽는다. 개정은 재조회로만 보이기 때문이다.
