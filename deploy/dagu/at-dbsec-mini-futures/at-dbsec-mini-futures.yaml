@@ -4,16 +4,13 @@ max_active_runs: 1
 worker_selector:
   host: pi
 params:
-  - SESSION: day
-  - SYMBOL: ""
-  - DURATION: "30"
-  - COMMIT: "false"
+  - DBSEC_CAPTURE_SESSION: day
+  - DBSEC_CAPTURE_SYMBOL: ""
+  - DBSEC_CAPTURE_DURATION: "30"
+  - DBSEC_CAPTURE_COMMIT: "false"
 steps:
   - name: collect
     run: |
-      set -- --session "${SESSION}" --symbol "${SYMBOL}" --seconds "${DURATION}"
-      if [ "${COMMIT}" = "true" ]; then
-        set -- "$@" --commit
-      fi
       exec docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api \
-        "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.collect_dbsec_mini_futures "$@"
+        --env DBSEC_CAPTURE_SESSION --env DBSEC_CAPTURE_SYMBOL --env DBSEC_CAPTURE_DURATION --env DBSEC_CAPTURE_COMMIT \
+        "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -c 'from scripts import collect_dbsec_mini_futures; raise SystemExit(collect_dbsec_mini_futures.main_from_dagu())'

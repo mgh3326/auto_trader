@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import os
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import aclosing
 
@@ -29,14 +30,22 @@ async def _capture_night(
     )
 
     async def receive() -> None:
-        timeout = asyncio.timeout(seconds)
+        clock = asyncio.get_running_loop().time
+        deadline = clock() + seconds
+        timeout = asyncio.timeout_at(deadline)
         try:
             async with aclosing(stream), timeout:
                 async for observation in stream:
+                    if clock() >= deadline:
+                        return
                     if pending.qsize() >= _NIGHT_BUFFER_CAPACITY:
-                        raise DBSECError(
-                            "DB Securities night capture incomplete: buffer overflow"
-                        )
+                        await asyncio.sleep(0)
+                        if clock() >= deadline:
+                            return
+                        if pending.qsize() >= _NIGHT_BUFFER_CAPACITY:
+                            raise DBSECError(
+                                "DB Securities night capture incomplete: buffer overflow"
+                            )
                     pending.put_nowait(observation)
             raise DBSECError(
                 "DB Securities night stream closed before capture deadline"
@@ -86,7 +95,22 @@ async def _collect(args: argparse.Namespace) -> int:
         )
 
 
-def main() -> int:
+def main_from_dagu() -> int:
+    """Read the DAG's literal parameter values from the container environment."""
+    args = [
+        "--session",
+        os.environ["DBSEC_CAPTURE_SESSION"],
+        "--symbol",
+        os.environ["DBSEC_CAPTURE_SYMBOL"],
+        "--seconds",
+        os.environ["DBSEC_CAPTURE_DURATION"],
+    ]
+    if os.environ["DBSEC_CAPTURE_COMMIT"] == "true":
+        args.append("--commit")
+    return main(args)
+
+
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--session", choices=("day", "night"), required=True)
     parser.add_argument(
@@ -100,7 +124,7 @@ def main() -> int:
     parser.add_argument(
         "--commit", action="store_true", help="Fetch and append observations"
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     try:
         validate_symbol(args.symbol)
         if args.seconds <= 0:
