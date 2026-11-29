@@ -7,15 +7,12 @@ reason and the pass goes on to the next one.
 
 from __future__ import annotations
 
-from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
 from app.services.alpaca_paper_crypto_fee_evidence import (
-    REASON_COVERAGE,
-    REASON_FILL_SET,
     REASON_UNATTRIBUTABLE,
     FeeLeg,
     FeeMatch,
@@ -87,7 +84,9 @@ class AlpacaPaperCryptoFeeBackfill:
                 since=requested_since,
                 max_pages=max_pages,
             )
-            shared = Counter(order.broker_order_id for order in orders)
+            shared = await self._ledger.count_crypto_fee_orders_by_broker_order_id(
+                {order.broker_order_id for order in orders if order.broker_order_id}
+            )
             for order in orders:
                 item: dict[str, Any] = {
                     "ledger_id": order.ledger_id,
@@ -111,12 +110,6 @@ class AlpacaPaperCryptoFeeBackfill:
                             read_since=feeds.since,
                             today=today,
                         )
-                        if (
-                            feeds.since > requested_since
-                            and order.opened_on < feeds.since
-                            and match.reason == REASON_FILL_SET
-                        ):
-                            match = FeeMatch(reason=REASON_COVERAGE)
                     item.update(_describe(match))
                     if commit:
                         item["write"] = await self._write(order, match)

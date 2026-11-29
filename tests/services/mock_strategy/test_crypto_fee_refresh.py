@@ -168,6 +168,7 @@ async def test_pending_then_booked_net_pnl_then_idempotent():
 @pytest.mark.asyncio
 async def test_a_later_pass_never_resets_a_booked_fee():
     journal, account = episode(), Account(activities=(BUY_FEE,))
+    journal.rows["entry"].exit_due_at = datetime(2026, 11, 29, tzinfo=UTC)
     await refresh(journal, account)
     assert journal.rows["entry"].meta["fee_amount"] == "0.000001751"
     assert journal.rows["exit"].meta["fee_evidence_reason"] == "fee_pending_eod"
@@ -214,12 +215,38 @@ async def test_a_retired_episode_does_not_pin_the_fee_feed_start():
         episode_id="old-episode",
         meta={"filled_qty": "0.0007", "fee_evidence_reason": "fee_activity_missing"},
     )
-    journal = Journal(old_entry, old_exit, *episode().rows.values())
+    old_zero_exit = leg(
+        "old-zero-exit",
+        "sell",
+        "old-zero-sell",
+        "0",
+        "65000",
+        episode_id="old-episode",
+        status="canceled",
+        meta={"filled_qty": "0"},
+    )
+    journal = Journal(old_entry, old_exit, old_zero_exit, *episode().rows.values())
     account = Account()
 
     await refresh(journal, account)
 
     assert account.reads == [date(2026, 11, 26)]
+
+
+@pytest.mark.asyncio
+async def test_retired_entry_reason_does_not_suppress_a_pending_exit_fee():
+    journal = episode()
+    journal.rows["entry"].exit_due_at = datetime(2026, 11, 29, tzinfo=UTC)
+    journal.rows["entry"].meta["fee_evidence_reason"] = "fee_activity_missing"
+    journal.rows["exit"].meta["fee_evidence_reason"] = "fee_pending_eod"
+    account = Account()
+
+    (result,) = (await refresh(journal, account))["orders"]
+
+    assert account.reads == [date(2026, 11, 28)]
+    assert journal.rows["exit"].meta["fee_amount"] == "0.11"
+    assert result["net_pnl"] is None
+    assert result["net_pnl_reason"] == "fee_activity_missing"
 
 
 @pytest.mark.asyncio

@@ -12,8 +12,6 @@ import httpx
 
 from app.monitoring.execution_metrics import execution_stage, record_execution_stage
 from app.services.alpaca_paper_crypto_fee_evidence import (
-    REASON_COVERAGE,
-    REASON_FILL_SET,
     RETIRED_FEE_REASONS,
     FeeLeg,
     booked_fee_is_consistent,
@@ -769,8 +767,6 @@ async def refresh_fees(
         and row.side == "buy"
         and row.status == "closed"
         and row.meta.get("net_pnl") is None
-        and row.meta.get("net_pnl_reason") not in RETIRED_FEE_REASONS
-        and row.meta.get("net_pnl_reason") != "round_trip_incomplete"
     ]
     if not entries:
         return {"dry_run": dry_run, "orders": []}
@@ -783,15 +779,18 @@ async def refresh_fees(
         and row.status in _FINISHED_LEGS
         and row.meta.get("fee_amount") is None
         and row.meta.get("fee_evidence_reason") not in RETIRED_FEE_REASONS
+        and (filled := exact_decimal(row.meta.get("filled_qty"))) is not None
+        and filled > 0
     ]
-    fee_entry_ids = {row.episode_id for row in fee_candidates}
+    entries_by_episode = {row.episode_id: row for row in entries}
     feeds = None
-    requested_since = None
     if fee_candidates:
-        requested_since = min(
-            _first_fill_bound(row) for row in entries if row.episode_id in fee_entry_ids
+        feeds = await broker.fee_feeds(
+            min(
+                _first_leg_fill_bound(entries_by_episode[row.episode_id], row)
+                for row in fee_candidates
+            )
         )
-        feeds = await broker.fee_feeds(requested_since)
     results = []
     for entry in entries:
         try:
@@ -823,6 +822,13 @@ def _first_fill_bound(entry: Any) -> date:
     if entry.exit_due_at is None or not isinstance(horizon, int):
         return date(2015, 1, 1)
     return (entry.exit_due_at - timedelta(days=horizon + 1)).date()
+
+
+def _first_leg_fill_bound(entry: Any, leg: Any) -> date:
+    """Bound each exit from its due date; entry legs use their signal horizon."""
+    if leg.side == "buy" or entry.exit_due_at is None:
+        return _first_fill_bound(entry)
+    return (entry.exit_due_at - timedelta(days=1)).date()
 
 
 async def _refresh_episode(
@@ -867,11 +873,6 @@ async def _refresh_episode(
                     read_since=feeds.since,
                     today=today,
                 )
-                if (
-                    feeds.since > _first_fill_bound(entry)
-                    and match.reason == REASON_FILL_SET
-                ):
-                    match = replace(match, reason=REASON_COVERAGE)
                 fee = None
                 if match.booked:
                     fee = {

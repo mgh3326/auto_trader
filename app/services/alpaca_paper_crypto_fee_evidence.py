@@ -65,7 +65,7 @@ FEE_ACTIVITY_TYPES = ("CFEE", "FEE")
 NON_CRYPTO_FEE_SUB_TYPES = frozenset(
     "REG TAF LCT ORF OCC NRC NRV COM CAT ICF EPI".split()
 )
-#: Days after the fill date during which a missing activity is only pending.
+#: Days after the fill date during which missing or partial activities stay pending.
 PENDING_FEE_DAYS = 2
 
 # Closed reasons; each is allowed by the ledger CHECK constraint.
@@ -78,6 +78,7 @@ REASON_MISSING = "fee_activity_missing"
 REASON_UNREADABLE = "fee_activity_unreadable"
 REASON_COVERAGE = "fee_activity_coverage_incomplete"
 REASON_EXCEEDS = "fee_exceeds_filled_quantity"
+# Only these evidence outcomes leave the default backfill retry window.
 RETIRED_FEE_REASONS = frozenset(
     {
         REASON_NO_ORDER,
@@ -252,7 +253,7 @@ def match_crypto_fee(
         return FeeMatch(reason=REASON_UNATTRIBUTABLE)
     (day,) = dates
     if day < read_since:
-        return FeeMatch(reason=REASON_FILL_SET)
+        return FeeMatch(reason=REASON_COVERAGE)
     if day >= today:
         # The day is still open: another order can still join it.
         return FeeMatch(reason=REASON_PENDING)
@@ -320,13 +321,15 @@ def match_crypto_fee(
         if total >= filled:
             return FeeMatch(reason=REASON_EXCEEDS)
         if not fee_matches_rate(total, filled, BASE_FEE_SLACK):
-            return FeeMatch(reason=REASON_COVERAGE)
+            recent = (today - day).days <= PENDING_FEE_DAYS
+            return FeeMatch(reason=REASON_PENDING if recent else REASON_COVERAGE)
         with localcontext() as context:
             context.prec = _PRECISION
             net_received = filled - total
         return FeeMatch(amount=total, currency=base, net_received_qty=net_received)
     if not fee_matches_rate(total, notional, USD_FEE_SLACK):
-        return FeeMatch(reason=REASON_COVERAGE)
+        recent = (today - day).days <= PENDING_FEE_DAYS
+        return FeeMatch(reason=REASON_PENDING if recent else REASON_COVERAGE)
     return FeeMatch(amount=total, currency="USD")
 
 

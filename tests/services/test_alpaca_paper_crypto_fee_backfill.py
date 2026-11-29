@@ -146,10 +146,15 @@ async def test_backfill_completes_after_more_than_ten_thousand_newer_fills():
     old = ledger_row(
         1,
         broker_order_id="old-order",
+        fee_evidence_reason="fee_activity_missing",
         created_at=datetime(1990, 1, 1, tzinfo=UTC),
         submitted_at=datetime(1990, 1, 1, tzinfo=UTC),
     )
-    current = ledger_row(2)
+    current = ledger_row(
+        2,
+        created_at=datetime(1990, 1, 1, tzinfo=UTC),
+        submitted_at=datetime(1990, 1, 1, tzinfo=UTC),
+    )
     ledger = Ledger(old, current)
     broker = Feed(fills=[later[0], fill(), *later[1:]], cfee=[fee()])
 
@@ -160,18 +165,17 @@ async def test_backfill_completes_after_more_than_ten_thousand_newer_fills():
     assert [
         (item["ledger_id"], item["reason"], item["write"]) for item in report["items"]
     ] == [
-        (1, "fee_activity_coverage_incomplete", "pending_recorded"),
         (2, None, "booked"),
     ]
     assert ledger.rows[1].fee_amount is None
-    assert ledger.rows[1].fee_evidence_reason == "fee_activity_coverage_incomplete"
+    assert ledger.rows[1].fee_evidence_reason == "fee_activity_missing"
     assert ledger.rows[2].fee_amount == Decimal("0.000001751")
     assert len([call for call in broker.calls if call[0] == "FILL"]) == 100
     rerun = await AlpacaPaperCryptoFeeBackfill(ledger, broker).run(
         commit=True, today=TODAY
     )
     assert rerun == {"dry_run": False, "count": 0, "items": []}
-    assert ledger.rows[1].fee_evidence_reason == "fee_activity_coverage_incomplete"
+    assert ledger.rows[1].fee_evidence_reason == "fee_activity_missing"
 
 
 class DocumentedTransport:
@@ -232,6 +236,8 @@ class Ledger:
         self.rows = {row.id: row for row in rows}
         self.pages: list[int] = []
         self.fail_ids: set[int] = set()
+        self.fail_once_ids: set[int] = set()
+        self.fail_once_pending_ids: set[int] = set()
         self.session = SimpleNamespace(rollback=AsyncMock())
 
     async def list_crypto_fee_candidates(self, *, after_id, limit, client_order_id):
@@ -241,11 +247,25 @@ class Ledger:
             for key, row in sorted(self.rows.items())
             if key > after_id
             and row.fee_amount is None
-            and row.fee_evidence_reason not in CRYPTO_FEE_RETIRED_REASONS
+            and (
+                client_order_id is not None
+                or row.fee_evidence_reason not in CRYPTO_FEE_RETIRED_REASONS
+            )
             and client_order_id in {None, row.client_order_id}
         ][:limit]
 
+    async def count_crypto_fee_orders_by_broker_order_id(self, broker_order_ids):
+        return {
+            broker_order_id: sum(
+                row.broker_order_id == broker_order_id for row in self.rows.values()
+            )
+            for broker_order_id in broker_order_ids
+        }
+
     async def record_crypto_fee(self, ledger_id, **values):
+        if ledger_id in self.fail_once_ids:
+            self.fail_once_ids.remove(ledger_id)
+            raise RuntimeError("synthetic write failure")
         if ledger_id in self.fail_ids:
             raise RuntimeError("synthetic write failure")
         row = self.rows[ledger_id]
@@ -256,6 +276,9 @@ class Ledger:
         return "booked"
 
     async def record_crypto_fee_pending(self, ledger_id, *, reason, **_):
+        if ledger_id in self.fail_once_pending_ids:
+            self.fail_once_pending_ids.remove(ledger_id)
+            raise RuntimeError("synthetic pending-write failure")
         row = self.rows[ledger_id]
         if row.fee_evidence_reason == reason:
             return "unchanged"
@@ -339,6 +362,46 @@ async def test_a_failed_write_does_not_stop_later_orders():
     assert (first["write"], first["error_class"]) == ("failed", "RuntimeError")
     assert second["write"] == "booked"
     ledger.session.rollback.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_retired_duplicate_still_blocks_booking_after_a_sibling_write_fails():
+    ledger = Ledger(
+        ledger_row(1, broker_order_id="same-order"),
+        ledger_row(2, broker_order_id="same-order"),
+    )
+    ledger.fail_once_pending_ids = {2}
+    service = AlpacaPaperCryptoFeeBackfill(ledger, Feed(fills=[fill()], cfee=[fee()]))
+
+    first = await service.run(commit=True, today=TODAY)
+    assert [(item["reason"], item.get("write")) for item in first["items"]] == [
+        ("fee_activity_unattributable", "pending_recorded"),
+        ("fee_activity_unattributable", "failed"),
+    ]
+    second = await service.run(commit=True, today=TODAY)
+
+    assert [(item["reason"], item["write"]) for item in second["items"]] == [
+        ("fee_activity_unattributable", "pending_recorded")
+    ]
+    assert all(row.fee_amount is None for row in ledger.rows.values())
+
+
+@pytest.mark.asyncio
+async def test_targeted_recheck_includes_a_retired_unbooked_order():
+    row = ledger_row(1, fee_evidence_reason="fee_activity_coverage_incomplete")
+    ledger = Ledger(row)
+
+    report = await AlpacaPaperCryptoFeeBackfill(
+        ledger, Feed(fills=[fill()], cfee=[fee()])
+    ).run(
+        commit=True,
+        client_order_id=row.client_order_id,
+        today=TODAY,
+        max_pages=1000,
+    )
+
+    assert report["items"][0]["write"] == "booked"
+    assert ledger.rows[1].fee_amount == Decimal("0.000001751")
 
 
 @pytest.mark.asyncio
@@ -517,6 +580,28 @@ async def test_retired_fee_reasons_are_excluded_from_candidate_query():
     sql = _compiled(db.execute.call_args.args[0])
     assert "fee_evidence_reason IS NULL" in sql
     assert "fee_evidence_reason NOT IN" in sql
+
+    await _crypto_service(db).list_crypto_fee_candidates(
+        client_order_id="targeted-order"
+    )
+    targeted_sql = _compiled(db.execute.call_args.args[0])
+    assert "fee_evidence_reason NOT IN" not in targeted_sql
+
+
+@pytest.mark.asyncio
+async def test_duplicate_counts_include_retired_and_booked_ledger_rows():
+    db = AsyncMock()
+    db.execute.return_value = MagicMock(all=MagicMock(return_value=[("same", 2)]))
+
+    counts = await _crypto_service(db).count_crypto_fee_orders_by_broker_order_id(
+        {"same"}
+    )
+
+    sql = _compiled(db.execute.call_args.args[0])
+    assert "broker_order_id IN" in sql
+    assert "fee_evidence_reason" not in sql
+    assert "fee_amount" not in sql
+    assert counts == {"same": 2}
 
 
 def test_every_written_reason_is_allowed_by_the_model_and_the_migration():
