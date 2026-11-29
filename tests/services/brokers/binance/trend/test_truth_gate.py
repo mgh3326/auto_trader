@@ -404,3 +404,67 @@ def test_income_evidence_degrades_to_error_class_never_raises(monkeypatch):
 
     evidence = asyncio.run(gate_cli._income_evidence(state=BrokenState()))
     assert evidence == {"error": "RuntimeError"}
+
+
+def test_income_evidence_is_time_bounded(monkeypatch):
+    # A locked review.binance_usdm_income must degrade, never block the gate.
+    monkeypatch.setattr(gate_cli, "_INCOME_EVIDENCE_TIMEOUT_S", 0.01)
+
+    class SlowState:
+        async def list_held_signal_windows(self):
+            await asyncio.sleep(1)
+            return ()
+
+    evidence = asyncio.run(gate_cli._income_evidence(state=SlowState()))
+    assert evidence == {"error": "TimeoutError"}
+
+
+def test_income_evidence_reattributes_stored_rows_at_read_time(monkeypatch):
+    # hk 7369 review fix: the stored signal_key/attribution columns are the
+    # first observation only — the gate re-derives the claim against the
+    # windows proven now, so a row collected before its fill was proven still
+    # lands on the position.
+    import datetime as dt
+    from decimal import Decimal
+
+    from app.services.brokers.binance.usdm_income.types import IncomeRecord
+
+    entered = dt.datetime(2026, 11, 20, tzinfo=dt.UTC)
+    record = IncomeRecord(
+        id=1,
+        tran_id="t1",
+        income_type="FUNDING_FEE",
+        symbol="XRPUSDT",
+        income=Decimal("-0.5"),
+        asset="USDT",
+        income_time=entered + dt.timedelta(hours=1),
+        trade_id=None,
+        info=None,
+        signal_key=None,
+        attribution="no_window",
+        first_received_at=entered,
+        created_at=entered,
+    )
+
+    class State:
+        async def list_held_signal_windows(self):
+            return (
+                SimpleNamespace(
+                    signal_key="sig-1",
+                    symbol="XRPUSDT",
+                    side="BUY",
+                    entered_at=entered,
+                    exit_at=None,
+                ),
+            )
+
+    async def fake_records(factory):
+        return (record,)
+
+    monkeypatch.setattr(gate_cli, "list_income_records", fake_records)
+    evidence = asyncio.run(gate_cli._income_evidence(state=State()))
+    assert evidence["rows"] == 1 and evidence["windows"] == 1
+    assert evidence["positions"][0]["signal_key"] == "sig-1"
+    assert evidence["positions"][0]["funding_fee"] == "-0.5"
+    assert evidence["positions"][0]["rows_by_type"] == {"FUNDING_FEE": 1}
+    assert evidence["unattributed"] == []

@@ -68,33 +68,46 @@ async def test_insert_dedupe_and_read_back() -> None:
     assert record.income_time.tzinfo is not None
 
 
+async def _expect_sqlstate(statement: str, sqlstate: str, params: dict | None = None):
+    """Run one statement in its own transaction and assert its SQLSTATE.
+
+    A rejected statement aborts its transaction (25P02 would mask every later
+    assertion in the same session), so each rejection gets a fresh session.
+    """
+    async with AsyncSessionLocal() as session:
+        with pytest.raises(DBAPIError) as caught:
+            await session.execute(text(statement), params or {})
+        assert getattr(caught.value.orig, "sqlstate", None) == sqlstate
+
+
 async def test_triggers_reject_update_delete_and_truncate() -> None:
     row = _row()
     async with AsyncSessionLocal() as session:
         await insert_income_rows(session, [row])
         await session.commit()
 
-    async with AsyncSessionLocal() as session:
-        with pytest.raises(DBAPIError):
-            await session.execute(
-                text(f"UPDATE {TABLE} SET asset = 'XXX' WHERE tran_id = :t"),
-                {"t": row["tran_id"]},
-            )
-        with pytest.raises(DBAPIError):
-            await session.execute(
-                text(f"DELETE FROM {TABLE} WHERE tran_id = :t"),
-                {"t": row["tran_id"]},
-            )
-
-    async with AsyncSessionLocal() as session:
-        with pytest.raises(DBAPIError):
-            await session.execute(text(f"TRUNCATE {TABLE}"))
+    # restrict_violation (23001) from binance_usdm_income_reject_mutation.
+    await _expect_sqlstate(
+        f"UPDATE {TABLE} SET asset = 'XXX' WHERE tran_id = :t",
+        "23001",
+        {"t": row["tran_id"]},
+    )
+    await _expect_sqlstate(
+        f"DELETE FROM {TABLE} WHERE tran_id = :t",
+        "23001",
+        {"t": row["tran_id"]},
+    )
+    await _expect_sqlstate(f"TRUNCATE {TABLE}", "23001")
 
 
 async def test_check_constraints_close_the_vocabularies() -> None:
-    async with AsyncSessionLocal() as session:
-        with pytest.raises(IntegrityError):
-            await insert_income_rows(session, [_row(income_type="AIRDROP")])
-        with pytest.raises(IntegrityError):
-            await insert_income_rows(session, [_row(attribution="guessed")])
-        await session.rollback()
+    # check_violation (23514) — each insert in its own transaction so the
+    # first failure cannot mask the second via 25P02.
+    async def expect_check_violation(**overrides) -> None:
+        async with AsyncSessionLocal() as session:
+            with pytest.raises(IntegrityError) as caught:
+                await insert_income_rows(session, [_row(**overrides)])
+            assert getattr(caught.value.orig, "sqlstate", None) == "23514"
+
+    await expect_check_violation(income_type="AIRDROP")
+    await expect_check_violation(attribution="guessed")

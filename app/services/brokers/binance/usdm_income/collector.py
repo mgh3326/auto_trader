@@ -30,6 +30,14 @@ from .types import (
 
 DEFAULT_MAX_PAGES = 1000
 
+#: Binance documents ``limit`` max 1000 on ``GET /fapi/v1/income``.
+PROVIDER_MAX_LIMIT = 1000
+
+#: Binance serves roughly the latest 3 months of income history; 90 days is
+#: the conservative floor used only to flag that the requested range may
+#: reach past what the provider still retains.
+INCOME_HISTORY_RETENTION_MS = 90 * 24 * 60 * 60 * 1000
+
 
 class IncomeClient(Protocol):
     """The signed read the collector needs (``get_income_history``)."""
@@ -77,13 +85,14 @@ async def collect_income(
     pages = 0
     truncated = False
     start = from_ms
+    page_limit = limit
 
     while start <= to_ms:
         if pages >= max_pages:
             truncated = True
             break
         result = await client.get_income_history(
-            start_time_ms=start, end_time_ms=to_ms, limit=limit
+            start_time_ms=start, end_time_ms=to_ms, limit=page_limit
         )
         pages += 1
         page = list(result.entries)
@@ -101,15 +110,25 @@ async def collect_income(
                 skipped_by_type[entry.income_type] = (
                     skipped_by_type.get(entry.income_type, 0) + 1
                 )
-        if len(page) < limit:
+        if len(page) < page_limit:
             break
         # Page forward by provider time. ``startTime`` is inclusive, so the
         # next page re-reads rows at ``last_t``; the tranId dedupe absorbs
-        # them. When every row sits at ``start`` (more than ``limit`` rows
-        # share one millisecond — no cursor exists) step past it instead of
-        # looping forever; those rows are simply unreachable by this API.
+        # them.
         last_t = max(entry.time_ms for entry in page)
-        start = last_t + 1 if last_t <= start else last_t
+        if last_t <= start:
+            # Saturated timestamp bucket: a full page whose every row sits at
+            # the inclusive cursor means more rows may share ``start`` than
+            # one page holds, and stepping to ``start + 1`` would silently
+            # drop them. Retry once at the provider maximum; if the bucket
+            # still cannot be exhausted the run is incomplete — report
+            # ``truncated`` instead of claiming clean coverage.
+            if page_limit < PROVIDER_MAX_LIMIT:
+                page_limit = PROVIDER_MAX_LIMIT
+                continue
+            truncated = True
+            break
+        start = last_t
 
     attributed = attribute_entries(kept, windows)
     matched = sum(1 for item in attributed if item.attribution == "matched")
@@ -127,6 +146,7 @@ async def collect_income(
     inserted = await writer(rows) if writer is not None else None
 
     summary: IncomeSummary = summarize_positions(facts_of_entries(attributed), windows)
+    retention_floor_ms = to_ms - INCOME_HISTORY_RETENTION_MS
     return IncomeCollectReport(
         from_ms=from_ms,
         to_ms=to_ms,
@@ -138,6 +158,8 @@ async def collect_income(
         unattributed=unattributed,
         inserted=inserted,
         truncated=truncated,
+        retention_floor_ms=retention_floor_ms,
+        retention_limited=from_ms < retention_floor_ms,
         first_received_at=received_at,
         summary=summary,
     )

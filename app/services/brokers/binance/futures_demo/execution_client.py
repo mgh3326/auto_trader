@@ -174,6 +174,8 @@ def _parse_income_entry(index: int, row: Any) -> FuturesDemoIncomeEntry:
         income = Decimal(str(income_raw))
     except InvalidOperation as exc:
         raise ValueError(f"income row {index} income is not decimal") from exc
+    if not income.is_finite():
+        raise ValueError(f"income row {index} income is not finite")
     asset = row.get("asset")
     if not isinstance(asset, str) or not asset.strip():
         raise ValueError(f"income row {index} missing asset")

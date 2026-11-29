@@ -67,6 +67,7 @@ class IncomeFact:
     income: Decimal
     income_time: dt.datetime
     symbol: str | None = None
+    asset: str = ""
 
 
 @dataclass(frozen=True)
@@ -95,19 +96,26 @@ class IncomeRecord:
             income=self.income,
             income_time=self.income_time,
             symbol=self.symbol,
+            asset=self.asset,
         )
 
 
 @dataclass(frozen=True)
 class PositionIncomeSummary:
-    """Per-position income totals for one holding window.
+    """Per-position income totals for one holding window and one asset.
 
-    ``funding_fee`` / ``commission`` / ``realized_pnl`` are signed provider
-    sums in the row's ``asset`` (USDT on this account): negative means paid
-    out, positive means received.
+    Rows are grouped by ``(signal_key, asset)``: provider ``asset`` differs
+    across flow types (e.g. USDT commission vs BNB commission), and amounts
+    in different denominations are never summed together. ``funding_fee`` /
+    ``commission`` / ``realized_pnl`` are signed provider sums where negative
+    means paid out and positive means received. ``rows_by_type`` counts the
+    observed rows per income type, so a ``0`` total is distinguishable from
+    "no rows of that type were ever collected" — unknown cost is never
+    reported as zero.
     """
 
     signal_key: str
+    asset: str
     symbol: str
     side: str
     entered_at: dt.datetime
@@ -116,20 +124,23 @@ class PositionIncomeSummary:
     commission: Decimal
     realized_pnl: Decimal
     row_count: int
+    rows_by_type: dict[str, int]
     first_income_time: dt.datetime | None
     last_income_time: dt.datetime | None
 
 
 @dataclass(frozen=True)
 class UnattributedIncome:
-    """Income rows that matched no holding window, grouped by reason+symbol."""
+    """Income rows that matched no holding window, grouped by reason+symbol+asset."""
 
     reason: str
     symbol: str | None
+    asset: str
     rows: int
     funding_fee: Decimal
     commission: Decimal
     realized_pnl: Decimal
+    rows_by_type: dict[str, int]
 
 
 @dataclass(frozen=True)
@@ -153,6 +164,8 @@ class IncomeCollectReport:
     unattributed: int
     inserted: int | None
     truncated: bool
+    retention_floor_ms: int
+    retention_limited: bool
     first_received_at: dt.datetime
     summary: IncomeSummary
 
@@ -180,6 +193,7 @@ def income_summary_to_json(summary: IncomeSummary) -> dict[str, Any]:
         "positions": [
             {
                 "signal_key": p.signal_key,
+                "asset": p.asset,
                 "symbol": p.symbol,
                 "side": p.side,
                 "entered_at": p.entered_at.isoformat(),
@@ -188,6 +202,7 @@ def income_summary_to_json(summary: IncomeSummary) -> dict[str, Any]:
                 "commission": str(p.commission),
                 "realized_pnl": str(p.realized_pnl),
                 "row_count": p.row_count,
+                "rows_by_type": dict(p.rows_by_type),
                 "first_income_time": _iso(p.first_income_time),
                 "last_income_time": _iso(p.last_income_time),
             }
@@ -197,10 +212,12 @@ def income_summary_to_json(summary: IncomeSummary) -> dict[str, Any]:
             {
                 "reason": u.reason,
                 "symbol": u.symbol,
+                "asset": u.asset,
                 "rows": u.rows,
                 "funding_fee": str(u.funding_fee),
                 "commission": str(u.commission),
                 "realized_pnl": str(u.realized_pnl),
+                "rows_by_type": dict(u.rows_by_type),
             }
             for u in summary.unattributed
         ],

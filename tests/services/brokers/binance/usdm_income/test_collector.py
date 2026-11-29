@@ -53,11 +53,12 @@ def _window() -> HoldingWindow:
 
 
 class FakeClient:
-    """Scripted pages; records every call's start_time_ms."""
+    """Scripted pages; records every call's start_time_ms and limit."""
 
     def __init__(self, pages: list[list[FuturesDemoIncomeEntry]]) -> None:
         self._pages = list(pages)
         self.calls: list[int] = []
+        self.limits: list[int] = []
 
     async def get_income_history(
         self,
@@ -69,6 +70,7 @@ class FakeClient:
         income_type: str | None = None,
     ) -> FuturesDemoIncomeResult:
         self.calls.append(start_time_ms)
+        self.limits.append(limit)
         page = self._pages.pop(0) if self._pages else []
         return FuturesDemoIncomeResult(entries=tuple(page))
 
@@ -95,8 +97,31 @@ async def test_dry_run_reports_without_writing() -> None:
     assert report.fetched == 2 and report.kept == 2
     assert report.matched == 2 and report.unattributed == 0
     assert report.truncated is False
+    # Binance retains ~3 months of income history: a recent window is not
+    # retention-limited and the floor is reported for transparency.
+    assert report.retention_limited is False
+    assert report.retention_floor_ms == (T0_MS + 3600_000) - 90 * 24 * 3600 * 1000
     assert report.summary.positions[0].signal_key == "sig-1"
     assert report.summary.positions[0].funding_fee == Decimal("-0.5")
+
+
+async def test_retention_limited_range_is_flagged() -> None:
+    # A --from-time older than the provider's ~3-month retention is reported
+    # explicitly: attempted coverage may exceed what Binance still serves.
+    old_ms = T0_MS - 120 * 24 * 3600 * 1000
+    client = FakeClient([[]])
+    report = await collect_income(
+        client=client,
+        windows=[_window()],
+        from_ms=old_ms,
+        to_ms=T0_MS,
+        received_at=RECEIVED,
+        limit=10,
+    )
+    assert report.retention_limited is True
+    assert report.retention_floor_ms == T0_MS - 90 * 24 * 3600 * 1000
+    payload = report.to_json_dict()
+    assert payload["retention_limited"] is True
 
 
 async def test_commit_passes_row_dicts_to_the_writer() -> None:
@@ -205,6 +230,53 @@ async def test_unmatched_rows_are_kept_as_unattributed() -> None:
     assert report.summary.positions == ()
     assert report.summary.unattributed[0].reason == "no_window"
     assert report.summary.unattributed[0].symbol == "DOGEUSDT"
+
+
+async def test_saturated_timestamp_bucket_retries_at_provider_max() -> None:
+    # A full page whose every row sits at the inclusive cursor: more rows may
+    # share the millisecond than one page holds. The collector must retry at
+    # limit=1000 before paging forward — stepping to start+1 would drop rows.
+    same_ms = T0_MS
+    first_page = [_entry(f"a{i}", time_ms=same_ms) for i in range(2)]
+    second_page = [_entry(f"b{i}", time_ms=same_ms + 1) for i in range(3)]
+    client = FakeClient([first_page, second_page])
+    report = await collect_income(
+        client=client,
+        windows=[_window()],
+        from_ms=T0_MS,
+        to_ms=T0_MS + 3600_000,
+        received_at=RECEIVED,
+        limit=2,
+    )
+    assert client.calls == [T0_MS, T0_MS]
+    assert client.limits == [2, 1000]
+    assert report.truncated is False
+    # The two a-rows dedupe across the retry; all five unique rows are kept.
+    assert report.fetched == 5 and report.kept == 5
+
+
+async def test_saturated_bucket_at_provider_max_reports_truncated() -> None:
+    # Even at limit=1000 the bucket cannot be exhausted (a full page of 1000
+    # rows all at the cursor ms): the run is incomplete, never silently clean.
+    same_ms = T0_MS
+    saturated = [_entry(f"s{i}", time_ms=same_ms) for i in range(1000)]
+    client = FakeClient(
+        [
+            [_entry("a0", time_ms=same_ms), _entry("a1", time_ms=same_ms)],
+            saturated,
+        ]
+    )
+    report = await collect_income(
+        client=client,
+        windows=[_window()],
+        from_ms=T0_MS,
+        to_ms=T0_MS + 3600_000,
+        received_at=RECEIVED,
+        limit=2,
+    )
+    assert client.limits == [2, 1000]
+    assert report.truncated is True
+    assert report.pages == 2
 
 
 async def test_max_pages_truncates_and_reports() -> None:

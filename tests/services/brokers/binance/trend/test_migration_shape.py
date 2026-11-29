@@ -61,7 +61,11 @@ def _lines(ddl: str, prefix: str) -> set[str]:
 
 
 def _columns(ddl: str) -> set[str]:
-    skip = ("CONSTRAINT", "CREATE", ")", "")
+    # Column lines start with the column name; every other rendered line
+    # (constraints, the CREATE header, the closing paren) is skipped. The ""
+    # prefix must NOT be here — it matched every line and made the set
+    # comparison vacuous.
+    skip = ("CONSTRAINT", "CREATE", "PRIMARY", "UNIQUE", "FOREIGN", "CHECK", ")")
     return {
         line.strip().split()[0]
         for line in ddl.splitlines()
@@ -84,7 +88,9 @@ def _table(sql: str, table: str) -> str:
 def test_migration_matches_the_orm_model(model: Any, table: str) -> None:
     migration = _table(_render("upgrade"), table)
     orm = str(CreateTable(model.__table__).compile(dialect=postgresql.dialect()))
-    assert _columns(migration) == _columns(orm)
+    migration_columns = _columns(migration)
+    assert migration_columns  # a vacuous empty set must never pass
+    assert migration_columns == _columns(orm)
     assert _lines(migration, "CONSTRAINT") == _lines(orm, "CONSTRAINT")
 
 

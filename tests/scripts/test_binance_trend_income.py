@@ -166,13 +166,15 @@ async def _fake_collect(**kwargs):
         unattributed=0,
         inserted=None,
         truncated=False,
+        retention_floor_ms=kwargs["to_ms"] - 90 * 24 * 3600 * 1000,
+        retention_limited=False,
         first_received_at=kwargs["received_at"],
         summary=IncomeSummary(positions=(), unattributed=(), total_rows=1),
     )
 
 
 def test_run_dry_run_prints_report_and_writes_nothing(monkeypatch, capsys) -> None:
-    monkeypatch.setattr(cli, "BinanceFuturesDemoExecutionClient", _FakeClient)
+    monkeypatch.setattr(cli, "TrendDemoClient", _FakeClient)
     monkeypatch.setattr(cli, "TrendStateService", _FakeState)
     monkeypatch.setattr(cli, "collect_income", _fake_collect)
     monkeypatch.setattr(cli, "AsyncSessionLocal", lambda: None)
@@ -205,7 +207,7 @@ def test_run_commit_builds_a_session_writer(monkeypatch) -> None:
         async def rollback(self):
             pass
 
-    monkeypatch.setattr(cli, "BinanceFuturesDemoExecutionClient", _FakeClient)
+    monkeypatch.setattr(cli, "TrendDemoClient", _FakeClient)
     monkeypatch.setattr(cli, "TrendStateService", _FakeState)
     monkeypatch.setattr(cli, "insert_income_rows", fake_insert)
     monkeypatch.setattr(cli, "AsyncSessionLocal", lambda: _Session())
@@ -234,7 +236,7 @@ def test_run_requires_explicit_from_time_when_no_windows(monkeypatch, capsys) ->
         async def list_held_signal_windows(self):
             return ()
 
-    monkeypatch.setattr(cli, "BinanceFuturesDemoExecutionClient", _FakeClient)
+    monkeypatch.setattr(cli, "TrendDemoClient", _FakeClient)
     monkeypatch.setattr(cli, "TrendStateService", _EmptyState)
     monkeypatch.setattr(cli, "AsyncSessionLocal", lambda: None)
 

@@ -12,11 +12,13 @@ from app.services.brokers.binance.usdm_income import (
     HoldingWindow,
     attribute_entries,
     attribute_entry,
+    attribute_records,
     income_summary_to_json,
     summarize_positions,
 )
 from app.services.brokers.binance.usdm_income.types import (
     IncomeFact,
+    IncomeRecord,
     income_time_ms_to_dt,
 )
 
@@ -118,6 +120,7 @@ def _fact(
     *,
     attribution: str = "matched",
     symbol: str | None = "XRPUSDT",
+    asset: str = "USDT",
     time_ms: int = _ms(60),
 ) -> IncomeFact:
     return IncomeFact(
@@ -127,6 +130,35 @@ def _fact(
         income=Decimal(income),
         income_time=income_time_ms_to_dt(time_ms),
         symbol=symbol,
+        asset=asset,
+    )
+
+
+def _record(
+    tran_id: str,
+    *,
+    signal_key: str | None = None,
+    attribution: str = "no_window",
+    symbol: str | None = "XRPUSDT",
+    asset: str = "USDT",
+    income_type: str = "FUNDING_FEE",
+    income: str = "-0.5",
+    time_ms: int = _ms(60),
+) -> IncomeRecord:
+    return IncomeRecord(
+        id=1,
+        tran_id=tran_id,
+        income_type=income_type,
+        symbol=symbol,
+        income=Decimal(income),
+        asset=asset,
+        income_time=income_time_ms_to_dt(time_ms),
+        trade_id=None,
+        info=None,
+        signal_key=signal_key,
+        attribution=attribution,
+        first_received_at=T0,
+        created_at=T0,
     )
 
 
@@ -145,15 +177,78 @@ def test_summarize_positions_groups_signed_sums_per_signal() -> None:
     assert summary.total_rows == 4
     first, second = summary.positions
     assert first.signal_key == "sig-1"
+    assert first.asset == "USDT"
     assert first.funding_fee == Decimal("-0.5")
     assert first.commission == Decimal("-0.001")
     assert first.realized_pnl == Decimal("12.34")
     assert first.row_count == 3
+    # Per-type row counts: COMMISSION and REALIZED_PNL have rows, and a type
+    # with no rows is simply absent — never reported as an observed zero.
+    assert first.rows_by_type == {
+        "FUNDING_FEE": 1,
+        "COMMISSION": 1,
+        "REALIZED_PNL": 1,
+    }
     assert first.first_income_time == income_time_ms_to_dt(_ms(60))
     assert first.last_income_time == income_time_ms_to_dt(_ms(180))
     assert second.signal_key == "sig-2"
     assert second.funding_fee == Decimal("0.25")
     assert summary.unattributed == ()
+
+
+def test_summarize_positions_never_mixes_assets() -> None:
+    # Same position, two provider denominations: totals stay per-asset.
+    facts = [
+        _fact("sig-1", "COMMISSION", "-0.5", asset="USDT"),
+        _fact("sig-1", "COMMISSION", "-0.001", asset="BNB", time_ms=_ms(120)),
+    ]
+    summary = summarize_positions(facts, [_window()])
+    assert len(summary.positions) == 2
+    by_asset = {p.asset: p for p in summary.positions}
+    assert by_asset["USDT"].commission == Decimal("-0.5")
+    assert by_asset["BNB"].commission == Decimal("-0.001")
+    assert by_asset["USDT"].row_count == 1 and by_asset["BNB"].row_count == 1
+
+
+def test_unattributed_buckets_split_by_asset() -> None:
+    facts = [
+        _fact(None, "COMMISSION", "-0.5", attribution="no_window", asset="USDT"),
+        _fact(None, "COMMISSION", "-0.001", attribution="no_window", asset="BNB"),
+    ]
+    summary = summarize_positions(facts, [])
+    assert {(row.asset, row.commission) for row in summary.unattributed} == {
+        ("USDT", Decimal("-0.5")),
+        ("BNB", Decimal("-0.001")),
+    }
+
+
+def test_attribute_records_reattributes_against_current_windows() -> None:
+    # Stored while the window was unproven (append-only first observation);
+    # the gate re-derives the claim against windows proven now.
+    record = _record("t1", signal_key=None, attribution="no_window")
+    facts = attribute_records([record], [_window()])
+    assert facts[0].signal_key == "sig-1"
+    assert facts[0].attribution == "matched"
+    summary = summarize_positions(facts, [_window()])
+    assert summary.positions[0].signal_key == "sig-1"
+    assert summary.unattributed == ()
+
+
+def test_attribute_records_corrects_a_stale_match() -> None:
+    # Stored as matched, but the window no longer covers the row's time
+    # (e.g. exit proven later): read-time attribution must not keep it.
+    record = _record(
+        "t1",
+        signal_key="sig-1",
+        attribution="matched",
+        time_ms=_ms(9 * 3600),  # past the window's exit_at
+    )
+    facts = attribute_records([record], [_window()])
+    assert facts[0].signal_key is None
+    assert facts[0].attribution == "no_window"
+    summary = summarize_positions(facts, [_window()])
+    assert summary.positions == ()
+    assert summary.unattributed[0].reason == "no_window"
 
 
 def test_summarize_positions_buckets_unattributed_by_reason_and_symbol() -> None:
@@ -169,6 +264,8 @@ def test_summarize_positions_buckets_unattributed_by_reason_and_symbol() -> None
     assert window_bucket.rows == 2
     assert window_bucket.funding_fee == Decimal("-0.1")
     assert window_bucket.commission == Decimal("-0.01")
+    # Only FUNDING_FEE and COMMISSION rows exist — no zero-filled third type.
+    assert window_bucket.rows_by_type == {"FUNDING_FEE": 1, "COMMISSION": 1}
     symbol_bucket = buckets[("no_symbol", None)]
     assert symbol_bucket.rows == 1
     assert symbol_bucket.funding_fee == Decimal("-9")
@@ -185,5 +282,8 @@ def test_income_summary_to_json_is_json_safe_with_string_decimals() -> None:
     text = json.dumps(payload)  # must not raise
     assert '"funding_fee": "-0.123456789012345678"' in text
     assert payload["positions"][0]["symbol"] == "XRPUSDT"
+    assert payload["positions"][0]["asset"] == "USDT"
+    assert payload["positions"][0]["rows_by_type"] == {"FUNDING_FEE": 1}
     assert payload["positions"][0]["exit_at"] is not None
     assert payload["unattributed"][0]["reason"] == "no_window"
+    assert payload["unattributed"][0]["asset"] == "USDT"

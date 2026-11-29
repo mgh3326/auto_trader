@@ -32,9 +32,7 @@ from app.services.brokers.binance.futures_demo.errors import (
     BinanceFuturesDemoDisabled,
     BinanceFuturesDemoMissingCredentials,
 )
-from app.services.brokers.binance.futures_demo.execution_client import (
-    BinanceFuturesDemoExecutionClient,
-)
+from app.services.brokers.binance.trend.executor import TrendDemoClient
 from app.services.brokers.binance.trend.state import TrendStateService
 from app.services.brokers.binance.usdm_income import (
     HoldingWindow,
@@ -155,9 +153,16 @@ async def _run(args: argparse.Namespace) -> int:
         return _usage_error(str(exc))
 
     try:
-        client = BinanceFuturesDemoExecutionClient.from_env()
-    except (BinanceFuturesDemoDisabled, BinanceFuturesDemoMissingCredentials) as exc:
-        return _usage_error(f"futures demo client unavailable: {type(exc).__name__}")
+        # TrendDemoClient.from_env re-checks the exact HTTPS demo origin —
+        # the generic futures client validates the hostname only, which would
+        # let an http:// base URL carry the API key and signature in cleartext.
+        client = TrendDemoClient.from_env()
+    except (
+        BinanceFuturesDemoDisabled,
+        BinanceFuturesDemoMissingCredentials,
+        ValueError,
+    ) as exc:
+        return _usage_error(f"demo client unavailable: {type(exc).__name__}")
 
     state = TrendStateService(AsyncSessionLocal)
     try:

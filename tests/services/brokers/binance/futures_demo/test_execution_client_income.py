@@ -138,6 +138,9 @@ async def test_income_omits_end_time_when_not_given(
         {"incomeType": None},
         {"income": None},
         {"income": 0.5},  # provider sends strings; floats are refused
+        {"income": "NaN"},  # Decimal parses these — finite check refuses them
+        {"income": "Infinity"},
+        {"income": "-inf"},
         {"asset": ""},
         {"symbol": 123},
     ],

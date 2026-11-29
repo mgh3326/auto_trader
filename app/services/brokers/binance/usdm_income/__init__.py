@@ -13,6 +13,8 @@ from .attribution import (
     AttributedEntry,
     attribute_entries,
     attribute_entry,
+    attribute_records,
+    attribute_stored,
     facts_of_entries,
     summarize_positions,
 )
@@ -53,6 +55,8 @@ __all__ = [
     "UnattributedIncome",
     "attribute_entries",
     "attribute_entry",
+    "attribute_records",
+    "attribute_stored",
     "collect_income",
     "facts_of_entries",
     "income_row_values",
