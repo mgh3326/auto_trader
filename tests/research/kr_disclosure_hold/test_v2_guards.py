@@ -255,12 +255,8 @@ def test_null_symbols_resolve_by_exact_name_and_report_closed_reasons():
         partition_rows=[],
         is_session=_weekday,
         corp_registry={
-            "Synthetic Listed Co": [
-                {"corp_code": "00000001", "stock_code": "005930"}
-            ],
-            "Synthetic Unlisted Co": [
-                {"corp_code": "00000002", "stock_code": ""}
-            ],
+            "Synthetic Listed Co": [{"corp_code": "00000001", "stock_code": "005930"}],
+            "Synthetic Unlisted Co": [{"corp_code": "00000002", "stock_code": ""}],
             "Synthetic Ambiguous Co": [
                 {"corp_code": "00000003", "stock_code": "000001"},
                 {"corp_code": "00000004", "stock_code": "000002"},
@@ -362,9 +358,7 @@ def test_judged_run_requires_historical_issuer_identity_for_inferred_holds():
         partition_rows=[(day, "succeeded")],
         is_session=_weekday,
         corp_registry={
-            "Synthetic Listed Co": [
-                {"corp_code": "00000001", "stock_code": "005930"}
-            ]
+            "Synthetic Listed Co": [{"corp_code": "00000001", "stock_code": "005930"}]
         },
         judged=True,
     )

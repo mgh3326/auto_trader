@@ -97,9 +97,7 @@ def receipt_from_row(row: Mapping[str, Any]) -> Receipt | None:
             "dart_receipt_time",
             symbol_basis,
         )
-    return Receipt(
-        kind, event_date, None, "date", first_utc, "date_only", symbol_basis
-    )
+    return Receipt(kind, event_date, None, "date", first_utc, "date_only", symbol_basis)
 
 
 def _single_state(receipt: Receipt, decision_at: datetime, decision_day: date) -> str:
