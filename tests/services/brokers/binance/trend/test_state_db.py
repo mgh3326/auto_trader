@@ -613,3 +613,46 @@ async def test_migration_downgrade_refuses_while_rows_exist() -> None:
                 await conn.run_sync(_run_migration, "downgrade")
         finally:
             await trans.rollback()
+
+
+async def test_list_held_signal_windows_returns_only_proven_fills(svc) -> None:
+    """hk 7369 — the income lane's read: ``entry_qty > 0`` + ``entered_at``."""
+    t0 = dt.datetime(2026, 11, 14, 1, tzinfo=dt.UTC)
+    t1 = t0 + dt.timedelta(minutes=30)
+    t_exit = t0 + dt.timedelta(hours=8)
+    await seed(
+        symbol="BTCUSDT",
+        state="holding",
+        signal_key="BTCUSDT|held|1",
+        entry_notional_usdt=D("60"),
+        entry_qty=D("0.5"),
+        entered_at=t0,
+        exit_at=None,
+    )
+    await seed(
+        symbol="ETHUSDT",
+        state="closed",
+        signal_key="ETHUSDT|closed|2",
+        entry_notional_usdt=D("60"),
+        entry_qty=D("1"),
+        entered_at=t1,
+        exit_at=t_exit,
+    )
+    # No proven fill on either predicate: excluded.
+    await seed(symbol="SOLUSDT", state="observed", entry_qty=D("0"))
+    await seed(
+        symbol="XRPUSDT",
+        state="entry_reserved",
+        signal_key="XRPUSDT|reserved|3",
+        entry_notional_usdt=D("60"),
+        entry_qty=D("0.2"),
+        entered_at=None,
+    )
+    windows = await svc.list_held_signal_windows()
+    assert [w.signal_key for w in windows] == [
+        "BTCUSDT|held|1",
+        "ETHUSDT|closed|2",
+    ]
+    assert windows[0].exit_at is None
+    assert windows[1].exit_at == t_exit
+    assert windows[1].entered_at == t1
