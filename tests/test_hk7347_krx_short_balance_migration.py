@@ -9,7 +9,7 @@ MIGRATION = (
     Path(__file__).resolve().parents[1]
     / "alembic"
     / "versions"
-    / "20261129_hk7347_krx_short_balance.py"
+    / "20261129_hk7347_krx_short_bal.py"
 )
 
 
@@ -30,3 +30,14 @@ def test_guards_grants_and_downgrade_refusal_are_present() -> None:
     assert "BEFORE TRUNCATE" in text
     assert "IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'at_app')" in text
     assert "refusing to downgrade" in text
+
+
+def test_ci_schema_bootstrap_installs_the_insert_only_guard() -> None:
+    # CI builds the schema from the ORM model and then runs _DDL_STATEMENTS; without
+    # the trigger statements there, UPDATE and DELETE succeed and the DB tests fail.
+    from tests._schema_bootstrap import _DDL_STATEMENTS, SCHEMA_BOOTSTRAP_VERSION
+
+    joined = "\n".join(_DDL_STATEMENTS)
+    assert "CREATE TRIGGER trg_kr_krx_short_balance_daily_insert_only" in joined
+    assert "CREATE TRIGGER trg_kr_krx_short_balance_daily_no_truncate" in joined
+    assert SCHEMA_BOOTSTRAP_VERSION >= 84

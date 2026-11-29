@@ -15,7 +15,7 @@ import sqlalchemy as sa
 
 from alembic import op
 
-revision: str = "20261129_hk7347_krx_short_balance"
+revision: str = "20261129_hk7347_krx_short_bal"
 down_revision: str | Sequence[str] | None = "20261129_hk7303_squeeze_v4"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
@@ -24,6 +24,28 @@ _TABLE = "kr_krx_short_balance_daily"
 _GUARD_FUNCTION = "kr_krx_short_balance_reject_mutation"
 _SOURCE = "krx_mdcstat30501_operator_extract"
 _BASIS = "inferred_t_plus_2_sessions"
+
+
+def _guard_ddl() -> tuple[str, ...]:
+    """Insert-only guard, read by the schema bootstrap as well as by upgrade()."""
+    return (
+        f"""CREATE OR REPLACE FUNCTION public.{_GUARD_FUNCTION}()
+        RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            RAISE EXCEPTION '% is insert-only', TG_TABLE_NAME
+                USING ERRCODE = 'restrict_violation';
+        END
+        $$""",
+        f"DROP TRIGGER IF EXISTS trg_{_TABLE}_insert_only ON {_TABLE}",
+        f"CREATE TRIGGER trg_{_TABLE}_insert_only BEFORE UPDATE OR DELETE ON {_TABLE} "
+        f"FOR EACH ROW EXECUTE FUNCTION public.{_GUARD_FUNCTION}()",
+        f"DROP TRIGGER IF EXISTS trg_{_TABLE}_no_truncate ON {_TABLE}",
+        f"CREATE TRIGGER trg_{_TABLE}_no_truncate BEFORE TRUNCATE ON {_TABLE} "
+        f"FOR EACH STATEMENT EXECUTE FUNCTION public.{_GUARD_FUNCTION}()",
+    )
+
+
+GUARD_DDL: tuple[str, ...] = _guard_ddl()
 
 
 def upgrade() -> None:
@@ -66,25 +88,8 @@ def upgrade() -> None:
         ["symbol", "trade_date"],
     )
     # expand-contract: contract-step 7347
-    op.execute(
-        f"""CREATE OR REPLACE FUNCTION public.{_GUARD_FUNCTION}()
-        RETURNS trigger LANGUAGE plpgsql AS $$
-        BEGIN
-            RAISE EXCEPTION '% is insert-only', TG_TABLE_NAME
-                USING ERRCODE = 'restrict_violation';
-        END
-        $$"""
-    )
-    # expand-contract: contract-step 7347
-    op.execute(
-        f"CREATE TRIGGER trg_{_TABLE}_insert_only BEFORE UPDATE OR DELETE ON {_TABLE} "
-        f"FOR EACH ROW EXECUTE FUNCTION public.{_GUARD_FUNCTION}()"
-    )
-    # expand-contract: contract-step 7347
-    op.execute(
-        f"CREATE TRIGGER trg_{_TABLE}_no_truncate BEFORE TRUNCATE ON {_TABLE} "
-        f"FOR EACH STATEMENT EXECUTE FUNCTION public.{_GUARD_FUNCTION}()"
-    )
+    for statement in GUARD_DDL:
+        op.execute(statement)
     # Stage-4 role may not exist in development or CI databases.
     # expand-contract: contract-step 7347
     op.execute(
