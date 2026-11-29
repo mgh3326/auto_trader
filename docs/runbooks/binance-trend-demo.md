@@ -22,11 +22,16 @@ TREND-TSMOM-v1 Futures Demo 러너(hk 4753, 3796 CT-5a)를 NCP에서 운영자�
 3. **live 브로커 키는 필요 없다.** 컨테이너는 공유 env 파일에서 `DATABASE_URL`,
    Futures Demo 키 쌍, `DISCORD_WEBHOOK_ALERTS`만 읽는다. 다른 `--env-file`을
    추가하지 말고 명령줄에 비밀 값을 넣지 마라.
-4. **supervisor·scheduler·자동 재시작 금지.** `--restart` 없음, `-d` 없음, cron
-   항목 없음, systemd 유닛 없음, TaskIQ·Prefect 등록 없음. 러너는 사람이 시작한
-   foreground tmux 창에서 산다.
+4. **스케줄러·자동 재시작 금지.** cron 항목 없음, systemd 유닛 없음, TaskIQ·Prefect
+   등록 없음, `--restart` 없음. pi 배포(`swap-trend-pair.sh`)는 쌍을 `-d` 로 띄우되
+   자동 재시작 정책을 주지 않는다. 쌍은 계정 truth gate PASS 뒤에만 교체되며, 호스트가
+   재부팅되면 다음 배포나 수동 시작 전까지 내려가 있다(운영자 결정
+   `decision/2026-11-29/at-deploy-grant-and-7185`). 사람이 시작한 foreground tmux 창의
+   러너는 그대로다.
 5. **정지 순서는 watcher 먼저, runner 나중**(§7)이고 러너는 Ctrl-C로 멈춘다.
-   `docker stop`은 SIGTERM이라 설계상 `stopped` 알림을 낸다.
+   `docker stop`은 SIGTERM이라 설계상 `stopped` 알림을 낸다. pi 배포는 같은 이유로
+   `docker stop -t 60` 을 쓰며(60초 = 진행 중인 틱을 끝내고 advisory 잠금을 놓는 시간),
+   그 `stopped` 알림은 운영자 결정으로 받아들였다.
 
 ## 2. 변수
 
@@ -38,9 +43,10 @@ env_file=/root/at-secrets/.env.api
 ```
 
 `deployed-digest`는 `deploy/shiftgate/pi/deploy.sh`가 마지막으로 승격한 이미지다
-([pi-shiftgate-deploy.md](pi-shiftgate-deploy.md)). 배포 스크립트는 자기 유닛만 관리하므로
-`at-trend-demo`·`at-trend-watch`가 떠 있으면 배포가 그것을 멈추거나 교체하지 않는다 —
-러너는 자기가 시작한 이미지로 계속 돈다.
+([pi-shiftgate-deploy.md](pi-shiftgate-deploy.md)). pi 배포의 `swap-trend-pair.sh` 는 `at-trend-demo`·`at-trend-watch`가
+떠 있으면 계정 truth gate 가 PASS 한 뒤에만 그 쌍을 새 digest 로 교체한다(운영자 결정
+`decision/2026-11-29/at-deploy-grant-and-7185`). 정지되어 있는 쌍은 배포가 건드리지 않는다.
+gate 가 FAIL 하면 옛 쌍을 되돌리고 새 러너는 띄우지 않는다.
 
 ## 3. Preflight
 

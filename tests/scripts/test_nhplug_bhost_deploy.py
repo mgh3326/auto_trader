@@ -75,6 +75,11 @@ def test_singleton_containers_get_neither_machine_id_nor_host_pid() -> None:
     assert "docker run" in script
     assert "machine-id" not in script
     assert "--pid" not in script
+    # hk 7185: the trend pair are long-running singletons too and get the same bans.
+    trend = (PI / "swap-trend-pair.sh").read_text()
+    assert "docker run" in trend
+    assert "machine-id" not in trend
+    assert "--pid" not in trend
 
 
 def test_host_witness_command_is_ephemeral_host_pid_only() -> None:

@@ -7,6 +7,7 @@ pi(Debian 12, aarch64)의 AT 앱 컨테이너를 `shiftgate`(https://github.com/
 | `at-api` | shiftgate blue/green (`shiftgate-at-api-blue/green`, 색 포트 18000/28000, 호스트 네트워크) | HAProxy `127.0.0.1:8000` (cloudflared 터널 앞단) |
 | `at-mcp` | shiftgate blue/green (`shiftgate-at-mcp-blue/green`, 색 포트 18765/28765, 호스트 네트워크) | HAProxy `100.90.137.33:8765` (tailnet 전용) |
 | `at-upbit-ws` | shiftgate 범위 밖 싱글턴(HTTP 아님 — shiftgate docs/design.md "gap"). `swap-singletons.sh` 가 이름 보관·정지·새 run·상태 확인·실패 시 복원 | 없음 |
+| `at-trend-demo` + `at-trend-watch` | Binance trend 데모 러너와 그 heartbeat 감시자 쌍(hk 7185). `swap-trend-pair.sh` 가 실행 명세를 소유하고 감시자 정지 → 러너 정지 → 보관 → 새 러너의 첫 틱 → 새 감시자의 첫 heartbeat → 옛 것 제거 순으로 교체한다. 호스트에 쌍이 없으면 건너뛴다 | 없음 |
 
 레포 파일(운영자가 호스트에 복사한다. 레포는 아무것도 설치·실행·스케줄하지 않는다 — 타이머도 설계 세션이 §4.1 절차로 설치한다):
 
@@ -14,6 +15,7 @@ pi(Debian 12, aarch64)의 AT 앱 컨테이너를 `shiftgate`(https://github.com/
 - `deploy/shiftgate/pi/services.cutover.yaml` — 컷오버 1단계 전용. `services.yaml` 과 `binds` 두 줄(임시 포트 8100/8865)만 다르다.
 - `deploy/shiftgate/pi/deploy.sh <tag>` / `deploy.sh --rollback` — 일상 배포와 복구의 유일한 진입점.
 - `deploy/shiftgate/pi/swap-singletons.sh <image@digest>` — `deploy.sh` 가 부르는 싱글턴 교체(직접 부르지 않는다).
+- `deploy/shiftgate/pi/swap-trend-pair.sh <image@digest>` — `deploy.sh` 가 부르는 trend 쌍(`at-trend-demo`, `at-trend-watch`) 교체(직접 부르지 않는다). 두 컨테이너의 실행 명세(인자·env 파일·플래그)는 이 스크립트에만 있다. 준비 신호는 러너의 틱 결과 줄(`"decision_ts"`, 알림 이벤트나 데이터 조회 실패가 없어야 한다)과 감시자의 heartbeat 줄(`"verdict": "ok"`)이다. 러너는 `docker stop -t 60` 으로 멈춘다(SIGTERM 이라 `stopped` 알림이 나가며, 운영자 결정으로 받아들였다). 새 러너를 띄우기 전에 계정 truth gate 가 PASS 해야 하고, FAIL 이면 옛 쌍을 되돌린다. 자동 재시작 정책은 없다. 쌍이 정지되어 있으면 아무것도 시작하지 않고 건너뛴다. 옛 컨테이너 로그는 `-prev` 를 지우기 전에 `AT_RUN_DIR` 아래에 보관한다. Docker health 는 쓰지 않는다: 이미지의 HEALTHCHECK 가 `localhost:8000/healthz` 를 찌르는데 러너는 HTTP 를 열지 않는다. 호스트에 쌍이 없으면 건너뛰고, 하나만 있으면 실패한다.
 - `deploy/shiftgate/pi/host-lock.sh` — 배포 스크립트들이 source 하는 호스트 배포 잠금.
 - `deploy/shiftgate/pi/follow.sh` + `at-follow.service` / `at-follow.timer` — 자동 배포(hk 6037, §4.1). `deploy` 태그가 새 digest 를 가리키면 스스로 다시 검증한 뒤 `deploy.sh` 로 설치한다. 설치 전 DB 백업은 없다(hk 6466) — 백업은 Dagu 일일 잡 `at-pg-backup`(매일 04:30 KST, `deploy/dagu/at-maintenance/at-pg-backup.yaml`)이 맡는다.
 
@@ -47,7 +49,7 @@ shiftgate --config /etc/shiftgate/services.yaml status
 
 ```bash
 install -d -m 0755 /root/at-run/shiftgate-pi
-install -m 0755 deploy/shiftgate/pi/deploy.sh deploy/shiftgate/pi/swap-singletons.sh deploy/shiftgate/pi/host-lock.sh deploy/shiftgate/pi/follow.sh scripts/deploy_ci_gate.py /root/at-run/shiftgate-pi/
+install -m 0755 deploy/shiftgate/pi/deploy.sh deploy/shiftgate/pi/swap-singletons.sh deploy/shiftgate/pi/swap-trend-pair.sh deploy/shiftgate/pi/host-lock.sh deploy/shiftgate/pi/follow.sh scripts/deploy_ci_gate.py /root/at-run/shiftgate-pi/
 python3 -c 'import sys; print(sys.version_info >= (3, 11))'
 gh auth status
 ```
@@ -220,7 +222,7 @@ gh workflow run promote-deploy.yml --ref main -f promote_sha="<40자 SHA>" -f ap
 **1회성 설치와 켜기** — 설계 세션이 pi 에서 root 로 한다. 먼저 전제를 확인한다 **[live check]**: GHCR 읽기 로그인(§1), Python 3.11 이상. DB 백업은 Dagu 일일 잡 `at-pg-backup` 이 맡으며 follow 는 백업을 기다리지 않는다:
 
 ```bash
-install -m 0755 deploy/shiftgate/pi/follow.sh deploy/shiftgate/pi/deploy.sh deploy/shiftgate/pi/host-lock.sh deploy/shiftgate/pi/swap-singletons.sh scripts/deploy_ci_gate.py /root/at-run/shiftgate-pi/
+install -m 0755 deploy/shiftgate/pi/follow.sh deploy/shiftgate/pi/deploy.sh deploy/shiftgate/pi/host-lock.sh deploy/shiftgate/pi/swap-singletons.sh deploy/shiftgate/pi/swap-trend-pair.sh scripts/deploy_ci_gate.py /root/at-run/shiftgate-pi/
 install -m 0644 deploy/shiftgate/pi/at-follow.service deploy/shiftgate/pi/at-follow.timer /etc/systemd/system/
 systemctl daemon-reload
 ```
@@ -284,6 +286,18 @@ GitHub 인증 없는 읽기는 시간당 60회 한도다. follow.sh 는 digest �
 
 모든 롤백은 `deploy.sh --rollback` 하나로 한다(호스트 잠금을 잡고, 게이트는 보지 않는 긴급 경로). 기준은 `deployed-digest` — **마지막으로 세 컴포넌트(`at-api`, `at-mcp`, `at-upbit-ws`)가 모두 끝난 릴리스**다:
 
+롤백 대기 기록: `--rollback` 은 목표 digest 를 `/root/at-run/rollback-pending` 에 먼저 쓰고 핵심 컴포넌트와 trend 쌍을 그 목표로 옮긴다. 마커(`deployed-digest`, `.previous`)는 둘 다 수렴한 뒤에만 옮기며, 그 뒤 파일을 지운다. 중간에 실패하면 같은 `deploy.sh --rollback` 을 다시 실행한다. 이 파일이 있는 동안 `deploy.sh <tag>` 전진 배포는 거부된다. 파일을 손으로 지우지 않는다.
+
+**막힌 롤백에서 빠져나오기** (`--abandon-pending-rollback`). 대기 목표의 trend 쌍 게이트가 통과하지 못하면(예: 목표 이미지가 truth gate 도입 전에 빌드됐다) `--rollback` 은 계속 실패하고 전진 배포는 거부된다. 이때 운영자가 다음을 실행한다:
+
+```bash
+/root/at-run/shiftgate-pi/deploy.sh --abandon-pending-rollback "<사유>"
+```
+
+핵심 컴포넌트(`at-api`, `at-mcp`, `at-upbit-ws`)가 이미 대기 목표에 있을 때만 동작한다(아니면 거부한다). 목표를 `deployed-digest` 로 기록하고 대기 파일을 지운다. **trend 쌍은 수렴시키지 않는다**: 출력된 쌍 상태를 운영자가 직접 확인하고 처리한 뒤에만 믿는다. 파일을 손으로 지우는 것과 달리 이 명령은 마커를 함께 맞춘다. 버린 릴리스는 `.previous` 에서도 지운다: 그 뒤 평범한 `--rollback` 은 `no earlier complete release is recorded` 로 거부된다.
+
+**trend 쌍 상태 확인과 trend 없는 롤백.** `deploy.sh --status` 는 `deployed-digest` 기준으로 쌍 상태를 출력하고(읽기 전용) 모드별 판정(forward·rollback)을 함께 보여 준다. 상태 토큰은 `swap-trend-pair.sh --status <image@digest>` 가 내는 닫힌 집합이다: `absent`, `leftover`, `mixed`, `stopped`, `at_target`, `off_target`. 재시작 루프 중인 컨테이너는 `mixed` 다. 판정은 다음과 같다: `stopped` 는 전진 배포에서 관리하지 않는 쌍으로 통과(경고)하지만 롤백에서는 실패하고 대기 파일을 남긴다. `mixed`·`leftover`·`off_target` 은 두 흐름 모두 실패한다. `deploy.sh --rollback --without-trend` 는 대기 중인 롤백이 있을 때만, 핵심 컴포넌트가 대기 목표에 있을 때만 동작한다. trend 컨테이너는 건드리지 않고, 쌍 상태와 시각을 `rollback-trend-left`(0600)에 한 줄 남긴 뒤 롤백을 끝낸다. 전진 배포는 대기 파일이 있는 동안 종료 코드 75 로 거부된다(`follow.sh` 는 이것을 다음 틱 재시도로 본다, hold 가 아니다).
+
 - 어떤 컴포넌트가 그 digest 와 다르면(전진 배포가 중간에 실패한 경우) **다른 컴포넌트만** 그 digest 로 되돌린다. 보관된 이전 색이 그 digest 이면 pull 없이 `shiftgate rollback`, 아니면 그 digest 로 `shiftgate deploy`. 이미 맞는 컴포넌트와 `deployed-digest` 는 건드리지 않는다.
 - 세 컴포넌트가 모두 그 digest 이면(끝난 릴리스를 되돌릴 때) `deployed-digest.previous` 로 완결 롤백하고, 세 컴포넌트를 확인한 **뒤에** 마커를 맞바꾼다(`previous` 가 없으면 exit 78).
 
@@ -297,6 +311,8 @@ GitHub 인증 없는 읽기는 시간당 60회 한도다. follow.sh 는 digest �
 shiftgate recover at-api
 shiftgate recover at-mcp
 ```
+
+trend 쌍(`at-trend-demo`, `at-trend-watch`)도 `deploy.sh --rollback` 이 마커의 digest 로 같은 규칙으로 되돌린다(`swap-trend-pair.sh` 가 역순으로 복원한다: 새 러너 제거 → 옛 러너 복원 → 감시자). 쌍 중 하나만 있으면 `deploy.sh` 는 실패하므로 손으로 한 컨테이너만 지우지 않는다.
 
 싱글턴은 `swap-singletons.sh` 가 이전 컨테이너를 `<이름>-prev` 로 보관한다(한 세대). 실패한 교체는 스크립트가 알아서 복원한다. 교체가 옛 컨테이너를 보관한 직후 끊겨 `at-upbit-ws` 가 없고 `-prev` 만 있으면 스크립트가 거부하며 복구 명령을 출력한다 — 그 명령(`docker rename <이름>-prev <이름> && docker start <이름>`)을 실행한 뒤 다시 한다. 손으로 위의 롤백 단계를 흉내 내지 않는다(어느 세대가 최신인지 잘못 고르면 마커와 어긋난다).
 
