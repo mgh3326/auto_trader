@@ -103,3 +103,26 @@ def test_candidates_are_the_union_of_top_ranks_in_market_order() -> None:
     scores = score(_universe())
     assert select_candidates(scores, 1) == ["KRW-AAA", "KRW-BTC"]
     assert select_candidates(scores, 3) == ["KRW-AAA", "KRW-BBB", "KRW-BTC"]
+
+
+def test_a_non_positive_start_close_is_unknown_with_a_reason() -> None:
+    scores = score(
+        [
+            price_inputs("KRW-BTC", end="102", start_1h="101", start_24h="100"),
+            price_inputs("KRW-ZERO", end="5", start_1h="0", start_24h="4"),
+        ]
+    )
+    assert scores["KRW-ZERO"].returns_pct["1h"] is None
+    assert scores["KRW-ZERO"].unknown["return_1h"] == c.PRICE_INVALID_CLOSE
+
+
+def test_a_market_without_a_recent_bar_stays_in_the_universe_unranked() -> None:
+    scores = score(
+        [
+            price_inputs("KRW-BTC", end="102", start_1h="101", start_24h="100"),
+            price_inputs("KRW-QUIET", end=None, start_1h="4", start_24h="4"),
+        ]
+    )
+    quiet = scores["KRW-QUIET"]
+    assert quiet.strength_rank == {"1h": None, "24h": None}
+    assert quiet.unknown["return_1h"] == c.PRICE_NO_RECENT_BAR

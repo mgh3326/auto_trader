@@ -391,6 +391,7 @@ tests/services/upbit_exec_candidates/test_events.py
 tests/services/upbit_exec_candidates/test_migration_shape.py
 tests/services/upbit_exec_candidates/test_public_book.py
 tests/services/upbit_exec_candidates/test_ranking.py
+tests/services/upbit_exec_candidates/test_reader.py
 tests/services/upbit_exec_candidates/test_service.py
 tests/services/upbit_exec_candidates/test_static_guard.py
 tests/services/upbit_exec_candidates/test_store_db.py

@@ -75,6 +75,7 @@ ALL_REASONS: tuple[str, ...] = BOOK_REASONS + EVENT_REASONS
 # Price-rank unknown reasons (a rank is null with one of these, never zero).
 PRICE_NO_RECENT_BAR = "no_recent_bar"
 PRICE_NO_START_BAR = "no_start_bar"
+PRICE_INVALID_CLOSE = "invalid_close"
 PRICE_BENCHMARK_UNKNOWN = "benchmark_unknown"
 PRICE_VALUE_COVERAGE_INCOMPLETE = "value_coverage_incomplete"
 PRICE_VALUE_NULL_QUOTE_VOLUME = "value_null_quote_volume"

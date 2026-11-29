@@ -24,7 +24,7 @@ _PRICE_SQL = text(
            s24.time AS start_24h_time, s24.close AS start_24h_close,
            v.value_sum, v.bar_count, v.null_quote_volume
       FROM public.crypto_instruments i
-      JOIN LATERAL (
+      LEFT JOIN LATERAL (
             SELECT c.time, c.close FROM public.crypto_candles_1m c
              WHERE c.instrument_id = i.id
                AND c.time > :end_floor AND c.time <= :anchor
@@ -68,6 +68,26 @@ _NOTICE_SQL = text(
     """
 )
 
+#: The newest deposit/withdrawal notice per ticker, whatever its age: a suspension
+#: posted before the window with no resume since is still in force.
+_DEPOSIT_NOTICE_SQL = text(
+    """
+    SELECT DISTINCT ON (symbol)
+           symbol, release_time_utc, source_event_id, first_received_at,
+           raw_payload_json ->> 'notice_kind' AS notice_kind
+      FROM public.market_events
+     WHERE source = 'upbit_notice'
+       AND category = 'crypto_exchange_notice'
+       AND market = 'crypto'
+       AND symbol IS NOT NULL
+       AND release_time_utc IS NOT NULL
+       AND release_time_utc <= :now
+       AND raw_payload_json ->> 'notice_kind' IN
+           ('deposit_withdrawal_suspend', 'deposit_withdrawal_resume')
+     ORDER BY symbol, release_time_utc DESC, source_event_id DESC
+    """
+)
+
 _NOTICE_FEED_SQL = text(
     """
     SELECT max(first_received_at) FROM public.market_events
@@ -76,13 +96,17 @@ _NOTICE_FEED_SQL = text(
     """
 )
 
-_PREVIOUS_SQL = text(
+_PREVIOUS_HEADER_SQL = text(
     """
-    SELECT r.market, r.reasons
-      FROM public.upbit_exec_candidate_rows r
-     WHERE r.snapshot_id = (
-            SELECT max(id) FROM public.upbit_exec_candidate_snapshots
-             WHERE observed_at < :now)
+    SELECT max(id) FROM public.upbit_exec_candidate_snapshots
+     WHERE observed_at < :now
+    """
+)
+
+_PREVIOUS_ROWS_SQL = text(
+    """
+    SELECT market, reasons FROM public.upbit_exec_candidate_rows
+     WHERE snapshot_id = :snapshot_id
     """
 )
 
@@ -135,20 +159,29 @@ async def load_price_inputs(
     return rows
 
 
+def _notice(row) -> Notice:
+    return Notice(
+        base=str(row["symbol"]).strip().upper(),
+        kind=str(row["notice_kind"] or "other"),
+        released_at=row["release_time_utc"],
+        source_event_id=str(row["source_event_id"]),
+        first_received_at=row["first_received_at"],
+    )
+
+
 async def load_notices(session: AsyncSession, *, now: datetime) -> list[Notice]:
+    """Notices in the window, plus each ticker's newest deposit notice of any age."""
     result = await session.execute(
         _NOTICE_SQL, {"since": now - c.NOTICE_WINDOW, "now": now}
     )
-    return [
-        Notice(
-            base=str(row["symbol"]).strip().upper(),
-            kind=str(row["notice_kind"] or "other"),
-            released_at=row["release_time_utc"],
-            source_event_id=str(row["source_event_id"]),
-            first_received_at=row["first_received_at"],
-        )
-        for row in result.mappings()
-    ]
+    notices = [_notice(row) for row in result.mappings()]
+    seen = {n.source_event_id for n in notices}
+    deposit = await session.execute(_DEPOSIT_NOTICE_SQL, {"now": now})
+    for row in deposit.mappings():
+        notice = _notice(row)
+        if notice.source_event_id not in seen:
+            notices.append(notice)
+    return notices
 
 
 async def load_newest_notice_received_at(
@@ -160,10 +193,19 @@ async def load_newest_notice_received_at(
 async def load_previous_event_reasons(
     session: AsyncSession, *, now: datetime
 ) -> dict[str, list[str]] | None:
-    """Event reasons per market in the newest stored snapshot, or ``None``."""
-    rows = (await session.execute(_PREVIOUS_SQL, {"now": now})).all()
-    if not rows:
+    """Event reasons per market in the newest stored snapshot.
+
+    ``None`` only when no snapshot was stored before; a stored snapshot with no
+    candidate rows is an empty mapping.
+    """
+    snapshot_id = (
+        await session.execute(_PREVIOUS_HEADER_SQL, {"now": now})
+    ).scalar_one_or_none()
+    if snapshot_id is None:
         return None
+    rows = (
+        await session.execute(_PREVIOUS_ROWS_SQL, {"snapshot_id": snapshot_id})
+    ).all()
     event_reasons = set(c.EVENT_REASONS)
     return {
         str(market): [r for r in (reasons or []) if r in event_reasons]

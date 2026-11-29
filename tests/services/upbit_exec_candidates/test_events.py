@@ -157,11 +157,17 @@ def test_event_change_against_the_previous_snapshot() -> None:
         "added": [c.REASON_WARNING],
         "removed": [c.REASON_CAUTION],
     }
-    assert ev.event_change((), {"KRW-BBB": []}, "KRW-AAA") == {
-        "previous": "absent",
-        "added": [],
-        "removed": [],
+    # A market that was not a candidate last time had no event reasons read, so
+    # nothing is called added (a month-old warning is not "new").
+    assert ev.event_change((c.REASON_WARNING,), {"KRW-BBB": []}, "KRW-AAA") == {
+        "previous": "not_a_candidate",
+        "added": None,
+        "removed": None,
     }
+    # A stored snapshot with no candidate rows is still a previous snapshot.
+    assert ev.event_change((c.REASON_WARNING,), {}, "KRW-AAA")["previous"] == (
+        "not_a_candidate"
+    )
 
 
 def test_group_notices_drops_other_kinds() -> None:

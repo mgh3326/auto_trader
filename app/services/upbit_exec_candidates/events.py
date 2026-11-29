@@ -209,7 +209,9 @@ def event_change(
     if previous is None:
         return {"previous": None}
     if market not in previous:
-        return {"previous": "absent", "added": list(current), "removed": []}
+        # Not a candidate last time: its event reasons were not read then, so
+        # nothing can be called added or removed.
+        return {"previous": "not_a_candidate", "added": None, "removed": None}
     before = set(previous[market])
     after = set(current)
     return {

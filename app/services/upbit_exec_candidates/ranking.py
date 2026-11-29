@@ -104,7 +104,10 @@ def score(inputs: Iterable[PriceInputs]) -> dict[str, PriceScore]:
                 returns[market][name] = None
                 unknown[market][f"return_{name}"] = c.PRICE_NO_START_BAR
             else:
-                returns[market][name] = _return_pct(start[1], item.end_close)
+                value = _return_pct(start[1], item.end_close)
+                returns[market][name] = value
+                if value is None:
+                    unknown[market][f"return_{name}"] = c.PRICE_INVALID_CLOSE
 
     benchmark = returns.get(c.BENCHMARK_MARKET, {})
     strength: dict[str, dict[str, Decimal | None]] = {}
