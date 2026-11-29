@@ -45,10 +45,43 @@ No import from `app/`, no database, no scheduler.
 | `tuning` | 2026-06-01 .. 2026-09-30 | 85 |
 | `validation` | 2026-10-01 .. 2026-11-27 | 41 |
 
-`validation` refuses to run unless `--open-validation` is passed. It writes a
-marker next to the output directory, `<out>.validation-marker.json`, recording a
-run count and status (`started`, `completed` or `failed`). A second validation
-run for the same output prints a warning and shows `run_count: 2`.
+`validation` requires `--open-validation` and a positive `--test-look N`. Before
+credentials or market data are read, the CLI checks
+`research/experiments/registry.json` for an entry whose manifest pins the exact
+SHA-256 of `rules.py` as `hashes.orb_replay_rule_sha256`, whose canonical
+manifest hash matches `manifest_sha256`, and whose `test_looks` includes N for
+that manifest. The registry report must exist, match its recorded digest, and
+contain the exact manifest and test-look markers. The manifest also pins the
+validation session dates, symbol universe and excluded dates with
+`orb_replay_sessions_sha256`, `orb_replay_symbols_sha256` and
+`orb_replay_excluded_dates_sha256`. A run whose effective sample differs is
+refused before credentials or market data are read. The CLI only checks the
+registration; it never edits the registry. If the rule or sample is not
+registered, create a new sealed manifest, register its canonical hash, append
+the complete `test_looks` record and update `k` before opening validation. The
+refusal message prints the specific rule hash, look number and registry path to
+edit.
+
+Each registered look can be claimed only once. Before fetching, the CLI
+atomically creates a claim keyed by hypothesis, manifest hash and look number
+in the local user state directory (`~/.local/state/auto_trader/orb_replay/validation-claims`).
+Failed or interrupted looks remain consumed, consistent with the experiment
+split rules. Use a new hypothesis and sealed test period for another look; a
+new output directory does not make an old look reusable.
+
+The marker beside the output directory, `<out>.validation-marker.json`, records
+the run count and status (`started`, `completed` or `failed`). Invalid,
+unreadable or partial markers refuse validation. Marker updates use a synced
+temporary file and atomic rename. Output paths are immutable: existing
+directories or files are refused. Use `--force-new-run-id` to choose a fresh,
+unique sibling directory while preserving the previous result. Marker count
+updates are serialized; a late completion cannot replace a newer attempt's
+status.
+
+Use `--exclude-dates FILE` with one ISO date per line (blank lines and `#`
+comments are ignored). Matching validation sessions are not fetched or scored;
+the report and manifest list those dates as exploration. Other dates in the
+file do not affect the selected validation period.
 
 ## Commands
 
@@ -65,11 +98,23 @@ uv run python -m research.orb_replay --period tuning --out "$HOME/orb-replay-out
 
 # Validation period (requires the explicit flag; writes the marker)
 uv run python -m research.orb_replay --period validation --open-validation \
+  --test-look 1 \
   --out "$HOME/orb-replay-out/validation"
+
+# Exclude previously seen sessions; keep them marked as exploration.
+uv run python -m research.orb_replay --period validation --open-validation \
+  --test-look 2 --exclude-dates /path/to/seen-dates.txt \
+  --out "$HOME/orb-replay-out/validation-2"
+
+# If the requested output already exists, choose a fresh run directory.
+uv run python -m research.orb_replay --period tuning --force-new-run-id \
+  --out "$HOME/orb-replay-out/tuning"
 
 # Options
 #   --symbols NVDA,QQQ          default
 #   --request-pause 0.25        seconds between session requests
+#   --force-new-run-id          create a unique output directory
+#   --exclude-dates FILE        validation dates already seen
 
 # Offline tests (no network, no database)
 uv run pytest tests/research/orb_replay -q

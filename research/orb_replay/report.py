@@ -8,9 +8,13 @@ the same bars produces byte-identical result and manifest files.
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
+import os
+import tempfile
 from collections.abc import Mapping, Sequence
+from contextlib import contextmanager
 from datetime import UTC, date, datetime
 from decimal import ROUND_HALF_EVEN, Decimal
 from pathlib import Path
@@ -65,6 +69,7 @@ def build_manifest(
     *,
     sessions: Sequence[date],
     bars_by_symbol: Mapping[str, Mapping[date, Sequence[Bar]]],
+    exploration_sessions: Sequence[date] = (),
 ) -> dict[str, Any]:
     """Input manifest: fetched bar count and a SHA-256 per symbol-day."""
     symbols: dict[str, Any] = {}
@@ -86,6 +91,9 @@ def build_manifest(
             "adjustment": "raw",
         },
         "sessions": [day.isoformat() for day in sorted(sessions)],
+        "exploration_sessions": [
+            day.isoformat() for day in sorted(exploration_sessions)
+        ],
         "symbols": symbols,
     }
 
@@ -136,6 +144,7 @@ def build_result(
     end: date,
     sessions: Sequence[date],
     results: Mapping[str, Mapping[int, SymbolRuleResult]],
+    exploration_sessions: Sequence[date] = (),
 ) -> dict[str, Any]:
     """Per symbol and N results, ordered by symbol then N. No timestamps."""
     rows = []
@@ -147,6 +156,9 @@ def build_result(
         "rule_version": RULE_VERSION,
         "period": {"name": period, "start": start.isoformat(), "end": end.isoformat()},
         "sessions": len(sessions),
+        "exploration_sessions": [
+            day.isoformat() for day in sorted(exploration_sessions)
+        ],
         "costs_bp": list(COSTS_BP),
         "symbols": sorted(results),
         "results": rows,
@@ -166,6 +178,14 @@ def render_markdown(result: Mapping[str, Any]) -> str:
         "- costs: round-trip bp subtracted per trade",
         "",
     ]
+    exploration_sessions = result.get("exploration_sessions", [])
+    if exploration_sessions:
+        lines += [
+            "## Exploration dates (excluded from validation)",
+            "",
+            *[f"- {session_date}" for session_date in exploration_sessions],
+            "",
+        ]
     for row in result["results"]:
         lines += [
             f"## {row['symbol']} - N={row['n']}",
@@ -208,7 +228,9 @@ def write_outputs(
     out_dir: Path, *, result: Mapping[str, Any], manifest: Mapping[str, Any]
 ) -> list[Path]:
     """Write ``result.json``, ``report.md`` and ``manifest.json`` into ``out_dir``."""
-    out_dir.mkdir(parents=True, exist_ok=True)
+    # Claim the destination exactly once. A replay is an immutable artifact;
+    # callers must choose a new run id rather than replacing prior evidence.
+    out_dir.mkdir(parents=True, exist_ok=False)
     written = []
     for name, body in (
         ("result.json", json.dumps(result, indent=2, sort_keys=True) + "\n"),
@@ -216,7 +238,8 @@ def write_outputs(
         ("manifest.json", json.dumps(manifest, indent=2, sort_keys=True) + "\n"),
     ):
         path = out_dir / name
-        path.write_text(body, encoding="utf-8")
+        with path.open("x", encoding="utf-8") as stream:
+            stream.write(body)
         written.append(path)
     return written
 
@@ -226,24 +249,80 @@ def marker_path(out_dir: Path) -> Path:
     return out_dir.parent / f"{out_dir.name}.validation-marker.json"
 
 
-def open_validation_marker(out_dir: Path) -> int:
+def open_validation_marker(out_dir: Path, *, marker_base: Path | None = None) -> int:
     """Record a validation run before any fetch. Returns this run's index (1 = first)."""
-    path = marker_path(out_dir)
-    previous = 0
-    if path.exists():
-        try:
-            previous = int(
-                json.loads(path.read_text(encoding="utf-8")).get("run_count", 0)
-            )
-        except (ValueError, TypeError, AttributeError):
-            previous = 0
-    run_count = previous + 1
-    _write_marker(path, out_dir.name, run_count, "started")
-    return run_count
+    marker_base = marker_base or out_dir
+    path = marker_path(marker_base)
+    output_name = marker_base.name
+    with _marker_lock(path):
+        marker = _read_marker(path, output_name)
+        previous = marker["run_count"] if marker is not None else 0
+        run_count = previous + 1
+        _write_marker(path, output_name, run_count, "started")
+        return run_count
 
 
-def close_validation_marker(out_dir: Path, run_count: int, status: str) -> None:
-    _write_marker(marker_path(out_dir), out_dir.name, run_count, status)
+def validate_validation_marker(
+    out_dir: Path, *, marker_base: Path | None = None
+) -> None:
+    """Check an existing marker without allocating a run or changing its bytes."""
+    marker_base = marker_base or out_dir
+    path = marker_path(marker_base)
+    with _marker_lock(path):
+        _read_marker(path, marker_base.name)
+
+
+def close_validation_marker(
+    out_dir: Path,
+    run_count: int,
+    status: str,
+    *,
+    marker_base: Path | None = None,
+) -> None:
+    marker_base = marker_base or out_dir
+    path = marker_path(marker_base)
+    with _marker_lock(path):
+        marker = _read_marker(path, marker_base.name)
+        if (
+            marker is not None
+            and marker["run_count"] == run_count
+            and marker["status"] == "started"
+        ):
+            _write_marker(path, marker_base.name, run_count, status)
+
+
+@contextmanager
+def _marker_lock(path: Path):
+    """Serialize marker allocation and completion across local processes."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = path.with_name(f".{path.name}.lock")
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+
+def _read_marker(path: Path, output_name: str) -> dict[str, Any] | None:
+    try:
+        marker = json.loads(path.read_text(encoding="utf-8"))
+        if (
+            type(marker) is not dict
+            or marker.get("schema") != MARKER_SCHEMA
+            or marker.get("output") != output_name
+            or type(marker.get("run_count")) is not int
+            or marker["run_count"] < 1
+            or marker.get("status") not in {"started", "completed", "failed"}
+            or not isinstance(marker.get("updated_at"), str)
+        ):
+            raise ValueError("marker fields do not match the validation schema")
+        return marker
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeError, json.JSONDecodeError, ValueError, TypeError) as exc:
+        raise ValueError(f"validation marker is unreadable or invalid: {path}") from exc
 
 
 def _write_marker(path: Path, output_name: str, run_count: int, status: str) -> None:
@@ -255,4 +334,19 @@ def _write_marker(path: Path, output_name: str, run_count: int, status: str) -> 
         "updated_at": datetime.now(UTC).isoformat(),
     }
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(body, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    encoded = (json.dumps(body, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    fd, temporary_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    temporary = Path(temporary_name)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(encoded)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+        directory_fd = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+    finally:
+        temporary.unlink(missing_ok=True)
