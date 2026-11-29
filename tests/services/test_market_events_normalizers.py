@@ -157,7 +157,7 @@ def test_normalize_dart_fills_symbol_from_unique_whitespace_normalized_registry_
     registry = {
         "삼성전자 주식회사": [
             {
-                "corp_code": "00000001",
+                "corp_code": "00126380",
                 "stock_code": "005930",
                 "modify_date": "20260101",
             }
@@ -168,6 +168,20 @@ def test_normalize_dart_fills_symbol_from_unique_whitespace_normalized_registry_
 
     assert event["symbol"] == "005930"
     assert "symbol_resolution_reason" not in event["raw_payload_json"]
+
+
+@pytest.mark.unit
+def test_normalize_dart_refuses_name_match_with_different_corp_code():
+    from app.services.market_events.normalizers import normalize_dart_disclosure_row
+
+    row = {**DART_ROW_QUARTERLY}
+    row.pop("stock_code")
+    registry = {"삼성전자": [{"corp_code": "99999999", "stock_code": "005930"}]}
+
+    event, _ = normalize_dart_disclosure_row(row, corp_registry=registry)
+
+    assert event["symbol"] is None
+    assert event["raw_payload_json"]["symbol_resolution_reason"] == "no_registry_match"
 
 
 @pytest.mark.unit
@@ -192,6 +206,7 @@ def test_normalize_dart_closed_registry_miss_reasons(registry, reason):
 
     row = {**DART_ROW_QUARTERLY}
     row.pop("stock_code")
+    row.pop("corp_code")
     event, _ = normalize_dart_disclosure_row(row, corp_registry=registry)
 
     assert event["symbol"] is None
@@ -219,7 +234,7 @@ def test_normalize_dart_registry_accepts_kr_short_codes_with_letters(code):
 
     row = {**DART_ROW_QUARTERLY}
     row.pop("stock_code")
-    registry = {"삼성전자": [{"corp_code": "1", "stock_code": code}]}
+    registry = {"삼성전자": [{"corp_code": "00126380", "stock_code": code}]}
 
     event, _ = normalize_dart_disclosure_row(row, corp_registry=registry)
 
@@ -235,6 +250,7 @@ def test_normalize_dart_registry_rejects_malformed_listed_codes(code):
 
     row = {**DART_ROW_QUARTERLY}
     row.pop("stock_code")
+    row.pop("corp_code")
     registry = {"삼성전자": [{"corp_code": "1", "stock_code": code}]}
 
     event, _ = normalize_dart_disclosure_row(row, corp_registry=registry)
