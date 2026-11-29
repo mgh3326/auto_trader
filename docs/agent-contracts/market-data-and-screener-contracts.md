@@ -4,6 +4,7 @@
 
 ## 목차
 
+- KR 공매도·대차·신용 일별 수집 (hk 7288)
 - get_orderbook 암호화폐 시각·시장 추론 (hk 6371)
 - KRX Open API 일별 매매 — 공식 종가·거래 없음 사실 (hk 6586)
 - KR/US Category Normalization & Lazy Fill (ROB-512)
@@ -46,6 +47,19 @@
 - Upbit 원화장 장중 그림자 신호·가상 원장 기록기 (hk 6036)
 
 ## 기준 원문 계약
+
+### KR 공매도·대차·신용 일별 수집 (hk 7288)
+
+`scripts/collect_kr_short_credit_daily.py`는 Toss OpenAPI 국내 종목의 공매도(`GET /api/v1/stocks/{symbol}/short-selling`), 대차거래(`/securities-lending`), 신용거래(`/credit-trades`, 신용융자·신용대주)를 읽어 추가형 표에 쌓는 수동 수집기다. 공식 명세는 v1.2.31(https://openapi.tossinvest.com/openapi-docs/latest/openapi.json)이며 세 endpoint 모두 `STOCK_TRADING_TREND` 그룹이다. 기본은 드라이런이고 드라이런은 `--symbols`가 필요하며 DB 세션을 열지 않는다. `--commit`만 쓴다. `--symbols`를 생략하면 `kr_symbol_universe`에서 활성 KOSPI·KOSDAQ의 `security_type = STOCK` 종목을 읽는다(SELECT 전용).
+
+- **요청 규율**: `count`는 1..100, CLI 기본 20. `until`은 응답의 `nextUntil`을 그대로 되돌린다. 커서가 뒤로 움직이지 않으면 그 종목은 실패다. `--max-pages 1`(기본)은 최신 페이지만 읽고 과거가 더 있으면 `history_complete=false`로 보고하며 완전하다고 주장하지 않는다. `--max-pages`가 1보다 크면 백필이고, 상한에 닿고도 다음 커서가 남으면 그 종목은 `truncated`로 보고하며 아무 행도 쓰지 않는다. 종목의 어느 endpoint든 실패하면 그 종목 전체를 쓰지 않는다. 요청 간격은 0.25초(약 4 req/s)로 같은 그룹 10 TPS의 절반을 넘지 않는다.
+- **표**: `kr_short_selling_daily`(키 `symbol`, `trade_date`), `kr_securities_lending_daily`(키 `symbol`, `trade_date`), `kr_credit_trades_daily`(키 `symbol`, `trade_date`, `series` ∈ `margin_loan`·`stock_loan`). 세 번째 표가 `(symbol, date, series)` 키를 갖는다. 공매도와 대차는 각각 한 계열이라 계열을 키에 두지 않았다. 마이그레이션 `20261129_hk7288_short_credit`은 추가형이다.
+- **단위**: 공매도·대차·신용 수량은 주(정수), 금액은 KRW(`*_amount`), 비율은 소수 비율이다(`0.03215` = 3.215%). 모든 수치는 공급자 문자열을 `Decimal`로 그대로 저장한다. float를 거치지 않는다.
+- **결측**: 공급자가 `null`로 보낸 필드는 NULL이고 `null_reasons`에 `provider_null`, 레코드에 키가 없으면 `not_provided`를 남긴다. 0으로 채우지 않는다. 공매도 비율은 분모(당일 전체 거래량·대금, 정규장 외 포함) 데이터가 없으면 `null`이고 분모가 0이면 `0`이라고 공급자 명세가 정한다. 신용거래 레코드의 `marginLoan`·`stockLoan`이 `null`이면 그 계열은 NULL 값과 `series=provider_null` 사유를 가진 행으로 남는다.
+- **시각(PIT)**: `trade_date`는 공급자 `date`(매매 기준일)다. `provider_updated_at`은 공급자 `updatedAt`(시간대 포함)다. `first_received_at`은 우리가 그 endpoint 응답을 받은 시각이며 최초 삽입에서만 정해진다. 재실행은 `ON CONFLICT DO NOTHING`으로 0행을 쓰고, 트리거가 모든 역할의 UPDATE·DELETE·TRUNCATE를 거부한다. `at_app`에는 조건부 SELECT·INSERT만 준다. downgrade는 행이 있으면 거부한다.
+- **읽기**: `app/services/kr_short_credit/reader.py`의 `read_latest_short_credit(session, symbol)`는 계열마다 가장 최근 저장 행의 값(정확한 십진 문자열)과 `trade_date`, 사유를 준다. 행이 없는 계열은 `None`(unknown)이다. 0으로 주지 않는다. 이 읽기를 MCP 도구나 주문·승인·정책 경로에 연결하지 않았다.
+- **경계**: 수집 패키지는 Toss 클라이언트 중 세 읽기 메서드만 노출하는 `KrShortCreditReadView`(`view.py`)로만 Toss에 닿는다. 주문·계좌·원장·승인·MCP·라우터·태스크 모듈에 도달하지 않는다(정적 가드 `tests/services/test_kr_short_credit_static_guard.py`). 스케줄 등록은 없다. Dagu 사본은 `deploy/dagu/at-kr-short-credit/`(평일 19:30 KST, 미등록)이며 정적 테스트가 등록되지 않았음을 고정한다.
+- **미확인**: 실제 응답에서 `null`·누락 필드의 빈도와 공급자 확정 시각은 운영자 라이브 스모크 전에는 확정하지 않는다. CI DB 왕복 테스트는 `tests/services/test_kr_short_credit_db.py`다.
 
 ### KR 시장-wide 일일 맥락 — breadth·투자자별 순매수·예수금/신용잔고 (hk 6786)
 
