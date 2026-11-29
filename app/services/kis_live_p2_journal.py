@@ -1,0 +1,334 @@
+"""Durable event history and atomic send admission for the KIS NXT pilot."""
+
+import json
+from collections import defaultdict
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from datetime import datetime
+from decimal import Decimal
+from typing import Any, Literal, cast
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.services.kis_live_p2_costs import (
+    FillCost,
+    daily_loss_limit_reached,
+    reserve_fill_cost,
+)
+from app.services.kis_live_p2_evidence import KST
+
+DAILY_ORDER_LIMIT = 10
+EventKind = Literal[
+    "ack",
+    "unresolved",
+    "filled",
+    "cancel_claim",
+    "cancel_ack",
+    "cancelled",
+    "rejected",
+    "cost_update",
+]
+_TERMINAL = frozenset({"filled", "cancelled", "rejected"})
+
+
+class PilotJournalBlocked(RuntimeError):
+    """A durable pilot restriction prevented the requested transition."""
+
+
+@dataclass(frozen=True, slots=True)
+class PilotEvent:
+    signal_id: str
+    kind: str
+    at: datetime
+    payload: dict[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class PilotSnapshot:
+    killed: bool
+    unresolved: tuple[str, ...]
+    pending: tuple[str, ...]
+    orders_today: int
+    daily_loss_limit_reached: bool
+    events: tuple[PilotEvent, ...]
+
+
+def _stamp(now: datetime) -> datetime:
+    if now.utcoffset() is None:
+        raise ValueError("pilot journal requires a timezone-aware clock")
+    return now.astimezone(KST)
+
+
+def _group(events: tuple[PilotEvent, ...]) -> dict[str, list[PilotEvent]]:
+    groups: dict[str, list[PilotEvent]] = defaultdict(list)
+    for event in events:
+        if event.kind != "kill":
+            groups[event.signal_id].append(event)
+    return dict(groups)
+
+
+def _reported_cost(payload: dict[str, Any], key: str) -> Decimal | None:
+    value = payload.get(key)
+    if value is None:
+        return None
+    if type(value) is not str:
+        raise ValueError(f"{key} must be an exact decimal string")
+    return Decimal(value)
+
+
+def _cost(payload: dict[str, Any]) -> FillCost:
+    return reserve_fill_cost(
+        side=cast(Literal["buy", "sell"], payload.get("side")),
+        fill_price=payload["fill_price"],
+        broker_fee=_reported_cost(payload, "broker_fee"),
+        broker_tax=_reported_cost(payload, "broker_tax"),
+    )
+
+
+def _with_cost(payload: dict[str, Any], cost: FillCost) -> dict[str, Any]:
+    return payload | {
+        "broker_fee": str(cost.broker_fee) if cost.broker_fee is not None else None,
+        "broker_tax": str(cost.broker_tax) if cost.broker_tax is not None else None,
+        "reserved_cost": str(cost.reserved),
+        "loss_gate_cost": str(cost.loss_gate_cost),
+        "cost_basis": cost.cost_basis,
+    }
+
+
+def _snapshot(now: datetime, events: tuple[PilotEvent, ...]) -> PilotSnapshot:
+    today = now.astimezone(KST).date()
+    pending: list[str] = []
+    unresolved: list[str] = []
+    costs: list[FillCost] = []
+    gross = Decimal(0)
+    orders_today = 0
+    for signal_id, group in _group(events).items():
+        kinds = {event.kind for event in group}
+        if not kinds & _TERMINAL:
+            pending.append(signal_id)
+            if "ack" not in kinds or group[-1].kind == "unresolved":
+                unresolved.append(signal_id)
+        if group[0].at.date() != today:
+            continue
+        orders_today += 1
+        fill = next((event for event in group if event.kind == "filled"), None)
+        if fill is not None:
+            latest_cost = group[-1] if group[-1].kind == "cost_update" else fill
+            costs.append(_cost(fill.payload | latest_cost.payload))
+            gross += Decimal(fill.payload["gross_realized_pnl"])
+    return PilotSnapshot(
+        killed=any(event.kind == "kill" for event in events),
+        unresolved=tuple(unresolved),
+        pending=tuple(pending),
+        orders_today=orders_today,
+        daily_loss_limit_reached=daily_loss_limit_reached(gross, tuple(costs)),
+        events=events,
+    )
+
+
+def _check_position_admission(snapshot: PilotSnapshot, payload: dict[str, Any]) -> None:
+    groups = _group(snapshot.events)
+    entries = {}
+    exited = set()
+    for signal_id, group in groups.items():
+        fill = next((event for event in group if event.kind == "filled"), None)
+        if fill is None:
+            continue
+        order = group[0].payload
+        if order["side"] == "buy":
+            entries[signal_id] = (order["symbol"], fill.payload["fill_price"])
+        else:
+            exited.add(order["entry_signal_id"])
+    open_entries = entries.keys() - exited
+    side = payload.get("side")
+    symbol = payload.get("symbol")
+    if (
+        not isinstance(symbol, str)
+        or len(symbol) != 6
+        or not symbol.isascii()
+        or not symbol.isdecimal()
+    ):
+        raise ValueError("pilot claim requires a six-digit symbol")
+    limit = payload.get("price")
+    if type(limit) is not int or not 0 < limit <= 300_000:
+        raise ValueError("pilot claim requires a limit in the locked price range")
+    if payload.get("session") not in ("nxt_pre", "nxt_after"):
+        raise ValueError("pilot claim requires an NXT matching session")
+    if side == "buy":
+        if open_entries:
+            raise PilotJournalBlocked("pilot already has an open position")
+        if snapshot.orders_today >= DAILY_ORDER_LIMIT - 1:
+            raise PilotJournalBlocked("daily order limit requires an exit slot")
+        if payload.get("entry_signal_id") is not None:
+            raise ValueError("buy claim cannot name a pilot entry")
+    elif side == "sell":
+        entry = payload.get("entry_signal_id")
+        if (
+            not isinstance(entry, str)
+            or entry not in open_entries
+            or entries[entry] != (payload.get("symbol"), payload.get("entry_price"))
+        ):
+            raise PilotJournalBlocked("sell must match the open filled pilot entry")
+    else:
+        raise ValueError("pilot claim requires buy or sell side")
+
+
+class PilotJournal:
+    def __init__(
+        self, *, session_factory: Callable[[], AsyncSession] | None = None
+    ) -> None:
+        self._session_factory = session_factory
+
+    @asynccontextmanager
+    async def _transaction(self) -> AsyncIterator[AsyncSession]:
+        factory = self._session_factory
+        if factory is None:
+            from app.core.db import AsyncSessionLocal
+
+            factory = AsyncSessionLocal
+        async with factory() as db, db.begin():
+            # A fresh statements snapshot after waiting for the fleet-wide writer.
+            await db.execute(text("SET TRANSACTION ISOLATION LEVEL READ COMMITTED"))
+            await db.execute(
+                text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+                {"key": "review.kis_live_p2_nxt_events"},
+            )
+            yield db
+
+    @staticmethod
+    async def _read(db: AsyncSession) -> tuple[PilotEvent, ...]:
+        rows = await db.execute(
+            text(
+                "SELECT signal_id, kind, at, payload "
+                "FROM review.kis_live_p2_nxt_events ORDER BY seq"
+            )
+        )
+        return tuple(
+            PilotEvent(signal_id, kind, _stamp(at), payload)
+            for signal_id, kind, at, payload in rows
+        )
+
+    @staticmethod
+    async def _write(
+        db: AsyncSession,
+        signal_id: str,
+        kind: str,
+        now: datetime,
+        payload: dict[str, Any],
+    ) -> None:
+        await db.execute(
+            text(
+                "INSERT INTO review.kis_live_p2_nxt_events (signal_id, kind, at, payload) "
+                "VALUES (:signal_id, :kind, :at, CAST(:payload AS jsonb))"
+            ),
+            {
+                "signal_id": signal_id,
+                "kind": kind,
+                "at": _stamp(now),
+                "payload": json.dumps(payload, allow_nan=False),
+            },
+        )
+
+    async def snapshot(self, now: datetime) -> PilotSnapshot:
+        _stamp(now)
+        async with self._transaction() as db:
+            return _snapshot(now, await self._read(db))
+
+    async def claim(
+        self, signal_id: str, now: datetime, payload: dict[str, Any]
+    ) -> None:
+        _stamp(now)
+        if not signal_id.strip():
+            raise ValueError("pilot claim requires a stable signal ID")
+        async with self._transaction() as db:
+            snapshot = _snapshot(now, await self._read(db))
+            if any(event.signal_id == signal_id for event in snapshot.events):
+                raise PilotJournalBlocked("signal was already claimed")
+            if snapshot.killed:
+                raise PilotJournalBlocked("pilot is killed")
+            if snapshot.pending:
+                raise PilotJournalBlocked("pilot has a pending or unresolved order")
+            if snapshot.orders_today >= DAILY_ORDER_LIMIT:
+                raise PilotJournalBlocked("daily order limit reached")
+            if snapshot.daily_loss_limit_reached:
+                raise PilotJournalBlocked("daily loss limit reached")
+            _check_position_admission(snapshot, payload)
+            await self._write(db, signal_id, "claim", now, payload)
+
+    async def kill(self, now: datetime) -> None:
+        async with self._transaction() as db:
+            if not any(event.kind == "kill" for event in await self._read(db)):
+                await self._write(db, "", "kill", now, {})
+
+    async def append(
+        self, signal_id: str, kind: EventKind, now: datetime, payload: dict[str, Any]
+    ) -> None:
+        async with self._transaction() as db:
+            group = _group(await self._read(db)).get(signal_id)
+            if not group:
+                raise PilotJournalBlocked("signal has no durable claim")
+            if now.utcoffset() is None or now < group[-1].at:
+                raise ValueError("pilot event time precedes the last event")
+            kinds = {event.kind for event in group}
+            if kind == "cost_update":
+                if "filled" not in kinds:
+                    raise PilotJournalBlocked("cost update requires a fill")
+                fill = next(event for event in group if event.kind == "filled")
+                previous = group[-1].payload
+                reported = {
+                    key: _reported_cost(payload, key)
+                    if payload.get(key) is not None
+                    else _reported_cost(previous, key)
+                    for key in ("broker_fee", "broker_tax")
+                }
+                cost = reserve_fill_cost(
+                    side=fill.payload["side"],
+                    fill_price=fill.payload["fill_price"],
+                    **reported,
+                )
+                payload = _with_cost(payload, cost)
+            elif kinds & _TERMINAL:
+                raise PilotJournalBlocked("signal is already terminal")
+            elif kind == "ack":
+                identity = tuple(payload.get(key) for key in ("order_no", "branch_no"))
+                if any(
+                    not isinstance(value, str) or not value.strip()
+                    for value in identity
+                ):
+                    raise ValueError("ack requires broker order and branch numbers")
+                previous = next((event for event in group if event.kind == "ack"), None)
+                if previous is not None and identity != (
+                    previous.payload["order_no"],
+                    previous.payload["branch_no"],
+                ):
+                    raise PilotJournalBlocked("confirmed broker identity changed")
+            elif kind == "cancel_claim":
+                if "ack" not in kinds or "cancel_claim" in kinds:
+                    raise PilotJournalBlocked(
+                        "cancel requires a confirmed order and no previous attempt"
+                    )
+            elif kind == "cancel_ack":
+                if "cancel_claim" not in kinds or "cancel_ack" in kinds:
+                    raise PilotJournalBlocked("cancel ACK requires one cancel claim")
+            elif kind == "filled":
+                if "ack" not in kinds:
+                    raise PilotJournalBlocked("fill requires a confirmed order")
+                order = group[0].payload
+                if payload.get("side") != order["side"]:
+                    raise ValueError("fill side differs from its claim")
+                cost = _cost(payload)
+                fill_price = payload["fill_price"]
+                limit = order["price"]
+                if (order["side"] == "buy" and fill_price > limit) or (
+                    order["side"] == "sell" and fill_price < limit
+                ):
+                    raise ValueError("fill price contradicts its claimed limit")
+                gross = (
+                    fill_price - order["entry_price"] if order["side"] == "sell" else 0
+                )
+                payload = _with_cost(payload | {"gross_realized_pnl": str(gross)}, cost)
+            elif kind not in {"unresolved", "cancelled", "rejected"}:
+                raise ValueError("unknown pilot event")
+            await self._write(db, signal_id, kind, now, payload)

@@ -1,0 +1,83 @@
+"""Pilot-local authorization checked by the KIS domestic transport."""
+
+import os
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
+from typing import Literal
+
+GATE = "KIS_LIVE_P2_NXT_ENABLED"
+
+
+@dataclass(slots=True)
+class PilotDispatch:
+    symbol: str
+    side: Literal["buy", "sell"]
+    price: int
+    before_send: Callable[[], Awaitable[None]]
+    order_no: str | None = None
+    branch_no: str | None = None
+    _started: bool = field(default=False, init=False, repr=False)
+
+
+_current: ContextVar[PilotDispatch | None] = ContextVar(
+    "kis_live_p2_dispatch", default=None
+)
+
+
+@contextmanager
+def pilot_dispatch(order: PilotDispatch, *, confirm: bool) -> Iterator[None]:
+    if confirm is not True or os.environ.get(GATE) != "true":
+        raise PermissionError("KIS P2 requires its live gate and explicit confirmation")
+    if _current.get() is not None:
+        raise RuntimeError("nested KIS P2 dispatch")
+    if (order.order_no is None) != (order.branch_no is None):
+        raise ValueError("P2 cancel must carry confirmed broker order and branch")
+    token = _current.set(order)
+    try:
+        yield
+    finally:
+        _current.reset(token)
+
+
+def current_pilot_dispatch(
+    *,
+    symbol: str,
+    side: str,
+    quantity: int,
+    price: int,
+    is_mock: bool,
+    order_no: str | None = None,
+    branch_no: str | None = None,
+) -> PilotDispatch | None:
+    order = _current.get()
+    if order is None:
+        return None
+    if (
+        is_mock
+        or type(quantity) is not int
+        or quantity != 1
+        or type(price) is not int
+        or not 0 < price <= 300_000
+        or (symbol, side, price, order_no, branch_no)
+        != (order.symbol, order.side, order.price, order.order_no, order.branch_no)
+    ):
+        raise PermissionError("KIS P2 dispatch does not match the authorized leg")
+    return order
+
+
+def pilot_send_hook(
+    dispatch: PilotDispatch, original: Callable[[], Awaitable[None]] | None
+) -> Callable[[], Awaitable[None]]:
+    async def before_send() -> None:
+        if dispatch._started or os.environ.get(GATE) != "true":
+            raise PermissionError("KIS P2 mutation already attempted or disabled")
+        dispatch._started = True
+        if original is not None:
+            await original()
+        await dispatch.before_send()
+        if os.environ.get(GATE) != "true":
+            raise PermissionError("KIS P2 disabled before transport")
+
+    return before_send

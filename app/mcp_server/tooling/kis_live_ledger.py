@@ -126,6 +126,7 @@ async def _save_kis_live_order_ledger(
     approval_hash: str | None = None,
     idempotency_key: str | None = None,
     correlation_id: str | None = None,
+    trade_date: datetime.datetime | None = None,
 ) -> int | None:
     """Insert one accepted/rejected live order row. Returns new id or None."""
     try:
@@ -133,7 +134,7 @@ async def _save_kis_live_order_ledger(
             stmt = (
                 pg_insert(KISLiveOrderLedger)
                 .values(
-                    trade_date=now_kst(),
+                    trade_date=trade_date or now_kst(),
                     symbol=symbol,
                     instrument_type=instrument_type,
                     side=side,

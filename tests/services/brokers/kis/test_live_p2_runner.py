@@ -1,0 +1,95 @@
+from datetime import datetime
+from unittest.mock import AsyncMock
+
+import pytest
+
+from app.services import kis_live_p2_runner as runner
+from app.services.kis_live_p2_dispatch import GATE
+from app.services.kis_live_p2_evidence import KST
+from app.services.kis_live_p2_journal import PilotJournal
+from tests.services.brokers.kis.test_live_p2_journal import FakeDatabase
+
+_NOW = datetime(2026, 12, 1, 8, 1, 1, tzinfo=KST)
+
+
+@pytest.mark.asyncio
+async def test_dry_run_does_not_read_the_database_or_broker():
+    result = await runner.run_once(
+        PilotJournal(), session="nxt_pre", symbol="005930", clock=lambda: _NOW
+    )
+    assert result["mode"] == "dry_run"
+    assert result["quantity"] == 1
+    assert result["krx_after_market"] == "unsupported_by_documented_api"
+
+
+@pytest.mark.asyncio
+async def test_confirmed_round_trip_journals_only_broker_evidenced_fills(monkeypatch):
+    monkeypatch.setenv(GATE, "true")
+    journal = PilotJournal(session_factory=FakeDatabase().session)
+    monkeypatch.setattr(
+        runner.broker, "active_session", AsyncMock(return_value="nxt_premarket")
+    )
+    monkeypatch.setattr(runner.broker, "nxt_eligible", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        runner.broker,
+        "nxt_book",
+        AsyncMock(
+            return_value={
+                "bid": "70000",
+                "ask": "70100",
+                "bid_size": "2",
+                "ask_size": "1",
+                "provider_time": "080101",
+                "provider_date": "20261201",
+            }
+        ),
+    )
+    monkeypatch.setattr(
+        runner.broker, "ensure_order_ledger", AsyncMock(return_value=True)
+    )
+    monkeypatch.setattr(
+        runner.broker, "recorded_fill_details", AsyncMock(return_value={})
+    )
+    rows = []
+
+    async def fake_submit(**kwargs):
+        await kwargs["before_send"]()
+        odno = f"{len(rows) + 1:010}"
+        price = str(kwargs["price"])
+        rows.append(
+            {
+                "ord_dt": "20261201",
+                "ord_tmd": "080101",
+                "odno": odno,
+                "ord_gno_brno": "99999",
+                "pdno": kwargs["symbol"],
+                "sll_buy_dvsn_cd": "02" if kwargs["side"] == "buy" else "01",
+                "ord_dvsn_cd": "00",
+                "ord_qty": "1",
+                "ord_unpr": price,
+                "excg_id_dvsn_cd": "NXT",
+                "tot_ccld_qty": "1",
+                "rmn_qty": "0",
+                "avg_prvs": price,
+                "tot_ccld_amt": price,
+            }
+        )
+        return {
+            "order_id": odno,
+            "krx_fwdg_ord_orgno": "99999",
+            "broker_status": "accepted",
+        }
+
+    monkeypatch.setattr(runner.broker, "submit", fake_submit)
+    monkeypatch.setattr(runner.broker, "daily_orders", AsyncMock(return_value=rows))
+    result = await runner.run_once(
+        journal, session="nxt_pre", symbol="005930", confirm=True, clock=lambda: _NOW
+    )
+    assert result["status"] == "filled"
+    state = await journal.snapshot(_NOW)
+    assert state.orders_today == 2
+    assert state.pending == ()
+    filled = [event.payload for event in state.events if event.kind == "filled"]
+    assert [event["side"] for event in filled] == ["buy", "sell"]
+    assert all(event["fill_time"] == "[unverified]" for event in filled)
+    assert all(event["cost_basis"] == "reserved_upper_bound" for event in filled)

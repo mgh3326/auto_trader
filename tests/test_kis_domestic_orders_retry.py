@@ -203,3 +203,97 @@ class TestDomesticOrdersTokenExpiryMutationGuards:
 
         assert parent._request_with_rate_limit.call_count == 2
         assert parent._token_manager.clear_token.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_p2_submit_uses_explicit_nxt_without_token_repost(monkeypatch):
+    from app.services.kis_live_p2_dispatch import GATE, PilotDispatch, pilot_dispatch
+
+    instance, parent = _make_domestic_orders()
+    monkeypatch.setenv(GATE, "true")
+    claim = AsyncMock()
+
+    async def fake_post(*args, **kwargs):
+        await kwargs["pre_send_hook"]()
+        assert kwargs["json_body"]["EXCG_ID_DVSN_CD"] == "NXT"
+        assert kwargs["json_body"]["ORD_DVSN"] == "00"
+        assert kwargs["json_body"]["ORD_QTY"] == "1"
+        return _token_error("EGW00123")
+
+    parent._request_with_rate_limit = AsyncMock(side_effect=fake_post)
+    with patch(_NXT_ELIGIBLE_PATH, new=AsyncMock(return_value=True)):
+        with pilot_dispatch(PilotDispatch("005930", "buy", 70000, claim), confirm=True):
+            with pytest.raises(RuntimeError, match="submit rejected or unresolved"):
+                await instance.order_korea_stock("005930", "buy", 1, 70000)
+    parent._request_with_rate_limit.assert_awaited_once()
+    parent._token_manager.clear_token.assert_not_awaited()
+    claim.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_p2_complete_history_refuses_repeated_continuation_cursor():
+    instance, parent = _make_domestic_orders()
+    row = {"odno": "0000000001"}
+    page = {
+        "rt_cd": "0",
+        "output1": [row],
+        "ctx_area_fk100": "",
+        "ctx_area_nk100": "tail",
+    }
+    parent._request_with_rate_limit_with_headers = AsyncMock(
+        return_value=(page, {"tr_cont": "M"})
+    )
+    with pytest.raises(RuntimeError, match="invalid cursor"):
+        await instance.inquire_daily_order_domestic(
+            "20261201", "20261201", inter_page_delay=0, require_complete=True
+        )
+    assert parent._request_with_rate_limit_with_headers.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_p2_complete_history_uses_terminal_header_even_with_cursor():
+    instance, parent = _make_domestic_orders()
+    row = {"odno": "0000000001"}
+    page = {
+        "rt_cd": "0",
+        "output1": [row],
+        "ctx_area_fk100": "",
+        "ctx_area_nk100": "tail",
+    }
+    parent._request_with_rate_limit_with_headers = AsyncMock(
+        return_value=(page, {"tr_cont": "D"})
+    )
+    assert await instance.inquire_daily_order_domestic(
+        "20261201", "20261201", require_complete=True
+    ) == [row]
+    parent._request_with_rate_limit_with_headers.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_p2_cancel_uses_bound_original_order_and_does_not_repost(monkeypatch):
+    from app.services.kis_live_p2_dispatch import GATE, PilotDispatch, pilot_dispatch
+
+    instance, parent = _make_domestic_orders()
+    monkeypatch.setenv(GATE, "true")
+    claim = AsyncMock()
+
+    async def fake_post(*args, **kwargs):
+        await kwargs["pre_send_hook"]()
+        body = kwargs["json_body"]
+        assert body["EXCG_ID_DVSN_CD"] == "NXT"
+        assert body["ORGN_ODNO"] == "0000000001"
+        assert body["KRX_FWDG_ORD_ORGNO"] == "99999"
+        assert body["RVSE_CNCL_DVSN_CD"] == "02"
+        assert body["QTY_ALL_ORD_YN"] == "Y"
+        return _token_error("EGW00123")
+
+    parent._request_with_rate_limit = AsyncMock(side_effect=fake_post)
+    dispatch = PilotDispatch("005930", "buy", 70000, claim, "0000000001", "99999")
+    with pilot_dispatch(dispatch, confirm=True):
+        with pytest.raises(RuntimeError, match="cancel rejected or unresolved"):
+            await instance.cancel_korea_order(
+                "0000000001", "005930", 1, 70000, "buy", krx_fwdg_ord_orgno="99999"
+            )
+    parent._request_with_rate_limit.assert_awaited_once()
+    parent._token_manager.clear_token.assert_not_awaited()
+    claim.assert_awaited_once()

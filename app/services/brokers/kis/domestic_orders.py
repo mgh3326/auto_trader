@@ -7,6 +7,7 @@ import logging
 from functools import wraps
 from typing import TYPE_CHECKING, Any, cast
 
+from app.services.kis_live_p2_dispatch import current_pilot_dispatch, pilot_send_hook
 from app.services.kr_symbol_universe_service import is_nxt_eligible
 
 from . import constants
@@ -382,10 +383,26 @@ class DomesticOrderClient:
             "tr_id": tr_id,
         }
 
+        pilot = current_pilot_dispatch(
+            symbol=stock_code,
+            side=order_type,
+            quantity=quantity,
+            price=price,
+            is_mock=is_mock,
+        )
+        if pilot is not None:
+            if not await is_nxt_eligible(stock_code):
+                raise PermissionError("P2 requires current NXT eligibility")
+            pre_send_hook = pilot_send_hook(pilot, pre_send_hook)
+
         # 주문 구분: 00(지정가), 01(시장가)
         ord_dvsn = "01" if price == 0 else "00"
 
-        excg_id_dvsn_cd = await _domestic_exchange_route(stock_code, is_mock=is_mock)
+        excg_id_dvsn_cd = (
+            "NXT"
+            if pilot is not None
+            else await _domestic_exchange_route(stock_code, is_mock=is_mock)
+        )
 
         body = {
             "CANO": cano,
@@ -455,6 +472,9 @@ class DomesticOrderClient:
                 msg_cd=msg_cd,
                 msg1=msg1,
             )
+            if pilot is not None:
+                capture_final_rejection()
+                raise RuntimeError("KIS P2 submit rejected or unresolved")
             if msg_cd in ["EGW00123", "EGW00121"]:
                 if _token_retry_depth >= _MAX_TOKEN_REFRESH_RESUBMITS:
                     error_msg = f"{msg_cd} {msg1}"
@@ -569,6 +589,8 @@ class DomesticOrderClient:
             "rt_cd": js.get("rt_cd"),
             "msg_cd": js.get("msg_cd"),
         }
+        if pilot is not None:
+            result["krx_fwdg_ord_orgno"] = output.get("KRX_FWDG_ORD_ORGNO")
 
         logging.info(
             f"국내주식 주문 완료 - 주문번호: {result['odno']}, 시각: {result['ord_tmd']}"
@@ -664,6 +686,18 @@ class DomesticOrderClient:
             if explicit_orgno:
                 resolved_kis_orgno = explicit_orgno
 
+        pilot = current_pilot_dispatch(
+            symbol=stock_code,
+            side=order_type,
+            quantity=quantity,
+            price=price,
+            is_mock=is_mock,
+            order_no=order_number,
+            branch_no=resolved_kis_orgno,
+        )
+        if pilot is not None:
+            pre_send_hook = pilot_send_hook(pilot, pre_send_hook)
+
         if resolved_kis_orgno is None:
             resolved_kis_orgno = await self._resolve_korea_order_orgno(
                 order_number=order_number,
@@ -671,7 +705,11 @@ class DomesticOrderClient:
                 is_mock=is_mock,
             )
 
-        excg_id_dvsn_cd = await _domestic_exchange_route(stock_code, is_mock=is_mock)
+        excg_id_dvsn_cd = (
+            "NXT"
+            if pilot is not None
+            else await _domestic_exchange_route(stock_code, is_mock=is_mock)
+        )
 
         body = {
             "CANO": cano,
@@ -682,7 +720,7 @@ class DomesticOrderClient:
             "RVSE_CNCL_DVSN_CD": "02",  # 정정취소구분코드 (01:정정, 02:취소)
             "ORD_QTY": str(quantity),  # 주문수량
             "ORD_UNPR": str(price),  # 주문단가
-            "QTY_ALL_ORD_YN": "N",  # 잔량전부주문여부 (Y:전부취소, N:일부취소)
+            "QTY_ALL_ORD_YN": "Y" if pilot is not None else "N",
             "EXCG_ID_DVSN_CD": excg_id_dvsn_cd,
         }
 
@@ -710,6 +748,8 @@ class DomesticOrderClient:
         if js.get("rt_cd") != "0":
             msg_cd = js.get("msg_cd", "")
             msg1 = js.get("msg1", "")
+            if pilot is not None:
+                raise RuntimeError("KIS P2 cancel rejected or unresolved")
             if msg_cd in ["EGW00123", "EGW00121"]:
                 if _token_retry_depth >= _MAX_TOKEN_REFRESH_RESUBMITS:
                     error_msg = f"{msg_cd} {msg1}"
@@ -758,6 +798,9 @@ class DomesticOrderClient:
             "ord_tmd": output.get("ORD_TMD"),  # 주문시각
             "msg": js.get("msg1"),  # 응답메시지
         }
+        if pilot is not None:
+            result["odno"] = output.get("odno") or result["odno"]
+            result["ord_tmd"] = output.get("ord_tmd") or result["ord_tmd"]
 
         logging.info(
             f"주문 취소 완료 - 주문번호: {result['odno']}, 시각: {result['ord_tmd']}"
@@ -776,6 +819,8 @@ class DomesticOrderClient:
         max_pages: int = 100,
         inter_page_delay: float = 0.1,
         stop_when_no_new_rows: bool = False,
+        *,
+        require_complete: bool = False,
     ) -> list[dict]:
         """
         국내주식 일별 체결조회 (주문 히스토리)
@@ -823,6 +868,10 @@ class DomesticOrderClient:
             - 페이지네이션이 동일 행을 중복 반환할 수 있다(실측: 모든 행 2회)
               — 소비자는 dedupe 필요 (fill_evidence._dedupe_rows 참고).
         """
+        if require_complete and stop_when_no_new_rows:
+            raise ValueError(
+                "complete KIS daily order history forbids display early exit"
+            )
         await self._parent._ensure_token()
 
         cano, acnt_prdt_cd = resolve_kis_account_parts(self._settings)
@@ -841,6 +890,7 @@ class DomesticOrderClient:
         page = 1
         page_limit = max(1, int(max_pages))
         truncated = False
+        seen_cursors: set[tuple[str, str]] = set()
         token_retry_count = 0
         max_token_retries = 3
         transient_retry_count = 0
@@ -876,7 +926,12 @@ class DomesticOrderClient:
                 f"페이지 {page} 조회 (tr_cont: '{tr_cont}', NK100: '{ctx_area_nk100[:20] if ctx_area_nk100 else 'empty'}...')"
             )
 
-            js = await self._parent._request_with_rate_limit(
+            request = (
+                self._parent._request_with_rate_limit_with_headers
+                if require_complete
+                else self._parent._request_with_rate_limit
+            )
+            response = await request(
                 "GET",
                 self._parent._kis_url(constants.DOMESTIC_DAILY_ORDER_URL),
                 headers=hdr,
@@ -885,6 +940,7 @@ class DomesticOrderClient:
                 api_name="inquire_daily_order_domestic",
                 tr_id=tr_id,
             )
+            js, response_headers = response if require_complete else (response, {})
 
             if js.get("rt_cd") != "0":
                 if js.get("msg_cd") in ["EGW00123", "EGW00121"]:
@@ -919,6 +975,39 @@ class DomesticOrderClient:
                 raise RuntimeError(error_msg)
 
             orders = js.get("output1", [])
+            if require_complete:
+                if not isinstance(js.get("output1"), list) or any(
+                    not isinstance(order, dict) for order in orders
+                ):
+                    raise RuntimeError(
+                        "KIS daily order history returned malformed rows"
+                    )
+                continuation = response_headers.get("tr_cont")
+                if continuation not in {"M", "F", "D", "E"}:
+                    raise RuntimeError(
+                        "KIS daily order history has unknown continuation"
+                    )
+                all_orders.extend(orders)
+                if continuation in {"D", "E"}:
+                    break
+                cursor = (js.get("ctx_area_fk100"), js.get("ctx_area_nk100"))
+                if (
+                    not all(isinstance(value, str) for value in cursor)
+                    or not cursor[1].strip()
+                    or cursor in seen_cursors
+                    or not orders
+                ):
+                    raise RuntimeError("KIS daily order history has an invalid cursor")
+                seen_cursors.add(cursor)
+                ctx_area_fk100, ctx_area_nk100 = cursor
+                tr_cont = "N"
+                page += 1
+                if page > page_limit:
+                    truncated = True
+                    break
+                if inter_page_delay > 0:
+                    await asyncio.sleep(inter_page_delay)
+                continue
 
             if not orders:
                 logging.info(f"페이지 {page}에서 더 이상 주문이 없음")

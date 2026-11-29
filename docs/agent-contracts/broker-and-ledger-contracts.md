@@ -1451,3 +1451,26 @@ derives the account reference from the account number and application signing
 secret. A unique claim per signal and route protects retries after account
 configuration or signing-secret changes. The CLI addresses one configured
 account per native route.
+### KIS live NXT 파일럿 P2 (hk 7373)
+
+운영자 결정 `decision/2026-11-29/at-live-pilots-approved`의 첫 증분은
+`EXCG_ID_DVSN_CD=NXT`로만 주문·취소한다. KRX 애프터마켓은
+`unsupported_by_documented_api`다. 일반 KIS MCP 주문은 기존 자동 라우팅을 사용한다.
+
+- `python -m scripts.kis_live_p2_nxt run-once --session nxt_pre --symbol 005930`는
+  dry-run이다. 전송은 기본 off `KIS_LIVE_P2_NXT_ENABLED="true"`와 호출별 `--confirm`
+  뒤에서 기존 KIS 승인 해시, 주문 의도 예약, 매수 경고와 손실매도 가드를 사용한다.
+  `status`와 `kill`은 공유 PostgreSQL journal을 사용한다. Dagu 사본은 미등록이다.
+- 고정 종목은 005930·000270이고 유효한 NXT 호가와 적격 증거가 필요하다.
+  KST 날짜와 종목 순서 홀짝으로 매수 최우선 bid/ask를 교대한다. 매도는 매수 체결 증거
+  1주에 대응하는 최우선 bid 지정가다. 1주, 300,000원/주, KST 일 10주문,
+  비용 반영 손실 100,000원, 2026-12-31 종료를 적용한다.
+- 신규 주문 종료는 프리 08:35, 애프터 19:45 KST다. 확인된 주문번호의 잔량 취소는
+  프리 08:45, 애프터 19:55 KST 전에 보낸다. claim당 주문·취소는 각각 한 번이다.
+  일별 조회는 명시 종료 헤더까지 읽고, 응답을 잃은 주문은 종목·방향·수량·가격·NXT·
+  claim 시각에 맞는 단일 주문만 확인한다. 미확정이면 저널과 운영자 알림에 남기며
+  새 주문을 차단한다. 다음 run-once에서 장 종료 뒤에도 조회를 재개한다.
+- 저널의 모든 호가·주문·응답·체결·취소 이벤트는 signal ID에 묶인다. 체결은 양성
+  브로커 증거가 있어야 기록한다. 정확한 체결시각 미확인은 `[unverified]`다.
+  비용은 거래대금 × (0.015% + 매도 0.20%) 원 단위 올림에 1틱을 더해 예약한다.
+  확인된 fee/tax는 별도 기록하고 예약액과 실측 합계 중 큰 값을 적용한다.
