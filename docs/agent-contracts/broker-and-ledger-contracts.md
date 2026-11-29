@@ -81,7 +81,8 @@ paper endpoint·예상 계정 검증·기본 비활성·호출별 confirm은 유
 **Alpaca paper crypto 수수료·순손익 (hk 6890)**: 순수 규칙 `app/services/alpaca_paper_crypto_fee_evidence.py`,
 피드 읽기 `alpaca_paper_crypto_fee_feeds.py`(GET 전용), 백필 `alpaca_paper_crypto_fee_backfill.py`, 수동 CLI
 `python -m scripts.reconcile_alpaca_paper_crypto_fees`(기본 미리보기, `--commit`만 서비스로 기록, 스케줄러 없음)
-와 `python -m scripts.mock_strategy refresh-fees --venue alpaca_paper_crypto --confirm`. 근거:
+와 `python -m scripts.mock_strategy refresh-fees --venue alpaca_paper_crypto [--confirm] [--dry-run]`. read-only dry-run은
+기본 off 전략·Alpaca paper 플래그를 요구하고 `--confirm` 없이 실행할 수 있으며, meta 쓰기에는 `--confirm`이 필요하다. 근거:
 [crypto fees](https://docs.alpaca.markets/docs/crypto-fees)(CFEE 예시에 `order_id` 없음, 수수료는 받는
 자산에서 부과, 하루 마감 뒤 게시, 등급표, `CFEE`·`FEE` 조회),
 [activities reference](https://docs.alpaca.markets/us/reference/getaccountactivitiesbyactivitytype-1)(`FEE`=USD,
@@ -147,6 +148,10 @@ non-trade 필드). 어떤 주문도 보내거나 바꾸지 않으며 청산 크�
   이는 검증된 `net_received_qty` 가 실제 episode 잔량임을 증명할 때만 sizing/잔량 대사에 쓰인다. 추정 상한은
   새 sell leg 전송에만 적용하며 entry 종료나 net P&L 증거가 아니다. sell-leg fee 와 fee-derived net P&L 은
   기존처럼 closed episode 의 `refresh-fees` 가 처리한다. gross `realized_pnl`·수량을 소급 재작성하지 않는다.
+  `FILL` 행 하나가 필드 검증에 실패해도 피드 전체를 버리지 않는다. 읽을 수 있는 FILL 정체성만 유지하고
+  malformed 수량·가격은 미상으로 두어 매처가 `fee_fill_set_incomplete`로 닫는다. `refresh-fees` 결과에는
+  해당 `episode_id`와 실패한 leg의 닫힌 reason, 안전하게 읽힌 `activity_type`·activity `id`만 포함하며
+  raw payload나 account identity는 출력하지 않는다.
 
 **Alpaca paper 프리·애프터 모의 제출 — `extended_hours` (hk 6497)**: `alpaca_paper_preview_order`와
 `alpaca_paper_submit_order`는 선택 인자 `extended_hours: bool = False`를 받는다. 기본값은 기존 요청 본문·

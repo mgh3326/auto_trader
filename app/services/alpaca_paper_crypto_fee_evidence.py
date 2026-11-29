@@ -113,6 +113,8 @@ class FeeMatch:
     currency: str | None = None
     net_received_qty: Decimal | None = None
     reason: str | None = None
+    activity_type: str | None = None
+    activity_id: str | None = None
 
     @property
     def booked(self) -> bool:
@@ -123,6 +125,17 @@ def _field(row: Any, key: str) -> Any:
     if isinstance(row, dict):
         return row.get(key)
     return getattr(row, key, None)
+
+
+def _activity_identity(row: Any, default_type: str) -> dict[str, str | None]:
+    activity_id = _field(row, "id")
+    activity_type = _field(row, "activity_type") or default_type
+    return {
+        "activity_type": activity_type
+        if isinstance(activity_type, str)
+        else default_type,
+        "activity_id": activity_id if isinstance(activity_id, str) else None,
+    }
 
 
 def exact_decimal(value: Any) -> Decimal | None:
@@ -241,7 +254,7 @@ def match_crypto_fee(
             or pair_key(_field(fill, "symbol")) != key
             or _fill_side(_field(fill, "side")) != leg.side
         ):
-            return FeeMatch(reason=REASON_FILL_SET)
+            return FeeMatch(reason=REASON_FILL_SET, **_activity_identity(fill, "FILL"))
         with localcontext() as context:
             context.prec = _PRECISION
             filled += qty
@@ -306,7 +319,10 @@ def match_crypto_fee(
             or status != "executed"
             or shape is None
         ):
-            return FeeMatch(reason=REASON_UNREADABLE)
+            return FeeMatch(
+                reason=REASON_UNREADABLE,
+                **_activity_identity(row, activity_type),
+            )
         seen.add(activity_id)
         if shape[0] == wanted:
             with localcontext() as context:
