@@ -74,15 +74,22 @@ class FuturesOrders:
         await self._parent.close()
 
     async def daily_history(
-        self, *, account: str, trading_day: str
+        self, *, account: str, trading_day: str, start_day: str | None = None
     ) -> list[dict[str, Any]]:
-        """VTTO5201R output1 is per order. output2 has account-wide totals."""
+        """VTTO5201R output1 is per order. output2 has account-wide totals.
+
+        ``start_day`` widens the read to ``start_day``..``trading_day`` (inclusive).
+        """
         if not self.is_mock_client or self.base_url != C.MOCK_HOST:
             raise FuturesPreDispatchError("not_mock_host")
-        if date.fromisoformat(trading_day).strftime("%Y%m%d") != trading_day:
-            raise ValueError("거래일 형식 오류")
+        start = trading_day if start_day is None else start_day
+        for day in (start, trading_day):
+            if date.fromisoformat(day).strftime("%Y%m%d") != day:
+                raise ValueError("거래일 형식 오류")
+        if start > trading_day:
+            raise ValueError("조회 시작일이 거래일보다 뒤입니다")
         params = _account(account) | {
-            "STRT_ORD_DT": trading_day,
+            "STRT_ORD_DT": start,
             "END_ORD_DT": trading_day,
             "SLL_BUY_DVSN_CD": "00",
             "CCLD_NCCS_DVSN": "00",

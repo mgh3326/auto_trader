@@ -328,6 +328,22 @@ def test_orderable_rejects_unreadable_price_before_network(monkeypatch):
         assert parent.calls == []
 
 
+@pytest.mark.parametrize(
+    ("msg_cd", "exposed"),
+    [
+        (40240000, "40240000"),
+        (402400, None),
+        (True, None),
+        ("402400001", None),
+    ],
+)
+def test_response_error_reads_a_numeric_code_in_the_closed_shape(msg_cd, exposed):
+    from app.services.brokers.kis.futures_read import FuturesReadResponseError
+
+    error = FuturesReadResponseError("x", {"rt_cd": "1", "msg_cd": msg_cd})
+    assert error.msg_cd == exposed
+
+
 @pytest.mark.parametrize("msg_cd", ["APBK1234", "40240000"])
 def test_preview_deposit_rejection_exposes_only_protocol_codes(monkeypatch, msg_cd):
     from app.services.brokers.kis.futures_read import FuturesRead
