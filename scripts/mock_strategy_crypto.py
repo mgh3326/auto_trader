@@ -71,9 +71,12 @@ def _net_pnl_fields(row) -> dict:
     value = row.meta.get("net_pnl")
     reason = None
     if value is None:
-        reason = row.meta.get("net_pnl_reason") or (
-            "fee_refresh_pending" if row.status == "closed" else "episode_open"
-        )
+        if row.status in {"rejected", "canceled"}:
+            reason = "episode_not_filled"
+        else:
+            reason = row.meta.get("net_pnl_reason") or (
+                "fee_refresh_pending" if row.status == "closed" else "episode_open"
+            )
     return {"net_pnl": value, "net_pnl_reason": reason}
 
 

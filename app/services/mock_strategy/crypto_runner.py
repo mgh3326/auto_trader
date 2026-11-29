@@ -12,6 +12,7 @@ import httpx
 
 from app.monitoring.execution_metrics import execution_stage, record_execution_stage
 from app.services.alpaca_paper_crypto_fee_evidence import (
+    RETIRED_FEE_REASONS,
     FeeLeg,
     booked_fee_is_consistent,
     exact_decimal,
@@ -770,7 +771,26 @@ async def refresh_fees(
     if not entries:
         return {"dry_run": dry_run, "orders": []}
     today = today or datetime.now(UTC).date()
-    feeds = await broker.fee_feeds(min(_first_fill_bound(row) for row in entries))
+    entry_ids = {row.episode_id for row in entries}
+    fee_candidates = [
+        row
+        for row in rows
+        if row.episode_id in entry_ids
+        and row.status in _FINISHED_LEGS
+        and row.meta.get("fee_amount") is None
+        and row.meta.get("fee_evidence_reason") not in RETIRED_FEE_REASONS
+        and (filled := exact_decimal(row.meta.get("filled_qty"))) is not None
+        and filled > 0
+    ]
+    entries_by_episode = {row.episode_id: row for row in entries}
+    feeds = None
+    if fee_candidates:
+        feeds = await broker.fee_feeds(
+            min(
+                _first_leg_fill_bound(entries_by_episode[row.episode_id], row)
+                for row in fee_candidates
+            )
+        )
     results = []
     for entry in entries:
         try:
@@ -804,10 +824,17 @@ def _first_fill_bound(entry: Any) -> date:
     return (entry.exit_due_at - timedelta(days=horizon + 1)).date()
 
 
+def _first_leg_fill_bound(entry: Any, leg: Any) -> date:
+    """Bound each exit from its due date; entry legs use their signal horizon."""
+    if leg.side == "buy" or entry.exit_due_at is None:
+        return _first_fill_bound(entry)
+    return (entry.exit_due_at - timedelta(days=1)).date()
+
+
 async def _refresh_episode(
     entry: Any,
     rows: list,
-    feeds: Any,
+    feeds: Any | None,
     *,
     broker: Any,
     recorder: Any,
@@ -833,32 +860,40 @@ async def _refresh_episode(
         symbol = broker.execution_symbol(leg.symbol)
         meta = leg.meta
         if meta.get("fee_amount") is None:
-            match = match_crypto_fee(
-                FeeLeg(leg.broker_order_id, symbol, leg.side, filled),
-                fills=feeds.fills,
-                activities=feeds.activities,
-                read_since=feeds.since,
-                today=today,
-            )
-            fee = None
-            if match.booked:
-                fee = {
-                    "fee_amount": format(match.amount, "f"),
-                    "fee_currency": match.currency,
-                    "net_received_qty": None
-                    if match.net_received_qty is None
-                    else format(match.net_received_qty, "f"),
-                }
-            if dry_run:
-                meta = merge_fee_evidence(meta, fee=fee, reason=match.reason) or meta
+            stored_reason = meta.get("fee_evidence_reason")
+            if stored_reason in RETIRED_FEE_REASONS:
+                reason = reason or stored_reason
+            elif feeds is None:
+                reason = reason or "fee_unbooked"
             else:
-                stored = await recorder.record_fee_evidence(
-                    leg.client_order_id,
-                    account_ref=broker.account_ref,
-                    fee=fee,
-                    reason=match.reason,
+                match = match_crypto_fee(
+                    FeeLeg(leg.broker_order_id, symbol, leg.side, filled),
+                    fills=feeds.fills,
+                    activities=feeds.activities,
+                    read_since=feeds.since,
+                    today=today,
                 )
-                meta = stored.meta
+                fee = None
+                if match.booked:
+                    fee = {
+                        "fee_amount": format(match.amount, "f"),
+                        "fee_currency": match.currency,
+                        "net_received_qty": None
+                        if match.net_received_qty is None
+                        else format(match.net_received_qty, "f"),
+                    }
+                if dry_run:
+                    meta = (
+                        merge_fee_evidence(meta, fee=fee, reason=match.reason) or meta
+                    )
+                else:
+                    stored = await recorder.record_fee_evidence(
+                        leg.client_order_id,
+                        account_ref=broker.account_ref,
+                        fee=fee,
+                        reason=match.reason,
+                    )
+                    meta = stored.meta
         amount = exact_decimal(meta.get("fee_amount"))
         net_received = exact_decimal(meta.get("net_received_qty"))
         legs.append(

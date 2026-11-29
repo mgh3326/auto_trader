@@ -41,6 +41,7 @@ from app.services.alpaca_paper_crypto_fee_evidence import (
     REASON_PENDING,
     REASON_UNATTRIBUTABLE,
     REASON_UNREADABLE,
+    RETIRED_FEE_REASONS,
     base_asset,
 )
 
@@ -118,6 +119,7 @@ CRYPTO_FEE_PENDING_REASONS = frozenset(
         REASON_EXCEEDS,
     }
 )
+CRYPTO_FEE_RETIRED_REASONS = RETIRED_FEE_REASONS
 
 # ROB-954: retrospective-terminal outcomes. ``terminalized_at`` is stamped only
 # on the first transition from outside this set into it. Downstream terminal to
@@ -610,6 +612,15 @@ class AlpacaPaperLedgerService:
             AlpacaPaperOrderLedger.fee_amount.is_(None),
             AlpacaPaperOrderLedger.id > after_id,
         ]
+        if client_order_id is None:
+            conditions.append(
+                or_(
+                    AlpacaPaperOrderLedger.fee_evidence_reason.is_(None),
+                    AlpacaPaperOrderLedger.fee_evidence_reason.notin_(
+                        CRYPTO_FEE_RETIRED_REASONS
+                    ),
+                )
+            )
         if client_order_id is not None:
             conditions.append(AlpacaPaperOrderLedger.client_order_id == client_order_id)
         result = await self._db.execute(
@@ -619,6 +630,27 @@ class AlpacaPaperLedgerService:
             .limit(limit)
         )
         return list(result.scalars().all())
+
+    async def count_crypto_fee_orders_by_broker_order_id(
+        self, broker_order_ids: set[str]
+    ) -> dict[str, int]:
+        """Count every ledger row per broker id, including retired and booked rows."""
+        self._require_crypto_account()
+        order_ids = sorted({order_id for order_id in broker_order_ids if order_id})
+        if not order_ids:
+            return {}
+        result = await self._db.execute(
+            select(
+                AlpacaPaperOrderLedger.broker_order_id,
+                func.count(AlpacaPaperOrderLedger.id),
+            )
+            .where(
+                AlpacaPaperOrderLedger.account_mode == self._account_mode,
+                AlpacaPaperOrderLedger.broker_order_id.in_(order_ids),
+            )
+            .group_by(AlpacaPaperOrderLedger.broker_order_id)
+        )
+        return {order_id: int(count) for order_id, count in result.all()}
 
     def _unbooked_fee_snapshot(
         self,

@@ -168,6 +168,7 @@ async def test_pending_then_booked_net_pnl_then_idempotent():
 @pytest.mark.asyncio
 async def test_a_later_pass_never_resets_a_booked_fee():
     journal, account = episode(), Account(activities=(BUY_FEE,))
+    journal.rows["entry"].exit_due_at = datetime(2026, 11, 29, tzinfo=UTC)
     await refresh(journal, account)
     assert journal.rows["entry"].meta["fee_amount"] == "0.000001751"
     assert journal.rows["exit"].meta["fee_evidence_reason"] == "fee_pending_eod"
@@ -187,6 +188,65 @@ async def test_a_later_pass_never_resets_a_booked_fee():
     account.activities, account.fills = [SELL_FEE], list(FILLS)
     (result,) = (await refresh(journal, account))["orders"]
     assert Decimal(result["net_pnl"]) == Decimal("0.476185")
+
+
+@pytest.mark.asyncio
+async def test_a_retired_episode_does_not_pin_the_fee_feed_start():
+    old_entry = leg(
+        "old-entry",
+        "buy",
+        "old-buy",
+        "0.0007",
+        "64000",
+        episode_id="old-episode",
+        exit_due_at=datetime(2020, 1, 1, tzinfo=UTC),
+        meta={
+            "filled_qty": "0.0007",
+            "horizon": 3,
+            "fee_evidence_reason": "fee_activity_missing",
+        },
+    )
+    old_exit = leg(
+        "old-exit",
+        "sell",
+        "old-sell",
+        "0.0007",
+        "65000",
+        episode_id="old-episode",
+        meta={"filled_qty": "0.0007", "fee_evidence_reason": "fee_activity_missing"},
+    )
+    old_zero_exit = leg(
+        "old-zero-exit",
+        "sell",
+        "old-zero-sell",
+        "0",
+        "65000",
+        episode_id="old-episode",
+        status="canceled",
+        meta={"filled_qty": "0"},
+    )
+    journal = Journal(old_entry, old_exit, old_zero_exit, *episode().rows.values())
+    account = Account()
+
+    await refresh(journal, account)
+
+    assert account.reads == [date(2026, 11, 26)]
+
+
+@pytest.mark.asyncio
+async def test_retired_entry_reason_does_not_suppress_a_pending_exit_fee():
+    journal = episode()
+    journal.rows["entry"].exit_due_at = datetime(2026, 11, 29, tzinfo=UTC)
+    journal.rows["entry"].meta["fee_evidence_reason"] = "fee_activity_missing"
+    journal.rows["exit"].meta["fee_evidence_reason"] = "fee_pending_eod"
+    account = Account()
+
+    (result,) = (await refresh(journal, account))["orders"]
+
+    assert account.reads == [date(2026, 11, 28)]
+    assert journal.rows["exit"].meta["fee_amount"] == "0.11"
+    assert result["net_pnl"] is None
+    assert result["net_pnl_reason"] == "fee_activity_missing"
 
 
 @pytest.mark.asyncio
@@ -325,6 +385,12 @@ def test_cli_status_exposes_net_pnl_only_for_alpaca_entries():
         "net_pnl": None,
         "net_pnl_reason": "fee_refresh_pending",
     }
+    for status in ("rejected", "canceled"):
+        terminal = leg("entry", "buy", "b", "1", "1", status=status)
+        assert _net_pnl_fields(terminal) == {
+            "net_pnl": None,
+            "net_pnl_reason": "episode_not_filled",
+        }
     closed.meta["net_pnl"] = "1.5"
     assert _net_pnl_fields(closed) == {"net_pnl": "1.5", "net_pnl_reason": None}
     assert _net_pnl_fields(leg("exit", "sell", "b", "1", "1")) == {}

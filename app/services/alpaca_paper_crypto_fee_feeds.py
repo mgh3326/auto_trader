@@ -38,8 +38,9 @@ async def _read_newest_first(
     fetch: Callable[[str | None], Awaitable[list[Any]]],
     *,
     is_older: Callable[[Any], bool],
+    row_date: Callable[[Any], date | None],
     max_pages: int,
-) -> list[Any]:
+) -> tuple[list[Any], date | None]:
     """Page backwards until the feed ends or a whole page is older than wanted."""
     collected: dict[str, Any] = {}
     unkeyed: list[Any] = []
@@ -54,12 +55,19 @@ async def _read_newest_first(
                 # Kept: the matcher treats a row it cannot identify as unknown.
                 unkeyed.append(row)
         if len(page) < PAGE_SIZE or all(is_older(row) for row in page):
-            return [*collected.values(), *unkeyed]
+            return [*collected.values(), *unkeyed], None
         next_token = getattr(page[-1], "id", None)
         if not next_token or str(next_token) == token:
             raise FeeFeedIncomplete("activity_page_token_missing")
         token = str(next_token)
-    raise FeeFeedIncomplete("activity_page_limit_exceeded")
+    rows = [*collected.values(), *unkeyed]
+    dates = [row_date(row) for row in rows]
+    if not dates or any(day is None for day in dates):
+        raise FeeFeedIncomplete("activity_page_limit_unbounded")
+    # The final full page may stop midway through its oldest date. Only claim
+    # coverage from the following day, when every activity for a date is read.
+    oldest_page_date = min(day for day in dates if day is not None)
+    return rows, oldest_page_date + timedelta(days=1)
 
 
 async def read_crypto_fee_feeds(
@@ -80,13 +88,19 @@ async def read_crypto_fee_feeds(
         day = fill_date(getattr(row, "transaction_time", None))
         return day is not None and day < since
 
-    fills = await _read_newest_first(fill_page, is_older=old_fill, max_pages=max_pages)
+    fills, fill_coverage = await _read_newest_first(
+        fill_page,
+        is_older=old_fill,
+        row_date=lambda row: fill_date(getattr(row, "transaction_time", None)),
+        max_pages=max_pages,
+    )
 
     def old_fee(row: Any) -> bool:
         day = activity_date(getattr(row, "date", None))
         return day is not None and day < since - _FEE_MARGIN
 
     activities: list[Any] = []
+    coverage_starts = [fill_coverage] if fill_coverage is not None else []
     for activity_type in FEE_ACTIVITY_TYPES:
 
         async def fee_page(token: str | None, kind: str = activity_type) -> list[Any]:
@@ -94,7 +108,16 @@ async def read_crypto_fee_feeds(
                 kind, page_token=token, page_size=PAGE_SIZE, direction="desc"
             )
 
-        activities += await _read_newest_first(
-            fee_page, is_older=old_fee, max_pages=max_pages
+        rows, activity_coverage = await _read_newest_first(
+            fee_page,
+            is_older=old_fee,
+            row_date=lambda row: activity_date(getattr(row, "date", None)),
+            max_pages=max_pages,
         )
-    return FeeFeeds(since, tuple(fills), tuple(activities))
+        activities += rows
+        if activity_coverage is not None:
+            # Fee activities may post up to seven days after a fill. Keep only
+            # fill dates whose entire activity lookback is inside the read.
+            coverage_starts.append(activity_coverage + _FEE_MARGIN)
+    covered_since = max([since, *coverage_starts])
+    return FeeFeeds(covered_since, tuple(fills), tuple(activities))
