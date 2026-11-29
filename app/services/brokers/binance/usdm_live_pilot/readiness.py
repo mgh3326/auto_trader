@@ -115,13 +115,19 @@ class ReadinessClient:
                 "quantity",
                 "newClientOrderId",
                 "reduceOnly",
+                "price",
+                "timeInForce",
             }
             or fields["symbol"] not in UNIVERSE
             or fields["side"] not in {"BUY", "SELL"}
-            or fields["type"] != "MARKET"
+            or fields["type"] != "LIMIT"
+            or fields["timeInForce"] != "IOC"
+            or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", fields["price"])
+            or Decimal(fields["price"]) <= 0
             or fields["positionSide"] != "BOTH"
             or fields["reduceOnly"] not in {"true", "false"}
-            or (fields["reduceOnly"] == "false" and quote_started is None)
+            or quote_started is None
+            or (fields["reduceOnly"] == "false" and entry_deadline_ms is None)
             or not re.fullmatch(r"p4-[a-f0-9]{30}", fields["newClientOrderId"])
             or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", fields["quantity"])
             or Decimal(fields["quantity"]) <= 0
@@ -163,7 +169,7 @@ class ReadinessClient:
                 or not 0 <= time.monotonic() - quote_started <= 2
             ):
                 raise OrderNotSent("entry_reference_stale")
-            if entry_deadline_ms is None or now_ms >= entry_deadline_ms:
+            if entry_deadline_ms is not None and now_ms >= entry_deadline_ms:
                 raise OrderNotSent("entry_expired")
         try:
             response = await self._http.send(request, follow_redirects=False)

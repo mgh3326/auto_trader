@@ -10,7 +10,7 @@ import json
 import os
 import time
 import uuid
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal, InvalidOperation
 from typing import Any
 
 from pydantic import ValidationError
@@ -38,11 +38,13 @@ from app.services.brokers.binance.usdm_live_pilot.readiness import (
     ReadinessClient,
     ReadinessError,
 )
+from app.services.brokers.binance.usdm_live_pilot.receipts import Receipts, claim_digest
 
 ENTRY_CAP = Decimal("60")
 BUFFER = Decimal("1.02")
 FILL_HALT = Decimal("63")
 DAILY_LOSS = Decimal("50")
+PRICE_BOUND = Decimal("0.002")
 MAX_POSITIONS = 4
 EXPIRY = dt.datetime(2027, 1, 1, tzinfo=dt.UTC)
 ORDER = "/fapi/v1/order"
@@ -75,6 +77,34 @@ async def read(
     client: ReadinessClient, path: str, *, signed: bool = True, **fields: str
 ) -> Any:
     return await client.request(f"/fapi/{path}", fields=fields, signed=signed)
+
+
+def ioc_limit(side: str, reference: Decimal, tick_size: Decimal) -> Decimal:
+    if reference <= 0 or tick_size <= 0:
+        raise ReadinessError("invalid_ioc_price")
+    factor = 1 + PRICE_BOUND if side == "BUY" else 1 - PRICE_BOUND
+    rounding = ROUND_FLOOR if side == "BUY" else ROUND_CEILING
+    return (reference * factor / tick_size).to_integral_value(
+        rounding=rounding
+    ) * tick_size
+
+
+async def execution_quote(
+    client: ReadinessClient, symbol: str, side: str
+) -> tuple[Decimal, int, float]:
+    started = time.monotonic()
+    quote = await read(client, "v1/ticker/bookTicker", signed=False, symbol=symbol)
+    if (
+        not isinstance(quote, dict)
+        or quote.get("symbol") != symbol
+        or type(quote.get("time")) is not int
+        or not 0 <= time.time_ns() // 1_000_000 - quote["time"] <= 2000
+    ):
+        raise ReadinessError("order_quote_invalid")
+    price = decimal(quote["askPrice"] if side == "BUY" else quote["bidPrice"])
+    if price <= 0:
+        raise ReadinessError("order_quote_invalid")
+    return price, quote["time"], started
 
 
 async def daily_income(client: ReadinessClient, now: dt.datetime) -> Decimal:
@@ -266,6 +296,14 @@ def terminal_evidence(claim: dict, result: object) -> dict | None:
         or type(result.get("orderId")) is not int
         or decimal(result["origQty"]) != decimal(claim["qty"])
         or not 0 <= qty <= decimal(claim["qty"])
+        or (
+            "limit_price" in claim
+            and (
+                result.get("type") != "LIMIT"
+                or result.get("timeInForce") != "IOC"
+                or decimal(result["price"]) != decimal(claim["limit_price"])
+            )
+        )
         or (qty > 0 and (price <= 0 or notional <= 0))
         or (qty == 0 and (result["status"] == "FILLED" or notional != 0))
     ):
@@ -307,11 +345,11 @@ class DispatchLeaseLost(RuntimeError):
 
 
 async def record_refusal(journal: Journal, key: str, reason: str) -> None:
-    await journal.append(
-        f"outcome:{key}",
-        "outcome",
-        {"qty": "0", "notional": "0", "overrun": False, "reason": reason},
-    )
+    event_key = f"outcome:{key}"
+    details = {"qty": "0", "notional": "0", "overrun": False, "reason": reason}
+    if not await journal.append(event_key, "outcome", details):
+        if (await journal.events()).get(event_key) != details:
+            raise RuntimeError("refusal_outcome_not_committed")
 
 
 async def send(
@@ -328,6 +366,8 @@ async def send(
     quote_time_ms: int | None = None,
     reference: Decimal | None = None,
     entry_key: str | None = None,
+    limit_price: Decimal | None = None,
+    receipts: Receipts | None = None,
 ) -> bool:
     await journal.check()
     if not exit_order and (
@@ -351,12 +391,31 @@ async def send(
     }
     if entry_key is not None:
         claim["entry_key"] = entry_key
+    if limit_price is not None:
+        claim["limit_price"] = str(limit_price)
+    if receipts is not None:
+        if (
+            limit_price is None
+            or reference is None
+            or quote_started is None
+            or quote_time_ms is None
+            or limit_price <= 0
+            or (side == "BUY" and limit_price > reference * (1 + PRICE_BOUND))
+            or (side == "SELL" and limit_price < reference * (1 - PRICE_BOUND))
+            or (not exit_order and qty * limit_price > ENTRY_CAP)
+        ):
+            raise ReadinessError("ioc_envelope_changed")
+        claim["phase"] = "reserved"
     if not await journal.append(f"claim:{key}", "claim", claim):
         return False
     fields = {
         "symbol": symbol,
         "side": side,
-        "type": "MARKET",
+        "type": "LIMIT",
+        "timeInForce": "IOC",
+        "price": format(limit_price if limit_price is not None else reference, "f")
+        if limit_price is not None or reference is not None
+        else "0",
         "positionSide": "BOTH",
         "quantity": format(qty, "f"),
         "newClientOrderId": key,
@@ -364,7 +423,15 @@ async def send(
     }
     try:
         await journal.check()
+        if receipts is not None:
+            if not await journal.append(
+                f"dispatch:{key}", "dispatch", {"claim_key": key}
+            ):
+                raise RuntimeError("dispatch_marker_unavailable")
+            await journal.check()
     except (SQLAlchemyError, OSError, RuntimeError) as exc:
+        if receipts is not None:
+            receipts.save(claim, "journal_lease_lost_before_post")
         raise DispatchLeaseLost(key) from exc
     try:
         await client.request(
@@ -378,11 +445,15 @@ async def send(
             else None,
         )
     except (OrderNotSent, OrderRejected) as exc:
+        if receipts is not None:
+            receipts.save(claim, str(exc))
         try:
             await journal.check()
             await record_refusal(journal, key, str(exc))
         except (SQLAlchemyError, OSError, RuntimeError) as journal_error:
             raise DispatchLeaseLost(key, str(exc)) from journal_error
+        if receipts is not None:
+            receipts.retire(key)
         return isinstance(exc, OrderRejected)
     except ReadinessError:
         pass
@@ -390,9 +461,46 @@ async def send(
     return True
 
 
+async def import_receipts(journal: Journal, receipts: Receipts) -> None:
+    events = await journal.events()
+    for key in receipts.keys():
+        payload = receipts.read(key)
+        claim = events.get(f"claim:{key}")
+        if claim is None or claim_digest(claim) != payload.get("claim_digest"):
+            raise ReadinessError("unbound_refusal_receipt")
+        existing = events.get(f"outcome:{key}")
+        if existing is not None and existing.get("reason") != payload["reason"]:
+            if not (
+                existing.get("reason") == "reservation_never_dispatched"
+                and f"dispatch:{key}" not in events
+                and payload["reason"] == "journal_lease_lost_before_post"
+            ):
+                raise ReadinessError("conflicting_refusal_evidence")
+        await journal.check()
+        if existing is None:
+            await record_refusal(journal, key, payload["reason"])
+        receipts.retire(key)
+    events = await journal.events()
+    for event, claim in events.items():
+        if not event.startswith("claim:") or claim.get("phase") != "reserved":
+            continue
+        key = claim["key"]
+        if f"dispatch:{key}" not in events and f"outcome:{key}" not in events:
+            await journal.check()
+            await record_refusal(journal, key, "reservation_never_dispatched")
+
+
 def status(events: dict[str, dict]) -> dict:
     return {
         "killed": "kill" in events,
+        "kill_pending_entries": [
+            value["key"]
+            for key, value in events.items()
+            if "kill" in events
+            and key.startswith("claim:")
+            and not value["exit"]
+            and f"outcome:{value['key']}" not in events
+        ],
         "incomplete_assessments": [
             review for key, review in events.items() if key.startswith("assessment:")
         ],
@@ -442,6 +550,7 @@ async def run_tick(
     settings: PilotSettings,
     *,
     manage_only: bool,
+    receipts: Receipts | None = None,
 ) -> None:
     fingerprint = settings.fingerprint
     prior_events = await journal.events()
@@ -573,7 +682,10 @@ async def run_tick(
                 )
             if trend != side and not stop:
                 continue
-        step = decimal(lot_filters(symbol)["MARKET_LOT_SIZE"]["stepSize"])
+        filters = lot_filters(symbol)
+        step = decimal(
+            filters.get("LOT_SIZE", filters.get("MARKET_LOT_SIZE"))["stepSize"]
+        )
         qty = floor_to_step(abs(held), step)
         if qty != abs(held):
             raise ReadinessError("exit_lot_mismatch")
@@ -583,6 +695,16 @@ async def run_tick(
             f"exit_due:{entry_key}", "exit_due", {"entry_key": entry_key}
         )
         attempt = attempts.get(entry_key, 0) + 1
+        try:
+            price, quoted_at, quote_started = await execution_quote(
+                client, symbol, side
+            )
+        except ReadinessError:
+            incomplete.add(symbol)
+            continue
+        limit_price = ioc_limit(
+            side, price, decimal(filters["PRICE_FILTER"]["tickSize"])
+        )
         if await send(
             client,
             journal,
@@ -593,6 +715,11 @@ async def run_tick(
             signal=f"exit:{entry_key}:{attempt}",
             exit_order=True,
             entry_key=entry_key,
+            reference=price,
+            quote_started=quote_started,
+            quote_time_ms=quoted_at,
+            limit_price=limit_price,
+            receipts=receipts,
         ):
             return
 
@@ -602,7 +729,7 @@ async def run_tick(
         or bool(incomplete)
         or state["killed"]
         or recovered_overrun
-        or len(positions) >= MAX_POSITIONS
+        or len(positions) >= getattr(settings, "position_limit", 1)
         or now >= EXPIRY
     ):
         return
@@ -612,7 +739,7 @@ async def run_tick(
             bars, decision_ts=decision, lookback_days=SEAL_LOOKBACK_DAYS
         )
         filters = lot_filters(symbol)
-        lot = filters["MARKET_LOT_SIZE"]
+        lot = filters["LOT_SIZE"]
         step = decimal(lot["stepSize"])
         sigma = realized_vol_annual(bars, decision_ts=decision)
         if trend is None or sigma is None:
@@ -620,24 +747,14 @@ async def run_tick(
         account = await client.check(expected_fingerprint=fingerprint)
         if await daily_income(client, dt.datetime.now(dt.UTC)) <= -DAILY_LOSS:
             raise ReadinessError("daily_loss_cap")
-        quote_started = time.monotonic()
-        quote = await read(client, "v1/ticker/bookTicker", signed=False, symbol=symbol)
-        if (
-            quote.get("symbol") != symbol
-            or type(quote.get("time")) is not int
-            or not 0 <= time.time_ns() // 1_000_000 - quote["time"] <= 2000
-        ):
-            raise ReadinessError("entry_quote_invalid")
-        price = decimal(quote["askPrice"] if trend == "BUY" else quote["bidPrice"])
-        if price <= 0:
-            raise ReadinessError("entry_quote_invalid")
+        price, quoted_at, quote_started = await execution_quote(client, symbol, trend)
+        limit_price = ioc_limit(
+            trend, price, decimal(filters["PRICE_FILTER"]["tickSize"])
+        )
         qty = size_entry(target_notional(sigma), price, step)
-        if (
-            not decimal(lot["minQty"]) <= qty <= decimal(lot["maxQty"])
-            or not decimal(filters["MIN_NOTIONAL"]["notional"])
-            <= qty * price
-            <= account.available_usdt
-        ):
+        if not decimal(lot["minQty"]) <= qty <= decimal(lot["maxQty"]) or not decimal(
+            filters["MIN_NOTIONAL"]["notional"]
+        ) <= qty * limit_price <= min(account.available_usdt, ENTRY_CAP):
             continue
         if await send(
             client,
@@ -649,8 +766,10 @@ async def run_tick(
             signal=f"entry:{symbol}:{decision}",
             exit_order=False,
             quote_started=quote_started,
-            quote_time_ms=quote["time"],
+            quote_time_ms=quoted_at,
             reference=price,
+            limit_price=limit_price,
+            receipts=receipts,
         ):
             return  # One send at most per manual invocation.
 
@@ -681,11 +800,16 @@ async def execute(
         url = settings.database_url.get_secret_value()
         if not url.startswith("postgresql+asyncpg://"):
             raise ReadinessError("postgresql_database_url_required")
+        if settings.receipt_dir is None:
+            raise ReadinessError("BINANCE_USDM_LIVE_PILOT_RECEIPT_DIR_missing")
+        receipts = Receipts(settings.receipt_dir, settings.fingerprint)
         try:
             async with open_journal(url, settings.fingerprint) as journal:
                 if command == "kill":
                     await journal.append("kill", "kill", {"killed": True})
-                elif command != "status":
+                if command not in {"status", "kill"}:
+                    await import_receipts(journal, receipts)
+                if command not in {"status", "kill"}:
                     client = ReadinessClient(key, secret)
                     try:
                         await client.check(
@@ -700,16 +824,28 @@ async def execute(
                                 journal,
                                 settings,
                                 manage_only=command == "manage-only",
+                                receipts=receipts,
                             )
                     finally:
                         await client.aclose()
-                print(json.dumps(status(await journal.events()), sort_keys=True))
+                print(
+                    json.dumps(
+                        {
+                            **status(await journal.events()),
+                            "pending_refusal_receipts": receipts.keys(),
+                        },
+                        sort_keys=True,
+                    )
+                )
         except DispatchLeaseLost as exc:
-            # The old session has closed. Only a newly acquired lease may
-            # settle this locally proven pre-wire failure.
-            async with open_journal(url, settings.fingerprint) as recovery:
-                await recovery.check()
-                await record_refusal(recovery, exc.claim_key, exc.refusal_reason)
+            # A later run or reconcile can import the receipt if this session is busy.
+            try:
+                async with open_journal(url, settings.fingerprint) as recovery:
+                    await import_receipts(recovery, receipts)
+            except (SQLAlchemyError, OSError, RuntimeError):
+                raise ReadinessError(
+                    f"refusal_receipt_pending:{exc.claim_key}"
+                ) from None
             raise ReadinessError("journal_lease_lost") from None
         return
     client = ReadinessClient(key, secret)

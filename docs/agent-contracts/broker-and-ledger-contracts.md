@@ -1426,13 +1426,17 @@ account alias in `BINANCE_USDM_LIVE_PILOT_ACCOUNT_FINGERPRINT`. The read-only
 readiness command also requires positive available USDT. Credentials come
 from process settings. The Dagu copy is unregistered.
 
-A MARKET entry uses a fresh executable quote, with the request started no more
-than two seconds before send. Its lot-floored quantity times that quote must
-be at most 60/1.02 USDT. Query-order evidence supplies executed notional. An
-entry above 63 USDT is flagged in the journal and status and halts entries
-for that invocation. UTC-day net realized income includes trading P&L, fees,
-and funding. At or below -50 USDT the runner refuses entry. Four positions
-are allowed at most. Entry authority ends at 2027-01-01 00:00 UTC. Exits use
+Each entry and exit uses LIMIT IOC against a fresh REST book. Buy prices
+are capped at ask × 1.002 and sell prices are floored at bid × 0.998, rounded
+inward to the exchange tick. Both the book timestamp and elapsed request time
+must be within two seconds at send. Entry sizing uses the 60 USDT order target
+with the existing 2% sizing buffer. Query-order evidence supplies actual
+executed notional and distinguishes zero and partial IOC fills. The 63 USDT
+threshold only detects an overfill and halts further entries for that run.
+There is at most one POST per invocation. An IOC is never retried at a worse
+price in the same tick. UTC-day net realized income includes trading P&L, fees,
+and funding. At or below -50 USDT the runner refuses entry. The locked maximum is four positions. The runtime limit defaults to one and
+`BINANCE_USDM_LIVE_PILOT_POSITION_LIMIT` accepts values 1 through 4. Entry authority ends at 2027-01-01 00:00 UTC. Exits use
 reduce-only, including management after expiry.
 
 Postgres serializes invocations and commits an append-only claim under the
@@ -1448,6 +1452,19 @@ an order, use `reconcile --claim <client-order-id> --confirm`. Only exact
 terminal query-order evidence resolves the claim. A local pre-dispatch refusal
 or an explicit Binance timestamp or signature rejection is recorded separately
 as zero exposure. An ambiguous POST or order lookup remains unresolved.
+
+Provision a private, durable, operator-owned mode-0700 directory on the pilot
+host and set `BINANCE_USDM_LIVE_PILOT_RECEIPT_DIR` to that same directory for
+every command using the journal. The runner commits a reservation, then a
+dispatch marker under the original DB lease before POST. An authoritative
+later lease can close a reservation that never committed a dispatch marker.
+For a proven refusal after marking dispatch, the runner fsyncs an
+account-and-claim-bound receipt before attempting the journal outcome.
+If the DB is busy, retain the directory and run `reconcile --claim <id> --confirm`
+on the same pilot host. The next trading tick also imports eligible receipts
+under the journal lease before checking unresolved claims. A bare Binance
+`-2013` cannot clear a marked dispatch. A kill latches entry off and reports
+outstanding earlier entry claims separately.
 Incomplete holding assessments are recorded and block entries for that run.
 
 ### Mock signal fan-out (hk 7314)

@@ -1,5 +1,7 @@
 """Process environment settings for the manual USD-M pilot."""
 
+from pathlib import Path
+
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -15,4 +17,10 @@ class PilotSettings(BaseSettings):
     fingerprint: str = Field(
         pattern=r"^[0-9a-f]{64}$",
         validation_alias="BINANCE_USDM_LIVE_PILOT_ACCOUNT_FINGERPRINT",
+    )
+    receipt_dir: Path | None = Field(
+        default=None, validation_alias="BINANCE_USDM_LIVE_PILOT_RECEIPT_DIR"
+    )
+    position_limit: int = Field(
+        default=1, ge=1, le=4, validation_alias="BINANCE_USDM_LIVE_PILOT_POSITION_LIMIT"
     )

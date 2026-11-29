@@ -135,8 +135,15 @@ async def test_due_exit_retries_after_terminal_zero_without_history(monkeypatch)
         if path.endswith("positionRisk"):
             return [{"symbol": "BTCUSDT", "positionAmt": "1", "positionSide": "BOTH"}]
         if path.endswith("exchangeInfo"):
-            lot = {"filterType": "MARKET_LOT_SIZE", "stepSize": "1"}
-            return {"symbols": [{"symbol": "BTCUSDT", "filters": [lot]}]}
+            lot = {"filterType": "LOT_SIZE", "stepSize": "1"}
+            tick = {"filterType": "PRICE_FILTER", "tickSize": "0.01"}
+            return {"symbols": [{"symbol": "BTCUSDT", "filters": [lot, tick]}]}
+        if path.endswith("bookTicker"):
+            return {
+                "symbol": "BTCUSDT",
+                "time": time.time_ns() // 1_000_000,
+                "bidPrice": "10",
+            }
         if confirm:
             sent.append(fields["newClientOrderId"])
             assert fields["reduceOnly"] == "true"
@@ -153,6 +160,9 @@ async def test_due_exit_retries_after_terminal_zero_without_history(monkeypatch)
                 "side": "SELL",
                 "reduceOnly": True,
                 "positionSide": "BOTH",
+                "type": "LIMIT",
+                "timeInForce": "IOC",
+                "price": "9.98",
                 "orderId": len(sent),
             }
         pytest.fail(f"Unexpected history request {path}")
@@ -279,10 +289,12 @@ async def test_exit_management_keeps_reductions_available(monkeypatch, scenario)
                 for symbol in symbols
             ]
         if path.endswith("exchangeInfo"):
-            lot = {"filterType": "MARKET_LOT_SIZE", "stepSize": "1"}
+            lot = {"filterType": "LOT_SIZE", "stepSize": "1"}
+            tick = {"filterType": "PRICE_FILTER", "tickSize": "0.01"}
             return {
                 "symbols": [
-                    {"symbol": symbol, "filters": [lot]} for symbol in pilot.UNIVERSE
+                    {"symbol": symbol, "filters": [lot, tick]}
+                    for symbol in pilot.UNIVERSE
                 ]
             }
         if path.endswith("klines"):
@@ -292,7 +304,7 @@ async def test_exit_management_keeps_reductions_available(monkeypatch, scenario)
             raise pilot.ReadinessError("historical_read_failed")
         if path.endswith("bookTicker"):
             return {
-                "symbol": "BTCUSDT",
+                "symbol": fields["symbol"],
                 "time": time.time_ns() // 1_000_000,
                 "bidPrice": "8" if scenario == "history-stop" else "10",
             }
@@ -308,6 +320,9 @@ async def test_exit_management_keeps_reductions_available(monkeypatch, scenario)
                 "side": "SELL",
                 "reduceOnly": True,
                 "positionSide": "BOTH",
+                "type": "LIMIT",
+                "timeInForce": "IOC",
+                "price": "9.98" if scenario != "history-stop" else "7.99",
                 "orderId": len(sent),
             }
         pytest.fail(f"Unexpected request {path}")
@@ -329,3 +344,273 @@ async def test_exit_management_keeps_reductions_available(monkeypatch, scenario)
             pilot.status(journal.rows)["incomplete_assessments"][0]["symbol"]
             == "BTCUSDT"
         )
+
+
+@pytest.mark.asyncio
+async def test_receipt_survives_busy_reopen_and_process_restart(tmp_path, monkeypatch):
+    from contextlib import asynccontextmanager
+
+    from pydantic import SecretStr
+
+    tmp_path.chmod(0o700)
+    monkeypatch.setattr(pilot, "EXPIRY", dt.datetime.now(dt.UTC) + dt.timedelta(days=1))
+    journal = MemoryJournal()
+    journal.check.side_effect = [None, None, RuntimeError("backend lost"), None]
+    client = AsyncMock()
+    monkeypatch.setattr(pilot, "ReadinessClient", lambda *_: client)
+    fingerprint = "a" * 64
+    settings = SimpleNamespace(
+        key=SecretStr("test"),
+        secret=SecretStr("test"),
+        database_url=SecretStr("postgresql+asyncpg://never-used"),
+        fingerprint=fingerprint,
+        receipt_dir=tmp_path,
+    )
+    opens = 0
+
+    @asynccontextmanager
+    async def open_journal(*_):
+        nonlocal opens
+        opens += 1
+        if opens == 2:
+            raise RuntimeError("journal_busy")
+        yield journal
+
+    async def tick(client, journal, settings, *, manage_only, receipts):
+        await pilot.send(
+            client,
+            journal,
+            fingerprint,
+            symbol="BTCUSDT",
+            side="BUY",
+            qty=Decimal(1),
+            signal="entry",
+            exit_order=False,
+            reference=Decimal(10),
+            limit_price=Decimal("10.02"),
+            quote_started=time.monotonic(),
+            quote_time_ms=time.time_ns() // 1_000_000,
+            receipts=receipts,
+        )
+
+    monkeypatch.setattr(pilot, "open_journal", open_journal)
+    monkeypatch.setattr(pilot, "run_tick", tick)
+    if "receipts" not in inspect.signature(pilot.send).parameters:
+
+        async def old_tick(client, journal, settings, *, manage_only):
+            await pilot.send(
+                client,
+                journal,
+                fingerprint,
+                symbol="BTCUSDT",
+                side="BUY",
+                qty=Decimal(1),
+                signal="entry",
+                exit_order=False,
+                reference=Decimal(10),
+                quote_started=time.monotonic(),
+                quote_time_ms=time.time_ns() // 1_000_000,
+            )
+
+        journal.check.side_effect = [None, RuntimeError("backend lost")]
+        monkeypatch.setattr(pilot, "run_tick", old_tick)
+
+    with pytest.raises(
+        pilot.ReadinessError, match="refusal_receipt_pending:"
+    ) as refused:
+        await pilot.execute("run-once", settings)
+    key = str(refused.value).split(":")[1]
+    assert len(list(tmp_path.glob("*.json"))) == 1
+    assert pilot.status(journal.rows)["uncertain"] == [key]
+    assert f"dispatch:{key}" in journal.rows
+    journal.check.side_effect = None
+    await pilot.execute("reconcile", settings, key)
+    await pilot.execute("reconcile", settings, key)
+    assert pilot.status(journal.rows)["uncertain"] == []
+    assert journal.rows[f"outcome:{key}"]["reason"] == "journal_lease_lost_before_post"
+    assert not list(tmp_path.glob("*.json"))
+    client.request.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_receipt_requires_exact_claim_and_ambiguous_dispatch_stays_unresolved(
+    tmp_path,
+):
+    tmp_path.chmod(0o700)
+    receipts = pilot.Receipts(tmp_path, "a" * 64)
+    key = "p4-" + "c" * 30
+    claim = {"key": key, "phase": "reserved", "exit": False, "qty": "1"}
+    journal = MemoryJournal(
+        {f"claim:{key}": claim, f"dispatch:{key}": {"claim_key": key}}
+    )
+    await pilot.import_receipts(journal, receipts)
+    assert pilot.status(journal.rows)["uncertain"] == [key]
+    receipts.save({**claim, "qty": "2"}, "journal_lease_lost_before_post")
+    with pytest.raises(pilot.ReadinessError, match="unbound_refusal_receipt"):
+        await pilot.import_receipts(journal, receipts)
+    assert pilot.status(journal.rows)["uncertain"] == [key]
+
+
+@pytest.mark.parametrize(
+    ("configured", "expected"),
+    [(None, 1), ("1", 1), ("4", 4), ("0", None), ("5", None)],
+)
+def test_position_limit_can_only_lower_locked_max(monkeypatch, configured, expected):
+    from pydantic import ValidationError
+
+    monkeypatch.setenv("BINANCE_LIVE_API_KEY", "test")
+    monkeypatch.setenv("BINANCE_LIVE_API_SECRET", "test")
+    monkeypatch.setenv("BINANCE_USDM_LIVE_PILOT_ACCOUNT_FINGERPRINT", "a" * 64)
+    key = "BINANCE_USDM_LIVE_PILOT_POSITION_LIMIT"
+    if configured is None:
+        monkeypatch.delenv(key, raising=False)
+    else:
+        monkeypatch.setenv(key, configured)
+    if expected is None:
+        with pytest.raises(ValidationError):
+            pilot.PilotSettings(_env_file=None)
+    else:
+        assert pilot.PilotSettings(_env_file=None).position_limit == expected
+    assert pilot.MAX_POSITIONS == 4
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("side", "limit"), [("BUY", "100.19"), ("SELL", "99.80")])
+async def test_limit_ioc_bounds_and_partial_evidence(monkeypatch, side, limit):
+    monkeypatch.setenv("BINANCE_USDM_LIVE_PILOT_ENABLED", "true")
+    sent = []
+    journal = MemoryJournal()
+
+    def wire(request):
+        query = dict(request.url.params)
+        if request.method == "POST":
+            sent.append(query)
+            return httpx.Response(200, json={})
+        return httpx.Response(
+            200,
+            json={
+                "symbol": "BTCUSDT",
+                "clientOrderId": query["origClientOrderId"],
+                "orderId": 1,
+                "status": "EXPIRED",
+                "origQty": "1",
+                "executedQty": "0.5",
+                "avgPrice": "100",
+                "cumQuote": "50",
+                "side": side,
+                "reduceOnly": True,
+                "positionSide": "BOTH",
+                "type": "LIMIT",
+                "timeInForce": "IOC",
+                "price": limit,
+            },
+        )
+
+    client = pilot.ReadinessClient("key", "secret", transport=httpx.MockTransport(wire))
+    try:
+        price = Decimal("99.999")
+        await pilot.send(
+            client,
+            journal,
+            "account",
+            symbol="BTCUSDT",
+            side=side,
+            qty=Decimal(1),
+            signal="exit",
+            exit_order=True,
+            reference=price,
+            limit_price=pilot.ioc_limit(side, price, Decimal("0.01")),
+            quote_started=time.monotonic(),
+            quote_time_ms=time.time_ns() // 1_000_000,
+        )
+    finally:
+        await client.aclose()
+    assert len(sent) == 1
+    assert (
+        sent[0]["type"],
+        sent[0]["timeInForce"],
+        sent[0]["price"],
+        sent[0]["reduceOnly"],
+    ) == (
+        "LIMIT",
+        "IOC",
+        limit,
+        "true",
+    )
+    assert journal.rows[f"outcome:{sent[0]['newClientOrderId']}"]["qty"] == "0.5"
+
+
+@pytest.mark.asyncio
+async def test_unmarked_reservation_closes_without_broker_and_kill_reports_marked_dispatch(
+    tmp_path,
+):
+    tmp_path.chmod(0o700)
+    receipts = pilot.Receipts(tmp_path, "a" * 64)
+    reserved = "p4-" + "1" * 30
+    dispatched = "p4-" + "2" * 30
+    journal = MemoryJournal(
+        {
+            f"claim:{reserved}": {"key": reserved, "phase": "reserved", "exit": False},
+            f"claim:{dispatched}": {
+                "key": dispatched,
+                "phase": "reserved",
+                "exit": False,
+            },
+            f"dispatch:{dispatched}": {"claim_key": dispatched},
+            "kill": {"killed": True},
+        }
+    )
+    await pilot.import_receipts(journal, receipts)
+    assert (
+        journal.rows[f"outcome:{reserved}"]["reason"] == "reservation_never_dispatched"
+    )
+    result = pilot.status(journal.rows)
+    assert result["kill_pending_entries"] == result["uncertain"] == [dispatched]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("position_limit", "new_symbols_evaluated"), [(1, False), (2, True)]
+)
+async def test_runtime_position_limit_applies_to_entry_scan(
+    monkeypatch, position_limit, new_symbols_evaluated
+):
+    monkeypatch.setattr(pilot, "EXPIRY", dt.datetime.now(dt.UTC) + dt.timedelta(days=1))
+    journal = MemoryJournal(held_events("BTCUSDT"))
+    client = AsyncMock()
+    client.request.side_effect = [
+        [],
+        [],
+        [{"symbol": "BTCUSDT", "positionAmt": "1", "positionSide": "BOTH"}],
+        {
+            "symbols": [
+                {
+                    "symbol": symbol,
+                    "filters": [
+                        {"filterType": "LOT_SIZE", "stepSize": "1"},
+                    ],
+                }
+                for symbol in sorted(pilot.UNIVERSE)
+            ]
+        },
+    ]
+    evaluated = []
+
+    async def bars(client, symbol, decision):
+        evaluated.append(symbol)
+        return tuple(
+            SimpleNamespace(close_ts=value)
+            for value in pilot.required_close_times(decision, pilot.SEAL_LOOKBACK_DAYS)
+        )
+
+    monkeypatch.setattr(pilot, "signal_bars", bars)
+    monkeypatch.setattr(pilot, "momentum_sign", lambda *_, **__: None)
+    monkeypatch.setattr(pilot, "realized_vol_annual", lambda *_, **__: None)
+    monkeypatch.setattr(pilot, "stop_touched", AsyncMock(return_value=False))
+    await pilot.run_tick(
+        client,
+        journal,
+        SimpleNamespace(fingerprint="account", position_limit=position_limit),
+        manage_only=False,
+    )
+    assert (set(evaluated) != {"BTCUSDT"}) is new_symbols_evaluated

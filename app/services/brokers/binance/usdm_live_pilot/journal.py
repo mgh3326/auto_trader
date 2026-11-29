@@ -34,11 +34,13 @@ class Journal:
             text(
                 "INSERT INTO review.binance_usdm_pilot_events "
                 "(fingerprint, event_key, kind, details) "
-                "VALUES (:account, :key, :kind, CAST(:details AS jsonb)) "
+                "SELECT :account, :key, :kind, CAST(:details AS jsonb) "
+                "WHERE pg_backend_pid() = :backend_pid "
                 "ON CONFLICT DO NOTHING RETURNING event_key"
             ),
             {
                 "account": self.fingerprint,
+                "backend_pid": self.backend_pid,
                 "key": key,
                 "kind": kind,
                 "details": json.dumps(details),
