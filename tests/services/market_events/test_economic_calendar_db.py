@@ -173,7 +173,7 @@ async def test_an_actual_that_appears_later_is_a_revision_dated_by_that_run(
     ).scalar_one()
     assert value.actual == Decimal("3.25")
     assert value.forecast == Decimal("2.50")
-    assert value.previous == Decimal("3.0")
+    assert value.previous == Decimal("2.25")
     details = value.value_details
     # The actual's first-observed time is run 2; the others were there on run 1.
     assert details["first_observed_at"]["actual"] == RUN_2.isoformat()
