@@ -8,5 +8,5 @@ worker_selector:
   host: pi
 steps:
   - name: compare
-    command: docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python scripts/binance_usdm_quote_compare.py --once --record-dir /root/at-run/records/binance_usdm_quote_compare
+    command: mkdir -p /root/at-run/records/binance_usdm_quote_compare && docker run --rm --init --network host --mount type=bind,source=/root/at-run/records/binance_usdm_quote_compare,target=/root/at-run/records/binance_usdm_quote_compare --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python scripts/binance_usdm_quote_compare.py --once --record-dir /root/at-run/records/binance_usdm_quote_compare
     timeout_sec: 30

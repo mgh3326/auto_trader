@@ -9,3 +9,7 @@ The collector records at each next UTC 4h bar close while `--duration` is
 active. Use `--once` for an on-demand row. Output is append-only JSONL under
 `data/records/binance_usdm_quote_compare` unless `--record-dir` is supplied.
 The collector requires `BINANCE_USDM_QUOTE_COMPARE_ENABLED=true` exactly.
+
+The Dagu copy creates `/root/at-run/records/binance_usdm_quote_compare` on the
+host and bind-mounts it at the same container path, so rows survive the
+container's `--rm` cleanup.
