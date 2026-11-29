@@ -621,6 +621,23 @@ def test_numeric_msg_cd_never_defaults_to_success(response):
     assert classify_response(response) == ("uncertain", None)
 
 
+@pytest.mark.parametrize("msg_cd", ["40240000", 40240000])
+@pytest.mark.parametrize("rt_cd", [" ", "1 ", " 1", "00", "10", "-1", "E", ""])
+def test_a_malformed_result_code_is_never_a_rejection(rt_cd, msg_cd):
+    # A rejected row stops holding the day: only a real failure code proves it.
+    response = {"rt_cd": rt_cd, "msg_cd": msg_cd}
+    assert classify_response(response) == ("uncertain", None)
+    h = Harness(response=response)
+    assert place(h)["status"] == "uncertain" and h.c.sends == 1
+    assert h.recorder.rows[0][0] == "uncertain" and h.c.released == []
+
+
+@pytest.mark.parametrize("rt_cd", ["1", "7"])
+def test_a_failure_result_code_with_a_message_code_is_a_rejection(rt_cd):
+    response = {"rt_cd": rt_cd, "msg_cd": 40240000}
+    assert classify_response(response) == ("rejected", None)
+
+
 def test_raw_response_stored_is_allowlisted():
     h = Harness(
         response={

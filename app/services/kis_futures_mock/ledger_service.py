@@ -35,6 +35,7 @@ from .history import (
     futures_order_identity,
     order_proves_no_fill,
     proves_no_fill,
+    row_contract,
     terminal_evidence,
 )
 from .rules import DailyLossState
@@ -389,9 +390,9 @@ class FuturesMockOrderLedgerService:
                     continue
                 if len(history_by_id[identity]) == 1 and proves_no_fill(item):
                     continue
-            symbol = item.get("pdno")
-            if isinstance(symbol, str) and symbol:
-                blocked_symbols.add(symbol)
+            contract = row_contract(item)
+            if contract is not None:
+                blocked_symbols.add(contract)
             else:
                 blocked_symbols.update(fills_by_symbol)
 

@@ -15,6 +15,7 @@ from .history import (
     futures_order_identity,
     order_proves_no_fill,
     proves_no_fill,
+    row_contract,
     terminal_evidence,
 )
 
@@ -62,8 +63,7 @@ def carried_position_unbroken(
 
     history_by_id: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     for item in history:
-        pdno = item.get("pdno")
-        if isinstance(pdno, str) and pdno and pdno != symbol:
+        if row_contract(item) not in (symbol, None):
             continue
         identity = futures_order_identity(item.get("ord_dt"), item.get("odno"))
         if identity is None:

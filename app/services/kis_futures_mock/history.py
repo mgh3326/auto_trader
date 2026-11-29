@@ -12,6 +12,8 @@ from .constants import SLL_BUY_DVSN
 # Require explicit terminal wording. Remaining or rejected quantity alone does
 # not distinguish expiry, cancellation, rejection, or a working order.
 _NO_FILL_TERMINALS = {"취소완료": "cancelled", "만료": "expired"}
+#: A KRX derivative short code. Anything else does not name a contract.
+_SHORT_CODE = re.compile(r"[0-9A-Z]{6,9}")
 
 
 def futures_order_identity(
@@ -28,6 +30,19 @@ def futures_order_identity(
     if re.fullmatch(r"[0-9]+", normalized) is None:
         return None
     return trading_day, normalized.lstrip("0") or "0"
+
+
+def row_contract(row: dict[str, Any]) -> str | None:
+    """The contract a history row positively names, without its padding.
+
+    ``None`` means unknown: the row may belong to any contract. This only decides
+    what a row can disturb; booking evidence still needs the exact symbol.
+    """
+    pdno = row.get("pdno")
+    if not isinstance(pdno, str):
+        return None
+    code = pdno.strip()
+    return code if _SHORT_CODE.fullmatch(code) else None
 
 
 @dataclass(frozen=True)

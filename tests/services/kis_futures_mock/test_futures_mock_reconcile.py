@@ -773,6 +773,43 @@ def test_double_close_of_a_carried_position_stays_unbooked(run_reconcile):
     assert [row.realized_pnl_krw for row in (opening, closing, second)] == [None] * 3
 
 
+# --- rows that do not positively name another contract (PR #2734 review) -----------
+UNIDENTIFIED_OR_PADDED = ["   ", "A05612 ", "  A05612", "a05612", "?", "", None]
+
+
+@pytest.mark.parametrize("pdno", UNIDENTIFIED_OR_PADDED)
+def test_outside_fills_with_an_unclear_symbol_block_the_carried_close(
+    run_reconcile, pdno
+):
+    # An outside close and re-open: the later close flattened a different position.
+    opening, closing, history = carried(run_reconcile, opening_day=EARLIER)
+    history += [
+        fill(90, "01", "100000", "700", day=PREVIOUS) | {"pdno": pdno},
+        fill(91, "02", "100100", "701", day=PREVIOUS) | {"pdno": pdno},
+    ]
+    session = run_reconcile([opening, closing], history, "--commit")
+    assert session.commits == 0
+    assert opening.realized_pnl_krw is None and closing.realized_pnl_krw is None
+
+
+@pytest.mark.parametrize("pdno", UNIDENTIFIED_OR_PADDED)
+def test_an_outside_fill_with_an_unclear_symbol_blocks_a_same_day_close(
+    run_reconcile, pdno
+):
+    orders, history = round_trip()
+    history.append(fill(9, "01", "100030", "729") | {"pdno": pdno})
+    run_reconcile(orders, history, "--commit")
+    assert orders[1].realized_pnl_krw is None
+
+
+@pytest.mark.parametrize("pdno", ["A05701", "A05701 ", "201W09320"])
+def test_a_named_other_contract_does_not_block_a_same_day_close(run_reconcile, pdno):
+    orders, history = round_trip()
+    history.append(fill(9, "01", "100030", "729") | {"pdno": pdno})
+    run_reconcile(orders, history, "--commit")
+    assert orders[1].realized_pnl_krw == Decimal(-64000)
+
+
 # --- daily-loss gate after reconcile (hk 6752, comment 36250) ---------------------
 def loss_state(session, day=DAY):
     return asyncio.run(

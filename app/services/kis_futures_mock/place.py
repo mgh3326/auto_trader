@@ -65,6 +65,8 @@ from .rules import (
 logger = logging.getLogger(__name__)
 
 _SAFE_ORDER_NO = re.compile(r"^[A-Za-z0-9_\-]{1,32}$")
+#: ``rt_cd`` of a KIS failure: one non-zero digit.
+_FAILURE_RT_CD = re.compile(r"[1-9]")
 
 
 @dataclass(frozen=True, slots=True)
@@ -184,7 +186,7 @@ def classify_response(
         if isinstance(order_no, str) and _SAFE_ORDER_NO.fullmatch(order_no.strip()):
             return "accepted", order_no.strip()
         return "uncertain", None
-    if isinstance(rt_cd, str) and rt_cd and rt_cd != "0":
+    if isinstance(rt_cd, str) and _FAILURE_RT_CD.fullmatch(rt_cd):
         if (_msg_cd(response) or "").strip():
             return "rejected", None
     return "uncertain", None
