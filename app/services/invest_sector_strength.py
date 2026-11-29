@@ -281,6 +281,7 @@ def _sector_observations(
         above = 0
         sma_members = 0
         leaders = []
+        has_current_session_bar = False
         for member in group:
             latest = _bar_at(member, sessions, as_of_idx)
             if latest is None:
@@ -295,7 +296,9 @@ def _sector_observations(
             previous_bar = (
                 member.bars.get(sessions[as_of_idx - 1]) if as_of_idx > 0 else None
             )
-            if current_bar and previous_bar:
+            if current_bar is not None:
+                has_current_session_bar = True
+            if current_bar is not None and previous_bar is not None:
                 leaders.append(
                     SectorLeader(
                         symbol=member.symbol,
@@ -319,7 +322,13 @@ def _sector_observations(
             "above_50d_pct": above_metric,
             "above_50d_members": sma_members,
             "leaders": leaders[:3],
-            "leaders_reason": None if leaders else "no_current_session_bars",
+            "leaders_reason": (
+                None
+                if leaders
+                else "no_previous_session_bars"
+                if has_current_session_bar
+                else "no_current_session_bars"
+            ),
             "score_reason": "insufficient_history"
             if not all(period in means for period in _SCORE_WEIGHTS)
             else "not_enough_sectors",

@@ -65,4 +65,19 @@ describe("DesktopSectorStrengthPage", () => {
 
     expect(await screen.findByTitle("일봉 이력 부족")).toBeInTheDocument();
   });
+
+  it("explains when sector members lack the previous session bar", async () => {
+    vi.spyOn(api, "fetchSectorStrength").mockResolvedValue({
+      markets: [{
+        market: "kr", state: "ready", reason: null, as_of: "2026-11-27",
+        mapped_coverage_pct: 0.92,
+        sectors: [{ ...row, leaders: [], leaders_reason: "no_previous_session_bars" }],
+      }],
+      score_definition: "sector rank percentile score",
+      return_definition: "session returns",
+    });
+    render(<DesktopSectorStrengthPage />);
+
+    expect(await screen.findByText(/직전 거래일 일봉 없음/)).toBeInTheDocument();
+  });
 });

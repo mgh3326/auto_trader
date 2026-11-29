@@ -54,6 +54,7 @@ def test_sector_strength_computes_returns_breadth_leaders_and_four_week_rank():
     assert strongest.returns["ytd"].value is not None
     assert strongest.above_50d_pct.value == 100
     assert len(strongest.leaders) == 3
+    assert strongest.leaders_reason is None
     assert strongest.rank_change_4w is not None
 
 
@@ -142,6 +143,37 @@ def test_daily_leaders_require_the_exact_previous_exchange_session():
     market = _build_market("kr", rows)
 
     assert all(sector.leaders == [] for sector in market.sectors)
+    assert all(
+        sector.leaders_reason == "no_previous_session_bars" for sector in market.sectors
+    )
+
+
+def test_daily_leaders_report_missing_current_session_bars():
+    sessions = trading_sessions_in_range("kr", date(2025, 1, 6), date(2025, 1, 8))
+    rows = []
+    for sector in ("tech", "health", "finance"):
+        member_sessions = sessions[:2] if sector == "tech" else sessions[1:]
+        for session, close in zip(member_sessions, (100.0, 120.0), strict=True):
+            rows.append(
+                {
+                    "symbol": f"{sector}-one",
+                    "symbol_name": sector,
+                    "sector_key": sector,
+                    "sector_name": sector,
+                    "session_date": session,
+                    "close_price": close,
+                    "return_price": close,
+                }
+            )
+
+    market = _build_market("kr", rows)
+    tech = next(sector for sector in market.sectors if sector.sector_key == "tech")
+    health = next(sector for sector in market.sectors if sector.sector_key == "health")
+
+    assert tech.leaders == []
+    assert tech.leaders_reason == "no_current_session_bars"
+    assert health.leaders
+    assert health.leaders_reason is None
 
 
 @pytest.mark.asyncio

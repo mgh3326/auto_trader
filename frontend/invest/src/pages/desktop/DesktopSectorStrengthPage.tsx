@@ -17,6 +17,7 @@ const REASON_LABEL: Record<string, string> = {
   not_enough_sectors: "비교 가능한 섹터 부족",
   stale_members: "최근 일봉 부족",
   no_current_session_bars: "당일 일봉 없음",
+  no_previous_session_bars: "직전 거래일 일봉 없음",
 };
 
 function MetricCell({ metric, unit = "%" }: { metric: SectorMetric; unit?: string }) {
