@@ -6,16 +6,14 @@ The manual operator submit path (``alpaca_paper_submit_order``) writes only
 orders. This reader lists them so a paper round trip done by hand leaves a
 retro/v1 trace.
 
-Scope is the manual origin only. The manual packet is the sole non-automated
-submitter and derives its key from the economics alone (``rob73-`` for equities,
+Manual packets derive their key from the economics alone (``rob73-`` for equities,
 ``rob74-crypto-`` for crypto); automated submits fold in the decision identity
-and use a different prefix. Lab-account orders are not in this venue set.
+and use a different prefix. The foreground ORB runner has a dedicated
+per-session namespace on alpaca_paper. Lab-account orders are out of scope.
 
-A sell is paired with a buy only through an explicit link: the sell's preview
-payload names the buy's ``client_order_id`` (``source_buy_client_order_id``,
-written only from a trusted source argument). Same account mode and symbol are
-required, and a buy named by two sells is ambiguous for all of them. Nothing is
-paired by guessing.
+A sell pairs with a buy through an explicit preview payload link. The rows must
+share an account mode and symbol. ORB links also bind the session. A buy named by
+two sells is ambiguous for all of them.
 
 Fees are booked elsewhere (hk 6890, ``AlpacaPaperLedgerService``); this reader
 only reports them. ``fee`` is given, with ``fee_currency`` and
@@ -29,17 +27,23 @@ broker fill timestamp for manual orders, so ``broker_fill_time`` is null with a
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+import re
+from datetime import UTC, date, datetime
 from decimal import Decimal, localcontext
 from typing import Any
 
-from sqlalchemy import or_, select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.review import AlpacaPaperOrderLedger
 from app.services.alpaca_paper_crypto_fee_evidence import (
     booked_fee_is_consistent,
     round_trip_net_pnl,
+)
+from app.services.orb_paper_order_ids import (
+    ORB_ORDER_ID_PATTERN,
+    ORB_SOURCE_KEY,
+    ORB_SYMBOLS,
 )
 from app.services.retro_v1.envelope import (
     DEFAULT_LIMIT,
@@ -67,7 +71,7 @@ MANUAL_KEY_PREFIXES = ("rob73-", "rob74-crypto-")
 #: reconcile flips the order's execution row to ``reconcile`` in place
 #: (``AlpacaPaperLedgerService.record_final_reconcile``), so both kinds are orders.
 ORDER_RECORD_KINDS = ("execution", "reconcile")
-#: The one explicit link a sell can carry (preview payload key).
+#: Explicit link used by legacy manual sells.
 LINK_KEY = "source_buy_client_order_id"
 _ZERO = Decimal("0")
 
@@ -75,11 +79,23 @@ _ZERO = Decimal("0")
 def _venue_of(row: Any) -> str | None:
     if row.account_mode not in VENUE_CURRENCY:
         return None
-    if not str(row.client_order_id or "").startswith(MANUAL_KEY_PREFIXES):
-        return None
     if row.record_kind not in ORDER_RECORD_KINDS or row.broker != "alpaca":
         return None
-    return row.account_mode
+    key = str(row.client_order_id or "")
+    if key.startswith(MANUAL_KEY_PREFIXES):
+        return row.account_mode
+    match = re.fullmatch(ORB_ORDER_ID_PATTERN, key)
+    if match and row.account_mode == "alpaca_paper":
+        symbol, leg = match.groups()
+        try:
+            date.fromisoformat(key[5:13])
+        except ValueError:
+            return None
+        if symbol == row.execution_symbol and row.side == (
+            "buy" if leg == "entry" else "sell"
+        ):
+            return row.account_mode
+    return None
 
 
 def _repeated_order_keys(rows: list[Any]) -> set[tuple[str, str]]:
@@ -111,6 +127,14 @@ def _link_target(row: Any) -> str | None:
     payload = row.preview_payload
     if not isinstance(payload, dict):
         return None
+    key = str(row.client_order_id or "")
+    if re.fullmatch(ORB_ORDER_ID_PATTERN, key):
+        expected = key.removesuffix("-exit") + "-entry"
+        return (
+            expected
+            if key.endswith("-exit") and payload.get(ORB_SOURCE_KEY) == expected
+            else None
+        )
     value = payload.get(LINK_KEY)
     if isinstance(value, str) and value.strip():
         return value.strip()
@@ -338,7 +362,27 @@ async def read_manual_paper_orders(
                         *(
                             order.client_order_id.startswith(prefix)
                             for prefix in MANUAL_KEY_PREFIXES
-                        )
+                        ),
+                        and_(
+                            order.account_mode == "alpaca_paper",
+                            order.client_order_id.op("~")(ORB_ORDER_ID_PATTERN),
+                            or_(
+                                *(
+                                    and_(
+                                        order.execution_symbol == symbol,
+                                        order.side == side,
+                                        order.client_order_id.endswith(
+                                            f"-{symbol}-{leg}"
+                                        ),
+                                    )
+                                    for symbol in ORB_SYMBOLS
+                                    for side, leg in (
+                                        ("buy", "entry"),
+                                        ("sell", "exit"),
+                                    )
+                                )
+                            ),
+                        ),
                     ),
                 )
                 .order_by(order.id)

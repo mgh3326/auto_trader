@@ -1330,6 +1330,7 @@ class Settings(BaseSettings):
     alpaca_paper_automated_submit_enabled: bool = False
     # ROB-1474: scheduleless US paper list strategy; both switches are required.
     mock_strategy_us_enabled: bool = False
+    orb_paper_runner_enabled: str = "false"
 
     @field_validator("alpaca_paper_base_url", mode="before")
     @classmethod
