@@ -286,6 +286,21 @@
       ],
       "k": 0,
       "test_looks": []
+    },
+    {
+      "id": "HK-7315-futures-day-night",
+      "title": "KIS mini KOSPI200 fixed SMA rule, scored separately by futures session",
+      "tracker": "hk 7315",
+      "markets": [
+        "kr"
+      ],
+      "status": "draft",
+      "registered_at": "2026-11-29",
+      "manifest": "research/experiments/manifests/hk-7315-futures-day-night.json",
+      "manifest_sha256": "cd94917f188cca123e15842cef09e61511227856a096678a44b802fc42932cb0",
+      "previous_manifest_sha256": [],
+      "k": 0,
+      "test_looks": []
     }
   ]
 }

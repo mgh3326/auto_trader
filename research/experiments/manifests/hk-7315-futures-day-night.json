@@ -1,0 +1,106 @@
+{
+  "calendar": {
+    "kr": "XKRX"
+  },
+  "candidate_policies": [
+    {
+      "description": "Long one mini contract when SMA(5 closes) > SMA(20 closes); exit next open when SMA(5) <= SMA(20); session flat, no shorting or tuning.",
+      "id": "sma5_gt_sma20_v1"
+    },
+    {
+      "description": "No position; zero exposure baseline.",
+      "id": "flat"
+    }
+  ],
+  "costs_fills": {
+    "cost_table": {
+      "pending": "Source-backed fees and slippage not yet established; do not report net performance before pinning."
+    },
+    "fill_models": [
+      "Signal at completed bar close, entry or crossover exit at next available bar open; flatten at final session close."
+    ]
+  },
+  "cumulative_k": {
+    "prior_k": 0,
+    "source": "registry"
+  },
+  "features": [
+    {
+      "available_at": "At the completed bar close; signal enters no earlier than the next bar open.",
+      "name": "completed OHLC closes within the same session_date, symbol, and session_segment",
+      "source": "research.kr_futures_candles_1m"
+    },
+    {
+      "available_at": "As recorded on each stored AT futures bar.",
+      "name": "stored roll_state",
+      "source": "research.kr_futures_candles_1m"
+    }
+  ],
+  "hashes": {
+    "code_commit": {
+      "pending": "Pin implementation commit before sealing; no score bars have been read."
+    },
+    "cost_table": {
+      "pending": "Pin source-backed KIS futures fee and slippage table before net scoring."
+    },
+    "dataset_manifest": {
+      "pending": "Pin AT futures table coverage and first-receipt artifact after coverage-only read; no test-window rows opened."
+    },
+    "evaluation_contract": "research/kr_futures_sessions/PREREG.md",
+    "policy": "none: no trading policy is read or written",
+    "preregistration_sha256": "15acd70b3389aa8b5b34a25a025cfbda1c17fc790eefc3596a9111ad2bc61d5a",
+    "preregistration_text": "research/kr_futures_sessions/PREREG.md"
+  },
+  "hypothesis_id": "HK-7315-futures-day-night",
+  "labels": [
+    {
+      "definition": "Realized points from next-bar-open entries and exits under sma5_gt_sma20_v1, flattened at the session boundary; net value remains unavailable until source-backed costs are pinned.",
+      "horizon_sessions": 1,
+      "name": "session_net_points"
+    }
+  ],
+  "manifest_format": "experiment-manifest/v1",
+  "markets": [
+    "kr"
+  ],
+  "metrics": {
+    "alpha": "0.05",
+    "delta_min": "0",
+    "family": [
+      "One fixed rule x FUT_DAY, FUT_NIGHT; report both without pooling."
+    ],
+    "primary": "Net points per completed eligible session, reported separately by FUT_DAY and FUT_NIGHT; UNKNOWN and insufficient sessions excluded and counted separately.",
+    "secondary": [
+      "bar count",
+      "complete sessions",
+      "eligible signals",
+      "entries",
+      "exits",
+      "zero-sized entries",
+      "gross points",
+      "net points"
+    ]
+  },
+  "question": "Does the fixed long-only 5/20 close SMA rule have positive net points in FUT_DAY and FUT_NIGHT when each session has adequate AT-owned bars and source-backed costs?",
+  "seeds": [
+    7315
+  ],
+  "splits": {
+    "pending": "Coverage-only run first; select and register any permissible pre-2025 test window before opening it. Sealed 2025+ windows are prohibited."
+  },
+  "status": "draft",
+  "stopping_rules": [
+    "Do not read sealed 2025-or-later evaluation windows.",
+    "Before any test-window read, append the look and report hash to the registry and increment k in the same commit.",
+    "If session bars are absent, malformed, or UNKNOWN, report UNKNOWN/insufficient; never fill or convert absence to zero return.",
+    "Do not report net results until source-backed costs are pinned.",
+    "Carry is not studied unless front and next have same-time bars and a measured roll cost; otherwise report not studied."
+  ],
+  "title": "KIS mini KOSPI200 fixed SMA rule, scored separately by futures session",
+  "tuning_budget": {
+    "max_configurations": 1,
+    "notes": "Strategy risk budget 1,000,000 KRW; max one contract; contract point value 50,000 KRW/index point; fixed 20.0-point sizing stop; zero contracts if one-contract risk exceeds budget. Stop is sizing-only, not simulated intrabar.",
+    "search": "No search or tuning; one fixed rule only."
+  },
+  "version": 1
+}
