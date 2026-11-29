@@ -75,9 +75,13 @@ second test reservation for this manifest hash is refused, and a reservation is 
 ```bash
 docker exec -e AT_CODE_SHA=<commit sha> <api-container> \
   python -m research.kr_disclosure_hold.v2_run --window test --as-of <YYYY-MM-DD> \
-  --look-ledger /tmp/kr-disclosure-hold-v2/look-ledger.jsonl \
+  --look-ledger /var/lib/at-research/kr-disclosure-hold-v2/look-ledger.jsonl \
   --out /tmp/kr-disclosure-hold-v2/test-<UTC date>.json
 ```
+
+The authority for one look per manifest is `research/experiments/registry.json` `test_looks` (with `k` counted in the same commit), checked by `scripts/ci/experiment_registry_lint.py` against the base branch; the `--look-ledger` file is only a same-host convenience check and does not enforce a single look across hosts or containers.
+
+The look commit fills `hashes.look_ledger` with the same persistent path, which must be a volume shared by the run host and not `/tmp`.
 
 The design output reports counts only (`judged: false`, no returns, no verdict). Only the exact registered test window is judged and reserves the look. A partial slice that
 overlaps `2026-07-01..2026-11-27` is refused before any read, dry runs included.
