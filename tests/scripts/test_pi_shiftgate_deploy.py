@@ -525,6 +525,18 @@ printf 'swap %s\\n' "$*" >> "$FAKE_CALLS"
 [[ -z "$FAKE_SWAP_NOOP" ]] || exit 0
 for name in at-upbit-ws; do printf '%s\\n' "$1" > "$FAKE_SG/single.$name"; done
 """
+# hk 7185: the trend pair is a separate script; its calls go to their own log so the singleton lists stay as they were.
+FAKE_TREND = """#!/usr/bin/env bash
+# The state reader is the real swap script; it reads the same fake docker as deploy.sh.
+if [[ "$1" == --status ]]; then exec bash "$FAKE_REAL_SWAP" --status "$2"; fi
+printf 'trend %s\\n' "$*" >> "$FAKE_TREND_CALLS"
+[[ "${FAKE_TREND_RC:-0}" == 0 ]] || exit "$FAKE_TREND_RC"
+[[ -z "${FAKE_TREND_NOOP:-}" ]] || exit 0
+for name in at-trend-demo at-trend-watch; do
+  [[ -f "$FAKE_SG/single.$name" ]] && printf '%s\\n' "$1" > "$FAKE_SG/single.$name"
+done
+exit 0
+"""
 FAKE_DOCKER_DEPLOY = """#!/usr/bin/env bash
 # hk 6437: 이미지 정리의 읽기 전용 조회(image ls/inspect)는 배포 동작이 아니므로 호출 기록에 넣지 않는다.
 # docker ps 와 image rm 은 그대로 기록한다(실패 시 상태 출력 검사가 ps 를 본다).
@@ -532,7 +544,11 @@ if [[ "$1" == image && ( "$2" == ls || "$2" == inspect ) ]]; then exit 0; fi
 if [[ "$1" == inspect ]]; then
   name="${@: -1}"
   [[ -f "$FAKE_SG/single.$name" ]] || exit 1
-  case "$*" in *State.Running*) echo true ;; *Config.Image*) cat "$FAKE_SG/single.$name" ;; esac
+  case "$*" in
+    *State.Running*) if [[ -f "$FAKE_SG/stopped.$name" ]]; then echo false; else echo true; fi ;;
+    *State.Restarting*) if [[ -f "$FAKE_SG/restarting.$name" ]]; then echo true; else echo false; fi ;;
+    *Config.Image*) cat "$FAKE_SG/single.$name" ;;
+  esac
   exit 0
 fi
 printf 'docker %s\\n' "$*" >> "$FAKE_CALLS"
@@ -554,6 +570,9 @@ def deploy_env(tmp_path: Path) -> dict:
     gate.write_text(FAKE_GATE_OK)
     shiftgate = executable(tmp_path / "shiftgate", FAKE_SHIFTGATE)
     swapper = executable(tmp_path / "swap.sh", FAKE_SWAP)
+    trend = executable(tmp_path / "trend.sh", FAKE_TREND)
+    trend_calls = tmp_path / "trend_calls"
+    trend_calls.write_text("")
     env = {
         "PATH": f"{bindir}:/usr/bin:/bin",
         "HOME": str(tmp_path / "home"),
@@ -563,13 +582,17 @@ def deploy_env(tmp_path: Path) -> dict:
         "AT_SHIFTGATE_BIN": str(shiftgate),
         "AT_SHIFTGATE_CONFIG": "/etc/shiftgate/services.yaml",
         "AT_SWAP_SINGLETONS": str(swapper),
+        "AT_SWAP_TREND_PAIR": str(trend),
         "FAKE_CALLS": str(calls),
+        "FAKE_TREND_CALLS": str(trend_calls),
+        "FAKE_REAL_SWAP": str(PI / "swap-trend-pair.sh"),
         "FAKE_SG": str(sg),
     }
     fixture = {
         "env": env,
         "run": run,
         "calls": calls,
+        "trend_calls": trend_calls,
         "gate": gate,
         "tmp": tmp_path,
         "sg": sg,
@@ -991,6 +1014,440 @@ def test_usage_errors_touch_nothing(deploy_env: dict, args: list[str]) -> None:
     assert recorded(deploy_env) == []
 
 
+def seed_trend(
+    fixture: dict, ref: str, names=("at-trend-demo", "at-trend-watch")
+) -> None:
+    for name in names:
+        (fixture["sg"] / f"single.{name}").write_text(ref + "\n")
+
+
+def trend_recorded(env: dict) -> list[str]:
+    return env["trend_calls"].read_text().splitlines()
+
+
+def test_a_stopped_trend_pair_is_not_managed_by_the_deploy(deploy_env: dict) -> None:
+    """Operator-stopped pair: the deploy neither starts it nor counts it as drifted."""
+    set_fleet(
+        deploy_env,
+        api=(DIGEST_B, "none"),
+        mcp=(DIGEST_B, "none"),
+        singletons=REF_B,
+        marker=REF_B,
+    )
+    seed_trend(deploy_env, REF_A)
+    for name in ("at-trend-demo", "at-trend-watch"):
+        (deploy_env["sg"] / f"stopped.{name}").write_text("")
+    result = deploy(deploy_env, "main")
+    assert result.returncode == 0, result.stderr
+    assert "already deployed" in result.stdout
+    assert trend_recorded(deploy_env) == []
+
+
+def test_trend_pair_converges_after_the_singletons_on_a_forward_deploy(
+    deploy_env: dict,
+) -> None:
+    seed_trend(deploy_env, REF_A)
+    result = deploy(deploy_env, "main")
+    assert result.returncode == 0, result.stderr
+    assert trend_recorded(deploy_env) == [f"trend {REF_B}"]
+    assert all(
+        (deploy_env["sg"] / f"single.{name}").read_text().strip() == REF_B
+        for name in ("at-trend-demo", "at-trend-watch")
+    )
+    assert marker(deploy_env) == REF_B
+
+
+def test_a_failed_trend_swap_stops_before_the_marker_and_names_the_stage(
+    deploy_env: dict,
+) -> None:
+    seed_trend(deploy_env, REF_A)
+    result = deploy(deploy_env, "main", FAKE_TREND_RC="1")
+    assert result.returncode == 1
+    assert "swap-trend-pair" in result.stderr
+    assert marker(deploy_env) == REF_A
+    assert trend_recorded(deploy_env) == [f"trend {REF_B}"]
+
+
+def test_a_drifted_trend_pair_is_not_mistaken_for_a_deployed_release(
+    deploy_env: dict,
+) -> None:
+    set_fleet(
+        deploy_env,
+        api=(DIGEST_B, "none"),
+        mcp=(DIGEST_B, "none"),
+        singletons=REF_B,
+        marker=REF_B,
+    )
+    seed_trend(deploy_env, REF_A)  # 옛 이미지로 표류한 쌍
+    result = deploy(deploy_env, "main")
+    assert result.returncode == 0, result.stderr
+    assert "already deployed" not in result.stdout
+    assert trend_recorded(deploy_env) == [f"trend {REF_B}"]
+    assert marker(deploy_env) == REF_B
+
+
+def test_a_trend_pair_with_only_one_container_is_never_verified_at_target(
+    deploy_env: dict,
+) -> None:
+    set_fleet(
+        deploy_env,
+        api=(DIGEST_B, "none"),
+        mcp=(DIGEST_B, "none"),
+        singletons=REF_B,
+        marker=REF_B,
+    )
+    seed_trend(deploy_env, REF_A, names=("at-trend-demo",))
+    result = deploy(deploy_env, "main", FAKE_TREND_NOOP="1")
+    assert result.returncode == 1
+    assert "verify target" in result.stderr
+    assert marker(deploy_env) == REF_B
+
+
+def test_rollback_also_converges_the_trend_pair_to_the_previous_release(
+    deploy_env: dict,
+) -> None:
+    set_fleet(
+        deploy_env,
+        api=(DIGEST_B, DIGEST_A),
+        mcp=(DIGEST_B, DIGEST_A),
+        singletons=REF_B,
+        marker=REF_B,
+        previous_marker=REF_A,
+    )
+    seed_trend(deploy_env, REF_B)
+    result = deploy(deploy_env, "--rollback")
+    assert result.returncode == 0, result.stderr
+    assert trend_recorded(deploy_env) == [f"trend {REF_A}"]
+    assert marker(deploy_env) == REF_A
+
+
+def pending_rollback(env: dict) -> str | None:
+    path = env["run"] / "rollback-pending"
+    return path.read_text().strip() if path.exists() else None
+
+
+def test_a_trend_failure_after_the_core_rolled_back_keeps_the_markers_and_the_pending_target(
+    deploy_env: dict,
+) -> None:
+    """Operator decision A: markers move only after core and trend both converge; the target is recorded first."""
+    set_fleet(
+        deploy_env,
+        api=(DIGEST_B, DIGEST_A),
+        mcp=(DIGEST_B, DIGEST_A),
+        singletons=REF_B,
+        marker=REF_B,
+        previous_marker=REF_A,
+    )
+    seed_trend(deploy_env, REF_B)
+    result = deploy(deploy_env, "--rollback", FAKE_TREND_RC="1")
+    assert result.returncode == 1
+    assert "swap-trend-pair" in result.stderr
+    assert (
+        fleet_digests(deploy_env)["at-api"] == f"sha256:{DIGEST_A}"
+    )  # the core did roll back
+    assert marker(deploy_env) == REF_B
+    assert marker(deploy_env, "deployed-digest.previous") == REF_A
+    assert pending_rollback(deploy_env) == REF_A
+
+
+def test_a_retried_rollback_resumes_the_pending_target_and_clears_it(
+    deploy_env: dict,
+) -> None:
+    set_fleet(
+        deploy_env,
+        api=(DIGEST_B, DIGEST_A),
+        mcp=(DIGEST_B, DIGEST_A),
+        singletons=REF_B,
+        marker=REF_B,
+        previous_marker=REF_A,
+    )
+    seed_trend(deploy_env, REF_B)
+    assert deploy(deploy_env, "--rollback", FAKE_TREND_RC="1").returncode == 1
+    result = deploy(deploy_env, "--rollback")
+    assert result.returncode == 0, result.stderr
+    assert marker(deploy_env) == REF_A
+    assert marker(deploy_env, "deployed-digest.previous") == REF_B
+    assert pending_rollback(deploy_env) is None
+    assert trend_recorded(deploy_env) == [f"trend {REF_A}", f"trend {REF_A}"]
+    assert fleet_digests(deploy_env)["at-api"] == f"sha256:{DIGEST_A}"
+
+
+def test_a_forward_deploy_refuses_while_a_rollback_is_pending(deploy_env: dict) -> None:
+    (deploy_env["run"] / "rollback-pending").write_text(REF_A + "\n")
+    before = fleet_digests(deploy_env)
+    result = deploy(deploy_env, "main")
+    assert result.returncode == 75
+    assert "rollback is pending" in result.stderr
+    assert (
+        "--without-trend" in result.stderr
+        and "--abandon-pending-rollback" in result.stderr
+    )
+    assert recorded(deploy_env) == []
+    assert fleet_digests(deploy_env) == before
+    assert marker(deploy_env) == REF_A
+
+
+def test_an_abandoned_pending_rollback_records_its_target_and_unblocks_the_forward_deploy(
+    deploy_env: dict,
+) -> None:
+    """The exit path for a blocked rollback: the core is at the target, the trend step cannot pass."""
+    set_fleet(
+        deploy_env,
+        api=(DIGEST_B, DIGEST_A),
+        mcp=(DIGEST_B, DIGEST_A),
+        singletons=REF_B,
+        marker=REF_B,
+        previous_marker=REF_A,
+    )
+    seed_trend(deploy_env, REF_B)
+    assert deploy(deploy_env, "--rollback", FAKE_TREND_RC="1").returncode == 1
+    result = deploy(
+        deploy_env, "--abandon-pending-rollback", "target predates the truth gate"
+    )
+    assert result.returncode == 0, result.stderr
+    assert marker(deploy_env) == REF_A
+    assert marker(deploy_env, "deployed-digest.previous") is None
+    assert pending_rollback(deploy_env) is None
+    # The forward deploy is no longer refused.
+    forward = deploy(deploy_env, "main")
+    assert forward.returncode == 0, forward.stderr
+    assert marker(deploy_env) == REF_B
+
+
+def test_abandon_refuses_while_the_core_is_not_at_the_pending_target(
+    deploy_env: dict,
+) -> None:
+    set_fleet(
+        deploy_env,
+        api=(DIGEST_B, DIGEST_A),
+        mcp=(DIGEST_B, DIGEST_A),
+        singletons=REF_B,
+        marker=REF_B,
+        previous_marker=REF_A,
+    )
+    (deploy_env["run"] / "rollback-pending").write_text(REF_A + "\n")
+    result = deploy(deploy_env, "--abandon-pending-rollback", "reason")
+    assert result.returncode == 78
+    assert "not at the pending target" in result.stderr
+    assert pending_rollback(deploy_env) == REF_A
+    assert marker(deploy_env) == REF_B
+
+
+def test_abandon_without_a_pending_rollback_refuses(deploy_env: dict) -> None:
+    result = deploy(deploy_env, "--abandon-pending-rollback", "reason")
+    assert result.returncode == 78
+    assert "no pending rollback" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--abandon-pending-rollback"],
+        [
+            "--abandon-pending-rollback",
+            "  ",
+        ],
+        ["--abandon-pending-rollback", "r", "main"],
+    ],
+)
+def test_abandon_usage_errors_touch_nothing(deploy_env: dict, args: list[str]) -> None:
+    result = deploy(deploy_env, *args)
+    assert result.returncode == 2
+    assert recorded(deploy_env) == []
+
+
+def test_the_runbook_documents_the_abandon_exit_path() -> None:
+    text = RUNBOOK.read_text()
+    assert "--abandon-pending-rollback" in text
+    assert "rollback-pending" in text
+
+
+def test_after_an_abandon_a_plain_rollback_refuses_and_never_moves_the_core_back(
+    deploy_env: dict,
+) -> None:
+    """The abandoned release must not become the rollback target: a plain --rollback refuses with no core move."""
+    set_fleet(
+        deploy_env,
+        api=(DIGEST_B, DIGEST_A),
+        mcp=(DIGEST_B, DIGEST_A),
+        singletons=REF_B,
+        marker=REF_B,
+        previous_marker=REF_A,
+    )
+    seed_trend(deploy_env, REF_B)
+    assert deploy(deploy_env, "--rollback", FAKE_TREND_RC="1").returncode == 1
+    assert deploy(deploy_env, "--abandon-pending-rollback", "reason").returncode == 0
+    before = fleet_digests(deploy_env)
+    calls_before = recorded(deploy_env)
+    result = deploy(deploy_env, "--rollback")
+    assert result.returncode == 78, result.stderr
+    assert "no earlier complete release is recorded" in result.stderr
+    assert recorded(deploy_env) == calls_before
+    assert fleet_digests(deploy_env) == before
+    assert marker(deploy_env) == REF_A
+
+
+def stop_trend(fixture: dict, *names: str) -> None:
+    for name in names:
+        (fixture["sg"] / f"stopped.{name}").write_text("")
+
+
+def test_a_mixed_trend_pair_fails_the_forward_stage_and_keeps_the_marker(
+    deploy_env: dict,
+) -> None:
+    """One running and one stopped passes no verification: the marker does not move."""
+    seed_trend(deploy_env, REF_A)
+    stop_trend(deploy_env, "at-trend-watch")
+    result = deploy(deploy_env, "main")
+    assert result.returncode == 1, result.stderr
+    assert "mixed" in result.stderr
+    assert marker(deploy_env) == REF_A
+
+
+def test_a_stopped_trend_pair_at_the_old_release_blocks_a_rollback(
+    deploy_env: dict,
+) -> None:
+    set_fleet(
+        deploy_env,
+        api=(DIGEST_B, DIGEST_A),
+        mcp=(DIGEST_B, DIGEST_A),
+        singletons=REF_B,
+        marker=REF_B,
+        previous_marker=REF_A,
+    )
+    seed_trend(deploy_env, REF_B)
+    stop_trend(deploy_env, "at-trend-demo", "at-trend-watch")
+    result = deploy(deploy_env, "--rollback")
+    assert result.returncode == 1, result.stderr
+    assert "deploy.sh --rollback --without-trend" in result.stderr
+    assert pending_rollback(deploy_env) == REF_A
+    assert marker(deploy_env) == REF_B
+    assert marker(deploy_env, "deployed-digest.previous") == REF_A
+    assert (
+        trend_recorded(deploy_env) == []
+    )  # the stopped pair was never swapped or started
+
+
+def test_without_trend_finishes_a_pending_rollback_and_leaves_the_pair_alone(
+    deploy_env: dict,
+) -> None:
+    set_fleet(
+        deploy_env,
+        api=(DIGEST_B, DIGEST_A),
+        mcp=(DIGEST_B, DIGEST_A),
+        singletons=REF_B,
+        marker=REF_B,
+        previous_marker=REF_A,
+    )
+    seed_trend(deploy_env, REF_B)
+    stop_trend(deploy_env, "at-trend-demo", "at-trend-watch")
+    assert deploy(deploy_env, "--rollback").returncode == 1
+    result = deploy(deploy_env, "--rollback", "--without-trend")
+    assert result.returncode == 0, result.stderr
+    assert "leaving the trend pair as it is" in result.stderr
+    assert marker(deploy_env) == REF_A
+    assert marker(deploy_env, "deployed-digest.previous") == REF_B
+    assert pending_rollback(deploy_env) is None
+    assert trend_recorded(deploy_env) == []  # no trend container was touched
+    left = (deploy_env["run"] / "rollback-trend-left").read_text().splitlines()
+    assert (
+        len(left) == 1
+        and left[0].split("\t")[1] == REF_A
+        and left[0].split("\t")[2] == "stopped"
+    )
+
+
+def test_without_trend_refuses_without_a_pending_rollback_or_with_the_core_off_target(
+    deploy_env: dict,
+) -> None:
+    set_fleet(
+        deploy_env,
+        api=(DIGEST_B, DIGEST_A),
+        mcp=(DIGEST_B, DIGEST_A),
+        singletons=REF_B,
+        marker=REF_B,
+        previous_marker=REF_A,
+    )
+    result = deploy(deploy_env, "--rollback", "--without-trend")
+    assert result.returncode == 78
+    assert "there is none" in result.stderr
+    (deploy_env["run"] / "rollback-pending").write_text(REF_A + "\n")
+    set_fleet(
+        deploy_env,
+        api=(DIGEST_B, DIGEST_A),
+        mcp=(DIGEST_B, DIGEST_A),
+        singletons=REF_B,
+        marker=REF_B,
+        previous_marker=REF_A,
+    )
+    result = deploy(deploy_env, "--rollback", "--without-trend")
+    assert result.returncode == 78
+    assert "not at the pending target" in result.stderr
+    assert pending_rollback(deploy_env) == REF_A
+
+
+def test_a_retried_components_differ_rollback_does_not_roll_back_twice(
+    deploy_env: dict,
+) -> None:
+    """Components differ from the marker, the trend pair is stopped: the retry keeps the core on the marker."""
+    set_fleet(
+        deploy_env,
+        api=(DIGEST_A, "none"),
+        mcp=(DIGEST_A, "none"),
+        singletons=REF_A,
+        marker=REF_B,
+        previous_marker=REF_A,
+    )
+    seed_trend(deploy_env, REF_B)
+    stop_trend(deploy_env, "at-trend-demo", "at-trend-watch")
+    assert deploy(deploy_env, "--rollback").returncode == 1
+    retry = deploy(deploy_env, "--rollback")
+    assert retry.returncode == 1, retry.stderr
+    assert marker(deploy_env) == REF_B
+    assert marker(deploy_env, "deployed-digest.previous") == REF_A
+    assert pending_rollback(deploy_env) == REF_B
+    assert (
+        fleet_digests(deploy_env)["at-api"] == f"sha256:{DIGEST_B}"
+    )  # not rolled back to A
+
+
+@pytest.mark.parametrize(
+    ("setup", "token", "forward", "rollback"),
+    [
+        ("absent", "absent", "ok", "ok"),
+        ("stopped", "stopped", "warn", "fail"),
+        ("mixed", "mixed", "fail", "fail"),
+        ("at_target", "at_target", "ok", "ok"),
+        ("off_target", "off_target", "fail", "fail"),
+    ],
+)
+def test_status_reports_a_closed_token_and_the_mode_table(
+    deploy_env: dict, setup: str, token: str, forward: str, rollback: str
+) -> None:
+    if setup == "stopped":
+        seed_trend(deploy_env, REF_A)
+        stop_trend(deploy_env, "at-trend-demo", "at-trend-watch")
+    if setup == "mixed":
+        seed_trend(deploy_env, REF_A)
+        stop_trend(deploy_env, "at-trend-watch")
+    if setup == "at_target":
+        seed_trend(deploy_env, REF_A)
+    if setup == "off_target":
+        seed_trend(deploy_env, REF_B)
+    result = deploy(deploy_env, "--status")
+    assert result.returncode == 0, result.stderr
+    assert f"trend pair: {token}" in result.stdout
+    assert f"  forward: {forward}" in result.stdout
+    assert f"  rollback: {rollback}" in result.stdout
+    assert recorded(deploy_env) == []  # read-only: no core or trend change
+
+
+def test_without_trend_is_only_accepted_with_rollback(deploy_env: dict) -> None:
+    result = deploy(deploy_env, "--without-trend", "main")
+    assert result.returncode == 2
+    assert recorded(deploy_env) == []
+
+
 def test_scripts_are_valid_bash_and_executable() -> None:
     for script in (DEPLOY_SH, SWAP_SH, HOST_LOCK):
         assert script.stat().st_mode & stat.S_IXUSR
@@ -1101,7 +1558,13 @@ def test_runbook_adapter_commands_match_script_usage() -> None:
         script_flags(SWAP_SH),
         gate_flags(),
     )
-    assert deploy_flags == {"--allow-unverified", "--rollback"}
+    assert deploy_flags == {
+        "--allow-unverified",
+        "--rollback",
+        "--abandon-pending-rollback",
+        "--without-trend",
+        "--status",
+    }
     assert swap_flags == {"--wait-attempts"}
     assert {
         "--image",
@@ -1116,9 +1579,10 @@ def test_runbook_adapter_commands_match_script_usage() -> None:
             assert tokens[0] == "/root/at-run/shiftgate-pi/deploy.sh"
             flags = {t for t in tokens[1:] if t.startswith("--")}
             assert flags <= deploy_flags, command
-            assert tokens[-1] in ("main", "--rollback"), (
-                "deploy.sh 의 인자는 digest 가 아니라 태그(또는 --rollback)다"
-            )
+            assert (
+                tokens[-1] in ("main", "--rollback")
+                or "--abandon-pending-rollback" in tokens
+            ), "deploy.sh 의 인자는 digest 가 아니라 태그(또는 --rollback)다"
             used.add("rollback" if "--rollback" in tokens else "deploy")
             if "--rollback" in tokens:
                 assert tokens == [tokens[0], "--rollback"], command
@@ -1240,6 +1704,6 @@ def test_no_pi_deploy_code_starts_or_swaps_at_worker() -> None:
 
     Comments may still describe history; executable lines may not.
     """
-    for path in (DEPLOY_SH, SWAP_SH):
+    for path in (DEPLOY_SH, SWAP_SH, PI / "swap-trend-pair.sh"):
         offenders = [line for line in _code_lines(path) if "at-worker" in line]
         assert offenders == [], (path.name, offenders)
