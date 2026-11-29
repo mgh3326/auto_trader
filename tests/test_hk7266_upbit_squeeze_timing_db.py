@@ -159,6 +159,32 @@ async def test_v4_window_admits_receipts_after_the_v3_end(timing_session):
     ).scalar_one() == 1
 
 
+async def test_v4_admissions_table_still_rejects_out_of_slot_receipts(timing_session):
+    await _set_clock(timing_session, recorder.EARLIEST_START)
+    await recorder.activate(timing_session)
+    await _set_clock(timing_session, OPENED + 2 * BAR)
+    await writer.insert_bar(timing_session, _decision(OPENED))
+    await timing_session.commit()
+    # 45 minutes after the bar opened is outside its 15-minute receipt slot
+    # [open+15m, open+30m); only the bar-timing clause can reject it.
+    late = OPENED + 3 * BAR
+    with pytest.raises(DBAPIError, match="check constraint"):
+        async with timing_session.begin_nested():
+            await timing_session.execute(
+                text(f"""
+                INSERT INTO {ADMISSIONS} (
+                    market, bar_open_at, received_at, label_start_at, is_release
+                ) VALUES (:market, :opened, :late, :label, false)
+            """),
+                {
+                    "market": MARKET,
+                    "opened": OPENED,
+                    "late": late,
+                    "label": late,
+                },
+            )
+
+
 async def test_late_decision_cannot_enter_earlier_label(timing_session):
     await _set_clock(timing_session, recorder.EARLIEST_START)
     await recorder.activate(timing_session)
