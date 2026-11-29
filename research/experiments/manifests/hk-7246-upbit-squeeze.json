@@ -4,7 +4,7 @@
   "version": 3,
   "title": "Upbit KRW-BTC 15m squeeze release and next-hour realized variance",
   "status": "sealed",
-  "question": "After a timely confirmed BB(20,2) squeeze release (ON to OFF) on Upbit KRW-BTC 15-minute bars, is 60-minute realized variance starting at the first full minute after the durable decision receipt larger than matched controls? This is direction-neutral and does not imply tradable return.",
+  "question": "After a timely confirmed BB(20,2) squeeze release (ON to OFF) on Upbit KRW-BTC 15-minute bars, is 60-minute realized variance starting at the first full minute after the post-commit decision receipt larger than matched controls? This is direction-neutral and does not imply tradable return.",
   "markets": ["crypto"],
   "hashes": {
     "rules": "app/services/upbit_squeeze_shadow/rules.py",
@@ -21,7 +21,7 @@
   ],
   "calendar": {"crypto": "24/7"},
   "splits": {
-    "scheme": "prospective forward shadow; a known state qualifies with a durable receipt inside the registered window, before the next 15-minute close; late decisions are coverage-only and the window is never extended",
+    "scheme": "prospective forward shadow; a known state qualifies with a post-commit decision receipt inside the registered window, before the next 15-minute close; late decisions are coverage-only and the window is never extended",
     "rules_doc": "docs/research/experiment-split-leakage-rules.md",
     "purge_sessions": 1,
     "gap_sessions": 5,
@@ -29,8 +29,8 @@
     "test": {
       "kind": "prospective_seal",
       "period": ["2026-11-29", "2027-01-24"],
-      "exposure_audit": "no result or interim metric has been inspected; the independent activation receipt anchors effective start",
-      "seal_rule": "Effective start is inclusive; 2027-01-24T00:00:00Z is exclusive. If fewer than eight complete weeks elapsed from effective start or fewer than 30 eligible KRW-BTC releases exist at the end, close INSUFFICIENT_SAMPLE with no look. Otherwise stay SEALED. Later settlement cannot admit later decisions."
+      "exposure_audit": "no result or interim metric has been inspected; the independent activation receipt anchors effective start. This rollout missed its activation cutoff and refuses collection",
+      "seal_rule": "Activation must be at or before 2026-11-29T00:00:00Z to preserve eight complete weeks. Effective start is inclusive; 2027-01-24T00:00:00Z is exclusive. If fewer than eight complete weeks elapsed from effective start or fewer than 30 eligible KRW-BTC releases exist at the end, close INSUFFICIENT_SAMPLE with no look. Otherwise stay SEALED. Later settlement cannot admit later decisions."
     }
   },
   "sample_predicates": {

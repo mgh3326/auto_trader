@@ -17,7 +17,7 @@ def test_writer_uses_conflict_do_nothing_for_bars_and_outcomes() -> None:
     assert "ON CONFLICT (market, bar_open_at) DO NOTHING" in writer.INSERT_OUTCOME_SQL
     assert "first_received_at" in writer.INSERT_BAR_SQL
     assert "sample_eligible" in writer.INSERT_BAR_SQL
-    assert "b.sample_eligible" in Path(writer.__file__).read_text()
+    assert "upbit_squeeze_shadow_admissions" in Path(writer.__file__).read_text()
 
 
 def test_recorder_and_rules_have_no_broker_order_or_approval_imports() -> None:
@@ -178,3 +178,47 @@ def test_warmup_unknown_remains_complete_input_on_next_run() -> None:
     retained = _preserve_recorded_unknown(bars, reasons)
     assert all(bar.complete for bar in retained)
     assert evaluate_states(retained)[-1].state == "ON"
+
+
+def test_first_candidate_includes_the_bar_closing_at_activation_boundary() -> None:
+    from datetime import timedelta
+
+    from app.services.upbit_squeeze_shadow.recorder import (
+        EARLIEST_START,
+        _first_decision_open,
+    )
+
+    quarter = timedelta(minutes=15)
+    assert _first_decision_open(EARLIEST_START) == EARLIEST_START - quarter
+    assert (
+        _first_decision_open(EARLIEST_START + timedelta(minutes=1))
+        == EARLIEST_START - quarter
+    )
+    assert _first_decision_open(EARLIEST_START + quarter) == EARLIEST_START
+
+
+@pytest.mark.asyncio
+async def test_recorder_confirms_admission_only_after_committing_decisions(
+    monkeypatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from app.services.upbit_squeeze_shadow import recorder
+
+    operations = []
+
+    class Session:
+        async def execute(self, statement, params=None):
+            if "SELECT clock_timestamp()" in str(statement):
+                return SimpleNamespace(scalar_one=lambda: recorder.EARLIEST_START)
+            return SimpleNamespace(scalar_one_or_none=lambda: None)
+
+        async def commit(self):
+            operations.append("commit")
+
+    async def admit(session, *, markets):
+        operations.append("admit")
+
+    monkeypatch.setattr(writer, "admit_committed", admit, raising=False)
+    await recorder.run_once(Session(), markets=["KRW-BTC"], commit=True)
+    assert operations == ["commit", "admit", "commit"]

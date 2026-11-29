@@ -24,6 +24,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 VERSIONS = Path(__file__).resolve().parents[1] / "alembic" / "versions"
 BARS = "research.upbit_squeeze_shadow_bars"
+ADMISSIONS = "research.upbit_squeeze_shadow_admissions"
 COVERAGE = "public.upbit_minute_collection_coverage"
 OUTCOMES = "research.upbit_squeeze_shadow_outcomes"
 CLOSURE = "research.upbit_squeeze_shadow_closure"
@@ -67,6 +68,16 @@ async def timing_session():
                 text("SET LOCAL search_path = hk7266_test_clock, pg_catalog, public")
             )
             await connection.run_sync(_upgrade)
+            for function in (
+                "activate_upbit_squeeze()",
+                "close_upbit_squeeze()",
+                "admit_upbit_squeeze(text[])",
+            ):
+                await connection.execute(
+                    text(
+                        f"ALTER FUNCTION research.{function} SET search_path = hk7266_test_clock, pg_catalog"
+                    )
+                )
             async with AsyncSession(
                 bind=connection, join_transaction_mode="create_savepoint"
             ) as session:
@@ -95,44 +106,53 @@ def _decision(opened: datetime, state: str = "ON") -> dict[str, object]:
         "bb_upper": Decimal(101),
         "kc_lower": Decimal(98),
         "kc_upper": Decimal(102),
-        "release_transition": False,
         "prior_realized_variance": Decimal(0),
-        "effective_start": recorder.EARLIEST_START,
         "window_end": recorder.WINDOW_END,
-        "slot_deadline": close + BAR,
     }
 
 
-async def test_writer_uses_storage_clock_after_transaction_begins(timing_session):
-    before = (
-        await timing_session.execute(text("SELECT pg_catalog.transaction_timestamp()"))
-    ).scalar_one()
-    await timing_session.execute(text("SELECT pg_catalog.pg_sleep(0.02)"))
-    opened = utc_floor(before, 900) - 3 * BAR
-    await writer.insert_bar(timing_session, _decision(opened))
-    after = (
-        await timing_session.execute(text("SELECT pg_catalog.clock_timestamp()"))
-    ).scalar_one()
-    received_at = (
-        await timing_session.execute(text(f"SELECT first_received_at FROM {BARS}"))
-    ).scalar_one()
-    assert received_at <= after
-    assert received_at - before >= timedelta(milliseconds=20)
+async def test_admission_stamps_after_commit_and_rejects_a_delayed_commit(
+    timing_session,
+):
+    await _set_clock(timing_session, recorder.EARLIEST_START)
+    assert (await recorder.activate(timing_session)) == {"markets": []}
+    before_deadline = OPENED + 2 * BAR - timedelta(seconds=1)
+    await _set_clock(timing_session, before_deadline)
+    await writer.insert_bar(timing_session, _decision(OPENED))
+    # The first transaction commits only at the original label start and deadline.
+    deadline = OPENED + 2 * BAR
+    await _set_clock(timing_session, deadline)
+    await timing_session.commit()
+    await writer.admit_committed(timing_session, markets=[MARKET])
+    assert (
+        await timing_session.execute(text(f"SELECT count(*) FROM {ADMISSIONS}"))
+    ).scalar_one() == 0
+
+    next_open = OPENED + BAR
+    await writer.insert_bar(timing_session, _decision(next_open))
+    await timing_session.commit()
+    admitted = deadline + timedelta(seconds=1)
+    await _set_clock(timing_session, admitted)
+    await writer.admit_committed(timing_session, markets=[MARKET])
+    receipt = (
+        await timing_session.execute(
+            text(f"SELECT received_at, label_start_at FROM {ADMISSIONS}")
+        )
+    ).one()
+    assert tuple(receipt) == (admitted, deadline + MINUTE)
 
 
 async def test_late_decision_cannot_enter_earlier_label(timing_session):
+    await _set_clock(timing_session, recorder.EARLIEST_START)
+    await recorder.activate(timing_session)
     late = OPENED + timedelta(minutes=45)
     await _set_clock(timing_session, late)
     await writer.insert_bar(timing_session, _decision(OPENED, "OFF"))
-    saved = (
-        await timing_session.execute(
-            text(f"""
-            SELECT first_received_at, sample_eligible, label_start_at, is_release
-            FROM {BARS}
-        """)
-        )
-    ).one()
-    assert tuple(saved) == (late, False, None, False)
+    await timing_session.commit()
+    await writer.admit_committed(timing_session, markets=[MARKET])
+    assert (
+        await timing_session.execute(text(f"SELECT count(*) FROM {ADMISSIONS}"))
+    ).scalar_one() == 0
 
 
 async def test_conflicting_decision_returns_immutable_winning_state(timing_session):
@@ -212,8 +232,10 @@ async def test_capped_collector_leaves_partial_label_pending(
     label_start = OPENED + timedelta(minutes=17)
     await _set_clock(timing_session, receipt_at)
     await writer.insert_bar(timing_session, _decision(OPENED))
+    await timing_session.commit()
+    await writer.admit_committed(timing_session, markets=[MARKET])
     assert (
-        await timing_session.execute(text(f"SELECT label_start_at FROM {BARS}"))
+        await timing_session.execute(text(f"SELECT label_start_at FROM {ADMISSIONS}"))
     ).scalar_one() == label_start
 
     instrument_id = await _btc_instrument(timing_session)
@@ -260,7 +282,7 @@ async def test_capped_collector_leaves_partial_label_pending(
 
 async def test_complete_warmup_short_bar_contributes_across_invocations(timing_session):
     activation = OPENED + (HISTORY - 2) * BAR
-    await _set_clock(timing_session, activation)
+    await _set_clock(timing_session, recorder.EARLIEST_START)
     await recorder.activate(timing_session)
     instrument_id = await _btc_instrument(timing_session)
     first = OPENED
@@ -293,8 +315,10 @@ async def test_complete_warmup_short_bar_contributes_across_invocations(timing_s
     decisions = (
         await timing_session.execute(
             text(f"""
-            SELECT state, unknown_reason, is_release FROM {BARS} ORDER BY bar_open_at
-        """)
+            SELECT state, unknown_reason, is_release FROM {BARS}
+            WHERE bar_open_at >= :start ORDER BY bar_open_at
+        """),
+            {"start": activation},
         )
     ).all()
     assert decisions == [("UNKNOWN", "warmup_short", False), ("ON", None, False)]
@@ -303,7 +327,7 @@ async def test_complete_warmup_short_bar_contributes_across_invocations(timing_s
 async def test_uncertified_initial_slot_stays_pending_while_later_slot_is_recorded(
     timing_session,
 ):
-    await _set_clock(timing_session, OPENED + 2 * MINUTE)
+    await _set_clock(timing_session, recorder.EARLIEST_START)
     await recorder.activate(timing_session)
     await _btc_instrument(timing_session)
 
@@ -349,7 +373,7 @@ async def test_window_closes_at_fixed_exclusive_end(timing_session):
 
 
 async def test_activation_receipt_survives_retry_and_rejects_mutation(timing_session):
-    activated = OPENED
+    activated = recorder.EARLIEST_START
     await _set_clock(timing_session, activated)
     await recorder.activate(timing_session)
     await _set_clock(timing_session, activated + BAR)
@@ -363,31 +387,69 @@ async def test_activation_receipt_survives_retry_and_rejects_mutation(timing_ses
             await timing_session.execute(text(f"DELETE FROM {activation}"))
 
 
-async def test_late_activation_closes_without_a_look_even_with_thirty_releases(
+async def test_late_activation_refuses_collection_and_closes_without_a_look(
     timing_session,
 ):
-    activation = recorder.EARLIEST_START + MINUTE
-    await _set_clock(timing_session, activation)
-    await recorder.activate(timing_session)
-    for index in range(30):
-        opened = OPENED + 2 * index * BAR
-        await _set_clock(timing_session, opened + BAR + MINUTE)
-        await writer.insert_bar(
-            timing_session,
-            _decision(opened, "OFF")
-            | {
-                "release_transition": True,
-                "effective_start": activation,
-            },
-        )
-    assert (
-        await timing_session.execute(
-            text(f"SELECT count(*) FROM {BARS} WHERE is_release")
-        )
-    ).scalar_one() == 30
-
+    await _set_clock(timing_session, recorder.EARLIEST_START + MINUTE)
+    report = await recorder.activate(timing_session)
+    assert recorder.operational_summary(report)["error"] == "activation_cutoff_missed"
     await _set_clock(timing_session, recorder.WINDOW_END)
     await recorder.run_once(timing_session, markets=[MARKET], commit=True)
     assert (
         await timing_session.execute(text(f"SELECT status FROM {CLOSURE}"))
     ).scalar_one() == "INSUFFICIENT_SAMPLE"
+
+
+async def test_window_end_prevents_a_new_coverage_decision(timing_session):
+    await _set_clock(timing_session, recorder.EARLIEST_START)
+    await recorder.activate(timing_session)
+    await _btc_instrument(timing_session)
+    await _set_clock(timing_session, recorder.WINDOW_END)
+    await timing_session.execute(
+        text(f"""
+        INSERT INTO {COVERAGE} (market, covered_from, covered_until, completed_at)
+        VALUES ('KRW-BTC', :opened, :end, :end)
+    """),
+        {"opened": recorder.WINDOW_END - BAR, "end": recorder.WINDOW_END},
+    )
+    await recorder.run_once(timing_session, markets=[MARKET], commit=True)
+    assert (
+        await timing_session.execute(text(f"SELECT count(*) FROM {BARS}"))
+    ).scalar_one() == 0
+
+
+async def test_receipt_functions_own_runtime_timing_writes(timing_session):
+    roles = (
+        await timing_session.execute(
+            text("""
+        SELECT p.proname, p.prosecdef, acl.grantee
+        FROM pg_proc AS p
+        JOIN pg_namespace AS n ON p.pronamespace = n.oid
+        CROSS JOIN LATERAL aclexplode(p.proacl) AS acl
+        WHERE n.nspname = 'research'
+          AND p.proname IN ('activate_upbit_squeeze', 'close_upbit_squeeze', 'admit_upbit_squeeze')
+    """)
+        )
+    ).all()
+    assert {row.proname for row in roles} == {
+        "activate_upbit_squeeze",
+        "close_upbit_squeeze",
+        "admit_upbit_squeeze",
+    }
+    assert all(row.prosecdef and row.grantee != 0 for row in roles)
+    writes = (
+        await timing_session.execute(
+            text("""
+        SELECT c.relname, acl.privilege_type
+        FROM pg_class AS c
+        JOIN pg_namespace AS n ON c.relnamespace = n.oid
+        CROSS JOIN LATERAL aclexplode(c.relacl) AS acl
+        JOIN pg_roles AS role ON acl.grantee = role.oid
+        WHERE n.nspname = 'research' AND role.rolname = 'at_app'
+          AND c.relname IN ('upbit_squeeze_shadow_activation', 'upbit_squeeze_shadow_closure',
+                            'upbit_squeeze_shadow_admissions')
+          AND acl.privilege_type IN ('INSERT', 'UPDATE', 'DELETE', 'TRUNCATE')
+    """)
+        )
+    ).all()
+    assert writes == []

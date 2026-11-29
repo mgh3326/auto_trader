@@ -78,38 +78,18 @@ async def _read_minutes(
 
 async def activate(session: AsyncSession) -> dict[str, Any]:
     await session.execute(text("SELECT pg_advisory_xact_lock(7266, 0)"))
-    await session.execute(
-        text("""
-        INSERT INTO research.upbit_squeeze_shadow_activation DEFAULT VALUES
-        ON CONFLICT (singleton) DO NOTHING
-    """)
-    )
+    activated = (
+        await session.execute(text("SELECT research.activate_upbit_squeeze()"))
+    ).scalar_one()
     await session.commit()
-    return {"markets": []}
+    return {
+        "markets": [],
+        **({} if activated else {"error": "activation_cutoff_missed"}),
+    }
 
 
-async def _close_window(
-    session: AsyncSession, effective_start: datetime | None
-) -> None:
-    enough_time = (
-        effective_start is not None and WINDOW_END - effective_start >= MINIMUM_WEEKS
-    )
-    await session.execute(
-        text("""
-            INSERT INTO research.upbit_squeeze_shadow_closure (status)
-            SELECT CASE WHEN :enough_time AND (
-                SELECT count(*) FROM research.upbit_squeeze_shadow_bars
-                WHERE timing_version = 2 AND market = 'KRW-BTC' AND sample_eligible AND is_release
-            ) >= :minimum_releases THEN 'SEALED' ELSE 'INSUFFICIENT_SAMPLE' END
-            WHERE clock_timestamp() >= :window_end
-            ON CONFLICT (singleton) DO NOTHING
-        """),
-        {
-            "enough_time": enough_time,
-            "minimum_releases": MINIMUM_RELEASES,
-            "window_end": WINDOW_END,
-        },
-    )
+def _first_decision_open(effective_start: datetime) -> datetime:
+    return utc_floor(effective_start, 900) - BAR
 
 
 async def run_once(
@@ -179,7 +159,7 @@ async def run_once(
             reports.append({"market": market, "error": "instrument_not_found"})
             continue
 
-        first = utc_floor(effective_start, 900)
+        first = _first_decision_open(effective_start)
         accepted = {
             row.bar_open_at: row
             for row in await session.execute(
@@ -203,7 +183,7 @@ async def run_once(
                 aligned_start += BAR
             opened = max(first, aligned_start)
             until = min(closed_end, interval.covered_until)
-            while opened + BAR <= until:
+            while observed_at < WINDOW_END and opened + BAR <= until:
                 if opened not in accepted:
                     pending_opens.add(opened)
                 opened += BAR
@@ -228,7 +208,6 @@ async def run_once(
             for state in states:
                 if state.open_at not in pending_opens:
                     continue
-                prior = accepted.get(state.open_at - BAR)
                 prior_start = state.open_at - LABEL_DURATION
                 prior_variance = (
                     realized_variance(raw_rows, start=prior_start, end=state.open_at)
@@ -236,7 +215,7 @@ async def run_once(
                     else None
                 )
                 if commit:
-                    decision, _ = await writer.insert_bar(
+                    await writer.insert_bar(
                         session,
                         {
                             "market": market,
@@ -249,20 +228,10 @@ async def run_once(
                             "bb_upper": state.bb_upper,
                             "kc_lower": state.kc_lower,
                             "kc_upper": state.kc_upper,
-                            "release_transition": bool(
-                                prior is not None
-                                and prior.sample_eligible
-                                and prior.state == "ON"
-                                and state.state == "OFF"
-                            ),
                             "prior_realized_variance": prior_variance,
-                            "effective_start": effective_start,
                             "window_end": WINDOW_END,
-                            "slot_deadline": state.close_at + BAR,
                         },
                     )
-                    if decision is not None:
-                        accepted[state.open_at] = decision
 
         pending = await writer.pending_events(
             session, settled_before=utc_floor(observed_at, 60), markets=[market]
@@ -301,7 +270,11 @@ async def run_once(
         reports.append({"market": market})
 
     if commit:
-        await _close_window(session, effective_start)
+        await session.commit()
+        # Only a new transaction can admit a decision after its first durable commit.
+        await session.execute(text("SELECT pg_advisory_xact_lock(7266, 0)"))
+        await writer.admit_committed(session, markets=selected)
+        await session.execute(text("SELECT research.close_upbit_squeeze()"))
         await session.commit()
     return {"markets": reports}
 
@@ -309,8 +282,11 @@ async def run_once(
 def operational_summary(report: dict[str, Any]) -> dict[str, object]:
     """Return safe process status; research observations stay in the database."""
     markets = report.get("markets", [])
+    error = report.get("error")
+    errors = sum("error" in item for item in markets) + bool(error)
     return {
-        "status": "error" if any("error" in item for item in markets) else "ok",
+        "status": "error" if errors else "ok",
         "markets": len(markets),
-        "errors": sum("error" in item for item in markets),
+        "errors": errors,
+        **({"error": error} if error else {}),
     }

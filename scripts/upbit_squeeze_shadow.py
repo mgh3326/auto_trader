@@ -52,7 +52,7 @@ def parser() -> argparse.ArgumentParser:
     mode.add_argument(
         "--activate",
         action="store_true",
-        help="Write the independent activation receipt once",
+        help="Write the activation receipt by the registered cutoff",
     )
     return result
 

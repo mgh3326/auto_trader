@@ -316,11 +316,15 @@ def validate_manifest(manifest: Any, where: str, errors: Errors) -> None:
                 for key in ("earliest_start_inclusive", "end_exclusive")
             ]
             if not all(
-                isinstance(value, str) and value.endswith("T00:00:00Z")
+                isinstance(value, str)
+                and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T00:00:00Z", value)
                 for value in endpoints
             ):
                 errors.add(location, "endpoints must be UTC midnight timestamps")
-            elif not _date_range([value[:10] for value in endpoints]):
+            elif (
+                not _date_range([value[:10] for value in endpoints])
+                or endpoints[0] >= endpoints[1]
+            ):
                 errors.add(location, "endpoints must be ordered calendar dates")
             for key in SAMPLE_PREDICATE_KEYS - {
                 "earliest_start_inclusive",
