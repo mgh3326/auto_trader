@@ -230,14 +230,13 @@ def _event_fact(row: Any) -> rules.EventFact | None:
     provider: str
     known_at: datetime | None
     if source == "benzinga":
-        from research.us_earnings_gap.events import benzinga_known_at
-
         provider = rules.EVENT_BENZINGA_EARNINGS
         raw_time = raw.get("time") if isinstance(raw, dict) else None
-        if event_date is None:
-            known_at = None
-        else:
-            known_at, _reason = benzinga_known_at(event_date, raw_time)
+        known_at = (
+            None
+            if event_date is None
+            else rules.benzinga_release_instant(event_date, raw_time)
+        )
     elif source == "sec":
         if not _has_item_2_02(raw):
             return None

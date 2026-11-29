@@ -40,15 +40,16 @@ def _score_for(
     screener: list[reader.ScreenerRow],
 ) -> tuple[Decimal | None, str | None, datetime | None]:
     """Latest price-only score for a symbol: momentum first, else screener."""
-    best: reader.MomentumRow | None = None
-    for row in momentum:
-        if row.symbol != symbol or row.change_rate is None:
-            continue
-        if best is None or (row.snapshot_at, -row.rank) > (
-            best.snapshot_at,
-            -best.rank,
-        ):
-            best = row
+    candidates = [
+        row for row in momentum if row.symbol == symbol and row.change_rate is not None
+    ]
+    # Deterministic: latest snapshot, then best rank, then source and value as the
+    # final tie-breaks, so no row order can change the recorded score.
+    best = max(
+        candidates,
+        key=lambda r: (r.snapshot_at, -r.rank, r.source, str(r.change_rate)),
+        default=None,
+    )
     if best is not None:
         return best.change_rate, rules.SCORE_SOURCE_MOMENTUM, best.snapshot_at
     for row in screener:
@@ -96,7 +97,11 @@ async def plan_slot(
         return _refused("calendar_unknown", session_date=day.isoformat()), []
 
     segment = rules.SLOT_SEGMENT[slot]
-    window_start = previous_bounds[1]  # previous regular close, UTC
+    window_start = rules.window_start_for(
+        decision=decision,
+        previous_close=previous_bounds[1],
+        today_close=today[1],
+    )
     momentum = await reader.momentum_rows(session, day=day, decision=decision)
     screener = await reader.screener_rows(session, day=day, decision=decision)
     pool = reader.pool_symbols(momentum, screener)
@@ -242,6 +247,13 @@ async def plan_labels(
     done = await reader.labeled_horizons(
         session, day=day, version=rules.STRATEGY_VERSION
     )
+    if not is_trading_session(MARKET, day):
+        # No session, so no signal can exist: a skip, not a refusal.
+        return [], {
+            "status": "skipped",
+            "reason": "not_trading_session",
+            "session_date": day.isoformat(),
+        }
     today = regular_session_bounds(MARKET, day)
     if today is None:
         return [], {"status": "refused", "reason": "calendar_unknown"}

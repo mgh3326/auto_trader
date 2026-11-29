@@ -1325,7 +1325,7 @@ ROB-888 주석도 같은 근거를 설명한다: 장후 KRX 종가는 overlay �
 - **가격 점수 A**: 판단 시각 이하에 받은 가장 최근 후보 행의 `change_rate`(%). 그 행이 없으면 스크리너의
   `change_rate`(전 거래일 기준)를 `screener_prior_day`로 쓴다. 둘 다 없으면 `no_price_score`로 진입 없음.
 - **이벤트 B**: 사건이 *그 판단 시각에 쓸 수 있을 때만* 사용한다. 조건(모두): 제공자 발표 시각이 직전 정규장
-  종가 초과 판단 시각 이하, 우리 최초 수신(`first_received_at`) 판단 시각 이하, 판단 시각 이후에 관측된
+  종가(판단 시각이 오늘 정규장 마감 이후면 오늘 마감) 초과 판단 시각 이하, 우리 최초 수신(`first_received_at`) 판단 시각 이하, 판단 시각 이후에 관측된
   정정(`market_event_revisions.observed_at > 판단`)이 없음. 원천은 두 개다. Benzinga 실적(`source='benzinga'`,
   `category='earnings'`, 발표 시각은 원문 시계를 뉴욕 시각으로 읽는 hk 7300 매핑; `dmh`·시각 없음은 제외),
   SEC 8-K Item 2.02(`source='sec'`, 접수 시각 `published_at`이 초 정밀도일 때만, 형식 8-K·8-K/A).

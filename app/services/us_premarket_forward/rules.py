@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import uuid
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
@@ -158,6 +159,52 @@ def signal_id(
     """Stable per (strategy version, decision time, symbol, arm) identifier."""
     key = f"{version}|{decision.astimezone(UTC).isoformat()}|{symbol}|{arm}"
     return uuid.uuid5(NAMESPACE, key)
+
+
+BENZINGA_BMO_KNOWN_AT = time(7, 0)
+BENZINGA_AMC_KNOWN_AT = time(16, 5)
+_CLOCK_RE = re.compile(r"^(\d{2}):(\d{2})(?::(\d{2}))?$")
+
+
+def benzinga_release_instant(event_date: date, raw_time: object) -> datetime | None:
+    """Release instant of a Benzinga earnings row, or None when not provable.
+
+    Vendored from the hk 7300 mapping (``research.us_earnings_gap.events``), which
+    the deployed image does not ship. ``bmo`` is 07:00 ET, ``amc`` 16:05 ET, a
+    clock reading (``16:00:00``) is read as America/New_York, ``dmh`` and anything
+    unreadable stay unknown. A test pins this to the hk 7300 function.
+    """
+    text = raw_time.strip().lower() if isinstance(raw_time, str) else ""
+    if not text:
+        return None
+    if text == "bmo":
+        return et_instant(event_date, BENZINGA_BMO_KNOWN_AT)
+    if text == "amc":
+        return et_instant(event_date, BENZINGA_AMC_KNOWN_AT)
+    if text == "dmh":
+        return None
+    match = _CLOCK_RE.match(text)
+    if match is None:
+        return None
+    hour, minute = int(match.group(1)), int(match.group(2))
+    second = int(match.group(3) or 0)
+    if hour > 23 or minute > 59 or second > 59:
+        return None
+    return et_instant(event_date, time(hour, minute, second))
+
+
+def window_start_for(
+    *, decision: datetime, previous_close: datetime, today_close: datetime | None
+) -> datetime:
+    """Start of the event window (window_start, decision].
+
+    That is the regular close immediately preceding the decision: today's close once
+    the decision is at or after it (the 16:05 ET post slot), else the previous
+    session's close.
+    """
+    if today_close is not None and decision >= today_close:
+        return today_close
+    return previous_close
 
 
 def segment_end(
@@ -337,6 +384,7 @@ def select_entry_bar(
         and b.start + timedelta(minutes=1) <= decision
         and b.start + timedelta(minutes=1) >= decision - ENTRY_MAX_BAR_AGE
         and b.retrieved_at <= decision
+        and b.close > 0
     ]
     if not eligible:
         return None
