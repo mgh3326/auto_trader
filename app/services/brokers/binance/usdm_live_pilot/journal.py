@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from typing import Any
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
@@ -15,7 +16,7 @@ class Journal:
         self.connection = connection
         self.fingerprint = fingerprint
 
-    async def events(self) -> dict[str, dict]:
+    async def events(self) -> dict[str, dict[str, Any]]:
         result = await self.connection.execute(
             text(
                 "SELECT event_key, details FROM review.binance_usdm_pilot_events "
@@ -25,7 +26,7 @@ class Journal:
         )
         return dict(result.tuples().all())
 
-    async def append(self, key: str, kind: str, details: dict) -> bool:
+    async def append(self, key: str, kind: str, details: dict[str, Any]) -> bool:
         result = await self.connection.execute(
             text(
                 "INSERT INTO review.binance_usdm_pilot_events "
@@ -52,7 +53,7 @@ class Journal:
 
 
 @asynccontextmanager
-async def open_journal(database_url: str, fingerprint: str) -> AsyncIterator[Journal]:
+async def open_journal(database_url: str, fingerprint: str) -> AsyncGenerator[Journal]:
     from sqlalchemy.pool import NullPool
 
     engine = create_async_engine(database_url, poolclass=NullPool, hide_parameters=True)
