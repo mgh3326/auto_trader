@@ -252,11 +252,13 @@ def _coin_market_cap_for(
 
 
 async def _fetch_coin_market_caps() -> tuple[dict[str, float] | None, str | None]:
-    """Coin market cap by base ticker from CoinScreener (fail-open).
+    """Coin market cap in USD by base ticker from CoinScreener (fail-open).
 
-    Returns ``(caps, None)`` on success (``caps`` may be empty) or
-    ``(None, reason)`` when the coin screener could not be read. The caller
-    records ``reason`` per row instead of writing 0.
+    CoinScreener ``MARKET_CAP_CALC`` is USD. This function does no FX: the unit a
+    surface stores is decided by :func:`_coin_market_caps_for_surface`.
+
+    Returns ``(caps, None)`` on success or ``(None, reason)`` when the coin screener
+    could not be read. The caller records ``reason`` per row instead of writing 0.
     """
     try:
         tvscreener = _import_tvscreener()
@@ -279,9 +281,6 @@ async def _fetch_coin_market_caps() -> tuple[dict[str, float] | None, str | None
     cap_column = "market_cap_calc" if "market_cap_calc" in df.columns else None
     if cap_column is None:
         return None, _COIN_MARKET_CAP_UNAVAILABLE_REASON
-    # CoinScreener MARKET_CAP_CALC is USD; the crypto ``market_cap`` field is KRW
-    # (CoinGecko is queried in KRW). Convert with the live USD/KRW mid rate, so the
-    # two sources never mix currencies (hk 7205 review). No rate -> unavailable.
     usd_caps: dict[str, float] = {}
     for name, cap in zip(df["name"], df[cap_column], strict=False):
         base = _coin_base_from_name(name)
@@ -295,6 +294,25 @@ async def _fetch_coin_market_caps() -> tuple[dict[str, float] | None, str | None
         # No usable cap at all means the field did not answer; only a non-empty
         # frame that simply lacks a base means "coin not in the universe" (hk 7205).
         return None, _COIN_MARKET_CAP_UNAVAILABLE_REASON
+    return usd_caps, None
+
+
+async def _coin_market_caps_for_surface(
+    usd_caps: dict[str, float] | None,
+    reason: str | None,
+    *,
+    pure_market_snapshot: bool,
+) -> tuple[dict[str, float] | None, str | None]:
+    """Coin market caps in the unit the surface stores (hk 7205 review round 3).
+
+    CoinScreener caps are USD. A snapshot row persists USD: the /invest ``$``
+    formatter reads it that way, and the snapshot path reads no FX. The
+    interactive screen returns KRW, the unit of the CoinGecko merge: USD times the
+    live USD/KRW mid rate, read once per screen. With no rate the caps are
+    unavailable, never a USD number under a KRW field.
+    """
+    if usd_caps is None or pure_market_snapshot:
+        return usd_caps, reason
     try:
         quote = await get_usd_krw_rate_details()
     except Exception as exc:  # noqa: BLE001 — no rate, no KRW cap (never a USD number)
@@ -323,9 +341,15 @@ async def _normalize_crypto_results(
     so persisted rows remain provider/account-state agnostic market data.
 
     ``coin_market_caps`` maps the Upbit base ticker to the CoinScreener market
-    cap (see :func:`_fetch_coin_market_caps`). When it is absent the row keeps
-    ``market_cap=None`` and a ``market_cap_reason`` — never 0.
+    cap in USD (see :func:`_fetch_coin_market_caps`). The persisted snapshot keeps
+    USD; the interactive screen converts to KRW here, once. When a cap is absent
+    the row keeps ``market_cap=None`` and a ``market_cap_reason`` — never 0.
     """
+    coin_market_caps, coin_market_cap_reason = await _coin_market_caps_for_surface(
+        coin_market_caps,
+        coin_market_cap_reason,
+        pure_market_snapshot=pure_market_snapshot,
+    )
     warnings: list[str] = []
     if min_market_cap is not None:
         warnings.append(
