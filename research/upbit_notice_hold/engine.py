@@ -112,15 +112,11 @@ def classify_notice_state(
         # Its risk label is usable only inside a declared complete interval.
         return "not_collected", None, None
 
-    known_by_identity: dict[tuple[str, str, str], Notice] = {}
+    known_by_identity: dict[tuple[str, str], Notice] = {}
     for event in notices:
-        if (
-            event.symbol != symbol
-            or _utc(event.provider_at) > decision
-            or _utc(event.available_at) > decision
-        ):
+        if _utc(event.provider_at) > decision or _utc(event.available_at) > decision:
             continue
-        identity = (event.source, event.source_event_id, event.symbol)
+        identity = (event.source, event.source_event_id)
         previous = known_by_identity.get(identity)
         if previous is None or (_utc(event.available_at), _utc(event.provider_at)) > (
             _utc(previous.available_at),
@@ -131,10 +127,10 @@ def classify_notice_state(
             previous is not None
             and (_utc(event.available_at), _utc(event.provider_at))
             == (_utc(previous.available_at), _utc(previous.provider_at))
-            and event.kind != previous.kind
+            and (event.kind, event.symbol) != (previous.kind, previous.symbol)
         ):
             raise ValueError("ambiguous notice revisions share the same effective time")
-    known = list(known_by_identity.values())
+    known = [event for event in known_by_identity.values() if event.symbol == symbol]
     known.sort(
         key=lambda item: (
             _utc(item.provider_at),
