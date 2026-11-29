@@ -58,6 +58,12 @@ The report records both the target and observed timing through the signal,
 send, broker, and journal fields. An unresolved entry or exit needs operator
 review. The runner only submits during the regular session.
 
+An unsettled competing sell can make the ORB exit fail with
+`sell_reservation_refused`. Run `alpaca_paper_reconcile_orders` for the
+competing sells, verify the exact ORB entry fill and remaining paper position,
+and close the remaining position by hand if needed. The runner leaves these
+competing holds for the evidence-based reconciler.
+
 To stop, press Ctrl-C. Inspect both deterministic IDs by broker GET and
 check the paper position, especially if the report shows an interrupted or
 uncertain leg. A committed claim keeps its ID after a restart. The runner never

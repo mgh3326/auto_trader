@@ -23,7 +23,6 @@ from app.services.brokers.alpaca.exceptions import (
     AlpacaPaperRequestError,
 )
 from app.services.orb_paper_order_ids import (
-    ORB_ORDER_ID_PATTERN,
     ORB_SYMBOLS,
     OrbLeg,
     orb_client_order_id,
@@ -321,7 +320,6 @@ class PaperOrders:
             AlpacaPaperLedgerService,
             OrbTerminalEntry,
         )
-        from app.services.alpaca_paper_submit_service import sell_fill_is_reflected
         from app.services.brokers.alpaca.schemas import OrderRequest
 
         cid = report["client_order_id"]
@@ -348,7 +346,6 @@ class PaperOrders:
         async with self.sessions() as db:
             ledger = AlpacaPaperLedgerService(db)
             position = None
-            filled_sells = []
             source_id = orb_client_order_id(start.date(), symbol, "entry")
             if leg == "exit":
                 if (
@@ -367,6 +364,8 @@ class PaperOrders:
                 await ledger.acquire_sell_reservation_lock(
                     account_mode="alpaca_paper", execution_symbol=symbol
                 )
+                # Row locks keep competing holds stable until the reservation
+                # computes availability. The runner never settles those holds.
                 competing = await ledger.list_open_sells(
                     account_mode="alpaca_paper",
                     execution_symbol=symbol,
@@ -377,27 +376,6 @@ class PaperOrders:
                         report["ledger_row_id"] = row.id
                         await db.rollback()
                         return await self.lookup(report, symbol=symbol, side=side)
-                    try:
-                        observed = await self.broker.get_order_by_client_order_id(
-                            row.client_order_id
-                        )
-                    except AlpacaPaperRequestError:
-                        continue  # the row remains locked and its hold remains counted
-                    if (
-                        observed is not None
-                        and observed.status == "filled"
-                        and observed.filled_avg_price is not None
-                        and observed.filled_avg_price.is_finite()
-                        and observed.filled_avg_price > 0
-                        and (observed.client_order_id, observed.symbol, observed.side)
-                        == (row.client_order_id, symbol, "sell")
-                        and getattr(row, "broker_order_id", None) in (None, observed.id)
-                        and (
-                            not re.fullmatch(ORB_ORDER_ID_PATTERN, row.client_order_id)
-                            or getattr(row, "broker_order_id", None) == observed.id
-                        )
-                    ):
-                        filled_sells.append((row, observed.model_dump(mode="json")))
                 position = await self.broker.get_position(symbol)
                 if (
                     position is None
@@ -406,20 +384,11 @@ class PaperOrders:
                     or position.qty_available is None
                     or not position.qty_available.is_finite()
                     or not position.qty.is_finite()
-                    or any(
-                        not sell_fill_is_reflected(
-                            row,
-                            observed,
-                            position_qty=position.qty,
-                            position_available=position.qty_available,
-                        )
-                        for row, observed in filled_sells
-                    )
                 ):
                     _pending(
                         report,
                         "position_unverified",
-                        "Confirm the ORB fill and reflected sellable paper position.",
+                        "Confirm the ORB entry fill and current sellable paper position.",
                     )
                     return None
             market = await self.broker.get_clock()
@@ -448,21 +417,6 @@ class PaperOrders:
                     and source_order is not None
                     and qty is not None
                 )
-                for row, observed in filled_sells:
-                    written = await ledger.record_status(
-                        row.client_order_id,
-                        observed,
-                        commit=False,
-                        return_write_result=True,
-                        expected_broker_order_id=getattr(row, "broker_order_id", None),
-                    )
-                    if not written.applied:
-                        _pending(
-                            report,
-                            "position_unverified",
-                            "Reconcile the competing sell before recovering the ORB exit.",
-                        )
-                        return None
                 claim = await ledger.reserve_sell_and_claim(
                     **claim_fields,
                     requested_qty=qty,
@@ -483,7 +437,7 @@ class PaperOrders:
                     _pending(
                         report,
                         "sell_reservation_refused",
-                        "Check the paper position and open sell reservations.",
+                        "Run alpaca_paper_reconcile_orders for competing sells, verify the paper position and source capacity, and close the remaining ORB paper position by hand if needed.",
                     )
                     return None
                 return await self.lookup(report, symbol=symbol, side=side)

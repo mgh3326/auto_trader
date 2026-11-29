@@ -742,69 +742,55 @@ async def test_late_start_has_unevaluated_signal_window(variant, ledger):
 
 
 @pytest.mark.asyncio
-async def test_unreflected_competing_sell_fill_blocks_exit(variant, ledger):
-    clock = Clock()
-    broker = SimulatedPaper(clock)
-    competing_id = "rob73-competing"
-    ledger.competing.append(
-        SimpleNamespace(
-            client_order_id=competing_id,
-            position_snapshot={
-                "snapshot_kind": "sell_claim_baseline",
-                "qty": "2",
-                "qty_available": "2",
-            },
-        )
-    )
-    broker.orders[competing_id] = Order(
-        id=BROKER_ID,
-        client_order_id=competing_id,
-        symbol="QQQ",
-        side="sell",
-        type="market",
-        time_in_force="day",
-        status="filled",
-        filled_qty=Decimal(2),
-        filled_avg_price=Decimal(100),
-    )
-    report = await simulate(variant, clock, 28, orders_for(broker, clock))
-    assert [request.side for _, request in broker.sent] == ["buy"]
-    assert report["exit"]["status"] == "position_unverified"
-
-
-@pytest.mark.asyncio
-async def test_reflected_competing_fill_releases_reservation_before_exit(
-    variant, ledger
+@pytest.mark.parametrize("baseline,position,count", [(5, 2, 1), (7, 4, 2)])
+async def test_orb_exit_preserves_all_unreconciled_competing_holds(
+    variant, ledger, baseline, position, count
 ):
     clock = Clock()
     broker = SimulatedPaper(clock)
-    competing_id = "rob73-competing"
-    ledger.competing.append(
-        SimpleNamespace(
-            client_order_id=competing_id,
-            requested_qty=Decimal(3),
-            broker_order_id=BROKER_ID,
-            position_snapshot={
-                "snapshot_kind": "sell_claim_baseline",
-                "qty": "5",
-                "qty_available": "5",
-            },
+    broker.get_position = AsyncMock(
+        return_value=SimpleNamespace(
+            symbol="QQQ",
+            side="long",
+            qty=Decimal(position),
+            qty_available=Decimal(position),
         )
     )
-    broker.orders[competing_id] = Order(
-        id=BROKER_ID,
-        client_order_id=competing_id,
-        symbol="QQQ",
-        side="sell",
-        type="market",
-        time_in_force="day",
-        status="filled",
-        filled_qty=Decimal(3),
-        filled_avg_price=Decimal(100),
-    )
-    await simulate(variant, clock, 28, orders_for(broker, clock))
-    assert [request.side for _, request in broker.sent] == ["buy", "sell"]
-    assert ledger.events[-2:] == [("staged", False), "reserve"]
+    for index in range(count):
+        competing_id = f"rob73-competing-{index}"
+        ledger.competing.append(
+            SimpleNamespace(
+                client_order_id=competing_id,
+                requested_qty=Decimal(3),
+                broker_order_id=BROKER_ID,
+                lifecycle_state="submitted",
+                position_snapshot={
+                    "snapshot_kind": "sell_claim_baseline",
+                    "qty": str(baseline),
+                    "qty_available": str(baseline),
+                },
+            )
+        )
+        broker.orders[competing_id] = Order(
+            id=BROKER_ID,
+            client_order_id=competing_id,
+            symbol="QQQ",
+            side="sell",
+            type="market",
+            time_in_force="day",
+            status="filled",
+            filled_qty=Decimal(3),
+            filled_avg_price=Decimal(100),
+        )
+
+    report = await simulate(variant, clock, 28, orders_for(broker, clock))
+    assert [request.side for _, request in broker.sent] == ["buy"]
+    assert len(ledger.competing) == count
+    assert all(row.lifecycle_state == "submitted" for row in ledger.competing)
+    assert not any(row.client_order_id in broker.lookups for row in ledger.competing)
+    assert ledger.events == ["lock", ("open", True), "reserve"]
+    assert report["exit"]["status"] == "sell_reservation_refused"
+    assert "alpaca_paper_reconcile_orders" in report["exit"]["next_check"]
 
 
 @pytest.mark.asyncio
