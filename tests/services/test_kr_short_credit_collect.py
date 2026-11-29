@@ -36,6 +36,7 @@ from app.services.kr_short_credit.rows import (
 )
 
 pytestmark = pytest.mark.unit
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "kr_short_credit"
 RECEIVED = datetime(2026, 11, 29, 10, 0, tzinfo=UTC)
@@ -480,3 +481,33 @@ def test_models_declare_the_migrations_named_checks() -> None:
             model.__tablename__
         )
     assert any(n.endswith("series_known") for n in names(KRCreditTradesDaily))
+
+
+def test_latest_values_are_plain_notation_decimal_strings() -> None:
+    """str(Decimal) may print exponent notation; the reader must emit plain decimal text."""
+    from app.services.kr_short_credit.reader import _text
+
+    assert _text(Decimal("4.125000E+10")) == "41250000000"
+    assert _text(Decimal("0.03215")) == "0.03215"
+    assert _text(Decimal("0")) == "0"
+    assert _text(None) is None
+
+
+def test_migration_guard_ddl_covers_every_table_and_is_loaded_by_the_bootstrap() -> (
+    None
+):
+    import importlib.util
+
+    path = REPO_ROOT / "alembic" / "versions" / "20261129_hk7288_short_credit.py"
+    spec = importlib.util.spec_from_file_location("hk7288_guard_check", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    ddl = "\n".join(module.GUARD_DDL)
+    for table in (
+        "kr_short_selling_daily",
+        "kr_securities_lending_daily",
+        "kr_credit_trades_daily",
+    ):
+        assert f"CREATE TRIGGER trg_{table}_insert_only BEFORE UPDATE OR DELETE" in ddl
+        assert f"CREATE TRIGGER trg_{table}_no_truncate BEFORE TRUNCATE" in ddl

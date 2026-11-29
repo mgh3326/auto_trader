@@ -23,6 +23,34 @@ _TABLES = (
 )
 
 
+def _guard_ddl() -> tuple[str, ...]:
+    """Insert-only guard: one function, then per-table row and truncate triggers."""
+    statements = [
+        """CREATE OR REPLACE FUNCTION public.kr_short_credit_reject_mutation()
+        RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            RAISE EXCEPTION '% is insert-only', TG_TABLE_NAME
+                USING ERRCODE = 'restrict_violation';
+        END
+        $$"""
+    ]
+    for table in _TABLES:
+        statements.append(f"DROP TRIGGER IF EXISTS trg_{table}_insert_only ON {table}")
+        statements.append(
+            f"CREATE TRIGGER trg_{table}_insert_only BEFORE UPDATE OR DELETE ON {table} "
+            "FOR EACH ROW EXECUTE FUNCTION public.kr_short_credit_reject_mutation()"
+        )
+        statements.append(f"DROP TRIGGER IF EXISTS trg_{table}_no_truncate ON {table}")
+        statements.append(
+            f"CREATE TRIGGER trg_{table}_no_truncate BEFORE TRUNCATE ON {table} "
+            "FOR EACH STATEMENT EXECUTE FUNCTION public.kr_short_credit_reject_mutation()"
+        )
+    return tuple(statements)
+
+
+GUARD_DDL: tuple[str, ...] = _guard_ddl()
+
+
 def upgrade() -> None:
     op.create_table(
         "kr_short_selling_daily",
@@ -84,26 +112,8 @@ def upgrade() -> None:
         ),
     )
     # expand-contract: contract-step 7288
-    op.execute(
-        """CREATE OR REPLACE FUNCTION public.kr_short_credit_reject_mutation()
-        RETURNS trigger LANGUAGE plpgsql AS $$
-        BEGIN
-            RAISE EXCEPTION '% is insert-only', TG_TABLE_NAME
-                USING ERRCODE = 'restrict_violation';
-        END
-        $$"""
-    )
-    for table in _TABLES:
-        # expand-contract: contract-step 7288
-        op.execute(
-            f"CREATE TRIGGER trg_{table}_insert_only BEFORE UPDATE OR DELETE ON {table} "
-            "FOR EACH ROW EXECUTE FUNCTION public.kr_short_credit_reject_mutation()"
-        )
-        # expand-contract: contract-step 7288
-        op.execute(
-            f"CREATE TRIGGER trg_{table}_no_truncate BEFORE TRUNCATE ON {table} "
-            "FOR EACH STATEMENT EXECUTE FUNCTION public.kr_short_credit_reject_mutation()"
-        )
+    for statement in GUARD_DDL:
+        op.execute(statement)
     # Stage-4 role may not exist in development or CI databases.
     # expand-contract: contract-step 7288
     op.execute(

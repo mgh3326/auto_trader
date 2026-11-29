@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, datetime
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import select
@@ -67,7 +68,12 @@ _VALUE_COLUMNS: dict[str, tuple[str, ...]] = {
 
 
 def _text(value: Any) -> str | None:
-    return None if value is None else str(value)
+    """Plain-notation text of an exact decimal; the Decimal's own str() may use exponents."""
+    if value is None:
+        return None
+    if isinstance(value, Decimal):
+        return format(value.normalize(), "f")
+    return str(value)
 
 
 def _latest(

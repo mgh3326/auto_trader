@@ -3101,6 +3101,25 @@ def _hk6409_backfill_ddl() -> tuple[str, ...]:
 _DDL_STATEMENTS = _DDL_STATEMENTS + _hk6409_backfill_ddl()
 
 
+def _hk7288_short_credit_ddl() -> tuple[str, ...]:
+    """hk 7288 insert-only guard DDL, read from the production migration (one source)."""
+    import importlib.util
+    from pathlib import Path
+
+    path = (
+        Path(__file__).resolve().parents[1]
+        / "alembic/versions/20261129_hk7288_short_credit.py"
+    )
+    spec = importlib.util.spec_from_file_location("hk7288_short_credit_migration", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.GUARD_DDL
+
+
+_DDL_STATEMENTS = _DDL_STATEMENTS + _hk7288_short_credit_ddl()
+
+
 def _hk7119_loss_freeze_ddl() -> tuple[str, ...]:
     """hk 7119 kill-row DDL, read from the production migration (one source)."""
     import importlib.util
