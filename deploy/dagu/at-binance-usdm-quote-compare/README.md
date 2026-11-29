@@ -11,5 +11,6 @@ active. Use `--once` for an on-demand row. Output is append-only JSONL under
 The collector requires `BINANCE_USDM_QUOTE_COMPARE_ENABLED=true` exactly.
 
 The Dagu copy creates `/root/at-run/records/binance_usdm_quote_compare` on the
-host and bind-mounts it at the same container path, so rows survive the
-container's `--rm` cleanup.
+host for UID/GID 10001, then bind-mounts it at the API image's writable
+`/app/tmp` path. The collector runs as a module from `/app`, and rows survive
+the container's `--rm` cleanup.
