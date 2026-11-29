@@ -341,6 +341,9 @@ class Settings(BaseSettings):
     # regression statically detectable; it is not a structural impossibility
     # proof, since the account number exists in the deployment env file.
     kiwoom_live_marketdata_enabled: bool = False
+    dbsec_marketdata_enabled: str = ""
+    dbsec_app_key: SecretStr | None = None
+    dbsec_app_secret: SecretStr | None = None
     kiwoom_live_app_key: str | None = None
     kiwoom_live_app_secret: str | None = None
     kiwoom_live_base_url: str = "https://api.kiwoom.com"

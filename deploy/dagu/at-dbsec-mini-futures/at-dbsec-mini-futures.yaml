@@ -1,0 +1,16 @@
+# Unregistered manual copy. Select the session and vendor-listed contract code.
+description: "DB Securities mini KOSPI200 futures research capture"
+max_active_runs: 1
+params:
+  - SESSION: day
+  - SYMBOL: ""
+  - DURATION: "30"
+  - COMMIT: "false"
+steps:
+  - name: collect
+    run: |
+      set -- --session "${SESSION}" --symbol "${SYMBOL}" --seconds "${DURATION}"
+      if [ "${COMMIT}" = "true" ]; then
+        set -- "$@" --commit
+      fi
+      exec python -m scripts.collect_dbsec_mini_futures "$@"
