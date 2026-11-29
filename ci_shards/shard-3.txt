@@ -216,6 +216,9 @@ tests/services/brokers/binance/usdm_income/test_collector.py
 tests/services/brokers/binance/usdm_income/test_db.py
 tests/services/brokers/binance/usdm_income/test_migration_shape.py
 tests/services/brokers/binance/usdm_income/test_store.py
+tests/services/brokers/binance/usdm_live_pilot/test_usdm_live_pilot_readiness.py
+tests/services/brokers/binance/usdm_live_pilot/test_usdm_live_pilot_review_regressions.py
+tests/services/brokers/binance/usdm_live_pilot/test_usdm_live_pilot_runner.py
 tests/services/brokers/dbsec/test_market_data.py
 tests/services/brokers/dbsec/test_review_regressions.py
 tests/services/brokers/kis/test_circuit_breaker.py
