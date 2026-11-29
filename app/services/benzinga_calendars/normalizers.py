@@ -579,33 +579,51 @@ def _normalize_economics(
 def _normalize_short_interest(
     row: dict[str, Any], *, first_received_at: datetime, fetched_at: datetime
 ) -> NormalizedRow | None:
-    event_date = _parse_iso_date(row.get("recordDate"))
-    if event_date is None:
+    """Short-interest record keyed by ``(symbol, settlementDate)`` (hk 7289).
+
+    ``recordDate`` is the publication date (about seven business days after the
+    settlement date, verified 2026-11-29). It is stored as a date-only
+    publication fact and is the partition day, so availability is the end of
+    that day in America/New_York. ``settlementDate`` is the key and the value
+    period. ``exchangeReceiptDate`` stays in the raw payload. A row without a
+    settlement date is refused rather than keyed by its record date, because
+    that would silently change the identity of the record.
+    """
+    record_date = _parse_iso_date(row.get("recordDate"))
+    if record_date is None:
         raise ValueError("benzinga short-interest row missing a valid recordDate")
+    settlement_date = _parse_iso_date(row.get("settlementDate"))
+    if settlement_date is None:
+        raise ValueError("benzinga short-interest row missing a valid settlementDate")
     symbol = _row_symbol(row, key="symbol")
     if symbol is None:
         raise ValueError("benzinga short-interest row missing symbol")
+    period = settlement_date.isoformat()
 
     event = _base_event(
         category="short_interest",
         row=row,
-        source_event_id=_event_id(
-            "short_interest", row, f"{symbol}:{event_date.isoformat()}"
-        ),
-        event_date=event_date,
+        source_event_id=f"benzinga:short_interest:{symbol}:{period}",
+        event_date=record_date,
         symbol=symbol,
         company_name=_text(row.get("company")),
-        title=f"{symbol} short interest",
+        title=f"{symbol} short interest (settlement {period})",
         status="released",
         first_received_at=first_received_at,
         fetched_at=fetched_at,
     )
+    event["published_date"] = record_date
+    event["published_precision"] = "date"
 
     values: list[dict[str, Any]] = []
     for metric, key, unit in (
         ("short_interest", "totalShortInterest", "shares"),
-        ("days_to_cover", "daysToCover", None),
+        ("days_to_cover", "daysToCover", "days"),
         ("short_percent_of_float", "shortPercentOfFloat", "%"),
+        ("short_interest_change_pct_mom", "percentChangeMoMo", "%"),
+        ("shares_float", "sharesFloat", "shares"),
+        ("average_daily_volume", "averageDailyVolume", "shares"),
+        ("shares_outstanding", "sharesOutstanding", "shares"),
     ):
         number = _decimal(row.get(key))
         if number is None:
@@ -613,7 +631,7 @@ def _normalize_short_interest(
         values.append(
             {
                 "metric_name": metric,
-                "period": event_date.isoformat(),
+                "period": period,
                 "actual": number,
                 "unit": unit,
             }
@@ -623,7 +641,7 @@ def _normalize_short_interest(
         values.append(
             {
                 "metric_name": "short_interest_prior_month",
-                "period": event_date.isoformat(),
+                "period": period,
                 "previous": prior,
                 "unit": "shares",
             }
