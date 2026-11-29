@@ -14,6 +14,8 @@ from decimal import Decimal
 from typing import Any
 
 from app.services.alpaca_paper_crypto_fee_evidence import (
+    REASON_COVERAGE,
+    REASON_FILL_SET,
     REASON_UNATTRIBUTABLE,
     FeeLeg,
     FeeMatch,
@@ -76,10 +78,13 @@ class AlpacaPaperCryptoFeeBackfill:
         orders = await self._candidates(client_order_id, batch_size)
         items: list[dict[str, Any]] = []
         if orders:
+            requested_since = min(order.opened_on for order in orders) - timedelta(
+                days=1
+            )
             # A feed failure raises here, before any write.
             feeds = await read_crypto_fee_feeds(
                 self._broker,
-                since=min(order.opened_on for order in orders) - timedelta(days=1),
+                since=requested_since,
                 max_pages=max_pages,
             )
             shared = Counter(order.broker_order_id for order in orders)
@@ -106,6 +111,12 @@ class AlpacaPaperCryptoFeeBackfill:
                             read_since=feeds.since,
                             today=today,
                         )
+                        if (
+                            feeds.since > requested_since
+                            and order.opened_on < feeds.since
+                            and match.reason == REASON_FILL_SET
+                        ):
+                            match = FeeMatch(reason=REASON_COVERAGE)
                     item.update(_describe(match))
                     if commit:
                         item["write"] = await self._write(order, match)

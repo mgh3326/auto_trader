@@ -109,15 +109,30 @@ non-trade 필드). 어떤 주문도 보내거나 바꾸지 않으며 청산 크�
   수수료가 없을 때만 쓴다(`booked`/`already_booked`/`booked_fee_kept`/`stale_snapshot`).
   `record_crypto_fee_pending` 은 `fee_evidence_reason` 한 열만 쓴다. 🔴 기록된 수수료는 어떤 쓰기도 덮어쓰거나
   지우지 않는다. `reconciled_at` 은 쓰지 않는다. 대상은 `record_kind` `execution`/`reconcile` 행이다.
-- **백필 전진**: 후보 = 수수료 없는 종결 체결 행 전부를 `id` keyset 으로 모두 훑는다. 풀리지 않는 주문은 사유만
-  남기고 다음으로 간다. 한 행의 쓰기 실패는 롤백 후 계속한다. 같은 브로커 주문번호의 후보 둘은 둘 다
-  `fee_activity_unattributable`. 피드를 원하는 날짜까지 읽지 못하면(페이지 상한 100) 아무것도 쓰지 않고 실패한다.
+- **백필 전진**: 후보 = 수수료 없는 종결 체결 행 중 닫힌 사유가 없는 행을 `id` keyset 으로 모두 훑는다.
+  풀리지 않는 주문은 사유만 남기고 다음으로 간다. 한 행의 쓰기 실패는 롤백 후 계속한다. 같은 브로커
+  주문번호의 후보 둘은 둘 다 `fee_activity_unattributable`. `fee_pending_eod`와
+  `fee_fill_set_incomplete`는 재조회 대상이고, `broker_order_id_missing`, `fee_currency_ambiguous`,
+  `fee_activity_unattributable`, `fee_activity_missing`, `fee_activity_unreadable`,
+  `fee_activity_coverage_incomplete`, `fee_exceeds_filled_quantity`는 닫힌 결과로 후보·피드 시작 범위에서
+  제외하며, 수수료 없이 사유를 보존한다. 수수료 피드가 페이지 상한
+  100에 닿으면 완전히 읽은 가장 오래된 날짜 다음 날을 covered start 로 반환한다. FILL의 날짜 경계뿐 아니라
+  CFEE/FEE의 7일 게시 여유도 covered start 에 반영한다. covered start 보다 오래된 체결은 백필이
+  `fee_activity_coverage_incomplete`로 미기록 처리하며, 그 닫힌 사유는 다음 실행의 피드 시작점을 고정하지
+  않는다. covered start 와 관계없는 `fee_fill_set_incomplete`는 피드/체결 증거가 늦게 도착할 수 있어 재조회한다.
+  경계를 정할 수 없는 날짜가 상한 페이지에 있거나 페이지 토큰을 잃으면 기존처럼 실패하며 아무것도 쓰지 않는다.
 - **전략 에피소드**: `refresh-fees` 는 **closed** Alpaca crypto 진입만 처리한다(수수료는 청산 뒤에 게시된다).
   leg 별 수수료를 journal meta 에 한 번만 기록하고(`record_fee_evidence`), 모든 leg 의 수수료가 기록되고 매도
   합계가 진입의 `net_received_qty` 와 정확히 같을 때만 `net_pnl = Σ(수량×가격 − USD 수수료) − 진입 체결수량×가격`
   을 한 번 기록한다(`record_net_pnl`). 아니면 `net_pnl` 없이 `fee_unbooked`·`exit_leg_unresolved`·
   `fill_evidence_missing`·`fee_fill_mismatch`·`round_trip_incomplete` 중 하나다. 재실행은 기록된 수수료·순손익을
-  다시 쓰지 않고, `close-due` 는 이 meta 키를 쓰지 않는다. gross `realized_pnl`·상태·수량은 불변이다.
+  다시 쓰지 않고, `fee_pending_eod`인 leg만 다시 읽는다. CFEE가 일 종료 뒤 게시되는 지연을 고려한 대기 기간은
+  기존 `PENDING_FEE_DAYS = 2`일이다. UTC 체결일 D 뒤 D+2까지 기다린 후(D+3부터) `fee_activity_missing`을
+  닫힌 사유로 보존하고, `fee_activity_unattributable` 등 다른 닫힌 fee 사유도 다시 읽지
+  않는다. `fee_fill_set_incomplete`는 증거 지연일 수 있어 다시 읽는다. 이미 fee 가 기록된 leg 는 절대 바꾸지
+  않는다. `close-due` 는 이 meta 키를 쓰지 않는다.
+  gross `realized_pnl`·상태·수량은 불변이다. `status` 는 `rejected`/`canceled` 진입을 `episode_open` 대신
+  `episode_not_filled`로 표시한다.
 
 **Alpaca paper 프리·애프터 모의 제출 — `extended_hours` (hk 6497)**: `alpaca_paper_preview_order`와
 `alpaca_paper_submit_order`는 선택 인자 `extended_hours: bool = False`를 받는다. 기본값은 기존 요청 본문·

@@ -7,7 +7,7 @@ No database: the real ledger writes run in CI
 from __future__ import annotations
 
 import json
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,11 +22,11 @@ from app.services.alpaca_paper_crypto_fee_backfill import (
     AlpacaPaperCryptoFeeBackfill,
 )
 from app.services.alpaca_paper_crypto_fee_feeds import (
-    FeeFeedIncomplete,
     read_crypto_fee_feeds,
 )
 from app.services.alpaca_paper_ledger_service import (
     CRYPTO_FEE_PENDING_REASONS,
+    CRYPTO_FEE_RETIRED_REASONS,
     AlpacaPaperLedgerService,
 )
 from app.services.brokers.alpaca.config import AlpacaPaperSettings
@@ -123,10 +123,55 @@ async def test_an_undated_row_does_not_end_the_read_early():
 
 
 @pytest.mark.asyncio
-async def test_a_feed_that_cannot_reach_the_date_raises():
+async def test_a_page_limited_feed_returns_its_fully_covered_range():
     feed = Feed(fills=many_fills(200, "2026-11-28"))
-    with pytest.raises(FeeFeedIncomplete):
-        await read_crypto_fee_feeds(feed, since=date(2026, 11, 27), max_pages=1)
+    feeds = await read_crypto_fee_feeds(feed, since=date(2026, 11, 27), max_pages=1)
+    assert len(feeds.fills) == 100
+    assert feeds.since == date(2026, 11, 29)
+
+
+@pytest.mark.asyncio
+async def test_backfill_completes_after_more_than_ten_thousand_newer_fills():
+    later = [
+        fill(
+            id=f"later-{index}",
+            order_id=f"later-order-{index}",
+            symbol="ETH/USD",
+            side="sell",
+            transaction_time=(date(2026, 11, 29) - timedelta(days=index)).isoformat()
+            + "T10:00:00Z",
+        )
+        for index in range(10_000)
+    ]
+    old = ledger_row(
+        1,
+        broker_order_id="old-order",
+        created_at=datetime(1990, 1, 1, tzinfo=UTC),
+        submitted_at=datetime(1990, 1, 1, tzinfo=UTC),
+    )
+    current = ledger_row(2)
+    ledger = Ledger(old, current)
+    broker = Feed(fills=[later[0], fill(), *later[1:]], cfee=[fee()])
+
+    report = await AlpacaPaperCryptoFeeBackfill(ledger, broker).run(
+        commit=True, today=TODAY
+    )
+
+    assert [
+        (item["ledger_id"], item["reason"], item["write"]) for item in report["items"]
+    ] == [
+        (1, "fee_activity_coverage_incomplete", "pending_recorded"),
+        (2, None, "booked"),
+    ]
+    assert ledger.rows[1].fee_amount is None
+    assert ledger.rows[1].fee_evidence_reason == "fee_activity_coverage_incomplete"
+    assert ledger.rows[2].fee_amount == Decimal("0.000001751")
+    assert len([call for call in broker.calls if call[0] == "FILL"]) == 100
+    rerun = await AlpacaPaperCryptoFeeBackfill(ledger, broker).run(
+        commit=True, today=TODAY
+    )
+    assert rerun == {"dry_run": False, "count": 0, "items": []}
+    assert ledger.rows[1].fee_evidence_reason == "fee_activity_coverage_incomplete"
 
 
 class DocumentedTransport:
@@ -196,6 +241,7 @@ class Ledger:
             for key, row in sorted(self.rows.items())
             if key > after_id
             and row.fee_amount is None
+            and row.fee_evidence_reason not in CRYPTO_FEE_RETIRED_REASONS
             and client_order_id in {None, row.client_order_id}
         ][:limit]
 
@@ -252,7 +298,7 @@ async def test_a_second_pass_is_idempotent():
     await service.run(commit=True, today=TODAY)
     booked = vars(ledger.rows[3]).copy()
     second = await service.run(commit=True, today=TODAY)
-    assert [i["ledger_id"] for i in second["items"]] == [1, 2]
+    assert [i["ledger_id"] for i in second["items"]] == [2]
     assert {i["write"] for i in second["items"]} == {"unchanged"}
     assert vars(ledger.rows[3]) == booked
 
@@ -457,6 +503,20 @@ async def test_fee_writes_are_crypto_account_only_with_closed_reasons():
             1, broker_order_id="b", filled_qty=Decimal("1"), reason="free text"
         )
     db.execute.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_retired_fee_reasons_are_excluded_from_candidate_query():
+    db = AsyncMock()
+    db.execute.return_value = MagicMock(
+        scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[])))
+    )
+
+    await _crypto_service(db).list_crypto_fee_candidates()
+
+    sql = _compiled(db.execute.call_args.args[0])
+    assert "fee_evidence_reason IS NULL" in sql
+    assert "fee_evidence_reason NOT IN" in sql
 
 
 def test_every_written_reason_is_allowed_by_the_model_and_the_migration():

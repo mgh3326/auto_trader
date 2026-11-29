@@ -78,6 +78,17 @@ REASON_MISSING = "fee_activity_missing"
 REASON_UNREADABLE = "fee_activity_unreadable"
 REASON_COVERAGE = "fee_activity_coverage_incomplete"
 REASON_EXCEEDS = "fee_exceeds_filled_quantity"
+RETIRED_FEE_REASONS = frozenset(
+    {
+        REASON_NO_ORDER,
+        REASON_CURRENCY,
+        REASON_UNATTRIBUTABLE,
+        REASON_MISSING,
+        REASON_UNREADABLE,
+        REASON_COVERAGE,
+        REASON_EXCEEDS,
+    }
+)
 
 _PRECISION = 80
 _ZERO = Decimal("0")

@@ -190,6 +190,39 @@ async def test_a_later_pass_never_resets_a_booked_fee():
 
 
 @pytest.mark.asyncio
+async def test_a_retired_episode_does_not_pin_the_fee_feed_start():
+    old_entry = leg(
+        "old-entry",
+        "buy",
+        "old-buy",
+        "0.0007",
+        "64000",
+        episode_id="old-episode",
+        exit_due_at=datetime(2020, 1, 1, tzinfo=UTC),
+        meta={
+            "filled_qty": "0.0007",
+            "horizon": 3,
+            "fee_evidence_reason": "fee_activity_missing",
+        },
+    )
+    old_exit = leg(
+        "old-exit",
+        "sell",
+        "old-sell",
+        "0.0007",
+        "65000",
+        episode_id="old-episode",
+        meta={"filled_qty": "0.0007", "fee_evidence_reason": "fee_activity_missing"},
+    )
+    journal = Journal(old_entry, old_exit, *episode().rows.values())
+    account = Account()
+
+    await refresh(journal, account)
+
+    assert account.reads == [date(2026, 11, 26)]
+
+
+@pytest.mark.asyncio
 async def test_dry_run_reports_without_writing():
     journal = episode()
     before = snapshot(journal)
@@ -325,6 +358,12 @@ def test_cli_status_exposes_net_pnl_only_for_alpaca_entries():
         "net_pnl": None,
         "net_pnl_reason": "fee_refresh_pending",
     }
+    for status in ("rejected", "canceled"):
+        terminal = leg("entry", "buy", "b", "1", "1", status=status)
+        assert _net_pnl_fields(terminal) == {
+            "net_pnl": None,
+            "net_pnl_reason": "episode_not_filled",
+        }
     closed.meta["net_pnl"] = "1.5"
     assert _net_pnl_fields(closed) == {"net_pnl": "1.5", "net_pnl_reason": None}
     assert _net_pnl_fields(leg("exit", "sell", "b", "1", "1")) == {}

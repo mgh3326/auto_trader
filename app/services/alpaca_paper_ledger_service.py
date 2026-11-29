@@ -41,6 +41,7 @@ from app.services.alpaca_paper_crypto_fee_evidence import (
     REASON_PENDING,
     REASON_UNATTRIBUTABLE,
     REASON_UNREADABLE,
+    RETIRED_FEE_REASONS,
     base_asset,
 )
 
@@ -118,6 +119,7 @@ CRYPTO_FEE_PENDING_REASONS = frozenset(
         REASON_EXCEEDS,
     }
 )
+CRYPTO_FEE_RETIRED_REASONS = RETIRED_FEE_REASONS
 
 # ROB-954: retrospective-terminal outcomes. ``terminalized_at`` is stamped only
 # on the first transition from outside this set into it. Downstream terminal to
@@ -608,6 +610,12 @@ class AlpacaPaperLedgerService:
             AlpacaPaperOrderLedger.order_status.in_(CRYPTO_FEE_ORDER_STATUSES),
             AlpacaPaperOrderLedger.filled_qty > 0,
             AlpacaPaperOrderLedger.fee_amount.is_(None),
+            or_(
+                AlpacaPaperOrderLedger.fee_evidence_reason.is_(None),
+                AlpacaPaperOrderLedger.fee_evidence_reason.notin_(
+                    CRYPTO_FEE_RETIRED_REASONS
+                ),
+            ),
             AlpacaPaperOrderLedger.id > after_id,
         ]
         if client_order_id is not None:
