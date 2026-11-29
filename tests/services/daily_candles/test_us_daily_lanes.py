@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import asyncio
 import threading
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
 import pandas as pd
 import pytest
 from sqlalchemy.exc import OperationalError
 
+import app.services.daily_candles.sync_service as sync_service_module
 from app.core.config import DEFAULT_KIS_API_RATE_LIMITS
 from app.services.brokers.toss.rate_limiter import _BASE_LIMITS, TossApiGroup
 from app.services.daily_candles.repository import MarketKey
@@ -62,6 +63,88 @@ class _LimiterSpy:
 
 def _target(symbol: str) -> SyncTarget:
     return SyncTarget(MarketKey.US, symbol, "NASD")
+
+
+@pytest.mark.asyncio
+async def test_queued_us_fetch_is_stamped_after_lane_wait_and_can_confirm(
+    monkeypatch,
+) -> None:
+    close = datetime(2026, 11, 20, 21, tzinfo=UTC)
+    now = close - timedelta(seconds=1)
+    _Clock.current = now
+    monkeypatch.setattr(sync_service_module, "datetime", _Clock)
+    queued, release = asyncio.Event(), asyncio.Event()
+    observed: list[datetime] = []
+
+    class WaitingLimiter:
+        async def acquire(self):
+            queued.set()
+            await release.wait()
+
+    async def fetcher(_target, _n):
+        observed.append(_Clock.current)
+        return _frame("QUEUED")
+
+    repo = _Repo()
+    service = _service(
+        repo, [UsDailyLane("kis", "kis", fetcher, 1, 1, WaitingLimiter())]
+    )
+    task = asyncio.create_task(
+        service._fetch_us_target(
+            _target("QUEUED"), 0, service._us_lanes(), 1, None, None
+        )
+    )
+    await queued.wait()
+    _Clock.current = close + timedelta(seconds=1)
+    release.set()
+    _target_result, rows, _fallback, error = await task
+
+    assert error is None
+    assert observed == [close + timedelta(seconds=1)]
+    assert rows[0].fetch_started_at == close + timedelta(seconds=1)
+
+
+@pytest.mark.asyncio
+async def test_us_fetch_started_before_close_keeps_pre_close_stamp_until_write(
+    monkeypatch,
+) -> None:
+    close = datetime(2026, 11, 20, 21, tzinfo=UTC)
+    _Clock.current = close - timedelta(seconds=1)
+    monkeypatch.setattr(sync_service_module, "datetime", _Clock)
+    fetched, release_write = asyncio.Event(), asyncio.Event()
+    persisted = []
+
+    async def fetcher(_target, _n):
+        fetched.set()
+        return _frame("EARLY")
+
+    async def write(rows):
+        await release_write.wait()
+        persisted.extend(rows)
+        return len(rows)
+
+    repo = _Repo(write=write)
+    service = _service(repo, [UsDailyLane("kis", "kis", fetcher, 1, 1)])
+    sync = asyncio.create_task(
+        service._sync_us_universe(targets=[_target("EARLY")], horizon_bars=1)
+    )
+    await fetched.wait()
+    _Clock.current = close + timedelta(seconds=1)
+    release_write.set()
+    result = await sync
+
+    assert result["rows_upserted"] == 1
+    assert persisted[0].fetch_started_at == close - timedelta(seconds=1)
+    assert persisted[0].fetch_started_at < close
+
+
+class _Clock(datetime):
+    current = datetime(2026, 11, 20, 20, 59, 59, tzinfo=UTC)
+
+    @classmethod
+    def now(cls, tz=None):
+        assert tz is UTC
+        return cls.current
 
 
 def _service(
