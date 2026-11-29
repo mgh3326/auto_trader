@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -72,6 +73,10 @@ class Journal:
     async def list_orders(self, *, venue, account_ref=None):
         return list(self.rows.values())
 
+    @asynccontextmanager
+    async def account_lock(self, **kwargs):
+        yield
+
     def _apply(self, cid, merged):
         if merged is not None:
             self.rows[cid].meta = merged
@@ -100,6 +105,9 @@ class Account:
     async def fee_feeds(self, since):
         self.reads.append(since)
         return FeeFeeds(since, tuple(self.fills), tuple(self.activities))
+
+    async def aclose(self):
+        pass
 
 
 def episode() -> Journal:
@@ -312,6 +320,42 @@ async def test_one_failing_episode_does_not_stop_the_next():
 
 
 @pytest.mark.asyncio
+async def test_malformed_fill_is_closed_with_safe_episode_and_activity_identity():
+    from app.services.brokers.alpaca.service import _parse_fill_activity
+
+    malformed_row = {
+        "activity_type": "FILL",
+        "cum_qty": "0.0007",
+        "id": "20261128100000000::00000000-0000-4000-8000-000000000002",
+        "leaves_qty": "0",
+        "price": "64000",
+        "qty": "",
+        "side": "buy",
+        "symbol": "BTC/USD",
+        "transaction_time": "2026-11-28T10:00:00.000Z",
+        "order_id": "synthetic-btc-buy",
+        "type": "fill",
+        "order_status": "filled",
+        "private_payload_marker": "must-not-be-returned",
+    }
+    malformed_fill = _parse_fill_activity(malformed_row)
+
+    (result,) = (await refresh(episode(), Account(fills=(malformed_fill, FILLS[1]))))[
+        "orders"
+    ]
+
+    assert result["status"] == "net_pnl_unknown"
+    assert result["episode_id"] == "episode-1"
+    assert result["net_pnl_reason"] == "fee_unbooked"
+    buy_leg = result["legs"][0]
+    assert buy_leg["reason"] == "fee_fill_set_incomplete"
+    assert buy_leg["activity_type"] == "FILL"
+    assert buy_leg["activity_id"] == malformed_row["id"]
+    assert "private_payload_marker" not in str(result)
+    assert "paper-account" not in str(result)
+
+
+@pytest.mark.asyncio
 async def test_open_episodes_other_venues_and_missing_gates_are_refused(monkeypatch):
     journal = episode()
     journal.rows["entry"].status = "filled"
@@ -422,3 +466,41 @@ async def test_cli_refresh_fees_needs_no_asof_but_other_commands_still_do(
     )
     with pytest.raises(ValueError, match="Alpaca paper crypto only"):
         await cli.execute(wrong_venue)
+
+
+@pytest.mark.asyncio
+async def test_cli_read_only_refresh_dry_run_needs_no_confirm(monkeypatch):
+    from app.services.brokers.alpaca.service import _parse_fill_activity
+    from scripts import mock_strategy_crypto as cli
+
+    malformed = _parse_fill_activity(
+        {
+            "activity_type": "FILL",
+            "id": "fill-activity-1",
+            "price": "64000",
+            "qty": "",
+            "side": "buy",
+            "symbol": "BTC/USD",
+            "transaction_time": "2026-11-28T10:00:00Z",
+            "order_id": "synthetic-btc-buy",
+        }
+    )
+    journal = episode()
+    account = Account(fills=(malformed, FILLS[1]))
+    calls = []
+
+    async def build(venue, *, confirm, read_only=False):
+        calls.append((venue, confirm, read_only))
+        return account
+
+    monkeypatch.setattr(cli, "build_broker", build)
+    monkeypatch.setattr(cli, "MockStrategyRecorder", lambda: journal)
+    args = cli.parser().parse_args(
+        ["refresh-fees", "--venue", "alpaca_paper_crypto", "--dry-run"]
+    )
+
+    result = await cli.execute(args)
+
+    assert calls == [("alpaca_paper_crypto", False, True)]
+    assert result["orders"][0]["episode_id"] == "episode-1"
+    assert result["orders"][0]["legs"][0]["reason"] == "fee_fill_set_incomplete"
