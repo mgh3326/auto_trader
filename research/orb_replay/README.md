@@ -21,6 +21,7 @@ it does not tune anything.
 | file | role |
 |---|---|
 | `rules.py` | pure engine: bars in, per-day and per-symbol results out (no I/O) |
+| `capital.py` | fixed daily portfolio, paired H2 decomposition and block bootstrap (no I/O) |
 | `fetch.py` | Alpaca `GET /v2/stocks/bars`, one session per request, paged by `next_page_token` |
 | `sessions.py` | XNYS session dates from `exchange_calendars` |
 | `report.py` | result, manifest and markdown; outside-repo check; validation marker |
@@ -44,6 +45,7 @@ No import from `app/`, no database, no scheduler.
 |---|---|---|
 | `tuning` | 2026-06-01 .. 2026-09-30 | 85 |
 | `validation` | 2026-10-01 .. 2026-11-27 | 41 |
+| `confirmatory` | registered prospective period beginning 2026-12-07 ET | sealed manifest |
 
 `validation` requires `--open-validation` and a positive `--test-look N`. Before
 credentials or market data are read, the CLI checks
@@ -78,6 +80,15 @@ unique sibling directory while preserving the previous result. Marker count
 updates are serialized; a late completion cannot replace a newer attempt's
 status.
 
+`confirmatory` requires `--open-confirmatory`, a positive `--test-look`, and a
+sealed `HK-7245-ORB` manifest. Before 2026-12-07 ET it refuses before reading
+the registry, credentials, or market data. Each look must already be registered
+with the exact rule and sample hashes and can be claimed only once. A second
+look without a new registered `test_looks` entry is refused. The current draft
+has `k=0` and an empty `test_looks`; the design session must run and hash the
+exploration sample, then set the confirmatory end date and detectable effect
+before sealing.
+
 Use `--exclude-dates FILE` with one ISO date per line (blank lines and `#`
 comments are ignored). Matching validation sessions are not fetched or scored;
 the report and manifest list those dates as exploration. Other dates in the
@@ -100,6 +111,10 @@ uv run python -m research.orb_replay --period tuning --out "$HOME/orb-replay-out
 uv run python -m research.orb_replay --period validation --open-validation \
   --test-look 1 \
   --out "$HOME/orb-replay-out/validation"
+
+# Confirmatory period (only after the seal starts and a registered look exists)
+uv run python -m research.orb_replay --period confirmatory --open-confirmatory \
+  --test-look 1 --out "$HOME/orb-replay-out/confirmatory"
 
 # Exclude previously seen sessions; keep them marked as exploration.
 uv run python -m research.orb_replay --period validation --open-validation \
@@ -135,6 +150,24 @@ Written to the output directory, deterministic for the same bars:
 - `report.md` — the same data as markdown tables.
 - `manifest.json` — per symbol: fetched bar count and a SHA-256 per session day
   over the canonical bars (start time in ET, OHLCV as exact decimal text).
+- `result.json` and `report.md` also include `daily_capital`: per-date H1 returns
+  for the fixed 50% QQQ / 50% NVDA allocation and paired `H2 = R(N=2) −
+  R(N=1)` at 0/10/25 bp per trade. No-signal capital stays in cash and is not
+  reallocated. The primary sample contains only dates when both symbols are
+  complete; excluded dates and reasons are listed by symbol. H2 is decomposed
+  into both-trade entry-delay P&L, N=1-only avoided P&L and saved cost, and
+  no-trade contribution; the components sum to the paired difference.
+- H1 and H2 receive circular moving-block bootstrap intervals with 5-session
+  blocks as primary and 10/20-session sensitivities. The result records the
+  seed (7245), replicate count, daily series, mean and one-sided 97.5% lower
+  and upper bounds. A `tuning` run also records the H1 and paired H2 sample
+  standard deviations and computes the 80%-power sample size and prospective
+  end date for detectable mean +5 bp/day (3 bp above the +2 bp/day threshold),
+  using the pre-registered one-sided alpha 2.5% formula. Use only this
+  exploration output to size the seal. Decision thresholds and the 5% missing-session hold are in
+  `research/experiments/manifests/hk-7245-orb-h1-h2.json`; the registration is
+  `HK-7245-ORB` in `research/experiments/registry.json` (draft, `k=0`, no looks
+  until the exploration-based sample size is sealed).
 
 Decimal fields are fixed-precision strings. Timestamps appear only in the
 validation marker.

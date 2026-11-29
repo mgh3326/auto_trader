@@ -137,6 +137,19 @@ def _symbol_dict(result: SymbolRuleResult) -> dict[str, Any]:
     }
 
 
+def _json_value(value: Any) -> Any:
+    """Convert capital-metric values without leaking Decimal/date objects."""
+    if isinstance(value, Decimal):
+        return _dec(value)
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, Mapping):
+        return {str(key): _json_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_value(item) for item in value]
+    return value
+
+
 def build_result(
     *,
     period: str,
@@ -145,13 +158,14 @@ def build_result(
     sessions: Sequence[date],
     results: Mapping[str, Mapping[int, SymbolRuleResult]],
     exploration_sessions: Sequence[date] = (),
+    daily_capital: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Per symbol and N results, ordered by symbol then N. No timestamps."""
     rows = []
     for symbol in sorted(results):
         for n in sorted(results[symbol]):
             rows.append(_symbol_dict(results[symbol][n]))
-    return {
+    result = {
         "schema": RESULT_SCHEMA,
         "rule_version": RULE_VERSION,
         "period": {"name": period, "start": start.isoformat(), "end": end.isoformat()},
@@ -163,6 +177,9 @@ def build_result(
         "symbols": sorted(results),
         "results": rows,
     }
+    if daily_capital is not None:
+        result["daily_capital"] = _json_value(daily_capital)
+    return result
 
 
 def render_markdown(result: Mapping[str, Any]) -> str:
@@ -220,6 +237,90 @@ def render_markdown(result: Mapping[str, Any]) -> str:
                 f"- {item['session_date']}: {item['reason']}"
                 for item in row["incomplete"]
             ]
+        lines.append("")
+    capital = result.get("daily_capital")
+    if isinstance(capital, Mapping):
+        sample = capital["sample"]
+        lines += [
+            "## Daily-capital portfolio and paired H2",
+            "",
+            "- allocation: QQQ 50%, NVDA 50%; no reallocation; no-signal half stays in cash (0 bp)",
+            f"- common complete sessions: {sample['common_complete_sessions']} / {sample['scheduled_sessions']}",
+            f"- missing common fraction: {sample['missing_common_fraction']}",
+            "- hold if missing common fraction exceeds 0.05",
+            f"- bootstrap: circular moving blocks, seed {capital['bootstrap']['seed']}, "
+            f"{capital['bootstrap']['replicates']} replicates",
+            "",
+            "| cost bp | H1 mean | H1 5-session lower | H1 5-session upper | H2 mean | H2 5-session lower | H2 5-session upper |",
+            "|---:|---:|---:|---:|---:|---:|---:|",
+        ]
+        for item in capital["costs"]:
+            h1 = item["bootstrap"]["H1"]
+            h2 = item["bootstrap"]["H2"]
+            ci1 = h1["blocks"]["5"]
+            ci2 = h2["blocks"]["5"]
+            lines.append(
+                f"| {item['cost_bp']} | {h1['mean_bp_per_day']} | "
+                f"{ci1['lower_97_5_bp_per_day']} | {ci1['upper_97_5_bp_per_day']} | "
+                f"{h2['mean_bp_per_day']} | {ci2['lower_97_5_bp_per_day']} | "
+                f"{ci2['upper_97_5_bp_per_day']} |"
+            )
+        sample_size_plan = capital.get("sample_size_plan")
+        if isinstance(sample_size_plan, Mapping):
+            primary_cost = next(
+                item for item in capital["costs"] if item["cost_bp"] == 10
+            )
+            lines += [
+                "",
+                "### Exploration-only prospective sample size (10 bp)",
+                "",
+                f"- H1 sample SD: {primary_cost['H1_sample_stddev_bp_per_day']} bp/day",
+                f"- H2 paired sample SD: {primary_cost['H2_sample_stddev_bp_per_day']} bp/day",
+                f"- detectable mean: +{sample_size_plan['detectable_mean_bp_per_day']} bp/day "
+                f"({sample_size_plan['effect_above_threshold_bp_per_day']} bp/day above threshold)",
+                f"- required sessions: H1={sample_size_plan['required_sessions_by_hypothesis']['H1']}, "
+                f"H2={sample_size_plan['required_sessions_by_hypothesis']['H2']}, "
+                f"chosen={sample_size_plan['chosen_sessions']}",
+                f"- prospective seal: {sample_size_plan['confirmatory_start']}..{sample_size_plan['confirmatory_end']}",
+                f"- power={sample_size_plan['power']}, one-sided alpha={sample_size_plan['one_sided_alpha']}",
+            ]
+        lines += ["", "### H2 decomposition totals (bp of total allocated capital)", ""]
+        for item in capital["costs"]:
+            totals = item["decomposition_totals_bp"]
+            counts = item["decomposition_counts_symbol_days"]
+            lines.append(
+                f"- {item['cost_bp']} bp: both-trade entry delay {totals['both_trade_entry_delay']}; "
+                f"N=1-only avoided P&L {totals['n1_only_avoided_pnl']}; "
+                f"saved cost {totals['n1_only_saved_cost']}; no-trade {totals['no_trade']}; "
+                f"difference {totals['difference']} "
+                f"(symbol-days both-trade={counts['both_trade']}, N=1-only={counts['n1_only']}, "
+                f"no-trade={counts['no_trade']})"
+            )
+        decision = capital["decision"]
+        sensitivity = decision["cost_sensitive_sign_flip_at_25bp"]
+        lines += [
+            "",
+            "### Registered decision rule",
+            "",
+            f"- 10 bp target: +{decision['target_bp_per_day']} bp/day; H1 {decision['H1']}; H2 {decision['H2']}",
+            f"- N=2 absolute mean at 10 bp: {decision['n2_absolute_mean_bp_per_day_at_10bp']} bp/day; "
+            f"adoptable on H2 alone: {decision['n2_adoptable_on_h2_alone']}",
+            f"- 25 bp sign flip: H1={sensitivity['H1']}, N=2 absolute={sensitivity['N2_absolute']}",
+            f"- missing common sessions hold: {decision['hold_for_missing_common_sessions']}",
+        ]
+        lines += ["", "### Excluded sessions by symbol", ""]
+        for symbol, excluded in sample["excluded_by_symbol"].items():
+            lines.append(
+                f"- {symbol}: "
+                + (
+                    ", ".join(
+                        f"{item['session_date']} ({item['reason']})"
+                        for item in excluded
+                    )
+                    if excluded
+                    else "none"
+                )
+            )
         lines.append("")
     return "\n".join(lines)
 

@@ -16,13 +16,14 @@ import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
 import httpx
 
 from . import report
+from .capital import daily_capital_metrics
 from .fetch import (
     FetchError,
     MissingCredentials,
@@ -30,8 +31,8 @@ from .fetch import (
     fetch_session_bars,
     load_credentials,
 )
-from .rules import Bar, replay_symbol
-from .sessions import PERIODS, xnys_sessions
+from .rules import ET, Bar, replay_symbol
+from .sessions import CONFIRMATORY_START, PERIODS, xnys_sessions
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_SYMBOLS = ("NVDA", "QQQ")
@@ -63,11 +64,18 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m research.orb_replay", description=__doc__
     )
-    parser.add_argument("--period", choices=sorted(PERIODS), required=True)
+    parser.add_argument(
+        "--period", choices=sorted((*PERIODS, "confirmatory")), required=True
+    )
     parser.add_argument(
         "--open-validation",
         action="store_true",
         help="required for --period validation; records a marker so a second run is visible",
+    )
+    parser.add_argument(
+        "--open-confirmatory",
+        action="store_true",
+        help="required to open a registered prospective confirmatory look",
     )
     parser.add_argument(
         "--out", type=Path, required=True, help="output directory outside the repo"
@@ -106,17 +114,45 @@ def run(
     sleep: Callable[[float], None] = time.sleep,
     registry_path: Path | None = None,
     claim_dir: Path | None = None,
+    today: date | None = None,
 ) -> int:
     """Run the replay. ``client_factory``/``environ``/``sleep`` exist so tests inject no network."""
     args = _parser().parse_args(argv)
+    if args.period == "confirmatory":
+        current_date = today or datetime.now(ET).date()
+        if current_date < CONFIRMATORY_START:
+            print(
+                f"confirmatory refuses to read dates before the prospective seal starts "
+                f"{CONFIRMATORY_START.isoformat()} ET",
+                file=sys.stderr,
+            )
+            return 2
+        if not args.open_confirmatory:
+            print(
+                "confirmatory refuses to run without --open-confirmatory",
+                file=sys.stderr,
+            )
+            return 2
+        if args.exclude_dates is not None:
+            print(
+                "confirmatory sample dates are sealed and cannot be excluded",
+                file=sys.stderr,
+            )
+            return 2
+    elif args.open_confirmatory:
+        print(
+            "--open-confirmatory is only valid with --period confirmatory",
+            file=sys.stderr,
+        )
+        return 2
     if args.period == "validation" and not args.open_validation:
         print("validation refuses to run without --open-validation", file=sys.stderr)
         return 2
     registered_look: RegisteredLook | None = None
-    if args.period == "validation":
+    if args.period in {"validation", "confirmatory"}:
         if args.test_look is None or args.test_look < 1:
             print(
-                "validation refuses to run without a positive --test-look",
+                f"{args.period} refuses to run without a positive --test-look",
                 file=sys.stderr,
             )
             return 2
@@ -162,15 +198,27 @@ def run(
     except (OSError, UnicodeError, ValueError) as exc:
         print(f"refused: invalid --exclude-dates file: {exc}", file=sys.stderr)
         return 2
-    start, end = PERIODS[args.period]
+    if args.period == "confirmatory":
+        try:
+            selected_registry = (
+                registry_path or repo_root / "research/experiments/registry.json"
+            )
+            start, end = _confirmatory_period(selected_registry, repo_root)
+        except (OSError, UnicodeError, ValueError, json.JSONDecodeError) as exc:
+            print(f"refused: {exc}", file=sys.stderr)
+            return 2
+    else:
+        start, end = PERIODS[args.period]
     sealed_sessions = xnys_sessions(start, end)
     if not sealed_sessions:
         print("refused: the period has no XNYS sessions", file=sys.stderr)
         return 2
     exploration_sessions = sorted(set(sealed_sessions) & excluded_dates)
-    if args.period == "validation":
+    if args.period in {"validation", "confirmatory"}:
         if registered_look is None:
-            print("refused: validation registration is unavailable", file=sys.stderr)
+            print(
+                f"refused: {args.period} registration is unavailable", file=sys.stderr
+            )
             return 2
         actual_sample = _validation_sample_hashes(
             sealed_sessions, args.symbols, exploration_sessions
@@ -203,7 +251,7 @@ def run(
         print("refused: no XNYS sessions remain after excluding dates", file=sys.stderr)
         return 2
 
-    if args.period == "validation":
+    if args.period in {"validation", "confirmatory"}:
         try:
             report.validate_validation_marker(out_dir, marker_base=marker_base)
         except (OSError, ValueError) as exc:
@@ -216,7 +264,7 @@ def run(
         print(f"refused: {exc}", file=sys.stderr)
         return 2
 
-    if args.period == "validation":
+    if args.period in {"validation", "confirmatory"}:
         assert registered_look is not None
         try:
             _claim_validation_look(
@@ -270,6 +318,15 @@ def run(
         symbol: replay_symbol(symbol, sessions, bars_by_symbol[symbol])
         for symbol in args.symbols
     }
+    daily_capital = (
+        daily_capital_metrics(
+            sessions=sessions,
+            results=results,
+            derive_sample_size=args.period == "tuning",
+        )
+        if set(args.symbols) == set(DEFAULT_SYMBOLS)
+        else None
+    )
     result = report.build_result(
         period=args.period,
         start=start,
@@ -277,6 +334,7 @@ def run(
         sessions=sessions,
         results=results,
         exploration_sessions=exploration_sessions,
+        daily_capital=daily_capital,
     )
     manifest = report.build_manifest(
         sessions=sessions,
@@ -335,6 +393,41 @@ def _validation_sample_hashes(
             [day.isoformat() for day in sorted(excluded_sessions)]
         ),
     }
+
+
+def _confirmatory_period(registry_path: Path, repo_root: Path) -> tuple[date, date]:
+    """Read the fixed seal range from a sealed HK-7245 manifest."""
+    registry = json.loads(registry_path.read_text(encoding="utf-8"))
+    for hypothesis in registry.get("hypotheses", []):
+        if type(hypothesis) is not dict or hypothesis.get("id") != "HK-7245-ORB":
+            continue
+        relative_manifest = hypothesis.get("manifest")
+        if not isinstance(relative_manifest, str):
+            break
+        manifest_path = (repo_root / relative_manifest).resolve()
+        try:
+            manifest_path.relative_to(repo_root.resolve())
+        except ValueError as exc:
+            raise ValueError(
+                "confirmatory manifest must stay inside the repository"
+            ) from exc
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if manifest.get("status") != "sealed":
+            raise ValueError("confirmatory period is not sealed")
+        period = manifest.get("splits", {}).get("test", {}).get("period")
+        if (
+            type(period) is not list
+            or len(period) != 2
+            or not all(isinstance(value, str) for value in period)
+        ):
+            raise ValueError("sealed confirmatory manifest must pin a two-date period")
+        start, end = date.fromisoformat(period[0]), date.fromisoformat(period[1])
+        if start != CONFIRMATORY_START or end < start:
+            raise ValueError(
+                "confirmatory manifest must start on the registered seal date"
+            )
+        return start, end
+    raise ValueError("HK-7245-ORB is not registered")
 
 
 def _default_claim_dir() -> Path:

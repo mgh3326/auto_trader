@@ -13,6 +13,8 @@ PERIODS: dict[str, tuple[date, date]] = {
     "validation": (date(2026, 10, 1), date(2026, 11, 27)),
 }
 
+CONFIRMATORY_START = date(2026, 12, 7)
+
 
 def xnys_sessions(start: date, end: date) -> list[date]:
     """Return the XNYS session dates in ``[start, end]`` inclusive, ascending."""

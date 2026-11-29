@@ -84,6 +84,13 @@ Registered on 2026-11-01, all with `k = 0` and draft manifests:
 `H-entry-price` (support-ladder limit price from `touch_5` and `xret_20|touch`),
 `H-admit` (admit or skip from 10/50/90 quantiles of the t+1 open → t+5 close return).
 
+`HK-7245-ORB` is a draft prospective registration for the paired H1/H2 daily
+capital comparison on QQQ and NVDA. It keeps `k = 0` and `test_looks = []` until
+the design session runs the already-viewed exploration window, freezes the
+daily-series hashes, and sets the confirmatory end date from the exploration
+variance. The manifest records the 2026-12-07 ET seal start, +2 bp/day target,
+per-hypothesis one-sided alpha 2.5%, bootstrap seed, costs, and stopping rules.
+
 ## Heartbeat
 
 Forward experiments die unattended (ROB-1391 had no advance after 10-29).

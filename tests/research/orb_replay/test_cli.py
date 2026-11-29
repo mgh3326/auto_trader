@@ -250,6 +250,13 @@ def test_tuning_run_writes_result_report_and_manifest(tmp_path: Path, capsys) ->
     assert qqq1["incomplete_days"] == 85
     assert qqq1["scored_days"] == 0
 
+    capital = result["daily_capital"]
+    assert capital["allocation"] == {"NVDA": "0.5000", "QQQ": "0.5000"}
+    assert capital["sample"]["common_complete_sessions"] == 0
+    assert capital["sample"]["missing_common_fraction"] == "1.0000"
+    assert capital["decision"]["hold_for_missing_common_sessions"] is True
+    assert capital["sample_size_plan"] is None
+
     manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["symbols"]["NVDA"]["fetched_bars"] == 31 * 85
     assert manifest["symbols"]["QQQ"]["fetched_bars"] == 0
@@ -258,6 +265,9 @@ def test_tuning_run_writes_result_report_and_manifest(tmp_path: Path, capsys) ->
         (out / "report.md")
         .read_text(encoding="utf-8")
         .startswith("# ORB 1-bar vs 2-bar replay")
+    )
+    assert "Daily-capital portfolio and paired H2" in (out / "report.md").read_text(
+        encoding="utf-8"
     )
     assert not (tmp_path / "tuning.validation-marker.json").exists()
 
@@ -799,3 +809,52 @@ def test_bar_parser_is_used_by_the_fake_transport_shape() -> None:
     )
     bar = parse_bar(row)
     assert bar.start.astimezone(ET).strftime("%H:%M") == "09:40"
+
+
+def test_confirmatory_refuses_before_seal_without_reading_registry_or_credentials(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    result = run(
+        [
+            "--period",
+            "confirmatory",
+            "--open-confirmatory",
+            "--test-look",
+            "1",
+            "--out",
+            str(tmp_path / "out"),
+        ],
+        today=date(2026, 12, 6),
+        registry_path=tmp_path / "does-not-exist.json",
+        environ={},
+        client_factory=_no_client,
+    )
+
+    assert result == 2
+    assert "2026-12-07 ET" in capsys.readouterr().err
+
+
+def test_confirmatory_refuses_unregistered_second_look_before_credentials(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    registry = tmp_path / "registry.json"
+    registry.write_text(json.dumps({"hypotheses": []}), encoding="utf-8")
+    result = run(
+        [
+            "--period",
+            "confirmatory",
+            "--open-confirmatory",
+            "--test-look",
+            "2",
+            "--out",
+            str(tmp_path / "out"),
+        ],
+        today=date(2026, 12, 7),
+        repo_root=tmp_path,
+        registry_path=registry,
+        environ={},
+        client_factory=_no_client,
+    )
+
+    assert result == 2
+    assert "no registered experiment matches" in capsys.readouterr().err

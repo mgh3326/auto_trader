@@ -1,0 +1,111 @@
+{
+  "manifest_format": "experiment-manifest/v1",
+  "hypothesis_id": "HK-7245-ORB",
+  "version": 1,
+  "title": "ORB H1/H2 daily-capital comparison for QQQ and NVDA",
+  "status": "draft",
+  "question": "On common complete XNYS sessions, does the fixed N=1 ORB rule beat cash by more than 2 bp per day of allocated capital, and does N=2 improve on N=1 by more than 2 bp per day?",
+  "markets": [
+    "us"
+  ],
+  "hashes": {
+    "orb_replay_rule_sha256": "35f83c1e13d223aa3fcf2cc535f87c416a0aa445416b44c4af3faa81a40d6952",
+    "orb_replay_daily_capital_sha256": "9a08c85c09050087c7e5f1c22bd60f2b26ecd7561ad4ef275dc9ee7610b8368b",
+    "orb_replay_cli_sha256": "ab4956fea030e7fafbe4ab24b3d66e8aae3618753ba17d66049112732f68abe3",
+    "orb_replay_report_sha256": "aa800df2bd94eda86c46b25e78ff1f7f3227291bd1afdae8c1f9168b0be10b17",
+    "exploration_window_daily_series_sha256": {
+      "pending": "Run and freeze the complete 2026-06-01..2026-09-30 Alpaca SIP exploration first; hash the common-date H1 and paired H2 daily series and their exclusions before sealing."
+    }
+  },
+  "features": [
+    {
+      "name": "ORB N=1 and N=2 signals",
+      "available_at": "Completed Alpaca SIP raw 1-minute bars from 09:30 through 10:00 ET; the fixed rule enters next-bar open and exits at 10:00 open.",
+      "source": "Alpaca SIP historical bars, data.alpaca.markets."
+    },
+    {
+      "name": "Daily 50:50 portfolio return and paired difference",
+      "available_at": "After both symbols' 09:30..10:00 ET bars are complete for that XNYS session.",
+      "source": "Pure replay of QQQ and NVDA with fixed 50% weights, no reallocation, and 0/10/25 bp round-trip costs."
+    }
+  ],
+  "labels": [
+    {
+      "name": "H1_daily_capital_bp",
+      "definition": "Per common complete date, half of QQQ N=1 net bp plus half of NVDA N=1 net bp; a no-signal half remains in cash at 0 bp. Primary cost is 10 bp per trade.",
+      "horizon_sessions": 1
+    },
+    {
+      "name": "H2_paired_daily_difference_bp",
+      "definition": "Per common complete date, daily 50:50 N=2 net return minus N=1 net return at the same cost; report the both-trade entry-delay, N=1-only avoided P&L, saved cost, and no-trade components.",
+      "horizon_sessions": 1
+    }
+  ],
+  "calendar": {
+    "us": "XNYS"
+  },
+  "splits": {
+    "scheme": "Exploration: all XNYS sessions 2026-06-01..2026-09-30, already viewed in TradingView and never confirmatory. Diagnostic/implementation check only: 2026-10-01..2026-11-27; the eight hand-computed dates 2026-11-17..20, 2026-11-23..25, and 2026-11-27 remain excluded from any confirmatory claim. Confirmatory: prospective seal begins 2026-12-07 ET after the frozen 2026-11-29 specification and five-session gap 2026-11-30..2026-12-04. No interim looks or period extension.",
+    "rules_doc": "docs/research/experiment-split-leakage-rules.md",
+    "purge_sessions": 1,
+    "gap_sessions": 5,
+    "folds": [],
+    "test": {
+      "kind": "prospective_seal",
+      "period": {
+        "pending": "Compute and freeze the end date from exploration-only H1 and paired H2 daily standard deviations at the +5 bp/day detectable mean (3 bp above the +2 bp/day threshold), one-sided alpha 2.5%, and 80% power. Record the realized standard deviations, required session count, end date, and detectable effect before sealing."
+      },
+      "exposure_audit": "QQQ and NVDA with the fixed ORB rule were explored in TradingView throughout 2026-06-01..2026-09-30. The eight listed November dates were hand-computed. These data are excluded from confirmatory evaluation and from any confirmatory look.",
+      "seal_rule": "Freeze the manifest, code hashes, sample size, and end date before the first confirmatory date is read. Start no earlier than 2026-12-07 ET. A registered test_look is required before fetching; each look is consumed once and no second look exists while k=0 and test_looks is empty."
+    }
+  },
+  "candidate_policies": [
+    {
+      "id": "N1_vs_cash",
+      "description": "Fixed N=1 ORB on QQQ and NVDA with 50% capital per symbol versus cash; no-signal capital stays in cash."
+    },
+    {
+      "id": "N2_vs_N1",
+      "description": "Paired same-date comparison of fixed N=2 against fixed N=1 on the same 50:50 allocated capital. N=2 is not adopted if its absolute net return is negative."
+    }
+  ],
+  "costs_fills": {
+    "cost_table": "Round-trip costs are 0, 10, and 25 bp per trade. The primary decision cost is 10 bp; a sign flip at 25 bp is reported as cost-sensitive.",
+    "fill_models": [
+      "Fixed replay: next 1-minute bar open entry and 10:00 ET bar open exit. No claim of executable historical fills or measured slippage."
+    ]
+  },
+  "tuning_budget": {
+    "max_configurations": 0,
+    "search": "None. N, symbols, allocation, entry, exit, and cost scenarios are fixed before the confirmatory seal.",
+    "notes": "Only the exploration-window variance is used to set prospective sample size."
+  },
+  "seeds": [
+    7245
+  ],
+  "metrics": {
+    "primary": "At 10 bp round-trip cost, the one-sided 97.5% circular moving-block bootstrap lower bound of H1's and H2's common-date daily mean using 5-session blocks; also report 10- and 20-session sensitivities.",
+    "secondary": [
+      "0 and 25 bp cost series and 25 bp sign flip",
+      "Daily H2 decomposition and N=2 absolute net return",
+      "Common-complete date count, excluded dates by symbol and reason, and hold flag above 5% missing common sessions"
+    ],
+    "family": [
+      "H1: N=1 versus cash, one-sided alpha 2.5%",
+      "H2: N=2 minus N=1 paired daily return, one-sided alpha 2.5%"
+    ],
+    "alpha": "0.025",
+    "delta_min": "2 bp/day"
+  },
+  "stopping_rules": [
+    "For H1 and H2, pass only if the one-sided 97.5% lower bound exceeds +2 bp/day; below target if the corresponding upper bound is below +2 bp/day; otherwise inconclusive.",
+    "Never adopt N=2 on H2 alone when N=2 absolute net return is negative.",
+    "Report a 25 bp sign flip as cost-sensitive.",
+    "Hold if more than 5% of scheduled sessions are missing from the common complete sample.",
+    "No intermediate confirmatory looks and no end-date extension."
+  ],
+  "cumulative_k": {
+    "prior_k": 0,
+    "source": "registry"
+  }
+}
