@@ -401,7 +401,7 @@ due 에피소드별 증거 실패는 다른 청산을 막지 않고, 프로세�
 
 ### TREND-TSMOM-v1 Futures Demo 추세추종 패키지 — 상태 코어·실행기·CLI (hk 4702 CT-3, hk 4719 CT-4, hk 4753 CT-5a)
 
-H5와 같은 형태의 별도 어댑터(`app/services/brokers/binance/trend/`)다. 설계 `docs/design/3796-crypto-trend-demo.md` §3.2·§4, 운영자 답 `decision/2026-11-15/at-3796-3797-design-answers`. CT-3(hk 4702)은 상태·상수 코어, CT-4(hk 4719)는 `TrendStrategy`와 **전송 경로가 있는 executor**다(아래 "실행기" 항목). 부분 체결 진입의 managed holding은 hk 4752가 **직렬화** 모델로 완성했다(아래 "부분 체결 진입 관리"). CT-5a(hk 4753)는 수동 CLI·알림·heartbeat·truth gate다(아래 "CLI·kill switch·알림 (CT-5a)"). manifest seal·registry 전이는 CT-5b이며 아직 없다. 패키지 밖에서 이 패키지를 import 하는 코드는 없다(`tests/services/brokers/binance/trend/test_static_boundary.py`).
+H5와 같은 형태의 별도 어댑터(`app/services/brokers/binance/trend/`)다. 설계 `docs/design/3796-crypto-trend-demo.md` §3.2·§4, 운영자 답 `decision/2026-11-15/at-3796-3797-design-answers`. CT-3(hk 4702)은 상태·상수 코어, CT-4(hk 4719)는 `TrendStrategy`와 **전송 경로가 있는 executor**다(아래 "실행기" 항목). 부분 체결 진입의 managed holding은 hk 4752가 **직렬화** 모델로 완성했다(아래 "부분 체결 진입 관리"). CT-5a(hk 4753)는 수동 CLI·알림·heartbeat·truth gate다(아래 "CLI·kill switch·알림 (CT-5a)"). manifest seal·registry 전이는 CT-5b이며 아직 없다. 운영 스크립트 외부에서는 이 패키지를 import 하지 않는다. P4 라이브 CLI는 순수 전략·사이징·상수만 공유한다(`tests/services/brokers/binance/trend/test_static_boundary.py`).
 
 - **identity·상수**: `IDENTITY = "TREND-TSMOM-v1"`. `constants.LOCKED_LIMITS`가 유니버스 `{BTCUSDT, ETHUSDT, SOLUSDT, XRPUSDT}`, leg notional 상한 60 USDT, 동시 포지션 4, gross 240 USDT, UTC일당 연속 hard-stop 2, UTC주당 conflict 3, 요구 레버리지 1x를 정한다(ROB-993 `LOCKED_LIMITS` 관용구). CLI·env·설정으로 바꾸는 경로가 없고 `assert_limits_locked`가 서비스 생성 시점에 DB·네트워크 이전에 거부한다. 레버리지·margin mode는 readback으로 요구만 하며 이 패키지는 설정을 바꾸지 않는다. ROB-993/H5/ROB-1474의 상수·allowlist·게이트는 건드리지 않는다.
 - **상태 테이블**: `review.binance_trend_signals`·`review.binance_trend_intents`(마이그레이션 `20261114_hk4702_trend_state`, 추가형, 모델 `app/models/binance_trend.py`). correlation id는 `binance-trend:<sha256 24hex>`(`keys.py`). conflict 기록은 신호 상태 `conflict_blocked`(자체 사전 차단)·`conflict_rejected`(브로커 거부)와 `conflict_at`·`conflict_detail`(<=200자)에 심볼과 시각으로 남는다.
@@ -1476,6 +1476,63 @@ retro/v1 `retro_scoreboard` 읽기(hk 3817): `app/services/account_value/retro_s
 10진 문자열로 표시한다. 누락·판독 실패·조회 실패는 `null`과 사유로 표시한다.
 모의 계좌 실조회는 배포 뒤 운영자가 수행한다.
 
+### Binance USD-M TREND-TSMOM live pilot P4 (hk 7393)
+
+`python -m scripts.binance_usdm_live_pilot {readiness,run-once,manage-only,status,kill,reconcile} --confirm`
+is a manual invocation. The gate requires the exact process environment value
+`BINANCE_USDM_LIVE_PILOT_ENABLED=true`. The account must pass the USD-M account
+read, futures API key permission, one-way position mode, and isolated 1x for
+BTCUSDT, ETHUSDT, SOLUSDT and XRPUSDT. Set the expected SHA-256 of the USD-M
+account alias in `BINANCE_USDM_LIVE_PILOT_ACCOUNT_FINGERPRINT`. The read-only
+readiness command also requires positive available USDT. Credentials come
+from process settings. The Dagu copy is unregistered.
+
+Each entry and exit uses LIMIT IOC against a fresh REST book. Buy prices
+are capped at ask × 1.002 and sell prices are floored at bid × 0.998, rounded
+inward to the exchange tick and intersected with the mark-price band.
+Both the book timestamp and elapsed request time
+must be within two seconds at send. Entry sizing uses the 60 USDT order target
+with the existing 2% sizing buffer. Query-order evidence supplies actual
+executed notional and distinguishes zero and partial IOC fills. The 63 USDT
+threshold only detects an overfill and halts further entries for that run.
+There is at most one POST per invocation. An IOC is never retried at a worse
+price in the same tick. UTC-day net realized income includes trading P&L, fees,
+and funding. At or below -50 USDT the runner refuses entry. The locked maximum is four positions. The runtime limit defaults to one and
+`BINANCE_USDM_LIVE_PILOT_POSITION_LIMIT` accepts values 1 through 4. Entry authority ends at 2027-01-01 00:00 UTC. Exits use
+reduce-only, including management after expiry.
+
+Postgres serializes invocations and commits an append-only claim under the
+client order ID before any POST. An unresolved claim is never resent. An
+account exposure mismatch blocks sends. The kill command latches entry off
+for the fingerprint, while the management path can still submit exits.
+
+The runner checks regular and conditional algo orders account-wide for entries. An exit checks for conflicting orders on its own symbol. A committed
+exit decision remains due until flat. Each new exit attempt follows terminal
+evidence for prior attempts and a new account position read. Time and expiry
+exits do not depend on historical candles. To recover a claim without sending
+an order, use `reconcile --claim <client-order-id> --confirm`. Only exact
+terminal query-order evidence resolves the claim. The runner queries after
+the order ACK and records the terminal status, executed quantity, update time
+and canonical JSON response SHA-256 in the outcome. If query retention
+expires before terminal evidence is persisted, the claim remains unresolved
+for operator review. There is no automatic absence-based resolution. A local pre-dispatch refusal
+or an explicit Binance timestamp or signature rejection is recorded separately
+as zero exposure. An ambiguous POST or order lookup remains unresolved.
+
+Provision a private, durable, operator-owned mode-0700 directory on the pilot
+host and set `BINANCE_USDM_LIVE_PILOT_RECEIPT_DIR` to that same directory for
+every command using the journal. The runner commits a reservation, then a
+dispatch marker under the original DB lease before POST. An authoritative
+later lease can close a reservation that never committed a dispatch marker.
+For a proven refusal after marking dispatch, the runner fsyncs an
+account-and-claim-bound receipt before attempting the journal outcome.
+If the DB is busy, retain the directory and run `reconcile --claim <id> --confirm`
+on the same pilot host. The next trading tick also imports eligible receipts
+under the journal lease before checking unresolved claims. A bare Binance
+`-2013` cannot clear a marked dispatch. A kill latches entry off and reports
+outstanding earlier entry claims separately.
+Incomplete holding assessments are recorded and block entries for that run.
+
 ### Mock signal fan-out (hk 7314)
 
 `python -m scripts.mock_signal_fanout` records one immutable UUID, product,
@@ -1512,3 +1569,35 @@ derives the account reference from the account number and application signing
 secret. A unique claim per signal and route protects retries after account
 configuration or signing-secret changes. The CLI addresses one configured
 account per native route.
+
+## Bithumb P5 라이브 주문 파일럿 (hk 7392)
+
+- 권한은 `decision/2026-11-29/at-bithumb-pilot`과 hk 7392의 프로브 체결 허용 후속 결정에
+  따른다. 2026-12-31 KST까지 `python -m scripts.bithumb_live_pilot` 수동 실행만 허용한다.
+  기본 드라이런이며 주문은 `BITHUMB_LIVE_PILOT_ENABLED=true`와 `--confirm`이 모두 필요하다.
+  스케줄 등록은 없다.
+- 주문당 10,000 KRW 명목, KST 하루 20건, 일일 파일럿 실현손실 10,000 KRW를 상한으로 둔다.
+  KRW-BTC·KRW-ETH·KRW-XRP 또는 이미 보유한 KRW 마켓에서만 지정가 주문을 허용하고,
+  매도 가능 수량과 미수정 KRW 평단은 계좌에서 검증한다. 주문 전에는 수수료를 포함한
+  최대 손실을 예약하며 체결 후 조회 증거로 보수적으로 정산한다.
+- `lifecycle-probe MARKET PRICE QUANTITY`는 최우선 매수호가보다 최소 5% 낮은
+  post-only 매수를 접수한다. 최초 계좌 검증과 ACK 및 주문 식별자가 일치하는 조회를 근거로
+  미완료 주문에 취소를 한 번 접수한다. 먼저 들어온 체결은 `filled_before_cancel`로 기록한다.
+  `small-exec MARKET PRICE QUANTITY --side bid|ask [--post-only]`는 일반 지정가 또는
+  post-only 지정가 주문 한 건을 접수한다.
+- `status`는 기록을 출력한다. `status --refresh`는 미결 주문의 브로커 상태를 조회하고,
+  terminal 증거가 없으면 다음 갱신까지 미결 및 신규 송신 차단을 유지한다.
+  `kill --confirm`은 저널에 영구 중지 이벤트를 추가한다. 조회는 가능하다.
+- `review.bithumb_pilot_events`는 append-only이며 새 주문 건수·미결 판단의 권한자다.
+  단일 advisory lock 아래 claim을 커밋한 뒤 그 UUID를 `client_order_id`로 송신한다.
+  미확정 주문·취소에는 재송신 권한이 없다. 주문 조회는 누적 체결 및 수수료 증거를 제공하고
+  Private v2 myOrder 프레임은 독립 관측으로 남긴다.
+  HTTP 404 `order_not_found`는 조회 시 주문을 찾지 못했다는 뜻이다. 미확정 claim은
+  주문의 종료 상태나 주문 부재와 미송신을 함께 입증하는 증거가 확인될 때까지 미결로 유지한다.
+  프로세스가 주문 송신 전에 중단됐음을 입증하는 영속 단계는 후속 검토 항목이다.
+  해당 claim의 `POST /v2/orders` 응답이 HTTP 400 `invalid_price`,
+  주문 방향과 일치하는 `invalid_price_<side>` 또는 `under_price_limit_<side>`,
+  혹은 HTTP 401 `out_of_scope`이면 미접수 거절로 종료한다. 이 claim은 일일 주문 한도에 남는다.
+- JWT는 settings에서 받은 키로 서명한다. REST는 `api.bithumb.com`, Private v2 WS는
+  `ws-api.bithumb.com` 고정이며 리디렉션은 거부한다. hk 7391 조회 클라이언트가
+  선행 머지되면 중복 인증·조회 코드를 통합한다.
