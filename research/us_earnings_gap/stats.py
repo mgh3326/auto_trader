@@ -198,12 +198,13 @@ def gap_held_rate(trades: Iterable[Trade]) -> float | None:
 
 
 def holm_adjust(pvalues: Mapping[str, float | None]) -> dict[str, float | None]:
-    """Holm step-down adjustment over the non-null p-values of one family."""
+    """Holm step-down over the declared family; unavailable (None) tests still count."""
     present = sorted(
         ((name, p) for name, p in pvalues.items() if p is not None),
         key=lambda item: item[1],
     )
-    m = len(present)
+    # The family is every declared test, not only the ones that produced a p-value.
+    m = len(pvalues)
     adjusted: dict[str, float | None] = dict.fromkeys(pvalues)
     running = 0.0
     for rank, (name, p) in enumerate(present):

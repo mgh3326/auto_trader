@@ -143,6 +143,8 @@ def build_measured(
                 continue
             if prev_agg.exit_price is None or prev_agg.exit_price <= 0:
                 continue
+            if prev_agg.open_price is None or prev_agg.open_price <= 0:
+                continue
             if not exit_is_at_close(prev_agg, close_at[prev]):
                 continue
             gap = agg.open_price / prev_agg.exit_price - 1.0

@@ -134,11 +134,14 @@ def cmd_run(args: argparse.Namespace) -> int:
     bz = benzinga_events(benzinga_doc, universe=universe)
     sec = sec_events(sec_doc, universe=universe)
 
+    from .corpus import check_window
+
+    eff_start, eff_end = check_window(args.start, args.end)
     aggs, read_stats = read_session_aggregates(
         Path(args.corpus_root),
         symbols,
-        start=args.start,
-        end=args.end,
+        start=eff_start,
+        end=eff_end,
         acknowledge_survivorship_bias=True,
         chunk_size=args.chunk_size,
     )
@@ -148,7 +151,8 @@ def cmd_run(args: argparse.Namespace) -> int:
     report = {
         "study": "hk-7300-us-earnings-gap",
         "label": SURVIVORSHIP_LABEL,
-        "window": [args.start.isoformat(), args.end.isoformat()],
+        "window": [eff_start.isoformat(), eff_end.isoformat()],
+        "requested_window": [args.start.isoformat(), args.end.isoformat()],
         "corpus_id": CORPUS_ID,
         "run": {
             "code_sha": _code_sha(),

@@ -6,9 +6,10 @@ describes the same releases, not whether trading on them pays.
 Matching is one-to-one per symbol: each Benzinga event takes the nearest
 unmatched SEC filing within `MATCH_DAY_TOLERANCE` ET days.
 
-Lead is reported as an upper bound. Benzinga's true knowledge time is unknown;
-`first_seen_at` is the first snapshot of ours that carried the row. A positive
-lead means our Benzinga snapshot had the event before SEC accepted the filing.
+Lead is reported as a lower bound. Benzinga's true knowledge time K is at or
+before `first_seen_at` F, so `SEC_accept - F` never exceeds the real lead
+`SEC_accept - K`. A positive value proves Benzinga had the event before SEC
+accepted the filing.
 """
 
 from __future__ import annotations
@@ -30,7 +31,7 @@ def match_events(
         if event.event_date is not None:
             sec_by_symbol.setdefault(event.symbol, []).append(event)
     pairs: list[tuple[EarningsEvent, EarningsEvent]] = []
-    taken: set[str] = set()
+    taken: set[tuple[str, str]] = set()
     for event in sorted(
         benzinga, key=lambda e: (e.symbol, e.event_date or date.min, e.provider_id)
     ):
@@ -39,7 +40,10 @@ def match_events(
         best: EarningsEvent | None = None
         best_gap: int | None = None
         for candidate in sec_by_symbol.get(event.symbol, []):
-            if candidate.provider_id in taken or candidate.event_date is None:
+            if (
+                candidate.symbol,
+                candidate.provider_id,
+            ) in taken or candidate.event_date is None:
                 continue
             gap = abs((candidate.event_date - event.event_date).days)
             if gap > MATCH_DAY_TOLERANCE:
@@ -47,7 +51,7 @@ def match_events(
             if best_gap is None or gap < best_gap:
                 best, best_gap = candidate, gap
         if best is not None:
-            taken.add(best.provider_id)
+            taken.add((best.symbol, best.provider_id))
             pairs.append((event, best))
     return pairs
 
@@ -126,7 +130,7 @@ def score_providers(
             else None,
             "time_class_crosstab": dict(sorted(crosstab.items())),
         },
-        "lead_upper_bound": lead_sign,
+        "lead_lower_bound": lead_sign,
         "revisions": {
             "benzinga_events_with_revisions": bz_revised,
             "benzinga_revision_share": bz_revised / len(benzinga) if benzinga else None,

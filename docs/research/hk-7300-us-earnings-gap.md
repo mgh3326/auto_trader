@@ -41,6 +41,19 @@ change, not a result-driven one:
 
 `constants.py` is pinned by the version-2 `evaluation_contract_sha256`.
 
+Follow-up corrections in the same review round, with no change to the registered values:
+
+- A measured session also requires the previous session's 09:30 print, as the README and
+  module docstrings already define. The code checked only its close.
+- The Holm adjustment uses the declared family size (every test, including unavailable
+  ones), not only the tests that produced a p-value.
+- SEC-to-Benzinga matching is one-to-one per symbol, so a shared accession no longer
+  blocks a second symbol.
+- The provider lead is a lower bound on Benzinga's lead (first-seen is at or after the
+  knowledge time), not an upper bound.
+- The report records the effective window (after clipping to the exploration start) and
+  the requested window.
+
 ## What was decided before reading data
 
 | Decision | Value | Why |
@@ -50,7 +63,7 @@ change, not a result-driven one:
 | Gap session | first regular session whose 09:30 ET open is after the release is known, with the release known in the window after the previous close | an opening-gap rule needs the gap to be observable at the open |
 | Intraday releases | excluded and counted (`intraday_release`) | they are not opening gaps |
 | Entry / exit | 09:30 ET bar open / last regular bar close | fixed, observed prints; no touch fills |
-| Threshold | `|gap| >= 3%` (primary); 2% and 5% sensitivities | fixed before reading; counted in the tuning budget |
+| Threshold | `\|gap\| >= 3%` (primary); 2% and 5% sensitivities | fixed before reading; counted in the tuning budget |
 | Costs | 0, 10, 25 bp round trip; primary 10 bp | the brief's cost levels |
 | Benzinga release time | clock time read as America/New_York; `bmo` = 07:00 ET; `amc` = 16:05 ET; `dmh` excluded | see the finding below |
 | SEC release time | `acceptanceDateTime` (UTC) for 8-K item 2.02 | the only real timestamp in the study |
@@ -125,7 +138,7 @@ runs, this section will hold:
 2. **Provider table (separate):** Benzinga and SEC event counts; matched pairs and
    one-sided unmatched counts; exact event-date agreement; time-class agreement and
    its crosstab (this is the timezone check); Benzinga first-seen lead as an
-   upper bound; Benzinga revision share; and, for each provider, how many events
+   lower bound; Benzinga revision share; and, for each provider, how many events
    mapped to a measured gap session and why the rest did not.
 
 Until the run is made, the honest answer to the hypothesis is "not tested".

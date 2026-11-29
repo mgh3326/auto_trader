@@ -203,3 +203,38 @@ def test_run_refuses_without_the_flag_and_writes_nothing(tmp_path, capsys):
     )
     assert rc == 2
     assert not out.exists()
+
+
+def test_report_records_the_effective_window_and_the_requested_one(tmp_path):
+    _write_corpus(tmp_path / "corpus")
+    symbols = tmp_path / "universe.txt"
+    symbols.write_text("X\n")
+    benzinga = tmp_path / "bz.json"
+    benzinga.write_text(json.dumps({"snapshots": []}))
+    sec = tmp_path / "sec.json"
+    sec.write_text(json.dumps({"filings": []}))
+    out = tmp_path / "report.json"
+    rc = main(
+        [
+            "run",
+            "--corpus-root",
+            str(tmp_path / "corpus"),
+            "--symbols-file",
+            str(symbols),
+            "--benzinga",
+            str(benzinga),
+            "--sec",
+            str(sec),
+            "--out",
+            str(out),
+            "--start",
+            "2010-01-01",
+            "--calendar-min-symbols",
+            "1",
+            "--acknowledge-survivorship-bias",
+        ]
+    )
+    assert rc == 0
+    report = json.loads(out.read_text())
+    assert report["window"][0] == "2016-01-01"
+    assert report["requested_window"][0] == "2010-01-01"

@@ -295,3 +295,14 @@ def test_release_after_the_last_session_close_is_after_last_session():
         None,
         "after_last_session",
     )
+
+
+def test_previous_session_without_a_0930_print_is_not_measured():
+    """A measured gap needs the prior session's 09:30 print as well as its close."""
+    aggs = {
+        ("A", THU): SessionAgg(
+            "A", THU, None, None, 100.0, et_instant(THU, time(15, 59))
+        ),
+        ("A", FRI): agg("A", FRI, 105.0, 110.0),
+    }
+    assert ("A", FRI) not in build_measured(aggs, [THU, FRI], close_map())

@@ -94,14 +94,19 @@ def test_welch_difference_is_left_minus_right():
 
 
 def test_holm_adjust_matches_the_step_down_definition():
+    # The family is every declared test (4 here), including the unavailable one.
     adjusted = holm_adjust({"a": 0.01, "b": 0.03, "c": 0.04, "d": None})
-    assert adjusted["a"] == pytest.approx(0.03)
-    assert adjusted["b"] == pytest.approx(0.06)
-    assert adjusted["c"] == pytest.approx(0.06)
+    assert adjusted["a"] == pytest.approx(0.04)
+    assert adjusted["b"] == pytest.approx(0.09)
+    assert adjusted["c"] == pytest.approx(0.09)
     assert adjusted["d"] is None
 
 
-# --- provider table ---------------------------------------------------------
+def test_holm_counts_unavailable_tests_in_the_declared_family():
+    adjusted = holm_adjust({"a": 0.01, "b": 0.02, "c": None})
+    # m = 3 declared tests, not 2 that produced a p-value.
+    assert adjusted["a"] == pytest.approx(0.03)
+    assert adjusted["b"] == pytest.approx(0.04)
 
 
 def _bz(
@@ -365,3 +370,22 @@ def test_intraday_release_is_outside_the_coverage_denominator():
         == 1
     )
     assert report["primary_gate"]["coverage"]["sec"]["status"] == "ok"
+
+
+def test_matching_is_one_to_one_per_symbol_so_a_shared_accession_matches_each_symbol():
+    seen = datetime(2024, 6, 1, tzinfo=UTC)
+    bz = [_bz("b-a", "A", THU, (16, 0), seen), _bz("b-b", "B", THU, (16, 0), seen)]
+    sec = [_sec("0001", "A", THU, (16, 5)), _sec("0001", "B", THU, (16, 5))]
+    pairs = match_events(bz, sec)
+    assert sorted((b.symbol, s.symbol) for b, s in pairs) == [("A", "A"), ("B", "B")]
+
+
+def test_lead_is_reported_as_a_lower_bound_key():
+    from research.us_earnings_gap.providers import score_providers
+
+    seen = datetime(2024, 6, 6, 19, 0, tzinfo=UTC)
+    bz = [_bz("b1", "A", THU, (16, 0), seen)]
+    sec = [_sec("s1", "A", THU, (16, 5))]
+    table = score_providers(bz, sec, lambda e: (None, None))
+    assert "lead_lower_bound" in table
+    assert "lead_upper_bound" not in table
