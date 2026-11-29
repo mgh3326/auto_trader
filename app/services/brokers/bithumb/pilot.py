@@ -13,7 +13,7 @@ import httpx
 from websockets.asyncio.client import ClientConnection
 from websockets.exceptions import WebSocketException
 
-from .pilot_client import PilotClient
+from .pilot_client import REST, SUBMIT_PATH, PilotClient
 from .pilot_journal import PilotJournal
 from .pilot_policy import (
     CORE_MARKETS,
@@ -74,15 +74,27 @@ def _shape(row: Mapping[str, Any], started: float) -> dict[str, Any]:
     }
 
 
-def _definitive_price_rejection(exc: Exception, side: str) -> str | None:
-    if not isinstance(exc, httpx.HTTPStatusError) or exc.response.status_code != 400:
+def _definitive_submit_rejection(exc: Exception, claim: str, side: str) -> str | None:
+    if not isinstance(exc, httpx.HTTPStatusError):
+        return None
+    request = exc.request
+    if request.method != "POST" or request.url != httpx.URL(REST + SUBMIT_PATH):
         return None
     try:
+        if _object(json.loads(request.content)).get("client_order_id") != claim:
+            return None
         code = _object(_object(exc.response.json()).get("error")).get("name")
     except ValueError:
         return None
-    # Bithumb documents these as failed price-unit validation before placement.
-    if isinstance(code, str) and code in ("invalid_price", f"invalid_price_{side}"):
+    # Approved pairs from consult-7392-b147edf6 and Bithumb's error catalog.
+    status = exc.response.status_code
+    if status == 400 and code in (
+        "invalid_price",
+        f"invalid_price_{side}",
+        f"under_price_limit_{side}",
+    ):
+        return code
+    if status == 401 and code == "out_of_scope":
         return code
     return None
 
@@ -465,7 +477,7 @@ class Pilot:
                 await self.client.submit(claim, intent), claim, id_field="order_id"
             )
         except _BROKER_ERRORS as exc:
-            code = _definitive_price_rejection(exc, intent.side)
+            code = _definitive_submit_rejection(exc, claim, intent.side)
             if code is not None:
                 await self.journal.append(
                     "terminal",

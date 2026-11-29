@@ -17,6 +17,7 @@ from websockets.asyncio.client import ClientConnection, connect
 from .pilot_policy import OrderIntent, PilotRejected
 
 REST = "https://api.bithumb.com"
+SUBMIT_PATH = "/v2/orders"
 PRIVATE_WS = "wss://ws-api.bithumb.com/websocket/v2/private"
 
 
@@ -92,7 +93,7 @@ class PilotClient:
         }
         if intent.post_only:
             body["time_in_force"] = "post_only"
-        return await self._request("POST", "/v2/orders", body)
+        return await self._request("POST", SUBMIT_PATH, body)
 
     async def query(self, claim: str) -> object:
         return await self._request("GET", "/v1/order", {"client_order_id": claim})

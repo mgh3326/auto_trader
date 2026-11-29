@@ -1477,6 +1477,9 @@ account per native route.
   HTTP 404 `order_not_found`는 조회 시 주문을 찾지 못했다는 뜻이다. 미확정 claim은
   주문의 종료 상태나 주문 부재와 미송신을 함께 입증하는 증거가 확인될 때까지 미결로 유지한다.
   프로세스가 주문 송신 전에 중단됐음을 입증하는 영속 단계는 후속 검토 항목이다.
+  해당 claim의 `POST /v2/orders` 응답이 HTTP 400 `invalid_price`,
+  주문 방향과 일치하는 `invalid_price_<side>` 또는 `under_price_limit_<side>`,
+  혹은 HTTP 401 `out_of_scope`이면 미접수 거절로 종료한다. 이 claim은 일일 주문 한도에 남는다.
 - JWT는 settings에서 받은 키로 서명한다. REST는 `api.bithumb.com`, Private v2 WS는
   `ws-api.bithumb.com` 고정이며 리디렉션은 거부한다. hk 7391 조회 클라이언트가
   선행 머지되면 중복 인증·조회 코드를 통합한다.

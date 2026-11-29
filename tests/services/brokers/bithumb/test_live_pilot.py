@@ -290,21 +290,84 @@ async def test_send_fence_after_claim_commit(
 
 
 @pytest.mark.asyncio
-async def test_documented_post_tick_rejection_is_terminal(run_context, monkeypatch):
+@pytest.mark.parametrize(
+    "side,status,code,path,bound,terminal",
+    [
+        ("bid", 400, "invalid_price_bid", "/v2/orders", True, True),
+        ("bid", 400, "under_price_limit_bid", "/v2/orders", True, True),
+        ("ask", 400, "under_price_limit_ask", "/v2/orders", True, True),
+        ("bid", 401, "out_of_scope", "/v2/orders", True, True),
+        ("bid", 400, "out_of_scope", "/v2/orders", True, False),
+        ("bid", 400, "under_price_limit_ask", "/v2/orders", True, False),
+        ("bid", 400, "under_min_total_bid", "/v2/orders", True, False),
+        ("bid", 401, "out_of_scope", "/v1/order", True, False),
+        ("bid", 401, "out_of_scope", "/v2/orders", False, False),
+        ("bid", 401, None, "/v2/orders", True, False),
+    ],
+)
+async def test_documented_submit_rejection_pairs(
+    run_context, monkeypatch, side, status, code, path, bound, terminal
+):
     journal, client, socket = run_context
     socket.recv.side_effect = asyncio.Queue().get
-    request = httpx.Request("POST", "https://api.bithumb.com/v2/orders")
-    response = httpx.Response(
-        400, json={"error": {"name": "invalid_price_bid"}}, request=request
+    client.accounts.return_value.append(
+        {
+            "currency": "BTC",
+            "balance": "0.001",
+            "locked": "0",
+            "unit_currency": "KRW",
+            "avg_buy_price": "95000000",
+            "avg_buy_price_modified": False,
+        }
     )
-    client.submit.side_effect = httpx.HTTPStatusError(
-        "synthetic invalid tick", request=request, response=response
+    chance = client.chance.return_value
+    chance.update(ask_fee="0.001", maker_ask_fee="0.001")
+    chance["market"]["ask"] = {"min_total": "5000"}
+
+    async def submit(claim, _intent):
+        request = httpx.Request(
+            "POST",
+            f"https://api.bithumb.com{path}",
+            json={"client_order_id": claim if bound else "other"},
+        )
+        response = (
+            httpx.Response(status, json={"error": {"name": code}}, request=request)
+            if code
+            else httpx.Response(status, text="{", request=request)
+        )
+        response.raise_for_status()
+
+    client.submit.side_effect = submit
+    lookup = httpx.Request("GET", "https://api.bithumb.com/v1/order")
+    client.query.side_effect = httpx.HTTPStatusError(
+        "synthetic lookup miss",
+        request=lookup,
+        response=httpx.Response(
+            404, json={"error": {"name": "order_not_found"}}, request=lookup
+        ),
     )
     monkeypatch.setattr(lifecycle, "_QUERY_ATTEMPTS", 1)
-    await lifecycle.Pilot(journal, client, "true").execute(PROBE, confirm=True)
-    assert journal.rows[-1]["kind"] == "terminal"
-    assert journal.rows[-1]["details"]["outcome"] == "rejected"
-    client.query.assert_not_awaited()
+    monkeypatch.setattr(lifecycle, "_SMALL_EXEC_OBSERVATION_SECONDS", 0)
+    intent = OrderIntent(
+        PROBE.market, side, PROBE.price, PROBE.quantity, True, side == "bid"
+    )
+    pilot = lifecycle.Pilot(journal, client, "true")
+    claim = await pilot.execute(intent, confirm=True)
+    assert journal.rows[0]["kind"] == "claim" and journal.rows[0]["claim"] == claim
+    if terminal:
+        assert journal.rows[-1]["kind"] == "terminal"
+        assert journal.rows[-1]["claim"] == claim
+        assert journal.rows[-1]["details"] == {
+            "outcome": "rejected",
+            "code": code,
+            "loss_charge": "0",
+        }
+        client.query.assert_not_awaited()
+    else:
+        assert journal.rows[-1]["kind"] == "submit_uncertain"
+        assert await pilot.recover() == [{"claim": claim, "terminal": False}]
+    client.submit.assert_awaited_once()
+    client.cancel.assert_not_awaited()
 
 
 @pytest.mark.asyncio
