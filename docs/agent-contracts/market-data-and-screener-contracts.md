@@ -49,6 +49,7 @@
 - KR 관리·시장경고·정리매매·거래정지 플래그 (hk 6503)
 - Upbit 원화장 장중 그림자 신호·가상 원장 기록기 (hk 6036)
 - Upbit 관찰 vs 실행 가능 후보 스냅샷 (hk 7356)
+- US 장전 전향 기록 — 가격·가격+이벤트·대조군 신호 (hk 7360)
 
 ## 기준 원문 계약
 
@@ -1329,6 +1330,52 @@ ROB-888 주석도 같은 근거를 설명한다: 장후 KRX 종가는 overlay �
 
 일봉 동기화(`DailyCandleSyncService`)와 읽기 경로의 write-back 은 모두 `DailyCandlesRepository` 를 거친다. 새 봉은 `first_received_at` 과 함께 삽입하고, 기존 봉은 값이 달라지고 소스 우선순위가 허용할 때만 갱신하며 이전 값·새 값을 `public.{kr,us,crypto}_candles_1d_revisions` 에 함께 남긴다. 동일 값 재작성은 아무것도 쓰지 않는다(`ingested_at` 불변). 단 저장된 쓰기가 봉의 정착 시각(KR 20:00 KST, US 그 날짜의 XNYS 정규장 마감, crypto 다음 UTC 자정)보다 이르고, 동기화가 그 시각 이후에 시작한 요청으로 같은 값을 받으면 `confirmation` 개정 1행과 함께 `ingested_at` 을 한 번 올린다. 동기화는 각 제공자 요청 직전 시각을 `fetch_started_at` 으로 싣는다(읽기 경로 write-back 은 싣지 않는다). 계약 정본은 데이터 모델 계약 「일봉 최초 수신과 값 개정」, 읽기는 MCP·분석 계약 `retro_symbol_events` 절이다. 과거 행 소급·분봉·다른 리더·스케줄 변경은 없다.
 
+### US 장전 전향 기록 — 가격·가격+이벤트·대조군 신호 (hk 7360)
+
+`app/services/us_premarket_forward/`(규칙·읽기·쓰기·서비스), 수동 CLI
+`scripts/us_premarket_forward.py`(`record`·`label`, 기본 드라이런, `--commit`만 쓴다),
+미등록 Dagu 사본 `deploy/dagu/at-us-premarket-forward/`(판단 시각 20분 뒤 실행 세 개와 매일 21:00 ET에 최근 5일을 다시 보는 라벨 한 개).
+🔴 주문·승인·원장·브로커·MCP·라우터·태스크 경로를 import하지 않는다(정적 테스트). 스케줄러 등록 없음.
+규칙 정본은 `rules.py`이며 `RULE_SHA256`이 모든 신호 행에 남는다. 상수를 바꾸면 해시가 바뀐다.
+
+- **판단 시각**(뉴욕 벽시계, 평일 XNYS 거래일만): `pre` 08:00 ET(`US_PRE`), `regular` 09:35 ET(`US_REGULAR`),
+  `post` 16:05 ET(`US_POST`). 거래일이 아니면 `skipped`, 판단 시각이 아직 오지 않았으면 `refused`(쓰기 0). 판단 시각 뒤 20분
+  (`SETTLE_LAG`)이 지나기 전에는 `inputs_not_settled`로 거부한다. 신호는 첫 삽입에서 고정되므로 입력이 정착하기 전에
+  읽은 값을 얼리지 않는다.
+- **후보**: 당일 US 급등락 관측(`invest_momentum_event_snapshots`, `trading_date` = ET 거래일)의 종목 중
+  `snapshot_at`과 `first_received_at`이 판단 시각 이하인 행. 여기에 판단 시각 이전 마지막 스크리너 스냅샷의
+  거래대금 상위 30종목(`computed_at` 이하)을 더한다. Benzinga Pro·Benzinga 시장 상승·하락 행
+  (`benzinga_pro`·`benzinga_market_movers`)은 후보도 점수도 진입 입력도 아니다(사후 가격 반응).
+- **가격 점수 A**: 판단 시각 이하에 받은 가장 최근 후보 행의 `change_rate`(%). 그 행이 없으면 스크리너의
+  `change_rate`(전 거래일 기준)를 `screener_prior_day`로 쓴다. 둘 다 없으면 `no_price_score`로 진입 없음.
+- **이벤트 B**: 사건이 *그 판단 시각에 쓸 수 있을 때만* 사용한다. 조건(모두): 제공자 발표 시각이 직전 정규장
+  종가(판단 시각이 오늘 정규장 마감 이후면 오늘 마감) 초과 판단 시각 이하, 우리 최초 수신(`first_received_at`) 판단 시각 이하, 판단 시각 이후에 관측된
+  정정(`market_event_revisions.observed_at > 판단`)이 없음. 원천은 두 개다. Benzinga 실적(`source='benzinga'`,
+  `category='earnings'`, 발표 시각은 원문 시계를 뉴욕 시각으로 읽는 hk 7300 매핑; `dmh`·시각 없음은 제외),
+  SEC 8-K Item 2.02(`source='sec'`, 접수 시각 `published_at`이 초 정밀도일 때만, 형식 8-K·8-K/A).
+  🔴 Benzinga 뉴스(hk 6511)는 이번 기록에 넣지 않았다(뉴스 원천의 종목 관련성·수신 규칙을 확인하지 않음).
+- **진입 B**: `A`와 같은 가격 임계값(5%) AND 사용 가능한 이벤트 하나 이상.
+- **진입 C**: 가격만 쓰는 별도 임계값 `ARM_C_THRESHOLD_PCT`. 🔴 값이 정해질 때까지 `None`이며 C 행은 기록되지
+  않는다(`arm_c: not_recorded:arm_c_unconfigured`). 값은 hk 7300 이력에서 B의 진입 빈도에 맞춰 사전 등록한 뒤 넣는다.
+- **진입 가격**: 판단 시각 이하에 *완결*되고 판단 시각 10분 이내이며 첫 수신이 판단 시각 이하인 같은 구간(`US_PRE`
+  등)의 마지막 1분봉 종가(같은 시작 시각의 거래소가 둘이면 거래소 이름 순으로 앞선 것). 없으면 `no_recent_bar`, 가격 0으로 채우지 않는다.
+- **결과 라벨**: 진입 거래소·구간과 같은 봉만 쓴다. 호라이즌 `5m`·`30m`·`120m`는 판단 + h에 끝나는 봉의 종가,
+  `session_close`는 구간 마지막 봉의 종가다. 구간 끝을 넘는 호라이즌은 값이 아니라 `window_crosses_session_end`다.
+  라벨은 호라이즌 끝 + 15분 이후에만 쓴다(그 전에는 대기). 봉 결측(`exit_bar_missing`·`no_recent_bar` 등 coverage
+  사유)의 `unmeasured` 라벨은 호라이즌 끝 + 5일(`LABEL_FINAL_AFTER`) 뒤에만 쓴다. 그 전에는 다음 실행이 다시 시도한다
+  (수집기 장애 복구 여지). 구간 초과 같은 구조적 사유는 즉시 쓴다. 이 창은 수집 정착의 증명이 아니라 시간 창이다.
+  `label --days-back 5`가 최근 5일을 다시 본다. 구간 끝은 `US_PRE` 정규장 개장, `US_REGULAR` XNYS 마감
+  (조기 폐장 반영), `US_POST` 20:00 ET다.
+- **식별자**: `signal_id = uuid5(전략 버전, 판단 시각, 종목, 대조군)`. 같은 판단을 다시 실행해도 같은 값이며, 나중에
+  hk 7314가 같은 신호를 모의 계좌에 나눠 줄 수 있다.
+- **저장**: `research.us_premarket_forward_signals`(판단·대조군 행, 키 `signal_id`와 `(전략 버전, 판단 시각, 종목,
+  대조군)`), `research.us_premarket_forward_labels`(`(signal_id, horizon)`). 두 표 모두 추가 전용이다. UPDATE·DELETE·
+  TRUNCATE는 모든 역할에서 트리거가 거부하고, `at_app`에는 조건부 `SELECT, INSERT`만 준다. 유일한 쓰기 경로는
+  `writer.py`(`ON CONFLICT DO NOTHING`, 호출자가 커밋한다). downgrade는 행이 있으면 거부한다.
+- **한계**: 1분봉은 수집기가 받은 시각만큼 늦다(`retrieved_at`). 10분 이내 완결 봉이 없으면 진입은 없다. 후보 풀은
+  운영 관측에 있는 종목뿐이다. 사건의 정정은 정정 시각이 판단 이후면 쓰지 않는다. 이 기록은 전향 증거이며 정책·
+  주문·게이트를 바꾸지 않는다.
+
 ## 유지 규약
 
 새 기능·안전 경계·계약을 추가하거나 변경할 때에는 관련 분야 계약을 같은 PR에서 갱신하고, 필요하면 루트 `AGENTS.md`의 최소 하드룰과 명시적 필독 목록도 함께 갱신한다.
@@ -1962,3 +2009,10 @@ KR 단축코드만(hk 6970): `validator.KR_SHORT_CODE`와 같은 `[0-9A-Z]{6}`�
   평가기와 −8% 추가매수 불가 행, 지표 외 §7.1 번들 항목. MCP 도구도 없다.
 - 미등록 Dagu 사본: `deploy/dagu/at-daily-plan-bundle/`(평일 08:20 KST).
 
+
+## DB증권 미니 KOSPI200 선물 시세 수집 (hk 7326)
+
+- `python -m scripts.collect_dbsec_mini_futures --session day|night --symbol CONTRACT`는 기본 dry run이다. `--commit` 시 설정의 `DBSEC_MARKETDATA_ENABLED`가 정확히 `true`여야 하고 DB증권 모의 앱 키를 사용한다. REST 호스트는 운영·모의 공용이며 키의 종류를 검증하는 읽기 전용 응답은 [unverified]다. WS는 모의 포트 17070으로 고정한다. Dagu 사본은 미등록 수동 실행용이다.
+- OAuth 발급과 거부 토큰 무효화는 `BROKER_TOKEN_ISSUANCE_MODE=self`에서만 한다. 다른 모드는 DB증권 전용 Redis 키에서 읽고 토큰이 없으면 종료한다. 야간 수신은 DB 쓰기와 독립적으로 진행하며, 수신 마감 후 큐를 비운다. 연결 조기 종료나 큐 초과 시 이미 기록한 행을 보존하고 실패로 보고한다.
+- 허용 표면은 OAuth 토큰 발급, 주간 현재가 `FOPRICE` (시장구분 `KF`), 야간 시세 구독 `F40/F41`이다. 종목코드는 해당 세션의 DB증권 미니 계약 코드를 지정한다. 야간 미니 WS 접두어 `EK`는 REST 시장구분에서 가져온 [unverified] 값이며, 야간 모의 스트림의 실제 수신은 [unverified]다. 주문·계좌 TR 및 운영 WS 포트는 허용하지 않는다.
+- `research.dbsec_mini_futures_day_quotes`, `research.dbsec_mini_futures_night_events`는 append-only다. PIT 조회에는 UTC `first_received_at`을 사용한다. `FOPRICE`의 공급자 시간은 [unverified]이며 날짜와 시간을 NULL로 저장한다. `F41`에는 호가 시간만 문서화돼 공급자 날짜는 [unverified]로 NULL을 유지한다. `F40`의 공급자 날짜·시간은 원문 달력 성분으로 보존한다. 자정 경계에서 날짜 의미, 시간대, 와이어 날짜·시간 형식은 [unverified]이며 파서는 YYYYMMDD/HHMMSS를 기대한다. 가격과 수량은 공급자 문자열로 보존한다.
