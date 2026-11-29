@@ -32,6 +32,7 @@ V4_MANIFEST_SHA = "e74a1c0327a3a0cffed9b55d9971cb1e0ceb353446e24ebe98cdc1f98921f
 V5_MANIFEST_SHA = "a00795250766f0b10b1bbe56a67d58d8aa1d0f400802926a3b2574c6c5033e68"
 V6_MANIFEST_SHA = "89aa5103dceceb806869c8c320db823b35bfd882de22e380d302d4425459f116"
 V7_MANIFEST_SHA = "ed36ab5759122384e95f02ea2de53708f158595779874120dc5942bd0afbc295"
+V8_MANIFEST_SHA = "6c4c8baca39aefc69c26ff464ef8fd6bdbfc3399366242ca096a92444255829d"
 
 
 def _weekday(_market: str, day: date) -> bool:
@@ -52,6 +53,7 @@ def test_registry_points_at_v2_and_keeps_the_v1_hash_as_previous():
         V5_MANIFEST_SHA,
         V6_MANIFEST_SHA,
         V7_MANIFEST_SHA,
+        V8_MANIFEST_SHA,
     ]
     assert entry["k"] == 0 and entry["test_looks"] == []
 
@@ -59,7 +61,7 @@ def test_registry_points_at_v2_and_keeps_the_v1_hash_as_previous():
 def test_v2_registry_and_manifest_agree_and_version_is_one_plus_previous():
     digest = v2_run.check_registration_v2()
     manifest = json.loads((REPO / spec.MANIFEST_RELPATH_V2).read_text(encoding="utf-8"))
-    assert manifest["version"] == 8
+    assert manifest["version"] == 9
     assert digest == run_mod.registry_entry()["manifest_sha256"]
 
 

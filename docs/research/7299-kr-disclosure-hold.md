@@ -2,11 +2,11 @@
 
 ## Current version: v2 on daily bars (hk 7374)
 
-Status: manifest v8 pre-registered, draft, k = 0. No window has been read under v8.
-The registry's current manifest is v8 (`research/experiments/manifests/h-7299-kr-disclosure-hold-v2.json`
-— the file name keeps v2 — hash `6c4c8baca39aefc69c26ff464ef8fd6bdbfc3399366242ca096a92444255829d`,
-`version` 8). `previous_manifest_sha256` holds the v1 to v7 hashes. Pre-registration:
-`research/kr_disclosure_hold/PREREG_V2.md` (sha256 `29743066323b0d9537c3dcedf4cf2d4388bb3b223e546d0168cb57ad4a6e3824`).
+Status: manifest v9 pre-registered, draft, k = 0. No test look has been taken.
+The registry's current manifest is v9 (`research/experiments/manifests/h-7299-kr-disclosure-hold-v2.json`
+— the file name keeps v2 — hash `aca045f232db2ea2099b7a1c440376f7f9be8567261e60d07c43bb17b2402903`,
+`version` 9). `previous_manifest_sha256` holds the v1 to v8 hashes. Pre-registration:
+`research/kr_disclosure-hold/PREREG_V2.md` (sha256 `1f6301dfa64dea3a6e18f43445e9601b99f4dadd2713764fd560b28c0cc6cffd`).
 
 Version 4 answered review round 2 before any read: the design output has counts only (no returns,
 arm metrics or verdict); an exit not yet loaded is purged, not dropped; the test look needs an
@@ -22,7 +22,9 @@ is fetched by the API container using its existing OpenDART configuration. Versi
 OpenDART official-list classes `Y`/`K`, verifies an inferred registry row against the filing's
 `corp_code`, and makes unresolved receipt dates incomplete for hold coverage. A judged run requires
 one available registry snapshot before it reserves the look; the snapshot digest is included with
-the input hashes. No test look was taken; `k` remains 0.
+the input hashes. Version 9 specifies fail-closed coverage: any eligible unresolved disclosure
+makes its event date incomplete for every symbol, even with a succeeded partition, so no candidate
+can be labeled `no_disclosure` across an issuer-identity gap. No test look was taken; `k` remains 0.
 
 Version 3 answers review findings on PR 2764 before any read: the design run's reads are capped
 at 2026-06-30 and decisions whose exit reaches 2026-07-01 are purged; and the public filing instant
@@ -35,7 +37,8 @@ starts 2026-11-24). v2 keeps the question and the two legs and re-expresses them
 (from 2026-01-19). Decision at the KRX open of D on data closed by D-1; entry at the D open,
 exit at the close of D (h = 0) or D+4 (h = 4); costs 0, 20 and 40 bp; verdict at 40 bp.
 Hold rule: a dilution disclosure in the 5 sessions before D, known before the open. Coverage:
-a decision is judged only where every hold-window session has a succeeded DART partition.
+a decision is covered only where every hold-window session has a succeeded DART partition and
+no eligible dilution receipt with an unresolved symbol.
 
 | File | Role |
 |---|---|
@@ -65,13 +68,13 @@ docker exec -e AT_CODE_SHA=<commit sha> <api-container> \
 ```
 
 The test window `2026-07-01..2026-11-27` is refused unless the registry holds a test look for the
-current v8 manifest hash, both pins are filled and equal to this code, `--as-of` is after the last exit has
+current v9 manifest hash, both pins are filled and equal to this code, `--as-of` is after the last exit has
 settled, and a reservation is written to `--look-ledger`. Before the first test look, in one commit:
 
 1. Fill the pins in the manifest: `code_files_sha256` (print it with
    `python -c "from research.kr_disclosure_hold.v2_run import code_files_sha256 as f; print(f())"`)
    and `evaluation_contract_sha256` (the same with `evaluation_contract_sha256`). Fill `dataset_inputs_sha256`
-   from the first run's output. That is a manifest change: `version` 9, the v8 hash moved to
+   from the first run's output. That is a manifest change: `version` 10, the v9 hash moved to
    `previous_manifest_sha256`, the new hash set in the registry.
 2. Append `{seq, at, manifest_sha256, report, report_sha256}` to `test_looks` and set `k` to 1.
 3. Run `python3 scripts/ci/experiment_registry_lint.py`.
@@ -94,16 +97,14 @@ The look commit fills `hashes.look_ledger` with the same persistent path, which 
 The design output reports counts only (`judged: false`, no returns, no verdict). Only the exact registered test window is judged and reserves the look. A partial slice that
 overlaps `2026-07-01..2026-11-27` is refused before any read, dry runs included.
 
-### Design-window symbol-resolution coverage
+### Design-window symbol-resolution and coverage
 
-The Pi read-only v7 run at head `31a2ecabc` produced output SHA-256
-`8145a298ff00ab260d7dea77a44a62206b2779944043dc41725ef7aaa3b18a2b`.
-It found 1,646 eligible receipts among 1,653 raw receipt rows; all 1,646 had NULL stored symbols.
-The current v8 code additionally includes official-list classes `Y`/`K`, verifies inferred rows
-against filing `corp_code`, and uses unresolved dates as incomplete hold coverage. Its exact v8
-breakdown needs a fresh read-only Pi run; no test look was taken.
+The Pi read-only v8 run at head `43d82b02e` produced output SHA-256
+`7a232498b715b0ba08767d9402eef4cfd99e510213c0ac74cc372e0105865bdf`. It read 215,712 daily
+bars, 1,653 receipt rows, and 163 partition rows. All 1,646 eligible dilution receipts had NULL
+stored symbols.
 
-| Basis / unresolved reason | Count in v7 design run |
+| Basis / unresolved reason | Count in v8 design run |
 |---|---:|
 | Eligible KR receipts | 1,646 |
 | Resolved: `stored` | 0 |
@@ -112,6 +113,26 @@ breakdown needs a fresh read-only Pi run; no test look was taken.
 | Unresolved: `unlisted` | 25 |
 | Unresolved: `ambiguous_corp_name` | 5 |
 | Unresolved: `registry_unavailable` | 0 |
+
+**Why 89 of 110 decision days are not covered.** This is the v9 fail-closed identity rule, not a
+partition failure or a `first_received_at` requirement. `assemble_v2` removes every event date
+with at least one eligible unresolved issuer from `collected_days`; any decision whose five-session
+hold window includes that date is `not_collected`, even if the DART partition succeeded. An
+unresolved filing could belong to any candidate, so treating it as no disclosure could create a
+false negative. The rule is intentional; the coverage cost is substantial and is part of the
+design result. `receipts_in_window` counts only receipts for candidates that pass coverage, so its
+value of 1 is not a count of all receipt rows.
+
+| Coverage diagnostic | v7 run at `31a2ecabc` | v8 run at `43d82b02e` |
+|---|---:|---:|
+| Not-covered decision days | 10 / 110 | 89 / 110 |
+| `receipts_in_window` | 31 | 1 |
+| Purged decisions | 46 | 0 |
+| Breakout: covered / `not_collected` candidates | 599 / not reported | 107 / 545 |
+| Breakout: filled (reported) / skipped | 592 (h0), 585 (h4) / 9 | 100 / 0 |
+| Pullback: covered / `not_collected` candidates | 748 / not reported | 149 / 713 |
+| Pullback: filled (reported) / skipped | 735 (h0), 723 (h4) / 17 | 136 / 1 |
+| Receipts in decision window / with `first_received_at` | 31 / 0 | 1 / 0 |
 
 Before that look, settle the open exposure point in `PREREG_V2.md` (the 2026-10-01..11-27 part of the
 test window: whether other hypotheses read it). The report carries the two lint markers, the manifest hash
