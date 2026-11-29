@@ -34,7 +34,7 @@ def test_migration_is_additive_insert_only_and_refuses_downgrade_with_rows() -> 
     text = MIGRATION.read_text(encoding="utf-8")
     assert 'revision: str = "20261129_hk7356_upbit_exec"' in text
     assert (
-        'down_revision: str | Sequence[str] | None = "20261129_hk7302_krx_short"'
+        'down_revision: str | Sequence[str] | None = "20261129_hk7347_krx_short_bal"'
         in text
     )
     assert "IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'at_app')" in text
