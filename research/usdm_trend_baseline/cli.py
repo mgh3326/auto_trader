@@ -49,6 +49,7 @@ from .constants import (
 )
 from .data import DataGap, Panel, load_panel
 from .engine import CostModel, simulate
+from .inventory import daily_complete_runs, inventory
 from .metrics import summarize
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -243,6 +244,16 @@ def _run(args: argparse.Namespace) -> int:
     return 0
 
 
+def _inventory(args: argparse.Namespace) -> int:
+    root = _outside_checkout(Path(args.root))
+    start = date.fromisoformat(args.start)
+    end = date.fromisoformat(args.end)
+    report = inventory(root, start, end)
+    report["complete_day_runs"] = daily_complete_runs(root, start, end)
+    print(json.dumps(report, indent=2, sort_keys=True, default=str))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="usdm_trend_baseline")
     subs = parser.add_subparsers(dest="command", required=True)
@@ -277,6 +288,12 @@ def main(argv: list[str] | None = None) -> int:
         help="exclusive end; anything past 2025-01-01 is refused",
     )
     run.set_defaults(handler=_run)
+
+    inv = subs.add_parser("inventory", help="read-only archive gap inventory")
+    inv.add_argument("--root", required=True)
+    inv.add_argument("--start", default="2020-10-01")
+    inv.add_argument("--end", default=WINDOW_END_EXCLUSIVE.isoformat())
+    inv.set_defaults(handler=_inventory)
 
     args = parser.parse_args(argv)
     return int(args.handler(args))
