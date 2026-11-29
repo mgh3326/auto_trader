@@ -121,10 +121,14 @@ class UsDailyLane:
                 rate=self.rate_per_second, period=1.0, name=f"daily-us-{self.name}"
             )
 
-    async def fetch(self, target: SyncTarget, horizon_bars: int) -> pd.DataFrame:
+    async def fetch(
+        self, target: SyncTarget, horizon_bars: int
+    ) -> tuple[pd.DataFrame, datetime]:
         async with self._semaphore:
             await self.limiter.acquire()
-            return await self.fetcher(target, horizon_bars)
+            started = datetime.now(UTC)
+            frame = await self.fetcher(target, horizon_bars)
+            return frame, started
 
 
 class NoDataError(RuntimeError):
@@ -501,8 +505,7 @@ class DailyCandleSyncService:
             if offset and assigned is not None:
                 assigned[lane.name] += 1
             try:
-                started = datetime.now(UTC)
-                frame = await lane.fetch(target, horizon_bars)
+                frame, started = await lane.fetch(target, horizon_bars)
                 rows = frame_to_rows(
                     frame,
                     symbol=target.symbol,
