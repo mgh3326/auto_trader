@@ -143,6 +143,26 @@ def test_sample_size_matches_the_preregistration_reference_table() -> None:
     ] == [349, 785, 1396]
 
 
+def test_exploration_sample_size_plan_extends_past_calendar_default() -> None:
+    sessions = [date(2026, 6, day) for day in (1, 2, 3)]
+    results = {
+        "QQQ": _results(
+            "QQQ",
+            sessions,
+            daily={sessions[1]: (1, "100", "100", "101")},
+        ),
+        "NVDA": _results("NVDA", sessions),
+    }
+
+    output = daily_capital_metrics(
+        sessions=sessions, results=results, replicates=20, derive_sample_size=True
+    )
+
+    plan = output["sample_size_plan"]
+    assert plan["confirmatory_start"] == date(2026, 12, 7)
+    assert plan["confirmatory_end"] > date(2027, 11, 29)
+
+
 def test_incomplete_on_either_symbol_excludes_common_date() -> None:
     day = date(2026, 6, 1)
     results = {
