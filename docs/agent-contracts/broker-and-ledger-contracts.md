@@ -331,6 +331,15 @@ due 에피소드별 증거 실패는 다른 청산을 막지 않고, 프로세�
 - 🔴 **체결 스트림은 어떤 원장에도 쓰지 않는다**: `execution_ledger`·`binance_demo_order_ledger` 등 쓰기 없음, 체결 증거로 쓰지 않는다(대조용 관측, V8/P7 몫). 재연결은 지수 백오프(최대 30초)이고 호스트 위반은 재시도하지 않는다. `serverShutdown` 수신 시 재연결한다.
 - **테스트**: `tests/services/brokers/binance/spot_demo_streams/`(문서 형태 fixture·호스트 allowlist·파서·collector·게이트 off·정적 가드). 런북 `docs/runbooks/binance-spot-demo-streams.md`. 실연결 스모크(P5–P7)는 병합 뒤 설계 세션이 모의 전용으로 수행한다.
 
+### Binance USD-M 공개 시세 WS 대 REST shadow (hk 7403)
+
+수동·기록 전용 Python collector `app/services/brokers/binance/usdm_quote_shadow/`와 CLI `scripts/binance_usdm_quote_compare.py`는 P4/TREND의 UTC 4h 봉 마감 시각 또는 `--once` 요청에서 BTCUSDT·ETHUSDT·SOLUSDT·XRPUSDT별 비교 행을 append-only JSONL로 남긴다. 운용 스케줄러 등록이나 P4 실행기 wiring은 없다. `--duration`은 다음 4h 봉 마감마다 기록한다. gate `BINANCE_USDM_QUOTE_COMPARE_ENABLED`는 정확히 `true`여야 한다.
+
+- **데이터·출처**: USDⓈ-M 라우팅 규칙에 따라 `fstream.binance.com/public/stream`의 `@bookTicker`와 `fstream.binance.com/market/stream`의 `@aggTrade`, `https://fapi.binance.com/fapi/v1/ticker/bookTicker?symbol=...`의 공개 응답만 읽는다([stream routing](https://developers.binance.me/en/docs/products/derivatives-trading-usds-futures/websocket-market-streams/Important-WebSocket-Change-Notice), [USDⓈ-M REST market data](https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/market-data/rest-api)). 행은 WS bid/ask·이벤트/수신 시각·최근 aggTrade, REST bid/ask·요청/응답 시각, 양쪽 spread, mid 차이 bp, WS staleness, 직전 행 이후 재연결 공백(ms)을 담는다. 가격과 파생 decimal은 정확한 decimal 문자열이고 결측·오류는 `null` 및 예외 클래스 코드로 남긴다. 기본 기록 위치는 `data/records/binance_usdm_quote_compare/`이며 UTC 날짜별 JSONL이다.
+- **네트워크 경계**: `USDM_PUBLIC_QUOTE_STREAM_HOSTS`와 `USDM_PUBLIC_QUOTE_REST_HOSTS`는 읽기 전용의 좁은 상수이며 `PUBLIC_HOSTS`, Spot/Futures Demo 서명 host allowlist와 분리된다. WS는 category별 정확한 `wss` host/path/channel 조합만 dial 전에 검사하고, 연결 request의 host/path도 확인해 redirect를 거부하며 `proxy=None`을 쓴다. REST는 정확한 `https://fapi.binance.com/fapi/v1/ticker/bookTicker`만, unsigned GET·redirect off·환경 proxy off로 사용한다. signed client·order·user stream·ledger import와 호출은 없다. live public quotes는 참고값이며 demo quote나 demo fill 증거로 쓰지 않는다.
+- **보존·검증**: JSONL append 외 DB migration·레저 쓰기는 없다. 실패는 해당 시세를 null로 기록하고 collector를 계속하는 fail-soft다. tests `tests/services/brokers/binance/usdm_quote_shadow/`는 문서 URL을 붙인 fixture·호스트/파서/비교·gate·static boundary를 고정한다. 같은 비교가 실제로 의사결정을 바꿀 만큼 유의미한 차이를 보인 뒤에만 후속 단계로 Go(fillwire) 버전을 검토한다.
+- **Dagu**: `deploy/dagu/at-binance-usdm-quote-compare/`는 미등록 복사본이다. 코드나 이 PR은 스케줄러에 등록하지 않는다.
+
 ### Binance Demo 라이브 실행 루프 — 전략 플러그형 (ROB-993)
 
 실시간 1m→4h bar 집계(H1 오프라인 builder `research/nautilus_scalping/rob974_features.py`의

@@ -1,0 +1,12 @@
+# Unregistered copy only; this repository does not install or schedule it.
+description: "Binance USD-M public WS versus REST quote shadow (read-only)"
+schedule:
+  - "CRON_TZ=UTC 0 */4 * * *"
+max_active_runs: 1
+hist_retention_days: 30
+worker_selector:
+  host: pi
+steps:
+  - name: compare
+    command: docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python scripts/binance_usdm_quote_compare.py --once --record-dir /root/at-run/records/binance_usdm_quote_compare
+    timeout_sec: 30
