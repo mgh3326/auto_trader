@@ -10,6 +10,7 @@ from sqlalchemy.sql import operators
 
 from app.core import db
 from app.services.kis_futures_mock import reconcile
+from app.services.kis_futures_mock.carried import carried_position_unbroken
 from app.services.kis_futures_mock.history import _number
 from app.services.kis_futures_mock.ledger_service import FuturesMockOrderLedgerService
 from scripts import kis_futures_mock_order as cli
@@ -413,6 +414,28 @@ def test_close_not_sent_after_the_open_is_never_paired(run_reconcile, close_time
     assert orders[1].status == "accepted"
 
 
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        (("buy", "open"), ("buy", "close")),
+        (("buy", "open"), ("sell", "open")),
+        (("buy", "close"), ("sell", "close")),
+    ],
+    ids=["same-side", "two-opens", "two-closes"],
+)
+def test_two_fills_that_are_not_an_open_and_its_close_stay_unbooked(
+    run_reconcile, first, second
+):
+    orders = [order(1, *first), order(2, *second)]
+    codes = {"buy": "02", "sell": "01"}
+    history = [
+        fill(1, codes[first[0]], "100000", "729"),
+        fill(2, codes[second[0]], "100100", "730"),
+    ]
+    run_reconcile(orders, history, "--commit")
+    assert [row.realized_pnl_krw for row in orders] == [None, None]
+
+
 # --- history rows that never filled (hk 6752) -------------------------------------
 def unfilled(ledger_id, **overrides):
     row = fill(ledger_id, "01", "100030", "0") | {
@@ -671,6 +694,47 @@ def test_carried_close_needs_a_proven_opening(run_reconcile, mutate):
     mutate(opening, history)
     run_reconcile([opening, closing], history, "--commit")
     assert opening.realized_pnl_krw is None and closing.realized_pnl_krw is None
+
+
+def test_carried_close_on_the_same_side_as_its_opening_stays_unbooked(run_reconcile):
+    opening, closing, history = carried(run_reconcile)
+    closing.side, history[1]["sll_buy_dvsn_cd"] = "buy", "02"
+    run_reconcile([opening, closing], history, "--commit")
+    assert opening.realized_pnl_krw is None and closing.realized_pnl_krw is None
+
+
+def test_a_fill_on_an_order_booked_as_cancelled_blocks_the_carried_close(
+    run_reconcile,
+):
+    opening, closing, history = carried(run_reconcile, opening_day=EARLIER)
+    cancelled = order(3, "sell", "close", day=PREVIOUS)
+    cancelled.status = "cancelled"
+    history.append(fill(3, "01", "100000", "700", day=PREVIOUS))
+    run_reconcile([opening, cancelled, closing], history, "--commit")
+    assert opening.realized_pnl_krw is None and closing.realized_pnl_krw is None
+
+
+def test_a_duplicated_row_between_blocks_the_carried_close(run_reconcile):
+    opening, closing, history = carried(run_reconcile, opening_day=EARLIER)
+    history += [unfilled(90, ord_dt=PREVIOUS), unfilled(90, ord_dt=PREVIOUS)]
+    run_reconcile([opening, closing], history, "--commit")
+    assert opening.realized_pnl_krw is None and closing.realized_pnl_krw is None
+
+
+@pytest.mark.parametrize("field", ["odno", "ord_dt"])
+def test_carried_proof_rejects_an_unreadable_row_identity(run_reconcile, field):
+    opening, closing, history = carried(run_reconcile)
+
+    def proof(rows):
+        return carried_position_unbroken(
+            opening=opening,
+            closing=closing,
+            ledger_rows=[opening, closing],
+            history=rows,
+        )
+
+    assert proof(history) is True
+    assert proof([*history, unfilled(90) | {field: "x"}]) is False
 
 
 def test_two_unpaired_openings_leave_the_carried_close_unbooked(run_reconcile):
