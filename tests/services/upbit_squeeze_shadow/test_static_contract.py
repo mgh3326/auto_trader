@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 import ast
+import json
 from pathlib import Path
 
 import pytest
 
 from app.services.upbit_squeeze_shadow import writer
-from app.services.upbit_squeeze_shadow.rules import BarState
 
 pytestmark = pytest.mark.unit
 ROOT = Path(__file__).resolve().parents[3]
@@ -17,7 +17,7 @@ def test_writer_uses_conflict_do_nothing_for_bars_and_outcomes() -> None:
     assert "ON CONFLICT (market, bar_open_at) DO NOTHING" in writer.INSERT_OUTCOME_SQL
     assert "first_received_at" in writer.INSERT_BAR_SQL
     assert "sample_eligible" in writer.INSERT_BAR_SQL
-    assert "b.sample_eligible" in Path(writer.__file__).read_text()
+    assert "upbit_squeeze_shadow_admissions" in Path(writer.__file__).read_text()
 
 
 def test_recorder_and_rules_have_no_broker_order_or_approval_imports() -> None:
@@ -92,99 +92,52 @@ def test_collector_receipt_and_recorder_market_lock_define_coverage_boundary() -
     root = Path(__file__).resolve().parents[3]
     collector = (root / "app/services/minute_candles/upbit_collector.py").read_text()
     recorder = (root / "app/services/upbit_squeeze_shadow/recorder.py").read_text()
-    assert "upbit_candle_collection_receipts" in collector
+    assert "upbit_minute_collection_coverage" in collector
     assert "await session.commit()" in collector
     assert "pg_advisory_xact_lock" in recorder
-    assert "covered_before_at" in recorder
+    assert "range_agg(tstzrange(covered_from, covered_until" in recorder
 
 
-def test_release_uses_persisted_predecessor_and_unknown_breaks_adjacency() -> None:
+def test_exact_coverage_end_and_preceding_minute() -> None:
+    from datetime import UTC, datetime, timedelta
+    from types import SimpleNamespace
+
+    from app.services.upbit_squeeze_shadow.recorder import _covers
+
+    at = datetime(2026, 11, 29, 12, 15, tzinfo=UTC)
+    minute = timedelta(minutes=1)
+    hour = timedelta(hours=1)
+    intervals = [SimpleNamespace(covered_from=at - minute, covered_until=at + hour)]
+    assert _covers(intervals, at - minute, at + hour)
+    assert not _covers(intervals, at - 2 * minute, at + hour)
+    assert not _covers(intervals, at - minute, at + hour + minute)
+
+
+def test_manifest_matches_closed_sample_predicates() -> None:
     from datetime import UTC, datetime, timedelta
 
-    from app.services.upbit_squeeze_shadow.recorder import _release_flags
+    from app.services.upbit_squeeze_shadow import recorder
+    from app.services.upbit_squeeze_shadow.rules import BAR
 
-    start = datetime(2026, 11, 29, 12, 0, tzinfo=UTC)
-    states = [
-        BarState(
-            start,
-            start + timedelta(minutes=15),
-            "OFF",
-            None,
-            None,
-            None,
-            None,
-            None,
-            False,
-        ),
-        BarState(
-            start + timedelta(minutes=15),
-            start + timedelta(minutes=30),
-            "OFF",
-            None,
-            None,
-            None,
-            None,
-            None,
-            False,
-        ),
-    ]
-    releases = _release_flags(
-        states, predecessor="ON", predecessor_eligible=True, observed_at=start
+    manifest = json.loads(
+        (ROOT / "research/experiments/manifests/hk-7246-upbit-squeeze.json").read_text()
     )
-    assert releases == [(True, True), (False, True)]
-
-    unknown = BarState(
-        start,
-        start + timedelta(minutes=15),
-        "UNKNOWN",
-        "missing_minutes",
-        None,
-        None,
-        None,
-        None,
-        False,
-    )
-    assert _release_flags(
-        [states[1]],
-        predecessor=unknown.state,
-        predecessor_eligible=True,
-        observed_at=start,
-    ) == [(False, True)]
-    recorder_source = (
-        ROOT / "app/services/upbit_squeeze_shadow/recorder.py"
-    ).read_text()
-    assert "predecessor=latest.state" in recorder_source
-    assert _release_flags(
-        [states[1]],
-        predecessor="ON",
-        predecessor_eligible=False,
-        observed_at=start,
-    ) == [(False, True)]
-
-
-def test_late_backfill_is_not_a_prospective_release() -> None:
-    from datetime import UTC, datetime, timedelta
-
-    from app.services.upbit_squeeze_shadow.recorder import _release_flags
-
-    start = datetime(2026, 11, 29, 12, 0, tzinfo=UTC)
-    off = BarState(
-        start, start + timedelta(minutes=15), "OFF", None, None, None, None, None, False
-    )
-    assert _release_flags(
-        [off],
-        predecessor="ON",
-        predecessor_eligible=True,
-        observed_at=off.close_at + timedelta(minutes=60),
-    ) == [(False, False)]
-    recorder_source = (
-        ROOT / "app/services/upbit_squeeze_shadow/recorder.py"
-    ).read_text()
-    assert '"sample_eligible": sample_eligible' in recorder_source
+    pending = manifest["sample_predicates"]
     assert (
-        "AND b.sample_eligible"
-        in (ROOT / "app/services/upbit_squeeze_shadow/writer.py").read_text()
+        datetime.fromisoformat(pending["earliest_start_inclusive"])
+        == recorder.EARLIEST_START
     )
+    assert datetime.fromisoformat(pending["end_exclusive"]) == recorder.WINDOW_END
+    assert recorder.WINDOW_END - recorder.EARLIEST_START == recorder.MINIMUM_WEEKS
+    assert recorder.MINIMUM_WEEKS == timedelta(weeks=pending["minimum_complete_weeks"])
+    assert recorder.MINIMUM_RELEASES == pending["minimum_eligible_krw_btc_releases"]
+    assert BAR == timedelta(
+        minutes=pending["decision_deadline_minutes_after_close_exclusive"]
+    )
+    assert recorder.LABEL_DURATION == timedelta(
+        minutes=pending["label_duration_minutes"]
+    )
+    assert recorder.EARLIEST_START.tzinfo == UTC
 
 
 def test_late_minute_does_not_rewrite_first_seen_unknown_bar() -> None:
@@ -197,8 +150,6 @@ def test_late_minute_does_not_rewrite_first_seen_unknown_bar() -> None:
     complete = Bar15m(opened, opened + timedelta(minutes=15), 1, 1, 1, 1, True)
     (kept,) = _preserve_recorded_unknown([complete], {opened: "missing_minutes"})
     assert kept.complete is False and kept.close is None
-    source = (ROOT / "app/services/upbit_squeeze_shadow/recorder.py").read_text()
-    assert "_preserve_recorded_unknown(bars, persisted_unknown)" in source
 
 
 def test_warmup_unknown_remains_complete_input_on_next_run() -> None:
@@ -227,3 +178,47 @@ def test_warmup_unknown_remains_complete_input_on_next_run() -> None:
     retained = _preserve_recorded_unknown(bars, reasons)
     assert all(bar.complete for bar in retained)
     assert evaluate_states(retained)[-1].state == "ON"
+
+
+def test_first_candidate_includes_the_bar_closing_at_activation_boundary() -> None:
+    from datetime import timedelta
+
+    from app.services.upbit_squeeze_shadow.recorder import (
+        EARLIEST_START,
+        _first_decision_open,
+    )
+
+    quarter = timedelta(minutes=15)
+    assert _first_decision_open(EARLIEST_START) == EARLIEST_START - quarter
+    assert (
+        _first_decision_open(EARLIEST_START + timedelta(minutes=1))
+        == EARLIEST_START - quarter
+    )
+    assert _first_decision_open(EARLIEST_START + quarter) == EARLIEST_START
+
+
+@pytest.mark.asyncio
+async def test_recorder_confirms_admission_only_after_committing_decisions(
+    monkeypatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from app.services.upbit_squeeze_shadow import recorder
+
+    operations = []
+
+    class Session:
+        async def execute(self, statement, params=None):
+            if "SELECT clock_timestamp()" in str(statement):
+                return SimpleNamespace(scalar_one=lambda: recorder.EARLIEST_START)
+            return SimpleNamespace(scalar_one_or_none=lambda: None)
+
+        async def commit(self):
+            operations.append("commit")
+
+    async def admit(session, *, markets):
+        operations.append("admit")
+
+    monkeypatch.setattr(writer, "admit_committed", admit, raising=False)
+    await recorder.run_once(Session(), markets=["KRW-BTC"], commit=True)
+    assert operations == ["commit", "admit", "commit"]

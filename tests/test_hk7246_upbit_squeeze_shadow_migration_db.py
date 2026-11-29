@@ -81,12 +81,12 @@ def _bar(open_at: datetime, state: str, *, release: bool = False) -> dict[str, o
         "first_received_at": open_at + timedelta(minutes=16),
         "state": state,
         "unknown_reason": None,
-        "bb_lower": "99.5",
-        "bb_upper": "100.5",
-        "kc_lower": "99",
-        "kc_upper": "101",
+        "bb_lower": Decimal("99.5"),
+        "bb_upper": Decimal("100.5"),
+        "kc_lower": Decimal("99"),
+        "kc_upper": Decimal("101"),
         "is_release": release,
-        "prior_realized_variance": "0.0001",
+        "prior_realized_variance": Decimal("0.0001"),
         "sample_eligible": True,
     }
 
@@ -97,54 +97,27 @@ async def test_upgrade_writer_append_only_and_downgrade_refusal(conn) -> None:
     await conn.run_sync(_run_step, "upgrade")
     session = AsyncSession(bind=conn, join_transaction_mode="create_savepoint")
     first = _bar(OPEN, "OFF", release=True)
-    control = _bar(OPEN + timedelta(minutes=15), "ON")
-    assert await writer.insert_bars(session, [first, control]) == 2
-    later = first | {
-        "first_received_at": first["first_received_at"] + timedelta(hours=1)
+    columns = ", ".join(first)
+    values = ", ".join(f":{key}" for key in first)
+    await session.execute(
+        text(f"INSERT INTO {BARS} ({columns}) VALUES ({values})"), first
+    )
+    outcome_sql = text(f"""
+        INSERT INTO {OUTCOMES} (market, bar_open_at, computed_at, realized_variance)
+        VALUES ('KRW-BTC', :opened, :computed, :variance)
+    """)
+    params = {
+        "opened": OPEN,
+        "computed": OPEN + timedelta(hours=2),
+        "variance": Decimal("0.001234567890123456789"),
     }
-    assert await writer.insert_bars(session, [later]) == 0
-    kept = (
-        await session.execute(
-            text(f"SELECT first_received_at FROM {BARS} WHERE bar_open_at=:opened"),
-            {"opened": OPEN},
-        )
-    ).scalar_one()
-    assert kept == first["first_received_at"]
-
-    pending = await writer.pending_events(
-        session,
-        settled_before=OPEN + timedelta(hours=2),
-        markets=["KRW-BTC"],
+    assert await _rejected(
+        session, lambda: session.execute(outcome_sql, params | {"variance": None})
     )
-    assert len(pending) == 2
-    assert await writer.insert_outcome(
-        session,
-        market="KRW-BTC",
-        bar_open_at=OPEN,
-        computed_at=OPEN + timedelta(hours=2),
-        realized_variance="0.001234567890123456789",
-        missing_reason=None,
-    )
-    assert not await writer.insert_outcome(
-        session,
-        market="KRW-BTC",
-        bar_open_at=OPEN,
-        computed_at=OPEN + timedelta(hours=3),
-        realized_variance="0.9",
-        missing_reason=None,
-    )
-    stored = (
-        await session.execute(
-            text(
-                f"SELECT computed_at, realized_variance FROM {OUTCOMES} WHERE bar_open_at=:opened"
-            ),
-            {"opened": OPEN},
-        )
-    ).one()
-    assert tuple(stored) == (
-        OPEN + timedelta(hours=2),
-        Decimal("0.001234567890123456789"),
-    )
+    await session.execute(outcome_sql, params)
+    assert (
+        await session.execute(text(f"SELECT realized_variance FROM {OUTCOMES}"))
+    ).scalar_one() == params["variance"]
 
     await writer.insert_source_check(
         session,

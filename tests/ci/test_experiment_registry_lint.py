@@ -459,3 +459,25 @@ def test_cited_report_without_look_marker_fails(repo: Path) -> None:
     sha = _hyp(_registry(repo), "ROB-1411")["manifest_sha256"]
     _write_report(repo, "docs/research/h-admit-note.md", sha=sha)
     assert any("must declare" in p for p in lint.run(repo))
+
+
+@pytest.mark.parametrize("start", ["2026-11-29junkT00:00:00Z", "2027-01-24T00:00:00Z"])
+def test_sample_predicates_reject_malformed_or_empty_windows(
+    repo: Path, start: str
+) -> None:
+    _rewrite_manifest(
+        repo,
+        "H-entry-price",
+        lambda manifest: manifest.update(
+            sample_predicates={
+                "earliest_start_inclusive": start,
+                "end_exclusive": "2027-01-24T00:00:00Z",
+                "effective_start": "activation",
+                "decision_deadline_minutes_after_close_exclusive": 15,
+                "minimum_complete_weeks": 8,
+                "minimum_eligible_krw_btc_releases": 30,
+                "label_duration_minutes": 60,
+            }
+        ),
+    )
+    assert any("sample_predicates" in problem for problem in lint.run(repo))

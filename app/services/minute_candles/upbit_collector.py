@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 
-from sqlalchemy import text
+from sqlalchemy import column, func, select, table, text
 
 from app.core.symbol import to_upbit_symbol
 from app.services.minute_candles.repository import (
@@ -29,6 +29,13 @@ MAX_TOP_N = 100
 MAX_PAGES_PER_MARKET = 8
 CANDLE_FINALIZATION_DELAY = timedelta(seconds=62)
 MAX_CONCURRENT_MARKETS = 4
+MINUTE = timedelta(minutes=1)
+_COVERAGE = table(
+    "upbit_minute_collection_coverage",
+    column("market"),
+    column("covered_until"),
+    schema="public",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,6 +74,7 @@ class _PageWalk:
     reached_boundary: bool
     pending_gap: tuple[datetime, datetime] | None
     incomplete: bool
+    coverage: tuple[datetime, datetime] | None = None
 
 
 def configured_top_n(value: int | None = None) -> int:
@@ -126,6 +134,10 @@ def _kst_day_start(now: datetime) -> datetime:
     return datetime.combine(local.date(), time.min, tzinfo=KST).astimezone(UTC)
 
 
+def _latest_eligible_open(now: datetime) -> datetime:
+    return (now - CANDLE_FINALIZATION_DELAY).replace(second=0, microsecond=0)
+
+
 def _walk_rows(
     data: UpbitMinutePublicData,
     market: str,
@@ -141,6 +153,7 @@ def _walk_rows(
         if cursor - checkpoint > page_window:
             # Upbit pages backward, so cap the first run to the oldest window.
             cursor = checkpoint + page_window
+    walked_until = min(cursor, _latest_eligible_open(now) + MINUTE)
     # A new collector starts with a short overlap so a run at midnight can
     # still capture the previous day's final closed minutes. Existing
     # checkpoints are retained across midnight and bound the walk directly.
@@ -180,21 +193,25 @@ def _walk_rows(
         and page is not None
         and len(page.candles) >= PAGE_SIZE
     )
+    covered_from = checkpoint + MINUTE if checkpoint is not None else lower_bound
     pending_gap = None
+    coverage = None
     if page_cap_hit and page is not None:
         oldest_unread_bound = min(row.time_utc for row in page.candles)
-        gap_start = (
-            checkpoint + timedelta(minutes=1) if checkpoint is not None else lower_bound
-        )
-        gap_end = oldest_unread_bound - timedelta(minutes=1)
-        if gap_start <= gap_end:
-            pending_gap = (gap_start, gap_end)
+        gap_end = oldest_unread_bound - MINUTE
+        if covered_from <= gap_end:
+            pending_gap = (covered_from, gap_end)
+    elif covered_from < walked_until:
+        # A lower boundary hit or an exhausted REST page completes the walk.
+        # Publish only this walk's interval. Existing receipts retain their bounds.
+        coverage = (covered_from, walked_until)
     return _PageWalk(
         [by_time[key] for key in sorted(by_time)],
         pages,
         reached_bound,
         pending_gap,
         page_cap_hit,
+        coverage,
     )
 
 
@@ -271,8 +288,6 @@ async def collect_upbit_minute_candles(
         try:
             latest_at = None
             if repo is not None:
-                from sqlalchemy import func, select
-
                 from app.models.crypto_candles import CryptoCandle1m
                 from app.models.crypto_instruments import CryptoInstrument
 
@@ -284,12 +299,24 @@ async def collect_upbit_minute_candles(
                     )
                 )
                 instrument_ids[market] = int(instrument_result.scalar_one())
-                latest_result = await session.execute(
-                    select(func.max(CryptoCandle1m.time)).where(
+                candle_checkpoint = (
+                    select(func.max(CryptoCandle1m.time))
+                    .where(
                         CryptoCandle1m.instrument_id == instrument_ids[market],
                         CryptoCandle1m.source == SOURCE,
                     )
+                    .scalar_subquery()
                 )
+                checkpoint = candle_checkpoint
+                if market in FIXED_MARKETS:
+                    coverage_checkpoint = (
+                        select(func.max(_COVERAGE.c.covered_until) - MINUTE)
+                        .where(_COVERAGE.c.market == market)
+                        .scalar_subquery()
+                    )
+                    # A certified no-trade tail advances the walk even without rows.
+                    checkpoint = func.coalesce(coverage_checkpoint, candle_checkpoint)
+                latest_result = await session.execute(select(checkpoint))
                 latest_at = latest_result.scalar_one_or_none()
             latest_by_market[market] = latest_at
         except Exception as exc:
@@ -305,9 +332,7 @@ async def collect_upbit_minute_candles(
 
     async def fetch_market(market: str) -> _PageWalk:
         latest_at = latest_by_market[market]
-        latest_closed_at = (current - CANDLE_FINALIZATION_DELAY).replace(
-            second=0, microsecond=0
-        )
+        latest_closed_at = _latest_eligible_open(current)
         if latest_at is not None and latest_at.astimezone(UTC) >= latest_closed_at:
             return _PageWalk([], 0, True, None, False)
         async with market_semaphore:
@@ -363,19 +388,21 @@ async def collect_upbit_minute_candles(
                         for candle, received_at in rows
                     ]
                 )
-            if repo is not None and not walk.incomplete and market in FIXED_MARKETS:
-                coverage_boundary = (current - CANDLE_FINALIZATION_DELAY).replace(
-                    second=0, microsecond=0
-                )
+            if (
+                repo is not None
+                and walk.coverage is not None
+                and market in FIXED_MARKETS
+            ):
+                covered_from, covered_until = walk.coverage
                 await session.execute(
-                    text("""INSERT INTO public.upbit_candle_collection_receipts
-                        (market, covered_before_at, completed_at)
-                        VALUES (:market, :covered_before_at, :completed_at)
-                        ON CONFLICT (market, covered_before_at) DO NOTHING"""),
+                    text("""INSERT INTO public.upbit_minute_collection_coverage
+                        (market, covered_from, covered_until, completed_at)
+                        VALUES (:market, :covered_from, :covered_until, clock_timestamp())
+                        ON CONFLICT (market, covered_from, covered_until) DO NOTHING"""),
                     {
                         "market": market,
-                        "covered_before_at": coverage_boundary,
-                        "completed_at": current,
+                        "covered_from": covered_from,
+                        "covered_until": covered_until,
                     },
                 )
             if repo is not None and not walk.incomplete:
