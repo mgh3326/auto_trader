@@ -39,7 +39,20 @@ uv run python -m research.data_plane.cli collect --root "$ROOT" --market kr \
 # Health: exit 1 on a gap, a stale dataset, a corrupt or low-coverage partition.
 uv run python -m research.data_plane.cli health --root "$ROOT" --market kr \
     --dataset bars_1d --ping-url-env DATA_PLANE_PING_KR_BARS
+
+# Record a known outage for one due day that will stay missing (operator only).
+# Refused, and nothing written, for a day with a partition, a future day, a day
+# whose deadline has not passed, or a non-session day.
+uv run python -m research.data_plane.cli acknowledge-gap --root "$ROOT" --market kr \
+    --dataset bars_1d --date 2026-11-27 --reason-code host_outage \
+    --reason "host offline, scheduler slot lost" --actor NAME
 ```
+
+An acknowledged gap is waived by `health` only: it is listed under
+`acknowledged_gaps` in the JSON, never under `problems`. Stale, corrupt,
+low-coverage and unacknowledged gaps still fail. Records live in
+`$ROOT/<dataset>/<market>/acknowledged_gaps.jsonl`, are append-only (re-acknowledging a
+day changes nothing), and write no partition: no reader fills an acknowledged day.
 
 `collect` exit codes: `0` written or already present (bars on a non-session
 day: `skipped_no_session`); `2` not collected (source failure, coverage below
@@ -72,6 +85,7 @@ partition is written once, so a subset partition is final for that day.
 | `public_http.py` | allowlisted GET with spacing and bounded retries |
 | `collect.py` | per-day collectors |
 | `health.py` | gap/stale/corrupt/coverage check and the ping |
-| `cli.py` | `collect`, `health` |
+| `acknowledgements.py` | append-only acknowledged gaps (`acknowledge-gap`) and their read |
+| `cli.py` | `collect`, `health`, `acknowledge-gap` |
 
 Tests: `tests/research/data_plane/` (network-free fixtures).

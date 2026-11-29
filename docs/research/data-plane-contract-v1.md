@@ -199,6 +199,16 @@ same day). `research.data_plane.cli health` fails (exit 1) on:
 | `repaired_unverified` | a bars/actions manifest record rebuilt after a crash, without its coverage metadata |
 | `empty` | no recorded partition |
 
+An operator can acknowledge a due day that will stay missing (a host outage, a
+lost scheduler slot, a provider outage). `acknowledge-gap` appends one record to
+`<root>/<dataset>/<market>/acknowledged_gaps.jsonl` (append-only; re-acknowledging
+is a no-op). `health` then reports that `gap` under `acknowledged_gaps` with its
+reason and does not fail on it; `stale`, `corrupt`, `low_coverage` and any other
+gap still fail. The tool refuses a day that has a partition (recorded or on disk,
+corrupt or not), a future day, a day whose deadline (`bar_available_at + 3 h`) has
+not passed, and a non-session day. An acknowledgement writes no partition and
+fills nothing: every reader enumerates recorded partitions only.
+
 Non-session days (weekends, exchange holidays) are never gaps. The universe and
 actions datasets use the same due days as bars; extra partitions on non-session
 days are allowed. `--ping-url-env NAME` pings the https URL in that variable
