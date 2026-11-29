@@ -1600,6 +1600,16 @@ account per native route.
   주문 식별자가 독립적으로 일치해야 귀속한다. 확인이 없으면 미확정 상태를 유지한다.
   같은 계좌의 KST 주문일로 완전 조회하며 취소 컷오프 전에도 제한된 간격으로 재조회한다.
   공유 저널의 계좌 참조가 다른 설정은 거부한다. 운영자 조작은 status와 kill이다.
+- hk 7436: 파일럿 주문 POST는 게이트웨이 초당 한도 거절(`EGW00201`/`EGW00215` 계열,
+  `<500` 응답 + `rt_cd!="0"` + ODNO 없음으로 미생성이 증명된 경우만)을 같은 claim·
+  같은 파라미터로 최대 2회 재송신한다(기존 `MAX_THROTTLE_RESUBMITS`, 총 3회 송신).
+  재송신마다 send hook이 호가 신선도·적격·신규 주문 컷오프를 다시 검사하고 저널
+  claim은 중복되지 않는다. 5xx·타임아웃·불명 결과는 여전히 재송신하지 않는다.
+- hk 7436: 러너는 확인 실행 동안 공유 Redis 키 `kis:p2:active`(TTL, 반복마다
+  갱신)를 세우고, `session_minutes_collector.collect`는 그 플래그가 서 있으면 KIS
+  읽기를 호출당 1.1초 간격으로 페이싱한다. 파일럿의 주문 미리보기는 NXT 호가의
+  마지막 체결가를 `current_price_override`로 넘겨 사이클당 `inquire_daily_itemchartprice`
+  호출 2회를 절약한다. Redis 미응답은 페이싱 없음으로 degrade한다.
 - 기존 매수 상한이 최우선 ask 진입을 막으면 호가, 마지막 체결가, 차단 사유를
   `blocked_by_buy_ceiling` 관측으로 기록한다. 주문 claim이나 일 한도를 소비하지 않는다.
 - 저널의 모든 호가·주문·응답·체결·취소 이벤트는 signal ID에 묶인다. 체결은 양성

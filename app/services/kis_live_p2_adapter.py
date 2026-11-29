@@ -23,6 +23,7 @@ async def submit(
     price: int,
     confirm: bool,
     before_send: Callable[[], Awaitable[None]],
+    current_price: float | None = None,
 ) -> dict[str, Any]:
     from app.core.config import settings
     from app.mcp_server.tooling.order_execution import _place_order_impl
@@ -53,7 +54,9 @@ async def submit(
         "client_order_id": signal_id,
         "correlation_id": signal_id,
     }
-    preview = await _place_order_impl(**order, dry_run=True)
+    preview = await _place_order_impl(
+        **order, dry_run=True, current_price_override=current_price
+    )
     approval_hash = preview.get("approval_hash")
     if preview.get("success") is not True or not isinstance(approval_hash, str):
         return _buy_ceiling(preview) or {
@@ -71,6 +74,7 @@ async def submit(
                 dry_run=False,
                 approval_hash=approval_hash,
                 send_outcome=tracker,
+                current_price_override=current_price,
             )
         except Exception:
             if not _proven_not_created(tracker, OrderSendDisposition.NOT_CREATED):
