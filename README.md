@@ -157,7 +157,10 @@ uv run python -m research.binance_archive fetch \
 파일은 `<root>/binance/<kind>/<symbol>/<YYYY-MM>.zip`에 write-once로 저장합니다.
 현재 월의 일별 1분봉은 같은 디렉터리에 `<YYYY-MM-DD>.zip`으로 각각 보관합니다.
 `<root>/binance/manifest.jsonl`에 URL, SHA-256, 바이트 수, 행 수, 수집 시각을
-추가 기록합니다. 이미 게시된 파일은 다시 받지 않습니다. `read_klines_1m(root,
+추가 기록합니다. Binance 월별 파일이 아직 게시되지 않은 현재 월과 월별 게시 대기
+기간의 `aggTrades`/`fundingRate`는 `deferred`로 표시됩니다. 월별 1분봉이 대기 중인
+가장 최근 완료 월은 일별 ZIP으로 보완합니다. 이미 게시된 파일은 다시 받지 않습니다.
+`read_klines_1m(root,
 symbol, start, end)`는 `[start, end)` UTC 구간의 1분봉 DataFrame을 반환합니다.
 2025년부터 사용된 마이크로초 timestamp도 기존 `crypto_universe` 규칙으로 UTC
 시각에 정규화합니다.

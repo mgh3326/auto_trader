@@ -6,10 +6,11 @@ import csv
 import hashlib
 import io
 import json
+import re
 import zipfile
+from collections.abc import Iterator
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any
 
 import pandas as pd
 
@@ -43,8 +44,21 @@ def _utc_bound(value: date | datetime | str) -> pd.Timestamp:
     return stamp
 
 
-def _read_csvs(path: Path) -> list[list[str]]:
-    rows: list[list[str]] = []
+def _period_interval(path: Path) -> tuple[pd.Timestamp, pd.Timestamp] | None:
+    stem = path.stem
+    if re.fullmatch(r"\d{4}-\d{2}", stem):
+        first = pd.Timestamp(f"{stem}-01", tz="UTC")
+        next_month = first + pd.offsets.MonthBegin(1)
+        return first, next_month
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", stem):
+        first = pd.Timestamp(stem, tz="UTC")
+        return first, first + pd.Timedelta(days=1)
+    return None
+
+
+def _read_csvs(
+    path: Path, lower: pd.Timestamp, upper: pd.Timestamp
+) -> Iterator[dict[str, object]]:
     with zipfile.ZipFile(path) as archive:
         for name in sorted(n for n in archive.namelist() if n.endswith(".csv")):
             with archive.open(name) as stream:
@@ -53,15 +67,27 @@ def _read_csvs(path: Path) -> list[list[str]]:
                         continue
                     if len(row) < 9 or not row[8].strip().isdigit():
                         raise ValueError(f"malformed Binance kline row in {path}")
-                    rows.append(row)
-    return rows
+                    open_time = _timestamp(row[0])
+                    if lower <= open_time < upper:
+                        yield {
+                            "open_time": open_time,
+                            "open": row[1],
+                            "high": row[2],
+                            "low": row[3],
+                            "close": row[4],
+                            "volume": row[5],
+                            "quote_volume": row[7],
+                            "trades": int(row[8]),
+                        }
 
 
-def _verified_paths(root: Path, symbol: str) -> list[Path]:
+def _verified_paths(
+    root: Path, symbol: str, lower: pd.Timestamp, upper: pd.Timestamp
+) -> list[Path]:
     directory = root / "binance" / "klines_1m" / symbol
     if not directory.exists():
         return []
-    records: dict[str, dict[str, Any]] = {}
+    records: dict[str, dict[str, object]] = {}
     manifest = root / "binance" / "manifest.jsonl"
     if manifest.exists():
         for line in manifest.read_text(encoding="utf-8").splitlines():
@@ -69,10 +95,17 @@ def _verified_paths(root: Path, symbol: str) -> list[Path]:
                 row = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            if row.get("kind") == "klines_1m" and row.get("symbol") == symbol:
+            if (
+                isinstance(row, dict)
+                and row.get("kind") == "klines_1m"
+                and row.get("symbol") == symbol
+            ):
                 records[str(row.get("path"))] = row
     result: list[Path] = []
     for path in sorted(directory.glob("*.zip")):
+        interval = _period_interval(path)
+        if interval is None or interval[0] >= upper or interval[1] <= lower:
+            continue
         relpath = path.relative_to(root).as_posix()
         record = records.get(relpath)
         if record is None:
@@ -100,22 +133,8 @@ def read_klines_1m(
     lower, upper = _utc_bound(start), _utc_bound(end)
     if lower >= upper:
         raise ValueError("start must be earlier than end")
-    raw_rows = [
-        row for path in _verified_paths(Path(root), symbol) for row in _read_csvs(path)
-    ]
-    records = [
-        {
-            "open_time": _timestamp(row[0]),
-            "open": row[1],
-            "high": row[2],
-            "low": row[3],
-            "close": row[4],
-            "volume": row[5],
-            "quote_volume": row[7],
-            "trades": int(row[8]),
-        }
-        for row in raw_rows
-    ]
+    selected = _verified_paths(Path(root), symbol, lower, upper)
+    records = [record for path in selected for record in _read_csvs(path, lower, upper)]
     frame = pd.DataFrame.from_records(records, columns=_COLUMNS)
     if frame.empty:
         frame["open_time"] = pd.Series(dtype="datetime64[ns, UTC]")

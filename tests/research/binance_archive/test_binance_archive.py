@@ -9,7 +9,12 @@ from datetime import UTC, date, datetime
 import pandas as pd
 import pytest
 
-from research.binance_archive.archive import BinanceArchiveError, fetch_archives
+from research.binance_archive.archive import (
+    BinanceArchiveError,
+    _append_manifest,
+    _manifest_records,
+    fetch_archives,
+)
 from research.binance_archive.reader import read_klines_1m
 from research.crypto_universe.public_http import (
     DisallowedUrlError,
@@ -31,13 +36,22 @@ def _kline(timestamp: int, close: str = "101.5") -> str:
 
 
 class FakeFetch:
-    def __init__(self, payload: bytes, *, checksum: str | None = None) -> None:
+    def __init__(
+        self,
+        payload: bytes,
+        *,
+        checksum: str | None = None,
+        unavailable_paths: tuple[str, ...] = (),
+    ) -> None:
         self.payload = payload
         self.checksum = checksum or hashlib.sha256(payload).hexdigest()
+        self.unavailable_paths = unavailable_paths
         self.urls: list[str] = []
 
     def __call__(self, url: str) -> FetchResponse:
         self.urls.append(url)
+        if any(path in url for path in self.unavailable_paths):
+            return FetchResponse(404, b"")
         if url.endswith(".CHECKSUM"):
             return FetchResponse(200, self.checksum.encode())
         return FetchResponse(200, self.payload)
@@ -142,6 +156,64 @@ def test_current_month_klines_use_immutable_daily_files(tmp_path) -> None:
     )
 
 
+def test_current_month_all_kinds_defer_monthly_only_shards(tmp_path) -> None:
+    body = _zip_bytes([_kline(1735689600000000)])
+    fetch = FakeFetch(
+        body,
+        unavailable_paths=("/monthly/aggTrades/", "/monthly/fundingRate/"),
+    )
+    results = fetch_archives(
+        tmp_path,
+        ["BTCUSDT"],
+        "2025-01",
+        "2025-01",
+        ["klines_1m", "aggTrades", "fundingRate"],
+        fetch=fetch,
+        today_utc=date(2025, 1, 3),
+    )
+
+    assert [item.action for item in results] == [
+        "downloaded",
+        "downloaded",
+        "deferred",
+        "deferred",
+    ]
+    assert all("/daily/klines/" in url for url in fetch.urls)
+    assert len(fetch.urls) == 4
+
+
+def test_recent_monthly_gap_falls_back_to_daily_klines(tmp_path) -> None:
+    body = _zip_bytes([_kline(1735689600000000)])
+    fetch = FakeFetch(body)
+    results = fetch_archives(
+        tmp_path,
+        ["BTCUSDT"],
+        "2025-01",
+        "2025-01",
+        ["klines_1m", "fundingRate"],
+        fetch=fetch,
+        today_utc=date(2025, 2, 2),  # before February's first Monday
+    )
+
+    assert len(results) == 32  # January's 31 daily files plus deferred funding.
+    assert results[-1].action == "deferred"
+    assert all("/daily/klines/" in url for url in fetch.urls)
+    assert len(fetch.urls) == 31 * 2
+
+
+def test_manifest_append_delimits_a_torn_tail(tmp_path) -> None:
+    manifest = tmp_path / "binance" / "manifest.jsonl"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_bytes(b'{"broken":')
+    _append_manifest(
+        manifest,
+        {"path": "binance/klines_1m/BTCUSDT/2025-01.zip", "sha256": "abc"},
+    )
+
+    assert len(manifest.read_bytes().splitlines()) == 2
+    assert "binance/klines_1m/BTCUSDT/2025-01.zip" in _manifest_records(manifest)
+
+
 def test_reader_normalizes_microseconds_and_returns_requested_fields(tmp_path) -> None:
     body = _zip_bytes(
         [
@@ -204,3 +276,23 @@ def test_manifest_contains_archive_provenance_and_reader_checks_hash(tmp_path) -
     published.path.write_bytes(b"corrupt")
     with pytest.raises(ValueError, match="does not match manifest"):
         read_klines_1m(tmp_path, "BTCUSDT", "2025-01-01", "2025-01-02")
+
+
+def test_reader_ignores_unmanifested_shards_outside_requested_range(tmp_path) -> None:
+    body = _zip_bytes([_kline(1735689600000000)])
+    fetch_archives(
+        tmp_path,
+        ["BTCUSDT"],
+        "2025-01",
+        "2025-01",
+        ["klines_1m"],
+        fetch=FakeFetch(body),
+        today_utc=date(2026, 11, 29),
+    )
+    irrelevant = tmp_path / "binance" / "klines_1m" / "BTCUSDT" / "2025-11.zip"
+    irrelevant.write_bytes(b"interrupted publication")
+
+    frame = read_klines_1m(tmp_path, "BTCUSDT", "2025-01-01", "2025-01-02")
+
+    assert len(frame) == 1
+    assert frame.loc[0, "open_time"] == pd.Timestamp("2025-01-01T00:00:00Z")

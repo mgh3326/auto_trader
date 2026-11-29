@@ -30,6 +30,10 @@ class BinanceArchiveError(RuntimeError):
     """An archive download, checksum, or publication failed closed."""
 
 
+class BinanceArchiveUnavailable(BinanceArchiveError):
+    """The requested archive shard has not been published yet (HTTP 404)."""
+
+
 @dataclass(frozen=True)
 class PublishedArchive:
     kind: Kind
@@ -41,7 +45,7 @@ class PublishedArchive:
     bytes: int
     rows: int | None
     fetched_at: str
-    action: Literal["downloaded", "already_present"]
+    action: Literal["downloaded", "already_present", "deferred"]
 
 
 def _month_start(value: str) -> date:
@@ -79,6 +83,8 @@ def _source(kind: Kind, symbol: str, period: str, *, daily: bool = False) -> str
 
 def _get(fetch: Fetch, url: str) -> bytes:
     response = fetch(url)
+    if response.status == 404:
+        raise BinanceArchiveUnavailable(f"HTTP 404 for {url}")
     if response.status != 200:
         raise BinanceArchiveError(f"HTTP {response.status} for {url}")
     return response.body
@@ -133,8 +139,11 @@ def _append_manifest(manifest: Path, record: dict[str, object]) -> None:
     payload = (
         json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n"
     ).encode()
-    fd = os.open(manifest, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+    fd = os.open(manifest, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o644)
     try:
+        size = os.fstat(fd).st_size
+        if size and os.pread(fd, 1, size - 1) != b"\n":
+            os.write(fd, b"\n")
         view = memoryview(payload)
         while view:
             view = view[os.write(fd, view) :]
@@ -263,6 +272,60 @@ def _fetch_one(
     )
 
 
+def _deferred(root: Path, kind: Kind, symbol: str, month: str) -> PublishedArchive:
+    path = _artifact_path(root, kind, symbol, month)
+    return PublishedArchive(
+        kind,
+        symbol,
+        month,
+        path,
+        _source(kind, symbol, month),
+        "",
+        0,
+        None,
+        "",
+        "deferred",
+    )
+
+
+def _month_days(month: str, *, through: date) -> list[date]:
+    first = _month_start(month)
+    next_month = date(first.year + (first.month == 12), first.month % 12 + 1, 1)
+    last = min(next_month - timedelta(days=1), through)
+    days: list[date] = []
+    cursor = first
+    while cursor <= last:
+        days.append(cursor)
+        cursor += timedelta(days=1)
+    return days
+
+
+def _fetch_daily_klines_month(
+    root: Path,
+    symbol: str,
+    month: str,
+    *,
+    fetch: Fetch,
+    through: date,
+) -> list[PublishedArchive]:
+    return [
+        _fetch_one(
+            root,
+            "klines_1m",
+            symbol,
+            day.isoformat(),
+            fetch=fetch,
+            daily=True,
+        )
+        for day in _month_days(month, through=through)
+    ]
+
+
+def _first_monday(month: str) -> date:
+    first = _month_start(month)
+    return first + timedelta(days=(7 - first.weekday()) % 7)
+
+
 def fetch_archives(
     root: Path,
     symbols: list[str],
@@ -287,6 +350,11 @@ def fetch_archives(
         raise ValueError("archive root must be outside the git checkout")
     today = today_utc or datetime.now(UTC).date()
     current_month = today.strftime("%Y-%m")
+    current_start = _month_start(current_month)
+    previous_month = (current_start - timedelta(days=1)).strftime("%Y-%m")
+    monthly_ready_at = _first_monday(current_month)
+    if _month_start(end_month) > current_start:
+        raise ValueError("--to must not be after the current UTC month")
     client = with_retries(make_urllib_fetch()) if fetch is None else fetch
     root.mkdir(parents=True, exist_ok=True)
     lock_path = root / "binance" / ".archive.lock"
@@ -299,23 +367,52 @@ def fetch_archives(
             for symbol in symbols:
                 for month in months:
                     if kind == "klines_1m" and month == current_month:
-                        day = _month_start(month)
-                        last_day = today - timedelta(days=1)
-                        while day <= last_day:
-                            daily_period = day.isoformat()
-                            results.append(
-                                _fetch_one(
+                        results.extend(
+                            _fetch_daily_klines_month(
+                                root,
+                                symbol,
+                                month,
+                                fetch=client,
+                                through=today - timedelta(days=1),
+                            )
+                        )
+                        continue
+                    if month == current_month:
+                        results.append(_deferred(root, kind, symbol, month))
+                        continue
+                    if month == previous_month and today < monthly_ready_at:
+                        if kind == "klines_1m":
+                            results.extend(
+                                _fetch_daily_klines_month(
                                     root,
-                                    kind,
                                     symbol,
-                                    daily_period,
+                                    month,
                                     fetch=client,
-                                    daily=True,
+                                    through=date.max,
                                 )
                             )
-                            day += timedelta(days=1)
+                        else:
+                            results.append(_deferred(root, kind, symbol, month))
                         continue
-                    results.append(_fetch_one(root, kind, symbol, month, fetch=client))
+                    try:
+                        results.append(
+                            _fetch_one(root, kind, symbol, month, fetch=client)
+                        )
+                    except BinanceArchiveUnavailable:
+                        if month != previous_month or today > monthly_ready_at:
+                            raise
+                        if kind == "klines_1m":
+                            results.extend(
+                                _fetch_daily_klines_month(
+                                    root,
+                                    symbol,
+                                    month,
+                                    fetch=client,
+                                    through=date.max,
+                                )
+                            )
+                        else:
+                            results.append(_deferred(root, kind, symbol, month))
         return results
     finally:
         os.close(lock_fd)
