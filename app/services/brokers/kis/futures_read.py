@@ -21,6 +21,20 @@ _MASTER_URL = (
 _PREFIX = "/uapi/domestic-futureoption/v1/trading/"
 
 
+def protocol_msg_cd(value: object) -> str | None:
+    """A KIS ``msg_cd`` in a closed code shape, else None.
+
+    A JSON integer is the same numeric code as its 8-digit string.
+    """
+    if type(value) is int:
+        value = str(value)
+    if isinstance(value, str) and re.fullmatch(
+        r"(?:[A-Z]{2,5}[0-9]{4,6}|[0-9]{8})", value
+    ):
+        return value
+    return None
+
+
 class FuturesReadResponseError(RuntimeError):
     """Expose only bounded protocol codes, never the provider message or body."""
 
@@ -30,12 +44,7 @@ class FuturesReadResponseError(RuntimeError):
         self.rt_cd = (
             rt_cd if isinstance(rt_cd, str) and re.fullmatch(r"[0-9]", rt_cd) else None
         )
-        self.msg_cd = (
-            msg_cd
-            if isinstance(msg_cd, str)
-            and re.fullmatch(r"(?:[A-Z]{2,5}[0-9]{4,6}|[0-9]{8})", msg_cd)
-            else None
-        )
+        self.msg_cd = protocol_msg_cd(msg_cd)
 
 
 def _enabled() -> None:

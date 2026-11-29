@@ -32,6 +32,7 @@ from app.services.brokers.kis.futures_mock_credentials import (
     FuturesMockCredentialsMissing,
 )
 from app.services.brokers.kis.futures_orders import FuturesPreDispatchError
+from app.services.brokers.kis.futures_read import protocol_msg_cd
 
 from . import constants as C  # noqa: N812
 from .attribution import (
@@ -64,6 +65,8 @@ from .rules import (
 logger = logging.getLogger(__name__)
 
 _SAFE_ORDER_NO = re.compile(r"^[A-Za-z0-9_\-]{1,32}$")
+#: ``rt_cd`` of a KIS failure: one non-zero digit.
+_FAILURE_RT_CD = re.compile(r"[1-9]")
 
 
 @dataclass(frozen=True, slots=True)
@@ -183,11 +186,36 @@ def classify_response(
         if isinstance(order_no, str) and _SAFE_ORDER_NO.fullmatch(order_no.strip()):
             return "accepted", order_no.strip()
         return "uncertain", None
-    if isinstance(rt_cd, str) and rt_cd and rt_cd != "0":
+    # A failure that may also name an order contradicts itself: not a proven rejection.
+    if (
+        not _may_name_an_order(output)
+        and isinstance(rt_cd, str)
+        and _FAILURE_RT_CD.fullmatch(rt_cd)
+    ):
+        # Only a text code proves a rejection. The transport passes an HTTP 500
+        # body on without its status, so a number is not taken as new evidence.
         msg_cd = response.get("msg_cd")
         if isinstance(msg_cd, str) and msg_cd.strip():
             return "rejected", None
     return "uncertain", None
+
+
+def _may_name_an_order(output: Any) -> bool:
+    """False only when the answer provably carries no order number."""
+    if isinstance(output, dict):
+        order_no = output.get("ODNO")
+        if isinstance(order_no, str):
+            return bool(order_no.strip())
+        return order_no is not None
+    return output not in (None, "", [])
+
+
+def _msg_cd(response: Any) -> str | None:
+    """The response code to record. A number counts only in the closed code shape."""
+    if not isinstance(response, dict):
+        return None
+    msg_cd = response.get("msg_cd")
+    return msg_cd if isinstance(msg_cd, str) else protocol_msg_cd(msg_cd)
 
 
 def _raw(response: Any) -> dict[str, Any] | None:
@@ -578,7 +606,7 @@ async def _record_outcome(
 ) -> dict[str, Any]:
     """브로커가 답한(또는 답을 알 수 없는) 뒤의 원장 기록. 이 함수는 재전송하지 않는다."""
     raw = _raw(response)
-    code = response.get("msg_cd") if isinstance(response, dict) else None
+    code = _msg_cd(response)
     message = response.get("msg1") if isinstance(response, dict) else None
     response_dict: dict[str, Any] = {
         **base,
@@ -599,7 +627,7 @@ async def _record_outcome(
             receipt = await recorder.record_uncertain(
                 facts,
                 broker_order_id=None,
-                response_code=code if isinstance(code, str) else None,
+                response_code=code,
                 response_message=message if isinstance(message, str) else None,
                 raw_response=raw,
                 reason=reason or "acceptance_uncertain",
@@ -609,7 +637,7 @@ async def _record_outcome(
                 facts,
                 status=outcome,
                 broker_order_id=order_no,
-                response_code=code if isinstance(code, str) else None,
+                response_code=code,
                 response_message=message if isinstance(message, str) else None,
                 raw_response=raw,
             )
