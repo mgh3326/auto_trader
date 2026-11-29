@@ -1477,6 +1477,17 @@ DELL·URBN 이 프리마켓(04:xx ET) 급락 목록에 있었지만 그 세션�
 - **실행**: 기본은 드라이런(DB 접근 0, 후보·가상 행 출력), `--commit` 만 쓴다. `--catchup-bars`(기본 4, 최대 96), `--markets`. 시장 하나의 실패는 `errors` 에 남기고 계속하며 종료 코드 1. 실계좌·전략·게이트 변경 없음.
 - **테스트**: `tests/services/upbit_intraday_shadow/`(2026-11-25 BTC·XRP·SAHARA 녹화 봉 재생, 터치=진입 아님, 동결 해시), `tests/test_hk6036_upbit_shadow_migration_db.py`(DB 부분은 CI), `tests/scripts/test_dagu_upbit_intraday_shadow_dag.py`. 이미지에는 `research/upbit_intraday` 의 규칙·fetch·선택 파일과 `research/crypto_universe/public_http.py` 만 더 싣는다.
 
+### Upbit 15분 squeeze forward shadow recorder (hk 7246)
+
+`app/services/upbit_squeeze_shadow/` 와 `scripts.upbit_squeeze_shadow` 는 `public.crypto_candles_1m`에서 UTC 경계 15분 OHLC를 만들고, 사전등록된 KRW-BTC 질문의 전향 관측만 기록한다. Upbit 는 체결 없는 분의 캔들을 만들지 않으므로 15개 분 캔들이 모두 있을 때만 완전봉이다. 결손은 UNKNOWN 이며 0봉으로 보거나 채우지 않는다. 주문·제안·승인·체결·알림 경로가 없고, `deploy/dagu/at-upbit-squeeze-shadow/`는 미등록 복사본이다.
+
+- **고정 규칙**: BB(20,2)는 종가 SMA20 ± 모집단 표준편차 2배, KC(EMA20, 1.5×Wilder ATR20)는 종가 EMA20 ± ATR 1.5배다. EMA와 ATR은 첫 20개 유효 값의 단순 평균으로 시드하고 TR에는 전봉 종가 갭을 포함한다. 완전봉 100개 연속 warmup 이전, 입력 결손 이후 재워밍 중, 또는 불완전 15분봉은 UNKNOWN 이다. BB 양 밴드가 KC 안에 엄격히 들어가면 ON, 나머지 계산 가능한 상태는 OFF다. 이벤트는 두 인접 상태가 알려진 ON→OFF 한 건이며 방향 신호가 아니다.
+- **기록 형태**: `research.upbit_squeeze_shadow_bars`는 매 닫힌 봉의 UTC open/close, 계산 최초 시각 `first_received_at`, ON/OFF/UNKNOWN 및 사유, 정확한 decimal 문자열로 전달되는 BB/KC, release 여부, 직전 60분 실현분산(매칭용)을 저장한다. `research.upbit_squeeze_shadow_outcomes`에는 알려진 각 봉에 대해 그 봉 마감 뒤 60분의 제곱 로그수익률 합을 한 번 기록해 이벤트와 대조군을 같은 표본표에서 뽑게 한다. 향후 60개 분 중 하나라도 빠지면 값은 NULL, `missing_reason='missing_minutes'`이며 0으로 대체하지 않는다.
+- **사전등록**: `HK-7246-upbit-squeeze`는 sealed, `k=0`이며 첫 배포의 최초 기록 시각부터 시작한다. 사전 질문은 KRW-BTC에서 release 이후 60분 실현분산이 같은 UTC 요일·UTC 시각·직전 실현분산 quintile의 대조군보다 큰지다. 최소 8주 및 30개 이벤트 모두 충족 전에는 열람하지 않는다. 한쪽 97.5% 구간의 하한이 0보다 크면 지원, 상한이 0보다 작으면 미지원, 그 외는 불확정이다. 창의 UNKNOWN 15분봉 비율이 5%를 넘으면 판정 보류다. ETH/XRP 기록은 탐색용이고 가설 판정에서 제외한다. 결과가 지지되어도 방향이나 순수익 주장이 되지 않는다.
+- **쓰기**: 유일 writer는 `writer.py`다. 두 테이블은 자연키 충돌 시 `ON CONFLICT DO NOTHING`; 행의 최초 수신 시각이나 결정은 갱신되지 않는다. UPDATE·DELETE·TRUNCATE는 모든 역할의 트리거가 거부하고 `at_app`은 조건부 SELECT·INSERT만 받는다. downgrade는 기록 행이 하나라도 있으면 거부한다. CLI 기본은 dry-run, `--commit`만 append하며 `--markets`의 기본값은 KRW-BTC/ETH/XRP다. BTC만 사전등록됐다고 결과에 표시한다.
+- **Dagu**: 매시 1·16·31·46분(24/7, UTC 정렬 15분 마감 1분 후) 실행 복사본을 둔다. 이 PR은 DAG 등록·설치, 운영 데이터 조회, 마이그레이션 적용을 하지 않는다.
+- **테스트**: pure minute fixture의 완전성·warmup·전환·결손 RV·decimal, writer 멱등 SQL, 경계 import, migration shape, registry lint, DAG 복사본 검사를 로컬에서 각각 실행한다. DB 왕복은 CI다.
+
 ### Upbit 원화 1분봉 저장소 수집기 (hk 6701)
 
 `app/services/minute_candles/upbit_collector.py`와 수동 CLI `scripts.collect_upbit_minute_candles`는 Upbit 공개 REST 분 캔들(`GET /v1/candles/minutes/1`)을 읽어 `MinuteCandlesRepository.insert_rows`로 `public.crypto_candles_1m`에 삽입한다. 대상은 보유 KRW 마켓 ∪ KRW-BTC/XRP/ETH ∪ 24시간 거래대금 상위 N개이며 N은 `UPBIT_MINUTE_CANDLE_TOP_N`(기본 20, 최대 100)이다. 대상 합집합과 N은 결과에 함께 보고한다.
