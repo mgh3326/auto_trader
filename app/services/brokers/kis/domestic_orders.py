@@ -7,7 +7,12 @@ import logging
 from functools import wraps
 from typing import TYPE_CHECKING, Any, cast
 
-from app.services.kis_live_p2_dispatch import current_pilot_dispatch, pilot_send_hook
+from app.services.kis_live_p2_dispatch import (
+    account_reference,
+    current_pilot_dispatch,
+    has_pilot_dispatch,
+    pilot_send_hook,
+)
 from app.services.kr_symbol_universe_service import is_nxt_eligible
 
 from . import constants
@@ -389,6 +394,9 @@ class DomesticOrderClient:
             quantity=quantity,
             price=price,
             is_mock=is_mock,
+            account_ref=account_reference(self._settings, (cano, acnt_prdt_cd))
+            if has_pilot_dispatch()
+            else None,
         )
         if pilot is not None:
             if not await is_nxt_eligible(stock_code):
@@ -591,6 +599,8 @@ class DomesticOrderClient:
         }
         if pilot is not None:
             result["krx_fwdg_ord_orgno"] = output.get("KRX_FWDG_ORD_ORGNO")
+            if result["odno"] and outcome.last_http_status is not None:
+                outcome.mark_accepted()
 
         logging.info(
             f"국내주식 주문 완료 - 주문번호: {result['odno']}, 시각: {result['ord_tmd']}"
@@ -694,6 +704,9 @@ class DomesticOrderClient:
             is_mock=is_mock,
             order_no=order_number,
             branch_no=resolved_kis_orgno,
+            account_ref=account_reference(self._settings, (cano, acnt_prdt_cd))
+            if has_pilot_dispatch()
+            else None,
         )
         if pilot is not None:
             pre_send_hook = pilot_send_hook(pilot, pre_send_hook)
@@ -821,6 +834,7 @@ class DomesticOrderClient:
         stop_when_no_new_rows: bool = False,
         *,
         require_complete: bool = False,
+        p2_account_ref: str | None = None,
     ) -> list[dict]:
         """
         국내주식 일별 체결조회 (주문 히스토리)
@@ -875,6 +889,11 @@ class DomesticOrderClient:
         await self._parent._ensure_token()
 
         cano, acnt_prdt_cd = resolve_kis_account_parts(self._settings)
+        if p2_account_ref is not None and (
+            is_mock
+            or p2_account_ref != account_reference(self._settings, (cano, acnt_prdt_cd))
+        ):
+            raise PermissionError("P2 daily order account binding changed")
 
         tr_id = (
             constants.DOMESTIC_DAILY_ORDER_TR_MOCK

@@ -4,7 +4,11 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
-from app.services.kis_live_p2_dispatch import PilotDispatch, pilot_dispatch
+from app.services.kis_live_p2_dispatch import (
+    PilotDispatch,
+    account_reference,
+    pilot_dispatch,
+)
 from app.services.kis_live_p2_evidence import BrokerOrderIdentity, OrderClaim
 
 Side = Literal["buy", "sell"]
@@ -15,6 +19,7 @@ async def submit(
     signal_id: str,
     symbol: str,
     side: Side,
+    account_ref: str,
     price: int,
     confirm: bool,
     before_send: Callable[[], Awaitable[None]],
@@ -23,6 +28,10 @@ async def submit(
     from app.mcp_server.tooling.order_execution import _place_order_impl
     from app.mcp_server.tooling.orders_kis_variants import (
         _check_toss_warnings_for_kis_buy,
+    )
+    from app.services.brokers.kis.send_outcome import (
+        OrderSendDisposition,
+        OrderSendOutcomeTracker,
     )
 
     if not confirm:
@@ -40,19 +49,69 @@ async def submit(
         "price": float(price),
         "strategy": "kis_live_p2_nxt",
         "reason": "hk 7373 NXT execution measurement",
+        "thesis": "Measure one-share limit-order execution in the NXT extended session.",
         "client_order_id": signal_id,
         "correlation_id": signal_id,
     }
     preview = await _place_order_impl(**order, dry_run=True)
     approval_hash = preview.get("approval_hash")
     if preview.get("success") is not True or not isinstance(approval_hash, str):
-        return {"success": False, "reason": "existing_kis_preview_rejected"}
+        return _buy_ceiling(preview) or {
+            "success": False,
+            "reason": "existing_kis_preview_rejected",
+        }
+    tracker = OrderSendOutcomeTracker()
     with pilot_dispatch(
-        PilotDispatch(symbol, side, price, before_send), confirm=confirm
+        PilotDispatch(symbol, side, price, before_send, account_ref=account_ref),
+        confirm=confirm,
     ):
-        return await _place_order_impl(
-            **order, dry_run=False, approval_hash=approval_hash
-        )
+        try:
+            result = await _place_order_impl(
+                **order,
+                dry_run=False,
+                approval_hash=approval_hash,
+                send_outcome=tracker,
+            )
+        except Exception:
+            if not _proven_not_created(tracker, OrderSendDisposition.NOT_CREATED):
+                raise
+            result = {}
+    return (_buy_ceiling(result) or result) | {
+        "proven_not_created": _proven_not_created(
+            tracker, OrderSendDisposition.NOT_CREATED
+        ),
+        "confirmed_accepted": tracker.disposition is OrderSendDisposition.ACCEPTED,
+    }
+
+
+def _buy_ceiling(result: dict[str, Any]) -> dict[str, Any] | None:
+    error = result.get("error")
+    if (
+        isinstance(error, str)
+        and error.startswith("Buy price ")
+        and " exceeds current price " in error
+    ):
+        return {
+            "success": False,
+            "reason": "blocked_by_buy_ceiling",
+            "ceiling_reference": error.rsplit(" ", 1)[-1],
+        }
+    return None
+
+
+def _proven_not_created(tracker: Any, not_created: Any) -> bool:
+    return (
+        tracker.disposition is not_created
+        and tracker.last_http_status is not None
+        and 200 <= tracker.last_http_status < 500
+    )
+
+
+def configured_account_reference() -> str:
+    from app.core.config import settings
+    from app.services.brokers.kis.account_no import resolve_kis_account_parts
+
+    return account_reference(settings, resolve_kis_account_parts(settings))
 
 
 async def cancel(
@@ -60,6 +119,7 @@ async def cancel(
     identity: BrokerOrderIdentity,
     symbol: str,
     side: Side,
+    account_ref: str,
     price: int,
     confirm: bool,
     before_send: Callable[[], Awaitable[None]],
@@ -67,7 +127,13 @@ async def cancel(
     from app.services.brokers.kis import KISClient
 
     dispatch = PilotDispatch(
-        symbol, side, price, before_send, identity.order_no, identity.branch_no
+        symbol,
+        side,
+        price,
+        before_send,
+        identity.order_no,
+        identity.branch_no,
+        account_ref,
     )
     with pilot_dispatch(dispatch, confirm=confirm):
         return await KISClient().cancel_korea_order(
@@ -80,17 +146,19 @@ async def cancel(
         )
 
 
-async def daily_orders(symbol: str, claimed_at: datetime) -> list[dict[str, Any]]:
+async def daily_orders(
+    symbol: str, claimed_at: datetime, account_ref: str
+) -> list[dict[str, Any]]:
     from app.services.brokers.kis import KISClient
     from app.services.kis_live_p2_evidence import KST
 
-    local = claimed_at.astimezone(KST)
-    # The existing KIS inquiry contract requires a two-date window for yesterday's rows.
+    day = claimed_at.astimezone(KST).strftime("%Y%m%d")
     return await KISClient().inquire_daily_order_domestic(
-        start_date=local.strftime("%Y%m%d"),
-        end_date=(local + timedelta(days=1)).strftime("%Y%m%d"),
+        start_date=day,
+        end_date=day,
         stock_code=symbol,
         require_complete=True,
+        p2_account_ref=account_ref,
     )
 
 
@@ -142,6 +210,7 @@ async def nxt_book(symbol: str) -> dict[str, Any]:
         "bid_size": snapshot.get("bidp_rsqn1"),
         "ask_size": snapshot.get("askp_rsqn1"),
         "provider_time": snapshot.get("aspr_acpt_hour"),
+        "last_trade": (extra or {}).get("stck_prpr"),
         "provider_date": snapshot.get("stck_bsop_date")
         or (extra or {}).get("stck_bsop_date"),
     }
@@ -203,35 +272,9 @@ async def ensure_order_ledger(
     identity: BrokerOrderIdentity,
     order_time: str,
 ) -> bool:
-    from sqlalchemy import select
+    from app.mcp_server.tooling.kis_live_ledger import _save_kis_live_order_ledger
 
-    from app.mcp_server.tooling.kis_live_ledger import (
-        _order_session_factory,
-        _save_kis_live_order_ledger,
-    )
-    from app.models.review import KISLiveOrderLedger
-    from app.services.kis_live_p2_evidence import KST
-
-    async def bound() -> bool:
-        async with _order_session_factory()() as db:
-            row = await db.scalar(
-                select(KISLiveOrderLedger).where(
-                    KISLiveOrderLedger.order_no == identity.order_no
-                )
-            )
-        return (
-            row is not None
-            and row.symbol == claim.symbol
-            and row.side == claim.side
-            and row.quantity == 1
-            and row.price == claim.price
-            and row.idempotency_key == claim.signal_id
-            and row.krx_fwdg_ord_orgno == identity.branch_no
-            and row.trade_date.astimezone(KST).date()
-            == claim.sent_from.astimezone(KST).date()
-        )
-
-    if await bound():
+    if await owns_pilot_order(claim=claim, identity=identity, repair_branch=True):
         return True
     result = await _save_kis_live_order_ledger(
         symbol=claim.symbol,
@@ -260,4 +303,26 @@ async def ensure_order_ledger(
         idempotency_key=claim.signal_id,
         trade_date=claim.sent_from,
     )
-    return result is not None or await bound()
+    return result is not None or await owns_pilot_order(
+        claim=claim, identity=identity, repair_branch=True
+    )
+
+
+async def owns_pilot_order(
+    *,
+    claim: OrderClaim,
+    identity: BrokerOrderIdentity,
+    repair_branch: bool = False,
+) -> bool:
+    from app.mcp_server.tooling.kis_live_ledger import bind_pilot_ledger_identity
+
+    return await bind_pilot_ledger_identity(
+        signal_id=claim.signal_id,
+        order_no=identity.order_no,
+        branch_no=identity.branch_no,
+        symbol=claim.symbol,
+        side=claim.side,
+        price=claim.price,
+        claimed_at=claim.sent_from,
+        repair_branch=repair_branch,
+    )

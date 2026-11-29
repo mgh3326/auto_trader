@@ -144,6 +144,19 @@ def read_confirmed_order(
             target.append(row)
     if resolve_lost_ack(claim, target, complete=True) != identity:
         return None
+    linked_cancel = any(
+        row.get("orgn_odno") == identity.order_no
+        and row.get("odno") != identity.order_no
+        and row.get("ord_dt") == claim.sent_from.astimezone(KST).strftime("%Y%m%d")
+        and row.get("pdno") == claim.symbol
+        and row.get("ord_gno_brno") == identity.branch_no
+        and row.get("excg_id_dvsn_cd") == "NXT"
+        and row.get("rmn_qty") == "0"
+        and row.get("sll_buy_dvsn_cd_name")
+        == ("매수취소" if claim.side == "buy" else "매도취소")
+        for raw in rows
+        if (row := {key.lower(): value for key, value in raw.items()})
+    )
     observed: set[OrderReadback] = set()
     for row in target:
         order_time = row.get("ord_tmd")
@@ -168,7 +181,9 @@ def read_confirmed_order(
             ):
                 return None
             observed.add(OrderReadback("filled", order_time, fill_price))
-        elif filled == "0" and remaining == "0" and row.get("cnc_cfrm_qty") == "1":
+        elif filled == "0" and (
+            (remaining == "0" and row.get("cnc_cfrm_qty") == "1") or linked_cancel
+        ):
             observed.add(OrderReadback("cancelled", order_time))
         elif filled == "0" and remaining == "0" and row.get("rjct_qty") == "1":
             observed.add(OrderReadback("rejected", order_time))
@@ -176,4 +191,6 @@ def read_confirmed_order(
             observed.add(OrderReadback("open", order_time))
         else:
             return None
+    if linked_cancel and any(item.status == "filled" for item in observed):
+        return None
     return observed.pop() if len(observed) == 1 else None

@@ -1,13 +1,23 @@
 """Pilot-local authorization checked by the KIS domestic transport."""
 
+import hashlib
+import hmac
 import os
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Any, Literal
 
 GATE = "KIS_LIVE_P2_NXT_ENABLED"
+
+
+def account_reference(settings: Any, account: tuple[str, str]) -> str:
+    return hmac.new(
+        settings.kis_app_secret.encode(),
+        f"kis_live_p2:{account[0]}:{account[1]}".encode(),
+        hashlib.sha256,
+    ).hexdigest()
 
 
 @dataclass(slots=True)
@@ -18,12 +28,17 @@ class PilotDispatch:
     before_send: Callable[[], Awaitable[None]]
     order_no: str | None = None
     branch_no: str | None = None
+    account_ref: str | None = None
     _started: bool = field(default=False, init=False, repr=False)
 
 
 _current: ContextVar[PilotDispatch | None] = ContextVar(
     "kis_live_p2_dispatch", default=None
 )
+
+
+def has_pilot_dispatch() -> bool:
+    return _current.get() is not None
 
 
 @contextmanager
@@ -50,12 +65,15 @@ def current_pilot_dispatch(
     is_mock: bool,
     order_no: str | None = None,
     branch_no: str | None = None,
+    account_ref: str | None = None,
 ) -> PilotDispatch | None:
     order = _current.get()
     if order is None:
         return None
     if (
         is_mock
+        or order.account_ref is None
+        or order.account_ref != account_ref
         or type(quantity) is not int
         or quantity != 1
         or type(price) is not int

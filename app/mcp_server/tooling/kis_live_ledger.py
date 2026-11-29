@@ -13,7 +13,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
 from typing import cast as typing_cast
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import case, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -447,7 +447,12 @@ def _order_date_kst(row: Any) -> datetime.date | None:
     (fail-closed) because the evidence window cannot be proven to cover the
     order date.
     """
-    for attr in ("created_at", "trade_date"):
+    date_fields = (
+        ("trade_date", "created_at")
+        if getattr(row, "strategy", None) == "kis_live_p2_nxt"
+        else ("created_at", "trade_date")
+    )
+    for attr in date_fields:
         dt = getattr(row, attr, None)
         if isinstance(dt, datetime.datetime):
             if dt.tzinfo is None:
@@ -645,7 +650,14 @@ def _kr_beyond_reach_clause() -> Any:
     return or_(
         KISLiveOrderLedger.order_no.is_(None),
         func.trim(KISLiveOrderLedger.order_no) == "",
-        KISLiveOrderLedger.created_at < _kr_evidence_reach_cutoff(),
+        case(
+            (
+                KISLiveOrderLedger.strategy == "kis_live_p2_nxt",
+                KISLiveOrderLedger.trade_date,
+            ),
+            else_=KISLiveOrderLedger.created_at,
+        )
+        < _kr_evidence_reach_cutoff(),
     )
 
 
@@ -1170,3 +1182,39 @@ async def list_kis_live_orders_by_report_item_uuid(
             .all()
         )
     return [project_kis_live_order(r).model_dump(mode="json") for r in rows]
+
+
+async def bind_pilot_ledger_identity(
+    *,
+    signal_id: str,
+    order_no: str,
+    branch_no: str,
+    symbol: str,
+    side: str,
+    price: int,
+    claimed_at: datetime.datetime,
+    repair_branch: bool,
+) -> bool:
+    """Verify independently persisted ownership before any pilot recovery."""
+    day = claimed_at.astimezone(KST).replace(hour=0, minute=0, second=0, microsecond=0)
+    async with _order_session_factory()() as db, db.begin():
+        row = await db.scalar(
+            select(KISLiveOrderLedger)
+            .where(
+                KISLiveOrderLedger.order_no == order_no,
+                KISLiveOrderLedger.idempotency_key == signal_id,
+                KISLiveOrderLedger.strategy == "kis_live_p2_nxt",
+                KISLiveOrderLedger.symbol == symbol,
+                KISLiveOrderLedger.side == side,
+                KISLiveOrderLedger.price == price,
+                KISLiveOrderLedger.quantity == 1,
+                KISLiveOrderLedger.trade_date >= day,
+                KISLiveOrderLedger.trade_date < day + datetime.timedelta(days=1),
+            )
+            .with_for_update()
+        )
+        if row is None:
+            return False
+        if row.krx_fwdg_ord_orgno is None and repair_branch:
+            row.krx_fwdg_ord_orgno = branch_no
+        return row.krx_fwdg_ord_orgno == branch_no or row.krx_fwdg_ord_orgno is None

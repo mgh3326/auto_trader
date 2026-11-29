@@ -29,7 +29,7 @@ def upgrade() -> None:
         sa.Column("payload", postgresql.JSONB(), nullable=False),
         sa.CheckConstraint(
             "kind IN ('claim', 'ack', 'unresolved', 'filled', 'cancel_claim', "
-            "'cancel_ack', 'cancelled', 'rejected', 'cost_update', 'kill')",
+            "'cancel_ack', 'cancelled', 'rejected', 'cost_update', 'buy_ceiling', 'kill')",
             name="ck_kis_live_p2_nxt_event_kind",
         ),
         sa.CheckConstraint(
@@ -78,5 +78,13 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    op.execute(f"LOCK TABLE {_QUALIFIED} IN ACCESS EXCLUSIVE MODE")
+    op.execute(
+        f"""DO $$ BEGIN
+        IF EXISTS (SELECT 1 FROM {_QUALIFIED}) THEN
+            RAISE EXCEPTION 'KIS NXT pilot journal has events. Preserve it during application rollback.';
+        END IF;
+        END $$"""
+    )
     op.drop_table(_TABLE, schema="review")
     op.execute(f"DROP FUNCTION {_GUARD}()")

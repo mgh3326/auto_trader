@@ -21,10 +21,13 @@ async def recover_leg(
     clock: Callable[[], datetime],
     *,
     confirm: bool,
+    account_ref: str,
 ) -> str:
     first = events[0]
     signal_id = first.signal_id
     data = first.payload
+    if data.get("account_ref") != account_ref:
+        return "account_binding_mismatch"
     claim = OrderClaim(
         signal_id=signal_id,
         symbol=data["symbol"],
@@ -50,13 +53,17 @@ async def recover_leg(
         return "unresolved"
 
     try:
-        rows: list[dict[str, Any]] = await broker.daily_orders(claim.symbol, first.at)
+        rows: list[dict[str, Any]] = await broker.daily_orders(
+            claim.symbol, first.at, account_ref
+        )
     except Exception:
         return await unresolved("complete_daily_history_unavailable")
     if ack is None:
         identity = resolve_lost_ack(claim, rows, complete=True)
-        if identity is None:
-            return await unresolved("no_unique_broker_order")
+        if identity is None or not await broker.owns_pilot_order(
+            claim=claim, identity=identity, repair_branch=True
+        ):
+            return await unresolved("no_independently_bound_broker_order")
         await journal.append(
             signal_id,
             "ack",
@@ -72,10 +79,14 @@ async def recover_leg(
     evidence = read_confirmed_order(claim, identity, rows)
     if evidence is None:
         return await unresolved("inconsistent_broker_order_evidence")
-    if evidence.status != "open" and not await broker.ensure_order_ledger(
-        claim=claim, identity=identity, order_time=evidence.order_time
-    ):
-        return await unresolved("broker_order_ledger_unavailable")
+    ledger_bound = None
+    if evidence.status != "open":
+        try:
+            ledger_bound = await broker.ensure_order_ledger(
+                claim=claim, identity=identity, order_time=evidence.order_time
+            )
+        except Exception:
+            ledger_bound = False
     if evidence.status == "filled":
         price = evidence.fill_price
         if price is None:
@@ -98,6 +109,7 @@ async def recover_leg(
                 "venue": "NXT",
                 "order_no": identity.order_no,
                 "order_time": evidence.order_time,
+                "legacy_ledger_bound": ledger_bound,
                 **details,
             },
         )
@@ -111,6 +123,7 @@ async def recover_leg(
                 "venue": "NXT",
                 "order_no": identity.order_no,
                 "terminal_source": "daily_order_readback",
+                "legacy_ledger_bound": ledger_bound,
             },
         )
         return evidence.status
@@ -142,6 +155,7 @@ async def recover_leg(
             identity=identity,
             symbol=claim.symbol,
             side=claim.side,
+            account_ref=account_ref,
             price=claim.price,
             confirm=confirm,
             before_send=claim_cancel,

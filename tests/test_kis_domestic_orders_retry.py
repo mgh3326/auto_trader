@@ -207,11 +207,22 @@ class TestDomesticOrdersTokenExpiryMutationGuards:
 
 @pytest.mark.asyncio
 async def test_p2_submit_uses_explicit_nxt_without_token_repost(monkeypatch):
-    from app.services.kis_live_p2_dispatch import GATE, PilotDispatch, pilot_dispatch
+    from app.services.kis_live_p2_dispatch import (
+        GATE,
+        PilotDispatch,
+        account_reference,
+        pilot_dispatch,
+    )
 
     instance, parent = _make_domestic_orders()
     monkeypatch.setenv(GATE, "true")
     claim = AsyncMock()
+    parent._settings.kis_app_secret = "synthetic"
+    from app.services.brokers.kis.account_no import resolve_kis_account_parts
+
+    ref = account_reference(
+        parent._settings, resolve_kis_account_parts(parent._settings)
+    )
 
     async def fake_post(*args, **kwargs):
         await kwargs["pre_send_hook"]()
@@ -222,7 +233,9 @@ async def test_p2_submit_uses_explicit_nxt_without_token_repost(monkeypatch):
 
     parent._request_with_rate_limit = AsyncMock(side_effect=fake_post)
     with patch(_NXT_ELIGIBLE_PATH, new=AsyncMock(return_value=True)):
-        with pilot_dispatch(PilotDispatch("005930", "buy", 70000, claim), confirm=True):
+        with pilot_dispatch(
+            PilotDispatch("005930", "buy", 70000, claim, account_ref=ref), confirm=True
+        ):
             with pytest.raises(RuntimeError, match="submit rejected or unresolved"):
                 await instance.order_korea_stock("005930", "buy", 1, 70000)
     parent._request_with_rate_limit.assert_awaited_once()
@@ -271,11 +284,22 @@ async def test_p2_complete_history_uses_terminal_header_even_with_cursor():
 
 @pytest.mark.asyncio
 async def test_p2_cancel_uses_bound_original_order_and_does_not_repost(monkeypatch):
-    from app.services.kis_live_p2_dispatch import GATE, PilotDispatch, pilot_dispatch
+    from app.services.kis_live_p2_dispatch import (
+        GATE,
+        PilotDispatch,
+        account_reference,
+        pilot_dispatch,
+    )
 
     instance, parent = _make_domestic_orders()
     monkeypatch.setenv(GATE, "true")
     claim = AsyncMock()
+    parent._settings.kis_app_secret = "synthetic"
+    from app.services.brokers.kis.account_no import resolve_kis_account_parts
+
+    ref = account_reference(
+        parent._settings, resolve_kis_account_parts(parent._settings)
+    )
 
     async def fake_post(*args, **kwargs):
         await kwargs["pre_send_hook"]()
@@ -288,7 +312,7 @@ async def test_p2_cancel_uses_bound_original_order_and_does_not_repost(monkeypat
         return _token_error("EGW00123")
 
     parent._request_with_rate_limit = AsyncMock(side_effect=fake_post)
-    dispatch = PilotDispatch("005930", "buy", 70000, claim, "0000000001", "99999")
+    dispatch = PilotDispatch("005930", "buy", 70000, claim, "0000000001", "99999", ref)
     with pilot_dispatch(dispatch, confirm=True):
         with pytest.raises(RuntimeError, match="cancel rejected or unresolved"):
             await instance.cancel_korea_order(
@@ -297,3 +321,20 @@ async def test_p2_cancel_uses_bound_original_order_and_does_not_repost(monkeypat
     parent._request_with_rate_limit.assert_awaited_once()
     parent._token_manager.clear_token.assert_not_awaited()
     claim.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_p2_transport_refuses_another_account_before_post(monkeypatch):
+    from app.services.kis_live_p2_dispatch import GATE, PilotDispatch, pilot_dispatch
+
+    instance, parent = _make_domestic_orders()
+    monkeypatch.setenv(GATE, "true")
+    parent._settings.kis_app_secret = "synthetic"
+    parent._request_with_rate_limit = AsyncMock()
+    claim = AsyncMock()
+    dispatch = PilotDispatch("005930", "buy", 70000, claim, account_ref="b" * 64)
+    with pilot_dispatch(dispatch, confirm=True):
+        with pytest.raises(PermissionError, match="does not match the authorized leg"):
+            await instance.order_korea_stock("005930", "buy", 1, 70000)
+    parent._request_with_rate_limit.assert_not_awaited()
+    claim.assert_not_awaited()

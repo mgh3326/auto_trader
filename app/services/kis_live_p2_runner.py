@@ -134,13 +134,21 @@ async def run_once(
     if (len(SYMBOLS), PRICE_CAP, ENDS) != (2, 300_000, date(2026, 12, 31)):
         raise RuntimeError("unexpected P2 locked limits")
 
+    account_ref = broker.configured_account_reference()
     expected_session = "nxt_premarket" if session == "nxt_pre" else "nxt_after"
     while True:
         snapshot = await journal.snapshot(clock())
+        if any(
+            event.kind == "claim" and event.payload.get("account_ref") != account_ref
+            for event in snapshot.events
+        ):
+            return {"status": "account_binding_mismatch"}
         if snapshot.pending:
             signal = snapshot.pending[0]
             events = [event for event in snapshot.events if event.signal_id == signal]
-            status = await recover_leg(journal, events, clock, confirm=True)
+            status = await recover_leg(
+                journal, events, clock, confirm=True, account_ref=account_ref
+            )
             if status in {"open", "cancel_sent_pending_readback"}:
                 await sleep(_POLL_SECONDS)
                 continue
@@ -149,9 +157,7 @@ async def run_once(
                 close = session_deadlines(claimed.payload["session"], claimed.at).closes
                 remaining = (close - clock()).total_seconds()
                 if remaining > 0:
-                    # The first operator notice already went out. Keep this
-                    # manual cycle alive for a readback after matching ends.
-                    await sleep(remaining + _POLL_SECONDS)
+                    await sleep(min(remaining + 1, _POLL_SECONDS))
                     continue
             if status == "filled" and events[0].payload["side"] == "buy":
                 continue
@@ -179,7 +185,10 @@ async def run_once(
         ):
             return {"status": "new_order_blocked", "open_position": entry_id}
         signal = f"p2-{now:%Y%m%d}-{session}-{symbol}-{side}"
-        if any(event.signal_id == signal for event in snapshot.events):
+        if any(
+            event.kind == "claim" and event.signal_id == signal
+            for event in snapshot.events
+        ):
             return {"status": "schedule_already_claimed", "signal_id": signal}
         if not await broker.nxt_eligible(symbol, now):
             return {"status": "nxt_ineligible", "signal_id": signal}
@@ -214,6 +223,7 @@ async def run_once(
                 send_time,
                 {
                     "symbol": symbol,
+                    "account_ref": account_ref,
                     "side": side,
                     "price": price,
                     "quantity": 1,
@@ -241,6 +251,7 @@ async def run_once(
                 signal_id=signal,
                 symbol=symbol,
                 side=side,
+                account_ref=account_ref,
                 price=price,
                 confirm=confirm,
                 before_send=claim_send,
@@ -250,11 +261,36 @@ async def run_once(
                 raise
             result = {}
         if not claimed:
+            if (
+                marketable
+                and side == "buy"
+                and result.get("reason") == "blocked_by_buy_ceiling"
+            ):
+                await journal.observe_buy_ceiling(
+                    signal,
+                    clock(),
+                    {
+                        "symbol": symbol,
+                        "session": session,
+                        "venue": "NXT",
+                        "book": book,
+                        "last_trade": book.get("last_trade"),
+                        "reason": "blocked_by_buy_ceiling",
+                        "ceiling_reference": result.get("ceiling_reference"),
+                    },
+                )
+                return {"status": "blocked_by_buy_ceiling", "signal_id": signal}
             return {"status": "existing_kis_guard_blocked", "signal_id": signal}
+        if result.get("proven_not_created") is True:
+            await journal.append(
+                signal, "rejected", clock(), {"reason": "broker_proved_no_order"}
+            )
+            return {"status": "rejected", "signal_id": signal}
         odno = result.get("order_id")
         branch = result.get("krx_fwdg_ord_orgno")
         if (
-            result.get("broker_status") == "accepted"
+            result.get("confirmed_accepted") is True
+            and result.get("broker_status") == "accepted"
             and isinstance(odno, str)
             and re.fullmatch(r"[0-9]+", odno)
             and odno.strip("0")

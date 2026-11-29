@@ -25,6 +25,7 @@ async def test_dry_run_does_not_read_the_database_or_broker():
 @pytest.mark.asyncio
 async def test_confirmed_round_trip_journals_only_broker_evidenced_fills(monkeypatch):
     monkeypatch.setenv(GATE, "true")
+    monkeypatch.setattr(runner.broker, "configured_account_reference", lambda: "a" * 64)
     journal = PilotJournal(session_factory=FakeDatabase().session)
     monkeypatch.setattr(
         runner.broker, "active_session", AsyncMock(return_value="nxt_premarket")
@@ -78,6 +79,7 @@ async def test_confirmed_round_trip_journals_only_broker_evidenced_fills(monkeyp
             "order_id": odno,
             "krx_fwdg_ord_orgno": "99999",
             "broker_status": "accepted",
+            "confirmed_accepted": True,
         }
 
     monkeypatch.setattr(runner.broker, "submit", fake_submit)
@@ -93,3 +95,86 @@ async def test_confirmed_round_trip_journals_only_broker_evidenced_fills(monkeyp
     assert [event["side"] for event in filled] == ["buy", "sell"]
     assert all(event["fill_time"] == "[unverified]" for event in filled)
     assert all(event["cost_basis"] == "reserved_upper_bound" for event in filled)
+
+
+@pytest.mark.asyncio
+async def test_recovery_retries_before_cancel_cutoff_after_transient_lookup(
+    monkeypatch,
+):
+    from datetime import timedelta
+
+    monkeypatch.setenv(GATE, "true")
+    monkeypatch.setattr(runner.broker, "configured_account_reference", lambda: "a" * 64)
+    journal = PilotJournal(session_factory=FakeDatabase().session)
+    await journal.claim(
+        "pending",
+        _NOW,
+        {
+            "symbol": "005930",
+            "side": "buy",
+            "price": 70000,
+            "session": "nxt_pre",
+            "account_ref": "a" * 64,
+        },
+    )
+    now = _NOW.replace(minute=40)
+    seen = []
+
+    async def recover(*args, **kwargs):
+        seen.append(now)
+        return "unresolved" if len(seen) == 1 else "cancelled"
+
+    async def sleep(seconds):
+        nonlocal now
+        now += timedelta(seconds=seconds)
+
+    monkeypatch.setattr(runner, "recover_leg", recover)
+    await runner.run_once(
+        journal,
+        session="nxt_pre",
+        symbol="005930",
+        confirm=True,
+        clock=lambda: now,
+        sleep=sleep,
+    )
+    assert seen[1] - seen[0] == timedelta(seconds=10)
+
+
+@pytest.mark.asyncio
+async def test_blocked_marketable_buy_is_observation_only(monkeypatch):
+    monkeypatch.setenv(GATE, "true")
+    monkeypatch.setattr(runner.broker, "configured_account_reference", lambda: "a" * 64)
+    journal = PilotJournal(session_factory=FakeDatabase().session)
+    symbol = runner.SYMBOLS[_NOW.date().toordinal() % 2]
+    monkeypatch.setattr(
+        runner.broker, "active_session", AsyncMock(return_value="nxt_premarket")
+    )
+    monkeypatch.setattr(runner.broker, "nxt_eligible", AsyncMock(return_value=True))
+    book = {
+        "bid": "70000",
+        "ask": "70100",
+        "bid_size": "2",
+        "ask_size": "1",
+        "provider_time": "080101",
+        "provider_date": "20261201",
+        "last_trade": "70000",
+    }
+    monkeypatch.setattr(runner.broker, "nxt_book", AsyncMock(return_value=book))
+    monkeypatch.setattr(
+        runner.broker,
+        "submit",
+        AsyncMock(
+            return_value={
+                "reason": "blocked_by_buy_ceiling",
+                "ceiling_reference": "70050",
+            }
+        ),
+    )
+    result = await runner.run_once(
+        journal, session="nxt_pre", symbol=symbol, confirm=True, clock=lambda: _NOW
+    )
+    assert result["status"] == "blocked_by_buy_ceiling"
+    state = await journal.snapshot(_NOW)
+    assert state.orders_today == 0 and not state.pending
+    assert state.events[0].payload["book"] == book
+    assert state.events[0].payload["last_trade"] == "70000"

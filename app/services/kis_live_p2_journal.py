@@ -64,7 +64,7 @@ def _stamp(now: datetime) -> datetime:
 def _group(events: tuple[PilotEvent, ...]) -> dict[str, list[PilotEvent]]:
     groups: dict[str, list[PilotEvent]] = defaultdict(list)
     for event in events:
-        if event.kind != "kill":
+        if event.kind not in {"kill", "buy_ceiling"}:
             groups[event.signal_id].append(event)
     return dict(groups)
 
@@ -244,7 +244,10 @@ class PilotJournal:
             raise ValueError("pilot claim requires a stable signal ID")
         async with self._transaction() as db:
             snapshot = _snapshot(now, await self._read(db))
-            if any(event.signal_id == signal_id for event in snapshot.events):
+            if any(
+                event.kind == "claim" and event.signal_id == signal_id
+                for event in snapshot.events
+            ):
                 raise PilotJournalBlocked("signal was already claimed")
             if snapshot.killed:
                 raise PilotJournalBlocked("pilot is killed")
@@ -254,6 +257,15 @@ class PilotJournal:
                 raise PilotJournalBlocked("daily order limit reached")
             if snapshot.daily_loss_limit_reached:
                 raise PilotJournalBlocked("daily loss limit reached")
+            account_ref = payload.get("account_ref")
+            if not isinstance(account_ref, str) or len(account_ref) != 64:
+                raise ValueError("P2 requires a durable account reference")
+            if any(
+                event.kind == "claim"
+                and event.payload.get("account_ref") != account_ref
+                for event in snapshot.events
+            ):
+                raise PilotJournalBlocked("pilot account binding differs")
             _check_position_admission(snapshot, payload)
             await self._write(db, signal_id, "claim", now, payload)
 
@@ -261,6 +273,16 @@ class PilotJournal:
         async with self._transaction() as db:
             if not any(event.kind == "kill" for event in await self._read(db)):
                 await self._write(db, "", "kill", now, {})
+
+    async def observe_buy_ceiling(
+        self, signal_id: str, now: datetime, payload: dict[str, Any]
+    ) -> None:
+        async with self._transaction() as db:
+            if not any(
+                event.kind == "buy_ceiling" and event.signal_id == signal_id
+                for event in await self._read(db)
+            ):
+                await self._write(db, signal_id, "buy_ceiling", now, payload)
 
     async def append(
         self, signal_id: str, kind: EventKind, now: datetime, payload: dict[str, Any]

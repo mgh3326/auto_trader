@@ -108,3 +108,19 @@ def test_fill_requires_positive_quantity_price_and_nxt_echo(claim, broker_row):
         assert (
             read_confirmed_order(claim, identity, [broker_row | {field: value}]) is None
         )
+
+
+def test_linked_nxt_cancel_confirmation_closes_only_a_nonfilled_original(
+    claim, broker_row
+):
+    identity = BrokerOrderIdentity("0000000001", "99999")
+    original = broker_row | {"tot_ccld_qty": "0", "rmn_qty": "1", "cncl_yn": "N"}
+    child = original | {
+        "odno": "0000000002",
+        "orgn_odno": "0000000001",
+        "sll_buy_dvsn_cd_name": "매수취소",
+        "rmn_qty": "0",
+    }
+    result = read_confirmed_order(claim, identity, [original, child])
+    assert result is not None and result.status == "cancelled"
+    assert read_confirmed_order(claim, identity, [broker_row, child]) is None

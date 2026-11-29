@@ -14,7 +14,13 @@ from app.services.kis_live_p2_journal import (
 
 NOW = datetime(2026, 12, 1, 8, 1, tzinfo=KST)
 ACK = {"order_no": "0000000001", "branch_no": "99999"}
-BUY = {"side": "buy", "symbol": "005930", "session": "nxt_pre", "price": 200_000}
+BUY = {
+    "account_ref": "a" * 64,
+    "side": "buy",
+    "symbol": "005930",
+    "session": "nxt_pre",
+    "price": 200_000,
+}
 SELL = BUY | {
     "side": "sell",
     "entry_signal_id": "entry",
@@ -208,3 +214,12 @@ async def test_fee_evidence_can_raise_daily_loss_and_is_appended(journal):
     assert state.daily_loss_limit_reached
     with pytest.raises(PilotJournalBlocked, match="daily loss limit"):
         await journal.claim("next", NOW, BUY)
+
+
+async def test_second_host_cannot_admit_a_different_kis_account(db, journal):
+    await journal.claim("first", NOW, BUY)
+    await journal.append("first", "rejected", NOW, {"reason": "proven_no_order"})
+    with pytest.raises(PilotJournalBlocked, match="account binding differs"):
+        await PilotJournal(session_factory=db.session).claim(
+            "second", NOW, BUY | {"account_ref": "b" * 64}
+        )
