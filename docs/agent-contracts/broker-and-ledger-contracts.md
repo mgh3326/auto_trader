@@ -109,15 +109,37 @@ non-trade 필드). 어떤 주문도 보내거나 바꾸지 않으며 청산 크�
   수수료가 없을 때만 쓴다(`booked`/`already_booked`/`booked_fee_kept`/`stale_snapshot`).
   `record_crypto_fee_pending` 은 `fee_evidence_reason` 한 열만 쓴다. 🔴 기록된 수수료는 어떤 쓰기도 덮어쓰거나
   지우지 않는다. `reconciled_at` 은 쓰지 않는다. 대상은 `record_kind` `execution`/`reconcile` 행이다.
-- **백필 전진**: 후보 = 수수료 없는 종결 체결 행 전부를 `id` keyset 으로 모두 훑는다. 풀리지 않는 주문은 사유만
-  남기고 다음으로 간다. 한 행의 쓰기 실패는 롤백 후 계속한다. 같은 브로커 주문번호의 후보 둘은 둘 다
-  `fee_activity_unattributable`. 피드를 원하는 날짜까지 읽지 못하면(페이지 상한 100) 아무것도 쓰지 않고 실패한다.
+- **백필 전진**: 후보 = 수수료 없는 종결 체결 행 중 닫힌 사유가 없는 행을 `id` keyset 으로 모두 훑는다.
+  풀리지 않는 주문은 사유만 남기고 다음으로 간다. 한 행의 쓰기 실패는 롤백 후 계속한다. 같은 브로커
+  주문번호의 후보 둘은 둘 다 `fee_activity_unattributable`. `fee_pending_eod`와
+  `fee_fill_set_incomplete`는 재조회 대상이고, `broker_order_id_missing`, `fee_currency_ambiguous`,
+  `fee_activity_unattributable`, `fee_activity_missing`, `fee_activity_unreadable`,
+  `fee_activity_coverage_incomplete`, `fee_exceeds_filled_quantity`는 닫힌 결과로 후보·피드 시작 범위에서
+  제외하며, 수수료 없이 사유를 보존한다. 단, 명시적인 `client_order_id` 재조회는 닫힌 사유도 후보로
+  포함한다(`--max-pages`를 늘린 수동 복구). 중복 브로커 주문번호는 재조회 후보만 세지 않고 계좌 원장의
+  모든 행에서 확인하므로, 한 중복 행이 닫히거나 다른 행의 쓰기가 실패해도 나머지 행을 유일 주문으로
+  오인하지 않는다. 수수료 피드가 페이지 상한
+  100에 닿으면 완전히 읽은 가장 오래된 날짜 다음 날을 covered start 로 반환한다. FILL의 날짜 경계뿐 아니라
+  CFEE/FEE의 7일 게시 여유도 covered start 에 반영한다. covered start 보다 오래된 체결은 백필이
+  `fee_activity_coverage_incomplete`로 미기록 처리하며, 그 닫힌 사유는 다음 실행의 피드 시작점을 고정하지
+  않는다. 이 사유는 매처가 해당 leg의 FILL 날짜가 covered start 이전임을 직접 관측한 경우에만 쓴다. FILL
+  누락·수량 불일치·식별 불가로 인한 `fee_fill_set_incomplete`는 주문 생성일로 추측해 닫지 않고 재조회한다.
+  수수료 합계가 아직 등급 요율과 맞지 않더라도 UTC 체결일 D 뒤 D+2까지는 `fee_pending_eod`로 재조회한다.
+  경계를 정할 수 없는 날짜가 상한 페이지에 있거나 페이지 토큰을 잃으면 기존처럼 실패하며 아무것도 쓰지 않는다.
 - **전략 에피소드**: `refresh-fees` 는 **closed** Alpaca crypto 진입만 처리한다(수수료는 청산 뒤에 게시된다).
   leg 별 수수료를 journal meta 에 한 번만 기록하고(`record_fee_evidence`), 모든 leg 의 수수료가 기록되고 매도
   합계가 진입의 `net_received_qty` 와 정확히 같을 때만 `net_pnl = Σ(수량×가격 − USD 수수료) − 진입 체결수량×가격`
   을 한 번 기록한다(`record_net_pnl`). 아니면 `net_pnl` 없이 `fee_unbooked`·`exit_leg_unresolved`·
   `fill_evidence_missing`·`fee_fill_mismatch`·`round_trip_incomplete` 중 하나다. 재실행은 기록된 수수료·순손익을
-  다시 쓰지 않는다. **hk 7225 추가**: Alpaca paper crypto `close-due` 는 새 매도 수량을 정하기 전 열린
+  다시 쓰지 않고, `fee_pending_eod`인 leg만 다시 읽는다. CFEE가 일 종료 뒤 게시되는 지연을 고려한 대기 기간은
+  기존 `PENDING_FEE_DAYS = 2`일이다. 활동이 없거나 부분 합계가 일치하지 않으면 UTC 체결일 D 뒤 D+2까지
+  기다린 후(D+3부터) `fee_activity_missing` 또는 `fee_activity_coverage_incomplete`를
+  닫힌 사유로 보존하고, `fee_activity_unattributable` 등 다른 닫힌 fee 사유도 다시 읽지
+  않는다. `fee_fill_set_incomplete`는 증거 지연일 수 있어 다시 읽는다. 새 피드 읽기는 net P&L 사유가 아니라
+  수수료가 없고 은퇴되지 않은 양수 체결량의 leg별로 선택하며, 매도 leg는 에피소드 entry 결정일과 별도
+  범위로 본다. 이미 fee 가 기록된 leg 는 절대 바꾸지 않는다. `close-due` 는 이 meta 키를 쓰지 않는다.
+  gross `realized_pnl`·상태·수량은 불변이다. `status` 는 `rejected`/`canceled` 진입을 `episode_open` 대신
+  `episode_not_filled`로 표시한다. **hk 7225 추가**: Alpaca paper crypto `close-due` 는 새 매도 수량을 정하기 전 열린
   terminal buy entry 의 fee 증거도 같은 matcher 로 확인하고 `record_fee_evidence` 에 한 번 기록할 수 있다.
   이는 검증된 `net_received_qty` 가 실제 episode 잔량임을 증명할 때만 sizing/잔량 대사에 쓰인다. 추정 상한은
   새 sell leg 전송에만 적용하며 entry 종료나 net P&L 증거가 아니다. sell-leg fee 와 fee-derived net P&L 은

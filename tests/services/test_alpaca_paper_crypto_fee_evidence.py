@@ -184,7 +184,7 @@ def test_offset_timestamps_are_placed_on_their_utc_date():
 
 def test_a_fill_date_the_read_does_not_cover_is_refused():
     assert match(since=date(2026, 11, 28)).booked
-    assert_unbooked(match(since=date(2026, 11, 29)), "fee_fill_set_incomplete")
+    assert_unbooked(match(since=date(2026, 11, 29)), "fee_activity_coverage_incomplete")
 
 
 def test_an_open_day_is_pending_even_with_an_activity_present():
@@ -237,9 +237,22 @@ def test_a_repeated_activity_id_is_unreadable():
     ["-0.000000875", "-0.0000018", "-0.0000035", "-0.0000001"],
 )
 def test_a_sum_that_is_no_documented_rate_of_the_fill_is_refused(quantity):
-    assert_unbooked(
-        match(activities=[fee(qty=quantity)]), "fee_activity_coverage_incomplete"
-    )
+    assert_unbooked(match(activities=[fee(qty=quantity)]), "fee_pending_eod")
+
+
+@pytest.mark.parametrize(
+    ("today", "reason"),
+    [
+        (date(2026, 11, 29), "fee_pending_eod"),
+        (date(2026, 11, 30), "fee_pending_eod"),
+        (date(2026, 12, 1), "fee_activity_coverage_incomplete"),
+    ],
+)
+def test_a_partial_fee_sum_is_retryable_through_the_two_day_posting_window(
+    today, reason
+):
+    result = match(activities=[fee(qty="-0.000000875")], today=today)
+    assert_unbooked(result, reason)
 
 
 def test_two_activities_summing_to_a_rate_are_one_fee():
@@ -250,6 +263,12 @@ def test_two_activities_summing_to_a_rate_are_one_fee():
 def test_a_fee_as_large_as_the_fill_is_refused():
     assert_unbooked(
         match(activities=[fee(qty="-0.0007")]), "fee_exceeds_filled_quantity"
+    )
+
+
+def test_a_missing_fill_set_remains_retryable_at_a_coverage_boundary():
+    assert_unbooked(
+        match(fills=[], since=date(2026, 11, 29)), "fee_fill_set_incomplete"
     )
 
 

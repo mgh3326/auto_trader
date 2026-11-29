@@ -7,7 +7,6 @@ reason and the pass goes on to the next one.
 
 from __future__ import annotations
 
-from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -76,13 +75,18 @@ class AlpacaPaperCryptoFeeBackfill:
         orders = await self._candidates(client_order_id, batch_size)
         items: list[dict[str, Any]] = []
         if orders:
+            requested_since = min(order.opened_on for order in orders) - timedelta(
+                days=1
+            )
             # A feed failure raises here, before any write.
             feeds = await read_crypto_fee_feeds(
                 self._broker,
-                since=min(order.opened_on for order in orders) - timedelta(days=1),
+                since=requested_since,
                 max_pages=max_pages,
             )
-            shared = Counter(order.broker_order_id for order in orders)
+            shared = await self._ledger.count_crypto_fee_orders_by_broker_order_id(
+                {order.broker_order_id for order in orders if order.broker_order_id}
+            )
             for order in orders:
                 item: dict[str, Any] = {
                     "ledger_id": order.ledger_id,

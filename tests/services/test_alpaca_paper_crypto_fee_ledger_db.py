@@ -37,7 +37,11 @@ def _service(db_session) -> AlpacaPaperLedgerService:
 
 
 async def _filled_order(
-    service: AlpacaPaperLedgerService, name: str, *, status: str = "filled"
+    service: AlpacaPaperLedgerService,
+    name: str,
+    *,
+    status: str = "filled",
+    broker_order_id: str | None = None,
 ) -> int:
     coid = f"{_PREFIX}{name}"
     await service.claim_submit(
@@ -53,7 +57,7 @@ async def _filled_order(
     row = await service.record_submit(
         coid,
         {
-            "id": f"broker-{name}",
+            "id": broker_order_id or f"broker-{name}",
             "status": status,
             "filled_qty": str(_FILLED),
             "filled_avg_price": "64000",
@@ -173,12 +177,30 @@ async def test_candidates_page_past_unresolved_orders(db_session):
     await _pending(service, first, "unresolved", "fee_activity_unattributable")
 
     page = await service.list_crypto_fee_candidates(after_id=first - 1, limit=1)
-    assert [row.id for row in page] == [first]
+    assert [row.id for row in page] == [second]
     assert await _candidate_ids(service, after_id=first) == [second]
+    assert await _candidate_ids(service) == [second]
+    targeted = await service.list_crypto_fee_candidates(
+        client_order_id=f"{_PREFIX}unresolved"
+    )
+    assert [row.id for row in targeted] == [first]
 
-    # Booking removes only the booked order; the unresolved one is retried.
+    # Booking removes the current candidate; targeted review can still recheck the retired row.
     assert await _book(service, second, "resolvable") == "booked"
-    assert await _candidate_ids(service) == [first]
+    assert await _candidate_ids(service) == []
+
+
+async def test_broker_order_id_count_includes_retired_rows(db_session):
+    service = _service(db_session)
+    first = await _filled_order(
+        service, "duplicate-retired", broker_order_id="broker-shared"
+    )
+    await _filled_order(service, "duplicate-active", broker_order_id="broker-shared")
+    await _pending(service, first, "shared", "fee_activity_unattributable")
+
+    counts = await service.count_crypto_fee_orders_by_broker_order_id({"broker-shared"})
+
+    assert counts == {"broker-shared": 2}
 
 
 async def test_a_final_reconciled_order_can_still_receive_its_fee(db_session):
