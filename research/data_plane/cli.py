@@ -2,13 +2,17 @@
 
     uv run python -m research.data_plane.cli collect --root DIR --market kr
     uv run python -m research.data_plane.cli health  --root DIR --market kr --dataset bars_1d
+    uv run python -m research.data_plane.cli acknowledge-gap --root DIR --market kr \\
+        --dataset bars_1d --date 2026-11-27 --reason-code host_outage \\
+        --reason "host offline" --actor NAME
 
 ``collect`` exit codes: 0 every requested partition is written or was already
 present; 2 a dataset could not be collected (source failure, coverage below
 the floor, missing universe) — nothing was written for it; 3 the contract
 refused a row (for example an observation dated after its partition day).
 ``health`` exits 0 when healthy, 1 otherwise, and 2 for a dataset that does not
-apply to the market.
+apply to the market. ``acknowledge-gap`` exits 0 when the day is acknowledged
+(or already was), and 2 when it refuses (nothing written).
 """
 
 from __future__ import annotations
@@ -22,6 +26,12 @@ from pathlib import Path
 
 from research.us_universe.store import code_commit
 
+from .acknowledgements import (
+    ACTOR_MAX,
+    REASON_CODES,
+    REASON_TEXT_MAX,
+    acknowledge_gap,
+)
 from .bar_sources import (
     BAR_SOURCES,
     BROKER_SOURCES,
@@ -179,7 +189,45 @@ def build_parser() -> argparse.ArgumentParser:
         help="name of an environment variable holding a https ping URL (never printed)",
     )
     h.add_argument("--now", type=_iso_now, help=argparse.SUPPRESS)
+
+    a = sub.add_parser(
+        "acknowledge-gap",
+        help="record a known outage for one due day that will stay missing",
+    )
+    a.add_argument("--root", type=Path, required=True)
+    a.add_argument("--market", choices=sorted(MARKETS), required=True)
+    a.add_argument("--dataset", choices=DATASETS, required=True)
+    a.add_argument(
+        "--date",
+        type=_iso_date,
+        required=True,
+        help="YYYY-MM-DD partition day; must be past its collection deadline",
+    )
+    a.add_argument(
+        "--reason-code",
+        choices=REASON_CODES,
+        required=True,
+        help="closed reason code",
+    )
+    a.add_argument(
+        "--reason",
+        required=True,
+        help=f"free text, at most {REASON_TEXT_MAX} characters",
+    )
+    a.add_argument(
+        "--actor",
+        required=True,
+        help=f"who records it, at most {ACTOR_MAX} characters",
+    )
+    a.add_argument("--now", type=_iso_now, help=argparse.SUPPRESS)
     return parser
+
+
+def _iso_date(value: str) -> date:
+    try:
+        return date.fromisoformat(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"expected YYYY-MM-DD, got {value!r}") from exc
 
 
 def _print_results(results, failures=()) -> None:  # noqa: ANN001
@@ -362,6 +410,39 @@ def main(argv: list[str] | None = None) -> int:
             if brokers is not None:
                 brokers.close()
         _print_results(results)
+        return 0
+
+    if args.command == "acknowledge-gap":
+        now = args.now or datetime.now(UTC)
+        try:
+            outcome = acknowledge_gap(
+                args.root,
+                market=args.market,
+                dataset=args.dataset,
+                day=args.date,
+                reason_code=args.reason_code,
+                reason=args.reason,
+                actor=args.actor,
+                now=now,
+                grace=DEFAULT_GRACE,
+            )
+        except (
+            ValueError
+        ) as exc:  # refused: AcknowledgementRefused or a bad market/dataset
+            print(f"acknowledge refused: {exc}", file=sys.stderr)
+            return 2
+        print(
+            json.dumps(
+                {
+                    "outcome": outcome,
+                    "market": args.market,
+                    "dataset": args.dataset,
+                    "partition_date": args.date.isoformat(),
+                    "reason_code": args.reason_code,
+                },
+                sort_keys=True,
+            )
+        )
         return 0
 
     now = args.now or datetime.now(UTC)

@@ -17,6 +17,11 @@ partition) the check fails when:
                  flags records written before that existed);
 * ``empty``    — the dataset has no recorded partition at all.
 
+A ``gap`` whose day carries an operator acknowledgement (``acknowledge-gap``,
+see ``acknowledgements.py``) does not fail the check: it is listed under
+``acknowledged_gaps`` with its reason. Stale, corrupt, low-coverage and
+unacknowledged gaps still fail.
+
 Exit code 0 = healthy, 1 = unhealthy. With ``--ping-url-env NAME`` the URL in
 that environment variable is pinged (healthchecks.io convention: the URL on
 success, ``<URL>/fail`` on failure). The URL is never printed or logged; a
@@ -37,6 +42,7 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from .acknowledgements import acknowledgement_view, read_acknowledgements
 from .calendars import bar_available_at, local_today, partition_days
 from .contract import DATASETS, check_coverage_floor, market_datasets, market_spec
 from .store import manifest_records, partition_path, sha256_hex
@@ -62,6 +68,7 @@ class HealthReport:
     now: str
     healthy: bool = True
     problems: list[dict[str, Any]] = field(default_factory=list)
+    acknowledged_gaps: list[dict[str, Any]] = field(default_factory=list)
     due: list[str] = field(default_factory=list)
     latest_partition: str | None = None
 
@@ -78,6 +85,7 @@ class HealthReport:
             "latest_partition": self.latest_partition,
             "due_partitions": len(self.due),
             "problems": self.problems,
+            "acknowledged_gaps": self.acknowledged_gaps,
         }
 
 
@@ -122,10 +130,21 @@ def check_health(
     ]
     report.due = [d.isoformat() for d in due]
     newest_present = max(recorded)
+    acknowledged = read_acknowledgements(root, dataset, market)
     for d in due:
         if d in recorded:
             continue
         if d < newest_present:
+            ack = acknowledged.get(d)
+            if ack is not None:
+                report.acknowledged_gaps.append(
+                    {
+                        "kind": "acknowledged_gap",
+                        "partition": d.isoformat(),
+                        **acknowledgement_view(ack),
+                    }
+                )
+                continue
             report.fail("gap", partition=d.isoformat())
         else:
             report.fail(
