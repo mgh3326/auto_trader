@@ -1,0 +1,162 @@
+{
+  "manifest_format": "experiment-manifest/v1",
+  "hypothesis_id": "H-7299-kr-disclosure-hold",
+  "version": 6,
+  "title": "KR disclosure-HOLD on daily bars (v2): skip a selected buy candidate when a dilution disclosure was known before the KRX open",
+  "status": "draft",
+  "question": "For a KR buy candidate that a daily-bar rule has already selected at the D-1 close, does holding the entry at the D open (skipping it) when an official dilution disclosure (rights issue, convertible bond, bond with warrant) was known before the open improve net return against entering anyway and against a price-only filter that removes the same number of entries, on identical candidates, fills, exits and costs?",
+  "markets": [
+    "kr"
+  ],
+  "hashes": {
+    "prereg_doc_sha256": "29743066323b0d9537c3dcedf4cf2d4388bb3b223e546d0168cb57ad4a6e3824",
+    "prereg_doc": "research/kr_disclosure_hold/PREREG_V2.md",
+    "bar_table": "public.kr_candles_1d, venue KRX, session date = KST date of time",
+    "dataset_inputs_sha256": {
+      "pending": "the run records the sha256 of the canonical rows it read; fixed at the first test look"
+    },
+    "evaluation_contract_sha256": {
+      "pending": "sha256 of the verdict section of PREREG_V2.md; filled in the test-look commit, before the look"
+    },
+    "cost_table": "round trip 0, 20 and 40 bp of notional; verdict at 40 bp (ROB-1054/1055 cost table); 0 and 20 bp are sensitivity",
+    "code_files_sha256": {
+      "pending": "sha256 over the study module files (CODE_FILES in v2_run.py); filled in the test-look commit, before the look"
+    },
+    "exposure_resolution": {
+      "pending": "operator decision on whether other hypotheses read 2026-10-01..2026-11-27; recorded at the test-look commit with its decision_ref and statement (status resolved)"
+    },
+    "look_ledger": {
+      "pending": "the one canonical look ledger path (absolute, outside the repository, on the host that runs the look), pinned at the test-look commit"
+    }
+  },
+  "features": [
+    {
+      "name": "traded_value_prev",
+      "available_at": "close of D-1 (KST settle 20:00 of D-1), before the D open",
+      "source": "public.kr_candles_1d value, venue KRX, session D-1"
+    },
+    {
+      "name": "return_prev_and_universe_median",
+      "available_at": "close of D-1, before the D open",
+      "source": "public.kr_candles_1d open and close, session D-1, complete bars of the universe"
+    },
+    {
+      "name": "breakout_20d_high",
+      "available_at": "close of D-1, before the D open",
+      "source": "public.kr_candles_1d close, the 20 sessions before D-1"
+    },
+    {
+      "name": "dilution_disclosure_availability",
+      "available_at": "max(filing instant, first_received_at when known); the filing instant is the receipt time when known, otherwise the end of the event date (KST), always on or before D-1. first_received_at is NULL for rows ingested before the DART writer filled it (hk 6968)",
+      "source": "market_events source dart, category disclosure, market kr; first_received_at is NULL for historical rows"
+    },
+    {
+      "name": "dart_ingestion_partition_status",
+      "available_at": "partition status as read at run time, for every session of the hold window",
+      "source": "market_event_ingestion_partitions source dart, category disclosure, market kr"
+    }
+  ],
+  "labels": [
+    {
+      "name": "net_return_open_to_close_h0",
+      "definition": "close of D over open of D, minus 0.004 round trip (verdict at 40 bp; 0 and 0.002 are sensitivity). horizon_sessions counts the sessions the position spans, D inclusive (h = 0 spans 1)",
+      "horizon_sessions": 1
+    },
+    {
+      "name": "net_return_open_to_close_h4",
+      "definition": "close of session D+4 over open of D, minus 0.004 round trip (verdict at 40 bp; 0 and 0.002 are sensitivity). horizon_sessions counts D inclusive (h = 4 spans 5)",
+      "horizon_sessions": 5
+    }
+  ],
+  "calendar": {
+    "kr": "XKRX"
+  },
+  "splits": {
+    "scheme": "design window then sealed test window; no fitted parameter, so the design window is for mechanics, coverage and sample planning only. The design reads stop at 2026-06-30; a decision whose longest exit (D+4) reaches 2026-07-01 is purged (state purged_label_window) and excluded from every arm",
+    "rules_doc": "docs/research/experiment-split-leakage-rules.md",
+    "purge_sessions": 5,
+    "gap_sessions": 5,
+    "folds": [
+      {
+        "train": [
+          "2026-01-19",
+          "2026-04-30"
+        ],
+        "validate": [
+          "2026-05-01",
+          "2026-06-30"
+        ]
+      }
+    ],
+    "test": {
+      "kind": "sealed_period",
+      "period": [
+        "2026-07-01",
+        "2026-11-27"
+      ],
+      "exposure_audit": "the v1 manifest records that ROB-1054 and ROB-1055 read 2026-01-02..2026-09-30 for other hypotheses. The design window 2026-01-19..2026-06-30 and the test part 2026-07-01..2026-09-30 therefore carry prior exposure to those reads; this hypothesis has no verdict in the design window. Whether other hypotheses read 2026-10-01..2026-11-27 is not recorded in the repository and is an open point for the operator before the test look",
+      "seal_rule": "first look on this manifest version; the run refuses the window unless the registry holds a test look for this manifest hash, --as-of is after the last decision's exit has settled, both code and contract pins are filled and equal to this code, and a one-look reservation is written to a ledger outside the repository"
+    }
+  },
+  "candidate_policies": [
+    {
+      "id": "A_price_only",
+      "description": "control: every filled candidate of the leg (breakout or pullback control), entered at the D open"
+    },
+    {
+      "id": "B_price_plus_hold",
+      "description": "candidate: A minus candidates with a dilution disclosure known before the D open within the 5 sessions before D"
+    },
+    {
+      "id": "C_matched_price_filter",
+      "description": "control: per calendar year of the window, remove the same count as B removed, lowest traded value on D-1 first"
+    }
+  ],
+  "costs_fills": {
+    "cost_table": "0 / 0.002 / 0.004 round trip; verdict at 0.004",
+    "fill_models": [
+      "entry at the open of the complete KRX daily bar of D (first regular trade); no complete bar is no_entry_bar",
+      "exit at the close of the complete KRX daily bar of session D+h for h in {0, 4}; no complete bar is no_exit_bar",
+      "no fitted fill model: the bracket is stated in the pre-registration"
+    ]
+  },
+  "tuning_budget": {
+    "max_configurations": 1,
+    "search": "none: the candidate generator (TOP_N 20, 20-session breakout lookback, pullback rel <= 0), hold window (5 sessions), horizons {0, 4} and cost table are fixed here",
+    "notes": "any other configuration tried counts toward k"
+  },
+  "seeds": [
+    7299
+  ],
+  "metrics": {
+    "primary": "median net return of B versus A and C per leg and horizon, after the 40 bp round-trip cost",
+    "secondary": [
+      "mean net",
+      "share positive",
+      "top25 minus bottom25 mean",
+      "max drawdown",
+      "entry rate",
+      "losses avoided and gains missed",
+      "entry slippage",
+      "sample counts per hold state and per dilution kind",
+      "not_collected and incomplete_history counts",
+      "sensitivity at 0 and 20 bp"
+    ],
+    "family": [
+      "H-7299 v2 daily: breakout leg, horizon 0",
+      "H-7299 v2 daily: breakout leg, horizon 4",
+      "H-7299 v2 daily: pullback control leg, horizon 0",
+      "H-7299 v2 daily: pullback control leg, horizon 4"
+    ],
+    "alpha": "0.05",
+    "delta_min": "0"
+  },
+  "stopping_rules": [
+    "INSUFFICIENT for a leg and horizon when A has fewer than 30 filled trades or the skipped set has fewer than 10 trades (the unknown-share rule is dropped: no unknown state remains)",
+    "stop after the first test look (one reservation per manifest hash); any rule change is a new manifest version"
+  ],
+  "cumulative_k": {
+    "prior_k": 0,
+    "source": "registry"
+  }
+}

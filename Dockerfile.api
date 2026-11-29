@@ -80,10 +80,15 @@ COPY --chown=appuser:appuser research/crypto_universe/__init__.py research/crypt
 # hk 6036: the intraday shadow recorder imports the hash-pinned hk 6035 rules, their
 # allowlisted public GET code and the frozen selection. No cached datasets.
 COPY --chown=appuser:appuser research/upbit_intraday/__init__.py research/upbit_intraday/rules.py research/upbit_intraday/fetch.py research/upbit_intraday/public_http.py research/upbit_intraday/frozen_selection.json ./research/upbit_intraday/
+# hk 7299 KR disclosure-HOLD: the read-only runs (v1 intraday, superseded; v2 daily, hk 7355),
+# the v2 pre-registration (its hash is checked at run time), and the registry entry.
+COPY --chown=appuser:appuser research/kr_disclosure_hold/__init__.py research/kr_disclosure_hold/spec.py research/kr_disclosure_hold/events.py research/kr_disclosure_hold/market.py research/kr_disclosure_hold/arms.py research/kr_disclosure_hold/data.py research/kr_disclosure_hold/run.py research/kr_disclosure_hold/v2_spec.py research/kr_disclosure_hold/v2_engine.py research/kr_disclosure_hold/v2_data.py research/kr_disclosure_hold/v2_run.py research/kr_disclosure_hold/PREREG_V2.md ./research/kr_disclosure_hold/
+# Shared registry shipped once; each image-only research tool adds its own manifest below.
+COPY --chown=appuser:appuser research/experiments/registry.json ./research/experiments/
+COPY --chown=appuser:appuser research/experiments/manifests/h-7299-kr-disclosure-hold-v2.json ./research/experiments/manifests/
 # hk 7315: ship only the offline futures session harness and its registration;
 # it reads the candle table in a read-only transaction and has no broker surface.
 COPY --chown=appuser:appuser research/kr_futures_sessions/ ./research/kr_futures_sessions/
-COPY --chown=appuser:appuser research/experiments/registry.json ./research/experiments/registry.json
 COPY --chown=appuser:appuser research/experiments/manifests/hk-7315-futures-day-night.json ./research/experiments/manifests/hk-7315-futures-day-night.json
 COPY --chown=appuser:appuser alembic/ ./alembic/
 COPY --chown=appuser:appuser alembic.ini pyproject.toml README.md ./
