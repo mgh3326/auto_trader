@@ -150,6 +150,11 @@ _CALLER_CLASSIFICATION = {
         "cancel_only_safe",
         1,
     ),
+    # hk 7378 cancels only the UUID proven by its own funding-buy claim.
+    "scripts/upbit_funding_buy.py:Runner.cancel:cancel_orders": (
+        "cancel_only_safe",
+        1,
+    ),
     "app/services/brokers/kis/client.py:KISClient.order_korea_stock:order_korea_stock": (
         "broker_delegate",
         1,

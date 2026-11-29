@@ -597,7 +597,7 @@ def holdings(events: dict[str, dict]) -> dict[str, tuple[Decimal, dict, dict]]:
     return positions
 
 
-async def run_tick(
+async def run_pilot_once(
     client: ReadinessClient,
     journal: Journal,
     settings: PilotSettings,
@@ -877,7 +877,7 @@ async def execute(
                         if claim_key is not None:
                             await recover_claim(client, journal, claim_key)
                         else:
-                            await run_tick(
+                            await run_pilot_once(
                                 client,
                                 journal,
                                 settings,

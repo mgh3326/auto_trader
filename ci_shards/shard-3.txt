@@ -209,9 +209,9 @@ tests/services/brokers/binance/trend/test_static_boundary.py
 tests/services/brokers/binance/trend/test_strategy_sizing.py
 tests/services/brokers/binance/trend/test_truth_gate.py
 tests/services/brokers/binance/trend/test_wire_contract.py
-tests/services/brokers/binance/usdm_live_pilot/test_readiness.py
-tests/services/brokers/binance/usdm_live_pilot/test_review_regressions.py
-tests/services/brokers/binance/usdm_live_pilot/test_runner.py
+tests/services/brokers/binance/usdm_live_pilot/test_usdm_live_pilot_readiness.py
+tests/services/brokers/binance/usdm_live_pilot/test_usdm_live_pilot_review_regressions.py
+tests/services/brokers/binance/usdm_live_pilot/test_usdm_live_pilot_runner.py
 tests/services/brokers/dbsec/test_market_data.py
 tests/services/brokers/dbsec/test_review_regressions.py
 tests/services/brokers/kis/test_circuit_breaker.py

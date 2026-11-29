@@ -100,7 +100,7 @@ async def test_algo_orders_block_entry():
     client = AsyncMock()
     journal = MemoryJournal()
     client.request.side_effect = [[], [{"algoId": 7, "symbol": "ETHUSDT"}], [], {}]
-    await pilot.run_tick(
+    await pilot.run_pilot_once(
         client, journal, SimpleNamespace(fingerprint="account"), manage_only=False
     )
     assert [call.args[0] for call in client.request.await_args_list] == [
@@ -180,7 +180,7 @@ async def test_due_exit_retries_after_terminal_zero_without_history(monkeypatch)
 
     client.request.side_effect = request
     for _ in range(2):
-        await pilot.run_tick(
+        await pilot.run_pilot_once(
             client, journal, SimpleNamespace(fingerprint="account"), manage_only=True
         )
     assert len(sent) == len(set(sent)) == 2
@@ -351,7 +351,7 @@ async def test_exit_management_keeps_reductions_available(monkeypatch, scenario)
 
     client.request.side_effect = request
     for _ in range(2 if scenario == "fair-exits" else 1):
-        await pilot.run_tick(
+        await pilot.run_pilot_once(
             client, journal, SimpleNamespace(fingerprint="account"), manage_only=False
         )
     expected = {
@@ -416,7 +416,7 @@ async def test_receipt_survives_busy_reopen_and_process_restart(tmp_path, monkey
         )
 
     monkeypatch.setattr(pilot, "open_journal", open_journal)
-    monkeypatch.setattr(pilot, "run_tick", tick)
+    monkeypatch.setattr(pilot, "run_pilot_once", tick)
     if "receipts" not in inspect.signature(pilot.send).parameters:
 
         async def old_tick(client, journal, settings, *, manage_only):
@@ -435,7 +435,7 @@ async def test_receipt_survives_busy_reopen_and_process_restart(tmp_path, monkey
             )
 
         journal.check.side_effect = [None, RuntimeError("backend lost")]
-        monkeypatch.setattr(pilot, "run_tick", old_tick)
+        monkeypatch.setattr(pilot, "run_pilot_once", old_tick)
 
     with pytest.raises(
         pilot.ReadinessError, match="refusal_receipt_pending:"
@@ -629,7 +629,7 @@ async def test_runtime_position_limit_applies_to_entry_scan(
     monkeypatch.setattr(pilot, "momentum_sign", lambda *_, **__: None)
     monkeypatch.setattr(pilot, "realized_vol_annual", lambda *_, **__: None)
     monkeypatch.setattr(pilot, "stop_touched", AsyncMock(return_value=False))
-    await pilot.run_tick(
+    await pilot.run_pilot_once(
         client,
         journal,
         SimpleNamespace(fingerprint="account", position_limit=position_limit),
@@ -745,7 +745,7 @@ async def test_due_exit_pre_wire_refusal_blocks_entry_scan(monkeypatch):
         side_effect=AssertionError("new entry reached after due exit refusal")
     )
     monkeypatch.setattr(pilot, "signal_bars", history)
-    await pilot.run_tick(
+    await pilot.run_pilot_once(
         client,
         journal,
         SimpleNamespace(fingerprint="account", position_limit=2),
