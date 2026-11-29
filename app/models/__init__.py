@@ -224,6 +224,7 @@ from .trading_decision import (
     TradingDecisionSession,
     UserResponse,
 )
+from .upbit_exec_candidates import UpbitExecCandidateRow, UpbitExecCandidateSnapshot
 from .upbit_symbol_universe import UpbitSymbolUniverse
 from .us_symbol_universe import USSymbolUniverse
 from .user_settings import UserSetting
@@ -342,6 +343,8 @@ __all__ = [
     "KiwoomCoordinationLifecycle",
     "KiwoomAuthorityAttempt",
     "KiwoomAuthorityCessationReceipt",
+    "UpbitExecCandidateRow",
+    "UpbitExecCandidateSnapshot",
     "UpbitSymbolUniverse",
     "USSymbolUniverse",
     "UserSetting",

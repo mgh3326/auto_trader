@@ -48,6 +48,7 @@
 - FnGuide 컨센서스·추정치·투자지표 일별 스냅샷 (hk 6508)
 - KR 관리·시장경고·정리매매·거래정지 플래그 (hk 6503)
 - Upbit 원화장 장중 그림자 신호·가상 원장 기록기 (hk 6036)
+- Upbit 관찰 vs 실행 가능 후보 스냅샷 (hk 7356)
 
 ## 기준 원문 계약
 
@@ -1594,6 +1595,20 @@ DELL·URBN 이 프리마켓(04:xx ET) 급락 목록에 있었지만 그 세션�
 - **쓰기**: 연구 영수증과 관측은 append-only이며 UPDATE·DELETE·TRUNCATE를 거부한다. `at_app`은 활성화·결정 영수증·종료 표를 조회하며, DB 함수로만 이 표에 기록한다. CLI의 기본 dry-run은 읽기 전용이며 모든 모드는 운영 상태만 내보낸다. `--commit`이 관측 및 종료를 기록한다. `--markets` 기본값은 KRW-BTC/ETH/XRP다.
 - **Dagu**: 매시 1·16·31·46분(24/7, UTC 정렬 15분 마감 1분 후) 실행 복사본을 둔다. 이 PR은 DAG 등록·설치, 운영 데이터 조회, 마이그레이션 적용을 하지 않는다.
 - **테스트**: pure minute fixture의 완전성·warmup·전환·결손 RV·decimal 및 BTC candle→state→release→60분 outcome end-to-end, writer 멱등 SQL, 경계 import, migration shape, registry lint, DAG 복사본 검사를 둔다. DB 왕복은 CI다.
+
+### Upbit 관찰 vs 실행 가능 후보 스냅샷 (hk 7356)
+
+라이브 세션이 Upbit 원화 후보를 "보는 것"과 "지금 실행 가능한 것"으로 나눠 읽는 읽기 표면이다(dots, hk 6667 comment 40336). 🔴 주문·미리보기·취소·승인·원장 경로가 없고 어떤 게이트도 바꾸지 않는다. 패키지는 `app/services/upbit_exec_candidates/`(순수 `ranking`·`book`·`events`·`snapshot`, SELECT 전용 `reader`, 유일한 writer `store`, 공개 호가 GET `public_book`, 조립 `service`)이고 정적 테스트가 브로커·주문·승인·원장·라우터·태스크 모듈 도달이 없음을 import 폐쇄로 고정한다.
+
+- **가격 순위(DB만)**: 저장된 1분봉 `crypto_candles_1m`(Upbit spot KRW 종목)만 읽는다. 기준 시각(anchor)은 읽은 시각 직전에 마감된 1분봉의 시작(UTC)이다. 끝 가격은 anchor 이하 10분 안의 최신 봉 종가, 시작 가격은 `anchor − L` 이하 30분 안의 최신 봉 종가이며 L은 **1h·24h** 두 개다. 상대강도 = 종목 수익률 − KRW-BTC 수익률(%p, 소수 4자리). 24h 거래대금 = `(anchor − 24h, anchor]` 봉의 `quote_volume` 합(KRW, 정확한 decimal)이다. 24h 시작 봉이 없으면 창 전체 수집을 증명할 수 없어 `value_coverage_incomplete`, `quote_volume` NULL 봉이 있으면 `value_null_quote_volume`으로 null이다. BTC 수익률을 모르면 상대강도는 `benchmark_unknown`, 최근 10분 안에 봉이 없으면 `no_recent_bar`, 시작 종가가 0 이하이면 `invalid_close`로 null이다. 최근 봉이 없는 종목도 모집단(`universe_size` = 저장된 Upbit KRW spot 종목 수)에 남는다. 순위는 1이 가장 크고 동률은 같은 순위(1,2,2,4)이며 null은 순위가 없다(0으로 세지 않는다). 🔴 **강도 순위와 거래대금 순위는 둘 다 남기며 주문 우선순위가 아니다.** 후보는 각 순위(1h 강도·24h 강도·24h 거래대금)의 상위 `limit`(1–30, 기본 10) 합집합이고 종목 코드 순으로 나열한다.
+- **실행 가능 판정(읽는 시점)**: 후보마다 ① Upbit 공개 `GET https://api.upbit.com/v1/orderbook?markets=…`(호스트·경로 고정, 인증 없음, 리다이렉트 거부, 30종목 단위, 숫자는 문자열로 디코드해 정확한 decimal) — 수신 시각, 거래소 `timestamp`(Upbit 문서상 조회 시각, hk 6371), 최우선 매수·매도, 스프레드(bp, mid 기준), 양쪽 10·25bp 안 호가 금액(KRW). 반환된 모든 단계가 띠 안이면 그 금액은 하한이고 `depth_truncated`로 표시한다. ② `upbit_symbol_universe` 의 market_event 상태(hk 6026, `load_market_event_states`). ③ 저장된 Upbit 공지(hk 6787 `upbit_notice`/`crypto_exchange_notice`, 제목에서 한 종목으로 귀속된 행만). 유의·거래지원 종료 공지는 최근 30일을 읽고, 입출금 공지는 기간과 무관하게 종목별 가장 최근 중단/재개 공지 하나를 더 읽는다(30일보다 오래된 중단이 재개 없이 남아 있으면 여전히 중단이다). 공지 피드는 가장 최근 `first_received_at`이 48시간보다 오래됐거나 행이 없거나 읽지 못하면 unknown이다(수집 실행 기록이 없어 쓰는 대리 지표).
+- **닫힌 사유**: 호가 `spread_wide`(> 25bp), `depth_thin`(25bp 띠 양쪽 중 작은 쪽 < 5,000,000 KRW), `stale_book`(거래소 시각 없음 또는 수신 시각과 5초 넘게 차이), `book_unavailable`(조회 실패·응답에 종목 없음·빈 쪽·교차/잠김·판독 불가) / 이벤트 `warning`(market_event 유의, 또는 저장된 관측보다 새 유의 지정 공지), `caution`(주의 타입이 하나라도 켜짐 — 이 스냅샷은 매수 측 리더 규칙보다 엄격하게 실행 불가로 둔다), `unknown_event_state`(market_event 미상·stale·행 없음, 또는 공지 피드 unknown), `deposit_withdrawal_suspended`(마지막 입출금 공지가 중단), `delisting_notice`(거래지원 종료 공지). 사유가 하나라도 있으면 `executable=false`다. 이 기준값은 관찰 라벨이며 주문 게이트가 아니다.
+- **분리 표기**: 행마다 `price`(순위·수익률·상대강도·거래대금, 미상 사유), `book`, `events`를 따로 싣고 `book_reasons`와 `event_reasons`를 나눈다. `executable_on_book`은 이벤트 사유를 뺀 판정이고, `event_changed_judgement`는 호가로는 실행 가능하지만 이벤트 때문에 실행 불가가 된 경우다. `event_change_since_previous`는 직전 저장 스냅샷 대비 추가·해제된 이벤트 사유다. 직전 스냅샷이 없으면 `previous: null`, 직전 스냅샷에 그 종목이 후보로 없었으면 `previous: "not_a_candidate"`이고 `added`·`removed`는 null이다(그때 읽지 않은 사유를 새로 생긴 것으로 세지 않는다). 🔴 **입출금 중단은 거래정지가 아니다**: 별도 플래그 `deposit_withdrawal`(`suspended|resumed|none_noticed|unknown`)이며 `trading_halt_inferred_from_deposit_withdrawal`은 항상 false다. 🔴 **토큰 언락 소스는 연결되어 있지 않다**(#7316): `token_unlock = {state: "unknown", reason: "source_absent"}`이고 `none`으로 쓰지 않는다. 판정을 막지는 않는다.
+- **저장(추가 전용)**: `public.upbit_exec_candidate_snapshots`(헤더: 관측·anchor 시각, `origin` `mcp|cli`, 규칙 버전 `hk7356-v1`, 기준값 `params`, 개수, 공지 피드 상태, 경고)와 `public.upbit_exec_candidate_rows`(종목별 핵심 열 + 전체 행 `payload`). 마이그레이션 `20261129_hk7356_upbit_exec`(추가형), 트리거가 두 표의 UPDATE·DELETE·TRUNCATE를 모든 역할에 거부하고, `at_app`에는 조건부 SELECT·INSERT(+시퀀스)만, downgrade는 행이 있으면 거부한다. CHECK가 사유를 닫힌 목록으로 묶고 `executable = (사유 0개)`를 강제한다. 유일한 writer는 `store.insert_snapshot`이다.
+- **MCP**: `get_upbit_exec_candidates(limit=10)` — DEFAULT 프로필에만, `UPBIT_EXEC_CANDIDATES_ENABLED`(기본 false) 뒤에 등록된다. 레인 광고는 `config/mcp_lane_allowlists/crypto.txt`의 `spec:upbit-exec-candidates`. 호출마다 스냅샷을 저장해 나중 회고가 세션이 본 것을 읽게 한다. 저장이 실패해도 읽은 결과는 돌려주며 `persisted=false`·`persist_error`(예외 클래스)로 드러낸다. route_request 분류는 읽기 전용 자문 묶음이다.
+- **CLI**: `uv run python -m scripts.upbit_exec_candidates [--limit N] [--dry-run|--commit]` — 기본 드라이런은 같은 읽기(DB + 공개 호가 GET)를 하고 출력만 하며 아무것도 저장하지 않는다. `--commit`만 저장한다(`origin=cli`). 스케줄러·DAG 등록 없음.
+- **알려진 한계**: 후보 모집단은 1분봉 수집기(hk 6701)가 모으는 종목(보유 ∪ BTC/XRP/ETH ∪ 24h 거래대금 상위 N)뿐이다. 여러 종목을 함께 적은 공지는 종목으로 귀속되지 않아 반영되지 않는다. 호가는 Upbit 기본 단계 수만 받으므로 깊이는 하한일 수 있다. 신규·추가·감축 구분, 보유 여부, 지갑 상태 API(인증 필요)는 범위 밖이다.
+- **테스트**: `tests/services/upbit_exec_candidates/`(순수 순위·호가·이벤트·조립, 공개 GET 계약, 정적 경계, 마이그레이션 모양, DB 왕복은 CI의 `test_store_db.py`), `tests/mcp_server/test_upbit_exec_candidates_tool.py`, `tests/scripts/test_upbit_exec_candidates_cli.py`.
 
 ### Upbit 원화 1분봉 저장소 수집기 (hk 6701)
 

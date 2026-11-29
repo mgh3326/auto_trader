@@ -661,6 +661,9 @@ READ_ONLY_ADVISORY_TOOLS: frozenset[str] = frozenset(
         "get_trade_retrospectives",
         "get_trading_policy",
         "get_trading_scoreboard",
+        # hk 7356: default-off Upbit candidate snapshot; stores only its own
+        # append-only observation rows, never an order.
+        "get_upbit_exec_candidates",
         "get_upbit_index",
         "get_user_setting",
         "get_us_option_iv",
