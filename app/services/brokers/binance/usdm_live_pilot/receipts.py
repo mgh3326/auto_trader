@@ -23,6 +23,7 @@ REASONS = frozenset(
         "connect_timeout_before_request",
         "connect_error_before_request",
         "binance_503_failed",
+        "binance_503_overload",
         *(f"binance_{code}" for code in DEFINITIVE_ORDER_REJECTIONS),
     }
 )

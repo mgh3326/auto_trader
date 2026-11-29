@@ -199,19 +199,22 @@ class ReadinessClient:
                 if type(exc) is httpx.ConnectError and connect_failed:
                     raise OrderNotSent("connect_error_before_request") from None
             raise ReadinessError("account_read_failed") from None
-        # Binance distinguishes failed and unknown 503 execution responses.
-        # https://developers.binance.com/docs/derivatives/usds-margined-futures/general-info
-        if (
-            confirm
-            and response.status_code == 503
-            and isinstance(body, dict)
-            and body.get("msg")
-            in (
+        if confirm and response.status_code == 503 and isinstance(body, dict):
+            message = body.get("msg")
+            if (
+                message
+                == "Unknown error, please check your request or try again later."
+            ):
+                raise ReadinessError("account_read_failed")
+            # Binance USD-M § C, -1008: "Meaning: System overload; 100% failure."
+            # https://developers.binance.com/docs/derivatives/usds-margined-futures/general-info#http-503-status-message-variants--handling
+            if type(body.get("code")) is int and body["code"] == -1008:
+                raise OrderRejected("binance_503_overload")
+            if message in (
                 "Service Unavailable.",
                 "Internal error; unable to process your request. Please try again.",
-            )
-        ):
-            raise OrderRejected("binance_503_failed")
+            ):
+                raise OrderRejected("binance_503_failed")
         if (
             confirm
             and response.status_code == 400

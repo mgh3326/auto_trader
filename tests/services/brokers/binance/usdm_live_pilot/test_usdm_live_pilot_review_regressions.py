@@ -1033,3 +1033,60 @@ async def test_bad_receipts_reported_without_blocking_reconcile(tmp_path, capsys
         "conflicting_refusal_evidence",
     ):
         assert reason in warning
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "code", "message", "settled"),
+    [
+        (503, -1008, "Request throttled by system-level protection.", True),
+        (503, "-1008", "Request throttled by system-level protection.", False),
+        (400, -1008, "Request throttled by system-level protection.", False),
+        (
+            503,
+            -1008,
+            "Unknown error, please check your request or try again later.",
+            False,
+        ),
+    ],
+)
+async def test_exact_binance_overload_503_is_terminal(
+    tmp_path, monkeypatch, status, code, message, settled
+):
+    # Binance USD-M § C, -1008: "Meaning: System overload; 100% failure."
+    # https://developers.binance.com/docs/derivatives/usds-margined-futures/general-info#http-503-status-message-variants--handling
+    monkeypatch.setenv("BINANCE_USDM_LIVE_PILOT_ENABLED", "true")
+    journal = MemoryJournal()
+    receipts = pilot.Receipts(tmp_path, "a" * 64)
+    methods = []
+
+    def wire(request):
+        methods.append(request.method)
+        if request.method == "GET":
+            return httpx.Response(400, json={"code": -2013})
+        return httpx.Response(status, json={"code": code, "msg": message})
+
+    client = pilot.ReadinessClient("test", "test", transport=httpx.MockTransport(wire))
+    try:
+        await pilot.send(
+            client,
+            journal,
+            "a" * 64,
+            symbol="BTCUSDT",
+            side="SELL",
+            qty=Decimal(1),
+            signal="exit",
+            exit_order=True,
+            reference=Decimal(10),
+            limit_price=Decimal("9.99"),
+            quote_started=time.monotonic(),
+            quote_time_ms=time.time_ns() // 1_000_000,
+            receipts=receipts,
+        )
+    finally:
+        await client.aclose()
+    outcomes = [
+        row["reason"] for key, row in journal.rows.items() if key.startswith("outcome:")
+    ]
+    assert outcomes == (["binance_503_overload"] if settled else [])
+    assert methods == (["POST"] if settled else ["POST", "GET"])
