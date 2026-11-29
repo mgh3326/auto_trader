@@ -5,6 +5,7 @@
 ## 목차
 
 - get_orderbook 암호화폐 시각·시장 추론 (hk 6371)
+- KRX 일별 공매도 횡단면 — 거래일별 공매도·업틱 규칙 분할 (hk 7302)
 - KRX Open API 일별 매매 — 공식 종가·거래 없음 사실 (hk 6586)
 - KR/US Category Normalization & Lazy Fill (ROB-512)
 - Save+ 뉴스 그림자 비교 소스·개인 관심도 스냅샷 (hk 6694)
@@ -57,6 +58,21 @@
 - 세 테이블은 추가형 마이그레이션으로 만들고 `Numeric`에 십진 값을 저장한다. `(market, trade_date, observed_at)`, `(market, trade_date, investor_code)`, `bizdate` 키를 insert-only로 유지한다. breadth의 `session_label`은 관측 시각과 함께 보존한다. `first_received_at`은 최초 관측이며 재수집이 덮어쓰지 않는다. 다운그레이드는 어느 테이블이든 행이 남아 있으면 거부한다. `at_app`이 있을 때 `SELECT, INSERT`만 조건부 부여한다.
 - `read_market_daily_context(session, today)`는 최신 breadth, 지정한 오늘의 KOSPI/KOSDAQ 투자자 그룹, 독립 business date가 붙은 최신 예수금/신용 자료를 제공한다. 소스가 없으면 값은 `null`이고 각 블록에 닫힌 `reason`을 넣는다. 이 저장소는 기존 closing summary나 intraday alert에 배선하지 않는다.
 - `deploy/dagu/at-kr-market-daily/`는 평일 15:40·18:30 KST 수집을 적은 정적 복사본일 뿐 등록하지 않는다. 주문·계좌 경로, 장중 반복 폴링, KRX/KOFIA 대체 원천은 범위 밖이다.
+
+### KRX 일별 공매도 횡단면 — 거래일별 공매도·업틱 규칙 분할 (hk 7302)
+
+`scripts/collect_krx_short_daily.py [--date YYYY-MM-DD | --from-date D --to-date D] [--market kospi|kosdaq] [--min-interval-seconds S] [--dry-run|--commit]`는 KRX 데이터 포털의 공매도 화면(MDCSTAT301)이 쓰는 요청 형식을 그대로 보내 거래일별 종목 횡단면을 `public.krx_short_daily`에 저장하는 수동 수집기다. 기본은 드라이런이며 DB 세션을 열지 않는다. 🔴 로그인하지 않는다. 화면 요청에 필요한 세션은 화면 주소를 먼저 GET해서 얻고, 로그인·OTP·안티봇 우회·도전 응답 해결을 구현하지 않는다. 그런 단계가 요구되면 중단하고 보고한다. 주문·계좌·원장·승인 경로를 import하지 않는다(정적 테스트 `tests/services/krx_short_daily/test_static_guard.py`가 전이 import 폐쇄로 고정하고, 기존 로그인 스크레이퍼 `app.services.krx`에도 닿지 않는다).
+
+- **출처와 요청**: 호스트는 `data.krx.co.kr` 하나이고 허용 URL은 정확히 두 개다 — 화면 주소(`/comm/srt/srtLoader/index.cmd?screenId=MDCSTAT301`, GET)와 데이터 주소(`/comm/bldAttendant/getJsonData.cmd`, POST). 소켓 열기 전에 검사하며 리다이렉트는 따르지 않는다(3xx는 실패). `bld`는 `dbms/MDC_OUT/STAT/srt/MDCSTAT30101_OUT`, 거래일 `trdDd`는 YYYYMMDD. `mktId`는 KOSPI `STK`, KOSDAQ `KSQ`다. 🔴 **KOSDAQ의 `KSQ`는 아직 캡처 응답으로 확인되지 않았다** — 등록 전 첫 드라이런에서 KOSDAQ 행이 나오는지 확인해야 하며, KOSPI 행과 같은 종목 집합이면 실패로 본다. 요청 사이 간격은 최소 1초(기본 2초), 주말 날짜는 요청하지 않는다.
+- **응답 형태**: `OutBlock_1`(행 배열)과 `CURRENT_DATETIME`(예: `2026.11.26 PM 11:08:16`). 행에는 거래일 필드가 없다. 거래일은 요청한 `trdDd`이고, 응답 날짜와 대조하지 않는다. `CURRENT_DATETIME`은 제공자가 응답을 만든 시각이며 거래 시각이 아니다. 12시간제(AM/PM)를 KST로 읽어 `provider_observed_at`에 두고 원문은 `provider_time_raw`에 남긴다. 형식이 다르면 시각은 NULL이고 `field_reasons.provider_observed_at`에 사유가 남는다(추측하지 않는다).
+- **컬럼과 숫자**: 종목 코드 `ISU_CD`는 KRX 6자리 단축코드(`[0-9A-Z]{6}`, DB CHECK와 같음)여야 하며 아니면 행을 거부한다. 공매도 거래량·대금(`CVSRTSELL_*`), 업틱규칙 적용분(`UPTICKRULE_APPL_*`)과 제외분(`UPTICKRULE_EXCPT_*`), 전체 거래량·대금(`ACC_*`), 비율(`TRDVOL_WT`·`TRDVAL_WT`, 퍼센트)을 정확한 `Decimal`로 저장한다. 쉼표는 제거한다. 빈 값·`-`는 NULL이고 `field_reasons`에 `empty`, 없는 키는 `missing`, 해석 불가는 `unparsable`, 음수는 `negative`로 남는다. **보고된 0은 0이다**(공매도가 없었던 날은 사실이다). 적용분과 제외분의 합이 공매도 전체와 다르면 값은 그대로 두고 `field_reasons`에 `_uptick_split_vol`/`_uptick_split_val: sum_mismatch`를 남긴다(행을 버리지 않는다).
+- **빈 응답**: `OutBlock_1`이 빈 배열이면 휴장일이거나 아직 공개되지 않은 날이다. 거래 없음으로 읽지 않으며 그 시장이 빈 세션은 전체를 쓰지 않는다(종료 코드 4, 단일 날짜 실행일 때). 행이 있었는데 전부 거부되면 실패다.
+- **쓰기 규율**: 세션 하나는 두 시장을 모두 가져오고 파싱한 뒤에만 쓴다. 한 시장이라도 실패하면 그 세션은 아무것도 쓰지 않는다(반쪽 횡단면이 완전한 날처럼 읽히지 않게). 유일한 writer는 `app/services/krx_short_daily/store.py`이고 `ON CONFLICT (symbol, session_date) DO NOTHING`만 쓴다. 재실행은 기존 행과 `first_received_at`을 바꾸지 않는다. 테이블은 UPDATE·DELETE·TRUNCATE를 모든 역할에서 트리거로 거부하며(하드룰 18: `at_app`에 조건부 `SELECT, INSERT`만), downgrade는 행이 하나라도 있으면 거부한다.
+- **PIT 시계**: 거래일 = 요청 `trdDd`(응답에 없음). `first_received_at` = 우리 수신 시각(세션 응답을 받은 뒤, 쓰기 직전). `provider_observed_at` = 제공자 응답 시각(12시간제 KST, 거래 시각 아님). 이미 저장된 행은 소급해 다시 쓰지 않는다.
+- **방지선**: 수집기는 주문·승인·스케줄러를 연결하지 않으며 신호·점수 입력이 아니다. 판단은 AT 데이터만으로 한다(TradingView·외부 사이트 결과는 판정이 아니다). 매 실행 요청 사이 최소 간격을 지킨다.
+- **잔고 시계열은 별도 소스**: 샘플의 `bal_*` 열(`krx_short_balance_head.csv`의 `date,mkt,code,name,bal_qty,list_shrs,bal_amt,mktcap,bal_rto`)은 로그인이 필요한 별도 시계열이다. 이 PR은 구현하지 않으며 잔고 소스를 수집기·테이블에 섞지 않는다.
+- **DAG 사본**: `deploy/dagu/at-krx-short-daily/`(화–토 08:30 KST, 전날 수집)는 등록되지 않는다. 등록은 KOSDAQ 확인 뒤 운영자가 한다.
+- **테스트**: `tests/services/krx_short_daily/`(합성 픽스처 `tests/fixtures/krx_short_daily/`, 실제 응답 샘플은 커밋하지 않는다), `tests/scripts/test_collect_krx_short_daily_cli.py`, DB 왕복은 `test_store_db.py`(CI).
 
 ### KRX Open API 일별 매매 — 공식 종가·거래 없음 사실 (hk 6586)
 
