@@ -84,7 +84,7 @@ class _Member:
 
 
 async def _begin_read_only(db: AsyncSession) -> None:
-    await db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
+    await db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
     result = await db.execute(text("SHOW transaction_read_only"))
     if str(result.scalar_one()).lower() != "on":
         raise RuntimeError("sector strength requires a read-only transaction")

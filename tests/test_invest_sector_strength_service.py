@@ -188,7 +188,7 @@ async def test_read_only_transaction_is_the_first_statement():
     await _begin_read_only(FakeSession())
 
     assert statements == [
-        "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY",
+        "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY",
         "SHOW transaction_read_only",
     ]
 
