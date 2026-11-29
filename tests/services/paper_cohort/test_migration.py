@@ -343,6 +343,13 @@ async def test_real_postgresql_upgrade_downgrade_upgrade_single_head() -> None:
             await connection.execute(
                 text("DROP FUNCTION IF EXISTS public.kr_market_daily_reject_mutation()")
             )
+            # hk 7288 KR short/lending/credit tables are migration-owned, newer than this
+            # boundary, and created by create_all; drop them so the migration creates them.
+            await connection.execute(text("DROP TABLE public.kr_short_selling_daily"))
+            await connection.execute(
+                text("DROP TABLE public.kr_securities_lending_daily")
+            )
+            await connection.execute(text("DROP TABLE public.kr_credit_trades_daily"))
             await connection.execute(
                 text("DROP TABLE review.order_proposal_approval_events")
             )
