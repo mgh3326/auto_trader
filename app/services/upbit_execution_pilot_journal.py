@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import text
@@ -20,6 +20,23 @@ class PilotBusy(RuntimeError):
 
 class PilotTransitionRefused(RuntimeError):
     pass
+
+
+def cancel_allowed(events: list[dict], order_uuid: str, at: datetime) -> bool:
+    latest = next(
+        (event for event in reversed(events) if event["kind"] == "cancel_entered"), None
+    )
+    if latest is None:
+        return True
+    return latest["uuid"] == order_uuid and any(
+        event["kind"] == "cancel_result"
+        and event["attempt"] == latest["attempt"]
+        and event["uuid"] == order_uuid
+        and event.get("success") is False
+        and event.get("rejection") == "rate_limited"
+        and at >= datetime.fromisoformat(event["at"]) + timedelta(seconds=1)
+        for event in events
+    )
 
 
 class Journal:
@@ -46,7 +63,13 @@ class Journal:
         event = {"kind": kind, "at": at.isoformat(), **fields}
         encoded = json.dumps(event, default=str)
         async with self._sessions() as session, session.begin():
-            if kind in {"kill", "send_entered", "cancel_entered", "terminal"}:
+            if kind in {
+                "kill",
+                "send_entered",
+                "cancel_entered",
+                "cancel_result",
+                "terminal",
+            }:
                 await session.execute(
                     text("SELECT pg_advisory_xact_lock(:key)"),
                     {"key": _TRANSITION_LOCK},
@@ -54,15 +77,33 @@ class Journal:
                 if kind == "send_entered" and await self._is_killed(session):
                     raise PilotTransitionRefused("pilot_killed")
                 if kind != "kill":
-                    bound = set(
+                    leg_events = list(
                         await session.scalars(
                             text(
-                                "SELECT event->>'kind' FROM public.upbit_execution_pilot_events "
-                                "WHERE event->>'key' = :key"
+                                "SELECT event FROM public.upbit_execution_pilot_events "
+                                "WHERE event->>'key' = :key ORDER BY id"
                             ),
                             {"key": fields["key"]},
                         )
                     )
+                    bound = {event["kind"] for event in leg_events}
+                    if kind == "cancel_entered" and not cancel_allowed(
+                        leg_events, fields["uuid"], at
+                    ):
+                        raise PilotTransitionRefused("pilot_cancel_already_entered")
+                    if (
+                        kind == "cancel_result"
+                        and fields.get("rejection") == "rate_limited"
+                    ):
+                        if not any(
+                            event["kind"] == "cancel_entered"
+                            and event["attempt"] == fields["attempt"]
+                            and event["uuid"] == fields["uuid"]
+                            for event in leg_events
+                        ):
+                            raise PilotTransitionRefused(
+                                "pilot_cancel_attempt_not_bound"
+                            )
                     if "claim" not in bound or "terminal" in bound:
                         raise PilotTransitionRefused("pilot_claim_not_open")
                     if (

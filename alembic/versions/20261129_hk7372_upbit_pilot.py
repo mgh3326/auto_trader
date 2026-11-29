@@ -25,8 +25,10 @@ def upgrade() -> None:
             AND event->>'kind' IN ('enrolled', 'kill', 'claim', 'send_entered',
                 'submitted', 'uncertain', 'cancel_entered', 'cancel_result',
                 'terminal', 'decision', 'handoff', 'handoff_settled')
-            AND (event->>'kind' NOT IN ('claim', 'send_entered', 'cancel_entered', 'terminal')
+            AND (event->>'kind' NOT IN ('claim', 'send_entered', 'terminal')
                 OR NULLIF(event->>'key', '') IS NOT NULL)
+            AND (event->>'kind' NOT IN ('cancel_entered', 'cancel_result')
+                OR (NULLIF(event->>'attempt', '') IS NOT NULL AND NULLIF(event->>'key', '') IS NOT NULL))
             AND (event->>'kind' NOT IN ('enrolled', 'claim')
                 OR NULLIF(event->>'account_ref', '') IS NOT NULL)""",
             name="ck_upbit_pilot_event_shape",
@@ -43,7 +45,13 @@ def upgrade() -> None:
     op.execute("""
         CREATE UNIQUE INDEX uq_upbit_pilot_leg_event
         ON public.upbit_execution_pilot_events ((event->>'key'), (event->>'kind'))
-        WHERE event->>'kind' IN ('claim', 'send_entered', 'cancel_entered', 'terminal')
+        WHERE event->>'kind' IN ('claim', 'send_entered', 'terminal')
+    """)
+    # expand-contract: contract-step 7372
+    op.execute("""
+        CREATE UNIQUE INDEX uq_upbit_pilot_cancel_attempt_event
+        ON public.upbit_execution_pilot_events ((event->>'attempt'), (event->>'kind'))
+        WHERE event->>'kind' IN ('cancel_entered', 'cancel_result')
     """)
     # expand-contract: contract-step 7372
     op.execute("""
@@ -83,15 +91,18 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    connection = op.get_bind()
-    connection.execute(
-        sa.text(
-            "LOCK TABLE public.upbit_execution_pilot_events IN ACCESS EXCLUSIVE MODE"
-        )
+    op.execute(
+        "LOCK TABLE public.upbit_execution_pilot_events IN ACCESS EXCLUSIVE MODE"
     )
-    if connection.scalar(
-        sa.text("SELECT EXISTS (SELECT 1 FROM public.upbit_execution_pilot_events)")
-    ):
-        raise RuntimeError("refusing to drop recorded Upbit pilot evidence")
+    op.execute("""
+        DO $$
+        BEGIN
+            IF EXISTS (SELECT FROM public.upbit_execution_pilot_events) THEN
+                RAISE EXCEPTION 'refusing to drop recorded Upbit pilot evidence'
+                    USING ERRCODE = 'restrict_violation';
+            END IF;
+        END;
+        $$
+    """)
     op.drop_table("upbit_execution_pilot_events", schema="public")
     op.execute("DROP FUNCTION public.reject_upbit_pilot_mutation()")

@@ -17,13 +17,16 @@ MIGRATION = (
 )
 
 
-def _migrate(connection):
+def _migrate(connection, *, downgrade=False):
     spec = importlib.util.spec_from_file_location(MIGRATION.stem, MIGRATION)
     assert spec and spec.loader
     migration = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(migration)
     with Operations.context(MigrationContext.configure(connection)):
-        migration.upgrade()
+        if downgrade:
+            migration.downgrade()
+        else:
+            migration.upgrade()
 
 
 async def test_pilot_journal_enforces_insert_only_and_unique_claims(db_session):
@@ -50,5 +53,19 @@ async def test_pilot_journal_enforces_insert_only_and_unique_claims(db_session):
             with pytest.raises(DBAPIError, match="pilot journal is insert-only"):
                 async with db_session.begin_nested():
                     await db_session.execute(text(statement))
+        with pytest.raises(
+            DBAPIError, match="refusing to drop recorded Upbit pilot evidence"
+        ):
+            async with connection.begin_nested():
+                await connection.run_sync(_migrate, downgrade=True)
         assert await db_session.scalar(text(f"SELECT count(*) FROM {TABLE}")) == 1
+        await db_session.rollback()
+
+
+async def test_empty_pilot_journal_can_be_downgraded(db_session):
+    async with db_session.begin():
+        connection = await db_session.connection()
+        await connection.run_sync(_migrate)
+        await connection.run_sync(_migrate, downgrade=True)
+        assert await db_session.scalar(text(f"SELECT to_regclass('{TABLE}')")) is None
         await db_session.rollback()

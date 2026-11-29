@@ -144,9 +144,11 @@ async def test_ambiguous_send_is_never_reposted(monkeypatch):
     lookup.assert_awaited_once_with(calls[0])
 
 
+@pytest.mark.parametrize("rate_limited", [False, True])
 @pytest.mark.asyncio
-async def test_cancel_once_and_record_only_uuid_backed_terminal(monkeypatch):
-    from app.mcp_server.tooling import orders_modify_cancel
+async def test_cancel_once_and_record_only_uuid_backed_terminal(
+    monkeypatch, rate_limited
+):
     from app.services.brokers.upbit import orders
     from app.services.strategy_sleeves import account_binding
 
@@ -177,13 +179,33 @@ async def test_cancel_once_and_record_only_uuid_backed_terminal(monkeypatch):
     )
     monkeypatch.setattr(orders, "fetch_order_detail", AsyncMock(return_value=order))
 
-    async def cancel(order_id, **kwargs):
-        assert order_id == ORDER_UUID
-        await kwargs["pre_send_hook"]()
-        raise TimeoutError
+    import httpx
 
-    cancel_mock = AsyncMock(side_effect=cancel)
-    monkeypatch.setattr(orders_modify_cancel, "cancel_order_impl", cancel_mock)
+    from app.services.brokers.upbit import client
+
+    attempts = []
+
+    async def transport(method, url, *, query_params, pre_send_hook):
+        assert method == "DELETE" and query_params == {"uuid": ORDER_UUID}
+        request = httpx.Request(method, url, params=query_params)
+
+        async def send():
+            attempts.append(request)
+            if len(attempts) == 1 and rate_limited:
+                return httpx.Response(429, request=request)
+            raise httpx.ReadTimeout("synthetic timeout", request=request)
+
+        return await client._retry_with_backoff(
+            AsyncMock(),
+            send,
+            url=url,
+            max_retries=0,
+            retry_request_errors=False,
+            preserve_rate_limit_response=True,
+            pre_send_hook=pre_send_hook,
+        )
+
+    monkeypatch.setattr(client, "_request_with_auth", transport)
     await journal.enroll("account", at=NOW)
     await journal.append(
         "claim",
@@ -201,9 +223,21 @@ async def test_cancel_once_and_record_only_uuid_backed_terminal(monkeypatch):
         "state"
     ] == "awaiting_terminal"
     monkeypatch.setattr(pilot, "now", lambda: NOW + pilot.REST)
-    assert (await pilot.run_once(journal, account="account", confirm=True))[
-        "kind"
-    ] == "uncertain"
+    await journal.append("kill", at=NOW)
+    first = await pilot.run_once(journal, account="account", confirm=True)
+    assert first["kind"] == "cancel_result"
+    if rate_limited:
+        assert first["rejection"] == "rate_limited"
+        assert (await pilot.run_once(journal, account="account", confirm=True))[
+            "state"
+        ] == "awaiting_terminal"
+        monkeypatch.setattr(pilot, "now", lambda: NOW + 2 * pilot.REST)
+        second = await pilot.run_once(journal, account="account", confirm=True)
+        assert second["kind"] == "cancel_result"
+        assert second["rejection"] is None
+        assert second["attempt"] != first["attempt"]
+    else:
+        assert first["rejection"] is None
     assert (await pilot.run_once(journal, account="account", confirm=True))[
         "state"
     ] == "awaiting_terminal"
@@ -214,7 +248,7 @@ async def test_cancel_once_and_record_only_uuid_backed_terminal(monkeypatch):
         "cancel",
         "0",
     )
-    cancel_mock.assert_awaited_once()
+    assert len(attempts) == (2 if rate_limited else 1)
 
 
 def test_no_create_is_bound_to_original_upbit_post_and_exact_error():
@@ -504,3 +538,182 @@ async def test_preview_buy_price_guard_records_round_and_advances_to_join_touch(
     ]
     assert all(call.kwargs["dry_run"] for call in place.await_args_list)
     assert all(row["kind"] != "claim" for row in await journal.events())
+
+
+@pytest.mark.asyncio
+async def test_approved_exit_ladder_attributes_losses_to_the_actual_kst_day(
+    monkeypatch,
+):
+    from datetime import timedelta
+    from uuid import UUID
+
+    from app.services.brokers.upbit import orders
+    from app.services.strategy_sleeves import account_binding
+
+    monkeypatch.setattr(
+        account_binding, "configured_upbit_account_ref", lambda: "account"
+    )
+    monkeypatch.setattr(pilot, "now", lambda: NOW)
+    journal = FakeJournal()
+    start = NOW.replace(hour=0) - timedelta(hours=1)
+    await journal.enroll("account", at=start)
+    await journal.append("claim", at=start, key="b", signal_id="s", side="buy")
+    await journal.append(
+        "terminal", at=start, key="b", quantity="0.0004", funds="40000", fee="20"
+    )
+    await journal.append(
+        "handoff",
+        at=start,
+        signal_id="s",
+        account_ref="account",
+        quantity="0.0004",
+        market="KRW-BTC",
+    )
+    proposal = UUID("02800000-0000-4000-8000-000000000003")
+    prior_uuid = "02800000-0000-4000-8000-000000000004"
+    prior_trade = "02800000-0000-4000-8000-000000000005"
+    rungs = []
+    order_details = {}
+    for order_id, trade_id, instant, funds in (
+        (prior_uuid, prior_trade, start + timedelta(minutes=30), 23020),
+        (ORDER_UUID, TRADE_UUID, start + timedelta(hours=2), 15020),
+    ):
+        price = Decimal(funds) / Decimal("0.0002")
+        rungs.append(
+            {
+                "symbol": "BTC",
+                "order_type": "limit",
+                "approved_at": start,
+                "broker_order_id": order_id,
+                "quantity": "0.0002",
+                "limit_price": price,
+            }
+        )
+        order_details[order_id] = {
+            "uuid": order_id,
+            "market": "KRW-BTC",
+            "side": "ask",
+            "ord_type": "limit",
+            "price": str(price),
+            "volume": "0.0002",
+            "executed_volume": "0.0002",
+            "state": "done",
+            "paid_fee": "10",
+            "trades_count": 1,
+            "trades": [
+                {
+                    "market": "KRW-BTC",
+                    "uuid": trade_id,
+                    "volume": "0.0002",
+                    "funds": str(funds),
+                    "created_at": instant.isoformat(),
+                }
+            ],
+        }
+    monkeypatch.setattr(journal, "approved_exit_rungs", AsyncMock(return_value=rungs))
+    monkeypatch.setattr(
+        orders, "fetch_order_detail", AsyncMock(side_effect=order_details.__getitem__)
+    )
+    settled = await pilot.settle_handoff(
+        journal, account="account", signal="s", proposal_id=proposal
+    )
+    assert settled["realized_pnl"] == Decimal(-2000)
+    assert settled["realized_pnl_by_kst_day"] == {
+        "2026-11-30": Decimal(3000),
+        "2026-12-01": Decimal(-5000),
+    }
+
+
+@pytest.mark.parametrize(
+    ("quantity", "bid", "reason"),
+    [
+        ("0.00002", 102100000, "dust_below_min_order"),
+        ("0.00049", 102100000, "exit_above_order_cap"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_exit_notional_outside_bounds_is_a_single_sticky_handoff(
+    monkeypatch, quantity, bid, reason
+):
+    from app.mcp_server.tooling import order_execution
+    from app.services import upbit_orderbook
+    from app.services.strategy_sleeves import account_binding
+
+    monkeypatch.setenv(pilot.ENABLE, "true")
+    monkeypatch.setattr(pilot, "now", lambda: NOW)
+    monkeypatch.setattr(
+        account_binding, "configured_upbit_account_ref", lambda: "account"
+    )
+    monkeypatch.setattr(
+        upbit_orderbook,
+        "fetch_orderbook",
+        AsyncMock(
+            return_value={
+                "market": "KRW-BTC",
+                "timestamp": int(NOW.timestamp() * 1000),
+                "orderbook_units": [{"bid_price": bid, "ask_price": bid + 1000}],
+            }
+        ),
+    )
+    place = AsyncMock()
+    monkeypatch.setattr(order_execution, "_place_order_impl", place)
+    journal = FakeJournal()
+    await journal.enroll("account", at=NOW)
+    await journal.append(
+        "claim",
+        at=NOW,
+        key="buy",
+        signal_id="s",
+        side="buy",
+        account_ref="account",
+        arm="join_touch",
+        market="KRW-BTC",
+    )
+    await journal.append(
+        "terminal",
+        at=NOW,
+        key="buy",
+        state="done",
+        quantity=quantity,
+        funds=str(Decimal(quantity) * 100000000),
+        fee="0",
+        last_fill_at=(NOW - pilot.HOLD).isoformat(),
+    )
+    for _ in range(2):
+        assert await pilot.run_once(journal, account="account", confirm=True) == {
+            "state": reason,
+            "signal_id": "s",
+        }
+    handoffs = [event for event in await journal.events() if event["kind"] == "handoff"]
+    assert len(handoffs) == 1 and handoffs[0]["quantity"] == Decimal(quantity)
+    place.assert_not_awaited()
+
+
+def test_offline_downgrade_emits_locked_evidence_guard_before_drop():
+    import importlib.util
+    from io import StringIO
+    from pathlib import Path
+
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    path = (
+        Path(__file__).resolve().parents[2]
+        / "alembic/versions/20261129_hk7372_upbit_pilot.py"
+    )
+    spec = importlib.util.spec_from_file_location(path.stem, path)
+    assert spec and spec.loader
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    buffer = StringIO()
+    context = MigrationContext.configure(
+        dialect_name="postgresql", opts={"as_sql": True, "output_buffer": buffer}
+    )
+    with Operations.context(context):
+        migration.downgrade()
+    sql = buffer.getvalue()
+    assert (
+        sql.index("IN ACCESS EXCLUSIVE MODE")
+        < sql.index("IF EXISTS (SELECT FROM public.upbit_execution_pilot_events)")
+        < sql.index("DROP TABLE public.upbit_execution_pilot_events")
+    )

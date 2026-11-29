@@ -13,6 +13,8 @@ from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
+import httpx
+
 import app.services.brokers.upbit.client as _client
 from app.services.brokers.kis.pre_send import PreSendFreshnessError
 from app.services.protected_quantity_service import (
@@ -107,7 +109,14 @@ async def cancel_orders(
             raise
         except Exception as e:
             print(f"주문 {order_uuid} 취소 실패: {e}")
-            results.append({"uuid": order_uuid, "error": str(e)})
+            result = {"uuid": order_uuid, "error": str(e)}
+            if isinstance(e, httpx.HTTPStatusError) and (
+                e.response.status_code == 429
+                and e.request.method == "DELETE"
+                and e.request.url == httpx.URL(url, params=params)
+            ):
+                result["upbit_cancel_rejection"] = "rate_limited"
+            results.append(result)
 
     return results
 

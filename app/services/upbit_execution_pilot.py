@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from collections import defaultdict
 from datetime import date, datetime, timedelta
 from decimal import ROUND_DOWN, Decimal, InvalidOperation
 from typing import Any
@@ -13,7 +14,11 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import text
 
 from app.core.upbit_tick import is_on_upbit_krw_tick, upbit_krw_tick
-from app.services.upbit_execution_pilot_journal import Journal, PilotBusy
+from app.services.upbit_execution_pilot_journal import (
+    Journal,
+    PilotBusy,
+    cancel_allowed,
+)
 
 KST = ZoneInfo("Asia/Seoul")
 MARKETS = ("KRW-BTC", "KRW-ETH")
@@ -132,6 +137,42 @@ def terminal_evidence(order: dict, claim: dict) -> dict | None:
     }
 
 
+def pnl_by_kst_day(
+    entry: dict, fills: list[dict]
+) -> tuple[dict[str, Decimal], dict[str, Decimal]]:
+    cost_per_unit = (decimal(entry["funds"]) + decimal(entry["fee"])) / decimal(
+        entry["quantity"]
+    )
+    totals: dict[str, Decimal] = defaultdict(Decimal)
+    fee_uncertainty: dict[str, Decimal] = defaultdict(Decimal)
+    for fill in fills:
+        funds, fee = decimal(fill["funds"]), decimal(fill["fee"])
+        remaining_fee = fee
+        trades = fill["trades"]
+        fee_by_day: dict[str, Decimal] = defaultdict(Decimal)
+        for index, trade in enumerate(trades):
+            proceeds = decimal(trade["funds"])
+            trade_fee = (
+                remaining_fee if index == len(trades) - 1 else fee * proceeds / funds
+            )
+            remaining_fee -= trade_fee
+            day = (
+                datetime.fromisoformat(trade["created_at"])
+                .astimezone(KST)
+                .date()
+                .isoformat()
+            )
+            fee_by_day[day] += trade_fee
+            totals[day] += (
+                proceeds - trade_fee - cost_per_unit * decimal(trade["volume"])
+            )
+        if len(fee_by_day) > 1:
+            # A date's actual fee could be greater than its proportional allocation.
+            for day, allocated in fee_by_day.items():
+                fee_uncertainty[day] += max(fee - allocated, Decimal(0))
+    return dict(totals), dict(fee_uncertainty)
+
+
 async def run_once(journal: Journal, *, account: str, confirm: bool) -> dict:
     assert_limits()
     if os.environ.get(ENABLE) != "true" or confirm is not True:
@@ -178,7 +219,10 @@ async def _run_once(journal: Journal, lock, *, account: str, confirm: bool) -> d
     send_times = {
         event["key"]: event["at"] for event in events if event["kind"] == "send_entered"
     }
-    cancelled = {event["key"] for event in events if event["kind"] == "cancel_entered"}
+    cancel_events: dict[str, list[dict]] = defaultdict(list)
+    for event in events:
+        if event["kind"] in {"cancel_entered", "cancel_result"}:
+            cancel_events[event["key"]].append(event)
 
     async def fence(*, submit: bool) -> None:
         await lock.execute(text("SELECT 1"))
@@ -218,27 +262,27 @@ async def _run_once(journal: Journal, lock, *, account: str, confirm: bool) -> d
                         and row["signal_id"] == claim["signal_id"]
                     )
                     entry = terminals[buy["key"]]
-                    cost = (
-                        (decimal(entry["funds"]) + decimal(entry["fee"]))
-                        * sold
-                        / decimal(entry["quantity"])
-                    )
-                    proceeds = decimal(evidence["funds"]) - decimal(evidence["fee"])
-                    evidence["realized_pnl"] = str(proceeds - cost)
+                    daily, fee_uncertainty = pnl_by_kst_day(entry, [evidence])
+                    evidence["realized_pnl_by_kst_day"] = daily
+                    evidence["fee_uncertainty_by_kst_day"] = fee_uncertainty
+                    evidence["realized_pnl"] = str(sum(daily.values(), Decimal(0)))
                 return await record(
                     "terminal", key=key, signal_id=claim["signal_id"], **evidence
                 )
-            if key in cancelled or (
+            if not cancel_allowed(cancel_events[key], order["uuid"], now()) or (
                 not await journal.killed()
                 and now().date() <= END
                 and now() - datetime.fromisoformat(send_times[key]) < REST
             ):
                 return {"state": "awaiting_terminal", "key": key}
 
+            attempt = uuid4().hex
+
             async def cancel_fence(
                 key: str = key,
                 signal_id: str = claim["signal_id"],
                 order_uuid: str = order["uuid"],
+                attempt_id: str = attempt,
             ) -> None:
                 await fence(submit=False)
                 await record(
@@ -246,6 +290,7 @@ async def _run_once(journal: Journal, lock, *, account: str, confirm: bool) -> d
                     key=key,
                     signal_id=signal_id,
                     uuid=order_uuid,
+                    attempt=attempt_id,
                 )
 
             result = await cancel_order_impl(
@@ -260,6 +305,14 @@ async def _run_once(journal: Journal, lock, *, account: str, confirm: bool) -> d
                 signal_id=claim["signal_id"],
                 success=result.get("success") is True,
                 uuid=order["uuid"],
+                attempt=attempt,
+                rejection="rate_limited"
+                if (
+                    result.get("success") is False
+                    and result.get("order_id") == order["uuid"]
+                    and result.get("upbit_cancel_rejection") == "rate_limited"
+                )
+                else None,
             )
         except Exception as exc:  # noqa: BLE001 - Unresolved claims stay reserved.
             return await record(
@@ -301,13 +354,12 @@ async def _run_once(journal: Journal, lock, *, account: str, confirm: bool) -> d
         return {"state": reason, "signal_id": buy["signal_id"]}
 
     def loss_today(fill: dict) -> Decimal:
-        if any(
-            datetime.fromisoformat(trade["created_at"]).astimezone(KST).date()
-            == current.date()
-            for trade in fill["trades"]
-        ):
-            return max(-Decimal(fill["realized_pnl"]), Decimal(0))
-        return Decimal(0)
+        day = current.date().isoformat()
+        daily = fill["realized_pnl_by_kst_day"]
+        uncertainty = fill["fee_uncertainty_by_kst_day"]
+        return max(
+            Decimal(uncertainty.get(day, 0)) - Decimal(daily.get(day, 0)), Decimal(0)
+        )
 
     realized_loss = Decimal(0)
     open_buy = None
@@ -451,7 +503,12 @@ async def _run_once(journal: Journal, lock, *, account: str, confirm: bool) -> d
             Decimal("0.00000001"), rounding=ROUND_DOWN
         )
     )
-    if not Decimal(5_000) <= quantity * price <= min(ORDER_CAP, EXPOSURE_CAP):
+    notional = quantity * price
+    if open_buy and notional < Decimal(5_000):
+        return await handoff(open_buy, quantity, "dust_below_min_order")
+    if open_buy and notional > ORDER_CAP:
+        return await handoff(open_buy, quantity, "exit_above_order_cap")
+    if not Decimal(5_000) <= notional <= min(ORDER_CAP, EXPOSURE_CAP):
         return await record("decision", signal_id=signal, reason="order_notional")
     try:
         await verify_inventory(quantity, price)
@@ -693,11 +750,7 @@ async def settle_handoff(
             for row in events
             if row["kind"] == "terminal" and row["key"] == buy["key"]
         )
-        basis = (
-            (decimal(entry["funds"]) + decimal(entry["fee"]))
-            * target
-            / decimal(entry["quantity"])
-        )
+        daily, fee_uncertainty = pnl_by_kst_day(entry, proofs)
         funds = sum((decimal(proof["funds"]) for proof in proofs), Decimal(0))
         fee = sum((decimal(proof["fee"]) for proof in proofs), Decimal(0))
         await lock.execute(text("SELECT 1"))
@@ -712,7 +765,10 @@ async def settle_handoff(
             quantity=target,
             funds=funds,
             fee=fee,
-            realized_pnl=funds - fee - basis,
+            realized_pnl=sum(daily.values(), Decimal(0)),
+            realized_pnl_by_kst_day=daily,
+            fee_uncertainty_by_kst_day=fee_uncertainty,
+            orders=proofs,
             order_uuids=[proof["uuid"] for proof in proofs],
             trades=[trade for proof in proofs for trade in proof["trades"]],
         )
