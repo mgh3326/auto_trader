@@ -7,13 +7,17 @@ also times the new write against the previous single-statement upsert.
 
 from __future__ import annotations
 
+import asyncio
 import re
 import time
 import warnings
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
+import pandas as pd
 import pytest
 from sqlalchemy.dialects.postgresql.asyncpg import dialect as asyncpg_dialect
 
@@ -24,6 +28,11 @@ from app.services.daily_candles.repository import (
     MarketKey,
     _build_change_sql,
     _build_insert_sql,
+)
+from app.services.daily_candles.sync_service import (
+    DailyCandleSyncService,
+    SyncTarget,
+    UsDailyLane,
 )
 
 pytestmark = pytest.mark.unit
@@ -101,11 +110,7 @@ def test_the_change_logs_and_updates_only_a_differing_locked_row(
             "(CAST(t.time AT TIME ZONE 'Asia/Seoul' AS date) + TIME '20:00') "
             "AT TIME ZONE 'Asia/Seoul'",
         ),
-        (
-            MarketKey.US,
-            "(CAST(t.time AT TIME ZONE 'UTC' AS date) + TIME '21:00') "
-            "AT TIME ZONE 'UTC'",
-        ),
+        (MarketKey.US, "CAST(:settled_at AS timestamptz)"),
         (
             MarketKey.CRYPTO,
             "CAST(CAST(t.time AT TIME ZONE 'UTC' AS date) + 1 AS timestamp) "
@@ -119,6 +124,8 @@ def test_an_equal_value_is_confirmed_only_across_the_settle_time(
     statement = _build_change_sql(_WRITE_PLANS[market])
     sql = " ".join(str(statement).split())
     assert f"t.ingested_at < {settled_at}" in sql
+    # the provider request must have started after the bar settled
+    assert f"CAST(:fetch_started_at AS timestamptz) >= {settled_at}" in sql
     assert f"clock_timestamp() >= {settled_at}" in sql
     assert "CASE WHEN held.differs THEN 'change' ELSE 'confirmation' END" in sql
     # a confirmation keeps every stored value
@@ -126,6 +133,114 @@ def test_an_equal_value_is_confirmed_only_across_the_settle_time(
         assert f"ELSE held.{name} END" in sql
     # the clock times in the literals are not read as bind parameters
     assert "00" not in statement.compile(dialect=asyncpg_dialect()).positiontup
+
+
+@pytest.mark.parametrize(
+    ("day", "close"),
+    [
+        # winter, regular
+        (datetime(2026, 11, 20, tzinfo=UTC), datetime(2026, 11, 20, 21, tzinfo=UTC)),
+        # half day after Thanksgiving: 13:00 ET
+        (datetime(2026, 11, 27, tzinfo=UTC), datetime(2026, 11, 27, 18, tzinfo=UTC)),
+        # summer time
+        (datetime(2026, 7, 15, tzinfo=UTC), datetime(2026, 7, 15, 20, tzinfo=UTC)),
+        # Saturday and Thanksgiving: no session, nothing to confirm
+        (datetime(2026, 11, 21, tzinfo=UTC), None),
+        (datetime(2026, 11, 26, tzinfo=UTC), None),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_us_bar_settles_at_its_dates_xnys_close(
+    day: datetime, close: datetime | None
+) -> None:
+    session = _Session()
+    repo = DailyCandlesRepository(session=session)  # type: ignore[arg-type]
+    fetched = datetime(2026, 11, 28, tzinfo=UTC)
+    row = replace(_rows(1, 1)[0], time_utc=day, fetch_started_at=fetched)
+    await repo.upsert_rows(market=MarketKey.US, rows=[row])
+    (entry,) = session.calls[1][1]
+    assert entry["settled_at"] == close
+    assert entry["fetch_started_at"] == fetched
+
+
+@pytest.mark.parametrize("market", ["kr", "us", "crypto"])
+@pytest.mark.asyncio
+async def test_the_sync_stamps_each_row_with_its_request_start(market: str) -> None:
+    """The stamp predates the provider call, however late the row is written."""
+    asked: dict[str, datetime] = {}
+    written: list[tuple[DailyCandleRow, datetime]] = []
+    release = asyncio.Event()
+
+    async def fetch(symbol: str) -> pd.DataFrame:
+        asked[symbol] = datetime.now(UTC)
+        if symbol == "SLOW":
+            await release.wait()
+        else:
+            release.set()
+        return pd.DataFrame(
+            [
+                {
+                    "date": "2026-11-20",
+                    "open": 1,
+                    "high": 1,
+                    "low": 1,
+                    "close": 1,
+                    "volume": 1,
+                    "value": 1,
+                }
+            ]
+        )
+
+    class Repository:
+        session = SimpleNamespace(commit=AsyncMock(), rollback=AsyncMock())
+
+        async def upsert_rows(self, *, market: Any, rows: list[DailyCandleRow]) -> int:
+            written.extend((row, datetime.now(UTC)) for row in rows)
+            return 0
+
+    async def kr(*, code: str, n: int) -> pd.DataFrame:
+        return await fetch(code)
+
+    async def crypto(*, market: str, days: int) -> pd.DataFrame:
+        return await fetch(market)
+
+    async def us(target: SyncTarget, horizon_bars: int) -> pd.DataFrame:
+        return await fetch(target.symbol)
+
+    service = DailyCandleSyncService(
+        repository=Repository(),  # type: ignore[arg-type]
+        kis_kr_fetcher=kr,
+        kis_us_fetcher=AsyncMock(),
+        yahoo_us_fetcher=AsyncMock(),
+        upbit_crypto_fetcher=crypto,
+        us_daily_lanes=[
+            UsDailyLane(
+                name="kis",
+                source="kis",
+                fetcher=us,
+                max_concurrency=2,
+                rate_per_second=100,
+            )
+        ],
+    )
+    if market == "us":
+        targets = [SyncTarget(MarketKey.US, s, "NASD") for s in ("AAA", "SLOW")]
+        await service._sync_us_universe(targets=targets, horizon_bars=1)
+    elif market == "kr":
+        release.set()
+        await service.sync_one(
+            target=SyncTarget(MarketKey.KR, "AAA", "KRX"), horizon_bars=1
+        )
+    else:
+        release.set()
+        await service.sync_one(
+            target=SyncTarget(MarketKey.CRYPTO, "KRW-AAA", "upbit_krw"),
+            horizon_bars=1,
+        )
+    assert written
+    for row, at in written:
+        assert row.fetch_started_at is not None
+        assert row.fetch_started_at <= asked[row.symbol] <= at
 
 
 def test_crypto_keeps_its_closed_same_source_rule() -> None:

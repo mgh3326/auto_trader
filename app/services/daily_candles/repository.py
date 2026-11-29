@@ -15,11 +15,15 @@ provable from now on:
 
 An identical rewrite writes nothing: no revision, no new ``ingested_at``. The
 one exception is the settlement confirmation: when the stored write predates the
-bar's settle time (KR 20:00 KST, US 21:00 UTC, crypto the next UTC midnight) and
-the identical value arrives after it, one revision of kind ``confirmation`` with
-equal values is appended and ``ingested_at`` advances. It changes no value, so
-the source precedence does not apply to it. This repository is the only writer of
-the revision tables.
+bar's settle time (KR 20:00 KST, US the XNYS regular close of the bar's date,
+crypto the next UTC midnight) and
+the identical value arrives from a provider request that started at or after it,
+one revision of kind ``confirmation`` with equal values is appended and
+``ingested_at`` advances. The write time alone proves nothing: a value fetched
+before the settle time may be written after it, so a row without
+``fetch_started_at`` never confirms. A confirmation changes no value, so the
+source precedence does not apply to it. This repository is the only writer of the
+revision tables.
 """
 
 from __future__ import annotations
@@ -27,7 +31,7 @@ from __future__ import annotations
 import enum
 import logging
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import cast
 from uuid import uuid4
 
@@ -36,6 +40,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import TextClause
 
 from app.services.candles_sync_common import SyncTableConfig
+from app.services.market_events.session_calendar import regular_session_bounds
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +78,9 @@ class DailyCandleRow:
     volume: float
     value: float
     source: str
+    #: When the provider request that returned this bar started; the bar cannot
+    #: be older than that. ``None`` (unknown) never confirms a stored value.
+    fetch_started_at: datetime | None = None
 
 
 class _RowcountResult:
@@ -112,15 +120,15 @@ _CRYPTO_PRECEDENCE = (
 )
 _SOURCE_COLUMN = (("source", "text"),)
 
-# The bar's own market date, then the time its value is final. ``retro_v1`` uses
-# the same ends; US takes the latest regular close (21:00 UTC in winter).
+# When a stored bar's value is final: the same bar end ``retro_v1`` reads. KR and
+# crypto follow from the bar's own market date. US is that date's XNYS regular
+# close (half days and DST), computed per row and bound as ``:settled_at``; it is
+# NULL for a day that is not a confirmed session, which confirms nothing.
 _KR_SETTLED_AT = (
     "(CAST(t.time AT TIME ZONE 'Asia/Seoul' AS date) + TIME '20:00') "
     "AT TIME ZONE 'Asia/Seoul'"
 )
-_US_SETTLED_AT = (
-    "(CAST(t.time AT TIME ZONE 'UTC' AS date) + TIME '21:00') AT TIME ZONE 'UTC'"
-)
+_US_SETTLED_AT = "CAST(:settled_at AS timestamptz)"
 _CRYPTO_SETTLED_AT = (
     "CAST(CAST(t.time AT TIME ZONE 'UTC' AS date) + 1 AS timestamp) AT TIME ZONE 'UTC'"
 )
@@ -154,6 +162,17 @@ _WRITE_PLANS: dict[MarketKey, _WritePlan] = {
 }
 
 
+def _us_close(
+    bar_time: datetime, closes: dict[date, datetime | None]
+) -> datetime | None:
+    """The XNYS regular close of a US bar's date; ``closes`` caches one batch."""
+    day = bar_time.astimezone(UTC).date()
+    if day not in closes:
+        bounds = regular_session_bounds("us", day)
+        closes[day] = None if bounds is None else bounds[1]
+    return closes[day]
+
+
 def _build_insert_sql(plan: _WritePlan) -> TextClause:
     """Insert new bars only; the receipt time equals the first write time."""
     names = [name for name, _ in (*plan.keys, *plan.values)]
@@ -177,9 +196,9 @@ def _build_change_sql(
     """Record and apply a change, or one settlement confirmation, of a stored bar.
 
     A change needs differing values and the source precedence. A confirmation
-    needs equal values, a stored write from before the settle time and a current
-    time at or after it; it advances only ``ingested_at``. Anything else writes
-    nothing. Columns in ``keep`` are neither compared nor updated: their stored
+    needs equal values, a stored write from before the settle time, a provider
+    request that started at or after it, and a current time at or after it; it
+    advances only ``ingested_at``. Anything else writes nothing. Columns in ``keep`` are neither compared nor updated: their stored
     value is carried into the revision unchanged. ``clock_timestamp()`` is read
     after the row lock is held, so one bar's revisions never go back in time.
     """
@@ -234,6 +253,7 @@ def _build_change_sql(
                   OR (
                       NOT {differs}
                       AND t.ingested_at < {plan.settled_at}
+                      AND CAST(:fetch_started_at AS timestamptz) >= {plan.settled_at}
                       AND clock_timestamp() >= {plan.settled_at}
                   )
               )
@@ -371,6 +391,7 @@ class DailyCandlesRepository:
         cfg = self._config(market)
         keep_adj_close = self._supports_adj_close(market) and not update_adj_close
         payload: list[dict[str, object]] = []
+        us_closes: dict[date, datetime | None] = {}
         for row in rows:
             entry: dict[str, object] = {
                 "time": row.time_utc,
@@ -383,9 +404,12 @@ class DailyCandlesRepository:
                 "volume": row.volume,
                 "value": row.value,
                 "source": row.source,
+                "fetch_started_at": row.fetch_started_at,
             }
             if self._supports_adj_close(market):
                 entry["adj_close"] = row.adj_close
+            if market == MarketKey.US:
+                entry["settled_at"] = _us_close(row.time_utc, us_closes)
             payload.append(entry)
 
         return await self._write(
@@ -536,6 +560,7 @@ class DailyCandlesRepository:
                 "quote_volume": row.value,
                 "is_closed": True,
                 "source": row.source,
+                "fetch_started_at": row.fetch_started_at,
             }
             for row in rows
         ]

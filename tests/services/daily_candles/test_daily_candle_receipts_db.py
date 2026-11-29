@@ -357,11 +357,18 @@ _ALL_MARKETS = [MarketKey.KR, MarketKey.US, MarketKey.CRYPTO]
 
 
 async def _stored_at(
-    db: AsyncSession, market: MarketKey, written_at: datetime
+    db: AsyncSession,
+    market: MarketKey,
+    written_at: datetime,
+    *,
+    bar_time: datetime = BAR_TIME,
 ) -> tuple[DailyCandleRow, Any, Any]:
-    """A bar as a write at ``written_at`` left it, plus readers of it and its log."""
+    """A bar as a write at ``written_at`` left it, plus readers of it and its log.
+
+    The returned row is the same value, requested from the provider now.
+    """
     values = {
-        "t": BAR_TIME,
+        "t": bar_time,
         "written": written_at,
         "open": 100,
         "high": Decimal("110.5"),
@@ -423,7 +430,14 @@ async def _stored_at(
         )
         return list(result.mappings().all())
 
-    return _row(symbol, market, source=source), bar, log
+    row = _row(
+        symbol,
+        market,
+        time_utc=bar_time,
+        source=source,
+        fetch_started_at=datetime.now(UTC),
+    )
+    return row, bar, log
 
 
 @pytest.mark.parametrize("market", _ALL_MARKETS)
@@ -462,13 +476,80 @@ async def test_a_write_stored_at_the_settle_time_is_not_confirmed_again(
     assert await log() == []
 
 
+@pytest.mark.parametrize("market", _ALL_MARKETS)
+async def test_a_value_fetched_before_the_settle_time_never_confirms(
+    db: AsyncSession, market: MarketKey
+) -> None:
+    """Written after settle, but requested before it (or at an unknown time)."""
+    row, bar, log = await _stored_at(db, market, SETTLED[market] - timedelta(hours=1))
+    before = await bar()
+    for fetched in (SETTLED[market] - timedelta(seconds=1), None):
+        assert await _write(db, [replace(row, fetch_started_at=fetched)], market) == 0
+        assert dict(await bar()) == dict(before)
+        assert await log() == []
+    # a request that started exactly at the settle time confirms
+    at_settle = replace(row, fetch_started_at=SETTLED[market])
+    assert await _write(db, [at_settle], market) == 1
+    (revision,) = await log()
+    assert revision["kind"] == "confirmation"
+
+
+@pytest.mark.parametrize(
+    ("bar_time", "close"),
+    [
+        pytest.param(
+            datetime(2026, 11, 27, tzinfo=UTC),
+            datetime(2026, 11, 27, 18, 0, tzinfo=UTC),
+            id="early_close",
+        ),
+        pytest.param(
+            datetime(2026, 7, 15, tzinfo=UTC),
+            datetime(2026, 7, 15, 20, 0, tzinfo=UTC),
+            id="summer_time",
+        ),
+    ],
+)
+async def test_a_us_bar_is_confirmed_from_its_dates_close(
+    db: AsyncSession, bar_time: datetime, close: datetime
+) -> None:
+    row, _, log = await _stored_at(
+        db, MarketKey.US, close - timedelta(minutes=5), bar_time=bar_time
+    )
+    early = replace(row, fetch_started_at=close - timedelta(seconds=1))
+    assert await _write(db, [early], MarketKey.US) == 0
+    assert await log() == []
+    late = replace(row, fetch_started_at=close + timedelta(minutes=5))
+    assert await _write(db, [late], MarketKey.US) == 1
+    (revision,) = await log()
+    assert revision["kind"] == "confirmation"
+    # stored exactly at the close is already settled
+    row, _, log = await _stored_at(db, MarketKey.US, close, bar_time=bar_time)
+    assert await _write(db, [row], MarketKey.US) == 0
+    assert await log() == []
+
+
+async def test_a_us_day_without_a_session_is_never_confirmed(
+    db: AsyncSession,
+) -> None:
+    saturday = datetime(2026, 11, 21, tzinfo=UTC)
+    row, _, log = await _stored_at(
+        db, MarketKey.US, saturday + timedelta(hours=3), bar_time=saturday
+    )
+    assert await _write(db, [row], MarketKey.US) == 0
+    assert await log() == []
+
+
 @pytest.mark.parametrize("market", [MarketKey.KR, MarketKey.US])
 async def test_an_equal_rewrite_before_the_settle_time_writes_nothing(
     db: AsyncSession, market: MarketKey
 ) -> None:
     symbol = _symbol()
     ahead = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
-    row = _row(symbol, market, time_utc=ahead + timedelta(days=3))
+    ahead += timedelta(days=3)
+    # a future US session, so the close exists and is still ahead
+    while market == MarketKey.US and ahead.weekday() >= 5:
+        ahead += timedelta(days=1)
+    row = _row(symbol, market, time_utc=ahead, fetch_started_at=datetime.now(UTC))
     await _write(db, [row], market)
     (before,) = await _stored(db, symbol, market)
     assert await _write(db, [row], market) == 0
@@ -514,7 +595,8 @@ async def test_retro_proves_a_bar_through_its_confirmation(db: AsyncSession) -> 
         {"t": BAR_TIME, "symbol": symbol, "written": written},
     )
     await db.commit()
-    await _write(db, [_row(symbol)])  # the next sync reads the same value
+    # the next sync reads the same value
+    await _write(db, [_row(symbol, fetch_started_at=datetime.now(UTC))])
     (confirmed,) = await _stored(db, symbol)
     await _write(db, [_row(symbol, close=103.0)])  # a later revision
     await db.commit()
