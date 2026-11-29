@@ -192,7 +192,10 @@ def classify_response(
         and isinstance(rt_cd, str)
         and _FAILURE_RT_CD.fullmatch(rt_cd)
     ):
-        if (_msg_cd(response) or "").strip():
+        # Only a text code proves a rejection. The transport passes an HTTP 500
+        # body on without its status, so a number is not taken as new evidence.
+        msg_cd = response.get("msg_cd")
+        if isinstance(msg_cd, str) and msg_cd.strip():
             return "rejected", None
     return "uncertain", None
 
@@ -208,7 +211,7 @@ def _may_name_an_order(output: Any) -> bool:
 
 
 def _msg_cd(response: Any) -> str | None:
-    """The response code as text. A number counts only in the closed code shape."""
+    """The response code to record. A number counts only in the closed code shape."""
     if not isinstance(response, dict):
         return None
     msg_cd = response.get("msg_cd")

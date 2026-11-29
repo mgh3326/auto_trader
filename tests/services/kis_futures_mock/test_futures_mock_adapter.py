@@ -6,8 +6,10 @@ import asyncio
 from decimal import Decimal
 from types import SimpleNamespace
 
+import httpx
 import pytest
 
+from app.services.brokers.kis.base import BaseKISClient
 from app.services.brokers.kis.circuit_breaker import KISCircuitOpen
 from app.services.brokers.kis.futures_orders import (
     FuturesOrders,
@@ -15,6 +17,7 @@ from app.services.brokers.kis.futures_orders import (
 )
 from app.services.brokers.kis.pre_send import PreSendFreshnessError
 from app.services.kis_futures_mock import constants as C  # noqa: N812
+from app.services.kis_futures_mock.place import classify_response
 
 
 def run(coro):
@@ -166,6 +169,22 @@ def test_non_object_response_is_an_error_not_an_ack():
 
     with pytest.raises(RuntimeError):
         place(Bad())
+
+
+def test_an_http_500_body_with_a_numeric_code_is_not_a_rejection():
+    # The shared parser hands an HTTP 500 JSON body on without its status.
+    body = {"rt_cd": "1", "msg_cd": 50000000, "msg1": "internal error"}
+
+    class ServerError(Parent):
+        async def _request_with_rate_limit(self, *args, **kwargs):
+            data, _ = BaseKISClient._parse_kis_response(
+                self, httpx.Response(500, json=body), kwargs["api_name"]
+            )
+            return data
+
+    response = place(ServerError())
+    assert response == body
+    assert classify_response(response) == ("uncertain", None)
 
 
 def test_only_the_mock_tr_ids_exist():

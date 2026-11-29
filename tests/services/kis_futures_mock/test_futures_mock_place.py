@@ -589,12 +589,22 @@ def test_classify_response_matrix():
     assert classify_response({"rt_cd": "0"}) == ("uncertain", None)
 
 
-@pytest.mark.parametrize("msg_cd", ["40240000", 40240000])
-def test_numeric_msg_cd_rejection_is_rejected_and_recorded(msg_cd):
-    h = Harness(response={"rt_cd": "1", "msg_cd": msg_cd, "msg1": "x"})
+def test_numeric_string_msg_cd_rejection_is_rejected_and_recorded():
+    h = Harness(response={"rt_cd": "1", "msg_cd": "40240000", "msg1": "x"})
     r = place(h)
     assert r["status"] == "rejected" and r["success"] is False and h.c.sends == 1
     assert h.recorder.rows[0][2]["response_code"] == "40240000"
+
+
+@pytest.mark.parametrize("msg_cd", [40240000, 50000000])
+def test_a_json_number_msg_cd_proves_no_rejection_and_is_still_recorded(msg_cd):
+    # The shared transport passes an HTTP 500 JSON body through without its status.
+    h = Harness(response={"rt_cd": "1", "msg_cd": msg_cd, "msg1": "internal error"})
+    r = place(h)
+    assert r["status"] == "uncertain" and r["reconcile_required"] is True
+    assert h.c.sends == 1 and h.c.released == []
+    kind, _, fields = h.recorder.rows[0]
+    assert kind == "uncertain" and fields["response_code"] == str(msg_cd)
 
 
 @pytest.mark.parametrize(
@@ -673,7 +683,7 @@ def test_a_failure_that_names_no_order_is_still_a_rejection(output):
 
 @pytest.mark.parametrize("rt_cd", ["1", "7"])
 def test_a_failure_result_code_with_a_message_code_is_a_rejection(rt_cd):
-    response = {"rt_cd": rt_cd, "msg_cd": 40240000}
+    response = {"rt_cd": rt_cd, "msg_cd": "40240000"}
     assert classify_response(response) == ("rejected", None)
 
 
