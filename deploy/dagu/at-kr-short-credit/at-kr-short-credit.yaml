@@ -1,0 +1,21 @@
+# KR 공매도·대차·신용 일별 수집의 Dagu 복사본이며 저장소가 등록하지 않는다.
+# 평일 19:30 KST에 최신 페이지를 수집한다(공급자는 일별 확정치를 해당 일자 저녁에 반영). 등록은 운영자 몫이다.
+description: "Toss KR short-selling, securities-lending and credit daily (manual collection implementation)"
+schedule:
+  - "CRON_TZ=Asia/Seoul 30 19 * * 1-5"
+max_active_runs: 1
+hist_retention_days: 30
+worker_selector:
+  host: pi
+steps:
+  - name: collect
+    script: |
+      rc=0
+      docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.collect_kr_short_credit_daily --count 20 --max-pages 1 --commit || rc=$?
+      exit "$rc"
+    timeout_sec: 5400
+handler_on:
+  success:
+    command: 'logger -t at-dagu-kr-short-credit "dag=at-kr-short-credit status=success"'
+  failure:
+    command: 'logger -t at-dagu-kr-short-credit "dag=at-kr-short-credit status=failure"'
