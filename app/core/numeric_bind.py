@@ -9,16 +9,22 @@ the provider sent for every value that was exact to begin with.
 
 Writers call :func:`numeric_bind` on every numeric column value right before
 it reaches the database. Decimals, ints and strings pass through unchanged.
+Real non-integer numbers from numpy (``float64``, ``float32``) are converted
+through ``float()`` first: ``repr`` of a numpy scalar is ``np.float64(57.6)``,
+which is not a numeric literal and would fail to parse as a Decimal.
 """
 
 from __future__ import annotations
 
+import numbers
 from decimal import Decimal
 from typing import Any
 
 
 def numeric_bind(value: Any) -> Any:
     """Return ``value`` ready for a NUMERIC bind; a float becomes its shortest repr."""
-    if isinstance(value, float):
-        return Decimal(repr(value))
+    if isinstance(value, float) or (
+        isinstance(value, numbers.Real) and not isinstance(value, numbers.Integral)
+    ):
+        return Decimal(repr(float(value)))
     return value
