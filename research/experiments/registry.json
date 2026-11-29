@@ -299,13 +299,16 @@
       "status": "draft",
       "registered_at": "2026-11-29",
       "manifest": "research/experiments/manifests/h-7299-kr-disclosure-hold-v2.json",
-      "manifest_sha256": "89aa5103dceceb806869c8c320db823b35bfd882de22e380d302d4425459f116",
+      "manifest_sha256": "aca045f232db2ea2099b7a1c440376f7f9be8567261e60d07c43bb17b2402903",
       "previous_manifest_sha256": [
         "296181131d6aef6173cf4c250ce125d1bc79315252be16d452abd921c2f42ee8",
         "9e761e7a55c5535e38fc39296b50da20c8b8373cbd5377faf3fc9e5671c78a88",
         "82e41047fa4ccffd32bd67749cde4755e5bc1af0ad35d713e0cedad88d37f982",
         "e74a1c0327a3a0cffed9b55d9971cb1e0ceb353446e24ebe98cdc1f98921f4b2",
-        "a00795250766f0b10b1bbe56a67d58d8aa1d0f400802926a3b2574c6c5033e68"
+        "a00795250766f0b10b1bbe56a67d58d8aa1d0f400802926a3b2574c6c5033e68",
+        "89aa5103dceceb806869c8c320db823b35bfd882de22e380d302d4425459f116",
+        "ed36ab5759122384e95f02ea2de53708f158595779874120dc5942bd0afbc295",
+        "6c4c8baca39aefc69c26ff464ef8fd6bdbfc3399366242ca096a92444255829d"
       ],
       "k": 0,
       "test_looks": []
@@ -414,6 +417,26 @@
         "a46525b8cf388c3fdf45786597399cdc1588d0096ddf8a6c20b53b7a7c4d8b27",
         "300116e42eda2dce524ddb089669c606f48d6134136cde72afd03af6d80992cb",
         "bc9c0c09d0d84523d240c448c579ecb443f7eab0faaa6fa0eed1ceb87950b689"
+      ],
+      "k": 0,
+      "test_looks": []
+    },
+    {
+      "id": "HK-7322-kr-sector-rs",
+      "title": "KR sector relative strength pre-filter",
+      "tracker": "hk-7322",
+      "markets": [
+        "kr"
+      ],
+      "status": "draft",
+      "registered_at": "2026-11-29",
+      "manifest": "research/experiments/manifests/hk-7322-kr-sector-rs.json",
+      "manifest_sha256": "be6bc10c474cc2f7320de4f97b4ceca120e5da2720c7b401e1978f2dfad21cf4",
+      "previous_manifest_sha256": [
+        "6ec48e6297d59ba087aab982dcd42fe025fc0ec3484d3d1e2b630b8bb3fad8f7",
+        "280d803d51bee5465cb5511f1b842fd215985028ed365b91f3c1992fd10abe12",
+        "67932a3817853f7b00d4ae1c5ed7077ac3260bcdb77b6619afa3a6a3a4821693",
+        "f1224961ca5e55349ec25b8177ce0ec7eb1e546700b0107f81268e47eb976875"
       ],
       "k": 0,
       "test_looks": []

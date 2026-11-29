@@ -81,6 +81,8 @@ tests/research/kr_disclosure_hold/test_end_to_end.py
 tests/research/kr_disclosure_hold/test_events_and_market.py
 tests/research/kr_disclosure_hold/test_v2_engine.py
 tests/research/kr_disclosure_hold/test_v2_guards.py
+tests/research/kr_sector_rs/test_boundaries.py
+tests/research/kr_sector_rs/test_engine.py
 tests/research/rob1391_us_resubmit_shadow/test_fills.py
 tests/research/rob1391_us_resubmit_shadow/test_isolation.py
 tests/research/rob1391_us_resubmit_shadow/test_ledger_manifest.py
@@ -207,6 +209,8 @@ tests/services/brokers/binance/trend/test_static_boundary.py
 tests/services/brokers/binance/trend/test_strategy_sizing.py
 tests/services/brokers/binance/trend/test_truth_gate.py
 tests/services/brokers/binance/trend/test_wire_contract.py
+tests/services/brokers/dbsec/test_market_data.py
+tests/services/brokers/dbsec/test_review_regressions.py
 tests/services/brokers/kis/test_circuit_breaker.py
 tests/services/brokers/kis/test_live_order_expiry_krx_after.py
 tests/services/brokers/kis/test_live_shadow_witness.py
