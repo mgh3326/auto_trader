@@ -549,6 +549,30 @@ class MarketEventsRepository:
 
     # -- provider revisions (hk 6513) ---------------------------------------
 
+    async def get_value(
+        self,
+        event_id: int,
+        *,
+        metric_name: str,
+        period: str | None,
+    ) -> MarketEventValue | None:
+        """Return the stored value row for one (metric, period), if any (hk 7202).
+
+        A read only: writers still go through ``upsert_event_with_values``. The
+        economic-calendar writer uses it to carry each value's first-observed
+        time across re-reads.
+        """
+        stmt = select(MarketEventValue).where(
+            MarketEventValue.event_id == event_id,
+            MarketEventValue.metric_name == metric_name,
+        )
+        stmt = stmt.where(
+            MarketEventValue.period.is_(None)
+            if period is None
+            else MarketEventValue.period == period
+        ).execution_options(populate_existing=True)
+        return (await self.db.execute(stmt)).scalar_one_or_none()
+
     async def latest_revision(
         self,
         *,

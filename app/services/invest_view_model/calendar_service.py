@@ -324,7 +324,9 @@ def _source_priority(source: str | None) -> int:
     previous values than ForexFactory for the same macro release.  ForexFactory
     remains useful as fallback and for rows TradingView does not provide.
     """
-    if (source or "").lower() == "tradingview":
+    if (source or "").lower() in {"tradingview", "tradingview_calendar"}:
+        # hk 7202: the tvscreener calendar carries the same actual/forecast/previous
+        # values, so it takes the TradingView preference over ForexFactory.
         return 20
     if (source or "").lower() == "forexfactory":
         return 10
