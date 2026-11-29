@@ -1,0 +1,160 @@
+{
+  "manifest_format": "experiment-manifest/v1",
+  "hypothesis_id": "HK-7300-us-earnings-gap",
+  "version": 2,
+  "title": "US earnings opening gap: does it hold through the regular session, and does knowing the release add net return?",
+  "question": "After an earnings release known before the regular open or after the close, does the opening gap continue to the regular-session close, and does knowing the release add net return over a price-only gap rule and over a price-only rule matched to the same trade count per year, after 0, 10 and 25 bp round-trip costs, on the 2016-2024 exploration window? Rule-based: no parameter is fitted. The sealed 2025-01-01..2026-07-31 holdout is not read by this study.",
+  "status": "draft",
+  "markets": [
+    "us"
+  ],
+  "hashes": {
+    "dataset_manifest_sha256_us": {
+      "pending": "us-intraday-corpus-v1 manifest.json on the research host; each run records its sha256 in the report inputs"
+    },
+    "dataset_parquet_sha256_us": {
+      "pending": "the corpus parquet files are read through the hive dataset; per-run file hashes are the corpus checksums.sha256 on the research host"
+    },
+    "events_benzinga_sha256": {
+      "pending": "raw Benzinga earnings snapshot file; sha256 recorded per run in the report inputs"
+    },
+    "events_sec_sha256": {
+      "pending": "raw SEC EDGAR 8-K item 2.02 file; sha256 recorded per run in the report inputs"
+    },
+    "pre_registration_text_sha256": {
+      "pending": "sha256 of docs/research/hk-7300-us-earnings-gap.md is fixed when the note is frozen as the pre-registration text"
+    },
+    "evaluation_contract_sha256": "8ff3f7fe2c840b7e033e7146796b365bf4964c52acd337af178a137be240d3b6",
+    "code_sha_us": {
+      "pending": "research/us_earnings_gap commit at the PR head; each run report records git HEAD"
+    },
+    "policy_version_us": "not applicable: research-only, no runtime trading_policy input is read",
+    "cost_table_us": "round-trip bp 0, 10, 25 as declared in costs_fills; primary 10 bp"
+  },
+  "features": [
+    {
+      "name": "prior_session_exit_close",
+      "available_at": "close of the previous calendar session (last regular bar of that session)",
+      "source": "us-intraday-corpus-v1 1m bars, regular session only"
+    },
+    {
+      "name": "opening_gap",
+      "available_at": "09:30 ET open print (first regular bar, its open) of session S",
+      "source": "same corpus"
+    },
+    {
+      "name": "release_known_at",
+      "available_at": "the known-at instant itself; Benzinga clock time read as America/New_York (bmo 07:00 ET, amc 16:05 ET); SEC 8-K item 2.02 acceptanceDateTime in UTC",
+      "source": "Benzinga earnings calendar and SEC EDGAR"
+    },
+    {
+      "name": "usable_event_flag",
+      "available_at": "release_known_at, and only when it is before the 09:30 ET entry print of session S and at or after the previous session close",
+      "source": "event-to-session mapping"
+    }
+  ],
+  "labels": [
+    {
+      "name": "sign_adjusted_open_to_close_return",
+      "definition": "side * (exit / entry - 1), side = sign of the opening gap, entry = open of the 09:30 ET bar of session S, exit = close of the last regular bar of S, where the regular session ends at the XNYS close from exchange_calendars (16:00 ET, or 13:00 ET on early-close days); bars at or after the session end are never read as the exit; horizon counts the entry session itself (1)",
+      "horizon_sessions": 1
+    }
+  ],
+  "calendar": {
+    "us": "XNYS"
+  },
+  "splits": {
+    "scheme": "rule-based; no parameter is fitted. Exploration is reported by calendar year; train precedes validate only to make the split schema explicit",
+    "rules_doc": "docs/research/experiment-split-leakage-rules.md",
+    "purge_sessions": 1,
+    "gap_sessions": 5,
+    "folds": [
+      {
+        "train": [
+          "2016-01-01",
+          "2019-12-31"
+        ],
+        "validate": [
+          "2020-01-01",
+          "2024-12-31"
+        ]
+      }
+    ],
+    "test": {
+      "kind": "sealed_period",
+      "period": [
+        "2025-01-01",
+        "2026-07-31"
+      ],
+      "exposure_audit": "not run: the holdout is sealed; loader.load_holdout raises and no code path in this study reads it",
+      "seal_rule": "the holdout is read only by a later registered test look that increments k; this study makes no look"
+    }
+  },
+  "candidate_policies": [
+    {
+      "id": "control_cash",
+      "description": "zero return; the comparison in every test"
+    },
+    {
+      "id": "A_price_only",
+      "description": "every measured regular session with |opening gap| >= 3%; the price-only rule with no event knowledge"
+    },
+    {
+      "id": "B_price_event_sec",
+      "description": "A restricted to sessions where an SEC 8-K item 2.02 release was known before the 09:30 entry print and after the previous close; the primary event rule"
+    },
+    {
+      "id": "B_price_event_benzinga",
+      "description": "A restricted to sessions where a Benzinga earnings release was known before the entry print; the secondary event rule"
+    },
+    {
+      "id": "C_price_matched_sec_count",
+      "description": "price-only: per calendar year, the same number of sessions as B_price_event_sec, chosen by largest |opening gap| among all measured sessions; matches B's entry count, not its event knowledge"
+    },
+    {
+      "id": "C_price_matched_benzinga_count",
+      "description": "as C_price_matched_sec_count, matched to B_price_event_benzinga"
+    }
+  ],
+  "costs_fills": {
+    "cost_table": "round-trip bp 0, 10, 25 deducted once per trade; equal capital per trade",
+    "fill_models": [
+      "bracket: entry at the 09:30 ET bar open print and exit at the last regular bar close print, both observed; no touch or limit fills",
+      "no slippage beyond the cost table; no short-borrow cost is modelled"
+    ]
+  },
+  "tuning_budget": {
+    "max_configurations": 3,
+    "search": "theta in {2%, 3%, 5%} for the price threshold; 3% is the primary and is fixed in this manifest before any data is read; 2% and 5% are reported sensitivities and count toward this budget",
+    "notes": "no parameter is fitted on any data; the calendar threshold (20 symbols) and the known-at clock rules are fixed by constants.py"
+  },
+  "seeds": [
+    20261129
+  ],
+  "metrics": {
+    "primary": "mean net return per trade at 10 bp round-trip for B_price_event_sec versus cash (0), and B_price_event_sec minus C_price_matched_sec_count (one-sided p versus cash, two-sided p for the difference), Holm-adjusted over the primary family",
+    "secondary": [
+      "the same tests for B_price_event_benzinga and its matched C",
+      "gap-held rate of each policy",
+      "per-year means",
+      "cost sensitivity at 0 and 25 bp",
+      "provider coverage, lead and revision table (reported separately from alpha)"
+    ],
+    "family": [
+      "5 policies x 3 cost levels versus cash (15 tests)",
+      "2 paired differences B minus C x 3 cost levels (6 tests)",
+      "Holm step-down over all 21 tests"
+    ],
+    "alpha": "0.05",
+    "delta_min": "0.0010"
+  },
+  "stopping_rules": [
+    "primary claim gate (pre-registered): the alpha tests are reported only when B_price_event_sec has at least 100 measured trades at theta 3%; below 100 the report says insufficient_sample, keeps the policy counts, and withholds tests_primary_theta",
+    "coverage gate (pre-registered): for each provider, denominator = release events mapped to a gap window (a usable release instant inside a calendar session window, measured or not); numerator = those whose symbol-session is not measured because bars are missing (reason session_not_measured); intraday, out-of-range and undated events are outside the denominator; if the unmeasured share exceeds 10 percent for any provider the report says coverage_failure and withholds the alpha tests",
+    "if the holdout is read for any reason, stop; any further test requires a registered look that increments k"
+  ],
+  "cumulative_k": {
+    "prior_k": 0,
+    "source": "registry"
+  }
+}

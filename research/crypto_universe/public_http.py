@@ -16,7 +16,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
 # host -> allowed paths (all public, unauthenticated market data). An entry
@@ -63,13 +63,15 @@ def _path_allowed(path: str, allowed: tuple[str, ...]) -> bool:
     return False
 
 
-def check_url(url: str) -> None:
+def check_url(
+    url: str, endpoints: Mapping[str, tuple[str, ...]] = ALLOWED_ENDPOINTS
+) -> None:
     parsed = urllib.parse.urlsplit(url)
     if parsed.scheme != "https":
         raise DisallowedUrlError(f"non-https URL refused: {url}")
     if parsed.username or parsed.password or parsed.port not in (None, 443):
         raise DisallowedUrlError(f"userinfo/port refused: {url}")
-    allowed = ALLOWED_ENDPOINTS.get(parsed.hostname or "")
+    allowed = endpoints.get(parsed.hostname or "")
     if allowed is None:
         raise DisallowedUrlError(f"host not allowlisted: {parsed.hostname}")
     path = parsed.path or "/"
@@ -90,14 +92,17 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def make_urllib_fetch(timeout: float = 60.0) -> Fetch:
+def make_urllib_fetch(
+    timeout: float = 60.0,
+    endpoints: Mapping[str, tuple[str, ...]] = ALLOWED_ENDPOINTS,
+) -> Fetch:
     """Real fetcher: allowlist check, then a plain unauthenticated GET."""
     opener = urllib.request.build_opener(
         _NoRedirect(), urllib.request.HTTPSHandler(context=ssl.create_default_context())
     )
 
     def fetch(url: str) -> FetchResponse:
-        check_url(url)
+        check_url(url, endpoints)
         request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
         try:
             with opener.open(request, timeout=timeout) as resp:

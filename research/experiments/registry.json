@@ -279,11 +279,106 @@
       "status": "sealed",
       "registered_at": "2026-11-29",
       "manifest": "research/experiments/manifests/hk-7246-upbit-squeeze.json",
-      "manifest_sha256": "a456587d11a47da48922bef0134c1c76ee398c5d398727febdecd3dc112b4dd2",
+      "manifest_sha256": "feb7f90fe119e0e0dd9337e9594e2bebe2946356c904f1da538f69c4716a0aa3",
       "previous_manifest_sha256": [
         "8bd02a67ce244138469dc90c8a50cf49cb58a561d4a0442f3ba9a64e5c0bd3b5",
-        "4494ab88c66ab50823afd52ff1a83fd80ddc85985d91b475d6bc71ed177a33f1"
+        "4494ab88c66ab50823afd52ff1a83fd80ddc85985d91b475d6bc71ed177a33f1",
+        "a456587d11a47da48922bef0134c1c76ee398c5d398727febdecd3dc112b4dd2",
+        "58820aa80bb8887218ea977535aa46417cfdbdb274250735e76479e35aa9e108"
       ],
+      "k": 0,
+      "test_looks": []
+    },
+    {
+      "id": "H-7299-kr-disclosure-hold",
+      "title": "KR disclosure-HOLD on daily bars (v2): skip a selected buy candidate when a dilution disclosure was known before the KRX open",
+      "tracker": "hk 7299; manifest v2 hk 7355",
+      "markets": [
+        "kr"
+      ],
+      "status": "draft",
+      "registered_at": "2026-11-29",
+      "manifest": "research/experiments/manifests/h-7299-kr-disclosure-hold-v2.json",
+      "manifest_sha256": "89aa5103dceceb806869c8c320db823b35bfd882de22e380d302d4425459f116",
+      "previous_manifest_sha256": [
+        "296181131d6aef6173cf4c250ce125d1bc79315252be16d452abd921c2f42ee8",
+        "9e761e7a55c5535e38fc39296b50da20c8b8373cbd5377faf3fc9e5671c78a88",
+        "82e41047fa4ccffd32bd67749cde4755e5bc1af0ad35d713e0cedad88d37f982",
+        "e74a1c0327a3a0cffed9b55d9971cb1e0ceb353446e24ebe98cdc1f98921f4b2",
+        "a00795250766f0b10b1bbe56a67d58d8aa1d0f400802926a3b2574c6c5033e68"
+      ],
+      "k": 0,
+      "test_looks": []
+    },
+    {
+      "id": "HK-7301",
+      "title": "USD-M Carver EWMAC baseline vs TREND-TSMOM (exploration)",
+      "tracker": "hk 7301",
+      "markets": [
+        "crypto"
+      ],
+      "status": "draft",
+      "registered_at": "2026-11-29",
+      "manifest": "research/experiments/manifests/hk-7301.json",
+      "manifest_sha256": "ecfb9f67893781ec0516d3c98f0776230e46795b58351b799af0a7f56bfe8cf4",
+      "previous_manifest_sha256": [
+        "b4c964df3dbab183cf58189686b490336d38349e7e5b2f9d05cd55217bae994c"
+      ],
+      "k": 0,
+      "test_looks": []
+    },
+    {
+      "id": "HK-7300-us-earnings-gap",
+      "title": "US earnings opening gap: does it hold through the regular session, and does knowing the release add net return? (first test, pre-registration)",
+      "tracker": "hk 7300",
+      "markets": [
+        "us"
+      ],
+      "status": "draft",
+      "registered_at": "2026-11-29",
+      "manifest": "research/experiments/manifests/hk-7300-us-earnings-gap.json",
+      "manifest_sha256": "20b703dc1fb5723a76e16fcd7e8fd7369aa90caab2d1b223afd101f5c8ed8407",
+      "previous_manifest_sha256": [
+        "363746e25b0e40f736c110f81a03cf6e27d238760c70119a6a97fe0f2e9c3ea6"
+      ],
+      "k": 0,
+      "test_looks": []
+    },
+    {
+      "id": "hk-7339-us-etf-taa",
+      "title": "US ETF monthly tactical allocation replication: HAA balanced, HAA simple, BAA-G12, DAA against SPY and 60/40",
+      "tracker": "hk 7339",
+      "markets": [
+        "us"
+      ],
+      "status": "closed",
+      "registered_at": "2026-11-29",
+      "manifest": "research/experiments/manifests/hk-7339-us-etf-taa.json",
+      "manifest_sha256": "3f91c2fa7927001bec9a50258976f420251f85cc2c28db8dd718f9ecdec34079",
+      "previous_manifest_sha256": [],
+      "k": 1,
+      "test_looks": [
+        {
+          "seq": 1,
+          "at": "2026-11-29",
+          "manifest_sha256": "3f91c2fa7927001bec9a50258976f420251f85cc2c28db8dd718f9ecdec34079",
+          "report": "research/experiments/reports/hk-7339-us-etf-taa.md",
+          "report_sha256": "293a7c9d688f73a382ac00743af2b2451beba4801fd3640721a133e0f4e018d6"
+        }
+      ]
+    },
+    {
+      "id": "HK-6024",
+      "title": "Upbit recorded orderbook replay: taker vs passive limit (join touch, inside one tick, wait then cross) by order size",
+      "tracker": "hk 6024",
+      "markets": [
+        "crypto"
+      ],
+      "status": "sealed",
+      "registered_at": "2026-11-29",
+      "manifest": "research/experiments/manifests/hk-6024-upbit-book-replay.json",
+      "manifest_sha256": "c615eb814ee5856092611e3f74cc18c25e24f94c3a7ee636375e84cb41f82181",
+      "previous_manifest_sha256": [],
       "k": 0,
       "test_looks": []
     },
