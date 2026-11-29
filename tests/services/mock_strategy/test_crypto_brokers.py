@@ -209,6 +209,24 @@ async def test_default_disabled_before_client_construction(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_read_only_build_keeps_env_gates_without_call_confirmation(monkeypatch):
+    monkeypatch.setenv("MOCK_STRATEGY_ENABLED", "true")
+    monkeypatch.setenv("ALPACA_PAPER_CRYPTO_ENABLED", "true")
+    monkeypatch.setenv("BINANCE_SPOT_DEMO_ENABLED", "true")
+    monkeypatch.setenv("BINANCE_SPOT_DEMO_EXPECTED_FINGERPRINT", "fixture")
+
+    def stop_before_transport(cls):
+        raise RuntimeError("client construction reached")
+
+    monkeypatch.setattr(
+        BinanceSpotDemoExecutionClient, "from_env", classmethod(stop_before_transport)
+    )
+
+    with pytest.raises(RuntimeError, match="client construction reached"):
+        await build_broker("alpaca_paper_crypto", confirm=False, read_only=True)
+
+
+@pytest.mark.asyncio
 async def test_demo_http_or_path_override_refused_before_credentials(monkeypatch):
     monkeypatch.setenv("MOCK_STRATEGY_ENABLED", "true")
     monkeypatch.setenv("BINANCE_SPOT_DEMO_ENABLED", "true")

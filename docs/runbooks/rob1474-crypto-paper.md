@@ -145,12 +145,14 @@ the exact broker order/client ID; never reset their status to planned.
 activities, no order id) after the day ends. After the fill day has passed, run
 
 ```bash
-uv run python -m scripts.mock_strategy refresh-fees --venue alpaca_paper_crypto --confirm [--dry-run]
+uv run python -m scripts.mock_strategy refresh-fees --venue alpaca_paper_crypto [--confirm] [--dry-run]
 ```
 
 It only reads activity feeds and writes fee and net P&L journal meta on **closed**
 episodes; it never sends an order or changes status, quantity or gross P&L. The
-same gates as `close-due` apply, `--asof` is not used. `status` shows `net_pnl`
+read-only `--dry-run` needs the default-off strategy and Alpaca paper flags, but
+does not need `--confirm`; writing fee/net-P&L metadata requires `--confirm` as
+well. `--asof` is not used. `status` shows `net_pnl`
 or `net_pnl_reason` on Alpaca entry rows. A fee is booked once and never rewritten.
 Net P&L needs every leg's fee and exits that sold exactly the quantity received
 after the base-asset buy fee; otherwise the reason stays (for example

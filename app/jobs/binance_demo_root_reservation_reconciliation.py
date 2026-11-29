@@ -26,7 +26,10 @@ from app.core.db import AsyncSessionLocal
 from app.models.binance_demo_order_ledger import BinanceDemoOrderLedger
 from app.models.crypto_instruments import CryptoInstrument
 from app.services.brokers.binance.demo.errors import BinanceDemoOrderNotFound
-from app.services.brokers.binance.demo.ledger import BinanceDemoLedgerService
+from app.services.brokers.binance.demo.ledger.service import (
+    ROUNDTRIP_TAG,
+    BinanceDemoLedgerService,
+)
 from app.services.brokers.binance.futures_demo.execution_client import (
     BinanceFuturesDemoExecutionClient,
 )
@@ -143,6 +146,9 @@ def _candidate_where_clauses(
     """
     return (
         BinanceDemoOrderLedger.parent_client_order_id.is_(None),
+        BinanceDemoOrderLedger.extra_metadata["source"]
+        .as_string()
+        .is_distinct_from(ROUNDTRIP_TAG),
         BinanceDemoOrderLedger.planned_at <= stale_before,
         or_(
             BinanceDemoOrderLedger.lifecycle_state == "planned",
