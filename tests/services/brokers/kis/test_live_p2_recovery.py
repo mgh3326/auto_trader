@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 from unittest.mock import AsyncMock
 
 import pytest
@@ -156,3 +156,78 @@ async def test_terminal_broker_evidence_survives_legacy_ledger_conflict(
     state = await journal.snapshot(now)
     assert not state.pending
     assert state.events[-1].payload["legacy_ledger_bound"] is False
+
+
+@pytest.mark.asyncio
+async def test_complete_absence_read_closes_the_claim_leg(journal, monkeypatch):
+    # hk 7436 live case: the claim's send window closed and a complete daily
+    # inquiry holds zero rows — no order exists, so the leg must terminate
+    # instead of blocking every later run.
+    now = _CLAIMED + timedelta(seconds=90)
+    notify = AsyncMock(return_value=True)
+    monkeypatch.setattr(recovery.broker, "daily_orders", AsyncMock(return_value=[]))
+    monkeypatch.setattr(recovery.broker, "notify_unresolved", notify)
+
+    events = list((await journal.snapshot(now)).events)
+    assert await recovery.recover_leg(
+        journal, events, lambda: now, confirm=True, account_ref="a" * 64
+    ) == "rejected"
+    snapshot = await journal.snapshot(now)
+    assert snapshot.pending == ()
+    assert snapshot.events[-1].payload["reason"] == "daily_orders_complete_absence"
+    notify.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_absence_read_inside_visibility_margin_stays_open(
+    journal, monkeypatch
+):
+    # Past the send window but inside the broker-visibility margin: too early
+    # to prove absence.
+    now = _CLAIMED + timedelta(seconds=30)
+    monkeypatch.setattr(recovery.broker, "daily_orders", AsyncMock(return_value=[]))
+
+    events = list((await journal.snapshot(now)).events)
+    assert await recovery.recover_leg(
+        journal, events, lambda: now, confirm=True, account_ref="a" * 64
+    ) == "open"
+    assert (await journal.snapshot(now)).pending == ("claim",)
+
+
+@pytest.mark.asyncio
+async def test_unrelated_orders_do_not_disprove_absence(journal, monkeypatch):
+    # A row for another symbol, or a matching row outside the send window, is
+    # not this claim's order — absence still closes the leg.
+    now = _CLAIMED + timedelta(seconds=90)
+    rows = [
+        _OPEN | {"pdno": "000270"},
+        _OPEN | {"ord_tmd": "090000", "odno": "0000000003"},
+    ]
+    monkeypatch.setattr(
+        recovery.broker, "daily_orders", AsyncMock(return_value=rows)
+    )
+
+    events = list((await journal.snapshot(now)).events)
+    assert await recovery.recover_leg(
+        journal, events, lambda: now, confirm=True, account_ref="a" * 64
+    ) == "rejected"
+
+
+@pytest.mark.asyncio
+async def test_candidate_with_unreadable_time_never_proves_absence(
+    journal, monkeypatch
+):
+    now = _CLAIMED + timedelta(seconds=90)
+    notify = AsyncMock(return_value=True)
+    monkeypatch.setattr(
+        recovery.broker,
+        "daily_orders",
+        AsyncMock(return_value=[_OPEN | {"ord_tmd": "------"}]),
+    )
+    monkeypatch.setattr(recovery.broker, "notify_unresolved", notify)
+
+    events = list((await journal.snapshot(now)).events)
+    assert await recovery.recover_leg(
+        journal, events, lambda: now, confirm=True, account_ref="a" * 64
+    ) == "unresolved"
+    assert (await journal.snapshot(now)).pending == ("claim",)

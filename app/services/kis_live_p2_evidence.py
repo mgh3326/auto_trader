@@ -60,13 +60,8 @@ class BrokerOrderIdentity:
     branch_no: str
 
 
-def resolve_lost_ack(
-    claim: OrderClaim, rows: list[dict[str, object]], *, complete: bool
-) -> BrokerOrderIdentity | None:
-    """Bind an original NXT order from complete daily-order readback."""
-    if not complete:
-        return None
-    expected = {
+def _claim_fields(claim: OrderClaim) -> dict[str, str]:
+    return {
         "pdno": claim.symbol,
         "sll_buy_dvsn_cd": "02" if claim.side == "buy" else "01",
         "ord_dvsn_cd": "00",
@@ -74,6 +69,66 @@ def resolve_lost_ack(
         "ord_unpr": str(claim.price),
         "excg_id_dvsn_cd": "NXT",
     }
+
+
+def _is_original_order(row: dict[str, object]) -> bool:
+    original = row.get("orgn_odno")
+    return original is None or (
+        isinstance(original, str) and not original.strip(" 0")
+    )
+
+
+def _row_ordered_at(row: dict[str, object]) -> datetime | None:
+    order_date = row.get("ord_dt")
+    order_time = row.get("ord_tmd")
+    if (
+        not isinstance(order_date, str)
+        or len(order_date) != 8
+        or not order_date.isascii()
+        or not order_date.isdecimal()
+        or not isinstance(order_time, str)
+        or len(order_time) != 6
+        or not order_time.isascii()
+        or not order_time.isdecimal()
+    ):
+        return None
+    try:
+        return datetime.strptime(
+            f"{order_date} {order_time}", "%Y%m%d %H%M%S"
+        ).replace(tzinfo=KST)
+    except ValueError:
+        return None
+
+
+def absence_proven(claim: OrderClaim, rows: list[dict[str, object]]) -> bool:
+    """True when a complete daily-order read proves no order for this claim.
+
+    Every row carrying the claim's symbol, side, limit form, quantity, price
+    and NXT venue as an *original* order must have a readable order time
+    outside the send window. A candidate with an unreadable time, or inside
+    the window, disproves absence — the claim stays unresolved (hk 7436).
+    """
+    expected = _claim_fields(claim)
+    sent_from = claim.sent_from.astimezone(KST).replace(microsecond=0)
+    for raw in rows:
+        row = {key.lower(): value for key, value in raw.items()}
+        if any(row.get(key) != value for key, value in expected.items()):
+            continue
+        if not _is_original_order(row):
+            continue
+        ordered_at = _row_ordered_at(row)
+        if ordered_at is None or sent_from <= ordered_at <= claim.sent_through:
+            return False
+    return True
+
+
+def resolve_lost_ack(
+    claim: OrderClaim, rows: list[dict[str, object]], *, complete: bool
+) -> BrokerOrderIdentity | None:
+    """Bind an original NXT order from complete daily-order readback."""
+    if not complete:
+        return None
+    expected = _claim_fields(claim)
     sent_from = claim.sent_from.astimezone(KST).replace(microsecond=0)
     found: set[BrokerOrderIdentity] = set()
     for raw in rows:

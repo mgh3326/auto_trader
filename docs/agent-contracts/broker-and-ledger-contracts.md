@@ -1610,6 +1610,11 @@ account per native route.
   읽기를 호출당 1.1초 간격으로 페이싱한다. 파일럿의 주문 미리보기는 NXT 호가의
   마지막 체결가를 `current_price_override`로 넘겨 사이클당 `inquire_daily_itemchartprice`
   호출 2회를 절약한다. Redis 미응답은 페이싱 없음으로 degrade한다.
+- hk 7436: claim만 있고 ack가 없는 leg는 완전 일별 주문 조회(명시 종료 헤더·전
+  페이지)에 이 claim의 주문이 될 수 있는 원주문 행이 하나도 없음이 증명되면
+  (`absence_proven`) 송신 창+60초 마진이 지난 뒤 `rejected`(사유
+  `daily_orders_complete_absence`)로 종결해 이후 실행을 막지 않는다. 창 안의
+  후보·시각 판독 불가 후보·다중 후보는 부재가 아니며 미확정을 유지한다.
 - 기존 매수 상한이 최우선 ask 진입을 막으면 호가, 마지막 체결가, 차단 사유를
   `blocked_by_buy_ceiling` 관측으로 기록한다. 주문 claim이나 일 한도를 소비하지 않는다.
 - 저널의 모든 호가·주문·응답·체결·취소 이벤트는 signal ID에 묶인다. 체결은 양성
