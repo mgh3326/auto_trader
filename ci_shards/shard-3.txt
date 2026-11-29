@@ -122,6 +122,7 @@ tests/scripts/b0x/test_owner_release_observation.py
 tests/scripts/b0x/us/test_alpaca_lab_mutation_seam.py
 tests/scripts/b0x/us/test_cycle.py
 tests/scripts/test_binance_demo_strategy_loop.py
+tests/scripts/test_binance_trend_income.py
 tests/scripts/test_binance_trend_ncp_playbook.py
 tests/scripts/test_binance_trend_tick_export.py
 tests/scripts/test_build_policy_table_out_dir.py
@@ -176,6 +177,7 @@ tests/services/brokers/binance/demo_scalping_exec/test_executor_reservation_race
 tests/services/brokers/binance/demo_strategy_loop/test_strategy.py
 tests/services/brokers/binance/futures_demo/test_cross_environment_leakage.py
 tests/services/brokers/binance/futures_demo/test_execution_client_get_order.py
+tests/services/brokers/binance/futures_demo/test_execution_client_income.py
 tests/services/brokers/binance/futures_demo/test_execution_client_position_mode.py
 tests/services/brokers/binance/futures_demo/test_execution_client_position_side.py
 tests/services/brokers/binance/futures_demo/test_execution_client_reduce_only.py
@@ -207,6 +209,11 @@ tests/services/brokers/binance/trend/test_static_boundary.py
 tests/services/brokers/binance/trend/test_strategy_sizing.py
 tests/services/brokers/binance/trend/test_truth_gate.py
 tests/services/brokers/binance/trend/test_wire_contract.py
+tests/services/brokers/binance/usdm_income/test_attribution.py
+tests/services/brokers/binance/usdm_income/test_collector.py
+tests/services/brokers/binance/usdm_income/test_db.py
+tests/services/brokers/binance/usdm_income/test_migration_shape.py
+tests/services/brokers/binance/usdm_income/test_store.py
 tests/services/brokers/kis/test_circuit_breaker.py
 tests/services/brokers/kis/test_live_order_expiry_krx_after.py
 tests/services/brokers/kis/test_live_shadow_witness.py
