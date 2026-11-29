@@ -104,6 +104,10 @@ ALLOWED_LEGACY_FILES: frozenset[str] = frozenset(
         "app/services/mock_strategy/crypto_orders.py",
         "app/services/mock_strategy/crypto_runner.py",
         "app/services/mock_strategy/crypto_signals.py",
+        # hk 7314 — mock_signal_fanout stores the closed Binance demo route
+        # labels and reads their existing batch orders; it defines no HTTP/WS
+        # client, signing, credential or endpoint behavior.
+        "app/services/mock_signal_fanout.py",
         # hk 5910 — recorder.py is the sole writer of review.mock_strategy_orders
         # and only names the "binance_spot_demo" venue for the -2013 absence
         # closure (decision/2026-11-21/at-binance-demo-not-found). Pure ledger
