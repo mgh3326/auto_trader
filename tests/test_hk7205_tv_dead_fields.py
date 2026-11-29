@@ -8,6 +8,7 @@ report an all-null partition as a data gap instead of an empty success.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 from pathlib import Path
@@ -402,12 +403,15 @@ async def test_kr_live_dividend_percent_gates_against_ratio_threshold() -> None:
 
 
 @pytest.mark.asyncio
-async def test_coin_market_caps_are_converted_from_usd_to_krw() -> None:
-    """CoinScreener caps are USD; the crypto market_cap field is KRW (CoinGecko).
+async def test_coin_market_caps_stay_usd_and_read_no_fx() -> None:
+    """The coin fetch returns CoinScreener USD unchanged; FX is decided per surface.
 
-    Before the fix the USD value was returned unchanged, mixing currencies.
+    Round 2 converted here, so the persisted snapshot stored KRW while /invest
+    formats crypto market_cap as USD. The fetch must not read FX at all.
     """
-    usd_caps = pd.DataFrame({"name": ["BTCUSD"], "market_cap_calc": [1_000_000_000.0]})
+    usd_caps = pd.DataFrame(
+        {"name": ["BTCUSD"], "market_cap_calc": [1_190_000_000_000.0]}
+    )
 
     class _UsdCoinService:
         def __init__(self, timeout=None) -> None:
@@ -416,49 +420,20 @@ async def test_coin_market_caps_are_converted_from_usd_to_krw() -> None:
         async def query_coin_screener(self, **_kwargs):
             return usd_caps
 
-    async def _rate():
-        return SimpleNamespace(default_rate=1300.0)
+    async def _must_not_read_fx():
+        raise AssertionError("coin market-cap fetch must not read FX")
 
     with (
         patch.object(
             screening_crypto, "_import_tvscreener", return_value=_fake_crypto_module()
         ),
         patch.object(screening_crypto, "TvScreenerService", _UsdCoinService),
-        patch.object(screening_crypto, "get_usd_krw_rate_details", _rate),
+        patch.object(screening_crypto, "get_usd_krw_rate_details", _must_not_read_fx),
     ):
         caps, reason = await screening_crypto._fetch_coin_market_caps()
 
     assert reason is None
-    assert caps is not None
-    assert caps["BTC"] == pytest.approx(1_300_000_000_000.0)
-
-
-@pytest.mark.asyncio
-async def test_coin_market_caps_unavailable_without_a_usd_krw_rate() -> None:
-    """No live rate means no KRW cap; a USD number is never returned as market_cap."""
-    usd_caps = pd.DataFrame({"name": ["BTCUSD"], "market_cap_calc": [1_000_000_000.0]})
-
-    class _UsdCoinService:
-        def __init__(self, timeout=None) -> None:
-            pass
-
-        async def query_coin_screener(self, **_kwargs):
-            return usd_caps
-
-    async def _no_rate():
-        raise RuntimeError("fx down")
-
-    with (
-        patch.object(
-            screening_crypto, "_import_tvscreener", return_value=_fake_crypto_module()
-        ),
-        patch.object(screening_crypto, "TvScreenerService", _UsdCoinService),
-        patch.object(screening_crypto, "get_usd_krw_rate_details", _no_rate),
-    ):
-        caps, reason = await screening_crypto._fetch_coin_market_caps()
-
-    assert caps is None
-    assert reason == "coin_market_cap_fx_unavailable"
+    assert caps == {"BTC": pytest.approx(1_190_000_000_000.0)}
 
 
 @pytest.mark.asyncio
@@ -492,3 +467,140 @@ async def test_coin_frame_with_no_usable_cap_is_unavailable_not_absent() -> None
 
     assert caps is None
     assert reason == "coin_market_cap_unavailable"
+
+
+# --- review round 3 (hk 7217): snapshot stores USD, interactive returns KRW -----
+
+_BTC_CAP_USD = 1.19e12
+_RATE = 1400.0
+
+
+def _btc_crypto_row_frame() -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "symbol": ["UPBIT:BTCKRW"],
+            "name": ["BTCKRW"],
+            "description": ["Bitcoin"],
+            "price": [150_000_000.0],
+            "change_percent": [1.5],
+            "relative_strength_index_14": [45.5],
+            "average_directional_index_14": [25.3],
+            "volume_24h_in_usd": [156_000_000.0],
+            "exchange": ["UPBIT"],
+        }
+    )
+
+
+def _upbit_io_patches(rate_fn):
+    """Patch only the network/DB edges of the crypto screen; the conversion stays real."""
+    from unittest.mock import AsyncMock
+
+    from tests._mcp_tooling_support import DeclaredMarketEventStates
+
+    return [
+        patch.object(
+            screening_crypto.upbit_service,
+            "fetch_multiple_tickers",
+            new=AsyncMock(return_value=[]),
+        ),
+        patch.object(
+            screening_crypto,
+            "get_upbit_market_display_names",
+            new=AsyncMock(return_value={}),
+        ),
+        patch.object(
+            screening_crypto,
+            "get_upbit_market_event_states",
+            new=AsyncMock(return_value=DeclaredMarketEventStates()),
+        ),
+        patch.object(screening_crypto, "get_usd_krw_rate_details", rate_fn),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_snapshot_path_persists_usd_market_cap_without_reading_fx() -> None:
+    """End to end: the snapshot row keeps CoinScreener USD 1.19e12; no FX is read."""
+    from unittest.mock import AsyncMock
+
+    async def _must_not_read_fx():
+        raise AssertionError("the snapshot path must not read FX")
+
+    coin_service = AsyncMock()
+    coin_service.query_crypto_screener.return_value = _btc_crypto_row_frame()
+    coin_service.query_coin_screener.return_value = pd.DataFrame(
+        {"name": ["BTCUSD"], "market_cap_calc": [_BTC_CAP_USD]}
+    )
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(
+            patch.object(
+                screening_crypto,
+                "_import_tvscreener",
+                return_value=_fake_crypto_module(),
+            )
+        )
+        stack.enter_context(
+            patch.object(
+                screening_crypto, "TvScreenerService", return_value=coin_service
+            )
+        )
+        for patcher in _upbit_io_patches(_must_not_read_fx):
+            stack.enter_context(patcher)
+        payload = await screening_crypto._screen_crypto_via_tvscreener(
+            market="crypto",
+            asset_type=None,
+            category=None,
+            min_market_cap=None,
+            max_per=None,
+            min_dividend_yield=None,
+            max_rsi=None,
+            sort_by="trade_amount",
+            sort_order="desc",
+            limit=5,
+            pure_market_snapshot=True,
+        )
+
+    assert payload["results"][0]["market_cap"] == pytest.approx(1.19e12)
+
+
+async def _normalize_btc_interactive(rate_fn) -> dict:
+    """Interactive normalizer fed CoinScreener USD caps (the screen's own input)."""
+    with contextlib.ExitStack() as stack:
+        for patcher in _upbit_io_patches(rate_fn):
+            stack.enter_context(patcher)
+        return await screening_crypto._normalize_crypto_results(
+            _btc_crypto_row_frame(),
+            market="crypto",
+            max_rsi=None,
+            min_market_cap=None,
+            filters_applied={},
+            limit=5,
+            pure_market_snapshot=False,
+            coin_market_caps={"BTC": _BTC_CAP_USD},
+            coin_market_cap_reason=None,
+        )
+
+
+@pytest.mark.asyncio
+async def test_interactive_path_converts_usd_market_cap_to_krw_at_live_rate() -> None:
+    """Interactive market_cap is KRW: USD 1.19e12 * 1400 = 1.666e15."""
+
+    async def _rate():
+        return SimpleNamespace(default_rate=_RATE)
+
+    payload = await _normalize_btc_interactive(_rate)
+
+    assert payload["results"][0]["market_cap"] == pytest.approx(1.666e15)
+
+
+@pytest.mark.asyncio
+async def test_interactive_path_without_rate_is_null_with_fx_reason_not_usd() -> None:
+    """No live rate on the interactive path: null + reason, never the USD number."""
+
+    async def _no_rate():
+        raise RuntimeError("fx down")
+
+    payload = await _normalize_btc_interactive(_no_rate)
+
+    row = payload["results"][0]
+    assert row["market_cap"] is None
+    assert row["market_cap_reason"] == "coin_market_cap_fx_unavailable"

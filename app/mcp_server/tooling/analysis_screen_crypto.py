@@ -196,7 +196,9 @@ def _append_coingecko_warning(
         warnings.append("CoinGecko market-cap refresh failed; stale cache was used.")
         return
     warnings.append(
-        "CoinGecko market-cap data unavailable; market_cap fields remain null."
+        "CoinGecko KRW market-cap data unavailable; market_cap uses the TradingView "
+        "coin cap (converted to KRW) where present, otherwise stays null with "
+        "market_cap_reason."
     )
 
 
