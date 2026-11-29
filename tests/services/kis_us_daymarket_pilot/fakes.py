@@ -128,6 +128,7 @@ class FakeBroker:
     states: dict[str, list[OrderState | None]] = field(default_factory=dict)
     average: Decimal | None = Decimal("170")
     usd: Decimal | None = Decimal("1000")
+    held: Decimal | Exception = Decimal(0)
     sent: list[dict[str, Any]] = field(default_factory=list)
     cancels: list[dict[str, Any]] = field(default_factory=list)
     ledger: list[dict[str, Any]] = field(default_factory=list)
@@ -170,6 +171,11 @@ class FakeBroker:
 
     async def usd_orderable(self) -> Decimal | None:
         return self.usd
+
+    async def held_quantity(self, symbol: str) -> Decimal:
+        if isinstance(self.held, Exception):
+            raise self.held
+        return self.held
 
     async def record_ledger(self, **kwargs: Any) -> int:
         self.ledger.append(kwargs)

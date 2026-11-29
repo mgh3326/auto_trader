@@ -58,7 +58,7 @@ async def test_dry_run_never_touches_broker_or_journal(monkeypatch):
         window_loader=window_loader,
     )
     assert result["mode"] == "dry_run"
-    assert result["accepts_new_order"] is True
+    assert result["accepts_entry"] is True
     assert storage.rows == []
 
 
@@ -147,7 +147,8 @@ async def test_unfilled_buy_is_cancelled_before_the_window_closes(gate_on):
     assert result["status"] == "entry_not_filled"
     assert broker.cancels == [{"order_no": "0000000001", "symbol": "NVDA"}]
     cancel_claim = next(e for e in storage.rows if e.kind == "cancel_claim")
-    assert WINDOW.cancel_cutoff <= cancel_claim.at < WINDOW.closes
+    # An entry is cancelled while its exit could still be sent.
+    assert WINDOW.entry_cancel_cutoff <= cancel_claim.at < WINDOW.new_order_cutoff
     assert [kind for _, kind in _kinds(storage)][-1] == "cancelled"
     assert len(broker.sent) == 1
 
@@ -155,7 +156,7 @@ async def test_unfilled_buy_is_cancelled_before_the_window_closes(gate_on):
 @pytest.mark.asyncio
 async def test_loss_sell_guard_blocks_exit_and_reports_the_carried_share(gate_on):
     journal, storage = memory_journal()
-    clock = Clock(WINDOW.new_order_cutoff - timedelta(minutes=1))
+    clock = Clock(WINDOW.entry_cutoff - timedelta(minutes=1))
     broker = FakeBroker(
         states={"0000000001": [filled_state("181.15")]},
         average=Decimal("181.15"),  # ask 181.25 < 181.15 * 1.01
@@ -247,3 +248,76 @@ async def test_readiness_only_reads(monkeypatch):
     assert report["usd_orderable"] == "1000"
     assert report["quotes"]["NVDA"]["bid"] == "181.15"
     assert broker.sent == [] and broker.cancels == []
+
+
+@pytest.mark.asyncio
+async def test_entry_fill_before_its_cancel_cutoff_still_gets_an_exit(gate_on):
+    """Finding 3: a buy filling just before its own cancel still exits."""
+    journal, storage = memory_journal()
+    clock = Clock(WINDOW.entry_cutoff - timedelta(minutes=1))
+    broker = FakeBroker(states={"0000000001": [open_state()]})
+
+    async def sleep(seconds):
+        await clock.sleep(seconds)
+        if clock.now >= WINDOW.entry_cancel_cutoff - timedelta(seconds=10):
+            broker.states["0000000001"] = [filled_state("181.15")]
+            broker.states["0000000002"] = [filled_state("181.25", side="sell")]
+
+    broker.clock = clock
+    result = await runner.run_once(
+        journal,
+        symbol="NVDA",
+        confirm=True,
+        broker=broker,
+        clock=clock,
+        sleep=sleep,
+        window_loader=window_loader,
+    )
+    assert result["status"] == "round_complete"
+    assert [s["side"] for s in broker.sent] == ["buy", "sell"]
+    assert broker.cancels == []
+
+
+@pytest.mark.asyncio
+async def test_entry_needs_a_flat_account_position(gate_on):
+    """Finding 2: an account-wide average different from the entry is refused."""
+    journal, storage = memory_journal()
+    broker = FakeBroker(held=Decimal(3))
+    result = await _run(journal, broker, Clock(START))
+    assert result == {"status": "symbol_already_held"}
+    unreadable = FakeBroker(held=RuntimeError("read failed"))
+    result = await _run(journal, unreadable, Clock(START))
+    assert result["status"] == "holdings_unreadable"
+    assert broker.sent == [] and unreadable.sent == [] and storage.rows == []
+
+
+@pytest.mark.asyncio
+async def test_exit_is_never_sent_below_the_pilot_entry(gate_on):
+    """Finding 2: the guard alone (low account average) would allow this ask."""
+    journal, storage = memory_journal()
+    clock = Clock(WINDOW.entry_cutoff - timedelta(minutes=1))
+    broker = FakeBroker(
+        books=[book(), book(bid="181.00", ask="181.10", last="181.05")],
+        states={"0000000001": [filled_state("181.15")]},
+        average=Decimal("100"),
+    )
+    result = await _run(journal, broker, clock)
+    assert result["status"] == "position_carried"
+    assert result["detail"] == "exit_below_entry"
+    assert [s["side"] for s in broker.sent] == ["buy"]
+    assert storage.rows[-1].kind == "position_report"
+
+
+@pytest.mark.asyncio
+async def test_unusable_exit_book_reports_the_carried_share(gate_on):
+    """Finding 5: an exit quote above the cap is reported, not raised."""
+    journal, storage = memory_journal()
+    clock = Clock(WINDOW.entry_cutoff - timedelta(minutes=1))
+    broker = FakeBroker(
+        books=[book(), book(bid="301.00", ask="301.10", last="301.05")],
+        states={"0000000001": [filled_state("181.15")]},
+    )
+    result = await _run(journal, broker, clock)
+    assert result["status"] == "position_carried"
+    assert result["detail"] == "exit_book_unusable"
+    assert storage.rows[-1].kind == "position_report"

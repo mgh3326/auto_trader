@@ -45,6 +45,9 @@ from app.services.kis_us_daymarket_pilot.session import (
 logger = logging.getLogger(__name__)
 
 POLL_SECONDS = 10
+_WAITABLE_EXIT_BLOCKS = frozenset(
+    {"blocked_by_loss_sell_guard", "exit_below_entry", "exit_book_unusable"}
+)
 WindowLoader = Callable[[datetime], Awaitable[DayMarketWindow | None]]
 _FILL_TERMINAL = frozenset({"filled"})
 _NO_FILL_TERMINAL = frozenset({"cancelled", "expired", "rejected"})
@@ -85,6 +88,8 @@ def _window_payload(window: DayMarketWindow | None) -> dict[str, Any] | None:
         "opens": window.opens.isoformat(),
         "closes": window.closes.isoformat(),
         "new_order_cutoff": window.new_order_cutoff.isoformat(),
+        "entry_cutoff": window.entry_cutoff.isoformat(),
+        "entry_cancel_cutoff": window.entry_cancel_cutoff.isoformat(),
         "cancel_cutoff": window.cancel_cutoff.isoformat(),
     }
 
@@ -136,7 +141,7 @@ async def readiness(
         "account_ref_present": len(broker.account_reference()) == 64,
         "window": _window_payload(window),
         "in_window": window is not None and window.contains(now),
-        "accepts_new_order": window is not None and window.accepts_new_order(now),
+        "accepts_entry": window is not None and window.accepts_entry(now),
         "usd_orderable": None,
         "quotes": {},
     }
@@ -220,7 +225,14 @@ class _Round:
                 signal, kind, now, {"broker_status": state.status}
             )
             return kind
-        if now >= self.window.cancel_cutoff and "cancel_claim" not in kinds:
+        # An entry is cancelled early enough that a fill still leaves time to
+        # send its exit; an exit is cancelled before the window closes.
+        cutoff = (
+            self.window.entry_cancel_cutoff
+            if order["side"] == "buy"
+            else self.window.cancel_cutoff
+        )
+        if now >= cutoff and "cancel_claim" not in kinds:
             return await self._cancel(claim, order_no)
         if now >= self.window.closes:
             return "unresolved_after_close"
@@ -316,7 +328,12 @@ class _Round:
         async def before_send() -> None:
             nonlocal claimed
             send_time = self.clock()
-            if not self.window.accepts_new_order(send_time):
+            open_for_side = (
+                self.window.accepts_entry(send_time)
+                if side == "buy"
+                else self.window.accepts_new_order(send_time)
+            )
+            if not open_for_side:
                 raise PermissionError("P6 new-order window closed before dispatch")
             if os.environ.get(GATE) != "true":
                 raise PermissionError("P6 gate turned off before dispatch")
@@ -406,7 +423,7 @@ async def run_once(
             "entry": "limit_at_best_bid",
             "exit": "limit_at_best_ask",
             "window": _window_payload(window),
-            "accepts_new_order": window is not None and window.accepts_new_order(now),
+            "accepts_entry": window is not None and window.accepts_entry(now),
         }
     if os.environ.get(GATE) != "true":
         raise PermissionError("P6 live gate must be exactly true")
@@ -451,12 +468,23 @@ async def run_once(
             if snapshot.killed or not window.accepts_new_order(now):
                 await state.report_position(snapshot, "exit_window_closed_or_killed")
                 return {"status": "position_carried", "signal_id": position.signal_id}
-            book = await broker.book(position.symbol, position.exchange)
-            _, ask = usable_book(book)
-            blocked = await _loss_sell_block(broker, position.symbol, ask, book)
-            if blocked == "blocked_by_loss_sell_guard":
-                # The unchanged guard decides; wait for a permitted best ask
-                # until the new-order cutoff, then report the carried share.
+            book: DaytimeBook | None = None
+            ask = Decimal(0)
+            try:
+                book = await broker.book(position.symbol, position.exchange)
+                _, ask = usable_book(book)
+            except Exception as exc:  # noqa: BLE001 - an unusable exit book
+                logger.warning("P6 exit book unusable: %s", type(exc).__name__)
+                book = None
+            if book is None:
+                blocked: str | None = "exit_book_unusable"
+            else:
+                blocked = await _loss_sell_block(
+                    broker, position.symbol, ask, book, position.entry_price
+                )
+            if blocked in _WAITABLE_EXIT_BLOCKS:
+                # Wait for a usable, permitted best ask until the exit cutoff,
+                # then report the carried share.
                 await sleep(POLL_SECONDS)
                 if window.accepts_new_order(clock()):
                     continue
@@ -485,9 +513,17 @@ async def run_once(
             snapshot.killed
             or snapshot.daily_loss_limit_reached
             or now.astimezone(KST).date() > ENDS
-            or not window.accepts_new_order(now)
+            or not window.accepts_entry(now)
         ):
             return {"status": "new_order_blocked"}
+        try:
+            held = await broker.held_quantity(symbol)
+        except Exception as exc:  # noqa: BLE001 - unknown holdings refuse entry
+            return {"status": "holdings_unreadable", "error_type": type(exc).__name__}
+        if held != 0:
+            # The loss-sell guard reads the account-wide average; entering only
+            # from zero keeps that average equal to the pilot's entry price.
+            return {"status": "symbol_already_held"}
         exchange = await broker.exchange(symbol)
         book = await broker.book(symbol, exchange)
         bid, _ = usable_book(book)
@@ -504,10 +540,21 @@ async def run_once(
 
 
 async def _loss_sell_block(
-    broker: PilotBroker, symbol: str, price: Decimal, book: DaytimeBook
+    broker: PilotBroker,
+    symbol: str,
+    price: Decimal,
+    book: DaytimeBook,
+    entry_price: Decimal,
 ) -> str | None:
-    """Apply the unchanged limit-sell guard (avg*1.01 floor, marketable band)."""
+    """Apply the unchanged limit-sell guard (avg*1.01 floor, marketable band).
+
+    The exit is also never sent below the pilot's own entry fill, so a round
+    trip cannot realize more than its two legs' costs (the daily loss bound).
+    """
     from app.mcp_server.tooling.order_validation import evaluate_sell_price_guards
+
+    if price < entry_price:
+        return "exit_below_entry"
 
     average = await broker.average_price(symbol)
     if average is None:

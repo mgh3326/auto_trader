@@ -1647,8 +1647,10 @@ account per native route.
   허용한다. 비용은 다리당 0.25 %, 매도 규제 수수료 0.01 %(최소 0.02 USD), 1틱 0.01 USD를
   센트 단위 올림으로 예약하고 브로커가 보고한 수수료와 큰 값을 쓴다.
 - **세션 창**: Toss US 달력의 `dayMarket` 창과 같은 KST 날짜의 10:00–17:30의 교집합이다.
-  달력을 읽지 못하거나 교집합이 없으면 주문하지 않는다. 신규 주문은 창 종료 15분 전, 미체결
-  취소는 창 종료 5분 전부터 보낸다. 창이 닫힌 뒤에는 취소도 보내지 않는다.
+  달력을 읽지 못하거나 교집합이 없으면 주문하지 않는다. 진입 매수는 창 종료 30분 전까지만
+  보내고 미체결 진입은 종료 20분 전에 취소해, 체결된 진입이 청산을 보낼 시간을 남긴다.
+  청산 매도는 종료 15분 전까지 보내고 미체결 청산은 종료 5분 전부터 취소한다. 창이 닫힌
+  뒤에는 취소도 보내지 않는다.
 - **KIS 표면** (`app/services/brokers/kis/overseas_daytime.py`, 공식 샘플
   https://github.com/koreainvestment/open-trading-api `examples_llm/overseas_stock/`
   `daytime_order`·`daytime_order_rvsecncl`·`inquire_asking_price`): 주문
@@ -1659,9 +1661,14 @@ account per native route.
   요청 전에 거부한다. 호스트 allowlist는 바뀌지 않았다. 송신은 재시도 없이 한 번이다.
   `rt_cd="0"`과 주문번호가 있어야 accepted, 송신 경계가 미생성을 증명할 때만 rejected, 그 밖은
   unknown이다.
-- **한 라운드**: 최우선 매수호가로 1주 지정가 매수, 체결되면 최우선 매도호가로 1주 지정가
-  매도한다. 매도는 기존 `evaluate_sell_price_guards`(평단×1.01 하한·시장성 띠)를 그대로
-  통과해야 하며, 막히면 신규 주문 마감까지 다시 읽고 그래도 막히면 보내지 않는다. 체결된
+- **한 라운드**: 계좌에 그 종목 보유가 0일 때만(조회 실패는 거부) 최우선 매수호가로 1주
+  지정가 매수하고, 체결되면 최우선 매도호가로 1주 지정가 매도한다. 그래서 손실매도 가드가
+  읽는 계좌 평단이 파일럿 진입가와 같다. USD 주문가능금액은 정규화된 미국 증거금 행의
+  `frcr_gnrl_ord_psbl_amt`이며 0·누락·모호한 행은 미확인으로 주문하지 않는다. 매도는 기존
+  `evaluate_sell_price_guards`(평단×1.01 하한·시장성 띠)를 그대로 통과하고 파일럿 진입가 미만으로는
+  보내지 않으며(라운드 손실을 두 다리 비용으로 묶는다), 가드·진입가·호가 불가로 막히면 청산
+  마감까지 다시 읽고 그래도 막히면 보내지 않는다. 매도는 기존 보호 수량 lease를 송신 동안 잡고
+  `release_live_sell_lease_preserving_outcome`으로 풀어 송신 결과를 보존한다. 체결된
   진입을 청산하지 못하면 숨기지 않고 `position_report` 이벤트와 `position_carried`(종료 코드 2)로
   보고한다. 미체결 주문은 창 종료 전에 취소한다.
 - **저널** (`review.kis_us_daymarket_pilot_events`, 마이그레이션

@@ -22,8 +22,12 @@ ENDS = date(2026, 12, 31)
 # Hard KST bound intersected with the Toss US calendar dayMarket window.
 HARD_OPEN_KST = time(10, 0)
 HARD_CLOSE_KST = time(17, 30)
-# No new order in the last 15 minutes; cancels go out at least 5 minutes before
-# the window closes so nothing rests into the day-market close.
+# Entry buys stop 30 minutes before the window closes and an unfilled entry is
+# cancelled 20 minutes before it, so a filled entry always leaves time to send
+# its exit. Exit sells stop 15 minutes before; unfilled exits are cancelled at
+# least 5 minutes before the close so nothing rests into the day-market close.
+ENTRY_MARGIN = timedelta(minutes=30)
+ENTRY_CANCEL_MARGIN = timedelta(minutes=20)
 NEW_ORDER_MARGIN = timedelta(minutes=15)
 CANCEL_MARGIN = timedelta(minutes=5)
 EXCHANGES = frozenset({"NASD", "NYSE", "AMEX"})
@@ -111,8 +115,9 @@ def daily_loss_limit_reached(
 def worst_case_round_trip_loss(buy_price: Decimal) -> Decimal:
     """Bound for admitting a buy: costs of both legs at the buy price.
 
-    The sell side is never sent below the existing loss-sell guard, so the
-    realized loss of a round trip is bounded by its two legs' costs.
+    The pilot enters only when the account holds none of the symbol and never
+    sends its exit below the pilot's entry fill price, so the realized loss of
+    a round trip is bounded by its two legs' costs.
     """
     buy = reserve_leg_cost(side="buy", fill_price=buy_price)
     sell = reserve_leg_cost(side="sell", fill_price=buy_price)

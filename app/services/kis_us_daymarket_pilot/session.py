@@ -15,6 +15,8 @@ from app.services.brokers.toss.market_calendar import (
 )
 from app.services.kis_us_daymarket_pilot.limits import (
     CANCEL_MARGIN,
+    ENTRY_CANCEL_MARGIN,
+    ENTRY_MARGIN,
     HARD_CLOSE_KST,
     HARD_OPEN_KST,
     NEW_ORDER_MARGIN,
@@ -27,6 +29,17 @@ KST = timezone(timedelta(hours=9))
 class DayMarketWindow:
     opens: datetime
     closes: datetime
+
+    @property
+    def entry_cutoff(self) -> datetime:
+        return self.closes - ENTRY_MARGIN
+
+    @property
+    def entry_cancel_cutoff(self) -> datetime:
+        return self.closes - ENTRY_CANCEL_MARGIN
+
+    def accepts_entry(self, moment: datetime) -> bool:
+        return self.opens <= moment.astimezone(KST) < self.entry_cutoff
 
     @property
     def new_order_cutoff(self) -> datetime:

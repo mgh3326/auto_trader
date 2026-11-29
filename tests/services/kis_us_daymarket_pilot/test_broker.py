@@ -29,6 +29,7 @@ class FakeClient:
         self.rows = rows or []
         self.error = error
         self.posts = []
+        self.margin = []
 
     async def _ensure_token(self):
         return None
@@ -43,6 +44,10 @@ class FakeClient:
         kwargs["send_outcome"].mark_http_response(200)
         return FIXTURE["order_accepted"]
 
+    async def inquire_overseas_margin(self, is_mock=False):
+        assert is_mock is False
+        return self.margin
+
     async def inquire_daily_order_overseas(self, **kwargs):
         if self.error:
             raise self.error
@@ -52,15 +57,18 @@ class FakeClient:
 class Lease:
     active = True
 
-    def __init__(self, allowed):
+    def __init__(self, allowed, release_error=None):
         self.allowed = allowed
         self.released = False
+        self.release_error = release_error
 
     async def evaluate(self, **kwargs):
         return SimpleNamespace(allowed=self.allowed)
 
     async def release(self):
         self.released = True
+        if self.release_error is not None:
+            raise self.release_error
 
 
 @pytest.fixture
@@ -68,7 +76,9 @@ def lease(monkeypatch):
     holder = {}
 
     async def prepare(**kwargs):
-        holder["lease"] = Lease(holder.get("allowed", True))
+        holder["lease"] = Lease(
+            holder.get("allowed", True), holder.get("release_error")
+        )
         return holder["lease"]
 
     async def holdings(symbol):
@@ -208,3 +218,76 @@ def test_mock_client_is_refused():
 def test_account_reference_is_a_keyed_digest():
     ref = KisDaymarketBroker(FakeClient()).account_reference()
     assert len(ref) == 64 and "12345678" not in ref
+
+
+def _normalized_margin_row(**overrides):
+    # Shape returned by AccountClient.inquire_overseas_margin (account.py:783).
+    row = {
+        "natn_name": "미국",
+        "crcy_cd": "USD",
+        "frcr_dncl_amt1": 1500.0,
+        "frcr_ord_psbl_amt1": 0.0,
+        "frcr_gnrl_ord_psbl_amt": 1234.5,
+        "itgr_ord_psbl_amt": 0.0,
+        "frcr_buy_amt_smtl": 0.0,
+        "tot_evlu_pfls_amt": 0.0,
+        "ovrs_tot_pfls": 0.0,
+    }
+    return row | overrides
+
+
+@pytest.mark.asyncio
+async def test_usd_orderable_reads_the_normalized_general_amount():
+    """Finding 1: the normalized margin rows carry frcr_gnrl_ord_psbl_amt."""
+    client = FakeClient()
+    client.margin = [
+        _normalized_margin_row(natn_name="홍콩", crcy_cd="HKD"),
+        _normalized_margin_row(),
+    ]
+    assert await KisDaymarketBroker(client).usd_orderable() == Decimal("1234.5")
+
+
+@pytest.mark.asyncio
+async def test_usd_orderable_zero_or_ambiguous_is_unknown():
+    client = FakeClient()
+    client.margin = [_normalized_margin_row(frcr_gnrl_ord_psbl_amt=0.0)]
+    assert await KisDaymarketBroker(client).usd_orderable() is None
+    client.margin = [_normalized_margin_row(), _normalized_margin_row()]
+    assert await KisDaymarketBroker(client).usd_orderable() is None
+
+
+@pytest.mark.asyncio
+async def test_verified_lease_cleanup_error_keeps_the_accepted_sell(lease):
+    """Finding 4: a verified post-send cleanup error must not lose the ACK."""
+    from app.services.protected_quantity_service import (
+        VerifiedLiveSellLeaseCleanupError,
+    )
+
+    lease["release_error"] = VerifiedLiveSellLeaseCleanupError(
+        RuntimeError("close"), close_completed=True
+    )
+    client = FakeClient()
+    attempt = await KisDaymarketBroker(client).submit(
+        side="sell",
+        symbol="NVDA",
+        exchange="NASD",
+        price=Decimal("181.25"),
+        before_send=_noop,
+    )
+    assert attempt.status == "accepted"
+    assert attempt.result.order_no == "0000004336"
+    assert lease["lease"].released
+
+
+@pytest.mark.asyncio
+async def test_held_quantity_reads_total_and_zero_when_absent(monkeypatch):
+    async def none(symbol):
+        return None
+
+    async def three(symbol):
+        return {"total_quantity": 3.0}
+
+    monkeypatch.setattr(broker_mod, "_holdings", none)
+    assert await KisDaymarketBroker(FakeClient()).held_quantity("NVDA") == 0
+    monkeypatch.setattr(broker_mod, "_holdings", three)
+    assert await KisDaymarketBroker(FakeClient()).held_quantity("NVDA") == 3

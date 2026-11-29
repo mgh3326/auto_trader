@@ -34,6 +34,7 @@ from app.services.kis_us_daymarket_pilot.session import KST
 logger = logging.getLogger(__name__)
 
 STRATEGY = "kis_us_daymarket_pilot_p6"
+US_NATION_NAMES = frozenset({"미국", "US", "USA"})
 BeforeSend = Callable[[], Awaitable[None]]
 
 
@@ -79,6 +80,8 @@ class PilotBroker(Protocol):
     ) -> OrderState | None: ...
 
     async def average_price(self, symbol: str) -> Decimal | None: ...
+
+    async def held_quantity(self, symbol: str) -> Decimal: ...
 
     async def usd_orderable(self) -> Decimal | None: ...
 
@@ -168,6 +171,7 @@ class KisDaymarketBroker:
         from app.services.protected_quantity_service import (
             ProtectionStateUnavailable,
             prepare_live_sell_lease,
+            release_live_sell_lease_preserving_outcome,
         )
 
         lease = None
@@ -179,6 +183,7 @@ class KisDaymarketBroker:
                 )
             except ProtectionStateUnavailable:
                 return SendAttempt("rejected", None, "ProtectionStateUnavailable")
+        attempt: SendAttempt | None = None
         try:
             if lease is not None and lease.active:
                 holdings = await _holdings(symbol)
@@ -208,11 +213,18 @@ class KisDaymarketBroker:
                     outcome=outcome,
                 )
             except Exception as exc:  # noqa: BLE001 - classified by the boundary
-                return _attempt_from_exception(outcome, exc)
-            return SendAttempt(result.status, result)
+                attempt = _attempt_from_exception(outcome, exc)
+            else:
+                attempt = SendAttempt(result.status, result)
+            return attempt
         finally:
-            if lease is not None:
-                await lease.release()
+            # A verified cleanup error after the broker answered must not
+            # replace the established send result (same helper as G1 sells).
+            await release_live_sell_lease_preserving_outcome(
+                lease,
+                operation="kis_us_daymarket_p6_sell",
+                broker_response_observed=attempt is not None,
+            )
 
     async def cancel(
         self, *, order_no: str, symbol: str, exchange: str, before_send: BeforeSend
@@ -260,14 +272,35 @@ class KisDaymarketBroker:
         price = _decimal(holdings.get("avg_price"))
         return price if price is not None and price > 0 else None
 
+    async def held_quantity(self, symbol: str) -> Decimal:
+        """Account-wide held quantity; a failed read raises (never zero)."""
+        holdings = await _holdings(symbol)
+        if holdings is None:
+            return Decimal(0)
+        quantity = _decimal(holdings.get("total_quantity"))
+        if quantity is None or quantity < 0:
+            raise RuntimeError("holdings quantity is unreadable")
+        return quantity
+
     async def usd_orderable(self) -> Decimal | None:
+        """USD general orderable amount from the normalized US margin row.
+
+        ``inquire_overseas_margin`` normalizes rows and turns a missing field
+        into 0.0, so a non-positive value is unknown, never proven zero cash.
+        ``frcr_gnrl_ord_psbl_amt`` is the field the rest of the repo reads
+        (ROB-374); the field-1 amount can be 0 while buying power exists.
+        """
         rows = await self._client.inquire_overseas_margin(is_mock=False)
-        for row in rows or []:
-            if str(row.get("crcy_cd") or "").strip().upper() == "USD":
-                value = _decimal(row.get("frcr_ord_psbl_amt"))
-                if value is not None:
-                    return value
-        return None
+        us_rows = [
+            row
+            for row in rows or []
+            if str(row.get("crcy_cd") or "").strip().upper() == "USD"
+            and str(row.get("natn_name") or "").strip() in US_NATION_NAMES
+        ]
+        if len(us_rows) != 1:
+            return None
+        value = _decimal(us_rows[0].get("frcr_gnrl_ord_psbl_amt"))
+        return value if value is not None and value > 0 else None
 
     async def record_ledger(
         self,

@@ -387,7 +387,7 @@ def test_p6_day_market_sell_holds_the_protected_lease_before_its_send() -> None:
     submit = broker[broker.index("async def submit") : broker.index("async def cancel")]
     assert submit.index("prepare_live_sell_lease") < submit.index("place_limit")
     assert submit.index("lease.evaluate") < submit.index("place_limit")
-    assert "lease.release()" in submit
+    assert "release_live_sell_lease_preserving_outcome" in submit
 
 
 def test_c9_c10_dormant_us_surfaces_have_no_runtime_wiring() -> None:
