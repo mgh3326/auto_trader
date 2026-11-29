@@ -128,6 +128,7 @@ _POST_PARENT_TABLES: tuple[str, ...] = (
     "public.kr_credit_trades_daily",
     # hk 6586 KRX official daily table is migration-owned and also later than the parent.
     "public.krx_official_daily",
+    "public.krx_short_daily",
     # hk 6409 official-event backfill requests are later than the parent.
     "review.market_event_backfill_requests",
     "review.kis_us_inference_expiry_events",
@@ -334,6 +335,7 @@ async def scratch_database() -> AsyncIterator[str]:
                     "kr_market_investor_net",
                     "kr_market_deposit_credit",
                     "krx_official_daily",
+                    "krx_short_daily",
                 ):
                     for suffix in ("insert_only", "no_truncate"):
                         await connection.execute(

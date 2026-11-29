@@ -238,4 +238,4 @@ def test_alembic_has_one_head() -> None:
 
     script = ScriptDirectory.from_config(Config(str(REPO / "alembic.ini")))
     heads = script.get_heads()
-    assert heads == ["20261129_hk7303_squeeze_v4"], heads
+    assert heads == ["20261129_hk7302_krx_short"], heads
