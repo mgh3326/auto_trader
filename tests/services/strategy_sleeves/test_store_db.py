@@ -335,11 +335,12 @@ async def test_the_kiwoom_mock_kr_combination_is_accepted_and_no_other_kiwoom_on
         "equity_kr",
         "KRW",
     )
-    # The DB CHECK refuses what the vocabulary would also refuse: no US pair,
-    # no live Kiwoom account, no crypto.
+    # The DB CHECK refuses what the vocabulary would also refuse: no crossed
+    # account/market pair, no live Kiwoom account, no crypto. (hk 5421 added
+    # the US mock pair itself; it has its own test.)
     for account_mode, market, currency in (
         ("kiwoom_mock", "equity_us", "USD"),
-        ("kiwoom_mock_us", "equity_us", "USD"),
+        ("kiwoom_mock_us", "equity_kr", "KRW"),
         ("kiwoom_live", "equity_kr", "KRW"),
         ("kiwoom_mock", "crypto", "KRW"),
     ):

@@ -12,6 +12,7 @@
 - Telegram 알림 분리 + 자동승인 다이제스트 (ROB-1052)
 - Toss US 확장세션 승인 창 (#1116)
 - 전략 슬리브 — 실계좌 안의 전략별 예산·손실 한도 (ROB-1470)
+- Kiwoom 모의 한 계좌를 여러 전략이 나눠 쓰기 (hk 5421)
 - Kiwoom 모의 제안 집행 (hk 4732/4754 / 3797 T-P5/T-P8)
 
 ## 기준 원문 계약
@@ -334,7 +335,7 @@ wipe-edit 그대로). 만료는 승인 카드를 원 위치에서 편집하고, 
   `unmeasured`(0 으로 평균 금지).
   비교 기준선은 auto_trader 에 없어 `baseline=not_recorded`, D 는 비움. 통화별 합계만. 🔴 안전 상태(손실 한도·예산·정지)와
   통계 판정은 별개 필드이고 판정은 "통과"를 내지 않는다(`final_date_reached` = 사전등록 대비 채점 대상).
-- **키움 모의 조합 (hk 5637, 3795 T1m-b)**: sleeve 계좌 조합에 `kiwoom_mock`/`equity_kr` 하나를 모의 전용으로 더했다(DB CHECK `ck_strategy_sleeves_account_market`, `SLEEVE_ACCOUNT_MARKETS`, `create_sleeve` 검사, `LEDGER_IDENTITY["kiwoom_mock"] = ("kiwoom","mock")`, 마이그레이션 `20261120_hk5637_sleeve_kiwoom` — 추가형, 새 객체 없음, downgrade는 `kiwoom_mock` sleeve가 있으면 거부). 키움 US·실계좌·다른 모의 계좌 조합은 없고 live 조합·게이트는 불변이다. 사용액·손익은 T1m-a의 키움 체결 귀속(계좌·거래일·주문번호·rung 키)으로만 측정되고 모호하면 미측정이다.
+- **키움 모의 조합 (hk 5637, 3795 T1m-b)**: sleeve 계좌 조합에 `kiwoom_mock`/`equity_kr` 하나를 모의 전용으로 더했다(DB CHECK `ck_strategy_sleeves_account_market`, `SLEEVE_ACCOUNT_MARKETS`, `create_sleeve` 검사, `LEDGER_IDENTITY["kiwoom_mock"] = ("kiwoom","mock")`, 마이그레이션 `20261120_hk5637_sleeve_kiwoom` — 추가형, 새 객체 없음, downgrade는 `kiwoom_mock` sleeve가 있으면 거부). 키움 실계좌·다른 모의 계좌 조합은 없고 live 조합·게이트는 불변이다. 사용액·손익은 T1m-a의 키움 체결 귀속(계좌·거래일·주문번호·rung 키)으로만 측정되고 모호하면 미측정이다. hk 5421 이 같은 방식으로 `kiwoom_mock_us`/`equity_us` 조합을 더했다(마이그레이션 `20261129_hk5421_sleeve_kiwoom_us`, 추가형, 같은 마이그레이션이 `review.kiwoom_mock_sleeve_sends` 도 만든다, downgrade는 그 sleeve나 송신 기록이 있으면 거부, `LEDGER_IDENTITY["kiwoom_mock_us"] = ("kiwoom","mock")` — sleeve 통화 USD와 자기 계좌 place 행이 KR 체결을 걸러 낸다). US 체결은 아직 부킹되지 않으므로(hk 4754 `deferred_fill_booking`) US sleeve의 매도는 아래 공유 계좌 검사에서 보유 미증명으로 거부된다.
 - 직접 주문 도구는 슬리브를 받지 않는다(슬리브 주문은 제안 경로만). 스케줄러 연결 없음. ROB-1460 exit plan 연결은 #2266 머지 후 후속.
 
 ### 위임장 모델 — 조항·승인·활성화 프로필·분할 계획 (hk 3795 T1, hk 5528)
@@ -381,6 +382,22 @@ without blocking a commit; `blocking_data_gaps` records the required missing bar
 `CANARY_RULES`에 `at5852.upbit_krw_trend_shadow`(§4.1 추세)와 `at5852.upbit_krw_pullback_shadow`(§4.2 눌림목)를 추가했다. 둘 다 `crypto` 전용이다. 이 id는 팔의 계열 표지일 뿐이며 metric·horizon 문구는 참고용이다. 구속력 있는 사전등록(4필드)은 sleeve 버전마다 운영자가 정한다. 4885 live id와는 별개다. 팔 4개의 sleeve와 shadow 위임장 4개의 생성·확인 절차는 `docs/runbooks/upbit-krw-shadow-sleeves.md`이며 운영자가 미리보기 후 `--commit`으로 실행한다. 이 절차는 live 상태·live 위임장·주문·스케줄을 만들지 않는다. 테스트: `tests/services/strategy_sleeves/test_upbit_krw_shadow_rules.py`, `tests/scripts/test_upbit_krw_shadow_runbook.py`.
 
 4885 Upbit 롱 전용 TSMOM live sleeve 규칙 id는 `trend.upbit_long_tsmom_v1`이며 `crypto` 전용이다. primary metric(에피소드 결과 vs 현금)과 30세션 horizon은 참고 문구이고, 구속력 있는 사전등록은 sleeve 버전마다 운영자가 정한다.
+
+### Kiwoom 모의 한 계좌를 여러 전략이 나눠 쓰기 (hk 5421)
+
+운영자는 모의 계좌를 더 만들 수 없다(hk 5421 댓글 11-19). 그래서 키움 모의 계좌 하나(KR, 그리고 별도의 US 계좌)를 여러 전략이 함께 쓴다. 전략은 sleeve(ROB-1470)이고, 예산·주문·체결 귀속은 기존 sleeve 장부와 키움 귀속 사슬(신호 원장·`order_send_intents`·`kiwoom_mock_order_ledger`·hk 5529 체결 귀속)을 그대로 쓴다. 이 절이 더한 것은 송신 경계의 두 가지뿐이다. 순수 판정은 `app/services/strategy_sleeves/shared_account.py`, 배선은 `app/services/kiwoom_mock_place.py`.
+
+- **계좌 잠금**: 확정 place 는 신호 행을 커밋한 뒤, preflight(계좌 현금·보유 읽기)부터 공유 계좌 검사·예약·sleeve 송신 기록·POST·원장 행까지를 계좌별 advisory lock(`KiwoomMockPlaceRecorder.account_exclusive`, 키 `review.kiwoom_mock_account:<account_mode>`, 자기 세션의 트랜잭션 잠금) 아래에서 한다. 대기자는 `pg_try_advisory_xact_lock` 을 짧은 세션으로 시도하고 연결을 돌려준 뒤 백오프(0.05→0.5초)로 다시 시도하므로 대기 중 풀 연결을 잡지 않는다. 30초 안에 얻지 못하면 `account_lock_unavailable` 로 계좌를 읽기 전에 거부한다. 공유 상태(현금·보유·미체결)를 바꾸는 단계만 직렬화되고 귀속 해석·신호 기록은 잠금 밖이다. 다음 place 는 앞 주문이 반영된 현금을 읽으므로 두 전략의 동시 매수가 같은 현금을 함께 쓰지 못한다. 🔴 US 표면은 계좌 읽기가 없어(UsPlacePreflight) 잠금이 송신만 직렬화하고 현금은 브로커가 판정한다. 브로커 현금 읽기가 접수 직후 갱신된다는 것은 실측하지 않았다 [unverified].
+- 🔴 **sleeve 송신 기록 (`review.kiwoom_mock_sleeve_sends`)**: sleeve 주문은 예약 직후·POST 전에 잠금 아래에서 (계좌, sleeve, rung, `client_order_id`, 종목, 방향, 수량, 가격) 한 행을 자기 세션으로 커밋한다(insert-only, UPDATE·DELETE·TRUNCATE 는 모든 역할 거부, FK 없음 — 승인 트랜잭션이 rung 행을 잡고 있을 수 있다, `at_app` SELECT·INSERT). 기록에 실패하면 예약을 풀고 보내지 않는다(`sleeve_send_unrecorded`). 공유 계좌 검사는 sleeve 의 rung 상태 위에 각 송신의 자기 증거를 덮어쓴다: 같은 키의 place 원장 행 상태(accepted/pending→미체결, partial, filled, expired/cancelled→종결, rejected), 원장 행이 없고 예약이 남아 있으면 결과 불명, 원장 행도 예약도 없으면 미전송으로 풀린 것. 그래서 승인 트랜잭션이 rung 상태를 아직 커밋하지 않았거나 롤백한 송신, 원장에서 만료된 DAY 주문이 모두 커밋된 증거로 잰다. 키는 송신 기록과 rung 의 `idempotency_key` 두 곳에서 모은다.
+- **매도 수량은 자기 것만**: sleeve 가 붙은 매도는 그 sleeve 의 그 종목 귀속 보유(귀속 매수 − 귀속 매도) − 자기 미체결 매도 잔량을 넘지 못한다(`exit_exceeds_sleeve_quantity`). 지금 보내는 rung 은 미체결에서 뺀다. 같은 종목을 다른 sleeve 가 들고 있어도 그 수량에 닿지 않는다. sleeve 가 없는 매도는 계좌의 어느 sleeve 든 그 종목에 지분(보유·미체결·미증명)이 있으면 거부된다(`symbol_owned_by_sleeve`) — 계좌 보유만으로는 sleeve 밖 몫을 가를 수 없다. sleeve 가 하나도 없는 계좌·종목의 주문은 이전과 같다.
+- 🔴 **증명할 수 없으면 거부**: 그 종목에서 어느 sleeve 든 결과 불명 주문(`unverified`), 장부가 아직 부킹하지 않은 체결(rung 보고 수량 > 귀속 수량, 수량 없는 `filled`), rung 에 묶이지 않은 체결, `fill_unproven`, 매수보다 많은 매도가 있거나, sleeve 들의 보유 합이 preflight 가 읽은 브로커 보유보다 크면 그 종목의 모든 sleeve 매도를 `exit_attribution_unproven` 으로 거부한다. 추측하지 않으며, 이런 종목이 계속 필요하면 별도 계좌가 대안이다. sleeve 읽기가 실패하면 `shared_account_unreadable` 이다.
+- **US sleeve 매수 거부**: US 체결은 아직 부킹되지 않아(hk 4754) sleeve 가 팔 보유를 증명할 수 없으므로 `kiwoom_mock_us` 의 sleeve 매수는 `sleeve_exit_unsupported`(`reason=us_fills_not_booked`)로 거부한다. US 체결 부킹이 생기면 이 거부를 푼다.
+- **가상 예산**: sleeve 매수는 송신 직전에 다시 잰다 — sleeve 가 `live` 가 아니면 `sleeve_not_live`, 사용액(지금 rung 제외) + 이 주문 금액이 예산을 넘으면 `sleeve_budget_exceeded`, 사용액을 잴 수 없으면 `sleeve_used_unmeasured`. dispatch 게이트(카드 강등)는 그대로이고, 이 검사는 그 뒤 같은 sleeve 의 다른 주문이 나간 경우를 막는다. 정지된 sleeve 도 자기 보유는 팔 수 있다. 손실 한도 판정은 dispatch 게이트 몫이다(송신 시점에는 시세를 읽지 않는다).
+- **거부 모양**: 전부 예약·POST 전이다. 응답은 닫힌 `error_code`(위 이름들, `sleeve_send_unrecorded`·`sleeve_exit_unsupported` 포함)와 `shared_account` 상세, 이 호출이 만든 신호면 `status="not_submitted"`·`reconcile_required=false` 이고 신호 행은 `shared_account_refused`(`NOT_SENT_REASONS` 에 추가)로 닫힌다. 재생 신호는 기존 규칙대로 미전송을 주장하지 않는다. 제안 경로에서 `_adapt_kiwoom_submit_response` 는 이것을 rung 거절로 기록한다.
+- **sleeve rung 송신 키**: sleeve 가 붙은 키움 rung 은 송신 키와 correlation id 의 discriminator 로 `<rung_index>:r<rung id>` 를 쓴다(`sleeve_rung_discriminator`, 제안 경로 `_default_correlation_mint` 와 place 경로가 같은 값). 두 sleeve 가 같은 날 같은 주문을 내도 키가 갈린다. 이전 키(제안 안 rung 번호)의 예약이 남아 있으면 그 rung 은 이미 보냈을 수 있으므로 중복으로 거부한다(`kiwoom_mock_duplicate_order_intent`). sleeve 없는 주문의 키는 바뀌지 않았다.
+- **sleeve 전달**: 제안 경로만 sleeve 를 전한다(`_kiwoom_sleeve_kwargs`: 키움 모의 계좌이고 `sleeve_id` 가 있는 제안만 `sleeve_id`·`sleeve_rung_id` 를 넘긴다). MCP 직접 주문 도구는 sleeve 를 받지 않으므로 항상 sleeve 없는 주문이다. 미리보기(`dry_run`)는 잠금·sleeve 읽기를 하지 않는다.
+- **불변**: env 게이트·`confirm`·귀속 필수·KRX 전용(KR)·송신 예약·원장 writer·자동승인 어휘(키움은 계속 수동 승인 전용)는 바뀌지 않았다. 주문 경로·스케줄러·게이트 완화는 없다. 같은 신호를 여러 계좌로 나누는 기록은 hk 7314 몫이다.
+- **테스트**: `tests/services/strategy_sleeves/test_shared_account.py`(순수 판정: 같은 종목 두 전략, 교차 매도 거부, 미증명, 예산), `tests/services/test_kiwoom_mock_shared_account.py`(place 경로: 교차 매도 거부·sleeve 없는 매도 거부·동시 매수 현금 경합과 잠금 없는 대조군·잠금 실패·US·제안 어댑터), `test_shared_account_db.py`(CI: US 조합 CHECK, 계좌별 sleeve 읽기, 실제 advisory lock 직렬화, 송신 기록 insert-only).
 
 ### Kiwoom 모의 제안 집행 (hk 4732/4754 / 3797 T-P5/T-P8)
 
