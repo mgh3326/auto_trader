@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import date
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -77,6 +78,14 @@ def _matches(row, clause):
     return compare[clause.operator]()
 
 
+def is_calendar_day(value):
+    try:
+        date.fromisoformat(value)
+    except ValueError:
+        return False
+    return True
+
+
 class FakeSession:
     def __init__(self, orders):
         self.orders = orders
@@ -122,8 +131,14 @@ def run_reconcile(monkeypatch):
                 assert (account, trading_day) == ("12345678", day)
                 start = start_day or trading_day
                 session.history_reads.append((start, trading_day))
-                # The broker returns only the requested order dates.
-                return [row for row in history if start <= row["ord_dt"] <= day]
+                # The broker returns the requested order dates; a row whose date
+                # is not a calendar day passes through as it came.
+                return [
+                    row
+                    for row in history
+                    if not is_calendar_day(row["ord_dt"])
+                    or start <= row["ord_dt"] <= day
+                ]
 
             async def close(self):
                 pass
@@ -808,6 +823,27 @@ def test_a_named_other_contract_does_not_block_a_same_day_close(run_reconcile, p
     history.append(fill(9, "01", "100030", "729") | {"pdno": pdno})
     run_reconcile(orders, history, "--commit")
     assert orders[1].realized_pnl_krw == Decimal(-64000)
+
+
+# --- an order date that is not a calendar day (PR #2734 review) --------------------
+NOT_CALENDAR_DAYS = ["20261131", "20260229", "20261301", "00000000", "99999999"]
+
+
+@pytest.mark.parametrize("ord_dt", NOT_CALENDAR_DAYS)
+def test_a_fill_without_a_calendar_date_blocks_the_carried_close(run_reconcile, ord_dt):
+    opening, closing, history = carried(run_reconcile, opening_day=EARLIER)
+    history.append(fill(90, "01", "100000", "700", day=ord_dt))
+    session = run_reconcile([opening, closing], history, "--commit")
+    assert session.commits == 0
+    assert opening.realized_pnl_krw is None and closing.realized_pnl_krw is None
+
+
+@pytest.mark.parametrize("ord_dt", NOT_CALENDAR_DAYS)
+def test_a_fill_without_a_calendar_date_blocks_a_same_day_close(run_reconcile, ord_dt):
+    orders, history = round_trip()
+    history.append(fill(9, "01", "100030", "729", day=ord_dt))
+    run_reconcile(orders, history, "--commit")
+    assert orders[1].realized_pnl_krw is None
 
 
 # --- daily-loss gate after reconcile (hk 6752, comment 36250) ---------------------

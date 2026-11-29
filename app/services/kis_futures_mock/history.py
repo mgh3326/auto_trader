@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from datetime import date
 from decimal import Decimal
 from typing import Any
 
@@ -16,13 +17,26 @@ _NO_FILL_TERMINALS = {"취소완료": "cancelled", "만료": "expired"}
 _SHORT_CODE = re.compile(r"[0-9A-Z]{6,9}")
 
 
+def _is_calendar_day(value: str) -> bool:
+    try:
+        date.fromisoformat(value)
+    except ValueError:
+        return False
+    return True
+
+
 def futures_order_identity(
     trading_day: object, order_no: object
 ) -> tuple[str, str] | None:
-    """Return the exact KST-day/order identity when the broker number is readable."""
+    """Return the exact KST-day/order identity when both parts are readable.
+
+    An order date that is not a calendar day is unreadable: it can never be used
+    to put a row outside the days being proven.
+    """
     if (
         type(trading_day) is not str
         or re.fullmatch(r"[0-9]{8}", trading_day) is None
+        or not _is_calendar_day(trading_day)
         or type(order_no) is not str
     ):
         return None

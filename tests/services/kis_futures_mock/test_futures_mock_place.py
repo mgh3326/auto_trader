@@ -632,6 +632,22 @@ def test_a_malformed_result_code_is_never_a_rejection(rt_cd, msg_cd):
     assert h.recorder.rows[0][0] == "uncertain" and h.c.released == []
 
 
+@pytest.mark.parametrize("msg_cd", ["40240000", 40240000])
+def test_a_failure_that_carries_an_order_number_stays_uncertain(msg_cd):
+    # The answer contradicts itself: the order may exist, so it keeps holding the day.
+    response = {"rt_cd": "1", "msg_cd": msg_cd, "output": {"ODNO": "0000012345"}}
+    assert classify_response(response) == ("uncertain", None)
+    h = Harness(response=response)
+    assert place(h)["status"] == "uncertain" and h.c.sends == 1
+    assert h.recorder.rows[0][0] == "uncertain" and h.c.released == []
+
+
+@pytest.mark.parametrize("output", [{}, {"ODNO": ""}, {"ODNO": "  "}, None])
+def test_a_failure_without_a_usable_order_number_is_still_a_rejection(output):
+    response = {"rt_cd": "1", "msg_cd": "40240000", "output": output}
+    assert classify_response(response) == ("rejected", None)
+
+
 @pytest.mark.parametrize("rt_cd", ["1", "7"])
 def test_a_failure_result_code_with_a_message_code_is_a_rejection(rt_cd):
     response = {"rt_cd": rt_cd, "msg_cd": 40240000}

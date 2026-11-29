@@ -7,7 +7,7 @@ CI 전용(``integration``): 로컬에서 돌리지 않는다. 행은 테스트�
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 import pytest
@@ -49,8 +49,10 @@ validate_run_owned_database_url(engine.url)
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
 
 
-def _day() -> str:
-    return f"{uuid.uuid4().int % 90000000 + 10000000}"  # 시험용 가짜 거래일 (충돌 방지)
+def _day(offset: int = 0, *, seed: int | None = None) -> str:
+    """시험용 무작위 달력일 — 실제 거래일과 겹치지 않는 먼 미래 (충돌 방지)."""
+    seed = uuid.uuid4().int % 2_000_000 if seed is None else seed
+    return (date(2100, 1, 1) + timedelta(days=seed + offset)).strftime("%Y%m%d")
 
 
 def _facts(key: str, trading_day: str, **kw) -> OrderFacts:
@@ -404,8 +406,8 @@ async def test_reconciled_opening_stays_unverified_until_its_close_is_booked():
 
     The carried close then settles both days in one transaction.
     """
-    first = uuid.uuid4().int % 80000000 + 10000000
-    opened_on, closed_on = str(first), str(first + 1)
+    seed = uuid.uuid4().int % 2_000_000
+    opened_on, closed_on = _day(seed=seed), _day(1, seed=seed)
     # A contract of its own, so no other test's opening can be mistaken for ours.
     symbol = f"T{uuid.uuid4().hex[:10]}"
     contract = {"broker_symbol": symbol, "contract_symbol": f"{symbol}.2612"}
