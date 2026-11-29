@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import UTC, date, datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -10,7 +10,9 @@ import pytest
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.dialects.postgresql import asyncpg
 
+from app.services.invest_coverage_service import _calendar_surfaces
 from app.services.market_events import collection
+from app.services.market_events.freshness_service import MarketEventsFreshnessService
 from app.services.market_events.query_service import MarketEventsQueryService
 from app.services.market_events.taxonomy import CATEGORIES, OPT_IN_CATEGORIES
 from app.services.retro_v1 import retro_symbol_events as rse
@@ -192,3 +194,107 @@ async def test_spike_attribution_evidence_excludes_news_reaction() -> None:
     assert "FROM market_events" in sql
     assert "category <> ALL(CAST(:opt_in AS text[]))" in sql
     assert params["opt_in"] == ["news_reaction"]
+
+
+class _Anything:
+    """Answers every shape a reader reads from an execute result."""
+
+    def scalars(self) -> _Anything:
+        return self
+
+    def all(self) -> list[Any]:
+        return []
+
+    def scalar_one(self) -> int:
+        return 0
+
+    def one(self) -> SimpleNamespace:
+        return SimpleNamespace(
+            fresh=0,
+            stale=0,
+            latest_at=None,
+            latest_date=None,
+            partial=0,
+            excluded_pending=0,
+        )
+
+
+class _Recorder:
+    def __init__(self) -> None:
+        self.statements: list[str] = []
+
+    async def execute(self, statement: Any, params: Any = None) -> _Anything:
+        self.statements.append(_sql(statement))
+        return _Anything()
+
+
+_NOW = datetime(2026, 11, 20, 12, 0, tzinfo=UTC)
+_OPT_IN_CLAUSE = "category NOT IN ('news_reaction')"
+
+
+@pytest.mark.asyncio
+async def test_day_states_leave_news_reaction_partitions_out_by_default() -> None:
+    session = _Recorder()
+
+    await MarketEventsFreshnessService(session).get_per_day_states(DAY, DAY, now=_NOW)
+
+    (partitions,) = session.statements
+    assert _OPT_IN_CLAUSE in partitions
+
+
+@pytest.mark.asyncio
+async def test_day_states_see_news_reaction_for_an_explicit_request() -> None:
+    session = _Recorder()
+
+    await MarketEventsFreshnessService(session).get_per_day_states(
+        DAY, DAY, now=_NOW, include_opt_in=True
+    )
+
+    (partitions,) = session.statements
+    assert "NOT IN" not in partitions
+
+
+@pytest.mark.asyncio
+async def test_coverage_matrix_leaves_news_reaction_out_of_partitions_and_events() -> (
+    None
+):
+    session = _Recorder()
+
+    await MarketEventsFreshnessService(session).get_coverage_matrix(DAY, DAY, now=_NOW)
+
+    partitions, total_events = session.statements
+    assert _OPT_IN_CLAUSE in partitions
+    assert "market_events.category NOT IN ('news_reaction')" in total_events
+
+
+@pytest.mark.asyncio
+async def test_coverage_matrix_counts_news_reaction_for_an_explicit_request() -> None:
+    session = _Recorder()
+
+    await MarketEventsFreshnessService(session).get_coverage_matrix(
+        DAY, DAY, now=_NOW, include_opt_in=True
+    )
+
+    partitions, total_events = session.statements
+    assert "NOT IN" not in partitions
+    assert "NOT IN" not in total_events
+
+
+@pytest.mark.asyncio
+async def test_calendar_surface_leaves_news_reaction_partitions_out() -> None:
+    session = _Recorder()
+
+    await _calendar_surfaces(session, "us", DAY, _NOW)
+
+    (surface,) = session.statements
+    assert _OPT_IN_CLAUSE in surface
+
+
+@pytest.mark.asyncio
+async def test_calendar_surface_sees_news_reaction_for_an_explicit_request() -> None:
+    session = _Recorder()
+
+    await _calendar_surfaces(session, "us", DAY, _NOW, include_opt_in=True)
+
+    (surface,) = session.statements
+    assert "NOT IN" not in surface

@@ -128,6 +128,12 @@ class _Repo:
 
         return SimpleNamespace(status="pending")
 
+    async def find_partition(self, **_kwargs):
+        return None
+
+    async def delete_partition(self, _partition):
+        return None
+
     async def mark_partition_succeeded(self, _partition, *, event_count):
         return None
 
