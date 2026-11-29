@@ -29,7 +29,7 @@ from decimal import Decimal
 from typing import Any, Final
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import Numeric, and_, cast, func, or_, select, text
+from sqlalchemy import Numeric, and_, cast, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -1370,15 +1370,15 @@ class KiwoomMockPlaceRecorder:
         before anything is sent. Ending the session never raises: the order
         may already be at the broker, and an error here must not hide that.
         """
+        from app.services.strategy_sleeves.shared_account import (
+            acquire_shared_account_lock,
+        )
+
         key = account_lock_key(self._account_mode)
         async with self._session_factory() as db:
             try:
-                await db.execute(
-                    text(f"SET LOCAL lock_timeout = '{ACCOUNT_LOCK_TIMEOUT}'")
-                )
-                await db.execute(
-                    text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
-                    {"key": key},
+                await acquire_shared_account_lock(
+                    db, key=key, timeout=ACCOUNT_LOCK_TIMEOUT
                 )
             except Exception as exc:  # noqa: BLE001 - no lock, no send
                 await _quiet_rollback(db)

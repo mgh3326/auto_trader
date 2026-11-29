@@ -35,7 +35,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from enum import StrEnum
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.strategy_sleeves import StrategySleeve
@@ -274,6 +274,23 @@ def decide_shared_account_order(
                 },
             )
     return SharedAccountVerdict(True, None, details)
+
+
+async def acquire_shared_account_lock(
+    session: AsyncSession, *, key: str, timeout: str
+) -> None:
+    """Take the shared-account advisory lock for the rest of the transaction.
+
+    The wait is bounded by ``lock_timeout`` (a literal like ``"30s"``); the
+    caller turns any failure into a refusal before anything is sent.
+    """
+    if not timeout or not timeout[:-1].isdigit() or timeout[-1] not in "sm":
+        raise ValueError(f"invalid lock timeout {timeout!r}")
+    await session.execute(text(f"SET LOCAL lock_timeout = '{timeout}'"))
+    await session.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+        {"key": key},
+    )
 
 
 def needs_stakes(*, side: str, binding: SleeveBinding | None) -> bool:
