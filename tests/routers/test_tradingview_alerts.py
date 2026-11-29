@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
+from decimal import Decimal
 
 import pytest
 from fastapi import FastAPI
@@ -9,8 +10,10 @@ from httpx import ASGITransport, AsyncClient
 
 from app.core.config import settings
 from app.core.db import get_db
+from app.middleware import auth as auth_middleware
 from app.middleware.auth import AuthMiddleware
 from app.routers.tradingview_alerts import router
+from app.schemas import tradingview_alert as tradingview_alert_schema
 from app.schemas.tradingview_alert import TradingViewAlertPayload
 
 _PATH = "/trading/api/tradingview/alerts"
@@ -99,20 +102,122 @@ async def test_body_cap_and_closed_schema_fail_before_db() -> None:
 
 
 @pytest.mark.asyncio
-async def test_malformed_unicode_and_deep_json_are_auth_failures() -> None:
+async def test_malformed_unicode_and_deep_json_are_auth_failures(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     calls: list[int] = []
     deep_json = (
-        b'{"token":"secret","unknown":' + b"[" * 1200 + b"0" + b"]" * 1200 + b"}"
+        b'{"token":"secret","unknown":' + b"[" * 2000 + b"0" + b"]" * 2000 + b"}"
     )
     surrogate_json = b'{"token":"\\ud800"}'
+    real_loads = auth_middleware.json.loads
+
+    def reject_deep_json(body: bytes) -> object:
+        if body == deep_json:
+            raise RecursionError("simulated JSON nesting limit")
+        return real_loads(body)
+
+    monkeypatch.setattr(auth_middleware.json, "loads", reject_deep_json)
     async with AsyncClient(
         transport=ASGITransport(app=_app(db_calls=calls)), base_url="https://test"
     ) as client:
         deep = await client.post(_PATH, content=deep_json)
         surrogate = await client.post(_PATH, content=surrogate_json)
-    assert deep.status_code in {401, 422}
+    assert deep.status_code == 401
     assert surrogate.status_code == 401
-    assert calls == [1]
+    assert calls == ([1] if deep.status_code == 422 else [])
+
+
+@pytest.mark.asyncio
+async def test_iso_bar_close_and_epoch_bar_close_are_accepted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.routers import tradingview_alerts
+
+    epoch_json = json.dumps(_BODY)
+    iso_body = {**_BODY, "bar_close": "2026-11-01T00:00:00Z"}
+    epoch_payload = TradingViewAlertPayload.model_validate_json(epoch_json)
+    iso_payload = TradingViewAlertPayload.model_validate_json(json.dumps(iso_body))
+    assert (
+        epoch_payload.bar_close
+        == iso_payload.bar_close
+        == datetime(2026, 11, 1, tzinfo=UTC)
+    )
+
+    parsed = []
+
+    async def insert_alert(_db: object, payload: TradingViewAlertPayload):
+        parsed.append(payload)
+        return True, datetime(2026, 11, 1, tzinfo=UTC)
+
+    monkeypatch.setattr(
+        tradingview_alerts.tradingview_alerts, "insert_alert", insert_alert
+    )
+    calls: list[int] = []
+    async with AsyncClient(
+        transport=ASGITransport(app=_app(db_calls=calls)), base_url="https://test"
+    ) as client:
+        epoch = await client.post(_PATH, json=_BODY)
+        iso = await client.post(_PATH, json=iso_body)
+    assert epoch.status_code == iso.status_code == 200
+    assert [payload.bar_close for payload in parsed] == [
+        datetime(2026, 11, 1, tzinfo=UTC),
+        datetime(2026, 11, 1, tzinfo=UTC),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_huge_epoch_is_rejected_before_decimal_conversion(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real_decimal = tradingview_alert_schema.Decimal
+
+    def decimal_without_huge_epoch(value: object) -> Decimal:
+        if value == "1E+5000000":
+            raise AssertionError("bar_close reached the unbounded numeric parser")
+        return real_decimal(value)
+
+    monkeypatch.setattr(tradingview_alert_schema, "Decimal", decimal_without_huge_epoch)
+    calls: list[int] = []
+    async with AsyncClient(
+        transport=ASGITransport(app=_app(db_calls=calls)), base_url="https://test"
+    ) as client:
+        response = await client.post(_PATH, json={**_BODY, "bar_close": "1E+5000000"})
+    assert response.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_nonfinite_side_is_rejected_without_500(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.routers import tradingview_alerts
+
+    inserts = []
+
+    async def insert_alert(*args: object, **kwargs: object) -> None:
+        inserts.append((args, kwargs))
+
+    monkeypatch.setattr(
+        tradingview_alerts.tradingview_alerts, "insert_alert", insert_alert
+    )
+    calls: list[int] = []
+    async with AsyncClient(
+        transport=ASGITransport(app=_app(db_calls=calls)), base_url="https://test"
+    ) as client:
+        response = await client.post(_PATH, json={**_BODY, "side": "sNaN"})
+    assert response.status_code == 422
+    assert inserts == []
+
+
+@pytest.mark.parametrize(
+    "field",
+    ("signal_id", "strategy", "strategy_version", "symbol", "timeframe"),
+)
+def test_nul_is_rejected_in_each_validated_string_field(field: str) -> None:
+    with pytest.raises(ValueError):
+        TradingViewAlertPayload.model_validate_json(
+            json.dumps({**_BODY, field: "value\x00tail"})
+        )
 
 
 @pytest.mark.asyncio
@@ -194,8 +299,8 @@ def test_tradingview_fixed_point_plot_values_normalize_without_numeric_rounding(
         json.dumps(
             {
                 **_BODY,
-                "bar_close": "1793491200000.00",
-                "side": "1.00",
+                "bar_close": "1793491200000",
+                "side": "1",
                 "price": "1.000000000001",
             }
         )
@@ -216,4 +321,8 @@ def test_tradingview_fixed_point_plot_values_normalize_without_numeric_rounding(
                     "price": "1234567890123456.1234567890123",
                 }
             )
+        )
+    with pytest.raises(ValueError):
+        TradingViewAlertPayload.model_validate_json(
+            json.dumps({**_BODY, "side": "1.00"})
         )

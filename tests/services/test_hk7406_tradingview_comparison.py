@@ -5,6 +5,7 @@ from datetime import datetime
 from pathlib import Path
 
 from app.services.brokers.binance.trend.tradingview_comparison import compare_signals
+from scripts.compare_tradingview_signals import _close_times_between
 
 FIXTURE = (
     Path(__file__).parents[1]
@@ -95,3 +96,17 @@ def test_comparison_rejects_other_instrument_or_strategy() -> None:
         assert "outside the supported" in str(exc)
     else:
         raise AssertionError("unsupported contracts must not be compared")
+
+
+def test_close_window_keeps_fractional_bounds_and_half_open_semantics() -> None:
+    start_at = datetime.fromisoformat("2026-11-01T00:00:00.000500+00:00")
+    end_at = datetime.fromisoformat("2026-11-01T04:00:00.000500+00:00")
+    four_hour = datetime.fromisoformat("2026-11-01T04:00:00+00:00")
+
+    assert _close_times_between(start_at, end_at) == (
+        int(four_hour.timestamp() * 1000),
+    )
+    assert _close_times_between(start_at, four_hour) == ()
+    assert _close_times_between(four_hour, end_at) == (
+        int(four_hour.timestamp() * 1000),
+    )

@@ -18,7 +18,7 @@ import argparse
 import asyncio
 import json
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -75,6 +75,22 @@ def _arguments(argv: list[str] | None) -> argparse.Namespace:
     return args
 
 
+def _close_times_between(start_at: datetime, end_at: datetime) -> tuple[int, ...]:
+    """Return UTC 4h closes in the exact half-open datetime window."""
+    start_at = start_at.astimezone(UTC)
+    end_at = end_at.astimezone(UTC)
+    first_hour = (start_at.hour // 4) * 4
+    close_at = start_at.replace(hour=first_hour, minute=0, second=0, microsecond=0)
+    if close_at < start_at:
+        close_at += timedelta(hours=4)
+    close_times: list[int] = []
+    while close_at < end_at:
+        if close_at >= start_at:
+            close_times.append(int(close_at.timestamp() * 1000))
+        close_at += timedelta(hours=4)
+    return tuple(close_times)
+
+
 async def _read_alerts(
     engine: AsyncEngine, start_at: datetime, end_at: datetime
 ) -> tuple[list[dict], list[dict]]:
@@ -106,10 +122,7 @@ async def _read_at_signals(
     start_at: datetime, end_at: datetime
 ) -> tuple[list[dict], list[datetime]]:
     """Fetch 1m market data and apply the same complete-only 4h strategy path."""
-    start_ms = int(start_at.timestamp() * 1000)
-    end_ms = int(end_at.timestamp() * 1000)
-    first_close = ((start_ms + FOUR_HOUR_MS - 1) // FOUR_HOUR_MS) * FOUR_HOUR_MS
-    close_times = tuple(range(first_close, end_ms, FOUR_HOUR_MS))
+    close_times = _close_times_between(start_at, end_at)
     if not close_times:
         return [], []
     required_closes = sorted(

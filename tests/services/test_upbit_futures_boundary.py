@@ -917,6 +917,9 @@ def test_the_strategy_loop_cli_is_the_only_run_tick_entry_point_and_wires_null_s
     trend_type_consumers = {
         "app/services/brokers/binance/trend/history.py",
         "app/services/brokers/binance/trend/strategy.py",
+        # The hk7406 comparison CLI is read-only and reuses the completed-bar
+        # evaluator; it never calls run_tick or reaches order execution.
+        "scripts/compare_tradingview_signals.py",
     }
     assert set(entry_points) == {
         "scripts/binance_demo_strategy_loop.py",

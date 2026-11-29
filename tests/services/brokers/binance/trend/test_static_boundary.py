@@ -168,13 +168,17 @@ def test_only_the_executor_names_an_order_submission() -> None:
 
 def test_only_the_trend_scripts_import_the_package() -> None:
     """No app module, task or scheduler reaches the trend package; only the
-    operator CLI, watcher and truth-gate scripts do (CT-5a)."""
+    named operator CLIs, watcher and truth-gate scripts do (CT-5a)."""
     offenders: list[str] = []
+    allowed_operator_scripts = {"compare_tradingview_signals.py"}
     for base in ("app", "scripts", "research"):
         for path in (ROOT / base).rglob("*.py"):
             if PACKAGE in path.parents:
                 continue
-            if base == "scripts" and path.name.startswith("binance_trend"):
+            if base == "scripts" and (
+                path.name.startswith("binance_trend")
+                or path.name in allowed_operator_scripts
+            ):
                 continue
             for module, _ in _imports(path):
                 if module.startswith(PACKAGE_MODULE):

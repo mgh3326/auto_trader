@@ -23,6 +23,14 @@ from app.models.base import Base
 class TradingViewAlert(Base):
     __tablename__ = "tradingview_alerts"
     __table_args__ = (
+        Index(
+            "ix_tradingview_alerts_contract_bar_close",
+            "strategy",
+            "strategy_version",
+            "symbol",
+            "timeframe",
+            "bar_close",
+        ),
         UniqueConstraint("signal_id", name="uq_tradingview_alerts_signal_id"),
         {"schema": "research"},
     )

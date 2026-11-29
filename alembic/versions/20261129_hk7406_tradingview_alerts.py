@@ -5,12 +5,49 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 import sqlalchemy as sa
+
 from alembic import op
 
 revision: str = "20261129_hk7406_tv_alerts"
 down_revision: str | Sequence[str] | None = "20261129_hk7315_merge_heads"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
+
+_TABLES = (
+    "research.tradingview_alerts",
+    "research.tradingview_alert_duplicates",
+)
+_GUARD_FUNCTION = "tradingview_alerts_reject_mutation"
+
+
+def _guard_ddl() -> tuple[str, ...]:
+    statements = [
+        f"""CREATE OR REPLACE FUNCTION public.{_GUARD_FUNCTION}()
+        RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            RAISE EXCEPTION '% is insert-only', TG_TABLE_NAME
+                USING ERRCODE = 'restrict_violation';
+        END
+        $$"""
+    ]
+    for table in _TABLES:
+        table_name = table.rsplit(".", 1)[1]
+        statements.extend(
+            (
+                f"DROP TRIGGER IF EXISTS trg_{table_name}_insert_only ON {table}",
+                f"CREATE TRIGGER trg_{table_name}_insert_only "
+                f"BEFORE UPDATE OR DELETE ON {table} FOR EACH ROW "
+                f"EXECUTE FUNCTION public.{_GUARD_FUNCTION}()",
+                f"DROP TRIGGER IF EXISTS trg_{table_name}_no_truncate ON {table}",
+                f"CREATE TRIGGER trg_{table_name}_no_truncate "
+                f"BEFORE TRUNCATE ON {table} FOR EACH STATEMENT "
+                f"EXECUTE FUNCTION public.{_GUARD_FUNCTION}()",
+            )
+        )
+    return tuple(statements)
+
+
+GUARD_DDL = _guard_ddl()
 
 
 def upgrade() -> None:
@@ -78,6 +115,9 @@ def upgrade() -> None:
         GRANT USAGE, SELECT ON SEQUENCE research.tradingview_alert_duplicates_id_seq TO at_app;
         END IF; END $$"""
     )
+    # expand-contract: contract-step 7406
+    for statement in GUARD_DDL:
+        op.execute(statement)
 
 
 def downgrade() -> None:
@@ -93,6 +133,11 @@ def downgrade() -> None:
         END IF;
         END $$"""
     )
+    for table in _TABLES:
+        table_name = table.rsplit(".", 1)[1]
+        for suffix in ("no_truncate", "insert_only"):
+            # expand-contract: contract-step 7406
+            op.execute(f"DROP TRIGGER trg_{table_name}_{suffix} ON {table}")
     op.drop_index(
         "ix_tradingview_alert_duplicates_received_at",
         table_name="tradingview_alert_duplicates",
@@ -105,3 +150,5 @@ def downgrade() -> None:
         schema="research",
     )
     op.drop_table("tradingview_alerts", schema="research")
+    # expand-contract: contract-step 7406
+    op.execute(f"DROP FUNCTION public.{_GUARD_FUNCTION}()")

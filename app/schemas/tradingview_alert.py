@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
+
+_PINE_EPOCH_MS = re.compile(r"[0-9]{1,15}\Z")
+_MAX_EPOCH_MS = 253402300799999
 
 
 def _aware_utc(value: datetime) -> datetime:
@@ -34,18 +38,24 @@ class TradingViewAlertPayload(BaseModel):
     def pine_epoch_milliseconds(cls, value: object) -> object:
         # Pine's hidden-plot placeholder exposes time_close in epoch ms; ISO
         # timestamps from other emitters remain accepted as exchange time.
-        if isinstance(value, str) and value.isascii():
-            try:
-                epoch_ms = Decimal(value)
-            except InvalidOperation:
-                return value
-            if epoch_ms.is_finite() and epoch_ms == epoch_ms.to_integral_value():
+        if isinstance(value, str):
+            if _PINE_EPOCH_MS.fullmatch(value):
+                epoch_ms = int(value)
+                if not 0 <= epoch_ms <= _MAX_EPOCH_MS:
+                    raise ValueError("bar_close epoch is invalid")
+                seconds, milliseconds = divmod(epoch_ms, 1000)
                 try:
-                    return datetime.fromtimestamp(int(epoch_ms) / 1000, tz=UTC)
+                    return datetime.fromtimestamp(seconds, tz=UTC).replace(
+                        microsecond=milliseconds * 1000
+                    )
                 except (OverflowError, OSError, ValueError) as exc:
                     raise ValueError("bar_close epoch is invalid") from exc
-            if epoch_ms.is_finite():
-                raise ValueError("bar_close epoch is invalid")
+            try:
+                return datetime.fromisoformat(value.replace("Z", "+00:00"))
+            except ValueError as exc:
+                raise ValueError(
+                    "bar_close must be ISO time or epoch milliseconds"
+                ) from exc
         return value
 
     @field_validator("side", mode="before")
@@ -53,15 +63,10 @@ class TradingViewAlertPayload(BaseModel):
     def pine_side_code(cls, value: object) -> object:
         # A single alertcondition uses a hidden numeric plot to encode both
         # directions while keeping its JSON message constant.
-        if isinstance(value, str):
-            try:
-                code = Decimal(value)
-            except InvalidOperation:
-                return value
-            if code == 1:
-                return "BUY"
-            if code == -1:
-                return "SELL"
+        if value == "1":
+            return "BUY"
+        if value == "-1":
+            return "SELL"
         return value
 
     @field_validator("bar_close", "alert_fired_at")
@@ -95,6 +100,8 @@ class TradingViewAlertPayload(BaseModel):
     def strings_are_trimmed(cls, value: str) -> str:
         if value != value.strip():
             raise ValueError("string fields must not have surrounding whitespace")
+        if "\x00" in value:
+            raise ValueError("string fields must not contain NUL characters")
         try:
             value.encode("utf-8")
         except UnicodeEncodeError as exc:
