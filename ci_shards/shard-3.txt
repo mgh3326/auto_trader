@@ -81,6 +81,8 @@ tests/research/kr_disclosure_hold/test_end_to_end.py
 tests/research/kr_disclosure_hold/test_events_and_market.py
 tests/research/kr_disclosure_hold/test_v2_engine.py
 tests/research/kr_disclosure_hold/test_v2_guards.py
+tests/research/kr_sector_rs/test_boundaries.py
+tests/research/kr_sector_rs/test_engine.py
 tests/research/rob1391_us_resubmit_shadow/test_fills.py
 tests/research/rob1391_us_resubmit_shadow/test_isolation.py
 tests/research/rob1391_us_resubmit_shadow/test_ledger_manifest.py
@@ -354,6 +356,7 @@ tests/services/protected_quantity/test_service.py
 tests/services/protected_quantity/test_static_wiring.py
 tests/services/quotes_consumer/test_consumer_redelivery.py
 tests/services/quotes_consumer/test_migration.py
+tests/services/research/test_research_campaign_bridge_trials.py
 tests/services/research/test_rob974_h6a_reason_taxonomy.py
 tests/services/research/test_rob984_cp5_postaudit.py
 tests/services/research/test_strategy_learning_event_service.py

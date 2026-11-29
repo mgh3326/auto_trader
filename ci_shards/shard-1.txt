@@ -334,7 +334,9 @@ tests/services/paper_validation/test_service_transitions.py
 tests/services/protected_quantity/test_auto_follow.py
 tests/services/quotes_consumer/test_ladder.py
 tests/services/research/test_alpaca_track_seal_registration.py
+tests/services/research/test_research_campaign_bridge_observer_effect.py
 tests/services/research/test_research_db_write_guard.py
+tests/services/research/test_rob944_campaign_controller.py
 tests/services/research/test_rob974_r2_launcher.py
 tests/services/research/test_rob984_cp8_actual_integration.py
 tests/services/research_candles/test_dart_minute_trigger.py

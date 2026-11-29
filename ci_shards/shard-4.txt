@@ -289,6 +289,7 @@ tests/services/protected_quantity/test_release_cleanup.py
 tests/services/research/test_honest_gate_reason_code_docs.py
 tests/services/research/test_honest_trial_evidence.py
 tests/services/research/test_no_broker_import_guard.py
+tests/services/research/test_research_campaign_bridge_registration.py
 tests/services/research/test_research_canonical_hash.py
 tests/services/research/test_rob1012_pbo_candidate_buffer.py
 tests/services/research/test_rob1025_funding_and_observability.py
