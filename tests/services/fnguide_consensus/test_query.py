@@ -53,17 +53,17 @@ def _target(view: dict, item: str) -> dict:
 
 
 def test_target_price_revision_against_each_earlier_column() -> None:
-    view = build_consensus_view(_meta("005930"), _consensus_values("005930"), None)
+    view = build_consensus_view(_meta("724900"), _consensus_values("724900"), None)
 
     target = _target(view, "목표주가")
-    assert target["current"]["value"] == "458181.82"
+    assert target["current"]["value"] == "12345.67"
     by_key = {entry["column_key"]: entry for entry in target["vs_earlier"]}
     assert set(by_key) == {"VAL2", "VAL3", "VAL4", "VAL5"}
-    assert by_key["VAL2"]["earlier_value"] == "495227.27"
-    assert by_key["VAL2"]["delta"] == "-37045.45"
+    assert by_key["VAL2"]["earlier_value"] == "12000.00"
+    assert by_key["VAL2"]["delta"] == "345.67"
     assert by_key["VAL2"]["column_label"] == "1개월전"
     assert by_key["VAL2"]["delta_pct"] is not None
-    assert by_key["VAL2"]["delta_pct"].startswith("-7.4")
+    assert by_key["VAL2"]["delta_pct"].startswith("2.8")
     assert target["vs_previous_day"] is None
 
 
@@ -75,16 +75,16 @@ def test_previous_stored_day_is_compared_and_its_date_is_shown() -> None:
             ValueMeta("EPS", "(원)", 0, "VAL1", "당기순이익", None, "missing"),
         ],
     )
-    view = build_consensus_view(_meta("005930"), _consensus_values("005930"), previous)
+    view = build_consensus_view(_meta("724900"), _consensus_values("724900"), previous)
 
     prev = _target(view, "목표주가")["vs_previous_day"]
     assert prev["observed_date"] == "2026-11-24"
     assert prev["value"] == "400000.00"
-    assert prev["delta"] == "58181.82"
+    assert prev["delta"] == "-387654.33"
 
     eps_prev = _target(view, "EPS")["vs_previous_day"]
     assert eps_prev["delta"] is None
-    assert eps_prev["reason"] == "missing"
+    assert eps_prev["reason"] == "current_missing"
 
 
 def test_zero_base_gives_no_percentage_with_a_reason() -> None:
@@ -101,7 +101,7 @@ def test_zero_base_gives_no_percentage_with_a_reason() -> None:
 def test_missing_current_value_is_not_treated_as_zero() -> None:
     values = [
         ValueMeta("목표주가", None, 0, "VAL1", "now", None, "missing"),
-        ValueMeta("목표주가", None, 0, "VAL2", "1개월전", "495227.27", None),
+        ValueMeta("목표주가", None, 0, "VAL2", "1개월전", "12000.00", None),
     ]
     view = build_consensus_view(_meta("000001"), values, None)
     target = _target(view, "목표주가")
@@ -112,8 +112,8 @@ def test_missing_current_value_is_not_treated_as_zero() -> None:
 
 def test_no_consensus_values_yields_a_reason_and_no_revision() -> None:
     view = build_consensus_view(
-        _meta("028300", status="parsed", reason="all_consensus_values_null"),
-        _consensus_values("028300"),
+        _meta("724902", status="parsed", reason="all_consensus_values_null"),
+        _consensus_values("724902"),
         None,
     )
     assert view["reason"] == "all_consensus_values_null"

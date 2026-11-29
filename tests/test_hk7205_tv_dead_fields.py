@@ -1,6 +1,6 @@
 """hk 7205 — TradingView fields that return no data are no longer requested.
 
-DB-free: the recorded live probe (fixture), fake tvscreener modules, and pure
+DB-free: the synthetic probe fixture, fake tvscreener modules, and pure
 helpers. Behavior checked: deprecated fields are not requested; the coin market
 cap is null-with-reason, never 0; dividend-gated and market-cap-gated readers
 report an all-null partition as a data gap instead of an empty success.
@@ -64,10 +64,10 @@ def _requested_labels(fields: list) -> list[str]:
     return [getattr(field, "label", "") for field in fields]
 
 
-# --- recorded live probe -----------------------------------------------------
+# --- synthetic probe fixture ------------------------------------------------
 
 
-def test_recorded_probe_shows_deprecated_fields_empty_and_working_fields_populated() -> (
+def test_synthetic_probe_shows_deprecated_fields_empty_and_working_fields_populated() -> (
     None
 ):
     probe = json.loads(FIXTURE.read_text(encoding="utf-8"))

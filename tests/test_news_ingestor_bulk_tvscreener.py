@@ -98,11 +98,7 @@ class TestTvscreenerSchemaContract:
         feed_sources = sorted({a.feed_source for a in request.articles})
         assert all(fs.startswith("http_tvscreener_news_") for fs in feed_sources)
         # publisher → source mapping per app/schemas/news.py
-        assert {a.source for a in request.articles} >= {
-            "Dow Jones Newswires",
-            "Reuters",
-            "CoinDesk",
-        }
+        assert {a.source for a in request.articles} == {"Synthetic Publisher"}
 
     def test_news_bulk_ingest_request_preserves_raw_metadata(self):
         from app.schemas.news import NewsBulkIngestRequest
@@ -199,9 +195,9 @@ class TestTvscreenerServiceContract:
             "http_tvscreener_news_crypto",
         }
         rel_keys = {(r.market, r.symbol) for r in relations}
-        assert ("kr", "005930") in rel_keys
-        assert ("us", "AAPL") in rel_keys
-        assert ("crypto", "BTCUSDT") in rel_keys
+        assert ("kr", "724900") in rel_keys
+        assert ("us", "SYN1A") in rel_keys
+        assert ("crypto", "SYNTHUSDT") in rel_keys
         assert not any(market == "uk" for market, _ in rel_keys)
         assert {r.source for r in relations} == {"tv_related_symbol"}
         assert run is not None and run.inserted_count == 5

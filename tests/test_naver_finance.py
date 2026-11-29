@@ -1140,24 +1140,20 @@ class TestParseTotalInfos:
         assert result["pbr"] == pytest.approx(1.2)
         assert "unmapped" not in result
 
-    def test_parses_captured_integration_fixture_005930(self) -> None:
-        # hk 5754: live 2026-11-27 capture of m.stock.naver.com integration
-        # totalInfos — the source that still serves PER/PBR after the PC SPA.
+    def test_parses_synthetic_integration_fixture(self) -> None:
         payload = _load_naver_valuation_fixture("integration_005930.json")
         result = naver_finance.valuation._parse_total_infos(payload["totalInfos"])
 
-        assert result["per"] == pytest.approx(5.64)
-        assert result["pbr"] == pytest.approx(1.93)
-        assert result["eps"] == pytest.approx(31809)
-        assert result["bps"] == pytest.approx(92903)
-        assert result["market_cap"] == pytest.approx(1_049_407_000_000_000)
-        assert result["dividend_yield"] == pytest.approx(0.0345)
-        assert result["high_52w"] == pytest.approx(380000)
-        assert result["low_52w"] == pytest.approx(99900)
+        assert result["per"] == pytest.approx(8.25)
+        assert result["pbr"] == pytest.approx(1.10)
+        assert result["eps"] == pytest.approx(1250)
+        assert result["bps"] == pytest.approx(11363)
+        assert result["market_cap"] == pytest.approx(3_210_000_000_000)
+        assert result["dividend_yield"] == pytest.approx(0.0125)
+        assert result["high_52w"] == pytest.approx(15000)
+        assert result["low_52w"] == pytest.approx(8000)
 
-    def test_captured_pc_spa_html_yields_no_legacy_metrics(self) -> None:
-        # hk 5754 cause: main.naver/sise.naver are the same Next.js SPA now, so
-        # the legacy selectors (_per/_pbr/_dvr/wrap_company/52주 rows) match nothing.
+    def test_synthetic_pc_shell_yields_no_legacy_metrics(self) -> None:
         html = (_NAVER_VALUATION_FIXTURE_DIR / "main_005930.html").read_text(
             encoding="utf-8"
         )
@@ -1263,15 +1259,14 @@ class TestFetchInvestmentOpinions:
     async def test_desk_fixture_end_to_end(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """The real desk-captured payloads (list_005930 + detail_96343) drive
-        the full pipeline: 10 rows, ISO writeDate parsing, and the compact
-        'StrongBuy' label -> 'Strong Buy'/'buy' bucket. window_months=60 keeps
+        """Synthetic list/detail payloads drive the full pipeline: 10 rows,
+        ISO writeDate parsing, and 'StrongBuy' -> 'Strong Buy'/'buy'. window_months=60 keeps
         the fixed 2026 fixture dates inside the recency window regardless of
         the day the suite runs."""
         list_payload = _load_research_fixture("list_005930.json")
         detail_96343 = _load_research_fixture("detail_96343.json")
         stub = _research_json_stub(
-            list_payload=list_payload, details={96343: detail_96343}
+            list_payload=list_payload, details={7249001: detail_96343}
         )
         monkeypatch.setattr(
             naver_finance.investor, "_fetch_research_json_with_client", stub
@@ -1279,20 +1274,20 @@ class TestFetchInvestmentOpinions:
         _stub_current_price(monkeypatch, SAMPLE_CURRENT_PRICE_HTML)
 
         result = await naver_finance.fetch_investment_opinions(
-            "005930", limit=10, window_months=60
+            "724900", limit=10, window_months=60
         )
 
         assert result["count"] == 10
         first = result["opinions"][0]
-        assert first["firm"] == "유진투자증권"
+        assert first["firm"] == "가상증권"
         assert first["date"] == "2026-09-29"
-        assert first["title"] == "긴 호흡으로"
+        assert first["title"] == "가상 보고서 제목"
         assert first["rating"] == "Strong Buy"
         assert first["rating_bucket"] == "buy"
-        assert first["target_price"] == 560000
-        assert first["url"] == ("https://m.stock.naver.com/research/company/96343")
+        assert first["target_price"] == 12345
+        assert first["url"] == ("https://m.stock.naver.com/research/company/7249001")
         assert result["consensus"]["total_count"] == 10
-        assert result["consensus"]["buy_count"] == 10
+        assert result["consensus"]["buy_count"] == 1
         assert result["consensus"]["strong_buy_count"] == 1
         assert result["consensus"]["window_months"] == 60
         assert result["consensus"]["newest_opinion_date"] == "2026-09-29"
@@ -1743,23 +1738,23 @@ class TestResearchContractEdges:
             naver_finance.NaverResearchContractError,
             match="missing researchContent",
         ):
-            naver_finance._parse_research_detail_payload("005930", 96343, {})
+            naver_finance._parse_research_detail_payload("724900", 7249001, {})
 
     async def test_detail_payload_parses_desk_fixture(self) -> None:
         detail = _load_research_fixture("detail_96343.json")
-        parsed = naver_finance._parse_research_detail_payload("005930", 96343, detail)
-        assert parsed == {"target_price": 560000, "rating": "StrongBuy"}
+        parsed = naver_finance._parse_research_detail_payload("724900", 7249001, detail)
+        assert parsed == {"target_price": 12345, "rating": "StrongBuy"}
 
     async def test_list_payload_parses_desk_fixture(self) -> None:
         list_payload = _load_research_fixture("list_005930.json")
         items, skipped = naver_finance._parse_research_list_payload(
-            "005930", list_payload
+            "724900", list_payload
         )
         assert skipped == {}
         assert len(items) == 10
-        assert items[0]["research_id"] == 96343
+        assert items[0]["research_id"] == 7249001
         assert items[0]["date"] == "2026-09-29"
-        assert items[0]["firm"] == "유진투자증권"
+        assert items[0]["firm"] == "가상증권"
 
 
 @pytest.mark.asyncio
@@ -1971,19 +1966,19 @@ class TestFetchKrSnapshot:
         )
 
         valuation = snapshot["valuation"]
-        assert valuation["name"] == "삼성전자"
-        assert valuation["current_price"] == pytest.approx(179500)
-        assert valuation["per"] == pytest.approx(5.64)
-        assert valuation["pbr"] == pytest.approx(1.93)
-        assert valuation["eps"] == pytest.approx(31809)
-        assert valuation["bps"] == pytest.approx(92903)
-        assert valuation["market_cap"] == pytest.approx(1_049_407_000_000_000)
-        assert valuation["dividend_yield"] == pytest.approx(0.0345)
+        assert valuation["name"] == "테스트종목A"
+        assert valuation["current_price"] == pytest.approx(12500)
+        assert valuation["per"] == pytest.approx(8.25)
+        assert valuation["pbr"] == pytest.approx(1.10)
+        assert valuation["eps"] == pytest.approx(1250)
+        assert valuation["bps"] == pytest.approx(11363)
+        assert valuation["market_cap"] == pytest.approx(3_210_000_000_000)
+        assert valuation["dividend_yield"] == pytest.approx(0.0125)
         # The HTML sise bounds (90000/60000) are replaced by the integration bounds.
-        assert valuation["high_52w"] == pytest.approx(380000)
-        assert valuation["low_52w"] == pytest.approx(99900)
+        assert valuation["high_52w"] == pytest.approx(15000)
+        assert valuation["low_52w"] == pytest.approx(8000)
         assert valuation["current_position_52w"] == pytest.approx(
-            (179500 - 99900) / (380000 - 99900), abs=0.01
+            (12500 - 8000) / (15000 - 8000), abs=0.01
         )
         assert valuation["current_position_52w_reason"] is None
 
@@ -2036,12 +2031,12 @@ class TestFetchIntegrationFromCapturedPayloads:
 
         for key in naver_finance.valuation._INTEGRATION_OVERLAY_KEYS:
             assert key in result, key
-        assert result["name"] == "삼성전자"
-        assert result["current_price"] == pytest.approx(179500)
-        assert result["per"] == pytest.approx(5.64)
-        assert result["pbr"] == pytest.approx(1.93)
-        assert result["high_52w"] == pytest.approx(380000)
-        assert result["low_52w"] == pytest.approx(99900)
+        assert result["name"] == "테스트종목A"
+        assert result["current_price"] == pytest.approx(12500)
+        assert result["per"] == pytest.approx(8.25)
+        assert result["pbr"] == pytest.approx(1.10)
+        assert result["high_52w"] == pytest.approx(15000)
+        assert result["low_52w"] == pytest.approx(8000)
 
 
 @pytest.mark.unit
@@ -2195,9 +2190,7 @@ class TestFetchValuation:
     async def test_overlays_mobile_metrics_when_pc_html_is_spa(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # hk 5754: the captured PC pages are the Next.js SPA (legacy selectors
-        # dead), so fetch_valuation must take PER/PBR/etc from the mobile
-        # integration payload instead of leaving them None.
+        # The synthetic PC shell has no legacy nodes, so metrics come from the mobile response.
         html = (_NAVER_VALUATION_FIXTURE_DIR / "main_005930.html").read_text(
             encoding="utf-8"
         )
@@ -2211,7 +2204,7 @@ class TestFetchValuation:
         integ = dict(
             naver_finance.valuation._parse_total_infos(integration["totalInfos"])
         )
-        integ.update({"name": "삼성전자", "current_price": 179500})
+        integ.update({"name": "테스트종목A", "current_price": 12500})
 
         async def fake_integration(code: str, client: Any) -> dict[str, Any]:  # noqa: ARG001
             return integ
@@ -2223,17 +2216,17 @@ class TestFetchValuation:
 
         result = await naver_finance.fetch_valuation("005930")
 
-        assert result["name"] == "삼성전자"
-        assert result["current_price"] == pytest.approx(179500)
-        assert result["per"] == pytest.approx(5.64)
-        assert result["pbr"] == pytest.approx(1.93)
-        assert result["eps"] == pytest.approx(31809)
-        assert result["bps"] == pytest.approx(92903)
-        assert result["market_cap"] == pytest.approx(1_049_407_000_000_000)
-        assert result["dividend_yield"] == pytest.approx(0.0345)
-        assert result["high_52w"] == pytest.approx(380000)
-        assert result["low_52w"] == pytest.approx(99900)
-        assert result["current_position_52w"] == pytest.approx(0.28, abs=0.01)
+        assert result["name"] == "테스트종목A"
+        assert result["current_price"] == pytest.approx(12500)
+        assert result["per"] == pytest.approx(8.25)
+        assert result["pbr"] == pytest.approx(1.10)
+        assert result["eps"] == pytest.approx(1250)
+        assert result["bps"] == pytest.approx(11363)
+        assert result["market_cap"] == pytest.approx(3_210_000_000_000)
+        assert result["dividend_yield"] == pytest.approx(0.0125)
+        assert result["high_52w"] == pytest.approx(15000)
+        assert result["low_52w"] == pytest.approx(8000)
+        assert result["current_position_52w"] == pytest.approx(0.6429, abs=0.01)
 
     async def test_overlay_fails_open_leaves_keys_none(
         self, monkeypatch: pytest.MonkeyPatch

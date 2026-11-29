@@ -32,34 +32,34 @@ def _values(parsed, section, item, qualifier=""):
     }
 
 
-def test_005930_target_price_and_opinion_rows_are_exact_decimal_strings() -> None:
-    parsed = parse_fixture("005930_consensus.html", symbol="005930")
+def test_724900_target_price_and_opinion_rows_are_exact_decimal_strings() -> None:
+    parsed = parse_fixture("724900_consensus.html", symbol="724900")
 
     assert parsed.status == "parsed"
     assert parsed.reason is None
-    assert parsed.company_name == "삼성전자"
+    assert parsed.company_name == "테스트종목A"
 
     target = _values(parsed, "consensus", "목표주가")
     assert {k: v.value_text for k, v in target.items()} == {
-        "VAL1": "458181.82",
-        "VAL2": "495227.27",
-        "VAL3": "491875.00",
-        "VAL4": "390000.00",
-        "VAL5": "136038.46",
+        "VAL1": "12345.67",
+        "VAL2": "12000.00",
+        "VAL3": "11800.50",
+        "VAL4": "11000.00",
+        "VAL5": "9800.25",
     }
     assert {v.unit for v in target.values()} == {"(원)"}
     assert {v.digit for v in target.values()} == {0}
     assert all(v.value_reason is None for v in target.values())
 
     opinion = _values(parsed, "consensus", "투자의견(점수)")
-    assert opinion["VAL1"].value_text == "4.00"
-    assert opinion["VAL3"].value_text == "4.04"
+    assert opinion["VAL1"].value_text == "3.75"
+    assert opinion["VAL3"].value_text == "3.80"
     assert {v.digit for v in opinion.values()} == {2}
     assert opinion["VAL1"].unit is None
 
 
 def test_header_labels_are_kept_as_the_page_gives_them() -> None:
-    parsed = parse_fixture("005930_consensus.html", symbol="005930")
+    parsed = parse_fixture("724900_consensus.html", symbol="724900")
 
     target = _values(parsed, "consensus", "목표주가")
     assert target["VAL2"].column_label == "1개월전"
@@ -68,13 +68,13 @@ def test_header_labels_are_kept_as_the_page_gives_them() -> None:
     assert target["VAL1"].column_label == "당기순이익"
     assert parsed.headers["cnsTrend"][0] == {
         "ID": "ACC_NM",
-        "NM": "2026/11/24",
+            "NM": "2026/11/25",
         "DIGIT": "0",
     }
 
 
-def test_028300_has_a_reason_and_no_fabricated_consensus_rows() -> None:
-    parsed = parse_fixture("028300_consensus.html", symbol="028300")
+def test_724902_has_a_reason_and_no_fabricated_consensus_rows() -> None:
+    parsed = parse_fixture("724902_consensus.html", symbol="724902")
 
     assert parsed.reason == "all_consensus_values_null"
     assert not any(v.section == "consensus" for v in parsed.values)
@@ -85,37 +85,37 @@ def test_028300_has_a_reason_and_no_fabricated_consensus_rows() -> None:
 
 
 def test_reports_are_deduplicated_with_date_and_broker() -> None:
-    parsed = parse_fixture("005930_consensus.html", symbol="005930")
+    parsed = parse_fixture("724900_consensus.html", symbol="724900")
 
     first = parsed.reports[0]
-    assert first.broker == "다올투자증권"
-    assert first.analyst == "남대종"
-    assert first.title == "넘쳐나는 FCF에 대한 고민"
+    assert first.broker == "가상증권"
+    assert first.analyst == "홍길동"
+    assert first.title == "테스트종목 전망 점검"
     assert first.report_date is not None
     assert first.report_date.isoformat() == "2026-11-24"
-    assert first.source_report_id == "1153965"
+    assert first.source_report_id == "700001"
     assert len({r.report_hash for r in parsed.reports}) == len(parsed.reports)
 
 
 def test_invest_chart_rows_keep_qualifiers_and_strip_thousands_separators() -> None:
-    parsed = parse_fixture("005930_invest.html", symbol="005930", page="Invest")
+    parsed = parse_fixture("724900_invest.html", symbol="724900", page="Invest")
 
     stock_high = _values(parsed, "invStockIndex", "주가", "ETC=최고|ROW=1|SEQ=1")
     assert stock_high["VAL1"].item_qualifier == "ETC=최고|ROW=1|SEQ=1"
-    assert stock_high["VAL1"].value_text == "79800"
-    assert stock_high["VAL1"].column_label == "2022/12"
+    assert stock_high["VAL1"].value_text == "12345"
+    assert stock_high["VAL1"].column_label == "2024/12"
     assert stock_high["VAL1"].unit == "(원)"
 
     retained = _values(parsed, "invDividend", "이익유보율")
-    assert retained["VAL1"].value_text == "33143.62"
-    assert retained["VAL1"].column_label == "2021/12"
+    assert retained["VAL1"].value_text == "321.50"
+    assert retained["VAL1"].column_label == "2024/12"
 
 
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [
         ("1,234.50", ("1234.50", None)),
-        ("458181.82", ("458181.82", None)),
+        ("12345.67", ("12345.67", None)),
         ("-37.5", ("-37.5", None)),
         (None, (None, "missing")),
         ("", (None, "missing")),
@@ -136,8 +136,8 @@ def test_to_exact_decimal(raw, expected) -> None:
 def test_page_for_another_company_is_rejected() -> None:
     with pytest.raises(PageRejected) as excinfo:
         parse_page(
-            load_fixture("005930_consensus.html"),
-            symbol="000660",
+            load_fixture("724900_consensus.html"),
+            symbol="724901",
             page="Consensus",
             observed_date=OBSERVED,
             fetched_at=FETCHED,
@@ -148,7 +148,7 @@ def test_page_for_another_company_is_rejected() -> None:
 
 def test_login_page_is_rejected_not_parsed() -> None:
     html = "<html><head><title>로그인 | FnGuide</title></head><body></body></html>"
-    assert classify_page(html, "005930") == ("로그인 | FnGuide", "login_or_missing")
+    assert classify_page(html, "724900") == ("로그인 | FnGuide", "login_or_missing")
 
 
 def test_header_and_data_must_be_adjacent_members_of_one_object() -> None:
@@ -178,13 +178,13 @@ def test_string_values_with_brackets_do_not_break_matching() -> None:
 def test_oversized_raw_embedded_is_dropped_with_a_reason() -> None:
     padding = "a" * (RAW_EMBEDDED_MAX_BYTES + 10)
     html = (
-        "<html><head><title>테스트(005930) | Invest</title></head><body>"
+        "<html><head><title>테스트(724900) | Invest</title></head><body>"
         f'<script>w: {{"header":[{{"ID":"VAL1","NM":"{padding}"}}],'
         '"data":[{"NAME":"n","VAL1":"1"}]}</script></body></html>'
     )
     parsed = parse_page(
         html,
-        symbol="005930",
+        symbol="724900",
         page="Invest",
         observed_date=OBSERVED,
         fetched_at=FETCHED,
@@ -196,7 +196,7 @@ def test_oversized_raw_embedded_is_dropped_with_a_reason() -> None:
 
 
 def test_fixture_raw_embedded_is_stored_within_bound() -> None:
-    parsed = parse_fixture("005930_consensus.html", symbol="005930")
+    parsed = parse_fixture("724900_consensus.html", symbol="724900")
     assert parsed.raw_embedded is not None
     assert parsed.raw_reason is None
     assert set(parsed.raw_embedded["charts"]) == {

@@ -1,8 +1,5 @@
-hk 6154 probe, 2026-11-24 12:17 KST (public, unauthenticated, from the worker host):
+# Naver domestic stock fixtures
 
-    GET https://stock.naver.com/api/domestic/market/stock/default
-        ?tradeType=KRX&marketType=ALL&orderType=<up|down>&startIdx=0&pageSize=3
+The up/down cases preserve the domestic stock list field shape and contrasting status values used by the offline parser tests.
 
-`orderType=down` -> HTTP 200, JSON list of stock objects (same shape as `up`),
-ordered by `prevChangeRate` ascending (negative values). `low`, `lowTop`,
-`downTop`, `fall` -> HTTP 400. Files are the raw response bodies (3 rows).
+SYNTHETIC — invented values; shape mirrors Naver domestic stock API; not a capture.

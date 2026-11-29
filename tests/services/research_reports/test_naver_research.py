@@ -58,7 +58,7 @@ def test_each_category_capture_maps_to_copyright_safe_report_metadata():
     mapped = ResearchReportPayloadV1.model_validate(
         map_report("company", _captured_item(priced), {"nid": priced["nid"]})
     )
-    assert mapped.symbol_candidates[0].goal_price == "150000"
+    assert mapped.symbol_candidates[0].goal_price == "12345"
 
 
 @pytest.mark.unit
@@ -83,14 +83,14 @@ def test_company_detail_capture_html_and_pdf_are_only_short_text_and_reference()
         "opinionText": detail.get("opinionText"),
         "opinionType": detail.get("opinionType"),
     }
-    detail["attachUrl"] = "https://stock.pstatic.net/research/company/98500.pdf"
-    detail["attachName"] = "98500.pdf"
+    detail["attachUrl"] = "https://example.invalid/synthetic/report.pdf"
+    detail["attachName"] = "synthetic.pdf"
     report = ResearchReportPayloadV1.model_validate(map_report("company", item, detail))
     assert "<p>" not in (report.summary_text or "")
     assert len(report.summary_text or "") == 1000
     assert len(report.detail.excerpt or "") == 500
     assert report.pdf.url == detail["attachUrl"]
-    assert report.pdf.filename == "98500.pdf"
+    assert report.pdf.filename == "synthetic.pdf"
 
 
 @pytest.mark.unit
@@ -100,8 +100,8 @@ def test_detail_parser_unwraps_the_saved_company_response():
     captured = json.loads(
         (FIXTURES / "detail-company-98500.json").read_text(encoding="utf-8")
     )
-    parsed = parse_detail_response(captured, expected_nid="98500")
-    assert parsed["nid"] == "98500"
+    parsed = parse_detail_response(captured, expected_nid="7249001")
+    assert parsed["nid"] == "7249001"
     assert parsed["attachUrl"] == captured["researchContent"]["attachUrl"]
 
 
@@ -110,9 +110,9 @@ def test_naver_client_reads_saved_by_items_capture_with_strict_shape():
     from app.services.research_reports.naver_client import parse_by_items_response
 
     captured = json.loads((FIXTURES / "by-items.json").read_text(encoding="utf-8"))
-    result = parse_by_items_response(captured, item_codes=("005930",))
-    assert len(result["005930"]) == len(captured["005930"])
-    assert all(row["nid"].isdecimal() for row in result["005930"])
+    result = parse_by_items_response(captured, item_codes=("724900",))
+    assert len(result["724900"]) == len(captured["724900"])
+    assert all(row["nid"].isdecimal() for row in result["724900"])
 
 
 class _FakeRepository:
@@ -466,19 +466,20 @@ def test_decimal_conversion_preserves_source_precision_and_absence_reason():
 
 
 FLAT_FIXTURES = Path(__file__).parents[2] / "fixtures" / "naver_research" / "2026-11-27"
-FLAT_DETAIL_NIDS = {
+FLAT_DETAIL_FILES = {
     "company": "98510",
     "industry": "47246",
     "market": "38309",
     "invest": "40964",
     "economy": "14065",
 }
+FLAT_DETAIL_NIDS = dict.fromkeys(FLAT_DETAIL_FILES, "7249001")
 
 
 def _flat_detail(category: str) -> dict[str, Any]:
     return json.loads(
         (
-            FLAT_FIXTURES / f"detail-{category}-{FLAT_DETAIL_NIDS[category]}.json"
+            FLAT_FIXTURES / f"detail-{category}-{FLAT_DETAIL_FILES[category]}.json"
         ).read_text(encoding="utf-8")
     )
 
@@ -499,18 +500,18 @@ def test_flat_company_detail_maps_target_price_opinion_pdf_url_and_name():
     from app.services.research_reports.naver_collector import map_report
 
     raw = _flat_detail("company")
-    detail = parse_detail_response(raw, expected_nid="98510")
+    detail = parse_detail_response(raw, expected_nid="7249001")
     assert detail["attachUrl"] == raw["attachUrl"]
     report = ResearchReportPayloadV1.model_validate(
         map_report("company", _flat_list_item("company"), detail)
     )
     symbol = report.symbol_candidates[0]
-    assert symbol.symbol == "003720"
-    assert symbol.goal_price == "4100"
+    assert symbol.symbol == "724900"
+    assert symbol.goal_price == "12345"
     assert symbol.goal_price_reason is None
-    assert symbol.opinion == "매수"
+    assert symbol.opinion == "가상 의견입니다."
     assert symbol.opinion_type == "buy"
-    assert report.detail.title == "매수"
+    assert report.detail.title == "가상 의견입니다."
     assert report.pdf.url == raw["attachUrl"]
     assert report.pdf.filename == raw["attachName"]
 
@@ -546,13 +547,13 @@ def test_detail_parser_still_rejects_nid_mismatch_non_object_and_unknown_shapes(
     with pytest.raises(NaverResearchError, match="detail_nid_mismatch"):
         parse_detail_response(raw, expected_nid="1")
     with pytest.raises(NaverResearchError, match="invalid_detail_response"):
-        parse_detail_response([raw], expected_nid="98510")
+        parse_detail_response([raw], expected_nid="7249001")
     with pytest.raises(NaverResearchError, match="invalid_detail_response"):
         parse_detail_response(
-            {"researchContent": "not-an-object"}, expected_nid="98510"
+            {"researchContent": "not-an-object"}, expected_nid="7249001"
         )
     with pytest.raises(NaverResearchError, match="invalid_detail_response"):
-        parse_detail_response({"title": "no nid anywhere"}, expected_nid="98510")
+        parse_detail_response({"title": "no nid anywhere"}, expected_nid="7249001")
 
 
 @pytest.mark.unit
