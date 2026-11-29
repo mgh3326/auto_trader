@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import hashlib
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -28,8 +28,15 @@ from app.services.order_send_intent_service import (
     OrderSendIntentService,
 )
 
+from .carried import carried_position_unbroken
 from .constants import ACCOUNT_MODE, BROKER, MINI_KOSPI200, RESERVATION_SCOPE
-from .history import TerminalEvidence, futures_order_identity, terminal_evidence
+from .history import (
+    TerminalEvidence,
+    futures_order_identity,
+    order_proves_no_fill,
+    proves_no_fill,
+    terminal_evidence,
+)
 from .rules import DailyLossState
 
 CLIENT_ORDER_ID_PREFIX = "kfm"
@@ -226,10 +233,58 @@ class FuturesMockOrderLedgerService:
         ]
         return matches[0] if len(matches) == 1 else None
 
+    async def history_start_day(self, *, trading_day: str) -> str:
+        """First day the broker history must cover to reconcile ``trading_day``.
+
+        Earlier than ``trading_day`` only when an unbooked close of that day may
+        flatten a position this lane opened and still holds from an earlier day.
+        """
+        place = (
+            KISFuturesMockOrderLedger.account_mode == ACCOUNT_MODE,
+            KISFuturesMockOrderLedger.operation_kind == "place",
+        )
+        closes = (
+            await self._db.scalars(
+                select(KISFuturesMockOrderLedger).where(
+                    *place,
+                    KISFuturesMockOrderLedger.trading_day == trading_day,
+                    KISFuturesMockOrderLedger.position_effect == "close",
+                    KISFuturesMockOrderLedger.realized_pnl_krw.is_(None),
+                )
+            )
+        ).all()
+        if not closes:
+            return trading_day
+        openings = (
+            await self._db.scalars(
+                select(KISFuturesMockOrderLedger).where(
+                    *place,
+                    KISFuturesMockOrderLedger.trading_day < trading_day,
+                    KISFuturesMockOrderLedger.contract_symbol.in_(
+                        sorted({row.contract_symbol for row in closes})
+                    ),
+                    KISFuturesMockOrderLedger.position_effect == "open",
+                    KISFuturesMockOrderLedger.status == "filled",
+                    KISFuturesMockOrderLedger.realized_pnl_krw.is_(None),
+                )
+            )
+        ).all()
+        return min((row.trading_day for row in openings), default=trading_day)
+
     async def reconcile_day(
-        self, *, trading_day: str, history: list[dict[str, Any]], commit: bool = False
+        self,
+        *,
+        trading_day: str,
+        history: list[dict[str, Any]],
+        commit: bool = False,
+        history_from: str | None = None,
     ) -> list[dict[str, Any]]:
-        """Plan or atomically book exact same-day place-order evidence."""
+        """Plan or atomically book exact place-order evidence of one day.
+
+        ``history_from`` is the first day ``history`` covers (default: only
+        ``trading_day``). A close can use an earlier opening only when the history
+        reaches back to that opening's day.
+        """
         query = (
             select(KISFuturesMockOrderLedger)
             .where(
@@ -252,7 +307,8 @@ class FuturesMockOrderLedgerService:
         evidence: dict[int, TerminalEvidence] = {}
         fills_by_symbol: dict[str, list[KISFuturesMockOrderLedger]] = defaultdict(list)
         matched_terminals: set[tuple[str, str]] = set()
-        cancelled_by_id: dict[tuple[str, str], KISFuturesMockOrderLedger] = {}
+        # Our own accepted orders whose history row proves they never filled.
+        unfilled_ids: set[int] = set()
         blocked_symbols: set[str] = set()
         for order in orders:
             identity = futures_order_identity(order.trading_day, order.broker_order_id)
@@ -274,6 +330,13 @@ class FuturesMockOrderLedgerService:
             if not rows:
                 continue
             verdict["result"] = "ambiguous_evidence"
+            if order.status in ("accepted", "pending") and order_proves_no_fill(
+                rows,
+                broker_symbol=order.broker_symbol,
+                side=order.side,
+                quantity=order.quantity,
+            ):
+                unfilled_ids.add(order.id)
             if len(rows) != 1:
                 continue
             proof = terminal_evidence(
@@ -302,8 +365,6 @@ class FuturesMockOrderLedgerService:
             evidence[order.id] = proof
             if identity is not None:
                 matched_terminals.add(identity)
-                if proof.status == "cancelled":
-                    cancelled_by_id[identity] = order
             if proof.status == "filled":
                 fills_by_symbol[order.broker_symbol].append(order)
 
@@ -311,6 +372,7 @@ class FuturesMockOrderLedgerService:
             order.broker_symbol
             for order in orders
             if order.id not in evidence
+            and order.id not in unfilled_ids
             and order.status not in ("rejected", "cancelled", "expired")
         )
 
@@ -323,23 +385,8 @@ class FuturesMockOrderLedgerService:
                     continue
                 if identity in matched_terminals:
                     continue
-                original_identity = futures_order_identity(
-                    item.get("ord_dt"), item.get("orgn_odno")
-                )
-                original = cancelled_by_id.get(original_identity)
-                if (
-                    original is not None
-                    and len(history_by_id[identity]) == 1
-                    and identity[1]
-                ):
-                    cancel = terminal_evidence(
-                        item,
-                        broker_symbol=original.broker_symbol,
-                        side=original.side,
-                        quantity=original.quantity,
-                    )
-                    if cancel is not None and cancel.status == "cancelled":
-                        continue
+                if len(history_by_id[identity]) == 1 and proves_no_fill(item):
+                    continue
             symbol = item.get("pdno")
             if isinstance(symbol, str) and symbol:
                 blocked_symbols.add(symbol)
@@ -347,27 +394,51 @@ class FuturesMockOrderLedgerService:
                 blocked_symbols.update(fills_by_symbol)
 
         realized_pnl: dict[int, Decimal] = {}
+        carried: dict[int, KISFuturesMockOrderLedger] = {}  # close id -> opening
         for symbol, fills in fills_by_symbol.items():
-            # Order time is not execution time. Extra fills make the basis
-            # ambiguous even if their order times are distinct.
-            if symbol in blocked_symbols or len(fills) != 2:
+            if symbol in blocked_symbols:
                 continue
-            opening, closing = sorted(
-                fills, key=lambda order: evidence[order.id].order_time
-            )
-            entry, exit_ = evidence[opening.id], evidence[closing.id]
-            if (
-                opening.position_effect != "open"
-                or closing.position_effect != "close"
-                or opening.side == closing.side
-                or entry.order_time == exit_.order_time
-            ):
+            # A row with a realized result belongs to a finished round trip.
+            pending = [order for order in fills if order.realized_pnl_krw is None]
+            if len(pending) == 2:
+                # Extra fills make the basis ambiguous even if their order times
+                # are distinct.
+                opening, closing = sorted(
+                    pending, key=lambda order: order.position_effect != "open"
+                )
+                # The history has no fill time. The send order is a precondition,
+                # not a fill order: the lane sends a close only while the broker
+                # holds a position, and an open only while it is flat.
+                if (
+                    opening.position_effect != "open"
+                    or closing.position_effect != "close"
+                    or opening.side == closing.side
+                    or evidence[opening.id].order_time
+                    >= evidence[closing.id].order_time
+                ):
+                    continue
+                entry_price = evidence[opening.id].price
+            elif len(pending) == 1 and pending[0].position_effect == "close":
+                closing = pending[0]
+                found = await self._carried_opening(
+                    closing,
+                    day_orders=orders,
+                    history=history,
+                    history_from=history_from,
+                    lock=commit,
+                )
+                if found is None:
+                    continue
+                carried[closing.id] = found
+                opening, entry_price = found, found.avg_fill_price
+            else:
                 continue
-            assert entry.price is not None and exit_.price is not None
+            exit_ = evidence[closing.id]
+            assert entry_price is not None and exit_.price is not None
             difference = (
-                exit_.price - entry.price
+                exit_.price - entry_price
                 if closing.side == "sell"
-                else entry.price - exit_.price
+                else entry_price - exit_.price
             )
             realized_pnl[opening.id] = Decimal(0)
             realized_pnl[closing.id] = (
@@ -408,9 +479,72 @@ class FuturesMockOrderLedgerService:
                 order.realized_pnl_krw = pnl
                 if order.reconciled_at is None:
                     order.reconciled_at = timestamp
+        # The earlier day's opening is settled in the same transaction as its close.
+        for closing_id, opening in carried.items():
+            details[closing_id]["opening_ledger_id"] = opening.id
+            details[opening.id] = {
+                "ledger_id": opening.id,
+                "result": "booked" if commit else "would_book",
+                "status": opening.status,
+                "filled_qty": opening.filled_qty,
+                "avg_fill_price": opening.avg_fill_price,
+                "fee": opening.fee,
+                "realized_pnl_krw": realized_pnl[opening.id],
+            }
+            if commit:
+                opening.realized_pnl_krw = realized_pnl[opening.id]
         if commit and any(detail["result"] == "booked" for detail in details.values()):
             await self._db.commit()
         return list(details.values())
+
+    async def _carried_opening(
+        self,
+        closing: KISFuturesMockOrderLedger,
+        *,
+        day_orders: Sequence[KISFuturesMockOrderLedger],
+        history: list[dict[str, Any]],
+        history_from: str | None,
+        lock: bool,
+    ) -> KISFuturesMockOrderLedger | None:
+        """The one earlier opening that ``closing`` is proven to flatten, or None."""
+        query = (
+            select(KISFuturesMockOrderLedger)
+            .where(
+                KISFuturesMockOrderLedger.account_mode == ACCOUNT_MODE,
+                KISFuturesMockOrderLedger.operation_kind == "place",
+                KISFuturesMockOrderLedger.contract_symbol == closing.contract_symbol,
+                KISFuturesMockOrderLedger.trading_day < closing.trading_day,
+            )
+            .order_by(KISFuturesMockOrderLedger.id)
+        )
+        if lock:
+            query = query.with_for_update()
+        earlier = (await self._db.scalars(query)).all()
+        unpaired = [
+            row
+            for row in earlier
+            if row.position_effect == "open"
+            and row.status == "filled"
+            and row.realized_pnl_krw is None
+        ]
+        # Two unpaired openings: nothing says which one this close flattened.
+        if len(unpaired) != 1:
+            return None
+        opening = unpaired[0]
+        if (
+            history_from is None
+            or history_from > opening.trading_day
+            or opening.side == closing.side
+            or opening.broker_symbol != closing.broker_symbol
+            or not carried_position_unbroken(
+                opening=opening,
+                closing=closing,
+                ledger_rows=[*earlier, *day_orders],
+                history=history,
+            )
+        ):
+            return None
+        return opening
 
     async def daily_loss_state(self, *, trading_day: str) -> DailyLossState:
         """당일 확정 손실. 정산 증거 없는 당일 place 행이 있으면 ``unverified`` (설계 §8)."""

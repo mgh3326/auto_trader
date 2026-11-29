@@ -589,6 +589,38 @@ def test_classify_response_matrix():
     assert classify_response({"rt_cd": "0"}) == ("uncertain", None)
 
 
+@pytest.mark.parametrize("msg_cd", ["40240000", 40240000])
+def test_numeric_msg_cd_rejection_is_rejected_and_recorded(msg_cd):
+    h = Harness(response={"rt_cd": "1", "msg_cd": msg_cd, "msg1": "x"})
+    r = place(h)
+    assert r["status"] == "rejected" and r["success"] is False and h.c.sends == 1
+    assert h.recorder.rows[0][2]["response_code"] == "40240000"
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        # A numeric code never proves success.
+        {"rt_cd": "0", "msg_cd": 40600000},
+        {"rt_cd": "0", "msg_cd": "40600000", "output": {}},
+        {"msg_cd": 40600000, "output": {"ODNO": "0000012345"}},
+        {"rt_cd": 0, "msg_cd": 40600000, "output": {"ODNO": "0000012345"}},
+        {"rt_cd": 1, "msg_cd": 40240000},
+        # Not in the closed code shape.
+        {"rt_cd": "1", "msg_cd": 0},
+        {"rt_cd": "1", "msg_cd": 402400},
+        {"rt_cd": "1", "msg_cd": 402400000},
+        {"rt_cd": "1", "msg_cd": -4024000},
+        {"rt_cd": "1", "msg_cd": 40240000.0},
+        {"rt_cd": "1", "msg_cd": True},
+        {"rt_cd": "1", "msg_cd": ["40240000"]},
+        {"rt_cd": "1", "msg_cd": "  "},
+    ],
+)
+def test_numeric_msg_cd_never_defaults_to_success(response):
+    assert classify_response(response) == ("uncertain", None)
+
+
 def test_raw_response_stored_is_allowlisted():
     h = Harness(
         response={

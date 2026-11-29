@@ -375,6 +375,98 @@ async def test_daily_loss_state_is_unverified_until_settlement_evidence_exists()
         await _cleanup(keys=keys, days=[day])
 
 
+# --- 대사 (hk 6752) ---------------------------------------------------------------
+def _history_row(day: str, order_no: str, symbol: str, side_code: str, price: str):
+    return {
+        "ord_dt": day,
+        "odno": order_no,
+        "sll_buy_dvsn_cd": side_code,
+        "trad_dvsn_name": "매매",
+        "pdno": symbol,
+        "ord_qty": "1",
+        "qty": "0",
+        "ord_tmd": "100000",
+        "tot_ccld_qty": "1",
+        "avg_idx": price,
+        "rjct_qty": "0",
+    }
+
+
+async def _loss(day: str):
+    async with AsyncSessionLocal() as session:
+        return await FuturesMockOrderLedgerService(session).daily_loss_state(
+            trading_day=day
+        )
+
+
+async def test_reconciled_opening_stays_unverified_until_its_close_is_booked():
+    """A filled opening has no realized result: the daily-loss gate must hold.
+
+    The carried close then settles both days in one transaction.
+    """
+    first = uuid.uuid4().int % 80000000 + 10000000
+    opened_on, closed_on = str(first), str(first + 1)
+    # A contract of its own, so no other test's opening can be mistaken for ours.
+    symbol = f"T{uuid.uuid4().hex[:10]}"
+    contract = {"broker_symbol": symbol, "contract_symbol": f"{symbol}.2612"}
+    keys = [f"kfm-{uuid.uuid4().hex[:16]}" for _ in range(2)]
+    numbers = [str(uuid.uuid4().int % 9000000000 + 1000000000) for _ in range(2)]
+    history = [
+        _history_row(opened_on, numbers[0], symbol, "02", "729.28"),
+        _history_row(closed_on, numbers[1], symbol, "01", "728.00"),
+    ]
+    try:
+        async with AsyncSessionLocal() as session:
+            await FuturesMockOrderLedgerService(session).record_send(
+                _facts(keys[0], opened_on, **contract), **_ack(numbers[0])
+            )
+        async with AsyncSessionLocal() as session:
+            await FuturesMockOrderLedgerService(session).reconcile_day(
+                trading_day=opened_on, history=history, commit=True
+            )
+        async with AsyncSessionLocal() as session:
+            opening = (
+                await session.execute(
+                    select(KISFuturesMockOrderLedger).where(
+                        KISFuturesMockOrderLedger.client_order_id == keys[0]
+                    )
+                )
+            ).scalar_one()
+            assert opening.status == "filled" and opening.realized_pnl_krw is None
+        assert (await _loss(opened_on)).unverified is True
+
+        async with AsyncSessionLocal() as session:
+            await FuturesMockOrderLedgerService(session).record_send(
+                _facts(
+                    keys[1],
+                    closed_on,
+                    side="sell",
+                    position_effect="close",
+                    **contract,
+                ),
+                **_ack(numbers[1]),
+            )
+        async with AsyncSessionLocal() as session:
+            start = await FuturesMockOrderLedgerService(session).history_start_day(
+                trading_day=closed_on
+            )
+        assert start == opened_on
+        async with AsyncSessionLocal() as session:
+            booked = await FuturesMockOrderLedgerService(session).reconcile_day(
+                trading_day=closed_on,
+                history=history,
+                commit=True,
+                history_from=start,
+            )
+        assert [item["result"] for item in booked] == ["booked", "booked"]
+        closed = await _loss(closed_on)
+        assert closed.unverified is False
+        assert closed.realized_loss_krw == Decimal("64000")
+        assert (await _loss(opened_on)).unverified is False
+    finally:
+        await _cleanup(keys=keys, days=[opened_on, closed_on])
+
+
 async def test_original_order_lookup_is_scoped_to_the_day_and_place_rows():
     key, day = f"kfm-{uuid.uuid4().hex[:16]}", _day()
     recorder = FuturesPlaceRecorder(AsyncSessionLocal)

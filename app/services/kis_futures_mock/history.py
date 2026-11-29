@@ -36,6 +36,7 @@ class TerminalEvidence:
     quantity: Decimal
     price: Decimal | None
     fee: Decimal | None
+    #: When the order was sent. VTTO5201R output1 has no fill time.
     order_time: str
 
 
@@ -87,3 +88,37 @@ def terminal_evidence(
     if terminal is not None and filled == 0 and remaining == 0 and price in (None, 0):
         return TerminalEvidence(terminal, filled, None, fee, time)
     return None
+
+
+def proves_no_fill(row: dict[str, Any]) -> bool:
+    """The row never filled and can no longer fill, so it cannot move a position.
+
+    A working order (remaining quantity, not rejected) is not proof: it can still
+    fill. An unreadable quantity or a fill price on a zero quantity is not proof.
+    """
+    if _number(row.get("tot_ccld_qty")) != 0:
+        return False
+    price = row.get("avg_idx")
+    if price not in (None, "") and _number(price) != 0:
+        return False
+    if _number(row.get("qty")) == 0:
+        return True
+    ordered = _number(row.get("ord_qty"))
+    return (
+        ordered is not None and ordered > 0 and _number(row.get("rjct_qty")) == ordered
+    )
+
+
+def order_proves_no_fill(
+    rows: list[dict[str, Any]], *, broker_symbol: str, side: str, quantity: Decimal
+) -> bool:
+    """Exactly one history row for our order, matching it, that proves no fill."""
+    if len(rows) != 1:
+        return False
+    row = rows[0]
+    return (
+        row.get("pdno") == broker_symbol
+        and row.get("sll_buy_dvsn_cd") == SLL_BUY_DVSN.get(side)
+        and _number(row.get("ord_qty")) == quantity
+        and proves_no_fill(row)
+    )

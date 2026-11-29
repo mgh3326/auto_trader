@@ -32,6 +32,7 @@ from app.services.brokers.kis.futures_mock_credentials import (
     FuturesMockCredentialsMissing,
 )
 from app.services.brokers.kis.futures_orders import FuturesPreDispatchError
+from app.services.brokers.kis.futures_read import protocol_msg_cd
 
 from . import constants as C  # noqa: N812
 from .attribution import (
@@ -184,10 +185,17 @@ def classify_response(
             return "accepted", order_no.strip()
         return "uncertain", None
     if isinstance(rt_cd, str) and rt_cd and rt_cd != "0":
-        msg_cd = response.get("msg_cd")
-        if isinstance(msg_cd, str) and msg_cd.strip():
+        if (_msg_cd(response) or "").strip():
             return "rejected", None
     return "uncertain", None
+
+
+def _msg_cd(response: Any) -> str | None:
+    """The response code as text. A number counts only in the closed code shape."""
+    if not isinstance(response, dict):
+        return None
+    msg_cd = response.get("msg_cd")
+    return msg_cd if isinstance(msg_cd, str) else protocol_msg_cd(msg_cd)
 
 
 def _raw(response: Any) -> dict[str, Any] | None:
@@ -578,7 +586,7 @@ async def _record_outcome(
 ) -> dict[str, Any]:
     """브로커가 답한(또는 답을 알 수 없는) 뒤의 원장 기록. 이 함수는 재전송하지 않는다."""
     raw = _raw(response)
-    code = response.get("msg_cd") if isinstance(response, dict) else None
+    code = _msg_cd(response)
     message = response.get("msg1") if isinstance(response, dict) else None
     response_dict: dict[str, Any] = {
         **base,
@@ -599,7 +607,7 @@ async def _record_outcome(
             receipt = await recorder.record_uncertain(
                 facts,
                 broker_order_id=None,
-                response_code=code if isinstance(code, str) else None,
+                response_code=code,
                 response_message=message if isinstance(message, str) else None,
                 raw_response=raw,
                 reason=reason or "acceptance_uncertain",
@@ -609,7 +617,7 @@ async def _record_outcome(
                 facts,
                 status=outcome,
                 broker_order_id=order_no,
-                response_code=code if isinstance(code, str) else None,
+                response_code=code,
                 response_message=message if isinstance(message, str) else None,
                 raw_response=raw,
             )
