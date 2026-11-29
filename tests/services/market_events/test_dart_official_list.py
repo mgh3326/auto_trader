@@ -506,91 +506,57 @@ def test_a_scraped_receipt_with_no_official_match_is_never_inserted():
     assert joined == [{"rcept_no": "20261127000001", "rcept_dt": "20261127"}]
 
 
-class _FrameClient:
-    def __init__(self, frame=None, error: Exception | None = None):
-        self.frame = frame
-        self.error = error
-        self.calls: list[tuple[str, bool]] = []
-
-    def list_date_ex(self, iso, cache=True):
-        self.calls.append((iso, cache))
-        if self.error is not None:
-            raise self.error
-        return self.frame
+def _scrape_rows(*entries: tuple[str, str | None]) -> list[tuple[str, str | None]]:
+    """Rows as ``scrape_dart_receipts_for_date`` returns them: (rcept_no, HH:MM)."""
+    return list(entries)
 
 
-def _scrape_frame(records):
-    import pandas as pd
+def _scrape_with(rows=None, error: Exception | None = None):
+    calls: list[object] = []
 
-    return pd.DataFrame(records, columns=["rcept_no", "rcept_dt", "corp_name"])
+    def scrape(target):
+        calls.append(target)
+        if error is not None:
+            raise error
+        return rows if rows is not None else []
+
+    return scrape, calls
 
 
 @pytest.mark.asyncio
 async def test_scrape_returns_timed_receipts_for_the_day_only(monkeypatch):
-    import pandas as pd
-
-    frame = _scrape_frame(
-        [
-            {
-                "rcept_no": "20261127000001",
-                "rcept_dt": pd.Timestamp("2026-11-27 16:30:00"),
-                "corp_name": "A",
-            },
-            {
-                "rcept_no": "20261127000002",
-                "rcept_dt": pd.Timestamp("2026-11-26 09:00:00"),
-                "corp_name": "B",
-            },
-        ]
+    scrape, _ = _scrape_with(
+        _scrape_rows(("20261127000001", "16:30"), ("20261127000002", "09:00"))
     )
-    client = _FrameClient(frame)
-    monkeypatch.setattr(dart_helpers, "_get_client", AsyncMock(return_value=client))
+    monkeypatch.setattr(dart_helpers, "scrape_dart_receipts_for_date", scrape)
 
     times = await dart_helpers.fetch_dart_receipt_times_for_date(DAY)
 
-    assert times == {"20261127000001": "2026-11-27 16:30:00"}
+    assert times == {
+        "20261127000001": "2026-11-27 16:30:00",
+        "20261127000002": "2026-11-27 09:00:00",
+    }
 
 
 @pytest.mark.asyncio
 async def test_scrape_drops_ambiguous_duplicate_receipts(monkeypatch):
-    frame = _scrape_frame(
-        [
-            {
-                "rcept_no": "20261127000001",
-                "rcept_dt": "2026-11-27 16:30",
-                "corp_name": "A",
-            },
-            {
-                "rcept_no": "20261127000001",
-                "rcept_dt": "2026-11-27 17:00",
-                "corp_name": "A",
-            },
-        ]
+    scrape, _ = _scrape_with(
+        _scrape_rows(("20261127000001", "16:30"), ("20261127000001", "17:00"))
     )
-    monkeypatch.setattr(
-        dart_helpers, "_get_client", AsyncMock(return_value=_FrameClient(frame))
-    )
+    monkeypatch.setattr(dart_helpers, "scrape_dart_receipts_for_date", scrape)
 
     assert await dart_helpers.fetch_dart_receipt_times_for_date(DAY) == {}
 
 
 @pytest.mark.asyncio
-async def test_scrape_schema_drift_is_fail_open_and_logs_only_the_class(
-    monkeypatch, caplog
-):
+async def test_scrape_failure_is_fail_open_and_logs_only_the_class(monkeypatch, caplog):
     sentinel = "SYNTHETIC_DART_KEY_SENTINEL"
-    frame = _scrape_frame([{"rcept_no": "1", "rcept_dt": "x", "corp_name": "A"}])
-    frame = frame.drop(columns=["rcept_dt"])
-    monkeypatch.setattr(
-        dart_helpers, "_get_client", AsyncMock(return_value=_FrameClient(frame))
-    )
+    scrape, _ = _scrape_with(error=ValueError("unexpected page"))
+    monkeypatch.setattr(dart_helpers, "scrape_dart_receipts_for_date", scrape)
     assert await dart_helpers.fetch_dart_receipt_times_for_date(DAY) is None
 
-    monkeypatch.setattr(
-        dart_helpers,
-        "_get_client",
-        AsyncMock(return_value=_FrameClient(error=ConnectionError(sentinel))),
-    )
+    scrape, _ = _scrape_with(error=ConnectionError(sentinel))
+    monkeypatch.setattr(dart_helpers, "scrape_dart_receipts_for_date", scrape)
     with caplog.at_level("WARNING"):
         assert await dart_helpers.fetch_dart_receipt_times_for_date(DAY) is None
     assert "ConnectionError" in caplog.text
@@ -598,21 +564,20 @@ async def test_scrape_schema_drift_is_fail_open_and_logs_only_the_class(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("target", "expected_cache"), [(TODAY, False), (YESTERDAY, False)]
-)
-async def test_scrape_always_reads_fresh_pages(monkeypatch, target, expected_cache):
-    client = _FrameClient(_scrape_frame([]))
-    monkeypatch.setattr(dart_helpers, "_get_client", AsyncMock(return_value=client))
+@pytest.mark.parametrize("target", [TODAY, YESTERDAY])
+async def test_scrape_is_read_for_the_requested_day(monkeypatch, target):
+    scrape, calls = _scrape_with()
+    monkeypatch.setattr(dart_helpers, "scrape_dart_receipts_for_date", scrape)
 
     await dart_helpers.fetch_dart_receipt_times_for_date(target)
 
-    assert client.calls == [(target.isoformat(), expected_cache)]
+    assert calls == [target]
 
 
 @pytest.mark.asyncio
-async def test_scrape_without_a_client_is_a_failed_lookup_not_an_empty_day(monkeypatch):
-    monkeypatch.setattr(dart_helpers, "_get_client", AsyncMock(return_value=None))
+async def test_a_failed_scrape_is_a_failed_lookup_not_an_empty_day(monkeypatch):
+    scrape, _ = _scrape_with(error=RuntimeError("DART receipt page never answered"))
+    monkeypatch.setattr(dart_helpers, "scrape_dart_receipts_for_date", scrape)
 
     assert await dart_helpers.fetch_dart_receipt_times_for_date(DAY) is None
 
@@ -1025,23 +990,8 @@ async def test_backfill_run_never_wires_the_receipt_time_loader(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_a_scrape_missing_an_official_receipt_is_not_used(monkeypatch):
-    monkeypatch.setattr(
-        dart_helpers,
-        "_get_client",
-        AsyncMock(
-            return_value=_FrameClient(
-                _scrape_frame(
-                    [
-                        {
-                            "rcept_no": "20261127000001",
-                            "rcept_dt": "2026-11-27 16:30",
-                            "corp_name": "A",
-                        }
-                    ]
-                )
-            )
-        ),
-    )
+    scrape, _ = _scrape_with(_scrape_rows(("20261127000001", "16:30")))
+    monkeypatch.setattr(dart_helpers, "scrape_dart_receipts_for_date", scrape)
 
     times = await dart_helpers.fetch_dart_receipt_times_for_date(
         DAY, expected_receipts=frozenset({"20261127000001", "20261127000002"})
@@ -1052,79 +1002,156 @@ async def test_a_scrape_missing_an_official_receipt_is_not_used(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_a_scrape_covering_the_official_list_is_used(monkeypatch):
-    monkeypatch.setattr(
-        dart_helpers,
-        "_get_client",
-        AsyncMock(
-            return_value=_FrameClient(
-                _scrape_frame(
-                    [
-                        {
-                            "rcept_no": "20261127000001",
-                            "rcept_dt": "2026-11-27 16:30",
-                            "corp_name": "A",
-                        }
-                    ]
-                )
-            )
-        ),
-    )
+    scrape, _ = _scrape_with(_scrape_rows(("20261127000001", "16:30")))
+    monkeypatch.setattr(dart_helpers, "scrape_dart_receipts_for_date", scrape)
 
     times = await dart_helpers.fetch_dart_receipt_times_for_date(
         DAY, expected_receipts=frozenset({"20261127000001"})
     )
 
-    assert times == {"20261127000001": "2026-11-27 16:30"}
+    assert times == {"20261127000001": "2026-11-27 16:30:00"}
 
 
 @pytest.mark.asyncio
 async def test_identical_duplicate_occurrences_keep_the_time(monkeypatch):
     """A filing listed on two pages with the same time is one timed receipt (hk 6408 r7)."""
-    frame = _scrape_frame(
-        [
-            {
-                "rcept_no": "20261127000001",
-                "rcept_dt": "2026-11-27 16:30",
-                "corp_name": "A",
-            },
-            {
-                "rcept_no": "20261127000001",
-                "rcept_dt": "2026-11-27 16:30",
-                "corp_name": "A",
-            },
-        ]
+    scrape, _ = _scrape_with(
+        _scrape_rows(("20261127000001", "16:30"), ("20261127000001", "16:30"))
     )
-    monkeypatch.setattr(
-        dart_helpers, "_get_client", AsyncMock(return_value=_FrameClient(frame))
-    )
+    monkeypatch.setattr(dart_helpers, "scrape_dart_receipts_for_date", scrape)
 
     times = await dart_helpers.fetch_dart_receipt_times_for_date(DAY)
 
-    assert times == {"20261127000001": "2026-11-27 16:30"}
+    assert times == {"20261127000001": "2026-11-27 16:30:00"}
 
 
-# -- the scraper's page loop is read from the pinned source (hk 6408 round 7) ---
+# -- the receipt-list page reader (hk 7434) -------------------------------------
 
 
-def test_the_installed_opendartreader_is_the_pinned_version():
-    """The page ceiling below is read from this version; a new version must be re-reviewed."""
-    from importlib import metadata
-
-    assert metadata.version("OpenDartReader") == "0.2.3"
+_FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "dart_receipt_list"
 
 
-def test_the_scrape_ceiling_matches_the_installed_source():
-    """SCRAPE_CEILING_PAGES is the upper bound of the loop in list_date_ex (dart_utils.py)."""
-    import re as _re
-    from importlib import util
-    from pathlib import Path as _Path
+def _fixture_page(name: str) -> str:
+    return (_FIXTURES / name).read_text(encoding="utf-8")
 
-    spec = util.find_spec("OpenDartReader")
-    source = (_Path(spec.origin).parent / "dart_utils.py").read_text(encoding="utf-8")
-    body = source[source.index("def list_date_ex(") :]
-    upper = int(_re.search(r"for page in range\(1, (\d+)\):", body).group(1))
 
-    assert dart_helpers.SCRAPE_CEILING_PAGES == upper - 1
-    assert not hasattr(
-        dart_helpers, "SCRAPE_PAGE_SIZE"
-    )  # the library defines no page size
+def test_a_real_search_page_parses_rows_times_and_the_declared_count():
+    """Captured 2026-11-27 page 1: 100 timed rows under a declared 2,118건."""
+    parsed = dart_helpers._parse_receipt_page(_fixture_page("2026-11-27_page1.html"))
+
+    assert parsed.declared_total == 2118
+    assert not parsed.empty
+    assert len(parsed.rows) == 100
+    assert parsed.rows[0] == ("20261127601173", "20:14")
+    assert all(hhmm is not None for _, hhmm in parsed.rows)
+
+
+def test_a_real_empty_page_is_the_no_results_fragment():
+    parsed = dart_helpers._parse_receipt_page(
+        _fixture_page("2026-11-27_page23_empty.html")
+    )
+
+    assert parsed.empty
+    assert parsed.rows == ()
+
+
+def _page_sequence(pages):
+    calls: list[int] = []
+
+    def fetch(select_date: str, page: int):
+        calls.append(page)
+        if isinstance(pages, dict):
+            return pages[min(page, max(pages))]
+        return pages[min(page, len(pages)) - 1]
+
+    return fetch, calls
+
+
+def _page(rows, declared):
+    return dart_helpers._ScrapePage(
+        declared_total=declared, rows=tuple(rows), empty=False
+    )
+
+
+def test_the_reader_pages_until_the_declared_count(monkeypatch):
+    fetch, calls = _page_sequence(
+        [
+            _page([("20261127000001", "10:00")], 3),
+            _page([("20261127000002", "11:00")], 3),
+            _page([("20261127000003", "12:00")], 3),
+        ]
+    )
+    monkeypatch.setattr(dart_helpers, "_fetch_receipt_page", fetch)
+    monkeypatch.setattr(dart_helpers, "DART_SCRAPE_PAGE_SLEEP_SECONDS", 0)
+
+    assert dart_helpers.scrape_dart_receipts_for_date(DAY) == [
+        ("20261127000001", "10:00"),
+        ("20261127000002", "11:00"),
+        ("20261127000003", "12:00"),
+    ]
+    assert calls == [1, 2, 3]
+
+
+def test_a_transient_empty_page_is_retried_not_the_end_of_the_list(monkeypatch):
+    """hk 7434: a mid-list 'no results' fragment is throttling, not the end."""
+    calls: list[int] = []
+    pages = {
+        1: _page([("20261127000001", "10:00")], 2),
+        2: [
+            dart_helpers._ScrapePage(declared_total=None, rows=(), empty=True),
+            _page([("20261127000002", "11:00")], 2),
+        ],
+    }
+
+    def fetch(select_date: str, page: int):
+        calls.append(page)
+        queued = pages[page]
+        return queued.pop(0) if isinstance(queued, list) else queued
+
+    monkeypatch.setattr(dart_helpers, "_fetch_receipt_page", fetch)
+    monkeypatch.setattr(dart_helpers, "DART_SCRAPE_PAGE_SLEEP_SECONDS", 0)
+
+    assert dart_helpers.scrape_dart_receipts_for_date(DAY) == [
+        ("20261127000001", "10:00"),
+        ("20261127000002", "11:00"),
+    ]
+    assert calls == [1, 2, 2]
+
+
+def test_an_empty_page_before_the_declared_count_eventually_fails(monkeypatch):
+    pages = {
+        1: _page([("20261127000001", "10:00")], 2),
+        2: dart_helpers._ScrapePage(declared_total=None, rows=(), empty=True),
+    }
+    fetch, calls = _page_sequence(pages)
+    monkeypatch.setattr(dart_helpers, "_fetch_receipt_page", fetch)
+    monkeypatch.setattr(dart_helpers, "DART_SCRAPE_PAGE_SLEEP_SECONDS", 0)
+
+    with pytest.raises(RuntimeError):
+        dart_helpers.scrape_dart_receipts_for_date(DAY)
+    assert calls == [1] + [2] * dart_helpers.DART_SCRAPE_PAGE_ATTEMPTS
+
+
+def test_an_empty_first_page_is_a_legitimate_empty_day(monkeypatch):
+    fetch, calls = _page_sequence(
+        {1: dart_helpers._ScrapePage(declared_total=None, rows=(), empty=True)}
+    )
+    monkeypatch.setattr(dart_helpers, "_fetch_receipt_page", fetch)
+
+    assert dart_helpers.scrape_dart_receipts_for_date(DAY) == []
+    assert calls == [1]
+
+
+def test_a_page_without_a_row_count_fails_the_read(monkeypatch):
+    fetch, _ = _page_sequence({1: _page([], None)})
+    monkeypatch.setattr(dart_helpers, "_fetch_receipt_page", fetch)
+    monkeypatch.setattr(dart_helpers, "DART_SCRAPE_PAGE_SLEEP_SECONDS", 0)
+
+    with pytest.raises(RuntimeError):
+        dart_helpers.scrape_dart_receipts_for_date(DAY)
+
+
+def test_the_scrape_page_cap_is_the_documented_ceiling():
+    """The reader's hard page cap is the contract value, not an inferred page count."""
+    assert dart_helpers.SCRAPE_CEILING_PAGES == 99
+    assert not hasattr(dart_helpers, "SCRAPE_PAGE_SIZE")

@@ -18,7 +18,10 @@ from app.models.account_value import AccountValueSnapshot
 from app.models.invest_screener_snapshot import InvestScreenerSnapshot
 from app.models.investor_flow_snapshot import InvestorFlowSnapshot
 from app.models.kr_symbol_universe import KRSymbolUniverse
-from app.models.market_events import MarketEvent
+from app.models.market_events import (
+    MarketEvent,
+    MarketEventIngestionPartition,
+)
 from app.models.market_valuation_snapshot import MarketValuationSnapshot
 from app.models.news import NewsArticle
 from app.models.screener_pick_log import ScreenerPickLog
@@ -397,6 +400,26 @@ async def _symbol_inputs(
     }
 
 
+async def _dart_disclosure_partitions(
+    db: AsyncSession, facts: SessionFacts
+) -> dict[date, str]:
+    """DART disclosure partition status per date of the bundle window (hk 7434)."""
+    partition = MarketEventIngestionPartition
+    rows = await _scalars(
+        db,
+        select(partition)
+        .where(
+            partition.source == "dart",
+            partition.category == "disclosure",
+            partition.market == "kr",
+            partition.partition_date >= facts.previous_session,
+            partition.partition_date <= facts.session_date,
+        )
+        .order_by(partition.partition_date),
+    )
+    return {row.partition_date: row.status for row in rows}
+
+
 async def assemble_bundle(
     db: AsyncSession,
     *,
@@ -437,6 +460,7 @@ async def assemble_bundle(
         inputs=inputs,
         accounts=sources.accounts,
         bindings=bindings,
+        dart_partitions=await _dart_disclosure_partitions(db, facts),
     )
 
 
