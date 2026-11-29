@@ -1426,19 +1426,19 @@ retro/v1 `retro_scoreboard` 읽기(hk 3817): `app/services/account_value/retro_s
 매도한다. 대기 주문은 60초 후 취소하고 잔량을 자동 전환하지 않는다. 청산
 잔량과 평균매수가 × 1.01 미만의 청산은 운영자 카드로 인계한다.
 
-- CLI는 `python -m scripts.upbit_execution_pilot`이다. 운영자는 한 호스트의
-  한 OS 계정에서 `enroll --confirm`을 한 번 실행한다. 이후 `run-once`는
+- CLI는 `python -m scripts.upbit_execution_pilot`이다. 운영자는 같은 AT PostgreSQL을 사용하는 환경에서 `enroll --confirm`을 한 번 실행한다. 이후 `run-once`는
   기본 dry-run이며 네트워크와 저널에 접근하지 않는다. 실주문·취소는
   `UPBIT_EXECUTION_PILOT_ENABLED=true`와 호출별 `--confirm`이 함께 필요하다.
   주문당 50,000 KRW, KST 하루 40건·실현손실 50,000 KRW, 총 노출
   1,000,000 KRW, 종료일 2026-12-31 KST는 코드 상수다. 한 라운드씩 진행한다.
-- `~/.local/state/auto_trader/upbit-p1/journal.sqlite3`은 등록 계좌의 권한
-  기록이다. 동일 계좌를 다른 호스트·OS 계정에서 등록하거나 파일을 복제·초기화하지
-  않는다. 로컬 파일 잠금이 실행을 직렬화하고 SQLite FULL 커밋이 선점·송신
-  진입 마커를 보존한다. 저널을 잃으면 복구 전까지 실행을 중단한다.
-  `status`는 추가 전용 사건과 회고용 체결·비용·실현손익을 읽는다.
-  `kill`은 신규 송신을 막는 영구 이벤트를 추가한다. kill·기한 이후에도
-  이중 게이트와 동일 계좌 검증을 거쳐 해당 저널의 대기 주문을 정리할 수 있다.
+- `public.upbit_execution_pilot_events`는 호스트와 컨테이너 수명에 독립적인
+  AT PostgreSQL 저널이다. 서비스 한 곳이 쓴다. 등록·실행은 DB advisory lock으로
+  직렬화하며 송신·취소 진입 이벤트는 요청 전에 별도 트랜잭션으로 커밋한다.
+  마이그레이션은 UPDATE·DELETE·TRUNCATE를 막고 `at_app`에 SELECT·INSERT를
+  조건부로 부여한다. 회고 소비자는 `id` 순으로 `occurred_at`과 `event` JSON을
+  읽을 수 있다. `status`는 사건·체결·수수료·실현손익을 읽는다. `kill`은 신규
+  송신을 막는 영구 이벤트를 추가한다. kill·기한 이후에도 이중 게이트와 같은
+  계좌 검증을 거쳐 해당 저널의 대기 주문을 정리할 수 있다.
 - 주문은 기존 실주문 계층의 동일 조건 preview와 approval hash 및 송신 직전
   훅을 사용한다. 계좌 지문을 각 선점과 결속하고 송신 직전에 확인한다. 선점 키가
   Upbit identifier다. 선점·송신 진입이 커밋된 뒤 응답이 없으면 identifier와
@@ -1451,4 +1451,12 @@ retro/v1 `retro_scoreboard` 읽기(hk 3817): `app/services/account_value/retro_s
   가드, 쿨다운과 실주문 레저를 유지한다. 기준 호가 단위는
   [Upbit KRW 호가 정책](https://docs.upbit.com/kr/docs/krw-market-info)을 따른다.
 - `deploy/dagu/at-upbit-execution-pilot/`의 수동 사본에는 스케줄이 없다.
-  실주문 사용 전 동일 호스트·OS 계정에서 기존 수동 CLI 게이트를 적용한다.
+  실주문 사용 시 AT PostgreSQL과 기존 수동 CLI 게이트를 사용한다.
+
+운영자 청산 인계가 기록되면 `status`에서 신호 ID와 잔여 수량을 확인한다.
+기존 수동 승인 카드의 thesis를 `upbit_p1_handoff:<signal_id>`로 지정하고,
+같은 계좌의 잔여 수량에 한해 카드로 청산한다. 체결 후
+`settle-handoff --signal <signal_id> --proposal <proposal_uuid>`로 승인 카드의
+주문 UUID·체결·수수료를 대조한다. 증거가 전체 잔여 수량을 입증하면 실현손익과
+함께 저널에 추가한다. 이 명령은 브로커 조회만 수행한다. 신규 매수는 하루
+청산 슬롯 하나를 남기고, 마지막 날에는 두 대기 시간과 보유 시간을 확보한다.

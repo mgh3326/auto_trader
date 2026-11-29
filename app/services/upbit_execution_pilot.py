@@ -3,17 +3,17 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import os
-import sqlite3
 from datetime import date, datetime, timedelta
 from decimal import ROUND_DOWN, Decimal
-from pathlib import Path
 from typing import Any
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
+from sqlalchemy import text
+
 from app.core.upbit_tick import is_on_upbit_krw_tick, upbit_krw_tick
+from app.services.upbit_execution_pilot_journal import Journal, PilotBusy
 
 KST = ZoneInfo("Asia/Seoul")
 MARKETS = ("KRW-BTC", "KRW-ETH")
@@ -43,53 +43,15 @@ def now() -> datetime:
     return datetime.now(KST)
 
 
+def entry_window_open(current: datetime) -> bool:
+    return (current + HOLD + 2 * REST).date() <= END
+
+
 def decimal(value: Any) -> Decimal:
     number = Decimal(str(value))
     if not number.is_finite() or number < 0:
         raise ValueError("invalid_broker_number")
     return number
-
-
-class Journal:
-    """One authoritative journal on the enrolled host, with committed events."""
-
-    def __init__(self, path: Path, *, initialize: bool = False):
-        self.path = path
-        if initialize:
-            path.touch(mode=0o600, exist_ok=False)
-        self.connection = sqlite3.connect(f"{path.as_uri()}?mode=rw", uri=True)
-        self.connection.execute("PRAGMA synchronous=FULL")
-        if initialize:
-            with self.connection:
-                self.connection.execute("CREATE TABLE events (body TEXT NOT NULL)")
-                self.connection.execute(
-                    "CREATE TRIGGER immutable_update BEFORE UPDATE ON events "
-                    "BEGIN SELECT RAISE(ABORT, 'append only'); END"
-                )
-                self.connection.execute(
-                    "CREATE TRIGGER immutable_delete BEFORE DELETE ON events "
-                    "BEGIN SELECT RAISE(ABORT, 'append only'); END"
-                )
-
-    def close(self) -> None:
-        self.connection.close()
-
-    def append(self, kind: str, **fields: Any) -> dict:
-        event = {"kind": kind, "at": now().isoformat(), **fields}
-        with self.connection:
-            self.connection.execute(
-                "INSERT INTO events VALUES (?)", (json.dumps(event, default=str),)
-            )
-        return event
-
-    def events(self) -> list[dict]:
-        return [
-            json.loads(row[0])
-            for row in self.connection.execute("SELECT body FROM events ORDER BY rowid")
-        ]
-
-    def killed(self) -> bool:
-        return any(event["kind"] == "kill" for event in self.events())
 
 
 def price_for(arm: str, side: str, book: dict) -> Decimal | None:
@@ -118,12 +80,15 @@ def terminal_evidence(order: dict, claim: dict) -> dict | None:
     from uuid import UUID
 
     UUID(order["uuid"])
+    order_type = claim.get("order_type", "limit")
     if (
         order.get("identifier") != claim["key"]
         or order["market"] != claim["market"]
         or order["side"] != ("bid" if claim["side"] == "buy" else "ask")
-        or order["ord_type"] != "limit"
-        or decimal(order["price"]) != decimal(claim["price"])
+        or order["ord_type"] != order_type
+        or (
+            order_type == "limit" and decimal(order["price"]) != decimal(claim["price"])
+        )
         or decimal(order["volume"]) != decimal(claim["quantity"])
     ):
         raise ValueError("order_identity_mismatch")
@@ -168,6 +133,17 @@ def terminal_evidence(order: dict, claim: dict) -> dict | None:
 
 
 async def run_once(journal: Journal, *, account: str, confirm: bool) -> dict:
+    assert_limits()
+    if os.environ.get(ENABLE) != "true" or confirm is not True:
+        return {"state": "dry_run"}
+    try:
+        async with journal.runner_lock() as lock:
+            return await _run_once(journal, lock, account=account, confirm=confirm)
+    except PilotBusy:
+        return {"state": "pilot_busy"}
+
+
+async def _run_once(journal: Journal, lock, *, account: str, confirm: bool) -> dict:
     from app.mcp_server.tooling.crypto_prevalidated_wire import PrevalidatedCryptoWire
     from app.mcp_server.tooling.order_execution import _place_order_impl
     from app.mcp_server.tooling.orders_modify_cancel import cancel_order_impl
@@ -189,7 +165,10 @@ async def run_once(journal: Journal, *, account: str, confirm: bool) -> dict:
     if not account or configured_upbit_account_ref() != account:
         return {"state": "account_mismatch"}
 
-    events = journal.events()
+    async def record(kind: str, **fields: Any) -> dict:
+        return await journal.append(kind, at=now(), **fields)
+
+    events = await journal.events()
     if not events or events[0].get("account_ref") != account:
         return {"state": "account_mismatch"}
     claims = [event for event in events if event["kind"] == "claim"]
@@ -202,10 +181,11 @@ async def run_once(journal: Journal, *, account: str, confirm: bool) -> dict:
     cancelled = {event["key"] for event in events if event["kind"] == "cancel_entered"}
 
     async def fence(*, submit: bool) -> None:
+        await lock.execute(text("SELECT 1"))
         if (
             os.environ.get(ENABLE) != "true"
             or configured_upbit_account_ref() != account
-            or (submit and (journal.killed() or now().date() > END))
+            or (submit and (await journal.killed() or now().date() > END))
         ):
             raise PreSendFreshnessError(("pilot_fence_closed",))
 
@@ -214,7 +194,7 @@ async def run_once(journal: Journal, *, account: str, confirm: bool) -> dict:
         if key in terminals:
             continue
         if key not in send_times:
-            return journal.append(
+            return await record(
                 "terminal",
                 key=key,
                 signal_id=claim["signal_id"],
@@ -245,11 +225,11 @@ async def run_once(journal: Journal, *, account: str, confirm: bool) -> dict:
                     )
                     proceeds = decimal(evidence["funds"]) - decimal(evidence["fee"])
                     evidence["realized_pnl"] = str(proceeds - cost)
-                return journal.append(
+                return await record(
                     "terminal", key=key, signal_id=claim["signal_id"], **evidence
                 )
             if key in cancelled or (
-                not journal.killed()
+                not await journal.killed()
                 and now().date() <= END
                 and now() - datetime.fromisoformat(send_times[key]) < REST
             ):
@@ -261,7 +241,7 @@ async def run_once(journal: Journal, *, account: str, confirm: bool) -> dict:
                 order_uuid: str = order["uuid"],
             ) -> None:
                 await fence(submit=False)
-                journal.append(
+                await record(
                     "cancel_entered",
                     key=key,
                     signal_id=signal_id,
@@ -274,7 +254,7 @@ async def run_once(journal: Journal, *, account: str, confirm: bool) -> dict:
                 market="crypto",
                 pre_send_hook=cancel_fence,
             )
-            return journal.append(
+            return await record(
                 "cancel_result",
                 key=key,
                 signal_id=claim["signal_id"],
@@ -282,7 +262,7 @@ async def run_once(journal: Journal, *, account: str, confirm: bool) -> dict:
                 uuid=order["uuid"],
             )
         except Exception as exc:  # noqa: BLE001 - Unresolved claims stay reserved.
-            return journal.append(
+            return await record(
                 "uncertain",
                 key=key,
                 signal_id=claim["signal_id"],
@@ -291,16 +271,44 @@ async def run_once(journal: Journal, *, account: str, confirm: bool) -> dict:
             )
 
     current = now()
-    if journal.killed() or current.date() > END:
-        return {"state": "closed"}
-    if (
-        sum(row["at"][:10] == current.date().isoformat() for row in claims)
-        >= DAY_ORDERS
-    ):
-        return {"state": "order_cap"}
+    closed = await journal.killed() or current.date() > END
+    used = sum(row["at"][:10] == current.date().isoformat() for row in claims)
 
     buys = [row for row in claims if row["side"] == "buy"]
-    sell_by_signal = {row["signal_id"]: row for row in claims if row["side"] == "sell"}
+    sell_by_signal = {
+        row["signal_id"]: row
+        for row in claims
+        if row["side"] == "sell"
+        and terminals[row["key"]]["state"] not in {"not_sent", "rejected"}
+    }
+    settled = {
+        row["signal_id"]: row for row in events if row["kind"] == "handoff_settled"
+    }
+
+    async def handoff(buy: dict, quantity: Decimal, reason: str) -> dict:
+        if not any(
+            row["kind"] == "handoff" and row["signal_id"] == buy["signal_id"]
+            for row in events
+        ):
+            await record(
+                "handoff",
+                signal_id=buy["signal_id"],
+                market=buy["market"],
+                account_ref=account,
+                quantity=quantity,
+                reason=reason,
+            )
+        return {"state": reason, "signal_id": buy["signal_id"]}
+
+    def loss_today(fill: dict) -> Decimal:
+        if any(
+            datetime.fromisoformat(trade["created_at"]).astimezone(KST).date()
+            == current.date()
+            for trade in fill["trades"]
+        ):
+            return max(-Decimal(fill["realized_pnl"]), Decimal(0))
+        return Decimal(0)
+
     realized_loss = Decimal(0)
     open_buy = None
     for buy in buys:
@@ -309,34 +317,60 @@ async def run_once(journal: Journal, *, account: str, confirm: bool) -> dict:
         if not quantity:
             continue
         sell = sell_by_signal.get(buy["signal_id"])
-        if sell is None:
-            open_buy = buy
+        exited = Decimal(0)
+        if sell is not None:
+            exit_fill = terminals[sell["key"]]
+            exited = decimal(exit_fill["quantity"])
+            if exited:
+                realized_loss += loss_today(exit_fill)
+        remaining = quantity - exited
+        if buy["signal_id"] in settled:
+            realized_loss += loss_today(settled[buy["signal_id"]])
             continue
-        exit_fill = terminals[sell["key"]]
-        exited = decimal(exit_fill["quantity"])
-        if exited and any(
-            datetime.fromisoformat(trade["created_at"]).astimezone(KST).date()
-            == current.date()
-            for trade in exit_fill["trades"]
-        ):
-            realized_loss += max(-Decimal(exit_fill["realized_pnl"]), Decimal(0))
-        if exited != quantity:
+        if not remaining:
+            continue
+        if sell is not None:
+            return await handoff(buy, remaining, "exit_remainder_requires_operator")
+        open_buy = buy
+
+    if open_buy:
+        prior_handoff = next(
+            (
+                row
+                for row in events
+                if row["kind"] == "handoff"
+                and row["signal_id"] == open_buy["signal_id"]
+            ),
+            None,
+        )
+        if prior_handoff is not None:
             return {
-                "state": "exit_remainder_requires_operator",
-                "signal_id": buy["signal_id"],
+                "state": prior_handoff["reason"],
+                "signal_id": open_buy["signal_id"],
             }
+        remaining = decimal(terminals[open_buy["key"]]["quantity"])
+        if any(
+            row.get("signal_id") == open_buy["signal_id"]
+            and row.get("reason") == "exit_blocked_by_loss_guard"
+            for row in events
+        ):
+            return await handoff(open_buy, remaining, "exit_blocked_by_loss_guard")
+        if closed or ((current + REST).date() > END):
+            return await handoff(
+                open_buy, remaining, "exit_remainder_requires_operator"
+            )
+        if used >= DAY_ORDERS or realized_loss >= DAY_LOSS:
+            return await handoff(
+                open_buy, remaining, "exit_remainder_requires_operator"
+            )
+    if closed:
+        return {"state": "closed"}
+    if not open_buy and not entry_window_open(current):
+        return {"state": "entry_window_closed"}
+    if not open_buy and used > DAY_ORDERS - 2:
+        return {"state": "order_cap"}
     if realized_loss >= DAY_LOSS:
         return {"state": "daily_loss_cap"}
-
-    if open_buy and any(
-        row.get("signal_id") == open_buy["signal_id"]
-        and row.get("reason") == "exit_blocked_by_loss_guard"
-        for row in events
-    ):
-        return {
-            "state": "exit_blocked_by_loss_guard",
-            "signal_id": open_buy["signal_id"],
-        }
 
     round_index = len(buys) + sum(
         row["kind"] == "decision"
@@ -360,6 +394,13 @@ async def run_once(journal: Journal, *, account: str, confirm: bool) -> dict:
         return {"state": "holding", "signal_id": signal}
 
     async def verify_inventory(quantity: Decimal, price: Decimal) -> None:
+        if open_buy:
+            fill = terminals[open_buy["key"]]
+            pilot_basis = (decimal(fill["funds"]) + decimal(fill["fee"])) / decimal(
+                fill["quantity"]
+            )
+            if price < pilot_basis * Decimal("1.01"):
+                raise ValueError("exit_blocked_by_loss_guard")
         pending = await fetch_pending_orders(market)
         if type(pending) is not list or pending:
             raise ValueError("open_orders_unproven")
@@ -393,7 +434,7 @@ async def run_once(journal: Journal, *, account: str, confirm: bool) -> dict:
         return {"state": "stale_book"}
     price = price_for(arm, side, book)
     if price is None:
-        return journal.append(
+        return await record(
             "decision",
             signal_id=signal,
             market=market,
@@ -411,11 +452,11 @@ async def run_once(journal: Journal, *, account: str, confirm: bool) -> dict:
         )
     )
     if not Decimal(5_000) <= quantity * price <= min(ORDER_CAP, EXPOSURE_CAP):
-        return journal.append("decision", signal_id=signal, reason="order_notional")
+        return await record("decision", signal_id=signal, reason="order_notional")
     try:
         await verify_inventory(quantity, price)
     except ValueError as exc:
-        return journal.append(
+        return await record(
             "decision", signal_id=signal, market=market, arm=arm, reason=str(exc)
         )
 
@@ -449,13 +490,13 @@ async def run_once(journal: Journal, *, account: str, confirm: bool) -> dict:
     preview = await _place_order_impl(**args, dry_run=True)
     approval = preview.get("approval_hash")
     if not isinstance(approval, str) or not approval:
-        return journal.append(
+        return await record(
             "decision",
             signal_id=signal,
             reason=lower_refusal(preview, "approval_preview_refused"),
         )
     await fence(submit=True)
-    journal.append(
+    await record(
         "claim",
         key=key,
         signal_id=signal,
@@ -483,9 +524,10 @@ async def run_once(journal: Journal, *, account: str, confirm: bool) -> dict:
             entered_at is not None
             or now().date() != current.date()
             or now() - receipt > timedelta(seconds=10)
+            or (side == "buy" and not entry_window_open(now()))
         ):
             raise PreSendFreshnessError(("pilot_send_fence_closed",))
-        journal.append("send_entered", key=key, signal_id=signal)
+        await record("send_entered", key=key, signal_id=signal)
         entered_at = now()
 
     try:
@@ -493,7 +535,7 @@ async def run_once(journal: Journal, *, account: str, confirm: bool) -> dict:
             **args, dry_run=False, approval_hash=approval, pre_send_hook=submit_fence
         )
         if entered_at is None:
-            return journal.append(
+            return await record(
                 "terminal",
                 key=key,
                 signal_id=signal,
@@ -501,14 +543,26 @@ async def run_once(journal: Journal, *, account: str, confirm: bool) -> dict:
                 quantity="0",
                 reason=lower_refusal(result, refusal),
             )
-        journal.append(
+        expected = (
+            "insufficient_funds_bid" if side == "buy" else "insufficient_funds_ask"
+        )
+        if result.get("upbit_create_rejection") == expected:
+            return await record(
+                "terminal",
+                key=key,
+                signal_id=signal,
+                state="rejected",
+                quantity="0",
+                reason=expected,
+            )
+        await record(
             "submitted" if result.get("broker_status") == "accepted" else "uncertain",
             key=key,
             signal_id=signal,
         )
     except Exception as exc:  # noqa: BLE001 - The committed claim prevents retry.
         if entered_at is None:
-            return journal.append(
+            return await record(
                 "terminal",
                 key=key,
                 signal_id=signal,
@@ -516,9 +570,127 @@ async def run_once(journal: Journal, *, account: str, confirm: bool) -> dict:
                 quantity="0",
                 reason=refusal,
             )
-        return journal.append(
+        return await record(
             "uncertain", key=key, signal_id=signal, error_class=type(exc).__name__
         )
 
     await asyncio.sleep(max(0.0, (entered_at + REST - now()).total_seconds()))
-    return await run_once(journal, account=account, confirm=confirm)
+    return await _run_once(journal, lock, account=account, confirm=confirm)
+
+
+async def settle_handoff(
+    journal: Journal, *, account: str, signal: str, proposal_id
+) -> dict:
+    """Read approved-card and broker evidence. This command cannot place an order."""
+    from uuid import UUID
+
+    from app.core.symbol import to_upbit_symbol
+    from app.services.brokers.upbit.orders import fetch_order_detail
+    from app.services.strategy_sleeves.account_binding import (
+        configured_upbit_account_ref,
+    )
+
+    async with journal.runner_lock() as lock:
+        events = await journal.events()
+        existing = next(
+            (
+                row
+                for row in events
+                if row["kind"] == "handoff_settled" and row["signal_id"] == signal
+            ),
+            None,
+        )
+        handoff = next(
+            (
+                row
+                for row in events
+                if row["kind"] == "handoff" and row["signal_id"] == signal
+            ),
+            None,
+        )
+        if not account or handoff is None or handoff["account_ref"] != account:
+            return {"state": "handoff_not_bound"}
+        if existing is not None:
+            return existing
+        handoff_at = datetime.fromisoformat(handoff["at"])
+        rungs = await journal.approved_exit_rungs(
+            proposal_id, thesis=f"upbit_p1_handoff:{signal}"
+        )
+        target = decimal(handoff["quantity"])
+        if not rungs or sum(decimal(rung["quantity"]) for rung in rungs) != target:
+            return {"state": "card_evidence_unproven"}
+        used = {row.get("uuid") for row in events if row["kind"] == "terminal"}
+        for row in events:
+            if row["kind"] == "handoff_settled":
+                used.update(row["order_uuids"])
+        proofs = []
+        for rung in rungs:
+            order_id = rung["broker_order_id"]
+            if (
+                not order_id
+                or order_id in used
+                or rung["approved_at"] < handoff_at
+                or to_upbit_symbol(rung["symbol"]) != handoff["market"]
+                or rung["order_type"] not in {"limit", "market"}
+                or configured_upbit_account_ref() != account
+            ):
+                return {"state": "card_evidence_unproven"}
+            UUID(order_id)
+            order = await fetch_order_detail(order_id)
+            if order["uuid"] != order_id:
+                return {"state": "card_evidence_unproven"}
+            proof = terminal_evidence(
+                order,
+                {
+                    "key": order.get("identifier"),
+                    "market": handoff["market"],
+                    "side": "sell",
+                    "price": rung["limit_price"],
+                    "quantity": rung["quantity"],
+                    "order_type": rung["order_type"],
+                },
+            )
+            if proof is None or any(
+                datetime.fromisoformat(trade["created_at"]) < rung["approved_at"]
+                for trade in proof["trades"]
+            ):
+                return {"state": "card_evidence_unproven"}
+            used.add(order_id)
+            proofs.append(proof)
+        if sum(decimal(proof["quantity"]) for proof in proofs) != target:
+            return {"state": "card_fill_incomplete"}
+        buy = next(
+            row
+            for row in events
+            if row["kind"] == "claim"
+            and row["signal_id"] == signal
+            and row["side"] == "buy"
+        )
+        entry = next(
+            row
+            for row in events
+            if row["kind"] == "terminal" and row["key"] == buy["key"]
+        )
+        basis = (
+            (decimal(entry["funds"]) + decimal(entry["fee"]))
+            * target
+            / decimal(entry["quantity"])
+        )
+        funds = sum((decimal(proof["funds"]) for proof in proofs), Decimal(0))
+        fee = sum((decimal(proof["fee"]) for proof in proofs), Decimal(0))
+        await lock.execute(text("SELECT 1"))
+        if configured_upbit_account_ref() != account:
+            return {"state": "account_mismatch"}
+        return await journal.append(
+            "handoff_settled",
+            at=now(),
+            signal_id=signal,
+            account_ref=account,
+            proposal_id=str(proposal_id),
+            quantity=target,
+            funds=funds,
+            fee=fee,
+            realized_pnl=funds - fee - basis,
+            order_uuids=[proof["uuid"] for proof in proofs],
+            trades=[trade for proof in proofs for trade in proof["trades"]],
+        )
