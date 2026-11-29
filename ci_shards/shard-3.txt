@@ -499,6 +499,7 @@ tests/test_invest_quotes_toss_first_config.py
 tests/test_invest_screener_presets.py
 tests/test_invest_screener_snapshots_enrichment.py
 tests/test_invest_screener_snapshots_name_precedence.py
+tests/test_invest_sector_strength_service.py
 tests/test_invest_stock_detail_router.py
 tests/test_invest_view_model_high_yield_value_screener.py
 tests/test_invest_view_model_screener_service.py
