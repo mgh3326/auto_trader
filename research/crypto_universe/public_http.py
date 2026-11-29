@@ -35,6 +35,27 @@ ALLOWED_ENDPOINTS: dict[str, tuple[str, ...]] = {
     "data-api.binance.vision": ("/api/v3/exchangeInfo",),
     # Upbit quotation API: market list and daily candles only.
     "api.upbit.com": ("/v1/market/all", "/v1/candles/days"),
+    # Public perpetual market data only. Keep these paths exact: account,
+    # order, and private trade endpoints must remain unreachable here.
+    "www.okx.com": (
+        "/api/v5/market/history-trades",
+        "/api/v5/market/books",
+        "/api/v5/public/funding-rate-history",
+        "/api/v5/public/open-interest",
+        "/api/v5/rubik/stat/contracts/open-interest-history",
+    ),
+    "api.bitget.com": (
+        "/api/v3/market/fills",
+        "/api/v3/market/history-fund-rate",
+        "/api/v3/market/open-interest-history",
+        "/api/v2/mix/market/merge-depth",
+    ),
+    "fapi.binance.com": (
+        "/fapi/v1/aggTrades",
+        "/fapi/v1/fundingRate",
+        "/fapi/v1/depth",
+        "/futures/data/openInterestHist",
+    ),
 }
 
 USER_AGENT = "auto-trader-research-crypto-universe/1 (public data)"
