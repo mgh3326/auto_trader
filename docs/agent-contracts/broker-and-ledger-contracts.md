@@ -1463,9 +1463,10 @@ account per native route.
   매도 가능 수량과 미수정 KRW 평단은 계좌에서 검증한다. 주문 전에는 수수료를 포함한
   최대 손실을 예약하며 체결 후 조회 증거로 보수적으로 정산한다.
 - `lifecycle-probe MARKET PRICE QUANTITY`는 최우선 매수호가보다 최소 5% 낮은
-  post-only 매수를 접수하고, ACK와 조회를 기록한 뒤 미완료 주문에 취소를 한 번 접수한다.
-  먼저 들어온 체결은 `filled_before_cancel`로 기록한다.
-  `small-exec MARKET PRICE QUANTITY --side bid|ask [--post-only]`는 한 건을 접수한다.
+  post-only 매수를 접수한다. 최초 계좌 검증과 ACK 및 주문 식별자가 일치하는 조회를 근거로
+  미완료 주문에 취소를 한 번 접수한다. 먼저 들어온 체결은 `filled_before_cancel`로 기록한다.
+  `small-exec MARKET PRICE QUANTITY --side bid|ask [--post-only]`는 일반 지정가 또는
+  post-only 지정가 주문 한 건을 접수한다.
 - `status`는 기록을 출력한다. `status --refresh`는 미결 주문의 브로커 상태를 조회하고,
   terminal 증거가 없으면 다음 갱신까지 미결 및 신규 송신 차단을 유지한다.
   `kill --confirm`은 저널에 영구 중지 이벤트를 추가한다. 조회는 가능하다.

@@ -79,6 +79,10 @@ def run_context(monkeypatch):
 @pytest.mark.asyncio
 async def test_live_probe_claim_query_cancel_and_partial_fill(run_context):
     journal, client, socket = run_context
+    client.accounts.side_effect = [
+        client.accounts.return_value,
+        httpx.ReadTimeout("unexpected repeat account read"),
+    ]
     frames = asyncio.Queue()
     socket.recv.side_effect = frames.get
 
@@ -143,6 +147,7 @@ async def test_live_probe_claim_query_cancel_and_partial_fill(run_context):
     stream = next(row for row in journal.rows if row["kind"] == "myOrder")
     assert stream["details"]["events"][0]["trade_quantity"] == "0.00005"
     assert await pilot.recover() == []
+    client.accounts.assert_awaited_once()
     client.cancel.assert_awaited_once()
     client.submit.assert_awaited_once()
 

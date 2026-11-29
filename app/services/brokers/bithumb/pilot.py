@@ -496,7 +496,6 @@ class Pilot:
             await self.journal.append("query_uncertain", claim, {})
             raise PilotRejected("probe_query_uncertain")
 
-        _balance(await self.client.accounts(), "KRW")
         await self.journal.append("cancel_started", claim, {})
         try:
             reply = _identity(
