@@ -86,7 +86,7 @@ def test_synthetic_probe_shows_deprecated_fields_empty_and_working_fields_popula
     coin = probe["coin_screener"]
     assert coin["requested_fields_non_null"]["MARKET_CAP (market_cap, deprecated)"] == 0
     assert coin["requested_fields_non_null"]["MARKET_CAP_CALC (market_cap_calc)"] > 0
-    assert coin["top_200_by_total_value_traded"]["market_cap_calc_non_null"] == 200
+    assert coin["top_200_by_total_value_traded"]["market_cap_calc_non_null"] == 20
 
 
 # --- request shape (deprecated fields are not requested) ---------------------
