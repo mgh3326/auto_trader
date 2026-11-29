@@ -4,7 +4,7 @@ import json
 from datetime import datetime
 from pathlib import Path
 
-from app.services.tradingview_comparison import compare_signals
+from app.services.brokers.binance.trend.tradingview_comparison import compare_signals
 
 FIXTURE = (
     Path(__file__).parents[1]

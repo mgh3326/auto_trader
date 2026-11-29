@@ -171,6 +171,12 @@ async def test_real_postgresql_upgrade_downgrade_upgrade_single_head() -> None:
                     text(f'CREATE SCHEMA IF NOT EXISTS "{schema}"')
                 )
             await connection.run_sync(Base.metadata.create_all)
+            # hk 7406 tables are migration-owned but current metadata creates
+            # them here; drop them so the upgrade chain exercises their DDL.
+            await connection.execute(
+                text("DROP TABLE research.tradingview_alert_duplicates")
+            )
+            await connection.execute(text("DROP TABLE research.tradingview_alerts"))
             # hk 6784 fee fields are post-boundary columns materialized by
             # current metadata; let the migration add them during replay.
             await connection.execute(

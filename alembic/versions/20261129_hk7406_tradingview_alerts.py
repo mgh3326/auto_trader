@@ -68,6 +68,7 @@ def upgrade() -> None:
         ["received_at"],
         schema="research",
     )
+    # expand-contract: contract-step 7406
     op.execute(
         """DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'at_app') THEN
         GRANT USAGE ON SCHEMA research TO at_app;

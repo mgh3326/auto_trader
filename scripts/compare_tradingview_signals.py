@@ -26,7 +26,10 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from app.services.brokers.binance.demo_strategy_loop import bars as bars_reader
 from app.services.brokers.binance.trend.constants import SEAL_LOOKBACK_DAYS
 from app.services.brokers.binance.trend.strategy import required_close_times
-from app.services.tradingview_comparison import compare_signals, evaluate_at_signals
+from app.services.brokers.binance.trend.tradingview_comparison import (
+    compare_signals,
+    evaluate_at_signals,
+)
 from research.nautilus_scalping.rob974_features import FOUR_HOUR_MS, MINUTE_MS
 
 _ALERTS = text(

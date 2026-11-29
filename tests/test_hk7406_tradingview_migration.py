@@ -39,7 +39,7 @@ def test_ingest_and_comparison_modules_have_no_order_or_fill_surface() -> None:
     files = (
         Path("app/routers/tradingview_alerts.py"),
         Path("app/services/tradingview_alerts.py"),
-        Path("app/services/tradingview_comparison.py"),
+        Path("app/services/brokers/binance/trend/tradingview_comparison.py"),
         Path("scripts/compare_tradingview_signals.py"),
     )
     for path in files:
