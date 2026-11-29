@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 
+from sqlalchemy import text
+
 from app.core.symbol import to_upbit_symbol
 from app.services.minute_candles.repository import (
     MinuteCandleRow,
@@ -242,8 +244,6 @@ async def collect_upbit_minute_candles(
         if session is None:
             raise ValueError("session is required when dry_run is false")
         repo = MinuteCandlesRepository(session=session)
-        from sqlalchemy import text
-
         await session.execute(
             text(
                 "INSERT INTO public.crypto_instruments "
