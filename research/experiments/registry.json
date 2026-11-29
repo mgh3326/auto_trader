@@ -286,6 +286,21 @@
       ],
       "k": 0,
       "test_looks": []
+    },
+    {
+      "id": "HK-7316-upbit-notice-hold",
+      "title": "Upbit notice and deposit risk as an entry hold: losses avoided versus missed gains",
+      "tracker": "hk 7316",
+      "markets": [
+        "crypto"
+      ],
+      "status": "draft",
+      "registered_at": "2026-11-29",
+      "manifest": "research/experiments/manifests/hk-7316-upbit-notice-hold.json",
+      "manifest_sha256": "219301f4ab177246e1510abf405686ef5019990fe247a9f2f48e74b745ee0517",
+      "previous_manifest_sha256": [],
+      "k": 0,
+      "test_looks": []
     }
   ]
 }

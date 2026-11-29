@@ -1,0 +1,102 @@
+{
+  "manifest_format": "experiment-manifest/v1",
+  "hypothesis_id": "HK-7316-upbit-notice-hold",
+  "version": 1,
+  "title": "Upbit notice and deposit risk as an entry hold: losses avoided versus missed gains",
+  "question": "On the same pre-existing Upbit entry candidates, does holding entry while a warning or deposit/withdrawal suspension was known by decision time avoid more net losses than the net gains missed, against price-only and pre-matched price-filter controls?",
+  "status": "draft",
+  "markets": [
+    "crypto"
+  ],
+  "hashes": {
+    "preregistration_text": "research/upbit_notice_hold/PREREG.md sha256=97e5ab57d54fb108b7b6e90487dbc5823b4d3c34b9435338716d1fe4594ce6ad",
+    "dataset_manifest": {
+      "pending": "Fix from the read-only pi API snapshot before any test-window read; only AT market_events and Upbit symbol universe records are in scope."
+    },
+    "evaluation_contract": "research/upbit_notice_hold/PREREG.md sha256=97e5ab57d54fb108b7b6e90487dbc5823b4d3c34b9435338716d1fe4594ce6ad",
+    "code_sha": {
+      "pending": "Fix the implementation commit before any test-window read."
+    },
+    "policy": "research-only; no runtime policy or execution behavior is changed",
+    "cost_table": {
+      "pending": "Reuse the registered hk 6032 comparison cost assumptions; pin exact values before any test-window read."
+    }
+  },
+  "features": [
+    {
+      "name": "candidate_id",
+      "available_at": "Existing hk 6032 candidate timestamp; no new entry signal is created."
+    },
+    {
+      "name": "notice_state",
+      "available_at": "Only event evidence first received at or before decision time; includes explicit uncollected and unknown states."
+    },
+    {
+      "name": "event_kind",
+      "available_at": "AT market_events crypto_exchange_notice taxonomy; provider time and first receipt are retained separately."
+    },
+    {
+      "name": "symbol_universe_state",
+      "available_at": "upbit_symbol_universe.market_event as known by decision time."
+    },
+    {
+      "name": "collector_start",
+      "available_at": "The earliest evidence-coverage boundary pinned from AT collection metadata; before it, no notice is not inferred."
+    }
+  ],
+  "labels": {
+    "pending": "Reuse hk 6032 entry, exit, holding-period and candidate definitions without modification; pin its exact label and costs before any test-window read."
+  },
+  "calendar": {
+    "crypto": "24/7"
+  },
+  "splits": {
+    "pending": "No historical test window has been opened. Seal 2025+ windows; define any permitted pre-2025 evaluation boundary and collector-coverage exclusions before access."
+  },
+  "candidate_policies": [
+    {
+      "id": "A-price-only",
+      "description": "Existing hk 6032 price-only signal, same candidate timestamps and exits."
+    },
+    {
+      "id": "B-price-plus-notice-hold",
+      "description": "Same candidates as A, but hold entry only while an eligible warning/designation or deposit/withdrawal suspension was known by decision time; report avoided losses and missed gains separately."
+    },
+    {
+      "id": "C-price-filter-matched",
+      "description": "Existing price-only filter fixed in advance to match B's entry count/exposure; same candidates, times, exits and costs."
+    },
+    {
+      "id": "no-add-buy",
+      "description": "Existing hk 6032 same-day, same-budget arm with no add-on buy; reused as registered."
+    },
+    {
+      "id": "cash",
+      "description": "Existing hk 6032 cash/no-entry comparison arm."
+    }
+  ],
+  "costs_fills": {
+    "pending": "Reuse hk 6032 assumptions and pin exact fees, slippage and fill model before any test-window read."
+  },
+  "tuning_budget": {
+    "max_configurations": 0,
+    "search": "No parameter search. Notice taxonomy and active-state transitions are fixed by AT source records; no threshold fitting.",
+    "notes": "One preregistered comparison only; no new strategy."
+  },
+  "seeds": [
+    0
+  ],
+  "metrics": {
+    "pending": "Primary: B net result versus A and C at equal candidate/capital basis. Report losses avoided, gains missed, non-entry days, sample counts, and unknown/uncollected coverage separately."
+  },
+  "stopping_rules": [
+    "Do not open sealed 2025+ windows.",
+    "Do not count dates before the verified collector start as no-notice observations.",
+    "Stop and report coverage as insufficient if provider/first-receipt timing or active-state transitions cannot be reconstructed without lookahead.",
+    "Do not use non-AT data or add a strategy, order path, gate, or scheduler."
+  ],
+  "cumulative_k": {
+    "prior_k": 0,
+    "source": "registry"
+  }
+}
