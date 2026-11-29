@@ -470,8 +470,9 @@ async def test_receipt_requires_exact_claim_and_ambiguous_dispatch_stays_unresol
     await pilot.import_receipts(journal, receipts)
     assert pilot.status(journal.rows)["uncertain"] == [key]
     receipts.save({**claim, "qty": "2"}, "journal_lease_lost_before_post")
-    with pytest.raises(pilot.ReadinessError, match="unbound_refusal_receipt"):
-        await pilot.import_receipts(journal, receipts)
+    assert await pilot.import_receipts(journal, receipts) == {
+        key: "unbound_refusal_receipt"
+    }
     assert pilot.status(journal.rows)["uncertain"] == [key]
 
 
@@ -988,3 +989,47 @@ def test_runbook_documents_configured_journal_and_operator_review():
     assert "configured PostgreSQL service from settings" in runbook
     assert "DATABASE_URL" not in runbook
     assert "operator review" in runbook
+
+
+@pytest.mark.asyncio
+async def test_bad_receipts_reported_without_blocking_reconcile(tmp_path, capsys):
+    receipts = pilot.Receipts(tmp_path, "a" * 64)
+    good = "p4-" + "1" * 30
+    unbound = "p4-" + "2" * 30
+    corrupt = "p4-" + "3" * 30
+    conflicting = "p4-" + "4" * 30
+    claims = {
+        key: {"key": key, "phase": "reserved", "exit": False}
+        for key in (good, conflicting)
+    }
+    journal = MemoryJournal(
+        {
+            **{f"claim:{key}": claim for key, claim in claims.items()},
+            **{f"dispatch:{key}": {"claim_key": key} for key in claims},
+            f"outcome:{conflicting}": {
+                "qty": "1",
+                "status": "FILLED",
+                "overrun": False,
+            },
+        }
+    )
+    for claim in claims.values():
+        receipts.save(claim, "journal_lease_lost_before_post")
+    receipts.save({"key": unbound}, "journal_lease_lost_before_post")
+    receipts.file(corrupt).write_text("{")
+    receipts.file(corrupt).chmod(0o600)
+
+    await pilot.import_and_report_receipts(journal, receipts)
+    client = AsyncMock()
+    await pilot.recover_claim(client, journal, good)
+    client.request.assert_not_awaited()
+    assert journal.rows[f"outcome:{good}"]["reason"] == "journal_lease_lost_before_post"
+    assert journal.rows[f"outcome:{conflicting}"]["status"] == "FILLED"
+    assert receipts.keys() == [unbound, corrupt, conflicting]
+    warning = capsys.readouterr().err
+    for reason in (
+        "unbound_refusal_receipt",
+        "invalid_refusal_receipt",
+        "conflicting_refusal_evidence",
+    ):
+        assert reason in warning

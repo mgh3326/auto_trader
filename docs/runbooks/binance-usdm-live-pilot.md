@@ -31,3 +31,7 @@ as well as the entry latch.
 The runner also applies Binance's mark-price band before reserving an IOC.
 If the price band moves and Binance explicitly rejects the POST with a
 recognized price-band code, the runner records a zero-exposure refusal.
+
+Receipt import reports invalid, unbound, or conflicting receipts on stderr.
+It preserves those files for operator review and processes unrelated valid
+receipts. A receipt issue supplies no evidence for an unresolved order.

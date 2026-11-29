@@ -8,6 +8,7 @@ import datetime as dt
 import hashlib
 import json
 import os
+import sys
 import time
 import uuid
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal, InvalidOperation
@@ -546,13 +547,19 @@ async def send(
     return True
 
 
-async def import_receipts(journal: Journal, receipts: Receipts) -> None:
+async def import_receipts(journal: Journal, receipts: Receipts) -> dict[str, str]:
+    issues: dict[str, str] = {}
     events = await journal.events()
     for key in receipts.keys():
-        payload = receipts.read(key)
+        try:
+            payload = receipts.read(key)
+        except (OSError, RuntimeError, ValueError, TypeError):
+            issues[key] = "invalid_refusal_receipt"
+            continue
         claim = events.get(f"claim:{key}")
         if claim is None or claim_digest(claim) != payload.get("claim_digest"):
-            raise ReadinessError("unbound_refusal_receipt")
+            issues[key] = "unbound_refusal_receipt"
+            continue
         existing = events.get(f"outcome:{key}")
         if existing is not None and existing.get("reason") != payload["reason"]:
             if not (
@@ -560,11 +567,15 @@ async def import_receipts(journal: Journal, receipts: Receipts) -> None:
                 and f"dispatch:{key}" not in events
                 and payload["reason"] == "journal_lease_lost_before_post"
             ):
-                raise ReadinessError("conflicting_refusal_evidence")
+                issues[key] = "conflicting_refusal_evidence"
+                continue
         await journal.check()
         if existing is None:
             await record_refusal(journal, key, payload["reason"])
-        receipts.retire(key)
+        try:
+            receipts.retire(key)
+        except OSError:
+            issues[key] = "refusal_receipt_retire_failed"
     events = await journal.events()
     for event, claim in events.items():
         if not event.startswith("claim:") or claim.get("phase") != "reserved":
@@ -573,6 +584,16 @@ async def import_receipts(journal: Journal, receipts: Receipts) -> None:
         if f"dispatch:{key}" not in events and f"outcome:{key}" not in events:
             await journal.check()
             await record_refusal(journal, key, "reservation_never_dispatched")
+    return issues
+
+
+async def import_and_report_receipts(journal: Journal, receipts: Receipts) -> None:
+    issues = await import_receipts(journal, receipts)
+    if issues:
+        print(
+            json.dumps({"refusal_receipt_issues": issues}, sort_keys=True),
+            file=sys.stderr,
+        )
 
 
 def status(events: dict[str, dict]) -> dict:
@@ -898,7 +919,7 @@ async def execute(
                 if command == "kill":
                     await journal.append("kill", "kill", {"killed": True})
                 if command not in {"status", "kill"}:
-                    await import_receipts(journal, receipts)
+                    await import_and_report_receipts(journal, receipts)
                 if command not in {"status", "kill"}:
                     client = ReadinessClient(key, secret)
                     try:
@@ -931,7 +952,7 @@ async def execute(
             # A later run or reconcile can import the receipt if this session is busy.
             try:
                 async with open_journal(url, settings.fingerprint) as recovery:
-                    await import_receipts(recovery, receipts)
+                    await import_and_report_receipts(recovery, receipts)
             except (SQLAlchemyError, OSError, RuntimeError):
                 raise ReadinessError(
                     f"refusal_receipt_pending:{exc.claim_key}"
