@@ -34,7 +34,8 @@ from research.orb_replay.fetch import (
     load_credentials,
     parse_bar,
 )
-from research.orb_replay.rules import ET, Bar, opening_range_signal
+from research.orb_replay.prefix import opening_range_signal
+from research.orb_replay.rules import ET, Bar
 from research.orb_replay.rvol import (
     BASELINE_SESSIONS,
     OPENING_LENGTH,

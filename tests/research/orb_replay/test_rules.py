@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from research.orb_replay.prefix import opening_range_signal
 from research.orb_replay.rules import (
     ET,
     INCOMPLETE_DUPLICATE,
@@ -17,7 +18,6 @@ from research.orb_replay.rules import (
     DayOutcome,
     Trade,
     evaluate_day,
-    opening_range_signal,
     replay_symbol,
     summarize,
 )

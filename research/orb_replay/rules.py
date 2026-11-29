@@ -127,20 +127,15 @@ def _index_window(session_date: date, bars: Sequence[Bar]) -> dict[int, list[Bar
     return by_minute
 
 
-def _incomplete_reason(
-    by_minute: Mapping[int, list[Bar]], required: Sequence[int] = WINDOW_MINUTES
-) -> str | None:
+def _incomplete_reason(by_minute: Mapping[int, list[Bar]]) -> str | None:
     if any(len(found) > 1 for found in by_minute.values()):
         return INCOMPLETE_DUPLICATE
-    if any(minute not in by_minute for minute in required):
+    if any(minute not in by_minute for minute in WINDOW_MINUTES):
         return INCOMPLETE_MISSING
-    for minute in required:
+    for minute in WINDOW_MINUTES:
         bar = by_minute[minute][0]
         prices = (bar.open, bar.high, bar.low, bar.close)
-        if (
-            any(not price.is_finite() or price <= 0 for price in prices)
-            or bar.high < bar.low
-        ):
+        if any(price <= 0 for price in prices) or bar.high < bar.low:
             return INCOMPLETE_INVALID_PRICE
     return None
 
@@ -152,34 +147,6 @@ def session_completeness(session_date: date, bars: Sequence[Bar]) -> str | None:
 
 def _fmt_minute(minute: int) -> str:
     return f"{minute // 60:02d}:{minute % 60:02d}"
-
-
-def _first_breakout(
-    by_minute: Mapping[int, list[Bar]],
-    opening_high: Decimal,
-    n: int,
-    signal_minutes: Sequence[int],
-) -> int | None:
-    run = 0
-    for minute in signal_minutes:
-        close = by_minute[minute][0].close
-        run = run + 1 if close > opening_high else 0
-        if run >= n:
-            return minute
-    return None
-
-
-def opening_range_signal(
-    session_date: date, closed_bars: Sequence[Bar], n: int
-) -> Bar | None:
-    """Return the first breakout in a complete prefix of already closed bars."""
-    by_minute = _index_window(session_date, closed_bars)
-    minutes = tuple(m for m in SIGNAL_MINUTES if m <= max(by_minute, default=0))
-    if not minutes or _incomplete_reason(by_minute, (*OPENING_MINUTES, *minutes)):
-        return None
-    opening_high = max(by_minute[m][0].high for m in OPENING_MINUTES)
-    signal_minute = _first_breakout(by_minute, opening_high, n, minutes)
-    return by_minute[signal_minute][0] if signal_minute is not None else None
 
 
 def evaluate_day(
@@ -201,7 +168,14 @@ def evaluate_day(
 
     outcomes: dict[int, DayOutcome] = {}
     for n in n_values:
-        signal_minute = _first_breakout(by_minute, opening_high, n, SIGNAL_MINUTES)
+        signal_minute: int | None = None
+        run = 0
+        for minute in SIGNAL_MINUTES:
+            close = by_minute[minute][0].close
+            run = run + 1 if close > opening_high else 0
+            if run >= n:
+                signal_minute = minute
+                break
         if signal_minute is None:
             outcomes[n] = DayOutcome(session_date, "no_trade", None, opening_high, None)
             continue
