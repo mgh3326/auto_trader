@@ -45,6 +45,9 @@ ALLOWED_LEGACY_FILES: frozenset[str] = frozenset(
         # hk 6729 — execution-stage metrics use "binance" only as a closed venue
         # label value; the module has no HTTP/WS client or signed endpoint.
         "app/monitoring/execution_metrics.py",
+        # hk 7314 — the mock signal fan-out record uses "binance_spot_demo" /
+        # "binance_futures_demo" only as route labels; it has no HTTP/WS client.
+        "app/services/mock_signal_fanout.py",
         # ROB-849 — canonical cohort orchestration stores the exact venue/source
         # literals and consumes the one existing public REST client. None of
         # these files defines a parallel Binance HTTP/WS client or signed path.
