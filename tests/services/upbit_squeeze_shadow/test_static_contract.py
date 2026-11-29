@@ -66,6 +66,52 @@ def test_migration_is_additive_append_only_and_refuses_nonempty_downgrade() -> N
     assert "ON CONFLICT" not in migration
 
 
+def test_v4_migration_moves_only_the_cutoff_and_window_end() -> None:
+    from app.services.upbit_squeeze_shadow import recorder
+
+    path = ROOT / "alembic/versions/20261129_hk7303_squeeze_v4.py"
+    migration = path.read_text()
+    assert 'revision: str = "20261129_hk7303_squeeze_v4"' in migration
+    assert (
+        'down_revision: str | Sequence[str] | None = "20261129_hk7288_short_credit"'
+        in (migration)
+    )
+    assert "# expand-contract: contract-step 7303" in migration
+    assert 'V4_ACTIVATION_CUTOFF = "2026-12-01 00:00:00+00"' in migration
+    assert 'V4_WINDOW_END = "2027-02-01 00:00:00+00"' in migration
+    assert 'EARLIEST_START = "2026-11-29 00:00:00+00"' in migration
+    assert recorder.ACTIVATION_CUTOFF.strftime("%Y-%m-%d %H:%M:%S+00") == (
+        "2026-12-01 00:00:00+00"
+    )
+    assert recorder.WINDOW_END.strftime("%Y-%m-%d %H:%M:%S+00") == (
+        "2027-02-01 00:00:00+00"
+    )
+    # The v3 migration stays untouched: it is the history the v4 downgrade restores.
+    v3 = (ROOT / "alembic/versions/20261129_hk7266_squeeze_timing.py").read_text()
+    assert "2027-01-24 00:00:00+00" in v3
+    assert "DROP CONSTRAINT ck_upbit_squeeze_shadow_closure_window" in migration
+    assert "DROP CONSTRAINT ck_upbit_squeeze_shadow_admissions_window" in migration
+    assert "restore the 2027-01-24" in migration
+
+
+def test_v4_admissions_predicate_keeps_bar_timing_clauses_both_ways() -> None:
+    import runpy
+
+    path = ROOT / "alembic/versions/20261129_hk7303_squeeze_v4.py"
+    ns = runpy.run_path(str(path))
+    for end in (ns["V4_WINDOW_END"], ns["V3_WINDOW_END"]):
+        predicate = ns["_admissions_predicate"](end)
+        assert "received_at >= bar_open_at + interval '15 minutes'" in predicate
+        assert "received_at < bar_open_at + interval '30 minutes'" in predicate
+        assert "received_at >= TIMESTAMPTZ '2026-11-29 00:00:00+00'" in predicate
+        assert f"received_at < TIMESTAMPTZ '{end}'" in predicate
+    # Upgrade drops the v3 combined CHECK by its window literal, then re-adds the
+    # full predicate with the v4 end; downgrade restores the v3 predicate.
+    assert ns["_admissions_predicate"](ns["V4_WINDOW_END"]) != (
+        ns["_admissions_predicate"](ns["V3_WINDOW_END"])
+    )
+
+
 def test_operational_summary_does_not_expose_research_values() -> None:
     from app.services.upbit_squeeze_shadow import recorder
 
@@ -128,7 +174,13 @@ def test_manifest_matches_closed_sample_predicates() -> None:
         == recorder.EARLIEST_START
     )
     assert datetime.fromisoformat(pending["end_exclusive"]) == recorder.WINDOW_END
-    assert recorder.WINDOW_END - recorder.EARLIEST_START == recorder.MINIMUM_WEEKS
+    assert (
+        datetime.fromisoformat(manifest["hashes"]["activation_cutoff"])
+        == recorder.ACTIVATION_CUTOFF
+    )
+    # An activation at the cutoff leaves at least the eight complete weeks.
+    assert recorder.WINDOW_END - recorder.ACTIVATION_CUTOFF >= recorder.MINIMUM_WEEKS
+    assert recorder.ACTIVATION_CUTOFF > recorder.EARLIEST_START
     assert recorder.MINIMUM_WEEKS == timedelta(weeks=pending["minimum_complete_weeks"])
     assert recorder.MINIMUM_RELEASES == pending["minimum_eligible_krw_btc_releases"]
     assert BAR == timedelta(
