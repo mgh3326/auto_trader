@@ -204,8 +204,13 @@ def test_guard_refuses_writes_and_multi_statements(sql):
 # ---- registration and window guards -------------------------------------------------
 
 
-def test_registry_and_manifest_agree():
-    assert run_mod.check_registration() == run_mod.registry_entry()["manifest_sha256"]
+def test_v1_manifest_is_superseded_by_v2_in_the_registry():
+    # Manifest v1 was superseded before any test look; the v1 guard refuses to run it.
+    from research.kr_disclosure_hold import v2_spec
+
+    assert run_mod.registry_entry()["manifest"] == v2_spec.MANIFEST_RELPATH_V2
+    with pytest.raises(run_mod.GuardError, match="superseded"):
+        run_mod.check_registration()
 
 
 def test_prereg_hash_is_pinned_in_the_manifest():
@@ -217,11 +222,13 @@ def test_prereg_hash_is_pinned_in_the_manifest():
 
 
 def test_test_window_refused_without_a_registered_look():
-    digest = run_mod.check_registration()
+    from research.kr_disclosure_hold import v2_run
+
+    digest = v2_run.check_registration_v2()
     with pytest.raises(run_mod.GuardError):
-        run_mod.check_test_window((date(2026, 10, 1), date(2026, 11, 27)), digest)
+        v2_run.check_test_window_v2((date(2026, 7, 1), date(2026, 11, 27)), digest)
     # The design window never needs a look.
-    run_mod.check_test_window((date(2026, 1, 2), date(2026, 6, 30)), digest)
+    v2_run.check_test_window_v2((date(2026, 1, 19), date(2026, 6, 30)), digest)
 
 
 def test_out_path_inside_repo_is_refused(tmp_path):
@@ -231,9 +238,9 @@ def test_out_path_inside_repo_is_refused(tmp_path):
     assert run_mod.check_out_path(target) == target.resolve()
 
 
-def test_dry_run_reads_nothing_and_returns_zero(capsys):
-    assert run_mod.main(["--dry-run", "--window", "design"]) == 0
-    assert "dry_run" in capsys.readouterr().out
+def test_v1_dry_run_is_refused_as_superseded(capsys):
+    assert run_mod.main(["--dry-run", "--window", "design"]) == 3
+    assert "superseded" in capsys.readouterr().err
 
 
 def test_dry_run_of_test_window_is_refused_without_look(capsys):

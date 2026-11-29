@@ -1,6 +1,120 @@
-# KR disclosure-HOLD first round (hk 7299)
+# KR disclosure-HOLD (hk 7299; daily-bar manifest v2 hk 7355)
 
-Status: engine built and pre-registered, k = 0. No test window has been read.
+## Current version: v2 on daily bars (hk 7355)
+
+Status: manifest v6 pre-registered, draft, k = 0. No window has been read under v6.
+The registry's current manifest is v6 (`research/experiments/manifests/h-7299-kr-disclosure-hold-v2.json`
+— the file name keeps v2 — hash `89aa5103dceceb806869c8c320db823b35bfd882de22e380d302d4425459f116`,
+`version` 6). `previous_manifest_sha256` holds the v1 to v5 hashes. Pre-registration:
+`research/kr_disclosure_hold/PREREG_V2.md` (sha256 `29743066323b0d9537c3dcedf4cf2d4388bb3b223e546d0168cb57ad4a6e3824`).
+
+Version 4 answered review round 2 before any read: the design output has counts only (no returns,
+arm metrics or verdict); an exit not yet loaded is purged, not dropped; the test look needs an
+`--as-of` after the last exit has settled, one reservation per manifest hash in an append-only ledger
+outside the repository, and both code and contract pins filled and matching this code. Version 5 adds
+the prior-exposure resolution (`hashes.exposure_resolution`, status `resolved`, a decision reference and a statement),
+validated before the reservation. Version 6 restricts the sealed read to the exact
+test window (lookback included) and pins the look ledger path in the manifest (`hashes.look_ledger`).
+
+Version 3 answers review findings on PR 2764 before any read: the design run's reads are capped
+at 2026-06-30 and decisions whose exit reaches 2026-07-01 are purged; and the public filing instant
+is the availability floor, because `first_received_at` is NULL for historical DART rows (migration
+`20261125_hk6513` added it without backfill; the DART writer fills it from hk 6968).
+
+Why v2: the v1 design window read 0 minute bars and 0 receipts (`research.kr_candles_1m`
+starts 2026-11-24). v2 keeps the question and the two legs and re-expresses them on
+`public.kr_candles_1d` (from 2025-05-09) and DART dilution rows in `market_events`
+(from 2026-01-19). Decision at the KRX open of D on data closed by D-1; entry at the D open,
+exit at the close of D (h = 0) or D+4 (h = 4); costs 0, 20 and 40 bp; verdict at 40 bp.
+Hold rule: a dilution disclosure in the 5 sessions before D, known before the open. Coverage:
+a decision is judged only where every hold-window session has a succeeded DART partition.
+
+| File | Role |
+|---|---|
+| `v2_spec.py` | every fixed v2 constant, mirrored by `PREREG_V2.md` (tests assert the literals) |
+| `v2_engine.py` | pure: candidates from D-1, hold states, fills, the three arms, metrics, verdict |
+| `v2_data.py` | the only v2 database code: one read-only transaction, the v1 SELECT guard, daily-bar SQL |
+| `v2_run.py` | CLI: manifest and registry agree, the pre-registration pin matches the file, test window needs a registered look, `--out` is absolute, outside the repository and write-once |
+
+Tests: `tests/research/kr_disclosure_hold/test_v2_engine.py` and `test_v2_guards.py` (synthetic only).
+v1 registry-dependent tests were updated: v1 is superseded before any test look, so `run.py`
+refuses with `superseded` and points at `v2_run`. The v1 pure functions are unchanged.
+
+### Commands (v2)
+
+Dry check, no database read:
+
+```bash
+docker exec <api-container> python -m research.kr_disclosure_hold.v2_run --dry-run --window design
+```
+
+Mechanics and coverage on the design window (no verdict):
+
+```bash
+docker exec -e AT_CODE_SHA=<commit sha> <api-container> \
+  python -m research.kr_disclosure_hold.v2_run --window design \
+  --out /tmp/kr-disclosure-hold-v2/design-<UTC date>.json
+```
+
+The test window `2026-07-01..2026-11-27` is refused unless the registry holds a test look for the
+v5 manifest hash, both pins are filled and equal to this code, `--as-of` is after the last exit has
+settled, and a reservation is written to `--look-ledger`. Before the first test look, in one commit:
+
+1. Fill the pins in the manifest: `code_files_sha256` (print it with
+   `python -c "from research.kr_disclosure_hold.v2_run import code_files_sha256 as f; print(f())"`)
+   and `evaluation_contract_sha256` (the same with `evaluation_contract_sha256`). Fill `dataset_inputs_sha256`
+   from the first run's output. That is a manifest change: `version` 7, the v6 hash moved to
+   `previous_manifest_sha256`, the new hash set in the registry.
+2. Append `{seq, at, manifest_sha256, report, report_sha256}` to `test_looks` and set `k` to 1.
+3. Run `python3 scripts/ci/experiment_registry_lint.py`.
+
+Then the first test look. `--as-of` is the KST day after the last exit has settled; the command refuses
+earlier dates and prints the earliest one. The ledger is an append-only file outside the repository; a
+second test reservation for this manifest hash is refused, and a reservation is kept even if the run fails.
+
+```bash
+docker exec -e AT_CODE_SHA=<commit sha> <api-container> \
+  python -m research.kr_disclosure_hold.v2_run --window test --as-of <YYYY-MM-DD> \
+  --look-ledger /var/lib/at-research/kr-disclosure-hold-v2/look-ledger.jsonl \
+  --out /tmp/kr-disclosure-hold-v2/test-<UTC date>.json
+```
+
+The authority for one look per manifest is `research/experiments/registry.json` `test_looks` (with `k` counted in the same commit), checked by `scripts/ci/experiment_registry_lint.py` against the base branch; the `--look-ledger` file is only a same-host convenience check and does not enforce a single look across hosts or containers.
+
+The look commit fills `hashes.look_ledger` with the same persistent path, which must be a volume shared by the run host and not `/tmp`.
+
+The design output reports counts only (`judged: false`, no returns, no verdict). Only the exact registered test window is judged and reserves the look. A partial slice that
+overlaps `2026-07-01..2026-11-27` is refused before any read, dry runs included.
+
+Before that look, settle the open exposure point in `PREREG_V2.md` (the 2026-10-01..11-27 part of the
+test window: whether other hypotheses read it). The report carries the two lint markers, the manifest hash
+and the test-look marker, and is frozen.
+
+### Known limits (v3)
+
+- **Prior exposure.** ROB-1054 and ROB-1055 read 2026-01-02..2026-09-30 for other hypotheses. The
+  design window and 2026-07-01..2026-09-30 of the test window carry that exposure. Not hidden; the
+  manifest `exposure_audit` says so.
+- **Availability floor.** `first_received_at` is NULL for historical DART rows, so a hold is decided by
+  the public filing instant (receipt time, or the end of the event date). Late ingestion is only
+  visible for rows that carry our ingest time; `receipts_with_first_received` in the diagnostics shows
+  how many do.
+- **Purge, not read.** Decisions whose exit reaches 2026-07-01 are purged. The design run reads no row
+  on or after that date.
+- **Classification by report name.** Dilution kinds are matched by report-name prefix, as in v1. The
+  structured hk 6582 fields were not checked for these rows; the brief's "structured field where present"
+  path is not used.
+- **Daily fills are a bracket, not a fill model.** Entry at the D open, exit at a close. No slippage model.
+  The verdict is at 40 bp only.
+- **Overlapping holdings.** Horizon 4 trades are grouped by entry session in the equity curve.
+- **Pullback leg is a proxy** (top-20 by value with return at or below the universe median).
+
+## v1 (intraday bars, superseded by v2 before any test look)
+
+Status: superseded. The v1 manifest (hash `296181131d6aef6173cf4c250ce125d1bc79315252be16d452abd921c2f42ee8`)
+is kept in `previous_manifest_sha256`. The v1 run guard refuses with `superseded`.
+
+Status (historical): engine built and pre-registered, k = 0. No test window has been read.
 Pre-registration: `research/kr_disclosure_hold/PREREG.md` (sha256
 `fcf73aeac6bfa5759b92357a0f2f8f614d441e3cbf6ede66d21136ba856e47e5`).
 Manifest: `research/experiments/manifests/h-7299-kr-disclosure-hold.json`
@@ -30,9 +144,10 @@ image surface (see below).
 
 ## Image surface
 
-`Dockerfile.api` now ships exactly the seven package files, `research/experiments/registry.json`
-and the manifest (no `PREREG.md`, no caches). `tests/scripts/test_dockerfile_api_ships_nautilus_scalping.py`
-pins these files explicitly, the same way it pins the other research closures.
+`Dockerfile.api` ships the v1 and v2 package files, `PREREG_V2.md` (the v2 run checks its hash at run time),
+`research/experiments/registry.json` and the v2 manifest (no v1 manifest, no caches; the v1 guard refuses
+before it would read it). `tests/scripts/test_dockerfile_api_ships_nautilus_scalping.py` pins these files
+explicitly, the same way it pins the other research closures.
 
 ## Commands
 
