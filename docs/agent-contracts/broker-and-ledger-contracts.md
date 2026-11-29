@@ -1474,6 +1474,9 @@ account per native route.
   단일 advisory lock 아래 claim을 커밋한 뒤 그 UUID를 `client_order_id`로 송신한다.
   미확정 주문·취소에는 재송신 권한이 없다. 주문 조회는 누적 체결 및 수수료 증거를 제공하고
   Private v2 myOrder 프레임은 독립 관측으로 남긴다.
+  HTTP 404 `order_not_found`는 조회 시 주문을 찾지 못했다는 뜻이다. 미확정 claim은
+  주문의 종료 상태나 주문 부재와 미송신을 함께 입증하는 증거가 확인될 때까지 미결로 유지한다.
+  프로세스가 주문 송신 전에 중단됐음을 입증하는 영속 단계는 후속 검토 항목이다.
 - JWT는 settings에서 받은 키로 서명한다. REST는 `api.bithumb.com`, Private v2 WS는
   `ws-api.bithumb.com` 고정이며 리디렉션은 거부한다. hk 7391 조회 클라이언트가
   선행 머지되면 중복 인증·조회 코드를 통합한다.
