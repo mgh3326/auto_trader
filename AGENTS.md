@@ -158,6 +158,14 @@ staleness 비교가 영원히 거짓이라 복구 스캔에서 보이지 않는�
    단일 송신 저널을 요구한다. 정책 예산 1,000,000 KRW 이하, KRW-USDT/BTC/ETH 지정가 매수만,
    시작 매도호가 × 1.005 이하, 마감 24시간 이하다. 목표 수량과 `mode`는 필수이며
    예산은 수수료를 포함한다. 기존 매수 검증과 손실매도 가드를 유지한다.
+   hk 7392의 운영자 결정(`decision/2026-11-29/at-bithumb-pilot`)은 2026-12-31 KST까지 수동
+   Bithumb P5만 허용한다. `BITHUMB_LIVE_PILOT_ENABLED`의 정확한 `"true"`와 호출별
+   `--confirm`이 필요하며 주문당 10,000 KRW, KST 일일 20건·실현손실 10,000 KRW 상한을
+   고정한다. `small-exec`은 일반 지정가 또는 `post_only` 지정가를 허용하며 매도는 보유 수량
+   이내다. 라이브 프로브는 최우선 매수호가보다 5% 이상 낮은 `post_only` 지정가 매수만 허용하며,
+   최초 계좌 검증과 ACK 및 주문 식별자가 일치하는 조회를 근거로 취소한다. 취소 전에
+   체결되면 증거로 기록하고 동일 상한에 반영한다. 영속 claim 없이 송신하지 않으며 불명확한
+   주문·취소는 조회만 한다.
 5. **레저 쓰기는 서비스 레이어 경유만**: `alpaca_paper_order_ledger`,
    `binance_demo_order_ledger`, `kis_live_order_ledger`, `live_order_ledger`,
    `toss_live_order_ledger` 등 주문 레저에 직접 SQL INSERT/UPDATE/DELETE 금지.
