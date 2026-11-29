@@ -6,10 +6,6 @@ from pathlib import Path
 import pytest
 
 from app.services.upbit_squeeze_shadow import writer
-from app.services.upbit_squeeze_shadow.recorder import (
-    _preserve_recorded_unknown,
-    _release_flags,
-)
 from app.services.upbit_squeeze_shadow.rules import BarState
 
 pytestmark = pytest.mark.unit
@@ -99,6 +95,8 @@ def test_collector_receipt_and_recorder_market_lock_define_coverage_boundary() -
 def test_release_uses_persisted_predecessor_and_unknown_breaks_adjacency() -> None:
     from datetime import UTC, datetime, timedelta
 
+    from app.services.upbit_squeeze_shadow.recorder import _release_flags
+
     start = datetime(2026, 11, 29, 12, 0, tzinfo=UTC)
     states = [
         BarState(
@@ -157,6 +155,8 @@ def test_release_uses_persisted_predecessor_and_unknown_breaks_adjacency() -> No
 def test_late_backfill_is_not_a_prospective_release() -> None:
     from datetime import UTC, datetime, timedelta
 
+    from app.services.upbit_squeeze_shadow.recorder import _release_flags
+
     start = datetime(2026, 11, 29, 12, 0, tzinfo=UTC)
     off = BarState(
         start, start + timedelta(minutes=15), "OFF", None, None, None, None, None, False
@@ -172,6 +172,7 @@ def test_late_backfill_is_not_a_prospective_release() -> None:
 def test_late_minute_does_not_rewrite_first_seen_unknown_bar() -> None:
     from datetime import UTC, datetime, timedelta
 
+    from app.services.upbit_squeeze_shadow.recorder import _preserve_recorded_unknown
     from app.services.upbit_squeeze_shadow.rules import Bar15m
 
     opened = datetime(2026, 11, 29, 12, 0, tzinfo=UTC)
