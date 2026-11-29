@@ -1226,9 +1226,9 @@ Internet Archive 캡처(2008→) + 자체 일별 스냅샷으로 상장 구간 �
 
 `research/upbit_book_replay/` — pi 의 fillwire Upbit 공개 녹화 파일(`/var/lib/fillwire-rec/recordings/upbit/<UTC 날짜>/<마켓>.jsonl[.gz]`, DB 아님)을 읽어 5분 격자 결정마다 `taker_now`·`join_touch`·`inside_tick`·`wait_then_cross`(60초 대기 후 전환)를 크기(100k/1M/5M KRW)·방향별 독립 반사실로 재생하고, 실행 비용(미체결분은 지평의 반대편 최우선으로 완료)·체결률·가격 개선·체결 후 마크아웃을 낸다. 연구 전용: 파일 읽기만 하고 `app`·DB·브로커·네트워크·스케줄러 import 가 없다(정적 시험). 출력은 레포와 녹화 루트 밖이어야 한다(CLI 가 거부).
 
-- 🔴 **호가 터치는 체결이 아니다.** 체결은 셋뿐이다: 도착 프레임(결정 + 1초 이후 첫 프레임)의 표시 수량 테이커 소진, 지정가를 엄격히 넘은 기록 체결(`through`), 같은 가격의 반대편 시작 체결이 도착 때 앞에 있던 표시 수량을 먼저 소진한 뒤의 초과분(`queue`, 앞선 취소 무시). 단절 중·만료 이후는 체결 없음, 모르는 값은 빈 값이다.
-- 🔴 `queue` 를 끈 `taker_now` 는 fillwire `cmd/execsim -venue upbit`(8359ec8) `through` 와 같은 체결을 낸다(합성 골든 `tests/fixtures/upbit_book_replay/`). execsim 은 BTC/ETH/SOL/XRP·테이커 계획만 받으므로 대기 전략과 `KRW-USDT` 는 이 재생이 맡는다.
-- 사전등록 `HK-6024`(sealed, k=0): 탐색 2026-11-17~23(기술 통계, 열람 아님), 간격 11-24~29, 전향 시험 2026-11-30~12-13 을 2026-12-15 01:00Z 이후 한 번만 연다. `PREREG.md`·`records.py`·`replay.py`·`metrics.py`·`ticks.py` 는 매니페스트가 sha256 으로 핀하고, `test` 는 핀 불일치·조기 실행·재실행(`test_look.done`)·`--confirm-test-look` 없음을 거부한다. 실행 명령은 `research/upbit_book_replay/README.md`.
+- 🔴 **호가 터치는 체결이 아니다.** 체결은 셋뿐이다: 도착 프레임(결정 + 1초 이후 첫 프레임)의 표시 수량 테이커 소진, 지정가를 엄격히 넘은 반대편 시작 기록 체결(`through`), 같은 가격의 반대편 시작 체결이 도착 때 앞에 있던 표시 수량을 먼저 소진한 뒤의 초과분(`queue`, 앞선 취소 무시). 단절 중·만료 이후는 체결 없음, 모르는 값은 빈 값이다.
+- 🔴 대조 모드(`execsim_parity=True`: 큐 규칙 끔, 관통은 어느 편이든)의 `taker_now` 는 fillwire `cmd/execsim -venue upbit`(8359ec8) `through` 와 같은 체결을 낸다(합성 골든 `tests/fixtures/upbit_book_replay/`). execsim 은 BTC/ETH/SOL/XRP·테이커 계획만 받으므로 대기 전략과 `KRW-USDT` 는 이 재생이 맡는다.
+- 사전등록 `HK-6024`(sealed, k=0): 탐색 2026-11-17~23(기술 통계, 열람 아님), 간격 11-24~29, 전향 시험 2026-11-30~12-13 을 2026-12-15 01:00Z 이후 한 번만 연다. `PREREG.md`·`cli.py`·`records.py`·`replay.py`·`metrics.py`·`ticks.py` 는 매니페스트가 sha256 으로 핀하고, `test` 는 핀 불일치·조기 실행·registry 에 이 매니페스트 해시의 열람이 정확히 하나(k = 1)가 아님·재실행(`test_look.done`)·`--confirm-test-look` 없음을 거부한다. 실행 명령은 `research/upbit_book_replay/README.md`.
 
 ### Upbit KRW shadow 순수 규칙 라이브러리 (hk 5888, 5852 설계 §9 T1)
 

@@ -47,6 +47,13 @@ def test_unknown_mark_and_excluded_episode_are_empty() -> None:
     recs = [book(-1, BIDS, ASKS), book(1.5, BIDS, ASKS), book(100, BIDS, ASKS)]
     r = rows_for(recs, ("taker_now",))["taker_now"]
     assert r["valid"] == 0 and r["is_bp_60"] == "" and r["is_bp_900"] == ""
+    assert (
+        r["fill_rate"]
+        == r["fill_rate_60"]
+        == r["full_fill"]
+        == r["improve_mid_bp"]
+        == ""
+    )
 
 
 def test_pairing_uses_the_same_decision_and_side() -> None:
@@ -104,4 +111,28 @@ def test_family_is_twelve_and_level_is_bonferroni() -> None:
     assert (
         v["ci_level"] == round(1 - 0.05 / 12, 6)
         and v["verdict"] == "INSUFFICIENT_SAMPLE"
+    )
+
+
+def test_pairs_can_be_limited_to_covered_days() -> None:
+    recs = [
+        book(-1, BIDS, ASKS),
+        book(1.5, BIDS, ASKS),
+        trade(10, 2998, 999, "ASK"),
+    ] + tail()
+    rows = [
+        metrics.episode_row(ep)
+        for ep in run(recs, strategies=("taker_now", "join_touch")).episodes
+    ]
+    assert (
+        metrics.pair(
+            rows, "KRW-XRP", "join_touch", 100_000, 300, ["2026-11-18"]
+        ).deltas.size
+        == 0
+    )
+    assert (
+        metrics.pair(
+            rows, "KRW-XRP", "join_touch", 100_000, 300, ["2026-11-17"]
+        ).deltas.size
+        == 1
     )

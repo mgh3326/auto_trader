@@ -371,7 +371,7 @@
       "status": "sealed",
       "registered_at": "2026-11-29",
       "manifest": "research/experiments/manifests/hk-6024-upbit-book-replay.json",
-      "manifest_sha256": "dbbb174a04ec2bf639adde64febabf553670a68c684143887cf5c95ca5f4796f",
+      "manifest_sha256": "c615eb814ee5856092611e3f74cc18c25e24f94c3a7ee636375e84cb41f82181",
       "previous_manifest_sha256": [],
       "k": 0,
       "test_looks": []

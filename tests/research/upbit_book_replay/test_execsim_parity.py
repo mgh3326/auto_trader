@@ -55,7 +55,7 @@ def test_taker_rule_matches_execsim_through() -> None:
             strategies=("taker_now",),
             sizes_krw=(100_000,),
             sides=(intent["side"],),
-            queue_fills=False,
+            execsim_parity=True,
         )
         for line in lines:
             rp.feed(decode_line(line))

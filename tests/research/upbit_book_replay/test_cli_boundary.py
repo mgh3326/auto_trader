@@ -159,3 +159,34 @@ def test_windows_match_the_preregistration() -> None:
         cli.EXPLORE_WINDOW[0].isoformat() == "2026-11-17"
         and cli.TEST_WINDOW[1].isoformat() == "2026-12-13"
     )
+
+
+def test_out_through_a_symlinked_recording_tree_is_refused(tmp_path: Path) -> None:
+    real = tmp_path / "data" / "upbit"
+    real.mkdir(parents=True)
+    rec = tmp_path / "rec"
+    rec.mkdir()
+    (rec / "upbit").symlink_to(real)
+    assert cli.main(["explore", "--rec-root", str(rec), "--out", str(real / "x")]) == 2
+
+
+def test_test_needs_exactly_one_registered_look(tmp_path: Path, monkeypatch) -> None:
+    reg = json.loads(cli.REGISTRY.read_text())
+    (entry,) = [e for e in reg["hypotheses"] if e["id"] == cli.HYPOTHESIS_ID]
+    assert entry["k"] == 0
+    assert "exactly one test look" in (cli.registered_look_error() or "")
+    look = {
+        "seq": 1,
+        "at": "2026-12-15",
+        "manifest_sha256": entry["manifest_sha256"],
+        "report": "r.md",
+        "report_sha256": "0" * 64,
+    }
+    entry.update(k=1, test_looks=[look])
+    fake = tmp_path / "registry.json"
+    fake.write_text(json.dumps(reg))
+    monkeypatch.setattr(cli, "REGISTRY", fake)
+    assert cli.registered_look_error() is None
+    entry.update(k=2, test_looks=[look, dict(look, seq=2)])
+    fake.write_text(json.dumps(reg))
+    assert cli.registered_look_error() is not None

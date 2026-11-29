@@ -10,7 +10,7 @@
 | `replay.py` | **동결**: 결정 격자·네 전략·체결 규칙(테이커·관통·큐) |
 | `metrics.py` | **동결**: 에피소드 지표·짝 비교·군집 부트스트랩·판정 |
 | `ticks.py` | **동결**: Upbit 원화 호가 단위표(런타임 표와 같음을 시험이 고정) |
-| `cli.py` | `explore`(탐색 창, 열람 아님)·`test`(시험 창 한 번) |
+| `cli.py` | **동결**: `explore`(탐색 창, 열람 아님)·`test`(시험 창 한 번, registry 열람 k = 1 확인) |
 
 ## 데이터는 어디에 있나
 
@@ -70,4 +70,4 @@ AUTO_TRADER_TEST_DATABASE_URL='postgresql+asyncpg://postgres:postgres@127.0.0.1:
 ```
 
 픽스처는 전부 합성이다. `tests/fixtures/upbit_book_replay/execsim.golden.jsonl` 은 같은 합성 녹화에 fillwire `cmd/execsim -venue upbit`
-(커밋 8359ec8)을 돌린 출력이며, `queue` 규칙을 끈 `taker_now` 가 그 `through` 체결과 같아야 한다.
+(커밋 8359ec8)을 돌린 출력이며, 대조 모드(`execsim_parity=True`)의 `taker_now` 가 그 `through` 체결과 같아야 한다.

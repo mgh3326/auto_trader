@@ -46,7 +46,16 @@ from research.upbit_book_replay.replay import (
 PACKAGE_DIR = Path(__file__).resolve().parent
 REPO_ROOT = PACKAGE_DIR.parents[1]
 MANIFEST = REPO_ROOT / "research/experiments/manifests/hk-6024-upbit-book-replay.json"
-FROZEN_FILES = ("PREREG.md", "records.py", "replay.py", "metrics.py", "ticks.py")
+FROZEN_FILES = (
+    "PREREG.md",
+    "cli.py",
+    "records.py",
+    "replay.py",
+    "metrics.py",
+    "ticks.py",
+)
+REGISTRY = REPO_ROOT / "research/experiments/registry.json"
+HYPOTHESIS_ID = "HK-6024"
 
 EXPLORE_WINDOW = (date(2026, 11, 17), date(2026, 11, 23))
 TEST_WINDOW = (date(2026, 11, 30), date(2026, 12, 13))
@@ -65,6 +74,34 @@ def frozen_hashes() -> dict[str, str]:
 def manifest_key(name: str) -> str:
     """The manifest ``hashes`` key that pins frozen file ``name``."""
     return "frozen_" + name.replace(".", "_") + "_sha256"
+
+
+def registered_look_error() -> str | None:
+    """Why the registry does not allow the test look, or None if it does: the
+    entry must hold exactly one look (k = 1; a look is never repeated), made
+    under the registered manifest hash, which must be this manifest's hash."""
+    entries = [
+        e
+        for e in json.loads(REGISTRY.read_text())["hypotheses"]
+        if e.get("id") == HYPOTHESIS_ID
+    ]
+    if len(entries) != 1:
+        return f"{HYPOTHESIS_ID} is not registered exactly once"
+    e = entries[0]
+    canon = json.dumps(
+        json.loads(MANIFEST.read_text()),
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    )
+    if e.get("manifest_sha256") != hashlib.sha256(canon.encode()).hexdigest():
+        return "the registered manifest hash is not this manifest's"
+    looks = e.get("test_looks") or []
+    if e.get("k") != 1 or len(looks) != 1:
+        return f"the registry must hold exactly one test look (k={e.get('k')}, looks={len(looks)})"
+    if looks[0].get("manifest_sha256") != e.get("manifest_sha256"):
+        return "the registered look is under another manifest hash"
+    return None
 
 
 def pinned_hashes() -> dict[str, str]:
@@ -175,7 +212,7 @@ def run_window(
                 for size in SIZES_KRW:
                     for h in HORIZONS_S:
                         rec = metrics.verdict(
-                            metrics.pair(rows, m, cand, size, h), days_ok
+                            metrics.pair(rows, m, cand, size, h, days_ok), days_ok
                         )
                         rec["primary"] = (
                             m in metrics.PRIMARY_MARKETS
@@ -222,7 +259,7 @@ def main(argv: list[str] | None = None) -> int:
     if not (rec / "upbit").is_dir():
         print(f"{rec}/upbit is not a directory", file=sys.stderr)
         return 2
-    if _inside(out, rec) or _inside(out, REPO_ROOT):
+    if _inside(out, rec) or _inside(out, rec / "upbit") or _inside(out, REPO_ROOT):
         print(
             "--out must be outside the recording root and outside the repository",
             file=sys.stderr,
@@ -254,6 +291,10 @@ def main(argv: list[str] | None = None) -> int:
             "frozen code changed since the manifest was sealed; a new manifest version is needed",
             file=sys.stderr,
         )
+        return 2
+    why = registered_look_error()
+    if why is not None:
+        print(f"registry: {why}", file=sys.stderr)
         return 2
     marker = out / "test_look.done"
     if marker.exists():

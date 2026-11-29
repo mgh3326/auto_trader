@@ -33,6 +33,23 @@ MIN_PAIRS = 500
 MIN_DAYS = 7
 MIN_DAY_COVERAGE = 0.5
 EXCLUDING_FLAGS = ("gap", "clock_rewind", "unfinished")
+IDENTITY_KEYS = frozenset(
+    {
+        "market",
+        "tau",
+        "day",
+        "hour",
+        "side",
+        "size_krw",
+        "strategy",
+        "qty",
+        "mid0",
+        "spread_bp",
+        "inside_fallback",
+        "flags",
+        "valid",
+    }
+)
 
 
 def _f(x: Decimal | None, nd: int = 4) -> str:
@@ -106,6 +123,12 @@ def episode_row(ep: Episode) -> dict[str, object]:
             num += f.qty * s * (mid - f.price) / f.price * BP
             den += f.qty
         row[f"markout_bp_{h}"] = _f(num / den) if den > 0 else ""
+    if excluded:
+        # An excluded episode was not fully observed: every measured value is
+        # unknown, not zero.
+        for k in row:
+            if k not in IDENTITY_KEYS:
+                row[k] = ""
     return row
 
 
@@ -183,15 +206,23 @@ class PairSet:
 
 
 def pair(
-    rows: list[dict[str, object]], market: str, candidate: str, size: int, horizon: int
+    rows: list[dict[str, object]],
+    market: str,
+    candidate: str,
+    size: int,
+    horizon: int,
+    days: list[str] | None = None,
 ) -> PairSet:
     """Paired IS difference on the same (decision, side, size): both legs
-    valid with a known IS at ``horizon``."""
+    valid with a known IS at ``horizon``; with ``days``, only decisions on
+    those UTC days (the covered days, PREREG §5)."""
     key = f"is_bp_{horizon}"
     ctrl: dict[tuple, float] = {}
     cand: dict[tuple, tuple[float, int, str]] = {}
     for r in rows:
         if r["market"] != market or r["size_krw"] != size or r["valid"] != 1:
+            continue
+        if days is not None and r["day"] not in days:
             continue
         v = _num(r[key])
         if v is None:

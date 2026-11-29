@@ -16,8 +16,11 @@ Fill rules (the only ways a quantity is filled):
             takes each displayed opposite level within its limit, best first,
             at the level's price, up to the level's displayed size.
 ``through`` a resting order fills at its own limit from a recorded trade
-            strictly through the limit (buy: trade price < limit), by that
-            trade's size (execsim ``through``).
+            strictly through the limit (buy: trade price < limit) that the
+            opposite side initiated (a resting buy needs a seller-initiated
+            ``ASK`` trade), by that trade's size. A same-side-initiated print
+            through the limit may be the very depth the order already took on
+            arrival, so it is not evidence.
 ``queue``   price-time priority evidence: at arrival the order records the
             displayed size already resting at its own price on its own side
             (zero for a price level that was empty). Trades exactly at the
@@ -30,9 +33,16 @@ Fill rules (the only ways a quantity is filled):
 Never a fill: a touch (the opposite best price reaching or crossing the
 limit), a trade at the limit initiated by our own side, a trade at the limit
 while the queue ahead is not yet drained, any record inside a gap, anything
-at or after the order's expiry. ``queue_fills=False`` turns the ``queue`` rule
-off; that mode reproduces fillwire execsim ``-venue upbit`` ``through`` for a
-taker intent with no re-quote (parity test).
+at or after the order's expiry.
+
+``execsim_parity=True`` turns the ``queue`` rule off and counts a through
+trade whichever side initiated it; that mode reproduces fillwire execsim
+``-venue upbit`` ``through`` for a taker intent with no re-quote (parity test
+only, never the experiment).
+
+A ``connected`` record that does not close a recorded gap is a restart the
+recorder could not mark (kill, power loss): it is treated as a gap that
+opened at the previous record.
 """
 
 from __future__ import annotations
@@ -160,13 +170,13 @@ class MarketReplay:
         strategies: tuple[str, ...] = STRATEGIES,
         sizes_krw: tuple[int, ...] = SIZES_KRW,
         sides: tuple[str, ...] = SIDES,
-        queue_fills: bool = True,
+        execsim_parity: bool = False,
     ) -> None:
         self.market = market
         self.strategies = strategies
         self.sizes = sizes_krw
         self.sides = sides
-        self.queue_fills = queue_fills
+        self.execsim_parity = execsim_parity
         self.decisions: list[Decision] = []
         self.episodes: list[Episode] = []
         self.counts = {
@@ -179,6 +189,7 @@ class MarketReplay:
             "snapshot_trades": 0,
             "duplicate_trades": 0,
             "depth_refused": 0,
+            "unmarked_restarts": 0,
         }
         self._timers: list[tuple[int, int, int, object]] = []
         self._seq = itertools.count()
@@ -186,6 +197,7 @@ class MarketReplay:
             self._push(tau, 0, ("decide", tau))
         self._book: Book | None = None
         self._last_at: int | None = None
+        self._prev_at: int | None = None
         self._in_gap = False
         self._live: list[Episode] = []  # episodes whose order life is open
         self._pending: list[tuple[Episode, Order]] = []
@@ -329,10 +341,11 @@ class MarketReplay:
             else:
                 self.counts["clock_rewind"] += 1
                 for ep in self._live:
-                    ep.flags.add("clock_rewind")
+                    if ev.at < ep.tau + ORDER_LIFE_S * NS:
+                        ep.flags.add("clock_rewind")
                 return
         self._fire_before(ev.at)
-        self._last_at = ev.at
+        self._prev_at, self._last_at = self._last_at, ev.at
         self.counts["records"] += 1
         if ev.kind == "book":
             assert ev.book is not None
@@ -345,18 +358,30 @@ class MarketReplay:
             self._on_trade(ev.trade)
         elif ev.kind == "gap":
             if not self._in_gap:
-                self._in_gap = True
-                self.counts["gaps"] += 1
-                self._book = None
-                for ep in self._live:
-                    ep.flags.add("gap")
-                for _, o in self._pending:
-                    o.state = "void_gap"
-                self._pending = []
+                self._open_gap(ev.at)
         elif ev.kind == "connected":
+            if not self._in_gap and self._prev_at is not None:
+                # A restart without a gap record: unobserved since the
+                # previous record.
+                self.counts["unmarked_restarts"] += 1
+                self._open_gap(self._prev_at)
             self._in_gap = False
         elif ev.kind == "refused":
             self.counts["refused"] += 1
+
+    def _open_gap(self, since: int) -> None:
+        """Open a gap observed from ``since``: live episodes whose order
+        life (τ, τ + 15 min) contains it are excluded, a child in flight is
+        lost, and the pre-gap book is no longer a price."""
+        self._in_gap = True
+        self.counts["gaps"] += 1
+        self._book = None
+        for ep in self._live:
+            if since < ep.tau + ORDER_LIFE_S * NS:
+                ep.flags.add("gap")
+        for _, o in self._pending:
+            o.state = "void_gap"
+        self._pending = []
 
     def _on_book(self, b: Book) -> None:
         self._book = b
@@ -453,13 +478,13 @@ class MarketReplay:
                     t.price == o.limit,
                     t.aggressor == "BID",
                 )
-            if through:
+            if through and (opposite or self.execsim_parity):
                 if o.queue_ahead is not None:
                     o.queue_ahead = Decimal(0)
                 self._fill(ep, o, t.at, min(t.qty, o.open), o.limit, "through")
             elif at_limit:
                 o.touched = True
-                if self.queue_fills and opposite and o.queue_ahead is not None:
+                if not self.execsim_parity and opposite and o.queue_ahead is not None:
                     take = t.qty
                     if o.queue_ahead >= take:
                         o.queue_ahead -= take

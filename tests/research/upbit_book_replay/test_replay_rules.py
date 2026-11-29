@@ -18,7 +18,12 @@ from tests.research.upbit_book_replay.fixture import (
 
 
 def run(
-    records, strategies=("join_touch",), side="buy", taus=(0,), queue=True, size=100_000
+    records,
+    strategies=("join_touch",),
+    side="buy",
+    taus=(0,),
+    parity=False,
+    size=100_000,
 ):
     rp = MarketReplay(
         "KRW-XRP",
@@ -26,7 +31,7 @@ def run(
         strategies=strategies,
         sizes_krw=(size,),
         sides=(side,),
-        queue_fills=queue,
+        execsim_parity=parity,
     )
     for line in lines(records):
         rp.feed(decode_line(line))
@@ -79,7 +84,7 @@ def test_queue_rule_off_needs_a_trade_through() -> None:
         trade(5, 2999, 500, "ASK"),
         trade(7, 2998, 4, "ASK"),
     ] + tail()
-    (ep,) = run(recs, queue=False).episodes
+    (ep,) = run(recs, parity=True).episodes
     assert fills(ep) == [(7.0, Decimal(4), Decimal("2999.0"), "through")]
 
 
@@ -199,3 +204,40 @@ def test_a_gap_marker_behind_the_last_record_still_opens_a_gap() -> None:
     rp = run(recs + [book(s, BIDS, ASKS) for s in range(230, 2000, 30)])
     assert rp.counts["clock_rewind"] == 0 and rp.counts["gaps"] == 1
     assert "gap" in rp.episodes[0].flags
+
+
+def test_a_same_side_print_through_the_limit_is_not_a_second_fill() -> None:
+    # The taker takes 3,000x10 and 3,001x10 on arrival; a buyer lifting the
+    # 3,000 ask it already took must not fill it again.
+    arrival = [(3000, 10), (3001, 10), (3003, 100)]
+    recs = [
+        book(-1, BIDS, ASKS),
+        book(1.5, BIDS, arrival),
+        trade(2, 3000, 10, "BID"),
+    ] + tail()
+    (ep,) = run(recs, strategies=("taker_now",)).episodes
+    assert [s for *_, s in fills(ep)] == ["taker", "taker"]
+    (par,) = run(recs, strategies=("taker_now",), parity=True).episodes
+    assert [s for *_, s in fills(par)] == ["taker", "taker", "through"]
+
+
+def test_a_restart_without_a_gap_record_excludes_live_episodes() -> None:
+    recs = [
+        book(-1, BIDS, ASKS),
+        book(1.5, BIDS, ASKS),
+        book(5, BIDS, ASKS),
+        marker(400, "connected"),
+    ] + tail(401)
+    rp = run(recs)
+    assert rp.counts["unmarked_restarts"] == 1 and "gap" in rp.episodes[0].flags
+
+
+def test_a_gap_at_the_expiry_instant_does_not_exclude() -> None:
+    recs = (
+        [book(-1, BIDS, ASKS), book(1.5, BIDS, ASKS)]
+        + tail(40, 900)
+        + [marker(900, "gap"), marker(901, "connected")]
+        + tail(905)
+    )
+    (ep,) = run(recs, strategies=("taker_now",)).episodes
+    assert "gap" not in ep.flags
