@@ -50,7 +50,7 @@ done
 uv run python -m research.upbit_book_replay.cli explore --rec-root ~/private/fillwire-upbit-copy --out "$OUT"
 ```
 
-(전날과 다음 날 파일은 첫 결정의 호가와 마지막 마크아웃에만 쓴다.) 한 마켓씩 나눠 돌리려면 `--markets KRW-BTC` 처럼 주고 출력 디렉터리를 따로 쓴다.
+(전날과 다음 날 파일은 첫 결정의 호가와 마지막 마크아웃에만 쓴다.) 소요 시간: 합성 하루(레코드 약 60만 줄)가 데스크톱에서 마켓-일당 약 27초, 메모리 약 90MB 였다. 9일 × 5 마켓이면 데스크톱 약 20분이고 pi 는 몇 배 느릴 수 있다(실제 BTC 의 레코드 수는 아직 모른다). 한 마켓씩 나눠 돌리려면 `--markets KRW-BTC` 처럼 주고 출력 디렉터리를 따로 쓴다.
 
 출력: `input_manifest.json`(읽은 파일·크기·sha256), `decisions.csv.gz`(τ 별 유효·사유), `episodes.csv.gz`(에피소드 행, git 밖),
 `summary.json`(마켓별 녹화 품질·전략 표·짝 비교 기술 통계, 모두 `descriptive_only`). 집계만 `research/experiments/reports/` 의
