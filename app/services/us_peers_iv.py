@@ -11,8 +11,12 @@ is then resolved by a symbol search that keeps only US primary listings of type
 stock or fund. A bare ticker is only confirmed as an equity or ETF by that search.
 
 Provider reads are bounded by a wall-clock timeout so that they fit the MCP tool
-deadline. A worker thread whose wait has been cancelled may keep running until
-the underlying request returns, as the existing tvscreener adapters already do.
+deadline. A worker thread whose wait has been cancelled keeps running until the
+underlying request returns, so the reads run on a dedicated executor with a fixed
+number of slots: a slot is held until its thread actually finishes, and a call
+that finds every slot taken is refused as ``provider_unavailable`` without
+starting a thread. Abandoned requests therefore cannot exhaust the process-wide
+default executor used by the other MCP tools.
 """
 
 from __future__ import annotations
@@ -21,7 +25,9 @@ import asyncio
 import datetime as dt
 import logging
 import re
+import threading
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
@@ -38,6 +44,10 @@ logger = logging.getLogger(__name__)
 
 SOURCE = "tradingview_tvscreener"
 PROVIDER_TIMEOUT_S = 30.0
+# Dedicated worker threads for provider reads. Each slot is held until its
+# thread finishes, even after the caller has timed out, so this bounds the
+# number of abandoned provider requests in flight.
+PROVIDER_WORKERS = 4
 MAX_PEERS = 50
 OPTION_CHAIN_ROWS = 50
 US_EXPIRY_TIMEZONE = ZoneInfo("America/New_York")
@@ -49,6 +59,9 @@ US_TICKER_PATTERN = re.compile(r"[A-Z]{1,5}(?:\.[A-Z]{1,2})?")
 US_EXCHANGES = frozenset({"NASDAQ", "NYSE", "AMEX", "NYSEARCA", "BATS"})
 US_LISTING_TYPES = frozenset({"stock", "fund"})
 SEARCH_LIMIT = 20
+# tvscreener raises this ValueError for an unknown symbol or one without an
+# industry; any other ValueError is a provider or parse fault.
+_UNKNOWN_OR_NO_INDUSTRY = re.compile(r" is unknown or has no industry$")
 
 PEERS_BASIS = (
     "same industry by size (TradingView related-symbol rule); "
@@ -68,6 +81,12 @@ class UsPeersIvError(Exception):
         super().__init__(error_code)
         self.error_code = error_code
         self.error_class = error_class
+
+
+_EXECUTOR = ThreadPoolExecutor(
+    max_workers=PROVIDER_WORKERS, thread_name_prefix="us-peers-iv"
+)
+_SLOTS = threading.BoundedSemaphore(PROVIDER_WORKERS)
 
 
 # The tvscreener and pandas imports are deferred into the calls: this module is
@@ -181,9 +200,10 @@ def _peers_sync(ticker: str, limit: int) -> list[dict[str, Any]]:
         frame = get_peers(tv_symbol, n=limit, by="industry")
     except requests.RequestException as exc:
         raise _provider_error(exc) from None
-    except ValueError:
-        # get_peers raises ValueError when the symbol is unknown or has no industry.
-        raise UsPeersIvError("unsupported_symbol", "NoIndustry") from None
+    except ValueError as exc:
+        if _UNKNOWN_OR_NO_INDUSTRY.search(str(exc)):
+            raise UsPeersIvError("unsupported_symbol", "NoIndustry") from None
+        raise UsPeersIvError("provider_unavailable", type(exc).__name__) from None
     except Exception as exc:
         raise _provider_error(exc) from None
     if frame is None or frame.empty:
@@ -293,12 +313,22 @@ def _iv_sync(ticker: str) -> dict[str, Any]:
 
 
 async def _bounded(
-    fn: Callable[[str, int], Any] | Callable[[str], Any],
+    fn: Callable[..., Any],
     *args: Any,
     timeout_s: float,
 ) -> Any:
+    if not _SLOTS.acquire(blocking=False):
+        raise UsPeersIvError("provider_unavailable", "ExecutorSaturated")
     try:
-        return await asyncio.wait_for(asyncio.to_thread(fn, *args), timeout=timeout_s)
+        future = _EXECUTOR.submit(fn, *args)
+    except Exception:
+        _SLOTS.release()
+        raise UsPeersIvError("provider_unavailable", "ExecutorUnavailable") from None
+    # Release on completion, cancellation or failure of the thread itself, not
+    # when the caller stops waiting: an abandoned request keeps its slot.
+    future.add_done_callback(lambda _done: _SLOTS.release())
+    try:
+        return await asyncio.wait_for(asyncio.wrap_future(future), timeout=timeout_s)
     except UsPeersIvError:
         raise
     except TimeoutError:
