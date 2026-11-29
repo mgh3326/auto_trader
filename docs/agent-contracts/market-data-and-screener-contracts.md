@@ -993,6 +993,20 @@ api.upbit.com market/all·candles/days) 밖의 URL 을 소켓 전에 거부한�
   경계(2025-01-01)로 exploration/holdout 분리.
 - **테스트**: `tests/research/crypto_universe/`. 런북 대신 `research/crypto_universe/README.md`.
 
+### Binance public archive research reader (hk 7259)
+
+`research.binance_archive`는 수동 공개 데이터 다운로드와 1분봉 reader다. `app/`, DB,
+브로커·계좌·자격증명·스케줄러에 연결하지 않는다. `research.crypto_universe.public_http`
+의 `check_url`/`make_urllib_fetch`를 공유하며 허용 호스트는 `data.binance.vision`뿐이다.
+허용 경로는 Spot monthly/daily klines, Spot monthly `aggTrades`, USD-M monthly
+`fundingRate` 아카이브이며 검사 후에만 소켓을 연다. 인증 헤더나 redirect는 없다.
+
+- **CLI**: `uv run python -m research.binance_archive fetch --root DIR --symbols BTCUSDT,ETHUSDT --from YYYY-MM --to YYYY-MM --kinds klines_1m,aggTrades,fundingRate`.
+  이전 달은 월별 ZIP, 현재 달 1분봉은 날짜별 ZIP을 가져온다.
+- **검증·게시**: 각 원본 `.CHECKSUM`의 SHA-256이 정확히 일치해야 한다. ZIP은 같은 파일시스템의 임시 파일에 완전히 쓴 뒤 no-replace hard link로 게시하므로 부분 다운로드가 최종 경로에 나타나지 않는다. `<root>/binance/<kind>/<symbol>/<YYYY-MM>.zip`은 write-once이며 현재 달의 일별 1분봉은 `<YYYY-MM-DD>.zip`을 쓴다. `<root>/binance/manifest.jsonl`은 URL·SHA-256·바이트 수·가능한 경우 행 수·수집 시각을 추가만 한다. root는 git checkout 밖이어야 한다. flock으로 동시 실행을 직렬화하고 manifest가 있는 재실행은 기존 파일을 다시 받지 않는다.
+- **Reader**: `read_klines_1m(root, symbol, start, end)`는 manifest의 SHA-256을 확인하고 `[start, end)` UTC 봉을 반환한다. timestamp는 `crypto_universe`와 같은 기준(`10^14` 미만 ms, 이상 µs)으로 해석하며 open time, OHLCV, quote volume, trade count를 낸다. 잘못된 manifest hash는 읽기를 거부한다.
+- **범위 밖**: 공개하지 않은 Binance 호스트·다른 경로, 현물/선물 주문 또는 인증 API, 기존 `crypto_universe` 산출물 변경, scheduler 연결. 테스트는 `tests/research/binance_archive/`의 합성 ZIP fixture만 사용하고 네트워크에 접속하지 않는다.
+
 ### 실험 레지스트리·manifest·heartbeat (ROB-1429)
 
 전략 실험(백테스트·부스팅 베이스라인·TFT 도전자·forward shadow)은 테스트 데이터를 읽기 전에
