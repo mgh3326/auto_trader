@@ -303,6 +303,21 @@
       "previous_manifest_sha256": [],
       "k": 0,
       "test_looks": []
+    },
+    {
+      "id": "hk-7339-us-etf-taa",
+      "title": "US ETF monthly tactical allocation replication: HAA balanced, HAA simple, BAA-G12, DAA against SPY and 60/40",
+      "tracker": "hk 7339",
+      "markets": [
+        "us"
+      ],
+      "status": "sealed",
+      "registered_at": "2026-11-29",
+      "manifest": "research/experiments/manifests/hk-7339-us-etf-taa.json",
+      "manifest_sha256": "3f91c2fa7927001bec9a50258976f420251f85cc2c28db8dd718f9ecdec34079",
+      "previous_manifest_sha256": [],
+      "k": 0,
+      "test_looks": []
     }
   ]
 }
