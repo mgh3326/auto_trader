@@ -1118,9 +1118,15 @@ paths:
         row, so an event a later revision moved to another symbol is not listed.
 
         Bars: a daily bar is shown only when bar_end_at <= stored_at <=
-        known_cutoff, stored_at being the last stored write. The KR and US daily
-        sync rewrites its recent sessions, so recent bars before an old cutoff
-        are usually withheld and counted.
+        known_cutoff, stored_at being the last stored write at or before the
+        cutoff. That is the current row when it was last written by the cutoff.
+        A bar first received by the cutoff and rewritten later is rebuilt from
+        its revision log: the latest revision observed by the cutoff, else the
+        first value. A revision may confirm an unchanged value that arrived
+        again after the bar settled; that write then proves it. The bar is
+        withheld when the log does not account for every write up to the current
+        row. Bars stored before first receipts were kept have none, so an old
+        cutoff withholds them once they were rewritten.
 
         excluded_after_cutoff counts rows received, stored or closed after the
         cutoff. It is a retrospective count only and is never evidence that the
@@ -3410,8 +3416,9 @@ components:
         own session date (KR the KST day, US the ET trading day, crypto the UTC
         day). bar_end_at is when the day's bar can no longer move (20:00 KST for
         KR, the regular session close for US, the next UTC midnight for
-        crypto). stored_at is the last stored write of the row, the only receipt
-        evidence a daily bar has. Values are stored provider data.
+        crypto). stored_at is the last stored write of the row at or before the
+        cutoff, and the values are the ones that write stored. Values are stored
+        provider data.
       type: object
       additionalProperties: false
       required:

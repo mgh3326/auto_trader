@@ -9,9 +9,13 @@ Cutoff rules (nothing after the cutoff is returned, only counted):
 
 * an event row needs ``first_received_at <= known_cutoff``; its representation
   is the version of ``symbol_event_versions``;
-* a daily bar has no first-receipt column, so its proof is the last stored write:
-  ``session end <= ingested_at <= known_cutoff``. A bar written again after the
-  cutoff is withheld (the value then held cannot be proven);
+* a daily bar is proven by its last stored write
+  (``session end <= ingested_at <= known_cutoff``) or, for a bar with a first
+  receipt (hk 7095), by the value held at the cutoff rebuilt from its revision
+  log: ``first_received_at <= known_cutoff``, the latest revision observed by
+  then (else the first value), itself written at or after the session end, and a
+  log that is complete up to the current row. A bar written again after the
+  cutoff with neither proof is withheld;
 * a row whose receipt, version, symbol link or bar finality cannot be proven is
   counted in ``excluded_unproven``, never shown and never counted as zero.
 
@@ -35,7 +39,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from typing import Any, Final
 from urllib.parse import parse_qsl, urlsplit
 
-from sqlalchemy import and_, exists, or_, select, text, tuple_
+from sqlalchemy import and_, bindparam, exists, or_, select, text, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.symbol import to_kis_symbol, to_yahoo_symbol
@@ -139,7 +143,7 @@ PROVEN_ZERO_CUTOVERS: Final[Mapping[str, datetime]] = coverage.PROVEN_ZERO_CUTOV
 _BAR_SQL: Final = {
     "kr": """
         SELECT time, symbol, venue AS venue, open, high, low, close, volume,
-               source, ingested_at
+               source, ingested_at, first_received_at
         FROM public.kr_candles_1d
         WHERE symbol = :symbol AND time >= :lo AND time < :hi
         ORDER BY time, venue
@@ -147,7 +151,7 @@ _BAR_SQL: Final = {
     """,
     "us": """
         SELECT time, symbol, exchange AS venue, open, high, low, close, volume,
-               source, ingested_at
+               source, ingested_at, first_received_at
         FROM public.us_candles_1d
         WHERE symbol = :symbol AND time >= :lo AND time < :hi
         ORDER BY time, exchange
@@ -156,7 +160,7 @@ _BAR_SQL: Final = {
     "crypto": """
         SELECT c.time, ci.venue_symbol AS symbol, ci.venue AS venue,
                c.open, c.high, c.low, c.close, c.base_volume AS volume,
-               c.source, c.ingested_at
+               c.source, c.ingested_at, c.first_received_at, c.instrument_id
         FROM public.crypto_candles_1d AS c
         JOIN public.crypto_instruments AS ci ON ci.id = c.instrument_id
         WHERE ci.venue_symbol = :symbol AND c.time >= :lo AND c.time < :hi
@@ -165,6 +169,43 @@ _BAR_SQL: Final = {
         LIMIT :cap
     """,
 }
+#: The revision logs of the symbol's bars at ``times``, in the order written.
+_REVISION_SQL: Final = {
+    "kr": """
+        SELECT time, venue AS bar_key, prev_ingested_at, observed_at,
+               prev_open, prev_high, prev_low, prev_close, prev_volume,
+               prev_source, new_open, new_high, new_low, new_close, new_volume,
+               new_source
+        FROM public.kr_candles_1d_revisions
+        WHERE symbol = :symbol AND time IN :times
+        ORDER BY id
+        LIMIT :cap
+    """,
+    "us": """
+        SELECT time, exchange AS bar_key, prev_ingested_at, observed_at,
+               prev_open, prev_high, prev_low, prev_close, prev_volume,
+               prev_source, new_open, new_high, new_low, new_close, new_volume,
+               new_source
+        FROM public.us_candles_1d_revisions
+        WHERE symbol = :symbol AND time IN :times
+        ORDER BY id
+        LIMIT :cap
+    """,
+    "crypto": """
+        SELECT r.time, r.instrument_id AS bar_key, r.prev_ingested_at,
+               r.observed_at, r.prev_open, r.prev_high, r.prev_low, r.prev_close,
+               r.prev_base_volume AS prev_volume, r.prev_source,
+               r.prev_is_closed, r.new_open, r.new_high, r.new_low, r.new_close,
+               r.new_base_volume AS new_volume, r.new_source, r.new_is_closed
+        FROM public.crypto_candles_1d_revisions AS r
+        JOIN public.crypto_instruments AS ci ON ci.id = r.instrument_id
+        WHERE ci.venue_symbol = :symbol AND r.time IN :times
+        ORDER BY r.id
+        LIMIT :cap
+    """,
+}
+#: The stored values a bar row shows; the revision log keeps each one.
+_BAR_VALUES: Final = ("open", "high", "low", "close", "volume", "source")
 
 
 def parse_cutoff(value: object) -> datetime:
@@ -246,6 +287,59 @@ def judge_bar(
         return "after_cutoff"
     # Written while the session could still move: not that day's bar.
     return "shown" if stored_at >= end else "unproven"
+
+
+def _values(row: Any, prefix: str) -> dict[str, Any]:
+    return {name: row[f"{prefix}{name}"] for name in _BAR_VALUES}
+
+
+def held_bar(
+    raw: Mapping[str, Any], log: Sequence[Any], cutoff: datetime
+) -> tuple[dict[str, Any], datetime] | None:
+    """The values held at ``cutoff`` and when they were written, from the log.
+
+    ``raw`` is the current stored row and ``log`` its revisions in write order.
+    ``None`` unless the bar was first received by the cutoff and the log accounts
+    for every write since: each revision starts at the previous write time with
+    the previous values, and the last one ends at the current row. A writer that
+    changes a bar without a revision moves ``ingested_at`` and breaks the chain.
+    """
+    first = raw.get("first_received_at")
+    if first is None or first > cutoff:
+        return None
+    written = first
+    latest_values: dict[str, Any] | None = None
+    for entry in log:
+        if entry["prev_ingested_at"] != written or entry["observed_at"] < written:
+            return None
+        if latest_values is not None and _values(entry, "prev_") != latest_values:
+            return None
+        written = entry["observed_at"]
+        latest_values = _values(entry, "new_")
+    if raw["ingested_at"] != written:
+        return None
+    if latest_values is not None and latest_values != _values(raw, ""):
+        return None
+    known = [entry for entry in log if entry["observed_at"] <= cutoff]
+    if known:
+        entry = known[-1]
+        values, stored_at = _values(entry, "new_"), entry["observed_at"]
+        closed = entry.get("new_is_closed")
+    elif log:
+        # Nothing changed by the cutoff: the first value, kept by the first change.
+        values, stored_at = _values(log[0], "prev_"), first
+        closed = log[0].get("prev_is_closed")
+    else:
+        values, stored_at = _values(raw, ""), first
+        closed = None
+    # Only crypto records the flag, and only a closed candle is a daily bar.
+    return None if closed is False else (values, stored_at)
+
+
+def _bar_key(raw: Mapping[str, Any], market: MarketInfo) -> tuple[datetime, Any]:
+    """One stored bar's identity within one symbol."""
+    part = raw.get("instrument_id") if market.key == "crypto" else raw["venue"]
+    return raw["time"], part
 
 
 def _bar_body(
@@ -647,6 +741,41 @@ async def _events(
     return rows, counts, complete and sources_ok
 
 
+async def _bar_logs(
+    session: AsyncSession,
+    unknowns: Unknowns,
+    market: MarketInfo,
+    symbol: str,
+    keys: set[tuple[datetime, Any]],
+) -> tuple[dict[tuple[datetime, Any], list[Any]], bool]:
+    """Revision logs per bar for ``keys``; not ok when failed or cut off."""
+    if not keys:
+        return {}, True
+    statement = text(_REVISION_SQL[market.key]).bindparams(
+        bindparam("times", expanding=True)
+    )
+
+    async def read() -> list[Any]:
+        result = await session.execute(
+            statement,
+            {
+                "symbol": symbol,
+                "times": sorted({at for at, _ in keys}),
+                "cap": MAX_SOURCE_ROWS,
+            },
+        )
+        return list(result.mappings().all())
+
+    found, ok = await guarded(session, unknowns, "source.bar_revisions", read, [])
+    if ok and len(found) >= MAX_SOURCE_ROWS:
+        unknowns.note("source.bar_revisions", "incomplete_evidence")
+        ok = False
+    logs: dict[tuple[datetime, Any], list[Any]] = defaultdict(list)
+    for entry in found:
+        logs[(entry["time"], entry["bar_key"])].append(entry)
+    return logs, ok
+
+
 async def _bars(
     session: AsyncSession,
     unknowns: Unknowns,
@@ -673,22 +802,55 @@ async def _bars(
     if ok and len(stored) >= MAX_SOURCE_ROWS:
         unknowns.note("source.bars", "incomplete_evidence")
         complete = False
-    rows: list[Timed] = []
-    in_window = 0
+    judged: list[tuple[Any, date, datetime | None, str]] = []
     for raw in stored:
         day = session_date(raw["time"], market)
         if not start <= day <= end:
             continue
-        in_window += 1
         close_at = bar_end(day, market)
         verdict = judge_bar(close_at, raw["ingested_at"], cutoff)
+        judged.append((raw, day, close_at, verdict))
+    in_window = len(judged)
+
+    # Bars written again after the cutoff, but first received by then and ended
+    # by then: their revision log may still prove them. (A bar last written by
+    # the cutoff holds no other value to prove.)
+    pending = {
+        _bar_key(raw, market)
+        for raw, _, close_at, verdict in judged
+        if verdict == "after_cutoff"
+        and raw.get("first_received_at") is not None
+        and raw["first_received_at"] <= cutoff
+        and close_at is not None
+        and close_at <= cutoff
+    }
+    logs, logs_ok = await _bar_logs(session, unknowns, market, symbol, pending)
+
+    rows: list[Timed] = []
+    for raw, day, close_at, verdict in judged:
+        shown, stored_at = raw, raw["ingested_at"]
+        key = _bar_key(raw, market)
+        if key in pending:
+            if not logs_ok:
+                # Whether the bar was held cannot be told; the counts go unknown.
+                complete = False
+                continue
+            held = held_bar(raw, logs.get(key, []), cutoff)
+            assert close_at is not None
+            # A value written before the session ended is not that day's bar.
+            if held is not None and held[1] >= close_at:
+                verdict = "shown"
+                values, stored_at = held
+                shown = {**raw, **values, "ingested_at": stored_at}
+            else:
+                verdict = "unproven"
         if verdict != "shown":
             counts.add(verdict)
             continue
         assert close_at is not None
-        body = _bar_body(raw, market, symbol, day, close_at)
-        key = (day, close_at, 0, str(raw["venue"]))
-        rows.append((key, body, raw["ingested_at"]))
+        body = _bar_body(shown, market, symbol, day, close_at)
+        sort_key = (day, close_at, 0, str(raw["venue"]))
+        rows.append((sort_key, body, stored_at))
     if complete and not in_window:
         # No stored bar at all is a gap, not a day without trading.
         unknowns.note("bars", "missing_data")

@@ -186,6 +186,18 @@ T0 시점에는 이 블록을 읽는 코드가 없다. 🔴 변경 띠(§6.2 항
 
 새 기능·안전 경계·계약을 추가하거나 변경할 때에는 관련 분야 계약을 같은 PR에서 갱신하고, 필요하면 루트 `AGENTS.md`의 최소 하드룰과 명시적 필독 목록도 함께 갱신한다.
 
+### 일봉 최초 수신과 값 개정 (hk 7095)
+
+운영자 결정 `decision/2026-11-28/at-operator-list-recommended` 항목 6(a). 추가형이며 소급하지 않는다.
+
+- **열**: `public.{kr,us,crypto}_candles_1d.first_received_at`(nullable). 첫 INSERT 때만 정해지고 갱신하지 않는다. 기존 행은 NULL 이다(최초 수신을 모른다). 마이그레이션 `20261129_hk7095_daily_rcpt` 는 기본값 없이 열을 더한 뒤 `DEFAULT now()` 를 설정하므로 저장소 밖의 insert-only 수집기(Alpaca·Kiwoom·NHPlug)가 넣는 새 행도 값을 받는다.
+- **개정 표**: `public.{kr,us,crypto}_candles_1d_revisions` — 시장별 하나다. 식별자(KR `venue`, US `exchange`, crypto `instrument_id`)와 값(US `adj_close`, crypto nullable `quote_volume`·`is_closed`)이 달라 한 표로 합치면 키·이전값 열이 nullable 이 된다. 열은 봉 키, `prev_*`, `prev_ingested_at`(바꾸기 전 행의 기록 시각), `new_*`, `observed_at`(행의 새 `ingested_at` 과 같다), `batch_id`, `kind`(`change`|`confirmation`; CHECK 는 `confirmation` 의 `prev_*` 와 `new_*` 가 같음을 강제한다). FK 는 없다(캔들 표는 hypertable).
+- **쓰기**: `DailyCandlesRepository` 가 개정 표의 유일한 writer 다. 배치마다 ① 새 봉 삽입(`first_received_at` = `ingested_at`, `DO NOTHING`) ② 기존 봉이 값이 다르고 기존 소스 우선순위가 허용할 때만 행을 잠근 뒤 같은 문장에서 개정 1행을 더하고 갱신한다. 한 배치에 같은 봉이 두 번 있으면 순서대로 적용된다. 🔴 **동일 값 재작성은 아무것도 쓰지 않는다**, 단 하나의 예외가 정착 확인이다(설계 세션 결정 2026-11-29, hk 7095): 저장된 `ingested_at` 이 봉의 정착 시각보다 이르고, 같은 값을 돌려준 제공자 요청이 정착 시각 이후에 **시작**했으면(`DailyCandleRow.fetch_started_at`) `kind='confirmation'` 개정 1행(같은 값)을 더하고 `ingested_at` 만 올린다. 쓰기 시각은 증거가 아니다 — 정착 전에 받은 값이 뒤에 저장될 수 있다(US 는 100종목을 모은 뒤 쓴다). `fetch_started_at` 은 일봉 동기화(`DailyCandleSyncService`)만 채운다. 읽기 경로 write-back 은 비워 두므로 확인하지 않는다. Upbit 일봉 캐시는 닫힌 봉만 담는다. 정착 시각은 retro 의 봉 마감과 같다: KR 20:00 KST, US 그 날짜의 XNYS 정규장 마감(조기 폐장·서머타임 반영, 확정 세션이 아니면 확인 없음), crypto 다음 UTC 자정. 확인은 값 변경이 아니며(값 변경을 세는 읽기는 `kind='change'` 만 센다) 값을 바꾸지 않으므로 소스 우선순위(crypto 마감 동일 소스 보존 포함)가 막지 않는다. 확인 뒤의 동일 값 재작성은 다시 아무것도 쓰지 않는다. 기존 행(`first_received_at` NULL)에도 같은 규칙이 적용된다. 따라서 `ingested_at` 은 "마지막 저장 시도"가 아니라 마지막 값 변경 또는 정착 확인 시각이다. 소스 변경은 숫자가 같아도 값 변경이다. 우선순위(KR/US fallback 교체 규칙, crypto 마감 동일 소스 보존, `update_adj_close=False`)는 바뀌지 않았다. 일봉 동기화의 `batch_id` 는 `daily-sync-<uuid>`, 그 밖의 쓰기는 `daily-upsert-<uuid>` 다.
+- **DB 가드**: 개정 표의 UPDATE·DELETE·TRUNCATE 는 모든 역할에 트리거가 거부한다. `at_app` 은 조건부 SELECT·INSERT(+시퀀스)만(하드룰 18). downgrade 는 개정 행이나 `first_received_at` 값이 하나라도 있으면 거부한다.
+- **인덱스**: `(symbol, time, venue|exchange, id)`·crypto `(instrument_id, time, id)`. 동기화는 개정 표를 읽지 않고 바뀐 봉에만 INSERT 하므로 추가 비용은 PK 와 이 인덱스뿐이고, 조회 경로는 한 종목의 봉 시각 목록이다. 파티션은 이 삽입을 싸게 만들지 않아 두지 않았다.
+- **읽기**: retro/v1 `retro_symbol_events`(MCP·분석 계약)만 개정 로그를 읽는다.
+- **한계**: 저장소를 거치지 않는 UPDATE 는 개정을 남기지 않는다(리더의 로그 완결 검사가 그 행의 최초 수신 증명을 거부한다). 이전 코드로 되돌린 상태의 쓰기도 같다.
+
 ### 판단 근거와 주문 시도 연결 (hk 4182)
 
 `review.decision_evidence`, `decision_evidence_rungs`, `decision_reference_prices`,

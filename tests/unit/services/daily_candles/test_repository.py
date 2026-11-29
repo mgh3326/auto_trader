@@ -5,9 +5,11 @@ import pytest
 
 from app.services.daily_candles.crypto_identity import upbit_daily_candle_partition
 from app.services.daily_candles.repository import (
+    _WRITE_PLANS,
     DailyCandleRow,
     DailyCandlesRepository,
     MarketKey,
+    _build_change_sql,
 )
 
 
@@ -31,15 +33,17 @@ def test_upbit_daily_candle_partition_rejects_ambiguous_symbols(symbol: str) -> 
         upbit_daily_candle_partition(symbol)
 
 
-def test_us_upsert_accepts_primary_toss_rows_over_existing_sources() -> None:
-    from app.services.candles_sync_common import SyncTableConfig
+@pytest.mark.parametrize("market", [MarketKey.KR, MarketKey.US])
+def test_upsert_accepts_primary_toss_rows_over_existing_sources(
+    market: MarketKey,
+) -> None:
+    statement = str(_build_change_sql(_WRITE_PLANS[market]))
 
-    statement = DailyCandlesRepository._build_market_upsert(
-        SyncTableConfig(table_name="us_candles_1d", partition_col="exchange"),
-        with_adj_close=True,
-    )
-
-    assert "OR EXCLUDED.source = 'toss_fallback'" in str(statement)
+    assert (
+        "t.source = 'yahoo_fallback' OR CAST(:source AS text) = 'kis' "
+        "OR CAST(:source AS text) = 'toss_fallback' "
+        "OR CAST(:source AS text) = t.source"
+    ) in statement
 
 
 def _row(
@@ -73,8 +77,9 @@ class TestUpsertRows:
         ]
         await repo.upsert_rows(market=MarketKey.US, rows=rows)
 
-        assert session.execute.await_count == 1
-        args, kwargs = session.execute.await_args
+        # insert the new bars, then record and apply the changed ones
+        assert session.execute.await_count == 2
+        args, kwargs = session.execute.await_args_list[0]
         payload = args[1]
         assert len(payload) == 2
         assert {p["symbol"] for p in payload} == {"AAPL", "MSFT"}

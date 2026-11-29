@@ -1,0 +1,550 @@
+{
+ "kr_mixed": {
+  "as_of": "<generation time>",
+  "data_as_of": "2026-11-23T00:00:00Z",
+  "timezone": "KST",
+  "total": 4,
+  "truncated": false,
+  "limit": 100,
+  "cursor": null,
+  "next_cursor": null,
+  "unknowns": [
+   {
+    "field": "collection.latest_collected.dart",
+    "reason": "missing_data"
+   },
+   {
+    "field": "collection.latest_collected.naver_disclosure",
+    "reason": "no_partition"
+   },
+   {
+    "field": "bars.unproven",
+    "reason": "incomplete_evidence"
+   },
+   {
+    "field": "data.3.published_at",
+    "reason": "not_applicable"
+   },
+   {
+    "field": "data.3.revised_at",
+    "reason": "missing_data"
+   },
+   {
+    "field": "data.3.effective_at",
+    "reason": "missing_data"
+   },
+   {
+    "field": "data.3.relevance",
+    "reason": "missing_data"
+   },
+   {
+    "field": "data.3.relevance_state",
+    "reason": "missing_data"
+   },
+   {
+    "field": "data.3.relevance_basis",
+    "reason": "missing_data"
+   },
+   {
+    "field": "data.3.version_seq",
+    "reason": "not_applicable"
+   },
+   {
+    "field": "data.3.reason",
+    "reason": "not_applicable"
+   }
+  ],
+  "data": [
+   {
+    "row_type": "bar",
+    "date": "2026-11-19",
+    "symbol": "005930",
+    "market": "kr",
+    "open_price": "70000",
+    "high_price": "71000",
+    "low_price": "69000",
+    "close_price": "70500.5000",
+    "quantity": "9007199254740993",
+    "currency": "KRW",
+    "unit": "shares",
+    "source": "kis",
+    "venue": "KRX",
+    "adjusted": null,
+    "missing_reason": "unavailable",
+    "basis": "inference",
+    "bar_end_at": "2026-11-19T11:00:00Z",
+    "stored_at": "2026-11-21T00:00:00Z",
+    "availability_basis": "last_stored_write"
+   },
+   {
+    "row_type": "bar",
+    "date": "2026-11-20",
+    "symbol": "005930",
+    "market": "kr",
+    "open_price": "70000",
+    "high_price": "71000",
+    "low_price": "69000",
+    "close_price": "70600",
+    "quantity": "9007199254740993",
+    "currency": "KRW",
+    "unit": "shares",
+    "source": "kis",
+    "venue": "KRX",
+    "adjusted": null,
+    "missing_reason": "unavailable",
+    "basis": "inference",
+    "bar_end_at": "2026-11-20T11:00:00Z",
+    "stored_at": "2026-11-21T00:00:00Z",
+    "availability_basis": "last_stored_write"
+   },
+   {
+    "row_type": "bar",
+    "date": "2026-11-20",
+    "symbol": "005930",
+    "market": "kr",
+    "open_price": "70000",
+    "high_price": "71000",
+    "low_price": "69000",
+    "close_price": "70700.1000",
+    "quantity": "9007199254740993",
+    "currency": "KRW",
+    "unit": "shares",
+    "source": "kis",
+    "venue": "KRX",
+    "adjusted": null,
+    "missing_reason": "unavailable",
+    "basis": "inference",
+    "bar_end_at": "2026-11-20T11:00:00Z",
+    "stored_at": "2026-11-23T00:00:00Z",
+    "availability_basis": "last_stored_write"
+   },
+   {
+    "row_type": "event",
+    "date": "2026-11-20",
+    "symbol": "005930",
+    "market": "kr",
+    "event_ref": "evt-7c3ccd10bb7ec37b46d3",
+    "event_type": "disclosure",
+    "source": "dart",
+    "status": "released",
+    "published_at": null,
+    "published_date": "2026-11-20",
+    "published_offset": "+09:00",
+    "published_precision": "date",
+    "first_received_at": "2026-11-21T00:00:00Z",
+    "revised_at": null,
+    "effective_at": null,
+    "relevance": null,
+    "relevance_state": null,
+    "relevance_basis": null,
+    "symbols": [
+     "005930"
+    ],
+    "version_seq": null,
+    "version_state": "unchanged_since_cutoff",
+    "superseded_later": false,
+    "sources": [
+     {
+      "source": "dart",
+      "first_received_at": "2026-11-21T00:00:00Z",
+      "source_event_id": "20261120000001",
+      "source_url": "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20261120000001"
+     }
+    ],
+    "reason": null
+   }
+  ],
+  "symbol": "005930",
+  "market": "kr",
+  "known_cutoff": "2026-11-23T00:00:00Z",
+  "excluded_after_cutoff": {
+   "events": 0,
+   "bars": 1
+  },
+  "excluded_unproven": {
+   "events": 0,
+   "bars": 4
+  },
+  "collection": {
+   "basis": "current_partitions",
+   "latest_collected": {
+    "dart": null,
+    "naver_disclosure": null
+   },
+   "gaps": [
+    {
+     "source": "dart",
+     "category": "disclosure",
+     "date": "2026-11-19",
+     "reason": "not_yet_run"
+    },
+    {
+     "source": "dart",
+     "category": "disclosure",
+     "date": "2026-11-20",
+     "reason": "not_yet_run"
+    }
+   ],
+   "gaps_truncated": false
+  }
+ },
+ "us_mixed": {
+  "as_of": "<generation time>",
+  "data_as_of": "2026-11-21T00:00:00Z",
+  "timezone": "KST",
+  "total": 1,
+  "truncated": false,
+  "limit": 100,
+  "cursor": null,
+  "next_cursor": null,
+  "unknowns": [
+   {
+    "field": "collection.latest_collected.sec",
+    "reason": "scoped_collection"
+   },
+   {
+    "field": "collection.latest_collected.benzinga",
+    "reason": "missing_data"
+   },
+   {
+    "field": "bars.unproven",
+    "reason": "incomplete_evidence"
+   },
+   {
+    "field": "data.0.missing_reason",
+    "reason": "not_applicable"
+   }
+  ],
+  "data": [
+   {
+    "row_type": "bar",
+    "date": "2026-11-20",
+    "symbol": "NVDA",
+    "market": "us",
+    "open_price": "70000",
+    "high_price": "71000",
+    "low_price": "69000",
+    "close_price": "180.25",
+    "quantity": "9007199254740993",
+    "currency": "USD",
+    "unit": "shares",
+    "source": "kis",
+    "venue": "NASD",
+    "adjusted": false,
+    "missing_reason": null,
+    "basis": "inference",
+    "bar_end_at": "2026-11-20T21:00:00Z",
+    "stored_at": "2026-11-21T00:00:00Z",
+    "availability_basis": "last_stored_write"
+   }
+  ],
+  "symbol": "NVDA",
+  "market": "us",
+  "known_cutoff": "2026-11-23T00:00:00Z",
+  "excluded_after_cutoff": {
+   "events": 0,
+   "bars": 1
+  },
+  "excluded_unproven": {
+   "events": 0,
+   "bars": 1
+  },
+  "collection": {
+   "basis": "current_partitions",
+   "latest_collected": {
+    "sec": null,
+    "benzinga": null
+   },
+   "gaps": [],
+   "gaps_truncated": false
+  }
+ },
+ "crypto_mixed": {
+  "as_of": "<generation time>",
+  "data_as_of": "2026-11-22T00:00:00Z",
+  "timezone": "KST",
+  "total": 2,
+  "truncated": false,
+  "limit": 100,
+  "cursor": null,
+  "next_cursor": null,
+  "unknowns": [
+   {
+    "field": "collection.latest_collected.upbit_notice",
+    "reason": "no_partition"
+   },
+   {
+    "field": "collection.latest_collected.bithumb_notice",
+    "reason": "no_partition"
+   },
+   {
+    "field": "data.0.missing_reason",
+    "reason": "not_applicable"
+   },
+   {
+    "field": "data.1.missing_reason",
+    "reason": "not_applicable"
+   }
+  ],
+  "data": [
+   {
+    "row_type": "bar",
+    "date": "2026-11-18",
+    "symbol": "KRW-BTC",
+    "market": "crypto",
+    "open_price": "70000",
+    "high_price": "71000",
+    "low_price": "69000",
+    "close_price": "70500.5000",
+    "quantity": "9007199254740993",
+    "currency": "KRW",
+    "unit": "base_asset",
+    "source": "kis",
+    "venue": "upbit",
+    "adjusted": false,
+    "missing_reason": null,
+    "basis": "inference",
+    "bar_end_at": "2026-11-19T00:00:00Z",
+    "stored_at": "2026-11-21T00:00:00Z",
+    "availability_basis": "last_stored_write"
+   },
+   {
+    "row_type": "bar",
+    "date": "2026-11-20",
+    "symbol": "KRW-BTC",
+    "market": "crypto",
+    "open_price": "70000",
+    "high_price": "71000",
+    "low_price": "69000",
+    "close_price": "70500.5000",
+    "quantity": "9007199254740993",
+    "currency": "KRW",
+    "unit": "base_asset",
+    "source": "kis",
+    "venue": "upbit",
+    "adjusted": false,
+    "missing_reason": null,
+    "basis": "inference",
+    "bar_end_at": "2026-11-21T00:00:00Z",
+    "stored_at": "2026-11-22T00:00:00Z",
+    "availability_basis": "last_stored_write"
+   }
+  ],
+  "symbol": "KRW-BTC",
+  "market": "crypto",
+  "known_cutoff": "2026-11-23T00:00:00Z",
+  "excluded_after_cutoff": {
+   "events": 0,
+   "bars": 1
+  },
+  "excluded_unproven": {
+   "events": 0,
+   "bars": 0
+  },
+  "collection": {
+   "basis": "current_partitions",
+   "latest_collected": {
+    "upbit_notice": null,
+    "bithumb_notice": null
+   },
+   "gaps": [],
+   "gaps_truncated": false
+  }
+ },
+ "bar_read_failed": {
+  "as_of": "<generation time>",
+  "data_as_of": "2026-11-21T00:00:00Z",
+  "timezone": "KST",
+  "total": null,
+  "truncated": false,
+  "limit": 100,
+  "cursor": null,
+  "next_cursor": null,
+  "unknowns": [
+   {
+    "field": "source.bars",
+    "reason": "upstream_error"
+   },
+   {
+    "field": "collection.latest_collected.dart",
+    "reason": "missing_data"
+   },
+   {
+    "field": "collection.latest_collected.naver_disclosure",
+    "reason": "no_partition"
+   },
+   {
+    "field": "excluded_after_cutoff.bars",
+    "reason": "count_unavailable"
+   },
+   {
+    "field": "excluded_unproven.bars",
+    "reason": "count_unavailable"
+   },
+   {
+    "field": "total",
+    "reason": "count_unavailable"
+   },
+   {
+    "field": "data.0.published_at",
+    "reason": "not_applicable"
+   },
+   {
+    "field": "data.0.revised_at",
+    "reason": "missing_data"
+   },
+   {
+    "field": "data.0.effective_at",
+    "reason": "missing_data"
+   },
+   {
+    "field": "data.0.relevance",
+    "reason": "missing_data"
+   },
+   {
+    "field": "data.0.relevance_state",
+    "reason": "missing_data"
+   },
+   {
+    "field": "data.0.relevance_basis",
+    "reason": "missing_data"
+   },
+   {
+    "field": "data.0.version_seq",
+    "reason": "not_applicable"
+   },
+   {
+    "field": "data.0.reason",
+    "reason": "not_applicable"
+   }
+  ],
+  "data": [
+   {
+    "row_type": "event",
+    "date": "2026-11-20",
+    "symbol": "005930",
+    "market": "kr",
+    "event_ref": "evt-7c3ccd10bb7ec37b46d3",
+    "event_type": "disclosure",
+    "source": "dart",
+    "status": "released",
+    "published_at": null,
+    "published_date": "2026-11-20",
+    "published_offset": "+09:00",
+    "published_precision": "date",
+    "first_received_at": "2026-11-21T00:00:00Z",
+    "revised_at": null,
+    "effective_at": null,
+    "relevance": null,
+    "relevance_state": null,
+    "relevance_basis": null,
+    "symbols": [
+     "005930"
+    ],
+    "version_seq": null,
+    "version_state": "unchanged_since_cutoff",
+    "superseded_later": false,
+    "sources": [
+     {
+      "source": "dart",
+      "first_received_at": "2026-11-21T00:00:00Z",
+      "source_event_id": "20261120000001",
+      "source_url": "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20261120000001"
+     }
+    ],
+    "reason": null
+   }
+  ],
+  "symbol": "005930",
+  "market": "kr",
+  "known_cutoff": "2026-11-23T00:00:00Z",
+  "excluded_after_cutoff": {
+   "events": 0,
+   "bars": null
+  },
+  "excluded_unproven": {
+   "events": 0,
+   "bars": null
+  },
+  "collection": {
+   "basis": "current_partitions",
+   "latest_collected": {
+    "dart": null,
+    "naver_disclosure": null
+   },
+   "gaps": [
+    {
+     "source": "dart",
+     "category": "disclosure",
+     "date": "2026-11-19",
+     "reason": "not_yet_run"
+    },
+    {
+     "source": "dart",
+     "category": "disclosure",
+     "date": "2026-11-20",
+     "reason": "not_yet_run"
+    }
+   ],
+   "gaps_truncated": false
+  }
+ },
+ "no_bar": {
+  "as_of": "<generation time>",
+  "data_as_of": null,
+  "timezone": "KST",
+  "total": 0,
+  "truncated": false,
+  "limit": 100,
+  "cursor": null,
+  "next_cursor": null,
+  "unknowns": [
+   {
+    "field": "bars",
+    "reason": "missing_data"
+   },
+   {
+    "field": "collection.latest_collected.dart",
+    "reason": "missing_data"
+   },
+   {
+    "field": "collection.latest_collected.naver_disclosure",
+    "reason": "no_partition"
+   }
+  ],
+  "data": [],
+  "symbol": "005930",
+  "market": "kr",
+  "known_cutoff": "2026-11-23T00:00:00Z",
+  "excluded_after_cutoff": {
+   "events": 0,
+   "bars": 0
+  },
+  "excluded_unproven": {
+   "events": 0,
+   "bars": 0
+  },
+  "collection": {
+   "basis": "current_partitions",
+   "latest_collected": {
+    "dart": null,
+    "naver_disclosure": null
+   },
+   "gaps": [
+    {
+     "source": "dart",
+     "category": "disclosure",
+     "date": "2026-11-19",
+     "reason": "not_yet_run"
+    },
+    {
+     "source": "dart",
+     "category": "disclosure",
+     "date": "2026-11-20",
+     "reason": "not_yet_run"
+    }
+   ],
+   "gaps_truncated": false
+  }
+ }
+}

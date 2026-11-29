@@ -8,7 +8,7 @@ external APIs.
 
 from __future__ import annotations
 
-from datetime import UTC
+from datetime import UTC, datetime
 
 import pandas as pd
 
@@ -21,6 +21,7 @@ def frame_to_rows(
     symbol: str,
     partition: str,
     source: str,
+    fetch_started_at: datetime | None = None,
 ) -> list[DailyCandleRow]:
     """Convert a pandas DataFrame with date/OHLCV columns to ``DailyCandleRow``s.
 
@@ -28,6 +29,9 @@ def frame_to_rows(
     ``close`` column at minimum. Missing OHLC values default to ``close``. A
     missing ``value`` column is computed as ``close * volume``. Times are
     normalized to UTC.
+
+    ``fetch_started_at`` is when the provider request behind ``frame`` started;
+    leave it ``None`` unless that is known.
 
     Empty frames or frames without a ``close`` column return ``[]``.
     """
@@ -74,6 +78,7 @@ def frame_to_rows(
                 volume=volume,
                 value=computed_value,
                 source=source,
+                fetch_started_at=fetch_started_at,
             )
         )
     return out

@@ -19,9 +19,10 @@ import logging
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import UTC, date
+from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
+from uuid import uuid4
 
 import pandas as pd
 from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError
@@ -187,10 +188,17 @@ class DailyCandleSyncService:
         fallback_used = False
         rows: list[DailyCandleRow] = []
         kis_errored = False
+        # Taken before each request: only a value requested after a bar settled
+        # may confirm the stored one (see the repository).
+        started = datetime.now(UTC)
         try:
             frame = await self._kis_kr(code=target.symbol, n=horizon_bars)
             rows = frame_to_rows(
-                frame, symbol=target.symbol, partition=target.partition, source="kis"
+                frame,
+                symbol=target.symbol,
+                partition=target.partition,
+                source="kis",
+                fetch_started_at=started,
             )
         except Exception as exc:
             # ROB-706: a KIS exception/timeout is as much a fallback trigger as
@@ -211,12 +219,14 @@ class DailyCandleSyncService:
                     "KIS returned no rows for KR symbol; attempting Toss fallback symbol=%s",
                     target.symbol,
                 )
+            started = datetime.now(UTC)
             toss_frame = await self._toss_kr(symbol=target.symbol, n=horizon_bars)
             rows = frame_to_rows(
                 toss_frame,
                 symbol=target.symbol,
                 partition=target.partition,
                 source="toss",
+                fetch_started_at=started,
             )
             fallback_used = True
         rows, in_progress_dropped = _drop_bars_not_yet_final(
@@ -270,9 +280,16 @@ class DailyCandleSyncService:
                 f"Upbit symbol identity: symbol={target.symbol!r}, "
                 f"partition={target.partition!r}, expected={canonical_partition!r}"
             )
+        started = datetime.now(UTC)
+        # The Upbit day cache holds closed buckets only, so a cached bar was
+        # received after it settled.
         frame = await self._upbit(market=target.symbol, days=horizon_bars)
         rows = frame_to_rows(
-            frame, symbol=target.symbol, partition=target.partition, source="upbit"
+            frame,
+            symbol=target.symbol,
+            partition=target.partition,
+            source="upbit",
+            fetch_started_at=started,
         )
         upserted = await self._repository.upsert_rows(market=target.market, rows=rows)
         await self._commit_or_rollback()
@@ -484,12 +501,14 @@ class DailyCandleSyncService:
             if offset and assigned is not None:
                 assigned[lane.name] += 1
             try:
+                started = datetime.now(UTC)
                 frame = await lane.fetch(target, horizon_bars)
                 rows = frame_to_rows(
                     frame,
                     symbol=target.symbol,
                     partition=target.partition,
                     source=lane.source,
+                    fetch_started_at=started,
                 )
             except Exception as exc:
                 if _is_job_wide_database_failure(exc):
@@ -513,6 +532,7 @@ class DailyCandleSyncService:
 
         try:
             async with self._yahoo_semaphore:
+                started = datetime.now(UTC)
                 yahoo_rows = await self._yahoo_us(symbol=target.symbol, n=horizon_bars)
         except Exception as exc:
             return target, [], True, exc
@@ -530,6 +550,7 @@ class DailyCandleSyncService:
                     volume=row.volume,
                     value=row.value,
                     source="yahoo_fallback",
+                    fetch_started_at=started,
                 )
                 for row in yahoo_rows
             ]
@@ -851,7 +872,9 @@ async def _build_default_service() -> DailyCandleSyncService:
         return pairs
 
     return DailyCandleSyncService(
-        repository=DailyCandlesRepository(session=session),
+        repository=DailyCandlesRepository(
+            session=session, batch_id=f"daily-sync-{uuid4().hex}"
+        ),
         kis_kr_fetcher=_kr,
         kis_us_fetcher=_us,
         yahoo_us_fetcher=_yahoo,

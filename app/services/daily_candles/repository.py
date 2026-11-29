@@ -1,6 +1,29 @@
 """DB boundary for the daily candle store.
 
 This module knows about the database. It does NOT call external APIs.
+
+Writes (hk 7095) are two statements per batch, so a stored bar's history is
+provable from now on:
+
+1. insert the new bars (``first_received_at`` = ``ingested_at``), ``DO NOTHING``
+   on an existing bar;
+2. for an existing bar whose values differ, and only when the source precedence
+   allows the write, append one row to ``<table>_revisions`` and update the bar
+   in the same statement. The stored row is locked first, so the recorded previous
+   values are the ones replaced, and the revision's ``observed_at`` is the bar's
+   new ``ingested_at``.
+
+An identical rewrite writes nothing: no revision, no new ``ingested_at``. The
+one exception is the settlement confirmation: when the stored write predates the
+bar's settle time (KR 20:00 KST, US the XNYS regular close of the bar's date,
+crypto the next UTC midnight) and
+the identical value arrives from a provider request that started at or after it,
+one revision of kind ``confirmation`` with equal values is appended and
+``ingested_at`` advances. The write time alone proves nothing: a value fetched
+before the settle time may be written after it, so a row without
+``fetch_started_at`` never confirms. A confirmation changes no value, so the
+source precedence does not apply to it. This repository is the only writer of the
+revision tables.
 """
 
 from __future__ import annotations
@@ -8,14 +31,16 @@ from __future__ import annotations
 import enum
 import logging
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import cast
+from uuid import uuid4
 
 from sqlalchemy import bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import TextClause
 
 from app.services.candles_sync_common import SyncTableConfig
+from app.services.market_events.session_calendar import regular_session_bounds
 
 logger = logging.getLogger(__name__)
 
@@ -53,10 +78,198 @@ class DailyCandleRow:
     volume: float
     value: float
     source: str
+    #: When the provider request that returned this bar started; the bar cannot
+    #: be older than that. ``None`` (unknown) never confirms a stored value.
+    fetch_started_at: datetime | None = None
 
 
 class _RowcountResult:
     rowcount: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class _WritePlan:
+    """How one daily table is written. Columns are ``(name, SQL type)``."""
+
+    table: str
+    keys: tuple[tuple[str, str], ...]
+    values: tuple[tuple[str, str], ...]
+    #: Whether an existing row (``t``) may be replaced by the incoming values.
+    precedence: str
+    #: When the stored bar (``t``) can no longer move, as a timestamptz.
+    settled_at: str
+
+
+def _numeric(*names: str) -> tuple[tuple[str, str], ...]:
+    return tuple((name, "numeric") for name in names)
+
+
+# KR/US: a fallback row is replaceable, a primary source always wins, and a
+# source may always rewrite its own row.
+_SOURCE_PRECEDENCE = (
+    "t.source = 'yahoo_fallback' "
+    "OR CAST(:source AS text) = 'kis' "
+    "OR CAST(:source AS text) = 'toss_fallback' "
+    "OR CAST(:source AS text) = t.source"
+)
+# Crypto: the original close is kept when the row is already closed with the
+# same source.
+_CRYPTO_PRECEDENCE = (
+    "NOT (t.is_closed = TRUE AND CAST(:is_closed AS boolean) = TRUE "
+    "AND t.source = CAST(:source AS text))"
+)
+_SOURCE_COLUMN = (("source", "text"),)
+
+# When a stored bar's value is final: the same bar end ``retro_v1`` reads. KR and
+# crypto follow from the bar's own market date. US is that date's XNYS regular
+# close (half days and DST), computed per row and bound as ``:settled_at``; it is
+# NULL for a day that is not a confirmed session, which confirms nothing.
+_KR_SETTLED_AT = (
+    "(CAST(t.time AT TIME ZONE 'Asia/Seoul' AS date) + TIME '20:00') "
+    "AT TIME ZONE 'Asia/Seoul'"
+)
+_US_SETTLED_AT = "CAST(:settled_at AS timestamptz)"
+_CRYPTO_SETTLED_AT = (
+    "CAST(CAST(t.time AT TIME ZONE 'UTC' AS date) + 1 AS timestamp) AT TIME ZONE 'UTC'"
+)
+
+_WRITE_PLANS: dict[MarketKey, _WritePlan] = {
+    MarketKey.KR: _WritePlan(
+        table="kr_candles_1d",
+        keys=(("time", "timestamptz"), ("symbol", "text"), ("venue", "text")),
+        values=_numeric("open", "high", "low", "close", "volume", "value")
+        + _SOURCE_COLUMN,
+        precedence=_SOURCE_PRECEDENCE,
+        settled_at=_KR_SETTLED_AT,
+    ),
+    MarketKey.US: _WritePlan(
+        table="us_candles_1d",
+        keys=(("time", "timestamptz"), ("symbol", "text"), ("exchange", "text")),
+        values=_numeric("open", "high", "low", "close", "adj_close", "volume", "value")
+        + _SOURCE_COLUMN,
+        precedence=_SOURCE_PRECEDENCE,
+        settled_at=_US_SETTLED_AT,
+    ),
+    MarketKey.CRYPTO: _WritePlan(
+        table="crypto_candles_1d",
+        keys=(("instrument_id", "bigint"), ("time", "timestamptz")),
+        values=_numeric("open", "high", "low", "close", "base_volume", "quote_volume")
+        + (("is_closed", "boolean"),)
+        + _SOURCE_COLUMN,
+        precedence=_CRYPTO_PRECEDENCE,
+        settled_at=_CRYPTO_SETTLED_AT,
+    ),
+}
+
+
+def _us_close(
+    bar_time: datetime, closes: dict[date, datetime | None]
+) -> datetime | None:
+    """The XNYS regular close of a US bar's date; ``closes`` caches one batch."""
+    day = bar_time.astimezone(UTC).date()
+    if day not in closes:
+        bounds = regular_session_bounds("us", day)
+        closes[day] = None if bounds is None else bounds[1]
+    return closes[day]
+
+
+def _build_insert_sql(plan: _WritePlan) -> TextClause:
+    """Insert new bars only; the receipt time equals the first write time."""
+    names = [name for name, _ in (*plan.keys, *plan.values)]
+    keys = ", ".join(name for name, _ in plan.keys)
+    placeholders = ", ".join(f":{name}" for name in names)
+    return text(
+        f"""
+        INSERT INTO public.{plan.table} (
+            {", ".join(names)}, ingested_at, first_received_at
+        ) VALUES (
+            {placeholders}, statement_timestamp(), statement_timestamp()
+        )
+        ON CONFLICT ({keys}) DO NOTHING
+        """
+    )
+
+
+def _build_change_sql(
+    plan: _WritePlan, *, keep: frozenset[str] = frozenset()
+) -> TextClause:
+    """Record and apply a change, or one settlement confirmation, of a stored bar.
+
+    A change needs differing values and the source precedence. A confirmation
+    needs equal values, a stored write from before the settle time, a provider
+    request that started at or after it, and a current time at or after it; it
+    advances only ``ingested_at``. Anything else writes nothing. Columns in ``keep`` are neither compared nor updated: their stored
+    value is carried into the revision unchanged. ``clock_timestamp()`` is read
+    after the row lock is held, so one bar's revisions never go back in time.
+    """
+    values = [name for name, _ in plan.values]
+    written = [(name, kind) for name, kind in plan.values if name not in keep]
+    key_match = " AND ".join(
+        f"t.{name} = CAST(:{name} AS {kind})" for name, kind in plan.keys
+    )
+    stored = ", ".join(f"t.{name}" for name, _ in written)
+    incoming = ", ".join(f"CAST(:{name} AS {kind})" for name, kind in written)
+    differs = f"(({stored}) IS DISTINCT FROM ({incoming}))"
+    keys = [name for name, _ in plan.keys]
+    new_values = [
+        f"held.{name}"
+        if name in keep
+        else f"CASE WHEN held.differs THEN CAST(:{name} AS {kind}) ELSE held.{name} END"
+        for name, kind in plan.values
+    ]
+    log_columns = [
+        *keys,
+        *(f"prev_{name}" for name in values),
+        "prev_ingested_at",
+        *(f"new_{name}" for name in values),
+        "observed_at",
+        "batch_id",
+        "kind",
+    ]
+    log_values = [
+        *(f"held.{name}" for name in keys),
+        *(f"held.{name}" for name in values),
+        "held.ingested_at",
+        *new_values,
+        "clock_timestamp()",
+        "CAST(:batch_id AS text)",
+        "CASE WHEN held.differs THEN 'change' ELSE 'confirmation' END",
+    ]
+    returning = ", ".join([*keys, *(f"new_{n}" for n in values), "observed_at"])
+    assignments = ", ".join(f"{name} = revision.new_{name}" for name, _ in written)
+    target_match = " AND ".join(
+        f"c.{name} = CAST(:{name} AS {kind}) AND c.{name} = revision.{name}"
+        for name, kind in plan.keys
+    )
+    return text(
+        f"""
+        WITH held AS (
+            SELECT {", ".join(f"t.{n}" for n in (*keys, *values))}, t.ingested_at,
+                   {differs} AS differs
+            FROM public.{plan.table} AS t
+            WHERE {key_match}
+              AND (
+                  ({differs} AND ({plan.precedence}))
+                  OR (
+                      NOT {differs}
+                      AND t.ingested_at < {plan.settled_at}
+                      AND CAST(:fetch_started_at AS timestamptz) >= {plan.settled_at}
+                      AND clock_timestamp() >= {plan.settled_at}
+                  )
+              )
+            FOR UPDATE
+        ), revision AS (
+            INSERT INTO public.{plan.table}_revisions ({", ".join(log_columns)})
+            SELECT {", ".join(log_values)}
+            FROM held
+            RETURNING {returning}
+        )
+        UPDATE public.{plan.table} AS c
+        SET {assignments}, ingested_at = revision.observed_at
+        FROM revision
+        WHERE {target_match}
+        """
+    )
 
 
 def _recent_time_floor(count: int, *, now: datetime) -> datetime:
@@ -127,8 +340,10 @@ _CRYPTO_RECENT_BATCH_SQL = """
 
 
 class DailyCandlesRepository:
-    def __init__(self, *, session: AsyncSession) -> None:
+    def __init__(self, *, session: AsyncSession, batch_id: str | None = None) -> None:
         self._session = session
+        #: Stamped on every revision this instance appends.
+        self._batch_id = batch_id or f"daily-upsert-{uuid4().hex}"
 
     @property
     def session(self) -> AsyncSession:
@@ -154,12 +369,15 @@ class DailyCandlesRepository:
         rows: list[DailyCandleRow],
         update_adj_close: bool = True,
     ) -> int:
-        """Upsert daily candle rows.
+        """Upsert daily candle rows and record every change of a stored bar.
 
         ``update_adj_close=False`` (US only) keeps ``adj_close`` out of the
-        ON CONFLICT UPDATE SET so a frame without adjusted closes (plain
-        Yahoo/Toss write-back) does not null existing ``yahoo_fallback``
+        update and of the change comparison, so a frame without adjusted closes
+        (plain Yahoo/Toss write-back) does not null existing ``yahoo_fallback``
         values. New rows still insert ``adj_close`` (as NULL).
+
+        Returns the affected-row count the driver reports (0 for a multi-row
+        batch, which asyncpg does not count).
         """
         if not rows:
             return 0
@@ -171,12 +389,9 @@ class DailyCandlesRepository:
             return await self._upsert_crypto_rows(rows=rows)
 
         cfg = self._config(market)
-        upsert_sql = self._build_market_upsert(
-            cfg,
-            with_adj_close=self._supports_adj_close(market),
-            update_adj_close=update_adj_close,
-        )
+        keep_adj_close = self._supports_adj_close(market) and not update_adj_close
         payload: list[dict[str, object]] = []
+        us_closes: dict[date, datetime | None] = {}
         for row in rows:
             entry: dict[str, object] = {
                 "time": row.time_utc,
@@ -189,16 +404,40 @@ class DailyCandlesRepository:
                 "volume": row.volume,
                 "value": row.value,
                 "source": row.source,
+                "fetch_started_at": row.fetch_started_at,
             }
             if self._supports_adj_close(market):
                 entry["adj_close"] = row.adj_close
+            if market == MarketKey.US:
+                entry["settled_at"] = _us_close(row.time_utc, us_closes)
             payload.append(entry)
 
-        result = cast(
-            "_RowcountResult",
-            cast(object, await self._session.execute(upsert_sql, payload)),
+        return await self._write(
+            _WRITE_PLANS[market],
+            payload,
+            keep=frozenset({"adj_close"}) if keep_adj_close else frozenset(),
         )
-        return max(int(result.rowcount or 0), 0)
+
+    async def _write(
+        self,
+        plan: _WritePlan,
+        payload: list[dict[str, object]],
+        *,
+        keep: frozenset[str] = frozenset(),
+    ) -> int:
+        """Insert the new bars, then record and apply the changed ones."""
+        batch = [{**entry, "batch_id": self._batch_id} for entry in payload]
+        total = 0
+        for statement in (
+            _build_insert_sql(plan),
+            _build_change_sql(plan, keep=keep),
+        ):
+            result = cast(
+                "_RowcountResult",
+                cast(object, await self._session.execute(statement, batch)),
+            )
+            total += max(int(result.rowcount or 0), 0)
+        return total
 
     async def resolve_crypto_instrument_ids(
         self, *, symbols: list[str], partition: str
@@ -304,7 +543,8 @@ class DailyCandlesRepository:
         """Upsert crypto daily candles directly by instrument_id.
 
         Conflict policy preserves the original close when the existing row is
-        already closed with the same source.
+        already closed with the same source. A change that is applied appends a
+        revision, as for KR/US.
         """
         if not rows:
             return 0
@@ -320,39 +560,11 @@ class DailyCandlesRepository:
                 "quote_volume": row.value,
                 "is_closed": True,
                 "source": row.source,
+                "fetch_started_at": row.fetch_started_at,
             }
             for row in rows
         ]
-        sql = text(
-            """
-            INSERT INTO public.crypto_candles_1d (
-                instrument_id, time, open, high, low, close,
-                base_volume, quote_volume, is_closed, source
-            ) VALUES (
-                :instrument_id, :time, :open, :high, :low, :close,
-                :base_volume, :quote_volume, :is_closed, :source
-            )
-            ON CONFLICT (instrument_id, time) DO UPDATE
-            SET open         = EXCLUDED.open,
-                high         = EXCLUDED.high,
-                low          = EXCLUDED.low,
-                close        = EXCLUDED.close,
-                base_volume  = EXCLUDED.base_volume,
-                quote_volume = EXCLUDED.quote_volume,
-                is_closed    = EXCLUDED.is_closed,
-                source       = EXCLUDED.source,
-                ingested_at  = now()
-            WHERE
-                NOT (public.crypto_candles_1d.is_closed = TRUE
-                     AND EXCLUDED.is_closed = TRUE
-                     AND public.crypto_candles_1d.source = EXCLUDED.source)
-            """
-        )
-        result = cast(
-            "_RowcountResult",
-            cast(object, await self._session.execute(sql, payload)),
-        )
-        return max(int(result.rowcount or 0), 0)
+        return await self._write(_WRITE_PLANS[MarketKey.CRYPTO], payload)
 
     async def _upsert_crypto_rows(self, *, rows: list[DailyCandleRow]) -> int:
         if not rows:
@@ -380,44 +592,6 @@ class DailyCandlesRepository:
                 instrument_id=iid, rows=identity_rows
             )
         return total
-
-    @staticmethod
-    def _build_market_upsert(
-        cfg: SyncTableConfig, *, with_adj_close: bool, update_adj_close: bool = True
-    ) -> TextClause:
-        cols = [
-            "time",
-            "symbol",
-            cfg.partition_col,
-            "open",
-            "high",
-            "low",
-            "close",
-            "volume",
-            "value",
-            "source",
-        ]
-        if with_adj_close:
-            cols.insert(7, "adj_close")
-        placeholders = ", ".join(f":{c}" for c in cols)
-        col_list = ", ".join(cols)
-        excluded_from_update = {"time", "symbol", cfg.partition_col}
-        if with_adj_close and not update_adj_close:
-            excluded_from_update.add("adj_close")
-        update_cols = [c for c in cols if c not in excluded_from_update]
-        update_clause = ", ".join(f"{c}=EXCLUDED.{c}" for c in update_cols)
-        return text(
-            f"""
-            INSERT INTO public.{cfg.table_name} ({col_list})
-            VALUES ({placeholders})
-            ON CONFLICT (time, symbol, {cfg.partition_col}) DO UPDATE
-            SET {update_clause}, ingested_at = now()
-            WHERE public.{cfg.table_name}.source = 'yahoo_fallback'
-               OR EXCLUDED.source = 'kis'
-               OR EXCLUDED.source = 'toss_fallback'
-               OR EXCLUDED.source = public.{cfg.table_name}.source
-            """
-        )
 
     async def latest_time_utc(
         self, *, market: MarketKey, symbol: str, partition: str
