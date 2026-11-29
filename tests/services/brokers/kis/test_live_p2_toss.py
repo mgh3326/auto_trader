@@ -376,7 +376,7 @@ def test_client_order_id_is_deterministic_and_fits_toss_limits():
         ({"mutation_sent": True, "status_code": 500}, 1, False, False),
         ({"mutation_sent": True, "status_code": 429}, 1, False, False),
         ({"mutation_sent": True, "error": "ReadTimeout"}, 1, False, False),
-        ({"mutation_sent": True, "error": "PermissionError"}, 2, False, True),
+        ({"mutation_sent": True, "error": "PermissionError"}, 2, False, False),
         ({"mutation_sent": False, "error": "guard"}, 0, False, False),
     ],
 )
@@ -531,7 +531,7 @@ def test_bind_lost_ack_needs_one_matching_order_inside_the_claim():
         ("REJECTED", {"filledQuantity": Decimal(0)}, "rejected"),
         ("PENDING", {"filledQuantity": Decimal(0)}, "open"),
         ("PENDING_CANCEL", {"filledQuantity": Decimal(0)}, "open"),
-        ("REPLACED", {"filledQuantity": Decimal(0)}, None),
+        ("REPLACED", {"filledQuantity": Decimal(0)}, "replaced"),
     ],
 )
 def test_read_toss_order_requires_positive_terminal_evidence(
@@ -641,3 +641,71 @@ async def test_open_order_is_cancelled_once_between_the_cutoffs(monkeypatch):
         journal, events, lambda: late, confirm=True, account_ref=_TOSS_REF
     )
     assert again == "cancel_sent_pending_readback"
+
+
+@pytest.mark.asyncio
+async def test_replaced_original_after_cancel_fails_closed(monkeypatch):
+    _open_gates(monkeypatch)
+    _pre_trade(monkeypatch)
+    journal = PilotJournal(session_factory=FakeDatabase().session)
+    await _toss_claim(journal)
+    await journal.append(
+        "sig", "ack", _NOW, {"order_no": "o1", "client_order_id": "cid"}
+    )
+    late = datetime(2026, 12, 1, 8, 40, tzinfo=KST)
+    await journal.append("sig", "cancel_claim", late, {"order_no": "o1"})
+    await journal.append(
+        "sig", "cancel_ack", late, {"order_no": "o1-cancel", "original_order_no": "o1"}
+    )
+    order = FakeOrder(
+        "o1",
+        status="REPLACED",
+        execution={"filledQuantity": Decimal(0)},
+        client_order_id="cid",
+    )
+    monkeypatch.setattr(toss, "get_order", AsyncMock(return_value=order))
+    cancel = AsyncMock()
+    monkeypatch.setattr(toss, "cancel", cancel)
+    events = list((await journal.snapshot(late)).events)
+    status = await recover_toss_leg(
+        journal, events, lambda: late, confirm=True, account_ref=_TOSS_REF
+    )
+    assert status == "unresolved"
+    state = await journal.snapshot(late)
+    assert state.unresolved == ("sig",)
+    assert state.events[-1].payload == {"reason": "original_order_replaced"}
+    cancel.assert_not_awaited()
+    toss.ensure_order_ledger.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_fill_is_not_journaled_until_the_ledger_row_is_bound(monkeypatch):
+    _pre_trade(monkeypatch)
+    journal = PilotJournal(session_factory=FakeDatabase().session)
+    await _toss_claim(journal)
+    await journal.append(
+        "sig", "ack", _NOW, {"order_no": "o1", "client_order_id": "cid"}
+    )
+    order = FakeOrder("o1", execution=_filled(70000), client_order_id="cid")
+    monkeypatch.setattr(toss, "get_order", AsyncMock(return_value=order))
+    monkeypatch.setattr(
+        toss, "ensure_order_ledger", AsyncMock(side_effect=RuntimeError("db"))
+    )
+    later = _NOW + timedelta(seconds=11)
+    events = list((await journal.snapshot(later)).events)
+    status = await recover_toss_leg(
+        journal, events, lambda: later, confirm=True, account_ref=_TOSS_REF
+    )
+    assert status == "unresolved"
+    state = await journal.snapshot(later)
+    assert [event.kind for event in state.events] == ["claim", "ack", "unresolved"]
+    assert state.events[-1].payload == {"reason": "ledger_binding_failed"}
+    toss.notify_unresolved.assert_awaited()
+
+    monkeypatch.setattr(toss, "ensure_order_ledger", AsyncMock(return_value=True))
+    events = list(state.events)
+    status = await recover_toss_leg(
+        journal, events, lambda: later, confirm=True, account_ref=_TOSS_REF
+    )
+    assert status == "filled"
+    assert (await journal.snapshot(later)).pending == ()

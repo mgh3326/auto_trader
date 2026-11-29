@@ -183,15 +183,14 @@ def classify_submit(
         and SAFE_ORDER_ID.fullmatch(order_id) is not None
         and echoed in (None, cid)
     )
-    # A second hook call means Toss answered the first POST with a 429 or an
-    # OAuth error before the client's automatic retry: no order was created.
-    refused = not accepted and (
-        hook_attempts > 1
-        or (
-            hook_attempts == 1
-            and order_id is None
-            and result.get("status_code") in _REFUSED_STATUSES
-        )
+    # A second hook call means the client retried after a 429 or an OAuth
+    # error. The first response's status is not carried here, so a retried send
+    # stays ambiguous and recovery looks the order up by its clientOrderId.
+    refused = (
+        not accepted
+        and hook_attempts == 1
+        and order_id is None
+        and result.get("status_code") in _REFUSED_STATUSES
     )
     return result | {
         "proven_not_created": refused,

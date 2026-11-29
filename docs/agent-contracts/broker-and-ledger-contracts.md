@@ -1635,7 +1635,8 @@ runner·저널·CLI는 위 KIS 절과 공유한다.
   claim에 먼저 기록되고 미리보기의 id와 같아야 한다(다르거나 호가 단위 보정이 있으면 미송신).
   손실매도 가드·반대방향 대기 검사·경고 가드·`toss_live_order_ledger` accepted-only 기록은
   기존 Toss 도구 그대로이며 체결 부기는 `toss_reconcile`이 한다. pre-send hook은 한 번만
-  claim하고 두 번째 HTTP 시도(429·토큰 재발급 재시도)를 거부한다 — 이 경우와 Toss가 400·401·
+  claim하고 두 번째 HTTP 시도(429·토큰 재발급 재시도)를 거부한다. 재시도가 일어난 송신은 첫 응답
+  상태를 알 수 없으므로 불명확으로 남고 clientOrderId 조회로 복구한다. 재시도 없이 Toss가 400·401·
   403·404·422로 답한 경우만 미생성 증거이고 408·409·429·5xx·전송 오류는 불명확으로 남는다.
 - **증거**: ACK는 Toss `orderId`와 claim의 clientOrderId를 함께 기록한다. 응답을 잃으면 그 날의
   OPEN 전체와 CLOSED 전 페이지에서 claim의 clientOrderId를 가진 주문이 정확히 하나이고
@@ -1643,7 +1644,10 @@ runner·저널·CLI는 위 KIS 절과 공유한다.
   1주, 평균가 정수·지정가 이내)·CANCELED·REJECTED(체결 0)만 인정하고 그 밖은 unresolved다.
   미체결은 신규 컷오프 뒤·취소 컷오프 전에 한 번만 취소한다. 수수료·세금은 주문 상세의
   `commission`·`tax`를 broker_reported로 쓴다. 판독으로 묶은 주문은 ledger에 accepted-only로
-  기록한다.
+  기록한다. 체결은 그 주문의 `toss_live_order_ledger` 행이 확인되거나 기록된 뒤에만 저널에
+  `filled`로 남기고, 실패하면 `ledger_binding_failed`로 unresolved(알림)이며 다음 패스가 다시
+  묶는다. 원주문이 `REPLACED`면 Toss 계약이 취소 후 상태와 대체 주문의 증거를 정하지 않으므로
+  대체 주문을 증거로 읽지 않고 `original_order_replaced`로 unresolved(운영자 대사)이다.
 - **공유 저널**: 같은 표·같은 일 주문/손실 상한·kill·한 포지션을 두 경로가 함께 쓴다. claim의
   `broker`(없으면 KIS)로 계좌 바인딩을 경로별로 검사하고, 청산은 진입한 경로로만 할 수 있다
   (`open_position_on_other_broker`). 다른 경로의 미결 claim은 그 경로로 다시 실행해야 한다

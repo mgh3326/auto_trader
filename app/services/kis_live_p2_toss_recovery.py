@@ -19,7 +19,7 @@ from app.services.kis_live_p2_journal import PilotEvent, PilotJournal
 
 @dataclass(frozen=True, slots=True)
 class TossReadback:
-    status: Literal["open", "filled", "cancelled", "rejected"]
+    status: Literal["open", "filled", "cancelled", "rejected", "replaced"]
     order_time: str
     fill_price: int | None = None
     execution: dict[str, Any] | None = None
@@ -97,6 +97,10 @@ def read_toss_order(
         return TossReadback("rejected", order_time)
     if status in {"PENDING", "PENDING_CANCEL"}:
         return TossReadback("open", order_time)
+    if status == "REPLACED":
+        # The Toss contract does not say whether a cancelled original turns
+        # REPLACED, nor that its replacement carries terminal evidence.
+        return TossReadback("replaced", order_time)
     return None
 
 
@@ -179,6 +183,9 @@ async def recover_toss_leg(
     evidence = read_toss_order(claim, cid, order_id, order)
     if evidence is None:
         return await unresolved("inconsistent_broker_order_evidence")
+    if evidence.status == "replaced":
+        # Fail closed: an operator reconciles; the replacement is not evidence.
+        return await unresolved("original_order_replaced")
     ledger_bound = None
     if evidence.status != "open":
         try:
@@ -193,6 +200,10 @@ async def recover_toss_leg(
         except Exception:
             ledger_bound = False
     if evidence.status == "filled":
+        if ledger_bound is not True:
+            # Without an accepted ledger row toss_reconcile cannot book the
+            # fill: keep the leg open so a later pass retries the binding.
+            return await unresolved("ledger_binding_failed")
         execution = evidence.execution or {}
         costs = toss.reported_costs(execution)
         await journal.append(
