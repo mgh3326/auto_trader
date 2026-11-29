@@ -81,7 +81,8 @@ paper endpoint·예상 계정 검증·기본 비활성·호출별 confirm은 유
 **Alpaca paper crypto 수수료·순손익 (hk 6890)**: 순수 규칙 `app/services/alpaca_paper_crypto_fee_evidence.py`,
 피드 읽기 `alpaca_paper_crypto_fee_feeds.py`(GET 전용), 백필 `alpaca_paper_crypto_fee_backfill.py`, 수동 CLI
 `python -m scripts.reconcile_alpaca_paper_crypto_fees`(기본 미리보기, `--commit`만 서비스로 기록, 스케줄러 없음)
-와 `python -m scripts.mock_strategy refresh-fees --venue alpaca_paper_crypto --confirm`. 근거:
+와 `python -m scripts.mock_strategy refresh-fees --venue alpaca_paper_crypto [--confirm] [--dry-run]`. read-only dry-run은
+기본 off 전략·Alpaca paper 플래그를 요구하고 `--confirm` 없이 실행할 수 있으며, meta 쓰기에는 `--confirm`이 필요하다. 근거:
 [crypto fees](https://docs.alpaca.markets/docs/crypto-fees)(CFEE 예시에 `order_id` 없음, 수수료는 받는
 자산에서 부과, 하루 마감 뒤 게시, 등급표, `CFEE`·`FEE` 조회),
 [activities reference](https://docs.alpaca.markets/us/reference/getaccountactivitiesbyactivitytype-1)(`FEE`=USD,
@@ -147,6 +148,10 @@ non-trade 필드). 어떤 주문도 보내거나 바꾸지 않으며 청산 크�
   이는 검증된 `net_received_qty` 가 실제 episode 잔량임을 증명할 때만 sizing/잔량 대사에 쓰인다. 추정 상한은
   새 sell leg 전송에만 적용하며 entry 종료나 net P&L 증거가 아니다. sell-leg fee 와 fee-derived net P&L 은
   기존처럼 closed episode 의 `refresh-fees` 가 처리한다. gross `realized_pnl`·수량을 소급 재작성하지 않는다.
+  `FILL` 행 하나가 필드 검증에 실패해도 피드 전체를 버리지 않는다. 읽을 수 있는 FILL 정체성만 유지하고
+  malformed 수량·가격은 미상으로 두어 매처가 `fee_fill_set_incomplete`로 닫는다. `refresh-fees` 결과에는
+  해당 `episode_id`와 실패한 leg의 닫힌 reason, 안전하게 읽힌 `activity_type`·activity `id`만 포함하며
+  raw payload나 account identity는 출력하지 않는다.
 
 **Alpaca paper 프리·애프터 모의 제출 — `extended_hours` (hk 6497)**: `alpaca_paper_preview_order`와
 `alpaca_paper_submit_order`는 선택 인자 `extended_hours: bool = False`를 받는다. 기본값은 기존 요청 본문·
@@ -288,6 +293,30 @@ leg를 새 심볼로 보내고(echo 검증 포함) 저널 `meta.symbol_change`�
 - **CLI**: `scripts/binance_futures_demo_smoke.py` (default-disabled, 5 modes)
 - **런북**: `docs/runbooks/binance-futures-demo-smoke.md`
 
+### Binance USD-M Demo DOGEUSDT round trip (hk 7405)
+
+운영자 결정 `decision/2026-11-29/at-hk7405-demo-scope`와 설계 세션의 exact-tag 제외 확인.
+수동 CLI `python -m scripts.binance_usdm_demo_roundtrip {preview,run,status,recover}`는
+`demo-fapi.binance.com`의 DOGEUSDT 한 종목만 사용한다. `preview`와 `status`는 읽기 전용이다.
+모든 모드는 `BINANCE_FUTURES_DEMO_ENABLED`가 정확히 `true`일 때만 동작하고, 주문 가능한
+`run`과 `recover`는 호출마다 `--confirm`이 필요하다. 스케줄러 연결은 없다.
+
+- 공용 원장의 `usdm_futures` root 중 `metadata.source == "hk7405-demo-roundtrip"`인 행만 전용 cap 1에
+  포함한다. 기존 smoke cap 1과 TREND cap 4는 이 정확한 태그만 제외하며 기존 행의 포함 조건을 유지한다.
+  같은 종목에 대한 기존 open root 차단과 공유 원자적 예약 잠금은 유지한다. TREND 상태 테이블이나
+  다른 종목의 포지션을 조회하거나 쓰지 않는다. 기존 stale-reservation reconciler도 전용 root를 해제하지 않는다.
+- 진입 전 DOGEUSDT 포지션·일반 및 조건부 미체결 0, one-way·isolated·1x를 읽어 확인한다. 설정은 읽기만 한다.
+  진입은 5초 이내 REST ask의 +20bp 이내 LIMIT IOC이며 venue minimum보다 1% 여유를 두고
+  lot step에 올림하되 지정가 명목 10 USDT를 초과하면 거부한다. 청산은 신선한 bid의 -20bp 이내
+  reduceOnly LIMIT IOC이고 원장 잔량과 동일한 브로커 잔량만 사용하며 최대 3회 시도한다.
+- 고정된 주문당 ID가 원장 claim 키다. 모든 POST 전에 claim을 커밋한다. 응답이 불명확하거나
+  프로세스가 중단되면 `recover --confirm`이 해당 ID를 조회하며 동일 claim을 다시 보내지 않는다.
+  IOC 종결 증거에서 실제 체결, 체결 평균가와 취소 잔량을 기록한다. 마지막 청산 뒤 DOGEUSDT
+  포지션과 미체결이 모두 0이어야 대사를 완료한다.
+- 주문별 `userTrades` 수량·commission을 확인하고 거래 ID별 `REALIZED_PNL`과 `COMMISSION`
+  income을 대사한다. 주문 시간 범위의 `FUNDING_FEE` 행을 기록한다. 정산 시각을 지나지 않았으면
+  `funding_not_exercised`로 기록한다. 증거가 불완전하면 기존 claim을 보존하고 종료한다.
+
 ### ROB-1474 crypto paper 수동 에피소드
 
 `app/services/mock_strategy/crypto_*`와 `scripts.mock_strategy`의 crypto venue
@@ -402,6 +431,7 @@ H5와 같은 형태의 별도 어댑터(`app/services/brokers/binance/trend/`)�
 - **테스트**: `tests/services/brokers/binance/trend/`(순수 판정·상수 잠금·정적 경계·마이그레이션 형태는 로컬 실행, DB 트리거·예약 경쟁·마이그레이션 왕복은 CI의 run-owned test DB). CT-5a: `test_alerting_control.py`(에피소드·kill switch 버킷·heartbeat 정책·잠금), `test_truth_gate.py`(판정·실패 격리·읽기 전용 AST), `test_cli.py`(모드별 게이트 거부·manage-only·알림 non-blocking), `test_executor.py`의 manage-only 단언, `tests/scripts/test_binance_trend_ncp_playbook.py`(런북 플래그 대조).
 - **틱 사유·알림 (hk 6785)**: `TrendTickResult.decisions` 및 `scripts/binance_trend_demo.py`의 tick JSON은 심볼별 `signal_none`·`data_missing_bars`(누락된 필수 bucket epoch ms)·`data_fetch_failed`(예외 클래스)·`data_incomplete_minutes`(hard-stop 1m continuity 실패)·`signal_entry`·`signal_exit`를 구분한다. 기존 `review.binance_trend_signals`는 실제 진입 시도만 저장하고 no-signal 행/사유 컬럼이 없으므로 스키마는 바꾸지 않는다. 두 runner의 foreground `--loop` 알림은 심볼별 `data_missing_bars`/`data_fetch_failed`가 2 tick 연속일 때 기존 Discord ops episode 경로로 전달하고, 회복 시 episode를 닫는다. 기존 gate 및 규칙대로 최초 1회 및 최대 6시간 간격 reminder이며 `signal_none`·`data_incomplete_minutes`는 이 알림에 들지 않는다. 결정 투영은 주문·상태 게이트를 바꾸지 않는다.
 - **forecast (hk 4760)**: `trend/forecast.py`가 H5와 같은 학습 척추를 잇는다 — forecast id는 `uuid5(correlation_id)`로 결정적이고, 브로커가 증명한 진입 체결(`holding`, 진입 의도 `settled`) 후에만 `review.trade_forecasts`에 저장하며, 실제 held close(`closed`) 후에만 실현 손익에서 추정 테이커 수수료(`fees_usdt`, 체결 증거마다 `executed*avg*TAKER_FEE_RATE` 적립 — H5와 같은 비용 모형)를 뺀 값으로 해소한다. 트렌드 상태 테이블에는 forecast 열이 없으므로 forecast 행 자체가 멱등 기록이다(기존 행=저장 완료, `open` 아님=해소 완료). 저장·해소 실패는 틱 결과·주문·전송 수를 바꾸지 않는 fail-open이며 매 틱 관리 구간의 복구 스캔(`list_forecast_recovery_signals` 후보를 `repair_forecasts`가 세션 하나·SELECT 하나로 일괄 대조)이 놓친 쓰기를 재시도한다.
+- **USD-M 수입 증거 (hk 7369)**: `app/services/brokers/binance/usdm_income/`가 Futures Demo 계정의 `GET /fapi/v1/income`을 서명 GET으로 읽어 `FUNDING_FEE`·`COMMISSION`·`REALIZED_PNL`만 `review.binance_usdm_income`에 append-only로 저장한다. 키는 `(income_type, tran_id)`다 — Binance는 `tranId`를 incomeType별로만 유일하게 보장한다. UPDATE·DELETE·TRUNCATE는 트리거가 모든 역할에 거부하고 `at_app`는 테이블 SELECT·INSERT와 시퀀스만 받는다(역할 부재 시 grant 생략). 수집은 수동 `scripts/binance_trend_income.py`뿐이며 dry-run이 기본, `--commit`만 store를 통해 삽입한다 — 스케줄러·주문 경로가 없다. Binance가 2026-10-16에 제거한 `page` 파라미터 대신 `startTime` 전진 + `(incomeType, tranId)` dedupe로 페이지한다. 각 행은 심볼·시각이 `[entered_at, exit_at)` 창에 드는 신호에 귀속되고(겹치면 가장 늦은 `entered_at`), 귀속 불가는 `no_symbol`/`no_window`로 사유를 남긴 채 보존한다 — 미지의 비용을 0으로 만들지 않는다. `entered_at`은 예약 시각·`exit_at`은 청산 결정 시각이므로 창 밖 수입(결정~최종 청산 공백 등)도 `no_window`로 남는다. trend 테이블은 `TrendStateService.list_held_signal_windows`의 SELECT만 소비하고 이 패키지는 그 테이블 이름을 모른다(정적 경계). truth gate 출력의 `income` 블록은 저장 행의 포지션별 funding/commission/realized 합계·미귀속·커버리지 증거이며 verdict·checks를 바꾸지 않는다(읽기 실패는 `{"error": 예외 클래스명}`으로 격리). 저장 행의 `signal_key`/`attribution`은 최초 관측 기록일 뿐 — 리포트·truth gate는 읽을 때마다 현재 proven 창으로 귀속을 재계산하므로 창이 나중에 증명돼도 행을 다시 쓰지 않고 정확히 귀속된다(append-only 유지). 합계는 `(signal_key, asset)`·`(reason, symbol, asset)` 단위로 묶어 다른 denomination을 합산하지 않고, 각 버킷의 `rows_by_type`이 관측된 행 수를 타입별로 남겨 "행 없음"과 "관측된 0"을 구분한다. 커서 밀리초에 꽉 찬 페이지(포화 버킷)는 `limit=1000`으로 한 번 재시도하고 그래도 못 비우면 `truncated`로 보고한다 — 조용한 행 손실 금지. Binance의 ~3개월 수입 보존 한계는 `retention_floor_ms`/`retention_limited`로 보고에 명시한다.
 
 ### 자율 주문 Discord 알림 (hk 7004, hk 7008, 6939 N7)
 

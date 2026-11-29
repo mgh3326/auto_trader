@@ -1049,7 +1049,9 @@ async def refresh_fees(
             results.append(
                 {
                     "client_order_id": entry.client_order_id,
+                    "episode_id": entry.episode_id,
                     "status": "unresolved",
+                    "reason": "episode_processing_error",
                     "error_class": type(exc).__name__,
                 }
             )
@@ -1099,6 +1101,7 @@ async def _refresh_episode(
             continue
         symbol = broker.execution_symbol(leg.symbol)
         meta = leg.meta
+        match = None
         if meta.get("fee_amount") is None:
             stored_reason = meta.get("fee_evidence_reason")
             if stored_reason in RETIRED_FEE_REASONS:
@@ -1142,6 +1145,12 @@ async def _refresh_episode(
                 "fee_amount": meta.get("fee_amount"),
                 "fee_currency": meta.get("fee_currency"),
                 "reason": meta.get("fee_evidence_reason"),
+                "activity_type": getattr(match, "activity_type", None)
+                if meta.get("fee_amount") is None
+                else None,
+                "activity_id": getattr(match, "activity_id", None)
+                if meta.get("fee_amount") is None
+                else None,
             }
         )
         if amount is None:
@@ -1187,6 +1196,7 @@ async def _refresh_episode(
         ).meta
     return {
         "client_order_id": entry.client_order_id,
+        "episode_id": entry.episode_id,
         "status": "net_pnl_recorded"
         if final.get("net_pnl") is not None
         else "net_pnl_unknown",

@@ -222,6 +222,8 @@ _POST_PARENT_TABLES: tuple[str, ...] = (
     # hk 4702 trend state tables are later than this boundary (intents first).
     "review.binance_trend_intents",
     "review.binance_trend_signals",
+    # hk 7369 USD-M income evidence table is later than this boundary.
+    "review.binance_usdm_income",
     # hk 6508 FnGuide tables are later than this boundary (children first).
     "fnguide_reports",
     "fnguide_values",

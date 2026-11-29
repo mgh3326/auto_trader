@@ -216,9 +216,11 @@ def test_only_the_executor_reads_the_environment_and_the_scripts_never_schedule(
         for needle in ("argparse", "__main__", "taskiq", "prefect", "crontab"):
             assert needle not in source, f"{path.name} wires {needle}"
     scripts = sorted(ROOT.glob("scripts/binance_trend*.py"))
+    # hk 7369 adds the manual income-evidence lever (dry-run default).
     assert {p.name for p in scripts} == {
         "binance_trend_demo.py",
         "binance_trend_heartbeat_watch.py",
+        "binance_trend_income.py",
         "binance_trend_tick_export.py",
         "binance_trend_truth_gate.py",
     }
