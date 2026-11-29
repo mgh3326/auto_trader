@@ -171,7 +171,11 @@ def _build_market(market: str, rows: list[Any]) -> SectorStrengthMarket:
         return SectorStrengthMarket(
             market=market,
             state="no_data",
-            reason=("daily_bars_unavailable" if not observed_sessions else "session_calendar_unavailable"),
+            reason=(
+                "daily_bars_unavailable"
+                if not observed_sessions
+                else "session_calendar_unavailable"
+            ),
             as_of=None,
             mapped_coverage_pct=coverage,
             sectors=[],

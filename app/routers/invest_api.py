@@ -172,6 +172,7 @@ async def get_sector_strength(
     async with AsyncSessionLocal() as db:
         return await build_sector_strength(db)
 
+
 _RUM_MAX_BODY_BYTES = 2_048
 _RUM_RATE_WINDOW_SECONDS = 5.0
 _RUM_RATE_CAPACITY = 1_024
