@@ -82,9 +82,13 @@ def _read_csvs(
 
 
 def _verified_paths(
-    root: Path, symbol: str, lower: pd.Timestamp, upper: pd.Timestamp
+    root: Path,
+    symbol: str,
+    lower: pd.Timestamp,
+    upper: pd.Timestamp,
+    kind: str = "klines_1m",
 ) -> list[Path]:
-    directory = root / "binance" / "klines_1m" / symbol
+    directory = root / "binance" / kind / symbol
     if not directory.exists():
         return []
     records: dict[str, dict[str, object]] = {}
@@ -97,7 +101,7 @@ def _verified_paths(
                 continue
             if (
                 isinstance(row, dict)
-                and row.get("kind") == "klines_1m"
+                and row.get("kind") == kind
                 and row.get("symbol") == symbol
             ):
                 records[str(row.get("path"))] = row
@@ -117,23 +121,39 @@ def _verified_paths(
     return result
 
 
-def read_klines_1m(
+def _read_funding_csvs(
+    path: Path, lower: pd.Timestamp, upper: pd.Timestamp
+) -> Iterator[dict[str, object]]:
+    with zipfile.ZipFile(path) as archive:
+        for name in sorted(n for n in archive.namelist() if n.endswith(".csv")):
+            with archive.open(name) as stream:
+                for row in csv.reader(io.TextIOWrapper(stream, encoding="utf-8")):
+                    if not row or not row[0].strip().isdigit():
+                        continue
+                    if len(row) < 3 or not row[1].strip().isdigit():
+                        raise ValueError(f"malformed Binance funding row in {path}")
+                    calc_time = _timestamp(row[0])
+                    if lower <= calc_time < upper:
+                        yield {
+                            "calc_time": calc_time,
+                            "funding_interval_hours": int(row[1]),
+                            "last_funding_rate": row[2].strip(),
+                        }
+
+
+def _read_bars(
     root: str | Path,
+    kind: str,
     symbol: str,
     start: date | datetime | str,
     end: date | datetime | str,
 ) -> pd.DataFrame:
-    """Read bars in ``[start, end)`` as UTC OHLCV rows.
-
-    ``start`` and ``end`` accept UTC dates/instants; timezone-naive values are
-    interpreted as UTC. The archived Binance CSV values stay as exact strings.
-    """
     if not _SYMBOL.fullmatch(symbol):
         raise ValueError("symbol must be uppercase ASCII alphanumeric")
     lower, upper = _utc_bound(start), _utc_bound(end)
     if lower >= upper:
         raise ValueError("start must be earlier than end")
-    selected = _verified_paths(Path(root), symbol, lower, upper)
+    selected = _verified_paths(Path(root), symbol, lower, upper, kind)
     records = [record for path in selected for record in _read_csvs(path, lower, upper)]
     frame = pd.DataFrame.from_records(records, columns=_COLUMNS)
     if frame.empty:
@@ -147,4 +167,72 @@ def read_klines_1m(
     frame = frame.reset_index(drop=True)
     frame["open_time"] = pd.to_datetime(frame["open_time"], utc=True)
     frame["trades"] = frame["trades"].astype("int64")
+    return frame
+
+
+def read_klines_1m(
+    root: str | Path,
+    symbol: str,
+    start: date | datetime | str,
+    end: date | datetime | str,
+) -> pd.DataFrame:
+    """Read bars in ``[start, end)`` as UTC OHLCV rows.
+
+    ``start`` and ``end`` accept UTC dates/instants; timezone-naive values are
+    interpreted as UTC. The archived Binance CSV values stay as exact strings.
+    """
+    return _read_bars(root, "klines_1m", symbol, start, end)
+
+
+def read_um_klines_1h(
+    root: str | Path,
+    symbol: str,
+    start: date | datetime | str,
+    end: date | datetime | str,
+) -> pd.DataFrame:
+    """USD-M futures 1h trade-price klines (contract prices, not spot)."""
+    return _read_bars(root, "um_klines_1h", symbol, start, end)
+
+
+def read_um_mark_klines_1h(
+    root: str | Path,
+    symbol: str,
+    start: date | datetime | str,
+    end: date | datetime | str,
+) -> pd.DataFrame:
+    """USD-M futures 1h mark-price klines. Volume columns are zero by design."""
+    return _read_bars(root, "um_markPriceKlines_1h", symbol, start, end)
+
+
+def read_um_funding(
+    root: str | Path,
+    symbol: str,
+    start: date | datetime | str,
+    end: date | datetime | str,
+) -> pd.DataFrame:
+    """USD-M funding settlements with ``calc_time`` in ``[start, end)``.
+
+    ``last_funding_rate`` is kept as the archived decimal string.
+    """
+    if not _SYMBOL.fullmatch(symbol):
+        raise ValueError("symbol must be uppercase ASCII alphanumeric")
+    lower, upper = _utc_bound(start), _utc_bound(end)
+    if lower >= upper:
+        raise ValueError("start must be earlier than end")
+    columns = ["calc_time", "funding_interval_hours", "last_funding_rate"]
+    selected = _verified_paths(Path(root), symbol, lower, upper, "fundingRate")
+    records = [
+        record for path in selected for record in _read_funding_csvs(path, lower, upper)
+    ]
+    frame = pd.DataFrame.from_records(records, columns=columns)
+    if frame.empty:
+        frame["calc_time"] = pd.Series(dtype="datetime64[ns, UTC]")
+        frame["funding_interval_hours"] = pd.Series(dtype="int64")
+        return frame
+    frame = frame.drop_duplicates(subset=["calc_time"], keep="last").sort_values(
+        "calc_time"
+    )
+    frame = frame.reset_index(drop=True)
+    frame["calc_time"] = pd.to_datetime(frame["calc_time"], utc=True)
+    frame["funding_interval_hours"] = frame["funding_interval_hours"].astype("int64")
     return frame

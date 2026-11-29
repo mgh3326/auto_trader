@@ -17,11 +17,41 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import quote
 
-from research.crypto_universe.public_http import Fetch, make_urllib_fetch, with_retries
+from research.crypto_universe.public_http import (
+    ALLOWED_ENDPOINTS,
+    Fetch,
+    make_urllib_fetch,
+    with_retries,
+)
 
 ARCHIVE_BASE = "https://data.binance.vision"
-Kind = Literal["klines_1m", "aggTrades", "fundingRate"]
-KINDS: tuple[Kind, ...] = ("klines_1m", "aggTrades", "fundingRate")
+# Archive-only additions to the shared public allowlist: the USD-M 1h trade and
+# mark-price monthly shards. The shared list (crypto_universe) is not widened.
+ARCHIVE_ENDPOINTS: dict[str, tuple[str, ...]] = {
+    **ALLOWED_ENDPOINTS,
+    "data.binance.vision": (
+        *ALLOWED_ENDPOINTS["data.binance.vision"],
+        "/data/futures/um/monthly/klines/",
+        "/data/futures/um/monthly/markPriceKlines/",
+    ),
+}
+Kind = Literal[
+    "klines_1m",
+    "aggTrades",
+    "fundingRate",
+    "um_klines_1h",
+    "um_markPriceKlines_1h",
+]
+# Spot kinds (klines_1m, aggTrades) and USD-M futures kinds. ``fundingRate`` is
+# the USD-M series and predates the futures kinds. The USD-M kinds are monthly
+# only; the research carver baseline reads them through ``reader.py``.
+KINDS: tuple[Kind, ...] = (
+    "klines_1m",
+    "aggTrades",
+    "fundingRate",
+    "um_klines_1h",
+    "um_markPriceKlines_1h",
+)
 _SYMBOL = re.compile(r"^[A-Z0-9]{1,30}$")
 _MONTH = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
 
@@ -74,6 +104,10 @@ def _source(kind: Kind, symbol: str, period: str, *, daily: bool = False) -> str
         path = f"data/spot/{cadence}/klines/{sym}/1m/{suffix}"
     elif kind == "aggTrades":
         path = f"data/spot/monthly/aggTrades/{sym}/{sym}-aggTrades-{period}.zip"
+    elif kind == "um_klines_1h":
+        path = f"data/futures/um/monthly/klines/{sym}/1h/{sym}-1h-{period}.zip"
+    elif kind == "um_markPriceKlines_1h":
+        path = f"data/futures/um/monthly/markPriceKlines/{sym}/1h/{sym}-1h-{period}.zip"
     else:
         path = (
             f"data/futures/um/monthly/fundingRate/{sym}/{sym}-fundingRate-{period}.zip"
@@ -355,7 +389,11 @@ def fetch_archives(
     monthly_ready_at = _first_monday(current_month)
     if _month_start(end_month) > current_start:
         raise ValueError("--to must not be after the current UTC month")
-    client = with_retries(make_urllib_fetch()) if fetch is None else fetch
+    client = (
+        with_retries(make_urllib_fetch(endpoints=ARCHIVE_ENDPOINTS))
+        if fetch is None
+        else fetch
+    )
     root.mkdir(parents=True, exist_ok=True)
     lock_path = root / "binance" / ".archive.lock"
     lock_path.parent.mkdir(parents=True, exist_ok=True)
