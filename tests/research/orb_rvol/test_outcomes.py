@@ -224,3 +224,72 @@ def test_early_exit_nan_for_late_entry() -> None:
     assert row["entry_minute_et"] == 598
     assert np.isnan(row["gross_bp_early"])
     assert row["gross_bp"] == pytest.approx((106.0 - 104.0) / 104.0 * 10000.0)
+
+
+def _minimal_outcomes() -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "symbol": ["AAA", "AAA"],
+            "session": ["2024-01-02", "2024-01-02"],
+            "n": [1, 2],
+            "status": ["no_trade", "no_trade"],
+            "reason": ["", ""],
+            "opening_high": [101.0, 101.0],
+            "signal_minute_et": [-1, -1],
+            "entry_minute_et": [-1, -1],
+            "entry_price": [np.nan, np.nan],
+            "exit_price": [np.nan, np.nan],
+            "gross_bp": [np.nan, np.nan],
+            "gross_bp_early": [np.nan, np.nan],
+            "first5_ok": [True, True],
+            "first5_vol": [100.0, 100.0],
+        }
+    )
+
+
+def test_add_expected_sessions_marks_absent_days_incomplete() -> None:
+    outcomes = _minimal_outcomes()
+    roster = pd.DataFrame(
+        {
+            "symbol": ["AAA", "AAA", "BBB"],
+            "session": ["2024-01-02", "2024-01-03", "2024-01-03"],
+        }
+    )
+    got = oc.add_expected_sessions(outcomes, roster)
+    # AAA 2024-01-03 and BBB 2024-01-03 were expected but absent -> incomplete.
+    added = got[
+        (got["status"] == "incomplete")
+        & (got["reason"] == "missing_bars")
+        & (got["session"] == "2024-01-03")
+    ]
+    assert set(added["symbol"]) == {"AAA", "BBB"}
+    assert set(added["n"]) == {1, 2}  # both N variants get the row
+    assert added["first5_ok"].eq(False).all()
+    assert len(got) == 2 + 4  # original 2 rows + 2 symbols x 2 n
+
+
+def test_add_expected_sessions_noop_when_all_present() -> None:
+    outcomes = _minimal_outcomes()
+    roster = pd.DataFrame({"symbol": ["AAA"], "session": ["2024-01-02"]})
+    got = oc.add_expected_sessions(outcomes, roster)
+    assert len(got) == 2
+
+
+def test_add_expected_sessions_rejects_total_label_mismatch() -> None:
+    outcomes = _minimal_outcomes()
+    roster = pd.DataFrame({"symbol": ["ZZZ"], "session": ["01/02/2024"]})
+    with pytest.raises(ValueError, match="no roster"):
+        oc.add_expected_sessions(outcomes, roster)
+
+
+def test_add_expected_sessions_rejects_non_iso_label() -> None:
+    outcomes = _minimal_outcomes()
+    # One matching pair keeps the join alive; the bad label is still caught.
+    roster = pd.DataFrame(
+        {
+            "symbol": ["AAA", "AAA"],
+            "session": ["2024-01-02", "Jan 3 2024"],
+        }
+    )
+    with pytest.raises(ValueError, match="non-ISO"):
+        oc.add_expected_sessions(outcomes, roster)

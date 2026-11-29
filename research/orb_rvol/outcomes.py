@@ -259,3 +259,61 @@ def symbol_outcomes(df: pd.DataFrame) -> pd.DataFrame:
             ]
         )
     return pd.concat(frames, ignore_index=True)
+
+
+def add_expected_sessions(outcomes: pd.DataFrame, roster: pd.DataFrame) -> pd.DataFrame:
+    """Add incomplete rows for expected (symbol, session) pairs with no window bars.
+
+    ``roster`` is the expected-session set from ``extract`` (symbol, session
+    for every session where the symbol has at least one 1m bar that day). A
+    symbol-day absent from ``outcomes`` entirely — e.g. the stock traded but
+    produced zero bars in 09:30-10:00 — is an expected session that must be
+    scored ``incomplete``/``missing_bars`` rather than silently dropped, so
+    incomplete-share statistics cover the full eligibility range.
+    """
+    required = {"symbol", "session"}
+    for df, name in ((outcomes, "outcomes"), (roster, "roster")):
+        missing_cols = required - set(df.columns)
+        if missing_cols:
+            raise ValueError(f"{name} missing columns: {sorted(missing_cols)}")
+    observed = outcomes[["symbol", "session"]].drop_duplicates()
+    expected = roster[["symbol", "session"]].drop_duplicates()
+    merged = expected.merge(
+        observed, on=["symbol", "session"], how="left", indicator=True
+    )
+    matched = int((merged["_merge"] == "both").sum())
+    if len(expected) and matched == 0:
+        raise ValueError(
+            "no roster (symbol, session) pairs matched outcomes — "
+            "session label mismatch between roster and window extraction?"
+        )
+    absent = merged.loc[merged["_merge"] == "left_only", ["symbol", "session"]]
+    if absent.empty:
+        return outcomes
+    # Absent sessions may be legitimately new dates (e.g. a market-wide window
+    # gap), but they must still be ISO dates — anything else is a label bug.
+    bad = absent.loc[~absent["session"].astype(str).str.match(r"^\d{4}-\d{2}-\d{2}$")]
+    if len(bad):
+        raise ValueError(
+            f"roster sessions with non-ISO labels: {len(bad)} rows "
+            f"(e.g. {bad.iloc[0].tolist()})"
+        )
+    rows = []
+    for n in N_VALUES:
+        rows.append(
+            absent.assign(
+                n=n,
+                status=STATUS_INCOMPLETE,
+                reason=REASON_MISSING,
+                opening_high=np.nan,
+                signal_minute_et=-1,
+                entry_minute_et=-1,
+                entry_price=np.nan,
+                exit_price=np.nan,
+                gross_bp=np.nan,
+                gross_bp_early=np.nan,
+                first5_ok=False,
+                first5_vol=np.nan,
+            )
+        )
+    return pd.concat([outcomes, *rows], ignore_index=True)

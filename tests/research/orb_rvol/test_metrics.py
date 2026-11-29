@@ -151,3 +151,45 @@ def test_summarize_per_year_and_hit_rate() -> None:
     assert s["per_year_mean_bp"]["2025"] == pytest.approx(20.0)
     assert s["worst_year"] == "2024"
     assert s["positive_years"] == 1 and s["n_years"] == 2
+
+
+def test_max_drawdown_counts_first_day_loss() -> None:
+    # First-day -10 bp then flat: drawdown must be 10, not 0 (peak starts at 0).
+    daily = pd.Series({"2024-01-02": -10.0, "2024-01-03": 0.0})
+    s = metrics.summarize(daily, pd.DataFrame({"gross_bp": []}), 0.0, "t")
+    assert s["max_drawdown_bp"] == pytest.approx(10.0)
+    # And a drawdown from a positive peak still measures peak-to-trough:
+    # cum = [0, 10, 4, 4] -> peak 10, trough 4 -> dd 6.
+    daily2 = pd.Series({"2024-01-02": 10.0, "2024-01-03": -6.0, "2024-01-04": 0.0})
+    s2 = metrics.summarize(daily2, pd.DataFrame({"gross_bp": []}), 0.0, "t")
+    assert s2["max_drawdown_bp"] == pytest.approx(6.0)
+
+
+def test_summarize_jsonable_nulls() -> None:
+    import json
+
+    # All-losing daily series -> total <= 0 -> max_year_share undefined.
+    daily = pd.Series({"2024-01-02": -5.0, "2024-01-03": -5.0})
+    s = metrics.summarize(daily, pd.DataFrame({"gross_bp": []}), 0.0, "t")
+    assert s["max_year_share"] is None
+    assert s["paper_trial_gate"] is False
+    # Strict JSON round-trip must not raise.
+    json.dumps(s, allow_nan=False)
+
+
+def test_jsonable_converts_nonfinite() -> None:
+    out = metrics.jsonable(
+        {"a": float("nan"), "b": float("inf"), "c": {"d": np.float64(1.5)}}
+    )
+    assert out == {"a": None, "b": None, "c": {"d": 1.5}}
+
+
+def test_paired_delta_common_sessions() -> None:
+    a = pd.Series({"2024-01-02": 1.0, "2024-01-03": 2.0, "2024-01-04": 3.0})
+    b = pd.Series({"2024-01-02": 2.0, "2024-01-03": 1.0})  # missing 01-04
+    d = metrics.paired_delta(a, b)
+    assert d["n_common"] == 2
+    # diffs on common days: +1, -1 -> mean 0
+    assert d["mean_diff_bp_day"] == pytest.approx(0.0)
+    empty = metrics.paired_delta(a, pd.Series(dtype=float))
+    assert empty["n_common"] == 0 and empty["mean_diff_bp_day"] is None

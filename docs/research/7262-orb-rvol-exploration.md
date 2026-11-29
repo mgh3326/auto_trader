@@ -20,7 +20,7 @@ results; it is not adoption evidence.
   with adjusted share counts.
 
 Code: `research/orb_rvol/` (extract → outcomes → selection → metrics → run),
-tests in `tests/research/orb_rvol/` (20 tests, all passing). Artifacts
+tests in `tests/research/orb_rvol/` (33 tests, all passing). Artifacts
 (parquet + JSON + auto-report) live outside git at
 `~/work/at-research/orb/`.
 
@@ -94,9 +94,21 @@ Result: +0.49 bp/day, CI [-0.66, +1.69], 5/9 positive years, worst year 2023
 - Extracted 09:30–10:00 ET window per (symbol, session): **30,432,185 rows**,
   **499 symbols**, **2,264 sessions**, stored at
   `~/work/at-research/orb/data/window/year=*/`. A guard in
-  `research/orb_rvol/extract.py` refuses `year >= 2025` partitions.
+  `research/orb_rvol/extract.py` refuses `year >= 2025` partitions, and every
+  file is additionally resolved (symlinks followed) and required to stay
+  inside the allowed root with no `holdout`/`year>=2025` component and
+  `st_nlink == 1`, so an aliased part file cannot smuggle sealed data in.
+- **Expected-session roster** (`data/roster/year=YYYY.parquet`): every
+  (symbol, session) where the symbol has ≥1 bar anywhere in the day —
+  1,048,569 pairs. Symbol-days absent from the window extraction entirely
+  (stock traded but zero 09:30–10:00 bars) are scored `incomplete`/
+  `missing_bars` rather than dropped silently.
 - Timestamps stored UTC; `session_date` derived in America/New_York per the
   manifest's timestamp policy.
+- All output parquets carry the corpus schema metadata forward
+  (`SURVIVORSHIP_BIASED=TRUE`, `corpus_id`, …) plus `hk_task=7262`, so a
+  standalone reader sees the bias label; `report.md` and `results.json`
+  (strict JSON, `allow_nan=False`) state it too.
 
 ### Outcomes
 
@@ -111,11 +123,12 @@ with semantics identical to the registered reference engine
 - A day missing any of the 31 window bars, with a duplicated minute, or with
   a non-positive/inverted price is `incomplete` and unscored.
 
-2,095,226 outcome rows. Correctness: a randomized test compares the vectorized
-engine against the Decimal `evaluate_day` reference (all match), **and** a
-spot check rebuilt `Bar` objects from real NVDA corpus rows and matched
-`evaluate_day` on 10/10 sampled sessions exactly (status, signal minute,
-gross bp).
+2,097,138 outcome rows (2,095,226 window-derived + 1,912 roster-added
+incomplete rows for fully-absent symbol-days). Correctness: a randomized
+test compares the vectorized engine against the Decimal `evaluate_day`
+reference (all match), **and** a spot check rebuilt `Bar` objects from real
+NVDA corpus rows and matched `evaluate_day` on 10/10 sampled sessions
+exactly (status, signal minute, gross bp).
 
 ### RVOL selection
 
@@ -129,6 +142,9 @@ gross bp).
 - Filter-on treats undefined RVOL as **no trade** (conservative: no
   look-ahead, no imputation). Under the ≥1.0 gate, 413 of NVDA's 1,139 N=1
   trade-days qualify; under ≥1.5, 139.
+- Per-symbol gated variants are emitted as their own cells
+  (`base:sym:NVDA:n1:rvol>=1.0` etc.) — identical numbers to the basket rows
+  here only because the basket has one member.
 
 ### Daily-capital metric (hk 7245 definitions, reimplemented)
 
@@ -146,6 +162,9 @@ the brief:
   2,259 of 2,264 sessions score; 5 incomplete.)
 - Broad-universe cells: relaxed = drop incomplete names, renormalize; strict =
   drop the whole session if any selected name is incomplete.
+- "Expected session" comes from the extract roster (any bar that day), so a
+  symbol-day with zero window bars counts as incomplete — the reference
+  engine's empty-session semantics. Only 956 such pairs existed corpus-wide.
 - Significance: 5-session circular moving-block bootstrap, 5,000 reps, seed
   7262, 95% percentile CI on the daily mean.
 - Gate (from the operator's priority update): at 10 bp, CI lower bound > 0
@@ -154,8 +173,9 @@ the brief:
 ## 5. Primary results — fixed QQQ+NVDA basket (degenerates to NVDA-only)
 
 N ∈ {1,2} × RVOL {off, ≥1.0, ≥1.5} × costs {0, 10, 25} bp. Daily-capital bp/day,
-50:50 intended / 100% NVDA actual. `base:sym:*` rows are the per-symbol view
-(identical here since the basket has one member).
+50:50 intended / 100% NVDA actual. `base:sym:*` rows are the per-symbol view —
+emitted per threshold (`base:sym:NVDA:n1:rvol>=1.0`), numerically identical to
+the basket rows here only because the basket has one member.
 
 ### Headline @ 10 bp (the paper-trial cost assumption)
 
@@ -216,8 +236,8 @@ Degenerate by construction: the intended basket has one present member.
 
 QQQ: **absent — no rows exist.** Status counts for NVDA (n=1): trade 1,139,
 no_trade 1,120, incomplete 5 of 2,264 sessions. Corpus-wide incomplete share
-(n=1): 34.3% of symbol-sessions (dominated by thin small-caps; irrelevant to
-the NVDA-only basket but material for §6).
+(n=1): 34.4% of expected symbol-sessions (dominated by thin small-caps;
+irrelevant to the NVDA-only basket but material for §6).
 
 ## 6. Secondary — universe change (top-20 by first-5-min RVOL vs all names)
 
@@ -238,6 +258,15 @@ name incomplete). @ 10 bp:
   +0.40 bp/day (CI [-0.25,+1.04], 8/9 pos years): gross edge ≈ 0, costs decide.
 - RVOL top-20 selection helps modestly (-3.80 vs -4.40 relaxed) by trading
   fewer, higher-volume names, but nowhere near enough.
+- **Paired check (common scored sessions):** the standalone gap above mixes a
+  universe change with a change in sampled dates (2,261 vs 2,233 days).
+  Measuring top-20 minus all-names on the *same* sessions gives a smaller,
+  still-insignificant delta at 10 bp: **+0.44 bp/day, CI [-0.35, +1.24]**
+  (relaxed, n=2,233) and **+0.47, CI [-0.46, +1.38]** (strict, n=1,731).
+  At 25 bp the relaxed delta is +0.84, CI [+0.05, +1.64] — selection helps
+  more when costs are high, but both legs remain deeply negative.
+  Under the 09:45 early exit the paired delta turns *negative* (-0.17 bp/day
+  @10bp relaxed): early exit hurts the high-RVOL names more.
 - Per-symbol dispersion @10bp (n=1, relaxed): **92.4% of the 499 symbols are
   negative**; median -4.39 bp/day; the best cells are tiny-sample artifacts
   (FCNCA 3 days, HUBB 6 days). The negative result is broad-based, not driven
@@ -270,10 +299,14 @@ become no-trade). @ 10 bp:
 | broad top20, relaxed | 15,038 | 0.405 | -3.48 | [-4.09, -2.88] | 0/9 |
 | broad top20, strict | 11,827 | 0.407 | -3.63 | [-4.32, -2.97] | 0/9 |
 
-The early stop does **not** rescue anything — it is uniformly equal or worse
-than the 10:00 exit (best cell -0.37 vs +0.49 for the same n1/rvol≥1.5 spec).
-Cutting the last 15 minutes removes more winners than losers; the breakout's
-remaining drift into 10:00 was net positive gross.
+The early stop does **not** rescue the primary comparison — every NVDA cell
+is equal or worse than its 10:00-exit counterpart (best cell -0.37 vs +0.49
+for the same n1/rvol≥1.5 spec), and cutting the last 15 minutes removes more
+winners than losers there. The broad-universe cells are the exception: the
+all-names relaxed mean *improves* from -4.40 to -3.46 bp/day (top-20 cells
+move only ~±0.3), so the early exit helps the diversified book slightly —
+but every broad cell remains strongly negative, and the paired top-20-minus-
+all delta turns negative under this exit. No cell becomes viable.
 
 ## 8. What a registered test would need
 
@@ -303,18 +336,28 @@ wants a paper round trip, the honest path is:
 ## 9. Reproduction
 
 ```bash
-# extraction (guard refuses year>=2025)
-cd ~/work/at-research/orb && python extract_window.py
-# full pipeline (~2 min)
+# extraction: window bars + expected-session roster
+# (guards refuse year>=2025 and aliased/sealed files)
 cd /Users/mgh3326/work/auto_trader.hk7262-orb-rvol-explore && \
-  .venv/bin/python -m research.orb_rvol.run
+  .venv/bin/python -m research.orb_rvol.extract \
+    --corpus ~/work/herdr-artifacts/us-intraday-corpus-v1 \
+    --out ~/work/at-research/orb/data/window
+# roster-only regeneration (cheap two-column scan, no window rewrite):
+#   ... extract --corpus ... --out ... --roster-only
+# full pipeline (~2.5 min)
+.venv/bin/python -m research.orb_rvol.run \
+  --window-dir ~/work/at-research/orb/data/window \
+  --out-dir ~/work/at-research/orb/results
 # outputs: ~/work/at-research/orb/results/{outcomes,selections,rvol}.parquet,
-#          results.json, report.md
+#          results.json (strict JSON), report.md
+# roster:   ~/work/at-research/orb/data/roster/year=YYYY.parquet
 ```
 
-Tests: `uv run pytest tests/research/orb_rvol -v` (20 tests: extract guard,
-N=1/N=2 equivalence vs `orb_replay.rules.evaluate_day` incl. randomized
-property test, RVOL causality, metric/gate math).
+Tests: `uv run pytest tests/research/orb_rvol -v` (33 tests: extract guard
+incl. symlink/hardlink/sealed-file refusal, N=1/N=2 equivalence vs
+`orb_replay.rules.evaluate_day` incl. randomized property test, roster
+expected-session merge, RVOL causality, metric/gate/drawdown/paired-delta
+math).
 
 ## 10. Caveats
 
@@ -326,9 +369,11 @@ property test, RVOL causality, metric/gate math).
 - **Fill assumption**: next-bar open, full size, no partial fills or
   liquidity constraint; 10/25 bp are flat round-trip guesses, not measured
   Alpaca paper spreads.
-- **Incomplete handling**: basket cells exclude incomplete sessions
-  (common-complete); broad strict drops ~22% of sessions. NVDA itself has only
-  5 incomplete days, so the primary table is barely affected.
+- **Incomplete handling**: expected sessions come from the roster (any bar
+  that day); basket cells exclude incomplete sessions (common-complete);
+  broad strict drops ~22% of sessions. NVDA itself has only 5 incomplete
+  days, so the primary table is barely affected; the roster added just 956
+  fully-absent symbol-days corpus-wide (incomplete share 0.343→0.344).
 - **RVOL edge cases**: undefined RVOL (first ~14 sessions of 2016, incomplete
   first-5) → no trade under filter-on. 23 early-2016 NVDA N=1 trade-days had
   undefined RVOL and mean gross -42 bp — the gate's conservative treatment

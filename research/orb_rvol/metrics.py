@@ -152,10 +152,16 @@ def rule_b_daily(
 
 
 def _max_drawdown(daily: pd.Series) -> float:
+    """Max peak-to-trough of the cumulative bp/day curve.
+
+    The running peak starts at 0 (initial equity), matching the hk 7245
+    reference: a first-day loss counts as drawdown immediately.
+    """
     if daily.empty:
         return 0.0
-    cum = daily.cumsum()
-    return float((cum.cummax() - cum).max())
+    cum = np.concatenate([[0.0], daily.cumsum().to_numpy(dtype=float)])
+    peak = np.maximum.accumulate(cum)
+    return float((peak - cum).max())
 
 
 def _moving_block_bootstrap_mean_ci(
@@ -198,6 +204,52 @@ def _year_share_max(daily: pd.Series) -> float:
     return float((year_sums / total).max())
 
 
+def jsonable(obj):
+    """Recursively convert numpy scalars and non-finite floats for strict JSON.
+
+    Non-finite floats (NaN/inf) become None — e.g. ``max_year_share`` is
+    undefined when total bp <= 0 and must serialize as null, not ``Infinity``.
+    """
+    if isinstance(obj, dict):
+        return {k: jsonable(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [jsonable(v) for v in obj]
+    if isinstance(obj, (np.integer,)):
+        return int(obj)
+    if isinstance(obj, (np.floating, float)):
+        v = float(obj)
+        return v if np.isfinite(v) else None
+    if isinstance(obj, (np.bool_,)):
+        return bool(obj)
+    return obj
+
+
+def paired_delta(daily_a: pd.Series, daily_b: pd.Series) -> dict:
+    """Paired per-session difference b - a on the common scored sessions.
+
+    Used for the secondary universe comparison so the top-20-vs-all gap is
+    measured on identical dates, not across different scored-session sets.
+    """
+    common = daily_a.index.intersection(daily_b.index)
+    if len(common) == 0:
+        return {
+            "n_common": 0,
+            "mean_diff_bp_day": None,
+            "ci95_lo": None,
+            "ci95_hi": None,
+        }
+    diff = daily_b.loc[common].to_numpy(dtype=float) - daily_a.loc[common].to_numpy(
+        dtype=float
+    )
+    ci_lo, ci_hi = _moving_block_bootstrap_mean_ci(diff)
+    return {
+        "n_common": int(len(common)),
+        "mean_diff_bp_day": float(diff.mean()),
+        "ci95_lo": ci_lo,
+        "ci95_hi": ci_hi,
+    }
+
+
 def summarize(
     daily: pd.Series,
     trade_rows: pd.DataFrame,
@@ -238,27 +290,31 @@ def summarize(
         and year_share <= GATE_MAX_YEAR_SHARE
     )
 
-    return {
-        "label": label,
-        "cost_bp": cost_bp,
-        "n_days": int(len(daily)),
-        "n_trades": int(len(trade_rows)),
-        "hit_rate": hit_rate,
-        "mean_bp_day": float(daily.mean()) if len(daily) else float("nan"),
-        "std_bp_day": float(daily.std(ddof=1)) if len(daily) > 1 else float("nan"),
-        "boot_block": BOOT_BLOCK,
-        "boot_reps": BOOT_REPS,
-        "ci95_lo": ci_lo,
-        "ci95_hi": ci_hi,
-        "max_drawdown_bp": _max_drawdown(daily),
-        "total_bp": float(daily.sum()) if len(daily) else float("nan"),
-        "worst_year": worst_year,
-        "worst_year_mean_bp": float(year_means.min()) if n_years else float("nan"),
-        "positive_years": pos_years,
-        "n_years": n_years,
-        "sign_stability": (pos_years / n_years) if n_years else float("nan"),
-        "max_year_share": year_share,
-        "paper_trial_gate": gate_pass,
-        "per_year_mean_bp": {y: float(v) for y, v in year_means.items()},
-        "per_year_days": {y: int(v) for y, v in per_year["count"].items()},
-    }
+    # Gate is computed on raw values above; the emitted dict is JSON-safe
+    # (non-finite -> null) so results.json parses under strict JSON.
+    return jsonable(
+        {
+            "label": label,
+            "cost_bp": cost_bp,
+            "n_days": int(len(daily)),
+            "n_trades": int(len(trade_rows)),
+            "hit_rate": hit_rate,
+            "mean_bp_day": float(daily.mean()) if len(daily) else float("nan"),
+            "std_bp_day": float(daily.std(ddof=1)) if len(daily) > 1 else float("nan"),
+            "boot_block": BOOT_BLOCK,
+            "boot_reps": BOOT_REPS,
+            "ci95_lo": ci_lo,
+            "ci95_hi": ci_hi,
+            "max_drawdown_bp": _max_drawdown(daily),
+            "total_bp": float(daily.sum()) if len(daily) else float("nan"),
+            "worst_year": worst_year,
+            "worst_year_mean_bp": float(year_means.min()) if n_years else float("nan"),
+            "positive_years": pos_years,
+            "n_years": n_years,
+            "sign_stability": (pos_years / n_years) if n_years else float("nan"),
+            "max_year_share": year_share,
+            "paper_trial_gate": gate_pass,
+            "per_year_mean_bp": {y: float(v) for y, v in year_means.items()},
+            "per_year_days": {y: int(v) for y, v in per_year["count"].items()},
+        }
+    )
