@@ -5,6 +5,7 @@
 ## 목차
 
 - KR 공매도·대차·신용 일별 수집 (hk 7288)
+- KRX 공매도 잔고 운영자 추출 이관 (hk 7347)
 - get_orderbook 암호화폐 시각·시장 추론 (hk 6371)
 - KRX 일별 공매도 횡단면 — 거래일별 공매도·업틱 규칙 분할 (hk 7302)
 - KRX Open API 일별 매매 — 공식 종가·거래 없음 사실 (hk 6586)
@@ -35,6 +36,7 @@
 - PIT 데이터 플레인 — universe·일봉·기업행위 일별 파티션 (ROB-1443)
 - KR 부스팅 베이스라인·동결 대조군 (ROB-1441)
 - Upbit KRW 15분 봉 장중 신호 사전등록·과거 재생 (hk 6035)
+- Upbit 녹화 호가 주문 방식 재생 — 테이커 vs 지정가 대기 (hk 6024)
 - 세션 분봉 타임라인 — research 분봉 수집·커버리지 진단 (hk 6145)
 - 미국 데이마켓 Toss 1분봉 — `TOSS_INTEGRATED` venue·달력 기반 `US_DAY` (hk 6322)
 - KIS 주간거래 분봉 — `KIS_DAY` venue·달력 기반 `US_DAY` (hk 7037)
@@ -61,6 +63,17 @@
 - **읽기**: `app/services/kr_short_credit/reader.py`의 `read_latest_short_credit(session, symbol)`는 계열마다 가장 최근 저장 행의 값(정확한 십진 문자열)과 `trade_date`, 사유를 준다. 행이 없는 계열은 `None`(unknown)이다. 0으로 주지 않는다. 이 읽기를 MCP 도구나 주문·승인·정책 경로에 연결하지 않았다.
 - **경계**: 수집 패키지는 Toss 클라이언트 중 세 읽기 메서드만 노출하는 `KrShortCreditReadView`(`view.py`)로만 Toss에 닿는다. 주문·계좌·원장·승인·MCP·라우터·태스크 모듈에 도달하지 않는다(정적 가드 `tests/services/test_kr_short_credit_static_guard.py`). 스케줄 등록은 없다. Dagu 사본은 `deploy/dagu/at-kr-short-credit/`(평일 19:30 KST, 미등록)이며 정적 테스트가 등록되지 않았음을 고정한다.
 - **미확인**: 실제 응답에서 `null`·누락 필드의 빈도와 공급자 확정 시각은 운영자 라이브 스모크 전에는 확정하지 않는다. CI DB 왕복 테스트는 `tests/services/test_kr_short_credit_db.py`다.
+
+### KRX 공매도 잔고 운영자 추출 이관 (hk 7347)
+
+`scripts/import_krx_short_balance.py <file.csv.gz> [--commit]`는 KRX MDCSTAT30501(공매도 잔고) 운영자 추출본을 `public.kr_krx_short_balance_daily`에 옮긴다. 추출본은 레포 밖에 있으며 레포는 데이터를 커밋하지 않는다. 기본은 드라이런이고 DB 세션을 열지 않는다. `--commit`만 쓴다. 종료 코드는 0 전 행 유효, 1 거부 행 존재 또는 쓰기 실패, 2 사용법·형식 오류다.
+
+- **키·값**: 키는 `(trade_date, market, symbol)`다. 시장은 `KOSPI`·`KOSDAQ`(추출본 `mkt` 1·2)다. 잔고 수량·상장주식수·잔고 금액(KRW)·시가총액(KRW)은 정확한 decimal이다. `balance_ratio_pct`는 **퍼센트**다(0.06 = 0.06%). 추출본의 이름 열은 읽지 않으며 저장하지 않는다.
+- **거부**: 날짜·시장·종목(`[0-9A-Z]{6}`이 아님)·수량·비율이 형식에 맞지 않는 행, 열 수가 다른 행, 같은 거래일·시장·종목의 중복(첫 행 유지), `available_at`을 계산할 수 없는 행(XKRX 달력이 두 후속 세션을 확인하지 못함)은 사유별로 세고 저장하지 않는다. 거래일 오름차순이 아닌 파일과 헤더 불일치는 형식 오류로 전체를 중단한다.
+- **시각(PIT)**: `available_at`은 거래일 T 다음 두 번째 XKRX 세션의 09:00 KST다. 이 규칙은 `available_at_basis='inferred_t_plus_2_sessions'`로 표시한 **잠정 규칙**이다. KRX가 실제 공표 시각을 측정하기 전까지 관측된 사실로 읽지 않는다. `backfilled`는 항상 true다. `first_received_at`은 가져온 실행 시각이며 최초 insert에서만 정해지고 재실행은 바꾸지 않는다. `source_sha256`은 추출 파일 바이트의 sha256이다.
+- **읽기**: 소비자는 `app/services/krx_short_balance/reader.py::read_visible_balance(session, symbol, decision_time)`만 쓴다. `available_at <= decision_time` 조건은 SQL 문장 안에 있고, `decision_time`은 시간대가 있어야 한다. 보이는 행이 없으면 `None`이며 0으로 채우지 않는다. 결과는 보이는 행 중 가장 최근 거래일 하나다.
+- **쓰기 규율**: 유일한 writer는 `app/services/krx_short_balance/store.py`(`ON CONFLICT DO NOTHING`)다. 테이블은 UPDATE·DELETE·TRUNCATE를 모든 역할에서 거부한다. `at_app`에는 조건부 SELECT·INSERT만 준다(하드룰 18). downgrade는 행이 있으면 거부한다.
+- **경계**: 가져오기 패키지와 CLI는 브로커·주문·승인·MCP·라우터·태스크 모듈을 import하지 않는다(`tests/services/test_krx_short_balance_static_guard.py`). 스케줄 등록은 없고, 전략·점수 입력으로 연결하지 않았다. 운영 추출 실행은 머지 뒤 설계 세션이 pi에서 한다.
 
 ### KR 시장-wide 일일 맥락 — breadth·투자자별 순매수·예수금/신용잔고 (hk 6786)
 
@@ -1220,6 +1233,14 @@ Internet Archive 캡처(2008→) + 자체 일별 스냅샷으로 상장 구간 �
 - 🔴 `rules.py`·`evaluate.py` 는 registry 매니페스트(`HK-6035`)가 sha256 으로 핀한다. 바꾸면 새 매니페스트 버전이며 `test` 명령이 `frozen code changed` 로 거부한다. 시험 구간은 한 번만 열린다(`test_look.done`); 다시 열려면 registry look 을 먼저 추가한다.
 - 🔴 봉 없는 슬롯(무거래)은 NaN 이며 채우지 않는다. 진입 봉이 없는 신호는 결과에서 빼고 건수를 센다. 생존 편향(상장폐지 마켓 없음)·경고 이력 부재는 보고서가 방향과 함께 밝힌다.
 - 2026-11-22 결과: 세 계열 `NOT_SUPPORTED`(`docs/research/6035-upbit-intraday-signals.md`). 후속 hk 6036(라이브 shadow 기록기)은 신호 효과 가정 없이 발화·미발화·체결 가능 가격의 전향 기록 범위다. 이 연구는 어떤 주문·알림·정책도 바꾸지 않는다.
+
+### Upbit 녹화 호가 주문 방식 재생 — 테이커 vs 지정가 대기 (hk 6024)
+
+`research/upbit_book_replay/` — pi 의 fillwire Upbit 공개 녹화 파일(`/var/lib/fillwire-rec/recordings/upbit/<UTC 날짜>/<마켓>.jsonl[.gz]`, DB 아님)을 읽어 5분 격자 결정마다 `taker_now`·`join_touch`·`inside_tick`·`wait_then_cross`(60초 대기 후 전환)를 크기(100k/1M/5M KRW)·방향별 독립 반사실로 재생하고, 실행 비용(미체결분은 지평의 반대편 최우선으로 완료)·체결률·가격 개선·체결 후 마크아웃을 낸다. 연구 전용: 파일 읽기만 하고 `app`·DB·브로커·네트워크·스케줄러 import 가 없다(정적 시험). 출력은 레포와 녹화 루트 밖이어야 한다(CLI 가 거부).
+
+- 🔴 **호가 터치는 체결이 아니다.** 체결은 셋뿐이다: 도착 프레임(결정 + 1초 이후 첫 프레임)의 표시 수량 테이커 소진, 지정가를 엄격히 넘은 반대편 시작 기록 체결(`through`), 같은 가격의 반대편 시작 체결이 도착 때 앞에 있던 표시 수량을 먼저 소진한 뒤의 초과분(`queue`, 앞선 취소 무시). 단절 중·만료 이후는 체결 없음, 모르는 값은 빈 값이다.
+- 🔴 대조 모드(`execsim_parity=True`: 큐 규칙 끔, 관통은 어느 편이든)의 `taker_now` 는 fillwire `cmd/execsim -venue upbit`(8359ec8) `through` 와 같은 체결을 낸다(합성 골든 `tests/fixtures/upbit_book_replay/`). execsim 은 BTC/ETH/SOL/XRP·테이커 계획만 받으므로 대기 전략과 `KRW-USDT` 는 이 재생이 맡는다.
+- 사전등록 `HK-6024`(sealed, k=0): 탐색 2026-11-17~23(기술 통계, 열람 아님), 간격 11-24~29, 전향 시험 2026-11-30~12-13 을 2026-12-15 01:00Z 이후 한 번만 연다. `PREREG.md`·`cli.py`·`records.py`·`replay.py`·`metrics.py`·`ticks.py` 는 매니페스트가 sha256 으로 핀하고, `test` 는 핀 불일치·조기 실행·registry 에 이 매니페스트 해시의 열람이 정확히 하나(k = 1)가 아님·재실행(`test_look.done`)·`--confirm-test-look` 없음을 거부한다. 실행 명령은 `research/upbit_book_replay/README.md`.
 
 ### Upbit KRW shadow 순수 규칙 라이브러리 (hk 5888, 5852 설계 §9 T1)
 
