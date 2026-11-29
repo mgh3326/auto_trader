@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, date
 from decimal import Decimal, InvalidOperation
 from typing import Any
+from uuid import uuid4
 
 import pandas as pd
 from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError
@@ -851,7 +852,9 @@ async def _build_default_service() -> DailyCandleSyncService:
         return pairs
 
     return DailyCandleSyncService(
-        repository=DailyCandlesRepository(session=session),
+        repository=DailyCandlesRepository(
+            session=session, batch_id=f"daily-sync-{uuid4().hex}"
+        ),
         kis_kr_fetcher=_kr,
         kis_us_fetcher=_us,
         yahoo_us_fetcher=_yahoo,

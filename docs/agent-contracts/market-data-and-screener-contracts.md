@@ -1215,6 +1215,10 @@ ROB-888 주석도 같은 근거를 설명한다: 장후 KRX 종가는 overlay �
 
 테스트: `tests/test_crypto_orderbook_timestamps.py`(공식 문서 예시 응답 `tests/fixtures/upbit_orderbook/list_orderbooks_KRW-BTC_doc_example.json`을 쓰는 시각 테스트, 시각 누락·잘못된 값, 시장 생략 KRW-BTC, KR 출력에 암호화폐 시각 키가 없음).
 
+### 일봉 저장 쓰기와 값 개정 (hk 7095)
+
+일봉 동기화(`DailyCandleSyncService`)와 읽기 경로의 write-back 은 모두 `DailyCandlesRepository` 를 거친다. 새 봉은 `first_received_at` 과 함께 삽입하고, 기존 봉은 값이 달라지고 소스 우선순위가 허용할 때만 갱신하며 이전 값·새 값을 `public.{kr,us,crypto}_candles_1d_revisions` 에 함께 남긴다. 동일 값 재작성은 아무것도 쓰지 않는다(`ingested_at` 불변). 계약 정본은 데이터 모델 계약 「일봉 최초 수신과 값 개정」, 읽기는 MCP·분석 계약 `retro_symbol_events` 절이다. 과거 행 소급·분봉·다른 리더·스케줄 변경은 없다.
+
 ## 유지 규약
 
 새 기능·안전 경계·계약을 추가하거나 변경할 때에는 관련 분야 계약을 같은 PR에서 갱신하고, 필요하면 루트 `AGENTS.md`의 최소 하드룰과 명시적 필독 목록도 함께 갱신한다.
@@ -1800,6 +1804,8 @@ KR 단축코드만(hk 6970): `validator.KR_SHORT_CODE`와 같은 `[0-9A-Z]{6}`�
   기사·공시에 `revised_at` 이 있으면 `observed_time_unproven`, 직전 세션 마감보다 오래되면
   `input_stale`, 세션이 끝나기 전에 본 값과 비정상 값·`halted_suspect` 일봉은 `input_invalid` 다.
 - 일봉에는 `created_at` 이 없어 `ingested_at`(현재 값의 마지막 쓰기)을 최초 관측의 상한으로 쓴다.
+  hk 7095 이후 동일 값 재작성은 `ingested_at` 을 바꾸지 않는다(마지막 값 변경 시각). 이 번들은
+  `first_received_at`·개정 로그를 읽지 않는다.
   마감 뒤 재작성은 `observed_after_cutoff` 이고, 그 시각보다 이른 관측을 주장하지 않는다.
 - **방향 없음**: 어떤 원천도 뉴스·공시 방향을 저장하지 않으므로 항목에 `direction` 을 넣지 않는다.
   비교는 `direction_unclassified` 로 읽는다. 키워드 추정을 만들지 마라(하드룰 1).

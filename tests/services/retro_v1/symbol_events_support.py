@@ -143,6 +143,43 @@ def bar(
     }
 
 
+def receipt_bar(
+    day: date = DAY,
+    *,
+    first_received_at: datetime | None = BEFORE,
+    stored_at: datetime | None = AFTER,
+    **kw: Any,
+) -> dict[str, Any]:
+    """A current bar row with the hk 7095 first receipt."""
+    return {
+        **bar(day, stored_at=stored_at, **kw),
+        "first_received_at": first_received_at,
+    }
+
+
+def bar_revision(
+    current: dict[str, Any],
+    *,
+    prev_at: datetime,
+    observed_at: datetime,
+    prev: dict[str, Any] | None = None,
+    new: dict[str, Any] | None = None,
+    bar_key: Any = None,
+) -> dict[str, Any]:
+    """One revision row as the reader selects it; unnamed values equal ``current``."""
+    names = ("open", "high", "low", "close", "volume", "source")
+    old = {name: current[name] for name in names} | (prev or {})
+    changed = {name: current[name] for name in names} | (new or {})
+    return {
+        "time": current["time"],
+        "bar_key": current["venue"] if bar_key is None else bar_key,
+        "prev_ingested_at": prev_at,
+        "observed_at": observed_at,
+        **{f"prev_{name}": value for name, value in old.items()},
+        **{f"new_{name}": value for name, value in changed.items()},
+    }
+
+
 def partition(
     day: date,
     status: str,
@@ -174,6 +211,7 @@ def session(
     revisions: Any = (),
     sources: Any = (),
     bars: Any = (),
+    bar_revisions: Any = (),
     partitions: Any = (),
     newest: Any = (),
     bar_table: str = "public.kr_candles_1d",
@@ -192,6 +230,8 @@ def session(
         "FROM market_event_ingestion_partitions": (
             partitions if isinstance(partitions, BaseException) else partition_rows
         ),
+        # the revision table's name starts with the bar table's name
+        f"FROM {bar_table}_revisions": bar_revisions,
         f"FROM {bar_table}": bars,
     }
     return FakeSession(routes)

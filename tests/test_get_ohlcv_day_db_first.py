@@ -950,24 +950,20 @@ async def test_write_back_us_drops_forming_bar_and_preserves_adj_close():
 
 def test_upsert_sql_excludes_adj_close_from_update_when_guarded():
     """update_adj_close=False keeps adj_close in the INSERT column list but
-    out of the ON CONFLICT UPDATE SET."""
+    out of the update and the change comparison."""
     from app.services.daily_candles.repository import (
-        _TABLE_CONFIGS,
-        DailyCandlesRepository,
+        _WRITE_PLANS,
         MarketKey,
+        _build_change_sql,
+        _build_insert_sql,
     )
 
-    cfg = _TABLE_CONFIGS[MarketKey.US]
-    guarded = str(
-        DailyCandlesRepository._build_market_upsert(
-            cfg, with_adj_close=True, update_adj_close=False
-        )
-    )
-    default = str(
-        DailyCandlesRepository._build_market_upsert(
-            cfg, with_adj_close=True, update_adj_close=True
-        )
-    )
-    assert "adj_close" in guarded  # still inserted
-    assert "adj_close=EXCLUDED.adj_close" not in guarded
-    assert "adj_close=EXCLUDED.adj_close" in default
+    plan = _WRITE_PLANS[MarketKey.US]
+    guarded = str(_build_change_sql(plan, keep=frozenset({"adj_close"})))
+    default = str(_build_change_sql(plan))
+    assert "adj_close" in str(_build_insert_sql(plan))  # still inserted
+    assert "adj_close = revision.new_adj_close" not in guarded
+    assert ":adj_close" not in guarded  # neither compared nor logged as new
+    assert "held.adj_close" in guarded  # the revision keeps the stored value
+    assert "adj_close = revision.new_adj_close" in default
+    assert "CAST(:adj_close AS numeric)" in default

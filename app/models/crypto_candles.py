@@ -123,3 +123,7 @@ class CryptoCandle1d(Base):
     ingested_at: Mapped[dt.datetime] = mapped_column(
         TIMESTAMP(timezone=True), nullable=False, server_default=func.now()
     )
+    #: hk 7095: set at the first insert, never updated; NULL for older rows.
+    first_received_at: Mapped[dt.datetime | None] = mapped_column(
+        TIMESTAMP(timezone=True), nullable=True, server_default=func.now()
+    )
