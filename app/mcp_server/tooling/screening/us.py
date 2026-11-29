@@ -16,10 +16,12 @@ from app.mcp_server.tooling.screening.common import (
     _clean_text,
     _compute_avg_target_and_upside,
     _filter_by_min_analyst_buy,
+    _first_finite_float,
     _get_first_present,
     _get_tvscreener_attr,
     _init_tvscreener_result,
     _normalize_dividend_yield_threshold,
+    _percent_to_ratio,
     _sort_and_limit,
     _strip_exchange_prefix,
     _timeout_seconds,
@@ -460,7 +462,13 @@ def _build_us_filters(
     if max_per is not None and pe_field is not None:
         where_conditions.append(pe_field <= max_per)
     if min_dividend_yield_normalized is not None and dividend_field is not None:
-        where_conditions.append(dividend_field >= min_dividend_yield_normalized)
+        # The TradingView dividend field is a PERCENT (0.94 = 0.94%), while the
+        # normalized threshold is a RATIO (3 -> 0.03). Compare in percent units.
+        # round() removes float drift (0.07 * 100 == 7.000000000000001 would exclude
+        # an exactly-7.0% row).
+        where_conditions.append(
+            dividend_field >= round(min_dividend_yield_normalized * 100, 9)
+        )
     if category is not None and sector_field is not None:
         where_conditions.append(sector_field == category)
 
@@ -541,8 +549,11 @@ def _normalize_us_results(
                     row, "price_to_earnings_ratio_ttm", "price_to_earnings_ttm"
                 )
             ),
-            "dividend_yield": _to_optional_float(
-                _get_first_present(
+            # hk 7205: the TradingView column is a PERCENT; the item stores the
+            # ratio like every other live stock item (threshold and valuation
+            # fallback are ratios). Converted once, here.
+            "dividend_yield": _percent_to_ratio(
+                _first_finite_float(
                     row,
                     "dividend_yield",
                     "dividend_yield_current",

@@ -96,7 +96,7 @@ def normalized_us_df() -> pd.DataFrame:
             "change_percent": [1.2, 0.2],
             "market_capitalization": [2_800_000_000_000.0, 2_200_000_000_000.0],
             "price_to_earnings_ratio_ttm": [28.5, 44.1],
-            "dividend_yield_current": [0.005, 0.0003],
+            "dividend_yield_current": [0.5, 0.03],
             "country": ["United States", "United States"],
         }
     )
@@ -293,7 +293,7 @@ async def test_screen_us_queries_and_maps_optional_analyst_fields(
             "change_percent": [1.2],
             "market_capitalization": [2_800_000_000_000.0],
             "price_to_earnings_ratio_ttm": [28.5],
-            "dividend_yield_current": [0.005],
+            "dividend_yield_current": [0.5],
             "sector": ["Technology"],
             "recommendation_buy": [22],
             "recommendation_hold": [14],
@@ -470,7 +470,7 @@ async def test_screen_us_adds_valuation_filters_and_applies_missing_value_backst
             "change_percent": [1.2, 0.2, -0.5],
             "market_capitalization": [2_800_000_000_000.0, 2_200_000_000_000.0, None],
             "price_to_earnings_ratio_ttm": [28.5, 44.1, None],
-            "dividend_yield_current": [0.005, 0.0003, None],
+            "dividend_yield_current": [0.5, 0.03, None],
             "country": ["United States", "United States", "United States"],
         }
     )
@@ -498,13 +498,68 @@ async def test_screen_us_adds_valuation_filters_and_applies_missing_value_backst
     assert kwargs["where_clause"] == [
         fake_tvscreener_module.StockField.MARKET_CAPITALIZATION >= 2_000_000_000_000.0,
         fake_tvscreener_module.StockField.PRICE_TO_EARNINGS_RATIO_TTM <= 30.0,
-        fake_tvscreener_module.StockField.DIVIDENDS_YIELD_CURRENT >= 0.004,
+        # The TradingView column is a percent; the ratio threshold 0.004 is 0.4%.
+        fake_tvscreener_module.StockField.DIVIDENDS_YIELD_CURRENT >= 0.4,
     ]
     assert result["count"] == 1
     assert [stock["symbol"] for stock in result["stocks"]] == ["AAPL"]
     assert result["stocks"][0]["market_cap"] == pytest.approx(2_800_000_000_000.0)
     assert result["stocks"][0]["per"] == pytest.approx(28.5)
     assert result["stocks"][0]["dividend_yield"] == pytest.approx(0.005)
+
+
+@pytest.mark.asyncio
+async def test_screen_us_dividend_gate_uses_percent_column_and_ratio_output(
+    fake_tvscreener_module: SimpleNamespace,
+) -> None:
+    """hk 7205 review: the US dividend column is a percent (0.94 = 0.94%).
+
+    min_dividend_yield=3 (3%) must exclude a 0.94% row and keep a 3.5% row; the
+    emitted item carries the ratio (3.5% -> 0.035). The server-side where-clause
+    compares the percent column with the threshold in percent units (3.0).
+    """
+    service = AsyncMock()
+    service.query_stock_screener.return_value = pd.DataFrame(
+        {
+            "symbol": ["NASDAQ:AAPL", "NASDAQ:MSFT"],
+            "description": ["Apple Inc.", "Microsoft Corporation"],
+            "name": ["AAPL", "MSFT"],
+            "price": [175.5, 410.0],
+            "relative_strength_index_14": [35.2, 41.0],
+            "average_directional_index_14": [25.6, 30.0],
+            "volume": [75_000_000.0, 30_000_000.0],
+            "change_percent": [1.2, 0.1],
+            "market_capitalization": [2_800_000_000_000.0, 3_000_000_000_000.0],
+            "price_to_earnings_ratio_ttm": [28.5, 33.0],
+            "dividend_yield_current": [3.5, 0.94],
+            "country": ["United States", "United States"],
+        }
+    )
+
+    with (
+        patch(
+            "app.mcp_server.tooling.screening.us._import_tvscreener",
+            return_value=fake_tvscreener_module,
+        ),
+        patch(
+            "app.mcp_server.tooling.screening.us.TvScreenerService",
+            return_value=service,
+        ),
+    ):
+        result = await _screen_us_via_tvscreener(min_dividend_yield=3, limit=5)
+        kwargs = service.query_stock_screener.await_args.kwargs
+        assert kwargs["where_clause"] == [
+            fake_tvscreener_module.StockField.DIVIDENDS_YIELD_CURRENT >= 3.0,
+        ]
+        assert [stock["symbol"] for stock in result["stocks"]] == ["AAPL"]
+        assert result["stocks"][0]["dividend_yield"] == pytest.approx(0.035)
+
+        # 7% -> ratio 0.07 -> percent 7.0 exactly (0.07 * 100 drifts to 7.000000000000001).
+        await _screen_us_via_tvscreener(min_dividend_yield=7, limit=5)
+        kwargs = service.query_stock_screener.await_args.kwargs
+        assert kwargs["where_clause"] == [
+            fake_tvscreener_module.StockField.DIVIDENDS_YIELD_CURRENT >= 7.0,
+        ]
 
 
 @pytest.mark.asyncio
