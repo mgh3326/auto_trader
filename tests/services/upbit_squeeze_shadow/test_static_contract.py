@@ -73,7 +73,7 @@ def test_v4_migration_moves_only_the_cutoff_and_window_end() -> None:
     migration = path.read_text()
     assert 'revision: str = "20261129_hk7303_squeeze_v4"' in migration
     assert (
-        'down_revision: str | Sequence[str] | None = "20261129_hk7266_squeeze_timing"'
+        'down_revision: str | Sequence[str] | None = "20261129_hk7288_short_credit"'
         in (migration)
     )
     assert "# expand-contract: contract-step 7303" in migration

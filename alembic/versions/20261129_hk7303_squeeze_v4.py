@@ -1,7 +1,7 @@
 """Move the Upbit squeeze protocol to manifest v4: activation by 2026-12-01, end 2027-02-01.
 
 Revision ID: 20261129_hk7303_squeeze_v4
-Revises: 20261129_hk7266_squeeze_timing
+Revises: 20261129_hk7288_short_credit
 Create Date: 2026-11-29
 
 Manifest v3 required activation by 2026-11-29T00:00:00Z and ended the window at
@@ -26,7 +26,7 @@ from collections.abc import Sequence
 from alembic import op
 
 revision: str = "20261129_hk7303_squeeze_v4"
-down_revision: str | Sequence[str] | None = "20261129_hk7266_squeeze_timing"
+down_revision: str | Sequence[str] | None = "20261129_hk7288_short_credit"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
