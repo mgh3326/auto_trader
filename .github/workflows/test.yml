@@ -593,8 +593,10 @@ jobs:
       if: ${{ needs.change-classifier.outputs.check_manifests == 'true' }}
       run: |
         set -euo pipefail
+        # Keep pytest collection errors visible in Actions logs; pipefail still
+        # makes a collection error fail this required check.
         uv run pytest tests/ --collect-only -q --no-cov -m "not live" \
-          2>/dev/null | grep '^tests/.*::' | LC_ALL=C sort \
+          | grep '^tests/.*::' | LC_ALL=C sort \
           > authoritative-collected-nodes.txt
         test -s authoritative-collected-nodes.txt
 
