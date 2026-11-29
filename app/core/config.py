@@ -703,6 +703,10 @@ class Settings(BaseSettings):
     upbit_access_key: str
     upbit_secret_key: str
 
+    # Bithumb research collectors use optional read-only credentials.
+    bithumb_api_key: SecretStr = SecretStr("")
+    bithumb_api_secret: SecretStr = SecretStr("")
+
     # Finnhub API (optional - for news and fundamentals)
     finnhub_api_key: str | None = None
 

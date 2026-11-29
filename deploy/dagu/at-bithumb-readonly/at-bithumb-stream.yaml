@@ -1,0 +1,10 @@
+# Manual Dagu copy. This file is not registered by the repository.
+description: "Bithumb stream research observations"
+max_active_runs: 1
+worker_selector:
+  host: pi
+steps:
+  - name: collect
+    script: |
+      docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.collect_bithumb stream --commit
+    timeout_sec: 300
