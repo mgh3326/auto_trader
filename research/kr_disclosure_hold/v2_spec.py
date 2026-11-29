@@ -49,8 +49,8 @@ PRIMARY_HORIZON = 4  # reported first; each horizon is its own verdict
 COST_LEVELS = (Decimal("0"), Decimal("0.002"), Decimal("0.004"))
 PRIMARY_COST = Decimal("0.004")
 
-# Verdict thresholds (pre-registered; the v1 unknown-share limit is dropped in v2 because
-# availability is provable for every row in the hold window, see PREREG_V2.md).
+# Verdict thresholds (pre-registered; unresolved issuer dates are excluded from coverage,
+# so covered candidates have symbol-attributed receipts only, see PREREG_V2.md).
 MIN_FILLED_TRADES = 30
 MIN_SKIPPED_TRADES = 10
 
