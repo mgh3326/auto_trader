@@ -166,6 +166,7 @@ tests/scripts/test_seed_execution_ledger_opening_lots_cli.py
 tests/scripts/test_spot_smoke_report.py
 tests/scripts/test_toss_fill_reconcile_poller.py
 tests/scripts/test_upbit_exec_candidates_cli.py
+tests/scripts/test_upbit_funding_buy.py
 tests/services/account_value/test_broker_views.py
 tests/services/account_value/test_readers.py
 tests/services/account_value/test_retro_scoreboard.py
