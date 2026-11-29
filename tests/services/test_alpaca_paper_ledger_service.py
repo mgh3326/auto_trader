@@ -1607,6 +1607,8 @@ async def test_orb_no_order_release_guards_identity_state_and_positive_fills():
     assert "filled_qty IS NULL OR" in conditions and "filled_qty = " in conditions
     params = stmt.compile().params
     assert params["filled_qty"] == 0 and params["order_status"] == "rejected"
+    assert "submitted_at" not in params
+    assert "terminalized_at" in str(stmt).split(" WHERE ", 1)[0]
 
 
 @pytest.mark.unit

@@ -164,7 +164,19 @@ class Ledger:
                 "source_buy_client_order_id": kwargs["source_client_order_id"],
             }
         self.events.append("reserve")
+        reserved = sum(getattr(row, "requested_qty", 0) for row in self.competing)
+        if kwargs["requested_qty"] > min(
+            kwargs["position_qty"] - reserved, kwargs["position_available"]
+        ):
+            return SimpleNamespace(won=False, row=None)
         return await self.claim_submit(client_order_id, preview_payload)
+
+    async def record_status(self, client_order_id, order, **kwargs):
+        self.events.append(("staged", kwargs["commit"]))
+        self.competing = [
+            row for row in self.competing if row.client_order_id != client_order_id
+        ]
+        return SimpleNamespace(applied=True)
 
     async def bind_orb_submit(self, client_order_id, *, broker_order_id, submitted_at):
         row = self.rows[client_order_id]
@@ -201,7 +213,7 @@ async def session():
     yield None
 
 
-async def simulate(variant, clock, minute, orders=None, report=None):
+async def simulate(variant, clock, minute, orders=None, report=None, save=lambda: None):
     if report is None:
         report = {}
     rule = AsyncMock(return_value=True)
@@ -218,7 +230,7 @@ async def simulate(variant, clock, minute, orders=None, report=None):
             "backtest_feed": "sip",
             "variant_sha256": sha256(VARIANT_FILE.read_bytes()).hexdigest(),
         },
-        lambda: None,
+        save,
         clock=clock,
         sleep=clock.sleep,
     )
@@ -753,7 +765,61 @@ async def test_unreflected_competing_sell_fill_blocks_exit(variant, ledger):
         time_in_force="day",
         status="filled",
         filled_qty=Decimal(2),
+        filled_avg_price=Decimal(100),
     )
     report = await simulate(variant, clock, 28, orders_for(broker, clock))
     assert [request.side for _, request in broker.sent] == ["buy"]
     assert report["exit"]["status"] == "position_unverified"
+
+
+@pytest.mark.asyncio
+async def test_reflected_competing_fill_releases_reservation_before_exit(
+    variant, ledger
+):
+    clock = Clock()
+    broker = SimulatedPaper(clock)
+    competing_id = "rob73-competing"
+    ledger.competing.append(
+        SimpleNamespace(
+            client_order_id=competing_id,
+            requested_qty=Decimal(3),
+            broker_order_id=BROKER_ID,
+            position_snapshot={
+                "snapshot_kind": "sell_claim_baseline",
+                "qty": "5",
+                "qty_available": "5",
+            },
+        )
+    )
+    broker.orders[competing_id] = Order(
+        id=BROKER_ID,
+        client_order_id=competing_id,
+        symbol="QQQ",
+        side="sell",
+        type="market",
+        time_in_force="day",
+        status="filled",
+        filled_qty=Decimal(3),
+        filled_avg_price=Decimal(100),
+    )
+    await simulate(variant, clock, 28, orders_for(broker, clock))
+    assert [request.side for _, request in broker.sent] == ["buy", "sell"]
+    assert ledger.events[-2:] == [("staged", False), "reserve"]
+
+
+@pytest.mark.asyncio
+async def test_pre_send_report_failure_releases_claim_without_posting(variant, ledger):
+    clock = Clock()
+    broker = SimulatedPaper(clock)
+    report = {}
+
+    def save():
+        if report.get("exit", {}).get("status") == "sending":
+            raise OSError("disk full before POST")
+
+    with pytest.raises(OSError, match="disk full"):
+        await simulate(variant, clock, 28, orders_for(broker, clock), report, save)
+    assert [request.side for _, request in broker.sent] == ["buy"]
+    row = ledger.rows[EXIT_ID]
+    assert row.lifecycle_state == "anomaly" and row.filled_qty == 0
+    assert row.error_summary == "orb_pre_send_report_failed"

@@ -47,6 +47,18 @@ from app.services.alpaca_paper_crypto_fee_evidence import (
 from app.services.orb_paper_order_ids import ORB_ORDER_ID_PATTERN, orb_client_order_id
 
 # ---------------------------------------------------------------------------
+OrbNoOrderReason = Literal[
+    "orb_send_window_elapsed",
+    "orb_broker_validation_rejected",
+    "orb_pre_send_report_failed",
+]
+ORB_NO_ORDER_REASONS = (
+    "orb_send_window_elapsed",
+    "orb_broker_validation_rejected",
+    "orb_pre_send_report_failed",
+)
+
+
 # ROB-90 canonical lifecycle state constants
 # ---------------------------------------------------------------------------
 LIFECYCLE_PLANNED = "planned"
@@ -434,7 +446,8 @@ def is_inflight_execution(row: Any) -> bool:
     if str(_get_attr(row, "record_kind") or "") != RECORD_KIND_EXECUTION:
         return False
     return (
-        _get_attr(row, "submitted_at") is None
+        _get_attr(row, "error_summary") not in ORB_NO_ORDER_REASONS
+        and _get_attr(row, "submitted_at") is None
         and _get_attr(row, "broker_order_id") is None
     )
 
@@ -1416,9 +1429,7 @@ class AlpacaPaperLedgerService:
                 ),
                 or_(
                     order.error_summary.is_(None),
-                    order.error_summary.not_in(
-                        ("orb_send_window_elapsed", "orb_broker_validation_rejected")
-                    ),
+                    order.error_summary.not_in(ORB_NO_ORDER_REASONS),
                 ),
             )
             .values(
@@ -1433,7 +1444,7 @@ class AlpacaPaperLedgerService:
         self,
         client_order_id: str,
         *,
-        reason: Literal["orb_send_window_elapsed", "orb_broker_validation_rejected"],
+        reason: OrbNoOrderReason,
     ) -> bool:
         """Release a proven no-order claim atomically while it still has no broker evidence."""
         if self._account_mode != ALPACA_PAPER_ACCOUNT_MODE or not re.fullmatch(
@@ -1458,7 +1469,6 @@ class AlpacaPaperLedgerService:
                 lifecycle_state=LIFECYCLE_ANOMALY,
                 order_status="rejected",
                 filled_qty=Decimal(0),
-                submitted_at=datetime.now(UTC),
                 terminalized_at=_terminal_transition_timestamp(LIFECYCLE_ANOMALY),
                 error_summary=reason,
             )
@@ -1966,6 +1976,7 @@ class AlpacaPaperLedgerService:
         commit: bool = True,
         lifecycle_state_override: str | None = None,
         return_write_result: bool = False,
+        expected_broker_order_id: str | None = None,
     ) -> AlpacaPaperOrderLedger | StatusWriteResult:
         """Update lifecycle state from a status-check response."""
         if lifecycle_state_override not in {None, LIFECYCLE_SUBMITTED}:
@@ -2026,6 +2037,14 @@ class AlpacaPaperLedgerService:
                 RECONCILE_IMMUTABLE_LIFECYCLE_STATES
             )
         ]
+        if expected_broker_order_id is not None:
+            guard_predicates.append(
+                AlpacaPaperOrderLedger.broker_order_id == expected_broker_order_id
+            )
+            if re.fullmatch(ORB_ORDER_ID_PATTERN, client_order_id):
+                guard_predicates.append(
+                    AlpacaPaperOrderLedger.lifecycle_state == LIFECYCLE_SUBMITTED
+                )
         if filled_qty is not None:
             # Cumulative fills are monotonic at the broker. Under concurrent
             # partial-fill reconciles, a stale lower reading must not overwrite a

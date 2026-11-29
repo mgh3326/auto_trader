@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Any
+from uuid import UUID
 
 from app.services.alpaca_paper_ledger_service import (
     KNOWN_TERMINAL_BROKER_STATUSES,
@@ -22,6 +24,7 @@ from app.services.brokers.kis.mock_scalping_exec.fill_evidence import (
     FillVerdict,
     classify_fill_evidence,
 )
+from app.services.orb_paper_order_ids import ORB_ORDER_ID_PATTERN
 
 # Alpaca's FILL activity feed is account-wide and page-capped, so one read can
 # omit fills belonging to an older order. Walk pages forward, bounded.
@@ -101,10 +104,11 @@ def resolve_transition(
     broker_status: Any,
     filled_qty: Decimal,
     has_cancel_evidence: bool = False,
+    preserve_terminal_partial: bool = False,
 ) -> ReconcileTransition:
     """Resolve the ledger status payload and lifecycle state from one evidence set."""
     status = str(broker_status or "").strip().lower()
-    if verdict is FillVerdict.PARTIAL:
+    if verdict is FillVerdict.PARTIAL and not preserve_terminal_partial:
         # The broker may report ``filled`` while the evidence only proves a
         # partial cumulative quantity. Never promote past the evidence.
         status = "partially_filled"
@@ -310,16 +314,38 @@ class AlpacaPaperReconcileService:
         if order is None:
             return manual_review("broker_order_not_found")
 
+        orb = re.fullmatch(ORB_ORDER_ID_PATTERN, row.client_order_id)
+        broker_id = None
+        if orb:
+            symbol, leg = orb.groups()
+            side = "buy" if leg == "entry" else "sell"
+            try:
+                broker_id = str(UUID(order.id))
+            except (ValueError, TypeError, AttributeError):
+                return manual_review("orb_order_identity_mismatch")
+            if (
+                getattr(row, "account_mode", None) != "alpaca_paper"
+                or (row.execution_symbol, getattr(row, "side", None)) != (symbol, side)
+                or (order.client_order_id, order.symbol, order.side)
+                != (row.client_order_id, symbol, side)
+                or getattr(row, "broker_order_id", None) not in (None, broker_id)
+            ):
+                return manual_review("orb_order_identity_mismatch")
+
         broker_status = str(getattr(order, "status", "") or "").strip().lower()
         cumulative = _decimal(getattr(order, "filled_qty", None))
         broker_avg = _decimal(getattr(order, "filled_avg_price", None))
+
+        terminal_partial = bool(
+            orb and broker_status in {"canceled", "expired", "rejected"}
+        )
 
         # A terminal filled status must be backed by the complete activity set,
         # even when the order payload already carries qty/average fields.
         needs_fills = (
             broker_status == "filled"
             or cumulative is None
-            or (cumulative > 0 and broker_avg is None)
+            or (cumulative > 0 and (broker_avg is None or terminal_partial))
         )
         fills: list[Any] = []
         if needs_fills:
@@ -372,6 +398,7 @@ class AlpacaPaperReconcileService:
                     avg_price=None,
                     dry_run=dry_run,
                     result=result,
+                    expected_broker_order_id=broker_id,
                 )
             result.update(action="noop_pending")
             return result
@@ -383,7 +410,7 @@ class AlpacaPaperReconcileService:
             avg_price=str(evidence.avg_price),
             delta_qty=str(broker_qty - already),
         )
-        if broker_qty <= already:
+        if broker_qty < already or (broker_qty == already and not terminal_partial):
             result.update(
                 action="noop_already_booked",
                 transition_depth=getattr(row, "lifecycle_state", "none"),
@@ -394,6 +421,7 @@ class AlpacaPaperReconcileService:
             verdict=evidence.verdict,
             broker_status=broker_status,
             filled_qty=broker_qty,
+            preserve_terminal_partial=terminal_partial,
             has_cancel_evidence=(
                 getattr(row, "cancel_status", None) is not None
                 or getattr(row, "canceled_at", None) is not None
@@ -408,6 +436,7 @@ class AlpacaPaperReconcileService:
             avg_price=evidence.avg_price,
             dry_run=dry_run,
             result=result,
+            expected_broker_order_id=broker_id,
         )
 
     async def _book_transition(
@@ -421,6 +450,7 @@ class AlpacaPaperReconcileService:
         avg_price: Decimal | None,
         dry_run: bool,
         result: dict[str, Any],
+        expected_broker_order_id: str | None = None,
     ) -> dict[str, Any]:
         """Persist ``transition`` (or plan it, for dry-run) and report the outcome.
 
@@ -434,6 +464,20 @@ class AlpacaPaperReconcileService:
             result["action"] = transition.action(dry_run=True)
             return result
 
+        binding = {}
+        if expected_broker_order_id is not None:
+            if not await self._ledger.bind_orb_submit(
+                row.client_order_id,
+                broker_order_id=expected_broker_order_id,
+                submitted_at=order.submitted_at,
+            ):
+                result.update(
+                    action="noop_requires_manual_review",
+                    requires_manual_review=True,
+                    reason="orb_order_identity_mismatch",
+                )
+                return result
+            binding["expected_broker_order_id"] = expected_broker_order_id
         status_write = await self._ledger.record_status(
             row.client_order_id,
             {
@@ -450,6 +494,7 @@ class AlpacaPaperReconcileService:
                 )
             },
             return_write_result=True,
+            **binding,
         )
         if isinstance(status_write, StatusWriteResult):
             write_applied = status_write.applied

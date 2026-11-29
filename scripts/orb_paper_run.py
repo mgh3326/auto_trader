@@ -23,6 +23,7 @@ from app.services.brokers.alpaca.exceptions import (
     AlpacaPaperRequestError,
 )
 from app.services.orb_paper_order_ids import (
+    ORB_ORDER_ID_PATTERN,
     ORB_SYMBOLS,
     OrbLeg,
     orb_client_order_id,
@@ -271,7 +272,10 @@ class PaperOrders:
         return order
 
     async def existing(self, report: dict) -> bool:
-        from app.services.alpaca_paper_ledger_service import AlpacaPaperLedgerService
+        from app.services.alpaca_paper_ledger_service import (
+            ORB_NO_ORDER_REASONS,
+            AlpacaPaperLedgerService,
+        )
 
         async with self.sessions() as db:
             row = await AlpacaPaperLedgerService(db).get_by_client_order_id(
@@ -280,10 +284,7 @@ class PaperOrders:
             if row is None:
                 return False
             report["ledger_row_id"] = row.id
-            if getattr(row, "error_summary", None) in {
-                "orb_send_window_elapsed",
-                "orb_broker_validation_rejected",
-            }:
+            if getattr(row, "error_summary", None) in ORB_NO_ORDER_REASONS:
                 report["no_order_proven"] = True
                 _pending(
                     report,
@@ -347,6 +348,7 @@ class PaperOrders:
         async with self.sessions() as db:
             ledger = AlpacaPaperLedgerService(db)
             position = None
+            filled_sells = []
             source_id = orb_client_order_id(start.date(), symbol, "entry")
             if leg == "exit":
                 if (
@@ -370,7 +372,6 @@ class PaperOrders:
                     execution_symbol=symbol,
                     for_update=True,
                 )
-                filled_sells = []
                 for row in competing:
                     if row.client_order_id == cid:
                         report["ledger_row_id"] = row.id
@@ -385,8 +386,16 @@ class PaperOrders:
                     if (
                         observed is not None
                         and observed.status == "filled"
+                        and observed.filled_avg_price is not None
+                        and observed.filled_avg_price.is_finite()
+                        and observed.filled_avg_price > 0
                         and (observed.client_order_id, observed.symbol, observed.side)
                         == (row.client_order_id, symbol, "sell")
+                        and getattr(row, "broker_order_id", None) in (None, observed.id)
+                        and (
+                            not re.fullmatch(ORB_ORDER_ID_PATTERN, row.client_order_id)
+                            or getattr(row, "broker_order_id", None) == observed.id
+                        )
                     ):
                         filled_sells.append((row, observed.model_dump(mode="json")))
                 position = await self.broker.get_position(symbol)
@@ -439,6 +448,21 @@ class PaperOrders:
                     and source_order is not None
                     and qty is not None
                 )
+                for row, observed in filled_sells:
+                    written = await ledger.record_status(
+                        row.client_order_id,
+                        observed,
+                        commit=False,
+                        return_write_result=True,
+                        expected_broker_order_id=getattr(row, "broker_order_id", None),
+                    )
+                    if not written.applied:
+                        _pending(
+                            report,
+                            "position_unverified",
+                            "Reconcile the competing sell before recovering the ORB exit.",
+                        )
+                        return None
                 claim = await ledger.reserve_sell_and_claim(
                     **claim_fields,
                     requested_qty=qty,
@@ -474,7 +498,13 @@ class PaperOrders:
                 client_order_id=cid,
             )
             report.update(status="sending", send_attempt_observed_at=self.clock())
-            save()
+            try:
+                save()
+            except OSError:
+                report["no_order_proven"] = await ledger.reject_unbound_orb_submit(
+                    cid, reason="orb_pre_send_report_failed"
+                )
+                raise
             sent_at = self.clock()
             if (
                 not start <= sent_at < deadline
@@ -574,7 +604,17 @@ class PaperOrders:
                     and report.get("broker_filled_qty") is not None
                     and row.filled_qty == report["broker_filled_qty"]
                     and row.lifecycle_state
-                    in {"filled", "canceled", "final_reconciled", "position_reconciled"}
+                    in {
+                        "filled",
+                        "canceled",
+                        "final_reconciled",
+                        "position_reconciled",
+                        "anomaly",
+                    }
+                    and not any(
+                        item.get("requires_manual_review")
+                        for item in result["reconciled"]
+                    )
                 ):
                     report.pop("reconcile_error", None)
                     report.pop("reconcile_status", None)
