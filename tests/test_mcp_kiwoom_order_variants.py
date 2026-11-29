@@ -189,6 +189,9 @@ class FakeKiwoomPlaceRecorder:
         self.stakes: list[Any] = []
         self.stakes_error: Exception | None = None
         self.stake_reads: list[dict[str, Any]] = []
+        self.sleeve_sends: list[dict[str, Any]] = []
+        self.sleeve_send_error: Exception | None = None
+        self.reservation_lookup_error: Exception | None = None
 
     @contextlib.asynccontextmanager
     async def account_exclusive(self):
@@ -200,6 +203,17 @@ class FakeKiwoomPlaceRecorder:
                 yield
             finally:
                 self.lock_events.append("unlock")
+
+    async def record_sleeve_send(self, **kwargs: Any) -> None:
+        self.events.append("sleeve_send")
+        if self.sleeve_send_error is not None:
+            raise self.sleeve_send_error
+        self.sleeve_sends.append(kwargs)
+
+    async def has_reservation(self, idempotency_key: str) -> bool:
+        if self.reservation_lookup_error is not None:
+            raise self.reservation_lookup_error
+        return idempotency_key in self.reserved
 
     async def load_shared_account_stakes(
         self, *, symbol: str, exclude_rung_id: int | None

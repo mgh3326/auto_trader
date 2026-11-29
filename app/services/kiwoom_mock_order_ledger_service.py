@@ -18,9 +18,11 @@ Scope is ``place`` only. Modify/cancel rows belong to a later ticket.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
+import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -60,6 +62,7 @@ __all__ = (
     "KiwoomMockTransitionRefused",
     "LedgerReceipt",
     "journaled_progress",
+    "place_outcomes_for_idempotency_keys",
     "place_rows_by_ids",
     "unmatched_sell_since",
     "RESERVATION_ACCOUNT_SCOPE",
@@ -247,6 +250,29 @@ async def place_rows_for_idempotency_keys(
         KiwoomMockOrderLedger.trading_day,
         KiwoomMockOrderLedger.account_mode,
         KiwoomMockOrderLedger.operation_kind,
+    ).where(
+        KiwoomMockOrderLedger.broker == "kiwoom",
+        KiwoomMockOrderLedger.account_mode == account_mode,
+        KiwoomMockOrderLedger.operation_kind == "place",
+        KiwoomMockOrderLedger.idempotency_key.in_(idempotency_keys),
+    )
+    return list((await session.execute(stmt)).all())
+
+
+async def place_outcomes_for_idempotency_keys(
+    session: AsyncSession, *, account_mode: str, idempotency_keys: list[str]
+) -> list[Any]:
+    """Read-only (hk 5421): status and filled quantity of place rows by key.
+
+    The shared-account check reads a sleeve order's outcome from its own place
+    row, which the reconciler keeps current, instead of from the proposal rung.
+    """
+    if not idempotency_keys:
+        return []
+    stmt = select(
+        KiwoomMockOrderLedger.idempotency_key,
+        KiwoomMockOrderLedger.status,
+        KiwoomMockOrderLedger.filled_qty,
     ).where(
         KiwoomMockOrderLedger.broker == "kiwoom",
         KiwoomMockOrderLedger.account_mode == account_mode,
@@ -1292,7 +1318,10 @@ class SendReservation:
 
 
 #: hk 5421: how long a place waits for another place on the same account.
-ACCOUNT_LOCK_TIMEOUT: Final = "30s"
+ACCOUNT_LOCK_WAIT_SECONDS: Final = 30.0
+#: First and largest pause between two lock attempts.
+ACCOUNT_LOCK_POLL_START_SECONDS: Final = 0.05
+ACCOUNT_LOCK_POLL_MAX_SECONDS: Final = 0.5
 
 
 class AccountLockUnavailable(Exception):
@@ -1359,34 +1388,61 @@ class KiwoomMockPlaceRecorder:
 
         Several strategies share one mock account, so its cash and holdings are
         shared state. A confirmed place holds this lock from the account read
-        (preflight) through the reservation, the POST and the ledger row, so the
-        next place on the same account reads cash and holdings that already
-        include this order. Everything before it (attribution, the signal row)
-        runs unserialized.
+        (preflight) through the reservation, the sleeve send record, the POST
+        and the ledger row, so the next place on the same account reads cash,
+        holdings and sends that already include this order. Everything before it
+        (attribution, the signal row) runs unserialized.
 
-        A transaction-level advisory lock on its own session: it is released
-        when the session ends, also when the process dies. The wait is bounded
-        by ``lock_timeout``; not acquiring raises :class:`AccountLockUnavailable`
-        before anything is sent. Ending the session never raises: the order
-        may already be at the broker, and an error here must not hide that.
+        A transaction-level advisory lock on its own session, released when the
+        session ends (also when the process dies). A waiter does not hold a
+        pooled connection while it waits: it tries ``pg_try_advisory_xact_lock``
+        on a short session, gives the connection back and retries with backoff,
+        so a burst of waiters cannot take the pool from the holder's own reads
+        and writes. Not acquiring it within ``ACCOUNT_LOCK_WAIT_SECONDS`` raises
+        :class:`AccountLockUnavailable` before anything is sent. Ending the
+        session never raises: the order may already be at the broker.
         """
         from app.services.strategy_sleeves.shared_account import (
-            acquire_shared_account_lock,
+            try_shared_account_lock,
         )
 
         key = account_lock_key(self._account_mode)
+        deadline = time.monotonic() + ACCOUNT_LOCK_WAIT_SECONDS
+        pause = ACCOUNT_LOCK_POLL_START_SECONDS
+        while True:
+            async with self._session_factory() as db:
+                try:
+                    acquired = await try_shared_account_lock(db, key=key)
+                except Exception as exc:  # noqa: BLE001 - no lock, no send
+                    await _quiet_rollback(db)
+                    raise AccountLockUnavailable(type(exc).__name__) from None
+                if acquired:
+                    try:
+                        yield
+                    finally:
+                        await _quiet_rollback(db)
+                    return
+                await _quiet_rollback(db)
+            if time.monotonic() >= deadline:
+                raise AccountLockUnavailable("LockWaitTimeout")
+            await asyncio.sleep(pause)
+            pause = min(pause * 2, ACCOUNT_LOCK_POLL_MAX_SECONDS)
+
+    async def record_sleeve_send(self, **kwargs: Any) -> None:
+        """Commit the sleeve send record before the POST (hk 5421)."""
+        from app.services.strategy_sleeves.shared_account import record_sleeve_send
+
         async with self._session_factory() as db:
-            try:
-                await acquire_shared_account_lock(
-                    db, key=key, timeout=ACCOUNT_LOCK_TIMEOUT
-                )
-            except Exception as exc:  # noqa: BLE001 - no lock, no send
-                await _quiet_rollback(db)
-                raise AccountLockUnavailable(type(exc).__name__) from None
-            try:
-                yield
-            finally:
-                await _quiet_rollback(db)
+            await record_sleeve_send(db, account_mode=self._account_mode, **kwargs)
+            await db.commit()
+
+    async def has_reservation(self, idempotency_key: str) -> bool:
+        """Whether ``idempotency_key`` still holds a send reservation (read)."""
+        async with self._session_factory() as db:
+            found = await OrderSendIntentService(db).existing_keys(
+                account_scope=self._scope, idempotency_keys=[idempotency_key]
+            )
+        return idempotency_key in found
 
     async def load_shared_account_stakes(
         self, *, symbol: str, exclude_rung_id: int | None

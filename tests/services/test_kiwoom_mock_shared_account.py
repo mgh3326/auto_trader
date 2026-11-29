@@ -474,3 +474,239 @@ async def test_the_kr_proposal_adapter_forwards_the_sleeve_and_rejects_the_refus
     assert seen["sleeve_id"] == 2 and seen["sleeve_rung_id"] == 21
     assert adapted["success"] is False
     assert adapted["error"] == "exit_exceeds_sleeve_quantity"
+
+
+# --- review round 1 -----------------------------------------------------------------
+
+
+async def test_a_sleeve_send_is_recorded_after_the_reservation_and_before_the_post() -> (
+    None
+):
+    """r4730918300: the next order counts this one before the approval commits."""
+    broker = FakeBroker(cash=10_000)
+    recorder = FakeKiwoomPlaceRecorder()
+    recorder.stakes = [_stake(1, "0")]
+    events: list[str] = []
+    order_client = broker.order_client_cls()
+
+    class _Recording(order_client):  # type: ignore[misc, valid-type]
+        async def _post(self, side: str, **kwargs: Any) -> dict[str, Any]:
+            events.extend(recorder.events)
+            return await super()._post(side, **kwargs)
+
+    deps = dataclasses.replace(
+        _deps(broker, recorder, FakeKiwoomSignalRecorder()),
+        order_client_cls=_Recording,
+    )
+
+    response = await _place(
+        deps, side="buy", quantity=2, price=1000, sleeve_id=1, sleeve_rung_id=12
+    )
+
+    assert response["success"] is True, response
+    assert events == ["reserve", "sleeve_send"]
+    [send] = recorder.sleeve_sends
+    assert send["sleeve_id"] == 1 and send["rung_id"] == 12
+    assert send["client_order_id"] == response["client_order_id"]
+    assert (send["side"], send["quantity"], send["price"]) == ("buy", D(2), D(1000))
+
+
+async def test_an_unrecorded_sleeve_send_is_not_sent_and_frees_its_key() -> None:
+    broker = FakeBroker(cash=10_000)
+    recorder = FakeKiwoomPlaceRecorder()
+    recorder.stakes = [_stake(1, "0")]
+    recorder.sleeve_send_error = RuntimeError("synthetic outage")
+    signal = FakeKiwoomSignalRecorder()
+
+    response = await _place(
+        _deps(broker, recorder, signal),
+        side="buy",
+        quantity=1,
+        sleeve_id=1,
+        sleeve_rung_id=12,
+    )
+
+    _assert_not_sent(response, "sleeve_send_unrecorded")
+    assert response["reservation_released"] is True
+    assert recorder.reserved == {}
+    assert broker.posts == []
+    assert "signal_not_sent:shared_account_refused" in signal.events
+
+
+async def test_two_sleeves_placing_the_same_order_the_same_day_get_two_keys() -> None:
+    """r4730919541: rung 0 of two proposals no longer shares a send key."""
+    broker = FakeBroker(cash=10_000)
+    recorder = FakeKiwoomPlaceRecorder()
+    recorder.stakes = [_stake(1, "0"), _stake(2, "0")]
+    deps = _deps(broker, recorder, FakeKiwoomSignalRecorder())
+
+    first = await _place(
+        deps, side="buy", quantity=1, rung=0, sleeve_id=1, sleeve_rung_id=11
+    )
+    second = await _place(
+        deps, side="buy", quantity=1, rung=0, sleeve_id=2, sleeve_rung_id=21
+    )
+
+    assert first["success"] is True and second["success"] is True
+    assert first["client_order_id"] != second["client_order_id"]
+    assert first["correlation_id"] != second["correlation_id"]
+    assert len(broker.posts) == 2
+
+
+async def test_a_rung_already_sent_under_its_legacy_key_is_not_sent_again() -> None:
+    """r4730919541: replay continuity with keys made before the sleeve rung id."""
+    from app.services.kiwoom_mock_order_ledger_service import (
+        build_client_order_id,
+        kr_trading_day,
+    )
+
+    broker = FakeBroker(cash=10_000)
+    recorder = FakeKiwoomPlaceRecorder()
+    recorder.stakes = [_stake(1, "0")]
+    legacy = build_client_order_id(
+        symbol="005930",
+        side="buy",
+        quantity=1,
+        price=1000,
+        exchange="KRX",
+        trading_day=kr_trading_day(FROZEN_NOW),
+        rung=0,
+    )
+    recorder.reserved[legacy] = 99
+
+    response = await _place(
+        _deps(broker, recorder, FakeKiwoomSignalRecorder()),
+        side="buy",
+        quantity=1,
+        rung=0,
+        sleeve_id=1,
+        sleeve_rung_id=11,
+    )
+
+    assert response["error"] == "kiwoom_mock_duplicate_order_intent"
+    assert response["client_order_id"] == legacy
+    assert response["reconcile_required"] is True
+    assert broker.posts == []
+
+
+async def test_a_us_sleeve_buy_is_refused_before_anything_is_sent() -> None:
+    """r4730918303: a US sleeve could never prove a holding to sell."""
+    recorder = FakeKiwoomPlaceRecorder()
+    recorder.stakes = [_stake(7, "0")]
+    posts: list[Any] = []
+
+    class _OrderClient:
+        def __init__(self, _client: Any) -> None:
+            del _client
+
+        async def place_buy_order(self, **kwargs: Any) -> dict[str, Any]:
+            posts.append(kwargs)
+            return {"return_code": 0, "ord_no": "000000001"}
+
+    async def _preflight(**_kwargs: Any) -> UsPlacePreflight:
+        return UsPlacePreflight(ok=True, stex_tp="ND")
+
+    deps = KiwoomMockUsPlaceDeps(
+        new_client=lambda: object(),
+        order_client_cls=_OrderClient,
+        preflight=_preflight,
+        place_recorder=lambda: recorder,
+        signal_recorder=FakeKiwoomSignalRecorder,
+        utc_now=lambda: FROZEN_NOW,
+        finalize=lambda base, _broker: base,
+    )
+
+    response = await place_kiwoom_mock_us_order(
+        symbol="NVDA",
+        side="buy",
+        quantity=1,
+        price=D("100"),
+        dry_run=False,
+        strategy="sleeve-us",
+        sleeve_id=7,
+        sleeve_rung_id=70,
+        deps=deps,
+    )
+
+    _assert_not_sent(response, "sleeve_exit_unsupported")
+    assert posts == []
+
+
+class _LockSession:
+    """A session whose try-lock answers from a script; counts open sessions."""
+
+    def __init__(self, pool: _LockPool) -> None:
+        self.pool = pool
+
+    async def __aenter__(self) -> _LockSession:
+        self.pool.open += 1
+        self.pool.max_open = max(self.pool.max_open, self.pool.open)
+        return self
+
+    async def __aexit__(self, *_exc: Any) -> None:
+        self.pool.open -= 1
+
+    async def scalar(self, *_args: Any, **_kwargs: Any) -> bool:
+        self.pool.attempts += 1
+        return self.pool.answers.pop(0)
+
+    async def rollback(self) -> None:
+        return None
+
+
+class _LockPool:
+    def __init__(self, answers: list[bool]) -> None:
+        self.answers = answers
+        self.open = 0
+        self.max_open = 0
+        self.attempts = 0
+
+    def __call__(self) -> _LockSession:
+        return _LockSession(self)
+
+
+async def test_a_waiting_place_gives_its_connection_back_between_attempts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """r4730918302: waiters do not hold pooled connections while they wait."""
+    from app.services import kiwoom_mock_order_ledger_service as ledger
+
+    pool = _LockPool([False, False, True])
+    sleeps: list[float] = []
+    open_while_sleeping: list[int] = []
+
+    async def _sleep(pause: float) -> None:
+        sleeps.append(pause)
+        open_while_sleeping.append(pool.open)
+
+    monkeypatch.setattr(ledger.asyncio, "sleep", _sleep)
+    recorder = ledger.KiwoomMockPlaceRecorder(pool)
+
+    async with recorder.account_exclusive():
+        assert pool.open == 1  # the holder keeps exactly its own session
+    assert pool.attempts == 3
+    assert open_while_sleeping == [0, 0]
+    assert sleeps == [0.05, 0.1]
+    assert pool.open == 0 and pool.max_open == 1
+
+
+async def test_a_lock_not_taken_in_time_refuses_without_holding_a_connection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services import kiwoom_mock_order_ledger_service as ledger
+
+    pool = _LockPool([False] * 1000)
+    clock = iter(range(0, 1000, 10))
+
+    async def _sleep(_pause: float) -> None:
+        return None
+
+    monkeypatch.setattr(ledger.asyncio, "sleep", _sleep)
+    monkeypatch.setattr(ledger.time, "monotonic", lambda: float(next(clock)))
+    recorder = ledger.KiwoomMockPlaceRecorder(pool)
+
+    with pytest.raises(AccountLockUnavailable) as raised:
+        async with recorder.account_exclusive():
+            raise AssertionError("must not run without the lock")
+    assert raised.value.cause_type == "LockWaitTimeout"
+    assert pool.open == 0

@@ -2688,7 +2688,7 @@ _DDL_STATEMENTS = _DDL_STATEMENTS + _sleeve_kiwoom_ddl()
 
 
 def _sleeve_kiwoom_us_ddl() -> tuple[str, ...]:
-    """hk 5421 CHECK DDL, read from the production migration (one source)."""
+    """hk 5421 CHECK and send-table guard DDL, read from the migration (one source)."""
     import importlib.util
     from pathlib import Path
 
@@ -2700,7 +2700,7 @@ def _sleeve_kiwoom_us_ddl() -> tuple[str, ...]:
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.CHECK_DDL
+    return (*module.CHECK_DDL, *module.GUARD_DDL)
 
 
 _DDL_STATEMENTS = _DDL_STATEMENTS + _sleeve_kiwoom_us_ddl()

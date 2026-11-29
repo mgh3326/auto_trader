@@ -31,14 +31,21 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Collection, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from enum import StrEnum
 
 from sqlalchemy import select, text
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.strategy_sleeves import StrategySleeve
+from app.models.order_proposals import OrderProposal, OrderProposalRung
+from app.models.strategy_sleeves import KiwoomMockSleeveSend, StrategySleeve
+from app.services.kiwoom_mock_order_ledger_service import (
+    account_profile,
+    place_outcomes_for_idempotency_keys,
+)
+from app.services.order_send_intent_service import OrderSendIntentService
 from app.services.strategy_sleeves.book import (
     OPEN_ORDER_STATES,
     SleeveFill,
@@ -67,8 +74,16 @@ class SharedAccountRefusal(StrEnum):
     SYMBOL_OWNED_BY_SLEEVE = "symbol_owned_by_sleeve"
     EXIT_ATTRIBUTION_UNPROVEN = "exit_attribution_unproven"
     EXIT_EXCEEDS_SLEEVE_QUANTITY = "exit_exceeds_sleeve_quantity"
+    SLEEVE_EXIT_UNSUPPORTED = "sleeve_exit_unsupported"
+    SLEEVE_SEND_UNRECORDED = "sleeve_send_unrecorded"
     UNREADABLE = "shared_account_unreadable"
     ACCOUNT_LOCK_UNAVAILABLE = "account_lock_unavailable"
+
+
+#: Accounts where a sleeve may not open a position: its fills are not booked
+#: yet (hk 4754 ``deferred_fill_booking``), so the sleeve could never prove a
+#: holding to sell. Sleeve buys stay refused there until fill booking exists.
+SLEEVE_BUY_UNSUPPORTED: dict[str, str] = {"kiwoom_mock_us": "us_fills_not_booked"}
 
 
 @dataclass(frozen=True)
@@ -82,6 +97,19 @@ class SleeveBinding:
 
     sleeve_id: int
     rung_id: int | None = None
+    #: The proposal-local rung index the send key used before hk 5421.
+    legacy_rung: int | str | None = None
+
+
+def sleeve_rung_discriminator(rung: int | str | None, rung_id: int) -> str:
+    """Send discriminator of a sleeve rung: its index and its own row id.
+
+    The proposal-local index repeats across proposals, so two sleeves placing
+    the same order on the same day would share a send key and a correlation
+    id. The rung's row id is unique, so the key names exactly one rung.
+    """
+    index = "" if rung is None else str(rung)
+    return f"{index}:r{int(rung_id)}"
 
 
 @dataclass(frozen=True)
@@ -178,6 +206,7 @@ def symbol_stake(
 
 def decide_shared_account_order(
     *,
+    account_mode: str,
     side: str,
     quantity: Decimal,
     order_notional: Decimal | None,
@@ -213,6 +242,13 @@ def decide_shared_account_order(
         )
     details = {"sleeve_id": str(own.sleeve_id)}
     if side == "buy":
+        unsupported = SLEEVE_BUY_UNSUPPORTED.get(account_mode)
+        if unsupported is not None:
+            return SharedAccountVerdict(
+                False,
+                SharedAccountRefusal.SLEEVE_EXIT_UNSUPPORTED,
+                {**details, "reason": unsupported},
+            )
         if own.state != "live":
             return SharedAccountVerdict(
                 False,
@@ -276,26 +312,225 @@ def decide_shared_account_order(
     return SharedAccountVerdict(True, None, details)
 
 
-async def acquire_shared_account_lock(
-    session: AsyncSession, *, key: str, timeout: str
-) -> None:
-    """Take the shared-account advisory lock for the rest of the transaction.
-
-    The wait is bounded by ``lock_timeout`` (a literal like ``"30s"``); the
-    caller turns any failure into a refusal before anything is sent.
-    """
-    if not timeout or not timeout[:-1].isdigit() or timeout[-1] not in "sm":
-        raise ValueError(f"invalid lock timeout {timeout!r}")
-    await session.execute(text(f"SET LOCAL lock_timeout = '{timeout}'"))
-    await session.execute(
-        text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
-        {"key": key},
+async def try_shared_account_lock(session: AsyncSession, *, key: str) -> bool:
+    """Try the shared-account advisory lock once; it lasts to transaction end."""
+    return bool(
+        await session.scalar(
+            text("SELECT pg_try_advisory_xact_lock(hashtextextended(:key, 0))"),
+            {"key": key},
+        )
     )
+
+
+async def record_sleeve_send(
+    session: AsyncSession,
+    *,
+    account_mode: str,
+    sleeve_id: int,
+    rung_id: int,
+    client_order_id: str,
+    symbol: str,
+    side: str,
+    quantity: Decimal,
+    price: Decimal | None,
+) -> None:
+    """Insert the sleeve send record; a retry of the same key keeps the first."""
+    await session.execute(
+        pg_insert(KiwoomMockSleeveSend)
+        .values(
+            account_mode=account_mode,
+            sleeve_id=int(sleeve_id),
+            rung_id=int(rung_id),
+            client_order_id=client_order_id,
+            symbol=symbol,
+            side=side,
+            quantity=quantity,
+            price=price,
+        )
+        .on_conflict_do_nothing(index_elements=["client_order_id"])
+    )
+
+
+@dataclass(frozen=True)
+class SendEvidence:
+    """What the account knows about one sleeve order outside the proposal rung."""
+
+    rung_id: int
+    symbol: str
+    side: str
+    quantity: Decimal
+    price: Decimal | None
+    #: Status of the order's own place ledger row, ``None`` when there is none.
+    ledger_status: str | None
+    ledger_filled: Decimal | None
+    #: The send reservation is still held (the order may be at the broker).
+    reserved: bool
+
+
+#: Place-ledger status -> the rung state the sleeve book reads.
+_LEDGER_STATE: dict[str, str] = {
+    "accepted": "resting",
+    "pending": "resting",
+    "partial": "partially_filled",
+    "filled": "filled",
+    "cancelled": "cancelled",
+    "expired": "cancelled",
+    "rejected": "rejected",
+}
+
+
+def order_state_from_evidence(evidence: SendEvidence) -> tuple[str, Decimal | None]:
+    """The state and filled quantity a send's own evidence proves. Pure.
+
+    The place ledger row is what the reconciler keeps current (an expired DAY
+    order is ``expired`` there while its rung may still read ``resting``). No row
+    while the reservation is kept means the outcome is unknown; no row and no
+    reservation means the send was released as provably not sent. Any status
+    that is not a plain lifecycle step (uncertain, replaced, anomaly, manual
+    review) is unknown.
+    """
+    if evidence.ledger_status is None:
+        return ("unverified", None) if evidence.reserved else ("rejected", None)
+    state = _LEDGER_STATE.get(evidence.ledger_status, "unverified")
+    if state == "rejected":
+        return state, None
+    filled = evidence.ledger_filled
+    if state == "cancelled" and filled is None:
+        filled = ZERO
+    return state, filled
+
+
+def apply_send_evidence(
+    orders: Sequence[SleeveOrder], evidence: Sequence[SendEvidence]
+) -> list[SleeveOrder]:
+    """Overlay each send's own evidence on the sleeve's orders. Pure.
+
+    A rung whose state the approval transaction has not committed yet still
+    reads ``pending_approval``; its send evidence wins. A send whose rung is not
+    among the orders at all is added as an order of its own.
+    """
+    by_rung = {item.rung_id: item for item in evidence}
+    result: list[SleeveOrder] = []
+    for order in orders:
+        item = by_rung.pop(order.rung_id, None)
+        if item is None:
+            result.append(order)
+            continue
+        state, filled = order_state_from_evidence(item)
+        result.append(replace(order, state=state, rung_filled_qty=filled))
+    for item in by_rung.values():
+        state, filled = order_state_from_evidence(item)
+        result.append(
+            SleeveOrder(
+                proposal_pk=0,
+                rung_id=item.rung_id,
+                symbol=item.symbol,
+                side=item.side,
+                state=state,
+                quantity=item.quantity,
+                limit_price=item.price,
+                notional=None,
+                rung_filled_qty=filled,
+            )
+        )
+    return result
 
 
 def needs_stakes(*, side: str, binding: SleeveBinding | None) -> bool:
     """Only a sleeve order or an unsleeved sell needs the sleeves read."""
     return binding is not None or side == "sell"
+
+
+def _decimal(value: object) -> Decimal | None:
+    if value is None:
+        return None
+    try:
+        parsed = Decimal(str(value))
+    except ArithmeticError:
+        return None
+    return parsed if parsed.is_finite() else None
+
+
+async def _send_evidence(
+    session: AsyncSession, sleeve: StrategySleeve
+) -> list[SendEvidence]:
+    """Every send of the sleeve known outside its rungs, with its own outcome.
+
+    Two sources name a send's key: the sleeve send record (written before the
+    POST, committed) and the rung's own idempotency key (set once the approval
+    commits). Both are resolved against the sleeve's account only.
+    """
+    sends = (
+        await session.execute(
+            select(KiwoomMockSleeveSend).where(
+                KiwoomMockSleeveSend.sleeve_id == sleeve.id,
+                KiwoomMockSleeveSend.account_mode == sleeve.account_mode,
+            )
+        )
+    ).scalars()
+    by_key: dict[str, tuple[int, str, str, Decimal, Decimal | None]] = {}
+    for send in sends:
+        by_key[send.client_order_id] = (
+            int(send.rung_id),
+            sleeve_symbol(send.symbol, sleeve.market),
+            send.side,
+            Decimal(send.quantity),
+            _decimal(send.price),
+        )
+    rung_rows = await session.execute(
+        select(
+            OrderProposalRung.id,
+            OrderProposalRung.idempotency_key,
+            OrderProposalRung.side,
+            OrderProposalRung.quantity,
+            OrderProposalRung.limit_price,
+            OrderProposal.symbol,
+        )
+        .join(OrderProposal, OrderProposalRung.proposal_pk == OrderProposal.id)
+        .where(
+            OrderProposal.sleeve_id == sleeve.id,
+            OrderProposalRung.idempotency_key.is_not(None),
+        )
+    )
+    for rung_id, key, side, quantity, price, symbol in rung_rows.all():
+        text_key = str(key or "").strip()
+        if text_key and text_key not in by_key:
+            by_key[text_key] = (
+                int(rung_id),
+                sleeve_symbol(symbol, sleeve.market),
+                side,
+                Decimal(quantity),
+                _decimal(price),
+            )
+    if not by_key:
+        return []
+    keys = sorted(by_key)
+    outcomes = {
+        str(row.idempotency_key): (row.status, _decimal(row.filled_qty))
+        for row in await place_outcomes_for_idempotency_keys(
+            session, account_mode=sleeve.account_mode, idempotency_keys=keys
+        )
+    }
+    reserved = await OrderSendIntentService(session).existing_keys(
+        account_scope=account_profile(sleeve.account_mode).reservation_scope,
+        idempotency_keys=keys,
+    )
+    evidence: list[SendEvidence] = []
+    for key, (rung_id, symbol, side, quantity, price) in by_key.items():
+        status, filled = outcomes.get(key, (None, None))
+        evidence.append(
+            SendEvidence(
+                rung_id=rung_id,
+                symbol=symbol,
+                side=side,
+                quantity=quantity,
+                price=price,
+                ledger_status=None if status is None else str(status),
+                ledger_filled=filled,
+                reserved=key in reserved,
+            )
+        )
+    return evidence
 
 
 async def load_symbol_stakes(
@@ -320,12 +555,15 @@ async def load_symbol_stakes(
     for sleeve in result.scalars().all():
         version = await current_version(session, sleeve.id)
         inputs = await load_sleeve_inputs(session, sleeve)
+        orders = apply_send_evidence(
+            inputs.orders, await _send_evidence(session, sleeve)
+        )
         stakes.append(
             symbol_stake(
                 sleeve_id=int(sleeve.id),
                 state=None if version is None else version.state,
                 budget_cap=None if version is None else version.budget_cap,
-                orders=inputs.orders,
+                orders=orders,
                 fills=inputs.fills,
                 unattributed_rungs=inputs.unattributed_rungs,
                 symbol=key,

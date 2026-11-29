@@ -736,20 +736,32 @@ def _decimal_or_none(value: Any) -> Decimal | None:
     return parsed if parsed.is_finite() else None
 
 
-def _sleeve_binding(sleeve_id: Any, rung_id: Any) -> Any:
+def _sleeve_binding(sleeve_id: Any, rung_id: Any, *, legacy_rung: Any) -> Any:
     """The sleeve an order is sent for; ``None`` for an unsleeved order."""
     if sleeve_id is None:
         return None
     from app.services.strategy_sleeves.shared_account import SleeveBinding
 
     return SleeveBinding(
-        sleeve_id=int(sleeve_id), rung_id=None if rung_id is None else int(rung_id)
+        sleeve_id=int(sleeve_id),
+        rung_id=None if rung_id is None else int(rung_id),
+        legacy_rung=legacy_rung,
     )
+
+
+def sleeve_rung_discriminator(rung: Any, rung_id: int) -> str:
+    """The send discriminator of a sleeve rung (see shared_account)."""
+    from app.services.strategy_sleeves.shared_account import (
+        sleeve_rung_discriminator as _discriminator,
+    )
+
+    return _discriminator(rung, rung_id)
 
 
 async def shared_account_verdict(
     recorder: Any,
     *,
+    account_mode: str,
     symbol: str,
     side: str,
     quantity: Decimal,
@@ -789,6 +801,7 @@ async def shared_account_verdict(
             {"error_class": type(exc).__name__},
         )
     return decide_shared_account_order(
+        account_mode=account_mode,
         side=side,
         quantity=quantity,
         order_notional=order_notional,
@@ -942,6 +955,12 @@ async def place_kiwoom_mock_order(
     kiwoom_attribution: KiwoomMockAttribution | None = None
     signal_recorder: Any | None = None
     signal_created = False
+    # hk 5421: a sleeve rung's send identity names the rung itself, so two
+    # sleeves placing the same order on the same day do not share a key. The
+    # proposal-local index stays as the legacy key the send path also checks.
+    binding = _sleeve_binding(sleeve_id, sleeve_rung_id, legacy_rung=rung)
+    if binding is not None and binding.rung_id is not None:
+        rung = sleeve_rung_discriminator(rung, binding.rung_id)
     trading_day = kr_trading_day(deps.utc_now())
     kst_day = kst_date(trading_day)
     if not dry_run:
@@ -1010,7 +1029,7 @@ async def place_kiwoom_mock_order(
         "trading_day": trading_day,
         "rung": rung,
         "pre_send_hook": pre_send_hook,
-        "binding": _sleeve_binding(sleeve_id, sleeve_rung_id),
+        "binding": binding,
     }
     if dry_run:
         return await _kr_after_signal(recorder=None, **state)
@@ -1157,6 +1176,19 @@ async def _kr_after_signal(
         trading_day=trading_day,
         rung=rung,
     )
+    legacy_client_order_id = (
+        build_client_order_id(
+            symbol=symbol_text,
+            side=str(side),
+            quantity=quantity_int,
+            price=price_int,
+            exchange=str(resolved_exchange).strip().upper(),
+            trading_day=trading_day,
+            rung=binding.legacy_rung,
+        )
+        if binding is not None and binding.rung_id is not None
+        else None
+    )
     ledger_kwargs: dict[str, Any] = {
         "client_order_id": client_order_id,
         "idempotency_key": client_order_id,
@@ -1200,6 +1232,7 @@ async def _kr_after_signal(
         envelope=_kr_send_envelope(),
         recorder=recorder,
         binding=binding,
+        legacy_client_order_id=legacy_client_order_id,
         order_notional=Decimal(price_int) * quantity_int,
         broker_quantity=(
             _decimal_or_none(preflight.estimated_evidence.get("sellable_quantity"))
@@ -1329,6 +1362,7 @@ async def _execute_reserved_send(
     envelope: _SendEnvelope,
     recorder: Any,
     binding: Any = None,
+    legacy_client_order_id: str | None = None,
     order_notional: Decimal | None = None,
     broker_quantity: Decimal | None = None,
 ) -> dict[str, Any]:
@@ -1347,6 +1381,7 @@ async def _execute_reserved_send(
     # can change the holdings or the open orders it reads.
     verdict = await shared_account_verdict(
         recorder,
+        account_mode=envelope.label,
         symbol=symbol,
         side=side,
         quantity=Decimal(quantity),
@@ -1369,6 +1404,43 @@ async def _execute_reserved_send(
             },
         )
         return response
+    if legacy_client_order_id is not None:
+        # The same rung may have been sent under its proposal-local key before
+        # the sleeve rung identity existed: that reservation still guards it.
+        try:
+            legacy_reserved = await recorder.has_reservation(legacy_client_order_id)
+        except Exception as exc:  # noqa: BLE001 - cannot prove the guard
+            response = intent_unavailable_response(
+                base_response, client_order_id, exc, label=envelope.label
+            )
+            await mark_kiwoom_signal_not_sent(
+                signal_recorder,
+                attribution,
+                created=signal_created,
+                reason="send_intent_unavailable",
+                detail_patch={
+                    "status": "not_submitted",
+                    "client_order_id": client_order_id,
+                    "error_class": type(exc).__name__,
+                },
+            )
+            return response
+        if legacy_reserved:
+            response = await duplicate_intent_response(
+                base_response, legacy_client_order_id, recorder
+            )
+            await mark_kiwoom_signal_not_sent(
+                signal_recorder,
+                attribution,
+                created=signal_created,
+                reason="duplicate_intent",
+                detail_patch={
+                    "status": "not_submitted",
+                    "client_order_id": legacy_client_order_id,
+                    "reconcile_required": response.get("reconcile_required"),
+                },
+            )
+            return response
     try:
         reservation = await recorder.reserve(
             idempotency_key=client_order_id, symbol=symbol, side=side
@@ -1406,6 +1478,51 @@ async def _execute_reserved_send(
             },
         )
         return response
+
+    if binding is not None and binding.rung_id is not None:
+        # hk 5421: the sleeve send record commits before the POST, so the next
+        # order on this account counts this one even while the approval that
+        # sent it has not committed its rung. Without it, nothing is sent.
+        try:
+            await recorder.record_sleeve_send(
+                sleeve_id=binding.sleeve_id,
+                rung_id=binding.rung_id,
+                client_order_id=client_order_id,
+                symbol=symbol,
+                side=side,
+                quantity=Decimal(quantity),
+                price=None if price is None else Decimal(str(price)),
+            )
+        except Exception as exc:  # noqa: BLE001 - unrecorded send: do not send
+            released = await release_after_pre_dispatch_error(recorder, reservation)
+            from app.services.strategy_sleeves.shared_account import (
+                SharedAccountRefusal,
+                SharedAccountVerdict,
+            )
+
+            response = shared_account_refused_response(
+                base_response,
+                SharedAccountVerdict(
+                    False,
+                    SharedAccountRefusal.SLEEVE_SEND_UNRECORDED,
+                    {"error_class": type(exc).__name__},
+                ),
+                not_sent=not_sent_claimed,
+                label=envelope.label,
+            )
+            response["reservation_released"] = released
+            await mark_kiwoom_signal_not_sent(
+                signal_recorder,
+                attribution,
+                created=signal_created,
+                reason="shared_account_refused",
+                detail_patch={
+                    "status": "not_submitted",
+                    "error_code": response["error_code"],
+                    "reservation_released": released,
+                },
+            )
+            return response
 
     # hk 3795 T4c: a hook that asks to run at the transport edge is run by the Kiwoom
     # client right before ``send`` (after token and rate-limit waits), not here.
@@ -1599,6 +1716,12 @@ async def place_kiwoom_mock_us_order(
     attribution: KiwoomMockAttribution | None = None
     signal_recorder: Any | None = None
     signal_created = False
+    # hk 5421: a sleeve rung's send identity names the rung itself, so two
+    # sleeves placing the same order on the same day do not share a key. The
+    # proposal-local index stays as the legacy key the send path also checks.
+    binding = _sleeve_binding(sleeve_id, sleeve_rung_id, legacy_rung=rung)
+    if binding is not None and binding.rung_id is not None:
+        rung = sleeve_rung_discriminator(rung, binding.rung_id)
     trading_day = us_trading_day(deps.utc_now())
     iso_day = f"{trading_day[:4]}-{trading_day[4:6]}-{trading_day[6:]}"
     if not dry_run:
@@ -1670,7 +1793,7 @@ async def place_kiwoom_mock_us_order(
         "trading_day": trading_day,
         "rung": rung,
         "pre_send_hook": pre_send_hook,
-        "binding": _sleeve_binding(sleeve_id, sleeve_rung_id),
+        "binding": binding,
     }
     if dry_run:
         return await _us_after_signal(recorder=None, **state)
@@ -1771,6 +1894,20 @@ async def _us_after_signal(
         trading_day=trading_day,
         rung=rung,
     )
+    legacy_client_order_id = (
+        build_us_client_order_id(
+            symbol=symbol_text,
+            side=str(side),
+            quantity=quantity_int,
+            price=price_value,
+            exchange=str(preflight.stex_tp),
+            order_type=order_type,
+            trading_day=trading_day,
+            rung=binding.legacy_rung,
+        )
+        if binding is not None and binding.rung_id is not None
+        else None
+    )
     ledger_kwargs: dict[str, Any] = {
         "client_order_id": client_order_id,
         "idempotency_key": client_order_id,
@@ -1812,6 +1949,7 @@ async def _us_after_signal(
         envelope=_us_send_envelope(deps.finalize),
         recorder=recorder,
         binding=binding,
+        legacy_client_order_id=legacy_client_order_id,
         order_notional=None if price_value is None else price_value * quantity_int,
         # The US mock surface has no account read (UsPlacePreflight): the
         # sleeves' claims cannot be checked against a broker holding.

@@ -12,11 +12,15 @@ import pytest
 
 from app.services.strategy_sleeves.book import SleeveFill, SleeveOrder
 from app.services.strategy_sleeves.shared_account import (
+    SendEvidence,
     SharedAccountRefusal,
     SleeveBinding,
     SleeveStake,
+    apply_send_evidence,
     decide_shared_account_order,
     needs_stakes,
+    order_state_from_evidence,
+    sleeve_rung_discriminator,
     symbol_stake,
 )
 
@@ -98,6 +102,7 @@ def _sell(
     broker: str | None = None,
 ):
     return decide_shared_account_order(
+        account_mode="kiwoom_mock",
         side="sell",
         quantity=D(quantity),
         order_notional=None,
@@ -159,6 +164,7 @@ def test_an_unsleeved_order_is_untouched_where_no_sleeve_has_a_stake() -> None:
     assert _sell("1", binding=None, stakes=[_stake(1, "0")], broker="3").allowed
     assert _sell("1", binding=None, stakes=[], broker="3").allowed
     buy = decide_shared_account_order(
+        account_mode="kiwoom_mock",
         side="buy",
         quantity=D("1"),
         order_notional=D("1000"),
@@ -203,6 +209,7 @@ def test_a_sleeve_not_on_the_account_is_refused() -> None:
 
 def _buy(notional: str | None, stake: SleeveStake):
     return decide_shared_account_order(
+        account_mode="kiwoom_mock",
         side="buy",
         quantity=D("1"),
         order_notional=None if notional is None else D(notional),
@@ -337,3 +344,154 @@ def test_other_symbols_do_not_make_this_symbol_unproven() -> None:
     stake = _fold(orders, [])
     assert stake.unproven == ()
     assert not stake.has_stake
+
+
+# --- review round 1: sends the approval has not committed yet (r4730918300) -------
+
+
+def _evidence(
+    rung_id: int,
+    side: str,
+    quantity: str,
+    *,
+    status: str | None = "accepted",
+    filled: str | None = "0",
+    reserved: bool = True,
+    price: str = "1000",
+) -> SendEvidence:
+    return SendEvidence(
+        rung_id=rung_id,
+        symbol=SYMBOL,
+        side=side,
+        quantity=D(quantity),
+        price=D(price),
+        ledger_status=status,
+        ledger_filled=None if filled is None else D(filled),
+        reserved=reserved,
+    )
+
+
+def _stake_from(orders, fills, evidence, *, exclude: int) -> SleeveStake:
+    return symbol_stake(
+        sleeve_id=1,
+        state="live",
+        budget_cap=D("100"),
+        orders=apply_send_evidence(orders, evidence),
+        fills=fills,
+        unattributed_rungs=(),
+        symbol=SYMBOL,
+        exclude_rung_id=exclude,
+    )
+
+
+def test_a_sent_but_uncommitted_buy_rung_counts_against_the_budget() -> None:
+    # One approval of a two-rung buy, 60 + 60 against a cap of 100. Rung 1 was
+    # sent; its rung still reads pending_approval because the approval has not
+    # committed, but its send record and accepted ledger row have.
+    orders = [
+        _order(1, "buy", "pending_approval", "60", price="1"),
+        _order(2, "buy", "submitting", "60", price="1"),
+    ]
+    stake = _stake_from(orders, [], [_evidence(1, "buy", "60", price="1")], exclude=2)
+    assert stake.used == D("60")
+    verdict = decide_shared_account_order(
+        account_mode="kiwoom_mock",
+        side="buy",
+        quantity=D("60"),
+        order_notional=D("60"),
+        binding=SleeveBinding(sleeve_id=1, rung_id=2),
+        stakes=[stake],
+        broker_quantity=None,
+    )
+    assert verdict.refusal is SharedAccountRefusal.SLEEVE_BUDGET_EXCEEDED
+
+
+def test_a_sent_but_uncommitted_sell_rung_reduces_what_the_sleeve_may_sell() -> None:
+    # Ten held; one approval sells 6 then 7. The first sell is resting at the
+    # broker while its rung still reads pending_approval.
+    orders = [
+        _order(1, "buy", "filled", "10", filled="10"),
+        _order(2, "sell", "pending_approval", "6"),
+        _order(3, "sell", "submitting", "7"),
+    ]
+    fills = [_fill(1, 1, "buy", "10")]
+    stake = _stake_from(orders, fills, [_evidence(2, "sell", "6")], exclude=3)
+    assert (stake.held, stake.open_sell) == (D("10"), D("6"))
+    verdict = _sell("7", binding=SleeveBinding(1, 3), stakes=[stake], broker="20")
+    assert verdict.refusal is SharedAccountRefusal.EXIT_EXCEEDS_SLEEVE_QUANTITY
+
+
+def test_a_send_whose_rung_is_not_visible_still_counts() -> None:
+    stake = _stake_from([], [], [_evidence(9, "sell", "3")], exclude=0)
+    assert stake.open_sell == D("3")
+    assert stake.has_stake
+
+
+# --- review round 1: the order's own ledger row is its outcome (r4730919545) -----
+
+
+def test_an_expired_order_no_longer_counts_although_its_rung_reads_resting() -> None:
+    orders = [_order(1, "buy", "resting", "10", price="5")]
+    expired = [_evidence(1, "buy", "10", status="expired", filled="0", price="5")]
+    stake = _stake_from(orders, [], expired, exclude=0)
+    assert stake.used == D("0")
+    assert not stake.has_stake
+    # An unsleeved sell of the symbol is no longer blocked by the stale rung.
+    assert _sell("1", binding=None, stakes=[stake], broker="1").allowed
+
+
+@pytest.mark.parametrize(
+    ("status", "reserved", "state", "filled"),
+    [
+        ("accepted", True, "resting", D("0")),
+        ("pending", True, "resting", D("0")),
+        ("partial", True, "partially_filled", D("0")),
+        ("filled", True, "filled", D("0")),
+        ("expired", True, "cancelled", D("0")),
+        ("cancelled", True, "cancelled", D("0")),
+        ("rejected", True, "rejected", None),
+        ("uncertain", True, "unverified", D("0")),
+        ("replaced", True, "unverified", D("0")),
+        ("requires_manual_review", True, "unverified", D("0")),
+        (None, True, "unverified", None),
+        (None, False, "rejected", None),
+    ],
+)
+def test_the_send_evidence_maps_to_one_state(
+    status, reserved: bool, state: str, filled
+) -> None:
+    evidence = _evidence(1, "buy", "1", status=status, filled="0", reserved=reserved)
+    assert order_state_from_evidence(evidence) == (state, filled)
+
+
+def test_a_send_with_no_ledger_row_and_a_kept_reservation_is_unproven() -> None:
+    orders = [_order(1, "sell", "pending_approval", "2")]
+    evidence = [_evidence(1, "sell", "2", status=None, filled=None)]
+    stake = _stake_from(orders, [], evidence, exclude=0)
+    assert "order_outcome_unknown" in stake.unproven
+
+
+# --- review round 1: US sleeve buys stay off (r4730918303) --------------------------
+
+
+def test_a_us_sleeve_buy_is_refused_until_us_fills_are_booked() -> None:
+    verdict = decide_shared_account_order(
+        account_mode="kiwoom_mock_us",
+        side="buy",
+        quantity=D("1"),
+        order_notional=D("1"),
+        binding=SleeveBinding(sleeve_id=1),
+        stakes=[_stake(1, "0")],
+        broker_quantity=None,
+    )
+    assert verdict.refusal is SharedAccountRefusal.SLEEVE_EXIT_UNSUPPORTED
+    assert verdict.details["reason"] == "us_fills_not_booked"
+
+
+# --- review round 1: one send key per sleeve rung (r4730919541) ---------------------
+
+
+def test_the_sleeve_rung_discriminator_names_the_rung() -> None:
+    assert sleeve_rung_discriminator(0, 41) == "0:r41"
+    assert sleeve_rung_discriminator(0, 41) != sleeve_rung_discriminator(0, 42)
+    assert sleeve_rung_discriminator(None, 7) == ":r7"

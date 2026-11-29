@@ -21,6 +21,7 @@ from sqlalchemy import (
     BigInteger,
     CheckConstraint,
     ForeignKey,
+    Index,
     Integer,
     Numeric,
     Text,
@@ -167,5 +168,57 @@ class StrategySleeveVersion(Base):
     reason: Mapped[str] = mapped_column(Text, nullable=False)
     set_by: Mapped[str] = mapped_column(Text, nullable=False)
     set_at: Mapped[datetime] = mapped_column(
+        TIMESTAMP(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+#: hk 5421: the mock accounts whose sends a sleeve can record.
+SLEEVE_SEND_ACCOUNT_MODES: tuple[str, ...] = ("kiwoom_mock", "kiwoom_mock_us")
+
+
+class KiwoomMockSleeveSend(Base):
+    """hk 5421: a sleeve order sent on a shared Kiwoom mock account (append-only).
+
+    Written under the account lock right after the send reservation and before
+    the broker POST, on its own committed session. The next order on the account
+    therefore sees this send even while the approval transaction that sent it
+    has not committed (or rolled back) its rung state. Its outcome comes from
+    the Kiwoom place ledger row with the same ``client_order_id``; while that row
+    is missing and the reservation is kept, the send counts as open and unknown.
+
+    No foreign keys: the approval transaction may hold the rung row, and a key
+    check here would wait on it inside the account lock. The DB triggers refuse
+    UPDATE, DELETE and TRUNCATE for every role.
+    """
+
+    __tablename__ = "kiwoom_mock_sleeve_sends"
+    __table_args__ = (
+        UniqueConstraint(
+            "client_order_id", name="uq_kiwoom_mock_sleeve_sends_client_order_id"
+        ),
+        CheckConstraint(
+            "account_mode IN ('kiwoom_mock','kiwoom_mock_us')", name="account_mode"
+        ),
+        CheckConstraint("side IN ('buy','sell')", name="side"),
+        CheckConstraint("quantity > 0", name="quantity_positive"),
+        CheckConstraint("price IS NULL OR price > 0", name="price_positive"),
+        CheckConstraint(
+            "char_length(btrim(client_order_id)) BETWEEN 1 AND 128",
+            name="client_order_id_nonblank",
+        ),
+        Index("ix_kiwoom_mock_sleeve_sends_sleeve_id", "sleeve_id"),
+        {"schema": "review"},
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    account_mode: Mapped[str] = mapped_column(Text, nullable=False)
+    sleeve_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    rung_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    client_order_id: Mapped[str] = mapped_column(Text, nullable=False)
+    symbol: Mapped[str] = mapped_column(Text, nullable=False)
+    side: Mapped[str] = mapped_column(Text, nullable=False)
+    quantity: Mapped[Decimal] = mapped_column(Numeric(20, 8), nullable=False)
+    price: Mapped[Decimal | None] = mapped_column(Numeric(20, 8))
+    created_at: Mapped[datetime] = mapped_column(
         TIMESTAMP(timezone=True), nullable=False, server_default=func.now()
     )
