@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import re
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
@@ -37,6 +38,10 @@ NIGHT_FIELDS = MappingProxyType(
     }
 )
 DAY_FIELDS = ("Prpr", "Bidp1", "Askp1", "AcmlVol", "HtsOtstStplQty")
+
+# WebSocket debug output would include the token in the subscription frame.
+_WS_LOGGER = logging.Logger(__name__ + ".websocket", level=logging.WARNING)
+_WS_LOGGER.addHandler(logging.NullHandler())
 
 
 class DBSECError(Exception):
@@ -225,7 +230,9 @@ class DBSECClient:
         token = await self._get_token()
         _check_destination(url, websocket=True, path="/websocket")
         try:
-            async with _NoRedirectConnection(WS_URL, proxy=None, max_size=65536) as ws:
+            async with _NoRedirectConnection(
+                WS_URL, proxy=None, max_size=65536, logger=_WS_LOGGER
+            ) as ws:
                 for api_id in NIGHT_FIELDS:
                     _check_destination(url, websocket=True, path="/websocket")
                     await ws.send(

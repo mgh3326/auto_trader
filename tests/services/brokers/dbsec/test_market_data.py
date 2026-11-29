@@ -173,9 +173,10 @@ async def test_night_subscription_and_stream(monkeypatch: pytest.MonkeyPatch) ->
     ]
 
     @asynccontextmanager
-    async def connection(url: str, *, proxy: None, max_size: int):
+    async def connection(url: str, *, proxy: None, max_size: int, logger):
         assert url == "wss://openapi.dbsec.co.kr:17070/websocket"
         assert proxy is None and max_size > 0
+        assert logger is md._WS_LOGGER
         yield ws
 
     monkeypatch.setattr(md, "_NoRedirectConnection", connection)

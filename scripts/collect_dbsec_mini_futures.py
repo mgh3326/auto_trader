@@ -16,12 +16,16 @@ from app.services.brokers.dbsec.market_data import (
 
 async def _collect(args: argparse.Namespace) -> int:
     from app.core.config import settings
-    from app.core.db import AsyncSessionLocal
     from app.services.brokers.dbsec.recorder import append_observation
+
+    config = DBSECConfig.from_settings(settings)
+    config.check()
+
+    from app.core.db import AsyncSessionLocal
 
     count = 0
     async with (
-        DBSECClient(DBSECConfig.from_settings(settings)) as client,
+        DBSECClient(config) as client,
         AsyncSessionLocal() as db,
     ):
         if args.session == "day":
