@@ -96,6 +96,7 @@ tests/research/test_kr_backfill_kiwoom_payload.py
 tests/research/toss_phase2/test_collect.py
 tests/research/toss_phase2/test_load.py
 tests/research/trade_retro/test_positions.py
+tests/research/us_etf_taa/test_us_etf_taa.py
 tests/research/us_stage_b/test_engine.py
 tests/research/us_stage_b/test_isolation.py
 tests/research/us_universe/test_us_universe_symdir.py
