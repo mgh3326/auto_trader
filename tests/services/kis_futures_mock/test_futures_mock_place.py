@@ -10,12 +10,18 @@ import asyncio
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
-from types import SimpleNamespace
+from types import MethodType, SimpleNamespace
+from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 
 from app.core.timezone import KST
-from app.services.brokers.kis.futures_orders import FuturesPreDispatchError
+from app.services.brokers.kis.base import BaseKISClient
+from app.services.brokers.kis.futures_orders import (
+    FuturesOrders,
+    FuturesPreDispatchError,
+)
 from app.services.kis_futures_mock import constants as C  # noqa: N812
 from app.services.kis_futures_mock.ledger_service import (
     DuplicateOrderIntent,
@@ -136,7 +142,9 @@ class FakeRecorder:
     async def reserve(self, *, idempotency_key, symbol, side):
         if self.reserve_error:
             raise self.reserve_error
-        if self.duplicate:
+        if self.duplicate or self.c.reserved.count(
+            idempotency_key
+        ) > self.c.released.count(idempotency_key):
             raise DuplicateOrderIntent("dup")
         self.c.reserved.append(idempotency_key)
         return SendReservation(len(self.c.reserved), idempotency_key, side)
@@ -146,7 +154,14 @@ class FakeRecorder:
         return 1
 
     async def existing_status(self, client_order_id):
-        return "uncertain" if self.duplicate else None
+        return next(
+            (
+                kind
+                for kind, facts, _ in self.rows
+                if facts.client_order_id == client_order_id
+            ),
+            "uncertain" if self.duplicate else None,
+        )
 
     async def daily_loss_state(self, *, trading_day):
         if self.daily_loss_error:
@@ -823,3 +838,68 @@ def test_cancel_pre_dispatch_error_releases_the_reservation():
     r = cancel(h)
     assert r["error_code"] == "pre_dispatch_error" and r["reservation_released"] is True
     assert h.recorder.rows == []
+
+
+@pytest.mark.parametrize("operation", [place, cancel])
+@pytest.mark.parametrize(
+    ("status", "body", "expected"),
+    [
+        (500, {"rt_cd": "1", "msg_cd": "50000000"}, "uncertain"),
+        (500, OK_ACK, "uncertain"),
+        (502, {"rt_cd": "1", "msg_cd": "X"}, "uncertain"),
+        (503, {"rt_cd": "1", "msg_cd": "X"}, "uncertain"),
+        (504, {"rt_cd": "1", "msg_cd": "X"}, "uncertain"),
+        (400, {"rt_cd": "1", "msg_cd": "X"}, "uncertain"),
+        (302, {"rt_cd": "1", "msg_cd": "X"}, "uncertain"),
+        (None, {"rt_cd": "1", "msg_cd": "X"}, "uncertain"),
+        (None, OK_ACK, "uncertain"),
+        (200, None, "uncertain"),
+        (200, {"rt_cd": "1", "msg_cd": "X"}, "rejected"),
+        (200, OK_ACK, "accepted"),
+    ],
+)
+def test_wire_response_controls_order_and_cancel_outcomes(
+    operation, status, body, expected
+):
+    h = Harness(original=ORIGINAL)
+    request = httpx.Request("POST", C.MOCK_HOST)
+    if status is None:
+        response = SimpleNamespace(headers={}, json=lambda: body)
+    elif body is None:
+        response = httpx.Response(status, content=b"<html>", request=request)
+    else:
+        response = httpx.Response(status, json=body, request=request)
+    send = AsyncMock(return_value=response)
+    parent = SimpleNamespace(
+        _is_mock_client=True,
+        _settings=SimpleNamespace(kis_base_url=C.MOCK_HOST, kis_access_token="test"),
+        _hdr_base={},
+        _ensure_token=AsyncMock(),
+        _kis_url=lambda path: C.MOCK_HOST + path,
+        _vts_gate_scope=lambda *_: None,
+        _get_rate_limit_for_api=lambda _: (1, 1.0),
+        _get_limiter=AsyncMock(return_value=SimpleNamespace(acquire=AsyncMock())),
+        _ensure_client=AsyncMock(),
+        _execute_http_request=send,
+        close=AsyncMock(),
+    )
+    parent._parse_kis_response = MethodType(BaseKISClient._parse_kis_response, parent)
+
+    async def request_without_breaker(*args, **kwargs):
+        data, _ = await BaseKISClient._dispatch_rate_limited_with_headers(
+            parent, *args, **kwargs
+        )
+        return data
+
+    parent._request_with_rate_limit = request_without_breaker
+    h.client = FuturesOrders(parent)
+
+    result = operation(h)
+    assert result["status"] == expected
+    assert send.await_count == 1
+    if expected == "uncertain":
+        assert result["reconcile_required"] is True and result["retry_allowed"] is False
+        assert h.recorder.rows[0][0] == "uncertain"
+        assert len(h.c.reserved) == 1 and h.c.released == []
+        assert operation(h)["error_code"] == "duplicate_intent"
+        assert send.await_count == 1

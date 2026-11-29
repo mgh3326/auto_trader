@@ -1,6 +1,6 @@
 """Explicit KIS order-send outcome tracked at the real HTTP boundary.
 
-Only KIS mock scalping passes a tracker. Other KIS callers pass ``None`` and
+KIS mock scalping and futures mock orders pass a tracker. Other KIS callers
 retain their existing behavior and response contracts.
 """
 
