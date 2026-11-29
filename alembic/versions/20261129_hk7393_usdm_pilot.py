@@ -27,7 +27,7 @@ def upgrade() -> None:
             nullable=False,
         ),
         sa.CheckConstraint(
-            "kind IN ('claim','outcome','kill','exit_due')", name="kind"
+            "kind IN ('claim','outcome','kill','exit_due','assessment')", name="kind"
         ),
         schema="review",
     )

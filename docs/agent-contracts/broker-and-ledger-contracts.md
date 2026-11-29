@@ -1417,7 +1417,7 @@ retro/v1 `retro_scoreboard` 읽기(hk 3817): `app/services/account_value/retro_s
 
 ### Binance USD-M TREND-TSMOM live pilot P4 (hk 7393)
 
-`python -m scripts.binance_usdm_live_pilot {readiness,run-once,manage-only,status,kill} --confirm`
+`python -m scripts.binance_usdm_live_pilot {readiness,run-once,manage-only,status,kill,reconcile} --confirm`
 is a manual invocation. The gate requires the exact process environment value
 `BINANCE_USDM_LIVE_PILOT_ENABLED=true`. The account must pass the USD-M account
 read, futures API key permission, one-way position mode, and isolated 1x for
@@ -1439,6 +1439,16 @@ Postgres serializes invocations and commits an append-only claim under the
 client order ID before any POST. An unresolved claim is never resent. An
 account exposure mismatch blocks sends. The kill command latches entry off
 for the fingerprint, while the management path can still submit exits.
+
+The runner checks regular and conditional algo orders account-wide for entries. An exit checks for conflicting orders on its own symbol. A committed
+exit decision remains due until flat. Each new exit attempt follows terminal
+evidence for prior attempts and a new account position read. Time and expiry
+exits do not depend on historical candles. To recover a claim without sending
+an order, use `reconcile --claim <client-order-id> --confirm`. Only exact
+terminal query-order evidence resolves the claim. A local pre-dispatch refusal
+or an explicit Binance timestamp or signature rejection is recorded separately
+as zero exposure. An ambiguous POST or order lookup remains unresolved.
+Incomplete holding assessments are recorded and block entries for that run.
 
 ### Mock signal fan-out (hk 7314)
 
@@ -1476,12 +1486,3 @@ derives the account reference from the account number and application signing
 secret. A unique claim per signal and route protects retries after account
 configuration or signing-secret changes. The CLI addresses one configured
 account per native route.
-
-The runner checks regular and conditional algo orders account-wide. A committed
-exit decision remains due until flat. Each new exit attempt follows terminal
-evidence for prior attempts and a new account position read. Time and expiry
-exits do not depend on historical candles. To recover a claim without sending
-an order, use `reconcile --claim <client-order-id> --confirm`. Only exact
-terminal query-order evidence resolves the claim. A local pre-dispatch refusal
-or an explicit Binance timestamp or signature rejection is recorded separately
-as zero exposure. An ambiguous POST or order lookup remains unresolved.

@@ -12,9 +12,12 @@ from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 
 
 class Journal:
-    def __init__(self, connection: AsyncConnection, fingerprint: str) -> None:
+    def __init__(
+        self, connection: AsyncConnection, fingerprint: str, backend_pid: int
+    ) -> None:
         self.connection = connection
         self.fingerprint = fingerprint
+        self.backend_pid = backend_pid
 
     async def events(self) -> dict[str, dict[str, Any]]:
         result = await self.connection.execute(
@@ -48,7 +51,9 @@ class Journal:
     async def check(self) -> None:
         if self.connection.invalidated:
             raise RuntimeError("journal_lease_lost")
-        await self.connection.execute(text("SELECT 1"))
+        backend_pid = await self.connection.scalar(text("SELECT pg_backend_pid()"))
+        if backend_pid != self.backend_pid:
+            raise RuntimeError("journal_lease_lost")
         await self.connection.commit()
 
 
@@ -66,7 +71,10 @@ async def open_journal(database_url: str, fingerprint: str) -> AsyncGenerator[Jo
             )
             if not acquired:
                 raise RuntimeError("journal_busy")
+            backend_pid = await connection.scalar(text("SELECT pg_backend_pid()"))
+            if type(backend_pid) is not int:
+                raise RuntimeError("journal_lease_lost")
             await connection.commit()
-            yield Journal(connection, fingerprint)
+            yield Journal(connection, fingerprint, backend_pid)
     finally:
         await engine.dispose()

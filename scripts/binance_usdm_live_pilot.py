@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import time
+import uuid
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -174,9 +175,34 @@ async def stop_touched(
         return True
     end = int(now.timestamp() // 60) * 60_000
     start = int(entered.timestamp() // 60) * 60_000
+    complete = True
+    # Check the current executable quote independently from history coverage.
     try:
-        for cursor in range(start, end, 500 * 60_000):
-            stop = min(end, cursor + 500 * 60_000)
+        quote = await read(client, "v1/ticker/bookTicker", signed=False, symbol=symbol)
+        if (
+            quote.get("symbol") != symbol
+            or type(quote.get("time")) is not int
+            or not 0 <= time.time_ns() // 1_000_000 - quote["time"] <= 2000
+        ):
+            raise ReadinessError("exit_quote_invalid")
+        price = decimal(quote["bidPrice"] if held > 0 else quote["askPrice"])
+        if price <= 0:
+            raise ReadinessError("exit_quote_invalid")
+        if crossed(price):
+            return True
+    except (
+        ReadinessError,
+        AttributeError,
+        KeyError,
+        TypeError,
+        ValueError,
+        InvalidOperation,
+    ):
+        complete = False
+    # Start at the current end so earlier gaps cannot hide recent evidence.
+    for stop in range(end, start, -500 * 60_000):
+        cursor = max(start, stop - 500 * 60_000)
+        try:
             rows = await read(
                 client,
                 "v1/klines",
@@ -187,15 +213,36 @@ async def stop_touched(
                 endTime=str(stop - 1),
                 limit="500",
             )
-            times = list(range(cursor, stop, 60_000))
-            if not isinstance(rows, list) or [row[0] for row in rows] != times:
-                return False
-            if any(crossed(decimal(row[3] if held > 0 else row[2])) for row in rows):
-                return True
-        quote = await read(client, "v1/ticker/bookTicker", signed=False, symbol=symbol)
-        return crossed(decimal(quote["bidPrice"] if held > 0 else quote["askPrice"]))
-    except ReadinessError:
-        return False
+            if not isinstance(rows, list):
+                raise ReadinessError("stop_minutes_invalid")
+            times = []
+            for row in rows:
+                opened = row[0]
+                if (
+                    type(opened) is not int
+                    or opened % 60_000
+                    or not cursor <= opened < stop
+                ):
+                    raise ReadinessError("stop_minutes_invalid")
+                price = decimal(row[3] if held > 0 else row[2])
+                if price <= 0:
+                    raise ReadinessError("stop_minutes_invalid")
+                times.append(opened)
+                if crossed(price):
+                    return True
+            complete &= times == list(range(cursor, stop, 60_000))
+        except (
+            ReadinessError,
+            KeyError,
+            IndexError,
+            TypeError,
+            ValueError,
+            InvalidOperation,
+        ):
+            complete = False
+    if not complete:
+        raise ReadinessError("stop_assessment_incomplete")
+    return False
 
 
 def terminal_evidence(claim: dict, result: object) -> dict | None:
@@ -250,6 +297,23 @@ async def settle(client: ReadinessClient, journal: Journal, claim: dict) -> bool
     return True
 
 
+class DispatchLeaseLost(RuntimeError):
+    def __init__(
+        self, claim_key: str, refusal_reason: str = "journal_lease_lost_before_post"
+    ) -> None:
+        super().__init__("journal_lease_lost")
+        self.claim_key = claim_key
+        self.refusal_reason = refusal_reason
+
+
+async def record_refusal(journal: Journal, key: str, reason: str) -> None:
+    await journal.append(
+        f"outcome:{key}",
+        "outcome",
+        {"qty": "0", "notional": "0", "overrun": False, "reason": reason},
+    )
+
+
 async def send(
     client: ReadinessClient,
     journal: Journal,
@@ -299,6 +363,10 @@ async def send(
         "reduceOnly": "true" if exit_order else "false",
     }
     try:
+        await journal.check()
+    except (SQLAlchemyError, OSError, RuntimeError) as exc:
+        raise DispatchLeaseLost(key) from exc
+    try:
         await client.request(
             ORDER,
             fields=fields,
@@ -310,11 +378,11 @@ async def send(
             else None,
         )
     except (OrderNotSent, OrderRejected) as exc:
-        await journal.append(
-            f"outcome:{key}",
-            "outcome",
-            {"qty": "0", "notional": "0", "overrun": False, "reason": str(exc)},
-        )
+        try:
+            await journal.check()
+            await record_refusal(journal, key, str(exc))
+        except (SQLAlchemyError, OSError, RuntimeError) as journal_error:
+            raise DispatchLeaseLost(key, str(exc)) from journal_error
         return isinstance(exc, OrderRejected)
     except ReadinessError:
         pass
@@ -325,6 +393,9 @@ async def send(
 def status(events: dict[str, dict]) -> dict:
     return {
         "killed": "kill" in events,
+        "incomplete_assessments": [
+            review for key, review in events.items() if key.startswith("assessment:")
+        ],
         "uncertain": [
             v["key"]
             for k, v in events.items()
@@ -382,9 +453,17 @@ async def run_tick(
     positions = holdings(events)
     if state["uncertain"]:
         raise ReadinessError("unresolved_claims")
+    orders: set[str] = set()
     for path in ("v1/openOrders", "v1/openAlgoOrders"):
-        if await read(client, path) != []:
-            raise ReadinessError("open_orders_present")
+        rows = await read(client, path)
+        if not isinstance(rows, list) or any(
+            not isinstance(row, dict)
+            or not isinstance(row.get("symbol"), str)
+            or not row["symbol"]
+            for row in rows
+        ):
+            raise ReadinessError("open_orders_invalid")
+        orders.update(row["symbol"] for row in rows)
     wire_positions = await read(client, "v3/positionRisk")
     if not isinstance(wire_positions, list):
         raise ReadinessError("positions_invalid")
@@ -419,18 +498,50 @@ async def run_tick(
             or f"exit_due:{claim['key']}" in events
         )
 
+    attempts: dict[str, int] = {}
+    for key, value in events.items():
+        entry_key = value.get("entry_key")
+        if key.startswith("claim:") and entry_key is not None:
+            attempts[entry_key] = attempts.get(entry_key, 0) + 1
+
+    incomplete: set[str] = set()
+    assessment_id = uuid.uuid4().hex
     for symbol in sorted(
-        positions, key=lambda value: (not mandatory_exit(positions[value]), value)
+        positions,
+        key=lambda value: (
+            not mandatory_exit(positions[value]),
+            attempts.get(positions[value][1]["key"], 0),
+            value,
+        ),
     ):
         held, claim, evidence = positions[symbol]
         side = "SELL" if held > 0 else "BUY"
+        if symbol in orders:
+            continue
         if not mandatory_exit(positions[symbol]):
+            bars = ()
+            trend = None
             try:
                 bars = await signal_bars(client, symbol, decision)
+                needed = required_close_times(decision, SEAL_LOOKBACK_DAYS)
+                if not {decision, needed[0]} <= {bar.close_ts for bar in bars}:
+                    raise ReadinessError("held_signal_incomplete")
                 trend = momentum_sign(
                     bars, decision_ts=decision, lookback_days=SEAL_LOOKBACK_DAYS
                 )
-                due = trend == side or await stop_touched(
+            except (
+                ReadinessError,
+                KeyError,
+                IndexError,
+                TypeError,
+                ValueError,
+                InvalidOperation,
+            ):
+                incomplete.add(symbol)
+
+            stop = False
+            try:
+                stop = await stop_touched(
                     client,
                     symbol,
                     held=held,
@@ -440,9 +551,27 @@ async def run_tick(
                     decision=decision,
                     bars=bars,
                 )
-            except (ReadinessError, KeyError, TypeError, ValueError, InvalidOperation):
-                continue
-            if not due:
+            except (
+                ReadinessError,
+                KeyError,
+                IndexError,
+                TypeError,
+                ValueError,
+                InvalidOperation,
+            ):
+                incomplete.add(symbol)
+
+            if symbol in incomplete:
+                await journal.append(
+                    f"assessment:{assessment_id}:{symbol}",
+                    "assessment",
+                    {
+                        "symbol": symbol,
+                        "time": now.isoformat(),
+                        "reason": "exit_assessment_incomplete",
+                    },
+                )
+            if trend != side and not stop:
                 continue
         step = decimal(lot_filters(symbol)["MARKET_LOT_SIZE"]["stepSize"])
         qty = floor_to_step(abs(held), step)
@@ -453,10 +582,7 @@ async def run_tick(
         await journal.append(
             f"exit_due:{entry_key}", "exit_due", {"entry_key": entry_key}
         )
-        attempt = 1 + sum(
-            key.startswith("claim:") and value.get("entry_key") == entry_key
-            for key, value in events.items()
-        )
+        attempt = attempts.get(entry_key, 0) + 1
         if await send(
             client,
             journal,
@@ -472,6 +598,8 @@ async def run_tick(
 
     if (
         manage_only
+        or bool(orders)
+        or bool(incomplete)
         or state["killed"]
         or recovered_overrun
         or len(positions) >= MAX_POSITIONS
@@ -553,28 +681,36 @@ async def execute(
         url = settings.database_url.get_secret_value()
         if not url.startswith("postgresql+asyncpg://"):
             raise ReadinessError("postgresql_database_url_required")
-        async with open_journal(url, settings.fingerprint) as journal:
-            if command == "kill":
-                await journal.append("kill", "kill", {"killed": True})
-            elif command != "status":
-                client = ReadinessClient(key, secret)
-                try:
-                    await client.check(
-                        expected_fingerprint=settings.fingerprint,
-                        require_available=False,
-                    )
-                    if claim_key is not None:
-                        await recover_claim(client, journal, claim_key)
-                    else:
-                        await run_tick(
-                            client,
-                            journal,
-                            settings,
-                            manage_only=command == "manage-only",
+        try:
+            async with open_journal(url, settings.fingerprint) as journal:
+                if command == "kill":
+                    await journal.append("kill", "kill", {"killed": True})
+                elif command != "status":
+                    client = ReadinessClient(key, secret)
+                    try:
+                        await client.check(
+                            expected_fingerprint=settings.fingerprint,
+                            require_available=False,
                         )
-                finally:
-                    await client.aclose()
-            print(json.dumps(status(await journal.events()), sort_keys=True))
+                        if claim_key is not None:
+                            await recover_claim(client, journal, claim_key)
+                        else:
+                            await run_tick(
+                                client,
+                                journal,
+                                settings,
+                                manage_only=command == "manage-only",
+                            )
+                    finally:
+                        await client.aclose()
+                print(json.dumps(status(await journal.events()), sort_keys=True))
+        except DispatchLeaseLost as exc:
+            # The old session has closed. Only a newly acquired lease may
+            # settle this locally proven pre-wire failure.
+            async with open_journal(url, settings.fingerprint) as recovery:
+                await recovery.check()
+                await record_refusal(recovery, exc.claim_key, exc.refusal_reason)
+            raise ReadinessError("journal_lease_lost") from None
         return
     client = ReadinessClient(key, secret)
     try:
