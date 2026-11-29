@@ -99,6 +99,10 @@ tests/research/trade_retro/test_positions.py
 tests/research/us_stage_b/test_engine.py
 tests/research/us_stage_b/test_isolation.py
 tests/research/us_universe/test_us_universe_symdir.py
+tests/research/usdm_trend_baseline/test_usdm_data.py
+tests/research/usdm_trend_baseline/test_usdm_engine.py
+tests/research/usdm_trend_baseline/test_usdm_metrics_and_guard.py
+tests/research/usdm_trend_baseline/test_usdm_signals.py
 tests/research_contracts/test_dfc_2c_4h_v21.py
 tests/routers/test_alpaca_paper_ledger_router.py
 tests/routers/test_benzinga_pro_ingest.py
