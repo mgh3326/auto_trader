@@ -18,6 +18,7 @@ from app.schemas.invest_sector_strength import (
     SectorStrengthResponse,
     SectorStrengthRow,
 )
+from app.services.market_events.session_calendar import trading_sessions_in_range
 
 _PERIODS = {"1w": 5, "1m": 21, "3m": 63, "6m": 126, "1y": 252}
 _SCORE_WEIGHTS = {"1m": 0.15, "3m": 0.25, "6m": 0.30, "1y": 0.30}
@@ -55,12 +56,17 @@ _MARKET_SQL: dict[str, str] = {
         LEFT JOIN public.symbol_sectors AS s
           ON s.id = u.sector_id AND s.market = 'us'
         LEFT JOIN LATERAL (
-            SELECT (c.time AT TIME ZONE 'UTC')::date AS session_date,
-                   c.close AS close_price, COALESCE(c.adj_close, c.close) AS return_price
-            FROM public.us_candles_1d AS c
-            WHERE c.symbol = u.symbol AND c.exchange = u.exchange
-            ORDER BY c.time DESC
-            LIMIT 300
+            SELECT b.session_date, b.close_price,
+                   CASE WHEN bool_and(b.adj_close IS NOT NULL) OVER ()
+                        THEN b.adj_close ELSE b.close_price END AS return_price
+            FROM (
+                SELECT (c.time AT TIME ZONE 'UTC')::date AS session_date,
+                       c.close AS close_price, c.adj_close
+                FROM public.us_candles_1d AS c
+                WHERE c.symbol = u.symbol AND c.exchange = u.exchange
+                ORDER BY c.time DESC
+                LIMIT 300
+            ) AS b
         ) AS b ON s.id IS NOT NULL
         WHERE u.is_active IS TRUE AND u.is_common_stock IS TRUE
         ORDER BY s.source_key, u.symbol, b.session_date DESC
@@ -155,12 +161,17 @@ def _build_market(market: str, rows: list[Any]) -> SectorStrengthMarket:
             sectors=[],
         )
 
-    sessions = sorted({d for member in members.values() for d in member.bars})
+    observed_sessions = sorted({d for member in members.values() for d in member.bars})
+    sessions = (
+        trading_sessions_in_range(market, observed_sessions[0], observed_sessions[-1])
+        if observed_sessions
+        else []
+    )
     if not sessions:
         return SectorStrengthMarket(
             market=market,
             state="no_data",
-            reason="daily_bars_unavailable",
+            reason=("daily_bars_unavailable" if not observed_sessions else "session_calendar_unavailable"),
             as_of=None,
             mapped_coverage_pct=coverage,
             sectors=[],
@@ -276,13 +287,16 @@ def _sector_observations(
                 if bars[-1][0] > sma:
                     above += 1
                 sma_members += 1
-            previous = _bar_at(member, sessions, as_of_idx - 1)
-            if latest and previous and member.bars.get(as_of_date) == latest:
+            current_bar = member.bars.get(as_of_date)
+            previous_bar = (
+                member.bars.get(sessions[as_of_idx - 1]) if as_of_idx > 0 else None
+            )
+            if current_bar and previous_bar:
                 leaders.append(
                     SectorLeader(
                         symbol=member.symbol,
                         name=member.name,
-                        day_change_pct=(latest[0] / previous[0] - 1) * 100,
+                        day_change_pct=(current_bar[0] / previous_bar[0] - 1) * 100,
                     )
                 )
         above_metric = SectorMetric(
@@ -303,7 +317,7 @@ def _sector_observations(
             "leaders": leaders[:3],
             "leaders_reason": None if leaders else "no_current_session_bars",
             "score_reason": "insufficient_history"
-            if len(means) < len(_SCORE_WEIGHTS)
+            if not all(period in means for period in _SCORE_WEIGHTS)
             else "not_enough_sectors",
         }
     return output

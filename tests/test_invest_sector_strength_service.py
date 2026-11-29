@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import date
 from types import SimpleNamespace
 
 import pytest
@@ -13,15 +13,13 @@ from app.services.invest_sector_strength import (
     _begin_read_only,
     _build_market,
 )
+from app.services.market_events.session_calendar import trading_sessions_in_range
 
 
 def _synthetic_rows(*, sessions: int = 280):
-    weekdays = []
-    current = date(2025, 1, 1)
-    while len(weekdays) < sessions:
-        if current.weekday() < 5:
-            weekdays.append(current)
-        current += timedelta(days=1)
+    weekdays = trading_sessions_in_range("kr", date(2025, 1, 1), date(2027, 1, 1))[
+        :sessions
+    ]
     rows = []
     for sector_index, sector in enumerate(("tech", "health", "finance", "energy")):
         for member_index in range(5):
@@ -60,12 +58,13 @@ def test_sector_strength_computes_returns_breadth_leaders_and_four_week_rank():
 
 
 def test_unavailable_period_is_null_with_reason_not_zero():
-    market = _build_market("kr", _synthetic_rows(sessions=80))
+    market = _build_market("kr", _synthetic_rows(sessions=200))
     sector = market.sectors[0]
 
     assert sector.returns["1y"].value is None
     assert sector.returns["1y"].reason == "insufficient_history"
     assert sector.strength_score.value is None
+    assert sector.strength_score.reason == "insufficient_history"
 
 
 def test_us_is_withheld_when_symbol_sector_coverage_is_below_threshold():
@@ -85,6 +84,64 @@ def test_us_is_withheld_when_symbol_sector_coverage_is_below_threshold():
 def test_us_daily_bars_keep_their_utc_session_date():
     assert "(c.time AT TIME ZONE 'UTC')::date AS session_date" in _MARKET_SQL["us"]
     assert "AT TIME ZONE 'America/New_York'" not in _MARKET_SQL["us"]
+
+
+def test_us_return_prices_use_one_basis_for_the_full_window():
+    assert "bool_and(b.adj_close IS NOT NULL) OVER ()" in _MARKET_SQL["us"]
+    assert "LIMIT 300" in _MARKET_SQL["us"]
+    assert "COALESCE(c.adj_close, c.close)" not in _MARKET_SQL["us"]
+
+
+def test_session_axis_keeps_sessions_missing_from_every_symbol():
+    sessions = trading_sessions_in_range("kr", date(2025, 1, 6), date(2025, 1, 20))
+    rows = []
+    for sector, (start_price, end_price) in zip(
+        ("tech", "health", "finance"), ((80, 120), (90, 108), (100, 110)), strict=True
+    ):
+        for session, close in (
+            (sessions[0], start_price),
+            (sessions[-6], 100),
+            (sessions[-1], end_price),
+        ):
+            rows.append(
+                {
+                    "symbol": f"{sector}-one",
+                    "symbol_name": sector,
+                    "sector_key": sector,
+                    "sector_name": sector,
+                    "session_date": session,
+                    "close_price": close,
+                    "return_price": close,
+                }
+            )
+
+    market = _build_market("kr", rows)
+
+    assert market.as_of == sessions[-1]
+    tech = next(sector for sector in market.sectors if sector.sector_key == "tech")
+    assert tech.returns["1w"].value == pytest.approx(20.0)
+
+
+def test_daily_leaders_require_the_exact_previous_exchange_session():
+    sessions = trading_sessions_in_range("kr", date(2025, 1, 6), date(2025, 1, 8))
+    rows = []
+    for sector in ("tech", "health", "finance"):
+        for session, close in ((sessions[0], 100.0), (sessions[2], 120.0)):
+            rows.append(
+                {
+                    "symbol": f"{sector}-one",
+                    "symbol_name": sector,
+                    "sector_key": sector,
+                    "sector_name": sector,
+                    "session_date": session,
+                    "close_price": close,
+                    "return_price": close,
+                }
+            )
+
+    market = _build_market("kr", rows)
+
+    assert all(sector.leaders == [] for sector in market.sectors)
 
 
 @pytest.mark.asyncio
