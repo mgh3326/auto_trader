@@ -448,9 +448,11 @@ KR Naver 업종과 US Yahoo Finance Industry/Sector를 `symbol_sectors` 테이�
   writer 전체에 advisory lock 하나를 트랜잭션마다 잡고 200행씩 커밋한다(중단되면 그대로 다시 실행한다). 한 조회에서
   같은 정체성이 두 번 오면 `created`·hash 순으로 결정적으로 하나를 고르고 `duplicate_conflicts` 로 센다.
 - **파티션** `(benzinga, news_reaction, us, event_date)`: 필터 없는 조회가 그 날짜에 1행 이상 저장하면
-  `succeeded`. 그 밖의 성공 조회는 파티션을 쓰지 않는다 — 0행인 날짜(완료로 주장하지 않는다. 요금제 이력 밖일 수
-  있다)와 `--symbols` 조회(부분집합). `pending` 행은 만들지 않는다(과거 날짜의 `pending` 은 영구 stuck 으로
-  보인다). 실패한 `--symbols` 조회는 `succeeded` 를 내리지 않는다. 실패는 v2 닫힌 코드
+  `succeeded`. 필터 없는 조회가 그 날짜에 0행이면 완료로 주장하지 않는다(요금제 이력 밖일 수 있다). 그 날짜의
+  이전 실패 파티션(`failed`·`pending`·`running`·`partial`)은 삭제해 뒤의 전체 읽기가 실패를 대체하게 한다
+  (hk 7194). 새 `pending` 행은 만들지 않는다(과거 날짜의 `pending` 은 영구 stuck 으로 보인다). `succeeded` 는
+  그대로 둔다. `--symbols` 조회(부분집합)는 성공이든 실패든 파티션 상태를 쓰지 않는다: 완료된 날을 깨지 않고,
+  실패한 날을 완료로 올리지도 않는다. 실패는 v2 닫힌 코드
   (`timeout|transport|quota|http_4xx|http_5xx|bad_response|unparseable`) 또는 `storage_error:<클래스>`.
   `succeeded` 파티션도 매 실행 다시 읽는다(`--force` 없음 — 반응 값이 시간이 지나며 채워진다).
 - **CLI**: `--date` 또는 `--from-date/--to-date`(기본 ET 오늘, 하루 단위 창), `--backfill-days N`(`--to-date` 에서
@@ -465,9 +467,12 @@ KR Naver 업종과 US Yahoo Finance Industry/Sector를 `symbol_sectors` 테이�
   /invest 캘린더, discover 캘린더, 리포트 market 스냅샷 collector — `category=news_reaction` 을 지정하면 돌려준다.
   값 조회는 event id 10,000개씩 나눠 asyncpg 인자 상한 32,767 아래다), ② retro/v1 `retro_symbol_events` 의 사건
   읽기와 `collection` 파티션 투영(`collection.partition_statements`, 운영자 `--show-collection` 읽기 공유), ③ spike
-  attribution 의 `market_events` 증거 읽기. 새 카테고리 없는 리더는 같은 상수로 제외한다.
-- **적용하지 않은 곳**(행 수만 센다, hk 7194): freshness 서비스의 `(source, category, market)` 행과 coverage
-  matrix 의 `totalEvents`, 그 행에서 파생하는 retro `data_gaps` 항목.
+  attribution 의 `market_events` 증거 읽기. 새 카테고리 없는 리더는 같은 상수로 제외한다. hk 7194 로 추가:
+  ④ freshness 의 일별 상태(`get_per_day_states`)와 커버리지 매트릭스(파티션 행과 `totalEvents`), invest 캘린더
+  표면(`_calendar_surfaces`) — 명시 요청은 각 리더의 `include_opt_in=True`, ⑤ retro/v1 `data_gaps` 의
+  market_events 투영(`news_reaction` 행은 항목도 공백 판정도 만들지 않는다).
+- **포함하는 곳**(hk 7194): freshness `compute()` 의 `(source, category, market)` 행은 `news_reaction` 을
+  포함한다(운영 관측 뷰라서 그 행의 수와 상태가 보인다). 그 행은 위 ⑤ 에서 `data_gaps` 항목이 되지 않는다.
 - **범위 밖**: 점수화(hk 7189), MCP, 주문, 스케줄 등록.
 - **테스트**: `tests/services/benzinga_news_quantified/`(문서 예시 픽스처·EST/EDT 경계 합성 픽스처, 페이지·검사·
   idempotency·revision·redaction; DB 왕복 `test_ingestion_db.py` 는 CI), `tests/test_benzinga_news_quantified_cli.py`,

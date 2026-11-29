@@ -574,6 +574,69 @@ def test_slow_provider_is_bounded_by_the_timeout(
     assert info.value.error_class == "TimeoutError"
 
 
+def test_other_value_error_from_the_provider_is_provider_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Only the documented unknown/no-industry ValueError is a caller refusal;
+    # any other ValueError from tvscreener is a provider or parse fault.
+    monkeypatch.setattr(us_peers_iv, "search_symbols", lambda *a, **k: AAPL_SEARCH)
+
+    def _shape(*a: Any, **k: Any) -> pd.DataFrame:
+        raise ValueError("unexpected response shape")
+
+    monkeypatch.setattr(us_peers_iv, "get_peers", _shape)
+    with pytest.raises(UsPeersIvError) as info:
+        asyncio.run(fetch_us_peers("AAPL"))
+    assert info.value.error_code == "provider_unavailable"
+    assert info.value.error_class == "ValueError"
+
+
+def test_timed_out_calls_cannot_exhaust_the_shared_executor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import threading
+
+    monkeypatch.setattr(us_peers_iv, "search_symbols", lambda *a, **k: AAPL_SEARCH)
+    release = threading.Event()
+    started: list[int] = []
+
+    def _blocked(*a: Any, **k: Any) -> pd.DataFrame:
+        started.append(1)
+        release.wait(10)
+        return MSFT_PEERS
+
+    monkeypatch.setattr(us_peers_iv, "get_peers", _blocked)
+    slots = us_peers_iv.PROVIDER_WORKERS
+    # Start from an idle executor: an earlier test's abandoned request may still hold a slot.
+    for _ in range(slots):
+        assert us_peers_iv._SLOTS.acquire(timeout=5)
+    for _ in range(slots):
+        us_peers_iv._SLOTS.release()
+    try:
+        # Each timed-out call keeps its worker and slot until the request returns.
+        for _ in range(slots):
+            with pytest.raises(UsPeersIvError) as info:
+                asyncio.run(fetch_us_peers("AAPL", timeout_s=0.05))
+            assert info.value.error_code == "provider_unavailable"
+            assert info.value.error_class == "TimeoutError"
+        assert len(started) == slots
+
+        # Saturated: refused at once, and no new thread starts.
+        with pytest.raises(UsPeersIvError) as info:
+            asyncio.run(fetch_us_peers("AAPL", timeout_s=5))
+        assert info.value.error_code == "provider_unavailable"
+        assert info.value.error_class == "ExecutorSaturated"
+        assert len(started) == slots
+    finally:
+        release.set()
+
+    # Every slot is returned once the abandoned requests finish.
+    for _ in range(slots):
+        assert us_peers_iv._SLOTS.acquire(timeout=5)
+    for _ in range(slots):
+        us_peers_iv._SLOTS.release()
+
+
 # ---------------------------------------------------------------------------
 # Decimal text
 # ---------------------------------------------------------------------------

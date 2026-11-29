@@ -35,6 +35,7 @@ from app.services.market_events.expected_sources import (
     expected_sources_for_date,
 )
 from app.services.market_events.session_calendar import Market, trading_session_status
+from app.services.market_events.taxonomy import OPT_IN_CATEGORIES
 
 # Partition is considered stale for the ROB-167 per-day/coverage surfaces if its
 # `finished_at` is older than this window. Sized for the recommended rolling
@@ -312,18 +313,19 @@ class MarketEventsFreshnessService:
         )
 
     async def _load_partitions(
-        self, from_date: date, to_date: date
+        self, from_date: date, to_date: date, *, include_opt_in: bool = True
     ) -> list[MarketEventIngestionPartition]:
-        stmt = (
-            select(MarketEventIngestionPartition)
-            .where(
-                MarketEventIngestionPartition.partition_date >= from_date,
-                MarketEventIngestionPartition.partition_date <= to_date,
+        stmt = select(MarketEventIngestionPartition).where(
+            MarketEventIngestionPartition.partition_date >= from_date,
+            MarketEventIngestionPartition.partition_date <= to_date,
+        )
+        if not include_opt_in:
+            stmt = stmt.where(
+                MarketEventIngestionPartition.category.not_in(sorted(OPT_IN_CATEGORIES))
             )
-            .order_by(
-                MarketEventIngestionPartition.partition_date.asc(),
-                MarketEventIngestionPartition.source.asc(),
-            )
+        stmt = stmt.order_by(
+            MarketEventIngestionPartition.partition_date.asc(),
+            MarketEventIngestionPartition.source.asc(),
         )
         return list((await self.db.execute(stmt)).scalars().all())
 
@@ -414,12 +416,21 @@ class MarketEventsFreshnessService:
         )
 
     async def get_per_day_states(
-        self, from_date: date, to_date: date, *, now: datetime | None = None
+        self,
+        from_date: date,
+        to_date: date,
+        *,
+        now: datetime | None = None,
+        include_opt_in: bool = False,
     ) -> dict[date, CalendarDayState]:
+        """Per-day states. Opt-in partitions (``news_reaction``) are left out
+        unless ``include_opt_in`` asks for them (hk 7194)."""
         if from_date > to_date:
             raise ValueError("from_date must be <= to_date")
         now = now or datetime.now(UTC)
-        rows = await self._load_partitions(from_date, to_date)
+        rows = await self._load_partitions(
+            from_date, to_date, include_opt_in=include_opt_in
+        )
 
         by_date: dict[date, list[MarketEventIngestionPartition]] = defaultdict(list)
         for row in rows:
@@ -462,12 +473,22 @@ class MarketEventsFreshnessService:
         return out
 
     async def get_coverage_matrix(
-        self, from_date: date, to_date: date, *, now: datetime | None = None
+        self,
+        from_date: date,
+        to_date: date,
+        *,
+        now: datetime | None = None,
+        include_opt_in: bool = False,
     ) -> CoverageMatrixResponse:
+        """Coverage matrix. Opt-in partitions and events (``news_reaction``) are
+        left out of its partitions and ``totalEvents`` unless ``include_opt_in``
+        asks for them (hk 7194)."""
         if from_date > to_date:
             raise ValueError("from_date must be <= to_date")
         now = now or datetime.now(UTC)
-        rows = await self._load_partitions(from_date, to_date)
+        rows = await self._load_partitions(
+            from_date, to_date, include_opt_in=include_opt_in
+        )
 
         by_source: dict[tuple[str, str, str], dict[str, object]] = {}
 
@@ -600,16 +621,19 @@ class MarketEventsFreshnessService:
                 )
         partitions.sort(key=lambda p: (p.partitionDate, p.source, p.category, p.market))
 
-        actual_event_count = (
-            await self.db.execute(
-                select(func.count())
-                .select_from(MarketEvent)
-                .where(
-                    MarketEvent.event_date >= from_date,
-                    MarketEvent.event_date <= to_date,
-                )
+        events_stmt = (
+            select(func.count())
+            .select_from(MarketEvent)
+            .where(
+                MarketEvent.event_date >= from_date,
+                MarketEvent.event_date <= to_date,
             )
-        ).scalar_one()
+        )
+        if not include_opt_in:
+            events_stmt = events_stmt.where(
+                MarketEvent.category.not_in(sorted(OPT_IN_CATEGORIES))
+            )
+        actual_event_count = (await self.db.execute(events_stmt)).scalar_one()
 
         coverage = CalendarCoverage(
             fromDate=from_date,
