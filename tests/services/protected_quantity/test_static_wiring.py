@@ -150,6 +150,12 @@ _CALLER_CLASSIFICATION = {
         "cancel_only_safe",
         1,
     ),
+    # hk 7378 — the funding buy runner cancels only its own claimed BUY order
+    # (claim uuid, pre-send fence); it never sells, so no protected quantity moves.
+    "scripts/upbit_funding_buy.py:Runner.cancel:cancel_orders": (
+        "cancel_only_safe",
+        1,
+    ),
     "app/services/brokers/kis/client.py:KISClient.order_korea_stock:order_korea_stock": (
         "broker_delegate",
         1,
