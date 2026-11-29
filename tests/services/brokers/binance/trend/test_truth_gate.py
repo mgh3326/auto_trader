@@ -303,7 +303,8 @@ def test_neither_gate_file_can_reach_an_order_or_a_write():
     module_imports = _import_modules(MODULE)
     assert module_imports == {"__future__", "dataclasses", "typing", "constants"}
     # The CLI must construct the client and open a read-only session; nothing
-    # else from the app may enter this file.
+    # else from the app may enter this file. hk 7369 adds the income-evidence
+    # block: stored-row reads only, still no writes.
     assert _import_modules(SCRIPT) == {
         "__future__",
         "argparse",
@@ -312,10 +313,14 @@ def test_neither_gate_file_can_reach_an_order_or_a_write():
         "datetime",
         "json",
         "os",
+        "typing",
         "app.core.db",
         "app.services.brokers.binance.trend.executor",
         "app.services.brokers.binance.trend.state",
         "app.services.brokers.binance.trend.truth_gate",
+        "app.services.brokers.binance.usdm_income.attribution",
+        "app.services.brokers.binance.usdm_income.store",
+        "app.services.brokers.binance.usdm_income.types",
     }
 
 
@@ -356,6 +361,13 @@ def test_cli_prints_one_verdict_line_and_maps_the_exit_code(monkeypatch, capsys)
     async def fake_gate(*, client, state):
         return report
 
+    class FakeState:
+        async def list_held_signal_windows(self):
+            return ()
+
+    async def fake_records(factory):
+        return ()
+
     class FakeClient:
         @classmethod
         def from_env(cls):
@@ -366,16 +378,29 @@ def test_cli_prints_one_verdict_line_and_maps_the_exit_code(monkeypatch, capsys)
 
     monkeypatch.setattr(gate_cli, "run_truth_gate", fake_gate)
     monkeypatch.setattr(gate_cli, "TrendDemoClient", FakeClient)
-    monkeypatch.setattr(gate_cli, "TrendStateService", lambda factory: object())
+    monkeypatch.setattr(gate_cli, "TrendStateService", lambda factory: FakeState())
+    monkeypatch.setattr(gate_cli, "list_income_records", fake_records)
     monkeypatch.setattr(gate_cli, "AsyncSessionLocal", lambda: None)
     code = asyncio.run(gate_cli._run(argparse.Namespace(confirm_demo=True)))
     line = json.loads(capsys.readouterr().out.strip())
     assert code == 0
     assert line["event"] == "trend_truth_gate" and line["verdict"] == "PASS"
     assert line["checks"] == [{"name": "demo_host_identity", "ok": True, "detail": "x"}]
+    # hk 7369: the income evidence block rides along without touching checks.
+    assert line["income"]["windows"] == 0 and line["income"]["rows"] == 0
+    assert line["income"]["positions"] == [] and line["income"]["unattributed"] == []
 
     report = truth_gate.TruthGateReport(
         (truth_gate.GateCheck("demo_host_identity", False, "x"),)
     )
     code = asyncio.run(gate_cli._run(argparse.Namespace(confirm_demo=True)))
     assert code == 2
+
+
+def test_income_evidence_degrades_to_error_class_never_raises(monkeypatch):
+    class BrokenState:
+        async def list_held_signal_windows(self):
+            raise RuntimeError("https://x/?signature=SECRET")
+
+    evidence = asyncio.run(gate_cli._income_evidence(state=BrokenState()))
+    assert evidence == {"error": "RuntimeError"}

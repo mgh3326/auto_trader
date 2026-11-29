@@ -369,6 +369,30 @@ class TrendStateService:
             ).all()
             return tuple(_signal_snapshot(row) for row in rows)
 
+    async def list_held_signal_windows(self) -> tuple[TrendSignalSnapshot, ...]:
+        """Signals with a proven entry fill: the ``[entered_at, exit_at)`` windows.
+
+        Read-only projection for evidence attribution (hk 7369 income
+        reader). ``entered_at`` is reservation-time (never later than the
+        first fill) and ``exit_at`` is the exit *decision* time — possibly
+        while the entry is still working — so a ``None`` ``exit_at`` is an
+        open-ended window and income between the decision and the final
+        close fill falls outside it. ``entry_qty > 0`` is the proven-fill
+        predicate across every state.
+        """
+        async with self._factory() as db:
+            rows = (
+                await db.scalars(
+                    select(BinanceTrendSignal)
+                    .where(
+                        BinanceTrendSignal.entry_qty > 0,
+                        BinanceTrendSignal.entered_at.is_not(None),
+                    )
+                    .order_by(BinanceTrendSignal.entered_at)
+                )
+            ).all()
+            return tuple(_signal_snapshot(row) for row in rows)
+
     async def list_unresolved_intents(self) -> tuple[TrendIntentSnapshot, ...]:
         async with self._factory() as db:
             rows = (

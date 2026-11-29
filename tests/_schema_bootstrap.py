@@ -220,7 +220,9 @@ from app.models.rung_reason_vocabulary import RUNG_VOID_REASON_GROUPS, sql_in_li
 # 20261129_hk7095_daily_rcpt.
 # v84 (hk 7347): insert-only trigger guard for kr_krx_short_balance_daily, loaded
 # from the production migration 20261129_hk7347_krx_short_bal.
-SCHEMA_BOOTSTRAP_VERSION = 84
+# v85 (hk 7369): insert-only trigger guard for review.binance_usdm_income, loaded
+# from the production migration 20261129_hk7369_usdm_income.
+SCHEMA_BOOTSTRAP_VERSION = 85
 
 # ---- constraints + enums (moved verbatim from conftest.py) ----
 MARKET_VALUATION_SOURCE_CHECK_NAME = "ck_market_valuation_snapshots_source"
@@ -3367,3 +3369,22 @@ def _hk7356_upbit_exec_candidates_ddl() -> tuple[str, ...]:
 
 
 _DDL_STATEMENTS = _DDL_STATEMENTS + _hk7356_upbit_exec_candidates_ddl()
+
+
+def _hk7369_usdm_income_ddl() -> tuple[str, ...]:
+    """hk 7369 insert-only guard DDL, read from the production migration (one source)."""
+    import importlib.util
+    from pathlib import Path
+
+    path = (
+        Path(__file__).resolve().parents[1]
+        / "alembic/versions/20261129_hk7369_usdm_income.py"
+    )
+    spec = importlib.util.spec_from_file_location("hk7369_usdm_income_migration", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.GUARD_DDL
+
+
+_DDL_STATEMENTS = _DDL_STATEMENTS + _hk7369_usdm_income_ddl()

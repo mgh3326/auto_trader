@@ -139,3 +139,32 @@ class FuturesDemoLeverageResult:
 @dataclass(frozen=True)
 class FuturesDemoPositionModeResult:
     is_hedge_mode: bool  # True = dual-side, False = One-way (required for PR 2)
+
+
+@dataclass(frozen=True)
+class FuturesDemoIncomeEntry:
+    """One ``GET /fapi/v1/income`` row, provider fields preserved verbatim.
+
+    ``income`` stays a ``Decimal`` parsed from the provider's decimal string —
+    never a float. ``time_ms`` is the raw epoch-millisecond ``time`` field;
+    ``tran_id`` is the provider ``tranId`` normalized to text (Binance sends it
+    as a JSON number). ``symbol``/``trade_id``/``info`` are ``None`` when the
+    provider omits them or sends an empty string (account-level flows carry
+    ``"symbol": ""``).
+    """
+
+    tran_id: str
+    income_type: str
+    symbol: str | None
+    income: Decimal
+    asset: str
+    time_ms: int
+    trade_id: str | None = None
+    info: str | None = None
+
+
+@dataclass(frozen=True)
+class FuturesDemoIncomeResult:
+    """One page of income history (at most ``limit`` entries)."""
+
+    entries: tuple[FuturesDemoIncomeEntry, ...]

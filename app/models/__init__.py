@@ -6,6 +6,7 @@ from .analyst_consensus_snapshot import AnalystConsensusSnapshot
 from .base import Base
 from .binance_demo_order_ledger import BinanceDemoOrderLedger
 from .binance_trend import BinanceTrendIntent, BinanceTrendSignal
+from .binance_usdm_income import BinanceUsdmIncome
 from .buy_gate_ab_collection_epoch import BuyGateABCollectionEpoch
 from .buy_gate_ab_experiment_lifecycle import (
     BuyGateABCollectionEpochV2,
@@ -250,6 +251,7 @@ __all__ = [
     "KISFuturesMockOrderLedger",
     "KISFuturesMockSignalLedger",
     "BinanceTrendSignal",
+    "BinanceUsdmIncome",
     "BuyGateABCollectionEpoch",
     "BuyGateABCollectionEpochV2",
     "BuyGateABExperimentRegistration",

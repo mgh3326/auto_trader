@@ -46,7 +46,7 @@ Distinct from preflight: ``preflight.py`` covers the read-only
 ``GET /fapi/v1/account`` smoke path. This module is the mutation surface
 and is the only place under ``futures_demo/`` that signs POST/DELETE
 requests (set_leverage, submit, cancel) plus the futures-specific signed
-GETs (positionRisk, positionSide/dual, openOrders).
+GETs (positionRisk, positionSide/dual, openOrders, income).
 """
 
 from __future__ import annotations
@@ -55,7 +55,7 @@ import logging
 import os
 import uuid
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any, Final
 
 from app.services.brokers.binance.demo.credential_identity import (
@@ -68,6 +68,8 @@ from app.services.brokers.binance.demo.errors import (
 )
 from app.services.brokers.binance.futures_demo.dto import (
     FuturesDemoCancelResult,
+    FuturesDemoIncomeEntry,
+    FuturesDemoIncomeResult,
     FuturesDemoLeverageResult,
     FuturesDemoOpenOrder,
     FuturesDemoOpenOrdersResult,
@@ -104,6 +106,9 @@ _POSITION_RISK_PATH: Final[str] = "/fapi/v2/positionRisk"
 _POSITION_SIDE_DUAL_PATH: Final[str] = "/fapi/v1/positionSide/dual"
 _LEVERAGE_PATH: Final[str] = "/fapi/v1/leverage"
 _MARGIN_TYPE_PATH: Final[str] = "/fapi/v1/marginType"
+_INCOME_PATH: Final[str] = "/fapi/v1/income"
+# Binance documents limit default 100 / max 1000 on GET /fapi/v1/income.
+_MAX_INCOME_LIMIT: Final[int] = 1000
 
 ALLOWED_SIDES: Final[frozenset[str]] = frozenset({"BUY", "SELL"})
 ALLOWED_ORDER_TYPES: Final[frozenset[str]] = frozenset({"LIMIT", "MARKET"})
@@ -124,6 +129,73 @@ def _truthy(value: str | None) -> bool:
     if not value:
         return False
     return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _optional_income_text(value: Any) -> str | None:
+    """``""`` and absent provider strings both mean "no value" for income rows."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError("income row text field is not a string")
+    stripped = value.strip()
+    return stripped or None
+
+
+def _parse_income_entry(index: int, row: Any) -> FuturesDemoIncomeEntry:
+    """Strictly parse one ``/fapi/v1/income`` row.
+
+    Income rows are evidence: a row that cannot be keyed (``tranId``,
+    ``time``) or valued (``incomeType``, ``income``, ``asset``) raises
+    ``ValueError`` instead of being guessed at. The message carries the row
+    index and field name only — provider payloads never contain credentials.
+    """
+    if not isinstance(row, dict):
+        raise ValueError(f"income row {index} is not an object")
+    tran_id = row.get("tranId")
+    if isinstance(tran_id, bool) or not isinstance(tran_id, (int, str)):
+        raise ValueError(f"income row {index} missing tranId")
+    tran_id_text = str(tran_id).strip()
+    if not tran_id_text:
+        raise ValueError(f"income row {index} missing tranId")
+    time_ms = row.get("time")
+    if isinstance(time_ms, bool) or not isinstance(time_ms, int) or time_ms < 0:
+        raise ValueError(f"income row {index} missing time")
+    income_type = row.get("incomeType")
+    if not isinstance(income_type, str) or not income_type.strip():
+        raise ValueError(f"income row {index} missing incomeType")
+    income_raw = row.get("income")
+    if (
+        income_raw is None
+        or isinstance(income_raw, bool)
+        or isinstance(income_raw, float)
+    ):
+        raise ValueError(f"income row {index} missing income")
+    try:
+        income = Decimal(str(income_raw))
+    except InvalidOperation as exc:
+        raise ValueError(f"income row {index} income is not decimal") from exc
+    asset = row.get("asset")
+    if not isinstance(asset, str) or not asset.strip():
+        raise ValueError(f"income row {index} missing asset")
+    trade_id_raw = row.get("tradeId")
+    trade_id: str | None = None
+    if trade_id_raw is not None:
+        if isinstance(trade_id_raw, bool) or not isinstance(trade_id_raw, (int, str)):
+            raise ValueError(f"income row {index} tradeId is not an id")
+        trade_id = str(trade_id_raw).strip() or None
+    info = row.get("info")
+    if info is not None and not isinstance(info, str):
+        raise ValueError(f"income row {index} info is not a string")
+    return FuturesDemoIncomeEntry(
+        tran_id=tran_id_text,
+        income_type=income_type.strip(),
+        symbol=_optional_income_text(row.get("symbol")),
+        income=income,
+        asset=asset.strip(),
+        time_ms=time_ms,
+        trade_id=trade_id,
+        info=info,
+    )
 
 
 def _extract_position_side(payload: Any) -> str | None:
@@ -970,6 +1042,75 @@ class BinanceFuturesDemoExecutionClient:
         if not isinstance(body, list):
             raise ValueError("open order evidence unavailable")
         return bool(body)
+
+    async def get_income_history(
+        self,
+        *,
+        start_time_ms: int,
+        end_time_ms: int | None = None,
+        limit: int = 1000,
+        symbol: str | None = None,
+        income_type: str | None = None,
+    ) -> FuturesDemoIncomeResult:
+        """One page of signed ``GET /fapi/v1/income`` (read-side; no mutation).
+
+        hk 7369 — account income history for the USD-M demo account. When
+        ``income_type`` is omitted the provider returns every flow type and
+        the caller filters; ``startTime``/``endTime`` are epoch milliseconds,
+        both INCLUSIVE per the Binance contract, and ``limit`` is 1..1000
+        (provider max). Binance removed the ``page`` parameter on
+        2026-10-16 — callers page by advancing ``start_time_ms`` to the last
+        row's ``time`` and deduplicating on ``(incomeType, tranId)``.
+
+        Boundary validation happens before any signing/HTTP. A response row
+        missing ``tranId``/``time``/``incomeType``/``income``/``asset``
+        raises ``ValueError`` — an income row that cannot be keyed is never
+        guessed at.
+        """
+        if (
+            isinstance(start_time_ms, bool)
+            or not isinstance(start_time_ms, int)
+            or start_time_ms < 0
+        ):
+            raise ValueError("start_time_ms must be a non-negative int")
+        if end_time_ms is not None and (
+            isinstance(end_time_ms, bool)
+            or not isinstance(end_time_ms, int)
+            or end_time_ms < 0
+        ):
+            raise ValueError("end_time_ms must be a non-negative int or None")
+        if (
+            isinstance(limit, bool)
+            or not isinstance(limit, int)
+            or not 1 <= limit <= _MAX_INCOME_LIMIT
+        ):
+            raise ValueError(f"limit must be an int in 1..{_MAX_INCOME_LIMIT}")
+        params: dict[str, Any] = {
+            "startTime": str(start_time_ms),
+            "limit": str(limit),
+            "recvWindow": str(BINANCE_FUTURES_DEMO_RECV_WINDOW_MS),
+        }
+        if end_time_ms is not None:
+            params["endTime"] = str(end_time_ms)
+        if symbol is not None:
+            if not symbol.strip():
+                raise ValueError("symbol must be non-empty when given")
+            params["symbol"] = symbol
+        if income_type is not None:
+            if not income_type.strip():
+                raise ValueError("income_type must be non-empty when given")
+            params["incomeType"] = income_type
+        signed = _sign_request_params(params=params, api_secret=self._api_secret)
+        resp = await self._client.get(_INCOME_PATH, params=signed)
+        resp.raise_for_status()
+        body = resp.json()
+        if not isinstance(body, list):
+            raise ValueError("income history body is not a list")
+        return FuturesDemoIncomeResult(
+            entries=tuple(
+                _parse_income_entry(index, row) for index, row in enumerate(body)
+            )
+        )
 
     async def set_margin_type(
         self, *, symbol: str, margin_type: str, confirm: bool = False

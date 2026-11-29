@@ -113,6 +113,10 @@ ALLOWED_LEGACY_FILES: frozenset[str] = frozenset(
         # the retired H5 model, hk 6457): persistence only, review.binance_trend_* tables, no
         # HTTP/WS, signing, credential, or endpoint behavior.
         "app/models/binance_trend.py",
+        # hk 7369 — the USD-M demo income-evidence ORM model (same precedent as
+        # binance_trend.py above): persistence only, review.binance_usdm_income,
+        # no HTTP/WS, signing, credential, or endpoint behavior.
+        "app/models/binance_usdm_income.py",
         "app/models/__init__.py",
         # hk 3816 — retro/v1 mock_experiments read model maps the closed
         # mock venue literals (binance_spot_demo/binance_futures_demo) to their
