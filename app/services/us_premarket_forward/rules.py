@@ -448,8 +448,12 @@ def compute_label(
     )
     if exit_bar is None:
         return Label(horizon, "unmeasured", "exit_bar_missing", None, None, None)
-    if entry.close == 0:
+    if entry.close <= 0:
         return Label(horizon, "unmeasured", "entry_price_zero", None, None, None)
+    if exit_bar.close <= 0:
+        # Same guard as the entry: a zero exit would violate the measured CHECK
+        # (exit_price > 0) and roll back the whole label pass.
+        return Label(horizon, "unmeasured", "exit_price_zero", None, None, None)
     return Label(
         horizon=horizon,
         status="measured",

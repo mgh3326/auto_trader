@@ -233,3 +233,33 @@ async def test_labels_on_a_holiday_are_skipped_not_refused(
     assert rows == []
     assert summary["status"] == "skipped"
     assert summary["reason"] == "not_trading_session"
+
+
+# ---- major (mergewake, PR #2768 head 30c0bb4): a zero exit close is unmeasured -----
+
+
+def test_zero_exit_close_is_unmeasured_not_a_measured_label() -> None:
+    decision = datetime(2026, 11, 30, 14, 35, tzinfo=UTC)
+    segment_end_at = datetime(2026, 11, 30, 21, 0, tzinfo=UTC)
+    entry = rules.EntryBar(
+        venue="NASD", start=decision - timedelta(minutes=1), close=Decimal("100")
+    )
+    zero_exit = rules.Bar(
+        symbol="AAPL",
+        start=decision + timedelta(minutes=4),
+        venue="NASD",
+        segment="US_REGULAR",
+        close=Decimal("0"),
+        retrieved_at=decision + timedelta(minutes=5),
+    )
+    label = rules.compute_label(
+        bars=[zero_exit],
+        entry=entry,
+        segment="US_REGULAR",
+        decision=decision,
+        horizon="5m",
+        segment_end_at=segment_end_at,
+    )
+    assert label.status == "unmeasured"
+    assert label.reason == "exit_price_zero"
+    assert label.exit_price is None and label.return_rate is None
