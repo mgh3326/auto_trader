@@ -307,9 +307,7 @@ async def test_alpaca_crypto_exit_never_exceeds_received_quantity(book_fee, expe
     broker.mark = Decimal("30000")
 
     async def nano_rules(symbol):
-        return MarketRules(
-            Decimal("0.000000001"), Decimal("0.000000001"), Decimal("0")
-        )
+        return MarketRules(Decimal("0.000000001"), Decimal("0.000000001"), Decimal("0"))
 
     broker.rules = nano_rules
     candidates = signals()
