@@ -1,0 +1,49 @@
+{
+  "_provenance": "SYNTHETIC. Field names follow the documented Benzinga short-interest record (hk 7289); the tickers TSTA/TSTB and every value are invented for tests and are not provider data.",
+  "shortInterestData": {
+    "TSTA": {
+      "data": [
+        {
+          "recordDate": "2026-03-24",
+          "symbol": "TSTA",
+          "company": "Synthetic Alpha Corp",
+          "totalShortInterest": "1000000",
+          "daysToCover": 1.5,
+          "shortPercentOfFloat": 2.5,
+          "shortPriorMo": "900000",
+          "percentChangeMoMo": 11.1,
+          "sharesFloat": "40000000",
+          "averageDailyVolume": "666667",
+          "sharesOutstanding": "42000000",
+          "exchange": "NNM",
+          "sector": "Technology",
+          "industry": "Synthetic Widgets",
+          "exchangeReceiptDate": "2026-03-16",
+          "settlementDate": "2026-03-13"
+        }
+      ]
+    },
+    "TSTB": {
+      "data": [
+        {
+          "recordDate": "2026-03-24",
+          "symbol": "TSTB",
+          "company": "Synthetic Beta Trust",
+          "totalShortInterest": "250000",
+          "daysToCover": 0.4,
+          "shortPercentOfFloat": 0.6,
+          "shortPriorMo": "260000",
+          "percentChangeMoMo": -3.8,
+          "sharesFloat": "41000000",
+          "averageDailyVolume": "625000",
+          "sharesOutstanding": "42500000",
+          "exchange": "NYS",
+          "sector": "Financial",
+          "industry": "Synthetic Trusts",
+          "exchangeReceiptDate": "2026-03-16",
+          "settlementDate": "2026-03-13"
+        }
+      ]
+    }
+  }
+}

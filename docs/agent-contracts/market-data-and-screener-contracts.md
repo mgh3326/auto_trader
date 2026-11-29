@@ -11,6 +11,7 @@
 - Market Events Ingestion Foundation (ROB-128)
 - 경제 캘린더 — tradingview_calendar (hk 7202)
 - Benzinga calendar ingestion (hk 6513)
+- US 공매도 잔고 수집 — Benzinga short interest (hk 7289)
 - Crypto exchange notices (hk 6787)
 - KIS KSD dividend calendar (hk 6583)
 - Research Reports Integration (ROB-140)
@@ -384,6 +385,42 @@ KR Naver 업종과 US Yahoo Finance Industry/Sector를 `symbol_sectors` 테이�
 - **테스트**: `tests/services/benzinga_calendars/`(픽스처 정규화·idempotency·revision·client 계약·비교),
   `tests/mcp_server/test_benzinga_earnings_union.py`(union·게이트 off golden), `tests/test_benzinga_calendars_cli.py`,
   DB 왕복 `tests/services/benzinga_calendars/test_ingestion_db.py`(CI).
+
+### US 공매도 잔고 수집 — Benzinga short interest (hk 7289)
+
+`scripts/collect_benzinga_short_interest.py`는 Benzinga `GET /api/v1/shortinterest`(`token` 쿼리 파라미터,
+키 `BENZINGA_API_KEY`)를 hk 6513 캘린더 ingestion의 writer로 적재하는 수동 수집기다. 🔴 기본은 드라이런이며
+드라이런은 네트워크·DB 세션·키 읽기를 하지 않는다(게이트만 본다). `--commit`만 쓴다. 게이트
+`BENZINGA_CALENDARS_ENABLED`가 정확히 `"true"`가 아니면 어떤 모드도 exit 2다. 주문·브로커·원장·승인·MCP
+모듈을 import하지 않는다(정적 테스트). 스케줄은 `deploy/dagu/at-benzinga-short-interest/`의 미등록 사본뿐이다.
+
+- **키와 행 정체성**: `source_event_id` = `benzinga:short_interest:<심볼>:<settlementDate>`. 같은 결제일의 다른
+  payload는 `market_event_revisions`에 판본을 더하고 현재 행을 갱신한다(삭제·덮어쓰기 없음). 같은 payload 재수집은
+  행·revision 0건이다. `settlementDate`가 없는 행은 `recordDate`로 대체하지 않고 거부한다(정체성이 바뀌므로).
+- **시각 (PIT)**: `event_date` = `recordDate`(공시일, 결제일 뒤 약 7영업일로 관측, hk 7289 확인 2026-11-29). 공시일은
+  date-only 발표 사실로 `published_date`·`published_precision=date`에 저장한다. 가용 시각은 **`recordDate` 당일의
+  America/New_York 끝**이다(소비자 규칙; 별도 열 없음). `first_received_at`은 최초 insert 시각이며 재수집이 바꾸지
+  않는다. `settlementDate`·`exchangeReceiptDate`·`sector`·`industry`·`exchange`는 원본 payload에 남는다.
+- **값**: `short_interest`(shares), `days_to_cover`(days), `short_percent_of_float`(%),
+  `short_interest_prior_month`(shares, `previous`), `short_interest_change_pct_mom`(%), `shares_float`·
+  `average_daily_volume`·`shares_outstanding`(shares)이다. 값 period는 결제일이다. 정확한 decimal 문자열이며
+  빈 값은 0이 아니라 행이 없다.
+- **심볼 선택**: 기본은 `us_symbol_universe`의 활성 보통주(`is_common_stock = true`; 미상은 제외) ∪ 운영 ETF
+  (`SESSION_MINUTES_FIXED_SYMBOLS_US`, 기본 SPY·QQQ·SMH). DB 조회는 `--commit`에서만 한다. `--symbols`를 주면
+  보통주 목록을 대체하고 ETF는 `--no-etfs`가 아니면 더한다. 심볼은 DB 점 표기(`BRK.B`)이며 `KRW-*`·`005930`·`^GSPC`
+  같은 비미국 토큰은 거부한다. 점 표기를 Benzinga가 받는지는 **검증되지 않았다**(라이브 확인 대상; 모르는 심볼은 행이 없을 뿐이다).
+- **배치 크기**: 요청당 기본 **50 심볼**(`--batch-size`, 1–100). 제공자가 받는 최대 심볼 수는 이 변경에서 라이브로
+  측정하지 않았다(빌드 환경에 키가 없었다). 첫 운영자 `--commit`이 확인한다. 배치가 거부되면(HTTP 4xx/5xx) 그 배치의
+  파티션이 failed로 남고 나머지 배치는 계속되며 exit 1이다. 오류는 예외 클래스 이름만 보고한다.
+- **기간**: 기본 최근 200일(약 12 결제 주기), 정기 DAG는 최근 30일을 다시 읽는다. `from`/`to`가 공시일과 결제일 중
+  무엇으로 거르는지는 **검증되지 않았다**. 창은 양쪽을 넉넉히 덮도록 잡았다.
+- **파티션**: 심볼 필터 읽기는 파티션을 `succeeded`로 만들지 않는다(기존 hk 6513 규칙). 그래서 이 카테고리는 항상
+  `pending`이며 커버리지의 `requires_symbols` 제외가 그대로 적용된다.
+- **기존 행**: hk 6513의 short_interest 행은 키가 `symbol:recordDate`였다. 이 변경은 그 행을 다시 쓰지 않는다. 같은
+  심볼·같은 결제일의 옛 키 행은 공존할 수 있으며, 정리 여부는 운영자가 결정한다(프로덕션 행 존재 여부는 이 변경에서 확인하지 않았다).
+- **테스트**: `tests/services/benzinga_calendars/test_short_interest_collector.py`(정규화 키·PIT·값·심볼·배치·배치 격리·
+  revision), `tests/scripts/test_collect_benzinga_short_interest_cli.py`(게이트·드라이런 DB 무접근·키 실패·exit 코드·정적 경계),
+  `tests/scripts/test_dagu_benzinga_short_interest_dag.py`. 픽스처 `tests/fixtures/benzinga_short_interest/synthetic_rows.json`은 합성이다.
 
 ### Benzinga NewsQuantified 뉴스 가격 반응 (hk 7188)
 
