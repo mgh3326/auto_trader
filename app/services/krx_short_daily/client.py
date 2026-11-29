@@ -1,13 +1,16 @@
 """Read-only KRX short-selling screen client (hk 7302).
 
 Two exact URLs are reachable, both over https on the exact host, without redirects.
-The check runs before any socket opens. The client performs the screen's own
-sequence: a GET of the referer page to receive its session cookie, then one POST of
-the block request. It never logs in and never answers a challenge.
+The check runs before any socket opens. The client follows the screen's own
+sequence: one GET of the referer page per run to receive its session cookie, then
+one POST of the block request per market and date. It never logs in and never answers
+a challenge. An optional ``pace`` callable is awaited before every network request
+(the referer GET and each POST), so the minimum spacing covers every request.
 """
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from datetime import date
 from typing import Any
 from urllib.parse import urlsplit
@@ -55,29 +58,65 @@ def _require_ok(response: Any) -> None:
 
 
 class KrxShortClient:
-    """Fetches one market's block payload for one session date."""
+    """Use as ``async with KrxShortClient() as client``; one session serves a whole run."""
 
-    def __init__(self, *, http: Any = httpx) -> None:
+    def __init__(
+        self,
+        *,
+        http: Any = httpx,
+        pace: Callable[[], Awaitable[None]] | None = None,
+    ) -> None:
         self._http = http
+        self._pace = pace
+        self._client: Any = None
+        self._referer_ready = False
 
-    async def fetch_day(self, market: str, session_date: date) -> dict[str, Any]:
+    async def __aenter__(self) -> KrxShortClient:
         assert_allowed_url(REFERER_URL)
         assert_allowed_url(DATA_URL)
+        self._client = self._http.AsyncClient(
+            timeout=httpx.Timeout(TIMEOUT_SECONDS),
+            follow_redirects=False,
+            headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
+        )
+        await self._client.__aenter__()
+        return self
+
+    async def __aexit__(self, *exc: object) -> bool:
+        client, self._client = self._client, None
+        self._referer_ready = False
+        if client is not None:
+            await client.__aexit__(*exc)
+        return False
+
+    async def _pause(self) -> None:
+        if self._pace is not None:
+            await self._pace()
+
+    async def _ensure_referer(self) -> None:
+        """One referer GET per run; a failed GET is retried by the next fetch."""
+        if self._referer_ready:
+            return
+        await self._pause()
+        referer = await self._client.get(REFERER_URL)
+        _require_ok(referer)
+        self._referer_ready = True
+
+    async def fetch_day(self, market: str, session_date: date) -> dict[str, Any]:
+        if self._client is None:
+            raise RuntimeError(
+                "KrxShortClient must be used as an async context manager"
+            )
         form = form_fields(market, session_date)
         try:
-            async with self._http.AsyncClient(
-                timeout=httpx.Timeout(TIMEOUT_SECONDS),
-                follow_redirects=False,
-                headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
-            ) as client:
-                referer = await client.get(REFERER_URL)
-                _require_ok(referer)
-                response = await client.post(
-                    DATA_URL, data=form, headers={"Referer": REFERER_URL}
-                )
-                _require_ok(response)
+            await self._ensure_referer()
+            await self._pause()
+            response = await self._client.post(
+                DATA_URL, data=form, headers={"Referer": REFERER_URL}
+            )
         except httpx.HTTPError as exc:
             raise KrxShortTransportError(type(exc).__name__) from None
+        _require_ok(response)
 
         try:
             body = response.json()

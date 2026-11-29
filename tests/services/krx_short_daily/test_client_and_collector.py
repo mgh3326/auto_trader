@@ -1,10 +1,11 @@
-"""Client allowlist, request order, and session-level collector contract (hk 7302).
+"""Client allowlist, session and pacing, and session-level collector contract (hk 7302).
 
 No socket opens: the HTTP layer is a fake that records each call.
 """
 
 from __future__ import annotations
 
+import copy
 import json
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -14,10 +15,7 @@ import httpx
 import pytest
 
 from app.services.krx_short_daily import collector as collector_module
-from app.services.krx_short_daily.client import (
-    KrxShortClient,
-    assert_allowed_url,
-)
+from app.services.krx_short_daily.client import KrxShortClient, assert_allowed_url
 from app.services.krx_short_daily.collector import collect_short_daily
 from app.services.krx_short_daily.errors import (
     KrxShortHostRefusedError,
@@ -38,6 +36,14 @@ def _kospi() -> dict:
     )
 
 
+def _kosdaq() -> dict:
+    """Same shape with different synthetic codes, so the two markets do not overlap."""
+    payload = copy.deepcopy(_kospi())
+    for row in payload["OutBlock_1"]:
+        row["ISU_CD"] = "91" + row["ISU_CD"][2:]
+    return payload
+
+
 class FakeResponse:
     def __init__(
         self, status_code: int = 200, body: Any = None, *, not_json: bool = False
@@ -53,14 +59,14 @@ class FakeResponse:
 
 
 class FakeAsyncClient:
-    def __init__(self, http: FakeHttp, options: dict[str, Any]) -> None:
+    def __init__(self, http: FakeHttp) -> None:
         self._http = http
-        self.options = options
 
     async def __aenter__(self) -> FakeAsyncClient:
         return self
 
     async def __aexit__(self, *exc: object) -> bool:
+        self._http.exited = True
         return False
 
     async def get(self, url: str, **kwargs: Any) -> FakeResponse:
@@ -75,10 +81,11 @@ class FakeHttp:
         self._responses = list(responses)
         self.calls: list[tuple[str, str, dict[str, Any]]] = []
         self.options: list[dict[str, Any]] = []
+        self.exited = False
 
     def AsyncClient(self, **options: Any) -> FakeAsyncClient:  # noqa: N802 - httpx API
         self.options.append(options)
-        return FakeAsyncClient(self, options)
+        return FakeAsyncClient(self)
 
     def next_response(
         self, method: str, url: str, kwargs: dict[str, Any]
@@ -112,37 +119,75 @@ def test_the_two_screen_urls_pass_the_allowlist() -> None:
 
 
 @pytest.mark.asyncio
-async def test_fetch_gets_the_referer_then_posts_the_form_without_redirects() -> None:
-    http = FakeHttp([FakeResponse(200, {"ignored": True}), FakeResponse(200, _kospi())])
-
-    body = await KrxShortClient(http=http).fetch_day("kospi", SESSION)
+async def test_a_run_gets_the_referer_once_then_posts_without_redirects() -> None:
+    http = FakeHttp([FakeResponse(200, {}), FakeResponse(200, _kospi())])
+    async with KrxShortClient(http=http) as client:
+        body = await client.fetch_day("kospi", SESSION)
 
     assert body["CURRENT_DATETIME"] == "2026.11.26 PM 11:08:16"
     assert [(method, url) for method, url, _ in http.calls] == [
         ("GET", REFERER_URL),
         ("POST", DATA_URL),
     ]
-    assert http.options and all(
-        opt["follow_redirects"] is False for opt in http.options
-    )
-    post_form = dict(http.calls[1][2]["data"])
-    assert ("mktId", "STK") in http.calls[1][2]["data"]
-    assert post_form["trdDd"] == "20261125"
+    assert all(opt["follow_redirects"] is False for opt in http.options)
+    form = http.calls[1][2]["data"]
+    assert ("mktId", "STK") in form
+    assert ("trdDd", "20261125") in form
     assert http.calls[1][2]["headers"] == {"Referer": REFERER_URL}
+    assert http.exited is True
 
 
 @pytest.mark.asyncio
-async def test_kosdaq_uses_its_own_market_id_in_the_form() -> None:
+async def test_a_second_market_in_the_same_run_reuses_the_session() -> None:
+    http = FakeHttp(
+        [
+            FakeResponse(200, {}),
+            FakeResponse(200, _kospi()),
+            FakeResponse(200, _kosdaq()),
+        ]
+    )
+    async with KrxShortClient(http=http) as client:
+        await client.fetch_day("kospi", SESSION)
+        await client.fetch_day("kosdaq", SESSION)
+
+    methods = [method for method, _, _ in http.calls]
+    assert methods == ["GET", "POST", "POST"]  # the referer GET is not repeated
+    assert ("mktId", "KSQ") in http.calls[2][2]["data"]
+
+
+@pytest.mark.asyncio
+async def test_pacing_is_awaited_before_the_referer_and_before_every_post() -> None:
+    paced: list[str] = []
+
+    async def pace() -> None:
+        paced.append("tick")
+
     http = FakeHttp([FakeResponse(200, {}), FakeResponse(200, _kospi())])
-    await KrxShortClient(http=http).fetch_day("kosdaq", SESSION)
-    assert ("mktId", "KSQ") in http.calls[1][2]["data"]
+    async with KrxShortClient(http=http, pace=pace) as client:
+        await client.fetch_day("kospi", SESSION)
+
+    assert len(paced) == len(http.calls) == 2  # one before the GET, one before the POST
+
+
+@pytest.mark.asyncio
+async def test_a_failed_referer_is_retried_by_the_next_fetch() -> None:
+    http = FakeHttp(
+        [FakeResponse(500, {}), FakeResponse(200, {}), FakeResponse(200, _kospi())]
+    )
+    async with KrxShortClient(http=http) as client:
+        with pytest.raises(KrxShortTransportError):
+            await client.fetch_day("kospi", SESSION)
+        await client.fetch_day("kospi", SESSION)
+
+    assert [method for method, _, _ in http.calls] == ["GET", "GET", "POST"]
 
 
 @pytest.mark.asyncio
 async def test_a_redirect_is_refused_not_followed() -> None:
     http = FakeHttp([FakeResponse(302, {})])
-    with pytest.raises(KrxShortTransportError) as caught:
-        await KrxShortClient(http=http).fetch_day("kospi", SESSION)
+    async with KrxShortClient(http=http) as client:
+        with pytest.raises(KrxShortTransportError) as caught:
+            await client.fetch_day("kospi", SESSION)
     assert caught.value.detail == "redirect_refused"
     assert len(http.calls) == 1
 
@@ -150,16 +195,18 @@ async def test_a_redirect_is_refused_not_followed() -> None:
 @pytest.mark.asyncio
 async def test_a_non_200_post_is_a_closed_transport_error() -> None:
     http = FakeHttp([FakeResponse(200, {}), FakeResponse(500, {})])
-    with pytest.raises(KrxShortTransportError) as caught:
-        await KrxShortClient(http=http).fetch_day("kospi", SESSION)
+    async with KrxShortClient(http=http) as client:
+        with pytest.raises(KrxShortTransportError) as caught:
+            await client.fetch_day("kospi", SESSION)
     assert caught.value.detail == "http_500"
 
 
 @pytest.mark.asyncio
 async def test_a_transport_exception_carries_only_the_class_name() -> None:
     http = FakeHttp([FakeResponse(200, {}), httpx.ConnectError("secret url text")])
-    with pytest.raises(KrxShortTransportError) as caught:
-        await KrxShortClient(http=http).fetch_day("kospi", SESSION)
+    async with KrxShortClient(http=http) as client:
+        with pytest.raises(KrxShortTransportError) as caught:
+            await client.fetch_day("kospi", SESSION)
     assert str(caught.value) == "transport:ConnectError"
     assert caught.value.__cause__ is None
     assert caught.value.__suppress_context__ is True
@@ -168,14 +215,22 @@ async def test_a_transport_exception_carries_only_the_class_name() -> None:
 @pytest.mark.asyncio
 async def test_non_object_and_non_json_bodies_are_malformed() -> None:
     http = FakeHttp([FakeResponse(200, {}), FakeResponse(200, [1, 2])])
-    with pytest.raises(KrxShortMalformedError) as caught:
-        await KrxShortClient(http=http).fetch_day("kospi", SESSION)
+    async with KrxShortClient(http=http) as client:
+        with pytest.raises(KrxShortMalformedError) as caught:
+            await client.fetch_day("kospi", SESSION)
     assert caught.value.detail == "not_object"
 
     http = FakeHttp([FakeResponse(200, {}), FakeResponse(200, None, not_json=True)])
-    with pytest.raises(KrxShortMalformedError) as caught:
-        await KrxShortClient(http=http).fetch_day("kospi", SESSION)
+    async with KrxShortClient(http=http) as client:
+        with pytest.raises(KrxShortMalformedError) as caught:
+            await client.fetch_day("kospi", SESSION)
     assert caught.value.detail == "json"
+
+
+@pytest.mark.asyncio
+async def test_fetch_outside_a_context_is_a_programming_error() -> None:
+    with pytest.raises(RuntimeError):
+        await KrxShortClient(http=FakeHttp([])).fetch_day("kospi", SESSION)
 
 
 class StubClient:
@@ -207,7 +262,7 @@ def insert_spy(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
 
 @pytest.mark.asyncio
 async def test_dry_run_fetches_and_writes_nothing(insert_spy: list) -> None:
-    client = StubClient({"kospi": _kospi(), "kosdaq": _kospi()})
+    client = StubClient({"kospi": _kospi(), "kosdaq": _kosdaq()})
 
     result = await collect_short_daily(
         session_date=SESSION, client=client, session=None
@@ -217,6 +272,7 @@ async def test_dry_run_fetches_and_writes_nothing(insert_spy: list) -> None:
     assert result["exit_code"] == 0
     assert result["dry_run"] is True
     assert result["inserted"] is None
+    assert result["overlap_symbols"] == 0
     assert insert_spy == []
 
 
@@ -259,11 +315,29 @@ async def test_an_empty_market_is_no_rows_and_writes_nothing(insert_spy: list) -
 
 
 @pytest.mark.asyncio
+async def test_a_symbol_in_both_markets_fails_the_session_and_writes_nothing(
+    insert_spy: list,
+) -> None:
+    # What a screen that ignores the KOSDAQ market id returns: the KOSPI list again.
+    client = StubClient({"kospi": _kospi(), "kosdaq": _kospi()})
+
+    result = await collect_short_daily(
+        session_date=SESSION, client=client, session=object()
+    )
+
+    assert result["status"] == "failed"
+    assert result["exit_code"] == 1
+    assert result["error_code"] == "cross_market_duplicate"
+    assert result["overlap_symbols"] > 0
+    assert insert_spy == []
+
+
+@pytest.mark.asyncio
 async def test_a_commit_stamps_our_receipt_time_and_reports_inserted(
     insert_spy: list,
 ) -> None:
     received = datetime(2026, 11, 26, 14, 0, tzinfo=UTC)
-    client = StubClient({"kospi": _kospi(), "kosdaq": _kospi()})
+    client = StubClient({"kospi": _kospi(), "kosdaq": _kosdaq()})
 
     result = await collect_short_daily(
         session_date=SESSION,
@@ -284,7 +358,7 @@ async def test_a_commit_stamps_our_receipt_time_and_reports_inserted(
 async def test_each_market_reports_a_stable_sha256_of_its_exact_response(
     insert_spy: list,
 ) -> None:
-    client = StubClient({"kospi": _kospi(), "kosdaq": _kospi()})
+    client = StubClient({"kospi": _kospi(), "kosdaq": _kosdaq()})
     first = await collect_short_daily(session_date=SESSION, client=client)
     second = await collect_short_daily(session_date=SESSION, client=client)
 

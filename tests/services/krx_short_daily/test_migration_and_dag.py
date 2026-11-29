@@ -20,7 +20,7 @@ def test_migration_chains_from_the_current_head_and_grants_insert_and_select_onl
     text = MIGRATION.read_text(encoding="utf-8")
     assert 'revision: str = "20261129_hk7302_krx_short"' in text
     assert (
-        'down_revision: str | Sequence[str] | None = "20261129_hk7266_squeeze_timing"'
+        'down_revision: str | Sequence[str] | None = "20261129_hk7288_short_credit"'
         in text
     )
     assert "GRANT SELECT, INSERT ON" in text
@@ -39,10 +39,23 @@ def test_dag_copy_runs_weekday_sessions_and_is_not_registered() -> None:
     assert doc["max_active_runs"] == 1
     assert doc["worker_selector"] == {"host": "pi"}
     script = doc["steps"][0]["script"]
-    assert "scripts.collect_krx_short_daily --date" in script
+    assert "scripts.collect_krx_short_daily --from-date" in script
+    assert "--to-date" in script
+    assert "date -d '7 days ago' +%F" in script
     assert "date -d yesterday +%F" in script
     assert "--commit" in script
     header = path.read_text(encoding="utf-8").splitlines()[0]
     assert "Dagu 복사본" in header
     assert "저장소가 등록하지 않는다" in header
     assert {item.name for item in DAG_DIR.glob("*.yaml")} == {path.name}
+
+
+def test_the_ci_schema_bootstrap_loads_the_insert_only_guard() -> None:
+    """CI builds the table from the models; only this loader adds the triggers."""
+    from tests._schema_bootstrap import _DDL_STATEMENTS
+
+    guard = [
+        statement for statement in _DDL_STATEMENTS if "krx_short_daily" in statement
+    ]
+    assert any("trg_krx_short_daily_insert_only" in s for s in guard)
+    assert any("trg_krx_short_daily_no_truncate" in s for s in guard)
