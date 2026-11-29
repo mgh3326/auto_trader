@@ -1,5 +1,7 @@
 """Add append-only Bithumb market and private research observations."""
 
+# expand-contract: contract-step 7391
+
 from alembic import op
 
 revision = "20261129_hk7391_bithumb"
