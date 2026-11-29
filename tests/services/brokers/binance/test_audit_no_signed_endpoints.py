@@ -336,6 +336,7 @@ def test_no_api_key_header_constants_in_binance_public_package() -> None:
       * ``app/services/brokers/binance/testnet/`` (ROB-286 — Spot Testnet, deleted in ROB-298)
       * ``app/services/brokers/binance/spot_demo/`` (ROB-296 — Spot Demo)
       * ``app/services/brokers/binance/futures_demo/`` (ROB-298 PR 2 — Futures Demo)
+      * ``usdm_live_pilot/readiness.py`` (hk 7393 — P4 signed transport)
     Anywhere else under ``app/services/brokers/binance/`` is the
     read-only public adapter and must not reference this header.
     """
@@ -346,7 +347,10 @@ def test_no_api_key_header_constants_in_binance_public_package() -> None:
     isolated_signed_pkgs = (pkg / "testnet", pkg / "spot_demo", pkg / "futures_demo")
     forbidden = "X-MBX-APIKEY"
     offenders: list[str] = []
+    pilot_transport = pkg / "usdm_live_pilot" / "readiness.py"
     for py_file in pkg.rglob("*.py"):
+        if py_file == pilot_transport:
+            continue
         # ROB-286 + ROB-296 + ROB-298 PR 2: signed transports may legitimately
         # reference the header.
         skip = False
@@ -366,7 +370,7 @@ def test_no_api_key_header_constants_in_binance_public_package() -> None:
         "Public adapter must never construct API-key headers. The header "
         "is permitted only inside app/services/brokers/binance/testnet/, "
         "app/services/brokers/binance/spot_demo/, or "
-        "app/services/brokers/binance/futures_demo/. The transport event hook "
+        "app/services/brokers/binance/futures_demo/, or the hk 7393 P4 signed transport. The transport event hook "
         "checks for this header at request time as defense in depth; the "
         "source itself must not reference it."
     )
