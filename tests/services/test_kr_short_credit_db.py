@@ -133,6 +133,8 @@ async def test_update_and_delete_are_rejected_for_every_role(db_session) -> None
             {"s": symbol},
         )
     await db_session.rollback()
+    # The rollback above discarded the rows; insert them again so the DELETE has rows to match.
+    await insert_symbol_rows(db_session, _shift(_rows(symbol, FIRST), shift))
     with pytest.raises(DBAPIError):
         await db_session.execute(
             text("DELETE FROM kr_credit_trades_daily WHERE symbol = :s"), {"s": symbol}

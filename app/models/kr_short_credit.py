@@ -6,7 +6,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import TIMESTAMP, Date, Numeric, String
+from sqlalchemy import TIMESTAMP, CheckConstraint, Date, Numeric, String
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -15,6 +15,9 @@ from app.models.base import Base
 
 class KRShortSellingDaily(Base):
     __tablename__ = "kr_short_selling_daily"
+    __table_args__ = (
+        CheckConstraint("symbol ~ '^[0-9A-Z]{6}$'", name="symbol_format"),
+    )
 
     symbol: Mapped[str] = mapped_column(String(6), primary_key=True)
     trade_date: Mapped[date] = mapped_column(Date, primary_key=True)
@@ -38,6 +41,9 @@ class KRShortSellingDaily(Base):
 
 class KRSecuritiesLendingDaily(Base):
     __tablename__ = "kr_securities_lending_daily"
+    __table_args__ = (
+        CheckConstraint("symbol ~ '^[0-9A-Z]{6}$'", name="symbol_format"),
+    )
 
     symbol: Mapped[str] = mapped_column(String(6), primary_key=True)
     trade_date: Mapped[date] = mapped_column(Date, primary_key=True)
@@ -56,6 +62,10 @@ class KRSecuritiesLendingDaily(Base):
 
 class KRCreditTradesDaily(Base):
     __tablename__ = "kr_credit_trades_daily"
+    __table_args__ = (
+        CheckConstraint("symbol ~ '^[0-9A-Z]{6}$'", name="symbol_format"),
+        CheckConstraint("series IN ('margin_loan', 'stock_loan')", name="series_known"),
+    )
 
     symbol: Mapped[str] = mapped_column(String(6), primary_key=True)
     trade_date: Mapped[date] = mapped_column(Date, primary_key=True)

@@ -6,6 +6,7 @@ never a zero. Read-only: SELECT only.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Any
@@ -69,13 +70,18 @@ def _text(value: Any) -> str | None:
     return None if value is None else str(value)
 
 
-def _latest(series: str, row: Any, columns: tuple[str, ...]) -> LatestSeries:
+def _latest(
+    series: str,
+    row: Any,
+    columns: tuple[str, ...],
+    null_reasons: Mapping[str, str],
+) -> LatestSeries:
     return LatestSeries(
         series=series,
         trade_date=row.trade_date,
         provider_updated_at=row.provider_updated_at,
         values={column: _text(getattr(row, column)) for column in columns},
-        null_reasons=dict(row.null_reasons or {}),
+        null_reasons=dict(null_reasons),
     )
 
 
@@ -95,7 +101,12 @@ async def read_latest_short_credit(
     out[SERIES_SHORT_SELLING] = (
         None
         if short is None
-        else _latest(SERIES_SHORT_SELLING, short, _VALUE_COLUMNS[SERIES_SHORT_SELLING])
+        else _latest(
+            SERIES_SHORT_SELLING,
+            short,
+            _VALUE_COLUMNS[SERIES_SHORT_SELLING],
+            short.null_reasons or {},
+        )
     )
     lending = (
         await session.execute(
@@ -112,6 +123,7 @@ async def read_latest_short_credit(
             SERIES_SECURITIES_LENDING,
             lending,
             _VALUE_COLUMNS[SERIES_SECURITIES_LENDING],
+            {},  # the lending model defines no null_reasons column
         )
     )
     for series, credit_series in (
@@ -130,6 +142,13 @@ async def read_latest_short_credit(
             )
         ).scalar_one_or_none()
         out[series] = (
-            None if credit is None else _latest(series, credit, _VALUE_COLUMNS[series])
+            None
+            if credit is None
+            else _latest(
+                series,
+                credit,
+                _VALUE_COLUMNS[series],
+                credit.null_reasons or {},
+            )
         )
     return out

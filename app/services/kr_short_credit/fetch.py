@@ -118,7 +118,8 @@ async def _fetch_endpoint(
             received_at = now()
         pages += 1
         records.extend(page.records)
-        if page.next_until is None or not page.records:
+        if page.next_until is None:
+            # Only an absent nextUntil means the provider has no older history.
             return EndpointFetch(
                 endpoint=endpoint,
                 pages=pages,
@@ -126,6 +127,7 @@ async def _fetch_endpoint(
                 received_at=received_at,
                 history_complete=True,
             )
+        # Checked on every page that carries a cursor, including an empty one.
         if cursor is not None and page.next_until >= cursor:
             raise TrendPaginationError(f"{endpoint}: nextUntil did not move backwards")
         cursor = page.next_until

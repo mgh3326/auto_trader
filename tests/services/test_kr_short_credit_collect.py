@@ -348,3 +348,135 @@ async def test_dry_run_reports_rows_without_any_write_callable() -> None:
     assert summary["rows"]["kr_short_selling_daily"] == 2
     assert summary["rows"]["kr_credit_trades_daily"] == 4
     assert summary["latest_page_only"] is True
+
+
+# --- review fixes (hk 7288 mergewake r4730416684/416689/416691) --------------
+
+
+@pytest.mark.asyncio
+async def test_empty_page_with_a_cursor_is_not_complete_history() -> None:
+    """An empty page that still names nextUntil must keep paging, not end as complete."""
+    empty_with_cursor = TossTradingTrendPage(records=[], next_until=date(2026, 7, 15))
+    page_two = parse_short_selling_page(_load("short_selling_page2.json"))
+    view = FakeView(
+        _default_pages(
+            {
+                ("short_selling", None): empty_with_cursor,
+                ("short_selling", "2026-07-15"): page_two,
+            }
+        )
+    )
+    fetched = await fetch_symbol(
+        view,
+        "005930",
+        pacer=RequestPacer(0.0),
+        count=100,
+        max_pages=5,
+        now=lambda: RECEIVED,
+    )
+    assert fetched.status == STATUS_OK
+    assert [call[1] for call in view.calls if call[0] == "short_selling"] == [
+        None,
+        "2026-07-15",
+    ]
+    assert len(fetched.endpoints["short_selling"].records) == 1
+    assert fetched.endpoints["short_selling"].history_complete is True
+
+
+@pytest.mark.asyncio
+async def test_empty_page_repeating_the_cursor_fails_instead_of_completing() -> None:
+    page1 = parse_short_selling_page(_load("short_selling_page1.json"))
+    empty_same_cursor = TossTradingTrendPage(records=[], next_until=date(2026, 7, 15))
+    view = FakeView(
+        _default_pages(
+            {
+                ("short_selling", None): page1,
+                ("short_selling", "2026-07-15"): empty_same_cursor,
+            }
+        )
+    )
+    fetched = await fetch_symbol(
+        view,
+        "005930",
+        pacer=RequestPacer(0.0),
+        count=100,
+        max_pages=5,
+        now=lambda: RECEIVED,
+    )
+    assert fetched.status == STATUS_FAILED
+    assert fetched.error_class == TrendPaginationError.__name__
+
+
+@pytest.mark.asyncio
+async def test_lending_row_is_read_without_a_null_reasons_column() -> None:
+    """The lending model defines no null_reasons; reading the latest row must not raise."""
+    from datetime import date as _date
+    from types import SimpleNamespace
+
+    from app.services.kr_short_credit.reader import read_latest_short_credit
+
+    class _Result:
+        def __init__(self, value):
+            self._value = value
+
+        def scalar_one_or_none(self):
+            return self._value
+
+    short = SimpleNamespace(
+        trade_date=_date(2026, 7, 16),
+        provider_updated_at=RECEIVED,
+        null_reasons={},
+        short_selling_volume=Decimal("512300"),
+        short_selling_amount=Decimal("41250000000"),
+        short_selling_volume_rate=None,
+        short_selling_amount_rate=Decimal("0.0318"),
+    )
+    # no null_reasons attribute, exactly like KRSecuritiesLendingDaily
+    lending = SimpleNamespace(
+        trade_date=_date(2026, 7, 17),
+        provider_updated_at=RECEIVED,
+        execution_quantity=Decimal("210500"),
+        repayment_quantity=Decimal("185300"),
+        balance_quantity=Decimal("15234000"),
+        balance_amount=Decimal("1218720000000"),
+    )
+    margin = SimpleNamespace(
+        trade_date=_date(2026, 7, 16),
+        provider_updated_at=RECEIVED,
+        null_reasons={},
+        new_quantity=None,
+        return_quantity=None,
+        balance_quantity=None,
+        balance_rate=None,
+        trading_rate=None,
+    )
+    stock = None
+    queue = iter([short, lending, margin, stock])
+
+    class FakeSession:
+        async def execute(self, _statement):
+            return _Result(next(queue))
+
+    latest = await read_latest_short_credit(FakeSession(), "005930")
+    assert latest["securities_lending"].values["balance_amount"] == "1218720000000"
+    assert latest["securities_lending"].null_reasons == {}
+    assert latest["short_selling"].values["short_selling_amount_rate"] == "0.0318"
+    assert latest["credit_stock_loan"] is None
+
+
+def test_models_declare_the_migrations_named_checks() -> None:
+    """The project naming convention prefixes CHECK names (ck_<table>_<name>); match the suffix."""
+    from app.models.kr_short_credit import (
+        KRCreditTradesDaily,
+        KRSecuritiesLendingDaily,
+        KRShortSellingDaily,
+    )
+
+    def names(model) -> set[str]:
+        return {c.name for c in model.__table__.constraints if c.name}
+
+    for model in (KRShortSellingDaily, KRSecuritiesLendingDaily, KRCreditTradesDaily):
+        assert any(n.endswith("symbol_format") for n in names(model)), (
+            model.__tablename__
+        )
+    assert any(n.endswith("series_known") for n in names(KRCreditTradesDaily))
