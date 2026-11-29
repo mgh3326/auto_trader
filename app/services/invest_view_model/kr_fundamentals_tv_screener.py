@@ -54,6 +54,28 @@ EARNINGS_STREAK_SKIP_WARNING = "순이익 연속증가 조건은 tvscreener 미�
 GROWTH_PROXY_WARNING = (
     "일부 종목의 3년평균 증감률은 근사치(연간 YoY)로 평가됨 (DART 미적재)"
 )
+# hk 7205: the dividend-yield gate ran on a partition where the field had no value
+# on any row (TradingView returned no data). Reported as a data gap, not as an
+# empty "no stock passes" success. Clears when a partition carries values again.
+DIVIDEND_YIELD_DATA_GAP_WARNING = (
+    "배당수익률 데이터 공백: 최신 펀더멘털 스냅샷에 배당수익률 값이 없어 배당 조건을 평가하지 못함 "
+    "(tvscreener 미제공)"
+)
+
+
+def dividend_yield_gap_warnings(spec: Any, snaps: Any) -> list[str]:
+    """Data-gap warning when a dividend-gated preset reads an all-null partition.
+
+    Only a preset that gates on ``min_dividend_yield`` is affected, and only when
+    the partition has rows and none of them carries a dividend yield. A partially
+    filled partition keeps its per-row "unavailable" rejections (no warning).
+    """
+    if spec.min_dividend_yield is None or not snaps:
+        return []
+    if all(snap.dividend_yield is None for snap in snaps):
+        return [DIVIDEND_YIELD_DATA_GAP_WARNING]
+    return []
+
 
 #: Mirror partition_health._MIN_HEALTHY_COVERAGE_RATIO so a thin tvscreener smoke
 #: partition cannot shadow a healthy one. Locked here; change = telemetry-backed PR.
@@ -786,6 +808,9 @@ async def load_kr_fundamentals_preset_from_tv_snapshot(
         warnings.append(EARNINGS_STREAK_SKIP_WARNING)
     if any(r.get("growth_source") == "proxy" for r in included):
         warnings.append(GROWTH_PROXY_WARNING)
+    # hk 7205: a dividend-gated preset over a partition with no dividend value on
+    # any row is a data gap, not a fail-closed "nothing passes" success.
+    warnings.extend(dividend_yield_gap_warnings(spec, snaps))
 
     return FundamentalsScreenResult(
         rows=included,

@@ -56,7 +56,7 @@ def fake_tvscreener_module() -> SimpleNamespace:
             MARKET_CAPITALIZATION=_Field("market_cap"),
             PRICE_TO_EARNINGS_RATIO_TTM=_Field("pe_ttm"),
             PRICE_TO_BOOK_FQ=_Field("pbr_fq"),
-            DIVIDEND_YIELD_FORWARD=_Field("dividend_yield_forward"),
+            DIVIDENDS_YIELD_CURRENT=_Field("dividend_yield_current"),
             AVERAGE_VOLUME_30_DAY=_Field("average_volume_30_day"),
             TYPE=_Field("type"),
             SUBTYPE=_Field("subtype"),
@@ -96,7 +96,7 @@ def normalized_us_df() -> pd.DataFrame:
             "change_percent": [1.2, 0.2],
             "market_capitalization": [2_800_000_000_000.0, 2_200_000_000_000.0],
             "price_to_earnings_ratio_ttm": [28.5, 44.1],
-            "dividend_yield_forward": [0.005, 0.0003],
+            "dividend_yield_current": [0.005, 0.0003],
             "country": ["United States", "United States"],
         }
     )
@@ -293,7 +293,7 @@ async def test_screen_us_queries_and_maps_optional_analyst_fields(
             "change_percent": [1.2],
             "market_capitalization": [2_800_000_000_000.0],
             "price_to_earnings_ratio_ttm": [28.5],
-            "dividend_yield_forward": [0.005],
+            "dividend_yield_current": [0.005],
             "sector": ["Technology"],
             "recommendation_buy": [22],
             "recommendation_hold": [14],
@@ -470,7 +470,7 @@ async def test_screen_us_adds_valuation_filters_and_applies_missing_value_backst
             "change_percent": [1.2, 0.2, -0.5],
             "market_capitalization": [2_800_000_000_000.0, 2_200_000_000_000.0, None],
             "price_to_earnings_ratio_ttm": [28.5, 44.1, None],
-            "dividend_yield_forward": [0.005, 0.0003, None],
+            "dividend_yield_current": [0.005, 0.0003, None],
             "country": ["United States", "United States", "United States"],
         }
     )
@@ -498,7 +498,7 @@ async def test_screen_us_adds_valuation_filters_and_applies_missing_value_backst
     assert kwargs["where_clause"] == [
         fake_tvscreener_module.StockField.MARKET_CAPITALIZATION >= 2_000_000_000_000.0,
         fake_tvscreener_module.StockField.PRICE_TO_EARNINGS_RATIO_TTM <= 30.0,
-        fake_tvscreener_module.StockField.DIVIDEND_YIELD_FORWARD >= 0.004,
+        fake_tvscreener_module.StockField.DIVIDENDS_YIELD_CURRENT >= 0.004,
     ]
     assert result["count"] == 1
     assert [stock["symbol"] for stock in result["stocks"]] == ["AAPL"]

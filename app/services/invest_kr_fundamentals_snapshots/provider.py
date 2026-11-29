@@ -32,13 +32,15 @@ _KR_STOCK_FIELD_SPECS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("market_cap", ("MARKET_CAPITALIZATION", "MARKET_CAP_BASIC")),
     ("per", ("PRICE_TO_EARNINGS_RATIO_TTM", "PRICE_TO_EARNINGS_TTM")),
     ("pbr", ("PRICE_TO_BOOK_FQ", "PRICE_TO_BOOK_MRQ", "PRICE_BOOK_CURRENT")),
+    # hk 7205: DIVIDEND_YIELD_FORWARD is deprecated by tvscreener 0.8.2 and returned
+    # no value on 4000/4000 KR rows (live read 2026-11-29). DIVIDENDS_YIELD_CURRENT
+    # ("Dividend Yield % (Current)") returned 2680/4000 — the current/trailing yield.
     (
         "dividend_yield",
         (
-            "DIVIDEND_YIELD_FORWARD",
             "DIVIDENDS_YIELD_CURRENT",
-            "DIVIDEND_YIELD_RECENT",
-            "DIVIDEND_YIELD_CURRENT",
+            "DIVIDENDS_YIELD",
+            "DIVIDENDS_YIELD_FY",
         ),
     ),
     ("roe_ttm", ("RETURN_ON_EQUITY_TTM", "RETURN_ON_EQUITY_FY")),

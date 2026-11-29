@@ -247,9 +247,9 @@ def _build_kr_filters(
     )
     dividend_field = _get_tvscreener_attr(
         StockField,
-        "DIVIDEND_YIELD_FORWARD",
-        "DIVIDEND_YIELD_RECENT",
-        "DIVIDEND_YIELD_CURRENT",
+        "DIVIDENDS_YIELD_CURRENT",
+        "DIVIDENDS_YIELD",
+        "DIVIDENDS_YIELD_FY",
     )
     sector_field = _get_tvscreener_attr(StockField, "SECTOR")
     sector_display_field = _get_tvscreener_attr(StockField, "SECTOR_TR")
@@ -431,12 +431,14 @@ async def _normalize_kr_results(
                     row, "price_to_book_fq", "price_to_book_mrq", "price_book_current"
                 )
             ),
+            # hk 7205: DIVIDEND_YIELD_FORWARD (deprecated, no data) is no longer
+            # requested; the resolved current yield column is read instead.
             "dividend_yield": _to_optional_float(
                 _get_first_present(
                     row,
-                    "dividend_yield_forward",
-                    "dividend_yield_recent",
                     "dividend_yield_current",
+                    "dividend_yield",
+                    "dividends_yield_fy",
                 )
             ),
             "market": base.get("market") or market,

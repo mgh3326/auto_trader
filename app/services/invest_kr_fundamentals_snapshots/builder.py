@@ -299,10 +299,11 @@ def provider_row_from_mapping(row: dict[str, Any]) -> KrFundamentalsProviderRow 
             or row.get("price_to_book_mrq")
             or row.get("price_book_current")
         ),
+        # hk 7205: only the resolved working column is requested
+        # (DIVIDENDS_YIELD_CURRENT -> dividend_yield_current); the deprecated
+        # dividend_yield_forward is no longer read.
         dividend_yield=_decimal_or_none(
-            row.get("dividend_yield_forward")
-            or row.get("dividends_yield_current")
-            or row.get("dividend_yield_current")
+            row.get("dividend_yield_current") or row.get("dividend_yield")
         ),
         roe_ttm=_decimal_or_none(
             row.get("return_on_equity_ttm") or row.get("return_on_equity_fy")

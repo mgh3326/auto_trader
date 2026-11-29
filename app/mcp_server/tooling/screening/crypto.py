@@ -31,7 +31,6 @@ from app.mcp_server.tooling.screening.enrichment import (
 from app.services.crypto_trade_cooldown_service import CryptoTradeCooldownService
 from app.services.crypto_voting_signals import CryptoVotingSignals
 from app.services.tvscreener_service import (
-    TvScreenerError,
     TvScreenerService,
     _import_tvscreener,
 )
@@ -137,19 +136,19 @@ def _build_crypto_filters(
     tvscreener = _import_tvscreener()
     CryptoField = tvscreener.CryptoField
 
-    value_traded_field = _get_tvscreener_attr(CryptoField, "VALUE_TRADED")
-    if value_traded_field is None:
-        raise TvScreenerError("CryptoScreener VALUE_TRADED field unavailable")
+    # hk 7205: CryptoField.VALUE_TRADED and CryptoField.MARKET_CAP are deprecated
+    # by tvscreener 0.8.2 ("TradingView returns no data") and are no longer
+    # requested. Pair-level market cap is not returned for Upbit pairs either; the
+    # coin market cap comes from CoinScreener (see _fetch_coin_market_caps). The
+    # trade amount is the live Upbit ticker value (ROB-369 B4), so the TradingView
+    # trade-amount column was never a value source.
     description_field = _get_tvscreener_attr(CryptoField, "DESCRIPTION")
-    market_cap_field = _get_tvscreener_attr(CryptoField, "MARKET_CAP")
 
     columns = [
         CryptoField.NAME,
         *([description_field] if description_field is not None else []),
         CryptoField.PRICE,
         CryptoField.CHANGE_PERCENT,
-        value_traded_field,
-        *([market_cap_field] if market_cap_field is not None else []),
         CryptoField.RELATIVE_STRENGTH_INDEX_14,
         CryptoField.AVERAGE_DIRECTIONAL_INDEX_14,
     ]
@@ -161,13 +160,18 @@ def _build_crypto_filters(
     if max_rsi is not None:
         where_conditions.append(CryptoField.RELATIVE_STRENGTH_INDEX_14 <= max_rsi)
 
+    # The TradingView sort key for trade_amount is the 24h USD volume (the
+    # deprecated VALUE_TRADED no longer has data). market_cap sorts on the same
+    # TradingView key because the pair-level market cap is not returned; the
+    # coin market cap is attached after the fetch.
+    proxy_volume_sort = volume_usd_field
     sort_field_map = {
-        "trade_amount": value_traded_field,
-        "market_cap": market_cap_field or value_traded_field,
+        "trade_amount": proxy_volume_sort,
+        "market_cap": proxy_volume_sort,
         "rsi": CryptoField.RELATIVE_STRENGTH_INDEX_14,
         "change_rate": CryptoField.CHANGE_PERCENT,
     }
-    sort_field = sort_field_map.get(sort_by, value_traded_field)
+    sort_field = sort_field_map.get(sort_by, proxy_volume_sort)
     dispatch_sort_order = "asc" if sort_by == "rsi" else sort_order
     query_limit = max(limit * 5, 50)
 
@@ -202,6 +206,87 @@ async def _execute_crypto_query(
     )
 
 
+#: hk 7205: CoinScreener universe size for the coin market-cap join. Coins are
+#: sorted by TOTAL_VALUE_TRADED desc so the Upbit KRW bases (mostly large/mid
+#: coins) fall inside the window; a base missing from it gets a reason, never 0.
+_COIN_MARKET_CAP_LIMIT = 2000
+_COIN_MARKET_CAP_ABSENT_REASON = "coin_not_in_tradingview_coin_universe"
+_COIN_MARKET_CAP_UNAVAILABLE_REASON = "coin_market_cap_unavailable"
+
+
+def _coin_base_from_name(name: Any) -> str | None:
+    """``XRPUSD`` -> ``XRP`` (CoinScreener rows are ``<BASE>USD``)."""
+    text = str(name or "").strip().upper()
+    if len(text) <= 3 or not text.endswith("USD"):
+        return None
+    return text[:-3]
+
+
+def _base_from_upbit_market(market_code: Any) -> str | None:
+    """``KRW-XRP`` -> ``XRP``."""
+    text = str(market_code or "").strip().upper()
+    if not text.startswith("KRW-") or len(text) <= 4:
+        return None
+    return text[4:]
+
+
+def _coin_market_cap_for(
+    upbit_symbol: str,
+    coin_market_caps: dict[str, float] | None,
+    coin_market_cap_reason: str | None,
+) -> tuple[float | None, str | None]:
+    """Coin market cap for an Upbit market, or ``(None, reason)`` — never 0.
+
+    ``coin_market_caps is None`` means the coin screener could not be read, so the
+    reason records that. An empty or missing base means the coin is outside the
+    CoinScreener universe.
+    """
+    if coin_market_caps is None:
+        return None, coin_market_cap_reason or _COIN_MARKET_CAP_UNAVAILABLE_REASON
+    value = coin_market_caps.get(_base_from_upbit_market(upbit_symbol) or "")
+    if value is None:
+        return None, _COIN_MARKET_CAP_ABSENT_REASON
+    return value, None
+
+
+async def _fetch_coin_market_caps() -> tuple[dict[str, float] | None, str | None]:
+    """Coin market cap by base ticker from CoinScreener (fail-open).
+
+    Returns ``(caps, None)`` on success (``caps`` may be empty) or
+    ``(None, reason)`` when the coin screener could not be read. The caller
+    records ``reason`` per row instead of writing 0.
+    """
+    try:
+        tvscreener = _import_tvscreener()
+        CoinField = tvscreener.CoinField
+        service = TvScreenerService(timeout=_timeout_seconds("tvscreener"))
+        df = await service.query_coin_screener(
+            columns=[CoinField.NAME, CoinField.MARKET_CAP_CALC],
+            sort_by=CoinField.TOTAL_VALUE_TRADED,
+            ascending=False,
+            limit=_COIN_MARKET_CAP_LIMIT,
+        )
+    except Exception as exc:  # noqa: BLE001 — fail-open: keep the screen usable
+        logger.warning("coin market cap lookup failed: %s", exc)
+        return None, _COIN_MARKET_CAP_UNAVAILABLE_REASON
+
+    caps: dict[str, float] = {}
+    if df is None or df.empty or "name" not in df.columns:
+        return caps, None
+    cap_column = "market_cap_calc" if "market_cap_calc" in df.columns else None
+    if cap_column is None:
+        return None, _COIN_MARKET_CAP_UNAVAILABLE_REASON
+    for name, cap in zip(df["name"], df[cap_column], strict=False):
+        base = _coin_base_from_name(name)
+        value = _to_optional_float(cap)
+        # First occurrence wins: the frame is sorted by traded value desc, so
+        # the most liquid coin for a duplicated base is the one kept.
+        if base is None or value is None or value <= 0 or base in caps:
+            continue
+        caps[base] = value
+    return caps, None
+
+
 async def _normalize_crypto_results(
     df: Any,
     *,
@@ -211,12 +296,18 @@ async def _normalize_crypto_results(
     filters_applied: dict[str, Any],
     limit: int,
     pure_market_snapshot: bool = False,
+    coin_market_caps: dict[str, float] | None = None,
+    coin_market_cap_reason: str | None = None,
 ) -> dict[str, Any]:
     """Map tvscreener crypto DataFrame to candidate rows and finalize.
 
     The normal MCP screening path applies warning-market, crash, and
     stop-loss-cooldown filters.  Snapshot builds pass ``pure_market_snapshot``
     so persisted rows remain provider/account-state agnostic market data.
+
+    ``coin_market_caps`` maps the Upbit base ticker to the CoinScreener market
+    cap (see :func:`_fetch_coin_market_caps`). When it is absent the row keeps
+    ``market_cap=None`` and a ``market_cap_reason`` — never 0.
     """
     warnings: list[str] = []
     if min_market_cap is not None:
@@ -231,6 +322,10 @@ async def _normalize_crypto_results(
         if not upbit_symbol:
             continue
 
+        tv_market_cap, market_cap_reason = _coin_market_cap_for(
+            upbit_symbol, coin_market_caps, coin_market_cap_reason
+        )
+
         raw_results.append(
             {
                 "symbol": upbit_symbol,
@@ -240,8 +335,11 @@ async def _normalize_crypto_results(
                 "trade_price": _to_optional_float(row.get("price")),
                 "signed_change_rate": _to_optional_float(row.get("change_percent")),
                 "change_rate": _to_optional_float(row.get("change_percent")),
-                "acc_trade_price_24h": _to_optional_float(row.get("value_traded")),
-                "tv_market_cap": _to_optional_float(row.get("market_cap")),
+                # VALUE_TRADED is deprecated/no-data (hk 7205); the live Upbit
+                # ticker supplies the trade amount, so no TradingView value here.
+                "acc_trade_price_24h": None,
+                "tv_market_cap": tv_market_cap,
+                "market_cap_reason": market_cap_reason,
                 "rsi": _to_optional_float(row.get("relative_strength_index_14")),
                 "adx": _to_optional_float(row.get("average_directional_index_14")),
                 "tv_volume_24h_in_usd": _to_optional_float(
@@ -434,8 +532,9 @@ async def _normalize_crypto_results(
             filtered_by_crash += 1
             continue
 
-        # Prefer the live Upbit 거래대금; fall back to tvscreener VALUE_TRADED
-        # only when Upbit did not return a trade amount for this market.
+        # Prefer the live Upbit 거래대금; fall back to the ticker row's own trade
+        # amount only when the batch map has none (hk 7205: no TradingView
+        # VALUE_TRADED value is read here any more).
         trade_amount_24h = ticker_trade_amount_map.get(market_code)
         if trade_amount_24h is None:
             trade_amount_24h = _to_optional_float(
@@ -456,6 +555,7 @@ async def _normalize_crypto_results(
             "trade_amount_24h": trade_amount_24h or 0.0,
             "volume_24h": ticker_volume_map.get(market_code, 0.0),
             "market_cap": _to_optional_float(raw_item.get("tv_market_cap")),
+            "market_cap_reason": raw_item.get("market_cap_reason"),
             "market_cap_rank": None,
             "market_warning": is_warning_market if pure_market_snapshot else None,
             "market_event_state": alert_state_name,
@@ -618,6 +718,10 @@ async def _screen_crypto_via_tvscreener(
         query_limit=filter_config["query_limit"],
     )
 
+    # Phase 2b: coin-level market cap (hk 7205). Fail-open: an unavailable coin
+    # screener yields a per-row reason, not a failed screen.
+    coin_market_caps, coin_market_cap_reason = await _fetch_coin_market_caps()
+
     # Phase 3: Normalize results
     return await _normalize_crypto_results(
         df,
@@ -627,6 +731,8 @@ async def _screen_crypto_via_tvscreener(
         filters_applied=filters_applied,
         limit=limit,
         pure_market_snapshot=pure_market_snapshot,
+        coin_market_caps=coin_market_caps,
+        coin_market_cap_reason=coin_market_cap_reason,
     )
 
 

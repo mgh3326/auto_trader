@@ -1,0 +1,236 @@
+"""hk 7205 — TradingView fields that return no data are no longer requested.
+
+DB-free: the recorded live probe (fixture), fake tvscreener modules, and pure
+helpers. Behavior checked: deprecated fields are not requested; the coin market
+cap is null-with-reason, never 0; dividend-gated and market-cap-gated readers
+report an all-null partition as a data gap instead of an empty success.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import pytest
+
+from app.mcp_server.tooling.screening import crypto as screening_crypto
+from app.services.invest_kr_fundamentals_snapshots.builder import (
+    provider_row_from_mapping,
+)
+from app.services.invest_view_model import kr_fundamentals_tv_screener as kr_tv
+from app.services.invest_view_model import screener_service as screener_svc
+
+FIXTURE = (
+    Path(__file__).parent
+    / "fixtures"
+    / "tvscreener"
+    / "hk7205_live_probe_2026-11-29.json"
+)
+
+
+class _F:
+    def __init__(self, label: str) -> None:
+        self.label = label
+
+
+def _fake_crypto_module() -> SimpleNamespace:
+    return SimpleNamespace(
+        CryptoField=SimpleNamespace(
+            NAME=_F("name"),
+            DESCRIPTION=_F("description"),
+            PRICE=_F("price"),
+            CHANGE_PERCENT=_F("change_percent"),
+            RELATIVE_STRENGTH_INDEX_14=_F("rsi14"),
+            AVERAGE_DIRECTIONAL_INDEX_14=_F("adx14"),
+            VOLUME_24H_IN_USD=_F("volume24h"),
+            VALUE_TRADED=_F("value_traded"),
+            MARKET_CAP=_F("market_cap"),
+            EXCHANGE=_F("exchange"),
+        ),
+        CoinField=SimpleNamespace(
+            NAME=_F("name"),
+            MARKET_CAP_CALC=_F("market_cap_calc"),
+            TOTAL_VALUE_TRADED=_F("total_value_traded"),
+        ),
+    )
+
+
+def _requested_labels(fields: list) -> list[str]:
+    return [getattr(field, "label", "") for field in fields]
+
+
+# --- recorded live probe -----------------------------------------------------
+
+
+def test_recorded_probe_shows_deprecated_fields_empty_and_working_fields_populated() -> (
+    None
+):
+    probe = json.loads(FIXTURE.read_text(encoding="utf-8"))
+
+    kr = probe["kr_stock_screener"]["requested_fields_non_null"]
+    assert kr["DIVIDEND_YIELD_FORWARD (dividend_yield_forward, deprecated)"] == 0
+    assert kr["DIVIDENDS_YIELD_CURRENT (dividend_yield_current)"] > 0
+
+    pair = probe["crypto_pair_screener"]["requested_fields_non_null"]
+    assert pair["MARKET_CAP (market_cap, deprecated)"] == 0
+    assert (
+        pair["VOLUME_24H_IN_USD (volume_24h_in_usd)"]
+        == probe["crypto_pair_screener"]["rows"]
+    )
+
+    coin = probe["coin_screener"]
+    assert coin["requested_fields_non_null"]["MARKET_CAP (market_cap, deprecated)"] == 0
+    assert coin["requested_fields_non_null"]["MARKET_CAP_CALC (market_cap_calc)"] > 0
+    assert coin["top_200_by_total_value_traded"]["market_cap_calc_non_null"] == 200
+
+
+# --- request shape (deprecated fields are not requested) ---------------------
+
+
+def test_crypto_request_omits_deprecated_fields_and_sorts_by_24h_volume() -> None:
+    fake = _fake_crypto_module()
+    with patch.object(screening_crypto, "_import_tvscreener", return_value=fake):
+        built = screening_crypto._build_crypto_filters(
+            max_rsi=None, sort_by="market_cap", sort_order="desc", limit=20
+        )
+
+    labels = _requested_labels(built["columns"])
+    assert "market_cap" not in labels
+    assert "value_traded" not in labels
+    assert "volume24h" in labels
+    assert built["sort_field"].label == "volume24h"
+
+
+# --- coin market cap join (null with reason, never 0) ------------------------
+
+
+def test_coin_base_from_name_strips_one_usd_suffix() -> None:
+    assert screening_crypto._coin_base_from_name("BTCUSD") == "BTC"
+    assert screening_crypto._coin_base_from_name("USDTUSD") == "USDT"
+    assert screening_crypto._coin_base_from_name("USD1WUSD") == "USD1W"
+    assert screening_crypto._coin_base_from_name("USD") is None
+    assert screening_crypto._coin_base_from_name("XRPKRW") is None
+
+
+def test_base_from_upbit_market_is_krw_only() -> None:
+    assert screening_crypto._base_from_upbit_market("KRW-XRP") == "XRP"
+    assert screening_crypto._base_from_upbit_market("BTC-XRP") is None
+    assert screening_crypto._base_from_upbit_market("KRW-") is None
+
+
+def test_coin_market_cap_for_uses_joined_value_when_present() -> None:
+    value, reason = screening_crypto._coin_market_cap_for(
+        "KRW-BTC", {"BTC": 1.25e12}, None
+    )
+    assert value == pytest.approx(1.25e12)
+    assert reason is None
+
+
+def test_coin_market_cap_for_absent_base_is_null_with_reason_not_zero() -> None:
+    value, reason = screening_crypto._coin_market_cap_for("KRW-ZZZ", {"BTC": 1.0}, None)
+    assert value is None
+    assert reason == "coin_not_in_tradingview_coin_universe"
+
+
+def test_coin_market_cap_for_unreadable_screener_is_null_with_reason() -> None:
+    value, reason = screening_crypto._coin_market_cap_for("KRW-BTC", None, None)
+    assert value is None
+    assert reason == "coin_market_cap_unavailable"
+
+
+@pytest.mark.asyncio
+async def test_fetch_coin_market_caps_fails_open_with_reason() -> None:
+    class _Broken:
+        def __init__(self, timeout=None) -> None:
+            pass
+
+        async def query_coin_screener(self, **_kwargs):
+            raise RuntimeError("scanner down")
+
+    with (
+        patch.object(
+            screening_crypto, "_import_tvscreener", return_value=_fake_crypto_module()
+        ),
+        patch.object(screening_crypto, "TvScreenerService", _Broken),
+    ):
+        caps, reason = await screening_crypto._fetch_coin_market_caps()
+
+    assert caps is None
+    assert reason == "coin_market_cap_unavailable"
+
+
+# --- readers: all-null partition is a data gap, not an empty success ---------
+
+
+def test_dividend_gate_over_all_null_partition_reports_data_gap() -> None:
+    spec = SimpleNamespace(min_dividend_yield=0.03)
+    snaps = [SimpleNamespace(dividend_yield=None), SimpleNamespace(dividend_yield=None)]
+
+    assert kr_tv.dividend_yield_gap_warnings(spec, snaps) == [
+        kr_tv.DIVIDEND_YIELD_DATA_GAP_WARNING
+    ]
+
+
+def test_dividend_gate_with_some_values_keeps_per_row_rejection_without_warning() -> (
+    None
+):
+    spec = SimpleNamespace(min_dividend_yield=0.03)
+    snaps = [SimpleNamespace(dividend_yield=None), SimpleNamespace(dividend_yield=4.0)]
+
+    assert kr_tv.dividend_yield_gap_warnings(spec, snaps) == []
+
+
+def test_dividend_gap_is_not_reported_for_presets_without_dividend_gate() -> None:
+    spec = SimpleNamespace(min_dividend_yield=None)
+    snaps = [SimpleNamespace(dividend_yield=None)]
+
+    assert kr_tv.dividend_yield_gap_warnings(spec, snaps) == []
+    assert (
+        kr_tv.dividend_yield_gap_warnings(SimpleNamespace(min_dividend_yield=0.03), [])
+        == []
+    )
+
+
+def test_crypto_market_cap_gap_reported_when_every_served_row_lacks_it() -> None:
+    rows = [{"market_cap": None}, {"market_cap": None}]
+
+    assert screener_svc.crypto_market_cap_gap_warnings(rows) == [
+        screener_svc.CRYPTO_MARKET_CAP_DATA_GAP_WARNING
+    ]
+
+
+def test_crypto_market_cap_gap_not_reported_when_any_row_has_value() -> None:
+    rows = [{"market_cap": None}, {"market_cap": 1.0e12}]
+
+    assert screener_svc.crypto_market_cap_gap_warnings(rows) == []
+    assert screener_svc.crypto_market_cap_gap_warnings([]) == []
+
+
+# --- KR writer mapping: NaN is missing, never a value -------------------------
+
+
+def test_kr_provider_mapping_reads_working_column_and_treats_nan_as_missing() -> None:
+    base = {
+        "symbol": "KRX:005930",
+        "name": "005930",
+        "description": "삼성전자",
+        "price": 356250.0,
+        "change_percent": -1.1789,
+        "volume": 15118684.0,
+        "market_capitalization": 1482709604635.74,
+        "price_to_earnings_ratio_ttm": 28.5551,
+        "price_to_book_mrq": 4.957,
+        "return_on_equity_ttm": 19.1610,
+        "dividend_payout_ratio_ttm": 13.2668,
+    }
+
+    with_value = provider_row_from_mapping({**base, "dividend_yield_current": 2.5})
+    assert with_value is not None
+    assert float(with_value.dividend_yield) == pytest.approx(2.5)
+
+    nan_row = provider_row_from_mapping({**base, "dividend_yield_current": math.nan})
+    assert nan_row is not None
+    assert nan_row.dividend_yield is None

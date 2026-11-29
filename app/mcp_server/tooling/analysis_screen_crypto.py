@@ -172,6 +172,9 @@ def _merge_coingecko_market_caps(
         if cap_data:
             if cap_data.get("market_cap") is not None:
                 item["market_cap"] = cap_data["market_cap"]
+                # hk 7205: a value from CoinGecko means the TradingView gap reason no
+                # longer applies to this row.
+                item["market_cap_reason"] = None
             item["market_cap_rank"] = cap_data.get("market_cap_rank")
         # ``market_warning``/``market_event_state``/``caution_types`` are computed
         # by the screener from our own universe state (hk 6026); never overwrite

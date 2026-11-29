@@ -51,13 +51,28 @@ class TestScreenStocksCrypto:
                 "exchange": ["UPBIT", "UPBIT", "UPBIT"],
             }
         )
+        # hk 7205: coin market cap is joined by base ticker from CoinScreener.
+        tv_service.query_coin_screener.return_value = pd.DataFrame(
+            {
+                "name": ["BTCUSD", "ETHUSD", "XRPUSD"],
+                "market_cap_calc": [
+                    2_500_000_000_000_000.0,
+                    500_000_000_000_000.0,
+                    50_000_000_000_000.0,
+                ],
+            }
+        )
 
         async def mock_fetch_multiple_tickers(
             market_codes: list[str],
         ) -> list[dict[str, object]]:
             assert market_codes == ["KRW-BTC", "KRW-ETH", "KRW-XRP"]
             return [
-                {"market": "KRW-BTC", "acc_trade_volume_24h": 12_345.0},
+                {
+                    "market": "KRW-BTC",
+                    "acc_trade_volume_24h": 12_345.0,
+                    "acc_trade_price_24h": 900_000_000_000.0,
+                },
                 {"market": "KRW-ETH", "acc_trade_volume_24h": 54_321.0},
                 {"market": "KRW-XRP", "acc_trade_volume_24h": 99_999.0},
             ]
@@ -161,10 +176,12 @@ class TestScreenStocksCrypto:
             fake_crypto_tvscreener_module.CryptoField.DESCRIPTION
             in query_kwargs["columns"]
         )
-        assert (
-            fake_crypto_tvscreener_module.CryptoField.MARKET_CAP
-            in query_kwargs["columns"]
-        )
+        # hk 7205: the deprecated pair-level MARKET_CAP is no longer requested. The
+        # fake fields compare as truthy, so match on the requested labels instead.
+        requested_labels = [
+            getattr(column, "label", None) for column in query_kwargs["columns"]
+        ]
+        assert "market_cap" not in requested_labels
         assert result is not None
         assert result["market"] == "crypto"
         assert len(result["results"]) == 1
@@ -1035,11 +1052,19 @@ class TestScreenStocksCrypto:
             }
         )
 
+        # hk 7205: trade amount comes from the Upbit ticker, not VALUE_TRADED.
+        upbit_trade_amounts = {"KRW-A": 100.0, "KRW-B": 300.0, "KRW-C": 1_000.0}
+
         async def mock_fetch_multiple_tickers(
             market_codes: list[str],
         ) -> list[dict[str, object]]:
             return [
-                {"market": code, "acc_trade_volume_24h": 1.0} for code in market_codes
+                {
+                    "market": code,
+                    "acc_trade_volume_24h": 1.0,
+                    "acc_trade_price_24h": upbit_trade_amounts[code],
+                }
+                for code in market_codes
             ]
 
         async def mock_market_event_states(
@@ -1124,6 +1149,14 @@ class TestScreenStocksCrypto:
                 "exchange": ["UPBIT", "UPBIT", "UPBIT"],
             }
         )
+        # hk 7205: coin market cap (CoinScreener) joined by base ticker; CoinGecko
+        # still overrides ETH below, so the order is ETH(100), XRP(50), BTC(20).
+        tv_service.query_coin_screener.return_value = pd.DataFrame(
+            {
+                "name": ["BTCUSD", "ETHUSD", "XRPUSD"],
+                "market_cap_calc": [20.0, 10.0, 50.0],
+            }
+        )
 
         async def mock_fetch_multiple_tickers(
             market_codes: list[str],
@@ -1187,8 +1220,10 @@ class TestScreenStocksCrypto:
             limit=3,
         )
 
+        # hk 7205: TradingView sort key is the 24h USD volume proxy; the market-cap
+        # order is applied in Python from the (CoinGecko-overridden) market cap.
         assert tv_service.query_crypto_screener.await_args.kwargs["sort_by"] == (
-            fake_crypto_tvscreener_module.CryptoField.MARKET_CAP
+            fake_crypto_tvscreener_module.CryptoField.VOLUME_24H_IN_USD
         )
         assert [item["symbol"] for item in result["results"]] == [
             "KRW-ETH",

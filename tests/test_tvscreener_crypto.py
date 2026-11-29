@@ -53,7 +53,13 @@ def fake_tvscreener_module() -> SimpleNamespace:
             VALUE_TRADED=_Field("value_traded"),
             MARKET_CAP=_Field("market_cap"),
             EXCHANGE=_Field("exchange"),
-        )
+        ),
+        # hk 7205: coin-level market cap comes from CoinScreener (MARKET_CAP_CALC).
+        CoinField=SimpleNamespace(
+            NAME=_Field("name"),
+            MARKET_CAP_CALC=_Field("market_cap_calc"),
+            TOTAL_VALUE_TRADED=_Field("total_value_traded"),
+        ),
     )
 
 
@@ -103,6 +109,21 @@ def normalized_crypto_df() -> pd.DataFrame:
                 500_000_000_000_000.0,
             ],
             "exchange": ["UPBIT", "UPBIT", "UPBIT"],
+        }
+    )
+
+
+@pytest.fixture
+def coin_market_cap_df() -> pd.DataFrame:
+    """CoinScreener rows (``<BASE>USD``). The coin market cap is joined by base."""
+    return pd.DataFrame(
+        {
+            "name": ["BTCUSD", "ETHUSD", "XRPUSD"],
+            "market_cap_calc": [
+                2_500_000_000_000_000.0,
+                1_200_000_000_000_000.0,
+                500_000_000_000_000.0,
+            ],
         }
     )
 
@@ -159,17 +180,31 @@ def test_to_optional_float_treats_nan_strings_as_missing() -> None:
 
 
 @pytest.mark.asyncio
-async def test_screen_crypto_via_tvscreener_uses_upbit_value_traded_contract(
+async def test_screen_crypto_via_tvscreener_uses_upbit_trade_amount_and_coin_market_cap(
     normalized_crypto_df: pd.DataFrame,
+    coin_market_cap_df: pd.DataFrame,
     fake_tvscreener_module: SimpleNamespace,
 ) -> None:
     service = AsyncMock()
     service.query_crypto_screener.return_value = normalized_crypto_df
+    service.query_coin_screener.return_value = coin_market_cap_df
     fetch_multiple_tickers = AsyncMock(
         return_value=[
-            {"market": "KRW-BTC", "acc_trade_volume_24h": 15_600.0},
-            {"market": "KRW-ETH", "acc_trade_volume_24h": 9_500.0},
-            {"market": "KRW-XRP", "acc_trade_volume_24h": 4_400.0},
+            {
+                "market": "KRW-BTC",
+                "acc_trade_volume_24h": 15_600.0,
+                "acc_trade_price_24h": 900_000_000_000.0,
+            },
+            {
+                "market": "KRW-ETH",
+                "acc_trade_volume_24h": 9_500.0,
+                "acc_trade_price_24h": 1_200_000_000_000.0,
+            },
+            {
+                "market": "KRW-XRP",
+                "acc_trade_volume_24h": 4_400.0,
+                "acc_trade_price_24h": 700_000_000_000.0,
+            },
         ]
     )
     get_market_caps = AsyncMock(
@@ -226,13 +261,12 @@ async def test_screen_crypto_via_tvscreener_uses_upbit_value_traded_contract(
         )
 
     kwargs = service.query_crypto_screener.await_args.kwargs
+    # hk 7205: deprecated VALUE_TRADED / MARKET_CAP are no longer requested.
     assert kwargs["columns"] == [
         fake_tvscreener_module.CryptoField.NAME,
         fake_tvscreener_module.CryptoField.DESCRIPTION,
         fake_tvscreener_module.CryptoField.PRICE,
         fake_tvscreener_module.CryptoField.CHANGE_PERCENT,
-        fake_tvscreener_module.CryptoField.VALUE_TRADED,
-        fake_tvscreener_module.CryptoField.MARKET_CAP,
         fake_tvscreener_module.CryptoField.RELATIVE_STRENGTH_INDEX_14,
         fake_tvscreener_module.CryptoField.AVERAGE_DIRECTIONAL_INDEX_14,
         fake_tvscreener_module.CryptoField.VOLUME_24H_IN_USD,
@@ -251,7 +285,7 @@ async def test_screen_crypto_via_tvscreener_uses_upbit_value_traded_contract(
 
 
 @pytest.mark.asyncio
-async def test_screen_crypto_via_tvscreener_prefers_value_traded_over_usd_volume(
+async def test_screen_crypto_via_tvscreener_ignores_deprecated_value_traded(
     fake_tvscreener_module: SimpleNamespace,
 ) -> None:
     service = AsyncMock()
@@ -271,7 +305,13 @@ async def test_screen_crypto_via_tvscreener_prefers_value_traded_over_usd_volume
         }
     )
     fetch_multiple_tickers = AsyncMock(
-        return_value=[{"market": "KRW-BTC", "acc_trade_volume_24h": 777.0}]
+        return_value=[
+            {
+                "market": "KRW-BTC",
+                "acc_trade_volume_24h": 777.0,
+                "acc_trade_price_24h": 555_000_000_000.0,
+            }
+        ]
     )
     get_market_caps = AsyncMock(
         return_value={
@@ -328,17 +368,21 @@ async def test_screen_crypto_via_tvscreener_prefers_value_traded_over_usd_volume
 
     first = result["results"][0]
     assert first["symbol"] == "KRW-BTC"
-    assert first["trade_amount_24h"] == pytest.approx(900_000_000_000.0)
+    # The deprecated TradingView VALUE_TRADED (900B) is ignored; the Upbit ticker
+    # trade amount is the value (hk 7205).
+    assert first["trade_amount_24h"] == pytest.approx(555_000_000_000.0)
     assert first["volume_24h"] == pytest.approx(777.0)
 
 
 @pytest.mark.asyncio
 async def test_screen_crypto_via_tvscreener_sorts_by_market_cap_field(
     normalized_crypto_df: pd.DataFrame,
+    coin_market_cap_df: pd.DataFrame,
     fake_tvscreener_module: SimpleNamespace,
 ) -> None:
     service = AsyncMock()
     service.query_crypto_screener.return_value = normalized_crypto_df
+    service.query_coin_screener.return_value = coin_market_cap_df
     fetch_multiple_tickers = AsyncMock(
         return_value=[
             {"market": "KRW-BTC", "acc_trade_volume_24h": 1.0},
@@ -399,8 +443,11 @@ async def test_screen_crypto_via_tvscreener_sorts_by_market_cap_field(
             limit=3,
         )
 
+    # hk 7205: the TradingView sort key is the 24h USD volume (MARKET_CAP is no
+    # longer requested); the market-cap order is applied in Python from the coin
+    # market cap, which is what the result rows are ranked by.
     assert service.query_crypto_screener.await_args.kwargs["sort_by"] == (
-        fake_tvscreener_module.CryptoField.MARKET_CAP
+        fake_tvscreener_module.CryptoField.VOLUME_24H_IN_USD
     )
     assert [item["symbol"] for item in result["results"]] == [
         "KRW-BTC",

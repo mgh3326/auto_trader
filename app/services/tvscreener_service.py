@@ -631,6 +631,53 @@ class TvScreenerService:
                 "tvscreener library not installed. Install with: pip install tvscreener"
             ) from exc
 
+    async def query_coin_screener(
+        self,
+        columns: list[Any],
+        sort_by: Any | None = None,
+        ascending: bool = False,
+        limit: int | None = None,
+    ) -> pd.DataFrame:
+        """Query CoinScreener (coin-level, quote-currency-agnostic) rows.
+
+        CoinScreener is the coin universe (``CRYPTO:<BASE>USD`` rows), distinct
+        from the per-pair CryptoScreener. Its ``market_cap_calc`` field returns
+        values where the pair-level CryptoScreener market-cap fields do not.
+        """
+        try:
+            tvscreener = _import_tvscreener()
+            CoinScreener = tvscreener.CoinScreener
+
+            def _execute_query() -> pd.DataFrame:
+                screener = CoinScreener()
+                query = screener.select(*columns)
+                if query is None:
+                    raise TvScreenerError(
+                        "CoinScreener.select() returned None. "
+                        f"Columns: {columns[:3]}... (total {len(columns)})"
+                    )
+                if sort_by:
+                    query = query.sort_by(sort_by, ascending=ascending)
+                if limit:
+                    query = query.set_range(0, limit)
+                return query.get()
+
+            result = await self.fetch_with_retry(
+                _execute_query,
+                operation_name=f"CoinScreener query (columns={len(columns)})",
+            )
+            logger.info(
+                "CoinScreener query returned %d rows, %d columns",
+                len(result),
+                len(result.columns),
+            )
+            return _normalize_result_frame(result)
+
+        except ImportError as exc:
+            raise TvScreenerError(
+                "tvscreener library not installed. Install with: pip install tvscreener"
+            ) from exc
+
     async def query_stock_screener(
         self,
         columns: list[Any],
