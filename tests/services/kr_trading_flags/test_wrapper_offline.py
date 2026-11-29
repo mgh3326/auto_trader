@@ -37,7 +37,8 @@ def _record(category: str, state: str) -> FlagRecord:
         reason_code="6045" if state == "designated" else None,
         effective_date=None,
         source=v.SOURCE_NAVER_INTRADAY,
-        observed_at=datetime(2026, 11, 25, tzinfo=UTC),
+        # Fresh relative to the run: the wrapper's 96h staleness gate reads the real clock.
+        observed_at=datetime.now(UTC),
     )
 
 
