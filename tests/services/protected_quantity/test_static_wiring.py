@@ -253,6 +253,12 @@ _CALLER_CLASSIFICATION = {
         "mock_only",
         1,
     ),
+    # This runner only cancels its own UUID after the account fence; it does
+    # not place or replace a sell order.
+    "scripts/upbit_funding_buy.py:Runner.cancel:cancel_orders": (
+        "cancel_only_safe",
+        1,
+    ),
 }
 
 
