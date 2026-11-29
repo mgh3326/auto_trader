@@ -129,6 +129,7 @@ tests/scripts/test_diagnose_krx_after_market_eligibility.py
 tests/scripts/test_dockerfile_api_runtime_dependencies.py
 tests/scripts/test_expire_kis_mock_rows_by_inference_cli.py
 tests/scripts/test_futures_demo_confirm_reconcile.py
+tests/scripts/test_import_krx_short_balance_cli.py
 tests/scripts/test_invest_perf_report.py
 tests/scripts/test_kis_live_auto_reconcile_cli.py
 tests/scripts/test_mock_session_mcp.py
@@ -382,6 +383,10 @@ tests/services/test_kis_mock_inference_expiry_mutants.py
 tests/services/test_kis_mock_lifecycle_service.py
 tests/services/test_kiwoom_mock_attribution.py
 tests/services/test_kr_market_daily.py
+tests/services/test_krx_short_balance_availability_reader.py
+tests/services/test_krx_short_balance_db.py
+tests/services/test_krx_short_balance_parser.py
+tests/services/test_krx_short_balance_static_guard.py
 tests/services/test_legacy_stock_analysis_adapter.py
 tests/services/test_live_correlation.py
 tests/services/test_market_events_expected_sources.py
@@ -471,6 +476,7 @@ tests/test_hk6302_news_timing_migration.py
 tests/test_hk6758_kr_mover_source_migration.py
 tests/test_hk6968_news_timing_responses.py
 tests/test_hk7205_tv_dead_fields.py
+tests/test_hk7347_krx_short_balance_migration.py
 tests/test_invest_action_readiness.py
 tests/test_invest_benchmark_gap.py
 tests/test_invest_calendar_weekly_summary_router.py

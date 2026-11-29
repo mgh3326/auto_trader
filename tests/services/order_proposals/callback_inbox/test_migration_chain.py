@@ -126,6 +126,8 @@ _POST_PARENT_TABLES: tuple[str, ...] = (
     "public.kr_short_selling_daily",
     "public.kr_securities_lending_daily",
     "public.kr_credit_trades_daily",
+    # hk 7347 KRX short-balance research table is migration-owned and later than the parent.
+    "public.kr_krx_short_balance_daily",
     # hk 6586 KRX official daily table is migration-owned and also later than the parent.
     "public.krx_official_daily",
     "public.krx_short_daily",
