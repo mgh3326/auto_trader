@@ -38,6 +38,7 @@ def test_query_proves_executed_notional(notional, overrun):
     result = {
         "clientOrderId": "p4-test",
         "orderId": 123,
+        "updateTime": 1795953600000,
         "symbol": "SOLUSDT",
         "side": "SELL",
         "reduceOnly": False,

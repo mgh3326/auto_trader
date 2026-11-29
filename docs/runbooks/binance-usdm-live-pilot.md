@@ -13,12 +13,20 @@ Exits are reduce-only. The 60 USDT entry target is sized with the 2% buffer.
 The 63 USDT check only detects overfill from broker evidence. A zero or partial
 IOC fill is journaled and the runner sends at most one POST per invocation.
 
+Journal commands use the pilot's configured PostgreSQL service from settings.
 Use `python -m scripts.binance_usdm_live_pilot status --confirm` to find the
 claim ID. If a refusal receipt is pending, run
 `python -m scripts.binance_usdm_live_pilot reconcile --claim <id> --confirm`
 using the same receipt directory. If there is no terminal order evidence or
-bound refusal receipt, the claim stays unresolved. Kill reports any earlier
-outstanding entry claims as well as the entry latch.
+bound refusal receipt, the claim stays unresolved. The runner queries the
+order immediately after acknowledgment and persists a matching terminal
+observation with status, executed quantity, exchange update time and the
+SHA-256 of the canonical JSON response.
+If the observation could not be saved before Binance's query retention
+expired, keep the claim unresolved and refer it for operator review.
+Absence, including `-2013`, carries no terminal evidence and grants no
+authority to resend. Kill reports any earlier outstanding entry claims
+as well as the entry latch.
 
 The runner also applies Binance's mark-price band before reserving an IOC.
 If the price band moves and Binance explicitly rejects the POST with a

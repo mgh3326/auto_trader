@@ -1481,7 +1481,11 @@ exit decision remains due until flat. Each new exit attempt follows terminal
 evidence for prior attempts and a new account position read. Time and expiry
 exits do not depend on historical candles. To recover a claim without sending
 an order, use `reconcile --claim <client-order-id> --confirm`. Only exact
-terminal query-order evidence resolves the claim. A local pre-dispatch refusal
+terminal query-order evidence resolves the claim. The runner queries after
+the order ACK and records the terminal status, executed quantity, update time
+and canonical JSON response SHA-256 in the outcome. If query retention
+expires before terminal evidence is persisted, the claim remains unresolved
+for operator review. There is no automatic absence-based resolution. A local pre-dispatch refusal
 or an explicit Binance timestamp or signature rejection is recorded separately
 as zero exposure. An ambiguous POST or order lookup remains unresolved.
 

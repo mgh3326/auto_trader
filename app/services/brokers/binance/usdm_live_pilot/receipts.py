@@ -20,6 +20,9 @@ REASONS = frozenset(
         "unexpected_request",
         "entry_reference_stale",
         "entry_expired",
+        "connect_timeout_before_request",
+        "connect_error_before_request",
+        "binance_503_failed",
         *(f"binance_{code}" for code in DEFINITIVE_ORDER_REJECTIONS),
     }
 )
@@ -70,6 +73,7 @@ class Receipts:
         )
         try:
             with os.fdopen(fd, "w") as stream:
+                os.fchmod(stream.fileno(), 0o600)
                 json.dump(payload, stream, sort_keys=True)
                 stream.flush()
                 os.fsync(stream.fileno())

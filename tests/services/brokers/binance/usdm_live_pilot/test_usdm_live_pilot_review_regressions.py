@@ -175,6 +175,7 @@ async def test_due_exit_retries_after_terminal_zero_without_history(monkeypatch)
                 "timeInForce": "IOC",
                 "price": "9.98",
                 "orderId": len(sent),
+                "updateTime": 1795953600000,
             }
         pytest.fail(f"Unexpected history request {path}")
 
@@ -346,6 +347,7 @@ async def test_exit_management_keeps_reductions_available(monkeypatch, scenario)
                 "timeInForce": "IOC",
                 "price": "9.98" if scenario != "history-stop" else "7.99",
                 "orderId": len(sent),
+                "updateTime": 1795953600000,
             }
         pytest.fail(f"Unexpected request {path}")
 
@@ -514,6 +516,7 @@ async def test_limit_ioc_bounds_and_partial_evidence(monkeypatch, side, limit):
                 "symbol": "BTCUSDT",
                 "clientOrderId": query["origClientOrderId"],
                 "orderId": 1,
+                "updateTime": 1795953600000,
                 "status": "EXPIRED",
                 "origQty": "1",
                 "executedQty": "0.5",
@@ -754,3 +757,234 @@ async def test_due_exit_pre_wire_refusal_blocks_entry_scan(monkeypatch):
     send_mock.assert_awaited_once()
     assert send_mock.await_args.kwargs["exit_order"] is True
     history.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("scenario", "reason"),
+    [
+        ("connect-timeout", "connect_timeout_before_request"),
+        ("connect-error", None),
+        ("traced-connect-error", "connect_error_before_request"),
+        ("read-timeout", None),
+        ("write-timeout", None),
+        ("pool-timeout", None),
+        ("Service Unavailable.", "binance_503_failed"),
+        (
+            "Internal error; unable to process your request. Please try again.",
+            "binance_503_failed",
+        ),
+        ("Unknown error, please check your request or try again later.", None),
+        ("some other 503", None),
+    ],
+)
+async def test_exact_pre_wire_and_binance_503_refusal(monkeypatch, scenario, reason):
+    # https://developers.binance.com/docs/derivatives/usds-margined-futures/general-info
+    monkeypatch.setenv("BINANCE_USDM_LIVE_PILOT_ENABLED", "true")
+    journal = MemoryJournal()
+    methods = []
+    error_types = {
+        "connect-timeout": httpx.ConnectTimeout,
+        "connect-error": httpx.ConnectError,
+        "traced-connect-error": httpx.ConnectError,
+        "read-timeout": httpx.ReadTimeout,
+        "write-timeout": httpx.WriteTimeout,
+        "pool-timeout": httpx.PoolTimeout,
+    }
+
+    async def wire(request):
+        methods.append(request.method)
+        if request.method == "GET":
+            return httpx.Response(400, json={"code": -2013})
+        if scenario in error_types:
+            if scenario == "traced-connect-error" and "trace" in request.extensions:
+                await request.extensions["trace"]("connection.connect_tcp.failed", {})
+            raise error_types[scenario]("fake", request=request)
+        return httpx.Response(503, json={"msg": scenario})
+
+    client = pilot.ReadinessClient("test", "test", transport=httpx.MockTransport(wire))
+    try:
+        await pilot.send(
+            client,
+            journal,
+            "account",
+            symbol="BTCUSDT",
+            side="SELL",
+            qty=Decimal(1),
+            signal="exit",
+            exit_order=True,
+            reference=Decimal(10),
+            limit_price=Decimal("9.99"),
+            quote_started=time.monotonic(),
+            quote_time_ms=time.time_ns() // 1_000_000,
+        )
+    finally:
+        await client.aclose()
+    results = [v["reason"] for k, v in journal.rows.items() if k.startswith("outcome:")]
+    assert results == ([reason] if reason else [])
+    assert methods == (["POST"] if reason else ["POST", "GET"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("advances_at", "present"), [("quote", False), ("scan", False), ("scan", True)]
+)
+async def test_stop_scan_accounts_for_minutes_closed_after_tick_start(
+    monkeypatch, advances_at, present
+):
+    base = 1795953600000
+    clock = [base + 59_000]
+
+    async def read_wire(_client, path, **kwargs):
+        if path.endswith("bookTicker"):
+            if advances_at == "quote":
+                clock[0] = base + 60_000
+            return {"symbol": "BTCUSDT", "bidPrice": "10", "time": clock[0]}
+        start = int(kwargs["startTime"])
+        if advances_at == "scan":
+            clock[0] = base + 60_000
+        if start == base:
+            return [[base, "10", "10", "8"]] if present else []
+        return [[base - 60_000, "10", "10", "10"]]
+
+    monkeypatch.setattr(pilot, "read", read_wire)
+    monkeypatch.setattr(pilot.time, "time_ns", lambda: clock[0] * 1_000_000)
+    args = {
+        "held": Decimal(1),
+        "entry": Decimal(10),
+        "bars": (),
+        "decision": base,
+        "now": dt.datetime.fromtimestamp((base + 59_000) / 1000, dt.UTC),
+        "entered": dt.datetime.fromtimestamp((base - 60_000) / 1000, dt.UTC),
+    }
+    if present:
+        assert await pilot.stop_touched(AsyncMock(), "BTCUSDT", **args)
+    else:
+        with pytest.raises(pilot.ReadinessError, match="stop_assessment_incomplete"):
+            await pilot.stop_touched(AsyncMock(), "BTCUSDT", **args)
+
+
+@pytest.mark.asyncio
+async def test_exit_intent_survives_readiness_failure(monkeypatch):
+    journal = MemoryJournal(held_events("BTCUSDT", age=31))
+    client = AsyncMock()
+    client.request.side_effect = [
+        [],
+        [],
+        [{"symbol": "BTCUSDT", "positionAmt": "1", "positionSide": "BOTH"}],
+        {
+            "symbols": [
+                {
+                    "symbol": "BTCUSDT",
+                    "filters": [{"filterType": "LOT_SIZE", "stepSize": "1"}],
+                }
+            ]
+        },
+    ]
+    client.check.side_effect = pilot.ReadinessError("readiness_failed")
+    order = AsyncMock()
+    monkeypatch.setattr(pilot, "send", order)
+    with pytest.raises(pilot.ReadinessError, match="readiness_failed"):
+        await pilot.run_pilot_once(
+            client, journal, SimpleNamespace(fingerprint="account"), manage_only=True
+        )
+    assert journal.rows["exit_due:BTCUSDT"] == {"entry_key": "BTCUSDT"}
+    order.assert_not_awaited()
+
+
+def test_receipt_mode_is_private_under_restrictive_umask(tmp_path, monkeypatch):
+    import os
+    from pathlib import Path
+
+    receipts = pilot.Receipts(tmp_path, "a" * 64)
+    real_open = os.open
+
+    def masked_open(path, flags, mode=0o777):
+        if Path(path).suffix == ".tmp":
+            mode &= ~0o277
+        return real_open(path, flags, mode)
+
+    monkeypatch.setattr(os, "open", masked_open)
+    key = "p4-" + "b" * 30
+    receipts.save({"key": key}, "journal_lease_lost_before_post")
+    assert receipts.read(key)["key"] == key
+
+
+@pytest.mark.asyncio
+async def test_ack_queries_and_persists_terminal_observation(monkeypatch):
+    import hashlib
+    import json
+
+    monkeypatch.setenv("BINANCE_USDM_LIVE_PILOT_ENABLED", "true")
+    journal = MemoryJournal()
+    calls = []
+    observed = {}
+
+    def wire(request):
+        calls.append(request.method)
+        if request.method == "POST":
+            return httpx.Response(200, json={"status": "NEW"})
+        observed.update(
+            {
+                "symbol": "BTCUSDT",
+                "clientOrderId": request.url.params["origClientOrderId"],
+                "status": "EXPIRED",
+                "origQty": "1",
+                "executedQty": "0",
+                "avgPrice": "0",
+                "cumQuote": "0",
+                "side": "SELL",
+                "reduceOnly": True,
+                "positionSide": "BOTH",
+                "orderId": 1,
+                "updateTime": 1795953600000,
+                "type": "LIMIT",
+                "timeInForce": "IOC",
+                "price": "9.99",
+            }
+        )
+        return httpx.Response(200, json=observed)
+
+    client = pilot.ReadinessClient("test", "test", transport=httpx.MockTransport(wire))
+    try:
+        await pilot.send(
+            client,
+            journal,
+            "account",
+            symbol="BTCUSDT",
+            side="SELL",
+            qty=Decimal(1),
+            signal="exit",
+            exit_order=True,
+            reference=Decimal(10),
+            limit_price=Decimal("9.99"),
+            quote_started=time.monotonic(),
+            quote_time_ms=time.time_ns() // 1_000_000,
+        )
+        key = observed["clientOrderId"]
+        await pilot.recover_claim(client, journal, key)
+    finally:
+        await client.aclose()
+    assert calls == ["POST", "GET"]
+    outcome = journal.rows[f"outcome:{key}"]
+    assert (outcome["status"], outcome["executedQty"], outcome["updateTime"]) == (
+        "EXPIRED",
+        "0",
+        observed["updateTime"],
+    )
+    assert (
+        outcome["response_sha256"]
+        == hashlib.sha256(
+            json.dumps(observed, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+    )
+
+
+def test_runbook_documents_configured_journal_and_operator_review():
+    from pathlib import Path
+
+    root = Path(pilot.__file__).resolve().parents[1]
+    runbook = (root / "docs/runbooks/binance-usdm-live-pilot.md").read_text()
+    assert "configured PostgreSQL service from settings" in runbook
+    assert "DATABASE_URL" not in runbook
+    assert "operator review" in runbook

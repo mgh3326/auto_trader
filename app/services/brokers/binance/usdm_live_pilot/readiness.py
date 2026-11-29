@@ -174,11 +174,44 @@ class ReadinessClient:
                 raise OrderNotSent("entry_reference_stale")
             if entry_deadline_ms is not None and now_ms >= entry_deadline_ms:
                 raise OrderNotSent("entry_expired")
+        connect_failed = False
+        write_started = False
+
+        async def trace(event: str, _info: dict[str, object]) -> None:
+            nonlocal connect_failed, write_started
+            if event in {
+                "connection.connect_tcp.failed",
+                "connection.start_tls.failed",
+            }:
+                connect_failed = True
+            if event.endswith(".send_request_headers.started"):
+                write_started = True
+
+        if confirm:
+            request.extensions["trace"] = trace
         try:
             response = await self._http.send(request, follow_redirects=False)
             body = response.json()
-        except (httpx.HTTPError, ValueError):
+        except (httpx.HTTPError, ValueError) as exc:
+            if confirm and not write_started:
+                if type(exc) is httpx.ConnectTimeout:
+                    raise OrderNotSent("connect_timeout_before_request") from None
+                if type(exc) is httpx.ConnectError and connect_failed:
+                    raise OrderNotSent("connect_error_before_request") from None
             raise ReadinessError("account_read_failed") from None
+        # Binance distinguishes failed and unknown 503 execution responses.
+        # https://developers.binance.com/docs/derivatives/usds-margined-futures/general-info
+        if (
+            confirm
+            and response.status_code == 503
+            and isinstance(body, dict)
+            and body.get("msg")
+            in (
+                "Service Unavailable.",
+                "Internal error; unable to process your request. Please try again.",
+            )
+        ):
+            raise OrderRejected("binance_503_failed")
         if (
             confirm
             and response.status_code == 400

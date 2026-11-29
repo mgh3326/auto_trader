@@ -245,7 +245,6 @@ async def stop_touched(
         for bar in bars
     ):
         return True
-    end = int(now.timestamp() // 60) * 60_000
     start = int(entered.timestamp() // 60) * 60_000
     complete = True
     # Check the current executable quote independently from history coverage.
@@ -271,9 +270,15 @@ async def stop_touched(
         InvalidOperation,
     ):
         complete = False
-    # Start at the current end so earlier gaps cannot hide recent evidence.
-    for stop in range(end, start, -500 * 60_000):
-        cursor = max(start, stop - 500 * 60_000)
+
+    def cutoff() -> int:
+        return (
+            max(int(now.timestamp() * 1000), time.time_ns() // 1_000_000)
+            // 60_000
+            * 60_000
+        )
+
+    async def scan_page(cursor: int, stop: int) -> tuple[bool, bool]:
         try:
             rows = await read(
                 client,
@@ -301,8 +306,8 @@ async def stop_touched(
                     raise ReadinessError("stop_minutes_invalid")
                 times.append(opened)
                 if crossed(price):
-                    return True
-            complete &= times == list(range(cursor, stop, 60_000))
+                    return True, True
+            return False, times == list(range(cursor, stop, 60_000))
         except (
             ReadinessError,
             KeyError,
@@ -311,7 +316,24 @@ async def stop_touched(
             ValueError,
             InvalidOperation,
         ):
-            complete = False
+            return False, False
+
+    end = cutoff()
+    # Scan newest first. Catch minutes closed during quote read and scanning.
+    cursor_floor = start
+    for _ in range(3):
+        for stop in range(end, cursor_floor, -500 * 60_000):
+            cursor = max(cursor_floor, stop - 500 * 60_000)
+            touched, page_complete = await scan_page(cursor, stop)
+            if touched:
+                return True
+            complete &= page_complete
+        latest = cutoff()
+        if latest == end:
+            break
+        cursor_floor, end = end, latest
+    else:
+        complete = False
     if not complete:
         raise ReadinessError("stop_assessment_incomplete")
     return False
@@ -336,6 +358,8 @@ def terminal_evidence(claim: dict, result: object) -> dict | None:
         or result.get("reduceOnly") is not claim["exit"]
         or result.get("positionSide") != "BOTH"
         or type(result.get("orderId")) is not int
+        or type(result.get("updateTime")) is not int
+        or result["updateTime"] <= 0
         or decimal(result["origQty"]) != decimal(claim["qty"])
         or not 0 <= qty <= decimal(claim["qty"])
         or (
@@ -356,6 +380,12 @@ def terminal_evidence(claim: dict, result: object) -> dict | None:
         "notional": str(notional),
         "overrun": not claim["exit"] and notional > FILL_HALT,
         "order_id": result["orderId"],
+        "status": result["status"],
+        "executedQty": result["executedQty"],
+        "updateTime": result["updateTime"],
+        "response_sha256": hashlib.sha256(
+            json.dumps(result, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest(),
     }
 
 
@@ -373,8 +403,10 @@ async def settle(client: ReadinessClient, journal: Journal, claim: dict) -> bool
     outcome = terminal_evidence(claim, result)
     if outcome is None:
         return False
-    await journal.append(f"outcome:{claim['key']}", "outcome", outcome)
-    return True
+    event_key = f"outcome:{claim['key']}"
+    if await journal.append(event_key, "outcome", outcome):
+        return True
+    return (await journal.events()).get(event_key) == outcome
 
 
 class DispatchLeaseLost(RuntimeError):
@@ -735,6 +767,10 @@ async def run_pilot_once(
                 )
             if trend != side and not stop:
                 continue
+        entry_key = claim["key"]
+        await journal.append(
+            f"exit_due:{entry_key}", "exit_due", {"entry_key": entry_key}
+        )
         filters = lot_filters(symbol)
         step = decimal(
             filters.get("LOT_SIZE", filters.get("MARKET_LOT_SIZE"))["stepSize"]
@@ -743,10 +779,6 @@ async def run_pilot_once(
         if qty != abs(held):
             raise ReadinessError("exit_lot_mismatch")
         await client.check(expected_fingerprint=fingerprint, require_available=False)
-        entry_key = claim["key"]
-        await journal.append(
-            f"exit_due:{entry_key}", "exit_due", {"entry_key": entry_key}
-        )
         attempt = attempts.get(entry_key, 0) + 1
         incomplete.add(symbol)  # A due exit remains exposed until a POST attempt.
         try:
