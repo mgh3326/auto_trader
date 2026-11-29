@@ -31,7 +31,7 @@ FILLS = [
 BUY_FEE = AccountActivity.model_validate(FIXTURE["observed_btc_buy"]["fee"])
 SELL_FEE = AccountActivity.model_validate(FIXTURE["usd_sell"]["fee"])
 FILL_DAY = date(2026, 11, 28)
-NEXT_DAY = date(2026, 11, 29)
+POSTING_WINDOW_CLOSED = date(2026, 12, 1)
 
 
 @pytest.fixture(autouse=True)
@@ -109,7 +109,7 @@ def episode() -> Journal:
     )
 
 
-async def refresh(journal, account, *, today=NEXT_DAY, dry_run=False):
+async def refresh(journal, account, *, today=POSTING_WINDOW_CLOSED, dry_run=False):
     return await refresh_fees(
         venue="alpaca_paper_crypto",
         broker=account,
@@ -171,23 +171,29 @@ async def test_a_later_pass_never_resets_a_booked_fee():
     journal.rows["entry"].exit_due_at = datetime(2026, 11, 29, tzinfo=UTC)
     await refresh(journal, account)
     assert journal.rows["entry"].meta["fee_amount"] == "0.000001751"
-    assert journal.rows["exit"].meta["fee_evidence_reason"] == "fee_pending_eod"
+    assert journal.rows["exit"].meta["fee_evidence_reason"] == "fee_activity_missing"
     booked = snapshot(journal)
 
     # The feed now shows nothing at all: nothing proven may be lost.
     account.activities, account.fills = [], []
     writes = journal.writes
     (result,) = (await refresh(journal, account))["orders"]
-    assert result["net_pnl_reason"] == "fee_unbooked"
-    assert journal.rows["entry"].meta == booked["entry"][2]
-    assert journal.rows["exit"].meta["fee_evidence_reason"] == (
-        "fee_fill_set_incomplete"
+    assert result["net_pnl_reason"] == "fee_activity_missing"
+    assert journal.rows["entry"].meta["fee_amount"] == booked["entry"][2]["fee_amount"]
+    assert (
+        journal.rows["entry"].meta["fee_currency"] == booked["entry"][2]["fee_currency"]
     )
+    assert journal.rows["entry"].meta["net_pnl_reason"] == "fee_activity_missing"
+    assert journal.rows["exit"].meta["fee_evidence_reason"] == "fee_activity_missing"
     assert journal.writes == writes + 1  # only the unbooked leg's reason moved
 
+    # D+3 missing evidence is terminal for that leg; a later feed change does
+    # not revise the persisted disposition or net P&L.
     account.activities, account.fills = [SELL_FEE], list(FILLS)
     (result,) = (await refresh(journal, account))["orders"]
-    assert Decimal(result["net_pnl"]) == Decimal("0.476185")
+    assert result["net_pnl"] is None
+    assert result["net_pnl_reason"] == "fee_activity_missing"
+    assert journal.rows["exit"].meta.get("fee_amount") is None
 
 
 @pytest.mark.asyncio

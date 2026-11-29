@@ -313,9 +313,13 @@ def match_crypto_fee(
                 context.prec = _PRECISION
                 total += shape[1]
             matched += 1
+    # A lower-tier sum can be a partial posting that happens to match a valid
+    # rate. Wait through the same end-of-day posting window used for missing or
+    # mismatched fees before treating any observed sum as final for sizing.
+    if (today - day).days <= PENDING_FEE_DAYS:
+        return FeeMatch(reason=REASON_PENDING)
     if not matched:
-        recent = (today - day).days <= PENDING_FEE_DAYS
-        return FeeMatch(reason=REASON_PENDING if recent else REASON_MISSING)
+        return FeeMatch(reason=REASON_MISSING)
 
     if leg.side == "buy":
         if total >= filled:

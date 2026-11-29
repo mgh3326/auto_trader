@@ -45,7 +45,11 @@ def fee(base: dict = BUY["fee"], **changes) -> AccountActivity:
 
 
 def match(
-    leg=BUY_LEG, fills=None, activities=None, today=TODAY, since=date(2022, 1, 1)
+    leg=BUY_LEG,
+    fills=None,
+    activities=None,
+    today=date(2026, 12, 1),
+    since=date(2022, 1, 1),
 ):
     return match_crypto_fee(
         leg,
@@ -67,7 +71,7 @@ def test_documented_cfee_payload_books_the_unique_buy():
         leg,
         fills=[fill(FIXTURE["documented_fill_fields"])],
         activities=[fee(FIXTURE["documented_cfee"])],
-        today=date(2022, 8, 13),
+        today=date(2022, 8, 16),
     )
     assert result.booked
     assert (result.amount, result.currency) == (Decimal("0.000195"), "ETH")
@@ -205,7 +209,7 @@ def test_a_day_without_an_activity_is_pending_then_missing(today, reason):
 
 def test_an_activity_for_another_pair_or_date_is_not_a_match():
     others = [fee(symbol="ETHUSD"), fee(id="x", date="2026-11-27")]
-    assert_unbooked(match(activities=others), "fee_pending_eod")
+    assert_unbooked(match(activities=others, today=TODAY), "fee_pending_eod")
 
 
 @pytest.mark.parametrize(
@@ -237,7 +241,9 @@ def test_a_repeated_activity_id_is_unreadable():
     ["-0.000000875", "-0.0000018", "-0.0000035", "-0.0000001"],
 )
 def test_a_sum_that_is_no_documented_rate_of_the_fill_is_refused(quantity):
-    assert_unbooked(match(activities=[fee(qty=quantity)]), "fee_pending_eod")
+    assert_unbooked(
+        match(activities=[fee(qty=quantity)], today=TODAY), "fee_pending_eod"
+    )
 
 
 @pytest.mark.parametrize(
@@ -258,6 +264,19 @@ def test_a_partial_fee_sum_is_retryable_through_the_two_day_posting_window(
 def test_two_activities_summing_to_a_rate_are_one_fee():
     parts = [fee(id="p1", qty="-0.000001"), fee(id="p2", qty="-0.000000751")]
     assert match(activities=parts).amount == Decimal("0.000001751")
+
+
+def test_tier_matching_partial_posting_waits_until_fee_window_closes():
+    partial = fee(qty="-0.0000007")
+    assert_unbooked(
+        match(activities=[partial], today=date(2026, 11, 30)), "fee_pending_eod"
+    )
+
+    second_posting = fee(id="cfee-2", qty="-0.00000105")
+    result = match(activities=[partial, second_posting], today=date(2026, 12, 1))
+    assert result.booked
+    assert result.amount == Decimal("0.00000175")
+    assert result.net_received_qty == Decimal("0.00069825")
 
 
 def test_a_fee_as_large_as_the_fill_is_refused():
