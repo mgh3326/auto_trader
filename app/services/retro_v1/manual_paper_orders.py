@@ -17,10 +17,14 @@ written only from a trusted source argument). Same account mode and symbol are
 required, and a buy named by two sells is ambiguous for all of them. Nothing is
 paired by guessing.
 
-Fees are never booked here (hk 6890), so ``fee`` and ``net_pnl`` are always
-null with ``fee_reason=fee_unverified``. Gross price P&L appears only on the
-sell of an explicit pair. The ledger keeps no broker fill timestamp for manual
-orders, so ``broker_fill_time`` is null with a ``not_recorded`` unknown.
+Fees are booked elsewhere (hk 6890, ``AlpacaPaperLedgerService``); this reader
+only reports them. ``fee`` is given, with ``fee_currency`` and
+``fee_reason=fee_booked``, only for a crypto order whose stored fee still matches
+its stored fill; every other row keeps null with ``fee_unverified``. Net P&L
+needs both fees of an explicit pair and a sell of exactly the quantity received.
+Gross price P&L appears only on the sell of an explicit pair. The ledger keeps no
+broker fill timestamp for manual orders, so ``broker_fill_time`` is null with a
+``not_recorded`` unknown.
 """
 
 from __future__ import annotations
@@ -33,6 +37,10 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.review import AlpacaPaperOrderLedger
+from app.services.alpaca_paper_crypto_fee_evidence import (
+    booked_fee_is_consistent,
+    round_trip_net_pnl,
+)
 from app.services.retro_v1.envelope import (
     DEFAULT_LIMIT,
     MAX_SOURCE_ROWS,
@@ -183,6 +191,52 @@ def _gross_price_pnl(buy: Any, sell: Any) -> Decimal | None:
         return (sell_avg - buy_avg) * quantity
 
 
+def _booked_fee(row: Any) -> tuple[Decimal, str] | None:
+    """``(amount, currency)`` of a booked fee that still matches the stored fill."""
+    if row.account_mode != "alpaca_paper_crypto" or row.fee_evidence_reason:
+        return None
+    amount = _decimal(row.fee_amount)
+    if not booked_fee_is_consistent(
+        symbol=row.execution_symbol,
+        side=row.side,
+        filled_qty=_decimal(row.filled_qty),
+        average_price=_decimal(row.filled_avg_price),
+        fee_amount=amount,
+        fee_currency=row.fee_currency,
+        net_received_qty=_decimal(row.net_received_qty),
+    ):
+        return None
+    return amount, row.fee_currency
+
+
+def _net_pnl(row: Any, pair_state: str, counterpart: Any) -> tuple[Decimal | None, str]:
+    """``(net_pnl, net_pnl_reason)``; a value only on a fully booked round trip."""
+    sell_fee = _booked_fee(row)
+    if sell_fee is None:
+        return None, "fee_unverified"
+    if pair_state != "paired" or row.side != "sell" or counterpart is None:
+        return None, "not_paired_sell"
+    if _booked_fee(counterpart) is None:
+        return None, "fee_unverified"
+    # ``_booked_fee`` proved the buy's quantities and the sell's price.
+    sell_qty = _decimal(row.filled_qty)
+    sell_avg = _decimal(row.filled_avg_price)
+    buy_qty = _decimal(counterpart.filled_qty)
+    buy_avg = _decimal(counterpart.filled_avg_price)
+    net_received = _decimal(counterpart.net_received_qty)
+    value = None
+    if buy_avg is not None and buy_avg > _ZERO:
+        value = round_trip_net_pnl(
+            buy_qty=buy_qty,
+            buy_price=buy_avg,
+            buy_net_received_qty=net_received,
+            exits=[(sell_qty, sell_avg, sell_fee[0])],
+        )
+    if value is None:
+        return None, "round_trip_incomplete"
+    return value, "net_computed"
+
+
 def _order_row(
     row: Any, pair: tuple[str, str | None, Any]
 ) -> tuple[dict[str, Any], dict[str, str]]:
@@ -199,6 +253,12 @@ def _order_row(
     if gross_applies and counterpart is not None:
         gross = _gross_price_pnl(counterpart, row)
     notional_sized = row.requested_notional is not None
+    booked = _booked_fee(row)
+    net_pnl, net_pnl_reason = _net_pnl(row, pair_state, counterpart)
+    net_hint = {
+        "not_paired_sell": "not_applicable",
+        "round_trip_incomplete": "incomplete_evidence",
+    }.get(net_pnl_reason, "not_recorded")
     hints: dict[str, str] = {
         "requested_quantity": "not_applicable" if notional_sized else "not_recorded",
         "requested_notional": "not_recorded" if notional_sized else "not_applicable",
@@ -208,7 +268,7 @@ def _order_row(
         "broker_fill_time": "not_recorded",
         "broker_fill_time_basis": "not_recorded",
         "fee": "not_recorded",
-        "net_pnl": "not_recorded",
+        "net_pnl": net_hint,
         "paired_order_ref": "not_applicable",
         "pair_reason": "not_applicable",
         "gross_price_pnl": "not_recorded" if gross_applies else "not_applicable",
@@ -232,16 +292,18 @@ def _order_row(
         # The ledger keeps no broker fill timestamp for manual orders.
         "broker_fill_time": None,
         "broker_fill_time_basis": None,
-        # Fees are booked by hk 6890; until then no fee figure is claimed.
-        "fee": None,
-        "fee_reason": "fee_unverified",
-        "net_pnl": None,
-        "net_pnl_reason": "fee_unverified",
+        "fee": None if booked is None else dec(booked[0]),
+        "fee_reason": "fee_unverified" if booked is None else "fee_booked",
+        "net_pnl": dec(net_pnl),
+        "net_pnl_reason": net_pnl_reason,
         "pair_state": pair_state,
         "pair_reason": pair_reason,
         "paired_order_ref": paired_ref,
         "gross_price_pnl": dec(gross),
     }
+    if booked is not None:
+        # The fee is in this currency (the base asset for a buy), not in USD.
+        out["fee_currency"] = booked[1]
     return out, hints
 
 

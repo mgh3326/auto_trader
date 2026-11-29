@@ -4,6 +4,7 @@ import asyncio
 import runpy
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from uuid import uuid4
 
@@ -197,3 +198,54 @@ async def test_symbol_change_journals_on_a_planned_exit_leg_only(db_session, rec
     assert await recorder.claim(coid)
     with pytest.raises(ValueError, match="planned exit leg"):
         await recorder.record_symbol_change(coid, event)
+
+
+async def test_fee_meta_moves_on_a_closed_row_and_is_never_rewritten(
+    db_session, recorder
+):
+    """hk 6890: the journal guard allows meta on a closed row; booked fees stay."""
+    coid = f"r1474-fee-{uuid4().hex}"
+    await recorder.record(
+        replace(intent(client_order_id=coid), venue="alpaca_paper_crypto")
+    )
+    assert await recorder.claim(coid)
+    await recorder.update(
+        coid,
+        status="closed",
+        broker_order_id=f"broker-{coid}",
+        realized_pnl=Decimal("1"),
+        meta={"filled_qty": "0.0007"},
+    )
+    pending = await recorder.record_fee_evidence(
+        coid, account_ref="fixture", fee=None, reason="fee_pending_eod"
+    )
+    assert pending.meta["fee_evidence_reason"] == "fee_pending_eod"
+    fee = {
+        "fee_amount": "0.000001751",
+        "fee_currency": "BTC",
+        "net_received_qty": "0.000698249",
+    }
+    booked = await recorder.record_fee_evidence(
+        coid, account_ref="fixture", fee=fee, reason=None
+    )
+    assert booked.meta["fee_amount"] == "0.000001751"
+    assert booked.meta["fee_evidence_reason"] is None
+    for write in (
+        {"fee": None, "reason": "fee_pending_eod"},
+        {"fee": {**fee, "fee_amount": "9"}, "reason": None},
+    ):
+        kept = await recorder.record_fee_evidence(coid, account_ref="fixture", **write)
+        assert kept.meta == booked.meta
+    await recorder.record_net_pnl(
+        coid, account_ref="fixture", net_pnl="0.47", reason=None
+    )
+    final = await recorder.record_net_pnl(
+        coid, account_ref="fixture", net_pnl=None, reason="fee_unbooked"
+    )
+    assert final.meta["net_pnl"] == "0.47" and final.meta["net_pnl_reason"] is None
+    assert final.status == "closed" and final.realized_pnl == Decimal("1")
+    assert final.meta["filled_qty"] == "0.0007"
+    with pytest.raises(NoResultFound):  # another account's row is not touched
+        await recorder.record_net_pnl(
+            coid, account_ref="other", net_pnl="1", reason=None
+        )
