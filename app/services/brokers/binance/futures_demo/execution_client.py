@@ -353,6 +353,66 @@ class BinanceFuturesDemoExecutionClient:
     # ------------------------------------------------------------------
     # Internal helpers
     # ------------------------------------------------------------------
+    async def get_roundtrip_market_data(
+        self, *, symbol: str, funding: bool = False
+    ) -> dict[str, Any]:
+        path = "/fapi/v1/premiumIndex" if funding else "/fapi/v1/ticker/bookTicker"
+        response = await self._client.get(path, params={"symbol": symbol})
+        response.raise_for_status()
+        body = response.json()
+        if not isinstance(body, dict) or body.get("symbol") != symbol:
+            raise ValueError("market data identity unavailable")
+        return body
+
+    async def has_roundtrip_open_orders(self, *, symbol: str) -> bool:
+        if await self.has_open_orders_for_preparation(symbol=symbol):
+            return True
+        return bool(
+            await self._get_roundtrip_rows(
+                "/fapi/v1/openAlgoOrders", {"symbol": symbol}
+            )
+        )
+
+    async def get_roundtrip_trades(
+        self, *, symbol: str, order_id: str
+    ) -> list[dict[str, Any]]:
+        return await self._get_roundtrip_rows(
+            "/fapi/v1/userTrades",
+            {"symbol": symbol, "orderId": order_id, "limit": "1000"},
+        )
+
+    async def get_roundtrip_income(
+        self, *, symbol: str, start_ms: int, end_ms: int, income_type: str
+    ) -> list[dict[str, Any]]:
+        return await self._get_roundtrip_rows(
+            "/fapi/v1/income",
+            {
+                "symbol": symbol,
+                "startTime": str(start_ms),
+                "endTime": str(end_ms),
+                "incomeType": income_type,
+                "limit": "1000",
+            },
+        )
+
+    async def _get_roundtrip_rows(
+        self, path: str, params: dict[str, str]
+    ) -> list[dict[str, Any]]:
+        signed = _sign_request_params(params=params, api_secret=self._api_secret)
+        response = await self._client.get(path, params=signed)
+        response.raise_for_status()
+        body = response.json()
+        if (
+            not isinstance(body, list)
+            or len(body) >= 1000
+            or any(
+                not isinstance(row, dict) or row.get("symbol") != params["symbol"]
+                for row in body
+            )
+        ):
+            raise ValueError("complete DOGEUSDT evidence unavailable")
+        return body
+
     def _new_client_order_id(self) -> str:
         """Generate a uniqueish client_order_id (UUID4-derived)."""
         return uuid.uuid4().hex
