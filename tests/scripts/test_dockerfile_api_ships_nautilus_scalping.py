@@ -92,6 +92,16 @@ KR_DISCLOSURE_HOLD_FILES = {
     "research/experiments/manifests/h-7299-kr-disclosure-hold-v2.json",
 }
 
+# hk 7316 Upbit notice-HOLD: only the pure scorer, gated CLI, registry, and
+# preregistered manifest are shipped. Tests and source study notes stay out.
+UPBIT_NOTICE_HOLD_FILES = {
+    "research/upbit_notice_hold/__init__.py",
+    "research/upbit_notice_hold/engine.py",
+    "research/upbit_notice_hold/cli.py",
+    "research/experiments/registry.json",
+    "research/experiments/manifests/hk-7316-upbit-notice-hold.json",
+}
+
 
 # --- the Dockerfile final stage and .dockerignore ------------------------------
 
@@ -307,6 +317,7 @@ def research_scope_violations(files: dict[str, Path], workdir: str) -> list[str]
         and not rel.startswith("research/nautilus_scalping/")
         and rel not in PAPER_RESEARCH_FILES
         and rel not in KR_DISCLOSURE_HOLD_FILES
+        and rel not in UPBIT_NOTICE_HOLD_FILES
         and rel != "research/__init__.py"
     )
 
@@ -552,6 +563,18 @@ def test_only_execution_research_dependencies_are_added(real_image) -> None:
         (
             ("research/experiments/manifests/h-7299-kr-disclosure-hold-v2.json",),
             "/app/research/experiments/manifests",
+        ),
+        (
+            (
+                "research/upbit_notice_hold/__init__.py",
+                "research/upbit_notice_hold/engine.py",
+                "research/upbit_notice_hold/cli.py",
+            ),
+            "/app/research/upbit_notice_hold",
+        ),
+        (
+            ("research/experiments/manifests/hk-7316-upbit-notice-hold.json",),
+            "/app/research/experiments/manifests/hk-7316-upbit-notice-hold.json",
         ),
     ]
 
