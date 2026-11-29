@@ -10,9 +10,9 @@ from __future__ import annotations
 import re
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal, localcontext
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import and_, case, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -44,8 +44,21 @@ from app.services.alpaca_paper_crypto_fee_evidence import (
     RETIRED_FEE_REASONS,
     base_asset,
 )
+from app.services.orb_paper_order_ids import ORB_ORDER_ID_PATTERN, orb_client_order_id
 
 # ---------------------------------------------------------------------------
+OrbNoOrderReason = Literal[
+    "orb_send_window_elapsed",
+    "orb_broker_validation_rejected",
+    "orb_pre_send_report_failed",
+]
+ORB_NO_ORDER_REASONS = (
+    "orb_send_window_elapsed",
+    "orb_broker_validation_rejected",
+    "orb_pre_send_report_failed",
+)
+
+
 # ROB-90 canonical lifecycle state constants
 # ---------------------------------------------------------------------------
 LIFECYCLE_PLANNED = "planned"
@@ -378,6 +391,16 @@ class SubmitClaim:
     row: AlpacaPaperOrderLedger | None
 
 
+@dataclass(frozen=True)
+class OrbTerminalEntry:
+    """Identity-checked terminal broker evidence for one ORB entry."""
+
+    session: date
+    broker_order_id: str
+    status: str
+    filled_qty: Decimal
+
+
 @dataclass
 class SellReservationClaim:
     """Result of an advisory-locked sell reservation + atomic claim.
@@ -423,7 +446,8 @@ def is_inflight_execution(row: Any) -> bool:
     if str(_get_attr(row, "record_kind") or "") != RECORD_KIND_EXECUTION:
         return False
     return (
-        _get_attr(row, "submitted_at") is None
+        _get_attr(row, "error_summary") not in ORB_NO_ORDER_REASONS
+        and _get_attr(row, "submitted_at") is None
         and _get_attr(row, "broker_order_id") is None
     )
 
@@ -984,6 +1008,7 @@ class AlpacaPaperLedgerService:
         currency: str = "USD",
         preview_payload: dict[str, Any] | None = None,
         source_client_order_id: str | None = None,
+        orb_terminal_entry: OrbTerminalEntry | None = None,
         provenance: ApprovalProvenance | None = None,
     ) -> SellReservationClaim:
         """Atomically reserve sellable qty and claim the submit under one lock.
@@ -1011,6 +1036,8 @@ class AlpacaPaperLedgerService:
         prov = provenance or ApprovalProvenance()
         correlation_id = lifecycle_correlation_id or client_order_id
         exact_source_id = (source_client_order_id or "").strip() or None
+        if orb_terminal_entry is not None and exact_source_id is None:
+            raise ValueError("ORB terminal evidence requires the canonical source ID")
         await self.acquire_sell_reservation_lock(
             account_mode=selected_account_mode, execution_symbol=execution_symbol
         )
@@ -1026,6 +1053,14 @@ class AlpacaPaperLedgerService:
                 execution_asset_class=execution_asset_class,
                 instrument_type=instrument_type,
             )
+            if orb_terminal_entry is not None:
+                source_filled = self._validated_orb_terminal_entry(
+                    source,
+                    evidence=orb_terminal_entry,
+                    exit_id=client_order_id,
+                    symbol=execution_symbol,
+                    requested_qty=requested_qty,
+                )
             if source_filled is None:
                 return await self._reject_source_claim(
                     client_order_id,
@@ -1034,7 +1069,11 @@ class AlpacaPaperLedgerService:
                 )
 
             source_sells_stmt = select(AlpacaPaperOrderLedger).where(
-                AlpacaPaperOrderLedger.record_kind == RECORD_KIND_EXECUTION,
+                AlpacaPaperOrderLedger.record_kind.in_(
+                    (RECORD_KIND_EXECUTION, RECORD_KIND_RECONCILE)
+                    if re.fullmatch(ORB_ORDER_ID_PATTERN, exact_source_id)
+                    else (RECORD_KIND_EXECUTION,)
+                ),
                 AlpacaPaperOrderLedger.side == "sell",
                 AlpacaPaperOrderLedger.account_mode == selected_account_mode,
                 AlpacaPaperOrderLedger.execution_symbol == execution_symbol,
@@ -1207,6 +1246,41 @@ class AlpacaPaperLedgerService:
         return filled
 
     @staticmethod
+    def _validated_orb_terminal_entry(
+        source: AlpacaPaperOrderLedger | None,
+        *,
+        evidence: OrbTerminalEntry,
+        exit_id: str,
+        symbol: str,
+        requested_qty: Decimal,
+    ) -> Decimal | None:
+        """Bound an ORB exit by a positively bound, terminal entry's cumulative fill."""
+        if (
+            source is None
+            or exit_id != orb_client_order_id(evidence.session, symbol, "exit")
+            or source.client_order_id
+            != orb_client_order_id(evidence.session, symbol, "entry")
+            or source.account_mode != ALPACA_PAPER_ACCOUNT_MODE
+            or source.execution_venue != ALPACA_PAPER_ACCOUNT_MODE
+            or source.execution_asset_class != "us_equity"
+            or source.instrument_type != InstrumentType.equity_us
+            or source.execution_symbol != symbol
+            or source.side != "buy"
+            or not evidence.broker_order_id
+            or source.broker_order_id != evidence.broker_order_id
+            or evidence.status not in {"filled", "canceled", "expired", "rejected"}
+            or not evidence.filled_qty.is_finite()
+            or evidence.filled_qty <= 0
+            or requested_qty != evidence.filled_qty
+            or (
+                source.filled_qty is not None
+                and source.filled_qty > evidence.filled_qty
+            )
+        ):
+            return None
+        return evidence.filled_qty
+
+    @staticmethod
     def _source_consumption_qty(
         row: AlpacaPaperOrderLedger, *, source_filled: Decimal
     ) -> Decimal:
@@ -1264,7 +1338,7 @@ class AlpacaPaperLedgerService:
         )
 
     async def list_open_sells(
-        self, *, account_mode: str, execution_symbol: str
+        self, *, account_mode: str, execution_symbol: str, for_update: bool = False
     ) -> list[AlpacaPaperOrderLedger]:
         """Return OPEN sell execution rows (lifecycle='submitted', not canceled).
 
@@ -1290,6 +1364,8 @@ class AlpacaPaperLedgerService:
             )
             .order_by(AlpacaPaperOrderLedger.id.asc())
         )
+        if for_update:
+            stmt = stmt.with_for_update()
         result = await self._db.execute(stmt)
         return list(result.scalars().all())
 
@@ -1325,6 +1401,80 @@ class AlpacaPaperLedgerService:
         replayed instead of re-attempted.
         """
         return await self._find_execution_row(client_order_id)
+
+    async def bind_orb_submit(
+        self,
+        client_order_id: str,
+        *,
+        broker_order_id: str,
+        submitted_at: datetime | None,
+    ) -> bool:
+        """Bind identity from an exact POST or GET echo without changing booked state."""
+        if self._account_mode != ALPACA_PAPER_ACCOUNT_MODE or not re.fullmatch(
+            ORB_ORDER_ID_PATTERN, client_order_id
+        ):
+            raise ValueError(
+                "expected an ORB order on the default Alpaca paper account"
+            )
+        order = AlpacaPaperOrderLedger
+        result = await self._db.execute(
+            update(order)
+            .where(
+                order.client_order_id == client_order_id,
+                order.account_mode == self._account_mode,
+                order.record_kind.in_((RECORD_KIND_EXECUTION, RECORD_KIND_RECONCILE)),
+                or_(
+                    order.broker_order_id.is_(None),
+                    order.broker_order_id == broker_order_id,
+                ),
+                or_(
+                    order.error_summary.is_(None),
+                    order.error_summary.not_in(ORB_NO_ORDER_REASONS),
+                ),
+            )
+            .values(
+                broker_order_id=broker_order_id,
+                submitted_at=func.coalesce(order.submitted_at, submitted_at),
+            )
+        )
+        await self._db.commit()
+        return result.rowcount == 1
+
+    async def reject_unbound_orb_submit(
+        self,
+        client_order_id: str,
+        *,
+        reason: OrbNoOrderReason,
+    ) -> bool:
+        """Release a proven no-order claim atomically while it still has no broker evidence."""
+        if self._account_mode != ALPACA_PAPER_ACCOUNT_MODE or not re.fullmatch(
+            ORB_ORDER_ID_PATTERN, client_order_id
+        ):
+            raise ValueError(
+                "expected an ORB order on the default Alpaca paper account"
+            )
+        order = AlpacaPaperOrderLedger
+        result = await self._db.execute(
+            update(order)
+            .where(
+                order.client_order_id == client_order_id,
+                order.account_mode == self._account_mode,
+                order.record_kind == RECORD_KIND_EXECUTION,
+                order.lifecycle_state == LIFECYCLE_SUBMITTED,
+                order.broker_order_id.is_(None),
+                order.submitted_at.is_(None),
+                or_(order.filled_qty.is_(None), order.filled_qty == 0),
+            )
+            .values(
+                lifecycle_state=LIFECYCLE_ANOMALY,
+                order_status="rejected",
+                filled_qty=Decimal(0),
+                terminalized_at=_terminal_transition_timestamp(LIFECYCLE_ANOMALY),
+                error_summary=reason,
+            )
+        )
+        await self._db.commit()
+        return result.rowcount == 1
 
     async def record_submit_failure(
         self,
@@ -1826,6 +1976,7 @@ class AlpacaPaperLedgerService:
         commit: bool = True,
         lifecycle_state_override: str | None = None,
         return_write_result: bool = False,
+        expected_broker_order_id: str | None = None,
     ) -> AlpacaPaperOrderLedger | StatusWriteResult:
         """Update lifecycle state from a status-check response."""
         if lifecycle_state_override not in {None, LIFECYCLE_SUBMITTED}:
@@ -1886,6 +2037,14 @@ class AlpacaPaperLedgerService:
                 RECONCILE_IMMUTABLE_LIFECYCLE_STATES
             )
         ]
+        if expected_broker_order_id is not None:
+            guard_predicates.append(
+                AlpacaPaperOrderLedger.broker_order_id == expected_broker_order_id
+            )
+            if re.fullmatch(ORB_ORDER_ID_PATTERN, client_order_id):
+                guard_predicates.append(
+                    AlpacaPaperOrderLedger.lifecycle_state == LIFECYCLE_SUBMITTED
+                )
         if filled_qty is not None:
             # Cumulative fills are monotonic at the broker. Under concurrent
             # partial-fill reconciles, a stale lower reading must not overwrite a

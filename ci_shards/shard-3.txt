@@ -130,6 +130,7 @@ tests/scripts/test_kis_live_auto_reconcile_cli.py
 tests/scripts/test_mock_session_mcp.py
 tests/scripts/test_native_retirement.py
 tests/scripts/test_nhplug_mock_smoke.py
+tests/scripts/test_orb_paper_run.py
 tests/scripts/test_policy_table_us.py
 tests/scripts/test_probe_us_earnings_coverage_cli.py
 tests/scripts/test_quarantine_execution_ledger_rows_cli.py
