@@ -196,6 +196,9 @@ from app.mcp_server.tooling.trading_scoreboard_registration import (
     register_trading_scoreboard_tools,
 )
 from app.mcp_server.tooling.us_dual_paper import register_us_dual_paper_tools
+from app.mcp_server.tooling.us_peers_iv_registration import (
+    register_us_peers_iv_tools,
+)
 from app.mcp_server.tooling.user_settings_registration import (
     register_parking_exclusion_tool,
     register_user_settings_tools,
@@ -353,6 +356,8 @@ def register_all_tools(mcp: FastMCP, profile: McpProfile = McpProfile.DEFAULT) -
     # role binding, so the persistence coordinator stays fail-closed here.
     if profile is McpProfile.DEFAULT:
         register_decision_table_apply_tools(mcp)
+        # hk 7203 — anonymous TradingView US peers and option IV reads.
+        register_us_peers_iv_tools(mcp)
     register_operating_briefing_tools(mcp)
     # ROB-646 — read-only policy thresholds + version stamp; always registered
     # so every profile can cite the stamp when recording a verdict.

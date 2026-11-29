@@ -34,6 +34,8 @@ get_top_stocks	prompt
 get_toss_ai_signal	prompt
 get_toss_buy_balance	prompt
 get_trading_policy	prompt
+get_us_option_iv	spec:us-peers-iv
+get_us_peers	spec:us-peers-iv
 get_valuation	prompt
 investment_report_create	prompt
 investment_report_generate_from_bundle	prompt

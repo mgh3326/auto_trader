@@ -426,6 +426,17 @@ set-difference upsert하고 DB 상태로 응답한다 (excluded만 제외, pendi
 - **단위와 제한**: 가격·금액은 정확한 decimal 문자열이다. 그룹 수(5,000)나 원인·옵션 읽기 행 수(각 5,000)에 닿거나 어느 읽기든 실패하면 `total=null`과 `count_unavailable`이다. 응답에는 헤드라인·원문 페이로드·브로커 문자열이 없고 참조와 닫힌 코드만 있다.
 - **테스트**: `tests/services/retro_v1/test_us_mover_causes.py`(순수 판정·개정 컷오프·읽기 필터·상한·실패, 계약 스키마 검증), `tests/routers/test_retro_v1_http.py::test_us_mover_causes_checks_its_query_and_renames_session`(질의 검증·`session`→`session_name`), `contracts/retro/v1/examples/us_mover_causes.yaml`. 가드(`test_guards.py`)는 새 읽기를 같은 스냅샷 규칙으로 검사한다.
 
+### US 동종 업종 피어와 옵션 내재변동성 — `get_us_peers`·`get_us_option_iv` (hk 7203)
+
+DEFAULT 프로필에만 등록되는 읽기 전용 MCP 도구 두 개다(`config/mcp_lane_allowlists/us.txt`에 `spec:us-peers-iv`로 광고). 출처는 `tvscreener` 0.8.2가 감싸는 TradingView 공개 엔드포인트이며 계정·인증 정보를 쓰지 않는다. 구현은 `app/services/us_peers_iv.py`(제공자 어댑터)와 `app/mcp_server/tooling/us_peers_iv_tools.py`(도구 얇은 층)다. DB 쓰기·스케줄러·브로커·주문 모듈 import는 없다(정적 테스트 `tests/mcp_server/test_us_peers_iv_tools.py`).
+
+- **입력**: 미국 티커 하나. DB 점 표기(`BRK.B`)로 정규화하며 `app/core/symbol.py`의 `to_db_symbol`만 쓴다. 미국 티커 모양에 맞지 않으면(KR 6자리, `KRW-BTC`, `^GSPC`, 거래소 접두 등) 네트워크 호출 전에 `unsupported_symbol`로 거부한다. 모양이 맞는 단독 티커는 검색에서 미국 주 상장(stock 또는 fund)으로 확인될 때만 진행한다. `limit`은 1–50 정수이며 그 밖의 값은 `CallerInputError`다.
+- **`get_us_peers(symbol, limit=10)`**: `get_peers`의 동일 산업·규모순 결과다. 응답 행은 DB 점 표기 `symbol`, `name`(회사명), `market_cap`(정확한 십진 문자열), `industry`, `sector`이고 최상위에 `source`, `fetched_at`, `basis`("same industry by size … not a supply-chain or ownership link")를 싣는다. 공급망이나 지분 관계로 해석하지 않는다.
+- **`get_us_option_iv(symbol)`**: `term_structure`(만기 종류·기간·일수·내재변동성)와 가장 가까운 상장 만기(뉴욕 날짜 기준 오늘 이후)의 `smile`(행사가 → IV)을 준다. 내재변동성은 소수 분수 정확한 십진 문자열(0.27 = 27%)이다. 옵션 스캐너는 최종가·거래량·미결제약정을 주지 않으므로 응답 `caveats`에 그 사실을 싣는다. 행의 값이 비유한(NaN)이면 행을 버리고 `dropped_nonfinite_points`로 센다.
+- **실패 계약**: 모든 실패는 `success=false`와 닫힌 `error_code`(`provider_unavailable`·`no_data`·`unsupported_symbol`)와 `error_class`다. 빈 결과를 성공으로 돌려주지 않는다. 제공자 404는 `no_data`, 전송 실패·5xx·시간 초과는 `provider_unavailable`이다. 제공자 대기 시간은 30초로 제한하고, 도구 데드라인이 남은 만큼(5초 여유)으로 더 줄인다. 제공자 원문 메시지는 응답에 싣지 않는다.
+- **범위 밖**: 저장, 스케줄, KR 종목, 점수·계획 입력, tvscreener의 다른 기능. 응답 값은 관측이며 주문·정책 경로에 연결되지 않는다.
+- **알려진 제한**: 공개 스냅샷은 당시 관측 시점을 보장하지 않으며, 응답의 `fetched_at`은 우리 수신 시각이다. 검색 결과의 거래소 목록(NASDAQ·NYSE·AMEX·NYSEARCA·BATS)과 자산 유형(stock·fund)은 공개 응답 형태에 기반한 가정이며 라이브 확인 대상이다.
+
 ## 유지 규약
 
 새 기능·안전 경계·계약을 추가하거나 변경할 때에는 관련 분야 계약을 같은 PR에서 갱신하고, 필요하면 루트 `AGENTS.md`의 최소 하드룰과 명시적 필독 목록도 함께 갱신한다.
