@@ -1,0 +1,22 @@
+{
+  "uuid": "11111111-1111-4111-8111-111111111111",
+  "identifier": "22222222-2222-4222-8222-222222222222",
+  "side": "bid",
+  "ord_type": "limit",
+  "price": "1500",
+  "state": "cancel",
+  "market": "KRW-USDT",
+  "volume": "10.00000000",
+  "remaining_volume": "6",
+  "executed_volume": "4",
+  "paid_fee": "3",
+  "trades": [
+    {
+      "uuid": "33333333-3333-4333-8333-333333333333",
+      "market": "KRW-USDT",
+      "price": "1500",
+      "volume": "4",
+      "funds": "6000"
+    }
+  ]
+}

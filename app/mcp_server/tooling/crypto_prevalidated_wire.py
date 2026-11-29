@@ -30,7 +30,7 @@ PRICE_NORMALIZATION_MISMATCH: Final = "price_normalization_mismatch"
 class PrevalidatedCryptoWire:
     """The exact ``(price, volume)`` the caller's gate approved."""
 
-    price_krw: int
+    price_krw: int | Decimal
     volume: Decimal
 
     def checked_price(self, *, price: float | None, volume_str: str) -> str:
@@ -51,4 +51,8 @@ class PrevalidatedCryptoWire:
             same = False
         if not same:
             raise PreSendFreshnessError((PRICE_NORMALIZATION_MISMATCH,))
-        return str(self.price_krw)
+        return (
+            format(self.price_krw, "f")
+            if isinstance(self.price_krw, Decimal)
+            else str(self.price_krw)
+        )

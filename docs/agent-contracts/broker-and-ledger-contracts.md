@@ -504,6 +504,27 @@ H5와 같은 형태의 별도 어댑터(`app/services/brokers/binance/trend/`)�
 
 **Upbit 수동 주문 조건 확인 (hk 6789)**: `scripts/upbit_order_check.py`는 signed `GET /v1/orders/chance`와 로컬 호가 단위·최소 금액·잔고 검사를 제공한다. `--confirm-test`와 정확히 `UPBIT_ORDER_TEST_ENABLED=true`가 모두 있을 때만 `POST /v1/orders/test`를 호출한다. 이 검증 endpoint는 입력 주문을 검증하지만 주문을 생성하지 않으며, 통과는 주문 수락이나 체결을 뜻하지 않는다. 출력은 요청 마켓의 두 통화 잔고만 포함한다. 주문 생성 경로·게이트·상수에는 연결하지 않는다.
 
+**Upbit 수동 funding buy 러너 (hk 7378)**: 운영자 결정 `decision/2026-11-29/at-funding-buy-runner`.
+`python -m scripts.upbit_funding_buy run --policy FILE`은 공개 호가로 첫 주문 가격과
+정책 검증 결과를 출력한다. JSON 필드는 `market`, `total_krw`, `max_price`, `deadline_kst`이며
+마감은 `+09:00`을 포함한다. 실주문에는 정확히 `UPBIT_FUNDING_BUY_ENABLED=true`와
+실행별 `--confirm`이 모두 필요하다. 최대 정책 지출은 수수료 포함 1,000,000 KRW,
+마켓은 KRW-USDT/BTC/ETH, 가격은 시작 최우선 매도호가 × 1.005 이하, 마감은 24시간 이하다.
+
+러너는 같은 호스트와 OS 사용자에서 하나만 실행한다. 상태는
+`~/.local/state/auto_trader/upbit_funding_buy`에 보존한다. `status`는 최근 저널을 읽고,
+`kill`은 신규 송신을 중단시키는 파일을 만든다. 종료 중에는 동일 계좌 지문에서 기존 주문의
+취소를 시도한다. 저널과 실행 잠금은 동일한 상태 디렉터리를 공유해야 한다. 결과가 불명확한
+claim은 신규 실주문을 막고, 동일 정책은 다시 시작할 수 없다. 저널은 운영자 조사에 보존한다.
+
+가격은 공개 REST 또는 신선한 WebSocket 호가의 최우선 매수호가를 사용한다. 재호가는
+10초에 한 번 이하, 최대 12회다. 마지막 10분 동안 정책 상한 이내의 최우선 매도호가를
+검토한다. 기존 주문 검증이 거부하면 사유·호가·최근 체결가를 기록하고 대기 주문을 유지한다.
+송신 전 SQLite append-only claim을 커밋하고 그 키를 Upbit identifier로 사용한다.
+취소와 체결량은 주문 UUID 조회의 종결 상태 및 체결 내역으로 확인한 뒤 잔액을 계산한다.
+동일 claim은 재송신하지 않는다. 최종 보고는 시작 중간가·매도호가 대비 체결 평균가 bp와
+잔액을 포함한다. 스케줄 연결은 없다.
+
 - **표면**: `upbit_decisions`(순수 규칙 — `check_storable`/`decide_upbit_child`/`check_before_send`/`evaluate_operator_exit`) · `upbit_store`(저널 writer) · `upbit_gateway`(순서) · `upbit_shadow_forwarder` · `upbit_live_forwarder` · `mandates`(위임장·철회·운영자 청산 writer) · `account_control`(계좌 kill) · `order_evidence`(주문 증거 writer) · `upbit_query`. sleeve 쪽은 `app/services/strategy_sleeves/{intent_orders,exit_handoffs,account_binding}.py`, 제안 경로 훅은 `app/services/order_proposals/exit_handoff_card.py`.
 - **명령**: `scripts/execution_mandates.py`(propose/revoke/exit/control/list), `scripts/execution_intent_upbit_resolve.py`. 둘 다 preview 기본이고 `--commit` 이 있어야 쓴다. 🔴 스케줄러 등록 없음.
 - 🔴 **실주문 조건 (I7, §8.2-4)**: `EXECUTION_INTENT_GATEWAY_ENABLED` 정확히 `true` + 호출별 confirm 헤더(기존) AND `EXECUTION_INTENT_GATEWAY_UPBIT_LIVE_ENABLED` 정확히 `true`(기본 false) AND intent `execution_mode='live'` AND 위임장 `mode='live'`(미철회·미만료) AND sleeve 상태 `live` AND 계좌 kill 행 `ACTIVE`. live 스위치가 꺼지면 이 프로세스는 Upbit 주문 함수를 submit·cancel 어느 것으로도 부르지 않는다(행도 남기지 않는다). kill 행은 마이그레이션이 `GLOBAL_FREEZE` 로 심고, 행 부재·읽기 실패도 freeze 다. cancel 은 kill·만료·위임장 철회·인계를 보지 않지만 계좌 지문은 본다 — 설정된 Upbit 계좌가 위임장의 `account_ref` 와 다르거나 읽지 못하면 DELETE 를 보내지 않고 `not_sent`(`account_mismatch`)다. 이 대조는 주문 계층에 들어가기 전에 한 번, 그리고 transport 의 pre-send hook 에서 rate limiter 대기 뒤 DELETE 직전에 한 번 더 한다(submit 과 같은 자리). hook 이 정상 반환하지 않았으면 요청이 없었으므로 `not_sent` 이고, 반환한 뒤의 실패는 `uncertain` 이다.
