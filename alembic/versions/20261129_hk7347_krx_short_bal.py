@@ -16,7 +16,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "20261129_hk7347_krx_short_bal"
-down_revision: str | Sequence[str] | None = "20261129_hk7303_squeeze_v4"
+down_revision: str | Sequence[str] | None = "20261129_hk7302_krx_short"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

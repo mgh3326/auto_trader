@@ -3329,3 +3329,22 @@ async def apply_test_schema(conn) -> None:
     for stmt in _DDL_STATEMENTS:
         await conn.execute(text(stmt))
     await _assert_approval_dispatch_schema_contract(conn)
+
+
+def _hk7302_krx_short_ddl() -> tuple[str, ...]:
+    """hk 7302 insert-only guard DDL, read from the production migration (one source)."""
+    import importlib.util
+    from pathlib import Path
+
+    path = (
+        Path(__file__).resolve().parents[1]
+        / "alembic/versions/20261129_hk7302_krx_short_daily.py"
+    )
+    spec = importlib.util.spec_from_file_location("hk7302_krx_short_migration", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.GUARD_DDL
+
+
+_DDL_STATEMENTS = _DDL_STATEMENTS + _hk7302_krx_short_ddl()
