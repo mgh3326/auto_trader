@@ -65,12 +65,16 @@ def test_migration_is_additive_append_only_and_refuses_nonempty_downgrade() -> N
 
 
 def test_operational_summary_does_not_expose_research_values() -> None:
-    from app.services.upbit_squeeze_shadow.recorder import operational_summary
+    from app.services.upbit_squeeze_shadow import recorder
 
-    summary = operational_summary({"markets": [{"release_events": 4, "outcomes": [1]}]})
+    summary = recorder.operational_summary(
+        {"markets": [{"release_events": 4, "outcomes": [1]}]}
+    )
     assert summary == {"status": "ok", "markets": 1, "errors": 0}
     assert "release_events" not in str(summary)
     assert "outcomes" not in str(summary)
+    cli = (ROOT / "scripts/upbit_squeeze_shadow.py").read_text()
+    assert "operational_summary(report)" in cli
 
 
 def test_cli_rejects_unsupported_market_before_recording() -> None:
@@ -144,6 +148,10 @@ def test_release_uses_persisted_predecessor_and_unknown_breaks_adjacency() -> No
         predecessor_eligible=True,
         observed_at=start,
     ) == [(False, True)]
+    recorder_source = (
+        ROOT / "app/services/upbit_squeeze_shadow/recorder.py"
+    ).read_text()
+    assert "predecessor=latest.state" in recorder_source
     assert _release_flags(
         [states[1]],
         predecessor="ON",
@@ -167,6 +175,14 @@ def test_late_backfill_is_not_a_prospective_release() -> None:
         predecessor_eligible=True,
         observed_at=off.close_at + timedelta(minutes=60),
     ) == [(False, False)]
+    recorder_source = (
+        ROOT / "app/services/upbit_squeeze_shadow/recorder.py"
+    ).read_text()
+    assert '"sample_eligible": sample_eligible' in recorder_source
+    assert (
+        "AND b.sample_eligible"
+        in (ROOT / "app/services/upbit_squeeze_shadow/writer.py").read_text()
+    )
 
 
 def test_late_minute_does_not_rewrite_first_seen_unknown_bar() -> None:
@@ -179,3 +195,5 @@ def test_late_minute_does_not_rewrite_first_seen_unknown_bar() -> None:
     complete = Bar15m(opened, opened + timedelta(minutes=15), 1, 1, 1, 1, True)
     (kept,) = _preserve_recorded_unknown([complete], {opened})
     assert kept.complete is False and kept.close is None
+    source = (ROOT / "app/services/upbit_squeeze_shadow/recorder.py").read_text()
+    assert "_preserve_recorded_unknown(bars, persisted_unknown)" in source
