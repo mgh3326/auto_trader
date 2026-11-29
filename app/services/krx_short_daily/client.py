@@ -13,7 +13,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from datetime import date
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 import httpx
 
@@ -31,6 +31,7 @@ from app.services.krx_short_daily.spec import (
 )
 
 TIMEOUT_SECONDS = 40.0
+FORM_CONTENT_TYPE = "application/x-www-form-urlencoded; charset=UTF-8"
 ALLOWED_URLS = frozenset({DATA_URL, REFERER_URL})
 
 
@@ -107,12 +108,19 @@ class KrxShortClient:
             raise RuntimeError(
                 "KrxShortClient must be used as an async context manager"
             )
-        form = form_fields(market, session_date)
+        # The screen's form is a list of pairs: secugrpId repeats. httpx would treat a list
+        # passed as ``data=`` as a raw synchronous stream, so the body is encoded here.
+        body = urlencode(form_fields(market, session_date))
         try:
             await self._ensure_referer()
             await self._pause()
             response = await self._client.post(
-                DATA_URL, data=form, headers={"Referer": REFERER_URL}
+                DATA_URL,
+                content=body,
+                headers={
+                    "Referer": REFERER_URL,
+                    "Content-Type": FORM_CONTENT_TYPE,
+                },
             )
         except httpx.HTTPError as exc:
             raise KrxShortTransportError(type(exc).__name__) from None
