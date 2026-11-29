@@ -43,6 +43,7 @@ tests/mcp_server/test_shared_converters.py
 tests/mcp_server/test_support_resistance_single_source.py
 tests/mcp_server/test_support_resistance_tick_precision.py
 tests/mcp_server/test_toss_proposal_accounts.py
+tests/mcp_server/test_upbit_exec_candidates_tool.py
 tests/mcp_server/test_us_peers_iv_tools.py
 tests/mcp_server/test_watch_events_list_recent_tool.py
 tests/mcp_server/tooling/test_evidence_boundary.py
@@ -85,6 +86,11 @@ tests/research/trade_retro/test_markouts.py
 tests/research/upbit_intraday/test_fetch_data.py
 tests/research/upbit_intraday/test_rules.py
 tests/research/upbit_intraday/test_run.py
+tests/research/us_earnings_gap/test_cli_end_to_end.py
+tests/research/us_earnings_gap/test_corpus_reader.py
+tests/research/us_earnings_gap/test_guards_cli.py
+tests/research/us_earnings_gap/test_sessions_events.py
+tests/research/us_earnings_gap/test_stats_providers_study.py
 tests/research/us_stage_b/test_cli.py
 tests/research/us_stage_b/test_verdict.py
 tests/research/us_universe/test_us_universe_pit.py
@@ -126,6 +132,7 @@ tests/scripts/test_binance_spot_demo_d2_root_reconcile_cli.py
 tests/scripts/test_binance_spot_demo_smoke.py
 tests/scripts/test_collect_benzinga_short_interest_cli.py
 tests/scripts/test_collect_krx_official_daily.py
+tests/scripts/test_collect_krx_short_daily_cli.py
 tests/scripts/test_dagu_at_batch_dags.py
 tests/scripts/test_dagu_benzinga_calendars_dags.py
 tests/scripts/test_dagu_benzinga_news_quantified_dags.py
@@ -158,6 +165,7 @@ tests/scripts/test_run_research_run_refresh_script.py
 tests/scripts/test_seed_execution_ledger_opening_lots_cli.py
 tests/scripts/test_spot_smoke_report.py
 tests/scripts/test_toss_fill_reconcile_poller.py
+tests/scripts/test_upbit_exec_candidates_cli.py
 tests/services/account_value/test_broker_views.py
 tests/services/account_value/test_readers.py
 tests/services/account_value/test_retro_scoreboard.py
@@ -272,6 +280,11 @@ tests/services/kis_mock_runner/test_session.py
 tests/services/kis_websocket/test_approval_key_single_flight.py
 tests/services/kis_websocket/test_events.py
 tests/services/kis_websocket/test_parsers.py
+tests/services/krx_short_daily/test_client_and_collector.py
+tests/services/krx_short_daily/test_migration_and_dag.py
+tests/services/krx_short_daily/test_parse.py
+tests/services/krx_short_daily/test_static_guard.py
+tests/services/krx_short_daily/test_store_db.py
 tests/services/market_close_digest/test_formatter_flags.py
 tests/services/market_close_digest/test_mutation_and_queries.py
 tests/services/market_close_digest/test_static_boundaries.py

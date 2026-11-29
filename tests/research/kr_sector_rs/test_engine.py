@@ -118,7 +118,8 @@ def test_opening_candidate_generator_requires_complete_known_bars_and_breaks_tie
     ]
     features = day_features(day, bars, decision_at)
     selected = select_candidates(features)
-    assert "000000" not in features
+    assert features["000000"].status == "incomplete_opening_window"
+    assert features["000020"].status == "incomplete_opening_window"
     assert len(selected["breakout"]) == 9
     assert "000001" in features
     assert "000021" in selected["breakout"]

@@ -323,6 +323,8 @@ tests/services/spike_attribution/test_hooks.py
 tests/services/spike_attribution/test_no_mutation_surface.py
 tests/services/strategy_sleeves/test_exit_handoffs.py
 tests/services/strategy_sleeves/test_gate.py
+tests/services/strategy_sleeves/test_shared_account.py
+tests/services/strategy_sleeves/test_shared_account_db.py
 tests/services/strategy_sleeves/test_store_db.py
 tests/services/strategy_sleeves/test_store_inputs.py
 tests/services/test_alpaca_paper_crypto_fee_ledger_db.py
@@ -344,6 +346,7 @@ tests/services/test_kiwoom_mock_order_ledger_service.py
 tests/services/test_kiwoom_mock_order_ledger_service_db.py
 tests/services/test_kiwoom_mock_reconcile_kernel.py
 tests/services/test_kiwoom_mock_reconcile_kernel_db.py
+tests/services/test_kiwoom_mock_shared_account.py
 tests/services/test_kiwoom_mock_us_order_ledger_service_db.py
 tests/services/test_kiwoom_mock_us_place.py
 tests/services/test_kiwoom_mock_us_reconcile.py
@@ -386,6 +389,15 @@ tests/services/test_upbit_market_event.py
 tests/services/test_upbit_wallet_status.py
 tests/services/test_us_peers_iv.py
 tests/services/test_us_symbol_universe_names.py
+tests/services/upbit_exec_candidates/test_book.py
+tests/services/upbit_exec_candidates/test_events.py
+tests/services/upbit_exec_candidates/test_migration_shape.py
+tests/services/upbit_exec_candidates/test_public_book.py
+tests/services/upbit_exec_candidates/test_ranking.py
+tests/services/upbit_exec_candidates/test_reader.py
+tests/services/upbit_exec_candidates/test_service.py
+tests/services/upbit_exec_candidates/test_static_guard.py
+tests/services/upbit_exec_candidates/test_store_db.py
 tests/services/upbit_intraday_shadow/test_candidates.py
 tests/services/upbit_intraday_shadow/test_fixture_day.py
 tests/services/upbit_intraday_shadow/test_outcomes.py

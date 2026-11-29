@@ -8,7 +8,7 @@ Status: draft, `k = 0`. Manifest: `research/experiments/manifests/hk-7322-kr-sec
 
 - **Market and data:** KRX regular-session one-minute bars from `research.kr_candles_1m`; daily closes from `public.kr_candles_1d`; membership from `public.kr_symbol_universe.sector_id` joined to `public.symbol_sectors`. The run is read-only and only loads rows in the registered 2024 design window plus the required lookback and next-session exit bars.
 - **Decision:** 09:15 KST after the 09:00–09:14 one-minute bars. A daily bar must have a date before the decision day and a non-null `first_received_at` no later than the decision time. A sector assignment must have non-null `sector_updated_at` no later than the decision time. Unknown availability is excluded and counted, never imputed.
-- **Candidate generator:** the fixed hk 7299 generator. Require all 15 opening bars and their values. Rank complete symbols by summed traded value, descending, then symbol ascending; keep 20. Breakout candidates have the 09:14 close above the high of 09:00–09:04 and positive return relative to that session’s median. Pullback candidates have relative return at or below zero. Each leg is evaluated separately.
+- **Candidate generator:** reuse `research.kr_disclosure_hold.market.compute_day_features` and `select_candidates` from merged hk 7299. Require all 15 opening bars and their values. Rank complete symbols by summed traded value, descending, then symbol ascending; keep 20. Breakout candidates have the 09:14 close above the high of 09:00–09:04 and positive return relative to that session’s median. Pullback candidates have relative return at or below zero. Each leg is evaluated separately.
 - **Sector features:** each assigned member needs 127 known prior daily closes. Member returns are close ratios over 5, 21, 63 and 126 completed XKRX sessions. Breadth is the share whose latest close exceeds the arithmetic mean of the preceding 50 closes. A sector needs at least three members. For each of the four returns and breadth, compute a mid-rank percentile across eligible sectors; the sector score is their equal-weight mean. Rank by score descending, sector id ascending. B retains ranks 1 through `ceil(sector_count / 3)`.
 - **A — price only:** every candidate with a valid modeled fill.
 - **B — sector filter:** A candidates whose as-of sector is ranked in the top third. Missing sector/rank does not qualify and is reported as unknown coverage.
@@ -20,7 +20,7 @@ Status: draft, `k = 0`. Manifest: `research/experiments/manifests/hk-7322-kr-sec
 
 ## Evaluation
 
-The pure engine in `research/kr_sector_rs/engine.py` consumes immutable rows. `data.py` is the sole database boundary; it enforces a single `REPEATABLE READ, READ ONLY` transaction and a 120-second statement timeout, and hashes each ordered input set. The CLI has no test-window option. It refuses a non-draft manifest, any nonzero `k`, an existing output, or a mismatched registered manifest hash.
+The pure engine in `research/kr_sector_rs/engine.py` consumes immutable rows and delegates candidate calculation to the merged hk 7299 generator. `data.py` is the sole database boundary; it enforces a single `REPEATABLE READ, READ ONLY` transaction and a 120-second statement timeout, and hashes each ordered input set. The CLI has no test-window option. It refuses a non-draft manifest, any nonzero `k`, an existing output, or a mismatched registered manifest hash.
 
 The read-only command must be run in the pi `at-api` container by the design session. It does not connect to localhost and it does not read credential files:
 
@@ -40,5 +40,5 @@ The JSON artifact is write-once and must remain outside the repository. This tas
 
 This comparison describes the recorded AT KRX data and the registered candidate construction only. It does not claim out-of-sample performance, survivorship correction, or availability for periods where first-received timestamps or sector assignments are missing. Quantus and TradingView values may be cited as references but are never verdict inputs. No orders, live gate changes, MCP wiring, or scheduler registration are in scope.
 
-Experiment-Manifest-Sha256: 329e892d28c38017958cc1bbee3d04551699a16de291067fcc6622ff527acd31
+Experiment-Manifest-Sha256: 6ec48e6297d59ba087aab982dcd42fe025fc0ec3484d3d1e2b630b8bb3fad8f7
 Experiment-Test-Look: no

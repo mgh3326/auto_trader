@@ -76,6 +76,11 @@ tests/research/crypto_universe/test_crypto_universe_snapshot.py
 tests/research/data_plane/test_data_plane_acknowledge_gap.py
 tests/research/data_plane/test_data_plane_budget.py
 tests/research/kr_boosting/test_kr_boosting_pipeline.py
+tests/research/kr_disclosure_hold/test_arms_data_run.py
+tests/research/kr_disclosure_hold/test_end_to_end.py
+tests/research/kr_disclosure_hold/test_events_and_market.py
+tests/research/kr_disclosure_hold/test_v2_engine.py
+tests/research/kr_disclosure_hold/test_v2_guards.py
 tests/research/rob1391_us_resubmit_shadow/test_fills.py
 tests/research/rob1391_us_resubmit_shadow/test_isolation.py
 tests/research/rob1391_us_resubmit_shadow/test_ledger_manifest.py
@@ -88,6 +93,11 @@ tests/research/toss_phase2/test_adaptive_pacing.py
 tests/research/toss_phase2/test_migration.py
 tests/research/trade_retro/test_report_public.py
 tests/research/trade_scorecard/test_scorecard.py
+tests/research/upbit_book_replay/test_cli_boundary.py
+tests/research/upbit_book_replay/test_execsim_parity.py
+tests/research/upbit_book_replay/test_metrics.py
+tests/research/upbit_book_replay/test_replay_rules.py
+tests/research/upbit_book_replay/test_ticks_records.py
 tests/research/us_stage_b/test_registry_and_contracts.py
 tests/research/us_stage_b/test_signals.py
 tests/routers/test_dependencies.py
@@ -121,10 +131,12 @@ tests/scripts/test_collect_sec_edgar.py
 tests/scripts/test_dagu_economic_calendar_dag.py
 tests/scripts/test_dagu_kr_market_daily.py
 tests/scripts/test_deploy_ci_gate.py
+tests/scripts/test_diagnose_kr_trading_flags_toss.py
 tests/scripts/test_diagnose_krx_after_market_eligibility.py
 tests/scripts/test_dockerfile_api_runtime_dependencies.py
 tests/scripts/test_expire_kis_mock_rows_by_inference_cli.py
 tests/scripts/test_futures_demo_confirm_reconcile.py
+tests/scripts/test_import_krx_short_balance_cli.py
 tests/scripts/test_invest_perf_report.py
 tests/scripts/test_kis_live_auto_reconcile_cli.py
 tests/scripts/test_mock_session_mcp.py
@@ -254,6 +266,8 @@ tests/services/kis_mock_runner/test_control.py
 tests/services/kis_mock_runner/test_correlation.py
 tests/services/kis_websocket/test_protocol.py
 tests/services/kr_market_close_summary/test_kr_market_close_summary.py
+tests/services/kr_trading_flags/test_snapshot_diff.py
+tests/services/krx_short_daily/test_request_wire.py
 tests/services/mandate/test_batch_callback.py
 tests/services/mandate/test_batch_cli.py
 tests/services/mandate/test_batch_migration_shape.py
@@ -376,6 +390,10 @@ tests/services/test_kis_mock_inference_expiry_mutants.py
 tests/services/test_kis_mock_lifecycle_service.py
 tests/services/test_kiwoom_mock_attribution.py
 tests/services/test_kr_market_daily.py
+tests/services/test_krx_short_balance_availability_reader.py
+tests/services/test_krx_short_balance_db.py
+tests/services/test_krx_short_balance_parser.py
+tests/services/test_krx_short_balance_static_guard.py
 tests/services/test_legacy_stock_analysis_adapter.py
 tests/services/test_live_correlation.py
 tests/services/test_market_events_expected_sources.py
@@ -465,6 +483,7 @@ tests/test_hk6302_news_timing_migration.py
 tests/test_hk6758_kr_mover_source_migration.py
 tests/test_hk6968_news_timing_responses.py
 tests/test_hk7205_tv_dead_fields.py
+tests/test_hk7347_krx_short_balance_migration.py
 tests/test_invest_action_readiness.py
 tests/test_invest_benchmark_gap.py
 tests/test_invest_calendar_weekly_summary_router.py

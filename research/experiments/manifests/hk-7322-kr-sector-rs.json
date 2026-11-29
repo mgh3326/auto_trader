@@ -10,7 +10,7 @@
   ],
   "hashes": {
     "preregistration_text": "docs/research/hk7322-kr-sector-rs.md",
-    "preregistration_sha256": "59f6e787a01c74fedfe902c3676dd5d4d8148863cc71180bc6d9c4084442b185",
+    "preregistration_sha256": "d6195e981ed470a1d0f5bfbe370ea8c881f6f9bc78c40a6087f885ac28718fae",
     "dataset_manifest": {
       "pending": "The pi read-only run records AT input row counts and hashes; no sealed 2025+ data is read."
     },

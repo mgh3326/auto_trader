@@ -8,7 +8,6 @@ This module uses only caller-supplied rows and has no database or network path.
 from __future__ import annotations
 
 import math
-import statistics
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -16,20 +15,30 @@ from datetime import date, datetime, time
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
+from research.kr_disclosure_hold.market import (
+    DayFeature,
+)
+from research.kr_disclosure_hold.market import (
+    MinuteBar as CandidateMinuteBar,
+)
+from research.kr_disclosure_hold.market import (
+    compute_day_features as shared_day_features,
+)
+from research.kr_disclosure_hold.market import (
+    select_candidates as shared_select_candidates,
+)
+from research.kr_disclosure_hold.spec import KST
 from research.kr_sector_rs.spec import (
     ARM_A,
     ARM_B,
     ARM_C,
-    BREAKOUT_BARS,
     ENTRY_MINUTE,
     EXIT_MINUTE,
     HORIZONS,
     LEGS,
     MIN_SECTOR_MEMBERS,
-    OPENING_BARS,
     ROUND_TRIP_COST,
     SMA_DAYS,
-    TOP_N,
     TOP_THIRD_DENOMINATOR,
 )
 
@@ -84,17 +93,6 @@ class SectorStrength:
     @property
     def top_third(self) -> bool:
         return self.rank <= math.ceil(self.sector_count / TOP_THIRD_DENOMINATOR)
-
-
-@dataclass(frozen=True)
-class DayFeature:
-    day: date
-    symbol: str
-    traded_value: Decimal
-    ret15: Decimal
-    relative_return: Decimal
-    breakout: bool
-    decision_close: Decimal
 
 
 @dataclass(frozen=True)
@@ -225,58 +223,30 @@ def sector_strengths(
 def day_features(
     day: date, bars: Sequence[MinuteBar], decision_at: datetime
 ) -> dict[str, DayFeature]:
-    """The fixed 7299 opening-window candidate features, with availability enforced."""
-    opening_times = {time(9, minute) for minute in range(OPENING_BARS)}
-    by_symbol: dict[str, dict[time, MinuteBar]] = defaultdict(dict)
+    """Use the shared 7299 feature generator after enforcing availability."""
+    by_symbol: dict[str, list[CandidateMinuteBar]] = defaultdict(list)
     for bar in bars:
-        if (
-            bar.day == day
-            and bar.start in opening_times
-            and bar.retrieved_at <= decision_at
-        ):
-            by_symbol[bar.symbol][bar.start] = bar
-    complete: dict[str, tuple[Decimal, Decimal, Decimal, Decimal]] = {}
-    # Values are traded value, 15-minute return, decision close, first-five high.
-    for symbol, by_time in by_symbol.items():
-        times = [time(9, minute) for minute in range(OPENING_BARS)]
-        if any(moment not in by_time for moment in times):
-            continue
-        window = [by_time[moment] for moment in times]
-        if any(bar.value is None for bar in window):
-            continue
-        complete[symbol] = (
-            sum((bar.value for bar in window), Decimal(0)),
-            window[-1].close / window[0].open - Decimal(1),
-            window[-1].close,
-            max(bar.high for bar in window[:BREAKOUT_BARS]),
-        )
-    if not complete:
-        return {}
-    median_return = statistics.median(values[1] for values in complete.values())
-    return {
-        symbol: DayFeature(
-            day=day,
-            symbol=symbol,
-            traded_value=values[0],
-            ret15=values[1],
-            relative_return=values[1] - median_return,
-            breakout=values[2] > values[3],
-            decision_close=values[2],
-        )
-        for symbol, values in complete.items()
-    }
+        if bar.day == day and bar.retrieved_at <= decision_at:
+            by_symbol[bar.symbol].append(
+                CandidateMinuteBar(
+                    symbol=bar.symbol,
+                    start_utc=datetime.combine(day, bar.start, tzinfo=KST).astimezone(
+                        ZoneInfo("UTC")
+                    ),
+                    open=bar.open,
+                    high=bar.high,
+                    low=bar.low,
+                    close=bar.close,
+                    volume=bar.volume,
+                    value=bar.value,
+                )
+            )
+    return shared_day_features(day, by_symbol)
 
 
 def select_candidates(features: Mapping[str, DayFeature]) -> dict[str, list[str]]:
-    top = sorted(features.values(), key=lambda item: (-item.traded_value, item.symbol))[
-        :TOP_N
-    ]
-    return {
-        "breakout": sorted(
-            item.symbol for item in top if item.breakout and item.relative_return > 0
-        ),
-        "pullback": sorted(item.symbol for item in top if item.relative_return <= 0),
-    }
+    """Use the shared 7299 top-N and breakout/pullback split."""
+    return shared_select_candidates(features)
 
 
 def _fill(
@@ -401,6 +371,8 @@ def run_study(inputs: StudyInputs) -> dict[str, object]:
         for leg in LEGS:
             for symbol in selected[leg]:
                 feature = features[symbol]
+                if feature.tv15 is None or feature.ret15 is None:
+                    continue
                 strength = symbol_strengths.get(symbol)
                 sector = sectors.get(strength.sector_id) if strength else None
                 fill = _fill(day, symbol, bars_by_key, next_day)
@@ -409,7 +381,7 @@ def run_study(inputs: StudyInputs) -> dict[str, object]:
                         day=day,
                         symbol=symbol,
                         leg=leg,
-                        traded_value=feature.traded_value,
+                        traded_value=feature.tv15,
                         ret15=feature.ret15,
                         sector_id=strength.sector_id if strength else None,
                         sector_rank=sector.rank if sector else None,
