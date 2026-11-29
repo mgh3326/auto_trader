@@ -126,9 +126,14 @@ _POST_PARENT_TABLES: tuple[str, ...] = (
     "public.kr_short_selling_daily",
     "public.kr_securities_lending_daily",
     "public.kr_credit_trades_daily",
+    # hk 7347 KRX short-balance research table is migration-owned and later than the parent.
+    "public.kr_krx_short_balance_daily",
     # hk 6586 KRX official daily table is migration-owned and also later than the parent.
     "public.krx_official_daily",
     "public.krx_short_daily",
+    # hk 7356 Upbit candidate snapshots (rows reference snapshots, so first).
+    "public.upbit_exec_candidate_rows",
+    "public.upbit_exec_candidate_snapshots",
     # hk 6409 official-event backfill requests are later than the parent.
     "review.market_event_backfill_requests",
     "review.kis_us_inference_expiry_events",

@@ -484,6 +484,9 @@ async def test_real_postgresql_upgrade_downgrade_upgrade_single_head() -> None:
                 "kr_market_deposit_credit",
                 "krx_official_daily",
                 "krx_short_daily",
+                # hk 7356: rows reference snapshots, so rows drop first.
+                "upbit_exec_candidate_rows",
+                "upbit_exec_candidate_snapshots",
             )
             for table in kr_market_daily_tables:
                 for suffix in ("insert_only", "no_truncate"):
@@ -504,6 +507,10 @@ async def test_real_postgresql_upgrade_downgrade_upgrade_single_head() -> None:
                 text("DROP TABLE public.kr_securities_lending_daily")
             )
             await connection.execute(text("DROP TABLE public.kr_credit_trades_daily"))
+            # hk 7347 KRX short-balance table is migration-owned and newer than this boundary.
+            await connection.execute(
+                text("DROP TABLE public.kr_krx_short_balance_daily")
+            )
             # hk 4702 trend state tables are later too (intents reference signals).
             await connection.execute(text("DROP TABLE review.binance_trend_intents"))
             await connection.execute(text("DROP TABLE review.binance_trend_signals"))
