@@ -234,3 +234,30 @@ def test_the_look_ledger_must_be_outside_the_repository(tmp_path):
         v2_run.check_ledger_path(tmp_path / "l.jsonl")
         == (tmp_path / "l.jsonl").resolve()
     )
+
+
+# ---- only the exact registered test window is judged -----------------------------------
+
+
+def test_a_partial_slice_overlapping_the_sealed_period_is_refused():
+    # A slice inside the test period would be judged on a smaller population and would
+    # use the one look, so the scope check refuses it before any read.
+    with pytest.raises(run_mod.GuardError, match="exactly the registered"):
+        v2_run.check_window_scope((date(2026, 7, 1), date(2026, 7, 31)))
+    with pytest.raises(run_mod.GuardError, match="exactly the registered"):
+        v2_run.check_window_scope(
+            (date(2026, 6, 1), date(2026, 7, 10))
+        )  # crosses the seal
+
+
+def test_the_exact_test_window_and_the_design_window_pass_the_scope_check():
+    v2_run.check_window_scope((date(2026, 7, 1), date(2026, 11, 27)))
+    v2_run.check_window_scope((date(2026, 1, 19), date(2026, 6, 30)))
+    assert v2_run.is_exact_test_window((date(2026, 7, 1), date(2026, 11, 27)))
+    assert not v2_run.is_exact_test_window((date(2026, 7, 1), date(2026, 7, 31)))
+
+
+def test_a_dry_run_of_a_partial_test_slice_is_refused_before_anything_else(capsys):
+    code = v2_run.main(["--dry-run", "--start", "2026-07-01", "--end", "2026-07-31"])
+    assert code == 3
+    assert "exactly the registered" in capsys.readouterr().err

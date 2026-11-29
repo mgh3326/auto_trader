@@ -76,7 +76,8 @@ docker exec -e AT_CODE_SHA=<commit sha> <api-container> \
   --out /tmp/kr-disclosure-hold-v2/test-<UTC date>.json
 ```
 
-The design output reports counts only (`judged: false`, no returns, no verdict).
+The design output reports counts only (`judged: false`, no returns, no verdict). Only the exact registered test window is judged and reserves the look. A partial slice that
+overlaps `2026-07-01..2026-11-27` is refused before any read, dry runs included.
 
 Before that look, settle the open exposure point in `PREREG_V2.md` (the 2026-10-01..11-27 part of the
 test window: whether other hypotheses read it). The report carries the two lint markers, the manifest hash

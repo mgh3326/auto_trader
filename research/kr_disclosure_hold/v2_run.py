@@ -111,6 +111,27 @@ def check_registration_v2() -> str:
     return digest
 
 
+def is_exact_test_window(window: tuple[date, date]) -> bool:
+    """Only the registered test window itself is judged and reserves the one look."""
+    return window == (
+        date.fromisoformat(spec.TEST_WINDOW[0]),
+        date.fromisoformat(spec.TEST_WINDOW[1]),
+    )
+
+
+def check_window_scope(window: tuple[date, date]) -> None:
+    """A window that overlaps the sealed period must be exactly the registered test window.
+
+    A partial slice would be judged on a smaller population and would use up the one look,
+    so it is refused before any read, dry runs included.
+    """
+    if _overlaps(window, spec.TEST_WINDOW) and not is_exact_test_window(window):
+        raise GuardError(
+            "a window that overlaps the sealed test period must be exactly the registered "
+            "test window; partial slices are refused"
+        )
+
+
 def check_test_window_v2(window: tuple[date, date], digest: str) -> None:
     """A window that overlaps the sealed test period needs a registered look for this manifest."""
     if not _overlaps(window, spec.TEST_WINDOW):
@@ -261,16 +282,17 @@ def main(argv: list[str] | None = None) -> int:
     try:
         digest = check_registration_v2()
         window = resolve_window_v2(args.window, args.start, args.end)
+        check_window_scope(window)
         check_test_window_v2(window, digest)
-        touches = _overlaps(window, spec.TEST_WINDOW)
+        judged = is_exact_test_window(window)
         plan = {
             "spec_id": spec.SPEC_ID_V2,
             "hypothesis_id": spec.HYPOTHESIS,
             "manifest_sha256": digest,
             "prereg_sha256": prereg_sha256(),
             "window": [window[0].isoformat(), window[1].isoformat()],
-            "touches_test_window": touches,
-            "judged": touches,
+            "touches_test_window": _overlaps(window, spec.TEST_WINDOW),
+            "judged": judged,
             "as_of": args.as_of.isoformat() if args.as_of else None,
             "read_through": read_plan(window, args.as_of).isoformat(),
             "code_sha": code_sha(),
@@ -282,7 +304,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.out is None:
             raise GuardError("--out is required for a real run")
         out_path = check_out_path(args.out)
-        if touches:
+        if judged:
             check_test_pins(_load_json(spec.MANIFEST_RELPATH_V2))
             if args.as_of is None:
                 raise GuardError(
@@ -304,7 +326,7 @@ def main(argv: list[str] | None = None) -> int:
         return 3
 
     loaded = asyncio.run(load_inputs_v2(window, is_trading_session, as_of=args.as_of))
-    study = run_study(loaded.study, judged=touches)
+    study = run_study(loaded.study, judged=judged)
     document = {
         **plan,
         "generated_at": datetime.now(UTC).isoformat(),
