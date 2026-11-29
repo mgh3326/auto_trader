@@ -489,7 +489,8 @@ paths:
       operationId: manual_paper_orders
       description: 'Count and rows share one read-only snapshot. Manual Alpaca paper
         ledger orders only (never live), one row per order. A sell is paired only
-        through an explicit link recorded on the sell. Fees are never booked here.'
+        through an explicit link recorded on the sell. A booked crypto fee is
+        reported; this operation never books one.'
       parameters:
       - name: venue
         in: query
@@ -2213,8 +2214,9 @@ components:
       unevaluatedProperties: false
     ManualPaperOrderRow:
       description: One manual Alpaca paper ledger order. A null is explained by an
-        unknown with its dotted data path. fee and net_pnl are never booked here
-        (fee_reason and net_pnl_reason are always fee_unverified).
+        unknown with its dotted data path. fee is given with fee_reason fee_booked
+        and fee_currency only for a crypto order whose booked fee matches its
+        stored fill; otherwise it is null with fee_unverified.
       type: object
       additionalProperties: false
       required:
@@ -2320,15 +2322,27 @@ components:
           - broker_filled_at
           - null
         fee:
+          description: Booked fee quantity in fee_currency (the base asset for a buy, USD for a sell).
           $ref: '#/components/schemas/DecimalValue'
         fee_reason:
           type: string
-          const: fee_unverified
+          enum:
+          - fee_unverified
+          - fee_booked
+        fee_currency:
+          description: Present only with fee_reason fee_booked. No USD value is derived from a base-asset fee.
+          type: string
+          pattern: '^[A-Z0-9]{2,10}$'
         net_pnl:
+          description: USD cash result of an explicitly paired sell when both fees are booked and the sell closes exactly the quantity the buy received.
           $ref: '#/components/schemas/DecimalValue'
         net_pnl_reason:
           type: string
-          const: fee_unverified
+          enum:
+          - fee_unverified
+          - not_paired_sell
+          - round_trip_incomplete
+          - net_computed
         pair_state:
           type: string
           enum:

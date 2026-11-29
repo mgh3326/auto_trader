@@ -360,6 +360,55 @@ async def test_list_fills_uses_activities_executions_endpoint():
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+async def test_list_account_activities_reads_one_documented_fee_type():
+    # Documented CFEE payload: https://docs.alpaca.markets/docs/crypto-fees
+    activity = {
+        "id": "20220812000000000::53be51ba-46f9-43de-b81f-576f241dc680",
+        "activity_type": "CFEE",
+        "date": "2022-08-12",
+        "net_amount": "0",
+        "description": "Coin Pair Transaction Fee (Non USD)",
+        "symbol": "ETHUSD",
+        "qty": "-0.000195",
+        "price": "1884.5",
+        "status": "executed",
+    }
+    transport = _mock_transport([activity])
+    svc = _make_service(transport)
+
+    rows = await svc.list_account_activities(
+        "CFEE", page_token="previous", page_size=100, direction="desc"
+    )
+
+    call_args = transport.request.call_args
+    assert call_args[0] == ("GET", "/v2/account/activities/CFEE")
+    assert call_args[1]["params"] == {
+        "page_token": "previous",
+        "page_size": 100,
+        "direction": "desc",
+    }
+    assert (rows[0].qty, rows[0].net_amount, rows[0].date) == (
+        "-0.000195",
+        "0",
+        "2022-08-12",
+    )
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_list_account_activities_refuses_other_types_and_non_lists():
+    transport = _mock_transport({"message": "not a list"})
+    svc = _make_service(transport)
+
+    with pytest.raises(ValueError):
+        await svc.list_account_activities("FILL")
+    transport.request.assert_not_called()
+    with pytest.raises(AlpacaPaperRequestError):
+        await svc.list_account_activities("FEE")
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 async def test_request_error_wraps_http_error():
     transport = AsyncMock()
     transport.request = AsyncMock(

@@ -16,6 +16,7 @@ from app.services.brokers.alpaca.exceptions import (
     AlpacaPaperRequestError,
 )
 from app.services.brokers.alpaca.schemas import (
+    AccountActivity,
     AccountSnapshot,
     Asset,
     CashBalance,
@@ -302,3 +303,33 @@ class AlpacaPaperBrokerService:
         if not data:
             return []
         return [Fill.model_validate(item) for item in data]
+
+    async def list_account_activities(
+        self,
+        activity_type: str,
+        *,
+        page_token: str | None = None,
+        page_size: int | None = None,
+        direction: str | None = None,
+    ) -> list[AccountActivity]:
+        """Read one page of the fee activity feed (``CFEE`` or ``FEE`` only).
+
+        https://docs.alpaca.markets/us/reference/getaccountactivitiesbyactivitytype-1
+        """
+        if activity_type not in {"CFEE", "FEE"}:
+            raise ValueError("activity_type must be CFEE or FEE")
+        params: dict[str, str | int] = {}
+        if page_token is not None:
+            params["page_token"] = page_token
+        if page_size is not None:
+            params["page_size"] = page_size
+        if direction is not None:
+            params["direction"] = direction
+        data = await self._request(
+            "GET", f"/v2/account/activities/{activity_type}", params=params
+        )
+        if not data:
+            return []
+        if not isinstance(data, list):
+            raise AlpacaPaperRequestError("account activity response is not a list")
+        return [AccountActivity.model_validate(item) for item in data]
