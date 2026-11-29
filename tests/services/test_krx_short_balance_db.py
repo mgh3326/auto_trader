@@ -96,8 +96,10 @@ async def test_update_and_delete_are_rejected_for_every_role(db_session) -> None
     symbol, day = _fresh_symbol(), _window()
     await insert_rows(db_session, [_row(symbol, day, STAMP)])
 
-    async with db_session.begin_nested():
-        with pytest.raises(DBAPIError):
+    # pytest.raises is outside begin_nested: the savepoint must roll back before
+    # the error is handled, otherwise its RELEASE runs on an aborted transaction.
+    with pytest.raises(DBAPIError):
+        async with db_session.begin_nested():
             await db_session.execute(
                 text(
                     "UPDATE kr_krx_short_balance_daily SET balance_quantity = 0 "
@@ -105,8 +107,8 @@ async def test_update_and_delete_are_rejected_for_every_role(db_session) -> None
                 ),
                 {"s": symbol},
             )
-    async with db_session.begin_nested():
-        with pytest.raises(DBAPIError):
+    with pytest.raises(DBAPIError):
+        async with db_session.begin_nested():
             await db_session.execute(
                 text("DELETE FROM kr_krx_short_balance_daily WHERE symbol = :s"),
                 {"s": symbol},
@@ -126,6 +128,6 @@ async def test_checks_refuse_a_bad_symbol_basis_or_hash(db_session) -> None:
     for override in bad_cases:
         row = _row(_fresh_symbol(), day, STAMP)
         row.update(override)
-        async with db_session.begin_nested():
-            with pytest.raises(DBAPIError):
+        with pytest.raises(DBAPIError):
+            async with db_session.begin_nested():
                 await insert_rows(db_session, [row])
