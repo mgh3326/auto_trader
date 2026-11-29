@@ -36,6 +36,7 @@
 - PIT 데이터 플레인 — universe·일봉·기업행위 일별 파티션 (ROB-1443)
 - KR 부스팅 베이스라인·동결 대조군 (ROB-1441)
 - Upbit KRW 15분 봉 장중 신호 사전등록·과거 재생 (hk 6035)
+- Upbit 녹화 호가 주문 방식 재생 — 테이커 vs 지정가 대기 (hk 6024)
 - 세션 분봉 타임라인 — research 분봉 수집·커버리지 진단 (hk 6145)
 - 미국 데이마켓 Toss 1분봉 — `TOSS_INTEGRATED` venue·달력 기반 `US_DAY` (hk 6322)
 - KIS 주간거래 분봉 — `KIS_DAY` venue·달력 기반 `US_DAY` (hk 7037)
@@ -1232,6 +1233,14 @@ Internet Archive 캡처(2008→) + 자체 일별 스냅샷으로 상장 구간 �
 - 🔴 `rules.py`·`evaluate.py` 는 registry 매니페스트(`HK-6035`)가 sha256 으로 핀한다. 바꾸면 새 매니페스트 버전이며 `test` 명령이 `frozen code changed` 로 거부한다. 시험 구간은 한 번만 열린다(`test_look.done`); 다시 열려면 registry look 을 먼저 추가한다.
 - 🔴 봉 없는 슬롯(무거래)은 NaN 이며 채우지 않는다. 진입 봉이 없는 신호는 결과에서 빼고 건수를 센다. 생존 편향(상장폐지 마켓 없음)·경고 이력 부재는 보고서가 방향과 함께 밝힌다.
 - 2026-11-22 결과: 세 계열 `NOT_SUPPORTED`(`docs/research/6035-upbit-intraday-signals.md`). 후속 hk 6036(라이브 shadow 기록기)은 신호 효과 가정 없이 발화·미발화·체결 가능 가격의 전향 기록 범위다. 이 연구는 어떤 주문·알림·정책도 바꾸지 않는다.
+
+### Upbit 녹화 호가 주문 방식 재생 — 테이커 vs 지정가 대기 (hk 6024)
+
+`research/upbit_book_replay/` — pi 의 fillwire Upbit 공개 녹화 파일(`/var/lib/fillwire-rec/recordings/upbit/<UTC 날짜>/<마켓>.jsonl[.gz]`, DB 아님)을 읽어 5분 격자 결정마다 `taker_now`·`join_touch`·`inside_tick`·`wait_then_cross`(60초 대기 후 전환)를 크기(100k/1M/5M KRW)·방향별 독립 반사실로 재생하고, 실행 비용(미체결분은 지평의 반대편 최우선으로 완료)·체결률·가격 개선·체결 후 마크아웃을 낸다. 연구 전용: 파일 읽기만 하고 `app`·DB·브로커·네트워크·스케줄러 import 가 없다(정적 시험). 출력은 레포와 녹화 루트 밖이어야 한다(CLI 가 거부).
+
+- 🔴 **호가 터치는 체결이 아니다.** 체결은 셋뿐이다: 도착 프레임(결정 + 1초 이후 첫 프레임)의 표시 수량 테이커 소진, 지정가를 엄격히 넘은 반대편 시작 기록 체결(`through`), 같은 가격의 반대편 시작 체결이 도착 때 앞에 있던 표시 수량을 먼저 소진한 뒤의 초과분(`queue`, 앞선 취소 무시). 단절 중·만료 이후는 체결 없음, 모르는 값은 빈 값이다.
+- 🔴 대조 모드(`execsim_parity=True`: 큐 규칙 끔, 관통은 어느 편이든)의 `taker_now` 는 fillwire `cmd/execsim -venue upbit`(8359ec8) `through` 와 같은 체결을 낸다(합성 골든 `tests/fixtures/upbit_book_replay/`). execsim 은 BTC/ETH/SOL/XRP·테이커 계획만 받으므로 대기 전략과 `KRW-USDT` 는 이 재생이 맡는다.
+- 사전등록 `HK-6024`(sealed, k=0): 탐색 2026-11-17~23(기술 통계, 열람 아님), 간격 11-24~29, 전향 시험 2026-11-30~12-13 을 2026-12-15 01:00Z 이후 한 번만 연다. `PREREG.md`·`cli.py`·`records.py`·`replay.py`·`metrics.py`·`ticks.py` 는 매니페스트가 sha256 으로 핀하고, `test` 는 핀 불일치·조기 실행·registry 에 이 매니페스트 해시의 열람이 정확히 하나(k = 1)가 아님·재실행(`test_look.done`)·`--confirm-test-look` 없음을 거부한다. 실행 명령은 `research/upbit_book_replay/README.md`.
 
 ### Upbit KRW shadow 순수 규칙 라이브러리 (hk 5888, 5852 설계 §9 T1)
 
