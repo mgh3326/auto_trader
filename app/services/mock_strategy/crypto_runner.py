@@ -830,7 +830,7 @@ async def close_due(
                 sold += proof.filled_qty
                 if proof.filled_qty:
                     proceeds += proof.filled_qty * positive(proof.price)
-                remaining = (held if attribution_proven else dispatch_cap) - sold
+                remaining -= proof.filled_qty
                 if not attribution_proven:
                     if remaining > 0:
                         try:
