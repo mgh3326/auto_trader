@@ -21,7 +21,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "20261129_hk7369_usdm_income"
-down_revision: str | Sequence[str] | None = "20261129_hk7314_mock_signal"
+down_revision: str | Sequence[str] | None = "20261129_hk7326_dbsec_md"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

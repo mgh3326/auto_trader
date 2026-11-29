@@ -216,6 +216,8 @@ tests/services/brokers/binance/usdm_income/test_collector.py
 tests/services/brokers/binance/usdm_income/test_db.py
 tests/services/brokers/binance/usdm_income/test_migration_shape.py
 tests/services/brokers/binance/usdm_income/test_store.py
+tests/services/brokers/dbsec/test_market_data.py
+tests/services/brokers/dbsec/test_review_regressions.py
 tests/services/brokers/kis/test_circuit_breaker.py
 tests/services/brokers/kis/test_live_order_expiry_krx_after.py
 tests/services/brokers/kis/test_live_shadow_witness.py
