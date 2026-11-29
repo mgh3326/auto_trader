@@ -131,6 +131,7 @@ tests/scripts/test_dagu_kr_trading_flags_dag.py
 tests/scripts/test_dagu_kr_valuation_dag.py
 tests/scripts/test_dagu_naver_disclosures_dag.py
 tests/scripts/test_dagu_session_minutes_dags.py
+tests/scripts/test_dagu_upbit_squeeze_shadow.py
 tests/scripts/test_diagnose_investment_reports.py
 tests/scripts/test_dockerfile_api_ships_websocket_monitor.py
 tests/scripts/test_execution_intent_upbit_resolve.py
@@ -407,6 +408,8 @@ tests/services/upbit_krw_strategy/test_signals.py
 tests/services/upbit_krw_strategy/test_sizing.py
 tests/services/upbit_krw_strategy/test_static_boundary.py
 tests/services/upbit_krw_strategy/test_universe.py
+tests/services/upbit_squeeze_shadow/test_rules.py
+tests/services/upbit_squeeze_shadow/test_static_contract.py
 tests/services/us_dual_paper/test_adapter_base.py
 tests/services/us_dual_paper/test_kis_mock_adapter.py
 tests/services/us_dual_paper/test_kis_mock_preview.py
@@ -454,6 +457,7 @@ tests/test_hk6148_futures_minutes_migration_db.py
 tests/test_hk6510_us_movers_migration.py
 tests/test_hk6579_benzinga_pro_migration.py
 tests/test_hk6663_us_mover_sources_migration.py
+tests/test_hk7246_upbit_squeeze_shadow_migration_db.py
 tests/test_import_contracts.py
 tests/test_integration.py
 tests/test_intraday_order_review_tasks.py

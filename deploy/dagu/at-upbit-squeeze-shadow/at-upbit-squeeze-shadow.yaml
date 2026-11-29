@@ -1,0 +1,20 @@
+# Unregistered Dagu copy: records Upbit squeeze states and volatility only.
+description: "Upbit 15m squeeze forward shadow recorder (no orders)"
+schedule:
+  - "CRON_TZ=Asia/Seoul 1,16,31,46 * * * *"
+max_active_runs: 1
+hist_retention_days: 60
+worker_selector:
+  host: pi
+steps:
+  - name: record
+    script: |
+      rc=0
+      docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.upbit_squeeze_shadow --markets KRW-BTC,KRW-ETH,KRW-XRP --commit || rc=$?
+      exit "$rc"
+    timeout_sec: 600
+handler_on:
+  success:
+    command: 'logger -t at-dagu-upbit-squeeze-shadow "dag=at-upbit-squeeze-shadow status=success"'
+  failure:
+    command: 'logger -t at-dagu-upbit-squeeze-shadow "dag=at-upbit-squeeze-shadow status=failure"'
