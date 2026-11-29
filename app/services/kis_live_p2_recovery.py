@@ -34,13 +34,20 @@ async def recover_leg(
     data = first.payload
     if data.get("account_ref") != account_ref:
         return "account_binding_mismatch"
+    # Every POST is durably bounded: the claim stamps the first send and a
+    # "send_attempt" event stamps each re-armed throttle resubmit
+    # (hk 7436). The recovery window closes 10s after the last recorded
+    # send — an acceptance outside it cannot be this leg's order.
+    last_send = max(
+        event.at for event in events if event.kind in {"claim", "send_attempt"}
+    )
     claim = OrderClaim(
         signal_id=signal_id,
         symbol=data["symbol"],
         side=data["side"],
         price=data["price"],
         sent_from=first.at,
-        sent_through=first.at + timedelta(seconds=10),
+        sent_through=last_send + timedelta(seconds=10),
     )
     now = clock()
     deadlines = session_deadlines(data["session"], first.at)

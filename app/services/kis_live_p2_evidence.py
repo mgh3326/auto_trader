@@ -103,18 +103,25 @@ def _row_ordered_at(row: dict[str, object]) -> datetime | None:
 def absence_proven(claim: OrderClaim, rows: list[dict[str, object]]) -> bool:
     """True when a complete daily-order read proves no order for this claim.
 
-    Every row carrying the claim's symbol, side, limit form, quantity, price
-    and NXT venue as an *original* order must have a readable order time
-    outside the send window. A candidate with an unreadable time, or inside
-    the window, disproves absence — the claim stays unresolved (hk 7436).
+    A row is ruled out only by a *validated contradiction* — an expected
+    field that is present, a non-empty string, and different — or by a
+    readable order time outside the durable send window. A row with missing
+    or unusable match fields, an unreadable time, or a time inside the
+    window cannot be excluded: it may be this claim's order, so absence is
+    not proven and the claim stays unresolved (hk 7436).
     """
     expected = _claim_fields(claim)
     sent_from = claim.sent_from.astimezone(KST).replace(microsecond=0)
     for raw in rows:
         row = {key.lower(): value for key, value in raw.items()}
-        if any(row.get(key) != value for key, value in expected.items()):
-            continue
         if not _is_original_order(row):
+            continue
+        contradictory = any(
+            isinstance(value, str) and value != "" and value != expected[key]
+            for key in expected
+            for value in (row.get(key),)
+        )
+        if contradictory:
             continue
         ordered_at = _row_ordered_at(row)
         if ordered_at is None or sent_from <= ordered_at <= claim.sent_through:

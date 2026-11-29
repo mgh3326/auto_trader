@@ -237,7 +237,12 @@ async def run_once(
             if claimed:
                 # Bounded resubmit after a proven-not-created gateway
                 # rejection: freshness and cutoff are re-verified above, the
-                # journal claim is not duplicated.
+                # journal claim is not duplicated — but the re-armed send
+                # time is recorded so recovery can bound every possible
+                # broker acceptance for this leg.
+                await journal.append(
+                    signal, "send_attempt", send_time, {"resubmit": True}
+                )
                 return
             await journal.claim(
                 signal,
