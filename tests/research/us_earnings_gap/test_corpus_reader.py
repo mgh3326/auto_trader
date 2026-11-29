@@ -163,3 +163,29 @@ def test_window_entirely_before_exploration_is_refused_not_inverted():
         date(2016, 1, 1),
         date(2016, 6, 30),
     )
+
+
+def test_early_close_day_exits_at_1300_not_the_extended_hours_bar():
+    """On a 13:00 early close, bars after 13:00 are extended hours and never the exit."""
+    from research.us_earnings_gap.corpus import aggregate_table
+
+    minutes = [(9, 30), (12, 59), (13, 1), (15, 59)]
+    rows = _bars("EEE", minutes, 100.0)
+    rows[1]["close"] = 101.0
+    rows[2]["close"] = 105.0
+    rows[3]["close"] = 106.0
+    early = aggregate_table(_table(rows), {DAY: 13 * 60})[("EEE", DAY)]
+    assert early.exit_price == pytest.approx(101.0)
+    assert early.last_ts == _et_utc(12, 59)
+    assert early.open_price == pytest.approx(rows[0]["open"])
+    ordinary = aggregate_table(_table(rows), {})[("EEE", DAY)]
+    assert ordinary.exit_price == pytest.approx(106.0)
+
+
+def test_session_end_minutes_come_from_the_exchange_calendar():
+    from research.us_earnings_gap.corpus import session_end_minutes
+
+    ends = session_end_minutes(date(2024, 11, 25), date(2024, 12, 31))
+    assert ends[date(2024, 11, 29)] == 13 * 60  # day after Thanksgiving
+    assert ends[date(2024, 12, 24)] == 13 * 60  # Christmas Eve
+    assert date(2024, 12, 2) not in ends  # ordinary session

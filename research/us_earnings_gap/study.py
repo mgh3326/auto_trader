@@ -20,6 +20,9 @@ from datetime import date
 from .constants import (
     CALENDAR_MIN_SYMBOLS,
     COSTS_ROUND_TRIP_BP,
+    MAX_UNMEASURED_SHARE,
+    MIN_PRIMARY_TRADES,
+    MISSING_BAR_REASON,
     PRIMARY_COST_BP,
     THETA_PRIMARY,
     THETA_SENSITIVITY,
@@ -70,6 +73,37 @@ def _map_events(
     return mapped
 
 
+def _coverage(
+    mapped: list[tuple[EarningsEvent, date | None, str | None]],
+    max_unmeasured_share: float,
+) -> dict[str, object]:
+    """Unmeasured share of the release events that fall in a gap window.
+
+    Denominator: events mapped to a calendar session (measured or not). A
+    usable release instant that falls intraday, before the first or after the
+    last session, is outside every gap window and is not counted here.
+    Numerator: events whose session is not measured because bars are missing
+    (reason MISSING_BAR_REASON).
+    """
+    in_window = [m for m in mapped if m[1] is not None or m[2] == MISSING_BAR_REASON]
+    missing = [m for m in mapped if m[2] == MISSING_BAR_REASON]
+    denominator, numerator = len(in_window), len(missing)
+    share = numerator / denominator if denominator else None
+    if denominator == 0:
+        status = "no_events_in_gap_windows"
+    elif share is not None and share > max_unmeasured_share:
+        status = "coverage_failure"
+    else:
+        status = "ok"
+    return {
+        "denominator_events_in_gap_windows": denominator,
+        "unmeasured_missing_bars": numerator,
+        "unmeasured_share": share,
+        "max_unmeasured_share": max_unmeasured_share,
+        "status": status,
+    }
+
+
 def _summary_block(trades: list, cost_levels: tuple[int, ...]) -> dict[str, object]:
     return {
         str(cost): {
@@ -86,6 +120,8 @@ def run_study(
     sec_events: list[EarningsEvent],
     *,
     calendar_min_symbols: int = CALENDAR_MIN_SYMBOLS,
+    min_primary_trades: int = MIN_PRIMARY_TRADES,
+    max_unmeasured_share: float = MAX_UNMEASURED_SHARE,
 ) -> dict[str, object]:
     calendar = build_calendar(aggs.values(), min_symbols=calendar_min_symbols)
     close_at = close_instants(aggs.values())
@@ -109,7 +145,7 @@ def run_study(
     providers = score_providers(benzinga_events, sec_events, session_of)
 
     policies: dict[str, dict[str, object]] = {}
-    tests_primary: dict[str, dict[str, object]] = {}
+    primary_sets: dict[str, list] = {}
     for theta in (THETA_PRIMARY, *THETA_SENSITIVITY):
         label = f"theta_{round(theta * 100):02d}pct"
         a_trades = select_price_only(all_trades, theta)
@@ -133,9 +169,34 @@ def run_study(
             for name, trades in sets.items()
         }
         if theta == THETA_PRIMARY:
-            tests_primary = _primary_tests(sets)
+            primary_sets = sets
+
+    # Pre-registered gate: an alpha claim needs enough primary trades and
+    # coverage that does not fail. Otherwise the primary tests are withheld.
+    primary_b_sec = len(primary_sets.get("B_price_event_sec", []))
+    coverage = {
+        "benzinga": _coverage(mapped_bz, max_unmeasured_share),
+        "sec": _coverage(mapped_sec, max_unmeasured_share),
+    }
+    reasons: list[str] = []
+    if primary_b_sec < min_primary_trades:
+        reasons.append(
+            f"insufficient_sample: B_price_event_sec has {primary_b_sec} measured trades "
+            f"at theta {THETA_PRIMARY:.0%}, below {min_primary_trades}"
+        )
+    for provider, cov in coverage.items():
+        if cov["status"] != "ok":
+            reasons.append(f"coverage: {provider} status {cov['status']}")
+    tests_primary = _primary_tests(primary_sets) if not reasons else None
 
     return {
+        "primary_gate": {
+            "alpha_claim": "no_claim" if reasons else "tested",
+            "reasons": reasons,
+            "b_price_event_sec_trades": primary_b_sec,
+            "min_primary_trades": min_primary_trades,
+            "coverage": coverage,
+        },
         "calendar": {
             "sessions": len(calendar),
             "first": calendar[0].isoformat() if calendar else None,

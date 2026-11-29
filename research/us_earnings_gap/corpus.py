@@ -26,6 +26,8 @@ from research.us_intraday_corpus import labels as corpus_labels
 from research.us_intraday_corpus import loader as corpus_loader
 
 from .constants import (
+    ET,
+    EXCHANGE_CALENDAR,
     EXPLORATION_END,
     EXPLORATION_START,
     FREQUENCY,
@@ -72,19 +74,57 @@ def check_window(start: date, end: date) -> tuple[date, date]:
     return clipped, end
 
 
-def aggregate_table(table: object) -> dict[tuple[str, date], SessionAgg]:
+def session_end_minutes(start: date, end: date) -> dict[date, int]:
+    """ET minute-of-day where the regular session ends, per XNYS session in [start, end].
+
+    From exchange_calendars: 16:00 on ordinary days, 13:00 on early-close days.
+    Only sessions that end before CLOSE_MINUTE are returned; every other session
+    ends at CLOSE_MINUTE.
+    """
+    import exchange_calendars as xc
+    import pandas as pd
+
+    calendar = xc.get_calendar(EXCHANGE_CALENDAR)
+    ends: dict[date, int] = {}
+    for session in calendar.sessions_in_range(pd.Timestamp(start), pd.Timestamp(end)):
+        local = calendar.closes[session].tz_convert(ET)
+        minute_of_day = local.hour * 60 + local.minute
+        if minute_of_day != CLOSE_MINUTE:
+            ends[session.date()] = minute_of_day
+    return ends
+
+
+def aggregate_table(
+    table: object, session_ends: dict[date, int] | None = None
+) -> dict[tuple[str, date], SessionAgg]:
     """Regular-session aggregates for one pyarrow table (pure over its contents).
 
     Expects columns: symbol (string), ts_utc (UTC timestamp), session_date
-    (date), open, close (floats). Returns one `SessionAgg` per (symbol, day).
+    (date), open, close (floats). `session_ends` maps early-close sessions to
+    their ET end minute; every other session ends at CLOSE_MINUTE. Returns one
+    `SessionAgg` per (symbol, day).
     """
     import pyarrow as pa
     import pyarrow.compute as pc
 
     ts_ny = pc.cast(table["ts_utc"], pa.timestamp("us", tz="America/New_York"))
     minute = pc.add(pc.multiply(pc.hour(ts_ny), 60), pc.minute(ts_ny))
-    regular = table.append_column("minute", minute).filter(
-        pc.and_(pc.greater_equal(minute, OPEN_MINUTE), pc.less(minute, CLOSE_MINUTE))
+    ends = session_ends or {}
+    keys = sorted(ends)
+    # Position in the early-close list; any other session maps to the CLOSE_MINUTE sentinel.
+    position = pc.fill_null(
+        pc.index_in(table["session_date"], value_set=pa.array(keys, type=pa.date32())),
+        len(keys),
+    )
+    end_minute = pc.take(
+        pa.array([ends[k] for k in keys] + [CLOSE_MINUTE], type=pa.int64()), position
+    )
+    regular = (
+        table.append_column("minute", minute)
+        .append_column("end_minute", end_minute)
+        .filter(
+            pc.and_(pc.greater_equal(minute, OPEN_MINUTE), pc.less(minute, end_minute))
+        )
     )
     if regular.num_rows == 0:
         return {}
@@ -161,6 +201,7 @@ def read_session_aggregates(
         raise FileNotFoundError(f"no exploration data at {dataset_dir}")
     dataset = ds.dataset(str(dataset_dir), format="parquet", partitioning="hive")
 
+    session_ends = session_end_minutes(start, end)
     wanted = sorted({s.upper() for s in symbols})
     stats = ReadStats(symbols_requested=len(wanted))
     aggs: dict[tuple[str, date], SessionAgg] = {}
@@ -176,7 +217,7 @@ def read_session_aggregates(
             ),
         )
         stats.rows_read += table.num_rows
-        for key, agg in aggregate_table(table).items():
+        for key, agg in aggregate_table(table, session_ends).items():
             aggs[key] = agg
             present.add(key[0])
     stats.symbols_with_rows = len(present)

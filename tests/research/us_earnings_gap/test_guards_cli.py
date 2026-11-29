@@ -83,6 +83,8 @@ def _imports(path: Path) -> set[str]:
 
 ALLOWED_THIRD_PARTY_ROOTS = {
     "pyarrow",
+    "pandas",
+    "exchange_calendars",
     "app.core.symbol",
     "research.us_intraday_corpus",
 }

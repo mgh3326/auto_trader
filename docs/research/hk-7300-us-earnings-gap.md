@@ -5,10 +5,10 @@ This note fixes the question, the rules and the reporting before any data is rea
 It contains no results. The results section is filled in only by a run on the
 host that holds the corpus and the event keys (see "Run" below).
 
-Experiment-Manifest-Sha256: 363746e25b0e40f736c110f81a03cf6e27d238760c70119a6a97fe0f2e9c3ea6
+Experiment-Manifest-Sha256: 20b703dc1fb5723a76e16fcd7e8fd7369aa90caab2d1b223afd101f5c8ed8407
 Experiment-Test-Look: no
 
-Manifest: `research/experiments/manifests/hk-7300-us-earnings-gap.json` (registry id
+Manifest: version 2 (`research/experiments/manifests/hk-7300-us-earnings-gap.json`; version 1 is `363746e2…`, kept in the registry's `previous_manifest_sha256`). Registry id
 `HK-7300-us-earnings-gap`). Package: `research/us_earnings_gap/`. Survivorship
 label, which every number from the corpus carries: **SURVIVORSHIP_BIASED** (the
 universe is active US common stocks at snapshot time; results are biased
@@ -21,6 +21,25 @@ the opening gap continue to the regular-session close? Does knowing the release
 add net return over (A) a price-only gap rule and (C) a price-only rule matched
 to B's trade count per year? Regular session only. ORB (hk 7245) is closed and is
 not revived here.
+
+## Amendment before any read (manifest version 2)
+
+Mergewake review on PR #2755 raised three points against version 1. All three
+were fixed before any corpus or event data was read, so this is a definition
+change, not a result-driven one:
+
+1. **Sample-size gate.** The manifest's stopping rule (fewer than 100 B_price_event_sec
+   trades means no alpha claim) was not enforced. `run_study` now reports
+   `primary_gate.alpha_claim = no_claim` and withholds `tests_primary_theta` below 100.
+2. **Coverage gate.** The manifest's 10 percent rule had no denominator. It is now defined
+   per provider: release events mapped to a gap window (measured or not) form the
+   denominator; events with `session_not_measured` form the numerator; intraday, out-of-range
+   and undated events are outside it. Above 10 percent the alpha tests are withheld.
+3. **Early closes.** The exit was the last regular bar, which on 13:00 ET early-close days
+   could be an extended-hours bar. The regular session now ends at the XNYS close from
+   `exchange_calendars` (16:00 ET, or 13:00 ET on early-close days).
+
+`constants.py` is pinned by the version-2 `evaluation_contract_sha256`.
 
 ## What was decided before reading data
 

@@ -24,14 +24,14 @@ only. Holdout 2025-01-01..2026-07-31 is sealed and never read.
 |---|---|
 | Gap session | The regular session S whose 09:30 ET open is the first after the release is known, with the release known in `[close of the previous calendar session, 09:30 ET of S)`. A release during regular hours is `intraday_release` and is not an opening-gap event. |
 | Entry | Open of the 09:30 ET bar of S. |
-| Exit | Close of the last regular bar of S (the 15:59 bar; half days measured from the data). |
+| Exit | Close of the last regular bar of S. The regular session ends at the XNYS close from `exchange_calendars`: 16:00 ET, or 13:00 ET on early-close days. Bars at or after the session end are never the exit. |
 | Gap | `entry / prior session exit close - 1`. Price-only threshold `|gap| >= 3%`. Sensitivities 2% and 5% are reported and counted. |
 | Trade | Sign-adjusted open-to-close return (`side * (exit/entry - 1)`, side = sign of the gap). Equal capital per trade. |
 | Costs | 0, 10 and 25 bp round trip, deducted once per trade. Primary: 10 bp. |
 | A | Every measured session with `|gap| >= theta`. |
 | B | A restricted to sessions with a usable release mapped to them. Two providers: SEC 8-K item 2.02 (primary, real acceptance timestamp) and Benzinga (secondary). |
 | C | Price-only, matched count: per calendar year, the same number of sessions as B, chosen by largest `|gap|`. |
-| Tests | Mean net return versus cash (one-sided normal approximation), and B minus C (two-sided Welch), Holm-adjusted over 21 tests. |
+| Tests | Mean net return versus cash (one-sided normal approximation), and B minus C (two-sided Welch), Holm-adjusted over 21 tests. Reported only when the primary gate passes: at least 100 B_price_event_sec trades and no provider's unmeasured share above 10 percent (see `primary_gate` in the report). |
 | Measured | A symbol-session needs a 09:30 bar, an exit bar at the day's close (within 5 minutes), and the same for the prior session. Otherwise it is absent, not zero. |
 
 Release times. Benzinga's live earnings rows carry a clock time (for example

@@ -308,8 +308,60 @@ def test_study_tests_are_declared_with_holm_over_the_family():
         benzinga_events(_benzinga_doc()),
         sec_events(_sec_doc()),
         calendar_min_symbols=1,
+        min_primary_trades=1,
+        max_unmeasured_share=1.0,
     )
     tests = report["tests_primary_theta"]
     assert tests["family_size"] == 5 * 3 + 2 * 3
     for row in tests["rows"].values():
         assert "p_holm" in row
+
+
+def test_default_gate_withholds_primary_tests_below_100_trades():
+    report = run_study(
+        _universe(),
+        benzinga_events(_benzinga_doc()),
+        sec_events(_sec_doc()),
+        calendar_min_symbols=1,
+    )
+    gate = report["primary_gate"]
+    assert gate["alpha_claim"] == "no_claim"
+    assert gate["b_price_event_sec_trades"] == 1
+    assert any(r.startswith("insufficient_sample") for r in gate["reasons"])
+    assert report["tests_primary_theta"] is None
+    # Descriptive policy counts stay in the report, so the reader sees the sample.
+    assert report["policies"]["theta_03pct"]["B_price_event_sec"]["trades"] == 1
+
+
+def test_unmeasured_share_above_threshold_is_a_coverage_failure_and_withholds_tests():
+    aggs = _universe()
+    # X's release session FRI loses its 09:30 print: its event maps to a missing-bar session.
+    del aggs[("X", FRI)]
+    report = run_study(
+        aggs,
+        benzinga_events(_benzinga_doc()),
+        sec_events(_sec_doc()),
+        calendar_min_symbols=1,
+        min_primary_trades=1,
+    )
+    sec_cov = report["primary_gate"]["coverage"]["sec"]
+    assert sec_cov["unmeasured_missing_bars"] == 1
+    assert sec_cov["denominator_events_in_gap_windows"] == 1
+    assert sec_cov["status"] == "coverage_failure"
+    assert report["primary_gate"]["alpha_claim"] == "no_claim"
+    assert report["tests_primary_theta"] is None
+
+
+def test_intraday_release_is_outside_the_coverage_denominator():
+    report = run_study(
+        _universe(),
+        benzinga_events(_benzinga_doc()),
+        sec_events(_sec_doc()),
+        calendar_min_symbols=1,
+    )
+    # SEC Z is intraday (not a gap window) and must not enter the denominator.
+    assert (
+        report["primary_gate"]["coverage"]["sec"]["denominator_events_in_gap_windows"]
+        == 1
+    )
+    assert report["primary_gate"]["coverage"]["sec"]["status"] == "ok"

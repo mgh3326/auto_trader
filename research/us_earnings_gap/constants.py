@@ -24,12 +24,14 @@ EXPLORATION_START = date(2016, 1, 1)
 EXPLORATION_END = date(2024, 12, 31)
 HOLDOUT_START = date(2025, 1, 1)
 
-# Regular session, America/New_York. An early-close day ends earlier; the
-# market close for a day is measured from the corpus (see sessions.py), not assumed.
+# Regular session, America/New_York. The session end is the XNYS close from
+# exchange_calendars: 16:00 on ordinary days and 13:00 on early-close days. Bars
+# at or after the session end are extended hours and are never read as the exit.
 REGULAR_OPEN = time(9, 30)
 REGULAR_CLOSE = time(16, 0)
+EXCHANGE_CALENDAR = "XNYS"
 # A last regular bar counts as "the close" when it starts within this many minutes
-# of the latest last-regular-bar on the same day (handles 13:00 early closes).
+# of the session end (the exchange-calendar close).
 CLOSE_TOLERANCE_MINUTES = 5
 
 # A day is a calendar session when at least this many symbols have a 09:30 bar.
@@ -41,6 +43,15 @@ CALENDAR_MIN_SYMBOLS = 20
 # dmh and blank/unknown time classes are excluded (intraday or unknown release).
 BMO_KNOWN_AT = time(7, 0)
 AMC_KNOWN_AT = time(16, 5)
+
+# Pre-registered stopping thresholds (manifest stopping_rules, version 2).
+# The primary claim is made only when B_price_event_sec has at least this many
+# measured trades at the primary theta, and when no provider's unmeasured share
+# exceeds the second threshold. Otherwise the study reports no alpha claim.
+MIN_PRIMARY_TRADES = 100
+MAX_UNMEASURED_SHARE = 0.10
+# Only this reason counts as a missing-bar exclusion in the coverage denominator.
+MISSING_BAR_REASON = "session_not_measured"
 
 # Price-only gap threshold |open/prev_close - 1| >= theta. Primary theta is fixed
 # before reading; the two sensitivities are reported and counted in the budget.
