@@ -86,3 +86,23 @@ def test_guard_parquet_file_refuses_sealed_year_dir(tmp_path: Path) -> None:
     f = _write_part(root, "year=2025/part-00000.parquet")
     with pytest.raises(SystemExit):
         guard_parquet_file(f, root)
+
+
+def test_write_tagged_parquet_carries_corpus_metadata(tmp_path: Path) -> None:
+    import pyarrow.parquet as pq
+
+    from research.orb_rvol.extract import write_tagged_parquet
+
+    df = pd.DataFrame({"symbol": ["X"], "v": [1]})
+    out = tmp_path / "out.parquet"
+    write_tagged_parquet(
+        df,
+        out,
+        {b"SURVIVORSHIP_BIASED": b"TRUE", b"corpus_id": b"us-intraday-corpus-v1"},
+    )
+    meta = pq.read_schema(out).metadata or {}
+    assert meta[b"SURVIVORSHIP_BIASED"] == b"TRUE"
+    assert meta[b"corpus_id"] == b"us-intraday-corpus-v1"
+    assert meta[b"hk_task"] == b"7262"
+    # Round-trips as a normal frame.
+    assert pd.read_parquet(out).equals(df)

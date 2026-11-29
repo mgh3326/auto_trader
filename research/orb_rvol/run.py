@@ -112,7 +112,7 @@ def run_basket_cells(
         frame_n = outcomes[outcomes["n"] == n]
         basket_frame = frame_n[frame_n["symbol"].isin(basket)]
         for thr in RVOL_THRESHOLDS:
-            gate = gates.get(thr) if thr is not None else None
+            gate = gates[thr] if thr is not None else None
             for cost in COSTS:
                 daily, scored = metrics.basket_daily(
                     frame_n, basket, cost, gate_sessions=gate, n=n
@@ -153,7 +153,7 @@ def run_per_symbol(
         for n in N_VALUES:
             frame_n = outcomes[(outcomes["n"] == n) & (outcomes["symbol"] == sym)]
             for thr in RVOL_THRESHOLDS:
-                gate = gates.get(thr) if thr is not None else None
+                gate = gates[thr] if thr is not None else None
                 for cost in COSTS:
                     daily, scored = metrics.basket_daily(
                         frame_n, [sym], cost, gate_sessions=gate, n=n

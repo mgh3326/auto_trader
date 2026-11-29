@@ -193,3 +193,48 @@ def test_paired_delta_common_sessions() -> None:
     assert d["mean_diff_bp_day"] == pytest.approx(0.0)
     empty = metrics.paired_delta(a, pd.Series(dtype=float))
     assert empty["n_common"] == 0 and empty["mean_diff_bp_day"] is None
+
+
+def test_run_per_symbol_emits_gated_labels() -> None:
+    from research.orb_rvol import run as run_mod
+
+    df = _frame(
+        [
+            {
+                "symbol": "AAA",
+                "session": "2024-01-02",
+                "status": "trade",
+                "gross_bp": 100.0,
+                "first5_vol": 200.0,
+            },
+            {
+                "symbol": "AAA",
+                "session": "2024-01-03",
+                "status": "trade",
+                "gross_bp": 100.0,
+                "first5_vol": 50.0,
+            },
+        ]
+    )
+    gates = {
+        1.0: {"AAA": {"2024-01-02"}},  # only day1 passes rvol>=1.0
+        1.5: {"AAA": set()},  # nothing passes rvol>=1.5
+    }
+    out = run_mod.run_per_symbol(df, ["AAA"], gates, tag="t")
+    labels = {s["label"] for s in out}
+    assert "t:sym:AAA:n1:off" in labels
+    assert "t:sym:AAA:n1:rvol>=1.0" in labels
+    assert "t:sym:AAA:n1:rvol>=1.5" in labels
+    gated = next(
+        s for s in out if s["label"] == "t:sym:AAA:n1:rvol>=1.0" and s["cost_bp"] == 0
+    )
+    # Only the gated-in trade counts; gated-out day contributes 0 bp cash.
+    assert gated["n_trades"] == 1
+    gated15 = next(
+        s for s in out if s["label"] == "t:sym:AAA:n1:rvol>=1.5" and s["cost_bp"] == 0
+    )
+    assert gated15["n_trades"] == 0
+    ungated = next(
+        s for s in out if s["label"] == "t:sym:AAA:n1:off" and s["cost_bp"] == 0
+    )
+    assert ungated["n_trades"] == 2
