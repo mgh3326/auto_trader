@@ -100,7 +100,9 @@ def _default_pages(overrides: dict | None = None) -> dict:
 
 
 def _received() -> dict[str, datetime]:
-    return dict.fromkeys(("short_selling", "securities_lending", "credit_trades"), RECEIVED)
+    return dict.fromkeys(
+        ("short_selling", "securities_lending", "credit_trades"), RECEIVED
+    )
 
 
 # --- row mapping -------------------------------------------------------------

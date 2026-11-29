@@ -105,6 +105,7 @@ tests/scripts/b0x/us/test_run_b0x_us_cycle_cli.py
 tests/scripts/test_backfill_kr_candles_1m_toss.py
 tests/scripts/test_compare_go_py_minutes.py
 tests/scripts/test_dagu_fnguide_consensus_dag.py
+tests/scripts/test_dagu_kr_short_credit.py
 tests/scripts/test_dagu_upbit_1m_dag.py
 tests/scripts/test_dagu_upbit_intraday_shadow_dag.py
 tests/scripts/test_diagnose_session_coverage_us_decisions.py
@@ -346,6 +347,9 @@ tests/services/test_kiwoom_mock_reconcile_kernel_db.py
 tests/services/test_kiwoom_mock_us_order_ledger_service_db.py
 tests/services/test_kiwoom_mock_us_place.py
 tests/services/test_kiwoom_mock_us_reconcile.py
+tests/services/test_kr_short_credit_collect.py
+tests/services/test_kr_short_credit_db.py
+tests/services/test_kr_short_credit_static_guard.py
 tests/services/test_krb1_p0_journal.py
 tests/services/test_krb1_selector_cli_exit_contract.py
 tests/services/test_krx_after_market.py
@@ -433,6 +437,7 @@ tests/test_fundamentals_sources_naver.py
 tests/test_hk6036_upbit_shadow_migration_db.py
 tests/test_hk6406_event_format_migration.py
 tests/test_hk7095_daily_receipts_migration_db.py
+tests/test_hk7288_short_credit_migration.py
 tests/test_ingest_validated_run_card_cli.py
 tests/test_invest_api_scalping_router.py
 tests/test_invest_app_spa_router_safety.py
@@ -497,6 +502,7 @@ tests/test_kr_fundamentals_tv_screener.py
 tests/test_kr_news_relevance_service.py
 tests/test_kr_news_symbol_mapping_freshness.py
 tests/test_kr_ranking_snapshot.py
+tests/test_kr_short_credit_cli.py
 tests/test_llm_news_preview.py
 tests/test_local_docker_vcs_ref_contract.py
 tests/test_market_news_briefing_formatter.py
