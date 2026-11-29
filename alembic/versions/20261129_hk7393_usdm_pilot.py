@@ -8,7 +8,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from alembic import op
 
 revision = "20261129_hk7393_usdm_pilot"
-down_revision = "20261129_hk7314_mock_signal"
+down_revision = "20261129_hk7326_dbsec_md"
 branch_labels = None
 depends_on = None
 
