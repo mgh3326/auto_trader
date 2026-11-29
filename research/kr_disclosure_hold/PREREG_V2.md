@@ -121,15 +121,20 @@ window is considered.
 
 Per disclosure, against the decision instant `open(D)` (09:00 KST of D): `held` when its
 availability is before `open(D)`, otherwise `late_ingest` (first available after the open).
-Per candidate, precedence: `held > late_ingest > no_disclosure`. There is no unknown state:
-every row in the hold window has a provable filing instant on or before D-1.
+Per candidate, precedence: `held > late_ingest > no_disclosure`. Covered decisions have no
+unknown hold state because each symbol-attributed receipt has a provable filing instant on or
+before D-1. A dilution receipt whose symbol cannot be resolved is not assigned by guesswork.
 
 **Coverage.** A decision D is covered only if every session of its hold window has a
 DART ingestion partition with status `succeeded` (`market_event_ingestion_partitions`,
-`source = 'dart'`, `category = 'disclosure'`, `market = 'kr'`). An uncovered decision is a
-`not_collected` candidate: it is counted and excluded from every arm, so absence of a
-disclosure is never read from a gap. DART collection starts 2026-01-19; decisions whose
-window starts earlier are `not_collected`.
+`source = 'dart'`, `category = 'disclosure'`, `market = 'kr'`) and has no eligible KR dilution
+receipt with an unresolved symbol. A session with any unresolved eligible receipt is treated
+as incomplete for every symbol: the filing could belong to any candidate, so an unresolved
+issuer must not be read as `no_disclosure`. Such a date makes every decision whose five-session
+hold window includes it `not_collected`, even when its ingestion partition succeeded. This is
+intentionally fail-closed and can reduce coverage substantially. `not_collected` candidates are
+counted and excluded from every arm. DART collection starts 2026-01-19; decisions whose window
+starts earlier are also `not_collected`.
 
 Only `held` skips an entry.
 
@@ -169,7 +174,8 @@ positive net, n. Counts per hold state and per dilution kind; `not_collected` an
 Per leg and horizon, at 40 bp, comparing B with A and C:
 
 - **INSUFFICIENT** if A has fewer than 30 filled trades or the skipped set has fewer than 10
-  trades. (The v2 unknown-share limit is dropped: no unknown state remains.)
+  trades. (The v2 unknown-share limit is dropped: unresolved-identity dates are excluded as
+  `not_collected`, so covered candidates have no unknown hold state.)
 - **PASS** if: median net(B) > median net(A), median net(B) > median net(C), mean net(B) >
   mean net(C), and the sum of net over the skipped set is negative.
 - **FAIL** otherwise.
