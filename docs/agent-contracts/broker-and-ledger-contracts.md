@@ -1512,3 +1512,35 @@ derives the account reference from the account number and application signing
 secret. A unique claim per signal and route protects retries after account
 configuration or signing-secret changes. The CLI addresses one configured
 account per native route.
+
+## Bithumb P5 라이브 주문 파일럿 (hk 7392)
+
+- 권한은 `decision/2026-11-29/at-bithumb-pilot`과 hk 7392의 프로브 체결 허용 후속 결정에
+  따른다. 2026-12-31 KST까지 `python -m scripts.bithumb_live_pilot` 수동 실행만 허용한다.
+  기본 드라이런이며 주문은 `BITHUMB_LIVE_PILOT_ENABLED=true`와 `--confirm`이 모두 필요하다.
+  스케줄 등록은 없다.
+- 주문당 10,000 KRW 명목, KST 하루 20건, 일일 파일럿 실현손실 10,000 KRW를 상한으로 둔다.
+  KRW-BTC·KRW-ETH·KRW-XRP 또는 이미 보유한 KRW 마켓에서만 지정가 주문을 허용하고,
+  매도 가능 수량과 미수정 KRW 평단은 계좌에서 검증한다. 주문 전에는 수수료를 포함한
+  최대 손실을 예약하며 체결 후 조회 증거로 보수적으로 정산한다.
+- `lifecycle-probe MARKET PRICE QUANTITY`는 최우선 매수호가보다 최소 5% 낮은
+  post-only 매수를 접수한다. 최초 계좌 검증과 ACK 및 주문 식별자가 일치하는 조회를 근거로
+  미완료 주문에 취소를 한 번 접수한다. 먼저 들어온 체결은 `filled_before_cancel`로 기록한다.
+  `small-exec MARKET PRICE QUANTITY --side bid|ask [--post-only]`는 일반 지정가 또는
+  post-only 지정가 주문 한 건을 접수한다.
+- `status`는 기록을 출력한다. `status --refresh`는 미결 주문의 브로커 상태를 조회하고,
+  terminal 증거가 없으면 다음 갱신까지 미결 및 신규 송신 차단을 유지한다.
+  `kill --confirm`은 저널에 영구 중지 이벤트를 추가한다. 조회는 가능하다.
+- `review.bithumb_pilot_events`는 append-only이며 새 주문 건수·미결 판단의 권한자다.
+  단일 advisory lock 아래 claim을 커밋한 뒤 그 UUID를 `client_order_id`로 송신한다.
+  미확정 주문·취소에는 재송신 권한이 없다. 주문 조회는 누적 체결 및 수수료 증거를 제공하고
+  Private v2 myOrder 프레임은 독립 관측으로 남긴다.
+  HTTP 404 `order_not_found`는 조회 시 주문을 찾지 못했다는 뜻이다. 미확정 claim은
+  주문의 종료 상태나 주문 부재와 미송신을 함께 입증하는 증거가 확인될 때까지 미결로 유지한다.
+  프로세스가 주문 송신 전에 중단됐음을 입증하는 영속 단계는 후속 검토 항목이다.
+  해당 claim의 `POST /v2/orders` 응답이 HTTP 400 `invalid_price`,
+  주문 방향과 일치하는 `invalid_price_<side>` 또는 `under_price_limit_<side>`,
+  혹은 HTTP 401 `out_of_scope`이면 미접수 거절로 종료한다. 이 claim은 일일 주문 한도에 남는다.
+- JWT는 settings에서 받은 키로 서명한다. REST는 `api.bithumb.com`, Private v2 WS는
+  `ws-api.bithumb.com` 고정이며 리디렉션은 거부한다. hk 7391 조회 클라이언트가
+  선행 머지되면 중복 인증·조회 코드를 통합한다.
