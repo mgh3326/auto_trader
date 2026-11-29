@@ -620,6 +620,14 @@ class FakeRepo:
             SimpleNamespace(status="pending", event_count=0, error=None),
         )
 
+    async def find_partition(self, *, source, category, market, partition_date):
+        assert (source, category, market) == ("benzinga", "news_reaction", "us")
+        return self.partitions.get(partition_date)
+
+    async def delete_partition(self, partition):
+        (day,) = [d for d, row in self.partitions.items() if row is partition]
+        del self.partitions[day]
+
     async def mark_partition_succeeded(self, partition, *, event_count):
         partition.status = "succeeded"
         partition.event_count = event_count
@@ -1192,3 +1200,76 @@ async def test_backfill_reports_when_the_requested_days_run_out():
     assert result.stopped_reason == "days_exhausted"
     assert len(client.calls) == 2
     assert result.oldest_date_queried == date(2026, 10, 28)
+
+
+# -- partition supersession (hk 7194) ---------------------------------------
+
+
+def _provider_down():
+    return benzinga_http.BenzingaHTTPError("x", status_code=503)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_day_is_superseded_by_a_later_full_read_with_rows():
+    repo = FakeRepo()
+    window = (EST_DAY, EST_DAY)
+    await _ingest(repo, _provider_down(), window=window)
+    assert repo.partitions[EST_DAY].status == "failed"
+
+    await _ingest(repo, [BOUNDARY_ROWS[4:]], window=window)
+
+    assert repo.partitions[EST_DAY].status == "succeeded"
+    assert repo.partitions[EST_DAY].event_count == 5
+
+
+@pytest.mark.asyncio
+async def test_a_failed_day_is_removed_by_a_later_full_read_with_no_rows_for_it():
+    repo = FakeRepo()
+    window = (EST_DAY, EST_DAY)
+    await _ingest(repo, _provider_down(), window=window)
+
+    result = await _ingest(repo, [], window=window)
+
+    assert result.status == "succeeded"
+    # No failed row, and no pending row either: a zero-row day is never complete.
+    assert EST_DAY not in repo.partitions
+
+
+@pytest.mark.asyncio
+async def test_a_full_read_with_no_rows_leaves_a_succeeded_day_alone():
+    repo = FakeRepo()
+    window = (EST_DAY, EST_DAY)
+    await _ingest(repo, [BOUNDARY_ROWS[4:]], window=window)
+
+    await _ingest(repo, [], window=window)
+
+    assert repo.partitions[EST_DAY].status == "succeeded"
+    assert repo.partitions[EST_DAY].event_count == 5
+
+
+@pytest.mark.asyncio
+async def test_a_filtered_failure_writes_no_partition_state():
+    repo = FakeRepo()
+
+    result = await _ingest(
+        repo, _provider_down(), window=(EST_DAY, EST_DAY), symbols=("NVDA",)
+    )
+
+    assert result.status == "failed"
+    assert repo.partitions == {}
+
+
+@pytest.mark.asyncio
+async def test_a_filtered_read_never_settles_a_failed_day():
+    repo = FakeRepo()
+    window = (EST_DAY, EST_DAY)
+    await _ingest(repo, _provider_down(), window=window)
+
+    filtered_success = await _ingest(
+        repo, [[news_row()]], window=window, symbols=("NVDA",)
+    )
+    filtered_empty = await _ingest(repo, [], window=window, symbols=("NVDA",))
+
+    assert filtered_success.status == "succeeded"
+    assert filtered_empty.status == "succeeded"
+    assert repo.partitions[EST_DAY].status == "failed"

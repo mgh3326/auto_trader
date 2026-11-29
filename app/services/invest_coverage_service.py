@@ -43,7 +43,7 @@ from app.services.market_data_coverage.ohlcv_freshness import (
     kr_candles_freshness,
     us_candles_freshness,
 )
-from app.services.market_events.taxonomy import PARTITION_STATUSES
+from app.services.market_events.taxonomy import OPT_IN_CATEGORIES, PARTITION_STATUSES
 from app.services.market_quote_snapshots.freshness import freshness_window_minutes
 from app.services.market_quote_snapshots.repository import (
     MarketQuoteSnapshotsRepository,
@@ -650,12 +650,24 @@ async def _news_surfaces(
 
 
 async def _calendar_surfaces(
-    db: AsyncSession, market: str, trading_day: dt.date, now: dt.datetime
+    db: AsyncSession,
+    market: str,
+    trading_day: dt.date,
+    now: dt.datetime,
+    *,
+    include_opt_in: bool = False,
 ) -> list[InvestCoverageSurface]:
     markets = ["kr", "us", "crypto", "global"] if market == "all" else [market]
     rows: list[InvestCoverageSurface] = []
     stale_cutoff = now - dt.timedelta(hours=36)
     current_kst_date = now.astimezone(KST).date()
+    # Opt-in categories (news_reaction) stay out of the calendar surface unless
+    # a caller asks for them: their partitions are not calendar coverage (hk 7194).
+    category_filter = (
+        []
+        if include_opt_in
+        else [MarketEventIngestionPartition.category.not_in(sorted(OPT_IN_CATEGORIES))]
+    )
     for m in markets:
         row = (
             await db.execute(
@@ -692,7 +704,7 @@ async def _calendar_surfaces(
                     sa.func.count()
                     .filter(_symbol_scoped_pending_clause(current_kst_date))
                     .label("excluded_pending"),
-                ).where(MarketEventIngestionPartition.market == m)
+                ).where(MarketEventIngestionPartition.market == m, *category_filter)
             )
         ).one()
         fresh = int(row.fresh or 0)

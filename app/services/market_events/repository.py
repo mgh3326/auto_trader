@@ -695,6 +695,33 @@ class MarketEventsRepository:
         await self.db.flush()
         return row
 
+    async def find_partition(
+        self,
+        *,
+        source: str,
+        category: str,
+        market: str,
+        partition_date: date,
+    ) -> MarketEventIngestionPartition | None:
+        """Return the partition row if one exists; never creates one."""
+        return (
+            await self.db.execute(
+                select(MarketEventIngestionPartition)
+                .where(
+                    MarketEventIngestionPartition.source == source,
+                    MarketEventIngestionPartition.category == category,
+                    MarketEventIngestionPartition.market == market,
+                    MarketEventIngestionPartition.partition_date == partition_date,
+                )
+                .execution_options(populate_existing=True)
+            )
+        ).scalar_one_or_none()
+
+    async def delete_partition(self, partition: MarketEventIngestionPartition) -> None:
+        """Remove a partition row a later full read has superseded."""
+        await self.db.delete(partition)
+        await self.db.flush()
+
     async def mark_partition_running(
         self, partition: MarketEventIngestionPartition
     ) -> None:

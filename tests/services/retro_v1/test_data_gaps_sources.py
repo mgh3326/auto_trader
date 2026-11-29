@@ -306,6 +306,46 @@ async def test_failed_market_event_partition_is_a_row_and_its_error_never_leaks(
 
 
 @pytest.mark.asyncio
+async def test_news_reaction_partitions_never_change_the_market_event_gaps() -> None:
+    # hk 7194: a high-volume opt-in category is not calendar coverage. A failed
+    # news_reaction partition must not add a gap, and a fresh one must not clear
+    # one either.
+    now = NOW
+    today = now.astimezone(KST).date()
+    reaction = [
+        ns(
+            source="benzinga",
+            category="news_reaction",
+            market="us",
+            partition_date=today,
+            status=status,
+            finished_at=now,
+            last_error=None,
+            event_count=count,
+        )
+        for status, count in (("failed", 0), ("succeeded", 7))
+    ]
+
+    async def market_event_rows(partitions):
+        session = gap_session(**{"FROM market_event_ingestion_partitions": partitions})
+        response = await read_data_gaps(session)
+        validate(response, "DataGapsResponse")
+        return {
+            row["dataset"]: row
+            for row in response["data"]
+            if row["dataset"].startswith("market_events.")
+        }
+
+    without = await market_event_rows([])
+    with_reaction = await market_event_rows(reaction[:1])
+    with_fresh = await market_event_rows(reaction[1:])
+
+    assert with_reaction == without
+    assert with_fresh == without
+    assert not any("news_reaction" in dataset for dataset in with_reaction)
+
+
+@pytest.mark.asyncio
 async def test_an_expected_market_event_source_with_no_partitions_is_missing() -> None:
     session = gap_session(**{"FROM market_event_ingestion_partitions": []})
     response = await read_data_gaps(session)
