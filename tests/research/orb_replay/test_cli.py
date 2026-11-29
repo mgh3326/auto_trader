@@ -1036,6 +1036,59 @@ def test_shadow_finalization_drops_n1_trades_from_noncommon_sessions(
     )
 
 
+def test_shadow_terminal_report_has_descriptive_verdict_without_adoption_language(
+    tmp_path: Path,
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        params = request.url.params
+        if request.url.path.endswith("/v2/stocks/bars"):
+            day = datetime.fromisoformat(params["start"]).astimezone(ET).date()
+            rows = _session_rows(day)
+            for row in rows:
+                stamp = datetime.fromisoformat(row["t"]).astimezone(ET)
+                if stamp.hour == 9 and stamp.minute == 40:
+                    row["c"] = 99.0
+            return httpx.Response(
+                200,
+                json={
+                    "bars": dict.fromkeys(params["symbols"].split(","), rows),
+                    "next_page_token": None,
+                },
+            )
+        return httpx.Response(
+            200, json={"quotes": {params["symbols"]: []}, "next_page_token": None}
+        )
+
+    out = tmp_path / "final"
+    result = run(
+        [
+            "--period",
+            "shadow",
+            "--finalize-shadow",
+            "--request-pause",
+            "0",
+            "--out",
+            str(out),
+        ],
+        today=date(2027, 3, 1),
+        environ=ENV,
+        client_factory=_factory(handler),
+        sleep=_no_sleep,
+        claim_dir=tmp_path / "claims",
+    )
+
+    assert result == 0
+    payload = json.loads((out / "result.json").read_text(encoding="utf-8"))
+    decision = payload["daily_capital"]["decision"]
+    assert "n2_adoptable_on_h2_alone" not in decision
+    assert "H1_descriptive" in decision
+    assert "H2_descriptive" in decision
+    markdown = (out / "report.md").read_text(encoding="utf-8")
+    assert "adoptable on H2 alone" not in markdown
+    assert "detection target: +7 bp/day" in markdown
+    assert "decision threshold: +2 bp/day after costs" in markdown
+
+
 def _shadow_rows(day: date) -> list[dict[str, Any]]:
     rows = _session_rows(day)
     for row in rows:
