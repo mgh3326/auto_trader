@@ -143,7 +143,7 @@ def _registry_entry() -> dict[str, object]:
 def _evaluate_registered_input(path: Path, look: int) -> dict[str, object]:
     """Validate registration before opening the supplied study-window file."""
     entry = _registry_entry()
-    if entry["status"] != "running" or entry["k"] < look:
+    if entry["k"] < look:
         raise ValueError("test look is not registered")
     look_record = next(
         (item for item in entry["test_looks"] if item["seq"] == look), None

@@ -10,7 +10,12 @@ from research.upbit_notice_hold import cli
 
 
 def _registered_cli_fixture(
-    tmp_path, monkeypatch, snapshot_bytes, *, registered_snapshot_sha256=None
+    tmp_path,
+    monkeypatch,
+    snapshot_bytes,
+    *,
+    registered_snapshot_sha256=None,
+    registry_status="running",
 ):
     root = tmp_path / "repo"
     manifest_path = root / "manifest.json"
@@ -47,7 +52,7 @@ def _registered_cli_fixture(
                 "hypotheses": [
                     {
                         "id": cli.HYPOTHESIS_ID,
-                        "status": "running",
+                        "status": registry_status,
                         "k": 1,
                         "manifest": "manifest.json",
                         "manifest_sha256": manifest_hash,
@@ -198,6 +203,15 @@ def test_unregistered_look_is_rejected_before_input_file_is_opened(
     assert cli.main(["--input-json", str(missing_input), "--look", "1"]) == 2
     assert '"error": "ValueError"' in capsys.readouterr().out
     assert not missing_input.exists()
+
+
+def test_registered_draft_look_with_sealed_manifest_is_evaluable(tmp_path, monkeypatch):
+    snapshot_path = _registered_cli_fixture(
+        tmp_path, monkeypatch, _snapshot(), registry_status="draft"
+    )
+    result = cli._evaluate_registered_input(snapshot_path, 1)
+    assert result["look"] == 1
+    assert result["result"]["status"] == "scored"
 
 
 def test_snapshot_hash_mismatch_is_rejected_before_json_parsing(tmp_path, monkeypatch):
