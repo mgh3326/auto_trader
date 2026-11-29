@@ -383,6 +383,27 @@
       "test_looks": []
     },
     {
+      "id": "HK-7323-us-close-momentum",
+      "title": "US regular-session close momentum from prior close to 15:30 ET",
+      "tracker": "hk 7323",
+      "markets": [
+        "us"
+      ],
+      "status": "draft",
+      "registered_at": "2026-11-29",
+      "manifest": "research/experiments/manifests/hk-7323-us-close-momentum.json",
+      "manifest_sha256": "2306aea544191844e66cdd00948389f02c59caabc6903c9d8357d48f319bd3fe",
+      "previous_manifest_sha256": [
+        "61315c87501644344da72e97ba717fcda6608432f5284c09ef094cad0ca4557e",
+        "2381bdf0ecfcf8612c73b2bfad597b9ea7775ef3cafee1aaa521fb559629a7a1",
+        "a46525b8cf388c3fdf45786597399cdc1588d0096ddf8a6c20b53b7a7c4d8b27",
+        "300116e42eda2dce524ddb089669c606f48d6134136cde72afd03af6d80992cb",
+        "bc9c0c09d0d84523d240c448c579ecb443f7eab0faaa6fa0eed1ceb87950b689"
+      ],
+      "k": 0,
+      "test_looks": []
+    },
+    {
       "id": "HK-7322-kr-sector-rs",
       "title": "KR sector relative strength pre-filter",
       "tracker": "hk-7322",
