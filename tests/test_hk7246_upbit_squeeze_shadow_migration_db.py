@@ -157,6 +157,18 @@ async def test_upgrade_writer_append_only_and_downgrade_refusal(conn) -> None:
     )
     assert await _rejected(
         session,
+        lambda: writer.insert_source_check(
+            session,
+            market="KRW-BTC",
+            minute_at=OPEN + timedelta(minutes=1),
+            checked_at=OPEN + timedelta(hours=1),
+            source_minute_present=False,
+            stored_minute_present=False,
+            reason=None,
+        ),
+    )
+    assert await _rejected(
+        session,
         lambda: session.execute(
             text(f"DELETE FROM {SOURCE_CHECKS} WHERE minute_at=:opened"),
             {"opened": OPEN},

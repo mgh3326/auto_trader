@@ -67,12 +67,12 @@ def _release_flags(
 
 
 def _preserve_recorded_unknown(
-    bars: Sequence[Bar15m], unknown_opens: set[datetime]
+    bars: Sequence[Bar15m], unknown_reasons: dict[datetime, str | None]
 ) -> list[Bar15m]:
-    """A late source row cannot erase a first-seen UNKNOWN observation."""
+    """Only a missing-minute verdict resets warmup; warmup UNKNOWN bars stay inputs."""
     return [
         replace(bar, open=None, high=None, low=None, close=None, complete=False)
-        if bar.open_at in unknown_opens
+        if unknown_reasons.get(bar.open_at) == "missing_minutes"
         else bar
         for bar in bars
     ]
@@ -162,12 +162,14 @@ async def run_once(
         full_start = warm_start
         bars = build_15m_bars(raw_rows, start=full_start, end=market_closed_end)
         persisted_result = await session.execute(
-            text("""SELECT bar_open_at FROM research.upbit_squeeze_shadow_bars
+            text("""SELECT bar_open_at, unknown_reason FROM research.upbit_squeeze_shadow_bars
                    WHERE market=:market AND state='UNKNOWN'
                      AND bar_open_at >= :start_at AND bar_open_at < :end_at"""),
             {"market": market, "start_at": full_start, "end_at": first_to_record},
         )
-        persisted_unknown = {row.bar_open_at for row in persisted_result}
+        persisted_unknown = {
+            row.bar_open_at: row.unknown_reason for row in persisted_result
+        }
         bars = _preserve_recorded_unknown(bars, persisted_unknown)
         states = evaluate_states(bars, previous_state=None)
         offset = int((first_to_record - full_start) / BAR)

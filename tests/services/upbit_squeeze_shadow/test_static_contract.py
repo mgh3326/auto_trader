@@ -60,6 +60,8 @@ def test_migration_is_additive_append_only_and_refuses_nonempty_downgrade() -> N
     assert "BEFORE TRUNCATE" in migration
     assert "GRANT SELECT, INSERT" in migration
     assert "AND missing_reason IS NOT NULL" in migration
+    assert "reason IS NOT NULL AND reason = 'collection_miss'" in migration
+    assert "reason IS NOT NULL AND reason = 'source_no_trade'" in migration
     assert "cannot drop Upbit squeeze forward evidence: rows exist" in migration
     assert "ON CONFLICT" not in migration
 
@@ -193,7 +195,35 @@ def test_late_minute_does_not_rewrite_first_seen_unknown_bar() -> None:
 
     opened = datetime(2026, 11, 29, 12, 0, tzinfo=UTC)
     complete = Bar15m(opened, opened + timedelta(minutes=15), 1, 1, 1, 1, True)
-    (kept,) = _preserve_recorded_unknown([complete], {opened})
+    (kept,) = _preserve_recorded_unknown([complete], {opened: "missing_minutes"})
     assert kept.complete is False and kept.close is None
     source = (ROOT / "app/services/upbit_squeeze_shadow/recorder.py").read_text()
     assert "_preserve_recorded_unknown(bars, persisted_unknown)" in source
+
+
+def test_warmup_unknown_remains_complete_input_on_next_run() -> None:
+    from datetime import UTC, datetime, timedelta
+    from decimal import Decimal
+
+    from app.services.upbit_squeeze_shadow.recorder import _preserve_recorded_unknown
+    from app.services.upbit_squeeze_shadow.rules import Bar15m, evaluate_states
+
+    bars = [
+        Bar15m(
+            start,
+            start + timedelta(minutes=15),
+            Decimal("100"),
+            Decimal("100.01"),
+            Decimal("99.99"),
+            Decimal("100"),
+            True,
+        )
+        for start in [
+            datetime(2026, 11, 29, tzinfo=UTC) + timedelta(minutes=15 * index)
+            for index in range(100)
+        ]
+    ]
+    reasons = {bars[-1].open_at: "warmup_short"}
+    retained = _preserve_recorded_unknown(bars, reasons)
+    assert all(bar.complete for bar in retained)
+    assert evaluate_states(retained)[-1].state == "ON"

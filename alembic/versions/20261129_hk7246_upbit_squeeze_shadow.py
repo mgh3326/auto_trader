@@ -154,8 +154,10 @@ def upgrade() -> None:
             reason TEXT,
             CONSTRAINT ck_upbit_squeeze_shadow_source_check_reason CHECK (
                 (source_minute_present AND stored_minute_present AND reason IS NULL)
-                OR (source_minute_present AND NOT stored_minute_present AND reason = 'collection_miss')
-                OR (NOT source_minute_present AND NOT stored_minute_present AND reason = 'source_no_trade')
+                OR (source_minute_present AND NOT stored_minute_present
+                    AND reason IS NOT NULL AND reason = 'collection_miss')
+                OR (NOT source_minute_present AND NOT stored_minute_present
+                    AND reason IS NOT NULL AND reason = 'source_no_trade')
             )
         )
         """
