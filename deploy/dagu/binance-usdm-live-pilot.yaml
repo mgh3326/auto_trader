@@ -1,0 +1,6 @@
+# Unregistered operator copy. Requires explicit confirmation at invocation.
+description: Binance USD-M P4 read-only readiness
+steps:
+  - name: readiness
+    working_dir: ${AUTO_TRADER_DIR}
+    command: uv run python -m scripts.binance_usdm_live_pilot readiness --confirm
