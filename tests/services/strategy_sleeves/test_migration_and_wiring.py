@@ -323,12 +323,16 @@ def test_kiwoom_check_text_equals_the_model_and_only_adds_one_combination() -> N
     )
 
     module = _load_kiwoom_migration()
-    assert module.ACCOUNT_MARKET_SQL == ACCOUNT_MARKET_SQL
+    # hk 5421 widened the CHECK once more; its previous text is this one's.
+    assert _load_kiwoom_us_migration()._PREVIOUS_ACCOUNT_MARKET_SQL == (
+        module.ACCOUNT_MARKET_SQL
+    )
+    assert ACCOUNT_MARKET_SQL.startswith(module.ACCOUNT_MARKET_SQL + " OR ")
     # The previous CHECK is the original migration's literal, untouched.
     previous = _load_migration()._ACCOUNT_MARKET_SQL
     assert module._PREVIOUS_ACCOUNT_MARKET_SQL == previous
     assert module.ACCOUNT_MARKET_SQL.startswith(previous + " OR ")
-    assert SLEEVE_ACCOUNT_MARKETS[-1] == ("kiwoom_mock", "equity_kr")
+    assert SLEEVE_ACCOUNT_MARKETS[-2] == ("kiwoom_mock", "equity_kr")
     added = module.ACCOUNT_MARKET_SQL[len(previous) :]
     assert added == " OR (account_mode = 'kiwoom_mock' AND market = 'equity_kr')"
 
@@ -367,7 +371,8 @@ def test_the_only_kiwoom_combination_is_mock_kr_and_no_live_one_changed() -> Non
     from app.services.strategy_sleeves import vocabulary
 
     assert [c for c in SLEEVE_ACCOUNT_MARKETS if c[0].startswith("kiwoom")] == [
-        ("kiwoom_mock", "equity_kr")
+        ("kiwoom_mock", "equity_kr"),
+        ("kiwoom_mock_us", "equity_us"),
     ]
     assert SLEEVE_ACCOUNT_MARKETS[:5] == (
         ("kis_live", "equity_kr"),
@@ -381,6 +386,7 @@ def test_the_only_kiwoom_combination_is_mock_kr_and_no_live_one_changed() -> Non
         "toss_live": ("toss", "live"),
         "upbit": ("upbit", "live"),
         "kiwoom_mock": ("kiwoom", "mock"),
+        "kiwoom_mock_us": ("kiwoom", "mock"),
     }
     assert {m for m, _ in SLEEVE_ACCOUNT_MARKETS} == set(vocabulary.LEDGER_IDENTITY)
 
@@ -393,3 +399,86 @@ def test_kiwoom_migration_passes_the_expand_contract_lint_for_its_task() -> None
     assert lint.violations(source, "5637") == []
     # The marker names this task only.
     assert lint.violations(source, "5638") != []
+
+
+# --- hk 5421: the Kiwoom US mock combination ---------------------------------
+
+KIWOOM_US_MIGRATION = ROOT / "alembic/versions/20261129_hk5421_sleeve_kiwoom_us.py"
+
+
+def _load_kiwoom_us_migration() -> Any:
+    spec = importlib.util.spec_from_file_location(
+        "hk5421_migration", KIWOOM_US_MIGRATION
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _render_kiwoom_us(fn: str) -> str:
+    module = _load_kiwoom_us_migration()
+    buffer = io.StringIO()
+    context = MigrationContext.configure(
+        dialect_name="postgresql",
+        opts={"as_sql": True, "output_buffer": buffer},
+    )
+    with Operations.context(context):
+        getattr(module, fn)()
+    return buffer.getvalue()
+
+
+def test_kiwoom_us_migration_revision_fits_and_follows_its_parent() -> None:
+    module = _load_kiwoom_us_migration()
+    assert module.revision == "20261129_hk5421_sleeve_kiwoom_us"
+    assert module.down_revision == "20261129_hk7302_krx_short"
+    assert len(module.revision) <= 32  # alembic_version.version_num
+
+
+def test_kiwoom_us_check_text_equals_the_model_and_only_adds_one_combination() -> None:
+    from app.models.strategy_sleeves import (
+        ACCOUNT_MARKET_SQL,
+        SLEEVE_ACCOUNT_MARKETS,
+    )
+
+    module = _load_kiwoom_us_migration()
+    assert module.ACCOUNT_MARKET_SQL == ACCOUNT_MARKET_SQL
+    assert module._PREVIOUS_ACCOUNT_MARKET_SQL == (
+        _load_kiwoom_migration().ACCOUNT_MARKET_SQL
+    )
+    assert SLEEVE_ACCOUNT_MARKETS[-1] == ("kiwoom_mock_us", "equity_us")
+    added = module.ACCOUNT_MARKET_SQL[len(module._PREVIOUS_ACCOUNT_MARKET_SQL) :]
+    assert added == " OR (account_mode = 'kiwoom_mock_us' AND market = 'equity_us')"
+
+
+def test_kiwoom_us_migration_is_additive_and_grants_no_write_beyond_insert() -> None:
+    sql = _render_kiwoom_us("upgrade")
+    upper = sql.upper()
+    assert "DROP TABLE" not in upper
+    assert "DROP COLUMN" not in upper
+    assert "CREATE TABLE" not in upper
+    for line in sql.splitlines():
+        if line.upper().startswith("ALTER TABLE"):
+            assert line.startswith("ALTER TABLE review.strategy_sleeves ")
+            assert "ck_strategy_sleeves_account_market" in line
+    grants = sql.split("DO $$ BEGIN IF EXISTS", 1)[1]
+    assert "GRANT SELECT, INSERT ON review.strategy_sleeves TO at_app" in grants
+    assert "DELETE" not in grants
+    assert "UPDATE" not in grants
+
+
+def test_kiwoom_us_downgrade_refuses_us_sleeves_before_changing_the_check() -> None:
+    sql = _render_kiwoom_us("downgrade")
+    assert "LOCK TABLE review.strategy_sleeves" in sql
+    assert "account_mode = 'kiwoom_mock_us'" in sql
+    assert sql.index("RAISE EXCEPTION") < sql.index("DROP CONSTRAINT")
+    restored = sql.split("ADD CONSTRAINT", 1)[1]
+    assert "kiwoom_mock_us" not in restored
+    assert "kiwoom_mock'" in restored
+
+
+def test_kiwoom_us_migration_passes_the_expand_contract_lint_for_its_task() -> None:
+    from scripts.ci import migration_expand_contract_lint as lint
+
+    source = KIWOOM_US_MIGRATION.read_text(encoding="utf-8")
+    assert lint.violations(source, "5421") == []

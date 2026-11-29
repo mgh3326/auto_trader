@@ -21,14 +21,15 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Final
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import Numeric, and_, cast, func, or_, select
+from sqlalchemy import Numeric, and_, cast, func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -48,6 +49,7 @@ logger = logging.getLogger(__name__)
 __all__ = (
     "ACCOUNT_MODE_KIWOOM_MOCK",
     "ACCOUNT_MODE_KIWOOM_MOCK_US",
+    "AccountLockUnavailable",
     "CLIENT_ORDER_ID_PREFIX",
     "CLIENT_ORDER_ID_PREFIX_US",
     "DuplicateOrderIntent",
@@ -63,6 +65,7 @@ __all__ = (
     "RESERVATION_ACCOUNT_SCOPE",
     "RESERVATION_ACCOUNT_SCOPE_US",
     "SendReservation",
+    "account_lock_key",
     "account_profile",
     "build_client_order_id",
     "build_us_client_order_id",
@@ -1288,6 +1291,24 @@ class SendReservation:
     side: str
 
 
+#: hk 5421: how long a place waits for another place on the same account.
+ACCOUNT_LOCK_TIMEOUT: Final = "30s"
+
+
+class AccountLockUnavailable(Exception):
+    """The shared-account lock was not acquired; nothing was sent."""
+
+    def __init__(self, cause_type: str) -> None:
+        super().__init__(f"kiwoom mock account lock unavailable: {cause_type}")
+        self.cause_type = cause_type
+
+
+def account_lock_key(account_mode: str) -> str:
+    """One advisory-lock key per mock account (unknown modes are refused)."""
+    account_profile(account_mode)
+    return f"review.kiwoom_mock_account:{account_mode}"
+
+
 class KiwoomMockPlaceRecorder:
     """Session-per-operation facade used by the place path.
 
@@ -1332,6 +1353,57 @@ class KiwoomMockPlaceRecorder:
                 side=reservation.side,
             )
 
+    @asynccontextmanager
+    async def account_exclusive(self) -> AsyncIterator[None]:
+        """Serialize the steps of a place that change the shared account (hk 5421).
+
+        Several strategies share one mock account, so its cash and holdings are
+        shared state. A confirmed place holds this lock from the account read
+        (preflight) through the reservation, the POST and the ledger row, so the
+        next place on the same account reads cash and holdings that already
+        include this order. Everything before it (attribution, the signal row)
+        runs unserialized.
+
+        A transaction-level advisory lock on its own session: it is released
+        when the session ends, also when the process dies. The wait is bounded
+        by ``lock_timeout``; not acquiring raises :class:`AccountLockUnavailable`
+        before anything is sent. Ending the session never raises: the order
+        may already be at the broker, and an error here must not hide that.
+        """
+        key = account_lock_key(self._account_mode)
+        async with self._session_factory() as db:
+            try:
+                await db.execute(
+                    text(f"SET LOCAL lock_timeout = '{ACCOUNT_LOCK_TIMEOUT}'")
+                )
+                await db.execute(
+                    text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+                    {"key": key},
+                )
+            except Exception as exc:  # noqa: BLE001 - no lock, no send
+                await _quiet_rollback(db)
+                raise AccountLockUnavailable(type(exc).__name__) from None
+            try:
+                yield
+            finally:
+                await _quiet_rollback(db)
+
+    async def load_shared_account_stakes(
+        self, *, symbol: str, exclude_rung_id: int | None
+    ) -> list[Any]:
+        """Every sleeve of this account measured in ``symbol`` (read only)."""
+        from app.services.strategy_sleeves.shared_account import load_symbol_stakes
+
+        market = account_profile(self._account_mode).instrument_type
+        async with self._session_factory() as db:
+            return await load_symbol_stakes(
+                db,
+                account_mode=self._account_mode,
+                market=market,
+                symbol=symbol,
+                exclude_rung_id=exclude_rung_id,
+            )
+
     async def existing_status(self, client_order_id: str) -> str | None:
         """Ledger status already recorded for this key (``None`` = no row)."""
         async with self._session_factory() as db:
@@ -1350,3 +1422,13 @@ class KiwoomMockPlaceRecorder:
                 account_mode=self._account_mode, **kwargs
             )
             return LedgerReceipt(row.id, row.status, row.client_order_id)
+
+
+async def _quiet_rollback(db: Any) -> None:
+    """End the lock transaction; a failure only means the lock is already gone."""
+    try:
+        await db.rollback()
+    except Exception as exc:  # noqa: BLE001 - must not mask the place outcome
+        logger.warning(
+            "kiwoom_mock account lock release failed: %s", type(exc).__name__
+        )

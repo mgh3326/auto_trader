@@ -2685,6 +2685,25 @@ def _sleeve_kiwoom_ddl() -> tuple[str, ...]:
 _DDL_STATEMENTS = _DDL_STATEMENTS + _sleeve_kiwoom_ddl()
 
 
+def _sleeve_kiwoom_us_ddl() -> tuple[str, ...]:
+    """hk 5421 CHECK DDL, read from the production migration (one source)."""
+    import importlib.util
+    from pathlib import Path
+
+    path = (
+        Path(__file__).resolve().parents[1]
+        / "alembic/versions/20261129_hk5421_sleeve_kiwoom_us.py"
+    )
+    spec = importlib.util.spec_from_file_location("hk5421_sleeve_migration", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.CHECK_DDL
+
+
+_DDL_STATEMENTS = _DDL_STATEMENTS + _sleeve_kiwoom_us_ddl()
+
+
 def _hk5441_upbit_gateway_ddl() -> tuple[str, ...]:
     """hk 5441 DDL, read from the production migration (one source).
 

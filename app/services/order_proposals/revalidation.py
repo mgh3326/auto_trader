@@ -672,6 +672,25 @@ _KIWOOM_MOCK_ACCOUNT_MODE = "kiwoom_mock"
 _KIWOOM_MOCK_US_ACCOUNT_MODE = "kiwoom_mock_us"
 
 
+def _kiwoom_sleeve_kwargs(group: Any, rung: Any) -> dict[str, Any]:
+    """hk 5421: the sleeve a Kiwoom mock rung is sent for, and the rung itself.
+
+    Only the Kiwoom mock adapters read these: the place path checks the
+    sleeve's exit quantity and budget on the shared account, excluding the
+    rung being sent from the sleeve's open orders. Every other account mode
+    gets nothing, so its submit call is unchanged.
+    """
+    if group.account_mode not in {
+        _KIWOOM_MOCK_ACCOUNT_MODE,
+        _KIWOOM_MOCK_US_ACCOUNT_MODE,
+    }:
+        return {}
+    sleeve_id = getattr(group, "sleeve_id", None)
+    if sleeve_id is None:
+        return {}
+    return {"sleeve_id": int(sleeve_id), "sleeve_rung_id": getattr(rung, "id", None)}
+
+
 def _kiwoom_mock_refusal(error_code: str, message: str) -> dict[str, Any]:
     """Pre-send refusal in the shape ``_classify_submit`` reads."""
     return {
@@ -806,6 +825,8 @@ async def _place_kiwoom_mock_proposal_order(
         rung=kwargs.get("rung"),
         correlation_id=kwargs.get("correlation_id"),
         pre_send_hook=kwargs.get("pre_send_hook"),
+        sleeve_id=kwargs.get("sleeve_id"),
+        sleeve_rung_id=kwargs.get("sleeve_rung_id"),
     )
     if dry_run:
         return _adapt_kiwoom_preview_response(response)
@@ -880,6 +901,8 @@ async def _place_kiwoom_mock_us_proposal_order(
         rung=kwargs.get("rung"),
         correlation_id=kwargs.get("correlation_id"),
         pre_send_hook=kwargs.get("pre_send_hook"),
+        sleeve_id=kwargs.get("sleeve_id"),
+        sleeve_rung_id=kwargs.get("sleeve_rung_id"),
     )
     if dry_run:
         return response
@@ -1881,6 +1904,7 @@ async def _revalidate_place_rung(
                         if parking_sell_ctx is not None
                         else {}
                     ),
+                    **_kiwoom_sleeve_kwargs(group, rung),
                 )
             )
     except Exception as exc:  # noqa: BLE001 - broker call; ambiguous, not a void

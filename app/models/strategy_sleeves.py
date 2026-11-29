@@ -42,6 +42,9 @@ SLEEVE_ACCOUNT_MARKETS: tuple[tuple[str, str], ...] = (
     # hk 5637 (3795 T1m-b): the Kiwoom mock account, KR only, mock only. It adds
     # one combination; no live combination or gate changes.
     ("kiwoom_mock", "equity_kr"),
+    # hk 5421: the Kiwoom US mock account, mock only, so several strategies can
+    # share it the way they share the KR one.
+    ("kiwoom_mock_us", "equity_us"),
 )
 SLEEVE_CURRENCY_BY_MARKET: dict[str, str] = {
     "equity_kr": "KRW",

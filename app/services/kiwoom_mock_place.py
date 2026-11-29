@@ -73,6 +73,7 @@ from app.services.kiwoom_mock_attribution import (
 from app.services.kiwoom_mock_order_ledger_service import (
     ACCOUNT_MODE_KIWOOM_MOCK,
     ACCOUNT_MODE_KIWOOM_MOCK_US,
+    AccountLockUnavailable,
     DuplicateOrderIntent,
     KiwoomMockPlaceRecorder,
     SendReservation,
@@ -725,6 +726,142 @@ async def record_place_outcome(
     }
 
 
+def _decimal_or_none(value: Any) -> Decimal | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        parsed = Decimal(str(value))
+    except (ArithmeticError, ValueError):
+        return None
+    return parsed if parsed.is_finite() else None
+
+
+def _sleeve_binding(sleeve_id: Any, rung_id: Any) -> Any:
+    """The sleeve an order is sent for; ``None`` for an unsleeved order."""
+    if sleeve_id is None:
+        return None
+    from app.services.strategy_sleeves.shared_account import SleeveBinding
+
+    return SleeveBinding(
+        sleeve_id=int(sleeve_id), rung_id=None if rung_id is None else int(rung_id)
+    )
+
+
+async def shared_account_verdict(
+    recorder: Any,
+    *,
+    symbol: str,
+    side: str,
+    quantity: Decimal,
+    order_notional: Decimal | None,
+    binding: Any,
+    broker_quantity: Decimal | None,
+) -> Any:
+    """hk 5421: exit quantity and sleeve budget on a shared mock account.
+
+    Reads the account's sleeves only when it matters (a sleeve order, or a sell
+    that might reach a sleeve's quantity). A read that fails refuses the order:
+    without it the split of the symbol between owners is unknown.
+    """
+    from app.services.strategy_sleeves.shared_account import (
+        SharedAccountRefusal,
+        SharedAccountVerdict,
+        decide_shared_account_order,
+        needs_stakes,
+    )
+
+    if not needs_stakes(side=side, binding=binding):
+        return SharedAccountVerdict(True)
+    try:
+        stakes = await recorder.load_shared_account_stakes(
+            symbol=symbol,
+            exclude_rung_id=None if binding is None else binding.rung_id,
+        )
+    except Exception as exc:  # noqa: BLE001 - unknown split: do not send
+        logger.warning(
+            "kiwoom_mock shared-account read failed: symbol=%s error=%s",
+            symbol,
+            type(exc).__name__,
+        )
+        return SharedAccountVerdict(
+            False,
+            SharedAccountRefusal.UNREADABLE,
+            {"error_class": type(exc).__name__},
+        )
+    return decide_shared_account_order(
+        side=side,
+        quantity=quantity,
+        order_notional=order_notional,
+        binding=binding,
+        stakes=stakes,
+        broker_quantity=broker_quantity,
+    )
+
+
+def shared_account_refused_response(
+    base: dict[str, Any], verdict: Any, *, not_sent: bool, label: str
+) -> dict[str, Any]:
+    """The shared account refused the order before any reservation or POST.
+
+    ``not_sent`` follows the other pre-POST refusals: only an identity this call
+    created may claim "not submitted"; a replayed one keeps the ambiguous shape.
+    """
+    code = verdict.refusal.value
+    response = {
+        **base,
+        "success": False,
+        "error": f"{label}_shared_account_refused: {code}",
+        "error_code": code,
+        "shared_account": dict(verdict.details),
+    }
+    if not_sent:
+        response["status"] = "not_submitted"
+        response["dispatch_started"] = False
+        response["reconcile_required"] = False
+        response["retry_allowed"] = False
+    return response
+
+
+async def _under_account_lock(
+    recorder: Any,
+    *,
+    base_response: dict[str, Any],
+    signal_recorder: Any | None,
+    attribution: KiwoomMockAttribution | None,
+    signal_created: bool,
+    label: str,
+    body: Callable[[], Awaitable[dict[str, Any]]],
+) -> dict[str, Any]:
+    """Run a confirmed place's account-changing steps under the account lock."""
+    from app.services.strategy_sleeves.shared_account import (
+        SharedAccountRefusal,
+        SharedAccountVerdict,
+    )
+
+    try:
+        async with recorder.account_exclusive():
+            return await body()
+    except AccountLockUnavailable as exc:
+        verdict = SharedAccountVerdict(
+            False,
+            SharedAccountRefusal.ACCOUNT_LOCK_UNAVAILABLE,
+            {"cause_type": exc.cause_type},
+        )
+        await mark_kiwoom_signal_not_sent(
+            signal_recorder,
+            attribution,
+            created=signal_created,
+            reason="shared_account_refused",
+            detail_patch={
+                "status": "not_submitted",
+                "error_code": verdict.refusal.value,
+            },
+        )
+        return shared_account_refused_response(
+            base_response, verdict, not_sent=signal_created, label=label
+        )
+
+
 async def _post_with_edge_hook(post: Any, edge_hook: Any) -> Any:
     """Run the order POST with the transport-edge pre-send hook published to the client."""
     token = PRE_DISPATCH_HOOK.set(edge_hook)
@@ -747,8 +884,16 @@ async def place_kiwoom_mock_order(
     correlation_id: str | None = None,
     pre_send_hook: Callable[[], Awaitable[None]] | None = None,
     deps: KiwoomMockPlaceDeps | None = None,
+    sleeve_id: int | None = None,
+    sleeve_rung_id: int | None = None,
 ) -> dict[str, Any]:
     """Place one KRX-only Kiwoom mock order (the single shared sequence).
+
+    hk 5421: a confirmed call runs everything from the preflight to the ledger
+    row under the account lock, and checks the shared account (exit quantity,
+    sleeve budget) right before the reservation. ``sleeve_id``/``sleeve_rung_id``
+    name the strategy sleeve the order is sent for (proposal path only); an
+    order without one is unsleeved.
 
     ``dry_run`` only previews: no config gate outcome is written, no
     attribution is required, and nothing reaches the reservation or the broker.
@@ -850,6 +995,57 @@ async def place_kiwoom_mock_order(
         signal_created = recorded_signal.created
         base_response["correlation_id"] = kiwoom_attribution.correlation_id
 
+    state: dict[str, Any] = {
+        "deps": deps,
+        "symbol_text": symbol_text,
+        "side": side,
+        "quantity_int": quantity_int,
+        "price_int": price_int,
+        "resolved_exchange": resolved_exchange,
+        "dry_run": dry_run,
+        "base_response": base_response,
+        "signal_recorder": signal_recorder,
+        "kiwoom_attribution": kiwoom_attribution,
+        "signal_created": signal_created,
+        "trading_day": trading_day,
+        "rung": rung,
+        "pre_send_hook": pre_send_hook,
+        "binding": _sleeve_binding(sleeve_id, sleeve_rung_id),
+    }
+    if dry_run:
+        return await _kr_after_signal(recorder=None, **state)
+    recorder = deps.place_recorder()
+    return await _under_account_lock(
+        recorder,
+        base_response=base_response,
+        signal_recorder=signal_recorder,
+        attribution=kiwoom_attribution,
+        signal_created=signal_created,
+        label=ACCOUNT_MODE_KIWOOM_MOCK,
+        body=lambda: _kr_after_signal(recorder=recorder, **state),
+    )
+
+
+async def _kr_after_signal(
+    *,
+    deps: KiwoomMockPlaceDeps,
+    recorder: Any | None,
+    symbol_text: str,
+    side: Any,
+    quantity_int: int,
+    price_int: int,
+    resolved_exchange: Any,
+    dry_run: bool,
+    base_response: dict[str, Any],
+    signal_recorder: Any | None,
+    kiwoom_attribution: KiwoomMockAttribution | None,
+    signal_created: bool,
+    trading_day: str,
+    rung: int | str | None,
+    pre_send_hook: Callable[[], Awaitable[None]] | None,
+    binding: Any,
+) -> dict[str, Any]:
+    """KR place from the preflight on; a confirmed call runs it under the lock."""
     # ONE request-scoped client shared across preflight + POST (ROB-893 v2).
     client = deps.new_client()
     account_client = deps.account_client_cls(client)
@@ -1002,6 +1198,14 @@ async def place_kiwoom_mock_order(
         pre_send_hook=pre_send_hook,
         post=_post,
         envelope=_kr_send_envelope(),
+        recorder=recorder,
+        binding=binding,
+        order_notional=Decimal(price_int) * quantity_int,
+        broker_quantity=(
+            _decimal_or_none(preflight.estimated_evidence.get("sellable_quantity"))
+            if side == "sell"
+            else None
+        ),
     )
 
 
@@ -1123,6 +1327,10 @@ async def _execute_reserved_send(
     pre_send_hook: Callable[[], Awaitable[None]] | None,
     post: Callable[[], Awaitable[dict[str, Any]]],
     envelope: _SendEnvelope,
+    recorder: Any,
+    binding: Any = None,
+    order_notional: Decimal | None = None,
+    broker_quantity: Decimal | None = None,
 ) -> dict[str, Any]:
     """Reserve the send key, POST once, then classify and record — both markets.
 
@@ -1134,7 +1342,33 @@ async def _execute_reserved_send(
     ``envelope`` (the response/finalize/classification rules).
     """
     base_response["client_order_id"] = client_order_id
-    recorder = deps.place_recorder()
+    # hk 5421: the shared-account check runs under the account lock the caller
+    # holds, right before the reservation, so no other place on this account
+    # can change the holdings or the open orders it reads.
+    verdict = await shared_account_verdict(
+        recorder,
+        symbol=symbol,
+        side=side,
+        quantity=Decimal(quantity),
+        order_notional=order_notional,
+        binding=binding,
+        broker_quantity=broker_quantity,
+    )
+    if not verdict.allowed:
+        response = shared_account_refused_response(
+            base_response, verdict, not_sent=not_sent_claimed, label=envelope.label
+        )
+        await mark_kiwoom_signal_not_sent(
+            signal_recorder,
+            attribution,
+            created=signal_created,
+            reason="shared_account_refused",
+            detail_patch={
+                "status": "not_submitted",
+                "error_code": response["error_code"],
+            },
+        )
+        return response
     try:
         reservation = await recorder.reserve(
             idempotency_key=client_order_id, symbol=symbol, side=side
@@ -1305,6 +1539,8 @@ async def place_kiwoom_mock_us_order(
     pre_send_hook: Callable[[], Awaitable[None]] | None = None,
     deps: KiwoomMockUsPlaceDeps | None = None,
     operation: str = US_PLACE_OPERATION,
+    sleeve_id: int | None = None,
+    sleeve_rung_id: int | None = None,
 ) -> dict[str, Any]:
     """Place one Kiwoom US mock order through the shared sequence.
 
@@ -1418,6 +1654,59 @@ async def place_kiwoom_mock_us_order(
         signal_created = recorded_signal.created
         base_response["correlation_id"] = attribution.correlation_id
 
+    state: dict[str, Any] = {
+        "deps": deps,
+        "symbol_text": symbol_text,
+        "side": side,
+        "quantity_int": quantity_int,
+        "price_value": price_value,
+        "trde_tp": trde_tp,
+        "order_type": order_type,
+        "dry_run": dry_run,
+        "base_response": base_response,
+        "signal_recorder": signal_recorder,
+        "attribution": attribution,
+        "signal_created": signal_created,
+        "trading_day": trading_day,
+        "rung": rung,
+        "pre_send_hook": pre_send_hook,
+        "binding": _sleeve_binding(sleeve_id, sleeve_rung_id),
+    }
+    if dry_run:
+        return await _us_after_signal(recorder=None, **state)
+    recorder = deps.place_recorder()
+    return await _under_account_lock(
+        recorder,
+        base_response=base_response,
+        signal_recorder=signal_recorder,
+        attribution=attribution,
+        signal_created=signal_created,
+        label=ACCOUNT_MODE_KIWOOM_MOCK_US,
+        body=lambda: _us_after_signal(recorder=recorder, **state),
+    )
+
+
+async def _us_after_signal(
+    *,
+    deps: KiwoomMockUsPlaceDeps,
+    recorder: Any | None,
+    symbol_text: str,
+    side: Any,
+    quantity_int: int,
+    price_value: Decimal | None,
+    trde_tp: str,
+    order_type: str,
+    dry_run: bool,
+    base_response: dict[str, Any],
+    signal_recorder: Any | None,
+    attribution: KiwoomMockAttribution | None,
+    signal_created: bool,
+    trading_day: str,
+    rung: int | str | None,
+    pre_send_hook: Callable[[], Awaitable[None]] | None,
+    binding: Any,
+) -> dict[str, Any]:
+    """US place from the client on; a confirmed call runs it under the lock."""
     try:
         client = deps.new_client()
         order_client = deps.order_client_cls(client)
@@ -1521,6 +1810,12 @@ async def place_kiwoom_mock_us_order(
         pre_send_hook=pre_send_hook,
         post=_post,
         envelope=_us_send_envelope(deps.finalize),
+        recorder=recorder,
+        binding=binding,
+        order_notional=None if price_value is None else price_value * quantity_int,
+        # The US mock surface has no account read (UsPlacePreflight): the
+        # sleeves' claims cannot be checked against a broker holding.
+        broker_quantity=None,
     )
 
 
