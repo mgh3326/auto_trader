@@ -10,6 +10,7 @@ import json
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qsl
 
 import httpx
 import pytest
@@ -130,10 +131,15 @@ async def test_a_run_gets_the_referer_once_then_posts_without_redirects() -> Non
         ("POST", DATA_URL),
     ]
     assert all(opt["follow_redirects"] is False for opt in http.options)
-    form = http.calls[1][2]["data"]
+    post_kwargs = http.calls[1][2]
+    assert "data" not in post_kwargs
+    form = parse_qsl(post_kwargs["content"])
     assert ("mktId", "STK") in form
     assert ("trdDd", "20261125") in form
-    assert http.calls[1][2]["headers"] == {"Referer": REFERER_URL}
+    assert http.calls[1][2]["headers"] == {
+        "Referer": REFERER_URL,
+        "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+    }
     assert http.exited is True
 
 
@@ -152,7 +158,7 @@ async def test_a_second_market_in_the_same_run_reuses_the_session() -> None:
 
     methods = [method for method, _, _ in http.calls]
     assert methods == ["GET", "POST", "POST"]  # the referer GET is not repeated
-    assert ("mktId", "KSQ") in http.calls[2][2]["data"]
+    assert ("mktId", "KSQ") in parse_qsl(http.calls[2][2]["content"])
 
 
 @pytest.mark.asyncio
