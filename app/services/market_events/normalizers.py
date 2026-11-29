@@ -214,10 +214,9 @@ def normalize_dart_disclosure_row(
     ``stock_code`` (unlisted issuer) resolves through the corp registry, and
     ``corp_code`` is never substituted for a symbol.
     """
-    from app.services.market_events.dart_helpers import (
-        _listed_stock_code,
-        dart_row_stock_code,
-        normalize_dart_corp_name,
+    from app.services.market_events.dart_helpers import dart_row_stock_code
+    from app.services.market_events.dart_symbol_resolution import (
+        resolve_dart_symbol_by_name,
     )
 
     rcept_no = (row.get("rcept_no") or row.get("rcp_no") or "").strip()
@@ -228,29 +227,9 @@ def normalize_dart_disclosure_row(
     symbol = stock_code if stock_code and KR_SHORT_CODE.fullmatch(stock_code) else None
     symbol_resolution_reason: str | None = None
     if not stock_code:
-        normalized_name = normalize_dart_corp_name(corp_name)
-        if not normalized_name:
-            symbol_resolution_reason = "no_registry_match"
-        elif corp_registry is None:
-            symbol_resolution_reason = "registry_unavailable"
-        else:
-            entries = corp_registry.get(normalized_name, [])
-            if not entries:
-                symbol_resolution_reason = "no_registry_match"
-            else:
-                listed: dict[str, str] = {}
-                for index, entry in enumerate(entries):
-                    listed_code = _listed_stock_code(entry.get("stock_code"))
-                    if listed_code:
-                        corp_code = entry.get("corp_code", "")
-                        identity = corp_code or f"row:{index}"
-                        listed[identity] = listed_code
-                if not listed:
-                    symbol_resolution_reason = "unlisted"
-                elif len(listed) > 1:
-                    symbol_resolution_reason = "ambiguous_corp_name"
-                else:
-                    symbol = next(iter(listed.values()))
+        symbol, symbol_resolution_reason = resolve_dart_symbol_by_name(
+            corp_name, corp_registry
+        )
 
     if not rcept_no or not rcept_dt:
         raise ValueError("dart row missing rcept_no or rcept_dt")

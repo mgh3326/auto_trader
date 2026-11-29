@@ -249,7 +249,12 @@ def test_dry_run_of_test_window_is_refused_without_look(capsys):
 
 # ---- import boundary ------------------------------------------------------------------
 
-ALLOWED_APP_IMPORTS = {"app.core.db", "app.services.market_events.session_calendar"}
+ALLOWED_APP_IMPORTS = {
+    "app.core.db",
+    "app.services.market_events.dart_helpers",
+    "app.services.market_events.session_calendar",
+    "app.services.market_events.dart_symbol_resolution",
+}
 
 
 def test_package_imports_only_the_read_only_database_and_calendar():

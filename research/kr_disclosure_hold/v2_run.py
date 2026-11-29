@@ -70,6 +70,7 @@ CODE_FILES = (
     "research/kr_disclosure_hold/v2_engine.py",
     "research/kr_disclosure_hold/v2_data.py",
     "research/kr_disclosure_hold/v2_run.py",
+    "app/services/market_events/dart_symbol_resolution.py",
     "app/services/market_events/session_calendar.py",
 )
 # The verdict section of the pre-registration is the evaluation contract.
@@ -410,6 +411,8 @@ def main(argv: list[str] | None = None) -> int:
         "generated_at": datetime.now(UTC).isoformat(),
         "row_counts": loaded.row_counts,
         "input_sha256": loaded.input_sha256,
+        "symbol_resolution": loaded.symbol_resolution_counts,
+        "receipt_symbol_resolution": loaded.receipt_symbol_resolution,
         "study": study,
     }
     out_path.parent.mkdir(parents=True, exist_ok=True)

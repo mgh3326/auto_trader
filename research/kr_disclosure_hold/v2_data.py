@@ -1,8 +1,8 @@
 """Read-only loading of the v2 study inputs (the only v2 module that touches the database).
 
 One ``REPEATABLE READ, READ ONLY`` transaction with a statement timeout; every statement
-passes ``assert_select`` (the v1 guard) before it is sent. The receipt and partition
-statements are the v1 ones, unchanged. Only the daily-bar statement is new.
+passes ``assert_select`` (the v1 guard) before it is sent. The v2 receipt query includes
+NULL-symbol Korean disclosures so the shared DART resolver can map them at read time.
 """
 
 from __future__ import annotations
@@ -14,11 +14,14 @@ from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from app.services.market_events.dart_symbol_resolution import (
+    RESOLUTION_REASONS,
+    resolve_dart_symbol_by_name,
+)
 from research.kr_disclosure_hold import v2_spec as spec
 from research.kr_disclosure_hold.data import (
     READ_ONLY_BEGIN,
     SQL_PARTITIONS,
-    SQL_RECEIPTS,
     STATEMENT_TIMEOUT,
     _Digest,
     assert_select,
@@ -34,6 +37,28 @@ __all__ = ["V2Loaded", "assemble_v2", "load_inputs_v2"]
 LOOKBACK_CALENDAR_DAYS = 60
 # Calendar days read after the window end; must give at least max(HORIZONS) sessions.
 LOOKAHEAD_CALENDAR_DAYS = 20
+
+SQL_RECEIPTS_V2 = """
+SELECT raw_payload_json ->> 'rcept_no' AS rcept_no,
+       source_event_id, symbol, event_date, published_at, published_precision,
+       first_received_at, title,
+       raw_payload_json ->> 'report_nm' AS report_nm,
+       raw_payload_json ->> 'rcept_dt' AS rcept_dt_text,
+       raw_payload_json ->> 'corp_name' AS corp_name,
+       raw_payload_json ->> 'corp_cls' AS corp_cls
+FROM market_events
+WHERE source = 'dart' AND category = 'disclosure' AND market = 'kr'
+  AND raw_payload_json ->> 'corp_cls' IN ('유', '코')
+  AND event_date >= :lo_date AND event_date <= :hi_date
+  AND (
+    title LIKE '%유상증자결정%' OR title LIKE '%전환사채권발행결정%'
+    OR title LIKE '%신주인수권부사채권발행결정%'
+    OR raw_payload_json ->> 'report_nm' LIKE '%유상증자결정%'
+    OR raw_payload_json ->> 'report_nm' LIKE '%전환사채권발행결정%'
+    OR raw_payload_json ->> 'report_nm' LIKE '%신주인수권부사채권발행결정%'
+  )
+ORDER BY event_date, source_event_id
+"""
 
 SQL_DAILY_BARS = """
 SELECT b.symbol,
@@ -70,6 +95,8 @@ class V2Loaded:
     study: V2Inputs
     row_counts: dict[str, int]
     input_sha256: dict[str, str]
+    receipt_symbol_resolution: list[dict[str, Any]]
+    symbol_resolution_counts: dict[str, Any]
 
 
 def _bar(row: tuple[Any, ...]) -> DailyBar:
@@ -93,6 +120,7 @@ def assemble_v2(
     receipt_rows: list[dict[str, Any]],
     partition_rows: list[tuple[date, str]],
     is_session: Callable[[str, date], bool],
+    corp_registry: dict[str, list[dict[str, str]]] | None = None,
     as_of: date | None = None,
 ) -> V2Loaded:
     """Build ``V2Inputs`` from fetched rows. Pure: rows come from ``load_inputs_v2``."""
@@ -106,10 +134,46 @@ def assemble_v2(
         bar = _bar(row)
         bars.setdefault(bar.session, {})[bar.symbol] = bar
     receipts: dict[str, list[Receipt]] = {}
+    resolution_rows: list[dict[str, Any]] = []
+    resolved_counts = {"stored": 0, "inferred_name_registry": 0}
+    unresolved_counts = dict.fromkeys(RESOLUTION_REASONS, 0)
     for row in receipt_rows:
         receipt = receipt_from_row(row)
+        if receipt is None:
+            continue
+        if row.get("corp_cls") not in {"유", "코"}:
+            continue
+        symbol = row.get("symbol")
+        basis: str | None = None
+        reason: str | None = None
+        if symbol:
+            basis = "stored"
+        else:
+            symbol, reason = resolve_dart_symbol_by_name(
+                row.get("corp_name"), corp_registry
+            )
+            if symbol:
+                basis = "inferred_name_registry"
+
+        if basis:
+            resolved_counts[basis] += 1
+        elif reason in unresolved_counts:
+            unresolved_counts[reason] += 1
+
+        resolution_rows.append(
+            {
+                "rcept_no": row.get("rcept_no") or row.get("source_event_id"),
+                "event_date": row["event_date"].isoformat(),
+                "symbol": symbol,
+                "basis": basis,
+                "reason": reason,
+            }
+        )
+        if not symbol:
+            continue
+        receipt = receipt_from_row({**row, "symbol_basis": basis})
         if receipt is not None:
-            receipts.setdefault(row["symbol"], []).append(receipt)
+            receipts.setdefault(symbol, []).append(receipt)
     collected = frozenset(d for d, status in partition_rows if status == "succeeded")
     study = V2Inputs(
         window_sessions=window_sessions,
@@ -118,7 +182,17 @@ def assemble_v2(
         receipts={symbol: list(items) for symbol, items in receipts.items()},
         collected_days=collected,
     )
-    return V2Loaded(study=study, row_counts={}, input_sha256={})
+    return V2Loaded(
+        study=study,
+        row_counts={},
+        input_sha256={},
+        receipt_symbol_resolution=resolution_rows,
+        symbol_resolution_counts={
+            "eligible_receipts": len(resolution_rows),
+            "resolved": resolved_counts,
+            "unresolved": unresolved_counts,
+        },
+    )
 
 
 async def load_inputs_v2(
@@ -155,7 +229,9 @@ async def load_inputs_v2(
 
         bar_rows = await fetch("bars", SQL_DAILY_BARS, {"lo": lo_utc, "hi": hi_utc})
         receipt_raw = await fetch(
-            "receipts", SQL_RECEIPTS, {"lo_date": lookback_start, "hi_date": end}
+            "receipts",
+            SQL_RECEIPTS_V2,
+            {"lo_date": lookback_start, "hi_date": end},
         )
         partition_rows = await fetch(
             "partitions",
@@ -165,6 +241,8 @@ async def load_inputs_v2(
         await session.rollback()
 
     names = (
+        "rcept_no",
+        "source_event_id",
         "symbol",
         "event_date",
         "published_at",
@@ -173,16 +251,32 @@ async def load_inputs_v2(
         "title",
         "report_nm",
         "rcept_dt_text",
+        "corp_name",
+        "corp_cls",
     )
     receipt_rows = [dict(zip(names, row, strict=True)) for row in receipt_raw]
+    from app.services.market_events.dart_helpers import fetch_dart_corp_registry
+
+    corp_registry = await fetch_dart_corp_registry()
     loaded = assemble_v2(
         window=window,
         bar_rows=bar_rows,
         receipt_rows=receipt_rows,
         partition_rows=[(d, s) for d, s in partition_rows],
         is_session=is_session,
+        corp_registry=corp_registry,
         as_of=as_of,
     )
+    for resolved in loaded.receipt_symbol_resolution:
+        digests["receipts"].add(
+            (
+                resolved["rcept_no"],
+                resolved["event_date"],
+                resolved["symbol"],
+                resolved["basis"],
+                resolved["reason"],
+            )
+        )
     return V2Loaded(
         study=loaded.study,
         row_counts={
@@ -191,4 +285,6 @@ async def load_inputs_v2(
             "partitions": len(partition_rows),
         },
         input_sha256={name: d.hexdigest() for name, d in digests.items()},
+        receipt_symbol_resolution=loaded.receipt_symbol_resolution,
+        symbol_resolution_counts=loaded.symbol_resolution_counts,
     )

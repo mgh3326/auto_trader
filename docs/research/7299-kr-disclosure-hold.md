@@ -1,11 +1,11 @@
 # KR disclosure-HOLD (hk 7299; daily-bar manifest v2 hk 7355)
 
-## Current version: v2 on daily bars (hk 7355)
+## Current version: v2 on daily bars (hk 7374)
 
-Status: manifest v6 pre-registered, draft, k = 0. No window has been read under v6.
-The registry's current manifest is v6 (`research/experiments/manifests/h-7299-kr-disclosure-hold-v2.json`
-— the file name keeps v2 — hash `89aa5103dceceb806869c8c320db823b35bfd882de22e380d302d4425459f116`,
-`version` 6). `previous_manifest_sha256` holds the v1 to v5 hashes. Pre-registration:
+Status: manifest v7 pre-registered, draft, k = 0. No window has been read under v7.
+The registry's current manifest is v7 (`research/experiments/manifests/h-7299-kr-disclosure-hold-v2.json`
+— the file name keeps v2 — hash `ed36ab5759122384e95f02ea2de53708f158595779874120dc5942bd0afbc295`,
+`version` 7). `previous_manifest_sha256` holds the v1 to v6 hashes. Pre-registration:
 `research/kr_disclosure_hold/PREREG_V2.md` (sha256 `29743066323b0d9537c3dcedf4cf2d4388bb3b223e546d0168cb57ad4a6e3824`).
 
 Version 4 answered review round 2 before any read: the design output has counts only (no returns,
@@ -15,6 +15,11 @@ outside the repository, and both code and contract pins filled and matching this
 the prior-exposure resolution (`hashes.exposure_resolution`, status `resolved`, a decision reference and a statement),
 validated before the reservation. Version 6 restricts the sealed read to the exact
 test window (lookback included) and pins the look ledger path in the manifest (`hashes.look_ledger`).
+Version 7 resolves NULL-symbol KR dilution receipts at read time with the shared hk 4591 exact-name
+resolver. It records `stored` or `inferred_name_registry` per receipt and counts unresolved receipts
+by the resolver's closed reasons. Only `corp_cls` `유` and `코` enter the v2 receipt set. The registry
+is fetched by the API container using its existing OpenDART configuration. No test look was taken;
+`k` remains 0.
 
 Version 3 answers review findings on PR 2764 before any read: the design run's reads are capped
 at 2026-06-30 and decisions whose exit reaches 2026-07-01 are purged; and the public filing instant
@@ -33,7 +38,7 @@ a decision is judged only where every hold-window session has a succeeded DART p
 |---|---|
 | `v2_spec.py` | every fixed v2 constant, mirrored by `PREREG_V2.md` (tests assert the literals) |
 | `v2_engine.py` | pure: candidates from D-1, hold states, fills, the three arms, metrics, verdict |
-| `v2_data.py` | the only v2 database code: one read-only transaction, the v1 SELECT guard, daily-bar SQL |
+| `v2_data.py` | the only v2 database code: one read-only transaction, daily bars, and KR receipts with read-time symbol resolution |
 | `v2_run.py` | CLI: manifest and registry agree, the pre-registration pin matches the file, test window needs a registered look, `--out` is absolute, outside the repository and write-once |
 
 Tests: `tests/research/kr_disclosure_hold/test_v2_engine.py` and `test_v2_guards.py` (synthetic only).
@@ -57,13 +62,13 @@ docker exec -e AT_CODE_SHA=<commit sha> <api-container> \
 ```
 
 The test window `2026-07-01..2026-11-27` is refused unless the registry holds a test look for the
-v5 manifest hash, both pins are filled and equal to this code, `--as-of` is after the last exit has
+current v7 manifest hash, both pins are filled and equal to this code, `--as-of` is after the last exit has
 settled, and a reservation is written to `--look-ledger`. Before the first test look, in one commit:
 
 1. Fill the pins in the manifest: `code_files_sha256` (print it with
    `python -c "from research.kr_disclosure_hold.v2_run import code_files_sha256 as f; print(f())"`)
    and `evaluation_contract_sha256` (the same with `evaluation_contract_sha256`). Fill `dataset_inputs_sha256`
-   from the first run's output. That is a manifest change: `version` 7, the v6 hash moved to
+   from the first run's output. That is a manifest change: `version` 8, the v7 hash moved to
    `previous_manifest_sha256`, the new hash set in the registry.
 2. Append `{seq, at, manifest_sha256, report, report_sha256}` to `test_looks` and set `k` to 1.
 3. Run `python3 scripts/ci/experiment_registry_lint.py`.
@@ -86,6 +91,24 @@ The look commit fills `hashes.look_ledger` with the same persistent path, which 
 The design output reports counts only (`judged: false`, no returns, no verdict). Only the exact registered test window is judged and reserves the look. A partial slice that
 overlaps `2026-07-01..2026-11-27` is refused before any read, dry runs included.
 
+### Design-window symbol-resolution coverage (v7)
+
+The parent v6 design run found 1,973 eligible dilution receipts, all with a NULL stored symbol.
+This worktree has no Pi API container and the deployment contract provides no SSH, tunnel, or
+deployment-key route to Pi, so the v7 database-backed design run has not been performed here.
+The reader's output contains the exact counts; populate this table from that read-only run before
+using the v7 study output as a coverage report.
+
+| Basis / unresolved reason | Count in v7 design window |
+|---|---:|
+| Eligible KR receipts (`corp_cls` `유` or `코`) | 1,973 (parent v6 baseline) |
+| Resolved: `stored` | pending Pi design run |
+| Resolved: `inferred_name_registry` | pending Pi design run |
+| Unresolved: `no_registry_match` | pending Pi design run |
+| Unresolved: `unlisted` | pending Pi design run |
+| Unresolved: `ambiguous_corp_name` | pending Pi design run |
+| Unresolved: `registry_unavailable` | pending Pi design run |
+
 Before that look, settle the open exposure point in `PREREG_V2.md` (the 2026-10-01..11-27 part of the
 test window: whether other hypotheses read it). The report carries the two lint markers, the manifest hash
 and the test-look marker, and is frozen.
@@ -104,6 +127,9 @@ and the test-look marker, and is frozen.
 - **Classification by report name.** Dilution kinds are matched by report-name prefix, as in v1. The
   structured hk 6582 fields were not checked for these rows; the brief's "structured field where present"
   path is not used.
+- **Read-time symbol resolution.** Name lookup is exact after whitespace normalization against the
+  current OpenDART corpCode registry. An issuer name change after the event can miss; that receipt is
+  counted as `no_registry_match`. No fuzzy matching or corp-code-as-symbol fallback is used.
 - **Daily fills are a bracket, not a fill model.** Entry at the D open, exit at a close. No slippage model.
   The verdict is at 40 bp only.
 - **Overlapping holdings.** Horizon 4 trades are grouped by entry session in the equity curve.

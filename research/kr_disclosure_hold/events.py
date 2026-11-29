@@ -54,6 +54,7 @@ class Receipt:
     precision: str  # "second" | "minute" | "date"
     first_received_at: datetime | None  # aware UTC, our first ingest of the row
     source: str  # "published_at" | "dart_receipt_time" | "date_only"
+    symbol_basis: str | None = None  # v2: "stored" | "inferred_name_registry"
 
 
 def receipt_from_row(row: Mapping[str, Any]) -> Receipt | None:
@@ -71,6 +72,7 @@ def receipt_from_row(row: Mapping[str, Any]) -> Receipt | None:
     precision = row.get("published_precision")
     first = row.get("first_received_at")
     first_utc = _aware_utc(first) if first is not None else None
+    symbol_basis = row.get("symbol_basis")
     if published_at is not None and precision in ("minute", "second"):
         return Receipt(
             kind,
@@ -79,6 +81,7 @@ def receipt_from_row(row: Mapping[str, Any]) -> Receipt | None:
             precision,
             first_utc,
             "published_at",
+            symbol_basis,
         )
     match = _HHMM.search(str(row.get("rcept_dt_text") or ""))
     if match is not None:
@@ -92,8 +95,11 @@ def receipt_from_row(row: Mapping[str, Any]) -> Receipt | None:
             "minute",
             first_utc,
             "dart_receipt_time",
+            symbol_basis,
         )
-    return Receipt(kind, event_date, None, "date", first_utc, "date_only")
+    return Receipt(
+        kind, event_date, None, "date", first_utc, "date_only", symbol_basis
+    )
 
 
 def _single_state(receipt: Receipt, decision_at: datetime, decision_day: date) -> str:
