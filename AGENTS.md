@@ -177,6 +177,13 @@ staleness 비교가 영원히 거짓이라 복구 스캔에서 보이지 않는�
    최초 계좌 검증과 ACK 및 주문 식별자가 일치하는 조회를 근거로 취소한다. 취소 전에
    체결되면 증거로 기록하고 동일 상한에 반영한다. 영속 claim 없이 송신하지 않으며 불명확한
    주문·취소는 조회만 한다.
+   hk 7422의 운영자 결정(`decision/2026-11-30/at-p6-us-daymarket`)은 수동 KIS US 주간거래
+   P6 러너(`scripts/kis_us_daymarket_pilot.py`)만 2026-12-31 KST까지 허용한다.
+   `KIS_US_DAYMARKET_PILOT_ENABLED`의 정확한 `"true"`와 실행별 `--confirm`이 필요하다.
+   NVDA·SPLG 지정가 1주(주당 300 USD 이하), KST 일 10주문, 수수료 포함 일 실현손실 100 USD를
+   잠금 상수로 둔다. Toss dayMarket 창과 KST 10:00–17:30의 교집합 안에서만 주문하고 미체결은
+   창 종료 전 취소한다. 송신 전 append-only claim을 커밋하며 결과 불명 주문은 재송신하지 않는다.
+   기존 손실매도 가드·live 원장 writer·KIS live 호스트는 바뀌지 않는다.
 5. **레저 쓰기는 서비스 레이어 경유만**: `alpaca_paper_order_ledger`,
    `binance_demo_order_ledger`, `kis_live_order_ledger`, `live_order_ledger`,
    `toss_live_order_ledger` 등 주문 레저에 직접 SQL INSERT/UPDATE/DELETE 금지.

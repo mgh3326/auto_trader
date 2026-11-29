@@ -1,0 +1,233 @@
+"""Durable admission rules, loss accounting, session window and locked limits."""
+
+from datetime import date, datetime, timedelta
+from decimal import Decimal
+
+import pytest
+
+from app.services.brokers.toss.market_calendar import (
+    TossMarketCalendar,
+    TossSessionWindow,
+    TossUsMarketDay,
+)
+from app.services.kis_us_daymarket_pilot import limits
+from app.services.kis_us_daymarket_pilot.journal import PilotJournalBlocked
+from app.services.kis_us_daymarket_pilot.limits import (
+    DAILY_ORDER_LIMIT,
+    assert_limits_locked,
+    reserve_leg_cost,
+)
+from app.services.kis_us_daymarket_pilot.session import KST, window_for
+
+from .fakes import ACCOUNT_REF, memory_journal
+
+NOW = datetime(2026, 11, 30, 11, 0, tzinfo=KST)
+BUY = {
+    "account_ref": ACCOUNT_REF,
+    "symbol": "NVDA",
+    "exchange": "NASD",
+    "side": "buy",
+    "price": "181.15",
+    "quantity": 1,
+    "entry_signal_id": None,
+    "entry_price": None,
+}
+
+
+def _sell(entry: str, entry_price: str, price: str) -> dict:
+    return BUY | {
+        "side": "sell",
+        "price": price,
+        "entry_signal_id": entry,
+        "entry_price": entry_price,
+    }
+
+
+async def _round_trip(journal, n: int, buy: str, sell: str, at: datetime) -> None:
+    entry = f"b{n}"
+    await journal.claim(entry, at, BUY | {"price": buy})
+    await journal.append(entry, "ack", at, {"order_no": f"1{n}"})
+    await journal.append(entry, "filled", at, {"fill_price": buy})
+    exit_ = f"s{n}"
+    await journal.claim(exit_, at, _sell(entry, buy, sell))
+    await journal.append(exit_, "ack", at, {"order_no": f"2{n}"})
+    await journal.append(exit_, "filled", at, {"fill_price": sell})
+
+
+@pytest.mark.asyncio
+async def test_pending_or_unresolved_order_blocks_every_new_claim():
+    journal, _ = memory_journal()
+    await journal.claim("b1", NOW, BUY)
+    await journal.append("b1", "unresolved", NOW, {"reason": "send_outcome_unknown"})
+    snapshot = await journal.snapshot(NOW)
+    assert snapshot.unresolved == ("b1",)
+    with pytest.raises(PilotJournalBlocked, match="pending"):
+        await journal.claim("b2", NOW, BUY)
+    with pytest.raises(PilotJournalBlocked, match="already claimed"):
+        await journal.claim("b1", NOW, BUY)
+
+
+@pytest.mark.asyncio
+async def test_kill_blocks_and_is_idempotent():
+    journal, storage = memory_journal()
+    await journal.kill(NOW)
+    await journal.kill(NOW)
+    assert [e.kind for e in storage.rows] == ["kill"]
+    with pytest.raises(PilotJournalBlocked, match="killed"):
+        await journal.claim("b1", NOW, BUY)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("change", "error"),
+    [
+        ({"symbol": "AAPL"}, ValueError),
+        ({"quantity": 2}, ValueError),
+        ({"price": "300.01"}, ValueError),
+        ({"price": 181.15}, ValueError),
+        ({"account_ref": "short"}, ValueError),
+        ({"exchange": "SEHK"}, ValueError),
+    ],
+)
+async def test_claim_shape_is_locked(change, error):
+    journal, _ = memory_journal()
+    with pytest.raises(error):
+        await journal.claim("b1", NOW, BUY | change)
+
+
+@pytest.mark.asyncio
+async def test_sell_must_match_the_open_entry_and_buy_waits_for_exit():
+    journal, _ = memory_journal()
+    await journal.claim("b1", NOW, BUY)
+    await journal.append("b1", "ack", NOW, {"order_no": "1"})
+    await journal.append("b1", "filled", NOW, {"fill_price": "181.15"})
+    snapshot = await journal.snapshot(NOW)
+    assert snapshot.open_position.signal_id == "b1"
+    with pytest.raises(PilotJournalBlocked, match="open position"):
+        await journal.claim("b2", NOW, BUY)
+    with pytest.raises(PilotJournalBlocked, match="open filled"):
+        await journal.claim("s1", NOW, _sell("other", "181.15", "182"))
+    await journal.claim("s1", NOW, _sell("b1", "181.15", "182"))
+
+
+@pytest.mark.asyncio
+async def test_fill_requires_ack_and_respects_the_limit():
+    journal, _ = memory_journal()
+    await journal.claim("b1", NOW, BUY)
+    with pytest.raises(PilotJournalBlocked, match="confirmed order"):
+        await journal.append("b1", "filled", NOW, {"fill_price": "181"})
+    await journal.append("b1", "ack", NOW, {"order_no": "1"})
+    with pytest.raises(ValueError, match="contradicts"):
+        await journal.append("b1", "filled", NOW, {"fill_price": "181.16"})
+    with pytest.raises(PilotJournalBlocked, match="identity changed"):
+        await journal.append("b1", "ack", NOW, {"order_no": "2"})
+    await journal.append("b1", "cancel_claim", NOW, {"order_no": "1"})
+    with pytest.raises(PilotJournalBlocked):
+        await journal.append("b1", "cancel_claim", NOW, {"order_no": "1"})
+
+
+@pytest.mark.asyncio
+async def test_daily_order_limit_keeps_an_exit_slot():
+    journal, _ = memory_journal()
+    for n in range(4):
+        await _round_trip(journal, n, "100", "101", NOW)
+    snapshot = await journal.snapshot(NOW)
+    assert snapshot.orders_today == 8
+    await journal.claim("b9", NOW, BUY | {"price": "100"})
+    await journal.append("b9", "rejected", NOW, {})
+    snapshot = await journal.snapshot(NOW)
+    assert snapshot.orders_today == DAILY_ORDER_LIMIT - 1
+    with pytest.raises(PilotJournalBlocked, match="exit slot"):
+        await journal.claim("b10", NOW, BUY | {"price": "100"})
+    tomorrow = NOW + timedelta(days=1)
+    assert (await journal.snapshot(tomorrow)).orders_today == 0
+
+
+@pytest.mark.asyncio
+async def test_daily_loss_limit_counts_costs_and_projects_the_next_round():
+    journal, _ = memory_journal()
+    await _round_trip(journal, 1, "290", "192", NOW)
+    snapshot = await journal.snapshot(NOW)
+    # gross -98, costs 0.74 + 0.51
+    assert snapshot.net_realized_today == Decimal("-99.25")
+    assert not snapshot.daily_loss_limit_reached
+    with pytest.raises(PilotJournalBlocked, match="could breach"):
+        await journal.claim("b2", NOW, BUY | {"price": "290"})
+
+
+@pytest.mark.asyncio
+async def test_daily_loss_limit_reached_blocks_new_claims():
+    journal, _ = memory_journal()
+    await _round_trip(journal, 1, "290", "191", NOW)
+    assert (await journal.snapshot(NOW)).daily_loss_limit_reached
+    with pytest.raises(PilotJournalBlocked, match="daily loss"):
+        await journal.claim("b2", NOW, BUY | {"price": "1"})
+
+
+@pytest.mark.asyncio
+async def test_pilot_period_end_and_account_binding():
+    journal, _ = memory_journal()
+    with pytest.raises(PilotJournalBlocked, match="ended"):
+        await journal.claim("b1", datetime(2027, 1, 1, 11, tzinfo=KST), BUY)
+    await journal.claim("b1", NOW, BUY)
+    await journal.append("b1", "rejected", NOW, {})
+    with pytest.raises(PilotJournalBlocked, match="binding"):
+        await journal.claim("b2", NOW, BUY | {"account_ref": "b" * 64})
+
+
+def test_leg_cost_reservation_is_conservative():
+    buy = reserve_leg_cost(side="buy", fill_price=Decimal("181.15"))
+    sell = reserve_leg_cost(side="sell", fill_price=Decimal("181.15"))
+    assert buy.reserved == Decimal("0.47")  # ceil(0.452875)=0.46 + tick
+    assert sell.reserved == Decimal("0.49")  # 0.46 + 0.02 + tick
+    reported = reserve_leg_cost(
+        side="buy", fill_price=Decimal("181.15"), broker_fee=Decimal("0.90")
+    )
+    assert reported.loss_gate_cost == Decimal("0.90")
+
+
+def test_limits_are_locked(monkeypatch):
+    assert_limits_locked()
+    monkeypatch.setattr(limits, "DAILY_ORDER_LIMIT", 11)
+    with pytest.raises(RuntimeError):
+        limits.assert_limits_locked()
+
+
+def _calendar(start: datetime, end: datetime) -> TossMarketCalendar:
+    day = TossUsMarketDay(
+        date=date(2026, 11, 30),
+        day_market=TossSessionWindow(start=start, end=end),
+        pre_market=None,
+        regular_market=None,
+        after_market=None,
+    )
+    return TossMarketCalendar(market="us", days=(day,))
+
+
+def test_window_is_the_toss_day_market_inside_the_hard_bound():
+    calendar = _calendar(
+        datetime(2026, 11, 30, 9, 0, tzinfo=KST),
+        datetime(2026, 11, 30, 18, 0, tzinfo=KST),
+    )
+    window = window_for(calendar, date(2026, 11, 30))
+    assert window.opens == datetime(2026, 11, 30, 10, 0, tzinfo=KST)
+    assert window.closes == datetime(2026, 11, 30, 17, 30, tzinfo=KST)
+    assert window.new_order_cutoff == datetime(2026, 11, 30, 17, 15, tzinfo=KST)
+    assert window.cancel_cutoff == datetime(2026, 11, 30, 17, 25, tzinfo=KST)
+    narrow = window_for(
+        _calendar(
+            datetime(2026, 11, 30, 11, 0, tzinfo=KST),
+            datetime(2026, 11, 30, 16, 0, tzinfo=KST),
+        ),
+        date(2026, 11, 30),
+    )
+    assert (narrow.opens.hour, narrow.closes.hour) == (11, 16)
+
+
+def test_no_window_without_calendar_or_on_a_closed_day():
+    assert window_for(None, date(2026, 11, 30)) is None
+    calendar = _calendar(
+        datetime(2026, 11, 30, 18, 0, tzinfo=KST),
+        datetime(2026, 11, 30, 20, 0, tzinfo=KST),
+    )
+    assert window_for(calendar, date(2026, 11, 30)) is None

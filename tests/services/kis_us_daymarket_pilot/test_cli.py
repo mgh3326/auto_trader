@@ -1,0 +1,48 @@
+"""CLI argument surface and exit codes of scripts/kis_us_daymarket_pilot.py."""
+
+import json
+
+import pytest
+
+from scripts import kis_us_daymarket_pilot as cli
+
+
+def test_run_once_requires_a_locked_symbol():
+    assert cli.parse_args(["run-once", "--symbol", "SPLG"]).confirm is False
+    assert cli.parse_args(["run-once", "--symbol", "NVDA", "--confirm"]).confirm
+    with pytest.raises(SystemExit):
+        cli.parse_args(["run-once", "--symbol", "AAPL"])
+
+
+def test_no_flag_raises_a_limit():
+    for name in ("--quantity", "--max-orders", "--price-cap", "--loss-limit"):
+        with pytest.raises(SystemExit):
+            cli.parse_args(["run-once", "--symbol", "NVDA", name, "2"])
+
+
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [
+        ("round_complete", 0),
+        ("unresolved_send", 2),
+        ("position_carried", 2),
+        ("new_order_blocked", 0),
+    ],
+)
+def test_exit_codes(monkeypatch, capsys, status, code):
+    async def fake_execute(args):
+        return {"status": status}
+
+    monkeypatch.setattr(cli, "execute", fake_execute)
+    assert cli.main(["status"]) == code
+    assert json.loads(capsys.readouterr().out)["status"] == status
+
+
+def test_errors_are_reported_by_type_only(monkeypatch, capsys):
+    async def boom(args):
+        raise PermissionError("secret detail")
+
+    monkeypatch.setattr(cli, "execute", boom)
+    assert cli.main(["kill"]) == 2
+    out = capsys.readouterr().out
+    assert "secret" not in out and "PermissionError" in out
