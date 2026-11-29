@@ -235,6 +235,7 @@ def build(
     account_rows: list[builder.AccountRow] | None = None,
     candidate_sources: builder.CandidateSources | None = None,
     closed_at: datetime = CLOSED_AT,
+    dart_partitions: dict[date, str] | None = None,
 ) -> dict:
     rows = candidate_sources or sources(account_rows)
     selection = builder.select_candidates(
@@ -250,6 +251,7 @@ def build(
         inputs=data,
         accounts=rows.accounts,
         bindings=BINDINGS,
+        dart_partitions=dart_partitions,
     )
 
 

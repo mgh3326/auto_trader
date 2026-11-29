@@ -26,6 +26,7 @@ from app.services.daily_plan.vocabulary import (
     ALLOCATION_SCHEMA_VERSION,
     BUDGET_POLICIES,
     INPUT_UNKNOWN_REASONS,
+    LIST_INPUT_EMPTY_STATES,
     LIST_INPUTS,
     NEWS_DIRECTIONS,
     PARKING_PRECONDITION,
@@ -286,6 +287,12 @@ def _items_input(record: Any, window: _Window) -> dict[str, Any]:
     items = record.get("items")
     if not isinstance(items, list):
         return result(_unknown("input_invalid"))
+    if record.get("state") in LIST_INPUT_EMPTY_STATES:
+        # A collector-proven empty list is a known net of zero: neither positive
+        # nor negative, so it scores as neutral rather than dropping out (hk 7434).
+        if items:
+            return result(_unknown("input_invalid"))
+        return result(_present(_ZERO))
     for item in items:
         if not isinstance(item, Mapping):
             excluded["input_invalid"] += 1

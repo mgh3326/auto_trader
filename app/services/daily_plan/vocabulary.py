@@ -89,6 +89,10 @@ ALLOCATION_SCHEMA_VERSION = "daily-plan-allocation/v1"
 RANKING_A_INPUTS = ("dist_to_support_pct", "rsi_14", "daily_turnover", "pbr")
 RANKING_B_ADDED_INPUTS = ("foreign_net", "news", "disclosures")
 LIST_INPUTS = ("news", "disclosures")
+# A list input whose empty list is proven, not missing (hk 7434): the bundle
+# writes {"items": [], "state": "none_confirmed"} and the comparison scores it
+# as neither positive nor negative.
+LIST_INPUT_EMPTY_STATES = ("none_confirmed",)
 NEWS_DIRECTIONS = ("positive", "neutral", "negative")
 INPUT_UNKNOWN_REASONS = (
     "input_missing",
