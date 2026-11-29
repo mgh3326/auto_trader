@@ -98,6 +98,7 @@ from app.services.brokers.kis.send_outcome import (
     OrderSendOutcomeTracker,
 )
 from app.services.crypto_trade_cooldown_service import CryptoTradeCooldownService
+from app.services.kis_live_p2_dispatch import has_pilot_dispatch
 from app.services.kis_mock_attribution import (
     KisMockAttribution,
     MissingAttribution,
@@ -1520,9 +1521,14 @@ async def _execute_and_record(
                 ),
             )
         execution_result = await _send_to_broker()
-        if send_outcome is not None:
-            # A transport response crossed the send boundary. Until the mock
-            # result normalizer proves accepted/rejected, the outcome is unknown.
+        if send_outcome is not None and not (
+            not is_mock
+            and market_type == "equity_kr"
+            and has_pilot_dispatch()
+            and send_outcome.disposition is OrderSendDisposition.ACCEPTED
+        ):
+            # Other outcomes still require result normalization. The verified
+            # P2 ACK retains its transport proof through the separate 5xx guard.
             send_outcome.mark_unknown()
     except PreSendFreshnessError as fresh_exc:
         if metric_market is not None and any(

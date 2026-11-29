@@ -165,8 +165,15 @@ class TestResolveMarketType:
         assert symbol == "KRW-BTC"
 
     def test_explicit_crypto_rejects_invalid_prefix(self):
+        # hk 7418: bare base symbols resolve via to_upbit_symbol; only dashed
+        # non-Upbit shapes still fail prefix validation.
         with pytest.raises(ValueError, match="KRW-/USDT- prefix"):
-            shared.resolve_market_type("BTC", "crypto")
+            shared.resolve_market_type("FOO-BAR", "crypto")
+
+    def test_explicit_crypto_bare_symbol_resolves_to_krw_market(self):
+        market_type, symbol = shared.resolve_market_type("sahara", "crypto")
+        assert market_type == "crypto"
+        assert symbol == "KRW-SAHARA"
 
     def test_explicit_equity_kr_validates_digits(self):
         market_type, symbol = shared.resolve_market_type("005930", "kr")

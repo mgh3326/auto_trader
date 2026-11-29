@@ -1,0 +1,7 @@
+description: Manual P2 NXT pilot preview. Unregistered and scheduleless.
+params:
+  - SESSION: nxt_pre
+  - SYMBOL: '005930'
+steps:
+  - name: preview-pilot
+    command: uv run python -m scripts.kis_live_p2_nxt run-once --session "${SESSION}" --symbol "${SYMBOL}"

@@ -51,6 +51,28 @@ def test_invest_keywords_recorded() -> None:
 
 
 @pytest.mark.unit
+def test_crypto_symbol_does_not_match_inside_another_word() -> None:
+    """'eth' inside 'Tether' is not an ETH mention (real case, 2026-11-29 cross-check)."""
+    hints = build_relevance_hints(
+        symbol="ETH",
+        market="crypto",
+        title=(
+            "Tether adds $10 million in Bitdeer stock after holding through an 87% drop"
+        ),
+    )
+    assert hints is None
+
+
+@pytest.mark.unit
+def test_crypto_symbol_matches_as_a_whole_word() -> None:
+    hints = build_relevance_hints(
+        symbol="ETH", market="crypto", title="Ether ETH rebounds after ETF inflows"
+    )
+    assert hints is not None
+    assert hints["alias_match"] == ["ETH"]
+
+
+@pytest.mark.unit
 def test_blacklist_api_is_gone() -> None:
     """하드코딩 노이즈 분기 폐기 — 사례 후행적 분기 재도입 방지 가드."""
     import app.services.symbol_news_relevance as mod

@@ -1,0 +1,54 @@
+{
+  "_sources": {
+    "daytime_order": "https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/overseas_stock/daytime_order/chk_daytime_order.py (COLUMN_MAPPING KRX_FWDG_ORD_ORGNO, ODNO, ORD_TMD)",
+    "daytime_order_rvsecncl": "https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/overseas_stock/daytime_order_rvsecncl/chk_daytime_order_rvsecncl.py",
+    "inquire_asking_price": "https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/overseas_stock/inquire_asking_price/chk_inquire_asking_price.py (EXCD BAQ/BAY/BAA day-market, pbid1/pask1/vbid1/vask1)",
+    "inquire_ccnl": "https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/overseas_stock/inquire_ccnl/inquire_ccnl.py",
+    "_note": "Doc-shaped synthetic values; field names follow the samples, values are not live captures."
+  },
+  "order_accepted": {
+    "rt_cd": "0",
+    "msg_cd": "APBK0013",
+    "msg1": "주문 전송 완료 되었습니다.",
+    "output": {"KRX_FWDG_ORD_ORGNO": "01790", "ODNO": "0000004336", "ORD_TMD": "103512"}
+  },
+  "order_rejected": {
+    "rt_cd": "1",
+    "msg_cd": "APBK1680",
+    "msg1": "주문가능금액을 초과 하였습니다.",
+    "output": {}
+  },
+  "cancel_accepted": {
+    "rt_cd": "0",
+    "msg_cd": "APBK0013",
+    "msg1": "주문 전송 완료 되었습니다.",
+    "output": {"KRX_FWDG_ORD_ORGNO": "01790", "ODNO": "0000004337", "ORD_TMD": "171510"}
+  },
+  "asking_price": {
+    "rt_cd": "0",
+    "msg_cd": "MCA00000",
+    "msg1": "정상처리 되었습니다.",
+    "output1": {
+      "rsym": "DBAQNVDA", "zdiv": "4", "curr": "USD", "base": "180.0000",
+      "open": "181.0000", "high": "182.5000", "low": "180.5000", "last": "181.2000",
+      "dymd": "20261130", "dhms": "103000", "bvol": "1200", "avol": "900"
+    },
+    "output2": {
+      "pbid1": "181.1500", "pask1": "181.2500", "vbid1": "300", "vask1": "250"
+    }
+  },
+  "ccnl_row_filled_buy": {
+    "ord_dt": "20261130", "ord_gno_brno": "01790", "odno": "0000004336",
+    "orgn_odno": "", "sll_buy_dvsn_cd": "02", "sll_buy_dvsn_cd_name": "매수",
+    "pdno": "NVDA", "prdt_name": "엔비디아", "ft_ord_qty": "1", "ft_ord_unpr3": "181.15000000",
+    "ft_ccld_qty": "1", "ft_ccld_unpr3": "181.15000000", "ft_ccld_amt3": "181.15",
+    "nccs_qty": "0", "prcs_stat_name": "완료", "ovrs_excg_cd": "NASD", "ord_tmd": "103512"
+  },
+  "ccnl_row_open_buy": {
+    "ord_dt": "20261130", "ord_gno_brno": "01790", "odno": "0000004336",
+    "orgn_odno": "", "sll_buy_dvsn_cd": "02", "sll_buy_dvsn_cd_name": "매수",
+    "pdno": "NVDA", "prdt_name": "엔비디아", "ft_ord_qty": "1", "ft_ord_unpr3": "181.15000000",
+    "ft_ccld_qty": "0", "ft_ccld_unpr3": "0", "ft_ccld_amt3": "0",
+    "nccs_qty": "1", "prcs_stat_name": "", "ovrs_excg_cd": "NASD", "ord_tmd": "103512"
+  }
+}
