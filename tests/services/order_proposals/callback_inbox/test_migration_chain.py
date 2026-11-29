@@ -263,6 +263,11 @@ async def scratch_database() -> AsyncIterator[str]:
                         text(f'CREATE SCHEMA IF NOT EXISTS "{schema}"')
                     )
                 await connection.run_sync(Base.metadata.create_all)
+                # The new alert ORM tables belong to a later migration boundary.
+                await connection.execute(
+                    text("DROP TABLE research.tradingview_alert_duplicates")
+                )
+                await connection.execute(text("DROP TABLE research.tradingview_alerts"))
                 # hk 6784 fee fields are post-parent columns materialized by
                 # current metadata; let the migration add them during replay.
                 await connection.execute(

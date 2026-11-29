@@ -1,6 +1,7 @@
 """Authentication middleware for protecting web routes."""
 
 import hmac
+import json
 from contextlib import AbstractAsyncContextManager
 from typing import ClassVar, cast
 
@@ -67,6 +68,8 @@ class AuthMiddleware:
     RESEARCH_MINUTES_INGEST_PATH_PREFIX: ClassVar[str] = (
         "/trading/api/research-minutes/"
     )
+    TRADINGVIEW_ALERT_INGEST_PATH: ClassVar[str] = "/trading/api/tradingview/alerts"
+    TRADINGVIEW_ALERT_MAX_BODY_BYTES: ClassVar[int] = 4096
     TELEGRAM_CALLBACK_PATH_PREFIX: ClassVar[str] = "/trading/api/telegram/"
     LEGACY_DEPRECATED_PREFIXES: ClassVar[tuple[str, ...]] = LEGACY_PREFIXES
 
@@ -95,6 +98,93 @@ class AuthMiddleware:
         # reaches the real one (hk 6343 review). ``scope["path"]`` is what the
         # router matches.
         path = scope.get("path") or request.url.path
+
+        # TradingView sends a JSON body and cannot attach a custom auth header.
+        # Authenticate the bounded body here, before FastAPI dependencies (and
+        # therefore before a database session) are entered.
+        if path == self.TRADINGVIEW_ALERT_INGEST_PATH:
+            if settings.TRADINGVIEW_ALERT_INGEST_ENABLED != "true":
+                response = JSONResponse(
+                    status_code=404, content={"detail": "Not Found"}
+                )
+                await response(scope, receive, send)
+                return
+            expected_token = settings.TRADINGVIEW_ALERT_INGEST_TOKEN
+            if not expected_token:
+                response = JSONResponse(
+                    status_code=403,
+                    content={"detail": "TradingView alert ingest token not configured"},
+                )
+                await response(scope, receive, send)
+                return
+            raw_length = request.headers.get("content-length")
+            if raw_length is not None:
+                try:
+                    if int(raw_length) > self.TRADINGVIEW_ALERT_MAX_BODY_BYTES:
+                        response = JSONResponse(
+                            status_code=413,
+                            content={"detail": "Request body too large"},
+                        )
+                        await response(scope, receive, send)
+                        return
+                except ValueError:
+                    response = JSONResponse(
+                        status_code=400,
+                        content={"detail": "Invalid content length"},
+                    )
+                    await response(scope, receive, send)
+                    return
+            chunks: list[bytes] = []
+            size = 0
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > self.TRADINGVIEW_ALERT_MAX_BODY_BYTES:
+                    response = JSONResponse(
+                        status_code=413,
+                        content={"detail": "Request body too large"},
+                    )
+                    await response(scope, receive, send)
+                    return
+                chunks.append(chunk)
+            body = b"".join(chunks)
+            try:
+                payload = json.loads(body)
+            except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
+                response = JSONResponse(
+                    status_code=401,
+                    content={"detail": "Invalid TradingView alert token"},
+                )
+                await response(scope, receive, send)
+                return
+            supplied_token = payload.get("token") if type(payload) is dict else None
+            try:
+                supplied_bytes = (
+                    supplied_token.encode("utf-8")
+                    if type(supplied_token) is str
+                    else b""
+                )
+                expected_bytes = expected_token.encode("utf-8")
+            except UnicodeEncodeError:
+                supplied_bytes, expected_bytes = b"", b"invalid-token-config"
+            if not hmac.compare_digest(supplied_bytes, expected_bytes):
+                response = JSONResponse(
+                    status_code=401,
+                    content={"detail": "Invalid TradingView alert token"},
+                )
+                await response(scope, receive, send)
+                return
+
+            replayed = False
+
+            async def replay_body() -> dict[str, object]:
+                nonlocal replayed
+                if not replayed:
+                    replayed = True
+                    return {"type": "http.request", "body": body, "more_body": False}
+                return await receive()
+
+            await self.app(scope, replay_body, send)
+            return
         is_api_request = self._is_api_request_path(path)
 
         # Handle authentication logic and determine if we should short-circuit

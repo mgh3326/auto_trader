@@ -83,6 +83,7 @@ from app.routers import (
     trade_journals,
     trader_page,
     trader_spa,
+    tradingview_alerts,
     user_defaults,
     websocket,
 )
@@ -266,6 +267,7 @@ def create_app() -> FastAPI:
     # AuthMiddleware gate answers 404 (DB untouched) unless
     # RESEARCH_MINUTES_INGEST_ENABLED is exactly true.
     app.include_router(research_minutes_ingest.router)
+    app.include_router(tradingview_alerts.router)
     app.include_router(benzinga_pro_ingest.router)
     app.include_router(market_calendar.router)
     app.include_router(market_events.router)

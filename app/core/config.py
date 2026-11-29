@@ -1125,6 +1125,11 @@ class Settings(BaseSettings):
     RESEARCH_MINUTES_INGEST_TOKEN: str = ""
     RESEARCH_MINUTES_INGEST_TOKEN_HEADER: str = "X-Research-Minutes-Ingest-Token"
 
+    # TradingView webhook ingest uses an in-body token because TradingView
+    # alert webhooks cannot configure arbitrary authentication headers.
+    TRADINGVIEW_ALERT_INGEST_ENABLED: str = "false"
+    TRADINGVIEW_ALERT_INGEST_TOKEN: str = ""
+
     BENZINGA_PRO_INGEST_ENABLED: bool = False
     BENZINGA_PRO_INGEST_TOKEN: str = ""
     BENZINGA_PRO_INGEST_TOKEN_HEADER: str = "X-Benzinga-Pro-Ingest-Token"
