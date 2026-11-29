@@ -122,6 +122,10 @@ _POST_PARENT_TABLES: tuple[str, ...] = (
     "public.kr_market_breadth",
     "public.kr_market_investor_net",
     "public.kr_market_deposit_credit",
+    # hk 7288 KR short/lending/credit tables are migration-owned and later than the parent.
+    "public.kr_short_selling_daily",
+    "public.kr_securities_lending_daily",
+    "public.kr_credit_trades_daily",
     # hk 6586 KRX official daily table is migration-owned and also later than the parent.
     "public.krx_official_daily",
     # hk 6409 official-event backfill requests are later than the parent.
