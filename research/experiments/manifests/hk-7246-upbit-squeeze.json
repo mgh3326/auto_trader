@@ -1,7 +1,7 @@
 {
   "manifest_format": "experiment-manifest/v1",
   "hypothesis_id": "HK-7246-upbit-squeeze",
-  "version": 1,
+  "version": 2,
   "title": "Upbit KRW-BTC 15m squeeze release and next-hour realized variance",
   "status": "sealed",
   "question": "After the first confirmed BB(20,2) squeeze release (ON to OFF) on Upbit KRW-BTC 15-minute bars, is the following 60-minute realized variance larger than matched controls? This is direction-neutral and does not imply tradable return.",
@@ -21,7 +21,7 @@
   ],
   "calendar": {"crypto": "24/7"},
   "splits": {
-    "scheme": "prospective forward shadow; collection starts on first deployment date, uses no historical events, and remains sealed through a minimum of eight complete weeks and at least 30 KRW-BTC release events",
+    "scheme": "prospective forward shadow; collection starts on first deployment date and ends on fixed 2027-01-24; uses no historical events and is never extended",
     "rules_doc": "docs/research/experiment-split-leakage-rules.md",
     "purge_sessions": 1,
     "gap_sessions": 5,
@@ -30,7 +30,7 @@
       "kind": "prospective_seal",
       "period": ["2026-11-29", "2027-01-24"],
       "exposure_audit": "no result or interim metric has been inspected; first deployment receipt anchors the forward window",
-      "seal_rule": "do not look before both eight complete weeks from first deployment and at least 30 KRW-BTC release events; if either is unmet, keep collecting without looking"
+      "seal_rule": "do not look before both eight complete weeks from first deployment and at least 30 KRW-BTC release events; the fixed end is 2027-01-24. If either threshold is unmet at that end, stop as INSUFFICIENT_SAMPLE with no look and no extension."
     }
   },
   "candidate_policies": [

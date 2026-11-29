@@ -363,6 +363,22 @@ async def collect_upbit_minute_candles(
                         for candle, received_at in rows
                     ]
                 )
+            if repo is not None and not walk.incomplete and market in FIXED_MARKETS:
+                coverage_boundary = (current - CANDLE_FINALIZATION_DELAY).replace(
+                    second=0, microsecond=0
+                )
+                await session.execute(
+                    text("""INSERT INTO public.upbit_candle_collection_receipts
+                        (market, covered_before_at, completed_at)
+                        VALUES (:market, :covered_before_at, :completed_at)
+                        ON CONFLICT (market, covered_before_at) DO NOTHING"""),
+                    {
+                        "market": market,
+                        "covered_before_at": coverage_boundary,
+                        "completed_at": current,
+                    },
+                )
+            if repo is not None and not walk.incomplete:
                 await session.commit()
             results_by_market[market] = MarketResult(
                 market,

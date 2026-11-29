@@ -102,3 +102,37 @@ def test_exact_decimal_rendering_preserves_decimal_value() -> None:
     assert exact_decimal(state.bb_lower) == "100"
     assert exact_decimal(state.bb_upper) == "100"
     assert exact_decimal(Decimal("0.00000000000000000100")) == "0.00000000000000000100"
+
+
+def test_btc_candle_to_release_to_60_minute_outcome_end_to_end() -> None:
+    start = datetime(2026, 11, 29, tzinfo=UTC)
+    rows = []
+    for index in range(101 * 15 + 60):
+        at = start + timedelta(minutes=index)
+        if index < 100 * 15:
+            close = Decimal("100")
+        elif index < 101 * 15:
+            close = Decimal("101")
+        else:
+            close = Decimal("101") + Decimal(index - 101 * 15 + 1) / Decimal(100)
+        rows.append(
+            MinuteCandle(
+                at,
+                close,
+                close + Decimal("0.01"),
+                close - Decimal("0.01"),
+                close,
+            )
+        )
+
+    bars = build_15m_bars(rows, start=start, end=start + timedelta(minutes=101 * 15))
+    states = evaluate_states(bars)
+    event = states[-1]
+    assert all(bar.complete for bar in bars)
+    assert states[-2].state == "ON"
+    assert event.state == "OFF" and event.is_release
+    outcome = realized_variance(
+        rows, start=event.close_at, end=event.close_at + timedelta(minutes=60)
+    )
+    assert outcome is not None and outcome > 0
+    assert exact_decimal(outcome) == format(outcome, "f")

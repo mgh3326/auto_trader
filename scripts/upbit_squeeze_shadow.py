@@ -17,13 +17,20 @@ import json
 import sys
 from collections.abc import Sequence
 
-from app.services.upbit_squeeze_shadow.recorder import DEFAULT_MARKETS, run_once
+from app.services.upbit_squeeze_shadow.recorder import (
+    DEFAULT_MARKETS,
+    SUPPORTED_MARKETS,
+    operational_summary,
+    run_once,
+)
 
 
 def parse_markets(value: str) -> list[str]:
     markets = [part.strip().upper() for part in value.split(",") if part.strip()]
-    if not markets or any(not item.startswith("KRW-") for item in markets):
-        raise argparse.ArgumentTypeError("expects comma-separated KRW-* markets")
+    if not markets or not set(markets) <= SUPPORTED_MARKETS:
+        raise argparse.ArgumentTypeError(
+            "expects supported markets: KRW-BTC,KRW-ETH,KRW-XRP"
+        )
     if len(set(markets)) != len(markets):
         raise argparse.ArgumentTypeError("markets must be unique")
     return markets
@@ -52,8 +59,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     except Exception as exc:
         print(json.dumps({"status": "error", "error": type(exc).__name__}))
         return 1
-    print(json.dumps(report, sort_keys=True, default=str, ensure_ascii=False))
-    return int(any("error" in market for market in report["markets"]))
+    summary = operational_summary(report)
+    print(json.dumps(summary, sort_keys=True, ensure_ascii=False))
+    return int(summary["status"] == "error")
 
 
 if __name__ == "__main__":

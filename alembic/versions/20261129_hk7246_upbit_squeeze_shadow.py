@@ -9,6 +9,8 @@ is appended once an event's following 60 minutes are observable. Both tables
 are insert-only and contain research evidence, not orders or fills.
 """
 
+# expand-contract: contract-step 7246
+
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -22,6 +24,8 @@ depends_on: str | Sequence[str] | None = None
 
 BARS = "research.upbit_squeeze_shadow_bars"
 OUTCOMES = "research.upbit_squeeze_shadow_outcomes"
+RECEIPTS = "public.upbit_candle_collection_receipts"
+SOURCE_CHECKS = "research.upbit_squeeze_shadow_source_checks"
 
 
 def _append_only(table: str, stem: str) -> None:
@@ -114,8 +118,45 @@ def upgrade() -> None:
             CONSTRAINT ck_research_upbit_squeeze_shadow_outcomes_result
                 CHECK (
                     (realized_variance IS NOT NULL AND realized_variance >= 0 AND missing_reason IS NULL)
-                    OR (realized_variance IS NULL AND missing_reason = 'missing_minutes')
+                    OR (realized_variance IS NULL AND missing_reason IS NOT NULL
+                        AND missing_reason = 'missing_minutes')
                 )
+        )
+        """
+    )
+    op.execute(
+        f"ALTER TABLE {BARS} ADD COLUMN sample_eligible BOOLEAN NOT NULL DEFAULT TRUE"
+    )
+    op.execute(
+        f"ALTER TABLE {BARS} ADD CONSTRAINT ck_research_upbit_squeeze_shadow_bars_release_eligible "
+        "CHECK (NOT is_release OR sample_eligible)"
+    )
+    op.execute(
+        f"""
+        CREATE TABLE {RECEIPTS} (
+            id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+            market TEXT NOT NULL CHECK (market IN ('KRW-BTC', 'KRW-ETH', 'KRW-XRP')),
+            covered_before_at TIMESTAMPTZ NOT NULL,
+            completed_at TIMESTAMPTZ NOT NULL,
+            UNIQUE (market, covered_before_at)
+        )
+        """
+    )
+    op.execute(
+        f"""
+        CREATE TABLE {SOURCE_CHECKS} (
+            id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+            market TEXT NOT NULL CHECK (market IN ('KRW-BTC', 'KRW-ETH', 'KRW-XRP')),
+            minute_at TIMESTAMPTZ NOT NULL,
+            checked_at TIMESTAMPTZ NOT NULL,
+            source_minute_present BOOLEAN NOT NULL,
+            stored_minute_present BOOLEAN NOT NULL,
+            reason TEXT,
+            CONSTRAINT ck_upbit_squeeze_shadow_source_check_reason CHECK (
+                (source_minute_present AND stored_minute_present AND reason IS NULL)
+                OR (source_minute_present AND NOT stored_minute_present AND reason = 'collection_miss')
+                OR (NOT source_minute_present AND NOT stored_minute_present AND reason = 'source_no_trade')
+            )
         )
         """
     )
@@ -125,6 +166,8 @@ def upgrade() -> None:
     )
     _append_only(BARS, "upbit_squeeze_shadow_bars")
     _append_only(OUTCOMES, "upbit_squeeze_shadow_outcomes")
+    _append_only(RECEIPTS, "upbit_candle_collection_receipts")
+    _append_only(SOURCE_CHECKS, "upbit_squeeze_shadow_source_checks")
     op.execute(
         f"""
         DO $$
@@ -133,6 +176,8 @@ def upgrade() -> None:
                 GRANT USAGE ON SCHEMA research TO at_app;
                 GRANT SELECT, INSERT ON {BARS} TO at_app;
                 GRANT SELECT, INSERT ON {OUTCOMES} TO at_app;
+                GRANT SELECT, INSERT ON {RECEIPTS} TO at_app;
+                GRANT SELECT, INSERT ON {SOURCE_CHECKS} TO at_app;
             END IF;
         END
         $$
@@ -141,12 +186,16 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.execute(f"LOCK TABLE {BARS}, {OUTCOMES} IN ACCESS EXCLUSIVE MODE")
+    op.execute(
+        f"LOCK TABLE {BARS}, {OUTCOMES}, {RECEIPTS}, {SOURCE_CHECKS} IN ACCESS EXCLUSIVE MODE"
+    )
     op.execute(
         f"""
         DO $$
         BEGIN
-            IF EXISTS (SELECT 1 FROM {OUTCOMES} LIMIT 1)
+            IF EXISTS (SELECT 1 FROM {SOURCE_CHECKS} LIMIT 1)
+               OR EXISTS (SELECT 1 FROM {RECEIPTS} LIMIT 1)
+               OR EXISTS (SELECT 1 FROM {OUTCOMES} LIMIT 1)
                OR EXISTS (SELECT 1 FROM {BARS} LIMIT 1) THEN
                 RAISE EXCEPTION 'cannot drop Upbit squeeze forward evidence: rows exist'
                     USING ERRCODE = 'restrict_violation';
@@ -156,6 +205,14 @@ def downgrade() -> None:
         """
     )
     op.execute(f"DROP TABLE {OUTCOMES}")
+    op.execute(f"DROP TABLE {SOURCE_CHECKS}")
+    op.execute(f"DROP TABLE {RECEIPTS}")
     op.execute(f"DROP TABLE {BARS}")
     op.execute("DROP FUNCTION research.upbit_squeeze_shadow_outcomes_reject_mutation()")
     op.execute("DROP FUNCTION research.upbit_squeeze_shadow_bars_reject_mutation()")
+    op.execute(
+        "DROP FUNCTION research.upbit_candle_collection_receipts_reject_mutation()"
+    )
+    op.execute(
+        "DROP FUNCTION research.upbit_squeeze_shadow_source_checks_reject_mutation()"
+    )

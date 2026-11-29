@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MIGRATION_PATH = ROOT / "alembic/versions/20261129_hk7246_upbit_squeeze_shadow.py"
 BARS = "research.upbit_squeeze_shadow_bars"
 OUTCOMES = "research.upbit_squeeze_shadow_outcomes"
+SOURCE_CHECKS = "research.upbit_squeeze_shadow_source_checks"
 OPEN = datetime(2026, 11, 29, 0, 0, tzinfo=UTC)
 
 
@@ -48,6 +49,14 @@ async def conn():
         try:
             await connection.execute(text("CREATE SCHEMA IF NOT EXISTS research"))
             await connection.execute(text(f"DROP TABLE IF EXISTS {OUTCOMES} CASCADE"))
+            await connection.execute(
+                text(f"DROP TABLE IF EXISTS {SOURCE_CHECKS} CASCADE")
+            )
+            await connection.execute(
+                text(
+                    "DROP TABLE IF EXISTS public.upbit_candle_collection_receipts CASCADE"
+                )
+            )
             await connection.execute(text(f"DROP TABLE IF EXISTS {BARS} CASCADE"))
             yield connection
         finally:
@@ -78,6 +87,7 @@ def _bar(open_at: datetime, state: str, *, release: bool = False) -> dict[str, o
         "kc_upper": "101",
         "is_release": release,
         "prior_realized_variance": "0.0001",
+        "sample_eligible": True,
     }
 
 
@@ -134,6 +144,23 @@ async def test_upgrade_writer_append_only_and_downgrade_refusal(conn) -> None:
     assert tuple(stored) == (
         OPEN + timedelta(hours=2),
         Decimal("0.001234567890123456789"),
+    )
+
+    await writer.insert_source_check(
+        session,
+        market="KRW-BTC",
+        minute_at=OPEN,
+        checked_at=OPEN + timedelta(hours=1),
+        source_minute_present=False,
+        stored_minute_present=False,
+        reason="source_no_trade",
+    )
+    assert await _rejected(
+        session,
+        lambda: session.execute(
+            text(f"DELETE FROM {SOURCE_CHECKS} WHERE minute_at=:opened"),
+            {"opened": OPEN},
+        ),
     )
 
     assert await _rejected(
