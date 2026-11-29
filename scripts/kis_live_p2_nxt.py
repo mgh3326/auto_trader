@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""Manual CLI for the KIS live P2 NXT pilot."""
+
+import argparse
+import asyncio
+import json
+from datetime import datetime
+from typing import Any
+
+from app.services.kis_live_p2_evidence import KST
+from app.services.kis_live_p2_journal import PilotJournal
+from app.services.kis_live_p2_runner import SYMBOLS, run_once
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    run = commands.add_parser("run-once", help="preview or run one foreground cycle")
+    run.add_argument("--session", choices=("nxt_pre", "nxt_after"), required=True)
+    run.add_argument("--symbol", choices=SYMBOLS, required=True)
+    run.add_argument("--confirm", action="store_true")
+    status = commands.add_parser("status", help="read the shared journal state")
+    status.add_argument(
+        "--events", action="store_true", help="include measurement events"
+    )
+    commands.add_parser("kill", help="persist the pilot kill switch")
+    return parser.parse_args(argv)
+
+
+async def execute(args: argparse.Namespace) -> dict[str, Any]:
+    journal = PilotJournal()
+    if args.command == "run-once":
+        return await run_once(
+            journal, session=args.session, symbol=args.symbol, confirm=args.confirm
+        )
+    now = datetime.now(KST)
+    if args.command == "kill":
+        await journal.kill(now)
+        return {"status": "killed", "at": now.isoformat()}
+    state = await journal.snapshot(now)
+    response = {
+        "killed": state.killed,
+        "pending": state.pending,
+        "unresolved": state.unresolved,
+        "orders_today": state.orders_today,
+        "daily_loss_limit_reached": state.daily_loss_limit_reached,
+        "krx_after_market": "unsupported_by_documented_api",
+    }
+    if args.events:
+        response["events"] = [
+            {
+                "signal_id": item.signal_id,
+                "kind": item.kind,
+                "at": item.at.isoformat(),
+                "payload": item.payload,
+            }
+            for item in state.events
+        ]
+    return response
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    try:
+        result = asyncio.run(execute(args))
+    except Exception as exc:
+        print(json.dumps({"status": "blocked", "error_type": type(exc).__name__}))
+        return 2
+    print(json.dumps(result))
+    return 2 if str(result.get("status", "")).startswith("unresolved") else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
