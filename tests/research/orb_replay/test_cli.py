@@ -982,6 +982,60 @@ def test_shadow_finalization_scores_only_frozen_common_dates_and_survives_n2_tra
     assert list(claims.glob("*.json"))
 
 
+def test_shadow_finalization_drops_n1_trades_from_noncommon_sessions(
+    tmp_path: Path,
+) -> None:
+    missing_day = date(2026, 12, 7)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        params = request.url.params
+        if request.url.path.endswith("/v2/stocks/bars"):
+            day = datetime.fromisoformat(params["start"]).astimezone(ET).date()
+            symbols = params["symbols"].split(",")
+            if day == missing_day:
+                symbols.remove("NVDA")
+            return httpx.Response(
+                200,
+                json={
+                    "bars": {symbol: _session_rows(day) for symbol in symbols},
+                    "next_page_token": None,
+                },
+            )
+        return httpx.Response(
+            200, json={"quotes": {params["symbols"]: []}, "next_page_token": None}
+        )
+
+    out = tmp_path / "final"
+    result = run(
+        [
+            "--period",
+            "shadow",
+            "--finalize-shadow",
+            "--request-pause",
+            "0",
+            "--out",
+            str(out),
+        ],
+        today=date(2027, 3, 1),
+        environ=ENV,
+        client_factory=_factory(handler),
+        sleep=_no_sleep,
+        claim_dir=tmp_path / "claims",
+    )
+
+    assert result == 0
+    payload = json.loads((out / "result.json").read_text(encoding="utf-8"))
+    assert payload["sessions"] == 41
+    assert payload["daily_capital"]["sample"]["common_complete_sessions"] == 40
+    qqq_n1 = next(
+        row for row in payload["results"] if row["symbol"] == "QQQ" and row["n"] == 1
+    )
+    assert len(qqq_n1["trades"]) == 40
+    assert all(
+        trade["session_date"] != missing_day.isoformat() for trade in qqq_n1["trades"]
+    )
+
+
 def _shadow_rows(day: date) -> list[dict[str, Any]]:
     rows = _session_rows(day)
     for row in rows:
