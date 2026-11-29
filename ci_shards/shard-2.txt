@@ -148,6 +148,7 @@ tests/scripts/test_dagu_official_events_dags.py
 tests/scripts/test_dagu_snapshot_refresh_dags.py
 tests/scripts/test_dagu_terminal_reconcile_dag.py
 tests/scripts/test_dagu_toss_fill_poll_dag.py
+tests/scripts/test_dagu_us_premarket_forward.py
 tests/scripts/test_daily_candle_and_night_sweep_clis.py
 tests/scripts/test_deploy_ci_gate_anonymous.py
 tests/scripts/test_list_recent_watch_events_cli.py
@@ -429,6 +430,11 @@ tests/services/us_dual_paper/test_config_flag.py
 tests/services/us_dual_paper/test_mcp_tools.py
 tests/services/us_dual_paper/test_no_mutation_imports.py
 tests/services/us_dual_paper/test_packet_orchestrator.py
+tests/services/us_premarket_forward/test_migration_shape.py
+tests/services/us_premarket_forward/test_reader_and_boundary.py
+tests/services/us_premarket_forward/test_review_regressions.py
+tests/services/us_premarket_forward/test_rules.py
+tests/services/us_premarket_forward/test_service.py
 tests/services/watch_trigger_repricing/test_capability_profile.py
 tests/services/watch_trigger_repricing/test_e2e_db_poll_to_proposal.py
 tests/tasks/test_kis_live_reconcile_tasks.py
