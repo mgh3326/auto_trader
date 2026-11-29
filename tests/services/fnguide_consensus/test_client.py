@@ -15,7 +15,7 @@ from app.services.fnguide_consensus.client import (
 
 pytestmark = pytest.mark.unit
 
-HTML_OK = "<html><title>삼성전자(005930) | 컨센서스</title></html>"
+HTML_OK = "<html><title>테스트종목A(724900) | 컨센서스</title></html>"
 
 
 class FakeClock:
@@ -42,13 +42,13 @@ def _client(handler, clock: FakeClock | None = None, **kwargs) -> FnguideClient:
 
 
 def test_url_uses_the_allowed_host_and_rejects_bad_codes() -> None:
-    assert build_url("Consensus", "005930") == (
-        f"https://{ALLOWED_HOST}/CompanyInfo/Consensus?cmp_cd=005930"
+    assert build_url("Consensus", "724900") == (
+        f"https://{ALLOWED_HOST}/CompanyInfo/Consensus?cmp_cd=724900"
     )
     with pytest.raises(ValueError):
         build_url("Consensus", "5930")
     with pytest.raises(ValueError):
-        build_url("Consensus", "A005930")
+        build_url("Consensus", "A724900")
 
 
 def test_concurrency_above_two_is_refused() -> None:
@@ -65,9 +65,9 @@ async def test_success_returns_text_and_the_request_is_generic_agent() -> None:
         return httpx.Response(200, text=HTML_OK)
 
     async with _client(handler, min_interval=0.0) as client:
-        result = await client.fetch_page("Consensus", "005930")
+        result = await client.fetch_page("Consensus", "724900")
 
-    assert "삼성전자" in result.text
+    assert "테스트종목A" in result.text
     assert seen[0].url.host == ALLOWED_HOST
     assert seen[0].headers["user-agent"] == "at-research-collector/1.0"
 
@@ -83,7 +83,7 @@ async def test_redirect_is_recorded_not_followed() -> None:
 
     async with _client(handler, min_interval=0.0) as client:
         with pytest.raises(FetchError) as excinfo:
-            await client.fetch_page("Consensus", "005930")
+            await client.fetch_page("Consensus", "724900")
 
     assert excinfo.value.kind == "redirect_refused"
     assert calls == 1
@@ -100,7 +100,7 @@ async def test_client_error_is_not_retried() -> None:
 
     async with _client(handler, min_interval=0.0, retries=3) as client:
         with pytest.raises(FetchError) as excinfo:
-            await client.fetch_page("Consensus", "005930")
+            await client.fetch_page("Consensus", "724900")
 
     assert excinfo.value.kind == "http_4xx"
     assert excinfo.value.status == 404
@@ -116,9 +116,9 @@ async def test_server_error_is_retried_then_succeeds() -> None:
         return responses.pop(0)
 
     async with _client(handler, clock, min_interval=0.0, retries=2) as client:
-        result = await client.fetch_page("Consensus", "005930")
+        result = await client.fetch_page("Consensus", "724900")
 
-    assert "삼성전자" in result.text
+    assert "테스트종목A" in result.text
     assert len(clock.sleeps) >= 1
 
 
@@ -133,7 +133,7 @@ async def test_timeouts_stop_after_the_retry_budget() -> None:
 
     async with _client(handler, min_interval=0.0, retries=2) as client:
         with pytest.raises(FetchError) as excinfo:
-            await client.fetch_page("Consensus", "005930")
+            await client.fetch_page("Consensus", "724900")
 
     assert excinfo.value.kind == "timeout"
     assert calls == 3
@@ -147,9 +147,9 @@ async def test_pacing_spaces_request_starts_by_the_interval() -> None:
         return httpx.Response(200, text=HTML_OK)
 
     async with _client(handler, clock, min_interval=1.0) as client:
-        await client.fetch_page("Consensus", "005930")
-        await client.fetch_page("Invest", "005930")
-        await client.fetch_page("Finance", "005930")
+        await client.fetch_page("Consensus", "724900")
+        await client.fetch_page("Invest", "724900")
+        await client.fetch_page("Finance", "724900")
 
     assert clock.sleeps == [1.0, 1.0]
 
@@ -166,7 +166,7 @@ async def test_other_hosts_are_refused_before_sending() -> None:
     async with _client(handler, min_interval=0.0) as client:
         with pytest.raises(FetchError) as excinfo:
             await client._get_once(
-                "https://comp.fnguide.com/CompanyInfo/Consensus?cmp_cd=005930"
+                "https://comp.fnguide.com/CompanyInfo/Consensus?cmp_cd=724900"
             )
 
     assert excinfo.value.kind == "host_refused"

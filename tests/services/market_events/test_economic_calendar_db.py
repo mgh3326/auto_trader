@@ -1,7 +1,7 @@
 """DB-backed: the economic calendar writes revisions dated by the run that saw them (hk 7202).
 
 Runs in CI against the run-owned test database. Not run locally (host rule).
-The fixture is the twelve-row real-output sample used by the pure tests; run 1
+The fixture is the twelve-row synthetic sample used by the pure tests; run 1
 clears the KR actual to model "not released yet", run 2 restores it.
 
 ``market_event_revisions`` is append-only (a trigger refuses DELETE for every
@@ -41,7 +41,7 @@ FIXTURE = (
     / "tvscreener_economic_calendar"
     / "economic_calendar_2026-11-26_27.json"
 )
-KR_RATE_ID = "1001661147101"
+KR_RATE_ID = "7249101"
 RUN_1 = datetime(2026, 11, 26, 0, 0, tzinfo=UTC)  # before the 01:00 UTC release
 RUN_2 = datetime(2026, 11, 27, 6, 0, tzinfo=UTC)
 RUN_3 = datetime(2026, 11, 28, 6, 0, tzinfo=UTC)
@@ -172,8 +172,8 @@ async def test_an_actual_that_appears_later_is_a_revision_dated_by_that_run(
         )
     ).scalar_one()
     assert value.actual == Decimal("3.25")
-    assert value.forecast == Decimal("3.25")
-    assert value.previous == Decimal("3.0")
+    assert value.forecast == Decimal("2.50")
+    assert value.previous == Decimal("2.25")
     details = value.value_details
     # The actual's first-observed time is run 2; the others were there on run 1.
     assert details["first_observed_at"]["actual"] == RUN_2.isoformat()

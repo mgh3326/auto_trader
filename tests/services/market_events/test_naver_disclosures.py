@@ -230,13 +230,13 @@ def test_sessions_fixture_and_diagnostic_mismatch(
     response = naver.parse_sessions(fixture)
     assert response.server_time is None
     assert response.trade_dates == {
-        ("krx", "KOSPI"): date(2026, 11, 26),
-        ("krx", "KOSDAQ"): date(2026, 11, 26),
-        ("nxt", "KOSPI"): date(2026, 11, 26),
-        ("nxt", "KOSDAQ"): date(2026, 11, 26),
+        ("krx", "KOSPI"): date(2027, 1, 15),
+        ("krx", "KOSDAQ"): date(2027, 1, 15),
+        ("nxt", "KOSPI"): date(2027, 1, 15),
+        ("nxt", "KOSDAQ"): date(2027, 1, 15),
     }
     assert len(response.windows) == 10
-    assert all(window.trade_date == date(2026, 11, 26) for window in response.windows)
+    assert all(window.trade_date == date(2027, 1, 15) for window in response.windows)
     assert all(window.label for window in response.windows)
     assert all(
         window.open_at.astimezone(naver._KST).date() == window.trade_date
@@ -250,7 +250,7 @@ def test_sessions_fixture_and_diagnostic_mismatch(
         return naver.UNKNOWN
 
     monkeypatch.setattr(naver, "_session_segment", fake_segment, raising=False)
-    verdicts = naver.compare_session_windows(date(2026, 11, 26), response)
+    verdicts = naver.compare_session_windows(date(2027, 1, 15), response)
     assert any(
         row["verdict"] == "mismatch" and row["exchange"] == "krx" for row in verdicts
     )
@@ -280,12 +280,12 @@ async def test_sessions_diagnostic_preserves_provider_date_and_counts_one_sided_
             return snapshot
 
     monkeypatch.setattr(naver, "_session_segment", lambda *_args: naver.UNKNOWN)
-    report, code = await diagnose_kr_sessions.run(date(2026, 11, 26), client=Client())
+    report, code = await diagnose_kr_sessions.run(date(2027, 1, 15), client=Client())
     assert code == 1
     assert any(row["verdict"] == "naver_only" for row in report["comparisons"])
     assert report["server_time"] is None
     assert all(
-        "tradeBaseAt=2026-11-26;" in row["naver"]
+        "tradeBaseAt=2027-01-15;" in row["naver"]
         for row in report["comparisons"]
         if row["verdict"] == "naver_only"
     )

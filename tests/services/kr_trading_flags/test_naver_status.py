@@ -34,37 +34,37 @@ def _by(obs: list[v.FlagObservation], symbol: str, category: str):
     return matches[0]
 
 
-def test_fixture_224060_management_date_reason_and_alert_01() -> None:
-    """Acceptance 1: 더코디 — 관리 with date and reason, alert 01 -> 투자주의."""
+def test_fixture_management_date_reason_and_alert_01() -> None:
+    """Synthetic management date/reason and alert 01 -> 투자주의."""
     obs, skipped = parse_naver_status_payload(_load())
     assert skipped == 0
 
-    management = _by(obs, "224060", v.CATEGORY_MANAGEMENT)
+    management = _by(obs, "724900", v.CATEGORY_MANAGEMENT)
     assert management.state == "designated"
     assert management.reason_code == "6045"
-    assert management.effective_date == date(2026, 11, 25)
+    assert management.effective_date == date(2026, 6, 10)
     assert management.raw_code == "1"
     assert management.source == v.SOURCE_NAVER_INTRADAY
 
-    alert = _by(obs, "224060", v.CATEGORY_MARKET_ALERT)
+    alert = _by(obs, "724900", v.CATEGORY_MARKET_ALERT)
     assert alert.state == "caution"
     assert alert.raw_code == "01"
 
-    halt = _by(obs, "224060", v.CATEGORY_TRADING_HALT)
+    halt = _by(obs, "724900", v.CATEGORY_TRADING_HALT)
     assert halt.state == "none"
     assert halt.raw_code == "N"
 
 
-def test_halted_row_031860_carries_halt_date_and_reason_and_raw_management() -> None:
+def test_halted_row_carries_halt_date_and_reason_and_raw_management() -> None:
     obs, _ = parse_naver_status_payload(_load())
 
-    halt = _by(obs, "031860", v.CATEGORY_TRADING_HALT)
+    halt = _by(obs, "724901", v.CATEGORY_TRADING_HALT)
     assert halt.state == "halted"
     assert halt.reason_code == "625"
-    assert halt.effective_date == date(2026, 10, 14)
+    assert halt.effective_date == date(2026, 6, 8)
 
     # manageStatusGb=3 is not a documented code: stored raw, never guessed.
-    management = _by(obs, "031860", v.CATEGORY_MANAGEMENT)
+    management = _by(obs, "724901", v.CATEGORY_MANAGEMENT)
     assert management.state == v.STATE_UNMAPPED
     assert management.raw_code == "3"
 
@@ -100,7 +100,7 @@ def test_bad_symbol_rows_are_skipped_and_counted() -> None:
 
 def test_wrapped_stocks_list_is_accepted() -> None:
     obs, _ = parse_naver_status_payload({"stocks": _load()})
-    assert _by(obs, "224060", v.CATEGORY_MARKET_ALERT).state == "caution"
+    assert _by(obs, "724900", v.CATEGORY_MARKET_ALERT).state == "caution"
 
 
 @pytest.mark.parametrize("payload", [{"error": "x"}, "text", None, 7])

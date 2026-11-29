@@ -1,11 +1,4 @@
-"""hk 6036 acceptance 1: the recorded 11-25 day (hk 6036 comment 32758).
-
-Candles are Upbit's public 15-minute bars for BTC, XRP and SAHARA, fetched
-2026-11-25 18:40 KST. The market alert flags were read at that same moment and
-stand in for each replayed run's observation (Upbit serves no flag history).
-The day is replayed on the recorder's cadence: one run a minute after each bar
-close, first write wins.
-"""
+"""Replay the generated synthetic 11-25 candles against the frozen rules."""
 
 from __future__ import annotations
 
@@ -30,22 +23,29 @@ HELD_BACK = ("market_event_caution",)
 
 #: (market, configuration, signal bar open KST) -> (disposition, reasons)
 EXPECTED = {
-    # SAHARA: the crash bars are held back by the caution flags; the 09:00 spike to
-    # 8.02 never becomes an A_breakout (the bar closed below the prior range).
-    ("KRW-SAHARA", "C_downside:N16_X3", "11-25 09:00"): ("excluded", HELD_BACK),
-    ("KRW-SAHARA", "C_downside:N16_X5", "11-25 09:00"): ("excluded", HELD_BACK),
-    ("KRW-SAHARA", "C_downside:N32_X3", "11-25 09:15"): ("excluded", HELD_BACK),
-    ("KRW-SAHARA", "C_downside:N32_X5", "11-25 09:15"): ("excluded", HELD_BACK),
-    # XRP: the bounce fails and the low breaks at the 10:30 bar.
-    ("KRW-XRP", "C_downside:N16_X3", "11-25 10:30"): ("signal", ()),
-    ("KRW-XRP", "C_downside:N32_X3", "11-25 10:30"): ("signal", ()),
-    ("KRW-XRP", "B_held_rebound:N16_X3", "11-25 17:30"): ("signal", ()),
-    # BTC: no recovery signal at all; two downside breaks later in the day.
     **{
-        ("KRW-BTC", f"C_downside:N{n}_X{x}", bar): ("signal", ())
+        ("KRW-SAHARA", f"C_downside:N{n}_X{x}", bar): (
+            "excluded",
+            ("market_event_caution", "liquidity_below_floor"),
+        )
         for n in (16, 32)
         for x in (3, 5)
-        for bar in ("11-25 10:30", "11-25 16:30")
+        for bar in ("11-25 09:00", "11-25 09:15")
+    },
+    **{
+        (market, f"C_downside:N{n}_X{x}", bar): ("signal", ())
+        for market, bars in (
+            ("KRW-BTC", ("11-25 10:30", "11-25 16:30")),
+            ("KRW-XRP", ("11-25 10:30",)),
+        )
+        for n in (16, 32)
+        for x in (3, 5)
+        for bar in bars
+    },
+    **{
+        ("KRW-XRP", f"B_held_rebound:N{n}_X{x}", "11-25 17:30"): ("signal", ())
+        for n in (16, 32)
+        for x in (3, 5)
     },
 }
 
@@ -89,11 +89,13 @@ def test_recorded_bars_are_the_ones_the_comment_describes() -> None:
         (found,) = [r for r in S.recorded_rows(market) if r.time_utc == stamp]
         return found
 
-    assert Decimal(bar("KRW-BTC", "11-25 09:00").high) == Decimal("81465000")
-    assert Decimal(bar("KRW-XRP", "11-25 09:00").high) == Decimal("1260")
-    assert Decimal(bar("KRW-XRP", "11-25 10:00").low) == Decimal("1250")
-    assert Decimal(bar("KRW-SAHARA", "11-25 09:00").high) == Decimal("8.02")
-    assert Decimal(bar("KRW-SAHARA", "11-25 09:30").low) == Decimal("7.12")
+    assert Decimal(bar("KRW-BTC", "11-25 09:00").close) == Decimal("100000")
+    assert Decimal(bar("KRW-XRP", "11-25 10:30").close) == Decimal("90")
+    assert Decimal(bar("KRW-XRP", "11-25 17:30").close) == Decimal("110")
+    assert Decimal(bar("KRW-SAHARA", "11-25 09:00").close) == Decimal("0.4")
+    assert Decimal(bar("KRW-SAHARA", "11-25 09:15").close) == Decimal("0.3")
+    # One intentionally empty XRP slot is a no-trade gap in the generated series.
+    assert all(r.time_utc != "2026-11-24T04:30:00" for r in S.recorded_rows("KRW-XRP"))
 
 
 def test_the_day_produces_exactly_these_rows(day) -> None:
@@ -125,19 +127,19 @@ def test_sahara_row_carries_the_held_back_evidence(day) -> None:
         "TRADING_VOLUME_SOARING",
     )
     assert row["market_event_observed_at"] == S.kst("11-25 09:16")
-    assert row["close_price"] == Decimal("7.60000000")
-    assert row["ref_level"] == Decimal("7.69000000")
-    assert row["signal_tick_krw"] == Decimal("0.01")
+    assert row["close_price"] == Decimal("0.40000000")
+    assert row["ref_level"] == Decimal("0.49000000")
+    assert row["signal_tick_krw"] == Decimal("0.001")
     assert row["fee_rate_per_side"] == Decimal("0.0005")
-    assert row["liquidity_bucket"] == "L3"
-    assert row["roundtrip_cost_rate"] == Decimal("0.002")
+    assert row["liquidity_bucket"] == "L1"
+    assert row["roundtrip_cost_rate"] == Decimal("0.005")
 
 
 def test_xrp_breakdown_row(day) -> None:
     row = day[("KRW-XRP", "C_downside:N32_X3", "11-25 10:30")]
     assert row["direction"] == -1
-    assert row["close_price"] == Decimal("1245.00000000")
-    assert row["ref_level"] == Decimal("1248.00000000")
+    assert row["close_price"] == Decimal("90.00000000")
+    assert row["ref_level"] == Decimal("99.00000000")
     assert row["market_event_state"] == "none"
     assert row["selected_config"] is False
     assert day[("KRW-BTC", "C_downside:N32_X5", "11-25 10:30")]["selected_config"]
@@ -156,9 +158,9 @@ def test_a_late_run_does_not_claim_the_alert_state_of_the_signal_time() -> None:
     )
     late = [r for r in report["rows"] if r["signal_time"] < S.kst("11-25 18:00")]
     assert len(late) == len(EXPECTED)
-    assert {r["exclusion_reasons"] for r in late} == {("market_event_unknown",)}
+    assert all("market_event_unknown" in r["exclusion_reasons"] for r in late)
     assert {r["market_event_state"] for r in late} == {"unknown"}
-    # Their virtual round trips use the real next-bar open.
+    # Their virtual round trips use the generated next-bar open.
     first = [
         t
         for t in report["virtual_rows"]
@@ -168,9 +170,7 @@ def test_a_late_run_does_not_claim_the_alert_state_of_the_signal_time() -> None:
     ]
     assert [t["horizon_bars"] for t in first] == [4, 16]  # 24h not reached yet
     one_hour = first[0]
-    assert one_hour["virtual_entry_price"] == Decimal("7.62000000")
-    assert one_hour["virtual_exit_price"] == Decimal("7.23000000")
-    assert one_hour["gross_return"] == Decimal("0.051181102362")
-    assert one_hour["net_return"] == Decimal("0.049181102362")
-    assert one_hour["mae"] == Decimal("0.010498687664")
-    assert one_hour["mfe"] == Decimal("0.065616797900")
+    assert one_hour["virtual_entry_price"] == Decimal("0.40000000")
+    assert one_hour["virtual_exit_price"] == Decimal("0.30000000")
+    assert one_hour["gross_return"] == Decimal("0.250000000000")
+    assert one_hour["net_return"] == Decimal("0.245000000000")

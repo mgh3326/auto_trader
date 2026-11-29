@@ -1,8 +1,7 @@
 """Pure checks of the tvscreener economic calendar collector (hk 7202).
 
-No network and no database. The fixture is twelve rows from a live anonymous
-call to ``tvscreener.get_economic_calendar`` (library 0.8.2) on 2026-11-29, for
-2026-11-26..27 across KR/US/CN/JP/EU. Its columns keep the library's names and
+No network and no database. The fixture is twelve invented rows shaped like
+``tvscreener.get_economic_calendar`` output for 2026-11-26..27 across KR/US/CN/JP/EU. Its columns keep the library's names and
 its DataFrame conversions (UTC datetimes, float64 values with NaN for absent
 ones) are reproduced in ``_library_frame``.
 """
@@ -97,13 +96,13 @@ def test_fixture_matches_the_library_frame_shape() -> None:
 
 def test_korean_rate_decision_normalizes_to_exact_values_and_kst_date() -> None:
     record = ec.normalize_economic_row(
-        _row("Interest Rate Decision", "KR"), observed_at=OBSERVED
+        _row("Synthetic event 01", "KR"), observed_at=OBSERVED
     )
 
     assert record.market == "kr"
     assert record.event["source"] == "tradingview_calendar"
     assert record.event["category"] == "economic"
-    assert record.event["source_event_id"] == "1001661147101"
+    assert record.event["source_event_id"] == "7249101"
     assert record.event["release_time_utc"] == datetime(2026, 11, 26, 1, tzinfo=UTC)
     # 01:00 UTC is 10:00 KST on the same date.
     assert record.partition_date == date(2026, 11, 26)
@@ -114,9 +113,9 @@ def test_korean_rate_decision_normalizes_to_exact_values_and_kst_date() -> None:
     assert record.event["status"] == "released"
     assert record.event["symbol"] is None
     assert record.values == {
-        "actual": Decimal("3.25"),
-        "forecast": Decimal("3.25"),
-        "previous": Decimal("3.0"),
+        "actual": Decimal("2.75"),
+        "forecast": Decimal("2.5"),
+        "previous": Decimal("2.25"),
     }
     assert record.unit == "%"
     assert record.value_base["missing"] == {}
@@ -124,7 +123,7 @@ def test_korean_rate_decision_normalizes_to_exact_values_and_kst_date() -> None:
 
 def test_a_real_zero_actual_is_zero_not_missing() -> None:
     record = ec.normalize_economic_row(
-        _row("Tokyo CPI ex All Food and Energy MoM", "JP"), observed_at=OBSERVED
+        _row("Synthetic event 04", "JP"), observed_at=OBSERVED
     )
     assert record.values["actual"] == Decimal("0.0")
     assert "actual" not in record.value_base["missing"]
@@ -133,18 +132,18 @@ def test_a_real_zero_actual_is_zero_not_missing() -> None:
 
 def test_absent_forecast_is_null_with_a_reason() -> None:
     record = ec.normalize_economic_row(
-        _row("Leading Economic Index Final", "JP"), observed_at=OBSERVED
+        _row("Synthetic event 02", "JP"), observed_at=OBSERVED
     )
     assert record.values["forecast"] is None
     assert record.value_base["missing"]["forecast"] == ec.REASON_NOT_PROVIDED
     assert record.value_base["raw"]["forecast"] is None
     # A value the provider did send is not in the missing map.
-    assert record.values["actual"] == Decimal("-1.5")
+    assert record.values["actual"] == Decimal("-0.5")
     assert "actual" not in record.value_base["missing"]
 
 
 def test_absent_actual_before_the_release_is_not_released() -> None:
-    row = _row("Interest Rate Decision", "KR")
+    row = _row("Synthetic event 01", "KR")
     row["actual"] = float("nan")
     early = ec.normalize_economic_row(
         row, observed_at=datetime(2026, 11, 26, 0, 0, tzinfo=UTC)
@@ -159,7 +158,7 @@ def test_absent_actual_before_the_release_is_not_released() -> None:
 
 def test_missing_ticker_keeps_symbol_empty_and_the_indicator_in_raw_payload() -> None:
     record = ec.normalize_economic_row(
-        _row("M3 Money Supply Annual Growth", "EU"), observed_at=OBSERVED
+        _row("Synthetic event 03", "EU"), observed_at=OBSERVED
     )
     assert record.event["symbol"] is None
     assert record.event["raw_payload_json"]["ticker"] is None
@@ -172,7 +171,7 @@ def test_country_maps_to_market_and_keeps_the_country_code() -> None:
     for country in ("CN", "JP", "EU"):
         assert ec.market_for_country(country) == "global"
     record = ec.normalize_economic_row(
-        _row("Foreign Bond Investment", "JP"), observed_at=OBSERVED
+        _row("Synthetic event 05", "JP"), observed_at=OBSERVED
     )
     assert record.market == "global"
     assert record.event["country"] == "JP"
@@ -181,7 +180,7 @@ def test_country_maps_to_market_and_keeps_the_country_code() -> None:
 
 def test_importance_tags_map_to_the_integer_the_calendar_reads() -> None:
     low = ec.normalize_economic_row(
-        _row("Industrial Profits (YTD) YoY", "CN"), observed_at=OBSERVED
+        _row("Synthetic event 06", "CN"), observed_at=OBSERVED
     )
     assert low.event["importance"] == 1
     assert low.event["raw_payload_json"]["importance"] == "low"
@@ -214,14 +213,14 @@ def test_decimal_conversion_is_exact_and_rejects_non_values() -> None:
 def test_rows_that_cannot_be_placed_are_skipped_with_a_closed_reason(
     patch: dict, reason: str
 ) -> None:
-    row = {**_row("Interest Rate Decision", "KR"), **patch}
+    row = {**_row("Synthetic event 01", "KR"), **patch}
     with pytest.raises(ec.EconomicRowSkipped) as excinfo:
         ec.normalize_economic_row(row, observed_at=OBSERVED)
     assert excinfo.value.reason == reason
 
 
 def test_a_naive_release_time_is_not_trusted() -> None:
-    row = {**_row("Interest Rate Decision", "KR"), "date": datetime(2026, 11, 26, 1)}
+    row = {**_row("Synthetic event 01", "KR"), "date": datetime(2026, 11, 26, 1)}
     with pytest.raises(ec.EconomicRowSkipped) as excinfo:
         ec.normalize_economic_row(row, observed_at=OBSERVED)
     assert excinfo.value.reason == ec.SKIP_NO_RELEASE_TIME
@@ -232,38 +231,38 @@ def test_a_naive_release_time_is_not_trusted() -> None:
 
 def test_identical_content_has_the_same_hash_regardless_of_observation_time() -> None:
     first = ec.normalize_economic_row(
-        _row("Foreign Bond Investment", "JP"), observed_at=OBSERVED
+        _row("Synthetic event 05", "JP"), observed_at=OBSERVED
     )
     again = ec.normalize_economic_row(
-        _row("Foreign Bond Investment", "JP"),
+        _row("Synthetic event 05", "JP"),
         observed_at=datetime(2026, 11, 30, tzinfo=UTC),
     )
     assert first.content_hash == again.content_hash
 
 
 def test_a_value_that_appears_changes_the_hash() -> None:
-    row = _row("Interest Rate Decision", "KR")
+    row = _row("Synthetic event 01", "KR")
     row["actual"] = float("nan")
     before = ec.normalize_economic_row(row, observed_at=OBSERVED)
-    row["actual"] = 3.25
+    row["actual"] = 2.75
     after = ec.normalize_economic_row(row, observed_at=OBSERVED)
     assert before.content_hash != after.content_hash
     assert before.content["actual"] is None
-    assert after.content["actual"] == "3.25"
+    assert after.content["actual"] == "2.75"
 
 
 # -- first-observed carry-forward --------------------------------------------
 
 
 def test_first_observed_time_is_carried_forward_and_set_for_new_values() -> None:
-    row = _row("Interest Rate Decision", "KR")
+    row = _row("Synthetic event 01", "KR")
     record = ec.normalize_economic_row(row, observed_at=OBSERVED)
     later = datetime(2026, 12, 1, tzinfo=UTC)
 
     carried = ec.build_value_payload(
         record,
         observed_at=later,
-        prior_first_observed={"actual": {"at": OBSERVED.isoformat(), "value": "3.25"}},
+        prior_first_observed={"actual": {"at": OBSERVED.isoformat(), "value": "2.75"}},
     )
     details = carried["value_details"]["first_observed_at"]
     assert details["actual"] == OBSERVED.isoformat()  # kept from the earlier run
@@ -272,14 +271,14 @@ def test_first_observed_time_is_carried_forward_and_set_for_new_values() -> None
 
 
 def test_a_value_still_absent_gets_no_first_observed_time() -> None:
-    row = _row("Leading Economic Index Final", "JP")
+    row = _row("Synthetic event 02", "JP")
     record = ec.normalize_economic_row(row, observed_at=OBSERVED)
     payload = ec.build_value_payload(
         record, observed_at=OBSERVED, prior_first_observed={}
     )
     assert "forecast" not in payload["value_details"]["first_observed_at"]
     assert payload["value_details"]["missing"]["forecast"] == ec.REASON_NOT_PROVIDED
-    assert payload["actual"] == Decimal("-1.5")
+    assert payload["actual"] == Decimal("-0.5")
     assert payload["unit"] is None
 
 
@@ -302,11 +301,11 @@ async def test_collection_keeps_the_kst_window_and_the_requested_countries() -> 
     rows = _rows()
     # A row whose release is 2026-11-27 16:00 UTC is already 2026-11-28 KST.
     late = {
-        **_row("Retail Inventories", "US"),
+        **_row("Synthetic event 09", "US"),
         "date": pd.Timestamp("2026-11-27 16:00", tz="UTC"),
     }
     # A country that was not requested must not be written under its market.
-    other = {**_row("Interest Rate Decision", "KR"), "country": "DE", "id": "999"}
+    other = {**_row("Synthetic event 01", "KR"), "country": "DE", "id": "999"}
     fetch = _fake_fetch([*rows, late, other])
 
     report = await ec.collect_economic_calendar(
@@ -446,7 +445,7 @@ async def test_the_default_fetch_reads_the_library_endpoint_with_its_window(
     kr = next(r for r in rows if r["country"] == "KR")
     assert kr["importance"] == "medium"
     record = ec.normalize_economic_row(kr, observed_at=OBSERVED)
-    assert record.values["actual"] == Decimal("3.25")
+    assert record.values["actual"] == Decimal("2.75")
     assert record.event["release_time_utc"] == datetime(2026, 11, 26, 1, tzinfo=UTC)
 
 
@@ -514,8 +513,8 @@ def test_the_calendar_prefers_the_new_source_the_way_it_prefers_tradingview() ->
             source=source,
         )
 
-    forexfactory = event("forexfactory", "Foreign Bond Investment")
-    calendar = event("tradingview_calendar", "Foreign Bond Investment")
+    forexfactory = event("forexfactory", "Synthetic event 05")
+    calendar = event("tradingview_calendar", "Synthetic event 05")
     for order in ([forexfactory, calendar], [calendar, forexfactory]):
         kept = _dedupe_calendar_events(list(order), date(2026, 11, 26))
         assert len(kept) == 1
@@ -619,7 +618,7 @@ async def test_an_http_200_error_body_is_a_failure_not_an_empty_success(
 
 
 def test_a_changed_value_restarts_its_first_observed_time() -> None:
-    row = _row("Interest Rate Decision", "KR")
+    row = _row("Synthetic event 01", "KR")
     row["forecast"] = 3.5  # the provider revised the forecast on a later read
     record = ec.normalize_economic_row(row, observed_at=LATER_RUN)
 
@@ -627,8 +626,8 @@ def test_a_changed_value_restarts_its_first_observed_time() -> None:
         record,
         observed_at=LATER_RUN,
         prior_first_observed={
-            "forecast": {"at": OBSERVED.isoformat(), "value": "3.25"},
-            "previous": {"at": OBSERVED.isoformat(), "value": "3.0"},
+            "forecast": {"at": OBSERVED.isoformat(), "value": "2.5"},
+            "previous": {"at": OBSERVED.isoformat(), "value": "2.25"},
         },
     )
 
@@ -683,7 +682,7 @@ async def test_the_write_report_counts_each_outcome_once(
 
 @pytest.mark.asyncio
 async def test_an_older_observation_does_not_revert_a_newer_row() -> None:
-    row = _row("Interest Rate Decision", "KR")
+    row = _row("Synthetic event 01", "KR")
     record = ec.normalize_economic_row(row, observed_at=OBSERVED)
     repo = _FakeRepo(_FakeDB())
     repo.latest = SimpleNamespace(content_hash="newer-content", observed_at=LATER_RUN)

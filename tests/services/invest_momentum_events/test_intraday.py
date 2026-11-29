@@ -41,11 +41,11 @@ def test_falling_ranking_fixture_parses_with_negative_change_rates() -> None:
         _fixture("domestic_stock_default_down_2026-11-24.json")
     )
     assert outcome.status == "ok" and outcome.reason is None
-    assert [r.symbol for r in outcome.rows] == ["498150", "009140", "025750"]
+    assert [r.symbol for r in outcome.rows] == ["724910", "724911", "724912"]
     assert [r.rank for r in outcome.rows] == [1, 2, 3]
     assert all(r.change_rate < 0 for r in outcome.rows)
-    assert outcome.rows[0].change_rate == Decimal("-31.93")
-    assert outcome.rows[0].trade_value == Decimal("103053890000")
+    assert outcome.rows[0].change_rate == Decimal("-8.5")
+    assert outcome.rows[0].trade_value == Decimal("12000")
 
 
 def test_rising_ranking_fixture_parses_with_positive_change_rates() -> None:
