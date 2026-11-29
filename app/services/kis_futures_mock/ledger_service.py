@@ -43,6 +43,8 @@ CLIENT_ORDER_ID_PREFIX = "kfm"
 CANCEL_CLIENT_ORDER_ID_PREFIX = "kfmc"
 
 _SEND_STATUSES = frozenset({"accepted", "rejected"})
+#: ``reason`` of a close booked against an earlier day's opening.
+CARRIED_CLOSE_REASON = "carried_close"
 #: 체결 증거가 아직 정산되지 않은 당일 주문 상태 — 일일 손실 판정에서 ``unverified``.
 _UNSETTLED_STATUSES = (
     "accepted",
@@ -479,6 +481,8 @@ class FuturesMockOrderLedgerService:
                 order.realized_pnl_krw = pnl
                 if order.reconciled_at is None:
                     order.reconciled_at = timestamp
+                if order.id in carried:
+                    order.reason = CARRIED_CLOSE_REASON
         # The earlier day's opening is settled in the same transaction as its close.
         for closing_id, opening in carried.items():
             details[closing_id]["opening_ledger_id"] = opening.id
@@ -547,7 +551,11 @@ class FuturesMockOrderLedgerService:
         return opening
 
     async def daily_loss_state(self, *, trading_day: str) -> DailyLossState:
-        """당일 확정 손실. 정산 증거 없는 당일 place 행이 있으면 ``unverified`` (설계 §8)."""
+        """당일 확정 손실. 정산 증거 없는 당일 place 행이 있으면 ``unverified`` (설계 §8).
+
+        이월 청산이 있는 날도 ``unverified`` 다: 그 손익은 이전 거래일의 가격 변동을
+        포함하고 일일 정산가가 없어 당일 손실을 알 수 없다 (설계 §3·§8).
+        """
         base = (
             KISFuturesMockOrderLedger.account_mode == ACCOUNT_MODE,
             KISFuturesMockOrderLedger.trading_day == trading_day,
@@ -562,6 +570,11 @@ class FuturesMockOrderLedgerService:
                 KISFuturesMockOrderLedger.realized_pnl_krw.is_(None),
             )
         )
+        carried = await self._db.scalar(
+            select(func.count())
+            .select_from(KISFuturesMockOrderLedger)
+            .where(*base, KISFuturesMockOrderLedger.reason == CARRIED_CLOSE_REASON)
+        )
         realized_sum = await self._db.scalar(
             select(
                 func.coalesce(func.sum(KISFuturesMockOrderLedger.realized_pnl_krw), 0)
@@ -570,7 +583,7 @@ class FuturesMockOrderLedgerService:
         realized = Decimal(str(realized_sum or 0))
         return DailyLossState(
             realized_loss_krw=max(Decimal(0), -realized),
-            unverified=bool(unsettled),
+            unverified=bool(unsettled) or bool(carried),
         )
 
     async def _find(self, client_order_id: str) -> KISFuturesMockOrderLedger | None:

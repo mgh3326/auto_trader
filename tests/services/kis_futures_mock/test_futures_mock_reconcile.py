@@ -38,6 +38,7 @@ def order(ledger_id, side, effect, *, broker_order_id=None, day=DAY):
         fee=None,
         realized_pnl_krw=None,
         reconciled_at=None,
+        reason=None,
     )
 
 
@@ -457,10 +458,11 @@ def round_trip():
         unfilled(9, rjct_qty="1"),
         unfilled(9, rjct_qty="1", qty="1"),
         unfilled(9, trad_dvsn_name="만료", avg_idx=""),
+        unfilled(9, avg_idx="        "),  # space-padded blank, like ``odno``
         # Our own cancel: a new order number pointing at an original.
         unfilled(9, orgn_odno="0000000008"),
     ],
-    ids=["rejected", "rejected-with-remaining", "expired", "cancel-row"],
+    ids=["rejected", "rejected-with-remaining", "expired", "blank-price", "cancel-row"],
 )
 def test_unmatched_row_that_never_filled_does_not_block_a_close(run_reconcile, row):
     orders, history = round_trip()
@@ -772,6 +774,32 @@ def test_double_close_of_a_carried_position_stays_unbooked(run_reconcile):
 
 
 # --- daily-loss gate after reconcile (hk 6752, comment 36250) ---------------------
+def loss_state(session, day=DAY):
+    return asyncio.run(
+        FuturesMockOrderLedgerService(session).daily_loss_state(trading_day=day)
+    )
+
+
+def test_a_carried_close_leaves_its_day_unverified_for_new_entries(run_reconcile):
+    # The gain includes the earlier day's move; it must not offset today's losses.
+    opening, closing, history = carried(run_reconcile, opening_side="sell")
+    session = run_reconcile([opening, closing], history, "--commit")
+    assert closing.realized_pnl_krw == Decimal(64000)
+    assert closing.reason == "carried_close" and opening.reason is None
+    assert loss_state(session).unverified is True
+    assert loss_state(session, PREVIOUS).unverified is False
+    assert run_reconcile([opening, closing], history, "--commit").commits == 0
+    assert loss_state(session).unverified is True
+
+
+def test_a_same_day_round_trip_verifies_its_day(run_reconcile):
+    orders, history = round_trip()
+    session = run_reconcile(orders, history, "--commit")
+    assert [row.reason for row in orders] == [None, None]
+    state = loss_state(session)
+    assert state.unverified is False and state.realized_loss_krw == Decimal(64000)
+
+
 def test_booked_opening_without_pnl_keeps_the_day_unverified(run_reconcile):
     opening = order(1, "buy", "open")
     session = run_reconcile([opening], [fill(1, "02", "150700", "729.28")], "--commit")

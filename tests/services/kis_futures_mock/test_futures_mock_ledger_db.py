@@ -460,7 +460,8 @@ async def test_reconciled_opening_stays_unverified_until_its_close_is_booked():
             )
         assert [item["result"] for item in booked] == ["booked", "booked"]
         closed = await _loss(closed_on)
-        assert closed.unverified is False
+        # A carried result includes the earlier day's move: the day stays held.
+        assert closed.unverified is True
         assert closed.realized_loss_krw == Decimal("64000")
         assert (await _loss(opened_on)).unverified is False
     finally:

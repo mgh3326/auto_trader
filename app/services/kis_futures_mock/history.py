@@ -99,7 +99,8 @@ def proves_no_fill(row: dict[str, Any]) -> bool:
     if _number(row.get("tot_ccld_qty")) != 0:
         return False
     price = row.get("avg_idx")
-    if price not in (None, "") and _number(price) != 0:
+    blank = price is None or (isinstance(price, str) and not price.strip())
+    if not blank and _number(price) != 0:
         return False
     if _number(row.get("qty")) == 0:
         return True
