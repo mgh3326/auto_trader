@@ -311,6 +311,7 @@ _ALLOWED_REFERENCES = {
     "app/services/kiwoom_mock_order_ledger_service.py",
     # hk 7314 — read-only LEFT JOIN projection of the fan-out record; it never
     # writes the ledger (the INSERT check below still pins the only writer).
+    # The companion test pins that use to one SELECT.
     "app/services/mock_signal_fanout.py",
 }
 
@@ -325,6 +326,17 @@ def test_only_the_service_module_writes_the_ledger():
             if _LEDGER_REFERENCE.search(path.read_text(encoding="utf-8")):
                 offenders.append(relative)
     assert offenders == []
+
+
+def test_mock_signal_fanout_only_reads_the_kiwoom_ledger() -> None:
+    source = (REPO / "app/services/mock_signal_fanout.py").read_text(encoding="utf-8")
+    assert "KiwoomMockOrderLedger" not in source
+    sql_literals = re.findall(r'text\(\s*"""(.*?)"""\s*\)', source, re.DOTALL)
+    ledger_sql = [
+        sql for sql in sql_literals if "review.kiwoom_mock_order_ledger" in sql
+    ]
+    assert len(ledger_sql) == 1
+    assert re.match(r"\s*SELECT\b", ledger_sql[0], re.IGNORECASE)
 
 
 def test_the_service_module_is_the_only_one_that_inserts_ledger_rows():
