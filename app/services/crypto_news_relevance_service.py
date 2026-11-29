@@ -3,6 +3,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from app.services.news_entity_matcher import _term_matches
+
+
+def _has_term(haystack: str, term: str) -> bool:
+    """Whole-word match for ASCII terms, substring for Korean (shared matcher)."""
+    return _term_matches(haystack, term)
+
 
 @dataclass(frozen=True)
 class CryptoNewsRelevance:
@@ -41,13 +48,18 @@ _CATEGORY_TERMS: dict[str, tuple[str, ...]] = {
     "etf_institutional": (
         "etf",
         "spot bitcoin etf",
+        "etfs",
+        "spot bitcoin etfs",
         "inflow",
+        "inflows",
         "outflow",
+        "outflows",
         "blackrock",
         "grayscale",
         "institutional",
         "treasury",
         "reserve",
+        "reserves",
     ),
     "market_price": (
         "crypto",
@@ -69,6 +81,12 @@ _CATEGORY_TERMS: dict[str, tuple[str, ...]] = {
         "momentum",
         "bull",
         "bear",
+        "bullish",
+        "bearish",
+        "surges",
+        "crashes",
+        "rallies",
+        "liquidations",
     ),
     "regulation_policy": (
         "sec",
@@ -82,29 +100,43 @@ _CATEGORY_TERMS: dict[str, tuple[str, ...]] = {
         "policy",
         "tax",
         "tax overhaul",
+        "taxes",
+        "lawsuits",
+        "bans",
         "privacy coin",
         "privacy coins",
         "tether",
     ),
     "security_risk": (
         "hack",
+        "hacks",
+        "hacked",
         "hacker",
         "exploit",
+        "exploits",
         "drain",
         "stolen",
         "breach",
+        "breaches",
         "scam",
+        "scams",
         "wallet",
+        "wallets",
         "protocol",
+        "protocols",
     ),
     "stablecoin_defi": (
         "stablecoin",
+        "stablecoins",
         "defi",
         "exchange",
+        "exchanges",
         "crypto exchange",
+        "crypto exchanges",
         "okx",
         "dex",
         "token",
+        "tokens",
         "staking",
         "yield",
         "chain",
@@ -120,6 +152,7 @@ _CATEGORY_TERMS: dict[str, tuple[str, ...]] = {
     # ROB-155: new categories.
     "listing_delisting": (
         "listing",
+        "listings",
         "delisting",
         "listed on",
         "added to",
@@ -214,6 +247,7 @@ _CRYPTO_ANCHOR_TERMS = (
     "sol",
     "xrp",
     "stablecoin",
+    "stablecoins",
     "defi",
     "blockchain",
     "onchain",
@@ -292,7 +326,7 @@ def score_crypto_news_article(article: Any) -> CryptoNewsRelevance:
     category_hits: dict[str, list[str]] = {}
     matched_terms: list[str] = []
     for category, terms in _CATEGORY_TERMS.items():
-        hits = [term for term in terms if term in full_text]
+        hits = [term for term in terms if _has_term(full_text, term)]
         if hits:
             category_hits[category] = hits
             matched_terms.extend(hits)
@@ -306,12 +340,17 @@ def score_crypto_news_article(article: Any) -> CryptoNewsRelevance:
     for hits in category_hits.values():
         score += min(40, len(hits) * 15)
         # Title hits are more likely to be the article thesis.
-        score += min(25, sum(15 for term in hits if term in title))
+        score += min(25, sum(15 for term in hits if _has_term(title, term)))
 
-    broad_hits = [term for term in _BROAD_TECH_TERMS if term in full_text]
-    crypto_anchor_hits = [term for term in _CRYPTO_ANCHOR_TERMS if term in full_text]
+    broad_hits = [term for term in _BROAD_TECH_TERMS if _has_term(full_text, term)]
+    crypto_anchor_hits = [
+        term for term in _CRYPTO_ANCHOR_TERMS if _has_term(full_text, term)
+    ]
     title_crypto_hits = [
-        term for terms in _CATEGORY_TERMS.values() for term in terms if term in title
+        term
+        for terms in _CATEGORY_TERMS.values()
+        for term in terms
+        if _has_term(title, term)
     ]
     if broad_hits and not crypto_anchor_hits:
         # Decrypt and similar feeds can publish broader AI/software/semiconductor

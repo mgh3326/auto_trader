@@ -265,11 +265,13 @@ def test_format_crypto_news_routes_etf_institutional_to_dedicated_section():
         "etf_institutional"
     ]
     assert briefing.sections[0].title == "ETF / Institutional Flows"
+    # Plural surface forms are listed explicitly: matching is whole-word, so
+    # "inflows"/"reserves" no longer count as the singular terms.
     assert briefing.sections[0].items[0].relevance.matched_terms == [
         "blackrock",
         "etf",
-        "inflow",
-        "reserve",
+        "inflows",
+        "reserves",
     ]
 
 
