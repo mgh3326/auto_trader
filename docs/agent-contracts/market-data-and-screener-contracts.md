@@ -1531,6 +1531,8 @@ DELL·URBN 이 프리마켓(04:xx ET) 급락 목록에 있었지만 그 세션�
 - **쓰기 경로(운영자 수동)**: `scripts/sync_kr_trading_flags.py --source kis-master|naver-intraday [--dry-run]`. 소스 실패·형식 오류는 쓰기 전에 종료 코드 1. 네이버 목록은 상태가 있는 종목만 준다. 목록에 없는 종목은 "해제"의 증거가 아니므로 아무것도 쓰지 않는다. 스케줄 등록은 없다. DAG 사본은 `deploy/dagu/at-kr-trading-flags/`(등록 안 됨): 장중 10분 간격 보조 + 월–금 07:00 일 기준값. 두 DAG 는 함께 등록한다. kis-master 쓰기는 한 카테고리의 대부분(20행 이상, 50% 초과)이 `unmapped` 이면 거부한다.
 - **범위 밖**: 주문 경로, Upbit, US, KRX 거래정지 마스터(`halted_suspect` 의 `krx_halt_master: unavailable` 는 그대로다), 스냅샷 전용 스크리너(`screen_stocks_snapshot`), KOSDAQ 의 `투자주의환기종목여부`(별도 필드).
 
+- **Toss 스냅샷 차이 보고 (hk 7348)**: `scripts/diagnose_kr_trading_flags_toss.py --snapshot F --candidates F`는 저장된 6503 `trading_halt`·`delisting_trade` 상태와 Toss 비공식 스냅샷(정지 = `tradingSuspended` 또는 `krxTradingSuspended`, 정리매매 = `clearance`)을 종목별로 대조하고, #925 목록과 규칙 상한 후보 파일을 비교해 후보가 빠진 이유를 한 가지로 나눈다. 읽기 전용 트랜잭션, SELECT 전용, 8초 제한이며 어떤 표도 쓰지 않는다. 행이 없는 상태는 `unknown`이고 `none`이 아니다. 6503 행이 96시간보다 오래되면 `unknown`이다. Toss 코드는 `A` + 6자리 단축코드이며 그 밖의 행은 건너뛴다. `nxtSupported`는 이 보고가 읽지 않는다. 런북 `docs/runbooks/kr-trading-flags-toss-diff.md`.
+
 ### Upbit 원화장 장중 그림자 신호·가상 원장 기록기 (hk 6036)
 
 `app/services/upbit_intraday_shadow/` + 수동 CLI `scripts/upbit_intraday_shadow.py` 는 hk 6035 동결 규칙을 마감된 15분 봉에 적용해 **전향 증거만** 쌓는다. 6035 는 세 계열 모두 `NOT_SUPPORTED` 였으므로 이 행들은 매매 신호·알림·정책 입력이 아니다. 🔴 주문·미리보기·승인·원장 모듈을 import 하지 않고(정적 import 폐쇄 + 새 인터프리터 로드 검사 `tests/services/upbit_intraday_shadow/test_static_boundary.py`), 스케줄러 등록 없음(하드룰 6: `deploy/dagu/at-upbit-intraday-shadow/` 는 미등록 복사본, 등록은 마이그레이션 적용 뒤 설계 세션).
