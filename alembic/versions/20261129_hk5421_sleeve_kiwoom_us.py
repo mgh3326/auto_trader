@@ -22,7 +22,7 @@ exists (deleting them is not allowed), then restores the previous CHECK and
 drops the empty table.
 
 Revision ID: 20261129_hk5421_sleeve_kiwoom_us
-Revises: 20261129_hk7347_krx_short_bal
+Revises: 20261129_hk7356_upbit_exec
 Create Date: 2026-11-29
 """
 
@@ -36,7 +36,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "20261129_hk5421_sleeve_kiwoom_us"
-down_revision: str | Sequence[str] | None = "20261129_hk7347_krx_short_bal"
+down_revision: str | Sequence[str] | None = "20261129_hk7356_upbit_exec"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

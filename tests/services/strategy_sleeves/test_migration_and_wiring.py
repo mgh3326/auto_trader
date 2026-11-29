@@ -433,7 +433,7 @@ def test_kiwoom_us_migration_revision_fits_and_follows_its_parent() -> None:
     assert module.revision == "20261129_hk5421_sleeve_kiwoom_us"
     # Review r4730918294: the parent is the base's single head, so the chain
     # stays linear.
-    assert module.down_revision == "20261129_hk7347_krx_short_bal"
+    assert module.down_revision == "20261129_hk7356_upbit_exec"
     assert len(module.revision) <= 32  # alembic_version.version_num
 
 
