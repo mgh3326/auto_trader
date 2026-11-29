@@ -96,12 +96,23 @@ def test_disclosure_first_ingested_after_the_open_is_late_ingest():
     )
 
 
-def test_disclosure_without_first_ingest_time_is_unknown_not_held():
+def test_row_without_our_ingest_time_is_held_by_its_filing_instant():
+    # first_received_at is NULL for historical rows; the public filing is the floor.
     open_at = open_instant(date(2026, 3, 10))
-    receipt = _receipt(
+    with_time = _receipt(
         date(2026, 3, 9), None, receipt_at=datetime(2026, 3, 9, 1, 0, tzinfo=UTC)
     )
-    assert receipt_state(receipt, open_at) == spec.STATE_UNKNOWN_TIME
+    date_only = _receipt(date(2026, 3, 9), None)
+    assert receipt_state(with_time, open_at) == spec.STATE_HELD
+    assert receipt_state(date_only, open_at) == spec.STATE_HELD  # end of 2026-03-09 KST
+
+
+def test_filing_on_the_decision_day_is_not_a_hold_window_disclosure():
+    # A date-only filing dated on D has its floor at the end of D, after the open, so it
+    # cannot be held. (The hold window never contains D; this checks the floor itself.)
+    open_at = open_instant(date(2026, 3, 10))
+    same_day = _receipt(date(2026, 3, 10), None)
+    assert receipt_state(same_day, open_at) == spec.STATE_LATE_INGEST
 
 
 def test_receipt_time_later_than_first_ingest_is_the_availability():
@@ -116,20 +127,15 @@ def test_receipt_time_later_than_first_ingest_is_the_availability():
     )
 
 
-def test_precedence_held_over_unknown_over_late():
+def test_precedence_held_over_late_over_none():
     open_at = open_instant(date(2026, 3, 10))
     held = _receipt(date(2026, 3, 9), datetime(2026, 3, 9, 1, 0, tzinfo=UTC))
-    unknown = _receipt(date(2026, 3, 8), None)
     late = _receipt(
         date(2026, 3, 6),
         datetime(2026, 3, 10, 2, 0, tzinfo=UTC),
         kind="convertible_bond",
     )
-    assert hold_state([held, unknown, late], open_at) == (
-        spec.STATE_HELD,
-        ("rights_issue",),
-    )
-    assert hold_state([unknown, late], open_at) == (spec.STATE_UNKNOWN_TIME, ())
+    assert hold_state([held, late], open_at) == (spec.STATE_HELD, ("rights_issue",))
     assert hold_state([late], open_at) == (spec.STATE_LATE_INGEST, ())
     assert hold_state([], open_at) == (spec.STATE_NONE, ())
 
@@ -345,30 +351,9 @@ def test_verdict_fail_when_the_skipped_set_gained_on_balance():
     assert report["verdict"] == "FAIL"
 
 
-def test_verdict_insufficient_on_small_sample_and_on_unknown_share():
+def test_verdict_insufficient_on_a_small_sample():
     few = [_cand(i, "0.01", False, "1000") for i in range(20)]
-    assert (
-        leg_horizon_report(spec.LEG_BREAKOUT, 4, few, sorted({c.day for c in few}))[
-            "verdict"
-        ]
-        == "INSUFFICIENT"
-    )
-    # 31 plain candidates, 10 of them unknown_time; 10 held so the skipped-set rule
-    # is met. A = 41 filled, 10 unknown: 10/41 is about 24 percent, above 20 percent.
-    plain = [_cand(i, "0.01", False, str(1000 - i)) for i in range(31)]
-    unknown = [
-        Candidate(
-            c.day, c.symbol, c.leg, c.prev_value, spec.STATE_UNKNOWN_TIME, (), c.fills
-        )
-        if i < 10
-        else c
-        for i, c in enumerate(plain)
-    ]
-    held = [_cand(100 + i, "-0.01", True, "5000000") for i in range(10)]
-    everything = unknown + held
-    report = leg_horizon_report(
-        spec.LEG_BREAKOUT, 4, everything, sorted({c.day for c in everything})
-    )
+    report = leg_horizon_report(spec.LEG_BREAKOUT, 4, few, sorted({c.day for c in few}))
     assert report["verdict"] == "INSUFFICIENT"
 
 
@@ -396,7 +381,7 @@ def test_spec_constants_are_the_pre_registered_literals():
     assert spec.PRIMARY_COST == Decimal("0.004")
     assert spec.COST_LEVELS == (Decimal("0"), Decimal("0.002"), Decimal("0.004"))
     assert spec.MIN_FILLED_TRADES == 30 and spec.MIN_SKIPPED_TRADES == 10
-    assert spec.MAX_UNKNOWN_SHARE == Decimal("0.20")
+    assert spec.LABEL_LIMIT == "2026-07-01"
     assert spec.DESIGN_WINDOW == ("2026-01-19", "2026-06-30")
     assert spec.TEST_WINDOW == ("2026-07-01", "2026-11-27")
 
@@ -423,3 +408,68 @@ def test_run_study_is_json_serialisable_and_reports_every_leg_and_horizon():
     assert study["diagnostics"]["not_covered_days"] == 0
     summary = _summary({"study": study})
     assert "breakout h=0" in summary and "pullback h=4" in summary
+
+
+def test_decisions_whose_exit_reaches_the_label_limit_are_purged_not_judged():
+    # Sessions after the limit are not loaded: sessions_all stops before it, as the
+    # loader makes it. A decision at index 30 exits at index 34 (inside); 31..34 would
+    # exit at or after the limit, so they are purged.
+    sessions = _weekdays(date(2026, 1, 5), 40)
+    loaded = sessions[:35]
+    limit = sessions[35]
+    bars = {d: {"000000": _bar("000000", d, "100", value="9000000")} for d in loaded}
+    inputs = V2Inputs(
+        window_sessions=tuple(sessions[30:35]),
+        sessions_all=tuple(loaded),
+        bars=bars,
+        receipts={},
+        collected_days=frozenset(sessions),
+        label_limit=limit,
+    )
+    candidates, diag = build_candidates(inputs)
+    by_day = {c.day: c for c in candidates if c.leg == spec.LEG_PULLBACK}
+    assert by_day[sessions[30]].hold_state == spec.STATE_NONE
+    assert by_day[sessions[30]].fills[4].filled
+    for day in sessions[31:35]:
+        assert by_day[day].hold_state == spec.STATE_PURGED
+        assert by_day[day].fills == {}
+    assert diag.purged_candidates == 4
+    report = leg_horizon_report(spec.LEG_PULLBACK, 4, candidates, sessions[30:35])
+    assert report["purged_label_window"] == 4
+    assert report["filled"] == 1
+
+
+def test_read_plan_caps_a_design_window_below_the_test_period_and_keeps_test_windows_whole():
+    from datetime import date as _date
+
+    from research.kr_disclosure_hold.v2_data import read_plan
+
+    last, limit = read_plan((_date(2026, 1, 19), _date(2026, 6, 30)))
+    assert limit == _date(2026, 7, 1)
+    assert last == _date(2026, 6, 30)
+    last_test, limit_test = read_plan((_date(2026, 7, 1), _date(2026, 11, 27)))
+    assert limit_test is None
+    assert last_test == _date(2026, 11, 27) + timedelta(days=20)
+
+
+def test_receipts_in_window_report_how_many_rows_have_our_ingest_time():
+    sessions = _weekdays(date(2026, 1, 5), 60)
+    day = sessions[40]
+    bars = {d: {"000000": _bar("000000", d, "100", value="9000000")} for d in sessions}
+    bars[sessions[39]]["000000"] = _bar("000000", sessions[39], "150", value="9000000")
+    receipts = {
+        "000000": [
+            _receipt(sessions[38], None),
+            _receipt(sessions[37], datetime(2026, 2, 20, tzinfo=UTC)),
+        ]
+    }
+    inputs = V2Inputs(
+        window_sessions=(day,),
+        sessions_all=tuple(sessions),
+        bars=bars,
+        receipts=receipts,
+        collected_days=frozenset(sessions),
+    )
+    _candidates, diag = build_candidates(inputs)
+    assert diag.receipts_in_window == 4  # two receipts seen by each of two candidates
+    assert diag.receipts_with_first_received == 2

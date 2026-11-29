@@ -49,10 +49,10 @@ PRIMARY_HORIZON = 4  # reported first; each horizon is its own verdict
 COST_LEVELS = (Decimal("0"), Decimal("0.002"), Decimal("0.004"))
 PRIMARY_COST = Decimal("0.004")
 
-# Verdict thresholds (pre-registered, same as v1).
+# Verdict thresholds (pre-registered; the v1 unknown-share limit is dropped in v2 because
+# availability is provable for every row in the hold window, see PREREG_V2.md).
 MIN_FILLED_TRADES = 30
 MIN_SKIPPED_TRADES = 10
-MAX_UNKNOWN_SHARE = Decimal("0.20")
 
 # Windows (pre-registered). Design: mechanics and sample planning, no verdict.
 # Test: sealed; the first look on this manifest version.
@@ -77,15 +77,20 @@ ARM_B = "B_price_plus_hold"
 ARM_C = "C_matched_price_filter"
 ARMS = (ARM_A, ARM_B, ARM_C)
 
-# Hold states (precedence: held > unknown_time > late_ingest > no_disclosure).
-# A decision whose hold window is not fully collected is not a candidate at all
-# (state NOT_COVERED, counted, excluded from every arm).
+# Hold states (precedence: held > late_ingest > no_disclosure).
+# Excluded states are not candidates of any arm: a decision whose hold window is not
+# fully collected (NOT_COVERED), and a decision whose label window reaches the sealed
+# test period (PURGED). Both are counted.
 STATE_HELD = "held"
-STATE_UNKNOWN_TIME = "unknown_time"
 STATE_LATE_INGEST = "late_ingest"
 STATE_NONE = "no_disclosure"
 STATE_NOT_COVERED = "not_collected"
-UNKNOWN_STATES = frozenset({STATE_UNKNOWN_TIME})
+STATE_PURGED = "purged_label_window"
+EXCLUDED_STATES = frozenset({STATE_NOT_COVERED, STATE_PURGED})
+
+# Label window: a decision whose longest exit (D + max horizon) reaches this session or
+# later is purged. The design run reads no row on or after this date.
+LABEL_LIMIT = "2026-07-01"
 
 # Fill states.
 FILL_OK = "filled"

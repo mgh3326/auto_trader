@@ -1,10 +1,21 @@
 # KR disclosure-HOLD v2 on daily bars — pre-registration (hk 7355)
 
-Status: draft, k = 0. Manifest v2 of hypothesis `H-7299-kr-disclosure-hold`; manifest
-`research/experiments/manifests/h-7299-kr-disclosure-hold-v2.json`. Manifest v1
-(`h-7299-kr-disclosure-hold.json`, intraday 09:00–09:15 bars) is superseded before any
-test look was made; its hash is kept in `previous_manifest_sha256`. No window has been
-read under this version. v1 (`PREREG.md`) stays as written.
+Status: draft, k = 0. Hypothesis `H-7299-kr-disclosure-hold`; manifest file
+`research/experiments/manifests/h-7299-kr-disclosure-hold-v2.json`, version 3. Manifest v1
+(`h-7299-kr-disclosure-hold.json`, intraday 09:00–09:15 bars) and manifest v2 (the first daily
+version) are superseded before any test look was made; their hashes are kept in
+`previous_manifest_sha256`. No window has been read under this version. v1 (`PREREG.md`)
+stays as written.
+
+**Change from v2 (review findings on PR 2764, before any read).** (1) The v2 design run read
+bars and partitions up to 20 calendar days past its window end, which reached the sealed test
+period for late-June decisions. v3 caps every read of a window that ends before 2026-07-01 at
+2026-06-30, and purges decisions whose exit would fall on or after 2026-07-01. (2) The
+`first_received_at` column is NULL for every DART row ingested before the writer filled it
+(migration `20261125_hk6513` added the column without backfill; the DART writer fills it from
+hk 6968). v2 therefore classified every candidate `unknown_time`, so none could be held and every
+verdict was INSUFFICIENT by construction. v3 takes the public filing instant as the availability
+floor for every row (see Availability).
 
 ## Why v2
 
@@ -41,9 +52,17 @@ table.
 - Receipt: `published_at` when its precision is `minute` or `second`; otherwise the
   `HH:MM` in `raw_payload_json.rcept_dt` read as KST on `event_date`; otherwise date
   precision only.
-- Availability of one disclosure: `max(receipt time, first_received_at)` when the receipt
-  time is known; `first_received_at` alone when only the date is known. When
-  `first_received_at` is NULL the availability is **unproven**, whatever the receipt time.
+- Availability of one disclosure (the time it could be known to a trader):
+  `max(filing instant, first_received_at)` when our ingest time is known, otherwise the filing
+  instant alone. The filing instant is the receipt time (`published_at` at minute or second
+  precision, or the `HH:MM` in `raw_payload_json.rcept_dt` read as KST on `event_date`) when
+  known; otherwise the end of `event_date` (KST). A filing dated on or before D-1 is public
+  before the KRX open of D, so this floor needs no ingest time.
+- Coverage of `first_received_at`, stated: it is NULL for every row ingested before the DART
+  writer filled it (hk 6968). Our ingest time only moves availability later; a row without it is
+  held by its filing instant. The run reports how many hold-window receipts carry it
+  (`receipts_with_first_received`). A late-ingest state is therefore only possible for rows that
+  carry it.
 
 ## Decision and candidate generator (fixed; no parameter is tuned)
 
@@ -88,13 +107,10 @@ Hold window: the `HOLD_SESSIONS = 5` XKRX sessions immediately before D (D-5 to 
 decision session itself is excluded. A dilution disclosure whose `event_date` is in that
 window is considered.
 
-Per disclosure, against the decision instant `open(D)` (09:00 KST of D):
-
-- no `first_received_at` → `unknown_time` (availability cannot be proven);
-- `availability < open(D)` → `held`;
-- otherwise → `late_ingest` (first held after the open).
-
-Per candidate, precedence: `held > unknown_time > late_ingest > no_disclosure`.
+Per disclosure, against the decision instant `open(D)` (09:00 KST of D): `held` when its
+availability is before `open(D)`, otherwise `late_ingest` (first available after the open).
+Per candidate, precedence: `held > late_ingest > no_disclosure`. There is no unknown state:
+every row in the hold window has a provable filing instant on or before D-1.
 
 **Coverage.** A decision D is covered only if every session of its hold window has a
 DART ingestion partition with status `succeeded` (`market_event_ingestion_partitions`,
@@ -103,8 +119,12 @@ DART ingestion partition with status `succeeded` (`market_event_ingestion_partit
 disclosure is never read from a gap. DART collection starts 2026-01-19; decisions whose
 window starts earlier are `not_collected`.
 
-Only `held` skips an entry. `unknown_time` candidates stay entered in B and are counted
-in the unknown share.
+Only `held` skips an entry.
+
+**Purge.** A decision whose longest exit (D + 4 sessions) reaches the first session of the
+sealed test period (2026-07-01) is purged: state `purged_label_window`, no fills, counted, and
+excluded from every arm. A design-window run reads no row dated on or after 2026-07-01, so the
+purge is exact and the test period is never loaded before the look.
 
 ## Arms (identical candidates, times, exits, costs, per leg and horizon)
 
@@ -136,8 +156,8 @@ positive net, n. Counts per hold state and per dilution kind; `not_collected` an
 
 Per leg and horizon, at 40 bp, comparing B with A and C:
 
-- **INSUFFICIENT** if A has fewer than 30 filled trades, the skipped set has fewer than 10
-  trades, or the `unknown_time` share of A exceeds 20 %.
+- **INSUFFICIENT** if A has fewer than 30 filled trades or the skipped set has fewer than 10
+  trades. (The v2 unknown-share limit is dropped: no unknown state remains.)
 - **PASS** if: median net(B) > median net(A), median net(B) > median net(C), mean net(B) >
   mean net(C), and the sum of net over the skipped set is negative.
 - **FAIL** otherwise.
@@ -149,7 +169,9 @@ after-hours venues, or the live buy gate.
 ## Windows and sealing
 
 - Design window `2026-01-19..2026-06-30`: read only for mechanics, coverage and sample
-  planning. Not judged. Its first session is the first DART collection day.
+  planning. Not judged. Its first session is the first DART collection day. Its reads stop at
+  2026-06-30 (no row on or after 2026-07-01 is loaded); decisions whose exits would reach
+  2026-07-01 are purged.
 - Test window `2026-07-01..2026-11-27`: the first look on this manifest version. The run
   refuses it unless the registry holds a test look for this manifest hash.
 - Prior exposure (stated, not hidden): the v1 manifest records that ROB-1054 and ROB-1055
@@ -172,6 +194,7 @@ after-hours venues, or the live buy gate.
 ## Stopping and scope
 
 - Stop at the first test look. Changing any rule above is a new manifest version (new hash,
-  `previous_manifest_sha256`), not a re-run.
+  `previous_manifest_sha256`), not a re-run. Version 3 (this text) is the first with a read cap
+  and a purge; the v1 and v2 hashes are kept.
 - Out of scope: other dilution types, NXT and after-hours venues, US, crypto, orders, the buy
   gate, scheduler registration, production table writes, intraday fills.

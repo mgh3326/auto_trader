@@ -46,6 +46,22 @@ ORDER BY b.symbol, b.time
 """
 
 
+def read_plan(window: tuple[date, date]) -> tuple[date, date | None]:
+    """Last calendar day the study may read, and the label limit when it applies.
+
+    A window that ends before the sealed test period reads no row on or after
+    ``LABEL_LIMIT``: the read stops the day before it, and decisions whose exits would
+    fall on or after it are purged. A window that reaches the test period keeps the
+    full lookahead (it is refused unless a test look is registered).
+    """
+    _start, end = window
+    limit = date.fromisoformat(spec.LABEL_LIMIT)
+    last = end + timedelta(days=LOOKAHEAD_CALENDAR_DAYS)
+    if end >= limit:
+        return last, None
+    return min(last, limit - timedelta(days=1)), limit
+
+
 @dataclass(frozen=True)
 class V2Loaded:
     study: V2Inputs
@@ -78,15 +94,15 @@ def assemble_v2(
     """Build ``V2Inputs`` from fetched rows. Pure: rows come from ``load_inputs_v2``."""
     start, end = window
     lookback_start = start - timedelta(days=LOOKBACK_CALENDAR_DAYS)
-    sessions_all = trading_sessions(
-        lookback_start, end + timedelta(days=LOOKAHEAD_CALENDAR_DAYS), is_session
-    )
+    last, label_limit = read_plan(window)
+    sessions_all = trading_sessions(lookback_start, last, is_session)
     window_sessions = tuple(d for d in sessions_all if start <= d <= end)
-    after_end = [d for d in sessions_all if d > end]
-    if len(after_end) < max(spec.HORIZONS_SESSIONS):
-        raise ValueError(
-            "calendar has too few sessions after the window end for the horizons"
-        )
+    if label_limit is None:
+        after_end = [d for d in sessions_all if d > end]
+        if len(after_end) < max(spec.HORIZONS_SESSIONS):
+            raise ValueError(
+                "calendar has too few sessions after the window end for the horizons"
+            )
     bars: dict[date, dict[str, DailyBar]] = {}
     for row in bar_rows:
         bar = _bar(row)
@@ -103,6 +119,7 @@ def assemble_v2(
         bars=bars,
         receipts={symbol: list(items) for symbol, items in receipts.items()},
         collected_days=collected,
+        label_limit=label_limit,
     )
     return V2Loaded(study=study, row_counts={}, input_sha256={})
 
@@ -115,14 +132,13 @@ async def load_inputs_v2(window: tuple[date, date], is_session) -> V2Loaded:
 
     start, end = window
     lookback_start = start - timedelta(days=LOOKBACK_CALENDAR_DAYS)
-    lookahead_end = end + timedelta(days=LOOKAHEAD_CALENDAR_DAYS)
+    last, _label_limit = read_plan(window)
+    after_last = last + timedelta(days=1)
     kst = ZoneInfo("Asia/Seoul")
     lo_utc = datetime(
         lookback_start.year, lookback_start.month, lookback_start.day, tzinfo=kst
     )
-    hi_utc = datetime(
-        lookahead_end.year, lookahead_end.month, lookahead_end.day, tzinfo=kst
-    )
+    hi_utc = datetime(after_last.year, after_last.month, after_last.day, tzinfo=kst)
     digests = {name: _Digest() for name in ("bars", "receipts", "partitions")}
     async with AsyncSessionLocal() as session:
         await session.execute(text(READ_ONLY_BEGIN))
@@ -145,7 +161,7 @@ async def load_inputs_v2(window: tuple[date, date], is_session) -> V2Loaded:
         partition_rows = await fetch(
             "partitions",
             SQL_PARTITIONS,
-            {"lo_date": lookback_start, "hi_date": lookahead_end},
+            {"lo_date": lookback_start, "hi_date": last},
         )
         await session.rollback()
 

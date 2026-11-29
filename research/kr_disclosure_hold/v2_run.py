@@ -34,7 +34,7 @@ from research.kr_disclosure_hold.run import (
     manifest_sha256,
     registry_entry,
 )
-from research.kr_disclosure_hold.v2_data import load_inputs_v2
+from research.kr_disclosure_hold.v2_data import load_inputs_v2, read_plan
 from research.kr_disclosure_hold.v2_engine import run_study
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -137,6 +137,10 @@ def main(argv: list[str] | None = None) -> int:
             "prereg_sha256": prereg_sha256(),
             "window": [window[0].isoformat(), window[1].isoformat()],
             "touches_test_window": _overlaps(window, spec.TEST_WINDOW),
+            "read_through": read_plan(window)[0].isoformat(),
+            "label_limit": (
+                read_plan(window)[1].isoformat() if read_plan(window)[1] else None
+            ),
             "code_sha": code_sha(),
             "host": socket.gethostname(),
         }

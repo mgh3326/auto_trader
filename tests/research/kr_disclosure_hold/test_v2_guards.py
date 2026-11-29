@@ -21,6 +21,7 @@ from research.kr_disclosure_hold.v2_data import SQL_DAILY_BARS, assemble_v2
 
 REPO = Path(__file__).resolve().parents[3]
 V1_MANIFEST_SHA = "296181131d6aef6173cf4c250ce125d1bc79315252be16d452abd921c2f42ee8"
+V2_MANIFEST_SHA = "9e761e7a55c5535e38fc39296b50da20c8b8373cbd5377faf3fc9e5671c78a88"
 
 
 def _weekday(_market: str, day: date) -> bool:
@@ -33,14 +34,14 @@ def _weekday(_market: str, day: date) -> bool:
 def test_registry_points_at_v2_and_keeps_the_v1_hash_as_previous():
     entry = run_mod.registry_entry()
     assert entry["manifest"] == spec.MANIFEST_RELPATH_V2
-    assert entry["previous_manifest_sha256"] == [V1_MANIFEST_SHA]
+    assert entry["previous_manifest_sha256"] == [V1_MANIFEST_SHA, V2_MANIFEST_SHA]
     assert entry["k"] == 0 and entry["test_looks"] == []
 
 
 def test_v2_registry_and_manifest_agree_and_version_is_one_plus_previous():
     digest = v2_run.check_registration_v2()
     manifest = json.loads((REPO / spec.MANIFEST_RELPATH_V2).read_text(encoding="utf-8"))
-    assert manifest["version"] == 2
+    assert manifest["version"] == 3
     assert digest == run_mod.registry_entry()["manifest_sha256"]
 
 
@@ -124,18 +125,33 @@ def test_assemble_maps_bars_to_kst_session_dates_and_collected_days():
     assert [r.kind for r in study.receipts["000660"]] == ["rights_issue"]
 
 
-def test_assemble_refuses_a_calendar_without_enough_sessions_after_the_window():
-    def nothing_after(_market: str, day: date) -> bool:
-        return day <= date(2026, 3, 6) and day.weekday() < 5
+def test_assemble_refuses_a_test_window_calendar_without_enough_sessions_after_it():
+    # A window at the test period keeps the full lookahead, so the horizons must exist.
+    def no_sessions_after_end(_market: str, day: date) -> bool:
+        return day <= date(2026, 11, 27) and day.weekday() < 5
 
     with pytest.raises(ValueError, match="horizons"):
         assemble_v2(
-            window=(date(2026, 3, 2), date(2026, 3, 6)),
+            window=(date(2026, 11, 23), date(2026, 11, 27)),
             bar_rows=[],
             receipt_rows=[],
             partition_rows=[],
-            is_session=nothing_after,
+            is_session=no_sessions_after_end,
         )
+
+
+def test_a_design_window_is_read_only_up_to_the_label_limit():
+    # The design window never loads a row dated on or after the test period, and the
+    # decisions whose exits would reach it are purged rather than read.
+    loaded = assemble_v2(
+        window=(date(2026, 6, 22), date(2026, 6, 30)),
+        bar_rows=[],
+        receipt_rows=[],
+        partition_rows=[],
+        is_session=_weekday,
+    )
+    assert loaded.study.label_limit == date(2026, 7, 1)
+    assert max(loaded.study.sessions_all) <= date(2026, 6, 30)
 
 
 # ---- CLI guards -------------------------------------------------------------------

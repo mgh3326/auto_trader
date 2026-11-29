@@ -2,11 +2,17 @@
 
 ## Current version: v2 on daily bars (hk 7355)
 
-Status: manifest v2 pre-registered, draft, k = 0. No window has been read under v2.
-The registry's current manifest is v2 (`research/experiments/manifests/h-7299-kr-disclosure-hold-v2.json`,
-hash `9e761e7a55c5535e38fc39296b50da20c8b8373cbd5377faf3fc9e5671c78a88`, `version` 2,
-`previous_manifest_sha256` = the v1 hash). Pre-registration: `research/kr_disclosure_hold/PREREG_V2.md`
-(sha256 `a2573fcaf36bb7ef7a4ad674b5cda513cb71a3cf84fb0f3a71e835ccae553054`).
+Status: manifest v3 pre-registered, draft, k = 0. No window has been read under v3.
+The registry's current manifest is v3 (`research/experiments/manifests/h-7299-kr-disclosure-hold-v2.json`
+— the file name keeps v2 — hash `82e41047fa4ccffd32bd67749cde4755e5bc1af0ad35d713e0cedad88d37f982`,
+`version` 3). `previous_manifest_sha256` holds the v1 hash and the v2 hash
+(`9e761e7a55c5535e38fc39296b50da20c8b8373cbd5377faf3fc9e5671c78a88`). Pre-registration:
+`research/kr_disclosure_hold/PREREG_V2.md` (sha256 `4cc872213957ab16d62ade48b8097ca8aff60aa33c4dc3c7671945e2e3f831a2`).
+
+Version 3 answers review findings on PR 2764 before any read: the design run's reads are capped
+at 2026-06-30 and decisions whose exit reaches 2026-07-01 are purged; and the public filing instant
+is the availability floor, because `first_received_at` is NULL for historical DART rows (migration
+`20261125_hk6513` added it without backfill; the DART writer fills it from hk 6968).
 
 Why v2: the v1 design window read 0 minute bars and 0 receipts (`research.kr_candles_1m`
 starts 2026-11-24). v2 keeps the question and the two legs and re-expresses them on
@@ -47,7 +53,7 @@ The test window `2026-07-01..2026-11-27` is refused unless the registry holds a 
 v2 manifest hash. Before the first test look, in one commit:
 
 1. Fill the pending pins (`code_sha`, `dataset_inputs_sha256`, `evaluation_contract_sha256`) in the
-   manifest. That is a manifest change: `version` 3, the v2 hash moved to `previous_manifest_sha256`,
+   manifest. That is a manifest change: `version` 4, the v3 hash moved to `previous_manifest_sha256`,
    the new hash set in the registry.
 2. Append `{seq, at, manifest_sha256, report, report_sha256}` to `test_looks` and set `k` to 1.
 3. Run `python3 scripts/ci/experiment_registry_lint.py`.
@@ -64,15 +70,22 @@ Before that look, settle the open exposure point in `PREREG_V2.md` (the 2026-10-
 test window: whether other hypotheses read it). The report carries the two lint markers, the manifest hash
 and the test-look marker, and is frozen.
 
-### Known limits (v2)
+### Known limits (v3)
 
 - **Prior exposure.** ROB-1054 and ROB-1055 read 2026-01-02..2026-09-30 for other hypotheses. The
   design window and 2026-07-01..2026-09-30 of the test window carry that exposure. Not hidden; the
   manifest `exposure_audit` says so.
+- **Availability floor.** `first_received_at` is NULL for historical DART rows, so a hold is decided by
+  the public filing instant (receipt time, or the end of the event date). Late ingestion is only
+  visible for rows that carry our ingest time; `receipts_with_first_received` in the diagnostics shows
+  how many do.
+- **Purge, not read.** Decisions whose exit reaches 2026-07-01 are purged. The design run reads no row
+  on or after that date.
 - **Classification by report name.** Dilution kinds are matched by report-name prefix, as in v1. The
   structured hk 6582 fields were not checked for these rows; the brief's "structured field where present"
   path is not used.
 - **Daily fills are a bracket, not a fill model.** Entry at the D open, exit at a close. No slippage model.
+  The verdict is at 40 bp only.
 - **Overlapping holdings.** Horizon 4 trades are grouped by entry session in the equity curve.
 - **Pullback leg is a proxy** (top-20 by value with return at or below the universe median).
 

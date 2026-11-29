@@ -9,7 +9,7 @@ from __future__ import annotations
 import statistics
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -42,6 +42,10 @@ class V2Inputs:
     bars: Mapping[date, Mapping[str, DailyBar]]  # per session, per symbol
     receipts: Mapping[str, Sequence[Receipt]]  # per symbol, dilution disclosures
     collected_days: frozenset[date]  # sessions whose DART partition is succeeded
+    # First session that the label windows must not reach (the sealed test period), or
+    # None when the window itself touches or follows it. Decisions whose longest exit
+    # reaches it are purged.
+    label_limit: date | None = None
 
 
 def complete(bar: DailyBar | None) -> bool:
@@ -76,19 +80,28 @@ def hold_window_days(
 # ---------------------------------------------------------------------------
 
 
+def filing_instant(receipt: Receipt) -> datetime:
+    """Earliest instant the disclosure can be known: its receipt time, or, for a date
+    only row, the end of its event date (KST). Every disclosure in the hold window has
+    an event date on or before D-1, so this instant is before the open of D."""
+    if receipt.receipt_at is not None:
+        return receipt.receipt_at
+    return datetime.combine(
+        receipt.event_date + timedelta(days=1), time(0, 0), tzinfo=spec.KST
+    )
+
+
 def receipt_state(receipt: Receipt, open_at: datetime) -> str:
     """State of one dilution disclosure in the hold window, before precedence.
 
-    Available instant = max(receipt time when known, first ingest). Without a first
-    ingest time availability cannot be proven, so the state is ``unknown_time``
-    (absence of proof is not evidence of no disclosure). Held only when the
-    disclosure was available before the open.
+    Availability = max(filing instant, our first ingest time when the row has one).
+    ``first_received_at`` is NULL for rows ingested before the writer filled it, so
+    the filing instant is the floor for every row; our ingest time can only move
+    availability later. Held when available before the open, late_ingest otherwise.
     """
-    if receipt.first_received_at is None:
-        return spec.STATE_UNKNOWN_TIME
-    available = receipt.first_received_at
-    if receipt.receipt_at is not None:
-        available = max(receipt.receipt_at, receipt.first_received_at)
+    available = filing_instant(receipt)
+    if receipt.first_received_at is not None:
+        available = max(available, receipt.first_received_at)
     return spec.STATE_HELD if available < open_at else spec.STATE_LATE_INGEST
 
 
@@ -98,7 +111,7 @@ def hold_state(
     """Hold state of one candidate and the dilution kinds that made it ``held``.
 
     ``receipts`` are already restricted to the hold window. Precedence:
-    ``held > unknown_time > late_ingest > no_disclosure``.
+    ``held > late_ingest > no_disclosure``.
     """
     states: set[str] = set()
     held_kinds: set[str] = set()
@@ -109,8 +122,6 @@ def hold_state(
             held_kinds.add(receipt.kind)
     if spec.STATE_HELD in states:
         return spec.STATE_HELD, tuple(sorted(held_kinds))
-    if spec.STATE_UNKNOWN_TIME in states:
-        return spec.STATE_UNKNOWN_TIME, ()
     if spec.STATE_LATE_INGEST in states:
         return spec.STATE_LATE_INGEST, ()
     return spec.STATE_NONE, ()
@@ -134,6 +145,9 @@ class DayDiagnostics:
     days_without_universe: int = 0
     incomplete_history: int = 0
     not_covered_days: int = 0
+    purged_candidates: int = 0
+    receipts_in_window: int = 0
+    receipts_with_first_received: int = 0
 
 
 def _median(values: Sequence[Decimal]) -> Decimal | None:
@@ -249,14 +263,17 @@ class Candidate:
     fills: dict[int, Fill] = field(default_factory=dict)
 
     def filled(self, horizon: int) -> bool:
-        return self.hold_state != spec.STATE_NOT_COVERED and self.fills[horizon].filled
+        return (
+            self.hold_state not in spec.EXCLUDED_STATES and self.fills[horizon].filled
+        )
 
 
 def build_candidates(inputs: V2Inputs) -> tuple[list[Candidate], DayDiagnostics]:
     """Every candidate of every window session, with its hold state and fills.
 
-    A decision whose hold window is not fully collected is kept as ``not_collected``
-    (counted, with no fills) and excluded from every arm.
+    A decision whose hold window is not fully collected is kept as ``not_collected``,
+    and one whose longest exit reaches ``label_limit`` as ``purged_label_window``. Both
+    carry no fills, are counted, and are excluded from every arm.
     """
     sessions_all = list(inputs.sessions_all)
     diagnostics = DayDiagnostics()
@@ -271,16 +288,23 @@ def build_candidates(inputs: V2Inputs) -> tuple[list[Candidate], DayDiagnostics]
             diagnostics.not_covered_days += 1
         window_set = set(window)
         open_at = open_instant(day)
+        index = sessions_all.index(day)
+        purged = inputs.label_limit is not None and index + max(
+            spec.HORIZONS_SESSIONS
+        ) >= len(sessions_all)
         for leg in spec.LEGS:
             for feature in features[leg]:
-                if not covered:
+                if not covered or purged:
+                    state = spec.STATE_NOT_COVERED if not covered else spec.STATE_PURGED
+                    if purged and covered:
+                        diagnostics.purged_candidates += 1
                     candidates.append(
                         Candidate(
                             day,
                             feature.symbol,
                             leg,
                             feature.prev_value,
-                            spec.STATE_NOT_COVERED,
+                            state,
                             (),
                         )
                     )
@@ -290,6 +314,10 @@ def build_candidates(inputs: V2Inputs) -> tuple[list[Candidate], DayDiagnostics]
                     for r in inputs.receipts.get(feature.symbol, ())
                     if r.event_date in window_set
                 ]
+                diagnostics.receipts_in_window += len(receipts)
+                diagnostics.receipts_with_first_received += sum(
+                    1 for r in receipts if r.first_received_at is not None
+                )
                 state, kinds = hold_state(receipts, open_at)
                 fills = {
                     h: fill_candidate(
@@ -425,14 +453,9 @@ def _verdict(
     b: list[Candidate],
     c: list[Candidate],
     skipped: list[Candidate],
-    unknown_share: Decimal,
     horizon: int,
 ) -> str:
-    if (
-        len(a) < spec.MIN_FILLED_TRADES
-        or len(skipped) < spec.MIN_SKIPPED_TRADES
-        or unknown_share > spec.MAX_UNKNOWN_SHARE
-    ):
+    if len(a) < spec.MIN_FILLED_TRADES or len(skipped) < spec.MIN_SKIPPED_TRADES:
         return "INSUFFICIENT"
     if not b or not c:
         return "FAIL"
@@ -455,16 +478,10 @@ def leg_horizon_report(
     leg: str, horizon: int, candidates: Sequence[Candidate], sessions: Sequence[date]
 ) -> dict[str, Any]:
     """Arms, cost levels, skipped-set accounting, state counts and the verdict."""
-    covered = [c for c in candidates if c.hold_state != spec.STATE_NOT_COVERED]
+    covered = [c for c in candidates if c.hold_state not in spec.EXCLUDED_STATES]
     arms = arms_for(covered, horizon)
     a, b, c = arms[spec.ARM_A], arms[spec.ARM_B], arms[spec.ARM_C]
     skipped = [x for x in a if x.hold_state == spec.STATE_HELD]
-    unknown_share = (
-        Decimal(sum(1 for x in a if x.hold_state in spec.UNKNOWN_STATES))
-        / Decimal(len(a))
-        if a
-        else Decimal(1)
-    )
     cost_levels: dict[str, Any] = {}
     for cost in spec.COST_LEVELS:
         skipped_nets = [x.fills[horizon].net(cost) for x in skipped]
@@ -491,13 +508,15 @@ def leg_horizon_report(
         "not_collected": sum(
             1 for x in candidates if x.hold_state == spec.STATE_NOT_COVERED
         ),
+        "purged_label_window": sum(
+            1 for x in candidates if x.hold_state == spec.STATE_PURGED
+        ),
         "filled": len(a),
         "fill_states": _counts(covered, lambda x: (x.fills[horizon].state,)),
         "hold_states_filled": _counts(a, lambda x: (x.hold_state,)),
         "skipped_by_kind": _counts(skipped, lambda x: x.held_kinds),
-        "unknown_share": str(unknown_share),
         "by_cost": cost_levels,
-        "verdict": _verdict(a, b, c, skipped, unknown_share, horizon),
+        "verdict": _verdict(a, b, c, skipped, horizon),
         "verdict_cost": format(spec.PRIMARY_COST, "f"),
     }
 
@@ -517,6 +536,9 @@ def run_study(inputs: V2Inputs) -> dict[str, Any]:
             "days_without_universe": diagnostics.days_without_universe,
             "incomplete_history": diagnostics.incomplete_history,
             "not_covered_days": diagnostics.not_covered_days,
+            "purged_candidates": diagnostics.purged_candidates,
+            "receipts_in_window": diagnostics.receipts_in_window,
+            "receipts_with_first_received": diagnostics.receipts_with_first_received,
         },
         "legs": {},
     }
