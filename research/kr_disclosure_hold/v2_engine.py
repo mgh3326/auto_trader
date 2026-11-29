@@ -42,10 +42,6 @@ class V2Inputs:
     bars: Mapping[date, Mapping[str, DailyBar]]  # per session, per symbol
     receipts: Mapping[str, Sequence[Receipt]]  # per symbol, dilution disclosures
     collected_days: frozenset[date]  # sessions whose DART partition is succeeded
-    # First session that the label windows must not reach (the sealed test period), or
-    # None when the window itself touches or follows it. Decisions whose longest exit
-    # reaches it are purged.
-    label_limit: date | None = None
 
 
 def complete(bar: DailyBar | None) -> bool:
@@ -271,9 +267,10 @@ class Candidate:
 def build_candidates(inputs: V2Inputs) -> tuple[list[Candidate], DayDiagnostics]:
     """Every candidate of every window session, with its hold state and fills.
 
-    A decision whose hold window is not fully collected is kept as ``not_collected``,
-    and one whose longest exit reaches ``label_limit`` as ``purged_label_window``. Both
-    carry no fills, are counted, and are excluded from every arm.
+    A decision whose hold window is not fully collected is kept as ``not_collected``.
+    A decision whose longest exit session is not in the loaded calendar is kept as
+    ``purged_label_window``. Both carry no fills, are counted, and are excluded from
+    every arm. Nothing is dropped silently.
     """
     sessions_all = list(inputs.sessions_all)
     diagnostics = DayDiagnostics()
@@ -289,9 +286,9 @@ def build_candidates(inputs: V2Inputs) -> tuple[list[Candidate], DayDiagnostics]
         window_set = set(window)
         open_at = open_instant(day)
         index = sessions_all.index(day)
-        purged = inputs.label_limit is not None and index + max(
-            spec.HORIZONS_SESSIONS
-        ) >= len(sessions_all)
+        # Purged: the longest exit session is not in the loaded calendar. It is after the
+        # read cap, after the sealed period, or not yet settled at the as-of date.
+        purged = index + max(spec.HORIZONS_SESSIONS) >= len(sessions_all)
         for leg in spec.LEGS:
             for feature in features[leg]:
                 if not covered or purged:
@@ -475,13 +472,42 @@ def _verdict(
 
 
 def leg_horizon_report(
-    leg: str, horizon: int, candidates: Sequence[Candidate], sessions: Sequence[date]
+    leg: str,
+    horizon: int,
+    candidates: Sequence[Candidate],
+    sessions: Sequence[date],
+    *,
+    judged: bool = True,
 ) -> dict[str, Any]:
-    """Arms, cost levels, skipped-set accounting, state counts and the verdict."""
+    """Counts for one leg and horizon; returns and the verdict only when ``judged``.
+
+    A run that is not the registered test look (the design window) reports mechanics
+    and counts: candidates, fill states, hold states, skipped count. It carries no arm
+    metrics and no verdict, because the pre-registration does not judge that window.
+    """
     covered = [c for c in candidates if c.hold_state not in spec.EXCLUDED_STATES]
     arms = arms_for(covered, horizon)
     a, b, c = arms[spec.ARM_A], arms[spec.ARM_B], arms[spec.ARM_C]
     skipped = [x for x in a if x.hold_state == spec.STATE_HELD]
+    report: dict[str, Any] = {
+        "leg": leg,
+        "horizon_sessions": horizon,
+        "candidates_covered": len(covered),
+        "not_collected": sum(
+            1 for x in candidates if x.hold_state == spec.STATE_NOT_COVERED
+        ),
+        "purged_label_window": sum(
+            1 for x in candidates if x.hold_state == spec.STATE_PURGED
+        ),
+        "filled": len(a),
+        "fill_states": _counts(covered, lambda x: (x.fills[horizon].state,)),
+        "hold_states_filled": _counts(a, lambda x: (x.hold_state,)),
+        "skipped_by_kind": _counts(skipped, lambda x: x.held_kinds),
+        "skipped_n": len(skipped),
+        "judged": judged,
+    }
+    if not judged:
+        return report
     cost_levels: dict[str, Any] = {}
     for cost in spec.COST_LEVELS:
         skipped_nets = [x.fills[horizon].net(cost) for x in skipped]
@@ -501,32 +527,23 @@ def leg_horizon_report(
                 ),
             },
         }
-    return {
-        "leg": leg,
-        "horizon_sessions": horizon,
-        "candidates_covered": len(covered),
-        "not_collected": sum(
-            1 for x in candidates if x.hold_state == spec.STATE_NOT_COVERED
-        ),
-        "purged_label_window": sum(
-            1 for x in candidates if x.hold_state == spec.STATE_PURGED
-        ),
-        "filled": len(a),
-        "fill_states": _counts(covered, lambda x: (x.fills[horizon].state,)),
-        "hold_states_filled": _counts(a, lambda x: (x.hold_state,)),
-        "skipped_by_kind": _counts(skipped, lambda x: x.held_kinds),
-        "by_cost": cost_levels,
-        "verdict": _verdict(a, b, c, skipped, horizon),
-        "verdict_cost": format(spec.PRIMARY_COST, "f"),
-    }
+    report["by_cost"] = cost_levels
+    report["verdict"] = _verdict(a, b, c, skipped, horizon)
+    report["verdict_cost"] = format(spec.PRIMARY_COST, "f")
+    return report
 
 
-def run_study(inputs: V2Inputs) -> dict[str, Any]:
-    """Whole study over the window: a report per leg and horizon, plus candidate rows."""
+def run_study(inputs: V2Inputs, *, judged: bool = False) -> dict[str, Any]:
+    """Whole study over the window: a report per leg and horizon, plus candidate rows.
+
+    ``judged`` is True only for the registered test look. Without it the report holds
+    mechanics and counts, and the candidate rows carry no returns.
+    """
     candidates, diagnostics = build_candidates(inputs)
     sessions = inputs.window_sessions
     report: dict[str, Any] = {
         "spec_id": spec.SPEC_ID_V2,
+        "judged": judged,
         "window": [sessions[0].isoformat(), sessions[-1].isoformat()]
         if sessions
         else None,
@@ -545,7 +562,7 @@ def run_study(inputs: V2Inputs) -> dict[str, Any]:
     for leg in spec.LEGS:
         leg_candidates = [c for c in candidates if c.leg == leg]
         report["legs"][leg] = {
-            str(h): leg_horizon_report(leg, h, leg_candidates, sessions)
+            str(h): leg_horizon_report(leg, h, leg_candidates, sessions, judged=judged)
             for h in spec.HORIZONS_SESSIONS
         }
     report["candidate_rows"] = [
@@ -557,7 +574,8 @@ def run_study(inputs: V2Inputs) -> dict[str, Any]:
             "hold_state": c.hold_state,
             "held_kinds": list(c.held_kinds),
             "fills": {
-                str(h): {"state": f.state, "gross": _str(f.gross)}
+                str(h): {"state": f.state}
+                | ({"gross": _str(f.gross)} if judged else {})
                 for h, f in c.fills.items()
             },
         }

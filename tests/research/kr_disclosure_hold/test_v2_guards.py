@@ -22,6 +22,7 @@ from research.kr_disclosure_hold.v2_data import SQL_DAILY_BARS, assemble_v2
 REPO = Path(__file__).resolve().parents[3]
 V1_MANIFEST_SHA = "296181131d6aef6173cf4c250ce125d1bc79315252be16d452abd921c2f42ee8"
 V2_MANIFEST_SHA = "9e761e7a55c5535e38fc39296b50da20c8b8373cbd5377faf3fc9e5671c78a88"
+V3_MANIFEST_SHA = "82e41047fa4ccffd32bd67749cde4755e5bc1af0ad35d713e0cedad88d37f982"
 
 
 def _weekday(_market: str, day: date) -> bool:
@@ -34,14 +35,18 @@ def _weekday(_market: str, day: date) -> bool:
 def test_registry_points_at_v2_and_keeps_the_v1_hash_as_previous():
     entry = run_mod.registry_entry()
     assert entry["manifest"] == spec.MANIFEST_RELPATH_V2
-    assert entry["previous_manifest_sha256"] == [V1_MANIFEST_SHA, V2_MANIFEST_SHA]
+    assert entry["previous_manifest_sha256"] == [
+        V1_MANIFEST_SHA,
+        V2_MANIFEST_SHA,
+        V3_MANIFEST_SHA,
+    ]
     assert entry["k"] == 0 and entry["test_looks"] == []
 
 
 def test_v2_registry_and_manifest_agree_and_version_is_one_plus_previous():
     digest = v2_run.check_registration_v2()
     manifest = json.loads((REPO / spec.MANIFEST_RELPATH_V2).read_text(encoding="utf-8"))
-    assert manifest["version"] == 3
+    assert manifest["version"] == 4
     assert digest == run_mod.registry_entry()["manifest_sha256"]
 
 
@@ -125,24 +130,8 @@ def test_assemble_maps_bars_to_kst_session_dates_and_collected_days():
     assert [r.kind for r in study.receipts["000660"]] == ["rights_issue"]
 
 
-def test_assemble_refuses_a_test_window_calendar_without_enough_sessions_after_it():
-    # A window at the test period keeps the full lookahead, so the horizons must exist.
-    def no_sessions_after_end(_market: str, day: date) -> bool:
-        return day <= date(2026, 11, 27) and day.weekday() < 5
-
-    with pytest.raises(ValueError, match="horizons"):
-        assemble_v2(
-            window=(date(2026, 11, 23), date(2026, 11, 27)),
-            bar_rows=[],
-            receipt_rows=[],
-            partition_rows=[],
-            is_session=no_sessions_after_end,
-        )
-
-
 def test_a_design_window_is_read_only_up_to_the_label_limit():
-    # The design window never loads a row dated on or after the test period, and the
-    # decisions whose exits would reach it are purged rather than read.
+    # The design window never loads a row dated on or after the test period.
     loaded = assemble_v2(
         window=(date(2026, 6, 22), date(2026, 6, 30)),
         bar_rows=[],
@@ -150,7 +139,6 @@ def test_a_design_window_is_read_only_up_to_the_label_limit():
         partition_rows=[],
         is_session=_weekday,
     )
-    assert loaded.study.label_limit == date(2026, 7, 1)
     assert max(loaded.study.sessions_all) <= date(2026, 6, 30)
 
 
@@ -183,3 +171,66 @@ def test_v2_window_start_after_end_is_refused(capsys):
     code = v2_run.main(["--dry-run", "--start", "2026-06-30", "--end", "2026-01-19"])
     assert code == 3
     assert "start is after its end" in capsys.readouterr().err
+
+
+# ---- the test look: pins, as-of and the one-look ledger --------------------------------
+
+
+def test_the_test_look_refuses_while_a_pin_is_pending(tmp_path):
+    # The manifest keeps the code and contract pins pending until the look commit.
+    manifest = json.loads((REPO / spec.MANIFEST_RELPATH_V2).read_text(encoding="utf-8"))
+    with pytest.raises(run_mod.GuardError, match="pending"):
+        v2_run.check_test_pins(manifest)
+
+
+def test_the_test_look_refuses_a_pin_that_differs_from_this_code():
+    manifest = json.loads((REPO / spec.MANIFEST_RELPATH_V2).read_text(encoding="utf-8"))
+    manifest["hashes"]["code_files_sha256"] = "0" * 64
+    manifest["hashes"]["evaluation_contract_sha256"] = (
+        v2_run.evaluation_contract_sha256()
+    )
+    with pytest.raises(run_mod.GuardError, match="code differs"):
+        v2_run.check_test_pins(manifest)
+
+
+def test_the_pins_are_computed_from_this_code_and_contract():
+    assert len(v2_run.code_files_sha256()) == 64
+    assert len(v2_run.evaluation_contract_sha256()) == 64
+    assert "## Verdict" in (REPO / spec.PREREG_V2_RELPATH).read_text(encoding="utf-8")
+
+
+def test_the_look_needs_as_of_after_the_last_exit_has_settled(tmp_path, capsys):
+    # Refused before any read: no as-of, and an as-of before the exit settled.
+    assert v2_run.main(["--window", "test", "--out", str(tmp_path / "t.json")]) == 3
+    assert "test window refused" in capsys.readouterr().err
+
+
+def test_required_as_of_is_the_day_after_the_longest_exit(tmp_path):
+    def weekdays(_market: str, day: date) -> bool:
+        return day.weekday() < 5
+
+    # Window end Friday 2026-11-27: exits are Mon 11-30 (1), Tue 12-01 (2), Wed 12-02 (3),
+    # Thu 12-03 (4). The as-of must be 12-04, the day after the exit has settled.
+    assert v2_run.required_as_of(
+        (date(2026, 11, 20), date(2026, 11, 27)), weekdays
+    ) == date(2026, 12, 4)
+
+
+def test_the_look_ledger_refuses_a_second_reservation_for_one_manifest(tmp_path):
+    ledger = tmp_path / "ledger.jsonl"
+    digest = "a" * 64
+    v2_run.reserve_look(ledger, digest, date(2026, 12, 4))
+    with pytest.raises(run_mod.GuardError, match="one look per manifest"):
+        v2_run.reserve_look(ledger, digest, date(2026, 12, 5))
+    # A different manifest hash has its own look.
+    v2_run.reserve_look(ledger, "b" * 64, date(2026, 12, 4))
+    assert len(ledger.read_text(encoding="utf-8").splitlines()) == 2
+
+
+def test_the_look_ledger_must_be_outside_the_repository(tmp_path):
+    with pytest.raises(run_mod.GuardError, match="outside the repository"):
+        v2_run.check_ledger_path(REPO / "ledger.jsonl")
+    assert (
+        v2_run.check_ledger_path(tmp_path / "l.jsonl")
+        == (tmp_path / "l.jsonl").resolve()
+    )

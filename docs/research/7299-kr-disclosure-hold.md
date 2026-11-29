@@ -2,12 +2,16 @@
 
 ## Current version: v2 on daily bars (hk 7355)
 
-Status: manifest v3 pre-registered, draft, k = 0. No window has been read under v3.
-The registry's current manifest is v3 (`research/experiments/manifests/h-7299-kr-disclosure-hold-v2.json`
-— the file name keeps v2 — hash `82e41047fa4ccffd32bd67749cde4755e5bc1af0ad35d713e0cedad88d37f982`,
-`version` 3). `previous_manifest_sha256` holds the v1 hash and the v2 hash
-(`9e761e7a55c5535e38fc39296b50da20c8b8373cbd5377faf3fc9e5671c78a88`). Pre-registration:
-`research/kr_disclosure_hold/PREREG_V2.md` (sha256 `4cc872213957ab16d62ade48b8097ca8aff60aa33c4dc3c7671945e2e3f831a2`).
+Status: manifest v4 pre-registered, draft, k = 0. No window has been read under v4.
+The registry's current manifest is v4 (`research/experiments/manifests/h-7299-kr-disclosure-hold-v2.json`
+— the file name keeps v2 — hash `e74a1c0327a3a0cffed9b55d9971cb1e0ceb353446e24ebe98cdc1f98921f4b2`,
+`version` 4). `previous_manifest_sha256` holds the v1, v2 and v3 hashes. Pre-registration:
+`research/kr_disclosure_hold/PREREG_V2.md` (sha256 `dfd614919c2fa9e18995fcf61e7fdffd7ecf1dc03b95851f57385bfbbee1816f`).
+
+Version 4 answers review round 2 before any read: the design output has counts only (no returns,
+arm metrics or verdict); an exit not yet loaded is purged, not dropped; the test look needs an
+`--as-of` after the last exit has settled, one reservation per manifest hash in an append-only ledger
+outside the repository, and both code and contract pins filled and matching this code.
 
 Version 3 answers review findings on PR 2764 before any read: the design run's reads are capped
 at 2026-06-30 and decisions whose exit reaches 2026-07-01 are purged; and the public filing instant
@@ -50,21 +54,29 @@ docker exec -e AT_CODE_SHA=<commit sha> <api-container> \
 ```
 
 The test window `2026-07-01..2026-11-27` is refused unless the registry holds a test look for the
-v2 manifest hash. Before the first test look, in one commit:
+v4 manifest hash, both pins are filled and equal to this code, `--as-of` is after the last exit has
+settled, and a reservation is written to `--look-ledger`. Before the first test look, in one commit:
 
-1. Fill the pending pins (`code_sha`, `dataset_inputs_sha256`, `evaluation_contract_sha256`) in the
-   manifest. That is a manifest change: `version` 4, the v3 hash moved to `previous_manifest_sha256`,
-   the new hash set in the registry.
+1. Fill the pins in the manifest: `code_files_sha256` (print it with
+   `python -c "from research.kr_disclosure_hold.v2_run import code_files_sha256 as f; print(f())"`)
+   and `evaluation_contract_sha256` (the same with `evaluation_contract_sha256`). Fill `dataset_inputs_sha256`
+   from the first run's output. That is a manifest change: `version` 5, the v4 hash moved to
+   `previous_manifest_sha256`, the new hash set in the registry.
 2. Append `{seq, at, manifest_sha256, report, report_sha256}` to `test_looks` and set `k` to 1.
 3. Run `python3 scripts/ci/experiment_registry_lint.py`.
 
-Then the first test look (the write-once output goes outside the repository):
+Then the first test look. `--as-of` is the KST day after the last exit has settled; the command refuses
+earlier dates and prints the earliest one. The ledger is an append-only file outside the repository; a
+second test reservation for this manifest hash is refused, and a reservation is kept even if the run fails.
 
 ```bash
 docker exec -e AT_CODE_SHA=<commit sha> <api-container> \
-  python -m research.kr_disclosure_hold.v2_run --window test \
+  python -m research.kr_disclosure_hold.v2_run --window test --as-of <YYYY-MM-DD> \
+  --look-ledger /tmp/kr-disclosure-hold-v2/look-ledger.jsonl \
   --out /tmp/kr-disclosure-hold-v2/test-<UTC date>.json
 ```
+
+The design output reports counts only (`judged: false`, no returns, no verdict).
 
 Before that look, settle the open exposure point in `PREREG_V2.md` (the 2026-10-01..11-27 part of the
 test window: whether other hypotheses read it). The report carries the two lint markers, the manifest hash

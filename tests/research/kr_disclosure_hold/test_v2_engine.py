@@ -416,7 +416,6 @@ def test_decisions_whose_exit_reaches_the_label_limit_are_purged_not_judged():
     # exit at or after the limit, so they are purged.
     sessions = _weekdays(date(2026, 1, 5), 40)
     loaded = sessions[:35]
-    limit = sessions[35]
     bars = {d: {"000000": _bar("000000", d, "100", value="9000000")} for d in loaded}
     inputs = V2Inputs(
         window_sessions=tuple(sessions[30:35]),
@@ -424,7 +423,6 @@ def test_decisions_whose_exit_reaches_the_label_limit_are_purged_not_judged():
         bars=bars,
         receipts={},
         collected_days=frozenset(sessions),
-        label_limit=limit,
     )
     candidates, diag = build_candidates(inputs)
     by_day = {c.day: c for c in candidates if c.leg == spec.LEG_PULLBACK}
@@ -439,17 +437,65 @@ def test_decisions_whose_exit_reaches_the_label_limit_are_purged_not_judged():
     assert report["filled"] == 1
 
 
-def test_read_plan_caps_a_design_window_below_the_test_period_and_keeps_test_windows_whole():
+def test_read_plan_caps_design_reads_and_settles_test_reads_at_as_of():
     from datetime import date as _date
 
     from research.kr_disclosure_hold.v2_data import read_plan
 
-    last, limit = read_plan((_date(2026, 1, 19), _date(2026, 6, 30)))
-    assert limit == _date(2026, 7, 1)
-    assert last == _date(2026, 6, 30)
-    last_test, limit_test = read_plan((_date(2026, 7, 1), _date(2026, 11, 27)))
-    assert limit_test is None
-    assert last_test == _date(2026, 11, 27) + timedelta(days=20)
+    design = (_date(2026, 1, 19), _date(2026, 6, 30))
+    assert read_plan(design) == _date(2026, 6, 30)
+    assert read_plan(design, _date(2026, 12, 15)) == _date(
+        2026, 6, 30
+    )  # never past the seal
+    test = (_date(2026, 7, 1), _date(2026, 11, 27))
+    assert read_plan(test, _date(2026, 12, 4)) == _date(
+        2026, 12, 3
+    )  # read through as-of - 1
+    assert read_plan(test) == _date(2026, 11, 27) + timedelta(
+        days=20
+    )  # refused by the CLI
+
+
+def test_an_exit_not_yet_loaded_is_purged_not_dropped_as_a_missing_bar():
+    # Eight sessions are loaded; the decision at index 5 has its hold window (0..4) but its
+    # exit at horizon 4 (index 9) is not loaded. The old code read that as a missing bar and
+    # counted it as no_exit_bar; now it is named as purged and excluded from the arms.
+    sessions = _weekdays(date(2026, 1, 5), 40)
+    loaded = sessions[:8]
+    bars = {d: {"000000": _bar("000000", d, "100", value="9000000")} for d in loaded}
+    inputs = V2Inputs(
+        window_sessions=(sessions[5],),
+        sessions_all=tuple(loaded),
+        bars=bars,
+        receipts={},
+        collected_days=frozenset(sessions),
+    )
+    candidates, diag = build_candidates(inputs)
+    pullback = [c for c in candidates if c.leg == spec.LEG_PULLBACK]
+    assert [c.hold_state for c in pullback] == [spec.STATE_PURGED]
+    assert diag.purged_candidates == 1
+
+
+def test_a_design_run_reports_counts_and_no_returns_or_verdict():
+    sessions = _weekdays(date(2026, 1, 5), 60)
+    bars = {d: {"000000": _bar("000000", d, "100", value="9000000")} for d in sessions}
+    inputs = V2Inputs(
+        window_sessions=tuple(sessions[30:50]),
+        sessions_all=tuple(sessions),
+        bars=bars,
+        receipts={},
+        collected_days=frozenset(sessions),
+    )
+    design = run_study(inputs)  # judged defaults to False
+    assert design["judged"] is False
+    for leg in design["legs"].values():
+        for body in leg.values():
+            assert "verdict" not in body and "by_cost" not in body
+    for row in design["candidate_rows"]:
+        for fill in row["fills"].values():
+            assert "gross" not in fill
+    judged = run_study(inputs, judged=True)
+    assert "verdict" in judged["legs"][spec.LEG_PULLBACK]["0"]
 
 
 def test_receipts_in_window_report_how_many_rows_have_our_ingest_time():

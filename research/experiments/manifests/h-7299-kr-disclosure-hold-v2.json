@@ -1,7 +1,7 @@
 {
   "manifest_format": "experiment-manifest/v1",
   "hypothesis_id": "H-7299-kr-disclosure-hold",
-  "version": 3,
+  "version": 4,
   "title": "KR disclosure-HOLD on daily bars (v2): skip a selected buy candidate when a dilution disclosure was known before the KRX open",
   "status": "draft",
   "question": "For a KR buy candidate that a daily-bar rule has already selected at the D-1 close, does holding the entry at the D open (skipping it) when an official dilution disclosure (rights issue, convertible bond, bond with warrant) was known before the open improve net return against entering anyway and against a price-only filter that removes the same number of entries, on identical candidates, fills, exits and costs?",
@@ -9,19 +9,19 @@
     "kr"
   ],
   "hashes": {
-    "prereg_doc_sha256": "4cc872213957ab16d62ade48b8097ca8aff60aa33c4dc3c7671945e2e3f831a2",
+    "prereg_doc_sha256": "dfd614919c2fa9e18995fcf61e7fdffd7ecf1dc03b95851f57385bfbbee1816f",
     "prereg_doc": "research/kr_disclosure_hold/PREREG_V2.md",
     "bar_table": "public.kr_candles_1d, venue KRX, session date = KST date of time",
     "dataset_inputs_sha256": {
       "pending": "the run records the sha256 of the canonical rows it read; fixed at the first test look"
     },
     "evaluation_contract_sha256": {
-      "pending": "the evaluation contract is the verdict section of PREREG_V2.md; its hash is fixed at the first test look"
+      "pending": "sha256 of the verdict section of PREREG_V2.md; filled in the test-look commit, before the look"
     },
-    "code_sha": {
-      "pending": "fixed at the first test look commit"
-    },
-    "cost_table": "round trip 0, 20 and 40 bp of notional; verdict at 40 bp (ROB-1054/1055 cost table); 0 and 20 bp are sensitivity"
+    "cost_table": "round trip 0, 20 and 40 bp of notional; verdict at 40 bp (ROB-1054/1055 cost table); 0 and 20 bp are sensitivity",
+    "code_files_sha256": {
+      "pending": "sha256 over the study module files (CODE_FILES in v2_run.py); filled in the test-look commit, before the look"
+    }
   },
   "features": [
     {
@@ -89,7 +89,7 @@
         "2026-11-27"
       ],
       "exposure_audit": "the v1 manifest records that ROB-1054 and ROB-1055 read 2026-01-02..2026-09-30 for other hypotheses. The design window 2026-01-19..2026-06-30 and the test part 2026-07-01..2026-09-30 therefore carry prior exposure to those reads; this hypothesis has no verdict in the design window. Whether other hypotheses read 2026-10-01..2026-11-27 is not recorded in the repository and is an open point for the operator before the test look",
-      "seal_rule": "first look on this manifest version; the run refuses the window unless the registry holds a test look for this manifest hash"
+      "seal_rule": "first look on this manifest version; the run refuses the window unless the registry holds a test look for this manifest hash, --as-of is after the last decision's exit has settled, both code and contract pins are filled and equal to this code, and a one-look reservation is written to a ledger outside the repository"
     }
   },
   "candidate_policies": [
@@ -147,7 +147,7 @@
   },
   "stopping_rules": [
     "INSUFFICIENT for a leg and horizon when A has fewer than 30 filled trades or the skipped set has fewer than 10 trades (the unknown-share rule is dropped: no unknown state remains)",
-    "stop after the first test look; any rule change is a new manifest version"
+    "stop after the first test look (one reservation per manifest hash); any rule change is a new manifest version"
   ],
   "cumulative_k": {
     "prior_k": 0,

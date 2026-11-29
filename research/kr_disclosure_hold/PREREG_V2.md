@@ -191,6 +191,26 @@ after-hours venues, or the live buy gate.
   `receipts`, `partitions`), the git commit SHA and the host name. Outputs go outside the
   repository, write-once.
 
+## Test look: maturity, one look, pins (manifest v4)
+
+- **Design output has no verdict.** A run that is not the registered test look reports
+  mechanics and counts: candidates, fill states, hold states, purged and not-collected counts,
+  the skipped count. It reports no returns, no arm metrics and no verdict (`judged` is false).
+- **Maturity cutoff.** The test look is run only after the window's last decision has settled:
+  `--as-of` must be the day after the exit session of the window's last decision (the session
+  four sessions after 2026-11-27). The run reads through `as_of` minus one day. Every exit
+  session that is not in the loaded calendar purges its decision (`purged_label_window`), and
+  the look is refused before any read if `as_of` is earlier than that cutoff. A test look
+  therefore covers the whole registered window, not a smaller population.
+- **One look per manifest.** A test look appends a reservation to `--look-ledger`, an
+  append-only file outside the repository, before any row is read. A second test reservation
+  for the same manifest hash is refused. A reservation is kept even if the run fails later.
+- **Pins.** The test look needs two manifest pins filled and equal to the values this code
+  computes: `code_files_sha256` (sha256 over the study's module files, names included) and
+  `evaluation_contract_sha256` (sha256 of the verdict section above). A commit SHA is not used,
+  because a commit cannot contain its own SHA. `dataset_inputs_sha256` is recorded by the run.
+  The pins are filled in the look commit, before the look.
+
 ## Stopping and scope
 
 - Stop at the first test look. Changing any rule above is a new manifest version (new hash,

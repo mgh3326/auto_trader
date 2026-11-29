@@ -46,20 +46,23 @@ ORDER BY b.symbol, b.time
 """
 
 
-def read_plan(window: tuple[date, date]) -> tuple[date, date | None]:
-    """Last calendar day the study may read, and the label limit when it applies.
+def read_plan(window: tuple[date, date], as_of: date | None = None) -> date:
+    """Last calendar day the study may read.
 
     A window that ends before the sealed test period reads no row on or after
-    ``LABEL_LIMIT``: the read stops the day before it, and decisions whose exits would
-    fall on or after it are purged. A window that reaches the test period keeps the
-    full lookahead (it is refused unless a test look is registered).
+    ``LABEL_LIMIT``. A window that reaches the test period reads through ``as_of`` minus
+    one day, so a day is read only after it has settled; without ``as_of`` it reads the
+    full lookahead (the CLI refuses a test look without ``as_of``). Decisions whose exits
+    fall after the last loaded session are purged by the engine, never dropped silently.
     """
     _start, end = window
     limit = date.fromisoformat(spec.LABEL_LIMIT)
     last = end + timedelta(days=LOOKAHEAD_CALENDAR_DAYS)
-    if end >= limit:
-        return last, None
-    return min(last, limit - timedelta(days=1)), limit
+    if end < limit:
+        return min(last, limit - timedelta(days=1))
+    if as_of is not None:
+        return min(last, as_of - timedelta(days=1))
+    return last
 
 
 @dataclass(frozen=True)
@@ -90,19 +93,14 @@ def assemble_v2(
     receipt_rows: list[dict[str, Any]],
     partition_rows: list[tuple[date, str]],
     is_session: Callable[[str, date], bool],
+    as_of: date | None = None,
 ) -> V2Loaded:
     """Build ``V2Inputs`` from fetched rows. Pure: rows come from ``load_inputs_v2``."""
     start, end = window
     lookback_start = start - timedelta(days=LOOKBACK_CALENDAR_DAYS)
-    last, label_limit = read_plan(window)
+    last = read_plan(window, as_of)
     sessions_all = trading_sessions(lookback_start, last, is_session)
     window_sessions = tuple(d for d in sessions_all if start <= d <= end)
-    if label_limit is None:
-        after_end = [d for d in sessions_all if d > end]
-        if len(after_end) < max(spec.HORIZONS_SESSIONS):
-            raise ValueError(
-                "calendar has too few sessions after the window end for the horizons"
-            )
     bars: dict[date, dict[str, DailyBar]] = {}
     for row in bar_rows:
         bar = _bar(row)
@@ -119,12 +117,13 @@ def assemble_v2(
         bars=bars,
         receipts={symbol: list(items) for symbol, items in receipts.items()},
         collected_days=collected,
-        label_limit=label_limit,
     )
     return V2Loaded(study=study, row_counts={}, input_sha256={})
 
 
-async def load_inputs_v2(window: tuple[date, date], is_session) -> V2Loaded:
+async def load_inputs_v2(
+    window: tuple[date, date], is_session, as_of: date | None = None
+) -> V2Loaded:
     """Read the three inputs from the production database in one read-only transaction."""
     from sqlalchemy import text
 
@@ -132,7 +131,7 @@ async def load_inputs_v2(window: tuple[date, date], is_session) -> V2Loaded:
 
     start, end = window
     lookback_start = start - timedelta(days=LOOKBACK_CALENDAR_DAYS)
-    last, _label_limit = read_plan(window)
+    last = read_plan(window, as_of)
     after_last = last + timedelta(days=1)
     kst = ZoneInfo("Asia/Seoul")
     lo_utc = datetime(
@@ -182,6 +181,7 @@ async def load_inputs_v2(window: tuple[date, date], is_session) -> V2Loaded:
         receipt_rows=receipt_rows,
         partition_rows=[(d, s) for d, s in partition_rows],
         is_session=is_session,
+        as_of=as_of,
     )
     return V2Loaded(
         study=loaded.study,
