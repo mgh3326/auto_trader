@@ -124,6 +124,7 @@ tests/scripts/test_collect_sec_edgar.py
 tests/scripts/test_dagu_economic_calendar_dag.py
 tests/scripts/test_dagu_kr_market_daily.py
 tests/scripts/test_deploy_ci_gate.py
+tests/scripts/test_diagnose_kr_trading_flags_toss.py
 tests/scripts/test_diagnose_krx_after_market_eligibility.py
 tests/scripts/test_dockerfile_api_runtime_dependencies.py
 tests/scripts/test_expire_kis_mock_rows_by_inference_cli.py
@@ -257,6 +258,7 @@ tests/services/kis_mock_runner/test_control.py
 tests/services/kis_mock_runner/test_correlation.py
 tests/services/kis_websocket/test_protocol.py
 tests/services/kr_market_close_summary/test_kr_market_close_summary.py
+tests/services/kr_trading_flags/test_snapshot_diff.py
 tests/services/krx_short_daily/test_request_wire.py
 tests/services/mandate/test_batch_callback.py
 tests/services/mandate/test_batch_cli.py
