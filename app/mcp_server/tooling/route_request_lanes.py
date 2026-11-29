@@ -663,6 +663,8 @@ READ_ONLY_ADVISORY_TOOLS: frozenset[str] = frozenset(
         "get_trading_scoreboard",
         "get_upbit_index",
         "get_user_setting",
+        "get_us_option_iv",
+        "get_us_peers",
         "get_valuation",
         "investment_report_activate_watch",
         "investment_report_add_items",
