@@ -269,3 +269,162 @@ class TestDomesticThrottleRepost:
             await instance.order_korea_stock("005930", "sell", 1, 70000)
 
         assert parent._request_with_rate_limit.await_count == 1
+
+
+def _pilot_dispatch(claim):
+    from app.services.brokers.kis.account_no import resolve_kis_account_parts
+    from app.services.kis_live_p2_dispatch import PilotDispatch, account_reference
+
+    settings = MagicMock()
+    settings.kis_account_no = "1234567890"
+    settings.kis_app_secret = "synthetic"
+    ref = account_reference(settings, resolve_kis_account_parts(settings))
+    return PilotDispatch("005930", "buy", 70000, claim, account_ref=ref)
+
+
+@pytest.mark.unit
+class TestP2ThrottleResubmit:
+    """hk 7436: the P2 order POST may re-POST a proven gateway throttle
+    rejection (bounded, same leg, freshness re-verified by the send hook);
+    every other ambiguous outcome still fails closed."""
+
+    def _pilot_parent(self, responses, claim):
+        parent = _make_parent([])
+
+        async def fake_post(*args, **kwargs):
+            await kwargs["pre_send_hook"]()
+            return responses.pop(0)
+
+        parent._request_with_rate_limit = AsyncMock(side_effect=fake_post)
+        parent._settings.kis_app_secret = "synthetic"
+        return parent
+
+    @pytest.mark.asyncio
+    async def test_throttled_submit_reposts_and_succeeds(self, monkeypatch):
+        from app.services.kis_live_p2_dispatch import pilot_dispatch
+
+        claim = AsyncMock()
+        instance, parent = self._pilot_and_client(
+            [_THROTTLE_BODY, _ACCEPTED_BODY], claim, monkeypatch
+        )
+        with pilot_dispatch(_pilot_dispatch(claim), confirm=True):
+            result = await instance.order_korea_stock("005930", "buy", 1, 70000)
+
+        assert result["odno"] == "0030808418"
+        assert parent._request_with_rate_limit.await_count == 2
+        # The send hook re-fires per attempt: the journal claim re-verifies
+        # freshness and the session cutoff instead of being skipped.
+        assert claim.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_resubmit_cap_then_fails_closed(self, monkeypatch):
+        claim = AsyncMock()
+        instance, parent = self._pilot_and_client(
+            [_THROTTLE_BODY] * (MAX_THROTTLE_RESUBMITS + 1), claim, monkeypatch
+        )
+        from app.services.kis_live_p2_dispatch import pilot_dispatch
+
+        with pilot_dispatch(_pilot_dispatch(claim), confirm=True):
+            with pytest.raises(RuntimeError, match="submit rejected or unresolved"):
+                await instance.order_korea_stock("005930", "buy", 1, 70000)
+
+        assert parent._request_with_rate_limit.await_count == MAX_THROTTLE_RESUBMITS + 1
+
+    @pytest.mark.asyncio
+    async def test_ambiguous_carrier_never_reposts(self, monkeypatch):
+        """A throttle-looking body on a 5xx leaves the outcome UNKNOWN."""
+        claim = AsyncMock()
+        instance, parent = _domestic([])
+
+        async def fake_post(*args, **kwargs):
+            await kwargs["pre_send_hook"]()
+            kwargs["send_outcome"].mark_dispatched()
+            kwargs["send_outcome"].mark_http_response(500)
+            return _THROTTLE_BODY
+
+        parent._request_with_rate_limit = AsyncMock(side_effect=fake_post)
+        parent._settings.kis_app_secret = "synthetic"
+        monkeypatch.setenv("KIS_LIVE_P2_NXT_ENABLED", "true")
+        from app.services.brokers.kis import domestic_orders
+        from app.services.kis_live_p2_dispatch import pilot_dispatch
+
+        monkeypatch.setattr(
+            domestic_orders, "is_nxt_eligible", AsyncMock(return_value=True)
+        )
+        with pilot_dispatch(_pilot_dispatch(claim), confirm=True):
+            with pytest.raises(RuntimeError, match="submit rejected or unresolved"):
+                await instance.order_korea_stock("005930", "buy", 1, 70000)
+
+        assert parent._request_with_rate_limit.await_count == 1
+        assert claim.await_count == 1
+
+    @pytest.mark.asyncio
+    async def test_business_rejection_still_never_reposts(self, monkeypatch):
+        claim = AsyncMock()
+        instance, parent = self._pilot_and_client(
+            [
+                {
+                    "rt_cd": "1",
+                    "msg_cd": "APBK0656",
+                    "msg1": "주문가능금액을 초과하였습니다.",
+                }
+            ],
+            claim,
+            monkeypatch,
+        )
+        from app.services.kis_live_p2_dispatch import pilot_dispatch
+
+        with pilot_dispatch(_pilot_dispatch(claim), confirm=True):
+            with pytest.raises(RuntimeError, match="submit rejected or unresolved"):
+                await instance.order_korea_stock("005930", "buy", 1, 70000)
+
+        assert parent._request_with_rate_limit.await_count == 1
+
+    def _pilot_and_client(self, responses, claim, monkeypatch):
+        monkeypatch.setenv("KIS_LIVE_P2_NXT_ENABLED", "true")
+        from app.services.brokers.kis import domestic_orders
+        from app.services.brokers.kis.domestic_orders import DomesticOrderClient
+
+        monkeypatch.setattr(
+            domestic_orders, "is_nxt_eligible", AsyncMock(return_value=True)
+        )
+        parent = self._pilot_parent(responses, claim)
+        return DomesticOrderClient(parent), parent
+
+
+@pytest.mark.unit
+class TestPilotSendHookResubmitBudget:
+    def test_rewrap_returns_same_hook(self):
+        from app.services.kis_live_p2_dispatch import pilot_send_hook
+
+        dispatch = _pilot_dispatch(AsyncMock())
+        wrapped = pilot_send_hook(dispatch, None)
+        assert pilot_send_hook(dispatch, wrapped) is wrapped
+
+    @pytest.mark.asyncio
+    async def test_second_send_without_budget_raises(self, monkeypatch):
+        from app.services.kis_live_p2_dispatch import GATE, pilot_send_hook
+
+        monkeypatch.setenv(GATE, "true")
+        claim = AsyncMock()
+        dispatch = _pilot_dispatch(claim)
+        hook = pilot_send_hook(dispatch, None)
+        await hook()
+        with pytest.raises(PermissionError, match="already attempted"):
+            await hook()
+        assert claim.await_count == 1
+
+    @pytest.mark.asyncio
+    async def test_allow_resubmit_rearms_exactly_once(self, monkeypatch):
+        from app.services.kis_live_p2_dispatch import GATE, pilot_send_hook
+
+        monkeypatch.setenv(GATE, "true")
+        claim = AsyncMock()
+        dispatch = _pilot_dispatch(claim)
+        hook = pilot_send_hook(dispatch, None)
+        await hook()
+        dispatch.allow_resubmit()
+        await hook()
+        with pytest.raises(PermissionError, match="already attempted"):
+            await hook()
+        assert claim.await_count == 2

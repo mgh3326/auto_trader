@@ -480,7 +480,15 @@ class DomesticOrderClient:
                 msg_cd=msg_cd,
                 msg1=msg1,
             )
-            if pilot is not None:
+            # hk 7436: the P2 leg may re-POST only a proven gateway throttle
+            # rejection (NOT_CREATED, bounded below). Every other rejection —
+            # token expiry, guard blocks, ambiguous outcomes — still ends the
+            # leg here; unresolved legs are never resent.
+            if pilot is not None and not (
+                is_provider_throttle_reject(msg_cd, msg1)
+                and outcome.disposition is OrderSendDisposition.NOT_CREATED
+                and _throttle_retry_depth < MAX_THROTTLE_RESUBMITS
+            ):
                 capture_final_rejection()
                 raise RuntimeError("KIS P2 submit rejected or unresolved")
             if msg_cd in ["EGW00123", "EGW00121"]:
@@ -555,6 +563,11 @@ class DomesticOrderClient:
                         stock_code,
                         order_type,
                     )
+                    if pilot is not None:
+                        # Re-arms the one-attempt send hook for this resubmit
+                        # only; the journal claim is re-run (book, session and
+                        # cutoff re-verified) but never duplicated.
+                        pilot.allow_resubmit()
                     await asyncio.sleep(delay)
                     return await self.order_korea_stock(
                         stock_code,

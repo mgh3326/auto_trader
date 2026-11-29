@@ -8,6 +8,7 @@ from datetime import date, datetime, timedelta
 from typing import Any, Literal
 
 from app.services import kis_live_p2_adapter as broker
+from app.services import kis_p2_active
 from app.services.kis_live_p2_dispatch import GATE
 from app.services.kis_live_p2_evidence import KST, Session, session_deadlines
 from app.services.kis_live_p2_journal import (
@@ -54,6 +55,17 @@ def _book_price(
     if not 0 < bid <= ask <= PRICE_CAP or min(bid_size, ask_size) < 1:
         raise ValueError("NXT book is crossed, empty, or above the price cap")
     return bid if level == "bid" else ask
+
+
+def _reference_price(book: dict[str, Any]) -> float | None:
+    """Last NXT trade from the pilot book, used as the order preview's price
+    reference so the runner does not pay a duplicate quote fetch."""
+    raw = book.get("last_trade")
+    try:
+        value = float(raw)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    return value if value > 0 else None
 
 
 def _open_entry(events: tuple[PilotEvent, ...]) -> tuple[PilotEvent, PilotEvent] | None:
@@ -138,6 +150,9 @@ async def run_once(
     account_ref = broker.configured_account_reference()
     expected_session = "nxt_premarket" if session == "nxt_pre" else "nxt_after"
     while True:
+        # hk 7436: collectors sharing the KIS app key pace themselves while
+        # this flag is fresh (TTL refreshed each iteration).
+        await kis_p2_active.mark_pilot_active()
         snapshot = await journal.snapshot(clock())
         if any(
             event.kind == "claim" and event.payload.get("account_ref") != account_ref
@@ -219,6 +234,11 @@ async def run_once(
                 or _book_price(final_book, send_time, level) != price
             ):
                 raise PermissionError("P2 book or order window changed before dispatch")
+            if claimed:
+                # Bounded resubmit after a proven-not-created gateway
+                # rejection: freshness and cutoff are re-verified above, the
+                # journal claim is not duplicated.
+                return
             await journal.claim(
                 signal,
                 send_time,
@@ -256,6 +276,7 @@ async def run_once(
                 price=price,
                 confirm=confirm,
                 before_send=claim_send,
+                current_price=_reference_price(book),
             )
         except Exception:
             if not claimed:

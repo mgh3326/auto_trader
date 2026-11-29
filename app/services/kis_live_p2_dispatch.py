@@ -30,6 +30,18 @@ class PilotDispatch:
     branch_no: str | None = None
     account_ref: str | None = None
     _started: bool = field(default=False, init=False, repr=False)
+    _resubmit_budget: int = field(default=0, init=False, repr=False)
+
+    def allow_resubmit(self) -> None:
+        """Re-arm the send hook for exactly one more HTTP attempt.
+
+        Called by the order path only after a response that proves no order
+        was created (a gateway throttle rejection: <500, ``rt_cd != "0"``, no
+        ODNO). The attempt cap lives in the caller
+        (``MAX_THROTTLE_RESUBMITS``); this only lets the one-attempt hook
+        fire again. Ambiguous outcomes never reach this call.
+        """
+        self._resubmit_budget = 1
 
 
 _current: ContextVar[PilotDispatch | None] = ContextVar(
@@ -88,9 +100,18 @@ def current_pilot_dispatch(
 def pilot_send_hook(
     dispatch: PilotDispatch, original: Callable[[], Awaitable[None]] | None
 ) -> Callable[[], Awaitable[None]]:
+    # Bounded resubmits re-enter the order call with the already-wrapped hook;
+    # wrapping it again would consume the resubmit budget per layer instead.
+    if getattr(original, "_kis_p2_dispatch", None) is dispatch:
+        return original
+
     async def before_send() -> None:
-        if dispatch._started or os.environ.get(GATE) != "true":
-            raise PermissionError("KIS P2 mutation already attempted or disabled")
+        if dispatch._started:
+            if dispatch._resubmit_budget <= 0:
+                raise PermissionError("KIS P2 mutation already attempted")
+            dispatch._resubmit_budget -= 1
+        if os.environ.get(GATE) != "true":
+            raise PermissionError("KIS P2 disabled")
         dispatch._started = True
         if original is not None:
             await original()
@@ -98,4 +119,5 @@ def pilot_send_hook(
         if os.environ.get(GATE) != "true":
             raise PermissionError("KIS P2 disabled before transport")
 
+    before_send._kis_p2_dispatch = dispatch  # type: ignore[attr-defined]
     return before_send

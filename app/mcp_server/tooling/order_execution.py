@@ -2112,6 +2112,7 @@ async def _place_order_impl(
     send_outcome: OrderSendOutcomeTracker | None = None,
     reserve_mock_derived_idempotency: bool = False,
     prevalidated_wire: PrevalidatedCryptoWire | None = None,
+    current_price_override: float | None = None,
 ) -> dict[str, Any]:
     received_at = time.perf_counter()
     symbol, side_lower, order_type_lower = _validate_inputs(
@@ -2263,22 +2264,29 @@ async def _place_order_impl(
                 "Symbol is in stop-loss cooldown until re-entry window expires"
             )
 
-    try:
-        current_price = await _fetch_current_price(
-            normalized_symbol,
-            market_type,
-            order_type_lower,
-            price,
-            require_fresh_quote=(
-                allow_marketable_parking_buy
-                or parking_sell_ctx is not None
-                or (
-                    exit_intent == CASH_FUNDING_EXIT_INTENT
-                    and side_lower == "sell"
-                    and order_type_lower == "limit"
-                )
-            ),
+    require_fresh_quote = (
+        allow_marketable_parking_buy
+        or parking_sell_ctx is not None
+        or (
+            exit_intent == CASH_FUNDING_EXIT_INTENT
+            and side_lower == "sell"
+            and order_type_lower == "limit"
         )
+    )
+    try:
+        # current_price_override lets a caller that already holds a fresher
+        # reference (the KIS P2 runner's NXT book) skip a duplicate provider
+        # quote fetch. It can never satisfy a require_fresh_quote path.
+        if current_price_override is not None and not require_fresh_quote:
+            current_price = float(current_price_override)
+        else:
+            current_price = await _fetch_current_price(
+                normalized_symbol,
+                market_type,
+                order_type_lower,
+                price,
+                require_fresh_quote=require_fresh_quote,
+            )
 
         # Resolve amount -> quantity for buy orders
         order_quantity, price = _resolve_buy_quantity(
