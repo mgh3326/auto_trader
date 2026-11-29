@@ -331,6 +331,9 @@ async def test_real_postgresql_upgrade_downgrade_upgrade_single_head() -> None:
                 "kr_market_deposit_credit",
                 "krx_official_daily",
                 "krx_short_daily",
+                # hk 7356: rows reference snapshots, so rows drop first.
+                "upbit_exec_candidate_rows",
+                "upbit_exec_candidate_snapshots",
             )
             for table in kr_market_daily_tables:
                 for suffix in ("insert_only", "no_truncate"):
