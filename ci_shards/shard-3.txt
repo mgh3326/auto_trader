@@ -212,6 +212,8 @@ tests/services/brokers/binance/trend/test_wire_contract.py
 tests/services/brokers/binance/usdm_live_pilot/test_readiness.py
 tests/services/brokers/binance/usdm_live_pilot/test_review_regressions.py
 tests/services/brokers/binance/usdm_live_pilot/test_runner.py
+tests/services/brokers/dbsec/test_market_data.py
+tests/services/brokers/dbsec/test_review_regressions.py
 tests/services/brokers/kis/test_circuit_breaker.py
 tests/services/brokers/kis/test_live_order_expiry_krx_after.py
 tests/services/brokers/kis/test_live_shadow_witness.py
