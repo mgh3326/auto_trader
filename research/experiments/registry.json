@@ -311,13 +311,21 @@
       "markets": [
         "us"
       ],
-      "status": "sealed",
+      "status": "closed",
       "registered_at": "2026-11-29",
       "manifest": "research/experiments/manifests/hk-7339-us-etf-taa.json",
       "manifest_sha256": "3f91c2fa7927001bec9a50258976f420251f85cc2c28db8dd718f9ecdec34079",
       "previous_manifest_sha256": [],
-      "k": 0,
-      "test_looks": []
+      "k": 1,
+      "test_looks": [
+        {
+          "seq": 1,
+          "at": "2026-11-29",
+          "manifest_sha256": "3f91c2fa7927001bec9a50258976f420251f85cc2c28db8dd718f9ecdec34079",
+          "report": "research/experiments/reports/hk-7339-us-etf-taa.md",
+          "report_sha256": "293a7c9d688f73a382ac00743af2b2451beba4801fd3640721a133e0f4e018d6"
+        }
+      ]
     }
   ]
 }
