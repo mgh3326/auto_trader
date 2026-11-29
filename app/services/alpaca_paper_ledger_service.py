@@ -11,12 +11,13 @@ import re
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from typing import Any
 
 from sqlalchemy import and_, case, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from app.models.review import AlpacaPaperOrderLedger
 from app.models.trading import InstrumentType
@@ -27,7 +28,20 @@ from app.schemas.preopen import (
 )
 from app.services.alpaca_paper_account_modes import (
     ALPACA_PAPER_ACCOUNT_MODE,
+    ALPACA_PAPER_CRYPTO_ACCOUNT_MODE,
     normalize_alpaca_paper_account_mode,
+)
+from app.services.alpaca_paper_crypto_fee_evidence import (
+    REASON_COVERAGE,
+    REASON_CURRENCY,
+    REASON_EXCEEDS,
+    REASON_FILL_SET,
+    REASON_MISSING,
+    REASON_NO_ORDER,
+    REASON_PENDING,
+    REASON_UNATTRIBUTABLE,
+    REASON_UNREADABLE,
+    base_asset,
 )
 
 # ---------------------------------------------------------------------------
@@ -85,6 +99,25 @@ RECORD_KIND_VALIDATION_ATTEMPT = "validation_attempt"
 RECORD_KIND_EXECUTION = "execution"
 RECORD_KIND_RECONCILE = "reconcile"
 RECORD_KIND_ANOMALY = "anomaly"
+
+# hk 6890: which orders can carry a fee, and the reasons a fee is still unknown.
+# A final reconcile flips the execution row to ``reconcile``; both are orders.
+CRYPTO_FEE_RECORD_KINDS = (RECORD_KIND_EXECUTION, RECORD_KIND_RECONCILE)
+#: Statuses after which the broker adds no fill.
+CRYPTO_FEE_ORDER_STATUSES = ("filled", "canceled", "expired")
+CRYPTO_FEE_PENDING_REASONS = frozenset(
+    {
+        REASON_NO_ORDER,
+        REASON_CURRENCY,
+        REASON_FILL_SET,
+        REASON_UNATTRIBUTABLE,
+        REASON_PENDING,
+        REASON_MISSING,
+        REASON_UNREADABLE,
+        REASON_COVERAGE,
+        REASON_EXCEEDS,
+    }
+)
 
 # ROB-954: retrospective-terminal outcomes. ``terminalized_at`` is stamped only
 # on the first transition from outside this set into it. Downstream terminal to
@@ -393,6 +426,18 @@ def is_inflight_execution(row: Any) -> bool:
     )
 
 
+def _require_ledger_decimal(value: Any, name: str) -> None:
+    """A positive finite Decimal that ``Numeric(38, 18)`` stores unrounded."""
+    if (
+        not isinstance(value, Decimal)
+        or not value.is_finite()
+        or value <= 0
+        or value.as_tuple().exponent < -18
+        or value.adjusted() >= 20
+    ):
+        raise ValueError(f"{name} must be a positive Decimal the ledger holds exactly")
+
+
 def _get_attr(row: Any, key: str, default: Any = None) -> Any:
     if isinstance(row, dict):
         return row.get(key, default)
@@ -534,6 +579,185 @@ class AlpacaPaperLedgerService:
         )
         result = await self._db.execute(stmt)
         return list(result.scalars().all())
+
+    # ------------------------------------------------------------------
+    # hk 6890: Alpaca paper crypto fees
+    # ------------------------------------------------------------------
+
+    def _require_crypto_account(self) -> None:
+        if self._account_mode != ALPACA_PAPER_CRYPTO_ACCOUNT_MODE:
+            raise ValueError("crypto fees belong to the alpaca_paper_crypto account")
+
+    async def list_crypto_fee_candidates(
+        self,
+        *,
+        after_id: int = 0,
+        limit: int = 100,
+        client_order_id: str | None = None,
+    ) -> list[AlpacaPaperOrderLedger]:
+        """Filled, finished crypto orders without a booked fee, in ``id`` order.
+
+        ``after_id`` is a keyset cursor: an order that stays unresolved does not
+        hold back the ones after it.
+        """
+        self._require_crypto_account()
+        conditions: list[Any] = [
+            AlpacaPaperOrderLedger.account_mode == self._account_mode,
+            AlpacaPaperOrderLedger.record_kind.in_(CRYPTO_FEE_RECORD_KINDS),
+            AlpacaPaperOrderLedger.side.in_(("buy", "sell")),
+            AlpacaPaperOrderLedger.order_status.in_(CRYPTO_FEE_ORDER_STATUSES),
+            AlpacaPaperOrderLedger.filled_qty > 0,
+            AlpacaPaperOrderLedger.fee_amount.is_(None),
+            AlpacaPaperOrderLedger.id > after_id,
+        ]
+        if client_order_id is not None:
+            conditions.append(AlpacaPaperOrderLedger.client_order_id == client_order_id)
+        result = await self._db.execute(
+            select(AlpacaPaperOrderLedger)
+            .where(*conditions)
+            .order_by(AlpacaPaperOrderLedger.id.asc())
+            .limit(limit)
+        )
+        return list(result.scalars().all())
+
+    def _unbooked_fee_snapshot(
+        self,
+        broker_order_id: str | None,
+        filled_qty: Decimal,
+    ) -> list[Any]:
+        """A row still as the evidence saw it, and still without a fee."""
+        return [
+            AlpacaPaperOrderLedger.account_mode == self._account_mode,
+            AlpacaPaperOrderLedger.record_kind.in_(CRYPTO_FEE_RECORD_KINDS),
+            AlpacaPaperOrderLedger.order_status.in_(CRYPTO_FEE_ORDER_STATUSES),
+            AlpacaPaperOrderLedger.broker_order_id.is_(None)
+            if broker_order_id is None
+            else AlpacaPaperOrderLedger.broker_order_id == broker_order_id,
+            AlpacaPaperOrderLedger.filled_qty == filled_qty,
+            AlpacaPaperOrderLedger.fee_amount.is_(None),
+        ]
+
+    async def _crypto_fee_row(self, ledger_id: int) -> AlpacaPaperOrderLedger:
+        result = await self._db.execute(
+            select(AlpacaPaperOrderLedger)
+            .where(
+                AlpacaPaperOrderLedger.id == ledger_id,
+                AlpacaPaperOrderLedger.account_mode == self._account_mode,
+            )
+            .execution_options(populate_existing=True)
+        )
+        row = result.scalar_one_or_none()
+        if row is None:
+            raise LedgerNotFoundError(f"No ledger row with id={ledger_id}")
+        return row
+
+    async def record_crypto_fee(
+        self,
+        ledger_id: int,
+        *,
+        broker_order_id: str,
+        filled_qty: Decimal,
+        fee_amount: Decimal,
+        fee_currency: str,
+        net_received_qty: Decimal | None,
+    ) -> str:
+        """Book a proven fee once. A booked fee is never rewritten.
+
+        Returns ``booked``, ``already_booked`` (same values), ``booked_fee_kept``
+        (different values; nothing written) or ``stale_snapshot`` (the row no
+        longer matches the evidence; nothing written).
+        """
+        self._require_crypto_account()
+        if not broker_order_id:
+            raise ValueError("a booked fee needs the broker order id")
+        _require_ledger_decimal(filled_qty, "filled_qty")
+        _require_ledger_decimal(fee_amount, "fee_amount")
+        row = await self._crypto_fee_row(ledger_id)
+        base = base_asset(row.execution_symbol)
+        if row.side == "buy":
+            _require_ledger_decimal(net_received_qty, "net_received_qty")
+            with localcontext() as context:
+                context.prec = 80
+                expected_net = filled_qty - fee_amount
+            if fee_currency != base or net_received_qty != expected_net:
+                raise ValueError("a buy fee is in the base asset and reduces receipt")
+        elif row.side == "sell":
+            if fee_currency != "USD" or base is None or net_received_qty is not None:
+                raise ValueError("a sell fee is in USD and has no received quantity")
+        else:
+            raise ValueError("unknown ledger side")
+
+        sibling = aliased(AlpacaPaperOrderLedger)
+        result = await self._db.execute(
+            update(AlpacaPaperOrderLedger)
+            .where(
+                AlpacaPaperOrderLedger.id == ledger_id,
+                *self._unbooked_fee_snapshot(broker_order_id, filled_qty),
+                # One broker order's fee is booked on one ledger row only.
+                ~select(sibling.id)
+                .where(
+                    sibling.account_mode == self._account_mode,
+                    sibling.broker_order_id == broker_order_id,
+                    sibling.id != ledger_id,
+                    sibling.fee_amount.is_not(None),
+                )
+                .exists(),
+            )
+            .values(
+                fee_amount=fee_amount,
+                fee_currency=fee_currency,
+                net_received_qty=net_received_qty,
+                fee_evidence_reason=None,
+            )
+        )
+        if result.rowcount:
+            await self._db.commit()
+            return "booked"
+        current = await self._crypto_fee_row(ledger_id)
+        # Read the row before the rollback expires it.
+        if current.fee_amount is None:
+            outcome = "stale_snapshot"
+        elif (
+            Decimal(str(current.fee_amount)) == fee_amount
+            and current.fee_currency == fee_currency
+            and current.net_received_qty == net_received_qty
+        ):
+            outcome = "already_booked"
+        else:
+            outcome = "booked_fee_kept"
+        await self._db.rollback()
+        return outcome
+
+    async def record_crypto_fee_pending(
+        self,
+        ledger_id: int,
+        *,
+        broker_order_id: str | None,
+        filled_qty: Decimal,
+        reason: str,
+    ) -> str:
+        """Record why a fee is still unbooked, without touching any fee value.
+
+        Returns ``pending_recorded`` or ``unchanged`` (same reason already
+        stored, a fee was booked meanwhile, or the row changed).
+        """
+        self._require_crypto_account()
+        if reason not in CRYPTO_FEE_PENDING_REASONS:
+            raise ValueError("unknown crypto fee reason")
+        result = await self._db.execute(
+            update(AlpacaPaperOrderLedger)
+            .where(
+                AlpacaPaperOrderLedger.id == ledger_id,
+                *self._unbooked_fee_snapshot(broker_order_id, filled_qty),
+                AlpacaPaperOrderLedger.fee_evidence_reason.is_distinct_from(reason),
+            )
+            .values(fee_evidence_reason=reason)
+        )
+        if not result.rowcount:
+            await self._db.rollback()
+            return "unchanged"
+        await self._db.commit()
+        return "pending_recorded"
 
     async def list_by_correlation_id(
         self,

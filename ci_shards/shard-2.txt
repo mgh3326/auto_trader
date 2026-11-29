@@ -352,6 +352,7 @@ tests/services/strategy_sleeves/test_dispatch_gate_unit.py
 tests/services/strategy_sleeves/test_migration_and_wiring.py
 tests/services/test_alpaca_paper_anomaly_checks.py
 tests/services/test_alpaca_paper_coordinator_v3.py
+tests/services/test_alpaca_paper_crypto_fee_backfill.py
 tests/services/test_alpaca_paper_lab_recovery_contract.py
 tests/services/test_alpaca_paper_ledger_provenance.py
 tests/services/test_alpaca_paper_retrospective_pending.py

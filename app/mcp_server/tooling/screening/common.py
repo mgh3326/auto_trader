@@ -332,6 +332,29 @@ def _normalize_dividend_yield_threshold(
     return value, normalized_value
 
 
+def _percent_to_ratio(value: float | None) -> float | None:
+    """TradingView percent -> ratio (0.94% -> 0.0094); None stays None.
+
+    Stock ``dividend_yield`` items are ratios on every live screen (hk 7205): the
+    threshold normaliser and the valuation fallback use ratios. The TradingView
+    dividend column is a percent, so each live adapter converts once here.
+    """
+    return None if value is None else value / 100.0
+
+
+def _first_finite_float(mapping: Any, *keys: str) -> float | None:
+    """First key whose value parses to a finite float (hk 7205 review).
+
+    ``_get_first_present`` stops at the first non-None value, so a NaN in an
+    earlier column blocked every later fallback; NaN is not a value here.
+    """
+    for key in keys:
+        value = _to_optional_float(mapping.get(key))
+        if value is not None:
+            return value
+    return None
+
+
 def _normalize_min_dividend_value(
     *,
     min_dividend_yield: float | None,

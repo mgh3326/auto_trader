@@ -76,7 +76,48 @@ paper endpoint·예상 계정 검증·기본 비활성·호출별 confirm은 유
 
 **수량·가격 정밀도 (hk 7195)**: `requested_qty`, `requested_price`, `filled_qty`, `filled_avg_price`, `qty_delta`는 `Numeric(38, 18)`이다(마이그레이션 `20261129_hk7195_alpaca_qty_scale`, 추가형; 이전 `Numeric(20, 8)`은 Alpaca 암호화폐의 9자리 소수를 잘랐다 — 2026-11-29 페이퍼 매도 0.000698249 BTC가 0.00069825로 저장됨). `requested_notional`은 금액이라 `Numeric(20, 4)`로 그대로다. 쓰는 경로(`claim_submit`·`record_submit`·`record_status`·`record_close`·`record_final_reconcile`과 그 호출자 — 주문 응용 계층의 preview, 재대사 서비스의 `_book_transition`)는 브로커 값을 `Decimal(str(...))`로만 받아 정확한 십진 문자열로 저장하며 float을 거치지 않는다. 체결 판정의 수량 비교도 Decimal이다. 이전에 잘린 행은 저장된 그대로 두며 소급 보정하지 않는다. downgrade는 이 다섯 열에 8자리를 넘는 값이나 `Numeric(20, 8)`이 담을 수 없는 크기의 행이 하나라도 있으면 거부한다.
 
-**Alpaca paper crypto 청산 수량 (hk 6784; 2026-11-27 범위)**: 청산 크기는 proven `net_received_qty`가 있으면 사용하고, 없으면 `floor_to_increment(gross_filled_qty * (1 - 0.0025))`로 보수적으로 계산한다. `qty_available`은 주문 전송 상한이다. 가용량이 wanted 수량보다 작으면 그 실행에서는 주문을 보내지 않고 `broker_qty_unavailable`을 보고한다. episode 잔량은 계좌 가용량으로 덮어쓰지 않으며, proven sell fills만 잔량에서 차감한다. 같은 실행에서 생성되거나 재개한 leg도 기존 처리 규칙을 따른다. 수수료 귀속·ledger fee writes/backfill과 fee-derived net P&L은 hk 6890으로 이관됐다.
+**Alpaca paper crypto 청산 수량 (hk 6784; 2026-11-27 범위)**: 청산 크기는 proven `net_received_qty`가 있으면 사용하고, 없으면 `floor_to_increment(gross_filled_qty * (1 - 0.0025))`로 보수적으로 계산한다. `qty_available`은 주문 전송 상한이다. 가용량이 wanted 수량보다 작으면 그 실행에서는 주문을 보내지 않고 `broker_qty_unavailable`을 보고한다. episode 잔량은 계좌 가용량으로 덮어쓰지 않으며, proven sell fills만 잔량에서 차감한다. 같은 실행에서 생성되거나 재개한 leg도 기존 처리 규칙을 따른다. 수수료 귀속·ledger fee writes/backfill과 fee-derived net P&L은 아래 hk 6890 항목이 소유하며, 이 청산 크기 규칙(보수적 0.25%)은 수수료 증거로 바뀌지 않는다.
+
+**Alpaca paper crypto 수수료·순손익 (hk 6890)**: 순수 규칙 `app/services/alpaca_paper_crypto_fee_evidence.py`,
+피드 읽기 `alpaca_paper_crypto_fee_feeds.py`(GET 전용), 백필 `alpaca_paper_crypto_fee_backfill.py`, 수동 CLI
+`python -m scripts.reconcile_alpaca_paper_crypto_fees`(기본 미리보기, `--commit`만 서비스로 기록, 스케줄러 없음)
+와 `python -m scripts.mock_strategy refresh-fees --venue alpaca_paper_crypto --confirm`. 근거:
+[crypto fees](https://docs.alpaca.markets/docs/crypto-fees)(CFEE 예시에 `order_id` 없음, 수수료는 받는
+자산에서 부과, 하루 마감 뒤 게시, 등급표, `CFEE`·`FEE` 조회),
+[activities reference](https://docs.alpaca.markets/us/reference/getaccountactivitiesbyactivitytype-1)(`FEE`=USD,
+non-trade 필드). 어떤 주문도 보내거나 바꾸지 않으며 청산 크기 계산도 바뀌지 않는다.
+
+- **귀속 규칙(전부 만족)**: ① 계좌 = 예상 계좌 suffix 둘이 확인된 clean paper 계좌의 피드. ② 브로커 주문번호,
+  `*/USD` 쌍, buy/sell. ③ 그 주문의 FILL 전부에 시각·같은 쌍·같은 side 가 있고 수량 합이 원장(journal)
+  체결 수량과 정확히 같다. ④ 모두 한 UTC 날짜 D 이고, 피드를 읽은 범위가 D 를 덮으며, D 가 이미 끝났다. ⑤ D 에 같은 쌍·side 일 수 있는 다른
+  주문이 없다 — 시각·심볼·side·주문번호를 모르는 체결도 센다(다르다고 알려진 값만 제외). ⑥ 그 쌍의 D 날짜
+  활동 중 side 의 모양만 합한다: 매수 = `CFEE` 음수 `qty`, `net_amount` 0/없음(기초 자산); 매도 = `CFEE`/`FEE`
+  음수 `net_amount`, `qty` 0/없음, `currency` USD/없음. `executed` 가 아니거나 모양·날짜·심볼·id 를 읽을 수
+  없는 후보, 반복 id 는 거부한다. 문서가 비-crypto 로 적은 `FEE` 하위유형(REG·TAF 등)만 무시한다. ⑦ 합계가
+  문서 등급표의 0 아닌 요율(2–25bp) × 체결 수량(매수, 허용 1e-8 기초자산) 또는 × 체결 대금(매도, 허용 0.01
+  USD)과 같다. 하나라도 실패하면 기록하지 않고 닫힌 사유만 남긴다: `broker_order_id_missing`,
+  `fee_currency_ambiguous`, `fee_fill_set_incomplete`, `fee_activity_unattributable`, `fee_pending_eod`
+  (D 진행 중 또는 D+2 까지 활동 없음), `fee_activity_missing`, `fee_activity_unreadable`,
+  `fee_activity_coverage_incomplete`, `fee_exceeds_filled_quantity`.
+- 🔴 **추측하지 않는 한계**: 매도(USD) crypto 수수료의 문서 예시는 없어 위 모양만 받는다. 활동 `date` 의
+  시간대는 문서에 없어 체결의 UTC 날짜로 읽는다(다른 금액은 ⑦이 거부). hk 7195 이전에 8자리로 잘린 원장 행은
+  ③에서 불일치해 미기록으로 남는다. 메이커·테이커가 섞여 어느 한 요율도 아닌 합계도 미기록이다.
+- **기초 자산 수수료**: `fee_amount`·`fee_currency`(예: BTC)·`net_received_qty = 체결 − 수수료`. USD 환산값은
+  만들거나 저장하지 않는다.
+- **원장 쓰기**: `AlpacaPaperLedgerService` 만. `record_crypto_fee` 는 `fee_amount IS NULL` 이고 브로커
+  주문번호·체결 수량·종결 상태(`filled`/`canceled`/`expired`)가 증거와 같은 행에만, 같은 주문번호의 다른 행에
+  수수료가 없을 때만 쓴다(`booked`/`already_booked`/`booked_fee_kept`/`stale_snapshot`).
+  `record_crypto_fee_pending` 은 `fee_evidence_reason` 한 열만 쓴다. 🔴 기록된 수수료는 어떤 쓰기도 덮어쓰거나
+  지우지 않는다. `reconciled_at` 은 쓰지 않는다. 대상은 `record_kind` `execution`/`reconcile` 행이다.
+- **백필 전진**: 후보 = 수수료 없는 종결 체결 행 전부를 `id` keyset 으로 모두 훑는다. 풀리지 않는 주문은 사유만
+  남기고 다음으로 간다. 한 행의 쓰기 실패는 롤백 후 계속한다. 같은 브로커 주문번호의 후보 둘은 둘 다
+  `fee_activity_unattributable`. 피드를 원하는 날짜까지 읽지 못하면(페이지 상한 100) 아무것도 쓰지 않고 실패한다.
+- **전략 에피소드**: `refresh-fees` 는 **closed** Alpaca crypto 진입만 처리한다(수수료는 청산 뒤에 게시된다).
+  leg 별 수수료를 journal meta 에 한 번만 기록하고(`record_fee_evidence`), 모든 leg 의 수수료가 기록되고 매도
+  합계가 진입의 `net_received_qty` 와 정확히 같을 때만 `net_pnl = Σ(수량×가격 − USD 수수료) − 진입 체결수량×가격`
+  을 한 번 기록한다(`record_net_pnl`). 아니면 `net_pnl` 없이 `fee_unbooked`·`exit_leg_unresolved`·
+  `fill_evidence_missing`·`fee_fill_mismatch`·`round_trip_incomplete` 중 하나다. 재실행은 기록된 수수료·순손익을
+  다시 쓰지 않고, `close-due` 는 이 meta 키를 쓰지 않는다. gross `realized_pnl`·상태·수량은 불변이다.
 
 **Alpaca paper 프리·애프터 모의 제출 — `extended_hours` (hk 6497)**: `alpaca_paper_preview_order`와
 `alpaca_paper_submit_order`는 선택 인자 `extended_hours: bool = False`를 받는다. 기본값은 기존 요청 본문·

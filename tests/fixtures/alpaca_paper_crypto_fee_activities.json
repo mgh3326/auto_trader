@@ -1,0 +1,78 @@
+{
+  "_sources": [
+    "https://docs.alpaca.markets/docs/crypto-fees",
+    "https://docs.alpaca.markets/docs/account-activities",
+    "https://docs.alpaca.markets/us/reference/getaccountactivitiesbyactivitytype-1"
+  ],
+  "_notes": "documented_cfee is the published example verbatim. documented_fill_fields follows the published FILL sample's field set with synthetic values. observed_btc_buy uses the amounts seen on paper on 2026-11-29 with synthetic ids. usd_sell has no published crypto example: it uses the reference's non-trade fields.",
+  "documented_cfee": {
+    "id": "20220812000000000::53be51ba-46f9-43de-b81f-576f241dc680",
+    "activity_type": "CFEE",
+    "date": "2022-08-12",
+    "net_amount": "0",
+    "description": "Coin Pair Transaction Fee (Non USD)",
+    "symbol": "ETHUSD",
+    "qty": "-0.000195",
+    "price": "1884.5",
+    "status": "executed"
+  },
+  "documented_fill_fields": {
+    "activity_type": "FILL",
+    "cum_qty": "0.078",
+    "id": "20220812100000000::00000000-0000-4000-8000-000000000001",
+    "leaves_qty": "0",
+    "price": "1884.5",
+    "qty": "0.078",
+    "side": "buy",
+    "symbol": "ETH/USD",
+    "transaction_time": "2022-08-12T10:00:00.000Z",
+    "order_id": "synthetic-eth-buy",
+    "type": "fill",
+    "order_status": "filled"
+  },
+  "observed_btc_buy": {
+    "fill": {
+      "activity_type": "FILL",
+      "id": "20261128100000000::00000000-0000-4000-8000-000000000002",
+      "price": "64000",
+      "qty": "0.0007",
+      "side": "buy",
+      "symbol": "BTC/USD",
+      "transaction_time": "2026-11-28T10:00:00Z",
+      "order_id": "synthetic-btc-buy",
+      "type": "fill"
+    },
+    "fee": {
+      "id": "20261128000000000::00000000-0000-4000-8000-000000000003",
+      "activity_type": "CFEE",
+      "date": "2026-11-28",
+      "net_amount": "0",
+      "description": "Coin Pair Transaction Fee (Non USD)",
+      "symbol": "BTCUSD",
+      "qty": "-0.000001751",
+      "price": "64000",
+      "status": "executed"
+    }
+  },
+  "usd_sell": {
+    "fill": {
+      "activity_type": "FILL",
+      "id": "20261128110000000::00000000-0000-4000-8000-000000000004",
+      "price": "65000",
+      "qty": "0.000698249",
+      "side": "sell",
+      "symbol": "BTC/USD",
+      "transaction_time": "2026-11-28T11:00:00Z",
+      "order_id": "synthetic-btc-sell",
+      "type": "fill"
+    },
+    "fee": {
+      "id": "20261128000000000::00000000-0000-4000-8000-000000000005",
+      "activity_type": "CFEE",
+      "date": "2026-11-28",
+      "net_amount": "-0.11",
+      "symbol": "BTCUSD",
+      "status": "executed"
+    }
+  }
+}

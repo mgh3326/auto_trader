@@ -1,5 +1,6 @@
 from datetime import datetime
 from decimal import Decimal
+from typing import Any
 
 from pydantic import BaseModel, Field, StrictBool
 
@@ -99,3 +100,21 @@ class Fill(BaseModel):
     cum_qty: Decimal | None = None
     leaves_qty: Decimal | None = None
     order_status: str | None = None
+
+
+class AccountActivity(BaseModel):
+    """A non-trade activity (``CFEE``/``FEE``), as received.
+
+    Every value is kept raw and optional so one odd row cannot fail the read;
+    the fee matcher parses it and refuses what it cannot prove.
+    """
+
+    id: str | None = None
+    activity_type: str | None = None
+    activity_sub_type: str | None = None
+    date: str | None = None
+    symbol: str | None = None
+    qty: Any = None
+    net_amount: Any = None
+    currency: str | None = None
+    status: str | None = None

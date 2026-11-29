@@ -14,11 +14,13 @@ from app.mcp_server.tooling.screening.common import (
     _compute_avg_target_and_upside,
     _extract_kr_stock_code,
     _filter_by_min_analyst_buy,
+    _first_finite_float,
     _get_first_present,
     _get_tvscreener_attr,
     _init_tvscreener_result,
     _kr_market_codes,
     _normalize_dividend_yield_threshold,
+    _percent_to_ratio,
     _sort_and_limit,
     _timeout_seconds,
     _to_optional_float,
@@ -349,24 +351,6 @@ async def _execute_kr_query(
         markets=[Market.KOREA],
         limit=None,
     )
-
-
-def _percent_to_ratio(value: float | None) -> float | None:
-    """TradingView percent -> ratio (0.94% -> 0.0094); None stays None."""
-    return None if value is None else value / 100.0
-
-
-def _first_finite_float(mapping: Any, *keys: str) -> float | None:
-    """First key whose value parses to a finite float (hk 7205 review).
-
-    ``_get_first_present`` stops at the first non-None value, so a NaN in an
-    earlier column blocked every later fallback; NaN is not a value here.
-    """
-    for key in keys:
-        value = _to_optional_float(mapping.get(key))
-        if value is not None:
-            return value
-    return None
 
 
 async def _normalize_kr_results(
