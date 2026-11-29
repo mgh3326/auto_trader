@@ -1,0 +1,124 @@
+{
+  "manifest_format": "experiment-manifest/v1",
+  "hypothesis_id": "HK-7322-kr-sector-rs",
+  "version": 1,
+  "title": "KR sector relative strength pre-filter",
+  "question": "Among the fixed KR opening-window breakout and pullback candidates, does admitting only candidates in sectors ranked in the top third by prior-session multi-horizon strength improve net returns after costs versus all candidates and a price-only filter matched to the same daily entry count?",
+  "status": "draft",
+  "markets": [
+    "kr"
+  ],
+  "hashes": {
+    "preregistration_text": "docs/research/hk7322-kr-sector-rs.md",
+    "preregistration_sha256": "59f6e787a01c74fedfe902c3676dd5d4d8148863cc71180bc6d9c4084442b185",
+    "dataset_manifest": {
+      "pending": "The pi read-only run records AT input row counts and hashes; no sealed 2025+ data is read."
+    },
+    "evaluation_contract": "docs/research/hk7322-kr-sector-rs.md#evaluation",
+    "code_sha": {
+      "pending": "Pin the frozen research engine and candidate generator before any future prospective test window."
+    },
+    "policy": {
+      "pending": "Research-only fixed candidate, sector-rank and matching rules are described in the pre-registration."
+    },
+    "cost_table": "Fixed 0.004 round-trip cost; no external policy table is read."
+  },
+  "features": [
+    {
+      "name": "Sector mean return at 1w, 1m, 3m and 6m",
+      "available_at": "At KR decision time 09:15 KST, use only daily candles dated before the decision day with non-null first_received_at <= decision time; each return is close[t-1]/close[t-h]-1 for h=5,21,63,126 completed XKRX sessions.",
+      "source": "public.kr_candles_1d and public.kr_symbol_universe -> public.symbol_sectors"
+    },
+    {
+      "name": "Sector breadth above 50-day average",
+      "available_at": "At 09:15 KST, for each member with 51 consecutive known prior closes, compare the latest prior close with the SMA of the preceding 50 closes; require first_received_at <= decision time.",
+      "source": "public.kr_candles_1d and point-in-time symbol_sectors assignment (sector_updated_at <= decision time)"
+    },
+    {
+      "name": "Sector composite score and rank",
+      "available_at": "Computed at decision time from the five sector features above; each feature is converted to a cross-sector percentile, averaged with equal weights, then ranked descending with sector_id ascending as tie-break.",
+      "source": "AT computation"
+    },
+    {
+      "name": "Opening-window candidate and 1-month price-only control rank",
+      "available_at": "Candidate at 09:15 KST from complete KRX regular 09:00-09:14 one-minute bars; control uses the 21-session close return from completed daily bars known by the decision time.",
+      "source": "research.kr_candles_1m and public.kr_candles_1d"
+    }
+  ],
+  "labels": [
+    {
+      "name": "next_session_conservative_net_return",
+      "definition": "Entry at the candidate session 09:15 bar high; exit at the next XKRX session 15:19 bar low; net return = exit/entry - 1 - 0.004. A missing/zero-volume entry or exit bar is unknown and excluded from return metrics, with state counted.",
+      "horizon_sessions": 1
+    }
+  ],
+  "calendar": {
+    "kr": "XKRX"
+  },
+  "splits": {
+    "scheme": "A fixed non-verdict design window 2024-01-02..2024-12-31 may be read only after registration. All 2025+ historical periods remain sealed and unread. Any future verdict uses a separately frozen prospective window beginning after code freeze and a new registry look before opening.",
+    "rules_doc": "docs/research/experiment-split-leakage-rules.md",
+    "purge_sessions": 1,
+    "gap_sessions": 5,
+    "folds": [],
+    "test": {
+      "kind": "prospective_seal",
+      "period": {
+        "pending": "A future period beginning after engine, code SHA and data-availability checks are frozen; no date is opened in this task."
+      },
+      "exposure_audit": "No 2025+ bars or outcomes are read in this task; 2024 is mechanics/coverage only and carries no verdict.",
+      "seal_rule": "Before any future test read, register one test_looks row and increment k in the same commit; freeze the end date and do not reopen or extend after the look."
+    }
+  },
+  "candidate_policies": [
+    {
+      "id": "A",
+      "description": "All filled candidates from the fixed 7299 opening-window generator, evaluated separately by breakout and pullback leg."
+    },
+    {
+      "id": "B",
+      "description": "Only A candidates whose known sector rank is within ceil(number of ranked sectors/3); unknown sector features do not qualify and are counted."
+    },
+    {
+      "id": "C",
+      "description": "Per decision day and leg, retain the same number of filled candidates as B by removing the lowest candidate-day 15-minute return first (symbol ascending tie-break); this is the price-only matched-entry control."
+    }
+  ],
+  "costs_fills": {
+    "cost_table": "Fixed 0.004 round-trip cost, matching the KR disclosure-HOLD first-round study; apply once to every filled trade.",
+    "fill_models": [
+      "conservative: entry at 09:15 one-minute high; exit at next XKRX session 15:19 one-minute low"
+    ]
+  },
+  "tuning_budget": {
+    "max_configurations": 1,
+    "search": "None. Horizons 5/21/63/126, 50-day breadth, minimum three valid members per sector, equal-weight feature percentiles, top-third cutoff, candidate rules, matching and costs are fixed before reading data."
+  },
+  "seeds": [
+    0
+  ],
+  "metrics": {
+    "primary": "By leg, daily mean net return for A, B and C over all XKRX sessions (0 on non-entry days), compounded equity and maximum drawdown; compare B with A and C.",
+    "secondary": [
+      "entry and unknown counts per arm and year",
+      "losses avoided and gains missed among A candidates removed by B",
+      "B false exclusions (positive net candidates) and retained wrong signals (negative net candidates)",
+      "sector count, feature coverage, sector ranks, and candidate coverage"
+    ],
+    "family": [
+      "KR breakout and pullback sector-rank pre-filter"
+    ],
+    "alpha": "0.05",
+    "delta_min": "0"
+  },
+  "stopping_rules": [
+    "No 2025+ historical data may be read; the 2024 design run has no verdict and does not increment k.",
+    "Never turn missing daily history, first_received_at, sector assignment, minute bars, or outcomes into zero; record unknown reason and exclude only from metrics requiring the missing value.",
+    "B is a pure research comparison. It does not change a live gate, candidate generator, order, watch, proposal, or scheduler.",
+    "Any future test window must be fixed after code freeze, registered as a test look with k incremented before read, and opened once."
+  ],
+  "cumulative_k": {
+    "prior_k": 0,
+    "source": "registry"
+  }
+}

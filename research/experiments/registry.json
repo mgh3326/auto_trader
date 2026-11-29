@@ -286,6 +286,21 @@
       ],
       "k": 0,
       "test_looks": []
+    },
+    {
+      "id": "HK-7322-kr-sector-rs",
+      "title": "KR sector relative strength pre-filter",
+      "tracker": "hk-7322",
+      "markets": [
+        "kr"
+      ],
+      "status": "draft",
+      "registered_at": "2026-11-29",
+      "manifest": "research/experiments/manifests/hk-7322-kr-sector-rs.json",
+      "manifest_sha256": "329e892d28c38017958cc1bbee3d04551699a16de291067fcc6622ff527acd31",
+      "previous_manifest_sha256": [],
+      "k": 0,
+      "test_looks": []
     }
   ]
 }
