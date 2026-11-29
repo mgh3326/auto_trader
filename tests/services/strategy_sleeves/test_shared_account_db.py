@@ -107,3 +107,83 @@ async def test_a_second_place_on_the_account_waits_for_the_first() -> None:
         order.append("first-done")
     await asyncio.wait_for(waiting, timeout=10)
     assert order == ["first", "us", "first-done", "second"]
+
+
+async def test_a_sleeve_send_record_is_durable_and_a_released_one_does_not_count(
+    db_session, seed
+) -> None:
+    """r4730918300: the send record is insert-only; a released send is not counted."""
+    import uuid
+    from decimal import Decimal
+
+    import sqlalchemy as sa
+
+    from app.models.strategy_sleeves import KiwoomMockSleeveSend
+
+    sleeve = await seed.sleeve(account_mode="kiwoom_mock", market="equity_kr")
+    group = await seed.proposal(
+        sleeve_id=sleeve.id,
+        symbol="005930",
+        side="buy",
+        quantity="3",
+        limit_price="100",
+        account_mode="kiwoom_mock",
+        market="equity_kr",
+    )
+    rung_id = int(
+        (
+            await db_session.execute(
+                sa.text(
+                    "SELECT id FROM review.order_proposal_rungs WHERE proposal_pk = :p"
+                ),
+                {"p": group.id},
+            )
+        ).scalar_one()
+    )
+    key = f"kwoomm-test-{uuid.uuid4().hex[:16]}"
+    recorder = KiwoomMockPlaceRecorder(AsyncSessionLocal)
+    try:
+        await recorder.record_sleeve_send(
+            sleeve_id=sleeve.id,
+            rung_id=rung_id,
+            client_order_id=key,
+            symbol="005930",
+            side="buy",
+            quantity=Decimal("3"),
+            price=Decimal("100"),
+        )
+        # A retry of the same key keeps the first row.
+        await recorder.record_sleeve_send(
+            sleeve_id=sleeve.id,
+            rung_id=rung_id,
+            client_order_id=key,
+            symbol="005930",
+            side="buy",
+            quantity=Decimal("3"),
+            price=Decimal("100"),
+        )
+        stakes = await recorder.load_shared_account_stakes(
+            symbol="005930", exclude_rung_id=None
+        )
+        stake = {s.sleeve_id: s for s in stakes}[sleeve.id]
+        # No ledger row and no reservation: released as not sent, so it does not
+        # count and does not block.
+        assert stake.used == 0 and not stake.has_stake
+        with pytest.raises(DBAPIError, match="insert-only"):
+            await raw(
+                db_session,
+                "UPDATE review.kiwoom_mock_sleeve_sends SET quantity = 1 "
+                "WHERE client_order_id = :k",
+                k=key,
+            )
+        await db_session.rollback()
+    finally:
+        await db_session.execute(
+            sa.text("SET LOCAL session_replication_role = replica")
+        )
+        await db_session.execute(
+            sa.delete(KiwoomMockSleeveSend).where(
+                KiwoomMockSleeveSend.client_order_id == key
+            )
+        )
+        await db_session.commit()
