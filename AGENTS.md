@@ -158,6 +158,11 @@ staleness 비교가 영원히 거짓이라 복구 스캔에서 보이지 않는�
    호출별 `--confirm`, 기존 승인 해시·send intent·손실매도 가드를 모두 적용한다.
    고정 2종목·주당 300,000원·KST 일 10주문·일 손실 100,000원·2026-12-31 종료를
    공유 append-only 저널로 통제한다. 미확정 주문은 재송신하지 않고 새 주문을 막는다.
+   hk 7378의 명시 운영자 결정(`decision/2026-11-29/at-funding-buy-runner`)은 수동 Upbit funding buy CLI만 예외로 허용한다.
+   `UPBIT_FUNDING_BUY_ENABLED` 정확히 `true` AND 실행별 `--confirm`, 계좌 지문, kill 파일,
+   단일 송신 저널을 요구한다. 정책 예산 1,000,000 KRW 이하, KRW-USDT/BTC/ETH 지정가 매수만,
+   시작 매도호가 × 1.005 이하, 마감 24시간 이하다. 목표 수량과 `mode`는 필수이며
+   예산은 수수료를 포함한다. 기존 매수 검증과 손실매도 가드를 유지한다.
 5. **레저 쓰기는 서비스 레이어 경유만**: `alpaca_paper_order_ledger`,
    `binance_demo_order_ledger`, `kis_live_order_ledger`, `live_order_ledger`,
    `toss_live_order_ledger` 등 주문 레저에 직접 SQL INSERT/UPDATE/DELETE 금지.
