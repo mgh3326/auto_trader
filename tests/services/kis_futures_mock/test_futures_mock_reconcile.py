@@ -12,7 +12,7 @@ from sqlalchemy.sql import operators
 from app.core import db
 from app.services.kis_futures_mock import reconcile
 from app.services.kis_futures_mock.carried import carried_position_unbroken
-from app.services.kis_futures_mock.history import _number
+from app.services.kis_futures_mock.history import _number, terminal_evidence
 from app.services.kis_futures_mock.ledger_service import FuturesMockOrderLedgerService
 from scripts import kis_futures_mock_order as cli
 
@@ -108,6 +108,9 @@ class FakeSession:
         rows = self._rows(query)
         return SimpleNamespace(all=lambda: rows)
 
+    async def execute(self, query):
+        self.queries.append(str(query.compile(dialect=postgresql.dialect())))
+
     async def scalar(self, query):
         rows = self._rows(query)
         if "count(" in self.queries[-1]:
@@ -123,7 +126,8 @@ def run_reconcile(monkeypatch):
     monkeypatch.setenv("KIS_FUTURES_MOCK_ENABLED", "true")
     monkeypatch.setattr(db, "engine", SimpleNamespace(dispose=_noop), raising=False)
 
-    def run(orders, history, *flags, day=DAY):
+    def run(orders, history, *flags, day=DAY, carry=None):
+        """``carry`` replaces what a read reaching back before ``day`` returns."""
         session = FakeSession(orders)
 
         class Client:
@@ -131,6 +135,10 @@ def run_reconcile(monkeypatch):
                 assert (account, trading_day) == ("12345678", day)
                 start = start_day or trading_day
                 session.history_reads.append((start, trading_day))
+                if start < day and carry is not None:
+                    if isinstance(carry, Exception):
+                        raise carry
+                    return carry
                 # The broker returns the requested order dates; a row whose date
                 # is not a calendar day passes through as it came.
                 return [
@@ -579,7 +587,7 @@ def test_carried_position_closes_against_its_own_opening(
 
     session = run_reconcile([opening, closing], history, "--commit")
     assert session.commits == 1
-    assert session.history_reads == [(EARLIER, DAY)]
+    assert session.history_reads == [(DAY, DAY), (EARLIER, DAY)]
     assert sum("FOR UPDATE" in query for query in session.queries) == 2
     assert closing.status == "filled"
     assert closing.realized_pnl_krw == Decimal(expected)
@@ -746,6 +754,12 @@ def test_carried_proof_rejects_an_unreadable_row_identity(run_reconcile, field):
         return carried_position_unbroken(
             opening=opening,
             closing=closing,
+            closing_proof=terminal_evidence(
+                history[1],
+                broker_symbol=closing.broker_symbol,
+                side=closing.side,
+                quantity=closing.quantity,
+            ),
             ledger_rows=[opening, closing],
             history=rows,
         )
@@ -768,15 +782,23 @@ def test_carried_close_needs_history_back_to_the_opening(run_reconcile):
     opening, closing, history = carried(run_reconcile)
     session = FakeSession([opening, closing])
     service = FuturesMockOrderLedgerService(session)
-    for history_from in (None, DAY):
-        asyncio.run(
+    for carry_history, carry_from in (
+        (None, None),
+        (None, PREVIOUS),
+        (history, None),
+        (history, DAY),
+    ):
+        (verdict,) = asyncio.run(
             service.reconcile_day(
                 trading_day=DAY,
-                history=history,
+                history=history[1:],
                 commit=True,
-                history_from=history_from,
+                carry_history=carry_history,
+                carry_from=carry_from,
             )
         )
+        # The planner says how far back the evidence has to reach.
+        assert verdict["carry_from"] == PREVIOUS
     assert session.commits == 0 and closing.realized_pnl_krw is None
 
 
@@ -844,6 +866,85 @@ def test_a_fill_without_a_calendar_date_blocks_a_same_day_close(run_reconcile, o
     history.append(fill(9, "01", "100030", "729", day=ord_dt))
     run_reconcile(orders, history, "--commit")
     assert orders[1].realized_pnl_krw is None
+
+
+# --- day evidence first, carry evidence only when needed (PR #2734 review) ---------
+CARRY_FAILURES = [RuntimeError("page limit"), TimeoutError()]
+
+
+def stale_opening(run_reconcile):
+    """An opening flattened outside the lane: it stays unpaired."""
+    stale = order(10, "buy", "open", day=EARLIER)
+    row = fill(10, "02", "100000", "700", day=EARLIER)
+    run_reconcile([stale], [row], "--commit", day=EARLIER)
+    return stale, row
+
+
+@pytest.mark.parametrize("failure", CARRY_FAILURES)
+def test_a_same_day_round_trip_never_depends_on_the_earlier_history(
+    run_reconcile, failure
+):
+    stale, stale_row = stale_opening(run_reconcile)
+    orders, history = round_trip()
+    session = run_reconcile(
+        [stale, *orders], [stale_row, *history], "--commit", carry=failure
+    )
+    assert session.history_reads == [(DAY, DAY)]
+    assert [row.realized_pnl_krw for row in orders] == [0, -64000]
+    assert stale.realized_pnl_krw is None
+
+
+@pytest.mark.parametrize("failure", CARRY_FAILURES)
+def test_a_failed_carry_read_holds_only_the_carried_close(
+    run_reconcile, capsys, failure
+):
+    opening, closing, history = carried(run_reconcile)
+    cancelled = order(3, "sell", "close")
+    history.append(unfilled(3, trad_dvsn_name="취소완료"))
+    capsys.readouterr()
+    session = run_reconcile(
+        [opening, closing, cancelled], history, "--commit", carry=failure
+    )
+    output = capsys.readouterr().out
+    assert session.history_reads == [(DAY, DAY), (PREVIOUS, DAY)]
+    assert cancelled.status == "cancelled"
+    assert closing.status == "accepted" and closing.realized_pnl_krw is None
+    assert opening.realized_pnl_krw is None
+    assert "entry_fill_unverified" in output
+    assert f'"carry_history_unavailable": "{type(failure).__name__}"' in output
+    assert "page limit" not in output
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda rows: rows.pop(),
+        lambda rows: rows[-1].update(avg_idx="727.00"),
+        lambda rows: rows[-1].update(tot_ccld_qty="0", avg_idx="0"),
+        lambda rows: rows.append(rows[-1].copy()),
+    ],
+    ids=["missing", "other-price", "no-fill", "duplicated"],
+)
+def test_the_carry_history_must_show_the_same_close(run_reconcile, change):
+    opening, closing, history = carried(run_reconcile)
+    wider = [row.copy() for row in history]
+    change(wider)
+    run_reconcile([opening, closing], history, "--commit", carry=wider)
+    assert opening.realized_pnl_krw is None and closing.realized_pnl_krw is None
+
+
+def test_a_commit_takes_the_lane_lock_before_any_row_lock(run_reconcile):
+    opening, closing, history = carried(run_reconcile)
+    preview = run_reconcile([opening, closing], history)
+    assert not any("pg_advisory_xact_lock" in query for query in preview.queries)
+    session = run_reconcile([opening, closing], history, "--commit")
+    locks = [
+        index
+        for index, query in enumerate(session.queries)
+        if "pg_advisory_xact_lock" in query
+    ]
+    rows = [i for i, query in enumerate(session.queries) if "FOR UPDATE" in query]
+    assert len(locks) == 1 and rows and locks[0] < min(rows)
 
 
 # --- daily-loss gate after reconcile (hk 6752, comment 36250) ---------------------

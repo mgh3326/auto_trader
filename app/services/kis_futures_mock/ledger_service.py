@@ -46,6 +46,8 @@ CANCEL_CLIENT_ORDER_ID_PREFIX = "kfmc"
 _SEND_STATUSES = frozenset({"accepted", "rejected"})
 #: ``reason`` of a close booked against an earlier day's opening.
 CARRIED_CLOSE_REASON = "carried_close"
+#: Transaction advisory lock held by a committing reconcile.
+RECONCILE_LOCK_KEY = "auto_trader:kis_futures_mock_reconcile"
 #: 체결 증거가 아직 정산되지 않은 당일 주문 상태 — 일일 손실 판정에서 ``unverified``.
 _UNSETTLED_STATUSES = (
     "accepted",
@@ -236,58 +238,32 @@ class FuturesMockOrderLedgerService:
         ]
         return matches[0] if len(matches) == 1 else None
 
-    async def history_start_day(self, *, trading_day: str) -> str:
-        """First day the broker history must cover to reconcile ``trading_day``.
-
-        Earlier than ``trading_day`` only when an unbooked close of that day may
-        flatten a position this lane opened and still holds from an earlier day.
-        """
-        place = (
-            KISFuturesMockOrderLedger.account_mode == ACCOUNT_MODE,
-            KISFuturesMockOrderLedger.operation_kind == "place",
-        )
-        closes = (
-            await self._db.scalars(
-                select(KISFuturesMockOrderLedger).where(
-                    *place,
-                    KISFuturesMockOrderLedger.trading_day == trading_day,
-                    KISFuturesMockOrderLedger.position_effect == "close",
-                    KISFuturesMockOrderLedger.realized_pnl_krw.is_(None),
-                )
-            )
-        ).all()
-        if not closes:
-            return trading_day
-        openings = (
-            await self._db.scalars(
-                select(KISFuturesMockOrderLedger).where(
-                    *place,
-                    KISFuturesMockOrderLedger.trading_day < trading_day,
-                    KISFuturesMockOrderLedger.contract_symbol.in_(
-                        sorted({row.contract_symbol for row in closes})
-                    ),
-                    KISFuturesMockOrderLedger.position_effect == "open",
-                    KISFuturesMockOrderLedger.status == "filled",
-                    KISFuturesMockOrderLedger.realized_pnl_krw.is_(None),
-                )
-            )
-        ).all()
-        return min((row.trading_day for row in openings), default=trading_day)
-
     async def reconcile_day(
         self,
         *,
         trading_day: str,
         history: list[dict[str, Any]],
         commit: bool = False,
-        history_from: str | None = None,
+        carry_history: list[dict[str, Any]] | None = None,
+        carry_from: str | None = None,
     ) -> list[dict[str, Any]]:
         """Plan or atomically book exact place-order evidence of one day.
 
-        ``history_from`` is the first day ``history`` covers (default: only
-        ``trading_day``). A close can use an earlier opening only when the history
-        reaches back to that opening's day.
+        ``history`` is ``trading_day``'s own evidence and alone decides that
+        day's orders. A close that may flatten an earlier opening carries a
+        ``carry_from`` in its verdict; it is booked only when ``carry_history``,
+        read from ``carry_from`` or earlier, proves that opening.
         """
+        if commit:
+            # One committing reconcile at a time, taken before any row lock: two
+            # days would otherwise lock each other's rows in opposite order.
+            await self._db.execute(
+                select(
+                    func.pg_advisory_xact_lock(
+                        func.hashtextextended(RECONCILE_LOCK_KEY, 0)
+                    )
+                )
+            )
         query = (
             select(KISFuturesMockOrderLedger)
             .where(
@@ -423,17 +399,27 @@ class FuturesMockOrderLedgerService:
                 entry_price = evidence[opening.id].price
             elif len(pending) == 1 and pending[0].position_effect == "close":
                 closing = pending[0]
-                found = await self._carried_opening(
-                    closing,
-                    day_orders=orders,
-                    history=history,
-                    history_from=history_from,
-                    lock=commit,
-                )
-                if found is None:
+                candidate = await self._carry_candidate(closing, lock=commit)
+                if candidate is None:
                     continue
-                carried[closing.id] = found
-                opening, entry_price = found, found.avg_fill_price
+                opening, earlier = candidate
+                # Tells the caller how far back the evidence has to reach.
+                details[closing.id]["carry_from"] = opening.trading_day
+                if (
+                    carry_history is None
+                    or carry_from is None
+                    or carry_from > opening.trading_day
+                    or not carried_position_unbroken(
+                        opening=opening,
+                        closing=closing,
+                        closing_proof=evidence[closing.id],
+                        ledger_rows=[*earlier, *orders],
+                        history=carry_history,
+                    )
+                ):
+                    continue
+                carried[closing.id] = opening
+                entry_price = opening.avg_fill_price
             else:
                 continue
             exit_ = evidence[closing.id]
@@ -502,16 +488,14 @@ class FuturesMockOrderLedgerService:
             await self._db.commit()
         return list(details.values())
 
-    async def _carried_opening(
-        self,
-        closing: KISFuturesMockOrderLedger,
-        *,
-        day_orders: Sequence[KISFuturesMockOrderLedger],
-        history: list[dict[str, Any]],
-        history_from: str | None,
-        lock: bool,
-    ) -> KISFuturesMockOrderLedger | None:
-        """The one earlier opening that ``closing`` is proven to flatten, or None."""
+    async def _carry_candidate(
+        self, closing: KISFuturesMockOrderLedger, *, lock: bool
+    ) -> tuple[KISFuturesMockOrderLedger, Sequence[KISFuturesMockOrderLedger]] | None:
+        """The one earlier opening ``closing`` could flatten, with the earlier rows.
+
+        A candidate is not a proof: the history still has to show nothing else
+        touched it.
+        """
         query = (
             select(KISFuturesMockOrderLedger)
             .where(
@@ -537,19 +521,11 @@ class FuturesMockOrderLedgerService:
             return None
         opening = unpaired[0]
         if (
-            history_from is None
-            or history_from > opening.trading_day
-            or opening.side == closing.side
+            opening.side == closing.side
             or opening.broker_symbol != closing.broker_symbol
-            or not carried_position_unbroken(
-                opening=opening,
-                closing=closing,
-                ledger_rows=[*earlier, *day_orders],
-                history=history,
-            )
         ):
             return None
-        return opening
+        return opening, earlier
 
     async def daily_loss_state(self, *, trading_day: str) -> DailyLossState:
         """당일 확정 손실. 정산 증거 없는 당일 place 행이 있으면 ``unverified`` (설계 §8).

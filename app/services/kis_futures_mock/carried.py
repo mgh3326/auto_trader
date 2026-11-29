@@ -12,6 +12,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from .history import (
+    TerminalEvidence,
     futures_order_identity,
     order_proves_no_fill,
     proves_no_fill,
@@ -23,15 +24,15 @@ from .history import (
 _NO_POSITION_STATUSES = ("rejected", "cancelled", "expired")
 
 
-def _fill_matches(row: Any, item: dict[str, Any]) -> bool:
-    """The history row shows exactly the fill already booked on the ledger row."""
+def _shows_fill(row: Any, item: dict[str, Any], quantity: Any, price: Any) -> bool:
+    """The history row shows exactly this fill of the ledger row's order."""
     proof = terminal_evidence(
         item, broker_symbol=row.broker_symbol, side=row.side, quantity=row.quantity
     )
     return (
         proof is not None
         and proof.status == "filled"
-        and (proof.quantity, proof.price) == (row.filled_qty, row.avg_fill_price)
+        and (proof.quantity, proof.price) == (quantity, price)
     )
 
 
@@ -39,14 +40,15 @@ def carried_position_unbroken(
     *,
     opening: Any,
     closing: Any,
+    closing_proof: TerminalEvidence,
     ledger_rows: Sequence[Any],
     history: Sequence[dict[str, Any]],
 ) -> bool:
     """True only when nothing but ``closing`` can have flattened ``opening``.
 
-    ``ledger_rows`` are the lane's place rows for the contract. ``closing`` is
-    checked by the caller against its own day's evidence; ``opening`` and every
-    booked row must reappear in ``history`` with the same fill.
+    ``ledger_rows`` are the lane's place rows for the contract. ``history`` must
+    show ``closing`` as its own day's evidence (``closing_proof``) did, and show
+    ``opening`` and every booked row with the fill already on the ledger.
     """
     symbol = closing.broker_symbol
     first_day, last_day = opening.trading_day, closing.trading_day
@@ -89,12 +91,17 @@ def carried_position_unbroken(
     # Ledger side: booked fills reappear (the history covers them) and no other
     # order of ours is unresolved.
     for row in rows:
-        if row.id == closing.id:
-            continue
         identity = futures_order_identity(row.trading_day, row.broker_order_id)
         items = history_by_id.get(identity, []) if identity is not None else []
-        if row.id == opening.id or row.realized_pnl_krw is not None:
-            if len(items) != 1 or not _fill_matches(row, items[0]):
+        if row.id == closing.id:
+            if len(items) != 1 or not _shows_fill(
+                row, items[0], closing_proof.quantity, closing_proof.price
+            ):
+                return False
+        elif row.id == opening.id or row.realized_pnl_krw is not None:
+            if len(items) != 1 or not _shows_fill(
+                row, items[0], row.filled_qty, row.avg_fill_price
+            ):
                 return False
         elif row.status in _NO_POSITION_STATUSES:
             continue
