@@ -195,7 +195,11 @@ from .screener_pick_log import ScreenerPickLog
 from .sell_condition import SellCondition
 from .session_context import OperatorSessionContext
 from .strategy_learning_event import ResearchStrategyLearningEvent
-from .strategy_sleeves import StrategySleeve, StrategySleeveVersion
+from .strategy_sleeves import (
+    KiwoomMockSleeveSend,
+    StrategySleeve,
+    StrategySleeveVersion,
+)
 from .symbol_news_relevance import SymbolNewsRelevance
 from .symbol_sectors import SymbolSector
 from .symbol_trade_settings import SymbolTradeSettings
@@ -278,6 +282,7 @@ __all__ = [
     "MandateTerms",
     "MandateBasketAuthority",
     "MandateCapMutex",
+    "KiwoomMockSleeveSend",
     "StrategySleeve",
     "StrategySleeveVersion",
     "ExecutionLedger",

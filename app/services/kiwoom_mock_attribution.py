@@ -288,6 +288,9 @@ NOT_SENT_REASONS: tuple[str, ...] = (
     "duplicate_intent",
     "send_intent_unavailable",
     "pre_dispatch_error",
+    # hk 5421: the shared-account check (exit quantity, sleeve budget, the
+    # account lock) refused before the reservation and the POST.
+    "shared_account_refused",
 )
 
 

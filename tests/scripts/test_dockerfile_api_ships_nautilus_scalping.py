@@ -83,8 +83,13 @@ KR_DISCLOSURE_HOLD_FILES = {
     "research/kr_disclosure_hold/arms.py",
     "research/kr_disclosure_hold/data.py",
     "research/kr_disclosure_hold/run.py",
+    "research/kr_disclosure_hold/v2_spec.py",
+    "research/kr_disclosure_hold/v2_engine.py",
+    "research/kr_disclosure_hold/v2_data.py",
+    "research/kr_disclosure_hold/v2_run.py",
+    "research/kr_disclosure_hold/PREREG_V2.md",
     "research/experiments/registry.json",
-    "research/experiments/manifests/h-7299-kr-disclosure-hold.json",
+    "research/experiments/manifests/h-7299-kr-disclosure-hold-v2.json",
 }
 
 
@@ -535,12 +540,17 @@ def test_only_execution_research_dependencies_are_added(real_image) -> None:
                 "research/kr_disclosure_hold/arms.py",
                 "research/kr_disclosure_hold/data.py",
                 "research/kr_disclosure_hold/run.py",
+                "research/kr_disclosure_hold/v2_spec.py",
+                "research/kr_disclosure_hold/v2_engine.py",
+                "research/kr_disclosure_hold/v2_data.py",
+                "research/kr_disclosure_hold/v2_run.py",
+                "research/kr_disclosure_hold/PREREG_V2.md",
             ),
             "/app/research/kr_disclosure_hold",
         ),
         (("research/experiments/registry.json",), "/app/research/experiments"),
         (
-            ("research/experiments/manifests/h-7299-kr-disclosure-hold.json",),
+            ("research/experiments/manifests/h-7299-kr-disclosure-hold-v2.json",),
             "/app/research/experiments/manifests",
         ),
     ]
