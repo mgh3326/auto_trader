@@ -8,7 +8,11 @@ import pytest
 from app.routers.dependencies import get_authenticated_user
 from app.routers.invest_api import router as invest_router
 from app.schemas.invest_sector_strength import SectorStrengthResponse
-from app.services.invest_sector_strength import _begin_read_only, _build_market
+from app.services.invest_sector_strength import (
+    _MARKET_SQL,
+    _begin_read_only,
+    _build_market,
+)
 
 
 def _synthetic_rows(*, sessions: int = 280):
@@ -76,6 +80,11 @@ def test_us_is_withheld_when_symbol_sector_coverage_is_below_threshold():
     assert market.state == "insufficient_sector_coverage"
     assert market.reason == "symbol_sector_mapping_below_threshold"
     assert market.sectors == []
+
+
+def test_us_daily_bars_keep_their_utc_session_date():
+    assert "(c.time AT TIME ZONE 'UTC')::date AS session_date" in _MARKET_SQL["us"]
+    assert "AT TIME ZONE 'America/New_York'" not in _MARKET_SQL["us"]
 
 
 @pytest.mark.asyncio

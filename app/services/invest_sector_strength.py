@@ -55,7 +55,7 @@ _MARKET_SQL: dict[str, str] = {
         LEFT JOIN public.symbol_sectors AS s
           ON s.id = u.sector_id AND s.market = 'us'
         LEFT JOIN LATERAL (
-            SELECT (c.time AT TIME ZONE 'America/New_York')::date AS session_date,
+            SELECT (c.time AT TIME ZONE 'UTC')::date AS session_date,
                    c.close AS close_price, COALESCE(c.adj_close, c.close) AS return_price
             FROM public.us_candles_1d AS c
             WHERE c.symbol = u.symbol AND c.exchange = u.exchange
