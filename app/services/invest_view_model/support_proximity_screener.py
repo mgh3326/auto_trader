@@ -88,7 +88,17 @@ async def load_support_proximity_from_snapshots(
         )
         return None
     if partition_date is None:
-        return None
+        # hk 7418: the lookup succeeded and found zero support-computed rows —
+        # a determinate "partition absent" verdict (the scheduleless producer
+        # build_support_proximity_snapshots has never committed a partition),
+        # distinct from an unreadable lookup which still returns None. The
+        # caller must be able to say which closed reason applies instead of
+        # reading the gap as "no candidates".
+        return _SnapshotLoadResult(
+            rows=[],
+            partition_date=None,
+            degradation_reason="snapshot_partition_absent",
+        )
 
     try:
         metadata = (

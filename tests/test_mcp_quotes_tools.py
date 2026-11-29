@@ -169,6 +169,46 @@ async def test_get_quote_crypto_returns_error_payload(monkeypatch):
     }
 
 
+@pytest.mark.asyncio
+async def test_get_quote_crypto_bare_alias_resolves_to_upbit_market(monkeypatch):
+    """hk 7418: market=crypto + a bare base symbol resolves via to_upbit_symbol
+    (same contract as get_bars): SAHARA/sahara -> KRW-SAHARA, BTC -> KRW-BTC."""
+    tools = build_tools()
+    mock_fetch = AsyncMock(side_effect=lambda markets: dict.fromkeys(markets, 1.0))
+    monkeypatch.setattr(upbit_service, "fetch_multiple_current_prices", mock_fetch)
+
+    for raw, expected in (
+        ("SAHARA", "KRW-SAHARA"),
+        ("sahara", "KRW-SAHARA"),
+        ("BTC", "KRW-BTC"),
+    ):
+        mock_fetch.reset_mock()
+        result = await tools["get_quote"](raw, market="crypto")
+        mock_fetch.assert_awaited_once_with([expected])
+        assert result["symbol"] == expected
+        assert result["instrument_type"] == "crypto"
+        assert result["source"] == "upbit"
+
+
+@pytest.mark.asyncio
+async def test_get_quote_crypto_unverified_market_returns_closed_reason(
+    monkeypatch,
+):
+    """hk 7418: a well-formed Upbit market the venue does not list is a closed
+    venue_market_unverified, not INVALID_ARGUMENT and not a fake price."""
+    tools = build_tools()
+    mock_fetch = AsyncMock(return_value={})
+    monkeypatch.setattr(upbit_service, "fetch_multiple_current_prices", mock_fetch)
+
+    result = await tools["get_quote"]("KRW-NOSUCHCOIN", market="crypto")
+
+    assert result["source"] == "upbit"
+    assert result["symbol"] == "KRW-NOSUCHCOIN"
+    assert result["instrument_type"] == "crypto"
+    assert result["error_type"] == "venue_market_unverified"
+    assert "price" not in result
+
+
 # ---------------------------------------------------------------------------
 # get_quote Tests - Korean Equity
 # ---------------------------------------------------------------------------
@@ -2062,10 +2102,12 @@ async def test_get_quote_raises_on_invalid_symbol():
 async def test_get_quote_market_crypto_requires_prefix():
     tools = build_tools()
 
+    # hk 7418: bare base symbols (BTC, SAHARA, ...) now resolve to KRW-* via
+    # to_upbit_symbol; only non-Upbit dashed shapes still fail prefix validation.
     with pytest.raises(
         ValueError, match="crypto symbols must include KRW-/USDT- prefix"
     ):
-        await tools["get_quote"]("BTC", market="crypto")
+        await tools["get_quote"]("FOO-BAR", market="crypto")
 
 
 @pytest.mark.asyncio

@@ -4147,6 +4147,40 @@ async def test_support_proximity_preset_missing_snapshot_reports_missing_state()
     assert resp.results == []
     assert resp.freshness.dataState == "missing"
     assert resp.freshness.primary is not None
+    # hk 7418: a confirmed-absent support partition surfaces the closed
+    # snapshot_partition_absent reason (producer never committed), never
+    # "no candidates" and never score 0.
+    assert resp.freshness.primary.degradationReason == "snapshot_partition_absent"
+    assert resp.freshness.primary.snapshotDate is None
+    assert any("build_support_proximity_snapshots" in w for w in resp.warnings)
+
+
+@pytest.mark.asyncio
+async def test_support_proximity_preset_unreadable_snapshot_reports_snapshot_missing() -> (
+    None
+):
+    """hk 7418: when the partition lookup itself fails, the closed reason stays
+    the generic snapshot_missing — absent and unreadable are different whys."""
+    session = MagicMock()
+    session.execute = AsyncMock(side_effect=RuntimeError("db down"))
+
+    fake_screening = type(
+        "ScreenerService",
+        (_FakeProductionScreening,),
+        {"__module__": "app.services.screener_service"},
+    )()
+
+    resp = await build_screener_results(
+        preset_id="support_proximity",
+        screening_service=fake_screening,
+        resolver=_FakeResolver(watched=set()),
+        session=session,
+    )
+
+    fake_screening.list_screening.assert_not_called()
+    assert resp.results == []
+    assert resp.freshness.dataState == "missing"
+    assert resp.freshness.primary is not None
     assert resp.freshness.primary.degradationReason == "snapshot_missing"
 
 
