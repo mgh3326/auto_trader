@@ -5,6 +5,7 @@
 ## 목차
 
 - KR 공매도·대차·신용 일별 수집 (hk 7288)
+- KRX 공매도 잔고 운영자 추출 이관 (hk 7347)
 - get_orderbook 암호화폐 시각·시장 추론 (hk 6371)
 - KRX 일별 공매도 횡단면 — 거래일별 공매도·업틱 규칙 분할 (hk 7302)
 - KRX Open API 일별 매매 — 공식 종가·거래 없음 사실 (hk 6586)
@@ -61,6 +62,17 @@
 - **읽기**: `app/services/kr_short_credit/reader.py`의 `read_latest_short_credit(session, symbol)`는 계열마다 가장 최근 저장 행의 값(정확한 십진 문자열)과 `trade_date`, 사유를 준다. 행이 없는 계열은 `None`(unknown)이다. 0으로 주지 않는다. 이 읽기를 MCP 도구나 주문·승인·정책 경로에 연결하지 않았다.
 - **경계**: 수집 패키지는 Toss 클라이언트 중 세 읽기 메서드만 노출하는 `KrShortCreditReadView`(`view.py`)로만 Toss에 닿는다. 주문·계좌·원장·승인·MCP·라우터·태스크 모듈에 도달하지 않는다(정적 가드 `tests/services/test_kr_short_credit_static_guard.py`). 스케줄 등록은 없다. Dagu 사본은 `deploy/dagu/at-kr-short-credit/`(평일 19:30 KST, 미등록)이며 정적 테스트가 등록되지 않았음을 고정한다.
 - **미확인**: 실제 응답에서 `null`·누락 필드의 빈도와 공급자 확정 시각은 운영자 라이브 스모크 전에는 확정하지 않는다. CI DB 왕복 테스트는 `tests/services/test_kr_short_credit_db.py`다.
+
+### KRX 공매도 잔고 운영자 추출 이관 (hk 7347)
+
+`scripts/import_krx_short_balance.py <file.csv.gz> [--commit]`는 KRX MDCSTAT30501(공매도 잔고) 운영자 추출본을 `public.kr_krx_short_balance_daily`에 옮긴다. 추출본은 레포 밖에 있으며 레포는 데이터를 커밋하지 않는다. 기본은 드라이런이고 DB 세션을 열지 않는다. `--commit`만 쓴다. 종료 코드는 0 전 행 유효, 1 거부 행 존재 또는 쓰기 실패, 2 사용법·형식 오류다.
+
+- **키·값**: 키는 `(trade_date, market, symbol)`다. 시장은 `KOSPI`·`KOSDAQ`(추출본 `mkt` 1·2)다. 잔고 수량·상장주식수·잔고 금액(KRW)·시가총액(KRW)은 정확한 decimal이다. `balance_ratio_pct`는 **퍼센트**다(0.06 = 0.06%). 추출본의 이름 열은 읽지 않으며 저장하지 않는다.
+- **거부**: 날짜·시장·종목(`[0-9A-Z]{6}`이 아님)·수량·비율이 형식에 맞지 않는 행, 열 수가 다른 행, 같은 거래일·시장·종목의 중복(첫 행 유지), `available_at`을 계산할 수 없는 행(XKRX 달력이 두 후속 세션을 확인하지 못함)은 사유별로 세고 저장하지 않는다. 거래일 오름차순이 아닌 파일과 헤더 불일치는 형식 오류로 전체를 중단한다.
+- **시각(PIT)**: `available_at`은 거래일 T 다음 두 번째 XKRX 세션의 09:00 KST다. 이 규칙은 `available_at_basis='inferred_t_plus_2_sessions'`로 표시한 **잠정 규칙**이다. KRX가 실제 공표 시각을 측정하기 전까지 관측된 사실로 읽지 않는다. `backfilled`는 항상 true다. `first_received_at`은 가져온 실행 시각이며 최초 insert에서만 정해지고 재실행은 바꾸지 않는다. `source_sha256`은 추출 파일 바이트의 sha256이다.
+- **읽기**: 소비자는 `app/services/krx_short_balance/reader.py::read_visible_balance(session, symbol, decision_time)`만 쓴다. `available_at <= decision_time` 조건은 SQL 문장 안에 있고, `decision_time`은 시간대가 있어야 한다. 보이는 행이 없으면 `None`이며 0으로 채우지 않는다. 결과는 보이는 행 중 가장 최근 거래일 하나다.
+- **쓰기 규율**: 유일한 writer는 `app/services/krx_short_balance/store.py`(`ON CONFLICT DO NOTHING`)다. 테이블은 UPDATE·DELETE·TRUNCATE를 모든 역할에서 거부한다. `at_app`에는 조건부 SELECT·INSERT만 준다(하드룰 18). downgrade는 행이 있으면 거부한다.
+- **경계**: 가져오기 패키지와 CLI는 브로커·주문·승인·MCP·라우터·태스크 모듈을 import하지 않는다(`tests/services/test_krx_short_balance_static_guard.py`). 스케줄 등록은 없고, 전략·점수 입력으로 연결하지 않았다. 운영 추출 실행은 머지 뒤 설계 세션이 pi에서 한다.
 
 ### KR 시장-wide 일일 맥락 — breadth·투자자별 순매수·예수금/신용잔고 (hk 6786)
 
