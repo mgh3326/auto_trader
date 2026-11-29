@@ -1,11 +1,17 @@
 # KR disclosure-HOLD v2 on daily bars — pre-registration (hk 7355)
 
 Status: draft, k = 0. Hypothesis `H-7299-kr-disclosure-hold`; manifest file
-`research/experiments/manifests/h-7299-kr-disclosure-hold-v2.json`, version 3. Manifest v1
-(`h-7299-kr-disclosure-hold.json`, intraday 09:00–09:15 bars) and manifest v2 (the first daily
-version) are superseded before any test look was made; their hashes are kept in
-`previous_manifest_sha256`. No window has been read under this version. v1 (`PREREG.md`)
-stays as written.
+`research/experiments/manifests/h-7299-kr-disclosure-hold-v2.json`, version 5. Manifest v1
+(`h-7299-kr-disclosure-hold.json`, intraday 09:00–09:15 bars), manifest v2 (the first daily
+version), manifest v3 and manifest v4 are superseded before any test look was made; their hashes
+are kept in `previous_manifest_sha256`. No window has been read under this version. v1
+(`PREREG.md`) stays as written.
+
+**Change from v4 (review round 4, before any read).** The test look also requires the prior-exposure
+question for 2026-10-01..2026-11-27 to be resolved in the manifest (`hashes.exposure_resolution`:
+status `resolved`, a `decision_ref` and a `statement`), validated before the reservation. The
+one-look ledger is locked while it is read, checked and appended, and a corrupt line is a named
+refusal. The exit search is bounded. The design output and the rest of the procedure are unchanged.
 
 **Change from v2 (review findings on PR 2764, before any read).** (1) The v2 design run read
 bars and partitions up to 20 calendar days past its window end, which reached the sealed test
@@ -203,8 +209,14 @@ after-hours venues, or the live buy gate.
   the look is refused before any read if `as_of` is earlier than that cutoff. A test look
   therefore covers the whole registered window, not a smaller population.
 - **One look per manifest.** A test look appends a reservation to `--look-ledger`, an
-  append-only file outside the repository, before any row is read. A second test reservation
-  for the same manifest hash is refused. A reservation is kept even if the run fails later.
+  append-only file outside the repository, before any row is read. The read, the check and the
+  append run under an exclusive lock on a sidecar file, so concurrent runs cannot both reserve it.
+  A second test reservation for the same manifest hash is refused, and a corrupt ledger line is a
+  refusal that names the line. A reservation is kept even if the run fails later.
+- **Prior exposure resolved.** The test look is refused until the manifest records the resolution of
+  the prior-exposure question for 2026-10-01..2026-11-27 (`hashes.exposure_resolution`, with
+  status `resolved`, a `decision_ref` and a `statement`). The question is the operator's to settle
+  before the look.
 - **Pins.** The test look needs two manifest pins filled and equal to the values this code
   computes: `code_files_sha256` (sha256 over the study's module files, names included) and
   `evaluation_contract_sha256` (sha256 of the verdict section above). A commit SHA is not used,

@@ -23,6 +23,7 @@ REPO = Path(__file__).resolve().parents[3]
 V1_MANIFEST_SHA = "296181131d6aef6173cf4c250ce125d1bc79315252be16d452abd921c2f42ee8"
 V2_MANIFEST_SHA = "9e761e7a55c5535e38fc39296b50da20c8b8373cbd5377faf3fc9e5671c78a88"
 V3_MANIFEST_SHA = "82e41047fa4ccffd32bd67749cde4755e5bc1af0ad35d713e0cedad88d37f982"
+V4_MANIFEST_SHA = "e74a1c0327a3a0cffed9b55d9971cb1e0ceb353446e24ebe98cdc1f98921f4b2"
 
 
 def _weekday(_market: str, day: date) -> bool:
@@ -39,6 +40,7 @@ def test_registry_points_at_v2_and_keeps_the_v1_hash_as_previous():
         V1_MANIFEST_SHA,
         V2_MANIFEST_SHA,
         V3_MANIFEST_SHA,
+        V4_MANIFEST_SHA,
     ]
     assert entry["k"] == 0 and entry["test_looks"] == []
 
@@ -46,7 +48,7 @@ def test_registry_points_at_v2_and_keeps_the_v1_hash_as_previous():
 def test_v2_registry_and_manifest_agree_and_version_is_one_plus_previous():
     digest = v2_run.check_registration_v2()
     manifest = json.loads((REPO / spec.MANIFEST_RELPATH_V2).read_text(encoding="utf-8"))
-    assert manifest["version"] == 4
+    assert manifest["version"] == 5
     assert digest == run_mod.registry_entry()["manifest_sha256"]
 
 
@@ -261,3 +263,53 @@ def test_a_dry_run_of_a_partial_test_slice_is_refused_before_anything_else(capsy
     code = v2_run.main(["--dry-run", "--start", "2026-07-01", "--end", "2026-07-31"])
     assert code == 3
     assert "exactly the registered" in capsys.readouterr().err
+
+
+# ---- round 4: exposure pin, ledger lock and corrupt lines, bounded exit search ---------
+
+
+def _pinned_manifest(exposure) -> dict:
+    manifest = json.loads((REPO / spec.MANIFEST_RELPATH_V2).read_text(encoding="utf-8"))
+    manifest["hashes"]["code_files_sha256"] = v2_run.code_files_sha256()
+    manifest["hashes"]["evaluation_contract_sha256"] = (
+        v2_run.evaluation_contract_sha256()
+    )
+    manifest["hashes"]["exposure_resolution"] = exposure
+    return manifest
+
+
+def test_the_test_look_refuses_an_unresolved_exposure_question():
+    manifest = _pinned_manifest({"pending": "operator decision on 2026-10-01..11-27"})
+    with pytest.raises(run_mod.GuardError, match="prior-exposure"):
+        v2_run.check_test_pins(manifest)
+
+
+def test_the_test_look_accepts_a_resolved_exposure_question():
+    resolved = {
+        "status": "resolved",
+        "decision_ref": "hk:doc decision/2026-11-29/example",
+        "statement": "no other hypothesis read 2026-10-01..11-27",
+    }
+    v2_run.check_test_pins(_pinned_manifest(resolved))
+
+
+def test_a_corrupt_ledger_line_is_a_named_refusal(tmp_path):
+    ledger = tmp_path / "ledger.jsonl"
+    ledger.write_text("not json\n", encoding="utf-8")
+    with pytest.raises(run_mod.GuardError, match="line 1"):
+        v2_run.reserve_look(ledger, "c" * 64, date(2026, 12, 4))
+
+
+def test_reserving_takes_the_exclusive_lock_file_next_to_the_ledger(tmp_path):
+    ledger = tmp_path / "ledger.jsonl"
+    v2_run.reserve_look(ledger, "d" * 64, date(2026, 12, 4))
+    assert (tmp_path / "ledger.jsonl.lock").exists()
+    assert len(ledger.read_text(encoding="utf-8").splitlines()) == 1
+
+
+def test_no_exit_within_the_search_bound_is_a_refusal_not_a_hang():
+    # A calendar that never classifies a session would loop forever without the bound.
+    with pytest.raises(run_mod.GuardError, match="no exit session"):
+        v2_run.required_as_of(
+            (date(2026, 11, 20), date(2026, 11, 27)), lambda _m, _d: False
+        )

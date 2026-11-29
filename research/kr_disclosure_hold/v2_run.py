@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import fcntl
 import hashlib
 import json
 import os
@@ -158,6 +159,24 @@ def check_test_pins(manifest: dict[str, Any]) -> None:
         raise GuardError(
             "test window refused: the evaluation contract differs from the manifest pin"
         )
+    resolution = manifest["hashes"].get("exposure_resolution")
+    if (
+        not isinstance(resolution, dict)
+        or resolution.get("status") != "resolved"
+        or not str(resolution.get("decision_ref") or "").strip()
+        or not str(resolution.get("statement") or "").strip()
+    ):
+        raise GuardError(
+            "test window refused: the prior-exposure question for 2026-10-01..2026-11-27 is not "
+            "resolved in the manifest (hashes.exposure_resolution needs status resolved, a "
+            "decision_ref and a statement)"
+        )
+
+
+# Searched days after the window end for the exit session. The XKRX calendar classifies
+# dates in a bounded range; a date it cannot classify is never a session, so the search must
+# stop rather than wait for a session that may not exist.
+_EXIT_SEARCH_DAYS = 60
 
 
 def required_as_of(window: tuple[date, date], is_session) -> date:
@@ -165,20 +184,21 @@ def required_as_of(window: tuple[date, date], is_session) -> date:
 
     The last decision is the window's last session; its longest exit is the session
     ``max(HORIZONS_SESSIONS)`` sessions later, and that session's daily bar is final from
-    the next calendar day.
+    the next calendar day. Refused when no exit session is found within the search bound.
     """
     _start, end = window
     day = end
-    exit_session = None
-    count = 0
-    while count < max(spec.HORIZONS_SESSIONS):
+    found: list[date] = []
+    for _ in range(_EXIT_SEARCH_DAYS):
         day += timedelta(days=1)
         if is_session(spec.MARKET, day):
-            count += 1
-            exit_session = day
-    if exit_session is None:
-        raise GuardError("the calendar has no exit session for the window end")
-    return exit_session + timedelta(days=1)
+            found.append(day)
+            if len(found) == max(spec.HORIZONS_SESSIONS):
+                return found[-1] + timedelta(days=1)
+    raise GuardError(
+        f"no exit session found within {_EXIT_SEARCH_DAYS} days of the window end; "
+        "the calendar cannot classify the window's exit"
+    )
 
 
 def check_ledger_path(path: Path) -> Path:
@@ -190,29 +210,61 @@ def check_ledger_path(path: Path) -> Path:
     return resolved
 
 
-def reserve_look(ledger: Path, digest: str, as_of: date) -> None:
-    """Append one test reservation for this manifest hash, or refuse if one exists."""
-    ledger.parent.mkdir(parents=True, exist_ok=True)
-    if ledger.exists():
-        for line in ledger.read_text(encoding="utf-8").splitlines():
-            if not line.strip():
-                continue
+def _read_ledger(ledger: Path) -> list[dict[str, Any]]:
+    """Every reservation line, or a refusal naming the first line that is not valid JSON."""
+    if not ledger.exists():
+        return []
+    entries: list[dict[str, Any]] = []
+    for number, line in enumerate(ledger.read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
             entry = json.loads(line)
-            if entry.get("manifest_sha256") == digest and entry.get("window") == "test":
-                raise GuardError(
-                    "test look already reserved for this manifest hash: one look per manifest"
-                )
-    record = {
-        "manifest_sha256": digest,
-        "window": "test",
-        "as_of": as_of.isoformat(),
-        "reserved_at": datetime.now(UTC).isoformat(),
-        "host": socket.gethostname(),
-    }
-    with ledger.open("a", encoding="utf-8") as handle:
-        handle.write(json.dumps(record, ensure_ascii=False) + "\n")
-        handle.flush()
-        os.fsync(handle.fileno())
+        except json.JSONDecodeError:
+            raise GuardError(
+                f"look ledger line {number} is not valid JSON; repair the ledger by hand "
+                "before any test look"
+            ) from None
+        if not isinstance(entry, dict):
+            raise GuardError(
+                f"look ledger line {number} is not an object; repair the ledger by hand"
+            )
+        entries.append(entry)
+    return entries
+
+
+def reserve_look(ledger: Path, digest: str, as_of: date) -> None:
+    """Append one test reservation for this manifest hash, or refuse if one exists.
+
+    The read, the check and the append run under an exclusive ``flock`` on a sidecar lock
+    file, so two concurrent test runs cannot both reserve the one look.
+    """
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = ledger.with_name(ledger.name + ".lock")
+    with lock_path.open("a") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        try:
+            for entry in _read_ledger(ledger):
+                if (
+                    entry.get("manifest_sha256") == digest
+                    and entry.get("window") == "test"
+                ):
+                    raise GuardError(
+                        "test look already reserved for this manifest hash: one look per manifest"
+                    )
+            record = {
+                "manifest_sha256": digest,
+                "window": "test",
+                "as_of": as_of.isoformat(),
+                "reserved_at": datetime.now(UTC).isoformat(),
+                "host": socket.gethostname(),
+            }
+            with ledger.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+                handle.flush()
+                os.fsync(handle.fileno())
+        finally:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
 
 
 def resolve_window_v2(

@@ -1,7 +1,7 @@
 {
   "manifest_format": "experiment-manifest/v1",
   "hypothesis_id": "H-7299-kr-disclosure-hold",
-  "version": 4,
+  "version": 5,
   "title": "KR disclosure-HOLD on daily bars (v2): skip a selected buy candidate when a dilution disclosure was known before the KRX open",
   "status": "draft",
   "question": "For a KR buy candidate that a daily-bar rule has already selected at the D-1 close, does holding the entry at the D open (skipping it) when an official dilution disclosure (rights issue, convertible bond, bond with warrant) was known before the open improve net return against entering anyway and against a price-only filter that removes the same number of entries, on identical candidates, fills, exits and costs?",
@@ -9,7 +9,7 @@
     "kr"
   ],
   "hashes": {
-    "prereg_doc_sha256": "dfd614919c2fa9e18995fcf61e7fdffd7ecf1dc03b95851f57385bfbbee1816f",
+    "prereg_doc_sha256": "d737ff2b3aa12ad1163dd44d87b49526f8693636e8574a1a8fd759db9174f5d3",
     "prereg_doc": "research/kr_disclosure_hold/PREREG_V2.md",
     "bar_table": "public.kr_candles_1d, venue KRX, session date = KST date of time",
     "dataset_inputs_sha256": {
@@ -21,6 +21,9 @@
     "cost_table": "round trip 0, 20 and 40 bp of notional; verdict at 40 bp (ROB-1054/1055 cost table); 0 and 20 bp are sensitivity",
     "code_files_sha256": {
       "pending": "sha256 over the study module files (CODE_FILES in v2_run.py); filled in the test-look commit, before the look"
+    },
+    "exposure_resolution": {
+      "pending": "operator decision on whether other hypotheses read 2026-10-01..2026-11-27; recorded at the test-look commit with its decision_ref and statement (status resolved)"
     }
   },
   "features": [
