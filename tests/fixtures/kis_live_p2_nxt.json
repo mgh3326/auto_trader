@@ -1,0 +1,44 @@
+{
+  "source_commit": "b0a0d33b7e5f863a8f3c6790f50adb840829c806",
+  "source_paths": {
+    "submit": "examples_llm/domestic_stock/order_cash/order_cash.py",
+    "submit_ack": "examples_llm/domestic_stock/order_cash/chk_order_cash.py",
+    "cancel": "examples_llm/domestic_stock/order_rvsecncl/order_rvsecncl.py",
+    "cancel_ack": "examples_llm/domestic_stock/order_rvsecncl/chk_order_rvsecncl.py",
+    "daily_order": "examples_llm/domestic_stock/inquire_daily_ccld/chk_inquire_daily_ccld.py"
+  },
+  "krx_after_market": "unsupported_by_documented_api",
+  "unverified": {
+    "exact_fill_time": "[unverified]",
+    "actual_fee": "[unverified]",
+    "actual_tax": "[unverified]"
+  },
+  "submit_ack": {
+    "KRX_FWDG_ORD_ORGNO": "99999",
+    "ODNO": "0000000001",
+    "ORD_TMD": "080100"
+  },
+  "cancel_ack": {
+    "krx_fwdg_ord_orgno": "99999",
+    "odno": "0000000002",
+    "ord_tmd": "080200"
+  },
+  "daily_order_filled": {
+    "ord_dt": "20261201",
+    "ord_gno_brno": "99999",
+    "odno": "0000000001",
+    "pdno": "005930",
+    "sll_buy_dvsn_cd": "02",
+    "ord_dvsn_cd": "00",
+    "ord_qty": "1",
+    "ord_unpr": "70000",
+    "ord_tmd": "080100",
+    "excg_id_dvsn_Cd": "NXT",
+    "tot_ccld_qty": "1",
+    "avg_prvs": "70000",
+    "tot_ccld_amt": "70000",
+    "cncl_yn": "N",
+    "cnc_cfrm_qty": "0",
+    "rmn_qty": "0"
+  }
+}

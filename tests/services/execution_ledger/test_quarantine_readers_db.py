@@ -31,10 +31,11 @@ from sqlalchemy import delete, insert
 
 from app.core.db import AsyncSessionLocal
 from app.models import daily_plan as daily_plan_tables
+from app.models import execution_ledger as execution_ledger_model
 from app.models.execution_intent import ExecutionChildRequest, ExecutionIntent
 from app.models.execution_ledger import ExecutionLedger, ExecutionLedgerReconcileRun
 from app.schemas.execution_ledger import ExecutionLedgerUpsert
-from app.services import journal_exit_correction
+from app.services import journal_exit_correction, kis_live_p2_adapter
 from app.services import kis_us_inference_expiry_service as us_inference
 from app.services import protected_quantity_service as pq
 from app.services.dots_history_export import reader as dots_reader
@@ -89,7 +90,13 @@ class _Seed:
         self.symbols: set[str] = set()
         self.run_ids: list[uuid.UUID] = []
 
-    async def scenario(self, *, phantom_side: str = "buy") -> Scenario:
+    async def scenario(
+        self,
+        *,
+        phantom_side: str = "buy",
+        phantom_venue: str = "krx",
+        phantom_fill_time_basis: str | None = None,
+    ) -> Scenario:
         tag = uuid.uuid4().hex[:5].upper()
         symbol = f"Q{tag}"
         self.symbols.add(symbol)
@@ -124,6 +131,8 @@ class _Seed:
                     symbol=symbol,
                     order_no=phantom_order_no,
                     side=phantom_side,
+                    venue=phantom_venue,
+                    filled_at_basis=phantom_fill_time_basis,
                     filled_at=TODAY_MORNING.isoformat(),
                 )
             ).model_dump()
@@ -1190,3 +1199,26 @@ async def test_plan_source_plan_reason_drops_the_quarantined_phantom(
                 version_id=ids[1],
                 intent_id=ids[2],
             )
+
+
+async def test_p2_fill_details_exclude_quarantined_execution(
+    db_session, seed, monkeypatch
+) -> None:
+    scenario = await seed.scenario(
+        phantom_venue="NXT", phantom_fill_time_basis="broker_fill_time"
+    )
+
+    async def details():
+        return await kis_live_p2_adapter.recorded_fill_details(
+            symbol=scenario.symbol,
+            side="buy",
+            order_no=scenario.phantom_order_no,
+            claimed_at=TODAY_MORNING,
+            fill_price=5000,
+        )
+
+    assert "fill_time" in await details()
+    await _quarantine(db_session, scenario)
+    assert await details() == {}
+    _drop_filter(monkeypatch, execution_ledger_model)
+    assert "fill_time" in await details()

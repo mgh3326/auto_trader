@@ -223,6 +223,12 @@ tests/services/brokers/dbsec/test_market_data.py
 tests/services/brokers/dbsec/test_review_regressions.py
 tests/services/brokers/kis/test_circuit_breaker.py
 tests/services/brokers/kis/test_live_order_expiry_krx_after.py
+tests/services/brokers/kis/test_live_p2_adapter.py
+tests/services/brokers/kis/test_live_p2_costs.py
+tests/services/brokers/kis/test_live_p2_evidence.py
+tests/services/brokers/kis/test_live_p2_journal.py
+tests/services/brokers/kis/test_live_p2_recovery.py
+tests/services/brokers/kis/test_live_p2_runner.py
 tests/services/brokers/kis/test_live_shadow_witness.py
 tests/services/brokers/kiwoom/test_credential_identity.py
 tests/services/brokers/kiwoom/test_mock_reconcile_classifier.py
@@ -516,6 +522,7 @@ tests/test_invest_quotes_toss_first_config.py
 tests/test_invest_screener_presets.py
 tests/test_invest_screener_snapshots_enrichment.py
 tests/test_invest_screener_snapshots_name_precedence.py
+tests/test_invest_sector_strength_service.py
 tests/test_invest_stock_detail_router.py
 tests/test_invest_view_model_high_yield_value_screener.py
 tests/test_invest_view_model_screener_service.py

@@ -1564,7 +1564,16 @@ async def _fetch_quote_crypto(symbol: str) -> dict[str, Any]:
     prices = await upbit_service.fetch_multiple_current_prices([symbol])
     price = prices.get(symbol)
     if price is None:
-        raise CallerInputError(f"Symbol '{symbol}' not found")
+        # hk 7418: a well-formed Upbit market the venue does not list is a
+        # closed venue_market_unverified — not caller-input INVALID_ARGUMENT
+        # and never a fabricated price.
+        return _error_payload(
+            source="upbit",
+            message=f"Symbol '{symbol}' not found",
+            symbol=symbol,
+            instrument_type="crypto",
+            error_type="venue_market_unverified",
+        )
     return {
         "symbol": symbol,
         "instrument_type": "crypto",
