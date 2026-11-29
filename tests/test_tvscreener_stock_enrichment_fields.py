@@ -175,7 +175,8 @@ async def test_screen_kr_via_tvscreener_maps_sector_analyst_and_targets(
             "market_capitalization": [4_200_000.0],
             "price_to_earnings_ratio_ttm": [61.3],
             "price_to_book_mrq": [18.7],
-            "dividend_yield_current": [0.004],
+            # TradingView dividend yield is a PERCENT: 0.4% is stored as 0.004 ratio.
+            "dividend_yield_current": [0.4],
             "sector": ["Electronic Technology"],
             "recommendation_buy": [60],
             "recommendation_over": [5],

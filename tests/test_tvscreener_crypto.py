@@ -39,6 +39,18 @@ class _Field:
         return _Condition(f"{self.label} in {values}")
 
 
+@pytest.fixture(autouse=True)
+def _identity_usd_krw_rate(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Coin caps are USD converted to KRW; a rate of 1.0 keeps the fixture values."""
+
+    async def _rate() -> SimpleNamespace:
+        return SimpleNamespace(default_rate=1.0)
+
+    monkeypatch.setattr(
+        "app.mcp_server.tooling.screening.crypto.get_usd_krw_rate_details", _rate
+    )
+
+
 @pytest.fixture
 def fake_tvscreener_module() -> SimpleNamespace:
     return SimpleNamespace(

@@ -298,7 +298,8 @@ async def test_kr_live_normaliser_nan_working_column_falls_back() -> None:
         rows = await kr_screening._normalize_kr_results(df, market="kr")
 
     assert rows
-    assert rows[0]["dividend_yield"] == pytest.approx(2.5)
+    # 2.5 is a PERCENT from TradingView; the item stores the ratio 0.025.
+    assert rows[0]["dividend_yield"] == pytest.approx(0.025)
 
 
 def test_capability_dividend_alias_resolves_to_the_us_proven_field_first() -> None:
@@ -351,3 +352,110 @@ async def test_coin_screener_without_name_column_is_unavailable() -> None:
 
     assert caps is None
     assert reason == "coin_market_cap_unavailable"
+
+
+# --- review round 2 (PR #2727): percent -> ratio, and USD -> KRW for coin caps
+
+
+@pytest.mark.asyncio
+async def test_kr_live_dividend_percent_gates_against_ratio_threshold() -> None:
+    """0.48 is a percent (0.48%); min_dividend_yield=3 (a percent) must exclude it.
+
+    The live filter compares against the ratio threshold (3 -> 0.03), so the item
+    has to hold a ratio. Before the fix the item held 0.48 and passed the gate.
+    """
+    from unittest.mock import AsyncMock
+
+    from app.mcp_server.tooling.screening import kr as kr_screening
+    from app.mcp_server.tooling.screening.common import (
+        _apply_basic_filters,
+        _normalize_dividend_yield_threshold,
+    )
+
+    universe = [
+        {"code": "005930", "short_code": "005930", "name": "삼성전자", "market": "kr"}
+    ]
+    df = pd.DataFrame(
+        [
+            {
+                "symbol": "KRX:005930",
+                "name": "Samsung Electronics",
+                "description": "Samsung Electronics",
+                "price": 80_000,
+                "dividend_yield_current": 0.48,
+            }
+        ]
+    )
+    with (
+        patch.object(
+            kr_screening, "fetch_stock_all_cached", AsyncMock(return_value=universe)
+        ),
+        patch.object(
+            kr_screening, "fetch_valuation_all_cached", AsyncMock(return_value={})
+        ),
+    ):
+        rows = await kr_screening._normalize_kr_results(df, market="kr")
+
+    assert rows[0]["dividend_yield"] == pytest.approx(0.0048)
+    _, threshold = _normalize_dividend_yield_threshold(3)
+    assert _apply_basic_filters(rows, None, None, None, threshold, None) == []
+
+
+@pytest.mark.asyncio
+async def test_coin_market_caps_are_converted_from_usd_to_krw() -> None:
+    """CoinScreener caps are USD; the crypto market_cap field is KRW (CoinGecko).
+
+    Before the fix the USD value was returned unchanged, mixing currencies.
+    """
+    usd_caps = pd.DataFrame({"name": ["BTCUSD"], "market_cap_calc": [1_000_000_000.0]})
+
+    class _UsdCoinService:
+        def __init__(self, timeout=None) -> None:
+            pass
+
+        async def query_coin_screener(self, **_kwargs):
+            return usd_caps
+
+    async def _rate():
+        return SimpleNamespace(default_rate=1300.0)
+
+    with (
+        patch.object(
+            screening_crypto, "_import_tvscreener", return_value=_fake_crypto_module()
+        ),
+        patch.object(screening_crypto, "TvScreenerService", _UsdCoinService),
+        patch.object(screening_crypto, "get_usd_krw_rate_details", _rate),
+    ):
+        caps, reason = await screening_crypto._fetch_coin_market_caps()
+
+    assert reason is None
+    assert caps is not None
+    assert caps["BTC"] == pytest.approx(1_300_000_000_000.0)
+
+
+@pytest.mark.asyncio
+async def test_coin_market_caps_unavailable_without_a_usd_krw_rate() -> None:
+    """No live rate means no KRW cap; a USD number is never returned as market_cap."""
+    usd_caps = pd.DataFrame({"name": ["BTCUSD"], "market_cap_calc": [1_000_000_000.0]})
+
+    class _UsdCoinService:
+        def __init__(self, timeout=None) -> None:
+            pass
+
+        async def query_coin_screener(self, **_kwargs):
+            return usd_caps
+
+    async def _no_rate():
+        raise RuntimeError("fx down")
+
+    with (
+        patch.object(
+            screening_crypto, "_import_tvscreener", return_value=_fake_crypto_module()
+        ),
+        patch.object(screening_crypto, "TvScreenerService", _UsdCoinService),
+        patch.object(screening_crypto, "get_usd_krw_rate_details", _no_rate),
+    ):
+        caps, reason = await screening_crypto._fetch_coin_market_caps()
+
+    assert caps is None
+    assert reason == "coin_market_cap_fx_unavailable"

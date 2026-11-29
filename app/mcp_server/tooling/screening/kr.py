@@ -351,6 +351,11 @@ async def _execute_kr_query(
     )
 
 
+def _percent_to_ratio(value: float | None) -> float | None:
+    """TradingView percent -> ratio (0.94% -> 0.0094); None stays None."""
+    return None if value is None else value / 100.0
+
+
 def _first_finite_float(mapping: Any, *keys: str) -> float | None:
     """First key whose value parses to a finite float (hk 7205 review).
 
@@ -445,12 +450,17 @@ async def _normalize_kr_results(
                 )
             ),
             # hk 7205: DIVIDEND_YIELD_FORWARD (deprecated, no data) is no longer
-            # requested; the resolved current yield column is read instead.
-            "dividend_yield": _first_finite_float(
-                row,
-                "dividend_yield_current",
-                "dividend_yield",
-                "dividends_yield_fy",
+            # requested; the resolved current yield column is read instead. The
+            # TradingView column is a PERCENT (0.94 = 0.94%), but the threshold and
+            # the valuation fallback are RATIOS, so the item stores a ratio (hk 7205
+            # review: unit mismatch made min_dividend_yield=3 pass almost everything).
+            "dividend_yield": _percent_to_ratio(
+                _first_finite_float(
+                    row,
+                    "dividend_yield_current",
+                    "dividend_yield",
+                    "dividends_yield_fy",
+                )
             ),
             "market": base.get("market") or market,
             "country": str(row.get("country", "")).strip()

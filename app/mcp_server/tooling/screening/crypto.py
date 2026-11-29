@@ -30,6 +30,7 @@ from app.mcp_server.tooling.screening.enrichment import (
 )
 from app.services.crypto_trade_cooldown_service import CryptoTradeCooldownService
 from app.services.crypto_voting_signals import CryptoVotingSignals
+from app.services.exchange_rate_service import get_usd_krw_rate_details
 from app.services.tvscreener_service import (
     TvScreenerService,
     _import_tvscreener,
@@ -212,6 +213,7 @@ async def _execute_crypto_query(
 _COIN_MARKET_CAP_LIMIT = 2000
 _COIN_MARKET_CAP_ABSENT_REASON = "coin_not_in_tradingview_coin_universe"
 _COIN_MARKET_CAP_UNAVAILABLE_REASON = "coin_market_cap_unavailable"
+_COIN_MARKET_CAP_FX_UNAVAILABLE_REASON = "coin_market_cap_fx_unavailable"
 
 
 def _coin_base_from_name(name: Any) -> str | None:
@@ -277,16 +279,27 @@ async def _fetch_coin_market_caps() -> tuple[dict[str, float] | None, str | None
     cap_column = "market_cap_calc" if "market_cap_calc" in df.columns else None
     if cap_column is None:
         return None, _COIN_MARKET_CAP_UNAVAILABLE_REASON
-    caps: dict[str, float] = {}
+    # CoinScreener MARKET_CAP_CALC is USD; the crypto ``market_cap`` field is KRW
+    # (CoinGecko is queried in KRW). Convert with the live USD/KRW mid rate, so the
+    # two sources never mix currencies (hk 7205 review). No rate -> unavailable.
+    usd_caps: dict[str, float] = {}
     for name, cap in zip(df["name"], df[cap_column], strict=False):
         base = _coin_base_from_name(name)
         value = _to_optional_float(cap)
         # First occurrence wins: the frame is sorted by traded value desc, so
         # the most liquid coin for a duplicated base is the one kept.
-        if base is None or value is None or value <= 0 or base in caps:
+        if base is None or value is None or value <= 0 or base in usd_caps:
             continue
-        caps[base] = value
-    return caps, None
+        usd_caps[base] = value
+    if not usd_caps:
+        return {}, None
+    try:
+        quote = await get_usd_krw_rate_details()
+    except Exception as exc:  # noqa: BLE001 — no rate, no KRW cap (never a USD number)
+        logger.warning("USD/KRW rate unavailable for coin market caps: %s", exc)
+        return None, _COIN_MARKET_CAP_FX_UNAVAILABLE_REASON
+    rate = float(quote.default_rate)
+    return {base: value * rate for base, value in usd_caps.items()}, None
 
 
 async def _normalize_crypto_results(
