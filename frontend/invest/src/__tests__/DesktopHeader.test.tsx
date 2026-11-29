@@ -12,6 +12,14 @@ function renderAt(path: string) {
 }
 
 describe("DesktopHeader", () => {
+  it("exposes a sector strength link", () => {
+    renderAt("/");
+    expect(screen.getByRole("link", { name: "섹터 강도" })).toHaveAttribute(
+      "href",
+      "/invest/sectors",
+    );
+  });
+
   it("exposes an 인사이트 nav link to /invest/insights", () => {
     renderAt("/");
     expect(screen.getByRole("link", { name: /인사이트/ })).toHaveAttribute(

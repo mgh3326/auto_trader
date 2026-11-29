@@ -17,7 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response,
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.db import get_db
+from app.core.db import AsyncSessionLocal, get_db
 from app.routers.dependencies import get_authenticated_user
 from app.schemas.invest_account_panel import AccountPanelResponse
 from app.schemas.invest_action_readiness import KrActionReadinessResponse
@@ -58,6 +58,7 @@ from app.schemas.invest_screener import (
     ScreenerPresetsResponse,
     ScreenerResultsResponse,
 )
+from app.schemas.invest_sector_strength import SectorStrengthResponse
 from app.schemas.invest_signals import SignalsResponse, SignalTab
 from app.schemas.invest_stock_detail import (
     StockDetailCandlesResponse,
@@ -86,6 +87,7 @@ from app.services.invest_momentum_events.repository import (
     InvestMomentumEventSnapshotsRepository,
 )
 from app.services.invest_screener_snapshots.coverage_service import build_coverage
+from app.services.invest_sector_strength import build_sector_strength
 from app.services.invest_view_model.account_panel_service import build_account_panel
 from app.services.invest_view_model.action_readiness_service import (
     build_kr_action_readiness,
@@ -157,6 +159,18 @@ def _parse_paper_sources(value: str | None) -> frozenset[str] | None:
 
 
 router = APIRouter(prefix="/invest/api", tags=["invest"])
+
+
+@router.get("/sector-strength", response_model=SectorStrengthResponse)
+async def get_sector_strength(
+    user: Annotated[Any, Depends(get_authenticated_user)],
+) -> SectorStrengthResponse:
+    """Read-only sector strength from the repository's own daily candles."""
+    _ = user
+    # Authentication may query in its own session. This fresh session makes
+    # READ ONLY the first statement in the data transaction.
+    async with AsyncSessionLocal() as db:
+        return await build_sector_strength(db)
 
 _RUM_MAX_BODY_BYTES = 2_048
 _RUM_RATE_WINDOW_SECONDS = 5.0

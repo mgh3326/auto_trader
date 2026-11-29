@@ -1,0 +1,389 @@
+"""Read-only sector strength projection over Auto Trader's daily bars."""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from dataclasses import dataclass, field
+from datetime import date
+from statistics import mean
+from typing import Any
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.schemas.invest_sector_strength import (
+    SectorLeader,
+    SectorMetric,
+    SectorStrengthMarket,
+    SectorStrengthResponse,
+    SectorStrengthRow,
+)
+
+_PERIODS = {"1w": 5, "1m": 21, "3m": 63, "6m": 126, "1y": 252}
+_SCORE_WEIGHTS = {"1m": 0.15, "3m": 0.25, "6m": 0.30, "1y": 0.30}
+_MIN_RETURN_COVERAGE = 0.70
+_MIN_SECTOR_COVERAGE = {"kr": 0.60, "us": 0.75}
+_MIN_SECTORS = 3
+_MAX_ANCHOR_GAP_SESSIONS = 3
+
+_MARKET_SQL: dict[str, str] = {
+    "kr": """
+        SELECT u.symbol, u.name AS symbol_name,
+               s.source_key AS sector_key,
+               COALESCE(s.name_kr, s.name_en, s.source_key) AS sector_name,
+               b.session_date, b.close_price, b.return_price
+        FROM public.kr_symbol_universe AS u
+        LEFT JOIN public.symbol_sectors AS s
+          ON s.id = u.sector_id AND s.market = 'kr'
+        LEFT JOIN LATERAL (
+            SELECT (c.time AT TIME ZONE 'Asia/Seoul')::date AS session_date,
+                   c.close AS close_price, c.close AS return_price
+            FROM public.kr_candles_1d AS c
+            WHERE c.symbol = u.symbol AND c.venue = 'KRX'
+            ORDER BY c.time DESC
+            LIMIT 300
+        ) AS b ON s.id IS NOT NULL
+        WHERE u.is_active IS TRUE
+        ORDER BY s.source_key, u.symbol, b.session_date DESC
+    """,
+    "us": """
+        SELECT u.symbol, COALESCE(NULLIF(u.name_en, ''), u.name_kr, u.symbol) AS symbol_name,
+               s.source_key AS sector_key,
+               COALESCE(s.name_kr, s.name_en, s.source_key) AS sector_name,
+               b.session_date, b.close_price, b.return_price
+        FROM public.us_symbol_universe AS u
+        LEFT JOIN public.symbol_sectors AS s
+          ON s.id = u.sector_id AND s.market = 'us'
+        LEFT JOIN LATERAL (
+            SELECT (c.time AT TIME ZONE 'America/New_York')::date AS session_date,
+                   c.close AS close_price, COALESCE(c.adj_close, c.close) AS return_price
+            FROM public.us_candles_1d AS c
+            WHERE c.symbol = u.symbol AND c.exchange = u.exchange
+            ORDER BY c.time DESC
+            LIMIT 300
+        ) AS b ON s.id IS NOT NULL
+        WHERE u.is_active IS TRUE AND u.is_common_stock IS TRUE
+        ORDER BY s.source_key, u.symbol, b.session_date DESC
+    """,
+}
+
+
+@dataclass(slots=True)
+class _Member:
+    symbol: str
+    name: str
+    sector_key: str | None
+    sector_name: str | None
+    bars: dict[date, tuple[float, float]] = field(default_factory=dict)
+
+
+async def _begin_read_only(db: AsyncSession) -> None:
+    await db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
+    result = await db.execute(text("SHOW transaction_read_only"))
+    if str(result.scalar_one()).lower() != "on":
+        raise RuntimeError("sector strength requires a read-only transaction")
+
+
+async def build_sector_strength(db: AsyncSession) -> SectorStrengthResponse:
+    """Read current KR and coverage-qualified US sector strength."""
+    await _begin_read_only(db)
+    markets = []
+    for market in ("kr", "us"):
+        result = await db.execute(text(_MARKET_SQL[market]))
+        markets.append(_build_market(market, result.mappings().all()))
+    return SectorStrengthResponse(
+        markets=markets,
+        score_definition=(
+            "각 섹터의 구성 종목 동일가중 1m·3m·6m·1y 수익률을 시장 내 섹터 백분위로 바꾼 뒤 "
+            "각각 15%·25%·30%·30% 가중 평균한 0–100 점수; 높을수록 상대 강도 우위"
+        ),
+        return_definition="1w/1m/3m/6m/1y는 5/21/63/126/252 거래 세션 수익률, YTD는 전년도 마지막 세션 종가 대비",
+    )
+
+
+def _build_market(market: str, rows: list[Any]) -> SectorStrengthMarket:
+    members: dict[str, _Member] = {}
+    for row in rows:
+        symbol = str(row["symbol"])
+        member = members.get(symbol)
+        if member is None:
+            member = _Member(
+                symbol=symbol,
+                name=str(row["symbol_name"] or symbol),
+                sector_key=str(row["sector_key"]) if row["sector_key"] else None,
+                sector_name=str(row["sector_name"]) if row["sector_name"] else None,
+            )
+            members[symbol] = member
+        session_date = row["session_date"]
+        if session_date is not None:
+            close = _positive_float(row["close_price"])
+            return_price = _positive_float(row["return_price"])
+            if close is not None and return_price is not None:
+                member.bars[session_date] = (close, return_price)
+
+    total = len(members)
+    mapped = [m for m in members.values() if m.sector_key is not None]
+    coverage = len(mapped) / total if total else None
+    sectors: dict[str, list[_Member]] = defaultdict(list)
+    for member in mapped:
+        sectors[member.sector_key or ""].append(member)
+    if not total or not any(m.bars for m in members.values()):
+        return SectorStrengthMarket(
+            market=market,
+            state="no_data",
+            reason="daily_bars_unavailable",
+            as_of=None,
+            mapped_coverage_pct=coverage,
+            sectors=[],
+        )
+    if coverage is None or coverage < _MIN_SECTOR_COVERAGE[market]:
+        return SectorStrengthMarket(
+            market=market,
+            state="insufficient_sector_coverage",
+            reason="symbol_sector_mapping_below_threshold",
+            as_of=None,
+            mapped_coverage_pct=coverage,
+            sectors=[],
+        )
+    if len(sectors) < _MIN_SECTORS:
+        return SectorStrengthMarket(
+            market=market,
+            state="insufficient_sector_coverage",
+            reason="not_enough_mapped_sectors",
+            as_of=None,
+            mapped_coverage_pct=coverage,
+            sectors=[],
+        )
+
+    sessions = sorted({d for member in members.values() for d in member.bars})
+    if not sessions:
+        return SectorStrengthMarket(
+            market=market,
+            state="no_data",
+            reason="daily_bars_unavailable",
+            as_of=None,
+            mapped_coverage_pct=coverage,
+            sectors=[],
+        )
+    current_idx = len(sessions) - 1
+    prior_idx = current_idx - 20
+    as_of = sessions[current_idx]
+    current = _sector_observations(sectors, sessions, current_idx)
+    current_scores = _score_and_rank(current)
+    prior = (
+        _sector_observations(sectors, sessions, prior_idx) if prior_idx >= 252 else {}
+    )
+    prior_scores = _score_and_rank(prior)
+
+    output = []
+    for key, group in sectors.items():
+        observation = current[key]
+        score, rank = current_scores.get(key, (None, None))
+        previous_rank = prior_scores.get(key, (None, None))[1]
+        rank_delta = (
+            previous_rank - rank
+            if rank is not None and previous_rank is not None
+            else None
+        )
+        output.append(
+            SectorStrengthRow(
+                sector_key=key,
+                name=group[0].sector_name or key,
+                rank=rank,
+                rank_change_4w=rank_delta,
+                rank_change_reason=None
+                if rank_delta is not None
+                else "insufficient_history",
+                strength_score=SectorMetric(
+                    value=score,
+                    reason=None if score is not None else observation["score_reason"],
+                ),
+                returns=observation["returns"],
+                above_50d_pct=observation["above_50d_pct"],
+                above_50d_members=observation["above_50d_members"],
+                member_count=len(group),
+                covered_members=observation["current_members"],
+                leaders=observation["leaders"],
+                leaders_reason=observation["leaders_reason"],
+            )
+        )
+    output.sort(
+        key=lambda row: (
+            row.rank is None,
+            row.rank or 0,
+            row.name.casefold(),
+            row.sector_key,
+        )
+    )
+    return SectorStrengthMarket(
+        market=market,
+        state="ready",
+        as_of=as_of,
+        mapped_coverage_pct=coverage,
+        sectors=output,
+    )
+
+
+def _sector_observations(
+    sectors: dict[str, list[_Member]], sessions: list[date], as_of_idx: int
+) -> dict[str, dict[str, Any]]:
+    if as_of_idx < 0:
+        return {}
+    output: dict[str, dict[str, Any]] = {}
+    for key, group in sectors.items():
+        as_of_date = sessions[as_of_idx]
+        current = [m for m in group if _bar_at(m, sessions, as_of_idx) is not None]
+        values: dict[str, SectorMetric] = {}
+        means: dict[str, float] = {}
+        for period, offset in _PERIODS.items():
+            target_idx = as_of_idx - offset
+            returns = []
+            if target_idx >= 0:
+                for member in current:
+                    now_bar = _bar_at(member, sessions, as_of_idx)
+                    base_bar = _bar_at(member, sessions, target_idx)
+                    if now_bar and base_bar:
+                        returns.append((now_bar[1] / base_bar[1] - 1) * 100)
+            value, reason = _covered_mean(returns, len(group))
+            values[period] = SectorMetric(value=value, reason=reason)
+            if value is not None:
+                means[period] = value
+
+        year_start_idx = next(
+            (i for i, d in enumerate(sessions) if d.year == as_of_date.year),
+            len(sessions),
+        )
+        ytd_returns = []
+        if year_start_idx <= as_of_idx and year_start_idx > 0:
+            for member in current:
+                now_bar = _bar_at(member, sessions, as_of_idx)
+                base_bar = _bar_at(member, sessions, year_start_idx - 1)
+                if now_bar and base_bar:
+                    ytd_returns.append((now_bar[1] / base_bar[1] - 1) * 100)
+        ytd, ytd_reason = _covered_mean(ytd_returns, len(group))
+        values["ytd"] = SectorMetric(value=ytd, reason=ytd_reason)
+
+        above = 0
+        sma_members = 0
+        leaders = []
+        for member in group:
+            latest = _bar_at(member, sessions, as_of_idx)
+            if latest is None:
+                continue
+            bars = _member_bars_through(member, sessions, as_of_idx)
+            if len(bars) >= 50:
+                sma = mean(price[0] for price in bars[-50:])
+                if bars[-1][0] > sma:
+                    above += 1
+                sma_members += 1
+            previous = _bar_at(member, sessions, as_of_idx - 1)
+            if latest and previous and member.bars.get(as_of_date) == latest:
+                leaders.append(
+                    SectorLeader(
+                        symbol=member.symbol,
+                        name=member.name,
+                        day_change_pct=(latest[0] / previous[0] - 1) * 100,
+                    )
+                )
+        above_metric = SectorMetric(
+            value=above / sma_members * 100
+            if sma_members / len(group) >= _MIN_RETURN_COVERAGE
+            else None,
+            reason=None
+            if sma_members / len(group) >= _MIN_RETURN_COVERAGE
+            else "insufficient_coverage",
+        )
+        leaders.sort(key=lambda leader: (-leader.day_change_pct, leader.symbol))
+        output[key] = {
+            "returns": values,
+            "means": means,
+            "current_members": len(current),
+            "above_50d_pct": above_metric,
+            "above_50d_members": sma_members,
+            "leaders": leaders[:3],
+            "leaders_reason": None if leaders else "no_current_session_bars",
+            "score_reason": "insufficient_history"
+            if len(means) < len(_SCORE_WEIGHTS)
+            else "not_enough_sectors",
+        }
+    return output
+
+
+def _score_and_rank(
+    observations: dict[str, dict[str, Any]],
+) -> dict[str, tuple[float | None, int | None]]:
+    per_period: dict[str, dict[str, float]] = {}
+    for period in _SCORE_WEIGHTS:
+        per_period[period] = {
+            key: row["means"][period]
+            for key, row in observations.items()
+            if period in row["means"]
+        }
+    percentiles: dict[str, dict[str, float]] = {}
+    for period, values in per_period.items():
+        if len(values) < _MIN_SECTORS:
+            percentiles[period] = {}
+            continue
+        ordered = sorted(values.items(), key=lambda item: (item[1], item[0]))
+        n = len(ordered)
+        percentiles[period] = {
+            key: 100
+            * (
+                (
+                    sum(v < value for v in values.values())
+                    + (sum(v == value for v in values.values()) - 1) / 2
+                )
+                / (n - 1)
+            )
+            for key, value in ordered
+        }
+    composite: dict[str, float] = {}
+    for key in observations:
+        if all(key in percentiles[period] for period in _SCORE_WEIGHTS):
+            composite[key] = sum(
+                percentiles[p][key] * weight for p, weight in _SCORE_WEIGHTS.items()
+            )
+    if len(composite) < _MIN_SECTORS:
+        return dict.fromkeys(observations, (None, None))
+    ordered = sorted(composite.items(), key=lambda item: (-item[1], item[0]))
+    ranks = {key: i + 1 for i, (key, _) in enumerate(ordered)}
+    return {key: (composite.get(key), ranks.get(key)) for key in observations}
+
+
+def _covered_mean(
+    values: list[float], member_count: int
+) -> tuple[float | None, str | None]:
+    if member_count == 0:
+        return None, "no_members"
+    if len(values) / member_count < _MIN_RETURN_COVERAGE:
+        return None, "insufficient_coverage" if values else "insufficient_history"
+    return mean(values), None
+
+
+def _bar_at(
+    member: _Member, sessions: list[date], idx: int
+) -> tuple[float, float] | None:
+    if idx < 0 or idx >= len(sessions):
+        return None
+    for offset in range(_MAX_ANCHOR_GAP_SESSIONS + 1):
+        candidate_idx = idx - offset
+        if candidate_idx < 0:
+            break
+        bar = member.bars.get(sessions[candidate_idx])
+        if bar is not None:
+            return bar
+    return None
+
+
+def _member_bars_through(
+    member: _Member, sessions: list[date], idx: int
+) -> list[tuple[float, float]]:
+    return [member.bars[d] for d in sessions[: idx + 1] if d in member.bars]
+
+
+def _positive_float(value: Any) -> float | None:
+    try:
+        result = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return result if result > 0 and result < float("inf") else None
