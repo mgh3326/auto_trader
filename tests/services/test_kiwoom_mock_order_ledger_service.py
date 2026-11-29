@@ -309,6 +309,9 @@ _LEDGER_REFERENCE = re.compile(
 _ALLOWED_REFERENCES = {
     "app/models/review.py",
     "app/services/kiwoom_mock_order_ledger_service.py",
+    # hk 7314 — read-only LEFT JOIN projection of the fan-out record; it never
+    # writes the ledger (the INSERT check below still pins the only writer).
+    "app/services/mock_signal_fanout.py",
 }
 
 
