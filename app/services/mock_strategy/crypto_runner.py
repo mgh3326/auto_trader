@@ -12,6 +12,7 @@ import httpx
 
 from app.monitoring.execution_metrics import execution_stage, record_execution_stage
 from app.services.alpaca_paper_crypto_fee_evidence import (
+    BASE_FEE_SLACK,
     FeeLeg,
     booked_fee_is_consistent,
     exact_decimal,
@@ -580,7 +581,53 @@ async def close_due(
                 else evidence.filled_qty
             )
             if venue == "alpaca_paper_crypto" and evidence.held_qty is None:
-                held = rules.floor(evidence.filled_qty * Decimal("0.9975"), price)
+                fee_amount = exact_decimal(entry.meta.get("fee_amount"))
+                net_received = exact_decimal(entry.meta.get("net_received_qty"))
+                fee_currency = entry.meta.get("fee_currency")
+                execution_symbol = getattr(broker, "execution_symbol", None)
+                if booked_fee_is_consistent(
+                    symbol=(
+                        execution_symbol(entry.symbol)
+                        if callable(execution_symbol)
+                        else entry.symbol
+                    ),
+                    side=entry.side,
+                    filled_qty=evidence.filled_qty,
+                    average_price=evidence.price,
+                    fee_amount=fee_amount,
+                    fee_currency=fee_currency if isinstance(fee_currency, str) else None,
+                    net_received_qty=net_received,
+                ):
+                    held = net_received
+                else:
+                    try:
+                        estimated = rules.floor(
+                            evidence.filled_qty * Decimal("0.9975"), price
+                        )
+                    except BelowVenueMinimum:
+                        results.append(
+                            {
+                                "client_order_id": entry.client_order_id,
+                                "status": "exit_quantity_unavailable",
+                                "reason": "safe_estimate_below_minimum",
+                            }
+                        )
+                        continue
+                    # Fee rounding is not documented. Bound it by hk 6890's
+                    # accepted base-fee slack as well as the venue's quantity
+                    # increment; Alpaca accepts at most 9 quantity decimals.
+                    held = estimated - max(rules.step, BASE_FEE_SLACK)
+                    try:
+                        held = rules.floor(held, price)
+                    except BelowVenueMinimum:
+                        results.append(
+                            {
+                                "client_order_id": entry.client_order_id,
+                                "status": "exit_quantity_unavailable",
+                                "reason": "safe_estimate_below_minimum",
+                            }
+                        )
+                        continue
             remaining = held - sold
             if remaining < 0:
                 raise ValueError("close fills exceed attributed entry")

@@ -127,6 +127,10 @@ class Broker:
     async def rules(self, symbol):
         return MarketRules(Decimal("0.1"), Decimal("0.1"), Decimal("5"))
 
+    @staticmethod
+    def execution_symbol(symbol):
+        return symbol.removesuffix("USDT") + "/USD"
+
     async def entry_rules(self, symbol):
         return await self.rules(symbol)
 
@@ -288,13 +292,29 @@ async def test_uncertain_claim_is_never_sent_again():
     assert sum(c.client_order_id == uncertain for c in broker.calls) == 1
 
 
+@pytest.mark.parametrize(
+    ("book_fee", "expected"),
+    [
+        (False, Decimal("0.00069824")),
+        (True, Decimal("0.000698249")),
+    ],
+)
 @pytest.mark.asyncio
-async def test_alpaca_crypto_exit_uses_conservative_fee_fallback_when_net_is_unknown():
+async def test_alpaca_crypto_exit_never_exceeds_received_quantity(book_fee, expected):
     recorder = Recorder()
     broker = Broker(recorder)
     broker.unknown_received_qty = True
+    broker.mark = Decimal("30000")
+
+    async def nano_rules(symbol):
+        return MarketRules(
+            Decimal("0.000000001"), Decimal("0.000000001"), Decimal("0")
+        )
+
+    broker.rules = nano_rules
+    candidates = signals()
     await run_lists(
-        signals(),
+        candidates,
         venue="alpaca_paper_crypto",
         asof=ASOF,
         broker=broker,
@@ -303,6 +323,24 @@ async def test_alpaca_crypto_exit_uses_conservative_fee_fallback_when_net_is_unk
         confirm=True,
         now=DECISION,
     )
+    entries = [row for row in recorder.rows.values() if row.side == "buy"]
+    entry = entries[0]
+    for other in entries[1:]:
+        other.status = "closed"
+    proof = broker.orders[entry.client_order_id]
+    broker.orders[entry.client_order_id] = FillEvidence(
+        proof.broker_order_id,
+        proof.status,
+        Decimal("0.0007"),
+        Decimal("30000"),
+        proof.terminal,
+    )
+    if book_fee:
+        entry.meta.update(
+            fee_amount="0.000001751",
+            fee_currency="COIN0",
+            net_received_qty="0.000698249",
+        )
     sent_before_exit = len(broker.calls)
     result = await close_due(
         venue="alpaca_paper_crypto",
@@ -312,16 +350,11 @@ async def test_alpaca_crypto_exit_uses_conservative_fee_fallback_when_net_is_unk
         dry_run=False,
         confirm=True,
     )
-    entries = [row for row in recorder.rows.values() if row.side == "buy"]
     exits = [call for call in broker.calls[sent_before_exit:] if call.side == "sell"]
-    assert len(result["orders"]) == len(entries)
-    assert len(exits) == len(entries)
-    for exit_order, entry in zip(exits, entries, strict=True):
-        gross = Decimal(entry.meta["filled_qty"])
-        expected = (await broker.rules(entry.symbol)).floor(
-            gross * Decimal("0.9975"), await broker.price(entry.symbol)
-        )
-        assert exit_order.qty == expected
+    assert len(result["orders"]) == 1
+    assert len(exits) == 1
+    assert exits[0].qty == expected
+    assert exits[0].qty <= Decimal("0.000698249")
 
 
 @pytest.mark.asyncio
