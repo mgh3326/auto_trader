@@ -108,6 +108,34 @@ def _session_dates(start: date, end: date, is_session) -> tuple[date, ...]:
     return tuple(dates)
 
 
+def _read_scope(
+    start: date, end: date, is_session
+) -> tuple[date, date, tuple[date, ...]]:
+    """Bound every input and outcome read to the registered window and lookback."""
+    _in_window_only(start, end)
+    return (
+        start - timedelta(days=260),
+        end + timedelta(days=1),
+        _session_dates(start, end, is_session),
+    )
+
+
+def _as_minute_bar(row: tuple[Any, ...]) -> MinuteBar:
+    day, symbol, start_time, open_, high, low, close, volume, value, retrieved_at = row
+    return MinuteBar(
+        day=day,
+        symbol=symbol,
+        start=start_time,
+        open=Decimal(open_),
+        high=Decimal(high),
+        low=Decimal(low),
+        close=Decimal(close),
+        volume=Decimal(volume),
+        value=None if value is None else Decimal(value),
+        retrieved_at=retrieved_at,
+    )
+
+
 def _in_window_only(start: date, end: date) -> None:
     if (start, end) != (DESIGN_START, DESIGN_END):
         raise ValueError("this version only permits the registered 2024 design window")
@@ -117,13 +145,11 @@ def _in_window_only(start: date, end: date) -> None:
 
 async def load_inputs(start: date, end: date, is_session) -> LoadedInputs:
     """Read fixed 2024 design inputs in one repeatable-read, read-only transaction."""
-    _in_window_only(start, end)
+    daily_lo, window_hi_exclusive, sessions = _read_scope(start, end, is_session)
     from sqlalchemy import text
 
     from app.core.db import AsyncSessionLocal
 
-    daily_lo = start - timedelta(days=260)
-    bars_hi = end + timedelta(days=12)
     digests = {name: _Digest() for name in ("daily", "assignments", "minute")}
     async with AsyncSessionLocal() as session:
         await session.execute(text(READ_ONLY_BEGIN))
@@ -140,14 +166,15 @@ async def load_inputs(start: date, end: date, is_session) -> LoadedInputs:
             return rows
 
         daily_rows = await fetch(
-            "daily", SQL_DAILY, {"lo": daily_lo, "hi": end + timedelta(days=1)}
+            "daily", SQL_DAILY, {"lo": daily_lo, "hi": window_hi_exclusive}
         )
         assignments_rows = await fetch("assignments", SQL_ASSIGNMENTS, {})
-        minute_rows = await fetch("minute", SQL_MINUTE, {"lo": start, "hi": bars_hi})
+        minute_rows = await fetch(
+            "minute", SQL_MINUTE, {"lo": start, "hi": window_hi_exclusive}
+        )
         await session.rollback()
 
-    sessions_with_next = _session_dates(start, end + timedelta(days=10), is_session)
-    sessions = tuple(day for day in sessions_with_next if start <= day <= end)
+    sessions_with_next = sessions
     daily_bars = tuple(
         DailyBar(
             day=day,
@@ -161,21 +188,7 @@ async def load_inputs(start: date, end: date, is_session) -> LoadedInputs:
         SectorAssignment(symbol=symbol, sector_id=sector_id, available_at=available_at)
         for symbol, sector_id, available_at in assignments_rows
     )
-    minute_bars = tuple(
-        MinuteBar(
-            day=day,
-            symbol=symbol,
-            start=start_time,
-            open=Decimal(open_),
-            high=Decimal(high),
-            low=Decimal(low),
-            close=Decimal(close),
-            volume=Decimal(volume),
-            value=Decimal(value),
-            retrieved_at=retrieved_at,
-        )
-        for day, symbol, start_time, open_, high, low, close, volume, value, retrieved_at in minute_rows
-    )
+    minute_bars = tuple(_as_minute_bar(row) for row in minute_rows)
     return LoadedInputs(
         study=StudyInputs(
             sessions=sessions,

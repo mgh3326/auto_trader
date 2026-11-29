@@ -112,6 +112,7 @@ def main(argv: list[str] | None = None) -> int:
             indent=2,
         )
     )
+    print(f"study_status={study['status']}")
     for leg, result in study["legs"].items():
         arms = result["arms"]
         print(

@@ -1,7 +1,7 @@
 {
   "manifest_format": "experiment-manifest/v1",
   "hypothesis_id": "HK-7322-kr-sector-rs",
-  "version": 1,
+  "version": 5,
   "title": "KR sector relative strength pre-filter",
   "question": "Among the fixed KR opening-window breakout and pullback candidates, does admitting only candidates in sectors ranked in the top third by prior-session multi-horizon strength improve net returns after costs versus all candidates and a price-only filter matched to the same daily entry count?",
   "status": "draft",
@@ -10,7 +10,7 @@
   ],
   "hashes": {
     "preregistration_text": "docs/research/hk7322-kr-sector-rs.md",
-    "preregistration_sha256": "d6195e981ed470a1d0f5bfbe370ea8c881f6f9bc78c40a6087f885ac28718fae",
+    "preregistration_sha256": "92f368914ad759eb2484133b8bee5d30b06d475bc119f63e4eed3e48d7547647",
     "dataset_manifest": {
       "pending": "The pi read-only run records AT input row counts and hashes; no sealed 2025+ data is read."
     },
@@ -40,15 +40,15 @@
       "source": "AT computation"
     },
     {
-      "name": "Opening-window candidate and 1-month price-only control rank",
-      "available_at": "Candidate at 09:15 KST from complete KRX regular 09:00-09:14 one-minute bars; control uses the 21-session close return from completed daily bars known by the decision time.",
+      "name": "Opening-window candidate and candidate-day 15-minute price-only control rank",
+      "available_at": "The candidate is known at 09:15 KST from complete KRX regular 09:00-09:14 bars, whose bar ends are at or before the decision; the price-only control uses the resulting 15-minute return.",
       "source": "research.kr_candles_1m and public.kr_candles_1d"
     }
   ],
   "labels": [
     {
       "name": "next_session_conservative_net_return",
-      "definition": "Entry at the candidate session 09:15 bar high; exit at the next XKRX session 15:19 bar low; net return = exit/entry - 1 - 0.004. A missing/zero-volume entry or exit bar is unknown and excluded from return metrics, with state counted.",
+      "definition": "Entry at the candidate session 09:15 bar high; exit at the next XKRX session 15:19 KRX minute-bar low only when that next session falls inside 2024-01-02..2024-12-31. The last design-window session has no modeled exit. Net return = exit/entry - 1 - 0.004. Missing/zero-volume entry or exit bars remain unknown and are excluded from return metrics, with state counted.",
       "horizon_sessions": 1
     }
   ],
@@ -56,7 +56,7 @@
     "kr": "XKRX"
   },
   "splits": {
-    "scheme": "A fixed non-verdict design window 2024-01-02..2024-12-31 may be read only after registration. All 2025+ historical periods remain sealed and unread. Any future verdict uses a separately frozen prospective window beginning after code freeze and a new registry look before opening.",
+    "scheme": "A fixed non-verdict design window 2024-01-02..2024-12-31 may be read only after registration. Every database and session bound ends inside 2024; no 2025+ bar, outcome, or session is read. If no decision session has point-in-time ranked sector coverage, the run reports sector_features_unavailable and no comparative arm metrics. Any future verdict uses a separately frozen prospective window beginning after code freeze and a new registry look before opening.",
     "rules_doc": "docs/research/experiment-split-leakage-rules.md",
     "purge_sessions": 1,
     "gap_sessions": 5,
@@ -66,7 +66,7 @@
       "period": {
         "pending": "A future period beginning after engine, code SHA and data-availability checks are frozen; no date is opened in this task."
       },
-      "exposure_audit": "No 2025+ bars or outcomes are read in this task; 2024 is mechanics/coverage only and carries no verdict.",
+      "exposure_audit": "No 2025+ bars or outcomes are read. The 2024 window is mechanics and coverage only; missing historical first-receipt or sector-assignment times are not backfilled or inferred.",
       "seal_rule": "Before any future test read, register one test_looks row and increment k in the same commit; freeze the end date and do not reopen or extend after the look."
     }
   },
@@ -115,7 +115,8 @@
     "No 2025+ historical data may be read; the 2024 design run has no verdict and does not increment k.",
     "Never turn missing daily history, first_received_at, sector assignment, minute bars, or outcomes into zero; record unknown reason and exclude only from metrics requiring the missing value.",
     "B is a pure research comparison. It does not change a live gate, candidate generator, order, watch, proposal, or scheduler.",
-    "Any future test window must be fixed after code freeze, registered as a test look with k incremented before read, and opened once."
+    "Any future test window must be fixed after code freeze, registered as a test look with k incremented before read, and opened once.",
+    "If no 2024 decision session has a point-in-time ranked sector, end the design run with sector_features_unavailable and no A/B/C metrics; do not infer that B/C underperformed and do not widen the window."
   ],
   "cumulative_k": {
     "prior_k": 0,

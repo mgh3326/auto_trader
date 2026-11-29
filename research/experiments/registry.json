@@ -392,8 +392,13 @@
       "status": "draft",
       "registered_at": "2026-11-29",
       "manifest": "research/experiments/manifests/hk-7322-kr-sector-rs.json",
-      "manifest_sha256": "6ec48e6297d59ba087aab982dcd42fe025fc0ec3484d3d1e2b630b8bb3fad8f7",
-      "previous_manifest_sha256": [],
+      "manifest_sha256": "be6bc10c474cc2f7320de4f97b4ceca120e5da2720c7b401e1978f2dfad21cf4",
+      "previous_manifest_sha256": [
+        "6ec48e6297d59ba087aab982dcd42fe025fc0ec3484d3d1e2b630b8bb3fad8f7",
+        "280d803d51bee5465cb5511f1b842fd215985028ed365b91f3c1992fd10abe12",
+        "67932a3817853f7b00d4ae1c5ed7077ac3260bcdb77b6619afa3a6a3a4821693",
+        "f1224961ca5e55349ec25b8177ce0ec7eb1e546700b0107f81268e47eb976875"
+      ],
       "k": 0,
       "test_looks": []
     }

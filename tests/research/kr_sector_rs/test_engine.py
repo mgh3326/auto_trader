@@ -119,10 +119,10 @@ def test_opening_candidate_generator_requires_complete_known_bars_and_breaks_tie
     features = day_features(day, bars, decision_at)
     selected = select_candidates(features)
     assert features["000000"].status == "incomplete_opening_window"
-    assert features["000020"].status == "incomplete_opening_window"
+    assert features["000020"].status == "ok"
     assert len(selected["breakout"]) == 9
     assert "000001" in features
-    assert "000021" in selected["breakout"]
+    assert "000021" not in selected["breakout"]
     assert "000022" not in selected["breakout"]  # the 20-name cap breaks ties by symbol
 
 
@@ -158,7 +158,7 @@ def test_arms_match_daily_entries_and_report_missed_winners_and_avoided_losses()
                         close if minute == 14 else Decimal(100),
                         Decimal(10),
                         Decimal(100),
-                        decision_at - timedelta(seconds=1),
+                        decision_at + timedelta(days=365 * 2),
                     )
                 )
             minute_bars.append(

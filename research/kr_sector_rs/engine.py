@@ -11,7 +11,7 @@ import math
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
@@ -68,7 +68,7 @@ class MinuteBar:
     low: Decimal
     close: Decimal
     volume: Decimal
-    value: Decimal
+    value: Decimal | None
     retrieved_at: datetime
 
 
@@ -223,10 +223,11 @@ def sector_strengths(
 def day_features(
     day: date, bars: Sequence[MinuteBar], decision_at: datetime
 ) -> dict[str, DayFeature]:
-    """Use the shared 7299 feature generator after enforcing availability."""
+    """Use 7299's shared generator on bars whose minute ends by the decision."""
     by_symbol: dict[str, list[CandidateMinuteBar]] = defaultdict(list)
     for bar in bars:
-        if bar.day == day and bar.retrieved_at <= decision_at:
+        bar_end = datetime.combine(day, bar.start, tzinfo=KST) + timedelta(minutes=1)
+        if bar.day == day and bar_end <= decision_at:
             by_symbol[bar.symbol].append(
                 CandidateMinuteBar(
                     symbol=bar.symbol,
@@ -390,6 +391,20 @@ def run_study(inputs: StudyInputs) -> dict[str, object]:
                     )
                 )
 
+    if not any(body["ranked_sectors"] for body in feature_coverage.values()):
+        return {
+            "status": "sector_features_unavailable",
+            "reason": "no point-in-time daily bars and sector assignments qualify in the design window",
+            "sessions": len(inputs.sessions),
+            "ranked_sector_sessions": 0,
+            "candidate_counts": {
+                leg: sum(row.leg == leg for row in all_candidates) for leg in LEGS
+            },
+            "legs": {},
+            "daily_feature_coverage": feature_coverage,
+            "sector_snapshots": sector_snapshots,
+        }
+
     report_legs: dict[str, object] = {}
     for leg in LEGS:
         candidates = [row for row in all_candidates if row.leg == leg]
@@ -452,6 +467,7 @@ def run_study(inputs: StudyInputs) -> dict[str, object]:
         }
 
     return {
+        "status": "scored",
         "sessions": len(inputs.sessions),
         "legs": report_legs,
         "daily_feature_coverage": feature_coverage,
