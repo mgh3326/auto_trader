@@ -122,13 +122,18 @@ def test_latest_non_release_revision_replaces_prior_warning_version():
         source_event_id="w1",
         revision_observed_at=ts(3),
     )
-    assert classify_notice_state(
-        symbol="AAA",
-        decision_at=ts(4),
-        collector_start_at=ts(1),
-        notices=[original, revision],
-        coverage_windows=[CoverageWindow(ts(1), ts(5))],
-    ) == ("no_notice", None, None)
+    kwargs = {
+        "symbol": "AAA",
+        "collector_start_at": ts(1),
+        "notices": [original, revision],
+        "coverage_windows": [CoverageWindow(ts(1), ts(5))],
+    }
+    assert classify_notice_state(decision_at=ts(2), **kwargs)[0] == "active_notice"
+    assert classify_notice_state(decision_at=ts(4), **kwargs) == (
+        "no_notice",
+        None,
+        None,
+    )
 
 
 def test_before_collector_start_is_not_yet_collected_and_stale_snapshot_is_unknown():
