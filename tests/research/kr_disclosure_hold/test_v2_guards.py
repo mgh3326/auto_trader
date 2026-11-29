@@ -1,0 +1,169 @@
+"""KR disclosure-HOLD v2: registration pins, read-only SQL, row assembly and the CLI guards.
+
+Synthetic rows only; no database, no network.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from datetime import date
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+
+from research.kr_disclosure_hold import run as run_mod
+from research.kr_disclosure_hold import v2_run
+from research.kr_disclosure_hold import v2_spec as spec
+from research.kr_disclosure_hold.data import ReadOnlyViolation, assert_select
+from research.kr_disclosure_hold.v2_data import SQL_DAILY_BARS, assemble_v2
+
+REPO = Path(__file__).resolve().parents[3]
+V1_MANIFEST_SHA = "296181131d6aef6173cf4c250ce125d1bc79315252be16d452abd921c2f42ee8"
+
+
+def _weekday(_market: str, day: date) -> bool:
+    return day.weekday() < 5
+
+
+# ---- registration pins ------------------------------------------------------------
+
+
+def test_registry_points_at_v2_and_keeps_the_v1_hash_as_previous():
+    entry = run_mod.registry_entry()
+    assert entry["manifest"] == spec.MANIFEST_RELPATH_V2
+    assert entry["previous_manifest_sha256"] == [V1_MANIFEST_SHA]
+    assert entry["k"] == 0 and entry["test_looks"] == []
+
+
+def test_v2_registry_and_manifest_agree_and_version_is_one_plus_previous():
+    digest = v2_run.check_registration_v2()
+    manifest = json.loads((REPO / spec.MANIFEST_RELPATH_V2).read_text(encoding="utf-8"))
+    assert manifest["version"] == 2
+    assert digest == run_mod.registry_entry()["manifest_sha256"]
+
+
+def test_prereg_v2_hash_is_pinned_in_the_manifest():
+    manifest = json.loads((REPO / spec.MANIFEST_RELPATH_V2).read_text(encoding="utf-8"))
+    text = (REPO / manifest["hashes"]["prereg_doc"]).read_bytes()
+    assert hashlib.sha256(text).hexdigest() == manifest["hashes"]["prereg_doc_sha256"]
+    assert manifest["hashes"]["prereg_doc"] == spec.PREREG_V2_RELPATH
+
+
+def test_v1_and_v2_manifests_hash_to_their_pins():
+    v1 = json.loads((REPO / run_mod.spec.MANIFEST_RELPATH).read_text(encoding="utf-8"))
+    assert run_mod.manifest_sha256(v1) == V1_MANIFEST_SHA
+
+
+# ---- read-only SQL ----------------------------------------------------------------
+
+
+def test_daily_bar_statement_is_a_single_select_on_the_venue_krx():
+    assert_select(SQL_DAILY_BARS)
+    assert "venue = 'KRX'" in SQL_DAILY_BARS
+    assert "public.kr_candles_1d" in SQL_DAILY_BARS
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "UPDATE public.kr_candles_1d SET volume = 0",
+        "SELECT 1; DELETE FROM public.kr_candles_1d",
+        "SELECT * FROM public.kr_candles_1d FOR UPDATE",
+    ],
+)
+def test_the_read_only_guard_refuses_writes(sql: str):
+    with pytest.raises(ReadOnlyViolation):
+        assert_select(sql)
+
+
+# ---- row assembly -----------------------------------------------------------------
+
+
+def test_assemble_maps_bars_to_kst_session_dates_and_collected_days():
+    window = (date(2026, 3, 2), date(2026, 3, 6))
+    bar_rows = [
+        ("000660", date(2026, 3, 2), "100", "101", "99", "100", "10", "1000"),
+        ("000660", date(2026, 3, 3), "100", "102", "99", "101", "0", "0"),
+    ]
+    receipt_rows = [
+        {
+            "symbol": "000660",
+            "event_date": date(2026, 3, 2),
+            "published_at": None,
+            "published_precision": None,
+            "first_received_at": None,
+            "title": "유상증자결정",
+            "report_nm": "[기재정정]유상증자결정",
+            "rcept_dt_text": None,
+        },
+        {
+            "symbol": "000660",
+            "event_date": date(2026, 3, 2),
+            "published_at": None,
+            "published_precision": None,
+            "first_received_at": None,
+            "title": "매출액 공시",
+            "report_nm": "매출액또는손익구조30%(대규모법인은15%)이상변동",
+            "rcept_dt_text": None,
+        },
+    ]
+    loaded = assemble_v2(
+        window=window,
+        bar_rows=bar_rows,
+        receipt_rows=receipt_rows,
+        partition_rows=[(date(2026, 3, 2), "succeeded"), (date(2026, 3, 3), "failed")],
+        is_session=_weekday,
+    )
+    study = loaded.study
+    assert study.window_sessions == tuple(date(2026, 3, d) for d in (2, 3, 4, 5, 6))
+    assert study.bars[date(2026, 3, 2)]["000660"].value == Decimal("1000")
+    assert study.collected_days == frozenset({date(2026, 3, 2)})
+    # Only the dilution title is kept as a receipt; the earnings title is not.
+    assert [r.kind for r in study.receipts["000660"]] == ["rights_issue"]
+
+
+def test_assemble_refuses_a_calendar_without_enough_sessions_after_the_window():
+    def nothing_after(_market: str, day: date) -> bool:
+        return day <= date(2026, 3, 6) and day.weekday() < 5
+
+    with pytest.raises(ValueError, match="horizons"):
+        assemble_v2(
+            window=(date(2026, 3, 2), date(2026, 3, 6)),
+            bar_rows=[],
+            receipt_rows=[],
+            partition_rows=[],
+            is_session=nothing_after,
+        )
+
+
+# ---- CLI guards -------------------------------------------------------------------
+
+
+def test_v2_dry_run_of_the_design_window_reads_nothing_and_returns_zero(capsys):
+    assert v2_run.main(["--dry-run", "--window", "design"]) == 0
+    out = capsys.readouterr().out
+    assert '"dry_run": true' in out
+    assert '"touches_test_window": false' in out
+
+
+def test_v2_test_window_dry_run_is_refused_without_a_registered_look(capsys):
+    assert v2_run.main(["--dry-run", "--window", "test"]) == 3
+    assert "test window refused" in capsys.readouterr().err
+
+
+def test_v2_real_run_needs_an_out_path_and_refuses_before_any_read(capsys):
+    assert v2_run.main(["--window", "design"]) == 3
+    assert "--out is required" in capsys.readouterr().err
+
+
+def test_v2_out_path_inside_the_repository_is_refused(capsys):
+    assert v2_run.main(["--window", "design", "--out", str(REPO / "scratch.json")]) == 3
+    assert "outside the repository" in capsys.readouterr().err
+
+
+def test_v2_window_start_after_end_is_refused(capsys):
+    code = v2_run.main(["--dry-run", "--start", "2026-06-30", "--end", "2026-01-19"])
+    assert code == 3
+    assert "start is after its end" in capsys.readouterr().err

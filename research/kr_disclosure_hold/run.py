@@ -52,7 +52,17 @@ def registry_entry() -> dict[str, Any]:
 
 
 def check_registration() -> str:
-    """Manifest hash must match the registry; returns that hash."""
+    """Manifest hash must match the registry; returns that hash.
+
+    Manifest v1 (intraday bars) is superseded by manifest v2 (daily bars, hk 7355)
+    before any test look was made. The registry's current manifest is v2, so this
+    v1 guard refuses; the v2 CLI is ``research.kr_disclosure_hold.v2_run``.
+    """
+    if registry_entry().get("manifest") != spec.MANIFEST_RELPATH:
+        raise GuardError(
+            "superseded: the registry's current manifest is v2 (daily bars); "
+            "run research.kr_disclosure_hold.v2_run"
+        )
     manifest = _load_json(spec.MANIFEST_RELPATH)
     digest = manifest_sha256(manifest)
     entry = registry_entry()

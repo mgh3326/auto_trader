@@ -1,0 +1,177 @@
+# KR disclosure-HOLD v2 on daily bars — pre-registration (hk 7355)
+
+Status: draft, k = 0. Manifest v2 of hypothesis `H-7299-kr-disclosure-hold`; manifest
+`research/experiments/manifests/h-7299-kr-disclosure-hold-v2.json`. Manifest v1
+(`h-7299-kr-disclosure-hold.json`, intraday 09:00–09:15 bars) is superseded before any
+test look was made; its hash is kept in `previous_manifest_sha256`. No window has been
+read under this version. v1 (`PREREG.md`) stays as written.
+
+## Why v2
+
+The v1 design window read 0 minute bars and 0 receipts: `research.kr_candles_1m`
+starts 2026-11-24. The daily table `public.kr_candles_1d` covers 2025-05-09 on, and
+DART dilution rows in `market_events` cover 2026-01-19 on (3,660 titles among the three
+dilution kinds). v2 keeps the same question and the same two legs, and re-expresses
+them on daily bars that exist for the window.
+
+## Question
+
+For a KR buy candidate that a daily-bar rule has already selected, does holding the
+entry (skipping it) when an official dilution disclosure was known before the KRX open
+improve net return versus entering it anyway, and versus a price-only filter that
+removes the same number of entries? Two legs are judged separately: the breakout leg
+and the pullback control.
+
+This round does not place orders, change the buy gate, or write to any production
+table.
+
+## Data and points in time
+
+- Bars: `public.kr_candles_1d`, venue `KRX` only. The session date of a bar is its
+  `time` read in Asia/Seoul. A bar is **complete** when its volume and value are
+  positive and its open, close are positive. Only complete bars rank, fill or define the
+  universe.
+- Dilution disclosure: a `market_events` row with `source = 'dart'`,
+  `category = 'disclosure'`, `market = 'kr'`, whose report name (whitespace and `[...]`
+  tags removed, `주요사항보고서(` stripped first) starts with `유상증자결정` (rights
+  issue), `전환사채권발행결정` (convertible bond) or `신주인수권부사채권발행결정` (bond
+  with warrant). Classification is by report name only, as in v1. Structured hk 6582
+  fields are not consulted: the classification is an exact title match, which is the
+  fallback the brief allows when no structured kind field exists for these rows.
+- Receipt: `published_at` when its precision is `minute` or `second`; otherwise the
+  `HH:MM` in `raw_payload_json.rcept_dt` read as KST on `event_date`; otherwise date
+  precision only.
+- Availability of one disclosure: `max(receipt time, first_received_at)` when the receipt
+  time is known; `first_received_at` alone when only the date is known. When
+  `first_received_at` is NULL the availability is **unproven**, whatever the receipt time.
+
+## Decision and candidate generator (fixed; no parameter is tuned)
+
+The decision for session D is taken at the KRX regular open of D (09:00 KST) using only
+data closed by the session before D (D-1). Let `prev` be the session before D and
+`U` the complete KRX bars of `prev`.
+
+- `ret` = close(prev) / open(prev) − 1 for each symbol of `U`; `med` = median of `ret`
+  over `U`.
+- `value` = traded value of `prev` (KRW). Ranking: the `TOP_N = 20` symbols of `U` with the
+  largest `value` (ties: symbol ascending).
+- **Breakout leg**: top-N, and close(prev) strictly above the maximum close of the 20
+  sessions before `prev` (`BREAKOUT_LOOKBACK_SESSIONS = 20`). A top-N symbol with a
+  missing lookback close is counted as `incomplete_history` and excluded, not guessed.
+- **Pullback control leg** (v1's control re-expressed on daily bars): top-N with
+  `ret − med <= 0`.
+
+A session D with no complete bar for `prev` is counted as `days_without_universe` and
+yields no candidate.
+
+## Fills (conservative bracket, as stated; no fill model is fitted)
+
+- Entry: the open of D, fill price = the open of the complete KRX bar of D. No complete
+  bar means `no_entry_bar` (not zero, not filled).
+- Exit: the close of the session `D + h`, with `h` in `HORIZONS_SESSIONS = (0, 4)` XKRX
+  sessions after D; `h = 0` is the close of D itself. No complete bar means `no_exit_bar`.
+  (The manifest counts the sessions a position spans, D inclusive, as `horizon_sessions`
+  = 1 for h = 0 and 5 for h = 4; the purge and gap rules use that count.)
+- Gross return = exit close / entry open − 1. Net return = gross − round-trip cost.
+- Entry slippage = entry open / close(prev) − 1 (the decision reference is the close of
+  the session before D).
+
+## Costs
+
+Round-trip cost in fraction of notional, reported at three levels: 0, 20 and 40 bp.
+**The verdict is judged at 40 bp only** (`PRIMARY_COST = 0.004`, the ROB-1054/1055 cost
+table). 0 and 20 bp are sensitivity reports, not part of the verdict.
+
+## Hold rule and hold states
+
+Hold window: the `HOLD_SESSIONS = 5` XKRX sessions immediately before D (D-5 to D-1). The
+decision session itself is excluded. A dilution disclosure whose `event_date` is in that
+window is considered.
+
+Per disclosure, against the decision instant `open(D)` (09:00 KST of D):
+
+- no `first_received_at` → `unknown_time` (availability cannot be proven);
+- `availability < open(D)` → `held`;
+- otherwise → `late_ingest` (first held after the open).
+
+Per candidate, precedence: `held > unknown_time > late_ingest > no_disclosure`.
+
+**Coverage.** A decision D is covered only if every session of its hold window has a
+DART ingestion partition with status `succeeded` (`market_event_ingestion_partitions`,
+`source = 'dart'`, `category = 'disclosure'`, `market = 'kr'`). An uncovered decision is a
+`not_collected` candidate: it is counted and excluded from every arm, so absence of a
+disclosure is never read from a gap. DART collection starts 2026-01-19; decisions whose
+window starts earlier are `not_collected`.
+
+Only `held` skips an entry. `unknown_time` candidates stay entered in B and are counted
+in the unknown share.
+
+## Arms (identical candidates, times, exits, costs, per leg and horizon)
+
+- **A — price only**: every filled covered candidate of the leg and horizon.
+- **B — price + hold**: A minus candidates with state `held`.
+- **C — matched price filter**: per calendar year of the evaluated window, remove as many
+  A candidates as B removed in that year, lowest `value` first (ties: symbol ascending).
+  The count is pre-set by B's yearly removal, not tuned.
+
+## Returns and portfolio view
+
+- Trade return = net return above.
+- Daily return of an arm = mean of the net returns of trades **entered** on that session;
+  0 on a session with no entry.
+- Equity = product of (1 + daily return) over every session of the window; max drawdown =
+  largest peak-to-trough decline.
+- Approximation, stated: a trade with `h = 4` is realised four sessions later, but the daily
+  series groups trades by entry session. Overlapping holdings are not netted.
+
+## Metrics reported per arm, leg, horizon and cost
+
+n trades, entry rate (filled / covered candidates), median net, mean net, share of positive
+net, mean of the top 25 % minus the bottom 25 % (by net), max drawdown, mean entry slippage.
+For the skipped set (A minus B): losses avoided = −sum of negative net, gains missed = sum of
+positive net, n. Counts per hold state and per dilution kind; `not_collected` and
+`incomplete_history` counts; fill-state counts.
+
+## Verdict (pre-registered; no other rule)
+
+Per leg and horizon, at 40 bp, comparing B with A and C:
+
+- **INSUFFICIENT** if A has fewer than 30 filled trades, the skipped set has fewer than 10
+  trades, or the `unknown_time` share of A exceeds 20 %.
+- **PASS** if: median net(B) > median net(A), median net(B) > median net(C), mean net(B) >
+  mean net(C), and the sum of net over the skipped set is negative.
+- **FAIL** otherwise.
+
+There are four verdicts (two legs × two horizons). A PASS on one horizon does not imply the
+other. The report does not generalise to other markets, other dilution types, NXT or
+after-hours venues, or the live buy gate.
+
+## Windows and sealing
+
+- Design window `2026-01-19..2026-06-30`: read only for mechanics, coverage and sample
+  planning. Not judged. Its first session is the first DART collection day.
+- Test window `2026-07-01..2026-11-27`: the first look on this manifest version. The run
+  refuses it unless the registry holds a test look for this manifest hash.
+- Prior exposure (stated, not hidden): the v1 manifest records that ROB-1054 and ROB-1055
+  read 2026-01-02..2026-09-30 for other hypotheses. The design window and the part of the
+  test window before 2026-10-01 (2026-07-01..2026-09-30) therefore carry prior exposure to
+  other hypotheses' reads. This hypothesis has no verdict in the design window. Whether other
+  hypotheses read 2026-10-01..2026-11-27 is not recorded in the repository; this is an open
+  point for the operator before the test look.
+- `k` = 0. Every test look appends a `test_looks` entry and increments `k`.
+
+## Frozen code and data pins
+
+- Code: `research/kr_disclosure_hold/` (`v2_spec.py`, `v2_engine.py`, `v2_data.py`,
+  `v2_run.py`; v1 files unchanged). The first test look pins the code SHA in the manifest
+  (`code_sha` pending).
+- Inputs: every run records the sha256 of the canonical rows it read (`daily_bars`,
+  `receipts`, `partitions`), the git commit SHA and the host name. Outputs go outside the
+  repository, write-once.
+
+## Stopping and scope
+
+- Stop at the first test look. Changing any rule above is a new manifest version (new hash,
+  `previous_manifest_sha256`), not a re-run.
+- Out of scope: other dilution types, NXT and after-hours venues, US, crypto, orders, the buy
+  gate, scheduler registration, production table writes, intraday fills.
