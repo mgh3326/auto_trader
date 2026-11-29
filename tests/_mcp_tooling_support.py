@@ -233,7 +233,13 @@ def fake_crypto_tvscreener_module() -> SimpleNamespace:
             VALUE_TRADED=_TvField("value_traded"),
             MARKET_CAP=_TvField("market_cap"),
             EXCHANGE=_TvField("exchange"),
-        )
+        ),
+        # hk 7205: coin-level market cap comes from CoinScreener (MARKET_CAP_CALC).
+        CoinField=SimpleNamespace(
+            NAME=_TvField("name"),
+            MARKET_CAP_CALC=_TvField("market_cap_calc"),
+            TOTAL_VALUE_TRADED=_TvField("total_value_traded"),
+        ),
     )
 
 

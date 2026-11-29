@@ -34,6 +34,19 @@ from tests._mcp_tooling_support import (
     fake_crypto_tvscreener_module,
 )
 
+
+@pytest.fixture(autouse=True)
+def _identity_usd_krw_rate(monkeypatch):
+    """Coin caps are USD converted to KRW; a rate of 1.0 keeps the fixture values."""
+
+    async def _rate():
+        return type("Quote", (), {"default_rate": 1.0})()
+
+    monkeypatch.setattr(
+        "app.mcp_server.tooling.screening.crypto.get_usd_krw_rate_details", _rate
+    )
+
+
 pytestmark = [
     pytest.mark.usefixtures("_mock_crypto_external_sources"),
     pytest.mark.usefixtures("_mock_kr_screen_external_sources"),

@@ -14,6 +14,7 @@
 - Crypto exchange notices (hk 6787)
 - KIS KSD dividend calendar (hk 6583)
 - Research Reports Integration (ROB-140)
+- TradingView 배당수익률·암호화폐 시가총액 필드 (hk 7205)
 - Invest Screener US Activation (ROB-204)
 - Screener pick log (prospective bakeoff)
 - screen_stocks_snapshot / screen_stocks_enrich MCP 도구 분리 (ROB-1309)
@@ -582,6 +583,17 @@ step 은 `--force` 다: 없으면 한 번 `succeeded` 가 된 날(0건인 미래
 `app/services/research_reports/naver_collector.py`는 카테고리마다 최신 offset 0부터 읽어 이미 저장된 `source_report_id`(NID)를 만나면 해당 카테고리 폴링을 멈춘다. 다섯 카테고리는 독립 실행되어 한 카테고리 실패를 기록하고 나머지는 계속 수집한다. NID는 `source_report_id`와 dedup key에 보존한다. `writeDate`는 `published_at_text`에 `YYYY-MM-DD` 정밀도로만 기록하고 `published_at` 시각은 만들지 않는다. 목표주가는 정확한 decimal 문자열로 심볼 후보 메타데이터에 기록하고(종목 코드가 없는 보고서는 허용된 report detail metadata에 둔다), 값이 없으면 NULL과 `not_provided` 사유를 보존한다. 첫 수신 시각 전용 열은 현재 모델에 없으며 이 작업에서 추가하지 않는다.
 
 수동 실행은 `python -m scripts.ingest_naver_research --dry-run`(DB 세션 없이 미리보기) 또는 `--commit`(기존 ingestion service 경유)이다. `deploy/dagu/at-naver-research/at-naver-research.yaml`은 07:00–20:00 KST 30분 간격 실행을 기술한 미등록 복사본이다. 스케줄러 연결은 없다.
+
+### TradingView 배당수익률·암호화폐 시가총액 필드 (hk 7205)
+
+tvscreener 0.8.2는 `StockField.DIVIDEND_YIELD_FORWARD`, `CryptoField.MARKET_CAP`, `CryptoField.VALUE_TRADED`를 deprecated("TradingView returns no data")로 표시한다. 이 셋은 더 이상 요청하지 않는다. 2026-11-29 로컬 읽기 전용 라이브 프로브 기록: `tests/fixtures/tvscreener/hk7205_live_probe_2026-11-29.json`.
+
+- **KR 배당수익률**: 쓰는 필드는 `StockField.DIVIDENDS_YIELD_CURRENT`(wire `dividends_yield_current`, 프레임 열 `dividend_yield_current`)다. 4000행 중 2680개가 값을 가졌다. `DIVIDEND_YIELD_FORWARD`는 4000행 중 0개였다. 요청 열은 KR 펀더멘털 스냅샷 작성기(`invest_kr_fundamentals_snapshots/provider.py`)와 라이브 KR 스크리너(`screening/kr.py`)에서 같다. **단위는 퍼센트다**(0.94 = 0.94%). 스냅샷 작성기는 퍼센트 값을 그대로 저장하고 읽는 쪽이 비율로 바꿔 비교한다(`kr_fundamentals_tv_screener`). 라이브 KR 스크리너 항목(`screening/kr.py`)은 임계값·업종 보충값과 같은 **비율**로 바꿔 저장한다(`/100`). 그렇지 않으면 `min_dividend_yield=3`(3%)이 0.03%짜리 종목까지 통과시킨다. 값이 없는 행은 NULL이다. 0으로 채우지 않는다.
+- **암호화폐 시가총액**: 페어 단위 `CryptoField.MARKET_CAP`은 빈 값이고, 업비트 페어에 대한 `MARKET_CAPITALIZATION`도 300행 중 7개만 채워진다. 코인 단위 값은 `CoinScreener`의 `CoinField.MARKET_CAP_CALC`(2000행 중 1958개; 거래대금 상위 200개 중 200개)에서 온다. 작성기는 이 값을 업비트 KRW 마켓의 기초 티커(예: `KRW-XRP` → `XRP`)와 `<BASE>USD` 코인 행을 매칭해 붙인다. 이 매칭은 추론이다. 같은 기초 티커가 둘이면 `TOTAL_VALUE_TRADED` 내림차순에서 먼저 나온 행을 쓴다. 코인 유니버스(상위 2000개)에 없거나 코인 스크리너를 읽지 못하면 `market_cap=NULL`과 사유(`coin_not_in_tradingview_coin_universe` 또는 `coin_market_cap_unavailable`)를 남긴다. 0을 쓰지 않는다. CoinScreener 값은 USD다. 시가총액 필드는 KRW(CoinGecko 조회가 KRW)이므로 작성기는 USD/KRW 실시간 중간가(`get_usd_krw_rate_details`)를 곱해 KRW로 바꾼 뒤에만 붙인다. 환율을 얻지 못하면 `coin_market_cap_fx_unavailable`로 NULL을 남기며, USD 값을 시가총액으로 내보내지 않는다. CoinGecko 캐시가 값을 주면 그 값이 우선하고 사유는 지운다(기존 우선순위).
+- **암호화폐 거래대금·정렬**: `VALUE_TRADED`는 요청하지 않는다. 거래대금은 기존처럼 업비트 시세 `acc_trade_price_24h`다. TradingView 정렬 키는 `VOLUME_24H_IN_USD`(300행 중 300개)다. `sort_by`가 `market_cap`이면 TradingView 쪽은 24시간 USD 거래량 상위 `limit×5`행을 받고, 그 안에서 코인 시가총액으로 파이썬 정렬한다. 거래량 상위 바깥의 시가총액 상위 코인은 이 정렬에 들어오지 않는다.
+- **판독 공백 (데이터 공백 ≠ 실패)**: 배당 조건(`min_dividend_yield`)을 가진 KR 프리셋이 값이 전혀 없는 파티션을 읽으면 빈 성공 대신 `DIVIDEND_YIELD_DATA_GAP_WARNING`을 낸다(`kr_fundamentals_tv_screener.dividend_yield_gap_warnings`). 부분적으로 값이 있으면 행별 거절만 하고 경고는 없다. 암호화폐 스냅샷 읽기에서 서비스된 모든 행의 시가총액이 없으면 `CRYPTO_MARKET_CAP_DATA_GAP_WARNING`을 낸다(`screener_service.crypto_market_cap_gap_warnings`). 임계값과 게이트는 바뀌지 않는다.
+- **기존 행과 다음 빌드**: 기존 스냅샷 행은 다시 쓰지 않는다. 다음 예약 빌드가 새 행을 채운다: KR은 `deploy/dagu/at-batch/at-batch1-kr-fundamentals.yaml`, 암호화폐는 `deploy/dagu/at-batch/at-batch1-crypto-screener.yaml`(등록 상태는 각 DAG 헤더를 따른다; 이 PR은 등록을 바꾸지 않는다). 과거 파티션은 백필하지 않는다.
+- **범위 밖**: 새 소비자, 다른 tvscreener 기능, 과거 파티션 백필, 데이터 삭제.
 
 ### Invest Screener US Activation (ROB-204)
 

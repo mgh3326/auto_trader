@@ -16,7 +16,7 @@ _US_STOCK_FIELD_SPECS = (
     ("market_cap", ("MARKET_CAPITALIZATION", "MARKET_CAP_BASIC")),
     ("per", ("PRICE_TO_EARNINGS_RATIO_TTM", "PRICE_TO_EARNINGS_TTM")),
     ("pbr", ("PRICE_TO_BOOK_FQ", "PRICE_TO_BOOK_MRQ", "PRICE_BOOK_CURRENT")),
-    ("dividend_yield", ("DIVIDENDS_YIELD", "DIVIDEND_YIELD_FORWARD")),
+    ("dividend_yield", ("DIVIDENDS_YIELD",)),
     ("roe", ("RETURN_ON_EQUITY_TTM",)),
     ("high_52w", ("WEEK_HIGH_52",)),
     ("low_52w", ("WEEK_LOW_52",)),
@@ -105,7 +105,6 @@ class TvScreenerUsValuationProvider:
                 "return_on_equity": row_dict.get("return_on_equity_ttm")
                 or row_dict.get("return_on_equity"),
                 "dividends_yield": row_dict.get("dividend_yield")
-                or row_dict.get("dividend_yield_forward")
                 or row_dict.get("dividends_yield"),
                 "market_cap_basic": row_dict.get("market_capitalization")
                 or row_dict.get("market_cap_basic"),

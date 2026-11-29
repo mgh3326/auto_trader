@@ -166,6 +166,7 @@ def provider_row_from_mapping(row: dict[str, Any]) -> CryptoProviderRow | None:
                 "market",
                 "source",
                 "market_cap_rank",
+                "market_cap_reason",
                 "rsi_bucket",
             }
         },

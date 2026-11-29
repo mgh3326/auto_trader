@@ -43,10 +43,14 @@ _STOCK_CAPABILITY_ALIASES: dict[str, tuple[str, ...]] = {
     "market_cap": ("MARKET_CAPITALIZATION", "MARKET_CAP_BASIC"),
     "pe": ("PRICE_TO_EARNINGS_RATIO_TTM", "PRICE_TO_EARNINGS_TTM"),
     "pbr": ("PRICE_TO_BOOK_FQ", "PRICE_TO_BOOK_MRQ", "PRICE_BOOK_CURRENT"),
+    # hk 7205: DIVIDEND_YIELD_FORWARD is deprecated (no data). This alias is shared
+    # with US, so it resolves DIVIDENDS_YIELD first: the field the US valuation
+    # provider already reads in production. The KR writer reads
+    # DIVIDENDS_YIELD_CURRENT directly (measured KR coverage 2680/4000).
     "dividend_yield": (
-        "DIVIDEND_YIELD_FORWARD",
-        "DIVIDEND_YIELD_RECENT",
-        "DIVIDEND_YIELD_CURRENT",
+        "DIVIDENDS_YIELD",
+        "DIVIDENDS_YIELD_CURRENT",
+        "DIVIDENDS_YIELD_FY",
     ),
     "sector": ("SECTOR",),
     # ROB-428: KR fundamentals snapshot capabilities (tvscreener-backed).
@@ -74,8 +78,8 @@ _CRYPTO_CAPABILITY_ALIASES: dict[str, tuple[str, ...]] = {
     "price": ("PRICE",),
     "rsi": ("RELATIVE_STRENGTH_INDEX_14",),
     "adx": ("AVERAGE_DIRECTIONAL_INDEX_14",),
-    "value_traded": ("VALUE_TRADED",),
-    "market_cap": ("MARKET_CAP",),
+    # hk 7205: "value_traded" (VALUE_TRADED) and "market_cap" (MARKET_CAP) are
+    # deprecated by tvscreener 0.8.2 (no data) and are intentionally not aliased.
 }
 
 _CAPABILITY_CACHE_MISS = object()

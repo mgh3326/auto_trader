@@ -54,6 +54,20 @@ from app.services.invest_view_model.screener_presets import (
 )
 
 _VALID_MARKETS = {"kr", "us", "crypto"}
+# hk 7205: the crypto snapshot rows served carry no market cap at all (the pair-
+# level TradingView field returns no data for Upbit pairs). A data gap, not a value.
+CRYPTO_MARKET_CAP_DATA_GAP_WARNING = (
+    "암호화폐 시가총액 데이터 공백: 스냅샷 행에 시가총액 값이 없음 (tvscreener 미제공)"
+)
+
+
+def crypto_market_cap_gap_warnings(rows: list[dict[str, Any]]) -> list[str]:
+    """Warn when every served crypto snapshot row lacks a market cap (hk 7205)."""
+    if rows and all(row.get("market_cap") is None for row in rows):
+        return [CRYPTO_MARKET_CAP_DATA_GAP_WARNING]
+    return []
+
+
 # ROB-436 C-1: single-stock display-plausibility ceiling. The largest KR listing
 # (삼성전자) is ~500조 KRW, so anything above ~2,000조 is a bad/mis-unit row (e.g. the
 # tvscreener fundamentals snapshot rendered SG&G as 3,468.8조원). Was 10,000조 (1e16),
@@ -2722,6 +2736,9 @@ async def build_screener_results(
         _snapshot_empty_warnings: list[str] = []
         if not snapshot_rows:
             _snapshot_empty_warnings = [_snapshot_empty_warning]
+        elif requested_market == "crypto":
+            # hk 7205: report a market-cap data gap instead of silent null rows.
+            _snapshot_empty_warnings = crypto_market_cap_gap_warnings(snapshot_rows)
         raw = {
             "results": snapshot_rows,
             "warnings": _snapshot_empty_warnings,

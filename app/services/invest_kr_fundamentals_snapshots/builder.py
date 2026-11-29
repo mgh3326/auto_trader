@@ -79,6 +79,19 @@ def _decimal_or_none(value: Any) -> Decimal | None:
     return result
 
 
+def _first_finite_decimal(*values: Any) -> Decimal | None:
+    """First value that parses to a finite Decimal; 0 is a value, NaN is not.
+
+    Unlike ``a or b``, a real ``0`` is kept and a NaN in an earlier column does
+    not block a later one (hk 7205 review).
+    """
+    for value in values:
+        parsed = _decimal_or_none(value)
+        if parsed is not None:
+            return parsed
+    return None
+
+
 def _date_from_epoch_seconds(value: Any) -> dt.date | None:
     """Convert a tvscreener date column (Unix epoch seconds, int) to a UTC date.
 
@@ -299,10 +312,11 @@ def provider_row_from_mapping(row: dict[str, Any]) -> KrFundamentalsProviderRow 
             or row.get("price_to_book_mrq")
             or row.get("price_book_current")
         ),
-        dividend_yield=_decimal_or_none(
-            row.get("dividend_yield_forward")
-            or row.get("dividends_yield_current")
-            or row.get("dividend_yield_current")
+        # hk 7205: only the resolved working column is requested
+        # (DIVIDENDS_YIELD_CURRENT -> dividend_yield_current); the deprecated
+        # dividend_yield_forward is no longer read.
+        dividend_yield=_first_finite_decimal(
+            row.get("dividend_yield_current"), row.get("dividend_yield")
         ),
         roe_ttm=_decimal_or_none(
             row.get("return_on_equity_ttm") or row.get("return_on_equity_fy")

@@ -138,7 +138,7 @@ def test_provider_row_from_mapping_maps_normalized_keys() -> None:
             "market_capitalization": 1482709604635.74,
             "price_to_earnings_ratio_ttm": 28.5551,
             "price_to_book_mrq": 4.957,
-            "dividend_yield_forward": 0.4646,
+            "dividend_yield_current": 0.4646,
             "return_on_equity_ttm": 19.1610,
             "dividend_payout_ratio_ttm": 13.2668,
             "gross_margin_ttm": 47.0017,

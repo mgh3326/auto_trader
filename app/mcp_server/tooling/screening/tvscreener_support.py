@@ -159,8 +159,6 @@ def _map_tvscreener_stock_row(
             _get_first_present(
                 row,
                 "dividend_yield",
-                "dividend_yield_forward",
-                "dividend_yield_recent",
                 "dividend_yield_current",
             )
         ),

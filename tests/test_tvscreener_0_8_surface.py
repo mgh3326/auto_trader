@@ -67,13 +67,13 @@ AT_ALIAS_CHAINS: tuple[tuple[str, tuple[str, ...], str, str], ...] = (
     ),
     (
         "StockField",
-        ("DIVIDEND_YIELD_FORWARD", "DIVIDEND_YIELD_RECENT", "DIVIDEND_YIELD_CURRENT"),
-        "DIVIDEND_YIELD_FORWARD",
-        "dividend_yield_recent",
+        ("DIVIDENDS_YIELD_CURRENT", "DIVIDENDS_YIELD", "DIVIDENDS_YIELD_FY"),
+        "DIVIDENDS_YIELD_CURRENT",
+        "dividends_yield_current",
     ),
     (
         "StockField",
-        ("DIVIDENDS_YIELD", "DIVIDEND_YIELD_FORWARD"),
+        ("DIVIDENDS_YIELD",),
         "DIVIDENDS_YIELD",
         "dividends_yield",
     ),
@@ -116,8 +116,10 @@ AT_ALIAS_CHAINS: tuple[tuple[str, tuple[str, ...], str, str], ...] = (
 # returns no data for it"). AT keeps requesting them unchanged, so the request
 # is byte-identical to 0.3.0. This pin fails if upstream changes the flag, which
 # is the signal to revisit that decision.
+# hk 7205: StockField.DIVIDEND_YIELD_FORWARD was removed from the AT alias chains
+# (the KR/US dividend fields now resolve to DIVIDENDS_YIELD_CURRENT / DIVIDENDS_YIELD),
+# so it is no longer a flagged member that AT resolves to.
 KNOWN_DEPRECATED_AT_MEMBERS = {
-    ("StockField", "DIVIDEND_YIELD_FORWARD"),
     ("CryptoField", "MARKET_CAP"),
     ("CryptoField", "VALUE_TRADED"),
 }
@@ -210,7 +212,7 @@ async def test_kr_query_request_and_result_columns_are_unchanged(
         "market_cap_basic",
         "price_earnings_ttm",
         "price_book_fq",
-        "dividend_yield_recent",
+        "dividends_yield_current",
         "average_volume_30d_calc",
         "RSI[1]",
     ):
@@ -228,7 +230,7 @@ async def test_kr_query_request_and_result_columns_are_unchanged(
         "market_capitalization",
         "price_to_earnings_ratio_ttm",
         "price_to_book_mrq",
-        "dividend_yield_forward",
+        "dividend_yield_current",
         "sector",
         "recommendation_buy",
         "recommendation_over",
@@ -267,6 +269,8 @@ async def test_crypto_query_request_is_unchanged(allow_tvscreener_http) -> None:
         {"left": "exchange", "operation": "equal", "right": "UPBIT"},
         {"left": "RSI", "operation": "eless", "right": 70},
     ]
-    assert payload["sort"] == {"sortBy": "Value.Traded", "sortOrder": "desc"}
-    assert "market_cap" in payload["columns"]
-    assert "Value.Traded" in payload["columns"]
+    # hk 7205: deprecated VALUE_TRADED / MARKET_CAP are no longer requested; the
+    # TradingView sort key is the 24h USD volume (coin market cap is joined later).
+    assert payload["sort"] == {"sortBy": "24h_vol|5", "sortOrder": "desc"}
+    assert "market_cap" not in payload["columns"]
+    assert "Value.Traded" not in payload["columns"]
