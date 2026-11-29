@@ -306,6 +306,10 @@ set-difference upsert하고 DB 상태로 응답한다 (excluded만 제외, pendi
   `https://m.stock.naver.com/api/news/stock/{code}?page=1&pageSize=20` 피드를 수집한다.
   mainnews 기사 ID는 `oid+aid`, canonical URL은
   `https://n.news.naver.com/mnews/article/{oid}/{aid}`이며 Naver의 `dt`는 KST 초 단위다.
+  종목 endpoint 응답은 2026-11-30부터 단일 `{total, items}` 객체가 아니라
+  `{total, items}` 그룹의 JSON list(`[{total, items}, ...]`)이며 파서는 모든 그룹의
+  `items`를 평탄화한다 — 이전 단일 객체 형태도 계속 받는다(hk 7432). 종목 기사 ID는
+  `officeId`+`articleId` 연결이고 `provider_article_id`는 `{officeId}:{articleId}`다.
   종목별 `datetime`은 KST 분 단위이고 제목 HTML entity를 unescape한다. 기존
   `http_naver_stock_aggregate` 행은 읽기 호환만 유지하며 새 행에는 사용하지 않는다.
   종목 endpoint 행의 `feed_source`는 `naver_item_news`, 보고서의 source label은
