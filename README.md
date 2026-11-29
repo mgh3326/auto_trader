@@ -138,6 +138,35 @@ make security      # bandit · safety
 - 소켓 가드: 외부 소켓은 `live` 마커 **+** 명시적 `--run-live` 조합에서만 허용된다(ROB-1296). `integration` 마커는 네트워크 접근 권한을 주지 않으며, 로컬 PostgreSQL/Redis는 마커와 무관하게 loopback 주소로 허용된다 — [`docs/runbooks/hermetic-test-socket-guard.md`](docs/runbooks/hermetic-test-socket-guard.md)
 - CI(GitHub Actions): lint → 병렬 fast gate(xdist loadfile) → TaskIQ smoke → 보안 검사 → 커버리지
 
+## Binance 공개 데이터 리서치 아카이브
+
+`research.binance_archive`는 수동 실행 전용 리서치 도구입니다. Binance의 공개
+`data.binance.vision`에서 Spot 1분봉, Spot `aggTrades`, USD-M 선물 `fundingRate`
+ZIP을 받아 각 `.CHECKSUM`의 SHA-256을 검증한 뒤 게시합니다. 현재 월의 1분봉은
+일별 ZIP으로 받고, 이전 달은 월별 ZIP으로 받습니다. 데이터는 Git 저장소 밖에
+보관하세요.
+
+```bash
+uv run python -m research.binance_archive fetch \
+  --root ~/work/artifacts/binance-archive \
+  --symbols BTCUSDT,ETHUSDT,XRPUSDT,SOLUSDT \
+  --from 2024-01 --to 2026-11 \
+  --kinds klines_1m,aggTrades,fundingRate
+```
+
+파일은 `<root>/binance/<kind>/<symbol>/<YYYY-MM>.zip`에 write-once로 저장합니다.
+현재 월의 일별 1분봉은 같은 디렉터리에 `<YYYY-MM-DD>.zip`으로 각각 보관합니다.
+`<root>/binance/manifest.jsonl`에 URL, SHA-256, 바이트 수, 행 수, 수집 시각을
+추가 기록합니다. 이미 게시된 파일은 다시 받지 않습니다. `read_klines_1m(root,
+symbol, start, end)`는 `[start, end)` UTC 구간의 1분봉 DataFrame을 반환합니다.
+2025년부터 사용된 마이크로초 timestamp도 기존 `crypto_universe` 규칙으로 UTC
+시각에 정규화합니다.
+
+압축 ZIP 기준 대략적인 저장량은 종목별 거래량에 따라 크게 달라집니다. 1분봉은
+종목·연도당 약 20–60 MB, `aggTrades`는 저거래 종목 수십 MB에서 BTC 같은 고거래
+종목 수 GB 이상까지 변동할 수 있습니다. `fundingRate`는 종목·연도당 대체로
+1 MB 미만입니다. 계획 시에는 `aggTrades`의 거래량 차이를 감안해 여유 공간을 두세요.
+
 ## 문서
 
 - 운영 런북: [`docs/runbooks/`](docs/runbooks/) — 브로커별 smoke 테스트, reconcile, 배포, 인시던트 대응
