@@ -37,7 +37,9 @@ def _record(category: str, state: str) -> FlagRecord:
         reason_code="6045" if state == "designated" else None,
         effective_date=None,
         source=v.SOURCE_NAVER_INTRADAY,
-        observed_at=datetime.now(UTC),  # fresh: the gate expires flags older than 96 hours
+        observed_at=datetime.now(
+            UTC
+        ),  # fresh: the gate expires flags older than 96 hours
     )
 
 
