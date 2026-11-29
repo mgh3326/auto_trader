@@ -219,7 +219,7 @@ staleness 비교가 영원히 거짓이라 복구 스캔에서 보이지 않는�
     같은 키는 기존 행만 반환하며, claim·fence 뒤 결과가 불명확하면 uncertain으로 남겨 날짜와 무관한 예약을 유지한다.
     성공·무주문 증명 코드 표는 기본 비어 있고, 번호만 있는 응답으로 accepted/rejected 하지 않는다.
     uncertain 해소와 T14 운영자 위험 인수는 docs/design/711-nhplug-dispatch-state-machine.md의 양성 증거와
-    승인 행 조건을 따른다. 주문 스모크는 머지 후 지정 운영자만 수행한다.
+    승인 행 조건을 따른다. 모의 주문 스모크는 머지 후 운영자 또는 AT 설계 세션이 수행한다(운영자 결정 2026-11-29, `decision/2026-11-29/at-nh-mock-smoke-design-session`); 스폰된 워커는 주문하지 않는다.
     MCP 표면(#849)은 DEFAULT 프로필의 `nh_mock_*` 뿐이고 `NH_MOCK_MCP_ENABLED` 기본 false다.
     operations 계층은 #711 dispatcher 호출 한 곳으로만 보내며, `order_type` 은 정확히 "limit" 외 전부
     네트워크 전에 거부하고, 정정·취소는 이 레저가 보내 번호가 결속된 주문만 허용한다. live 프로필·레인 등록 금지.
