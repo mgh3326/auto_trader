@@ -19,3 +19,7 @@ claim ID. If a refusal receipt is pending, run
 using the same receipt directory. If there is no terminal order evidence or
 bound refusal receipt, the claim stays unresolved. Kill reports any earlier
 outstanding entry claims as well as the entry latch.
+
+The runner also applies Binance's mark-price band before reserving an IOC.
+If the price band moves and Binance explicitly rejects the POST with a
+recognized price-band code, the runner records a zero-exposure refusal.

@@ -79,14 +79,56 @@ async def read(
     return await client.request(f"/fapi/{path}", fields=fields, signed=signed)
 
 
-def ioc_limit(side: str, reference: Decimal, tick_size: Decimal) -> Decimal:
-    if reference <= 0 or tick_size <= 0:
+def ioc_limit(
+    side: str,
+    reference: Decimal,
+    tick_size: Decimal,
+    exchange_bound: Decimal | None = None,
+) -> Decimal:
+    if (
+        reference <= 0
+        or tick_size <= 0
+        or (exchange_bound is not None and exchange_bound <= 0)
+    ):
         raise ReadinessError("invalid_ioc_price")
-    factor = 1 + PRICE_BOUND if side == "BUY" else 1 - PRICE_BOUND
-    rounding = ROUND_FLOOR if side == "BUY" else ROUND_CEILING
-    return (reference * factor / tick_size).to_integral_value(
-        rounding=rounding
-    ) * tick_size
+    if side == "BUY":
+        raw = reference * (1 + PRICE_BOUND)
+        if exchange_bound is not None:
+            raw = min(raw, exchange_bound)
+        rounding = ROUND_FLOOR
+    else:
+        raw = reference * (1 - PRICE_BOUND)
+        if exchange_bound is not None:
+            raw = max(raw, exchange_bound)
+        rounding = ROUND_CEILING
+    price = (raw / tick_size).to_integral_value(rounding=rounding) * tick_size
+    if price <= 0:
+        raise ReadinessError("invalid_ioc_price")
+    return price
+
+
+async def exchange_price_bound(
+    client: ReadinessClient, symbol: str, side: str, filters: dict
+) -> Decimal:
+    mark = await read(client, "v1/premiumIndex", signed=False, symbol=symbol)
+    if (
+        not isinstance(mark, dict)
+        or mark.get("symbol") != symbol
+        or type(mark.get("time")) is not int
+        or not 0 <= time.time_ns() // 1_000_000 - mark["time"] <= 2000
+    ):
+        raise ReadinessError("mark_price_invalid")
+    try:
+        price = decimal(mark["markPrice"])
+        multipliers = filters["PERCENT_PRICE"]
+        multiplier = decimal(
+            multipliers["multiplierUp" if side == "BUY" else "multiplierDown"]
+        )
+    except (KeyError, TypeError, InvalidOperation):
+        raise ReadinessError("price_band_invalid") from None
+    if price <= 0 or multiplier <= 0:
+        raise ReadinessError("price_band_invalid")
+    return price * multiplier
 
 
 async def execution_quote(
@@ -445,14 +487,25 @@ async def send(
             else None,
         )
     except (OrderNotSent, OrderRejected) as exc:
+        receipt_saved = False
         if receipts is not None:
-            receipts.save(claim, str(exc))
+            try:
+                receipts.save(claim, str(exc))
+                receipt_saved = True
+            except OSError:
+                # The still-authoritative journal can retain proven evidence
+                # even if the independent disk receipt could not be written.
+                pass
         try:
             await journal.check()
             await record_refusal(journal, key, str(exc))
         except (SQLAlchemyError, OSError, RuntimeError) as journal_error:
+            if receipts is not None and not receipt_saved:
+                raise ReadinessError(
+                    f"refusal_evidence_unavailable:{key}"
+                ) from journal_error
             raise DispatchLeaseLost(key, str(exc)) from journal_error
-        if receipts is not None:
+        if receipts is not None and receipt_saved:
             receipts.retire(key)
         return isinstance(exc, OrderRejected)
     except ReadinessError:
@@ -695,16 +748,20 @@ async def run_tick(
             f"exit_due:{entry_key}", "exit_due", {"entry_key": entry_key}
         )
         attempt = attempts.get(entry_key, 0) + 1
+        incomplete.add(symbol)  # A due exit remains exposed until a POST attempt.
         try:
+            exchange_bound = await exchange_price_bound(client, symbol, side, filters)
             price, quoted_at, quote_started = await execution_quote(
                 client, symbol, side
             )
+            limit_price = ioc_limit(
+                side,
+                price,
+                decimal(filters["PRICE_FILTER"]["tickSize"]),
+                exchange_bound,
+            )
         except ReadinessError:
-            incomplete.add(symbol)
             continue
-        limit_price = ioc_limit(
-            side, price, decimal(filters["PRICE_FILTER"]["tickSize"])
-        )
         if await send(
             client,
             journal,
@@ -747,9 +804,10 @@ async def run_tick(
         account = await client.check(expected_fingerprint=fingerprint)
         if await daily_income(client, dt.datetime.now(dt.UTC)) <= -DAILY_LOSS:
             raise ReadinessError("daily_loss_cap")
+        exchange_bound = await exchange_price_bound(client, symbol, trend, filters)
         price, quoted_at, quote_started = await execution_quote(client, symbol, trend)
         limit_price = ioc_limit(
-            trend, price, decimal(filters["PRICE_FILTER"]["tickSize"])
+            trend, price, decimal(filters["PRICE_FILTER"]["tickSize"]), exchange_bound
         )
         qty = size_entry(target_notional(sigma), price, step)
         if not decimal(lot["minQty"]) <= qty <= decimal(lot["maxQty"]) or not decimal(

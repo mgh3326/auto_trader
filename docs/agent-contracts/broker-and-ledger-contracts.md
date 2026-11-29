@@ -1459,7 +1459,8 @@ from process settings. The Dagu copy is unregistered.
 
 Each entry and exit uses LIMIT IOC against a fresh REST book. Buy prices
 are capped at ask × 1.002 and sell prices are floored at bid × 0.998, rounded
-inward to the exchange tick. Both the book timestamp and elapsed request time
+inward to the exchange tick and intersected with the mark-price band.
+Both the book timestamp and elapsed request time
 must be within two seconds at send. Entry sizing uses the 60 USDT order target
 with the existing 2% sizing buffer. Query-order evidence supplies actual
 executed notional and distinguishes zero and partial IOC fills. The 63 USDT

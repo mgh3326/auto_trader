@@ -11,6 +11,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+DEFINITIVE_ORDER_REJECTIONS = frozenset({-1021, -1022, -4016, -4024})
 REASONS = frozenset(
     {
         "journal_lease_lost_before_post",
@@ -19,8 +20,7 @@ REASONS = frozenset(
         "unexpected_request",
         "entry_reference_stale",
         "entry_expired",
-        "binance_-1021",
-        "binance_-1022",
+        *(f"binance_{code}" for code in DEFINITIVE_ORDER_REJECTIONS),
     }
 )
 

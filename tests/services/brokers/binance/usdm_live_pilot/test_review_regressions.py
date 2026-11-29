@@ -137,7 +137,18 @@ async def test_due_exit_retries_after_terminal_zero_without_history(monkeypatch)
         if path.endswith("exchangeInfo"):
             lot = {"filterType": "LOT_SIZE", "stepSize": "1"}
             tick = {"filterType": "PRICE_FILTER", "tickSize": "0.01"}
-            return {"symbols": [{"symbol": "BTCUSDT", "filters": [lot, tick]}]}
+            band = {
+                "filterType": "PERCENT_PRICE",
+                "multiplierUp": "2",
+                "multiplierDown": "0.5",
+            }
+            return {"symbols": [{"symbol": "BTCUSDT", "filters": [lot, tick, band]}]}
+        if path.endswith("premiumIndex"):
+            return {
+                "symbol": fields["symbol"],
+                "time": time.time_ns() // 1_000_000,
+                "markPrice": "10",
+            }
         if path.endswith("bookTicker"):
             return {
                 "symbol": "BTCUSDT",
@@ -291,9 +302,14 @@ async def test_exit_management_keeps_reductions_available(monkeypatch, scenario)
         if path.endswith("exchangeInfo"):
             lot = {"filterType": "LOT_SIZE", "stepSize": "1"}
             tick = {"filterType": "PRICE_FILTER", "tickSize": "0.01"}
+            band = {
+                "filterType": "PERCENT_PRICE",
+                "multiplierUp": "2",
+                "multiplierDown": "0.5",
+            }
             return {
                 "symbols": [
-                    {"symbol": symbol, "filters": [lot, tick]}
+                    {"symbol": symbol, "filters": [lot, tick, band]}
                     for symbol in pilot.UNIVERSE
                 ]
             }
@@ -302,6 +318,12 @@ async def test_exit_management_keeps_reductions_available(monkeypatch, scenario)
                 "Incomplete held assessment must block entry evaluation"
             )
             raise pilot.ReadinessError("historical_read_failed")
+        if path.endswith("premiumIndex"):
+            return {
+                "symbol": fields["symbol"],
+                "time": time.time_ns() // 1_000_000,
+                "markPrice": "10",
+            }
         if path.endswith("bookTicker"):
             return {
                 "symbol": fields["symbol"],
@@ -614,3 +636,121 @@ async def test_runtime_position_limit_applies_to_entry_scan(
         manage_only=False,
     )
     assert (set(evaluated) != {"BTCUSDT"}) is new_symbols_evaluated
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("side", "reference", "expected"),
+    [
+        ("BUY", "105.00", "105.00"),
+        ("SELL", "95.10", "95.00"),
+    ],
+)
+async def test_ioc_intersects_exchange_mark_band(side, reference, expected):
+    client = AsyncMock()
+    client.request.return_value = {
+        "symbol": "BTCUSDT",
+        "markPrice": "100",
+        "time": time.time_ns() // 1_000_000,
+    }
+    filters = {"PERCENT_PRICE": {"multiplierUp": "1.05", "multiplierDown": "0.95"}}
+    bound = await pilot.exchange_price_bound(client, "BTCUSDT", side, filters)
+    assert pilot.ioc_limit(side, Decimal(reference), Decimal("0.01"), bound) == Decimal(
+        expected
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code", [-4016, -4024, None])
+async def test_refusal_retained_when_receipt_volume_is_full(
+    tmp_path, monkeypatch, code
+):
+    import errno
+
+    tmp_path.chmod(0o700)
+    receipts = pilot.Receipts(tmp_path, "a" * 64)
+    if code is None:
+
+        def disk_full(*_):
+            raise OSError(errno.ENOSPC, "disk full")
+
+        monkeypatch.setattr(receipts, "save", disk_full)
+    monkeypatch.setenv("BINANCE_USDM_LIVE_PILOT_ENABLED", "true")
+    requests = []
+
+    def wire(request):
+        requests.append(request.method)
+        return httpx.Response(400, json={"code": code})
+
+    client = pilot.ReadinessClient("test", "test", transport=httpx.MockTransport(wire))
+    journal = MemoryJournal()
+    try:
+        await pilot.send(
+            client,
+            journal,
+            "a" * 64,
+            symbol="BTCUSDT",
+            side="SELL",
+            qty=Decimal(1),
+            signal="exit",
+            exit_order=True,
+            reference=Decimal(10),
+            limit_price=Decimal("9.99"),
+            quote_started=time.monotonic() - (3 if code is None else 0),
+            quote_time_ms=time.time_ns() // 1_000_000,
+            receipts=receipts,
+        )
+    finally:
+        await client.aclose()
+    assert requests == ([] if code is None else ["POST"])
+    assert not pilot.status(journal.rows)["uncertain"]
+    (outcome,) = (
+        value for key, value in journal.rows.items() if key.startswith("outcome:")
+    )
+    assert outcome["reason"] == (
+        "entry_reference_stale" if code is None else f"binance_{code}"
+    )
+
+
+@pytest.mark.asyncio
+async def test_due_exit_pre_wire_refusal_blocks_entry_scan(monkeypatch):
+    monkeypatch.setattr(pilot, "EXPIRY", dt.datetime.now(dt.UTC) + dt.timedelta(days=1))
+    journal = MemoryJournal(held_events("BTCUSDT", age=31))
+    client = AsyncMock()
+    client.request.side_effect = [
+        [],
+        [],
+        [{"symbol": "BTCUSDT", "positionAmt": "1", "positionSide": "BOTH"}],
+        {
+            "symbols": [
+                {
+                    "symbol": "BTCUSDT",
+                    "filters": [
+                        {"filterType": "LOT_SIZE", "stepSize": "1"},
+                        {"filterType": "PRICE_FILTER", "tickSize": "0.01"},
+                    ],
+                }
+            ]
+        },
+    ]
+    monkeypatch.setattr(
+        pilot, "exchange_price_bound", AsyncMock(return_value=Decimal(5)), raising=False
+    )
+    monkeypatch.setattr(
+        pilot, "execution_quote", AsyncMock(return_value=(Decimal(10), 1, 1))
+    )
+    send_mock = AsyncMock(return_value=False)
+    monkeypatch.setattr(pilot, "send", send_mock)
+    history = AsyncMock(
+        side_effect=AssertionError("new entry reached after due exit refusal")
+    )
+    monkeypatch.setattr(pilot, "signal_bars", history)
+    await pilot.run_tick(
+        client,
+        journal,
+        SimpleNamespace(fingerprint="account", position_limit=2),
+        manage_only=False,
+    )
+    send_mock.assert_awaited_once()
+    assert send_mock.await_args.kwargs["exit_order"] is True
+    history.assert_not_awaited()

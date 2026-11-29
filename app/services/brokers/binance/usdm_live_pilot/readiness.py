@@ -13,6 +13,8 @@ from urllib.parse import urlencode
 
 import httpx
 
+from .receipts import DEFINITIVE_ORDER_REJECTIONS
+
 FUTURES_HOST = "fapi.binance.com"
 PERMISSION_HOST = "api.binance.com"
 PERMISSION_PATH = "/sapi/v1/account/apiRestrictions"
@@ -36,6 +38,7 @@ READ_ENDPOINTS = frozenset(
                 "/fapi/v1/klines",
                 "/fapi/v1/ticker/bookTicker",
                 "/fapi/v1/exchangeInfo",
+                "/fapi/v1/premiumIndex",
             )
         ),
     }
@@ -53,7 +56,7 @@ class OrderNotSent(ReadinessError):
 
 
 class OrderRejected(ReadinessError):
-    """Binance definitively rejected authentication before accepting the order."""
+    """Binance definitively rejected the request before accepting the order."""
 
 
 @dataclass(frozen=True)
@@ -181,7 +184,7 @@ class ReadinessClient:
             and response.status_code == 400
             and isinstance(body, dict)
             and type(body.get("code")) is int
-            and body["code"] in {-1021, -1022}
+            and body["code"] in DEFINITIVE_ORDER_REJECTIONS
         ):
             raise OrderRejected(f"binance_{body['code']}")
         if isinstance(body, dict) and body.get("code") == -2015:
