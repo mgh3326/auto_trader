@@ -107,6 +107,17 @@ MANIFEST_KEYS = frozenset(
         "cumulative_k",
     }
 )
+SAMPLE_PREDICATE_KEYS = frozenset(
+    {
+        "earliest_start_inclusive",
+        "end_exclusive",
+        "effective_start",
+        "decision_deadline_minutes_after_close_exclusive",
+        "minimum_complete_weeks",
+        "minimum_eligible_krw_btc_releases",
+        "label_duration_minutes",
+    }
+)
 # Sections a draft manifest may leave as {"pending": "<reason>"}.
 PENDABLE_SECTIONS = frozenset(
     {
@@ -263,7 +274,9 @@ def _is_pending(value: Any) -> bool:
 
 # --------------------------------------------------------------- manifest
 def validate_manifest(manifest: Any, where: str, errors: Errors) -> None:
-    if not _closed_keys(manifest, MANIFEST_KEYS, where, errors):
+    if not _closed_keys(
+        manifest, MANIFEST_KEYS, where, errors, optional={"sample_predicates"}
+    ):
         return
     if manifest.get("manifest_format") != MANIFEST_FORMAT:
         errors.add(where, f"manifest_format must be {MANIFEST_FORMAT!r}")
@@ -293,6 +306,31 @@ def validate_manifest(manifest: Any, where: str, errors: Errors) -> None:
 
     if status == "sealed" and _contains_pending(manifest):
         errors.add(where, "a sealed manifest must not contain any pending value")
+
+    if "sample_predicates" in manifest:
+        predicates = manifest["sample_predicates"]
+        location = f"{where}.sample_predicates"
+        if _closed_keys(predicates, SAMPLE_PREDICATE_KEYS, location, errors):
+            endpoints = [
+                predicates.get(key)
+                for key in ("earliest_start_inclusive", "end_exclusive")
+            ]
+            if not all(
+                isinstance(value, str) and value.endswith("T00:00:00Z")
+                for value in endpoints
+            ):
+                errors.add(location, "endpoints must be UTC midnight timestamps")
+            elif not _date_range([value[:10] for value in endpoints]):
+                errors.add(location, "endpoints must be ordered calendar dates")
+            for key in SAMPLE_PREDICATE_KEYS - {
+                "earliest_start_inclusive",
+                "end_exclusive",
+                "effective_start",
+            }:
+                if not _is_int(predicates.get(key)) or predicates[key] <= 0:
+                    errors.add(location, f"{key} must be a positive integer")
+            if not _is_str(predicates.get("effective_start")):
+                errors.add(location, "effective_start must be a non-empty string")
 
     cum = manifest.get("cumulative_k")
     if _closed_keys(cum, CUMK_KEYS, f"{where}.cumulative_k", errors):

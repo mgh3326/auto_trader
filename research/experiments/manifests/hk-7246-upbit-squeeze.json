@@ -1,27 +1,27 @@
 {
   "manifest_format": "experiment-manifest/v1",
   "hypothesis_id": "HK-7246-upbit-squeeze",
-  "version": 2,
+  "version": 3,
   "title": "Upbit KRW-BTC 15m squeeze release and next-hour realized variance",
   "status": "sealed",
-  "question": "After the first confirmed BB(20,2) squeeze release (ON to OFF) on Upbit KRW-BTC 15-minute bars, is the following 60-minute realized variance larger than matched controls? This is direction-neutral and does not imply tradable return.",
+  "question": "After a timely confirmed BB(20,2) squeeze release (ON to OFF) on Upbit KRW-BTC 15-minute bars, is 60-minute realized variance starting at the first full minute after the durable decision receipt larger than matched controls? This is direction-neutral and does not imply tradable return.",
   "markets": ["crypto"],
   "hashes": {
     "rules": "app/services/upbit_squeeze_shadow/rules.py",
-    "forward_window_start": "first deployment date; determined by first committed bar first_received_at",
+    "forward_window_start": "max(2026-11-29T00:00:00Z, independent activation receipt)",
     "exploratory_markets": "KRW-ETH and KRW-XRP are exploratory and excluded from the registered hypothesis"
   },
   "features": [
     {"name": "squeeze_state", "available_at": "after a complete 15-minute bar is received; any missing 1-minute candle makes the 15-minute state UNKNOWN", "source": "Upbit 1-minute candles stored in public.crypto_candles_1m"},
     {"name": "prior_realized_variance", "available_at": "the 60 minutes ending at the candidate bar open", "source": "sum of squared close-to-close 1-minute log returns; null if any minute is missing"},
-    {"name": "matching_stratum", "available_at": "candidate bar close in UTC", "source": "same UTC weekday, UTC hour, and prior-volatility quintile; quintile cutpoints fixed from the eight weeks before first deployment"}
+    {"name": "matching_stratum", "available_at": "candidate bar close in UTC", "source": "same UTC weekday, UTC hour, and prior-volatility quintile; quintile cutpoints fixed from the eight weeks before effective start"}
   ],
   "labels": [
-    {"name": "next_60m_realized_variance", "definition": "sum of squared close-to-close 1-minute log returns from the event bar close through the next 60 minutes; null with missing_minutes if any expected minute candle is absent", "horizon_sessions": 1}
+    {"name": "next_60m_realized_variance", "definition": "sum of squared close-to-close 1-minute log returns over the half-open interval [ceil_to_minute(decision_receipt), ceil_to_minute(decision_receipt) + 60 minutes), including the preceding candle close as baseline; identical for release and controls. Settle only with contiguous certified coverage; null with missing_minutes for a missing candle in that coverage", "horizon_sessions": 1}
   ],
   "calendar": {"crypto": "24/7"},
   "splits": {
-    "scheme": "prospective forward shadow; collection starts on first deployment date and ends on fixed 2027-01-24; uses no historical events and is never extended",
+    "scheme": "prospective forward shadow; a known state qualifies with a durable receipt inside the registered window, before the next 15-minute close; late decisions are coverage-only and the window is never extended",
     "rules_doc": "docs/research/experiment-split-leakage-rules.md",
     "purge_sessions": 1,
     "gap_sessions": 5,
@@ -29,13 +29,22 @@
     "test": {
       "kind": "prospective_seal",
       "period": ["2026-11-29", "2027-01-24"],
-      "exposure_audit": "no result or interim metric has been inspected; first deployment receipt anchors the forward window",
-      "seal_rule": "do not look before both eight complete weeks from first deployment and at least 30 KRW-BTC release events; the fixed end is 2027-01-24. If either threshold is unmet at that end, stop as INSUFFICIENT_SAMPLE with no look and no extension."
+      "exposure_audit": "no result or interim metric has been inspected; the independent activation receipt anchors effective start",
+      "seal_rule": "Effective start is inclusive; 2027-01-24T00:00:00Z is exclusive. If fewer than eight complete weeks elapsed from effective start or fewer than 30 eligible KRW-BTC releases exist at the end, close INSUFFICIENT_SAMPLE with no look. Otherwise stay SEALED. Later settlement cannot admit later decisions."
     }
   },
+  "sample_predicates": {
+    "earliest_start_inclusive": "2026-11-29T00:00:00Z",
+    "end_exclusive": "2027-01-24T00:00:00Z",
+    "effective_start": "max(earliest_start_inclusive, activation_receipt)",
+    "decision_deadline_minutes_after_close_exclusive": 15,
+    "minimum_complete_weeks": 8,
+    "minimum_eligible_krw_btc_releases": 30,
+    "label_duration_minutes": 60
+  },
   "candidate_policies": [
-    {"id": "release", "description": "first known OFF 15m bar immediately following a known ON bar"},
-    {"id": "matched_controls", "description": "known non-release bars matched on UTC weekday, UTC hour, and fixed prior-volatility quintile; controls are drawn without replacement from recorded bars"}
+    {"id": "release", "description": "eligible OFF 15m bar immediately following an eligible ON bar; missed or UNKNOWN slots break adjacency"},
+    {"id": "matched_controls", "description": "eligible known non-release bars matched on UTC weekday, UTC hour, and fixed prior-volatility quintile; controls are drawn without replacement from recorded bars"}
   ],
   "costs_fills": {
     "cost_table": "not applicable; direction-neutral realized-variance comparison, no orders or return claim",
