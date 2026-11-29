@@ -13,8 +13,13 @@ provable from now on:
    values are the ones replaced, and the revision's ``observed_at`` is the bar's
    new ``ingested_at``.
 
-An identical rewrite writes nothing: no revision, no new ``ingested_at``. This
-repository is the only writer of the revision tables.
+An identical rewrite writes nothing: no revision, no new ``ingested_at``. The
+one exception is the settlement confirmation: when the stored write predates the
+bar's settle time (KR 20:00 KST, US 21:00 UTC, crypto the next UTC midnight) and
+the identical value arrives after it, one revision of kind ``confirmation`` with
+equal values is appended and ``ingested_at`` advances. It changes no value, so
+the source precedence does not apply to it. This repository is the only writer of
+the revision tables.
 """
 
 from __future__ import annotations
@@ -83,6 +88,8 @@ class _WritePlan:
     values: tuple[tuple[str, str], ...]
     #: Whether an existing row (``t``) may be replaced by the incoming values.
     precedence: str
+    #: When the stored bar (``t``) can no longer move, as a timestamptz.
+    settled_at: str
 
 
 def _numeric(*names: str) -> tuple[tuple[str, str], ...]:
@@ -105,6 +112,19 @@ _CRYPTO_PRECEDENCE = (
 )
 _SOURCE_COLUMN = (("source", "text"),)
 
+# The bar's own market date, then the time its value is final. ``retro_v1`` uses
+# the same ends; US takes the latest regular close (21:00 UTC in winter).
+_KR_SETTLED_AT = (
+    "(CAST(t.time AT TIME ZONE 'Asia/Seoul' AS date) + TIME '20:00') "
+    "AT TIME ZONE 'Asia/Seoul'"
+)
+_US_SETTLED_AT = (
+    "(CAST(t.time AT TIME ZONE 'UTC' AS date) + TIME '21:00') AT TIME ZONE 'UTC'"
+)
+_CRYPTO_SETTLED_AT = (
+    "CAST(CAST(t.time AT TIME ZONE 'UTC' AS date) + 1 AS timestamp) AT TIME ZONE 'UTC'"
+)
+
 _WRITE_PLANS: dict[MarketKey, _WritePlan] = {
     MarketKey.KR: _WritePlan(
         table="kr_candles_1d",
@@ -112,6 +132,7 @@ _WRITE_PLANS: dict[MarketKey, _WritePlan] = {
         values=_numeric("open", "high", "low", "close", "volume", "value")
         + _SOURCE_COLUMN,
         precedence=_SOURCE_PRECEDENCE,
+        settled_at=_KR_SETTLED_AT,
     ),
     MarketKey.US: _WritePlan(
         table="us_candles_1d",
@@ -119,6 +140,7 @@ _WRITE_PLANS: dict[MarketKey, _WritePlan] = {
         values=_numeric("open", "high", "low", "close", "adj_close", "volume", "value")
         + _SOURCE_COLUMN,
         precedence=_SOURCE_PRECEDENCE,
+        settled_at=_US_SETTLED_AT,
     ),
     MarketKey.CRYPTO: _WritePlan(
         table="crypto_candles_1d",
@@ -127,6 +149,7 @@ _WRITE_PLANS: dict[MarketKey, _WritePlan] = {
         + (("is_closed", "boolean"),)
         + _SOURCE_COLUMN,
         precedence=_CRYPTO_PRECEDENCE,
+        settled_at=_CRYPTO_SETTLED_AT,
     ),
 }
 
@@ -151,11 +174,14 @@ def _build_insert_sql(plan: _WritePlan) -> TextClause:
 def _build_change_sql(
     plan: _WritePlan, *, keep: frozenset[str] = frozenset()
 ) -> TextClause:
-    """Record and apply a change to an existing bar; nothing for an equal one.
+    """Record and apply a change, or one settlement confirmation, of a stored bar.
 
-    Columns in ``keep`` are neither compared nor updated: their stored value is
-    carried into the revision unchanged. ``clock_timestamp()`` is read after the
-    row lock is held, so one bar's revisions never go back in time.
+    A change needs differing values and the source precedence. A confirmation
+    needs equal values, a stored write from before the settle time and a current
+    time at or after it; it advances only ``ingested_at``. Anything else writes
+    nothing. Columns in ``keep`` are neither compared nor updated: their stored
+    value is carried into the revision unchanged. ``clock_timestamp()`` is read
+    after the row lock is held, so one bar's revisions never go back in time.
     """
     values = [name for name, _ in plan.values]
     written = [(name, kind) for name, kind in plan.values if name not in keep]
@@ -164,9 +190,12 @@ def _build_change_sql(
     )
     stored = ", ".join(f"t.{name}" for name, _ in written)
     incoming = ", ".join(f"CAST(:{name} AS {kind})" for name, kind in written)
+    differs = f"(({stored}) IS DISTINCT FROM ({incoming}))"
     keys = [name for name, _ in plan.keys]
     new_values = [
-        f"held.{name}" if name in keep else f"CAST(:{name} AS {kind})"
+        f"held.{name}"
+        if name in keep
+        else f"CASE WHEN held.differs THEN CAST(:{name} AS {kind}) ELSE held.{name} END"
         for name, kind in plan.values
     ]
     log_columns = [
@@ -176,6 +205,7 @@ def _build_change_sql(
         *(f"new_{name}" for name in values),
         "observed_at",
         "batch_id",
+        "kind",
     ]
     log_values = [
         *(f"held.{name}" for name in keys),
@@ -184,6 +214,7 @@ def _build_change_sql(
         *new_values,
         "clock_timestamp()",
         "CAST(:batch_id AS text)",
+        "CASE WHEN held.differs THEN 'change' ELSE 'confirmation' END",
     ]
     returning = ", ".join([*keys, *(f"new_{n}" for n in values), "observed_at"])
     assignments = ", ".join(f"{name} = revision.new_{name}" for name, _ in written)
@@ -194,11 +225,18 @@ def _build_change_sql(
     return text(
         f"""
         WITH held AS (
-            SELECT {", ".join(f"t.{n}" for n in (*keys, *values))}, t.ingested_at
+            SELECT {", ".join(f"t.{n}" for n in (*keys, *values))}, t.ingested_at,
+                   {differs} AS differs
             FROM public.{plan.table} AS t
             WHERE {key_match}
-              AND ({plan.precedence})
-              AND ({stored}) IS DISTINCT FROM ({incoming})
+              AND (
+                  ({differs} AND ({plan.precedence}))
+                  OR (
+                      NOT {differs}
+                      AND t.ingested_at < {plan.settled_at}
+                      AND clock_timestamp() >= {plan.settled_at}
+                  )
+              )
             FOR UPDATE
         ), revision AS (
             INSERT INTO public.{plan.table}_revisions ({", ".join(log_columns)})

@@ -161,14 +161,14 @@ async def _receipts(connection) -> dict[str, bool]:
     return {row.symbol: row.stamped for row in result}
 
 
-def _us_revision(batch_id: str) -> str:
+def _us_revision(batch_id: str, kind: str = "change") -> str:
     return (
         "INSERT INTO public.us_candles_1d_revisions (time, symbol, exchange, "
         "prev_open, prev_high, prev_low, prev_close, prev_volume, prev_value, "
         "prev_source, prev_ingested_at, new_open, new_high, new_low, new_close, "
-        "new_volume, new_value, new_source, observed_at, batch_id) VALUES "
+        "new_volume, new_value, new_source, observed_at, batch_id, kind) VALUES "
         "(now(), 'X', 'NASD', 1,1,1,1,1,1,'kis', now(), 1,1,1,2,1,1,'kis', "
-        f"now(), '{batch_id}')"
+        f"now(), '{batch_id}', '{kind}')"
     )
 
 
@@ -217,6 +217,13 @@ async def test_upgrade_leaves_old_rows_null_and_downgrade_refuses_evidence(
     ):
         await _refused(conn, statement, "append-only")
     await _refused(conn, _us_revision("  "), "batch_id_check")
+    await _refused(conn, _us_revision("x", "other"), "kind_check")
+    # the sample row changes the close, so it cannot pose as a confirmation
+    await _refused(
+        conn,
+        _us_revision("x", "confirmation"),
+        "ck_us_candles_1d_revisions_confirmation",
+    )
     count = await conn.scalar(
         text("SELECT count(*) FROM public.us_candles_1d_revisions")
     )

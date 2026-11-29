@@ -1222,7 +1222,7 @@ ROB-888 주석도 같은 근거를 설명한다: 장후 KRX 종가는 overlay �
 
 ### 일봉 저장 쓰기와 값 개정 (hk 7095)
 
-일봉 동기화(`DailyCandleSyncService`)와 읽기 경로의 write-back 은 모두 `DailyCandlesRepository` 를 거친다. 새 봉은 `first_received_at` 과 함께 삽입하고, 기존 봉은 값이 달라지고 소스 우선순위가 허용할 때만 갱신하며 이전 값·새 값을 `public.{kr,us,crypto}_candles_1d_revisions` 에 함께 남긴다. 동일 값 재작성은 아무것도 쓰지 않는다(`ingested_at` 불변). 계약 정본은 데이터 모델 계약 「일봉 최초 수신과 값 개정」, 읽기는 MCP·분석 계약 `retro_symbol_events` 절이다. 과거 행 소급·분봉·다른 리더·스케줄 변경은 없다.
+일봉 동기화(`DailyCandleSyncService`)와 읽기 경로의 write-back 은 모두 `DailyCandlesRepository` 를 거친다. 새 봉은 `first_received_at` 과 함께 삽입하고, 기존 봉은 값이 달라지고 소스 우선순위가 허용할 때만 갱신하며 이전 값·새 값을 `public.{kr,us,crypto}_candles_1d_revisions` 에 함께 남긴다. 동일 값 재작성은 아무것도 쓰지 않는다(`ingested_at` 불변). 단 저장된 쓰기가 봉의 정착 시각(KR 20:00 KST, US 21:00 UTC, crypto 다음 UTC 자정)보다 이르고 같은 값이 그 뒤에 도착하면 `confirmation` 개정 1행과 함께 `ingested_at` 을 한 번 올린다. 계약 정본은 데이터 모델 계약 「일봉 최초 수신과 값 개정」, 읽기는 MCP·분석 계약 `retro_symbol_events` 절이다. 과거 행 소급·분봉·다른 리더·스케줄 변경은 없다.
 
 ## 유지 규약
 
@@ -1809,7 +1809,8 @@ KR 단축코드만(hk 6970): `validator.KR_SHORT_CODE`와 같은 `[0-9A-Z]{6}`�
   기사·공시에 `revised_at` 이 있으면 `observed_time_unproven`, 직전 세션 마감보다 오래되면
   `input_stale`, 세션이 끝나기 전에 본 값과 비정상 값·`halted_suspect` 일봉은 `input_invalid` 다.
 - 일봉에는 `created_at` 이 없어 `ingested_at`(현재 값의 마지막 쓰기)을 최초 관측의 상한으로 쓴다.
-  hk 7095 이후 동일 값 재작성은 `ingested_at` 을 바꾸지 않는다(마지막 값 변경 시각). 이 번들은
+  hk 7095 이후 동일 값 재작성은 `ingested_at` 을 바꾸지 않는다. 예외는 정착 시각(KR 20:00 KST) 전에
+  저장된 값이 그 뒤에 같은 값으로 다시 도착하는 정착 확인 한 번이며 `ingested_at` 을 올린다. 이 번들은
   `first_received_at`·개정 로그를 읽지 않는다.
   마감 뒤 재작성은 `observed_after_cutoff` 이고, 그 시각보다 이른 관측을 주장하지 않는다.
 - **방향 없음**: 어떤 원천도 뉴스·공시 방향을 저장하지 않으므로 항목에 `direction` 을 넣지 않는다.

@@ -326,6 +326,33 @@ async def test_a_value_written_before_the_session_ended_is_not_the_days_bar() ->
 
 
 @pytest.mark.asyncio
+async def test_a_confirmation_proves_the_value_settled_when_it_was_observed() -> None:
+    forming = BEFORE - timedelta(days=1)  # 11-20 00:00 UTC, before the KR end
+    current = receipt_bar(first_received_at=forming, close="300")
+    confirmation = bar_revision(
+        current,
+        prev_at=forming,
+        observed_at=CHANGED,
+        prev={"close": Decimal("100")},
+        new={"close": Decimal("100")},
+    )
+    change = bar_revision(
+        current, prev_at=CHANGED, observed_at=AFTER, prev={"close": Decimal("100")}
+    )
+    response = await read(session(bars=[current], bar_revisions=[confirmation, change]))
+    (row,) = bars_of(response)
+    assert (row["close_price"], row["stored_at"]) == ("100", "2026-11-21T01:00:00Z")
+    assert counts(response) == (0, 0)
+    # a cutoff before the confirmation only holds the pre-settle write
+    response = await read(
+        session(bars=[current], bar_revisions=[confirmation, change]),
+        known_cutoff="2026-11-21T00:30:00Z",
+    )
+    assert bars_of(response) == []
+    assert counts(response) == (0, 1)
+
+
+@pytest.mark.asyncio
 async def test_a_bar_first_received_after_the_cutoff_is_after_cutoff() -> None:
     late = receipt_bar(first_received_at=AFTER, stored_at=AFTER)
     fake = session(bars=[late])

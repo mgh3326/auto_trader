@@ -93,6 +93,41 @@ def test_the_change_logs_and_updates_only_a_differing_locked_row(
     assert plan.precedence in sql
 
 
+@pytest.mark.parametrize(
+    ("market", "settled_at"),
+    [
+        (
+            MarketKey.KR,
+            "(CAST(t.time AT TIME ZONE 'Asia/Seoul' AS date) + TIME '20:00') "
+            "AT TIME ZONE 'Asia/Seoul'",
+        ),
+        (
+            MarketKey.US,
+            "(CAST(t.time AT TIME ZONE 'UTC' AS date) + TIME '21:00') "
+            "AT TIME ZONE 'UTC'",
+        ),
+        (
+            MarketKey.CRYPTO,
+            "CAST(CAST(t.time AT TIME ZONE 'UTC' AS date) + 1 AS timestamp) "
+            "AT TIME ZONE 'UTC'",
+        ),
+    ],
+)
+def test_an_equal_value_is_confirmed_only_across_the_settle_time(
+    market: MarketKey, settled_at: str
+) -> None:
+    statement = _build_change_sql(_WRITE_PLANS[market])
+    sql = " ".join(str(statement).split())
+    assert f"t.ingested_at < {settled_at}" in sql
+    assert f"clock_timestamp() >= {settled_at}" in sql
+    assert "CASE WHEN held.differs THEN 'change' ELSE 'confirmation' END" in sql
+    # a confirmation keeps every stored value
+    for name, _ in _WRITE_PLANS[market].values:
+        assert f"ELSE held.{name} END" in sql
+    # the clock times in the literals are not read as bind parameters
+    assert "00" not in statement.compile(dialect=asyncpg_dialect()).positiontup
+
+
 def test_crypto_keeps_its_closed_same_source_rule() -> None:
     sql = str(_build_change_sql(_WRITE_PLANS[MarketKey.CRYPTO]))
     assert (

@@ -1121,9 +1121,11 @@ paths:
         cutoff. That is the current row when it was last written by the cutoff.
         A bar first received by the cutoff and rewritten later is rebuilt from
         its revision log: the latest revision observed by the cutoff, else the
-        first value. It is withheld when the log does not account for every
-        write up to the current row. Bars stored before first receipts were kept
-        have none, so an old cutoff withholds them once they were rewritten.
+        first value. A revision may confirm an unchanged value that arrived
+        again after the bar settled; that write then proves it. The bar is
+        withheld when the log does not account for every write up to the current
+        row. Bars stored before first receipts were kept have none, so an old
+        cutoff withholds them once they were rewritten.
 
         excluded_after_cutoff counts rows received, stored or closed after the
         cutoff. It is a retrospective count only and is never evidence that the

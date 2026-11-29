@@ -10,7 +10,10 @@ Daily candles are upserted, so only the last write time survived. From now on:
 * One append-only revision table per market records every change of a stored bar:
   the previous and new values, ``prev_ingested_at`` (the stored row's write time
   before the change), ``observed_at`` (equal to the row's new ``ingested_at``)
-  and the writer batch id. ``DailyCandlesRepository`` is the only writer.
+  and the writer batch id. ``kind`` is ``change``, or ``confirmation`` for the one
+  record that an unchanged value arrived after the bar had settled; a CHECK holds
+  a confirmation to equal previous and new values. ``DailyCandlesRepository`` is
+  the only writer.
 
 One table per market, not one shared table: the identities differ (KR ``venue``,
 US ``exchange``, crypto ``instrument_id``) and so do the values (US
@@ -81,7 +84,17 @@ TABLE_DDL: tuple[str, ...] = (
         new_value NUMERIC NOT NULL,
         new_source TEXT NOT NULL,
         observed_at TIMESTAMPTZ NOT NULL,
-        batch_id TEXT NOT NULL CHECK (btrim(batch_id) <> '')
+        batch_id TEXT NOT NULL CHECK (btrim(batch_id) <> ''),
+        kind TEXT NOT NULL CHECK (kind IN ('change', 'confirmation')),
+        CONSTRAINT ck_kr_candles_1d_revisions_confirmation CHECK (
+            kind <> 'confirmation' OR (
+            prev_open, prev_high, prev_low, prev_close, prev_volume,
+            prev_value, prev_source
+            ) IS NOT DISTINCT FROM (
+            new_open, new_high, new_low, new_close, new_volume,
+            new_value, new_source
+            )
+        )
     )""",
     """CREATE TABLE IF NOT EXISTS public.us_candles_1d_revisions (
         id BIGSERIAL PRIMARY KEY,
@@ -106,7 +119,17 @@ TABLE_DDL: tuple[str, ...] = (
         new_value NUMERIC NOT NULL,
         new_source TEXT NOT NULL,
         observed_at TIMESTAMPTZ NOT NULL,
-        batch_id TEXT NOT NULL CHECK (btrim(batch_id) <> '')
+        batch_id TEXT NOT NULL CHECK (btrim(batch_id) <> ''),
+        kind TEXT NOT NULL CHECK (kind IN ('change', 'confirmation')),
+        CONSTRAINT ck_us_candles_1d_revisions_confirmation CHECK (
+            kind <> 'confirmation' OR (
+            prev_open, prev_high, prev_low, prev_close, prev_adj_close,
+            prev_volume, prev_value, prev_source
+            ) IS NOT DISTINCT FROM (
+            new_open, new_high, new_low, new_close, new_adj_close,
+            new_volume, new_value, new_source
+            )
+        )
     )""",
     """CREATE TABLE IF NOT EXISTS public.crypto_candles_1d_revisions (
         id BIGSERIAL PRIMARY KEY,
@@ -130,7 +153,17 @@ TABLE_DDL: tuple[str, ...] = (
         new_is_closed BOOLEAN NOT NULL,
         new_source TEXT NOT NULL,
         observed_at TIMESTAMPTZ NOT NULL,
-        batch_id TEXT NOT NULL CHECK (btrim(batch_id) <> '')
+        batch_id TEXT NOT NULL CHECK (btrim(batch_id) <> ''),
+        kind TEXT NOT NULL CHECK (kind IN ('change', 'confirmation')),
+        CONSTRAINT ck_crypto_candles_1d_revisions_confirmation CHECK (
+            kind <> 'confirmation' OR (
+            prev_open, prev_high, prev_low, prev_close, prev_base_volume,
+            prev_quote_volume, prev_is_closed, prev_source
+            ) IS NOT DISTINCT FROM (
+            new_open, new_high, new_low, new_close, new_base_volume,
+            new_quote_volume, new_is_closed, new_source
+            )
+        )
     )""",
     "CREATE INDEX IF NOT EXISTS ix_kr_candles_1d_revisions_bar "
     "ON public.kr_candles_1d_revisions (symbol, time, venue, id)",

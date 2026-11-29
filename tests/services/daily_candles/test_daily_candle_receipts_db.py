@@ -173,7 +173,7 @@ async def test_a_changed_rewrite_appends_the_previous_and_new_values(
     assert (revision["prev_source"], revision["new_source"]) == ("kis", "kis")
     assert revision["prev_ingested_at"] == first["ingested_at"]
     assert revision["observed_at"] == bar["ingested_at"] > first["ingested_at"]
-    assert revision["batch_id"] == "second"
+    assert (revision["batch_id"], revision["kind"]) == ("second", "change")
     assert bar["close"] == Decimal("105.5")
     assert bar["first_received_at"] == first["first_received_at"]
 
@@ -345,6 +345,204 @@ async def test_crypto_keeps_the_closed_rule_and_logs_a_source_change(
     )
     assert revision["prev_is_closed"] is True and revision["new_is_closed"] is True
     assert revision["prev_ingested_at"] == first["ingested_at"]
+
+
+#: When a bar of ``BAR_TIME`` (11-20) can no longer move, per market.
+SETTLED = {
+    MarketKey.KR: datetime(2026, 11, 20, 11, 0, tzinfo=UTC),  # 20:00 KST
+    MarketKey.US: datetime(2026, 11, 20, 21, 0, tzinfo=UTC),
+    MarketKey.CRYPTO: datetime(2026, 11, 21, 0, 0, tzinfo=UTC),
+}
+_ALL_MARKETS = [MarketKey.KR, MarketKey.US, MarketKey.CRYPTO]
+
+
+async def _stored_at(
+    db: AsyncSession, market: MarketKey, written_at: datetime
+) -> tuple[DailyCandleRow, Any, Any]:
+    """A bar as a write at ``written_at`` left it, plus readers of it and its log."""
+    values = {
+        "t": BAR_TIME,
+        "written": written_at,
+        "open": 100,
+        "high": Decimal("110.5"),
+        "low": 99,
+        "close": Decimal("101.25"),
+        "volume": 1000,
+        "value": 101250,
+    }
+    if market == MarketKey.CRYPTO:
+        symbol = _symbol("KRW-Z7095")
+        key = (
+            await db.execute(
+                text(
+                    "INSERT INTO crypto_instruments (venue, product, venue_symbol, "
+                    "base_asset, quote_asset, status) VALUES ('upbit', 'spot', "
+                    ":symbol, :base, 'KRW', 'active') RETURNING id"
+                ),
+                {"symbol": symbol, "base": symbol[4:]},
+            )
+        ).scalar_one()
+        table, where, source = "public.crypto_candles_1d", "instrument_id", "upbit"
+        await db.execute(
+            text(
+                "INSERT INTO public.crypto_candles_1d (instrument_id, time, open, "
+                "high, low, close, base_volume, quote_volume, is_closed, source, "
+                "ingested_at, first_received_at) VALUES (:key, :t, :open, :high, "
+                ":low, :close, :volume, :value, TRUE, 'upbit', :written, :written)"
+            ),
+            {**values, "key": key},
+        )
+    else:
+        symbol = key = _symbol()
+        table, venue_column, venue = CANDLES[market]
+        where, source = "symbol", "kis"
+        await db.execute(
+            text(
+                f"INSERT INTO {table} (time, symbol, {venue_column}, open, high, "
+                "low, close, volume, value, source, ingested_at, first_received_at) "
+                "VALUES (:t, :symbol, :venue, :open, :high, :low, :close, :volume, "
+                ":value, 'kis', :written, :written)"
+            ),
+            {**values, "symbol": symbol, "venue": venue},
+        )
+    await db.commit()
+
+    async def bar() -> Any:
+        result = await db.execute(
+            text(
+                f"SELECT *, xmin::text AS row_version FROM {table} WHERE {where} = :k"
+            ),
+            {"k": key},
+        )
+        return result.mappings().one()
+
+    async def log() -> list[Any]:
+        result = await db.execute(
+            text(f"SELECT * FROM {table}_revisions WHERE {where} = :k ORDER BY id"),
+            {"k": key},
+        )
+        return list(result.mappings().all())
+
+    return _row(symbol, market, source=source), bar, log
+
+
+@pytest.mark.parametrize("market", _ALL_MARKETS)
+async def test_one_confirmation_when_an_equal_value_arrives_after_settle(
+    db: AsyncSession, market: MarketKey
+) -> None:
+    written = SETTLED[market] - timedelta(seconds=1)
+    row, bar, log = await _stored_at(db, market, written)
+    before = await bar()
+    assert await _write(db, [row], market, batch_id="settle") == 1
+    after = await bar()
+    (revision,) = await log()
+    assert (revision["kind"], revision["batch_id"]) == ("confirmation", "settle")
+    names = [name[5:] for name in revision.keys() if name.startswith("prev_")]
+    for name in names:
+        if name != "ingested_at":
+            assert revision[f"new_{name}"] == revision[f"prev_{name}"], name
+            assert after[name] == before[name], name
+    assert revision["prev_ingested_at"] == written
+    assert revision["observed_at"] == after["ingested_at"] >= SETTLED[market]
+    assert after["first_received_at"] == written
+    # once the stored write is past the settle time, equal writes do nothing
+    assert await _write(db, [row], market) == 0
+    assert dict(await bar()) == dict(after)
+    assert len(await log()) == 1
+
+
+@pytest.mark.parametrize("market", _ALL_MARKETS)
+async def test_a_write_stored_at_the_settle_time_is_not_confirmed_again(
+    db: AsyncSession, market: MarketKey
+) -> None:
+    row, bar, log = await _stored_at(db, market, SETTLED[market])
+    before = await bar()
+    assert await _write(db, [row], market) == 0
+    assert dict(await bar()) == dict(before)
+    assert await log() == []
+
+
+@pytest.mark.parametrize("market", [MarketKey.KR, MarketKey.US])
+async def test_an_equal_rewrite_before_the_settle_time_writes_nothing(
+    db: AsyncSession, market: MarketKey
+) -> None:
+    symbol = _symbol()
+    ahead = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+    row = _row(symbol, market, time_utc=ahead + timedelta(days=3))
+    await _write(db, [row], market)
+    (before,) = await _stored(db, symbol, market)
+    assert await _write(db, [row], market) == 0
+    (after,) = await _stored(db, symbol, market)
+    assert dict(after) == dict(before)
+    assert await _revisions(db, symbol, market) == []
+
+
+async def test_a_refused_crypto_change_after_settle_is_not_a_confirmation(
+    db: AsyncSession,
+) -> None:
+    market = MarketKey.CRYPTO
+    row, bar, log = await _stored_at(db, market, SETTLED[market] - timedelta(hours=9))
+    before = await bar()
+    # a different close from the same source: the closed rule keeps the original
+    assert await _write(db, [replace(row, close=102.0)], market) == 0
+    assert dict(await bar()) == dict(before)
+    assert await log() == []
+
+
+async def test_concurrent_equal_writes_leave_exactly_one_confirmation(
+    db: AsyncSession,
+) -> None:
+    row, bar, log = await _stored_at(
+        db, MarketKey.KR, SETTLED[MarketKey.KR] - timedelta(hours=1)
+    )
+    await _concurrent_write(row, row)
+    (revision,) = await log()
+    assert revision["kind"] == "confirmation"
+    assert (await bar())["ingested_at"] == revision["observed_at"]
+
+
+async def test_retro_proves_a_bar_through_its_confirmation(db: AsyncSession) -> None:
+    symbol = f"Z7{uuid.uuid4().hex[:4].upper()}"
+    written = datetime(2026, 11, 20, 3, 0, tzinfo=UTC)  # mid-session
+    await db.execute(
+        text(
+            "INSERT INTO public.kr_candles_1d (time, symbol, venue, open, high, "
+            "low, close, volume, value, source, ingested_at, first_received_at) "
+            "VALUES (:t, :symbol, 'KRX', 100, 110.5, 99, 101.25, 1000, 101250, "
+            "'kis', :written, :written)"
+        ),
+        {"t": BAR_TIME, "symbol": symbol, "written": written},
+    )
+    await db.commit()
+    await _write(db, [_row(symbol)])  # the next sync reads the same value
+    (confirmed,) = await _stored(db, symbol)
+    await _write(db, [_row(symbol, close=103.0)])  # a later revision
+    await db.commit()
+
+    async def at(cutoff: datetime) -> dict[str, Any]:
+        response = await read_retro_symbol_events(
+            db,
+            symbol=symbol,
+            market="kr",
+            known_cutoff=cutoff,
+            from_=BAR_TIME.date(),
+            to=BAR_TIME.date(),
+        )
+        await db.commit()
+        return response
+
+    response = await at(confirmed["ingested_at"])
+    (bar,) = [r for r in response["data"] if r["row_type"] == "bar"]
+    assert Decimal(bar["close_price"]) == Decimal("101.25")
+    assert datetime.fromisoformat(bar["stored_at"]) == confirmed["ingested_at"]
+    early = await at(confirmed["ingested_at"] - timedelta(microseconds=1))
+    assert [r for r in early["data"] if r["row_type"] == "bar"] == []
+    assert early["excluded_unproven"]["bars"] == 1
+    await db.execute(
+        text("DELETE FROM public.kr_candles_1d WHERE symbol = :symbol"),
+        {"symbol": symbol},
+    )
+    await db.commit()
 
 
 async def _concurrent_write(first: DailyCandleRow, second: DailyCandleRow) -> None:
