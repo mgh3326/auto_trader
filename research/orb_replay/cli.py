@@ -16,7 +16,8 @@ import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -29,9 +30,10 @@ from .fetch import (
     MissingCredentials,
     build_client,
     fetch_session_bars,
+    fetch_session_quotes,
     load_credentials,
 )
-from .rules import ET, Bar, replay_symbol
+from .rules import ET, Bar, replay_symbol, session_completeness
 from .sessions import CONFIRMATORY_START, PERIODS, xnys_sessions
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -41,6 +43,14 @@ _SAMPLE_HASH_KEYS = (
     "orb_replay_symbols_sha256",
     "orb_replay_excluded_dates_sha256",
 )
+_SHADOW_HASH_FILES = {
+    "orb_replay_rule_sha256": "rules.py",
+    "orb_replay_daily_capital_sha256": "capital.py",
+    "orb_replay_cli_sha256": "cli.py",
+    "orb_replay_report_sha256": "report.py",
+    "orb_replay_fetch_sha256": "fetch.py",
+    "orb_replay_sessions_code_sha256": "sessions.py",
+}
 
 
 @dataclass(frozen=True)
@@ -65,7 +75,7 @@ def _parser() -> argparse.ArgumentParser:
         prog="python -m research.orb_replay", description=__doc__
     )
     parser.add_argument(
-        "--period", choices=sorted((*PERIODS, "confirmatory")), required=True
+        "--period", choices=sorted((*PERIODS, "confirmatory", "shadow")), required=True
     )
     parser.add_argument(
         "--open-validation",
@@ -76,6 +86,11 @@ def _parser() -> argparse.ArgumentParser:
         "--open-confirmatory",
         action="store_true",
         help="required to open a registered prospective confirmatory look",
+    )
+    parser.add_argument(
+        "--finalize-shadow",
+        action="store_true",
+        help="open the single registered final 40-valid-session shadow result",
     )
     parser.add_argument(
         "--out", type=Path, required=True, help="output directory outside the repo"
@@ -118,6 +133,20 @@ def run(
 ) -> int:
     """Run the replay. ``client_factory``/``environ``/``sleep`` exist so tests inject no network."""
     args = _parser().parse_args(argv)
+    if args.period == "shadow":
+        return _run_shadow(
+            args,
+            environ=environ,
+            client_factory=client_factory,
+            repo_root=repo_root,
+            sleep=sleep,
+            registry_path=registry_path,
+            claim_dir=claim_dir,
+            today=today,
+        )
+    if args.finalize_shadow:
+        print("--finalize-shadow is only valid with --period shadow", file=sys.stderr)
+        return 2
     if args.period == "confirmatory":
         current_date = today or datetime.now(ET).date()
         if current_date < CONFIRMATORY_START:
@@ -356,6 +385,389 @@ def run(
         )
     print(f"wrote {out_dir} ({len(sessions)} sessions, {len(args.symbols)} symbols)")
     return 0
+
+
+def _run_shadow(
+    args: argparse.Namespace,
+    *,
+    environ: Mapping[str, str] | None,
+    client_factory: Callable[[], httpx.Client] | None,
+    repo_root: Path,
+    sleep: Callable[[float], None],
+    registry_path: Path | None,
+    claim_dir: Path | None,
+    today: date | None,
+) -> int:
+    """Collect operational shadow coverage; calculate P&L only on finalization."""
+    current_date = today or datetime.now(ET).date()
+    if current_date < CONFIRMATORY_START:
+        print(
+            f"shadow refuses to read dates before {CONFIRMATORY_START.isoformat()} ET",
+            file=sys.stderr,
+        )
+        return 2
+    if (
+        args.open_validation
+        or args.open_confirmatory
+        or args.test_look
+        or args.exclude_dates
+    ):
+        print(
+            "shadow does not accept validation/confirmatory look options",
+            file=sys.stderr,
+        )
+        return 2
+    if tuple(args.symbols) != tuple(sorted(DEFAULT_SYMBOLS)):
+        print("shadow requires exactly NVDA and QQQ", file=sys.stderr)
+        return 2
+    try:
+        out_dir = report.assert_outside_repo(args.out, repo_root)
+    except ValueError as exc:
+        print(f"refused: {exc}", file=sys.stderr)
+        return 2
+    if out_dir.exists():
+        print(f"refused: output already exists: {out_dir}", file=sys.stderr)
+        return 2
+
+    registered_look: RegisteredLook | None = None
+    if args.finalize_shadow:
+        try:
+            selected_registry = (
+                registry_path or repo_root / "research/experiments/registry.json"
+            )
+            registered_look = _require_shadow_look(
+                selected_registry,
+                repo_root
+                if registry_path is None
+                else selected_registry.resolve().parents[2],
+            )
+        except (OSError, UnicodeError, ValueError, json.JSONDecodeError) as exc:
+            print(f"refused: {exc}", file=sys.stderr)
+            return 2
+        try:
+            _claim_validation_look(registered_look, claim_dir or _default_claim_dir())
+        except (FileExistsError, OSError, ValueError) as exc:
+            print(f"refused: {exc}", file=sys.stderr)
+            return 2
+
+    try:
+        key_id, secret = load_credentials(environ)
+    except MissingCredentials as exc:
+        print(f"refused: {exc}", file=sys.stderr)
+        return 2
+
+    scheduled = xnys_sessions(CONFIRMATORY_START, current_date)
+    if not scheduled:
+        print(
+            "refused: no XNYS sessions have elapsed in the shadow window",
+            file=sys.stderr,
+        )
+        return 2
+    client = client_factory() if client_factory is not None else build_client()
+    bars_by_symbol: dict[str, dict[date, list[Bar]]] = {
+        symbol: {} for symbol in args.symbols
+    }
+    excluded: dict[str, list[dict[str, str]]] = {symbol: [] for symbol in args.symbols}
+    common_sessions: list[date] = []
+    scanned: list[date] = []
+    try:
+        with client:
+            for index, day in enumerate(scheduled):
+                if index and args.request_pause > 0:
+                    sleep(args.request_pause)
+                fetched = fetch_session_bars(
+                    client,
+                    symbols=args.symbols,
+                    session_date=day,
+                    key_id=key_id,
+                    secret=secret,
+                )
+                scanned.append(day)
+                day_complete = True
+                for symbol in args.symbols:
+                    bars = list(fetched.get(symbol, []))
+                    bars_by_symbol[symbol][day] = bars
+                    reason = session_completeness(day, bars)
+                    if reason:
+                        day_complete = False
+                        excluded[symbol].append(
+                            {"session_date": day.isoformat(), "reason": reason}
+                        )
+                if day_complete:
+                    common_sessions.append(day)
+                if len(common_sessions) == 40:
+                    break
+            if args.finalize_shadow and len(common_sessions) == 40:
+                quote_evidence: dict[tuple[str, date, int], dict[str, Any]] = {}
+                for day_index, day in enumerate(common_sessions):
+                    if day_index and args.request_pause > 0:
+                        sleep(args.request_pause)
+                    for symbol in args.symbols:
+                        quote_evidence[(symbol, day, 1)] = {
+                            "quotes": fetch_session_quotes(
+                                client,
+                                symbol=symbol,
+                                session_date=day,
+                                key_id=key_id,
+                                secret=secret,
+                            )
+                        }
+    except FetchError as exc:
+        print(f"fetch failed: {exc}", file=sys.stderr)
+        return 1
+
+    if args.finalize_shadow and len(common_sessions) != 40:
+        print(
+            f"refused: only {len(common_sessions)} common complete sessions are available; need 40",
+            file=sys.stderr,
+        )
+        return 2
+
+    if not args.finalize_shadow:
+        try:
+            report.write_shadow_operations(
+                out_dir,
+                start=CONFIRMATORY_START,
+                through=scanned[-1],
+                scheduled=scanned,
+                common_sessions=common_sessions,
+                excluded=excluded,
+                target_sessions=40,
+            )
+        except (OSError, FileExistsError) as exc:
+            print(
+                f"refused: cannot write shadow operations report: {type(exc).__name__}",
+                file=sys.stderr,
+            )
+            return 2
+        print(
+            f"wrote operational shadow report {out_dir} ({len(common_sessions)}/40 valid sessions)"
+        )
+        return 0
+
+    results = {
+        symbol: replay_symbol(symbol, scanned, bars_by_symbol[symbol])
+        for symbol in args.symbols
+    }
+    daily_capital = daily_capital_metrics(
+        sessions=scanned, results=results, derive_sample_size=False
+    )
+    costs = daily_capital["costs"]
+    primary = next(item for item in costs if item["cost_bp"] == 10)
+    h1, h2 = (
+        primary["bootstrap"]["H1"]["blocks"]["5"],
+        primary["bootstrap"]["H2"]["blocks"]["5"],
+    )
+    n2_absolute = (
+        sum(
+            (
+                outcome.trade.gross_bp - Decimal(10)
+                for outcome in results["QQQ"][2].trades
+            ),
+            Decimal(0),
+        )
+        / 2
+        + sum(
+            (
+                outcome.trade.gross_bp - Decimal(10)
+                for outcome in results["NVDA"][2].trades
+            ),
+            Decimal(0),
+        )
+        / 2
+    )
+    missing_hold = daily_capital["decision"]["hold_for_missing_common_sessions"]
+    if missing_hold:
+        verdict = "redesign"
+    elif h1["upper_97_5_bp_per_day"] < Decimal(2) and h2[
+        "upper_97_5_bp_per_day"
+    ] < Decimal(2):
+        verdict = "discard"
+    elif (
+        h1["lower_97_5_bp_per_day"] > Decimal(2)
+        and h2["lower_97_5_bp_per_day"] > Decimal(2)
+        and n2_absolute >= 0
+    ):
+        verdict = "separate confirmation"
+    else:
+        verdict = "redesign"
+    daily_capital["shadow_verdict"] = {
+        "value": verdict,
+        "decision_rule": "descriptive 5-session block-bootstrap bounds at 10 bp against +2 bp/day; N=2 also requires nonnegative absolute net return",
+        "missing_sessions_hold": missing_hold,
+        "adoption_evidence": False,
+        "reusable_for_later_confirmation": False,
+    }
+    results = _attach_quote_evidence(results, quote_evidence)
+    final = report.build_result(
+        period="shadow",
+        start=CONFIRMATORY_START,
+        end=scanned[-1],
+        sessions=scanned,
+        results=results,
+        daily_capital=daily_capital,
+        shadow_metadata={
+            "valid_sessions": [day.isoformat() for day in common_sessions],
+            "required_valid_sessions": 40,
+            "scheduled_sessions_examined": len(scanned),
+            "excluded_by_symbol": excluded,
+            "first_received_at": "unavailable",
+            "data_latency_ms": "unavailable",
+            "exploration_sessions_mixed": False,
+            "paper_trial_record_separate": True,
+            "adoption_evidence": False,
+            "reusable_for_later_confirmation": False,
+        },
+    )
+    input_manifest = report.build_manifest(
+        sessions=scanned, bars_by_symbol=bars_by_symbol
+    )
+    try:
+        report.write_outputs(out_dir, result=final, manifest=input_manifest)
+    except (OSError, FileExistsError) as exc:
+        print(
+            f"refused: cannot write final shadow report: {type(exc).__name__}",
+            file=sys.stderr,
+        )
+        return 2
+    print(
+        f"wrote final shadow report {out_dir} (40 common complete sessions; verdict={verdict})"
+    )
+    return 0
+
+
+def _attach_quote_evidence(
+    results: Mapping[str, Mapping[int, Any]],
+    quote_evidence: Mapping[tuple[str, date, int], Mapping[str, Any]],
+) -> dict[str, dict[int, Any]]:
+    """Attach first SIP ask/bid quotes after entry/exit times without repricing trades."""
+    updated: dict[str, dict[int, Any]] = {}
+    from dataclasses import replace
+    from datetime import time as datetime_time
+    from decimal import InvalidOperation
+
+    for symbol, by_n in results.items():
+        updated[symbol] = {}
+        for n, result in by_n.items():
+            trades = []
+            for trade in result.trades:
+                raw_quotes = quote_evidence[(symbol, trade.session_date, 1)]["quotes"]
+                parsed = []
+                for raw in raw_quotes:
+                    try:
+                        stamp = datetime.fromisoformat(raw["t"]).astimezone(ET)
+                        ask, bid = Decimal(str(raw["ap"])), Decimal(str(raw["bp"]))
+                    except (KeyError, TypeError, ValueError, InvalidOperation):
+                        continue
+                    if ask > 0 and bid > 0:
+                        parsed.append((stamp, ask, bid))
+                entry_at = datetime.combine(
+                    trade.session_date,
+                    datetime_time.fromisoformat(trade.entry_time),
+                    tzinfo=ET,
+                )
+                exit_at = datetime.combine(
+                    trade.session_date,
+                    datetime_time.fromisoformat(trade.exit_time),
+                    tzinfo=ET,
+                )
+                entry = next(
+                    (
+                        row
+                        for row in parsed
+                        if entry_at <= row[0] <= entry_at + timedelta(seconds=1)
+                    ),
+                    None,
+                )
+                exit_quote = next(
+                    (
+                        row
+                        for row in parsed
+                        if exit_at <= row[0] <= exit_at + timedelta(seconds=1)
+                    ),
+                    None,
+                )
+                evidence = {
+                    "entry": _quote_comparison(entry, trade.entry_price, "ask"),
+                    "exit": _quote_comparison(exit_quote, trade.exit_price, "bid"),
+                    "first_received_at": "unavailable",
+                    "data_latency_ms": "unavailable",
+                    "latency_basis": "Alpaca historical bars do not expose first_received_at; no research DB read was performed",
+                }
+                trades.append(replace(trade, quote_evidence=evidence))
+            updated[symbol][n] = replace(result, trades=tuple(trades))
+    return updated
+
+
+def _quote_comparison(quote: Any, bar_price: Decimal, side: str) -> dict[str, Any]:
+    if quote is None:
+        return {
+            "status": "unavailable",
+            "quote_time_et": "unavailable",
+            "quote_price": None,
+            "bar_assumed_price": format(bar_price, "f"),
+            "side": side,
+        }
+    stamp, ask, bid = quote
+    price = ask if side == "ask" else bid
+    delta = (price / bar_price - 1) * Decimal(10000)
+    return {
+        "status": "available",
+        "quote_time_et": stamp.isoformat(),
+        "quote_price": format(price, "f"),
+        "bar_assumed_price": format(bar_price, "f"),
+        "quote_minus_bar_bp": format(delta, "f"),
+        "side": side,
+    }
+
+
+def _require_shadow_look(registry_path: Path, repo_root: Path) -> RegisteredLook:
+    registry = json.loads(registry_path.read_text(encoding="utf-8"))
+    for hypothesis in registry.get("hypotheses", []):
+        if type(hypothesis) is not dict or hypothesis.get("id") != "HK-7245-ORB":
+            continue
+        manifest_path = (repo_root / hypothesis["manifest"]).resolve()
+        manifest_path.relative_to(repo_root.resolve())
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        canonical = json.dumps(
+            manifest, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+        ).encode("utf-8")
+        manifest_hash = hashlib.sha256(canonical).hexdigest()
+        if (
+            manifest.get("status") != "sealed"
+            or hypothesis.get("manifest_sha256") != manifest_hash
+        ):
+            raise ValueError("shadow requires the exact sealed HK-7245-ORB manifest")
+        period = manifest.get("splits", {}).get("test", {}).get("period", {})
+        if period != {
+            "kind": "valid_session_count",
+            "start": "2026-12-07",
+            "valid_sessions": 40,
+            "validity_rule": "both QQQ and NVDA have complete 09:30..10:00 ET bars",
+        }:
+            raise ValueError("shadow manifest must pin the 40-valid-session window")
+        looks = hypothesis.get("test_looks")
+        if (
+            hypothesis.get("k") != 1
+            or type(looks) is not list
+            or len(looks) != 1
+            or looks[0].get("seq") != 1
+        ):
+            raise ValueError("the single final shadow look is not registered")
+        look = looks[0]
+        _validate_look_report(repo_root, look, manifest_hash, 1)
+        hashes = manifest.get("hashes", {})
+        package_dir = Path(__file__).parent
+        for hash_name, filename in _SHADOW_HASH_FILES.items():
+            actual_hash = hashlib.sha256(
+                (package_dir / filename).read_bytes()
+            ).hexdigest()
+            if hashes.get(hash_name) != actual_hash:
+                raise ValueError(
+                    f"shadow manifest code hash does not match this checkout: {hash_name}"
+                )
+        return RegisteredLook(hypothesis["id"], manifest_hash, 1, {})
+    raise ValueError("HK-7245-ORB is not registered")
 
 
 def _read_excluded_dates(path: Path) -> set[date]:

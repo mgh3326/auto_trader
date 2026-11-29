@@ -45,7 +45,7 @@ No import from `app/`, no database, no scheduler.
 |---|---|---|
 | `tuning` | 2026-06-01 .. 2026-09-30 | 85 |
 | `validation` | 2026-10-01 .. 2026-11-27 | 41 |
-| `confirmatory` | registered prospective period beginning 2026-12-07 ET | sealed manifest |
+| `shadow` | first 40 common-complete XNYS sessions starting 2026-12-07 ET | fixed session count |
 
 `validation` requires `--open-validation` and a positive `--test-look N`. Before
 credentials or market data are read, the CLI checks
@@ -80,14 +80,31 @@ unique sibling directory while preserving the previous result. Marker count
 updates are serialized; a late completion cannot replace a newer attempt's
 status.
 
-`confirmatory` requires `--open-confirmatory`, a positive `--test-look`, and a
-sealed `HK-7245-ORB` manifest. Before 2026-12-07 ET it refuses before reading
-the registry, credentials, or market data. Each look must already be registered
-with the exact rule and sample hashes and can be claimed only once. A second
-look without a new registered `test_looks` entry is refused. The current draft
-has `k=0` and an empty `test_looks`; the design session must run and hash the
-exploration sample, then set the confirmatory end date and detectable effect
-before sealing.
+The `shadow` period is a fixed 40-valid-session operational experiment. Before
+2026-12-07 ET it refuses before credentials or market data. Run without
+`--finalize-shadow` for operational coverage only: complete/missing sessions
+and first-receipt availability; this path does not evaluate
+signals or P&L. The one final result requires `--finalize-shadow`, exactly 40
+common-complete sessions, a sealed manifest and its single registered look.
+That final look is claimed once before fetching. The first 40 common-complete
+sessions are used; missing sessions are listed separately and never filled with
+zero. The 85-session exploration and any later sealed window are never mixed.
+
+The shadow report also compares the first Alpaca SIP ask after the assumed
+entry-bar start and the first SIP bid after 10:00 ET with the bar-assumed prices.
+These quote observations do not reprice the bar replay. `first_received_at` and
+latency are reported as `unavailable` when the research receipt-time source is
+not available to the replay process. Interim checks contain no P&L.
+
+The shadow is neither adoption evidence nor reusable for a later confirmation.
+The terminal verdict is `discard`, `redesign`, or `separate confirmation`.
+Detection target (+7 bp/day) and decision threshold (+2 bp/day after costs) are
+separate. The exploration planner result is informational only: measured H1 SD
+30.6933 bp/day at 10 bp implies 296 independent sessions to detect +7 against
++2; the research note's 283 used SD 30. No block-bootstrap power is recomputed
+unless a long confirmation is designed later. Alpaca Paper trial sessions and
+fills are a separate record and never enter the shadow sample; paper trading
+does not depend on this shadow.
 
 Use `--exclude-dates FILE` with one ISO date per line (blank lines and `#`
 comments are ignored). Matching validation sessions are not fetched or scored;
@@ -112,9 +129,13 @@ uv run python -m research.orb_replay --period validation --open-validation \
   --test-look 1 \
   --out "$HOME/orb-replay-out/validation"
 
-# Confirmatory period (only after the seal starts and a registered look exists)
-uv run python -m research.orb_replay --period confirmatory --open-confirmatory \
-  --test-look 1 --out "$HOME/orb-replay-out/confirmatory"
+# Shadow operational quality (no signals or P&L)
+uv run python -m research.orb_replay --period shadow \
+  --out "$HOME/orb-replay-out/shadow-ops"
+
+# The single registered terminal shadow evaluation, after 40 valid sessions
+uv run python -m research.orb_replay --period shadow --finalize-shadow \
+  --out "$HOME/orb-replay-out/shadow-final"
 
 # Exclude previously seen sessions; keep them marked as exploration.
 uv run python -m research.orb_replay --period validation --open-validation \
@@ -163,11 +184,10 @@ Written to the output directory, deterministic for the same bars:
   and upper bounds. A `tuning` run also records the H1 and paired H2 sample
   standard deviations and computes the 80%-power sample size and prospective
   end date for detectable mean +5 bp/day (3 bp above the +2 bp/day threshold),
-  using the pre-registered one-sided alpha 2.5% formula. Use only this
-  exploration output to size the seal. Decision thresholds and the 5% missing-session hold are in
-  `research/experiments/manifests/hk-7245-orb-h1-h2.json`; the registration is
-  `HK-7245-ORB` in `research/experiments/registry.json` (draft, `k=0`, no looks
-  until the exploration-based sample size is sealed).
+  using the independent-day approximation. The sealed shadow uses the first 40
+  valid sessions and does not estimate block-bootstrap power. See
+  `research/experiments/manifests/hk-7245-orb-h1-h2.json` and `HK-7245-ORB` in
+  `research/experiments/registry.json` for the frozen design and one final look.
 
 Decimal fields are fixed-precision strings. Timestamps appear only in the
 validation marker.

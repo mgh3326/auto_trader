@@ -1,33 +1,39 @@
 {
   "manifest_format": "experiment-manifest/v1",
   "hypothesis_id": "HK-7245-ORB",
-  "version": 1,
-  "title": "ORB H1/H2 daily-capital comparison for QQQ and NVDA",
-  "status": "draft",
-  "question": "On common complete XNYS sessions, does the fixed N=1 ORB rule beat cash by more than 2 bp per day of allocated capital, and does N=2 improve on N=1 by more than 2 bp per day?",
+  "version": 2,
+  "title": "ORB H1/H2 fixed 40-valid-session shadow for QQQ and NVDA",
+  "status": "sealed",
+  "question": "During the fixed 40-common-valid-session shadow, what do the descriptive H1 N=1 versus cash and paired H2 N=2 minus N=1 daily-capital series show at 0/10/25 bp costs? This is not adoption evidence.",
   "markets": [
     "us"
   ],
   "hashes": {
-    "orb_replay_rule_sha256": "35f83c1e13d223aa3fcf2cc535f87c416a0aa445416b44c4af3faa81a40d6952",
+    "orb_replay_rule_sha256": "e09c23e41505fec86e51daaf9022be1e2454bf1db6609ba585f8bededdda8519",
     "orb_replay_daily_capital_sha256": "d5cad4c80c2512c629f439ae7da653fd8367437c0535f96a83300f1593ff1bd4",
-    "orb_replay_cli_sha256": "ab4956fea030e7fafbe4ab24b3d66e8aae3618753ba17d66049112732f68abe3",
-    "orb_replay_report_sha256": "aa800df2bd94eda86c46b25e78ff1f7f3227291bd1afdae8c1f9168b0be10b17",
-    "exploration_window_daily_series_sha256": {
-      "pending": "Run and freeze the complete 2026-06-01..2026-09-30 Alpaca SIP exploration first; hash the common-date H1 and paired H2 daily series and their exclusions before sealing."
-    },
-    "orb_replay_sessions_sha256": "0c88ca1a8c2b70bb166935268b40a311e055bcce0e251a6289837c979ca80277"
+    "orb_replay_cli_sha256": "e6d0bb8baf8adf4fc5cde88f77de4155827a61f958c7aeebd3dd81a4c19520cc",
+    "orb_replay_report_sha256": "09eab87825b49e7836497e12aad3f5d1025cfe76f47ad6bffafd40fb684193e6",
+    "orb_replay_fetch_sha256": "f46a72f47e207c19d91f25d5bbabbccdc6dd613118686434a726bff585ce9daa",
+    "exploration_result_sha256": "8d621e028bf62750e75e62b80641edc9a850c898df5aeefa87d983ae43436880",
+    "exploration_manifest_sha256": "763fa762d5da9394a4c7cbeaefba6a9b467789222b9d655305eb68d304a375d2",
+    "orb_replay_sessions_sha256": "0c88ca1a8c2b70bb166935268b40a311e055bcce0e251a6289837c979ca80277",
+    "orb_replay_sessions_code_sha256": "0c88ca1a8c2b70bb166935268b40a311e055bcce0e251a6289837c979ca80277"
   },
   "features": [
     {
       "name": "ORB N=1 and N=2 signals",
-      "available_at": "Completed Alpaca SIP raw 1-minute bars from 09:30 through 10:00 ET; the fixed rule enters next-bar open and exits at 10:00 open.",
+      "available_at": "Completed Alpaca SIP raw 1-minute bars from 09:30 through 10:00 ET; fixed rule enters next-bar open and exits at 10:00 open.",
       "source": "Alpaca SIP historical bars, data.alpaca.markets."
     },
     {
-      "name": "Daily 50:50 portfolio return and paired difference",
-      "available_at": "After both symbols' 09:30..10:00 ET bars are complete for that XNYS session.",
-      "source": "Pure replay of QQQ and NVDA with fixed 50% weights, no reallocation, and 0/10/25 bp round-trip costs."
+      "name": "First signal and data latency",
+      "available_at": "Signal bar start is known from the bar; first_received_at is reported when available from research.us_candles_1m, otherwise unavailable. This CLI does not read the research database.",
+      "source": "Alpaca SIP historical bars and research.us_candles_1m when separately available."
+    },
+    {
+      "name": "Entry/exit quote comparison",
+      "available_at": "First SIP ask within one second of the assumed entry bar start and first SIP bid within one second of the 10:00 exit; quote values are compared with, but do not replace, bar-assumed prices.",
+      "source": "Alpaca SIP historical quotes at data.alpaca.markets."
     }
   ],
   "labels": [
@@ -46,18 +52,21 @@
     "us": "XNYS"
   },
   "splits": {
-    "scheme": "Exploration: all XNYS sessions 2026-06-01..2026-09-30, already viewed in TradingView and never confirmatory. Diagnostic/implementation check only: 2026-10-01..2026-11-27; the eight hand-computed dates 2026-11-17..20, 2026-11-23..25, and 2026-11-27 remain excluded from any confirmatory claim. Confirmatory: prospective seal begins 2026-12-07 ET after the frozen 2026-11-29 specification and five-session gap 2026-11-30..2026-12-04. No interim looks or period extension.",
+    "scheme": "Exploration: all 85 XNYS sessions 2026-06-01..2026-09-30 are permanently separate. Diagnostic window 2026-10-01..2026-11-27 is never mixed. Shadow: fixed 40 common-valid XNYS sessions beginning 2026-12-07 ET. Interim checks are operational quality only with no P&L.",
     "rules_doc": "docs/research/experiment-split-leakage-rules.md",
     "purge_sessions": 1,
     "gap_sessions": 5,
     "folds": [],
     "test": {
-      "kind": "prospective_seal",
+      "kind": "fixed_valid_sessions",
       "period": {
-        "pending": "Compute and freeze the end date from exploration-only H1 and paired H2 daily standard deviations at the +5 bp/day detectable mean (3 bp above the +2 bp/day threshold), one-sided alpha 2.5%, and 80% power. Record the realized standard deviations, required session count, end date, and detectable effect before sealing."
+        "kind": "valid_session_count",
+        "start": "2026-12-07",
+        "valid_sessions": 40,
+        "validity_rule": "both QQQ and NVDA have complete 09:30..10:00 ET bars"
       },
-      "exposure_audit": "QQQ and NVDA with the fixed ORB rule were explored in TradingView throughout 2026-06-01..2026-09-30. The eight listed November dates were hand-computed. These data are excluded from confirmatory evaluation and from any confirmatory look.",
-      "seal_rule": "Freeze the manifest, code hashes, sample size, and end date before the first confirmatory date is read. Start no earlier than 2026-12-07 ET. A registered test_look is required before fetching; each look is consumed once and no second look exists while k=0 and test_looks is empty."
+      "exposure_audit": "The 85-session 2026-06-01..2026-09-30 SIP exploration was viewed and is permanently excluded. Eight 2026-11 diagnostic dates were hand-computed and are excluded. The shadow sample is neither adoption evidence nor reusable for any later confirmation; no exploration or sealed window is mixed in.",
+      "seal_rule": "Spec frozen 2026-11-29 before the 2026-12-07 ET start. If start moves, write the reason and new start date into this manifest before sealing. Exactly the first 40 common-valid sessions are evaluated once; interim checks never inspect signals or P&L. One registered final look is consumed before data fetch. No extension or reuse."
     }
   },
   "candidate_policies": [
@@ -71,39 +80,45 @@
     }
   ],
   "costs_fills": {
-    "cost_table": "Round-trip costs are 0, 10, and 25 bp per trade. The primary decision cost is 10 bp; a sign flip at 25 bp is reported as cost-sensitive.",
+    "cost_table": "Round-trip costs are 0, 10, and 25 bp per trade. Detection target is +7 bp/day; separate decision threshold is +2 bp/day after costs.",
     "fill_models": [
-      "Fixed replay: next 1-minute bar open entry and 10:00 ET bar open exit. No claim of executable historical fills or measured slippage."
+      "Bar-assumed replay: next 1-minute bar open entry and 10:00 ET bar open exit. Historical SIP entry ask/exit bid are reported as comparisons only; they do not change replay returns."
     ]
   },
   "tuning_budget": {
     "max_configurations": 0,
-    "search": "None. N, symbols, allocation, entry, exit, and cost scenarios are fixed before the confirmatory seal.",
-    "notes": "Only the exploration-window variance is used to set prospective sample size."
+    "search": "None. QQQ/NVDA, 50:50 allocation, N=1/N=2, entry, exit, and costs are fixed.",
+    "notes": "Exploration planner information only: measured H1 daily SD at 10 bp is 30.6933 bp; independent-day approximation for detectable +7 against +2 is 296 sessions. The research doc value 283 used SD 30. Block-bootstrap power is not recomputed for this 40-session shadow; recompute only if a long confirmatory design is later created."
   },
   "seeds": [
     7245
   ],
   "metrics": {
-    "primary": "At 10 bp round-trip cost, the one-sided 97.5% circular moving-block bootstrap lower bound of H1's and H2's common-date daily mean using 5-session blocks; also report 10- and 20-session sensitivities.",
+    "primary": "Descriptive common-date daily-capital H1 (N=1 absolute net versus cash) and paired H2 (same-day N=2 minus N=1) at 0/10/25 bp, with 5-session block-bootstrap intervals and 10/20-session sensitivities. No-signal is 0; incomplete sessions are separately counted and excluded.",
     "secondary": [
-      "0 and 25 bp cost series and 25 bp sign flip",
-      "Daily H2 decomposition and N=2 absolute net return",
-      "Common-complete date count, excluded dates by symbol and reason, and hold flag above 5% missing common sessions"
+      "First signal time and data latency: bar start vs first_received_at where available, else unavailable",
+      "Entry and exit Alpaca SIP quote vs bar-assumed price at decision time",
+      "H2 decomposition: both-trade entry delay and N=1-only avoided trades/saved cost",
+      "Operational completeness and missing-session counts",
+      "Planner information only: detectable +7 bp/day requires 296 independent sessions at measured SD 30.6933 bp; no shadow power claim"
     ],
     "family": [
-      "H1: N=1 versus cash, one-sided alpha 2.5%",
-      "H2: N=2 minus N=1 paired daily return, one-sided alpha 2.5%"
+      "H1: N=1 versus cash, descriptive one-sided alpha 2.5% interval",
+      "H2: N=2 minus N=1 paired daily return, descriptive one-sided alpha 2.5% interval"
     ],
     "alpha": "0.025",
     "delta_min": "2 bp/day"
   },
   "stopping_rules": [
-    "For H1 and H2, pass only if the one-sided 97.5% lower bound exceeds +2 bp/day; below target if the corresponding upper bound is below +2 bp/day; otherwise inconclusive.",
-    "Never adopt N=2 on H2 alone when N=2 absolute net return is negative.",
-    "Report a 25 bp sign flip as cost-sensitive.",
-    "Hold if more than 5% of scheduled sessions are missing from the common complete sample.",
-    "No intermediate confirmatory looks and no end-date extension."
+    "This is a research-only shadow: no orders are sent.",
+    "Collect exactly the first 40 XNYS sessions with complete QQQ and NVDA 09:30..10:00 ET bars from 2026-12-07; no-signal is 0 and incomplete sessions remain separate, never zero-filled.",
+    "Interim checks are operational quality only: completeness, missing sessions, and first-signal data-latency availability; no signal scoring or P&L look.",
+    "Terminal verdict vocabulary is exactly discard, redesign, or separate confirmation. The sample is neither adoption evidence nor reusable for later confirmation.",
+    "The 85 exploration sessions and any later sealed window are never mixed with the shadow sample.",
+    "At 10 bp, detection target is +7 bp/day and decision threshold is +2 bp/day after costs; report both separately.",
+    "Do not recompute block-bootstrap power for this shadow. Planner information only is 296 independent sessions at SD 30.6933 for detectable +7; 283 in the research doc used SD 30.",
+    "Alpaca Paper trial sessions and fills are a separate record and never enter the shadow sample; paper trading is not gated on this shadow.",
+    "If the registered start date must move, record the reason and new date in this manifest before sealing."
   ],
   "cumulative_k": {
     "prior_k": 0,

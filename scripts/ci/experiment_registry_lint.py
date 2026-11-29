@@ -62,7 +62,7 @@ MARKETS = frozenset({"kr", "us", "crypto"})
 HYPOTHESIS_STATUSES = frozenset({"draft", "sealed", "running", "closed", "retired"})
 MANIFEST_STATUSES = frozenset({"draft", "sealed"})
 CALENDARS = frozenset({"XKRX", "XNYS", "24/7"})
-TEST_KINDS = frozenset({"sealed_period", "prospective_seal"})
+TEST_KINDS = frozenset({"sealed_period", "prospective_seal", "fixed_valid_sessions"})
 SOURCE_KINDS = frozenset({"hash_chained_ledger", "json_timestamps"})
 
 REGISTRY_KEYS = frozenset({"schema_version", "hypotheses"})
@@ -446,11 +446,14 @@ def _validate_splits(value: Any, where: str, errors: Errors) -> None:
         errors.add(where, f"gap_sessions must be an integer >= {MIN_GAP_SESSIONS}")
     folds = value.get("folds")
     test = value.get("test")
-    prospective = isinstance(test, dict) and test.get("kind") == "prospective_seal"
+    prospective = isinstance(test, dict) and test.get("kind") in {
+        "prospective_seal",
+        "fixed_valid_sessions",
+    }
     if not isinstance(folds, list):
         errors.add(where, "folds must be a list")
     elif not folds and not prospective:
-        errors.add(where, "folds may be empty only with a prospective_seal test")
+        errors.add(where, "folds may be empty only with a prospective test")
     else:
         for i, fold in enumerate(folds):
             w = f"{where}.folds[{i}]"
@@ -467,9 +470,19 @@ def _validate_splits(value: Any, where: str, errors: Errors) -> None:
         if not _member(test.get("kind"), TEST_KINDS):
             errors.add(f"{where}.test", f"kind must be one of {sorted(TEST_KINDS)}")
         period = test.get("period")
-        if not (_date_range(period) or _is_pending(period)):
+        valid_session_window = (
+            isinstance(period, dict)
+            and set(period) == {"kind", "start", "valid_sessions", "validity_rule"}
+            and period.get("kind") == "valid_session_count"
+            and _is_date(period.get("start"))
+            and _is_int(period.get("valid_sessions"))
+            and period.get("valid_sessions", 0) > 0
+            and _is_str(period.get("validity_rule"))
+        )
+        if not (_date_range(period) or valid_session_window or _is_pending(period)):
             errors.add(
-                f"{where}.test", "period must be a date range or a pending object"
+                f"{where}.test",
+                "period must be a date range, fixed valid-session window, or pending object",
             )
         for k in ("exposure_audit", "seal_rule"):
             if not (_is_str(test.get(k)) or _is_pending(test.get(k))):

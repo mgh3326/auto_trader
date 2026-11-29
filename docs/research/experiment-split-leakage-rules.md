@@ -104,7 +104,12 @@ test:
 4. **Prospective seal**: when no untouched historical period exists, freeze
    the model and manifest, record the freeze time, and evaluate only on
    decisions made after the freeze. The window length and end date are fixed
-   at the freeze and are never extended (ROB-1411 §10, ROB-1301 Q6).
+   at the freeze and are never extended (ROB-1411 §10, ROB-1301 Q6). A shadow
+   window may instead be fixed by a start date, valid-session count, and
+   deterministic validity rule. Its collection process may inspect
+   operational completeness only until the count is met; missing sessions are
+   reported separately, never zero-filled. Register one terminal metric look
+   before collection and do not reuse its sample for later confirmation.
 5. Interim results of a forward epoch are not a test look and are not
    reported as metrics; the report says `INTERIM — no verdict`.
 

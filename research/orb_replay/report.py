@@ -99,15 +99,21 @@ def build_manifest(
 
 
 def _trade_dict(trade: Any) -> dict[str, Any]:
-    return {
+    value = {
         "session_date": trade.session_date.isoformat(),
         "signal_time_et": trade.signal_time,
+        "signal_bar_start_et": trade.signal_time,
+        "first_received_at": "unavailable",
+        "data_latency_ms": "unavailable",
         "entry_time_et": trade.entry_time,
         "entry_price": _exact(trade.entry_price),
         "exit_time_et": trade.exit_time,
         "exit_price": _exact(trade.exit_price),
         "gross_bp": _dec(trade.gross_bp),
     }
+    if trade.quote_evidence is not None:
+        value["quote_evidence"] = _json_value(trade.quote_evidence)
+    return value
 
 
 def _symbol_dict(result: SymbolRuleResult) -> dict[str, Any]:
@@ -159,6 +165,7 @@ def build_result(
     results: Mapping[str, Mapping[int, SymbolRuleResult]],
     exploration_sessions: Sequence[date] = (),
     daily_capital: Mapping[str, Any] | None = None,
+    shadow_metadata: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Per symbol and N results, ordered by symbol then N. No timestamps."""
     rows = []
@@ -179,6 +186,8 @@ def build_result(
     }
     if daily_capital is not None:
         result["daily_capital"] = _json_value(daily_capital)
+    if shadow_metadata is not None:
+        result["shadow"] = _json_value(shadow_metadata)
     return result
 
 
@@ -195,6 +204,23 @@ def render_markdown(result: Mapping[str, Any]) -> str:
         "- costs: round-trip bp subtracted per trade",
         "",
     ]
+    shadow = result.get("shadow")
+    if isinstance(shadow, Mapping):
+        lines += [
+            "## Fixed 40-session shadow",
+            "",
+            f"- common complete sessions: {len(shadow['valid_sessions'])} / {shadow['required_valid_sessions']}",
+            f"- scheduled sessions examined: {shadow['scheduled_sessions_examined']}",
+            f"- first_received_at: {shadow['first_received_at']}; data latency: {shadow['data_latency_ms']}",
+            "- Alpaca Paper trial sessions and fills are a separate record and never enter this shadow sample.",
+            "- The 85-session exploration and any sealed window are never mixed with this sample.",
+            "- This sample is neither adoption evidence nor reusable for a later confirmation.",
+            "- Interim checks contain operational quality only and no P&L.",
+            "",
+        ]
+        verdict = result.get("daily_capital", {}).get("shadow_verdict")
+        if isinstance(verdict, Mapping):
+            lines += [f"- terminal verdict: **{verdict['value']}**", ""]
     exploration_sessions = result.get("exploration_sessions", [])
     if exploration_sessions:
         lines += [
@@ -231,6 +257,15 @@ def render_markdown(result: Mapping[str, Any]) -> str:
                 f"| {trade['entry_price']} | {trade['exit_time_et']} | {trade['exit_price']} "
                 f"| {trade['gross_bp']} |"
             )
+            quote = trade.get("quote_evidence")
+            if isinstance(quote, Mapping):
+                lines.append(
+                    f"  - SIP quote comparison: entry ask {quote['entry']['quote_price']} "
+                    f"vs bar {quote['entry']['bar_assumed_price']} at {quote['entry']['quote_time_et']}; "
+                    f"exit bid {quote['exit']['quote_price']} vs bar {quote['exit']['bar_assumed_price']} "
+                    f"at {quote['exit']['quote_time_et']}; first_received_at={quote['first_received_at']}, "
+                    f"latency_ms={quote['data_latency_ms']}"
+                )
         if row["incomplete"]:
             lines += ["", "Incomplete (unscored) days:", ""]
             lines += [
@@ -323,6 +358,48 @@ def render_markdown(result: Mapping[str, Any]) -> str:
             )
         lines.append("")
     return "\n".join(lines)
+
+
+def write_shadow_operations(
+    out_dir: Path,
+    *,
+    start: date,
+    through: date,
+    scheduled: Sequence[date],
+    common_sessions: Sequence[date],
+    excluded: Mapping[str, Sequence[Mapping[str, str]]],
+    target_sessions: int,
+) -> None:
+    """Write interim operational coverage only, without signal or P&L fields."""
+    out_dir.mkdir(parents=True, exist_ok=False)
+    payload = {
+        "schema": "orb-replay-shadow-operations/v1",
+        "period": {"start": start.isoformat(), "through": through.isoformat()},
+        "scheduled_sessions_examined": len(scheduled),
+        "required_common_complete_sessions": target_sessions,
+        "common_complete_sessions": [day.isoformat() for day in common_sessions],
+        "common_complete_count": len(common_sessions),
+        "excluded_by_symbol": {
+            symbol: list(rows) for symbol, rows in sorted(excluded.items())
+        },
+        "first_received_at": "unavailable",
+        "data_latency_ms": "unavailable",
+        "pnl_evaluated": False,
+    }
+    (out_dir / "operations.json").write_text(
+        json.dumps(payload, sort_keys=True, indent=2) + "\n", encoding="utf-8"
+    )
+    (out_dir / "report.md").write_text(
+        "# ORB shadow operational quality\n\n"
+        f"- period: {start.isoformat()}..{through.isoformat()} ET\n"
+        f"- common complete sessions: {len(common_sessions)} / {target_sessions}\n"
+        f"- scheduled sessions examined: {len(scheduled)}\n"
+        "- first_received_at: unavailable; data latency: unavailable\n"
+        "- no signals or P&L were evaluated in this interim check.\n"
+        "- the 85-session exploration and any sealed window remain separate.\n"
+        "- Alpaca Paper trial sessions and fills are a separate record and never enter this shadow sample.\n",
+        encoding="utf-8",
+    )
 
 
 def write_outputs(

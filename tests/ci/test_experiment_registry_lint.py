@@ -64,6 +64,15 @@ def test_copied_registry_passes(repo: Path) -> None:
     assert lint.run(repo) == []
 
 
+def test_fixed_valid_session_shadow_window_is_registered(repo: Path) -> None:
+    registry = _registry(repo)
+    hypothesis = _hyp(registry, "HK-7245-ORB")
+    manifest = json.loads((repo / hypothesis["manifest"]).read_text())
+    assert manifest["splits"]["test"]["kind"] == "fixed_valid_sessions"
+    assert manifest["splits"]["test"]["period"]["valid_sessions"] == 40
+    assert lint.run(repo) == []
+
+
 def test_report_citing_unregistered_hash_fails(repo: Path) -> None:
     _write_report(repo, "research/some_study/REPORT.md", sha="ab" * 32)
     problems = lint.run(repo)

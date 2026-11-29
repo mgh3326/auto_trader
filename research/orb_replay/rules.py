@@ -76,6 +76,7 @@ class Trade:
     exit_time: str  # always 10:00 ET
     exit_price: Decimal
     gross_bp: Decimal
+    quote_evidence: Mapping[str, object] | None = None
 
 
 @dataclass(frozen=True)
@@ -137,6 +138,11 @@ def _incomplete_reason(by_minute: Mapping[int, list[Bar]]) -> str | None:
         if any(price <= 0 for price in prices) or bar.high < bar.low:
             return INCOMPLETE_INVALID_PRICE
     return None
+
+
+def session_completeness(session_date: date, bars: Sequence[Bar]) -> str | None:
+    """Return the operational completeness reason without evaluating signals."""
+    return _incomplete_reason(_index_window(session_date, bars))
 
 
 def _fmt_minute(minute: int) -> str:

@@ -23,6 +23,7 @@ from .rules import ET, Bar
 
 ALLOWED_HOST = "data.alpaca.markets"
 BARS_URL = f"https://{ALLOWED_HOST}/v2/stocks/bars"
+QUOTES_URL = f"https://{ALLOWED_HOST}/v2/stocks/quotes"
 KEY_ENV = "ALPACA_DATA_API_KEY_ID"
 SECRET_ENV = "ALPACA_DATA_API_SECRET_KEY"
 REQUEST_TIMEOUT_SECONDS = 30.0
@@ -204,6 +205,82 @@ def fetch_session_bars(
         symbol: sorted(bars, key=lambda bar: bar.start)
         for symbol, bars in collected.items()
     }
+
+
+def fetch_session_quotes(
+    client: httpx.Client,
+    *,
+    symbol: str,
+    session_date: date,
+    key_id: str,
+    secret: str,
+) -> list[dict[str, Any]]:
+    """Fetch read-only historical SIP quotes for the ORB decision window."""
+    start = datetime(
+        session_date.year, session_date.month, session_date.day, 9, 35, tzinfo=ET
+    )
+    end = datetime(
+        session_date.year, session_date.month, session_date.day, 10, 0, 1, tzinfo=ET
+    )
+    params: dict[str, str] = {
+        "symbols": symbol,
+        "start": start.astimezone(_UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "end": end.astimezone(_UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "feed": "sip",
+        "sort": "asc",
+        "limit": "10000",
+    }
+    headers = {
+        "APCA-API-KEY-ID": key_id,
+        "APCA-API-SECRET-KEY": secret,
+        "Accept": "application/json",
+    }
+    assert_allowed_url(httpx.URL(QUOTES_URL))
+    collected: list[dict[str, Any]] = []
+    seen_tokens: set[str] = set()
+    page_token: str | None = None
+    for _ in range(MAX_PAGES_PER_SESSION):
+        request_params = dict(params)
+        if page_token is not None:
+            request_params["page_token"] = page_token
+        try:
+            response = client.get(
+                QUOTES_URL,
+                params=request_params,
+                headers=headers,
+                follow_redirects=False,
+                timeout=REQUEST_TIMEOUT_SECONDS,
+            )
+        except httpx.HTTPError as exc:
+            raise FetchError(
+                f"alpaca quote request failed: {type(exc).__name__}"
+            ) from exc
+        if response.status_code != 200:
+            raise FetchError(
+                f"alpaca quotes request failed: HTTP {response.status_code} "
+                f"for session {session_date.isoformat()}"
+            )
+        payload = _decode(response.text)
+        quotes_obj = payload.get("quotes") or {}
+        if not isinstance(quotes_obj, dict):
+            raise FetchError("alpaca response quotes field is not an object")
+        rows = quotes_obj.get(symbol, [])
+        if not isinstance(rows, list):
+            raise FetchError("alpaca response symbol quotes are not a list")
+        for row in rows:
+            if not isinstance(row, dict) or not isinstance(row.get("t"), str):
+                raise FetchError("alpaca response quote is malformed")
+            collected.append(row)
+        next_token = payload.get("next_page_token")
+        if not next_token:
+            break
+        if not isinstance(next_token, str) or next_token in seen_tokens:
+            raise FetchError("alpaca quote pagination token repeated or malformed")
+        seen_tokens.add(next_token)
+        page_token = next_token
+    else:
+        raise FetchError("alpaca quote pagination exceeded the page limit")
+    return collected
 
 
 def build_client() -> httpx.Client:

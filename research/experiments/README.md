@@ -84,12 +84,16 @@ Registered on 2026-11-01, all with `k = 0` and draft manifests:
 `H-entry-price` (support-ladder limit price from `touch_5` and `xret_20|touch`),
 `H-admit` (admit or skip from 10/50/90 quantiles of the t+1 open → t+5 close return).
 
-`HK-7245-ORB` is a draft prospective registration for the paired H1/H2 daily
-capital comparison on QQQ and NVDA. It keeps `k = 0` and `test_looks = []` until
-the design session runs the already-viewed exploration window, freezes the
-daily-series hashes, and sets the confirmatory end date from the exploration
-variance. The manifest records the 2026-12-07 ET seal start, +2 bp/day target,
-per-hypothesis one-sided alpha 2.5%, bootstrap seed, costs, and stopping rules.
+`HK-7245-ORB` is a sealed fixed 40-valid-session shadow for paired H1/H2 daily
+capital comparison on QQQ and NVDA, starting 2026-12-07 ET. It has one
+registered terminal look; interim operational-quality checks do not inspect
+signals or P&L. The shadow is neither adoption evidence nor reusable for later
+confirmation, and the 85-session exploration is never mixed with it. Alpaca
+Paper trial sessions and fills are a separate record and never enter the shadow
+sample. The exploration planner result (+7 detectable against +2 at measured
+H1 SD 30.6933 bp/day: 296 independent sessions) is information only; no
+block-bootstrap power is recomputed unless a long confirmation is later
+designed.
 
 ## Heartbeat
 

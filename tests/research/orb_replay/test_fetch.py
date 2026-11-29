@@ -17,6 +17,7 @@ from research.orb_replay.fetch import (
     MissingCredentials,
     assert_allowed_url,
     fetch_session_bars,
+    fetch_session_quotes,
     load_credentials,
     parse_bar,
     session_window_utc,
@@ -210,3 +211,44 @@ def test_session_with_no_bars_returns_empty_lists_for_each_symbol() -> None:
     result = _fetch(handler, symbols=("NVDA", "QQQ"))
 
     assert result == {"NVDA": [], "QQQ": []}
+
+
+def test_historical_quotes_use_sip_without_redirects() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        params = parse_qs(urlsplit(str(request.url)).query)
+        assert request.url.host == ALLOWED_HOST
+        assert params["feed"] == ["sip"]
+        assert params["symbols"] == ["NVDA"]
+        assert params["start"] == ["2026-06-01T13:35:00Z"]
+        assert params["end"] == ["2026-06-01T14:00:01Z"]
+        assert request.headers["APCA-API-KEY-ID"] == KEY
+        return httpx.Response(
+            200,
+            json={
+                "quotes": {
+                    "NVDA": [
+                        {
+                            "t": "2026-06-01T13:36:00.100Z",
+                            "ap": 101.1,
+                            "bp": 100.9,
+                        }
+                    ]
+                },
+                "next_page_token": None,
+            },
+        )
+
+    with _client(handler) as client:
+        quotes = fetch_session_quotes(
+            client,
+            symbol="NVDA",
+            session_date=DAY,
+            key_id=KEY,
+            secret=SECRET,
+        )
+
+    assert len(seen) == 1
+    assert quotes[0]["ap"] == Decimal("101.1")

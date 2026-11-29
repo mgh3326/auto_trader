@@ -13,6 +13,7 @@ from typing import Any
 import httpx
 import pytest
 
+from research.orb_replay import cli as cli_module
 from research.orb_replay import report
 from research.orb_replay.cli import (
     DEFAULT_SYMBOLS,
@@ -421,7 +422,9 @@ def test_outside_repo_check_refuses_the_repo_and_anything_inside_it(
 def test_unregistered_validation_look_refuses_before_network(
     tmp_path: Path, capsys
 ) -> None:
-    registry = tmp_path / "registry.json"
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    registry = repo / "registry.json"
     registry.write_text('{"hypotheses": []}', encoding="utf-8")
     code = run(
         [
@@ -858,3 +861,79 @@ def test_confirmatory_refuses_unregistered_second_look_before_credentials(
 
     assert result == 2
     assert "no registered experiment matches" in capsys.readouterr().err
+
+
+def test_shadow_refuses_before_start_without_credentials_or_network(
+    tmp_path: Path,
+) -> None:
+    result = run(
+        ["--period", "shadow", "--out", str(tmp_path / "shadow")],
+        today=date(2026, 12, 6),
+        repo_root=REPO_ROOT,
+        environ={},
+        client_factory=_no_client,
+    )
+
+    assert result == 2
+    assert not (tmp_path / "shadow").exists()
+
+
+def test_shadow_rejects_finalization_without_registered_look_before_credentials(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    registry = repo / "registry.json"
+    registry.write_text(json.dumps({"hypotheses": []}), encoding="utf-8")
+    result = run(
+        [
+            "--period",
+            "shadow",
+            "--finalize-shadow",
+            "--out",
+            str(tmp_path / "shadow"),
+        ],
+        today=date(2026, 12, 7),
+        repo_root=repo,
+        registry_path=registry,
+        environ={},
+        client_factory=_no_client,
+    )
+
+    assert result == 2
+    assert "HK-7245-ORB is not registered" in capsys.readouterr().err
+
+
+def test_shadow_interim_writes_operations_only_without_replaying_signals(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path.endswith("/v2/stocks/bars")
+        return httpx.Response(200, json={"bars": {}, "next_page_token": None})
+
+    def reject_replay(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("interim shadow must not evaluate signals or P&L")
+
+    monkeypatch.setattr(cli_module, "replay_symbol", reject_replay)
+    out = tmp_path / "shadow-ops"
+    result = run(
+        ["--period", "shadow", "--request-pause", "0", "--out", str(out)],
+        today=date(2026, 12, 7),
+        environ=ENV,
+        client_factory=_factory(handler),
+        sleep=_no_sleep,
+    )
+
+    assert result == 0
+    payload = json.loads((out / "operations.json").read_text(encoding="utf-8"))
+    assert payload["pnl_evaluated"] is False
+    assert "daily_capital" not in payload
+
+
+def test_registered_shadow_look_pins_the_manifest_and_all_replay_code_hashes() -> None:
+    registered = cli_module._require_shadow_look(
+        REPO_ROOT / "research/experiments/registry.json", REPO_ROOT
+    )
+
+    assert registered.hypothesis_id == "HK-7245-ORB"
+    assert registered.test_look == 1
