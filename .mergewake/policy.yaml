@@ -95,6 +95,9 @@ review_gate:
 # The operator explicitly requires the complete Kiwoom client/order tree below.
 deploy_approval:
   - paths:
+      - 'app/services/brokers/binance/usdm_live_pilot/**'
+      - 'scripts/binance_usdm_live_pilot.py'
+      - 'deploy/dagu/binance-usdm-live-pilot.yaml'
       # Desk requires the Kiwoom client/order tree, including future live support.
       # No Kiwoom modules are excluded from this approval boundary.
       - 'app/services/brokers/kiwoom/**'

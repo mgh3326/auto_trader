@@ -1,0 +1,71 @@
+"""Postgres claim and evidence writes for the isolated live pilot."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
+
+
+class Journal:
+    def __init__(self, connection: AsyncConnection, fingerprint: str) -> None:
+        self.connection = connection
+        self.fingerprint = fingerprint
+
+    async def events(self) -> dict[str, dict]:
+        result = await self.connection.execute(
+            text(
+                "SELECT event_key, details FROM review.binance_usdm_pilot_events "
+                "WHERE fingerprint = :account"
+            ),
+            {"account": self.fingerprint},
+        )
+        return dict(result.tuples().all())
+
+    async def append(self, key: str, kind: str, details: dict) -> bool:
+        result = await self.connection.execute(
+            text(
+                "INSERT INTO review.binance_usdm_pilot_events "
+                "(fingerprint, event_key, kind, details) "
+                "VALUES (:account, :key, :kind, CAST(:details AS jsonb)) "
+                "ON CONFLICT DO NOTHING RETURNING event_key"
+            ),
+            {
+                "account": self.fingerprint,
+                "key": key,
+                "kind": kind,
+                "details": json.dumps(details),
+            },
+        )
+        inserted = result.scalar_one_or_none() is not None
+        await self.connection.commit()
+        return inserted
+
+    async def check(self) -> None:
+        if self.connection.invalidated:
+            raise RuntimeError("journal_lease_lost")
+        await self.connection.execute(text("SELECT 1"))
+        await self.connection.commit()
+
+
+@asynccontextmanager
+async def open_journal(database_url: str, fingerprint: str) -> AsyncIterator[Journal]:
+    from sqlalchemy.pool import NullPool
+
+    engine = create_async_engine(database_url, poolclass=NullPool, hide_parameters=True)
+    try:
+        async with engine.connect() as connection:
+            acquired = await connection.scalar(
+                text(
+                    "SELECT pg_try_advisory_lock(hashtextextended('binance-usdm-live-pilot', 0))"
+                )
+            )
+            if not acquired:
+                raise RuntimeError("journal_busy")
+            await connection.commit()
+            yield Journal(connection, fingerprint)
+    finally:
+        await engine.dispose()

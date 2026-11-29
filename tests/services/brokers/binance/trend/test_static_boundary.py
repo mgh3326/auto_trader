@@ -163,9 +163,10 @@ def test_only_the_executor_names_an_order_submission() -> None:
     assert len(calls) == 2
 
 
-def test_only_the_trend_scripts_import_the_package() -> None:
+def test_only_approved_operator_scripts_import_the_package() -> None:
     """No app module, task or scheduler reaches the trend package; only the
-    operator CLI, watcher and truth-gate scripts do (CT-5a)."""
+    operator CLI, watcher and truth-gate scripts do (CT-5a). The P4 live
+    pilot may share only pure strategy, sizing and constants."""
     offenders: list[str] = []
     for base in ("app", "scripts", "research"):
         for path in (ROOT / base).rglob("*.py"):
@@ -174,6 +175,12 @@ def test_only_the_trend_scripts_import_the_package() -> None:
             if base == "scripts" and path.name.startswith("binance_trend"):
                 continue
             for module, _ in _imports(path):
+                if path == ROOT / "scripts/binance_usdm_live_pilot.py" and any(
+                    module == f"{PACKAGE_MODULE}.{leaf}"
+                    or module.startswith(f"{PACKAGE_MODULE}.{leaf}.")
+                    for leaf in ("constants", "sizing", "strategy")
+                ):
+                    continue
                 if module.startswith(PACKAGE_MODULE):
                     offenders.append(f"{path.relative_to(ROOT)} imports {module}")
     assert not offenders

@@ -372,7 +372,7 @@ due 에피소드별 증거 실패는 다른 청산을 막지 않고, 프로세�
 
 ### TREND-TSMOM-v1 Futures Demo 추세추종 패키지 — 상태 코어·실행기·CLI (hk 4702 CT-3, hk 4719 CT-4, hk 4753 CT-5a)
 
-H5와 같은 형태의 별도 어댑터(`app/services/brokers/binance/trend/`)다. 설계 `docs/design/3796-crypto-trend-demo.md` §3.2·§4, 운영자 답 `decision/2026-11-15/at-3796-3797-design-answers`. CT-3(hk 4702)은 상태·상수 코어, CT-4(hk 4719)는 `TrendStrategy`와 **전송 경로가 있는 executor**다(아래 "실행기" 항목). 부분 체결 진입의 managed holding은 hk 4752가 **직렬화** 모델로 완성했다(아래 "부분 체결 진입 관리"). CT-5a(hk 4753)는 수동 CLI·알림·heartbeat·truth gate다(아래 "CLI·kill switch·알림 (CT-5a)"). manifest seal·registry 전이는 CT-5b이며 아직 없다. 패키지 밖에서 이 패키지를 import 하는 코드는 없다(`tests/services/brokers/binance/trend/test_static_boundary.py`).
+H5와 같은 형태의 별도 어댑터(`app/services/brokers/binance/trend/`)다. 설계 `docs/design/3796-crypto-trend-demo.md` §3.2·§4, 운영자 답 `decision/2026-11-15/at-3796-3797-design-answers`. CT-3(hk 4702)은 상태·상수 코어, CT-4(hk 4719)는 `TrendStrategy`와 **전송 경로가 있는 executor**다(아래 "실행기" 항목). 부분 체결 진입의 managed holding은 hk 4752가 **직렬화** 모델로 완성했다(아래 "부분 체결 진입 관리"). CT-5a(hk 4753)는 수동 CLI·알림·heartbeat·truth gate다(아래 "CLI·kill switch·알림 (CT-5a)"). manifest seal·registry 전이는 CT-5b이며 아직 없다. 운영 스크립트 외부에서는 이 패키지를 import 하지 않는다. P4 라이브 CLI는 순수 전략·사이징·상수만 공유한다(`tests/services/brokers/binance/trend/test_static_boundary.py`).
 
 - **identity·상수**: `IDENTITY = "TREND-TSMOM-v1"`. `constants.LOCKED_LIMITS`가 유니버스 `{BTCUSDT, ETHUSDT, SOLUSDT, XRPUSDT}`, leg notional 상한 60 USDT, 동시 포지션 4, gross 240 USDT, UTC일당 연속 hard-stop 2, UTC주당 conflict 3, 요구 레버리지 1x를 정한다(ROB-993 `LOCKED_LIMITS` 관용구). CLI·env·설정으로 바꾸는 경로가 없고 `assert_limits_locked`가 서비스 생성 시점에 DB·네트워크 이전에 거부한다. 레버리지·margin mode는 readback으로 요구만 하며 이 패키지는 설정을 바꾸지 않는다. ROB-993/H5/ROB-1474의 상수·allowlist·게이트는 건드리지 않는다.
 - **상태 테이블**: `review.binance_trend_signals`·`review.binance_trend_intents`(마이그레이션 `20261114_hk4702_trend_state`, 추가형, 모델 `app/models/binance_trend.py`). correlation id는 `binance-trend:<sha256 24hex>`(`keys.py`). conflict 기록은 신호 상태 `conflict_blocked`(자체 사전 차단)·`conflict_rejected`(브로커 거부)와 `conflict_at`·`conflict_detail`(<=200자)에 심볼과 시각으로 남는다.
@@ -1414,3 +1414,28 @@ retro/v1 `retro_scoreboard` 읽기(hk 3817): `app/services/account_value/retro_s
 조회 입력이며 `--symbol` 지정 시 `--price`가 필수다. 주문을 만들지 않는다. 출력은 계좌를 마스킹하고 금액·수량을 정확한
 10진 문자열로 표시한다. 누락·판독 실패·조회 실패는 `null`과 사유로 표시한다.
 모의 계좌 실조회는 배포 뒤 운영자가 수행한다.
+
+### Binance USD-M TREND-TSMOM live pilot P4 (hk 7393)
+
+`python -m scripts.binance_usdm_live_pilot {readiness,run-once,manage-only,status,kill} --confirm`
+is a manual invocation. The gate requires the exact process environment value
+`BINANCE_USDM_LIVE_PILOT_ENABLED=true`. The account must pass the USD-M account
+read, futures API key permission, one-way position mode, and isolated 1x for
+BTCUSDT, ETHUSDT, SOLUSDT and XRPUSDT. Set the expected SHA-256 of the USD-M
+account alias in `BINANCE_USDM_LIVE_PILOT_ACCOUNT_FINGERPRINT`. The read-only
+readiness command also requires positive available USDT. Credentials come
+from process settings. The Dagu copy is unregistered.
+
+A MARKET entry uses a fresh executable quote, with the request started no more
+than two seconds before send. Its lot-floored quantity times that quote must
+be at most 60/1.02 USDT. Query-order evidence supplies executed notional. An
+entry above 63 USDT is flagged in the journal and status and halts entries
+for that invocation. UTC-day net realized income includes trading P&L, fees,
+and funding. At or below -50 USDT the runner refuses entry. Four positions
+are allowed at most. Entry authority ends at 2027-01-01 00:00 UTC. Exits use
+reduce-only, including management after expiry.
+
+Postgres serializes invocations and commits an append-only claim under the
+client order ID before any POST. An unresolved claim is never resent. An
+account exposure mismatch blocks sends. The kill command latches entry off
+for the fingerprint, while the management path can still submit exits.
