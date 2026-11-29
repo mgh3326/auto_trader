@@ -360,6 +360,21 @@
           "report_sha256": "293a7c9d688f73a382ac00743af2b2451beba4801fd3640721a133e0f4e018d6"
         }
       ]
+    },
+    {
+      "id": "HK-6024",
+      "title": "Upbit recorded orderbook replay: taker vs passive limit (join touch, inside one tick, wait then cross) by order size",
+      "tracker": "hk 6024",
+      "markets": [
+        "crypto"
+      ],
+      "status": "sealed",
+      "registered_at": "2026-11-29",
+      "manifest": "research/experiments/manifests/hk-6024-upbit-book-replay.json",
+      "manifest_sha256": "dbbb174a04ec2bf639adde64febabf553670a68c684143887cf5c95ca5f4796f",
+      "previous_manifest_sha256": [],
+      "k": 0,
+      "test_looks": []
     }
   ]
 }

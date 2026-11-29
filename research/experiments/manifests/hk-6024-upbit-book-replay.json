@@ -1,0 +1,149 @@
+{
+  "calendar": {
+    "crypto": "24/7"
+  },
+  "candidate_policies": [
+    {
+      "description": "control: limit at the opposite best price at tau, sweeps the arrival frame; remainder rests at that limit",
+      "id": "taker_now"
+    },
+    {
+      "description": "limit at the own-side best price at tau, rests until tau + 15 min",
+      "id": "join_touch"
+    },
+    {
+      "description": "own-side best plus one tick toward the opposite side when the spread is wider than one tick, else join_touch's price",
+      "id": "inside_tick"
+    },
+    {
+      "description": "join_touch for 60 s, then the remainder at the opposite best price of the book at tau + 60 s (or the next frame)",
+      "id": "wait_then_cross"
+    }
+  ],
+  "costs_fills": {
+    "cost_table": "PREREG.md section 4 (fee assumed equal for maker and taker, cancels in the paired difference)",
+    "fill_models": [
+      "taker: the arrival frame's displayed opposite levels within the limit, at each level's price (execsim rule 2)",
+      "through: a recorded trade strictly through a resting limit fills it by that trade's size at the limit (execsim through)",
+      "queue: trades at the limit initiated by the opposite side first drain the displayed size that was ahead at arrival (cancellations ahead ignored), then fill; unknown queue (beyond 15 levels) gets no queue fill",
+      "never a fill: a touch of the limit, a same-side-initiated trade at the limit, anything inside a gap or at or after expiry"
+    ]
+  },
+  "cumulative_k": {
+    "prior_k": 0,
+    "source": "registry"
+  },
+  "features": [
+    {
+      "available_at": "last orderbook frame received at or before the decision time tau, no older than 2 s and not inside a gap",
+      "name": "decision book: best bid, best ask, mid and displayed 15-level depth",
+      "source": "fillwire Upbit public websocket recorder (received_at)"
+    },
+    {
+      "available_at": "first frame received at or after tau + 1 s; trades after arrival",
+      "name": "arrival frame depth and later trades (fills only, never a decision input)",
+      "source": "same recorder"
+    }
+  ],
+  "hashes": {
+    "code_commit": "base db2335aee (hk 7348); the frozen files above are pinned by sha256, the merge commit is recorded in the first report",
+    "cost_table": "PREREG.md section 4: fee 0.05% per side assumed equal for maker and taker; IS completes every unfilled quantity, so the fee cancels in every difference",
+    "dataset_manifest": "per-run input_manifest.json (file, bytes, sha256 of each fillwire recorder file read); recordings live on the pi under /var/lib/fillwire-rec/recordings/upbit and are not in git",
+    "evaluation_contract": "research/upbit_book_replay/PREREG.md sections 4-6",
+    "execsim_parity": "tests/fixtures/upbit_book_replay/execsim.golden.jsonl = fillwire cmd/execsim -venue upbit at 8359ec894a95845fbde3a3a4227d846aa00597ff on a synthetic recording",
+    "frozen_PREREG_md_sha256": "b9dc3f92b3a2b34ea8dff3831c34affb6a733ed92c3d148f5620a96a114de67a",
+    "frozen_metrics_py_sha256": "c93b22c5a1f0467b5bdbbeab9e4a798d007832186b6ee0436b2c7ca79bbba4e3",
+    "frozen_records_py_sha256": "b3ea8471682d7b10c1d9ba22c9aabb313b86715f4433d420ec22b058d44e38f4",
+    "frozen_replay_py_sha256": "a1b595f359991ee871a50928d48c949a89806e0b55428474c7b77f6cecd8dad1",
+    "frozen_ticks_py_sha256": "9c7afd01af3bc3ac02f4b72a42ad18d3113a0e19975c5ff7a43695fa211c866d",
+    "policy": "none: no trading_policy.yaml key is read or written",
+    "preregistration_text": "research/upbit_book_replay/PREREG.md"
+  },
+  "hypothesis_id": "HK-6024",
+  "labels": [
+    {
+      "definition": "s x [sum of fills before tau+5min of (price - mid0) x qty + unfilled qty x (far touch at tau+5min - mid0)] / (Q x mid0) x 10,000; primary label",
+      "horizon_sessions": 1,
+      "name": "is_bp_300"
+    },
+    {
+      "definition": "the same at 1 and 15 minutes",
+      "horizon_sessions": 1,
+      "name": "is_bp_60, is_bp_900"
+    },
+    {
+      "definition": "PREREG.md section 4",
+      "horizon_sessions": 1,
+      "name": "fill_rate, improve_mid_bp, improve_far_bp, markout_bp_60/300/900"
+    }
+  ],
+  "manifest_format": "experiment-manifest/v1",
+  "markets": [
+    "crypto"
+  ],
+  "metrics": {
+    "alpha": "0.05",
+    "delta_min": "0",
+    "family": [
+      "HK-6024: 12 comparisons (4 primary markets x 3 candidates) at 1,000,000 KRW and 5 minutes, Bonferroni 12. Everything else is descriptive."
+    ],
+    "primary": "Per primary market (KRW-BTC, KRW-ETH, KRW-SOL, KRW-XRP) and candidate (join_touch, inside_tick, wait_then_cross): mean paired difference IS_bp_300(candidate) - IS_bp_300(taker_now) at 1,000,000 KRW, buy and sell pooled, in the test window. UTC-hour cluster bootstrap (10,000 draws, seed 6024) at level 1 - 0.05/12. PASSIVE_CHEAPER if the upper bound < 0, TAKER_CHEAPER if the lower bound > 0, else INCONCLUSIVE; INSUFFICIENT_SAMPLE below 500 pairs or 7 days with at least half the grid's decisions valid.",
+    "secondary": [
+      "IS at 1 and 15 minutes",
+      "sizes 100,000 and 5,000,000 KRW",
+      "fill rate and full-fill rate",
+      "price improvement vs mid and vs the opposite best",
+      "non-fill cost",
+      "post-fill markout (adverse selection) at 1, 5, 15 minutes",
+      "share of fills by source (taker, through, queue)",
+      "touched-but-unfilled rate",
+      "inside_tick fallback rate",
+      "KRW-USDT (no execsim parity)",
+      "buy and sell separately"
+    ]
+  },
+  "question": "BTC·ETH·SOL·XRP 원화 마켓에서 1,000,000 KRW 주문의 5분 실행 비용(미체결분 완료 비용 포함)이 지금 테이커로 치는 것보다 최우선 대기·스프레드 안쪽 한 틱·60초 대기 후 전환에서 낮은가(전향 시험 2026-11-30~12-13)?",
+  "seeds": [
+    6024
+  ],
+  "splits": {
+    "folds": [
+      {
+        "train": [
+          "2026-11-16",
+          "2026-11-16"
+        ],
+        "validate": [
+          "2026-11-17",
+          "2026-11-23"
+        ]
+      }
+    ],
+    "gap_sessions": 6,
+    "purge_sessions": 1,
+    "rules_doc": "docs/research/experiment-split-leakage-rules.md",
+    "scheme": "Fixed UTC dates by decision time. 2026-11-16 (recorder start, partial day) is read only for book state. Exploration 2026-11-17..2026-11-23 is descriptive (no configuration is selected: one fixed configuration per strategy). Gap 2026-11-24..2026-11-29 is not read for results. Test 2026-11-30..2026-12-13 is a prospective seal opened once after 2026-12-15T01:00Z.",
+    "test": {
+      "exposure_audit": "The test days had not happened when this manifest was registered (2026-11-29). No experiment, report or tuning run has read the fillwire Upbit recordings for an execution-cost question; hk 6036 and hk 6035 use 15-minute candles, not these files.",
+      "kind": "prospective_seal",
+      "period": [
+        "2026-11-30",
+        "2026-12-13"
+      ],
+      "seal_rule": "cli test refuses before 2026-12-15T01:00Z, refuses when a frozen file differs from the frozen_*_sha256 pins, refuses a second run into the same output (test_look.done), and needs --confirm-test-look after the look is appended to the registry with k incremented. A failed look is not reopened for this hypothesis."
+    }
+  },
+  "status": "sealed",
+  "stopping_rules": [
+    "The test window is opened once; the windows, constants and rules are not changed after it is opened.",
+    "If exploration shows a primary market with fewer than 7 covered days or unreadable recordings, the market stays in the family and is reported INSUFFICIENT_SAMPLE unless a new manifest version is registered before the test opens.",
+    "A recording that cannot be decoded (a line that is not a record) stops the replay for that market; it is reported as an error, never as zero fills."
+  ],
+  "title": "Upbit 녹화 호가 재생: 테이커 vs 최우선 대기 vs 스프레드 안쪽 vs 대기 후 전환 — 크기별 실행 비용",
+  "tuning_budget": {
+    "max_configurations": 4,
+    "notes": "decision step 5 min, arrival delay 1 s, decide staleness 2 s, wait 60 s, order life 15 min, mark staleness 60 s, sizes 100k/1M/5M KRW are fixed constants in replay.py",
+    "search": "none: the four strategies are fixed before any data is read; exploration selects nothing"
+  },
+  "version": 1
+}
