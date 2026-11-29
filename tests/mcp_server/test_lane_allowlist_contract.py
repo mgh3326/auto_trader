@@ -45,7 +45,7 @@ LANE_COUNTS = {
     "orch-live": 54,
     "orch-mock": 10,
     "shadow-crypto": 1,
-    "us": 69,
+    "us": 71,
     "watch-alert-relay": 53,
 }
 LANE_SHA256 = {
@@ -56,7 +56,7 @@ LANE_SHA256 = {
     "orch-live": "7ed64733f151151a62acdb2bb73ec2dbc9ee29416826b69383e4b87de9e6e268",
     "orch-mock": "e942cf3f43f184fb6c5893e53582ad027d2e9abd50a19126d6e52c1fd905cd36",
     "shadow-crypto": "ca565c27d6d8bfb34386f1fa0bc3457afa194961c9a1797d1d1c94e59195500a",
-    "us": "e999db6563e2e5a7fb9e7bc2bf71d2c9bb67e968b80f410ceaac837b8f9c9734",
+    "us": "ef74222ab04969d3b240e53a3df0cbc7a84889805a5700cc13c129fb94fc4045",
     "watch-alert-relay": "498771db46fccff866639e6991e57779418b51d36f11091595398ae0c02dd2eb",
 }
 
@@ -72,7 +72,7 @@ AUDITED_ROWS_SHA256 = {
     "orch-live": "9fa243f3443a135c9c9d3626328c6376a0f34ade1303032e73b78b45fbf2d2cf",
     "orch-mock": "6f5072d656d6aa671f80268c91423fcfa5140194c8dbd8ecc56f8706eeb3fd83",
     "shadow-crypto": "7c87e18cf88915f4e64bdcccc72af68625cee7c7a8054a1e51b467fc4fa81337",
-    "us": "722eec171c91bf816dcb61b0746a0d53154df41932f76f6f58c4bd529c8eab87",
+    "us": "aa2c0de4d2d345e28387b415a5df81616895bb2e6946b16fac0b673d7f6e3b7f",
     "watch-alert-relay": "9bb160230a0b330024d4b1a41fbae8853d50b2e9319b6e15d35b7f231517d1e4",
 }
 

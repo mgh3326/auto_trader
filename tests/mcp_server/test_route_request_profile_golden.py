@@ -147,6 +147,10 @@ def _undo_1040(
 
 _3717_TOOL = "kis_live_get_daily_orders"
 _6664_TOOLS = {"get_kr_flow_signals", "get_kr_investor_rankings"}
+# hk 7203: DEFAULT-only anonymous US peers and option-IV reads, advisory on the
+# DEFAULT route like the hk 6664 KR reads.
+_7203_TOOLS = {"get_us_option_iv", "get_us_peers"}
+_DEFAULT_ONLY_READ_TOOLS = _6664_TOOLS | _7203_TOOLS
 
 
 def _undo_3717(
@@ -179,10 +183,10 @@ def _undo_6664(
     for profile, cases in responses.items():
         undone[profile] = {}
         for case, response in cases.items():
-            if _6664_TOOLS & set(response.get("allowed_tools", [])):
+            if _DEFAULT_ONLY_READ_TOOLS & set(response.get("allowed_tools", [])):
                 response = copy.deepcopy(response)
                 response["allowed_tools"] = sorted(
-                    set(response["allowed_tools"]) - _6664_TOOLS
+                    set(response["allowed_tools"]) - _DEFAULT_ONLY_READ_TOOLS
                 )
             undone[profile][case] = response
     return undone
@@ -217,10 +221,10 @@ def test_route_request_is_byte_identical_to_main(
         for case, response in cases.items():
             allowed = set(response.get("allowed_tools", []))
             if profile == "default":
-                kr_tools_seen_on_default.update(allowed & _6664_TOOLS)
+                kr_tools_seen_on_default.update(allowed & _DEFAULT_ONLY_READ_TOOLS)
             else:
-                assert not allowed & _6664_TOOLS, (profile, case)
-    assert _6664_TOOLS <= kr_tools_seen_on_default
+                assert not allowed & _DEFAULT_ONLY_READ_TOOLS, (profile, case)
+    assert _DEFAULT_ONLY_READ_TOOLS <= kr_tools_seen_on_default
     undone = _undo_6664(undone)
     # hk 1040: no kr/us route on any profile still blocks the tool, and at
     # least one moved; with the move undone every byte (crypto included) must

@@ -37,9 +37,9 @@ def _record(category: str, state: str) -> FlagRecord:
         reason_code="6045" if state == "designated" else None,
         effective_date=None,
         source=v.SOURCE_NAVER_INTRADAY,
-        observed_at=datetime.now(
-            UTC
-        ),  # fresh: the gate expires flags older than 96 hours
+        # Relative to now: the filter treats flags older than FLAG_MAX_AGE (96 h) as
+        # unknown, so a fixed date becomes a time bomb.
+        observed_at=datetime.now(UTC),
     )
 
 
