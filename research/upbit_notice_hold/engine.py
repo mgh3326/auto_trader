@@ -108,13 +108,8 @@ def classify_notice_state(
         obs = _utc(observed)
         if obs > decision or decision - obs > timedelta(minutes=30):
             return "unknown", None, None
-        if state in MARKET_ALERT_RISK or state.startswith("caution:"):
-            alert_kind = "caution" if state.startswith("caution:") else state
-            return (
-                "active_notice",
-                f"market_event_{alert_kind}",
-                f"market_event:{state}",
-            )
+        # A point observation cannot establish complete collection coverage.
+        # Its risk label is usable only inside a declared complete interval.
         return "not_collected", None, None
 
     known_by_identity: dict[tuple[str, str, str], Notice] = {}

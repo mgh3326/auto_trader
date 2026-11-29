@@ -177,8 +177,20 @@ def test_before_collector_start_is_not_yet_collected_and_stale_snapshot_is_unkno
             market_event_state="warning",
             market_event_observed_at=ts(5),
         )[0]
-        == "active_notice"
+        == "not_collected"
     )
+
+
+def test_fresh_market_event_risk_state_is_usable_inside_complete_coverage():
+    assert classify_notice_state(
+        symbol="AAA",
+        decision_at=ts(5),
+        collector_start_at=ts(1),
+        notices=[],
+        market_event_state="warning",
+        market_event_observed_at=ts(5),
+        coverage_windows=[CoverageWindow(ts(1), ts(6))],
+    ) == ("active_notice", "market_event_warning", "market_event:warning")
 
 
 def test_evaluation_separates_avoided_losses_missed_gains_and_unknown_rows():
