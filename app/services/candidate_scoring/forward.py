@@ -51,7 +51,11 @@ def _metrics(
 ) -> dict[str, Any]:
     columns: dict[str, dict[str, Fraction]] = {"composite": {}}
     for row in rows:
-        score = row.get("buy_strength") or row.get("reduce_basis")
+        score = (
+            row.get("buy_strength")
+            or row.get("reduce_basis")
+            or row.get("short_strength")
+        )
         if score is not None:
             columns["composite"][row["symbol"]] = Fraction(score)
         for name, factor in row["factors"].items():
@@ -79,9 +83,13 @@ async def evaluate_run(
         raise ValueError("evaluation as_of must be timezone-aware and after the cutoff")
     horizons = run["horizons"]
     dates = closing_dates(market, cutoff, max(horizons))
+    # Directional boards only. Funding order is not a forward-return bet, and
+    # a futures short earns the price fall, so it is scored like a reduction.
+    boards = {"buy": "buy", "sell": "sell", "futures_short": "sell"}
     ranked = {
-        side: [row for row in run[side] if row["rank"] is not None]
-        for side in ("buy", "sell")
+        board: [row for row in run[board] if row["rank"] is not None]
+        for board in boards
+        if isinstance(run.get(board), list)
     }
     symbols = {row["symbol"] for rows in ranked.values() for row in rows}
     bars = await daily_bars(
@@ -106,8 +114,7 @@ async def evaluate_run(
             and _comparable(market, series[dates[0]], series[dates[horizon]])
         }
         results = {}
-        for side in ("buy", "sell"):
-            side_rows = ranked[side]
+        for board, side_rows in ranked.items():
             side_symbols = {row["symbol"] for row in side_rows}
             returns = net_returns(
                 {
@@ -115,15 +122,15 @@ async def evaluate_run(
                     for symbol, pair in prices.items()
                     if symbol in side_symbols
                 },
-                side,
+                boards[board],
                 Decimal(run["cost_bps"]),
             )
-            results[side] = {
+            results[board] = {
                 "net_forward_returns": {
                     symbol: str(value) for symbol, value in returns.items()
                 },
                 "missing_symbols": sorted(side_symbols - returns.keys()),
-                "metrics": _metrics(run[side], returns),
+                "metrics": _metrics(run[board], returns),
             }
         evaluation[str(horizon)] = results
     return {"run_id": run["run_id"], "as_of": as_of.isoformat(), "horizons": evaluation}

@@ -68,7 +68,10 @@ async def test_run_round_trip_and_append_only(db_session):
             cutoff,
             {"buy": candidates, "sell": candidates},
             policy,
-            {"holdings": "snapshot_available"},
+            {
+                "holdings": "snapshot_available",
+                "holdings_oldest_observed_at": observed.isoformat(),
+            },
         )
         run = await read_run(db_session, "us", run_id)
         assert run is not None
@@ -86,7 +89,13 @@ async def test_run_round_trip_and_append_only(db_session):
         page = await read_run_page(db_session, "us", limit=1, offset=0)
         (summary,) = page["runs"]
         assert summary["run_id"] == run_id
-        assert summary["board_counts"] == {"buy": 2, "sell": 2}
+        assert summary["board_counts"] == {
+            "buy": 2,
+            "sell": 2,
+            "cash_raising": 0,
+            "futures_close": 0,
+            "futures_short": 0,
+        }
         assert page["next_offset"] is None
         top = top_candidates(run, 1)
         assert top["buy"][0]["symbol"] == "B"

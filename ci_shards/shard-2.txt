@@ -241,6 +241,7 @@ tests/services/brokers/toss/test_smoke_script.py
 tests/services/brokers/toss/test_token_issuance_gatewayd.py
 tests/services/buy_gate_ab_shadow/test_evaluate.py
 tests/services/buy_gate_ab_shadow/test_v2_server_guards.py
+tests/services/candidate_scoring/test_boards.py
 tests/services/candidate_scoring/test_early_detection.py
 tests/services/candidate_scoring/test_early_detection_db.py
 tests/services/candidate_scoring/test_ranking.py

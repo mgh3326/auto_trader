@@ -1,14 +1,21 @@
-version = "v3"
+version = "v4"
 
 # Observed applicable factors / (applicable factors + pending news).
 minimum_rank_readiness = "0.5"
+# Older holdings snapshots hold the reduce and cash-raising boards unranked.
 holdings_stale_after_days = 7
 
+# Entry boards (buy, Binance futures_short) require these factors.
 [required_buy_factors]
 kr = ["rsi", "momentum", "turnover", "volatility", "distance_to_support"]
 us = ["rsi", "momentum", "turnover", "volatility", "distance_to_support"]
 upbit = ["rsi", "momentum", "turnover", "volatility", "distance_to_support"]
 binance = ["rsi", "momentum", "turnover", "volatility", "distance_to_support"]
+
+# Parking holdings rank only as funding for ranked buys: this factor orders
+# them, highest first. They never appear on the buy or reduce boards.
+[cash_raising]
+order_factor = "turnover"
 
 [horizons]
 kr = [1, 5, 20]
