@@ -88,6 +88,161 @@ class TestDomesticOrdersTransientRetry:
             )
 
     @pytest.mark.asyncio
+    async def test_continuation_sydb0050_restarts_from_empty_cursor(
+        self, _mock_domestic_orders, monkeypatch
+    ):
+        instance, parent = _mock_domestic_orders
+        monkeypatch.setattr(
+            "app.services.brokers.kis.domestic_orders.asyncio.sleep", AsyncMock()
+        )
+        first_page_before_restart = {
+            "rt_cd": "0",
+            "output1": [{"odno": "stale", "pdno": "005930"}],
+            "ctx_area_fk100": "FK_OLD",
+            "ctx_area_nk100": "NK_OLD",
+        }
+        first_page_after_restart = {
+            "rt_cd": "0",
+            "output1": [{"odno": "001", "pdno": "005930"}],
+            "ctx_area_fk100": "FK_NEW",
+            "ctx_area_nk100": "NK_NEW",
+        }
+        continuation_error = {
+            "rt_cd": "1",
+            "msg_cd": "SYDB0050",
+            "msg1": "조회이후에 자료가 변경되었습니다.(다시 조회하세요)",
+        }
+        final_page = {
+            "rt_cd": "0",
+            "output1": [{"odno": "002", "pdno": "000660"}],
+            "ctx_area_fk100": "",
+            "ctx_area_nk100": "",
+        }
+        parent._request_with_rate_limit = AsyncMock(
+            side_effect=[
+                first_page_before_restart,
+                continuation_error,
+                first_page_after_restart,
+                final_page,
+            ]
+        )
+
+        result = await instance.inquire_daily_order_domestic(
+            start_date="20260317", end_date="20260317", inter_page_delay=0
+        )
+
+        assert result == [
+            {"odno": "001", "pdno": "005930"},
+            {"odno": "002", "pdno": "000660"},
+        ]
+        assert parent._request_with_rate_limit.call_count == 4
+        calls = parent._request_with_rate_limit.call_args_list
+        assert calls[0].kwargs["params"]["CTX_AREA_FK100"] == ""
+        assert calls[1].kwargs["params"]["CTX_AREA_NK100"] == "NK_OLD"
+        assert calls[2].kwargs["params"]["CTX_AREA_FK100"] == ""
+        assert calls[2].kwargs["params"]["CTX_AREA_NK100"] == ""
+        assert calls[2].kwargs["headers"]["tr_cont"] == ""
+
+    @pytest.mark.asyncio
+    async def test_require_complete_continuation_sydb0050_restarts_from_page_one(
+        self, _mock_domestic_orders, monkeypatch
+    ):
+        instance, parent = _mock_domestic_orders
+        monkeypatch.setattr(
+            "app.services.brokers.kis.domestic_orders.asyncio.sleep", AsyncMock()
+        )
+        parent._request_with_rate_limit_with_headers = AsyncMock(
+            side_effect=[
+                (
+                    {
+                        "rt_cd": "0",
+                        "output1": [{"odno": "stale", "pdno": "005930"}],
+                        "ctx_area_fk100": "FK_OLD",
+                        "ctx_area_nk100": "NK_OLD",
+                    },
+                    {"tr_cont": "M"},
+                ),
+                (
+                    {
+                        "rt_cd": "1",
+                        "msg_cd": "SYDB0050",
+                        "msg1": "조회이후에 자료가 변경되었습니다.(다시 조회하세요)",
+                    },
+                    {"tr_cont": "M"},
+                ),
+                (
+                    {
+                        "rt_cd": "0",
+                        "output1": [{"odno": "001", "pdno": "005930"}],
+                        "ctx_area_fk100": "FK_NEW",
+                        "ctx_area_nk100": "NK_NEW",
+                    },
+                    {"tr_cont": "M"},
+                ),
+                (
+                    {
+                        "rt_cd": "0",
+                        "output1": [{"odno": "002", "pdno": "000660"}],
+                        "ctx_area_fk100": "",
+                        "ctx_area_nk100": "",
+                    },
+                    {"tr_cont": "D"},
+                ),
+            ]
+        )
+
+        result = await instance.inquire_daily_order_domestic(
+            start_date="20260317",
+            end_date="20260317",
+            inter_page_delay=0,
+            require_complete=True,
+        )
+
+        assert result == [
+            {"odno": "001", "pdno": "005930"},
+            {"odno": "002", "pdno": "000660"},
+        ]
+        calls = parent._request_with_rate_limit_with_headers.call_args_list
+        assert len(calls) == 4
+        assert calls[2].kwargs["params"]["CTX_AREA_FK100"] == ""
+        assert calls[2].kwargs["params"]["CTX_AREA_NK100"] == ""
+        assert calls[2].kwargs["headers"]["tr_cont"] == ""
+
+    @pytest.mark.asyncio
+    async def test_repeated_continuation_sydb0050_fails_incomplete(
+        self, _mock_domestic_orders, monkeypatch
+    ):
+        instance, parent = _mock_domestic_orders
+        monkeypatch.setattr(
+            "app.services.brokers.kis.domestic_orders.asyncio.sleep", AsyncMock()
+        )
+        responses = []
+        for index in range(4):
+            responses.extend(
+                [
+                    {
+                        "rt_cd": "0",
+                        "output1": [{"odno": f"{index}", "pdno": "005930"}],
+                        "ctx_area_fk100": f"FK{index}",
+                        "ctx_area_nk100": f"NK{index}",
+                    },
+                    {
+                        "rt_cd": "1",
+                        "msg_cd": "SYDB0050",
+                        "msg1": "조회이후에 자료가 변경되었습니다.(다시 조회하세요)",
+                    },
+                ]
+            )
+        parent._request_with_rate_limit = AsyncMock(side_effect=responses)
+
+        with pytest.raises(RuntimeError, match="incomplete.*SYDB0050"):
+            await instance.inquire_daily_order_domestic(
+                start_date="20260317", end_date="20260317", inter_page_delay=0
+            )
+
+        assert parent._request_with_rate_limit.call_count == 8
+
+    @pytest.mark.asyncio
     async def test_non_retryable_error_raises_immediately(self, _mock_domestic_orders):
         instance, parent = _mock_domestic_orders
 
@@ -234,10 +389,11 @@ async def test_p2_submit_uses_explicit_nxt_without_token_repost(monkeypatch):
     parent._request_with_rate_limit = AsyncMock(side_effect=fake_post)
     with patch(_NXT_ELIGIBLE_PATH, new=AsyncMock(return_value=True)):
         with pilot_dispatch(
-            PilotDispatch("005930", "buy", 70000, claim, account_ref=ref), confirm=True
+            PilotDispatch("005930", "buy", 1_500_000, claim, account_ref=ref),
+            confirm=True,
         ):
             with pytest.raises(RuntimeError, match="submit rejected or unresolved"):
-                await instance.order_korea_stock("005930", "buy", 1, 70000)
+                await instance.order_korea_stock("005930", "buy", 1, 1_500_000)
     parent._request_with_rate_limit.assert_awaited_once()
     parent._token_manager.clear_token.assert_not_awaited()
     claim.assert_awaited_once()
@@ -312,11 +468,18 @@ async def test_p2_cancel_uses_bound_original_order_and_does_not_repost(monkeypat
         return _token_error("EGW00123")
 
     parent._request_with_rate_limit = AsyncMock(side_effect=fake_post)
-    dispatch = PilotDispatch("005930", "buy", 70000, claim, "0000000001", "99999", ref)
+    dispatch = PilotDispatch(
+        "005930", "buy", 1_500_000, claim, "0000000001", "99999", ref
+    )
     with pilot_dispatch(dispatch, confirm=True):
         with pytest.raises(RuntimeError, match="cancel rejected or unresolved"):
             await instance.cancel_korea_order(
-                "0000000001", "005930", 1, 70000, "buy", krx_fwdg_ord_orgno="99999"
+                "0000000001",
+                "005930",
+                1,
+                1_500_000,
+                "buy",
+                krx_fwdg_ord_orgno="99999",
             )
     parent._request_with_rate_limit.assert_awaited_once()
     parent._token_manager.clear_token.assert_not_awaited()

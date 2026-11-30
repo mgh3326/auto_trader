@@ -221,6 +221,7 @@ tests/services/brokers/binance/spot_demo_streams/test_static_guard.py
 tests/services/brokers/binance/test_ws_client.py
 tests/services/brokers/binance/test_ws_reconnect.py
 tests/services/brokers/bithumb/test_live_pilot.py
+tests/services/brokers/bithumb/test_readonly.py
 tests/services/brokers/kis/test_flow_signals.py
 tests/services/brokers/kis/test_market_data_throttle_retry.py
 tests/services/brokers/kiwoom/test_mock_reconcile_confirmation_rows.py
@@ -420,6 +421,7 @@ tests/services/test_research_run_service.py
 tests/services/test_single_share_exit_snapshot_service.py
 tests/services/test_snapshot_cli_guards.py
 tests/services/test_snapshot_fill_rate.py
+tests/services/test_strategy_registry_db.py
 tests/services/test_symbol_news_service.py
 tests/services/test_symbol_news_store.py
 tests/services/test_three_market_shadow_parity.py

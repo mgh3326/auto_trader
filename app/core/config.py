@@ -706,6 +706,10 @@ class Settings(BaseSettings):
     upbit_access_key: str
     upbit_secret_key: str
 
+    # Bithumb research collectors use optional read-only credentials.
+    bithumb_api_key: SecretStr = SecretStr("")
+    bithumb_api_secret: SecretStr = SecretStr("")
+
     # Finnhub API (optional - for news and fundamentals)
     finnhub_api_key: str | None = None
 
@@ -1125,6 +1129,9 @@ class Settings(BaseSettings):
     RESEARCH_MINUTES_INGEST_TOKEN: str = ""
     RESEARCH_MINUTES_INGEST_TOKEN_HEADER: str = "X-Research-Minutes-Ingest-Token"
 
+    STRATEGY_REGISTRY_READ_ENABLED: bool = False
+    STRATEGY_REGISTRY_READ_TOKEN: str = ""
+
     # TradingView webhook ingest uses an in-body token because TradingView
     # alert webhooks cannot configure arbitrary authentication headers.
     TRADINGVIEW_ALERT_INGEST_ENABLED: str = "false"
@@ -1137,6 +1144,7 @@ class Settings(BaseSettings):
 
     @field_validator(
         "RESEARCH_MINUTES_INGEST_ENABLED",
+        "STRATEGY_REGISTRY_READ_ENABLED",
         "BENZINGA_PRO_INGEST_ENABLED",
         "SESSION_MINUTES_BENZINGA_PRO_MOVERS_ENABLED",
         mode="before",

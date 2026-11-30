@@ -1578,7 +1578,49 @@ derives the account reference from the account number and application signing
 secret. A unique claim per signal and route protects retries after account
 configuration or signing-secret changes. The CLI addresses one configured
 account per native route.
-### KIS live NXT 파일럿 P2 (hk 7373)
+### TradingView alert → mock order bridge (hk 7442)
+
+운영자 결정 `decision/2026-11-30/at-unattended-pilots` §3. 기록된 TradingView
+alert(hk 7406의 record-only ingest)가 mock 등록 전략이면 기존 mock 실행 경로로
+주문 최대 1건을 만든다. 수동 CLI `python -m scripts.tv_mock_bridge {plan,run,status,reconcile}`
+만 존재하고 스케줄러 연결은 없다.
+
+- **게이트**: `TV_MOCK_BRIDGE_ENABLED`가 정확히 `true` AND 호출별 `--confirm`
+  (`confirm=True`) AND 기존 venue 게이트(`MOCK_STRATEGY_ENABLED` +
+  `BINANCE_SPOT_DEMO_ENABLED`/`BINANCE_FUTURES_DEMO_ENABLED`/`ALPACA_PAPER_CRYPTO_ENABLED`,
+  또는 alpaca_paper의 `MOCK_STRATEGY_US_ENABLED` +
+  `ALPACA_PAPER_AUTOMATED_SUBMIT_ENABLED`)가 전부 필요하다. 브리지 게이트는
+  DB·네트워크 접근 전에 거부한다.
+- **레지스트리**: `config/tv_mock_bridge_registry.yaml`은 operator PR로만 편집하는
+  명시적 strategy→venue/symbol/side/size 매핑이며 `extra="forbid"` pydantic 검증을
+  거친다. 미등록 strategy 또는 symbol은 기록만 한다(`unregistered`). 전략별
+  `max_orders`·주문 크기는 `app/services/tv_mock_bridge.py`의 `LOCKED_LIMITS`
+  천장을 넘을 수 없고 `assert_limits_locked`이 로드 시 거부한다. 같은 venue·계좌의
+  원장 잠금 안에서 전략 한도 확인과 주문 계획 기록을 수행한다. 주문 청구 직전에
+  조회한 참조 가격으로 수량과 명목 상한을 모두 확인한다. Alpaca 주식은 지연될 수 있는
+  Yahoo 공개 시세를 사용하며, 시장가 체결 금액은 참조 가격 상한과 다를 수 있다.
+  배포 레지스트리는 비어 있고 명시된 경로만 실행한다. Binance 선물은 기존 어댑터의
+  숏 진입만 허용하며 레지스트리의 `account_ref`가 기존 게이트가 검증한 demo 자격 증명
+  fingerprint와 일치해야 한다. 해당 계좌·심볼의 포지션 또는 미체결 주문이 있으면
+  주문 청구 전에 거부한다. TREND의 기존 계좌 격리와 실행 경로를 유지한다.
+  Spot과 Alpaca는 buy/sell만 허용한다. migration 0.
+- **한 번 송신·멱등**: `client_order_id`는 7406 멱등키 `signal_id`의 deterministic
+  digest(`tvmb-<sha256[:24]>`)이고, `review.mock_strategy_orders`의 커밋된
+  `planned→sending` CAS만 POST 권한이다. 재전달된 alert의 청구된 행은
+  `replayed`다. 계획만 기록된 행은 경로와 계좌가 일치할 때 저장된 수량으로 다시 검증한다.
+  `reconcile --signal-id`는 원장에 결속된 모의 계좌에서 client ID를 조회하고 검증된
+  증거만 기록한다. 미발견·불확실 결과로 재송신 권한을 부여하지 않는다. alert를 주문으로
+  보내지 않는 `plan`은 읽기 전용이다.
+- **경계**: 허용 venue는 `alpaca_paper`·`alpaca_paper_crypto`·
+  `binance_spot_demo`·`binance_futures_demo`뿐이며, 브리지는 라이브
+  브로커·주문 모듈을 import하지 않는다 —
+  `tests/services/tv_mock_bridge/test_tv_mock_bridge_static_guard.py`가 AST import 허용 목록으로
+  고정하고 `tests/services/brokers/binance/test_audit_no_signed_endpoints.py`의
+  ALLOWED_LEGACY_FILES에 문자열 참조로만 등록된다. mock 체결은 경로 증거이지
+  체결 품질 증거가 아니다. `exit_due_at` 없는 단발 주문이며 자동 청산·롤오버는
+  없다. 테스트: `tests/services/tv_mock_bridge/`.
+
+### KIS live NXT 파일럿 P2 (hk 7373, hk 7466)
 
 운영자 결정 `decision/2026-11-29/at-live-pilots-approved`의 첫 증분은
 `EXCG_ID_DVSN_CD=NXT`로만 주문·취소한다. KRX 애프터마켓은
@@ -1588,10 +1630,14 @@ account per native route.
   dry-run이다. 전송은 기본 off `KIS_LIVE_P2_NXT_ENABLED="true"`와 호출별 `--confirm`
   뒤에서 기존 KIS 승인 해시, 주문 의도 예약, 매수 경고와 손실매도 가드를 사용한다.
   `status`와 `kill`은 공유 PostgreSQL journal을 사용한다. Dagu 사본은 미등록이다.
-- 고정 종목은 005930·000270이고 유효한 NXT 호가와 적격 증거가 필요하다.
+- 고정 종목은 `decision/2026-11-30/at-p2-symbols-and-cap`에 따라
+  005930·000270·000660·005380·012450·035420·042700·068270·105560·373220이다.
+  유효한 NXT 호가와 실행 시점의 적격 증거가 필요하며, `nxt_eligible`이 아닌 종목은
+  거부한다.
   KST 날짜와 종목 순서 홀짝으로 매수 최우선 bid/ask를 교대한다. 매도는 매수 체결 증거
-  1주에 대응하는 최우선 bid 지정가다. 1주, 300,000원/주, KST 일 10주문,
-  비용 반영 손실 100,000원, 2026-12-31 종료를 적용한다.
+  1주에 대응하는 최우선 bid 지정가다. 1주, 1,500,000원/주, KST 일 10주문,
+  비용 반영 손실 100,000원, 2026-12-31 종료를 적용한다. 종목·가격 상한 변경은
+  운영자 결정 `decision/2026-11-30/at-p2-symbols-and-cap`에 따른다.
 - 신규 주문 종료는 프리 08:35, 애프터 19:45 KST다. 확인된 주문번호의 잔량 취소는
   프리 08:45, 애프터 19:55 KST 전에 보낸다. claim당 주문·취소는 각각 한 번이다.
   일별 조회는 명시 종료 헤더까지 읽고, 응답을 잃은 주문은 종목·방향·수량·가격·NXT·
@@ -1600,6 +1646,11 @@ account per native route.
   주문 식별자가 독립적으로 일치해야 귀속한다. 확인이 없으면 미확정 상태를 유지한다.
   같은 계좌의 KST 주문일로 완전 조회하며 취소 컷오프 전에도 제한된 간격으로 재조회한다.
   공유 저널의 계좌 참조가 다른 설정은 거부한다. 운영자 조작은 status와 kill이다.
+- hk 7436: 러너는 KIS 확인 실행 동안 공유 Redis 키 `kis:p2:active`(TTL, 반복마다
+  갱신)를 세우고, `session_minutes_collector.collect`는 그 플래그가 서 있으면 KIS
+  읽기를 호출당 1.1초 간격으로 페이싱한다. Redis 미응답은 페이싱 없음으로
+  degrade한다. 페이싱 실행이 DAG `timeout_sec` 안에 맞지 않는 한계는 후속
+  hk 7440(예약·데드라인·지연 페어 설계)이 소유한다.
 - 기존 매수 상한이 최우선 ask 진입을 막으면 호가, 마지막 체결가, 차단 사유를
   `blocked_by_buy_ceiling` 관측으로 기록한다. 주문 claim이나 일 한도를 소비하지 않는다.
 - 저널의 모든 호가·주문·응답·체결·취소 이벤트는 signal ID에 묶인다. 체결은 양성
@@ -1638,7 +1689,7 @@ runner·저널·CLI는 위 KIS 절과 공유한다.
   dry-run·confirm 모두 네트워크·DB 전에 `session_unsupported_for_broker`로 거부하며, 저널도
   Toss claim의 `nxt_pre` 외 세션을 거부한다. 체결 시각(`execution.filledAt`)이 프리마켓
   종료(08:50) 전이면 `venue="NXT"`, 아니면 `integrated_unverified`로 기록한다.
-- **동일하게 유지**: 1주, 005930·000270, 세션 창·신규/취소 컷오프, 일 손실·일 주문 상한,
+- **동일하게 유지**: 1주, 위 P2 고정 종목, 세션 창·신규/취소 컷오프, 일 손실·일 주문 상한,
   kill, 저널 선기록 claim과 송신 직전 재확인, 한 실행 한 왕복, 불명확 시 재송신 없음. 호가·세션·
   적격 읽기는 KIS 경로와 같다(KIS `NX` 호가가 유일한 NXT 전용 호가다).
 - **주문**: `toss_preview_order`의 `approval_hash`로 `_toss_place_order_impl`에 지정가 1주를
@@ -1699,7 +1750,8 @@ runner·저널·CLI는 위 KIS 절과 공유한다.
 ## KIS US 주간거래 라이브 파일럿 P6 (hk 7422)
 
 운영자 결정 `decision/2026-11-30/at-p6-us-daymarket`(파일럿 규칙은
-`decision/2026-11-29/at-live-pilots-approved`)은 수동 러너
+`decision/2026-11-29/at-live-pilots-approved`; 종목·가격 상한 확대는
+`decision/2026-11-30/at-p6-symbols-and-cap`)은 수동 러너
 `python -m scripts.kis_us_daymarket_pilot {readiness,run-once,status,kill}`만 허용한다.
 `run-once`는 기본 dry-run이며 송신에는 기본 off `KIS_US_DAYMARKET_PILOT_ENABLED`의 정확한
 `"true"`와 실행별 `--confirm`이 모두 필요하다. `readiness`(계좌 참조·USD 주문가능금액·세션 창·
@@ -1707,8 +1759,9 @@ runner·저널·CLI는 위 KIS 절과 공유한다.
 스케줄 연결은 없고 `deploy/dagu/at-kis-us-daymarket-pilot/`는 미등록 미리보기 사본이다.
 
 - **잠금 상수** (`app/services/kis_us_daymarket_pilot/limits.py`, CLI·env로 바꿀 수 없음):
-  NVDA·SPLG만, 주문당 1주 지정가, 주당 300 USD 이하, KST 일 10주문, 수수료 포함 일 실현손실
+  NVDA·SPLG·QQQ·SMH·AMD·AAPL·MSFT·TSLA·META·AVGO, 매수 주문당 1주 지정가, 주당 1,000 USD 이하(운영자 결정 `decision/2026-11-30/at-p6-symbols-and-cap`; 기존 300 USD에서 확대), KST 일 10주문, 수수료 포함 일 실현손실
   100 USD, 2026-12-31 종료. `assert_limits_locked`가 네트워크·DB 전에 독립 리터럴과 대조한다.
+  매도 청산은 매수 상한에 막히지 않으며 주문당 1주와 기존 손실매도 가드를 그대로 적용한다.
   매수 claim은 청산 슬롯이 남아 있고 두 다리 예약 비용을 더해도 손실 한도에 닿지 않을 때만
   허용한다. 비용은 다리당 0.25 %, 매도 규제 수수료 0.01 %(최소 0.02 USD), 1틱 0.01 USD를
   센트 단위 올림으로 예약하고 브로커가 보고한 수수료와 큰 값을 쓴다.
@@ -1727,6 +1780,9 @@ runner·저널·CLI는 위 KIS 절과 공유한다.
   요청 전에 거부한다. 호스트 allowlist는 바뀌지 않았다. 송신은 재시도 없이 한 번이다.
   `rt_cd="0"`과 주문번호가 있어야 accepted, 송신 경계가 미생성을 증명할 때만 rejected, 그 밖은
   unknown이다.
+- **심볼 정규화와 거래소**: DB 기준 점 구분 심볼을 유지하고 표기 변환은
+  `app/core/symbol.py`만 쓴다. 거래소는 기존 `get_us_exchange_by_symbol` 조회를 그대로 쓰며,
+  지원 거래소를 확인할 수 없는 종목은 거부한다.
 - **한 라운드**: 계좌에 그 종목 보유가 0일 때만(조회 실패는 거부) 최우선 매수호가로 1주
   지정가 매수하고, 체결되면 최우선 매도호가로 1주 지정가 매도한다. 그래서 손실매도 가드가
   읽는 계좌 평단이 파일럿 진입가와 같다. USD 주문가능금액은 정규화된 미국 증거금 행의
@@ -1806,3 +1862,13 @@ runner·저널·CLI는 위 KIS 절과 공유한다.
 귀속과 노출에 남는다. 실현손익은 매도 체결의 KST 날짜에 귀속한다. 같은 주문의
 수수료는 체결 대금 비율로 배분하며, 여러 날에 걸쳐 수수료 귀속이 불명확하면
 일일 손실 한도에 보수적으로 반영한다.
+
+
+## Bithumb 연구 관측 (hk 7391)
+
+- `app/services/brokers/bithumb/` REST 표면은 고정 `GET` 경로만 사용한다. 공개 호가·최근 체결·1분봉·두 종류의 경보와, 인증이 필요한 계좌·입출금 현황·`orders/chance`를 조회한다. JWT HS256 키는 설정의 `BITHUMB_API_KEY`와 `BITHUMB_API_SECRET`에 둔다.
+- 전송 경계는 `https://api.bithumb.com`과 `wss://ws-api.bithumb.com/websocket/v2/private`다. HTTP와 WebSocket 모두 리다이렉트와 환경 프록시를 비활성화한다. WebSocket 송신은 `myOrder`·`myAsset` 구독 페이로드로 한정한다.
+- `scripts.collect_bithumb public|private|stream`은 기본 dry-run으로 관측 건수만 출력한다. `--commit`은 서비스 writer를 통해 `research.bithumb_market_observations` 또는 `research.bithumb_private_observations`에 append한다. 양쪽 테이블은 UPDATE·DELETE·TRUNCATE를 거부한다. `stream`은 기본 60초이며, `--raw-jsonl`은 `stream --commit`에서만 사용한다. 파일은 Git 작업 트리 밖에 두며 소유자 전용 권한을 요구한다.
+- 공개 시장은 `KRW-BTC`, `KRW-ETH`, `KRW-XRP`다. 호가는 시장별 단일 요청으로 제공자 최대 30단계를 받으며, 체결은 시장당 최근 100건, 1분봉은 최근 60개를 읽는다. 1분봉에는 진행 중인 봉의 스냅샷도 포함될 수 있다. UTC `first_received_at`은 응답 또는 프레임 수신 시점이고 `provider_time`은 제공자 시각이 있는 경우만 채운다. 경보 종료 시각은 원문 KST 값으로 보관한다. 경보 목록의 빈 배열도 관측이며, `wallet_state`와 거래 상태는 각 원본 응답에 별도로 유지한다. 미확인 wallet 상태도 원문을 유지한다.
+- JSON 응답의 소수는 float를 거치지 않고 정확한 10진 문자열로 기록한다. 제공자 순번이 있는 공개 체결은 시장·체결 시각·순번 기준으로 중복 삽입을 막고 첫 커밋의 수신 시각을 유지하며, 순번 없는 체결과 다른 종류의 반복 관측은 별도 행으로 보관한다. 주문·잔고 이벤트는 연구 관측이며 주문 원장이나 체결 부킹으로 연결되지 않는다.
+- Dagu 사본은 `deploy/dagu/at-bithumb-readonly/`에 있으며 등록과 스케줄은 없다.
