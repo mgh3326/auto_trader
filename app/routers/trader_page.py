@@ -34,13 +34,13 @@ from app.schemas.trader_page import (
     TraderOpenOrdersResponse,
     TraderWatchesResponse,
 )
-from app.services.candidate_scoring.policy import Market
+from app.services.candidate_scoring.policy import MARKETS, Market
 from app.services.candidate_scoring.runs import list_runs, read_run, top_candidates
 from app.services.trader_page.approval_inbox import TraderApprovalInboxService
 from app.services.trader_page.service import TraderPageService
 
 router = APIRouter(prefix="/trading/api/trader", tags=["trader-page"])
-SCORING_MARKETS: tuple[Market, ...] = ("kr", "us", "upbit", "binance")
+SCORING_MARKETS: tuple[Market, ...] = MARKETS
 
 
 def get_trader_page_service(
