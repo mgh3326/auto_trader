@@ -22,7 +22,7 @@ from app.schemas.candidate_scoring import (
     RunPage,
     SymbolDetail,
 )
-from app.services.candidate_scoring.policy import Market
+from app.services.candidate_scoring.policy import LEVEL_PLAN_UNSUPPORTED_MARKETS, Market
 from app.services.candidate_scoring.runs import read_run, read_run_page, top_candidates
 from app.services.level_plans.service import read_as_of
 from app.services.retro_v1.envelope import RetroReadError, read_snapshot
@@ -162,8 +162,7 @@ async def get_symbol_detail(
         if not (detail.boards.buy or detail.boards.sell):
             raise HTTPException(404, "Symbol not found in candidate scoring run")
         plan = None
-        if run["market"] == "binance":
-            # Scoring uses USD-M futures; hk 7464 stores Binance spot plans.
+        if run["market"] in LEVEL_PLAN_UNSUPPORTED_MARKETS:
             reason = "plan_product_unsupported"
         elif await db.scalar(
             text("""

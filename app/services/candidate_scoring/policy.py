@@ -11,6 +11,8 @@ from app.services.candidate_scoring.ranking import FactorRule, Side
 
 Market = Literal["kr", "us", "upbit", "binance"]
 MARKETS = ("kr", "us", "upbit", "binance")
+# Scoring uses Binance USD-M futures; hk 7464 stores Binance spot plans.
+LEVEL_PLAN_UNSUPPORTED_MARKETS = frozenset({"binance"})
 DEFAULT_CONFIG = (
     Path(__file__).resolve().parents[3] / "config/candidate_scoring_v1.toml"
 )
