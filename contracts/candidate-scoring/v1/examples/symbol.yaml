@@ -11,6 +11,8 @@ boards:
     rank: 1
     buy_strength: '0.5'
     reduce_basis: null
+    funding_priority: null
+    short_strength: null
     reduce_basis_unknown_reason: null
     score_unavailable_reason: null
     data_readiness: '0.8'
@@ -42,6 +44,8 @@ boards:
     rank: null
     buy_strength: null
     reduce_basis: null
+    funding_priority: null
+    short_strength: null
     reduce_basis_unknown_reason: not_recorded
     score_unavailable_reason: not_recorded
     data_readiness: null
@@ -68,6 +72,10 @@ boards:
     holdings_snapshot_state: null
     holdings_oldest_observed_at: null
     holdings_snapshot_stale: null
+  cash_raising: null
+  futures_close: null
+  futures_short: null
+board_states: null
 symbol: '123456'
 level_plan:
   symbol: '123456'

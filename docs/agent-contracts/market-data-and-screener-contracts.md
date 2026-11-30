@@ -2104,9 +2104,35 @@ KR 단축코드만(hk 6970): `validator.KR_SHORT_CODE`와 같은 `[0-9A-Z]{6}`�
 엄격히 앞서야 한다. 현재 값이 컷오프 이후에 갱신된 소스는 그 값을 사용하지
 않는다. 가격 요인은 마감된 일봉, 국내·미국 매수 후보는 저장된 모멘텀 관측,
 암호화폐 매수 후보는 저장 일봉 거래대금과 운영자 워치리스트를 사용한다.
-Binance의 일봉 범위는 USDT USD-M이다. 매도 후보의 합집합은 컷오프 시점의
-hk 7454 워치리스트와 저장 계좌 스냅샷 보유 종목이다. 이 계좌 스냅샷은
+Binance의 일봉 범위는 USDT USD-M이다. 이 계좌 스냅샷은
 Binance 실보유를 제공하지 않으며 해당 범위는 `snapshot_unavailable`로 표시한다.
+
+**보드 분리 (hk 7551, 정책 v4)**: 한 회차는 다섯 보드를 저장한다.
+- `buy`: 진입 후보. 주차 종목(`is_parking_instrument`, 459580·357870·SGOV·BIL)은
+  워치리스트·모멘텀에 있어도 이 보드에 오르지 않는다.
+- `sell`(감축): 컷오프 이전에 확인된 계좌 스냅샷의 보유 종목 중 주차 종목이
+  아닌 것만이다. 워치리스트는 감축 후보를 만들지 않는다. 국내·미국·Upbit만 해당한다.
+- `cash_raising`: 국내·미국의 주차 보유 종목만이다. 추세 약화 매도로 평가하지
+  않고 순위가 매겨진 매수를 위한 자금원으로만 평가한다. 정책
+  `cash_raising.order_factor`(v4는 `turnover`)의 컷오프 시점 값이 큰 순서로
+  순위를 매기고 그 값을 `funding_priority`에 기록한다. 값이 없거나 컷오프 뒤에
+  확정되면 `required_factor_missing:<factor>`로 순위가 없다. 순위가 매겨진 매수
+  행이 없으면 보드 전체가 `no_ranked_buy_to_fund`로 보류된다.
+- `futures_close`: Binance USD-M에서 확인된 기존 포지션 청산. 확인된 포지션
+  원천이 아직 없으므로 행이 없고 `position_snapshot_unavailable`이다.
+- `futures_short`: Binance USD-M 신규 숏. 매수와 같은 선물 후보와
+  `allowed_side`가 `sell`·`both`인 워치리스트 종목이며, 매도 방향 요인 규칙과
+  `required_buy_factors`(진입 필수 요인)를 적용해 `short_strength`를 기록한다.
+
+보유 스냅샷이 없으면 감축·자금 보드는 `holdings_snapshot_unavailable`,
+범위 정보가 없으면 `holdings_coverage_unknown`, 가장 오래된 관측 시각이 없으면
+`holdings_snapshot_age_unknown`, 그 관측이 정책 `holdings_stale_after_days`보다
+오래됐으면 `holdings_snapshot_stale`로 보류한다. 보류된 행은 요인과 준비도를
+기록하지만 점수와 순위가 없고 그 사유를 `score_unavailable_reason`에 남긴다.
+`board_states`는 보드마다 `ranked`·`held`·`empty`·`unavailable`·`not_applicable`
+상태와 사유를, `cash_raising`에는 `ranked_buy_candidates`를 기록한다. 시장에
+해당하지 않는 보드에 후보를 넣으면 저장 전에 거부한다. `evaluate`는 `buy`,
+`sell`, `futures_short`(숏 방향 수익률)만 평가하고 자금 순서는 평가하지 않는다.
 
 일일 계획과 같은 동점 평균 백분위 공식을 적용한다. 미관측 값과 표본이 1개인 요인은
 가중평균에서 제외하고 사유를 저장한다. 확인된 시장 경보는 후보를 순위에서
@@ -2124,9 +2150,10 @@ v3 매수 보드는 정책에 지정한 필수 가격 요인이 하나라도 없
 순서로 정한다. 비가격 요인은 선택이며 준비도 계산에 반영한다.
 미국 매수의 레버리지·인버스 ETF와 Upbit 매수의 스테이블코인은
 `exclusion_reason`을 붙여 저장한다. 미국 분류에는 컷오프 전에 알려진
-종목 마스터만 사용한다. 점수가 없는 매도 행은 `reduce_basis_unknown_reason`을
-기록한다. 매도 행에는 회차의 보유 스냅샷 범위 상태와 가장 오래된 관측 시각을
-표시하며, 이 관측이 컷오프보다 7일 넘게 오래됐으면 stale로 표시한다.
+종목 마스터만 사용한다. 점수가 없는 감축 행은 `reduce_basis_unknown_reason`을
+기록한다. 감축·자금 행에는 회차의 보유 스냅샷 범위 상태와 가장 오래된 관측 시각을
+표시하며, 이 관측이 `holdings_stale_after_days`(v4는 7일)보다 오래됐으면 stale로
+표시하고 보드를 보류한다.
 Binance 매수 후보는 계좌 스냅샷과 별개로 75일 가격 조회 범위의 저장 USDT USD-M
 일봉을 컷오프 시점으로 복원해 최신 유효 일봉 거래대금으로 최대 200종목을 뽑는다.
 `evaluate`는 컷오프 이후 첫 종가를 기준으로 고정 거래일 또는 UTC
@@ -2152,11 +2179,7 @@ USDT 무기한 계약의 마감된 일봉만 읽어 기존 일봉 리포지토�
 행을 쓴다. 완료되지 않은 봉은 버린다. 실패한 심볼은 예외 클래스와 함께 보고하고 조용히
 버리지 않는다. 데모 호스트의 시계열이 운영 USD-M과 같다는 점은 검증하지 않았다.
 `crypto_instruments` 행이 없으면 `binance/usdm_futures/<심볼>`을 만든다. 같은 봉을 다시 쓰면
-0행이다. 보드 응답 `board_status`는 매수·매도 각각 `state`(`ranked`|`no_data`)와
-`reason`을 낸다. 빈 보드는 "신호 없음"이 아니라 `no_data`와 사유다
-(`no_stored_usdm_daily_bars`·`holdings_snapshot_unavailable_and_no_watchlist`·
-`no_sell_candidates`·`no_candidate_source_rows`·`no_ranked_candidates`).
-행마다 `exclusion_details`가 적용된 모든 제외를 `{reason, detail}`로 나열한다.
+0행이다. 보드 응답 `board_states`는 보드마다 `state`와 `reason`을 낸다. 행이 없는 빈 보드는 `state=empty`와 사유다(`no_stored_usdm_daily_bars`·`no_sell_candidates`·`no_candidate_source_rows`·`no_ranked_candidates`). 순위가 없는 행만 있는 보드도 `ranked`가 아니다. 보유 증거가 없으면 `unavailable`이다(`holdings_snapshot_unavailable`). 행마다 `exclusion_details`가 적용된 모든 제외를 `{reason, detail}`로 나열한다.
 Upbit 시장 경보 제외의 `detail`은 관측 상태(`upbit:warning`·`upbit:caution:…`)이고, 자산
 분류 제외(스테이블코인·레버리지 ETF)는 `detail=asset_classification`이다.
 `exclusion_reason`은 이전 값을 유지한다.
@@ -2181,6 +2204,11 @@ DB 읽기 오류는 세부 내용 없이 503으로 반환한다.
 - `/runs/{run_id}`는 회차 메타데이터와 `boards.buy`, `boards.sell`의 저장 행
   전부를 보드의 원래 순서로 낸다. `/runs/{run_id}/symbols/{symbol}`은 저장된
   표기와 정확히 일치하는 종목 행만 보드별로 낸다. 회차나 종목이 없으면 404다.
+- hk 7551 호환 확장: `boards`에 `cash_raising`·`futures_close`·`futures_short`,
+  `board_counts`에 같은 이름의 개수, 응답에 `board_states`, 행에
+  `funding_priority`·`short_strength`를 더한다. 새 필드는 필수가 아니며 정책 v4
+  이전에 저장된 회차에서는 null이다(빈 목록이나 0이 아니다). 기존 필드의
+  의미는 v4에서 `sell`이 확인된 비주차 보유 종목만 담는다는 점 외에 바뀌지 않는다.
 - 종목 상세는 같은 종목·상품의 hk 7464 저장 계획 중 관측, 커밋, 배치 컷오프와
   데이터 컷오프가 회차 컷오프 이하인 최신 행을 관측 시각, 플랜 버전 내림차순으로
   고른다. 커밋 시각은 PostgreSQL의 `pg_xact_commit_timestamp(level_plans.xmin)`

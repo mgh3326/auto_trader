@@ -27,6 +27,8 @@ class Policy:
     minimum_rank_readiness: Decimal
     holdings_stale_after_days: int
     required_buy_factors: Mapping[str, tuple[str, ...]]
+    # Factor that orders parking holdings on the cash-raising board.
+    cash_raising_order_factor: str = "turnover"
 
 
 def load_policy(path: Path = DEFAULT_CONFIG) -> Policy:
@@ -70,6 +72,9 @@ def load_policy(path: Path = DEFAULT_CONFIG) -> Policy:
                 f"{market} required buy factors must be unique policy factors"
             )
         required_buy[market] = tuple(names)
+    cash_raising = raw.get("cash_raising", {}).get("order_factor", "turnover")
+    if not isinstance(cash_raising, str) or cash_raising not in buy:
+        raise ValueError("the cash-raising order factor must be a policy factor")
     return Policy(
         version,
         horizons,
@@ -78,4 +83,5 @@ def load_policy(path: Path = DEFAULT_CONFIG) -> Policy:
         readiness,
         stale_days,
         required_buy,
+        cash_raising,
     )

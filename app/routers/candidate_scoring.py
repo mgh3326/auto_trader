@@ -17,13 +17,21 @@ from app.core.db import get_db
 from app.schemas.candidate_scoring import (
     BoardRow,
     Boards,
+    BoardStates,
     RunDetail,
     RunMetadata,
     RunPage,
     SymbolDetail,
 )
 from app.services.candidate_scoring.policy import LEVEL_PLAN_UNSUPPORTED_MARKETS, Market
-from app.services.candidate_scoring.runs import read_run, read_run_page, top_candidates
+from app.services.candidate_scoring.ranking import BOARDS
+from app.services.candidate_scoring.runs import (
+    REDUCE_BOARDS,
+    SCORE_FIELDS,
+    read_run,
+    read_run_page,
+    top_candidates,
+)
 from app.services.level_plans.service import read_as_of
 from app.services.retro_v1.envelope import RetroReadError, read_snapshot
 
@@ -91,20 +99,20 @@ def _exact_score(value: str | None) -> str | None:
         return format(Decimal(ratio.numerator) / Decimal(ratio.denominator), "f")
 
 
-def _project_row(row: dict, side: str) -> BoardRow:
+def _project_row(row: dict, board: str) -> BoardRow:
     readiness = row["data_readiness"]
-    score_key = "buy_strength" if side == "buy" else "reduce_basis"
+    score_key = SCORE_FIELDS[board]
     score_reason = row.get("score_unavailable_reason")
-    if row[score_key] is None and score_reason is None:
+    if row.get(score_key) is None and score_reason is None:
         score_reason = "not_recorded"
     return BoardRow.model_validate(
         {
             **{key: row[key] for key in BoardRow.model_fields if key in row},
-            score_key: _exact_score(row[score_key]),
+            score_key: _exact_score(row.get(score_key)),
             "score_unavailable_reason": score_reason,
             "reduce_basis_unknown_reason": (
                 row.get("reduce_basis_unknown_reason") or score_reason
-                if side == "sell"
+                if board in REDUCE_BOARDS
                 else None
             ),
             "data_readiness": str(readiness) if readiness is not None else None,
@@ -123,20 +131,21 @@ def _project_row(row: dict, side: str) -> BoardRow:
 
 
 def _detail(run: dict, symbol: str | None = None) -> RunDetail:
+    # A board key absent from an older stored run projects as null, not empty.
+    boards = {
+        board: [
+            _project_row(row, board)
+            for row in run[board]
+            if symbol is None or row["symbol"] == symbol
+        ]
+        for board in BOARDS
+        if run.get(board) is not None
+    }
+    states = run.get("board_states")
     return RunDetail(
         **{key: run[key] for key in RunMetadata.model_fields},
-        boards=Boards(
-            buy=[
-                _project_row(row, "buy")
-                for row in run["buy"]
-                if symbol is None or row["symbol"] == symbol
-            ],
-            sell=[
-                _project_row(row, "sell")
-                for row in run["sell"]
-                if symbol is None or row["symbol"] == symbol
-            ],
-        ),
+        boards=Boards(**boards),
+        board_states=BoardStates.model_validate(states) if states else None,
     )
 
 
@@ -159,7 +168,7 @@ async def get_symbol_detail(
     async with _snapshot(db, response):
         run = await _load_run(db, None, run_id)
         detail = _detail(run, symbol)
-        if not (detail.boards.buy or detail.boards.sell):
+        if not any(getattr(detail.boards, board) for board in BOARDS):
             raise HTTPException(404, "Symbol not found in candidate scoring run")
         plan = None
         if run["market"] in LEVEL_PLAN_UNSUPPORTED_MARKETS:

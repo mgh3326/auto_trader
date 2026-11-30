@@ -108,6 +108,9 @@ class StoredScoringDB:
         self.plan_committed_at = CUTOFF
         self.market = "kr"
         self.checkout_error = None
+        self.payload = None
+        self.counts = {}
+        self.plan_symbol = None
 
     def in_transaction(self):
         return self.active
@@ -148,6 +151,7 @@ class StoredScoringDB:
                 "policy_version": "synthetic-v1",
                 "buy_count": 2,
                 "sell_count": 1,
+                **self.counts,
             }
             older = {
                 **summary,
@@ -156,7 +160,9 @@ class StoredScoringDB:
             }
             rows = [summary, older][params["offset"] :][: params["limit"]]
             return SimpleNamespace(mappings=lambda: SimpleNamespace(all=lambda: rows))
-        symbol = "BTCUSDT" if self.market == "binance" else "123456"
+        symbol = self.plan_symbol or (
+            "BTCUSDT" if self.market == "binance" else "123456"
+        )
         if "FROM public.level_plans" in sql:
             assert params == {"market": self.market, "symbol": symbol, "cutoff": CUTOFF}
             for column in (
@@ -179,7 +185,8 @@ class StoredScoringDB:
             **META,
             "market": self.market,
             "venue": "BINANCE" if self.market == "binance" else META["venue"],
-            "payload": {
+            "payload": self.payload
+            or {
                 "policy_version": "synthetic-v1",
                 "buy": [{**ROW, "symbol": symbol}, {**ROW, "symbol": "654321"}],
                 "sell": [
@@ -351,3 +358,78 @@ async def test_pool_checkout_timeout_returns_sanitized_503(scoring_http):
     assert response.json() == {"detail": "Candidate scoring storage unavailable"}
     assert not db.active
     validate(ROUTES[1][1], 503, response.json())
+
+
+def _v4_payload():
+    from app.services.candidate_scoring.policy import load_policy
+    from app.services.candidate_scoring.ranking import Candidate, Observation
+    from app.services.candidate_scoring.runs import build_payload
+
+    known = CUTOFF - timedelta(hours=1)
+
+    def priced(value):
+        return {
+            name: Observation(Decimal(value), known, known, "synthetic")
+            for name in (
+                "momentum",
+                "distance_to_support",
+                "rsi",
+                "volatility",
+                "turnover",
+            )
+        }
+
+    return build_payload(
+        {
+            "buy": [Candidate("654321", priced(2)), Candidate("223344", priced(1))],
+            "sell": [Candidate("123456", priced(1))],
+            "cash_raising": [Candidate("459580", priced(5))],
+        },
+        CUTOFF,
+        "kr",
+        load_policy(),
+        {
+            "holdings": "snapshot_available",
+            "holdings_oldest_observed_at": known.isoformat(),
+        },
+    )
+
+
+@pytest.mark.asyncio
+async def test_split_boards_match_contract(scoring_http):
+    client, db = scoring_http
+    db.payload = _v4_payload()
+    db.counts = {"cash_raising_count": 1, "futures_close_count": 0}
+    response = await client.get("/mount" + RUN, headers=TOKEN)
+    assert response.status_code == 200
+    body = response.json()
+    validate(ROUTES[1][1], 200, body)
+    assert [row["symbol"] for row in body["boards"]["cash_raising"]] == ["459580"]
+    funding = body["boards"]["cash_raising"][0]
+    assert funding["rank"] == 1
+    assert funding["funding_priority"] == "5"
+    assert funding["reduce_basis_unknown_reason"] is None
+    assert body["boards"]["futures_short"] == []
+    assert body["board_states"]["cash_raising"] == {
+        "state": "ranked",
+        "reason": None,
+        "ranked_buy_candidates": 2,
+    }
+    assert body["board_states"]["futures_close"]["state"] == "not_applicable"
+
+    db.plan_symbol = "459580"
+    parking = await client.get(f"/mount{RUN}/symbols/459580", headers=TOKEN)
+    assert parking.status_code == 200
+    validate(ROUTES[-1][1], 200, parking.json())
+    assert parking.json()["boards"]["buy"] == []
+    assert parking.json()["boards"]["sell"] == []
+
+    page = await client.get(f"/mount{RUNS}?market=kr&limit=1", headers=TOKEN)
+    validate(ROUTES[0][1], 200, page.json())
+    assert page.json()["runs"][0]["board_counts"] == {
+        "buy": 2,
+        "sell": 1,
+        "cash_raising": 1,
+        "futures_close": 0,
+        "futures_short": None,
+    }

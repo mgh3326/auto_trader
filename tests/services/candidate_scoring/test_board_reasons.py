@@ -19,7 +19,7 @@ def _observed(value: int) -> dict[str, Observation]:
     }
 
 
-def test_empty_binance_boards_say_no_data_with_the_reason():
+def test_empty_binance_boards_name_the_reason_not_a_signal():
     payload = build_payload(
         {"buy": [], "sell": []},
         CUTOFF,
@@ -28,21 +28,17 @@ def test_empty_binance_boards_say_no_data_with_the_reason():
         {"holdings": "snapshot_unavailable"},
     )
     assert payload["buy"] == []
-    assert payload["sell"] == []
-    assert payload["board_status"]["buy"] == {
-        "state": "no_data",
+    assert payload["board_states"]["buy"] == {
+        "state": "empty",
         "reason": "no_stored_usdm_daily_bars",
-        "candidates": 0,
-        "ranked": 0,
     }
-    assert payload["board_status"]["sell"]["state"] == "no_data"
-    assert (
-        payload["board_status"]["sell"]["reason"]
-        == "holdings_snapshot_unavailable_and_no_watchlist"
+    assert payload["board_states"]["futures_short"]["state"] == "empty"
+    assert payload["board_states"]["futures_short"]["reason"] == (
+        "no_futures_short_candidates"
     )
 
 
-def test_empty_sell_board_with_confirmed_holdings_is_no_sell_candidates():
+def test_empty_sell_board_with_confirmed_holdings_names_no_candidates():
     payload = build_payload(
         {"buy": [], "sell": []},
         CUTOFF,
@@ -50,11 +46,17 @@ def test_empty_sell_board_with_confirmed_holdings_is_no_sell_candidates():
         load_policy(),
         {"holdings": "snapshot_available"},
     )
-    assert payload["board_status"]["sell"]["reason"] == "no_sell_candidates"
-    assert payload["board_status"]["buy"]["reason"] == "no_candidate_source_rows"
+    assert payload["board_states"]["sell"] == {
+        "state": "empty",
+        "reason": "no_sell_candidates",
+    }
+    assert payload["board_states"]["buy"] == {
+        "state": "empty",
+        "reason": "no_candidate_source_rows",
+    }
 
 
-def test_unranked_candidates_report_the_unavailable_reasons():
+def test_unranked_candidates_are_not_reported_as_ranked():
     payload = build_payload(
         {"buy": [Candidate("BTCUSDT", {})], "sell": []},
         CUTOFF,
@@ -62,11 +64,10 @@ def test_unranked_candidates_report_the_unavailable_reasons():
         load_policy(),
         {"holdings": "snapshot_unavailable"},
     )
-    status = payload["board_status"]["buy"]
-    assert status["state"] == "no_data"
-    assert status["reason"] == "no_ranked_candidates"
-    assert status["candidates"] == 1
-    assert sum(status["unavailable_reasons"].values()) == 1
+    assert payload["board_states"]["buy"] == {
+        "state": "empty",
+        "reason": "no_ranked_candidates",
+    }
 
 
 def test_ranked_board_has_no_reason():
@@ -82,13 +83,7 @@ def test_ranked_board_has_no_reason():
         "upbit",
         load_policy(),
     )
-    status = payload["board_status"]["buy"]
-    assert status == {
-        "state": "ranked",
-        "reason": None,
-        "candidates": 2,
-        "ranked": 2,
-    }
+    assert payload["board_states"]["buy"] == {"state": "ranked", "reason": None}
 
 
 def test_excluded_upbit_row_records_each_applicable_exclusion():

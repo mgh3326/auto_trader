@@ -18,10 +18,11 @@ from app.services.candidate_scoring.non_price import add_non_price
 from app.services.candidate_scoring.policy import Market
 from app.services.candidate_scoring.price_factors import Bar, price_factors
 from app.services.candidate_scoring.ranking import (
+    BOARDS,
     AssetExclusionReason,
+    Board,
     Candidate,
     Observation,
-    Side,
 )
 from app.services.daily_candles.settlement import KR_DAILY_SETTLEMENT
 from app.services.invest_momentum_events.us_sources import (
@@ -35,6 +36,7 @@ from app.services.kr_trading_flags.vocabulary import (
     STATES_BY_CATEGORY,
 )
 from app.services.market_events.session_calendar import regular_session_bounds
+from app.services.mechanical_loss_cut.rules import is_parking_instrument
 from app.services.upbit_krw_strategy.universe import (
     base_of_krw_market,
     exclusion_reason,
@@ -230,9 +232,24 @@ def _positive_quantity(value: Any) -> bool:
     return parsed.is_finite() and parsed > 0
 
 
+_PARKING_MARKET = {"kr": "equity_kr", "us": "equity_us"}
+
+
+def is_parking(market: Market, symbol: str) -> bool:
+    parking_market = _PARKING_MARKET.get(market)
+    return parking_market is not None and is_parking_instrument(symbol, parking_market)
+
+
 async def symbols_at(
     db: AsyncSession, market: Market, cutoff: datetime
-) -> tuple[dict[Side, set[str]], dict[str, str]]:
+) -> tuple[dict[Board, set[str]], dict[str, str]]:
+    """Board membership known before the cutoff.
+
+    Reduce (``sell``) and ``cash_raising`` rows come only from confirmed
+    holdings; parking instruments appear only on ``cash_raising``. Binance has
+    no confirmed position feed, so ``futures_close`` stays empty and new
+    shorts come from the futures universe and sell-side watchlist entries.
+    """
     watchlist = (
         (
             await db.execute(
@@ -243,8 +260,11 @@ async def symbols_at(
         .mappings()
         .all()
     )
-    buy = {row["symbol"] for row in watchlist if row["allowed_side"] in ("buy", "both")}
-    sell = {row["symbol"] for row in watchlist}
+    boards: dict[Board, set[str]] = {board: set() for board in BOARDS}
+    buy = boards["buy"]
+    buy.update(
+        row["symbol"] for row in watchlist if row["allowed_side"] in ("buy", "both")
+    )
     holdings = (await db.execute(_HOLDINGS, {"cutoff": cutoff})).mappings().all()
     prefixes = {
         "upbit": ("upbit:",),
@@ -261,7 +281,10 @@ async def symbols_at(
                 and isinstance(holding.get("symbol"), str)
                 and _positive_quantity(holding.get("quantity"))
             ):
-                sell.add(holding["symbol"])
+                symbol = holding["symbol"]
+                boards["cash_raising" if is_parking(market, symbol) else "sell"].add(
+                    symbol
+                )
     if market in ("kr", "us"):
         buy.update(
             (
@@ -276,7 +299,14 @@ async def symbols_at(
             ).scalars()
         )
     elif market == "binance":
-        buy.update(await _binance_buy_symbols(db, cutoff))
+        discovered = await _binance_buy_symbols(db, cutoff)
+        buy.update(discovered)
+        boards["futures_short"].update(discovered)
+        boards["futures_short"].update(
+            row["symbol"]
+            for row in watchlist
+            if row["allowed_side"] in ("sell", "both")
+        )
     else:
         buy.update(
             (
@@ -292,6 +322,7 @@ async def symbols_at(
                 )
             ).scalars()
         )
+    boards["buy"] = {symbol for symbol in buy if not is_parking(market, symbol)}
     coverage = {"holdings": "snapshot_unavailable"}
     if relevant:
         partial = any(
@@ -301,7 +332,7 @@ async def symbols_at(
         coverage["holdings_oldest_observed_at"] = min(
             row["observed_at"] for row in relevant
         ).isoformat()
-    return {"buy": buy, "sell": sell}, coverage
+    return boards, coverage
 
 
 def equity_session_date(market: Literal["kr", "us"], value: datetime) -> date:
@@ -550,11 +581,11 @@ async def _asset_exclusions(
 
 async def load_candidates(
     db: AsyncSession, market: Market, cutoff: datetime
-) -> tuple[dict[Side, list[Candidate]], dict[str, str]]:
+) -> tuple[dict[Board, list[Candidate]], dict[str, str]]:
     if cutoff.utcoffset() is None or cutoff > datetime.now(UTC):
         raise ValueError("scoring cutoff must be a timezone-aware instant in the past")
     by_side, coverage = await symbols_at(db, market, cutoff)
-    symbols = by_side["buy"] | by_side["sell"]
+    symbols = set().union(*by_side.values())
     bars = await daily_bars(db, market, symbols, cutoff - _BAR_LOOKBACK, cutoff, cutoff)
     values = {symbol: price_factors(bars.get(symbol, []), cutoff) for symbol in symbols}
     exclusions = {}
