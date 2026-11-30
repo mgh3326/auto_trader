@@ -102,9 +102,10 @@ async def test_sell_must_match_the_open_entry_and_buy_waits_for_exit():
     await journal.append("b1", "ack", NOW, {"order_no": "1"})
     await journal.append("b1", "filled", NOW, {"fill_price": "181.15"})
     snapshot = await journal.snapshot(NOW)
-    assert snapshot.open_position.signal_id == "b1"
-    with pytest.raises(PilotJournalBlocked, match="open position"):
+    assert snapshot.position_for("NVDA").signal_id == "b1"
+    with pytest.raises(PilotJournalBlocked, match="open position") as exc:
         await journal.claim("b2", NOW, BUY)
+    assert exc.value.code == "open_position_in_symbol"
     with pytest.raises(PilotJournalBlocked, match="open filled"):
         await journal.claim("s1", NOW, _sell("other", "181.15", "182"))
     await journal.claim("s1", NOW, _sell("b1", "181.15", "182"))
@@ -117,7 +118,7 @@ async def test_legacy_claim_accepts_fill_at_rounded_wire_limit():
     await journal.append("b1", "ack", NOW, {"order_no": "1"})
     await journal.append("b1", "filled", NOW, {"fill_price": "181.15"})
     snapshot = await journal.snapshot(NOW)
-    assert snapshot.open_position.entry_price == Decimal("181.15")
+    assert snapshot.position_for("NVDA").entry_price == Decimal("181.15")
 
 
 @pytest.mark.asyncio
@@ -255,3 +256,145 @@ def test_no_window_without_calendar_or_on_a_closed_day():
         datetime(2026, 11, 30, 20, 0, tzinfo=KST),
     )
     assert window_for(calendar, date(2026, 11, 30)) is None
+
+
+async def _filled_buy(journal, signal: str, symbol: str, price: str) -> None:
+    await journal.claim(signal, NOW, BUY | {"symbol": symbol, "price": price})
+    await journal.append(signal, "ack", NOW, {"order_no": f"o-{signal}"})
+    await journal.append(signal, "filled", NOW, {"fill_price": price})
+
+
+@pytest.fixture
+def multi_on(monkeypatch):
+    from app.services.kis_us_daymarket_pilot.journal import MULTI_POSITION_GATE
+
+    monkeypatch.setenv(MULTI_POSITION_GATE, "true")
+
+
+@pytest.mark.asyncio
+async def test_one_open_position_per_symbol_and_sells_match_by_symbol(multi_on):
+    """hk 7561: a carried NVDA share does not refuse another symbol's entry."""
+    journal, _ = memory_journal()
+    await _filled_buy(journal, "b1", "NVDA", "181.15")
+    await _filled_buy(journal, "b2", "QQQ", "500")
+    snapshot = await journal.snapshot(NOW)
+    assert [p.symbol for p in snapshot.open_positions] == ["NVDA", "QQQ"]
+    with pytest.raises(PilotJournalBlocked, match="open filled") as exc:
+        await journal.claim("s1", NOW, _sell("b1", "181.15", "182") | {"symbol": "QQQ"})
+    assert exc.value.code == "exit_mismatch"
+    await journal.claim("s2", NOW, _sell("b2", "500", "501") | {"symbol": "QQQ"})
+
+
+@pytest.mark.asyncio
+async def test_each_open_position_reserves_an_exit_slot(multi_on):
+    journal, _ = memory_journal()
+    await _filled_buy(journal, "b1", "NVDA", "100")
+    for n in range(6):
+        await journal.claim(f"r{n}", NOW, BUY | {"symbol": "AAPL", "price": "100"})
+        await journal.append(f"r{n}", "rejected", NOW, {})
+    # 7 orders + QQQ buy + QQQ exit + NVDA exit = 10.
+    await journal.claim("q1", NOW, BUY | {"symbol": "QQQ", "price": "100"})
+    await journal.append("q1", "rejected", NOW, {})
+    with pytest.raises(PilotJournalBlocked, match="exit slot") as exc:
+        await journal.claim("q2", NOW, BUY | {"symbol": "QQQ", "price": "100"})
+    assert exc.value.code == "exit_slot_reserved"
+    # The exit itself is never refused for a reserved slot.
+    await journal.claim("s1", NOW, _sell("b1", "100", "101"))
+
+
+@pytest.mark.asyncio
+async def test_two_open_entries_in_one_symbol_stop_the_journal():
+    journal, storage = memory_journal()
+    await _filled_buy(journal, "b1", "NVDA", "100")
+    # A second NVDA entry can only appear if the journal and account diverged.
+    from app.services.kis_us_daymarket_pilot.journal import PilotEvent
+
+    storage.rows.extend(
+        [
+            PilotEvent("b2", "claim", NOW, BUY | {"price": "100"}),
+            PilotEvent("b2", "ack", NOW, {"order_no": "x"}),
+            PilotEvent("b2", "filled", NOW, {"fill_price": "100"}),
+        ]
+    )
+    with pytest.raises(PilotJournalBlocked, match="investigation") as exc:
+        await journal.snapshot(NOW)
+    assert exc.value.code == "position_investigation"
+
+
+@pytest.mark.asyncio
+async def test_entry_block_is_a_record_not_an_order():
+    journal, storage = memory_journal()
+    await journal.record_entry_block(
+        "p6-20261130-QQQ-entry", NOW, {"symbol": "QQQ", "reason": "insufficient_usd"}
+    )
+    await journal.record_entry_block(
+        "p6-20261130-QQQ-entry", NOW, {"symbol": "QQQ", "reason": "insufficient_usd"}
+    )
+    snapshot = await journal.snapshot(NOW)
+    assert snapshot.orders_today == 0 and snapshot.pending == ()
+    assert storage.rows == []
+    assert [b.reason for b in storage.entry_blocks] == ["insufficient_usd"] * 2
+    await journal.claim("b1", NOW, BUY)
+    with pytest.raises(ValueError):
+        await journal.record_entry_block("x", NOW, {"symbol": "QQQ"})
+
+
+@pytest.mark.asyncio
+async def test_a_retried_exit_cannot_spend_another_positions_slot(multi_on):
+    """F r4738814404/r4738814617: NVDA and QQQ open with eight orders used.
+    NVDA's first exit (order 9) is rejected; its retry may not take order 10,
+    which QQQ's exit still needs."""
+    journal, _ = memory_journal()
+    await _filled_buy(journal, "b1", "NVDA", "100")
+    await _filled_buy(journal, "b2", "QQQ", "100")
+    for n in range(4):
+        await journal.claim(f"r{n}", NOW, BUY | {"symbol": "AAPL", "price": "100"})
+        await journal.append(f"r{n}", "rejected", NOW, {})
+    assert (await journal.snapshot(NOW)).orders_today == 6
+    for n in range(2):
+        await journal.claim(f"s{n}", NOW, _sell("b1", "100", "101"))
+        await journal.append(f"s{n}", "rejected", NOW, {})
+    assert (await journal.snapshot(NOW)).orders_today == 8
+    # Order 9 for NVDA leaves order 10 for QQQ.
+    await journal.claim("s2", NOW, _sell("b1", "100", "101"))
+    await journal.append("s2", "rejected", NOW, {})
+    with pytest.raises(PilotJournalBlocked, match="other open position") as exc:
+        await journal.claim("s3", NOW, _sell("b1", "100", "101"))
+    assert exc.value.code == "exit_slot_reserved"
+    # QQQ's first exit still has order 10.
+    qqq_sell = _sell("b2", "100", "101") | {"symbol": "QQQ"}
+    await journal.claim("q-exit", NOW, qqq_sell)
+
+
+@pytest.mark.asyncio
+async def test_identical_terminal_evidence_is_recorded_once():
+    """F r4738814603: two runs observing one fill do not error."""
+    journal, storage = memory_journal()
+    await journal.claim("b1", NOW, BUY)
+    await journal.append("b1", "ack", NOW, {"order_no": "1"})
+    evidence = {"fill_price": "181.15", "filled_qty": 1}
+    await journal.append("b1", "filled", NOW, evidence)
+    await journal.append("b1", "filled", NOW, dict(evidence))
+    assert [e.kind for e in storage.rows].count("filled") == 1
+    # Contradicting evidence is still refused.
+    with pytest.raises(PilotJournalBlocked, match="terminal"):
+        await journal.append(
+            "b1", "filled", NOW, {"fill_price": "181.10", "filled_qty": 1}
+        )
+    with pytest.raises(PilotJournalBlocked, match="terminal"):
+        await journal.append("b1", "cancelled", NOW, {})
+
+
+@pytest.mark.asyncio
+async def test_second_symbol_entry_needs_the_multi_position_gate(monkeypatch):
+    from app.services.kis_us_daymarket_pilot.journal import MULTI_POSITION_GATE
+
+    monkeypatch.delenv(MULTI_POSITION_GATE, raising=False)
+    journal, _ = memory_journal()
+    await _filled_buy(journal, "b1", "NVDA", "100")
+    with pytest.raises(PilotJournalBlocked) as exc:
+        await journal.claim("b2", NOW, BUY | {"symbol": "QQQ", "price": "100"})
+    assert exc.value.code == "other_symbol_position_open"
+    monkeypatch.setenv(MULTI_POSITION_GATE, "TRUE")
+    with pytest.raises(PilotJournalBlocked):
+        await journal.claim("b2", NOW, BUY | {"symbol": "QQQ", "price": "100"})

@@ -296,7 +296,9 @@ def _has_broker_reference_beyond_p4_imports(source: str) -> bool:
         if not isinstance(node, ast.ImportFrom) or node.level:
             continue
         allowed = _P4_PUBLIC_IMPORTS.get(node.module or "", set())
-        if not all(alias.name in allowed and alias.asname is None for alias in node.names):
+        if not all(
+            alias.name in allowed and alias.asname is None for alias in node.names
+        ):
             continue
         segment = ast.get_source_segment(source, node)
         if segment is None or node.end_lineno is None:

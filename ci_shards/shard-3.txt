@@ -100,6 +100,12 @@ tests/research/upbit_book_replay/test_execsim_parity.py
 tests/research/upbit_book_replay/test_metrics.py
 tests/research/upbit_book_replay/test_replay_rules.py
 tests/research/upbit_book_replay/test_ticks_records.py
+tests/research/upbit_virtual_fill/test_books.py
+tests/research/upbit_virtual_fill/test_cli.py
+tests/research/upbit_virtual_fill/test_decisions.py
+tests/research/upbit_virtual_fill/test_model.py
+tests/research/upbit_virtual_fill/test_retro.py
+tests/research/upbit_virtual_fill/test_static_guard.py
 tests/research/us_stage_b/test_registry_and_contracts.py
 tests/research/us_stage_b/test_signals.py
 tests/routers/test_dependencies.py
@@ -294,6 +300,7 @@ tests/services/kis_us_daymarket_pilot/test_cli.py
 tests/services/kis_us_daymarket_pilot/test_journal_and_limits.py
 tests/services/kis_us_daymarket_pilot/test_overseas_daytime.py
 tests/services/kis_us_daymarket_pilot/test_runner.py
+tests/services/kis_us_daymarket_pilot/test_runner_carried.py
 tests/services/kis_websocket/test_protocol.py
 tests/services/kr_market_close_summary/test_kr_market_close_summary.py
 tests/services/kr_trading_flags/test_snapshot_diff.py

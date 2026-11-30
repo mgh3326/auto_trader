@@ -10,7 +10,7 @@ from sqlalchemy.dialects import postgresql
 from alembic import op
 
 revision: str = "20261201_hk7441_pilot_safety"
-down_revision: str | Sequence[str] | None = "20261130_hk7545_early"
+down_revision: str | Sequence[str] | None = "20261130_hk7561_p6_entry_block"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
