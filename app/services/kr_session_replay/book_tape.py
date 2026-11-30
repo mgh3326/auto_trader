@@ -17,8 +17,12 @@ Field positions of ``raw`` follow the official KIS sample for H0NXASP0
 65 columns per record — 0 ``MKSC_SHRN_ISCD``, 1 ``BSOP_HOUR``,
 2 ``HOUR_CLS_CODE``, 3-12 ``ASKP1..10``, 13-22 ``BIDP1..10``,
 23-32 ``ASKP_RSQN1..10``, 33-42 ``BIDP_RSQN1..10``, then totals and expected
-execution fields this reader does not use. A frame whose field count is not
-``count x 65`` is rejected, never re-aligned.
+execution fields this reader does not use. The live feed sends 62 columns
+per record with the same first 45 (``LIVE_FIELDS_PER_RECORD``); a frame whose
+field count is not ``count x 65`` or ``count x 62`` is rejected, never
+re-aligned. Until fillwire hk 7646 the recorder wrote live NXT frames as
+``{"kind": "frame_error", "venue": "NXT", "tr": "H0NXASP0", "raw": ...}``;
+those rows are read as books too.
 
 A KST session spans two UTC date folders (08:00 KST is 23:00 UTC of the day
 before), so both are read and rows are kept by the KST date of ``received_at``.
@@ -46,6 +50,12 @@ NXT_TR = "H0NXASP0"
 NXT_VENUE = "NXT"
 #: Columns per record in the official H0NXASP0 sample.
 FIELDS_PER_RECORD = 65
+#: Columns per record of the live H0NXASP0 feed (observed 2026-12-01 in the
+#: tape's ``frame_error`` rows; fillwire hk 7646). Its first 45 columns match
+#: the sample: symbol, hour, hour class, 10 ask prices, 10 bid prices, 10 ask
+#: sizes, 10 bid sizes, total ask, total bid; the trailing columns are not read.
+LIVE_FIELDS_PER_RECORD = 62
+RECORD_WIDTHS = (FIELDS_PER_RECORD, LIVE_FIELDS_PER_RECORD)
 LEVELS = 10
 _ASK_PRICE = 3
 _BID_PRICE = _ASK_PRICE + LEVELS
@@ -149,11 +159,12 @@ def parse_nxt_records(raw: str) -> list[tuple[str, str, str, tuple, tuple]]:
         raise RowRejected("raw_malformed")
     count = int(count_text)
     fields = payload.split("^")
-    if len(fields) != count * FIELDS_PER_RECORD:
+    width = next((w for w in RECORD_WIDTHS if len(fields) == count * w), None)
+    if width is None:
         raise RowRejected("field_count")
     records = []
     for index in range(count):
-        rec = fields[index * FIELDS_PER_RECORD : (index + 1) * FIELDS_PER_RECORD]
+        rec = fields[index * width : (index + 1) * width]
         asks = _levels(
             rec[_ASK_PRICE : _ASK_PRICE + LEVELS], rec[_ASK_SIZE : _ASK_SIZE + LEVELS]
         )
@@ -168,7 +179,11 @@ def parse_line(line: str) -> list[ParsedRow]:
     """Parse one tape line. Raises :class:`RowRejected` for an unusable line.
 
     An NXT book line may carry several records (``count`` > 1); one row is
-    returned per record. Any other book line is returned as coverage only.
+    returned per record. A ``frame_error`` row (the recorder could not parse
+    the frame, e.g. the live 62-column layout before fillwire hk 7646) is read
+    the same way when its ``raw`` is a complete H0NXASP0 frame. A record whose
+    prices are all zero (before the open) is not a book. Any other line is
+    returned as coverage only.
     """
     try:
         obj = json.loads(line)
@@ -177,7 +192,7 @@ def parse_line(line: str) -> list[ParsedRow]:
     if not isinstance(obj, dict):
         raise RowRejected("not_an_object")
     kind = obj.get("kind")
-    if kind not in ("book", "resync"):
+    if kind not in ("book", "resync", "frame_error"):
         raise RowRejected("unknown_kind")
     received = _received_at(obj.get("received_at"))
     market = obj.get("market")
@@ -202,8 +217,14 @@ def parse_line(line: str) -> list[ParsedRow]:
     if not isinstance(raw, str):
         raise RowRejected("raw_malformed")
     records = parse_nxt_records(raw)
-    if obj.get("symbol") not in {record[0] for record in records}:
+    symbol = obj.get("symbol")
+    if (kind == "book" or symbol is not None) and symbol not in {
+        record[0] for record in records
+    }:
         raise RowRejected("symbol_mismatch")
+    records = [record for record in records if record[3] or record[4]]
+    if not records:
+        return [OtherRow(received_at=received)]
     session = obj.get("session") if isinstance(obj.get("session"), str) else None
     return [
         BookRow(
@@ -355,6 +376,8 @@ def read_book_tape(
 
 __all__ = [
     "FIELDS_PER_RECORD",
+    "LIVE_FIELDS_PER_RECORD",
+    "RECORD_WIDTHS",
     "NXT_TR",
     "REJECT_REASONS",
     "BookRow",
