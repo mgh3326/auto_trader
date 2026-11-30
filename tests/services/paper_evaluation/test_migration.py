@@ -503,6 +503,9 @@ async def test_real_postgresql_upgrade_downgrade_upgrade_single_head() -> None:
                 # hk 7356: rows reference snapshots, so rows drop first.
                 "upbit_exec_candidate_rows",
                 "upbit_exec_candidate_snapshots",
+                # hk 7464 level plans (rows reference batches, so rows drop first).
+                "level_plans",
+                "level_plan_batches",
             )
             for table in kr_market_daily_tables:
                 for suffix in ("insert_only", "no_truncate"):

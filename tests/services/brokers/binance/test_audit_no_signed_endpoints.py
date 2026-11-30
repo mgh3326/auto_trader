@@ -18,6 +18,7 @@ explicit justification in the PR description, or roll back the change.
 
 from __future__ import annotations
 
+import ast
 import pathlib
 import re
 import subprocess
@@ -42,6 +43,9 @@ ALLOWED_PACKAGE_PATHS: frozenset[str] = frozenset(
 # must live inside ``ALLOWED_PACKAGE_PATHS`` and must not be added here.
 ALLOWED_LEGACY_FILES: frozenset[str] = frozenset(
     {
+        # hk 7545 — market label for assigning UTC daily candle settlement
+        # to its session date. The scorer uses its existing input readers.
+        "app/services/candidate_scoring/early_detection.py",
         # hk 6729 — execution-stage metrics use "binance" only as a closed venue
         # label value; the module has no HTTP/WS client or signed endpoint.
         "app/monitoring/execution_metrics.py",
@@ -234,6 +238,27 @@ ALLOWED_LEGACY_FILES: frozenset[str] = frozenset(
         # naming which upstream the reading came from. String reference only —
         # same class as the other entries here.
         "app/services/invest_view_model/buy_plan/gate_inputs.py",
+        # hk 7464 — level plans: "binance" is a closed market key (one of six
+        # plan markets) and the producer imports the public reader
+        # ``app/services/brokers/binance/public_daily`` (the one adapter
+        # package). None of these modules defines an HTTP/WS client, signing,
+        # credential or endpoint; the only network read goes through the
+        # allow-listed public adapter.
+        "app/routers/level_plans.py",
+        "app/services/level_plans/producer.py",
+        "app/services/level_plans/readers.py",
+        "app/services/level_plans/rules.py",
+        "app/services/level_plans/vocabulary.py",
+        # hk 7464 — the level-plan table's market CHECK names "binance" as one
+        # of six closed market keys. Persistence only: no HTTP/WS client,
+        # signing, credential or endpoint.
+        "app/models/level_plan.py",
+        # hk 7457: DB-only scoring uses Binance as a market, product,
+        # or venue label. These files contain no broker transport or signing.
+        "app/services/candidate_scoring/inputs.py",
+        "app/services/candidate_scoring/non_price.py",
+        "app/services/candidate_scoring/policy.py",
+        "app/services/candidate_scoring/runs.py",
     }
 )
 
@@ -251,6 +276,51 @@ def _repo_root() -> pathlib.Path:
     # tests/services/brokers/binance/test_audit_no_signed_endpoints.py
     # parents[0]=binance, [1]=brokers, [2]=services, [3]=tests, [4]=repo root
     return pathlib.Path(__file__).resolve().parents[4]
+
+
+# Shared safety may consume these broker-owned names without defining an adapter.
+_P4_PUBLIC_IMPORTS = {
+    "app.services.brokers.binance.usdm_live_pilot.config": {
+        "INCOME_START",
+        "P4_ACCOUNT_FINGERPRINT_ENV",
+        "P4_EVENTS_TABLE",
+        "P4_VENUE",
+    },
+    "app.services.brokers.binance.usdm_live_pilot.funding": {"p4_funding_covered"},
+}
+
+
+def _has_broker_reference_beyond_p4_imports(source: str) -> bool:
+    lines = source.splitlines(keepends=True)
+    for node in ast.parse(source).body:
+        if not isinstance(node, ast.ImportFrom) or node.level:
+            continue
+        allowed = _P4_PUBLIC_IMPORTS.get(node.module or "", set())
+        if not all(alias.name in allowed and alias.asname is None for alias in node.names):
+            continue
+        segment = ast.get_source_segment(source, node)
+        if segment is None or node.end_lineno is None:
+            continue
+        whole_lines = "".join(lines[node.lineno - 1 : node.end_lineno])
+        if whole_lines.strip() == segment:
+            lines[node.lineno - 1 : node.end_lineno] = [""] * (
+                node.end_lineno - node.lineno + 1
+            )
+    return "binance" in "".join(lines).lower()
+
+
+def test_p4_import_does_not_hide_other_broker_references() -> None:
+    public_import = (
+        "from app.services.brokers.binance.usdm_live_pilot.funding "
+        "import p4_funding_covered\n"
+    )
+    assert not _has_broker_reference_beyond_p4_imports(public_import)
+    assert _has_broker_reference_beyond_p4_imports(
+        public_import + 'URL = "https://fapi.binance.com/fapi/v1/fundingRate"\n'
+    )
+    assert _has_broker_reference_beyond_p4_imports(
+        "from app.services.brokers.binance.usdm_live_pilot.readiness import ReadyAccount\n"
+    )
 
 
 def test_only_one_binance_package_path_exists() -> None:
@@ -274,7 +344,8 @@ def test_only_one_binance_package_path_exists() -> None:
             continue
         if path in ALLOWED_LEGACY_FILES:
             continue
-        unexpected.add(path)
+        if _has_broker_reference_beyond_p4_imports((repo_root / path).read_text()):
+            unexpected.add(path)
     assert not unexpected, (
         f"Unexpected Binance code locations: {sorted(unexpected)}. "
         "ROB-285 invariant: new Binance HTTP/WS code lives in "

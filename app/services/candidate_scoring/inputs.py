@@ -1,0 +1,610 @@
+"""Database-only point-in-time candidate inputs."""
+
+from collections import defaultdict
+from collections.abc import Mapping, Sequence
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal, InvalidOperation
+from typing import Any, Literal
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import bindparam, select, text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.investor_flow_snapshot import InvestorFlowSnapshot
+from app.models.kr_trading_flags import KRSymbolTradingFlag
+from app.models.upbit_symbol_universe import UpbitSymbolUniverse
+from app.models.us_symbol_universe import USSymbolUniverse
+from app.services.candidate_scoring.non_price import add_non_price
+from app.services.candidate_scoring.policy import Market
+from app.services.candidate_scoring.price_factors import Bar, price_factors
+from app.services.candidate_scoring.ranking import (
+    BOARDS,
+    AssetExclusionReason,
+    Board,
+    Candidate,
+    Observation,
+)
+from app.services.daily_candles.settlement import KR_DAILY_SETTLEMENT
+from app.services.invest_momentum_events.us_sources import (
+    ASSET_LEVERAGED_ETF,
+    SymbolMaster,
+    derive_asset_type,
+)
+from app.services.kr_trading_flags.vocabulary import (
+    CATEGORIES,
+    EXCLUDED_STATES,
+    STATES_BY_CATEGORY,
+)
+from app.services.market_events.session_calendar import regular_session_bounds
+from app.services.mechanical_loss_cut.rules import is_parking_instrument
+from app.services.upbit_krw_strategy.universe import (
+    base_of_krw_market,
+    exclusion_reason,
+)
+from app.services.upbit_market_event import classify_market_event
+
+_WATCHLIST = text("""
+    SELECT symbol, allowed_side FROM (
+        SELECT DISTINCT ON (symbol) symbol, allowed_side, removed
+        FROM public.operator_watchlist_history
+        WHERE market = :market AND recorded_at < :cutoff
+        ORDER BY symbol, version DESC
+    ) AS held WHERE NOT removed
+""")
+_MOMENTUM = text("""
+    SELECT symbol FROM public.invest_momentum_event_snapshots
+    WHERE market = :market AND snapshot_at >= :floor AND snapshot_at < :cutoff
+      AND created_at < :cutoff AND updated_at < :cutoff
+      AND (
+          (market = 'kr' AND collected_at < :cutoff)
+          OR (market = 'us' AND first_received_at < :cutoff)
+      )
+    GROUP BY symbol ORDER BY max(snapshot_at) DESC, min(rank), symbol LIMIT 200
+""")
+_HOLDINGS = text("""
+    SELECT DISTINCT ON (account) account, holdings, reasons, observed_at
+    FROM review.account_value_snapshots
+    WHERE market = 'account' AND observed_at < :cutoff AND created_at < :cutoff
+    ORDER BY account, observed_at DESC, id DESC
+""")
+_CRYPTO_SYMBOLS = text("""
+    SELECT venue_symbol FROM (
+        SELECT DISTINCT ON (i.venue_symbol) i.venue_symbol,
+               coalesce(c.quote_volume, c.close * c.base_volume) AS turnover
+        FROM public.crypto_instruments i
+        JOIN public.crypto_candles_1d c ON c.instrument_id = i.id
+        WHERE i.venue = :market AND i.product = :product AND i.quote_asset = :quote
+          AND c.is_closed AND c.time >= :floor AND c.time + interval '1 day' < :cutoff
+          AND c.ingested_at >= c.time + interval '1 day' AND c.ingested_at < :cutoff
+        ORDER BY i.venue_symbol, c.time DESC
+    ) AS latest
+    ORDER BY turnover DESC NULLS LAST, venue_symbol LIMIT 200
+""")
+_BINANCE_BAR_SYMBOLS = text("""
+    SELECT DISTINCT i.venue_symbol
+    FROM public.crypto_instruments i
+    JOIN public.crypto_candles_1d c ON c.instrument_id = i.id
+    WHERE i.venue = 'binance' AND i.product = 'usdm_futures' AND i.quote_asset = 'USDT'
+      AND c.time >= :floor AND c.time + interval '24 hours' < :cutoff
+      AND coalesce(c.first_received_at, c.ingested_at) < :cutoff
+""")
+_BAR_LOOKBACK = timedelta(days=75)
+_HOLDINGS_INCOMPLETE = frozenset(
+    {
+        "holdings_completeness_unknown",
+        "invalid_broker_balance",
+        "invalid_broker_holding",
+        "duplicate_holding_symbol",
+        "account_identity_unknown",
+    }
+)
+_EQUITY_BARS = {
+    "kr": """
+        SELECT symbol, time, open, high, close, low, volume, value, source,
+               ingested_at, first_received_at, venue
+        FROM public.kr_candles_1d
+        WHERE venue = 'KRX' AND symbol IN :symbols AND time >= :floor AND time < :ceiling
+    """,
+    "us": """
+        SELECT symbol, time, open, high, close, low, adj_close, volume, value, source,
+               ingested_at, first_received_at, exchange AS venue
+        FROM public.us_candles_1d
+        WHERE symbol IN :symbols AND time >= :floor AND time < :ceiling
+    """,
+}
+_CRYPTO_BARS = """
+    SELECT i.venue_symbol AS symbol, c.time, c.instrument_id, c.open, c.high, c.close, c.low,
+           c.base_volume, c.quote_volume, c.is_closed,
+           c.source, c.ingested_at, c.first_received_at, i.venue
+    FROM public.crypto_candles_1d AS c
+    JOIN public.crypto_instruments AS i ON i.id = c.instrument_id
+    WHERE i.venue = :market AND i.product = :product
+      AND (:market <> 'binance' OR i.quote_asset = 'USDT')
+      AND i.venue_symbol IN :symbols AND c.time >= :floor AND c.time < :ceiling
+"""
+
+
+# Identity and all revisioned values from the daily-candle writer.
+_BAR_VALUES = {
+    "kr": ("open", "high", "low", "close", "volume", "value", "source"),
+    "us": ("open", "high", "low", "close", "adj_close", "volume", "value", "source"),
+    "crypto": (
+        "open",
+        "high",
+        "low",
+        "close",
+        "base_volume",
+        "quote_volume",
+        "is_closed",
+        "source",
+    ),
+}
+
+
+def _bar_version(
+    row: Mapping[str, Any],
+    log: Sequence[Mapping[str, Any]],
+    fields: tuple[str, ...],
+    cutoff: datetime,
+) -> tuple[dict[str, Any], datetime] | None:
+    """Walk backwards from the current row through each post-cutoff write."""
+    written = row["ingested_at"]
+    first = row["first_received_at"]
+    if first is not None and first > written:
+        return None
+    values = tuple(row[field] for field in fields)
+    for revision in log:
+        # READ COMMITTED can return revisions committed after we read the bar.
+        # Limit replay to the version witnessed by that first statement.
+        if revision["observed_at"] > row["ingested_at"]:
+            continue
+        if written < cutoff:
+            break
+        previous = revision["prev_ingested_at"]
+        if (
+            revision["observed_at"] != written
+            or previous is None
+            or previous > written
+            or (first is not None and previous < first)
+            or values != tuple(revision[f"new_{field}"] for field in fields)
+        ):
+            return None
+        values = tuple(revision[f"prev_{field}"] for field in fields)
+        written = previous
+    if written >= cutoff:
+        return None
+    return dict(zip(fields, values, strict=True)), written
+
+
+async def _bar_revisions(
+    db: AsyncSession, market: Market, params: dict[str, Any]
+) -> dict[tuple[str, datetime, Any], list[Mapping[str, Any]]]:
+    if market in ("kr", "us"):
+        table, key = (
+            ("kr_candles_1d", "venue")
+            if market == "kr"
+            else ("us_candles_1d", "exchange")
+        )
+        identity = f"r.symbol, r.{key} AS bar_key"
+        join = ""
+        filters = "r.symbol IN :symbols"
+        if market == "kr":
+            filters += " AND r.venue = 'KRX'"
+    else:
+        table = "crypto_candles_1d"
+        identity = "i.venue_symbol AS symbol, r.instrument_id AS bar_key"
+        join = "JOIN public.crypto_instruments i ON i.id = r.instrument_id"
+        filters = (
+            "i.venue_symbol IN :symbols AND i.venue = :market AND i.product = :product"
+        )
+    statement = text(f"""
+        SELECT {identity}, r.*
+        FROM public.{table}_revisions r
+        {join}
+        WHERE {filters} AND r.time >= :floor AND r.time < :ceiling
+          AND r.observed_at >= :known_at
+        ORDER BY r.observed_at DESC, r.id DESC
+    """).bindparams(bindparam("symbols", expanding=True))
+    logs: dict[tuple[str, datetime, Any], list[Mapping[str, Any]]] = defaultdict(list)
+    for entry in (await db.execute(statement, params)).mappings():
+        logs[entry["symbol"], entry["time"], entry["bar_key"]].append(entry)
+    return logs
+
+
+def _holding_market(account: str, holding: dict[str, Any]) -> str | None:
+    if account.startswith("upbit:"):
+        return "upbit"
+    if account.startswith("binance:"):
+        return "binance"
+    currency = holding.get("currency")
+    if currency == "USD":
+        return "us"
+    if currency == "KRW":
+        return "kr"
+    return None
+
+
+def _positive_quantity(value: Any) -> bool:
+    try:
+        parsed = Decimal(str(value))
+    except InvalidOperation:
+        return False
+    return parsed.is_finite() and parsed > 0
+
+
+_PARKING_MARKET = {"kr": "equity_kr", "us": "equity_us"}
+
+
+def is_parking(market: Market, symbol: str) -> bool:
+    parking_market = _PARKING_MARKET.get(market)
+    return parking_market is not None and is_parking_instrument(symbol, parking_market)
+
+
+async def symbols_at(
+    db: AsyncSession, market: Market, cutoff: datetime
+) -> tuple[dict[Board, set[str]], dict[str, str]]:
+    """Board membership known before the cutoff.
+
+    Reduce (``sell``) and ``cash_raising`` rows come only from confirmed
+    holdings; parking instruments appear only on ``cash_raising``. Binance has
+    no confirmed position feed, so ``futures_close`` stays empty and new
+    shorts come from the futures universe and sell-side watchlist entries.
+    """
+    watchlist = (
+        (
+            await db.execute(
+                _WATCHLIST,
+                {"market": "us_day" if market == "us" else market, "cutoff": cutoff},
+            )
+        )
+        .mappings()
+        .all()
+    )
+    boards: dict[Board, set[str]] = {board: set() for board in BOARDS}
+    buy = boards["buy"]
+    buy.update(
+        row["symbol"] for row in watchlist if row["allowed_side"] in ("buy", "both")
+    )
+    holdings = (await db.execute(_HOLDINGS, {"cutoff": cutoff})).mappings().all()
+    prefixes = {
+        "upbit": ("upbit:",),
+        "kr": ("kis:", "toss:"),
+        "us": ("kis:", "toss:"),
+        "binance": (),
+    }[market]
+    relevant = [row for row in holdings if row["account"].startswith(prefixes)]
+    for row in relevant:
+        for holding in row["holdings"]:
+            if (
+                isinstance(holding, dict)
+                and _holding_market(row["account"], holding) == market
+                and isinstance(holding.get("symbol"), str)
+                and _positive_quantity(holding.get("quantity"))
+            ):
+                symbol = holding["symbol"]
+                boards["cash_raising" if is_parking(market, symbol) else "sell"].add(
+                    symbol
+                )
+    if market in ("kr", "us"):
+        buy.update(
+            (
+                await db.execute(
+                    _MOMENTUM,
+                    {
+                        "market": market,
+                        "floor": cutoff - timedelta(days=7),
+                        "cutoff": cutoff,
+                    },
+                )
+            ).scalars()
+        )
+    elif market == "binance":
+        discovered = await _binance_buy_symbols(db, cutoff)
+        buy.update(discovered)
+        boards["futures_short"].update(discovered)
+        boards["futures_short"].update(
+            row["symbol"]
+            for row in watchlist
+            if row["allowed_side"] in ("sell", "both")
+        )
+    else:
+        buy.update(
+            (
+                await db.execute(
+                    _CRYPTO_SYMBOLS,
+                    {
+                        "market": market,
+                        "product": "spot",
+                        "quote": "KRW",
+                        "floor": cutoff - timedelta(days=7),
+                        "cutoff": cutoff,
+                    },
+                )
+            ).scalars()
+        )
+    boards["buy"] = {symbol for symbol in buy if not is_parking(market, symbol)}
+    coverage = {"holdings": "snapshot_unavailable"}
+    if relevant:
+        partial = any(
+            _HOLDINGS_INCOMPLETE.intersection(row["reasons"]) for row in relevant
+        )
+        coverage["holdings"] = "snapshot_partial" if partial else "snapshot_available"
+        coverage["holdings_oldest_observed_at"] = min(
+            row["observed_at"] for row in relevant
+        ).isoformat()
+    return boards, coverage
+
+
+def equity_session_date(market: Literal["kr", "us"], value: datetime) -> date:
+    return value.astimezone(ZoneInfo("Asia/Seoul") if market == "kr" else UTC).date()
+
+
+def equity_close(market: Literal["kr", "us"], day: date) -> datetime | None:
+    bounds = regular_session_bounds(market, day)
+    return bounds[1] if bounds else None
+
+
+def daily_settlement(market: Literal["kr", "us"], day: date) -> datetime | None:
+    close = equity_close(market, day)
+    if close is not None and market == "kr":
+        return datetime.combine(day, KR_DAILY_SETTLEMENT, ZoneInfo("Asia/Seoul"))
+    return close
+
+
+async def daily_bars(
+    db: AsyncSession,
+    market: Market,
+    symbols: set[str],
+    floor: datetime,
+    ceiling: datetime,
+    known_at: datetime,
+) -> dict[str, list[Bar]]:
+    if not symbols:
+        return {}
+    sql = _EQUITY_BARS.get(market, _CRYPTO_BARS)
+    params = {
+        "market": market,
+        "product": "usdm_futures" if market == "binance" else "spot",
+        "symbols": sorted(symbols),
+        "floor": floor,
+        "ceiling": ceiling,
+        "known_at": known_at,
+    }
+    statement = text(sql).bindparams(bindparam("symbols", expanding=True))
+    rows = (await db.execute(statement, params)).mappings().all()
+    logs = {}
+    if any(row["ingested_at"] >= known_at for row in rows):
+        logs = await _bar_revisions(db, market, params)
+    fields = _BAR_VALUES[market if market in ("kr", "us") else "crypto"]
+    selected: dict[tuple[str, datetime], Bar] = {}
+    for row in rows:
+        if market in ("kr", "us"):
+            close_at = daily_settlement(
+                market, equity_session_date(market, row["time"])
+            )
+        else:
+            close_at = row["time"] + timedelta(days=1)
+        key = (row["symbol"], row["time"], row.get("instrument_id", row["venue"]))
+        version = _bar_version(row, logs.get(key, ()), fields, known_at)
+        if version is None or close_at is None:
+            continue
+        values, observed = version
+        if observed < close_at or values.get("is_closed") is False:
+            continue
+        close = values["close"]
+        if market == "kr":
+            turnover = values["value"]
+        elif market == "us":
+            turnover = close * values["volume"]
+        else:
+            turnover = values["quote_volume"]
+            if turnover is None:
+                turnover = close * values["base_volume"]
+        candidate = Bar(
+            close, values["low"], turnover, close_at, observed, values["source"]
+        )
+        previous = selected.get((row["symbol"], close_at))
+        if previous is None or (observed, candidate.source) > (
+            previous.first_observed_at,
+            previous.source,
+        ):
+            selected[row["symbol"], close_at] = candidate
+    result: dict[str, list[Bar]] = {}
+    for (symbol, _), bar in sorted(selected.items()):
+        result.setdefault(symbol, []).append(bar)
+    return result
+
+
+async def _binance_buy_symbols(db: AsyncSession, cutoff: datetime) -> list[str]:
+    # The holdings feed has no Binance scope. Discover potential symbols from
+    # the full price window, including bars since revised, then prove and sort
+    # their last available turnover using the same replay as scoring.
+    floor = cutoff - _BAR_LOOKBACK
+    symbols = set(
+        (
+            await db.execute(_BINANCE_BAR_SYMBOLS, {"floor": floor, "cutoff": cutoff})
+        ).scalars()
+    )
+    bars = await daily_bars(db, "binance", symbols, floor, cutoff, cutoff)
+
+    def turnover_key(symbol: str) -> tuple[bool, Decimal, str]:
+        turnover = bars[symbol][-1].turnover
+        if turnover is None or not turnover.is_finite() or turnover < 0:
+            return True, Decimal(0), symbol
+        return False, -turnover, symbol
+
+    return sorted(bars, key=turnover_key)[:200]
+
+
+async def _kr_inputs(
+    db: AsyncSession,
+    values: dict[str, dict[str, Observation]],
+    cutoff: datetime,
+) -> dict[str, Observation]:
+    flows = (
+        await db.scalars(
+            select(InvestorFlowSnapshot)
+            .where(
+                InvestorFlowSnapshot.symbol.in_(values),
+                InvestorFlowSnapshot.market == "kr",
+                InvestorFlowSnapshot.updated_at < cutoff,
+                InvestorFlowSnapshot.collected_at < cutoff,
+                InvestorFlowSnapshot.created_at < cutoff,
+                InvestorFlowSnapshot.collected_at >= cutoff - timedelta(days=10),
+            )
+            .order_by(
+                InvestorFlowSnapshot.snapshot_date.desc(),
+                InvestorFlowSnapshot.id.desc(),
+            )
+        )
+    ).all()
+    for row in flows:
+        event = equity_close("kr", row.snapshot_date)
+        if row.foreign_net is not None and event is not None and event < cutoff:
+            values[row.symbol].setdefault(
+                "investor_flow",
+                Observation(
+                    Decimal(row.foreign_net),
+                    event,
+                    max(row.created_at, row.updated_at, row.collected_at),
+                    row.source,
+                ),
+            )
+
+    flags = (
+        await db.scalars(
+            select(KRSymbolTradingFlag)
+            .where(
+                KRSymbolTradingFlag.symbol.in_(values),
+                KRSymbolTradingFlag.observed_at < cutoff,
+                KRSymbolTradingFlag.updated_at < cutoff,
+            )
+            .order_by(KRSymbolTradingFlag.observed_at, KRSymbolTradingFlag.category)
+        )
+    ).all()
+    by_symbol: dict[str, list[KRSymbolTradingFlag]] = {}
+    for row in flags:
+        by_symbol.setdefault(row.symbol, []).append(row)
+    risk = {}
+    for symbol, rows in by_symbol.items():
+        adverse = [
+            row for row in rows if row.state in EXCLUDED_STATES.get(row.category, ())
+        ]
+        if adverse:
+            row = adverse[-1]
+            risk[symbol] = Observation(
+                Decimal(1),
+                row.observed_at,
+                max(row.observed_at, row.updated_at),
+                f"{row.source}:{row.category}:{row.state}",
+            )
+        elif {
+            row.category
+            for row in rows
+            if row.state != "unmapped"
+            and row.state in STATES_BY_CATEGORY.get(row.category, ())
+        } == set(CATEGORIES):
+            risk[symbol] = Observation(
+                Decimal(0),
+                max(row.observed_at for row in rows),
+                max(max(row.updated_at, row.observed_at) for row in rows),
+                "kr_symbol_trading_flags",
+            )
+    return risk
+
+
+async def _upbit_exclusions(
+    db: AsyncSession, symbols: set[str], cutoff: datetime
+) -> dict[str, Observation]:
+    rows = (
+        await db.scalars(
+            select(UpbitSymbolUniverse).where(
+                UpbitSymbolUniverse.market.in_(symbols),
+                UpbitSymbolUniverse.market_event_observed_at < cutoff,
+            )
+        )
+    ).all()
+    exclusions = {}
+    for row in rows:
+        observed = row.market_event_observed_at
+        if observed is None:
+            continue
+        event = classify_market_event(
+            market=row.market,
+            market_event=row.market_event,
+            observed_at=observed,
+            now=cutoff,
+        )
+        blocked = event.state == "warning" or event.caution_active
+        if blocked or event.state == "none":
+            exclusions[row.market] = Observation(
+                Decimal(int(blocked)), observed, observed, f"upbit:{event.state}"
+            )
+    return exclusions
+
+
+async def _asset_exclusions(
+    db: AsyncSession, market: Market, symbols: set[str], cutoff: datetime
+) -> dict[str, AssetExclusionReason]:
+    if market == "upbit":
+        return {
+            symbol: "stablecoin"
+            for symbol in symbols
+            if (base := base_of_krw_market(symbol))
+            and exclusion_reason(base) == "stable_list"
+        }
+    if market != "us" or not symbols:
+        return {}
+    rows = await db.scalars(
+        select(USSymbolUniverse).where(
+            USSymbolUniverse.symbol.in_(symbols),
+            USSymbolUniverse.created_at < cutoff,
+            USSymbolUniverse.updated_at < cutoff,
+            USSymbolUniverse.toss_master_updated_at.is_(None)
+            | (USSymbolUniverse.toss_master_updated_at < cutoff),
+        )
+    )
+    return {
+        row.symbol: "leveraged_or_inverse_etf"
+        for row in rows
+        if derive_asset_type(
+            SymbolMaster(
+                security_type=row.security_type,
+                leverage_factor=row.leverage_factor,
+                is_common_stock=row.is_common_stock,
+                name_en=row.name_en,
+            )
+        )
+        == ASSET_LEVERAGED_ETF
+    }
+
+
+async def load_candidates(
+    db: AsyncSession, market: Market, cutoff: datetime
+) -> tuple[dict[Board, list[Candidate]], dict[str, str]]:
+    if cutoff.utcoffset() is None or cutoff > datetime.now(UTC):
+        raise ValueError("scoring cutoff must be a timezone-aware instant in the past")
+    by_side, coverage = await symbols_at(db, market, cutoff)
+    symbols = set().union(*by_side.values())
+    bars = await daily_bars(db, market, symbols, cutoff - _BAR_LOOKBACK, cutoff, cutoff)
+    values = {symbol: price_factors(bars.get(symbol, []), cutoff) for symbol in symbols}
+    exclusions = {}
+    pending_news = await add_non_price(db, market, cutoff, values) if symbols else {}
+    if symbols and market == "kr":
+        exclusions = await _kr_inputs(db, values, cutoff)
+    if symbols and market == "upbit":
+        exclusions = await _upbit_exclusions(db, symbols, cutoff)
+    asset_exclusions = await _asset_exclusions(db, market, by_side["buy"], cutoff)
+    return {
+        side: [
+            Candidate(
+                symbol,
+                values[symbol],
+                exclusions.get(symbol),
+                pending_news.get(symbol, 0),
+                asset_exclusions.get(symbol) if side == "buy" else None,
+            )
+            for symbol in sorted(universe)
+        ]
+        for side, universe in by_side.items()
+    }, coverage

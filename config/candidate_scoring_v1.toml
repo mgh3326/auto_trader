@@ -1,0 +1,48 @@
+version = "v4"
+
+# Observed applicable factors / (applicable factors + pending news).
+minimum_rank_readiness = "0.5"
+# Older holdings snapshots hold the reduce and cash-raising boards unranked.
+holdings_stale_after_days = 7
+
+# Entry boards (buy, Binance futures_short) require these factors.
+[required_buy_factors]
+kr = ["rsi", "momentum", "turnover", "volatility", "distance_to_support"]
+us = ["rsi", "momentum", "turnover", "volatility", "distance_to_support"]
+upbit = ["rsi", "momentum", "turnover", "volatility", "distance_to_support"]
+binance = ["rsi", "momentum", "turnover", "volatility", "distance_to_support"]
+
+# Parking holdings rank only as funding for ranked buys: this factor orders
+# them, highest first. They never appear on the buy or reduce boards.
+[cash_raising]
+order_factor = "turnover"
+
+[horizons]
+kr = [1, 5, 20]
+us = [1, 5, 20]
+upbit = [1, 3, 7]
+binance = [1, 3, 7]
+
+# Round-trip assumptions for research evaluation, in basis points.
+[cost_bps]
+kr = "25"
+us = "10"
+upbit = "15"
+binance = "25"
+
+# Positive weights followed by BUY and SELL factor direction.
+[factors]
+momentum = ["1", 1, -1]
+distance_to_support = ["1", -1, -1]
+rsi = ["1", -1, 1]
+volatility = ["1", -1, 1]
+turnover = ["1", 1, 1]
+investor_flow = ["1", 1, -1]
+consensus_revision = ["1", 1, -1]
+disclosure_direction = ["1", 1, -1]
+news_direction = ["1", 1, -1]
+earnings_distance = ["1", 1, -1]
+
+# Optional intraday factors for a separately versioned research policy.
+# common_preferred_comovement = ["1", 1, 1]
+# traded_value_acceleration = ["1", 1, 1]

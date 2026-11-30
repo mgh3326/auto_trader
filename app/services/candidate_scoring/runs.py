@@ -1,0 +1,435 @@
+"""Immutable snapshots of candidate scoring inputs and results."""
+
+from collections.abc import Mapping, Sequence
+from datetime import datetime, timedelta
+from fractions import Fraction
+from typing import Any
+from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import bindparam, text
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.services.candidate_scoring.policy import Market, Policy
+from app.services.candidate_scoring.ranking import (
+    BOARDS,
+    Board,
+    Candidate,
+    CandidateResult,
+    FactorRule,
+    Observation,
+    rank_candidates,
+    rank_funding,
+)
+from app.services.market_events.session_calendar import regular_session_bounds
+
+_INSERT = text("""
+    INSERT INTO review.candidate_scoring_runs (id, market, venue, session, cutoff_at, payload)
+    VALUES (:id, :market, :venue, :session, :cutoff_at, :payload)
+""").bindparams(bindparam("payload", type_=JSONB))
+
+
+def _observation(item: Observation | None) -> dict[str, str] | None:
+    if item is None:
+        return None
+    return {
+        "value": str(item.value),
+        "source": item.source,
+        "event_at": item.event_at.isoformat(),
+        "first_observed_at": item.first_observed_at.isoformat(),
+    }
+
+
+def _score(value: Fraction | None) -> str | None:
+    return str(value) if value is not None else None
+
+
+def run_context(market: Market, cutoff: datetime) -> dict[str, str]:
+    venue = {"kr": "KRX", "us": "US", "upbit": "UPBIT", "binance": "BINANCE"}[market]
+    session = "continuous"
+    if market in ("kr", "us"):
+        zone = ZoneInfo("Asia/Seoul" if market == "kr" else "America/New_York")
+        bounds = regular_session_bounds(market, cutoff.astimezone(zone).date())
+        if bounds is None:
+            session = "closed"
+        elif cutoff < bounds[0]:
+            session = "pre_regular"
+        elif cutoff < bounds[1]:
+            session = "regular"
+        else:
+            session = "post_regular"
+    return {"venue": venue, "session": session}
+
+
+# Board -> the row field that stores its exact score.
+SCORE_FIELDS: dict[Board, str] = {
+    "buy": "buy_strength",
+    "sell": "reduce_basis",
+    "cash_raising": "funding_priority",
+    "futures_close": "reduce_basis",
+    "futures_short": "short_strength",
+}
+REDUCE_BOARDS = frozenset({"sell", "futures_close"})
+# Boards whose rows come from a confirmed holdings or position snapshot.
+HOLDINGS_BOARDS = frozenset({"sell", "cash_raising", "futures_close"})
+_SCORE_KEYS = ("buy_strength", "reduce_basis", "funding_priority", "short_strength")
+
+
+def _candidate(row: CandidateResult, board: Board) -> dict[str, Any]:
+    field = SCORE_FIELDS[board]
+    return {
+        "symbol": row.symbol,
+        "rank": row.rank,
+        **{key: _score(row.score) if key == field else None for key in _SCORE_KEYS},
+        "reduce_basis_unknown_reason": row.score_unavailable_reason
+        if board in REDUCE_BOARDS
+        else None,
+        "score_unavailable_reason": row.score_unavailable_reason,
+        "data_readiness": float(row.readiness) if row.readiness is not None else None,
+        "pending_news": row.pending_news,
+        "exclusion": _observation(row.exclusion),
+        "exclusion_reason": "market_risk"
+        if row.exclusion is not None
+        else row.asset_exclusion,
+        "market_risk": _observation(row.market_risk),
+        "market_risk_state": (
+            "excluded"
+            if row.exclusion is not None
+            else "clear"
+            if row.market_risk is not None
+            else "unknown"
+        ),
+        "factors": {
+            name: {
+                "observation": _observation(item.observation),
+                "percentile": _score(item.percentile),
+                "reason": item.reason,
+            }
+            for name, item in row.factors.items()
+        },
+    }
+
+
+def _board_markets(market: Market) -> dict[Board, bool]:
+    futures = market == "binance"
+    return {
+        "buy": True,
+        "sell": not futures,
+        "cash_raising": market in ("kr", "us"),
+        "futures_close": futures,
+        "futures_short": futures,
+    }
+
+
+def _holdings_hold(
+    coverage: Mapping[str, Any] | None, stale: bool | None
+) -> str | None:
+    """Why rows from the holdings snapshot cannot be ranked at this cutoff."""
+    if coverage is None:
+        return "holdings_coverage_unknown"
+    if coverage.get("holdings", "snapshot_unavailable") == "snapshot_unavailable":
+        return "holdings_snapshot_unavailable"
+    if stale is None:
+        return "holdings_snapshot_age_unknown"
+    return "holdings_snapshot_stale" if stale else None
+
+
+_UNAVAILABLE_SOURCES = frozenset(
+    {
+        "holdings_coverage_unknown",
+        "holdings_snapshot_unavailable",
+        "position_snapshot_unavailable",
+    }
+)
+
+
+def _state(rows: list[dict[str, Any]], hold: str | None) -> dict[str, Any]:
+    if not rows:
+        if hold in _UNAVAILABLE_SOURCES:
+            return {"state": "unavailable", "reason": hold}
+        return {"state": "empty", "reason": None}
+    if hold is not None:
+        return {"state": "held", "reason": hold}
+    return {"state": "ranked", "reason": None}
+
+
+def build_payload(
+    universe: Mapping[Board, Sequence[Candidate]],
+    cutoff: datetime,
+    market: Market,
+    policy: Policy,
+    coverage: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    inapplicable = {
+        "kr": set(),
+        "us": {"investor_flow", "consensus_revision", "disclosure_direction"},
+        "upbit": {
+            "investor_flow",
+            "consensus_revision",
+            "disclosure_direction",
+            "earnings_distance",
+        },
+        "binance": {
+            "investor_flow",
+            "consensus_revision",
+            "disclosure_direction",
+            "earnings_distance",
+        },
+    }[market]
+    if market != "kr":
+        inapplicable.add("common_preferred_comovement")
+    holdings: dict[str, Any] = {}
+    stale = None
+    if coverage is not None:
+        holdings["holdings_snapshot_state"] = coverage.get(
+            "holdings", "snapshot_unavailable"
+        )
+        oldest = coverage.get("holdings_oldest_observed_at")
+        holdings["holdings_oldest_observed_at"] = oldest
+        stale = (
+            None
+            if oldest is None
+            else cutoff - datetime.fromisoformat(oldest)
+            > timedelta(days=policy.holdings_stale_after_days)
+        )
+        holdings["holdings_snapshot_stale"] = stale
+    held = _holdings_hold(coverage, stale)
+    applies = _board_markets(market)
+    for board, candidates in universe.items():
+        if candidates and not applies[board]:
+            raise ValueError(f"{market} has no {board} board")
+    board_rules: dict[Board, Mapping[str, FactorRule]] = {
+        "buy": policy.factors["buy"],
+        "sell": policy.factors["sell"],
+        "futures_close": policy.factors["sell"],
+        "futures_short": policy.factors["sell"],
+    }
+    # There is no confirmed Binance position feed yet; never rank a close.
+    holds: dict[Board, str | None] = {
+        "buy": None,
+        "sell": held,
+        "futures_close": "position_snapshot_unavailable",
+        "futures_short": None,
+    }
+
+    def rows(board: Board, results: list[CandidateResult]) -> list[dict[str, Any]]:
+        extra = holdings if board in HOLDINGS_BOARDS else {}
+        return [{**_candidate(row, board), **extra} for row in results]
+
+    boards: dict[Board, list[dict[str, Any]]] = {}
+    for board, rules in board_rules.items():
+        boards[board] = rows(
+            board,
+            rank_candidates(
+                universe.get(board, ()),
+                cutoff,
+                rules,
+                applicable=rules.keys() - inapplicable,
+                minimum_readiness=policy.minimum_rank_readiness,
+                required_factors=policy.required_buy_factors[market]
+                if board in ("buy", "futures_short")
+                else (),
+                held_reason=holds[board],
+            ),
+        )
+    ranked_buys = sum(row["rank"] is not None for row in boards["buy"])
+    holds["cash_raising"] = held or (None if ranked_buys else "no_ranked_buy_to_fund")
+    boards["cash_raising"] = rows(
+        "cash_raising",
+        rank_funding(
+            universe.get("cash_raising", ()),
+            cutoff,
+            policy.cash_raising_order_factor,
+            held_reason=holds["cash_raising"],
+        ),
+    )
+    states: dict[str, dict[str, Any]] = {}
+    for board in BOARDS:
+        if not applies[board]:
+            states[board] = {"state": "not_applicable", "reason": None}
+        else:
+            states[board] = _state(boards[board], holds[board])
+    if applies["cash_raising"]:
+        states["cash_raising"]["ranked_buy_candidates"] = ranked_buys
+    return {
+        "policy_version": policy.version,
+        "cost_bps": str(policy.cost_bps[market]),
+        "horizons": list(policy.horizons[market]),
+        "minimum_rank_readiness": str(policy.minimum_rank_readiness),
+        "required_buy_factors": list(policy.required_buy_factors[market]),
+        "holdings_stale_after_days": policy.holdings_stale_after_days,
+        "cash_raising_order_factor": policy.cash_raising_order_factor,
+        "rules": {
+            board: {
+                name: {"direction": rule.direction, "weight": str(rule.weight)}
+                for name, rule in rules.items()
+            }
+            for board, rules in board_rules.items()
+        },
+        "board_states": states,
+        **{board: boards[board] for board in BOARDS},
+    }
+
+
+async def append_run(
+    db: AsyncSession,
+    market: Market,
+    cutoff: datetime,
+    universe: Mapping[Board, Sequence[Candidate]],
+    policy: Policy,
+    coverage: Mapping[str, str],
+) -> UUID:
+    """Insert one scoring snapshot. The caller owns the transaction."""
+    run_id = uuid4()
+    await db.execute(
+        _INSERT,
+        {
+            "id": run_id,
+            "market": market,
+            **run_context(market, cutoff),
+            "cutoff_at": cutoff,
+            "payload": {
+                **build_payload(universe, cutoff, market, policy, coverage),
+                "coverage": dict(coverage),
+            },
+        },
+    )
+    return run_id
+
+
+async def read_run(
+    db: AsyncSession, market: Market | None, run_id: UUID | None = None
+) -> dict[str, Any] | None:
+    if market is None and run_id is None:
+        raise ValueError("market or run_id is required")
+    base = """
+        SELECT id, market, venue, session, cutoff_at, stored_at, payload
+        FROM review.candidate_scoring_runs
+        WHERE (CAST(:market AS text) IS NULL OR market = :market)
+    """
+    query = (
+        base + " AND id = :id"
+        if run_id is not None
+        else base + " ORDER BY cutoff_at DESC, stored_at DESC, id DESC LIMIT 1"
+    )
+    row = (
+        (await db.execute(text(query), {"market": market, "id": run_id}))
+        .mappings()
+        .one_or_none()
+    )
+    if row is None:
+        return None
+    return {
+        "run_id": str(row["id"]),
+        "market": row["market"],
+        "venue": row["venue"],
+        "session": row["session"],
+        "as_of": row["cutoff_at"].isoformat(),
+        "cutoff_at": row["cutoff_at"].isoformat(),
+        "stored_at": row["stored_at"].isoformat(),
+        **row["payload"],
+    }
+
+
+async def list_runs(
+    db: AsyncSession, market: Market, limit: int = 100
+) -> list[dict[str, Any]]:
+    """List recent run metadata for a market without loading board payloads."""
+    if not 1 <= limit <= 100:
+        raise ValueError("limit must be in [1, 100]")
+    rows = (
+        (
+            await db.execute(
+                text("""
+                SELECT id, market, venue, session, cutoff_at, stored_at,
+                       payload->>'policy_version' AS policy_version
+                FROM review.candidate_scoring_runs
+                WHERE market = :market
+                ORDER BY cutoff_at DESC, stored_at DESC, id DESC
+                LIMIT :limit
+            """),
+                {"market": market, "limit": limit},
+            )
+        )
+        .mappings()
+        .all()
+    )
+    return [
+        {
+            "run_id": str(row["id"]),
+            "market": row["market"],
+            "venue": row["venue"],
+            "session": row["session"],
+            "cutoff_at": row["cutoff_at"].isoformat(),
+            "stored_at": row["stored_at"].isoformat(),
+            "policy_version": row["policy_version"],
+        }
+        for row in rows
+    ]
+
+
+def top_candidates(run: dict[str, Any], limit: int) -> dict[str, Any]:
+    if not 1 <= limit <= 100:
+        raise ValueError("limit must be in [1, 100]")
+    return {
+        **run,
+        **{
+            board: run[board][:limit]
+            for board in BOARDS
+            if isinstance(run.get(board), list)
+        },
+    }
+
+
+async def read_run_page(
+    db: AsyncSession, market: Market, limit: int, offset: int
+) -> dict[str, Any]:
+    """Count saved rows on each board without transferring their payloads."""
+    rows = (
+        (
+            await db.execute(
+                text("""
+                SELECT id AS run_id, market, venue, session, cutoff_at, stored_at,
+                       payload->>'policy_version' AS policy_version,
+                       jsonb_array_length(payload->'buy') AS buy_count,
+                       jsonb_array_length(payload->'sell') AS sell_count,
+                       jsonb_array_length(payload->'cash_raising')
+                           AS cash_raising_count,
+                       jsonb_array_length(payload->'futures_close')
+                           AS futures_close_count,
+                       jsonb_array_length(payload->'futures_short')
+                           AS futures_short_count
+                FROM review.candidate_scoring_runs
+                WHERE market = :market
+                ORDER BY cutoff_at DESC, stored_at DESC, id DESC
+                LIMIT :limit OFFSET :offset
+            """),
+                {"market": market, "limit": limit + 1, "offset": offset},
+            )
+        )
+        .mappings()
+        .all()
+    )
+    return {
+        "runs": [
+            {
+                **{
+                    key: row[key]
+                    for key in (
+                        "run_id",
+                        "market",
+                        "venue",
+                        "session",
+                        "cutoff_at",
+                        "stored_at",
+                        "policy_version",
+                    )
+                },
+                # A board absent from an older run has no count (null).
+                "board_counts": {board: row.get(f"{board}_count") for board in BOARDS},
+            }
+            for row in rows[:limit]
+        ],
+        "next_offset": offset + limit if len(rows) > limit else None,
+    }

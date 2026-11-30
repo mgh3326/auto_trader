@@ -12,7 +12,7 @@ loss gates mean:
 * P5 ``review.bithumb_pilot_events`` — realized is net sale proceeds
   less the recorded claim basis and all fill fees, in KRW. Open lots =
   terminal buy fills minus terminal sell fills per market.
-* P4 ``review.binance_usdm_pilot_events`` — ``claim:``/``outcome:`` pairs like
+* P4 USD-M journal — ``claim:``/``outcome:`` pairs like
   the runner's ``holdings()``; realized on the closed portion of each exit in
   USDT (treated as USD).
 
@@ -30,6 +30,12 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from sqlalchemy import text
+
+from app.services.brokers.binance.usdm_live_pilot.config import (
+    INCOME_START,
+    P4_EVENTS_TABLE,
+    P4_VENUE,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -301,8 +307,6 @@ async def p5_ledger(session) -> PilotLedger:
 
 
 async def p4_ledger(session, *, fingerprint: str | None = None) -> PilotLedger:
-    from app.services.brokers.binance.usdm_live_pilot.config import INCOME_START
-
     try:
         if fingerprint is not None:
             rows = (
@@ -310,7 +314,7 @@ async def p4_ledger(session, *, fingerprint: str | None = None) -> PilotLedger:
                     session,
                     text(
                         "SELECT event_key, details "
-                        "FROM review.binance_usdm_pilot_events "
+                        f"FROM {P4_EVENTS_TABLE} "
                         "WHERE fingerprint = :account ORDER BY created_at, event_key"
                     ),
                     {"account": fingerprint},
@@ -320,7 +324,7 @@ async def p4_ledger(session, *, fingerprint: str | None = None) -> PilotLedger:
             any_row = (
                 await _read_rows(
                     session,
-                    text("SELECT 1 FROM review.binance_usdm_pilot_events LIMIT 1"),
+                    text(f"SELECT 1 FROM {P4_EVENTS_TABLE} LIMIT 1"),
                 )
             ).first()
             if any_row is not None:
@@ -450,7 +454,7 @@ async def p4_ledger(session, *, fingerprint: str | None = None) -> PilotLedger:
         lots = tuple(
             OpenLot(
                 pilot="p4",
-                venue="binance_usdm",
+                venue=P4_VENUE,
                 symbol=symbol,
                 quantity=signed,
                 entry_price=avg,

@@ -147,23 +147,29 @@ async def test_failing_pre_send_hook_is_a_proven_unsent_rejection(lease):
 
 @pytest.mark.asyncio
 async def test_order_state_matches_one_row_by_order_number_and_symbol():
+    duplicate = FIXTURE["ccnl_row_filled_buy"] | {
+        "odno": "0000000579",
+        "ft_ord_unpr3": "151.30",
+        "ft_ccld_unpr3": "151.30",
+    }
     rows = [
-        FIXTURE["ccnl_row_filled_buy"],
+        duplicate,
+        duplicate.copy(),
         FIXTURE["ccnl_row_filled_buy"] | {"odno": "0000009999"},
         FIXTURE["ccnl_row_filled_buy"] | {"pdno": "AAPL", "odno": "5555"},
     ]
     state = await KisDaymarketBroker(FakeClient(rows)).order_state(
-        order_no="4336",
+        order_no="0000000579",
         symbol="NVDA",
         claimed_at=NOW,
         side="buy",
         quantity=1,
-        price=Decimal("181.15"),
+        price=Decimal("151.30"),
     )
     assert (state.status, state.filled_qty, state.fill_price) == (
         "filled",
         1,
-        Decimal("181.15000000"),
+        Decimal("151.30000000"),
     )
     missing = await KisDaymarketBroker(FakeClient([])).order_state(
         order_no="4336",
@@ -187,7 +193,10 @@ async def test_order_state_read_failure_is_not_absence():
             quantity=1,
             price=Decimal("181.15"),
         )
-    duplicate = [FIXTURE["ccnl_row_filled_buy"]] * 2
+    duplicate = [
+        FIXTURE["ccnl_row_filled_buy"],
+        FIXTURE["ccnl_row_filled_buy"] | {"ft_ccld_unpr3": "999.99"},
+    ]
     with pytest.raises(RuntimeError, match="more than one"):
         await KisDaymarketBroker(FakeClient(duplicate)).order_state(
             order_no="4336",
@@ -397,7 +406,8 @@ async def test_order_state_recovers_exact_terminal_row_on_continuation_error(
             FIXTURE["ccnl_row_filled_buy"]
             | {"ft_ord_unpr3": "151.30", "ft_ccld_unpr3": "151.30"}
             | overrides
-        ],
+        ]
+        * (2 if not overrides else 1),
         "ctx_area_fk200": "FK",
         "ctx_area_nk200": "NK",
     }

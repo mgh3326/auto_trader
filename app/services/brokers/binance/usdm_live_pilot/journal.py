@@ -10,6 +10,8 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 
+from app.services.brokers.binance.usdm_live_pilot.config import P4_EVENTS_TABLE
+
 
 class Journal:
     def __init__(
@@ -22,7 +24,7 @@ class Journal:
     async def events(self) -> dict[str, dict[str, Any]]:
         result = await self.connection.execute(
             text(
-                "SELECT event_key, details FROM review.binance_usdm_pilot_events "
+                f"SELECT event_key, details FROM {P4_EVENTS_TABLE} "
                 "WHERE fingerprint = :account"
             ),
             {"account": self.fingerprint},
@@ -38,7 +40,7 @@ class Journal:
                 return False
         result = await self.connection.execute(
             text(
-                "INSERT INTO review.binance_usdm_pilot_events "
+                f"INSERT INTO {P4_EVENTS_TABLE} "
                 "(fingerprint, event_key, kind, details) "
                 "SELECT :account, :key, :kind, CAST(:details AS jsonb) "
                 "WHERE pg_backend_pid() = :backend_pid "

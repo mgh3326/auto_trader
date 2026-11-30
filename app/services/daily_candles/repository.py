@@ -41,6 +41,7 @@ from sqlalchemy.sql.elements import TextClause
 
 from app.core.numeric_bind import numeric_bind
 from app.services.candles_sync_common import SyncTableConfig
+from app.services.daily_candles.settlement import KR_DAILY_SETTLEMENT
 from app.services.market_events.session_calendar import regular_session_bounds
 
 logger = logging.getLogger(__name__)
@@ -126,7 +127,7 @@ _SOURCE_COLUMN = (("source", "text"),)
 # close (half days and DST), computed per row and bound as ``:settled_at``; it is
 # NULL for a day that is not a confirmed session, which confirms nothing.
 _KR_SETTLED_AT = (
-    "(CAST(t.time AT TIME ZONE 'Asia/Seoul' AS date) + TIME '20:00') "
+    f"(CAST(t.time AT TIME ZONE 'Asia/Seoul' AS date) + TIME '{KR_DAILY_SETTLEMENT:%H:%M}') "
     "AT TIME ZONE 'Asia/Seoul'"
 )
 _US_SETTLED_AT = "CAST(:settled_at AS timestamptz)"

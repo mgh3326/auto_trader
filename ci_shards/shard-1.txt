@@ -19,6 +19,7 @@ tests/ci/test_migration_expand_contract_lint.py
 tests/ci/test_promote_deploy.py
 tests/ci/test_promote_deploy_workflow.py
 tests/ci/test_required_aggregator.py
+tests/contracts/test_candidate_scoring_v1_contract.py
 tests/contracts/test_retro_v1_contract.py
 tests/core/test_cli.py
 tests/core/test_invest_deep_links.py
@@ -95,6 +96,7 @@ tests/research/test_kr_backfill_fetch_window.py
 tests/research/test_kr_backfill_kiwoom_payload.py
 tests/research/toss_phase2/test_collect.py
 tests/research/toss_phase2/test_load.py
+tests/research/toss_phase2/test_toss_phase2_reader.py
 tests/research/trade_retro/test_positions.py
 tests/research/us_etf_taa/test_us_etf_taa.py
 tests/research/us_stage_b/test_engine.py
@@ -112,6 +114,7 @@ tests/routers/test_invest_manual_cash.py
 tests/routers/test_invest_session_context_router.py
 tests/routers/test_invest_watches_router.py
 tests/routers/test_investment_snapshots_router.py
+tests/routers/test_level_plans.py
 tests/routers/test_news_relevance_auth.py
 tests/routers/test_research_pipeline_router.py
 tests/routers/test_telegram_callback_durable_route.py
@@ -130,6 +133,7 @@ tests/scripts/b0x/test_derivation.py
 tests/scripts/b0x/test_sidecar.py
 tests/scripts/b0x/us/test_alpaca.py
 tests/scripts/test_binance_public_smoke.py
+tests/scripts/test_build_level_plans_cli.py
 tests/scripts/test_build_market_valuation_cli_gates.py
 tests/scripts/test_correct_journal_exit_fields_cli.py
 tests/scripts/test_dagu_account_value_snapshot_dag.py
@@ -138,6 +142,7 @@ tests/scripts/test_dagu_futures_minutes_dags.py
 tests/scripts/test_dagu_intraday_movers_dag.py
 tests/scripts/test_dagu_kr_trading_flags_dag.py
 tests/scripts/test_dagu_kr_valuation_dag.py
+tests/scripts/test_dagu_level_plans_dag.py
 tests/scripts/test_dagu_naver_disclosures_dag.py
 tests/scripts/test_dagu_session_minutes_dags.py
 tests/scripts/test_dagu_upbit_squeeze_shadow.py
@@ -147,6 +152,7 @@ tests/scripts/test_execution_intent_upbit_resolve.py
 tests/scripts/test_forecast_legacy_rule_migration.py
 tests/scripts/test_kiwoom_mock_smoke_contract.py
 tests/scripts/test_list_recent_fill_events_cli.py
+tests/scripts/test_market_data_schema.py
 tests/scripts/test_ncp_pg_backup.py
 tests/scripts/test_news_relevance_judge_smoke.py
 tests/scripts/test_nhplug_bhost_deploy.py
@@ -192,6 +198,7 @@ tests/services/brokers/binance/spot_demo/test_mock_auto_limit.py
 tests/services/brokers/binance/spot_demo/test_path_construction.py
 tests/services/brokers/binance/spot_demo/test_signing.py
 tests/services/brokers/binance/test_ingest.py
+tests/services/brokers/binance/test_public_daily.py
 tests/services/brokers/kis/test_account_cash_timeout.py
 tests/services/brokers/kis/test_live_order_expiry.py
 tests/services/brokers/kis/test_live_order_expiry_session.py
@@ -283,6 +290,13 @@ tests/services/kr_trading_flags/test_store_offline.py
 tests/services/kr_trading_flags/test_sync_guard.py
 tests/services/kr_trading_flags/test_wiring_import.py
 tests/services/kr_trading_flags/test_wrapper_offline.py
+tests/services/level_plans/test_fixture_golden.py
+tests/services/level_plans/test_migration_shape.py
+tests/services/level_plans/test_producer.py
+tests/services/level_plans/test_readers.py
+tests/services/level_plans/test_rules.py
+tests/services/level_plans/test_static_guard.py
+tests/services/level_plans/test_store_db.py
 tests/services/market_close_digest/test_service.py
 tests/services/market_events/test_backfill_db.py
 tests/services/market_events/test_dart_capital.py

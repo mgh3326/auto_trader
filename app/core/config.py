@@ -324,6 +324,8 @@ class Settings(BaseSettings):
     kiwoom_mock_access_token: str | None = None
 
     # hk 6751 KR plan-only publication and read tools.
+    candidate_scoring_enabled: bool = False
+    candidate_scoring_read_token: str = ""
     daily_plan_enabled: bool = False
 
     # hk 7356: registers the read-only Upbit watch-vs-executable candidate
@@ -1129,6 +1131,16 @@ class Settings(BaseSettings):
     RESEARCH_MINUTES_INGEST_TOKEN: str = ""
     RESEARCH_MINUTES_INGEST_TOKEN_HEADER: str = "X-Research-Minutes-Ingest-Token"
 
+    # hk 7464 — level-plan read API for fillwire. Default off; the surface
+    # answers 404 before any DB access when the gate is not exactly "true", 403
+    # when the token is unset and 401 when it is wrong. A session cookie is
+    # never a substitute. ``LEVEL_PLANS_TOP_N`` is the per-market candidate cap
+    # the producer uses (1..200).
+    LEVEL_PLANS_ENABLED: bool = False
+    LEVEL_PLANS_TOKEN: str = ""
+    LEVEL_PLANS_TOKEN_HEADER: str = "X-Level-Plans-Token"
+    LEVEL_PLANS_TOP_N: int = 20
+
     STRATEGY_REGISTRY_READ_ENABLED: bool = False
     STRATEGY_REGISTRY_READ_TOKEN: str = ""
 
@@ -1142,11 +1154,22 @@ class Settings(BaseSettings):
     BENZINGA_PRO_INGEST_TOKEN_HEADER: str = "X-Benzinga-Pro-Ingest-Token"
     SESSION_MINUTES_BENZINGA_PRO_MOVERS_ENABLED: bool = False
 
+    # hk 7491 — chart readers (get_ohlcv canonical read, retro get_bars) ask the
+    # fillwire chart API first and fall back to the DB on any error or timeout.
+    # Default off; exactly "true" opens it. The base URL and bearer token are
+    # operator-set and never logged or echoed.
+    FILLWIRE_CHART_API_ENABLED: bool = False
+    FILLWIRE_CHART_API_BASE_URL: str = ""
+    FILLWIRE_CHART_API_TOKEN: str = ""
+    FILLWIRE_CHART_API_TIMEOUT_SECONDS: Annotated[float, Field(gt=0, le=10)] = 2.0
+
     @field_validator(
         "RESEARCH_MINUTES_INGEST_ENABLED",
         "STRATEGY_REGISTRY_READ_ENABLED",
         "BENZINGA_PRO_INGEST_ENABLED",
         "SESSION_MINUTES_BENZINGA_PRO_MOVERS_ENABLED",
+        "LEVEL_PLANS_ENABLED",
+        "FILLWIRE_CHART_API_ENABLED",
         mode="before",
     )
     @classmethod

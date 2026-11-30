@@ -15,7 +15,10 @@ from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import Any
 
-from app.services.pilot_safety.funding import p4_funding_covered
+from app.services.brokers.binance.usdm_live_pilot.config import (
+    P4_ACCOUNT_FINGERPRINT_ENV,
+)
+from app.services.brokers.binance.usdm_live_pilot.funding import p4_funding_covered
 from app.services.pilot_safety.global_loss import GlobalLoss, combine, limit_reached
 from app.services.pilot_safety.journal_pnl import read_ledgers
 from app.services.pilot_safety.kill_store import (
@@ -51,7 +54,7 @@ async def check_global_kill(
         return GlobalCheck(blocked=True, reason="global_loss_kill", gl=None)
 
     if p4_fingerprint is None:
-        configured = os.getenv("BINANCE_USDM_LIVE_PILOT_ACCOUNT_FINGERPRINT", "")
+        configured = os.getenv(P4_ACCOUNT_FINGERPRINT_ENV, "")
         if re.fullmatch(r"[0-9a-f]{64}", configured):
             p4_fingerprint = configured
     proof = (

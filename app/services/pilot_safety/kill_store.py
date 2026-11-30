@@ -17,12 +17,14 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
+from app.services.brokers.binance.usdm_live_pilot.config import P4_EVENTS_TABLE
+
 TABLE = "review.pilot_global_kill_events"
 
 
 _JOURNALS = (
     "review.kis_live_p2_nxt_events",
-    "review.binance_usdm_pilot_events",
+    P4_EVENTS_TABLE,
     "review.bithumb_pilot_events",
     "review.kis_us_daymarket_pilot_events",
 )

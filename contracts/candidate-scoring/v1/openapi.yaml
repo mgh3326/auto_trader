@@ -1,0 +1,880 @@
+openapi: 3.1.0
+info:
+  title: Candidate Scoring Read API
+  version: 1.0.0
+paths:
+  /trading/api/candidate-scoring/runs:
+    get:
+      tags:
+      - candidate-scoring
+      summary: List scoring runs newest first
+      operationId: list_candidate_scoring_runs
+      parameters:
+      - name: market
+        in: query
+        required: true
+        schema:
+          enum:
+          - kr
+          - us
+          - upbit
+          - binance
+          type: string
+          title: Market
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 100
+          minimum: 1
+          default: 20
+          title: Limit
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 2147483647
+          minimum: 0
+          default: 0
+          title: Offset
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunPage'
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Read token mismatch
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: Read token missing or unconfigured
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Surface disabled or requested resource absent
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Read storage unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /trading/api/candidate-scoring/runs/{run_id}:
+    get:
+      tags:
+      - candidate-scoring
+      summary: Read every board in a scoring run
+      operationId: get_candidate_scoring_run
+      parameters:
+      - name: run_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Run Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunDetail'
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Read token mismatch
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: Read token missing or unconfigured
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Surface disabled or requested resource absent
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Read storage unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /trading/api/candidate-scoring/runs/{run_id}/symbols/{symbol}:
+    get:
+      tags:
+      - candidate-scoring
+      summary: Read a scoring symbol and its cutoff level plan
+      operationId: get_candidate_scoring_symbol
+      parameters:
+      - name: run_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Run Id
+      - name: symbol
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 64
+          title: Symbol
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SymbolDetail'
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Read token mismatch
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: Read token missing or unconfigured
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Surface disabled or requested resource absent
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Read storage unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+components:
+  schemas:
+    BoardCounts:
+      properties:
+        buy:
+          type: integer
+          title: Buy
+        sell:
+          type: integer
+          title: Sell
+        cash_raising:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Cash Raising
+        futures_close:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Futures Close
+        futures_short:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Futures Short
+      additionalProperties: false
+      type: object
+      required:
+      - buy
+      - sell
+      title: BoardCounts
+    BoardRow:
+      properties:
+        symbol:
+          type: string
+          title: Symbol
+        rank:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Rank
+        buy_strength:
+          anyOf:
+          - type: string
+            pattern: ^-?[0-9]+(\.[0-9]+|/[1-9][0-9]*)?$
+            description: Exact stored score. A fraction represents a rational value.
+          - type: 'null'
+          title: Buy Strength
+        reduce_basis:
+          anyOf:
+          - type: string
+            pattern: ^-?[0-9]+(\.[0-9]+|/[1-9][0-9]*)?$
+            description: Exact stored score. A fraction represents a rational value.
+          - type: 'null'
+          title: Reduce Basis
+        funding_priority:
+          anyOf:
+          - type: string
+            pattern: ^-?[0-9]+(\.[0-9]+|/[1-9][0-9]*)?$
+            description: Exact stored score. A fraction represents a rational value.
+          - type: 'null'
+          title: Funding Priority
+          description: 'cash_raising board: order-factor value at the cutoff, highest
+            funds ranked buys first. Not a trend score.'
+        short_strength:
+          anyOf:
+          - type: string
+            pattern: ^-?[0-9]+(\.[0-9]+|/[1-9][0-9]*)?$
+            description: Exact stored score. A fraction represents a rational value.
+          - type: 'null'
+          title: Short Strength
+          description: 'futures_short board: strength to open a new short.'
+        reduce_basis_unknown_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Reduce Basis Unknown Reason
+        score_unavailable_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Score Unavailable Reason
+        data_readiness:
+          anyOf:
+          - type: string
+            pattern: ^-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$
+          - type: 'null'
+          title: Data Readiness
+        data_readiness_unknown_reason:
+          anyOf:
+          - type: string
+            const: not_recorded
+          - type: 'null'
+          title: Data Readiness Unknown Reason
+        pending_news:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Pending News
+        pending_news_unknown_reason:
+          anyOf:
+          - type: string
+            const: not_recorded
+          - type: 'null'
+          title: Pending News Unknown Reason
+        exclusion:
+          anyOf:
+          - $ref: '#/components/schemas/Observation'
+          - type: 'null'
+        exclusion_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Exclusion Reason
+        market_risk:
+          anyOf:
+          - $ref: '#/components/schemas/Observation'
+          - type: 'null'
+        market_risk_state:
+          type: string
+          enum:
+          - excluded
+          - clear
+          - unknown
+          title: Market Risk State
+        factors:
+          additionalProperties:
+            $ref: '#/components/schemas/Factor'
+          type: object
+          title: Factors
+        holdings_snapshot_state:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Holdings Snapshot State
+        holdings_oldest_observed_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Holdings Oldest Observed At
+        holdings_snapshot_stale:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Holdings Snapshot Stale
+      additionalProperties: false
+      type: object
+      required:
+      - symbol
+      - rank
+      - buy_strength
+      - reduce_basis
+      - data_readiness
+      - data_readiness_unknown_reason
+      - pending_news
+      - pending_news_unknown_reason
+      - exclusion
+      - market_risk
+      - market_risk_state
+      - factors
+      title: BoardRow
+    Boards:
+      properties:
+        buy:
+          items:
+            $ref: '#/components/schemas/BoardRow'
+          type: array
+          title: Buy
+        sell:
+          items:
+            $ref: '#/components/schemas/BoardRow'
+          type: array
+          title: Sell
+          description: 'Reduce board: confirmed non-parking holdings only (policy
+            v4 and later).'
+        cash_raising:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/BoardRow'
+            type: array
+          - type: 'null'
+          title: Cash Raising
+          description: Parking holdings as funding for ranked buys. Null for a run
+            stored before policy v4.
+        futures_close:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/BoardRow'
+            type: array
+          - type: 'null'
+          title: Futures Close
+          description: 'USD-M futures market: close a confirmed position. Null for
+            a run stored before policy v4.'
+        futures_short:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/BoardRow'
+            type: array
+          - type: 'null'
+          title: Futures Short
+          description: 'USD-M futures market: open a new short. Null for a run stored
+            before policy v4.'
+      additionalProperties: false
+      type: object
+      required:
+      - buy
+      - sell
+      title: Boards
+    Factor:
+      properties:
+        observation:
+          anyOf:
+          - $ref: '#/components/schemas/Observation'
+          - type: 'null'
+        percentile:
+          anyOf:
+          - type: string
+            pattern: ^-?[0-9]+(\.[0-9]+|/[1-9][0-9]*)?$
+            description: Exact stored score. A fraction represents a rational value.
+          - type: 'null'
+          title: Percentile
+        reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Reason
+      additionalProperties: false
+      type: object
+      required:
+      - observation
+      - percentile
+      - reason
+      title: Factor
+    HTTPValidationError:
+      properties:
+        detail:
+          items:
+            $ref: '#/components/schemas/ValidationError'
+          type: array
+          title: Detail
+      type: object
+      title: HTTPValidationError
+    Observation:
+      properties:
+        value:
+          type: string
+          pattern: ^-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$
+          title: Value
+        source:
+          type: string
+          title: Source
+        event_at:
+          type: string
+          format: date-time
+          title: Event At
+        first_observed_at:
+          type: string
+          format: date-time
+          title: First Observed At
+      additionalProperties: false
+      type: object
+      required:
+      - value
+      - source
+      - event_at
+      - first_observed_at
+      title: Observation
+    RunDetail:
+      properties:
+        run_id:
+          type: string
+          format: uuid
+          title: Run Id
+        market:
+          type: string
+          enum:
+          - kr
+          - us
+          - upbit
+          - binance
+          title: Market
+        venue:
+          type: string
+          title: Venue
+        session:
+          type: string
+          title: Session
+        cutoff_at:
+          type: string
+          format: date-time
+          title: Cutoff At
+        stored_at:
+          type: string
+          format: date-time
+          title: Stored At
+        policy_version:
+          type: string
+          title: Policy Version
+        boards:
+          $ref: '#/components/schemas/Boards'
+        board_states:
+          anyOf:
+          - $ref: '#/components/schemas/BoardStates'
+          - type: 'null'
+          description: Null for a run stored before policy v4.
+      additionalProperties: false
+      type: object
+      required:
+      - run_id
+      - market
+      - venue
+      - session
+      - cutoff_at
+      - stored_at
+      - policy_version
+      - boards
+      title: RunDetail
+    RunPage:
+      properties:
+        runs:
+          items:
+            $ref: '#/components/schemas/RunSummary'
+          type: array
+          title: Runs
+        next_offset:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Next Offset
+      additionalProperties: false
+      type: object
+      required:
+      - runs
+      - next_offset
+      title: RunPage
+    RunSummary:
+      properties:
+        run_id:
+          type: string
+          format: uuid
+          title: Run Id
+        market:
+          type: string
+          enum:
+          - kr
+          - us
+          - upbit
+          - binance
+          title: Market
+        venue:
+          type: string
+          title: Venue
+        session:
+          type: string
+          title: Session
+        cutoff_at:
+          type: string
+          format: date-time
+          title: Cutoff At
+        stored_at:
+          type: string
+          format: date-time
+          title: Stored At
+        policy_version:
+          type: string
+          title: Policy Version
+        board_counts:
+          $ref: '#/components/schemas/BoardCounts'
+      additionalProperties: false
+      type: object
+      required:
+      - run_id
+      - market
+      - venue
+      - session
+      - cutoff_at
+      - stored_at
+      - policy_version
+      - board_counts
+      title: RunSummary
+    StoredLevelPlan:
+      properties:
+        symbol:
+          type: string
+          title: Symbol
+        plan_version:
+          type: integer
+          title: Plan Version
+        state:
+          type: string
+          enum:
+          - active
+          - watch
+          title: State
+        reason_code:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Reason Code
+        rationale_codes:
+          items:
+            type: string
+          type: array
+          title: Rationale Codes
+        quote_currency:
+          type: string
+          title: Quote Currency
+        buy_limit_price:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Buy Limit Price
+        buy_max_price:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Buy Max Price
+        quantity:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Quantity
+        notional:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Notional
+        sell_target_price:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Sell Target Price
+        stop_price:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Stop Price
+        invalidation_price:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Invalidation Price
+        valid_until:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Valid Until
+        budget:
+          type: string
+          title: Budget
+        budget_source:
+          type: string
+          enum:
+          - default
+          - watchlist
+          title: Budget Source
+        data_cutoff:
+          type: string
+          title: Data Cutoff
+        last_bar_at:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Last Bar At
+        mock_only:
+          type: boolean
+          title: Mock Only
+        atr:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Atr
+        support_price:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Support Price
+        resistance_price:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Resistance Price
+        reason_detail:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Reason Detail
+        input_sha256:
+          type: string
+          title: Input Sha256
+        market:
+          type: string
+          title: Market
+        rules_version:
+          type: string
+          title: Rules Version
+        observed_at:
+          type: string
+          format: date-time
+          title: Observed At
+      additionalProperties: false
+      type: object
+      required:
+      - symbol
+      - plan_version
+      - state
+      - rationale_codes
+      - quote_currency
+      - budget
+      - budget_source
+      - data_cutoff
+      - mock_only
+      - input_sha256
+      - market
+      - rules_version
+      - observed_at
+      title: StoredLevelPlan
+    SymbolDetail:
+      properties:
+        run_id:
+          type: string
+          format: uuid
+          title: Run Id
+        market:
+          type: string
+          enum:
+          - kr
+          - us
+          - upbit
+          - binance
+          title: Market
+        venue:
+          type: string
+          title: Venue
+        session:
+          type: string
+          title: Session
+        cutoff_at:
+          type: string
+          format: date-time
+          title: Cutoff At
+        stored_at:
+          type: string
+          format: date-time
+          title: Stored At
+        policy_version:
+          type: string
+          title: Policy Version
+        boards:
+          $ref: '#/components/schemas/Boards'
+        board_states:
+          anyOf:
+          - $ref: '#/components/schemas/BoardStates'
+          - type: 'null'
+          description: Null for a run stored before policy v4.
+        symbol:
+          type: string
+          title: Symbol
+        level_plan:
+          anyOf:
+          - $ref: '#/components/schemas/StoredLevelPlan'
+          - type: 'null'
+        level_plan_reason:
+          anyOf:
+          - type: string
+            enum:
+            - no_plan_proven_at_cutoff
+            - plan_product_unsupported
+            - source_unavailable
+          - type: 'null'
+          title: Level Plan Reason
+      additionalProperties: false
+      type: object
+      required:
+      - run_id
+      - market
+      - venue
+      - session
+      - cutoff_at
+      - stored_at
+      - policy_version
+      - boards
+      - symbol
+      - level_plan
+      - level_plan_reason
+      title: SymbolDetail
+    ValidationError:
+      properties:
+        loc:
+          items:
+            anyOf:
+            - type: string
+            - type: integer
+          type: array
+          title: Location
+        msg:
+          type: string
+          title: Message
+        type:
+          type: string
+          title: Error Type
+        input:
+          title: Input
+        ctx:
+          type: object
+          title: Context
+      type: object
+      required:
+      - loc
+      - msg
+      - type
+      title: ValidationError
+    Error:
+      type: object
+      additionalProperties: false
+      required:
+      - detail
+      properties:
+        detail:
+          type: string
+    BoardState:
+      properties:
+        state:
+          type: string
+          enum:
+          - ranked
+          - held
+          - empty
+          - unavailable
+          - not_applicable
+          title: State
+        reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Reason
+        ranked_buy_candidates:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Ranked Buy Candidates
+          description: 'cash_raising only: ranked buy rows this funding serves.'
+      additionalProperties: false
+      type: object
+      required:
+      - state
+      - reason
+      title: BoardState
+    BoardStates:
+      properties:
+        buy:
+          $ref: '#/components/schemas/BoardState'
+        sell:
+          $ref: '#/components/schemas/BoardState'
+        cash_raising:
+          $ref: '#/components/schemas/BoardState'
+        futures_close:
+          $ref: '#/components/schemas/BoardState'
+        futures_short:
+          $ref: '#/components/schemas/BoardState'
+      additionalProperties: false
+      type: object
+      required:
+      - buy
+      - sell
+      - cash_raising
+      - futures_close
+      - futures_short
+      title: BoardStates
+  securitySchemes:
+    CandidateScoringReadToken:
+      type: apiKey
+      in: header
+      name: X-Candidate-Scoring-Read-Token
+security:
+- CandidateScoringReadToken: []

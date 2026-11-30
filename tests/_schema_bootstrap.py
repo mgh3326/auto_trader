@@ -3427,3 +3427,22 @@ def _hk7369_usdm_income_ddl() -> tuple[str, ...]:
 
 
 _DDL_STATEMENTS = _DDL_STATEMENTS + _hk7369_usdm_income_ddl()
+
+
+def _hk7464_level_plans_ddl() -> tuple[str, ...]:
+    """hk 7464 insert-only guard DDL, read from the production migration (one source)."""
+    import importlib.util
+    from pathlib import Path
+
+    path = (
+        Path(__file__).resolve().parents[1]
+        / "alembic/versions/20261130_hk7464_level_plans.py"
+    )
+    spec = importlib.util.spec_from_file_location("hk7464_level_plans_migration", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.GUARD_DDL
+
+
+_DDL_STATEMENTS = _DDL_STATEMENTS + _hk7464_level_plans_ddl()

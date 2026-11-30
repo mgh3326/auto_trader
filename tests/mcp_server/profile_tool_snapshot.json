@@ -1184,6 +1184,7 @@
       "forecast_save",
       "get_analyst_consensus",
       "get_available_capital",
+      "get_candidate_scoring",
       "get_cash_balance",
       "get_company_profile",
       "get_correlation",
