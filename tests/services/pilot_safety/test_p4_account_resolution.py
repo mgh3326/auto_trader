@@ -156,3 +156,26 @@ async def test_shared_kill_from_a_process_without_p4_env(
     if latches:
         details = persist.await_args.kwargs["details"]
         assert details["unknown_reasons"] == [reason]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rows", [_round_trip(FP_A), []])
+async def test_malformed_env_fingerprint_never_falls_back_to_the_journal(
+    monkeypatch, rows
+):
+    monkeypatch.setenv(P4_ACCOUNT_FINGERPRINT_ENV, "A" * 64)  # typo: upper hex
+    monkeypatch.setattr(
+        check, "read_global_kill_state", AsyncMock(return_value={"killed": False})
+    )
+    persist = AsyncMock(return_value=True)
+    monkeypatch.setattr(check, "persist_kill", persist)
+    session = _Journal(rows)
+
+    result = await check.check_global_kill(
+        session, pilot="p2", usd_krw=Decimal(1400), pilots=("p4",)
+    )
+
+    assert result.blocked
+    details = persist.await_args.kwargs["details"]
+    assert details["unknown_reasons"] == ["p4_account_fingerprint_invalid"]
+    assert session.statements == []

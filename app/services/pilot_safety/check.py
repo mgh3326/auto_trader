@@ -9,7 +9,6 @@ refuses new entries only; exits and recovery still run.
 from __future__ import annotations
 
 import os
-import re
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from decimal import Decimal
@@ -54,8 +53,10 @@ async def check_global_kill(
         return GlobalCheck(blocked=True, reason="global_loss_kill", gl=None)
 
     if p4_fingerprint is None:
-        configured = os.getenv(P4_ACCOUNT_FINGERPRINT_ENV, "")
-        if re.fullmatch(r"[0-9a-f]{64}", configured):
+        # A set but malformed value is passed through so the P4 reader
+        # refuses it; only an unset/empty value allows journal inference.
+        configured = os.getenv(P4_ACCOUNT_FINGERPRINT_ENV, "").strip()
+        if configured:
             p4_fingerprint = configured
     proof = (
         await journal_watermark(session) if hasattr(session, "begin_nested") else None

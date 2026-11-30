@@ -1989,7 +1989,9 @@ P4 account resolution for the shared kill (hk 7651): P2 and P6 runners do
 not carry `BINANCE_USDM_LIVE_PILOT_ACCOUNT_FINGERPRINT`. A fingerprint passed
 in, or present in the environment, is used and must match rows in the P4
 journal; a configured fingerprint absent from a non-empty journal is unknown
-(`p4_account_mismatch`). Without one, the P4 journal's distinct fingerprints
+(`p4_account_mismatch`), and a set value that is not 64 lowercase hex is
+unknown (`p4_account_fingerprint_invalid`) without reading the journal. Only
+when it is unset or empty do the P4 journal's distinct fingerprints
 decide: exactly one is used, two or more are unknown (`p4_account_ambiguous`).
 An empty P4 journal is zero realized either way. Unknown still latches the
 shared kill; thresholds and exits are unchanged.

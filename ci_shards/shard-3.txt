@@ -388,6 +388,7 @@ tests/services/paper_validation/test_migration.py
 tests/services/pilot_safety/test_global_loss.py
 tests/services/pilot_safety/test_kill_store_and_alerts.py
 tests/services/pilot_safety/test_migration_shape.py
+tests/services/pilot_safety/test_p4_account_resolution.py
 tests/services/pilot_safety/test_p5_projection.py
 tests/services/protected_quantity/test_acceptance.py
 tests/services/protected_quantity/test_config.py

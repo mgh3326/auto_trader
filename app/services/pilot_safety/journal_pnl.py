@@ -23,6 +23,7 @@ A pilot whose journal cannot be read or parsed produces a ledger with
 from __future__ import annotations
 
 import json
+import re
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -312,8 +313,12 @@ async def p4_ledger(session, *, fingerprint: str | None = None) -> PilotLedger:
     Account resolution, fail closed: an explicit fingerprint wins but must
     match rows in the journal (``p4_account_mismatch`` otherwise); without one,
     the journal's single distinct fingerprint is used, two or more are
-    ``p4_account_ambiguous``. An empty journal is zero realized.
+    ``p4_account_ambiguous``. An empty journal is zero realized. A given
+    fingerprint that is not 64 lowercase hex is ``p4_account_fingerprint_invalid``
+    and never falls through to journal inference.
     """
+    if fingerprint is not None and not re.fullmatch(r"[0-9a-f]{64}", fingerprint):
+        return _unknown("p4", "USD", "p4_account_fingerprint_invalid")
     try:
         if fingerprint is None:
             accounts = (
