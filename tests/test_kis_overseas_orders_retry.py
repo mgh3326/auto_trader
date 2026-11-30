@@ -78,48 +78,94 @@ class TestOverseasOrdersTransientRetry:
             )
 
     @pytest.mark.asyncio
-    async def test_raises_when_continuation_sydb0050_persists(
-        self, _mock_overseas_orders
+    async def test_continuation_sydb0050_restarts_from_empty_cursor(
+        self, _mock_overseas_orders, monkeypatch
     ):
-        """hk 5342: 재시도 소진 시 누적 행이 있어도 부분 목록을 반환하지 않는다.
-
-        이 테스트는 이전에 "누적 행을 반환"을 고정했으나, 그 동작이 reconcile
-        호출자에게 부분 목록을 완전한 목록처럼 보이게 했다. 표시 전용 opt-in
-        (``allow_partial_on_transient_exhausted``) 경로는
-        ``tests/test_kis_overseas_incomplete_history_hk5342.py`` 가 고정한다.
-        """
         instance, parent = _mock_overseas_orders
-
-        first_page = {
+        monkeypatch.setattr(
+            "app.services.brokers.kis.overseas_orders.asyncio.sleep", AsyncMock()
+        )
+        first_page_before_restart = {
+            "rt_cd": "0",
+            "output1": [{"odno": "stale", "pdno": "AAPL"}],
+            "ctx_area_fk200": "FK_OLD",
+            "ctx_area_nk200": "NK_OLD",
+        }
+        first_page_after_restart = {
             "rt_cd": "0",
             "output1": [{"odno": "001", "pdno": "AAPL"}],
-            "ctx_area_fk200": "FK_NEXT",
-            "ctx_area_nk200": "NK_NEXT",
+            "ctx_area_fk200": "FK_NEW",
+            "ctx_area_nk200": "NK_NEW",
         }
-        transient_response = {
+        continuation_error = {
             "rt_cd": "1",
             "msg_cd": "SYDB0050",
             "msg1": "조회이후에 자료가 변경되었습니다.(다시 조회하세요)",
         }
+        final_page = {
+            "rt_cd": "0",
+            "output1": [{"odno": "002", "pdno": "MSFT"}],
+            "ctx_area_fk200": "",
+            "ctx_area_nk200": "",
+        }
         parent._request_with_rate_limit = AsyncMock(
             side_effect=[
-                first_page,
-                transient_response,
-                transient_response,
-                transient_response,
+                first_page_before_restart,
+                continuation_error,
+                first_page_after_restart,
+                final_page,
             ]
         )
 
-        with pytest.raises(RuntimeError) as excinfo:
+        result = await instance.inquire_daily_order_overseas(
+            start_date="20260317", end_date="20260317", inter_page_delay=0
+        )
+
+        assert result == [
+            {"odno": "001", "pdno": "AAPL"},
+            {"odno": "002", "pdno": "MSFT"},
+        ]
+        assert parent._request_with_rate_limit.call_count == 4
+        calls = parent._request_with_rate_limit.call_args_list
+        assert calls[0].kwargs["params"]["CTX_AREA_FK200"] == ""
+        assert calls[1].kwargs["params"]["CTX_AREA_NK200"] == "NK_OLD"
+        assert calls[2].kwargs["params"]["CTX_AREA_FK200"] == ""
+        assert calls[2].kwargs["params"]["CTX_AREA_NK200"] == ""
+        assert calls[2].kwargs["headers"]["tr_cont"] == ""
+
+    @pytest.mark.asyncio
+    async def test_repeated_continuation_sydb0050_fails_incomplete(
+        self, _mock_overseas_orders, monkeypatch
+    ):
+        instance, parent = _mock_overseas_orders
+        monkeypatch.setattr(
+            "app.services.brokers.kis.overseas_orders.asyncio.sleep", AsyncMock()
+        )
+        responses = []
+        for index in range(4):
+            responses.extend(
+                [
+                    {
+                        "rt_cd": "0",
+                        "output1": [{"odno": f"{index}", "pdno": "AAPL"}],
+                        "ctx_area_fk200": f"FK{index}",
+                        "ctx_area_nk200": f"NK{index}",
+                    },
+                    {
+                        "rt_cd": "1",
+                        "msg_cd": "SYDB0050",
+                        "msg1": "조회이후에 자료가 변경되었습니다.(다시 조회하세요)",
+                    },
+                ]
+            )
+        parent._request_with_rate_limit = AsyncMock(side_effect=responses)
+
+        with pytest.raises(RuntimeError, match="incomplete.*SYDB0050"):
             await instance.inquire_daily_order_overseas(
-                start_date="20260317", end_date="20260317"
+                start_date="20260317", end_date="20260317", inter_page_delay=0
             )
 
-        message = str(excinfo.value)
-        assert "page=2" in message
-        assert "accumulated=1" in message
-        assert "SYDB0050" in message
-        assert parent._request_with_rate_limit.call_count == 4
+        assert parent._request_with_rate_limit.call_count == 8
 
     @pytest.mark.asyncio
     async def test_non_retryable_error_raises_immediately(self, _mock_overseas_orders):

@@ -716,8 +716,10 @@ class OverseasOrderClient:
                 RETRYABLE_MAX_ATTEMPTS를 소진했더라도 이미 누적된 행을 반환한다. 기본
                 False — 누적 행이 있어도 RuntimeError로 실패한다(부분 목록을 완전한
                 목록처럼 돌려주지 않는다). 이 키워드는 표시(display) 전용 호출자만
-                넘긴다. reconcile/fill-evidence·정정취소 주문 조회는 부분 목록을
-                증거로 쓰면 주문 부재를 잘못 단정하므로 기본값을 유지한다.
+                넘긴다. 단 continuation SYDB0050은 전체 조회 재시작을 우선하며,
+                재시작 예산 소진 시 이 옵션과 무관하게 RuntimeError로 실패한다.
+                reconcile/fill-evidence·정정취소 주문 조회는 부분 목록을 증거로 쓰면
+                주문 부재를 잘못 단정하므로 기본값을 유지한다.
 
         Returns:
             체결 주문 목록 (list of dict)
@@ -746,6 +748,7 @@ class OverseasOrderClient:
         truncated = False
         transient_retry_count = 0
         token_refresh_resubmits = 0
+        inquiry_restart_count = 0
 
         logging.info(f"해외주식 체결조회 시작 - {start_date} ~ {end_date}")
 
@@ -801,6 +804,38 @@ class OverseasOrderClient:
                     continue
 
                 if js.get("msg_cd") in constants.RETRYABLE_MSG_CODES:
+                    if page > 1 and js.get("msg_cd") == "SYDB0050":
+                        if inquiry_restart_count < constants.RETRYABLE_MAX_ATTEMPTS:
+                            inquiry_restart_count += 1
+                            logging.warning(
+                                "해외주식 체결조회 continuation SYDB0050 — 전체 조회를 다시 시작합니다 "
+                                "(재시작 %d/%d, page=%d, accumulated=%d)",
+                                inquiry_restart_count,
+                                constants.RETRYABLE_MAX_ATTEMPTS,
+                                page,
+                                len(all_orders),
+                            )
+                            await asyncio.sleep(
+                                constants.RETRYABLE_BASE_DELAY * inquiry_restart_count
+                            )
+                            all_orders.clear()
+                            seen_order_keys.clear()
+                            ctx_area_fk200 = ""
+                            ctx_area_nk200 = ""
+                            tr_cont = ""
+                            page = 1
+                            transient_retry_count = 0
+                            continue
+
+                        incomplete_msg = (
+                            "KIS overseas daily order history incomplete: full inquiry "
+                            f"restarts exhausted at page={page} "
+                            f"(accumulated={len(all_orders)}, "
+                            f"msg_cd={js.get('msg_cd')}) for {start_date}~{end_date}"
+                        )
+                        logging.error(incomplete_msg)
+                        raise RuntimeError(incomplete_msg)
+
                     transient_retry_count += 1
                     error_msg = f"{js.get('msg_cd')} {js.get('msg1')}"
                     if transient_retry_count < constants.RETRYABLE_MAX_ATTEMPTS:
