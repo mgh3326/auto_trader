@@ -190,7 +190,9 @@ def test_preflight_rejects_duplicate_source_key(
     ("row_overrides", "reason"),
     [
         ({"volume": -1.0, "value": -11.0}, "negative_volume"),
-        ({"volume": "not-a-number"}, "non_numeric_candle_value"),
+        # A string in a float64 column is refused by the physical schema check,
+        # before any Python conversion can call float() on it.
+        ({"volume": "not-a-number"}, "unexpected_column_type:volume"),
         ({"high": 10.0}, "incoherent_ohlc_values"),
         ({"value": 54.0}, "synthetic_value_mismatch"),
     ],
@@ -259,7 +261,13 @@ def test_loader_has_no_main_or_public_write_surface() -> None:
     assert public_write.search("DELETE FROM public.orders")
     assert not main_write.search(source)
     assert not public_write.search(source)
-    assert "session_segment_unclassifiable" in source
+    # The row contract moved to contract.py (hk 7261); the loader must delegate
+    # to it rather than carry a second implementation.
+    contract_source = (
+        Path(__file__).resolve().parents[3] / "research" / "toss_phase2" / "contract.py"
+    ).read_text()
+    assert "session_segment_unclassifiable" in contract_source
+    assert "_contract_validate_batch(" in source
     assert "count(DISTINCT (time_utc, symbol))" in source
 
 
