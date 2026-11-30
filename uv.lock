@@ -273,7 +273,7 @@ dependencies = [
     { name = "pyyaml" },
     { name = "redis" },
     { name = "rfc3339-validator" },
-    { name = "sentry-sdk", extra = ["fastapi"] },
+    { name = "sentry-sdk" },
     { name = "setuptools" },
     { name = "slowapi" },
     { name = "sqlalchemy", extra = ["asyncio"] },
@@ -339,7 +339,7 @@ requires-dist = [
     { name = "pyyaml", specifier = ">=6.0.1,<7.0.0" },
     { name = "redis", specifier = ">=7.2.0,<8.0.0" },
     { name = "rfc3339-validator", specifier = ">=0.1.4" },
-    { name = "sentry-sdk", extras = ["fastapi"], specifier = ">=2.18.0,<3.0.0" },
+    { name = "sentry-sdk", extras = ["fastapi"], specifier = ">=3.0.2,<3.1.0" },
     { name = "setuptools", specifier = ">=70.0.0" },
     { name = "slowapi", specifier = ">=0.1.9" },
     { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.0.45,<3.0.0" },
@@ -2766,20 +2766,15 @@ wheels = [
 
 [[package]]
 name = "sentry-sdk"
-version = "2.57.0"
+version = "3.0.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "certifi" },
     { name = "urllib3" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/4f/87/46c0406d8b5ddd026f73adaf5ab75ce144219c41a4830b52df4b9ab55f7f/sentry_sdk-2.57.0.tar.gz", hash = "sha256:4be8d1e71c32fb27f79c577a337ac8912137bba4bcbc64a4ec1da4d6d8dc5199", size = 435288, upload-time = "2026-03-31T09:39:29.264Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/63/94/c83bcad2118a98b6d4c2dd095323a5cc464f773531bbdc8daf4e8fbb3439/sentry_sdk-3.0.2.tar.gz", hash = "sha256:373f0a15aec8faccfac73bc5e2936224b3ed0802d4316065d418ff3898b9a2da", size = 894198, upload-time = "2026-11-30T08:53:53.106Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/c9/64/982e07b93219cb52e1cca5d272cb579e2f3eb001956c9e7a9a6d106c9473/sentry_sdk-2.57.0-py2.py3-none-any.whl", hash = "sha256:812c8bf5ff3d2f0e89c82f5ce80ab3a6423e102729c4706af7413fd1eb480585", size = 456489, upload-time = "2026-03-31T09:39:27.524Z" },
-]
-
-[package.optional-dependencies]
-fastapi = [
-    { name = "fastapi" },
+    { url = "https://files.pythonhosted.org/packages/d1/4e/05c3d8e8df0d0b272ad6ee8ce2465ec7f4cae3bc6124151ff5771d353d6f/sentry_sdk-3.0.2-py3-none-any.whl", hash = "sha256:28d9a54cfd3a278618ebb883c1eb93957505f0688d4c15c8ffc9c56ec3bc7c19", size = 477926, upload-time = "2026-11-30T08:53:52.039Z" },
 ]
 
 [[package]]
