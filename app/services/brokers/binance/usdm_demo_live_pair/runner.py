@@ -19,7 +19,6 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.binance_demo_order_ledger import BinanceDemoOrderLedger
-from app.services.brokers.binance.demo.ledger.repository import RESERVATION_RESERVED
 from app.services.brokers.binance.demo.ledger.service import BinanceDemoLedgerService
 from app.services.brokers.binance.futures_demo.execution_client import (
     BinanceFuturesDemoExecutionClient,
@@ -44,6 +43,9 @@ from app.services.brokers.binance.usdm_demo_live_pair.planning import (
     plan_mirror,
 )
 
+# Mirrors ledger repository RESERVATION_RESERVED. Not imported: the repository module
+# may only be imported by the demo ledger service (AST guard in test_ledger_service).
+RESERVATION_RESERVED = "reserved"
 PAIR_WINDOW_MS = 2_000
 
 

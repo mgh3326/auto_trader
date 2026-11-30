@@ -302,3 +302,11 @@ async def test_funding_window_runs_to_the_last_exit_not_the_entry() -> None:
     )[1]
     await runner._reconcile_flat_root(root, "BTCUSDT", [exit_action], root_facts)  # type: ignore[arg-type]
     assert client.funding_windows == [(1_764_464_400_000, 1_764_464_900_000)]
+
+
+def test_local_reserved_status_matches_the_ledger_repository() -> None:
+    """The runner mirrors the ledger's reserved status without importing the repository."""
+    from app.services.brokers.binance.demo.ledger import repository
+    from app.services.brokers.binance.usdm_demo_live_pair import runner
+
+    assert runner.RESERVATION_RESERVED == repository.RESERVATION_RESERVED
