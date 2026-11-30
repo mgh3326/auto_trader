@@ -122,8 +122,10 @@ class EchoClient:
     async def get_roundtrip_trades(
         self, *, symbol: str, order_id: str
     ) -> list[dict[str, Any]]:
-        order = next(o for o in self.submitted if o["broker_order_id"] == order_id)
-        if not self._filled(order):
+        order = next(
+            (o for o in self.submitted if o["broker_order_id"] == order_id), None
+        )
+        if order is None or not self._filled(order):
             return []
         return [
             {
@@ -229,3 +231,115 @@ async def test_unsettled_exit_is_recovered_by_query_without_resending() -> None:
     assert exit_row.extra_metadata["ioc"]["executed_qty"] == "0.001"
     assert second[0]["outcome"] == "reconciled"
     assert len(client.submitted) == 2  # one POST per leg, none resent
+
+
+@pytest.mark.asyncio
+async def test_refused_exit_without_a_claim_does_not_block_the_root() -> None:
+    """Finding (high): an exit that was never claimed made the root unreconcilable forever.
+
+    The exit has no ledger row (refused before claim). Reconciling the flat root
+    must skip it, not raise PairEvidenceUnavailable on every retry.
+    """
+    client = EchoClient(Recorder())
+    runner, _ = _runner(client)
+    root_facts = {
+        "broker_order_id": "9001",
+        "executed_qty": "0.001",
+        "avg_price": "60010",
+        "order_time": BASE_MS,
+        "update_time": BASE_MS + 1_000,
+    }
+    root = SimpleNamespace(
+        client_order_id=client_order_id(ENTRY_KEY),
+        side="BUY",
+        parent_client_order_id=None,
+        lifecycle_state="filled",
+        instrument_id=7,
+        product="usdm_futures",
+        venue_host="demo-fapi.binance.com",
+        extra_metadata={
+            "source": "hk7516-demo-live-pair",
+            "pair_of": ENTRY_KEY,
+            "ioc": root_facts,
+        },
+    )
+    runner.ledger.rows[root.client_order_id] = root  # type: ignore[attr-defined]
+    [refused_exit] = actions_from_events(
+        journal(
+            (
+                claim(EXIT_KEY, "SELL", exit_order=True, entry_key=ENTRY_KEY),
+                filled_outcome(),
+            )
+        )
+    )
+    result = await runner._reconcile_flat_root(
+        root, "BTCUSDT", [refused_exit], root_facts
+    )  # type: ignore[arg-type]
+    assert result["outcome"] == "reconciled"
+
+
+@pytest.mark.asyncio
+async def test_not_sent_exit_child_does_not_crash_the_reconcile() -> None:
+    """Findings (medium): a NOT_SENT exit stores no update_time and used to raise KeyError.
+
+    The batch-wide crash loop came from that KeyError escaping run(). A zero-fill
+    NOT_SENT child must be skipped for funding and the root reconciles.
+    """
+    client = EchoClient(Recorder())
+    runner, _ = _runner(client)
+    root_facts = {
+        "broker_order_id": "9001",
+        "executed_qty": "0.001",
+        "avg_price": "60010",
+        "order_time": BASE_MS,
+        "update_time": BASE_MS + 1_000,
+    }
+    root = SimpleNamespace(
+        client_order_id=client_order_id(ENTRY_KEY),
+        side="BUY",
+        parent_client_order_id=None,
+        lifecycle_state="filled",
+        instrument_id=7,
+        product="usdm_futures",
+        venue_host="demo-fapi.binance.com",
+        extra_metadata={
+            "source": "hk7516-demo-live-pair",
+            "pair_of": ENTRY_KEY,
+            "ioc": root_facts,
+        },
+    )
+    runner.ledger.rows[root.client_order_id] = root  # type: ignore[attr-defined]
+    exit_cid = client_order_id(EXIT_KEY)
+    runner.ledger.rows[exit_cid] = SimpleNamespace(  # type: ignore[attr-defined]
+        client_order_id=exit_cid,
+        side="SELL",
+        parent_client_order_id=root.client_order_id,
+        lifecycle_state="reconciled",
+        instrument_id=7,
+        product="usdm_futures",
+        venue_host="demo-fapi.binance.com",
+        extra_metadata={
+            "source": "hk7516-demo-live-pair",
+            "pair_of": EXIT_KEY,
+            "credential_fingerprint": client.credential_fingerprint,
+            "ioc": {
+                "broker_order_id": None,
+                "status": "NOT_SENT",
+                "executed_qty": "0",
+                "avg_price": "0",
+                "reason": "book_stale_before_post",
+            },
+        },
+    )
+    [exit_action] = actions_from_events(
+        journal(
+            (
+                claim(EXIT_KEY, "SELL", exit_order=True, entry_key=ENTRY_KEY),
+                filled_outcome(),
+            )
+        )
+    )
+    result = await runner._reconcile_flat_root(
+        root, "BTCUSDT", [exit_action], root_facts
+    )  # type: ignore[arg-type]
+    assert result["outcome"] == "reconciled"

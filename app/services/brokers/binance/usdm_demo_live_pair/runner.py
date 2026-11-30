@@ -564,11 +564,17 @@ class PairRunner:
             if action.symbol != symbol or action.entry_key != root_claim_key:
                 continue
             child = await self.row_for(action)
-            child_ioc = (child.extra_metadata or {}).get("ioc") if child else None
+            if child is None:
+                # Never claimed (refused or blocked): no demo leg, nothing to fund.
+                continue
+            child_ioc = (child.extra_metadata or {}).get("ioc")
             if child_ioc is None:
                 raise PairEvidenceUnavailable(
-                    "exit leg unsettled before funding window"
+                    "claimed exit leg unsettled before funding window"
                 )
+            if _dec(child_ioc["executed_qty"]) == 0:
+                # Zero fill (including a NOT_SENT close): no position, no funding.
+                continue
             end_times.append(int(child_ioc["update_time"]))
         start = int(facts["order_time"])
         funding = await self._funding(symbol, start, max(end_times))
