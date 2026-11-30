@@ -39,7 +39,7 @@ RULES = {
     "inputs": (
         "daily KRX bars whose current value was written by the decision time "
         "(ingested_at <= decision); today's KRX regular bar rebuilt from minute rows "
-        "first received by the decision time, auction revision applied only if stored by then"
+        "first received by the decision time after 15:31 KST, superseded by the official daily bar after receipt"
     ),
     "buy_fill": "next stored NXT ask at or below the limit, one snapshot's displayed size",
     "exit_fill": (
@@ -122,7 +122,9 @@ def build_report(
             }
             report["symbols"].append(entry)
             continue
-        inputs = decision_inputs(daily.get(symbol, ()), bars, day, decision_at)
+        inputs = decision_inputs(
+            daily.get(symbol, ()), bars, day, decision_at, official.get(symbol)
+        )
         plan = replay_plan(
             symbol,
             inputs,

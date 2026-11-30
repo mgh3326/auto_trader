@@ -21,16 +21,17 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, time
+from datetime import date, datetime
 from decimal import ROUND_CEILING, Decimal
 from typing import Any
 
+from app.services.kr_decision_close import decision_close
 from app.services.kr_session_replay.model import (
-    KRX,
     NTX,
     BookLevel,
     DailyBar,
     MinuteBar,
+    OfficialClose,
     Quote,
     QuoteTape,
 )
@@ -41,7 +42,6 @@ from app.services.kr_session_replay.segments import (
     dec,
     first_touch,
     iso_kst,
-    kst,
 )
 from app.services.level_plans.rules import Bar, Plan, PlanRequest, build_plan
 
@@ -49,9 +49,6 @@ from app.services.level_plans.rules import Bar, Plan, PlanRequest, build_plan
 #: commission per side, 0.20% sell tax and fees.
 COMMISSION_RATE = Decimal("0.00015")
 SELL_TAX_RATE = Decimal("0.0020")
-
-REGULAR_OPEN = time(9, 0)
-AUCTION_START = time(15, 30)
 
 #: Per-symbol outcome vocabulary.
 OUTCOMES = (
@@ -87,56 +84,6 @@ def _bar_from_daily(row: DailyBar) -> Bar:
         close=row.close,
         volume=row.volume,
     )
-
-
-def today_regular_bar(
-    minutes: Sequence[MinuteBar], day: date, decision_at: datetime
-) -> tuple[Bar | None, dict[str, Any]]:
-    """Today's KRX regular bar from minute rows first received by ``decision_at``."""
-    regular: list[tuple[MinuteBar, tuple]] = []
-    auction: tuple[MinuteBar, tuple] | None = None
-    late_rows = 0
-    for bar in minutes:
-        local = kst(bar.start)
-        if bar.venue != KRX or local.date() != day:
-            continue
-        if not (REGULAR_OPEN <= local.time() <= AUCTION_START):
-            continue
-        if bar.retrieved_at > decision_at:
-            late_rows += 1
-            continue
-        values = bar.known_at(decision_at)
-        if values[4] <= 0:
-            continue
-        if local.time() == AUCTION_START:
-            auction = (bar, values)
-        else:
-            regular.append((bar, values))
-    readiness: dict[str, Any] = {
-        "regular_rows_known": len(regular),
-        "rows_received_after_decision": late_rows,
-    }
-    if auction is None:
-        readiness["today_bar"] = "auction_close_not_known_at_decision"
-        return None, readiness
-    rows = sorted([*regular, auction], key=lambda item: item[0].start)
-    closing_bar, closing = auction
-    readiness["today_bar"] = "rebuilt_from_minutes"
-    readiness["close_basis"] = (
-        "auction_revision" if closing[5] == "revision" else "unrevised_auction_bar"
-    )
-    readiness["auction_revised_after_decision"] = (
-        closing_bar.revised_at is not None and closing_bar.revised_at > decision_at
-    )
-    bar = Bar(
-        time=datetime.combine(day, time(0), tzinfo=UTC),
-        open=rows[0][1][0],
-        high=max(values[1] for _, values in rows),
-        low=min(values[2] for _, values in rows),
-        close=closing[3],
-        volume=sum((values[4] for _, values in rows), Decimal(0)),
-    )
-    return bar, readiness
 
 
 #: Daily bars kept after resolving each to its value at the decision
@@ -181,6 +128,7 @@ def decision_inputs(
     minutes: Sequence[MinuteBar],
     day: date,
     decision_at: datetime,
+    official: OfficialClose | None = None,
 ) -> DecisionInputs:
     history: list[Bar] = []
     recovered = 0
@@ -201,8 +149,8 @@ def decision_inputs(
         history.append(_bar_from_daily(held))
     history.sort(key=lambda bar: bar.time)
     history = history[-DAILY_HISTORY_LIMIT:]
-    today, today_readiness = today_regular_bar(minutes, day, decision_at)
-    bars = (*history, today) if today is not None else tuple(history)
+    today, today_readiness = decision_close(minutes, day, decision_at, official)
+    bars = (*history, today.bar) if today is not None else tuple(history)
     readiness = {
         "daily_bars_used": len(history),
         "daily_bars_recovered_from_revision": recovered,
@@ -570,5 +518,4 @@ __all__ = [
     "exit_fill",
     "leg_cost",
     "replay_plan",
-    "today_regular_bar",
 ]

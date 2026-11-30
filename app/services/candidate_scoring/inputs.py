@@ -30,6 +30,9 @@ from app.services.invest_momentum_events.us_sources import (
     SymbolMaster,
     derive_asset_type,
 )
+from app.services.kr_decision_close import AUCTION_START
+from app.services.kr_session_replay.reader import decision_closes
+from app.services.kr_session_replay.segments import at_kst
 from app.services.kr_trading_flags.vocabulary import (
     CATEGORIES,
     EXCLUDED_STATES,
@@ -587,6 +590,30 @@ async def load_candidates(
     by_side, coverage = await symbols_at(db, market, cutoff)
     symbols = set().union(*by_side.values())
     bars = await daily_bars(db, market, symbols, cutoff - _BAR_LOOKBACK, cutoff, cutoff)
+    if market == "kr" and symbols:
+        today = equity_session_date("kr", cutoff)
+        closes = await decision_closes(db, sorted(symbols), cutoff)
+        for symbol in symbols:
+            selected = closes.get(symbol)
+            day = selected.bar.time.date() if selected is not None else today
+            history = [
+                row
+                for row in bars.get(symbol, ())
+                if equity_session_date("kr", row.event_at) < today
+                and (selected is None or equity_session_date("kr", row.event_at) != day)
+            ]
+            if selected is not None:
+                history.append(
+                    Bar(
+                        selected.bar.close,
+                        selected.bar.low,
+                        selected.turnover,
+                        at_kst(day, AUCTION_START),
+                        selected.observed_at,
+                        selected.basis,
+                    )
+                )
+            bars[symbol] = history
     values = {symbol: price_factors(bars.get(symbol, []), cutoff) for symbol in symbols}
     exclusions = {}
     pending_news = await add_non_price(db, market, cutoff, values) if symbols else {}

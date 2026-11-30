@@ -19,6 +19,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.kr_session_replay.reader import decision_closes
 from app.services.level_plans.rules import (
     Bar,
     DailyPlanBound,
@@ -512,9 +513,29 @@ async def bars_for(
         rows = await _rows(
             db,
             _BARS_BY_MARKET[statement_market],
-            {"symbols": list(symbols), "ceiling": cutoff, "limit": _BAR_LIMIT},
+            {
+                "symbols": list(symbols),
+                "ceiling": datetime.combine(local_date(market, cutoff), time(0), UTC)
+                if statement_market == "kr"
+                else cutoff,
+                "limit": _BAR_LIMIT,
+            },
         )
-        return _group(rows, market, cutoff)
+        grouped = _group(rows, market, cutoff)
+        if statement_market == "kr":
+            for symbol, selected in (
+                await decision_closes(db, symbols, cutoff)
+            ).items():
+                history = grouped.get(symbol, ())
+                grouped[symbol] = (
+                    *(
+                        bar
+                        for bar in history
+                        if bar.time.astimezone(UTC).date() != selected.bar.time.date()
+                    ),
+                    selected.bar,
+                )[-_BAR_LIMIT:]
+        return grouped
     instrument_rows = await _rows(db, _UPBIT_INSTRUMENTS, {"symbols": list(symbols)})
     if not instrument_rows:
         return dict.fromkeys(symbols, ())

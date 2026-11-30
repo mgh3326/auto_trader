@@ -21,6 +21,9 @@ class _Result:
     def all(self) -> list:
         return self._rows
 
+    def mappings(self) -> list:
+        return self._rows
+
 
 class _Row:
     def __init__(self, **fields: object) -> None:
@@ -77,7 +80,7 @@ async def test_a_kr_bar_is_kept_at_a_0840_kst_cutoff_the_next_day() -> None:
     assert len(bars["005930"]) == 1
 
 
-async def test_the_same_kr_session_is_dropped_before_its_2000_kst_close() -> None:
+async def test_same_day_generic_daily_bar_cannot_substitute_for_the_auction() -> None:
     cutoff = datetime(2026, 11, 26, 10, 0, tzinfo=UTC)  # 19:00 KST
     session = _Session([_bar_row("005930", datetime(2026, 11, 26, tzinfo=UTC))])
     bars = await readers.bars_for(session, "kr", ["005930"], cutoff=cutoff)

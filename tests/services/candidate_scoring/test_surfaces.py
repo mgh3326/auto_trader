@@ -1,4 +1,5 @@
-from datetime import UTC, datetime, timedelta
+from dataclasses import replace
+from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -16,6 +17,9 @@ from app.services.candidate_scoring.policy import load_policy
 from app.services.candidate_scoring.price_factors import Bar, price_factors
 from app.services.candidate_scoring.ranking import Candidate, Observation
 from app.services.candidate_scoring.runs import build_payload
+from app.services.kr_session_replay import reader
+from app.services.kr_session_replay.segments import at_kst
+from tests.services.kr_session_replay.fixtures import DAY, DECISION, minutes_000660
 
 CUTOFF = datetime(2026, 11, 30, tzinfo=UTC)
 PRICE_FACTORS = ("momentum", "distance_to_support", "rsi", "volatility", "turnover")
@@ -511,3 +515,50 @@ async def test_list_runs_returns_recent_metadata_without_board_payloads():
         }
     ]
     assert db.execute.await_args.args[1] == {"market": "kr", "limit": 100}
+
+
+@pytest.mark.asyncio
+async def test_kr_scoring_uses_auction_at_receipt_and_keeps_proven_turnover(
+    monkeypatch,
+):
+    symbol = "000660"
+    history = [
+        Bar(
+            Decimal(1_200_000),
+            Decimal(1_195_000),
+            Decimal(100 + index),
+            CUTOFF - timedelta(days=20 - index),
+            CUTOFF - timedelta(days=20 - index) + timedelta(minutes=1),
+            "kis",
+        )
+        for index in range(20)
+    ]
+    monkeypatch.setattr(inputs, "daily_bars", AsyncMock(return_value={symbol: history}))
+    monkeypatch.setattr(
+        inputs, "symbols_at", AsyncMock(return_value=({"buy": {symbol}}, {}))
+    )
+    for name in ("add_non_price", "_kr_inputs", "_asset_exclusions"):
+        monkeypatch.setattr(inputs, name, AsyncMock(return_value={}))
+    monkeypatch.setattr(reader, "official_closes", AsyncMock(return_value={}))
+
+    async def minute_bars(db, symbols, day, *, cutoff):
+        return {
+            symbol: [
+                replace(row, revised_at=DECISION) if row.revised_at is not None else row
+                for row in minutes_000660()
+            ]
+            if day == DAY
+            else []
+        }
+
+    monkeypatch.setattr(reader, "minute_bars", minute_bars)
+    early, _ = await inputs.load_candidates(None, "kr", at_kst(DAY, time(15)))
+    late, _ = await inputs.load_candidates(None, "kr", DECISION)
+    early_factors = early["buy"][0].factors
+    late_factors = late["buy"][0].factors
+    assert early_factors["momentum"].value == 0
+    assert late_factors["momentum"].value == Decimal(1_240_000) / Decimal(1_200_000) - 1
+    assert late_factors["momentum"].source == "auction_bar_provisional,kis"
+    assert late_factors["momentum"].first_observed_at == DECISION
+    assert late_factors["momentum"].unavailable_reason(DECISION) is None
+    assert late_factors["turnover"] == early_factors["turnover"]

@@ -19,8 +19,13 @@ from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import bindparam, text
-from sqlalchemy.ext.asyncio import AsyncConnection
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
+from app.services.kr_decision_close import (
+    AUCTION_AVAILABLE,
+    DecisionClose,
+    decision_close,
+)
 from app.services.kr_session_replay.model import (
     DailyBar,
     DailyRevision,
@@ -28,14 +33,17 @@ from app.services.kr_session_replay.model import (
     OfficialClose,
     QuoteTape,
 )
-from app.services.kr_session_replay.segments import at_kst
+from app.services.kr_session_replay.segments import KST, at_kst
+from app.services.market_events.session_calendar import (
+    is_trading_session,
+    previous_trading_session,
+)
 
 #: Daily rows read per symbol before each is resolved to its value at the
 #: decision (``evaluator.DAILY_HISTORY_LIMIT`` is applied afterwards).
 DAILY_BAR_LIMIT = 120
 
-_MINUTES = text(
-    """
+_MINUTES_SQL = """
     SELECT b.time_utc, b.symbol, b.venue, b.session_segment, b.source,
            b.open, b.high, b.low, b.close, b.volume, b.retrieved_at, b.batch_id,
            r.open AS r_open, r.high AS r_high, r.low AS r_low, r.close AS r_close,
@@ -44,8 +52,13 @@ _MINUTES = text(
       LEFT JOIN research.kr_auction_minute_revisions AS r
            USING (time_utc, symbol, venue)
      WHERE b.symbol IN :symbols AND b.time_utc >= :lo AND b.time_utc < :hi
-     ORDER BY b.symbol, b.time_utc, b.venue
-    """
+"""
+_MINUTE_ORDER = " ORDER BY b.symbol, b.time_utc, b.venue"
+_MINUTES = text(_MINUTES_SQL + _MINUTE_ORDER).bindparams(
+    bindparam("symbols", expanding=True)
+)
+_DECISION_MINUTES = text(
+    _MINUTES_SQL + " AND b.venue = 'KRX' AND b.retrieved_at <= :cutoff" + _MINUTE_ORDER
 ).bindparams(bindparam("symbols", expanding=True))
 
 _DAILY = text(
@@ -82,7 +95,8 @@ _NEXT_REVISION = text(
 
 _OFFICIAL = text(
     """
-    SELECT symbol, close_price, first_received_at
+    SELECT symbol, open_price, high_price, low_price, close_price, volume,
+           trade_value, first_received_at
       FROM public.krx_official_daily
      WHERE session_date = :day AND symbol IN :symbols
     """
@@ -113,15 +127,20 @@ def _dec(value: Any) -> Decimal | None:
 
 
 async def minute_bars(
-    conn: AsyncConnection, symbols: Sequence[str], day: date
+    conn: AsyncConnection | AsyncSession,
+    symbols: Sequence[str],
+    day: date,
+    *,
+    cutoff: datetime | None = None,
 ) -> dict[str, list[MinuteBar]]:
     rows = (
         await conn.execute(
-            _MINUTES,
+            _MINUTES if cutoff is None else _DECISION_MINUTES,
             {
                 "symbols": list(symbols),
-                "lo": at_kst(day, time(8, 0)),
-                "hi": at_kst(day, time(20, 0)),
+                "lo": at_kst(day, time(8) if cutoff is None else time(9)),
+                "hi": at_kst(day, time(20) if cutoff is None else AUCTION_AVAILABLE),
+                "cutoff": cutoff,
             },
         )
     ).mappings()
@@ -202,17 +221,52 @@ async def daily_bars(
 
 
 async def official_closes(
-    conn: AsyncConnection, symbols: Sequence[str], day: date
+    conn: AsyncConnection | AsyncSession, symbols: Sequence[str], day: date
 ) -> dict[str, OfficialClose]:
     rows = (
         await conn.execute(_OFFICIAL, {"symbols": list(symbols), "day": day})
     ).mappings()
     return {
         row["symbol"]: OfficialClose(
-            close=_dec(row["close_price"]), first_received_at=row["first_received_at"]
+            close=_dec(row["close_price"]),
+            first_received_at=row["first_received_at"],
+            open=_dec(row["open_price"]),
+            high=_dec(row["high_price"]),
+            low=_dec(row["low_price"]),
+            volume=_dec(row["volume"]),
+            turnover=_dec(row["trade_value"]),
         )
         for row in rows
     }
+
+
+async def decision_closes(
+    db: AsyncSession, symbols: Sequence[str], cutoff: datetime
+) -> dict[str, DecisionClose]:
+    """Read the latest completed regular session, including before publication."""
+    local = cutoff.astimezone(KST)
+    day = local.date()
+    if local.time() < AUCTION_AVAILABLE or not is_trading_session("kr", day):
+        day = previous_trading_session("kr", day)
+    if not symbols or day is None:
+        return {}
+
+    official = await official_closes(db, symbols, day)
+    result = {}
+    pending = []
+    for symbol in symbols:
+        close, _ = decision_close((), day, cutoff, official.get(symbol))
+        if close is None:
+            pending.append(symbol)
+        else:
+            result[symbol] = close
+    if pending:
+        minutes = await minute_bars(db, pending, day, cutoff=cutoff)
+        for symbol in pending:
+            close, _ = decision_close(minutes[symbol], day, cutoff)
+            if close is not None:
+                result[symbol] = close
+    return result
 
 
 async def nxt_eligibility(

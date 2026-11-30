@@ -6,6 +6,7 @@ from datetime import datetime
 from decimal import Decimal
 
 from app.services.candidate_scoring.ranking import Observation
+from app.services.kr_decision_close import AUCTION_PROVISIONAL
 
 
 @dataclass(frozen=True)
@@ -27,7 +28,13 @@ def price_factors(bars: Sequence[Bar], cutoff: datetime) -> dict[str, Observatio
             if bar.event_at.utcoffset() is not None
             and bar.first_observed_at.utcoffset() is not None
             and bar.event_at < cutoff
-            and bar.first_observed_at < cutoff
+            and (
+                bar.first_observed_at < cutoff
+                or (
+                    bar.source == AUCTION_PROVISIONAL
+                    and bar.first_observed_at == cutoff
+                )
+            )
             and bar.close.is_finite()
             and bar.close > 0
             and bar.low.is_finite()
@@ -48,14 +55,24 @@ def price_factors(bars: Sequence[Bar], cutoff: datetime) -> dict[str, Observatio
             latest.event_at,
             max(bar.first_observed_at for bar in window),
             ",".join(sorted({bar.source for bar in window})),
+            include_receipt_at_cutoff=any(
+                bar.source == AUCTION_PROVISIONAL for bar in window
+            ),
         )
 
-    if (
-        latest.turnover is not None
-        and latest.turnover.is_finite()
-        and latest.turnover >= 0
-    ):
-        record("turnover", latest.turnover, [latest])
+    # A provisional minute reconstruction cannot establish full-day turnover.
+    # Rank on the prior daily observation and retain its original provenance.
+    turnover_bar = latest
+    if latest.source == AUCTION_PROVISIONAL and len(eligible) > 1:
+        turnover_bar = eligible[-2]
+    turnover = turnover_bar.turnover
+    if turnover is not None and turnover.is_finite() and turnover >= 0:
+        result["turnover"] = Observation(
+            turnover,
+            turnover_bar.event_at,
+            turnover_bar.first_observed_at,
+            turnover_bar.source,
+        )
     if len(eligible) >= 6:
         window = eligible[-6:]
         record("momentum", latest.close / window[0].close - 1, window)
