@@ -19,6 +19,11 @@ from app.services.candidate_scoring.runs import build_payload
 
 CUTOFF = datetime(2026, 11, 30, tzinfo=UTC)
 PRICE_FACTORS = ("momentum", "distance_to_support", "rsi", "volatility", "turnover")
+# A holdings snapshot confirmed an hour before the cutoff; reduce rows can rank.
+FRESH = {
+    "holdings": "snapshot_available",
+    "holdings_oldest_observed_at": (CUTOFF - timedelta(hours=1)).isoformat(),
+}
 
 
 def observed_prices(value: int) -> dict[str, Observation]:
@@ -71,7 +76,7 @@ async def test_evaluation_requires_exact_horizon_bar(monkeypatch):
         Candidate("B", observed_prices(1)),
     ]
     payload = build_payload(
-        {"buy": candidates, "sell": candidates}, CUTOFF, "upbit", load_policy()
+        {"buy": candidates, "sell": candidates}, CUTOFF, "upbit", load_policy(), FRESH
     )
     report = await forward.evaluate_run(
         SimpleNamespace(),
@@ -166,7 +171,14 @@ async def test_sell_membership_keeps_proven_symbols_from_partial_holdings():
         ),
     )
     sides, coverage = await inputs.symbols_at(db, "us", CUTOFF)
-    assert sides == {"buy": {"WATCH", "MOVER"}, "sell": {"WATCH", "HELD"}}
+    # Reduce rows come only from confirmed holdings, never the watchlist.
+    assert sides == {
+        "buy": {"WATCH", "MOVER"},
+        "sell": {"HELD"},
+        "cash_raising": set(),
+        "futures_close": set(),
+        "futures_short": set(),
+    }
     assert coverage == {
         "holdings": "snapshot_partial",
         "holdings_oldest_observed_at": observed.isoformat(),
@@ -181,11 +193,18 @@ async def test_sell_membership_keeps_proven_symbols_from_partial_holdings():
         load_policy(),
         coverage,
     )
-    assert len(payload["sell"]) == 2
+    assert len(payload["sell"]) == 1
     for row in payload["sell"]:
         assert row["holdings_snapshot_state"] == "snapshot_partial"
         assert row["holdings_oldest_observed_at"] == observed.isoformat()
         assert row["holdings_snapshot_stale"] is True
+        # Older than holdings_stale_after_days: held, not ranked.
+        assert row["rank"] is None
+        assert row["reduce_basis_unknown_reason"] == "holdings_snapshot_stale"
+    assert payload["board_states"]["sell"] == {
+        "state": "held",
+        "reason": "holdings_snapshot_stale",
+    }
 
 
 @pytest.mark.asyncio
@@ -273,7 +292,7 @@ def test_readiness_floor_and_unknown_reduce_basis_are_stored():
         Candidate("UNKNOWN", observed_prices(3), pending_news=None),
     ]
     payload = build_payload(
-        {"buy": candidates, "sell": candidates}, CUTOFF, "upbit", load_policy()
+        {"buy": candidates, "sell": candidates}, CUTOFF, "upbit", load_policy(), FRESH
     )
     assert payload["minimum_rank_readiness"] == "0.5"
     buy = {row["symbol"]: row for row in payload["buy"]}
@@ -293,7 +312,7 @@ def test_readiness_floor_and_unknown_reduce_basis_are_stored():
     assert sell["WELL_OBSERVED"]["reduce_basis_unknown_reason"] is None
 
     singleton = build_payload(
-        {"buy": [], "sell": candidates[1:2]}, CUTOFF, "upbit", load_policy()
+        {"buy": [], "sell": candidates[1:2]}, CUTOFF, "upbit", load_policy(), FRESH
     )["sell"][0]
     assert singleton["reduce_basis_unknown_reason"] == "no_comparable_factors"
 
@@ -445,7 +464,7 @@ def test_required_buy_factor_at_cutoff_disqualifies_otherwise_ready_row():
         Candidate("COMPLETE", observed_prices(2)),
     ]
     payload = build_payload(
-        {"buy": candidates, "sell": candidates}, CUTOFF, "us", load_policy()
+        {"buy": candidates, "sell": candidates}, CUTOFF, "us", load_policy(), FRESH
     )
     partial_buy = next(row for row in payload["buy"] if row["symbol"] == "PARTIAL")
     assert partial_buy["data_readiness"] == 4 / 7

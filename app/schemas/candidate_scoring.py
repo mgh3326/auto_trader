@@ -38,6 +38,10 @@ class RunMetadata(Projection):
 class BoardCounts(Projection):
     buy: int
     sell: int
+    # Boards added by policy v4 (hk 7551). Null for a run stored without them.
+    cash_raising: int | None = None
+    futures_close: int | None = None
+    futures_short: int | None = None
 
 
 class RunSummary(RunMetadata):
@@ -67,6 +71,15 @@ class BoardRow(Projection):
     rank: int | None
     buy_strength: ExactScore | None
     reduce_basis: ExactScore | None
+    funding_priority: ExactScore | None = Field(
+        default=None,
+        description="cash_raising board: order-factor value at the cutoff, "
+        "highest funds ranked buys first. Not a trend score.",
+    )
+    short_strength: ExactScore | None = Field(
+        default=None,
+        description="futures_short board: strength to open a new short.",
+    )
     reduce_basis_unknown_reason: str | None = None
     score_unavailable_reason: str | None = None
     data_readiness: DecimalString | None
@@ -85,11 +98,49 @@ class BoardRow(Projection):
 
 class Boards(Projection):
     buy: list[BoardRow]
-    sell: list[BoardRow]
+    sell: list[BoardRow] = Field(
+        description="Reduce board: confirmed non-parking holdings only "
+        "(policy v4 and later)."
+    )
+    cash_raising: list[BoardRow] | None = Field(
+        default=None,
+        description="Parking holdings as funding for ranked buys. "
+        "Null for a run stored before policy v4.",
+    )
+    futures_close: list[BoardRow] | None = Field(
+        default=None,
+        description="USD-M futures market: close a confirmed position. "
+        "Null for a run stored before policy v4.",
+    )
+    futures_short: list[BoardRow] | None = Field(
+        default=None,
+        description="USD-M futures market: open a new short. "
+        "Null for a run stored before policy v4.",
+    )
+
+
+class BoardState(Projection):
+    state: Literal["ranked", "held", "empty", "unavailable", "not_applicable"]
+    reason: str | None
+    ranked_buy_candidates: int | None = Field(
+        default=None,
+        description="cash_raising only: ranked buy rows this funding serves.",
+    )
+
+
+class BoardStates(Projection):
+    buy: BoardState
+    sell: BoardState
+    cash_raising: BoardState
+    futures_close: BoardState
+    futures_short: BoardState
 
 
 class RunDetail(RunMetadata):
     boards: Boards
+    board_states: BoardStates | None = Field(
+        default=None, description="Null for a run stored before policy v4."
+    )
 
 
 class StoredLevelPlan(LevelPlanRow):

@@ -13,7 +13,7 @@ from app.services.candidate_scoring.early_quotes import load_prices
 from app.services.candidate_scoring.early_rules import features, outcome
 from app.services.candidate_scoring.inputs import daily_bars, load_candidates
 from app.services.candidate_scoring.policy import Market, Policy
-from app.services.candidate_scoring.ranking import Candidate, Side
+from app.services.candidate_scoring.ranking import Board, Candidate
 from app.services.candidate_scoring.runs import build_payload
 from app.services.market_events.session_calendar import previous_trading_session
 
@@ -37,9 +37,9 @@ async def with_intraday_features(
     cutoff: datetime,
     opened: datetime,
     closed: datetime,
-    universe: Mapping[Side, Sequence[Candidate]],
+    universe: Mapping[Board, Sequence[Candidate]],
     pair_minutes: int,
-) -> tuple[dict[Side, list[Candidate]], dict[str, dict]]:
+) -> tuple[dict[Board, list[Candidate]], dict[str, dict]]:
     symbols = {
         candidate.symbol for candidates in universe.values() for candidate in candidates
     }
@@ -93,7 +93,7 @@ async def detection_rows(
     )
     if not intraday:
         return []
-    payload = build_payload(enriched, cutoff, market, policy)
+    payload = build_payload(enriched, cutoff, market, policy, coverage)
     priced, price_reason = await load_prices(db, market, intraday.keys(), cutoff)
     prior = (
         previous_trading_session(market, day)

@@ -42,7 +42,7 @@ function boardRows(run: TraderScoringRun): Array<[string, Record<string, unknown
 function genericFields(row: Record<string, unknown>): Array<[string, unknown]> {
   const known = new Set([
     "rank", "symbol", "symbol_name", "name", "buy_strength", "reduce_basis",
-    "score", "data_readiness", "factors",
+    "funding_priority", "short_strength", "score", "data_readiness", "factors",
   ]);
   return Object.entries(row).filter(([key]) => !known.has(key));
 }
@@ -55,7 +55,9 @@ function ScoreBoard({ name, rows }: { name: string; rows: Record<string, unknown
       {rows.map((row, index) => {
         const symbol = display(row.symbol);
         const label = row.symbol_name ?? row.name;
-        const score = row.buy_strength ?? row.reduce_basis ?? row.score;
+        const score =
+          row.buy_strength ?? row.reduce_basis ?? row.funding_priority
+          ?? row.short_strength ?? row.score;
         const factors = isRecord(row.factors) ? Object.entries(row.factors) : [];
         const used = factors.filter(([, value]) =>
           isRecord(value) && isRecord(value.observation) && value.observation.value !== null,
