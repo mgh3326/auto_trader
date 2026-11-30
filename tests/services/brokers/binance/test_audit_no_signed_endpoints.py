@@ -42,6 +42,9 @@ ALLOWED_PACKAGE_PATHS: frozenset[str] = frozenset(
 # must live inside ``ALLOWED_PACKAGE_PATHS`` and must not be added here.
 ALLOWED_LEGACY_FILES: frozenset[str] = frozenset(
     {
+        # hk 7545 — market label for assigning UTC daily candle settlement
+        # to its session date. The scorer uses its existing input readers.
+        "app/services/candidate_scoring/early_detection.py",
         # hk 6729 — execution-stage metrics use "binance" only as a closed venue
         # label value; the module has no HTTP/WS client or signed endpoint.
         "app/monitoring/execution_metrics.py",

@@ -117,6 +117,8 @@ def build_payload(
             "earnings_distance",
         },
     }[market]
+    if market != "kr":
+        inapplicable.add("common_preferred_comovement")
     holdings = {}
     if coverage is not None:
         holdings["holdings_snapshot_state"] = coverage.get(

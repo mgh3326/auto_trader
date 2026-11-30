@@ -35,3 +35,7 @@ consensus_revision = ["1", 1, -1]
 disclosure_direction = ["1", 1, -1]
 news_direction = ["1", 1, -1]
 earnings_distance = ["1", 1, -1]
+
+# Optional intraday factors for a separately versioned research policy.
+# common_preferred_comovement = ["1", 1, 1]
+# traded_value_acceleration = ["1", 1, 1]
