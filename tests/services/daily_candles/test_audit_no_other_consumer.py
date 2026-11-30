@@ -44,6 +44,10 @@ ALLOWED = {
     # retro/v1 symbol timeline inside the same one READ ONLY snapshot as the
     # other retro/v1 readers. No write, broker call or schedule.
     "app/services/retro_v1/retro_symbol_events.py",
+    # hk 7457: candidate scoring joins through the instrument FK for
+    # point-in-time turnover, closed candle factors and replayable research
+    # returns. This path only reads candles and their revisions.
+    "app/services/candidate_scoring/inputs.py",
 }
 
 
