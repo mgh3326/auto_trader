@@ -10,6 +10,12 @@ Default off: BINANCE_DEMO_LIVE_PAIR_ENABLED must be exactly "true". Demo
 placement also needs BINANCE_FUTURES_DEMO_ENABLED=true and the demo credentials.
 The live account is never placed on; the P4 journal is read with SELECT only.
 No scheduler registration exists for this command.
+
+TREND-TSMOM-v1 shares the demo account (hk 7643). Every mode reads the TREND
+lane's state with SELECT only, through the TREND state service's read methods,
+and skips symbols TREND owns (outcome ``skipped``, closed reason). If that read
+fails, ``preview``/``run`` block every pair (outcome ``blocked``) and exit 1.
+This command never writes TREND state and never orders on a TREND symbol.
 """
 
 from __future__ import annotations
@@ -45,6 +51,45 @@ def _fingerprint() -> str:
     return value
 
 
+def trend_lane_reader(service: Any) -> Any:
+    """SELECT-only TREND lane reader over the TREND state service's read methods.
+
+    Owned symbols: every active signal (reserved entry, holding, uncertain) and
+    the signal of every non-terminal intent. Proven holding windows let a skip
+    stay stable after TREND exits. A non-terminal intent whose signal cannot be
+    found makes the read incomplete, so it raises and the pair fails closed.
+    """
+    from app.services.brokers.binance.usdm_demo_live_pair.trend_lane import (
+        HeldWindow,
+        TrendLane,
+        TrendLaneUnreadable,
+    )
+
+    async def read() -> TrendLane:
+        active = await service.list_active_signals()
+        intents = await service.list_unresolved_intents()
+        held = await service.list_held_signal_windows()
+        symbol_by_key = {s.signal_key: s.symbol for s in (*active, *held)}
+        owned = {s.symbol for s in active}
+        for intent in intents:
+            symbol = symbol_by_key.get(intent.signal_key)
+            if symbol is None:
+                signal = await service.get_signal(intent.signal_key)
+                if signal is None:
+                    raise TrendLaneUnreadable("TREND intent without its signal")
+                symbol = signal.symbol
+                symbol_by_key[intent.signal_key] = symbol
+            owned.add(symbol)
+        windows = tuple(
+            HeldWindow(symbol=s.symbol, start=s.entered_at, end=s.exit_at)
+            for s in held
+            if s.entered_at is not None
+        )
+        return TrendLane(active_symbols=frozenset(owned), held_windows=windows)
+
+    return read
+
+
 def _live_reader() -> tuple[Any, Any]:
     """Build the read-only live income reader, or ``(None, None)`` when unconfigured."""
     from app.services.brokers.binance.usdm_live_pilot.config import PilotSettings
@@ -74,6 +119,7 @@ async def _run(
     from app.services.brokers.binance.futures_demo.execution_client import (
         BinanceFuturesDemoExecutionClient,
     )
+    from app.services.brokers.binance.trend.state import TrendStateService
     from app.services.brokers.binance.usdm_demo_live_pair.daily import (
         build_daily_report,
     )
@@ -81,13 +127,21 @@ async def _run(
         live_leg_evidence,
     )
     from app.services.brokers.binance.usdm_demo_live_pair.runner import PairRunner
+    from app.services.brokers.binance.usdm_demo_live_pair.trend_lane import (
+        BLOCK_TREND_UNREADABLE,
+        trend_skip_reason,
+    )
 
     client = BinanceFuturesDemoExecutionClient.from_env()
     live_client, live_reader_client = (None, None)
     try:
         async with AsyncSessionLocal() as session:
             actions = await read_p4_actions(session, fingerprint)
-            runner = PairRunner(client, session)
+            runner = PairRunner(
+                client,
+                session,
+                trend_lane=trend_lane_reader(TrendStateService(AsyncSessionLocal)),
+            )
             if mode == "preview":
                 return {
                     "mode": "preview",
@@ -96,17 +150,32 @@ async def _run(
             if mode == "run":
                 return {"mode": "run", "results": await runner.run(actions)}
             if mode == "status":
+                lane, lane_error = await runner.read_trend_lane()
                 rows = []
                 for action in actions:
                     row = await runner.row_for(action)
+                    if row is not None:
+                        pair_state, reason = "claimed", None
+                    elif lane is None:
+                        pair_state, reason = "blocked", BLOCK_TREND_UNREADABLE
+                    else:
+                        reason = trend_skip_reason(action, lane, actions)
+                        pair_state = "skipped" if reason else "not_mirrored"
                     rows.append(
                         {
                             "claim_key": action.claim_key,
                             "symbol": action.symbol,
                             "demo_state": None if row is None else row.lifecycle_state,
+                            "pair_state": pair_state,
+                            "reason": reason,
                         }
                     )
-                return {"mode": "status", "pairs": rows}
+                return {
+                    "mode": "status",
+                    "trend_lane": "read" if lane is not None else "unreadable",
+                    "trend_lane_error": lane_error,
+                    "pairs": rows,
+                }
             # report
             live_client, live_reader_client = _live_reader()
             live_reader = None
@@ -115,11 +184,13 @@ async def _run(
                 async def live_reader(action, every):  # type: ignore[no-redef]
                     return await live_leg_evidence(live_reader_client, action, every)
 
+            lane, _ = await runner.read_trend_lane()
             report = await build_daily_report(
                 runner,
                 actions,
                 day=day or dt.datetime.now(dt.UTC).date(),
                 live_reader=live_reader,
+                trend_lane=lane,
             )
             report["live_reader"] = (
                 "configured" if live_reader is not None else "unconfigured"
@@ -174,10 +245,11 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
     print(json.dumps(result, indent=2, sort_keys=True, default=str))
-    unresolved = any(
-        item.get("outcome") == "unresolved" for item in result.get("results", [])
+    failed = any(
+        item.get("outcome") in {"unresolved", "blocked"}
+        for item in result.get("results", [])
     )
-    return 1 if unresolved else 0
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

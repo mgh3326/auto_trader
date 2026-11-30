@@ -319,6 +319,19 @@ leg를 새 심볼로 보내고(echo 검증 포함) 저널 `meta.symbol_change`�
   같은 심볼에 미체결 주문이 있거나, 같은 종목에 열린 루트가 있으면(공유 원장의 instrument 규칙)
   `unresolved`로 그 심볼의 뒤 행동을 멈춘다. 데모 호가가 5초보다 오래됐거나 교차하면 거부한다.
   공유 루트 상한(4)은 원장의 기존 카운트를 그대로 쓴다. 그 카운트에는 TREND·스모크 루트도 포함된다.
+- **TREND 심볼 건너뛰기 (hk 7643)**: TREND-TSMOM-v1은 같은 데모 계정을 쓴다(운영자 결정 2026-12-01: 새 데모 계정을
+  만들지 않는다). 모든 모드는 데모 주문 전에 TREND 상태를 SELECT로만 읽는다 — CLI가 `TrendStateService`의 읽기 메서드
+  (`list_active_signals`·`list_unresolved_intents`·`list_held_signal_windows`·`get_signal`)로 스냅샷을 만들어 러너에 넘기고,
+  페어 패키지는 TREND 패키지를 import하지 않는다(TREND 정적 경계는 이 CLI에 `trend.state` import 하나만 허용). TREND가
+  가진 심볼은 활성 신호(`entry_reserved`·`holding`·`uncertain`)와 비종결 의도(`reserved`·`sending`·`acknowledged`·
+  `evidenced`·`uncertain`)의 신호 심볼, 그리고 P4 claim 시각을 덮는 증명된 TREND 보유 창 `[entered_at, exit_at)`이다(창 덕분에
+  TREND가 나간 뒤 늦게 미러링되지 않는다). 그 심볼의 새 P4 행동은 `skipped`·`trend_lane_symbol`, 건너뛴 진입의 청산은
+  `skipped`·`trend_lane_entry_skipped`이며 데모 읽기·claim·주문이 없다. 이미 claim된 페어 행은 건너뛰지 않고 조회만으로
+  정산한다(재전송 없음). TREND 읽기가 실패하거나 불완전하면(신호 없는 의도 포함) 모든 페어가 `blocked`·
+  `trend_lane_unreadable`이고 종료 코드 1이다. TREND 포지션을 닫거나 줄이거나 상계하지 않으며 TREND 표에 쓰지 않는다.
+  TREND가 아닌 심볼의 외부 포지션 가드는 그대로다. `status`는 행마다 `pair_state`(`claimed`·`skipped`·`not_mirrored`·
+  `blocked`)와 사유를, `report`는 `demo.status="skipped"`·`skip_reason`·`pair_counts`·`trend_lane`을 낸다. 건너뛴 페어는
+  집계에 들어가지 않는다. 건너뛰기는 저장하지 않고 실행마다 TREND 상태에서 다시 판정한다.
 - **한계(열린 결정)**: 이 태그는 기존 공유 루트 카운트에 포함된다. 따라서 열린 페어 루트가 TREND
   루트 상한에 계산된다. 태그를 상한에서 빼는 것은 공유 캡 의미를 바꾸는 일이라 이 PR은 하지 않았다.
 - **보고**: `report --date YYYY-MM-DD [--out PATH]`는 UTC 날짜의 행마다 라이브·데모 체결가, 수량,

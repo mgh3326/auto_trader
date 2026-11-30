@@ -3,6 +3,11 @@
 The P4 journal and the demo ledger are read locally; live income comes from an
 injected read-only reader. Every missing value is reported as ``null`` with its
 own evidence status, never as zero.
+
+A pair with no demo claim is ``skipped`` (with its closed TREND-lane reason,
+hk 7643) when the TREND lane owns the symbol, and ``not_mirrored`` otherwise.
+When the TREND lane cannot be read, unclaimed pairs stay ``not_mirrored`` and
+the report says the lane was unreadable; it never guesses a skip.
 """
 
 from __future__ import annotations
@@ -21,6 +26,10 @@ from app.services.brokers.binance.usdm_demo_live_pair.report import (
     pair_diff,
 )
 from app.services.brokers.binance.usdm_demo_live_pair.runner import PairRunner
+from app.services.brokers.binance.usdm_demo_live_pair.trend_lane import (
+    TrendLane,
+    trend_skip_reason,
+)
 
 SCHEMA = "binance-demo-live-pair/v1"
 
@@ -57,11 +66,16 @@ async def build_daily_report(
     *,
     day: dt.date,
     live_reader: LiveReader | None,
+    trend_lane: TrendLane | None,
 ) -> dict[str, Any]:
-    """Per-pair rows and aggregates for the live actions claimed on ``day`` (UTC)."""
+    """Per-pair rows and aggregates for the live actions claimed on ``day`` (UTC).
+
+    ``trend_lane`` is ``None`` when the TREND state could not be read.
+    """
     selected = [a for a in actions if a.claim_time[:10] == day.isoformat()]
     pairs: list[dict[str, Any]] = []
     diffs: list[dict[str, Decimal | None]] = []
+    counts = {"claimed": 0, "skipped": 0, "not_mirrored": 0}
     for action in selected:
         live_extra: dict[str, Any] = (
             await live_reader(action, actions) if live_reader is not None else {}
@@ -79,11 +93,23 @@ async def build_daily_report(
         meta = (demo_row.extra_metadata or {}) if demo_row is not None else {}
         ioc = meta.get("ioc") or {}
         evidence = meta.get("demo_evidence") or {}
+        skip_reason = (
+            trend_skip_reason(action, trend_lane, actions)
+            if demo_row is None and trend_lane is not None
+            else None
+        )
+        if demo_row is not None:
+            unclaimed = "unsettled"
+            counts["claimed"] += 1
+        elif skip_reason is not None:
+            unclaimed = "skipped"
+            counts["skipped"] += 1
+        else:
+            unclaimed = "not_mirrored"
+            counts["not_mirrored"] += 1
         demo = leg_view(
             side=action.side,
-            status=ioc.get(
-                "status", "unsettled" if demo_row is not None else "not_mirrored"
-            ),
+            status=ioc.get("status", unclaimed),
             reference=_dec(meta.get("decision_quote")),
             qty=_dec(ioc.get("executed_qty")),
             avg_price=_dec(ioc.get("avg_price")),
@@ -110,9 +136,10 @@ async def build_daily_report(
                     demo,
                     funding=(evidence.get("funding") or {}).get("funding"),
                     evidence=evidence.get(
-                        "status", "unknown" if demo_row is not None else "not_mirrored"
+                        "status", "unknown" if demo_row is not None else unclaimed
                     ),
                 ),
+                "skip_reason": skip_reason,
                 "diff": {key: _str(value) for key, value in diff.items()},
             }
         )
@@ -120,6 +147,8 @@ async def build_daily_report(
         "schema": SCHEMA,
         "date": day.isoformat(),
         "pairs": pairs,
+        "pair_counts": counts,
+        "trend_lane": "read" if trend_lane is not None else "unreadable",
         "aggregates": aggregate(diffs),
         "unknown_is_null": True,
     }
