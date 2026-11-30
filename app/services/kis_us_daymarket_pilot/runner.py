@@ -9,7 +9,8 @@ it is recorded as a ``position_report`` and returned as ``position_carried``.
 A run manages only S's own position (hk 7561). Another symbol's carried share
 is listed in ``other_open_positions`` and left to that symbol's run; it never
 makes this run wait. When S has no position, S's entry is evaluated inside
-every cap, and a refused entry is recorded as an ``entry_blocked`` journal row
+every cap, and a refused entry is recorded in
+``review.kis_us_daymarket_pilot_entry_blocks``
 with a closed ``reason`` that is also returned.
 """
 
@@ -196,8 +197,23 @@ class _Round:
         # Closed reason a claim was refused inside ``before_send``.
         self.refusal: str | None = None
 
-    async def recover(self, events: list[PilotEvent]) -> str:
-        """Advance one pending order with broker evidence only."""
+    def cancel_deadline(self, side: str) -> datetime:
+        # An entry is cancelled early enough that a fill still leaves time to
+        # send its exit; an exit is cancelled before the window closes.
+        return (
+            self.window.entry_cancel_cutoff
+            if side == "buy"
+            else self.window.cancel_cutoff
+        )
+
+    async def recover(
+        self, events: list[PilotEvent], *, may_cancel: bool = True
+    ) -> str:
+        """Advance one pending order with broker evidence only.
+
+        ``may_cancel=False`` (another symbol's order) records terminal evidence
+        but never sends a cancel; the owning symbol's run does that.
+        """
         claim = events[0]
         signal = claim.signal_id
         order = claim.payload
@@ -246,14 +262,8 @@ class _Round:
                 signal, kind, now, {"broker_status": state.status}
             )
             return kind
-        # An entry is cancelled early enough that a fill still leaves time to
-        # send its exit; an exit is cancelled before the window closes.
-        cutoff = (
-            self.window.entry_cancel_cutoff
-            if order["side"] == "buy"
-            else self.window.cancel_cutoff
-        )
-        if now >= cutoff and "cancel_claim" not in kinds:
+        cutoff = self.cancel_deadline(order["side"])
+        if may_cancel and now >= cutoff and "cancel_claim" not in kinds:
             return await self._cancel(claim, order_no)
         if now >= self.window.closes:
             return "unresolved_after_close"
@@ -515,22 +525,18 @@ async def _drive(state: _Round, symbol: str) -> dict[str, Any]:
             signal = snapshot.pending[0]
             group = group_order_events(snapshot.events)[signal]
             order_symbol = group[0].payload["symbol"]
-            status = await state.recover(group)
             if order_symbol != symbol:
-                # Another symbol's order (left by an interrupted run): advance
-                # it once with broker evidence, never wait on it. It still
-                # blocks every new claim (one order at a time).
+                # Another symbol's order (left by an interrupted run): read its
+                # evidence once, never cancel it and never wait on it. It
+                # still blocks every new claim (one order at a time), so the
+                # owning symbol's run must recover it before its deadline.
+                status = await state.recover(group, may_cancel=False)
                 if status in {"filled", "cancelled", "rejected"}:
                     continue
-                unresolved = status.startswith("unresolved")
-                return await state.block_entry(
-                    symbol,
-                    "unresolved" if unresolved else "new_order_blocked",
-                    "unresolved_order" if unresolved else "pending_order",
-                    blocking_signal_id=signal,
-                    blocking_symbol=order_symbol,
-                    detail=status,
+                return await _foreign_pending(
+                    state, snapshot, symbol, signal, group, status
                 )
+            status = await state.recover(group)
             if status in {"open", "cancel_sent", "cancel_unconfirmed"}:
                 await state.sleep(POLL_SECONDS)
                 continue
@@ -562,6 +568,43 @@ async def _drive(state: _Round, symbol: str) -> dict[str, Any]:
         if refused is not None:
             return refused
         entry_done = True
+
+
+async def _foreign_pending(
+    state: _Round,
+    snapshot: PilotSnapshot,
+    symbol: str,
+    signal: str,
+    group: list[PilotEvent],
+    status: str,
+) -> dict[str, Any]:
+    """Hand another symbol's open order to its own run; nothing is sent."""
+    claim = group[0].payload
+    unresolved = status.startswith("unresolved")
+    handoff: dict[str, Any] = {
+        "blocking_signal_id": signal,
+        "blocking_symbol": claim["symbol"],
+        "blocking_side": claim["side"],
+        "blocking_status": status,
+        "recover_with": f"run-once --symbol {claim['symbol']} --confirm",
+        "cancel_deadline": state.cancel_deadline(claim["side"]).isoformat(),
+    }
+    position = snapshot.position_for(symbol)
+    if position is not None:
+        # The requested symbol only has an exit to manage; that exit waits for
+        # the other order, so it is reported as carried, not as a refused entry.
+        await state.report_position(position, "exit_blocked_by_pending_order")
+        return {
+            "status": "position_carried",
+            "detail": "exit_blocked_by_pending_order",
+            "signal_id": position.signal_id,
+        } | handoff
+    return await state.block_entry(
+        symbol,
+        "unresolved" if unresolved else "recovery_required",
+        "unresolved_order" if unresolved else "pending_order",
+        **handoff,
+    )
 
 
 async def _manage_exit(
@@ -673,7 +716,15 @@ async def _evaluate_entry(
             symbol, status, problem, book=_book_payload(book)
         )
     bid = daytime_limit_price(book.bid)
-    usd = await broker.usd_orderable()
+    try:
+        usd = await broker.usd_orderable()
+    except Exception as exc:  # noqa: BLE001 - unreadable cash refuses entry
+        return await state.block_entry(
+            symbol,
+            "usd_orderable_unknown",
+            "usd_orderable_unreadable",
+            error_type=type(exc).__name__,
+        )
     if usd is None:
         return await state.block_entry(
             symbol, "usd_orderable_unknown", "usd_orderable_unknown"

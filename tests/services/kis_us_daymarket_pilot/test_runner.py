@@ -191,9 +191,11 @@ async def test_outside_new_order_window_sends_nothing(gate_on):
     result = await _run(journal, broker, Clock(WINDOW.new_order_cutoff))
     assert result["status"] == "new_order_blocked"
     assert broker.sent == []
-    # The refusal is recorded (hk 7561); it is not an order.
-    assert _kinds(storage) == [("p6-20261130-NVDA-entry", "entry_blocked")]
-    assert storage.rows[0].payload["reason"] == "entry_window_closed"
+    # The refusal is recorded (hk 7561) outside the event journal; not an order.
+    assert storage.rows == []
+    assert [(b.signal_id, b.reason) for b in storage.entry_blocks] == [
+        ("p6-20261130-NVDA-entry", "entry_window_closed")
+    ]
 
 
 @pytest.mark.asyncio
@@ -217,7 +219,8 @@ async def test_no_window_means_no_order(gate_on):
         "reason": "no_day_market_window",
     }
     assert broker.sent == []
-    assert [e.kind for e in storage.rows] == ["entry_blocked"]
+    assert storage.rows == []
+    assert [b.reason for b in storage.entry_blocks] == ["no_day_market_window"]
 
 
 @pytest.mark.asyncio
@@ -227,8 +230,8 @@ async def test_book_above_price_cap_is_refused(gate_on):
     result = await _run(journal, broker, Clock(START))
     assert result["status"] == "new_order_blocked"
     assert result["reason"] == "price_above_cap"
-    assert broker.sent == []
-    assert [e.kind for e in storage.rows] == ["entry_blocked"]
+    assert broker.sent == [] and storage.rows == []
+    assert [b.reason for b in storage.entry_blocks] == ["price_above_cap"]
 
 
 @pytest.mark.asyncio
@@ -303,7 +306,8 @@ async def test_entry_needs_a_flat_account_position(gate_on):
     result = await _run(journal, unreadable, Clock(START))
     assert result["status"] == "holdings_unreadable"
     assert broker.sent == [] and unreadable.sent == []
-    assert [e.payload["reason"] for e in storage.rows] == [
+    assert storage.rows == []
+    assert [b.reason for b in storage.entry_blocks] == [
         "symbol_already_held",
         "holdings_unreadable",
     ]

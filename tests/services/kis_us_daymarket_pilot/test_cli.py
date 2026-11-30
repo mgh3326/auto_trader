@@ -34,6 +34,7 @@ def test_no_flag_raises_a_limit():
         ("unresolved_send", 2),
         ("position_carried", 2),
         ("new_order_blocked", 0),
+        ("recovery_required", 2),
     ],
 )
 def test_exit_codes(monkeypatch, capsys, status, code):

@@ -14,6 +14,7 @@ from decimal import Decimal
 import pytest
 
 from app.services.kis_us_daymarket_pilot import runner
+from app.services.kis_us_daymarket_pilot.journal import MULTI_POSITION_GATE
 from app.services.kis_us_daymarket_pilot.limits import GATE
 from app.services.kis_us_daymarket_pilot.session import KST
 
@@ -36,7 +37,9 @@ NVDA_ENTRY = "p6-20261127-NVDA-buy-01"
 
 @pytest.fixture
 def gate_on(monkeypatch):
+    """Live gate and the multi-position gate (separately tested off below)."""
     monkeypatch.setenv(GATE, "true")
+    monkeypatch.setenv(MULTI_POSITION_GATE, "true")
 
 
 def _buy(symbol: str, price: str) -> dict:
@@ -83,7 +86,7 @@ async def _run(journal, broker, clock, symbol):
 
 
 def _entry_blocks(storage):
-    return [event for event in storage.rows if event.kind == "entry_blocked"]
+    return storage.entry_blocks
 
 
 @pytest.mark.asyncio
@@ -267,9 +270,12 @@ async def test_other_symbols_resting_order_is_polled_once_not_waited_on(gate_on)
     broker = FakeBroker(states={"7000000001": [open_state()]})
     clock = Clock(START)
     result = await _run(journal, broker, clock, "QQQ")
-    assert result["status"] == "new_order_blocked"
+    assert result["status"] == "recovery_required"
     assert result["reason"] == "pending_order"
     assert result["blocking_signal_id"] == sell
+    assert result["blocking_symbol"] == "NVDA"
+    assert result["recover_with"] == "run-once --symbol NVDA --confirm"
+    assert result["cancel_deadline"] == WINDOW.cancel_cutoff.isoformat()
     assert clock() == START
     assert broker.sent == [] and broker.cancels == []
     assert _entry_blocks(storage)[-1].payload["blocking_signal_id"] == sell
@@ -314,3 +320,128 @@ async def test_window_closed_entry_is_recorded(gate_on):
     assert [e.payload["reason"] for e in _entry_blocks(storage)] == [
         "entry_window_closed"
     ]
+
+
+async def _pending_nvda_buy(journal, at: datetime) -> str:
+    signal = "p6-20261130-NVDA-buy-01"
+    await journal.claim(signal, at, _buy("NVDA", "181.15"))
+    await journal.append(signal, "ack", at, {"order_no": "6000000001"})
+    return signal
+
+
+@pytest.mark.asyncio
+async def test_another_symbols_order_is_never_cancelled_by_this_run(gate_on):
+    """F r4738814414: past the NVDA buy's cancel cutoff the QQQ run reads
+    evidence only and hands the order to NVDA's run with its deadline."""
+    journal, storage = memory_journal()
+    signal = await _pending_nvda_buy(journal, START)
+    broker = FakeBroker(states={"6000000001": [open_state()]})
+    clock = Clock(WINDOW.entry_cancel_cutoff + timedelta(minutes=1))
+    result = await _run(journal, broker, clock, "QQQ")
+    assert broker.cancels == [] and broker.sent == []
+    assert result["status"] == "recovery_required"
+    assert result["blocking_signal_id"] == signal
+    assert result["blocking_side"] == "buy"
+    assert result["cancel_deadline"] == WINDOW.entry_cancel_cutoff.isoformat()
+    assert all(e.kind != "cancel_claim" for e in storage.rows)
+
+
+@pytest.mark.asyncio
+async def test_another_symbols_fill_is_recorded_and_the_owner_still_exits(gate_on):
+    """F r4738814603: a QQQ run records NVDA's fill first; NVDA's own run then
+    reads the same evidence without error and sends its exit."""
+    journal, storage = memory_journal()
+    signal = await _pending_nvda_buy(journal, START)
+    broker = FakeBroker(
+        books=[book(bid="500.10", ask="500.20", last="500.15")],
+        states={
+            "6000000001": [filled_state("181.15")],
+            "0000000001": [open_state()],
+        },
+        held_by_symbol={"NVDA": Decimal(1)},
+    )
+    # The NVDA owner recorded the claim; QQQ observes and records the fill.
+    group = [e for e in storage.rows if e.signal_id == signal]
+    state = runner._Round(
+        journal, broker, Clock(START), Clock(START).sleep, WINDOW, ACCOUNT_REF
+    )
+    assert await state.recover(group, may_cancel=False) == "filled"
+    # The NVDA run read the same pending group before QQQ's write landed.
+    assert await state.recover(group) == "filled"
+    fills = [e for e in storage.rows if e.signal_id == signal and e.kind == "filled"]
+    assert len(fills) == 1
+    owner = FakeBroker(
+        states={"0000000001": [filled_state("181.25", side="sell")]},
+        average=Decimal("170"),
+        held_by_symbol={"NVDA": Decimal(1)},
+    )
+    result = await _run(journal, owner, Clock(START), "NVDA")
+    assert result["status"] == "round_complete"
+    assert [s["side"] for s in owner.sent] == ["sell"]
+
+
+@pytest.mark.asyncio
+async def test_requested_position_waiting_on_another_order_is_reported_carried(
+    gate_on,
+):
+    """F r4738814640: QQQ holds a share and NVDA has a resting order; the QQQ
+    run reports its carried share with the blocking order, not a refused entry."""
+    journal, storage = memory_journal()
+    entry = "p6-20261130-QQQ-buy-01"
+    await journal.claim(entry, START, _buy("QQQ", "500"))
+    await journal.append(entry, "ack", START, {"order_no": "5000000001"})
+    await journal.append(entry, "filled", START, {"fill_price": "500"})
+    signal = "p6-20261130-NVDA-buy-02"
+    await journal.claim(signal, START, _buy("NVDA", "181.15"))
+    await journal.append(signal, "ack", START, {"order_no": "6000000001"})
+    broker = FakeBroker(states={"6000000001": [open_state()]})
+    result = await _run(journal, broker, Clock(START), "QQQ")
+    assert result["status"] == "position_carried"
+    assert result["detail"] == "exit_blocked_by_pending_order"
+    assert result["blocking_signal_id"] == signal
+    assert _entry_blocks(storage) == []
+    report = storage.rows[-1]
+    assert (report.kind, report.payload["symbol"]) == ("position_report", "QQQ")
+    assert report.payload["reason"] == "exit_blocked_by_pending_order"
+
+
+@pytest.mark.asyncio
+async def test_unreadable_cash_is_a_recorded_refusal(gate_on):
+    """F r4738814628: a failed margin read refuses the entry and is recorded."""
+    journal, storage = memory_journal()
+
+    class CashReadFails(FakeBroker):
+        async def usd_orderable(self):
+            raise RuntimeError("margin read failed")
+
+    broker = CashReadFails()
+    result = await _run(journal, broker, Clock(START), "QQQ")
+    assert result["status"] == "usd_orderable_unknown"
+    assert result["reason"] == "usd_orderable_unreadable"
+    assert result["error_type"] == "RuntimeError"
+    assert broker.sent == []
+    assert [b.reason for b in _entry_blocks(storage)] == ["usd_orderable_unreadable"]
+
+
+@pytest.mark.asyncio
+async def test_multi_position_gate_off_keeps_one_pilot_position(monkeypatch):
+    """F r4738814386: a second open symbol needs the default-off gate, so a
+    reader that understands it is the rollback target first."""
+    monkeypatch.setenv(GATE, "true")
+    monkeypatch.delenv(MULTI_POSITION_GATE, raising=False)
+    journal, storage = memory_journal()
+    await _carried_nvda(journal)
+    broker = FakeBroker(held_by_symbol={"NVDA": Decimal(1)})
+    result = await _run(journal, broker, Clock(START), "QQQ")
+    assert result["status"] == "new_order_blocked"
+    assert result["reason"] == "other_symbol_position_open"
+    assert result["other_open_positions"] == ["NVDA"]
+    assert broker.sent == []
+    # The refusal never enters the event journal an older runner reads.
+    assert {e.kind for e in storage.rows} == {
+        "claim",
+        "ack",
+        "filled",
+        "position_report",
+    }
+    assert [b.reason for b in _entry_blocks(storage)] == ["other_symbol_position_open"]

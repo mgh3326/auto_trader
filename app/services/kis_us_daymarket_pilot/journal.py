@@ -5,12 +5,20 @@ order count, pending/unresolved orders, open positions (at most one per
 symbol), daily loss and kill switch. Every claim is committed under one
 fleet-wide advisory lock before its POST; the claim's ``signal_id`` is the
 client order key. A claim whose send outcome is unknown stays pending forever
-and blocks new claims: it is never re-sent. ``position_report``,
-``entry_blocked`` and ``kill`` rows are records, not orders. Rows are never
-updated or deleted (database triggers refuse it).
+and blocks new claims: it is never re-sent. ``position_report`` and ``kill``
+rows are records, not orders. Rows are never updated or deleted (database
+triggers refuse it).
+
+Refused entries (hk 7561) go to a separate insert-only table,
+``review.kis_us_daymarket_pilot_entry_blocks``, which the event reader never
+reads: a runner from before hk 7561 can still read the event journal after a
+rollback. Open positions in more than one symbol need the default-off gate
+``KIS_US_DAYMARKET_PILOT_MULTI_POSITION_ENABLED``, so that state only appears
+once a reader that understands it is the rollback target.
 """
 
 import json
+import os
 from collections import defaultdict
 from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
@@ -36,6 +44,8 @@ from app.services.kis_us_daymarket_pilot.limits import (
 from app.services.kis_us_daymarket_pilot.session import KST
 
 TABLE = "review.kis_us_daymarket_pilot_events"
+ENTRY_BLOCKS_TABLE = "review.kis_us_daymarket_pilot_entry_blocks"
+MULTI_POSITION_GATE = "KIS_US_DAYMARKET_PILOT_MULTI_POSITION_ENABLED"
 EventKind = Literal[
     "ack",
     "unresolved",
@@ -46,13 +56,13 @@ EventKind = Literal[
     "rejected",
 ]
 _TERMINAL = frozenset({"filled", "cancelled", "rejected"})
-_NON_ORDER = frozenset({"kill", "position_report", "entry_blocked"})
+_NON_ORDER = frozenset({"kill", "position_report"})
 
 
 class PilotJournalBlocked(RuntimeError):
     """A durable pilot restriction prevented the requested transition.
 
-    ``code`` is a closed reason a caller can record (``entry_blocked``).
+    ``code`` is a closed reason a caller can record as a refused entry.
     """
 
     def __init__(self, message: str, code: str = "journal_blocked") -> None:
@@ -206,7 +216,12 @@ def build_snapshot(now: datetime, events: tuple[PilotEvent, ...]) -> PilotSnapsh
 
 
 def check_claim(
-    snapshot: PilotSnapshot, signal_id: str, now: datetime, payload: dict[str, Any]
+    snapshot: PilotSnapshot,
+    signal_id: str,
+    now: datetime,
+    payload: dict[str, Any],
+    *,
+    multi_position: bool = False,
 ) -> None:
     """Every admission rule a new order must pass, against durable state."""
     if not signal_id.strip():
@@ -246,11 +261,18 @@ def check_claim(
         raise ValueError("pilot claim price is above the locked cap")
     side = payload.get("side")
     position = snapshot.position_for(payload["symbol"])
+    others = [p for p in snapshot.open_positions if p.symbol != payload["symbol"]]
     if side == "buy":
         if position is not None:
             raise PilotJournalBlocked(
                 "pilot already has an open position in this symbol",
                 "open_position_in_symbol",
+            )
+        if others and not multi_position:
+            raise PilotJournalBlocked(
+                "another symbol has an open pilot position and the multi-position "
+                "gate is off",
+                "other_symbol_position_open",
             )
         # Every open position keeps a slot for its own exit, and so does the
         # new entry: the buy needs 1 + 1 + len(open_positions) free slots.
@@ -290,6 +312,22 @@ def check_claim(
             raise PilotJournalBlocked(
                 "sell must match the open filled pilot entry", "exit_mismatch"
             )
+        # A sell (first attempt or retry) may not spend the slot reserved for
+        # another open position that has not tried its exit this KST day.
+        today = _stamp(now).date()
+        tried_today = {
+            e.payload.get("entry_signal_id")
+            for e in snapshot.events
+            if e.kind == "claim"
+            and e.payload.get("side") == "sell"
+            and e.at.date() == today
+        }
+        waiting = [p for p in others if p.signal_id not in tried_today]
+        if snapshot.orders_today >= DAILY_ORDER_LIMIT - len(waiting):
+            raise PilotJournalBlocked(
+                "daily order limit keeps a slot for each other open position",
+                "exit_slot_reserved",
+            )
     else:
         raise ValueError("pilot claim requires buy or sell side")
 
@@ -303,7 +341,7 @@ def check_append(
         raise ValueError("pilot event time precedes the last event")
     kinds = {event.kind for event in group}
     if kinds & _TERMINAL:
-        raise PilotJournalBlocked("signal is already terminal")
+        raise PilotJournalBlocked("signal is already terminal", "already_terminal")
     claim = group[0].payload
     if kind == "ack":
         order_no = payload.get("order_no")
@@ -336,10 +374,37 @@ def check_append(
     return payload
 
 
+def same_terminal(group: list[PilotEvent], kind: str, payload: dict[str, Any]) -> bool:
+    """True when ``group`` already holds this exact terminal evidence.
+
+    Two runs can observe the same broker outcome of one order; the second
+    record of identical evidence is a no-op, never an error (hk 7561).
+    """
+    previous = next((e for e in group if e.kind in _TERMINAL), None)
+    if previous is None or previous.kind != kind:
+        return False
+    if kind != "filled":
+        return True
+    return money(previous.payload.get("fill_price"), "fill_price") == money(
+        payload.get("fill_price"), "fill_price"
+    ) and previous.payload.get("filled_qty") == payload.get("filled_qty")
+
+
+@dataclass(frozen=True, slots=True)
+class EntryBlock:
+    signal_id: str
+    at: datetime
+    symbol: str
+    reason: str
+    payload: dict[str, Any]
+
+
 class JournalTx(Protocol):
     async def read(self) -> tuple[PilotEvent, ...]: ...
 
     async def write(self, event: PilotEvent) -> None: ...
+
+    async def write_entry_block(self, block: EntryBlock) -> None: ...
 
 
 class JournalStorage(Protocol):
@@ -374,6 +439,24 @@ class _PostgresTx:
                 "kind": event.kind,
                 "at": event.at,
                 "payload": json.dumps(event.payload, allow_nan=False),
+            },
+        )
+
+    async def write_entry_block(self, block: EntryBlock) -> None:
+        from sqlalchemy import text
+
+        await self._db.execute(
+            text(
+                f"INSERT INTO {ENTRY_BLOCKS_TABLE} "
+                "(signal_id, at, symbol, reason, payload) "
+                "VALUES (:signal_id, :at, :symbol, :reason, CAST(:payload AS jsonb))"
+            ),
+            {
+                "signal_id": block.signal_id,
+                "at": block.at,
+                "symbol": block.symbol,
+                "reason": block.reason,
+                "payload": json.dumps(block.payload, allow_nan=False),
             },
         )
 
@@ -412,7 +495,13 @@ class PilotJournal:
         self, signal_id: str, now: datetime, payload: dict[str, Any]
     ) -> None:
         async with self._storage.locked() as tx:
-            check_claim(build_snapshot(now, await tx.read()), signal_id, now, payload)
+            check_claim(
+                build_snapshot(now, await tx.read()),
+                signal_id,
+                now,
+                payload,
+                multi_position=os.environ.get(MULTI_POSITION_GATE) == "true",
+            )
             await tx.write(PilotEvent(signal_id, "claim", _stamp(now), payload))
 
     async def append(
@@ -420,6 +509,8 @@ class PilotJournal:
     ) -> None:
         async with self._storage.locked() as tx:
             group = group_order_events(await tx.read()).get(signal_id)
+            if group and kind in _TERMINAL and same_terminal(group, kind, payload):
+                return
             checked = check_append(group, kind, now, payload)
             await tx.write(PilotEvent(signal_id, kind, _stamp(now), checked))
 
@@ -436,10 +527,18 @@ class PilotJournal:
         self, signal_id: str, now: datetime, payload: dict[str, Any]
     ) -> None:
         """Record why the requested symbol's entry was not sent; not an order."""
-        if not signal_id.strip() or not isinstance(payload.get("reason"), str):
-            raise ValueError("entry block requires a signal ID and a reason code")
+        symbol, reason = payload.get("symbol"), payload.get("reason")
+        if (
+            not signal_id.strip()
+            or symbol not in SYMBOLS
+            or not isinstance(reason, str)
+            or not reason
+        ):
+            raise ValueError("entry block requires a signal ID, symbol and reason")
         async with self._storage.locked() as tx:
-            await tx.write(PilotEvent(signal_id, "entry_blocked", _stamp(now), payload))
+            await tx.write_entry_block(
+                EntryBlock(signal_id, _stamp(now), symbol, reason, payload)
+            )
 
     async def kill(self, now: datetime) -> None:
         async with self._storage.locked() as tx:
