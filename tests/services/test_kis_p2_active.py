@@ -77,3 +77,43 @@ async def test_pilot_active_failure_returns_false(monkeypatch) -> None:
 
     monkeypatch.setattr(kis_p2_active, "_client", boom)
     assert await kis_p2_active.pilot_active() is False
+
+
+@pytest.mark.asyncio
+async def test_mark_pilot_active_respects_total_op_budget(monkeypatch) -> None:
+    import asyncio
+    import time
+
+    class _SlowClient(_FakeClient):
+        async def set(self, key, value, ex=None):
+            await asyncio.sleep(5)
+
+        async def aclose(self):
+            pass
+
+    monkeypatch.setattr(kis_p2_active, "_client", lambda: _SlowClient())
+    monkeypatch.setattr(kis_p2_active, "OP_BUDGET_SECONDS", 0.05)
+
+    started = time.monotonic()
+    await kis_p2_active.mark_pilot_active()  # times out, must not raise
+    assert time.monotonic() - started < 1.0
+
+
+@pytest.mark.asyncio
+async def test_pilot_active_respects_total_op_budget(monkeypatch) -> None:
+    import asyncio
+    import time
+
+    class _SlowClient(_FakeClient):
+        async def exists(self, key):
+            await asyncio.sleep(5)
+
+        async def aclose(self):
+            pass
+
+    monkeypatch.setattr(kis_p2_active, "_client", lambda: _SlowClient())
+    monkeypatch.setattr(kis_p2_active, "OP_BUDGET_SECONDS", 0.05)
+
+    started = time.monotonic()
+    assert await kis_p2_active.pilot_active() is False
+    assert time.monotonic() - started < 1.0

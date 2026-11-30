@@ -10,6 +10,7 @@ Both helpers degrade open: an unreachable Redis leaves the flag unset (no
 pacing) and a failed mark logs a warning.
 """
 
+import asyncio
 import logging
 
 import redis.asyncio as redis
@@ -18,6 +19,11 @@ logger = logging.getLogger(__name__)
 
 PILOT_ACTIVE_KEY = "kis:p2:active"
 PILOT_ACTIVE_TTL_SECONDS = 180
+
+#: Total elapsed budget for one best-effort flag operation, covering client
+#: setup, the command, and cleanup. Enforced around the whole op because
+#: redis-py >=7.4 lets URL query args override the socket kwargs below.
+OP_BUDGET_SECONDS = 2.0
 
 
 def _client() -> redis.Redis:
@@ -36,11 +42,12 @@ def _client() -> redis.Redis:
 async def mark_pilot_active() -> None:
     """Refresh the active flag; failures are logged, never raised."""
     try:
-        client = _client()
-        try:
-            await client.set(PILOT_ACTIVE_KEY, "1", ex=PILOT_ACTIVE_TTL_SECONDS)
-        finally:
-            await client.aclose()
+        async with asyncio.timeout(OP_BUDGET_SECONDS):
+            client = _client()
+            try:
+                await client.set(PILOT_ACTIVE_KEY, "1", ex=PILOT_ACTIVE_TTL_SECONDS)
+            finally:
+                await client.aclose()
     except Exception as exc:  # noqa: BLE001 - flag is best-effort pacing only
         logger.warning("kis p2 active mark failed: %s", type(exc).__name__)
 
@@ -48,11 +55,12 @@ async def mark_pilot_active() -> None:
 async def pilot_active() -> bool:
     """True while a live P2 runner is refreshing the flag."""
     try:
-        client = _client()
-        try:
-            return bool(await client.exists(PILOT_ACTIVE_KEY))
-        finally:
-            await client.aclose()
+        async with asyncio.timeout(OP_BUDGET_SECONDS):
+            client = _client()
+            try:
+                return bool(await client.exists(PILOT_ACTIVE_KEY))
+            finally:
+                await client.aclose()
     except Exception as exc:  # noqa: BLE001 - absence of the flag means no pacing
         logger.warning("kis p2 active check failed: %s", type(exc).__name__)
         return False
