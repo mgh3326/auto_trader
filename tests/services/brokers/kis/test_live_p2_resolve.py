@@ -1,6 +1,3 @@
-import asyncio
-import json
-from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 
 import pytest
@@ -16,6 +13,7 @@ from app.services.kis_live_p2_resolve import (
     AttestedResolveRefused,
     resolve_claim,
 )
+from tests.services.brokers.kis.test_live_p2_journal import FakeDatabase
 
 NOW = datetime(2026, 11, 30, 9, 40, tzinfo=KST)
 CLAIM = "p2-20261130-nxt_pre-000270-buy"
@@ -29,54 +27,6 @@ BUY = {
 }
 
 pytestmark = pytest.mark.asyncio
-
-
-class FakeDatabase:
-    def __init__(self):
-        self.lock = asyncio.Lock()
-        self.rows = []
-
-    @asynccontextmanager
-    async def session(self):
-        yield FakeSession(self)
-
-
-class FakeSession:
-    def __init__(self, server):
-        self.server = server
-        self.transaction_state = None
-
-    @asynccontextmanager
-    async def begin(self):
-        self.transaction_state = "began"
-        try:
-            yield
-        finally:
-            if self.transaction_state == "locked":
-                self.server.lock.release()
-            self.transaction_state = None
-
-    async def execute(self, sql, params=None):
-        sql = str(sql)
-        if sql.startswith("SET TRANSACTION"):
-            self.transaction_state = "read_committed"
-            return
-        if "pg_advisory_xact_lock" in sql:
-            await self.server.lock.acquire()
-            self.transaction_state = "locked"
-            return
-        await asyncio.sleep(0)
-        if sql.startswith("SELECT"):
-            return list(self.server.rows)
-        assert sql.startswith("INSERT INTO review.kis_live_p2_nxt_events")
-        self.server.rows.append(
-            (
-                params["signal_id"],
-                params["kind"],
-                params["at"],
-                json.loads(params["payload"]),
-            )
-        )
 
 
 @pytest.fixture

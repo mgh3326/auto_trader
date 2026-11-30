@@ -51,6 +51,7 @@ from app.services.kis_us_daymarket_pilot.session import (
     DayMarketWindow,
     current_window,
 )
+from app.services.pilot_safety.alerts import alert
 
 logger = logging.getLogger(__name__)
 
@@ -255,6 +256,7 @@ class _Round:
                     "broker_status": state.status,
                 },
             )
+            alert("fill", "P6 fill committed", event_key=signal)
             return "filled"
         if (
             state is not None
@@ -352,6 +354,13 @@ class _Round:
                 "reason": reason,
                 "quantity": QUANTITY,
             },
+        )
+
+        alert(
+            "exit_refused",
+            "P6 position carried",
+            event_key=position.signal_id,
+            fields={"symbol": position.symbol, "reason": reason},
         )
 
     async def block_entry(
@@ -588,6 +597,12 @@ async def _drive(state: _Round, symbol: str) -> dict[str, Any]:
                 await state.sleep(POLL_SECONDS)
                 continue
             if status.startswith("unresolved") or status == "cancel_blocked":
+                alert(
+                    "unresolved_leg",
+                    "P6 leg unresolved",
+                    event_key=signal,
+                    fields={"reason": status},
+                )
                 return {"status": "unresolved", "detail": status, "signal_id": signal}
             if group[0].payload["side"] == "buy":
                 if status != "filled":
@@ -753,6 +768,8 @@ async def _evaluate_entry(
     """
     broker, window = state.broker, state.window
     blocked = "new_order_blocked"
+    if await state.journal.global_kill_blocked():
+        return await state.block_entry(symbol, blocked, "global_loss_kill")
     if snapshot.killed:
         return await state.block_entry(symbol, blocked, "killed")
     if snapshot.daily_loss_limit_reached:

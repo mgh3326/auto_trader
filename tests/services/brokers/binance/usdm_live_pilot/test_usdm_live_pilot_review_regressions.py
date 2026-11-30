@@ -596,10 +596,15 @@ async def test_unmarked_reservation_closes_without_broker_and_kill_reports_marke
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("position_limit", "new_symbols_evaluated"), [(1, False), (2, True)]
+    ("position_limit", "global_killed", "new_symbols_evaluated"),
+    [
+        (1, False, False),
+        (2, False, True),
+        (2, True, False),
+    ],
 )
-async def test_runtime_position_limit_applies_to_entry_scan(
-    monkeypatch, position_limit, new_symbols_evaluated
+async def test_entry_gates_preserve_open_position_management(
+    monkeypatch, position_limit, global_killed, new_symbols_evaluated
 ):
     monkeypatch.setattr(pilot, "EXPIRY", dt.datetime.now(dt.UTC) + dt.timedelta(days=1))
     journal = MemoryJournal(held_events("BTCUSDT"))
@@ -607,7 +612,13 @@ async def test_runtime_position_limit_applies_to_entry_scan(
     client.request.side_effect = [
         [],
         [],
-        [{"symbol": "BTCUSDT", "positionAmt": "1", "positionSide": "BOTH"}],
+        [
+            {
+                "symbol": "BTCUSDT",
+                "positionAmt": "1",
+                "positionSide": "BOTH",
+            }
+        ],
         {
             "symbols": [
                 {
@@ -620,6 +631,9 @@ async def test_runtime_position_limit_applies_to_entry_scan(
             ]
         },
     ]
+    monkeypatch.setattr(
+        pilot, "_global_entry_blocked", AsyncMock(return_value=global_killed)
+    )
     evaluated = []
 
     async def bars(client, symbol, decision):
@@ -639,6 +653,7 @@ async def test_runtime_position_limit_applies_to_entry_scan(
         SimpleNamespace(fingerprint="account", position_limit=position_limit),
         manage_only=False,
     )
+    assert "BTCUSDT" in evaluated
     assert (set(evaluated) != {"BTCUSDT"}) is new_symbols_evaluated
 
 
@@ -1090,3 +1105,64 @@ async def test_exact_binance_overload_503_is_terminal(
     ]
     assert outcomes == (["binance_503_overload"] if settled else [])
     assert methods == (["POST"] if settled else ["POST", "GET"])
+
+
+@pytest.mark.asyncio
+async def test_p4_income_capture_records_unknown_on_truncated_day(monkeypatch):
+    journal = MemoryJournal({})
+    client = AsyncMock()
+    client.request.return_value = [{}] * 1000
+    now = dt.datetime(2026, 11, 30, 12, tzinfo=dt.UTC)
+    await pilot._capture_pilot_costs(client, journal, now)
+    row = journal.rows[f"income:{now.isoformat()}"]
+    assert row["since"] == "2026-11-30T00:00:00+00:00"
+    assert row["net_cost"] is None
+
+
+@pytest.mark.asyncio
+async def test_p4_fill_is_durable_before_income_read(monkeypatch):
+    journal = MemoryJournal({})
+    client = AsyncMock()
+    monkeypatch.setattr(pilot, "Journal", MemoryJournal)
+    monkeypatch.setattr(pilot, "terminal_evidence", lambda claim, result: {"qty": "1"})
+
+    async def costs(client, now, journal):
+        assert journal.rows["outcome:entry"]["qty"] == "1"
+        return {"net_cost": "-1"}
+
+    monkeypatch.setattr(pilot, "_pilot_cost_evidence", costs)
+    assert await pilot.settle(client, journal, {"key": "entry", "symbol": "BTCUSDT"})
+    assert any(key.startswith("income:") for key in journal.rows)
+
+
+@pytest.mark.asyncio
+async def test_p4_income_refresh_reuses_completed_days(monkeypatch):
+    journal = MemoryJournal({})
+    read = AsyncMock(return_value=Decimal("-1"))
+    monkeypatch.setattr(pilot, "_income_between", read)
+    now = dt.datetime(2026, 12, 2, 12, tzinfo=dt.UTC)
+    await pilot._capture_pilot_costs(None, journal, now)
+    assert read.await_count == 3
+    read.reset_mock()
+    await pilot._capture_pilot_costs(None, journal, now + dt.timedelta(minutes=1))
+    assert read.await_count == 1
+    assert (
+        journal.rows[f"income:{(now + dt.timedelta(minutes=1)).isoformat()}"][
+            "net_cost"
+        ]
+        == "-3"
+    )
+
+
+@pytest.mark.asyncio
+async def test_p4_income_write_failure_recovers_healthy_lease(monkeypatch):
+    journal = MemoryJournal({})
+    journal.connection = SimpleNamespace(rollback=AsyncMock())
+    journal.check = AsyncMock()
+    journal.append = AsyncMock(side_effect=RuntimeError("income insert failed"))
+    monkeypatch.setattr(
+        pilot, "_pilot_cost_evidence", AsyncMock(return_value={"net_cost": "-1"})
+    )
+    assert not await pilot._capture_pilot_costs(None, journal, dt.datetime.now(dt.UTC))
+    journal.connection.rollback.assert_awaited_once()
+    journal.check.assert_awaited_once()

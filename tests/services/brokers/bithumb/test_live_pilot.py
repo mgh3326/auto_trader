@@ -46,6 +46,13 @@ class MemoryJournal:
 
 @pytest.fixture
 def run_context(monkeypatch):
+    from app.services.pilot_safety import check
+
+    monkeypatch.setattr(
+        check,
+        "check_global_kill",
+        AsyncMock(return_value=check.GlobalCheck(False, None, None)),
+    )
     clock = MagicMock(wraps=datetime)
     clock.now.return_value = NOW
     monkeypatch.setattr(lifecycle, "datetime", clock)

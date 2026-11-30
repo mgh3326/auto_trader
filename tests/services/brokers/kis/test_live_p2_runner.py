@@ -183,6 +183,8 @@ async def test_recovery_retries_before_cancel_cutoff_after_transient_lookup(
         nonlocal now
         now += timedelta(seconds=seconds)
 
+    check = AsyncMock(return_value=False)
+    monkeypatch.setattr(journal, "global_kill_blocked", check)
     monkeypatch.setattr(runner, "recover_leg", recover)
     await runner.run_once(
         journal,
@@ -193,6 +195,7 @@ async def test_recovery_retries_before_cancel_cutoff_after_transient_lookup(
         sleep=sleep,
     )
     assert seen[1] - seen[0] == timedelta(seconds=10)
+    check.assert_not_awaited()
 
 
 @pytest.mark.asyncio

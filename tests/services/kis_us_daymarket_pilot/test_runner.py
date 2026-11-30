@@ -47,6 +47,22 @@ def _kinds(storage):
 
 
 @pytest.mark.asyncio
+async def test_global_kill_refuses_entry_without_creating_claim(gate_on, monkeypatch):
+    journal, storage = memory_journal()
+    broker = FakeBroker()
+
+    async def killed(**kwargs):
+        return True
+
+    monkeypatch.setattr(journal, "global_kill_blocked", killed)
+    result = await _run(journal, broker, Clock(START))
+    assert result == {"status": "new_order_blocked", "reason": "global_loss_kill"}
+    assert not broker.sent
+    assert not storage.rows
+    assert [block.reason for block in storage.entry_blocks] == ["global_loss_kill"]
+
+
+@pytest.mark.asyncio
 async def test_dry_run_never_touches_broker_or_journal(monkeypatch):
     monkeypatch.delenv(GATE, raising=False)
     journal, storage = memory_journal()
@@ -116,12 +132,17 @@ async def test_full_round_buys_at_bid_and_sells_at_ask(gate_on, book_prices):
 
 
 @pytest.mark.asyncio
-async def test_unknown_send_is_never_resent_and_blocks(gate_on):
+async def test_unknown_send_is_never_resent_and_blocks(gate_on, monkeypatch):
     journal, storage = memory_journal()
     broker = FakeBroker(submits=["unknown"])
     clock = Clock(START)
     first = await _run(journal, broker, clock)
     assert first["status"] == "unresolved_send"
+
+    async def skip_admission_check(**kwargs):
+        pytest.fail("pending recovery must come before the entry check")
+
+    monkeypatch.setattr(journal, "global_kill_blocked", skip_admission_check)
     second = await _run(journal, broker, clock)
     assert second["status"] == "unresolved"
     assert len(broker.sent) == 1

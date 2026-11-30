@@ -17,6 +17,7 @@ rollback. Open positions in more than one symbol need the default-off gate
 once a reader that understands it is the rollback target.
 """
 
+import inspect
 import json
 import os
 from collections import defaultdict
@@ -135,6 +136,30 @@ def group_order_events(events: tuple[PilotEvent, ...]) -> dict[str, list[PilotEv
         if event.kind not in _NON_ORDER:
             groups[event.signal_id].append(event)
     return dict(groups)
+
+
+async def _global_kill_check(session) -> bool:
+    """Fail closed when the shared realized P&L check is unavailable."""
+    if session is None:
+        return False
+    try:
+        from app.services.pilot_safety import alerts as _alerts
+        from app.services.pilot_safety import check as _safety_check
+    except ImportError:
+        return True
+    try:
+        result = _safety_check.check_global_kill(
+            session,
+            pilot="p6",
+            usd_krw=None,
+            alert=_alerts.alert,
+            commit_kill=False,
+        )
+        if inspect.isawaitable(result):
+            result = await result
+    except Exception:
+        return True
+    return bool(getattr(result, "blocked", result))
 
 
 def _fee(payload: dict[str, Any]) -> Decimal | None:
@@ -491,8 +516,21 @@ class PilotJournal:
         async with self._storage.locked() as tx:
             return build_snapshot(now, await tx.read())
 
+    async def global_kill_blocked(self) -> bool:
+        """Once-per-run read of the shared hk 7441 global-loss gate.
+
+        The check runs under the journal's advisory lock so it sees the same
+        durable state a claim admission would. ``True`` refuses new entries
+        only; exit and recovery paths must keep running.
+        """
+        async with self._storage.locked() as tx:
+            return await _global_kill_check(getattr(tx, "_db", None))
+
     async def claim(
-        self, signal_id: str, now: datetime, payload: dict[str, Any]
+        self,
+        signal_id: str,
+        now: datetime,
+        payload: dict[str, Any],
     ) -> None:
         async with self._storage.locked() as tx:
             check_claim(
@@ -502,7 +540,17 @@ class PilotJournal:
                 payload,
                 multi_position=os.environ.get(MULTI_POSITION_GATE) == "true",
             )
-            await tx.write(PilotEvent(signal_id, "claim", _stamp(now), payload))
+            from app.services.pilot_safety.kill_store import entry_blocked_at_fence
+
+            blocked = payload.get("side") == "buy" and await entry_blocked_at_fence(
+                getattr(tx, "_db", None)
+            )
+            if not blocked:
+                await tx.write(PilotEvent(signal_id, "claim", _stamp(now), payload))
+        if blocked:
+            raise PilotJournalBlocked(
+                "global loss kill blocks new entries", "global_loss_kill"
+            )
 
     async def append(
         self, signal_id: str, kind: EventKind, now: datetime, payload: dict[str, Any]

@@ -15,6 +15,7 @@ from app.services.kis_live_p2_resolve import (
     resolve_claim,
 )
 from app.services.kis_live_p2_runner import SYMBOLS, run_once
+from app.services.pilot_safety.alerts import alert, finish_alerts
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -82,6 +83,7 @@ async def execute(args: argparse.Namespace) -> dict[str, Any]:
         )
     if args.command == "kill":
         await journal.kill(now)
+        alert("kill", "P2 pilot killed", event_key="p2:kill")
         return {"status": "killed", "at": now.isoformat()}
     state = await journal.snapshot(now)
     response = {
@@ -108,7 +110,7 @@ async def execute(args: argparse.Namespace) -> dict[str, Any]:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     try:
-        result = asyncio.run(execute(args))
+        result = asyncio.run(finish_alerts(execute(args)))
     except Exception as exc:
         detail = {"status": "blocked", "error_type": type(exc).__name__}
         reason = getattr(exc, "reason", None)
