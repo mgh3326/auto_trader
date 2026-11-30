@@ -115,6 +115,11 @@ ALLOWED_LEGACY_FILES: frozenset[str] = frozenset(
         # closure (decision/2026-11-21/at-binance-demo-not-found). Pure ledger
         # state transition; no HTTP/WS, signing, credential or endpoint behavior.
         "app/services/mock_strategy/recorder.py",
+        # hk 7442 — the TradingView alert -> mock order bridge names the
+        # "binance_spot_demo"/"binance_futures_demo" venue literals only; every
+        # Binance call goes through the existing app/services/mock_strategy/
+        # adapters above. No HTTP/WS, signing, credential or endpoint behavior.
+        "app/services/tv_mock_bridge.py",
         # hk 4702 — the TREND-TSMOM-v1 durable-state ORM model (same precedent as
         # the retired H5 model, hk 6457): persistence only, review.binance_trend_* tables, no
         # HTTP/WS, signing, credential, or endpoint behavior.
