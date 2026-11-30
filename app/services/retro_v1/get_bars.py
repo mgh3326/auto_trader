@@ -114,10 +114,19 @@ async def _fillwire_window(
     hi: datetime,
     unknowns: Unknowns,
 ) -> list[daily_bars.Bar]:
-    """Bars the fillwire chart API serves for the window, or ``[]`` (hk 7491)."""
+    """Bars the fillwire chart API serves for ``[lo, hi)``, or ``[]`` (hk 7491).
+
+    kr/us 1m stays on the research tables: fillwire carries no session segment,
+    first-receipt or auction-revision fields, so a served window would drop
+    evidence the DB read keeps. A served window must lie inside ``[lo, hi)``
+    with unique ``(time, venue)`` keys; it is returned in the stored order
+    (time, then venue). Anything else falls back to the DB.
+    """
     if not fillwire_chart.fillwire_chart_enabled():
         return []
     if not daily_bars.supports(market_info, tf):
+        return []
+    if daily_bars.has_minute_extras(market_info, tf):
         return []
     try:
         served = await fillwire_chart.fetch_bars(
@@ -128,9 +137,15 @@ async def _fillwire_window(
             start=lo,
             end=hi,
         )
+        if any(not (lo <= bar.time < hi) for bar in served):
+            raise fillwire_chart.FillwireChartError("bad_response")
+        keys = [(bar.time, bar.venue or "") for bar in served]
+        if len(set(keys)) != len(keys):
+            raise fillwire_chart.FillwireChartError("bad_response")
     except fillwire_chart.FillwireChartError:
         unknowns.note("chart", "unavailable")
         return []
+    ordered = sorted(served, key=lambda bar: (bar.time, bar.venue or ""))
     return [
         daily_bars.Bar(
             symbol=symbol,
@@ -143,7 +158,7 @@ async def _fillwire_window(
             venue=bar.venue,
             source=bar.source,
         )
-        for bar in served
+        for bar in ordered
     ]
 
 
@@ -224,25 +239,32 @@ async def read_get_bars(
     clean = symbol_for_market(check_symbol(symbol), market)
     market_info = select_market(clean, market)
     normalized = normalize_symbol(clean, market_info)
-    digest_values = {"symbol": normalized, "tf": tf, "start": start, "end": end}
-    if market is not None:
-        digest_values["market"] = market_info.key
-    digest = params_digest(**digest_values)
-    offset = decode_cursor(cursor, digest)
     lo, hi = kst_window(start, end)
     unknowns = Unknowns()
     as_of = datetime.now(UTC)
 
-    # hk 7491: fillwire first when its gate is on; any error, timeout or empty
-    # answer reads the DB exactly as before (the unknown names the fillwire leg).
+    # hk 7491: fillwire first when its gate is on. The served source is part of
+    # the cursor digest only when the gate is on, so disabled cursors and output
+    # are unchanged; a continuation that lands on another source fails as an
+    # invalid cursor instead of silently re-slicing a different row population.
+    gate_on = fillwire_chart.fillwire_chart_enabled()
     chart_bars = await _fillwire_window(market_info, tf, normalized, lo, hi, unknowns)
+
+    digest_values = {"symbol": normalized, "tf": tf, "start": start, "end": end}
+    if market is not None:
+        digest_values["market"] = market_info.key
+    if gate_on:
+        digest_values["source"] = "fillwire" if chart_bars else "db"
+    digest = params_digest(**digest_values)
+    offset = decode_cursor(cursor, digest)
+
+    bars: list[daily_bars.Bar]
+    total: int | None
     if chart_bars:
         bars = chart_bars
-        total: int | None = None
-        if len(bars) >= MAX_SOURCE_ROWS:
+        total = len(bars) if len(bars) < MAX_SOURCE_ROWS else None
+        if total is None:
             unknowns.note("data", "incomplete_evidence")
-        else:
-            total = len(bars)
     else:
         bars, total = await _read_db_bars(
             session, unknowns, market_info, tf, normalized, lo, hi

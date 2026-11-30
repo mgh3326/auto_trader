@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime
 from decimal import Decimal
 from types import SimpleNamespace
@@ -189,3 +190,93 @@ async def test_malformed_body_is_bad_response(body: bytes) -> None:
 def test_unknown_reason_cannot_be_constructed() -> None:
     with pytest.raises(ValueError):
         fillwire.FillwireChartError("made_up")
+
+
+class _SlowBody(httpx.AsyncByteStream):
+    """A body that keeps trickling inside each read timeout (overall deadline test)."""
+
+    async def __aiter__(self):
+        yield b'{"bars": ['
+        await asyncio.sleep(0.5)
+        yield b"]}"
+
+
+@pytest.mark.asyncio
+async def test_overall_deadline_bounds_a_slow_body_not_only_each_read() -> None:
+    cfg_short = cfg(FILLWIRE_CHART_API_TIMEOUT_SECONDS=0.1)
+    await expect_reason(
+        cfg_short,
+        "timeout",
+        lambda request: httpx.Response(200, stream=_SlowBody()),
+    )
+
+
+@pytest.mark.asyncio
+async def test_oversized_body_is_rejected_while_streaming(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(fillwire, "MAX_BODY_BYTES", 16)
+    await expect_reason(
+        cfg(),
+        "bad_response",
+        lambda request: httpx.Response(200, content=b'{"bars": [' + b" " * 64 + b"]}"),
+    )
+
+
+@pytest.mark.asyncio
+async def test_row_count_above_the_requested_limit_is_bad_response() -> None:
+    rows = [
+        {"time": f"2026-11-{day:02d}T00:00:00Z", "close": "1"} for day in range(1, 7)
+    ]
+    await expect_reason(
+        cfg(),  # fetch() asks for limit=5
+        "bad_response",
+        lambda request: httpx.Response(200, json={"bars": rows}),
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "literal",
+    ["1E+999999", "1E+20", "1e-20", "0E+999999"],
+)
+async def test_decimal_outside_the_bounded_representation_is_bad_response(
+    literal: str,
+) -> None:
+    body = f'{{"bars": [{{"time": "2026-11-25T00:00:00Z", "close": "{literal}"}}]}}'.encode()
+    await expect_reason(
+        cfg(),
+        "bad_response",
+        lambda request: httpx.Response(200, content=body),
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body",
+    [
+        b'{"bars": [{"time": "2026-11-25T00:00:00Z", "close": 71000.0}]}',
+        b'{"bars": [{"time": "2026-11-25T00:00:00Z", "close": "1", "source": 1.5}]}',
+        b'{"bars": [{"time": "2026-11-25T00:00:00Z", "close": "1", "venue": 1}]}',
+    ],
+)
+async def test_json_numbers_where_strings_are_required_are_bad_response(
+    body: bytes,
+) -> None:
+    await expect_reason(
+        cfg(), "bad_response", lambda request: httpx.Response(200, content=body)
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "base",
+    ["https://[fillwire.example.test", "https://fillwire.example.test:port"],
+)
+async def test_malformed_base_url_is_not_configured_not_a_crash(base: str) -> None:
+    await expect_reason(cfg(FILLWIRE_CHART_API_BASE_URL=base), "not_configured")
+
+
+@pytest.mark.asyncio
+async def test_non_ascii_token_is_not_configured_not_a_crash() -> None:
+    await expect_reason(cfg(FILLWIRE_CHART_API_TOKEN="토큰"), "not_configured")

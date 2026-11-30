@@ -257,6 +257,8 @@ def _apply_end_date_cutoff(
 _CANONICAL_DAILY_SOURCE = "daily_candles_db"
 _FILLWIRE_CANONICAL_SOURCE = "fillwire_chart"
 _FILLWIRE_MARKET_BY_TYPE = {"equity_kr": "kr", "equity_us": "us", "crypto": "crypto"}
+# RSI-14 needs 15 closes (14 changes) before it is defined.
+_FILLWIRE_MIN_HISTORY = 15
 # Pinned to analysis_quick.QUICK_CANDLE_COUNT — a test asserts parity so the
 # two windows can never drift apart again.
 _CANONICAL_DAILY_COUNT = 250
@@ -344,6 +346,23 @@ async def _fillwire_canonical_frame(
         return None
     if not bars:
         status["fillwire_reason"] = "no_bars"
+        return None
+    # Fillwire is selected only when it can stand in for the canonical store:
+    # the same partition, one bar per session, usable closes and enough bars
+    # for the RSI warm-up. Anything else keeps the DB series.
+    partition = _CANONICAL_PARTITION.get(market_type)
+    if partition is not None and any(bar.venue != partition for bar in bars):
+        status["fillwire_reason"] = "partition_mismatch"
+        return None
+    dates = [bar.time.date() for bar in bars]
+    if len(set(dates)) != len(dates):
+        status["fillwire_reason"] = "duplicate_session"
+        return None
+    if any(bar.close is None or bar.close <= 0 for bar in bars):
+        status["fillwire_reason"] = "unusable_closes"
+        return None
+    if len(bars) < _FILLWIRE_MIN_HISTORY:
+        status["fillwire_reason"] = "insufficient_history"
         return None
     records = [
         {

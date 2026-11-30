@@ -32,6 +32,7 @@ tests/mcp_server/test_live_prompt_profile_contract.py
 tests/mcp_server/test_market_normalization.py
 tests/mcp_server/test_mirror_counterfactual_tool.py
 tests/mcp_server/test_nh_mock_tools.py
+tests/mcp_server/test_ohlcv_fillwire_chart.py
 tests/mcp_server/test_profile_tool_snapshot.py
 tests/mcp_server/test_proposal_revalidate.py
 tests/mcp_server/test_protected_positions_tool.py
@@ -263,6 +264,7 @@ tests/services/execution_ledger/test_query_service_names.py
 tests/services/execution_outcomes/test_execution_outcome_contract.py
 tests/services/fill_watch_context/test_consumption.py
 tests/services/fill_watch_context/test_migration_roundtrip.py
+tests/services/fillwire_chart/test_client.py
 tests/services/funding_advisory/test_telegram.py
 tests/services/invalid_sample_eligibility/test_migration.py
 tests/services/invest_momentum_events/test_us_alpaca_credentials.py
@@ -353,6 +355,7 @@ tests/services/research/test_rob984_cp3_transaction_coordinator.py
 tests/services/research/test_strategy_learning_event_migration.py
 tests/services/research_reports/test_naver_research.py
 tests/services/retro_v1/test_decision_links.py
+tests/services/retro_v1/test_get_bars_fillwire.py
 tests/services/retro_v1/test_get_bars_minutes.py
 tests/services/retro_v1/test_guards.py
 tests/services/retro_v1/test_horizon_sessions.py

@@ -16,7 +16,7 @@ from app.services.fillwire_chart import client as fillwire
 pytestmark = pytest.mark.unit
 
 
-def bar(day: int, close: str) -> fillwire.FillwireBar:
+def bar(day: int, close: str, venue: str | None = "KRX") -> fillwire.FillwireBar:
     return fillwire.FillwireBar(
         time=datetime(2026, 11, day, 0, 0, tzinfo=UTC),
         open=Decimal(close),
@@ -25,8 +25,13 @@ def bar(day: int, close: str) -> fillwire.FillwireBar:
         close=Decimal(close),
         volume=Decimal("100"),
         source="FILLWIRE",
-        venue=None,
+        venue=venue,
     )
+
+
+def series(venue: str | None = "KRX") -> list[fillwire.FillwireBar]:
+    """15 sessions, one per day, closes 70000..70014: enough for the RSI warm-up."""
+    return [bar(day, str(70000 + day), venue) for day in range(1, 16)]
 
 
 class _NoDbSession:
@@ -78,13 +83,14 @@ async def canonical(symbol: str = "005930", market_type: str = "equity_kr") -> A
 async def test_fillwire_serves_the_canonical_window_and_names_its_source(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    enable(monkeypatch, AsyncMock(return_value=[bar(24, "70000"), bar(25, "71000")]))
+    enable(monkeypatch, AsyncMock(return_value=series()))
     monkeypatch.setattr(mdq, "AsyncSessionLocal", lambda: _NoDbSession())
 
     frame, status = await canonical()
 
     assert frame is not None
-    assert list(frame["close"]) == [70000.0, 71000.0]
+    assert len(frame) == 15
+    assert frame["close"].iloc[-1] == 70015.0
     assert frame.attrs["canonical_source"] == "fillwire_chart"
     assert status == {
         "attempted": True,
@@ -92,7 +98,7 @@ async def test_fillwire_serves_the_canonical_window_and_names_its_source(
         "fillwire_reason": None,
     }
     frame_for_rsi = frame.assign(date=pd.to_datetime(frame["date"]))
-    assert mdq._rsi_provenance("kis", frame_for_rsi, frame) == ("fillwire_chart", 2)
+    assert mdq._rsi_provenance("kis", frame_for_rsi, frame) == ("fillwire_chart", 15)
 
 
 @pytest.mark.asyncio
@@ -181,3 +187,44 @@ async def test_get_ohlcv_reports_the_chart_source_only_when_the_gate_is_on(
     off = await mdq._get_ohlcv_impl("005930", include_indicators=True)
     assert off == {"symbol": "005930"}
     assert mdq._CHART_STATUS.get() is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("served", "reason"),
+    [
+        # KRX and NXT rows for the same session: not the canonical KRX series
+        (series(venue="NXT"), "partition_mismatch"),
+        # the same session twice (two venues or a repeated bar)
+        (series() + [bar(3, "70003")], "duplicate_session"),
+        # a null close cannot warm up RSI
+        ([*series()[:-1], bar(15, "0", venue="KRX")], "unusable_closes"),
+        # too little history for the RSI warm-up
+        (series()[:14], "insufficient_history"),
+    ],
+)
+async def test_unusable_fillwire_series_falls_back_to_the_db(
+    monkeypatch: pytest.MonkeyPatch,
+    served: list[fillwire.FillwireBar],
+    reason: str,
+) -> None:
+    if reason == "unusable_closes":
+        served[-1] = fillwire.FillwireBar(
+            time=served[-1].time,
+            open=None,
+            high=None,
+            low=None,
+            close=None,
+            volume=None,
+            source="FILLWIRE",
+            venue="KRX",
+        )
+    enable(monkeypatch, AsyncMock(return_value=served))
+    monkeypatch.setattr(mdq, "AsyncSessionLocal", lambda: _DbSession())
+    monkeypatch.setattr(mdq, "DailyCandlesRepository", _FakeRepo)
+    _FakeRepo.rows = {}
+
+    frame, status = await canonical()
+
+    assert frame is None
+    assert status == {"attempted": True, "source": None, "fillwire_reason": reason}
