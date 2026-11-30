@@ -20,6 +20,7 @@ from app.services.tv_mock_bridge import (
     client_order_id,
     load_registry,
     plan_for_alert,
+    reconcile_signal,
     require_bridge_enabled,
     run_signal,
 )
@@ -100,6 +101,11 @@ async def _status(args: argparse.Namespace) -> dict:
     }
 
 
+async def _reconcile(args: argparse.Namespace) -> dict:
+    require_bridge_enabled()
+    return await reconcile_signal(args.signal_id, recorder=MockStrategyRecorder())
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -108,12 +114,18 @@ def main() -> None:
         cmd.add_argument("--signal-id", action="append", required=True)
         if name == "run":
             cmd.add_argument("--confirm", action="store_true")
-    status = sub.add_parser("status")
-    status.add_argument("--signal-id", required=True)
+    for name in ("status", "reconcile"):
+        sub.add_parser(name).add_argument("--signal-id", required=True)
 
     args = parser.parse_args()
-    handler = {"plan": _plan, "run": _run, "status": _status}[args.command]
-    print(json.dumps(asyncio.run(handler(args)), indent=2, default=str))
+    handler = {"plan": _plan, "run": _run, "status": _status, "reconcile": _reconcile}[
+        args.command
+    ]
+    try:
+        result = asyncio.run(handler(args))
+    except Exception as exc:
+        parser.exit(1, f"{args.command} failed ({type(exc).__name__})\n")
+    print(json.dumps(result, indent=2, default=str))
 
 
 if __name__ == "__main__":

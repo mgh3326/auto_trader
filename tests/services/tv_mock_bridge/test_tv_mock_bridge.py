@@ -9,10 +9,12 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 import yaml
 
+from app.services import tv_mock_bridge as bridge
 from app.services.mock_strategy.crypto_brokers import (
     FillEvidence,
     PreDispatchRefusal,
@@ -43,7 +45,7 @@ def _alert(**overrides):
         "symbol": "BINANCE:BTCUSDT.P",
         "timeframe": "240",
         "bar_close": datetime(2026, 11, 29, tzinfo=UTC),
-        "side": "BUY",
+        "side": "SELL",
         "price": Decimal("91000.5"),
         "alert_fired_at": datetime(2026, 11, 29, tzinfo=UTC),
     }
@@ -58,7 +60,7 @@ def _route(**overrides):
                 "strategy_version": "v1",
                 "venue": "binance_futures_demo",
                 "symbols": {"BINANCE:BTCUSDT.P": "BTCUSDT"},
-                "sides": {"BUY": "buy", "SELL": "short"},
+                "sides": {"SELL": "short"},
                 "notional": Decimal("50"),
                 "max_orders": 5,
             },
@@ -114,7 +116,14 @@ class _Recorder:
                 broker_order_id=None,
                 opened_at=None,
             )
-        return self.rows[intent.client_order_id]
+        row = self.rows[intent.client_order_id]
+        for key, value in asdict(intent).items():
+            actual = getattr(row, key)
+            if key == "meta":
+                assert all(actual.get(k) == v for k, v in value.items())
+            elif actual != value:
+                raise ValueError("client_order_id intent conflict")
+        return row
 
     async def get(self, cid):
         return self.rows.get(cid)
@@ -182,6 +191,7 @@ def _enabled(monkeypatch):
     monkeypatch.setenv(GATE_ENV, "true")
     monkeypatch.setenv("MOCK_STRATEGY_ENABLED", "true")
     monkeypatch.setenv("BINANCE_FUTURES_DEMO_ENABLED", "true")
+    monkeypatch.setenv("BINANCE_SPOT_DEMO_ENABLED", "true")
 
 
 def _run(signal_id=SIGNAL_ID, *, registry, recorder, broker, alert, confirm=True):
@@ -282,7 +292,12 @@ async def test_registered_alert_sends_one_demo_order(monkeypatch, venue):
     recorder, broker = _Recorder(), _CryptoBroker()
     monkeypatch.setenv("BINANCE_SPOT_DEMO_ENABLED", "true")
     outcome = await _run(
-        registry=_registry(_route(venue=venue)),
+        registry=_registry(
+            _route(
+                venue=venue,
+                sides={"SELL": "short" if venue == "binance_futures_demo" else "sell"},
+            )
+        ),
         recorder=recorder,
         broker=broker,
         alert=_alert(),
@@ -292,7 +307,7 @@ async def test_registered_alert_sends_one_demo_order(monkeypatch, venue):
     assert broker.submissions == [client_order_id(SIGNAL_ID)]
     row = recorder.rows[client_order_id(SIGNAL_ID)]
     assert row.venue == venue
-    assert row.side == "buy"
+    assert row.side == ("short" if venue == "binance_futures_demo" else "sell")
     assert row.symbol == "BTCUSDT"
     assert row.qty == Decimal("0.5")  # 50 USDT / 100 price, floored to step
     assert row.status == "filled"
@@ -404,7 +419,14 @@ async def test_concurrent_alerts_share_strategy_cap(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_alpaca_paper_route_sends_one_order(monkeypatch):
+@pytest.mark.parametrize("mismatch", [False, True])
+async def test_alpaca_paper_route_sends_one_order(monkeypatch, mismatch):
+    monkeypatch.setattr(
+        bridge,
+        "_equity_reference_price",
+        AsyncMock(return_value=Decimal("100")),
+        raising=False,
+    )
     _enabled(monkeypatch)
     route = _route(
         venue="alpaca_paper",
@@ -428,13 +450,26 @@ async def test_alpaca_paper_route_sends_one_order(monkeypatch):
             self.submissions.append(request)
             return SimpleNamespace(
                 id="alpaca-1",
+                client_order_id="other" if mismatch else request.client_order_id,
+                symbol=request.symbol,
+                side=request.side,
+                type=request.type,
+                time_in_force=request.time_in_force,
+                qty=request.qty,
+                notional=request.notional,
+                filled_at=None,
                 status="filled",
                 filled_qty=Decimal("1"),
                 filled_avg_price=Decimal("100"),
             )
 
     broker = _UsBroker()
-    alert = _alert(symbol="NASDAQ:AAPL")
+    alert = _alert(symbol="NASDAQ:AAPL", side="BUY")
+    if mismatch:
+        with pytest.raises(ValueError, match="broker order evidence mismatch"):
+            await _run(registry=registry, recorder=recorder, broker=broker, alert=alert)
+        assert recorder.rows[client_order_id(SIGNAL_ID)].status == "uncertain"
+        return
     outcome = await _run(
         registry=registry,
         recorder=recorder,
@@ -490,7 +525,7 @@ def test_plan_for_alert_unregistered_and_unmapped():
     assert plan_for_alert(_alert(side="HOLD"), registry) is None
     plan = plan_for_alert(_alert(), registry)
     assert plan is not None
-    assert plan.symbol == "BTCUSDT" and plan.side == "buy"
+    assert plan.symbol == "BTCUSDT" and plan.side == "short"
 
 
 @pytest.mark.parametrize(
@@ -501,7 +536,12 @@ def test_plan_for_alert_unregistered_and_unmapped():
         {"qty": None, "notional": None},
         {"notional": Decimal(str(LOCKED_LIMITS["max_notional"] + 1))},
         {"max_orders": LOCKED_LIMITS["max_orders_per_strategy"] + 1},
-        {"sides": {"BUY": "buy"}},
+        {"sides": {}},
+        {"sides": {"BUY": "cover", "SELL": "sell"}},
+        {"sides": {"BUY": "buy", "SELL": "short"}},
+        {"venue": "alpaca_paper_crypto", "sides": {"BUY": "buy", "SELL": "short"}},
+        {"venue": "binance_futures_demo", "sides": {"BUY": "buy", "SELL": "short"}},
+        {"venue": "binance_futures_demo", "sides": {"BUY": "cover", "SELL": "short"}},
         {"sides": {"BUY": "buy", "SELL": "bogus"}},
     ],
 )
@@ -541,3 +581,130 @@ def test_registry_document_rejects_unknown_keys_and_duplicates(tmp_path):
     dup.write_text(yaml.safe_dump({"version": 1, "strategies": [entry, entry]}))
     with pytest.raises(ValueError, match="duplicate"):
         load_registry(dup)
+
+
+def test_shipped_futures_buy_is_record_only():
+    assert plan_for_alert(_alert(side="BUY"), load_registry(REGISTRY_PATH)) is None
+
+
+def test_shipped_futures_route_clears_demo_lot_minimum():
+    registry = load_registry(REGISTRY_PATH)
+    plan = plan_for_alert(_alert(side="SELL"), registry)
+    assert plan is not None and plan.side == "short"
+    price = Decimal("91000.5")
+    rules = MarketRules(Decimal("0.001"), Decimal("0.001"), Decimal("100"))
+    qty = rules.floor(plan.route.notional / price, price)
+    assert qty == Decimal("0.002")
+
+
+def _spot_route(**overrides):
+    return _route(
+        venue="binance_spot_demo", sides={"BUY": "buy", "SELL": "sell"}, **overrides
+    )
+
+
+@pytest.mark.asyncio
+async def test_retry_unclaimed_notional_preserves_planned_quantity(monkeypatch):
+    _enabled(monkeypatch)
+    recorder, broker = _Recorder(), _CryptoBroker()
+    broker.preflight = AsyncMock(side_effect=PreDispatchRefusal("temporary"))
+    await _run(
+        registry=_registry(_spot_route()),
+        recorder=recorder,
+        broker=broker,
+        alert=_alert(),
+    )
+    broker.price = AsyncMock(return_value=Decimal("200"))
+    broker.preflight.side_effect = None
+    result = await _run(
+        registry=_registry(_spot_route()),
+        recorder=recorder,
+        broker=broker,
+        alert=_alert(),
+    )
+    assert result["submitted"] is True
+    assert recorder.rows[client_order_id(SIGNAL_ID)].qty == Decimal("0.5")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("qty", "notional", "price"),
+    [
+        (Decimal("10"), None, Decimal("100")),
+        (None, Decimal("50"), Decimal("0.001")),
+    ],
+)
+async def test_resolved_size_caps_refuse_before_claim(
+    monkeypatch, qty, notional, price
+):
+    _enabled(monkeypatch)
+    recorder, broker = _Recorder(), _CryptoBroker()
+    broker.price = AsyncMock(return_value=price)
+    broker.rules = AsyncMock(
+        return_value=MarketRules(Decimal("0.1"), Decimal("0.1"), Decimal("0.01"))
+    )
+    result = await _run(
+        registry=_registry(_spot_route(qty=qty, notional=notional)),
+        recorder=recorder,
+        broker=broker,
+        alert=_alert(),
+    )
+    assert result["status"] == "size_cap_exceeded"
+    assert broker.submissions == []
+    assert recorder.rows == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("account_matches", [True, False])
+async def test_reconcile_fenced_order_uses_lookup_only(monkeypatch, account_matches):
+    _enabled(monkeypatch)
+    recorder, broker = _Recorder(), _CryptoBroker()
+    broker.submit = AsyncMock(side_effect=TimeoutError)
+    with pytest.raises(TimeoutError):
+        await _run(
+            registry=_registry(_spot_route()),
+            recorder=recorder,
+            broker=broker,
+            alert=_alert(),
+        )
+    cid = client_order_id(SIGNAL_ID)
+    assert recorder.rows[cid].status == "uncertain"
+    broker.evidence = AsyncMock(
+        return_value=FillEvidence(
+            "lookup-order", "FILLED", Decimal("0.5"), Decimal("100"), True
+        )
+    )
+    broker.aclose = AsyncMock()
+    if not account_matches:
+        broker.account_ref = "other-demo"
+    build = AsyncMock(return_value=broker)
+    monkeypatch.setattr(bridge, "build_broker", build)
+    if account_matches:
+        result = await bridge.reconcile_signal(SIGNAL_ID, recorder=recorder)
+        assert result["status"] == "filled"
+        assert recorder.rows[cid].broker_order_id == "lookup-order"
+        broker.evidence.assert_awaited_once_with(recorder.rows[cid])
+    else:
+        with pytest.raises(ValueError, match="journal account"):
+            await bridge.reconcile_signal(SIGNAL_ID, recorder=recorder)
+        broker.evidence.assert_not_awaited()
+        assert recorder.rows[cid].status == "uncertain"
+    build.assert_awaited_once_with("binance_spot_demo", confirm=False, read_only=True)
+    broker.submit.assert_awaited_once()
+
+
+def test_cli_sanitizes_exceptions(monkeypatch, capsys):
+    from scripts import tv_mock_bridge
+
+    monkeypatch.setattr(
+        "sys.argv", ["tv_mock_bridge", "run", "--confirm", "--signal-id", SIGNAL_ID]
+    )
+    monkeypatch.setattr(
+        tv_mock_bridge,
+        "_run",
+        AsyncMock(side_effect=ValueError("https://mock.invalid/?signature=secret")),
+    )
+    with pytest.raises(SystemExit) as exc:
+        tv_mock_bridge.main()
+    assert exc.value.code == 1
+    assert capsys.readouterr().err == "run failed (ValueError)\n"

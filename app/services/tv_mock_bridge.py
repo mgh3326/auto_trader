@@ -36,11 +36,13 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.tradingview_alert import TradingViewAlert
-from app.services.brokers.alpaca.schemas import OrderRequest
 from app.services.mock_strategy import us_broker
 from app.services.mock_strategy.crypto_brokers import build_broker
+from app.services.mock_strategy.crypto_orders import positive
+from app.services.mock_strategy.crypto_runner import _save as _save_crypto
 from app.services.mock_strategy.crypto_runner import _send as _send_crypto
 from app.services.mock_strategy.recorder import MockStrategyRecorder, OrderIntent
+from app.services.mock_strategy.us import UsPaperStrategy, order_request
 
 GATE_ENV = "TV_MOCK_BRIDGE_ENABLED"
 DEFAULT_REGISTRY_PATH = (
@@ -53,9 +55,8 @@ BRIDGE_VENUES = (
     "binance_spot_demo",
     "binance_futures_demo",
 )
-JOURNAL_SIDES = ("buy", "sell", "short", "cover")
-ALPACA_EQUITY_SIDES = ("buy", "sell")
-ALERT_SIDES = ("BUY", "SELL")
+ALERT_SIDES = {"BUY", "SELL"}
+RECONCILABLE_STATUSES = {"sending", "uncertain", "accepted", "partially_filled"}
 
 # 🔴 Locked ceilings no registry entry may exceed. These are not tunable by
 # env or CLI; assert_limits_locked refuses startup if they change.
@@ -101,12 +102,14 @@ class StrategyRoute(BaseModel):
         if self.venue not in BRIDGE_VENUES:
             raise ValueError("unsupported bridge venue")
         allowed_sides = (
-            ALPACA_EQUITY_SIDES if self.venue == "alpaca_paper" else JOURNAL_SIDES
+            {"short"} if self.venue == "binance_futures_demo" else {"buy", "sell"}
         )
-        if set(self.sides) != set(ALERT_SIDES) or any(
-            side not in allowed_sides for side in self.sides.values()
+        if (
+            not self.sides
+            or not self.sides.keys() <= ALERT_SIDES
+            or (not set(self.sides.values()) <= allowed_sides)
         ):
-            raise ValueError("sides must map BUY/SELL to valid venue sides")
+            raise ValueError("unsupported alert or venue side")
         if (self.qty is None) == (self.notional is None):
             raise ValueError("exactly one of qty or notional is required")
         for value in (self.qty, self.notional):
@@ -207,23 +210,10 @@ def _alert_meta(alert: TradingViewAlert, registry_version: int) -> dict:
     }
 
 
-_US_TERMINAL = {"filled", "canceled", "expired", "rejected"}
-
-
-def _us_entry_status(order: Any) -> str:
-    filled_qty = order.filled_qty or Decimal(0)
-    if order.status in _US_TERMINAL:
-        if filled_qty:
-            return "filled"
-        return "rejected" if order.status == "rejected" else "canceled"
-    return "partially_filled" if filled_qty else "accepted"
-
-
 async def _send_us(
     recorder: MockStrategyRecorder,
     broker: Any,
     row: Any,
-    request: OrderRequest,
     *,
     asof: date,
     confirm: bool,
@@ -235,6 +225,7 @@ async def _send_us(
             "status": "replayed",
             "submitted": False,
         }
+    request = order_request(row)
     try:
         await broker.prepare(request, side=row.side, asof=asof, confirm=confirm)
     except us_broker.PreDispatchRefusal:
@@ -251,17 +242,7 @@ async def _send_us(
         }
     try:
         order = await broker.submit(request, side=row.side, asof=asof, confirm=confirm)
-        await recorder.update(
-            row.client_order_id,
-            status=_us_entry_status(order),
-            broker_order_id=order.id,
-            entry_price=order.filled_avg_price or None,
-            opened_at=(datetime.now(UTC) if (order.filled_qty or Decimal(0)) else None),
-            meta={
-                "filled_qty": str(order.filled_qty or Decimal(0)),
-                "broker_status": order.status,
-            },
-        )
+        observed = await UsPaperStrategy(recorder, broker)._observe(row, order)
     except us_broker.PreDispatchRefusal:
         # Only a pre-POST guard refusal carries positive no-send proof.
         await recorder.update(
@@ -287,7 +268,7 @@ async def _send_us(
         raise
     return {
         "client_order_id": row.client_order_id,
-        "status": _us_entry_status(order),
+        "status": observed.status,
         "submitted": True,
     }
 
@@ -298,6 +279,13 @@ async def _build_broker(venue: str, *, confirm: bool, asof: date):
         await broker.preflight(asof)
         return broker
     return await build_broker(venue, confirm=confirm)
+
+
+async def _equity_reference_price(symbol: str) -> Decimal:
+    from app.services.brokers.yahoo.client import fetch_fast_info
+
+    quote = await fetch_fast_info(symbol)
+    return positive(quote.get("close"))
 
 
 async def run_signal(
@@ -350,29 +338,29 @@ async def run_signal(
         broker = await _build_broker(route.venue, confirm=confirm, asof=asof)
     try:
         sid = strategy_id(route)
-        qty, notional = route.qty, route.notional
-        if route.venue != "alpaca_paper" and qty is None:
-            rules = await broker.rules(plan.symbol)
-            price = await broker.price(plan.symbol)
-            qty = rules.floor(notional / price, price)
-        intent = OrderIntent(
-            strategy_id=sid,
-            venue=route.venue,
-            account_ref=broker.account_ref,
-            episode_id=cid,
-            symbol=plan.symbol,
-            side=plan.side,
-            qty=qty,
-            notional=notional,
-            client_order_id=cid,
-            exit_due_at=None,
-            meta=_alert_meta(alert, registry_version),
-        )
         async with recorder.account_lock(
             venue=route.venue, account_ref=broker.account_ref
         ):
-            current = await recorder.get(cid)
-            if current is None:
+            row = await recorder.get(cid)
+            if row is not None and row.status != "planned":
+                return {
+                    "signal_id": signal_id,
+                    "client_order_id": cid,
+                    "status": "replayed",
+                    "submitted": False,
+                }
+            if row is not None and (
+                row.venue != route.venue
+                or row.account_ref != broker.account_ref
+                or row.strategy_id != sid
+                or row.symbol != plan.symbol
+                or row.side != plan.side
+                or row.notional != route.notional
+                or (route.qty is not None and row.qty != route.qty)
+                or row.meta.get("signal_id") != signal_id
+            ):
+                raise ValueError("planned order route or account changed")
+            if row is None:
                 existing = await recorder.list_orders(
                     venue=route.venue, account_ref=broker.account_ref, strategy_id=sid
                 )
@@ -383,23 +371,108 @@ async def run_signal(
                         "status": "cap_reached",
                         "submitted": False,
                     }
-            row = await recorder.record(intent)
-        if route.venue == "alpaca_paper":
-            request = OrderRequest(
-                symbol=plan.symbol,
-                side="buy" if plan.side == "buy" else "sell",
-                qty=qty,
-                notional=notional,
-                type="market",
-                time_in_force="day",
-                client_order_id=cid,
-            )
-            outcome = await _send_us(
-                recorder, broker, row, request, asof=asof, confirm=confirm
-            )
-        else:
-            outcome = await _send_crypto(recorder, broker, row, confirm=confirm)
+            qty = route.qty if row is None else row.qty
+            if route.venue == "alpaca_paper":
+                price = await _equity_reference_price(plan.symbol)
+            else:
+                rules = await broker.rules(plan.symbol) if qty is None else None
+                price = positive(await broker.price(plan.symbol))
+                if rules is not None:
+                    qty = rules.floor(route.notional / price, price)
+
+            # The price-based ceiling is a reference check for market orders.
+            effective_qty = qty if qty is not None else route.notional / price
+            effective_notional = qty * price if qty is not None else route.notional
+            if (
+                effective_qty > LOCKED_LIMITS["max_qty"]
+                or effective_notional > LOCKED_LIMITS["max_notional"]
+            ):
+                return {
+                    "signal_id": signal_id,
+                    "client_order_id": cid,
+                    "status": "size_cap_exceeded",
+                    "submitted": False,
+                }
+            if row is None:
+                row = await recorder.record(
+                    OrderIntent(
+                        strategy_id=sid,
+                        venue=route.venue,
+                        account_ref=broker.account_ref,
+                        episode_id=cid,
+                        symbol=plan.symbol,
+                        side=plan.side,
+                        qty=qty,
+                        notional=route.notional,
+                        client_order_id=cid,
+                        exit_due_at=None,
+                        meta=_alert_meta(alert, registry_version),
+                    )
+                )
+
+            if row.venue == "alpaca_paper":
+                outcome = await _send_us(
+                    recorder, broker, row, asof=asof, confirm=confirm
+                )
+            else:
+                outcome = await _send_crypto(recorder, broker, row, confirm=confirm)
         return {"signal_id": signal_id, **outcome}
     finally:
         if owns_broker and route.venue != "alpaca_paper":
+            await broker.aclose()
+
+
+async def reconcile_signal(signal_id: str, *, recorder: MockStrategyRecorder) -> dict:
+    """Lookup positive evidence for a fenced order on its recorded mock account."""
+    require_bridge_enabled()
+    cid = client_order_id(signal_id)
+    row = await recorder.get(cid)
+    if row is None:
+        return {"signal_id": signal_id, "status": "no_journal_row"}
+    if row.venue not in BRIDGE_VENUES or row.meta.get("signal_id") != signal_id:
+        raise ValueError("invalid bridge journal binding")
+    if row.status not in RECONCILABLE_STATUSES:
+        return {"signal_id": signal_id, "status": row.status}
+    equity = row.venue == "alpaca_paper"
+    broker = (
+        us_broker.UsPaperBroker(read_only=True)
+        if equity
+        else await build_broker(row.venue, confirm=False, read_only=True)
+    )
+    try:
+        if equity:
+            await broker.refresh_account_ref()
+        if broker.account_ref != row.account_ref:
+            raise ValueError(
+                "journal account does not match the configured mock account"
+            )
+        async with recorder.account_lock(venue=row.venue, account_ref=row.account_ref):
+            row = await recorder.get(cid)
+            if row.status not in RECONCILABLE_STATUSES:
+                return {"signal_id": signal_id, "status": row.status}
+            if equity:
+                order = await broker.lookup_for_refresh(cid)
+                if order is not None:
+                    row = await UsPaperStrategy(recorder, broker)._observe(row, order)
+            else:
+                from app.services.brokers.alpaca.exceptions import (
+                    AlpacaPaperOrderNotFound,
+                )
+                from app.services.brokers.binance.demo.errors import (
+                    BinanceDemoOrderNotFound,
+                )
+
+                try:
+                    evidence = await broker.evidence(row)
+                except (BinanceDemoOrderNotFound, AlpacaPaperOrderNotFound):
+                    return {"signal_id": signal_id, "status": row.status}
+                if row.broker_order_id not in {None, evidence.broker_order_id}:
+                    raise ValueError("broker order binding conflict")
+                if evidence.filled_qty < Decimal(row.meta.get("filled_qty", "0")):
+                    raise ValueError("broker cumulative fill quantity regressed")
+                await _save_crypto(recorder, row, evidence)
+                row = await recorder.get(cid)
+        return {"signal_id": signal_id, "status": row.status}
+    finally:
+        if not equity:
             await broker.aclose()

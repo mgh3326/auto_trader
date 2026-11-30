@@ -1582,7 +1582,7 @@ account per native route.
 
 운영자 결정 `decision/2026-11-30/at-unattended-pilots` §3. 기록된 TradingView
 alert(hk 7406의 record-only ingest)가 mock 등록 전략이면 기존 mock 실행 경로로
-주문 최대 1건을 만든다. 수동 CLI `python -m scripts.tv_mock_bridge {plan,run,status}`
+주문 최대 1건을 만든다. 수동 CLI `python -m scripts.tv_mock_bridge {plan,run,status,reconcile}`
 만 존재하고 스케줄러 연결은 없다.
 
 - **게이트**: `TV_MOCK_BRIDGE_ENABLED`가 정확히 `true` AND 호출별 `--confirm`
@@ -1596,17 +1596,23 @@ alert(hk 7406의 record-only ingest)가 mock 등록 전략이면 기존 mock 실
   거친다. 미등록 strategy 또는 symbol은 기록만 한다(`unregistered`). 전략별
   `max_orders`·주문 크기는 `app/services/tv_mock_bridge.py`의 `LOCKED_LIMITS`
   천장을 넘을 수 없고 `assert_limits_locked`이 로드 시 거부한다. 같은 venue·계좌의
-  원장 잠금 안에서 전략 한도 확인과 주문 계획 기록을 수행한다. migration 0.
+  원장 잠금 안에서 전략 한도 확인과 주문 계획 기록을 수행한다. 주문 청구 직전에
+  조회한 참조 가격으로 수량과 명목 상한을 모두 확인한다. Alpaca 주식은 지연될 수 있는
+  Yahoo 공개 시세를 사용하며, 시장가 체결 금액은 참조 가격 상한과 다를 수 있다.
+  Binance 선물은 기존 어댑터의 숏 진입만 허용한다. 기본 BTCUSDT 경로의 SELL은
+  250 USDT 예산으로 lot 단위 내림을 하고 BUY는 기록만 남긴다. Spot과 Alpaca는
+  buy/sell만 허용한다. migration 0.
 - **한 번 송신·멱등**: `client_order_id`는 7406 멱등키 `signal_id`의 deterministic
   digest(`tvmb-<sha256[:24]>`)이고, `review.mock_strategy_orders`의 커밋된
-  `planned→sending` CAS만 POST 권한이다. 재전달된 alert는 같은 claim에 도달해
-  `replayed`다. `sending`/`uncertain`은 조회로만 해소하고 재송신하지 않는다 —
-  journal을 지우거나 재전송하지 않는다는 기존 규칙은 그대로다. alert를 주문으로
+  `planned→sending` CAS만 POST 권한이다. 재전달된 alert의 청구된 행은
+  `replayed`다. 계획만 기록된 행은 경로와 계좌가 일치할 때 저장된 수량으로 다시 검증한다.
+  `reconcile --signal-id`는 원장에 결속된 모의 계좌에서 client ID를 조회하고 검증된
+  증거만 기록한다. 미발견·불확실 결과로 재송신 권한을 부여하지 않는다. alert를 주문으로
   보내지 않는 `plan`은 읽기 전용이다.
 - **경계**: 허용 venue는 `alpaca_paper`·`alpaca_paper_crypto`·
   `binance_spot_demo`·`binance_futures_demo`뿐이며, 브리지는 라이브
   브로커·주문 모듈을 import하지 않는다 —
-  `tests/services/tv_mock_bridge/test_static_guard.py`가 AST import 폐쇄로
+  `tests/services/tv_mock_bridge/test_static_guard.py`가 AST import 허용 목록으로
   고정하고 `tests/services/brokers/binance/test_audit_no_signed_endpoints.py`의
   ALLOWED_LEGACY_FILES에 문자열 참조로만 등록된다. mock 체결은 경로 증거이지
   체결 품질 증거가 아니다. `exit_due_at` 없는 단발 주문이며 자동 청산·롤오버는
