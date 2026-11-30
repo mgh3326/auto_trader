@@ -447,6 +447,10 @@ class PilotJournal:
             blocked = payload.get("side") == "buy" and await _global_kill_check(
                 getattr(tx, "_db", None), marks=marks or {}, usd_krw=usd_krw
             )
+            if not blocked and payload.get("side") == "buy":
+                from app.services.pilot_safety.kill_store import entry_blocked_at_fence
+
+                blocked = await entry_blocked_at_fence(getattr(tx, "_db", None))
             if not blocked:
                 await tx.write(PilotEvent(signal_id, "claim", _stamp(now), payload))
         if blocked:

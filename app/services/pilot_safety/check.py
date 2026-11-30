@@ -18,7 +18,7 @@ from typing import Any
 from app.services.pilot_safety import marks as mark_sources
 from app.services.pilot_safety.global_loss import GlobalLoss, combine, limit_reached
 from app.services.pilot_safety.journal_pnl import read_ledgers
-from app.services.pilot_safety.kill_store import global_kill_state, persist_kill
+from app.services.pilot_safety.kill_store import persist_kill, read_global_kill_state
 
 AlertFn = Callable[[str, str], bool]
 
@@ -41,7 +41,7 @@ async def check_global_kill(
     p4_fingerprint: str | None = None,
     commit_kill: bool = True,
 ) -> GlobalCheck:
-    state = await global_kill_state(session)
+    state = await read_global_kill_state(session)
     if state["killed"]:
         return GlobalCheck(blocked=True, reason="global_loss_kill", gl=None)
 

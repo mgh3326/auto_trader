@@ -1890,3 +1890,13 @@ Open-position value caps derive from each pilot's locked order limits. P2 and
 P6 use the single-share price caps, P4 uses its existing overfill bound, and P5
 uses its per-order notional cap. The caps apply to new entries. Evidence reads,
 cancellations, and eligible exits can continue during a global kill.
+
+The operator resumes with `python -m scripts.pilot_global_kill resume
+--confirm --actor operator:<name> --reason <reason>`. System and design
+actors cannot use the CLI resume path. PostgreSQL role separation for resume
+is tracked under hk 7479.
+
+The P4 cost projection covers the dedicated pilot account from 2026-11-30
+UTC using bounded daily commission and funding reads. Missing or truncated
+coverage means unknown. The shared kill and resume writers take the same
+transaction lock that pilot journals take for their final entry claim check.

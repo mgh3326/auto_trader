@@ -29,7 +29,11 @@ from app.services.brokers.binance.trend.strategy import (
     realized_vol_annual,
     required_close_times,
 )
-from app.services.brokers.binance.usdm_live_pilot.config import FILL_HALT, PilotSettings
+from app.services.brokers.binance.usdm_live_pilot.config import (
+    FILL_HALT,
+    INCOME_START,
+    PilotSettings,
+)
 from app.services.brokers.binance.usdm_live_pilot.journal import Journal, open_journal
 from app.services.brokers.binance.usdm_live_pilot.readiness import (
     LEVERAGE,
@@ -152,12 +156,17 @@ async def execution_quote(
 
 
 async def daily_income(client: ReadinessClient, now: dt.datetime) -> Decimal:
-    start = int(
-        now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp() * 1000
+    start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    return await _income_between(
+        client, start, now, ("REALIZED_PNL", "COMMISSION", "FUNDING_FEE")
     )
-    end = int(now.timestamp() * 1000)
+
+
+async def _income_between(client, since, until, kinds) -> Decimal:
+    start = int(since.timestamp() * 1000)
+    end = int(until.timestamp() * 1000)
     total = Decimal(0)
-    for kind in ("REALIZED_PNL", "COMMISSION", "FUNDING_FEE"):
+    for kind in kinds:
         rows = await read(
             client,
             "v1/income",
@@ -182,6 +191,34 @@ async def daily_income(client: ReadinessClient, now: dt.datetime) -> Decimal:
             seen.add(row["tranId"])
             total += decimal(row["income"])
     return total
+
+
+async def _capture_pilot_costs(client, journal, now: dt.datetime) -> None:
+    cursor = INCOME_START
+    total = Decimal(0)
+    complete = False
+    try:
+        if not dt.timedelta(0) <= now - cursor < dt.timedelta(days=366):
+            raise ReadinessError("income_coverage_out_of_range")
+        while cursor <= now:
+            next_day = cursor + dt.timedelta(days=1)
+            end = min(now, next_day - dt.timedelta(milliseconds=1))
+            total += await _income_between(
+                client, cursor, end, ("COMMISSION", "FUNDING_FEE")
+            )
+            cursor = next_day
+        complete = True
+    except Exception:
+        complete = False
+    await journal.append(
+        f"income:{now.isoformat()}",
+        "assessment",
+        {
+            "since": INCOME_START.isoformat(),
+            "through": now.isoformat(),
+            "net_cost": str(total) if complete else None,
+        },
+    )
 
 
 async def signal_bars(
@@ -686,12 +723,14 @@ async def run_pilot_once(
     receipts: Receipts | None = None,
 ) -> None:
     fingerprint = settings.fingerprint
-    global_blocked = await _global_entry_blocked(journal)
     prior_events = await journal.events()
     for key, claim in prior_events.items():
         if key.startswith("claim:") and f"outcome:{claim['key']}" not in prior_events:
             await settle(client, journal, claim)
     events = await journal.events()
+    if isinstance(journal, Journal):
+        await _capture_pilot_costs(client, journal, dt.datetime.now(dt.UTC))
+    global_blocked = await _global_entry_blocked(journal)
     state = status(events)
     positions = holdings(events)
     if state["uncertain"]:

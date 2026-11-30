@@ -12,9 +12,9 @@ import json
 from typing import Any
 
 from app.services.pilot_safety.kill_store import (
+    _append_operator_resume,
     global_kill_state,
     persist_kill,
-    resume,
 )
 
 
@@ -28,7 +28,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "resume", help="operator resume — the only way to lift the kill"
     )
     resume_cmd.add_argument("--confirm", action="store_true")
-    resume_cmd.add_argument("--operator", required=True)
+    resume_cmd.add_argument("--actor", required=True, help="operator:<name>")
     resume_cmd.add_argument("--reason", required=True)
     return parser.parse_args(argv)
 
@@ -50,7 +50,7 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
                 return {"status": "killed", "wrote": wrote}
             if not args.confirm:
                 return {"status": "confirm_required"}
-            await resume(session, operator=args.operator, reason=args.reason)
+            await _append_operator_resume(session, actor=args.actor, reason=args.reason)
             return {"status": "resumed"}
     finally:
         await engine.dispose()

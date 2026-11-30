@@ -121,3 +121,13 @@ def test_breach_at_limit():
     )
     assert gl.total_krw == Decimal("-1000000")
     assert limit_reached(gl)
+
+
+def test_break_even_open_usd_lot_still_requires_fx():
+    lot = OpenLot("p4", "binance_usdm", "BTCUSDT", Decimal(1), Decimal(100), "USD")
+    gl = combine(
+        (_ledger("p4", Decimal(0), "USD", (lot,)),),
+        marks={("p4", "BTCUSDT"): Decimal(100)},
+        usd_krw=None,
+    )
+    assert limit_reached(gl)

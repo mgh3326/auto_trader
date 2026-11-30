@@ -36,6 +36,13 @@ def upgrade() -> None:
             "jsonb_typeof(details) = 'object'",
             name="ck_pilot_global_kill_event_details",
         ),
+        sa.CheckConstraint(
+            "kind <> 'operator_resume' OR ("
+            "coalesce(details->>'actor', '') ~ "
+            "'^operator:[A-Za-z0-9][A-Za-z0-9_.@-]{0,127}$' "
+            "AND lower(details->>'actor') <> 'operator:auto_trader-design')",
+            name="ck_pilot_global_resume_actor",
+        ),
         schema="review",
     )
     # expand-contract: contract-step 7441

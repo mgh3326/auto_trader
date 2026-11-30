@@ -26,6 +26,7 @@ from __future__ import annotations
 import json
 from collections import defaultdict
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -267,68 +268,54 @@ async def p5_ledger(session) -> PilotLedger:
         return _unknown("p5", "KRW", f"p5_journal_unreadable:{type(exc).__name__}")
 
     try:
-        claims: dict[str, dict[str, Any]] = {}
-        terminals: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        claims = {}
+        queries = {}
+        terminals = {}
         for claim, kind, raw in rows:
-            details = _payload(raw)
-            if kind == "claim" and claim:
-                claims[claim] = details
-            elif kind == "terminal" and claim:
-                terminals[claim].append(details)
+            if kind == "claim":
+                claims[claim] = _payload(raw)
+            elif kind == "terminal":
+                terminals[claim] = _payload(raw)
+            elif kind == "query":
+                queries[claim] = _payload(raw)
 
         realized = Decimal(0)
         reasons: list[str] = []
-        bought: dict[str, Decimal] = defaultdict(Decimal)
-        bought_funds: dict[str, Decimal] = defaultdict(Decimal)
-        sold: dict[str, Decimal] = defaultdict(Decimal)
-        for claim, term_list in terminals.items():
-            claim_details = claims.get(claim, {})
-            market = claim_details.get("market")
-            side = claim_details.get("side")
-            for term in term_list:
-                if term.get("outcome") in {"not_sent", "rejected"}:
-                    continue
-                if not market or side not in {"bid", "ask"}:
-                    reasons.append(f"p5_fill_claim_missing:{claim}")
-                    continue
-                try:
-                    qty = _dec(term["executed_quantity"])
-                    funds = _dec(term["executed_funds"])
-                    fee = _dec(term["paid_fee"])
-                    if min(qty, funds, fee) < 0:
-                        raise InvalidOperation
-                    realized -= fee
-                    if qty and side == "ask":
-                        realized += funds - _dec(claim_details["basis"]) * qty
-                except (KeyError, InvalidOperation):
-                    reasons.append(f"p5_fill_unparsed:{claim}")
-                    continue
-                if not qty:
-                    continue
-                if side == "bid":
-                    bought[market] += qty
-                    bought_funds[market] += funds
-                else:
-                    sold[market] += qty
-
-        lots = []
-        for market, qty in bought.items():
-            open_qty = qty - sold.get(market, Decimal(0))
-            if open_qty <= 0:
+        positions: dict[str, tuple[Decimal, Decimal]] = {}
+        for claim, details in claims.items():
+            market, side = details["market"], details["side"]
+            if side not in {"bid", "ask"}:
+                raise ValueError("unsupported side")
+            evidence = terminals.get(claim)
+            if evidence is None:
+                # A bound query accounts for the executed portion. The live
+                # remainder may have filled since the query.
+                reasons.append(f"p5_unresolved:{claim}")
+                evidence = queries.get(claim)
+            if evidence is None or evidence.get("outcome") in {"not_sent", "rejected"}:
                 continue
-            if qty <= 0 or bought_funds[market] <= 0:
-                reasons.append(f"p5_basis_unknown:{market}")
-                continue
-            lots.append(
-                OpenLot(
-                    pilot="p5",
-                    venue="bithumb",
-                    symbol=market,
-                    quantity=open_qty,
-                    entry_price=bought_funds[market] / qty,
-                    currency="KRW",
+            qty = _dec(evidence["executed_quantity"])
+            funds = _dec(evidence["executed_funds"])
+            fee = _dec(evidence["paid_fee"])
+            if min(qty, funds, fee) < 0 or bool(qty) != bool(funds):
+                raise ValueError("invalid fill evidence")
+            realized -= fee
+            held, cost = positions.get(market, (Decimal(0), Decimal(0)))
+            if side == "bid":
+                positions[market] = (held + qty, cost + funds)
+            else:
+                realized += funds - _dec(details["basis"]) * qty
+                remaining = max(Decimal(0), held - qty)
+                positions[market] = (
+                    remaining,
+                    (cost * remaining / held) if held else Decimal(0),
                 )
-            )
+
+        lots = tuple(
+            OpenLot("p5", "bithumb", market, qty, cost / qty, "KRW")
+            for market, (qty, cost) in positions.items()
+            if qty
+        )
         return PilotLedger(
             pilot="p5",
             realized=None if reasons else realized,
@@ -344,6 +331,8 @@ async def p5_ledger(session) -> PilotLedger:
 
 
 async def p4_ledger(session, *, fingerprint: str | None = None) -> PilotLedger:
+    from app.services.brokers.binance.usdm_live_pilot.config import INCOME_START
+
     try:
         if fingerprint is not None:
             rows = (
@@ -352,7 +341,7 @@ async def p4_ledger(session, *, fingerprint: str | None = None) -> PilotLedger:
                     text(
                         "SELECT event_key, details "
                         "FROM review.binance_usdm_pilot_events "
-                        "WHERE fingerprint = :account"
+                        "WHERE fingerprint = :account ORDER BY created_at, event_key"
                     ),
                     {"account": fingerprint},
                 )
@@ -378,11 +367,42 @@ async def p4_ledger(session, *, fingerprint: str | None = None) -> PilotLedger:
         )
         reasons: list[str] = []
         realized = Decimal(0)
+        claims = [
+            claim
+            for claim in claims
+            if datetime.fromisoformat(claim["time"]) >= INCOME_START
+        ]
+        observed = [
+            (key, payload)
+            for key, payload in events.items()
+            if key.startswith("income:")
+        ]
+        if claims or observed:
+            latest = observed[-1][1] if observed else {}
+            try:
+                through = datetime.fromisoformat(latest["through"])
+                if latest["since"] != INCOME_START.isoformat() or (
+                    through.astimezone(UTC).date() != datetime.now(UTC).date()
+                ):
+                    raise ValueError("incomplete P4 income coverage")
+                if any(
+                    datetime.fromisoformat(claim["time"]) > through for claim in claims
+                ):
+                    raise ValueError("P4 claims after income coverage")
+                if observed and any(
+                    key.startswith("outcome:")
+                    for key in list(events)[list(events).index(observed[-1][0]) + 1 :]
+                ):
+                    raise ValueError("P4 fills after income coverage")
+                realized += _dec(latest["net_cost"])
+            except (KeyError, TypeError, ValueError, InvalidOperation):
+                reasons.append("p4_income_coverage_unknown")
         # symbol → (signed_qty, entry_avg_price)
         positions: dict[str, tuple[Decimal, Decimal]] = {}
         for claim in claims:
             outcome = events.get(f"outcome:{claim['key']}")
             if outcome is None:
+                reasons.append(f"p4_unresolved:{claim['key']}")
                 continue
             try:
                 qty = _dec(outcome["qty"])

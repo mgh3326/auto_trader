@@ -30,6 +30,12 @@ class Journal:
         return dict(result.tuples().all())
 
     async def append(self, key: str, kind: str, details: dict[str, Any]) -> bool:
+        if kind == "claim" and details.get("exit") is False:
+            from app.services.pilot_safety.kill_store import entry_blocked_at_fence
+
+            if await entry_blocked_at_fence(self.connection):
+                await self.connection.rollback()
+                return False
         result = await self.connection.execute(
             text(
                 "INSERT INTO review.binance_usdm_pilot_events "

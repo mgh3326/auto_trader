@@ -27,7 +27,6 @@ from app.services.pilot_safety.journal_pnl import (
 from app.services.pilot_safety.kill_store import (
     global_kill_state,
     persist_kill,
-    resume,
 )
 
 __all__ = [
@@ -42,5 +41,4 @@ __all__ = [
     "read_ledgers",
     "global_kill_state",
     "persist_kill",
-    "resume",
 ]

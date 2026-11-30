@@ -35,11 +35,13 @@ class GlobalLoss:
     unknown_reasons: tuple[str, ...] = field(default_factory=tuple)
 
 
-def _to_krw(value: Decimal, currency: str, usd_krw: Decimal | None) -> Decimal | None:
+def _to_krw(
+    value: Decimal, currency: str, usd_krw: Decimal | None, *, open_lot: bool = False
+) -> Decimal | None:
     if currency == "KRW":
         return value
     if currency in _USD_LIKE:
-        if not value:
+        if not value and not open_lot:
             return Decimal(0)
         if usd_krw is None or not usd_krw.is_finite() or usd_krw <= 0:
             return None
@@ -85,7 +87,10 @@ def combine(
                 reasons.append(f"{lot.pilot}:{lot.symbol}:mark_missing")
                 break
             pnl_krw = _to_krw(
-                (mark - lot.entry_price) * lot.quantity, lot.currency, usd_krw
+                (mark - lot.entry_price) * lot.quantity,
+                lot.currency,
+                usd_krw,
+                open_lot=True,
             )
             if pnl_krw is None:
                 unknown = True

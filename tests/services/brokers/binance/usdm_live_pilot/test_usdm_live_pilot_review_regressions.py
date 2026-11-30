@@ -1108,3 +1108,15 @@ async def test_exact_binance_overload_503_is_terminal(
     ]
     assert outcomes == (["binance_503_overload"] if settled else [])
     assert methods == (["POST"] if settled else ["POST", "GET"])
+
+
+@pytest.mark.asyncio
+async def test_p4_income_capture_records_unknown_on_truncated_day(monkeypatch):
+    journal = MemoryJournal({})
+    client = AsyncMock()
+    client.request.return_value = [{}] * 1000
+    now = dt.datetime(2026, 11, 30, 12, tzinfo=dt.UTC)
+    await pilot._capture_pilot_costs(client, journal, now)
+    row = journal.rows[f"income:{now.isoformat()}"]
+    assert row["since"] == "2026-11-30T00:00:00+00:00"
+    assert row["net_cost"] is None

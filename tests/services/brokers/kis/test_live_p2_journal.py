@@ -72,6 +72,8 @@ class FakeSession:
             assert self.transaction_state == "began"
             self.transaction_state = "read_committed"
             return
+        if "7441001" in sql:
+            return None
         if "pg_advisory_xact_lock" in sql:
             assert self.transaction_state == "read_committed"
             assert params == {"key": "review.kis_live_p2_nxt_events"}
