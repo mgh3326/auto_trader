@@ -174,10 +174,19 @@ def krx_regular_close(
     }
 
 
-def _close_ref(section: dict[str, Any]) -> Decimal | None:
-    if section["basis"] in ("auction_revision", "krx_official_daily"):
-        return Decimal(section["close"])
-    return None
+def close_reference(section: dict[str, Any]) -> tuple[Decimal | None, str | None]:
+    """The close the 15:40-16:00 split is judged against.
+
+    KRX's own daily file wins when present (the stated rule is "the KRX
+    official close"), even when a KIS auction revision disagrees; the
+    disagreement stays visible in ``krx_regular_close``. Without the file the
+    stored auction revision is used; an unrevised auction bar is never used.
+    """
+    if section["official_daily_close"] is not None:
+        return Decimal(section["official_daily_close"]), "krx_official_daily"
+    if section["auction_revision_close"] is not None:
+        return Decimal(section["auction_revision_close"]), "auction_revision"
+    return None, None
 
 
 def classify_closing_window(bar: MinuteBar, close_ref: Decimal | None) -> str:
@@ -192,13 +201,15 @@ def classify_closing_window(bar: MinuteBar, close_ref: Decimal | None) -> str:
 
 
 def closing_window(
-    bars: Sequence[MinuteBar], day: date, close_ref: Decimal | None
+    bars: Sequence[MinuteBar],
+    day: date,
+    close_ref: Decimal | None,
+    close_ref_basis: str | None = None,
 ) -> dict[str, Any]:
     """15:40-16:00, split by venue and by the official close."""
     labelled: list[dict[str, Any]] = []
     for venue in (KRX, NTX):
-        start = time(15, 31) if venue == KRX else CLOSING_WINDOW_START
-        for bar in bars_between(bars, day, venue, start, AFTER_START):
+        for bar in bars_between(bars, day, venue, CLOSING_WINDOW_START, AFTER_START):
             labelled.append(
                 {
                     "bar_start": iso_kst(bar.start),
@@ -223,6 +234,7 @@ def closing_window(
     stray = bars_between(bars, day, NTX, NXT_NO_SESSION_START, CLOSING_WINDOW_START)
     return {
         "close_reference": dec(close_ref),
+        "close_reference_basis": close_ref_basis,
         "label_counts": counts,
         "nxt_continuous_summary": summarize(nxt_proven, minutes_in_window=20),
         "ntx_rows_in_no_session_gap_1520_1540": len(stray),
@@ -234,9 +246,10 @@ def reconstruct(
     bars: Sequence[MinuteBar], day: date, official: OfficialClose | None
 ) -> dict[str, Any]:
     close = krx_regular_close(bars, day, official)
+    reference, basis = close_reference(close)
     return {
         "krx_regular_close": close,
-        "window_1540_1600": closing_window(bars, day, _close_ref(close)),
+        "window_1540_1600": closing_window(bars, day, reference, basis),
         "nxt_after": summarize(
             bars_between(bars, day, NTX, AFTER_START, AFTER_END), minutes_in_window=240
         ),

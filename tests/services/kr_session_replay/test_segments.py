@@ -103,3 +103,33 @@ def test_empty_day_reports_no_stored_bars() -> None:
     session = reconstruct([], DAY, None)
     assert session["krx_regular_close"]["basis"] == "missing"
     assert session["nxt_after"]["readiness"] == "no_stored_bars"
+
+
+def test_window_split_uses_the_official_close_when_the_revision_disagrees() -> None:
+    # hk 7589 review: revision 1,240,000 vs KRX official 1,241,000. A flat NTX
+    # bar at the official close is ambiguous, not proven NXT continuous.
+    official = type(OFFICIAL_000660)(
+        close=Decimal("1241000"), first_received_at=OFFICIAL_000660.first_received_at
+    )
+    rows = [
+        *[row for row in minutes_000660() if row.start != at_kst(DAY, time(15, 41))],
+        bar(time(15, 41), NTX, 1_241_000, 1_241_000, 1_241_000, 1_241_000),
+    ]
+    window = reconstruct(rows, DAY, official)["window_1540_1600"]
+    assert window["close_reference"] == "1241000"
+    assert window["close_reference_basis"] == "krx_official_daily"
+    labels = {
+        (row["venue"], row["bar_start"][11:16]): row["label"] for row in window["bars"]
+    }
+    assert labels[("NTX", "15:41")] == AMBIGUOUS_AT_CLOSE
+    assert labels[("NTX", "15:40")] == NXT_CONTINUOUS  # 1,240,000 is off the close
+
+
+def test_window_starts_at_1540_for_krx_too() -> None:
+    rows = [
+        *minutes_000660(),
+        bar(time(15, 35), KRX, 1_240_000, 1_240_000, 1_240_000, 1_240_000),
+    ]
+    window = reconstruct(rows, DAY, OFFICIAL_000660)["window_1540_1600"]
+    assert window["label_counts"][KRX_CLOSING_PRICE_TRADE] == 1
+    assert all(row["bar_start"][11:16] >= "15:40" for row in window["bars"])

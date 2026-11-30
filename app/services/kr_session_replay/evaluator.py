@@ -35,7 +35,9 @@ from app.services.kr_session_replay.model import (
     QuoteTape,
 )
 from app.services.kr_session_replay.segments import (
+    AFTER_START,
     KST,
+    at_kst,
     dec,
     first_touch,
     iso_kst,
@@ -137,6 +139,43 @@ def today_regular_bar(
     return bar, readiness
 
 
+#: Daily bars kept after resolving each to its value at the decision
+#: (level-plan-v1 looks at most 60 back).
+DAILY_HISTORY_LIMIT = 80
+
+
+def held_at(row: DailyBar, decision_at: datetime) -> DailyBar | None:
+    """The row as it stood at ``decision_at``, or ``None`` when unprovable.
+
+    A row last written by the decision is its current value (every write moves
+    ``ingested_at``). A row written later is recovered from the first revision
+    logged after the decision when that revision's ``prev_ingested_at`` is at
+    or before the decision: its ``prev_*`` values were then the stored values.
+    A settlement confirmation (same values) recovers the same values.
+    """
+    if row.ingested_at is None:
+        return None
+    if row.ingested_at <= decision_at:
+        return row
+    revision = row.next_revision
+    if (
+        revision is None
+        or revision.observed_at <= decision_at
+        or revision.prev_ingested_at > decision_at
+    ):
+        return None
+    return DailyBar(
+        time=row.time,
+        open=revision.prev_open,
+        high=revision.prev_high,
+        low=revision.prev_low,
+        close=revision.prev_close,
+        volume=revision.prev_volume,
+        ingested_at=revision.prev_ingested_at,
+        first_received_at=row.first_received_at,
+    )
+
+
 def decision_inputs(
     daily: Sequence[DailyBar],
     minutes: Sequence[MinuteBar],
@@ -144,7 +183,8 @@ def decision_inputs(
     decision_at: datetime,
 ) -> DecisionInputs:
     history: list[Bar] = []
-    written_after = 0
+    recovered = 0
+    unproven = 0
     unknown_write = 0
     for row in daily:
         if row.time.astimezone(KST).date() >= day:
@@ -152,16 +192,21 @@ def decision_inputs(
         if row.ingested_at is None:
             unknown_write += 1
             continue
-        if row.ingested_at > decision_at:
-            written_after += 1
+        held = held_at(row, decision_at)
+        if held is None:
+            unproven += 1
             continue
-        history.append(_bar_from_daily(row))
+        if held is not row:
+            recovered += 1
+        history.append(_bar_from_daily(held))
     history.sort(key=lambda bar: bar.time)
+    history = history[-DAILY_HISTORY_LIMIT:]
     today, today_readiness = today_regular_bar(minutes, day, decision_at)
     bars = (*history, today) if today is not None else tuple(history)
     readiness = {
         "daily_bars_used": len(history),
-        "daily_bars_written_after_decision": written_after,
+        "daily_bars_recovered_from_revision": recovered,
+        "daily_bars_value_at_decision_unproven": unproven,
         "daily_bars_write_time_unknown": unknown_write,
         "last_daily_bar": history[-1].time.astimezone(KST).date().isoformat()
         if history
@@ -252,12 +297,14 @@ def exit_fill(
     quantity: Decimal,
     after: datetime,
     before: datetime,
+    session_complete: bool = True,
 ) -> tuple[str, Fill | None]:
     """Next stored bid that meets the target (limit) or breaks the stop.
 
     Without either, the position is sold at the session's last stored bids
-    (``expiry``). Returns ``(kind, fill)``; ``fill`` is ``None`` when no stored
-    bid exists for the chosen exit.
+    (``expiry``) — but only once the session is complete; before that the
+    exit is ``open``. Returns ``(kind, fill)``; ``fill`` is ``None`` when no
+    stored bid exists for the chosen exit.
     """
     quotes = _window(tape, after, before)
     for quote in quotes:
@@ -266,11 +313,15 @@ def exit_fill(
         best = quote.bids[0].price
         if best >= target:
             filled, notional, taken = _take(quote.bids, quantity, lambda p: p >= target)
-            return "target", _fill(quote.received_at, filled, notional, taken)
+            if filled > 0:
+                return "target", _fill(quote.received_at, filled, notional, taken)
+            continue
         if best <= stop:
             filled, notional, taken = _take(quote.bids, quantity, lambda p: True)
             if filled > 0:
                 return "stop", _fill(quote.received_at, filled, notional, taken)
+    if not session_complete:
+        return "open", None
     last = next((quote for quote in reversed(quotes) if quote.bids), None)
     if last is None:
         return "expiry", None
@@ -318,8 +369,20 @@ def evaluate(
     *,
     decision_at: datetime,
     session_end: datetime,
+    observed_until: datetime | None = None,
 ) -> dict[str, Any]:
-    """Signal, would-be order, entry, exit and P&L for one symbol."""
+    """Signal, would-be order, entry, exit and P&L for one symbol.
+
+    The plan's inputs stop at ``decision_at``; the order, its quotes and its
+    bar-touch evidence live in the NXT after-market window only, from the
+    later of the decision and 16:00 KST to ``session_end``. ``observed_until``
+    is when the replay ran: before ``session_end`` the window is still open, so
+    nothing is ``unfilled`` and no expiry exit is taken yet.
+    """
+    window_start = max(
+        decision_at, at_kst(session_end.astimezone(KST).date(), AFTER_START)
+    )
+    session_complete = observed_until is None or observed_until >= session_end
     signal = {
         "state": plan.state,
         "reason_code": plan.reason_code,
@@ -365,13 +428,13 @@ def evaluate(
         "target_price": dec(target),
         "stop_price": dec(stop),
         "invalidation_price": dec(plan.invalidation_price),
-        "valid_from": iso_kst(decision_at),
+        "valid_from": iso_kst(window_start),
         "valid_until": iso_kst(plan.valid_until),
         "mock_only": plan.mock_only,
     }
     ntx_after = [bar for bar in after_bars if bar.venue == NTX]
     entry_touch = first_touch(
-        ntx_after, limit, side="at_or_below", after=decision_at, before=session_end
+        ntx_after, limit, side="at_or_below", after=window_start, before=session_end
     )
     touch_from = entry_touch.start if entry_touch is not None else session_end
     exit_touches = {
@@ -397,47 +460,39 @@ def evaluate(
         ),
     }
 
-    if tape.status != "available":
-        reason = tape.reason or "no_stored_quote"
+    def no_entry(status: str, reason: str, exit_reason: str) -> dict[str, Any]:
         return {
             "signal": signal,
             "would_be_order": order,
             "entry": {
-                "status": "unknown",
+                "status": status,
                 "reason": reason,
                 "fill": None,
                 "evidence": _touch_json(entry_touch, limit),
             },
             "exit": {
-                "status": "unknown",
-                "reason": "entry_unknown",
+                "status": "not_reached",
+                "reason": exit_reason,
                 "kind": None,
                 "fill": None,
                 "evidence": exit_touches,
             },
-            "pnl": {"net": None, "reason": "fill_unknown"},
-            "outcome": "unknown",
+            "pnl": {"net": None, "reason": exit_reason},
+            "outcome": status,
             "outcome_reason": reason,
         }
 
+    if tape.status != "available":
+        return no_entry("unknown", tape.reason or "no_stored_quote", "entry_unknown")
+    if not _window(tape, window_start, session_end):
+        return no_entry("unknown", "no_nxt_quote_in_window", "entry_unknown")
     entry = buy_fill(
-        tape, limit=limit, quantity=quantity, after=decision_at, before=session_end
+        tape, limit=limit, quantity=quantity, after=window_start, before=session_end
     )
     if entry is None:
-        return {
-            "signal": signal,
-            "would_be_order": order,
-            "entry": {
-                "status": "unfilled",
-                "reason": "no_stored_ask_at_or_below_limit",
-                "fill": None,
-                "evidence": _touch_json(entry_touch, limit),
-            },
-            "exit": None,
-            "pnl": {"net": None, "reason": "not_entered"},
-            "outcome": "unfilled",
-            "outcome_reason": "no_stored_ask_at_or_below_limit",
-        }
+        if not session_complete:
+            return no_entry("unknown", "session_not_closed", "entry_unknown")
+        return no_entry("unfilled", "no_stored_ask_at_or_below_limit", "not_entered")
     entry_status = "filled" if entry.quantity == quantity else "partial"
     kind, sold = exit_fill(
         tape,
@@ -446,8 +501,11 @@ def evaluate(
         quantity=entry.quantity,
         after=entry.at,
         before=session_end,
+        session_complete=session_complete,
     )
-    if sold is None:
+    if kind == "open":
+        exit_status, exit_reason = "unknown", "session_not_closed"
+    elif sold is None:
         exit_status, exit_reason = "unknown", "no_stored_bid_for_exit"
     elif sold.quantity < entry.quantity:
         exit_status, exit_reason = "partial", "displayed_bid_size_short"

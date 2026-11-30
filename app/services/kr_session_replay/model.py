@@ -69,8 +69,29 @@ class MinuteBar:
 
 
 @dataclass(frozen=True, slots=True)
+class DailyRevision:
+    """The first ``kr_candles_1d_revisions`` row written after a cutoff.
+
+    Its ``prev_*`` values are what the row held just before that write, and
+    ``prev_ingested_at`` is when those values had been written (hk 7095).
+    """
+
+    prev_open: Decimal
+    prev_high: Decimal
+    prev_low: Decimal
+    prev_close: Decimal
+    prev_volume: Decimal
+    prev_ingested_at: datetime
+    observed_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
 class DailyBar:
-    """One stored ``public.kr_candles_1d`` KRX row with its write clocks."""
+    """One stored ``public.kr_candles_1d`` KRX row with its write clocks.
+
+    ``next_revision`` is the first logged revision after the reader's cutoff,
+    if any; it lets a value rewritten after the cutoff be recovered.
+    """
 
     time: datetime
     open: Decimal
@@ -80,6 +101,7 @@ class DailyBar:
     volume: Decimal | None
     ingested_at: datetime | None
     first_received_at: datetime | None
+    next_revision: DailyRevision | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,6 +148,7 @@ __all__ = [
     "NTX",
     "BookLevel",
     "DailyBar",
+    "DailyRevision",
     "MinuteBar",
     "OfficialClose",
     "Quote",

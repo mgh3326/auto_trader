@@ -111,7 +111,7 @@ def test_cli_refuses_future_decision_existing_file_and_missing_url(
 
 
 def test_cli_dry_run_prints_and_out_writes_once(tmp_path, monkeypatch, capsys) -> None:
-    async def fake_collect(url, symbols, day):
+    async def fake_collect(url, symbols, day, decision_at):
         assert url == "postgresql+asyncpg://reader@example/db"
         return {
             "minutes": {"000660": minutes_000660()},

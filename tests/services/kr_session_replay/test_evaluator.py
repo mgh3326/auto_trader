@@ -18,6 +18,8 @@ from app.services.kr_session_replay.model import (
     KRX,
     NTX,
     BookLevel,
+    DailyBar,
+    DailyRevision,
     Quote,
     QuoteTape,
 )
@@ -98,7 +100,8 @@ def test_inputs_use_only_values_written_by_the_decision_time() -> None:
     inputs = decision_inputs(
         [*history[:-2], unknown, rewritten], minutes_000660(), DAY, DECISION
     )
-    assert inputs.readiness["daily_bars_written_after_decision"] == 1
+    # No logged revision proves the rewritten row's value at the decision.
+    assert inputs.readiness["daily_bars_value_at_decision_unproven"] == 1
     assert inputs.readiness["daily_bars_write_time_unknown"] == 1
     assert inputs.readiness["daily_bars_used"] == len(history) - 2
     # Today's KRX regular bar is rebuilt from minutes and closes on the revision.
@@ -106,6 +109,67 @@ def test_inputs_use_only_values_written_by_the_decision_time() -> None:
     assert today.close == D(1_240_000)
     assert today.open == D(1_221_000)
     assert inputs.readiness["close_basis"] == "auction_revision"
+
+
+def _rewritten_after(
+    row: DailyBar, *, prev_written: datetime, close: Decimal
+) -> DailyBar:
+    later = DECISION + timedelta(hours=14)
+    return replace(
+        row,
+        close=close,
+        ingested_at=later,
+        next_revision=DailyRevision(
+            prev_open=row.open,
+            prev_high=row.high,
+            prev_low=row.low,
+            prev_close=row.close,
+            prev_volume=row.volume or D(0),
+            prev_ingested_at=prev_written,
+            observed_at=later,
+        ),
+    )
+
+
+def test_settlement_confirmation_after_decision_keeps_every_bar() -> None:
+    # hk 7589 review (high): a later same-value confirmation moved ingested_at on
+    # every bar; the reviewed head dropped them all and the plan lost its history.
+    history = daily_history()
+    confirmed = [
+        _rewritten_after(row, prev_written=row.ingested_at, close=row.close)
+        for row in history
+    ]
+    inputs = decision_inputs(confirmed, minutes_000660(), DAY, DECISION)
+    assert inputs.readiness["daily_bars_used"] == len(history)
+    assert inputs.readiness["daily_bars_recovered_from_revision"] == len(history)
+    built = replay_plan(
+        "000660", inputs, decision_at=DECISION, expires_at=END, nxt_eligible=True
+    )
+    baseline = replay_plan(
+        "000660",
+        decision_inputs(history, minutes_000660(), DAY, DECISION),
+        decision_at=DECISION,
+        expires_at=END,
+        nxt_eligible=True,
+    )
+    assert built.state == "active"
+    assert built.buy_limit_price == baseline.buy_limit_price
+    assert built.atr == baseline.atr
+
+
+def test_value_changed_after_decision_is_replayed_as_it_stood() -> None:
+    history = daily_history()
+    last = history[-1]
+    changed = _rewritten_after(last, prev_written=last.ingested_at, close=D(999_000))
+    inputs = decision_inputs([*history[:-1], changed], minutes_000660(), DAY, DECISION)
+    held = [bar for bar in inputs.bars if bar.time == last.time]
+    assert held[0].close == last.close
+    # A revision whose previous write was itself after the decision proves nothing.
+    late = _rewritten_after(
+        last, prev_written=DECISION + timedelta(minutes=1), close=D(999_000)
+    )
+    unproven = decision_inputs([*history[:-1], late], minutes_000660(), DAY, DECISION)
+    assert unproven.readiness["daily_bars_value_at_decision_unproven"] == 1
 
 
 def test_auction_revision_stored_after_decision_is_not_used() -> None:
@@ -236,12 +300,70 @@ def test_ask_above_limit_never_fills_even_if_a_bar_touched() -> None:
 
 
 def test_quotes_before_the_decision_or_from_krx_are_ignored() -> None:
+    # hk 7589 review: no NXT quote inside the order window is no evidence at all.
     quotes = tape(
         quote(time(16, 20), bids=[(1_229_000, 5)], asks=[(1_230_000, 5)]),
         quote(time(16, 45), bids=[(1_229_000, 5)], asks=[(1_230_000, 5)], venue=KRX),
     )
     result = evaluate(plan(), quotes, [], decision_at=DECISION, session_end=END)
-    assert result["outcome"] == "unfilled"
+    assert result["outcome"] == "unknown"
+    assert result["entry"]["reason"] == "no_nxt_quote_in_window"
+
+
+def test_early_decision_only_uses_the_after_market_window() -> None:
+    early = kst(time(15, 20))
+    quotes = tape(
+        quote(time(15, 45), bids=[(1_229_000, 5)], asks=[(1_230_000, 5)]),
+        quote(time(16, 10), bids=[(1_228_000, 5)], asks=[(1_229_000, 5)]),
+    )
+    closing_window_bar = bar(
+        time(15, 45), NTX, 1_230_000, 1_231_000, 1_229_000, 1_230_000
+    )
+    result = evaluate(
+        plan(qty=1), quotes, [closing_window_bar], decision_at=early, session_end=END
+    )
+    assert result["would_be_order"]["valid_from"] == "2026-11-30T16:00:00+09:00"
+    assert result["entry"]["fill"]["at"] == "2026-11-30T16:10:00+09:00"
+    assert result["entry"]["evidence"]["bar_start"] is None
+
+
+def test_zero_size_target_level_is_skipped_not_divided() -> None:
+    quotes = tape(
+        quote(time(16, 41), bids=[(1_229_000, 5)], asks=[(1_230_000, 5)]),
+        quote(
+            time(17, 0), bids=[(1_250_000, 0), (1_240_000, 5)], asks=[(1_251_000, 1)]
+        ),
+        quote(time(17, 5), bids=[(1_251_000, 5)], asks=[(1_252_000, 1)]),
+    )
+    result = evaluate(plan(qty=2), quotes, [], decision_at=DECISION, session_end=END)
+    assert result["exit"]["kind"] == "target"
+    assert result["exit"]["fill"]["at"] == "2026-11-30T17:05:00+09:00"
+
+
+def test_open_session_takes_no_expiry_exit_and_claims_no_unfilled() -> None:
+    quotes = tape(
+        quote(time(16, 41), bids=[(1_229_000, 5)], asks=[(1_230_000, 5)]),
+        quote(time(17, 0), bids=[(1_233_000, 5)], asks=[(1_234_000, 5)]),
+    )
+    at_1701 = kst(time(17, 1))
+    result = evaluate(
+        plan(qty=2),
+        quotes,
+        [],
+        decision_at=DECISION,
+        session_end=END,
+        observed_until=at_1701,
+    )
+    assert result["exit"]["status"] == "unknown"
+    assert result["exit"]["reason"] == "session_not_closed"
+    assert result["outcome"] == "unknown"
+    assert result["pnl"]["net"] is None
+    never = tape(quote(time(16, 41), bids=[(1_240_000, 5)], asks=[(1_241_000, 5)]))
+    pending = evaluate(
+        plan(), never, [], decision_at=DECISION, session_end=END, observed_until=at_1701
+    )
+    assert pending["outcome"] == "unknown"
+    assert pending["entry"]["reason"] == "session_not_closed"
 
 
 def test_entry_size_short_is_partial_and_exit_without_bids_is_unknown() -> None:

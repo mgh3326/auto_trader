@@ -59,7 +59,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return args
 
 
-async def collect(url: str, symbols: tuple[str, ...], day: date) -> dict:
+async def collect(
+    url: str, symbols: tuple[str, ...], day: date, decision_at: datetime
+) -> dict:
     engine = create_async_engine(url)
     try:
         async with engine.connect() as conn, conn.begin():
@@ -69,7 +71,7 @@ async def collect(url: str, symbols: tuple[str, ...], day: date) -> dict:
             await conn.execute(text("SET LOCAL statement_timeout = '30s'"))
             return {
                 "minutes": await reader.minute_bars(conn, symbols, day),
-                "daily": await reader.daily_bars(conn, symbols, day),
+                "daily": await reader.daily_bars(conn, symbols, day, decision_at),
                 "official": await reader.official_closes(conn, symbols, day),
                 "eligibility": await reader.nxt_eligibility(conn, symbols),
                 "tapes": await reader.nxt_quote_tape(conn, symbols, day),
@@ -93,7 +95,7 @@ def main(argv: list[str] | None = None) -> int:
     if not url:
         print(f"refused: {args.database_url_env} is not set", file=sys.stderr)
         return 2
-    data = asyncio.run(collect(url, args.symbols, day))
+    data = asyncio.run(collect(url, args.symbols, day, decision_at))
     report = build_report(
         day=day,
         decision_at=decision_at,

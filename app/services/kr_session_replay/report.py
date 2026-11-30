@@ -142,7 +142,12 @@ def build_report(
             "session_closed": report["session_closed"],
         }
         entry["plan"] = evaluate(
-            plan, tape, bars, decision_at=decision_at, session_end=session_end
+            plan,
+            tape,
+            bars,
+            decision_at=decision_at,
+            session_end=session_end,
+            observed_until=generated_at,
         )
         report["symbols"].append(entry)
     return report

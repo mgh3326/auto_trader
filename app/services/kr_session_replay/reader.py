@@ -23,14 +23,16 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.services.kr_session_replay.model import (
     DailyBar,
+    DailyRevision,
     MinuteBar,
     OfficialClose,
     QuoteTape,
 )
 from app.services.kr_session_replay.segments import at_kst
 
-#: Daily bars read per symbol (level-plan-v1 uses at most 60).
-DAILY_BAR_LIMIT = 80
+#: Daily rows read per symbol before each is resolved to its value at the
+#: decision (``evaluator.DAILY_HISTORY_LIMIT`` is applied afterwards).
+DAILY_BAR_LIMIT = 120
 
 _MINUTES = text(
     """
@@ -59,6 +61,22 @@ _DAILY = text(
       ) recent
      WHERE rn <= :limit
      ORDER BY symbol, time
+    """
+).bindparams(bindparam("symbols", expanding=True))
+
+_REVISIONS_TABLE = text(
+    "SELECT to_regclass('public.kr_candles_1d_revisions') IS NOT NULL AS present"
+)
+#: The first logged revision of each bar written after the decision (hk 7095).
+_NEXT_REVISION = text(
+    """
+    SELECT DISTINCT ON (symbol, time)
+           symbol, time, prev_open, prev_high, prev_low, prev_close, prev_volume,
+           prev_ingested_at, observed_at
+      FROM public.kr_candles_1d_revisions
+     WHERE venue = 'KRX' AND symbol IN :symbols AND time < :ceiling
+       AND observed_at > :cutoff
+     ORDER BY symbol, time, observed_at, id
     """
 ).bindparams(bindparam("symbols", expanding=True))
 
@@ -134,7 +152,10 @@ async def minute_bars(
 
 
 async def daily_bars(
-    conn: AsyncConnection, symbols: Sequence[str], day: date
+    conn: AsyncConnection,
+    symbols: Sequence[str],
+    day: date,
+    decision_at: datetime,
 ) -> dict[str, list[DailyBar]]:
     # KR daily ``time`` is UTC midnight of the session date; today is excluded.
     ceiling = datetime.combine(day, time(0), tzinfo=UTC)
@@ -144,6 +165,24 @@ async def daily_bars(
             {"symbols": list(symbols), "ceiling": ceiling, "limit": DAILY_BAR_LIMIT},
         )
     ).mappings()
+    revisions: dict[tuple[str, datetime], DailyRevision] = {}
+    if (await conn.execute(_REVISIONS_TABLE)).scalar_one():
+        revision_rows = (
+            await conn.execute(
+                _NEXT_REVISION,
+                {"symbols": list(symbols), "ceiling": ceiling, "cutoff": decision_at},
+            )
+        ).mappings()
+        for row in revision_rows:
+            revisions[(row["symbol"], row["time"])] = DailyRevision(
+                prev_open=Decimal(str(row["prev_open"])),
+                prev_high=Decimal(str(row["prev_high"])),
+                prev_low=Decimal(str(row["prev_low"])),
+                prev_close=Decimal(str(row["prev_close"])),
+                prev_volume=Decimal(str(row["prev_volume"])),
+                prev_ingested_at=row["prev_ingested_at"],
+                observed_at=row["observed_at"],
+            )
     out: dict[str, list[DailyBar]] = {symbol: [] for symbol in symbols}
     for row in rows:
         out.setdefault(row["symbol"], []).append(
@@ -156,6 +195,7 @@ async def daily_bars(
                 volume=_dec(row["volume"]),
                 ingested_at=row["ingested_at"],
                 first_received_at=row["first_received_at"],
+                next_revision=revisions.get((row["symbol"], row["time"])),
             )
         )
     return out
