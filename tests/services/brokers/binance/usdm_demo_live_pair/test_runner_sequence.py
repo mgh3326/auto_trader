@@ -69,6 +69,23 @@ class FakeLedger:
         self.rows[row.client_order_id] = row
         return SimpleNamespace(status=RESERVATION_RESERVED, row=row)
 
+    async def record_planned(self, **kwargs: Any) -> Any:
+        self.recorder.events.append("claim")
+        row = SimpleNamespace(
+            client_order_id=kwargs["client_order_id"],
+            side=kwargs["side"],
+            qty=kwargs["qty"],
+            price=kwargs["price"],
+            lifecycle_state="planned",
+            parent_client_order_id=kwargs.get("parent_client_order_id"),
+            instrument_id=kwargs["instrument_id"],
+            product=kwargs["product"],
+            venue_host=kwargs["venue_host"],
+            extra_metadata=dict(kwargs["extra_metadata"]),
+        )
+        self.rows[row.client_order_id] = row
+        return row
+
     def _move(self, cid: str, state: str, merge: dict[str, Any] | None) -> None:
         row = self.rows[cid]
         row.lifecycle_state = state

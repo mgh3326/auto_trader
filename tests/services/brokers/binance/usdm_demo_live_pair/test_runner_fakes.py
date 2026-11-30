@@ -12,6 +12,7 @@ import pytest
 from app.services.brokers.binance.usdm_demo_live_pair.p4_journal import (
     actions_from_events,
 )
+from app.services.brokers.binance.usdm_demo_live_pair.planning import client_order_id
 from app.services.brokers.binance.usdm_demo_live_pair.runner import (
     PairEvidenceUnavailable,
     PairRunner,
@@ -71,6 +72,16 @@ class FakeClient:
 
     async def submit_order(self, **kwargs: Any) -> None:
         self.submitted.append(kwargs)
+
+    async def get_order(self, *, symbol: str, client_order_id: str) -> Any:
+        # Non-terminal evidence: the runner must not treat this as settled.
+        return SimpleNamespace(
+            status="NEW",
+            broker_order_id="1",
+            side="BUY",
+            order_type="LIMIT",
+            raw_response_redacted={},
+        )
 
 
 class FakeLedger:
@@ -209,7 +220,6 @@ async def test_pre_existing_unsettled_leg_blocks_the_next_expected_position() ->
     runner.ledger.rows[  # type: ignore[attr-defined]
         "pl" + __import__("hashlib").sha256(ENTRY_KEY.encode()).hexdigest()[:30]
     ] = SimpleNamespace(
-        client_order_id="x",
         side="BUY",
         extra_metadata={
             "source": "hk7516-demo-live-pair",
@@ -219,6 +229,8 @@ async def test_pre_existing_unsettled_leg_blocks_the_next_expected_position() ->
         product="usdm_futures",
         venue_host="demo-fapi.binance.com",
         lifecycle_state="planned",
+        client_order_id=client_order_id(ENTRY_KEY),
+        parent_client_order_id=None,
     )
     with pytest.raises(PairEvidenceUnavailable):
         await runner.expected_net("BTCUSDT", actions)

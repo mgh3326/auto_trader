@@ -16,9 +16,11 @@ from collections.abc import Mapping, Sequence
 from decimal import Decimal
 from typing import Any
 
+import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.binance_demo_order_ledger import BinanceDemoOrderLedger
+from app.services.brokers.binance.demo.errors import BinanceDemoOrderNotFound
 from app.services.brokers.binance.demo.ledger.service import BinanceDemoLedgerService
 from app.services.brokers.binance.futures_demo.execution_client import (
     BinanceFuturesDemoExecutionClient,
@@ -122,7 +124,9 @@ class PairRunner:
                 continue
             ioc = (row.extra_metadata or {}).get("ioc")
             if ioc is None:
-                raise PairEvidenceUnavailable("prior pair leg is unsettled")
+                # Query-only recovery: settle from Binance evidence, never resend.
+                # A non-terminal or missing order still blocks the position.
+                ioc = await self.settle(row, symbol)
             net += _signed(row.side, _dec(ioc["executed_qty"]))
         return net
 
@@ -156,7 +160,7 @@ class PairRunner:
                 f"demo filters invalid: {exc.reason}"
             ) from None
 
-    def _metadata(self, action: P4Action) -> dict[str, Any]:
+    def _metadata(self, action: P4Action, leg: DemoLeg) -> dict[str, Any]:
         return {
             "source": PAIR_TAG,
             "pair_of": action.claim_key,
@@ -164,7 +168,7 @@ class PairRunner:
             "p4_signal_id": action.signal_id,
             "p4_side": action.side,
             "p4_is_exit": action.is_exit,
-            "decision_quote": str(action.reference),
+            "decision_quote": str(leg.reference),
         }
 
     # ------------------------------------------------------------------
@@ -179,31 +183,45 @@ class PairRunner:
             return known
         if row.lifecycle_state != "planned":
             raise PairEvidenceUnavailable("unexpected state for unsettled pair leg")
-        order = await self.client.get_order(
-            symbol=symbol, client_order_id=row.client_order_id
-        )
-        body = order.raw_response_redacted
-        reducing = row.parent_client_order_id is not None
-        filled = _dec(body["executedQty"])
-        avg = _dec(body["avgPrice"])
-        if (
-            order.status not in TERMINAL_STATUSES
-            or body.get("clientOrderId") != row.client_order_id
-            or body.get("symbol") != symbol
-            or not order.broker_order_id.isdigit()
-            or order.side != row.side
-            or order.order_type != "LIMIT"
-            or body.get("timeInForce") != "IOC"
-            or body.get("reduceOnly") is not reducing
-            or body.get("positionSide") != "BOTH"
-            or _dec(body["origQty"]) != row.qty
-            or _dec(body["price"]) != row.price
-            or not 0 <= filled <= row.qty
-            or (order.status == "FILLED") != (filled == row.qty)
-            or (filled > 0 and avg <= 0)
-            or (filled == 0 and avg != 0)
-        ):
-            raise PairEvidenceUnavailable("terminal IOC evidence unavailable")
+        try:
+            order = await self.client.get_order(
+                symbol=symbol, client_order_id=row.client_order_id
+            )
+        except BinanceDemoOrderNotFound:
+            raise PairEvidenceUnavailable(
+                "order not found; claim stays query-only"
+            ) from None
+        except httpx.HTTPError:
+            raise PairEvidenceUnavailable(
+                "order lookup failed; claim stays query-only"
+            ) from None
+        try:
+            body = order.raw_response_redacted
+            reducing = row.parent_client_order_id is not None
+            filled = _dec(body["executedQty"])
+            avg = _dec(body["avgPrice"])
+            if (
+                order.status not in TERMINAL_STATUSES
+                or body.get("clientOrderId") != row.client_order_id
+                or body.get("symbol") != symbol
+                or not order.broker_order_id.isdigit()
+                or order.side != row.side
+                or order.order_type != "LIMIT"
+                or body.get("timeInForce") != "IOC"
+                or body.get("reduceOnly") is not reducing
+                or body.get("positionSide") != "BOTH"
+                or _dec(body["origQty"]) != row.qty
+                or _dec(body["price"]) != row.price
+                or not 0 <= filled <= row.qty
+                or (order.status == "FILLED") != (filled == row.qty)
+                or (filled > 0 and avg <= 0)
+                or (filled == 0 and avg != 0)
+            ):
+                raise PairEvidenceUnavailable("terminal IOC evidence unavailable")
+        except (KeyError, TypeError, AttributeError):
+            raise PairEvidenceUnavailable(
+                "terminal IOC evidence malformed; claim stays query-only"
+            ) from None
         if leg is not None and (leg.side != row.side or leg.qty != row.qty):
             raise PairEvidenceUnavailable("claim disagrees with the planned leg")
         facts = {
@@ -423,7 +441,7 @@ class PairRunner:
                 qty=leg.qty,
                 price=leg.price,
                 notional_usdt=leg.qty * leg.price,
-                extra_metadata=self._metadata(action),
+                extra_metadata=self._metadata(action, leg),
                 idempotency_metadata={"source": PAIR_TAG, "pair_of": action.claim_key},
                 global_open_root_cap=ROOT_CAP,
                 now=_now(),
@@ -449,7 +467,7 @@ class PairRunner:
             qty=leg.qty,
             price=leg.price,
             notional_usdt=leg.qty * leg.price,
-            extra_metadata=self._metadata(action),
+            extra_metadata=self._metadata(action, leg),
             now=_now(),
         )
         await self.session.commit()
@@ -579,13 +597,22 @@ class PairRunner:
                 continue
             try:
                 results.append(await self.mirror(action, actions, plan_only=plan_only))
-            except PairEvidenceUnavailable as exc:
+            except (
+                PairEvidenceUnavailable,
+                BinanceDemoOrderNotFound,
+                httpx.HTTPError,
+            ) as exc:
                 blocked.add(action.symbol)
+                reason = (
+                    str(exc)
+                    if isinstance(exc, PairEvidenceUnavailable)
+                    else type(exc).__name__
+                )
                 results.append(
                     {
                         "claim_key": action.claim_key,
                         "outcome": "unresolved",
-                        "reason": str(exc),
+                        "reason": reason,
                     }
                 )
         return results
