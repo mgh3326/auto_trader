@@ -60,7 +60,9 @@ async def test_run_round_trip_and_append_only(db_session):
         assert run["cutoff_at"] == run["as_of"] == cutoff.isoformat()
         assert (run["market"], run["venue"], run["session"]) == ("us", "US", "closed")
         with pytest.raises(DBAPIError, match="cannot downgrade with stored"):
-            async with db_session.begin_nested():
+            # The migration runs on this connection directly, outside the ORM's
+            # lazy begin_nested setup.
+            async with conn.begin_nested():
                 await conn.run_sync(_migrate, "downgrade")
         assert (await read_run(db_session, "us")) == run
         assert (await read_run(db_session, "kr", run_id)) is None
