@@ -216,12 +216,27 @@ async def test_unavailable_fx_keeps_the_plan_out_of_the_zone(
 async def test_binance_uses_public_bars_and_every_plan_is_mock_only(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def fetch_daily_bars(symbols, *, limit=120):
+    from app.services.brokers.binance.public_daily import DailyKline
+
+    async def fetch_daily_klines(symbols, *, limit=120):
         return (
-            {symbol: _bars() for symbol in symbols},
+            {
+                symbol: tuple(
+                    DailyKline(
+                        open_time=bar.time,
+                        close_time=bar.time + timedelta(days=1),
+                        open=bar.open,
+                        high=bar.high,
+                        low=bar.low,
+                        close=bar.close,
+                        volume=bar.volume,
+                    )
+                    for bar in _bars()
+                )
+                for symbol in symbols
+            },
             NOW,
             {},
-            NOW,
         )
 
     async def candidates_for(db, market: str, **kwargs):
@@ -229,8 +244,8 @@ async def test_binance_uses_public_bars_and_every_plan_is_mock_only(
 
     _patch(monkeypatch, candidates_for=candidates_for)
     monkeypatch.setattr(
-        "app.services.level_plans.binance_public.fetch_daily_bars",
-        fetch_daily_bars,
+        "app.services.brokers.binance.public_daily.fetch_daily_klines",
+        fetch_daily_klines,
     )
     batch = await producer.build_market(None, "binance", top_n=4, now=NOW)
 

@@ -34,7 +34,7 @@ DENIED_PREFIXES = (
     "app.services.brokers.nhplug",
 )
 #: The one broker module allowed, and only for public market data.
-ALLOWED_BROKER_IMPORT = "app.services.brokers.binance.demo_scalping.market_data"
+ALLOWED_BROKER_IMPORT = "app.services.brokers.binance.public_daily"
 DENIED_TOKENS = (
     "submit_order",
     "place_order",
@@ -99,11 +99,7 @@ def test_store_writes_only_the_level_plan_tables() -> None:
     assert text.count("INSERT INTO") == 2
 
 
-def test_public_binance_reader_uses_the_demo_host_only() -> None:
-    text = _without_docstring(PACKAGE / "binance_public.py")
-    assert "demo-api.binance.com" in text
-    assert "//api.binance.com" not in text
-    assert "demo-fapi.binance.com" not in text
-    assert "assert_demo_data_host" in text
-    for token in ("apikey", "signature", "sign("):
-        assert token not in text.lower()
+def test_the_binance_import_is_the_public_reader_only() -> None:
+    producer = (PACKAGE / "producer.py").read_text()
+    assert "from app.services.brokers.binance.public_daily import" in producer
+    assert "market_data" not in producer

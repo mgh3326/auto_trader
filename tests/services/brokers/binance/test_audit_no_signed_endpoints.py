@@ -234,6 +234,17 @@ ALLOWED_LEGACY_FILES: frozenset[str] = frozenset(
         # naming which upstream the reading came from. String reference only —
         # same class as the other entries here.
         "app/services/invest_view_model/buy_plan/gate_inputs.py",
+        # hk 7464 — level plans: "binance" is a closed market key (one of six
+        # plan markets) and the producer imports the public reader
+        # ``app/services/brokers/binance/public_daily`` (the one adapter
+        # package). None of these modules defines an HTTP/WS client, signing,
+        # credential or endpoint; the only network read goes through the
+        # allow-listed public adapter.
+        "app/routers/level_plans.py",
+        "app/services/level_plans/producer.py",
+        "app/services/level_plans/readers.py",
+        "app/services/level_plans/rules.py",
+        "app/services/level_plans/vocabulary.py",
     }
 )
 

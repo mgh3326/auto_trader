@@ -14,7 +14,7 @@ import logging
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 from decimal import Decimal
 
 from sqlalchemy import bindparam, text
@@ -89,21 +89,30 @@ async def _fx_for(
 async def _binance_inputs(
     symbols: Sequence[str], now: datetime
 ) -> tuple[dict[str, tuple[Bar, ...]], datetime, list[str]]:
-    from app.services.level_plans.binance_public import fetch_daily_bars
+    from app.services.brokers.binance.public_daily import fetch_daily_klines
 
-    bars, observed_at, errors, _cut = await fetch_daily_bars(list(symbols))
+    klines, observed_at, errors = await fetch_daily_klines(list(symbols))
     warnings = ["bar_source_errors"] if errors else []
     for symbol, kind in sorted(errors.items()):
         logger.warning("level_plans binance %s failed: %s", symbol, kind)
-    # A Binance daily bar opens at its UTC midnight and closes 24h later; only
-    # bars whose close is at or before the cutoff are handed to the rules.
-    closed = {
+    # Only klines whose close time is at or before the read completion are
+    # handed to the rules; the in-progress daily bar is never used.
+    bars = {
         symbol: tuple(
-            bar for bar in series if bar.time + timedelta(days=1) <= observed_at
+            Bar(
+                time=kline.open_time,
+                open=kline.open,
+                high=kline.high,
+                low=kline.low,
+                close=kline.close,
+                volume=kline.volume,
+            )
+            for kline in series
+            if kline.close_time <= observed_at
         )
-        for symbol, series in bars.items()
+        for symbol, series in klines.items()
     }
-    return closed, observed_at, warnings
+    return bars, observed_at, warnings
 
 
 async def build_market(

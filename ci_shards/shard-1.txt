@@ -195,6 +195,7 @@ tests/services/brokers/binance/spot_demo/test_mock_auto_limit.py
 tests/services/brokers/binance/spot_demo/test_path_construction.py
 tests/services/brokers/binance/spot_demo/test_signing.py
 tests/services/brokers/binance/test_ingest.py
+tests/services/brokers/binance/test_public_daily.py
 tests/services/brokers/kis/test_account_cash_timeout.py
 tests/services/brokers/kis/test_live_order_expiry.py
 tests/services/brokers/kis/test_live_order_expiry_session.py
@@ -286,7 +287,6 @@ tests/services/kr_trading_flags/test_store_offline.py
 tests/services/kr_trading_flags/test_sync_guard.py
 tests/services/kr_trading_flags/test_wiring_import.py
 tests/services/kr_trading_flags/test_wrapper_offline.py
-tests/services/level_plans/test_binance_public.py
 tests/services/level_plans/test_fixture_golden.py
 tests/services/level_plans/test_migration_shape.py
 tests/services/level_plans/test_producer.py
