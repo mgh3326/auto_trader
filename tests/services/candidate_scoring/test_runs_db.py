@@ -23,13 +23,13 @@ _MIGRATION = (
 )
 
 
-def _migrate(conn):
+def _migrate(conn, direction="upgrade"):
     spec = importlib.util.spec_from_file_location(_MIGRATION.stem, _MIGRATION)
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     with Operations.context(MigrationContext.configure(conn)):
-        module.upgrade()
+        getattr(module, direction)()
 
 
 async def test_run_round_trip_and_append_only(db_session):
@@ -57,7 +57,11 @@ async def test_run_round_trip_and_append_only(db_session):
         run = await read_run(db_session, "us", run_id)
         assert run is not None
         assert run["run_id"] == str(run_id)
-        assert run["cutoff_at"] == cutoff.isoformat()
+        assert run["cutoff_at"] == run["as_of"] == cutoff.isoformat()
+        assert (run["market"], run["venue"], run["session"]) == ("us", "US", "closed")
+        with pytest.raises(DBAPIError, match="cannot downgrade with stored"):
+            async with db_session.begin_nested():
+                await conn.run_sync(_migrate, "downgrade")
         assert (await read_run(db_session, "us")) == run
         assert (await read_run(db_session, "kr", run_id)) is None
         top = top_candidates(run, 1)
@@ -121,4 +125,37 @@ async def test_kr_momentum_uses_collection_clock_for_rows_without_us_receipt(
             .all()
         )
         assert symbols == ["123451"]
+        await db_session.rollback()
+
+
+async def test_schedule_uses_persisted_version_available_before_cutoff(db_session):
+    from app.models.market_events import MarketEvent
+    from app.services.candidate_scoring.non_price import add_non_price
+
+    cutoff = datetime(2026, 11, 30, 18, tzinfo=UTC)
+    observed = cutoff - timedelta(minutes=5)
+    values = {"SCORING_KNOWN": {}, "SCORING_REVISED": {}}
+    async with db_session.begin():
+        for symbol, updated in zip(values, (observed, cutoff), strict=True):
+            db_session.add(
+                MarketEvent(
+                    source="finnhub",
+                    category="earnings",
+                    market="us",
+                    symbol=symbol,
+                    event_date=cutoff.date() + timedelta(days=3),
+                    status="scheduled",
+                    created_at=observed,
+                    updated_at=updated,
+                )
+            )
+        await db_session.flush()
+        await add_non_price(db_session, "us", cutoff, values)
+        known = values["SCORING_KNOWN"]["earnings_distance"]
+        assert (known.value, known.event_at, known.first_observed_at) == (
+            3,
+            observed,
+            observed,
+        )
+        assert "earnings_distance" not in values["SCORING_REVISED"]
         await db_session.rollback()

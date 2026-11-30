@@ -1,5 +1,7 @@
 """Database-only point-in-time candidate inputs."""
 
+from collections import defaultdict
+from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
@@ -15,6 +17,7 @@ from app.services.candidate_scoring.non_price import add_non_price
 from app.services.candidate_scoring.policy import Market
 from app.services.candidate_scoring.price_factors import Bar, price_factors
 from app.services.candidate_scoring.ranking import Candidate, Observation, Side
+from app.services.daily_candles.settlement import KR_DAILY_SETTLEMENT
 from app.services.kr_trading_flags.vocabulary import (
     CATEGORIES,
     EXCLUDED_STATES,
@@ -71,27 +74,110 @@ _HOLDINGS_INCOMPLETE = frozenset(
 )
 _EQUITY_BARS = {
     "kr": """
-        SELECT symbol, time, close, low, close * volume AS turnover, source,
+        SELECT symbol, time, open, high, close, low, volume, value, source,
                ingested_at, first_received_at, venue
         FROM public.kr_candles_1d
         WHERE venue = 'KRX' AND symbol IN :symbols AND time >= :floor AND time < :ceiling
     """,
     "us": """
-        SELECT symbol, time, close, low, close * volume AS turnover, source,
+        SELECT symbol, time, open, high, close, low, adj_close, volume, value, source,
                ingested_at, first_received_at, exchange AS venue
         FROM public.us_candles_1d
         WHERE symbol IN :symbols AND time >= :floor AND time < :ceiling
     """,
 }
 _CRYPTO_BARS = """
-    SELECT i.venue_symbol AS symbol, c.time, c.close, c.low,
-           coalesce(c.quote_volume, c.close * c.base_volume) AS turnover,
+    SELECT i.venue_symbol AS symbol, c.time, c.instrument_id, c.open, c.high, c.close, c.low,
+           c.base_volume, c.quote_volume, c.is_closed,
            c.source, c.ingested_at, c.first_received_at, i.venue
     FROM public.crypto_candles_1d AS c
     JOIN public.crypto_instruments AS i ON i.id = c.instrument_id
-    WHERE i.venue = :market AND i.product = :product AND c.is_closed
+    WHERE i.venue = :market AND i.product = :product
       AND i.venue_symbol IN :symbols AND c.time >= :floor AND c.time < :ceiling
 """
+
+
+# Identity and all revisioned values from the daily-candle writer.
+_BAR_VALUES = {
+    "kr": ("open", "high", "low", "close", "volume", "value", "source"),
+    "us": ("open", "high", "low", "close", "adj_close", "volume", "value", "source"),
+    "crypto": (
+        "open",
+        "high",
+        "low",
+        "close",
+        "base_volume",
+        "quote_volume",
+        "is_closed",
+        "source",
+    ),
+}
+
+
+def _bar_version(
+    row: Mapping[str, Any],
+    log: Sequence[Mapping[str, Any]],
+    fields: tuple[str, ...],
+    cutoff: datetime,
+) -> tuple[dict[str, Any], datetime] | None:
+    """Walk backwards from the current row through each post-cutoff write."""
+    written = row["ingested_at"]
+    first = row["first_received_at"]
+    if (first is not None and first > written) or (written >= cutoff and first is None):
+        return None
+    values = tuple(row[field] for field in fields)
+    for revision in log:
+        if written < cutoff:
+            break
+        previous = revision["prev_ingested_at"]
+        if (
+            revision["observed_at"] != written
+            or previous is None
+            or previous > written
+            or (first is not None and previous < first)
+            or values != tuple(revision[f"new_{field}"] for field in fields)
+        ):
+            return None
+        values = tuple(revision[f"prev_{field}"] for field in fields)
+        written = previous
+    if written >= cutoff:
+        return None
+    return dict(zip(fields, values, strict=True)), written
+
+
+async def _bar_revisions(
+    db: AsyncSession, market: Market, params: dict[str, Any]
+) -> dict[tuple[str, datetime, Any], list[Mapping[str, Any]]]:
+    if market in ("kr", "us"):
+        table, key = (
+            ("kr_candles_1d", "venue")
+            if market == "kr"
+            else ("us_candles_1d", "exchange")
+        )
+        identity = f"r.symbol, r.{key} AS bar_key"
+        join = ""
+        filters = "r.symbol IN :symbols"
+        if market == "kr":
+            filters += " AND r.venue = 'KRX'"
+    else:
+        table = "crypto_candles_1d"
+        identity = "i.venue_symbol AS symbol, r.instrument_id AS bar_key"
+        join = "JOIN public.crypto_instruments i ON i.id = r.instrument_id"
+        filters = (
+            "i.venue_symbol IN :symbols AND i.venue = :market AND i.product = :product"
+        )
+    statement = text(f"""
+        SELECT {identity}, r.*
+        FROM public.{table}_revisions r
+        {join}
+        WHERE {filters} AND r.time >= :floor AND r.time < :ceiling
+          AND r.observed_at >= :known_at
+        ORDER BY r.observed_at DESC, r.id DESC
+    """).bindparams(bindparam("symbols", expanding=True))
+    logs: dict[tuple[str, datetime, Any], list[Mapping[str, Any]]] = defaultdict(list)
+    for entry in (await db.execute(statement, params)).mappings():
+        logs[entry["symbol"], entry["time"], entry["bar_key"]].append(entry)
+    return logs
 
 
 def _holding_market(account: str, holding: dict[str, Any]) -> str | None:
@@ -196,6 +282,13 @@ def equity_close(market: Literal["kr", "us"], day: date) -> datetime | None:
     return bounds[1] if bounds else None
 
 
+def daily_settlement(market: Literal["kr", "us"], day: date) -> datetime | None:
+    close = equity_close(market, day)
+    if close is not None and market == "kr":
+        return datetime.combine(day, KR_DAILY_SETTLEMENT, ZoneInfo("Asia/Seoul"))
+    return close
+
+
 async def daily_bars(
     db: AsyncSession,
     market: Market,
@@ -207,41 +300,53 @@ async def daily_bars(
     if not symbols:
         return {}
     sql = _EQUITY_BARS.get(market, _CRYPTO_BARS)
-    rows = (
-        (
-            await db.execute(
-                text(sql).bindparams(bindparam("symbols", expanding=True)),
-                {
-                    "market": market,
-                    "product": "usdm_futures" if market == "binance" else "spot",
-                    "symbols": sorted(symbols),
-                    "floor": floor,
-                    "ceiling": ceiling,
-                },
-            )
-        )
-        .mappings()
-        .all()
-    )
+    params = {
+        "market": market,
+        "product": "usdm_futures" if market == "binance" else "spot",
+        "symbols": sorted(symbols),
+        "floor": floor,
+        "ceiling": ceiling,
+        "known_at": known_at,
+    }
+    statement = text(sql).bindparams(bindparam("symbols", expanding=True))
+    rows = (await db.execute(statement, params)).mappings().all()
+    logs = {}
+    if any(row["ingested_at"] >= known_at for row in rows):
+        logs = await _bar_revisions(db, market, params)
+    fields = _BAR_VALUES[market if market in ("kr", "us") else "crypto"]
     selected: dict[tuple[str, datetime], Bar] = {}
-    # Prefer the latest admissible stored variant. An unproven revision is
-    # omitted, even if the original receipt predates the cutoff.
-    order = sorted(
-        rows, key=lambda row: (row["ingested_at"], row["venue"], row["source"])
-    )
-    for row in order:
+    for row in rows:
         if market in ("kr", "us"):
-            close_at = equity_close(market, equity_session_date(market, row["time"]))
+            close_at = daily_settlement(
+                market, equity_session_date(market, row["time"])
+            )
         else:
             close_at = row["time"] + timedelta(days=1)
-        observed = row["ingested_at"]
-        if close_at is None or not close_at <= observed < known_at:
+        key = (row["symbol"], row["time"], row.get("instrument_id", row["venue"]))
+        version = _bar_version(row, logs.get(key, ()), fields, known_at)
+        if version is None or close_at is None:
             continue
-        if row["first_received_at"] is not None and row["first_received_at"] > observed:
+        values, observed = version
+        if observed < close_at or values.get("is_closed") is False:
             continue
-        selected[row["symbol"], close_at] = Bar(
-            row["close"], row["low"], row["turnover"], close_at, observed, row["source"]
+        close = values["close"]
+        if market == "kr":
+            turnover = values["value"]
+        elif market == "us":
+            turnover = close * values["volume"]
+        else:
+            turnover = values["quote_volume"]
+            if turnover is None:
+                turnover = close * values["base_volume"]
+        candidate = Bar(
+            close, values["low"], turnover, close_at, observed, values["source"]
         )
+        previous = selected.get((row["symbol"], close_at))
+        if previous is None or (observed, candidate.source) > (
+            previous.first_observed_at,
+            previous.source,
+        ):
+            selected[row["symbol"], close_at] = candidate
     result: dict[str, list[Bar]] = {}
     for (symbol, _), bar in sorted(selected.items()):
         result.setdefault(symbol, []).append(bar)
@@ -367,15 +472,19 @@ async def load_candidates(
     )
     values = {symbol: price_factors(bars.get(symbol, []), cutoff) for symbol in symbols}
     exclusions = {}
-    if symbols:
-        await add_non_price(db, market, cutoff, values)
+    pending_news = await add_non_price(db, market, cutoff, values) if symbols else {}
     if symbols and market == "kr":
         exclusions = await _kr_inputs(db, values, cutoff)
     if symbols and market == "upbit":
         exclusions = await _upbit_exclusions(db, symbols, cutoff)
     return {
         side: [
-            Candidate(symbol, values[symbol], exclusions.get(symbol))
+            Candidate(
+                symbol,
+                values[symbol],
+                exclusions.get(symbol),
+                pending_news.get(symbol, 0),
+            )
             for symbol in sorted(universe)
         ]
         for side, universe in by_side.items()

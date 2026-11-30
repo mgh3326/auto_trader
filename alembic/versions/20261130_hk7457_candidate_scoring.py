@@ -18,6 +18,8 @@ def upgrade() -> None:
         "candidate_scoring_runs",
         sa.Column("id", sa.Uuid(), primary_key=True),
         sa.Column("market", sa.Text(), nullable=False),
+        sa.Column("venue", sa.Text(), nullable=False),
+        sa.Column("session", sa.Text(), nullable=False),
         sa.Column("cutoff_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column(
             "stored_at",
@@ -29,6 +31,11 @@ def upgrade() -> None:
         sa.CheckConstraint(
             "market IN ('kr', 'us', 'upbit', 'binance')",
             name="ck_candidate_scoring_market",
+        ),
+        sa.CheckConstraint(
+            "(market, venue) IN (('kr', 'KRX'), ('kr', 'NXT'), ('us', 'US'), "
+            "('upbit', 'UPBIT'), ('binance', 'BINANCE'))",
+            name="ck_candidate_scoring_venue",
         ),
         sa.CheckConstraint(
             "jsonb_typeof(payload) = 'object'", name="ck_candidate_scoring_payload"
@@ -69,5 +76,15 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    op.execute("LOCK TABLE review.candidate_scoring_runs IN ACCESS EXCLUSIVE MODE")
+    op.execute("""
+        DO $$
+        BEGIN
+            IF EXISTS (SELECT FROM review.candidate_scoring_runs) THEN
+                RAISE EXCEPTION 'cannot downgrade with stored candidate scoring runs';
+            END IF;
+        END
+        $$;
+    """)
     op.drop_table("candidate_scoring_runs", schema="review")
     op.execute("DROP FUNCTION review.reject_candidate_scoring_mutation()")

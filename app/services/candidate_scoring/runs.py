@@ -5,6 +5,7 @@ from datetime import datetime
 from fractions import Fraction
 from typing import Any
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
@@ -18,10 +19,11 @@ from app.services.candidate_scoring.ranking import (
     Side,
     rank_candidates,
 )
+from app.services.market_events.session_calendar import regular_session_bounds
 
 _INSERT = text("""
-    INSERT INTO review.candidate_scoring_runs (id, market, cutoff_at, payload)
-    VALUES (:id, :market, :cutoff_at, :payload)
+    INSERT INTO review.candidate_scoring_runs (id, market, venue, session, cutoff_at, payload)
+    VALUES (:id, :market, :venue, :session, :cutoff_at, :payload)
 """).bindparams(bindparam("payload", type_=JSONB))
 
 
@@ -40,11 +42,38 @@ def _score(value: Fraction | None) -> str | None:
     return str(value) if value is not None else None
 
 
-def _candidate(row: CandidateResult) -> dict[str, Any]:
+def run_context(market: Market, cutoff: datetime) -> dict[str, str]:
+    venue = {"kr": "KRX", "us": "US", "upbit": "UPBIT", "binance": "BINANCE"}[market]
+    session = "continuous"
+    if market in ("kr", "us"):
+        zone = ZoneInfo("Asia/Seoul" if market == "kr" else "America/New_York")
+        bounds = regular_session_bounds(market, cutoff.astimezone(zone).date())
+        if bounds is None:
+            session = "closed"
+        elif cutoff < bounds[0]:
+            session = "pre_regular"
+        elif cutoff < bounds[1]:
+            session = "regular"
+        else:
+            session = "post_regular"
+    return {"venue": venue, "session": session}
+
+
+def _candidate(
+    row: CandidateResult, side: Side, applicable: set[str]
+) -> dict[str, Any]:
+    present = sum(row.factors[name].observation is not None for name in applicable)
     return {
         "symbol": row.symbol,
         "rank": row.rank,
-        "score": _score(row.score),
+        "buy_strength": _score(row.score) if side == "buy" else None,
+        "reduce_basis": _score(row.score) if side == "sell" else None,
+        "data_readiness": (
+            present / (len(applicable) + row.pending_news)
+            if applicable or row.pending_news
+            else None
+        ),
+        "pending_news": row.pending_news,
         "exclusion": _observation(row.exclusion),
         "market_risk": _observation(row.market_risk),
         "market_risk_state": (
@@ -71,6 +100,22 @@ def build_payload(
     market: Market,
     policy: Policy,
 ) -> dict[str, Any]:
+    inapplicable = {
+        "kr": set(),
+        "us": {"investor_flow", "consensus_revision", "disclosure_direction"},
+        "upbit": {
+            "investor_flow",
+            "consensus_revision",
+            "disclosure_direction",
+            "earnings_distance",
+        },
+        "binance": {
+            "investor_flow",
+            "consensus_revision",
+            "disclosure_direction",
+            "earnings_distance",
+        },
+    }[market]
     return {
         "policy_version": policy.version,
         "cost_bps": str(policy.cost_bps[market]),
@@ -84,7 +129,7 @@ def build_payload(
         },
         **{
             side: [
-                _candidate(row)
+                _candidate(row, side, rules.keys() - inapplicable)
                 for row in rank_candidates(universe[side], cutoff, rules)
             ]
             for side, rules in policy.factors.items()
@@ -107,6 +152,7 @@ async def append_run(
         {
             "id": run_id,
             "market": market,
+            **run_context(market, cutoff),
             "cutoff_at": cutoff,
             "payload": {
                 **build_payload(universe, cutoff, market, policy),
@@ -121,7 +167,7 @@ async def read_run(
     db: AsyncSession, market: Market, run_id: UUID | None = None
 ) -> dict[str, Any] | None:
     base = """
-        SELECT id, market, cutoff_at, stored_at, payload
+        SELECT id, market, venue, session, cutoff_at, stored_at, payload
         FROM review.candidate_scoring_runs
         WHERE market = :market
     """
@@ -140,6 +186,9 @@ async def read_run(
     return {
         "run_id": str(row["id"]),
         "market": row["market"],
+        "venue": row["venue"],
+        "session": row["session"],
+        "as_of": row["cutoff_at"].isoformat(),
         "cutoff_at": row["cutoff_at"].isoformat(),
         "stored_at": row["stored_at"].isoformat(),
         **row["payload"],
@@ -151,6 +200,6 @@ def top_candidates(run: dict[str, Any], limit: int) -> dict[str, Any]:
         raise ValueError("limit must be in [1, 100]")
     return {
         **run,
-        "buy": [row for row in run["buy"] if row["rank"] is not None][:limit],
-        "sell": [row for row in run["sell"] if row["rank"] is not None][:limit],
+        "buy": run["buy"][:limit],
+        "sell": run["sell"][:limit],
     }

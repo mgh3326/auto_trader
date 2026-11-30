@@ -8,7 +8,12 @@ from pathlib import Path
 from uuid import UUID
 
 from app.services.candidate_scoring.policy import DEFAULT_CONFIG, MARKETS, load_policy
-from app.services.candidate_scoring.runs import append_run, read_run, top_candidates
+from app.services.candidate_scoring.runs import (
+    append_run,
+    read_run,
+    run_context,
+    top_candidates,
+)
 
 
 async def _run(args: argparse.Namespace) -> dict:
@@ -27,6 +32,8 @@ async def _run(args: argparse.Namespace) -> dict:
             return {
                 "run_id": str(run_id),
                 "market": args.market,
+                **run_context(args.market, cutoff),
+                "as_of": cutoff.isoformat(),
                 "cutoff_at": cutoff.isoformat(),
             }
         run = await read_run(db, args.market, args.run_id)

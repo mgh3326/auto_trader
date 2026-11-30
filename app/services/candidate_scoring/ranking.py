@@ -51,6 +51,7 @@ class Candidate:
     symbol: str
     factors: Mapping[str, Observation]
     exclusion: Observation | None = None
+    pending_news: int = 0
 
 
 @dataclass(frozen=True)
@@ -68,6 +69,7 @@ class CandidateResult:
     score: Fraction | None
     rank: int | None
     market_risk: Observation | None
+    pending_news: int
 
 
 def rank_candidates(
@@ -136,6 +138,9 @@ def rank_candidates(
             if index and scores[previous] == scores[symbol]
             else index + 1
         )
+    pending_news = {
+        candidate.symbol: candidate.pending_news for candidate in candidates
+    }
     return [
         CandidateResult(
             symbol,
@@ -144,6 +149,7 @@ def rank_candidates(
             scores.get(symbol),
             ranks.get(symbol),
             known_risk.get(symbol),
+            pending_news[symbol],
         )
         for symbol in order + sorted(factors.keys() - scores.keys())
     ]

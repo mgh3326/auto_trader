@@ -292,7 +292,7 @@ class AuthMiddleware:
                 )
             return None
 
-        if path == "/trading/api/candidate-scoring":
+        if get_route_path(scope).rstrip("/") == "/trading/api/candidate-scoring":
             if not settings.candidate_scoring_enabled or request.method != "GET":
                 return JSONResponse(status_code=404, content={"detail": "Not Found"})
             expected = settings.candidate_scoring_read_token

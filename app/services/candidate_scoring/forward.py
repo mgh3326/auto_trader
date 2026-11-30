@@ -10,10 +10,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.services.candidate_scoring.evaluation import diagnostics, net_returns
 from app.services.candidate_scoring.inputs import (
     daily_bars,
-    equity_close,
+    daily_settlement,
     equity_session_date,
 )
 from app.services.candidate_scoring.policy import Market
+from app.services.candidate_scoring.price_factors import Bar
 from app.services.market_events.session_calendar import next_trading_session
 
 
@@ -22,8 +23,8 @@ def closing_dates(market: Market, cutoff: datetime, horizon: int) -> list[dateti
         day = equity_session_date(market, cutoff)
         closes = []
         while len(closes) <= horizon:
-            close = equity_close(market, day)
-            if close is not None and close >= cutoff:
+            close = daily_settlement(market, day)
+            if close is not None and close > cutoff:
                 closes.append(close)
             following = next_trading_session(market, day)
             if following is None:
@@ -31,9 +32,18 @@ def closing_dates(market: Market, cutoff: datetime, horizon: int) -> list[dateti
             day = following
         return closes
     first = cutoff.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
-    if first < cutoff:
+    if first <= cutoff:
         first += timedelta(days=1)
     return [first + timedelta(days=offset) for offset in range(horizon + 1)]
+
+
+def _comparable(market: Market, entry: Bar, exit: Bar) -> bool:
+    # The IEX collector requests split-adjusted bars and writes one fetched
+    # symbol batch at a shared insert time. Older batches can predate a split.
+    return market != "us" or (
+        entry.source == exit.source == "alpaca_iex"
+        and entry.first_observed_at == exit.first_observed_at
+    )
 
 
 def _metrics(
@@ -41,8 +51,9 @@ def _metrics(
 ) -> dict[str, Any]:
     columns: dict[str, dict[str, Fraction]] = {"composite": {}}
     for row in rows:
-        if row["score"] is not None:
-            columns["composite"][row["symbol"]] = Fraction(row["score"])
+        score = row.get("buy_strength") or row.get("reduce_basis")
+        if score is not None:
+            columns["composite"][row["symbol"]] = Fraction(score)
         for name, factor in row["factors"].items():
             column = columns.setdefault(name, {})
             if factor["percentile"] is not None:
@@ -82,15 +93,17 @@ async def evaluate_run(
         as_of,
     )
     closes = {
-        symbol: {bar.event_at: bar.close for bar in rows}
-        for symbol, rows in bars.items()
+        symbol: {bar.event_at: bar for bar in rows} for symbol, rows in bars.items()
     }
     evaluation: dict[str, Any] = {}
     for horizon in horizons:
         prices = {
-            symbol: (series[dates[0]], series[dates[horizon]])
+            symbol: (series[dates[0]].close, series[dates[horizon]].close)
             for symbol, series in closes.items()
-            if len(dates) > horizon and dates[0] in series and dates[horizon] in series
+            if len(dates) > horizon
+            and dates[0] in series
+            and dates[horizon] in series
+            and _comparable(market, series[dates[0]], series[dates[horizon]])
         }
         results = {}
         for side in ("buy", "sell"):

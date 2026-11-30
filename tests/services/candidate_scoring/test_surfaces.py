@@ -42,13 +42,18 @@ def test_price_windows_exclude_versions_written_at_cutoff():
 async def test_evaluation_requires_exact_horizon_bar(monkeypatch):
     next_day = CUTOFF + timedelta(days=1)
     later_day = CUTOFF + timedelta(days=2)
+    third_day = CUTOFF + timedelta(days=3)
     monkeypatch.setattr(
         forward,
         "daily_bars",
         AsyncMock(
             return_value={
-                "A": [bar(100, CUTOFF, CUTOFF), bar(110, next_day, later_day)],
-                "B": [bar(100, CUTOFF, CUTOFF), bar(90, later_day, later_day)],
+                "A": [
+                    bar(500, CUTOFF, CUTOFF),
+                    bar(100, next_day, next_day),
+                    bar(110, later_day, later_day),
+                ],
+                "B": [bar(100, next_day, next_day), bar(90, third_day, third_day)],
             }
         ),
     )
@@ -75,6 +80,7 @@ async def test_evaluation_requires_exact_horizon_bar(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("root_path", ["", "/test-prefix"])
 @pytest.mark.parametrize(
     ("enabled", "configured", "supplied", "status"),
     [
@@ -86,7 +92,7 @@ async def test_evaluation_requires_exact_horizon_bar(monkeypatch):
     ],
 )
 async def test_read_api_token_gates_before_session(
-    monkeypatch, enabled, configured, supplied, status
+    monkeypatch, root_path, enabled, configured, supplied, status
 ):
     monkeypatch.setattr(settings, "candidate_scoring_enabled", enabled)
     monkeypatch.setattr(settings, "candidate_scoring_read_token", configured)
@@ -104,10 +110,12 @@ async def test_read_api_token_gates_before_session(
     app.dependency_overrides[get_db] = fixture_session
     headers = {"X-Candidate-Scoring-Read-Token": supplied} if supplied else {}
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
+        transport=ASGITransport(app=app, root_path=root_path), base_url="http://test"
     ) as client:
         response = await client.get(
-            candidate_scoring.PATH, params={"market": "kr", "limit": 1}, headers=headers
+            root_path + candidate_scoring.PATH,
+            params={"market": "kr", "limit": 1},
+            headers=headers,
         )
     assert response.status_code == status
     if status == 200:
@@ -162,19 +170,94 @@ async def test_binance_news_uses_crypto_scope_with_exact_symbol(monkeypatch):
 
     known = CUTOFF - timedelta(hours=1)
     fetch = AsyncMock(
-        return_value=[
-            {
-                "symbol": "BTCUSDT",
-                "direction": "negative",
-                "published_at": known,
-                "observed_at": known,
-                "feed_source": "fixture",
-            }
+        side_effect=[
+            [
+                {
+                    "symbol": "BTCUSDT",
+                    "direction": "negative",
+                    "published_at": known,
+                    "observed_at": known,
+                    "feed_source": "fixture",
+                }
+            ],
+            [{"symbol": "BTCUSDT", "pending_news": 2}],
         ]
     )
     monkeypatch.setattr(non_price, "_fetch", fetch)
     values = {"BTCUSDT": {}}
-    await non_price.add_non_price(SimpleNamespace(), "binance", CUTOFF, values)
+    pending = await non_price.add_non_price(
+        SimpleNamespace(), "binance", CUTOFF, values
+    )
+    assert pending == {"BTCUSDT": 2}
     assert fetch.await_args.args[2]["market"] == "crypto"
     assert fetch.await_args.args[2]["symbols"] == ["BTCUSDT"]
     assert values["BTCUSDT"]["news_direction"].value == Decimal(-1)
+
+
+def test_kr_horizon_uses_settlement_and_strict_cutoff():
+    cutoff = datetime(2026, 11, 30, 8, tzinfo=UTC)
+    first = datetime(2026, 11, 30, 11, tzinfo=UTC)
+    second = first + timedelta(days=1)
+    assert forward.closing_dates("kr", cutoff, 1) == [first, second]
+    assert forward.closing_dates("kr", first, 0) == [second]
+
+
+def test_revision_reconstructs_exactly_before_cutoff():
+    from app.services.candidate_scoring.inputs import _bar_version
+
+    first = CUTOFF - timedelta(hours=1)
+    later = CUTOFF + timedelta(hours=1)
+    row = {"close": Decimal(30), "ingested_at": later, "first_received_at": first}
+    log = [
+        {
+            "observed_at": later,
+            "prev_ingested_at": CUTOFF,
+            "new_close": Decimal(30),
+            "prev_close": Decimal(20),
+        },
+        {
+            "observed_at": CUTOFF,
+            "prev_ingested_at": first,
+            "new_close": Decimal(20),
+            "prev_close": Decimal(10),
+        },
+    ]
+    assert _bar_version(row, log, ("close",), CUTOFF) == ({"close": Decimal(10)}, first)
+    assert _bar_version(row, log[:1], ("close",), CUTOFF) is None
+    assert _bar_version({**row, "close": Decimal(32)}, log, ("close",), CUTOFF) is None
+
+
+def test_us_price_basis_requires_same_split_adjusted_collection():
+    from dataclasses import replace
+
+    entry = replace(bar(100, CUTOFF, CUTOFF), source="alpaca_iex")
+    exit = replace(entry, event_at=CUTOFF + timedelta(days=1))
+    assert forward._comparable("us", entry, exit)
+    assert not forward._comparable("us", entry, replace(exit, source="yahoo_fallback"))
+    assert not forward._comparable(
+        "us", entry, replace(exit, first_observed_at=exit.event_at)
+    )
+
+
+def test_pending_news_affects_readiness_without_affecting_score():
+    known = CUTOFF - timedelta(hours=1)
+    candidates = [
+        Candidate(
+            "A",
+            {"momentum": Observation(Decimal(1), known, known, "fixture")},
+            pending_news=2,
+        ),
+        Candidate("B", {"momentum": Observation(Decimal(2), known, known, "fixture")}),
+        Candidate("C", {}),
+    ]
+    payload = build_payload(
+        {"buy": candidates, "sell": candidates}, CUTOFF, "upbit", load_policy()
+    )
+    buy = {row["symbol"]: row for row in payload["buy"]}
+    assert buy["A"]["buy_strength"] == "0"
+    assert buy["A"]["reduce_basis"] is None
+    assert buy["A"]["data_readiness"] == 1 / 8
+    assert buy["A"]["pending_news"] == 2
+    assert buy["C"]["buy_strength"] is None
+    assert buy["C"]["data_readiness"] == 0
+    assert payload["sell"][0]["reduce_basis"] == "1"
