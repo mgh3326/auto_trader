@@ -110,7 +110,12 @@ async def _global_kill_check(
         return False
     try:
         result = _safety_check.check_global_kill(
-            db, pilot="p2", marks=marks, usd_krw=usd_krw, alert=_alerts.alert
+            db,
+            pilot="p2",
+            marks=marks,
+            usd_krw=usd_krw,
+            alert=_alerts.alert,
+            commit_kill=False,
         )
         if inspect.isawaitable(result):
             result = await result
@@ -249,9 +254,7 @@ def _check_position_admission(snapshot: PilotSnapshot, payload: dict[str, Any]) 
         # pilot bought and still holds (one share for the locked P2 plan).
         quantity = payload.get("quantity", 1)
         if type(quantity) is not int or not 0 < quantity <= entries[entry][3]:
-            raise PilotJournalBlocked(
-                "sell exceeds the journal-proved open quantity"
-            )
+            raise PilotJournalBlocked("sell exceeds the journal-proved open quantity")
     else:
         raise ValueError("pilot claim requires buy or sell side")
 
@@ -386,11 +389,13 @@ class PilotJournal:
             # same advisory lock so a kill committed between the runner's
             # read and this admission still refuses a new entry. Exits and
             # recovery claims are admitted regardless.
-            if payload.get("side") == "buy" and await _global_kill_check(
+            blocked = payload.get("side") == "buy" and await _global_kill_check(
                 db, marks=marks or {}, usd_krw=usd_krw
-            ):
-                raise PilotJournalBlocked("global loss kill blocks new entries")
-            await self._write(db, signal_id, "claim", now, payload)
+            )
+            if not blocked:
+                await self._write(db, signal_id, "claim", now, payload)
+        if blocked:
+            raise PilotJournalBlocked("global loss kill blocks new entries")
 
     async def kill(self, now: datetime) -> None:
         async with self._transaction() as db:

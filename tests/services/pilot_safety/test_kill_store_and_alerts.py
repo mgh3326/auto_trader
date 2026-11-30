@@ -98,3 +98,25 @@ def test_alert_dedupes_same_event_key(monkeypatch):
 
 async def _noop():
     return None
+
+
+@pytest.mark.asyncio
+async def test_p4_reader_never_loads_unscoped_order_rows():
+    from app.services.pilot_safety.journal_pnl import p4_ledger
+
+    class HistoricalAccounts:
+        async def execute(self, statement, params=None):
+            assert "SELECT event_key" not in str(statement)
+            return _FakeResult((1,))
+
+    ledger = await p4_ledger(HistoricalAccounts())
+    assert ledger.realized is None
+    assert ledger.unknown_reasons == ("p4_account_unconfigured",)
+
+
+@pytest.mark.asyncio
+async def test_kill_append_can_leave_commit_to_lock_owner():
+    session = _FakeSession()
+    assert await persist_kill(session, pilot="p6", details={}, commit=False)
+    assert len(session.inserts) == 1
+    assert session.commits == 0

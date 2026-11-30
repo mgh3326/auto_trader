@@ -664,7 +664,12 @@ async def _global_entry_blocked(journal: Journal) -> bool:
         return False
     try:
         check = await check_global_kill(
-            connection, pilot="p4", marks={}, usd_krw=None, alert=alert
+            connection,
+            pilot="p4",
+            marks={},
+            usd_krw=None,
+            alert=alert,
+            p4_fingerprint=journal.fingerprint,
         )
     except Exception:
         await connection.rollback()

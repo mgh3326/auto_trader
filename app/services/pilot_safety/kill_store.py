@@ -30,8 +30,10 @@ async def global_kill_state(session) -> dict[str, Any]:
     return {"killed": True, "since": since if isinstance(since, datetime) else None}
 
 
-async def persist_kill(session, *, pilot: str, details: dict[str, Any]) -> bool:
-    """Append ``global_kill`` unless already killed. Commits. True = wrote."""
+async def persist_kill(
+    session, *, pilot: str, details: dict[str, Any], commit: bool = True
+) -> bool:
+    """Append a kill unless already killed. A lock owner can commit on context exit."""
     if (await global_kill_state(session))["killed"]:
         return False
     await session.execute(
@@ -41,7 +43,8 @@ async def persist_kill(session, *, pilot: str, details: dict[str, Any]) -> bool:
         ),
         {"pilot": pilot, "details": json.dumps(details, allow_nan=False, default=str)},
     )
-    await session.commit()
+    if commit:
+        await session.commit()
     return True
 
 

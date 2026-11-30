@@ -140,7 +140,12 @@ async def _global_kill_check(
         return False
     try:
         result = _safety_check.check_global_kill(
-            session, pilot="p6", marks=marks, usd_krw=usd_krw, alert=_alerts.alert
+            session,
+            pilot="p6",
+            marks=marks,
+            usd_krw=usd_krw,
+            alert=_alerts.alert,
+            commit_kill=False,
         )
         if inspect.isawaitable(result):
             result = await result
@@ -439,11 +444,13 @@ class PilotJournal:
             # same advisory lock so a kill committed between the runner's
             # read and this admission still refuses a new entry. Exits and
             # recovery claims are admitted regardless.
-            if payload.get("side") == "buy" and await _global_kill_check(
+            blocked = payload.get("side") == "buy" and await _global_kill_check(
                 getattr(tx, "_db", None), marks=marks or {}, usd_krw=usd_krw
-            ):
-                raise PilotJournalBlocked("global loss kill blocks new entries")
-            await tx.write(PilotEvent(signal_id, "claim", _stamp(now), payload))
+            )
+            if not blocked:
+                await tx.write(PilotEvent(signal_id, "claim", _stamp(now), payload))
+        if blocked:
+            raise PilotJournalBlocked("global loss kill blocks new entries")
 
     async def append(
         self, signal_id: str, kind: EventKind, now: datetime, payload: dict[str, Any]

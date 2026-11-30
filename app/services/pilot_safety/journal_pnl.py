@@ -357,15 +357,15 @@ async def p4_ledger(session, *, fingerprint: str | None = None) -> PilotLedger:
                 )
             ).all()
         else:
-            rows = (
+            any_row = (
                 await _read_rows(
                     session,
-                    text(
-                        "SELECT event_key, details "
-                        "FROM review.binance_usdm_pilot_events"
-                    ),
+                    text("SELECT 1 FROM review.binance_usdm_pilot_events LIMIT 1"),
                 )
-            ).all()
+            ).first()
+            if any_row is not None:
+                return _unknown("p4", "USD", "p4_account_unconfigured")
+            return PilotLedger(pilot="p4", realized=Decimal(0), currency="USD")
     except Exception as exc:
         return _unknown("p4", "USD", f"p4_journal_unreadable:{type(exc).__name__}")
 

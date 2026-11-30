@@ -8,6 +8,8 @@ refuses new entries only; exits and recovery still run.
 
 from __future__ import annotations
 
+import os
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import Decimal
@@ -37,11 +39,16 @@ async def check_global_kill(
     alert: AlertFn | None = None,
     pilots: tuple[str, ...] = ("p2", "p4", "p5", "p6"),
     p4_fingerprint: str | None = None,
+    commit_kill: bool = True,
 ) -> GlobalCheck:
     state = await global_kill_state(session)
     if state["killed"]:
         return GlobalCheck(blocked=True, reason="global_loss_kill", gl=None)
 
+    if p4_fingerprint is None:
+        configured = os.getenv("BINANCE_USDM_LIVE_PILOT_ACCOUNT_FINGERPRINT", "")
+        if re.fullmatch(r"[0-9a-f]{64}", configured):
+            p4_fingerprint = configured
     ledgers = await read_ledgers(session, pilots=pilots, p4_fingerprint=p4_fingerprint)
     marks = dict(marks)
     lots = [
@@ -95,7 +102,9 @@ async def check_global_kill(
         "total_krw": str(gl.total_krw) if gl.total_krw is not None else None,
         "unknown_reasons": list(gl.unknown_reasons),
     }
-    wrote = await persist_kill(session, pilot=pilot, details=details)
+    wrote = await persist_kill(
+        session, pilot=pilot, details=details, commit=commit_kill
+    )
     if wrote and alert is not None:
         try:
             alert(
