@@ -324,6 +324,8 @@ class Settings(BaseSettings):
     kiwoom_mock_access_token: str | None = None
 
     # hk 6751 KR plan-only publication and read tools.
+    candidate_scoring_enabled: bool = False
+    candidate_scoring_read_token: str = ""
     daily_plan_enabled: bool = False
 
     # hk 7356: registers the read-only Upbit watch-vs-executable candidate

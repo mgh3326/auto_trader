@@ -234,6 +234,12 @@ ALLOWED_LEGACY_FILES: frozenset[str] = frozenset(
         # naming which upstream the reading came from. String reference only —
         # same class as the other entries here.
         "app/services/invest_view_model/buy_plan/gate_inputs.py",
+        # hk 7457: DB-only scoring uses Binance as a market, product,
+        # or venue label. These files contain no broker transport or signing.
+        "app/services/candidate_scoring/inputs.py",
+        "app/services/candidate_scoring/non_price.py",
+        "app/services/candidate_scoring/policy.py",
+        "app/services/candidate_scoring/runs.py",
     }
 )
 

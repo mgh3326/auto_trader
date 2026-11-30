@@ -1,0 +1,168 @@
+"""Timestamp-qualified non-price inputs shared by scoring runs."""
+
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import bindparam, text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.services.candidate_scoring.policy import Market
+from app.services.candidate_scoring.ranking import Observation
+
+_DIRECTION = {"positive": Decimal(1), "neutral": Decimal(0), "negative": Decimal(-1)}
+
+_CONSENSUS = """
+    SELECT s.symbol, s.fetched_at, s.created_at, v.value_text
+    FROM public.fnguide_snapshots s
+    JOIN public.fnguide_values v ON v.snapshot_id = s.id
+    WHERE s.symbol IN :symbols AND s.page = 'Consensus' AND s.status = 'parsed'
+      AND s.fetched_at < :cutoff AND s.created_at < :cutoff AND s.fetched_at >= :floor
+      AND v.section = 'consensus' AND v.item_name = '목표주가'
+      AND v.column_key = 'VAL1' AND v.item_qualifier = '' AND v.value_text IS NOT NULL
+    ORDER BY s.symbol, s.observed_date DESC, s.id DESC
+"""
+_EVENTS = """
+    SELECT symbol, event_date, category, source, published_at, provider_created_at,
+           coalesce(first_received_at, created_at) AS observed_at, updated_at, raw_payload_json->>'impact_hint' AS direction
+    FROM public.market_events
+    WHERE symbol IN :symbols AND market = :market AND created_at < :cutoff
+      AND (first_received_at < :cutoff OR (
+          first_received_at IS NULL AND category = 'earnings'
+          AND source IN ('finnhub', 'wisefn')
+      ))
+      AND updated_at < :cutoff AND (revised_at IS NULL OR revised_at < :cutoff)
+      AND (
+          (category = 'earnings' AND status IN ('scheduled', 'tentative')
+           AND event_date >= :as_of_day)
+          OR (category <> 'earnings' AND source IN ('dart', 'naver_disclosure'))
+      )
+      AND event_date BETWEEN :start_day AND :end_day
+    ORDER BY event_date, observed_at DESC, id DESC
+"""
+_NEWS = """
+    SELECT DISTINCT ON (l.symbol) l.symbol, n.published_at, n.feed_source,
+           lower(a.sentiment::text) AS direction,
+           greatest(n.first_received_at, l.first_seen_at AT TIME ZONE 'UTC',
+                    a.created_at AT TIME ZONE 'UTC', a.updated_at AT TIME ZONE 'UTC',
+                    l.updated_at AT TIME ZONE 'UTC') AS observed_at
+    FROM public.symbol_news_relevance l
+    JOIN public.news_articles n ON n.id = l.article_id
+    JOIN public.news_analysis_results a ON a.article_id = n.id
+    WHERE l.symbol IN :symbols AND l.market = :market
+      AND l.status = 'confirmed' AND l.first_seen_at < :naive_cutoff AND l.updated_at < :naive_cutoff
+      AND n.first_received_at < :cutoff AND n.published_at BETWEEN :floor AND :cutoff
+      AND n.revised_at IS NULL
+      AND a.created_at < :naive_cutoff AND (a.updated_at IS NULL OR a.updated_at < :naive_cutoff)
+    ORDER BY l.symbol, n.published_at DESC, a.created_at DESC, a.id DESC
+"""
+
+_PENDING_NEWS = """
+    SELECT l.symbol,
+           CASE WHEN bool_or(l.updated_at >= :naive_cutoff
+                             OR l.judged_at >= :naive_cutoff)
+                THEN NULL
+                ELSE count(*) FILTER (WHERE l.status = 'pending')
+           END AS pending_news
+    FROM public.symbol_news_relevance l
+    JOIN public.news_articles n ON n.id = l.article_id
+    WHERE l.symbol IN :symbols AND l.market = :market
+      AND l.first_seen_at < :naive_cutoff
+      AND n.first_received_at < :cutoff AND n.published_at >= :floor
+      AND n.published_at < :cutoff
+    GROUP BY l.symbol
+"""
+
+
+async def _fetch(db: AsyncSession, query: str, params: dict[str, Any]) -> list[Any]:
+    statement = text(query).bindparams(bindparam("symbols", expanding=True))
+    return list((await db.execute(statement, params)).mappings().all())
+
+
+async def add_non_price(
+    db: AsyncSession,
+    market: Market,
+    cutoff: datetime,
+    values: dict[str, dict[str, Observation]],
+) -> dict[str, int | None]:
+    local_zone = ZoneInfo("America/New_York" if market == "us" else "Asia/Seoul")
+    day = cutoff.astimezone(local_zone).date()
+    common = {"symbols": sorted(values), "market": market, "cutoff": cutoff}
+    if market == "kr":
+        recent = await _fetch(
+            db, _CONSENSUS, {**common, "floor": cutoff - timedelta(days=30)}
+        )
+        latest = {}
+        for row in recent:
+            symbol = row["symbol"]
+            current = latest.setdefault(symbol, row)
+            if current is row or "consensus_revision" in values[symbol]:
+                continue
+            before = Decimal(row["value_text"])
+            after = Decimal(current["value_text"])
+            if before.is_finite() and after.is_finite() and before > 0 and after > 0:
+                values[symbol]["consensus_revision"] = Observation(
+                    after / before - 1,
+                    current["fetched_at"],
+                    max(
+                        row["fetched_at"],
+                        row["created_at"],
+                        current["fetched_at"],
+                        current["created_at"],
+                    ),
+                    "fnguide:target_price",
+                )
+
+    if market in ("kr", "us"):
+        events = await _fetch(
+            db,
+            _EVENTS,
+            {
+                **common,
+                "start_day": day - timedelta(days=7),
+                "as_of_day": day,
+                "end_day": day + timedelta(days=30),
+            },
+        )
+        for row in events:
+            observed = max(row["observed_at"], row["updated_at"])
+            event_at = row["published_at"] or row["provider_created_at"]
+            if event_at is None and row["category"] == "earnings":
+                event_at = observed
+            if event_at is None or event_at >= cutoff:
+                continue
+            distance = (row["event_date"] - day).days
+            symbol_values = values[row["symbol"]]
+            if row["category"] == "earnings" and distance >= 0:
+                symbol_values.setdefault(
+                    "earnings_distance",
+                    Observation(Decimal(distance), event_at, observed, row["source"]),
+                )
+            elif row["direction"] in _DIRECTION and distance <= 0:
+                previous = symbol_values.get("disclosure_direction")
+                if previous is None or previous.event_at < event_at:
+                    symbol_values["disclosure_direction"] = Observation(
+                        _DIRECTION[row["direction"]], event_at, observed, row["source"]
+                    )
+
+    news_cutoff = cutoff.astimezone(UTC).replace(tzinfo=None)
+    news_market = "crypto" if market in ("upbit", "binance") else market
+    news_params = {
+        **common,
+        "market": news_market,
+        "naive_cutoff": news_cutoff,
+        "floor": cutoff - timedelta(days=7),
+    }
+    for row in await _fetch(db, _NEWS, news_params):
+        if row["direction"] in _DIRECTION:
+            values[row["symbol"]]["news_direction"] = Observation(
+                _DIRECTION[row["direction"]],
+                row["published_at"],
+                row["observed_at"],
+                row["feed_source"],
+            )
+    return {
+        row["symbol"]: row["pending_news"]
+        for row in await _fetch(db, _PENDING_NEWS, news_params)
+    }
