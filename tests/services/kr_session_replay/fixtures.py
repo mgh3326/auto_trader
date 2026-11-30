@@ -20,9 +20,11 @@ from app.services.kr_session_replay.model import (
     OfficialClose,
 )
 from app.services.kr_session_replay.segments import KST, at_kst
+from app.services.level_plans.rules import Plan
 
 DAY = date(2026, 11, 30)
 DECISION = at_kst(DAY, time(16, 30))
+END = at_kst(DAY, time(20, 0))
 D = Decimal
 
 
@@ -190,3 +192,36 @@ OFFICIAL_000660 = OfficialClose(
         DAY + timedelta(days=1), time(8, 30), tzinfo=KST
     ),
 )
+
+
+def plan(
+    *,
+    limit: int = 1_230_000,
+    qty: int = 2,
+    target: int = 1_250_000,
+    stop: int = 1_220_000,
+) -> Plan:
+    return Plan(
+        market="kr_nxt",
+        symbol="000660",
+        state="active",
+        reason_code=None,
+        rationale_codes=("test",),
+        quote_currency="KRW",
+        buy_limit_price=D(limit),
+        buy_max_price=D(limit + 10_000),
+        quantity=D(qty),
+        notional=D(limit * qty),
+        sell_target_price=D(target),
+        stop_price=D(stop),
+        invalidation_price=D(stop - 5_000),
+        valid_until=END,
+        budget=D(1_500_000),
+        budget_source="default",
+        data_cutoff=DECISION,
+        last_bar_at=DECISION,
+        mock_only=True,
+        atr=D(10_000),
+        support_price=D(1_225_000),
+        resistance_price=D(1_250_000),
+    )

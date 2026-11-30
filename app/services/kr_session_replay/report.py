@@ -14,6 +14,11 @@ from app.services.kr_session_replay.evaluator import (
     evaluate,
     replay_plan,
 )
+from app.services.kr_session_replay.fill_check import (
+    UNDETERMINABLE,
+    book_at,
+    book_json,
+)
 from app.services.kr_session_replay.model import (
     NTX,
     DailyBar,
@@ -32,7 +37,7 @@ from app.services.kr_session_replay.segments import (
     summarize,
 )
 
-SCHEMA = "kr-session-replay/v1"
+SCHEMA = "kr-session-replay/v2"
 
 RULES = {
     "plan": "level-plan-v1 (hk 7464 build_plan), market kr_nxt, expiry = 20:00 KST of the replayed day",
@@ -41,11 +46,25 @@ RULES = {
         "(ingested_at <= decision); today's KRX regular bar rebuilt from minute rows "
         "first received by the decision time after 15:31 KST, superseded by the official daily bar after receipt"
     ),
-    "buy_fill": "next stored NXT ask at or below the limit, one snapshot's displayed size",
-    "exit_fill": (
-        "next stored NXT bid at or above the target, or any bid once the best bid "
-        "is at or below the stop; else the last stored bids before 20:00 (expiry)"
+    "books": (
+        "recorded NXT books (fillwire kis_book_tape, KIS H0NXASP0); a book is in "
+        "effect from its receipt to the next book; the book standing when the order "
+        "goes live is the last one received from 15:40 KST up to then; no book is "
+        "known across a reconnect marker, before the first book without a standing "
+        "one, or after the tape's last row"
     ),
+    "buy_fill": (
+        "fillable: a book with best ask <= limit and ask sizes at prices <= limit "
+        "covering the quantity; not_fillable: books cover the whole window and none "
+        "did (closest book recorded); undeterminable: no book in the window, any "
+        "unknown interval in it, or the session still open"
+    ),
+    "exit_fill": (
+        "target: a book whose bids >= target cover the quantity; stop: best bid <= "
+        "stop sells into the displayed bids; else the bids of the book standing at "
+        "20:00 (expiry); any unknown interval before the exit is undeterminable"
+    ),
+    "decision_inputs": "books received after the decision time are used only for the fill check",
     "bar_touch": "a bar reaching a price is evidence only (bar_touch_not_fill), never a fill",
     "costs": {
         "commission_rate_per_side": dec(COMMISSION_RATE),
@@ -92,7 +111,7 @@ def build_report(
     for symbol in symbols:
         bars = list(minutes.get(symbol, ()))
         tape = tapes.get(symbol) or QuoteTape(
-            status="none", reason="no_stored_nxt_book"
+            status="none", reason="book_tape_not_read"
         )
         session = reconstruct(bars, day, official.get(symbol))
         after = bars_between(bars, day, NTX, AFTER_START, AFTER_END)
@@ -110,7 +129,7 @@ def build_report(
         if not trading_day:
             stop_reason = ("unsupported_session", "not_a_trading_day")
         elif eligible is None:
-            stop_reason = ("unknown", "nxt_eligibility_unknown")
+            stop_reason = (UNDETERMINABLE, "nxt_eligibility_unknown")
         if stop_reason is not None:
             entry["data_readiness"] = {
                 "trading_day": trading_day,
@@ -139,8 +158,13 @@ def build_report(
                 "status": tape.status,
                 "reason": tape.reason,
                 "quotes": len(tape.quotes),
+                "resyncs": len(tape.resyncs),
+                "covered_until": iso_kst(tape.covered_until),
                 "evidence": tape.evidence,
             },
+            # The last NXT book received at or before the decision: what was
+            # visible when deciding. Later books only enter the fill check.
+            "nxt_book_at_decision": book_json(book_at(tape, decision_at, day)),
             "session_closed": report["session_closed"],
         }
         entry["plan"] = evaluate(

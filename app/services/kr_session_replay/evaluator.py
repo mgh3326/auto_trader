@@ -10,11 +10,12 @@ then, applying the hk 6757 auction revision only when it was stored by then.
 The plan is ``level-plan-v1`` (hk 7464 ``build_plan``, market ``kr_nxt``)
 with its expiry set to the end of the NXT after-market of the replayed day.
 
-Fills: a buy fills only against the next stored ask at or below its limit and
-an exit only against the next stored bid, each limited to the displayed size
-of that one snapshot. A bar that touched a price is reported as
-``bar_touch_not_fill`` evidence and never as a fill. Without a stored quote
-tape every fill is ``unknown`` with the tape's reason.
+Fills come only from recorded NXT books (hk 7639, ``fill_check``): the buy
+limit is ``fillable`` on a book whose asks at or below the limit cover the
+quantity, ``not_fillable`` when books cover the whole window and none did,
+and ``undeterminable`` otherwise (no tape, no book in the window, a reconnect
+gap, the tape ending early, or the session still open). A bar that touched a
+price is reported as ``bar_touch_not_fill`` evidence and never as a fill.
 """
 
 from __future__ import annotations
@@ -26,17 +27,27 @@ from decimal import ROUND_CEILING, Decimal
 from typing import Any
 
 from app.services.kr_decision_close import decision_close
+from app.services.kr_session_replay.fill_check import (
+    FILLABLE,
+    NOT_FILLABLE,
+    UNDETERMINABLE,
+    Fill,
+    FillCheck,
+    limit_check,
+    make_fill,
+    take,
+    timeline,
+)
 from app.services.kr_session_replay.model import (
     NTX,
-    BookLevel,
     DailyBar,
     MinuteBar,
     OfficialClose,
-    Quote,
     QuoteTape,
 )
 from app.services.kr_session_replay.segments import (
     AFTER_START,
+    CLOSING_WINDOW_START,
     KST,
     at_kst,
     dec,
@@ -54,19 +65,15 @@ SELL_TAX_RATE = Decimal("0.0020")
 OUTCOMES = (
     "unsupported_session",
     "no_signal",
-    "unknown",
-    "unfilled",
+    UNDETERMINABLE,
+    NOT_FILLABLE,
     "partial",
     "executable",
 )
 
-
-@dataclass(frozen=True, slots=True)
-class Fill:
-    at: datetime
-    price: Decimal  # volume-weighted over the levels taken
-    quantity: Decimal
-    levels: tuple[BookLevel, ...]
+#: NXT runs a continuous after-market from 15:40 KST; a book recorded from
+#: then on can be the book standing when the order goes live.
+NXT_AFTER_BOOK_FROM = CLOSING_WINDOW_START
 
 
 @dataclass(frozen=True, slots=True)
@@ -185,98 +192,99 @@ def replay_plan(
     )
 
 
-def _take(
-    levels: Sequence[BookLevel], wanted: Decimal, acceptable
-) -> tuple[Decimal, Decimal, tuple[BookLevel, ...]]:
-    """Walk displayed levels that pass ``acceptable``; return (qty, notional, taken)."""
-    remaining = wanted
-    notional = Decimal(0)
-    taken: list[BookLevel] = []
-    for level in levels:
-        if remaining <= 0 or not acceptable(level.price):
-            break
-        if level.quantity <= 0:
-            continue
-        size = min(remaining, level.quantity)
-        taken.append(BookLevel(price=level.price, quantity=size))
-        notional += size * level.price
-        remaining -= size
-    return wanted - remaining, notional, tuple(taken)
+@dataclass(frozen=True, slots=True)
+class ExitResult:
+    status: str  # filled | partial | undeterminable
+    reason: str | None
+    kind: str | None  # target | stop | expiry
+    fill: Fill | None = None
+    book_received_at: datetime | None = None
 
 
-def _fill(at: datetime, quantity: Decimal, notional: Decimal, taken) -> Fill:
-    return Fill(at=at, price=notional / quantity, quantity=quantity, levels=taken)
-
-
-def _window(tape: QuoteTape, after: datetime, before: datetime) -> list[Quote]:
-    return sorted(
-        (
-            quote
-            for quote in tape.quotes
-            if quote.venue == NTX and after < quote.received_at < before
-        ),
-        key=lambda quote: quote.received_at,
+def _sell_into_bids(quote, quantity: Decimal, at: datetime) -> Fill | None:
+    levels = sorted(
+        (level for level in quote.bids if level.quantity > 0),
+        key=lambda level: level.price,
+        reverse=True,
     )
+    filled, notional, taken = take(levels, quantity, lambda price: True)
+    return make_fill(at, filled, notional, taken) if filled > 0 else None
 
 
-def buy_fill(
+def _exit_result(
+    kind: str, fill: Fill | None, quantity: Decimal, received_at
+) -> ExitResult:
+    if fill is None:
+        return ExitResult(UNDETERMINABLE, "no_bid_for_exit", kind)
+    if fill.quantity < quantity:
+        return ExitResult(
+            "partial", "displayed_bid_size_short", kind, fill, received_at
+        )
+    return ExitResult("filled", None, kind, fill, received_at)
+
+
+def exit_check(
     tape: QuoteTape,
-    *,
-    limit: Decimal,
-    quantity: Decimal,
-    after: datetime,
-    before: datetime,
-) -> Fill | None:
-    """Next stored ask at or below ``limit``; one snapshot's displayed size."""
-    for quote in _window(tape, after, before):
-        if not quote.asks or quote.asks[0].price > limit:
-            continue
-        filled, notional, taken = _take(quote.asks, quantity, lambda p: p <= limit)
-        if filled > 0:
-            return _fill(quote.received_at, filled, notional, taken)
-    return None
-
-
-def exit_fill(
-    tape: QuoteTape,
+    entry: FillCheck,
     *,
     target: Decimal,
     stop: Decimal,
-    quantity: Decimal,
-    after: datetime,
     before: datetime,
-    session_complete: bool = True,
-) -> tuple[str, Fill | None]:
-    """Next stored bid that meets the target (limit) or breaks the stop.
+    standing_from: datetime,
+    session_complete: bool,
+) -> ExitResult:
+    """Exit of a filled entry from recorded NXT books.
 
-    Without either, the position is sold at the session's last stored bids
-    (``expiry``) — but only once the session is complete; before that the
-    exit is ``open``. Returns ``(kind, fill)``; ``fill`` is ``None`` when no
-    stored bid exists for the chosen exit.
+    Target is a sell limit (the full quantity at or above the target in one
+    book); the stop triggers once the best bid is at or below it and sells
+    into the displayed bids. With neither by the close the position is sold
+    into the last book's bids (``expiry``). Any unknown interval before the
+    exit makes it ``undeterminable``: a trigger could have happened unseen.
     """
-    quotes = _window(tape, after, before)
-    for quote in quotes:
-        if not quote.bids:
+    if entry.fill is None:
+        raise ValueError("exit_check_requires_a_fill")
+    if entry.unobserved_before_fill:
+        return ExitResult(UNDETERMINABLE, "entry_time_unproven", None)
+    quantity = entry.fill.quantity
+    after = entry.fill.at
+    line = timeline(tape, after=after, before=before, standing_from=standing_from)
+    last = None
+    for event in line.events:
+        gap = line.first_unknown(after, event.at)
+        if gap is not None:
+            return ExitResult(UNDETERMINABLE, gap.reason, None)
+        bids = sorted(
+            (level for level in event.quote.bids if level.quantity > 0),
+            key=lambda level: level.price,
+            reverse=True,
+        )
+        last = event
+        if not bids:
             continue
-        best = quote.bids[0].price
-        if best >= target:
-            filled, notional, taken = _take(quote.bids, quantity, lambda p: p >= target)
-            if filled > 0:
-                return "target", _fill(quote.received_at, filled, notional, taken)
-            continue
-        if best <= stop:
-            filled, notional, taken = _take(quote.bids, quantity, lambda p: True)
-            if filled > 0:
-                return "stop", _fill(quote.received_at, filled, notional, taken)
+        within = sum(
+            (level.quantity for level in bids if level.price >= target), Decimal(0)
+        )
+        if within >= quantity:
+            filled, notional, taken = take(bids, quantity, lambda p: p >= target)
+            return ExitResult(
+                "filled",
+                None,
+                "target",
+                make_fill(event.at, filled, notional, taken),
+                event.quote.received_at,
+            )
+        if bids[0].price <= stop:
+            fill = _sell_into_bids(event.quote, quantity, event.at)
+            return _exit_result("stop", fill, quantity, event.quote.received_at)
     if not session_complete:
-        return "open", None
-    last = next((quote for quote in reversed(quotes) if quote.bids), None)
+        return ExitResult(UNDETERMINABLE, "session_not_closed", None)
+    gap = line.first_unknown(after, before)
+    if gap is not None:
+        return ExitResult(UNDETERMINABLE, gap.reason, None)
     if last is None:
-        return "expiry", None
-    filled, notional, taken = _take(last.bids, quantity, lambda p: True)
-    if filled <= 0:
-        return "expiry", None
-    return "expiry", _fill(last.received_at, filled, notional, taken)
+        return ExitResult(UNDETERMINABLE, "no_bid_for_exit", "expiry")
+    fill = _sell_into_bids(last.quote, quantity, last.at)
+    return _exit_result("expiry", fill, quantity, last.quote.received_at)
 
 
 def _fill_json(fill: Fill | None) -> dict[str, Any] | None:
@@ -325,11 +333,11 @@ def evaluate(
     bar-touch evidence live in the NXT after-market window only, from the
     later of the decision and 16:00 KST to ``session_end``. ``observed_until``
     is when the replay ran: before ``session_end`` the window is still open, so
-    nothing is ``unfilled`` and no expiry exit is taken yet.
+    nothing is ``not_fillable`` and no expiry exit is taken yet.
     """
-    window_start = max(
-        decision_at, at_kst(session_end.astimezone(KST).date(), AFTER_START)
-    )
+    session_day = session_end.astimezone(KST).date()
+    window_start = max(decision_at, at_kst(session_day, AFTER_START))
+    standing_from = at_kst(session_day, NXT_AFTER_BOOK_FROM)
     session_complete = observed_until is None or observed_until >= session_end
     signal = {
         "state": plan.state,
@@ -408,63 +416,64 @@ def evaluate(
         ),
     }
 
-    def no_entry(status: str, reason: str, exit_reason: str) -> dict[str, Any]:
+    entry = limit_check(
+        tape,
+        side="buy",
+        limit=limit,
+        quantity=quantity,
+        after=window_start,
+        before=session_end,
+        standing_from=standing_from,
+        session_complete=session_complete,
+    )
+    entry_json = {
+        "status": entry.status,
+        "reason": entry.reason,
+        "fill": _fill_json(entry.fill),
+        **{
+            key: value
+            for key, value in entry.to_json("buy").items()
+            if key not in ("check", "reason")
+        },
+        "evidence": _touch_json(entry_touch, limit),
+    }
+    if entry.status != FILLABLE:
+        exit_reason = (
+            "not_entered" if entry.status == NOT_FILLABLE else "entry_undeterminable"
+        )
         return {
             "signal": signal,
             "would_be_order": order,
-            "entry": {
-                "status": status,
-                "reason": reason,
-                "fill": None,
-                "evidence": _touch_json(entry_touch, limit),
-            },
+            "entry": entry_json,
             "exit": {
                 "status": "not_reached",
                 "reason": exit_reason,
                 "kind": None,
                 "fill": None,
+                "book_received_at": None,
                 "evidence": exit_touches,
             },
             "pnl": {"net": None, "reason": exit_reason},
-            "outcome": status,
-            "outcome_reason": reason,
+            "outcome": entry.status,
+            "outcome_reason": entry.reason,
         }
-
-    if tape.status != "available":
-        return no_entry("unknown", tape.reason or "no_stored_quote", "entry_unknown")
-    if not _window(tape, window_start, session_end):
-        return no_entry("unknown", "no_nxt_quote_in_window", "entry_unknown")
-    entry = buy_fill(
-        tape, limit=limit, quantity=quantity, after=window_start, before=session_end
-    )
-    if entry is None:
-        if not session_complete:
-            return no_entry("unknown", "session_not_closed", "entry_unknown")
-        return no_entry("unfilled", "no_stored_ask_at_or_below_limit", "not_entered")
-    entry_status = "filled" if entry.quantity == quantity else "partial"
-    kind, sold = exit_fill(
+    sold = exit_check(
         tape,
+        entry,
         target=target,
         stop=stop,
-        quantity=entry.quantity,
-        after=entry.at,
         before=session_end,
+        standing_from=standing_from,
         session_complete=session_complete,
     )
-    if kind == "open":
-        exit_status, exit_reason = "unknown", "session_not_closed"
-    elif sold is None:
-        exit_status, exit_reason = "unknown", "no_stored_bid_for_exit"
-    elif sold.quantity < entry.quantity:
-        exit_status, exit_reason = "partial", "displayed_bid_size_short"
-    else:
-        exit_status, exit_reason = "filled", None
+    bought_fill = entry.fill
+    assert bought_fill is not None
     pnl: dict[str, Any]
-    if sold is None or sold.quantity != entry.quantity:
+    if sold.status != "filled" or sold.fill is None:
         pnl = {"net": None, "reason": "exit_not_fully_proven"}
     else:
-        bought = entry.price * entry.quantity
-        received = sold.price * sold.quantity
+        bought = bought_fill.price * bought_fill.quantity
+        received = sold.fill.price * sold.fill.quantity
         buy_cost = leg_cost(bought, "buy")
         sell_cost = leg_cost(received, "sell")
         gross = received - bought
@@ -475,29 +484,22 @@ def evaluate(
             "net": dec(gross - buy_cost - sell_cost),
             "reason": None,
         }
-    if entry_status == "filled" and exit_status == "filled":
+    if sold.status == "filled":
         outcome, outcome_reason = "executable", None
-    elif exit_status == "unknown":
-        outcome, outcome_reason = "unknown", exit_reason
+    elif sold.status == UNDETERMINABLE:
+        outcome, outcome_reason = UNDETERMINABLE, sold.reason
     else:
-        outcome = "partial"
-        outcome_reason = (
-            "displayed_ask_size_short" if entry_status == "partial" else exit_reason
-        )
+        outcome, outcome_reason = "partial", sold.reason
     return {
         "signal": signal,
         "would_be_order": order,
-        "entry": {
-            "status": entry_status,
-            "reason": None if entry_status == "filled" else "displayed_ask_size_short",
-            "fill": _fill_json(entry),
-            "evidence": _touch_json(entry_touch, limit),
-        },
+        "entry": entry_json,
         "exit": {
-            "status": exit_status,
-            "reason": exit_reason,
-            "kind": kind,
-            "fill": _fill_json(sold),
+            "status": sold.status,
+            "reason": sold.reason,
+            "kind": sold.kind,
+            "fill": _fill_json(sold.fill),
+            "book_received_at": iso_kst(sold.book_received_at),
             "evidence": exit_touches,
         },
         "pnl": pnl,
@@ -511,11 +513,10 @@ __all__ = [
     "OUTCOMES",
     "SELL_TAX_RATE",
     "DecisionInputs",
-    "Fill",
-    "buy_fill",
+    "ExitResult",
     "decision_inputs",
     "evaluate",
-    "exit_fill",
+    "exit_check",
     "leg_cost",
     "replay_plan",
 ]
