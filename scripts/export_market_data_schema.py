@@ -16,7 +16,9 @@ from app.models.crypto_candles import CryptoCandle1d, CryptoCandle1m
 ROOT = Path(__file__).resolve().parents[1]
 SNAPSHOT = ROOT / "contracts/market-data/v1/tables.json"
 WRITER_REVISION = "20261130_hk7488_mdata_writer"
-REVIEWED_HEAD = WRITER_REVISION
+AUCTION_REVISION = "20261130_hk7543_auction_obs"
+AUCTION_TABLE = "research.kr_auction_observations"
+REVIEWED_HEAD = AUCTION_REVISION
 
 # These migrations contain the raw SQL definitions and column changes. Crypto
 # uses its final ORM shape after the original daily-table rewrite.
@@ -32,6 +34,7 @@ DDL_REVISIONS = (
     "20261125_hk6322_us_toss_venue",
     "20261126_hk6757_auction",
     "20261129_hk7095_daily_rcpt",
+    AUCTION_REVISION,
 )
 
 CREATE = re.compile(
@@ -120,9 +123,8 @@ def build_snapshot():
     # New migrations touching chart DDL must be brought into this projection.
     # Limit inspection to post-baseline revisions, so data-only changes in
     # historical migrations do not become snapshot inputs.
-    known_names = "|".join(
-        re.escape(name.split(".")[1]) for name in writer.CHART_TABLES
-    )
+    market_data_tables = (*writer.CHART_TABLES, AUCTION_TABLE)
+    known_names = "|".join(re.escape(name.split(".")[1]) for name in market_data_tables)
     chart_name = rf"(?:public\.|research\.)?(?:{known_names}|\w+_candles_\w+)\b"
     structural_ddl = re.compile(
         rf"(?:CREATE|ALTER|DROP)\s+TABLE\s+(?:IF (?:NOT )?EXISTS\s+)?{chart_name}"
@@ -136,7 +138,7 @@ def build_snapshot():
     tables = {}
     for revision in DDL_REVISIONS:
         sql = offline_sql(revisions.get_revision(revision).module)
-        apply_ddl(tables, sql, writer.CHART_TABLES)
+        apply_ddl(tables, sql, market_data_tables)
 
     for model in (CryptoCandle1m, CryptoCandle1d):
         table = model.__table__
@@ -172,9 +174,9 @@ def build_snapshot():
             "keys": sorted(keys, key=lambda key: (key["kind"], key["columns"])),
         }
 
-    if set(tables) != set(writer.CHART_TABLES):
+    if set(tables) != set(market_data_tables):
         raise ValueError(
-            f"Chart ACL/schema mismatch: {set(tables) ^ set(writer.CHART_TABLES)}"
+            f"Market-data schema mismatch: {set(tables) ^ set(market_data_tables)}"
         )
     return tables
 
