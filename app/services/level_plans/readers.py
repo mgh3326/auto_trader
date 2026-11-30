@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
@@ -28,9 +27,7 @@ from app.services.level_plans.rules import (
 from app.services.level_plans.vocabulary import (
     CRYPTO_EXPIRY_DAYS,
     CRYPTO_MARKETS,
-    DEFAULT_BUDGET,
     EQUITY_EXPIRY_SESSIONS,
-    EQUITY_MARKETS,
     WATCHLIST_MARKET,
 )
 
@@ -46,14 +43,6 @@ _FLOW_SESSIONS = 5
 
 class CalendarUnavailable(Exception):
     """The calendar cannot confirm the session or the sessions after it."""
-
-
-@dataclass(frozen=True, slots=True)
-class MarketContext:
-    market: str
-    session_date: date
-    cutoff: datetime
-    watchlist_state: str  # present | absent
 
 
 def local_date(market: str, moment: datetime) -> date:
@@ -631,11 +620,3 @@ async def exchange_rate(now: datetime) -> tuple[Decimal, str, datetime] | None:
     if rate is None or not rate.is_finite() or rate <= 0:
         return None
     return rate, str(quote.source), now
-
-
-def default_budget(market: str) -> Decimal:
-    return DEFAULT_BUDGET[market]
-
-
-def is_equity(market: str) -> bool:
-    return market in EQUITY_MARKETS

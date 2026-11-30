@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
@@ -29,7 +30,11 @@ from app.services.level_plans.rules import (
     WatchlistBound,
     build_plan,
 )
-from app.services.level_plans.vocabulary import QUOTE_CURRENCY, RULES_VERSION
+from app.services.level_plans.vocabulary import (
+    QUOTE_CURRENCY,
+    RULES_VERSION,
+    SYMBOL_PATTERN,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -128,7 +133,7 @@ async def build_market(
     configured = tuple(configured_symbols) or (
         BINANCE_UNIVERSE if market == "binance" else ()
     )
-    symbols = await readers.candidates_for(
+    candidates = await readers.candidates_for(
         db,
         market,
         limit=top_n,
@@ -137,6 +142,11 @@ async def build_market(
         watchlist=watchlist,
         configured=configured,
     )
+    # A candidate whose symbol cannot be stored is skipped and counted, so one
+    # malformed screener row never fails the whole market batch.
+    symbols = [s for s in candidates if re.fullmatch(SYMBOL_PATTERN[market], s)]
+    if len(symbols) != len(candidates):
+        warnings.append("invalid_symbols_skipped")
     return await _assemble(
         db,
         market=market,

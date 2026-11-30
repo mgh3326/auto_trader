@@ -137,6 +137,19 @@ async def test_unlisted_candidate_is_marked_mock_only(
     assert "mock_unlisted_candidate" in plan.rationale_codes
 
 
+async def test_a_malformed_candidate_symbol_is_skipped_not_fatal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def candidates_for(db, market: str, **kwargs):
+        return ["005930", "bad-symbol"]
+
+    _patch(monkeypatch, candidates_for=candidates_for)
+    batch = await producer.build_market(None, "kr", top_n=20, now=NOW)
+
+    assert [plan.symbol for plan in batch.plans] == ["005930"]
+    assert "invalid_symbols_skipped" in batch.warnings
+
+
 async def test_us_watchlist_budget_is_converted_with_the_stored_rate(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
