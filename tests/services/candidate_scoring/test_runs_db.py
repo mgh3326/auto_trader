@@ -38,7 +38,15 @@ async def test_run_round_trip_and_append_only(db_session):
     candidates = [
         Candidate(
             symbol,
-            {"momentum": Observation(Decimal(value), observed, observed, "fixture")},
+            {
+                name: Observation(Decimal(value), observed, observed, "fixture")
+                for name in (
+                    "momentum",
+                    "turnover",
+                    "earnings_distance",
+                    "news_direction",
+                )
+            },
         )
         for symbol, value in (("A", 1), ("B", 2))
     ]
@@ -220,4 +228,78 @@ async def test_news_relevance_coverage_is_unknown_after_later_judgment(db_sessio
             link.symbol: None
         }
         assert values == {link.symbol: {}}
+        await db_session.rollback()
+
+
+async def test_binance_discovery_uses_closed_pre_cutoff_usdt_usdm_bars(db_session):
+    from app.models.crypto_candles import CryptoCandle1d
+    from app.models.crypto_instruments import CryptoInstrument
+    from app.services.candidate_scoring.inputs import symbols_at
+
+    cutoff = datetime(2026, 11, 30, 6, tzinfo=UTC)
+    known = cutoff - timedelta(hours=1)
+    async with db_session.begin():
+        for symbol, product, quote, observed, age in (
+            ("SCORINGKNOWNUSDT", "usdm_futures", "USDT", known, 14),
+            ("SCORINGFUTUREUSDT", "usdm_futures", "USDT", cutoff, 14),
+            ("SCORINGSPOTUSDT", "spot", "USDT", known, 14),
+            ("SCORINGOTHERUSDC", "usdm_futures", "USDC", known, 14),
+        ):
+            instrument = CryptoInstrument(
+                venue="binance",
+                product=product,
+                venue_symbol=symbol,
+                base_asset="SCORING",
+                quote_asset=quote,
+                created_at=known,
+                updated_at=known,
+            )
+            db_session.add(instrument)
+            await db_session.flush()
+            db_session.add(
+                CryptoCandle1d(
+                    instrument_id=instrument.id,
+                    time=cutoff.replace(hour=0) - timedelta(days=age),
+                    open=100,
+                    high=100,
+                    low=100,
+                    close=100,
+                    base_volume=10,
+                    quote_volume=1000,
+                    is_closed=True,
+                    source="fixture",
+                    ingested_at=observed,
+                    first_received_at=observed,
+                )
+            )
+        await db_session.flush()
+        sides, coverage = await symbols_at(db_session, "binance", cutoff)
+        assert sides == {"buy": {"SCORINGKNOWNUSDT"}, "sell": set()}
+        assert coverage == {"holdings": "snapshot_unavailable"}
+        await db_session.rollback()
+
+
+async def test_us_asset_exclusion_ignores_master_written_at_cutoff(db_session):
+    from app.models.us_symbol_universe import USSymbolUniverse
+    from app.services.candidate_scoring.inputs import _asset_exclusions
+
+    cutoff = datetime(2026, 11, 30, tzinfo=UTC)
+    known = cutoff - timedelta(hours=1)
+    async with db_session.begin():
+        for symbol, updated in (("SCOREKNOWN", known), ("SCORELATE", cutoff)):
+            db_session.add(
+                USSymbolUniverse(
+                    symbol=symbol,
+                    exchange="NYSE",
+                    security_type="ETF",
+                    leverage_factor=-1,
+                    created_at=known,
+                    updated_at=updated,
+                    toss_master_updated_at=updated,
+                )
+            )
+        await db_session.flush()
+        assert await _asset_exclusions(
+            db_session, "us", {"SCOREKNOWN", "SCORELATE"}, cutoff
+        ) == {"SCOREKNOWN": "leveraged_or_inverse_etf"}
         await db_session.rollback()

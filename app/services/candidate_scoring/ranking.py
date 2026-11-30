@@ -10,6 +10,7 @@ from typing import Literal
 from app.core.percentile import midrank_percentiles
 
 Side = Literal["buy", "sell"]
+AssetExclusionReason = Literal["leveraged_or_inverse_etf", "stablecoin"]
 
 
 @dataclass(frozen=True)
@@ -52,6 +53,7 @@ class Candidate:
     factors: Mapping[str, Observation]
     exclusion: Observation | None = None
     pending_news: int | None = 0
+    asset_exclusion: AssetExclusionReason | None = None
 
 
 @dataclass(frozen=True)
@@ -70,12 +72,18 @@ class CandidateResult:
     rank: int | None
     market_risk: Observation | None
     pending_news: int | None
+    asset_exclusion: AssetExclusionReason | None = None
+    readiness: Fraction | None = None
+    score_unavailable_reason: str | None = None
 
 
 def rank_candidates(
     candidates: Sequence[Candidate],
     cutoff: datetime,
     rules: Mapping[str, FactorRule],
+    *,
+    applicable: set[str] | None = None,
+    minimum_readiness: Decimal = Decimal(0),
 ) -> list[CandidateResult]:
     """Rank one market and side. Store exact scores and explicit missing reasons."""
     if cutoff.utcoffset() is None:
@@ -90,6 +98,13 @@ def rank_candidates(
         and candidate.exclusion.unavailable_reason(cutoff) is None
     }
     exclusions = {symbol: risk for symbol, risk in known_risk.items() if risk.value > 0}
+    exclusions_by_asset = {
+        candidate.symbol: candidate.asset_exclusion
+        for candidate in candidates
+        if candidate.asset_exclusion is not None
+    }
+    excluded = exclusions.keys() | exclusions_by_asset.keys()
+    applicable = set(rules) if applicable is None else applicable
     factors: dict[str, dict[str, FactorResult]] = {c.symbol: {} for c in candidates}
     for name, rule in rules.items():
         eligible = {}
@@ -107,10 +122,10 @@ def rank_candidates(
                 factors[symbol][name] = FactorResult(
                     observation,
                     reason="excluded"
-                    if symbol in exclusions
+                    if symbol in excluded
                     else "insufficient_coverage",
                 )
-                if symbol not in exclusions:
+                if symbol not in excluded:
                     eligible[symbol] = Fraction(observation.value) * rule.direction
         for symbol, percentile in midrank_percentiles(eligible).items():
             factors[symbol][name] = FactorResult(
@@ -118,7 +133,27 @@ def rank_candidates(
             )
 
     scores: dict[str, Fraction] = {}
-    for symbol, breakdown in factors.items():
+    readiness: dict[str, Fraction] = {}
+    unavailable: dict[str, str] = {}
+    for candidate in candidates:
+        symbol = candidate.symbol
+        breakdown = factors[symbol]
+        if candidate.pending_news is not None:
+            total = len(applicable) + candidate.pending_news
+            if total:
+                present = sum(
+                    breakdown[name].observation is not None for name in applicable
+                )
+                readiness[symbol] = Fraction(present, total)
+        if symbol in excluded:
+            unavailable[symbol] = "excluded"
+            continue
+        if minimum_readiness and symbol not in readiness:
+            unavailable[symbol] = "readiness_unknown"
+            continue
+        if readiness.get(symbol, Fraction(0)) < minimum_readiness:
+            unavailable[symbol] = "below_minimum_readiness"
+            continue
         weighted = Fraction(0)
         weight_sum = Fraction(0)
         for name, result in breakdown.items():
@@ -128,6 +163,8 @@ def rank_candidates(
                 weight_sum += weight
         if weight_sum:
             scores[symbol] = weighted / weight_sum
+        else:
+            unavailable[symbol] = "no_comparable_factors"
 
     order = sorted(scores, key=lambda symbol: (-scores[symbol], symbol))
     ranks: dict[str, int] = {}
@@ -150,6 +187,9 @@ def rank_candidates(
             ranks.get(symbol),
             known_risk.get(symbol),
             pending_news[symbol],
+            exclusions_by_asset.get(symbol),
+            readiness.get(symbol),
+            unavailable.get(symbol),
         )
         for symbol in order + sorted(factors.keys() - scores.keys())
     ]

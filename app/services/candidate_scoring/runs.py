@@ -1,7 +1,7 @@
 """Immutable snapshots of candidate scoring inputs and results."""
 
 from collections.abc import Mapping, Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 from fractions import Fraction
 from typing import Any
 from uuid import UUID, uuid4
@@ -59,19 +59,22 @@ def run_context(market: Market, cutoff: datetime) -> dict[str, str]:
     return {"venue": venue, "session": session}
 
 
-def _candidate(
-    row: CandidateResult, side: Side, applicable: set[str]
-) -> dict[str, Any]:
-    present = sum(row.factors[name].observation is not None for name in applicable)
-    total = None if row.pending_news is None else len(applicable) + row.pending_news
+def _candidate(row: CandidateResult, side: Side) -> dict[str, Any]:
     return {
         "symbol": row.symbol,
         "rank": row.rank,
         "buy_strength": _score(row.score) if side == "buy" else None,
         "reduce_basis": _score(row.score) if side == "sell" else None,
-        "data_readiness": present / total if total else None,
+        "reduce_basis_unknown_reason": row.score_unavailable_reason
+        if side == "sell"
+        else None,
+        "score_unavailable_reason": row.score_unavailable_reason,
+        "data_readiness": float(row.readiness) if row.readiness is not None else None,
         "pending_news": row.pending_news,
         "exclusion": _observation(row.exclusion),
+        "exclusion_reason": "market_risk"
+        if row.exclusion is not None
+        else row.asset_exclusion,
         "market_risk": _observation(row.market_risk),
         "market_risk_state": (
             "excluded"
@@ -96,6 +99,7 @@ def build_payload(
     cutoff: datetime,
     market: Market,
     policy: Policy,
+    coverage: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     inapplicable = {
         "kr": set(),
@@ -113,10 +117,25 @@ def build_payload(
             "earnings_distance",
         },
     }[market]
+    holdings = {}
+    if coverage is not None:
+        holdings["holdings_snapshot_state"] = coverage.get(
+            "holdings", "snapshot_unavailable"
+        )
+        oldest = coverage.get("holdings_oldest_observed_at")
+        holdings["holdings_oldest_observed_at"] = oldest
+        holdings["holdings_snapshot_stale"] = (
+            None
+            if oldest is None
+            else cutoff - datetime.fromisoformat(oldest)
+            > timedelta(days=policy.holdings_stale_after_days)
+        )
     return {
         "policy_version": policy.version,
         "cost_bps": str(policy.cost_bps[market]),
         "horizons": list(policy.horizons[market]),
+        "minimum_rank_readiness": str(policy.minimum_rank_readiness),
+        "holdings_stale_after_days": policy.holdings_stale_after_days,
         "rules": {
             side: {
                 name: {"direction": rule.direction, "weight": str(rule.weight)}
@@ -126,8 +145,14 @@ def build_payload(
         },
         **{
             side: [
-                _candidate(row, side, rules.keys() - inapplicable)
-                for row in rank_candidates(universe[side], cutoff, rules)
+                {**_candidate(row, side), **(holdings if side == "sell" else {})}
+                for row in rank_candidates(
+                    universe[side],
+                    cutoff,
+                    rules,
+                    applicable=rules.keys() - inapplicable,
+                    minimum_readiness=policy.minimum_rank_readiness,
+                )
             ]
             for side, rules in policy.factors.items()
         },
@@ -152,7 +177,7 @@ async def append_run(
             **run_context(market, cutoff),
             "cutoff_at": cutoff,
             "payload": {
-                **build_payload(universe, cutoff, market, policy),
+                **build_payload(universe, cutoff, market, policy, coverage),
                 "coverage": dict(coverage),
             },
         },
