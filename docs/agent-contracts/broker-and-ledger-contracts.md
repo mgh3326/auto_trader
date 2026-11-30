@@ -293,6 +293,46 @@ leg를 새 심볼로 보내고(echo 검증 포함) 저널 `meta.symbol_change`�
 - **CLI**: `scripts/binance_futures_demo_smoke.py` (default-disabled, 5 modes)
 - **런북**: `docs/runbooks/binance-futures-demo-smoke.md`
 
+### Binance USD-M demo live-pair shadow (hk 7516)
+
+운영자 목표(2026-11-30): 라이브 결과를 데모로 얼마나 할인해야 하는지 측정한다. 패키지
+`app/services/brokers/binance/usdm_demo_live_pair/`와 수동 CLI
+`scripts/binance_usdm_demo_live_pair.py`(`preview|run|status|report`)만 있다. 스케줄 등록은
+없고 `deploy/dagu/at-binance-usdm-demo-live-pair/`는 일일 읽기 전용 리포트의 미등록 사본이다.
+
+- **게이트**: `BINANCE_DEMO_LIVE_PAIR_ENABLED`가 정확히 `"true"`여야 모든 모드가 동작한다(기본 off,
+  DB·네트워크 전에 거부). `run`은 추가로 `--confirm`이 필요하다. 데모 전송은 기존
+  `BINANCE_FUTURES_DEMO_ENABLED`와 데모 자격증명을 그대로 쓴다(`demo-fapi.binance.com`만).
+- **라이브 계정 불변**: P4 저널(`review.binance_usdm_pilot_events`)은 SELECT만 한다. 라이브 계정에
+  주문·취소를 보내지 않는다. 라이브 소득 읽기는 P4 readiness 클라이언트의 `/fapi/v1/income` 하나다
+  (`live_income.py`, 정적 테스트가 주문 경로 부재를 고정한다).
+- **무엇을 미러링하나**: 종료 증거가 있는 P4 라이브 행동(진입 또는 청산)마다 같은 방향·같은 수량의
+  IOC 지정가 데모 주문 한 건. 가격 규칙은 P4와 같다(BUY는 데모 ask×1.002 내림, SELL은 데모 bid×0.998
+  올림, 틱 단위). 라이브가 주문을 보내기 전에 거부된 claim(`reason` 있음)과 아직 종료되지 않은 claim은
+  미러링하지 않는다. 진입은 라이브 수량 그대로, 명목 63 USDT 초과는 거부한다. 청산은 reduce-only이며
+  데모 보유를 넘지 않는다. 데모에 보유가 없거나 방향이 다르면 열지 않는다.
+- **클레임 규율**: 데모 행의 `client_order_id`는 P4 claim key에서 결정적으로 만든다
+  (`pl`+sha256 30자). 행은 `BinanceDemoLedgerService`의 `reserve_root_planned`(진입) 또는
+  `record_planned`(청산)로 POST 전에 커밋한다. 기존 행은 재전송하지 않고 `get_order`로만 정산한다.
+  메타데이터 `source="hk7516-demo-live-pair"`, `pair_of=<P4 claim key>`, 자격증명 지문을 쓴다.
+- **거부(전송 0건)**: 데모 계정이 격리·1x가 아니거나, 기대 포지션과 다르거나(TREND 포지션 포함),
+  같은 심볼에 미체결 주문이 있거나, 같은 종목에 열린 루트가 있으면(공유 원장의 instrument 규칙)
+  `unresolved`로 그 심볼의 뒤 행동을 멈춘다. 데모 호가가 5초보다 오래됐거나 교차하면 거부한다.
+  공유 루트 상한(4)은 원장의 기존 카운트를 그대로 쓴다. 그 카운트에는 TREND·스모크 루트도 포함된다.
+- **한계(열린 결정)**: 이 태그는 기존 공유 루트 카운트에 포함된다. 따라서 열린 페어 루트가 TREND
+  루트 상한에 계산된다. 태그를 상한에서 빼는 것은 공유 캡 의미를 바꾸는 일이라 이 PR은 하지 않았다.
+- **보고**: `report --date YYYY-MM-DD [--out PATH]`는 UTC 날짜의 행마다 라이브·데모 체결가, 수량,
+  슬리피지(bp, 결정 호가 대비, 비용 양수), 수수료, 실현손익, 펀딩을 낸다. 집계는 평균·중앙값이며
+  양쪽이 모두 알려진 쌍만 센다. 알 수 없는 값은 `null`이며 0으로 채우지 않는다. 데모 소득은
+  사용자 체결의 `commission`·`realizedPnl`과 `FUNDING_FEE` 구간 합이다. 라이브 소득은 체결 시각 ±2초의
+  `COMMISSION`·`REALIZED_PNL`(주문 id 없음, 근거 `time_window_2s`)과 진입~마지막 청산 구간의
+  `FUNDING_FEE`다. 라이브 소득 구간이 1000행에 닿으면 `unavailable`이다.
+- **P4 저널 읽기 실패**: 손상된 결과 증거(주문 id 형식 오류 등)는 실패로 닫는다. 엔벨로프(`reference`,
+  `limit_price`)가 없는 오래된 claim은 미러링하지 않고 `skipped_claim_keys`로 따로 나열한다.
+- **테스트**: `tests/services/brokers/binance/usdm_demo_live_pair/`(순수 계획, 저널 투영, 보고 수학, 게이트,
+  CLI 거부, 가짜 클라이언트의 POST 전 클레임 순서와 재실행 무전송, 정적 경계). DB 왕복 테스트는 없으며
+  로컬 검증 범위 밖이다(CI 몫).
+
 ### Binance USD-M Demo DOGEUSDT round trip (hk 7405)
 
 운영자 결정 `decision/2026-11-29/at-hk7405-demo-scope`와 설계 세션의 exact-tag 제외 확인.

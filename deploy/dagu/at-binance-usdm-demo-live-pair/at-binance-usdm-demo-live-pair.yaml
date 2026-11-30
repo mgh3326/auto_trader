@@ -1,0 +1,14 @@
+# Unregistered copy only; this repository does not install or schedule it.
+# Daily read-only report of the USD-M demo shadow of the live pilot (hk 7516).
+# Placement (run --confirm) is manual only and is never scheduled.
+description: "Binance USD-M demo shadow of the live pilot: daily read-only report"
+schedule:
+  - "CRON_TZ=UTC 20 0 * * *"
+max_active_runs: 1
+hist_retention_days: 30
+worker_selector:
+  host: pi
+steps:
+  - name: report
+    command: install -d -o 10001 -g 10001 -m 0700 /root/at-run/records/binance_usdm_demo_live_pair && docker run --rm --init --network host --mount type=bind,source=/root/at-run/records/binance_usdm_demo_live_pair,target=/app/tmp --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.binance_usdm_demo_live_pair report --date "$(date -u -d yesterday +%F)" --out /app/tmp/report-"$(date -u -d yesterday +%F)".json
+    timeout_sec: 120
