@@ -54,6 +54,12 @@ ALLOWED = {
     # point-in-time turnover, closed candle factors and replayable research
     # returns. This path only reads candles and their revisions.
     "app/services/candidate_scoring/inputs.py",
+    # hk 7584: the Binance USD-M daily collector stores closed demo klines as
+    # crypto_candles_1d rows. It writes only through
+    # DailyCandlesRepository.upsert_crypto_rows_by_instrument_id and runs no SQL
+    # on the candle table itself; it is manual (no schedule). The module
+    # docstring names the table, which is why it is listed here.
+    "app/services/candidate_scoring/usdm_daily.py",
 }
 
 

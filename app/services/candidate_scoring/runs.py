@@ -59,6 +59,74 @@ def run_context(market: Market, cutoff: datetime) -> dict[str, str]:
     return {"venue": venue, "session": session}
 
 
+def _exclusion_details(row: CandidateResult) -> list[dict[str, str]]:
+    """Every exclusion that applies to one row, each with its own reason.
+
+    ``exclusion_reason`` keeps the first applicable reason for existing
+    readers. Here a market-risk row carries the Upbit state it was excluded
+    for (for example ``upbit:warning``) and an asset exclusion is listed too.
+    """
+    details: list[dict[str, str]] = []
+    if row.exclusion is not None:
+        details.append({"reason": "market_risk", "detail": row.exclusion.source})
+    if row.asset_exclusion is not None:
+        details.append(
+            {"reason": row.asset_exclusion, "detail": "asset_classification"}
+        )
+    return details
+
+
+def _empty_universe_reason(
+    market: Market, side: Side, coverage: Mapping[str, str] | None
+) -> str:
+    if side == "buy":
+        return (
+            "no_stored_usdm_daily_bars"
+            if market == "binance"
+            else "no_candidate_source_rows"
+        )
+    holdings = (coverage or {}).get("holdings", "snapshot_unavailable")
+    if holdings == "snapshot_unavailable":
+        return "holdings_snapshot_unavailable_and_no_watchlist"
+    return "no_sell_candidates"
+
+
+def _board_status(
+    market: Market,
+    side: Side,
+    candidates: Sequence[Candidate],
+    rows: Sequence[CandidateResult],
+    coverage: Mapping[str, str] | None,
+) -> dict[str, Any]:
+    """Explicit board state. An empty board is ``no_data`` with a reason."""
+    ranked = sum(row.rank is not None for row in rows)
+    if ranked:
+        return {
+            "state": "ranked",
+            "reason": None,
+            "candidates": len(candidates),
+            "ranked": ranked,
+        }
+    if not candidates:
+        return {
+            "state": "no_data",
+            "reason": _empty_universe_reason(market, side, coverage),
+            "candidates": 0,
+            "ranked": 0,
+        }
+    unavailable: dict[str, int] = {}
+    for row in rows:
+        key = row.score_unavailable_reason or "unranked"
+        unavailable[key] = unavailable.get(key, 0) + 1
+    return {
+        "state": "no_data",
+        "reason": "no_ranked_candidates",
+        "candidates": len(candidates),
+        "ranked": 0,
+        "unavailable_reasons": dict(sorted(unavailable.items())),
+    }
+
+
 def _candidate(row: CandidateResult, side: Side) -> dict[str, Any]:
     return {
         "symbol": row.symbol,
@@ -75,6 +143,7 @@ def _candidate(row: CandidateResult, side: Side) -> dict[str, Any]:
         "exclusion_reason": "market_risk"
         if row.exclusion is not None
         else row.asset_exclusion,
+        "exclusion_details": _exclusion_details(row),
         "market_risk": _observation(row.market_risk),
         "market_risk_state": (
             "excluded"
@@ -132,6 +201,19 @@ def build_payload(
             else cutoff - datetime.fromisoformat(oldest)
             > timedelta(days=policy.holdings_stale_after_days)
         )
+    ranked = {
+        side: rank_candidates(
+            universe[side],
+            cutoff,
+            rules,
+            applicable=rules.keys() - inapplicable,
+            minimum_readiness=policy.minimum_rank_readiness,
+            required_factors=policy.required_buy_factors[market]
+            if side == "buy"
+            else (),
+        )
+        for side, rules in policy.factors.items()
+    }
     return {
         "policy_version": policy.version,
         "cost_bps": str(policy.cost_bps[market]),
@@ -146,21 +228,16 @@ def build_payload(
             }
             for side, rules in policy.factors.items()
         },
+        "board_status": {
+            side: _board_status(market, side, universe[side], rows, coverage)
+            for side, rows in ranked.items()
+        },
         **{
             side: [
                 {**_candidate(row, side), **(holdings if side == "sell" else {})}
-                for row in rank_candidates(
-                    universe[side],
-                    cutoff,
-                    rules,
-                    applicable=rules.keys() - inapplicable,
-                    minimum_readiness=policy.minimum_rank_readiness,
-                    required_factors=policy.required_buy_factors[market]
-                    if side == "buy"
-                    else (),
-                )
+                for row in rows
             ]
-            for side, rules in policy.factors.items()
+            for side, rows in ranked.items()
         },
     }
 
