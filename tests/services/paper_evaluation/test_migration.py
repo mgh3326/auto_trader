@@ -465,6 +465,14 @@ async def test_real_postgresql_upgrade_downgrade_upgrade_single_head() -> None:
             await connection.execute(
                 text("DROP TABLE review.mandate_approval_requests")
             )
+            # hk 7456 shadow tables are newer than the stamped boundary.
+            # Drop their FK chain before the sleeve table.
+            for table in (
+                "kis_us_day_shadow_children",
+                "kis_us_day_shadow_intents",
+                "kis_us_day_shadow_mandates",
+            ):
+                await connection.execute(text(f"DROP TABLE review.{table}"))
             # ROB-1470 sleeves are later too: the tag column (its FK goes with
             # it) before the tables it references.
             await connection.execute(
