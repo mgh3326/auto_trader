@@ -57,3 +57,18 @@ documented chart cap as a source constant:
   waits. This retry path still only reads the shared token cache, never issues
   OAuth, and stops fail-closed on five consecutive failures. The staging
   `latest_summary.json` is atomically refreshed while the collector runs.
+
+## Offline review and reader (hk 7261)
+
+`docs/research/7261-toss-phase2-staging-review.md` is the read-only review of the
+staged corpus. Verdict: approved for research with exclusions. The main exclusion
+is that `volume`/`value` are not share volume for many symbol-days before
+2022-11-23 (use from 2022-11-23 onward, or gate each symbol-day on an independent
+daily volume).
+
+`contract.py` is the single definition of the frozen page/row contract (the
+loader imports its constants and delegates `_validate_batch`). `read.py` is the
+offline reader: it validates every page, derives `bar_start_utc = time_utc −
+1 minute`, sorts by bar start, and supports `padding="drop"|"keep"|"only"`,
+single-session reads, and metadata-cursor page pruning. It never opens a
+database, a socket or a broker module.
