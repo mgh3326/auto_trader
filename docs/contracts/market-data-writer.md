@@ -1,0 +1,148 @@
+# Fillwire market-data writer
+
+Auto Trader owns PostgreSQL DDL. Fillwire vendors
+[`tables.json`](../../contracts/market-data/v1/tables.json) for schema compatibility
+checks. Regenerate it from the repo root with
+`uv run python -m scripts.export_market_data_schema`. The snapshot is keyed by
+schema-qualified table name and records PostgreSQL column types, nullability,
+and primary, unique and foreign keys.
+
+## Connection and permissions
+
+Use a dedicated login that inherits only `at_marketdata_writer`, with credentials
+provisioned in Infisical outside this repository. The migration creates the
+NOLOGIN group when the migration identity has role creation privileges. In a
+split production deployment, a database administrator must create the NOLOGIN
+group before Alembic runs as `at_migration_owner`. Downgrade revokes the migration's
+grants and keeps the group for externally managed memberships.
+
+The group has SELECT and INSERT on the chart tables listed below, USAGE on their
+schemas and on the three daily revision ID sequences, and SELECT on
+`public.crypto_instruments` plus the KR, US and Upbit
+`public.*_symbol_universe` tables. Continuous aggregates, including the existing
+hourly charts, are database-derived and have no writer grants. Order, approval,
+account, journal and execution-ledger objects are outside the role. Provision
+the login with no other application memberships or inherited write grants.
+
+## Stored tables and conflict targets
+
+| Table | Conflict target |
+| --- | --- |
+| `public.crypto_candles_1m`, `public.crypto_candles_1d` | `(instrument_id, time)` |
+| `public.kr_candles_1m`, `public.kr_candles_1d` | `(time, symbol, venue)` |
+| `public.us_candles_1m`, `public.us_candles_1d` | `(time, symbol, exchange)` |
+| `research.kr_candles_1m`, `research.us_candles_1m`, `research.kr_auction_minute_revisions` | `(time_utc, symbol, venue)` |
+| `research.kr_futures_candles_1m`, `research.kr_candles_1m_toss` | `(time_utc, symbol)` |
+| `public.{kr,us,crypto}_candles_1d_revisions` | Generated `id` only. See daily revisions below. |
+
+Insert base bars with `ON CONFLICT (<target>) DO NOTHING` under the listed
+key. A retry, provider overlap or historical catch-up preserves the first
+committed row and its receipt metadata. Keep provenance and venue identity per
+bar. Keep prices, sizes and values as exact decimals. Preserve NULL where a
+provider supplies no optional value, and leave missing or unproven intervals
+unfilled. Resolve US symbols in DB dot notation (for example, `BRK.B`). Use the
+US universe for listing exchange and the KR universe for NXT eligibility.
+Resolve crypto through `crypto_instruments` using `(venue, product, venue_symbol)`.
+For Upbit spot, these are `upbit`, `spot` and an exchange symbol such as
+`KRW-BTC`. Report and skip unresolvable identity. The legacy public KR/US minute
+tables have no source or receipt columns. Active KR/US minute collection targets
+the research tables.
+
+## Minute bars
+
+Persist timezone-aware, minute-aligned UTC bar starts. The Toss combined
+historical corpus has its own bar-end convention below. For research equities
+and futures, require bar start + 60 seconds + 10 seconds at or before the
+collector request start. For incoming bars with receipt time, follow the HTTP
+ingest check against the earlier of receipt time and writer time. Reject minute
+starts before 2000-01-01 UTC and receipts that predate the start or are more than
+five seconds ahead of the writer clock. The Upbit REST writer uses a two-second
+margin, so bar start + 62 seconds must be at or before request start. Persist
+only closed crypto bars with `is_closed = true`. Leave no-trade minutes absent.
+
+Research `retrieved_at` records first receipt, including on retries. Crypto
+`source_event_at` records first response-page receipt for Upbit REST, and
+`ingested_at` records database write time. The exchange's last trade
+timestamp is distinct from both. Crypto minutes have no batch ID. The current
+Upbit REST source tag is `upbit_rest_1m`.
+
+Use the source vocabularies from the research table checks. KR uses
+`KIWOOM|KIS|TOSS|UNKNOWN`, US uses `KIS|TOSS|YAHOO|UNKNOWN`, and KR futures
+uses `KIS|UNKNOWN`. KIS KR cumulative value cannot stand in for an unproven
+per-minute value. The integrated Toss US feed stores NULL for value. Futures
+has no value or open interest column. Resolve the KIS futures contract from the
+master and keep the canonical product and YYMM (for example, `MF200.2612`)
+together with its resolved roll state.
+
+Compute labels from bar start via the rules in
+[`session_segment_of`](../../app/services/research_candles/session_segment.py).
+The following windows include the start and exclude the end.
+
+- **KR** uses the KST date and a verified XKRX trading session. KRX uses
+  09:00–15:30 `KRX_REGULAR` and 16:00–20:00 `KRX_AFTER`. The DB venue spelling
+  for NXT is `NTX`. Its windows are 08:00–08:50 `NXT_PRE`, 09:00–15:20
+  `NXT_OVERLAP`, and 16:00–20:00 `NXT_POST`. Other or unproven windows are
+  `UNKNOWN`.
+- **US** uses ET with a 20:00 rollover to the next date. For `NASD|NYSE|AMEX`,
+  use 04:00 to XNYS open for `US_PRE`, XNYS open to close for
+  `US_REGULAR`, and close to 20:00 for `US_POST`, honoring holidays, early
+  closes and DST. An authoritative Toss dayMarket window takes precedence
+  as `US_DAY`. `TOSS_INTEGRATED` uses the Toss calendar windows exclusively.
+  KIS DAY exchange codes `BAY|BAQ|BAA` map to `KIS_DAY` with `US_DAY` only
+  inside a verified dayMarket window. Use `UNKNOWN` where a label cannot
+  be established and never infer a listing venue for either overnight feed.
+- **KR futures** uses 08:45–15:45 KST `FUT_DAY` on the trading date or
+  18:00–06:00 `FUT_NIGHT` when the night starts on an XKRX trading date.
+  The night session belongs to the next XKRX trading day within ten calendar
+  days. Otherwise use `UNKNOWN` and NULL session date.
+- **Toss KR combined corpus** stays in `research.kr_candles_1m_toss` with
+  `source = 'TOSS'`. This historical product uses the provider's bar-end
+  timestamp as `time_utc`, one minute later than bar start. Match its
+  mature-session cutoff (20:10 KST) and labels on that timestamp. 08:00 to before
+  09:00 is `NXT_PRE`, 09:00 through 15:30 is `KRX_REGULAR`, and after 15:30
+  through 20:00 is `NXT_POST`. These are time labels. Preserve provider
+  padding via `is_padding`, keep unproven `pre_nxt` NULL, and use
+  `CLOSE_X_VOLUME_SYNTHETIC` for the corpus value semantics.
+
+Use one provenance batch ID per run. Existing conventions are
+`session-minutes-{market}-{UTCcompact}-{8hex}`,
+`minutes-ingest-{market}-{UTCcompact}-{8hex}`,
+`futures-minutes-{UTCcompact}-{8hex}`, and `t1086-candles-1m:{run_id}`.
+`UTCcompact` has format `YYYYMMDDTHHMMSSZ`. Producer IDs use 1–100 characters
+from `[A-Za-z0-9._:-]`. Include `backfill` for historical backfills and preserve
+the `promote-` prefix for promotions. Research readers withhold first-receipt
+claims for those batches.
+
+## Revisions and daily bars
+
+The KIS KRX auction writer keeps the original minute and at most one alternate
+row in `research.kr_auction_minute_revisions`. An eligible correction has
+positive volume, KIS J/KRX provenance, and a matching same-day base row
+received before the request, excluding promotion and backfill bases. For a
+request starting at 09:05–09:30 KST, eligible bar starts are 08:59–09:00
+inclusive. For a request starting at 15:35–16:00, eligible starts are
+15:19–15:30 inclusive. Request windows exclude the end. Persist the first
+revision receipt as `revised_at` and use the normal conflict rule.
+
+Store one daily bar per market date and partition using the Python daily
+writer's time key. KR sync admits prior KST dates, after the 20:00 KST
+settlement window. US requires a proven XNYS regular close, including early
+closes. The crypto daily repository settles at the following UTC midnight.
+Set `is_closed = true` for settled crypto bars. Use the established lowercase
+daily source tags, including `kis`, `toss` (KR), `toss_fallback` and
+`yahoo_fallback` (US), `upbit` (crypto), `kiwoom_live` (KR), and `alpaca_iex`
+(US). Stamp `first_received_at` once on the first insert. The Python daily
+repository stamps it and `ingested_at` from the same database statement time.
+Leave historical NULL first receipts intact.
+
+The existing Python daily revision transaction appends the prior and new
+values, then updates the matching base row atomically. The revision's
+`observed_at` equals the base row's new `ingested_at`.
+`kind = 'confirmation'` requires equal values and a request after settlement
+for a base last written before settlement. The Python batch convention is
+`daily-upsert-{uuidhex}`. The generated revision ID is a surrogate and a
+replayed INSERT with a new ID can duplicate a revision. Until there is a
+separately defined append-only daily revision protocol, Fillwire inserts
+settled daily bases and leaves daily revision publication to
+`DailyCandlesRepository`. Do not write detached revisions or attempt to
+update a base bar with this role.
