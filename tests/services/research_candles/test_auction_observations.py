@@ -61,6 +61,19 @@ def test_migration_shape_and_mutation_guards():
         f"GRANT SELECT, INSERT ON TABLE {AUCTION_TABLE} TO at_marketdata_writer;"
         in upgrade
     )
+    # Only the two venue/feed pairs the contract proves are storable; the
+    # integrated feed's exchange is unverified, so H0UNANC0 is refused.
+    assert (
+        "CHECK ((tr_id = 'H0STANC0' AND venue = 'KRX')\n"
+        "                OR (tr_id = 'H0NXANC0' AND venue = 'NXT'))" in upgrade
+    )
+    assert "H0UNANC0" not in upgrade
+    # hk 7488's grant replay cannot reach this table, so this revision repeats
+    # the warning the writer contract keys its recovery on.
+    assert (
+        "RAISE WARNING 'Market-data grants skipped: at_marketdata_writer is absent'"
+        in upgrade
+    )
     assert f"LOCK TABLE {AUCTION_TABLE} IN ACCESS EXCLUSIVE MODE" in downgrade
     assert downgrade.index("RAISE EXCEPTION") < downgrade.index(
         f"DROP TABLE {AUCTION_TABLE}"
@@ -70,14 +83,14 @@ def test_migration_shape_and_mutation_guards():
     )
 
 
-def observation(received_at, phase, *, venue="KRX", provider_time=None):
+def observation(received_at, phase, *, venue="KRX", provider_time=None, tr_id=None):
     return {
         "symbol": "005385",
         "session_date": DAY,
         "phase": phase,
         "venue": venue,
         "source": "KIS",
-        "tr_id": "H0STANC0" if venue == "KRX" else "H0NXANC0",
+        "tr_id": tr_id or ("H0STANC0" if venue == "KRX" else "H0NXANC0"),
         "frame_sha256": "a" * 64,
         "provider_time_raw": "152950",
         "provider_time_utc": provider_time,
@@ -134,6 +147,23 @@ async def test_reader_uses_first_receipt_and_excludes_auction_end(
     assert (
         series.last_before_end.field_reasons["expected_qty"] == "unverified_semantics"
     )
+
+
+@pytest.mark.asyncio
+async def test_reader_ignores_krx_venue_rows_from_unproven_feeds():
+    end = datetime(2026, 11, 30, 6, 30, tzinfo=UTC)
+    rows = [
+        observation(end - timedelta(minutes=2), "close_auction"),
+        observation(end - timedelta(seconds=30), "close_auction", tr_id="H0UNANC0"),
+    ]
+    session = AsyncMock()
+    session.execute.return_value = Mock(mappings=lambda: rows)
+
+    series = await read_auction_observations(session, "005385", DAY, "close_auction")
+
+    assert len(series.observations) == len(rows)
+    assert series.last_before_end == series.observations[0]
+    assert series.last_before_end.tr_id == "H0STANC0"
 
 
 @pytest.mark.asyncio

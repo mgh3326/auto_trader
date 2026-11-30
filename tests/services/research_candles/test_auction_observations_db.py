@@ -94,3 +94,36 @@ async def test_auction_migration_replay_guards_and_reader(db_session):
     assert row.batch_id == "first"
     assert row.expected_price == Decimal("12345.67890001")
     assert row.expected_qty is None
+
+    guarded = sa.text(f"""
+        INSERT INTO {AUCTION_TABLE} (
+            symbol, session_date, phase, venue, source, tr_id, frame_sha256,
+            provider_time_raw, first_received_at, batch_id, field_reasons
+        ) VALUES (
+            '005385', DATE '2026-11-30', 'close_auction', :venue, 'KIS', :tr_id,
+            repeat('b', 64), '152951', :received_at, 'check',
+            '{{"provider_time_utc":"absent","expected_price":"absent",
+              "expected_qty":"absent","expected_change_pct":"absent",
+              "best_bid_price":"absent","best_bid_qty":"absent",
+              "best_ask_price":"absent","best_ask_qty":"absent"}}'
+        )
+    """)
+    # The integrated feed's exchange is unverified, so H0UNANC0 is refused until
+    # separate evidence exists; crossed venue/feed pairs are refused too.
+    for venue, tr_id in (
+        ("KRX", "H0UNANC0"),
+        ("NXT", "H0UNANC0"),
+        ("NXT", "H0STANC0"),
+        ("KRX", "H0NXANC0"),
+    ):
+        with pytest.raises(DBAPIError, match="violates check constraint"):
+            async with connection.begin_nested():
+                await connection.execute(
+                    guarded,
+                    {"venue": venue, "tr_id": tr_id, "received_at": first_receipt},
+                )
+    accepted = await connection.execute(
+        guarded,
+        {"venue": "NXT", "tr_id": "H0NXANC0", "received_at": first_receipt},
+    )
+    assert accepted.rowcount == 1

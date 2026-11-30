@@ -45,7 +45,7 @@ class AuctionObservationSeries:
 async def read_auction_observations(
     session: AsyncSession, symbol: str, session_date: date, phase: AuctionPhase
 ) -> AuctionObservationSeries:
-    """Return receipt-ordered observations and the last one visible in the KRX window."""
+    """Return receipt-ordered observations and the last KRX-attributed one in the window."""
     result = await session.execute(
         text("""
             SELECT symbol, session_date, phase, venue, source, tr_id, frame_sha256,
@@ -77,6 +77,9 @@ async def read_auction_observations(
             row
             for row in reversed(observations)
             if row.venue == "KRX"
+            # Only the KRX feed proves KRX attribution; the integrated feed's
+            # exchange is unverified, so `venue` alone cannot qualify a row.
+            and row.tr_id == "H0STANC0"
             and start <= row.first_received_at < end
             and (row.provider_time_utc is None or start <= row.provider_time_utc < end)
         ),

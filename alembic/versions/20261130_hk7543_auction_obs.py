@@ -52,8 +52,7 @@ def upgrade() -> None:
             batch_id text NOT NULL CHECK (batch_id ~ '^[A-Za-z0-9._:-]{{1,100}}$'),
             field_reasons jsonb NOT NULL CHECK (jsonb_typeof(field_reasons) = 'object'),
             PRIMARY KEY (symbol, session_date, phase, venue, tr_id, frame_sha256),
-            CHECK (tr_id = 'H0UNANC0'
-                OR (tr_id = 'H0STANC0' AND venue = 'KRX')
+            CHECK ((tr_id = 'H0STANC0' AND venue = 'KRX')
                 OR (tr_id = 'H0NXANC0' AND venue = 'NXT')),
             CHECK (provider_time_utc IS NULL OR provider_time_raw IS NOT NULL),
             {reason_checks}
@@ -83,9 +82,13 @@ def upgrade() -> None:
                 REVOKE ALL ON TABLE {TABLE} FROM at_app;
                 GRANT SELECT ON TABLE {TABLE} TO at_app;
             END IF;
-            IF EXISTS (
+            -- hk 7488's grant replay cannot reach this table, so the same
+            -- warning repeats here and the writer contract replays this block.
+            IF NOT EXISTS (
                 SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'at_marketdata_writer'
             ) THEN
+                RAISE WARNING 'Market-data grants skipped: at_marketdata_writer is absent';
+            ELSE
                 REVOKE ALL ON TABLE {TABLE} FROM at_marketdata_writer;
                 GRANT SELECT, INSERT ON TABLE {TABLE} TO at_marketdata_writer;
             END IF;

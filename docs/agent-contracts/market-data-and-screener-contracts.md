@@ -2142,8 +2142,9 @@ Binance 실보유를 제공하지 않으며 해당 범위는 `snapshot_unavailab
 
 KIS [공식 WebSocket 고정 샘플](https://github.com/koreainvestment/open-trading-api/blob/f098dc73cd418042d74f3c09c8dc6b80ee50f6a0/examples_user/domestic_stock/domestic_stock_functions_ws.py#L616-L892)의
 `exp_ccnl_krx` (H0STANC0), `exp_ccnl_nxt` (H0NXANC0),
-`exp_ccnl_total` (H0UNANC0) 응답 필드를 기준으로 한다. 아래 이름은
-대문자로 표기했으며 KRX 샘플의 식별자는 소문자다.
+`exp_ccnl_total` (H0UNANC0) 응답 필드를 기준으로 한다. 필드 이름은 세 TR이
+같지만 저장 가능한 것은 검증된 두 쌍(H0STANC0/KRX, H0NXANC0/NXT)뿐이다.
+아래 이름은 대문자로 표기했으며 KRX 샘플의 식별자는 소문자다.
 
 | 저장 필드 | 세 TR의 필드 또는 출처 |
 | --- | --- |
@@ -2155,7 +2156,7 @@ KIS [공식 WebSocket 고정 샘플](https://github.com/koreainvestment/open-tra
 | `expected_change_pct` | `PRDY_CTRT`, 전일 종가 대비 등락률. 해당 TR의 부호 인코딩이 불명확하면 NULL |
 | `best_bid_price`, `best_ask_price` | `BIDP1`, `ASKP1` |
 | `best_bid_qty`, `best_ask_qty` | `BIDP_RSQN1`, `ASKP_RSQN1` |
-| `venue`, `tr_id` | H0STANC0 → KRX, H0NXANC0 → NXT. H0UNANC0의 거래소 판별은 미검증이므로 별도 근거가 생길 때까지 보류 |
+| `venue`, `tr_id` | H0STANC0 → KRX, H0NXANC0 → NXT. H0UNANC0의 거래소 판별은 미검증이므로 별도 근거가 생길 때까지 보류하며, 테이블 CHECK가 그 두 쌍만 허용한다(추측 venue를 영구히 쓸 수 없게 한다) |
 
 숫자는 문자열에서 exact decimal로 읽는다. 값이 빠졌거나 형식·필드 의미가
 검증되지 않으면 해당 열은 NULL, `field_reasons`에 열 이름과 사유를 둔다
@@ -2176,9 +2177,16 @@ phase를 유지한다. `frame_sha256`은 여러 레코드가 묶인 WebSocket �
 
 `read_auction_observations(session, symbol, session_date, phase)`는 최초 수신
 순의 시계열을 반환한다. `last_before_end`는 확인된 XKRX 정규장 개장 전
-30분 또는 마감 전 10분 중 수신된 마지막 KRX 행이다. 시작 시각을 포함하고
+30분 또는 마감 전 10분 중 수신된 마지막 **`tr_id = 'H0STANC0'`인 KRX 행**이다 —
+venue만으로는 자격이 서지 않는다(통합 피드의 거래소는 미검증이다). 시작 시각을 포함하고
 종료 시각을 제외한다. provider UTC가 있으면 같은 창 안에 있어야 한다.
 동일 수신 시각은 provider UTC와 레코드 키 정렬로 결정한다. `other`와 달력 미확인
 날짜에는 시계열만 반환한다. [KRX 정규 동시호가 시간 안내](https://global.krx.co.kr/contents/GLB/06/0604/0604010100/GLB0604010100T3.jsp)
+
+`at_marketdata_writer`가 없으면 마이그레이션은 hk 7488과 같은
+`Market-data grants skipped: at_marketdata_writer is absent` 경고를 낸다. 그
+replay는 hk 7488의 grant 집합에서 이 표를 제외하므로, 복구는
+[docs/contracts/market-data-writer.md](../../contracts/market-data-writer.md)의 절차대로
+이 revision의 grant DO 블록까지 재생해야 한다.
 
 수집기(hk 7544), NXT 시간외 연속 호가, 스케줄과 주문 연결은 별도 범위다.

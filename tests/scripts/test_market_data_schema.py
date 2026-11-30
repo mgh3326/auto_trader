@@ -4,6 +4,7 @@ import pytest
 from alembic.script import ScriptDirectory
 
 from scripts.export_market_data_schema import (
+    AUCTION_REVISION,
     AUCTION_TABLE,
     ROOT,
     SNAPSHOT,
@@ -78,4 +79,20 @@ def test_missing_role_without_bootstrap_privilege_reports_skipped_grants():
     assert (
         "RAISE WARNING 'Market-data grants skipped: at_marketdata_writer is absent'"
         in offline_sql(migration)
+    )
+
+
+def test_auction_revision_grants_writer_and_repeats_the_skip_warning():
+    """hk 7488's grant replay cannot reach the auction table (hk 7543)."""
+    directory = ScriptDirectory(str(ROOT / "alembic"))
+    writer = directory.get_revision(WRITER_REVISION).module
+    assert AUCTION_TABLE not in writer.INSERTABLE_CHART_TABLES
+    upgrade = offline_sql(directory.get_revision(AUCTION_REVISION).module)
+    assert (
+        f"GRANT SELECT, INSERT ON TABLE {AUCTION_TABLE} TO at_marketdata_writer;"
+        in upgrade
+    )
+    assert (
+        "RAISE WARNING 'Market-data grants skipped: at_marketdata_writer is absent'"
+        in upgrade
     )
