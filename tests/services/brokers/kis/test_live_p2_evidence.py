@@ -69,7 +69,10 @@ def test_unique_exact_daily_match_recovers_identity(claim, broker_row):
         ("ord_qty", "2"),
         ("ord_unpr", "70100"),
         ("excg_id_dvsn_Cd", "SOR"),
-        ("ord_tmd", "080111"),
+        # hk 7436: rows at/after the send lower bound stay eligible — only a
+        # row *before* the claim's send can be ruled out by time.
+        ("ord_tmd", "080059"),
+        ("ord_dt", "20261130"),
         ("orgn_odno", "0000000002"),
     ],
 )

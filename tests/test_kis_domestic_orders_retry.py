@@ -244,6 +244,47 @@ async def test_p2_submit_uses_explicit_nxt_without_token_repost(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_p2_throttle_reject_sends_exactly_once(monkeypatch):
+    # hk 7436 consult: an unproven throttle rejection stays pending — the
+    # pilot path never resubmits, even when the generic tracker would label
+    # the outcome NOT_CREATED.
+    from app.services.kis_live_p2_dispatch import (
+        GATE,
+        PilotDispatch,
+        account_reference,
+        pilot_dispatch,
+    )
+
+    instance, parent = _make_domestic_orders()
+    monkeypatch.setenv(GATE, "true")
+    claim = AsyncMock()
+    parent._settings.kis_app_secret = "synthetic"
+    from app.services.brokers.kis.account_no import resolve_kis_account_parts
+
+    ref = account_reference(
+        parent._settings, resolve_kis_account_parts(parent._settings)
+    )
+    throttle = {
+        "rt_cd": "1",
+        "msg_cd": "EGW00201",
+        "msg1": "초당 거래건수를 초과하였습니다.",
+    }
+
+    async def fake_post(*args, **kwargs):
+        await kwargs["pre_send_hook"]()
+        return throttle
+
+    parent._request_with_rate_limit = AsyncMock(side_effect=fake_post)
+    with patch(_NXT_ELIGIBLE_PATH, new=AsyncMock(return_value=True)):
+        with pilot_dispatch(
+            PilotDispatch("005930", "buy", 70000, claim, account_ref=ref), confirm=True
+        ):
+            with pytest.raises(RuntimeError, match="submit rejected or unresolved"):
+                await instance.order_korea_stock("005930", "buy", 1, 70000)
+    parent._request_with_rate_limit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_p2_complete_history_refuses_repeated_continuation_cursor():
     instance, parent = _make_domestic_orders()
     row = {"odno": "0000000001"}

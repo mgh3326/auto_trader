@@ -98,6 +98,68 @@ async def test_confirmed_round_trip_journals_only_broker_evidenced_fills(monkeyp
 
 
 @pytest.mark.asyncio
+async def test_throttle_reject_keeps_the_claim_pending_for_recovery(monkeypatch):
+    # hk 7436: a real unproven rejection (HTTP 200 EGW00201 reaching the
+    # adapter as a tracker NOT_CREATED) sends exactly one POST and leaves
+    # the claimed leg pending — no terminal rejected event.
+    from datetime import timedelta
+
+    monkeypatch.setenv(GATE, "true")
+    monkeypatch.setattr(runner.broker, "configured_account_reference", lambda: "a" * 64)
+    journal = PilotJournal(session_factory=FakeDatabase().session)
+    monkeypatch.setattr(
+        runner.broker, "active_session", AsyncMock(return_value="nxt_premarket")
+    )
+    monkeypatch.setattr(runner.broker, "nxt_eligible", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        runner.broker,
+        "nxt_book",
+        AsyncMock(
+            return_value={
+                "bid": "70000",
+                "ask": "70100",
+                "bid_size": "2",
+                "ask_size": "1",
+                "provider_time": "080101",
+                "provider_date": "20261201",
+            }
+        ),
+    )
+    posts = 0
+
+    async def fake_submit(**kwargs):
+        nonlocal posts
+        posts += 1
+        await kwargs["before_send"]()
+        raise RuntimeError("KIS P2 submit rejected or unresolved")
+
+    monkeypatch.setattr(runner.broker, "submit", fake_submit)
+    monkeypatch.setattr(runner.broker, "daily_orders", AsyncMock(return_value=[]))
+    monkeypatch.setattr(
+        runner.broker, "notify_unresolved", AsyncMock(return_value=True)
+    )
+    now = _NOW
+
+    async def sleep(seconds):
+        nonlocal now
+        now += timedelta(seconds=seconds)
+
+    result = await runner.run_once(
+        journal,
+        session="nxt_pre",
+        symbol="005930",
+        confirm=True,
+        clock=lambda: now,
+        sleep=sleep,
+    )
+    assert result["status"] == "unresolved"
+    assert posts == 1
+    state = await journal.snapshot(now)
+    assert state.pending == ("p2-20261201-nxt_pre-005930-buy",)
+    assert not any(event.kind == "rejected" for event in state.events)
+
+
+@pytest.mark.asyncio
 async def test_recovery_retries_before_cancel_cutoff_after_transient_lookup(
     monkeypatch,
 ):

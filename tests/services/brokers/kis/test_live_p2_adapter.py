@@ -12,10 +12,11 @@ _NOW = datetime(2026, 12, 1, 8, 1, tzinfo=KST)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("http_status", "proven"), [(200, True), (500, False)])
-async def test_adapter_live_buy_passes_journal_guard_and_tracks_outcome(
-    http_status, proven, monkeypatch
-):
+@pytest.mark.parametrize("http_status", [200, 500])
+async def test_adapter_live_buy_propagates_unproven_rejection(http_status, monkeypatch):
+    # hk 7436: a tracker-labelled NOT_CREATED (HTTP <500 provider reject) is
+    # a local inference, not broker proof — the adapter propagates it so the
+    # leg stays pending for positive recovery instead of terminalizing.
     from app.mcp_server.tooling import order_execution, orders_kis_variants
     from app.mcp_server.tooling.order_journal import _validate_buy_journal_requirements
 
@@ -43,20 +44,19 @@ async def test_adapter_live_buy_passes_journal_guard_and_tracks_outcome(
         tracker.mark_dispatched()
         tracker.mark_http_response(http_status)
         tracker.mark_provider_rejected()
-        return {"success": False}
+        raise RuntimeError("KIS P2 submit rejected or unresolved")
 
     monkeypatch.setattr(order_execution, "_place_order_impl", execute)
-    result = await adapter.submit(
-        signal_id="synthetic",
-        symbol="005930",
-        side="buy",
-        account_ref="a" * 64,
-        price=70_000,
-        confirm=True,
-        before_send=AsyncMock(),
-    )
-    assert result["proven_not_created"] is proven
-    assert result["confirmed_accepted"] is False
+    with pytest.raises(RuntimeError, match="submit rejected or unresolved"):
+        await adapter.submit(
+            signal_id="synthetic",
+            symbol="005930",
+            side="buy",
+            account_ref="a" * 64,
+            price=70_000,
+            confirm=True,
+            before_send=AsyncMock(),
+        )
 
 
 @pytest.mark.asyncio

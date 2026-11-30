@@ -65,21 +65,16 @@ async def submit(
         PilotDispatch(symbol, side, price, before_send, account_ref=account_ref),
         confirm=confirm,
     ):
-        try:
-            result = await _place_order_impl(
-                **order,
-                dry_run=False,
-                approval_hash=approval_hash,
-                send_outcome=tracker,
-            )
-        except Exception:
-            if not _proven_not_created(tracker, OrderSendDisposition.NOT_CREATED):
-                raise
-            result = {}
+        # hk 7436: an unproven rejection (including a tracker-labelled
+        # NOT_CREATED throttle reply) propagates — the runner keeps the
+        # claimed leg pending for positive recovery, never terminalizes it.
+        result = await _place_order_impl(
+            **order,
+            dry_run=False,
+            approval_hash=approval_hash,
+            send_outcome=tracker,
+        )
     return (_buy_ceiling(result) or result) | {
-        "proven_not_created": _proven_not_created(
-            tracker, OrderSendDisposition.NOT_CREATED
-        ),
         "confirmed_accepted": tracker.disposition is OrderSendDisposition.ACCEPTED,
     }
 
@@ -97,14 +92,6 @@ def _buy_ceiling(result: dict[str, Any]) -> dict[str, Any] | None:
             "ceiling_reference": error.rsplit(" ", 1)[-1],
         }
     return None
-
-
-def _proven_not_created(tracker: Any, not_created: Any) -> bool:
-    return (
-        tracker.disposition is not_created
-        and tracker.last_http_status is not None
-        and 200 <= tracker.last_http_status < 500
-    )
 
 
 def configured_account_reference() -> str:

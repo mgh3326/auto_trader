@@ -8,8 +8,8 @@ from app.services import kis_live_p2_adapter as broker
 from app.services.kis_live_p2_evidence import (
     BrokerOrderIdentity,
     OrderClaim,
+    lost_ack_candidates,
     read_confirmed_order,
-    resolve_lost_ack,
     session_deadlines,
 )
 from app.services.kis_live_p2_journal import PilotEvent, PilotJournal
@@ -59,11 +59,20 @@ async def recover_leg(
     except Exception:
         return await unresolved("complete_daily_history_unavailable")
     if ack is None:
-        identity = resolve_lost_ack(claim, rows, complete=True)
-        if identity is None or not await broker.owns_pilot_order(
-            claim=claim, identity=identity, repair_branch=True
-        ):
+        # hk 7436: the persisted signal-to-order ledger identity selects
+        # among compatible candidates — a same-day order the claim did not
+        # send has no ledger row for this signal, and an ambiguous or
+        # unenumerable set stays unresolved.
+        owned = [
+            candidate
+            for candidate in lost_ack_candidates(claim, rows, complete=True) or ()
+            if await broker.owns_pilot_order(
+                claim=claim, identity=candidate, repair_branch=True
+            )
+        ]
+        if len(owned) != 1:
             return await unresolved("no_independently_bound_broker_order")
+        identity = owned[0]
         await journal.append(
             signal_id,
             "ack",
