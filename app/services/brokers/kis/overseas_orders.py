@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from app.core.symbol import to_kis_symbol
@@ -690,6 +691,7 @@ class OverseasOrderClient:
         stop_when_no_new_rows: bool = False,
         *,
         allow_partial_on_transient_exhausted: bool = False,
+        first_page_terminal_match: Callable[[list[dict]], dict | None] | None = None,
     ) -> list[dict]:
         """
         해외주식 일별 체결조회 (주문 히스토리)
@@ -720,6 +722,11 @@ class OverseasOrderClient:
                 재시작 예산 소진 시 이 옵션과 무관하게 RuntimeError로 실패한다.
                 reconcile/fill-evidence·정정취소 주문 조회는 부분 목록을 증거로 쓰면
                 주문 부재를 잘못 단정하므로 기본값을 유지한다.
+
+            first_page_terminal_match: P6 single-order evidence only. On a page-two
+                SYDB0050, return just the validated terminal row from page one
+                when the callback can establish it. Otherwise use normal restart
+                behavior. This never returns a partial order history.
 
         Returns:
             체결 주문 목록 (list of dict)
@@ -805,6 +812,13 @@ class OverseasOrderClient:
 
                 if js.get("msg_cd") in constants.RETRYABLE_MSG_CODES:
                     if page > 1 and js.get("msg_cd") == "SYDB0050":
+                        if page == 2 and first_page_terminal_match is not None:
+                            matched = first_page_terminal_match(all_orders)
+                            if matched is not None:
+                                logging.info(
+                                    "P6 terminal order evidence retained after continuation SYDB0050"
+                                )
+                                return [matched]
                         if inquiry_restart_count < constants.RETRYABLE_MAX_ATTEMPTS:
                             inquiry_restart_count += 1
                             logging.warning(

@@ -389,10 +389,11 @@ async def test_p2_submit_uses_explicit_nxt_without_token_repost(monkeypatch):
     parent._request_with_rate_limit = AsyncMock(side_effect=fake_post)
     with patch(_NXT_ELIGIBLE_PATH, new=AsyncMock(return_value=True)):
         with pilot_dispatch(
-            PilotDispatch("005930", "buy", 70000, claim, account_ref=ref), confirm=True
+            PilotDispatch("005930", "buy", 1_500_000, claim, account_ref=ref),
+            confirm=True,
         ):
             with pytest.raises(RuntimeError, match="submit rejected or unresolved"):
-                await instance.order_korea_stock("005930", "buy", 1, 70000)
+                await instance.order_korea_stock("005930", "buy", 1, 1_500_000)
     parent._request_with_rate_limit.assert_awaited_once()
     parent._token_manager.clear_token.assert_not_awaited()
     claim.assert_awaited_once()
@@ -467,11 +468,18 @@ async def test_p2_cancel_uses_bound_original_order_and_does_not_repost(monkeypat
         return _token_error("EGW00123")
 
     parent._request_with_rate_limit = AsyncMock(side_effect=fake_post)
-    dispatch = PilotDispatch("005930", "buy", 70000, claim, "0000000001", "99999", ref)
+    dispatch = PilotDispatch(
+        "005930", "buy", 1_500_000, claim, "0000000001", "99999", ref
+    )
     with pilot_dispatch(dispatch, confirm=True):
         with pytest.raises(RuntimeError, match="cancel rejected or unresolved"):
             await instance.cancel_korea_order(
-                "0000000001", "005930", 1, 70000, "buy", krx_fwdg_ord_orgno="99999"
+                "0000000001",
+                "005930",
+                1,
+                1_500_000,
+                "buy",
+                krx_fwdg_ord_orgno="99999",
             )
     parent._request_with_rate_limit.assert_awaited_once()
     parent._token_manager.clear_token.assert_not_awaited()
