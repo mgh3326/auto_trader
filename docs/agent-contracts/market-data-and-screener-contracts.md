@@ -50,6 +50,7 @@
 - Upbit 원화장 장중 그림자 신호·가상 원장 기록기 (hk 6036)
 - Upbit 관찰 vs 실행 가능 후보 스냅샷 (hk 7356)
 - US 장전 전향 기록 — 가격·가격+이벤트·대조군 신호 (hk 7360)
+- 레벨 플랜 — fillwire 대기 주문 (hk 7464)
 
 ## 기준 원문 계약
 
@@ -2019,3 +2020,68 @@ KR 단축코드만(hk 6970): `validator.KR_SHORT_CODE`와 같은 `[0-9A-Z]{6}`�
 - OAuth 발급과 거부 토큰 무효화는 `BROKER_TOKEN_ISSUANCE_MODE=self`에서만 한다. 다른 모드는 DB증권 전용 Redis 키에서 읽고 토큰이 없으면 종료한다. 야간 수신은 DB 쓰기와 독립적으로 진행하며, 수신 마감 후 큐를 비운다. 연결 조기 종료나 큐 초과 시 이미 기록한 행을 보존하고 실패로 보고한다.
 - 허용 표면은 OAuth 토큰 발급, 주간 현재가 `FOPRICE` (시장구분 `KF`), 야간 시세 구독 `F40/F41`이다. 종목코드는 해당 세션의 DB증권 미니 계약 코드를 지정한다. 야간 미니 WS 접두어 `EK`는 REST 시장구분에서 가져온 [unverified] 값이며, 야간 모의 스트림의 실제 수신은 [unverified]다. 주문·계좌 TR 및 운영 WS 포트는 허용하지 않는다.
 - `research.dbsec_mini_futures_day_quotes`, `research.dbsec_mini_futures_night_events`는 append-only다. PIT 조회에는 UTC `first_received_at`을 사용한다. `FOPRICE`의 공급자 시간은 [unverified]이며 날짜와 시간을 NULL로 저장한다. `F41`에는 호가 시간만 문서화돼 공급자 날짜는 [unverified]로 NULL을 유지한다. `F40`의 공급자 날짜·시간은 원문 달력 성분으로 보존한다. 자정 경계에서 날짜 의미, 시간대, 와이어 날짜·시간 형식은 [unverified]이며 파서는 YYYYMMDD/HHMMSS를 기대한다. 가격과 수량은 공급자 문자열로 보존한다.
+
+## 레벨 플랜 — fillwire 대기 주문 (hk 7464)
+
+운영자 방향(2026-11-30, `decision/2026-11-30/at-all-markets-strategy-stack`): 즉시 주문하지 않고
+매수·매도 가격을 먼저 정해 두고 fillwire 가 시장이 그 가격에 닿을 때 주문한다. 이 생산자는 시장마다
+상위 N(기본 20) 후보의 매수 구간(지정가·상한가), 수량, 매도 목표, 손절, 무효화, 만기를 계산해
+추가 전용으로 저장하고 토큰 게이트 읽기 API 로 노출한다. 🔴 주문·원장·승인 경로가 없고 스케줄러
+등록도 없다(DAG 사본만).
+
+- **시장(닫힌 집합)**: `kr`(KRX 정규), `kr_nxt`(NXT 프리·애프터), `us`(미국 정규),
+  `us_day`(Toss/KIS 데이마켓), `upbit`(Upbit KRW), `binance`(Binance USDT 현물 — 공개 데모 호스트
+  시세만 읽으므로 항상 `mock_only`).
+- **가격 근거**: 완결 일봉(`public.kr_candles_1d`·`public.us_candles_1d`·`public.crypto_candles_1d`)
+  이고 `binance` 만 공개 `demo-api.binance.com/api/v3/klines` 를 읽는다(서명·자격증명·주문 endpoint
+  없음). 봉은 cutoff 에서 닫힘이 증명돼야 하며 마지막 봉이 오래되면(주식 7일·크립토 2일 초과)
+  `watch`(`stale_bars`)다.
+- **규칙 `level-plan-v1`**(순수 `app/services/level_plans/rules.py`): ATR14 = 최근 14 TR 평균,
+  지지 = 종가 아래 최근 스윙 저점(없으면 종가−2×ATR), 저항 = 매수 구간 위 스윙 고점(없으면 최근
+  20봉 고점, 그다음 종가+3×ATR). 매수 지정가 = `min(종가−0.5×ATR, 지지+ATR/4)` 내림, 매수 상한 =
+  종가 내림(추격 금지). 목표 = `max(저항, 종가+ATR)` 올림이며 지정가 대비 최소 2%(크립토 1.5%)
+  이상이어야 한다. 손절 = `min(지지−ATR/2, 지정가−ATR)`, 무효화 = `지지−ATR` 내림이고 손절 폭은
+  주식 8%·크립토 15% 를 넘지 않는다. 수량 = 예산/지정가(주식 정수 주, 크립토 8자리 내림)이며 주식은
+  1주 이상, 크립토는 Upbit 5,000 KRW·Binance 5 USDT 최소 주문 이상이어야 한다. 호가 단위는 KRX 표
+  (`app.mcp_server.tick_size`)·Upbit KRW 표·US 센트·Binance 유효숫자 6자리를 쓴다.
+- **비가격 입력(시점 고정)**: KR 만 쓴다. `investor_flow_snapshots.foreign_net` 최근 5세션 합이
+  음수면 `flow_against` 로 예산 ×0.5, 최근 10일 DART·네이버 공시가 있으면
+  `disclosure_recent_unclassified` 로 예산 ×0.5(방향은 추론하지 않는다). 컨센서스 상승여력 ≥10% 는
+  `consensus_upside` 표지일 뿐 크기·가격을 바꾸지 않는다. 입력 부재는 `None`(unknown)이며 0이 아니다.
+- **워치리스트 경계(hk 7454)**: `public.operator_watchlist_current` 가 있고 그 시장
+  (`kr`·`kr_nxt`→`kr`, `us_day`→`us_day`, `upbit`, `binance`)에 행이 있으면 예산·`allowed_side`·
+  `max_buy_price`·`min_sell_price` 를 지킨다 — 매도 전용이면 `watch`(`watchlist_side_sell_only`),
+  상한이 구간 아래면 `watch`(`watchlist_max_buy_below_zone`), 하한 매도가는 목표를 올린다. KRW 예산은
+  KRW 표시 시장에서 그대로 쓰고 USD/USDT 표시 시장에서는 빌드 시점 USD/KRW 로 환산해 입력에
+  출처·시각을 남기며(`fx_converted_budget`), 환율을 얻지 못하면 `watch`(`fx_unavailable`)다. 뷰가
+  없으면 `watchlist_state="absent"` 로 계속 만들고, 뷰가 있는데 그 종목 행이 없으면 `mock_only=true`
+  다. `us` 는 레지스트리에 시장 이름이 아직 없으므로 항상 `mock_only=true` 다(7454 쪽 결정).
+- **일일 계획 결선(KR)**: `review.daily_plan_*` 의 해당 세션 `PUBLISHED` 버전에서 종목별 마지막 행을
+  읽어 `max_buy_price`·`min_sell_price`·`valid_until` 을 넘지 않고(`daily_plan_bounds_applied`),
+  행동이 `new`·`add`·`watch` 가 아니면 `watch`(`daily_plan_row_not_actionable`)다. 🔴 레벨 플랜은
+  daily_plan 버전을 쓰지 않는다 — 버전 체인의 유일 writer 는 daily-plan writer 이고 레벨 플랜은
+  발행된 경계 안에 머문다.
+- **만기**: 주식은 세션 날짜 기준 5번째 거래 세션 23:59(시장 현지), 크립토는 cutoff+3일. 달력이
+  확인하지 못하면 `watch`(`calendar_unknown`)다.
+- **저장(추가 전용)**: `public.level_plan_batches`(시장·관측·cutoff·세션 날짜·규칙 버전·params·
+  워치리스트 상태·경고·개수)와 `public.level_plans`(시장·종목·`plan_version`(종목별 증가)·state·
+  reason·rationale codes·quote 통화·지정가/상한/수량/명목/목표/손절/무효화/만기·예산과 출처·cutoff·
+  마지막 봉·`mock_only`·ATR/지지/저항·`input_sha256`·inputs JSON). UPDATE·DELETE·TRUNCATE 는 모든
+  역할에 트리거가 거부하고 `at_app` 은 조건부 SELECT·INSERT(+시퀀스)만 받는다(하드룰 18). downgrade 는
+  행이 있으면 거부한다.
+- **상태**: `active`(가격·수량·목표·손절·무효화·만기 모두 존재)와 `watch`(닫힌 `reason_code`)뿐이며
+  `watch` 는 매수 구간이 아니다. rationale codes 는 닫힌 목록이고 DB CHECK·마이그레이션 리터럴·
+  `vocabulary.py` 가 같은 값이다(테스트가 대조).
+- **읽기 API**: `GET /trading/api/level-plans?market=kr|kr_nxt|us|us_day|upbit|binance[&state=active|
+  watch][&symbol=…]` 은 최신 배치 하나와 그 행들을 준다. `LEVEL_PLANS_ENABLED` 가 정확히 `true` 일
+  때만 열리고(아니면 DB 접근 전 404), 토큰 미설정은 403·불일치는 401 이며 세션 쿠키는 대체가 아니다
+  (헤더 기본 `X-Level-Plans-Token`). 배치가 없으면 `success=false, error="no_batch"` 다.
+- **생산**: 수동 `uv run python -m scripts.build_level_plans [--markets …] [--top-n N] [--symbols …]
+  [--commit]`(기본 드라이런, 종료 0 정상·1 일부 시장 실패·2 거부). 후보는 워치리스트 종목 먼저,
+  그다음 스크리너 거래대금 상위(KR 은 활성 보통주, `kr_nxt` 는 NXT 적격), Upbit 은 최근 3일 거래대금,
+  Binance 는 `BTCUSDT`·`ETHUSDT`·`SOLUSDT`·`XRPUSDT` 다.
+- **경계**: 생산자·저장소·API 는 주문·원장·승인·브로커 주문 모듈을 import 하지 않는다(정적 테스트).
+  유일한 브로커 import 는 공개 데모 마켓데이터 리더다. 스케줄러 등록 없음 —
+  `deploy/dagu/at-level-plans/` 는 미등록 사본이다.
+- **테스트**: `tests/services/level_plans/`(규칙·생산자·정적 가드·마이그레이션 형태),
+  `tests/routers/test_level_plans.py`, `tests/scripts/test_build_level_plans_cli.py`; DB 왕복은 CI.

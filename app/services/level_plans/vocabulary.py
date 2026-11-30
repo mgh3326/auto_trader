@@ -1,0 +1,184 @@
+"""Closed vocabulary for level plans (hk 7464)."""
+
+from __future__ import annotations
+
+from decimal import Decimal
+from typing import Final
+
+#: Plan markets. ``kr`` is the KRX regular session, ``kr_nxt`` the NXT
+#: pre/after-market sessions on the same instrument, ``us`` the US regular
+#: session, ``us_day`` the Toss/KIS US day market, and the two crypto venues
+#: are Upbit KRW and Binance USDT spot (public market data only).
+MARKETS: Final[tuple[str, ...]] = (
+    "kr",
+    "kr_nxt",
+    "us",
+    "us_day",
+    "upbit",
+    "binance",
+)
+
+EQUITY_MARKETS: Final[frozenset[str]] = frozenset({"kr", "kr_nxt", "us", "us_day"})
+CRYPTO_MARKETS: Final[frozenset[str]] = frozenset({"upbit", "binance"})
+#: Markets whose public market data comes from a Binance Demo host. These plans
+#: are always marked ``mock_only`` until a live Binance path exists.
+MOCK_MARKETS: Final[frozenset[str]] = frozenset({"binance"})
+
+QUOTE_CURRENCY: Final[dict[str, str]] = {
+    "kr": "KRW",
+    "kr_nxt": "KRW",
+    "us": "USD",
+    "us_day": "USD",
+    "upbit": "KRW",
+    "binance": "USDT",
+}
+
+#: The operator watchlist (hk 7454) names fewer markets than plans do. ``kr_nxt``
+#: shares the ``kr`` row; ``us`` has no registry market yet, so a US regular
+#: plan is ``mock_only`` while the registry exists (documented in the contract).
+WATCHLIST_MARKET: Final[dict[str, str]] = {
+    "kr": "kr",
+    "kr_nxt": "kr",
+    "us": "us",
+    "us_day": "us_day",
+    "upbit": "upbit",
+    "binance": "binance",
+}
+
+SYMBOL_PATTERN: Final[dict[str, str]] = {
+    "kr": r"^[0-9A-Z]{6}$",
+    "kr_nxt": r"^[0-9A-Z]{6}$",
+    "us": r"^[A-Z][A-Z0-9]{0,9}([.][A-Z0-9]{1,4})?$",
+    "us_day": r"^[A-Z][A-Z0-9]{0,9}([.][A-Z0-9]{1,4})?$",
+    "upbit": r"^KRW-[A-Z0-9]{1,20}$",
+    "binance": r"^[A-Z0-9]{5,20}$",
+}
+
+PLAN_STATES: Final[tuple[str, ...]] = ("active", "watch")
+
+#: Closed rationale vocabulary. A ``watch`` row carries one reason code drawn
+#: from this tuple and may carry supporting codes; an ``active`` row carries the
+#: codes that explain its numbers.
+RATIONALE_CODES: Final[tuple[str, ...]] = (
+    # structure inputs
+    "swing_support",
+    "atr_support_fallback",
+    "swing_resistance",
+    "atr_target_fallback",
+    "atr_stop",
+    "support_invalidation",
+    "recent_range_target",
+    # budget and bounds
+    "budget_default",
+    "budget_watchlist",
+    "watchlist_bounds_applied",
+    "watchlist_max_buy_clamped",
+    "watchlist_min_sell_raised",
+    "daily_plan_bounds_applied",
+    "daily_plan_max_buy_clamped",
+    "fx_converted_budget",
+    # non-price inputs
+    "flow_supportive",
+    "flow_against",
+    "disclosure_recent_unclassified",
+    "consensus_upside",
+    # coverage / attribution
+    "mock_unlisted_candidate",
+    "mock_venue",
+    # watch reasons
+    "insufficient_history",
+    "bars_unavailable",
+    "stale_bars",
+    "price_missing",
+    "zone_empty",
+    "risk_too_wide",
+    "target_too_close",
+    "budget_below_one_share",
+    "budget_below_min_notional",
+    "calendar_unknown",
+    "watchlist_side_sell_only",
+    "watchlist_max_buy_below_zone",
+    "daily_plan_row_not_actionable",
+    "fx_unavailable",
+    "halted_suspect",
+    "symbol_not_nxt_eligible",
+    "expiry_passed",
+)
+
+WATCH_REASONS: Final[frozenset[str]] = frozenset(
+    {
+        "insufficient_history",
+        "bars_unavailable",
+        "stale_bars",
+        "price_missing",
+        "zone_empty",
+        "risk_too_wide",
+        "target_too_close",
+        "budget_below_one_share",
+        "budget_below_min_notional",
+        "calendar_unknown",
+        "watchlist_side_sell_only",
+        "watchlist_max_buy_below_zone",
+        "daily_plan_row_not_actionable",
+        "fx_unavailable",
+        "halted_suspect",
+        "symbol_not_nxt_eligible",
+        "expiry_passed",
+    }
+)
+
+#: Rules version written on every row. Changing any constant in ``rules``
+#: requires a new value here so a stored plan always names the rule that made it.
+RULES_VERSION: Final = "level-plan-v1"
+
+# ---- level-plan-v1 constants (closed; a change is a new rules version) ------
+#: Completed daily bars required before any plan can be active.
+MIN_HISTORY_BARS: Final = 20
+#: Bars used for structure (support/resistance swings and recent range).
+LOOKBACK_BARS: Final = 60
+ATR_PERIOD: Final = 14
+#: A bar this many bars on each side bounds a swing point.
+SWING_SPAN: Final = 2
+#: Fraction of ATR below the last close where the preferred entry sits.
+ENTRY_ATR_FRACTION: Final = Decimal("0.5")
+#: Support fallback distance in ATRs when no swing low qualifies.
+SUPPORT_ATR_FALLBACK: Final = Decimal("2")
+#: Resistance/target fallback distance in ATRs above the close.
+TARGET_ATR_FALLBACK: Final = Decimal("3")
+#: Widest acceptable (limit - stop) / limit per market family.
+MAX_RISK_FRACTION_EQUITY: Final = Decimal("0.08")
+MAX_RISK_FRACTION_CRYPTO: Final = Decimal("0.15")
+#: Minimum (target - limit) / limit.
+MIN_TARGET_RETURN_EQUITY: Final = Decimal("0.02")
+MIN_TARGET_RETURN_CRYPTO: Final = Decimal("0.015")
+#: Applied to the budget when a non-price input argues against the trade. The
+#: multiplier only shrinks, never grows, a plan.
+FLOW_AGAINST_SIZE_MULTIPLIER: Final = Decimal("0.5")
+UNCLASSIFIED_DISCLOSURE_SIZE_MULTIPLIER: Final = Decimal("0.5")
+#: Consensus upside (%) from which the target-price input is recorded.
+CONSENSUS_UPSIDE_THRESHOLD_PCT: Final = Decimal("10")
+#: Sessions a plan stays valid for equity markets; days for crypto.
+EQUITY_EXPIRY_SESSIONS: Final = 5
+CRYPTO_EXPIRY_DAYS: Final = 3
+#: Bars older than this at the cutoff are stale and no active plan is made.
+EQUITY_STALE_AFTER_DAYS: Final = 7
+CRYPTO_STALE_AFTER_DAYS: Final = 2
+#: Binance spot venue minimum notional (USDT), conservative for small-cap
+#: symbol filters whose exact MIN_NOTIONAL is fetched live by the executor.
+BINANCE_MIN_NOTIONAL_USDT: Final = Decimal("5")
+#: Upbit KRW market minimum order amount (orders/chance ``market.bid.min_total``).
+#: The same figure the daily-plan validator and the Upbit strategy constants use;
+#: the plan layer revalidates against the venue at order time.
+UPBIT_KRW_MIN_ORDER_KRW: Final = Decimal("5000")
+#: Decimal places for crypto quantities (Upbit trades to 8 places).
+CRYPTO_QTY_STEP: Final = Decimal("1e-8")
+#: Default whole-market plan budget when no watchlist row applies, in the
+#: market's quote currency.
+DEFAULT_BUDGET: Final[dict[str, Decimal]] = {
+    "kr": Decimal("1500000"),
+    "kr_nxt": Decimal("1500000"),
+    "us": Decimal("1000"),
+    "us_day": Decimal("1000"),
+    "upbit": Decimal("100000"),
+    "binance": Decimal("100"),
+}

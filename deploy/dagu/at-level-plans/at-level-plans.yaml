@@ -1,0 +1,21 @@
+# Level plans for fillwire (hk 7464). This file is a Dagu copy; the repository
+# does not register it. Weekdays 08:40 KST, after the 08:20 daily-plan bundle
+# and before the KRX open. The CLI reads stored candles and point-in-time
+# evidence, and for the binance market reads public Binance daily klines. It
+# stores one append-only batch per market and never sends an order.
+# Registration and start-up are operator work.
+description: "Level plans: buy zone, size, target, stop, invalidation, expiry"
+schedule: "CRON_TZ=Asia/Seoul 40 8 * * 1-5"
+max_active_runs: 1
+hist_retention_days: 30
+worker_selector:
+  host: pi
+steps:
+  - name: build
+    command: docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.build_level_plans --commit
+    timeout_sec: 600
+handler_on:
+  success:
+    command: 'logger -t at-dagu-batch "dag=at-level-plans status=success"'
+  failure:
+    command: 'logger -t at-dagu-batch "dag=at-level-plans status=failure"'

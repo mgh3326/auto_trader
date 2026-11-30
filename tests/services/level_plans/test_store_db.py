@@ -1,0 +1,161 @@
+"""CI-only PostgreSQL round trip for level-plan batches (hk 7464).
+
+The tables are insert-only, so every run uses a fresh far-future symbol so the
+version sequence starts at one.
+"""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError, IntegrityError
+
+from app.services.level_plans import rules, service, store
+from app.services.level_plans.producer import MarketPlans
+
+pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
+
+NOW = datetime(2096, 1, 5, 0, 30, tzinfo=UTC)
+SESSION = date(2096, 1, 5)
+EXPIRY = datetime(2096, 1, 12, 14, 59, tzinfo=UTC)
+
+
+def _symbol() -> str:
+    return "T" + uuid4().hex[:5].upper()
+
+
+def _plan(symbol: str) -> rules.Plan:
+    bars = tuple(
+        rules.Bar(
+            time=NOW - timedelta(days=40 - index),
+            open=Decimal("100") + Decimal(index) / Decimal("2"),
+            high=Decimal("100.6") + Decimal(index) / Decimal("2"),
+            low=Decimal("99.4") + Decimal(index) / Decimal("2"),
+            close=Decimal("100") + Decimal(index) / Decimal("2"),
+        )
+        for index in range(40)
+    )
+    request = rules.PlanRequest(
+        market="kr",
+        symbol=symbol,
+        bars=bars,
+        cutoff=NOW,
+        observed_at=NOW,
+        expires_at=EXPIRY,
+    )
+    return rules.build_plan(request)
+
+
+def _batch(symbol: str, *, plan: rules.Plan | None = None) -> MarketPlans:
+    built = plan or _plan(symbol)
+    return MarketPlans(
+        market="kr",
+        observed_at=NOW,
+        cutoff_at=NOW,
+        session_date=SESSION,
+        rules_version="level-plan-v1",
+        params={"top_n": 20},
+        watchlist_state="absent",
+        warnings=(),
+        plans=(built,),
+        inputs={symbol: {"bars": {"count": 40}}},
+    )
+
+
+async def test_two_batches_assign_versions_and_the_reader_serves_the_newest(
+    db_session,
+) -> None:
+    symbol = _symbol()
+    first = await store.insert_batch(db_session, _batch(symbol))
+    second = await store.insert_batch(db_session, _batch(symbol))
+    await db_session.commit()
+
+    assert second > first
+    versions = [
+        row.plan_version
+        for row in (
+            await db_session.execute(
+                text(
+                    "SELECT plan_version FROM public.level_plans "
+                    "WHERE symbol = :symbol ORDER BY plan_version"
+                ),
+                {"symbol": symbol},
+            )
+        ).all()
+    ]
+    assert versions == [1, 2]
+
+    current = await service.read_current(db_session, "kr", symbol=symbol)
+    assert current is not None
+    (row,) = current["plans"]
+    assert row["plan_version"] == 2
+    assert row["state"] in {"active", "watch"}
+    assert isinstance(row["input_sha256"], str)
+
+
+async def test_rows_are_served_with_exact_decimal_strings(db_session) -> None:
+    symbol = _symbol()
+    plan = _plan(symbol)
+    await store.insert_batch(db_session, _batch(symbol, plan=plan))
+    await db_session.commit()
+
+    current = await service.read_current(db_session, "kr", symbol=symbol)
+    (row,) = current["plans"]
+    if plan.state == "active":
+        assert Decimal(row["buy_limit_price"]) == plan.buy_limit_price
+        assert Decimal(row["quantity"]) == plan.quantity
+        assert Decimal(row["sell_target_price"]) == plan.sell_target_price
+    else:
+        assert row["reason_code"] == plan.reason_code
+
+
+async def test_updates_deletes_and_truncates_are_refused(db_session) -> None:
+    symbol = _symbol()
+    batch_id = await store.insert_batch(db_session, _batch(symbol))
+    await db_session.commit()
+    for statement in (
+        "UPDATE public.level_plans SET state = 'watch' WHERE batch_id = :b",
+        "DELETE FROM public.level_plans WHERE batch_id = :b",
+        "UPDATE public.level_plan_batches SET plan_count = 0 WHERE id = :b",
+        "DELETE FROM public.level_plan_batches WHERE id = :b",
+        "TRUNCATE public.level_plans",
+    ):
+        with pytest.raises(DBAPIError):
+            await db_session.execute(text(statement), {"b": batch_id})
+        await db_session.rollback()
+
+
+async def test_a_reason_outside_the_vocabulary_is_rejected(db_session) -> None:
+    symbol = _symbol()
+    plan = _plan(symbol)
+    broken = replace(
+        plan,
+        state="watch",
+        reason_code="not_a_reason",
+        rationale_codes=("not_a_reason",),
+        buy_limit_price=None,
+        buy_max_price=None,
+        quantity=None,
+        notional=None,
+        sell_target_price=None,
+        stop_price=None,
+        invalidation_price=None,
+        valid_until=None,
+    )
+    with pytest.raises(IntegrityError):
+        await store.insert_batch(db_session, _batch(symbol, plan=broken))
+    await db_session.rollback()
+
+
+async def test_an_active_row_without_prices_is_rejected(db_session) -> None:
+    symbol = _symbol()
+    plan = _plan(symbol)
+    broken = replace(plan, state="active", reason_code=None, buy_limit_price=None)
+    with pytest.raises(IntegrityError):
+        await store.insert_batch(db_session, _batch(symbol, plan=broken))
+    await db_session.rollback()

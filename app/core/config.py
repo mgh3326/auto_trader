@@ -1125,6 +1125,16 @@ class Settings(BaseSettings):
     RESEARCH_MINUTES_INGEST_TOKEN: str = ""
     RESEARCH_MINUTES_INGEST_TOKEN_HEADER: str = "X-Research-Minutes-Ingest-Token"
 
+    # hk 7464 — level-plan read API for fillwire. Default off; the surface
+    # answers 404 before any DB access when the gate is not exactly "true", 403
+    # when the token is unset and 401 when it is wrong. A session cookie is
+    # never a substitute. ``LEVEL_PLANS_TOP_N`` is the per-market candidate cap
+    # the producer uses (1..200).
+    LEVEL_PLANS_ENABLED: bool = False
+    LEVEL_PLANS_TOKEN: str = ""
+    LEVEL_PLANS_TOKEN_HEADER: str = "X-Level-Plans-Token"
+    LEVEL_PLANS_TOP_N: int = 20
+
     # TradingView webhook ingest uses an in-body token because TradingView
     # alert webhooks cannot configure arbitrary authentication headers.
     TRADINGVIEW_ALERT_INGEST_ENABLED: str = "false"
@@ -1139,6 +1149,7 @@ class Settings(BaseSettings):
         "RESEARCH_MINUTES_INGEST_ENABLED",
         "BENZINGA_PRO_INGEST_ENABLED",
         "SESSION_MINUTES_BENZINGA_PRO_MOVERS_ENABLED",
+        "LEVEL_PLANS_ENABLED",
         mode="before",
     )
     @classmethod
