@@ -9,6 +9,11 @@ from typing import Any
 
 from app.services.kis_live_p2_evidence import KST
 from app.services.kis_live_p2_journal import PilotJournal
+from app.services.kis_live_p2_resolve import (
+    DEFAULT_ACTOR,
+    DEFAULT_REASON,
+    resolve_claim,
+)
 from app.services.kis_live_p2_runner import SYMBOLS, run_once
 
 
@@ -30,6 +35,23 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--events", action="store_true", help="include measurement events"
     )
     commands.add_parser("kill", help="persist the pilot kill switch")
+    resolve = commands.add_parser(
+        "resolve",
+        help="operator-attested terminalization of one allowlisted unresolved claim",
+    )
+    resolve.add_argument("--claim", required=True, help="allowlisted journal claim")
+    resolve.add_argument(
+        "--decision-ref",
+        required=True,
+        help="exact hk decision doc key recorded in the terminal event",
+    )
+    resolve.add_argument("--actor", default=DEFAULT_ACTOR)
+    resolve.add_argument("--reason", default=DEFAULT_REASON)
+    resolve.add_argument(
+        "--commit",
+        action="store_true",
+        help="append the terminal event (also needs KIS_LIVE_P2_NXT_ENABLED=true)",
+    )
     return parser.parse_args(argv)
 
 
@@ -48,6 +70,16 @@ async def execute(args: argparse.Namespace) -> dict[str, Any]:
             journal, session=args.session, symbol=args.symbol, confirm=args.confirm
         )
     now = datetime.now(KST)
+    if args.command == "resolve":
+        return await resolve_claim(
+            journal,
+            claim=args.claim,
+            decision_ref=args.decision_ref,
+            actor=args.actor,
+            reason=args.reason,
+            commit=args.commit,
+            now=now,
+        )
     if args.command == "kill":
         await journal.kill(now)
         return {"status": "killed", "at": now.isoformat()}
@@ -78,7 +110,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         result = asyncio.run(execute(args))
     except Exception as exc:
-        print(json.dumps({"status": "blocked", "error_type": type(exc).__name__}))
+        detail = {"status": "blocked", "error_type": type(exc).__name__}
+        reason = getattr(exc, "reason", None)
+        if isinstance(reason, str):
+            detail["reason"] = reason
+        print(json.dumps(detail))
         return 2
     print(json.dumps(result))
     return 2 if str(result.get("status", "")).startswith("unresolved") else 0

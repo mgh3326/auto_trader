@@ -1606,6 +1606,17 @@ account per native route.
   브로커 증거가 있어야 기록한다. 정확한 체결시각 미확인은 `[unverified]`다.
   비용은 거래대금 × (0.015% + 매도 0.20%) 원 단위 올림에 1틱을 더해 예약한다.
   확인된 fee/tax는 별도 기록하고 예약액과 실측 합계 중 큰 값을 적용한다.
+- **운영자 증언 종결 lever (hk 7444)**: `python -m scripts.kis_live_p2_nxt resolve
+  --claim <id> --decision-ref <hk doc key> [--commit]`. 닫힌 allowlist 하나
+  (`app/services/kis_live_p2_resolve.ALLOWED_DECISION_REFS`:
+  `p2-20261130-nxt_pre-000270-buy` ↔ `decision/2026-11-30/at-p2-000270-not-accepted`)에만
+  동작하며, `--commit`이 저널 API(`PilotJournal.resolve_unaccepted_claim`, 같은 writer 락
+  안에서 판정)로 `rejected`(zero fill) 종결 이벤트를 `decision_ref`·actor·reason과 함께
+  추가한다. 거부 조건은 claim 없음·미허용 id·다른 doc key·`unresolved` 아님·브로커 주문
+  증거(ack/cancel/fill/cost)·다른 종결 이벤트이며 모두 쓰기 0이다. 두 번째 commit은
+  `already_resolved` no-op이다. commit에는 `KIS_LIVE_P2_NXT_ENABLED="true"`가 필요하고
+  `--commit`이 명시 확인이다. 이것은 일반 부재 규칙이 아니며 recovery·재송신·dispatch는
+  바뀌지 않는다.
 
 ### P2 NXT 파일럿 Toss 주문 경로 (hk 7435)
 
