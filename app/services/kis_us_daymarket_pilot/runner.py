@@ -57,12 +57,14 @@ def _now() -> datetime:
     return datetime.now(KST)
 
 
-def usable_book(book: DaytimeBook) -> tuple[Decimal, Decimal]:
+def usable_book(
+    book: DaytimeBook, *, enforce_price_cap: bool = True
+) -> tuple[Decimal, Decimal]:
     """Return (bid, ask) of a sane top of book or raise ValueError."""
     if (
         not 0 < book.bid <= book.ask
         or min(book.bid_size, book.ask_size) < 1
-        or book.ask > PRICE_CAP_USD
+        or (enforce_price_cap and book.ask > PRICE_CAP_USD)
     ):
         raise ValueError("day-market book is crossed, empty, or above the price cap")
     return book.bid, book.ask
@@ -472,7 +474,10 @@ async def run_once(
             ask = Decimal(0)
             try:
                 book = await broker.book(position.symbol, position.exchange)
-                _, ask = usable_book(book)
+                # The cap limits entry cost. An appreciated position must still
+                # be sellable above that entry cap; the sell guard remains the
+                # authority for whether the exit limit is safe.
+                _, ask = usable_book(book, enforce_price_cap=False)
             except Exception as exc:  # noqa: BLE001 - an unusable exit book
                 logger.warning("P6 exit book unusable: %s", type(exc).__name__)
                 book = None
