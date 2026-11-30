@@ -32,11 +32,12 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 from research.toss_phase2.contract import (
-    BAR_INTERVAL_TICKS,
+    BAR_INTERVAL,
     KST,
     REQUIRED_COLUMNS,
     SOURCE,
     STAGING_CONTRACT,
+    STAGING_SCHEMA,
     VALUE_SEMANTICS,
     StagingContractError,
     validate_batch,
@@ -256,23 +257,15 @@ def _read_fragment(
         parquet.close()
     if rows_read != fragment.row_count:
         raise StagingContractError(f"fragment_row_count_changed:{fragment.path.name}")
-    return pa.Table.from_batches(batches)
+    # Validation has already pinned every column to STAGING_SCHEMA; the cast
+    # only performs the documented lossless null -> bool conversion.
+    return pa.Table.from_batches(batches).cast(STAGING_SCHEMA)
 
 
 def _with_bar_start(table: pa.Table) -> pa.Table:
     if BAR_START_COLUMN in table.column_names:
         return table
-    timestamp_type = table.schema.field("time_utc").type
-    unit = getattr(timestamp_type, "unit", None)
-    if unit not in BAR_INTERVAL_TICKS:
-        raise StagingContractError(f"unsupported_timestamp_unit:{unit}")
-    bar_start = pc.cast(
-        pc.subtract(
-            pc.cast(table.column("time_utc"), pa.int64()),
-            pa.scalar(BAR_INTERVAL_TICKS[unit], type=pa.int64()),
-        ),
-        timestamp_type,
-    )
+    bar_start = pc.subtract(table.column("time_utc"), pa.scalar(BAR_INTERVAL))
     index = table.schema.get_field_index("time_utc") + 1
     return table.add_column(index, BAR_START_COLUMN, bar_start)
 
@@ -286,31 +279,6 @@ def _apply_padding(table: pa.Table, padding: str) -> pa.Table:
     if padding == "only":
         return table.filter(column)
     return table.filter(pc.invert(column))
-
-
-def _empty_table_schema() -> pa.Schema:
-    """Physical schema of a staged page, for windows that match no page."""
-
-    return pa.schema(
-        [
-            ("time_utc", pa.timestamp("us", tz="UTC")),
-            ("session_date_kst", pa.date32()),
-            ("symbol", pa.string()),
-            ("session_segment", pa.string()),
-            ("source", pa.string()),
-            ("open", pa.float64()),
-            ("high", pa.float64()),
-            ("low", pa.float64()),
-            ("close", pa.float64()),
-            ("volume", pa.float64()),
-            ("value", pa.float64()),
-            ("value_semantics", pa.string()),
-            ("is_padding", pa.bool_()),
-            ("pre_nxt", pa.string()),
-            ("retrieved_at", pa.timestamp("us", tz="UTC")),
-            ("batch_id", pa.string()),
-        ]
-    )
 
 
 def read_symbol(
@@ -372,11 +340,7 @@ def read_symbol(
                     pc.less(table.column("time_utc"), pa.scalar(end_utc))
                 )
         tables.append(table)
-    combined = (
-        pa.concat_tables(tables)
-        if tables
-        else pa.Table.from_batches([], schema=_empty_table_schema())
-    )
+    combined = pa.concat_tables(tables) if tables else STAGING_SCHEMA.empty_table()
     if unique:
         distinct = pc.count_distinct(combined.column("time_utc")).as_py()
         if distinct != combined.num_rows:

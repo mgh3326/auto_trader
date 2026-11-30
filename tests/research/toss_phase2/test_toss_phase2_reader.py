@@ -347,7 +347,9 @@ def test_naive_window_bounds_are_rejected(tmp_path: Path) -> None:
         list(iter_fragments(tmp_path, SYMBOL, start_utc=naive))
 
 
-def test_bar_start_respects_page_timestamp_unit(tmp_path: Path) -> None:
+def test_millisecond_time_unit_page_is_rejected_before_conversion(
+    tmp_path: Path,
+) -> None:
     _write_manifest(tmp_path)
     _write_page(
         tmp_path,
@@ -357,13 +359,122 @@ def test_bar_start_respects_page_timestamp_unit(tmp_path: Path) -> None:
         time_unit="ms",
     )
 
+    with pytest.raises(
+        StagingContractError, match="unexpected_column_type:time_utc:timestamp"
+    ):
+        read_symbol_day(tmp_path, SYMBOL, date(2026, 8, 3))
+
+
+def _write_nanosecond_page(root: Path, *, ticks: int) -> None:
+    """Write a page whose time_utc carries one exact nanosecond tick."""
+
+    row = _row(end_kst=_kst("2026-08-03", "09:01"))
+    table = pa.Table.from_pylist([row])
+    index = table.schema.get_field_index("time_utc")
+    nanos = pa.array([ticks], type=pa.int64()).cast(pa.timestamp("ns", tz="UTC"))
+    table = table.set_column(index, "time_utc", nanos)
+    metadata = {
+        b"artifact_state": STAGING_CONTRACT.encode(),
+        b"source": SOURCE.encode(),
+        b"value_semantics": VALUE_SEMANTICS.encode(),
+        b"batch_id": BATCH_ID.encode(),
+        b"symbol": SYMBOL.encode(),
+        b"request_before": b"2026-08-03T15:30:00+09:00",
+        b"next_before": b"2026-08-03T09:00:00+09:00",
+    }
+    directory = root / "data" / f"symbol={SYMBOL}"
+    directory.mkdir(parents=True, exist_ok=True)
+    pq.write_table(
+        table.replace_schema_metadata(metadata),
+        directory / "part-0000.parquet",
+    )
+
+
+def test_nanosecond_page_with_sub_microsecond_tick_is_rejected(
+    tmp_path: Path,
+) -> None:
+    _write_manifest(tmp_path)
+    # 2026-08-03T00:01:00.000000001Z: a minute boundary plus one nanosecond.
+    # to_pylist() would silently drop the tick, so only a physical-type check
+    # before conversion can refuse it.
+    base_us = int(datetime(2026, 8, 3, 0, 1, tzinfo=UTC).timestamp()) * 1_000_000
+    _write_nanosecond_page(tmp_path, ticks=base_us * 1_000 + 1)
+
+    with pytest.raises(
+        StagingContractError, match="unexpected_column_type:time_utc:timestamp"
+    ):
+        read_symbol_day(tmp_path, SYMBOL, date(2026, 8, 3))
+
+
+def test_pre_nxt_arrow_null_reads_back_as_bool(tmp_path: Path) -> None:
+    _write_manifest(tmp_path)
+    _write_page(
+        tmp_path,
+        [_row(end_kst=_kst("2026-08-03", "09:01"))],
+        request_before="2026-08-03T15:30:00+09:00",
+        next_before="2026-08-03T09:00:00+09:00",
+    )
+
     table = read_symbol_day(tmp_path, SYMBOL, date(2026, 8, 3))
 
-    assert table.schema.field("time_utc").type == pa.timestamp("ms", tz="UTC")
-    assert (
-        table.column(BAR_START_COLUMN).to_pylist()[0].astimezone(KST).strftime("%H:%M")
-        == "09:00"
+    assert table.schema.field("pre_nxt").type == pa.bool_()
+    assert table.column("pre_nxt").null_count == table.num_rows
+
+
+def test_bool_pre_nxt_page_is_accepted_and_non_bool_is_rejected(
+    tmp_path: Path,
+) -> None:
+    _write_manifest(tmp_path)
+    launched = _row(end_kst=_kst("2026-08-03", "09:01"))
+    launched["pre_nxt"] = True
+    _write_page(
+        tmp_path,
+        [launched],
+        request_before="2026-08-03T15:30:00+09:00",
+        next_before="2026-08-03T09:00:00+09:00",
     )
+
+    table = read_symbol_day(tmp_path, SYMBOL, date(2026, 8, 3))
+    assert table.column("pre_nxt").to_pylist() == [True]
+
+    bad_root = tmp_path / "bad"
+    _write_manifest(bad_root)
+    stringly = _row(end_kst=_kst("2026-08-03", "09:01"))
+    stringly["pre_nxt"] = "yes"
+    _write_page(
+        bad_root,
+        [stringly],
+        request_before="2026-08-03T15:30:00+09:00",
+        next_before="2026-08-03T09:00:00+09:00",
+    )
+    with pytest.raises(
+        StagingContractError, match="unexpected_column_type:pre_nxt:string"
+    ):
+        read_symbol_day(bad_root, SYMBOL, date(2026, 8, 3))
+
+
+def test_empty_and_non_empty_results_share_one_schema(tmp_path: Path) -> None:
+    _write_manifest(tmp_path)
+    _write_page(
+        tmp_path,
+        [_row(end_kst=_kst("2026-08-03", "09:01"))],
+        request_before="2026-08-03T15:30:00+09:00",
+        next_before="2026-08-03T09:00:00+09:00",
+    )
+
+    empty = read_symbol(
+        tmp_path,
+        SYMBOL,
+        end_utc=_kst("2026-08-03", "08:00"),
+    )
+    non_empty = read_symbol(tmp_path, SYMBOL, session_date=date(2026, 8, 3))
+
+    assert empty.num_rows == 0
+    assert [(f.name, f.type) for f in empty.schema] == [
+        (f.name, f.type) for f in non_empty.schema
+    ]
+    combined = pa.concat_tables([empty, non_empty])
+    assert combined.num_rows == non_empty.num_rows
 
 
 def test_empty_window_keeps_schema_projection_and_bar_start(tmp_path: Path) -> None:

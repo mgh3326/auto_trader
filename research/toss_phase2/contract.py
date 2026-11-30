@@ -15,6 +15,7 @@ import math
 from datetime import timedelta, timezone
 
 import pyarrow as pa
+import pyarrow.compute as pc
 
 STAGING_CONTRACT = "STAGING_ONLY_NOT_BACKTEST_INPUT"
 SOURCE = "TOSS"
@@ -44,6 +45,39 @@ REQUIRED_COLUMNS = (
 )
 NULLABLE_COLUMNS = frozenset({"pre_nxt"})
 
+# The single physical type authority for a staged page.  Every reader result,
+# the empty-window result and the per-page validation use this schema, so no
+# caller guesses a column type.  Column order matches REQUIRED_COLUMNS.
+STAGING_SCHEMA = pa.schema(
+    [
+        ("time_utc", pa.timestamp("us", tz="UTC")),
+        ("session_date_kst", pa.date32()),
+        ("symbol", pa.string()),
+        ("session_segment", pa.string()),
+        ("source", pa.string()),
+        ("open", pa.float64()),
+        ("high", pa.float64()),
+        ("low", pa.float64()),
+        ("close", pa.float64()),
+        ("volume", pa.float64()),
+        ("value", pa.float64()),
+        ("value_semantics", pa.string()),
+        ("is_padding", pa.bool_()),
+        ("pre_nxt", pa.bool_()),
+        ("retrieved_at", pa.timestamp("us", tz="UTC")),
+        ("batch_id", pa.string()),
+    ]
+)
+if STAGING_SCHEMA.names != list(REQUIRED_COLUMNS):
+    raise RuntimeError("STAGING_SCHEMA must match REQUIRED_COLUMNS order")
+
+# A page whose ``pre_nxt`` is entirely null is written as Arrow ``null``.  That
+# cast to ``bool`` is lossless, so it is the only physical type other than the
+# declared one that a page may carry.
+ACCEPTED_PHYSICAL_TYPES: dict[str, tuple[pa.DataType, ...]] = {
+    "pre_nxt": (pa.null(),),
+}
+
 # Staging values are emitted as IEEE-754 doubles.  This admits only the
 # round-off expected from serialising ``close * volume``, not a materially
 # different synthetic value.
@@ -54,9 +88,8 @@ VALUE_ABSOLUTE_TOLERANCE = 1e-6
 # bar-end, hk 1086), so the bar START is ``time_utc - BAR_INTERVAL``.
 KST = timezone(timedelta(hours=9))
 BAR_INTERVAL = timedelta(minutes=1)
-# One minute expressed in each Arrow timestamp unit, so a reader can derive the
-# bar start without assuming the page's unit.
-BAR_INTERVAL_TICKS = {"s": 60, "ms": 60_000, "us": 60_000_000, "ns": 60_000_000_000}
+# ``time_utc`` is pinned to microseconds, so one minute is this many ticks.
+MINUTE_TICKS_US = 60_000_000
 
 
 class StagingContractError(RuntimeError):
@@ -70,6 +103,28 @@ def _column(batch: pa.RecordBatch, name: str) -> pa.Array:
     return batch.column(index)
 
 
+def _check_physical_schema(batch: pa.RecordBatch, path_name: str) -> None:
+    """Refuse any column whose Arrow type is not the declared physical type.
+
+    This runs before any ``to_pylist()`` call: Python conversion drops
+    sub-microsecond ticks and widens types, so a type check after conversion
+    cannot see what the page actually stores.
+    """
+
+    for expected in STAGING_SCHEMA:
+        index = batch.schema.get_field_index(expected.name)
+        if index < 0:
+            raise StagingContractError(f"missing_batch_column:{expected.name}")
+        actual = batch.schema.field(index).type
+        if actual == expected.type:
+            continue
+        if actual in ACCEPTED_PHYSICAL_TYPES.get(expected.name, ()):
+            continue
+        raise StagingContractError(
+            f"unexpected_column_type:{expected.name}:{actual}:{path_name}"
+        )
+
+
 def validate_batch(
     batch: pa.RecordBatch,
     *,
@@ -79,6 +134,7 @@ def validate_batch(
 ) -> None:
     """Reject any row that does not satisfy the staging contract."""
 
+    _check_physical_schema(batch, path_name)
     for name in REQUIRED_COLUMNS:
         if name not in NULLABLE_COLUMNS and _column(batch, name).null_count:
             raise StagingContractError(f"null_required_value:{name}:{path_name}")
@@ -108,8 +164,11 @@ def validate_batch(
     for timestamp, session_date in zip(times, dates, strict=True):
         if timestamp.tzinfo is None or timestamp.astimezone(KST).date() != session_date:
             raise StagingContractError(f"session_date_timestamp_mismatch:{path_name}")
-        if timestamp.second or timestamp.microsecond:
-            raise StagingContractError(f"non_minute_timestamp:{path_name}")
+    # Minute alignment is checked on the stored integer ticks, not on Python
+    # datetime fields, so it does not depend on the conversion above.
+    ticks = pc.cast(_column(batch, "time_utc"), pa.int64()).to_pylist()
+    if any(tick % MINUTE_TICKS_US for tick in ticks):
+        raise StagingContractError(f"non_minute_timestamp:{path_name}")
 
     opens = _column(batch, "open").to_pylist()
     highs = _column(batch, "high").to_pylist()

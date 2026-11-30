@@ -190,7 +190,9 @@ def test_preflight_rejects_duplicate_source_key(
     ("row_overrides", "reason"),
     [
         ({"volume": -1.0, "value": -11.0}, "negative_volume"),
-        ({"volume": "not-a-number"}, "non_numeric_candle_value"),
+        # A string in a float64 column is refused by the physical schema check,
+        # before any Python conversion can call float() on it.
+        ({"volume": "not-a-number"}, "unexpected_column_type:volume"),
         ({"high": 10.0}, "incoherent_ohlc_values"),
         ({"value": 54.0}, "synthetic_value_mismatch"),
     ],
