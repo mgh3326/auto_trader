@@ -42,7 +42,9 @@ def test_static_network_surface():
     stems = {p.stem for p in root.glob("*.py")}
     assert readonly <= stems
     assert stems - readonly <= {s for s in stems if s.startswith("pilot")}
-    trees = {stem: ast.parse((root / f"{stem}.py").read_text()) for stem in sorted(readonly)}
+    trees = {
+        stem: ast.parse((root / f"{stem}.py").read_text()) for stem in sorted(readonly)
+    }
     for tree in trees.values():
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom) and node.module:
