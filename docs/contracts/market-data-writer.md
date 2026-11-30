@@ -174,3 +174,9 @@ replayed INSERT with a new ID can duplicate a revision. During shadow
 collection, Fillwire inserts settled daily bases.
 `DailyCandlesRepository` publishes daily revisions. The cutover decision will
 address base updates and revision inserts together.
+
+## KR auction expected executions
+
+The writer has SELECT and INSERT on `research.kr_auction_observations`.
+Use the [hk 7543 collection contract](../agent-contracts/market-data-and-screener-contracts.md#kis-실시간-예상체결-관측-hk-7543)
+for the per-record conflict key, KIS source fields, and receipt semantics.

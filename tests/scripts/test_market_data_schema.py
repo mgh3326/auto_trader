@@ -4,6 +4,7 @@ import pytest
 from alembic.script import ScriptDirectory
 
 from scripts.export_market_data_schema import (
+    AUCTION_TABLE,
     ROOT,
     SNAPSHOT,
     WRITER_REVISION,
@@ -45,7 +46,7 @@ def test_market_data_permission_scope_and_downgrade(monkeypatch):
         "USAGE ON SCHEMA public, research",
         *(
             f"SELECT, INSERT ON TABLE {table}"
-            for table in snapshot.keys() - daily_revisions
+            for table in snapshot.keys() - daily_revisions - {AUCTION_TABLE}
         ),
         *(f"SELECT ON TABLE {table}" for table in daily_revisions),
         "SELECT, INSERT ON TABLE public.crypto_instruments",
