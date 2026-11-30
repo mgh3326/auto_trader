@@ -85,7 +85,9 @@ class StrategyEvent(BaseModel):
     live_decision_ref: str | None = None
 
 
-async def append_strategy_event(db: AsyncSession, event: StrategyEvent) -> int:
+async def append_strategy_event(
+    db: AsyncSession, event: StrategyEvent, *, operator_write: bool = False
+) -> int:
     """Append inside a caller-owned transaction using PostgreSQL READ COMMITTED."""
     if len(set(event.markets)) != len(event.markets):
         raise ValueError("strategy markets must be unique")
@@ -100,36 +102,15 @@ async def append_strategy_event(db: AsyncSession, event: StrategyEvent) -> int:
     ):
         raise ValueError("live candidacy requires qualifying evidence")
 
-    await db.execute(
-        text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 7454))"),
-        {"key": f"strategy:{event.strategy_id}"},
-    )
-    if event.stage == "live":
-        prior = (
-            (
-                await db.execute(
-                    text("""
-                    SELECT stage, code_sha, markets FROM public.strategy_registry_current
-                    WHERE strategy_id = :strategy_id
-                """),
-                    {"strategy_id": event.strategy_id},
-                )
+    if not operator_write:
+        return (
+            await db.execute(
+                text(
+                    "SELECT public.append_non_live_strategy_event(CAST(:event AS jsonb))"
+                ),
+                {"event": event.model_dump_json()},
             )
-            .mappings()
-            .one_or_none()
-        )
-        if (
-            prior is None
-            or prior["stage"] not in ("live_candidate", "live")
-            or prior["code_sha"] != event.code_sha
-            or set(prior["markets"]) != set(event.markets)
-            or not event.live_decision_ref
-            or not event.live_decision_ref.startswith("decision/")
-            or event.live_decision_ref not in event.evidence_refs
-        ):
-            raise ValueError(
-                "live stage requires matching candidacy and an operator decision ref"
-            )
+        ).scalar_one()
 
     return (
         await db.execute(
@@ -186,6 +167,9 @@ async def change_watchlist(
         raise ValueError("reason is required")
     symbol = watchlist_symbol(market, symbol)
     if commit:
+        isolation = await db.scalar(text("SHOW transaction_isolation"))
+        if isolation != "read committed":
+            raise ValueError("watchlist writes require READ COMMITTED")
         await db.execute(
             text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 7454))"),
             {"key": f"watchlist:{market}"},

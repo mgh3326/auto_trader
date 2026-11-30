@@ -81,6 +81,7 @@ def test_market_symbols(market, symbol, expected):
         (True, "secret", "", 401),
         (True, "secret", "wrong", 401),
         (True, "secret", "secret", 200),
+        (True, "비밀", "비밀", 200),
     ],
 )
 async def test_runner_auth_before_db(monkeypatch, enabled, secret, supplied, expected):
@@ -112,10 +113,10 @@ async def test_runner_auth_before_db(monkeypatch, enabled, secret, supplied, exp
         response = await client.get(
             PATH,
             params={"market": "us_day"},
-            headers={
-                "X-Strategy-Registry-Token": supplied,
-                "Cookie": "session=irrelevant",
-            },
+            headers=[
+                (b"x-strategy-registry-token", supplied.encode("utf-8")),
+                (b"cookie", b"session=irrelevant"),
+            ],
         )
     assert response.status_code == expected
     if expected == 200:
@@ -123,3 +124,41 @@ async def test_runner_auth_before_db(monkeypatch, enabled, secret, supplied, exp
         assert response.json()["watchlist"][0]["max_buy_price"] == "1.00000000000000001"
     else:
         assert db_calls == []
+
+
+@pytest.mark.asyncio
+async def test_watchlist_commit_refuses_repeatable_read_before_taking_lock():
+    from app.services.strategy_registry import WatchEntry, change_watchlist
+
+    class RepeatableRead:
+        async def scalar(self, query):
+            assert str(query) == "SHOW transaction_isolation"
+            return "repeatable read"
+
+    with pytest.raises(ValueError, match="require READ COMMITTED"):
+        await change_watchlist(
+            RepeatableRead(),
+            "kr",
+            "005930",
+            WatchEntry(),
+            actor="operator:test",
+            reason="test",
+            commit=True,
+        )
+
+
+@pytest.mark.asyncio
+async def test_watchlist_cli_sets_read_committed(monkeypatch):
+    from scripts import watchlist
+
+    class RecordedEngine(Exception):
+        pass
+
+    def create_engine(url, **options):
+        assert options.get("isolation_level") == "READ COMMITTED"
+        raise RecordedEngine
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql://test@localhost/test")
+    monkeypatch.setattr(watchlist, "create_async_engine", create_engine)
+    with pytest.raises(RecordedEngine):
+        await watchlist.run(watchlist.parser().parse_args(["list", "kr"]))

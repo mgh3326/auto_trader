@@ -96,7 +96,9 @@ async def run(args: argparse.Namespace) -> dict:
             raise ValueError
     except (KeyError, ValueError, SQLAlchemyError):
         raise ValueError(f"{env_name} must hold a PostgreSQL URL") from None
-    engine = create_async_engine(url.set(drivername="postgresql+asyncpg"))
+    engine = create_async_engine(
+        url.set(drivername="postgresql+asyncpg"), isolation_level="READ COMMITTED"
+    )
     try:
         async with AsyncSession(engine) as db, db.begin():
             if args.command in ("add", "remove"):

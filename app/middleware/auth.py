@@ -370,8 +370,8 @@ class AuthMiddleware:
                 )
             supplied = request.headers.get("X-Strategy-Registry-Token", "")
             if not hmac.compare_digest(
-                supplied.encode("utf-8", "surrogateescape"),
-                expected.encode("utf-8", "surrogateescape"),
+                supplied.encode("latin-1"),
+                expected.encode("utf-8"),
             ):
                 return JSONResponse(
                     status_code=401,

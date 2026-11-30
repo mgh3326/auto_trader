@@ -35,6 +35,16 @@ async def registry_db(db_session):
         with Operations.context(MigrationContext.configure(connection)):
             migration.upgrade()
 
+    for role in ("at_app", "at_desk_login"):
+        await db_session.execute(
+            text(f"""
+            DO $$ BEGIN
+                IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '{role}') THEN
+                    CREATE ROLE {role} NOINHERIT;
+                END IF;
+            END $$
+        """)
+        )
     connection = await db_session.connection()
     await connection.run_sync(upgrade)
     try:
@@ -52,6 +62,7 @@ async def test_watchlist_revisions_budget_and_exact_wire_values(registry_db):
         {"budget_krw": "3000000", "max_buy_price": "1.00000000000000001"}
     )
 
+    await db_session.execute(text("SET LOCAL ROLE at_desk_login"))
     await change_watchlist(
         db_session, "us_day", first, entry, actor=actor, reason="preview", commit=False
     )
@@ -84,6 +95,7 @@ async def test_watchlist_revisions_budget_and_exact_wire_values(registry_db):
         (False, "add"),
     ]
 
+    await db_session.execute(text("RESET ROLE"))
     with pytest.raises(DBAPIError, match="append-only"):
         async with db_session.begin_nested():
             await db_session.execute(
@@ -106,10 +118,11 @@ async def test_registry_shows_latest_mock_and_live_for_requested_market(registry
         "metrics": {"mock_round_trip_succeeded": True, "expectancy_after_cost": "0.1"},
     }
 
-    async def append(stage, **updates):
+    async def append(stage, *, operator_write=False, **updates):
         return await append_strategy_event(
             db_session,
             StrategyEvent.model_validate({**event, "stage": stage, **updates}),
+            operator_write=operator_write,
         )
 
     async def stages(market):
@@ -120,16 +133,56 @@ async def test_registry_shows_latest_mock_and_live_for_requested_market(registry
             if row["strategy_id"] == event["strategy_id"]
         ]
 
+    await db_session.execute(text("SET LOCAL ROLE at_app"))
     await append("mock_running")
     assert await stages("upbit") == ["mock_running"]
     assert await stages("kr") == []
     await append("live_candidate")
     assert await stages("binance") == []
-    with pytest.raises(ValueError, match="matching candidacy"):
-        await append("live", code_sha="b" * 40, live_decision_ref="decision/test-live")
-    await append("live", live_decision_ref="decision/test-live")
+    with pytest.raises(DBAPIError, match="permission denied"):
+        async with db_session.begin_nested():
+            await db_session.execute(
+                text("""
+                INSERT INTO public.strategy_stage_events
+                    (strategy_id, code_sha, markets, price_inputs, non_price_inputs,
+                     stage, evidence_refs, metrics)
+                VALUES ('unauthorized-live', repeat('a', 40), ARRAY['kr'],
+                        ARRAY[]::text[], ARRAY[]::text[], 'live', ARRAY['test/ref'], '{}')
+            """)
+            )
+    with pytest.raises(DBAPIError, match="requires an operator writer"):
+        async with db_session.begin_nested():
+            await append("live", live_decision_ref="decision/test-live")
+
+    with pytest.raises(DBAPIError, match="qualifying evidence"):
+        async with db_session.begin_nested():
+            unqualified = StrategyEvent.model_validate(
+                {
+                    **event,
+                    "stage": "live_candidate",
+                    "metrics": {},
+                }
+            )
+            await db_session.execute(
+                text(
+                    "SELECT public.append_non_live_strategy_event(CAST(:event AS jsonb))"
+                ),
+                {"event": unqualified.model_dump_json()},
+            )
+
+    await db_session.execute(text("SET LOCAL ROLE at_desk_login"))
+    with pytest.raises(DBAPIError, match="matching candidacy"):
+        async with db_session.begin_nested():
+            await append(
+                "live",
+                operator_write=True,
+                code_sha="b" * 40,
+                live_decision_ref="decision/test-live",
+            )
+    await append("live", operator_write=True, live_decision_ref="decision/test-live")
     assert await stages("binance") == ["live"]
-    version = await append("retired")
+    version = await append("retired", operator_write=True)
+    await db_session.execute(text("RESET ROLE"))
     assert await stages("upbit") == []
     with pytest.raises(DBAPIError, match="append-only"):
         async with db_session.begin_nested():

@@ -468,7 +468,9 @@ without blocking a commit; `blocking_data_gaps` records the required missing bar
   backtest 통과는 비용 후 PF ≥ 1.2, 거래 ≥ 100, 평가 묶음 중 절반 이상 통과를 모두 요구한다.
   live_candidate는 이 조건 또는 모의 주문 경로 왕복 성공과 비용 후 기대손익 > 0 이면 된다.
   모의 경로에는 최소 거래 수나 기간이 없다. live 기록은 동일 코드·시장의 후보 기록과
-  운영자 결정 증거 키를 요구한다. 호출자가 증거의 출처를 확인한다. 위임장·실행 게이트·예약
+  운영자 결정 증거 키를 요구한다. `at_app` 은 제한된 함수로 비실전 이벤트를 기록한다.
+  live 기록 및 live 전략 변경에는 `at_desk_login` 과 `operator_write=True` 를 사용한다.
+  호출자가 증거의 출처를 확인하며 DB 트리거가 승격 조건을 검증한다. 위임장·실행 게이트·예약
   활성화는 전략별 운영자 결정과 기존 Execution Intent Gateway 계약을 따른다.
 - Go runner는 `GET /trading/api/strategy-registry/config?market=kr|upbit|binance|us_day` 에서
   `market`, `market_budget_krw`, `watchlist`, `strategies` 를 읽는다. 전략 목록은 요청 시장의
