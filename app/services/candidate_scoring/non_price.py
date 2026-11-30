@@ -1,7 +1,7 @@
 """Timestamp-qualified non-price inputs shared by scoring runs."""
 
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -18,10 +18,10 @@ _CONSENSUS = """
     FROM public.fnguide_snapshots s
     JOIN public.fnguide_values v ON v.snapshot_id = s.id
     WHERE s.symbol IN :symbols AND s.page = 'Consensus' AND s.status = 'parsed'
-      AND s.fetched_at < :cutoff AND s.created_at < :cutoff AND s.fetched_at >= :floor
+      AND s.fetched_at < :cutoff AND s.created_at < :cutoff
       AND v.section = 'consensus' AND v.item_name = '목표주가'
       AND v.column_key = 'VAL1' AND v.item_qualifier = '' AND v.value_text IS NOT NULL
-    ORDER BY s.symbol, s.observed_date DESC, s.id DESC
+    ORDER BY s.symbol, (s.fetched_at >= :floor) DESC, s.observed_date DESC, s.id DESC
 """
 _EVENTS = """
     SELECT symbol, event_date, category, source, published_at, provider_created_at,
@@ -35,10 +35,10 @@ _EVENTS = """
       AND updated_at < :cutoff AND (revised_at IS NULL OR revised_at < :cutoff)
       AND (
           (category = 'earnings' AND status IN ('scheduled', 'tentative')
-           AND event_date >= :as_of_day)
-          OR (category <> 'earnings' AND source IN ('dart', 'naver_disclosure'))
+           AND event_date BETWEEN :as_of_day AND :end_day)
+          OR (category <> 'earnings' AND source IN ('dart', 'naver_disclosure')
+              AND event_date <= :as_of_day)
       )
-      AND event_date BETWEEN :start_day AND :end_day
     ORDER BY event_date, observed_at DESC, id DESC
 """
 _NEWS = """
@@ -52,7 +52,7 @@ _NEWS = """
     JOIN public.news_analysis_results a ON a.article_id = n.id
     WHERE l.symbol IN :symbols AND l.market = :market
       AND l.status = 'confirmed' AND l.first_seen_at < :naive_cutoff AND l.updated_at < :naive_cutoff
-      AND n.first_received_at < :cutoff AND n.published_at BETWEEN :floor AND :cutoff
+      AND n.first_received_at < :cutoff AND n.published_at <= :cutoff
       AND n.revised_at IS NULL
       AND a.created_at < :naive_cutoff AND (a.updated_at IS NULL OR a.updated_at < :naive_cutoff)
     ORDER BY l.symbol, n.published_at DESC, a.created_at DESC, a.id DESC
@@ -90,17 +90,22 @@ async def add_non_price(
     day = cutoff.astimezone(local_zone).date()
     common = {"symbols": sorted(values), "market": market, "cutoff": cutoff}
     if market == "kr":
-        recent = await _fetch(
-            db, _CONSENSUS, {**common, "floor": cutoff - timedelta(days=30)}
-        )
+        floor = cutoff - timedelta(days=30)
+        recent = await _fetch(db, _CONSENSUS, {**common, "floor": floor})
         latest = {}
         for row in recent:
             symbol = row["symbol"]
             current = latest.setdefault(symbol, row)
             if current is row or "consensus_revision" in values[symbol]:
                 continue
-            before = Decimal(row["value_text"])
-            after = Decimal(current["value_text"])
+            stale = row["fetched_at"] < floor
+            try:
+                before = Decimal(row["value_text"])
+                after = Decimal(current["value_text"])
+            except InvalidOperation:
+                if not stale:
+                    raise
+                continue
             if before.is_finite() and after.is_finite() and before > 0 and after > 0:
                 values[symbol]["consensus_revision"] = Observation(
                     after / before - 1,
@@ -112,6 +117,7 @@ async def add_non_price(
                         current["created_at"],
                     ),
                     "fnguide:target_price",
+                    stale=stale,
                 )
 
     if market in ("kr", "us"):
@@ -120,7 +126,6 @@ async def add_non_price(
             _EVENTS,
             {
                 **common,
-                "start_day": day - timedelta(days=7),
                 "as_of_day": day,
                 "end_day": day + timedelta(days=30),
             },
@@ -140,10 +145,18 @@ async def add_non_price(
                     Observation(Decimal(distance), event_at, observed, row["source"]),
                 )
             elif row["direction"] in _DIRECTION and distance <= 0:
+                stale = distance < -7
                 previous = symbol_values.get("disclosure_direction")
-                if previous is None or previous.event_at < event_at:
+                if previous is None or (not stale, event_at) > (
+                    not previous.stale,
+                    previous.event_at,
+                ):
                     symbol_values["disclosure_direction"] = Observation(
-                        _DIRECTION[row["direction"]], event_at, observed, row["source"]
+                        _DIRECTION[row["direction"]],
+                        event_at,
+                        observed,
+                        row["source"],
+                        stale=stale,
                     )
 
     news_cutoff = cutoff.astimezone(UTC).replace(tzinfo=None)
@@ -161,6 +174,7 @@ async def add_non_price(
                 row["published_at"],
                 row["observed_at"],
                 row["feed_source"],
+                stale=row["published_at"] < news_params["floor"],
             )
     return {
         row["symbol"]: row["pending_news"]

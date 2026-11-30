@@ -12,6 +12,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.candidate_scoring.policy import Market, Policy
+from app.services.candidate_scoring.price_factors import PRICE_FACTOR_NAMES
 from app.services.candidate_scoring.ranking import (
     BOARDS,
     Board,
@@ -123,6 +124,8 @@ def _candidate(row: CandidateResult, board: Board) -> dict[str, Any]:
                 "observation": _observation(item.observation),
                 "percentile": _score(item.percentile),
                 "reason": item.reason,
+                "usage": item.usage,
+                "usage_reason": None,
             }
             for name, item in row.factors.items()
         },
@@ -277,17 +280,49 @@ def build_payload(
             held_reason=holds["cash_raising"],
         ),
     )
+    # A complete empty snapshot is an explicit upstream fact. Candidate-list
+    # emptiness or a spot holdings snapshot cannot establish it.
+    confirmed_flat = (
+        coverage is not None
+        and coverage.get("positions") == "confirmed_empty"
+        and not boards["futures_close"]
+    )
+    if confirmed_flat:
+        holds["futures_close"] = None
     states: dict[str, dict[str, Any]] = {}
     for board in BOARDS:
         if not applies[board]:
             states[board] = {"state": "not_applicable", "reason": None}
         else:
             states[board] = _state(
-                boards[board], holds[board], _empty_reason(board, market)
+                boards[board],
+                holds[board],
+                "no_positions"
+                if board == "futures_close" and confirmed_flat
+                else _empty_reason(board, market),
             )
     if applies["cash_raising"]:
         states["cash_raising"]["ranked_buy_candidates"] = ranked_buys
+    price_basis_at = max(
+        (
+            datetime.fromisoformat(factor["observation"]["event_at"])
+            for rows_on_board in boards.values()
+            for row in rows_on_board
+            for name, factor in row["factors"].items()
+            if name in PRICE_FACTOR_NAMES and factor["usage"] == "used"
+        ),
+        default=None,
+    )
     return {
+        "price_basis_at": price_basis_at.isoformat()
+        if price_basis_at is not None
+        else None,
+        "price_basis": "latest_price_factor_bar"
+        if price_basis_at is not None
+        else None,
+        "price_basis_reason": "no_used_price_factors"
+        if price_basis_at is None
+        else None,
         "policy_version": policy.version,
         "cost_bps": str(policy.cost_bps[market]),
         "horizons": list(policy.horizons[market]),
@@ -427,6 +462,9 @@ async def read_run_page(
                 text("""
                 SELECT id AS run_id, market, venue, session, cutoff_at, stored_at,
                        payload->>'policy_version' AS policy_version,
+                       payload->>'price_basis_at' AS price_basis_at,
+                       payload->>'price_basis' AS price_basis,
+                       payload->>'price_basis_reason' AS price_basis_reason,
                        jsonb_array_length(payload->'buy') AS buy_count,
                        jsonb_array_length(payload->'sell') AS sell_count,
                        jsonb_array_length(payload->'cash_raising')
@@ -461,6 +499,10 @@ async def read_run_page(
                         "policy_version",
                     )
                 },
+                "price_basis_at": row.get("price_basis_at"),
+                "price_basis": row.get("price_basis"),
+                "price_basis_reason": row.get("price_basis_reason")
+                or ("not_recorded" if row.get("price_basis_at") is None else None),
                 # A board absent from an older run has no count (null).
                 "board_counts": {board: row.get(f"{board}_count") for board in BOARDS},
             }

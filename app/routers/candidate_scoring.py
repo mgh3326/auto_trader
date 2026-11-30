@@ -23,6 +23,7 @@ from app.schemas.candidate_scoring import (
     RunPage,
     SymbolDetail,
 )
+from app.services.candidate_scoring.names import read_names
 from app.services.candidate_scoring.policy import LEVEL_PLAN_UNSUPPORTED_MARKETS, Market
 from app.services.candidate_scoring.ranking import BOARDS
 from app.services.candidate_scoring.runs import (
@@ -99,7 +100,7 @@ def _exact_score(value: str | None) -> str | None:
         return format(Decimal(ratio.numerator) / Decimal(ratio.denominator), "f")
 
 
-def _project_row(row: dict, board: str) -> BoardRow:
+def _project_row(row: dict, board: str, name: str | None) -> BoardRow:
     readiness = row["data_readiness"]
     score_key = SCORE_FIELDS[board]
     score_reason = row.get("score_unavailable_reason")
@@ -108,6 +109,8 @@ def _project_row(row: dict, board: str) -> BoardRow:
     return BoardRow.model_validate(
         {
             **{key: row[key] for key in BoardRow.model_fields if key in row},
+            "name": name,
+            "name_reason": "name_unknown" if name is None else None,
             score_key: _exact_score(row.get(score_key)),
             "score_unavailable_reason": score_reason,
             "reduce_basis_unknown_reason": (
@@ -123,27 +126,42 @@ def _project_row(row: dict, board: str) -> BoardRow:
             if row["pending_news"] is None
             else None,
             "factors": {
-                name: {**factor, "percentile": _exact_score(factor["percentile"])}
+                name: {
+                    **factor,
+                    "percentile": _exact_score(factor["percentile"]),
+                    "usage_reason": "not_recorded"
+                    if factor.get("usage") is None
+                    else None,
+                }
                 for name, factor in row["factors"].items()
             },
         }
     )
 
 
-def _detail(run: dict, symbol: str | None = None) -> RunDetail:
-    # A board key absent from an older stored run projects as null, not empty.
-    boards = {
-        board: [
-            _project_row(row, board)
-            for row in run[board]
-            if symbol is None or row["symbol"] == symbol
-        ]
+async def _detail(db: AsyncSession, run: dict, symbol: str | None = None) -> RunDetail:
+    selected = {
+        board: [row for row in run[board] if symbol is None or row["symbol"] == symbol]
         for board in BOARDS
         if run.get(board) is not None
     }
+    names = await read_names(
+        db, run["market"], {row["symbol"] for rows in selected.values() for row in rows}
+    )
+    # A board key absent from an older stored run projects as null, not empty.
+    boards = {
+        board: [_project_row(row, board, names.get(row["symbol"])) for row in rows]
+        for board, rows in selected.items()
+    }
     states = run.get("board_states")
     return RunDetail(
-        **{key: run[key] for key in RunMetadata.model_fields},
+        **{
+            key: run[key]
+            for key in RunMetadata.model_fields
+            if key in run and key != "price_basis_reason"
+        },
+        price_basis_reason=run.get("price_basis_reason")
+        or ("not_recorded" if run.get("price_basis_at") is None else None),
         boards=Boards(**boards),
         board_states=BoardStates.model_validate(states) if states else None,
     )
@@ -152,7 +170,7 @@ def _detail(run: dict, symbol: str | None = None) -> RunDetail:
 @router.get(f"{PATH}/runs/{{run_id}}", operation_id="get_candidate_scoring_run")
 async def get_run_detail(run_id: UUID, db: Database, response: Response) -> RunDetail:
     async with _snapshot(db, response):
-        return _detail(await _load_run(db, None, run_id))
+        return await _detail(db, await _load_run(db, None, run_id))
 
 
 @router.get(
@@ -167,7 +185,7 @@ async def get_symbol_detail(
 ) -> SymbolDetail:
     async with _snapshot(db, response):
         run = await _load_run(db, None, run_id)
-        detail = _detail(run, symbol)
+        detail = await _detail(db, run, symbol)
         if not any(getattr(detail.boards, board) for board in BOARDS):
             raise HTTPException(404, "Symbol not found in candidate scoring run")
         plan = None
@@ -186,9 +204,14 @@ async def get_symbol_detail(
             reason = "no_plan_proven_at_cutoff" if plan is None else None
         else:
             reason = "source_unavailable"
+        name = next(
+            row.name for board in BOARDS for row in getattr(detail.boards, board) or []
+        )
         return SymbolDetail(
             **detail.model_dump(),
             symbol=symbol,
+            name=name,
+            name_reason="name_unknown" if name is None else None,
             level_plan=plan,
             level_plan_reason=reason,
         )

@@ -108,3 +108,43 @@ def test_excluded_upbit_row_records_each_applicable_exclusion():
         {"reason": "stablecoin", "detail": "asset_classification"},
     ]
     assert rows["KRW-BTC"]["exclusion_details"] == []
+
+
+def test_futures_close_empty_only_with_confirmed_flat_snapshot():
+    policy = load_policy()
+    for coverage, expected in (
+        (None, ("unavailable", "position_snapshot_unavailable")),
+        (
+            {"holdings": "snapshot_available"},
+            ("unavailable", "position_snapshot_unavailable"),
+        ),
+        ({"positions": "confirmed_empty"}, ("empty", "no_positions")),
+    ):
+        payload = build_payload({}, CUTOFF, "binance", policy, coverage)
+        assert payload["board_states"]["futures_close"] == dict(
+            zip(("state", "reason"), expected, strict=True)
+        )
+        assert payload["price_basis_at"] is None
+        assert payload["price_basis_reason"] == "no_used_price_factors"
+
+
+def test_usage_tracks_admissibility_without_changing_readiness_or_rejection_reason():
+    at = CUTOFF - timedelta(days=8)
+    factors = _observed(1)
+    factors["news_direction"] = Observation(Decimal(1), at, at, "fixture", stale=True)
+    policy = load_policy()
+    payload = build_payload({"buy": [Candidate("AAA", factors)]}, CUTOFF, "us", policy)
+    row = payload["buy"][0]
+    assert row["factors"]["momentum"]["usage"] == "used"
+    assert row["factors"]["momentum"]["percentile"] is None
+    assert row["factors"]["news_direction"] == {
+        "usage": "present_but_stale",
+        "usage_reason": None,
+        "observation": None,
+        "percentile": None,
+        "reason": "missing",
+    }
+    del factors["news_direction"]
+    baseline = build_payload({"buy": [Candidate("AAA", factors)]}, CUTOFF, "us", policy)
+    assert baseline["buy"][0]["factors"]["news_direction"]["usage"] == "missing"
+    assert row["data_readiness"] == baseline["buy"][0]["data_readiness"]

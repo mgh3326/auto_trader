@@ -32,6 +32,7 @@ class Observation:
     first_observed_at: datetime
     source: str
     include_receipt_at_cutoff: bool = False
+    stale: bool = False
 
     def unavailable_reason(self, cutoff: datetime) -> str | None:
         if (
@@ -47,7 +48,7 @@ class Observation:
             return "observed_at_or_after_cutoff"
         if not self.value.is_finite():
             return "invalid_value"
-        return None
+        return "missing" if self.stale else None
 
 
 @dataclass(frozen=True)
@@ -76,6 +77,17 @@ class FactorResult:
     observation: Observation | None
     percentile: Fraction | None = None
     reason: str | None = None
+    usage: Literal["used", "present_but_stale", "missing"] = "used"
+
+
+def _unavailable_factor(observation: Observation | None, reason: str) -> FactorResult:
+    return FactorResult(
+        None,
+        reason=reason,
+        usage="present_but_stale"
+        if reason == "missing" and observation is not None and observation.stale
+        else "missing",
+    )
 
 
 @dataclass(frozen=True)
@@ -138,7 +150,7 @@ def rank_candidates(
                 else observation.unavailable_reason(cutoff)
             )
             if reason is not None:
-                factors[symbol][name] = FactorResult(None, reason=reason)
+                factors[symbol][name] = _unavailable_factor(observation, reason)
             elif observation is not None:
                 factors[symbol][name] = FactorResult(
                     observation,
@@ -268,9 +280,9 @@ def rank_funding(
         results[candidate.symbol] = CandidateResult(
             candidate.symbol,
             {
-                order_factor: FactorResult(
-                    observation if reason is None else None, reason=reason
-                )
+                order_factor: FactorResult(observation)
+                if reason is None
+                else _unavailable_factor(observation, reason)
             },
             excluded,
             None,

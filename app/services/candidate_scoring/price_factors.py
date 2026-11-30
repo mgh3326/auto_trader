@@ -8,6 +8,10 @@ from decimal import Decimal
 from app.services.candidate_scoring.ranking import Observation
 from app.services.kr_decision_close import AUCTION_PROVISIONAL
 
+PRICE_FACTOR_NAMES = frozenset(
+    {"momentum", "distance_to_support", "rsi", "volatility", "turnover"}
+)
+
 
 @dataclass(frozen=True)
 class Bar:

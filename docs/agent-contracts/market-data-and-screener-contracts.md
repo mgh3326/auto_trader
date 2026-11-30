@@ -2240,6 +2240,21 @@ DB 읽기 오류는 세부 내용 없이 503으로 반환한다.
   null과 해당 사유를 보존한다. 구형 회차에 사유가 없으면 `not_recorded`를 쓴다.
   보드에 해당하지 않는 반대 방향 점수는 null이다.
 
+**보드 표시 메타데이터 (hk 7673)**. HTTP v1 보드 행과 종목 상세의
+`name`은 읽기 트랜잭션에서 현재 종목 마스터를 조회한다. 국내·Upbit는 한국어,
+미국은 영문 우선, Binance USD-M은 상품의 기초 자산이다. 과거 회차에도 제공하며
+이름을 찾을 수 없으면 `name_reason=name_unknown`이다.
+회차의 `price_basis_at`은 모든 보드에서 채택된 가격 요인의 가장 늦은 봉 시각이고
+`price_basis=latest_price_factor_bar`를 붙인다. 해당 값이 없으면 새 회차는
+`no_used_price_factors`, 이전 회차는 `not_recorded`를 표시한다.
+요인의 `usage`는 관측이 채택되면 `used`, 기존 유효 기간을 벗어난 관측이
+확인되면 `present_but_stale`, 그 밖의 미채택은 `missing`이다. 시장 적용 요인은
+채택된 경우 준비도 분자에 포함된다. 기존 요인 사유와 점수 규칙은 유지한다.
+사용 상태를 저장하기 전 회차는 `usage=null`, `usage_reason=not_recorded`이다.
+Binance 청산 보드는 완전한 빈 포지션 스냅샷이 확인된 경우에만
+`no_positions`다. 현재 빌더에는 그런 원천이 없어
+`position_snapshot_unavailable`을 기록한다.
+
 ### 후보 최초 감지 기록 (hk 7545)
 
 수동 CLI `python -m scripts.candidate_early_detection detect --market kr`는
