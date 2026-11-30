@@ -369,7 +369,58 @@ _UPBIT_SUBMIT_ADAPTER: Final[TypeAdapter[UpbitSubmitChild]] = TypeAdapter(
     UpbitSubmitChild
 )
 
-AnyChild = SubmitChild | AmendChild | CancelChild | UpbitSubmitChild
+
+KIS_US_DAY_ACCOUNT: Final = "kis_live_us_day"
+_UsdCents = Annotated[StrictInt, Field(ge=1, le=1_000_000_000)]
+_USSymbol = Annotated[
+    str,
+    StringConstraints(strict=True, pattern=r"^[A-Z][A-Z0-9]{0,9}(\.[A-Z0-9]{1,4})?$"),
+]
+
+
+class KisUsDayMandate(_Contract):
+    mandate_id: UUID
+    account: Literal["kis_live_us_day"]
+    execution_mode: Literal["shadow"]
+    strategy: _Strategy
+    sleeve_id: Annotated[StrictInt, Field(ge=1)]
+    allowed_symbols: Annotated[
+        tuple[_USSymbol, ...], Field(min_length=1, max_length=32)
+    ]
+    budget_usd_cents: _UsdCents
+    price_band_bps: Annotated[StrictInt, Field(ge=0, le=MAX_SLIPPAGE_BPS)]
+    expires_at: AwareDatetime
+
+
+class ExecutionIntentV4(_Contract):
+    schema_version: Literal[4]
+    intent_id: UUID
+    account: Literal["kis_live_us_day"]
+    venue: Literal["kis_us_day"]
+    execution_mode: Literal["shadow"]
+    mandate_id: UUID
+    sleeve_id: Annotated[StrictInt, Field(ge=1)]
+    strategy: _Strategy
+    symbol: _USSymbol
+    side: Literal["buy", "sell"]
+    max_quantity: _Quantity
+    max_notional_usd_cents: _UsdCents
+    limit_price_usd_cents: _UsdCents
+    expires_at: AwareDatetime
+    decision_ref: _Reference
+
+
+class KisUsDaySubmitChild(_Contract):
+    action: Literal["submit"]
+    intent_id: UUID
+    idempotency_key: IdempotencyKey
+    quantity: _Quantity
+    limit_price_usd_cents: _UsdCents
+
+
+AnyChild = (
+    SubmitChild | AmendChild | CancelChild | UpbitSubmitChild | KisUsDaySubmitChild
+)
 
 
 def _is_upbit_submit(payload: object) -> bool:
@@ -383,10 +434,13 @@ def _is_upbit_submit(payload: object) -> bool:
 def parse_child_request(payload: object) -> AnyChild:
     """Validate one child request at the transport boundary.
 
-    Only a submit that carries ``quantity_decimal`` is read as the Upbit shape.
+    USD-cent requests use the v4 shadow shape. A submit that carries
+    ``quantity_decimal`` uses the Upbit shape.
     Every other payload takes the v1 path it always took, so a kis_mock request
     is validated, refused and digested exactly as before.
     """
+    if isinstance(payload, dict) and "limit_price_usd_cents" in payload:
+        return KisUsDaySubmitChild.model_validate(payload)
     if _is_upbit_submit(payload):
         return _UPBIT_SUBMIT_ADAPTER.validate_python(payload)
     return _CHILD_REQUEST_ADAPTER.validate_python(payload)

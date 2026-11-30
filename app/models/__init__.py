@@ -74,6 +74,11 @@ from .investment_snapshots import (
 from .investor_flow_snapshot import InvestorFlowSnapshot
 from .kis_futures_mock import KISFuturesMockOrderLedger, KISFuturesMockSignalLedger
 from .kis_mock_dispatch_evidence import KISMockDispatchEvidence, KISMockDispatchLineage
+from .kis_us_day_shadow import (
+    KisUsDayShadowChild,
+    KisUsDayShadowIntent,
+    KisUsDayShadowMandate,
+)
 from .kiwoom_authority_cessation import (
     KiwoomAuthorityAttempt,
     KiwoomAuthorityCessationReceipt,
@@ -274,6 +279,9 @@ __all__ = [
     "ExecutionChildRequest",
     "ExecutionExitHandoff",
     "ExecutionIntent",
+    "KisUsDayShadowChild",
+    "KisUsDayShadowIntent",
+    "KisUsDayShadowMandate",
     "ExecutionMandate",
     "ExecutionMandateRevocation",
     "ExecutionOperatorExit",

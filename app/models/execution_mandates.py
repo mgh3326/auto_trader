@@ -60,6 +60,7 @@ ACCOUNT_CONTROL_ACCOUNTS: tuple[str, ...] = (
     "upbit_live",
     "kis_live_kr",
     "kis_live_us",
+    "kis_live_us_day",
     "toss_live_kr",
     "toss_live_us",
 )
@@ -71,7 +72,7 @@ class ExecutionAccountControl(Base):
     __table_args__ = (
         CheckConstraint(
             "account IN ('upbit_live', 'kis_live_kr', 'kis_live_us', "
-            "'toss_live_kr', 'toss_live_us')",
+            "'toss_live_kr', 'toss_live_us', 'kis_live_us_day')",
             name="account",
         ),
         CheckConstraint(

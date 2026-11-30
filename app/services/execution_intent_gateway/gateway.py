@@ -36,6 +36,7 @@ from app.schemas.execution_intent import (
     AmendChild,
     AnyChild,
     CancelChild,
+    KisUsDaySubmitChild,
     SubmitChild,
     UpbitSubmitChild,
     contract_digest,
@@ -59,6 +60,9 @@ from app.services.kis_mock_runner.control import (
 )
 
 if TYPE_CHECKING:
+    from app.services.execution_intent_gateway.kis_us_day_shadow import (
+        KisUsDayShadowPath,
+    )
     from app.services.execution_intent_gateway.plan_binding import PlanGuard
     from app.services.execution_intent_gateway.upbit_gateway import UpbitGatewayPath
 
@@ -139,6 +143,7 @@ class IntentGateway:
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         upbit: UpbitGatewayPath | None = None,
         plan_guard: PlanGuard | None = None,
+        kis_us_day_shadow: KisUsDayShadowPath | None = None,
     ) -> None:
         not_mock = set(forwarders) - MOCK_ACCOUNTS
         if not_mock:
@@ -147,6 +152,7 @@ class IntentGateway:
         # account kill row, shadow or live forwarder). It is not a "forwarder"
         # of this class and cannot be passed as one.
         self._upbit = upbit
+        self._kis_us_day_shadow = kis_us_day_shadow
         # hk 6991: the pre-send re-read of a v3 intent's plan row (design 6939
         # §5.1). Without it a v3 submit/amend is never forwarded.
         self._plan_guard = plan_guard
@@ -190,6 +196,11 @@ class IntentGateway:
             return _refused(Refusal.GATEWAY_DISABLED)
         if confirm is not True:
             return _refused(Refusal.CONFIRM_REQUIRED)
+
+        if isinstance(request, KisUsDaySubmitChild):
+            if self._kis_us_day_shadow is None:
+                return _refused(Refusal.FORWARDER_UNAVAILABLE)
+            return await self._kis_us_day_shadow.handle(request)
 
         if self._upbit is not None:
             account = await self._upbit.account_of(request.intent_id)
