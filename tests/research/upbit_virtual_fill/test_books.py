@@ -143,3 +143,45 @@ def test_snapshot_row_maps_top_prices_and_exchange_time_without_a_size() -> None
 
 def test_snapshot_row_without_receipt_time_is_no_book() -> None:
     assert top_from_snapshot_row({"best_bid": None, "book_received_at": None}) is None
+
+
+def _gap(at: str, kind: str = "gap") -> dict[str, object]:
+    if kind == "refused":
+        # The recorder emits "refused" for an orderbook record it cannot read.
+        return {
+            "market": "KRW-BTC",
+            "received_at": at,
+            "kind": "orderbook",
+            "raw": {"type": "orderbook", "code": "KRW-BTC"},
+        }
+    return {"market": "KRW-BTC", "received_at": at, "kind": kind, "reason": "test"}
+
+
+@pytest.mark.parametrize("kind", ["gap", "connected", "refused"])
+def test_a_break_forgets_the_book_held_before_it(tmp_path: Path, kind: str) -> None:
+    # The book at 00:59:59.5 was not observed during the break at 00:59:59.8,
+    # so a decision at 01:00 must not use it.
+    write_day(
+        tmp_path,
+        [
+            frame("2026-11-30T00:59:59.500000000Z", unit("100", "99", "2", "3")),
+            _gap("2026-11-30T00:59:59.800000000Z", kind),
+        ],
+    )
+    books, _ = recorder_books_at(tmp_path, "KRW-BTC", {"during_break": T})
+    assert books["during_break"] is None
+
+
+def test_a_book_received_after_a_break_is_used_again(tmp_path: Path) -> None:
+    write_day(
+        tmp_path,
+        [
+            frame("2026-11-30T00:59:59.500000000Z", unit("100", "99", "2", "3")),
+            _gap("2026-11-30T00:59:59.800000000Z"),
+            frame("2026-11-30T00:59:59.900000000Z", unit("101", "100", "4", "5")),
+        ],
+    )
+    books, _ = recorder_books_at(tmp_path, "KRW-BTC", {"after": T})
+    assert books["after"] is not None
+    assert books["after"].best_ask == Decimal("101")
+    assert books["after"].ask_size == Decimal("4")

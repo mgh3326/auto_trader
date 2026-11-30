@@ -30,7 +30,7 @@ from research.upbit_virtual_fill import contracts as c
 from research.upbit_virtual_fill import retro
 from research.upbit_virtual_fill.books import recorder_books_at, top_from_snapshot_row
 from research.upbit_virtual_fill.decisions import DecisionFileError, load_decisions
-from research.upbit_virtual_fill.model import TopBook, simulate, summarize
+from research.upbit_virtual_fill.model import TopBook, is_usable, simulate, summarize
 from research.upbit_virtual_fill.reader import (
     load_bars,
     load_first_candidate_rows,
@@ -134,10 +134,12 @@ async def _fill(args: argparse.Namespace) -> dict[str, Any]:
             found, gaps = recorder_books_at(root, market, instants)
             books.update(found)
             missing[market] = gaps
+    # A recorder book suppresses the snapshot only when the simulator would
+    # accept it; a stale recorder frame must not mask a usable snapshot.
     pending = [
         d
         for d in decisions
-        if args.book_source == "snapshot" or not books.get(d.decision_id)
+        if args.book_source == "snapshot" or not is_usable(d, books.get(d.decision_id))
     ]
     snapshot_consulted = use_snapshot and bool(pending)
     if snapshot_consulted:
@@ -152,9 +154,11 @@ async def _fill(args: argparse.Namespace) -> dict[str, Any]:
                         decision.decided_at,
                         decision.decided_at - timedelta(days=1),
                     )
-                    books[decision.decision_id] = (
-                        None if row is None else top_from_snapshot_row(row)
-                    )
+                    top = None if row is None else top_from_snapshot_row(row)
+                    held = books.get(decision.decision_id)
+                    if is_usable(decision, top) or held is None:
+                        books[decision.decision_id] = top
+                    # else: keep the stale recorder frame so the audit shows it
             finally:
                 await session.rollback()
                 await session.close()

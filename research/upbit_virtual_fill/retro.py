@@ -41,9 +41,9 @@ def _bar_section(row: Mapping[str, Any] | None) -> dict[str, Any]:
         return {"instrument_found": False}
     return {
         "instrument_found": True,
-        "first_ever_at": _kst(row.get("first_ever_at")),
-        "last_before_day_at": _kst(row.get("last_before_day_at")),
-        "first_in_day_at": _kst(row.get("first_in_day_at")),
+        "last_before_day_market_minute": _kst(row.get("last_before_day_at")),
+        "first_in_day_market_minute": _kst(row.get("first_in_day_at")),
+        "first_in_day_ingested_at": _kst(row.get("first_ingested_in_day_at")),
         "first_in_day_close": _text(row.get("first_in_day_close")),
         "first_in_day_quote_volume": _text(row.get("first_in_day_quote_volume")),
         "bars_in_day": int(row.get("bars_in_day") or 0),
@@ -125,8 +125,10 @@ def _timeline(
     day_end: datetime,
 ) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
     events: list[tuple[datetime, str]] = []
-    if bar is not None and bar.get("first_ever_at") is not None:
-        events.append((bar["first_ever_at"], SOURCE_BAR))
+    # A bar's receipt is its storage time. Its market minute can predate a notice
+    # or a capture that the bar was only stored after, so it is never ordered.
+    if bar is not None and bar.get("first_ingested_in_day_at") is not None:
+        events.append((bar["first_ingested_in_day_at"], SOURCE_BAR))
     if candidate is not None:
         events.append((candidate["observed_at"], SOURCE_CANDIDATE))
     dated = [r for r in notices if r["first_received_at"] is not None]
@@ -203,6 +205,8 @@ CAVEATS: tuple[str, ...] = (
     "Upbit only. Binance demo fills are not Upbit fill evidence and are not used.",
     "Times are shown in KST (+09:00). A first appearance is the first stored "
     "record, not a claim about when the move began on the exchange.",
+    "Bar first appearance is its storage time (ingested_at), which a later upsert "
+    "can move. Market minutes are shown as statistics and never ordered.",
 )
 
 
@@ -284,9 +288,10 @@ def _detail(entry: Mapping[str, Any]) -> list[str]:
         lines += ["- Instrument not found in the stored universe.", ""]
         return lines
     lines.append(
-        f"- Bars: first ever {bars.get('first_ever_at')}, last before the day "
-        f"{bars.get('last_before_day_at')}, first in the day "
-        f"{bars.get('first_in_day_at')} (close {bars.get('first_in_day_close')}, "
+        f"- Bars: last before the day (market minute) "
+        f"{bars.get('last_before_day_market_minute')}, first in the day "
+        f"{bars.get('first_in_day_market_minute')} (market minute; stored "
+        f"{bars.get('first_in_day_ingested_at')}; close {bars.get('first_in_day_close')}, "
         f"quote volume {bars.get('first_in_day_quote_volume')}), "
         f"{bars.get('bars_in_day', 0)} bars in the day."
     )

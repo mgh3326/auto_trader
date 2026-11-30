@@ -217,3 +217,32 @@ def test_summary_lists_every_outcome_including_zero_counts() -> None:
     assert summary["outcomes"][c.OUTCOME_NO_BOOK] == 1
     assert summary["outcomes"][c.OUTCOME_FILLED] == 0
     assert set(summary["outcomes"]) == set(c.FILL_OUTCOMES)
+
+
+def test_a_sell_without_holdings_is_not_reported_as_missing_book() -> None:
+    # No book at all, or a stale one: the holdings refusal still comes first.
+    assert (
+        simulate(sell(holdings=None), None).outcome == c.OUTCOME_NO_CONFIRMED_HOLDINGS
+    )
+    stale = top(at=T - timedelta(minutes=5))
+    result = simulate(sell(holdings=None), stale)
+    assert result.outcome == c.OUTCOME_NO_CONFIRMED_HOLDINGS
+    assert result.reasons == (c.REASON_NO_HOLDINGS,)
+
+
+def test_a_post_decision_holdings_confirmation_is_refused_before_the_book() -> None:
+    late = held("2", confirmed_at=T + timedelta(seconds=30))
+    result = simulate(sell(holdings=late), None)
+    assert result.outcome == c.OUTCOME_NO_CONFIRMED_HOLDINGS
+    assert result.reasons == (c.REASON_HOLDINGS_AFTER_DECISION,)
+
+
+def test_an_eligible_sell_with_no_book_is_unknown_not_unfilled() -> None:
+    result = simulate(sell(holdings=held("2")), None)
+    assert result.outcome == c.OUTCOME_NO_BOOK
+    assert result.reasons == (c.REASON_NO_BOOK_AT_DECISION,)
+
+
+def test_stale_book_for_a_held_sell_is_no_book() -> None:
+    result = simulate(sell(holdings=held("2")), top(at=T - timedelta(seconds=6)))
+    assert result.outcome == c.OUTCOME_NO_BOOK

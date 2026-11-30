@@ -17,17 +17,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 _BARS_SQL = text(
     """
     SELECT i.venue_symbol AS market,
-           first_any.time AS first_ever_at,
            last_before.time AS last_before_day_at,
            first_day.time AS first_in_day_at,
            first_day.close AS first_in_day_close,
            first_day.quote_volume AS first_in_day_quote_volume,
-           day_count.n AS bars_in_day
+           day_count.n AS bars_in_day,
+           day_ingest.first_ingested_at AS first_ingested_in_day_at
       FROM public.crypto_instruments i
-      LEFT JOIN LATERAL (
-            SELECT c.time FROM public.crypto_candles_1m c
-             WHERE c.instrument_id = i.id
-             ORDER BY c.time ASC LIMIT 1) first_any ON true
       LEFT JOIN LATERAL (
             SELECT c.time FROM public.crypto_candles_1m c
              WHERE c.instrument_id = i.id AND c.time < :day_start
@@ -41,6 +37,11 @@ _BARS_SQL = text(
             SELECT count(*) AS n FROM public.crypto_candles_1m c
              WHERE c.instrument_id = i.id
                AND c.time >= :day_start AND c.time < :day_end) day_count ON true
+      LEFT JOIN LATERAL (
+            SELECT min(c.ingested_at) AS first_ingested_at
+              FROM public.crypto_candles_1m c
+             WHERE c.instrument_id = i.id
+               AND c.time >= :day_start AND c.time < :day_end) day_ingest ON true
      WHERE i.venue = 'upbit' AND i.product = 'spot' AND i.quote_asset = 'KRW'
        AND i.venue_symbol = ANY(:markets)
      ORDER BY i.venue_symbol
@@ -115,8 +116,10 @@ async def load_bars(
     day_start: datetime,
     day_end: datetime,
 ) -> dict[str, dict[str, Any]]:
-    """First stored one-minute bar ever, last bar before the day, and the day's
-    first bar and count, per market. Markets without an instrument are absent."""
+    """Per market: the day's bars, their first storage time (``ingested_at``, the
+    only receipt-like clock on a bar), the first market minute and the last bar
+    before the day. Market minutes are statistics, never ordered against receipts.
+    Markets without an instrument are absent."""
     rows = (
         await session.execute(
             _BARS_SQL,

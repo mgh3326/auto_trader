@@ -27,6 +27,9 @@ from research.upbit_virtual_fill.model import TopBook
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
+#: Recorder events after which the previously held book is no longer current.
+_BREAKS = frozenset({"gap", "connected", "refused"})
+
 
 def to_ns(at: datetime) -> int:
     """Integer UTC nanoseconds, the clock the recorder files use."""
@@ -82,6 +85,10 @@ def recorder_books_at(
         while pending is not None and pending.at <= ns:
             if pending.kind == "book" and pending.book is not None:
                 latest = pending.book
+            elif pending.kind in _BREAKS:
+                # Quotes seen before a break were not observed during it: only
+                # a book received after the break may judge a decision.
+                latest = None
             pending = next(events, None)
         out[key] = None if latest is None else top_from_frame(latest)
     return out, missing

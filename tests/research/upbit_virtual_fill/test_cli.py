@@ -277,3 +277,55 @@ def test_fill_snapshot_path_is_labelled_and_never_claims_a_quantity(
     assert result["book_source"] == c.SOURCE_SNAPSHOT
     assert result["outcome"] == c.OUTCOME_SIZE_UNKNOWN
     assert result["filled_quantity"] is None
+
+
+def test_a_stale_recorder_frame_does_not_mask_a_usable_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import timedelta
+    from decimal import Decimal
+
+    _stub_database(monkeypatch)
+    root = tmp_path / "recordings"
+    # Recorder frame 6 s before the decision: too old to judge it.
+    write_day(
+        root, [frame("2026-11-30T00:59:54.000000000Z", unit("100", "99", "2", "3"))]
+    )
+
+    async def snapshot_top(session, market, at, floor):
+        return {
+            "best_bid": Decimal("99"),
+            "best_ask": Decimal("100"),
+            "book_received_at": at - timedelta(seconds=1),
+            "payload": {},
+        }
+
+    monkeypatch.setattr(cli, "load_snapshot_top_at", snapshot_top)
+    decisions = _decisions(
+        tmp_path / "decisions.json",
+        {
+            "id": "buy-1",
+            "market": "KRW-BTC",
+            "side": "buy",
+            "decided_at": "2026-11-30T01:00:00+00:00",
+            "limit_price": "101",
+            "quantity": "1",
+            "available_krw": "1000000",
+        },
+    )
+    out = tmp_path / "fills.json"
+    code = cli.main(
+        [
+            "fill",
+            "--decisions",
+            str(decisions),
+            "--recorder-root",
+            str(root),
+            "--out",
+            str(out),
+        ]
+    )
+    assert code == 0
+    result = json.loads(out.read_text(encoding="utf-8"))["results"][0]
+    assert result["book_source"] == c.SOURCE_SNAPSHOT
+    assert result["outcome"] == c.OUTCOME_SIZE_UNKNOWN

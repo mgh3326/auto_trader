@@ -46,9 +46,9 @@ def build(**overrides):
         "bars": {
             "KRW-EUL": {
                 "market": "KRW-EUL",
-                "first_ever_at": datetime(2026, 11, 29, 16, 0, tzinfo=UTC),
                 "last_before_day_at": datetime(2026, 11, 29, 16, 0, tzinfo=UTC),
                 "first_in_day_at": datetime(2026, 11, 30, 0, 1, tzinfo=c.KST),
+                "first_ingested_in_day_at": datetime(2026, 11, 30, 0, 2, tzinfo=c.KST),
                 "first_in_day_close": Decimal("12"),
                 "first_in_day_quote_volume": Decimal("5000.5"),
                 "bars_in_day": 300,
@@ -94,6 +94,7 @@ def test_symbols_keep_the_requested_order_and_rules_are_stamped() -> None:
 def test_earliest_stored_is_the_first_bar_when_it_predates_the_capture() -> None:
     eul = entry(build(), "EUL")
     assert eul["earliest_stored"]["source"] == retro.SOURCE_BAR
+    assert eul["bars"]["first_in_day_ingested_at"] == "2026-11-30T00:02:00+09:00"
     sources = [t["source"] for t in eul["timeline"]]
     # Notice received 00:02 UTC, candidate capture 01:00 UTC: the notice is first.
     assert sources == [retro.SOURCE_BAR, retro.SOURCE_NOTICE, retro.SOURCE_CANDIDATE]
@@ -180,3 +181,24 @@ def test_a_notice_without_receipt_time_is_counted_but_never_ordered() -> None:
     assert eul["notices"]["without_receipt_time"] == 1
     assert eul["notices"]["first"] is None
     assert retro.SOURCE_NOTICE not in [t["source"] for t in eul["timeline"]]
+
+
+def test_a_backfilled_bar_is_not_ordered_by_its_market_minute() -> None:
+    # The bar's market minute (00:01 KST) predates the notice (09:02 KST), but it
+    # was only stored at 11:00 KST: its receipt, not its minute, orders it.
+    late = {
+        "last_before_day_at": None,
+        "first_in_day_at": datetime(2026, 11, 30, 0, 1, tzinfo=c.KST),
+        "first_ingested_in_day_at": datetime(2026, 11, 30, 11, 0, tzinfo=c.KST),
+        "first_in_day_close": Decimal("12"),
+        "first_in_day_quote_volume": Decimal("1"),
+        "bars_in_day": 1,
+    }
+    report = build(bars={"KRW-EUL": late})
+    eul = entry(report, "EUL")
+    assert [t["source"] for t in eul["timeline"]] == [
+        retro.SOURCE_NOTICE,
+        retro.SOURCE_CANDIDATE,
+        retro.SOURCE_BAR,
+    ]
+    assert eul["earliest_stored"]["source"] == retro.SOURCE_NOTICE

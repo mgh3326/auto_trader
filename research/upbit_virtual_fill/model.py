@@ -240,10 +240,17 @@ def _buy(decision: Decision, book: TopBook) -> FillResult:
     )
 
 
-def _sell(decision: Decision, book: TopBook) -> FillResult:
-    bid = book.best_bid
-    if bid is None:
-        return _no_book(decision, c.REASON_NO_BID, book)
+def is_usable(decision: Decision, book: TopBook | None) -> bool:
+    """Whether ``book`` may judge ``decision``: received no later than the decision
+    and no earlier than the decision minus ``BOOK_MAX_AGE``."""
+    if book is None or book.observed_at > decision.decided_at:
+        return False
+    return decision.decided_at - book.observed_at <= c.BOOK_MAX_AGE
+
+
+def _holdings_refusal(decision: Decision, book: TopBook | None) -> FillResult | None:
+    """A sell needs holdings confirmed at or before the decision. Checked before
+    any book, so an ineligible sell is never reported as missing market data."""
     holdings = decision.holdings
     if holdings is None:
         return _result(
@@ -259,14 +266,22 @@ def _sell(decision: Decision, book: TopBook) -> FillResult:
             reasons=[c.REASON_HOLDINGS_AFTER_DECISION],
             book=book,
         )
-    held = floor_quantity(holdings.quantity)
-    if held <= 0:
+    if floor_quantity(holdings.quantity) <= 0:
         return _result(
             decision,
             outcome=c.OUTCOME_NO_CONFIRMED_HOLDINGS,
             reasons=[c.REASON_HOLDINGS_ZERO],
             book=book,
         )
+    return None
+
+
+def _sell(decision: Decision, book: TopBook) -> FillResult:
+    bid = book.best_bid
+    if bid is None:
+        return _no_book(decision, c.REASON_NO_BID, book)
+    assert decision.holdings is not None  # _holdings_refusal ran first
+    held = floor_quantity(decision.holdings.quantity)
     if bid < decision.limit_price:
         return _result(
             decision,
@@ -309,13 +324,19 @@ def _sell(decision: Decision, book: TopBook) -> FillResult:
 
 
 def simulate(decision: Decision, book: TopBook | None) -> FillResult:
-    """Judge one decision against the book held at its decision time."""
+    """Judge one decision against the book held at its decision time.
+
+    A sell is judged on its holdings first, then on the book. A buy is judged on
+    the book.
+    """
     validate(decision)
-    if book is None:
-        return _no_book(decision, c.REASON_NO_BOOK_AT_DECISION, None)
-    if book.observed_at > decision.decided_at:
-        return _no_book(decision, c.REASON_BOOK_AFTER_DECISION, book)
-    if decision.decided_at - book.observed_at > c.BOOK_MAX_AGE:
+    if decision.side == "sell":
+        refusal = _holdings_refusal(decision, book)
+        if refusal is not None:
+            return refusal
+    if not is_usable(decision, book):
+        if book is not None and book.observed_at > decision.decided_at:
+            return _no_book(decision, c.REASON_BOOK_AFTER_DECISION, book)
         return _no_book(decision, c.REASON_NO_BOOK_AT_DECISION, book)
     if decision.side == "buy":
         return _buy(decision, book)
