@@ -467,3 +467,106 @@ def test_cli_reads_the_book_tape_dir(tmp_path: Path, monkeypatch, capsys) -> Non
     assert tape["status"] == "available"
     assert tape["quotes"] == 1
     assert cli.main([*base, "--book-tape-dir", str(tmp_path), "--out", str(out)]) == 2
+
+
+# ---- live 62-column frames (fillwire hk 7646) --------------------------------
+
+LIVE_ASKS = [
+    1259000, 1260000, 1261000, 1262000, 1263000,
+    1264000, 1265000, 1266000, 1268000, 1270000,
+]  # fmt: skip
+LIVE_BIDS = [
+    1250000, 1249000, 1248000, 1247000, 1246000,
+    1245000, 1244000, 1243000, 1242000, 1240000,
+]  # fmt: skip
+LIVE_ASK_SIZES = [80, 23, 70, 12, 37, 122, 25, 1, 64, 5]
+LIVE_BID_SIZES = [348, 136, 1, 1, 412, 451, 1000, 105, 296, 153]
+
+
+def live_fields(
+    asks=LIVE_ASKS, bids=LIVE_BIDS, ask_sizes=LIVE_ASK_SIZES, bid_sizes=LIVE_BID_SIZES
+) -> list[str]:
+    """The 000660 08:00:01 frame from the 2026-12-01 tape, 62 columns.
+
+    Columns 0-44 as reported; the 17 trailing columns are not read (zeros here).
+    """
+    head = ["000660", "080001", "0"]
+    body = [*asks, *bids, *ask_sizes, *bid_sizes, sum(ask_sizes), sum(bid_sizes)]
+    fields = head + [str(value) for value in body] + ["0"] * 17
+    assert len(fields) == book_tape.LIVE_FIELDS_PER_RECORD == 62
+    return fields
+
+
+def frame_error_line(clock: time, fields: list[str], *, day: date = DAY) -> str:
+    """A live NXT frame as the recorder wrote it before fillwire hk 7646."""
+    return json.dumps(
+        {
+            "kind": "frame_error",
+            "received_at": utc_text(at_kst(day, clock)),
+            "market": "kr",
+            "venue": "NXT",
+            "tr": "H0NXASP0",
+            "raw": "0|H0NXASP0|001|" + "^".join(fields),
+            "reason": "H0NXASP0: 62 fields per record, want 65",
+        }
+    )
+
+
+def test_live_62_column_frame_reads_best_levels() -> None:
+    fields = live_fields()
+    # The layout is pinned by the totals: total ask/bid = the 10 sizes' sums.
+    assert fields[43:45] == ["439", "2903"]
+    for line in (
+        frame_error_line(time(8, 0, 1), fields),
+        book_line(time(8, 0, 1), (), (), fields=fields),
+    ):
+        (row,) = parse_line(line)
+        assert isinstance(row, BookRow)
+        assert row.symbol == "000660"
+        assert row.quote.provider_time == "080001"
+        best_ask, best_bid = row.quote.asks[0], row.quote.bids[0]
+        assert (best_ask.price, best_ask.quantity) == (D(1_259_000), D(80))
+        assert (best_bid.price, best_bid.quantity) == (D(1_250_000), D(348))
+        assert row.quote.asks[-1].price == D(1_270_000)
+        assert row.quote.bids[-1].price == D(1_240_000)
+
+
+def test_all_zero_price_frame_is_not_a_book() -> None:
+    zeros = live_fields(asks=[0] * 10, bids=[0] * 10)
+    (row,) = parse_line(frame_error_line(time(7, 59, 58), zeros))
+    assert isinstance(row, OtherRow)
+
+
+@pytest.mark.parametrize("width", [61, 63, 64, 66])
+def test_other_field_counts_are_still_rejected(width: int) -> None:
+    fields = (live_fields() + ["0"] * 10)[:width]
+    with pytest.raises(RowRejected) as caught:
+        parse_line(frame_error_line(time(8, 0, 1), fields))
+    assert caught.value.reason == "field_count"
+
+
+def test_frame_error_rows_decide_fills(tmp_path: Path) -> None:
+    standing = live_fields(asks=[1_232_000] * 10, bids=[1_228_000] * 10)
+    standing[1] = "162500"
+    filling = live_fields(
+        asks=[1_229_000, 1_230_000, *[1_240_000] * 8],
+        bids=[1_228_000] * 10,
+        ask_sizes=[1, 4, *[1] * 8],
+    )
+    filling[1] = "164107"
+    exiting = live_fields(asks=[1_251_000] * 10, bids=[1_250_000] * 10)
+    exiting[1] = "194000"
+    write_tape(
+        tmp_path,
+        [
+            frame_error_line(time(16, 25), [SYMBOL, *standing[1:]]),
+            frame_error_line(time(16, 41, 7), [SYMBOL, *filling[1:]]),
+            frame_error_line(time(19, 40), [SYMBOL, *exiting[1:]]),
+            CLOSE,
+        ],
+    )
+    result = replay(tmp_path)
+    assert result["entry"]["status"] == "fillable"
+    assert result["entry"]["book_time"] == "2026-11-30T16:41:07+09:00"
+    assert result["entry"]["fill"]["price"] == "1229500"
+    assert result["outcome"] == "executable"
