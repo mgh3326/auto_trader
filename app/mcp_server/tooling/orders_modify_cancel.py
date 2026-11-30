@@ -571,11 +571,14 @@ async def _cancel_upbit(
     if results and len(results) > 0:
         result = results[0]
         if "error" in result:
-            return {
+            failure = {
                 "success": False,
                 "order_id": order_id,
                 "error": result.get("error"),
             }
+            if result.get("upbit_cancel_rejection") == "rate_limited":
+                failure["upbit_cancel_rejection"] = "rate_limited"
+            return failure
         return {
             "success": True,
             "order_id": order_id,
