@@ -13,11 +13,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.candidate_scoring.policy import Market, Policy
 from app.services.candidate_scoring.ranking import (
+    BOARDS,
+    Board,
     Candidate,
     CandidateResult,
+    FactorRule,
     Observation,
-    Side,
     rank_candidates,
+    rank_funding,
 )
 from app.services.market_events.session_calendar import regular_session_bounds
 
@@ -59,14 +62,28 @@ def run_context(market: Market, cutoff: datetime) -> dict[str, str]:
     return {"venue": venue, "session": session}
 
 
-def _candidate(row: CandidateResult, side: Side) -> dict[str, Any]:
+# Board -> the row field that stores its exact score.
+SCORE_FIELDS: dict[Board, str] = {
+    "buy": "buy_strength",
+    "sell": "reduce_basis",
+    "cash_raising": "funding_priority",
+    "futures_close": "reduce_basis",
+    "futures_short": "short_strength",
+}
+REDUCE_BOARDS = frozenset({"sell", "futures_close"})
+# Boards whose rows come from a confirmed holdings or position snapshot.
+HOLDINGS_BOARDS = frozenset({"sell", "cash_raising", "futures_close"})
+_SCORE_KEYS = ("buy_strength", "reduce_basis", "funding_priority", "short_strength")
+
+
+def _candidate(row: CandidateResult, board: Board) -> dict[str, Any]:
+    field = SCORE_FIELDS[board]
     return {
         "symbol": row.symbol,
         "rank": row.rank,
-        "buy_strength": _score(row.score) if side == "buy" else None,
-        "reduce_basis": _score(row.score) if side == "sell" else None,
+        **{key: _score(row.score) if key == field else None for key in _SCORE_KEYS},
         "reduce_basis_unknown_reason": row.score_unavailable_reason
-        if side == "sell"
+        if board in REDUCE_BOARDS
         else None,
         "score_unavailable_reason": row.score_unavailable_reason,
         "data_readiness": float(row.readiness) if row.readiness is not None else None,
@@ -94,8 +111,51 @@ def _candidate(row: CandidateResult, side: Side) -> dict[str, Any]:
     }
 
 
+def _board_markets(market: Market) -> dict[Board, bool]:
+    futures = market == "binance"
+    return {
+        "buy": True,
+        "sell": not futures,
+        "cash_raising": market in ("kr", "us"),
+        "futures_close": futures,
+        "futures_short": futures,
+    }
+
+
+def _holdings_hold(
+    coverage: Mapping[str, Any] | None, stale: bool | None
+) -> str | None:
+    """Why rows from the holdings snapshot cannot be ranked at this cutoff."""
+    if coverage is None:
+        return "holdings_coverage_unknown"
+    if coverage.get("holdings", "snapshot_unavailable") == "snapshot_unavailable":
+        return "holdings_snapshot_unavailable"
+    if stale is None:
+        return "holdings_snapshot_age_unknown"
+    return "holdings_snapshot_stale" if stale else None
+
+
+_UNAVAILABLE_SOURCES = frozenset(
+    {
+        "holdings_coverage_unknown",
+        "holdings_snapshot_unavailable",
+        "position_snapshot_unavailable",
+    }
+)
+
+
+def _state(rows: list[dict[str, Any]], hold: str | None) -> dict[str, Any]:
+    if not rows:
+        if hold in _UNAVAILABLE_SOURCES:
+            return {"state": "unavailable", "reason": hold}
+        return {"state": "empty", "reason": None}
+    if hold is not None:
+        return {"state": "held", "reason": hold}
+    return {"state": "ranked", "reason": None}
+
+
 def build_payload(
-    universe: Mapping[Side, Sequence[Candidate]],
+    universe: Mapping[Board, Sequence[Candidate]],
     cutoff: datetime,
     market: Market,
     policy: Policy,
@@ -119,19 +179,79 @@ def build_payload(
     }[market]
     if market != "kr":
         inapplicable.add("common_preferred_comovement")
-    holdings = {}
+    holdings: dict[str, Any] = {}
+    stale = None
     if coverage is not None:
         holdings["holdings_snapshot_state"] = coverage.get(
             "holdings", "snapshot_unavailable"
         )
         oldest = coverage.get("holdings_oldest_observed_at")
         holdings["holdings_oldest_observed_at"] = oldest
-        holdings["holdings_snapshot_stale"] = (
+        stale = (
             None
             if oldest is None
             else cutoff - datetime.fromisoformat(oldest)
             > timedelta(days=policy.holdings_stale_after_days)
         )
+        holdings["holdings_snapshot_stale"] = stale
+    held = _holdings_hold(coverage, stale)
+    applies = _board_markets(market)
+    for board, candidates in universe.items():
+        if candidates and not applies[board]:
+            raise ValueError(f"{market} has no {board} board")
+    board_rules: dict[Board, Mapping[str, FactorRule]] = {
+        "buy": policy.factors["buy"],
+        "sell": policy.factors["sell"],
+        "futures_close": policy.factors["sell"],
+        "futures_short": policy.factors["sell"],
+    }
+    # There is no confirmed Binance position feed yet; never rank a close.
+    holds: dict[Board, str | None] = {
+        "buy": None,
+        "sell": held,
+        "futures_close": "position_snapshot_unavailable",
+        "futures_short": None,
+    }
+
+    def rows(board: Board, results: list[CandidateResult]) -> list[dict[str, Any]]:
+        extra = holdings if board in HOLDINGS_BOARDS else {}
+        return [{**_candidate(row, board), **extra} for row in results]
+
+    boards: dict[Board, list[dict[str, Any]]] = {}
+    for board, rules in board_rules.items():
+        boards[board] = rows(
+            board,
+            rank_candidates(
+                universe.get(board, ()),
+                cutoff,
+                rules,
+                applicable=rules.keys() - inapplicable,
+                minimum_readiness=policy.minimum_rank_readiness,
+                required_factors=policy.required_buy_factors[market]
+                if board in ("buy", "futures_short")
+                else (),
+                held_reason=holds[board],
+            ),
+        )
+    ranked_buys = sum(row["rank"] is not None for row in boards["buy"])
+    holds["cash_raising"] = held or (None if ranked_buys else "no_ranked_buy_to_fund")
+    boards["cash_raising"] = rows(
+        "cash_raising",
+        rank_funding(
+            universe.get("cash_raising", ()),
+            cutoff,
+            policy.cash_raising_order_factor,
+            held_reason=holds["cash_raising"],
+        ),
+    )
+    states: dict[str, dict[str, Any]] = {}
+    for board in BOARDS:
+        if not applies[board]:
+            states[board] = {"state": "not_applicable", "reason": None}
+        else:
+            states[board] = _state(boards[board], holds[board])
+    if applies["cash_raising"]:
+        states["cash_raising"]["ranked_buy_candidates"] = ranked_buys
     return {
         "policy_version": policy.version,
         "cost_bps": str(policy.cost_bps[market]),
@@ -139,29 +259,16 @@ def build_payload(
         "minimum_rank_readiness": str(policy.minimum_rank_readiness),
         "required_buy_factors": list(policy.required_buy_factors[market]),
         "holdings_stale_after_days": policy.holdings_stale_after_days,
+        "cash_raising_order_factor": policy.cash_raising_order_factor,
         "rules": {
-            side: {
+            board: {
                 name: {"direction": rule.direction, "weight": str(rule.weight)}
                 for name, rule in rules.items()
             }
-            for side, rules in policy.factors.items()
+            for board, rules in board_rules.items()
         },
-        **{
-            side: [
-                {**_candidate(row, side), **(holdings if side == "sell" else {})}
-                for row in rank_candidates(
-                    universe[side],
-                    cutoff,
-                    rules,
-                    applicable=rules.keys() - inapplicable,
-                    minimum_readiness=policy.minimum_rank_readiness,
-                    required_factors=policy.required_buy_factors[market]
-                    if side == "buy"
-                    else (),
-                )
-            ]
-            for side, rules in policy.factors.items()
-        },
+        "board_states": states,
+        **{board: boards[board] for board in BOARDS},
     }
 
 
@@ -169,7 +276,7 @@ async def append_run(
     db: AsyncSession,
     market: Market,
     cutoff: datetime,
-    universe: Mapping[Side, Sequence[Candidate]],
+    universe: Mapping[Board, Sequence[Candidate]],
     policy: Policy,
     coverage: Mapping[str, str],
 ) -> UUID:
@@ -267,8 +374,11 @@ def top_candidates(run: dict[str, Any], limit: int) -> dict[str, Any]:
         raise ValueError("limit must be in [1, 100]")
     return {
         **run,
-        "buy": run["buy"][:limit],
-        "sell": run["sell"][:limit],
+        **{
+            board: run[board][:limit]
+            for board in BOARDS
+            if isinstance(run.get(board), list)
+        },
     }
 
 
@@ -283,7 +393,13 @@ async def read_run_page(
                 SELECT id AS run_id, market, venue, session, cutoff_at, stored_at,
                        payload->>'policy_version' AS policy_version,
                        jsonb_array_length(payload->'buy') AS buy_count,
-                       jsonb_array_length(payload->'sell') AS sell_count
+                       jsonb_array_length(payload->'sell') AS sell_count,
+                       jsonb_array_length(payload->'cash_raising')
+                           AS cash_raising_count,
+                       jsonb_array_length(payload->'futures_close')
+                           AS futures_close_count,
+                       jsonb_array_length(payload->'futures_short')
+                           AS futures_short_count
                 FROM review.candidate_scoring_runs
                 WHERE market = :market
                 ORDER BY cutoff_at DESC, stored_at DESC, id DESC
@@ -310,7 +426,8 @@ async def read_run_page(
                         "policy_version",
                     )
                 },
-                "board_counts": {"buy": row["buy_count"], "sell": row["sell_count"]},
+                # A board absent from an older run has no count (null).
+                "board_counts": {board: row.get(f"{board}_count") for board in BOARDS},
             }
             for row in rows[:limit]
         ],

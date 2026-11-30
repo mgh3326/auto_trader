@@ -10,6 +10,18 @@ from typing import Literal
 from app.core.percentile import midrank_percentiles
 
 Side = Literal["buy", "sell"]
+# Boards of one run. ``sell`` reduces confirmed non-parking holdings; parking
+# instruments rank only on ``cash_raising`` as funding for ranked buys; on the
+# USD-M futures market, closing a confirmed position and opening a new short
+# are separate boards.
+Board = Literal["buy", "sell", "cash_raising", "futures_close", "futures_short"]
+BOARDS: tuple[Board, ...] = (
+    "buy",
+    "sell",
+    "cash_raising",
+    "futures_close",
+    "futures_short",
+)
 AssetExclusionReason = Literal["leveraged_or_inverse_etf", "stablecoin"]
 
 
@@ -85,8 +97,13 @@ def rank_candidates(
     applicable: set[str] | None = None,
     minimum_readiness: Decimal = Decimal(0),
     required_factors: Sequence[str] = (),
+    held_reason: str | None = None,
 ) -> list[CandidateResult]:
-    """Rank one market and side. Store exact scores and explicit missing reasons."""
+    """Rank one market and side. Store exact scores and explicit missing reasons.
+
+    ``held_reason`` keeps every row unranked with that reason; factors and
+    readiness are still recorded.
+    """
     if cutoff.utcoffset() is None:
         raise ValueError("cutoff must include a timezone")
     if len({candidate.symbol for candidate in candidates}) != len(candidates):
@@ -146,6 +163,9 @@ def rank_candidates(
                     breakdown[name].observation is not None for name in applicable
                 )
                 readiness[symbol] = Fraction(present, total)
+        if held_reason is not None:
+            unavailable[symbol] = held_reason
+            continue
         if symbol in excluded:
             unavailable[symbol] = "excluded"
             continue
@@ -200,4 +220,87 @@ def rank_candidates(
             unavailable.get(symbol),
         )
         for symbol in order + sorted(factors.keys() - scores.keys())
+    ]
+
+
+def rank_funding(
+    candidates: Sequence[Candidate],
+    cutoff: datetime,
+    order_factor: str,
+    *,
+    held_reason: str | None = None,
+) -> list[CandidateResult]:
+    """Order parking holdings as funding sources, highest order factor first.
+
+    The score is the order factor's value at the cutoff, never a trend view.
+    Rows without a usable value, or with known market risk, stay unranked.
+    """
+    if cutoff.utcoffset() is None:
+        raise ValueError("cutoff must include a timezone")
+    if len({candidate.symbol for candidate in candidates}) != len(candidates):
+        raise ValueError("symbols must be unique within a ranking")
+    results: dict[str, CandidateResult] = {}
+    scores: dict[str, Fraction] = {}
+    for candidate in candidates:
+        observation = candidate.factors.get(order_factor)
+        reason = (
+            "missing" if observation is None else observation.unavailable_reason(cutoff)
+        )
+        risk = candidate.exclusion
+        known_risk = (
+            risk
+            if risk is not None and risk.unavailable_reason(cutoff) is None
+            else None
+        )
+        excluded = (
+            known_risk if known_risk is not None and known_risk.value > 0 else None
+        )
+        unavailable = held_reason
+        if unavailable is None and excluded is not None:
+            unavailable = "excluded"
+        if unavailable is None and reason is not None:
+            unavailable = f"required_factor_missing:{order_factor}"
+        if unavailable is None and observation is not None:
+            scores[candidate.symbol] = Fraction(observation.value)
+        results[candidate.symbol] = CandidateResult(
+            candidate.symbol,
+            {
+                order_factor: FactorResult(
+                    observation if reason is None else None, reason=reason
+                )
+            },
+            excluded,
+            None,
+            None,
+            known_risk,
+            0,
+            None,
+            Fraction(int(reason is None)),
+            unavailable,
+        )
+    order = sorted(scores, key=lambda symbol: (-scores[symbol], symbol))
+    ranked: list[CandidateResult] = []
+    for index, symbol in enumerate(order):
+        rank = (
+            ranked[-1].rank
+            if index and scores[order[index - 1]] == scores[symbol]
+            else index + 1
+        )
+        row = results[symbol]
+        ranked.append(
+            CandidateResult(
+                row.symbol,
+                row.factors,
+                row.exclusion,
+                scores[symbol],
+                rank,
+                row.market_risk,
+                row.pending_news,
+                row.asset_exclusion,
+                row.readiness,
+                None,
+            )
+        )
+    return ranked + [
+        results[symbol] for symbol in sorted(results.keys() - scores.keys())
     ]

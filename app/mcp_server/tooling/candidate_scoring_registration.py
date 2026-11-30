@@ -16,7 +16,12 @@ async def get_candidate_scoring(
     run_id: UUID | None = None,
     limit: Annotated[int, Field(ge=1, le=100)] = 10,
 ) -> dict[str, Any]:
-    """Read ranked BUY and SELL candidates and factors from a saved scoring run."""
+    """Read ranked boards and factors from a saved scoring run.
+
+    Boards: buy, sell (reduce confirmed non-parking holdings), cash_raising
+    (parking holdings as funding for ranked buys), futures_close and
+    futures_short (the USD-M futures market). board_states explains held or empty boards.
+    """
     if not settings.candidate_scoring_enabled:
         return {"error_code": "candidate_scoring_disabled"}
     async with AsyncSessionLocal() as db:

@@ -9,4 +9,7 @@ runs:
   board_counts:
     buy: 2
     sell: 1
+    cash_raising: null
+    futures_close: null
+    futures_short: null
 next_offset: 1
