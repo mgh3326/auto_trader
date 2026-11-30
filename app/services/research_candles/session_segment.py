@@ -15,12 +15,10 @@ Windows are start-inclusive / end-exclusive on the bar START time:
 
 KR (KST), only on a confirmed XKRX trading day:
   KRX  09:00-15:30 KRX_REGULAR; 16:00-20:00 KRX_AFTER
-  NTX  08:00-08:50 NXT_PRE; 09:00-15:20 NXT_OVERLAP; 16:00-20:00 NXT_POST
-       (NXT official hours; hk 6039 c32602. 15:20-15:40 has no NXT continuous
-       trading; 15:40-16:00 overlaps the KRX closing-price trade and the minute
-       frame has no field that tells the two apart, so it is UNKNOWN)
+  NTX  08:00-08:50 NXT_PRE; 09:00-15:20 NXT_OVERLAP; 15:40-20:00 NXT_POST
+       (hk 7625: KIS NX frames carry NXT trades only.)
   everything else (incl. the 08:50-09:00 gap, KRX 15:30-16:00 and the NTX
-  15:20-16:00 gap) -> UNKNOWN
+  15:20-15:40 gap) -> UNKNOWN
 US (ET): 04:00-regular open US_PRE; regular session US_REGULAR;
   regular close-20:00 US_POST; 20:00-04:00 and non-session days -> UNKNOWN
   without a calendar. With the Toss US calendar (hk 6322, ``us_calendar=``) a bar
@@ -95,11 +93,10 @@ FUT_NIGHT = "FUT_NIGHT"
 # NXT windows (bar START minute). The event windows are 09:00:30-15:20 for the main
 # market and 15:40-20:00 for after-market; a bar is labelled by its start minute, so
 # the 09:00 bar (which holds 09:00:30+ trades) is NXT_OVERLAP and the 15:19 bar is the
-# last one. The 15:40-16:00 part of the after-market shares time with the KRX
-# closing-price trade and is not labelled (see the module docstring).
+# last one.
 NXT_MAIN_OPEN_KST = time(9, 0)
 NXT_MAIN_CLOSE_KST = time(15, 20)
-NXT_AFTER_OPEN_KST = time(16, 0)
+NXT_AFTER_OPEN_KST = time(15, 40)
 
 FUTURES_NIGHT_OPEN_KST = time(18, 0)
 FUTURES_NIGHT_CLOSE_KST = time(6, 0)

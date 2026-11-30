@@ -49,7 +49,7 @@ KR_SESSIONS: Final[dict[str, tuple[tuple[str, time, time], ...]]] = {
     "NTX": (
         ("NXT_PRE", time(8, 0), time(8, 50)),
         ("NXT_OVERLAP", time(9, 0), time(15, 20)),
-        ("NXT_POST", time(16, 0), time(20, 0)),
+        ("NXT_POST", time(15, 40), time(20, 0)),
     ),
 }
 US_EXCHANGE_SESSIONS: Final = ("US_PRE", "US_REGULAR", "US_POST")

@@ -75,9 +75,7 @@ def quote_session_at(now: dt.datetime, venue: str) -> str | None:
     """Return the quote session for a venue at an aware instant, or ``None``.
 
     The caller establishes that the KST date is a trading session. NXT
-    continuous after-hours quoting starts at 15:40; research minute labels
-    intentionally start NXT_POST at 16:00 because KIS bars cannot distinguish
-    the 15:40–16:00 overlap with the KRX closing auction.
+    continuous after-hours quoting and research NTX minute labels start at 15:40.
     """
     if not _is_aware(now):
         return None
