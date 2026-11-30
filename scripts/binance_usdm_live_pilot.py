@@ -14,6 +14,7 @@ import uuid
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal, InvalidOperation
 from typing import Any
 
+import httpx
 from pydantic import ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -193,23 +194,54 @@ async def _income_between(client, since, until, kinds) -> Decimal:
     return total
 
 
-async def _pilot_cost_evidence(client, now: dt.datetime) -> dict:
+async def _pilot_cost_evidence(client, now: dt.datetime, journal) -> dict:
     cursor = INCOME_START
     total = Decimal(0)
     complete = False
     try:
         if not dt.timedelta(0) <= now - cursor < dt.timedelta(days=366):
             raise ReadinessError("income_coverage_out_of_range")
+        events = await journal.events()
         async with asyncio.timeout(15):
             while cursor <= now:
                 next_day = cursor + dt.timedelta(days=1)
-                end = min(now, next_day - dt.timedelta(milliseconds=1))
-                total += await _income_between(
-                    client, cursor, end, ("COMMISSION", "FUNDING_FEE")
-                )
+                day_end = next_day - dt.timedelta(milliseconds=1)
+                end = min(now, day_end)
+                key = f"income_day:{cursor.date().isoformat()}"
+                cached = events.get(key) if end == day_end else None
+                if cached is not None:
+                    if (
+                        cached["since"] != cursor.isoformat()
+                        or cached["through"] != end.isoformat()
+                    ):
+                        raise ReadinessError("income_day_coverage_invalid")
+                    day_cost = decimal(cached["net_cost"])
+                else:
+                    day_cost = await _income_between(
+                        client, cursor, end, ("COMMISSION", "FUNDING_FEE")
+                    )
+                    if end == day_end:
+                        if not await journal.append(
+                            key,
+                            "assessment",
+                            {
+                                "since": cursor.isoformat(),
+                                "through": end.isoformat(),
+                                "net_cost": str(day_cost),
+                            },
+                        ):
+                            raise ReadinessError("income_day_not_committed")
+                total += day_cost
                 cursor = next_day
         complete = True
-    except Exception:
+    except (
+        ReadinessError,
+        TimeoutError,
+        httpx.HTTPError,
+        KeyError,
+        ValueError,
+        InvalidOperation,
+    ):
         complete = False
     return {
         "since": INCOME_START.isoformat(),
@@ -218,9 +250,18 @@ async def _pilot_cost_evidence(client, now: dt.datetime) -> dict:
     }
 
 
-async def _capture_pilot_costs(client, journal, now: dt.datetime) -> None:
-    evidence = await _pilot_cost_evidence(client, now)
-    await journal.append(f"income:{now.isoformat()}", "assessment", evidence)
+async def _capture_pilot_costs(client, journal, now: dt.datetime) -> bool:
+    try:
+        evidence = await _pilot_cost_evidence(client, now, journal)
+        if not await journal.append(
+            f"income:{now.isoformat()}", "assessment", evidence
+        ):
+            raise ReadinessError("income_snapshot_not_committed")
+    except Exception:
+        await journal.connection.rollback()
+        await journal.check()
+        return False
+    return evidence["net_cost"] is not None
 
 
 async def signal_bars(
@@ -732,14 +773,6 @@ async def run_pilot_once(
         if key.startswith("claim:") and f"outcome:{claim['key']}" not in prior_events:
             await settle(client, journal, claim)
     events = await journal.events()
-    if isinstance(journal, Journal) and not any(
-        key.startswith("outcome:")
-        and key not in prior_events
-        and decimal(row["qty"]) > 0
-        for key, row in events.items()
-    ):
-        await _capture_pilot_costs(client, journal, dt.datetime.now(dt.UTC))
-    global_blocked = await _global_entry_blocked(journal)
     state = status(events)
     positions = holdings(events)
     if state["uncertain"]:
@@ -915,8 +948,13 @@ async def run_pilot_once(
         ):
             return
 
+    income_ready = not isinstance(journal, Journal) or await _capture_pilot_costs(
+        client, journal, dt.datetime.now(dt.UTC)
+    )
+    global_blocked = await _global_entry_blocked(journal)
     if (
         manage_only
+        or not income_ready
         or global_blocked
         or bool(orders)
         or bool(incomplete)

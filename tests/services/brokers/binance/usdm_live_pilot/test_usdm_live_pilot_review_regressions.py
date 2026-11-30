@@ -1126,10 +1126,43 @@ async def test_p4_fill_is_durable_before_income_read(monkeypatch):
     monkeypatch.setattr(pilot, "Journal", MemoryJournal)
     monkeypatch.setattr(pilot, "terminal_evidence", lambda claim, result: {"qty": "1"})
 
-    async def costs(client, now):
+    async def costs(client, now, journal):
         assert journal.rows["outcome:entry"]["qty"] == "1"
         return {"net_cost": "-1"}
 
     monkeypatch.setattr(pilot, "_pilot_cost_evidence", costs)
     assert await pilot.settle(client, journal, {"key": "entry", "symbol": "BTCUSDT"})
     assert any(key.startswith("income:") for key in journal.rows)
+
+
+@pytest.mark.asyncio
+async def test_p4_income_refresh_reuses_completed_days(monkeypatch):
+    journal = MemoryJournal({})
+    read = AsyncMock(return_value=Decimal("-1"))
+    monkeypatch.setattr(pilot, "_income_between", read)
+    now = dt.datetime(2026, 12, 2, 12, tzinfo=dt.UTC)
+    await pilot._capture_pilot_costs(None, journal, now)
+    assert read.await_count == 3
+    read.reset_mock()
+    await pilot._capture_pilot_costs(None, journal, now + dt.timedelta(minutes=1))
+    assert read.await_count == 1
+    assert (
+        journal.rows[f"income:{(now + dt.timedelta(minutes=1)).isoformat()}"][
+            "net_cost"
+        ]
+        == "-3"
+    )
+
+
+@pytest.mark.asyncio
+async def test_p4_income_write_failure_recovers_healthy_lease(monkeypatch):
+    journal = MemoryJournal({})
+    journal.connection = SimpleNamespace(rollback=AsyncMock())
+    journal.check = AsyncMock()
+    journal.append = AsyncMock(side_effect=RuntimeError("income insert failed"))
+    monkeypatch.setattr(
+        pilot, "_pilot_cost_evidence", AsyncMock(return_value={"net_cost": "-1"})
+    )
+    assert not await pilot._capture_pilot_costs(None, journal, dt.datetime.now(dt.UTC))
+    journal.connection.rollback.assert_awaited_once()
+    journal.check.assert_awaited_once()

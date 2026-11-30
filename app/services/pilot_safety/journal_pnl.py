@@ -341,21 +341,17 @@ async def p4_ledger(session, *, fingerprint: str | None = None) -> PilotLedger:
             f"outcome:{claim['key']}": datetime.fromisoformat(claim["time"])
             for claim in claims
         }
-        latest = None
+        through = None
+        net_cost = None
         cost_required = False
-        uncovered: list[datetime | None] = []
+        fill_times: list[tuple[int, datetime | None]] = []
         now = datetime.now(UTC)
-        for key, payload in events.items():
+        coverage_index = -1
+        for index, (key, payload) in enumerate(events.items()):
+            snapshot = None
             if key.startswith("income:"):
                 cost_required = True
-                if payload.get("net_cost") is not None:
-                    latest = payload
-                    observed = datetime.fromisoformat(payload["through"])
-                    uncovered = [
-                        stamp
-                        for stamp in uncovered
-                        if stamp is not None and stamp > observed
-                    ]
+                snapshot = payload
             elif (
                 key.startswith("outcome:")
                 and key in outcome_times
@@ -370,28 +366,33 @@ async def p4_ledger(session, *, fingerprint: str | None = None) -> PilotLedger:
                 if (updated or outcome_times[key]) < INCOME_START:
                     continue
                 cost_required = True
-                uncovered.append(updated)
-                latest = payload.get("income")
-                if latest is not None and latest.get("net_cost") is not None:
-                    observed = datetime.fromisoformat(latest["through"])
-                    uncovered = [
-                        stamp
-                        for stamp in uncovered
-                        if stamp is not None and stamp > observed
-                    ]
-        through = None
-        if cost_required:
+                fill_times.append((index, updated))
+                snapshot = payload.get("income")
+            if snapshot is None or snapshot.get("net_cost") is None:
+                continue
             try:
-                if uncovered:
-                    raise ValueError("fill newer than income coverage")
-                through = datetime.fromisoformat(latest["through"])
+                observed = datetime.fromisoformat(snapshot["through"])
+                cost = _dec(snapshot["net_cost"])
                 if (
-                    latest["since"] != INCOME_START.isoformat()
-                    or not INCOME_START <= through <= now
+                    snapshot["since"] != INCOME_START.isoformat()
+                    or not INCOME_START <= observed <= now
                 ):
-                    raise ValueError("incomplete P4 income coverage")
-                realized += _dec(latest["net_cost"])
+                    continue
             except (KeyError, TypeError, ValueError, InvalidOperation):
+                continue
+            if through is None or observed >= through:
+                through, net_cost, coverage_index = observed, cost, index
+        uncovered = [
+            stamp
+            for index, stamp in fill_times
+            if (
+                index > coverage_index
+                if stamp is None
+                else through is None or stamp > through
+            )
+        ]
+        if cost_required:
+            if uncovered or net_cost is None:
                 pending = bool(uncovered) and all(
                     stamp is not None and stamp <= now < stamp + timedelta(minutes=30)
                     for stamp in uncovered
@@ -401,6 +402,8 @@ async def p4_ledger(session, *, fingerprint: str | None = None) -> PilotLedger:
                     if pending
                     else "p4_income_coverage_unknown"
                 )
+            else:
+                realized += net_cost
         # symbol → (signed_qty, entry_avg_price)
         positions: dict[str, tuple[Decimal, Decimal]] = {}
         for claim in claims:

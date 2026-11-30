@@ -287,3 +287,47 @@ async def test_realized_net_prefers_recorded_broker_costs(pilot, expected):
         Rows([("sale", "claim", None, claim), ("sale", "filled", None, fill)])
     )
     assert ledger.realized == Decimal(expected)
+
+
+@pytest.mark.asyncio
+async def test_p4_recovered_fill_uses_earlier_covering_income_snapshot():
+    from datetime import UTC, datetime, timedelta
+
+    from app.services.pilot_safety.journal_pnl import p4_ledger
+
+    now = datetime.now(UTC)
+    start = "2026-11-30T00:00:00+00:00"
+    fill = now - timedelta(minutes=40)
+    ledger = await p4_ledger(
+        Rows(
+            [
+                (
+                    "claim:buy",
+                    {
+                        "key": "buy",
+                        "side": "BUY",
+                        "symbol": "BTCUSDT",
+                        "time": fill.isoformat(),
+                    },
+                ),
+                (
+                    "income:covered",
+                    {
+                        "since": start,
+                        "through": (fill + timedelta(minutes=5)).isoformat(),
+                        "net_cost": "-5",
+                    },
+                ),
+                (
+                    "outcome:buy",
+                    {
+                        "qty": "1",
+                        "avg_price": "100",
+                        "updateTime": int(fill.timestamp() * 1000),
+                    },
+                ),
+            ]
+        ),
+        fingerprint="a" * 64,
+    )
+    assert ledger.realized == Decimal(-5)
