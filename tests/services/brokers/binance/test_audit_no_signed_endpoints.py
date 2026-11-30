@@ -45,6 +45,9 @@ ALLOWED_LEGACY_FILES: frozenset[str] = frozenset(
         # hk 6729 — execution-stage metrics use "binance" only as a closed venue
         # label value; the module has no HTTP/WS client or signed endpoint.
         "app/monitoring/execution_metrics.py",
+        # hk 7454 — the strategy registry stores "binance" as a market label.
+        # It has no HTTP/WS client or signed endpoint.
+        "app/services/strategy_registry.py",
         # hk 7314 — the mock signal fan-out record uses "binance_spot_demo" /
         # "binance_futures_demo" only as route labels; it has no HTTP/WS client.
         "app/services/mock_signal_fanout.py",
@@ -112,6 +115,11 @@ ALLOWED_LEGACY_FILES: frozenset[str] = frozenset(
         # closure (decision/2026-11-21/at-binance-demo-not-found). Pure ledger
         # state transition; no HTTP/WS, signing, credential or endpoint behavior.
         "app/services/mock_strategy/recorder.py",
+        # hk 7442 — the TradingView alert -> mock order bridge names the
+        # "binance_spot_demo"/"binance_futures_demo" venue literals only; every
+        # Binance call goes through the existing app/services/mock_strategy/
+        # adapters above. No HTTP/WS, signing, credential or endpoint behavior.
+        "app/services/tv_mock_bridge.py",
         # hk 4702 — the TREND-TSMOM-v1 durable-state ORM model (same precedent as
         # the retired H5 model, hk 6457): persistence only, review.binance_trend_* tables, no
         # HTTP/WS, signing, credential, or endpoint behavior.
