@@ -913,6 +913,7 @@ class DomesticOrderClient:
         token_retry_count = 0
         max_token_retries = 3
         transient_retry_count = 0
+        inquiry_restart_count = 0
 
         logging.info(f"국내주식 체결조회 시작 - {start_date} ~ {end_date}")
 
@@ -975,6 +976,39 @@ class DomesticOrderClient:
                     continue
 
                 if js.get("msg_cd") in constants.RETRYABLE_MSG_CODES:
+                    if page > 1 and js.get("msg_cd") == "SYDB0050":
+                        if inquiry_restart_count < constants.RETRYABLE_MAX_ATTEMPTS:
+                            inquiry_restart_count += 1
+                            logging.warning(
+                                "국내주식 체결조회 continuation SYDB0050 — 전체 조회를 다시 시작합니다 "
+                                "(재시작 %d/%d, page=%d, accumulated=%d)",
+                                inquiry_restart_count,
+                                constants.RETRYABLE_MAX_ATTEMPTS,
+                                page,
+                                len(all_orders),
+                            )
+                            await asyncio.sleep(
+                                constants.RETRYABLE_BASE_DELAY * inquiry_restart_count
+                            )
+                            all_orders.clear()
+                            seen_order_keys.clear()
+                            seen_cursors.clear()
+                            ctx_area_fk100 = ""
+                            ctx_area_nk100 = ""
+                            tr_cont = ""
+                            page = 1
+                            transient_retry_count = 0
+                            continue
+
+                        incomplete_msg = (
+                            "KIS domestic daily order history incomplete: full inquiry "
+                            f"restarts exhausted at page={page} "
+                            f"(accumulated={len(all_orders)}, "
+                            f"msg_cd={js.get('msg_cd')}) for {start_date}~{end_date}"
+                        )
+                        logging.error(incomplete_msg)
+                        raise RuntimeError(incomplete_msg)
+
                     transient_retry_count += 1
                     if transient_retry_count < constants.RETRYABLE_MAX_ATTEMPTS:
                         logging.warning(
