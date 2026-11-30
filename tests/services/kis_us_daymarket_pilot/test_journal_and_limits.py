@@ -81,9 +81,9 @@ async def test_kill_blocks_and_is_idempotent():
 @pytest.mark.parametrize(
     ("change", "error"),
     [
-        ({"symbol": "AAPL"}, ValueError),
+        ({"symbol": "ZZZZ"}, ValueError),
         ({"quantity": 2}, ValueError),
-        ({"price": "300.01"}, ValueError),
+        ({"price": "1000.01"}, ValueError),
         ({"price": 181.15}, ValueError),
         ({"account_ref": "short"}, ValueError),
         ({"exchange": "SEHK"}, ValueError),
@@ -191,6 +191,20 @@ def test_limits_are_locked(monkeypatch):
     monkeypatch.setattr(limits, "DAILY_ORDER_LIMIT", 11)
     with pytest.raises(RuntimeError):
         limits.assert_limits_locked()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("symbol", limits.SYMBOLS)
+async def test_claim_accepts_every_locked_symbol(symbol):
+    journal, _ = memory_journal()
+    exchange = "NYSE" if symbol == "SPLG" else "NASD"
+    await journal.claim("b1", NOW, BUY | {"symbol": symbol, "exchange": exchange})
+
+
+@pytest.mark.asyncio
+async def test_claim_accepts_price_at_expanded_cap():
+    journal, _ = memory_journal()
+    await journal.claim("b1", NOW, BUY | {"price": "1000"})
 
 
 def _calendar(start: datetime, end: datetime) -> TossMarketCalendar:
