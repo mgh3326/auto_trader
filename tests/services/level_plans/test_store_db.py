@@ -20,6 +20,7 @@ from app.services.level_plans.producer import MarketPlans
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
+
 def _now() -> datetime:
     """A fresh far-future instant so parallel suites never share a batch."""
     minutes = int(uuid4().hex[:6], 16) % 500_000
