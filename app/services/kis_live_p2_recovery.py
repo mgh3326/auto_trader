@@ -67,10 +67,17 @@ async def recover_leg(
             candidate
             for candidate in lost_ack_candidates(claim, rows, complete=True) or ()
             if await broker.owns_pilot_order(
-                claim=claim, identity=candidate, repair_branch=True
+                claim=claim, identity=candidate, repair_branch=False
             )
         ]
-        if len(owned) != 1:
+        # The ownership probe above is read-only: a NULL-branch ledger row
+        # matches its order number for every candidate branch, so two branch
+        # variants stay ambiguous instead of assigning the first one
+        # iterated. The branch is repaired only after one full identity is
+        # established.
+        if len(owned) != 1 or not await broker.owns_pilot_order(
+            claim=claim, identity=owned[0], repair_branch=True
+        ):
             return await unresolved("no_independently_bound_broker_order")
         identity = owned[0]
         await journal.append(

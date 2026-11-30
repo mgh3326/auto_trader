@@ -53,6 +53,9 @@ async def test_ambiguous_recovery_after_close_halts_and_notifies(journal, monkey
     cancel = AsyncMock()
     monkeypatch.setattr(recovery.broker, "daily_orders", read)
     monkeypatch.setattr(
+        recovery.broker, "owns_pilot_order", AsyncMock(return_value=False)
+    )
+    monkeypatch.setattr(
         recovery.broker, "ensure_order_ledger", AsyncMock(return_value=True)
     )
     monkeypatch.setattr(recovery.broker, "notify_unresolved", notify)
@@ -193,6 +196,37 @@ async def test_ambiguous_candidates_resolve_through_persisted_ledger_identity(
     kinds = [event.kind for event in (await journal.snapshot(now)).events]
     assert "ack" in kinds
     assert "unresolved" not in kinds
+
+
+@pytest.mark.asyncio
+async def test_null_ledger_branch_with_two_branch_variants_stays_unresolved(
+    journal, monkeypatch
+):
+    # hk 7436: a ledger row with a NULL branch matches its order number for
+    # every candidate branch — two branch variants must stay ambiguous
+    # rather than letting iteration order assign one.
+    now = _CLAIMED.replace(minute=30)
+    variant = _OPEN | {"ord_gno_brno": "00001"}
+    monkeypatch.setattr(
+        recovery.broker,
+        "daily_orders",
+        AsyncMock(return_value=[_OPEN, variant]),
+    )
+    monkeypatch.setattr(
+        recovery.broker, "owns_pilot_order", AsyncMock(return_value=True)
+    )
+    monkeypatch.setattr(
+        recovery.broker, "notify_unresolved", AsyncMock(return_value=True)
+    )
+
+    events = list((await journal.snapshot(now)).events)
+    assert (
+        await recovery.recover_leg(
+            journal, events, lambda: now, confirm=True, account_ref="a" * 64
+        )
+        == "unresolved"
+    )
+    assert "ack" not in [event.kind for event in (await journal.snapshot(now)).events]
 
 
 @pytest.mark.asyncio
