@@ -2039,8 +2039,8 @@ KR 단축코드만(hk 6970): `validator.KR_SHORT_CODE`와 같은 `[0-9A-Z]{6}`�
 - **가격 근거**: 완결 일봉(`public.kr_candles_1d`·`public.us_candles_1d`·`public.crypto_candles_1d`)
   이고 `binance` 만 공개 `demo-api.binance.com/api/v3/klines` 를 읽는다(서명·자격증명·주문 endpoint
   없음). 봉은 cutoff 에서 닫힘이 증명돼야 한다 — 일봉의 마감은 **시장 현지 세션 종료**다(KR 20:00
-  KST, US 그 날짜의 XNYS 정규장 마감, crypto 다음 UTC 자정). 그래서 08:40 KST 실행은 전날 KRX 봉을
-  쓴다. `binance` 의 cutoff 는 공개 읽기를 **시작한** 시각이고 그 시각까지 닫힌 봉만 쓴다(읽는 동안
+  KST, US 그 날짜의 XNYS 정규장 마감, crypto 다음 UTC 자정). KR 결정 입력은 아래 hk 7624
+  종가 근거도 적용한다. `binance` 의 cutoff 는 공개 읽기를 **시작한** 시각이고 그 시각까지 닫힌 봉만 쓴다(읽는 동안
   닫힌 봉은 들어오지 않는다). 마지막 봉이 오래되면(주식 7일·크립토 2일 초과) `watch`(`stale_bars`)다.
 - **규칙 `level-plan-v1`**(순수 `app/services/level_plans/rules.py`): ATR14 = 최근 14 TR 평균,
   지지 = 종가 아래 최근 스윙 저점(없으면 종가−2×ATR), 저항 = 매수 구간 위 스윙 고점(없으면 최근
@@ -2097,6 +2097,21 @@ KR 단축코드만(hk 6970): `validator.KR_SHORT_CODE`와 같은 `[0-9A-Z]{6}`�
   `deploy/dagu/at-level-plans/` 는 미등록 사본이다.
 - **테스트**: `tests/services/level_plans/`(규칙·생산자·정적 가드·마이그레이션 형태),
   `tests/routers/test_level_plans.py`, `tests/scripts/test_build_level_plans_cli.py`; DB 왕복은 CI.
+
+### KRX 종가 결정 입력 (hk 7624)
+
+- 레벨 플랜(`kr`·`kr_nxt`), KR 후보 점수, KR 세션 재생은 15:31 KST부터 해당 세션의
+  15:30 KRX 단일가를 `auction_bar_provisional`로 사용할 수 있다. 저장 분봉의 최초 수신
+  (`retrieved_at`)은 결정 시각 이하여야 한다. backfill·promote 행은 제외한다. hk 6757 정정도
+  `revised_at`이 결정 시각 이하일 때만 적용한다. OHLCV는 알려진 KRX 정규장 분봉으로 구성한다.
+- 해당 세션의 `public.krx_official_daily` OHLC가 유효하고 `first_received_at` 이후에 결정했다면
+  공식 봉이 우선하며 근거는 `official_daily`다. 다음 세션의 15:31 전까지 레벨 플랜·점수는
+  직전 완료 세션의 같은 기준을 적용한다. 이미 저장한 계획과 점수 회차는 추가 전용이다.
+- 레벨 플랜의 입력 JSON과 해시, 점수의 가격 요인 출처, 재생의 `data_readiness.close_basis`에
+  근거를 남긴다. 분봉으로 하루 거래대금을 증명할 수 없으므로 provisional 봉의 점수는
+  직전 일봉 거래대금이 있으면 그 관측 시각·출처와 함께 쓴다. 나머지 가격 요인은 provisional
+  종가까지 계산한다. 단일가 최초 수신 및 정정에는 컷오프와 같을 때도 허용하며, 일반 점수
+  입력과 공식 일봉의 엄격한 컷오프는 유지한다.
 
 ### 후보 순위 및 평가 (hk 7457)
 
@@ -2399,7 +2414,8 @@ JSON 보고서를 표준 출력에만 쓰고, `--out` 은 새 파일 하나만 �
   행의 `prev_*` 값을 그 행의 `prev_ingested_at <= 결정`일 때만 쓴다(정산 확인처럼 같은 값이면 같은 값이 복원된다).
   증명하지 못하는 행과 쓰인 시각을 모르는 행은 빼고 센다. 복원 뒤 최근 80개를 쓴다. 오늘 KRX 정규장 봉은
   결정 시각까지 최초 수신(`retrieved_at`)된 분봉과, 결정 시각까지 저장된 경우에만 정정을 적용한 15:30 봉으로
-  다시 만든다. 15:30 봉을 모르면 오늘 봉 없이 전일까지로 계획한다. 이후 뉴스·정정 봉이 입력을 바꾸지 않는다.
+  다시 만든다(hk 7624). 결정 전에 공식 일봉이 수신됐으면 공식 봉을 우선한다. 둘 다 모르면
+  전일까지로 계획한다. 결정 이후 수신한 공식 봉·정정은 해당 결정의 입력을 바꾸지 않는다.
 - **계획**: hk 7464 `build_plan`(`level-plan-v1`, 시장 `kr_nxt`)을 그대로 쓰고 만기는 재생일 20:00 KST 다.
   `nxt_eligible` 은 현재 값이다(결정 시점 값 아님, 보고서 `not_evaluated` 에 명시). 미상이면 `unknown`.
 - **주문 창**: 계획 입력은 결정 시각에서 멈추고, 주문·호가·봉 닿음 증거는 NXT 애프터 창(결정 시각과 16:00 중

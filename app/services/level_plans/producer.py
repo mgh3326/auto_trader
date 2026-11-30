@@ -335,6 +335,11 @@ def _input_record(
             "first_at": at(bars[0].time) if bars else None,
             "last_at": at(bars[-1].time) if bars else None,
             "last_close": dec(bars[-1].close) if bars else None,
+            **(
+                {"close_basis": bars[-1].close_basis}
+                if bars and bars[-1].close_basis
+                else {}
+            ),
         },
         "structure": {
             "atr": dec(plan.atr),

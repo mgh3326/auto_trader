@@ -54,6 +54,7 @@ def test_report_per_symbol_readiness_signal_order_and_unknown_fill() -> None:
     hynix = by_symbol["000660"]
     readiness = hynix["data_readiness"]
     assert readiness["today_bar"] == "rebuilt_from_minutes"
+    assert readiness["close_basis"] == "auction_bar_provisional"
     assert readiness["nxt_quote_tape"]["status"] == "none"
     from_decision = hynix["session"]["nxt_after_from_decision"]
     assert from_decision["first_bar_start"] == "2026-11-30T16:31:00+09:00"

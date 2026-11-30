@@ -110,6 +110,11 @@ class OfficialClose:
 
     close: Decimal | None
     first_received_at: datetime
+    open: Decimal | None = None
+    high: Decimal | None = None
+    low: Decimal | None = None
+    volume: Decimal | None = None
+    turnover: Decimal | None = None
 
 
 @dataclass(frozen=True, slots=True)

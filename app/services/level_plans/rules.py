@@ -52,6 +52,7 @@ class Bar:
     low: Decimal
     close: Decimal
     volume: Decimal | None = None
+    close_basis: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -2,13 +2,25 @@
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime, timedelta
+from dataclasses import replace
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
-from app.services.level_plans import producer, readers
+from app.services.kr_session_replay import reader
+from app.services.kr_session_replay.segments import at_kst
+from app.services.level_plans import producer, readers, store
 from app.services.level_plans.rules import Bar, DailyPlanBound, WatchlistBound
+from tests.services.kr_session_replay.fixtures import (
+    DAY,
+    DECISION,
+    OFFICIAL_000660,
+    daily_history,
+    minutes_000660,
+)
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
@@ -412,3 +424,81 @@ async def test_input_digest_is_canonical() -> None:
     second = {"a": "x", "b": 1}
     assert producer.input_sha256(first) == producer.input_sha256(second)
     assert len(producer.input_sha256(first)) == 64
+
+
+async def test_kr_plan_input_snapshot_survives_official_close_receipt(monkeypatch):
+    read_bars = readers.bars_for
+    symbol = "000660"
+    _patch(
+        monkeypatch,
+        bars_for=read_bars,
+        candidates_for=AsyncMock(return_value=[symbol]),
+    )
+    monkeypatch.setattr(
+        readers,
+        "_rows",
+        AsyncMock(
+            return_value=[
+                SimpleNamespace(
+                    symbol=symbol,
+                    time=bar.time,
+                    close=bar.close,
+                    open=bar.open,
+                    high=bar.high,
+                    low=bar.low,
+                    volume=bar.volume,
+                )
+                for bar in daily_history()
+            ]
+        ),
+    )
+
+    async def minute_bars(db, symbols, day, *, cutoff):
+        return {symbol: minutes_000660() if day == DAY else []}
+
+    monkeypatch.setattr(reader, "minute_bars", minute_bars)
+    official_rows = {}
+    monkeypatch.setattr(
+        reader, "official_closes", AsyncMock(return_value=official_rows)
+    )
+    before = await producer.build_market(None, "kr", top_n=1, now=at_kst(DAY, time(15)))
+    frozen = await producer.build_market(None, "kr", top_n=1, now=DECISION)
+    db = SimpleNamespace(
+        execute=AsyncMock(return_value=SimpleNamespace(scalar_one=lambda: 1))
+    )
+    await store.insert_batch(db, frozen)
+    writes = [
+        call.args[1]
+        for call in db.execute.await_args_list
+        if "INSERT INTO public.level_plans" in str(call.args[0])
+    ]
+    assert len(writes) == 1
+    saved = writes[0]
+    snapshot = saved["inputs"]
+    digest = saved["input_sha256"]
+    assert frozen.plans[0].state == "active"
+    assert "close_basis" not in before.inputs[symbol]["bars"]
+    assert frozen.inputs[symbol]["bars"]["last_close"] == "1240000"
+    assert frozen.inputs[symbol]["bars"]["close_basis"] == "auction_bar_provisional"
+
+    official_rows[symbol] = replace(
+        OFFICIAL_000660,
+        close=Decimal(1_245_000),
+        open=Decimal(1_221_000),
+        high=Decimal(1_246_000),
+        low=Decimal(1_220_000),
+    )
+    during = await producer.build_market(None, "kr", top_n=1, now=DECISION)
+    assert producer.canonical_inputs(during.inputs[symbol]) == snapshot
+    after = await producer.build_market(
+        None,
+        "kr",
+        top_n=1,
+        now=OFFICIAL_000660.first_received_at + timedelta(seconds=1),
+    )
+    assert after.inputs[symbol]["bars"]["last_close"] == "1245000"
+    assert after.inputs[symbol]["bars"]["close_basis"] == "official_daily"
+    assert saved["inputs"] == snapshot
+    assert saved["input_sha256"] == digest
+    assert producer.input_sha256(during.inputs[symbol]) == digest
+    assert producer.input_sha256(after.inputs[symbol]) != digest

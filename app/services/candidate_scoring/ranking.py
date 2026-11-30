@@ -31,6 +31,7 @@ class Observation:
     event_at: datetime
     first_observed_at: datetime
     source: str
+    include_receipt_at_cutoff: bool = False
 
     def unavailable_reason(self, cutoff: datetime) -> str | None:
         if (
@@ -40,7 +41,9 @@ class Observation:
             return "timestamp_unproven"
         if self.event_at >= cutoff:
             return "event_at_or_after_cutoff"
-        if self.first_observed_at >= cutoff:
+        if self.first_observed_at > cutoff or (
+            self.first_observed_at == cutoff and not self.include_receipt_at_cutoff
+        ):
             return "observed_at_or_after_cutoff"
         if not self.value.is_finite():
             return "invalid_value"

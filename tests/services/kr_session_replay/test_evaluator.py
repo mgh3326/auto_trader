@@ -108,7 +108,7 @@ def test_inputs_use_only_values_written_by_the_decision_time() -> None:
     today = inputs.bars[-1]
     assert today.close == D(1_240_000)
     assert today.open == D(1_221_000)
-    assert inputs.readiness["close_basis"] == "auction_revision"
+    assert inputs.readiness["auction_basis"] == "auction_revision"
 
 
 def _rewritten_after(
@@ -176,7 +176,7 @@ def test_auction_revision_stored_after_decision_is_not_used() -> None:
     late = minutes_000660(revised_at=DECISION + timedelta(minutes=5))
     inputs = decision_inputs(daily_history(), late, DAY, DECISION)
     assert inputs.bars[-1].close == D(1_236_000)
-    assert inputs.readiness["close_basis"] == "unrevised_auction_bar"
+    assert inputs.readiness["auction_basis"] == "unrevised_auction_bar"
     assert inputs.readiness["auction_revised_after_decision"] is True
 
 
@@ -380,3 +380,58 @@ def test_watch_plan_is_no_signal() -> None:
     result = evaluate(watch, NO_TAPE, [], decision_at=DECISION, session_end=END)
     assert result["outcome"] == "no_signal"
     assert result["would_be_order"] is None
+
+
+def test_close_input_is_frozen_at_the_decision() -> None:
+    from tests.services.kr_session_replay.fixtures import OFFICIAL_000660
+
+    history = daily_history()
+    minutes = minutes_000660()
+    official = replace(
+        OFFICIAL_000660,
+        close=D(1_245_000),
+        open=D(1_221_000),
+        high=D(1_246_000),
+        low=D(1_220_000),
+    )
+    before = decision_inputs(history, minutes, DAY, at_kst(DAY, time(15)), official)
+    assert before.bars[-1].time.date() < DAY
+    original = decision_inputs(history, minutes, DAY, DECISION)
+    replayed = decision_inputs(history, minutes, DAY, DECISION, official)
+    assert replayed == original
+    assert replayed.readiness["close_basis"] == "auction_bar_provisional"
+    assert replayed.bars[-1].close == D(1_240_000)
+    after = decision_inputs(
+        history,
+        minutes,
+        DAY,
+        official.first_received_at + timedelta(seconds=1),
+        official,
+    )
+    assert after.readiness["close_basis"] == "official_daily"
+    assert after.bars[-1].close == D(1_245_000)
+
+
+def test_auction_requires_closed_minute_and_original_receipt():
+    auction = next(
+        row
+        for row in minutes_000660()
+        if row.start == at_kst(DAY, time(15, 30)) and row.venue == KRX
+    )
+    receipt = at_kst(DAY, time(15, 31))
+    auction = replace(auction, retrieved_at=receipt, revised_at=None)
+    history = daily_history()
+    assert (
+        decision_inputs(history, [auction], DAY, receipt - timedelta(seconds=1))
+        .bars[-1]
+        .time.date()
+        < DAY
+    )
+    assert (
+        decision_inputs(history, [auction], DAY, receipt).bars[-1].close
+        == auction.close
+    )
+    backfill = replace(auction, batch_id="minute-backfill-test")
+    assert (
+        decision_inputs(history, [backfill], DAY, DECISION).bars[-1].time.date() < DAY
+    )
