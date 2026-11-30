@@ -164,6 +164,7 @@ tests/services/brokers/binance/usdm_demo_live_pair/test_planning.py
 tests/services/brokers/binance/usdm_demo_live_pair/test_runner_fakes.py
 tests/services/brokers/binance/usdm_demo_live_pair/test_runner_recovery.py
 tests/services/brokers/binance/usdm_demo_live_pair/test_runner_sequence.py
+tests/services/brokers/binance/usdm_demo_live_pair/test_trend_lane.py
 tests/services/brokers/binance/usdm_quote_shadow/test_collector.py
 tests/services/brokers/binance/usdm_quote_shadow/test_host_allowlist.py
 tests/services/brokers/binance/usdm_quote_shadow/test_parsing.py
