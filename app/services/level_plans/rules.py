@@ -229,6 +229,10 @@ def _watch(
     resistance: Decimal | None = None,
 ) -> Plan:
     last = request.bars[-1].time if request.bars else None
+    until = request.expires_at
+    if until is not None and until <= request.cutoff:
+        # A watch row never carries an expiry the database would refuse.
+        until = None
     return Plan(
         market=request.market,
         symbol=request.symbol,
@@ -243,7 +247,7 @@ def _watch(
         sell_target_price=None,
         stop_price=None,
         invalidation_price=None,
-        valid_until=request.expires_at,
+        valid_until=until,
         budget=budget if budget is not None else DEFAULT_BUDGET[request.market],
         budget_source=budget_source,
         data_cutoff=request.cutoff,

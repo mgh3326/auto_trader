@@ -100,6 +100,14 @@ def test_halted_symbol_is_a_watch_row() -> None:
     assert rules.build_plan(_request(halted=True)).reason_code == "halted_suspect"
 
 
+def test_a_watch_row_never_carries_an_expiry_before_the_cutoff() -> None:
+    plan = rules.build_plan(
+        _request(halted=True, expires_at=CUTOFF - timedelta(minutes=1))
+    )
+    assert plan.state == "watch"
+    assert plan.valid_until is None
+
+
 def test_nxt_requires_eligibility() -> None:
     plan = rules.build_plan(_request(market="kr_nxt", nxt_eligible=False))
     assert plan.reason_code == "symbol_not_nxt_eligible"
