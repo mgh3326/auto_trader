@@ -3,7 +3,7 @@
 # expand-contract: contract-step 7488
 from alembic import op
 
-revision = "20261130_hk7488_marketdata_writer"
+revision = "20261130_hk7488_mdata_writer"
 down_revision = "20261130_hk7456_us_day_shadow"
 branch_labels = None
 depends_on = None
