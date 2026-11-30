@@ -72,10 +72,10 @@ def no_sleep(monkeypatch):
 class TestTransientExhaustedContract:
     @pytest.mark.asyncio
     async def test_exhausted_retries_raise_instead_of_returning_partial(self, no_sleep):
-        """(a) 누적 행이 있어도 기본값은 실패한다 — 부분 목록은 완전한 목록이 아니다."""
+        """(a) Page-one SYDB0050 keeps its bounded transient retry."""
         instance, parent = _make_overseas_client()
         parent._request_with_rate_limit = AsyncMock(
-            side_effect=[_page(_FIRST_PAGE_ROWS, "NK1")] + [_retryable_error()] * 10
+            side_effect=[_retryable_error()] * 3
         )
 
         with pytest.raises(RuntimeError) as excinfo:
@@ -85,32 +85,41 @@ class TestTransientExhaustedContract:
 
         message = str(excinfo.value)
         assert "incomplete" in message
-        assert "page=2" in message
-        assert "accumulated=20" in message
+        assert "page=1" in message
+        assert "accumulated=0" in message
         assert "SYDB0050" in message
         # 브로커 원문 메시지(msg1)·페이로드는 메시지에 싣지 않는다.
         assert "transient broker condition" not in message
-        # 시도 예산: 최초 1회 + RETRYABLE_MAX_ATTEMPTS회 재시도 뒤 실패.
-        assert parent._request_with_rate_limit.call_count == 4
+        # Existing page-one retry budget remains unchanged.
+        assert parent._request_with_rate_limit.call_count == 3
 
     @pytest.mark.asyncio
-    async def test_opt_in_returns_accumulated_rows_and_logs_warning(self, caplog):
-        """(b) 표시 전용 opt-in: 누적 행을 반환하고 경고를 남긴다."""
+    async def test_opt_in_does_not_return_rows_after_continuation_restarts_exhaust(
+        self, caplog, monkeypatch
+    ):
+        """Continuation SYDB0050 restarts the whole inquiry even for display callers."""
         instance, parent = _make_overseas_client()
-        parent._request_with_rate_limit = AsyncMock(
-            side_effect=[_page(_FIRST_PAGE_ROWS, "NK1")] + [_retryable_error()] * 10
+        monkeypatch.setattr(
+            "app.services.brokers.kis.overseas_orders.asyncio.sleep", AsyncMock()
         )
+        responses = []
+        for index in range(4):
+            responses.extend(
+                [_page(_FIRST_PAGE_ROWS, f"NK{index}"), _retryable_error()]
+            )
+        parent._request_with_rate_limit = AsyncMock(side_effect=responses)
 
         with caplog.at_level("WARNING"):
-            result = await instance.inquire_daily_order_overseas(
-                start_date="20261118",
-                end_date="20261119",
-                allow_partial_on_transient_exhausted=True,
-            )
+            with pytest.raises(RuntimeError, match="incomplete.*SYDB0050"):
+                await instance.inquire_daily_order_overseas(
+                    start_date="20261118",
+                    end_date="20261119",
+                    allow_partial_on_transient_exhausted=True,
+                )
 
-        assert result == _FIRST_PAGE_ROWS
+        assert parent._request_with_rate_limit.call_count == 8
         warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
-        assert any("누적 20건을 반환" in w and "page=2" in w for w in warnings)
+        assert sum("continuation SYDB0050" in warning for warning in warnings) == 3
 
     @pytest.mark.asyncio
     async def test_retryable_error_recovering_within_budget_returns_full_list(
@@ -123,6 +132,7 @@ class TestTransientExhaustedContract:
             side_effect=[
                 _page(_FIRST_PAGE_ROWS, "NK1"),
                 _retryable_error(),
+                _page(_FIRST_PAGE_ROWS, "NK2"),
                 _page(second_page_rows, ""),
             ]
         )
@@ -132,9 +142,9 @@ class TestTransientExhaustedContract:
         )
 
         assert result == _FIRST_PAGE_ROWS + second_page_rows
-        assert parent._request_with_rate_limit.call_count == 3
-        # 재시도 backoff 1회 + 페이지 사이 기본 지연(inter_page_delay=0.1) 1회.
-        assert no_sleep.await_count == 2
+        assert parent._request_with_rate_limit.call_count == 4
+        # Initial page interval + full-restart backoff + restarted page interval.
+        assert no_sleep.await_count == 3
 
     @pytest.mark.asyncio
     async def test_max_pages_truncation_still_raises(self, no_sleep):

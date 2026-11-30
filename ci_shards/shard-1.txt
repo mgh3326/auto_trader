@@ -375,6 +375,7 @@ tests/services/test_analyst_consensus_snapshot_builder.py
 tests/services/test_autonomous_order_alerts.py
 tests/services/test_decision_history.py
 tests/services/test_kis_mock_preopen_approval_bridge.py
+tests/services/test_kis_p2_active.py
 tests/services/test_kis_us_inference_expiry.py
 tests/services/test_kis_us_inference_expiry_db.py
 tests/services/test_kr_preopen_news_brief_service.py

@@ -19,6 +19,12 @@ from app.services.kis_live_p2_costs import (
     reserve_fill_cost,
 )
 from app.services.kis_live_p2_evidence import KST
+from app.services.kis_live_p2_resolve import (
+    ALREADY_RESOLVED,
+    ATTESTED_TERMINAL_SOURCE,
+    RESOLVED,
+    evaluate_resolve,
+)
 
 DAILY_ORDER_LIMIT = 10
 EventKind = Literal[
@@ -483,3 +489,59 @@ class PilotJournal:
             elif kind not in {"unresolved", "cancelled", "rejected"}:
                 raise ValueError("unknown pilot event")
             await self._write(db, signal_id, kind, now, payload)
+
+    async def resolve_unaccepted_claim(
+        self,
+        signal_id: str,
+        now: datetime,
+        *,
+        decision_ref: str,
+        actor: str,
+        reason: str,
+    ) -> dict[str, Any]:
+        """Append the one allowlisted attested ``rejected`` (zero fill) event.
+
+        The whole judgement runs under the journal writer lock, so a second
+        commit is a no-op and a concurrent write cannot slip between the read
+        and the append. Refusals raise :class:`AttestedResolveRefused`.
+        """
+        _stamp(now)
+        if not isinstance(actor, str) or not actor.strip():
+            raise ValueError("P2 attested resolve requires a non-empty actor")
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError("P2 attested resolve requires a non-empty reason")
+        async with self._transaction() as db:
+            events = await self._read(db)
+            outcome = evaluate_resolve(
+                events, signal_id=signal_id, decision_ref=decision_ref
+            )
+            if outcome == ALREADY_RESOLVED:
+                return {
+                    "status": ALREADY_RESOLVED,
+                    "signal_id": signal_id,
+                    "decision_ref": decision_ref,
+                }
+            if outcome != RESOLVED:
+                raise PilotJournalBlocked("attested resolve outcome is unknown")
+            await self._write(
+                db,
+                signal_id,
+                "rejected",
+                now,
+                {
+                    "reason": reason,
+                    "decision_ref": decision_ref,
+                    "actor": actor,
+                    "terminal_source": ATTESTED_TERMINAL_SOURCE,
+                    "venue": "NXT",
+                    "zero_fill": True,
+                },
+            )
+            return {
+                "status": RESOLVED,
+                "signal_id": signal_id,
+                "decision_ref": decision_ref,
+                "actor": actor,
+                "reason": reason,
+                "zero_fill": True,
+            }

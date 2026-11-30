@@ -1600,12 +1600,28 @@ account per native route.
   주문 식별자가 독립적으로 일치해야 귀속한다. 확인이 없으면 미확정 상태를 유지한다.
   같은 계좌의 KST 주문일로 완전 조회하며 취소 컷오프 전에도 제한된 간격으로 재조회한다.
   공유 저널의 계좌 참조가 다른 설정은 거부한다. 운영자 조작은 status와 kill이다.
+- hk 7436: 러너는 KIS 확인 실행 동안 공유 Redis 키 `kis:p2:active`(TTL, 반복마다
+  갱신)를 세우고, `session_minutes_collector.collect`는 그 플래그가 서 있으면 KIS
+  읽기를 호출당 1.1초 간격으로 페이싱한다. Redis 미응답은 페이싱 없음으로
+  degrade한다. 페이싱 실행이 DAG `timeout_sec` 안에 맞지 않는 한계는 후속
+  hk 7440(예약·데드라인·지연 페어 설계)이 소유한다.
 - 기존 매수 상한이 최우선 ask 진입을 막으면 호가, 마지막 체결가, 차단 사유를
   `blocked_by_buy_ceiling` 관측으로 기록한다. 주문 claim이나 일 한도를 소비하지 않는다.
 - 저널의 모든 호가·주문·응답·체결·취소 이벤트는 signal ID에 묶인다. 체결은 양성
   브로커 증거가 있어야 기록한다. 정확한 체결시각 미확인은 `[unverified]`다.
   비용은 거래대금 × (0.015% + 매도 0.20%) 원 단위 올림에 1틱을 더해 예약한다.
   확인된 fee/tax는 별도 기록하고 예약액과 실측 합계 중 큰 값을 적용한다.
+- **운영자 증언 종결 lever (hk 7444)**: `python -m scripts.kis_live_p2_nxt resolve
+  --claim <id> --decision-ref <hk doc key> [--commit]`. 닫힌 allowlist 하나
+  (`app/services/kis_live_p2_resolve.ALLOWED_DECISION_REFS`:
+  `p2-20261130-nxt_pre-000270-buy` ↔ `decision/2026-11-30/at-p2-000270-not-accepted`)에만
+  동작하며, `--commit`이 저널 API(`PilotJournal.resolve_unaccepted_claim`, 같은 writer 락
+  안에서 판정)로 `rejected`(zero fill) 종결 이벤트를 `decision_ref`·actor·reason과 함께
+  추가한다. 거부 조건은 claim 없음·미허용 id·다른 doc key·`unresolved` 아님·브로커 주문
+  증거(ack/cancel/fill/cost)·다른 종결 이벤트이며 모두 쓰기 0이다. 두 번째 commit은
+  `already_resolved` no-op이다. commit에는 `KIS_LIVE_P2_NXT_ENABLED="true"`가 필요하고
+  `--commit`이 명시 확인이다. 이것은 일반 부재 규칙이 아니며 recovery·재송신·dispatch는
+  바뀌지 않는다.
 
 ### P2 NXT 파일럿 Toss 주문 경로 (hk 7435)
 
@@ -1688,7 +1704,8 @@ runner·저널·CLI는 위 KIS 절과 공유한다.
 ## KIS US 주간거래 라이브 파일럿 P6 (hk 7422)
 
 운영자 결정 `decision/2026-11-30/at-p6-us-daymarket`(파일럿 규칙은
-`decision/2026-11-29/at-live-pilots-approved`)은 수동 러너
+`decision/2026-11-29/at-live-pilots-approved`; 종목·가격 상한 확대는
+`decision/2026-11-30/at-p6-symbols-and-cap`)은 수동 러너
 `python -m scripts.kis_us_daymarket_pilot {readiness,run-once,status,kill}`만 허용한다.
 `run-once`는 기본 dry-run이며 송신에는 기본 off `KIS_US_DAYMARKET_PILOT_ENABLED`의 정확한
 `"true"`와 실행별 `--confirm`이 모두 필요하다. `readiness`(계좌 참조·USD 주문가능금액·세션 창·
@@ -1696,8 +1713,9 @@ runner·저널·CLI는 위 KIS 절과 공유한다.
 스케줄 연결은 없고 `deploy/dagu/at-kis-us-daymarket-pilot/`는 미등록 미리보기 사본이다.
 
 - **잠금 상수** (`app/services/kis_us_daymarket_pilot/limits.py`, CLI·env로 바꿀 수 없음):
-  NVDA·SPLG만, 주문당 1주 지정가, 주당 300 USD 이하, KST 일 10주문, 수수료 포함 일 실현손실
+  NVDA·SPLG·QQQ·SMH·AMD·AAPL·MSFT·TSLA·META·AVGO, 매수 주문당 1주 지정가, 주당 1,000 USD 이하(운영자 결정 `decision/2026-11-30/at-p6-symbols-and-cap`; 기존 300 USD에서 확대), KST 일 10주문, 수수료 포함 일 실현손실
   100 USD, 2026-12-31 종료. `assert_limits_locked`가 네트워크·DB 전에 독립 리터럴과 대조한다.
+  매도 청산은 매수 상한에 막히지 않으며 주문당 1주와 기존 손실매도 가드를 그대로 적용한다.
   매수 claim은 청산 슬롯이 남아 있고 두 다리 예약 비용을 더해도 손실 한도에 닿지 않을 때만
   허용한다. 비용은 다리당 0.25 %, 매도 규제 수수료 0.01 %(최소 0.02 USD), 1틱 0.01 USD를
   센트 단위 올림으로 예약하고 브로커가 보고한 수수료와 큰 값을 쓴다.
@@ -1716,6 +1734,9 @@ runner·저널·CLI는 위 KIS 절과 공유한다.
   요청 전에 거부한다. 호스트 allowlist는 바뀌지 않았다. 송신은 재시도 없이 한 번이다.
   `rt_cd="0"`과 주문번호가 있어야 accepted, 송신 경계가 미생성을 증명할 때만 rejected, 그 밖은
   unknown이다.
+- **심볼 정규화와 거래소**: DB 기준 점 구분 심볼을 유지하고 표기 변환은
+  `app/core/symbol.py`만 쓴다. 거래소는 기존 `get_us_exchange_by_symbol` 조회를 그대로 쓰며,
+  지원 거래소를 확인할 수 없는 종목은 거부한다.
 - **한 라운드**: 계좌에 그 종목 보유가 0일 때만(조회 실패는 거부) 최우선 매수호가로 1주
   지정가 매수하고, 체결되면 최우선 매도호가로 1주 지정가 매도한다. 그래서 손실매도 가드가
   읽는 계좌 평단이 파일럿 진입가와 같다. USD 주문가능금액은 정규화된 미국 증거금 행의
@@ -1739,3 +1760,59 @@ runner·저널·CLI는 위 KIS 절과 공유한다.
   기록되고, 체결·저널·실현손익은 기존 evidence-first `live_reconcile_orders`만 부킹한다.
   [unverified] 주간거래 주문이 TTTS3035R에 나타나는 형태와 호가 `dhms`의 시간대는 첫 운영자
   실행에서 확인한다.
+
+## Upbit P1 실거래 실행 품질 파일럿 (hk 7372)
+
+운영자 결정 `decision/2026-11-29/at-live-pilots-approved`에 따라 hk 6024의
+호가 리플레이 추정치를 실제 주문·체결 증거로 비교한다. KRW-BTC와 KRW-ETH를
+각각 세 라운드씩 번갈아 선택한다. 각 시장에서 `taker_now`(반대편 최우선호가의
+지정가), `join_touch`(자기 쪽 최우선호가), `inside_tick`(자기 쪽에서 스프레드
+안으로 한 틱)을 이 순서로 적용한다. 스프레드 안에 틱이 없으면 해당 진입
+라운드를 건너뛴 기록을 남긴다. 기존 매수 가드가 지정가를 최근 체결가보다
+높다고 거부하면 해당 라운드의 호가·거부 기준가를 기록하고 다음 라운드로
+넘어간다. 마지막 매수 체결 15분 후 같은 방식으로 체결량을
+매도한다. 대기 주문은 60초 후 취소하고 잔량을 자동 전환하지 않는다. 청산
+잔량과 평균매수가 × 1.01 미만의 청산은 운영자 카드로 인계한다.
+
+- CLI는 `python -m scripts.upbit_execution_pilot`이다. 운영자는 같은 AT PostgreSQL을 사용하는 환경에서 `enroll --confirm`을 한 번 실행한다. 이후 `run-once`는
+  기본 dry-run이며 네트워크와 저널에 접근하지 않는다. 실주문·취소는
+  `UPBIT_EXECUTION_PILOT_ENABLED=true`와 호출별 `--confirm`이 함께 필요하다.
+  주문당 50,000 KRW, KST 하루 40건·실현손실 50,000 KRW, 총 노출
+  1,000,000 KRW, 종료일 2026-12-31 KST는 코드 상수다. 한 라운드씩 진행한다.
+- `public.upbit_execution_pilot_events`는 호스트와 컨테이너 수명에 독립적인
+  AT PostgreSQL 저널이다. 서비스 한 곳이 쓴다. 등록·실행은 DB advisory lock으로
+  직렬화하며 송신·취소 진입 이벤트는 요청 전에 별도 트랜잭션으로 커밋한다.
+  마이그레이션은 UPDATE·DELETE·TRUNCATE를 막고 `at_app`에 SELECT·INSERT를
+  조건부로 부여한다. 회고 소비자는 `id` 순으로 `occurred_at`과 `event` JSON을
+  읽을 수 있다. `status`는 사건·체결·수수료·실현손익을 읽는다. `kill`은 신규
+  송신을 막는 영구 이벤트를 추가한다. kill·기한 이후에도 이중 게이트와 같은
+  계좌 검증을 거쳐 해당 저널의 대기 주문을 정리할 수 있다.
+- 주문은 기존 실주문 계층의 동일 조건 preview와 approval hash 및 송신 직전
+  훅을 사용한다. 계좌 지문을 각 선점과 결속하고 송신 직전에 확인한다. 선점 키가
+  Upbit identifier다. 선점·송신 진입이 커밋된 뒤 응답이 없으면 identifier와
+  UUID의 조회로만 복구한다. 조회 실패나 불완전한 체결 목록은 예약을 유지한다.
+  취소도 불명확하면 조회만 한다. 원래 DELETE가 HTTP 429로 거부된 증거가
+  해당 시도에 커밋됐고 제한 창 이후 같은 UUID를 다시 조회해 대기 중임을
+  확인한 경우에만 새 취소 시도를 연다.
+- 증거는 주문 UUID, identifier, 지정가·수량·시장·방향과 체결 UUID 및 합계를
+  대조한다. 매도는 파일럿 매수 체결분으로 제한하고 주문 가능 잔고가 그 수량
+  이상이어야 한다. 신규 매수 시 두 파일럿 시장의 기존 보유를 거부한다. 송신
+  시장에 대기 주문이 있거나 계좌 증거를 읽지 못하면 거부한다. 기존 손실매도
+  가드, 쿨다운과 실주문 레저를 유지한다. 기준 호가 단위는
+  [Upbit KRW 호가 정책](https://docs.upbit.com/kr/docs/krw-market-info)을 따른다.
+- `deploy/dagu/at-upbit-execution-pilot/`의 수동 사본에는 스케줄이 없다.
+  실주문 사용 시 AT PostgreSQL과 기존 수동 CLI 게이트를 사용한다.
+
+운영자 청산 인계가 기록되면 `status`에서 신호 ID와 잔여 수량을 확인한다.
+기존 수동 승인 카드의 thesis를 `upbit_p1_handoff:<signal_id>`로 지정하고,
+같은 계좌의 잔여 수량에 한해 카드로 청산한다. 체결 후
+`settle-handoff --signal <signal_id> --proposal <proposal_uuid>`로 승인 카드의
+주문 UUID·체결·수수료를 대조한다. 증거가 전체 잔여 수량을 입증하면 실현손익과
+함께 저널에 추가한다. 이 명령은 브로커 조회만 수행한다. 신규 매수는 하루
+청산 슬롯 하나를 남기고, 마지막 날에는 두 대기 시간과 보유 시간을 확보한다.
+
+5,000 KRW 미만 또는 주문당 50,000 KRW 상한을 넘는 청산은 사유와 잔량을
+저널에 한 번 기록하고 운영자 인계로 전환한다. 거래소 최소 금액 미만 잔량도
+귀속과 노출에 남는다. 실현손익은 매도 체결의 KST 날짜에 귀속한다. 같은 주문의
+수수료는 체결 대금 비율로 배분하며, 여러 날에 걸쳐 수수료 귀속이 불명확하면
+일일 손실 한도에 보수적으로 반영한다.

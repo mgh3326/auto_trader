@@ -10,6 +10,7 @@ from typing import Any, Literal
 
 from app.services import kis_live_p2_adapter as broker
 from app.services import kis_live_p2_toss_adapter as toss_broker
+from app.services import kis_p2_active
 from app.services.kis_live_p2_dispatch import GATE
 from app.services.kis_live_p2_evidence import KST, Session, session_deadlines
 from app.services.kis_live_p2_journal import (
@@ -228,6 +229,11 @@ async def run_once(
     account_ref = adapter.configured_account_reference()
     expected_session = "nxt_premarket" if session == "nxt_pre" else "nxt_after"
     while True:
+        # hk 7436: collectors sharing the KIS app key pace themselves while
+        # this flag is fresh (TTL refreshed each iteration). KIS-only —
+        # a Toss window does not consume the KIS rate budget.
+        if broker_name == "kis":
+            await kis_p2_active.mark_pilot_active()
         snapshot = await journal.snapshot(clock())
         if any(
             event.kind == "claim"

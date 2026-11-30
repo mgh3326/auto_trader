@@ -228,6 +228,7 @@ tests/services/brokers/kis/test_live_p2_costs.py
 tests/services/brokers/kis/test_live_p2_evidence.py
 tests/services/brokers/kis/test_live_p2_journal.py
 tests/services/brokers/kis/test_live_p2_recovery.py
+tests/services/brokers/kis/test_live_p2_resolve.py
 tests/services/brokers/kis/test_live_p2_runner.py
 tests/services/brokers/kis/test_live_p2_toss.py
 tests/services/brokers/kis/test_live_shadow_witness.py
@@ -446,6 +447,8 @@ tests/services/test_toss_fill_poller_service.py
 tests/services/test_toss_live_order_ledger_service.py
 tests/services/test_toss_reopen_anomalies.py
 tests/services/test_tradingview_normalizer.py
+tests/services/test_upbit_execution_pilot.py
+tests/services/test_upbit_execution_pilot_db.py
 tests/services/test_upbit_futures_boundary.py
 tests/services/test_watch_lifecycle_service.py
 tests/services/trade_journal/test_decision_id.py

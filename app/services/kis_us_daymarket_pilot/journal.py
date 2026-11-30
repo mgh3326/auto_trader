@@ -262,7 +262,7 @@ def check_claim(
     if payload.get("quantity") != QUANTITY:
         raise ValueError("pilot claim quantity must be exactly one share")
     price = money(payload.get("price"), "price")
-    if price > PRICE_CAP_USD:
+    if payload.get("side") == "buy" and price > PRICE_CAP_USD:
         raise ValueError("pilot claim price is above the locked cap")
     side = payload.get("side")
     position = snapshot.open_position
