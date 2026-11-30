@@ -24,7 +24,10 @@ writer.
 
 The group has SELECT and INSERT on base chart tables and the KR auction minute
 revisions. It has schema USAGE and SELECT on the three daily revision tables,
-`public.crypto_instruments` and the KR, US and Upbit symbol universe tables.
+the KR, US and Upbit symbol universes, and `public.operator_watchlist_current`.
+The watchlist history and strategy registry stay outside the role.
+The role has SELECT and INSERT on `public.crypto_instruments` and USAGE on its
+ID sequence for the seed path below.
 Daily revision ID sequences stay outside the role. Continuous aggregates,
 including the existing hourly charts, are database-derived. Order, approval,
 account, journal and execution-ledger objects are outside the role. Provision
@@ -50,7 +53,11 @@ unfilled. Resolve US symbols in DB dot notation (for example, `BRK.B`). Use the
 US universe for listing exchange and the KR universe for NXT eligibility.
 Resolve crypto through `crypto_instruments` using `(venue, product, venue_symbol)`.
 For Upbit spot, these are `upbit`, `spot` and an exchange symbol such as
-`KRW-BTC`. Report and skip unresolvable identity. The legacy public KR/US minute
+`KRW-BTC`. For Upbit KRW recovery, seed a missing, verified spot instrument with
+`ON CONFLICT (venue, product, venue_symbol) DO NOTHING`. Let the database
+assign the ID, then resolve it using the same key. Reuse existing rows without
+changing their metadata. For Binance and other lookup-only writer paths, report
+and skip unresolvable identity. The legacy public KR/US minute
 tables have no source or receipt columns. Active KR/US minute collection targets
 the research tables.
 
@@ -70,7 +77,18 @@ Research `retrieved_at` records first receipt, including on retries. Crypto
 `source_event_at` records first response-page receipt for Upbit REST, and
 `ingested_at` records database write time. The exchange's last trade
 timestamp is distinct from both. Crypto minutes have no batch ID. The current
-Upbit REST source tag is `upbit_rest_1m`.
+Upbit Python REST source tag is `upbit_rest_1m`. Fillwire Upbit REST recovery
+uses `upbit_rest_recovery_1m`. Binance uses these tags:
+
+| Binance product | Closed WebSocket kline | REST recovery |
+| --- | --- | --- |
+| Spot (`spot`) | `binance_sdk_ws` | `binance_rest_1m` |
+| USD-M (`usdm_futures`) | `binance_usdm_ws` | `binance_usdm_rest_1m` |
+
+Keep Binance products separate in instrument resolution. Use the kline open as
+`time` and the kline close as `source_event_at`. Require the exchange's closed
+flag for a WebSocket kline and the 62-second margin for REST. Crypto minute
+`source` is a required text field. The writer contract defines these tags.
 
 The direct writer validates session and receipt fields before attempting an
 insert. PostgreSQL enforces the storage constraints in the schema snapshot.

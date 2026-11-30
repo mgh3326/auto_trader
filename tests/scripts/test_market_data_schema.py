@@ -48,7 +48,9 @@ def test_market_data_permission_scope_and_downgrade(monkeypatch):
             for table in snapshot.keys() - daily_revisions
         ),
         *(f"SELECT ON TABLE {table}" for table in daily_revisions),
-        "SELECT ON TABLE public.crypto_instruments",
+        "SELECT, INSERT ON TABLE public.crypto_instruments",
+        "USAGE ON SEQUENCE public.crypto_instruments_id_seq",
+        "SELECT ON TABLE public.operator_watchlist_current",
         "SELECT ON TABLE public.kr_symbol_universe",
         "SELECT ON TABLE public.upbit_symbol_universe",
         "SELECT ON TABLE public.us_symbol_universe",

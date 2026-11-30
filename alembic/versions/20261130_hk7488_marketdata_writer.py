@@ -25,8 +25,8 @@ INSERTABLE_CHART_TABLES = (
 )
 
 LOOKUP_TABLES = (
-    "public.crypto_instruments",
     "public.kr_symbol_universe",
+    "public.operator_watchlist_current",
     "public.upbit_symbol_universe",
     "public.us_symbol_universe",
 )
@@ -65,18 +65,23 @@ def _acl(*, grant: bool) -> None:
     # Scratch DBs in CI may be stamped past migrations for pre-existing tables.
     # In the split production role, a missing chart object must fail loudly.
     grants = (
-        ("SELECT, INSERT", INSERTABLE_CHART_TABLES),
-        ("SELECT", LOOKUP_TABLES + DAILY_REVISION_TABLES),
+        (
+            "TABLE",
+            "SELECT, INSERT",
+            INSERTABLE_CHART_TABLES + ("public.crypto_instruments",),
+        ),
+        ("TABLE", "SELECT", LOOKUP_TABLES + DAILY_REVISION_TABLES),
+        ("SEQUENCE", "USAGE", ("public.crypto_instruments_id_seq",)),
     )
     statements = "\n".join(
         f"""
         IF pg_catalog.to_regclass('{name}') IS NOT NULL THEN
-            {verb} {privileges} ON TABLE {name} {direction} {ROLE};
+            {verb} {privileges} ON {kind} {name} {direction} {ROLE};
         ELSIF current_user = 'at_migration_owner' AND {str(grant).lower()} THEN
             RAISE EXCEPTION 'Missing market-data object {name}';
         END IF;
         """
-        for privileges, names in grants
+        for kind, privileges, names in grants
         for name in names
     )
     op.execute(f"""
