@@ -17,6 +17,7 @@ from typing import Any, Final
 from sqlalchemy import bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.market_data_receipt import is_first_receipt_batch
 from app.services.retro_v1.market import MarketInfo
 
 _KR_DAILY: Final = """
@@ -105,22 +106,6 @@ _EARLIEST_MINUTE: Final = {
         "WHERE symbol = :symbol"
     ),
 }
-
-#: Copy of ``research_candles.session_coverage.is_backfill_batch`` (retro readers
-#: may not import that package); ``test_other_readers`` pins the two together.
-_BACKFILL_MARKERS: Final = ("backfill",)
-_PROMOTE_PREFIX: Final = "promote-"
-
-
-def is_first_receipt_batch(batch_id: str | None) -> bool:
-    """A row's ``retrieved_at`` is a first receipt unless its batch is a backfill."""
-    if batch_id is None:
-        return False
-    lowered = batch_id.lower()
-    return not (
-        any(marker in lowered for marker in _BACKFILL_MARKERS)
-        or lowered.startswith(_PROMOTE_PREFIX)
-    )
 
 
 def has_minute_extras(market: MarketInfo, tf: str) -> bool:

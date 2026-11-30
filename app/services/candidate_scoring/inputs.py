@@ -30,9 +30,8 @@ from app.services.invest_momentum_events.us_sources import (
     SymbolMaster,
     derive_asset_type,
 )
-from app.services.kr_decision_close import AUCTION_START
 from app.services.kr_session_replay.reader import decision_closes
-from app.services.kr_session_replay.segments import at_kst
+from app.services.kr_session_replay.segments import KRX_AUCTION_START, at_kst
 from app.services.kr_trading_flags.vocabulary import (
     CATEGORIES,
     EXCLUDED_STATES,
@@ -608,7 +607,7 @@ async def load_candidates(
                         selected.bar.close,
                         selected.bar.low,
                         selected.turnover,
-                        at_kst(day, AUCTION_START),
+                        at_kst(day, KRX_AUCTION_START),
                         selected.observed_at,
                         selected.basis,
                     )

@@ -6,13 +6,12 @@ from datetime import UTC, date, datetime, time
 from decimal import Decimal
 from typing import Any, Literal
 
+from app.core.market_data_receipt import is_first_receipt_batch
 from app.services.kr_session_replay.model import KRX, MinuteBar, OfficialClose
-from app.services.kr_session_replay.segments import at_kst, kst
+from app.services.kr_session_replay.segments import KRX_AUCTION_START, at_kst, kst
 from app.services.level_plans.rules import Bar
-from app.services.retro_v1.daily_bars import is_first_receipt_batch
 
 REGULAR_OPEN = time(9)
-AUCTION_START = time(15, 30)
 AUCTION_AVAILABLE = time(15, 31)
 AUCTION_PROVISIONAL = "auction_bar_provisional"
 OFFICIAL_DAILY = "official_daily"
@@ -48,7 +47,7 @@ def decision_close(
         ):
             continue
         if (
-            not (REGULAR_OPEN <= local.time() <= AUCTION_START)
+            not (REGULAR_OPEN <= local.time() <= KRX_AUCTION_START)
             or bar.start >= decision_at
         ):
             continue
@@ -58,7 +57,7 @@ def decision_close(
         values = bar.known_at(decision_at)
         if values[4] <= 0:
             continue
-        if local.time() == AUCTION_START:
+        if local.time() == KRX_AUCTION_START:
             auction = (bar, values)
         else:
             regular.append((bar, values))
