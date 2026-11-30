@@ -150,7 +150,11 @@ run are prerequisites (`follow.sh` reads GitHub anonymously). Runbook:
 `.mergewake/policy.yaml` defines `deploy_approval` for live authority, production
 migrations, scheduler/flow enablement and trading defaults. The rollout controller
 checks the previous deployed policy against the exact deployed..release range.
-Matched or unknown ranges hold for an exact human-only hk decision; dedicated
+Matched or unknown ranges hold for an exact hk decision. Since 2026-11-26 the
+auto_trader design session records that decision and approves the promote itself
+(`decision/2026-11-26/at-deploy-approval-by-design-session`; migrations
+`decision/2026-11-29/at-deploy-grant-and-7185`; `decision/2026-11-29/at-deploy-without-asking`).
+Dedicated
 mock/paper and telemetry-only paths remain automatic. Environment and secret
 changes are never automatic. This policy does not relax the exact-SHA CI gate,
 register schedules, enable trading switches or authorize an order.

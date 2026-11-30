@@ -61,14 +61,11 @@ class CryptoBroker(Protocol):
     async def available_qty(self, order: Any) -> Decimal: ...
 
 
-def require_enabled(venue: str, *, confirm: bool) -> None:
+def require_read_enabled(venue: str) -> None:
     if venue not in VENUES:
         raise ValueError("unsupported crypto paper venue")
-    if (
-        os.environ.get("MOCK_STRATEGY_ENABLED", "false").lower() != "true"
-        or confirm is not True
-    ):
-        raise ValueError("MOCK_STRATEGY_ENABLED=true and confirm=True required")
+    if os.environ.get("MOCK_STRATEGY_ENABLED", "false").lower() != "true":
+        raise ValueError("MOCK_STRATEGY_ENABLED=true required")
     key = {
         "binance_spot_demo": "BINANCE_SPOT_DEMO_ENABLED",
         "binance_futures_demo": "BINANCE_FUTURES_DEMO_ENABLED",
@@ -76,6 +73,12 @@ def require_enabled(venue: str, *, confirm: bool) -> None:
     }[venue]
     if os.environ.get(key, "false").lower() != "true":
         raise ValueError(f"{key}=true required")
+
+
+def require_enabled(venue: str, *, confirm: bool) -> None:
+    require_read_enabled(venue)
+    if confirm is not True:
+        raise ValueError("confirm=True required")
 
 
 def _binance_evidence(body: dict, order: Any, *, futures: bool) -> FillEvidence:
@@ -505,9 +508,12 @@ class AlpacaCryptoPaper:
 
 
 async def build_broker(
-    venue: str, *, confirm: bool
+    venue: str, *, confirm: bool, read_only: bool = False
 ) -> BinanceCryptoDemo | AlpacaCryptoPaper:
-    require_enabled(venue, confirm=confirm)
+    if read_only:
+        require_read_enabled(venue)
+    else:
+        require_enabled(venue, confirm=confirm)
     futures = venue == "binance_futures_demo"
     prefix = "BINANCE_FUTURES_DEMO" if futures else "BINANCE_SPOT_DEMO"
     exact_url = (

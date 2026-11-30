@@ -678,6 +678,9 @@ class KISClient(BaseKISClient):
         max_pages: int = 100,
         inter_page_delay: float = 0.1,
         stop_when_no_new_rows: bool = False,
+        *,
+        require_complete: bool = False,
+        p2_account_ref: str | None = None,
     ) -> list[dict[str, Any]]:
         return await self._domestic_orders.inquire_daily_order_domestic(
             start_date,
@@ -689,6 +692,10 @@ class KISClient(BaseKISClient):
             max_pages,
             inter_page_delay=inter_page_delay,
             stop_when_no_new_rows=stop_when_no_new_rows,
+            **({"require_complete": True} if require_complete else {}),
+            **(
+                {"p2_account_ref": p2_account_ref} if p2_account_ref is not None else {}
+            ),
         )
 
     async def modify_korea_order(

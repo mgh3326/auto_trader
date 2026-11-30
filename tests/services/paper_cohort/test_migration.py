@@ -171,6 +171,11 @@ async def test_real_postgresql_upgrade_downgrade_upgrade_single_head() -> None:
                     text(f'CREATE SCHEMA IF NOT EXISTS "{schema}"')
                 )
             await connection.run_sync(Base.metadata.create_all)
+            # The new alert ORM tables belong to a later migration boundary.
+            await connection.execute(
+                text("DROP TABLE research.tradingview_alert_duplicates")
+            )
+            await connection.execute(text("DROP TABLE research.tradingview_alerts"))
             # hk 6784 fee fields are post-boundary columns materialized by
             # current metadata; let the migration add them during replay.
             await connection.execute(
@@ -525,6 +530,9 @@ async def test_real_postgresql_upgrade_downgrade_upgrade_single_head() -> None:
             # hk 4702 trend state tables are later too (intents reference signals).
             await connection.execute(text("DROP TABLE review.binance_trend_intents"))
             await connection.execute(text("DROP TABLE review.binance_trend_signals"))
+            # hk 7369 USD-M income evidence is later too; its append-only
+            # triggers arrive only via alembic, not create_all.
+            await connection.execute(text("DROP TABLE review.binance_usdm_income"))
             # hk 4186 (L5) execution_ledger basis columns are later too and
             # already in Base.metadata; drop them (their CHECKs go with them)
             # so the migration adds them back.

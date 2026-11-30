@@ -98,6 +98,7 @@ from app.services.brokers.kis.send_outcome import (
     OrderSendOutcomeTracker,
 )
 from app.services.crypto_trade_cooldown_service import CryptoTradeCooldownService
+from app.services.kis_live_p2_dispatch import has_pilot_dispatch
 from app.services.kis_mock_attribution import (
     KisMockAttribution,
     MissingAttribution,
@@ -1520,9 +1521,14 @@ async def _execute_and_record(
                 ),
             )
         execution_result = await _send_to_broker()
-        if send_outcome is not None:
-            # A transport response crossed the send boundary. Until the mock
-            # result normalizer proves accepted/rejected, the outcome is unknown.
+        if send_outcome is not None and not (
+            not is_mock
+            and market_type == "equity_kr"
+            and has_pilot_dispatch()
+            and send_outcome.disposition is OrderSendDisposition.ACCEPTED
+        ):
+            # Other outcomes still require result normalization. The verified
+            # P2 ACK retains its transport proof through the separate 5xx guard.
             send_outcome.mark_unknown()
     except PreSendFreshnessError as fresh_exc:
         if metric_market is not None and any(
@@ -1955,6 +1961,24 @@ def _build_order_error(
         "symbol": symbol,
         "instrument_type": market_type,
     }
+
+
+def _upbit_no_create_code(exc: Exception, side: str) -> str | None:
+    """Trust a narrowly allowlisted rejection from the original create POST."""
+    if not isinstance(exc, httpx.HTTPStatusError):
+        return None
+    if (
+        exc.response.status_code != 400
+        or exc.request.method != "POST"
+        or str(exc.request.url) != f"{upbit_service.UPBIT_REST}/orders"
+    ):
+        return None
+    try:
+        error = exc.response.json()["error"]["name"]
+    except (KeyError, TypeError, ValueError):
+        return None
+    expected = "insufficient_funds_bid" if side == "buy" else "insufficient_funds_ask"
+    return expected if error == expected else None
 
 
 class OrderSendOutcomeUnknown(Exception):
@@ -2677,6 +2701,9 @@ async def _place_order_impl(
         # ROB-645: a timed-out order send has an unknown outcome — tell the caller
         # to reconcile instead of re-sending (order retries are disabled).
         base_error = _order_error(describe_exception(exc))
+        if market_type == "crypto" and prevalidated_wire is not None:
+            if code := _upbit_no_create_code(exc, side_lower):
+                base_error["upbit_create_rejection"] = code
         if isinstance(exc, BrokerEdgeNotCreated):
             base_error["error_code"] = exc.error_code
         elif isinstance(exc, ValueError) and str(exc) == "quote_unavailable":

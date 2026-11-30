@@ -189,6 +189,94 @@ def test_notice_kind_recognizes_bithumb_phrases(title, categories, expected):
     assert classify_notice_kind(title, categories) == expected
 
 
+# Real titles from the category=all page (fixture upbit_category_all_page.json).
+@pytest.mark.parametrize(
+    ("title", "categories", "expected"),
+    [
+        ("시빅(CVC) 거래 유의 종목 지정 안내", ["거래"], "warning_designation"),
+        ("레이(REI) 거래 유의 종목 지정 안내", ["거래"], "warning_designation"),
+        ("거래 유의 종목 지정 기간 연장 안내", ["거래"], "warning_designation"),
+        (
+            "해달프로토콜(HAEDAL) KRW 마켓 디지털 자산 추가",
+            ["거래"],
+            "listing",
+        ),
+        (
+            "대시(DASH) 출금 일시 중단 안내 (11/29 18:00 ~)",
+            ["입출금"],
+            "deposit_withdrawal_suspend",
+        ),
+    ],
+)
+def test_notice_kind_classifies_real_category_all_titles(title, categories, expected):
+    assert classify_notice_kind(title, categories) == expected
+
+
+@pytest.mark.asyncio
+async def test_unseen_notice_below_a_stored_notice_is_still_collected():
+    """A stored id above an unseen notice must not end the walk (category=all)."""
+    repo = FakeRepository()
+    repo.events[(UPBIT_SOURCE, "88000")] = {
+        "source": UPBIT_SOURCE,
+        "source_event_id": "88000",
+        "first_received_at": RECEIVED,
+    }
+    known = {**UPBIT_NOTICE, "id": 88000, "category": "안내"}
+    unseen = {
+        **UPBIT_NOTICE,
+        "id": 88001,
+        "title": "시빅(CVC) 거래 유의 종목 지정 안내",
+        "category": "거래",
+    }
+    client = FakeClient(upbit_rows=[known, unseen], upbit_total_pages=1)
+    result = await collect_crypto_notices(
+        None, repo=repo, client=client, commit=True, received_at=RECEIVED
+    )
+    assert result[UPBIT_SOURCE]["error"] is None
+    assert len(repo.revisions[(UPBIT_SOURCE, "88001")]) == 1
+    assert (UPBIT_SOURCE, "88001") in repo.events
+    assert result[UPBIT_SOURCE]["stopped_at_known_id"] == 0
+
+
+@pytest.mark.asyncio
+async def test_real_category_all_page_collects_trading_and_deposit_notices():
+    page = fixture("upbit_category_all_page.json")["data"]
+    repo = FakeRepository()
+    repo.events[(UPBIT_SOURCE, "6814")] = {
+        "source": UPBIT_SOURCE,
+        "source_event_id": "6814",
+        "first_received_at": RECEIVED,
+    }
+    repo.db.tickers = {"CVC", "REI", "HAEDAL", "DASH"}
+    client = FakeClient(upbit_rows=page["notices"], upbit_total_pages=1)
+    result = await collect_crypto_notices(
+        None,
+        pages=1,
+        repo=repo,
+        client=client,
+        commit=True,
+        received_at=RECEIVED,
+    )
+    assert result[UPBIT_SOURCE]["error"] is None
+    stored = {
+        event_id: repo.events[(UPBIT_SOURCE, event_id)]
+        for event_id in ("6837", "6838", "6833", "6840")
+    }
+    kinds = {
+        event_id: event["raw_payload_json"]["notice_kind"]
+        for event_id, event in stored.items()
+    }
+    assert kinds == {
+        "6837": "warning_designation",
+        "6838": "warning_designation",
+        "6833": "listing",
+        "6840": "deposit_withdrawal_suspend",
+    }
+    assert stored["6837"]["symbol"] == "CVC"
+    assert stored["6838"]["symbol"] == "REI"
+    assert stored["6840"]["raw_payload_json"]["category"] == "입출금"
+
+
 @pytest.mark.asyncio
 async def test_collection_stops_at_stored_id_and_preserves_first_received_on_rerun():
     repo = FakeRepository()
@@ -546,7 +634,7 @@ async def test_upbit_client_sends_required_category_referer_and_refuses_redirect
     with pytest.raises(CryptoNoticeHTTPError, match="redirect refused"):
         await client.fetch_upbit_page(1)
     assert calls[0][1]["follow_redirects"] is False
-    assert calls[1][1]["category"] == "notice"
+    assert calls[1][1]["category"] == "all"
     assert calls[1][2]["Referer"] == "https://upbit.com/"
 
 

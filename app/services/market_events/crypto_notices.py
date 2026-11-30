@@ -78,12 +78,18 @@ def classify_notice_kind(title: str, categories: Iterable[str]) -> str:
         ),
         (
             "warning_designation",
-            ("유의종목 지정", "거래유의 종목 지정", "warning designation"),
+            (
+                "유의종목 지정",
+                "거래유의 종목 지정",
+                "거래 유의 종목 지정",
+                "warning designation",
+            ),
         ),
         (
             "deposit_withdrawal_suspend",
             (
                 "입출금 일시 중단",
+                "출금 일시 중단",
                 "입출금 일시 중지",
                 "입출금 중단",
                 "입금 및 출금 중단",
@@ -102,6 +108,7 @@ def classify_notice_kind(title: str, categories: Iterable[str]) -> str:
                 "신규 상장",
                 "원화 마켓 추가",
                 "BTC 마켓 추가",
+                "마켓 디지털 자산 추가",
                 "listing",
                 "listed",
             ),
@@ -300,7 +307,9 @@ class CryptoNoticeClient:
         payload = await _request_json(
             UPBIT_URL,
             expected_host=UPBIT_HOST,
-            params={"os": "web", "page": page, "per_page": 20, "category": "notice"},
+            # category=all: the notice list is split by category (안내, 거래,
+            # 입출금, 마켓추가 …); "notice" alone drops trading and deposit notices.
+            params={"os": "web", "page": page, "per_page": 20, "category": "all"},
             headers={"Referer": "https://upbit.com/"},
             client_factory=self._client_factory,
         )
@@ -481,7 +490,7 @@ async def collect_crypto_notices(
             if source == UPBIT_SOURCE:
                 tickers = known_upbit
                 total_pages = 0
-                saw_known = False
+                stopped_on_known_page = False
                 reached_end = False
                 processed_ids: set[str] = set()
 
@@ -519,21 +528,26 @@ async def collect_crypto_notices(
                     now = received_time()
                     for row in fixed_rows:
                         await process_upbit(row, now)
-                    stop = False
+                    page_has_unseen = False
                     for row in rows:
-                        event_id = row.get("id")
-                        is_known = str(event_id) in existing
+                        # Every row of the page is processed. category=all mixes
+                        # notice categories, so an unseen notice may sit below a
+                        # stored one; stopping at the first stored id would skip it.
+                        if str(row.get("id")) not in existing:
+                            page_has_unseen = True
                         await process_upbit(row, now)
-                        if is_known:
-                            output[source]["stopped_at_known_id"] = 1
-                            output[source]["older_history_uncollected"] = True
-                            saw_known = True
-                            stop = True
-                            break
-                    if stop or page >= total_pages or not rows:
-                        reached_end = page >= total_pages
+                    if not rows or page >= total_pages:
+                        reached_end = True
                         break
-                if not saw_known and not reached_end and total_pages > pages:
+                    if not page_has_unseen:
+                        # A whole page of stored notices: earlier runs already
+                        # collected everything older than this point.
+                        stopped_on_known_page = True
+                        break
+                if stopped_on_known_page:
+                    output[source]["stopped_at_known_id"] = 1
+                    output[source]["older_history_uncollected"] = True
+                elif not reached_end and total_pages > pages:
                     output[source]["truncated"] = True
                     output[source]["page_cap"] = pages
                     output[source]["older_history_uncollected"] = True

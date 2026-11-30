@@ -49,6 +49,7 @@
 - KR 관리·시장경고·정리매매·거래정지 플래그 (hk 6503)
 - Upbit 원화장 장중 그림자 신호·가상 원장 기록기 (hk 6036)
 - Upbit 관찰 vs 실행 가능 후보 스냅샷 (hk 7356)
+- US 장전 전향 기록 — 가격·가격+이벤트·대조군 신호 (hk 7360)
 
 ## 기준 원문 계약
 
@@ -143,10 +144,11 @@ KR Naver 업종과 US Yahoo Finance Industry/Sector를 `symbol_sectors` 테이�
 
 - 시장 전체 일일 목록은 공식 `https://opendart.fss.or.kr/api/list.json`(공시검색)을 `bgn_de=end_de=<접수일>`, `page_count=100`으로 페이지를 넘기며 읽는다(`app/services/market_events/dart_helpers.py::fetch_dart_filings_for_date`). 스크래핑(`OpenDartReader.list_date_ex`)은 쓰지 않는다. 각 요청은 `dart_capital._request`의 닫힌 오류 처리 한 곳을 지난다. 한 접수일이 50쪽(`DART_LIST_MAX_PAGES`, 5,000건)을 넘으면 목록을 불완전으로 보고 실패한다. 같은 접수번호는 한 번만 남긴다(페이지 사이 이동 대비).
 - 🔴 **[결론 — 확인됨]** 공식 `list.json`의 `rcept_dt`는 `YYYYMMDD`뿐이고 접수 시각 필드가 없다(공식 필드표, 2026-11-27 확인: https://opendart.fss.or.kr/guide/detail.do?apiGrpCd=DS001&apiId=2019001). 행의 출처와 식별은 공식 목록이다.
-- **접수 시각 보강 (hk 6968 보존, hk 6408 라운드 7)**: 시각은 같은 날짜의 `list_date_ex` 스크래핑에서만 온다. 이 보강은 **매일 실행(`ingest_market_events`)에만** 있다. 백필(`scripts/backfill_dart_disclosures.py`)은 공식 행을 날짜 정밀도로만 쓰고 스크래핑을 하지 않는다(`--receipt-times` 없음, 예산 대상 호출 없음). 백필된 과거 행은 날짜 정밀도로 남는다. 저장소의 시각 보존 장치(`_keep_known_receipt_time`)가 백필이 이미 있는 시각을 지우지 않게 한다.
+- **접수 시각 보강 (hk 6968 보존, hk 6408 라운드 7, hk 7434)**: 시각은 같은 날짜의 공개 `dsac001/search.ax` 목록 스크래핑에서만 온다 — 우리가 직접 페이지를 읽는 리더(`dart_helpers.scrape_dart_receipts_for_date`)다. 키도 디스크 캐시도 없다. 이 보강은 **매일 실행(`ingest_market_events`)에만** 있다. 백필(`scripts/backfill_dart_disclosures.py`)은 공식 행을 날짜 정밀도로만 쓰고 스크래핑을 하지 않는다(`--receipt-times` 없음, 예산 대상 호출 없음). 백필된 과거 행은 날짜 정밀도로 남는다. 저장소의 시각 보존 장치(`_keep_known_receipt_time`)가 백필이 이미 있는 시각을 지우지 않게 한다.
+- **[확인됨, hk 7434]** `GET dart.fss.or.kr/dsab007/detailSearch.ax`는 키 없이 되는 목록이지만 결과 표에 접수일자(`YYYY.MM.DD`)뿐이고 접수 시각 열이 없다 — 접수 시각 원천이 아니다(2026-11-30 확인). 시각이 있는 공개 페이지는 `dsac001/search.ax`(기간별 공시, `시간` 열)뿐이다.
 - 보강 규칙: 접수번호가 정확히 일치하고 접수일이 같은 공식 행에만 `HH:MM`을 붙인다(`join_receipt_times`). 시각은 `raw_payload_json.rcept_dt`에 남고 발행 열(`published_*`)은 비운다. 그래서 `disclosure_timing`은 `dart_receipt_time` 출처·분 정밀도로 읽는다. 같은 접수번호가 여러 번 나오면 모든 등장이 같은 시각일 때만 그 시각을 쓴다. 서로 다른 시각이면 모호하므로 버린다.
 - 🔴 **완전성은 적용 범위(coverage)로 판정한다**: 스크래핑 결과가 그날의 공식 접수번호 전부를 포함하지 않으면 보강은 `None`이고, 그날 파티션은 `pending`(`receipt_time_unavailable`)으로 남아 다음 실행이 다시 읽는다. 스크래핑 실패도 같다. 공식 행은 날짜 정밀도로 저장된다(fail-open, 버리지 않는다).
-- 🔴 **페이지 상한은 설치된 소스에서 읽는다**: `OpenDartReader==0.2.3`(`uv.lock` 고정, `OpenDartReader/dart_utils.py` 57행 `for page in range(1, 100):`)의 `list_date_ex`는 페이지 크기 인자를 보내지 않으며, 페이지 수 상한은 99다(`SCRAPE_CEILING_PAGES = 99`). 페이지 크기는 소스에 없으므로 상수로 두지 않는다. 테스트 `test_the_installed_opendartreader_is_the_pinned_version`과 `test_the_scrape_ceiling_matches_the_installed_source`가 설치 버전과 상한을 고정한다. 버전을 올리면 이 두 테스트가 실패하고 재검토가 필요하다.
+- 🔴 **페이지 수는 서버가 선언한 건수로 판정한다 (hk 7434)**: `search.ax` 첫 페이지 헤더의 건수(`txtCB`, 예: `2,118건`)를 읽고 그 수만큼 모을 때까지 다음 페이지를 읽는다. 선언 건수 전에 '검색된 자료가 없습니다' 조각이나 읽기 실패가 오면 그 페이지를 `DART_SCRAPE_PAGE_ATTEMPTS`회 재시도하고, 그래도 안 되면 읽기 실패로 둔다 — 과거 `list_date_ex`는 중간 페이지의 일시적 빈 응답을 목록 끝으로 읽어 스크래핑을 잘랐고, 그 잘린 결과가 coverage 판정을 영구히 실패시켰다. `SCRAPE_CEILING_PAGES = 99`는 방어용 상한일 뿐 기대 페이지 수가 아니다. 첫 페이지의 빈 응답은 정상적인 0건 날이다.
 - 🔴 **백필 예산은 DART HTTP 시도를 센다**: `--max-calls`는 목록 페이지 요청뿐 아니라 각 시도(020 재시도 포함)를 센다. `dart_capital._request`가 시도마다 훅을 부르고, 그 훅이 예산을 차감한다. 예산이 다 떨어지면 그 날은 `failed`로 남고(성공 처리하지 않는다) 실행은 `call_budget_exhausted`로 멈춘다. 다음 실행이 그 날을 다시 읽는다.
 - 🔴 **알려진 한계**: 백필로 쓴 과거 행은 날짜 정밀도다. 매일 실행이 그 날을 다시 보강하기 전까지 시각이 없고, 분 정밀도 트리거(`dart_minute_trigger`)는 그 공시를 `receipt_time_unknown`으로 보고한다.
 - 종목: 공식 행의 `stock_code`(6자리, 영문 포함 KRX 단축코드 포함)가 심볼이다. 없으면(비상장) hk 4591 registry 규칙을 따른다. `corp_code`는 심볼이 되지 않는다.
@@ -166,9 +168,8 @@ KR Naver 업종과 US Yahoo Finance Industry/Sector를 `symbol_sectors` 테이�
   (`mark_partition_pending`; `succeeded` 도 `failed` 도 아니다). 다음 실행(18:30, 다음 07:00)이 그 날을 다시 받는다.
 - 🔴 지난 날짜의 확정 세션 0건은 지금처럼 `RuntimeError`(failed)다. 캘린더 unknown 분기도 오늘에 대해서 그대로 실패한다.
   행이 있었지만 전부 파싱 불가인 경우(#1085)는 오늘이어도 pending 이 아니다. 확정 비세션 0건은 오늘이어도 `succeeded` 다.
-- 🔴 `fetch_dart_filings_for_date` 는 대상 날짜 ≥ 오늘이면 `use_cache` 값과 무관하게 `list_date_ex(cache=False)` 로 받는다.
-  OpenDartReader 는 페이지 URL 마다 `docs_cache/` 에 한 번 쓰고 계속 되돌려 주므로, 이른 "검색된 자료가 없습니다" 페이지가
-  이후 실행에서 늦게 올라온 공시를 가린다.
+- 🔴 접수 시각 스크래핑은 항상 새 페이지를 읽는다 — 디스크 캐시가 없다(hk 7434). 과거 OpenDartReader 의
+  `docs_cache/` 는 이른 "검색된 자료가 없습니다" 페이지를 계속 되돌려 줘 이후 실행에서 늦게 올라온 공시를 가렸다.
 - CLI 요약 JSON 은 기존 키를 그대로 두고 `pending`(미완료 파티션 수)을 추가한다. `failed == 0` 이면 pending 이 있어도 종료 코드 0이다.
   `pending` 키는 날짜 단위 루프 경로(dart 등)에만 있고 finnhub 범위 경로는 바뀌지 않았다.
 
@@ -1258,7 +1259,7 @@ Internet Archive 캡처(2008→) + 자체 일별 스냅샷으로 상장 구간 �
 - **Upbit 시장 경보 상태 — `market_event` (hk 6026)**: Upbit 는 2024-11-20 부로 `GET /v1/market/all` 의 `market_warning` 필드를 없애고 `market_event: {warning: bool, caution: {<TYPE>: bool, ...}}` 로 대체했다(근거: docs.upbit.com/kr/changelog/mytrade_market_warning_deprecated_11_20, 필드 정의 docs.upbit.com/kr/reference/list-trading-pairs 2026-07-29 판, 주의 의미 고정 docs.upbit.com/kr/changelog/market_event 2026-01-29: 주의/경고/위험 어느 단계든 경보가 있으면 true). `warning` 은 유의, `caution` 은 주의이며 타입 이름은 Upbit 가 보낸 그대로 보존한다(우리가 목록을 닫지 않는다).
 - **경보 저장과 닫힌 상태**: `upbit_symbol_universe.market_event` JSONB + `market_event_observed_at` TIMESTAMPTZ(마이그레이션 `20261122_hk6026_market_event`, 추가형·백필 없음, 운영자가 적용). `market_warning` 열은 이제 `market_event.warning` 의 유의 투영일 뿐이다(warning→`CAUTION`, false→`NONE`, 없음/판독불가→`UNKNOWN`); 주의는 그 열에 들어가지 않는다. Upbit 가 말하지 않은 시장에 `NONE` 을 쓰지 않는다. `app/services/upbit_market_event.py` 가 시장마다 정확히 하나의 상태를 낸다 — `none` / `warning` / `caution:<TYPE,...>` / `unknown`(market_event 없음·판독 불가) / `stale`(관측이 `MARKET_EVENT_STALE_AFTER`=36시간보다 오래됨; 동기화는 매일 06:15 KST). 신선도는 `market_event_observed_at` 으로만 판정하며 행 `updated_at` 을 쓰지 않는다. `warning` 은 `caution` 보다 우선하고 타입은 표시용으로 남긴다.
 - **경보 리더 계약**: 구매측 리더(암호화폐 스크리너·추천·보유 표시)는 `warning`·`unknown`·`stale` 시장을 신규 매수·추가 매수에서 제외하고 `filtered_by_warning`/`filtered_by_unknown_warning`/`filtered_by_stale_warning` 와 `warnings` 로 이유를 보고한다. `caution:<types>` 는 제외하지 않고 후보의 `market_event_state`·`caution_types` 로 표시한다. 비활성(상장폐지·거래정지) 마켓은 기존대로 제외한다. 경보 조회가 실패하면 대화형 스크리닝은 필터를 건너뛰고 `warnings` 에 남기며, 암호화폐 스크리너 스냅샷 빌드는 `market_warning=false` 를 지어내지 않고 실패한다(스냅샷 행의 유의 플래그는 이제 실제 상태에서 온다 — 이전에는 finalize 가 지워 항상 false 였다). 읽기 모델 `app/services/upbit_public_read_model/market_warnings.py` 는 DB 만 읽고(읽기 시점 HTTP 없음) 엔트리마다 `state`·`caution_types`·`observed_at` 과 레거시 `warning` 을, 블록 `meta.fetchedAt` 은 가장 최근 관측 시각을 낸다 — 오래된 관측은 `stale` 이며 fresh 로 읽히지 않는다(2026-02-21 데이터가 fresh 로 보이던 dots 관측의 원인). `get_crypto_catalysts` 의 `market_warnings` 블록은 유의와 주의를 함께 싣는다.
-- **암호화폐 거래소 공지 수집 (hk 6787)**: 수동 CLI `python -m scripts.collect_crypto_notices [--pages N] [--dry-run|--commit]` 는 Upbit `api-manager.upbit.com/api/v1/announcements` 와 Bithumb `feed-api.bithumb.com/v1/notices`(종목 목록은 `api.bithumb.com/v1/market/all`; 2026-11-29부터 `api.bithumb.com/v1/notices`가 feed 호스트로 302를 주므로 리디렉트를 따르지 않고 feed 호스트를 직접 호출, hk 7193) 를 읽어 `MarketEventsRepository` 로만 `market_events` 에 저장한다. Upbit 는 `category=notice` 와 `Referer: https://upbit.com/` 를 보내며 매 실행 1페이지부터 조회한다. `fixed_notices` 는 페이지 경계와 별도로 ID 중복 제거 후 처리하고, 일반 페이지는 저장된 ID 를 만난 공지를 최신 개정 여부 확인에 포함한 뒤 더 오래된 페이지/행 조회를 멈춘다. `--pages` 는 1..20 이고 기본 5다. 제공자별로 독립 commit/rollback 하며 한쪽 실패가 다른 쪽 수집을 막지 않는다. 상한 때문에 전체 창에 닿지 못한 경우 실패로 바꾸지 않고 결과에 `truncated=true`, 사용한 `page_cap`, `older_history_uncollected=true` 를 보고한다. Bithumb 은 `count=20` 으로 조회하고, 20개 창에서 저장 ID 를 만나지 못하면 같은 방식으로 가능한 누락 범위를 보고한다. 기본은 dry-run이며 저장은 `--commit`만 한다.
+- **암호화폐 거래소 공지 수집 (hk 6787)**: 수동 CLI `python -m scripts.collect_crypto_notices [--pages N] [--dry-run|--commit]` 는 Upbit `api-manager.upbit.com/api/v1/announcements` 와 Bithumb `feed-api.bithumb.com/v1/notices`(종목 목록은 `api.bithumb.com/v1/market/all`; 2026-11-29부터 `api.bithumb.com/v1/notices`가 feed 호스트로 302를 주므로 리디렉트를 따르지 않고 feed 호스트를 직접 호출, hk 7193) 를 읽어 `MarketEventsRepository` 로만 `market_events` 에 저장한다. Upbit 는 `category=all`(안내·거래·입출금·마켓추가 등 전 카테고리; `category=notice` 는 안내만 주므로 쓰지 않는다. hk 7423) 과 `Referer: https://upbit.com/` 를 보내며 매 실행 1페이지부터 조회한다. `fixed_notices` 는 페이지 경계와 별도로 ID 중복 제거 후 처리하고, 일반 페이지의 모든 행은 저장 여부와 무관하게 처리한다(저장된 ID 뒤에 놓인 새 공지도 수집). 페이지에 새 ID 가 하나도 없으면(저장된 공지만 있으면) 그 시점에서 더 오래된 페이지 조회를 멈춘다. 공지 유형은 실제 제목으로 검증된 구절만 매핑한다(예: "거래 유의 종목 지정"→`warning_designation`, "출금 일시 중단"→`deposit_withdrawal_suspend`, "마켓 디지털 자산 추가"→`listing`). 원본 `category` 는 `raw_payload_json` 에 남긴다. `--pages` 는 1..20 이고 기본 5다. 제공자별로 독립 commit/rollback 하며 한쪽 실패가 다른 쪽 수집을 막지 않는다. 상한 때문에 전체 창에 닿지 못한 경우 실패로 바꾸지 않고 결과에 `truncated=true`, 사용한 `page_cap`, `older_history_uncollected=true` 를 보고한다. Bithumb 은 `count=20` 으로 조회하고, 20개 창에서 저장 ID 를 만나지 못하면 같은 방식으로 가능한 누락 범위를 보고한다. 기본은 dry-run이며 저장은 `--commit`만 한다.
   - 출처는 `upbit_notice`·`bithumb_notice`, 카테고리는 `crypto_exchange_notice`, 시장은 `crypto`다. `source_event_id` 는 Upbit `id` 와 Bithumb `pc_url` 의 공지 번호다. Upbit `first_listed_at` 과 Bithumb `published_at`(Asia/Seoul 해석)을 제공자 생성 시각으로 저장하고, `listed_at` 이 다를 때만 Upbit 제공자 수정 시각을 저장한다. Bithumb `modified_at` 은 제공자 수정 시각이다. `first_received_at` 은 최초 insert 에서만 저장된다. 원본 카테고리는 payload 의 `categories` 배열에 보존된다.
   - 심볼은 제목의 유일한 명시 괄호 ticker 가 Upbit universe(Upbit 공지) 또는 Bithumb 공개 market list 에 정확히 존재할 때만 기록한다. 이름 매칭이나 여러 ticker 중 선택은 하지 않는다. 공지 kind 는 제목·카테고리의 닫힌 phrase 규칙만 적용하며 미인식은 `other`다: `listing`, `delisting`, `warning_designation`, `warning_release`, `deposit_withdrawal_suspend`, `deposit_withdrawal_resume`, `other`.
   - 제공자 응답을 받은 시각을 관측 시각으로 쓴다. 원문 hash 가 바뀌면 같은 제공자 이벤트의 트랜잭션 잠금 아래 기존 `market_event_revisions` 경로에 append 후 현재 행을 갱신하고, 더 오래된 관측은 최신 행을 덮지 않는다. hash 가 같으면 아무것도 쓰지 않는다. Bithumb 은 최대 20개 반환 행을 모두 살펴 저장 ID 뒤의 공지 수정도 확인한다. 고정 HTTPS host allowlist, redirect 거부, JSON media type 및 typed fetch 오류를 사용하고 각 제공자 오류가 있으면 CLI 는 두 수집 결과를 출력한 뒤 1로 종료한다. 미등록 Dagu 사본은 `deploy/dagu/at-crypto-notices/` 에 5분 간격으로 둔다. 이 작업은 스케줄을 등록하지 않는다.
@@ -1328,6 +1329,52 @@ ROB-888 주석도 같은 근거를 설명한다: 장후 KRX 종가는 overlay �
 ### 일봉 저장 쓰기와 값 개정 (hk 7095)
 
 일봉 동기화(`DailyCandleSyncService`)와 읽기 경로의 write-back 은 모두 `DailyCandlesRepository` 를 거친다. 새 봉은 `first_received_at` 과 함께 삽입하고, 기존 봉은 값이 달라지고 소스 우선순위가 허용할 때만 갱신하며 이전 값·새 값을 `public.{kr,us,crypto}_candles_1d_revisions` 에 함께 남긴다. 동일 값 재작성은 아무것도 쓰지 않는다(`ingested_at` 불변). 단 저장된 쓰기가 봉의 정착 시각(KR 20:00 KST, US 그 날짜의 XNYS 정규장 마감, crypto 다음 UTC 자정)보다 이르고, 동기화가 그 시각 이후에 시작한 요청으로 같은 값을 받으면 `confirmation` 개정 1행과 함께 `ingested_at` 을 한 번 올린다. 동기화는 각 제공자 요청 직전 시각을 `fetch_started_at` 으로 싣는다(읽기 경로 write-back 은 싣지 않는다). 계약 정본은 데이터 모델 계약 「일봉 최초 수신과 값 개정」, 읽기는 MCP·분석 계약 `retro_symbol_events` 절이다. 과거 행 소급·분봉·다른 리더·스케줄 변경은 없다.
+
+### US 장전 전향 기록 — 가격·가격+이벤트·대조군 신호 (hk 7360)
+
+`app/services/us_premarket_forward/`(규칙·읽기·쓰기·서비스), 수동 CLI
+`scripts/us_premarket_forward.py`(`record`·`label`, 기본 드라이런, `--commit`만 쓴다),
+미등록 Dagu 사본 `deploy/dagu/at-us-premarket-forward/`(판단 시각 20분 뒤 실행 세 개와 매일 21:00 ET에 최근 5일을 다시 보는 라벨 한 개).
+🔴 주문·승인·원장·브로커·MCP·라우터·태스크 경로를 import하지 않는다(정적 테스트). 스케줄러 등록 없음.
+규칙 정본은 `rules.py`이며 `RULE_SHA256`이 모든 신호 행에 남는다. 상수를 바꾸면 해시가 바뀐다.
+
+- **판단 시각**(뉴욕 벽시계, 평일 XNYS 거래일만): `pre` 08:00 ET(`US_PRE`), `regular` 09:35 ET(`US_REGULAR`),
+  `post` 16:05 ET(`US_POST`). 거래일이 아니면 `skipped`, 판단 시각이 아직 오지 않았으면 `refused`(쓰기 0). 판단 시각 뒤 20분
+  (`SETTLE_LAG`)이 지나기 전에는 `inputs_not_settled`로 거부한다. 신호는 첫 삽입에서 고정되므로 입력이 정착하기 전에
+  읽은 값을 얼리지 않는다.
+- **후보**: 당일 US 급등락 관측(`invest_momentum_event_snapshots`, `trading_date` = ET 거래일)의 종목 중
+  `snapshot_at`과 `first_received_at`이 판단 시각 이하인 행. 여기에 판단 시각 이전 마지막 스크리너 스냅샷의
+  거래대금 상위 30종목(`computed_at` 이하)을 더한다. Benzinga Pro·Benzinga 시장 상승·하락 행
+  (`benzinga_pro`·`benzinga_market_movers`)은 후보도 점수도 진입 입력도 아니다(사후 가격 반응).
+- **가격 점수 A**: 판단 시각 이하에 받은 가장 최근 후보 행의 `change_rate`(%). 그 행이 없으면 스크리너의
+  `change_rate`(전 거래일 기준)를 `screener_prior_day`로 쓴다. 둘 다 없으면 `no_price_score`로 진입 없음.
+- **이벤트 B**: 사건이 *그 판단 시각에 쓸 수 있을 때만* 사용한다. 조건(모두): 제공자 발표 시각이 직전 정규장
+  종가(판단 시각이 오늘 정규장 마감 이후면 오늘 마감) 초과 판단 시각 이하, 우리 최초 수신(`first_received_at`) 판단 시각 이하, 판단 시각 이후에 관측된
+  정정(`market_event_revisions.observed_at > 판단`)이 없음. 원천은 두 개다. Benzinga 실적(`source='benzinga'`,
+  `category='earnings'`, 발표 시각은 원문 시계를 뉴욕 시각으로 읽는 hk 7300 매핑; `dmh`·시각 없음은 제외),
+  SEC 8-K Item 2.02(`source='sec'`, 접수 시각 `published_at`이 초 정밀도일 때만, 형식 8-K·8-K/A).
+  🔴 Benzinga 뉴스(hk 6511)는 이번 기록에 넣지 않았다(뉴스 원천의 종목 관련성·수신 규칙을 확인하지 않음).
+- **진입 B**: `A`와 같은 가격 임계값(5%) AND 사용 가능한 이벤트 하나 이상.
+- **진입 C**: 가격만 쓰는 별도 임계값 `ARM_C_THRESHOLD_PCT`. 🔴 값이 정해질 때까지 `None`이며 C 행은 기록되지
+  않는다(`arm_c: not_recorded:arm_c_unconfigured`). 값은 hk 7300 이력에서 B의 진입 빈도에 맞춰 사전 등록한 뒤 넣는다.
+- **진입 가격**: 판단 시각 이하에 *완결*되고 판단 시각 10분 이내이며 첫 수신이 판단 시각 이하인 같은 구간(`US_PRE`
+  등)의 마지막 1분봉 종가(같은 시작 시각의 거래소가 둘이면 거래소 이름 순으로 앞선 것). 없으면 `no_recent_bar`, 가격 0으로 채우지 않는다.
+- **결과 라벨**: 진입 거래소·구간과 같은 봉만 쓴다. 호라이즌 `5m`·`30m`·`120m`는 판단 + h에 끝나는 봉의 종가,
+  `session_close`는 구간 마지막 봉의 종가다. 구간 끝을 넘는 호라이즌은 값이 아니라 `window_crosses_session_end`다.
+  라벨은 호라이즌 끝 + 15분 이후에만 쓴다(그 전에는 대기). 봉 결측(`exit_bar_missing`·`no_recent_bar` 등 coverage
+  사유)의 `unmeasured` 라벨은 호라이즌 끝 + 5일(`LABEL_FINAL_AFTER`) 뒤에만 쓴다. 그 전에는 다음 실행이 다시 시도한다
+  (수집기 장애 복구 여지). 구간 초과 같은 구조적 사유는 즉시 쓴다. 이 창은 수집 정착의 증명이 아니라 시간 창이다.
+  `label --days-back 5`가 최근 5일을 다시 본다. 구간 끝은 `US_PRE` 정규장 개장, `US_REGULAR` XNYS 마감
+  (조기 폐장 반영), `US_POST` 20:00 ET다.
+- **식별자**: `signal_id = uuid5(전략 버전, 판단 시각, 종목, 대조군)`. 같은 판단을 다시 실행해도 같은 값이며, 나중에
+  hk 7314가 같은 신호를 모의 계좌에 나눠 줄 수 있다.
+- **저장**: `research.us_premarket_forward_signals`(판단·대조군 행, 키 `signal_id`와 `(전략 버전, 판단 시각, 종목,
+  대조군)`), `research.us_premarket_forward_labels`(`(signal_id, horizon)`). 두 표 모두 추가 전용이다. UPDATE·DELETE·
+  TRUNCATE는 모든 역할에서 트리거가 거부하고, `at_app`에는 조건부 `SELECT, INSERT`만 준다. 유일한 쓰기 경로는
+  `writer.py`(`ON CONFLICT DO NOTHING`, 호출자가 커밋한다). downgrade는 행이 있으면 거부한다.
+- **한계**: 1분봉은 수집기가 받은 시각만큼 늦다(`retrieved_at`). 10분 이내 완결 봉이 없으면 진입은 없다. 후보 풀은
+  운영 관측에 있는 종목뿐이다. 사건의 정정은 정정 시각이 판단 이후면 쓰지 않는다. 이 기록은 전향 증거이며 정책·
+  주문·게이트를 바꾸지 않는다.
 
 ## 유지 규약
 
@@ -1459,6 +1506,12 @@ fillwire(hk 6347)가 보내는 KIS 주간거래(day-market) 분봉(TR `HHDFS7695
 Go 시세 수집기는 DB 에 직접 쓰지 않는다. 닫힌 1분봉은 토큰 인증 HTTP 표면으로 보내고 서버가 기존 writer 로 쓴다. 표면은 `/trading/api/research-minutes/` 아래 둘이며 `app/routers/research_minutes_ingest.py`·`app/schemas/research_minutes_ingest.py`·`app/services/research_candles/minute_ingest.py` 에 있고, 게이트·토큰 검사는 `AuthMiddleware` 의 전용 분기다(게이트 `RESEARCH_MINUTES_INGEST_ENABLED` 는 정확히 `"true"` 일 때만 열리고, 꺼져 있으면 어떤 경로든 DB 접근 전에 404, 토큰 `RESEARCH_MINUTES_INGEST_TOKEN` 이 비면 403, 틀리면 401 이며 세션 쿠키는 대체가 아니다). `POST .../ingest` 는 한 시장의 배치(최대 1,000봉)를 받아 봉마다 자기 SAVEPOINT 로 `SqlMinuteWriter.insert_one` 을 실행한다 — `ON CONFLICT (time_utc, symbol, venue) DO NOTHING` 이므로 재전송은 0행이고 `retrieved_at`(최초 수신)은 먼저 도착한 쪽이 고정한다. 응답 `results[]` 는 요청 `bars[]` 와 위치로 대응하며 `inserted`/`already_present`/`rejected`(사유는 닫힌 어휘 또는 쓰기 실패의 예외 클래스 이름)만 담는다. 서버가 소유한 필드는 클라이언트에서 받지 않는다: `session_segment` 는 `session_segment_of`, `session_date`/`session_date_kst` 는 `time_utc` 에서 유도하고, `received_at` 은 시간대가 있어야 하고 서버 시계 +5초를 넘는 미래이거나 봉 시작보다 이르면 그 항목을 거부한다(재시도·백필이 더 이른 수신을 주장할 수 없다). 🔴 닫힌 봉만 저장한다 — 수집기와 같은 `is_closed(bar_start, min(received_at, now))`(시작 + 1분 + 10초)를 통과하지 못하면 `bar_not_closed` 로 항목 거부하고, `time_utc` 는 정렬된 분이어야 하며 2000-01-01 UTC 이전(Go zero time)·오버플로 시각(예: `9999-12-31T23:59:59-01:00`)은 항목 단위 `bar_time_invalid`/`received_at_invalid` 다(형성 중 봉이나 영구 partial 행을 남기지 않는다). `source` 는 시장별 닫힌 집합(KR `KIWOOM|KIS|TOSS|UNKNOWN`, US `KIS|TOSS|YAHOO|UNKNOWN`)이며 이는 두 표의 CHECK 와 같다 — 새 소스는 그 소스 티켓의 추가형 마이그레이션 없이는 받지 않는다(이 표면에는 마이그레이션이 없다). `GET .../targets?market=kr|us` 는 읽기 전용으로 `build_targets`(hk 6299 단계·예산)와 `targets_report` 를 그대로 돌려주므로 계층 규칙의 정본은 Python 하나다. 정적 테스트 `tests/routers/test_research_minutes_ingest_static_guard.py` 가 라우터(함수 내부 import 포함)와 모듈 수준 import 폐쇄에서 상대 import·부모 패키지를 해석해 주문·원장·승인·슬리브·판단근거 모듈의 도달을 검사하고, writer SQL 이 두 research 표만 건드림을 고정한다. 리뷰 예외 하나를 명시한다: targets 의 KIS 보유 읽기는 `app.services.brokers.kis` 패키지를 거치는데 그 `__init__` 이 주문 클라이언트를 import 하므로(hk 6145 `session_segment` 가 이미 같은 패키지의 `live_order_expiry` 에 의존한다) 그 루트를 경유한 도달만 허용 목록으로 인정하고, 라우터는 KIS 클라이언트를 `_HoldingsOnlyReader`(`fetch_my_stocks`/`fetch_my_us_stocks` 두 메서드만)로 감싼다. KIS 루트 밖에서 도달하는 주문 모듈은 테스트 실패다. 스케줄러·과거 백필·Go 클라이언트·주문 경로는 범위 밖이고, 테스트는 `tests/routers/test_research_minutes_ingest{,_auth,_db,_static_guard}.py`·`tests/services/research_candles/test_minute_ingest.py`(DB 는 CI)다.
 
 **선물 market (hk 6424)**: `market="futures"` 항목은 같은 게이트·토큰·항목별 결과 모양으로 `research.kr_futures_candles_1m`에만 쓰며, 쓰기는 `ON CONFLICT (time_utc, symbol) DO NOTHING`이고 재전송은 0행이다(`retrieved_at`은 첫 수신). `symbol`은 `<PRODUCT>.<YYMM>` 정본이며 `product`·`contract_month`(YYMM)·`roll_state`·`session_segment`·`session_date`는 서버가 같은 Python 규칙(`parse_futures_contract_symbol`, `roll_state`, `session_segment_of("futures", …)`, `futures_session_date`)으로 다시 계산한다. 보내온 값은 선택 필드이며 서버 값과 다르면 항목별 `*_mismatch`로 거부하고, 서버는 그 값을 채택하지 않는다. `roll_state`의 앞/다음 판정에는 종목마스터의 상장 결제월이 필요하다: 공개 마스터(`fetch_master_rows`, 자격증명·선물 시세 게이트 없음)를 프로세스 안에서 1시간 캐시하며, 읽지 못하면 선물 항목은 `master_unavailable`로 거부한다(상태를 추측해 저장하지 않으며 재전송 가능). `venue`는 `KRX`만 받고 `value`는 없어야 한다(`field_not_applicable`). 주식 시장(kr/us) 항목에 선물 전용 필드가 실리면 같은 사유로 거부한다.
+
+### TradingView alert record-only ingest (hk 7406)
+
+`POST /trading/api/tradingview/alerts` (`app/routers/tradingview_alerts.py`) stores one TradingView alert in insert-only `research.tradingview_alerts`. The token is in the closed JSON body because TradingView webhooks cannot set a custom header; `AuthMiddleware` checks the exact-string `TRADINGVIEW_ALERT_INGEST_ENABLED == "true"` gate first (default off → 404 before DB), then missing token → 403 and constant-time body-token mismatch → 401. The body is capped at 4,096 bytes before FastAPI dependencies run. Payload keys are exactly `token`, `signal_id`, `strategy`, `strategy_version`, `symbol`, `timeframe`, `bar_close`, `side`, `price`, and `alert_fired_at`; unknown keys are refused and the token is never persisted. `bar_close` accepts an aware timestamp or the Pine hidden-plot epoch-milliseconds representation; `alert_fired_at` is aware `{{timenow}}`; `received_at` is database/server generated. `signal_id` is unique and conflicts do nothing; duplicate deliveries append a receipt to insert-only `research.tradingview_alert_duplicates` and return `already_present` with per-request `duplicate_count=1`.
+
+The read-only `scripts/compare_tradingview_signals.py --from ... --to ...` compares the `TREND-TSMOM`/`v1`, `BINANCE:BTCUSDT.P`, 4h alert contract to AT `BTCUSDT` signals recomputed from the sealed strategy evaluator and existing complete-only 1m → UTC 4h aggregator. It bounds the requested window to 31 days and reports matched/missing/extra/direction mismatch counts, duplicate delivery receipts joined to the selected alert contract and bar-close window, repeated stored signal keys, price delta, and bar-close→alert and alert→receive latency. If a required complete-only AT bar is unavailable, its close is inconclusive and its alerts are excluded from signal-key comparison rather than called extra. It does not query fills. Any TradingView strategy tester fills are virtual and explicitly reported apart from broker fills. Operator setup and the one record-only alert Pine example are in `docs/runbooks/tradingview-alert-ingest.md`; no scheduler, order, or forwarding path is connected. Tests: `tests/routers/test_tradingview_alerts.py`, `tests/services/test_hk7406_tradingview_comparison.py`, and `tests/test_hk7406_tradingview_migration.py`.
 
 ### 장중 급등·급락 관측 로그 (hk 6154)
 
@@ -1855,7 +1908,10 @@ SELECT v.seq, v.metadata -> 'allocation_comparison'
 그 밖은 `unknown`과 닫힌 사유(`input_missing`·`input_invalid`·
 `observed_time_unproven`·`observed_after_cutoff`·`input_stale`·
 `direction_unclassified`)이며 0이나 "악재 없음"이 되지 않는다. 후보마다 입력별
-상태와 순위에 쓴 입력(`inputs_used`)을 남긴다.
+상태와 순위에 쓴 입력(`inputs_used`)을 남긴다. 예외(hk 7434): 수집 파티션으로
+확인된 빈 목록 입력(`{"items": [], "state": "none_confirmed"}`)은 `unknown`이
+아니라 어느 쪽도 아닌 순방향 0으로 센다(중립 점수와 같다). 항목이 있는데
+그 상태면 `input_invalid`다.
 
 **번들의 선택 키.** 후보 evidence 행의 `ranking_inputs`에서
 `dist_to_support_pct`·`rsi_14`·`daily_turnover`·`pbr`·`foreign_net`은
@@ -1935,7 +1991,7 @@ KR 단축코드만(hk 6970): `validator.KR_SHORT_CODE`와 같은 `[0-9A-Z]{6}`�
 | `pbr` | `market_valuation_snapshots` `naver_finance`, 양수만 |
 | `foreign_net` | `investor_flow_snapshots` `naver_finance` 의 직전 세션까지 확정 5세션 합, 단위 `shares`(close 는 읽지 않는다, hk 6317) |
 | `news` | `news_articles` + `symbol_news_relevance`; 마감 전에 판정된 `excluded` 만 뺀다. 분·초 정밀도 발행 시각만 `event_at` |
-| `disclosures` | `market_events` `dart`·`naver_disclosure`; 발행 시각·제공자 시각·DART 접수 시계가 없으면 시각 미증명 |
+| `disclosures` | `market_events` `dart`·`naver_disclosure`; 발행 시각·제공자 시각·DART 접수 시계가 없으면 시각 미증명. 항목이 하나도 없고 창(직전 세션~`session_date`의 모든 일자)을 덮는 `dart` 수집 파티션이 전부 `succeeded`이면 `{"items": [], "state": "none_confirmed"}`의 명시된 빈 입력을 낸다; `pending`·`failed`·없는 파티션이 하나라도 있으면 `input_missing`을 유지한다(hk 7434) |
 | `accounts` | 계좌 가치 스냅샷의 KRW 현금(읽은 0 은 `{"value":"0",…}`)과 주차 보유 |
 
 - **시각 규칙**: 마감 뒤에 생긴 행은 `observed_after_cutoff`, `updated_at` 이 `created_at` 보다 늦거나
@@ -1956,3 +2012,10 @@ KR 단축코드만(hk 6970): `validator.KR_SHORT_CODE`와 같은 `[0-9A-Z]{6}`�
   평가기와 −8% 추가매수 불가 행, 지표 외 §7.1 번들 항목. MCP 도구도 없다.
 - 미등록 Dagu 사본: `deploy/dagu/at-daily-plan-bundle/`(평일 08:20 KST).
 
+
+## DB증권 미니 KOSPI200 선물 시세 수집 (hk 7326)
+
+- `python -m scripts.collect_dbsec_mini_futures --session day|night --symbol CONTRACT`는 기본 dry run이다. `--commit` 시 설정의 `DBSEC_MARKETDATA_ENABLED`가 정확히 `true`여야 하고 DB증권 모의 앱 키를 사용한다. REST 호스트는 운영·모의 공용이며 키의 종류를 검증하는 읽기 전용 응답은 [unverified]다. WS는 모의 포트 17070으로 고정한다. Dagu 사본은 미등록 수동 실행용이다.
+- OAuth 발급과 거부 토큰 무효화는 `BROKER_TOKEN_ISSUANCE_MODE=self`에서만 한다. 다른 모드는 DB증권 전용 Redis 키에서 읽고 토큰이 없으면 종료한다. 야간 수신은 DB 쓰기와 독립적으로 진행하며, 수신 마감 후 큐를 비운다. 연결 조기 종료나 큐 초과 시 이미 기록한 행을 보존하고 실패로 보고한다.
+- 허용 표면은 OAuth 토큰 발급, 주간 현재가 `FOPRICE` (시장구분 `KF`), 야간 시세 구독 `F40/F41`이다. 종목코드는 해당 세션의 DB증권 미니 계약 코드를 지정한다. 야간 미니 WS 접두어 `EK`는 REST 시장구분에서 가져온 [unverified] 값이며, 야간 모의 스트림의 실제 수신은 [unverified]다. 주문·계좌 TR 및 운영 WS 포트는 허용하지 않는다.
+- `research.dbsec_mini_futures_day_quotes`, `research.dbsec_mini_futures_night_events`는 append-only다. PIT 조회에는 UTC `first_received_at`을 사용한다. `FOPRICE`의 공급자 시간은 [unverified]이며 날짜와 시간을 NULL로 저장한다. `F41`에는 호가 시간만 문서화돼 공급자 날짜는 [unverified]로 NULL을 유지한다. `F40`의 공급자 날짜·시간은 원문 달력 성분으로 보존한다. 자정 경계에서 날짜 의미, 시간대, 와이어 날짜·시간 형식은 [unverified]이며 파서는 YYYYMMDD/HHMMSS를 기대한다. 가격과 수량은 공급자 문자열로 보존한다.

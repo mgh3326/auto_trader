@@ -13,6 +13,7 @@ tests/ci/test_file_shard_plan.py
 tests/ci/test_pr_gate_workflow_contract.py
 tests/ci/test_toolchain_cache_contract.py
 tests/core/test_normalizers.py
+tests/core/test_numeric_bind.py
 tests/infra/test_run_owned_database.py
 tests/integration/test_ingest_freqtrade_report.py
 tests/integration/test_rob279_staged_pipeline_e2e.py
@@ -68,6 +69,7 @@ tests/research/test_event_coverage_artifact_paths.py
 tests/research/test_kr_backfill_hard_ratio_guards.py
 tests/research/test_kr_backfill_no_public_dml.py
 tests/research/test_kr_backfill_surface_runtime.py
+tests/research/test_kr_futures_sessions.py
 tests/research/test_paper_forward.py
 tests/research/test_screener_bakeoff_contract.py
 tests/research/trade_retro/test_canonical_entry.py
@@ -92,6 +94,7 @@ tests/routers/test_research_minutes_ingest_kis_day.py
 tests/routers/test_research_minutes_ingest_static_guard.py
 tests/routers/test_strategy_events_router.py
 tests/routers/test_trade_journals_router.py
+tests/routers/test_tradingview_alerts.py
 tests/schemas/test_pagination.py
 tests/schemas/test_session_context_schemas.py
 tests/scripts/b0x/kr/kiwoom/test_kiwoom_coordination_wiring.py
@@ -105,11 +108,13 @@ tests/scripts/b0x/test_contract_stamp.py
 tests/scripts/b0x/us/test_run_b0x_us_cycle_cli.py
 tests/scripts/test_backfill_kr_candles_1m_toss.py
 tests/scripts/test_compare_go_py_minutes.py
+tests/scripts/test_dagu_binance_usdm_quote_compare.py
 tests/scripts/test_dagu_fnguide_consensus_dag.py
 tests/scripts/test_dagu_kr_short_credit.py
 tests/scripts/test_dagu_upbit_1m_dag.py
 tests/scripts/test_dagu_upbit_intraday_shadow_dag.py
 tests/scripts/test_diagnose_session_coverage_us_decisions.py
+tests/scripts/test_dockerfile_api_ships_kr_futures_sessions.py
 tests/scripts/test_dockerfile_api_ships_nautilus_scalping.py
 tests/scripts/test_execution_mandates_cli.py
 tests/scripts/test_invest_reports_us_schedule_cli.py
@@ -153,6 +158,10 @@ tests/services/brokers/binance/test_host_allowlist.py
 tests/services/brokers/binance/test_public_futures_stream_allowlist.py
 tests/services/brokers/binance/test_root_reservation_migration.py
 tests/services/brokers/binance/test_transport_event_hooks.py
+tests/services/brokers/binance/usdm_quote_shadow/test_collector.py
+tests/services/brokers/binance/usdm_quote_shadow/test_host_allowlist.py
+tests/services/brokers/binance/usdm_quote_shadow/test_parsing.py
+tests/services/brokers/binance/usdm_quote_shadow/test_static_guard.py
 tests/services/brokers/kis/test_selector_raw_evidence.py
 tests/services/brokers/nhplug/test_static_guard.py
 tests/services/brokers/paper/test_adapter_registry.py
@@ -164,6 +173,8 @@ tests/services/buy_gate_ab_shadow/test_scoring_symmetry.py
 tests/services/daily_candles/test_crypto_candles_1d_migration.py
 tests/services/daily_candles/test_crypto_candles_1m.py
 tests/services/daily_candles/test_crypto_instruments.py
+tests/services/daily_candles/test_exact_numeric_bind.py
+tests/services/daily_candles/test_exact_numeric_bind_db.py
 tests/services/daily_plan/test_bundle_db.py
 tests/services/daily_plan/test_migration_db.py
 tests/services/daily_plan/test_unavailable_inputs.py
@@ -340,6 +351,7 @@ tests/services/test_downside_watch_service_no_broker_imports.py
 tests/services/test_enrichment_negative_cache.py
 tests/services/test_finnhub_news.py
 tests/services/test_halt_detection.py
+tests/services/test_hk7406_tradingview_comparison.py
 tests/services/test_kis_mock_inference_expiry_unit.py
 tests/services/test_kis_mock_retrospective_pending.py
 tests/services/test_kiwoom_execution_ledger.py
@@ -451,6 +463,7 @@ tests/test_hk6036_upbit_shadow_migration_db.py
 tests/test_hk6406_event_format_migration.py
 tests/test_hk7095_daily_receipts_migration_db.py
 tests/test_hk7288_short_credit_migration.py
+tests/test_hk7406_tradingview_migration.py
 tests/test_ingest_validated_run_card_cli.py
 tests/test_invest_api_scalping_router.py
 tests/test_invest_app_spa_router_safety.py

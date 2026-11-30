@@ -6,9 +6,11 @@ symbol-scoped feed is::
 
     GET https://m.stock.naver.com/api/news/stock/{code}?pageSize={groups}&page={page}
 
-returning a JSON envelope ``{total, items: [article, ...]}`` (newest first;
-``pageSize`` counts articles, ``page`` starts at 1). Article keys are
-``id`` (officeId+articleId dedupe key), ``officeId``,
+The endpoint originally returned one ``{total, items: [article, ...]}``
+envelope. Since 2026-11-30 (hk 7432) it returns a JSON **list** of such
+groups — ``[{total, items: [...]}, ...]`` — and the parser flattens every
+group's ``items``. ``pageSize`` counts articles, ``page`` starts at 1.
+Article keys are ``id`` (officeId+articleId dedupe key), ``officeId``,
 ``articleId``, ``officeName``, ``datetime`` (``YYYYMMDDHHMM`` KST), ``type``,
 ``title``, ``titleFull``, ``body``, ``photoType``, ``imageOriginLink``,
 ``mobileNewsUrl``.
@@ -109,6 +111,29 @@ async def _fetch_json(url: str, params: dict[str, Any] | None = None) -> Any:
         return response.json()
 
 
+def _flatten_news_groups(payload: Any) -> list[Any]:
+    """Return the article rows from the provider envelope.
+
+    Accepts the current list-of-groups shape ``[{total, items}, ...]`` and
+    the earlier single ``{total, items}`` object. Any other shape — including
+    a group that is not an object or whose ``items`` is not a list — is a
+    contract violation.
+    """
+    groups = [payload] if isinstance(payload, dict) else payload
+    if not isinstance(groups, list):
+        raise NaverNewsContractError(
+            f"unexpected news payload {type(payload).__name__}; expected items envelope"
+        )
+    articles: list[Any] = []
+    for group in groups:
+        if not isinstance(group, dict) or not isinstance(group.get("items"), list):
+            raise NaverNewsContractError(
+                f"unexpected news group {type(group).__name__}; expected items list"
+            )
+        articles.extend(group["items"])
+    return articles
+
+
 async def fetch_stock_news(code: str, limit: int = 20) -> NaverNewsFetchResult:
     """Fetch symbol news from the m.stock.naver.com JSON API.
 
@@ -122,10 +147,7 @@ async def fetch_stock_news(code: str, limit: int = 20) -> NaverNewsFetchResult:
         url,
         params={"page": 1, "pageSize": limit},
     )
-    if not isinstance(payload, dict) or not isinstance(payload.get("items"), list):
-        raise NaverNewsContractError(
-            f"unexpected news payload {type(payload).__name__}; expected items envelope"
-        )
+    raw_items = _flatten_news_groups(payload)
 
     items: list[dict[str, Any]] = []
     skipped: dict[str, int] = {}
@@ -144,7 +166,7 @@ async def fetch_stock_news(code: str, limit: int = 20) -> NaverNewsFetchResult:
             )
         return NaverNewsFetchResult(items=items, skipped=skipped)
 
-    for raw in payload["items"]:
+    for raw in raw_items:
         item, reason = _normalize_news_item(raw)
         if item is None:
             _count(reason or "invalid_item")

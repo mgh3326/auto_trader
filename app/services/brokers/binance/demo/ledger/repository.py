@@ -34,6 +34,7 @@ from app.services.brokers.binance.demo.errors import (
 # re-entry). Single source of truth for read-side "is this open?" — shared
 # with the model's partial-unique index predicate (ROB-844).
 OPEN_LIFECYCLE_STATES: tuple[str, ...] = BLOCKING_ROOT_LIFECYCLE_STATES
+ROUNDTRIP_TAG = "hk7405-demo-roundtrip"
 
 # ROB-844 — stable, process-wide 64-bit key for the transaction-scoped advisory
 # lock that serializes root-entry reservations across the single configured Demo
@@ -205,7 +206,27 @@ class BinanceDemoLedgerRepository:
             # evidence dictionary.
             stored_metadata[_PAPER_EXECUTION_IDENTITY_KEY] = immutable_metadata
 
-        global_open = await self.count_open_root_lifecycles()
+        roundtrip = stored_metadata.get("source") == ROUNDTRIP_TAG
+        if roundtrip and (
+            global_open_root_cap != 1
+            or product != "usdm_futures"
+            or venue_host != "demo-fapi.binance.com"
+            or side != "BUY"
+            or order_type != "LIMIT"
+            or price is None
+            or not price.is_finite()
+            or price <= 0
+            or not qty.is_finite()
+            or qty <= 0
+            or qty * price > Decimal(10)
+            or notional_usdt != qty * price
+        ):
+            raise ValueError("invalid hk 7405 root scope")
+        if roundtrip and instrument_id != await self.resolve_instrument_id(
+            venue="binance", product="usdm_futures", venue_symbol="DOGEUSDT"
+        ):
+            raise ValueError("hk 7405 reservation requires DOGEUSDT")
+        global_open = await self.count_open_root_lifecycles(roundtrip=roundtrip)
         if global_open >= global_open_root_cap:
             return RootReservationResult(
                 status=RESERVATION_EXPOSURE_SLOT_TAKEN,
@@ -259,18 +280,18 @@ class BinanceDemoLedgerRepository:
 
         return RootReservationResult(status=RESERVATION_RESERVED, row=row)
 
-    async def count_open_root_lifecycles(self) -> int:
-        """Count blocking *root* lifecycles table-wide (``parent`` IS NULL only).
-
-        Root-only so close/reduce-only child legs never consume the global
-        entry cap (ROB-844 AC#6).
-        """
+    async def count_open_root_lifecycles(self, *, roundtrip: bool = False) -> int:
+        """Count blocking roots within either the legacy or hk 7405 scope."""
+        source = BinanceDemoOrderLedger.extra_metadata["source"].as_string()
         count = await self._session.scalar(
             select(func.count())
             .select_from(BinanceDemoOrderLedger)
             .where(
                 BinanceDemoOrderLedger.parent_client_order_id.is_(None),
                 BinanceDemoOrderLedger.lifecycle_state.in_(OPEN_LIFECYCLE_STATES),
+                (source == ROUNDTRIP_TAG)
+                if roundtrip
+                else source.is_distinct_from(ROUNDTRIP_TAG),
             )
         )
         return count or 0
@@ -389,7 +410,7 @@ class BinanceDemoLedgerRepository:
         return existing_id
 
     async def count_open_lifecycles(self) -> int:
-        """Count table-wide blocking *root* lifecycles (read-side telemetry).
+        """Count legacy-scope blocking *root* lifecycles (read-side telemetry).
 
         Root-only (``parent_client_order_id IS NULL``) so a close/reduce-only
         child leg never inflates the advisory global count — the authoritative

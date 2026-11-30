@@ -345,6 +345,9 @@ class Settings(BaseSettings):
     # regression statically detectable; it is not a structural impossibility
     # proof, since the account number exists in the deployment env file.
     kiwoom_live_marketdata_enabled: bool = False
+    dbsec_marketdata_enabled: str = ""
+    dbsec_app_key: SecretStr | None = None
+    dbsec_app_secret: SecretStr | None = None
     kiwoom_live_app_key: str | None = None
     kiwoom_live_app_secret: str | None = None
     kiwoom_live_base_url: str = "https://api.kiwoom.com"
@@ -1126,6 +1129,11 @@ class Settings(BaseSettings):
     RESEARCH_MINUTES_INGEST_TOKEN: str = ""
     RESEARCH_MINUTES_INGEST_TOKEN_HEADER: str = "X-Research-Minutes-Ingest-Token"
 
+    # TradingView webhook ingest uses an in-body token because TradingView
+    # alert webhooks cannot configure arbitrary authentication headers.
+    TRADINGVIEW_ALERT_INGEST_ENABLED: str = "false"
+    TRADINGVIEW_ALERT_INGEST_TOKEN: str = ""
+
     BENZINGA_PRO_INGEST_ENABLED: bool = False
     BENZINGA_PRO_INGEST_TOKEN: str = ""
     BENZINGA_PRO_INGEST_TOKEN_HEADER: str = "X-Benzinga-Pro-Ingest-Token"
@@ -1523,6 +1531,10 @@ class Settings(BaseSettings):
     # default bar, and explicit tool args override these defaults.
     us_top_stocks_min_market_cap: float = 2_000_000_000
     us_top_stocks_min_turnover: float = 1_000_000
+
+    BITHUMB_API_KEY: SecretStr | None = None
+    BITHUMB_API_SECRET: SecretStr | None = None
+    BITHUMB_LIVE_PILOT_ENABLED: str = "false"
 
     # Naver Remote-Debug Audit (ROB-323)
     remote_debug_audit_enabled: bool = False

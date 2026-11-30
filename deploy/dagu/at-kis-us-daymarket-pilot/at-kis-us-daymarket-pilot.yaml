@@ -1,0 +1,8 @@
+# hk 7422 P6 (decision/2026-11-30/at-p6-us-daymarket). UNREGISTERED copy:
+# manual and scheduleless. Without --confirm this only previews.
+description: Manual KIS US day-market pilot P6 preview. Unregistered and scheduleless.
+params:
+  - SYMBOL: NVDA
+steps:
+  - name: preview-pilot
+    command: uv run python -m scripts.kis_us_daymarket_pilot run-once --symbol "${SYMBOL}"

@@ -23,6 +23,9 @@ _ROB974 = "research.nautilus_scalping.rob974_features"
 EXTRA_ALLOWED = {
     "strategy.py": (f"{_BARS}.strategy", _ROB974),
     "history.py": (f"{_BARS}.bars", _ROB974),
+    # The TradingView comparison is a pure projection over complete 1m bars;
+    # it uses the shared aggregator and never reaches broker/order surfaces.
+    "tradingview_comparison.py": (_ROB974,),
     "exposure.py": (f"{_FUTURES}.dto",),
     # CT-5a: alerting is the one module allowed to reach the ops webhook. It
     # sends a Discord embed and nothing else; no broker, account or order code.
@@ -163,17 +166,28 @@ def test_only_the_executor_names_an_order_submission() -> None:
     assert len(calls) == 2
 
 
-def test_only_the_trend_scripts_import_the_package() -> None:
+def test_only_approved_operator_scripts_import_the_package() -> None:
     """No app module, task or scheduler reaches the trend package; only the
-    operator CLI, watcher and truth-gate scripts do (CT-5a)."""
+    named operator CLIs, watcher and truth-gate scripts do (CT-5a). The P4 live
+    pilot may share only pure strategy, sizing and constants."""
     offenders: list[str] = []
+    allowed_operator_scripts = {"compare_tradingview_signals.py"}
     for base in ("app", "scripts", "research"):
         for path in (ROOT / base).rglob("*.py"):
             if PACKAGE in path.parents:
                 continue
-            if base == "scripts" and path.name.startswith("binance_trend"):
+            if base == "scripts" and (
+                path.name.startswith("binance_trend")
+                or path.name in allowed_operator_scripts
+            ):
                 continue
             for module, _ in _imports(path):
+                if path == ROOT / "scripts/binance_usdm_live_pilot.py" and any(
+                    module == f"{PACKAGE_MODULE}.{leaf}"
+                    or module.startswith(f"{PACKAGE_MODULE}.{leaf}.")
+                    for leaf in ("constants", "sizing", "strategy")
+                ):
+                    continue
                 if module.startswith(PACKAGE_MODULE):
                     offenders.append(f"{path.relative_to(ROOT)} imports {module}")
     assert not offenders
@@ -216,9 +230,11 @@ def test_only_the_executor_reads_the_environment_and_the_scripts_never_schedule(
         for needle in ("argparse", "__main__", "taskiq", "prefect", "crontab"):
             assert needle not in source, f"{path.name} wires {needle}"
     scripts = sorted(ROOT.glob("scripts/binance_trend*.py"))
+    # hk 7369 adds the manual income-evidence lever (dry-run default).
     assert {p.name for p in scripts} == {
         "binance_trend_demo.py",
         "binance_trend_heartbeat_watch.py",
+        "binance_trend_income.py",
         "binance_trend_tick_export.py",
         "binance_trend_truth_gate.py",
     }

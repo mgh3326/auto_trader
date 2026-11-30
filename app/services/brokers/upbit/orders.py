@@ -13,6 +13,8 @@ from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
+import httpx
+
 import app.services.brokers.upbit.client as _client
 from app.services.brokers.kis.pre_send import PreSendFreshnessError
 from app.services.protected_quantity_service import (
@@ -58,6 +60,15 @@ async def fetch_open_orders(market: str | None = None) -> list[dict[str, Any]]:
     return await _client._request_with_auth("GET", url, query_params=params)
 
 
+async def fetch_pending_orders(market: str) -> list[dict[str, Any]]:
+    """Read the first page of ordinary and reserved open orders for a market."""
+    return await _client._request_with_auth(
+        "GET",
+        f"{_client.UPBIT_REST}/orders/open",
+        query_params={"market": market, "states[]": ["wait", "watch"], "limit": 1},
+    )
+
+
 async def cancel_orders(
     order_uuids: list[str],
     *,
@@ -98,7 +109,14 @@ async def cancel_orders(
             raise
         except Exception as e:
             print(f"주문 {order_uuid} 취소 실패: {e}")
-            results.append({"uuid": order_uuid, "error": str(e)})
+            result = {"uuid": order_uuid, "error": str(e)}
+            if isinstance(e, httpx.HTTPStatusError) and (
+                e.response.status_code == 429
+                and e.request.method == "DELETE"
+                and e.request.url == httpx.URL(url, params=params)
+            ):
+                result["upbit_cancel_rejection"] = "rate_limited"
+            results.append(result)
 
     return results
 
