@@ -300,6 +300,7 @@ tests/services/kis_us_daymarket_pilot/test_cli.py
 tests/services/kis_us_daymarket_pilot/test_journal_and_limits.py
 tests/services/kis_us_daymarket_pilot/test_overseas_daytime.py
 tests/services/kis_us_daymarket_pilot/test_runner.py
+tests/services/kis_us_daymarket_pilot/test_runner_carried.py
 tests/services/kis_websocket/test_protocol.py
 tests/services/kr_market_close_summary/test_kr_market_close_summary.py
 tests/services/kr_trading_flags/test_snapshot_diff.py

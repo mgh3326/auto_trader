@@ -111,7 +111,7 @@ async def test_full_round_buys_at_bid_and_sells_at_ask(gate_on, book_prices):
         event.payload["price"] for event in storage.rows if event.kind == "claim"
     ] == ["181.15", "181.25"]
     snapshot = await journal.snapshot(START)
-    assert snapshot.open_position is None
+    assert snapshot.open_positions == ()
     assert snapshot.gross_realized_today == Decimal("0.10")
 
 
@@ -190,12 +190,17 @@ async def test_outside_new_order_window_sends_nothing(gate_on):
     broker = FakeBroker()
     result = await _run(journal, broker, Clock(WINDOW.new_order_cutoff))
     assert result["status"] == "new_order_blocked"
-    assert broker.sent == [] and storage.rows == []
+    assert broker.sent == []
+    # The refusal is recorded (hk 7561) outside the event journal; not an order.
+    assert storage.rows == []
+    assert [(b.signal_id, b.reason) for b in storage.entry_blocks] == [
+        ("p6-20261130-NVDA-entry", "entry_window_closed")
+    ]
 
 
 @pytest.mark.asyncio
 async def test_no_window_means_no_order(gate_on):
-    journal, _ = memory_journal()
+    journal, storage = memory_journal()
     broker = FakeBroker()
 
     async def closed(now):
@@ -209,17 +214,24 @@ async def test_no_window_means_no_order(gate_on):
         clock=Clock(START),
         window_loader=closed,
     )
-    assert result == {"status": "no_day_market_window"}
+    assert result == {
+        "status": "no_day_market_window",
+        "reason": "no_day_market_window",
+    }
     assert broker.sent == []
+    assert storage.rows == []
+    assert [b.reason for b in storage.entry_blocks] == ["no_day_market_window"]
 
 
 @pytest.mark.asyncio
 async def test_book_above_price_cap_is_refused(gate_on):
     journal, storage = memory_journal()
     broker = FakeBroker(books=[book(bid="1000.00", ask="1000.01", last="1000.00")])
-    with pytest.raises(ValueError, match="price cap"):
-        await _run(journal, broker, Clock(START))
+    result = await _run(journal, broker, Clock(START))
+    assert result["status"] == "new_order_blocked"
+    assert result["reason"] == "price_above_cap"
     assert broker.sent == [] and storage.rows == []
+    assert [b.reason for b in storage.entry_blocks] == ["price_above_cap"]
 
 
 @pytest.mark.asyncio
@@ -289,11 +301,16 @@ async def test_entry_needs_a_flat_account_position(gate_on):
     journal, storage = memory_journal()
     broker = FakeBroker(held=Decimal(3))
     result = await _run(journal, broker, Clock(START))
-    assert result == {"status": "symbol_already_held"}
+    assert result == {"status": "symbol_already_held", "reason": "symbol_already_held"}
     unreadable = FakeBroker(held=RuntimeError("read failed"))
     result = await _run(journal, unreadable, Clock(START))
     assert result["status"] == "holdings_unreadable"
-    assert broker.sent == [] and unreadable.sent == [] and storage.rows == []
+    assert broker.sent == [] and unreadable.sent == []
+    assert storage.rows == []
+    assert [b.reason for b in storage.entry_blocks] == [
+        "symbol_already_held",
+        "holdings_unreadable",
+    ]
 
 
 @pytest.mark.asyncio
@@ -335,7 +352,7 @@ async def test_exit_above_entry_cap_can_close_the_position(gate_on):
         ("buy", Decimal("990.00")),
         ("sell", Decimal("1000.10")),
     ]
-    assert (await journal.snapshot(clock())).open_position is None
+    assert (await journal.snapshot(clock())).open_positions == ()
     assert all(event.kind != "position_report" for event in storage.rows)
 
 

@@ -19,7 +19,11 @@ from app.services.kis_us_daymarket_pilot.broker import (
     SendAttempt,
     order_state_from_row,
 )
-from app.services.kis_us_daymarket_pilot.journal import PilotEvent, PilotJournal
+from app.services.kis_us_daymarket_pilot.journal import (
+    EntryBlock,
+    PilotEvent,
+    PilotJournal,
+)
 from app.services.kis_us_daymarket_pilot.session import KST, DayMarketWindow
 
 FIXTURE = json.loads(
@@ -31,8 +35,15 @@ WINDOW = DayMarketWindow(opens=OPENS, closes=datetime(2026, 11, 30, 17, 30, tzin
 
 
 class _MemoryTx:
-    def __init__(self, rows: list[PilotEvent]) -> None:
+    def __init__(self, rows: list[PilotEvent], blocks: list[EntryBlock]) -> None:
         self._rows = rows
+        self._blocks = blocks
+
+    async def write_entry_block(self, block: EntryBlock) -> None:
+        payload = json.loads(json.dumps(block.payload, allow_nan=False))
+        self._blocks.append(
+            EntryBlock(block.signal_id, block.at, block.symbol, block.reason, payload)
+        )
 
     async def read(self) -> tuple[PilotEvent, ...]:
         return tuple(self._rows)
@@ -51,12 +62,14 @@ class _MemoryTx:
 class MemoryStorage:
     def __init__(self) -> None:
         self.rows: list[PilotEvent] = []
+        # review.kis_us_daymarket_pilot_entry_blocks (never read by the journal)
+        self.entry_blocks: list[EntryBlock] = []
         self._lock = asyncio.Lock()
 
     @asynccontextmanager
     async def locked(self):
         async with self._lock:
-            yield _MemoryTx(self.rows)
+            yield _MemoryTx(self.rows, self.entry_blocks)
 
 
 def memory_journal() -> tuple[PilotJournal, MemoryStorage]:
@@ -129,6 +142,8 @@ class FakeBroker:
     average: Decimal | None = Decimal("170")
     usd: Decimal | None = Decimal("1000")
     held: Decimal | Exception = Decimal(0)
+    held_by_symbol: dict[str, Decimal] = field(default_factory=dict)
+    book_reads: list[str] = field(default_factory=list)
     sent: list[dict[str, Any]] = field(default_factory=list)
     cancels: list[dict[str, Any]] = field(default_factory=list)
     ledger: list[dict[str, Any]] = field(default_factory=list)
@@ -142,6 +157,7 @@ class FakeBroker:
         return "NASD"
 
     async def book(self, symbol: str, exchange: str) -> DaytimeBook:
+        self.book_reads.append(symbol)
         return self.books[0] if len(self.books) == 1 else self.books.pop(0)
 
     async def submit(self, *, side, symbol, exchange, price, before_send):
@@ -177,7 +193,7 @@ class FakeBroker:
     async def held_quantity(self, symbol: str) -> Decimal:
         if isinstance(self.held, Exception):
             raise self.held
-        return self.held
+        return self.held_by_symbol.get(symbol, self.held)
 
     async def record_ledger(self, **kwargs: Any) -> int:
         self.ledger.append(kwargs)
