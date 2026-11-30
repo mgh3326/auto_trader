@@ -83,7 +83,7 @@ async def _fx_for(
     quote = await readers.exchange_rate(now)
     if quote is None:
         return None, ["fx_unavailable"]
-    return quote, ["fx_converted_budget"]
+    return quote, []
 
 
 async def _binance_inputs(
@@ -228,6 +228,7 @@ async def _assemble(
             elif fx is not None:
                 budget = bound.budget_krw / fx[0]
                 fx_note = "fx_converted_budget"
+                extra_warnings.append("fx_converted_budget")
         request = PlanRequest(
             market=market,
             symbol=symbol,
