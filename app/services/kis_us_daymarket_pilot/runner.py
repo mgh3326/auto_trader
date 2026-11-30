@@ -36,8 +36,10 @@ from app.services.kis_us_daymarket_pilot.journal import (
     group_order_events,
 )
 from app.services.kis_us_daymarket_pilot.limits import (
+    CANCEL_MARGIN,
     DECISION_KEY,
     ENDS,
+    ENTRY_CANCEL_MARGIN,
     GATE,
     PRICE_CAP_USD,
     QUANTITY,
@@ -58,6 +60,7 @@ _WAITABLE_EXIT_BLOCKS = frozenset(
 )
 WindowLoader = Callable[[datetime], Awaitable[DayMarketWindow | None]]
 _FILL_TERMINAL = frozenset({"filled"})
+_TERMINAL_KINDS = frozenset({"filled", "cancelled", "rejected"})
 _NO_FILL_TERMINAL = frozenset({"cancelled", "expired", "rejected"})
 
 
@@ -196,6 +199,8 @@ class _Round:
         self.other_open_positions: list[str] = []
         # Closed reason a claim was refused inside ``before_send``.
         self.refusal: str | None = None
+        # The last order of the requested symbol this run placed or recovered.
+        self.own_signal: str | None = None
 
     def cancel_deadline(self, side: str) -> datetime:
         # An entry is cancelled early enough that a fill still leaves time to
@@ -278,6 +283,12 @@ class _Round:
         """
         return "unresolved_send"
 
+    async def terminal_kind(self, signal_id: str) -> str | None:
+        """The durable terminal outcome of ``signal_id``, if one is recorded."""
+        snapshot = await self.journal.snapshot(self.clock())
+        group = group_order_events(snapshot.events).get(signal_id, [])
+        return next((e.kind for e in group if e.kind in _TERMINAL_KINDS), None)
+
     async def _cancel(self, claim: PilotEvent, order_no: str) -> str:
         order = claim.payload
         claimed = False
@@ -291,24 +302,41 @@ class _Round:
             )
             claimed = True
 
-        attempt = await self.broker.cancel(
-            order_no=order_no,
-            symbol=order["symbol"],
-            exchange=order["exchange"],
-            before_send=before_send,
-        )
-        if not claimed:
-            return "cancel_blocked"
-        if attempt.status == "accepted" and attempt.result is not None:
-            await self.journal.append(
-                claim.signal_id,
-                "cancel_ack",
-                self.clock(),
-                {"cancel_order_no": attempt.result.order_no},
+        try:
+            attempt = await self.broker.cancel(
+                order_no=order_no,
+                symbol=order["symbol"],
+                exchange=order["exchange"],
+                before_send=before_send,
             )
+        except PilotJournalBlocked:
+            # A broker that propagates the hook's refusal; the KIS broker
+            # turns it into an unsent attempt. Either way nothing was sent.
+            attempt = None
+        if not claimed:
+            # Another run may have recorded this order's terminal evidence
+            # between our read and the cancel claim: apply that outcome and
+            # send no cancel for a terminal order.
+            return await self.terminal_kind(claim.signal_id) or "cancel_blocked"
+        if attempt is not None and attempt.status == "accepted" and attempt.result:
+            try:
+                await self.journal.append(
+                    claim.signal_id,
+                    "cancel_ack",
+                    self.clock(),
+                    {"cancel_order_no": attempt.result.order_no},
+                )
+            except PilotJournalBlocked:
+                # Terminal evidence landed before the cancel ACK was recorded.
+                terminal = await self.terminal_kind(claim.signal_id)
+                if terminal is None:
+                    raise
+                return terminal
             return "cancel_sent"
         # A refused or unknown cancel leaves the order open; evidence decides.
-        logger.warning("P6 cancel not confirmed: %s", attempt.status)
+        logger.warning(
+            "P6 cancel not confirmed: %s", attempt.status if attempt else "refused"
+        )
         return "cancel_unconfirmed"
 
     async def report_position(self, position: OpenPosition, reason: str) -> None:
@@ -391,6 +419,7 @@ class _Round:
                 self.refusal = exc.code
                 raise
             claimed = True
+            self.own_signal = signal
 
         attempt = await self.broker.submit(
             side=side,
@@ -480,6 +509,24 @@ async def run_once(
     if os.environ.get(GATE) != "true":
         raise PermissionError("P6 live gate must be exactly true")
     if window is None:
+        # A held share only needs its exit: it is carried, not a refused entry.
+        position = (await journal.snapshot(now)).position_for(symbol)
+        if position is not None:
+            await journal.report_position(
+                position.signal_id,
+                now,
+                {
+                    "symbol": position.symbol,
+                    "entry_price": str(position.entry_price),
+                    "reason": "no_day_market_window",
+                    "quantity": QUANTITY,
+                },
+            )
+            return {
+                "status": "position_carried",
+                "detail": "no_day_market_window",
+                "signal_id": position.signal_id,
+            }
         # An unsupported session is its own outcome, recorded like any refusal.
         await record_entry_block(journal, now, symbol, "no_day_market_window", {})
         return {"status": "no_day_market_window", "reason": "no_day_market_window"}
@@ -509,7 +556,6 @@ async def record_entry_block(
 async def _drive(state: _Round, symbol: str) -> dict[str, Any]:
     """Manage ``symbol``'s own order and position, else evaluate its entry."""
     journal, clock = state.journal, state.clock
-    entry_done = False
 
     while True:
         snapshot = await journal.snapshot(clock())
@@ -536,6 +582,7 @@ async def _drive(state: _Round, symbol: str) -> dict[str, Any]:
                 return await _foreign_pending(
                     state, snapshot, symbol, signal, group, status
                 )
+            state.own_signal = signal
             status = await state.recover(group)
             if status in {"open", "cancel_sent", "cancel_unconfirmed"}:
                 await state.sleep(POLL_SECONDS)
@@ -543,7 +590,6 @@ async def _drive(state: _Round, symbol: str) -> dict[str, Any]:
             if status.startswith("unresolved") or status == "cancel_blocked":
                 return {"status": "unresolved", "detail": status, "signal_id": signal}
             if group[0].payload["side"] == "buy":
-                entry_done = True
                 if status != "filled":
                     return {"status": "entry_not_filled", "signal_id": signal}
                 continue
@@ -562,12 +608,28 @@ async def _drive(state: _Round, symbol: str) -> dict[str, Any]:
                 continue
             return outcome
 
-        if entry_done:
-            return {"status": "round_complete"}
+        if state.own_signal is not None:
+            # This run's order left pending without this run seeing its
+            # outcome (another run recorded it). Its durable outcome decides;
+            # a run never starts a second round.
+            signal = state.own_signal
+            group = group_order_events(snapshot.events).get(signal, [])
+            terminal = next((e.kind for e in group if e.kind in _TERMINAL_KINDS), None)
+            side = group[0].payload["side"] if group else None
+            if terminal == "filled":
+                # A filled buy without a position was exited; a filled sell
+                # completed the round.
+                return {"status": "round_complete", "signal_id": signal}
+            if side == "buy":
+                return {"status": "entry_not_filled", "signal_id": signal}
+            return {
+                "status": "unresolved",
+                "detail": f"exit_{terminal}",
+                "signal_id": signal,
+            }
         refused = await _evaluate_entry(state, snapshot, symbol, now)
         if refused is not None:
             return refused
-        entry_done = True
 
 
 async def _foreign_pending(
@@ -587,8 +649,7 @@ async def _foreign_pending(
         "blocking_side": claim["side"],
         "blocking_status": status,
         "recover_with": f"run-once --symbol {claim['symbol']} --confirm",
-        "cancel_deadline": state.cancel_deadline(claim["side"]).isoformat(),
-    }
+    } | _claim_cancel_deadline(claim, state.clock())
     position = snapshot.position_for(symbol)
     if position is not None:
         # The requested symbol only has an exit to manage; that exit waits for
@@ -605,6 +666,22 @@ async def _foreign_pending(
         "unresolved_order" if unresolved else "pending_order",
         **handoff,
     )
+
+
+def _claim_cancel_deadline(claim: dict[str, Any], now: datetime) -> dict[str, Any]:
+    """The order's own cancel deadline, from the window it was claimed in."""
+    try:
+        closes = datetime.fromisoformat(claim["window_closes"])
+    except (KeyError, TypeError, ValueError):
+        closes = None
+    if closes is None or closes.utcoffset() is None:
+        return {"cancel_deadline": None, "cancel_deadline_state": "unknown"}
+    margin = ENTRY_CANCEL_MARGIN if claim["side"] == "buy" else CANCEL_MARGIN
+    deadline = closes - margin
+    return {
+        "cancel_deadline": deadline.isoformat(),
+        "cancel_deadline_state": "elapsed" if now >= deadline else "pending",
+    }
 
 
 async def _manage_exit(

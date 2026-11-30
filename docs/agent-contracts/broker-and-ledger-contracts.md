@@ -1847,8 +1847,13 @@ runner·저널·CLI는 위 KIS 절과 공유한다.
   종목의 미결 주문(중단된 실행이 남긴 것)은 증거만 한 번 읽어 종결 증거가 있으면 기록하고, 취소는
   보내지 않으며 기다리지 않는다. 여전히 한 번에 주문 하나라서 새 claim을 막으므로, S가 평탄하면
   `recovery_required`(종료 코드 2)와 소유 종목·`recover_with`·`cancel_deadline`을 내고, S에 포지션이
-  있으면 `position_carried`(`exit_blocked_by_pending_order`)로 보고한다. 같은 종결 증거를 두 실행이
-  기록하면 두 번째는 아무것도 쓰지 않는다(모순된 증거는 계속 거부). 진입이 보내지지 않으면 그 이유를
+  있으면 `position_carried`(`exit_blocked_by_pending_order`)로 보고한다. `cancel_deadline`은 그 주문이
+  claim된 창의 `window_closes`에서 계산하고 `cancel_deadline_state`(`pending`·`elapsed`·`unknown`)를 함께
+  낸다. 같은 종결 증거를 두 실행이 기록하면 두 번째는 아무것도 쓰지 않는다(모순된 증거는 계속 거부).
+  소유 실행의 취소 claim이나 취소 ACK가 다른 실행이 먼저 기록한 종결 증거에 막히면, 소유 실행은 그
+  종결 결과를 읽어 그대로 진행하고(체결이면 청산, 아니면 `entry_not_filled`) 취소를 더 보내지 않는다.
+  실행은 자기가 보내거나 복구한 주문의 기록된 결과로만 끝나며 한 호출에서 두 번째 라운드를 시작하지
+  않는다. 창이 없는 날 S에 포지션이 있으면 `position_carried`(`no_day_market_window`)로 보고한다. 진입이 보내지지 않으면 그 이유를
   닫힌 코드로 `review.kis_us_daymarket_pilot_entry_blocks` 행(이벤트 저널 밖이라 주문 수·미결에 들지
   않고 hk 7561 이전 러너도 읽지 않는다)과 출력 `reason`에 남긴다:
   `no_day_market_window`·`entry_window_closed`·`killed`·`daily_loss_limit`·`pilot_period_ended`·
