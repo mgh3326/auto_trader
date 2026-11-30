@@ -521,6 +521,14 @@ async def test_real_postgresql_upgrade_downgrade_upgrade_single_head() -> None:
             await connection.execute(
                 text("ALTER TABLE review.order_proposals DROP COLUMN sleeve_id")
             )
+            # hk 7456 shadow tables are newer than the stamped boundary.
+            # Drop their FK chain before the sleeve table.
+            for table in (
+                "kis_us_day_shadow_children",
+                "kis_us_day_shadow_intents",
+                "kis_us_day_shadow_mandates",
+            ):
+                await connection.execute(text(f"DROP TABLE review.{table}"))
             await connection.execute(text("DROP TABLE review.strategy_sleeve_versions"))
             await connection.execute(text("DROP TABLE review.strategy_sleeves"))
             # hk 6154 momentum run-status table is later than the boundary too.

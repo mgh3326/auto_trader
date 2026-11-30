@@ -209,6 +209,10 @@ _POST_PARENT_TABLES: tuple[str, ...] = (
     "review.mandate_terms",
     "review.mandate_approvals",
     "review.mandate_approval_requests",
+    # hk 7456 shadow tables reference the sleeve and each other.
+    "review.kis_us_day_shadow_children",
+    "review.kis_us_day_shadow_intents",
+    "review.kis_us_day_shadow_mandates",
     # ROB-1470 sleeve tables are later than this boundary (versions first; the
     # order_proposals.sleeve_id column referencing them is dropped before).
     "review.strategy_sleeve_versions",

@@ -222,7 +222,8 @@ from app.models.rung_reason_vocabulary import RUNG_VOID_REASON_GROUPS, sql_in_li
 # from the production migration 20261129_hk7347_krx_short_bal.
 # v85 (hk 7369): insert-only trigger guard for review.binance_usdm_income, loaded
 # from the production migration 20261129_hk7369_usdm_income.
-SCHEMA_BOOTSTRAP_VERSION = 85
+# v86 (hk 7456): v4 KIS US day shadow journal guards and frozen account seed.
+SCHEMA_BOOTSTRAP_VERSION = 86
 
 # ---- constraints + enums (moved verbatim from conftest.py) ----
 MARKET_VALUATION_SOURCE_CHECK_NAME = "ck_market_valuation_snapshots_source"
@@ -3177,10 +3178,29 @@ def _hk7119_loss_freeze_ddl() -> tuple[str, ...]:
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.UPGRADE_DDL
+    return tuple(
+        statement
+        for statement in module.UPGRADE_DDL
+        if "ck_execution_account_control_account" not in statement
+    )
 
 
 _DDL_STATEMENTS = _DDL_STATEMENTS + _hk7119_loss_freeze_ddl()
+
+
+def _hk7456_shadow_ddl() -> tuple[str, ...]:
+    """The tables come from ORM metadata. Install the production guards and seed."""
+    from pathlib import Path
+    from runpy import run_path
+
+    path = (
+        Path(__file__).resolve().parents[1]
+        / "alembic/versions/20261130_hk7456_kis_us_day_shadow.py"
+    )
+    return tuple(run_path(str(path))["BOOTSTRAP_DDL"])
+
+
+_DDL_STATEMENTS = _DDL_STATEMENTS + _hk7456_shadow_ddl()
 
 
 def _hk7095_daily_receipt_ddl() -> tuple[str, ...]:
