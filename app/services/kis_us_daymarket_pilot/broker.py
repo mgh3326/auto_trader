@@ -171,7 +171,8 @@ def _terminal_state(
         ):
             return None
         return OrderState(status, quantity, 0, fill_price, dict(row))
-    if status in {"cancelled", "expired", "rejected"} and filled == 0:
+    # Zero unfilled quantity alone cannot prove that a zero-fill order ended.
+    if status == "cancelled" and filled == 0:
         fill_price = _field(row, "ft_ccld_unpr3")
         if fill_price and _decimal(fill_price) != 0:
             return None

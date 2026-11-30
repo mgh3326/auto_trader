@@ -330,6 +330,8 @@ async def test_held_quantity_reads_total_and_zero_when_absent(monkeypatch):
         {"nccs_qty": ""},
         {"nccs_qty": "1"},
         {"ft_ccld_qty": "0", "ft_ccld_unpr3": "0", "nccs_qty": "1"},
+        {"ft_ccld_qty": "0", "ft_ccld_unpr3": "0", "prcs_stat_name": ""},
+        {"ft_ccld_qty": "0", "ft_ccld_unpr3": "0", "prcs_stat_name": "접수"},
     ],
 )
 async def test_order_state_recovers_exact_terminal_row_on_continuation_error(
