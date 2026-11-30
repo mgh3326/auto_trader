@@ -1,10 +1,17 @@
-"""Manual, foreground KIS US day-market pilot P6 (hk 7422).
+"""Manual, foreground KIS US day-market pilot P6 (hk 7422, hk 7561).
 
-One ``run_once`` round: buy one share at the best bid (limit), and if filled
-sell that share at the best ask (limit) under the unchanged loss-sell guard.
-Every unfilled order is cancelled before the day-market window closes. A
-filled entry that cannot be exited is not carried silently: it is recorded as
-a ``position_report`` and returned as ``position_carried``.
+One ``run_once --symbol S`` round: buy one share of S at the best bid (limit),
+and if filled sell that share at the best ask (limit) under the unchanged
+loss-sell guard. Every unfilled order is cancelled before the day-market
+window closes. A filled entry that cannot be exited is not carried silently:
+it is recorded as a ``position_report`` and returned as ``position_carried``.
+
+A run manages only S's own position (hk 7561). Another symbol's carried share
+is listed in ``other_open_positions`` and left to that symbol's run; it never
+makes this run wait. When S has no position, S's entry is evaluated inside
+every cap, and a refused entry is recorded in
+``review.kis_us_daymarket_pilot_entry_blocks``
+with a closed ``reason`` that is also returned.
 """
 
 import asyncio
@@ -21,6 +28,7 @@ from app.services.kis_us_daymarket_pilot.broker import (
     PilotBroker,
 )
 from app.services.kis_us_daymarket_pilot.journal import (
+    OpenPosition,
     PilotEvent,
     PilotJournal,
     PilotJournalBlocked,
@@ -28,8 +36,10 @@ from app.services.kis_us_daymarket_pilot.journal import (
     group_order_events,
 )
 from app.services.kis_us_daymarket_pilot.limits import (
+    CANCEL_MARGIN,
     DECISION_KEY,
     ENDS,
+    ENTRY_CANCEL_MARGIN,
     GATE,
     PRICE_CAP_USD,
     QUANTITY,
@@ -50,6 +60,7 @@ _WAITABLE_EXIT_BLOCKS = frozenset(
 )
 WindowLoader = Callable[[datetime], Awaitable[DayMarketWindow | None]]
 _FILL_TERMINAL = frozenset({"filled"})
+_TERMINAL_KINDS = frozenset({"filled", "cancelled", "rejected"})
 _NO_FILL_TERMINAL = frozenset({"cancelled", "expired", "rejected"})
 
 
@@ -57,15 +68,20 @@ def _now() -> datetime:
     return datetime.now(KST)
 
 
+def book_problem(book: DaytimeBook, *, enforce_price_cap: bool = True) -> str | None:
+    """Closed reason a top of book is unusable, or None when it is usable."""
+    if not 0 < book.bid <= book.ask or min(book.bid_size, book.ask_size) < 1:
+        return "book_crossed_or_empty"
+    if enforce_price_cap and book.ask > PRICE_CAP_USD:
+        return "price_above_cap"
+    return None
+
+
 def usable_book(
     book: DaytimeBook, *, enforce_price_cap: bool = True
 ) -> tuple[Decimal, Decimal]:
     """Return (bid, ask) of a sane top of book or raise ValueError."""
-    if (
-        not 0 < book.bid <= book.ask
-        or min(book.bid_size, book.ask_size) < 1
-        or (enforce_price_cap and book.ask > PRICE_CAP_USD)
-    ):
+    if book_problem(book, enforce_price_cap=enforce_price_cap) is not None:
         raise ValueError("day-market book is crossed, empty, or above the price cap")
     return book.bid, book.ask
 
@@ -97,7 +113,6 @@ def _window_payload(window: DayMarketWindow | None) -> dict[str, Any] | None:
 
 
 def status_view(snapshot: PilotSnapshot, *, events: bool = False) -> dict[str, Any]:
-    position = snapshot.open_position
     view: dict[str, Any] = {
         "decision": DECISION_KEY,
         "killed": snapshot.killed,
@@ -106,13 +121,14 @@ def status_view(snapshot: PilotSnapshot, *, events: bool = False) -> dict[str, A
         "orders_today": snapshot.orders_today,
         "net_realized_today_usd": str(snapshot.net_realized_today),
         "daily_loss_limit_reached": snapshot.daily_loss_limit_reached,
-        "open_position": None
-        if position is None
-        else {
-            "signal_id": position.signal_id,
-            "symbol": position.symbol,
-            "entry_price": str(position.entry_price),
-        },
+        "open_positions": [
+            {
+                "signal_id": position.signal_id,
+                "symbol": position.symbol,
+                "entry_price": str(position.entry_price),
+            }
+            for position in snapshot.open_positions
+        ],
     }
     if events:
         view["events"] = [
@@ -179,9 +195,30 @@ class _Round:
         self.window = window
         self.account_ref = account_ref
         self.reported_positions: set[str] = set()
+        # Symbols other than the requested one with an open pilot position.
+        self.other_open_positions: list[str] = []
+        # Closed reason a claim was refused inside ``before_send``.
+        self.refusal: str | None = None
+        # The last order of the requested symbol this run placed or recovered.
+        self.own_signal: str | None = None
 
-    async def recover(self, events: list[PilotEvent]) -> str:
-        """Advance one pending order with broker evidence only."""
+    def cancel_deadline(self, side: str) -> datetime:
+        # An entry is cancelled early enough that a fill still leaves time to
+        # send its exit; an exit is cancelled before the window closes.
+        return (
+            self.window.entry_cancel_cutoff
+            if side == "buy"
+            else self.window.cancel_cutoff
+        )
+
+    async def recover(
+        self, events: list[PilotEvent], *, may_cancel: bool = True
+    ) -> str:
+        """Advance one pending order with broker evidence only.
+
+        ``may_cancel=False`` (another symbol's order) records terminal evidence
+        but never sends a cancel; the owning symbol's run does that.
+        """
         claim = events[0]
         signal = claim.signal_id
         order = claim.payload
@@ -230,14 +267,8 @@ class _Round:
                 signal, kind, now, {"broker_status": state.status}
             )
             return kind
-        # An entry is cancelled early enough that a fill still leaves time to
-        # send its exit; an exit is cancelled before the window closes.
-        cutoff = (
-            self.window.entry_cancel_cutoff
-            if order["side"] == "buy"
-            else self.window.cancel_cutoff
-        )
-        if now >= cutoff and "cancel_claim" not in kinds:
+        cutoff = self.cancel_deadline(order["side"])
+        if may_cancel and now >= cutoff and "cancel_claim" not in kinds:
             return await self._cancel(claim, order_no)
         if now >= self.window.closes:
             return "unresolved_after_close"
@@ -252,6 +283,12 @@ class _Round:
         """
         return "unresolved_send"
 
+    async def terminal_kind(self, signal_id: str) -> str | None:
+        """The durable terminal outcome of ``signal_id``, if one is recorded."""
+        snapshot = await self.journal.snapshot(self.clock())
+        group = group_order_events(snapshot.events).get(signal_id, [])
+        return next((e.kind for e in group if e.kind in _TERMINAL_KINDS), None)
+
     async def _cancel(self, claim: PilotEvent, order_no: str) -> str:
         order = claim.payload
         claimed = False
@@ -265,29 +302,45 @@ class _Round:
             )
             claimed = True
 
-        attempt = await self.broker.cancel(
-            order_no=order_no,
-            symbol=order["symbol"],
-            exchange=order["exchange"],
-            before_send=before_send,
-        )
-        if not claimed:
-            return "cancel_blocked"
-        if attempt.status == "accepted" and attempt.result is not None:
-            await self.journal.append(
-                claim.signal_id,
-                "cancel_ack",
-                self.clock(),
-                {"cancel_order_no": attempt.result.order_no},
+        try:
+            attempt = await self.broker.cancel(
+                order_no=order_no,
+                symbol=order["symbol"],
+                exchange=order["exchange"],
+                before_send=before_send,
             )
+        except PilotJournalBlocked:
+            # A broker that propagates the hook's refusal; the KIS broker
+            # turns it into an unsent attempt. Either way nothing was sent.
+            attempt = None
+        if not claimed:
+            # Another run may have recorded this order's terminal evidence
+            # between our read and the cancel claim: apply that outcome and
+            # send no cancel for a terminal order.
+            return await self.terminal_kind(claim.signal_id) or "cancel_blocked"
+        if attempt is not None and attempt.status == "accepted" and attempt.result:
+            try:
+                await self.journal.append(
+                    claim.signal_id,
+                    "cancel_ack",
+                    self.clock(),
+                    {"cancel_order_no": attempt.result.order_no},
+                )
+            except PilotJournalBlocked:
+                # Terminal evidence landed before the cancel ACK was recorded.
+                terminal = await self.terminal_kind(claim.signal_id)
+                if terminal is None:
+                    raise
+                return terminal
             return "cancel_sent"
         # A refused or unknown cancel leaves the order open; evidence decides.
-        logger.warning("P6 cancel not confirmed: %s", attempt.status)
+        logger.warning(
+            "P6 cancel not confirmed: %s", attempt.status if attempt else "refused"
+        )
         return "cancel_unconfirmed"
 
-    async def report_position(self, snapshot: PilotSnapshot, reason: str) -> None:
-        position = snapshot.open_position
-        if position is None or position.signal_id in self.reported_positions:
+    async def report_position(self, position: OpenPosition, reason: str) -> None:
+        if position.signal_id in self.reported_positions:
             return
         self.reported_positions.add(position.signal_id)
         await self.journal.report_position(
@@ -301,6 +354,19 @@ class _Round:
             },
         )
 
+    async def block_entry(
+        self, symbol: str, status: str, reason: str, **detail: Any
+    ) -> dict[str, Any]:
+        """Journal and return why ``symbol``'s entry was not sent."""
+        await record_entry_block(
+            self.journal,
+            self.clock(),
+            symbol,
+            reason,
+            {"other_open_positions": list(self.other_open_positions)} | detail,
+        )
+        return {"status": status, "reason": reason} | detail
+
     async def place(
         self,
         snapshot: PilotSnapshot,
@@ -309,8 +375,10 @@ class _Round:
         exchange: str,
         price: Decimal,
         book: DaytimeBook,
+        position: OpenPosition | None = None,
     ) -> str:
-        position = snapshot.open_position
+        if (side == "sell") != (position is not None):
+            raise ValueError("a sell names its open position; a buy names none")
         signal = (
             f"p6-{self.clock().astimezone(KST):%Y%m%d}-{symbol}-{side}-"
             f"{snapshot.orders_today + 1:02d}"
@@ -324,11 +392,12 @@ class _Round:
             "quantity": QUANTITY,
             "session": "us_day_market",
             "book": _book_payload(book),
-            "entry_signal_id": position.signal_id if side == "sell" else None,
-            "entry_price": str(position.entry_price) if side == "sell" else None,
+            "entry_signal_id": position.signal_id if position else None,
+            "entry_price": str(position.entry_price) if position else None,
             "window_closes": self.window.closes.isoformat(),
         }
         claimed = False
+        self.refusal = None
 
         async def before_send() -> None:
             nonlocal claimed
@@ -339,11 +408,18 @@ class _Round:
                 else self.window.accepts_new_order(send_time)
             )
             if not open_for_side:
+                self.refusal = "window_closed_at_dispatch"
                 raise PermissionError("P6 new-order window closed before dispatch")
             if os.environ.get(GATE) != "true":
+                self.refusal = "gate_off_at_dispatch"
                 raise PermissionError("P6 gate turned off before dispatch")
-            await self.journal.claim(signal, send_time, payload)
+            try:
+                await self.journal.claim(signal, send_time, payload)
+            except PilotJournalBlocked as exc:
+                self.refusal = exc.code
+                raise
             claimed = True
+            self.own_signal = signal
 
         attempt = await self.broker.submit(
             side=side,
@@ -433,120 +509,324 @@ async def run_once(
     if os.environ.get(GATE) != "true":
         raise PermissionError("P6 live gate must be exactly true")
     if window is None:
-        return {"status": "no_day_market_window"}
+        # A held share only needs its exit: it is carried, not a refused entry.
+        position = (await journal.snapshot(now)).position_for(symbol)
+        if position is not None:
+            await journal.report_position(
+                position.signal_id,
+                now,
+                {
+                    "symbol": position.symbol,
+                    "entry_price": str(position.entry_price),
+                    "reason": "no_day_market_window",
+                    "quantity": QUANTITY,
+                },
+            )
+            return {
+                "status": "position_carried",
+                "detail": "no_day_market_window",
+                "signal_id": position.signal_id,
+            }
+        # An unsupported session is its own outcome, recorded like any refusal.
+        await record_entry_block(journal, now, symbol, "no_day_market_window", {})
+        return {"status": "no_day_market_window", "reason": "no_day_market_window"}
     broker = broker or KisDaymarketBroker()
     account_ref = broker.account_reference()
     state = _Round(journal, broker, clock, sleep, window, account_ref)
-    entry_done = False
+    result = await _drive(state, symbol)
+    if state.other_open_positions:
+        result.setdefault("other_open_positions", list(state.other_open_positions))
+    return result
+
+
+async def record_entry_block(
+    journal: PilotJournal,
+    now: datetime,
+    symbol: str,
+    reason: str,
+    detail: dict[str, Any],
+) -> None:
+    await journal.record_entry_block(
+        f"p6-{now.astimezone(KST):%Y%m%d}-{symbol}-entry",
+        now,
+        {"symbol": symbol, "reason": reason} | detail,
+    )
+
+
+async def _drive(state: _Round, symbol: str) -> dict[str, Any]:
+    """Manage ``symbol``'s own order and position, else evaluate its entry."""
+    journal, clock = state.journal, state.clock
 
     while True:
         snapshot = await journal.snapshot(clock())
         if any(
-            e.kind == "claim" and e.payload.get("account_ref") != account_ref
+            e.kind == "claim" and e.payload.get("account_ref") != state.account_ref
             for e in snapshot.events
         ):
             return {"status": "account_binding_mismatch"}
+        state.other_open_positions = sorted(
+            p.symbol for p in snapshot.open_positions if p.symbol != symbol
+        )
         if snapshot.pending:
             signal = snapshot.pending[0]
             group = group_order_events(snapshot.events)[signal]
+            order_symbol = group[0].payload["symbol"]
+            if order_symbol != symbol:
+                # Another symbol's order (left by an interrupted run): read its
+                # evidence once, never cancel it and never wait on it. It
+                # still blocks every new claim (one order at a time), so the
+                # owning symbol's run must recover it before its deadline.
+                status = await state.recover(group, may_cancel=False)
+                if status in {"filled", "cancelled", "rejected"}:
+                    continue
+                return await _foreign_pending(
+                    state, snapshot, symbol, signal, group, status
+                )
+            state.own_signal = signal
             status = await state.recover(group)
             if status in {"open", "cancel_sent", "cancel_unconfirmed"}:
-                await sleep(POLL_SECONDS)
+                await state.sleep(POLL_SECONDS)
                 continue
             if status.startswith("unresolved") or status == "cancel_blocked":
                 return {"status": "unresolved", "detail": status, "signal_id": signal}
             if group[0].payload["side"] == "buy":
-                entry_done = True
                 if status != "filled":
                     return {"status": "entry_not_filled", "signal_id": signal}
                 continue
             if status == "filled":
                 return {"status": "round_complete", "signal_id": signal}
-            await state.report_position(
-                await journal.snapshot(clock()), f"exit_{status}"
-            )
+            position = (await journal.snapshot(clock())).position_for(symbol)
+            if position is not None:
+                await state.report_position(position, f"exit_{status}")
             return {"status": "position_carried", "detail": f"exit_{status}"}
 
-        position = snapshot.open_position
+        position = snapshot.position_for(symbol)
         now = clock()
         if position is not None:
-            if snapshot.killed or not window.accepts_new_order(now):
-                await state.report_position(snapshot, "exit_window_closed_or_killed")
-                return {"status": "position_carried", "signal_id": position.signal_id}
-            book: DaytimeBook | None = None
-            ask = Decimal(0)
-            try:
-                book = await broker.book(position.symbol, position.exchange)
-                # The cap limits entry cost. An appreciated position must still
-                # be sellable above that entry cap; the sell guard remains the
-                # authority for whether the exit limit is safe.
-                _, ask = usable_book(book, enforce_price_cap=False)
-                ask = daytime_limit_price(ask)
-            except Exception as exc:  # noqa: BLE001 - an unusable exit book
-                logger.warning("P6 exit book unusable: %s", type(exc).__name__)
-                book = None
-            if book is None:
-                blocked: str | None = "exit_book_unusable"
-            else:
-                blocked = await _loss_sell_block(
-                    broker, position.symbol, ask, book, position.entry_price
-                )
-            if blocked in _WAITABLE_EXIT_BLOCKS:
-                # Wait for a usable, permitted best ask until the exit cutoff,
-                # then report the carried share.
-                await sleep(POLL_SECONDS)
-                if window.accepts_new_order(clock()):
-                    continue
-            if blocked is not None:
-                await state.report_position(snapshot, blocked)
-                return {
-                    "status": "position_carried",
-                    "detail": blocked,
-                    "signal_id": position.signal_id,
-                }
-            try:
-                result = await state.place(
-                    snapshot, "sell", position.symbol, position.exchange, ask, book
-                )
-            except PilotJournalBlocked as exc:
-                await state.report_position(snapshot, "exit_claim_blocked")
-                return {"status": "position_carried", "detail": str(exc)}
-            if result.endswith("_not_sent") or result.endswith("_rejected"):
-                await state.report_position(snapshot, f"exit_{result}")
-                return {"status": "position_carried", "detail": result}
-            continue
+            outcome = await _manage_exit(state, snapshot, position)
+            if outcome is None:
+                continue
+            return outcome
 
-        if entry_done:
-            return {"status": "round_complete"}
-        if (
-            snapshot.killed
-            or snapshot.daily_loss_limit_reached
-            or now.astimezone(KST).date() > ENDS
-            or not window.accepts_entry(now)
-        ):
-            return {"status": "new_order_blocked"}
-        try:
-            held = await broker.held_quantity(symbol)
-        except Exception as exc:  # noqa: BLE001 - unknown holdings refuse entry
-            return {"status": "holdings_unreadable", "error_type": type(exc).__name__}
-        if held != 0:
-            # The loss-sell guard reads the account-wide average; entering only
-            # from zero keeps that average equal to the pilot's entry price.
-            return {"status": "symbol_already_held"}
+        if state.own_signal is not None:
+            # This run's order left pending without this run seeing its
+            # outcome (another run recorded it). Its durable outcome decides;
+            # a run never starts a second round.
+            signal = state.own_signal
+            group = group_order_events(snapshot.events).get(signal, [])
+            terminal = next((e.kind for e in group if e.kind in _TERMINAL_KINDS), None)
+            side = group[0].payload["side"] if group else None
+            if terminal == "filled":
+                # A filled buy without a position was exited; a filled sell
+                # completed the round.
+                return {"status": "round_complete", "signal_id": signal}
+            if side == "buy":
+                return {"status": "entry_not_filled", "signal_id": signal}
+            return {
+                "status": "unresolved",
+                "detail": f"exit_{terminal}",
+                "signal_id": signal,
+            }
+        refused = await _evaluate_entry(state, snapshot, symbol, now)
+        if refused is not None:
+            return refused
+
+
+async def _foreign_pending(
+    state: _Round,
+    snapshot: PilotSnapshot,
+    symbol: str,
+    signal: str,
+    group: list[PilotEvent],
+    status: str,
+) -> dict[str, Any]:
+    """Hand another symbol's open order to its own run; nothing is sent."""
+    claim = group[0].payload
+    unresolved = status.startswith("unresolved")
+    handoff: dict[str, Any] = {
+        "blocking_signal_id": signal,
+        "blocking_symbol": claim["symbol"],
+        "blocking_side": claim["side"],
+        "blocking_status": status,
+        "recover_with": f"run-once --symbol {claim['symbol']} --confirm",
+    } | _claim_cancel_deadline(claim, state.clock())
+    position = snapshot.position_for(symbol)
+    if position is not None:
+        # The requested symbol only has an exit to manage; that exit waits for
+        # the other order, so it is reported as carried, not as a refused entry.
+        await state.report_position(position, "exit_blocked_by_pending_order")
+        return {
+            "status": "position_carried",
+            "detail": "exit_blocked_by_pending_order",
+            "signal_id": position.signal_id,
+        } | handoff
+    return await state.block_entry(
+        symbol,
+        "unresolved" if unresolved else "recovery_required",
+        "unresolved_order" if unresolved else "pending_order",
+        **handoff,
+    )
+
+
+def _claim_cancel_deadline(claim: dict[str, Any], now: datetime) -> dict[str, Any]:
+    """The order's own cancel deadline, from the window it was claimed in."""
+    try:
+        closes = datetime.fromisoformat(claim["window_closes"])
+    except (KeyError, TypeError, ValueError):
+        closes = None
+    if closes is None or closes.utcoffset() is None:
+        return {"cancel_deadline": None, "cancel_deadline_state": "unknown"}
+    margin = ENTRY_CANCEL_MARGIN if claim["side"] == "buy" else CANCEL_MARGIN
+    deadline = closes - margin
+    return {
+        "cancel_deadline": deadline.isoformat(),
+        "cancel_deadline_state": "elapsed" if now >= deadline else "pending",
+    }
+
+
+async def _manage_exit(
+    state: _Round, snapshot: PilotSnapshot, position: OpenPosition
+) -> dict[str, Any] | None:
+    """One step of the requested symbol's exit; None means poll again."""
+    broker, window = state.broker, state.window
+    if snapshot.killed or not window.accepts_new_order(state.clock()):
+        await state.report_position(position, "exit_window_closed_or_killed")
+        return {"status": "position_carried", "signal_id": position.signal_id}
+    book: DaytimeBook | None = None
+    ask = Decimal(0)
+    try:
+        book = await broker.book(position.symbol, position.exchange)
+        # The cap limits entry cost. An appreciated position must still be
+        # sellable above that entry cap; the sell guard remains the authority
+        # for whether the exit limit is safe.
+        _, ask = usable_book(book, enforce_price_cap=False)
+        ask = daytime_limit_price(ask)
+    except Exception as exc:  # noqa: BLE001 - an unusable exit book
+        logger.warning("P6 exit book unusable: %s", type(exc).__name__)
+        book = None
+    if book is None:
+        blocked: str | None = "exit_book_unusable"
+    else:
+        blocked = await _loss_sell_block(
+            broker, position.symbol, ask, book, position.entry_price
+        )
+    if blocked in _WAITABLE_EXIT_BLOCKS:
+        # Wait for a usable, permitted best ask until the exit cutoff, then
+        # report the carried share.
+        await state.sleep(POLL_SECONDS)
+        if window.accepts_new_order(state.clock()):
+            return None
+    if blocked is not None:
+        await state.report_position(position, blocked)
+        return {
+            "status": "position_carried",
+            "detail": blocked,
+            "signal_id": position.signal_id,
+        }
+    if book is None:  # unreachable: an unusable book always blocks
+        return {"status": "position_carried", "detail": "exit_book_unusable"}
+    try:
+        result = await state.place(
+            snapshot,
+            "sell",
+            position.symbol,
+            position.exchange,
+            ask,
+            book,
+            position=position,
+        )
+    except PilotJournalBlocked as exc:
+        await state.report_position(position, "exit_claim_blocked")
+        return {"status": "position_carried", "detail": str(exc)}
+    if result.endswith("_not_sent") or result.endswith("_rejected"):
+        await state.report_position(position, f"exit_{result}")
+        return {"status": "position_carried", "detail": result}
+    return None
+
+
+async def _evaluate_entry(
+    state: _Round, snapshot: PilotSnapshot, symbol: str, now: datetime
+) -> dict[str, Any] | None:
+    """Send the requested symbol's entry or record the cap that refused it.
+
+    Returns None after a buy was accepted (the round continues).
+    """
+    broker, window = state.broker, state.window
+    blocked = "new_order_blocked"
+    if snapshot.killed:
+        return await state.block_entry(symbol, blocked, "killed")
+    if snapshot.daily_loss_limit_reached:
+        return await state.block_entry(symbol, blocked, "daily_loss_limit")
+    if now.astimezone(KST).date() > ENDS:
+        return await state.block_entry(symbol, blocked, "pilot_period_ended")
+    if not window.accepts_entry(now):
+        return await state.block_entry(symbol, blocked, "entry_window_closed")
+    try:
+        held = await broker.held_quantity(symbol)
+    except Exception as exc:  # noqa: BLE001 - unknown holdings refuse entry
+        return await state.block_entry(
+            symbol,
+            "holdings_unreadable",
+            "holdings_unreadable",
+            error_type=type(exc).__name__,
+        )
+    if held != 0:
+        # The loss-sell guard reads the account-wide average; entering only
+        # from zero keeps that average equal to the pilot's entry price.
+        return await state.block_entry(
+            symbol, "symbol_already_held", "symbol_already_held"
+        )
+    try:
         exchange = await broker.exchange(symbol)
         book = await broker.book(symbol, exchange)
-        bid, _ = usable_book(book)
-        bid = daytime_limit_price(bid)
+    except Exception as exc:  # noqa: BLE001 - no quote means no entry
+        return await state.block_entry(
+            symbol,
+            "entry_book_unusable",
+            "book_unreadable",
+            error_type=type(exc).__name__,
+        )
+    problem = book_problem(book)
+    if problem is not None:
+        status = blocked if problem == "price_above_cap" else "entry_book_unusable"
+        return await state.block_entry(
+            symbol, status, problem, book=_book_payload(book)
+        )
+    bid = daytime_limit_price(book.bid)
+    try:
         usd = await broker.usd_orderable()
-        if usd is None or usd < bid:
-            return {"status": "insufficient_usd_orderable"}
-        try:
-            result = await state.place(snapshot, "buy", symbol, exchange, bid, book)
-        except PilotJournalBlocked as exc:
-            return {"status": "new_order_blocked", "detail": str(exc)}
-        if result != "buy_accepted":
-            return {"status": result}
-        entry_done = True
+    except Exception as exc:  # noqa: BLE001 - unreadable cash refuses entry
+        return await state.block_entry(
+            symbol,
+            "usd_orderable_unknown",
+            "usd_orderable_unreadable",
+            error_type=type(exc).__name__,
+        )
+    if usd is None:
+        return await state.block_entry(
+            symbol, "usd_orderable_unknown", "usd_orderable_unknown"
+        )
+    if usd < bid:
+        return await state.block_entry(
+            symbol,
+            "insufficient_usd_orderable",
+            "insufficient_usd",
+            usd_orderable=str(usd),
+            limit_price=str(bid),
+        )
+    try:
+        result = await state.place(snapshot, "buy", symbol, exchange, bid, book)
+    except PilotJournalBlocked as exc:
+        return await state.block_entry(symbol, blocked, exc.code)
+    if result == "buy_not_sent":
+        if state.refusal is not None:
+            return await state.block_entry(symbol, blocked, state.refusal)
+        return await state.block_entry(
+            symbol, "buy_not_sent", "send_refused_before_claim"
+        )
+    if result != "buy_accepted":
+        return {"status": result}
+    return None
 
 
 async def _loss_sell_block(

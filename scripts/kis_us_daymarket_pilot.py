@@ -22,7 +22,12 @@ from app.services.kis_us_daymarket_pilot.runner import (
 )
 from app.services.kis_us_daymarket_pilot.session import KST
 
-_FAILURE_PREFIXES = ("unresolved", "position_carried", "account_binding")
+_FAILURE_PREFIXES = (
+    "unresolved",
+    "position_carried",
+    "account_binding",
+    "recovery_required",
+)
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
