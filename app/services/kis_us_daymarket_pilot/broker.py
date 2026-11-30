@@ -326,9 +326,8 @@ class KisDaymarketBroker:
         def matching_row(rows: list[dict]) -> dict | None:
             matches_by_row: dict[tuple[tuple[str, str], ...], dict] = {}
             for row in rows:
-                if (
-                    _field(row, "odno").lstrip("0") == order_no.lstrip("0")
-                    and (not branch_no or _field(row, "ord_gno_brno") == branch_no)
+                if _field(row, "odno").lstrip("0") == order_no.lstrip("0") and (
+                    not branch_no or _field(row, "ord_gno_brno") == branch_no
                 ):
                     normalized = tuple(
                         sorted((str(key), str(value)) for key, value in row.items())
