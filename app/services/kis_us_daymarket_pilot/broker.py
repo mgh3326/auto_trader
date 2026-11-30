@@ -324,12 +324,16 @@ class KisDaymarketBroker:
         branch_no = (branch_no or "").strip()
 
         def matching_row(rows: list[dict]) -> dict | None:
-            matches = [
-                row
-                for row in rows
-                if _field(row, "odno").lstrip("0") == order_no.lstrip("0")
-                and (not branch_no or _field(row, "ord_gno_brno") == branch_no)
-            ]
+            matches_by_row: dict[tuple[tuple[str, str], ...], dict] = {}
+            for row in rows:
+                if _field(row, "odno").lstrip("0") == order_no.lstrip("0") and (
+                    not branch_no or _field(row, "ord_gno_brno") == branch_no
+                ):
+                    normalized = tuple(
+                        sorted((str(key), str(value)) for key, value in row.items())
+                    )
+                    matches_by_row.setdefault(normalized, row)
+            matches = list(matches_by_row.values())
             if len(matches) > 1:
                 raise RuntimeError("order number matches more than one history row")
             if not matches or not order_no.lstrip("0"):
