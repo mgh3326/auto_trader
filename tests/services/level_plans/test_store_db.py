@@ -7,7 +7,7 @@ version sequence starts at one.
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from uuid import uuid4
 
@@ -20,19 +20,20 @@ from app.services.level_plans.producer import MarketPlans
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
-NOW = datetime(2096, 1, 5, 0, 30, tzinfo=UTC)
-SESSION = date(2096, 1, 5)
-EXPIRY = datetime(2096, 1, 12, 14, 59, tzinfo=UTC)
+def _now() -> datetime:
+    """A fresh far-future instant so parallel suites never share a batch."""
+    minutes = int(uuid4().hex[:6], 16) % 500_000
+    return datetime(2095, 1, 1, tzinfo=UTC) + timedelta(minutes=minutes * 3, seconds=30)
 
 
 def _symbol() -> str:
     return "T" + uuid4().hex[:5].upper()
 
 
-def _plan(symbol: str) -> rules.Plan:
+def _plan(symbol: str, now: datetime) -> rules.Plan:
     bars = tuple(
         rules.Bar(
-            time=NOW - timedelta(days=40 - index),
+            time=now - timedelta(days=40 - index),
             open=Decimal("100") + Decimal(index) / Decimal("2"),
             high=Decimal("100.6") + Decimal(index) / Decimal("2"),
             low=Decimal("99.4") + Decimal(index) / Decimal("2"),
@@ -44,20 +45,22 @@ def _plan(symbol: str) -> rules.Plan:
         market="kr",
         symbol=symbol,
         bars=bars,
-        cutoff=NOW,
-        observed_at=NOW,
-        expires_at=EXPIRY,
+        cutoff=now,
+        observed_at=now,
+        expires_at=now + timedelta(days=7),
     )
     return rules.build_plan(request)
 
 
-def _batch(symbol: str, *, plan: rules.Plan | None = None) -> MarketPlans:
-    built = plan or _plan(symbol)
+def _batch(
+    symbol: str, *, now: datetime, plan: rules.Plan | None = None
+) -> MarketPlans:
+    built = plan or _plan(symbol, now)
     return MarketPlans(
         market="kr",
-        observed_at=NOW,
-        cutoff_at=NOW,
-        session_date=SESSION,
+        observed_at=now,
+        cutoff_at=now,
+        session_date=now.date(),
         rules_version="level-plan-v1",
         params={"top_n": 20},
         watchlist_state="absent",
@@ -71,8 +74,9 @@ async def test_two_batches_assign_versions_and_the_reader_serves_the_newest(
     db_session,
 ) -> None:
     symbol = _symbol()
-    first = await store.insert_batch(db_session, _batch(symbol))
-    second = await store.insert_batch(db_session, _batch(symbol))
+    now = _now()
+    first = await store.insert_batch(db_session, _batch(symbol, now=now))
+    second = await store.insert_batch(db_session, _batch(symbol, now=now))
     await db_session.commit()
 
     assert second > first
@@ -100,8 +104,9 @@ async def test_two_batches_assign_versions_and_the_reader_serves_the_newest(
 
 async def test_rows_are_served_with_exact_decimal_strings(db_session) -> None:
     symbol = _symbol()
-    plan = _plan(symbol)
-    await store.insert_batch(db_session, _batch(symbol, plan=plan))
+    now = _now()
+    plan = _plan(symbol, now)
+    await store.insert_batch(db_session, _batch(symbol, now=now, plan=plan))
     await db_session.commit()
 
     current = await service.read_current(db_session, "kr", symbol=symbol)
@@ -116,7 +121,7 @@ async def test_rows_are_served_with_exact_decimal_strings(db_session) -> None:
 
 async def test_updates_deletes_and_truncates_are_refused(db_session) -> None:
     symbol = _symbol()
-    batch_id = await store.insert_batch(db_session, _batch(symbol))
+    batch_id = await store.insert_batch(db_session, _batch(symbol, now=_now()))
     await db_session.commit()
     for statement in (
         "UPDATE public.level_plans SET state = 'watch' WHERE batch_id = :b",
@@ -132,7 +137,8 @@ async def test_updates_deletes_and_truncates_are_refused(db_session) -> None:
 
 async def test_a_reason_outside_the_vocabulary_is_rejected(db_session) -> None:
     symbol = _symbol()
-    plan = _plan(symbol)
+    now = _now()
+    plan = _plan(symbol, now)
     broken = replace(
         plan,
         state="watch",
@@ -148,14 +154,15 @@ async def test_a_reason_outside_the_vocabulary_is_rejected(db_session) -> None:
         valid_until=None,
     )
     with pytest.raises(IntegrityError):
-        await store.insert_batch(db_session, _batch(symbol, plan=broken))
+        await store.insert_batch(db_session, _batch(symbol, now=now, plan=broken))
     await db_session.rollback()
 
 
 async def test_an_active_row_without_prices_is_rejected(db_session) -> None:
     symbol = _symbol()
-    plan = _plan(symbol)
+    now = _now()
+    plan = _plan(symbol, now)
     broken = replace(plan, state="active", reason_code=None, buy_limit_price=None)
     with pytest.raises(IntegrityError):
-        await store.insert_batch(db_session, _batch(symbol, plan=broken))
+        await store.insert_batch(db_session, _batch(symbol, now=now, plan=broken))
     await db_session.rollback()
