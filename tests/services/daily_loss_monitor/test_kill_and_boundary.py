@@ -118,6 +118,8 @@ def test_migration_shape() -> None:
 
 
 def test_model_checks_match_migration() -> None:
+    from runpy import run_path
+
     from app.models.execution_mandates import ExecutionAccountControl
 
     m = _migration()
@@ -126,7 +128,12 @@ def test_model_checks_match_migration() -> None:
         for c in ExecutionAccountControl.__table__.constraints
         if hasattr(c, "sqltext")
     }
-    assert m.ACCOUNT_CHECK in checks.values()
+    path = Path(m.__file__).with_name("20261130_hk7456_kis_us_day_shadow.py")
+    current = run_path(str(path))
+    assert any(
+        f"CHECK ({checks['ck_execution_account_control_account']})" in statement
+        for statement in current["UPGRADE_DDL"]
+    )
     assert m.MODE_CHECK in checks.values()
 
 

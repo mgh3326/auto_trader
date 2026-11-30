@@ -68,6 +68,7 @@ class AuthMiddleware:
     RESEARCH_MINUTES_INGEST_PATH_PREFIX: ClassVar[str] = (
         "/trading/api/research-minutes/"
     )
+    STRATEGY_REGISTRY_READ_PATH: ClassVar[str] = "/trading/api/strategy-registry/config"
     TRADINGVIEW_ALERT_INGEST_PATH: ClassVar[str] = "/trading/api/tradingview/alerts"
     TRADINGVIEW_ALERT_MAX_BODY_BYTES: ClassVar[int] = 4096
     TELEGRAM_CALLBACK_PATH_PREFIX: ClassVar[str] = "/trading/api/telegram/"
@@ -368,6 +369,26 @@ class AuthMiddleware:
                 return JSONResponse(
                     status_code=401,
                     content={"detail": "Invalid Benzinga Pro ingest token"},
+                )
+            return None
+
+        if get_route_path(scope).rstrip("/") == self.STRATEGY_REGISTRY_READ_PATH:
+            if not settings.STRATEGY_REGISTRY_READ_ENABLED:
+                return JSONResponse(status_code=404, content={"detail": "Not Found"})
+            expected = settings.STRATEGY_REGISTRY_READ_TOKEN
+            if not expected.strip():
+                return JSONResponse(
+                    status_code=403,
+                    content={"detail": "Strategy registry token not configured"},
+                )
+            supplied = request.headers.get("X-Strategy-Registry-Token", "")
+            if not hmac.compare_digest(
+                supplied.encode("latin-1"),
+                expected.encode("utf-8"),
+            ):
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "Invalid strategy registry token"},
                 )
             return None
 

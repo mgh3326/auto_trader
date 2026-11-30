@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, cast
 
 import pandas as pd
@@ -807,6 +808,7 @@ class KISClient(BaseKISClient):
         stop_when_no_new_rows: bool = False,
         *,
         allow_partial_on_transient_exhausted: bool = False,
+        first_page_terminal_match: Callable[[list[dict]], dict | None] | None = None,
     ) -> list[dict[str, Any]]:
         return await self._overseas_orders.inquire_daily_order_overseas(
             start_date,
@@ -820,6 +822,7 @@ class KISClient(BaseKISClient):
             inter_page_delay=inter_page_delay,
             stop_when_no_new_rows=stop_when_no_new_rows,
             allow_partial_on_transient_exhausted=(allow_partial_on_transient_exhausted),
+            first_page_terminal_match=first_page_terminal_match,
         )
 
     async def modify_overseas_order(

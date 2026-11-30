@@ -4,14 +4,21 @@ import json
 
 import pytest
 
+from app.services.kis_us_daymarket_pilot.limits import SYMBOLS
 from scripts import kis_us_daymarket_pilot as cli
 
 
 def test_run_once_requires_a_locked_symbol():
     assert cli.parse_args(["run-once", "--symbol", "SPLG"]).confirm is False
     assert cli.parse_args(["run-once", "--symbol", "NVDA", "--confirm"]).confirm
+    assert cli.parse_args(["run-once", "--symbol", "AAPL"]).symbol == "AAPL"
     with pytest.raises(SystemExit):
-        cli.parse_args(["run-once", "--symbol", "AAPL"])
+        cli.parse_args(["run-once", "--symbol", "ZZZZ"])
+
+
+@pytest.mark.parametrize("symbol", SYMBOLS)
+def test_run_once_cli_accepts_every_locked_symbol(symbol):
+    assert cli.parse_args(["run-once", "--symbol", symbol]).symbol == symbol
 
 
 def test_no_flag_raises_a_limit():

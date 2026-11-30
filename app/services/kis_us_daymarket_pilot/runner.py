@@ -15,7 +15,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any, Literal
 
-from app.services.brokers.kis.overseas_daytime import DaytimeBook
+from app.services.brokers.kis.overseas_daytime import DaytimeBook, daytime_limit_price
 from app.services.kis_us_daymarket_pilot.broker import (
     KisDaymarketBroker,
     PilotBroker,
@@ -57,12 +57,14 @@ def _now() -> datetime:
     return datetime.now(KST)
 
 
-def usable_book(book: DaytimeBook) -> tuple[Decimal, Decimal]:
+def usable_book(
+    book: DaytimeBook, *, enforce_price_cap: bool = True
+) -> tuple[Decimal, Decimal]:
     """Return (bid, ask) of a sane top of book or raise ValueError."""
     if (
         not 0 < book.bid <= book.ask
         or min(book.bid_size, book.ask_size) < 1
-        or book.ask > PRICE_CAP_USD
+        or (enforce_price_cap and book.ask > PRICE_CAP_USD)
     ):
         raise ValueError("day-market book is crossed, empty, or above the price cap")
     return book.bid, book.ask
@@ -192,8 +194,11 @@ class _Round:
             state = await self.broker.order_state(
                 order_no=order_no,
                 symbol=order["symbol"],
-                exchange=order["exchange"],
+                branch_no=ack.payload.get("branch_no"),
                 claimed_at=claim.at,
+                side=order["side"],
+                quantity=order["quantity"],
+                price=Decimal(order["price"]),
             )
         except Exception as exc:  # noqa: BLE001 - unreadable evidence stays open
             logger.warning("P6 order evidence unreadable: %s", type(exc).__name__)
@@ -472,7 +477,11 @@ async def run_once(
             ask = Decimal(0)
             try:
                 book = await broker.book(position.symbol, position.exchange)
-                _, ask = usable_book(book)
+                # The cap limits entry cost. An appreciated position must still
+                # be sellable above that entry cap; the sell guard remains the
+                # authority for whether the exit limit is safe.
+                _, ask = usable_book(book, enforce_price_cap=False)
+                ask = daytime_limit_price(ask)
             except Exception as exc:  # noqa: BLE001 - an unusable exit book
                 logger.warning("P6 exit book unusable: %s", type(exc).__name__)
                 book = None
@@ -527,6 +536,7 @@ async def run_once(
         exchange = await broker.exchange(symbol)
         book = await broker.book(symbol, exchange)
         bid, _ = usable_book(book)
+        bid = daytime_limit_price(bid)
         usd = await broker.usd_orderable()
         if usd is None or usd < bid:
             return {"status": "insufficient_usd_orderable"}

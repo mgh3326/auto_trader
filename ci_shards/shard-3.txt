@@ -225,6 +225,7 @@ tests/services/brokers/kis/test_circuit_breaker.py
 tests/services/brokers/kis/test_live_order_expiry_krx_after.py
 tests/services/brokers/kis/test_live_p2_adapter.py
 tests/services/brokers/kis/test_live_p2_costs.py
+tests/services/brokers/kis/test_live_p2_dispatch.py
 tests/services/brokers/kis/test_live_p2_evidence.py
 tests/services/brokers/kis/test_live_p2_journal.py
 tests/services/brokers/kis/test_live_p2_recovery.py
@@ -253,6 +254,8 @@ tests/services/execution_intent_gateway/test_intent_exposure.py
 tests/services/execution_intent_gateway/test_intent_fills.py
 tests/services/execution_intent_gateway/test_intent_fills_db.py
 tests/services/execution_intent_gateway/test_kis_mock_forwarder.py
+tests/services/execution_intent_gateway/test_kis_us_day_shadow.py
+tests/services/execution_intent_gateway/test_kis_us_day_shadow_db.py
 tests/services/execution_ledger/test_fill_intent_alert.py
 tests/services/execution_ledger/test_kis_lots.py
 tests/services/execution_ledger/test_kis_lots_sell_evidence.py

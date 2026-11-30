@@ -158,6 +158,7 @@ tests/scripts/test_pi_shiftgate_deploy.py
 tests/scripts/test_pi_shiftgate_image_prune.py
 tests/scripts/test_pi_trend_pair_swap.py
 tests/scripts/test_post_watch_triage_reply.py
+tests/scripts/test_retro_candidates_day.py
 tests/scripts/test_rob837_reconcile_upbit_proposal.py
 tests/scripts/test_upbit_krw_shadow_runbook.py
 tests/services/account_value/test_cli.py
@@ -375,6 +376,7 @@ tests/services/test_analyst_consensus_snapshot_builder.py
 tests/services/test_autonomous_order_alerts.py
 tests/services/test_decision_history.py
 tests/services/test_kis_mock_preopen_approval_bridge.py
+tests/services/test_kis_p2_active.py
 tests/services/test_kis_us_inference_expiry.py
 tests/services/test_kis_us_inference_expiry_db.py
 tests/services/test_kr_preopen_news_brief_service.py
@@ -402,6 +404,7 @@ tests/services/test_research_run_service_safety.py
 tests/services/test_research_run_service_unit.py
 tests/services/test_session_context_market_wide_scope.py
 tests/services/test_session_context_service.py
+tests/services/test_strategy_registry.py
 tests/services/test_symbol_news_relevance_hints.py
 tests/services/test_trade_journal_aggregates.py
 tests/services/test_trade_journal_aggregates_load.py

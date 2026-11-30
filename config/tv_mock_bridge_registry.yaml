@@ -1,0 +1,8 @@
+# hk 7442 TradingView alert -> mock order bridge registry.
+# Operator-PR-edited only; no runtime writer. An alert whose
+# (strategy, strategy_version) or TradingView symbol is absent here stays
+# record-only. Sizes and max_orders may not exceed the locked ceilings in
+# app/services/tv_mock_bridge.py (LOCKED_LIMITS).
+version: 1
+# Futures routes must name the expected demo credential fingerprint.
+strategies: []

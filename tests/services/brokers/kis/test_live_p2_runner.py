@@ -10,6 +10,59 @@ from app.services.kis_live_p2_journal import PilotJournal
 from tests.services.brokers.kis.test_live_p2_journal import FakeDatabase
 
 _NOW = datetime(2026, 12, 1, 8, 1, 1, tzinfo=KST)
+_EXPECTED_SYMBOLS = (
+    "005930",
+    "000270",
+    "000660",
+    "005380",
+    "012450",
+    "035420",
+    "042700",
+    "068270",
+    "105560",
+    "373220",
+)
+
+
+def test_p2_schedule_uses_decision_symbols_and_price_cap():
+    assert runner.SYMBOLS == _EXPECTED_SYMBOLS
+    assert runner.PRICE_CAP == 1_500_000
+
+
+def test_book_price_accepts_prices_through_cap_and_rejects_above_it():
+    at_cap = {
+        "bid": "1499900",
+        "ask": "1500000",
+        "bid_size": "1",
+        "ask_size": "1",
+        "provider_time": "080101",
+        "provider_date": "20261201",
+    }
+    over_cap = {**at_cap, "ask": "1500001"}
+
+    assert runner._book_price(at_cap, _NOW, "ask") == 1_500_000
+    with pytest.raises(ValueError, match="price cap"):
+        runner._book_price(over_cap, _NOW, "ask")
+
+
+@pytest.mark.asyncio
+async def test_new_symbol_still_requires_runtime_nxt_eligibility(monkeypatch):
+    symbol = "373220"
+    monkeypatch.setenv(GATE, "true")
+    monkeypatch.setattr(runner.broker, "configured_account_reference", lambda: "a" * 64)
+    monkeypatch.setattr(
+        runner.broker, "active_session", AsyncMock(return_value="nxt_premarket")
+    )
+    eligibility = AsyncMock(return_value=False)
+    monkeypatch.setattr(runner.broker, "nxt_eligible", eligibility)
+    journal = PilotJournal(session_factory=FakeDatabase().session)
+
+    result = await runner.run_once(
+        journal, session="nxt_pre", symbol=symbol, confirm=True, clock=lambda: _NOW
+    )
+
+    assert result["status"] == "nxt_ineligible"
+    eligibility.assert_awaited_once_with(symbol, _NOW)
 
 
 @pytest.mark.asyncio
@@ -36,8 +89,8 @@ async def test_confirmed_round_trip_journals_only_broker_evidenced_fills(monkeyp
         "nxt_book",
         AsyncMock(
             return_value={
-                "bid": "70000",
-                "ask": "70100",
+                "bid": "1499900",
+                "ask": "1500000",
                 "bid_size": "2",
                 "ask_size": "1",
                 "provider_time": "080101",
@@ -85,7 +138,7 @@ async def test_confirmed_round_trip_journals_only_broker_evidenced_fills(monkeyp
     monkeypatch.setattr(runner.broker, "submit", fake_submit)
     monkeypatch.setattr(runner.broker, "daily_orders", AsyncMock(return_value=rows))
     result = await runner.run_once(
-        journal, session="nxt_pre", symbol="005930", confirm=True, clock=lambda: _NOW
+        journal, session="nxt_pre", symbol="000270", confirm=True, clock=lambda: _NOW
     )
     assert result["status"] == "filled"
     state = await journal.snapshot(_NOW)
@@ -93,6 +146,8 @@ async def test_confirmed_round_trip_journals_only_broker_evidenced_fills(monkeyp
     assert state.pending == ()
     filled = [event.payload for event in state.events if event.kind == "filled"]
     assert [event["side"] for event in filled] == ["buy", "sell"]
+    claims = [event.payload for event in state.events if event.kind == "claim"]
+    assert [event["price"] for event in claims] == [1_500_000, 1_499_900]
     assert all(event["fill_time"] == "[unverified]" for event in filled)
     assert all(event["cost_basis"] == "reserved_upper_bound" for event in filled)
 

@@ -9,6 +9,7 @@ from typing import Any, Literal
 
 from app.services import kis_live_p2_adapter as broker
 from app.services import kis_live_p2_toss_adapter as toss_broker
+from app.services import kis_p2_active
 from app.services.kis_live_p2_dispatch import GATE
 from app.services.kis_live_p2_evidence import KST, Session, session_deadlines
 from app.services.kis_live_p2_journal import (
@@ -19,13 +20,25 @@ from app.services.kis_live_p2_journal import (
     claim_broker,
     group_order_events,
 )
+from app.services.kis_live_p2_limits import P2_PRICE_CAP
 from app.services.kis_live_p2_recovery import recover_leg
 from app.services.kis_live_p2_toss_recovery import recover_toss_leg
 
 Broker = Literal["kis", "toss"]
 
-SYMBOLS = ("005930", "000270")
-PRICE_CAP = 300_000
+SYMBOLS = (
+    "005930",
+    "000270",
+    "000660",
+    "005380",
+    "012450",
+    "035420",
+    "042700",
+    "068270",
+    "105560",
+    "373220",
+)
+PRICE_CAP = P2_PRICE_CAP
 ENDS = date(2026, 12, 31)
 _POLL_SECONDS = 10
 _MAX_BOOK_AGE = timedelta(seconds=5)
@@ -173,13 +186,18 @@ async def run_once(
         raise PermissionError("P2 live gate must be exactly true")
     if broker_name == "toss" and os.environ.get(toss_broker.TOSS_GATE) != "true":
         raise PermissionError("P2 Toss gate must be exactly true")
-    if (len(SYMBOLS), PRICE_CAP, ENDS) != (2, 300_000, date(2026, 12, 31)):
+    if (len(SYMBOLS), PRICE_CAP, ENDS) != (10, P2_PRICE_CAP, date(2026, 12, 31)):
         raise RuntimeError("unexpected P2 locked limits")
 
     adapter = toss_broker if broker_name == "toss" else broker
     account_ref = adapter.configured_account_reference()
     expected_session = "nxt_premarket" if session == "nxt_pre" else "nxt_after"
     while True:
+        # hk 7436: collectors sharing the KIS app key pace themselves while
+        # this flag is fresh (TTL refreshed each iteration). KIS-only —
+        # a Toss window does not consume the KIS rate budget.
+        if broker_name == "kis":
+            await kis_p2_active.mark_pilot_active()
         snapshot = await journal.snapshot(clock())
         if any(
             event.kind == "claim"

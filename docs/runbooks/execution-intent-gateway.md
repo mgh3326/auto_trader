@@ -199,3 +199,28 @@ A reverted build keeps one data effect. An amend that already ran re-pointed its
 - **A cancel after a partial fill sends the ledger's order quantity.** The capability checks the remainder, but the existing cancel path sends the full quantity to KIS. The first mock run should check how KIS answers this.
 - **A refused or contended follow-up strands the order in the journal.** If the mint is refused, or another writer holds the KIS mock lease, the child ends `uncertain` with zero broker calls. E1 cannot tell that apart from a send that may have happened, so later cancels of that order answer `target_superseded`. Clear the order at the broker. `result.reason_code` or `result.error_class` on the child says which case it was.
 - **The kill state is read once, at reservation.** A send can still cross a newly engaged kill in the time between the journal commit and the wire (design doc, "Expiry and kill at the wire").
+
+## KIS US day-market shadow account (hk 7456)
+
+The `kis_live_us_day` account accepts v4 shadow intents for the `kis_us_day`
+venue. A trusted Python issuer registers a `KisUsDayMandate` and then an
+`ExecutionIntentV4` through `KisUsDayShadowPath.store_mandate` and
+`store_intent`. Both must bind to the same KIS US sleeve in state `shadow`.
+A mandate sets allowed symbols, total simulated USD-cent budget, a price band
+in basis points and an expiry. Each intent binds one symbol, side, USD-cent
+limit and its own quantity and notional caps.
+
+Submit through `POST /execution-intents/children` with `action="submit"`,
+`intent_id`, `idempotency_key`, integer `quantity` and integer
+`limit_price_usd_cents`. The usual route, token, gateway and confirmation
+gates apply. The P6 calendar determines the valid shadow window.
+Read the result through
+`GET /execution-intents/shadow/kis-us-day/children/{idempotency_key}`.
+A successful result has `status="shadowed"` and `sent=false`. Each simulated
+submit consumes the intent and mandate caps for their lifetime. Replaying the
+same key returns the stored result.
+
+The account control row starts at `GLOBAL_FREEZE`. Changing it or setting an
+environment variable cannot arm the account. Live promotion requires a
+separate decision covering the P6 caps, USD-to-KRW budget authority, cancellation
+ownership before market close, and expiry.
