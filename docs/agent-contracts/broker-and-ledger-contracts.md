@@ -1708,8 +1708,9 @@ runner·저널·CLI는 위 KIS 절과 공유한다.
 스케줄 연결은 없고 `deploy/dagu/at-kis-us-daymarket-pilot/`는 미등록 미리보기 사본이다.
 
 - **잠금 상수** (`app/services/kis_us_daymarket_pilot/limits.py`, CLI·env로 바꿀 수 없음):
-  NVDA·SPLG·QQQ·SMH·AMD·AAPL·MSFT·TSLA·META·AVGO, 주문당 1주 지정가, 주당 1,000 USD 이하(운영자 결정 `decision/2026-11-30/at-p6-symbols-and-cap`; 기존 300 USD에서 확대), KST 일 10주문, 수수료 포함 일 실현손실
+  NVDA·SPLG·QQQ·SMH·AMD·AAPL·MSFT·TSLA·META·AVGO, 매수 주문당 1주 지정가, 주당 1,000 USD 이하(운영자 결정 `decision/2026-11-30/at-p6-symbols-and-cap`; 기존 300 USD에서 확대), KST 일 10주문, 수수료 포함 일 실현손실
   100 USD, 2026-12-31 종료. `assert_limits_locked`가 네트워크·DB 전에 독립 리터럴과 대조한다.
+  매도 청산은 매수 상한에 막히지 않으며 주문당 1주와 기존 손실매도 가드를 그대로 적용한다.
   매수 claim은 청산 슬롯이 남아 있고 두 다리 예약 비용을 더해도 손실 한도에 닿지 않을 때만
   허용한다. 비용은 다리당 0.25 %, 매도 규제 수수료 0.01 %(최소 0.02 USD), 1틱 0.01 USD를
   센트 단위 올림으로 예약하고 브로커가 보고한 수수료와 큰 값을 쓴다.

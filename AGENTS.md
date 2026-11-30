@@ -204,10 +204,11 @@ staleness 비교가 영원히 거짓이라 복구 스캔에서 보이지 않는�
    hk 7422의 운영자 결정(`decision/2026-11-30/at-p6-us-daymarket`)은 수동 KIS US 주간거래
    P6 러너(`scripts/kis_us_daymarket_pilot.py`)만 2026-12-31 KST까지 허용한다.
    `KIS_US_DAYMARKET_PILOT_ENABLED`의 정확한 `"true"`와 실행별 `--confirm`이 필요하다.
-   운영자 결정 `decision/2026-11-30/at-p6-symbols-and-cap`에 따라 NVDA·SPLG·QQQ·SMH·AMD·AAPL·MSFT·TSLA·META·AVGO 지정가 1주(주당 1,000 USD 이하; 기존 300 USD에서 확대), KST 일 10주문, 수수료 포함 일 실현손실 100 USD를
+   운영자 결정 `decision/2026-11-30/at-p6-symbols-and-cap`에 따라 NVDA·SPLG·QQQ·SMH·AMD·AAPL·MSFT·TSLA·META·AVGO 매수 지정가 1주(주당 1,000 USD 이하; 기존 300 USD에서 확대), KST 일 10주문, 수수료 포함 일 실현손실 100 USD를
    잠금 상수로 둔다. Toss dayMarket 창과 KST 10:00–17:30의 교집합 안에서만 주문하고 미체결은
    창 종료 전 취소한다. 송신 전 append-only claim을 커밋하며 결과 불명 주문은 재송신하지 않는다.
-   기존 손실매도 가드·live 원장 writer·KIS live 호스트는 바뀌지 않는다.
+   매도 청산은 진입 가격 상한보다 높은 지정가도 허용하되 기존 손실매도 가드를 그대로 통과한다.
+   기존 live 원장 writer·KIS live 호스트는 바뀌지 않는다.
 5. **레저 쓰기는 서비스 레이어 경유만**: `alpaca_paper_order_ledger`,
    `binance_demo_order_ledger`, `kis_live_order_ledger`, `live_order_ledger`,
    `toss_live_order_ledger` 등 주문 레저에 직접 SQL INSERT/UPDATE/DELETE 금지.

@@ -4,8 +4,8 @@ import json
 
 import pytest
 
-from scripts import kis_us_daymarket_pilot as cli
 from app.services.kis_us_daymarket_pilot.limits import SYMBOLS
+from scripts import kis_us_daymarket_pilot as cli
 
 
 def test_run_once_requires_a_locked_symbol():

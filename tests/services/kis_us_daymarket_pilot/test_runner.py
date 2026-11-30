@@ -76,7 +76,7 @@ async def test_confirm_without_exact_gate_is_refused(monkeypatch):
 async def test_symbol_outside_the_locked_set_is_refused(gate_on):
     journal, _ = memory_journal()
     with pytest.raises(ValueError):
-        await _run(journal, FakeBroker(), Clock(START), symbol="AAPL")
+        await _run(journal, FakeBroker(), Clock(START), symbol="ZZZZ")
 
 
 @pytest.mark.asyncio
@@ -211,7 +211,7 @@ async def test_no_window_means_no_order(gate_on):
 @pytest.mark.asyncio
 async def test_book_above_price_cap_is_refused(gate_on):
     journal, storage = memory_journal()
-    broker = FakeBroker(books=[book(bid="300.50", ask="300.60", last="300.55")])
+    broker = FakeBroker(books=[book(bid="1000.00", ask="1000.01", last="1000.00")])
     with pytest.raises(ValueError, match="price cap"):
         await _run(journal, broker, Clock(START))
     assert broker.sent == [] and storage.rows == []
@@ -309,12 +309,37 @@ async def test_exit_is_never_sent_below_the_pilot_entry(gate_on):
 
 
 @pytest.mark.asyncio
-async def test_unusable_exit_book_reports_the_carried_share(gate_on):
-    """Finding 5: an exit quote above the cap is reported, not raised."""
+async def test_exit_above_entry_cap_can_close_the_position(gate_on):
+    """Entry cap must not prevent an appreciated share from being sold."""
     journal, storage = memory_journal()
     clock = Clock(WINDOW.entry_cutoff - timedelta(minutes=1))
     broker = FakeBroker(
-        books=[book(), book(bid="301.00", ask="301.10", last="301.05")],
+        books=[
+            book(bid="990.00", ask="990.10", last="990.05"),
+            book(bid="1000.00", ask="1000.10", last="1000.05"),
+        ],
+        states={
+            "0000000001": [filled_state("990.00")],
+            "0000000002": [filled_state("1000.10", side="sell")],
+        },
+        average=Decimal("990.00"),
+    )
+    result = await _run(journal, broker, clock)
+    assert result["status"] == "round_complete"
+    assert [(order["side"], order["price"]) for order in broker.sent] == [
+        ("buy", Decimal("990.00")),
+        ("sell", Decimal("1000.10")),
+    ]
+    assert (await journal.snapshot(clock())).open_position is None
+    assert all(event.kind != "position_report" for event in storage.rows)
+
+
+@pytest.mark.asyncio
+async def test_invalid_exit_book_reports_the_carried_share(gate_on):
+    journal, storage = memory_journal()
+    clock = Clock(WINDOW.entry_cutoff - timedelta(minutes=1))
+    broker = FakeBroker(
+        books=[book(), book(bid="181.10", ask="181.00", last="181.05")],
         states={"0000000001": [filled_state("181.15")]},
     )
     result = await _run(journal, broker, clock)
