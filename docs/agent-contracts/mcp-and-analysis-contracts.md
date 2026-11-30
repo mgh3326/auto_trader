@@ -483,6 +483,8 @@ DB 접근 전에 순서대로 비활성 404, `RETRO_API_READ_TOKEN` 미설정 40
 세션 쿠키나 다른 머신 토큰은 대체하지 못한다. 각 라우트는 대응 reader 하나만 호출하며
 스케줄러·MCP 연결은 없다.
 
+**retro/v1 `get_bars` fillwire 우선 읽기 (hk 7491)**: `FILLWIRE_CHART_API_ENABLED`가 정확히 `"true"`일 때만 `read_get_bars`가 같은 시장·구간을 fillwire 차트 API에 먼저 묻는다(`daily_bars.supports`를 통과한 timeframe만). 응답이 있으면 그 봉으로 DB를 읽지 않는다. 오류·시간 초과면 DB를 그대로 읽고 `unknowns`에 `chart`/`unavailable`을 남긴다. retro/v1의 닫힌 unknown 어휘에는 `not_collected`가 없어 저장 봉이 없는 구간은 기존 `missing_data`로 표시한다. 어휘를 넓히는 것은 계약 변경이라 소비자 핀 절차를 따른다. 게이트가 꺼져 있으면 출력은 바이트 동일하다.
+
 ### retro/v1 소비자 핀과 검증 게이트 (hk 3819)
 
 `retro/v1` 공급자 변경은 고정된 외부 소비자(`github.com/mgh3326/factortrail` 커밋 `03c3815`)의 실제 Go 클라이언트 검증 게이트를 통과해야 한다.
