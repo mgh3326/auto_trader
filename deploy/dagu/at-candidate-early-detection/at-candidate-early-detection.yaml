@@ -1,0 +1,22 @@
+# Unregistered manual copy. Detect and label preview by default.
+description: "Preview, append, or report candidate first detections"
+max_active_runs: 1
+params:
+  - ACTION: detect
+  - MARKET: kr
+  - DAY: ""
+  - APPLY: ""
+steps:
+  - name: candidate-early-detection
+    run: |
+      case "$ACTION" in
+        detect) set -- detect --market "$MARKET";;
+        label|report) set -- "$ACTION" --market "$MARKET" --day "$DAY";;
+        *) exit 2;;
+      esac
+      case "$APPLY" in
+        "") ;;
+        --apply) set -- "$@" --apply;;
+        *) exit 2;;
+      esac
+      exec python -m scripts.candidate_early_detection "$@"

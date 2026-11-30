@@ -25,8 +25,36 @@ async def _run(args: argparse.Namespace) -> dict:
         if args.action == "build":
             cutoff = args.cutoff or datetime.now(UTC)
             universe, coverage = await load_candidates(db, args.market, cutoff)
+            policy = load_policy(args.config)
+            from app.services.candidate_scoring.early_rules import (
+                INTRADAY_FACTORS,
+                PAIR_MINUTES,
+            )
+
+            if any(
+                INTRADAY_FACTORS.intersection(rules)
+                for rules in policy.factors.values()
+            ):
+                from app.services.candidate_scoring.early_detection import (
+                    with_intraday_features,
+                )
+                from app.services.candidate_scoring.early_store import (
+                    session_bounds,
+                    session_date,
+                )
+
+                bounds = session_bounds(args.market, session_date(args.market, cutoff))
+                if bounds is not None and bounds[0] <= cutoff < bounds[1]:
+                    universe, _ = await with_intraday_features(
+                        db,
+                        args.market,
+                        cutoff,
+                        *bounds,
+                        universe,
+                        PAIR_MINUTES,
+                    )
             run_id = await append_run(
-                db, args.market, cutoff, universe, load_policy(args.config), coverage
+                db, args.market, cutoff, universe, policy, coverage
             )
             await db.commit()
             return {

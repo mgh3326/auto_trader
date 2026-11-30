@@ -113,6 +113,8 @@ def build_payload(
             "earnings_distance",
         },
     }[market]
+    if market != "kr":
+        inapplicable.add("common_preferred_comovement")
     return {
         "policy_version": policy.version,
         "cost_bps": str(policy.cost_bps[market]),
