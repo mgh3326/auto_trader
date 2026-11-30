@@ -108,7 +108,7 @@ def test_preview_preserves_missing_basis_and_uses_receipt_and_bar_clocks():
     assert "input_missing" in candidate[2]
     assert "+10.00%" in candidate[3]
     assert "post-hoc publication" in candidate[4]
-    assert "yes" in candidate[5]
+    assert candidate[5].startswith("no for recorded receipts")
     assert candidate[6].startswith("data_not_collected_or_late")
     assert "close pair unavailable" in missed[3]
     assert "capture" in missed[4]
@@ -287,3 +287,85 @@ def test_minute_query_keeps_krx_auction_and_excludes_other_boundary_bars():
     ]
     assert rows[-1]["auction"] == 1
     assert rows[-1]["bar_start"] == "15:30"
+
+
+def test_frozen_disclosure_can_retain_receipt_from_before_symbol_link():
+    body = {
+        "bundle_closed_at": at(7, 40).isoformat(),
+        "previous_session_date": "2026-11-27",
+        "rows": [
+            {
+                "symbol": "000001",
+                "market": "kr",
+                "row_kind": "candidate",
+                "ranking_inputs": {
+                    "disclosures": {
+                        "items": [
+                            {
+                                "revision_id": "42:frozen",
+                                "source_name": "market_events:dart",
+                                "first_observed_at": at(7, 30).isoformat(),
+                            }
+                        ]
+                    }
+                },
+            }
+        ],
+    }
+    event = {
+        "symbol": "000001",
+        "kind": "disclosure",
+        "source_name": "market_events:dart",
+        "receipt": at(7, 30),
+        "available_at": None,
+        "ref": 42,
+    }
+    (row,) = assemble(body, [], [], [], [event], at(15, 30), 1)
+    assert "07:30:00" in row[4]
+    assert row[5].startswith("unknown")
+
+
+def test_post_hoc_label_names_upswing_even_when_reported_returns_are_down():
+    body = {
+        "bundle_closed_at": at(7, 40).isoformat(),
+        "previous_session_date": "2026-11-27",
+        "rows": [],
+    }
+    daily = [
+        {"symbol": "000001", "time": at(0, day=27), "close": Decimal(100)},
+        {"symbol": "000001", "time": at(0), "close": Decimal(90)},
+    ]
+    minutes = [
+        {
+            "symbol": "000001",
+            "bar_start": at(9),
+            "auction": False,
+            "open": Decimal(100),
+            "high": Decimal(110),
+            "low": Decimal(100),
+            "close": Decimal(110),
+        },
+        {
+            "symbol": "000001",
+            "bar_start": at(11),
+            "auction": False,
+            "open": Decimal(99),
+            "high": Decimal(99),
+            "low": Decimal(90),
+            "close": Decimal(90),
+        },
+    ]
+    news = {
+        "symbol": "000001",
+        "kind": "news",
+        "receipt": at(10),
+        "available_at": at(10),
+        "published_at": at(9, 30),
+        "published_precision": "minute",
+        "ref": 1,
+    }
+    (row,) = assemble(
+        body, [mover("000001", "up", "10", 1)], daily, minutes, [news], at(15, 30), 1
+    )
+    assert "-10.00%" in row[3]
+    assert "post-hoc publication relative to upswing observed by 09:01 KST" in row[4]

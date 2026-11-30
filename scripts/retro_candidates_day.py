@@ -93,8 +93,7 @@ SELECT b.symbol, b.time_utc AS bar_start, b.time_utc = :close AS auction,
 """
 TRIGGERS = """
 SELECT symbol, 'disclosure' AS kind, first_received_at AS receipt,
-       published_at, published_precision, id AS ref, NULL::timestamptz AS available_at,
-       'market_events:' || source AS source_name
+       published_at, published_precision, id AS ref, NULL::timestamptz AS available_at
   FROM public.market_events
  WHERE market = 'kr' AND category = 'disclosure' AND source IN ('dart', 'naver_disclosure')
    AND symbol = ANY(:symbols) AND event_date BETWEEN :prior_day AND :day
@@ -102,8 +101,7 @@ SELECT symbol, 'disclosure' AS kind, first_received_at AS receipt,
 UNION ALL
 SELECT s.symbol, 'news', n.first_received_at, n.published_at, n.published_precision, n.id,
        CASE WHEN n.first_received_at IS NOT NULL AND n.revised_at IS NULL
-            THEN GREATEST(n.first_received_at, s.first_seen_at AT TIME ZONE 'UTC') END,
-       'news_articles'
+            THEN GREATEST(n.first_received_at, s.first_seen_at AT TIME ZONE 'UTC') END
   FROM public.news_articles n
   JOIN public.symbol_news_relevance s ON s.article_id = n.id
  WHERE s.market = 'kr' AND s.symbol = ANY(:symbols)
@@ -140,19 +138,6 @@ def select_misses(movers, candidates, count):
         for symbol in sorted(best, key=best.__getitem__)[:count]:
             result.setdefault(symbol, []).append(side)
     return result
-
-
-def disclosure_in_bundle(candidate, event, cutoff):
-    """A frozen row binds the source item ID to this symbol by the cutoff."""
-    inputs = (candidate or {}).get("ranking_inputs", {})
-    disclosures = inputs.get("disclosures", {}).get("items", ())
-    return any(
-        item["source_name"] == event["source_name"]
-        and item["revision_id"].partition(":")[0] == str(event["ref"])
-        and isinstance(item["first_observed_at"], str)
-        and datetime.fromisoformat(item["first_observed_at"]) <= cutoff
-        for item in disclosures
-    )
 
 
 def assemble(body, movers, daily, minutes, events, close, top, plans=()):
@@ -228,13 +213,21 @@ def assemble(body, movers, daily, minutes, events, close, top, plans=()):
             )
             if kind == "mover":
                 label += f" (capture {first['capture'].astimezone(KST).isoformat()})"
+            if kind == "disclosure":
+                # DART symbol backfill preserves the original receipt clock.
+                label += " (symbol linkage at cutoff unproven)"
             if kind == "news":
                 published = first["published_at"]
                 precise = first["published_precision"] in {"minute", "second"}
+                post_hoc = None
                 if first_move and precise and published and published >= first_move:
-                    label += " (post-hoc publication)"
+                    post_hoc = "publication"
                 elif first_move and first["receipt"] >= first_move:
-                    label += " (post-hoc receipt)"
+                    post_hoc = "receipt"
+                if post_hoc:
+                    swing = "upswing" if direction == "up" else "downswing"
+                    observed = first_move.astimezone(KST).strftime("%H:%M")
+                    label += f" (post-hoc {post_hoc} relative to {swing} observed by {observed} KST)"
                 else:
                     label += " (move ordering or causal link unproven)"
             triggers.append(label)
@@ -243,11 +236,7 @@ def assemble(body, movers, daily, minutes, events, close, top, plans=()):
             for row in events_by_symbol[symbol]
             if row["kind"] != "disclosure" and row["available_at"] is not None
         ]
-        at_cutoff = any(receipt <= cutoff for receipt in receipts) or any(
-            event["kind"] == "disclosure"
-            and disclosure_in_bundle(candidate, event, cutoff)
-            for event in events_by_symbol[symbol]
-        )
+        at_cutoff = any(receipt <= cutoff for receipt in receipts)
         if candidate is None:
             stage = "not_in_candidates"
             basis = "outside stored candidate set"
