@@ -356,7 +356,8 @@ def _input_record(
         if daily_bound is None
         else {
             "version_seq": daily_bound.version_seq,
-            "action": daily_bound.action,
+            "actionable": daily_bound.actionable,
+            "actions": list(daily_bound.actions),
             "max_buy_price": dec(daily_bound.max_buy_price),
             "min_sell_price": dec(daily_bound.min_sell_price),
             "valid_until": at(daily_bound.valid_until),

@@ -8,7 +8,7 @@ from decimal import Decimal
 import pytest
 
 from app.services.level_plans import producer, readers
-from app.services.level_plans.rules import Bar, WatchlistBound
+from app.services.level_plans.rules import Bar, DailyPlanBound, WatchlistBound
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
@@ -378,6 +378,33 @@ async def test_candidates_cap_includes_watchlist_symbols_first(
     await producer.build_market(None, "kr", top_n=3, now=NOW)
     assert captured["limit"] == 3
     assert captured["watchlist"] is not None
+
+
+async def test_a_nonempty_daily_plan_bound_is_serialized_not_dropped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bound = DailyPlanBound(
+        version_seq=7,
+        actionable=False,
+        max_buy_price=None,
+        min_sell_price=None,
+        valid_until=None,
+        actions=("trim",),
+    )
+
+    async def daily_plan_bounds(db, session_date, symbols):
+        return {"005930": bound} if "005930" in symbols else {}
+
+    _patch(monkeypatch, daily_plan_bounds=daily_plan_bounds)
+    batch = await producer.build_market(None, "kr", top_n=20, now=NOW)
+
+    plan = batch.plans[0]
+    assert plan.state == "watch"
+    assert plan.reason_code == "daily_plan_row_not_actionable"
+    record = batch.inputs["005930"]["daily_plan"]
+    assert record["actionable"] is False
+    assert record["actions"] == ["trim"]
+    assert record["version_seq"] == 7
 
 
 async def test_input_digest_is_canonical() -> None:
