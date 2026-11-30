@@ -13,7 +13,12 @@ from sqlalchemy.exc import DBAPIError
 
 from app.services.candidate_scoring.policy import load_policy
 from app.services.candidate_scoring.ranking import Candidate, Observation
-from app.services.candidate_scoring.runs import append_run, read_run, top_candidates
+from app.services.candidate_scoring.runs import (
+    append_run,
+    read_run,
+    read_run_page,
+    top_candidates,
+)
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -77,6 +82,12 @@ async def test_run_round_trip_and_append_only(db_session):
                 await conn.run_sync(_migrate, "downgrade")
         assert (await read_run(db_session, "us")) == run
         assert (await read_run(db_session, "kr", run_id)) is None
+        assert (await read_run(db_session, None, run_id)) == run
+        page = await read_run_page(db_session, "us", limit=1, offset=0)
+        (summary,) = page["runs"]
+        assert summary["run_id"] == run_id
+        assert summary["board_counts"] == {"buy": 2, "sell": 2}
+        assert page["next_offset"] is None
         top = top_candidates(run, 1)
         assert top["buy"][0]["symbol"] == "B"
         assert top["sell"][0]["symbol"] == "A"

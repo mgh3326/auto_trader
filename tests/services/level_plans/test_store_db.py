@@ -115,6 +115,26 @@ async def test_two_batches_assign_versions_and_the_reader_serves_the_newest(
     assert isinstance(row["input_sha256"], str)
 
 
+async def test_as_of_plan_excludes_later_observations(db_session) -> None:
+    symbol = _symbol()
+    cutoff = _now()
+    await store.insert_batch(db_session, _batch(symbol, now=cutoff))
+    await store.insert_batch(
+        db_session, _batch(symbol, now=cutoff + timedelta(minutes=1))
+    )
+    await db_session.commit()
+
+    earlier = await service.read_as_of(
+        db_session, "kr", symbol, cutoff - timedelta(microseconds=1)
+    )
+    assert earlier is None
+    plan = await service.read_as_of(db_session, "kr", symbol, cutoff)
+    assert plan is not None
+    assert plan["plan_version"] == 1
+    assert plan["observed_at"] == cutoff
+    assert plan["data_cutoff"] == cutoff.isoformat()
+
+
 async def test_rows_are_served_with_exact_decimal_strings(db_session) -> None:
     symbol = _symbol()
     now = await _newest_now(db_session)
