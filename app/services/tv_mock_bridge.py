@@ -91,6 +91,7 @@ class StrategyRoute(BaseModel):
     strategy: str = Field(min_length=1, max_length=128)
     strategy_version: str = Field(min_length=1, max_length=128)
     venue: str
+    account_ref: str | None = Field(default=None, pattern=r"^sha256:[0-9a-f]{64}$")
     symbols: dict[str, str] = Field(min_length=1)
     sides: dict[str, str]
     qty: Decimal | None = None
@@ -101,6 +102,10 @@ class StrategyRoute(BaseModel):
     def _check_route(self) -> StrategyRoute:
         if self.venue not in BRIDGE_VENUES:
             raise ValueError("unsupported bridge venue")
+        if (self.venue == "binance_futures_demo") != (self.account_ref is not None):
+            raise ValueError(
+                "futures routes require an explicit demo account fingerprint"
+            )
         allowed_sides = (
             {"short"} if self.venue == "binance_futures_demo" else {"buy", "sell"}
         )
@@ -337,6 +342,8 @@ async def run_signal(
     if owns_broker:
         broker = await _build_broker(route.venue, confirm=confirm, asof=asof)
     try:
+        if route.account_ref is not None and route.account_ref != broker.account_ref:
+            raise ValueError("configured broker does not match registry account")
         sid = strategy_id(route)
         async with recorder.account_lock(
             venue=route.venue, account_ref=broker.account_ref
@@ -393,6 +400,20 @@ async def run_signal(
                     "status": "size_cap_exceeded",
                     "submitted": False,
                 }
+            if route.venue == "binance_futures_demo":
+                position = await broker.client.get_preparation_state(symbol=plan.symbol)
+                if (
+                    position.position_amt != 0
+                    or await broker.client.has_open_orders_for_preparation(
+                        symbol=plan.symbol
+                    )
+                ):
+                    return {
+                        "signal_id": signal_id,
+                        "client_order_id": cid,
+                        "status": "futures_symbol_occupied",
+                        "submitted": False,
+                    }
             if row is None:
                 row = await recorder.record(
                     OrderIntent(

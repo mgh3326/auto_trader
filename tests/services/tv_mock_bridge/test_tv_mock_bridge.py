@@ -28,12 +28,12 @@ from app.services.tv_mock_bridge import (
     load_registry,
     plan_for_alert,
     run_signal,
-    strategy_id,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 REGISTRY_PATH = REPO_ROOT / "config" / "tv_mock_bridge_registry.yaml"
 
+FUTURES_ACCOUNT = "sha256:" + "a" * 64
 SIGNAL_ID = "BINANCE:BTCUSDT.P|240|1700000000000|1"
 
 
@@ -59,6 +59,10 @@ def _route(**overrides):
                 "strategy": "TREND-TSMOM",
                 "strategy_version": "v1",
                 "venue": "binance_futures_demo",
+                "account_ref": FUTURES_ACCOUNT
+                if overrides.get("venue", "binance_futures_demo")
+                == "binance_futures_demo"
+                else None,
                 "symbols": {"BINANCE:BTCUSDT.P": "BTCUSDT"},
                 "sides": {"SELL": "short"},
                 "notional": Decimal("50"),
@@ -157,9 +161,15 @@ class _Recorder:
 
 
 class _CryptoBroker:
-    account_ref = "fake-demo-account"
+    account_ref = FUTURES_ACCOUNT
 
     def __init__(self):
+        self.client = SimpleNamespace(
+            get_preparation_state=AsyncMock(
+                return_value=SimpleNamespace(position_amt=Decimal(0))
+            ),
+            has_open_orders_for_preparation=AsyncMock(return_value=False),
+        )
         self.submissions = []
         self.fail = False
 
@@ -492,22 +502,10 @@ async def test_alpaca_paper_route_sends_one_order(monkeypatch, mismatch):
     assert len(broker.submissions) == 1
 
 
-def test_shipped_registry_file_loads_and_is_within_locked_limits():
+def test_shipped_registry_has_no_default_route():
     registry = load_registry(REGISTRY_PATH)
-    assert registry, "shipped registry should register at least one strategy"
-    for (strategy, version), route in registry.items():
-        assert route.venue in {
-            "alpaca_paper",
-            "alpaca_paper_crypto",
-            "binance_spot_demo",
-            "binance_futures_demo",
-        }
-        assert route.max_orders <= LOCKED_LIMITS["max_orders_per_strategy"]
-        if route.notional is not None:
-            assert route.notional <= LOCKED_LIMITS["max_notional"]
-        if route.qty is not None:
-            assert route.qty <= LOCKED_LIMITS["max_qty"]
-        assert strategy_id(route) == f"tvmb.{strategy}.{version}"
+    assert registry == {}
+    assert plan_for_alert(_alert(side="SELL"), registry) is None
 
 
 def test_client_order_id_is_deterministic_and_bounded():
@@ -583,18 +581,42 @@ def test_registry_document_rejects_unknown_keys_and_duplicates(tmp_path):
         load_registry(dup)
 
 
-def test_shipped_futures_buy_is_record_only():
-    assert plan_for_alert(_alert(side="BUY"), load_registry(REGISTRY_PATH)) is None
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("amount", "open_orders"), [(Decimal("-1"), False), (Decimal(0), True)]
+)
+async def test_futures_position_or_open_order_refuses_before_claim(
+    monkeypatch, amount, open_orders
+):
+    _enabled(monkeypatch)
+    recorder, broker = _Recorder(), _CryptoBroker()
+    broker.client.get_preparation_state.return_value.position_amt = amount
+    broker.client.has_open_orders_for_preparation.return_value = open_orders
+    outcome = await _run(
+        registry=_registry(), recorder=recorder, broker=broker, alert=_alert()
+    )
+    assert outcome["status"] == "futures_symbol_occupied"
+    assert recorder.rows == {}
+    assert broker.submissions == []
 
 
-def test_shipped_futures_route_clears_demo_lot_minimum():
-    registry = load_registry(REGISTRY_PATH)
-    plan = plan_for_alert(_alert(side="SELL"), registry)
-    assert plan is not None and plan.side == "short"
-    price = Decimal("91000.5")
-    rules = MarketRules(Decimal("0.001"), Decimal("0.001"), Decimal("100"))
-    qty = rules.floor(plan.route.notional / price, price)
-    assert qty == Decimal("0.002")
+@pytest.mark.asyncio
+async def test_futures_registry_account_mismatch_refuses_before_claim(monkeypatch):
+    _enabled(monkeypatch)
+    recorder, broker = _Recorder(), _CryptoBroker()
+    broker.account_ref = "sha256:" + "b" * 64
+    with pytest.raises(ValueError, match="registry account"):
+        await _run(
+            registry=_registry(), recorder=recorder, broker=broker, alert=_alert()
+        )
+    broker.client.get_preparation_state.assert_not_awaited()
+    assert recorder.rows == {}
+    assert broker.submissions == []
+
+
+def test_futures_route_requires_registry_account():
+    with pytest.raises(ValueError, match="explicit demo account"):
+        _route(account_ref=None)
 
 
 def _spot_route(**overrides):

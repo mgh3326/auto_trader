@@ -1599,9 +1599,11 @@ alert(hk 7406의 record-only ingest)가 mock 등록 전략이면 기존 mock 실
   원장 잠금 안에서 전략 한도 확인과 주문 계획 기록을 수행한다. 주문 청구 직전에
   조회한 참조 가격으로 수량과 명목 상한을 모두 확인한다. Alpaca 주식은 지연될 수 있는
   Yahoo 공개 시세를 사용하며, 시장가 체결 금액은 참조 가격 상한과 다를 수 있다.
-  Binance 선물은 기존 어댑터의 숏 진입만 허용한다. 기본 BTCUSDT 경로의 SELL은
-  250 USDT 예산으로 lot 단위 내림을 하고 BUY는 기록만 남긴다. Spot과 Alpaca는
-  buy/sell만 허용한다. migration 0.
+  배포 레지스트리는 비어 있고 명시된 경로만 실행한다. Binance 선물은 기존 어댑터의
+  숏 진입만 허용하며 레지스트리의 `account_ref`가 기존 게이트가 검증한 demo 자격 증명
+  fingerprint와 일치해야 한다. 해당 계좌·심볼의 포지션 또는 미체결 주문이 있으면
+  주문 청구 전에 거부한다. TREND의 기존 계좌 격리와 실행 경로를 유지한다.
+  Spot과 Alpaca는 buy/sell만 허용한다. migration 0.
 - **한 번 송신·멱등**: `client_order_id`는 7406 멱등키 `signal_id`의 deterministic
   digest(`tvmb-<sha256[:24]>`)이고, `review.mock_strategy_orders`의 커밋된
   `planned→sending` CAS만 POST 권한이다. 재전달된 alert의 청구된 행은
@@ -1612,7 +1614,7 @@ alert(hk 7406의 record-only ingest)가 mock 등록 전략이면 기존 mock 실
 - **경계**: 허용 venue는 `alpaca_paper`·`alpaca_paper_crypto`·
   `binance_spot_demo`·`binance_futures_demo`뿐이며, 브리지는 라이브
   브로커·주문 모듈을 import하지 않는다 —
-  `tests/services/tv_mock_bridge/test_static_guard.py`가 AST import 허용 목록으로
+  `tests/services/tv_mock_bridge/test_tv_mock_bridge_static_guard.py`가 AST import 허용 목록으로
   고정하고 `tests/services/brokers/binance/test_audit_no_signed_endpoints.py`의
   ALLOWED_LEGACY_FILES에 문자열 참조로만 등록된다. mock 체결은 경로 증거이지
   체결 품질 증거가 아니다. `exit_due_at` 없는 단발 주문이며 자동 청산·롤오버는
