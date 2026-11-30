@@ -20,6 +20,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.role_hierarchy import has_min_role
+from app.core.config import settings
 from app.core.db import get_db
 from app.core.timezone import now_kst
 from app.models.trading import User, UserRole
@@ -33,10 +34,13 @@ from app.schemas.trader_page import (
     TraderOpenOrdersResponse,
     TraderWatchesResponse,
 )
+from app.services.candidate_scoring.policy import Market
+from app.services.candidate_scoring.runs import list_runs, read_run, top_candidates
 from app.services.trader_page.approval_inbox import TraderApprovalInboxService
 from app.services.trader_page.service import TraderPageService
 
 router = APIRouter(prefix="/trading/api/trader", tags=["trader-page"])
+SCORING_MARKETS: tuple[Market, ...] = ("kr", "us", "upbit", "binance")
 
 
 def get_trader_page_service(
@@ -68,6 +72,43 @@ async def list_watches(
     service: Annotated[TraderPageService, Depends(get_trader_page_service)],
 ) -> TraderWatchesResponse:
     return await service.active_watches()
+
+
+@router.get("/candidate-scoring")
+async def list_candidate_scoring(
+    response: Response,
+    _user: Annotated[User, Depends(get_authenticated_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    market: Market | None = None,
+    run_id: uuid.UUID | None = None,
+) -> dict:
+    """Read stored score boards through the operator's session."""
+    _no_store(response)
+    if not settings.candidate_scoring_enabled:
+        raise HTTPException(status_code=404, detail="Candidate scoring is disabled")
+    if run_id is not None and market is None:
+        raise HTTPException(status_code=422, detail="market is required with run_id")
+
+    markets = (market,) if market is not None else SCORING_MARKETS
+    results = []
+    for item_market in markets:
+        run_summaries = await list_runs(db, item_market)
+        selected_id = run_id if item_market == market else None
+        run = await read_run(db, item_market, selected_id)
+        if selected_id is not None and run is None:
+            raise HTTPException(
+                status_code=404, detail="Candidate scoring run not found"
+            )
+        results.append(
+            {
+                "market": item_market,
+                "runs": run_summaries,
+                "run": top_candidates(run, 100) if run is not None else None,
+            }
+        )
+    if market is not None:
+        return results[0]
+    return {"markets": results}
 
 
 async def require_trader_operator(

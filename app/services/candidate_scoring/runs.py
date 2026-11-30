@@ -192,6 +192,43 @@ async def read_run(
     }
 
 
+async def list_runs(
+    db: AsyncSession, market: Market, limit: int = 100
+) -> list[dict[str, Any]]:
+    """List recent run metadata for a market without loading board payloads."""
+    if not 1 <= limit <= 100:
+        raise ValueError("limit must be in [1, 100]")
+    rows = (
+        (
+            await db.execute(
+                text("""
+                SELECT id, market, venue, session, cutoff_at, stored_at,
+                       payload->>'policy_version' AS policy_version
+                FROM review.candidate_scoring_runs
+                WHERE market = :market
+                ORDER BY cutoff_at DESC, stored_at DESC, id DESC
+                LIMIT :limit
+            """),
+                {"market": market, "limit": limit},
+            )
+        )
+        .mappings()
+        .all()
+    )
+    return [
+        {
+            "run_id": str(row["id"]),
+            "market": row["market"],
+            "venue": row["venue"],
+            "session": row["session"],
+            "cutoff_at": row["cutoff_at"].isoformat(),
+            "stored_at": row["stored_at"].isoformat(),
+            "policy_version": row["policy_version"],
+        }
+        for row in rows
+    ]
+
+
 def top_candidates(run: dict[str, Any], limit: int) -> dict[str, Any]:
     if not 1 <= limit <= 100:
         raise ValueError("limit must be in [1, 100]")
