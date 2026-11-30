@@ -56,6 +56,8 @@ def _acl(*, grant: bool) -> None:
                     NOREPLICATION NOBYPASSRLS;
             ELSIF current_user = 'at_migration_owner' THEN
                 RAISE EXCEPTION 'Bootstrap {ROLE} before running this migration';
+            ELSE
+                RAISE WARNING 'Market-data grants skipped: {ROLE} is absent';
             END IF;
         END IF;
     """

@@ -64,3 +64,12 @@ def test_us_minute_venue_check_accepts_kis_day():
     assert "VALIDATE CONSTRAINT ck_research_us_candles_1m_venue" in offline_sql(
         validate.module
     )
+
+
+def test_missing_role_without_bootstrap_privilege_reports_skipped_grants():
+    directory = ScriptDirectory(str(ROOT / "alembic"))
+    migration = directory.get_revision(WRITER_REVISION).module
+    assert (
+        "RAISE WARNING 'Market-data grants skipped: at_marketdata_writer is absent'"
+        in offline_sql(migration)
+    )

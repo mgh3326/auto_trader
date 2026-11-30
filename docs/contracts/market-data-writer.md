@@ -14,7 +14,13 @@ provisioned in Infisical outside this repository. The migration creates the
 NOLOGIN group when the migration identity has role creation privileges. In a
 split production deployment, a database administrator must create the NOLOGIN
 group before Alembic runs as `at_migration_owner`. Downgrade revokes the migration's
-grants and keeps the group for externally managed memberships.
+grants and keeps the group for externally managed memberships. If an older
+runner emits `Market-data grants skipped`, the DBA must create the group and
+have an authorized object owner replay this revision's grant DO block before
+enabling Fillwire. Render this revision alone with Alembic `upgrade --sql` using
+its parent-to-revision range. Apply only the DO block, leaving the Alembic
+version record intact. Confirm the four lookup grants and all chart and sequence
+grants before enabling the writer.
 
 The group has SELECT and INSERT on the chart tables listed below, USAGE on their
 schemas and on the three daily revision ID sequences, and SELECT on
@@ -65,6 +71,11 @@ Research `retrieved_at` records first receipt, including on retries. Crypto
 `ingested_at` records database write time. The exchange's last trade
 timestamp is distinct from both. Crypto minutes have no batch ID. The current
 Upbit REST source tag is `upbit_rest_1m`.
+
+The direct writer validates session and receipt fields before attempting an
+insert. PostgreSQL enforces the storage constraints in the schema snapshot.
+The existing HTTP ingest still computes and validates its own fields when that
+endpoint is used.
 
 Use the source vocabularies from the research table checks. KR uses
 `KIWOOM|KIS|TOSS|UNKNOWN`, US uses `KIS|TOSS|YAHOO|UNKNOWN`, and KR futures
