@@ -34,6 +34,7 @@ from app.routers import (
     alpaca_paper_ledger,
     benzinga_pro_ingest,
     candidate_discovery,
+    candidate_scoring,
     deprecated_pages,
     execution_ledger_ingest,
     health,
@@ -266,6 +267,7 @@ def create_app() -> FastAPI:
     # hk 6343 — research minute-bar ingest + target read. Always mounted; the
     # AuthMiddleware gate answers 404 (DB untouched) unless
     # RESEARCH_MINUTES_INGEST_ENABLED is exactly true.
+    app.include_router(candidate_scoring.router)
     app.include_router(research_minutes_ingest.router)
     app.include_router(tradingview_alerts.router)
     app.include_router(benzinga_pro_ingest.router)

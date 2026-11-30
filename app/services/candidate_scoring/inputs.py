@@ -1,0 +1,368 @@
+"""Database-only point-in-time candidate inputs."""
+
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal, InvalidOperation
+from typing import Any, Literal
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import bindparam, select, text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.investor_flow_snapshot import InvestorFlowSnapshot
+from app.models.kr_trading_flags import KRSymbolTradingFlag
+from app.models.upbit_symbol_universe import UpbitSymbolUniverse
+from app.services.candidate_scoring.non_price import add_non_price
+from app.services.candidate_scoring.policy import Market
+from app.services.candidate_scoring.price_factors import Bar, price_factors
+from app.services.candidate_scoring.ranking import Candidate, Observation, Side
+from app.services.kr_trading_flags.vocabulary import (
+    CATEGORIES,
+    EXCLUDED_STATES,
+    STATES_BY_CATEGORY,
+)
+from app.services.market_events.session_calendar import regular_session_bounds
+from app.services.upbit_market_event import classify_market_event
+
+_WATCHLIST = text("""
+    SELECT symbol, allowed_side FROM (
+        SELECT DISTINCT ON (symbol) symbol, allowed_side, removed
+        FROM public.operator_watchlist_history
+        WHERE market = :market AND recorded_at < :cutoff
+        ORDER BY symbol, version DESC
+    ) AS held WHERE NOT removed
+""")
+_MOMENTUM = text("""
+    SELECT symbol FROM public.invest_momentum_event_snapshots
+    WHERE market = :market AND snapshot_at >= :floor AND snapshot_at < :cutoff
+      AND first_received_at < :cutoff AND updated_at < :cutoff
+    GROUP BY symbol ORDER BY max(snapshot_at) DESC, min(rank), symbol LIMIT 200
+""")
+_HOLDINGS = text("""
+    SELECT DISTINCT ON (account) account, holdings
+    FROM review.account_value_snapshots
+    WHERE market = 'account' AND observed_at < :cutoff AND created_at < :cutoff
+    ORDER BY account, observed_at DESC, id DESC
+""")
+_CRYPTO_SYMBOLS = text("""
+    SELECT venue_symbol FROM (
+        SELECT DISTINCT ON (i.venue_symbol) i.venue_symbol,
+               coalesce(c.quote_volume, c.close * c.base_volume) AS turnover
+        FROM public.crypto_instruments i
+        JOIN public.crypto_candles_1d c ON c.instrument_id = i.id
+        WHERE i.venue = :market AND i.product = :product AND i.quote_asset = :quote
+          AND c.is_closed AND c.time >= :floor AND c.time + interval '1 day' < :cutoff
+          AND c.ingested_at >= c.time + interval '1 day' AND c.ingested_at < :cutoff
+        ORDER BY i.venue_symbol, c.time DESC
+    ) AS latest
+    ORDER BY turnover DESC NULLS LAST, venue_symbol LIMIT 200
+""")
+_EQUITY_BARS = {
+    "kr": """
+        SELECT symbol, time, close, low, close * volume AS turnover, source,
+               ingested_at, first_received_at, venue
+        FROM public.kr_candles_1d
+        WHERE venue = 'KRX' AND symbol IN :symbols AND time >= :floor AND time < :ceiling
+    """,
+    "us": """
+        SELECT symbol, time, close, low, close * volume AS turnover, source,
+               ingested_at, first_received_at, exchange AS venue
+        FROM public.us_candles_1d
+        WHERE symbol IN :symbols AND time >= :floor AND time < :ceiling
+    """,
+}
+_CRYPTO_BARS = """
+    SELECT i.venue_symbol AS symbol, c.time, c.close, c.low,
+           coalesce(c.quote_volume, c.close * c.base_volume) AS turnover,
+           c.source, c.ingested_at, c.first_received_at, i.venue
+    FROM public.crypto_candles_1d AS c
+    JOIN public.crypto_instruments AS i ON i.id = c.instrument_id
+    WHERE i.venue = :market AND i.product = :product AND c.is_closed
+      AND i.venue_symbol IN :symbols AND c.time >= :floor AND c.time < :ceiling
+"""
+
+
+def _holding_market(account: str, holding: dict[str, Any]) -> str | None:
+    if account.startswith("upbit:"):
+        return "upbit"
+    if account.startswith("binance:"):
+        return "binance"
+    currency = holding.get("currency")
+    if currency == "USD":
+        return "us"
+    if currency == "KRW":
+        return "kr"
+    return None
+
+
+def _positive_quantity(value: Any) -> bool:
+    try:
+        parsed = Decimal(str(value))
+    except InvalidOperation:
+        return False
+    return parsed.is_finite() and parsed > 0
+
+
+async def symbols_at(
+    db: AsyncSession, market: Market, cutoff: datetime
+) -> tuple[dict[Side, set[str]], dict[str, str]]:
+    watchlist = (
+        (
+            await db.execute(
+                _WATCHLIST,
+                {"market": "us_day" if market == "us" else market, "cutoff": cutoff},
+            )
+        )
+        .mappings()
+        .all()
+    )
+    buy = {row["symbol"] for row in watchlist if row["allowed_side"] in ("buy", "both")}
+    sell = {row["symbol"] for row in watchlist}
+    holdings = (await db.execute(_HOLDINGS, {"cutoff": cutoff})).mappings().all()
+    if market == "binance":
+        has_holdings_snapshot = False
+    elif market == "upbit":
+        has_holdings_snapshot = any(
+            row["account"].startswith("upbit:") for row in holdings
+        )
+    else:
+        has_holdings_snapshot = any(
+            row["account"].startswith(("kis:", "toss:")) for row in holdings
+        )
+    for row in holdings:
+        for holding in row["holdings"]:
+            if (
+                isinstance(holding, dict)
+                and _holding_market(row["account"], holding) == market
+                and isinstance(holding.get("symbol"), str)
+                and _positive_quantity(holding.get("quantity"))
+            ):
+                sell.add(holding["symbol"])
+    if market in ("kr", "us"):
+        buy.update(
+            (
+                await db.execute(
+                    _MOMENTUM,
+                    {
+                        "market": market,
+                        "floor": cutoff - timedelta(days=7),
+                        "cutoff": cutoff,
+                    },
+                )
+            ).scalars()
+        )
+    else:
+        buy.update(
+            (
+                await db.execute(
+                    _CRYPTO_SYMBOLS,
+                    {
+                        "market": market,
+                        "product": "spot" if market == "upbit" else "usdm_futures",
+                        "quote": "KRW" if market == "upbit" else "USDT",
+                        "floor": cutoff - timedelta(days=7),
+                        "cutoff": cutoff,
+                    },
+                )
+            ).scalars()
+        )
+    coverage = {
+        "holdings": "snapshot_available"
+        if has_holdings_snapshot
+        else "snapshot_unavailable"
+    }
+    return {"buy": buy, "sell": sell}, coverage
+
+
+def equity_session_date(market: Literal["kr", "us"], value: datetime) -> date:
+    return value.astimezone(ZoneInfo("Asia/Seoul") if market == "kr" else UTC).date()
+
+
+def equity_close(market: Literal["kr", "us"], day: date) -> datetime | None:
+    bounds = regular_session_bounds(market, day)
+    return bounds[1] if bounds else None
+
+
+async def daily_bars(
+    db: AsyncSession,
+    market: Market,
+    symbols: set[str],
+    floor: datetime,
+    ceiling: datetime,
+    known_at: datetime,
+) -> dict[str, list[Bar]]:
+    if not symbols:
+        return {}
+    sql = _EQUITY_BARS.get(market, _CRYPTO_BARS)
+    rows = (
+        (
+            await db.execute(
+                text(sql).bindparams(bindparam("symbols", expanding=True)),
+                {
+                    "market": market,
+                    "product": "usdm_futures" if market == "binance" else "spot",
+                    "symbols": sorted(symbols),
+                    "floor": floor,
+                    "ceiling": ceiling,
+                },
+            )
+        )
+        .mappings()
+        .all()
+    )
+    selected: dict[tuple[str, datetime], Bar] = {}
+    # Prefer the latest admissible stored variant. An unproven revision is
+    # omitted, even if the original receipt predates the cutoff.
+    order = sorted(
+        rows, key=lambda row: (row["ingested_at"], row["venue"], row["source"])
+    )
+    for row in order:
+        if market in ("kr", "us"):
+            close_at = equity_close(market, equity_session_date(market, row["time"]))
+        else:
+            close_at = row["time"] + timedelta(days=1)
+        observed = row["ingested_at"]
+        if close_at is None or not close_at <= observed < known_at:
+            continue
+        if row["first_received_at"] is not None and row["first_received_at"] > observed:
+            continue
+        selected[row["symbol"], close_at] = Bar(
+            row["close"], row["low"], row["turnover"], close_at, observed, row["source"]
+        )
+    result: dict[str, list[Bar]] = {}
+    for (symbol, _), bar in sorted(selected.items()):
+        result.setdefault(symbol, []).append(bar)
+    return result
+
+
+async def _kr_inputs(
+    db: AsyncSession,
+    values: dict[str, dict[str, Observation]],
+    cutoff: datetime,
+) -> dict[str, Observation]:
+    flows = (
+        await db.scalars(
+            select(InvestorFlowSnapshot)
+            .where(
+                InvestorFlowSnapshot.symbol.in_(values),
+                InvestorFlowSnapshot.market == "kr",
+                InvestorFlowSnapshot.updated_at < cutoff,
+                InvestorFlowSnapshot.collected_at < cutoff,
+                InvestorFlowSnapshot.created_at < cutoff,
+                InvestorFlowSnapshot.collected_at >= cutoff - timedelta(days=10),
+            )
+            .order_by(
+                InvestorFlowSnapshot.snapshot_date.desc(),
+                InvestorFlowSnapshot.id.desc(),
+            )
+        )
+    ).all()
+    for row in flows:
+        event = equity_close("kr", row.snapshot_date)
+        if row.foreign_net is not None and event is not None and event < cutoff:
+            values[row.symbol].setdefault(
+                "investor_flow",
+                Observation(
+                    Decimal(row.foreign_net),
+                    event,
+                    max(row.created_at, row.updated_at, row.collected_at),
+                    row.source,
+                ),
+            )
+
+    flags = (
+        await db.scalars(
+            select(KRSymbolTradingFlag)
+            .where(
+                KRSymbolTradingFlag.symbol.in_(values),
+                KRSymbolTradingFlag.observed_at < cutoff,
+                KRSymbolTradingFlag.updated_at < cutoff,
+            )
+            .order_by(KRSymbolTradingFlag.observed_at, KRSymbolTradingFlag.category)
+        )
+    ).all()
+    by_symbol: dict[str, list[KRSymbolTradingFlag]] = {}
+    for row in flags:
+        by_symbol.setdefault(row.symbol, []).append(row)
+    risk = {}
+    for symbol, rows in by_symbol.items():
+        adverse = [
+            row for row in rows if row.state in EXCLUDED_STATES.get(row.category, ())
+        ]
+        if adverse:
+            row = adverse[-1]
+            risk[symbol] = Observation(
+                Decimal(1),
+                row.observed_at,
+                max(row.observed_at, row.updated_at),
+                f"{row.source}:{row.category}:{row.state}",
+            )
+        elif {
+            row.category
+            for row in rows
+            if row.state != "unmapped"
+            and row.state in STATES_BY_CATEGORY.get(row.category, ())
+        } == set(CATEGORIES):
+            risk[symbol] = Observation(
+                Decimal(0),
+                max(row.observed_at for row in rows),
+                max(max(row.updated_at, row.observed_at) for row in rows),
+                "kr_symbol_trading_flags",
+            )
+    return risk
+
+
+async def _upbit_exclusions(
+    db: AsyncSession, symbols: set[str], cutoff: datetime
+) -> dict[str, Observation]:
+    rows = (
+        await db.scalars(
+            select(UpbitSymbolUniverse).where(
+                UpbitSymbolUniverse.market.in_(symbols),
+                UpbitSymbolUniverse.market_event_observed_at < cutoff,
+            )
+        )
+    ).all()
+    exclusions = {}
+    for row in rows:
+        observed = row.market_event_observed_at
+        if observed is None:
+            continue
+        event = classify_market_event(
+            market=row.market,
+            market_event=row.market_event,
+            observed_at=observed,
+            now=cutoff,
+        )
+        blocked = event.state == "warning" or event.caution_active
+        if blocked or event.state == "none":
+            exclusions[row.market] = Observation(
+                Decimal(int(blocked)), observed, observed, f"upbit:{event.state}"
+            )
+    return exclusions
+
+
+async def load_candidates(
+    db: AsyncSession, market: Market, cutoff: datetime
+) -> tuple[dict[Side, list[Candidate]], dict[str, str]]:
+    if cutoff.utcoffset() is None or cutoff > datetime.now(UTC):
+        raise ValueError("scoring cutoff must be a timezone-aware instant in the past")
+    by_side, coverage = await symbols_at(db, market, cutoff)
+    symbols = by_side["buy"] | by_side["sell"]
+    bars = await daily_bars(
+        db, market, symbols, cutoff - timedelta(days=75), cutoff, cutoff
+    )
+    values = {symbol: price_factors(bars.get(symbol, []), cutoff) for symbol in symbols}
+    exclusions = {}
+    if symbols:
+        await add_non_price(db, market, cutoff, values)
+    if symbols and market == "kr":
+        exclusions = await _kr_inputs(db, values, cutoff)
+    if symbols and market == "upbit":
+        exclusions = await _upbit_exclusions(db, symbols, cutoff)
+    return {
+        side: [
+            Candidate(symbol, values[symbol], exclusions.get(symbol))
+            for symbol in sorted(universe)
+        ]
+        for side, universe in by_side.items()
+    }, coverage

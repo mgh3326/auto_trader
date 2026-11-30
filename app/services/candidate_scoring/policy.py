@@ -1,0 +1,49 @@
+"""Versioned scoring rules used to build runs and evaluate stored runs."""
+
+import tomllib
+from collections.abc import Mapping
+from dataclasses import dataclass
+from decimal import Decimal
+from pathlib import Path
+from typing import Literal
+
+from app.services.candidate_scoring.ranking import FactorRule, Side
+
+Market = Literal["kr", "us", "upbit", "binance"]
+MARKETS = ("kr", "us", "upbit", "binance")
+DEFAULT_CONFIG = (
+    Path(__file__).resolve().parents[3] / "config/candidate_scoring_v1.toml"
+)
+
+
+@dataclass(frozen=True)
+class Policy:
+    version: str
+    horizons: Mapping[str, tuple[int, ...]]
+    cost_bps: Mapping[str, Decimal]
+    factors: Mapping[Side, Mapping[str, FactorRule]]
+
+
+def load_policy(path: Path = DEFAULT_CONFIG) -> Policy:
+    with path.open("rb") as config:
+        raw = tomllib.load(config)
+    version = raw["version"]
+    if not isinstance(version, str) or not version.strip():
+        raise ValueError("a scoring policy version is required")
+    horizons = {market: tuple(raw["horizons"][market]) for market in MARKETS}
+    for values in horizons.values():
+        if not values or any(type(value) is not int or value <= 0 for value in values):
+            raise ValueError("evaluation horizons must be positive integers")
+        if tuple(sorted(set(values))) != values:
+            raise ValueError("evaluation horizons must be unique and increasing")
+    costs = {market: Decimal(raw["cost_bps"][market]) for market in MARKETS}
+    if any(not value.is_finite() or value < 0 for value in costs.values()):
+        raise ValueError("evaluation costs must be finite and nonnegative")
+    buy: dict[str, FactorRule] = {}
+    sell: dict[str, FactorRule] = {}
+    for name, (weight, buy_direction, sell_direction) in raw["factors"].items():
+        buy[name] = FactorRule(Decimal(weight), buy_direction)
+        sell[name] = FactorRule(Decimal(weight), sell_direction)
+    if not buy:
+        raise ValueError("a scoring policy needs factors")
+    return Policy(version, horizons, costs, {"buy": buy, "sell": sell})

@@ -20,6 +20,7 @@ from decimal import ROUND_HALF_EVEN, Decimal, Inexact, localcontext
 from fractions import Fraction
 from typing import Any
 
+from app.core.percentile import midrank_percentiles
 from app.core.symbol import to_db_symbol
 from app.services.daily_plan.bundle import decimal_string
 from app.services.daily_plan.vocabulary import (
@@ -343,13 +344,7 @@ def _rank(
             for symbol, value in observed.items():
                 scores[symbol].append((name, (value + 1) / 2))
             continue
-        if len(observed) < 2:
-            continue
-        ordered = sorted(observed.values())
-        for symbol, value in observed.items():
-            worse = bisect_left(ordered, value)
-            tied = bisect_right(ordered, value) - worse
-            score = Fraction(2 * worse + tied - 1, 2 * (len(ordered) - 1))
+        for symbol, score in midrank_percentiles(observed).items():
             scores[symbol].append((name, score))
     composite = {
         symbol: sum(score for _, score in parts) / len(parts)

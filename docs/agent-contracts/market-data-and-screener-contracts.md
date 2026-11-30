@@ -2019,3 +2019,28 @@ KR 단축코드만(hk 6970): `validator.KR_SHORT_CODE`와 같은 `[0-9A-Z]{6}`�
 - OAuth 발급과 거부 토큰 무효화는 `BROKER_TOKEN_ISSUANCE_MODE=self`에서만 한다. 다른 모드는 DB증권 전용 Redis 키에서 읽고 토큰이 없으면 종료한다. 야간 수신은 DB 쓰기와 독립적으로 진행하며, 수신 마감 후 큐를 비운다. 연결 조기 종료나 큐 초과 시 이미 기록한 행을 보존하고 실패로 보고한다.
 - 허용 표면은 OAuth 토큰 발급, 주간 현재가 `FOPRICE` (시장구분 `KF`), 야간 시세 구독 `F40/F41`이다. 종목코드는 해당 세션의 DB증권 미니 계약 코드를 지정한다. 야간 미니 WS 접두어 `EK`는 REST 시장구분에서 가져온 [unverified] 값이며, 야간 모의 스트림의 실제 수신은 [unverified]다. 주문·계좌 TR 및 운영 WS 포트는 허용하지 않는다.
 - `research.dbsec_mini_futures_day_quotes`, `research.dbsec_mini_futures_night_events`는 append-only다. PIT 조회에는 UTC `first_received_at`을 사용한다. `FOPRICE`의 공급자 시간은 [unverified]이며 날짜와 시간을 NULL로 저장한다. `F41`에는 호가 시간만 문서화돼 공급자 날짜는 [unverified]로 NULL을 유지한다. `F40`의 공급자 날짜·시간은 원문 달력 성분으로 보존한다. 자정 경계에서 날짜 의미, 시간대, 와이어 날짜·시간 형식은 [unverified]이며 파서는 YYYYMMDD/HHMMSS를 기대한다. 가격과 수량은 공급자 문자열로 보존한다.
+
+### 후보 순위 및 평가 (hk 7457)
+
+`scripts.candidate_scoring`의 `build`는 시장별 시점 기준 순위를
+`review.candidate_scoring_runs`에 추가한다. 관측 및 사건 시각은 컷오프보다
+엄격히 앞서야 한다. 현재 값이 컷오프 이후에 갱신된 소스는 그 값을 사용하지
+않는다. 가격 요인은 마감된 일봉, 국내·미국 매수 후보는 저장된 모멘텀 관측,
+암호화폐 매수 후보는 저장 일봉 거래대금과 운영자 워치리스트를 사용한다.
+Binance의 일봉 범위는 USDT USD-M이다. 매도 후보의 합집합은 컷오프 시점의
+hk 7454 워치리스트와 저장 계좌 스냅샷 보유 종목이다. 이 계좌 스냅샷은
+Binance 실보유를 제공하지 않으며 해당 범위는 `snapshot_unavailable`로 표시한다.
+
+hk 6790의 동점 평균 백분위를 재사용한다. 미관측 값과 표본이 1개인 요인은
+가중평균에서 제외하고 사유를 저장한다. 확인된 시장 경보는 후보를 순위에서
+제외한다. 정책 버전, 실제 가중치, 원시 요인 값과 시각, 점수와 동점 순위를
+보존한다. `evaluate`는 컷오프 이후 첫 종가를 기준으로 고정 거래일 또는 UTC
+일봉 간격의 비용 차감 수익률을 붙인다. 목표 종가가 없으면 수익률은 미상이다.
+평가는 한 회차·방향·기간별 요인과 합성 점수에 대해 Spearman 순위 상관과
+상하위 10% 평균 수익률 차이를 반환한다.
+
+`list`, DEFAULT MCP `get_candidate_scoring`, GET
+`/trading/api/candidate-scoring`은 저장 회차를 읽는다.
+`CANDIDATE_SCORING_ENABLED`는 기본 false이며 HTTP에는
+`X-Candidate-Scoring-Read-Token` 전용 헤더가 필요하다. 스코어러는 주문이나
+워치리스트를 변경하지 않는다. Dagu 파일은 수동 실행용 복사본이다.

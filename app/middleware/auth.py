@@ -291,6 +291,19 @@ class AuthMiddleware:
                 )
             return None
 
+        if path == "/trading/api/candidate-scoring":
+            if not settings.candidate_scoring_enabled or request.method != "GET":
+                return JSONResponse(status_code=404, content={"detail": "Not Found"})
+            expected = settings.candidate_scoring_read_token
+            if not expected:
+                return JSONResponse(status_code=403, content={"detail": "Scope denied"})
+            supplied = request.headers.get("X-Candidate-Scoring-Read-Token", "")
+            if not hmac.compare_digest(supplied.encode(), expected.encode()):
+                return JSONResponse(
+                    status_code=401, content={"detail": "Authentication required"}
+                )
+            return None
+
         if path == PREFIX or path.startswith(PREFIX + "/"):
             if settings.RETRO_API_ENABLED is not True:
                 return error("feature_off", "Feature unavailable.", 404)

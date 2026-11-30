@@ -1,0 +1,27 @@
+version = "v1"
+
+[horizons]
+kr = [1, 5, 20]
+us = [1, 5, 20]
+upbit = [1, 3, 7]
+binance = [1, 3, 7]
+
+# Round-trip assumptions for research evaluation, in basis points.
+[cost_bps]
+kr = "25"
+us = "10"
+upbit = "15"
+binance = "25"
+
+# Positive weights followed by BUY and SELL factor direction.
+[factors]
+momentum = ["1", 1, -1]
+distance_to_support = ["1", -1, -1]
+rsi = ["1", -1, 1]
+volatility = ["1", -1, 1]
+turnover = ["1", 1, 1]
+investor_flow = ["1", 1, -1]
+consensus_revision = ["1", 1, -1]
+disclosure_direction = ["1", 1, -1]
+news_direction = ["1", 1, -1]
+earnings_distance = ["1", 1, -1]
