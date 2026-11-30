@@ -27,7 +27,6 @@ from app.services.level_plans.vocabulary import (
     PLAN_STATES,
     QUOTE_CURRENCY,
     RATIONALE_CODES,
-    SYMBOL_PATTERN,
 )
 
 
@@ -35,9 +34,14 @@ def _vocabulary(column: str, words: tuple[str, ...]) -> str:
     return f"{column} IN ({', '.join(repr(word) for word in words)})"
 
 
-_SYMBOL_CHECK = " AND ".join(
-    f"(market = {market!r} AND symbol ~ {pattern!r})"
-    for market, pattern in SYMBOL_PATTERN.items()
+#: One row belongs to exactly one market, so the market/symbol clauses are
+#: alternatives — the same text the migration writes (a parity test compares
+#: them). Joining these clauses with AND would reject every row.
+MARKET_SYMBOL_CHECK = (
+    "(market IN ('kr','kr_nxt') AND symbol ~ '^[0-9A-Z]{6}$') OR "
+    "(market IN ('us','us_day') AND symbol ~ '^[A-Z][A-Z0-9]{0,9}([.][A-Z0-9]{1,4})?$') OR "
+    "(market = 'upbit' AND symbol ~ '^KRW-[A-Z0-9]{1,20}$') OR "
+    "(market = 'binance' AND symbol ~ '^[A-Z0-9]{5,20}$')"
 )
 
 batches = Table(
@@ -109,11 +113,7 @@ plans = Table(
         nullable=False,
         server_default=text("now()"),
     ),
-    CheckConstraint(
-        f"market IN ({', '.join(repr(market) for market in MARKETS)}) AND "
-        f"({_SYMBOL_CHECK})",
-        name="market_symbol",
-    ),
+    CheckConstraint(MARKET_SYMBOL_CHECK, name="market_symbol"),
     CheckConstraint(_vocabulary("state", PLAN_STATES), name="state"),
     CheckConstraint(
         "(state = 'active') = ("

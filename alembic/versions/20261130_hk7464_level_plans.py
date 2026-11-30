@@ -23,11 +23,10 @@ TRIGGER_FUNCTION = "level_plans_reject_mutation"
 
 MARKET_VALUES = ("kr", "kr_nxt", "us", "us_day", "upbit", "binance")
 MARKET_SYMBOL_CHECK = (
-    "(market IN (" + ",".join(f"'{value}'" for value in MARKET_VALUES) + ") AND ("
     "(market IN ('kr','kr_nxt') AND symbol ~ '^[0-9A-Z]{6}$') OR "
     "(market IN ('us','us_day') AND symbol ~ '^[A-Z][A-Z0-9]{0,9}([.][A-Z0-9]{1,4})?$') OR "
     "(market = 'upbit' AND symbol ~ '^KRW-[A-Z0-9]{1,20}$') OR "
-    "(market = 'binance' AND symbol ~ '^[A-Z0-9]{5,20}$')))"
+    "(market = 'binance' AND symbol ~ '^[A-Z0-9]{5,20}$')"
 )
 #: Closed rationale vocabulary; tests compare it to the Python tuple.
 RATIONALE_VALUES = (

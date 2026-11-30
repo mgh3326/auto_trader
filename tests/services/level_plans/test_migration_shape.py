@@ -71,6 +71,20 @@ def test_migration_matches_the_orm_model(name: str, model: Any) -> None:
     assert _columns(rendered) == _columns(orm)
 
 
+def test_market_symbol_check_matches_the_migration() -> None:
+    """The ORM CHECK and the migration CHECK must not drift apart.
+
+    A conjunction here rejects every row (a row belongs to one market), so the
+    rendered ORM text has to contain the migration's expression verbatim.
+    """
+    module = _load()
+    rendered = " ".join(
+        str(CreateTable(plans).compile(dialect=postgresql.dialect())).split()
+    )
+    expected = " ".join(module.MARKET_SYMBOL_CHECK.split())
+    assert expected in rendered
+
+
 def test_vocabulary_matches_the_migration_literals() -> None:
     module = _load()
     assert tuple(module.MARKET_VALUES) == vocabulary.MARKETS

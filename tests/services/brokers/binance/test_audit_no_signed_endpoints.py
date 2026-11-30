@@ -245,6 +245,10 @@ ALLOWED_LEGACY_FILES: frozenset[str] = frozenset(
         "app/services/level_plans/readers.py",
         "app/services/level_plans/rules.py",
         "app/services/level_plans/vocabulary.py",
+        # hk 7464 — the level-plan table's market CHECK names "binance" as one
+        # of six closed market keys. Persistence only: no HTTP/WS client,
+        # signing, credential or endpoint.
+        "app/models/level_plan.py",
     }
 )
 
