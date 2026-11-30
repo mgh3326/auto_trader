@@ -2044,10 +2044,11 @@ KR 단축코드만(hk 6970): `validator.KR_SHORT_CODE`와 같은 `[0-9A-Z]{6}`�
   주식 8%·크립토 15% 를 넘지 않는다. 수량 = 예산/지정가(주식 정수 주, 크립토 8자리 내림)이며 주식은
   1주 이상, 크립토는 Upbit 5,000 KRW·Binance 5 USDT 최소 주문 이상이어야 한다. 호가 단위는 KRX 표
   (`app.mcp_server.tick_size`)·Upbit KRW 표·US 센트·Binance 유효숫자 6자리를 쓴다.
-- **비가격 입력(시점 고정)**: KR 만 쓴다. `investor_flow_snapshots.foreign_net` 최근 5세션 합이
-  음수면 `flow_against` 로 예산 ×0.5, 최근 10일 DART·네이버 공시가 있으면
-  `disclosure_recent_unclassified` 로 예산 ×0.5(방향은 추론하지 않는다). 컨센서스 상승여력 ≥10% 는
-  `consensus_upside` 표지일 뿐 크기·가격을 바꾸지 않는다. 입력 부재는 `None`(unknown)이며 0이 아니다.
+- **비가격 입력(시점 고정)**: `kr`·`kr_nxt` 만 쓴다. `investor_flow_snapshots.foreign_net` 최근 5세션
+  합이 음수면 `flow_against` 로 예산 ×0.5, 최근 10일 DART·네이버 공시(`first_received_at` ≤ cutoff)가
+  있으면 `disclosure_recent_unclassified` 로 예산 ×0.5(방향은 추론하지 않는다). FnGuide 컨센서스
+  목표주가 상승여력 ≥10% 는 `consensus_upside` 표지일 뿐 크기·가격을 바꾸지 않으며, 저장 스냅샷의
+  `fetched_at` 이 cutoff 이하일 때만 쓴다. 입력 부재는 `None`(unknown)이며 0이 아니다.
 - **워치리스트 경계(hk 7454)**: `public.operator_watchlist_current` 가 있고 그 시장
   (`kr`·`kr_nxt`→`kr`, `us_day`→`us_day`, `upbit`, `binance`)에 행이 있으면 예산·`allowed_side`·
   `max_buy_price`·`min_sell_price` 를 지킨다 — 매도 전용이면 `watch`(`watchlist_side_sell_only`),
