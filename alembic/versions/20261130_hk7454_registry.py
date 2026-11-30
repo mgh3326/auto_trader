@@ -5,7 +5,7 @@
 from alembic import op
 
 revision = "20261130_hk7454_registry"
-down_revision = "20261129_hk7372_upbit_pilot"
+down_revision = "20261129_hk7391_bithumb"
 branch_labels = None
 depends_on = None
 
