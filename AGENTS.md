@@ -156,9 +156,11 @@ staleness 비교가 영원히 거짓이라 복구 스캔에서 보이지 않는�
    실전 pilot 실행 주체(운영자 결정 2026-11-30, `decision/2026-11-30/at-design-session-runs-live-pilots`):
    아래 실전 pilot 예외들과, 그 결정 2항의 틀(기존 실계좌·현금 또는 1배·지정가만·주문당 300,000 KRW 이하·잠금 상수·
    기본 off 게이트와 실행별 `--confirm`·kill·append-only 저널·종료일) 안에서 새로 추가되는 pilot 은 auto_trader 설계 세션이
-   게이트 설정, 실행 시작(`--confirm`, 예약 실행 포함), 정지를 운영자에게 묻지 않고 한다. 아래 문장의 "수동"은 운영자 본인
-   실행을 뜻하지 않는다. 각 pilot 의 상한·게이트·저널·미확정 주문 재송신 금지는 바뀌지 않는다. 선물·신용·공매도·1배 초과
-   pilot(P3 포함)의 시작, Upbit funding buy 의 매수 정책 작성, 상한 인상·종료일 연장, 계좌·키·입출금은 계속 운영자 결정이다.
+   게이트 설정, 실행 시작(`--confirm`, 예약 실행 포함), 정지를 운영자에게 묻지 않고 한다. 아래 문장과
+   `docs/agent-contracts/broker-and-ledger-contracts.md` 의 pilot 절에 있는 "수동"·"수동 실행만"은 운영자 본인 실행을
+   뜻하지 않는다. 각 pilot 의 상한·게이트·저널·미확정 주문 재송신 금지는 바뀌지 않는다. 아래 Upbit funding buy CLI(hk 7378)는
+   이 위임에 들지 않는다 — 매수 정책 작성과 실행 시작이 운영자 몫이다. 선물·신용·공매도·1배 초과 pilot(P3 포함)의 시작,
+   상한 인상·종료일 연장, 계좌·키·입출금도 계속 운영자 결정이다.
    hk 7373 운영자 결정(`decision/2026-11-29/at-live-pilots-approved`)은 KIS live P2의
    NXT 프리·애프터 지정가 1주 pilot runner만 허용한다. `KIS_LIVE_P2_NXT_ENABLED="true"`와
    호출별 `--confirm`, 기존 승인 해시·send intent·손실매도 가드를 모두 적용한다.
