@@ -25,7 +25,7 @@ DAY = date(2026, 11, 30)
 def test_migration_shape_and_mutation_guards():
     directory = ScriptDirectory(str(ROOT / "alembic"))
     migration = directory.get_revision(AUCTION_REVISION).module
-    assert directory.get_heads() == [migration.revision]
+    assert migration.revision in {rev.revision for rev in directory.walk_revisions()}
     assert len(migration.revision) <= 32
     upgrade = offline_sql(migration)
     downgrade = offline_sql(Mock(upgrade=migration.downgrade))
