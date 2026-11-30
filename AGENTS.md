@@ -153,6 +153,12 @@ staleness 비교가 영원히 거짓이라 복구 스캔에서 보이지 않는�
    하나로 허용한다. 체결·저널·실현손익은 기존 게이트 뒤에 남는다.
    hk 5946의 명시 운영자 결정(2026-11-21, `decision-request/2026-11-21/at-futures-expansion` Q1–Q12 및 `decision-request/2026-11-21/at-futures-t3-values`)은 KIS 국내 선물 **모의(주간)** 주문의 place/cancel 경로만 예외로 허용한다 — 미니 KOSPI200 선물 한정, 지정가·1계약·동시 1포지션, 기본 off `KIS_FUTURES_MOCK_ENABLED`(정확히 `"true"`) AND 호출별 confirm 이중 게이트, 어떤 CLI·env 로도 올릴 수 없는 잠금 상수(계약 명목 50,000,000 KRW·일일 손실 한도 1,000,000 KRW·방향 인식 가드 0.02)다. 기존 상한과 기존 손실매도 가드는 바뀌지 않고, 옵션·야간 세션·실계좌·일반 KOSPI200 선물·자동 롤오버·스케줄러는 허용되지 않는다(실계좌는 새 결정이 필요하다).
    hk 5441의 명시 운영자 결정(2026-11-20, `decision/2026-11-20/at-5438-d1-d19` D3)은 의도 게이트웨이의 `upbit_live` forwarder만 예외다 — `EXECUTION_INTENT_GATEWAY_UPBIT_LIVE_ENABLED`(기본 false) AND 위임장 AND 계좌 kill 행 `ACTIVE` AND 호출별 confirm 헤더가 모두 필요하고, 기존 게이트·`LOCKED_ENVELOPE`·손실매도 가드·쿨다운·loss_cut 상수는 바뀌지 않는다.
+   실전 pilot 실행 주체(운영자 결정 2026-11-30, `decision/2026-11-30/at-design-session-runs-live-pilots`):
+   아래 실전 pilot 예외들과, 그 결정 2항의 틀(기존 실계좌·현금 또는 1배·지정가만·주문당 300,000 KRW 이하·잠금 상수·
+   기본 off 게이트와 실행별 `--confirm`·kill·append-only 저널·종료일) 안에서 새로 추가되는 pilot 은 auto_trader 설계 세션이
+   게이트 설정, 실행 시작(`--confirm`, 예약 실행 포함), 정지를 운영자에게 묻지 않고 한다. 아래 문장의 "수동"은 운영자 본인
+   실행을 뜻하지 않는다. 각 pilot 의 상한·게이트·저널·미확정 주문 재송신 금지는 바뀌지 않는다. 선물·신용·공매도·1배 초과
+   pilot(P3 포함)의 시작, Upbit funding buy 의 매수 정책 작성, 상한 인상·종료일 연장, 계좌·키·입출금은 계속 운영자 결정이다.
    hk 7373 운영자 결정(`decision/2026-11-29/at-live-pilots-approved`)은 KIS live P2의
    NXT 프리·애프터 지정가 1주 pilot runner만 허용한다. `KIS_LIVE_P2_NXT_ENABLED="true"`와
    호출별 `--confirm`, 기존 승인 해시·send intent·손실매도 가드를 모두 적용한다.
@@ -198,6 +204,9 @@ staleness 비교가 영원히 거짓이라 복구 스캔에서 보이지 않는�
    기본은 scheduleless 출고(CLI/수동 lever만).
    예외(운영자 2026-11-22, hk 6037): pi 자동 배포 follow 타이머의 유닛 파일(`deploy/shiftgate/pi/at-follow.*`)은 레포에 두되 설치·enable 은 운영자만 한다
    (`docs/agent-contracts/developer-reference-contracts.md` 「pi 자동 배포」). 레포 코드는 타이머를 스스로 설치하지 않는다.
+   예외(운영자 2026-11-30, `decision/2026-11-30/at-design-session-runs-live-pilots`): 하드룰 4의 실전 pilot 러너를 시작하는
+   Dagu 예약은 auto_trader 설계 세션이 등록·수정·삭제한다. 이 문장이 그 러너들에 대한 명시 승인이다. 레포 코드는 예약을
+   스스로 설치하지 않으며, 그 밖의 신규 스케줄은 위 규칙 그대로다.
 7. **kis_mock 주문은 귀속 없이 나가지 않는다**: `place_order(is_mock=True)` /
    `account_mode="kis_mock"` 는 **`strategy` 필수**. 브로커 전송 **이전에**
    `review.kis_mock_signal_ledger` 에 신호 행이 커밋돼야 하고, 실패하면 주문을 보내지 않는다
