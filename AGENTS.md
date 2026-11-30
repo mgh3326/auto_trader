@@ -176,7 +176,10 @@ staleness 비교가 영원히 거짓이라 복구 스캔에서 보이지 않는�
    hk 7373 운영자 결정(`decision/2026-11-29/at-live-pilots-approved`)은 KIS live P2의
    NXT 프리·애프터 지정가 1주 pilot runner만 허용한다. `KIS_LIVE_P2_NXT_ENABLED="true"`와
    호출별 `--confirm`, 기존 승인 해시·send intent·손실매도 가드를 모두 적용한다.
-   고정 2종목·주당 300,000원·KST 일 10주문·일 손실 100,000원·2026-12-31 종료를
+   hk 7466 운영자 결정(`decision/2026-11-30/at-p2-symbols-and-cap`)에 따라 고정 종목은
+   005930·000270·000660·005380·012450·035420·042700·068270·105560·373220, 주당
+   1,500,000원이다. 실행 시점 `nxt_eligible` 검사에서 부적격 종목은 계속 거부한다.
+   1주·KST 일 10주문·일 손실 100,000원·2026-12-31 종료를
    공유 append-only 저널로 통제한다. 미확정 주문은 재송신하지 않고 새 주문을 막는다.
    hk 7435의 Toss 경로(`--broker toss`)는 같은 pilot·같은 저널·같은 상한이며 추가로
    기본 off `KIS_LIVE_P2_NXT_TOSS_ENABLED="true"`가 필요하고 `nxt_pre`만 허용한다

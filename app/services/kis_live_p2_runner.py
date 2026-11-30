@@ -24,8 +24,19 @@ from app.services.kis_live_p2_toss_recovery import recover_toss_leg
 
 Broker = Literal["kis", "toss"]
 
-SYMBOLS = ("005930", "000270")
-PRICE_CAP = 300_000
+SYMBOLS = (
+    "005930",
+    "000270",
+    "000660",
+    "005380",
+    "012450",
+    "035420",
+    "042700",
+    "068270",
+    "105560",
+    "373220",
+)
+PRICE_CAP = 1_500_000
 ENDS = date(2026, 12, 31)
 _POLL_SECONDS = 10
 _MAX_BOOK_AGE = timedelta(seconds=5)
@@ -173,7 +184,7 @@ async def run_once(
         raise PermissionError("P2 live gate must be exactly true")
     if broker_name == "toss" and os.environ.get(toss_broker.TOSS_GATE) != "true":
         raise PermissionError("P2 Toss gate must be exactly true")
-    if (len(SYMBOLS), PRICE_CAP, ENDS) != (2, 300_000, date(2026, 12, 31)):
+    if (len(SYMBOLS), PRICE_CAP, ENDS) != (10, 1_500_000, date(2026, 12, 31)):
         raise RuntimeError("unexpected P2 locked limits")
 
     adapter = toss_broker if broker_name == "toss" else broker
