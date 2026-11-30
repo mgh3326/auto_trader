@@ -1152,12 +1152,22 @@ class Settings(BaseSettings):
     BENZINGA_PRO_INGEST_TOKEN_HEADER: str = "X-Benzinga-Pro-Ingest-Token"
     SESSION_MINUTES_BENZINGA_PRO_MOVERS_ENABLED: bool = False
 
+    # hk 7491 — chart readers (get_ohlcv canonical read, retro get_bars) ask the
+    # fillwire chart API first and fall back to the DB on any error or timeout.
+    # Default off; exactly "true" opens it. The base URL and bearer token are
+    # operator-set and never logged or echoed.
+    FILLWIRE_CHART_API_ENABLED: bool = False
+    FILLWIRE_CHART_API_BASE_URL: str = ""
+    FILLWIRE_CHART_API_TOKEN: str = ""
+    FILLWIRE_CHART_API_TIMEOUT_SECONDS: Annotated[float, Field(gt=0, le=10)] = 2.0
+
     @field_validator(
         "RESEARCH_MINUTES_INGEST_ENABLED",
         "STRATEGY_REGISTRY_READ_ENABLED",
         "BENZINGA_PRO_INGEST_ENABLED",
         "SESSION_MINUTES_BENZINGA_PRO_MOVERS_ENABLED",
         "LEVEL_PLANS_ENABLED",
+        "FILLWIRE_CHART_API_ENABLED",
         mode="before",
     )
     @classmethod
