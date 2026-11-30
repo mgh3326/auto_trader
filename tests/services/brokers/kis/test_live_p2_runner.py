@@ -89,8 +89,8 @@ async def test_confirmed_round_trip_journals_only_broker_evidenced_fills(monkeyp
         "nxt_book",
         AsyncMock(
             return_value={
-                "bid": "70000",
-                "ask": "70100",
+                "bid": "1499900",
+                "ask": "1500000",
                 "bid_size": "2",
                 "ask_size": "1",
                 "provider_time": "080101",
@@ -138,7 +138,7 @@ async def test_confirmed_round_trip_journals_only_broker_evidenced_fills(monkeyp
     monkeypatch.setattr(runner.broker, "submit", fake_submit)
     monkeypatch.setattr(runner.broker, "daily_orders", AsyncMock(return_value=rows))
     result = await runner.run_once(
-        journal, session="nxt_pre", symbol="005930", confirm=True, clock=lambda: _NOW
+        journal, session="nxt_pre", symbol="000270", confirm=True, clock=lambda: _NOW
     )
     assert result["status"] == "filled"
     state = await journal.snapshot(_NOW)
@@ -146,6 +146,8 @@ async def test_confirmed_round_trip_journals_only_broker_evidenced_fills(monkeyp
     assert state.pending == ()
     filled = [event.payload for event in state.events if event.kind == "filled"]
     assert [event["side"] for event in filled] == ["buy", "sell"]
+    claims = [event.payload for event in state.events if event.kind == "claim"]
+    assert [event["price"] for event in claims] == [1_500_000, 1_499_900]
     assert all(event["fill_time"] == "[unverified]" for event in filled)
     assert all(event["cost_basis"] == "reserved_upper_bound" for event in filled)
 
