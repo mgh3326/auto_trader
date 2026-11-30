@@ -1507,7 +1507,7 @@ fillwire(hk 6347)가 보내는 KIS 주간거래(day-market) 분봉(TR `HHDFS7695
 
 ### research 분봉 HTTP ingest·대상 읽기 (hk 6343, 설계 hk 6321 T2)
 
-Go 시세 수집기는 DB 에 직접 쓰지 않는다. 닫힌 1분봉은 토큰 인증 HTTP 표면으로 보내고 서버가 기존 writer 로 쓴다. 표면은 `/trading/api/research-minutes/` 아래 둘이며 `app/routers/research_minutes_ingest.py`·`app/schemas/research_minutes_ingest.py`·`app/services/research_candles/minute_ingest.py` 에 있고, 게이트·토큰 검사는 `AuthMiddleware` 의 전용 분기다(게이트 `RESEARCH_MINUTES_INGEST_ENABLED` 는 정확히 `"true"` 일 때만 열리고, 꺼져 있으면 어떤 경로든 DB 접근 전에 404, 토큰 `RESEARCH_MINUTES_INGEST_TOKEN` 이 비면 403, 틀리면 401 이며 세션 쿠키는 대체가 아니다). `POST .../ingest` 는 한 시장의 배치(최대 1,000봉)를 받아 봉마다 자기 SAVEPOINT 로 `SqlMinuteWriter.insert_one` 을 실행한다 — `ON CONFLICT (time_utc, symbol, venue) DO NOTHING` 이므로 재전송은 0행이고 `retrieved_at`(최초 수신)은 먼저 도착한 쪽이 고정한다. 응답 `results[]` 는 요청 `bars[]` 와 위치로 대응하며 `inserted`/`already_present`/`rejected`(사유는 닫힌 어휘 또는 쓰기 실패의 예외 클래스 이름)만 담는다. 서버가 소유한 필드는 클라이언트에서 받지 않는다: `session_segment` 는 `session_segment_of`, `session_date`/`session_date_kst` 는 `time_utc` 에서 유도하고, `received_at` 은 시간대가 있어야 하고 서버 시계 +5초를 넘는 미래이거나 봉 시작보다 이르면 그 항목을 거부한다(재시도·백필이 더 이른 수신을 주장할 수 없다). 🔴 닫힌 봉만 저장한다 — 수집기와 같은 `is_closed(bar_start, min(received_at, now))`(시작 + 1분 + 10초)를 통과하지 못하면 `bar_not_closed` 로 항목 거부하고, `time_utc` 는 정렬된 분이어야 하며 2000-01-01 UTC 이전(Go zero time)·오버플로 시각(예: `9999-12-31T23:59:59-01:00`)은 항목 단위 `bar_time_invalid`/`received_at_invalid` 다(형성 중 봉이나 영구 partial 행을 남기지 않는다). `source` 는 시장별 닫힌 집합(KR `KIWOOM|KIS|TOSS|UNKNOWN`, US `KIS|TOSS|YAHOO|UNKNOWN`)이며 이는 두 표의 CHECK 와 같다 — 새 소스는 그 소스 티켓의 추가형 마이그레이션 없이는 받지 않는다(이 표면에는 마이그레이션이 없다). `GET .../targets?market=kr|us` 는 읽기 전용으로 `build_targets`(hk 6299 단계·예산)와 `targets_report` 를 그대로 돌려주므로 계층 규칙의 정본은 Python 하나다. 정적 테스트 `tests/routers/test_research_minutes_ingest_static_guard.py` 가 라우터(함수 내부 import 포함)와 모듈 수준 import 폐쇄에서 상대 import·부모 패키지를 해석해 주문·원장·승인·슬리브·판단근거 모듈의 도달을 검사하고, writer SQL 이 두 research 표만 건드림을 고정한다. 리뷰 예외 하나를 명시한다: targets 의 KIS 보유 읽기는 `app.services.brokers.kis` 패키지를 거치는데 그 `__init__` 이 주문 클라이언트를 import 하므로(hk 6145 `session_segment` 가 이미 같은 패키지의 `live_order_expiry` 에 의존한다) 그 루트를 경유한 도달만 허용 목록으로 인정하고, 라우터는 KIS 클라이언트를 `_HoldingsOnlyReader`(`fetch_my_stocks`/`fetch_my_us_stocks` 두 메서드만)로 감싼다. KIS 루트 밖에서 도달하는 주문 모듈은 테스트 실패다. 스케줄러·과거 백필·Go 클라이언트·주문 경로는 범위 밖이고, 테스트는 `tests/routers/test_research_minutes_ingest{,_auth,_db,_static_guard}.py`·`tests/services/research_candles/test_minute_ingest.py`(DB 는 CI)다.
+hk 6343 HTTP 경로의 수집기는 닫힌 1분봉을 토큰 인증 표면으로 보내고 서버가 기존 writer 로 쓴다. hk 7488의 Fillwire 직접 쓰기는 전용 역할과 [시세 writer 계약](../contracts/market-data-writer.md)을 따르며, HTTP 경로의 서버 검증은 그대로 적용된다. 표면은 `/trading/api/research-minutes/` 아래 둘이며 `app/routers/research_minutes_ingest.py`·`app/schemas/research_minutes_ingest.py`·`app/services/research_candles/minute_ingest.py` 에 있고, 게이트·토큰 검사는 `AuthMiddleware` 의 전용 분기다(게이트 `RESEARCH_MINUTES_INGEST_ENABLED` 는 정확히 `"true"` 일 때만 열리고, 꺼져 있으면 어떤 경로든 DB 접근 전에 404, 토큰 `RESEARCH_MINUTES_INGEST_TOKEN` 이 비면 403, 틀리면 401 이며 세션 쿠키는 대체가 아니다). `POST .../ingest` 는 한 시장의 배치(최대 1,000봉)를 받아 봉마다 자기 SAVEPOINT 로 `SqlMinuteWriter.insert_one` 을 실행한다 — `ON CONFLICT (time_utc, symbol, venue) DO NOTHING` 이므로 재전송은 0행이고 `retrieved_at`(최초 수신)은 먼저 도착한 쪽이 고정한다. 응답 `results[]` 는 요청 `bars[]` 와 위치로 대응하며 `inserted`/`already_present`/`rejected`(사유는 닫힌 어휘 또는 쓰기 실패의 예외 클래스 이름)만 담는다. 서버가 소유한 필드는 클라이언트에서 받지 않는다: `session_segment` 는 `session_segment_of`, `session_date`/`session_date_kst` 는 `time_utc` 에서 유도하고, `received_at` 은 시간대가 있어야 하고 서버 시계 +5초를 넘는 미래이거나 봉 시작보다 이르면 그 항목을 거부한다(재시도·백필이 더 이른 수신을 주장할 수 없다). 🔴 닫힌 봉만 저장한다 — 수집기와 같은 `is_closed(bar_start, min(received_at, now))`(시작 + 1분 + 10초)를 통과하지 못하면 `bar_not_closed` 로 항목 거부하고, `time_utc` 는 정렬된 분이어야 하며 2000-01-01 UTC 이전(Go zero time)·오버플로 시각(예: `9999-12-31T23:59:59-01:00`)은 항목 단위 `bar_time_invalid`/`received_at_invalid` 다(형성 중 봉이나 영구 partial 행을 남기지 않는다). `source` 는 시장별 닫힌 집합(KR `KIWOOM|KIS|TOSS|UNKNOWN`, US `KIS|TOSS|YAHOO|UNKNOWN`)이며 이는 두 표의 CHECK 와 같다 — 새 소스는 그 소스 티켓의 추가형 마이그레이션 없이는 받지 않는다(이 표면에는 마이그레이션이 없다). `GET .../targets?market=kr|us` 는 읽기 전용으로 `build_targets`(hk 6299 단계·예산)와 `targets_report` 를 그대로 돌려주므로 계층 규칙의 정본은 Python 하나다. 정적 테스트 `tests/routers/test_research_minutes_ingest_static_guard.py` 가 라우터(함수 내부 import 포함)와 모듈 수준 import 폐쇄에서 상대 import·부모 패키지를 해석해 주문·원장·승인·슬리브·판단근거 모듈의 도달을 검사하고, writer SQL 이 두 research 표만 건드림을 고정한다. 리뷰 예외 하나를 명시한다: targets 의 KIS 보유 읽기는 `app.services.brokers.kis` 패키지를 거치는데 그 `__init__` 이 주문 클라이언트를 import 하므로(hk 6145 `session_segment` 가 이미 같은 패키지의 `live_order_expiry` 에 의존한다) 그 루트를 경유한 도달만 허용 목록으로 인정하고, 라우터는 KIS 클라이언트를 `_HoldingsOnlyReader`(`fetch_my_stocks`/`fetch_my_us_stocks` 두 메서드만)로 감싼다. KIS 루트 밖에서 도달하는 주문 모듈은 테스트 실패다. 스케줄러·과거 백필·Go 클라이언트·주문 경로는 범위 밖이고, 테스트는 `tests/routers/test_research_minutes_ingest{,_auth,_db,_static_guard}.py`·`tests/services/research_candles/test_minute_ingest.py`(DB 는 CI)다.
 
 **선물 market (hk 6424)**: `market="futures"` 항목은 같은 게이트·토큰·항목별 결과 모양으로 `research.kr_futures_candles_1m`에만 쓰며, 쓰기는 `ON CONFLICT (time_utc, symbol) DO NOTHING`이고 재전송은 0행이다(`retrieved_at`은 첫 수신). `symbol`은 `<PRODUCT>.<YYMM>` 정본이며 `product`·`contract_month`(YYMM)·`roll_state`·`session_segment`·`session_date`는 서버가 같은 Python 규칙(`parse_futures_contract_symbol`, `roll_state`, `session_segment_of("futures", …)`, `futures_session_date`)으로 다시 계산한다. 보내온 값은 선택 필드이며 서버 값과 다르면 항목별 `*_mismatch`로 거부하고, 서버는 그 값을 채택하지 않는다. `roll_state`의 앞/다음 판정에는 종목마스터의 상장 결제월이 필요하다: 공개 마스터(`fetch_master_rows`, 자격증명·선물 시세 게이트 없음)를 프로세스 안에서 1시간 캐시하며, 읽지 못하면 선물 항목은 `master_unavailable`로 거부한다(상태를 추측해 저장하지 않으며 재전송 가능). `venue`는 `KRX`만 받고 `value`는 없어야 한다(`field_not_applicable`). 주식 시장(kr/us) 항목에 선물 전용 필드가 실리면 같은 사유로 거부한다.
 
@@ -2096,3 +2096,38 @@ KR 단축코드만(hk 6970): `validator.KR_SHORT_CODE`와 같은 `[0-9A-Z]{6}`�
   `deploy/dagu/at-level-plans/` 는 미등록 사본이다.
 - **테스트**: `tests/services/level_plans/`(규칙·생산자·정적 가드·마이그레이션 형태),
   `tests/routers/test_level_plans.py`, `tests/scripts/test_build_level_plans_cli.py`; DB 왕복은 CI.
+
+### 후보 순위 및 평가 (hk 7457)
+
+`scripts.candidate_scoring`의 `build`는 시장별 시점 기준 순위를
+`review.candidate_scoring_runs`에 추가한다. 관측 및 사건 시각은 컷오프보다
+엄격히 앞서야 한다. 현재 값이 컷오프 이후에 갱신된 소스는 그 값을 사용하지
+않는다. 가격 요인은 마감된 일봉, 국내·미국 매수 후보는 저장된 모멘텀 관측,
+암호화폐 매수 후보는 저장 일봉 거래대금과 운영자 워치리스트를 사용한다.
+Binance의 일봉 범위는 USDT USD-M이다. 매도 후보의 합집합은 컷오프 시점의
+hk 7454 워치리스트와 저장 계좌 스냅샷 보유 종목이다. 이 계좌 스냅샷은
+Binance 실보유를 제공하지 않으며 해당 범위는 `snapshot_unavailable`로 표시한다.
+
+일일 계획과 같은 동점 평균 백분위 공식을 적용한다. 미관측 값과 표본이 1개인 요인은
+가중평균에서 제외하고 사유를 저장한다. 확인된 시장 경보는 후보를 순위에서
+제외한다. 정책 버전, 실제 가중치, 원시 요인 값과 시각, 점수와 동점 순위를
+보존한다. 회차는 시장, 일봉 출처 거래소, 컷오프 당시 정규 세션 상태,
+`as_of`를 기록한다. 초기 국내 보드는 KRX 일봉만 사용한다. 매수와 매도는
+각각 `buy_strength`와 `reduce_basis`를 기록한다. `data_readiness`는 시장에
+해당하는 정책 요인과 확인 대기 뉴스 링크를 분모로 삼고 관측 가능한 요인 수를
+분자로 삼는다. 대기 뉴스는 `pending_news`에 포함하고 채점에서 제외한다.
+컷오프 이후 링크가 갱신되어 당시 상태를 입증할 수 없으면
+`pending_news`와 `data_readiness`는 null이다.
+`evaluate`는 컷오프 이후 첫 종가를 기준으로 고정 거래일 또는 UTC
+일봉 간격의 비용 차감 수익률을 붙인다. 국내 일봉은 20:00 KST에 정산된다.
+후속 정정이 있으면 연결된 일봉 이력으로 기준 시각 이전 버전을 복원한다.
+미국 수익률에는 같은 수집 배치의 분할조정 Alpaca 종가 쌍만 사용하며,
+비교 가능한 목표 종가가 없으면 수익률은 미상이다.
+평가는 한 회차·방향·기간별 요인과 합성 점수에 대해 Spearman 순위 상관과
+상하위 10% 평균 수익률 차이를 반환한다.
+
+`list`, DEFAULT MCP `get_candidate_scoring`, GET
+`/trading/api/candidate-scoring`은 저장 회차를 읽는다.
+`CANDIDATE_SCORING_ENABLED`는 기본 false이며 HTTP에는
+`X-Candidate-Scoring-Read-Token` 전용 헤더가 필요하다. 스코어러는 주문이나
+워치리스트를 변경하지 않는다. Dagu 파일은 수동 실행용 복사본이다.

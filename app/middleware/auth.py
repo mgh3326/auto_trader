@@ -239,6 +239,19 @@ class AuthMiddleware:
         # Routed path, not the Host-derived ``request.url.path`` — see __call__.
         path = scope.get("path") or request.url.path
 
+        if get_route_path(scope).rstrip("/") == "/trading/api/candidate-scoring":
+            if not settings.candidate_scoring_enabled or request.method != "GET":
+                return JSONResponse(status_code=404, content={"detail": "Not Found"})
+            expected = settings.candidate_scoring_read_token
+            if not expected:
+                return JSONResponse(status_code=403, content={"detail": "Scope denied"})
+            supplied = request.headers.get("X-Candidate-Scoring-Read-Token", "")
+            if not hmac.compare_digest(supplied.encode(), expected.encode()):
+                return JSONResponse(
+                    status_code=401, content={"detail": "Authentication required"}
+                )
+            return None
+
         # Legacy paths must always pass through to deprecated router handlers.
         if self._is_legacy_deprecated_path(path):
             return None
