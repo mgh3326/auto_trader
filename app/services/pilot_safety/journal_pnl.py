@@ -307,6 +307,11 @@ async def p5_ledger(session) -> PilotLedger:
 # ------------------------------------------------- P4 (USDT treated as USD)
 
 
+def p4_fingerprint_valid(fingerprint: str) -> bool:
+    """The P4 account fingerprint shape the P4 runner's settings require."""
+    return re.fullmatch(r"[0-9a-f]{64}", fingerprint) is not None
+
+
 async def p4_ledger(session, *, fingerprint: str | None = None) -> PilotLedger:
     """P4 realized P&L for one account of the P4 journal (hk 7651).
 
@@ -317,7 +322,7 @@ async def p4_ledger(session, *, fingerprint: str | None = None) -> PilotLedger:
     fingerprint that is not 64 lowercase hex is ``p4_account_fingerprint_invalid``
     and never falls through to journal inference.
     """
-    if fingerprint is not None and not re.fullmatch(r"[0-9a-f]{64}", fingerprint):
+    if fingerprint is not None and not p4_fingerprint_valid(fingerprint):
         return _unknown("p4", "USD", "p4_account_fingerprint_invalid")
     try:
         if fingerprint is None:

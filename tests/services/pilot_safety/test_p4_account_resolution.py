@@ -184,3 +184,67 @@ async def test_malformed_env_fingerprint_never_falls_back_to_the_journal(
     details = persist.await_args.kwargs["details"]
     assert details["unknown_reasons"] == ["p4_account_fingerprint_invalid"]
     assert session.statements == []
+
+
+class _SavepointJournal(_Journal):
+    """Savepoint-capable fake, as a real AsyncSession is."""
+
+    def begin_nested(self):
+        session = self
+
+        class _Savepoint:
+            async def __aenter__(self):
+                return session
+
+            async def __aexit__(self, *exc):
+                return False
+
+        return _Savepoint()
+
+
+@pytest.mark.asyncio
+async def test_malformed_fingerprint_latches_before_the_entry_watermark(monkeypatch):
+    monkeypatch.delenv(P4_ACCOUNT_FINGERPRINT_ENV, raising=False)
+    monkeypatch.setattr(
+        check, "read_global_kill_state", AsyncMock(return_value={"killed": False})
+    )
+    watermark = AsyncMock(side_effect=RuntimeError("journal unreadable"))
+    monkeypatch.setattr(check, "journal_watermark", watermark)
+    persist = AsyncMock(return_value=True)
+    monkeypatch.setattr(check, "persist_kill", persist)
+    session = _SavepointJournal(_round_trip(FP_A))
+
+    result = await check.check_global_kill(
+        session,
+        pilot="p2",
+        usd_krw=Decimal(1400),
+        pilots=("p4",),
+        p4_fingerprint=f" {FP_A}",
+    )
+
+    assert result.blocked
+    assert watermark.await_count == 0
+    assert session.statements == []
+    details = persist.await_args.kwargs["details"]
+    assert details["unknown_reasons"] == ["p4_account_fingerprint_invalid"]
+
+
+@pytest.mark.asyncio
+async def test_valid_fingerprint_still_takes_the_entry_watermark(monkeypatch):
+    monkeypatch.setattr(
+        check, "read_global_kill_state", AsyncMock(return_value={"killed": False})
+    )
+    watermark = AsyncMock(return_value=(0, 4, 0, 0))
+    monkeypatch.setattr(check, "journal_watermark", watermark)
+    monkeypatch.setattr(check, "persist_kill", AsyncMock(return_value=True))
+
+    result = await check.check_global_kill(
+        _SavepointJournal(_round_trip(FP_A)),
+        pilot="p2",
+        usd_krw=Decimal(1400),
+        pilots=("p4",),
+        p4_fingerprint=FP_A,
+    )
+
+    assert not result.blocked
+    assert watermark.await_count == 1

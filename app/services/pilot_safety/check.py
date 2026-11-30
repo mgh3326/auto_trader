@@ -19,7 +19,7 @@ from app.services.brokers.binance.usdm_live_pilot.config import (
 )
 from app.services.brokers.binance.usdm_live_pilot.funding import p4_funding_covered
 from app.services.pilot_safety.global_loss import GlobalLoss, combine, limit_reached
-from app.services.pilot_safety.journal_pnl import read_ledgers
+from app.services.pilot_safety.journal_pnl import p4_fingerprint_valid, read_ledgers
 from app.services.pilot_safety.kill_store import (
     journal_watermark,
     persist_kill,
@@ -58,8 +58,18 @@ async def check_global_kill(
         configured = os.getenv(P4_ACCOUNT_FINGERPRINT_ENV, "")
         if configured:
             p4_fingerprint = configured
+    # A malformed P4 fingerprint can only block: skip the entry watermark
+    # (which counts the P4 journal) so it cannot raise before the kill is
+    # recorded; the P4 reader turns the value into an unknown that latches.
+    p4_invalid = (
+        "p4" in pilots
+        and p4_fingerprint is not None
+        and not p4_fingerprint_valid(p4_fingerprint)
+    )
     proof = (
-        await journal_watermark(session) if hasattr(session, "begin_nested") else None
+        await journal_watermark(session)
+        if hasattr(session, "begin_nested") and not p4_invalid
+        else None
     )
     ledgers = await read_ledgers(session, pilots=pilots, p4_fingerprint=p4_fingerprint)
     if usd_krw is None and any(
