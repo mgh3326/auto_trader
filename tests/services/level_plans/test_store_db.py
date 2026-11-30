@@ -22,9 +22,21 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 
 def _now() -> datetime:
-    """A fresh far-future instant so parallel suites never share a batch."""
+    """A fresh far-future instant so parallel suites never share a symbol."""
     minutes = int(uuid4().hex[:6], 16) % 500_000
     return datetime(2095, 1, 1, tzinfo=UTC) + timedelta(minutes=minutes * 3, seconds=30)
+
+
+async def _newest_now(session) -> datetime:
+    """An instant strictly newer than every stored batch (the reader picks max)."""
+    latest = (
+        await session.execute(
+            text("SELECT max(observed_at) FROM public.level_plan_batches")
+        )
+    ).scalar_one()
+    if latest is None:
+        return _now()
+    return max(_now(), latest + timedelta(minutes=1))
 
 
 def _symbol() -> str:
@@ -75,7 +87,7 @@ async def test_two_batches_assign_versions_and_the_reader_serves_the_newest(
     db_session,
 ) -> None:
     symbol = _symbol()
-    now = _now()
+    now = await _newest_now(db_session)
     first = await store.insert_batch(db_session, _batch(symbol, now=now))
     second = await store.insert_batch(db_session, _batch(symbol, now=now))
     await db_session.commit()
@@ -105,7 +117,7 @@ async def test_two_batches_assign_versions_and_the_reader_serves_the_newest(
 
 async def test_rows_are_served_with_exact_decimal_strings(db_session) -> None:
     symbol = _symbol()
-    now = _now()
+    now = await _newest_now(db_session)
     plan = _plan(symbol, now)
     await store.insert_batch(db_session, _batch(symbol, now=now, plan=plan))
     await db_session.commit()
