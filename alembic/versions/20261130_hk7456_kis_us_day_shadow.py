@@ -1,5 +1,6 @@
 """Add the isolated v4 KIS US day-market shadow journal."""
 
+# expand-contract: contract-step 7456
 from alembic import op
 
 revision = "20261130_hk7456_us_day_shadow"
