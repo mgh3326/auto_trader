@@ -1892,3 +1892,9 @@ The P4 cost projection covers the dedicated pilot account from 2026-11-30
 UTC using bounded daily commission and funding reads. Missing or truncated
 coverage means unknown. The shared kill and resume writers take the same
 transaction lock that pilot journals take for their final entry claim check.
+
+Under `decision/2026-11-30/at-unattended-pilots`, a P4 fill whose signed
+income is pending blocks new entries for up to 30 minutes from broker fill
+evidence without latching the global kill. Incomplete coverage at expiry
+is unknown and latches the shared kill. Independent unknown inputs still
+latch immediately. Terminal fills are recorded before income refresh.

@@ -26,7 +26,7 @@ from __future__ import annotations
 import json
 from collections import defaultdict
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -387,29 +387,64 @@ async def p4_ledger(session, *, fingerprint: str | None = None) -> PilotLedger:
         }
         latest = None
         cost_required = False
+        uncovered: list[datetime | None] = []
+        now = datetime.now(UTC)
         for key, payload in events.items():
             if key.startswith("income:"):
-                latest = payload
+                cost_required = True
+                if payload.get("net_cost") is not None:
+                    latest = payload
+                    observed = datetime.fromisoformat(payload["through"])
+                    uncovered = [
+                        stamp
+                        for stamp in uncovered
+                        if stamp is not None and stamp > observed
+                    ]
             elif (
                 key.startswith("outcome:")
                 and key in outcome_times
-                and outcome_times[key] >= INCOME_START
                 and _dec(payload["qty"]) > 0
             ):
+                stamp = payload.get("updateTime")
+                updated = (
+                    datetime.fromtimestamp(stamp / 1000, UTC)
+                    if type(stamp) is int
+                    else None
+                )
+                if (updated or outcome_times[key]) < INCOME_START:
+                    continue
                 cost_required = True
-                # A fill and its cost observation are published together.
+                uncovered.append(updated)
                 latest = payload.get("income")
+                if latest is not None and latest.get("net_cost") is not None:
+                    observed = datetime.fromisoformat(latest["through"])
+                    uncovered = [
+                        stamp
+                        for stamp in uncovered
+                        if stamp is not None and stamp > observed
+                    ]
         through = None
-        if cost_required or latest is not None:
+        if cost_required:
             try:
+                if uncovered:
+                    raise ValueError("fill newer than income coverage")
                 through = datetime.fromisoformat(latest["through"])
-                if latest[
-                    "since"
-                ] != INCOME_START.isoformat() or through > datetime.now(UTC):
+                if (
+                    latest["since"] != INCOME_START.isoformat()
+                    or not INCOME_START <= through <= now
+                ):
                     raise ValueError("incomplete P4 income coverage")
                 realized += _dec(latest["net_cost"])
             except (KeyError, TypeError, ValueError, InvalidOperation):
-                reasons.append("p4_income_coverage_unknown")
+                pending = bool(uncovered) and all(
+                    stamp is not None and stamp <= now < stamp + timedelta(minutes=30)
+                    for stamp in uncovered
+                )
+                reasons.append(
+                    "p4_income_refresh_pending"
+                    if pending
+                    else "p4_income_coverage_unknown"
+                )
         # symbol → (signed_qty, entry_avg_price)
         positions: dict[str, tuple[Decimal, Decimal]] = {}
         for claim in claims:

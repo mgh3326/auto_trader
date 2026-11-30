@@ -189,3 +189,81 @@ async def test_flat_p4_prior_day_coverage_is_accepted(monkeypatch):
     )
     assert ledger.open_lots == ()
     assert ledger.realized == Decimal(-1)
+
+
+@pytest.mark.asyncio
+async def test_incomplete_p4_cost_refresh_keeps_covering_snapshot():
+    from datetime import UTC, datetime, timedelta
+
+    from app.services.pilot_safety.journal_pnl import p4_ledger
+
+    now = datetime.now(UTC)
+    start = "2026-11-30T00:00:00+00:00"
+    ledger = await p4_ledger(
+        Rows(
+            [
+                (
+                    "income:previous",
+                    {
+                        "since": start,
+                        "through": (now - timedelta(seconds=1)).isoformat(),
+                        "net_cost": "-5",
+                    },
+                ),
+                (
+                    "income:latest",
+                    {"since": start, "through": now.isoformat(), "net_cost": None},
+                ),
+            ]
+        ),
+        fingerprint="a" * 64,
+    )
+    assert ledger.realized == Decimal(-5)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "age_minutes, reason",
+    [(29, "p4_income_refresh_pending"), (30, "p4_income_coverage_unknown")],
+)
+async def test_p4_income_grace_expires_at_thirty_minutes(
+    age_minutes, reason, monkeypatch
+):
+    from datetime import UTC, datetime, timedelta
+
+    from app.services.pilot_safety import journal_pnl
+
+    now = datetime(2026, 11, 30, 12, tzinfo=UTC)
+    fill_at = now - timedelta(minutes=age_minutes)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now
+
+    monkeypatch.setattr(journal_pnl, "datetime", Clock)
+    ledger = await journal_pnl.p4_ledger(
+        Rows(
+            [
+                (
+                    "claim:buy",
+                    {
+                        "key": "buy",
+                        "side": "BUY",
+                        "symbol": "BTCUSDT",
+                        "time": fill_at.isoformat(),
+                    },
+                ),
+                (
+                    "outcome:buy",
+                    {
+                        "qty": "1",
+                        "avg_price": "100",
+                        "updateTime": int(fill_at.timestamp() * 1000),
+                    },
+                ),
+            ]
+        ),
+        fingerprint="a" * 64,
+    )
+    assert ledger.unknown_reasons == (reason,)

@@ -63,32 +63,76 @@ def _fresh_korean_quote(date: str | None, clock: str | None) -> bool:
     return timedelta(0) <= datetime.now(kst) - observed <= timedelta(seconds=5)
 
 
-async def kis_kr_mark(symbol: str, kis_client: Any | None) -> Decimal | None:
-    """KIS domestic current price; ``None`` without a client (fail closed)."""
-    if kis_client is None:
+async def _official_close(
+    session, market: str, symbol: str, now: datetime
+) -> Decimal | None:
+    from app.services.strategy_sleeves.marks import latest_close_marks
+
+    if session is None:
         return None
+    async with session.begin_nested():
+        closes = await latest_close_marks(session, market, [symbol], now)
+    return closes.get(symbol)
+
+
+async def kis_kr_mark(
+    symbol: str, kis_client: Any | None, *, session=None
+) -> Decimal | None:
+    """Use the live book during KR windows and the verified close while closed."""
+    from app.services.daily_loss_monitor.accounts import ACCOUNTS
+    from app.services.daily_loss_monitor.marks import trading_windows
+
     try:
-        quote = await kis_client.inquire_price_raw_evidence(symbol, market="UN")
-        if quote["stck_shrn_iscd"] == symbol and _fresh_korean_quote(
-            quote.get("stck_bsop_date"), quote.get("stck_cntg_hour")
+        now = datetime.now(ZoneInfo("Asia/Seoul"))
+        windows = trading_windows(ACCOUNTS["kis_live_kr"], now.date())
+        active = next(
+            ((opens, closes) for opens, closes in windows if opens <= now < closes),
+            None,
+        )
+        if active is None:
+            return await _official_close(session, "equity_kr", symbol, now)
+        if kis_client is None:
+            return None
+        venue = (
+            "NX" if (active[0].hour, active[0].minute) in {(8, 0), (15, 40)} else "J"
+        )
+        book, extra = await kis_client.inquire_orderbook_snapshot(symbol, market=venue)
+        if not _fresh_korean_quote(
+            book.get("stck_bsop_date") or (extra or {}).get("stck_bsop_date"),
+            book.get("aspr_acpt_hour"),
         ):
-            return _decimal(quote["stck_prpr"])
-        return None
+            return None
+        return _decimal(book["bidp1"])
     except Exception:
         return None
 
 
-async def kis_us_mark(symbol: str, exchange: str, client: Any | None) -> Decimal | None:
-    """KIS overseas current price; ``None`` without a client (fail closed)."""
-    if client is None:
-        return None
+async def kis_us_mark(
+    symbol: str, exchange: str, client: Any | None, *, session=None
+) -> Decimal | None:
+    """Use day-market quotes in their window and a verified close when closed."""
     try:
         from app.services.brokers.kis.overseas_daytime import OverseasDaytimeClient
+        from app.services.daily_loss_monitor.accounts import ACCOUNTS
+        from app.services.daily_loss_monitor.marks import trading_windows
+        from app.services.daily_loss_monitor.rules import QUOTE_MAX_AGE
         from app.services.kis_us_daymarket_pilot.session import current_window
 
         now = datetime.now(ZoneInfo("Asia/Seoul"))
         window = await current_window(now)
         if window is None or not window.opens <= now < window.closes:
+            local = now.astimezone(ZoneInfo("America/New_York"))
+            windows = trading_windows(ACCOUNTS["kis_live_us"], local.date())
+            if not any(opens <= local < closes for opens, closes in windows):
+                return await _official_close(session, "equity_us", symbol, now)
+            if client is None:
+                return None
+            quote = (await client.inquire_overseas_price(symbol, exchange)).iloc[0]
+            asof = datetime.fromisoformat(quote["quote_asof"])
+            if not timedelta(0) <= now - asof <= QUOTE_MAX_AGE:
+                return None
+            return _decimal(quote["close"])
+        if client is None:
             return None
         book = await OverseasDaytimeClient(client).asking_price(
             symbol=symbol, exchange_code=exchange

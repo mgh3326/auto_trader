@@ -81,14 +81,16 @@ async def check_global_kill(
                 continue
             match lot.pilot:
                 case "p2":
-                    marks[key] = await mark_sources.kis_kr_mark(lot.symbol, kis)
+                    marks[key] = await mark_sources.kis_kr_mark(
+                        lot.symbol, kis, session=session
+                    )
                 case "p4":
                     marks[key] = await mark_sources.binance_usdm_mark(lot.symbol)
                 case "p5":
                     marks[key] = await mark_sources.bithumb_mark(lot.symbol)
                 case "p6":
                     marks[key] = await mark_sources.kis_us_mark(
-                        lot.symbol, lot.venue, kis
+                        lot.symbol, lot.venue, kis, session=session
                     )
     finally:
         if kis is not None:
@@ -104,7 +106,10 @@ async def check_global_kill(
         except Exception:  # noqa: BLE001 - missing FX trips the shared kill
             pass
     for ledger in ledgers:
-        if ledger.pilot == "p4":
+        if (
+            ledger.pilot == "p4"
+            and "p4_income_refresh_pending" not in ledger.unknown_reasons
+        ):
             for lot in ledger.open_lots:
                 if not await mark_sources.p4_funding_covered(
                     lot.symbol, ledger.income_through
@@ -114,6 +119,9 @@ async def check_global_kill(
     if not limit_reached(gl):
         set_entry_proof(proof)
         return GlobalCheck(blocked=False, reason=None, gl=gl)
+
+    if gl.unknown_reasons == ("p4_income_refresh_pending",):
+        return GlobalCheck(blocked=True, reason="p4_income_refresh_pending", gl=gl)
 
     details: dict[str, Any] = {
         "total_krw": str(gl.total_krw) if gl.total_krw is not None else None,
