@@ -1984,3 +1984,12 @@ income is pending blocks new entries for up to 30 minutes from broker fill
 evidence without latching the global kill. Incomplete coverage at expiry
 is unknown and latches the shared kill. Independent unknown inputs still
 latch immediately. Terminal fills are recorded before income refresh.
+
+P4 account resolution for the shared kill (hk 7651): P2 and P6 runners do
+not carry `BINANCE_USDM_LIVE_PILOT_ACCOUNT_FINGERPRINT`. A fingerprint passed
+in, or present in the environment, is used and must match rows in the P4
+journal; a configured fingerprint absent from a non-empty journal is unknown
+(`p4_account_mismatch`). Without one, the P4 journal's distinct fingerprints
+decide: exactly one is used, two or more are unknown (`p4_account_ambiguous`).
+An empty P4 journal is zero realized either way. Unknown still latches the
+shared kill; thresholds and exits are unchanged.

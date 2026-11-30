@@ -307,20 +307,41 @@ async def p5_ledger(session) -> PilotLedger:
 
 
 async def p4_ledger(session, *, fingerprint: str | None = None) -> PilotLedger:
+    """P4 realized P&L for one account of the P4 journal (hk 7651).
+
+    Account resolution, fail closed: an explicit fingerprint wins but must
+    match rows in the journal (``p4_account_mismatch`` otherwise); without one,
+    the journal's single distinct fingerprint is used, two or more are
+    ``p4_account_ambiguous``. An empty journal is zero realized.
+    """
     try:
-        if fingerprint is not None:
-            rows = (
+        if fingerprint is None:
+            accounts = (
                 await _read_rows(
                     session,
                     text(
-                        "SELECT event_key, details "
-                        f"FROM {P4_EVENTS_TABLE} "
-                        "WHERE fingerprint = :account ORDER BY created_at, event_key"
+                        f"SELECT DISTINCT fingerprint FROM {P4_EVENTS_TABLE} "
+                        "ORDER BY fingerprint LIMIT 2"
                     ),
-                    {"account": fingerprint},
                 )
             ).all()
-        else:
+            if not accounts:
+                return PilotLedger(pilot="p4", realized=Decimal(0), currency="USD")
+            if len(accounts) > 1:
+                return _unknown("p4", "USD", "p4_account_ambiguous")
+            fingerprint = accounts[0][0]
+        rows = (
+            await _read_rows(
+                session,
+                text(
+                    "SELECT event_key, details "
+                    f"FROM {P4_EVENTS_TABLE} "
+                    "WHERE fingerprint = :account ORDER BY created_at, event_key"
+                ),
+                {"account": fingerprint},
+            )
+        ).all()
+        if not rows:
             any_row = (
                 await _read_rows(
                     session,
@@ -328,7 +349,7 @@ async def p4_ledger(session, *, fingerprint: str | None = None) -> PilotLedger:
                 )
             ).first()
             if any_row is not None:
-                return _unknown("p4", "USD", "p4_account_unconfigured")
+                return _unknown("p4", "USD", "p4_account_mismatch")
             return PilotLedger(pilot="p4", realized=Decimal(0), currency="USD")
     except Exception as exc:
         return _unknown("p4", "USD", f"p4_journal_unreadable:{type(exc).__name__}")
