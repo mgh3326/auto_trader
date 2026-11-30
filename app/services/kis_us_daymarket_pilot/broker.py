@@ -23,6 +23,7 @@ from app.services.brokers.kis.overseas_daytime import (
     DaytimeBook,
     DaytimeSendResult,
     OverseasDaytimeClient,
+    daytime_limit_price,
 )
 from app.services.brokers.kis.send_outcome import (
     OrderSendDisposition,
@@ -80,6 +81,7 @@ class PilotBroker(Protocol):
         *,
         order_no: str,
         symbol: str,
+        branch_no: str | None = None,
         claimed_at: datetime,
         side: Literal["buy", "sell"],
         quantity: int,
@@ -143,7 +145,12 @@ def _field(row: dict, name: str) -> str:
 
 
 def _terminal_state(
-    row: dict, side: Literal["buy", "sell"], quantity: int, price: Decimal
+    row: dict,
+    side: Literal["buy", "sell"],
+    quantity: int,
+    price: Decimal,
+    *,
+    complete_history: bool,
 ) -> OrderState | None:
     filled = _decimal(_field(row, "ft_ccld_qty"))
     remaining = _decimal(_field(row, "nccs_qty"))
@@ -162,7 +169,10 @@ def _terminal_state(
         _field(row, "prcs_stat_name"),
         cancel_evidence=row_has_cancel_evidence(row),
     )
-    if status == "filled" and filled == quantity:
+    rejected = any(
+        _field(row, name).strip("0-") for name in ("rjct_rson", "rjct_rson_name")
+    )
+    if status == "filled" and filled == quantity and not rejected:
         fill_price = _decimal(_field(row, "ft_ccld_unpr3"))
         if fill_price is None or fill_price <= 0:
             return None
@@ -171,12 +181,15 @@ def _terminal_state(
         ):
             return None
         return OrderState(status, quantity, 0, fill_price, dict(row))
-    # Zero unfilled quantity alone cannot prove that a zero-fill order ended.
-    if status == "cancelled" and filled == 0:
+    # Preserve the existing expiry rule for complete inquiries. A partial
+    # inquiry needs affirmative cancellation or rejection evidence.
+    if filled == 0 and (
+        rejected or status == "cancelled" or (complete_history and status == "expired")
+    ):
         fill_price = _field(row, "ft_ccld_unpr3")
         if fill_price and _decimal(fill_price) != 0:
             return None
-        return OrderState(status, 0, 0, None, dict(row))
+        return OrderState("rejected" if rejected else status, 0, 0, None, dict(row))
     return None
 
 
@@ -298,6 +311,7 @@ class KisDaymarketBroker:
         *,
         order_no: str,
         symbol: str,
+        branch_no: str | None = None,
         claimed_at: datetime,
         side: Literal["buy", "sell"],
         quantity: int,
@@ -306,12 +320,15 @@ class KisDaymarketBroker:
         # The P6 daytime window belongs to the next US trading day after the
         # 20:00 ET rollover, which is already the claim's KST calendar date.
         business_date = claimed_at.astimezone(KST).strftime("%Y%m%d")
+        price = daytime_limit_price(price)
+        branch_no = (branch_no or "").strip()
 
         def matching_row(rows: list[dict]) -> dict | None:
             matches = [
                 row
                 for row in rows
                 if _field(row, "odno").lstrip("0") == order_no.lstrip("0")
+                and (not branch_no or _field(row, "ord_gno_brno") == branch_no)
             ]
             if len(matches) > 1:
                 raise RuntimeError("order number matches more than one history row")
@@ -329,10 +346,13 @@ class KisDaymarketBroker:
             return row
 
         def terminal_match(rows: list[dict]) -> dict | None:
+            if not branch_no:
+                return None
             row = matching_row(rows)
             return (
                 row
-                if row is not None and _terminal_state(row, side, quantity, price)
+                if row is not None
+                and _terminal_state(row, side, quantity, price, complete_history=False)
                 else None
             )
 
@@ -348,7 +368,7 @@ class KisDaymarketBroker:
         row = matching_row(rows)
         if row is None:
             return None
-        terminal = _terminal_state(row, side, quantity, price)
+        terminal = _terminal_state(row, side, quantity, price, complete_history=True)
         if terminal is not None:
             return terminal
         state = order_state_from_row(row)

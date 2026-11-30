@@ -17,6 +17,7 @@ from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal, Protocol, cast
 
+from app.services.brokers.kis.overseas_daytime import daytime_limit_price
 from app.services.kis_us_daymarket_pilot.limits import (
     DAILY_LOSS_LIMIT_USD,
     DAILY_ORDER_LIMIT,
@@ -276,7 +277,7 @@ def check_append(
         if kind == "filled":
             fill_price = money(payload.get("fill_price"), "fill_price")
             _fee(payload)
-            limit = money(claim["price"], "price")
+            limit = daytime_limit_price(money(claim["price"], "price"))
             if (claim["side"] == "buy" and fill_price > limit) or (
                 claim["side"] == "sell" and fill_price < limit
             ):

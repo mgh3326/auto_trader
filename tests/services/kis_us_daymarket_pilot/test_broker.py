@@ -315,9 +315,48 @@ async def test_held_quantity_reads_total_and_zero_when_absent(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    ("reason", "status"),
+    [
+        ({}, "expired"),
+        ({"rjct_rson": "1234"}, "rejected"),
+        ({"rjct_rson_name": "주문가능수량 초과"}, "rejected"),
+        ({"rjct_rson": "0000"}, "expired"),
+    ],
+)
+async def test_complete_history_resolves_expiry_and_explicit_rejection(reason, status):
+    row = FIXTURE["ccnl_row_open_buy"] | {"nccs_qty": "0"} | reason
+    state = await KisDaymarketBroker(FakeClient([row])).order_state(
+        order_no="4336",
+        symbol="NVDA",
+        claimed_at=NOW,
+        side="buy",
+        quantity=1,
+        price=Decimal("181.15"),
+    )
+    assert state is not None and state.status == status
+
+
+@pytest.mark.asyncio
+async def test_order_state_matches_legacy_claim_at_wire_price():
+    state = await KisDaymarketBroker(
+        FakeClient([FIXTURE["ccnl_row_filled_buy"]])
+    ).order_state(
+        order_no="4336",
+        symbol="NVDA",
+        claimed_at=NOW,
+        side="buy",
+        quantity=1,
+        price=Decimal("181.154"),
+    )
+    assert state is not None and state.status == "filled"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     "overrides",
     [
         {},
+        pytest.param({"ord_gno_brno": "02111"}, id="different-numbering-branch"),
         {"odno": "0000004444"},
         {"pdno": "AAPL"},
         {"ord_dt": "20261129"},
@@ -334,8 +373,11 @@ async def test_held_quantity_reads_total_and_zero_when_absent(monkeypatch):
         {"ft_ccld_qty": "0", "ft_ccld_unpr3": "0", "prcs_stat_name": "접수"},
     ],
 )
+@pytest.mark.parametrize(
+    "branch_no", ["01790", None], ids=["known-branch", "missing-branch"]
+)
 async def test_order_state_recovers_exact_terminal_row_on_continuation_error(
-    monkeypatch, overrides
+    monkeypatch, overrides, branch_no
 ):
     from unittest.mock import AsyncMock
 
@@ -370,13 +412,14 @@ async def test_order_state_recovers_exact_terminal_row_on_continuation_error(
         return await KisDaymarketBroker(client).order_state(
             order_no="4336",
             symbol="NVDA",
+            branch_no=branch_no,
             claimed_at=NOW,
             side="buy",
             quantity=1,
             price=Decimal("151.30"),
         )
 
-    if overrides:
+    if overrides or branch_no is None:
         with pytest.raises(RuntimeError, match="full inquiry restarts exhausted"):
             await read_order()
         assert request.await_count == 8

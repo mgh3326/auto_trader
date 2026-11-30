@@ -15,7 +15,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any, Literal
 
-from app.services.brokers.kis.overseas_daytime import DaytimeBook
+from app.services.brokers.kis.overseas_daytime import DaytimeBook, daytime_limit_price
 from app.services.kis_us_daymarket_pilot.broker import (
     KisDaymarketBroker,
     PilotBroker,
@@ -194,6 +194,7 @@ class _Round:
             state = await self.broker.order_state(
                 order_no=order_no,
                 symbol=order["symbol"],
+                branch_no=ack.payload.get("branch_no"),
                 claimed_at=claim.at,
                 side=order["side"],
                 quantity=order["quantity"],
@@ -480,6 +481,7 @@ async def run_once(
                 # be sellable above that entry cap; the sell guard remains the
                 # authority for whether the exit limit is safe.
                 _, ask = usable_book(book, enforce_price_cap=False)
+                ask = daytime_limit_price(ask)
             except Exception as exc:  # noqa: BLE001 - an unusable exit book
                 logger.warning("P6 exit book unusable: %s", type(exc).__name__)
                 book = None
@@ -534,6 +536,7 @@ async def run_once(
         exchange = await broker.exchange(symbol)
         book = await broker.book(symbol, exchange)
         bid, _ = usable_book(book)
+        bid = daytime_limit_price(bid)
         usd = await broker.usd_orderable()
         if usd is None or usd < bid:
             return {"status": "insufficient_usd_orderable"}
