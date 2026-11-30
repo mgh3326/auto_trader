@@ -15,7 +15,7 @@ from app.models.crypto_candles import CryptoCandle1d, CryptoCandle1m
 
 ROOT = Path(__file__).resolve().parents[1]
 SNAPSHOT = ROOT / "contracts/market-data/v1/tables.json"
-WRITER_REVISION = "20261130_hk7488_marketdata_writer"
+WRITER_REVISION = "20261130_hk7488_mdata_writer"
 REVIEWED_HEAD = WRITER_REVISION
 
 # These migrations contain the raw SQL definitions and column changes. Crypto
