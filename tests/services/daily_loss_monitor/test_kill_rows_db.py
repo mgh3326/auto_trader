@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 from pathlib import Path
+from runpy import run_path
 
 import pytest
 import sqlalchemy as sa
@@ -31,6 +32,14 @@ def _run_downgrade(sync_conn) -> None:
     context = MigrationContext.configure(sync_conn)
     with Operations.context(context):
         migration.downgrade()
+
+
+def _downgrade_from_current_head(sync_conn) -> None:
+    path = _MIGRATION_PATH.with_name("20261130_hk7456_kis_us_day_shadow.py")
+    shadow = run_path(str(path))
+    with Operations.context(MigrationContext.configure(sync_conn)):
+        shadow["downgrade"]()
+    _run_downgrade(sync_conn)
 
 
 async def _mode(db, account: str) -> str:
@@ -99,7 +108,7 @@ async def test_writer_freezes_active_and_never_unfreezes(db_session) -> None:
 async def test_downgrade_with_only_seed_rows_removes_exactly_them(db_session) -> None:
     """Seeds only: the downgrade succeeds and the table is back to hk 5441."""
     try:
-        await (await db_session.connection()).run_sync(_run_downgrade)
+        await (await db_session.connection()).run_sync(_downgrade_from_current_head)
         rows = {
             row.account: (row.mode, row.reason, row.updated_by)
             for row in (
