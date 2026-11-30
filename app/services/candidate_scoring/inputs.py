@@ -34,11 +34,15 @@ _WATCHLIST = text("""
 _MOMENTUM = text("""
     SELECT symbol FROM public.invest_momentum_event_snapshots
     WHERE market = :market AND snapshot_at >= :floor AND snapshot_at < :cutoff
-      AND first_received_at < :cutoff AND updated_at < :cutoff
+      AND created_at < :cutoff AND updated_at < :cutoff
+      AND (
+          (market = 'kr' AND collected_at < :cutoff)
+          OR (market = 'us' AND first_received_at < :cutoff)
+      )
     GROUP BY symbol ORDER BY max(snapshot_at) DESC, min(rank), symbol LIMIT 200
 """)
 _HOLDINGS = text("""
-    SELECT DISTINCT ON (account) account, holdings
+    SELECT DISTINCT ON (account) account, holdings, reasons, observed_at
     FROM review.account_value_snapshots
     WHERE market = 'account' AND observed_at < :cutoff AND created_at < :cutoff
     ORDER BY account, observed_at DESC, id DESC
@@ -56,6 +60,15 @@ _CRYPTO_SYMBOLS = text("""
     ) AS latest
     ORDER BY turnover DESC NULLS LAST, venue_symbol LIMIT 200
 """)
+_HOLDINGS_INCOMPLETE = frozenset(
+    {
+        "holdings_completeness_unknown",
+        "invalid_broker_balance",
+        "invalid_broker_holding",
+        "duplicate_holding_symbol",
+        "account_identity_unknown",
+    }
+)
 _EQUITY_BARS = {
     "kr": """
         SELECT symbol, time, close, low, close * volume AS turnover, source,
@@ -118,17 +131,14 @@ async def symbols_at(
     buy = {row["symbol"] for row in watchlist if row["allowed_side"] in ("buy", "both")}
     sell = {row["symbol"] for row in watchlist}
     holdings = (await db.execute(_HOLDINGS, {"cutoff": cutoff})).mappings().all()
-    if market == "binance":
-        has_holdings_snapshot = False
-    elif market == "upbit":
-        has_holdings_snapshot = any(
-            row["account"].startswith("upbit:") for row in holdings
-        )
-    else:
-        has_holdings_snapshot = any(
-            row["account"].startswith(("kis:", "toss:")) for row in holdings
-        )
-    for row in holdings:
+    prefixes = {
+        "upbit": ("upbit:",),
+        "kr": ("kis:", "toss:"),
+        "us": ("kis:", "toss:"),
+        "binance": (),
+    }[market]
+    relevant = [row for row in holdings if row["account"].startswith(prefixes)]
+    for row in relevant:
         for holding in row["holdings"]:
             if (
                 isinstance(holding, dict)
@@ -165,11 +175,15 @@ async def symbols_at(
                 )
             ).scalars()
         )
-    coverage = {
-        "holdings": "snapshot_available"
-        if has_holdings_snapshot
-        else "snapshot_unavailable"
-    }
+    coverage = {"holdings": "snapshot_unavailable"}
+    if relevant:
+        partial = any(
+            _HOLDINGS_INCOMPLETE.intersection(row["reasons"]) for row in relevant
+        )
+        coverage["holdings"] = "snapshot_partial" if partial else "snapshot_available"
+        coverage["holdings_oldest_observed_at"] = min(
+            row["observed_at"] for row in relevant
+        ).isoformat()
     return {"buy": buy, "sell": sell}, coverage
 
 

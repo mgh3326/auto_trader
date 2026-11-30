@@ -78,3 +78,47 @@ async def test_run_round_trip_and_append_only(db_session):
                 async with db_session.begin_nested():
                     await db_session.execute(text(sql))
         await db_session.rollback()
+
+
+async def test_kr_momentum_uses_collection_clock_for_rows_without_us_receipt(
+    db_session,
+):
+    from app.models.invest_momentum_event_snapshot import InvestMomentumEventSnapshot
+    from app.services.candidate_scoring.inputs import _MOMENTUM
+
+    cutoff = datetime(2040, 4, 3, 2, tzinfo=UTC)
+    observed = cutoff - timedelta(minutes=5)
+    async with db_session.begin():
+        for symbol, collected in (("123451", observed), ("123452", cutoff)):
+            db_session.add(
+                InvestMomentumEventSnapshot(
+                    symbol=symbol,
+                    market="kr",
+                    source="naver_stock",
+                    surface="kr:naver:rise",
+                    order_type="up",
+                    rank=1,
+                    snapshot_at=observed,
+                    trading_date=observed.date(),
+                    collected_at=collected,
+                    created_at=observed,
+                    updated_at=observed,
+                )
+            )
+        await db_session.flush()
+        symbols = (
+            (
+                await db_session.execute(
+                    _MOMENTUM,
+                    {
+                        "market": "kr",
+                        "floor": cutoff - timedelta(days=1),
+                        "cutoff": cutoff,
+                    },
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert symbols == ["123451"]
+        await db_session.rollback()

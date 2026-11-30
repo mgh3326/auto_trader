@@ -120,7 +120,7 @@ async def add_non_price(
                     )
 
     news_cutoff = cutoff.astimezone(UTC).replace(tzinfo=None)
-    news_market = "crypto" if market == "upbit" else market
+    news_market = "crypto" if market in ("upbit", "binance") else market
     for row in await _fetch(
         db,
         _NEWS,

@@ -116,3 +116,65 @@ async def test_read_api_token_gates_before_session(
     else:
         assert not calls
         read.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_sell_membership_keeps_proven_symbols_from_partial_holdings():
+    from app.services.candidate_scoring.inputs import symbols_at
+
+    def mapped(rows):
+        return SimpleNamespace(mappings=lambda: SimpleNamespace(all=lambda: rows))
+
+    observed = CUTOFF - timedelta(hours=1)
+    db = SimpleNamespace(
+        execute=AsyncMock(
+            side_effect=[
+                mapped([{"symbol": "WATCH", "allowed_side": "buy"}]),
+                mapped(
+                    [
+                        {
+                            "account": "kis:test-account",
+                            "observed_at": observed,
+                            "reasons": ["holdings_completeness_unknown"],
+                            "holdings": [
+                                {"symbol": "HELD", "currency": "USD", "quantity": "5"},
+                                {"symbol": "ZERO", "currency": "USD", "quantity": "0"},
+                                {"symbol": "KR", "currency": "KRW", "quantity": "1"},
+                            ],
+                        }
+                    ]
+                ),
+                SimpleNamespace(scalars=lambda: ["MOVER"]),
+            ]
+        ),
+    )
+    sides, coverage = await symbols_at(db, "us", CUTOFF)
+    assert sides == {"buy": {"WATCH", "MOVER"}, "sell": {"WATCH", "HELD"}}
+    assert coverage == {
+        "holdings": "snapshot_partial",
+        "holdings_oldest_observed_at": observed.isoformat(),
+    }
+
+
+@pytest.mark.asyncio
+async def test_binance_news_uses_crypto_scope_with_exact_symbol(monkeypatch):
+    from app.services.candidate_scoring import non_price
+
+    known = CUTOFF - timedelta(hours=1)
+    fetch = AsyncMock(
+        return_value=[
+            {
+                "symbol": "BTCUSDT",
+                "direction": "negative",
+                "published_at": known,
+                "observed_at": known,
+                "feed_source": "fixture",
+            }
+        ]
+    )
+    monkeypatch.setattr(non_price, "_fetch", fetch)
+    values = {"BTCUSDT": {}}
+    await non_price.add_non_price(SimpleNamespace(), "binance", CUTOFF, values)
+    assert fetch.await_args.args[2]["market"] == "crypto"
+    assert fetch.await_args.args[2]["symbols"] == ["BTCUSDT"]
+    assert values["BTCUSDT"]["news_direction"].value == Decimal(-1)
