@@ -14,7 +14,7 @@ import hmac
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal, Protocol
 
@@ -76,7 +76,14 @@ class PilotBroker(Protocol):
     ) -> SendAttempt: ...
 
     async def order_state(
-        self, *, order_no: str, symbol: str, exchange: str, claimed_at: datetime
+        self,
+        *,
+        order_no: str,
+        symbol: str,
+        claimed_at: datetime,
+        side: Literal["buy", "sell"],
+        quantity: int,
+        price: Decimal,
     ) -> OrderState | None: ...
 
     async def average_price(self, symbol: str) -> Decimal | None: ...
@@ -128,6 +135,48 @@ def order_state_from_row(row: dict[str, Any]) -> OrderState:
         fill_price=price if price is not None and price > 0 else None,
         row=dict(row),
     )
+
+
+def _field(row: dict, name: str) -> str:
+    value = row.get(name, row.get(name.upper()))
+    return "" if value is None else str(value).strip()
+
+
+def _terminal_state(
+    row: dict, side: Literal["buy", "sell"], quantity: int, price: Decimal
+) -> OrderState | None:
+    filled = _decimal(_field(row, "ft_ccld_qty"))
+    remaining = _decimal(_field(row, "nccs_qty"))
+    if filled is None or filled not in (0, quantity) or remaining != 0:
+        return None
+
+    from app.mcp_server.tooling.orders_modify_cancel import (
+        _map_kis_status,
+        row_has_cancel_evidence,
+    )
+
+    status = _map_kis_status(
+        quantity,
+        int(filled),
+        0,
+        _field(row, "prcs_stat_name"),
+        cancel_evidence=row_has_cancel_evidence(row),
+    )
+    if status == "filled" and filled == quantity:
+        fill_price = _decimal(_field(row, "ft_ccld_unpr3"))
+        if fill_price is None or fill_price <= 0:
+            return None
+        if (side == "buy" and fill_price > price) or (
+            side == "sell" and fill_price < price
+        ):
+            return None
+        return OrderState(status, quantity, 0, fill_price, dict(row))
+    if status in {"cancelled", "expired", "rejected"} and filled == 0:
+        fill_price = _field(row, "ft_ccld_unpr3")
+        if fill_price and _decimal(fill_price) != 0:
+            return None
+        return OrderState(status, 0, 0, None, dict(row))
+    return None
 
 
 class KisDaymarketBroker:
@@ -244,26 +293,65 @@ class KisDaymarketBroker:
         return SendAttempt(result.status, result)
 
     async def order_state(
-        self, *, order_no: str, symbol: str, exchange: str, claimed_at: datetime
+        self,
+        *,
+        order_no: str,
+        symbol: str,
+        claimed_at: datetime,
+        side: Literal["buy", "sell"],
+        quantity: int,
+        price: Decimal,
     ) -> OrderState | None:
-        local = claimed_at.astimezone(KST)
+        # The P6 daytime window belongs to the next US trading day after the
+        # 20:00 ET rollover, which is already the claim's KST calendar date.
+        business_date = claimed_at.astimezone(KST).strftime("%Y%m%d")
+
+        def matching_row(rows: list[dict]) -> dict | None:
+            matches = [
+                row
+                for row in rows
+                if _field(row, "odno").lstrip("0") == order_no.lstrip("0")
+            ]
+            if len(matches) > 1:
+                raise RuntimeError("order number matches more than one history row")
+            if not matches or not order_no.lstrip("0"):
+                return None
+            row = matches[0]
+            if (
+                to_db_symbol(_field(row, "pdno")) != to_db_symbol(symbol)
+                or _field(row, "ord_dt") != business_date
+                or _field(row, "sll_buy_dvsn_cd") != {"buy": "02", "sell": "01"}[side]
+                or _decimal(_field(row, "ft_ord_qty")) != quantity
+                or _decimal(_field(row, "ft_ord_unpr3")) != price
+            ):
+                return None
+            return row
+
+        def terminal_match(rows: list[dict]) -> dict | None:
+            row = matching_row(rows)
+            return (
+                row
+                if row is not None and _terminal_state(row, side, quantity, price)
+                else None
+            )
+
         rows = await self._client.inquire_daily_order_overseas(
-            start_date=(local - timedelta(days=1)).strftime("%Y%m%d"),
-            end_date=(local + timedelta(days=1)).strftime("%Y%m%d"),
-            symbol="%",
-            exchange_code=exchange,
+            start_date=business_date,
+            end_date=business_date,
+            symbol=symbol,
+            # TTTS3035R uses NASD for the complete US market. BAQ/BAY/BAA
+            # are daytime quote exchange codes.
+            exchange_code="NASD",
+            first_page_terminal_match=terminal_match,
         )
-        matches = [
-            row
-            for row in rows
-            if str(row.get("odno") or row.get("ODNO") or "").lstrip("0")
-            == order_no.lstrip("0")
-            and to_db_symbol(str(row.get("pdno") or row.get("PDNO") or ""))
-            == to_db_symbol(symbol)
-        ]
-        if len(matches) > 1:
-            raise RuntimeError("order number matches more than one history row")
-        return order_state_from_row(matches[0]) if matches else None
+        row = matching_row(rows)
+        if row is None:
+            return None
+        terminal = _terminal_state(row, side, quantity, price)
+        if terminal is not None:
+            return terminal
+        state = order_state_from_row(row)
+        return state if state.status in {"pending", "partial"} else None
 
     async def average_price(self, symbol: str) -> Decimal | None:
         holdings = await _holdings(symbol)

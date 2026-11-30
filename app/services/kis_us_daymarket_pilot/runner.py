@@ -194,8 +194,10 @@ class _Round:
             state = await self.broker.order_state(
                 order_no=order_no,
                 symbol=order["symbol"],
-                exchange=order["exchange"],
                 claimed_at=claim.at,
+                side=order["side"],
+                quantity=order["quantity"],
+                price=Decimal(order["price"]),
             )
         except Exception as exc:  # noqa: BLE001 - unreadable evidence stays open
             logger.warning("P6 order evidence unreadable: %s", type(exc).__name__)

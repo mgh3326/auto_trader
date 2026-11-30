@@ -150,10 +150,15 @@ async def test_order_state_matches_one_row_by_order_number_and_symbol():
     rows = [
         FIXTURE["ccnl_row_filled_buy"],
         FIXTURE["ccnl_row_filled_buy"] | {"odno": "0000009999"},
-        FIXTURE["ccnl_row_filled_buy"] | {"pdno": "AAPL", "odno": "4336"},
+        FIXTURE["ccnl_row_filled_buy"] | {"pdno": "AAPL", "odno": "5555"},
     ]
     state = await KisDaymarketBroker(FakeClient(rows)).order_state(
-        order_no="4336", symbol="NVDA", exchange="NASD", claimed_at=NOW
+        order_no="4336",
+        symbol="NVDA",
+        claimed_at=NOW,
+        side="buy",
+        quantity=1,
+        price=Decimal("181.15"),
     )
     assert (state.status, state.filled_qty, state.fill_price) == (
         "filled",
@@ -161,7 +166,12 @@ async def test_order_state_matches_one_row_by_order_number_and_symbol():
         Decimal("181.15000000"),
     )
     missing = await KisDaymarketBroker(FakeClient([])).order_state(
-        order_no="4336", symbol="NVDA", exchange="NASD", claimed_at=NOW
+        order_no="4336",
+        symbol="NVDA",
+        claimed_at=NOW,
+        side="buy",
+        quantity=1,
+        price=Decimal("181.15"),
     )
     assert missing is None
 
@@ -170,12 +180,22 @@ async def test_order_state_matches_one_row_by_order_number_and_symbol():
 async def test_order_state_read_failure_is_not_absence():
     with pytest.raises(RuntimeError):
         await KisDaymarketBroker(FakeClient(error=RuntimeError("x"))).order_state(
-            order_no="4336", symbol="NVDA", exchange="NASD", claimed_at=NOW
+            order_no="4336",
+            symbol="NVDA",
+            claimed_at=NOW,
+            side="buy",
+            quantity=1,
+            price=Decimal("181.15"),
         )
     duplicate = [FIXTURE["ccnl_row_filled_buy"]] * 2
     with pytest.raises(RuntimeError, match="more than one"):
         await KisDaymarketBroker(FakeClient(duplicate)).order_state(
-            order_no="4336", symbol="NVDA", exchange="NASD", claimed_at=NOW
+            order_no="4336",
+            symbol="NVDA",
+            claimed_at=NOW,
+            side="buy",
+            quantity=1,
+            price=Decimal("181.15"),
         )
 
 
@@ -291,3 +311,84 @@ async def test_held_quantity_reads_total_and_zero_when_absent(monkeypatch):
     assert await KisDaymarketBroker(FakeClient()).held_quantity("NVDA") == 0
     monkeypatch.setattr(broker_mod, "_holdings", three)
     assert await KisDaymarketBroker(FakeClient()).held_quantity("NVDA") == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {},
+        {"odno": "0000004444"},
+        {"pdno": "AAPL"},
+        {"ord_dt": "20261129"},
+        {"sll_buy_dvsn_cd": "01"},
+        {"ft_ord_qty": "1.5"},
+        {"ft_ord_unpr3": "151.31"},
+        {"ft_ccld_qty": "1.5"},
+        {"ft_ccld_unpr3": "151.31"},
+        {"ft_ccld_unpr3": ""},
+        {"nccs_qty": ""},
+        {"nccs_qty": "1"},
+        {"ft_ccld_qty": "0", "ft_ccld_unpr3": "0", "nccs_qty": "1"},
+    ],
+)
+async def test_order_state_recovers_exact_terminal_row_on_continuation_error(
+    monkeypatch, overrides
+):
+    from unittest.mock import AsyncMock
+
+    from app.services.brokers.kis.client import KISClient
+    from app.services.brokers.kis.overseas_orders import OverseasOrderClient
+
+    client = FakeClient()
+    client._overseas_orders = OverseasOrderClient(client)
+    monkeypatch.setattr(
+        FakeClient,
+        "inquire_daily_order_overseas",
+        KISClient.inquire_daily_order_overseas,
+    )
+    page_one = {
+        "rt_cd": "0",
+        "output": [
+            FIXTURE["ccnl_row_filled_buy"]
+            | {"ft_ord_unpr3": "151.30", "ft_ccld_unpr3": "151.30"}
+            | overrides
+        ],
+        "ctx_area_fk200": "FK",
+        "ctx_area_nk200": "NK",
+    }
+    continuation_error = {"rt_cd": "1", "msg_cd": "SYDB0050"}
+    monkeypatch.setattr(
+        "app.services.brokers.kis.overseas_orders.asyncio.sleep", AsyncMock()
+    )
+    request = AsyncMock(side_effect=[page_one, continuation_error] * 4)
+    monkeypatch.setattr(client, "_request_with_rate_limit", request)
+
+    async def read_order():
+        return await KisDaymarketBroker(client).order_state(
+            order_no="4336",
+            symbol="NVDA",
+            claimed_at=NOW,
+            side="buy",
+            quantity=1,
+            price=Decimal("151.30"),
+        )
+
+    if overrides:
+        with pytest.raises(RuntimeError, match="full inquiry restarts exhausted"):
+            await read_order()
+        assert request.await_count == 8
+    else:
+        state = await read_order()
+        assert state.status == "filled"
+        assert state.fill_price == Decimal("151.30")
+        assert request.await_count == 2
+    first, second = request.await_args_list[:2]
+    assert first.args[0] == second.args[0] == "GET"
+    params = first.kwargs["params"]
+    assert params["PDNO"] == "NVDA"
+    assert params["ORD_STRT_DT"] == params["ORD_END_DT"] == "20261130"
+    assert params["OVRS_EXCG_CD"] == "NASD"
+    assert params["ODNO"] == ""
+    assert second.kwargs["headers"]["tr_cont"] == "N"
+    assert second.kwargs["params"]["CTX_AREA_NK200"] == "NK"
