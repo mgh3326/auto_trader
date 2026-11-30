@@ -13,9 +13,20 @@ from typing import Literal
 
 DECISION_KEY = "decision/2026-11-30/at-p6-us-daymarket"
 GATE = "KIS_US_DAYMARKET_PILOT_ENABLED"
-SYMBOLS: tuple[str, ...] = ("NVDA", "SPLG")
+SYMBOLS: tuple[str, ...] = (
+    "NVDA",
+    "SPLG",
+    "QQQ",
+    "SMH",
+    "AMD",
+    "AAPL",
+    "MSFT",
+    "TSLA",
+    "META",
+    "AVGO",
+)
 QUANTITY = 1
-PRICE_CAP_USD = Decimal("300")
+PRICE_CAP_USD = Decimal("1000")
 DAILY_ORDER_LIMIT = 10
 DAILY_LOSS_LIMIT_USD = Decimal("100")
 ENDS = date(2026, 12, 31)
@@ -53,9 +64,20 @@ def assert_limits_locked() -> None:
         HARD_OPEN_KST,
         HARD_CLOSE_KST,
     ) != (
-        ("NVDA", "SPLG"),
+        (
+            "NVDA",
+            "SPLG",
+            "QQQ",
+            "SMH",
+            "AMD",
+            "AAPL",
+            "MSFT",
+            "TSLA",
+            "META",
+            "AVGO",
+        ),
         1,
-        Decimal("300"),
+        Decimal("1000"),
         10,
         Decimal("100"),
         date(2026, 12, 31),
