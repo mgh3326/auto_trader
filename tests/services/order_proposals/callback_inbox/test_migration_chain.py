@@ -134,6 +134,9 @@ _POST_PARENT_TABLES: tuple[str, ...] = (
     # hk 7356 Upbit candidate snapshots (rows reference snapshots, so first).
     "public.upbit_exec_candidate_rows",
     "public.upbit_exec_candidate_snapshots",
+    # hk 7464 level plans (rows reference batches, so rows first).
+    "public.level_plans",
+    "public.level_plan_batches",
     # hk 5421 sleeve send records are migration-owned and later than the parent.
     "review.kiwoom_mock_sleeve_sends",
     # hk 6409 official-event backfill requests are later than the parent.
