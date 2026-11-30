@@ -22,6 +22,14 @@ class _FakeResult:
         return self._row
 
 
+class _FakeRows:
+    def __init__(self, rows):
+        self._rows = rows
+
+    def all(self):
+        return list(self._rows)
+
+
 class _FakeSession:
     """Minimal async session: newest-event read + insert capture."""
 
@@ -109,11 +117,11 @@ async def test_p4_reader_never_loads_unscoped_order_rows():
     class HistoricalAccounts:
         async def execute(self, statement, params=None):
             assert "SELECT event_key" not in str(statement)
-            return _FakeResult((1,))
+            return _FakeRows([("a" * 64,), ("b" * 64,)])
 
     ledger = await p4_ledger(HistoricalAccounts())
     assert ledger.realized is None
-    assert ledger.unknown_reasons == ("p4_account_unconfigured",)
+    assert ledger.unknown_reasons == ("p4_account_ambiguous",)
 
 
 @pytest.mark.asyncio
