@@ -10,6 +10,8 @@ from app.services.candidate_scoring.ranking import Observation
 MINUTE = timedelta(minutes=1)
 PAIR_MINUTES = 5
 KR_AUCTION_COLLECTION = timedelta(minutes=30)
+# Match the US pre-market forward recorder's allowance for delayed coverage.
+LABEL_FINAL_AFTER = timedelta(days=5)
 INTRADAY_FACTORS = frozenset(
     {"common_preferred_comovement", "traded_value_acceleration"}
 )
@@ -183,6 +185,7 @@ def outcome(
         ready_at = ready_at.replace(second=0, microsecond=0) + MINUTE
     if label_at < ready_at:
         return None
+    coverage_pending = label_at < ready_at + LABEL_FINAL_AFTER
     known = known_bars(bars, label_at)
     # The 15:30 KRX closing auction is an event at session close. The
     # corrected bar requires both its first receipt and its revision by label time.
@@ -211,6 +214,10 @@ def outcome(
             else:
                 reason = "threshold_not_reached"
         final = auction if kr_auction else known.get(closed - MINUTE)
+        if coverage_pending and (
+            reason == "minute_coverage_missing" or (price is not None and final is None)
+        ):
+            return None
         return {
             "first_plus_five_at": first.isoformat() if first is not None else None,
             "first_plus_five_reason": reason,
@@ -267,6 +274,8 @@ def outcome(
         or any(t not in known for t in starts)
         or (kr_auction and end >= closed and auction is None)
     ):
+        if coverage_pending:
+            return None
         return {**result, "reason": "minute_coverage_missing"}
 
     max_bounds = [

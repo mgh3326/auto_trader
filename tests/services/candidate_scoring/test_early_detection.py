@@ -10,6 +10,7 @@ from app.services.candidate_scoring import early_detection, early_store
 from app.services.candidate_scoring.early_quotes import prices_at
 from app.services.candidate_scoring.early_rules import (
     KR_AUCTION_COLLECTION,
+    LABEL_FINAL_AFTER,
     MINUTE,
     Minute,
     features,
@@ -104,11 +105,54 @@ def test_outcome_waits_for_window_and_uses_only_received_bars():
         "closing_auction_included": False,
     }
     bars[20] = replace(bars[20], first_received_at=maturity + timedelta(seconds=1))
-    assert outcome("30", bars, label_at=maturity, **common)["max_return"] is None
+    assert outcome("30", bars, label_at=maturity, **common) is None
+    bars.pop(20)
+    finalizes = maturity + LABEL_FINAL_AFTER
     assert (
-        outcome("30", bars, label_at=maturity, **common)["reason"]
+        outcome("30", bars, label_at=finalizes - timedelta(microseconds=1), **common)
+        is None
+    )
+    assert (
+        outcome("30", bars, label_at=finalizes, **common)["reason"]
         == "minute_coverage_missing"
     )
+
+
+@pytest.mark.asyncio
+async def test_label_rows_waits_for_late_minute_bar(monkeypatch):
+    detected = OPEN + MINUTE + timedelta(seconds=10)
+    ready = OPEN + 32 * MINUTE
+    late = OPEN + 35 * MINUTE
+    bars = [
+        *[minute(i) for i in range(1, 31)],
+        replace(minute(31, 110), first_received_at=late),
+    ]
+    monkeypatch.setattr(
+        early_store, "session_bounds", Mock(return_value=(OPEN, OPEN + 390 * MINUTE))
+    )
+    monkeypatch.setattr(
+        early_store, "load_minutes", AsyncMock(return_value={"A": bars})
+    )
+    monkeypatch.setattr(
+        early_store,
+        "report",
+        AsyncMock(
+            return_value=[
+                {
+                    "symbol": "A",
+                    "rule": "scored_buy_v1",
+                    "detected_at": detected.isoformat(),
+                    "payload": {"return_price": "100", "previous_close": None},
+                    "labels": {},
+                }
+            ]
+        ),
+    )
+    db_session = AsyncMock()
+    assert await early_detection.label_rows(db_session, "us", OPEN.date(), ready) == []
+    rows = await early_detection.label_rows(db_session, "us", OPEN.date(), late)
+    assert [row["kind"] for row in rows] == ["30"]
+    assert rows[0]["payload"]["max_return_bounds"] == ["0", "0.1"]
 
 
 def test_return_window_bounds_unproven_partial_extrema():
@@ -152,15 +196,17 @@ def test_first_plus_five_includes_auction_only_after_revision():
     assert outcome("session", bars, label_at=close + 4 * MINUTE, **common) is None
     maturity = close + KR_AUCTION_COLLECTION
     late = [*bars[:-1], replace(bars[-1], revised_at=maturity + MINUTE)]
-    result = outcome("session", late, label_at=maturity, **common)
-    assert result["first_plus_five_at"] is None
-    assert result["close_return"] is None
+    assert outcome("session", late, label_at=maturity, **common) is None
+    assert (
+        outcome("session", late, label_at=maturity + MINUTE, **common)["close_return"]
+        == "0.05"
+    )
     result = outcome("session", bars, label_at=maturity, **common)
     assert result["first_plus_five_at"] == close.isoformat()
     assert result["lead_seconds"] == 120
     assert result["close_return"] == "0.05"
     assert (
-        outcome("session", bars[1:], label_at=maturity, **common)[
+        outcome("session", bars[1:], label_at=maturity + LABEL_FINAL_AFTER, **common)[
             "first_plus_five_reason"
         ]
         == "minute_coverage_missing"

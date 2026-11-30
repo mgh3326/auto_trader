@@ -69,10 +69,15 @@ async def test_first_detection_and_label_are_append_only(db_session):
         assert datetime.fromisoformat(rows[0]["labels"]["30"]["label_at"]) == label_at
         assert await report(db_session, "us", day) == []
         for table in ("candidate_early_detections", "candidate_early_labels"):
+            # The parent must be truncated with its referencing table so the
+            # foreign-key check lets PostgreSQL reach the parent trigger.
+            truncate_tables = f"review.{table}"
+            if table == "candidate_early_detections":
+                truncate_tables += ", review.candidate_early_labels"
             for statement in (
                 f"UPDATE review.{table} SET payload = payload WHERE false",
                 f"DELETE FROM review.{table} WHERE false",
-                f"TRUNCATE review.{table}",
+                f"TRUNCATE {truncate_tables}",
             ):
                 with pytest.raises(DBAPIError, match="append-only"):
                     async with conn.begin_nested():

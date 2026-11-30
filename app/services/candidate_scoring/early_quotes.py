@@ -15,10 +15,14 @@ from app.services.quotes_consumer.types import DroppedEntry
 _MAX_AGE = timedelta(seconds=30)
 
 _UPBIT_BOOKS = text("""
-    SELECT DISTINCT ON (b.market) b.market, b.best_bid, b.best_ask, b.book_received_at
+    SELECT DISTINCT ON (b.market) b.market, b.best_bid, b.best_ask, b.book_received_at,
+           CAST(b.payload #>> '{book,exchange_time}' AS timestamptz) AS event_at
     FROM public.upbit_exec_candidate_rows b
     JOIN public.upbit_exec_candidate_snapshots s ON s.id = b.snapshot_id
     WHERE b.market IN :symbols AND b.book_received_at BETWEEN :floor AND :cutoff
+      AND NOT ('stale_book' = ANY(b.reasons))
+      AND CAST(b.payload #>> '{book,exchange_time}' AS timestamptz)
+          BETWEEN :floor AND :cutoff
       AND s.observed_at <= :cutoff AND s.created_at <= :cutoff
     ORDER BY b.market, b.book_received_at DESC, b.snapshot_id DESC
 """).bindparams(bindparam("symbols", expanding=True))
@@ -88,6 +92,7 @@ async def load_prices(
                     "value": str(value) if value is not None and value > 0 else None,
                     "source": "upbit_exec_candidate_rows",
                     "source_received_at": row["book_received_at"].isoformat(),
+                    "event_at": row["event_at"].isoformat(),
                     "reason": None
                     if value is not None and value > 0
                     else "side_unavailable",
