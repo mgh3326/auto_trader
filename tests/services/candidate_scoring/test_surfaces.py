@@ -11,13 +11,22 @@ from app.core.config import settings
 from app.core.db import get_db
 from app.middleware.auth import AuthMiddleware
 from app.routers import candidate_scoring
-from app.services.candidate_scoring import forward
+from app.services.candidate_scoring import forward, inputs
 from app.services.candidate_scoring.policy import load_policy
 from app.services.candidate_scoring.price_factors import Bar, price_factors
 from app.services.candidate_scoring.ranking import Candidate, Observation
 from app.services.candidate_scoring.runs import build_payload
 
 CUTOFF = datetime(2026, 11, 30, tzinfo=UTC)
+PRICE_FACTORS = ("momentum", "distance_to_support", "rsi", "volatility", "turnover")
+
+
+def observed_prices(value: int) -> dict[str, Observation]:
+    known = CUTOFF - timedelta(hours=1)
+    return {
+        name: Observation(Decimal(value), known, known, "fixture")
+        for name in PRICE_FACTORS
+    }
 
 
 def bar(close: int, event_at: datetime, observed_at: datetime) -> Bar:
@@ -57,10 +66,9 @@ async def test_evaluation_requires_exact_horizon_bar(monkeypatch):
             }
         ),
     )
-    known = CUTOFF - timedelta(hours=1)
     candidates = [
-        Candidate("A", {"momentum": Observation(Decimal(2), known, known, "fixture")}),
-        Candidate("B", {"momentum": Observation(Decimal(1), known, known, "fixture")}),
+        Candidate("A", observed_prices(2)),
+        Candidate("B", observed_prices(1)),
     ]
     payload = build_payload(
         {"buy": candidates, "sell": candidates}, CUTOFF, "upbit", load_policy()
@@ -128,12 +136,10 @@ async def test_read_api_token_gates_before_session(
 
 @pytest.mark.asyncio
 async def test_sell_membership_keeps_proven_symbols_from_partial_holdings():
-    from app.services.candidate_scoring.inputs import symbols_at
-
     def mapped(rows):
         return SimpleNamespace(mappings=lambda: SimpleNamespace(all=lambda: rows))
 
-    observed = CUTOFF - timedelta(hours=1)
+    observed = CUTOFF - timedelta(days=15)
     db = SimpleNamespace(
         execute=AsyncMock(
             side_effect=[
@@ -156,12 +162,27 @@ async def test_sell_membership_keeps_proven_symbols_from_partial_holdings():
             ]
         ),
     )
-    sides, coverage = await symbols_at(db, "us", CUTOFF)
+    sides, coverage = await inputs.symbols_at(db, "us", CUTOFF)
     assert sides == {"buy": {"WATCH", "MOVER"}, "sell": {"WATCH", "HELD"}}
     assert coverage == {
         "holdings": "snapshot_partial",
         "holdings_oldest_observed_at": observed.isoformat(),
     }
+    payload = build_payload(
+        {
+            side: [Candidate(symbol, {}) for symbol in symbols]
+            for side, symbols in sides.items()
+        },
+        CUTOFF,
+        "us",
+        load_policy(),
+        coverage,
+    )
+    assert len(payload["sell"]) == 2
+    for row in payload["sell"]:
+        assert row["holdings_snapshot_state"] == "snapshot_partial"
+        assert row["holdings_oldest_observed_at"] == observed.isoformat()
+        assert row["holdings_snapshot_stale"] is True
 
 
 @pytest.mark.asyncio
@@ -239,28 +260,39 @@ def test_us_price_basis_requires_same_split_adjusted_collection():
     )
 
 
-def test_pending_news_affects_readiness_without_affecting_score():
-    known = CUTOFF - timedelta(hours=1)
+def test_readiness_floor_and_unknown_reduce_basis_are_stored():
+    sparse = {"momentum": observed_prices(10)["momentum"]}
     candidates = [
-        Candidate(
-            "A",
-            {"momentum": Observation(Decimal(1), known, known, "fixture")},
-            pending_news=2,
-        ),
-        Candidate("B", {"momentum": Observation(Decimal(2), known, known, "fixture")}),
-        Candidate("C", {}),
+        Candidate("LOW", sparse, pending_news=2),
+        Candidate("WELL_OBSERVED", observed_prices(2)),
+        Candidate("PEER", observed_prices(1)),
+        Candidate("NO_DATA", {}),
+        Candidate("UNKNOWN", observed_prices(3), pending_news=None),
     ]
     payload = build_payload(
         {"buy": candidates, "sell": candidates}, CUTOFF, "upbit", load_policy()
     )
+    assert payload["minimum_rank_readiness"] == "0.5"
     buy = {row["symbol"]: row for row in payload["buy"]}
-    assert buy["A"]["buy_strength"] == "0"
-    assert buy["A"]["reduce_basis"] is None
-    assert buy["A"]["data_readiness"] == 1 / 8
-    assert buy["A"]["pending_news"] == 2
-    assert buy["C"]["buy_strength"] is None
-    assert buy["C"]["data_readiness"] == 0
-    assert payload["sell"][0]["reduce_basis"] == "1"
+    assert buy["LOW"]["factors"]["momentum"]["percentile"] == "1"
+    assert buy["LOW"]["rank"] is None
+    assert buy["LOW"]["buy_strength"] is None
+    assert buy["LOW"]["score_unavailable_reason"] == "required_factor_missing:rsi"
+    assert buy["LOW"]["data_readiness"] == 1 / 8
+    assert buy["LOW"]["pending_news"] == 2
+    assert buy["NO_DATA"]["data_readiness"] == 0
+    assert buy["UNKNOWN"]["score_unavailable_reason"] == "readiness_unknown"
+    assert buy["WELL_OBSERVED"]["rank"] in (1, 2)
+    sell = {row["symbol"]: row for row in payload["sell"]}
+    assert sell["NO_DATA"]["reduce_basis"] is None
+    assert sell["NO_DATA"]["reduce_basis_unknown_reason"] == "below_minimum_readiness"
+    assert sell["WELL_OBSERVED"]["reduce_basis"] is not None
+    assert sell["WELL_OBSERVED"]["reduce_basis_unknown_reason"] is None
+
+    singleton = build_payload(
+        {"buy": [], "sell": candidates[1:2]}, CUTOFF, "upbit", load_policy()
+    )["sell"][0]
+    assert singleton["reduce_basis_unknown_reason"] == "no_comparable_factors"
 
 
 @pytest.mark.parametrize("legacy", [False, True])
@@ -302,6 +334,124 @@ def test_unproven_pending_news_coverage_keeps_readiness_unknown():
     )
     assert payload["buy"][0]["pending_news"] is None
     assert payload["buy"][0]["data_readiness"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("market", "excluded", "plain", "reason"),
+    [
+        ("us", ["SOXS", "SPDN"], "SPY", "leveraged_or_inverse_etf"),
+        ("upbit", ["KRW-USDT", "KRW-RLUSD", "KRW-USDC"], "KRW-PAXG", "stablecoin"),
+    ],
+)
+async def test_buy_asset_exclusions_keep_rows(
+    monkeypatch, market, excluded, plain, reason
+):
+    symbols = {*excluded, plain}
+    monkeypatch.setattr(
+        inputs,
+        "symbols_at",
+        AsyncMock(
+            return_value=(
+                {"buy": symbols, "sell": symbols},
+                {},
+            )
+        ),
+    )
+    monkeypatch.setattr(inputs, "daily_bars", AsyncMock(return_value={}))
+    monkeypatch.setattr(inputs, "price_factors", lambda *_: observed_prices(3))
+    monkeypatch.setattr(inputs, "add_non_price", AsyncMock(return_value={}))
+    monkeypatch.setattr(inputs, "_upbit_exclusions", AsyncMock(return_value={}))
+    db = SimpleNamespace(
+        scalars=AsyncMock(
+            return_value=[
+                SimpleNamespace(
+                    symbol=symbol,
+                    security_type="ETF",
+                    is_common_stock=False,
+                    leverage_factor=factor,
+                    name_en=name,
+                )
+                for symbol, factor, name in [
+                    ("SOXS", Decimal("-3"), ""),
+                    ("SPDN", None, "Direxion S&P 500 Bear 1X Shares"),
+                    ("SPY", Decimal(1), "SPDR S&P 500 ETF Trust"),
+                ]
+            ]
+        )
+    )
+    universe, coverage = await inputs.load_candidates(db, market, CUTOFF)
+    payload = build_payload(universe, CUTOFF, market, load_policy(), coverage)
+    buy = {row["symbol"]: row for row in payload["buy"]}
+    assert set(buy) == symbols
+    assert buy[plain]["exclusion_reason"] is None
+    for symbol in excluded:
+        assert buy[symbol]["exclusion_reason"] == reason
+        assert buy[symbol]["rank"] is None
+        assert buy[symbol]["market_risk_state"] == "unknown"
+    assert all(row["exclusion_reason"] is None for row in payload["sell"])
+
+
+@pytest.mark.asyncio
+async def test_binance_ranks_stored_usdm_bars_without_holdings(monkeypatch):
+    known = CUTOFF - timedelta(minutes=5)
+    rows = []
+    for symbol, start in (("BTCUSDT", 100), ("ETHUSDT", 150)):
+        for offset in range(20):
+            rows.append(
+                {
+                    "symbol": symbol,
+                    "time": CUTOFF - timedelta(days=21 - offset),
+                    "instrument_id": symbol,
+                    "venue": "binance",
+                    "open": Decimal(start + offset),
+                    "high": Decimal(start + offset),
+                    "low": Decimal(start + offset),
+                    "close": Decimal(start + offset),
+                    "base_volume": Decimal(1),
+                    "quote_volume": Decimal(start + offset),
+                    "is_closed": True,
+                    "source": "stored_usdm",
+                    "ingested_at": known,
+                    "first_received_at": known,
+                }
+            )
+    empty = SimpleNamespace(mappings=lambda: SimpleNamespace(all=list))
+    candles = SimpleNamespace(mappings=lambda: SimpleNamespace(all=lambda: rows))
+    discovered = SimpleNamespace(scalars=lambda: ["BTCUSDT", "ETHUSDT"])
+    db = SimpleNamespace(
+        execute=AsyncMock(side_effect=[empty, empty, discovered, candles, candles])
+    )
+    monkeypatch.setattr(inputs, "add_non_price", AsyncMock(return_value={}))
+    universe, coverage = await inputs.load_candidates(db, "binance", CUTOFF)
+    payload = build_payload(universe, CUTOFF, "binance", load_policy(), coverage)
+    assert coverage == {"holdings": "snapshot_unavailable"}
+    assert payload["sell"] == []
+    assert {row["symbol"] for row in payload["buy"] if row["rank"] is not None} == {
+        "BTCUSDT",
+        "ETHUSDT",
+    }
+    assert all(row["data_readiness"] == 5 / 6 for row in payload["buy"])
+
+
+def test_required_buy_factor_at_cutoff_disqualifies_otherwise_ready_row():
+    partial = observed_prices(3)
+    partial["turnover"] = Observation(Decimal(100), CUTOFF, CUTOFF, "late")
+    candidates = [
+        Candidate("PARTIAL", partial),
+        Candidate("COMPLETE", observed_prices(2)),
+    ]
+    payload = build_payload(
+        {"buy": candidates, "sell": candidates}, CUTOFF, "us", load_policy()
+    )
+    partial_buy = next(row for row in payload["buy"] if row["symbol"] == "PARTIAL")
+    assert partial_buy["data_readiness"] == 4 / 7
+    assert partial_buy["rank"] is None
+    assert partial_buy["score_unavailable_reason"] == "required_factor_missing:turnover"
+    assert partial_buy["factors"]["turnover"]["reason"] == "event_at_or_after_cutoff"
+    assert payload["buy"][0]["symbol"] == "COMPLETE"
+    assert payload["buy"][0]["rank"] == 1  # No optional inputs were supplied.
+    assert all(row["rank"] is not None for row in payload["sell"])
 
 
 @pytest.mark.asyncio

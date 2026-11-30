@@ -13,17 +13,32 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.investor_flow_snapshot import InvestorFlowSnapshot
 from app.models.kr_trading_flags import KRSymbolTradingFlag
 from app.models.upbit_symbol_universe import UpbitSymbolUniverse
+from app.models.us_symbol_universe import USSymbolUniverse
 from app.services.candidate_scoring.non_price import add_non_price
 from app.services.candidate_scoring.policy import Market
 from app.services.candidate_scoring.price_factors import Bar, price_factors
-from app.services.candidate_scoring.ranking import Candidate, Observation, Side
+from app.services.candidate_scoring.ranking import (
+    AssetExclusionReason,
+    Candidate,
+    Observation,
+    Side,
+)
 from app.services.daily_candles.settlement import KR_DAILY_SETTLEMENT
+from app.services.invest_momentum_events.us_sources import (
+    ASSET_LEVERAGED_ETF,
+    SymbolMaster,
+    derive_asset_type,
+)
 from app.services.kr_trading_flags.vocabulary import (
     CATEGORIES,
     EXCLUDED_STATES,
     STATES_BY_CATEGORY,
 )
 from app.services.market_events.session_calendar import regular_session_bounds
+from app.services.upbit_krw_strategy.universe import (
+    base_of_krw_market,
+    exclusion_reason,
+)
 from app.services.upbit_market_event import classify_market_event
 
 _WATCHLIST = text("""
@@ -63,6 +78,15 @@ _CRYPTO_SYMBOLS = text("""
     ) AS latest
     ORDER BY turnover DESC NULLS LAST, venue_symbol LIMIT 200
 """)
+_BINANCE_BAR_SYMBOLS = text("""
+    SELECT DISTINCT i.venue_symbol
+    FROM public.crypto_instruments i
+    JOIN public.crypto_candles_1d c ON c.instrument_id = i.id
+    WHERE i.venue = 'binance' AND i.product = 'usdm_futures' AND i.quote_asset = 'USDT'
+      AND c.time >= :floor AND c.time + interval '24 hours' < :cutoff
+      AND coalesce(c.first_received_at, c.ingested_at) < :cutoff
+""")
+_BAR_LOOKBACK = timedelta(days=75)
 _HOLDINGS_INCOMPLETE = frozenset(
     {
         "holdings_completeness_unknown",
@@ -93,6 +117,7 @@ _CRYPTO_BARS = """
     FROM public.crypto_candles_1d AS c
     JOIN public.crypto_instruments AS i ON i.id = c.instrument_id
     WHERE i.venue = :market AND i.product = :product
+      AND (:market <> 'binance' OR i.quote_asset = 'USDT')
       AND i.venue_symbol IN :symbols AND c.time >= :floor AND c.time < :ceiling
 """
 
@@ -250,6 +275,8 @@ async def symbols_at(
                 )
             ).scalars()
         )
+    elif market == "binance":
+        buy.update(await _binance_buy_symbols(db, cutoff))
     else:
         buy.update(
             (
@@ -257,8 +284,8 @@ async def symbols_at(
                     _CRYPTO_SYMBOLS,
                     {
                         "market": market,
-                        "product": "spot" if market == "upbit" else "usdm_futures",
-                        "quote": "KRW" if market == "upbit" else "USDT",
+                        "product": "spot",
+                        "quote": "KRW",
                         "floor": cutoff - timedelta(days=7),
                         "cutoff": cutoff,
                     },
@@ -355,6 +382,27 @@ async def daily_bars(
     for (symbol, _), bar in sorted(selected.items()):
         result.setdefault(symbol, []).append(bar)
     return result
+
+
+async def _binance_buy_symbols(db: AsyncSession, cutoff: datetime) -> list[str]:
+    # The holdings feed has no Binance scope. Discover potential symbols from
+    # the full price window, including bars since revised, then prove and sort
+    # their last available turnover using the same replay as scoring.
+    floor = cutoff - _BAR_LOOKBACK
+    symbols = set(
+        (
+            await db.execute(_BINANCE_BAR_SYMBOLS, {"floor": floor, "cutoff": cutoff})
+        ).scalars()
+    )
+    bars = await daily_bars(db, "binance", symbols, floor, cutoff, cutoff)
+
+    def turnover_key(symbol: str) -> tuple[bool, Decimal, str]:
+        turnover = bars[symbol][-1].turnover
+        if turnover is None or not turnover.is_finite() or turnover < 0:
+            return True, Decimal(0), symbol
+        return False, -turnover, symbol
+
+    return sorted(bars, key=turnover_key)[:200]
 
 
 async def _kr_inputs(
@@ -464,6 +512,42 @@ async def _upbit_exclusions(
     return exclusions
 
 
+async def _asset_exclusions(
+    db: AsyncSession, market: Market, symbols: set[str], cutoff: datetime
+) -> dict[str, AssetExclusionReason]:
+    if market == "upbit":
+        return {
+            symbol: "stablecoin"
+            for symbol in symbols
+            if (base := base_of_krw_market(symbol))
+            and exclusion_reason(base) == "stable_list"
+        }
+    if market != "us" or not symbols:
+        return {}
+    rows = await db.scalars(
+        select(USSymbolUniverse).where(
+            USSymbolUniverse.symbol.in_(symbols),
+            USSymbolUniverse.created_at < cutoff,
+            USSymbolUniverse.updated_at < cutoff,
+            USSymbolUniverse.toss_master_updated_at.is_(None)
+            | (USSymbolUniverse.toss_master_updated_at < cutoff),
+        )
+    )
+    return {
+        row.symbol: "leveraged_or_inverse_etf"
+        for row in rows
+        if derive_asset_type(
+            SymbolMaster(
+                security_type=row.security_type,
+                leverage_factor=row.leverage_factor,
+                is_common_stock=row.is_common_stock,
+                name_en=row.name_en,
+            )
+        )
+        == ASSET_LEVERAGED_ETF
+    }
+
+
 async def load_candidates(
     db: AsyncSession, market: Market, cutoff: datetime
 ) -> tuple[dict[Side, list[Candidate]], dict[str, str]]:
@@ -471,9 +555,7 @@ async def load_candidates(
         raise ValueError("scoring cutoff must be a timezone-aware instant in the past")
     by_side, coverage = await symbols_at(db, market, cutoff)
     symbols = by_side["buy"] | by_side["sell"]
-    bars = await daily_bars(
-        db, market, symbols, cutoff - timedelta(days=75), cutoff, cutoff
-    )
+    bars = await daily_bars(db, market, symbols, cutoff - _BAR_LOOKBACK, cutoff, cutoff)
     values = {symbol: price_factors(bars.get(symbol, []), cutoff) for symbol in symbols}
     exclusions = {}
     pending_news = await add_non_price(db, market, cutoff, values) if symbols else {}
@@ -481,6 +563,7 @@ async def load_candidates(
         exclusions = await _kr_inputs(db, values, cutoff)
     if symbols and market == "upbit":
         exclusions = await _upbit_exclusions(db, symbols, cutoff)
+    asset_exclusions = await _asset_exclusions(db, market, by_side["buy"], cutoff)
     return {
         side: [
             Candidate(
@@ -488,6 +571,7 @@ async def load_candidates(
                 values[symbol],
                 exclusions.get(symbol),
                 pending_news.get(symbol, 0),
+                asset_exclusions.get(symbol) if side == "buy" else None,
             )
             for symbol in sorted(universe)
         ]
