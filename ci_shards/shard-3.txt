@@ -100,6 +100,12 @@ tests/research/upbit_book_replay/test_execsim_parity.py
 tests/research/upbit_book_replay/test_metrics.py
 tests/research/upbit_book_replay/test_replay_rules.py
 tests/research/upbit_book_replay/test_ticks_records.py
+tests/research/upbit_virtual_fill/test_books.py
+tests/research/upbit_virtual_fill/test_cli.py
+tests/research/upbit_virtual_fill/test_decisions.py
+tests/research/upbit_virtual_fill/test_model.py
+tests/research/upbit_virtual_fill/test_retro.py
+tests/research/upbit_virtual_fill/test_static_guard.py
 tests/research/us_stage_b/test_registry_and_contracts.py
 tests/research/us_stage_b/test_signals.py
 tests/routers/test_dependencies.py
