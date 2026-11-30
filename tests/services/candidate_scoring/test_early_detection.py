@@ -247,10 +247,22 @@ async def test_detection_uses_scored_rows_and_preserves_unknown_price(monkeypatc
     monkeypatch.setattr(
         early_detection, "load_prices", AsyncMock(return_value=({}, "fixture_unknown"))
     )
+    required = ("rsi", "momentum", "turnover", "volatility", "distance_to_support")
+
+    def complete(value: int, seen: datetime, source: str) -> dict[str, Observation]:
+        # hk 7548: rows missing a required buy factor are outside the ranking.
+        # Only momentum differs, so the ranking still follows momentum.
+        return {
+            name: Observation(
+                Decimal(value if name == "momentum" else 1), known, seen, source
+            )
+            for name in required
+        }
+
     candidates = [
-        Candidate("A", {"momentum": Observation(Decimal(2), known, known, "test")}),
-        Candidate("B", {"momentum": Observation(Decimal(1), known, known, "test")}),
-        Candidate("C", {"momentum": Observation(Decimal(3), known, cutoff, "late")}),
+        Candidate("A", complete(2, known, "test")),
+        Candidate("B", complete(1, known, "test")),
+        Candidate("C", complete(3, cutoff, "late")),
     ]
     monkeypatch.setattr(
         early_detection,
@@ -273,7 +285,8 @@ async def test_detection_uses_scored_rows_and_preserves_unknown_price(monkeypatc
     assert [row["symbol"] for row in rows] == ["A", "B"]
     assert rows[0]["rule"] == "scored_buy_v1"
     evidence = rows[0]["payload"]
-    assert evidence["score"] == "1"
+    # Five required factors; only momentum separates A and B (hk 7548 policy v3).
+    assert evidence["score"] == "3/5"
     assert (
         evidence["candidate"]["factors"]["momentum"]["observation"]["source"] == "test"
     )

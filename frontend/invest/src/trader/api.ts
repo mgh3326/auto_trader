@@ -4,6 +4,9 @@ import type {
   TraderFillsResponse,
   TraderOpenOrdersResponse,
   TraderWatchesResponse,
+  TraderScoringMarket,
+  TraderScoringMarketResponse,
+  TraderScoringOverviewResponse,
 } from "./types";
 
 const BASE = "/trading/api/trader";
@@ -58,5 +61,18 @@ export async function fetchTraderApproval(
 ): Promise<TraderApprovalDetailResponse> {
   return getJson<TraderApprovalDetailResponse>(
     `/approvals/${encodeURIComponent(proposalId)}`,
+  );
+}
+
+export async function fetchTraderScoring(
+  market?: TraderScoringMarket,
+  runId?: string,
+): Promise<TraderScoringMarketResponse | TraderScoringOverviewResponse> {
+  const query = new URLSearchParams();
+  if (market) query.set("market", market);
+  if (runId) query.set("run_id", runId);
+  const suffix = query.size ? `?${query.toString()}` : "";
+  return getJson<TraderScoringMarketResponse | TraderScoringOverviewResponse>(
+    `/candidate-scoring${suffix}`,
   );
 }

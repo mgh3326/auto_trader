@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import datetime as dt
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from app.core.db import get_db
 from app.schemas.trader_page import (
     TOSS_APP_ORDERS_NOTE,
     TOSS_FILL_POLLER_NOTE,
@@ -173,10 +175,92 @@ def test_trader_api_requires_auth() -> None:
         "/trading/api/trader/open-orders",
         "/trading/api/trader/fills/today",
         "/trading/api/trader/watches",
+        "/trading/api/trader/candidate-scoring",
     ):
         response = client.get(path)
         assert response.status_code == 401, path
     assert service.refresh_calls == []
+
+
+@pytest.mark.unit
+def test_candidate_scoring_route_uses_session_and_preserves_fixture_payload(
+    monkeypatch,
+) -> None:
+    from app.core.config import settings
+    from app.routers import trader_page
+
+    run_id = "11111111-1111-1111-1111-111111111111"
+    fixture_run = {
+        "run_id": run_id,
+        "market": "kr",
+        "venue": "KRX",
+        "session": "regular",
+        "cutoff_at": "2026-11-30T06:00:00+00:00",
+        "policy_version": "fixture-v1",
+        "coverage": {"holdings": "snapshot_partial"},
+        "buy": [{"symbol": "005930", "rank": 1, "buy_strength": None}],
+        "sell": [],
+        "watch": [{"symbol": "EXTRA", "rank": 2, "score": "0.75", "readiness": None}],
+    }
+    summaries = [
+        {
+            "run_id": run_id,
+            "market": "kr",
+            "venue": "KRX",
+            "session": "regular",
+            "cutoff_at": fixture_run["cutoff_at"],
+            "stored_at": fixture_run["cutoff_at"],
+            "policy_version": "fixture-v1",
+        }
+    ]
+    monkeypatch.setattr(settings, "candidate_scoring_enabled", True)
+    monkeypatch.setattr(trader_page, "list_runs", AsyncMock(return_value=summaries))
+    monkeypatch.setattr(trader_page, "read_run", AsyncMock(return_value=fixture_run))
+    from app.routers.dependencies import get_authenticated_user
+
+    app = FastAPI()
+    app.include_router(trader_page.router)
+    app.dependency_overrides[get_authenticated_user] = lambda: SimpleNamespace(id=1)
+    app.dependency_overrides[get_db] = lambda: None
+
+    response = TestClient(app).get(
+        "/trading/api/trader/candidate-scoring",
+        params={"market": "kr", "run_id": run_id},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["runs"] == summaries
+    assert body["run"]["watch"] == fixture_run["watch"]
+    assert body["run"]["buy"][0]["buy_strength"] is None
+    assert response.headers["cache-control"] == "no-store"
+
+
+@pytest.mark.unit
+def test_candidate_scoring_overview_reads_each_market_without_token(
+    monkeypatch,
+) -> None:
+    from app.core.config import settings
+    from app.routers import trader_page
+    from app.routers.dependencies import get_authenticated_user
+
+    monkeypatch.setattr(settings, "candidate_scoring_enabled", True)
+    monkeypatch.setattr(trader_page, "list_runs", AsyncMock(return_value=[]))
+    monkeypatch.setattr(trader_page, "read_run", AsyncMock(return_value=None))
+    app = FastAPI()
+    app.include_router(trader_page.router)
+    app.dependency_overrides[get_authenticated_user] = lambda: SimpleNamespace(id=1)
+    app.dependency_overrides[get_db] = lambda: None
+
+    response = TestClient(app).get("/trading/api/trader/candidate-scoring")
+
+    assert response.status_code == 200
+    assert [item["market"] for item in response.json()["markets"]] == [
+        "kr",
+        "us",
+        "upbit",
+        "binance",
+    ]
 
 
 @pytest.mark.unit

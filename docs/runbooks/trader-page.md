@@ -5,6 +5,13 @@ Operator surface for trader.robinco.dev — broker open orders, today's fills
 protected-quantity form (task 890 PR A). Order/watch creation buttons are
 #890 PR B and do not exist yet.
 
+The page also shows persisted candidate score boards for KR, US, Upbit, and
+Binance. Each market selects its latest run by default and offers recent stored
+runs by `run_id`. This uses the session-authenticated
+`GET /trading/api/trader/candidate-scoring` reader; the machine read token for
+`GET /trading/api/candidate-scoring` stays server-side. The panel is available
+when `CANDIDATE_SCORING_ENABLED` is true and remains read-only.
+
 ## What shipped
 
 - SPA entry `frontend/invest/trader.html` → `dist/trader.html`, served by
@@ -15,6 +22,7 @@ protected-quantity form (task 890 PR A). Order/watch creation buttons are
   - `GET /trading/api/trader/open-orders` (`?refresh=1` busts the snapshot)
   - `GET /trading/api/trader/fills/today`
   - `GET /trading/api/trader/watches`
+  - `GET /trading/api/trader/candidate-scoring` (latest runs, or a market and `run_id`)
 - Auth: same operator session as `/invest` (`get_authenticated_user` +
   `AuthMiddleware`). Unauthenticated API calls get 401; the page GET gets a
   303 to `/web-auth/login`.
