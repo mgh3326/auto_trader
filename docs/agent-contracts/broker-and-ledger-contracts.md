@@ -1578,7 +1578,7 @@ derives the account reference from the account number and application signing
 secret. A unique claim per signal and route protects retries after account
 configuration or signing-secret changes. The CLI addresses one configured
 account per native route.
-### KIS live NXT 파일럿 P2 (hk 7373)
+### KIS live NXT 파일럿 P2 (hk 7373, hk 7466)
 
 운영자 결정 `decision/2026-11-29/at-live-pilots-approved`의 첫 증분은
 `EXCG_ID_DVSN_CD=NXT`로만 주문·취소한다. KRX 애프터마켓은
@@ -1588,10 +1588,14 @@ account per native route.
   dry-run이다. 전송은 기본 off `KIS_LIVE_P2_NXT_ENABLED="true"`와 호출별 `--confirm`
   뒤에서 기존 KIS 승인 해시, 주문 의도 예약, 매수 경고와 손실매도 가드를 사용한다.
   `status`와 `kill`은 공유 PostgreSQL journal을 사용한다. Dagu 사본은 미등록이다.
-- 고정 종목은 005930·000270이고 유효한 NXT 호가와 적격 증거가 필요하다.
+- 고정 종목은 `decision/2026-11-30/at-p2-symbols-and-cap`에 따라
+  005930·000270·000660·005380·012450·035420·042700·068270·105560·373220이다.
+  유효한 NXT 호가와 실행 시점의 적격 증거가 필요하며, `nxt_eligible`이 아닌 종목은
+  거부한다.
   KST 날짜와 종목 순서 홀짝으로 매수 최우선 bid/ask를 교대한다. 매도는 매수 체결 증거
-  1주에 대응하는 최우선 bid 지정가다. 1주, 300,000원/주, KST 일 10주문,
-  비용 반영 손실 100,000원, 2026-12-31 종료를 적용한다.
+  1주에 대응하는 최우선 bid 지정가다. 1주, 1,500,000원/주, KST 일 10주문,
+  비용 반영 손실 100,000원, 2026-12-31 종료를 적용한다. 종목·가격 상한 변경은
+  운영자 결정 `decision/2026-11-30/at-p2-symbols-and-cap`에 따른다.
 - 신규 주문 종료는 프리 08:35, 애프터 19:45 KST다. 확인된 주문번호의 잔량 취소는
   프리 08:45, 애프터 19:55 KST 전에 보낸다. claim당 주문·취소는 각각 한 번이다.
   일별 조회는 명시 종료 헤더까지 읽고, 응답을 잃은 주문은 종목·방향·수량·가격·NXT·
@@ -1643,7 +1647,7 @@ runner·저널·CLI는 위 KIS 절과 공유한다.
   dry-run·confirm 모두 네트워크·DB 전에 `session_unsupported_for_broker`로 거부하며, 저널도
   Toss claim의 `nxt_pre` 외 세션을 거부한다. 체결 시각(`execution.filledAt`)이 프리마켓
   종료(08:50) 전이면 `venue="NXT"`, 아니면 `integrated_unverified`로 기록한다.
-- **동일하게 유지**: 1주, 005930·000270, 세션 창·신규/취소 컷오프, 일 손실·일 주문 상한,
+- **동일하게 유지**: 1주, 위 P2 고정 종목, 세션 창·신규/취소 컷오프, 일 손실·일 주문 상한,
   kill, 저널 선기록 claim과 송신 직전 재확인, 한 실행 한 왕복, 불명확 시 재송신 없음. 호가·세션·
   적격 읽기는 KIS 경로와 같다(KIS `NX` 호가가 유일한 NXT 전용 호가다).
 - **주문**: `toss_preview_order`의 `approval_hash`로 `_toss_place_order_impl`에 지정가 1주를
