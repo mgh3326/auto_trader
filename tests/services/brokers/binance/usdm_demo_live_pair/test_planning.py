@@ -197,3 +197,17 @@ def test_parse_filters_refuses_missing_or_nonpositive_fields() -> None:
 def test_unknown_refusal_reason_cannot_be_constructed() -> None:
     with pytest.raises(ValueError):
         PlanRefused("made_up")
+
+
+def test_cap_binds_the_ioc_limit_notional_not_the_reference() -> None:
+    """Finding 2: qty*reference is under 63 but the 0.2% IOC limit pushes it over."""
+    near_cap = DemoBook(bid=Decimal("62940"), ask=Decimal("62950"), time_ms=BASE_MS)
+    with pytest.raises(PlanRefused) as caught:
+        plan_mirror(
+            action(),
+            book=near_cap,
+            filters=FILTERS,
+            now_ms=BASE_MS,
+            demo_position=Decimal(0),
+        )
+    assert caught.value.reason == "notional_over_cap"

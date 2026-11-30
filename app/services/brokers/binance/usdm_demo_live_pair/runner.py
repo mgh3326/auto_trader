@@ -537,8 +537,11 @@ class PairRunner:
         # The funding window runs from the root's broker order time to the last
         # settled exit on this symbol, all read from demo evidence rows.
         end_times = [int(facts["update_time"])]
+        # P4 exits name their entry by the P4 claim key; the demo root stores that
+        # key as pair_of, while its client_order_id is the hashed demo id.
+        root_claim_key = (root.extra_metadata or {}).get("pair_of")
         for action in actions:
-            if action.symbol != symbol or action.entry_key != root.client_order_id:
+            if action.symbol != symbol or action.entry_key != root_claim_key:
                 continue
             child = await self.row_for(action)
             child_ioc = (child.extra_metadata or {}).get("ioc") if child else None

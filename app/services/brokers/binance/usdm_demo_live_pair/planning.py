@@ -184,15 +184,18 @@ def plan_mirror(
             raise PlanRefused("qty_below_lot")
         if qty > filters.max_qty:
             raise PlanRefused("qty_above_lot")
-        if qty * reference > LEG_NOTIONAL_CAP:
-            raise PlanRefused("notional_over_cap")
-        if qty * reference < filters.min_notional:
-            raise PlanRefused("min_notional")
     if side not in {"BUY", "SELL"}:
         raise PlanRefused("book_invalid")
     price = ioc_price(
         side, reference, filters.tick, filters.min_price, filters.max_price
     )
+    if not reduce_only:
+        # The cap binds what can actually fill: the IOC limit, not the reference.
+        notional = qty * price
+        if notional > LEG_NOTIONAL_CAP:
+            raise PlanRefused("notional_over_cap")
+        if notional < filters.min_notional:
+            raise PlanRefused("min_notional")
     return DemoLeg(
         symbol=action.symbol,
         side=side,

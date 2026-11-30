@@ -216,3 +216,89 @@ async def test_expired_ioc_settles_as_a_known_zero_and_closes_the_claim() -> Non
     assert row.extra_metadata["ioc"]["executed_qty"] == "0"
     assert result["outcome"] == "entry_unfilled"
     assert len(client.submitted) == 1
+
+
+class FundingClient(SequencedClient):
+    def __init__(self, recorder: Recorder) -> None:
+        super().__init__(recorder)
+        self.funding_windows: list[tuple[int, int]] = []
+
+    async def get_roundtrip_trades(
+        self, *, symbol: str, order_id: str
+    ) -> list[dict[str, Any]]:
+        return [
+            {
+                "qty": "0.001",
+                "orderId": int(order_id),
+                "side": "BUY",
+                "positionSide": "BOTH",
+                "commission": "0.03",
+                "commissionAsset": "USDT",
+                "realizedPnl": "0",
+            }
+        ]
+
+    async def get_roundtrip_income(
+        self, *, symbol: str, start_ms: int, end_ms: int, income_type: str
+    ) -> list[dict[str, Any]]:
+        self.funding_windows.append((start_ms, end_ms))
+        return []
+
+
+@pytest.mark.asyncio
+async def test_funding_window_runs_to_the_last_exit_not_the_entry() -> None:
+    """Findings 3 and 4: an exit names its entry by the P4 key, not the hashed demo id."""
+    from tests.services.brokers.binance.usdm_demo_live_pair.conftest import EXIT_KEY
+
+    recorder = Recorder()
+    client = FundingClient(recorder)
+    runner = make_runner(recorder, client)
+    root_facts = {
+        "broker_order_id": "9001",
+        "executed_qty": "0.001",
+        "avg_price": "60010",
+        "order_time": 1_764_464_400_000,
+        "update_time": 1_764_464_400_500,
+    }
+    root = SimpleNamespace(
+        client_order_id=client_order_id(ENTRY_KEY),
+        side="BUY",
+        parent_client_order_id=None,
+        lifecycle_state="filled",
+        instrument_id=7,
+        product="usdm_futures",
+        venue_host="demo-fapi.binance.com",
+        extra_metadata={
+            "source": "hk7516-demo-live-pair",
+            "pair_of": ENTRY_KEY,
+            "ioc": root_facts,
+        },
+    )
+    exit_cid = client_order_id(EXIT_KEY)
+    runner.ledger.rows[root.client_order_id] = root  # type: ignore[attr-defined]
+    runner.ledger.rows[exit_cid] = SimpleNamespace(  # type: ignore[attr-defined]
+        client_order_id=exit_cid,
+        side="SELL",
+        parent_client_order_id=root.client_order_id,
+        lifecycle_state="reconciled",
+        instrument_id=7,
+        product="usdm_futures",
+        venue_host="demo-fapi.binance.com",
+        extra_metadata={
+            "source": "hk7516-demo-live-pair",
+            "pair_of": EXIT_KEY,
+            "credential_fingerprint": client.credential_fingerprint,
+            "ioc": {"executed_qty": "0.001", "update_time": 1_764_464_900_000},
+        },
+    )
+    exit_action = actions_from_events(
+        journal(
+            (claim(ENTRY_KEY, "BUY", exit_order=False), filled_outcome()),
+            (
+                claim(EXIT_KEY, "SELL", exit_order=True, entry_key=ENTRY_KEY),
+                filled_outcome(),
+            ),
+        )
+    )[1]
+    await runner._reconcile_flat_root(root, "BTCUSDT", [exit_action], root_facts)  # type: ignore[arg-type]
+    assert client.funding_windows == [(1_764_464_400_000, 1_764_464_900_000)]
