@@ -54,7 +54,9 @@ VALUE_ABSOLUTE_TOLERANCE = 1e-6
 # bar-end, hk 1086), so the bar START is ``time_utc - BAR_INTERVAL``.
 KST = timezone(timedelta(hours=9))
 BAR_INTERVAL = timedelta(minutes=1)
-BAR_INTERVAL_US = 60_000_000
+# One minute expressed in each Arrow timestamp unit, so a reader can derive the
+# bar start without assuming the page's unit.
+BAR_INTERVAL_TICKS = {"s": 60, "ms": 60_000, "us": 60_000_000, "ns": 60_000_000_000}
 
 
 class StagingContractError(RuntimeError):

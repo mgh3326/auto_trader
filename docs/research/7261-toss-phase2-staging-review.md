@@ -399,8 +399,10 @@ read_symbol_day(root, symbol, date, ...)     # one KST session
 ```
 
 Options: `padding="drop"|"keep"|"only"`, `session_date=`, `start_utc=`/`end_utc=`
-(half-open on the bar-END label), `columns=`, `unique=True`. The result carries
-`time_utc` (bar end) and `bar_start_utc` (bar start). It never opens a DB, a
+(half-open on the bar-END label, each bound applied independently and required to
+be timezone-aware), `columns=`, `unique=True`. The result carries `time_utc` (bar
+end) and `bar_start_utc` (bar start) derived in the page's own timestamp unit; an
+empty window returns the same schema and projection. It never opens a DB, a
 socket or a broker module.
 
 Tests (synthetic parquet fixtures only): `tests/research/toss_phase2/test_toss_phase2_reader.py`

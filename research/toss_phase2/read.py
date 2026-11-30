@@ -32,7 +32,7 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 from research.toss_phase2.contract import (
-    BAR_INTERVAL_US,
+    BAR_INTERVAL_TICKS,
     KST,
     REQUIRED_COLUMNS,
     SOURCE,
@@ -119,6 +119,16 @@ def _parse_bound(raw: str, *, key: str, path: Path) -> datetime:
     return parsed.astimezone(UTC)
 
 
+def _require_aware(value: datetime | None, *, name: str) -> datetime | None:
+    """Reject a naive window bound instead of silently using host local time."""
+
+    if value is None:
+        return None
+    if value.tzinfo is None or value.tzinfo.utcoffset(value) is None:
+        raise ValueError(f"{name} must be timezone-aware")
+    return value
+
+
 def fragment_header(
     path: Path,
     *,
@@ -198,8 +208,10 @@ def iter_fragments(
     symbol_dir = root / "data" / f"symbol={symbol}"
     if not symbol_dir.is_dir():
         raise StagingContractError(f"unknown_symbol:{symbol}")
-    window_start = start_utc.astimezone(UTC) if start_utc is not None else None
-    window_end = end_utc.astimezone(UTC) if end_utc is not None else None
+    window_start = _require_aware(start_utc, name="start_utc")
+    window_end = _require_aware(end_utc, name="end_utc")
+    window_start = window_start.astimezone(UTC) if window_start else None
+    window_end = window_end.astimezone(UTC) if window_end else None
     for path in sorted(symbol_dir.glob("*.parquet")):
         fragment = fragment_header(
             path,
@@ -251,10 +263,13 @@ def _with_bar_start(table: pa.Table) -> pa.Table:
     if BAR_START_COLUMN in table.column_names:
         return table
     timestamp_type = table.schema.field("time_utc").type
+    unit = getattr(timestamp_type, "unit", None)
+    if unit not in BAR_INTERVAL_TICKS:
+        raise StagingContractError(f"unsupported_timestamp_unit:{unit}")
     bar_start = pc.cast(
         pc.subtract(
             pc.cast(table.column("time_utc"), pa.int64()),
-            pa.scalar(BAR_INTERVAL_US, type=pa.int64()),
+            pa.scalar(BAR_INTERVAL_TICKS[unit], type=pa.int64()),
         ),
         timestamp_type,
     )
@@ -273,6 +288,31 @@ def _apply_padding(table: pa.Table, padding: str) -> pa.Table:
     return table.filter(pc.invert(column))
 
 
+def _empty_table_schema() -> pa.Schema:
+    """Physical schema of a staged page, for windows that match no page."""
+
+    return pa.schema(
+        [
+            ("time_utc", pa.timestamp("us", tz="UTC")),
+            ("session_date_kst", pa.date32()),
+            ("symbol", pa.string()),
+            ("session_segment", pa.string()),
+            ("source", pa.string()),
+            ("open", pa.float64()),
+            ("high", pa.float64()),
+            ("low", pa.float64()),
+            ("close", pa.float64()),
+            ("volume", pa.float64()),
+            ("value", pa.float64()),
+            ("value_semantics", pa.string()),
+            ("is_padding", pa.bool_()),
+            ("pre_nxt", pa.string()),
+            ("retrieved_at", pa.timestamp("us", tz="UTC")),
+            ("batch_id", pa.string()),
+        ]
+    )
+
+
 def read_symbol(
     root: Path,
     symbol: str,
@@ -287,14 +327,18 @@ def read_symbol(
     """Read and validate one symbol, sorted by bar START.
 
     ``start_utc``/``end_utc`` filter the provider label (bar END) as a half-open
-    window; ``session_date`` filters ``session_date_kst`` exactly.  The result
-    always carries ``time_utc`` (bar end) and ``bar_start_utc``.
+    window; each bound is applied independently and must be timezone-aware.
+    ``session_date`` filters ``session_date_kst`` exactly.  The result always
+    carries ``time_utc`` (bar end) and ``bar_start_utc``, including for an empty
+    window (the same projection and padding rules apply).
     """
 
     if padding not in PADDING_MODES:
         raise ValueError(f"padding must be one of {sorted(PADDING_MODES)}")
     if session_date is not None and (start_utc is not None or end_utc is not None):
         raise ValueError("session_date cannot be combined with start_utc/end_utc")
+    start_utc = _require_aware(start_utc, name="start_utc")
+    end_utc = _require_aware(end_utc, name="end_utc")
     root = Path(root)
     manifest = staging_manifest(root)
     batch_id = str(manifest["batch_id"])
@@ -318,19 +362,21 @@ def read_symbol(
                     pa.scalar(session_date, type=pa.date32()),
                 )
             )
-        elif start_utc is not None:
-            table = table.filter(
-                pc.greater_equal(table.column("time_utc"), pa.scalar(start_utc))
-            )
-        if start_utc is not None and end_utc is not None:
-            table = table.filter(pc.less(table.column("time_utc"), pa.scalar(end_utc)))
+        else:
+            if start_utc is not None:
+                table = table.filter(
+                    pc.greater_equal(table.column("time_utc"), pa.scalar(start_utc))
+                )
+            if end_utc is not None:
+                table = table.filter(
+                    pc.less(table.column("time_utc"), pa.scalar(end_utc))
+                )
         tables.append(table)
-    if not tables:
-        empty = pa.table(
-            {name: pa.array([], type=pa.null()) for name in REQUIRED_COLUMNS}
-        )
-        return empty
-    combined = pa.concat_tables(tables)
+    combined = (
+        pa.concat_tables(tables)
+        if tables
+        else pa.Table.from_batches([], schema=_empty_table_schema())
+    )
     if unique:
         distinct = pc.count_distinct(combined.column("time_utc")).as_py()
         if distinct != combined.num_rows:

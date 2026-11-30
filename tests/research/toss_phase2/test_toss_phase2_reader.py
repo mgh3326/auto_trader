@@ -17,6 +17,8 @@ from research.toss_phase2.contract import (
 )
 from research.toss_phase2.read import (
     BAR_START_COLUMN,
+    iter_fragments,
+    read_symbol,
     read_symbol_day,
     staging_manifest,
     symbol_universe,
@@ -78,8 +80,16 @@ def _write_page(
     next_before: str | None,
     symbol: str = SYMBOL,
     artifact_state: str = STAGING_CONTRACT,
+    time_unit: str = "us",
 ) -> Path:
     table = pa.Table.from_pylist(rows)
+    if time_unit != "us":
+        index = table.schema.get_field_index("time_utc")
+        table = table.set_column(
+            index,
+            "time_utc",
+            table.column("time_utc").cast(pa.timestamp(time_unit, tz="UTC")),
+        )
     metadata = {
         b"artifact_state": artifact_state.encode(),
         b"source": SOURCE.encode(),
@@ -295,3 +305,84 @@ def test_loader_wraps_contract_errors_as_validation_errors(tmp_path: Path) -> No
             batch_id=BATCH_ID,
             path=tmp_path / "part-test.parquet",
         )
+
+
+def test_end_utc_alone_filters_rows(tmp_path: Path) -> None:
+    _write_manifest(tmp_path)
+    _write_page(
+        tmp_path,
+        [
+            _row(end_kst=_kst("2026-08-03", "09:01")),
+            _row(end_kst=_kst("2026-08-03", "10:01")),
+            _row(end_kst=_kst("2026-08-03", "11:01")),
+        ],
+        request_before="2026-08-03T15:30:00+09:00",
+        next_before="2026-08-03T09:00:00+09:00",
+    )
+
+    table = read_symbol(tmp_path, SYMBOL, end_utc=_kst("2026-08-03", "10:30"))
+
+    ends = [
+        value.astimezone(KST).strftime("%H:%M")
+        for value in table.column("time_utc").to_pylist()
+    ]
+    assert ends == ["09:01", "10:01"]
+
+
+def test_naive_window_bounds_are_rejected(tmp_path: Path) -> None:
+    _write_manifest(tmp_path)
+    _write_page(
+        tmp_path,
+        [_row(end_kst=_kst("2026-08-03", "09:01"))],
+        request_before="2026-08-03T15:30:00+09:00",
+        next_before="2026-08-03T09:00:00+09:00",
+    )
+    naive = datetime(2026, 8, 3, 9, 0)
+
+    with pytest.raises(ValueError, match="start_utc must be timezone-aware"):
+        read_symbol(tmp_path, SYMBOL, start_utc=naive)
+    with pytest.raises(ValueError, match="end_utc must be timezone-aware"):
+        read_symbol(tmp_path, SYMBOL, end_utc=naive)
+    with pytest.raises(ValueError, match="start_utc must be timezone-aware"):
+        list(iter_fragments(tmp_path, SYMBOL, start_utc=naive))
+
+
+def test_bar_start_respects_page_timestamp_unit(tmp_path: Path) -> None:
+    _write_manifest(tmp_path)
+    _write_page(
+        tmp_path,
+        [_row(end_kst=_kst("2026-08-03", "09:01"))],
+        request_before="2026-08-03T15:30:00+09:00",
+        next_before="2026-08-03T09:00:00+09:00",
+        time_unit="ms",
+    )
+
+    table = read_symbol_day(tmp_path, SYMBOL, date(2026, 8, 3))
+
+    assert table.schema.field("time_utc").type == pa.timestamp("ms", tz="UTC")
+    assert (
+        table.column(BAR_START_COLUMN).to_pylist()[0].astimezone(KST).strftime("%H:%M")
+        == "09:00"
+    )
+
+
+def test_empty_window_keeps_schema_projection_and_bar_start(tmp_path: Path) -> None:
+    _write_manifest(tmp_path)
+    _write_page(
+        tmp_path,
+        [_row(end_kst=_kst("2026-08-03", "09:01"))],
+        request_before="2026-08-03T15:30:00+09:00",
+        next_before="2026-08-03T09:00:00+09:00",
+    )
+
+    table = read_symbol(
+        tmp_path,
+        SYMBOL,
+        end_utc=_kst("2026-08-03", "08:00"),
+        columns=("close",),
+    )
+
+    assert table.num_rows == 0
+    assert table.column_names == ["close", BAR_START_COLUMN]
+    assert table.schema.field("close").type == pa.float64()
+    assert table.schema.field(BAR_START_COLUMN).type == pa.timestamp("us", tz="UTC")
