@@ -60,10 +60,15 @@ class BrokerOrderIdentity:
     branch_no: str
 
 
-def resolve_lost_ack(
+def lost_ack_candidates(
     claim: OrderClaim, rows: list[dict[str, object]], *, complete: bool
-) -> BrokerOrderIdentity | None:
-    """Bind an original NXT order from complete daily-order readback."""
+) -> set[BrokerOrderIdentity] | None:
+    """Decoded broker identities that could be the claim's order.
+
+    None when the read is incomplete or an otherwise-matching row cannot be
+    decoded — the candidate set is then not enumerable and recovery must
+    stay unresolved.
+    """
     if not complete:
         return None
     expected = {
@@ -105,7 +110,12 @@ def resolve_lost_ack(
         except ValueError:
             # An otherwise matching row with unknown time prevents a unique match.
             return None
-        if not sent_from <= ordered_at <= claim.sent_through:
+        # hk 7436 consult: a single POST may legitimately reach the broker
+        # after the nominal send bound, so the window has no upper edge —
+        # an otherwise compatible row on the claim's KST trading date at or
+        # after the whole-second send lower bound stays eligible for
+        # positive binding (multiplicity still leaves the leg unresolved).
+        if not (sent_from <= ordered_at and ordered_at.date() == sent_from.date()):
             continue
         order_no = row.get("odno")
         branch_no = row.get("ord_gno_brno")
@@ -120,6 +130,16 @@ def resolve_lost_ack(
         ):
             return None
         found.add(BrokerOrderIdentity(order_no=order_no, branch_no=branch_no))
+    return found
+
+
+def resolve_lost_ack(
+    claim: OrderClaim, rows: list[dict[str, object]], *, complete: bool
+) -> BrokerOrderIdentity | None:
+    """Bind an original NXT order from complete daily-order readback."""
+    found = lost_ack_candidates(claim, rows, complete=complete)
+    if not found:
+        return None
     return found.pop() if len(found) == 1 else None
 
 
