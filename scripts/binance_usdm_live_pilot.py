@@ -200,13 +200,14 @@ async def _pilot_cost_evidence(client, now: dt.datetime) -> dict:
     try:
         if not dt.timedelta(0) <= now - cursor < dt.timedelta(days=366):
             raise ReadinessError("income_coverage_out_of_range")
-        while cursor <= now:
-            next_day = cursor + dt.timedelta(days=1)
-            end = min(now, next_day - dt.timedelta(milliseconds=1))
-            total += await _income_between(
-                client, cursor, end, ("COMMISSION", "FUNDING_FEE")
-            )
-            cursor = next_day
+        async with asyncio.timeout(15):
+            while cursor <= now:
+                next_day = cursor + dt.timedelta(days=1)
+                end = min(now, next_day - dt.timedelta(milliseconds=1))
+                total += await _income_between(
+                    client, cursor, end, ("COMMISSION", "FUNDING_FEE")
+                )
+                cursor = next_day
         complete = True
     except Exception:
         complete = False
@@ -445,8 +446,6 @@ async def settle(client: ReadinessClient, journal: Journal, claim: dict) -> bool
         return False
     event_key = f"outcome:{claim['key']}"
     filled = decimal(outcome["qty"]) > 0
-    if filled and isinstance(journal, Journal):
-        outcome["income"] = await _pilot_cost_evidence(client, dt.datetime.now(dt.UTC))
     if await journal.append(event_key, "outcome", outcome):
         if filled:
             alert(
@@ -455,6 +454,8 @@ async def settle(client: ReadinessClient, journal: Journal, claim: dict) -> bool
                 event_key=event_key,
                 fields={"symbol": claim["symbol"]},
             )
+        if filled and isinstance(journal, Journal):
+            await _capture_pilot_costs(client, journal, dt.datetime.now(dt.UTC))
         return True
     return (await journal.events()).get(event_key) == outcome
 
@@ -732,7 +733,12 @@ async def run_pilot_once(
         if key.startswith("claim:") and f"outcome:{claim['key']}" not in prior_events:
             await settle(client, journal, claim)
     events = await journal.events()
-    if isinstance(journal, Journal):
+    if isinstance(journal, Journal) and not any(
+        key.startswith("outcome:")
+        and key not in prior_events
+        and decimal(row["qty"]) > 0
+        for key, row in events.items()
+    ):
         await _capture_pilot_costs(client, journal, dt.datetime.now(dt.UTC))
     global_blocked = await _global_entry_blocked(journal)
     state = status(events)

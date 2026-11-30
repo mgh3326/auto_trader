@@ -15,6 +15,14 @@ branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 
+_PILOT_JOURNALS = (
+    "kis_live_p2_nxt_events",
+    "binance_usdm_pilot_events",
+    "bithumb_pilot_events",
+    "kis_us_daymarket_pilot_events",
+)
+
+
 def upgrade() -> None:
     op.create_table(
         "pilot_global_kill_events",
@@ -75,6 +83,21 @@ def upgrade() -> None:
         END; $$"""
     )
 
+    op.execute("""
+        CREATE FUNCTION review.pilot_lock_evidence_write() RETURNS trigger
+        LANGUAGE plpgsql AS $$
+        BEGIN
+            PERFORM pg_advisory_xact_lock(7441001);
+            RETURN NEW;
+        END;
+        $$
+    """)
+    for journal in _PILOT_JOURNALS:
+        op.execute(
+            f"CREATE TRIGGER trg_pilot_lock_evidence_write BEFORE INSERT ON review.{journal} "
+            "FOR EACH ROW EXECUTE FUNCTION review.pilot_lock_evidence_write()"
+        )
+
 
 def downgrade() -> None:
     op.execute("LOCK TABLE review.pilot_global_kill_events IN ACCESS EXCLUSIVE MODE")
@@ -85,5 +108,8 @@ def downgrade() -> None:
         END IF;
         END; $$"""
     )
+    for journal in _PILOT_JOURNALS:
+        op.execute(f"DROP TRIGGER trg_pilot_lock_evidence_write ON review.{journal}")
+    op.execute("DROP FUNCTION review.pilot_lock_evidence_write()")
     op.drop_table("pilot_global_kill_events", schema="review")
     op.execute("DROP FUNCTION review.pilot_global_kill_reject_mutation()")

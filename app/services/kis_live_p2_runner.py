@@ -204,7 +204,6 @@ async def run_once(
     adapter = toss_broker if broker_name == "toss" else broker
     account_ref = adapter.configured_account_reference()
     expected_session = "nxt_premarket" if session == "nxt_pre" else "nxt_after"
-    run_global_blocked = await journal.global_kill_blocked(marks={}, usd_krw=None)
     while True:
         # hk 7436: collectors sharing the KIS app key pace themselves while
         # this flag is fresh (TTL refreshed each iteration). KIS-only —
@@ -282,7 +281,9 @@ async def run_once(
             entry_id = claim.signal_id
             entry_price = fill.payload["fill_price"]
         now = clock().astimezone(KST)
-        global_blocked = side == "buy" and run_global_blocked
+        global_blocked = side == "buy" and await journal.global_kill_blocked(
+            marks={}, usd_krw=None
+        )
         if (
             snapshot.killed
             or snapshot.daily_loss_limit_reached

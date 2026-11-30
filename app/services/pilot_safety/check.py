@@ -18,7 +18,12 @@ from typing import Any
 from app.services.pilot_safety import marks as mark_sources
 from app.services.pilot_safety.global_loss import GlobalLoss, combine, limit_reached
 from app.services.pilot_safety.journal_pnl import read_ledgers
-from app.services.pilot_safety.kill_store import persist_kill, read_global_kill_state
+from app.services.pilot_safety.kill_store import (
+    journal_watermark,
+    persist_kill,
+    read_global_kill_state,
+    set_entry_proof,
+)
 
 AlertFn = Callable[[str, str], bool]
 
@@ -41,6 +46,7 @@ async def check_global_kill(
     p4_fingerprint: str | None = None,
     commit_kill: bool = True,
 ) -> GlobalCheck:
+    set_entry_proof(None)
     state = await read_global_kill_state(session)
     if state["killed"]:
         return GlobalCheck(blocked=True, reason="global_loss_kill", gl=None)
@@ -49,6 +55,9 @@ async def check_global_kill(
         configured = os.getenv("BINANCE_USDM_LIVE_PILOT_ACCOUNT_FINGERPRINT", "")
         if re.fullmatch(r"[0-9a-f]{64}", configured):
             p4_fingerprint = configured
+    proof = (
+        await journal_watermark(session) if hasattr(session, "begin_nested") else None
+    )
     ledgers = await read_ledgers(session, pilots=pilots, p4_fingerprint=p4_fingerprint)
     marks = dict(marks)
     lots = [
@@ -103,6 +112,7 @@ async def check_global_kill(
                     marks[(lot.pilot, lot.symbol)] = None
     gl = combine(ledgers, marks, usd_krw)
     if not limit_reached(gl):
+        set_entry_proof(proof)
         return GlobalCheck(blocked=False, reason=None, gl=gl)
 
     details: dict[str, Any] = {

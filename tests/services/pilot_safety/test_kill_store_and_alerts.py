@@ -211,3 +211,60 @@ async def test_cli_drains_queued_alert_after_order_work(monkeypatch):
     monkeypatch.setattr(alerts, "_send", send)
     assert await alerts.finish_alerts(command()) == "result"
     assert calls == ["sent"]
+
+
+@pytest.mark.asyncio
+async def test_entry_fence_refuses_stale_journal_proof(monkeypatch):
+    from unittest.mock import AsyncMock, MagicMock
+
+    from sqlalchemy.ext.asyncio import AsyncConnection
+
+    from app.services.pilot_safety import kill_store
+
+    session = MagicMock(spec=AsyncConnection)
+    monkeypatch.setattr(kill_store, "_lock", AsyncMock())
+    monkeypatch.setattr(
+        kill_store, "read_global_kill_state", AsyncMock(return_value={"killed": False})
+    )
+    monkeypatch.setattr(
+        kill_store, "journal_watermark", AsyncMock(return_value=(1, 2, 3, 5))
+    )
+    kill_store.set_entry_proof((1, 2, 3, 4))
+    assert await kill_store.entry_blocked_at_fence(session)
+
+
+@pytest.mark.asyncio
+async def test_daymarket_mark_uses_daytime_book_and_rejects_missing_clock(monkeypatch):
+    from decimal import Decimal
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from app.services.brokers.kis import overseas_daytime
+    from app.services.kis_us_daymarket_pilot import session
+    from app.services.pilot_safety import marks
+
+    async def window(now):
+        from datetime import timedelta
+
+        return SimpleNamespace(
+            opens=now - timedelta(minutes=1), closes=now + timedelta(minutes=1)
+        )
+
+    ask = AsyncMock(
+        return_value=SimpleNamespace(
+            bid=Decimal(1),
+            ask=Decimal(2),
+            bid_size=1,
+            ask_size=1,
+            korean_date=None,
+            korean_time=None,
+        )
+    )
+    monkeypatch.setattr(session, "current_window", window)
+    monkeypatch.setattr(
+        overseas_daytime,
+        "OverseasDaytimeClient",
+        lambda client: SimpleNamespace(asking_price=ask),
+    )
+    assert await marks.kis_us_mark("NVDA", "NASD", object()) is None
+    ask.assert_awaited_once_with(symbol="NVDA", exchange_code="NASD")

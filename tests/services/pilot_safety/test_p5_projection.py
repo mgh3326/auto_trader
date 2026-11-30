@@ -148,3 +148,44 @@ async def test_p4_replays_opening_lot_and_ignores_later_zero_execution():
     )
     assert ledger.realized == Decimal(-1)
     assert ledger.open_lots[0].entry_price == Decimal(100)
+
+
+@pytest.mark.asyncio
+async def test_legacy_sale_without_open_pilot_lot_uses_verified_basis():
+    rows = fill("sale", "ask", "110")
+    rows[0][2].pop("inventory_total_before")
+    ledger = await p5_ledger(Rows(rows))
+    assert ledger.realized == Decimal(10)
+    assert ledger.open_lots == ()
+
+
+@pytest.mark.asyncio
+async def test_flat_p4_prior_day_coverage_is_accepted(monkeypatch):
+    from datetime import UTC, datetime
+
+    from app.services.pilot_safety import journal_pnl
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 1, 1, tzinfo=UTC)
+
+    monkeypatch.setattr(journal_pnl, "datetime", Clock)
+
+    ledger = await journal_pnl.p4_ledger(
+        Rows(
+            [
+                (
+                    "income:latest",
+                    {
+                        "since": "2026-11-30T00:00:00+00:00",
+                        "through": "2026-11-30T23:59:59+00:00",
+                        "net_cost": "-1",
+                    },
+                ),
+            ]
+        ),
+        fingerprint="a" * 64,
+    )
+    assert ledger.open_lots == ()
+    assert ledger.realized == Decimal(-1)

@@ -8,9 +8,10 @@ client because they require credentials — without one they are ``None``.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import httpx
 
@@ -54,15 +55,25 @@ async def binance_usdm_mark(symbol: str) -> Decimal | None:
         return None
 
 
+def _fresh_korean_quote(date: str | None, clock: str | None) -> bool:
+    if date is None or clock is None or len(date) != 8 or len(clock) != 6:
+        return False
+    kst = ZoneInfo("Asia/Seoul")
+    observed = datetime.strptime(date + clock, "%Y%m%d%H%M%S").replace(tzinfo=kst)
+    return timedelta(0) <= datetime.now(kst) - observed <= timedelta(seconds=5)
+
+
 async def kis_kr_mark(symbol: str, kis_client: Any | None) -> Decimal | None:
     """KIS domestic current price; ``None`` without a client (fail closed)."""
     if kis_client is None:
         return None
     try:
         quote = await kis_client.inquire_price_raw_evidence(symbol, market="UN")
-        return (
-            _decimal(quote["stck_prpr"]) if quote["stck_shrn_iscd"] == symbol else None
-        )
+        if quote["stck_shrn_iscd"] == symbol and _fresh_korean_quote(
+            quote.get("stck_bsop_date"), quote.get("stck_cntg_hour")
+        ):
+            return _decimal(quote["stck_prpr"])
+        return None
     except Exception:
         return None
 
@@ -72,8 +83,21 @@ async def kis_us_mark(symbol: str, exchange: str, client: Any | None) -> Decimal
     if client is None:
         return None
     try:
-        quote = await client.inquire_overseas_price(symbol, exchange)
-        return _decimal(quote["close"].iloc[0])
+        from app.services.brokers.kis.overseas_daytime import OverseasDaytimeClient
+        from app.services.kis_us_daymarket_pilot.session import current_window
+
+        now = datetime.now(ZoneInfo("Asia/Seoul"))
+        window = await current_window(now)
+        if window is None or not window.opens <= now < window.closes:
+            return None
+        book = await OverseasDaytimeClient(client).asking_price(
+            symbol=symbol, exchange_code=exchange
+        )
+        if not _fresh_korean_quote(book.korean_date, book.korean_time):
+            return None
+        if not 0 < book.bid <= book.ask or min(book.bid_size, book.ask_size) < 1:
+            return None
+        return book.bid
     except Exception:
         return None
 

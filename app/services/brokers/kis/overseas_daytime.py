@@ -81,6 +81,8 @@ class DaytimeBook:
     last: Decimal | None
     provider_date: str | None
     provider_time: str | None
+    korean_date: str | None = None
+    korean_time: str | None = None
 
 
 def _decimal(value: Any) -> Decimal | None:
@@ -302,4 +304,6 @@ def parse_asking_price(js: dict[str, Any]) -> DaytimeBook:
         last=_decimal(merged.get("last")),
         provider_date=str(merged.get("dymd") or "").strip() or None,
         provider_time=str(merged.get("dhms") or "").strip() or None,
+        korean_date=str(merged.get("kymd") or "").strip() or None,
+        korean_time=str(merged.get("khms") or "").strip() or None,
     )

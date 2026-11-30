@@ -131,12 +131,17 @@ async def test_full_round_buys_at_bid_and_sells_at_ask(gate_on, book_prices):
 
 
 @pytest.mark.asyncio
-async def test_unknown_send_is_never_resent_and_blocks(gate_on):
+async def test_unknown_send_is_never_resent_and_blocks(gate_on, monkeypatch):
     journal, storage = memory_journal()
     broker = FakeBroker(submits=["unknown"])
     clock = Clock(START)
     first = await _run(journal, broker, clock)
     assert first["status"] == "unresolved_send"
+
+    async def skip_admission_check(**kwargs):
+        pytest.fail("pending recovery must come before the entry check")
+
+    monkeypatch.setattr(journal, "global_kill_blocked", skip_admission_check)
     second = await _run(journal, broker, clock)
     assert second["status"] == "unresolved"
     assert len(broker.sent) == 1

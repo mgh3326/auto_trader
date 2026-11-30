@@ -1117,3 +1117,19 @@ async def test_p4_income_capture_records_unknown_on_truncated_day(monkeypatch):
     row = journal.rows[f"income:{now.isoformat()}"]
     assert row["since"] == "2026-11-30T00:00:00+00:00"
     assert row["net_cost"] is None
+
+
+@pytest.mark.asyncio
+async def test_p4_fill_is_durable_before_income_read(monkeypatch):
+    journal = MemoryJournal({})
+    client = AsyncMock()
+    monkeypatch.setattr(pilot, "Journal", MemoryJournal)
+    monkeypatch.setattr(pilot, "terminal_evidence", lambda claim, result: {"qty": "1"})
+
+    async def costs(client, now):
+        assert journal.rows["outcome:entry"]["qty"] == "1"
+        return {"net_cost": "-1"}
+
+    monkeypatch.setattr(pilot, "_pilot_cost_evidence", costs)
+    assert await pilot.settle(client, journal, {"key": "entry", "symbol": "BTCUSDT"})
+    assert any(key.startswith("income:") for key in journal.rows)

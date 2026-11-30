@@ -311,6 +311,9 @@ async def p5_ledger(session) -> PilotLedger:
             else:
                 if not qty:
                     continue
+                if not held:
+                    realized += funds - _dec(details["basis"]) * qty
+                    continue
                 if (
                     qty > held
                     or details.get("inventory_total_before") is None
@@ -400,9 +403,9 @@ async def p4_ledger(session, *, fingerprint: str | None = None) -> PilotLedger:
         if cost_required or latest is not None:
             try:
                 through = datetime.fromisoformat(latest["through"])
-                if latest["since"] != INCOME_START.isoformat() or (
-                    through.astimezone(UTC).date() != datetime.now(UTC).date()
-                ):
+                if latest[
+                    "since"
+                ] != INCOME_START.isoformat() or through > datetime.now(UTC):
                     raise ValueError("incomplete P4 income coverage")
                 realized += _dec(latest["net_cost"])
             except (KeyError, TypeError, ValueError, InvalidOperation):

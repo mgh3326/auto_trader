@@ -10,12 +10,39 @@ from __future__ import annotations
 
 import json
 import re
+from contextvars import ContextVar
 from datetime import datetime
 from typing import Any
 
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
 TABLE = "review.pilot_global_kill_events"
+
+
+_JOURNALS = (
+    "review.kis_live_p2_nxt_events",
+    "review.binance_usdm_pilot_events",
+    "review.bithumb_pilot_events",
+    "review.kis_us_daymarket_pilot_events",
+)
+_entry_proof: ContextVar[tuple[int, ...] | None] = ContextVar(
+    "pilot_entry_proof", default=None
+)
+
+
+def set_entry_proof(value: tuple[int, ...] | None) -> None:
+    _entry_proof.set(value)
+
+
+async def journal_watermark(session) -> tuple[int, ...]:
+    """One statement snapshot across all four append-only journals."""
+    statement = text(
+        "SELECT " + ", ".join(f"(SELECT count(*) FROM {table})" for table in _JOURNALS)
+    )
+    async with session.begin_nested():
+        row = (await session.execute(statement)).one()
+    return tuple(row)
 
 
 async def global_kill_state(session) -> dict[str, Any]:
@@ -49,7 +76,13 @@ async def entry_blocked_at_fence(session) -> bool:
     if session is None:
         return False
     await _lock(session)
-    return (await read_global_kill_state(session))["killed"]
+    if (await read_global_kill_state(session))["killed"]:
+        return True
+    if not isinstance(session, (AsyncConnection, AsyncSession)):
+        return False
+    proof = _entry_proof.get()
+    set_entry_proof(None)
+    return proof is None or proof != await journal_watermark(session)
 
 
 async def persist_kill(
