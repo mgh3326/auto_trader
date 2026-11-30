@@ -1,11 +1,13 @@
 """Append-only event journal and atomic send admission for the P6 pilot.
 
 ``review.kis_us_daymarket_pilot_events`` is the authority for the pilot's
-order count, pending/unresolved orders, open position, daily loss and kill
-switch. Every claim is committed under one fleet-wide advisory lock before its
-POST; the claim's ``signal_id`` is the client order key. A claim whose send
-outcome is unknown stays pending forever and blocks new claims: it is never
-re-sent. Rows are never updated or deleted (database triggers refuse it).
+order count, pending/unresolved orders, open positions (at most one per
+symbol), daily loss and kill switch. Every claim is committed under one
+fleet-wide advisory lock before its POST; the claim's ``signal_id`` is the
+client order key. A claim whose send outcome is unknown stays pending forever
+and blocks new claims: it is never re-sent. ``position_report``,
+``entry_blocked`` and ``kill`` rows are records, not orders. Rows are never
+updated or deleted (database triggers refuse it).
 """
 
 import json
@@ -44,11 +46,18 @@ EventKind = Literal[
     "rejected",
 ]
 _TERMINAL = frozenset({"filled", "cancelled", "rejected"})
-_NON_ORDER = frozenset({"kill", "position_report"})
+_NON_ORDER = frozenset({"kill", "position_report", "entry_blocked"})
 
 
 class PilotJournalBlocked(RuntimeError):
-    """A durable pilot restriction prevented the requested transition."""
+    """A durable pilot restriction prevented the requested transition.
+
+    ``code`` is a closed reason a caller can record (``entry_blocked``).
+    """
+
+    def __init__(self, message: str, code: str = "journal_blocked") -> None:
+        super().__init__(message)
+        self.code = code
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,8 +84,11 @@ class PilotSnapshot:
     orders_today: int
     gross_realized_today: Decimal
     leg_costs_today: tuple[LegCost, ...]
-    open_position: OpenPosition | None
+    open_positions: tuple[OpenPosition, ...]
     events: tuple[PilotEvent, ...]
+
+    def position_for(self, symbol: str) -> OpenPosition | None:
+        return next((p for p in self.open_positions if p.symbol == symbol), None)
 
     @property
     def net_realized_today(self) -> Decimal:
@@ -162,17 +174,24 @@ def build_snapshot(now: datetime, events: tuple[PilotEvent, ...]) -> PilotSnapsh
                 gross += money(fill.payload["fill_price"], "fill_price") - money(
                     claim["entry_price"], "entry_price"
                 )
-    open_entries = [key for key in entries if key not in exited]
-    if len(open_entries) > 1:
-        raise PilotJournalBlocked("multiple pilot positions require investigation")
-    position = None
-    if open_entries:
-        claim, price = entries[open_entries[0]]
-        position = OpenPosition(
-            signal_id=open_entries[0],
-            symbol=claim["symbol"],
-            exchange=claim["exchange"],
-            entry_price=price,
+    positions: list[OpenPosition] = []
+    for key, (claim, price) in entries.items():
+        if key in exited:
+            continue
+        if any(p.symbol == claim["symbol"] for p in positions):
+            # Entry requires a flat account symbol, so two open pilot entries
+            # in one symbol mean the journal no longer matches the account.
+            raise PilotJournalBlocked(
+                "multiple pilot positions in one symbol require investigation",
+                "position_investigation",
+            )
+        positions.append(
+            OpenPosition(
+                signal_id=key,
+                symbol=claim["symbol"],
+                exchange=claim["exchange"],
+                entry_price=price,
+            )
         )
     return PilotSnapshot(
         killed=any(event.kind == "kill" for event in events),
@@ -181,7 +200,7 @@ def build_snapshot(now: datetime, events: tuple[PilotEvent, ...]) -> PilotSnapsh
         orders_today=orders_today,
         gross_realized_today=gross,
         leg_costs_today=tuple(costs),
-        open_position=position,
+        open_positions=tuple(positions),
         events=events,
     )
 
@@ -193,17 +212,19 @@ def check_claim(
     if not signal_id.strip():
         raise ValueError("pilot claim requires a stable signal ID")
     if any(e.kind == "claim" and e.signal_id == signal_id for e in snapshot.events):
-        raise PilotJournalBlocked("signal was already claimed")
+        raise PilotJournalBlocked("signal was already claimed", "already_claimed")
     if snapshot.killed:
-        raise PilotJournalBlocked("pilot is killed")
+        raise PilotJournalBlocked("pilot is killed", "killed")
     if _stamp(now).date() > ENDS:
-        raise PilotJournalBlocked("pilot period ended")
+        raise PilotJournalBlocked("pilot period ended", "pilot_period_ended")
     if snapshot.pending:
-        raise PilotJournalBlocked("pilot has a pending or unresolved order")
+        raise PilotJournalBlocked(
+            "pilot has a pending or unresolved order", "pending_order"
+        )
     if snapshot.orders_today >= DAILY_ORDER_LIMIT:
-        raise PilotJournalBlocked("daily order limit reached")
+        raise PilotJournalBlocked("daily order limit reached", "daily_order_limit")
     if snapshot.daily_loss_limit_reached:
-        raise PilotJournalBlocked("daily loss limit reached")
+        raise PilotJournalBlocked("daily loss limit reached", "daily_loss_limit")
     account_ref = payload.get("account_ref")
     if not isinstance(account_ref, str) or len(account_ref) != 64:
         raise ValueError("P6 requires a durable account reference")
@@ -211,7 +232,9 @@ def check_claim(
         e.kind == "claim" and e.payload.get("account_ref") != account_ref
         for e in snapshot.events
     ):
-        raise PilotJournalBlocked("pilot account binding differs")
+        raise PilotJournalBlocked(
+            "pilot account binding differs", "account_binding_mismatch"
+        )
     if payload.get("symbol") not in SYMBOLS:
         raise ValueError("pilot claim symbol is outside the locked set")
     if payload.get("exchange") not in EXCHANGES:
@@ -222,17 +245,41 @@ def check_claim(
     if payload.get("side") == "buy" and price > PRICE_CAP_USD:
         raise ValueError("pilot claim price is above the locked cap")
     side = payload.get("side")
-    position = snapshot.open_position
+    position = snapshot.position_for(payload["symbol"])
     if side == "buy":
         if position is not None:
-            raise PilotJournalBlocked("pilot already has an open position")
-        if snapshot.orders_today >= DAILY_ORDER_LIMIT - 1:
-            raise PilotJournalBlocked("daily order limit requires an exit slot")
+            raise PilotJournalBlocked(
+                "pilot already has an open position in this symbol",
+                "open_position_in_symbol",
+            )
+        # Every open position keeps a slot for its own exit, and so does the
+        # new entry: the buy needs 1 + 1 + len(open_positions) free slots.
+        if snapshot.orders_today >= DAILY_ORDER_LIMIT - 1 - len(
+            snapshot.open_positions
+        ):
+            raise PilotJournalBlocked(
+                "daily order limit requires an exit slot", "exit_slot_reserved"
+            )
         if payload.get("entry_signal_id") is not None:
             raise ValueError("buy claim cannot name a pilot entry")
-        projected = snapshot.net_realized_today - worst_case_round_trip_loss(price)
+        # An open position's exit is never sent below its entry, so its
+        # remaining realized loss is bounded by its exit leg's cost.
+        open_exit_costs = sum(
+            (
+                reserve_leg_cost(side="sell", fill_price=p.entry_price).loss_gate_cost
+                for p in snapshot.open_positions
+            ),
+            start=Decimal(0),
+        )
+        projected = (
+            snapshot.net_realized_today
+            - open_exit_costs
+            - worst_case_round_trip_loss(price)
+        )
         if projected <= -DAILY_LOSS_LIMIT_USD:
-            raise PilotJournalBlocked("buy could breach the daily loss limit")
+            raise PilotJournalBlocked(
+                "buy could breach the daily loss limit", "loss_projection"
+            )
     elif side == "sell":
         if (
             position is None
@@ -240,7 +287,9 @@ def check_claim(
             or payload.get("symbol") != position.symbol
             or payload.get("entry_price") != str(position.entry_price)
         ):
-            raise PilotJournalBlocked("sell must match the open filled pilot entry")
+            raise PilotJournalBlocked(
+                "sell must match the open filled pilot entry", "exit_mismatch"
+            )
     else:
         raise ValueError("pilot claim requires buy or sell side")
 
@@ -382,6 +431,15 @@ class PilotJournal:
             await tx.write(
                 PilotEvent(signal_id, "position_report", _stamp(now), payload)
             )
+
+    async def record_entry_block(
+        self, signal_id: str, now: datetime, payload: dict[str, Any]
+    ) -> None:
+        """Record why the requested symbol's entry was not sent; not an order."""
+        if not signal_id.strip() or not isinstance(payload.get("reason"), str):
+            raise ValueError("entry block requires a signal ID and a reason code")
+        async with self._storage.locked() as tx:
+            await tx.write(PilotEvent(signal_id, "entry_blocked", _stamp(now), payload))
 
     async def kill(self, now: datetime) -> None:
         async with self._storage.locked() as tx:

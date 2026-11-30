@@ -211,6 +211,9 @@ staleness 비교가 영원히 거짓이라 복구 스캔에서 보이지 않는�
    잠금 상수로 둔다. Toss dayMarket 창과 KST 10:00–17:30의 교집합 안에서만 주문하고 미체결은
    창 종료 전 취소한다. 송신 전 append-only claim을 커밋하며 결과 불명 주문은 재송신하지 않는다.
    매도 청산은 진입 가격 상한보다 높은 지정가도 허용하되 기존 손실매도 가드를 그대로 통과한다.
+   실행은 요청 종목의 주문·포지션만 관리하고 다른 종목의 이월 포지션은 요청 종목의 진입 평가를
+   막지 않는다(hk 7561, 종목당 포지션 하나, 열린 포지션마다 청산 슬롯과 비용을 예약). 진입을 막은
+   상한은 `entry_blocked` 저널 행과 출력에 남긴다.
    기존 live 원장 writer·KIS live 호스트는 바뀌지 않는다.
 5. **레저 쓰기는 서비스 레이어 경유만**: `alpaca_paper_order_ledger`,
    `binance_demo_order_ledger`, `kis_live_order_ledger`, `live_order_ledger`,

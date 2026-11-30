@@ -129,6 +129,8 @@ class FakeBroker:
     average: Decimal | None = Decimal("170")
     usd: Decimal | None = Decimal("1000")
     held: Decimal | Exception = Decimal(0)
+    held_by_symbol: dict[str, Decimal] = field(default_factory=dict)
+    book_reads: list[str] = field(default_factory=list)
     sent: list[dict[str, Any]] = field(default_factory=list)
     cancels: list[dict[str, Any]] = field(default_factory=list)
     ledger: list[dict[str, Any]] = field(default_factory=list)
@@ -142,6 +144,7 @@ class FakeBroker:
         return "NASD"
 
     async def book(self, symbol: str, exchange: str) -> DaytimeBook:
+        self.book_reads.append(symbol)
         return self.books[0] if len(self.books) == 1 else self.books.pop(0)
 
     async def submit(self, *, side, symbol, exchange, price, before_send):
@@ -177,7 +180,7 @@ class FakeBroker:
     async def held_quantity(self, symbol: str) -> Decimal:
         if isinstance(self.held, Exception):
             raise self.held
-        return self.held
+        return self.held_by_symbol.get(symbol, self.held)
 
     async def record_ledger(self, **kwargs: Any) -> int:
         self.ledger.append(kwargs)

@@ -1803,7 +1803,8 @@ runner·저널·CLI는 위 KIS 절과 공유한다.
   100 USD, 2026-12-31 종료. `assert_limits_locked`가 네트워크·DB 전에 독립 리터럴과 대조한다.
   매도 청산은 매수 상한에 막히지 않으며 주문당 1주와 기존 손실매도 가드를 그대로 적용한다.
   매수 claim은 청산 슬롯이 남아 있고 두 다리 예약 비용을 더해도 손실 한도에 닿지 않을 때만
-  허용한다. 비용은 다리당 0.25 %, 매도 규제 수수료 0.01 %(최소 0.02 USD), 1틱 0.01 USD를
+  허용한다. hk 7561부터 열린 포지션마다 자기 청산 슬롯 하나와 진입가 기준 매도 다리 예약
+  비용을 따로 잡는다(오늘 주문 수 + 새 매수 + 그 청산 + 열린 포지션 수 ≤ 10). 비용은 다리당 0.25 %, 매도 규제 수수료 0.01 %(최소 0.02 USD), 1틱 0.01 USD를
   센트 단위 올림으로 예약하고 브로커가 보고한 수수료와 큰 값을 쓴다.
 - **세션 창**: Toss US 달력의 `dayMarket` 창과 같은 KST 날짜의 10:00–17:30의 교집합이다.
   달력을 읽지 못하거나 교집합이 없으면 주문하지 않는다. 진입 매수는 창 종료 30분 전까지만
@@ -1833,13 +1834,28 @@ runner·저널·CLI는 위 KIS 절과 공유한다.
   `release_live_sell_lease_preserving_outcome`으로 풀어 송신 결과를 보존한다. 체결된
   진입을 청산하지 못하면 숨기지 않고 `position_report` 이벤트와 `position_carried`(종료 코드 2)로
   보고한다. 미체결 주문은 창 종료 전에 취소한다.
+- **종목별 분리 (hk 7561)**: 열린 파일럿 포지션은 종목마다 최대 하나다. `run-once --symbol S`는
+  S의 주문·포지션만 관리하고 다른 종목의 이월 포지션은 관리하지 않으며(그 종목의 호가·가드도
+  읽지 않는다) 출력 `other_open_positions`로만 알린다. 이월 청산은 그 종목의 `run-once`가 다음
+  세션에 같은 가드로 보낸다. S에 포지션이 없으면 S의 진입을 모든 상한 안에서 평가한다. 다른
+  종목의 미결 주문(중단된 실행이 남긴 것)은 증거로 한 번만 진척시키고 기다리지 않으며, 여전히
+  한 번에 주문 하나라서 새 claim을 막는다. 진입이 보내지지 않으면 그 이유를 닫힌 코드로
+  `entry_blocked` 저널 행(주문 아님, 주문 수·미결에 들지 않음)과 출력 `reason`에 남긴다:
+  `no_day_market_window`·`entry_window_closed`·`killed`·`daily_loss_limit`·`pilot_period_ended`·
+  `symbol_already_held`·`holdings_unreadable`·`book_unreadable`·`book_crossed_or_empty`·
+  `price_above_cap`·`usd_orderable_unknown`·`insufficient_usd`·`pending_order`·`unresolved_order`,
+  그리고 claim 거부 코드(`exit_slot_reserved`·`loss_projection`·`daily_order_limit`·
+  `open_position_in_symbol`·`window_closed_at_dispatch`·`gate_off_at_dispatch` 등). 미지원 세션,
+  자금 0, 호가 없음, 브로커 거부(`buy_rejected`), 미체결(`entry_not_filled`)은 서로 다른 결과다.
+  같은 종목에 열린 파일럿 진입이 둘이면 저널이 계좌와 어긋난 것이므로 모든 진행을 멈춘다.
 - **저널** (`review.kis_us_daymarket_pilot_events`, 마이그레이션
   `20261130_hk7422_kis_us_daymarket`): append-only이며 UPDATE·DELETE·TRUNCATE는 트리거가
   모든 역할에 거부한다. `at_app`은 조건부 SELECT·INSERT만 받는다. downgrade는 행이 있으면
   거부한다. 단일 advisory lock 아래에서 claim을 커밋한 뒤 그 `signal_id`(클라이언트 주문 키)로
   한 번 송신한다. `uq_kis_us_daymarket_once`가 signal당 claim·취소 claim을 하나로 묶는다.
   결과 불명 송신은 재송신하지 않고 pending으로 남아 모든 새 claim을 막는다. 저널의 계좌 참조와
-  다른 설정은 거부한다.
+  다른 설정은 거부한다. 마이그레이션 `20261130_hk7561_p6_entry_block`은 이벤트 종류 CHECK에
+  `entry_blocked`만 더하며, downgrade는 그 행이 있으면 거부한다.
 - **증거와 원장**: 체결은 기존 해외 일별 주문 조회(TTTS3035R)의 해당 주문번호·종목 한 행으로만
   기록하며 조회 실패는 미확정이다. accepted 주문은 `review.live_order_ledger`의 서비스 writer
   (`_save_live_order_ledger`, `strategy=kis_us_daymarket_pilot_p6`, `idempotency_key=signal_id`)로
