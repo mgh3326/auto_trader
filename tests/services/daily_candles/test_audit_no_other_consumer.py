@@ -44,6 +44,12 @@ ALLOWED = {
     # retro/v1 symbol timeline inside the same one READ ONLY snapshot as the
     # other retro/v1 readers. No write, broker call or schedule.
     "app/services/retro_v1/retro_symbol_events.py",
+    # hk 7464: the level-plan producer reads completed crypto daily bars to
+    # compute an Upbit KRW plan's buy zone, size, target, stop and expiry. It
+    # reads through the instrument FK shape (instrument_id join), writes only
+    # level_plan_* tables, and never sends an order; see the level-plan section
+    # of docs/agent-contracts/market-data-and-screener-contracts.md.
+    "app/services/level_plans/readers.py",
     # hk 7457: candidate scoring joins through the instrument FK for
     # point-in-time turnover, closed candle factors and replayable research
     # returns. This path only reads candles and their revisions.

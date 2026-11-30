@@ -68,6 +68,7 @@ class AuthMiddleware:
     RESEARCH_MINUTES_INGEST_PATH_PREFIX: ClassVar[str] = (
         "/trading/api/research-minutes/"
     )
+    LEVEL_PLANS_PATH_PREFIX: ClassVar[str] = "/trading/api/level-plans"
     STRATEGY_REGISTRY_READ_PATH: ClassVar[str] = "/trading/api/strategy-registry/config"
     TRADINGVIEW_ALERT_INGEST_PATH: ClassVar[str] = "/trading/api/tradingview/alerts"
     TRADINGVIEW_ALERT_MAX_BODY_BYTES: ClassVar[int] = 4096
@@ -398,6 +399,37 @@ class AuthMiddleware:
         # reveals whether a token is configured; both happen before any DB
         # access. An unset token (or header name) is fail-closed 403 and a wrong
         # token is 401; a session cookie is never a substitute.
+        # hk 7464 — level-plan read API for fillwire. The gate is checked
+        # before the token so a disabled surface answers 404 (the shape an
+        # absent route has) and never reveals whether a token is configured.
+        # Unset token/header is 403, a wrong token 401; a session cookie is
+        # never a substitute.
+        if path.startswith(self.LEVEL_PLANS_PATH_PREFIX):
+            if settings.LEVEL_PLANS_ENABLED is not True:
+                return JSONResponse(status_code=404, content={"detail": "Not Found"})
+            expected_level_token = settings.LEVEL_PLANS_TOKEN
+            if not expected_level_token:
+                return JSONResponse(
+                    status_code=403,
+                    content={"detail": "Level plans token not configured"},
+                )
+            level_header = settings.LEVEL_PLANS_TOKEN_HEADER.strip()
+            if not level_header:
+                return JSONResponse(
+                    status_code=403,
+                    content={"detail": "Level plans token header not configured"},
+                )
+            supplied_level_token = request.headers.get(level_header, "")
+            if not hmac.compare_digest(
+                supplied_level_token.encode("utf-8", "surrogateescape"),
+                expected_level_token.encode("utf-8", "surrogateescape"),
+            ):
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "Invalid level plans token"},
+                )
+            return None
+
         if path.startswith(self.RESEARCH_MINUTES_INGEST_PATH_PREFIX):
             if settings.RESEARCH_MINUTES_INGEST_ENABLED is not True:
                 return JSONResponse(
