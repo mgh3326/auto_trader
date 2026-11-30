@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import datetime
 import logging
+from contextvars import ContextVar
 from dataclasses import dataclass
 from statistics import median
 from typing import TYPE_CHECKING, Any, cast
@@ -72,9 +73,10 @@ from app.mcp_server.tooling.shared import (
 from app.services import kis_ohlcv_cache, kr_quote_price, krx_after_market
 from app.services.brokers.kis.client import KISClient
 from app.services.brokers.toss.market_calendar import get_kr_nxt_session_from_toss
-from app.services.daily_candles.read_service import rows_to_frame
+from app.services.daily_candles.read_service import OHLCV_COLUMNS, rows_to_frame
 from app.services.daily_candles.repository import DailyCandlesRepository, MarketKey
 from app.services.execution_strength.query_service import compute_execution_strength
+from app.services.fillwire_chart import client as fillwire_chart
 from app.services.kr_hourly_candles_read_service import (
     read_kr_hourly_candles_1h,
     read_kr_intraday_candles,
@@ -253,9 +255,19 @@ def _apply_end_date_cutoff(
 # ---------------------------------------------------------------------------
 
 _CANONICAL_DAILY_SOURCE = "daily_candles_db"
+_FILLWIRE_CANONICAL_SOURCE = "fillwire_chart"
+_FILLWIRE_MARKET_BY_TYPE = {"equity_kr": "kr", "equity_us": "us", "crypto": "crypto"}
 # Pinned to analysis_quick.QUICK_CANDLE_COUNT — a test asserts parity so the
 # two windows can never drift apart again.
 _CANONICAL_DAILY_COUNT = 250
+
+# hk 7491 — chart-read status for one ``get_ohlcv`` call. Set only when the
+# fillwire chart gate is on, so a disabled call carries no status and its
+# output stays byte-identical. ``source`` ends as the leg that served the
+# canonical bars, or stays None (bars not collected from either leg).
+_CHART_STATUS: ContextVar[dict[str, Any] | None] = ContextVar(
+    "fillwire_chart_status", default=None
+)
 _CANONICAL_MARKET_KEY = {
     "equity_kr": MarketKey.KR,
     "equity_us": MarketKey.US,
@@ -276,6 +288,12 @@ async def _canonical_daily_frame(symbol: str, market_type: str) -> pd.DataFrame 
     market_key = _CANONICAL_MARKET_KEY.get(market_type)
     if market_key is None:
         return None
+    status = _CHART_STATUS.get()
+    if status is not None:
+        status["attempted"] = True
+        served = await _fillwire_canonical_frame(symbol, market_type, status)
+        if served is not None:
+            return served
     try:
         async with AsyncSessionLocal() as session:
             repo = DailyCandlesRepository(session=session)
@@ -288,7 +306,10 @@ async def _canonical_daily_frame(symbol: str, market_type: str) -> pd.DataFrame 
         rows = frames.get(str(symbol).strip().upper(), [])
         if not rows:
             return None
-        return rows_to_frame(rows)
+        frame = rows_to_frame(rows)
+        if status is not None:
+            status["source"] = _CANONICAL_DAILY_SOURCE
+        return frame
     except Exception:
         logger.warning(
             "canonical daily_candles read failed symbol=%s market_type=%s; "
@@ -298,6 +319,49 @@ async def _canonical_daily_frame(symbol: str, market_type: str) -> pd.DataFrame 
             exc_info=True,
         )
         return None
+
+
+async def _fillwire_canonical_frame(
+    symbol: str, market_type: str, status: dict[str, Any]
+) -> pd.DataFrame | None:
+    """Ask fillwire for the canonical daily window (hk 7491), fail-open.
+
+    Any error or timeout records a closed reason in ``status`` and returns
+    ``None`` so the caller reads the DB exactly as it does without fillwire.
+    """
+    market = _FILLWIRE_MARKET_BY_TYPE.get(market_type)
+    if market is None:
+        return None
+    try:
+        bars = await fillwire_chart.fetch_bars(
+            market=market,
+            symbol=str(symbol).strip().upper(),
+            timeframe="1d",
+            limit=_CANONICAL_DAILY_COUNT,
+        )
+    except fillwire_chart.FillwireChartError as exc:
+        status["fillwire_reason"] = exc.reason
+        return None
+    if not bars:
+        status["fillwire_reason"] = "no_bars"
+        return None
+    records = [
+        {
+            "date": bar.time.date(),
+            "open": _to_float_or_none(bar.open),
+            "high": _to_float_or_none(bar.high),
+            "low": _to_float_or_none(bar.low),
+            "close": _to_float_or_none(bar.close),
+            "volume": _to_float_or_none(bar.volume),
+            "value": None,
+        }
+        for bar in bars
+    ]
+    frame = pd.DataFrame(records, columns=OHLCV_COLUMNS)
+    frame = frame.sort_values("date").reset_index(drop=True)
+    frame.attrs["canonical_source"] = _FILLWIRE_CANONICAL_SOURCE
+    status["source"] = _FILLWIRE_CANONICAL_SOURCE
+    return frame
 
 
 def _canonical_daily_usable(
@@ -341,7 +405,11 @@ def _rsi_provenance(
 ) -> tuple[str, int]:
     """``(rsi_source, bars_used)`` describing the series that fed rsi_14."""
     if _canonical_daily_usable(canonical_daily, df):
-        return _CANONICAL_DAILY_SOURCE, len(canonical_daily)
+        assert canonical_daily is not None
+        served_by = canonical_daily.attrs.get(
+            "canonical_source", _CANONICAL_DAILY_SOURCE
+        )
+        return str(served_by), len(canonical_daily)
     return source, len(df)
 
 
@@ -2612,7 +2680,59 @@ async def _get_ohlcv_impl(
     market: str | None = None,
     include_indicators: bool = False,
 ) -> dict[str, Any]:
-    """Implementation for get_ohlcv tool."""
+    """Implementation for get_ohlcv tool.
+
+    With the fillwire chart gate off this is exactly the DB/provider path. With
+    it on, the canonical daily read asks fillwire first and the result gains a
+    ``chart_source`` block naming the leg that served the bars (hk 7491).
+    """
+    if not fillwire_chart.fillwire_chart_enabled():
+        return await _get_ohlcv_core(
+            symbol,
+            count,
+            period,
+            end_date,
+            market,
+            include_indicators,
+        )
+    status: dict[str, Any] = {
+        "attempted": False,
+        "source": None,
+        "fillwire_reason": None,
+    }
+    token = _CHART_STATUS.set(status)
+    try:
+        result = await _get_ohlcv_core(
+            symbol,
+            count,
+            period,
+            end_date,
+            market,
+            include_indicators,
+        )
+    finally:
+        _CHART_STATUS.reset(token)
+    if status["attempted"] and isinstance(result, dict):
+        result = {
+            **result,
+            "chart_source": {
+                "source": status["source"],
+                "fallback_reason": status["fillwire_reason"],
+                "missing_bars": "not_collected" if status["source"] is None else None,
+            },
+        }
+    return result
+
+
+async def _get_ohlcv_core(
+    symbol: str,
+    count: int,
+    period: str,
+    end_date: str | None,
+    market: str | None,
+    include_indicators: bool,
+) -> dict[str, Any]:
+    """Body of get_ohlcv (unchanged by hk 7491)."""
     symbol = (symbol or "").strip()
     if not symbol:
         raise CallerInputError("symbol is required")

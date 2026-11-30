@@ -951,6 +951,9 @@ US=`America/New_York`), 시각이 있으면 그 로컬 시각에서 자른다. �
 받아 컷오프에서 끝나는 창을 서빙하고, 캐시의 신선도 커서(`last_closed_date`/`last_closed_bucket`)는 실제 최신
 마감 봉에 남긴다. `end_date`가 없으면 기존 최신 창 동작은 바뀌지 않는다.
 
+**fillwire 차트 우선 읽기 (hk 7491)**: `FILLWIRE_CHART_API_ENABLED`가 정확히 `"true"`일 때만 `get_ohlcv`의 정규 일봉 읽기(`_canonical_daily_frame`, `period=day`·`include_indicators=true`·`end_date` 없음)가 fillwire 차트 API를 먼저 묻는다. 오류·시간 초과·빈 응답이면 기존 DB 읽기를 그대로 한다. 게이트가 꺼져 있으면 응답은 바이트 동일하다. 켜져 있을 때만 `chart_source` 블록(`source`: `fillwire_chart`|`daily_candles_db`|null, `fallback_reason`: 닫힌 사유, `missing_bars`: 양쪽 모두 없을 때 `not_collected`)이 붙고, RSI `rsi_source`는 실제로 쓴 원천 이름이다. 클라이언트는 `app/services/fillwire_chart/client.py`이며 와이어 형태는 hk 7490 계약이 확정되기 전까지 스텁이다(형태가 맞지 않으면 닫힌 `bad_response`로 DB 폴백).
+
+
 ### KRX 애프터마켓 세션×거래소 적격 (#925)
 
 KRX 애프터마켓(2026-09-14 개장, 16:00-20:00 KST, 약 2,000 종목, ETF/ETN 등은 향후 도입)

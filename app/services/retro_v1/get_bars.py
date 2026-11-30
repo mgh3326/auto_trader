@@ -7,6 +7,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.fillwire_chart import client as fillwire_chart
 from app.services.retro_v1 import daily_bars
 from app.services.retro_v1.envelope import (
     DEFAULT_LIMIT,
@@ -105,39 +106,59 @@ def _add_minute_fields(row: dict[str, Any], minute: daily_bars.MinuteExtras) -> 
         row["krx_official_close"] = dec(minute.krx_official_close)
 
 
-async def read_get_bars(
-    session: AsyncSession,
-    *,
-    symbol: str,
+async def _fillwire_window(
+    market_info: MarketInfo,
     tf: str,
-    to: Any,
-    from_: Any = None,
-    limit: int = DEFAULT_LIMIT,
-    cursor: str | None = None,
-    market: str | None = None,
-    **extra: Any,
-) -> dict[str, Any]:
-    """Contract ``get_bars``; ``from`` is accepted as ``from_`` or ``**{"from": d}``."""
-    start = resolve_from(from_, extra)
-    end = parse_date(to)
-    check_span(start, end)
-    check_limit(limit)
-    if tf not in TIMEFRAMES:
-        raise RetroReadError("validation_error")
-    clean = symbol_for_market(check_symbol(symbol), market)
-    market_info = select_market(clean, market)
-    normalized = normalize_symbol(clean, market_info)
-    digest_values = {"symbol": normalized, "tf": tf, "start": start, "end": end}
-    if market is not None:
-        digest_values["market"] = market_info.key
-    digest = params_digest(**digest_values)
-    offset = decode_cursor(cursor, digest)
-    lo, hi = kst_window(start, end)
-    unknowns = Unknowns()
-    as_of = datetime.now(UTC)
+    symbol: str,
+    lo: datetime,
+    hi: datetime,
+    unknowns: Unknowns,
+) -> list[daily_bars.Bar]:
+    """Bars the fillwire chart API serves for the window, or ``[]`` (hk 7491)."""
+    if not fillwire_chart.fillwire_chart_enabled():
+        return []
+    if not daily_bars.supports(market_info, tf):
+        return []
+    try:
+        served = await fillwire_chart.fetch_bars(
+            market=market_info.key,
+            symbol=symbol,
+            timeframe=tf,
+            limit=MAX_SOURCE_ROWS,
+            start=lo,
+            end=hi,
+        )
+    except fillwire_chart.FillwireChartError:
+        unknowns.note("chart", "unavailable")
+        return []
+    return [
+        daily_bars.Bar(
+            symbol=symbol,
+            time=bar.time,
+            open=bar.open,
+            high=bar.high,
+            low=bar.low,
+            close=bar.close,
+            volume=bar.volume,
+            venue=bar.venue,
+            source=bar.source,
+        )
+        for bar in served
+    ]
+
+
+async def _read_db_bars(
+    session: AsyncSession,
+    unknowns: Unknowns,
+    market_info: MarketInfo,
+    tf: str,
+    normalized: str,
+    lo: datetime,
+    hi: datetime,
+) -> tuple[list[daily_bars.Bar], int | None]:
+    """The stored-bar read (unchanged by hk 7491): ``(bars, total)``."""
     bars: list[daily_bars.Bar] = []
     total: int | None = None
-
     async with read_snapshot(session):
         if not daily_bars.supports(market_info, tf):
             unknowns.note("data", "unsupported")
@@ -178,6 +199,54 @@ async def read_get_bars(
                 # window starting before its first bar, is not an empty success.
                 if covered and (earliest is None or lo < earliest):
                     unknowns.note("data", "missing_data")
+    return bars, total
+
+
+async def read_get_bars(
+    session: AsyncSession,
+    *,
+    symbol: str,
+    tf: str,
+    to: Any,
+    from_: Any = None,
+    limit: int = DEFAULT_LIMIT,
+    cursor: str | None = None,
+    market: str | None = None,
+    **extra: Any,
+) -> dict[str, Any]:
+    """Contract ``get_bars``; ``from`` is accepted as ``from_`` or ``**{"from": d}``."""
+    start = resolve_from(from_, extra)
+    end = parse_date(to)
+    check_span(start, end)
+    check_limit(limit)
+    if tf not in TIMEFRAMES:
+        raise RetroReadError("validation_error")
+    clean = symbol_for_market(check_symbol(symbol), market)
+    market_info = select_market(clean, market)
+    normalized = normalize_symbol(clean, market_info)
+    digest_values = {"symbol": normalized, "tf": tf, "start": start, "end": end}
+    if market is not None:
+        digest_values["market"] = market_info.key
+    digest = params_digest(**digest_values)
+    offset = decode_cursor(cursor, digest)
+    lo, hi = kst_window(start, end)
+    unknowns = Unknowns()
+    as_of = datetime.now(UTC)
+
+    # hk 7491: fillwire first when its gate is on; any error, timeout or empty
+    # answer reads the DB exactly as before (the unknown names the fillwire leg).
+    chart_bars = await _fillwire_window(market_info, tf, normalized, lo, hi, unknowns)
+    if chart_bars:
+        bars = chart_bars
+        total: int | None = None
+        if len(bars) >= MAX_SOURCE_ROWS:
+            unknowns.note("data", "incomplete_evidence")
+        else:
+            total = len(bars)
+    else:
+        bars, total = await _read_db_bars(
+            session, unknowns, market_info, tf, normalized, lo, hi
+        )
 
     rows = [bar_row(bar, market_info) for bar in bars]
     data_as_of = max((bar.time for bar in bars), default=None)
