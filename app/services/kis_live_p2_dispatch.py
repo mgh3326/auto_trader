@@ -9,6 +9,8 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from app.services.kis_live_p2_limits import P2_PRICE_CAP
+
 GATE = "KIS_LIVE_P2_NXT_ENABLED"
 
 
@@ -77,7 +79,7 @@ def current_pilot_dispatch(
         or type(quantity) is not int
         or quantity != 1
         or type(price) is not int
-        or not 0 < price <= 300_000
+        or not 0 < price <= P2_PRICE_CAP
         or (symbol, side, price, order_no, branch_no)
         != (order.symbol, order.side, order.price, order.order_no, order.branch_no)
     ):

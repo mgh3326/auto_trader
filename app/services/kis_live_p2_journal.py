@@ -19,6 +19,7 @@ from app.services.kis_live_p2_costs import (
     reserve_fill_cost,
 )
 from app.services.kis_live_p2_evidence import KST
+from app.services.kis_live_p2_limits import P2_PRICE_CAP
 from app.services.kis_live_p2_resolve import (
     ALREADY_RESOLVED,
     ATTESTED_TERMINAL_SOURCE,
@@ -216,7 +217,7 @@ def _check_position_admission(snapshot: PilotSnapshot, payload: dict[str, Any]) 
     ):
         raise ValueError("pilot claim requires a six-digit symbol")
     limit = payload.get("price")
-    if type(limit) is not int or not 0 < limit <= 300_000:
+    if type(limit) is not int or not 0 < limit <= P2_PRICE_CAP:
         raise ValueError("pilot claim requires a limit in the locked price range")
     if payload.get("session") not in ("nxt_pre", "nxt_after"):
         raise ValueError("pilot claim requires an NXT matching session")

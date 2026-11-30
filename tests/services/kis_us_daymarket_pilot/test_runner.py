@@ -80,9 +80,11 @@ async def test_symbol_outside_the_locked_set_is_refused(gate_on):
 
 
 @pytest.mark.asyncio
-async def test_full_round_buys_at_bid_and_sells_at_ask(gate_on):
+@pytest.mark.parametrize("book_prices", [("181.15", "181.25"), ("181.154", "181.254")])
+async def test_full_round_buys_at_bid_and_sells_at_ask(gate_on, book_prices):
     journal, storage = memory_journal()
     broker = FakeBroker(
+        books=[book(*book_prices)],
         states={
             "0000000001": [open_state(), filled_state("181.15")],
             "0000000002": [filled_state("181.25", side="sell")],
@@ -105,6 +107,9 @@ async def test_full_round_buys_at_bid_and_sells_at_ask(gate_on):
         (sell, "filled"),
     ]
     assert [row["signal_id"] for row in broker.ledger] == [buy, sell]
+    assert [
+        event.payload["price"] for event in storage.rows if event.kind == "claim"
+    ] == ["181.15", "181.25"]
     snapshot = await journal.snapshot(START)
     assert snapshot.open_position is None
     assert snapshot.gross_realized_today == Decimal("0.10")
