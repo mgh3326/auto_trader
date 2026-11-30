@@ -1,0 +1,139 @@
+from importlib.util import module_from_spec, spec_from_file_location
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+import pytest_asyncio
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
+from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
+
+from app.routers.strategy_registry import get_runner_config
+from app.services.strategy_registry import (
+    StrategyEvent,
+    WatchEntry,
+    append_strategy_event,
+    change_watchlist,
+    watchlist_rows,
+)
+
+pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
+
+
+@pytest_asyncio.fixture
+async def registry_db(db_session):
+    def upgrade(connection):
+        path = (
+            Path(__file__).resolve().parents[2]
+            / "alembic/versions/20261130_hk7454_registry.py"
+        )
+        spec = spec_from_file_location(path.stem, path)
+        assert spec and spec.loader
+        migration = module_from_spec(spec)
+        spec.loader.exec_module(migration)
+        with Operations.context(MigrationContext.configure(connection)):
+            migration.upgrade()
+
+    connection = await db_session.connection()
+    await connection.run_sync(upgrade)
+    try:
+        yield db_session
+    finally:
+        await db_session.rollback()
+
+
+async def test_watchlist_revisions_budget_and_exact_wire_values(registry_db):
+    db_session = registry_db
+    actor = "operator:tests"
+    first = "REG" + uuid4().hex[:12].upper()
+    second = "REG" + uuid4().hex[:12].upper()
+    entry = WatchEntry.model_validate(
+        {"budget_krw": "3000000", "max_buy_price": "1.00000000000000001"}
+    )
+
+    await change_watchlist(
+        db_session, "us_day", first, entry, actor=actor, reason="preview", commit=False
+    )
+    assert await watchlist_rows(db_session, "us_day", symbol=first) == []
+    await change_watchlist(
+        db_session, "us_day", first, entry, actor=actor, reason="add", commit=True
+    )
+    with pytest.raises(ValueError, match="exceeds"):
+        await change_watchlist(
+            db_session,
+            "us_day",
+            second,
+            WatchEntry(),
+            actor=actor,
+            reason="over budget",
+            commit=True,
+        )
+
+    config = await get_runner_config("us_day", db_session)
+    row = next(row for row in config["watchlist"] if row["symbol"] == first)
+    assert row["max_buy_price"] == "1.00000000000000001"
+
+    await change_watchlist(
+        db_session, "us_day", first, None, actor=actor, reason="remove", commit=True
+    )
+    assert await watchlist_rows(db_session, "us_day", symbol=first) == []
+    history = await watchlist_rows(db_session, "us_day", symbol=first, history=True)
+    assert [(row["removed"], row["reason"]) for row in history] == [
+        (True, "remove"),
+        (False, "add"),
+    ]
+
+    with pytest.raises(DBAPIError, match="append-only"):
+        async with db_session.begin_nested():
+            await db_session.execute(
+                text(
+                    "UPDATE public.operator_watchlist_history SET reason = 'changed' WHERE version = :v"
+                ),
+                {"v": history[0]["version"]},
+            )
+
+
+async def test_registry_shows_latest_mock_and_live_for_requested_market(registry_db):
+    db_session = registry_db
+    event = {
+        "strategy_id": uuid4().hex,
+        "code_sha": "a" * 40,
+        "markets": ["binance", "upbit"],
+        "price_inputs": ["candles"],
+        "non_price_inputs": ["funding"],
+        "evidence_refs": ["decision/test-live"],
+        "metrics": {"mock_round_trip_succeeded": True, "expectancy_after_cost": "0.1"},
+    }
+
+    async def append(stage, **updates):
+        return await append_strategy_event(
+            db_session,
+            StrategyEvent.model_validate({**event, "stage": stage, **updates}),
+        )
+
+    async def stages(market):
+        config = await get_runner_config(market, db_session)
+        return [
+            row["stage"]
+            for row in config["strategies"]
+            if row["strategy_id"] == event["strategy_id"]
+        ]
+
+    await append("mock_running")
+    assert await stages("upbit") == ["mock_running"]
+    assert await stages("kr") == []
+    await append("live_candidate")
+    assert await stages("binance") == []
+    with pytest.raises(ValueError, match="matching candidacy"):
+        await append("live", code_sha="b" * 40, live_decision_ref="decision/test-live")
+    await append("live", live_decision_ref="decision/test-live")
+    assert await stages("binance") == ["live"]
+    version = await append("retired")
+    assert await stages("upbit") == []
+    with pytest.raises(DBAPIError, match="append-only"):
+        async with db_session.begin_nested():
+            await db_session.execute(
+                text("DELETE FROM public.strategy_stage_events WHERE version = :v"),
+                {"v": version},
+            )
