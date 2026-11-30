@@ -19,6 +19,7 @@ tests/ci/test_migration_expand_contract_lint.py
 tests/ci/test_promote_deploy.py
 tests/ci/test_promote_deploy_workflow.py
 tests/ci/test_required_aggregator.py
+tests/contracts/test_candidate_scoring_v1_contract.py
 tests/contracts/test_retro_v1_contract.py
 tests/core/test_cli.py
 tests/core/test_invest_deep_links.py
