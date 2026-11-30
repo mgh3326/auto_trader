@@ -65,17 +65,19 @@ async def store_usdm_daily(
 ) -> int:
     """Write closed bars through the daily-candle repository.
 
-    The caller owns the transaction. Re-running the same bars writes nothing
-    new: the repository's conflict policy keeps the stored close. Returns the
-    number of inserted or revised bar rows.
+    The caller owns the transaction. Re-running the same bars keeps the stored
+    close (the repository's conflict policy). Returns the number of bars
+    submitted. The repository's batch write does not report inserted rows, so
+    verify a write by counting the stored rows, not by this return value.
     """
     repository = DailyCandlesRepository(session=session)
-    total = 0
+    submitted = 0
     for symbol, rows in sorted(bars.items()):
         if not rows:
             continue
         instrument_id = await _ensure_instrument(session, symbol, rows[0].base_asset)
-        total += await repository.upsert_crypto_rows_by_instrument_id(
+        submitted += len(rows)
+        await repository.upsert_crypto_rows_by_instrument_id(
             instrument_id=instrument_id,
             rows=[
                 DailyCandleRow(
@@ -95,4 +97,4 @@ async def store_usdm_daily(
                 for bar in rows
             ],
         )
-    return total
+    return submitted

@@ -39,10 +39,26 @@ async def test_store_is_idempotent_and_feeds_binance_discovery(db_session):
     ) - timedelta(days=40)
     bars = {SYMBOL: _bars(start, 30)}
     started = datetime.now(UTC) - timedelta(hours=1)
+
+    async def _stored_bars() -> int:
+        return (
+            await db_session.execute(
+                text(
+                    "SELECT count(*) FROM public.crypto_candles_1d c "
+                    "JOIN public.crypto_instruments i ON i.id = c.instrument_id "
+                    "WHERE i.venue = 'binance' AND i.product = 'usdm_futures' "
+                    "AND i.venue_symbol = :symbol"
+                ),
+                {"symbol": SYMBOL},
+            )
+        ).scalar_one()
+
     try:
-        assert await store_usdm_daily(db_session, bars, fetch_started_at=started) == 30
-        # Re-running the same closed bars writes nothing new.
-        assert await store_usdm_daily(db_session, bars, fetch_started_at=started) == 0
+        await store_usdm_daily(db_session, bars, fetch_started_at=started)
+        assert await _stored_bars() == 30
+        # Re-running the same closed bars keeps the stored rows unchanged.
+        await store_usdm_daily(db_session, bars, fetch_started_at=started)
+        assert await _stored_bars() == 30
         # The cutoff is taken after the write so the bars are known before it.
         cutoff = datetime.now(UTC)
         assert SYMBOL in await _binance_buy_symbols(db_session, cutoff)

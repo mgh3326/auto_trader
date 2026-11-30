@@ -70,9 +70,9 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
                 db, result["bars"], fetch_started_at=result["fetch_started_at"]
             )
             await db.commit()
-        report["rows_written"] = written
+        report["bars_submitted"] = written
     else:
-        report["rows_written"] = None
+        report["bars_submitted"] = None
     return report
 
 
