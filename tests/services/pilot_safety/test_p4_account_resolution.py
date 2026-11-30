@@ -160,10 +160,15 @@ async def test_shared_kill_from_a_process_without_p4_env(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("rows", [_round_trip(FP_A), []])
+@pytest.mark.parametrize(
+    "configured",
+    ["A" * 64, " ", "\t", f" {FP_A}", f"{FP_A}\n"],
+    ids=["upper_hex", "space", "tab", "leading_space", "trailing_newline"],
+)
 async def test_malformed_env_fingerprint_never_falls_back_to_the_journal(
-    monkeypatch, rows
+    monkeypatch, rows, configured
 ):
-    monkeypatch.setenv(P4_ACCOUNT_FINGERPRINT_ENV, "A" * 64)  # typo: upper hex
+    monkeypatch.setenv(P4_ACCOUNT_FINGERPRINT_ENV, configured)
     monkeypatch.setattr(
         check, "read_global_kill_state", AsyncMock(return_value={"killed": False})
     )

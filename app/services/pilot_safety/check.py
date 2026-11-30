@@ -53,9 +53,9 @@ async def check_global_kill(
         return GlobalCheck(blocked=True, reason="global_loss_kill", gl=None)
 
     if p4_fingerprint is None:
-        # A set but malformed value is passed through so the P4 reader
-        # refuses it; only an unset/empty value allows journal inference.
-        configured = os.getenv(P4_ACCOUNT_FINGERPRINT_ENV, "").strip()
+        # Any set value, raw (whitespace included), goes to the P4 reader,
+        # which refuses a malformed one; only unset or exactly "" infers.
+        configured = os.getenv(P4_ACCOUNT_FINGERPRINT_ENV, "")
         if configured:
             p4_fingerprint = configured
     proof = (
