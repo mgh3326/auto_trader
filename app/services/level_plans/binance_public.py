@@ -20,11 +20,11 @@ from app.services.level_plans.rules import Bar
 
 logger = logging.getLogger(__name__)
 
-_KLINES_URL = "https://demo-api.binance.com/api/v3/klines"
-__all__ = ["fetch_daily_bars"]
+KLINES_URL = "https://demo-api.binance.com/api/v3/klines"
+__all__ = ["KLINES_URL", "closed_bars", "fetch_daily_bars"]
 
 
-def _closed_bars(rows: list, now: datetime) -> tuple[Bar, ...]:
+def closed_bars(rows: list, now: datetime) -> tuple[Bar, ...]:
     bars: list[Bar] = []
     for row in rows:
         open_ms, close_ms = int(row[0]), int(row[6])
@@ -65,14 +65,14 @@ async def fetch_daily_bars(
         for symbol in symbols:
             try:
                 response = await client.get(
-                    _KLINES_URL,
+                    KLINES_URL,
                     params={"symbol": symbol, "interval": "1d", "limit": limit},
                 )
                 response.raise_for_status()
                 payload = response.json()
                 if not isinstance(payload, list):
                     raise ValueError("bad_klines_payload")
-                bars[symbol] = _closed_bars(payload, datetime.now(UTC))
+                bars[symbol] = closed_bars(payload, datetime.now(UTC))
             except Exception as exc:  # noqa: BLE001 - per-symbol isolation
                 errors[symbol] = type(exc).__name__
                 logger.warning(

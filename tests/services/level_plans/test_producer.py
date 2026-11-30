@@ -213,6 +213,32 @@ async def test_unavailable_fx_keeps_the_plan_out_of_the_zone(
     assert batch.plans[0].reason_code == "fx_unavailable"
 
 
+async def test_binance_uses_public_bars_and_every_plan_is_mock_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fetch_daily_bars(symbols, *, limit=120):
+        return (
+            {symbol: _bars() for symbol in symbols},
+            NOW,
+            {},
+            NOW,
+        )
+
+    async def candidates_for(db, market: str, **kwargs):
+        return list(producer.BINANCE_UNIVERSE)
+
+    _patch(monkeypatch, candidates_for=candidates_for)
+    monkeypatch.setattr(
+        "app.services.level_plans.binance_public.fetch_daily_bars",
+        fetch_daily_bars,
+    )
+    batch = await producer.build_market(None, "binance", top_n=4, now=NOW)
+
+    assert [plan.symbol for plan in batch.plans] == list(producer.BINANCE_UNIVERSE)
+    assert all(plan.mock_only for plan in batch.plans)
+    assert "bar_source_errors" not in batch.warnings
+
+
 async def test_calendar_gap_is_reported_per_market(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

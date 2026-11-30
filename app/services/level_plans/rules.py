@@ -18,12 +18,10 @@ from app.services.level_plans.vocabulary import (
     ATR_PERIOD,
     BINANCE_MIN_NOTIONAL_USDT,
     CONSENSUS_UPSIDE_THRESHOLD_PCT,
-    CRYPTO_EXPIRY_DAYS,
     CRYPTO_QTY_STEP,
     CRYPTO_STALE_AFTER_DAYS,
     DEFAULT_BUDGET,
     ENTRY_ATR_FRACTION,
-    EQUITY_EXPIRY_SESSIONS,
     EQUITY_MARKETS,
     EQUITY_STALE_AFTER_DAYS,
     FLOW_AGAINST_SIZE_MULTIPLIER,
@@ -603,10 +601,6 @@ def _replace_expiry(request: PlanRequest, expires_at: datetime) -> PlanRequest:
     )
 
 
-def plan_expiry_candidates(market: str) -> int:
-    return EQUITY_EXPIRY_SESSIONS if market in EQUITY_MARKETS else CRYPTO_EXPIRY_DAYS
-
-
 __all__ = [
     "Bar",
     "DailyPlanBound",
@@ -618,7 +612,6 @@ __all__ = [
     "build_plan",
     "ceil_tick",
     "floor_tick",
-    "plan_expiry_candidates",
     "swing_highs",
     "swing_lows",
     "true_ranges",

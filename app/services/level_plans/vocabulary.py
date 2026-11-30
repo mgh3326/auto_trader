@@ -20,10 +20,6 @@ MARKETS: Final[tuple[str, ...]] = (
 
 EQUITY_MARKETS: Final[frozenset[str]] = frozenset({"kr", "kr_nxt", "us", "us_day"})
 CRYPTO_MARKETS: Final[frozenset[str]] = frozenset({"upbit", "binance"})
-#: Markets whose public market data comes from a Binance Demo host. These plans
-#: are always marked ``mock_only`` until a live Binance path exists.
-MOCK_MARKETS: Final[frozenset[str]] = frozenset({"binance"})
-
 QUOTE_CURRENCY: Final[dict[str, str]] = {
     "kr": "KRW",
     "kr_nxt": "KRW",

@@ -182,13 +182,10 @@ async def session_date_for(market: str, cutoff: datetime) -> date:
         return today
     if status == "unknown":
         raise CalendarUnavailable("calendar_unknown")
-    probe = today
-    for _ in range(10):
-        nxt = session_calendar.next_trading_session(exchange, probe)
-        if nxt is None:
-            break
-        return nxt
-    raise CalendarUnavailable("no_session")
+    nxt = session_calendar.next_trading_session(exchange, today)
+    if nxt is None:
+        raise CalendarUnavailable("no_session")
+    return nxt
 
 
 async def valid_until_for(
@@ -200,9 +197,12 @@ async def valid_until_for(
     if market in CRYPTO_MARKETS:
         return cutoff + timedelta(days=CRYPTO_EXPIRY_DAYS)
     exchange = _exchange(market)
-    sessions = session_calendar.trading_sessions_in_range(
-        exchange, session_date, session_date + timedelta(days=21)
-    )
+    try:
+        sessions = session_calendar.trading_sessions_in_range(
+            exchange, session_date, session_date + timedelta(days=21)
+        )
+    except Exception as exc:  # noqa: BLE001 - an unreadable calendar refuses
+        raise CalendarUnavailable("calendar_unreadable") from exc
     if len(sessions) < EQUITY_EXPIRY_SESSIONS:
         raise CalendarUnavailable("insufficient_sessions")
     target = sessions[EQUITY_EXPIRY_SESSIONS - 1]
