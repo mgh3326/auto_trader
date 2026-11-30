@@ -1139,6 +1139,9 @@ class Settings(BaseSettings):
     LEVEL_PLANS_TOKEN_HEADER: str = "X-Level-Plans-Token"
     LEVEL_PLANS_TOP_N: int = 20
 
+    STRATEGY_REGISTRY_READ_ENABLED: bool = False
+    STRATEGY_REGISTRY_READ_TOKEN: str = ""
+
     # TradingView webhook ingest uses an in-body token because TradingView
     # alert webhooks cannot configure arbitrary authentication headers.
     TRADINGVIEW_ALERT_INGEST_ENABLED: str = "false"
@@ -1151,6 +1154,7 @@ class Settings(BaseSettings):
 
     @field_validator(
         "RESEARCH_MINUTES_INGEST_ENABLED",
+        "STRATEGY_REGISTRY_READ_ENABLED",
         "BENZINGA_PRO_INGEST_ENABLED",
         "SESSION_MINUTES_BENZINGA_PRO_MOVERS_ENABLED",
         "LEVEL_PLANS_ENABLED",

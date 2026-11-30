@@ -78,6 +78,7 @@ from app.routers import (
     retro_v1,
     screener,
     strategy_events,
+    strategy_registry,
     symbol_settings,
     telegram_callback,
     test,
@@ -272,6 +273,7 @@ def create_app() -> FastAPI:
     # AuthMiddleware gate answers 404 (DB untouched) unless
     # LEVEL_PLANS_ENABLED is exactly true.
     app.include_router(level_plans.router)
+    app.include_router(strategy_registry.router)
     app.include_router(tradingview_alerts.router)
     app.include_router(benzinga_pro_ingest.router)
     app.include_router(market_calendar.router)
