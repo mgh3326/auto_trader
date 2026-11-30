@@ -1,0 +1,17 @@
+# hk 7442 TradingView alert -> mock order bridge registry.
+# Operator-PR-edited only; no runtime writer. An alert whose
+# (strategy, strategy_version) or TradingView symbol is absent here stays
+# record-only. Sizes and max_orders may not exceed the locked ceilings in
+# app/services/tv_mock_bridge.py (LOCKED_LIMITS).
+version: 1
+strategies:
+  - strategy: TREND-TSMOM
+    strategy_version: v1
+    venue: binance_futures_demo
+    symbols:
+      BINANCE:BTCUSDT.P: BTCUSDT
+    sides:
+      BUY: buy
+      SELL: short
+    notional: "50"
+    max_orders: 5

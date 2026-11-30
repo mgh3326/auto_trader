@@ -1578,6 +1578,39 @@ derives the account reference from the account number and application signing
 secret. A unique claim per signal and route protects retries after account
 configuration or signing-secret changes. The CLI addresses one configured
 account per native route.
+### TradingView alert → mock order bridge (hk 7442)
+
+운영자 결정 `decision/2026-11-30/at-unattended-pilots` §3. 기록된 TradingView
+alert(hk 7406의 record-only ingest)가 mock 등록 전략이면 기존 mock 실행 경로로
+주문 최대 1건을 만든다. 수동 CLI `python -m scripts.tv_mock_bridge {plan,run,status}`
+만 존재하고 스케줄러 연결은 없다.
+
+- **게이트**: `TV_MOCK_BRIDGE_ENABLED`가 정확히 `true` AND 호출별 `--confirm`
+  (`confirm=True`) AND 기존 venue 게이트(`MOCK_STRATEGY_ENABLED` +
+  `BINANCE_SPOT_DEMO_ENABLED`/`BINANCE_FUTURES_DEMO_ENABLED`/`ALPACA_PAPER_CRYPTO_ENABLED`,
+  또는 alpaca_paper의 `MOCK_STRATEGY_US_ENABLED` +
+  `ALPACA_PAPER_AUTOMATED_SUBMIT_ENABLED`)가 전부 필요하다. 브리지 게이트는
+  DB·네트워크 접근 전에 거부한다.
+- **레지스트리**: `config/tv_mock_bridge_registry.yaml`은 operator PR로만 편집하는
+  명시적 strategy→venue/symbol/side/size 매핑이며 `extra="forbid"` pydantic 검증을
+  거친다. 미등록 strategy 또는 symbol은 기록만 한다(`unregistered`). 전략별
+  `max_orders`·주문 크기는 `app/services/tv_mock_bridge.py`의 `LOCKED_LIMITS`
+  천장을 넘을 수 없고 `assert_limits_locked`이 로드 시 거부한다. migration 0.
+- **한 번 송신·멱등**: `client_order_id`는 7406 멱등키 `signal_id`의 deterministic
+  digest(`tvmb-<sha256[:24]>`)이고, `review.mock_strategy_orders`의 커밋된
+  `planned→sending` CAS만 POST 권한이다. 재전달된 alert는 같은 claim에 도달해
+  `replayed`다. `sending`/`uncertain`은 조회로만 해소하고 재송신하지 않는다 —
+  journal을 지우거나 재전송하지 않는다는 기존 규칙은 그대로다. alert를 주문으로
+  보내지 않는 `plan`은 읽기 전용이다.
+- **경계**: 허용 venue는 `alpaca_paper`·`alpaca_paper_crypto`·
+  `binance_spot_demo`·`binance_futures_demo`뿐이며, 브리지는 라이브
+  브로커·주문 모듈을 import하지 않는다 —
+  `tests/services/tv_mock_bridge/test_static_guard.py`가 AST import 폐쇄로
+  고정하고 `tests/services/brokers/binance/test_audit_no_signed_endpoints.py`의
+  ALLOWED_LEGACY_FILES에 문자열 참조로만 등록된다. mock 체결은 경로 증거이지
+  체결 품질 증거가 아니다. `exit_due_at` 없는 단발 주문이며 자동 청산·롤오버는
+  없다. 테스트: `tests/services/tv_mock_bridge/`.
+
 ### KIS live NXT 파일럿 P2 (hk 7373)
 
 운영자 결정 `decision/2026-11-29/at-live-pilots-approved`의 첫 증분은
