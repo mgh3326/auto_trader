@@ -28,6 +28,7 @@ from tests.services.brokers.binance.usdm_demo_live_pair.conftest import (
     claim,
     filled_outcome,
     journal,
+    no_trend_lane,
 )
 from tests.services.brokers.binance.usdm_demo_live_pair.test_runner_sequence import (
     FakeLedger,
@@ -148,7 +149,7 @@ class EchoClient:
 
 def _runner(client: EchoClient) -> tuple[PairRunner, Recorder]:
     recorder = client.recorder
-    runner = PairRunner(client, session=FakeSession(recorder))  # type: ignore[arg-type]
+    runner = PairRunner(client, session=FakeSession(recorder), trend_lane=no_trend_lane)  # type: ignore[arg-type]
     runner.ledger = FakeLedger(recorder)  # type: ignore[assignment]
     return runner, recorder
 

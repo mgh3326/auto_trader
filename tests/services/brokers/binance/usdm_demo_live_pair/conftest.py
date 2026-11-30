@@ -98,3 +98,10 @@ def journal(
         if outcome is not None:
             events[f"outcome:{body['key']}"] = copy.deepcopy(outcome)
     return events
+
+
+async def no_trend_lane() -> Any:
+    """TREND owns no symbol on the shared demo account (hk 7643)."""
+    from app.services.brokers.binance.usdm_demo_live_pair.trend_lane import TrendLane
+
+    return TrendLane(active_symbols=frozenset())

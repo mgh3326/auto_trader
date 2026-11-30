@@ -169,7 +169,8 @@ def test_only_the_executor_names_an_order_submission() -> None:
 def test_only_approved_operator_scripts_import_the_package() -> None:
     """No app module, task or scheduler reaches the trend package; only the
     named operator CLIs, watcher and truth-gate scripts do (CT-5a). The P4 live
-    pilot may share only pure strategy, sizing and constants."""
+    pilot may share only pure strategy, sizing and constants; the demo live-pair
+    CLI may import only the state service, to read TREND's symbols (hk 7643)."""
     offenders: list[str] = []
     allowed_operator_scripts = {"compare_tradingview_signals.py"}
     for base in ("app", "scripts", "research"):
@@ -186,6 +187,13 @@ def test_only_approved_operator_scripts_import_the_package() -> None:
                     module == f"{PACKAGE_MODULE}.{leaf}"
                     or module.startswith(f"{PACKAGE_MODULE}.{leaf}.")
                     for leaf in ("constants", "sizing", "strategy")
+                ):
+                    continue
+                # hk 7643: the demo live-pair CLI reads which symbols TREND owns
+                # through the state service's SELECT-only list/get methods.
+                if path == ROOT / "scripts/binance_usdm_demo_live_pair.py" and (
+                    module == f"{PACKAGE_MODULE}.state"
+                    or module == f"{PACKAGE_MODULE}.state.TrendStateService"
                 ):
                     continue
                 if module.startswith(PACKAGE_MODULE):

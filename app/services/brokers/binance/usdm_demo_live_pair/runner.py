@@ -6,6 +6,10 @@ never resent, only settled from Binance evidence. A P4 entry opens a root under
 the shared ledger scope, which also refuses any foreign open root on the same
 instrument (for example a TREND position). A P4 exit is a reduce-only child of
 that root, sized to the demo position actually held.
+
+Before any demo order the runner reads which symbols the TREND lane owns on the
+shared demo account (hk 7643) and skips them with a closed reason; if that read
+fails, every pair is blocked. A skipped or blocked action never claims or posts.
 """
 
 from __future__ import annotations
@@ -43,6 +47,12 @@ from app.services.brokers.binance.usdm_demo_live_pair.planning import (
     client_order_id,
     parse_filters,
     plan_mirror,
+)
+from app.services.brokers.binance.usdm_demo_live_pair.trend_lane import (
+    BLOCK_TREND_UNREADABLE,
+    TrendLane,
+    TrendLaneReader,
+    trend_skip_reason,
 )
 
 # Mirrors ledger repository RESERVATION_RESERVED. Not imported: the repository module
@@ -82,11 +92,24 @@ class PairRunner:
         self,
         client: BinanceFuturesDemoExecutionClient,
         session: AsyncSession,
+        *,
+        trend_lane: TrendLaneReader,
     ) -> None:
         assert_locked()
         self.client = client
         self.session = session
+        self.trend_lane = trend_lane
         self.ledger = BinanceDemoLedgerService(session)
+
+    async def read_trend_lane(self) -> tuple[TrendLane | None, str | None]:
+        """The TREND lane snapshot, or ``(None, error class)`` when unreadable."""
+        try:
+            lane = await self.trend_lane()
+        except Exception as exc:  # noqa: BLE001 - any failure fails closed
+            return None, type(exc).__name__
+        if not isinstance(lane, TrendLane):
+            return None, "TrendLaneUnreadable"
+        return lane, None
 
     # ------------------------------------------------------------------
     # Ledger identity and evidence
@@ -356,14 +379,27 @@ class PairRunner:
         actions: Sequence[P4Action],
         *,
         plan_only: bool = False,
+        skip_reason: str | None = None,
     ) -> dict[str, Any]:
-        """Mirror one P4 action; the single POST happens only after the claim commits."""
+        """Mirror one P4 action; the single POST happens only after the claim commits.
+
+        An existing claim is only settled from Binance evidence (query only), even
+        on a TREND symbol. A new claim on a TREND symbol is skipped before any
+        demo read or order.
+        """
         cid = client_order_id(action.claim_key)
         existing = await self.row_for(action)
         if existing is not None:
             if plan_only:
                 return {"claim_key": action.claim_key, "outcome": "already_claimed"}
             return await self._resume(existing, action, actions)
+        if skip_reason is not None:
+            return {
+                "claim_key": action.claim_key,
+                "symbol": action.symbol,
+                "outcome": "skipped",
+                "reason": skip_reason,
+            }
         try:
             leg, book, _, _ = await self.plan_for(action, actions)
         except _Refused as refused:
@@ -592,7 +628,23 @@ class PairRunner:
         *,
         plan_only: bool = False,
     ) -> list[dict[str, Any]]:
-        """Mirror every action oldest first; one blocked symbol halts its later legs."""
+        """Mirror every action oldest first; one blocked symbol halts its later legs.
+
+        The TREND lane is read once before any demo order. When it cannot be read,
+        every action is blocked and nothing is claimed, settled or posted.
+        """
+        lane, error = await self.read_trend_lane()
+        if lane is None:
+            return [
+                {
+                    "claim_key": action.claim_key,
+                    "symbol": action.symbol,
+                    "outcome": "blocked",
+                    "reason": BLOCK_TREND_UNREADABLE,
+                    "error_class": error,
+                }
+                for action in actions
+            ]
         blocked: set[str] = set()
         results: list[dict[str, Any]] = []
         for action in actions:
@@ -602,7 +654,14 @@ class PairRunner:
                 )
                 continue
             try:
-                results.append(await self.mirror(action, actions, plan_only=plan_only))
+                results.append(
+                    await self.mirror(
+                        action,
+                        actions,
+                        plan_only=plan_only,
+                        skip_reason=trend_skip_reason(action, lane, actions),
+                    )
+                )
             except (
                 PairEvidenceUnavailable,
                 BinanceDemoOrderNotFound,

@@ -25,6 +25,7 @@ from tests.services.brokers.binance.usdm_demo_live_pair.conftest import (
     claim,
     filled_outcome,
     journal,
+    no_trend_lane,
 )
 
 
@@ -97,7 +98,7 @@ def _now_ms() -> int:
 
 
 def runner_for(client: FakeClient) -> PairRunner:
-    runner = PairRunner(client, session=None)  # type: ignore[arg-type]
+    runner = PairRunner(client, session=None, trend_lane=no_trend_lane)  # type: ignore[arg-type]
     runner.ledger = FakeLedger()  # type: ignore[assignment]
     return runner
 
