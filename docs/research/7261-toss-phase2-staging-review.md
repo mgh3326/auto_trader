@@ -403,7 +403,7 @@ Options: `padding="drop"|"keep"|"only"`, `session_date=`, `start_utc=`/`end_utc=
 `time_utc` (bar end) and `bar_start_utc` (bar start). It never opens a DB, a
 socket or a broker module.
 
-Tests (synthetic parquet fixtures only): `tests/research/toss_phase2/test_read.py`
+Tests (synthetic parquet fixtures only): `tests/research/toss_phase2/test_toss_phase2_reader.py`
 — bar-end→start conversion and ordering, padding modes, day filtering that skips
 and does not validate other days, value/padding-manifest violations, duplicate
 key rejection, empty initial cursor, symbol listing, and shared-constant checks.
