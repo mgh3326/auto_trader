@@ -10,15 +10,12 @@ depends_on = None
 
 ROLE = "at_marketdata_writer"
 
-CHART_TABLES = (
+INSERTABLE_CHART_TABLES = (
     "public.crypto_candles_1d",
-    "public.crypto_candles_1d_revisions",
     "public.crypto_candles_1m",
     "public.kr_candles_1d",
-    "public.kr_candles_1d_revisions",
     "public.kr_candles_1m",
     "public.us_candles_1d",
-    "public.us_candles_1d_revisions",
     "public.us_candles_1m",
     "research.kr_auction_minute_revisions",
     "research.kr_candles_1m",
@@ -34,11 +31,12 @@ LOOKUP_TABLES = (
     "public.us_symbol_universe",
 )
 
-OWNED_SEQUENCES = (
-    "public.crypto_candles_1d_revisions_id_seq",
-    "public.kr_candles_1d_revisions_id_seq",
-    "public.us_candles_1d_revisions_id_seq",
+DAILY_REVISION_TABLES = (
+    "public.crypto_candles_1d_revisions",
+    "public.kr_candles_1d_revisions",
+    "public.us_candles_1d_revisions",
 )
+CHART_TABLES = INSERTABLE_CHART_TABLES + DAILY_REVISION_TABLES
 
 
 def _acl(*, grant: bool) -> None:
@@ -67,19 +65,18 @@ def _acl(*, grant: bool) -> None:
     # Scratch DBs in CI may be stamped past migrations for pre-existing tables.
     # In the split production role, a missing chart object must fail loudly.
     grants = (
-        ("TABLE", "SELECT, INSERT", CHART_TABLES),
-        ("TABLE", "SELECT", LOOKUP_TABLES),
-        ("SEQUENCE", "USAGE", OWNED_SEQUENCES),
+        ("SELECT, INSERT", INSERTABLE_CHART_TABLES),
+        ("SELECT", LOOKUP_TABLES + DAILY_REVISION_TABLES),
     )
     statements = "\n".join(
         f"""
         IF pg_catalog.to_regclass('{name}') IS NOT NULL THEN
-            {verb} {privileges} ON {kind} {name} {direction} {ROLE};
+            {verb} {privileges} ON TABLE {name} {direction} {ROLE};
         ELSIF current_user = 'at_migration_owner' AND {str(grant).lower()} THEN
             RAISE EXCEPTION 'Missing market-data object {name}';
         END IF;
         """
-        for kind, privileges, names in grants
+        for privileges, names in grants
         for name in names
     )
     op.execute(f"""

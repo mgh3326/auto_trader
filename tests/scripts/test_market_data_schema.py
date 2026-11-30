@@ -38,17 +38,20 @@ def test_market_data_permission_scope_and_downgrade(monkeypatch):
     grants = set(re.findall(r"GRANT (.+?) TO at_marketdata_writer;", upgrade))
     revokes = set(re.findall(r"REVOKE (.+?) FROM at_marketdata_writer;", downgrade))
     assert grants == revokes
+    daily_revisions = {
+        f"public.{market}_candles_1d_revisions" for market in ("crypto", "kr", "us")
+    }
     assert grants == {
         "USAGE ON SCHEMA public, research",
-        *(f"SELECT, INSERT ON TABLE {table}" for table in snapshot),
+        *(
+            f"SELECT, INSERT ON TABLE {table}"
+            for table in snapshot.keys() - daily_revisions
+        ),
+        *(f"SELECT ON TABLE {table}" for table in daily_revisions),
         "SELECT ON TABLE public.crypto_instruments",
         "SELECT ON TABLE public.kr_symbol_universe",
         "SELECT ON TABLE public.upbit_symbol_universe",
         "SELECT ON TABLE public.us_symbol_universe",
-        *(
-            f"USAGE ON SEQUENCE public.{market}_candles_1d_revisions_id_seq"
-            for market in ("crypto", "kr", "us")
-        ),
     }
 
 

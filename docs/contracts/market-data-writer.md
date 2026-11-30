@@ -19,14 +19,14 @@ runner emits `Market-data grants skipped`, the DBA must create the group and
 have an authorized object owner replay this revision's grant DO block before
 enabling Fillwire. Render this revision alone with Alembic `upgrade --sql` using
 its parent-to-revision range. Apply only the DO block, leaving the Alembic
-version record intact. Confirm the four lookup grants and all chart and sequence
-grants before enabling the writer.
+version record intact. Confirm the lookup and chart grants before enabling the
+writer.
 
-The group has SELECT and INSERT on the chart tables listed below, USAGE on their
-schemas and on the three daily revision ID sequences, and SELECT on
-`public.crypto_instruments` plus the KR, US and Upbit
-`public.*_symbol_universe` tables. Continuous aggregates, including the existing
-hourly charts, are database-derived and have no writer grants. Order, approval,
+The group has SELECT and INSERT on base chart tables and the KR auction minute
+revisions. It has schema USAGE and SELECT on the three daily revision tables,
+`public.crypto_instruments` and the KR, US and Upbit symbol universe tables.
+Daily revision ID sequences stay outside the role. Continuous aggregates,
+including the existing hourly charts, are database-derived. Order, approval,
 account, journal and execution-ledger objects are outside the role. Provision
 the login with no other application memberships or inherited write grants.
 
@@ -152,8 +152,7 @@ values, then updates the matching base row atomically. The revision's
 `kind = 'confirmation'` requires equal values and a request after settlement
 for a base last written before settlement. The Python batch convention is
 `daily-upsert-{uuidhex}`. The generated revision ID is a surrogate and a
-replayed INSERT with a new ID can duplicate a revision. Until there is a
-separately defined append-only daily revision protocol, Fillwire inserts
-settled daily bases and leaves daily revision publication to
-`DailyCandlesRepository`. Do not write detached revisions or attempt to
-update a base bar with this role.
+replayed INSERT with a new ID can duplicate a revision. During shadow
+collection, Fillwire inserts settled daily bases.
+`DailyCandlesRepository` publishes daily revisions. The cutover decision will
+address base updates and revision inserts together.
