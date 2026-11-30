@@ -35,8 +35,18 @@ KEY = "synthetic-key"
 def test_static_network_surface():
     # https://apidocs.bithumb.com/reference/주문-요청
     root = Path(client.__file__).parent
-    trees = {p.stem: ast.parse(p.read_text()) for p in sorted(root.glob("*.py"))}
-    assert set(trees) == {"__init__", "client", "collect", "observations", "stream"}
+    readonly = {"__init__", "client", "collect", "observations", "stream"}
+    # The live P5 pilot (hk 7392) shares the package; its modules are named
+    # pilot*.py and are guarded by their own tests. This test pins the
+    # read-only surface only, and that surface must not import the pilot.
+    stems = {p.stem for p in root.glob("*.py")}
+    assert readonly <= stems
+    assert stems - readonly <= {s for s in stems if s.startswith("pilot")}
+    trees = {stem: ast.parse((root / f"{stem}.py").read_text()) for stem in sorted(readonly)}
+    for tree in trees.values():
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module:
+                assert ".pilot" not in node.module and not node.module.endswith("pilot")
     paths = {
         node.value
         for tree in trees.values()
