@@ -36,6 +36,7 @@ WITH published AS (
            r.body ->> 'disposition' AS disposition,
            r.body ->> 'reason_code' AS reason_code,
            v.seq, v.created_at, v.strategy_rule_version, v.kind,
+           v.metadata ->> 'trigger_ref' AS trigger_ref,
            v.input_bundle_id, v.input_bundle_sha256
       FROM review.daily_plan_heads h
       JOIN review.daily_plan_versions v ON v.head_id = h.id
@@ -53,7 +54,7 @@ WITH published AS (
 )
 SELECT p.symbol, p.action, p.action_basis, p.grade_value, p.grade_quality,
        p.disposition, p.reason_code, p.seq, p.created_at, p.strategy_rule_version,
-       p.seq = b.seq AS baseline
+       p.kind, p.trigger_ref
   FROM published p
   JOIN baseline b ON b.symbol = p.symbol
  WHERE p.seq = b.seq OR (p.seq > b.seq AND p.kind IN ('event', 'session'))
@@ -76,19 +77,24 @@ SELECT symbol, time, close, source
  ORDER BY symbol, time
 """
 MINUTES = """
-SELECT b.symbol, b.time_utc + interval '1 minute' AS bar_end,
+SELECT b.symbol, b.time_utc AS bar_start, b.time_utc = :close AS auction,
        COALESCE(r.open, b.open) AS open, COALESCE(r.close, b.close) AS close,
        COALESCE(r.low, b.low) AS low, COALESCE(r.high, b.high) AS high
   FROM research.kr_candles_1m b
   LEFT JOIN research.kr_auction_minute_revisions r USING (symbol, venue, time_utc)
- WHERE b.venue = 'KRX' AND b.session_segment = 'KRX_REGULAR'
-   AND b.symbol = ANY(:symbols) AND b.time_utc >= :open AND b.time_utc < :close
+ WHERE b.venue = 'KRX' AND b.symbol = ANY(:symbols)
+   AND b.time_utc >= :open AND b.time_utc <= :close
+   AND (
+       (b.session_segment = 'KRX_REGULAR' AND b.time_utc < :close)
+       OR (b.time_utc = :close AND (r.revised_at IS NOT NULL OR b.source = 'KIS'))
+   )
    AND COALESCE(r.volume, b.volume) > 0
  ORDER BY b.symbol, b.time_utc
 """
 TRIGGERS = """
 SELECT symbol, 'disclosure' AS kind, first_received_at AS receipt,
-       published_at, published_precision, id AS ref, first_received_at AS available_at
+       published_at, published_precision, id AS ref, NULL::timestamptz AS available_at,
+       'market_events:' || source AS source_name
   FROM public.market_events
  WHERE market = 'kr' AND category = 'disclosure' AND source IN ('dart', 'naver_disclosure')
    AND symbol = ANY(:symbols) AND event_date BETWEEN :prior_day AND :day
@@ -96,7 +102,8 @@ SELECT symbol, 'disclosure' AS kind, first_received_at AS receipt,
 UNION ALL
 SELECT s.symbol, 'news', n.first_received_at, n.published_at, n.published_precision, n.id,
        CASE WHEN n.first_received_at IS NOT NULL AND n.revised_at IS NULL
-            THEN GREATEST(n.first_received_at, s.first_seen_at AT TIME ZONE 'UTC') END
+            THEN GREATEST(n.first_received_at, s.first_seen_at AT TIME ZONE 'UTC') END,
+       'news_articles'
   FROM public.news_articles n
   JOIN public.symbol_news_relevance s ON s.article_id = n.id
  WHERE s.market = 'kr' AND s.symbol = ANY(:symbols)
@@ -135,6 +142,19 @@ def select_misses(movers, candidates, count):
     return result
 
 
+def disclosure_in_bundle(candidate, event, cutoff):
+    """A frozen row binds the source item ID to this symbol by the cutoff."""
+    inputs = (candidate or {}).get("ranking_inputs", {})
+    disclosures = inputs.get("disclosures", {}).get("items", ())
+    return any(
+        item["source_name"] == event["source_name"]
+        and item["revision_id"].partition(":")[0] == str(event["ref"])
+        and isinstance(item["first_observed_at"], str)
+        and datetime.fromisoformat(item["first_observed_at"]) <= cutoff
+        for item in disclosures
+    )
+
+
 def assemble(body, movers, daily, minutes, events, close, top, plans=()):
     candidates = candidates_in(body)
     plans_by_symbol = defaultdict(list)
@@ -149,7 +169,9 @@ def assemble(body, movers, daily, minutes, events, close, top, plans=()):
     for row in daily:
         daily_by_symbol[row["symbol"]][row["time"].astimezone(KST).date()] = row
     for row in minutes:
-        minutes_by_symbol[row["symbol"]].append(row)
+        start = row["bar_start"]
+        end = start if row["auction"] else start + timedelta(minutes=1)
+        minutes_by_symbol[row["symbol"]].append({**row, "bar_end": end})
     for row in events:
         events_by_symbol[row["symbol"]].append(row)
     for row in movers:
@@ -172,13 +194,21 @@ def assemble(body, movers, daily, minutes, events, close, top, plans=()):
             percent = (current / previous - 1) * Decimal(100)
         minute_rows = minutes_by_symbol[symbol]
         first_trade = minute_rows[0] if minute_rows else None
-        # An observed first non-flat traded minute bounds the price move.
-        # A receipt inside that minute cannot establish ordering.
+        directions = misses.get(symbol)
+        if directions:
+            direction = directions[0] if len(directions) == 1 else None
+        else:
+            direction = "up" if percent and percent > 0 else "down" if percent else None
+        # The end of a traded bar proves a directional departure by that time.
         first_move = next(
             (
                 row["bar_end"]
                 for row in minute_rows
-                if previous and (row["low"] != previous or row["high"] != previous)
+                if previous
+                and (
+                    (direction == "up" and row["high"] > previous)
+                    or (direction == "down" and row["low"] < previous)
+                )
             ),
             None,
         )
@@ -206,14 +236,18 @@ def assemble(body, movers, daily, minutes, events, close, top, plans=()):
                 elif first_move and first["receipt"] >= first_move:
                     label += " (post-hoc receipt)"
                 else:
-                    label += " (causal link unproven)"
+                    label += " (move ordering or causal link unproven)"
             triggers.append(label)
         receipts = [
             row["available_at"]
             for row in events_by_symbol[symbol]
-            if row["available_at"] is not None
+            if row["kind"] != "disclosure" and row["available_at"] is not None
         ]
-        at_cutoff = any(receipt <= cutoff for receipt in receipts)
+        at_cutoff = any(receipt <= cutoff for receipt in receipts) or any(
+            event["kind"] == "disclosure"
+            and disclosure_in_bundle(candidate, event, cutoff)
+            for event in events_by_symbol[symbol]
+        )
         if candidate is None:
             stage = "not_in_candidates"
             basis = "outside stored candidate set"
@@ -268,8 +302,15 @@ def assemble(body, movers, daily, minutes, events, close, top, plans=()):
                 else:
                     basis += " / grades and disposition unchanged in stored intraday revisions"
                     unchanged = any(
-                        cutoff < receipt <= revisions[-1]["created_at"]
-                        for receipt in receipts
+                        revision["kind"] == "event"
+                        and revision["trigger_ref"] == str(event["ref"])
+                        and event["kind"] == "disclosure"
+                        and event["receipt"] is not None
+                        and plan["created_at"]
+                        < event["receipt"]
+                        <= revision["created_at"]
+                        for revision in revisions
+                        for event in events_by_symbol[symbol]
                     )
             else:
                 basis += " / intraday score revision unavailable"
@@ -295,7 +336,12 @@ def assemble(body, movers, daily, minutes, events, close, top, plans=()):
                     100
                 )
                 actual += f"; stored 1m open-to-last {intraday:+.2f}%"
-            actual += f"; first traded minute ended {first_trade['bar_end'].astimezone(KST).strftime('%H:%M')}"
+            first_label = (
+                "closing auction at"
+                if first_trade["auction"]
+                else "first traded minute ended"
+            )
+            actual += f"; {first_label} {first_trade['bar_end'].astimezone(KST).strftime('%H:%M')}"
         else:
             actual += "; no positive-volume regular 1m bar stored"
         actual += "; executable price/depth unproven"
@@ -310,12 +356,12 @@ def assemble(body, movers, daily, minutes, events, close, top, plans=()):
             basis,
             actual,
             "; ".join(triggers),
-            "yes (recorded receipt)"
+            "yes (point-in-time symbol evidence)"
             if at_cutoff
             else (
                 "no for recorded receipts; earlier receipt unproven"
                 if receipts
-                else "unknown (no receipt timestamp)"
+                else "unknown (no proven receipt and symbol linkage at cutoff)"
             ),
             stage,
             next_check,
