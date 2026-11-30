@@ -63,21 +63,26 @@ async def test_auction_migration_replay_guards_and_reader(db_session):
     )
     assert replay.scalar_one_or_none() is None
 
+    # Every rejection runs inside an explicit connection-level SAVEPOINT.
+    # ``AsyncSession.begin_nested()`` alone is lazy: it only creates the
+    # SAVEPOINT when a session statement first touches the connection, so a
+    # failure raised through ``connection.run_sync()`` would abort the outer
+    # transaction with nothing to roll back to.
     for sql in (
         f"UPDATE {AUCTION_TABLE} SET batch_id = 'changed' WHERE false",
         f"DELETE FROM {AUCTION_TABLE} WHERE false",
         f"TRUNCATE {AUCTION_TABLE}",
     ):
         with pytest.raises(DBAPIError, match="is insert-only"):
-            async with db_session.begin_nested():
-                await db_session.execute(sa.text(sql))
+            async with connection.begin_nested():
+                await connection.execute(sa.text(sql))
 
     def downgrade(conn):
         with Operations.context(MigrationContext.configure(conn)):
             migration.module.downgrade()
 
     with pytest.raises(DBAPIError, match="Refusing to drop nonempty"):
-        async with db_session.begin_nested():
+        async with connection.begin_nested():
             await connection.run_sync(downgrade)
 
     series = await read_auction_observations(
