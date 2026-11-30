@@ -84,6 +84,7 @@ def rank_candidates(
     *,
     applicable: set[str] | None = None,
     minimum_readiness: Decimal = Decimal(0),
+    required_factors: Sequence[str] = (),
 ) -> list[CandidateResult]:
     """Rank one market and side. Store exact scores and explicit missing reasons."""
     if cutoff.utcoffset() is None:
@@ -147,6 +148,13 @@ def rank_candidates(
                 readiness[symbol] = Fraction(present, total)
         if symbol in excluded:
             unavailable[symbol] = "excluded"
+            continue
+        missing_required = next(
+            (name for name in required_factors if breakdown[name].observation is None),
+            None,
+        )
+        if missing_required is not None:
+            unavailable[symbol] = f"required_factor_missing:{missing_required}"
             continue
         if minimum_readiness and symbol not in readiness:
             unavailable[symbol] = "readiness_unknown"

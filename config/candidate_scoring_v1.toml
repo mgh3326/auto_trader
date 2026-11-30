@@ -1,8 +1,14 @@
-version = "v2"
+version = "v3"
 
 # Observed applicable factors / (applicable factors + pending news).
 minimum_rank_readiness = "0.5"
 holdings_stale_after_days = 7
+
+[required_buy_factors]
+kr = ["rsi", "momentum", "turnover", "volatility", "distance_to_support"]
+us = ["rsi", "momentum", "turnover", "volatility", "distance_to_support"]
+upbit = ["rsi", "momentum", "turnover", "volatility", "distance_to_support"]
+binance = ["rsi", "momentum", "turnover", "volatility", "distance_to_support"]
 
 [horizons]
 kr = [1, 5, 20]

@@ -277,6 +277,7 @@ def test_readiness_floor_and_unknown_reduce_basis_are_stored():
     assert buy["LOW"]["factors"]["momentum"]["percentile"] == "1"
     assert buy["LOW"]["rank"] is None
     assert buy["LOW"]["buy_strength"] is None
+    assert buy["LOW"]["score_unavailable_reason"] == "required_factor_missing:rsi"
     assert buy["LOW"]["data_readiness"] == 1 / 8
     assert buy["LOW"]["pending_news"] == 2
     assert buy["NO_DATA"]["data_readiness"] == 0
@@ -431,3 +432,23 @@ async def test_binance_ranks_stored_usdm_bars_without_holdings(monkeypatch):
         "ETHUSDT",
     }
     assert all(row["data_readiness"] == 5 / 6 for row in payload["buy"])
+
+
+def test_required_buy_factor_at_cutoff_disqualifies_otherwise_ready_row():
+    partial = observed_prices(3)
+    partial["turnover"] = Observation(Decimal(100), CUTOFF, CUTOFF, "late")
+    candidates = [
+        Candidate("PARTIAL", partial),
+        Candidate("COMPLETE", observed_prices(2)),
+    ]
+    payload = build_payload(
+        {"buy": candidates, "sell": candidates}, CUTOFF, "us", load_policy()
+    )
+    partial_buy = next(row for row in payload["buy"] if row["symbol"] == "PARTIAL")
+    assert partial_buy["data_readiness"] == 4 / 7
+    assert partial_buy["rank"] is None
+    assert partial_buy["score_unavailable_reason"] == "required_factor_missing:turnover"
+    assert partial_buy["factors"]["turnover"]["reason"] == "event_at_or_after_cutoff"
+    assert payload["buy"][0]["symbol"] == "COMPLETE"
+    assert payload["buy"][0]["rank"] == 1  # No optional inputs were supplied.
+    assert all(row["rank"] is not None for row in payload["sell"])

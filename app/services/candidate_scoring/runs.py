@@ -135,6 +135,7 @@ def build_payload(
         "cost_bps": str(policy.cost_bps[market]),
         "horizons": list(policy.horizons[market]),
         "minimum_rank_readiness": str(policy.minimum_rank_readiness),
+        "required_buy_factors": list(policy.required_buy_factors[market]),
         "holdings_stale_after_days": policy.holdings_stale_after_days,
         "rules": {
             side: {
@@ -152,6 +153,9 @@ def build_payload(
                     rules,
                     applicable=rules.keys() - inapplicable,
                     minimum_readiness=policy.minimum_rank_readiness,
+                    required_factors=policy.required_buy_factors[market]
+                    if side == "buy"
+                    else (),
                 )
             ]
             for side, rules in policy.factors.items()

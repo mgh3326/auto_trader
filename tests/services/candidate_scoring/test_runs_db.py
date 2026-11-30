@@ -42,6 +42,9 @@ async def test_run_round_trip_and_append_only(db_session):
                 name: Observation(Decimal(value), observed, observed, "fixture")
                 for name in (
                     "momentum",
+                    "rsi",
+                    "volatility",
+                    "distance_to_support",
                     "turnover",
                     "earnings_distance",
                     "news_direction",

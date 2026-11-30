@@ -24,6 +24,7 @@ class Policy:
     factors: Mapping[Side, Mapping[str, FactorRule]]
     minimum_rank_readiness: Decimal
     holdings_stale_after_days: int
+    required_buy_factors: Mapping[str, tuple[str, ...]]
 
 
 def load_policy(path: Path = DEFAULT_CONFIG) -> Policy:
@@ -54,6 +55,25 @@ def load_policy(path: Path = DEFAULT_CONFIG) -> Policy:
     stale_days = raw.get("holdings_stale_after_days", 7)
     if type(stale_days) is not int or stale_days <= 0:
         raise ValueError("holdings stale age must be a positive number of days")
+    configured_required = raw.get("required_buy_factors")
+    required_buy = {}
+    for market in MARKETS:
+        names = configured_required[market] if configured_required is not None else []
+        if (
+            not isinstance(names, list)
+            or any(not isinstance(name, str) or name not in buy for name in names)
+            or len(set(names)) != len(names)
+        ):
+            raise ValueError(
+                f"{market} required buy factors must be unique policy factors"
+            )
+        required_buy[market] = tuple(names)
     return Policy(
-        version, horizons, costs, {"buy": buy, "sell": sell}, readiness, stale_days
+        version,
+        horizons,
+        costs,
+        {"buy": buy, "sell": sell},
+        readiness,
+        stale_days,
+        required_buy,
     )
