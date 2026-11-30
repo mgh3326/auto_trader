@@ -1830,3 +1830,21 @@ runner·저널·CLI는 위 KIS 절과 공유한다.
 - 공개 시장은 `KRW-BTC`, `KRW-ETH`, `KRW-XRP`다. 호가는 시장별 단일 요청으로 제공자 최대 30단계를 받으며, 체결은 시장당 최근 100건, 1분봉은 최근 60개를 읽는다. 1분봉에는 진행 중인 봉의 스냅샷도 포함될 수 있다. UTC `first_received_at`은 응답 또는 프레임 수신 시점이고 `provider_time`은 제공자 시각이 있는 경우만 채운다. 경보 종료 시각은 원문 KST 값으로 보관한다. 경보 목록의 빈 배열도 관측이며, `wallet_state`와 거래 상태는 각 원본 응답에 별도로 유지한다. 미확인 wallet 상태도 원문을 유지한다.
 - JSON 응답의 소수는 float를 거치지 않고 정확한 10진 문자열로 기록한다. 제공자 순번이 있는 공개 체결은 시장·체결 시각·순번 기준으로 중복 삽입을 막고 첫 커밋의 수신 시각을 유지하며, 순번 없는 체결과 다른 종류의 반복 관측은 별도 행으로 보관한다. 주문·잔고 이벤트는 연구 관측이며 주문 원장이나 체결 부킹으로 연결되지 않는다.
 - Dagu 사본은 `deploy/dagu/at-bithumb-readonly/`에 있으며 등록과 스케줄은 없다.
+### Unattended pilot safety (hk 7441)
+
+The operator decision `decision/2026-11-30/at-unattended-pilots` items 1 and 2
+sets a shared 1,000,000 KRW loss threshold for P2, P4, P5, and P6. The
+threshold includes cumulative realized P&L and mark-to-market P&L for the
+journal's open positions, converted through the existing FX service.
+Unreadable journal, mark, or FX evidence blocks entry and trips the shared
+kill. Only the operator can resume. Each pilot retains its daily loss gate.
+
+A pilot may realize a loss only on the quantity that its journal proves it
+bought and still holds, with broker evidence separating the pilot lot from
+other holdings. If the evidence is insufficient, the pilot reports the refusal.
+The marketable price band and the other loss-sell guards still apply.
+
+Open-position value caps derive from each pilot's locked order limits. P2 and
+P6 use the single-share price caps, P4 uses its existing overfill bound, and P5
+uses its per-order notional cap. The caps apply to new entries. Evidence reads,
+cancellations, and eligible exits can continue during a global kill.

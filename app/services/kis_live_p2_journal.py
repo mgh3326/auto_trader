@@ -121,12 +121,9 @@ async def _global_kill_check(
 
 def _open_position_value_cap() -> Decimal:
     """P2 open-position value cap (one share at the locked price cap)."""
-    try:
-        from app.services.pilot_safety.caps import OPEN_POSITION_VALUE_CAPS
+    from app.services.pilot_safety.caps import open_position_value_cap
 
-        return OPEN_POSITION_VALUE_CAPS["p2"][1]
-    except ImportError:
-        return Decimal("300000")
+    return open_position_value_cap("p2")
 
 
 def _reported_cost(payload: dict[str, Any], key: str) -> Decimal | None:
@@ -362,14 +359,6 @@ class PilotJournal:
                 raise PilotJournalBlocked("daily order limit reached")
             if snapshot.daily_loss_limit_reached:
                 raise PilotJournalBlocked("daily loss limit reached")
-            # hk 7441: the shared global-loss kill is re-checked under the
-            # same advisory lock so a kill committed between the runner's
-            # read and this admission still refuses a new entry. Exits and
-            # recovery claims are admitted regardless.
-            if payload.get("side") == "buy" and await _global_kill_check(
-                db, marks=marks or {}, usd_krw=usd_krw
-            ):
-                raise PilotJournalBlocked("global loss kill blocks new entries")
             account_ref = payload.get("account_ref")
             if not isinstance(account_ref, str) or len(account_ref) != 64:
                 raise ValueError("P2 requires a durable account reference")
@@ -393,6 +382,14 @@ class PilotJournal:
             ):
                 raise PilotJournalBlocked("pilot account binding differs")
             _check_position_admission(snapshot, payload)
+            # hk 7441: the shared global-loss kill is re-checked under the
+            # same advisory lock so a kill committed between the runner's
+            # read and this admission still refuses a new entry. Exits and
+            # recovery claims are admitted regardless.
+            if payload.get("side") == "buy" and await _global_kill_check(
+                db, marks=marks or {}, usd_krw=usd_krw
+            ):
+                raise PilotJournalBlocked("global loss kill blocks new entries")
             await self._write(db, signal_id, "claim", now, payload)
 
     async def kill(self, now: datetime) -> None:

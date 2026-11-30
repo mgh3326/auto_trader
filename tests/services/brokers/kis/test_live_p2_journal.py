@@ -43,6 +43,14 @@ class FakeDatabase:
         yield FakeSession(self)
 
 
+class FakeResult(list):
+    def first(self):
+        return self[0] if self else None
+
+    def all(self):
+        return self
+
+
 class FakeSession:
     def __init__(self, server):
         self.server = server
@@ -74,7 +82,9 @@ class FakeSession:
         assert self.transaction_state == "locked"
         await asyncio.sleep(0)
         if sql.startswith("SELECT"):
-            return list(self.server.rows)
+            if "FROM review.kis_live_p2_nxt_events" in sql:
+                return FakeResult(self.server.rows)
+            return FakeResult()
         assert sql.startswith("INSERT INTO review.kis_live_p2_nxt_events")
         self.server.rows.append(
             (

@@ -41,6 +41,7 @@ from app.services.kis_us_daymarket_pilot.session import (
     DayMarketWindow,
     current_window,
 )
+from app.services.pilot_safety.alerts import alert
 
 logger = logging.getLogger(__name__)
 
@@ -218,6 +219,7 @@ class _Round:
                     "broker_status": state.status,
                 },
             )
+            alert("fill", "P6 fill committed", event_key=signal)
             return "filled"
         if (
             state is not None
@@ -299,6 +301,13 @@ class _Round:
                 "reason": reason,
                 "quantity": QUANTITY,
             },
+        )
+
+        alert(
+            "exit_refused",
+            "P6 position carried",
+            event_key=position.signal_id,
+            fields={"symbol": position.symbol, "reason": reason},
         )
 
     async def place(
@@ -438,6 +447,7 @@ async def run_once(
     account_ref = broker.account_reference()
     state = _Round(journal, broker, clock, sleep, window, account_ref)
     entry_done = False
+    global_blocked = await journal.global_kill_blocked(marks={}, usd_krw=None)
 
     while True:
         snapshot = await journal.snapshot(clock())
@@ -454,6 +464,12 @@ async def run_once(
                 await sleep(POLL_SECONDS)
                 continue
             if status.startswith("unresolved") or status == "cancel_blocked":
+                alert(
+                    "unresolved_leg",
+                    "P6 leg unresolved",
+                    event_key=signal,
+                    fields={"reason": status},
+                )
                 return {"status": "unresolved", "detail": status, "signal_id": signal}
             if group[0].payload["side"] == "buy":
                 entry_done = True
@@ -519,7 +535,8 @@ async def run_once(
         if entry_done:
             return {"status": "round_complete"}
         if (
-            snapshot.killed
+            global_blocked
+            or snapshot.killed
             or snapshot.daily_loss_limit_reached
             or now.astimezone(KST).date() > ENDS
             or not window.accepts_entry(now)
@@ -556,20 +573,28 @@ async def _loss_sell_block(
     book: DaytimeBook,
     entry_price: Decimal,
 ) -> str | None:
-    """Apply the unchanged limit-sell guard (avg*1.01 floor, marketable band).
+    """Allow a loss only when the journal's share accounts for the holding."""
+    from app.mcp_server.tooling.order_validation import (
+        SELL_MARKETABLE_MAX_DISCOUNT,
+        evaluate_sell_price_guards,
+    )
 
-    The exit is also never sent below the pilot's own entry fill, so a round
-    trip cannot realize more than its two legs' costs (the daily loss bound).
-    """
-    from app.mcp_server.tooling.order_validation import evaluate_sell_price_guards
-
+    current = book.last if book.last is not None and book.last > 0 else book.bid
     if price < entry_price:
-        return "exit_below_entry"
+        try:
+            held = await broker.held_quantity(symbol)
+            average = await broker.average_price(symbol)
+        except Exception:  # noqa: BLE001 - unproven holdings refuse the exit
+            return "exit_below_entry"
+        if held != QUANTITY or average != entry_price:
+            return "exit_below_entry"
+        if float(price) < float(current) * (1.0 - SELL_MARKETABLE_MAX_DISCOUNT):
+            return "blocked_by_loss_sell_guard"
+        return None
 
     average = await broker.average_price(symbol)
     if average is None:
         return "loss_guard_average_unknown"
-    current = book.last if book.last is not None and book.last > 0 else book.bid
     message = evaluate_sell_price_guards(
         price=float(price),
         current_price=float(current),

@@ -297,6 +297,30 @@ async def test_entry_needs_a_flat_account_position(gate_on):
 
 
 @pytest.mark.asyncio
+async def test_exit_at_loss_requires_an_exact_separable_holding(gate_on, monkeypatch):
+    journal, _ = memory_journal()
+    broker = FakeBroker(
+        books=[book(), book(bid="181.00", ask="181.10", last="181.05")],
+        states={
+            "0000000001": [filled_state("181.15")],
+            "0000000002": [filled_state("181.10", side="sell")],
+        },
+        average=Decimal("181.15"),
+    )
+
+    async def held_quantity(symbol):
+        return Decimal(1) if broker.sent else Decimal(0)
+
+    monkeypatch.setattr(broker, "held_quantity", held_quantity)
+    result = await _run(journal, broker, Clock(START))
+    assert result["status"] == "round_complete"
+    assert [(order["side"], order["price"]) for order in broker.sent] == [
+        ("buy", Decimal("181.15")),
+        ("sell", Decimal("181.10")),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_exit_is_never_sent_below_the_pilot_entry(gate_on):
     """Finding 2: the guard alone (low account average) would allow this ask."""
     journal, storage = memory_journal()

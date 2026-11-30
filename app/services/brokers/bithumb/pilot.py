@@ -123,16 +123,6 @@ def _alert(
         pass
 
 
-async def _usd_krw() -> Decimal | None:
-    """USD/KRW for the global loss combination; None → unknown → fail closed."""
-    try:
-        from app.services.exchange_rate_service import get_usd_krw_rate
-
-        return Decimal(str(await get_usd_krw_rate()))
-    except Exception:
-        return None
-
-
 def _unsold_positions(events: list[Mapping[str, Any]]) -> dict[str, dict[str, Decimal]]:
     """Journal-proved unsold quantity and residual value per market.
 
@@ -176,14 +166,9 @@ def _unsold_positions(events: list[Mapping[str, Any]]) -> dict[str, dict[str, De
 
 
 def _open_position_cap() -> Decimal:
-    safety = _pilot_safety()
-    if safety is None:
-        return Decimal("10000")
-    _, caps, _, _ = safety
-    currency, cap = caps.OPEN_POSITION_VALUE_CAPS["p5"]
-    if currency != "KRW":
-        raise PilotRejected("open_position_cap_unverified")
-    return cap
+    from app.services.pilot_safety.caps import open_position_value_cap
+
+    return open_position_value_cap("p5")
 
 
 def _realized_loss_by_day(
@@ -485,7 +470,7 @@ class Pilot:
                 getattr(self.journal, "session", None),
                 pilot="p5",
                 marks=marks_map,
-                usd_krw=await _usd_krw(),
+                usd_krw=None,
                 alert=alerts.alert,
             )
             if inspect.isawaitable(result):
@@ -589,22 +574,34 @@ class Pilot:
                 open_positions = _unsold_positions(events)
             except PilotRejected:
                 raise PilotRejected("open_position_unverified") from None
-            if (
-                sum(slot["cost"] for slot in open_positions.values())
-                >= _open_position_cap()
-            ):
+            from app.services.pilot_safety.marks import bithumb_mark
+
+            mark_value = Decimal(0)
+            for market, slot in open_positions.items():
+                if slot["qty"] == 0:
+                    continue
+                mark = await bithumb_mark(market)
+                if mark is None:
+                    raise PilotRejected("open_position_unverified")
+                mark_value += slot["qty"] * mark
+            if mark_value > _open_position_cap():
                 raise PilotRejected("open_position_cap")
         elif intent.price < basis:
             # A sell at a loss may only cover journal-proved unsold quantity.
             try:
                 held_qty = (
-                    _unsold_positions(events).get(intent.market, {}).get(
-                        "qty", Decimal(0)
-                    )
+                    _unsold_positions(events)
+                    .get(intent.market, {})
+                    .get("qty", Decimal(0))
                 )
             except PilotRejected:
                 held_qty = None
-            if held_qty is None or intent.quantity > held_qty:
+            if (
+                held_qty is None
+                or intent.quantity > held_qty
+                or locked != 0
+                or available != held_qty
+            ):
                 _alert(
                     "exit_refused",
                     f"bithumb loss sell refused: journal proves "

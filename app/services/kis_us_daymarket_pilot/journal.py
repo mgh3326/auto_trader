@@ -151,12 +151,9 @@ async def _global_kill_check(
 
 def _open_position_value_cap() -> Decimal:
     """P6 open-position value cap (one share at the locked USD price cap)."""
-    try:
-        from app.services.pilot_safety.caps import OPEN_POSITION_VALUE_CAPS
+    from app.services.pilot_safety.caps import open_position_value_cap
 
-        return OPEN_POSITION_VALUE_CAPS["p6"][1]
-    except ImportError:
-        return Decimal("300")
+    return open_position_value_cap("p6")
 
 
 def _fee(payload: dict[str, Any]) -> Decimal | None:

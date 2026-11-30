@@ -1,0 +1,77 @@
+"""Mark fetchers for the global-loss combiner (hk 7441).
+
+Every fetcher returns ``Decimal | None`` — ``None`` means unreadable, and the
+combiner treats it as unknown → limit reached (fail closed). Public fetchers
+use short timeouts and parse to ``Decimal``; KIS marks need an injected
+client because they require credentials — without one they are ``None``.
+"""
+
+from __future__ import annotations
+
+from decimal import Decimal
+from typing import Any
+
+import httpx
+
+_TIMEOUT_SECONDS = 5.0
+
+
+def _decimal(value: Any) -> Decimal | None:
+    try:
+        result = Decimal(str(value))
+    except Exception:
+        return None
+    return result if result.is_finite() and result > 0 else None
+
+
+async def bithumb_mark(market: str) -> Decimal | None:
+    """Last trade price for a Bithumb market (e.g. ``KRW-BTC``)."""
+    try:
+        async with httpx.AsyncClient(timeout=_TIMEOUT_SECONDS) as client:
+            response = await client.get(
+                "https://api.bithumb.com/v1/ticker", params={"markets": market}
+            )
+            response.raise_for_status()
+            body = response.json()
+        (quote,) = body
+        return _decimal(quote["trade_price"]) if quote["market"] == market else None
+    except Exception:
+        return None
+
+
+async def binance_usdm_mark(symbol: str) -> Decimal | None:
+    """USD-M mark price (e.g. ``BTCUSDT``) — public endpoint."""
+    try:
+        async with httpx.AsyncClient(timeout=_TIMEOUT_SECONDS) as client:
+            response = await client.get(
+                "https://fapi.binance.com/fapi/v1/premiumIndex",
+                params={"symbol": symbol},
+            )
+            response.raise_for_status()
+            return _decimal(response.json().get("markPrice"))
+    except Exception:
+        return None
+
+
+async def kis_kr_mark(symbol: str, kis_client: Any | None) -> Decimal | None:
+    """KIS domestic current price; ``None`` without a client (fail closed)."""
+    if kis_client is None:
+        return None
+    try:
+        quote = await kis_client.inquire_price_raw_evidence(symbol, market="UN")
+        return (
+            _decimal(quote["stck_prpr"]) if quote["stck_shrn_iscd"] == symbol else None
+        )
+    except Exception:
+        return None
+
+
+async def kis_us_mark(symbol: str, exchange: str, client: Any | None) -> Decimal | None:
+    """KIS overseas current price; ``None`` without a client (fail closed)."""
+    if client is None:
+        return None
+    try:
+        quote = await client.inquire_overseas_price(symbol, exchange)
+        return _decimal(quote["close"].iloc[0])
+    except Exception:
+        return None

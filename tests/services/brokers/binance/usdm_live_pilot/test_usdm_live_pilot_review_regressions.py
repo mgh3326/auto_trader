@@ -596,10 +596,17 @@ async def test_unmarked_reservation_closes_without_broker_and_kill_reports_marke
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("position_limit", "new_symbols_evaluated"), [(1, False), (2, True)]
+    ("position_limit", "mark", "global_killed", "new_symbols_evaluated"),
+    [
+        (1, "63", False, False),
+        (2, "63", False, True),
+        (2, "63.01", False, False),
+        (2, None, False, False),
+        (2, "63", True, False),
+    ],
 )
-async def test_runtime_position_limit_applies_to_entry_scan(
-    monkeypatch, position_limit, new_symbols_evaluated
+async def test_entry_gates_preserve_open_position_management(
+    monkeypatch, position_limit, mark, global_killed, new_symbols_evaluated
 ):
     monkeypatch.setattr(pilot, "EXPIRY", dt.datetime.now(dt.UTC) + dt.timedelta(days=1))
     journal = MemoryJournal(held_events("BTCUSDT"))
@@ -607,7 +614,14 @@ async def test_runtime_position_limit_applies_to_entry_scan(
     client.request.side_effect = [
         [],
         [],
-        [{"symbol": "BTCUSDT", "positionAmt": "1", "positionSide": "BOTH"}],
+        [
+            {
+                "symbol": "BTCUSDT",
+                "positionAmt": "1",
+                "positionSide": "BOTH",
+                "markPrice": mark,
+            }
+        ],
         {
             "symbols": [
                 {
@@ -620,6 +634,9 @@ async def test_runtime_position_limit_applies_to_entry_scan(
             ]
         },
     ]
+    monkeypatch.setattr(
+        pilot, "_global_entry_blocked", AsyncMock(return_value=global_killed)
+    )
     evaluated = []
 
     async def bars(client, symbol, decision):
@@ -639,6 +656,7 @@ async def test_runtime_position_limit_applies_to_entry_scan(
         SimpleNamespace(fingerprint="account", position_limit=position_limit),
         manage_only=False,
     )
+    assert "BTCUSDT" in evaluated
     assert (set(evaluated) != {"BTCUSDT"}) is new_symbols_evaluated
 
 

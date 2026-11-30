@@ -5,7 +5,6 @@ import os
 import re
 from collections.abc import Awaitable, Callable
 from datetime import date, datetime, timedelta
-from decimal import Decimal
 from typing import Any, Literal
 
 from app.services import kis_live_p2_adapter as broker
@@ -49,20 +48,6 @@ def _now() -> datetime:
     return datetime.now(KST)
 
 
-async def _usd_krw() -> Decimal | None:
-    """USD/KRW for the shared loss check; ``None`` marks it unknown.
-
-    Unknown FX fails closed inside ``pilot_safety`` whenever a USD-denominated
-    component exists, so a fetch error is safe to swallow here.
-    """
-    try:
-        from app.services.exchange_rate_service import get_usd_krw_rate
-
-        return Decimal(str(await get_usd_krw_rate()))
-    except Exception:  # noqa: BLE001 - unreadable FX fails closed downstream
-        return None
-
-
 def _alert(
     kind: str, summary: str, *, event_key: str, fields: dict[str, Any] | None = None
 ) -> None:
@@ -81,7 +66,7 @@ async def _exit_refusal(adapter: Any, symbol: str) -> str | None:
     The pilot journal proves it bought and still holds exactly one share;
     the loss sell may send only when a broker holding read confirms the
     account actually holds that share. The KIS adapter exposes no holdings
-    read today, so ``held_quantity`` absent, failing, or reporting less than
+    read today, so ``held_quantity`` absent, failing, or reporting a quantity other than
     the journal-proved share refuses the send.
     """
     held = getattr(adapter, "held_quantity", None)
@@ -91,8 +76,8 @@ async def _exit_refusal(adapter: Any, symbol: str) -> str | None:
         quantity = await held(symbol)
     except Exception:  # noqa: BLE001 - unreadable evidence refuses the exit
         return "broker_holdings_unreadable"
-    if quantity is None or quantity < 1:
-        return "journal_quantity_not_held"
+    if quantity != 1:
+        return "journal_quantity_not_separable"
     return None
 
 
@@ -240,6 +225,7 @@ async def run_once(
     adapter = toss_broker if broker_name == "toss" else broker
     account_ref = adapter.configured_account_reference()
     expected_session = "nxt_premarket" if session == "nxt_pre" else "nxt_after"
+    run_global_blocked = await journal.global_kill_blocked(marks={}, usd_krw=None)
     while True:
         # hk 7436: collectors sharing the KIS app key pace themselves while
         # this flag is fresh (TTL refreshed each iteration). KIS-only —
@@ -317,15 +303,7 @@ async def run_once(
             entry_id = claim.signal_id
             entry_price = fill.payload["fill_price"]
         now = clock().astimezone(KST)
-        # hk 7441: the shared global-loss kill refuses new entries once per
-        # run. The pilot's own open lots are empty whenever a buy is possible
-        # (single-position invariant), so no own marks are needed here; an
-        # unreadable USD/KRW quote stays unknown and fails closed inside the
-        # shared check. Exits (side == "sell") are never refused by it.
-        usd_krw = await _usd_krw() if side == "buy" else None
-        global_blocked = side == "buy" and await journal.global_kill_blocked(
-            marks={}, usd_krw=usd_krw
-        )
+        global_blocked = side == "buy" and run_global_blocked
         if (
             snapshot.killed
             or snapshot.daily_loss_limit_reached
@@ -389,7 +367,6 @@ async def run_once(
             entry_id: str | None = entry_id,
             entry_price: int | None = entry_price,
             route: dict[str, Any] = route,
-            usd_krw: Decimal | None = usd_krw,
         ) -> None:
             nonlocal claimed
             if await adapter.active_session(clock()) != expected_session:
@@ -420,7 +397,6 @@ async def run_once(
                 }
                 | route,
                 marks={},
-                usd_krw=usd_krw,
             )
             claimed = True
             after_claim = clock()

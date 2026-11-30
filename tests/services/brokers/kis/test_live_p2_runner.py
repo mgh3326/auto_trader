@@ -79,6 +79,9 @@ async def test_dry_run_does_not_read_the_database_or_broker():
 async def test_confirmed_round_trip_journals_only_broker_evidenced_fills(monkeypatch):
     monkeypatch.setenv(GATE, "true")
     monkeypatch.setattr(runner.broker, "configured_account_reference", lambda: "a" * 64)
+    monkeypatch.setattr(
+        runner.broker, "held_quantity", AsyncMock(return_value=1), raising=False
+    )
     journal = PilotJournal(session_factory=FakeDatabase().session)
     monkeypatch.setattr(
         runner.broker, "active_session", AsyncMock(return_value="nxt_premarket")

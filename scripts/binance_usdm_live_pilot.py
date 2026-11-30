@@ -29,7 +29,7 @@ from app.services.brokers.binance.trend.strategy import (
     realized_vol_annual,
     required_close_times,
 )
-from app.services.brokers.binance.usdm_live_pilot.config import PilotSettings
+from app.services.brokers.binance.usdm_live_pilot.config import FILL_HALT, PilotSettings
 from app.services.brokers.binance.usdm_live_pilot.journal import Journal, open_journal
 from app.services.brokers.binance.usdm_live_pilot.readiness import (
     LEVERAGE,
@@ -40,10 +40,11 @@ from app.services.brokers.binance.usdm_live_pilot.readiness import (
     ReadinessError,
 )
 from app.services.brokers.binance.usdm_live_pilot.receipts import Receipts, claim_digest
+from app.services.pilot_safety.alerts import alert
+from app.services.pilot_safety.check import check_global_kill
 
 ENTRY_CAP = Decimal("60")
 BUFFER = Decimal("1.02")
-FILL_HALT = Decimal("63")
 DAILY_LOSS = Decimal("50")
 PRICE_BOUND = Decimal("0.002")
 MAX_POSITIONS = 4
@@ -406,6 +407,13 @@ async def settle(client: ReadinessClient, journal: Journal, claim: dict) -> bool
         return False
     event_key = f"outcome:{claim['key']}"
     if await journal.append(event_key, "outcome", outcome):
+        if decimal(outcome["qty"]) > 0:
+            alert(
+                "fill",
+                "P4 fill committed",
+                event_key=event_key,
+                fields={"symbol": claim["symbol"]},
+            )
         return True
     return (await journal.events()).get(event_key) == outcome
 
@@ -650,6 +658,20 @@ def holdings(events: dict[str, dict]) -> dict[str, tuple[Decimal, dict, dict]]:
     return positions
 
 
+async def _global_entry_blocked(journal: Journal) -> bool:
+    connection = getattr(journal, "connection", None)
+    if connection is None:
+        return False
+    try:
+        check = await check_global_kill(
+            connection, pilot="p4", marks={}, usd_krw=None, alert=alert
+        )
+    except Exception:
+        await connection.rollback()
+        return True
+    return check.blocked
+
+
 async def run_pilot_once(
     client: ReadinessClient,
     journal: Journal,
@@ -659,6 +681,7 @@ async def run_pilot_once(
     receipts: Receipts | None = None,
 ) -> None:
     fingerprint = settings.fingerprint
+    global_blocked = await _global_entry_blocked(journal)
     prior_events = await journal.events()
     for key, claim in prior_events.items():
         if key.startswith("claim:") and f"outcome:{claim['key']}" not in prior_events:
@@ -667,6 +690,7 @@ async def run_pilot_once(
     state = status(events)
     positions = holdings(events)
     if state["uncertain"]:
+        alert("unresolved_leg", "P4 leg unresolved", event_key=str(state["uncertain"]))
         raise ReadinessError("unresolved_claims")
     orders: set[str] = set()
     for path in ("v1/openOrders", "v1/openAlgoOrders"):
@@ -683,6 +707,8 @@ async def run_pilot_once(
     if not isinstance(wire_positions, list):
         raise ReadinessError("positions_invalid")
     observed = {}
+    open_value = Decimal(0)
+    open_value_unknown = False
     seen_symbols: set[str] = set()
     for row in wire_positions:
         symbol = row["symbol"]
@@ -692,7 +718,21 @@ async def run_pilot_once(
         seen_symbols.add(symbol)
         if qty:
             observed[symbol] = qty
+            try:
+                mark = decimal(row["markPrice"])
+            except (KeyError, InvalidOperation, ReadinessError):
+                open_value_unknown = True
+            else:
+                if mark <= 0:
+                    open_value_unknown = True
+                else:
+                    open_value += abs(qty) * mark
     if observed != {symbol: position[0] for symbol, position in positions.items()}:
+        alert(
+            "exit_refused",
+            "P4 broker exposure differs from journal",
+            event_key="p4:exposure",
+        )
         raise ReadinessError("broker_exposure_mismatch")
 
     info = await read(client, "v1/exchangeInfo", signed=False)
@@ -835,10 +875,13 @@ async def run_pilot_once(
 
     if (
         manage_only
+        or global_blocked
         or bool(orders)
         or bool(incomplete)
         or state["killed"]
         or recovered_overrun
+        or open_value_unknown
+        or open_value > FILL_HALT
         or len(positions) >= getattr(settings, "position_limit", 1)
         or now >= EXPIRY
     ):
@@ -867,6 +910,8 @@ async def run_pilot_once(
             filters["MIN_NOTIONAL"]["notional"]
         ) <= qty * limit_price <= min(account.available_usdt, ENTRY_CAP):
             continue
+        if await _global_entry_blocked(journal):
+            return
         if await send(
             client,
             journal,
@@ -917,7 +962,8 @@ async def execute(
         try:
             async with open_journal(url, settings.fingerprint) as journal:
                 if command == "kill":
-                    await journal.append("kill", "kill", {"killed": True})
+                    if await journal.append("kill", "kill", {"killed": True}):
+                        alert("kill", "P4 pilot killed", event_key="p4:kill")
                 if command not in {"status", "kill"}:
                     await import_and_report_receipts(journal, receipts)
                 if command not in {"status", "kill"}:

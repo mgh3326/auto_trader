@@ -212,6 +212,7 @@ staleness 비교가 영원히 거짓이라 복구 스캔에서 보이지 않는�
    창 종료 전 취소한다. 송신 전 append-only claim을 커밋하며 결과 불명 주문은 재송신하지 않는다.
    매도 청산은 진입 가격 상한보다 높은 지정가도 허용하되 기존 손실매도 가드를 그대로 통과한다.
    기존 live 원장 writer·KIS live 호스트는 바뀌지 않는다.
+   hk 7441의 운영자 결정(`decision/2026-11-30/at-unattended-pilots` 항목 2)에 따라 P2·P4·P5·P6 러너는 자기 저널이 매수 및 미청산을 입증하고 기존 보유분과 구분이 증명된 수량에 한해 손실 매도를 허용한다. 그 외 모든 손실매도 가드를 적용한다.
 5. **레저 쓰기는 서비스 레이어 경유만**: `alpaca_paper_order_ledger`,
    `binance_demo_order_ledger`, `kis_live_order_ledger`, `live_order_ledger`,
    `toss_live_order_ledger` 등 주문 레저에 직접 SQL INSERT/UPDATE/DELETE 금지.

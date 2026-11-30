@@ -1,9 +1,12 @@
 """Process environment settings for the manual USD-M pilot."""
 
+from decimal import Decimal
 from pathlib import Path
 
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+FILL_HALT = Decimal("63")
 
 
 class PilotSettings(BaseSettings):
