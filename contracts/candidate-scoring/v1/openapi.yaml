@@ -697,7 +697,8 @@ components:
           anyOf:
           - type: string
             enum:
-            - no_plan_at_cutoff
+            - no_plan_proven_at_cutoff
+            - plan_product_unsupported
             - source_unavailable
           - type: 'null'
           title: Level Plan Reason

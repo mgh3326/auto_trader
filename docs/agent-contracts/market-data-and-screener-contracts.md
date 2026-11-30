@@ -2163,11 +2163,15 @@ DB 읽기 오류는 세부 내용 없이 503으로 반환한다.
 - `/runs/{run_id}`는 회차 메타데이터와 `boards.buy`, `boards.sell`의 저장 행
   전부를 보드의 원래 순서로 낸다. `/runs/{run_id}/symbols/{symbol}`은 저장된
   표기와 정확히 일치하는 종목 행만 보드별로 낸다. 회차나 종목이 없으면 404다.
-- 종목 상세는 같은 종목·플랜 시장의 hk 7464 저장 계획 중 관측, 저장, 배치 컷오프와
-  데이터 컷오프가 회차 컷오프 이하인 최신 행을 싣는다. 관측 시각, 플랜 버전
-  내림차순으로 고른다. NXT 회차는 `kr_nxt` 플랜을 조회한다. 계획을 찾지 못하면
-  `level_plan=null`, `level_plan_reason=no_plan_at_cutoff`을 내고 플랜 테이블이
-  없으면 사유는 `source_unavailable`이다. 역사적 계획의 `valid_until`을 보존한다.
+- 종목 상세는 같은 종목·상품의 hk 7464 저장 계획 중 관측, 커밋, 배치 컷오프와
+  데이터 컷오프가 회차 컷오프 이하인 최신 행을 관측 시각, 플랜 버전 내림차순으로
+  고른다. 커밋 시각은 PostgreSQL의 `pg_xact_commit_timestamp(level_plans.xmin)`
+  으로 확인한다. 추적이 꺼져 있거나 시각이 보존되지 않은 행은 컷오프까지 저장된
+  것으로 인정하지 않는다. 증명된 계획이 없으면
+  `level_plan=null`, `level_plan_reason=no_plan_proven_at_cutoff`이다.
+  플랜 테이블이 없으면 `source_unavailable`이다. NXT 회차는 `kr_nxt`를 읽는다.
+  Binance USD-M 회차의 사유는 `plan_product_unsupported`다. hk 7464의
+  Binance 계획은 현물이다. 역사적 계획의 `valid_until`을 보존한다.
 - 가격·금액·수량·관측 값은 정확한 십진 문자열이다. 점수와 백분위는 십진수로
   정확히 표현할 수 있으면 십진 문자열로, 순환소수는 저장된 정확한 분수 문자열로
   낸다. 준비도는 저장된 수치의 문자열 표현이다. 미상 점수·준비도·대기 뉴스·요인은

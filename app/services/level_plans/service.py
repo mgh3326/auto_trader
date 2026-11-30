@@ -116,7 +116,10 @@ _AS_OF = text(
         ON b.id = level_plans.batch_id AND b.market = level_plans.market
      WHERE level_plans.market = :market AND level_plans.symbol = :symbol
        AND b.cutoff_at <= :cutoff AND data_cutoff <= :cutoff
-       AND b.observed_at <= :cutoff AND level_plans.created_at <= :cutoff
+       AND b.observed_at <= :cutoff
+       AND CASE WHEN current_setting('track_commit_timestamp') = 'on'
+                THEN pg_xact_commit_timestamp(level_plans.xmin) <= :cutoff
+                ELSE false END
      ORDER BY b.observed_at DESC, plan_version DESC
      LIMIT 1
     """

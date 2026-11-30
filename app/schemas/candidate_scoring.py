@@ -103,4 +103,9 @@ class StoredLevelPlan(LevelPlanRow):
 class SymbolDetail(RunDetail):
     symbol: str
     level_plan: StoredLevelPlan | None
-    level_plan_reason: Literal["no_plan_at_cutoff", "source_unavailable"] | None
+    level_plan_reason: (
+        Literal[
+            "no_plan_proven_at_cutoff", "plan_product_unsupported", "source_unavailable"
+        ]
+        | None
+    )

@@ -10,6 +10,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
 from sqlalchemy import text
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_db
@@ -37,8 +38,8 @@ async def _snapshot(db: AsyncSession, response: Response) -> AsyncIterator[None]
     try:
         async with read_snapshot(db):
             yield
-    except RetroReadError as exc:
-        raise HTTPException(503, "Candidate scoring storage unavailable") from exc
+    except (RetroReadError, PoolTimeoutError):
+        raise HTTPException(503, "Candidate scoring storage unavailable") from None
 
 
 @router.get(PATH)
@@ -161,19 +162,22 @@ async def get_symbol_detail(
         if not (detail.boards.buy or detail.boards.sell):
             raise HTTPException(404, "Symbol not found in candidate scoring run")
         plan = None
-        reason = "source_unavailable"
-        available = await db.scalar(
+        if run["market"] == "binance":
+            # Scoring uses USD-M futures; hk 7464 stores Binance spot plans.
+            reason = "plan_product_unsupported"
+        elif await db.scalar(
             text("""
             SELECT to_regclass('public.level_plans') IS NOT NULL
                AND to_regclass('public.level_plan_batches') IS NOT NULL
         """)
-        )
-        if available:
+        ):
             plan_market = "kr_nxt" if run["venue"] == "NXT" else run["market"]
             plan = await read_as_of(
                 db, plan_market, symbol, datetime.fromisoformat(run["cutoff_at"])
             )
-            reason = "no_plan_at_cutoff" if plan is None else None
+            reason = "no_plan_proven_at_cutoff" if plan is None else None
+        else:
+            reason = "source_unavailable"
         return SymbolDetail(
             **detail.model_dump(),
             symbol=symbol,

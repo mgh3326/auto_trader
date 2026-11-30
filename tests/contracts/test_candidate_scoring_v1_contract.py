@@ -14,6 +14,7 @@ import yaml
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from referencing import Registry, Resource
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
 from app.core.config import settings
 from app.core.db import get_db
@@ -104,6 +105,9 @@ class StoredScoringDB:
         self.statements = []
         self.plan = PLAN
         self.available = True
+        self.plan_committed_at = CUTOFF
+        self.market = "kr"
+        self.checkout_error = None
 
     def in_transaction(self):
         return self.active
@@ -128,6 +132,8 @@ class StoredScoringDB:
         self.statements.append(sql)
         if sql.startswith("SET TRANSACTION"):
             assert sql == "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
+            if self.checkout_error is not None:
+                raise self.checkout_error
             return None
         assert sql.startswith("SELECT ")
         if sql.startswith("SELECT set_config"):
@@ -150,27 +156,36 @@ class StoredScoringDB:
             }
             rows = [summary, older][params["offset"] :][: params["limit"]]
             return SimpleNamespace(mappings=lambda: SimpleNamespace(all=lambda: rows))
+        symbol = "BTCUSDT" if self.market == "binance" else "123456"
         if "FROM public.level_plans" in sql:
-            assert params == {"market": "kr", "symbol": "123456", "cutoff": CUTOFF}
+            assert params == {"market": self.market, "symbol": symbol, "cutoff": CUTOFF}
             for column in (
                 "b.cutoff_at",
                 "data_cutoff",
                 "b.observed_at",
-                "level_plans.created_at",
             ):
                 assert f"{column} <= :cutoff" in sql
+            plan = {**self.plan, "symbol": symbol} if self.plan else None
+            if (
+                "pg_xact_commit_timestamp(level_plans.xmin) <= :cutoff" in sql
+                and self.plan_committed_at > params["cutoff"]
+            ):
+                plan = None
             return SimpleNamespace(
-                first=lambda: SimpleNamespace(**self.plan) if self.plan else None
+                first=lambda: SimpleNamespace(**plan) if plan else None
             )
         assert "FROM review.candidate_scoring_runs" in sql
         data = {
             **META,
+            "market": self.market,
+            "venue": "BINANCE" if self.market == "binance" else META["venue"],
             "payload": {
                 "policy_version": "synthetic-v1",
-                "buy": [ROW, {**ROW, "symbol": "654321"}],
+                "buy": [{**ROW, "symbol": symbol}, {**ROW, "symbol": "654321"}],
                 "sell": [
                     {
                         **ROW,
+                        "symbol": symbol,
                         "rank": None,
                         "buy_strength": None,
                         "pending_news": None,
@@ -300,6 +315,39 @@ async def test_missing_level_plan_preserves_unknown(scoring_http, available):
     body = response.json()
     assert body["level_plan"] is None
     assert body["level_plan_reason"] == (
-        "no_plan_at_cutoff" if available else "source_unavailable"
+        "no_plan_proven_at_cutoff" if available else "source_unavailable"
     )
     validate(ROUTES[-1][1], 200, body)
+
+
+@pytest.mark.asyncio
+async def test_plan_committed_after_cutoff_is_omitted(scoring_http):
+    client, db = scoring_http
+    db.plan_committed_at = CUTOFF + timedelta(seconds=1)
+    response = await client.get("/mount" + SYMBOL, headers=TOKEN)
+    assert response.status_code == 200
+    assert response.json()["level_plan"] is None
+    assert response.json()["level_plan_reason"] == "no_plan_proven_at_cutoff"
+
+
+@pytest.mark.asyncio
+async def test_binance_futures_symbol_does_not_attach_spot_plan(scoring_http):
+    client, db = scoring_http
+    db.market = "binance"
+    response = await client.get(f"/mount{RUN}/symbols/BTCUSDT", headers=TOKEN)
+    assert response.status_code == 200
+    assert response.json()["level_plan"] is None
+    assert response.json()["level_plan_reason"] == "plan_product_unsupported"
+    assert not any("FROM public.level_plans" in sql for sql in db.statements)
+    validate(ROUTES[-1][1], 200, response.json())
+
+
+@pytest.mark.asyncio
+async def test_pool_checkout_timeout_returns_sanitized_503(scoring_http):
+    client, db = scoring_http
+    db.checkout_error = PoolTimeoutError("synthetic internal pool details")
+    response = await client.get("/mount" + RUN, headers=TOKEN)
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Candidate scoring storage unavailable"}
+    assert not db.active
+    validate(ROUTES[1][1], 503, response.json())
