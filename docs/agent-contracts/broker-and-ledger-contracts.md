@@ -1704,7 +1704,8 @@ runner·저널·CLI는 위 KIS 절과 공유한다.
 ## KIS US 주간거래 라이브 파일럿 P6 (hk 7422)
 
 운영자 결정 `decision/2026-11-30/at-p6-us-daymarket`(파일럿 규칙은
-`decision/2026-11-29/at-live-pilots-approved`)은 수동 러너
+`decision/2026-11-29/at-live-pilots-approved`; 종목·가격 상한 확대는
+`decision/2026-11-30/at-p6-symbols-and-cap`)은 수동 러너
 `python -m scripts.kis_us_daymarket_pilot {readiness,run-once,status,kill}`만 허용한다.
 `run-once`는 기본 dry-run이며 송신에는 기본 off `KIS_US_DAYMARKET_PILOT_ENABLED`의 정확한
 `"true"`와 실행별 `--confirm`이 모두 필요하다. `readiness`(계좌 참조·USD 주문가능금액·세션 창·
@@ -1712,8 +1713,9 @@ runner·저널·CLI는 위 KIS 절과 공유한다.
 스케줄 연결은 없고 `deploy/dagu/at-kis-us-daymarket-pilot/`는 미등록 미리보기 사본이다.
 
 - **잠금 상수** (`app/services/kis_us_daymarket_pilot/limits.py`, CLI·env로 바꿀 수 없음):
-  NVDA·SPLG만, 주문당 1주 지정가, 주당 300 USD 이하, KST 일 10주문, 수수료 포함 일 실현손실
+  NVDA·SPLG·QQQ·SMH·AMD·AAPL·MSFT·TSLA·META·AVGO, 매수 주문당 1주 지정가, 주당 1,000 USD 이하(운영자 결정 `decision/2026-11-30/at-p6-symbols-and-cap`; 기존 300 USD에서 확대), KST 일 10주문, 수수료 포함 일 실현손실
   100 USD, 2026-12-31 종료. `assert_limits_locked`가 네트워크·DB 전에 독립 리터럴과 대조한다.
+  매도 청산은 매수 상한에 막히지 않으며 주문당 1주와 기존 손실매도 가드를 그대로 적용한다.
   매수 claim은 청산 슬롯이 남아 있고 두 다리 예약 비용을 더해도 손실 한도에 닿지 않을 때만
   허용한다. 비용은 다리당 0.25 %, 매도 규제 수수료 0.01 %(최소 0.02 USD), 1틱 0.01 USD를
   센트 단위 올림으로 예약하고 브로커가 보고한 수수료와 큰 값을 쓴다.
@@ -1732,6 +1734,9 @@ runner·저널·CLI는 위 KIS 절과 공유한다.
   요청 전에 거부한다. 호스트 allowlist는 바뀌지 않았다. 송신은 재시도 없이 한 번이다.
   `rt_cd="0"`과 주문번호가 있어야 accepted, 송신 경계가 미생성을 증명할 때만 rejected, 그 밖은
   unknown이다.
+- **심볼 정규화와 거래소**: DB 기준 점 구분 심볼을 유지하고 표기 변환은
+  `app/core/symbol.py`만 쓴다. 거래소는 기존 `get_us_exchange_by_symbol` 조회를 그대로 쓰며,
+  지원 거래소를 확인할 수 없는 종목은 거부한다.
 - **한 라운드**: 계좌에 그 종목 보유가 0일 때만(조회 실패는 거부) 최우선 매수호가로 1주
   지정가 매수하고, 체결되면 최우선 매도호가로 1주 지정가 매도한다. 그래서 손실매도 가드가
   읽는 계좌 평단이 파일럿 진입가와 같다. USD 주문가능금액은 정규화된 미국 증거금 행의
