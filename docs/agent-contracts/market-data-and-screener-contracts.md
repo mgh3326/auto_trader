@@ -2171,6 +2171,20 @@ Binance 매수 후보는 계좌 스냅샷과 별개로 75일 가격 조회 범�
 `X-Candidate-Scoring-Read-Token` 전용 헤더가 필요하다. 스코어러는 주문이나
 워치리스트를 변경하지 않는다. Dagu 파일은 수동 실행용 복사본이다.
 
+**Binance USD-M 일봉 입력과 보드 사유 (hk 7584).** 이전에는 `crypto_candles_1d`에
+`venue=binance`·`product=usdm_futures` 행을 쓰는 경로가 없어 Binance 매수·매도 보드가
+항상 비었다. `scripts/collect_binance_usdm_daily.py`(수동, 기본 드라이런, `--commit`만
+쓴다, 스케줄 없음)가 Futures Demo 공개 데이터 호스트(`demo-fapi.binance.com`의
+`/fapi/v1/exchangeInfo`·`/fapi/v1/ticker/24hr`·`/fapi/v1/klines`, 서명 없음)에서
+USDT 무기한 계약의 마감된 일봉만 읽어 기존 일봉 리포지토리로 `source=binance_usdm_demo_klines`
+행을 쓴다. 완료되지 않은 봉은 버린다. 실패한 심볼은 예외 클래스와 함께 보고하고 조용히
+버리지 않는다. 데모 호스트의 시계열이 운영 USD-M과 같다는 점은 검증하지 않았다.
+`crypto_instruments` 행이 없으면 `binance/usdm_futures/<심볼>`을 만든다. 같은 봉을 다시 쓰면
+0행이다. 보드 응답 `board_states`는 보드마다 `state`와 `reason`을 낸다. 행이 없는 빈 보드는 `state=empty`와 사유다(`no_stored_usdm_daily_bars`·`no_sell_candidates`·`no_candidate_source_rows`·`no_ranked_candidates`). 순위가 없는 행만 있는 보드도 `ranked`가 아니다. 보유 증거가 없으면 `unavailable`이다(`holdings_snapshot_unavailable`). 행마다 `exclusion_details`가 적용된 모든 제외를 `{reason, detail}`로 나열한다.
+Upbit 시장 경보 제외의 `detail`은 관측 상태(`upbit:warning`·`upbit:caution:…`)이고, 자산
+분류 제외(스테이블코인·레버리지 ETF)는 `detail=asset_classification`이다.
+`exclusion_reason`은 이전 값을 유지한다.
+
 #### 후보 순위 HTTP v1 읽기 계약 (hk 7567)
 
 `contracts/candidate-scoring/v1/openapi.yaml`과 합성 예제가 서버 간 응답 계약이다.

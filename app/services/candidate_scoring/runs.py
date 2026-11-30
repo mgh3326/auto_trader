@@ -76,6 +76,23 @@ HOLDINGS_BOARDS = frozenset({"sell", "cash_raising", "futures_close"})
 _SCORE_KEYS = ("buy_strength", "reduce_basis", "funding_priority", "short_strength")
 
 
+def _exclusion_details(row: CandidateResult) -> list[dict[str, str]]:
+    """Every exclusion that applies to one row, each with its own reason.
+
+    ``exclusion_reason`` keeps the first applicable reason for existing
+    readers. A market-risk row carries the Upbit state it was excluded for
+    (for example ``upbit:warning``); an asset exclusion is listed as well.
+    """
+    details: list[dict[str, str]] = []
+    if row.exclusion is not None:
+        details.append({"reason": "market_risk", "detail": row.exclusion.source})
+    if row.asset_exclusion is not None:
+        details.append(
+            {"reason": row.asset_exclusion, "detail": "asset_classification"}
+        )
+    return details
+
+
 def _candidate(row: CandidateResult, board: Board) -> dict[str, Any]:
     field = SCORE_FIELDS[board]
     return {
@@ -92,6 +109,7 @@ def _candidate(row: CandidateResult, board: Board) -> dict[str, Any]:
         "exclusion_reason": "market_risk"
         if row.exclusion is not None
         else row.asset_exclusion,
+        "exclusion_details": _exclusion_details(row),
         "market_risk": _observation(row.market_risk),
         "market_risk_state": (
             "excluded"
@@ -144,13 +162,28 @@ _UNAVAILABLE_SOURCES = frozenset(
 )
 
 
-def _state(rows: list[dict[str, Any]], hold: str | None) -> dict[str, Any]:
+def _empty_reason(board: Board, market: Market) -> str:
+    """Why a board has no candidate rows at all. Never reads as "no signal"."""
+    if board == "buy":
+        return (
+            "no_stored_usdm_daily_bars"
+            if market == "binance"
+            else "no_candidate_source_rows"
+        )
+    return f"no_{board}_candidates"
+
+
+def _state(
+    rows: list[dict[str, Any]], hold: str | None, empty_reason: str | None = None
+) -> dict[str, Any]:
     if not rows:
         if hold in _UNAVAILABLE_SOURCES:
             return {"state": "unavailable", "reason": hold}
-        return {"state": "empty", "reason": None}
+        return {"state": "empty", "reason": empty_reason}
     if hold is not None:
         return {"state": "held", "reason": hold}
+    if all(row["rank"] is None for row in rows):
+        return {"state": "empty", "reason": "no_ranked_candidates"}
     return {"state": "ranked", "reason": None}
 
 
@@ -249,7 +282,9 @@ def build_payload(
         if not applies[board]:
             states[board] = {"state": "not_applicable", "reason": None}
         else:
-            states[board] = _state(boards[board], holds[board])
+            states[board] = _state(
+                boards[board], holds[board], _empty_reason(board, market)
+            )
     if applies["cash_raising"]:
         states["cash_raising"]["ranked_buy_candidates"] = ranked_buys
     return {

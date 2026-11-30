@@ -258,6 +258,15 @@ ALLOWED_LEGACY_FILES: frozenset[str] = frozenset(
         "app/services/candidate_scoring/non_price.py",
         "app/services/candidate_scoring/policy.py",
         "app/services/candidate_scoring/runs.py",
+        # hk 7584 — the Binance USD-M daily store only names the venue label and
+        # writes through the daily-candle repository. Its HTTP fetch and parse
+        # live in app/services/brokers/binance/usdm_daily_klines.py (unsigned
+        # GETs on the Futures Demo data host only).
+        "app/services/candidate_scoring/usdm_daily.py",
+        # hk 7590 — arm comparison and arm rules name the venue label "binance" in
+        # their closed venue tables only. They have no HTTP or WS client.
+        "app/services/candidate_scoring/arm_comparison.py",
+        "app/services/candidate_scoring/arm_rules.py",
     }
 )
 
