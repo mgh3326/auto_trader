@@ -8,6 +8,7 @@ outcome is unknown stays pending forever and blocks new claims: it is never
 re-sent. Rows are never updated or deleted (database triggers refuse it).
 """
 
+import inspect
 import json
 from collections import defaultdict
 from collections.abc import AsyncIterator, Callable
@@ -112,6 +113,49 @@ def group_order_events(events: tuple[PilotEvent, ...]) -> dict[str, list[PilotEv
         if event.kind not in _NON_ORDER:
             groups[event.signal_id].append(event)
     return dict(groups)
+
+
+async def _global_kill_check(
+    session: Any,
+    *,
+    marks: dict[tuple[str, str], Decimal | None],
+    usd_krw: Decimal | None,
+) -> bool:
+    """Shared hk 7441 global-loss gate for new entries; fail closed.
+
+    ``session`` is the database session behind the locked journal tx (``None``
+    for the in-memory storage used in tests — that storage has no shared
+    tables, so it is treated as not deployed and tests stub this seam
+    directly). Any unreadable mark, FX quote, or check failure means
+    unknown, and unknown blocks. The layer is imported lazily so the
+    journal still works while it is not deployed.
+    """
+    if session is None:
+        return False
+    try:
+        from app.services.pilot_safety import alerts as _alerts
+        from app.services.pilot_safety import check as _safety_check
+    except ImportError:
+        return False
+    try:
+        result = _safety_check.check_global_kill(
+            session, pilot="p6", marks=marks, usd_krw=usd_krw, alert=_alerts.alert
+        )
+        if inspect.isawaitable(result):
+            result = await result
+    except Exception:
+        return True
+    return bool(getattr(result, "blocked", result))
+
+
+def _open_position_value_cap() -> Decimal:
+    """P6 open-position value cap (one share at the locked USD price cap)."""
+    try:
+        from app.services.pilot_safety.caps import OPEN_POSITION_VALUE_CAPS
+
+        return OPEN_POSITION_VALUE_CAPS["p6"][1]
+    except ImportError:
+        return Decimal("300")
 
 
 def _fee(payload: dict[str, Any]) -> Decimal | None:
@@ -223,6 +267,13 @@ def check_claim(
     side = payload.get("side")
     position = snapshot.open_position
     if side == "buy":
+        # hk 7441: the journal-proved unsold position value may never meet
+        # the shared open-position cap before a new entry is admitted.
+        if (
+            position is not None
+            and position.entry_price * QUANTITY >= _open_position_value_cap()
+        ):
+            raise PilotJournalBlocked("open position value cap reached")
         if position is not None:
             raise PilotJournalBlocked("pilot already has an open position")
         if snapshot.orders_today >= DAILY_ORDER_LIMIT - 1:
@@ -358,11 +409,42 @@ class PilotJournal:
         async with self._storage.locked() as tx:
             return build_snapshot(now, await tx.read())
 
+    async def global_kill_blocked(
+        self,
+        *,
+        marks: dict[tuple[str, str], Decimal | None],
+        usd_krw: Decimal | None,
+    ) -> bool:
+        """Once-per-run read of the shared hk 7441 global-loss gate.
+
+        The check runs under the journal's advisory lock so it sees the same
+        durable state a claim admission would. ``True`` refuses new entries
+        only; exit and recovery paths must keep running.
+        """
+        async with self._storage.locked() as tx:
+            return await _global_kill_check(
+                getattr(tx, "_db", None), marks=marks, usd_krw=usd_krw
+            )
+
     async def claim(
-        self, signal_id: str, now: datetime, payload: dict[str, Any]
+        self,
+        signal_id: str,
+        now: datetime,
+        payload: dict[str, Any],
+        *,
+        marks: dict[tuple[str, str], Decimal | None] | None = None,
+        usd_krw: Decimal | None = None,
     ) -> None:
         async with self._storage.locked() as tx:
             check_claim(build_snapshot(now, await tx.read()), signal_id, now, payload)
+            # hk 7441: the shared global-loss kill is re-checked under the
+            # same advisory lock so a kill committed between the runner's
+            # read and this admission still refuses a new entry. Exits and
+            # recovery claims are admitted regardless.
+            if payload.get("side") == "buy" and await _global_kill_check(
+                getattr(tx, "_db", None), marks=marks or {}, usd_krw=usd_krw
+            ):
+                raise PilotJournalBlocked("global loss kill blocks new entries")
             await tx.write(PilotEvent(signal_id, "claim", _stamp(now), payload))
 
     async def append(

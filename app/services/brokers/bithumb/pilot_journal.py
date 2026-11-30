@@ -18,6 +18,11 @@ class PilotJournal:
     def __init__(self, connection: AsyncConnection) -> None:
         self._connection = connection
 
+    @property
+    def session(self) -> AsyncConnection:
+        """The locked writer connection, for same-transaction safety checks."""
+        return self._connection
+
     async def append(
         self, kind: str, claim: str | None, details: dict[str, Any]
     ) -> None:

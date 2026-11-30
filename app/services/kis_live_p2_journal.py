@@ -1,5 +1,6 @@
 """Durable event history and atomic send admission for the KIS NXT pilot."""
 
+import inspect
 import json
 from collections import defaultdict
 from collections.abc import AsyncIterator, Callable
@@ -80,6 +81,47 @@ def group_order_events(events: tuple[PilotEvent, ...]) -> dict[str, list[PilotEv
     return dict(groups)
 
 
+async def _global_kill_check(
+    db: Any,
+    *,
+    marks: dict[tuple[str, str], Decimal | None],
+    usd_krw: Decimal | None,
+) -> bool:
+    """Shared hk 7441 global-loss gate for new entries; fail closed.
+
+    ``marks`` carries this pilot's own open-lot marks keyed ``("p2", symbol)``;
+    the shared check resolves other pilots' marks itself. Any unreadable
+    mark, FX quote (``usd_krw=None`` while a USD component exists), or check
+    failure means unknown, and unknown blocks. The layer is imported lazily
+    so the journal still works while it is not deployed; once it exists its
+    result is authoritative. Tests stub this seam directly.
+    """
+    try:
+        from app.services.pilot_safety import alerts as _alerts
+        from app.services.pilot_safety import check as _safety_check
+    except ImportError:
+        return False
+    try:
+        result = _safety_check.check_global_kill(
+            db, pilot="p2", marks=marks, usd_krw=usd_krw, alert=_alerts.alert
+        )
+        if inspect.isawaitable(result):
+            result = await result
+    except Exception:
+        return True
+    return bool(getattr(result, "blocked", result))
+
+
+def _open_position_value_cap() -> Decimal:
+    """P2 open-position value cap (one share at the locked price cap)."""
+    try:
+        from app.services.pilot_safety.caps import OPEN_POSITION_VALUE_CAPS
+
+        return OPEN_POSITION_VALUE_CAPS["p2"][1]
+    except ImportError:
+        return Decimal("300000")
+
+
 def _reported_cost(payload: dict[str, Any], key: str) -> Decimal | None:
     value = payload.get(key)
     if value is None:
@@ -153,6 +195,7 @@ def _check_position_admission(snapshot: PilotSnapshot, payload: dict[str, Any]) 
                 order["symbol"],
                 fill.payload["fill_price"],
                 claim_broker(order),
+                order.get("quantity", 1),
             )
         else:
             exited.add(order["entry_signal_id"])
@@ -174,6 +217,13 @@ def _check_position_admission(snapshot: PilotSnapshot, payload: dict[str, Any]) 
     if side == "buy":
         if open_entries:
             raise PilotJournalBlocked("pilot already has an open position")
+        # hk 7441: the journal-proved unsold position value may never meet
+        # the shared open-position cap before a new entry is admitted.
+        open_value = sum(
+            Decimal(entries[key][1]) * entries[key][3] for key in open_entries
+        )
+        if open_value >= _open_position_value_cap():
+            raise PilotJournalBlocked("open position value cap reached")
         if snapshot.orders_today >= DAILY_ORDER_LIMIT - 1:
             raise PilotJournalBlocked("daily order limit requires an exit slot")
         if payload.get("entry_signal_id") is not None:
@@ -183,7 +233,7 @@ def _check_position_admission(snapshot: PilotSnapshot, payload: dict[str, Any]) 
         if (
             not isinstance(entry, str)
             or entry not in open_entries
-            or entries[entry]
+            or entries[entry][:3]
             != (
                 payload.get("symbol"),
                 payload.get("entry_price"),
@@ -191,6 +241,13 @@ def _check_position_admission(snapshot: PilotSnapshot, payload: dict[str, Any]) 
             )
         ):
             raise PilotJournalBlocked("sell must match the open filled pilot entry")
+        # hk 7441: a sell may only move the quantity this journal proves the
+        # pilot bought and still holds (one share for the locked P2 plan).
+        quantity = payload.get("quantity", 1)
+        if type(quantity) is not int or not 0 < quantity <= entries[entry][3]:
+            raise PilotJournalBlocked(
+                "sell exceeds the journal-proved open quantity"
+            )
     else:
         raise ValueError("pilot claim requires buy or sell side")
 
@@ -256,8 +313,29 @@ class PilotJournal:
         async with self._transaction() as db:
             return _snapshot(now, await self._read(db))
 
+    async def global_kill_blocked(
+        self,
+        *,
+        marks: dict[tuple[str, str], Decimal | None],
+        usd_krw: Decimal | None,
+    ) -> bool:
+        """Once-per-run read of the shared hk 7441 global-loss gate.
+
+        The check runs under the journal's advisory lock so it sees the same
+        durable state a claim admission would. ``True`` refuses new entries
+        only; exit and recovery paths must keep running.
+        """
+        async with self._transaction() as db:
+            return await _global_kill_check(db, marks=marks, usd_krw=usd_krw)
+
     async def claim(
-        self, signal_id: str, now: datetime, payload: dict[str, Any]
+        self,
+        signal_id: str,
+        now: datetime,
+        payload: dict[str, Any],
+        *,
+        marks: dict[tuple[str, str], Decimal | None] | None = None,
+        usd_krw: Decimal | None = None,
     ) -> None:
         _stamp(now)
         if not signal_id.strip():
@@ -277,6 +355,14 @@ class PilotJournal:
                 raise PilotJournalBlocked("daily order limit reached")
             if snapshot.daily_loss_limit_reached:
                 raise PilotJournalBlocked("daily loss limit reached")
+            # hk 7441: the shared global-loss kill is re-checked under the
+            # same advisory lock so a kill committed between the runner's
+            # read and this admission still refuses a new entry. Exits and
+            # recovery claims are admitted regardless.
+            if payload.get("side") == "buy" and await _global_kill_check(
+                db, marks=marks or {}, usd_krw=usd_krw
+            ):
+                raise PilotJournalBlocked("global loss kill blocks new entries")
             account_ref = payload.get("account_ref")
             if not isinstance(account_ref, str) or len(account_ref) != 64:
                 raise ValueError("P2 requires a durable account reference")

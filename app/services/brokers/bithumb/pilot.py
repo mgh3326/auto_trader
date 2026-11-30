@@ -1,6 +1,7 @@
 """Manual Bithumb pilot lifecycle and conservative KST loss accounting."""
 
 import asyncio
+import inspect
 import json
 import time
 from collections.abc import Mapping
@@ -97,6 +98,92 @@ def _definitive_submit_rejection(exc: Exception, claim: str, side: str) -> str |
     if status == 401 and code == "out_of_scope":
         return code
     return None
+
+
+def _pilot_safety():
+    """Lazily resolve the shared hk 7441 safety layer; None when absent."""
+    try:
+        from app.services.pilot_safety import alerts, caps, check, marks
+    except ImportError:
+        return None
+    return alerts, caps, check, marks
+
+
+def _alert(
+    kind: str, summary: str, *, event_key: str, fields: dict | None = None
+) -> None:
+    """Fail-open wrapper around pilot_safety.alerts.alert."""
+    safety = _pilot_safety()
+    if safety is None:
+        return
+    alerts, _, _, _ = safety
+    try:
+        alerts.alert(kind, summary, event_key=event_key, fields=fields)
+    except Exception:
+        pass
+
+
+async def _usd_krw() -> Decimal | None:
+    """USD/KRW for the global loss combination; None → unknown → fail closed."""
+    try:
+        from app.services.exchange_rate_service import get_usd_krw_rate
+
+        return Decimal(str(await get_usd_krw_rate()))
+    except Exception:
+        return None
+
+
+def _unsold_positions(events: list[Mapping[str, Any]]) -> dict[str, dict[str, Decimal]]:
+    """Journal-proved unsold quantity and residual value per market.
+
+    A sell may only cover quantity this journal proves the pilot bought and
+    still holds. Any unreadable claim/terminal pair makes the whole book
+    unknown, which callers must treat as fail closed.
+    """
+    claims: dict[str, Mapping[str, Any]] = {}
+    terminal: dict[str, Mapping[str, Any]] = {}
+    for row in events:
+        if row["kind"] == "claim":
+            claims[row["claim"]] = row["details"]
+        elif row["kind"] == "terminal":
+            terminal[row["claim"]] = row["details"]
+    positions: dict[str, dict[str, Decimal]] = {}
+    for claim_id, details in claims.items():
+        market = details.get("market")
+        side = details.get("side")
+        if not isinstance(market, str) or side not in {"bid", "ask"}:
+            raise PilotRejected("journal_position_unverified")
+        outcome = terminal.get(claim_id, {})
+        quantity = decimal_amount(outcome.get("executed_quantity", "0"))
+        funds = decimal_amount(outcome.get("executed_funds", "0"))
+        slot = positions.setdefault(
+            market,
+            {"qty": Decimal(0), "cost": Decimal(0), "bought": Decimal(0)},
+        )
+        if side == "bid":
+            slot["qty"] += quantity
+            slot["cost"] += funds
+            slot["bought"] += quantity
+        else:
+            slot["qty"] -= quantity
+            if slot["bought"]:
+                average = slot["cost"] / slot["bought"]
+                slot["cost"] = max(Decimal(0), slot["cost"] - average * quantity)
+                slot["bought"] = max(Decimal(0), slot["bought"] - quantity)
+        if slot["qty"] < 0:
+            raise PilotRejected("journal_position_unverified")
+    return positions
+
+
+def _open_position_cap() -> Decimal:
+    safety = _pilot_safety()
+    if safety is None:
+        return Decimal("10000")
+    _, caps, _, _ = safety
+    currency, cap = caps.OPEN_POSITION_VALUE_CAPS["p5"]
+    if currency != "KRW":
+        raise PilotRejected("open_position_cap_unverified")
+    return cap
 
 
 def _realized_loss_by_day(
@@ -216,6 +303,19 @@ class Pilot:
                 "loss_by_kst_day": {day: str(loss) for day, loss in losses.items()},
             },
         )
+        if quantity:
+            _alert(
+                "fill",
+                f"bithumb pilot {details['market']} {details['side']} "
+                f"terminal {state} qty {quantity}",
+                event_key=f"p5-fill:{claim}",
+                fields={
+                    "market": details["market"],
+                    "side": details["side"],
+                    "state": state,
+                    "quantity": str(quantity),
+                },
+            )
         return True
 
     async def _poll(
@@ -323,6 +423,10 @@ class Pilot:
             raise PilotRejected("pilot_killed")
         if _pending(events):
             raise PilotRejected("unresolved_claim")
+        # hk 7441 once-per-run global loss check. Runs for every intent so a
+        # kill transition is persisted/alerted; only new entries are refused.
+        if await self._global_kill_blocked(events) and intent.side == "bid":
+            raise PilotRejected("global_loss_kill")
         today = [
             row
             for row in events
@@ -356,6 +460,39 @@ class Pilot:
                     while not observations.empty():
                         buffered.append(observations.get_nowait())
                     await self.journal.append("myOrder", claim, {"events": buffered})
+
+    async def _global_kill_blocked(self, events: list[Mapping[str, Any]]) -> bool:
+        """hk 7441 global-loss kill check; fail closed when indeterminate."""
+        safety = _pilot_safety()
+        if safety is None:
+            return False
+        alerts, _, check, marks_helpers = safety
+        try:
+            positions = _unsold_positions(events)
+            marks_map = {}
+            for market, slot in positions.items():
+                if slot["qty"] > 0:
+                    try:
+                        marks_map[("p5", market)] = await marks_helpers.bithumb_mark(
+                            market
+                        )
+                    except Exception:
+                        marks_map[("p5", market)] = None
+        except PilotRejected:
+            marks_map = {}
+        try:
+            result = check.check_global_kill(
+                getattr(self.journal, "session", None),
+                pilot="p5",
+                marks=marks_map,
+                usd_krw=await _usd_krw(),
+                alert=alerts.alert,
+            )
+            if inspect.isawaitable(result):
+                result = await result
+        except Exception:
+            return True
+        return bool(getattr(result, "blocked", result))
 
     async def _dispatch(
         self,
@@ -444,6 +581,42 @@ class Pilot:
             if loss >= MAX_DAILY_LOSS_KRW or loss + reserved_loss > MAX_DAILY_LOSS_KRW:
                 raise PilotRejected("daily_loss_limit")
 
+        # hk 7441 durable entry gate, in the same writer context as the claim.
+        if intent.side == "bid":
+            if await self._global_kill_blocked(events):
+                raise PilotRejected("global_loss_kill")
+            try:
+                open_positions = _unsold_positions(events)
+            except PilotRejected:
+                raise PilotRejected("open_position_unverified") from None
+            if (
+                sum(slot["cost"] for slot in open_positions.values())
+                >= _open_position_cap()
+            ):
+                raise PilotRejected("open_position_cap")
+        elif intent.price < basis:
+            # A sell at a loss may only cover journal-proved unsold quantity.
+            try:
+                held_qty = (
+                    _unsold_positions(events).get(intent.market, {}).get(
+                        "qty", Decimal(0)
+                    )
+                )
+            except PilotRejected:
+                held_qty = None
+            if held_qty is None or intent.quantity > held_qty:
+                _alert(
+                    "exit_refused",
+                    f"bithumb loss sell refused: journal proves "
+                    f"{held_qty} unsold for {intent.market}",
+                    event_key=f"p5-exit-refused:{claim}",
+                    fields={
+                        "market": intent.market,
+                        "quantity": str(intent.quantity),
+                    },
+                )
+                raise PilotRejected("exit_lot_unverified")
+
         details = {
             "market": intent.market,
             "side": intent.side,
@@ -486,6 +659,12 @@ class Pilot:
                 )
                 return
             await self.journal.append("submit_uncertain", claim, {})
+            _alert(
+                "unresolved_leg",
+                f"bithumb pilot submit uncertain for {intent.market}",
+                event_key=f"p5-unresolved:{claim}:submit_uncertain",
+                fields={"claim": claim, "market": intent.market},
+            )
             await self._poll(claim, details, started)
             return
         await self.journal.append(
@@ -506,6 +685,12 @@ class Pilot:
                 continue
         else:
             await self.journal.append("query_uncertain", claim, {})
+            _alert(
+                "unresolved_leg",
+                f"bithumb pilot probe query uncertain for {intent.market}",
+                event_key=f"p5-unresolved:{claim}:query_uncertain",
+                fields={"claim": claim, "market": intent.market},
+            )
             raise PilotRejected("probe_query_uncertain")
 
         await self.journal.append("cancel_started", claim, {})
