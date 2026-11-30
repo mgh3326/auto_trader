@@ -1607,6 +1607,52 @@ account per native route.
   비용은 거래대금 × (0.015% + 매도 0.20%) 원 단위 올림에 1틱을 더해 예약한다.
   확인된 fee/tax는 별도 기록하고 예약액과 실측 합계 중 큰 값을 적용한다.
 
+### P2 NXT 파일럿 Toss 주문 경로 (hk 7435)
+
+`python -m scripts.kis_live_p2_nxt run-once --broker toss --session nxt_pre --symbol 005930`은
+같은 pilot의 주문만 Toss로 보내 KIS 주문 예산을 공유하지 않게 한다. `--broker`를 생략하면
+KIS 경로이며 KIS 동작·claim payload는 바뀌지 않는다. 구현은
+`app/services/kis_live_p2_toss_adapter.py`(주문)·`kis_live_p2_toss_recovery.py`(증거)이고,
+runner·저널·CLI는 위 KIS 절과 공유한다.
+
+- **게이트**: 기존 `KIS_LIVE_P2_NXT_ENABLED`와 별도의 `KIS_LIVE_P2_NXT_TOSS_ENABLED`가 모두
+  정확히 `"true"`이고 실행별 `--confirm`이 있어야 하며, 기존 Toss 게이트
+  (`TOSS_API_ENABLED`·`TOSS_LIVE_ORDER_MUTATIONS_ENABLED`)도 그대로 적용된다.
+  `TOSS_API_ACCOUNT_SEQ`를 명시해야 하며 계좌 참조는 Toss 클라이언트 식별자와 계좌 순번의
+  `SECRET_KEY` HMAC이다. 송신 hook은 그 요청이 실제로 싣는 계좌(`PRE_SEND_ACCOUNT`)가 고정
+  순번인지 확인한다.
+- 🔴 **세션**: Toss KR 주문은 통합(SOR) 경로뿐이고 주문 요청에 거래소 필드가 없다. Toss Open
+  API 1.2.31 `IntegratedHour`는 `preMarket`을 "프리마켓 (NXT 접속매매)", `afterMarket`을
+  "KRX·NXT 애프터마켓의 합집합"으로 정의한다. 그래서 `nxt_pre`만 허용하고 `nxt_after`는
+  dry-run·confirm 모두 네트워크·DB 전에 `session_unsupported_for_broker`로 거부하며, 저널도
+  Toss claim의 `nxt_pre` 외 세션을 거부한다. 체결 시각(`execution.filledAt`)이 프리마켓
+  종료(08:50) 전이면 `venue="NXT"`, 아니면 `integrated_unverified`로 기록한다.
+- **동일하게 유지**: 1주, 005930·000270, 세션 창·신규/취소 컷오프, 일 손실·일 주문 상한,
+  kill, 저널 선기록 claim과 송신 직전 재확인, 한 실행 한 왕복, 불명확 시 재송신 없음. 호가·세션·
+  적격 읽기는 KIS 경로와 같다(KIS `NX` 호가가 유일한 NXT 전용 호가다).
+- **주문**: `toss_preview_order`의 `approval_hash`로 `_toss_place_order_impl`에 지정가 1주를
+  보낸다. clientOrderId는 ROB-651 `derive_client_order_id`(rung = signal id)로 결정적이며
+  claim에 먼저 기록되고 미리보기의 id와 같아야 한다(다르거나 호가 단위 보정이 있으면 미송신).
+  손실매도 가드·반대방향 대기 검사·경고 가드·`toss_live_order_ledger` accepted-only 기록은
+  기존 Toss 도구 그대로이며 체결 부기는 `toss_reconcile`이 한다. pre-send hook은 한 번만
+  claim하고 두 번째 HTTP 시도(429·토큰 재발급 재시도)를 거부한다. 재시도가 일어난 송신은 첫 응답
+  상태를 알 수 없으므로 불명확으로 남고 clientOrderId 조회로 복구한다. 재시도 없이 Toss가 400·401·
+  403·404·422로 답한 경우만 미생성 증거이고 408·409·429·5xx·전송 오류는 불명확으로 남는다.
+- **증거**: ACK는 Toss `orderId`와 claim의 clientOrderId를 함께 기록한다. 응답을 잃으면 그 날의
+  OPEN 전체와 CLOSED 전 페이지에서 claim의 clientOrderId를 가진 주문이 정확히 하나이고
+  종목·방향·지정가·수량·접수 시각이 claim과 맞을 때만 묶는다. 종결은 주문 상세의 FILLED(체결
+  1주, 평균가 정수·지정가 이내)·CANCELED·REJECTED(체결 0)만 인정하고 그 밖은 unresolved다.
+  미체결은 신규 컷오프 뒤·취소 컷오프 전에 한 번만 취소한다. 수수료·세금은 주문 상세의
+  `commission`·`tax`를 broker_reported로 쓴다. 판독으로 묶은 주문은 ledger에 accepted-only로
+  기록한다. 체결은 그 주문의 `toss_live_order_ledger` 행이 확인되거나 기록된 뒤에만 저널에
+  `filled`로 남기고, 실패하면 `ledger_binding_failed`로 unresolved(알림)이며 다음 패스가 다시
+  묶는다. 원주문이 `REPLACED`면 Toss 계약이 취소 후 상태와 대체 주문의 증거를 정하지 않으므로
+  대체 주문을 증거로 읽지 않고 `original_order_replaced`로 unresolved(운영자 대사)이다.
+- **공유 저널**: 같은 표·같은 일 주문/손실 상한·kill·한 포지션을 두 경로가 함께 쓴다. claim의
+  `broker`(없으면 KIS)로 계좌 바인딩을 경로별로 검사하고, 청산은 진입한 경로로만 할 수 있다
+  (`open_position_on_other_broker`). 다른 경로의 미결 claim은 그 경로로 다시 실행해야 한다
+  (`pending_on_other_broker`). 스케줄 등록 없음.
+
 ## Bithumb P5 라이브 주문 파일럿 (hk 7392)
 
 - 권한은 `decision/2026-11-29/at-bithumb-pilot`과 hk 7392의 프로브 체결 허용 후속 결정에

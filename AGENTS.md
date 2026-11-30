@@ -158,6 +158,9 @@ staleness 비교가 영원히 거짓이라 복구 스캔에서 보이지 않는�
    호출별 `--confirm`, 기존 승인 해시·send intent·손실매도 가드를 모두 적용한다.
    고정 2종목·주당 300,000원·KST 일 10주문·일 손실 100,000원·2026-12-31 종료를
    공유 append-only 저널로 통제한다. 미확정 주문은 재송신하지 않고 새 주문을 막는다.
+   hk 7435의 Toss 경로(`--broker toss`)는 같은 pilot·같은 저널·같은 상한이며 추가로
+   기본 off `KIS_LIVE_P2_NXT_TOSS_ENABLED="true"`가 필요하고 `nxt_pre`만 허용한다
+   (Toss 통합 애프터마켓은 KRX·NXT 합집합이라 NXT 체결을 보장할 수 없다).
    hk 7393 P4 예외는 `decision/2026-11-29/at-live-pilots-approved` 및
    `decision/2026-11-29/at-live-pilot-p4-build-before-ready`에 따른 별도 Binance USD-M
    러너에 한정한다. 구현과 병합은 계정 준비 전에 가능하며, 실행은 USD-M 계정 및 키 권한·

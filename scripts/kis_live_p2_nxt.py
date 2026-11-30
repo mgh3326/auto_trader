@@ -19,6 +19,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     run.add_argument("--session", choices=("nxt_pre", "nxt_after"), required=True)
     run.add_argument("--symbol", choices=SYMBOLS, required=True)
     run.add_argument("--confirm", action="store_true")
+    run.add_argument(
+        "--broker",
+        choices=("kis", "toss"),
+        default="kis",
+        help="order route; toss also needs KIS_LIVE_P2_NXT_TOSS_ENABLED and nxt_pre",
+    )
     status = commands.add_parser("status", help="read the shared journal state")
     status.add_argument(
         "--events", action="store_true", help="include measurement events"
@@ -30,6 +36,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 async def execute(args: argparse.Namespace) -> dict[str, Any]:
     journal = PilotJournal()
     if args.command == "run-once":
+        if args.broker == "toss":
+            return await run_once(
+                journal,
+                session=args.session,
+                symbol=args.symbol,
+                confirm=args.confirm,
+                broker_name="toss",
+            )
         return await run_once(
             journal, session=args.session, symbol=args.symbol, confirm=args.confirm
         )

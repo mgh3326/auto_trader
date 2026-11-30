@@ -8,15 +8,21 @@ from datetime import date, datetime, timedelta
 from typing import Any, Literal
 
 from app.services import kis_live_p2_adapter as broker
+from app.services import kis_live_p2_toss_adapter as toss_broker
 from app.services.kis_live_p2_dispatch import GATE
 from app.services.kis_live_p2_evidence import KST, Session, session_deadlines
 from app.services.kis_live_p2_journal import (
+    TOSS_SESSIONS,
     PilotEvent,
     PilotJournal,
     PilotJournalBlocked,
+    claim_broker,
     group_order_events,
 )
 from app.services.kis_live_p2_recovery import recover_leg
+from app.services.kis_live_p2_toss_recovery import recover_toss_leg
+
+Broker = Literal["kis", "toss"]
 
 SYMBOLS = ("005930", "000270")
 PRICE_CAP = 300_000
@@ -75,8 +81,12 @@ def _open_entry(events: tuple[PilotEvent, ...]) -> tuple[PilotEvent, PilotEvent]
 
 
 async def _refresh_recorded_costs(
-    journal: PilotJournal, events: tuple[PilotEvent, ...], now: datetime
+    journal: PilotJournal,
+    events: tuple[PilotEvent, ...],
+    now: datetime,
+    broker_name: Broker = "kis",
 ) -> bool:
+    adapter = toss_broker if broker_name == "toss" else broker
     claims = {event.signal_id: event for event in events if event.kind == "claim"}
     last_costs = {
         event.signal_id: event
@@ -88,9 +98,12 @@ async def _refresh_recorded_costs(
         if fill.kind != "filled":
             continue
         claim = claims[fill.signal_id]
-        if claim.at.date() != now.astimezone(KST).date():
+        if (
+            claim.at.date() != now.astimezone(KST).date()
+            or claim_broker(claim.payload) != broker_name
+        ):
             continue
-        details = await broker.recorded_fill_details(
+        details = await adapter.recorded_fill_details(
             symbol=claim.payload["symbol"],
             side=claim.payload["side"],
             order_no=fill.payload["order_no"],
@@ -112,12 +125,38 @@ async def run_once(
     confirm: bool = False,
     clock: Callable[[], datetime] = _now,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    broker_name: Broker = "kis",
 ) -> dict[str, Any]:
     if symbol not in SYMBOLS:
         raise ValueError("symbol is outside the registered P2 schedule")
+    if broker_name not in ("kis", "toss"):
+        raise ValueError("P2 broker must be kis or toss")
     run_start = clock().astimezone(KST)
     deadlines = session_deadlines(session, run_start)
     marketable = (run_start.date().toordinal() + SYMBOLS.index(symbol)) % 2 == 0
+    if broker_name == "toss" and session not in TOSS_SESSIONS:
+        # Toss's integrated afterMarket spans KRX and NXT, and its order request
+        # has no exchange field: NXT execution cannot be guaranteed.
+        return {
+            "status": "session_unsupported_for_broker",
+            "broker": "toss",
+            "session": session,
+            "reason": "toss_integrated_after_market_spans_krx_and_nxt",
+        }
+    if not confirm and broker_name == "toss":
+        return {
+            "mode": "dry_run",
+            "broker": "toss",
+            "route": "toss_integrated_sor",
+            "symbol": symbol,
+            "session": session,
+            "venue": "NXT",
+            "entry": "best_ask" if marketable else "best_bid",
+            "quantity": 1,
+            "new_order_cutoff": deadlines.new_order_cutoff.isoformat(),
+            "cancel_cutoff": deadlines.cancel_cutoff.isoformat(),
+            "krx_after_market": "unsupported_by_documented_api",
+        }
     if not confirm:
         return {
             "mode": "dry_run",
@@ -132,22 +171,34 @@ async def run_once(
         }
     if os.environ.get(GATE) != "true":
         raise PermissionError("P2 live gate must be exactly true")
+    if broker_name == "toss" and os.environ.get(toss_broker.TOSS_GATE) != "true":
+        raise PermissionError("P2 Toss gate must be exactly true")
     if (len(SYMBOLS), PRICE_CAP, ENDS) != (2, 300_000, date(2026, 12, 31)):
         raise RuntimeError("unexpected P2 locked limits")
 
-    account_ref = broker.configured_account_reference()
+    adapter = toss_broker if broker_name == "toss" else broker
+    account_ref = adapter.configured_account_reference()
     expected_session = "nxt_premarket" if session == "nxt_pre" else "nxt_after"
     while True:
         snapshot = await journal.snapshot(clock())
         if any(
-            event.kind == "claim" and event.payload.get("account_ref") != account_ref
+            event.kind == "claim"
+            and claim_broker(event.payload) == broker_name
+            and event.payload.get("account_ref") != account_ref
             for event in snapshot.events
         ):
             return {"status": "account_binding_mismatch"}
         if snapshot.pending:
             signal = snapshot.pending[0]
             events = group_order_events(snapshot.events)[signal]
-            status = await recover_leg(
+            if claim_broker(events[0].payload) != broker_name:
+                return {
+                    "status": "pending_on_other_broker",
+                    "signal_id": signal,
+                    "broker": claim_broker(events[0].payload),
+                }
+            recover = recover_toss_leg if broker_name == "toss" else recover_leg
+            status = await recover(
                 journal, events, clock, confirm=True, account_ref=account_ref
             )
             if status in {"open", "cancel_sent_pending_readback"}:
@@ -164,7 +215,9 @@ async def run_once(
                 continue
             return {"status": status, "signal_id": signal}
 
-        if await _refresh_recorded_costs(journal, snapshot.events, clock()):
+        if await _refresh_recorded_costs(
+            journal, snapshot.events, clock(), broker_name
+        ):
             snapshot = await journal.snapshot(clock())
         side: Literal["buy", "sell"] = "buy"
         entry_id = None
@@ -172,6 +225,13 @@ async def run_once(
         entry = _open_entry(snapshot.events)
         if entry is not None:
             claim, fill = entry
+            if claim_broker(claim.payload) != broker_name:
+                # An exit must leave through the account that holds the share.
+                return {
+                    "status": "open_position_on_other_broker",
+                    "open_position": claim.signal_id,
+                    "broker": claim_broker(claim.payload),
+                }
             symbol = claim.payload["symbol"]
             side = "sell"
             entry_id = claim.signal_id
@@ -182,7 +242,7 @@ async def run_once(
             or snapshot.daily_loss_limit_reached
             or now.date() > ENDS
             or not deadlines.opens <= now < deadlines.new_order_cutoff
-            or await broker.active_session(now) != expected_session
+            or await adapter.active_session(now) != expected_session
         ):
             return {"status": "new_order_blocked", "open_position": entry_id}
         signal = f"p2-{now:%Y%m%d}-{session}-{symbol}-{side}"
@@ -191,12 +251,22 @@ async def run_once(
             for event in snapshot.events
         ):
             return {"status": "schedule_already_claimed", "signal_id": signal}
-        if not await broker.nxt_eligible(symbol, now):
+        if not await adapter.nxt_eligible(symbol, now):
             return {"status": "nxt_ineligible", "signal_id": signal}
         level: Literal["bid", "ask"] = "ask" if side == "buy" and marketable else "bid"
-        book = await broker.nxt_book(symbol)
+        book = await adapter.nxt_book(symbol)
         price = _book_price(book, clock(), level)
         claimed = False
+        route: dict[str, Any] = (
+            {
+                "broker": "toss",
+                "client_order_id": toss_broker.client_order_id(
+                    signal_id=signal, symbol=symbol, side=side, price=price, at=now
+                ),
+            }
+            if broker_name == "toss"
+            else {}
+        )
 
         async def claim_send(
             symbol: str = symbol,
@@ -206,13 +276,14 @@ async def run_once(
             signal: str = signal,
             entry_id: str | None = entry_id,
             entry_price: int | None = entry_price,
+            route: dict[str, Any] = route,
         ) -> None:
             nonlocal claimed
-            if await broker.active_session(clock()) != expected_session:
+            if await adapter.active_session(clock()) != expected_session:
                 raise PermissionError("P2 session changed before dispatch")
-            if not await broker.nxt_eligible(symbol, clock()):
+            if not await adapter.nxt_eligible(symbol, clock()):
                 raise PermissionError("P2 eligibility changed before dispatch")
-            final_book = await broker.nxt_book(symbol)
+            final_book = await adapter.nxt_book(symbol)
             send_time = clock()
             if (
                 not deadlines.opens <= send_time < deadlines.new_order_cutoff
@@ -233,7 +304,8 @@ async def run_once(
                     "book": final_book,
                     "entry_signal_id": entry_id,
                     "entry_price": entry_price,
-                },
+                }
+                | route,
             )
             claimed = True
             after_claim = clock()
@@ -248,19 +320,37 @@ async def run_once(
                 raise PermissionError("P2 claim waited past the send deadline")
 
         try:
-            result = await broker.submit(
-                signal_id=signal,
-                symbol=symbol,
-                side=side,
-                account_ref=account_ref,
-                price=price,
-                confirm=confirm,
-                before_send=claim_send,
-            )
+            if broker_name == "toss":
+                result = await toss_broker.submit(
+                    signal_id=signal,
+                    symbol=symbol,
+                    side=side,
+                    account_ref=account_ref,
+                    price=price,
+                    client_order_id=route["client_order_id"],
+                    confirm=confirm,
+                    before_send=claim_send,
+                )
+            else:
+                result = await broker.submit(
+                    signal_id=signal,
+                    symbol=symbol,
+                    side=side,
+                    account_ref=account_ref,
+                    price=price,
+                    confirm=confirm,
+                    before_send=claim_send,
+                )
         except Exception:
             if not claimed:
                 raise
             result = {}
+        if not claimed and broker_name == "toss":
+            return {
+                "status": "existing_toss_guard_blocked",
+                "signal_id": signal,
+                "reason": result.get("error_code") or result.get("reason"),
+            }
         if not claimed:
             if (
                 marketable
@@ -287,6 +377,20 @@ async def run_once(
                 signal, "rejected", clock(), {"reason": "broker_proved_no_order"}
             )
             return {"status": "rejected", "signal_id": signal}
+        if broker_name == "toss":
+            if result.get("confirmed_accepted") is True:
+                await journal.append(
+                    signal,
+                    "ack",
+                    clock(),
+                    {
+                        "order_no": result["order_id"],
+                        "client_order_id": route["client_order_id"],
+                        "source": "submit_ack",
+                        "ledger_id": result.get("ledger_id"),
+                    },
+                )
+            continue
         odno = result.get("order_id")
         branch = result.get("krx_fwdg_ord_orgno")
         if (
