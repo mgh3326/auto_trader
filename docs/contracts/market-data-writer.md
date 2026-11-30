@@ -14,16 +14,19 @@ provisioned in Infisical outside this repository. The migration creates the
 NOLOGIN group when the migration identity has role creation privileges. In a
 split production deployment, a database administrator must create the NOLOGIN
 group before Alembic runs as `at_migration_owner`. Downgrade revokes the migration's
-grants and keeps the group for externally managed memberships. If an older
-runner emits `Market-data grants skipped`, the DBA must create the group and
+grants and keeps the group for externally managed memberships. If a runner emits
+`Market-data grants skipped`, the DBA must create the group and
 have an authorized object owner replay this revision's grant DO block before
 enabling Fillwire. Render this revision alone with Alembic `upgrade --sql` using
 its parent-to-revision range. Apply only the DO block, leaving the Alembic
 version record intact. Confirm the lookup and chart grants before enabling the
-writer.
+writer. `research.kr_auction_observations` is not in this revision's grant set:
+the auction-observation revision (hk 7543) grants it in its own DO block and
+emits the same warning when the group is absent, so its orphaned grants are
+repaired by replaying that revision's DO block the same way.
 
-The group has SELECT and INSERT on base chart tables and the KR auction minute
-revisions. It has schema USAGE and SELECT on the three daily revision tables,
+The group has SELECT and INSERT on base chart tables, the KR auction minute
+revisions and `research.kr_auction_observations`. It has schema USAGE and SELECT on the three daily revision tables,
 the KR, US and Upbit symbol universes, and `public.operator_watchlist_current`.
 The watchlist history and strategy registry stay outside the role.
 The role has SELECT and INSERT on `public.crypto_instruments` and USAGE on its
@@ -42,6 +45,7 @@ the login with no other application memberships or inherited write grants.
 | `public.us_candles_1m`, `public.us_candles_1d` | `(time, symbol, exchange)` |
 | `research.kr_candles_1m`, `research.us_candles_1m`, `research.kr_auction_minute_revisions` | `(time_utc, symbol, venue)` |
 | `research.kr_futures_candles_1m`, `research.kr_candles_1m_toss` | `(time_utc, symbol)` |
+| `research.kr_auction_observations` | `(symbol, session_date, phase, venue, tr_id, frame_sha256)` |
 | `public.{kr,us,crypto}_candles_1d_revisions` | Generated `id` only. See daily revisions below. |
 
 Insert base bars with `ON CONFLICT (<target>) DO NOTHING` under the listed
@@ -174,3 +178,9 @@ replayed INSERT with a new ID can duplicate a revision. During shadow
 collection, Fillwire inserts settled daily bases.
 `DailyCandlesRepository` publishes daily revisions. The cutover decision will
 address base updates and revision inserts together.
+
+## KR auction expected executions
+
+The writer has SELECT and INSERT on `research.kr_auction_observations`.
+Use the [hk 7543 collection contract](../agent-contracts/market-data-and-screener-contracts.md#kis-실시간-예상체결-관측-hk-7543)
+for the per-record conflict key, KIS source fields, and receipt semantics.
