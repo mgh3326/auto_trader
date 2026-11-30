@@ -267,3 +267,23 @@ async def test_p4_income_grace_expires_at_thirty_minutes(
         fingerprint="a" * 64,
     )
     assert ledger.unknown_reasons == (reason,)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pilot, expected", [("p2", "94"), ("p6", "99.9")])
+async def test_realized_net_prefers_recorded_broker_costs(pilot, expected):
+    from app.services.pilot_safety.journal_pnl import p2_ledger, p6_ledger
+
+    claim = {"side": "sell", "entry_price": "100"}
+    fill = {
+        "fill_price": "200",
+        "gross_realized_pnl": "100",
+        "broker_fee": "0.1" if pilot == "p6" else "5",
+        "broker_tax": "1",
+        "loss_gate_cost": "10",
+    }
+    reader = p2_ledger if pilot == "p2" else p6_ledger
+    ledger = await reader(
+        Rows([("sale", "claim", None, claim), ("sale", "filled", None, fill)])
+    )
+    assert ledger.realized == Decimal(expected)

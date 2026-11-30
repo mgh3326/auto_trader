@@ -533,7 +533,7 @@ async def run_once(
 
         if entry_done:
             return {"status": "round_complete"}
-        global_blocked = await journal.global_kill_blocked(marks={}, usd_krw=None)
+        global_blocked = await journal.global_kill_blocked()
         if (
             global_blocked
             or snapshot.killed

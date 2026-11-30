@@ -234,66 +234,6 @@ async def test_entry_fence_refuses_stale_journal_proof(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_daymarket_mark_uses_daytime_book_and_rejects_missing_clock(monkeypatch):
-    from decimal import Decimal
-    from types import SimpleNamespace
-    from unittest.mock import AsyncMock
-
-    from app.services.brokers.kis import overseas_daytime
-    from app.services.kis_us_daymarket_pilot import session
-    from app.services.pilot_safety import marks
-
-    async def window(now):
-        from datetime import timedelta
-
-        return SimpleNamespace(
-            opens=now - timedelta(minutes=1), closes=now + timedelta(minutes=1)
-        )
-
-    ask = AsyncMock(
-        return_value=SimpleNamespace(
-            bid=Decimal(1),
-            ask=Decimal(2),
-            bid_size=1,
-            ask_size=1,
-            korean_date=None,
-            korean_time=None,
-        )
-    )
-    monkeypatch.setattr(session, "current_window", window)
-    monkeypatch.setattr(
-        overseas_daytime,
-        "OverseasDaytimeClient",
-        lambda client: SimpleNamespace(asking_price=ask),
-    )
-    assert await marks.kis_us_mark("NVDA", "NASD", object()) is None
-    ask.assert_awaited_once_with(symbol="NVDA", exchange_code="NASD")
-
-
-@pytest.mark.asyncio
-async def test_closed_kis_mark_uses_verified_latest_session_close(monkeypatch):
-    from decimal import Decimal
-    from unittest.mock import AsyncMock
-
-    from app.services.daily_loss_monitor import marks as daily_marks
-    from app.services.kis_us_daymarket_pilot import session
-    from app.services.pilot_safety import marks
-
-    monkeypatch.setattr(session, "current_window", AsyncMock(return_value=None))
-    monkeypatch.setattr(daily_marks, "trading_windows", lambda *args: [])
-    close = AsyncMock(return_value=Decimal("65"))
-    monkeypatch.setattr(marks, "_official_close", close, raising=False)
-    assert await marks.kis_kr_mark("005930", None, session=object()) == Decimal("65")
-    assert await marks.kis_us_mark("NVDA", "NASD", None, session=object()) == Decimal(
-        "65"
-    )
-    assert [call.args[1:3] for call in close.await_args_list] == [
-        ("equity_kr", "005930"),
-        ("equity_us", "NVDA"),
-    ]
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "reason, latches",
     [("p4_income_refresh_pending", False), ("p4_income_coverage_unknown", True)],
@@ -318,6 +258,6 @@ async def test_p4_income_grace_blocks_entries_without_latching(
     )
     persist = AsyncMock(return_value=True)
     monkeypatch.setattr(check, "persist_kill", persist)
-    result = await check.check_global_kill(object(), pilot="p2", marks={}, usd_krw=None)
+    result = await check.check_global_kill(object(), pilot="p2", usd_krw=None)
     assert result.blocked
     assert bool(persist.await_count) is latches

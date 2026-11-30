@@ -392,7 +392,6 @@ class Pilot:
             result = await check.check_global_kill(
                 getattr(self.journal, "session", None),
                 pilot="p5",
-                marks={},
                 usd_krw=None,
                 alert=alerts.alert,
             )

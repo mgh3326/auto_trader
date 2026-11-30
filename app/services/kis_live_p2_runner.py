@@ -281,9 +281,7 @@ async def run_once(
             entry_id = claim.signal_id
             entry_price = fill.payload["fill_price"]
         now = clock().astimezone(KST)
-        global_blocked = side == "buy" and await journal.global_kill_blocked(
-            marks={}, usd_krw=None
-        )
+        global_blocked = side == "buy" and await journal.global_kill_blocked()
         if (
             snapshot.killed
             or snapshot.daily_loss_limit_reached

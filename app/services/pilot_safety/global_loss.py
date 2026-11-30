@@ -1,11 +1,4 @@
-"""Pure global-loss combiner (hk 7441).
-
-Folds the four pilot ledgers into one KRW number: realized pnl plus mark-to-
-market unrealized pnl of every open lot. Anything that cannot be priced —
-an unreadable journal, a missing mark, a missing FX rate while a USD
-component exists — makes the total ``None`` (unknown), and ``limit_reached``
-treats unknown the same as breach: the layer fails closed.
-"""
+"""Combine realized net pilot P&L in KRW (hk 7441)."""
 
 from __future__ import annotations
 
@@ -24,9 +17,7 @@ _USD_LIKE = frozenset({"USD", "USDT"})
 class PilotPnL:
     pilot: str
     realized_krw: Decimal | None
-    unrealized_krw: Decimal | None
     currency: str
-    open_lots: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,13 +27,11 @@ class GlobalLoss:
     unknown_reasons: tuple[str, ...] = field(default_factory=tuple)
 
 
-def _to_krw(
-    value: Decimal, currency: str, usd_krw: Decimal | None, *, open_lot: bool = False
-) -> Decimal | None:
+def _to_krw(value: Decimal, currency: str, usd_krw: Decimal | None) -> Decimal | None:
     if currency == "KRW":
         return value
     if currency in _USD_LIKE:
-        if not value and not open_lot:
+        if not value:
             return Decimal(0)
         if usd_krw is None or not usd_krw.is_finite() or usd_krw <= 0:
             return None
@@ -50,17 +39,8 @@ def _to_krw(
     return None
 
 
-def combine(
-    ledgers: tuple[PilotLedger, ...],
-    marks: dict[tuple[str, str], Decimal | None],
-    usd_krw: Decimal | None,
-) -> GlobalLoss:
-    """Sum realized + unrealized across pilots, in KRW.
-
-    ``marks`` keys are ``(pilot, symbol)`` — a ``None`` mark or a missing key
-    makes that lot's unrealized unknown, hence the whole total unknown.
-    ``usd_krw=None`` while any USD-denominated component exists → unknown.
-    """
+def combine(ledgers: tuple[PilotLedger, ...], usd_krw: Decimal | None) -> GlobalLoss:
+    """Sum realized net P&L across all pilot journals."""
     total = Decimal(0)
     unknown = False
     per_pilot: list[PilotPnL] = []
@@ -79,36 +59,11 @@ def combine(
             else:
                 total += realized_krw
 
-        unrealized_krw = Decimal(0)
-        for lot in ledger.open_lots:
-            mark = marks.get((lot.pilot, lot.symbol))
-            if mark is None or not mark.is_finite() or mark <= 0:
-                unknown = True
-                unrealized_krw = None
-                reasons.append(f"{lot.pilot}:{lot.symbol}:mark_missing")
-                break
-            pnl_krw = _to_krw(
-                (mark - lot.entry_price) * lot.quantity,
-                lot.currency,
-                usd_krw,
-                open_lot=True,
-            )
-            if pnl_krw is None:
-                unknown = True
-                unrealized_krw = None
-                reasons.append(f"{lot.pilot}:{lot.symbol}:unrealized_fx_missing")
-                break
-            unrealized_krw += pnl_krw
-        if unrealized_krw is not None:
-            total += unrealized_krw
-
         per_pilot.append(
             PilotPnL(
                 pilot=ledger.pilot,
                 realized_krw=realized_krw,
-                unrealized_krw=unrealized_krw,
                 currency=ledger.currency,
-                open_lots=len(ledger.open_lots),
             )
         )
 

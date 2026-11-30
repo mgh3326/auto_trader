@@ -2,8 +2,7 @@
 
 Cross-pilot pieces: journal P&L readers
 that mirror each pilot's own accounting, the global-loss combiner, the shared
-kill ledger (``review.pilot_global_kill_events``), mark fetchers and the
-fail-open Discord alert hook.
+kill ledger (``review.pilot_global_kill_events``), and the fail-open Discord alert hook.
 
 The shared check uses Decimal values and the existing exchange-rate service.
 """

@@ -39,45 +39,16 @@ def test_combine_sums_realized_across_currencies():
         _ledger("p2", Decimal("-100000"), "KRW"),
         _ledger("p6", Decimal("-50"), "USD"),
     )
-    gl = combine(ledgers, marks={}, usd_krw=Decimal("1300"))
+    gl = combine(ledgers, usd_krw=Decimal("1300"))
     assert gl.total_krw == Decimal("-165000")
     assert not limit_reached(gl)
 
 
-def test_unrealized_uses_supplied_marks():
-    lot = OpenLot(
-        pilot="p6",
-        venue="NASD",
-        symbol="NVDA",
-        quantity=Decimal(1),
-        entry_price=Decimal("200"),
-        currency="USD",
-    )
-    ledgers = (_ledger("p6", Decimal(0), "USD", lots=(lot,)),)
-    gl = combine(
-        ledgers,
-        marks={("p6", "NVDA"): Decimal("150")},
-        usd_krw=Decimal("1300"),
-    )
-    assert gl.total_krw == Decimal("-65000")
-
-
-def test_missing_mark_fails_closed():
-    lot = OpenLot(
-        pilot="p2",
-        venue="KRX",
-        symbol="005930",
-        quantity=Decimal(1),
-        entry_price=Decimal("100"),
-        currency="KRW",
-    )
-    gl = combine(
-        (_ledger("p2", Decimal(0), "KRW", lots=(lot,)),),
-        marks={},
-        usd_krw=Decimal("1300"),
-    )
-    assert gl.total_krw is None
-    assert limit_reached(gl)
+def test_open_lots_do_not_require_price_marks_or_create_unrealized_loss():
+    lot = OpenLot("p6", "NASD", "NVDA", Decimal(1), Decimal("1000"), "USD")
+    gl = combine((_ledger("p6", Decimal("-1"), "USD", lots=(lot,)),), Decimal("1300"))
+    assert gl.total_krw == Decimal("-1300")
+    assert not limit_reached(gl)
 
 
 @pytest.mark.parametrize(
@@ -86,7 +57,6 @@ def test_missing_mark_fails_closed():
 def test_invalid_fx_with_usd_component_fails_closed(fx):
     gl = combine(
         (_ledger("p6", Decimal("-10"), "USD"),),
-        marks={},
         usd_krw=fx,
     )
     assert gl.total_krw is None
@@ -96,7 +66,6 @@ def test_invalid_fx_with_usd_component_fails_closed(fx):
 def test_unreadable_ledger_fails_closed():
     gl = combine(
         (_ledger("p4", None, "USD", reasons=("journal_unreadable",)),),
-        marks={},
         usd_krw=Decimal("1300"),
     )
     assert gl.total_krw is None
@@ -107,18 +76,13 @@ def test_unreadable_ledger_fails_closed():
 def test_breach_at_limit():
     gl = combine(
         (_ledger("p2", Decimal("-1000000"), "KRW"),),
-        marks={},
         usd_krw=Decimal("1300"),
     )
     assert gl.total_krw == Decimal("-1000000")
     assert limit_reached(gl)
 
 
-def test_break_even_open_usd_lot_still_requires_fx():
+def test_open_usd_lot_without_realized_pnl_needs_no_fx():
     lot = OpenLot("p4", "binance_usdm", "BTCUSDT", Decimal(1), Decimal(100), "USD")
-    gl = combine(
-        (_ledger("p4", Decimal(0), "USD", (lot,)),),
-        marks={("p4", "BTCUSDT"): Decimal(100)},
-        usd_krw=None,
-    )
-    assert limit_reached(gl)
+    gl = combine((_ledger("p4", Decimal(0), "USD", (lot,)),), usd_krw=None)
+    assert gl.total_krw == Decimal(0)

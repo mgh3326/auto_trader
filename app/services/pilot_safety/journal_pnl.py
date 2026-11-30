@@ -5,9 +5,8 @@ own accounting semantics so the numbers mean the same thing the pilot's own
 loss gates mean:
 
 * P2 ``review.kis_live_p2_nxt_events`` — ``gross_realized_pnl`` carried in
-  ``filled`` payloads minus the ``loss_gate_cost`` in the same (or the latest
-  ``cost_update``) payloads, KRW. Open lot = filled buy not closed by a filled
-  sell (``runner._open_entry`` rule).
+  ``filled`` payloads less recorded broker fees and taxes (or the journal's
+  conservative cost reserve when those fields are incomplete), in KRW.
 * P6 ``review.kis_us_daymarket_pilot_events`` — same shape in USD, via the
   pilot's own ``reserve_leg_cost``/``_fee`` helpers.
 * P5 ``review.bithumb_pilot_events`` — realized is net sale proceeds
@@ -115,10 +114,8 @@ async def p2_ledger(session) -> PilotLedger:
         gross = Decimal(0)
         costs = Decimal(0)
         reasons: list[str] = []
-        entries: dict[str, tuple[str, Decimal, str]] = {}
-        exited: set[str] = set()
         for signal_id, group in groups.items():
-            claim_kind, claim = group[0]
+            claim_kind, _ = group[0]
             if claim_kind != "claim":
                 continue
             fill = next((p for k, p in group if k == "filled"), None)
@@ -129,44 +126,23 @@ async def p2_ledger(session) -> PilotLedger:
             latest = group[-1][1] if group[-1][0] == "cost_update" else fill
             try:
                 gross += _dec(fill["gross_realized_pnl"])
-                gate = latest.get("loss_gate_cost")
+                fee = latest.get("broker_fee")
+                tax = latest.get("broker_tax")
+                gate = (
+                    _dec(fee) + _dec(tax)
+                    if fee is not None and tax is not None
+                    else latest.get("loss_gate_cost")
+                )
                 if gate is None:
                     reasons.append(f"p2_fill_without_cost:{signal_id}")
                 else:
                     costs += _dec(gate)
             except (KeyError, InvalidOperation):
                 reasons.append(f"p2_fill_unparsed:{signal_id}")
-            side = claim.get("side")
-            broker = claim.get("broker", "kis")
-            if side == "buy":
-                try:
-                    entries[signal_id] = (
-                        claim["symbol"],
-                        _dec(fill["fill_price"]),
-                        broker,
-                    )
-                except (KeyError, InvalidOperation):
-                    reasons.append(f"p2_entry_unparsed:{signal_id}")
-            elif side == "sell":
-                exited.add(claim.get("entry_signal_id"))
-
-        lots = tuple(
-            OpenLot(
-                pilot="p2",
-                venue=broker,
-                symbol=symbol,
-                quantity=Decimal(1),
-                entry_price=price,
-                currency="KRW",
-            )
-            for key, (symbol, price, broker) in entries.items()
-            if key not in exited
-        )
         return PilotLedger(
             pilot="p2",
             realized=None if reasons else gross - costs,
             currency="KRW",
-            open_lots=lots,
             unknown_reasons=tuple(reasons),
         )
     except Exception as exc:
@@ -201,8 +177,6 @@ async def p6_ledger(session) -> PilotLedger:
         gross = Decimal(0)
         costs = Decimal(0)
         reasons: list[str] = []
-        entries: dict[str, tuple[dict[str, Any], Decimal]] = {}
-        exited: set[str] = set()
         for signal_id, group in groups.items():
             claim_kind, claim = group[0]
             if claim_kind != "claim":
@@ -220,34 +194,16 @@ async def p6_ledger(session) -> PilotLedger:
                     fill_price=fill_price,
                     broker_fee=_dec(fee_raw) if fee_raw is not None else None,
                 )
-                costs += leg.loss_gate_cost
+                costs += _dec(fee_raw) if fee_raw is not None else leg.loss_gate_cost
                 if claim["side"] == "sell":
                     gross += fill_price - _dec(claim["entry_price"])
             except (KeyError, InvalidOperation, ValueError):
                 reasons.append(f"p6_fill_unparsed:{signal_id}")
                 continue
-            if claim.get("side") == "buy":
-                entries[signal_id] = (claim, fill_price)
-            elif claim.get("side") == "sell":
-                exited.add(claim.get("entry_signal_id"))
-
-        lots = tuple(
-            OpenLot(
-                pilot="p6",
-                venue=claim["exchange"],
-                symbol=claim["symbol"],
-                quantity=Decimal(1),
-                entry_price=price,
-                currency="USD",
-            )
-            for key, (claim, price) in entries.items()
-            if key not in exited and "symbol" in claim
-        )
         return PilotLedger(
             pilot="p6",
             realized=None if reasons else gross - costs,
             currency="USD",
-            open_lots=lots,
             unknown_reasons=tuple(reasons),
         )
     except Exception as exc:

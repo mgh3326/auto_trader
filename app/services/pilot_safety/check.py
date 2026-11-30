@@ -11,11 +11,11 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import Any
 
-from app.services.pilot_safety import marks as mark_sources
+from app.services.pilot_safety.funding import p4_funding_covered
 from app.services.pilot_safety.global_loss import GlobalLoss, combine, limit_reached
 from app.services.pilot_safety.journal_pnl import read_ledgers
 from app.services.pilot_safety.kill_store import (
@@ -39,7 +39,6 @@ async def check_global_kill(
     session,
     *,
     pilot: str,
-    marks: dict[tuple[str, str], Decimal | None],
     usd_krw: Decimal | None,
     alert: AlertFn | None = None,
     pilots: tuple[str, ...] = ("p2", "p4", "p5", "p6"),
@@ -59,45 +58,8 @@ async def check_global_kill(
         await journal_watermark(session) if hasattr(session, "begin_nested") else None
     )
     ledgers = await read_ledgers(session, pilots=pilots, p4_fingerprint=p4_fingerprint)
-    marks = dict(marks)
-    lots = [
-        lot
-        for ledger in ledgers
-        for lot in ledger.open_lots
-        if (lot.pilot, lot.symbol) not in marks
-    ]
-    kis = None
-    if any(lot.pilot in {"p2", "p6"} for lot in lots):
-        from app.services.brokers.kis.client import KISClient
-
-        try:
-            kis = KISClient()
-        except Exception:  # noqa: BLE001 - missing credentials make marks unknown
-            pass
-    try:
-        for lot in lots:
-            key = (lot.pilot, lot.symbol)
-            if key in marks:
-                continue
-            match lot.pilot:
-                case "p2":
-                    marks[key] = await mark_sources.kis_kr_mark(
-                        lot.symbol, kis, session=session
-                    )
-                case "p4":
-                    marks[key] = await mark_sources.binance_usdm_mark(lot.symbol)
-                case "p5":
-                    marks[key] = await mark_sources.bithumb_mark(lot.symbol)
-                case "p6":
-                    marks[key] = await mark_sources.kis_us_mark(
-                        lot.symbol, lot.venue, kis, session=session
-                    )
-    finally:
-        if kis is not None:
-            await kis.close()
     if usd_krw is None and any(
-        ledger.currency in {"USD", "USDT"} and (ledger.realized or ledger.open_lots)
-        for ledger in ledgers
+        ledger.currency in {"USD", "USDT"} and ledger.realized for ledger in ledgers
     ):
         from app.services.exchange_rate_service import get_usd_krw_rate
 
@@ -105,17 +67,19 @@ async def check_global_kill(
             usd_krw = Decimal(str(await get_usd_krw_rate()))
         except Exception:  # noqa: BLE001 - missing FX trips the shared kill
             pass
+    covered_ledgers = []
     for ledger in ledgers:
-        if (
-            ledger.pilot == "p4"
-            and "p4_income_refresh_pending" not in ledger.unknown_reasons
-        ):
+        if ledger.pilot == "p4" and not ledger.unknown_reasons:
             for lot in ledger.open_lots:
-                if not await mark_sources.p4_funding_covered(
-                    lot.symbol, ledger.income_through
-                ):
-                    marks[(lot.pilot, lot.symbol)] = None
-    gl = combine(ledgers, marks, usd_krw)
+                if not await p4_funding_covered(lot.symbol, ledger.income_through):
+                    ledger = replace(
+                        ledger,
+                        realized=None,
+                        unknown_reasons=("p4_funding_coverage_unknown",),
+                    )
+                    break
+        covered_ledgers.append(ledger)
+    gl = combine(tuple(covered_ledgers), usd_krw)
     if not limit_reached(gl):
         set_entry_proof(proof)
         return GlobalCheck(blocked=False, reason=None, gl=gl)

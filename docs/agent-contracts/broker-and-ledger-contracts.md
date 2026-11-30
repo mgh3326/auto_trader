@@ -1874,12 +1874,12 @@ runner·저널·CLI는 위 KIS 절과 공유한다.
 - Dagu 사본은 `deploy/dagu/at-bithumb-readonly/`에 있으며 등록과 스케줄은 없다.
 ### Unattended pilot safety (hk 7441)
 
-The operator decision `decision/2026-11-30/at-unattended-pilots` items 1 and 2
-sets a shared 1,000,000 KRW loss threshold for P2, P4, P5, and P6. The
-threshold includes cumulative realized P&L and mark-to-market P&L for the
-journal's open positions, converted through the existing FX service.
-Unreadable journal, mark, or FX evidence blocks entry and trips the shared
-kill. Only the operator can resume. Each pilot retains its daily loss gate.
+The operator decision `decision/2026-11-30/at-unattended-pilots` and scope
+reply [r86642209ts] set a shared 1,000,000 KRW threshold on realized net
+P&L across P2, P4, P5, and P6 since each pilot began. Foreign-currency
+amounts are converted through the existing FX service. Unreadable journal
+or required FX evidence trips the shared kill. Each pilot retains its
+existing position and order limits for open exposure and its daily loss gate.
 
 Evidence reads, cancellations, and eligible exits can continue during a global kill.
 

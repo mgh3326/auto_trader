@@ -116,21 +116,8 @@ def group_order_events(events: tuple[PilotEvent, ...]) -> dict[str, list[PilotEv
     return dict(groups)
 
 
-async def _global_kill_check(
-    session: Any,
-    *,
-    marks: dict[tuple[str, str], Decimal | None],
-    usd_krw: Decimal | None,
-) -> bool:
-    """Shared hk 7441 global-loss gate for new entries; fail closed.
-
-    ``session`` is the database session behind the locked journal tx (``None``
-    for the in-memory storage used in tests — that storage has no shared
-    tables, so it is treated as not deployed and tests stub this seam
-    directly). Any unreadable mark, FX quote, or check failure means
-    unknown, and unknown blocks. The layer is imported lazily so the
-    journal still works while it is not deployed.
-    """
+async def _global_kill_check(session) -> bool:
+    """Fail closed when the shared realized P&L check is unavailable."""
     if session is None:
         return False
     try:
@@ -142,8 +129,7 @@ async def _global_kill_check(
         result = _safety_check.check_global_kill(
             session,
             pilot="p6",
-            marks=marks,
-            usd_krw=usd_krw,
+            usd_krw=None,
             alert=_alerts.alert,
             commit_kill=False,
         )
@@ -398,12 +384,7 @@ class PilotJournal:
         async with self._storage.locked() as tx:
             return build_snapshot(now, await tx.read())
 
-    async def global_kill_blocked(
-        self,
-        *,
-        marks: dict[tuple[str, str], Decimal | None],
-        usd_krw: Decimal | None,
-    ) -> bool:
+    async def global_kill_blocked(self) -> bool:
         """Once-per-run read of the shared hk 7441 global-loss gate.
 
         The check runs under the journal's advisory lock so it sees the same
@@ -411,9 +392,7 @@ class PilotJournal:
         only; exit and recovery paths must keep running.
         """
         async with self._storage.locked() as tx:
-            return await _global_kill_check(
-                getattr(tx, "_db", None), marks=marks, usd_krw=usd_krw
-            )
+            return await _global_kill_check(getattr(tx, "_db", None))
 
     async def claim(
         self,

@@ -88,21 +88,8 @@ def group_order_events(events: tuple[PilotEvent, ...]) -> dict[str, list[PilotEv
     return dict(groups)
 
 
-async def _global_kill_check(
-    db: Any,
-    *,
-    marks: dict[tuple[str, str], Decimal | None],
-    usd_krw: Decimal | None,
-) -> bool:
-    """Shared hk 7441 global-loss gate for new entries; fail closed.
-
-    ``marks`` carries this pilot's own open-lot marks keyed ``("p2", symbol)``;
-    the shared check resolves other pilots' marks itself. Any unreadable
-    mark, FX quote (``usd_krw=None`` while a USD component exists), or check
-    failure means unknown, and unknown blocks. The layer is imported lazily
-    so the journal still works while it is not deployed; once it exists its
-    result is authoritative. Tests stub this seam directly.
-    """
+async def _global_kill_check(db) -> bool:
+    """Fail closed when the shared realized P&L check is unavailable."""
     try:
         from app.services.pilot_safety import alerts as _alerts
         from app.services.pilot_safety import check as _safety_check
@@ -112,8 +99,7 @@ async def _global_kill_check(
         result = _safety_check.check_global_kill(
             db,
             pilot="p2",
-            marks=marks,
-            usd_krw=usd_krw,
+            usd_krw=None,
             alert=_alerts.alert,
             commit_kill=False,
         )
@@ -300,12 +286,7 @@ class PilotJournal:
         async with self._transaction() as db:
             return _snapshot(now, await self._read(db))
 
-    async def global_kill_blocked(
-        self,
-        *,
-        marks: dict[tuple[str, str], Decimal | None],
-        usd_krw: Decimal | None,
-    ) -> bool:
+    async def global_kill_blocked(self) -> bool:
         """Once-per-run read of the shared hk 7441 global-loss gate.
 
         The check runs under the journal's advisory lock so it sees the same
@@ -313,7 +294,7 @@ class PilotJournal:
         only; exit and recovery paths must keep running.
         """
         async with self._transaction() as db:
-            return await _global_kill_check(db, marks=marks, usd_krw=usd_krw)
+            return await _global_kill_check(db)
 
     async def claim(
         self,
