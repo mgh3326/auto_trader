@@ -1816,3 +1816,13 @@ runner·저널·CLI는 위 KIS 절과 공유한다.
 귀속과 노출에 남는다. 실현손익은 매도 체결의 KST 날짜에 귀속한다. 같은 주문의
 수수료는 체결 대금 비율로 배분하며, 여러 날에 걸쳐 수수료 귀속이 불명확하면
 일일 손실 한도에 보수적으로 반영한다.
+
+
+## Bithumb 연구 관측 (hk 7391)
+
+- `app/services/brokers/bithumb/` REST 표면은 고정 `GET` 경로만 사용한다. 공개 호가·최근 체결·1분봉·두 종류의 경보와, 인증이 필요한 계좌·입출금 현황·`orders/chance`를 조회한다. JWT HS256 키는 설정의 `BITHUMB_API_KEY`와 `BITHUMB_API_SECRET`에 둔다.
+- 전송 경계는 `https://api.bithumb.com`과 `wss://ws-api.bithumb.com/websocket/v2/private`다. HTTP와 WebSocket 모두 리다이렉트와 환경 프록시를 비활성화한다. WebSocket 송신은 `myOrder`·`myAsset` 구독 페이로드로 한정한다.
+- `scripts.collect_bithumb public|private|stream`은 기본 dry-run으로 관측 건수만 출력한다. `--commit`은 서비스 writer를 통해 `research.bithumb_market_observations` 또는 `research.bithumb_private_observations`에 append한다. 양쪽 테이블은 UPDATE·DELETE·TRUNCATE를 거부한다. `stream`은 기본 60초이며, `--raw-jsonl`은 `stream --commit`에서만 사용한다. 파일은 Git 작업 트리 밖에 두며 소유자 전용 권한을 요구한다.
+- 공개 시장은 `KRW-BTC`, `KRW-ETH`, `KRW-XRP`다. 호가는 시장별 단일 요청으로 제공자 최대 30단계를 받으며, 체결은 시장당 최근 100건, 1분봉은 최근 60개를 읽는다. 1분봉에는 진행 중인 봉의 스냅샷도 포함될 수 있다. UTC `first_received_at`은 응답 또는 프레임 수신 시점이고 `provider_time`은 제공자 시각이 있는 경우만 채운다. 경보 종료 시각은 원문 KST 값으로 보관한다. 경보 목록의 빈 배열도 관측이며, `wallet_state`와 거래 상태는 각 원본 응답에 별도로 유지한다. 미확인 wallet 상태도 원문을 유지한다.
+- JSON 응답의 소수는 float를 거치지 않고 정확한 10진 문자열로 기록한다. 제공자 순번이 있는 공개 체결은 시장·체결 시각·순번 기준으로 중복 삽입을 막고 첫 커밋의 수신 시각을 유지하며, 순번 없는 체결과 다른 종류의 반복 관측은 별도 행으로 보관한다. 주문·잔고 이벤트는 연구 관측이며 주문 원장이나 체결 부킹으로 연결되지 않는다.
+- Dagu 사본은 `deploy/dagu/at-bithumb-readonly/`에 있으며 등록과 스케줄은 없다.
