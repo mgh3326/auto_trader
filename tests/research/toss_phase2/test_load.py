@@ -262,10 +262,7 @@ def test_loader_has_no_main_or_public_write_surface() -> None:
     # The row contract moved to contract.py (hk 7261); the loader must delegate
     # to it rather than carry a second implementation.
     contract_source = (
-        Path(__file__).resolve().parents[3]
-        / "research"
-        / "toss_phase2"
-        / "contract.py"
+        Path(__file__).resolve().parents[3] / "research" / "toss_phase2" / "contract.py"
     ).read_text()
     assert "session_segment_unclassifiable" in contract_source
     assert "_contract_validate_batch(" in source

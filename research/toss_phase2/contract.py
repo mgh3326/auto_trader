@@ -97,9 +97,7 @@ def validate_batch(
         value != VALUE_SEMANTICS
         for value in _column(batch, "value_semantics").to_pylist()
     ):
-        raise StagingContractError(
-            f"unexpected_row_value_semantics:{path_name}"
-        )
+        raise StagingContractError(f"unexpected_row_value_semantics:{path_name}")
     if any(value != batch_id for value in _column(batch, "batch_id").to_pylist()):
         raise StagingContractError(f"fragment_batch_id_row_mismatch:{path_name}")
 
@@ -107,9 +105,7 @@ def validate_batch(
     dates = _column(batch, "session_date_kst").to_pylist()
     for timestamp, session_date in zip(times, dates, strict=True):
         if timestamp.tzinfo is None or timestamp.astimezone(KST).date() != session_date:
-            raise StagingContractError(
-                f"session_date_timestamp_mismatch:{path_name}"
-            )
+            raise StagingContractError(f"session_date_timestamp_mismatch:{path_name}")
         if timestamp.second or timestamp.microsecond:
             raise StagingContractError(f"non_minute_timestamp:{path_name}")
 
@@ -136,9 +132,7 @@ def validate_batch(
             volume_float = float(volume)
             value_float = float(value)
         except (TypeError, ValueError) as exc:
-            raise StagingContractError(
-                f"non_numeric_candle_value:{path_name}"
-            ) from exc
+            raise StagingContractError(f"non_numeric_candle_value:{path_name}") from exc
         numeric_values = (
             open_float,
             high_float,

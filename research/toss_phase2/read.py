@@ -243,9 +243,7 @@ def _read_fragment(
     finally:
         parquet.close()
     if rows_read != fragment.row_count:
-        raise StagingContractError(
-            f"fragment_row_count_changed:{fragment.path.name}"
-        )
+        raise StagingContractError(f"fragment_row_count_changed:{fragment.path.name}")
     return pa.Table.from_batches(batches)
 
 
@@ -321,7 +319,9 @@ def read_symbol(
                 )
             )
         elif start_utc is not None:
-            table = table.filter(pc.greater_equal(table.column("time_utc"), pa.scalar(start_utc)))
+            table = table.filter(
+                pc.greater_equal(table.column("time_utc"), pa.scalar(start_utc))
+            )
         if start_utc is not None and end_utc is not None:
             table = table.filter(pc.less(table.column("time_utc"), pa.scalar(end_utc)))
         tables.append(table)
