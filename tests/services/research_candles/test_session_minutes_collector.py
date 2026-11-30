@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -963,3 +964,59 @@ def test_auction_windows(hour, minute, expected) -> None:
     window = sc._auction_window(datetime(2026, 11, 26, hour, minute, tzinfo=KST))
     labels = tuple(clock.strftime("%H:%M") for clock in window) if window else None
     assert labels == expected
+
+
+# ------------------------------------------------------- hk 7436 pacing --
+
+
+@pytest.mark.asyncio
+async def test_collect_paces_kis_reads_while_pilot_active(monkeypatch) -> None:
+    from app.services import kis_p2_active
+
+    monkeypatch.setattr(kis_p2_active, "pilot_active", AsyncMock(return_value=True))
+    waits: list[float] = []
+
+    async def record_sleep(seconds: float) -> None:
+        waits.append(seconds)
+
+    monkeypatch.setattr(sc.asyncio, "sleep", record_sleep)
+    kis = FakeKis(
+        kr_frames={
+            ("005930", "J"): _frame(["2026-11-24 09:00"]),
+            ("005930", "NX"): _frame(["2026-11-24 08:00"]),
+            ("000660", "J"): _frame(["2026-11-24 09:00"]),
+        }
+    )
+    await sc.collect(
+        market="kr",
+        symbols=["000660", "005930"],
+        kis=kis,
+        writer=RecordingWriter(),
+        nxt_eligible={"005930"},
+        clock=_clock(NOW),
+    )
+    # 3 reads (2 KRX + 1 NXT); the first is unpaced, the rest wait ~1.1s.
+    assert len(waits) == 2
+    assert all(0 < w <= sc.P2_PACED_MIN_INTERVAL.total_seconds() for w in waits)
+
+
+@pytest.mark.asyncio
+async def test_collect_does_not_pace_when_flag_absent(monkeypatch) -> None:
+    from app.services import kis_p2_active
+
+    monkeypatch.setattr(kis_p2_active, "pilot_active", AsyncMock(return_value=False))
+    waits: list[float] = []
+
+    async def record_sleep(seconds: float) -> None:
+        waits.append(seconds)
+
+    monkeypatch.setattr(sc.asyncio, "sleep", record_sleep)
+    kis = FakeKis(kr_frames={("000660", "J"): _frame(["2026-11-24 09:00"])})
+    await sc.collect(
+        market="kr",
+        symbols=["000660"],
+        kis=kis,
+        writer=RecordingWriter(),
+        clock=_clock(NOW),
+    )
+    assert waits == []
