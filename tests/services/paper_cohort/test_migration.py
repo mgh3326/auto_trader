@@ -171,6 +171,11 @@ async def test_real_postgresql_upgrade_downgrade_upgrade_single_head() -> None:
                     text(f'CREATE SCHEMA IF NOT EXISTS "{schema}"')
                 )
             await connection.run_sync(Base.metadata.create_all)
+            # The new alert ORM tables belong to a later migration boundary.
+            await connection.execute(
+                text("DROP TABLE research.tradingview_alert_duplicates")
+            )
+            await connection.execute(text("DROP TABLE research.tradingview_alerts"))
             # hk 6784 fee fields are post-boundary columns materialized by
             # current metadata; let the migration add them during replay.
             await connection.execute(

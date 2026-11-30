@@ -534,3 +534,51 @@ def test_publish_validator_downgrades_an_unusable_price(change, reason):
     )
     assert row["action"] == "watch"
     assert row["not_executable_reason"] == reason
+
+
+# -- confirmed-empty disclosures (hk 7434) -------------------------------------
+
+
+def _no_disclosures():
+    return {f.SYMBOL: replace(f.inputs(), disclosures=())}
+
+
+def test_empty_disclosures_with_every_partition_succeeded_is_none_confirmed():
+    body = f.build(
+        _no_disclosures(),
+        dart_partitions={f.PREVIOUS: "succeeded", f.DAY: "succeeded"},
+    )
+    record = f.evidence(body)["ranking_inputs"]["disclosures"]
+    assert record["items"] == []
+    assert record["state"] == "none_confirmed"
+    view = reading(body, "disclosures")
+    assert (view["state"], view["reason"], view["value"]) == ("present", None, "0")
+    assert view["used_items"] == 0
+
+
+@pytest.mark.parametrize("status", ["pending", "failed", "running"])
+def test_an_unproven_partition_keeps_input_missing(status):
+    body = f.build(
+        _no_disclosures(),
+        dart_partitions={f.PREVIOUS: "succeeded", f.DAY: status},
+    )
+    assert (
+        f.evidence(body)["ranking_inputs"]["disclosures"]["unavailable"]
+        == "input_missing"
+    )
+
+
+def test_a_missing_partition_keeps_input_missing():
+    body = f.build(_no_disclosures(), dart_partitions={f.PREVIOUS: "succeeded"})
+    assert (
+        f.evidence(body)["ranking_inputs"]["disclosures"]["unavailable"]
+        == "input_missing"
+    )
+
+
+def test_empty_disclosures_without_partition_facts_stay_missing():
+    body = f.build(_no_disclosures())
+    assert (
+        f.evidence(body)["ranking_inputs"]["disclosures"]["unavailable"]
+        == "input_missing"
+    )

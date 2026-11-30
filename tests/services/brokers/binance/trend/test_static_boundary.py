@@ -23,6 +23,9 @@ _ROB974 = "research.nautilus_scalping.rob974_features"
 EXTRA_ALLOWED = {
     "strategy.py": (f"{_BARS}.strategy", _ROB974),
     "history.py": (f"{_BARS}.bars", _ROB974),
+    # The TradingView comparison is a pure projection over complete 1m bars;
+    # it uses the shared aggregator and never reaches broker/order surfaces.
+    "tradingview_comparison.py": (_ROB974,),
     "exposure.py": (f"{_FUTURES}.dto",),
     # CT-5a: alerting is the one module allowed to reach the ops webhook. It
     # sends a Discord embed and nothing else; no broker, account or order code.
@@ -165,14 +168,18 @@ def test_only_the_executor_names_an_order_submission() -> None:
 
 def test_only_approved_operator_scripts_import_the_package() -> None:
     """No app module, task or scheduler reaches the trend package; only the
-    operator CLI, watcher and truth-gate scripts do (CT-5a). The P4 live
+    named operator CLIs, watcher and truth-gate scripts do (CT-5a). The P4 live
     pilot may share only pure strategy, sizing and constants."""
     offenders: list[str] = []
+    allowed_operator_scripts = {"compare_tradingview_signals.py"}
     for base in ("app", "scripts", "research"):
         for path in (ROOT / base).rglob("*.py"):
             if PACKAGE in path.parents:
                 continue
-            if base == "scripts" and path.name.startswith("binance_trend"):
+            if base == "scripts" and (
+                path.name.startswith("binance_trend")
+                or path.name in allowed_operator_scripts
+            ):
                 continue
             for module, _ in _imports(path):
                 if path == ROOT / "scripts/binance_usdm_live_pilot.py" and any(

@@ -228,7 +228,9 @@ tests/services/brokers/kis/test_live_p2_costs.py
 tests/services/brokers/kis/test_live_p2_evidence.py
 tests/services/brokers/kis/test_live_p2_journal.py
 tests/services/brokers/kis/test_live_p2_recovery.py
+tests/services/brokers/kis/test_live_p2_resolve.py
 tests/services/brokers/kis/test_live_p2_runner.py
+tests/services/brokers/kis/test_live_p2_toss.py
 tests/services/brokers/kis/test_live_shadow_witness.py
 tests/services/brokers/kiwoom/test_credential_identity.py
 tests/services/brokers/kiwoom/test_mock_reconcile_classifier.py

@@ -17,6 +17,8 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import TextClause
 
+from app.core.numeric_bind import numeric_bind
+
 
 @dataclass(frozen=True, slots=True)
 class MinuteCandleRow:
@@ -35,6 +37,27 @@ class MinuteCandleRow:
     is_closed: bool = True
     source: str = ""
     source_event_at: datetime | None = None
+
+
+def _payload(r: MinuteCandleRow) -> dict[str, object]:
+    """One bind row; floats become their exact decimal text (see numeric_bind)."""
+    return {
+        "instrument_id": r.instrument_id,
+        "time": r.time_utc,
+        "open": numeric_bind(r.open),
+        "high": numeric_bind(r.high),
+        "low": numeric_bind(r.low),
+        "close": numeric_bind(r.close),
+        "base_volume": numeric_bind(r.base_volume),
+        "quote_volume": numeric_bind(r.quote_volume),
+        "trade_count": r.trade_count,
+        "vwap": numeric_bind(r.vwap),
+        "taker_buy_base_volume": numeric_bind(r.taker_buy_base_volume),
+        "taker_buy_quote_volume": numeric_bind(r.taker_buy_quote_volume),
+        "is_closed": r.is_closed,
+        "source": r.source,
+        "source_event_at": r.source_event_at,
+    }
 
 
 class _RowcountResult:
@@ -60,26 +83,7 @@ class MinuteCandlesRepository:
         if not rows:
             return 0
         sql = self._build_upsert()
-        payload = [
-            {
-                "instrument_id": r.instrument_id,
-                "time": r.time_utc,
-                "open": r.open,
-                "high": r.high,
-                "low": r.low,
-                "close": r.close,
-                "base_volume": r.base_volume,
-                "quote_volume": r.quote_volume,
-                "trade_count": r.trade_count,
-                "vwap": r.vwap,
-                "taker_buy_base_volume": r.taker_buy_base_volume,
-                "taker_buy_quote_volume": r.taker_buy_quote_volume,
-                "is_closed": r.is_closed,
-                "source": r.source,
-                "source_event_at": r.source_event_at,
-            }
-            for r in rows
-        ]
+        payload = [_payload(r) for r in rows]
         result = cast(
             "_RowcountResult",
             cast(object, await self._session.execute(sql, payload)),
@@ -94,26 +98,7 @@ class MinuteCandlesRepository:
         """
         if not rows:
             return 0
-        payload = [
-            {
-                "instrument_id": r.instrument_id,
-                "time": r.time_utc,
-                "open": r.open,
-                "high": r.high,
-                "low": r.low,
-                "close": r.close,
-                "base_volume": r.base_volume,
-                "quote_volume": r.quote_volume,
-                "trade_count": r.trade_count,
-                "vwap": r.vwap,
-                "taker_buy_base_volume": r.taker_buy_base_volume,
-                "taker_buy_quote_volume": r.taker_buy_quote_volume,
-                "is_closed": r.is_closed,
-                "source": r.source,
-                "source_event_at": r.source_event_at,
-            }
-            for r in rows
-        ]
+        payload = [_payload(r) for r in rows]
         inserted = 0
         # 15 values per row; stay below PostgreSQL's 65535 bind parameter cap.
         for offset in range(0, len(payload), 2000):

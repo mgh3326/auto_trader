@@ -18,6 +18,12 @@ from app.services.kis_live_p2_costs import (
     reserve_fill_cost,
 )
 from app.services.kis_live_p2_evidence import KST
+from app.services.kis_live_p2_resolve import (
+    ALREADY_RESOLVED,
+    ATTESTED_TERMINAL_SOURCE,
+    RESOLVED,
+    evaluate_resolve,
+)
 
 DAILY_ORDER_LIMIT = 10
 EventKind = Literal[
@@ -35,6 +41,17 @@ _TERMINAL = frozenset({"filled", "cancelled", "rejected"})
 
 class PilotJournalBlocked(RuntimeError):
     """A durable pilot restriction prevented the requested transition."""
+
+
+BROKERS = ("kis", "toss")
+# Toss routes KR orders through its integrated (SOR) route. Only the NXT
+# premarket is guaranteed to execute on NXT (hk 7435).
+TOSS_SESSIONS = ("nxt_pre",)
+
+
+def claim_broker(payload: dict[str, Any]) -> str:
+    """Broker of a claim; claims written before hk 7435 are KIS claims."""
+    return payload.get("broker", "kis")
 
 
 @dataclass(frozen=True, slots=True)
@@ -138,7 +155,11 @@ def _check_position_admission(snapshot: PilotSnapshot, payload: dict[str, Any]) 
             continue
         order = group[0].payload
         if order["side"] == "buy":
-            entries[signal_id] = (order["symbol"], fill.payload["fill_price"])
+            entries[signal_id] = (
+                order["symbol"],
+                fill.payload["fill_price"],
+                claim_broker(order),
+            )
         else:
             exited.add(order["entry_signal_id"])
     open_entries = entries.keys() - exited
@@ -168,7 +189,12 @@ def _check_position_admission(snapshot: PilotSnapshot, payload: dict[str, Any]) 
         if (
             not isinstance(entry, str)
             or entry not in open_entries
-            or entries[entry] != (payload.get("symbol"), payload.get("entry_price"))
+            or entries[entry]
+            != (
+                payload.get("symbol"),
+                payload.get("entry_price"),
+                claim_broker(payload),
+            )
         ):
             raise PilotJournalBlocked("sell must match the open filled pilot entry")
     else:
@@ -260,8 +286,21 @@ class PilotJournal:
             account_ref = payload.get("account_ref")
             if not isinstance(account_ref, str) or len(account_ref) != 64:
                 raise ValueError("P2 requires a durable account reference")
+            broker = claim_broker(payload)
+            if broker not in BROKERS:
+                raise ValueError("pilot claim names an unknown broker")
+            if broker == "toss":
+                client_order_id = payload.get("client_order_id")
+                if payload.get("session") not in TOSS_SESSIONS:
+                    raise PilotJournalBlocked(
+                        "Toss cannot guarantee NXT execution in this session"
+                    )
+                if not isinstance(client_order_id, str) or not client_order_id:
+                    raise ValueError("Toss claim requires its clientOrderId")
+            # The binding is per broker: each broker reaches its own account.
             if any(
                 event.kind == "claim"
+                and claim_broker(event.payload) == broker
                 and event.payload.get("account_ref") != account_ref
                 for event in snapshot.events
             ):
@@ -314,16 +353,26 @@ class PilotJournal:
             elif kinds & _TERMINAL:
                 raise PilotJournalBlocked("signal is already terminal")
             elif kind == "ack":
-                identity = tuple(payload.get(key) for key in ("order_no", "branch_no"))
+                order = group[0].payload
+                keys = (
+                    ("order_no", "client_order_id")
+                    if claim_broker(order) == "toss"
+                    else ("order_no", "branch_no")
+                )
+                identity = tuple(payload.get(key) for key in keys)
                 if any(
                     not isinstance(value, str) or not value.strip()
                     for value in identity
                 ):
                     raise ValueError("ack requires broker order and branch numbers")
+                if (
+                    claim_broker(order) == "toss"
+                    and payload["client_order_id"] != order["client_order_id"]
+                ):
+                    raise PilotJournalBlocked("Toss ACK names another clientOrderId")
                 previous = next((event for event in group if event.kind == "ack"), None)
-                if previous is not None and identity != (
-                    previous.payload["order_no"],
-                    previous.payload["branch_no"],
+                if previous is not None and identity != tuple(
+                    previous.payload[key] for key in keys
                 ):
                     raise PilotJournalBlocked("confirmed broker identity changed")
             elif kind == "cancel_claim":
@@ -354,3 +403,59 @@ class PilotJournal:
             elif kind not in {"unresolved", "cancelled", "rejected"}:
                 raise ValueError("unknown pilot event")
             await self._write(db, signal_id, kind, now, payload)
+
+    async def resolve_unaccepted_claim(
+        self,
+        signal_id: str,
+        now: datetime,
+        *,
+        decision_ref: str,
+        actor: str,
+        reason: str,
+    ) -> dict[str, Any]:
+        """Append the one allowlisted attested ``rejected`` (zero fill) event.
+
+        The whole judgement runs under the journal writer lock, so a second
+        commit is a no-op and a concurrent write cannot slip between the read
+        and the append. Refusals raise :class:`AttestedResolveRefused`.
+        """
+        _stamp(now)
+        if not isinstance(actor, str) or not actor.strip():
+            raise ValueError("P2 attested resolve requires a non-empty actor")
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError("P2 attested resolve requires a non-empty reason")
+        async with self._transaction() as db:
+            events = await self._read(db)
+            outcome = evaluate_resolve(
+                events, signal_id=signal_id, decision_ref=decision_ref
+            )
+            if outcome == ALREADY_RESOLVED:
+                return {
+                    "status": ALREADY_RESOLVED,
+                    "signal_id": signal_id,
+                    "decision_ref": decision_ref,
+                }
+            if outcome != RESOLVED:
+                raise PilotJournalBlocked("attested resolve outcome is unknown")
+            await self._write(
+                db,
+                signal_id,
+                "rejected",
+                now,
+                {
+                    "reason": reason,
+                    "decision_ref": decision_ref,
+                    "actor": actor,
+                    "terminal_source": ATTESTED_TERMINAL_SOURCE,
+                    "venue": "NXT",
+                    "zero_fill": True,
+                },
+            )
+            return {
+                "status": RESOLVED,
+                "signal_id": signal_id,
+                "decision_ref": decision_ref,
+                "actor": actor,
+                "reason": reason,
+                "zero_fill": True,
+            }

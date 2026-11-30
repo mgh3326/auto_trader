@@ -13,6 +13,7 @@ tests/ci/test_file_shard_plan.py
 tests/ci/test_pr_gate_workflow_contract.py
 tests/ci/test_toolchain_cache_contract.py
 tests/core/test_normalizers.py
+tests/core/test_numeric_bind.py
 tests/infra/test_run_owned_database.py
 tests/integration/test_ingest_freqtrade_report.py
 tests/integration/test_rob279_staged_pipeline_e2e.py
@@ -93,6 +94,7 @@ tests/routers/test_research_minutes_ingest_kis_day.py
 tests/routers/test_research_minutes_ingest_static_guard.py
 tests/routers/test_strategy_events_router.py
 tests/routers/test_trade_journals_router.py
+tests/routers/test_tradingview_alerts.py
 tests/schemas/test_pagination.py
 tests/schemas/test_session_context_schemas.py
 tests/scripts/b0x/kr/kiwoom/test_kiwoom_coordination_wiring.py
@@ -171,6 +173,8 @@ tests/services/buy_gate_ab_shadow/test_scoring_symmetry.py
 tests/services/daily_candles/test_crypto_candles_1d_migration.py
 tests/services/daily_candles/test_crypto_candles_1m.py
 tests/services/daily_candles/test_crypto_instruments.py
+tests/services/daily_candles/test_exact_numeric_bind.py
+tests/services/daily_candles/test_exact_numeric_bind_db.py
 tests/services/daily_plan/test_bundle_db.py
 tests/services/daily_plan/test_migration_db.py
 tests/services/daily_plan/test_unavailable_inputs.py
@@ -347,6 +351,7 @@ tests/services/test_downside_watch_service_no_broker_imports.py
 tests/services/test_enrichment_negative_cache.py
 tests/services/test_finnhub_news.py
 tests/services/test_halt_detection.py
+tests/services/test_hk7406_tradingview_comparison.py
 tests/services/test_kis_mock_inference_expiry_unit.py
 tests/services/test_kis_mock_retrospective_pending.py
 tests/services/test_kiwoom_execution_ledger.py
@@ -458,6 +463,7 @@ tests/test_hk6036_upbit_shadow_migration_db.py
 tests/test_hk6406_event_format_migration.py
 tests/test_hk7095_daily_receipts_migration_db.py
 tests/test_hk7288_short_credit_migration.py
+tests/test_hk7406_tradingview_migration.py
 tests/test_ingest_validated_run_card_cli.py
 tests/test_invest_api_scalping_router.py
 tests/test_invest_app_spa_router_safety.py

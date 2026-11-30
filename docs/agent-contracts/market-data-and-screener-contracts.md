@@ -144,10 +144,11 @@ KR Naver 업종과 US Yahoo Finance Industry/Sector를 `symbol_sectors` 테이�
 
 - 시장 전체 일일 목록은 공식 `https://opendart.fss.or.kr/api/list.json`(공시검색)을 `bgn_de=end_de=<접수일>`, `page_count=100`으로 페이지를 넘기며 읽는다(`app/services/market_events/dart_helpers.py::fetch_dart_filings_for_date`). 스크래핑(`OpenDartReader.list_date_ex`)은 쓰지 않는다. 각 요청은 `dart_capital._request`의 닫힌 오류 처리 한 곳을 지난다. 한 접수일이 50쪽(`DART_LIST_MAX_PAGES`, 5,000건)을 넘으면 목록을 불완전으로 보고 실패한다. 같은 접수번호는 한 번만 남긴다(페이지 사이 이동 대비).
 - 🔴 **[결론 — 확인됨]** 공식 `list.json`의 `rcept_dt`는 `YYYYMMDD`뿐이고 접수 시각 필드가 없다(공식 필드표, 2026-11-27 확인: https://opendart.fss.or.kr/guide/detail.do?apiGrpCd=DS001&apiId=2019001). 행의 출처와 식별은 공식 목록이다.
-- **접수 시각 보강 (hk 6968 보존, hk 6408 라운드 7)**: 시각은 같은 날짜의 `list_date_ex` 스크래핑에서만 온다. 이 보강은 **매일 실행(`ingest_market_events`)에만** 있다. 백필(`scripts/backfill_dart_disclosures.py`)은 공식 행을 날짜 정밀도로만 쓰고 스크래핑을 하지 않는다(`--receipt-times` 없음, 예산 대상 호출 없음). 백필된 과거 행은 날짜 정밀도로 남는다. 저장소의 시각 보존 장치(`_keep_known_receipt_time`)가 백필이 이미 있는 시각을 지우지 않게 한다.
+- **접수 시각 보강 (hk 6968 보존, hk 6408 라운드 7, hk 7434)**: 시각은 같은 날짜의 공개 `dsac001/search.ax` 목록 스크래핑에서만 온다 — 우리가 직접 페이지를 읽는 리더(`dart_helpers.scrape_dart_receipts_for_date`)다. 키도 디스크 캐시도 없다. 이 보강은 **매일 실행(`ingest_market_events`)에만** 있다. 백필(`scripts/backfill_dart_disclosures.py`)은 공식 행을 날짜 정밀도로만 쓰고 스크래핑을 하지 않는다(`--receipt-times` 없음, 예산 대상 호출 없음). 백필된 과거 행은 날짜 정밀도로 남는다. 저장소의 시각 보존 장치(`_keep_known_receipt_time`)가 백필이 이미 있는 시각을 지우지 않게 한다.
+- **[확인됨, hk 7434]** `GET dart.fss.or.kr/dsab007/detailSearch.ax`는 키 없이 되는 목록이지만 결과 표에 접수일자(`YYYY.MM.DD`)뿐이고 접수 시각 열이 없다 — 접수 시각 원천이 아니다(2026-11-30 확인). 시각이 있는 공개 페이지는 `dsac001/search.ax`(기간별 공시, `시간` 열)뿐이다.
 - 보강 규칙: 접수번호가 정확히 일치하고 접수일이 같은 공식 행에만 `HH:MM`을 붙인다(`join_receipt_times`). 시각은 `raw_payload_json.rcept_dt`에 남고 발행 열(`published_*`)은 비운다. 그래서 `disclosure_timing`은 `dart_receipt_time` 출처·분 정밀도로 읽는다. 같은 접수번호가 여러 번 나오면 모든 등장이 같은 시각일 때만 그 시각을 쓴다. 서로 다른 시각이면 모호하므로 버린다.
 - 🔴 **완전성은 적용 범위(coverage)로 판정한다**: 스크래핑 결과가 그날의 공식 접수번호 전부를 포함하지 않으면 보강은 `None`이고, 그날 파티션은 `pending`(`receipt_time_unavailable`)으로 남아 다음 실행이 다시 읽는다. 스크래핑 실패도 같다. 공식 행은 날짜 정밀도로 저장된다(fail-open, 버리지 않는다).
-- 🔴 **페이지 상한은 설치된 소스에서 읽는다**: `OpenDartReader==0.2.3`(`uv.lock` 고정, `OpenDartReader/dart_utils.py` 57행 `for page in range(1, 100):`)의 `list_date_ex`는 페이지 크기 인자를 보내지 않으며, 페이지 수 상한은 99다(`SCRAPE_CEILING_PAGES = 99`). 페이지 크기는 소스에 없으므로 상수로 두지 않는다. 테스트 `test_the_installed_opendartreader_is_the_pinned_version`과 `test_the_scrape_ceiling_matches_the_installed_source`가 설치 버전과 상한을 고정한다. 버전을 올리면 이 두 테스트가 실패하고 재검토가 필요하다.
+- 🔴 **페이지 수는 서버가 선언한 건수로 판정한다 (hk 7434)**: `search.ax` 첫 페이지 헤더의 건수(`txtCB`, 예: `2,118건`)를 읽고 그 수만큼 모을 때까지 다음 페이지를 읽는다. 선언 건수 전에 '검색된 자료가 없습니다' 조각이나 읽기 실패가 오면 그 페이지를 `DART_SCRAPE_PAGE_ATTEMPTS`회 재시도하고, 그래도 안 되면 읽기 실패로 둔다 — 과거 `list_date_ex`는 중간 페이지의 일시적 빈 응답을 목록 끝으로 읽어 스크래핑을 잘랐고, 그 잘린 결과가 coverage 판정을 영구히 실패시켰다. `SCRAPE_CEILING_PAGES = 99`는 방어용 상한일 뿐 기대 페이지 수가 아니다. 첫 페이지의 빈 응답은 정상적인 0건 날이다.
 - 🔴 **백필 예산은 DART HTTP 시도를 센다**: `--max-calls`는 목록 페이지 요청뿐 아니라 각 시도(020 재시도 포함)를 센다. `dart_capital._request`가 시도마다 훅을 부르고, 그 훅이 예산을 차감한다. 예산이 다 떨어지면 그 날은 `failed`로 남고(성공 처리하지 않는다) 실행은 `call_budget_exhausted`로 멈춘다. 다음 실행이 그 날을 다시 읽는다.
 - 🔴 **알려진 한계**: 백필로 쓴 과거 행은 날짜 정밀도다. 매일 실행이 그 날을 다시 보강하기 전까지 시각이 없고, 분 정밀도 트리거(`dart_minute_trigger`)는 그 공시를 `receipt_time_unknown`으로 보고한다.
 - 종목: 공식 행의 `stock_code`(6자리, 영문 포함 KRX 단축코드 포함)가 심볼이다. 없으면(비상장) hk 4591 registry 규칙을 따른다. `corp_code`는 심볼이 되지 않는다.
@@ -167,9 +168,8 @@ KR Naver 업종과 US Yahoo Finance Industry/Sector를 `symbol_sectors` 테이�
   (`mark_partition_pending`; `succeeded` 도 `failed` 도 아니다). 다음 실행(18:30, 다음 07:00)이 그 날을 다시 받는다.
 - 🔴 지난 날짜의 확정 세션 0건은 지금처럼 `RuntimeError`(failed)다. 캘린더 unknown 분기도 오늘에 대해서 그대로 실패한다.
   행이 있었지만 전부 파싱 불가인 경우(#1085)는 오늘이어도 pending 이 아니다. 확정 비세션 0건은 오늘이어도 `succeeded` 다.
-- 🔴 `fetch_dart_filings_for_date` 는 대상 날짜 ≥ 오늘이면 `use_cache` 값과 무관하게 `list_date_ex(cache=False)` 로 받는다.
-  OpenDartReader 는 페이지 URL 마다 `docs_cache/` 에 한 번 쓰고 계속 되돌려 주므로, 이른 "검색된 자료가 없습니다" 페이지가
-  이후 실행에서 늦게 올라온 공시를 가린다.
+- 🔴 접수 시각 스크래핑은 항상 새 페이지를 읽는다 — 디스크 캐시가 없다(hk 7434). 과거 OpenDartReader 의
+  `docs_cache/` 는 이른 "검색된 자료가 없습니다" 페이지를 계속 되돌려 줘 이후 실행에서 늦게 올라온 공시를 가렸다.
 - CLI 요약 JSON 은 기존 키를 그대로 두고 `pending`(미완료 파티션 수)을 추가한다. `failed == 0` 이면 pending 이 있어도 종료 코드 0이다.
   `pending` 키는 날짜 단위 루프 경로(dart 등)에만 있고 finnhub 범위 경로는 바뀌지 않았다.
 
@@ -1507,6 +1507,12 @@ Go 시세 수집기는 DB 에 직접 쓰지 않는다. 닫힌 1분봉은 토큰 
 
 **선물 market (hk 6424)**: `market="futures"` 항목은 같은 게이트·토큰·항목별 결과 모양으로 `research.kr_futures_candles_1m`에만 쓰며, 쓰기는 `ON CONFLICT (time_utc, symbol) DO NOTHING`이고 재전송은 0행이다(`retrieved_at`은 첫 수신). `symbol`은 `<PRODUCT>.<YYMM>` 정본이며 `product`·`contract_month`(YYMM)·`roll_state`·`session_segment`·`session_date`는 서버가 같은 Python 규칙(`parse_futures_contract_symbol`, `roll_state`, `session_segment_of("futures", …)`, `futures_session_date`)으로 다시 계산한다. 보내온 값은 선택 필드이며 서버 값과 다르면 항목별 `*_mismatch`로 거부하고, 서버는 그 값을 채택하지 않는다. `roll_state`의 앞/다음 판정에는 종목마스터의 상장 결제월이 필요하다: 공개 마스터(`fetch_master_rows`, 자격증명·선물 시세 게이트 없음)를 프로세스 안에서 1시간 캐시하며, 읽지 못하면 선물 항목은 `master_unavailable`로 거부한다(상태를 추측해 저장하지 않으며 재전송 가능). `venue`는 `KRX`만 받고 `value`는 없어야 한다(`field_not_applicable`). 주식 시장(kr/us) 항목에 선물 전용 필드가 실리면 같은 사유로 거부한다.
 
+### TradingView alert record-only ingest (hk 7406)
+
+`POST /trading/api/tradingview/alerts` (`app/routers/tradingview_alerts.py`) stores one TradingView alert in insert-only `research.tradingview_alerts`. The token is in the closed JSON body because TradingView webhooks cannot set a custom header; `AuthMiddleware` checks the exact-string `TRADINGVIEW_ALERT_INGEST_ENABLED == "true"` gate first (default off → 404 before DB), then missing token → 403 and constant-time body-token mismatch → 401. The body is capped at 4,096 bytes before FastAPI dependencies run. Payload keys are exactly `token`, `signal_id`, `strategy`, `strategy_version`, `symbol`, `timeframe`, `bar_close`, `side`, `price`, and `alert_fired_at`; unknown keys are refused and the token is never persisted. `bar_close` accepts an aware timestamp or the Pine hidden-plot epoch-milliseconds representation; `alert_fired_at` is aware `{{timenow}}`; `received_at` is database/server generated. `signal_id` is unique and conflicts do nothing; duplicate deliveries append a receipt to insert-only `research.tradingview_alert_duplicates` and return `already_present` with per-request `duplicate_count=1`.
+
+The read-only `scripts/compare_tradingview_signals.py --from ... --to ...` compares the `TREND-TSMOM`/`v1`, `BINANCE:BTCUSDT.P`, 4h alert contract to AT `BTCUSDT` signals recomputed from the sealed strategy evaluator and existing complete-only 1m → UTC 4h aggregator. It bounds the requested window to 31 days and reports matched/missing/extra/direction mismatch counts, duplicate delivery receipts joined to the selected alert contract and bar-close window, repeated stored signal keys, price delta, and bar-close→alert and alert→receive latency. If a required complete-only AT bar is unavailable, its close is inconclusive and its alerts are excluded from signal-key comparison rather than called extra. It does not query fills. Any TradingView strategy tester fills are virtual and explicitly reported apart from broker fills. Operator setup and the one record-only alert Pine example are in `docs/runbooks/tradingview-alert-ingest.md`; no scheduler, order, or forwarding path is connected. Tests: `tests/routers/test_tradingview_alerts.py`, `tests/services/test_hk7406_tradingview_comparison.py`, and `tests/test_hk7406_tradingview_migration.py`.
+
 ### 장중 급등·급락 관측 로그 (hk 6154)
 
 잠들어 있던 ROB-222 순위 스냅샷(`invest_momentum_event_snapshots`)을 **삽입 전용 관측 로그**로 되살린다. 🔴 주문·승인·정책 경로와 무관하고, 스케줄러 등록은 없다(하드룰 6: DAG 는 `deploy/dagu/at-intraday-movers/` 사본, 등록은 설계 세션). 기본 KR 정규장 면과 기록 규칙은 이 절을 따른다. NXT/장후 면은 hk 6758 절을 따른다. 테마 이벤트(`upsert_theme`)는 범위 밖이다. 미국(3단계)은 hk 6510 이 아래 절로 더했다. 런북 `docs/runbooks/intraday-movers.md`.
@@ -1902,7 +1908,10 @@ SELECT v.seq, v.metadata -> 'allocation_comparison'
 그 밖은 `unknown`과 닫힌 사유(`input_missing`·`input_invalid`·
 `observed_time_unproven`·`observed_after_cutoff`·`input_stale`·
 `direction_unclassified`)이며 0이나 "악재 없음"이 되지 않는다. 후보마다 입력별
-상태와 순위에 쓴 입력(`inputs_used`)을 남긴다.
+상태와 순위에 쓴 입력(`inputs_used`)을 남긴다. 예외(hk 7434): 수집 파티션으로
+확인된 빈 목록 입력(`{"items": [], "state": "none_confirmed"}`)은 `unknown`이
+아니라 어느 쪽도 아닌 순방향 0으로 센다(중립 점수와 같다). 항목이 있는데
+그 상태면 `input_invalid`다.
 
 **번들의 선택 키.** 후보 evidence 행의 `ranking_inputs`에서
 `dist_to_support_pct`·`rsi_14`·`daily_turnover`·`pbr`·`foreign_net`은
@@ -1982,7 +1991,7 @@ KR 단축코드만(hk 6970): `validator.KR_SHORT_CODE`와 같은 `[0-9A-Z]{6}`�
 | `pbr` | `market_valuation_snapshots` `naver_finance`, 양수만 |
 | `foreign_net` | `investor_flow_snapshots` `naver_finance` 의 직전 세션까지 확정 5세션 합, 단위 `shares`(close 는 읽지 않는다, hk 6317) |
 | `news` | `news_articles` + `symbol_news_relevance`; 마감 전에 판정된 `excluded` 만 뺀다. 분·초 정밀도 발행 시각만 `event_at` |
-| `disclosures` | `market_events` `dart`·`naver_disclosure`; 발행 시각·제공자 시각·DART 접수 시계가 없으면 시각 미증명 |
+| `disclosures` | `market_events` `dart`·`naver_disclosure`; 발행 시각·제공자 시각·DART 접수 시계가 없으면 시각 미증명. 항목이 하나도 없고 창(직전 세션~`session_date`의 모든 일자)을 덮는 `dart` 수집 파티션이 전부 `succeeded`이면 `{"items": [], "state": "none_confirmed"}`의 명시된 빈 입력을 낸다; `pending`·`failed`·없는 파티션이 하나라도 있으면 `input_missing`을 유지한다(hk 7434) |
 | `accounts` | 계좌 가치 스냅샷의 KRW 현금(읽은 0 은 `{"value":"0",…}`)과 주차 보유 |
 
 - **시각 규칙**: 마감 뒤에 생긴 행은 `observed_after_cutoff`, `updated_at` 이 `created_at` 보다 늦거나

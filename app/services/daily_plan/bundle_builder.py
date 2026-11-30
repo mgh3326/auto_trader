@@ -5,9 +5,13 @@ out. No database, broker, network or order code, and no clock.
 
 Every input carries its own times and is either present or an explicit
 ``{"unavailable": <closed reason>}``. An unknown never becomes zero, a neutral
-direction or a missing key (design §7.1, §7.2). No source stores a news or
-disclosure direction and ``app/**`` runs no model, so items leave ``direction``
-out and the comparison reports ``direction_unclassified``.
+direction or a missing key (design §7.1, §7.2). The one exception is a
+collector-proven empty list: when no disclosure item exists and every DART
+partition of the bundle window succeeded, disclosures is
+``{"items": [], "state": "none_confirmed"}`` instead of ``input_missing``
+(hk 7434). No source stores a news or disclosure direction and ``app/**``
+runs no model, so items leave ``direction`` out and the comparison reports
+``direction_unclassified``.
 """
 
 import hashlib
@@ -15,7 +19,7 @@ import json
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -31,6 +35,7 @@ from app.services.daily_plan.bundle import (
     decimal_string,
 )
 from app.services.daily_plan.vocabulary import (
+    LIST_INPUT_EMPTY_STATES,
     RANKING_A_INPUTS,
     RANKING_B_ADDED_INPUTS,
 )
@@ -800,7 +805,11 @@ class _Item:
 
 
 def _items_input(
-    items: Sequence[_Item], source: str, closed_at: datetime
+    items: Sequence[_Item],
+    source: str,
+    closed_at: datetime,
+    *,
+    confirmed_empty: bool = False,
 ) -> dict[str, Any]:
     """Items known by the cutoff. No source records a direction."""
     included = []
@@ -830,11 +839,37 @@ def _items_input(
         )
     if included:
         return {"items": included, "source_name": source}
-    # No row is not proof that nothing happened.
     reason = (
         "observed_after_cutoff" if late else "input_stale" if stale else "input_missing"
     )
+    if reason == "input_missing" and confirmed_empty:
+        # A succeeded collector partition proves the empty list (hk 7434).
+        return {
+            "items": [],
+            "state": LIST_INPUT_EMPTY_STATES[0],
+            "source_name": source,
+        }
+    # No row is not proof that nothing happened.
     return _unavailable(reason, source)
+
+
+def _dart_coverage_confirmed(
+    dart_partitions: Mapping[date, str] | None, facts: SessionFacts
+) -> bool:
+    """True when every DART partition of the disclosure window succeeded.
+
+    The window is every calendar date a bundle disclosure could carry:
+    previous_session through session_date inclusive. A pending, failed or
+    absent partition keeps the empty list unproven (hk 7434).
+    """
+    if not dart_partitions:
+        return False
+    days = (facts.session_date - facts.previous_session).days
+    return all(
+        dart_partitions.get(facts.previous_session + timedelta(days=offset))
+        == "succeeded"
+        for offset in range(days + 1)
+    )
 
 
 def _news_items(
@@ -1007,10 +1042,12 @@ def build_bundle(
     inputs: Mapping[str, SymbolInputs],
     accounts: Sequence[AccountRow],
     bindings: Mapping[str, AccountBinding],
+    dart_partitions: Mapping[date, str] | None = None,
 ) -> dict[str, Any]:
     """Return the canonical (JSON-native) bundle body for one plan day."""
     if closed_at > cutoff_at:
         raise ValueError("bundle_closed_after_cutoff")
+    disclosures_confirmed = _dart_coverage_confirmed(dart_partitions, facts)
     series = _account_rows(accounts, facts.session_date)
     routable = {
         binding.account_ref: binding.account_mode for binding in bindings.values()
@@ -1062,6 +1099,7 @@ def build_bundle(
                         _disclosure_items(data.disclosures, facts),
                         DISCLOSURE_SOURCE,
                         closed_at,
+                        confirmed_empty=disclosures_confirmed,
                     ),
                 },
             }

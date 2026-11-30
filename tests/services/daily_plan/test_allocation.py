@@ -755,3 +755,27 @@ def test_missing_bundle_leaves_every_input_unknown():
     assert view["ineligible_reason"] == "account_facts_missing"
     assert block["account_facts"] == []
     assert block["input_bundle_sha256"] is None
+
+
+def test_a_confirmed_empty_list_is_neither_positive_nor_negative():
+    """hk 7434: a collector-proven empty disclosures list is a neutral input."""
+    record = {"items": [], "state": "none_confirmed"}
+    block = compare([evidence("000001", {"disclosures": record})], {"000001": row()})
+    view = block["candidates"][0]["inputs"]["disclosures"]
+    assert view == {
+        "state": "present",
+        "reason": None,
+        "value": "0",
+        "used_items": 0,
+        "excluded": {},
+    }
+    assert block["candidates"][0]["B"]["inputs_used"] == ["disclosures"]
+    assert block["candidates"][0]["B"]["score"] == "0.5"
+
+
+def test_a_confirmed_empty_state_with_items_is_invalid():
+    record = {"items": [{"direction": "positive", **PROVEN}], "state": "none_confirmed"}
+    block = compare([evidence("000001", {"disclosures": record})], {"000001": row()})
+    view = block["candidates"][0]["inputs"]["disclosures"]
+    assert view["state"] == "unknown"
+    assert view["reason"] == "input_invalid"

@@ -136,7 +136,27 @@ staleness 비교가 영원히 거짓이라 복구 스캔에서 보이지 않는�
    (예: `BINANCE_SPOT_DEMO_ENABLED`, `KIWOOM_MOCK_ENABLED`, `TOSS_API_ENABLED`) +
    per-call `confirm=True` 이중 게이트 뒤에 있다. **게이트 완화, 호스트 allowlist 확장,
    fail-closed→fail-open 전환, 하드 인바리언트 상수(레버리지 1x, notional cap, 동시 포지션
-   상한 등) 변경 금지.** 이런 변경이 필요해 보이면 멈추고 운영자에게 보고하라.
+   상한 등) 변경 금지.** 코드와 워커는 이것을 스스로 바꾸지 않는다. 바꿀 때의 절차는 다음과 같다.
+   게이트 완화와 읽기 전용 시세 호스트 추가는 무엇을(게이트, 이전→이후, 이유) hk 에 적고, 그 결정을 이 규칙이나
+   계약 문구에 적는 PR 로 적용한다(운영자 2026-11-26 `decision/2026-11-26/at-6667-live-orders-and-gates`,
+   2026-11-29 `decision/2026-11-29/at-market-data-all-sources`). 상한 상수 인상, 종료일 연장,
+   fail-closed→fail-open 전환은 운영자 결정이 먼저다.
+
+   **누가 주문을 시작하나** (2026-11-30 기준. 줄마다 운영자 결정이 있다. 표에 없는 종류는 운영자에게 묻는다.)
+
+   | 주문 종류 | 시작하는 쪽 | 근거 |
+   |---|---|---|
+   | 모의·데모·paper 주문, 그 러너와 예약 | auto_trader 설계 세션. 운영자에게 묻지 않는다 | `decision/2026-11-27/at-autonomous-strategy-orders` 8항, `decision/2026-11-26/at-6667-separate-approvals` 2항, `decision/2026-11-29/at-verification-writes-allowed`, `decision/2026-11-30/at-unattended-pilots` 5항 |
+   | TradingView 알림 → 모의 주문(Binance 데모, Alpaca Paper) | 자동. 실계좌 경로로는 연결하지 않는다 | `decision/2026-11-30/at-unattended-pilots` 3항 |
+   | 실전 pilot(아래 P2·P4·P5·P6 예외, 병합되면 P1) | 설계 세션: 게이트 설정, 실행 시작(`--confirm`, 예약 실행 포함), 정지. 운영자에게 묻지 않는다 | `decision/2026-11-30/at-design-session-runs-live-pilots` 1항 |
+   | 새 실전 pilot: 기존 실계좌, 현금 또는 1배, 지정가만, 주문당 300,000 KRW 이하, 잠금 상수, 기본 off 게이트와 실행별 `--confirm`, kill, append-only 저널, 종료일 | 설계 세션이 결정 문서를 쓰고 시작한다. 그 PR 이 아래에 예외 문장을 더한다 | 같은 결정 2항 |
+   | 전략 자동 실주문(Fillwire → E1 게이트웨이) | 규칙에 따른 자동 무장. 주문별 승인 없음 | `decision/2026-11-27/at-autonomous-strategy-orders`. 실전 활성화는 `decision/2026-11-28/at-operator-list-recommended` 5항이 보류했다 |
+   | 실계좌 세션의 판단 주문 | 기존 제안·자동승인·승인 카드 경로 | `docs/agent-contracts/approval-and-shadow-contracts.md` |
+   | 선물·신용·공매도·1배 초과 pilot(P3 포함), Upbit funding buy(hk 7378)의 매수 정책 작성과 시작, 계좌·키·입출금 | 운영자 | `decision/2026-11-30/at-design-session-runs-live-pilots` |
+
+   이 표는 누가 시작하는지만 정한다. 각 경로의 게이트·상한·저널·미확정 주문 재송신 금지는 아래 문장과 계약 그대로다.
+   아래 문장과 `docs/agent-contracts/broker-and-ledger-contracts.md` 의 pilot 절에 있는 "수동"·"수동 실행만"은 운영자 본인
+   실행을 뜻하지 않는다.
    ROB-1474의 명시 운영자 결정(2026-11-02 mock-trading-all-venues-no-caps)은
    Alpaca paper 크기 상한 제거만 예외다. endpoint·예상 계정·이중 게이트는 유지한다.
    ROB-1474 전략 CLI도 기본 off 이중 게이트와 예상 계좌 검증을 유지하며,
@@ -158,6 +178,9 @@ staleness 비교가 영원히 거짓이라 복구 스캔에서 보이지 않는�
    호출별 `--confirm`, 기존 승인 해시·send intent·손실매도 가드를 모두 적용한다.
    고정 2종목·주당 300,000원·KST 일 10주문·일 손실 100,000원·2026-12-31 종료를
    공유 append-only 저널로 통제한다. 미확정 주문은 재송신하지 않고 새 주문을 막는다.
+   hk 7435의 Toss 경로(`--broker toss`)는 같은 pilot·같은 저널·같은 상한이며 추가로
+   기본 off `KIS_LIVE_P2_NXT_TOSS_ENABLED="true"`가 필요하고 `nxt_pre`만 허용한다
+   (Toss 통합 애프터마켓은 KRX·NXT 합집합이라 NXT 체결을 보장할 수 없다).
    hk 7393 P4 예외는 `decision/2026-11-29/at-live-pilots-approved` 및
    `decision/2026-11-29/at-live-pilot-p4-build-before-ready`에 따른 별도 Binance USD-M
    러너에 한정한다. 구현과 병합은 계정 준비 전에 가능하며, 실행은 USD-M 계정 및 키 권한·
@@ -196,6 +219,11 @@ staleness 비교가 영원히 거짓이라 복구 스캔에서 보이지 않는�
    기본은 scheduleless 출고(CLI/수동 lever만).
    예외(운영자 2026-11-22, hk 6037): pi 자동 배포 follow 타이머의 유닛 파일(`deploy/shiftgate/pi/at-follow.*`)은 레포에 두되 설치·enable 은 운영자만 한다
    (`docs/agent-contracts/developer-reference-contracts.md` 「pi 자동 배포」). 레포 코드는 타이머를 스스로 설치하지 않는다.
+   예외(운영자 2026-11-30, `decision/2026-11-30/at-design-session-runs-live-pilots`): 하드룰 4의 실전 pilot 러너를 시작하는
+   Dagu 예약은 auto_trader 설계 세션이 등록·수정·삭제한다. 이 문장이 그 러너들에 대한 명시 승인이다. 레포 코드는 예약을
+   스스로 설치하지 않는다. 모의 러너와 조건 감지기의 상시 예약(운영자 2026-11-26,
+   `decision/2026-11-26/at-6667-separate-approvals` 2항)과 검증 목적의 DB 전용 예약(운영자 2026-11-29,
+   `decision/2026-11-29/at-verification-writes-allowed`)도 설계 세션이 등록한다. 그 밖의 신규 스케줄은 위 규칙 그대로다.
 7. **kis_mock 주문은 귀속 없이 나가지 않는다**: `place_order(is_mock=True)` /
    `account_mode="kis_mock"` 는 **`strategy` 필수**. 브로커 전송 **이전에**
    `review.kis_mock_signal_ledger` 에 신호 행이 커밋돼야 하고, 실패하면 주문을 보내지 않는다
