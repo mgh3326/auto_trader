@@ -376,6 +376,9 @@ tests/services/paper_evaluation/test_evaluation_config_hash.py
 tests/services/paper_evaluation/test_integration.py
 tests/services/paper_evaluation/test_models.py
 tests/services/paper_validation/test_migration.py
+tests/services/pilot_safety/test_global_loss.py
+tests/services/pilot_safety/test_kill_store_and_alerts.py
+tests/services/pilot_safety/test_migration_shape.py
 tests/services/protected_quantity/test_acceptance.py
 tests/services/protected_quantity/test_config.py
 tests/services/protected_quantity/test_service.py

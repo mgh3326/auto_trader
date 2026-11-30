@@ -76,9 +76,7 @@ async def test_resume_appends_operator_event():
 
 def test_alert_is_noop_without_webhook(monkeypatch):
     monkeypatch.setattr(alerts.settings, "discord_webhook_alerts", None)
-    assert (
-        alerts.alert("kill", "x", event_key="k1", fields={"pilot": "p2"}) is False
-    )
+    assert alerts.alert("kill", "x", event_key="k1", fields={"pilot": "p2"}) is False
 
 
 def test_alert_dedupes_same_event_key(monkeypatch):

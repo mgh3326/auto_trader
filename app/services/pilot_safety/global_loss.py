@@ -35,9 +35,7 @@ class GlobalLoss:
     unknown_reasons: tuple[str, ...] = field(default_factory=tuple)
 
 
-def _to_krw(
-    value: Decimal, currency: str, usd_krw: Decimal | None
-) -> Decimal | None:
+def _to_krw(value: Decimal, currency: str, usd_krw: Decimal | None) -> Decimal | None:
     if currency == "KRW":
         return value
     if currency in _USD_LIKE:

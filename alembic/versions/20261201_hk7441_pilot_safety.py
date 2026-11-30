@@ -70,9 +70,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.execute(
-        "LOCK TABLE review.pilot_global_kill_events IN ACCESS EXCLUSIVE MODE"
-    )
+    op.execute("LOCK TABLE review.pilot_global_kill_events IN ACCESS EXCLUSIVE MODE")
     op.execute(
         """DO $$ BEGIN
         IF EXISTS (SELECT 1 FROM review.pilot_global_kill_events) THEN

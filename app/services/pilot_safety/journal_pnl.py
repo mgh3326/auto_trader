@@ -219,6 +219,7 @@ async def p6_ledger(session) -> PilotLedger:
                     gross += fill_price - _dec(claim["entry_price"])
             except (KeyError, InvalidOperation, ValueError):
                 reasons.append(f"p6_fill_unparsed:{signal_id}")
+                continue
             if claim.get("side") == "buy":
                 entries[signal_id] = (claim, fill_price)
             elif claim.get("side") == "sell":
