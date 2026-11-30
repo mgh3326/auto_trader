@@ -34,6 +34,7 @@ broker-mutation code, and no Toss module at runtime.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
@@ -146,6 +147,60 @@ class KisMinuteReader(Protocol):
     async def fetch_my_stocks(self) -> list[dict[str, Any]]: ...
 
     async def fetch_my_us_stocks(self) -> list[dict[str, Any]]: ...
+
+
+#: Minimum spacing between KIS reads while the P2 pilot flag is active
+#: (hk 7436). KIS meters per app key across all processes; ~0.9/s leaves the
+#: pilot's order POST almost the whole quota.
+P2_PACED_MIN_INTERVAL = timedelta(seconds=1.1)
+
+
+class _P2PacedMinuteReader:
+    """Wrap a KisMinuteReader and pace every KIS read to P2_PACED_MIN_INTERVAL.
+
+    The shared pilot-active flag is consulted at each read boundary, so an
+    in-flight batch starts pacing when the runner activates the flag and
+    stops once it expires (hk 7436). The collector is the heaviest process
+    on the shared app key, so it yields the quota the pilot's order POST
+    needs.
+    """
+
+    def __init__(
+        self,
+        inner: KisMinuteReader,
+        is_active: Callable[[], Awaitable[bool]],
+    ) -> None:
+        self._inner = inner
+        self._is_active = is_active
+        self._last: datetime | None = None
+
+    async def _pace(self) -> None:
+        now = datetime.now(UTC)
+        if self._last is not None:
+            wait = P2_PACED_MIN_INTERVAL - (now - self._last)
+            if wait.total_seconds() > 0:
+                await asyncio.sleep(wait.total_seconds())
+        self._last = datetime.now(UTC)
+
+    async def inquire_minute_chart(self, *args: Any, **kwargs: Any) -> pd.DataFrame:
+        if await self._is_active():
+            await self._pace()
+        return await self._inner.inquire_minute_chart(*args, **kwargs)
+
+    async def inquire_overseas_minute_chart(self, *args: Any, **kwargs: Any) -> Any:
+        if await self._is_active():
+            await self._pace()
+        return await self._inner.inquire_overseas_minute_chart(*args, **kwargs)
+
+    async def fetch_my_stocks(self) -> list[dict[str, Any]]:
+        if await self._is_active():
+            await self._pace()
+        return await self._inner.fetch_my_stocks()
+
+    async def fetch_my_us_stocks(self) -> list[dict[str, Any]]:
+        if await self._is_active():
+            await self._pace()
+        return await self._inner.fetch_my_us_stocks()
 
 
 @dataclass(frozen=True, slots=True)
@@ -1355,6 +1410,13 @@ async def collect(
     KIS labels are unchanged (no day-market window is known).
     """
     batch = batch_id or new_batch_id(market, clock())
+    # hk 7436: while a live P2 pilot holds the shared app-key quota, pace every
+    # KIS read in this run. The wrapper consults the flag at each read, so a
+    # pilot that activates mid-run is still paced. Redis down or flag absent
+    # reads as no pacing.
+    from app.services.kis_p2_active import pilot_active
+
+    kis = _P2PacedMinuteReader(kis, is_active=pilot_active)
     nxt = set(nxt_eligible)
     backfill = set(backfill_symbols)
     backfill_pages = 0

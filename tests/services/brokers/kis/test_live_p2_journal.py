@@ -123,6 +123,19 @@ async def test_concurrent_claims_have_one_winner(db, journal):
     assert (await journal.snapshot(NOW)).orders_today == 1
 
 
+async def test_claim_accepts_new_price_cap_and_rejects_prices_above_it(journal):
+    above_cap_journal = PilotJournal(session_factory=FakeDatabase().session)
+    with pytest.raises(ValueError, match="locked price range"):
+        await above_cap_journal.claim("above-cap", NOW, BUY | {"price": 1_500_001})
+
+    await journal.claim("at-cap", NOW, BUY | {"price": 1_500_000})
+
+    state = await journal.snapshot(NOW)
+    assert [event.signal_id for event in state.events if event.kind == "claim"] == [
+        "at-cap"
+    ]
+
+
 async def test_cancel_claim_requires_confirmed_order_and_stays_single_send_after_kill(
     journal,
 ):
