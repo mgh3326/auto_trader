@@ -162,7 +162,9 @@ class FakeBroker:
             "accepted", DaytimeSendResult("accepted", order_no=f"C{order_no}")
         )
 
-    async def order_state(self, *, order_no, symbol, exchange, claimed_at):
+    async def order_state(
+        self, *, order_no, symbol, branch_no, claimed_at, side, quantity, price
+    ):
         queue = self.states.get(order_no, [None])
         return queue[0] if len(queue) == 1 else queue.pop(0)
 

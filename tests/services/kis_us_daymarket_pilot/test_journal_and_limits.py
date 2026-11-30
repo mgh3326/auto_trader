@@ -111,6 +111,16 @@ async def test_sell_must_match_the_open_entry_and_buy_waits_for_exit():
 
 
 @pytest.mark.asyncio
+async def test_legacy_claim_accepts_fill_at_rounded_wire_limit():
+    journal, _ = memory_journal()
+    await journal.claim("b1", NOW, BUY | {"price": "181.146"})
+    await journal.append("b1", "ack", NOW, {"order_no": "1"})
+    await journal.append("b1", "filled", NOW, {"fill_price": "181.15"})
+    snapshot = await journal.snapshot(NOW)
+    assert snapshot.open_position.entry_price == Decimal("181.15")
+
+
+@pytest.mark.asyncio
 async def test_fill_requires_ack_and_respects_the_limit():
     journal, _ = memory_journal()
     await journal.claim("b1", NOW, BUY)

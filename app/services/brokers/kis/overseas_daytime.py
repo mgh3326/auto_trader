@@ -100,10 +100,13 @@ def _whole(value: Any) -> int | None:
     return int(parsed)
 
 
-def _format_price(price: Decimal) -> str:
+def daytime_limit_price(price: Decimal) -> Decimal:
     if not price.is_finite() or price <= 0:
         raise ValueError("day-market limit price must be positive")
-    return f"{price.quantize(Decimal('0.01')):f}"
+    wire_price = price.quantize(Decimal("0.01"))
+    if wire_price <= 0:
+        raise ValueError("day-market limit price rounds to zero")
+    return wire_price
 
 
 def classify_send_response(
@@ -202,7 +205,7 @@ class OverseasDaytimeClient:
             "OVRS_EXCG_CD": exchange_code,
             "PDNO": to_kis_symbol(symbol),
             "ORD_QTY": str(quantity),
-            "OVRS_ORD_UNPR": _format_price(price),
+            "OVRS_ORD_UNPR": format(daytime_limit_price(price), "f"),
             "CTAC_TLNO": "",
             "MGCO_APTM_ODNO": "",
             "ORD_SVR_DVSN_CD": "0",
