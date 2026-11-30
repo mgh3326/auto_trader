@@ -13,6 +13,8 @@ import httpx
 from websockets.asyncio.client import ClientConnection
 from websockets.exceptions import WebSocketException
 
+from app.services.pilot_safety.alerts import alert as _alert
+
 from .pilot_client import REST, SUBMIT_PATH, PilotClient
 from .pilot_journal import PilotJournal
 from .pilot_policy import (
@@ -216,6 +218,19 @@ class Pilot:
                 "loss_by_kst_day": {day: str(loss) for day, loss in losses.items()},
             },
         )
+        if quantity:
+            _alert(
+                "fill",
+                f"bithumb pilot {details['market']} {details['side']} "
+                f"terminal {state} qty {quantity}",
+                event_key=f"p5-fill:{claim}",
+                fields={
+                    "market": details["market"],
+                    "side": details["side"],
+                    "state": state,
+                    "quantity": str(quantity),
+                },
+            )
         return True
 
     async def _poll(
@@ -323,6 +338,10 @@ class Pilot:
             raise PilotRejected("pilot_killed")
         if _pending(events):
             raise PilotRejected("unresolved_claim")
+        # hk 7441 once-per-run global loss check. Runs for every intent so a
+        # kill transition is persisted/alerted; only new entries are refused.
+        if await self._global_kill_blocked() and intent.side == "bid":
+            raise PilotRejected("global_loss_kill")
         today = [
             row
             for row in events
@@ -345,6 +364,15 @@ class Pilot:
                 if not intent.probe:
                     await self._observe_small_exec(claim, observations)
                 return claim
+            except PilotRejected as exc:
+                if intent.side == "ask":
+                    _alert(
+                        "exit_refused",
+                        "P5 exit refused",
+                        event_key=claim,
+                        fields={"reason": str(exc)},
+                    )
+                raise
             finally:
                 stream.cancel()
                 try:
@@ -356,6 +384,21 @@ class Pilot:
                     while not observations.empty():
                         buffered.append(observations.get_nowait())
                     await self.journal.append("myOrder", claim, {"events": buffered})
+
+    async def _global_kill_blocked(self) -> bool:
+        from app.services.pilot_safety import alerts, check
+
+        try:
+            result = await check.check_global_kill(
+                getattr(self.journal, "session", None),
+                pilot="p5",
+                marks={},
+                usd_krw=None,
+                alert=alerts.alert,
+            )
+        except Exception:
+            return True
+        return result.blocked
 
     async def _dispatch(
         self,
@@ -451,6 +494,9 @@ class Pilot:
             "price": str(intent.price),
             "probe": intent.probe,
             "basis": str(basis),
+            "inventory_total_before": str(available + locked)
+            if intent.side == "ask"
+            else None,
             "notional": str(notional),
             "post_only": intent.post_only,
         }
@@ -486,6 +532,12 @@ class Pilot:
                 )
                 return
             await self.journal.append("submit_uncertain", claim, {})
+            _alert(
+                "unresolved_leg",
+                f"bithumb pilot submit uncertain for {intent.market}",
+                event_key=f"p5-unresolved:{claim}:submit_uncertain",
+                fields={"claim": claim, "market": intent.market},
+            )
             await self._poll(claim, details, started)
             return
         await self.journal.append(
@@ -506,6 +558,12 @@ class Pilot:
                 continue
         else:
             await self.journal.append("query_uncertain", claim, {})
+            _alert(
+                "unresolved_leg",
+                f"bithumb pilot probe query uncertain for {intent.market}",
+                event_key=f"p5-unresolved:{claim}:query_uncertain",
+                fields={"claim": claim, "market": intent.market},
+            )
             raise PilotRejected("probe_query_uncertain")
 
         await self.journal.append("cancel_started", claim, {})

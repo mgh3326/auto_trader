@@ -48,6 +48,18 @@ def _now() -> datetime:
     return datetime.now(KST)
 
 
+def _alert(
+    kind: str, summary: str, *, event_key: str, fields: dict[str, Any] | None = None
+) -> None:
+    """Emit an hk 7441 pilot-safety alert; fail-open, never raises."""
+    try:
+        from app.services.pilot_safety import alerts
+
+        alerts.alert(kind, summary, event_key=event_key, fields=fields)
+    except Exception:  # noqa: BLE001 - alerting is fail-open by contract
+        pass
+
+
 def _book_price(
     book: dict[str, Any], now: datetime, level: Literal["bid", "ask"]
 ) -> int:
@@ -192,6 +204,7 @@ async def run_once(
     adapter = toss_broker if broker_name == "toss" else broker
     account_ref = adapter.configured_account_reference()
     expected_session = "nxt_premarket" if session == "nxt_pre" else "nxt_after"
+    run_global_blocked = await journal.global_kill_blocked(marks={}, usd_krw=None)
     while True:
         # hk 7436: collectors sharing the KIS app key pace themselves while
         # this flag is fresh (TTL refreshed each iteration). KIS-only —
@@ -219,6 +232,20 @@ async def run_once(
             status = await recover(
                 journal, events, clock, confirm=True, account_ref=account_ref
             )
+            if status == "filled":
+                _alert(
+                    "fill",
+                    f"P2 fill committed for {signal}",
+                    event_key=signal,
+                    fields={"broker": broker_name},
+                )
+            elif status.startswith("unresolved"):
+                _alert(
+                    "unresolved_leg",
+                    f"P2 leg unresolved for {signal}",
+                    event_key=signal,
+                    fields={"broker": broker_name, "detail": status},
+                )
             if status in {"open", "cancel_sent_pending_readback"}:
                 await sleep(_POLL_SECONDS)
                 continue
@@ -255,9 +282,11 @@ async def run_once(
             entry_id = claim.signal_id
             entry_price = fill.payload["fill_price"]
         now = clock().astimezone(KST)
+        global_blocked = side == "buy" and run_global_blocked
         if (
             snapshot.killed
             or snapshot.daily_loss_limit_reached
+            or global_blocked
             or now.date() > ENDS
             or not deadlines.opens <= now < deadlines.new_order_cutoff
             or await adapter.active_session(now) != expected_session
@@ -389,6 +418,10 @@ async def run_once(
                     },
                 )
                 return {"status": "blocked_by_buy_ceiling", "signal_id": signal}
+            if side == "sell":
+                _alert(
+                    "exit_refused", "P2 existing exit guard refused", event_key=signal
+                )
             return {"status": "existing_kis_guard_blocked", "signal_id": signal}
         if result.get("proven_not_created") is True:
             await journal.append(

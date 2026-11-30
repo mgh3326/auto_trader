@@ -8,6 +8,7 @@ outcome is unknown stays pending forever and blocks new claims: it is never
 re-sent. Rows are never updated or deleted (database triggers refuse it).
 """
 
+import inspect
 import json
 from collections import defaultdict
 from collections.abc import AsyncIterator, Callable
@@ -113,6 +114,44 @@ def group_order_events(events: tuple[PilotEvent, ...]) -> dict[str, list[PilotEv
         if event.kind not in _NON_ORDER:
             groups[event.signal_id].append(event)
     return dict(groups)
+
+
+async def _global_kill_check(
+    session: Any,
+    *,
+    marks: dict[tuple[str, str], Decimal | None],
+    usd_krw: Decimal | None,
+) -> bool:
+    """Shared hk 7441 global-loss gate for new entries; fail closed.
+
+    ``session`` is the database session behind the locked journal tx (``None``
+    for the in-memory storage used in tests — that storage has no shared
+    tables, so it is treated as not deployed and tests stub this seam
+    directly). Any unreadable mark, FX quote, or check failure means
+    unknown, and unknown blocks. The layer is imported lazily so the
+    journal still works while it is not deployed.
+    """
+    if session is None:
+        return False
+    try:
+        from app.services.pilot_safety import alerts as _alerts
+        from app.services.pilot_safety import check as _safety_check
+    except ImportError:
+        return True
+    try:
+        result = _safety_check.check_global_kill(
+            session,
+            pilot="p6",
+            marks=marks,
+            usd_krw=usd_krw,
+            alert=_alerts.alert,
+            commit_kill=False,
+        )
+        if inspect.isawaitable(result):
+            result = await result
+    except Exception:
+        return True
+    return bool(getattr(result, "blocked", result))
 
 
 def _fee(payload: dict[str, Any]) -> Decimal | None:
@@ -359,12 +398,40 @@ class PilotJournal:
         async with self._storage.locked() as tx:
             return build_snapshot(now, await tx.read())
 
+    async def global_kill_blocked(
+        self,
+        *,
+        marks: dict[tuple[str, str], Decimal | None],
+        usd_krw: Decimal | None,
+    ) -> bool:
+        """Once-per-run read of the shared hk 7441 global-loss gate.
+
+        The check runs under the journal's advisory lock so it sees the same
+        durable state a claim admission would. ``True`` refuses new entries
+        only; exit and recovery paths must keep running.
+        """
+        async with self._storage.locked() as tx:
+            return await _global_kill_check(
+                getattr(tx, "_db", None), marks=marks, usd_krw=usd_krw
+            )
+
     async def claim(
-        self, signal_id: str, now: datetime, payload: dict[str, Any]
+        self,
+        signal_id: str,
+        now: datetime,
+        payload: dict[str, Any],
     ) -> None:
         async with self._storage.locked() as tx:
             check_claim(build_snapshot(now, await tx.read()), signal_id, now, payload)
-            await tx.write(PilotEvent(signal_id, "claim", _stamp(now), payload))
+            from app.services.pilot_safety.kill_store import entry_blocked_at_fence
+
+            blocked = payload.get("side") == "buy" and await entry_blocked_at_fence(
+                getattr(tx, "_db", None)
+            )
+            if not blocked:
+                await tx.write(PilotEvent(signal_id, "claim", _stamp(now), payload))
+        if blocked:
+            raise PilotJournalBlocked("global loss kill blocks new entries")
 
     async def append(
         self, signal_id: str, kind: EventKind, now: datetime, payload: dict[str, Any]

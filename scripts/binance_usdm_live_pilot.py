@@ -29,7 +29,10 @@ from app.services.brokers.binance.trend.strategy import (
     realized_vol_annual,
     required_close_times,
 )
-from app.services.brokers.binance.usdm_live_pilot.config import PilotSettings
+from app.services.brokers.binance.usdm_live_pilot.config import (
+    INCOME_START,
+    PilotSettings,
+)
 from app.services.brokers.binance.usdm_live_pilot.journal import Journal, open_journal
 from app.services.brokers.binance.usdm_live_pilot.readiness import (
     LEVERAGE,
@@ -40,6 +43,8 @@ from app.services.brokers.binance.usdm_live_pilot.readiness import (
     ReadinessError,
 )
 from app.services.brokers.binance.usdm_live_pilot.receipts import Receipts, claim_digest
+from app.services.pilot_safety.alerts import alert, finish_alerts
+from app.services.pilot_safety.check import check_global_kill
 
 ENTRY_CAP = Decimal("60")
 BUFFER = Decimal("1.02")
@@ -151,12 +156,17 @@ async def execution_quote(
 
 
 async def daily_income(client: ReadinessClient, now: dt.datetime) -> Decimal:
-    start = int(
-        now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp() * 1000
+    start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    return await _income_between(
+        client, start, now, ("REALIZED_PNL", "COMMISSION", "FUNDING_FEE")
     )
-    end = int(now.timestamp() * 1000)
+
+
+async def _income_between(client, since, until, kinds) -> Decimal:
+    start = int(since.timestamp() * 1000)
+    end = int(until.timestamp() * 1000)
     total = Decimal(0)
-    for kind in ("REALIZED_PNL", "COMMISSION", "FUNDING_FEE"):
+    for kind in kinds:
         rows = await read(
             client,
             "v1/income",
@@ -181,6 +191,35 @@ async def daily_income(client: ReadinessClient, now: dt.datetime) -> Decimal:
             seen.add(row["tranId"])
             total += decimal(row["income"])
     return total
+
+
+async def _pilot_cost_evidence(client, now: dt.datetime) -> dict:
+    cursor = INCOME_START
+    total = Decimal(0)
+    complete = False
+    try:
+        if not dt.timedelta(0) <= now - cursor < dt.timedelta(days=366):
+            raise ReadinessError("income_coverage_out_of_range")
+        while cursor <= now:
+            next_day = cursor + dt.timedelta(days=1)
+            end = min(now, next_day - dt.timedelta(milliseconds=1))
+            total += await _income_between(
+                client, cursor, end, ("COMMISSION", "FUNDING_FEE")
+            )
+            cursor = next_day
+        complete = True
+    except Exception:
+        complete = False
+    return {
+        "since": INCOME_START.isoformat(),
+        "through": now.isoformat(),
+        "net_cost": str(total) if complete else None,
+    }
+
+
+async def _capture_pilot_costs(client, journal, now: dt.datetime) -> None:
+    evidence = await _pilot_cost_evidence(client, now)
+    await journal.append(f"income:{now.isoformat()}", "assessment", evidence)
 
 
 async def signal_bars(
@@ -405,7 +444,17 @@ async def settle(client: ReadinessClient, journal: Journal, claim: dict) -> bool
     if outcome is None:
         return False
     event_key = f"outcome:{claim['key']}"
+    filled = decimal(outcome["qty"]) > 0
+    if filled and isinstance(journal, Journal):
+        outcome["income"] = await _pilot_cost_evidence(client, dt.datetime.now(dt.UTC))
     if await journal.append(event_key, "outcome", outcome):
+        if filled:
+            alert(
+                "fill",
+                "P4 fill committed",
+                event_key=event_key,
+                fields={"symbol": claim["symbol"]},
+            )
         return True
     return (await journal.events()).get(event_key) == outcome
 
@@ -650,6 +699,25 @@ def holdings(events: dict[str, dict]) -> dict[str, tuple[Decimal, dict, dict]]:
     return positions
 
 
+async def _global_entry_blocked(journal: Journal) -> bool:
+    connection = getattr(journal, "connection", None)
+    if connection is None:
+        return False
+    try:
+        check = await check_global_kill(
+            connection,
+            pilot="p4",
+            marks={},
+            usd_krw=None,
+            alert=alert,
+            p4_fingerprint=journal.fingerprint,
+        )
+    except Exception:
+        await connection.rollback()
+        return True
+    return check.blocked
+
+
 async def run_pilot_once(
     client: ReadinessClient,
     journal: Journal,
@@ -664,9 +732,13 @@ async def run_pilot_once(
         if key.startswith("claim:") and f"outcome:{claim['key']}" not in prior_events:
             await settle(client, journal, claim)
     events = await journal.events()
+    if isinstance(journal, Journal):
+        await _capture_pilot_costs(client, journal, dt.datetime.now(dt.UTC))
+    global_blocked = await _global_entry_blocked(journal)
     state = status(events)
     positions = holdings(events)
     if state["uncertain"]:
+        alert("unresolved_leg", "P4 leg unresolved", event_key=str(state["uncertain"]))
         raise ReadinessError("unresolved_claims")
     orders: set[str] = set()
     for path in ("v1/openOrders", "v1/openAlgoOrders"):
@@ -693,6 +765,11 @@ async def run_pilot_once(
         if qty:
             observed[symbol] = qty
     if observed != {symbol: position[0] for symbol, position in positions.items()}:
+        alert(
+            "exit_refused",
+            "P4 broker exposure differs from journal",
+            event_key="p4:exposure",
+        )
         raise ReadinessError("broker_exposure_mismatch")
 
     info = await read(client, "v1/exchangeInfo", signed=False)
@@ -835,6 +912,7 @@ async def run_pilot_once(
 
     if (
         manage_only
+        or global_blocked
         or bool(orders)
         or bool(incomplete)
         or state["killed"]
@@ -917,7 +995,8 @@ async def execute(
         try:
             async with open_journal(url, settings.fingerprint) as journal:
                 if command == "kill":
-                    await journal.append("kill", "kill", {"killed": True})
+                    if await journal.append("kill", "kill", {"killed": True}):
+                        alert("kill", "P4 pilot killed", event_key="p4:kill")
                 if command not in {"status", "kill"}:
                     await import_and_report_receipts(journal, receipts)
                 if command not in {"status", "kill"}:
@@ -983,7 +1062,11 @@ def main() -> int:
         return 2
     try:
         assert_limits_locked()
-        asyncio.run(execute(args.command, PilotSettings(_env_file=None), args.claim))
+        asyncio.run(
+            finish_alerts(
+                execute(args.command, PilotSettings(_env_file=None), args.claim)
+            )
+        )
     except ValidationError:
         print("REFUSED: invalid pilot settings")
         return 2

@@ -21,6 +21,7 @@ from app.services.kis_us_daymarket_pilot.runner import (
     status_view,
 )
 from app.services.kis_us_daymarket_pilot.session import KST
+from app.services.pilot_safety.alerts import alert, finish_alerts
 
 _FAILURE_PREFIXES = ("unresolved", "position_carried", "account_binding")
 
@@ -49,6 +50,7 @@ async def execute(args: argparse.Namespace) -> dict[str, Any]:
     now = datetime.now(KST)
     if args.command == "kill":
         await journal.kill(now)
+        alert("kill", "P6 pilot killed", event_key="p6:kill")
         return {"status": "killed", "at": now.isoformat()}
     return status_view(await journal.snapshot(now), events=args.events)
 
@@ -56,7 +58,7 @@ async def execute(args: argparse.Namespace) -> dict[str, Any]:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     try:
-        result = asyncio.run(execute(args))
+        result = asyncio.run(finish_alerts(execute(args)))
     except Exception as exc:
         print(json.dumps({"status": "blocked", "error_type": type(exc).__name__}))
         return 2

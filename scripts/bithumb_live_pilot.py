@@ -13,6 +13,7 @@ from app.services.brokers.bithumb.pilot_policy import (
     decimal_amount,
     verify_locked_limits,
 )
+from app.services.pilot_safety.alerts import alert, finish_alerts
 
 
 def _arguments() -> argparse.Namespace:
@@ -71,6 +72,7 @@ async def _run(args: argparse.Namespace) -> dict:
         async with locked_journal(engine) as journal:
             if args.mode == "kill":
                 await journal.append("kill", None, {})
+                alert("kill", "P5 pilot killed", event_key="p5:kill")
                 return {"killed": True}
             if intent is not None or refresh:
                 key = settings.BITHUMB_API_KEY
@@ -108,7 +110,7 @@ async def _run(args: argparse.Namespace) -> dict:
 def main() -> int:
     args = _arguments()
     try:
-        result = asyncio.run(_run(args))
+        result = asyncio.run(finish_alerts(_run(args)))
     except PilotRejected:
         print(json.dumps({"error": "pilot_request_rejected"}))
         return 1

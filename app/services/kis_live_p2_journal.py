@@ -1,5 +1,6 @@
 """Durable event history and atomic send admission for the KIS NXT pilot."""
 
+import inspect
 import json
 from collections import defaultdict
 from collections.abc import AsyncIterator, Callable
@@ -85,6 +86,42 @@ def group_order_events(events: tuple[PilotEvent, ...]) -> dict[str, list[PilotEv
         if event.kind not in {"kill", "buy_ceiling"}:
             groups[event.signal_id].append(event)
     return dict(groups)
+
+
+async def _global_kill_check(
+    db: Any,
+    *,
+    marks: dict[tuple[str, str], Decimal | None],
+    usd_krw: Decimal | None,
+) -> bool:
+    """Shared hk 7441 global-loss gate for new entries; fail closed.
+
+    ``marks`` carries this pilot's own open-lot marks keyed ``("p2", symbol)``;
+    the shared check resolves other pilots' marks itself. Any unreadable
+    mark, FX quote (``usd_krw=None`` while a USD component exists), or check
+    failure means unknown, and unknown blocks. The layer is imported lazily
+    so the journal still works while it is not deployed; once it exists its
+    result is authoritative. Tests stub this seam directly.
+    """
+    try:
+        from app.services.pilot_safety import alerts as _alerts
+        from app.services.pilot_safety import check as _safety_check
+    except ImportError:
+        return True
+    try:
+        result = _safety_check.check_global_kill(
+            db,
+            pilot="p2",
+            marks=marks,
+            usd_krw=usd_krw,
+            alert=_alerts.alert,
+            commit_kill=False,
+        )
+        if inspect.isawaitable(result):
+            result = await result
+    except Exception:
+        return True
+    return bool(getattr(result, "blocked", result))
 
 
 def _reported_cost(payload: dict[str, Any], key: str) -> Decimal | None:
@@ -263,8 +300,26 @@ class PilotJournal:
         async with self._transaction() as db:
             return _snapshot(now, await self._read(db))
 
+    async def global_kill_blocked(
+        self,
+        *,
+        marks: dict[tuple[str, str], Decimal | None],
+        usd_krw: Decimal | None,
+    ) -> bool:
+        """Once-per-run read of the shared hk 7441 global-loss gate.
+
+        The check runs under the journal's advisory lock so it sees the same
+        durable state a claim admission would. ``True`` refuses new entries
+        only; exit and recovery paths must keep running.
+        """
+        async with self._transaction() as db:
+            return await _global_kill_check(db, marks=marks, usd_krw=usd_krw)
+
     async def claim(
-        self, signal_id: str, now: datetime, payload: dict[str, Any]
+        self,
+        signal_id: str,
+        now: datetime,
+        payload: dict[str, Any],
     ) -> None:
         _stamp(now)
         if not signal_id.strip():
@@ -307,7 +362,13 @@ class PilotJournal:
             ):
                 raise PilotJournalBlocked("pilot account binding differs")
             _check_position_admission(snapshot, payload)
-            await self._write(db, signal_id, "claim", now, payload)
+            from app.services.pilot_safety.kill_store import entry_blocked_at_fence
+
+            blocked = payload.get("side") == "buy" and await entry_blocked_at_fence(db)
+            if not blocked:
+                await self._write(db, signal_id, "claim", now, payload)
+        if blocked:
+            raise PilotJournalBlocked("global loss kill blocks new entries")
 
     async def kill(self, now: datetime) -> None:
         async with self._transaction() as db:

@@ -1,9 +1,12 @@
 """Process environment settings for the manual USD-M pilot."""
 
+from datetime import UTC, datetime
 from pathlib import Path
 
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+INCOME_START = datetime(2026, 11, 30, tzinfo=UTC)
 
 
 class PilotSettings(BaseSettings):
