@@ -51,7 +51,7 @@
 - Upbit 관찰 vs 실행 가능 후보 스냅샷 (hk 7356)
 - US 장전 전향 기록 — 가격·가격+이벤트·대조군 신호 (hk 7360)
 - 레벨 플랜 — fillwire 대기 주문 (hk 7464)
-- KR 세션 재생 — 정규장 종가·15:40 창·NXT 애프터와 호가 기준 체결 판정 (hk 7589)
+- KR 세션 재생 — 정규장 종가·15:40 창·NXT 애프터와 호가 기준 체결 판정 (hk 7589, NXT 호가 테이프 hk 7639)
 
 ## 기준 원문 계약
 
@@ -2390,15 +2390,15 @@ replay는 hk 7488의 grant 집합에서 이 표를 제외하므로, 복구는
 
 수집기(hk 7544), NXT 시간외 연속 호가, 스케줄과 주문 연결은 별도 범위다.
 
-### KR 세션 재생 — 정규장 종가·15:40 창·NXT 애프터와 호가 기준 체결 판정 (hk 7589)
+### KR 세션 재생 — 정규장 종가·15:40 창·NXT 애프터와 호가 기준 체결 판정 (hk 7589, NXT 호가 테이프 hk 7639)
 
 수동 CLI `uv run python -m scripts.kr_session_replay --date D [--symbols 000660,005930,000270]
-[--decision-time 16:30] [--out FILE] [--database-url-env DATABASE_URL]`는 저장된 데이터만 읽어 한 KR 세션
+[--decision-time 16:30] [--book-tape-dir DIR] [--out FILE] [--database-url-env DATABASE_URL]`는 저장된 데이터만 읽어 한 KR 세션
 날짜를 종목별로 재구성하고 레벨 플랜 하나를 평가한다. 🔴 주문·원장·승인·브로커 모듈을 import 하지 않고
 (정적 테스트) 모든 조회는 `REPEATABLE READ READ ONLY` 트랜잭션 하나(30초 제한)의 SELECT다. 기본은 드라이런으로
 JSON 보고서를 표준 출력에만 쓰고, `--out` 은 새 파일 하나만 쓴다(기존 파일은 덮어쓰지 않고 종료 코드 2).
 결정 시각이 미래면 거부한다. 스케줄러 등록 없음. 코드는 `app/services/kr_session_replay/`(`segments`·`evaluator`·
-`report` 순수, `reader` SELECT 전용).
+`fill_check`·`report` 순수, `reader` SELECT 전용, `book_tape` 파일 읽기 전용). 보고서 스키마는 `kr-session-replay/v2`다(hk 7639).
 
 - **세션 재구성**(KST 봉 시작, 저장 venue `KRX`=KIS J, `NTX`=NX): ① `krx_regular_close` — KRX 15:30 단일가 봉,
   hk 6757 정정이 있으면 정정 종가, `krx_official_daily` 종가와 대조(`agree`/`disagree`/`one_source`). 정정 없는
@@ -2417,23 +2417,43 @@ JSON 보고서를 표준 출력에만 쓰고, `--out` 은 새 파일 하나만 �
   다시 만든다(hk 7624). 결정 전에 공식 일봉이 수신됐으면 공식 봉을 우선한다. 둘 다 모르면
   전일까지로 계획한다. 결정 이후 수신한 공식 봉·정정은 해당 결정의 입력을 바꾸지 않는다.
 - **계획**: hk 7464 `build_plan`(`level-plan-v1`, 시장 `kr_nxt`)을 그대로 쓰고 만기는 재생일 20:00 KST 다.
-  `nxt_eligible` 은 현재 값이다(결정 시점 값 아님, 보고서 `not_evaluated` 에 명시). 미상이면 `unknown`.
+  `nxt_eligible` 은 현재 값이다(결정 시점 값 아님, 보고서 `not_evaluated` 에 명시). 미상이면 `undeterminable`.
 - **주문 창**: 계획 입력은 결정 시각에서 멈추고, 주문·호가·봉 닿음 증거는 NXT 애프터 창(결정 시각과 16:00 중
-  늦은 쪽 ~ 20:00)에만 있다. 실행 시각이 20:00 전이면 창이 열려 있으므로 `unfilled` 와 만기 청산을 판정하지 않고
-  `unknown`(`session_not_closed`)이다. 호가 기록이 있어도 창 안에 NXT 호가가 없으면 `unknown`
-  (`no_nxt_quote_in_window`)이다.
-- **체결 판정**: 매수는 창 안 다음 저장 NXT 매도호가가 지정가 이하일 때 그 스냅숏의 표시 수량까지만,
-  청산은 다음 저장 매수호가가 목표 이상이면 목표 이상 호가만(표시 수량이 0이면 다음 스냅숏), 최우선 매수호가가 손절 이하이면 표시 매수호가로,
-  둘 다 없으면 20:00 전 마지막 저장 매수호가로(만기) 판정한다. 비용은 P2 비율(편당 수수료 0.015%, 매도 세금·
+  늦은 쪽 ~ 20:00)에만 있다.
+- **NXT 호가 테이프 (hk 7639)**: 2026-12-01부터 fillwire KIS 호가 테이프가 NXT 적격 대상의 NXT 호가(KIS TR
+  `H0NXASP0`, venue `NXT`)를 08:00–08:50·15:40–20:00 KST에 파일로 기록한다(pi `/var/lib/fillwire-serve/kis-tape/kis-book/<UTC
+  날짜>/kr.jsonl`, 지난 날은 `kr.jsonl.gz`, 한 줄 한 JSON). `--book-tape-dir` 를 주면 `book_tape` 가 그 파일을 읽기
+  전용으로 읽는다. 한 KST 세션은 UTC 날짜 폴더 둘에 걸치므로 두 폴더를 읽고 `received_at` 의 KST 날짜로 거른다(같은
+  폴더에 둘 다 있으면 `kr.jsonl` 을 읽는다). `raw` 필드 위치는 공식 샘플(open-trading-api f098dc73
+  `examples_llm/domestic_stock/asking_price_nxt`)의 65열 그대로다 — 0 종목, 1 `BSOP_HOUR`(KST `HHMMSS`, 문자열로 보존),
+  2 `HOUR_CLS_CODE`, 3–12 매도호가, 13–22 매수호가, 23–32 매도잔량, 33–42 매수잔량. 열 수가 `건수×65` 가 아니거나
+  암호화 프레임·TR 불일치·종목 불일치·숫자 아닌 값인 줄은 닫힌 사유로 세고 버린다(위치를 추측해 맞추지 않는다).
+  KRX 줄은 테이프가 끝난 시각(`covered_until`, 모든 줄의 마지막 수신)을 정하는 데만 쓴다. `resync` 줄은 그 종목에
+  적용되는 재연결 표지다(`symbol` 이 없으면 모든 종목).
+  `--book-tape-dir` 가 없으면 테이프를 읽지 않고 모든 체결이 `undeterminable`(`book_tape_not_read`), 폴더에 파일이
+  없으면 `no_book_tape_file` 이다. 결정 시각 이후에 받은 호가는 결정에 쓰지 않는다: 보고서의
+  `nxt_book_at_decision` 은 결정 시각까지 받은 마지막 NXT 호가이고, 이후 호가는 체결 판정에만 쓴다.
+- **호가의 유효 구간**: 한 호가는 받은 시각부터 같은 종목의 다음 호가까지 유효하다. 주문이 살아나는 시각의 호가는
+  15:40 KST 이후 그 시각까지 받은 마지막 호가(standing)다. 다음 구간은 호가를 모른다: standing 이 없을 때 첫 호가
+  전(`no_book_at_window_start`), 재연결 표지 앞 마지막 호가와 뒤 첫 호가 사이(`resync_gap_in_window`), 테이프 마지막 줄
+  60초 뒤부터(`tape_ends_before_window_end`).
+- **체결 판정 — 닫힌 세 결과**: 매수 지정가는 최우선 매도호가가 지정가 이하이고 지정가 이하 매도잔량 합이 주문 수량
+  이상인 호가 하나에서만 `fillable` 이며 그 호가 시각(`book_time`, `book_received_at`)을 남긴다(매도 지정가는 매수호가로
+  대칭). 창 전체에 모르는 구간 없이 호가가 있는데 한 번도 충분하지 않았으면 `not_fillable` 이고 가장 가까운 호가
+  (`closest_book`, 사유 `price_never_within_limit` 또는 `size_short_within_limit`)를 남긴다. 창 안에 그 종목 NXT 호가가
+  없거나(`no_nxt_book_in_window`) 모르는 구간이 있거나 실행 시각이 20:00 전(`session_not_closed`)이면
+  `undeterminable` 이다. 🔴 `undeterminable` 은 미체결로 보고하지 않는다. 모르는 구간 뒤에야 충분한 호가가 나오면
+  `fillable` 이되 `unobserved_before_fill=true`(그 전에 체결됐을 수 있어 체결 시각은 상한)이고 청산은
+  `undeterminable`(`entry_time_unproven`)이다.
+- **청산**: 진입 뒤 목표는 매도 지정가(목표 이상 매수잔량 합이 수량 이상인 호가 하나), 손절은 최우선 매수호가가
+  손절 이하가 되면 표시 매수호가로 판다(잔량 부족이면 `partial`). 둘 다 없으면 20:00에 유효한 호가의 매수호가로
+  판다(만기). 청산 전에 모르는 구간이 있으면 `undeterminable` 이다. 비용은 P2 비율(편당 수수료 0.015%, 매도 세금·
   수수료 0.20%, 편마다 1원 올림)이다. 🔴 봉이 가격에 닿은 것은 `bar_touch_not_fill` 증거일 뿐 체결이 아니다.
-- 🔴 **저장 NX 호가 없음 — 체결은 `unknown`**: fillwire `[kis_book_tape]` 는 `H0STASP0`(KRX venue 만, NXT 제외)를
-  기록하고 `research.kr_auction_observations`(hk 7543)는 동시호가 창의 예상체결이라 체결 가능한 호가가 아니다.
-  그래서 지금 NXT 애프터의 모든 체결은 `unknown`(`no_stored_nxt_book`)이고 P&L 은 null 이다. 보고서는 확인한
-  내용을 `nxt_quote_tape.evidence` 에 남긴다.
-- **결과 어휘**: `unsupported_session`(거래일 아님·NXT 비적격) · `no_signal`(계획 watch) · `unknown` · `unfilled`
-  (닫힌 창의 NXT 호가 기록에 지정가 이하 매도호가가 없음) · `partial`(표시 수량 부족) · `executable`. 계좌를 읽지
+- **결과 어휘**: `unsupported_session`(거래일 아님·NXT 비적격) · `no_signal`(계획 watch) · `undeterminable` ·
+  `not_fillable` · `partial`(손절·만기 청산의 표시 잔량 부족) · `executable`. 계좌를 읽지
   않으므로 `zero_funds`·`permission_refused` 는 추론하지 않으며, 결정 시각 보유를 읽지 않으므로 매도 후보는
   평가하지 않는다(재생 자신의 진입만 청산).
 - **테스트**: `tests/services/kr_session_replay/`(2026-11-30 000660 합성 픽스처 — 16:31 NXT 봉 시가 1,238,000,
-  19:39 1,245,000 도달, 19:58 종가 1,249,000 — 와 호가 기반 체결·비용·PIT·CLI·정적 경계). 실데이터 값은 운영
-  리더로 CLI 를 돌려 확인한다.
+  19:39 1,245,000 도달, 19:58 종가 1,249,000 — 와 호가 기반 체결·비용·PIT·CLI·정적 경계), `test_book_tape.py`
+  (문서화된 테이프 형식으로 만든 합성 줄: 체결 가능·가격 부족·잔량 부족·행 없음·재연결 공백·결정 뒤 수신 행). 실데이터 값은
+  운영 리더로 CLI 를 돌려 확인한다.

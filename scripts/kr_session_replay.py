@@ -2,10 +2,16 @@
 
 Read-only. Dry by default: the JSON report goes to stdout and nothing is
 written. ``--out PATH`` writes the same report to a new file (an existing
-file is never overwritten). No order of any kind is created.
+file is never overwritten, so earlier reports are never rewritten). No order
+of any kind is created.
 
-    uv run python -m scripts.kr_session_replay --date 2026-11-30 \\
-        --symbols 000660,005930,000270 [--decision-time 16:30] [--out FILE]
+    uv run python -m scripts.kr_session_replay --date 2026-12-01 \\
+        --symbols 000660,005930,000270 [--decision-time 16:30] \\
+        [--book-tape-dir /var/lib/fillwire-serve/kis-tape/kis-book] [--out FILE]
+
+``--book-tape-dir`` is the fillwire KIS book tape root (``<UTC date>/kr.jsonl``
+or ``kr.jsonl.gz``); its NXT books (H0NXASP0) decide the fills (hk 7639).
+Without it every fill is ``undeterminable``.
 
 The database URL is read from the environment variable named by
 ``--database-url-env`` (default ``DATABASE_URL``); it should name a reader.
@@ -27,6 +33,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.services.kr_session_replay import reader
+from app.services.kr_session_replay.book_tape import read_book_tape
 from app.services.kr_session_replay.report import build_report
 from app.services.kr_session_replay.segments import KST, at_kst
 from app.services.market_events.session_calendar import is_trading_session
@@ -46,6 +53,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="KST clock of the decision (default 16:30)",
     )
     parser.add_argument("--out", type=Path, help="write the report to this new file")
+    parser.add_argument(
+        "--book-tape-dir",
+        type=Path,
+        help="fillwire KIS book tape root holding <UTC date>/kr.jsonl[.gz]",
+    )
     parser.add_argument("--database-url-env", default="DATABASE_URL")
     args = parser.parse_args(argv)
     args.symbols = tuple(
@@ -91,11 +103,16 @@ def main(argv: list[str] | None = None) -> int:
     if args.out is not None and args.out.exists():
         print(f"refused: {args.out} exists", file=sys.stderr)
         return 2
+    if args.book_tape_dir is not None and not args.book_tape_dir.is_dir():
+        print(f"refused: {args.book_tape_dir} is not a directory", file=sys.stderr)
+        return 2
     url = os.environ.get(args.database_url_env)
     if not url:
         print(f"refused: {args.database_url_env} is not set", file=sys.stderr)
         return 2
     data = asyncio.run(collect(url, args.symbols, day, decision_at))
+    if args.book_tape_dir is not None:
+        data["tapes"] = read_book_tape(args.book_tape_dir, day, args.symbols)
     report = build_report(
         day=day,
         decision_at=decision_at,

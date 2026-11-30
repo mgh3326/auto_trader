@@ -3,12 +3,12 @@
 Every function takes a connection whose caller has opened a READ ONLY
 transaction; nothing here writes, locks or calls a broker.
 
-Stored order books: the replay looked for an NXT book it could fill against.
-The fillwire KIS book tape (``[kis_book_tape]``) records ``H0STASP0`` only and
-accepts KRX venues only (NXT excluded), and ``research.kr_auction_observations``
+Order books are not in the database: since 2026-12-01 the fillwire KIS book
+tape records NXT books (``H0NXASP0``) to files, read by ``book_tape`` when the
+CLI is given ``--book-tape-dir``. ``research.kr_auction_observations``
 (hk 7543) holds expected executions of the auction windows, not a tradable
-book. So an NXT after-market fill has no stored quote: ``nxt_quote_tape``
-returns ``status='none'`` and records what was checked.
+book. Without the tape directory ``nxt_quote_tape`` returns ``status='none'``
+(every fill ``undeterminable``) and records what was checked.
 """
 
 from __future__ import annotations
@@ -280,7 +280,7 @@ async def nxt_eligibility(
 async def nxt_quote_tape(
     conn: AsyncConnection, symbols: Sequence[str], day: date
 ) -> dict[str, QuoteTape]:
-    """What stored NXT quote exists per symbol (none is fillable today)."""
+    """No tape read: what the database holds instead (none of it is a book)."""
     present = (await conn.execute(_AUCTION_TABLE)).scalar_one()
     counts: dict[str, dict[str, int]] = {symbol: {} for symbol in symbols}
     if present:
@@ -292,9 +292,12 @@ async def nxt_quote_tape(
     return {
         symbol: QuoteTape(
             status="none",
-            reason="no_stored_nxt_book",
+            reason="book_tape_not_read",
             evidence={
-                "kis_book_tape": "records H0STASP0 for KRX venues only (NXT excluded)",
+                "kis_book_tape": (
+                    "NXT books (H0NXASP0) are recorded to files since 2026-12-01; "
+                    "pass --book-tape-dir to read them"
+                ),
                 "kr_auction_observations": (
                     "table_absent"
                     if not present

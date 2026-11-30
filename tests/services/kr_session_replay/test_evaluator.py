@@ -1,4 +1,4 @@
-"""hk 7589: decision-time inputs, plan, and quote-only fills."""
+"""hk 7589/7639: decision-time inputs, plan, and book-only fills."""
 
 from __future__ import annotations
 
@@ -24,57 +24,24 @@ from app.services.kr_session_replay.model import (
     QuoteTape,
 )
 from app.services.kr_session_replay.segments import at_kst
-from app.services.level_plans.rules import Plan
 from tests.services.kr_session_replay.fixtures import (
     DAY,
     DECISION,
+    END,
     bar,
     daily_history,
     minutes_000660,
+    plan,
 )
 
 pytestmark = pytest.mark.unit
 
 D = Decimal
-END = at_kst(DAY, time(20, 0))
-NO_TAPE = QuoteTape(status="none", reason="no_stored_nxt_book")
+NO_TAPE = QuoteTape(status="none", reason="book_tape_not_read")
 
 
 def kst(clock: time) -> datetime:
     return at_kst(DAY, clock)
-
-
-def plan(
-    *,
-    limit: int = 1_230_000,
-    qty: int = 2,
-    target: int = 1_250_000,
-    stop: int = 1_220_000,
-) -> Plan:
-    return Plan(
-        market="kr_nxt",
-        symbol="000660",
-        state="active",
-        reason_code=None,
-        rationale_codes=("test",),
-        quote_currency="KRW",
-        buy_limit_price=D(limit),
-        buy_max_price=D(limit + 10_000),
-        quantity=D(qty),
-        notional=D(limit * qty),
-        sell_target_price=D(target),
-        stop_price=D(stop),
-        invalidation_price=D(stop - 5_000),
-        valid_until=END,
-        budget=D(1_500_000),
-        budget_source="default",
-        data_cutoff=DECISION,
-        last_bar_at=DECISION,
-        mock_only=True,
-        atr=D(10_000),
-        support_price=D(1_225_000),
-        resistance_price=D(1_250_000),
-    )
 
 
 def quote(clock: time, bids=(), asks=(), venue: str = NTX) -> Quote:
@@ -86,8 +53,18 @@ def quote(clock: time, bids=(), asks=(), venue: str = NTX) -> Quote:
     )
 
 
-def tape(*quotes: Quote) -> QuoteTape:
-    return QuoteTape(status="available", reason=None, quotes=quotes)
+#: The book standing at the 16:30 decision: nothing fills against it.
+STANDING = quote(time(16, 25), bids=[(1_228_000, 5)], asks=[(1_232_000, 5)])
+
+
+def tape(*quotes: Quote, resyncs=(), covered_until=END) -> QuoteTape:
+    return QuoteTape(
+        status="available",
+        reason=None,
+        quotes=quotes,
+        resyncs=tuple(resyncs),
+        covered_until=covered_until,
+    )
 
 
 # ---- decision-time inputs -------------------------------------------------
@@ -212,7 +189,9 @@ def test_replay_plan_is_level_plan_v1_for_kr_nxt() -> None:
 # ---- fills ------------------------------------------------------------------
 
 
-def test_without_a_stored_book_every_fill_is_unknown_even_when_bars_touch() -> None:
+def test_without_a_book_tape_every_fill_is_undeterminable_even_when_bars_touch() -> (
+    None
+):
     result = evaluate(
         plan(limit=1_237_000, target=1_245_000, stop=1_200_000),
         NO_TAPE,
@@ -220,9 +199,9 @@ def test_without_a_stored_book_every_fill_is_unknown_even_when_bars_touch() -> N
         decision_at=DECISION,
         session_end=END,
     )
-    assert result["outcome"] == "unknown"
-    assert result["entry"]["status"] == "unknown"
-    assert result["entry"]["reason"] == "no_stored_nxt_book"
+    assert result["outcome"] == "undeterminable"
+    assert result["entry"]["status"] == "undeterminable"
+    assert result["entry"]["reason"] == "book_tape_not_read"
     assert result["entry"]["fill"] is None
     touch = result["entry"]["evidence"]
     assert touch["kind"] == "bar_touch_not_fill"
@@ -232,27 +211,36 @@ def test_without_a_stored_book_every_fill_is_unknown_even_when_bars_touch() -> N
     assert result["pnl"]["net"] is None
 
 
-def test_buy_fills_on_the_next_ask_with_displayed_size_and_cost() -> None:
+def test_buy_fills_on_the_book_whose_asks_cover_the_quantity() -> None:
     quotes = tape(
-        quote(time(16, 40), bids=[(1_230_000, 5)], asks=[(1_231_000, 5)]),
-        quote(time(16, 41), bids=[(1_229_000, 5)], asks=[(1_230_000, 5)]),
+        STANDING,
+        # 1 share at the limit: size short, not a fill.
+        quote(time(16, 40), bids=[(1_228_000, 5)], asks=[(1_230_000, 1)]),
+        quote(
+            time(16, 41),
+            bids=[(1_228_000, 5)],
+            asks=[(1_229_000, 1), (1_230_000, 5)],
+        ),
         quote(
             time(19, 40), bids=[(1_250_000, 1), (1_249_000, 4)], asks=[(1_251_000, 3)]
         ),
+        quote(time(19, 50), bids=[(1_250_000, 5)], asks=[(1_251_000, 3)]),
     )
     result = evaluate(plan(qty=2), quotes, [], decision_at=DECISION, session_end=END)
-    assert result["entry"]["status"] == "filled"
-    assert result["entry"]["fill"]["at"] == "2026-11-30T16:41:00+09:00"
-    assert result["entry"]["fill"]["price"] == "1230000"
-    # Target 1,250,000: only the 1-share level is at or above the limit.
+    entry = result["entry"]
+    assert entry["status"] == "fillable"
+    assert entry["book_time"] == "2026-11-30T16:41:00+09:00"
+    assert entry["fill"]["price"] == "1229500"
+    assert entry["unobserved_before_fill"] is False
+    # Target 1,250,000 as a sell limit: 19:40 shows 1 share there, 19:50 shows 5.
     assert result["exit"]["kind"] == "target"
-    assert result["exit"]["status"] == "partial"
-    assert result["outcome"] == "partial"
-    assert result["pnl"]["net"] is None
+    assert result["exit"]["fill"]["at"] == "2026-11-30T19:50:00+09:00"
+    assert result["outcome"] == "executable"
 
 
 def test_round_trip_pnl_after_cost() -> None:
     quotes = tape(
+        STANDING,
         quote(time(16, 41), bids=[(1_229_000, 5)], asks=[(1_230_000, 5)]),
         quote(time(19, 40), bids=[(1_250_000, 5)], asks=[(1_251_000, 3)]),
     )
@@ -268,6 +256,7 @@ def test_round_trip_pnl_after_cost() -> None:
 
 def test_stop_sells_into_displayed_bids() -> None:
     quotes = tape(
+        STANDING,
         quote(time(16, 41), bids=[(1_229_000, 5)], asks=[(1_230_000, 5)]),
         quote(
             time(17, 0), bids=[(1_219_000, 1), (1_218_000, 3)], asks=[(1_221_000, 1)]
@@ -280,8 +269,9 @@ def test_stop_sells_into_displayed_bids() -> None:
     assert D(result["pnl"]["net"]) < 0
 
 
-def test_expiry_uses_the_last_stored_bid_before_the_close() -> None:
+def test_expiry_uses_the_bids_standing_at_the_close() -> None:
     quotes = tape(
+        STANDING,
         quote(time(16, 41), bids=[(1_229_000, 5)], asks=[(1_230_000, 5)]),
         quote(time(19, 59), bids=[(1_233_000, 5)], asks=[(1_234_000, 5)]),
         quote(time(20, 0), bids=[(1_260_000, 5)], asks=[(1_261_000, 5)]),
@@ -291,26 +281,47 @@ def test_expiry_uses_the_last_stored_bid_before_the_close() -> None:
     assert result["exit"]["fill"]["price"] == "1233000"
 
 
-def test_ask_above_limit_never_fills_even_if_a_bar_touched() -> None:
-    quotes = tape(quote(time(16, 41), bids=[(1_230_000, 5)], asks=[(1_231_000, 5)]))
+def test_ask_above_limit_is_not_fillable_even_if_a_bar_touched() -> None:
+    quotes = tape(
+        STANDING,
+        quote(time(16, 41), bids=[(1_230_000, 5)], asks=[(1_231_000, 5)]),
+    )
     touching = [bar(time(16, 41), NTX, 1_231_000, 1_232_000, 1_229_000, 1_231_000)]
     result = evaluate(plan(), quotes, touching, decision_at=DECISION, session_end=END)
-    assert result["outcome"] == "unfilled"
+    assert result["outcome"] == "not_fillable"
+    assert result["outcome_reason"] == "price_never_within_limit"
+    assert result["entry"]["closest_book"]["received_at"] == (
+        "2026-11-30T16:41:00+09:00"
+    )
+    assert result["entry"]["closest_book"]["best_price"] == "1231000"
     assert result["entry"]["evidence"]["bar_start"] == "2026-11-30T16:41:00+09:00"
 
 
-def test_quotes_before_the_decision_or_from_krx_are_ignored() -> None:
-    # hk 7589 review: no NXT quote inside the order window is no evidence at all.
+def test_size_short_within_the_limit_is_not_fillable() -> None:
     quotes = tape(
-        quote(time(16, 20), bids=[(1_229_000, 5)], asks=[(1_230_000, 5)]),
+        STANDING,
+        quote(time(16, 41), bids=(), asks=[(1_230_000, 1), (1_231_000, 9)]),
+    )
+    result = evaluate(plan(qty=2), quotes, [], decision_at=DECISION, session_end=END)
+    assert result["outcome"] == "not_fillable"
+    assert result["outcome_reason"] == "size_short_within_limit"
+    closest = result["entry"]["closest_book"]
+    assert closest["best_price"] == "1230000"
+    assert closest["size_within_limit"] == "1"
+    assert result["exit"]["status"] == "not_reached"
+
+
+def test_books_before_the_after_market_or_from_krx_are_ignored() -> None:
+    quotes = tape(
+        quote(time(15, 30), bids=[(1_229_000, 5)], asks=[(1_230_000, 5)]),
         quote(time(16, 45), bids=[(1_229_000, 5)], asks=[(1_230_000, 5)], venue=KRX),
     )
     result = evaluate(plan(), quotes, [], decision_at=DECISION, session_end=END)
-    assert result["outcome"] == "unknown"
-    assert result["entry"]["reason"] == "no_nxt_quote_in_window"
+    assert result["outcome"] == "undeterminable"
+    assert result["entry"]["reason"] == "no_nxt_book_in_window"
 
 
-def test_early_decision_only_uses_the_after_market_window() -> None:
+def test_early_decision_fills_against_the_book_standing_at_16() -> None:
     early = kst(time(15, 20))
     quotes = tape(
         quote(time(15, 45), bids=[(1_229_000, 5)], asks=[(1_230_000, 5)]),
@@ -323,12 +334,14 @@ def test_early_decision_only_uses_the_after_market_window() -> None:
         plan(qty=1), quotes, [closing_window_bar], decision_at=early, session_end=END
     )
     assert result["would_be_order"]["valid_from"] == "2026-11-30T16:00:00+09:00"
-    assert result["entry"]["fill"]["at"] == "2026-11-30T16:10:00+09:00"
+    assert result["entry"]["fill"]["at"] == "2026-11-30T16:00:00+09:00"
+    assert result["entry"]["book_received_at"] == "2026-11-30T15:45:00+09:00"
     assert result["entry"]["evidence"]["bar_start"] is None
 
 
 def test_zero_size_target_level_is_skipped_not_divided() -> None:
     quotes = tape(
+        STANDING,
         quote(time(16, 41), bids=[(1_229_000, 5)], asks=[(1_230_000, 5)]),
         quote(
             time(17, 0), bids=[(1_250_000, 0), (1_240_000, 5)], asks=[(1_251_000, 1)]
@@ -340,10 +353,12 @@ def test_zero_size_target_level_is_skipped_not_divided() -> None:
     assert result["exit"]["fill"]["at"] == "2026-11-30T17:05:00+09:00"
 
 
-def test_open_session_takes_no_expiry_exit_and_claims_no_unfilled() -> None:
+def test_open_session_takes_no_expiry_exit_and_claims_nothing_not_fillable() -> None:
     quotes = tape(
+        STANDING,
         quote(time(16, 41), bids=[(1_229_000, 5)], asks=[(1_230_000, 5)]),
         quote(time(17, 0), bids=[(1_233_000, 5)], asks=[(1_234_000, 5)]),
+        covered_until=kst(time(17, 0)),
     )
     at_1701 = kst(time(17, 1))
     result = evaluate(
@@ -354,25 +369,67 @@ def test_open_session_takes_no_expiry_exit_and_claims_no_unfilled() -> None:
         session_end=END,
         observed_until=at_1701,
     )
-    assert result["exit"]["status"] == "unknown"
+    assert result["exit"]["status"] == "undeterminable"
     assert result["exit"]["reason"] == "session_not_closed"
-    assert result["outcome"] == "unknown"
+    assert result["outcome"] == "undeterminable"
     assert result["pnl"]["net"] is None
-    never = tape(quote(time(16, 41), bids=[(1_240_000, 5)], asks=[(1_241_000, 5)]))
+    never = tape(
+        STANDING,
+        quote(time(16, 41), bids=[(1_240_000, 5)], asks=[(1_241_000, 5)]),
+        covered_until=kst(time(17, 0)),
+    )
     pending = evaluate(
         plan(), never, [], decision_at=DECISION, session_end=END, observed_until=at_1701
     )
-    assert pending["outcome"] == "unknown"
+    assert pending["outcome"] == "undeterminable"
     assert pending["entry"]["reason"] == "session_not_closed"
 
 
-def test_entry_size_short_is_partial_and_exit_without_bids_is_unknown() -> None:
-    quotes = tape(quote(time(16, 41), bids=(), asks=[(1_230_000, 1), (1_231_000, 9)]))
+def test_exit_without_any_bid_is_undeterminable() -> None:
+    quotes = tape(STANDING, quote(time(16, 41), bids=(), asks=[(1_230_000, 5)]))
     result = evaluate(plan(qty=2), quotes, [], decision_at=DECISION, session_end=END)
-    assert result["entry"]["status"] == "partial"
-    assert result["entry"]["fill"]["quantity"] == "1"
-    assert result["exit"]["status"] == "unknown"
-    assert result["outcome"] == "unknown"
+    assert result["entry"]["status"] == "fillable"
+    assert result["exit"]["status"] == "undeterminable"
+    assert result["exit"]["reason"] == "no_bid_for_exit"
+    assert result["outcome"] == "undeterminable"
+
+
+def test_resync_gap_without_a_fill_is_undeterminable_not_unfilled() -> None:
+    quotes = tape(
+        STANDING,
+        quote(time(16, 41), bids=[(1_229_000, 5)], asks=[(1_231_000, 5)]),
+        quote(time(18, 0), bids=[(1_229_000, 5)], asks=[(1_231_000, 5)]),
+        resyncs=[kst(time(17, 30))],
+    )
+    result = evaluate(plan(), quotes, [], decision_at=DECISION, session_end=END)
+    assert result["outcome"] == "undeterminable"
+    assert result["outcome_reason"] == "resync_gap_in_window"
+
+
+def test_fill_after_a_gap_bounds_the_fill_time_and_leaves_the_exit_open() -> None:
+    quotes = tape(
+        STANDING,
+        quote(time(17, 0), bids=[(1_229_000, 5)], asks=[(1_230_000, 5)]),
+        quote(time(19, 40), bids=[(1_250_000, 5)], asks=[(1_251_000, 3)]),
+        resyncs=[kst(time(16, 50))],
+    )
+    result = evaluate(plan(qty=2), quotes, [], decision_at=DECISION, session_end=END)
+    assert result["entry"]["status"] == "fillable"
+    assert result["entry"]["unobserved_before_fill"] is True
+    assert result["exit"]["reason"] == "entry_time_unproven"
+    assert result["outcome"] == "undeterminable"
+    assert result["pnl"]["net"] is None
+
+
+def test_tape_ending_before_the_close_is_undeterminable() -> None:
+    quotes = tape(
+        STANDING,
+        quote(time(16, 41), bids=[(1_229_000, 5)], asks=[(1_231_000, 5)]),
+        covered_until=kst(time(18, 0)),
+    )
+    result = evaluate(plan(), quotes, [], decision_at=DECISION, session_end=END)
+    assert result["outcome"] == "undeterminable"
+    assert result["outcome_reason"] == "tape_ends_before_window_end"
 
 
 def test_watch_plan_is_no_signal() -> None:

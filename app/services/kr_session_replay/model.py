@@ -125,27 +125,40 @@ class BookLevel:
 
 @dataclass(frozen=True, slots=True)
 class Quote:
-    """One stored order-book snapshot of one venue, best level first."""
+    """One stored order-book snapshot of one venue, best level first.
+
+    ``received_at`` is when the recorder received it (UTC);
+    ``provider_time`` is the exchange clock ``HHMMSS`` (KST) carried in the
+    frame, kept as text.
+    """
 
     received_at: datetime
     venue: str
     bids: tuple[BookLevel, ...]
     asks: tuple[BookLevel, ...]
+    provider_time: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class QuoteTape:
-    """The stored quotes for one symbol and venue, and whether any exist.
+    """The recorded NXT books of one symbol, with what the recording covers.
 
-    ``status`` is ``available`` (a recorded tape covers the window, so a limit
-    that never met a quote is ``unfilled``) or ``none`` (no stored book: every
-    fill is ``unknown`` with ``reason``).
+    ``status`` is ``available`` (a recorded tape was read) or ``none`` (no
+    tape: every fill is ``undeterminable`` with ``reason``).
+
+    ``resyncs`` are the receipt times of the recorder's reconnect markers that
+    apply to this symbol: no book is known between the last book before one
+    and the next book after it. ``covered_until`` is the last receipt time of
+    any row in the files read; after it nothing is known. ``None`` means the
+    coverage is unknown and nothing after the last book is treated as known.
     """
 
     status: str
     reason: str | None
     quotes: tuple[Quote, ...] = ()
     evidence: dict | None = None
+    resyncs: tuple[datetime, ...] = ()
+    covered_until: datetime | None = None
 
 
 __all__ = [

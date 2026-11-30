@@ -24,7 +24,7 @@ from tests.services.kr_session_replay.fixtures import (
 pytestmark = pytest.mark.unit
 
 PACKAGE = Path(__file__).resolve().parents[3] / "app" / "services" / "kr_session_replay"
-NONE_TAPE = QuoteTape(status="none", reason="no_stored_nxt_book")
+NONE_TAPE = QuoteTape(status="none", reason="book_tape_not_read")
 
 
 def _report(**overrides):
@@ -44,10 +44,10 @@ def _report(**overrides):
     return build_report(**kwargs)
 
 
-def test_report_per_symbol_readiness_signal_order_and_unknown_fill() -> None:
+def test_report_per_symbol_readiness_signal_order_and_undeterminable_fill() -> None:
     report = _report()
     json.dumps(report)  # serialisable as written to the report file
-    assert report["schema"] == "kr-session-replay/v1"
+    assert report["schema"] == "kr-session-replay/v2"
     assert report["session_closed"] is True
     by_symbol = {row["symbol"]: row for row in report["symbols"]}
 
@@ -62,15 +62,16 @@ def test_report_per_symbol_readiness_signal_order_and_unknown_fill() -> None:
     result = hynix["plan"]
     assert result["signal"]["state"] == "active"
     assert result["would_be_order"]["venue"] == "NXT"
-    assert result["outcome"] == "unknown"
-    assert result["outcome_reason"] == "no_stored_nxt_book"
+    assert result["outcome"] == "undeterminable"
+    assert result["outcome_reason"] == "book_tape_not_read"
+    assert readiness["nxt_book_at_decision"] is None
 
     # No stored data at all: insufficient history, never a fill.
     samsung = by_symbol["005930"]["plan"]
     assert samsung["outcome"] == "no_signal"
     assert samsung["outcome_reason"] == "insufficient_history"
     # Unknown eligibility is not "not eligible".
-    assert by_symbol["000270"]["plan"]["outcome"] == "unknown"
+    assert by_symbol["000270"]["plan"]["outcome"] == "undeterminable"
     assert by_symbol["000270"]["plan"]["outcome_reason"] == "nxt_eligibility_unknown"
 
 
@@ -134,7 +135,7 @@ def test_cli_dry_run_prints_and_out_writes_once(tmp_path, monkeypatch, capsys) -
     ]
     assert cli.main(base) == 0
     printed = json.loads(capsys.readouterr().out)
-    assert printed["symbols"][0]["plan"]["outcome"] == "unknown"
+    assert printed["symbols"][0]["plan"]["outcome"] == "undeterminable"
     out = tmp_path / "replay.json"
     assert cli.main([*base, "--out", str(out)]) == 0
     assert json.loads(out.read_text())["day"] == "2026-11-30"
