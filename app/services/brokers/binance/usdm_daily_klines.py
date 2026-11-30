@@ -20,9 +20,12 @@ from typing import Any
 
 import httpx
 
-from app.services.brokers.binance.demo_strategy_loop.bars import build_bars_client
+from app.services.brokers.binance.futures_demo.host_allowlist import (
+    assert_futures_demo_host,
+)
 
 QUOTE_ASSET = "USDT"
+DEMO_BASE_URL = "https://demo-fapi.binance.com"
 EXCHANGE_INFO_PATH = "/fapi/v1/exchangeInfo"
 TICKER_PATH = "/fapi/v1/ticker/24hr"
 KLINES_PATH = "/fapi/v1/klines"
@@ -150,6 +153,25 @@ def parse_usdm_daily_klines(
     return tuple(closed)
 
 
+async def _enforce_demo_host(request: httpx.Request) -> None:
+    assert_futures_demo_host(request.url.host)
+
+
+def _build_demo_client() -> httpx.AsyncClient:
+    """Unsigned client pinned to the Futures Demo host, checked per request.
+
+    Built here instead of importing the demo strategy-loop package, which the
+    strategy-loop boundary guard reserves for its own entry points.
+    """
+    assert_futures_demo_host(httpx.URL(DEMO_BASE_URL).host)
+    return httpx.AsyncClient(
+        base_url=DEMO_BASE_URL,
+        timeout=httpx.Timeout(10.0),
+        follow_redirects=False,
+        event_hooks={"request": [_enforce_demo_host]},
+    )
+
+
 async def _get_json(
     client: httpx.AsyncClient, path: str, params: dict[str, Any]
 ) -> Any:
@@ -177,7 +199,7 @@ async def collect_usdm_daily(
     if not 1 <= limit <= 100:
         raise ValueError("limit must be in [1, 100]")
     started = datetime.now(UTC)
-    client = build_bars_client()
+    client = _build_demo_client()
     bars: dict[str, list[UsdmDailyBar]] = {}
     errors: dict[str, str] = {}
     selected: list[str] = []
