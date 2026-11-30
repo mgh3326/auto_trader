@@ -73,9 +73,7 @@ def _claim_fields(claim: OrderClaim) -> dict[str, str]:
 
 def _is_original_order(row: dict[str, object]) -> bool:
     original = row.get("orgn_odno")
-    return original is None or (
-        isinstance(original, str) and not original.strip(" 0")
-    )
+    return original is None or (isinstance(original, str) and not original.strip(" 0"))
 
 
 def _row_ordered_at(row: dict[str, object]) -> datetime | None:
@@ -93,9 +91,9 @@ def _row_ordered_at(row: dict[str, object]) -> datetime | None:
     ):
         return None
     try:
-        return datetime.strptime(
-            f"{order_date} {order_time}", "%Y%m%d %H%M%S"
-        ).replace(tzinfo=KST)
+        return datetime.strptime(f"{order_date} {order_time}", "%Y%m%d %H%M%S").replace(
+            tzinfo=KST
+        )
     except ValueError:
         return None
 
