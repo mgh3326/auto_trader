@@ -123,7 +123,9 @@ def test_late_and_relevance_unknown_are_not_nothing_found():
     summary = _summary([late, _input()], proven)
     assert summary.state == r.STATE_FOUND
     assert summary.counts == {r.INPUT_RECEIVED_LATE: 1, r.INPUT_USABLE: 1}
-    evidence = summary.as_dict()["usable"][0]
+    [evidence] = [
+        row for row in summary.as_dict()["inputs"] if row["state"] == r.INPUT_USABLE
+    ]
     assert set(evidence) >= {
         "source_id",
         "published_at",
@@ -199,14 +201,15 @@ def test_select_arms_matches_c_to_b_count():
     assert {c.reason for c in out["k:A6"].values()} == {"not_held"}
 
 
-def _quote(price, notional=None, *, at=T):
-    return r.QuoteLookup(r.Quote(Decimal(price), notional, at, at, "test"))
+def _quote(price, quantity=None, *, at=T):
+    tier = r.QuoteTier(Decimal(price), quantity)
+    return r.QuoteLookup(r.Quote((tier,), at, at, "test"))
 
 
 def test_entry_outcomes_are_separate():
     buy = _decision("X", Fraction(9, 10))
     access = r.AccessFacts(cash=Decimal("5000000"))
-    ok = r.enter(buy, access, _quote("70000", Decimal("10000000")))
+    ok = r.enter(buy, access, _quote("70000", Decimal(200)))
     assert (ok.outcome, ok.quantity) == (r.OUT_FILLED, Decimal(14))
     assert (
         r.enter(
@@ -231,9 +234,9 @@ def test_entry_outcomes_are_separate():
         r.OUT_FILL_UNKNOWN,
         "quote_size_unknown",
     )
-    short = r.enter(buy, access, _quote("70000", Decimal("10000")))
+    short = r.enter(buy, access, _quote("70000", Decimal(13)))
     assert (short.outcome, short.reason) == (r.OUT_UNFILLED, "quote_size_short")
-    whole = r.enter(buy, access, _quote("2000000", Decimal("1e12")))
+    whole = r.enter(buy, access, _quote("2000000", Decimal(1000)))
     assert (whole.outcome, whole.reason) == (r.OUT_UNFILLED, "notional_below_one_unit")
     # Unknown cash is not zero funds.
     assert (
@@ -315,7 +318,11 @@ def test_summarize_reports_losses_avoided_and_gains_missed_against_a():
     def trade(symbol, arm, pnl):
         d = _decision(symbol, Fraction(9, 10))
         entry = r.Entry(
-            r.OUT_FILLED, None, r.Quote(Decimal(1), Decimal(1), T, T, "t"), Decimal(1)
+            r.OUT_FILLED,
+            None,
+            r.Quote((r.QuoteTier(Decimal(1), Decimal(1)),), T, T, "t"),
+            Decimal(1),
+            Decimal(1),
         )
         h = r.HorizonResult(
             "30m", r.H_MEASURED, None, T + timedelta(minutes=30), None, Decimal(pnl)
@@ -345,7 +352,7 @@ def test_unmeasured_trades_count_but_carry_no_pnl():
     d = _decision("S1", Fraction(9, 10))
     entry = r.Entry(r.OUT_FILL_UNKNOWN, "no_quote")
     h = r.HorizonResult("30m", r.OUT_FILL_UNKNOWN, "no_quote", None)
-    [group] = r.summarize([r.Trade(d, "A", entry, h)])
+    group = next(g for g in r.summarize([r.Trade(d, "A", entry, h)]) if g["arm"] == "A")
     assert group["attempts"] == 1
     assert group["entry_outcomes"] == {r.OUT_FILL_UNKNOWN: 1}
     assert (group["sample_count"], group["net_pnl"], group["win_rate"]) == (
@@ -353,3 +360,110 @@ def test_unmeasured_trades_count_but_carry_no_pnl():
         "0",
         None,
     )
+
+
+def _filled(symbol, arm, pnl, *, filled_at, exit_at):
+    d = _decision(symbol, Fraction(9, 10))
+    quote = r.Quote((r.QuoteTier(Decimal(1), Decimal(1)),), filled_at, filled_at, "t")
+    entry = r.Entry(r.OUT_FILLED, None, quote, Decimal(1), Decimal(1))
+    h = r.HorizonResult("1d", r.H_MEASURED, None, exit_at, quote, Decimal(pnl))
+    return r.Trade(d, arm, entry, h)
+
+
+def test_b_and_c_rows_exist_when_they_take_no_trade():
+    """hk 7590 review: zero-attempt arms still report what they skipped."""
+    trades = [
+        _filled("S1", "A", 50, filled_at=T, exit_at=T),
+        _filled("S2", "A", -20, filled_at=T, exit_at=T),
+    ]
+    groups = {g["arm"]: g for g in r.summarize(trades)}
+    assert set(groups) == {"A", "B", "C"}
+    assert groups["B"]["attempts"] == 0 and groups["B"]["sample_count"] == 0
+    assert (groups["B"]["losses_avoided"], groups["B"]["gains_missed"]) == ("20", "50")
+    assert groups["C"]["a_trades_skipped_measured"] == 2
+
+
+def test_drawdown_follows_the_actual_exit_fill_time():
+    """Same scheduled exit; the loss filled first, so it starts the curve."""
+    scheduled = T + timedelta(days=1)
+    trades = [
+        _filled(
+            "A1",
+            "A",
+            100,
+            filled_at=scheduled + timedelta(seconds=30),
+            exit_at=scheduled,
+        ),
+        _filled(
+            "Z9",
+            "A",
+            -60,
+            filled_at=scheduled + timedelta(seconds=1),
+            exit_at=scheduled,
+        ),
+        _filled(
+            "M5",
+            "A",
+            -50,
+            filled_at=scheduled + timedelta(seconds=40),
+            exit_at=scheduled,
+        ),
+    ]
+    [a] = [g for g in r.summarize(trades) if g["arm"] == "A"]
+    # Fill order: -60, +100, -50 -> trough 60 from the zero peak.
+    assert a["max_drawdown"] == "60"
+
+
+def test_sell_is_sized_to_the_confirmed_holding():
+    """One held share at 70,000 KRW never becomes a 14-share sale."""
+    sell = _decision("X", Fraction(9, 10), side="sell")
+    access = r.AccessFacts(cash=None, held_quantity=Decimal(1))
+    entry = r.enter(sell, access, _quote("70000", Decimal(1000)))
+    assert (entry.outcome, entry.quantity) == (r.OUT_FILLED, Decimal(1))
+    big = r.enter(
+        sell,
+        r.AccessFacts(cash=None, held_quantity=Decimal(100)),
+        _quote("70000", Decimal(1000)),
+    )
+    assert big.quantity == Decimal(14)
+    unknown = r.enter(sell, r.AccessFacts(cash=None), _quote("70000", Decimal(1000)))
+    assert (unknown.outcome, unknown.reason) == (
+        r.OUT_UNFILLED,
+        "holding_quantity_unknown",
+    )
+
+
+def test_exit_picks_the_first_tier_that_covers_the_open_quantity():
+    """A narrow tier too small for the position falls through to a wider one."""
+    buy = _decision("X", Fraction(9, 10))
+    entry = r.enter(buy, r.AccessFacts(cash=None), _quote("100", Decimal("1e9")))
+    quantity = entry.quantity
+    tiers = (
+        r.QuoteTier(Decimal("120"), quantity - 1),
+        r.QuoteTier(Decimal("119"), quantity + 1),
+    )
+    exit_at = T + timedelta(minutes=30)
+    done = r.close_horizon(
+        buy,
+        entry,
+        "30m",
+        exit_at=exit_at,
+        exit_reason=None,
+        lookup=r.QuoteLookup(r.Quote(tiers, exit_at, exit_at, "t")),
+        as_of=exit_at + timedelta(hours=1),
+    )
+    assert (done.outcome, done.exit_price) == (r.H_MEASURED, Decimal("119"))
+
+
+def test_every_in_window_input_is_serialized_with_its_state():
+    late = _input(source_id="late-1", first_received_at=T + timedelta(minutes=5))
+    rewritten = _input(
+        source_id="dart-2", published_at=None, version_state=r.VERSION_REWRITTEN
+    )
+    summary = _summary([late, rewritten, _input(source_id="ok-3")])
+    rows = {row["source_id"]: row for row in summary.as_dict()["inputs"]}
+    assert rows["late-1"]["state"] == r.INPUT_RECEIVED_LATE
+    assert rows["late-1"]["first_received_at"] == (T + timedelta(minutes=5)).isoformat()
+    assert rows["dart-2"]["state"] == r.INPUT_REVISED
+    assert rows["ok-3"]["state"] == r.INPUT_USABLE
+    assert [item.source_id for item in summary.usable] == ["ok-3"]

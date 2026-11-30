@@ -8,7 +8,6 @@ scores and journal rows are never written. The rules live in ``arm_rules``.
 
 from __future__ import annotations
 
-import re
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -29,6 +28,11 @@ from app.services.market_events.session_calendar import (
 )
 from app.services.quotes_consumer.stream import parse_quote_entry
 from app.services.quotes_consumer.types import DroppedEntry
+from app.services.retro_v1.symbol_event_versions import (
+    StoredEvent,
+    StoredRevision,
+    resolve_version,
+)
 from app.services.us_premarket_forward.rules import benzinga_release_instant
 
 ZONES = {"kr": "Asia/Seoul", "us": "America/New_York"}
@@ -36,7 +40,6 @@ STREAM_KEY = "quotes:toss"
 STREAM_SCAN_LIMIT = 5000
 STREAM_SESSION = {"kr": "krx_regular", "us": "us_regular"}
 UPBIT_BANDS_BP = (10, 25)
-_TIMED_RECEIPT = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}")
 _EXACT_PRECISION = frozenset({"second", "minute", "datetime"})
 
 # ---- stored decisions ------------------------------------------------------
@@ -73,17 +76,18 @@ _EVENT_SOURCES: Mapping[str, Mapping[tuple[str, str], str]] = {
 _EVENT_MARKET = {"kr": "kr", "us": "us", "upbit": "crypto", "binance": "crypto"}
 
 _EVENTS = text("""
-    SELECT e.id, e.source, e.category, e.symbol, e.source_event_id, e.event_date,
-           e.published_at, e.published_precision, e.provider_created_at,
-           e.raw_payload_json->>'rcept_dt' AS rcept_dt,
+    SELECT e.id, e.event_uuid, e.source, e.category, e.market, e.source_event_id,
+           e.source_url, e.symbol, e.symbols, e.event_date, e.status,
+           e.first_received_at, e.updated_at, e.published_at, e.published_date,
+           e.published_offset, e.published_precision, e.revised_at, e.effective_at,
+           e.relevance, e.relevance_state, e.relevance_basis,
+           e.raw_payload_json->>'rcept_dt' AS receipt_text,
+           e.raw_payload_json->>'symbol_resolution_reason' AS symbol_resolution_reason,
            e.raw_payload_json->>'time' AS release_clock,
-           e.first_received_at, e.revised_at,
-           (SELECT max(v.observed_at) FROM public.market_event_revisions v
-             WHERE v.source = e.source AND v.category = e.category
-               AND v.market = e.market AND v.source_event_id = e.source_event_id
-           ) AS last_revision_at
+           e.provider_created_at
     FROM public.market_events e
-    WHERE e.market = :market AND e.symbol IN :symbols
+    WHERE e.market = :market
+      AND (e.symbol IN :symbols OR e.symbols && CAST(:symbol_array AS text[]))
       AND e.source IN :sources AND e.category IN :categories
       AND e.event_date BETWEEN :start_day AND :end_day
 """).bindparams(
@@ -91,6 +95,16 @@ _EVENTS = text("""
     bindparam("sources", expanding=True),
     bindparam("categories", expanding=True),
 )
+_REVISIONS = text("""
+    SELECT source, category, market, source_event_id, revision_seq, observed_at,
+           provider_created_at, raw_payload_json
+    FROM public.market_event_revisions
+    WHERE (source, category, market, source_event_id) IN (
+        SELECT * FROM unnest(CAST(:sources AS text[]), CAST(:categories AS text[]),
+                             CAST(:markets AS text[]), CAST(:ids AS text[]))
+    )
+    ORDER BY source, category, market, source_event_id, revision_seq
+""")
 _NEWS = text("""
     SELECT l.symbol, n.id, n.feed_source, n.published_at, n.published_precision,
            n.first_received_at, n.revised_at, l.first_seen_at, l.status, l.judged_at
@@ -252,6 +266,10 @@ class NoQuotes:
         return r.QuoteLookup(None, self.reason)
 
 
+def _entry_ms(entry_id: str) -> int:
+    return int(entry_id.split("-", 1)[0])
+
+
 def first_stream_quote(
     entries: Sequence[tuple[str, Mapping[str, object]]],
     *,
@@ -276,9 +294,7 @@ def first_stream_quote(
         if tick.symbol != symbol or tick.session != session or tick.kind != "orderbook":
             continue
         try:
-            received = datetime.fromtimestamp(
-                int(entry_id.split("-", 1)[0]) / 1000, UTC
-            )
+            received = datetime.fromtimestamp(_entry_ms(entry_id) / 1000, UTC)
         except (ValueError, OverflowError, OSError):
             continue
         if not at <= tick.ts <= received <= until:
@@ -294,8 +310,7 @@ def first_stream_quote(
             continue
         return r.QuoteLookup(
             r.Quote(
-                price,
-                None if size is None else size * price,
+                (r.QuoteTier(price, size),),
                 tick.ts,
                 received,
                 f"{STREAM_KEY}:{entry_id}",
@@ -304,53 +319,72 @@ def first_stream_quote(
     return r.QuoteLookup(None, "quote_scan_truncated" if truncated else "no_quote")
 
 
+def stream_window(
+    head: Sequence[tuple[str, Mapping[str, object]]],
+    entries: Sequence[tuple[str, Mapping[str, object]]],
+    *,
+    market: str,
+    symbol: str,
+    side_field: str,
+    at: datetime,
+) -> r.QuoteLookup:
+    """Judge one window read in the same transaction as the stream head.
+
+    When the oldest retained entry is after ``at``, the first quote of the
+    window may have been trimmed, so a later quote is never taken for it.
+    """
+    try:
+        oldest = _entry_ms(head[0][0]) if head else None
+    except (ValueError, IndexError):
+        oldest = None
+    if oldest is None or oldest > int(at.timestamp() * 1000):
+        return r.QuoteLookup(None, "quote_history_unavailable")
+    return first_stream_quote(
+        entries,
+        market=market,
+        symbol=symbol,
+        side_field=side_field,
+        at=at,
+        truncated=len(entries) >= STREAM_SCAN_LIMIT,
+    )
+
+
 class TossStreamQuotes:
     """Next quotes from ``quotes:toss`` (read-only XRANGE, no consumer group)."""
 
     def __init__(self, redis: Any, market: str) -> None:
         self.redis = redis
         self.market = market
-        self._oldest: datetime | None | bool = False
-
-    async def _oldest_at(self) -> datetime | None:
-        if self._oldest is False:
-            head = await self.redis.xrange(STREAM_KEY, "-", "+", count=1)
-            self._oldest = (
-                datetime.fromtimestamp(int(head[0][0].split("-", 1)[0]) / 1000, UTC)
-                if head
-                else None
-            )
-        return self._oldest  # type: ignore[return-value]
 
     async def next_quote(
         self, symbol: str, side_field: str, at: datetime
     ) -> r.QuoteLookup:
-        oldest = await self._oldest_at()
-        if oldest is None or oldest > at:
-            return r.QuoteLookup(None, "quote_history_unavailable")
         start = int(at.timestamp() * 1000)
         end = int((at + r.QUOTE_MAX_DELAY).timestamp() * 1000)
-        entries = await self.redis.xrange(
-            STREAM_KEY, str(start), str(end), count=STREAM_SCAN_LIMIT
-        )
-        return first_stream_quote(
+        # MULTI/EXEC: the head and the window come from one stream state, so a
+        # trim between two reads cannot hide the first quote of the window.
+        async with self.redis.pipeline(transaction=True) as pipe:
+            pipe.xrange(STREAM_KEY, "-", "+", count=1)
+            pipe.xrange(STREAM_KEY, str(start), str(end), count=STREAM_SCAN_LIMIT)
+            head, entries = await pipe.execute()
+        return stream_window(
+            head,
             entries,
             market=self.market,
             symbol=symbol,
             side_field=side_field,
             at=at,
-            truncated=len(entries) >= STREAM_SCAN_LIMIT,
         )
 
 
-def upbit_band_quote(
-    row: Mapping[str, Any], side_field: str, notional: Decimal
-) -> r.QuoteLookup:
-    """Conservative quote from a stored Upbit book.
+def upbit_band_quote(row: Mapping[str, Any], side_field: str) -> r.QuoteLookup:
+    """Conservative quantity tiers from a stored Upbit book.
 
-    The stored book keeps the KRW depth inside 10 and 25 bp of the mid, not
-    the best-level size, so the fill price is the band edge of the narrowest
-    band whose depth covers the notional (the wider band when none does).
+    The stored book keeps, per 10 and 25 bp band around the mid, the KRW sum
+    of price × size of the levels inside the band, not the level sizes. Each
+    tier fills at the band edge with a quantity lower bound: asks sit at or
+    below the band cap, so units >= depth / cap; bids sit at or below the best
+    bid, so units >= depth / best bid.
     """
     bid, ask = _decimal(row.get("best_bid")), _decimal(row.get("best_ask"))
     depth = row.get("depth") or {}
@@ -369,35 +403,27 @@ def upbit_band_quote(
         return r.QuoteLookup(None, "stored_book_unusable")
     mid = (bid + ask) / 2
     prefix = "ask" if side_field == "ask" else "bid"
-    chosen: tuple[int, Decimal] | None = None
+    tiers = []
     for band in UPBIT_BANDS_BP:
         value = (
             _decimal(depth.get(f"{prefix}_{band}bp"))
             if isinstance(depth, Mapping)
             else None
         )
-        if value is None:
+        if value is None or value < 0:
             continue
-        chosen = (band, value)
-        if value >= notional:
-            break
-    if chosen is None:
-        return r.QuoteLookup(
-            r.Quote(
-                ask if prefix == "ask" else bid,
-                None,
-                event_at,
-                received,
-                "upbit_exec_candidate_rows",
-            )
-        )
-    band, available = chosen
-    shift = Decimal(band) / Decimal(10_000)
-    price = mid * (1 + shift) if prefix == "ask" else mid * (1 - shift)
+        shift = Decimal(band) / Decimal(10_000)
+        if prefix == "ask":
+            price = mid * (1 + shift)
+            units = value / price
+        else:
+            price = mid * (1 - shift)
+            units = value / bid
+        tiers.append(r.QuoteTier(price, units))
+    if not tiers:
+        tiers = [r.QuoteTier(ask if prefix == "ask" else bid, None)]
     return r.QuoteLookup(
-        r.Quote(
-            price, available, event_at, received, f"upbit_exec_candidate_rows:{band}bp"
-        )
+        r.Quote(tuple(tiers), event_at, received, "upbit_exec_candidate_rows")
     )
 
 
@@ -420,7 +446,7 @@ class UpbitStoredBooks:
         )
         if row is None:
             return r.QuoteLookup(None, "no_quote")
-        return upbit_band_quote(row, side_field, r.NOTIONAL["upbit"])
+        return upbit_band_quote(row, side_field)
 
 
 class CachedQuotes:
@@ -499,6 +525,41 @@ def decision_from_detection(row: Mapping[str, Any], market: str) -> StoredDecisi
     )
 
 
+@dataclass(frozen=True)
+class SourceCoverage:
+    """How much of the requested window a capped read covers."""
+
+    rows: int
+    truncated: bool
+    effective_end: datetime | None  # exclusive; the requested end when complete
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "rows": self.rows,
+            "truncated": self.truncated,
+            "effective_end": None
+            if self.effective_end is None
+            else self.effective_end.isoformat(),
+        }
+
+
+def cut_whole_groups(
+    rows: Sequence[Mapping[str, Any]], limit: int, key: str, end: datetime
+) -> tuple[list[Mapping[str, Any]], SourceCoverage]:
+    """Keep at most ``limit`` rows ordered by ``key`` without splitting a group.
+
+    ``rows`` holds up to ``limit + 1`` rows. When the cap is hit, every row
+    sharing the first excluded ``key`` value is dropped too, so a decision
+    group (one cutoff or one detection time) is either complete or absent, and
+    the effective window ends at that value.
+    """
+    if len(rows) <= limit:
+        return list(rows), SourceCoverage(len(rows), False, end)
+    boundary = rows[limit][key]
+    kept = [row for row in rows[:limit] if row[key] < boundary]
+    return kept, SourceCoverage(len(kept), True, _aware(boundary))
+
+
 async def load_decisions(
     db: AsyncSession,
     market: str,
@@ -506,87 +567,123 @@ async def load_decisions(
     end: datetime,
     sources: Sequence[str],
     limit: int,
-) -> list[StoredDecision]:
+) -> tuple[list[StoredDecision], dict[str, SourceCoverage]]:
     out: list[StoredDecision] = []
-    params = {"market": market, "start": start, "end": end, "limit": limit}
+    coverage: dict[str, SourceCoverage] = {}
+    params = {"market": market, "start": start, "end": end, "limit": limit + 1}
     if r.SOURCE_RUN in sources:
-        for run in (await db.execute(_RUNS, params)).mappings():
+        rows = list((await db.execute(_RUNS, params)).mappings())
+        kept, coverage[r.SOURCE_RUN] = cut_whole_groups(rows, limit, "cutoff_at", end)
+        for run in kept:
             out.extend(decisions_from_run(run))
     if r.SOURCE_DETECTION in sources:
-        for row in (await db.execute(_DETECTIONS, params)).mappings():
-            out.append(decision_from_detection(row, market))
-    return out
-
-
-def _event_published(row: Mapping[str, Any]) -> tuple[datetime | None, tuple | None]:
-    if row["source"] == "benzinga" and row["category"] == "earnings":
-        return benzinga_release_instant(
-            row["event_date"], row.get("release_clock")
-        ), None
-    published = _aware(row.get("published_at"))
-    if published is not None and row.get("published_precision") in _EXACT_PRECISION:
-        return published, None
-    receipt = row.get("rcept_dt")
-    if (
-        row["source"] == "dart"
-        and isinstance(receipt, str)
-        and _TIMED_RECEIPT.match(receipt)
-    ):
-        try:
-            parsed = datetime.fromisoformat(receipt)
-        except ValueError:
-            parsed = None
-        if parsed is not None:
-            zone = ZoneInfo("Asia/Seoul")
-            return (
-                parsed.replace(tzinfo=zone) if parsed.tzinfo is None else parsed
-            ).astimezone(UTC), None
-    created = _aware(row.get("provider_created_at"))
-    if created is not None:
-        return created, None
-    day = row.get("event_date")
-    if isinstance(day, date):
-        zone = ZoneInfo(ZONES.get(row.get("market_key", ""), "UTC"))
-        lo = datetime.combine(day, time.min, zone).astimezone(UTC)
-        return None, (lo, lo + timedelta(days=1))
-    return None, None
-
-
-def event_inputs(
-    market: str, rows: Sequence[Mapping[str, Any]], symbol_of: Mapping[str, str]
-) -> list[r.NonPriceInput]:
-    families = _EVENT_SOURCES[market]
-    out = []
-    for row in rows:
-        family = families.get((row["source"], row["category"]))
-        symbol = symbol_of.get(row["symbol"])
-        if family is None or symbol is None:
-            continue
-        published, bounds = _event_published({**row, "market_key": market})
-        revisions = [
-            v
-            for v in (
-                _aware(row.get("revised_at")),
-                _aware(row.get("last_revision_at")),
-            )
-            if v
-        ]
-        out.append(
-            r.NonPriceInput(
-                family=family,
-                source=row["source"],
-                source_id=str(
-                    row.get("source_event_id") or f"market_events:{row['id']}"
-                ),
-                symbol=symbol,
-                published_at=published,
-                first_received_at=_aware(row.get("first_received_at")),
-                revised_at=max(revisions) if revisions else None,
-                relevance="direct",
-                published_range=bounds,
-            )
+        rows = list((await db.execute(_DETECTIONS, params)).mappings())
+        kept, coverage[r.SOURCE_DETECTION] = cut_whole_groups(
+            rows, limit, "detected_at", end
         )
-    return out
+        out.extend(decision_from_detection(row, market) for row in kept)
+    return out, coverage
+
+
+# ---- market events, versioned at the decision -------------------------------
+
+
+@dataclass(frozen=True)
+class EventRecord:
+    family: str
+    event: StoredEvent
+    revisions: tuple[StoredRevision, ...]
+    release_clock: str | None  # Benzinga earnings ``time`` of the current row
+    provider_created_at: datetime | None
+
+
+def _day_range(market: str, day: date | None) -> tuple[datetime, datetime] | None:
+    if not isinstance(day, date):
+        return None
+    zone = ZoneInfo(ZONES.get(market, "UTC"))
+    start = datetime.combine(day, time.min, zone).astimezone(UTC)
+    return start, start + timedelta(days=1)
+
+
+def event_input_at(
+    record: EventRecord, *, market: str, symbol: str, decision: datetime
+) -> r.NonPriceInput | None:
+    """The input a stored market event gives for ``symbol`` at ``decision``.
+
+    The version known at the decision comes from the retro_v1 point-in-time
+    rules (``resolve_version``): the revision log for revisioned sources,
+    the last row write for DART (a row rewritten after the decision withholds
+    its receipt time; a later symbol backfill proves no link). ``None`` when
+    the version links the event to other symbols only or, for Benzinga
+    earnings, when the version known then is not a released result.
+    """
+    event = record.event
+    base = {
+        "family": record.family,
+        "source": event.source,
+        "source_id": event.source_event_id or f"market_events:{event.id}",
+        "symbol": symbol,
+        "first_received_at": _aware(event.first_received_at),
+        "revised_at": None,
+        "relevance": "direct",
+    }
+    received = base["first_received_at"]
+    if received is None or received > decision:
+        # No version existed at the decision; place it by its stored date only.
+        return r.NonPriceInput(
+            published_at=None,
+            published_range=_day_range(market, event.event_date),
+            **base,
+        )
+    candidates = symbol_variants(market, symbol)
+    version = resolve_version(event, record.revisions, decision, candidates)
+    if version is None:
+        return r.NonPriceInput(
+            published_at=None,
+            published_range=_day_range(market, event.event_date),
+            version_state=r.VERSION_UNPROVEN,
+            **base,
+        )
+    if version.symbols is not None and not candidates.intersection(version.symbols):
+        return None  # the version known then links other symbols only
+    day_range = _day_range(market, version.event_date)
+    if version.version_state == r.VERSION_REWRITTEN:
+        return r.NonPriceInput(
+            published_at=None,
+            published_range=day_range,
+            version_state=r.VERSION_REWRITTEN,
+            **base,
+        )
+    base["revised_at"] = _aware(version.revised_at)
+    publication = version.publication
+    published: datetime | None = None
+    if event.source == "benzinga" and event.category == "earnings":
+        if version.status != "released":
+            return None  # a scheduled or tentative entry is not a release
+        clock = record.release_clock
+        if version.superseded_later:
+            payload = next(
+                (
+                    rev.raw_payload
+                    for rev in record.revisions
+                    if rev.revision_seq == version.version_seq
+                ),
+                None,
+            )
+            clock = payload.get("time") if isinstance(payload, Mapping) else None
+        published = benzinga_release_instant(version.event_date, clock)
+    elif publication.at is not None and publication.precision in _EXACT_PRECISION:
+        published = _aware(publication.at)
+    elif not version.superseded_later and publication.precision is None:
+        # Insert-only Naver rows and notices carry the provider clock only.
+        published = _aware(record.provider_created_at)
+    if published is None and publication.day is not None:
+        day_range = _day_range(market, publication.day)
+    return r.NonPriceInput(
+        published_at=published,
+        published_range=None if published is not None else day_range,
+        **base,
+    )
 
 
 def news_inputs(
@@ -626,33 +723,93 @@ def news_inputs(
     return out
 
 
+def _stored_event(row: Mapping[str, Any]) -> StoredEvent:
+    return StoredEvent(**{name: row[name] for name in StoredEvent.__slots__})
+
+
 async def load_inputs(
     db: AsyncSession,
     market: str,
     symbols: set[str],
     floor: datetime,
     ceiling: datetime,
-) -> list[r.NonPriceInput]:
+) -> tuple[dict[str, list[EventRecord]], list[r.NonPriceInput]]:
+    """Market-event records keyed by scoring symbol, and news inputs."""
     if not symbols:
-        return []
+        return {}, []
     symbol_of = {v: s for s in symbols for v in symbol_variants(market, s)}
-    out: list[r.NonPriceInput] = []
+    records: dict[str, list[EventRecord]] = defaultdict(list)
     families = _EVENT_SOURCES[market]
     if families:
-        rows = (
-            await db.execute(
-                _EVENTS,
-                {
-                    "market": _EVENT_MARKET[market],
-                    "symbols": sorted(symbol_of),
-                    "sources": sorted({s for s, _ in families}),
-                    "categories": sorted({c for _, c in families}),
-                    "start_day": floor.date() - timedelta(days=1),
-                    "end_day": ceiling.date() + timedelta(days=1),
-                },
+        rows = list(
+            (
+                await db.execute(
+                    _EVENTS,
+                    {
+                        "market": _EVENT_MARKET[market],
+                        "symbols": sorted(symbol_of),
+                        "symbol_array": sorted(symbol_of),
+                        "sources": sorted({s for s, _ in families}),
+                        "categories": sorted({c for _, c in families}),
+                        "start_day": floor.date() - timedelta(days=1),
+                        "end_day": ceiling.date() + timedelta(days=1),
+                    },
+                )
+            ).mappings()
+        )
+        keyed = [row for row in rows if row["source_event_id"]]
+        log: dict[tuple, list[StoredRevision]] = defaultdict(list)
+        if keyed:
+            for rev in (
+                await db.execute(
+                    _REVISIONS,
+                    {
+                        "sources": [row["source"] for row in keyed],
+                        "categories": [row["category"] for row in keyed],
+                        "markets": [row["market"] for row in keyed],
+                        "ids": [row["source_event_id"] for row in keyed],
+                    },
+                )
+            ).mappings():
+                log[
+                    (
+                        rev["source"],
+                        rev["category"],
+                        rev["market"],
+                        rev["source_event_id"],
+                    )
+                ].append(
+                    StoredRevision(
+                        revision_seq=rev["revision_seq"],
+                        observed_at=rev["observed_at"],
+                        provider_created_at=rev["provider_created_at"],
+                        raw_payload=rev["raw_payload_json"],
+                    )
+                )
+        for row in rows:
+            family = families.get((row["source"], row["category"]))
+            if family is None:
+                continue
+            linked = {
+                symbol_of[s]
+                for s in (row["symbol"], *(row["symbols"] or ()))
+                if s in symbol_of
+            }
+            key = (
+                row["source"],
+                row["category"],
+                row["market"],
+                row["source_event_id"],
             )
-        ).mappings()
-        out.extend(event_inputs(market, list(rows), symbol_of))
+            record = EventRecord(
+                family,
+                _stored_event(row),
+                tuple(log.get(key, ())) if row["source_event_id"] else (),
+                row["release_clock"],
+                row["provider_created_at"],
+            )
+            for symbol in linked:
+                records[symbol].append(record)
     news = (
         await db.execute(
             _NEWS,
@@ -664,8 +821,7 @@ async def load_inputs(
             },
         )
     ).mappings()
-    out.extend(news_inputs(list(news), symbol_of))
-    return out
+    return dict(records), news_inputs(list(news), symbol_of)
 
 
 async def load_partitions(
@@ -724,7 +880,7 @@ def proven_families(
 
 @dataclass(frozen=True)
 class AccountState:
-    held: frozenset[str]
+    held: Mapping[str, Decimal]  # confirmed quantity per symbol
     holdings_state: str  # confirmed | unconfirmed | stale | unavailable
     cash: Decimal | None
 
@@ -735,17 +891,21 @@ def account_state(
     prefixes = _ACCOUNT_PREFIXES[market]
     relevant = [row for row in rows if prefixes and row["account"].startswith(prefixes)]
     if not relevant:
-        return AccountState(frozenset(), "unavailable", None)
-    held: set[str] = set()
+        return AccountState({}, "unavailable", None)
+    held: dict[str, Decimal] = {}
     for row in relevant:
         for holding in row["holdings"] or []:
+            quantity = (
+                _decimal(holding.get("quantity")) if isinstance(holding, dict) else None
+            )
             if (
-                isinstance(holding, dict)
+                quantity is not None
+                and quantity > 0
                 and _holding_market(row["account"], holding) == market
                 and isinstance(holding.get("symbol"), str)
-                and (_decimal(holding.get("quantity")) or 0) > 0
             ):
-                held.add(holding["symbol"])
+                symbol = holding["symbol"]
+                held[symbol] = held.get(symbol, Decimal(0)) + quantity
     if any(_HOLDINGS_INCOMPLETE.intersection(row["reasons"] or []) for row in relevant):
         state = "unconfirmed"
     elif (
@@ -760,7 +920,7 @@ def account_state(
     if currency is not None:
         values = [_decimal((row["cash"] or {}).get(currency)) for row in relevant]
         cash = None if any(v is None for v in values) else sum(values, Decimal(0))
-    return AccountState(frozenset(held), state, cash)
+    return AccountState(held, state, cash)
 
 
 async def load_account_state(
@@ -833,12 +993,12 @@ async def compare(
     market = stored[0].market
     decision_times = sorted({item.decision_at for item in stored})
     floor = min(event_window_start(market, t) for t in decision_times)
-    inputs = await load_inputs(
+    records, news = await load_inputs(
         db, market, {item.symbol for item in stored}, floor, max(decision_times)
     )
-    by_symbol: dict[str, list[r.NonPriceInput]] = defaultdict(list)
-    for item in inputs:
-        by_symbol[item.symbol].append(item)
+    news_by_symbol: dict[str, list[r.NonPriceInput]] = defaultdict(list)
+    for item in news:
+        news_by_symbol[item.symbol].append(item)
     partitions = await load_partitions(
         db, market, local_day(market, floor), local_day(market, max(decision_times))
     )
@@ -852,8 +1012,24 @@ async def compare(
             item.decision_at,
             event_window_start(market, item.decision_at),
         )
+        events = [
+            found
+            for record in records.get(item.symbol, [])
+            if (
+                found := event_input_at(
+                    record,
+                    market=market,
+                    symbol=item.symbol,
+                    decision=item.decision_at,
+                )
+            )
+            is not None
+        ]
         decision = to_decision(
-            item, by_symbol.get(item.symbol, []), proven, accounts[item.decision_at]
+            item,
+            [*events, *news_by_symbol.get(item.symbol, [])],
+            proven,
+            accounts[item.decision_at],
         )
         grouped[decision.group].append(decision)
         result.decisions.append(decision)
@@ -869,7 +1045,13 @@ async def compare(
             ]
             if not arms:
                 continue
-            access = r.AccessFacts(cash=accounts[decision.decision_at].cash)
+            account = accounts[decision.decision_at]
+            access = r.AccessFacts(
+                cash=account.cash,
+                held_quantity=account.held.get(decision.symbol)
+                if decision.side == "sell"
+                else None,
+            )
             needs_quote = decision.session in r.SUPPORTED_SESSIONS[
                 decision.market
             ] and not (
@@ -919,6 +1101,7 @@ def report(
     sources: Sequence[str],
     quote_source: str,
     include_trades: bool,
+    coverage: Mapping[str, SourceCoverage] | None = None,
 ) -> dict[str, Any]:
     states: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
     for decision in comparison.decisions:
@@ -933,6 +1116,10 @@ def report(
         "sources": list(sources),
         "quote_source": quote_source,
         "decisions": len(comparison.decisions),
+        # A capped read ends at a whole decision group; effective_end is
+        # exclusive and equals the requested end when nothing was cut.
+        "coverage": {k: v.as_dict() for k, v in sorted((coverage or {}).items())},
+        "truncated": any(v.truncated for v in (coverage or {}).values()),
         "event_states": {k: dict(sorted(v.items())) for k, v in sorted(states.items())},
         "groups": r.summarize(comparison.trades),
         "notes": [
@@ -973,6 +1160,7 @@ def report(
                 "entry_quote": None
                 if t.entry.quote is None
                 else t.entry.quote.evidence(),
+                "entry_price": None if t.entry.price is None else str(t.entry.price),
                 "quantity": None if t.entry.quantity is None else str(t.entry.quantity),
                 "horizon_outcome": t.horizon.outcome,
                 "horizon_reason": t.horizon.reason,
@@ -982,6 +1170,9 @@ def report(
                 "exit_quote": None
                 if t.horizon.exit_quote is None
                 else t.horizon.exit_quote.evidence(),
+                "exit_price": None
+                if t.horizon.exit_price is None
+                else str(t.horizon.exit_price),
                 "net_pnl": None
                 if t.horizon.net_pnl is None
                 else str(t.horizon.net_pnl),

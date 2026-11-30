@@ -114,7 +114,7 @@ async def run(args: argparse.Namespace) -> dict:
         await begin_read_only(db)
         source, source_name, redis = await quote_source(args.market, db)
         try:
-            stored = await ac.load_decisions(
+            stored, coverage = await ac.load_decisions(
                 db, args.market, args.start, args.end, sources, args.limit
             )
             comparison = await ac.compare(
@@ -133,6 +133,7 @@ async def run(args: argparse.Namespace) -> dict:
         sources=sources,
         quote_source=source_name,
         include_trades=args.include_trades,
+        coverage=coverage,
     )
 
 
@@ -146,6 +147,7 @@ def main(argv: list[str] | None = None) -> int:
                 "out": str(args.out),
                 "decisions": body["decisions"],
                 "groups": len(body["groups"]),
+                "truncated": body["truncated"],
                 "rule_sha256": body["rule_sha256"],
             }
         )

@@ -2235,19 +2235,25 @@ hk 7356 매수·매도 호가와 각 호가의 수신 시각 및 Upbit 조회 �
   저장된 규칙 가중치로 평균한 가격 점수를 이 보고서에서만 만든다. A = 가격 점수 ≥ 4/5, B = A 이면서 결정 시각에 쓸 수 있는
   비가격 입력(공시·뉴스·실적·거래소 공지)이 하나 이상, C = 같은 결정 묶음(점수 회차의 한 방향, 또는 같은 감지 시각의 한 방향)에서
   가격 점수 상위 k개(k = 그 묶음의 B 진입 수, 동점은 종목 코드 순). 저장된 제외 사유가 있는 행은 어느 팔에도 들어가지 않는다.
-- **비가격 입력**: 매번 원천 표(`market_events`, `symbol_news_relevance`+`news_articles`)를 다시 읽어 입력마다 원천 ID, 발행 시각,
-  최초 수신 시각, 개정 시각(`revised_at`과 `market_event_revisions.observed_at`의 최댓값)을 남긴다. 창은 (직전 정규장 종가, 결정 시각],
-  암호화폐는 24시간이다. 입력 상태는 `usable`·`received_after_decision`·`receipt_unknown`·`release_time_unknown`·`revised_after_decision`·
-  `relevance_unknown`(대기 또는 결정 뒤 판정)·`not_relevant`. 종목 상태는 `found`·`late`·`relevance_unknown`·`revised_after_decision`·
-  `release_time_unknown`·`not_collected`·`checked_none_found`이며 🔴 `checked_none_found`는 시장의 모든 계열이 수집 파티션으로
+- **비가격 입력**: 매번 원천 표(`market_events`+`market_event_revisions`, `symbol_news_relevance`+`news_articles`)를 다시 읽어 입력마다
+  원천 ID, 발행 시각, 최초 수신 시각, 개정 시각을 남긴다. 시장 이벤트는 결정 시각에 알 수 있던 판본만 쓴다: retro/v1
+  `symbol_event_versions.resolve_version`(개정 로그가 있는 원천은 결정 시각 이전 마지막 판본, DART는 마지막 행 쓰기가 결정 뒤면
+  `rewritten_after_cutoff`로 접수 시각을 쓰지 않고, 나중에 심볼이 채워진 행은 연결이 증명되지 않는다). Benzinga 실적은 결정 시각의 판본이
+  `released`일 때만 입력이며 예정·잠정 일정은 입력이 아니다. 창은 (직전 정규장 종가, 결정 시각], 암호화폐는 24시간이다. 입력 상태는
+  `usable`·`received_after_decision`·`receipt_unknown`·`release_time_unknown`·`revised_after_decision`·`version_unproven`·
+  `relevance_unknown`(대기 또는 결정 뒤 판정)·`not_relevant`이며, `--include-trades` 보고는 창 안의 모든 입력을 상태와 함께 싣는다.
+  종목 상태는 `found`·`late`·`relevance_unknown`·`revised_after_decision`·`version_unproven`·`release_time_unknown`·`not_collected`·
+  `checked_none_found`이며 🔴 `checked_none_found`는 시장의 모든 계열이 수집 파티션으로
   증명될 때만이다(KR 공시 = `dart` 파티션, US 실적 = `benzinga` 파티션, 결정일 파티션은 결정 전 30분 안에 끝나야 한다).
   뉴스·Upbit 공지·SEC는 파티션 증명이 없어 아무 행도 없으면 `not_collected`다. 결정 뒤에 받거나 고친 입력은 B를 열지 않는다.
 - **매도 후보**: 결정 시각 이전에 관측·저장된 계좌 스냅샷(`review.account_value_snapshots`)에서 확인된 보유만 대상이다.
   불완전 사유가 있거나 7일보다 오래되면 `holdings_unconfirmed`/`holdings_stale`, 보유에 없으면 `not_held`로 진입하지 않는다.
+  매도 수량은 고정 명목 수량과 확인된 보유 수량 중 작은 값이다.
 - **체결**: 봉이 가격에 닿은 것은 체결이 아니다. 매수는 결정 뒤 다음 매도호가, 매도·청산은 다음 매수호가이며, 60초 안의 호가가
   고정 명목(KR·Upbit 1,000,000 KRW, US 1,000 USD, Binance 1,000 USDT; 주식은 정수 주)을 덮는 크기를 보여야 한다.
-  KR·US는 `quotes:toss`의 정규장 호가 틱(프레임 시각과 스트림 수신 시각 모두 기준 시각 이후), Upbit는 저장된 hk 7356 호가를
-  10·25bp 대역 끝 가격으로 보수적으로 쓰고, Binance는 호가 원천이 없다. 호가가 없거나 스트림이 그 시각까지 남아 있지 않거나 크기가
+  KR·US는 `quotes:toss`의 정규장 호가 틱(프레임 시각과 스트림 수신 시각 모두 기준 시각 이후, 스트림 머리와 창을 한 MULTI/EXEC로 읽어
+  머리가 기준 시각 뒤면 `quote_history_unavailable`), Upbit는 저장된 hk 7356 호가를 10·25bp 대역 끝 가격과 수량 하한(매도호가 깊이/대역 상한,
+  매수호가 깊이/최우선 매수호가)으로 쓰며 필요한 수량을 덮는 가장 좁은 대역에서 체결한다. Binance는 호가 원천이 없다. 호가가 없거나 스트림이 그 시각까지 남아 있지 않거나 크기가
   없으면 `fill_unknown`, 크기가 모자라면 `unfilled`다. 진입 결과는 `filled`·`unsupported_session`(정규장·연속 외 회차)·
   `permission_refused`(저장된 권한 사실이 없어 CLI는 아직 `not_recorded`로 두고 내지 않는다)·`zero_funds`(결정 시각 스냅샷 현금이 0)·`fill_unknown`·`unfilled`로 따로 센다. 현금을 모르면 zero가 아니다.
 - **청산·비용**: 모든 팔이 같은 일정이다. 감지는 30분·60분·세션(장 마감 15분 전), 점수 회차는 KR·US 1·5세션 뒤 마감 15분 전,
@@ -2255,7 +2261,9 @@ hk 7356 매수·매도 호가와 각 호가의 수신 시각 및 Upbit 조회 �
   KR 25·US 10·Upbit 15·Binance 25bp이며 체결마다 절반을 낸다. 매도 거래의 손익은 확인된 보유를 지금 매수호가에 판 것과 지평까지
   들고 있다가 판 것의 차이다.
 - **보고**: (원천, 시장, 세션, 방향, 지평, 팔)마다 시도 수, 진입·지평 결과 수, 표본 수(측정된 거래), 비용 뒤 순손익, 최대 낙폭
-  (청산 시각 순 누적 손익), 승률, 그리고 B·C의 `losses_avoided`·`gains_missed`(A가 측정한 거래 중 그 팔이 건너뛴 거래의 손실·이익).
+  (실제 청산 호가 시각 순 누적 손익), 승률, 그리고 B·C의 `losses_avoided`·`gains_missed`(A가 측정한 거래 중 그 팔이 건너뛴 거래의
+  손실·이익). 어느 팔이든 거래한 층에는 세 팔 모두 행이 있고, 거래가 없는 팔은 시도 0으로 나온다. `--limit`은 결정 묶음(한 회차 또는
+  한 감지 시각)을 자르지 않으며, 잘리면 `truncated`와 소스별 `coverage.effective_end`(제외 경계)를 남긴다.
   금액은 시장 통화의 정확한 십진 문자열이다. 측정되지 않은 거래는 손익이 없으며 0으로 세지 않는다.
 - **한계**: `quotes:toss`는 MAXLEN으로 잘리는 Redis 스트림이라 오래된 결정은 `quote_history_unavailable`로 체결을 알 수 없다.
   호가 장기 저장은 별도 결정이다. 같은 종목의 여러 회차는 겹치는 거래로 따로 센다.

@@ -71,17 +71,38 @@ async def test_reader_statements_run_and_write_nothing(db_session):
                 {"cutoff": CUTOFF, "payload": payload},
             )
             start, end = CUTOFF - timedelta(hours=1), CUTOFF + timedelta(hours=1)
-            stored = await ac.load_decisions(
+            stored, coverage = await ac.load_decisions(
                 db_session, "kr", start, end, (r.SOURCE_RUN, r.SOURCE_DETECTION), 10
             )
             assert [(s.symbol, s.side) for s in stored] == [("005930", "buy")]
-            assert (
-                await ac.load_inputs(db_session, "kr", {"005930"}, start, CUTOFF) == []
+            assert not coverage[r.SOURCE_RUN].truncated
+            await conn.execute(
+                text("""
+                    INSERT INTO public.market_events
+                        (category, market, event_date, source, source_event_id,
+                         symbol, status, first_received_at, raw_payload_json)
+                    VALUES ('disclosure', 'kr', :day, 'dart', '20261127000999',
+                            '005930', 'released', :received,
+                            CAST(:raw AS jsonb))
+                """),
+                {
+                    "day": date(2026, 11, 27),
+                    "received": CUTOFF - timedelta(minutes=20),
+                    "raw": '{"rcept_dt": "2026-11-27 09:30"}',
+                },
             )
-            assert (
-                await ac.load_inputs(db_session, "upbit", {"KRW-BTC"}, start, CUTOFF)
-                == []
+            records, news = await ac.load_inputs(
+                db_session, "kr", {"005930"}, start, CUTOFF
             )
+            [record] = records["005930"]
+            assert (record.event.source_event_id, record.revisions) == (
+                "20261127000999",
+                (),
+            )
+            assert news == []
+            assert await ac.load_inputs(
+                db_session, "upbit", {"KRW-BTC"}, start, CUTOFF
+            ) == ({}, [])
             assert (
                 await ac.load_partitions(
                     db_session, "kr", date(2026, 11, 26), date(2026, 11, 27)
@@ -112,5 +133,6 @@ async def test_reader_statements_run_and_write_nothing(db_session):
                 g for g in body["groups"] if g["arm"] == "A" and g["horizon"] == "1d"
             ]
             assert group["entry_outcomes"] == {r.OUT_FILL_UNKNOWN: 1}
-            assert body["event_states"] == {"scoring_run": {r.STATE_NOT_COLLECTED: 1}}
+            # The DART row was written now, after the decision: never usable.
+            assert body["event_states"] == {"scoring_run": {r.STATE_REVISED: 1}}
             raise _Rollback

@@ -90,12 +90,18 @@ INPUT_RECEIVED_LATE = "received_after_decision"
 INPUT_REVISED = "revised_after_decision"
 INPUT_RELEVANCE_UNKNOWN = "relevance_unknown"
 INPUT_NOT_RELEVANT = "not_relevant"
+# The stored row was written after the decision or its symbol link cannot be
+# dated: its decision-time version is not provable.
+INPUT_VERSION_UNPROVEN = "version_unproven"
+VERSION_UNPROVEN = "unproven"
+VERSION_REWRITTEN = "rewritten_after_cutoff"
 
 STATE_FOUND = "found"
 STATE_LATE = "late"
 STATE_RELEVANCE_UNKNOWN = "relevance_unknown"
 STATE_REVISED = "revised_after_decision"
 STATE_RELEASE_UNKNOWN = "release_time_unknown"
+STATE_VERSION_UNPROVEN = "version_unproven"
 STATE_NOT_COLLECTED = "not_collected"
 STATE_CHECKED_NONE = "checked_none_found"
 # Overall state when nothing usable was found, first match wins.
@@ -103,6 +109,7 @@ _STATE_PRIORITY = (
     (STATE_LATE, (INPUT_RECEIVED_LATE, INPUT_RECEIPT_UNKNOWN)),
     (STATE_RELEVANCE_UNKNOWN, (INPUT_RELEVANCE_UNKNOWN,)),
     (STATE_REVISED, (INPUT_REVISED,)),
+    (STATE_VERSION_UNPROVEN, (INPUT_VERSION_UNPROVEN,)),
     (STATE_RELEASE_UNKNOWN, (INPUT_RELEASE_TIME_UNKNOWN,)),
 )
 
@@ -268,6 +275,9 @@ class NonPriceInput:
     relevance_judged_at: datetime | None = None
     # Earliest and latest possible publish instants when only a date is known.
     published_range: tuple[datetime, datetime] | None = None
+    # ``unproven`` or ``rewritten_after_cutoff`` when the decision-time version of
+    # a stored row cannot be shown (retro_v1 point-in-time rules); None otherwise.
+    version_state: str | None = None
 
     def evidence(self) -> dict[str, object]:
         return {
@@ -275,10 +285,14 @@ class NonPriceInput:
             "source": self.source,
             "source_id": self.source_id,
             "published_at": _iso(self.published_at),
+            "published_range": None
+            if self.published_range is None
+            else [value.isoformat() for value in self.published_range],
             "first_received_at": _iso(self.first_received_at),
             "revised_at": _iso(self.revised_at),
             "relevance": self.relevance,
             "relevance_judged_at": _iso(self.relevance_judged_at),
+            "version_state": self.version_state,
         }
 
 
@@ -310,6 +324,10 @@ def classify_input(
             return None
     if item.first_received_at is not None and item.first_received_at > decision:
         return INPUT_RECEIVED_LATE
+    if item.version_state == VERSION_REWRITTEN:
+        return INPUT_REVISED
+    if item.version_state is not None:
+        return INPUT_VERSION_UNPROVEN
     if item.published_at is None:
         return INPUT_RELEASE_TIME_UNKNOWN
     if item.first_received_at is None:
@@ -333,14 +351,22 @@ class EventSummary:
     state: str
     counts: Mapping[str, int]
     family_states: Mapping[str, str]
-    usable: tuple[NonPriceInput, ...] = ()
+    # Every in-window input with its closed state, usable or not, so the arm
+    # assignment can be audited input by input.
+    inputs: tuple[tuple[str, NonPriceInput], ...] = ()
+
+    @property
+    def usable(self) -> tuple[NonPriceInput, ...]:
+        return tuple(item for state, item in self.inputs if state == INPUT_USABLE)
 
     def as_dict(self) -> dict[str, object]:
         return {
             "state": self.state,
             "counts": dict(sorted(self.counts.items())),
             "family_states": dict(sorted(self.family_states.items())),
-            "usable": [item.evidence() for item in self.usable],
+            "inputs": [
+                {"state": state, **item.evidence()} for state, item in self.inputs
+            ],
         }
 
 
@@ -371,7 +397,7 @@ def summarize_inputs(
     proven = set(proven_families)
     by_family: dict[str, list[str]] = {family: [] for family in families}
     counts: dict[str, int] = {}
-    usable: list[NonPriceInput] = []
+    classified: list[tuple[str, NonPriceInput]] = []
     for item in items:
         if item.family not in by_family:
             continue
@@ -380,8 +406,7 @@ def summarize_inputs(
             continue
         counts[state] = counts.get(state, 0) + 1
         by_family[item.family].append(state)
-        if state == INPUT_USABLE:
-            usable.append(item)
+        classified.append((state, item))
     family_states = {
         family: _state(states, family in proven) for family, states in by_family.items()
     }
@@ -395,8 +420,10 @@ def summarize_inputs(
             if values == {STATE_CHECKED_NONE}
             else STATE_NOT_COLLECTED,
         )
-    usable.sort(key=lambda item: (item.published_at, item.source, item.source_id))
-    return EventSummary(overall, counts, family_states, tuple(usable))
+    classified.sort(
+        key=lambda pair: (pair[1].family, pair[1].source, pair[1].source_id)
+    )
+    return EventSummary(overall, counts, family_states, tuple(classified))
 
 
 def coverage_proven(
@@ -492,19 +519,31 @@ def select_arms(group: Sequence[Decision]) -> dict[str, dict[str, ArmChoice]]:
 
 
 @dataclass(frozen=True)
+class QuoteTier:
+    """A fill price and the quantity the quote proves at no worse a price."""
+
+    price: Decimal
+    available_quantity: Decimal | None  # None: the quote carries no size
+
+
+@dataclass(frozen=True)
 class Quote:
-    price: Decimal  # worst price at which ``available_notional`` is shown
-    available_notional: Decimal | None  # None: the quote carries no size
+    tiers: tuple[QuoteTier, ...]  # best price first
     event_at: datetime
     received_at: datetime
     source: str
 
     def evidence(self) -> dict[str, object]:
         return {
-            "price": str(self.price),
-            "available_notional": None
-            if self.available_notional is None
-            else str(self.available_notional),
+            "tiers": [
+                {
+                    "price": str(tier.price),
+                    "available_quantity": None
+                    if tier.available_quantity is None
+                    else str(tier.available_quantity),
+                }
+                for tier in self.tiers
+            ],
             "event_at": self.event_at.isoformat(),
             "received_at": self.received_at.isoformat(),
             "source": self.source,
@@ -517,27 +556,55 @@ class QuoteLookup:
     reason: str | None = None  # why no quote: no_quote, quote_source_unavailable…
 
 
-def quantity_for(market: str, price: Decimal) -> Decimal:
-    """Fixed-notional quantity at ``price``: whole shares for equities."""
+def quantity_for(market: str, price: Decimal, cap: Decimal | None = None) -> Decimal:
+    """Fixed-notional quantity at ``price`` (whole shares for equities).
+
+    ``cap`` limits a sell to the quantity the confirmed holding shows.
+    """
     raw = NOTIONAL[market] / price
+    if cap is not None:
+        raw = min(raw, cap)
     step = Decimal(1) if market in WHOLE_UNIT_MARKETS else CRYPTO_QTY_STEP
     return raw.quantize(step, rounding=ROUND_DOWN)
 
 
-def check_fill(
-    lookup: QuoteLookup, quantity: Decimal | None
-) -> tuple[Quote | None, str, str | None]:
-    """(quote, outcome, reason) of one fill against the next quote."""
+@dataclass(frozen=True)
+class Fill:
+    outcome: str
+    reason: str | None
+    price: Decimal | None = None
+    quantity: Decimal | None = None
+
+
+def fill(
+    lookup: QuoteLookup,
+    *,
+    market: str,
+    quantity: Decimal | None = None,
+    cap: Decimal | None = None,
+) -> Fill:
+    """Fill against the next quote, tier by tier from the best price.
+
+    ``quantity`` fixes the size (an exit); otherwise the size is the fixed
+    notional at each tier's price, capped by ``cap``. A tier without size makes
+    the fill unknown; no tier with enough size makes it unfilled.
+    """
     quote = lookup.quote
-    if quote is None:
-        return None, OUT_FILL_UNKNOWN, lookup.reason or "no_quote"
-    if not quote.price.is_finite() or quote.price <= 0:
-        return None, OUT_FILL_UNKNOWN, "quote_price_invalid"
-    if quote.available_notional is None:
-        return None, OUT_FILL_UNKNOWN, "quote_size_unknown"
-    if quantity is not None and quote.available_notional < quantity * quote.price:
-        return None, OUT_UNFILLED, "quote_size_short"
-    return quote, OUT_FILLED, None
+    if quote is None or not quote.tiers:
+        return Fill(OUT_FILL_UNKNOWN, lookup.reason or "no_quote")
+    for tier in quote.tiers:
+        if not tier.price.is_finite() or tier.price <= 0:
+            return Fill(OUT_FILL_UNKNOWN, "quote_price_invalid")
+        wanted = (
+            quantity if quantity is not None else quantity_for(market, tier.price, cap)
+        )
+        if wanted <= 0:
+            return Fill(OUT_UNFILLED, "notional_below_one_unit")
+        if tier.available_quantity is None:
+            return Fill(OUT_FILL_UNKNOWN, "quote_size_unknown")
+        if tier.available_quantity >= wanted:
+            return Fill(OUT_FILLED, None, tier.price, wanted)
+    return Fill(OUT_UNFILLED, "quote_size_short")
 
 
 @dataclass(frozen=True)
@@ -546,6 +613,7 @@ class AccessFacts:
 
     cash: Decimal | None  # known cash in the market currency, None unknown
     permission: str = "not_recorded"  # granted | refused | not_recorded
+    held_quantity: Decimal | None = None  # confirmed holding, sells only
 
 
 @dataclass(frozen=True)
@@ -553,29 +621,32 @@ class Entry:
     outcome: str
     reason: str | None
     quote: Quote | None = None
+    price: Decimal | None = None
     quantity: Decimal | None = None
 
 
 def enter(decision: Decision, access: AccessFacts, lookup: QuoteLookup | None) -> Entry:
-    """Entry outcome. ``lookup`` is the next ask (buy) or next bid (sell)."""
+    """Entry outcome. ``lookup`` is the next ask (buy) or next bid (sell).
+
+    A sell is sized to the fixed notional, capped by the confirmed holding.
+    """
     if decision.session not in SUPPORTED_SESSIONS[decision.market]:
         return Entry(OUT_UNSUPPORTED_SESSION, decision.session)
     if access.permission == "refused":
         return Entry(OUT_PERMISSION_REFUSED, "permission_refused")
     if decision.side == "buy" and access.cash is not None and access.cash <= 0:
         return Entry(OUT_ZERO_FUNDS, "cash_zero")
+    cap = None
+    if decision.side == "sell":
+        if access.held_quantity is None or access.held_quantity <= 0:
+            return Entry(OUT_UNFILLED, "holding_quantity_unknown")
+        cap = access.held_quantity
     if lookup is None:
         return Entry(OUT_FILL_UNKNOWN, "quote_not_requested")
-    quote, outcome, reason = check_fill(lookup, None)
-    if quote is None:
-        return Entry(outcome, reason)
-    quantity = quantity_for(decision.market, quote.price)
-    if quantity <= 0:
-        return Entry(OUT_UNFILLED, "notional_below_one_unit")
-    quote, outcome, reason = check_fill(lookup, quantity)
-    if quote is None:
-        return Entry(outcome, reason)
-    return Entry(OUT_FILLED, None, quote, quantity)
+    result = fill(lookup, market=decision.market, cap=cap)
+    if result.outcome != OUT_FILLED:
+        return Entry(result.outcome, result.reason)
+    return Entry(OUT_FILLED, None, lookup.quote, result.price, result.quantity)
 
 
 @dataclass(frozen=True)
@@ -586,6 +657,12 @@ class HorizonResult:
     exit_at: datetime | None
     exit_quote: Quote | None = None
     net_pnl: Decimal | None = None
+    exit_price: Decimal | None = None
+
+    @property
+    def filled_at(self) -> datetime | None:
+        """Frame time of the exit quote that filled, when measured."""
+        return None if self.exit_quote is None else self.exit_quote.event_at
 
 
 def leg_cost(market: str) -> Decimal:
@@ -627,15 +704,19 @@ def close_horizon(
         return HorizonResult(
             horizon, H_EXIT_FILL_UNKNOWN, "quote_not_requested", exit_at
         )
-    assert entry.quote is not None and entry.quantity is not None
-    quote, outcome, reason = check_fill(lookup, entry.quantity)
-    if quote is None:
-        mapped = H_EXIT_UNFILLED if outcome == OUT_UNFILLED else H_EXIT_FILL_UNKNOWN
-        return HorizonResult(horizon, mapped, reason, exit_at)
+    assert entry.price is not None and entry.quantity is not None
+    result = fill(lookup, market=decision.market, quantity=entry.quantity)
+    if result.outcome != OUT_FILLED or result.price is None:
+        mapped = (
+            H_EXIT_UNFILLED if result.outcome == OUT_UNFILLED else H_EXIT_FILL_UNKNOWN
+        )
+        return HorizonResult(horizon, mapped, result.reason, exit_at)
     pnl = net_pnl(
-        decision.market, decision.side, entry.quantity, entry.quote.price, quote.price
+        decision.market, decision.side, entry.quantity, entry.price, result.price
     )
-    return HorizonResult(horizon, H_MEASURED, None, exit_at, quote, pnl)
+    return HorizonResult(
+        horizon, H_MEASURED, None, exit_at, lookup.quote, pnl, result.price
+    )
 
 
 # ---- metrics ---------------------------------------------------------------
@@ -678,16 +759,21 @@ def _ratio(numerator: int, denominator: int) -> str | None:
 def summarize(trades: Iterable[Trade]) -> list[dict[str, object]]:
     """Per (source, market, session, side, horizon, arm) metrics.
 
-    ``losses_avoided`` and ``gains_missed`` compare an arm with arm A: over the
-    A trades measured at that horizon that the arm did not take, the losses
-    the arm avoided (as a positive amount) and the gains it missed.
+    Every arm gets a row in every stratum any arm traded in, with zero attempts
+    when it took none. ``losses_avoided`` and ``gains_missed`` compare an arm
+    with arm A: over the A trades measured at that horizon that the arm did not
+    take, the losses the arm avoided (as a positive amount) and the gains it
+    missed. Drawdown follows the actual exit fill time.
     """
     groups: dict[tuple, GroupMetrics] = {}
     a_measured: dict[tuple, dict[str, Decimal]] = {}
     taken: dict[tuple, set[str]] = {}
+    strata: set[tuple] = set()
     for trade in trades:
         d = trade.decision
-        key = (d.source, d.market, d.session, d.side, trade.horizon.horizon, trade.arm)
+        stratum = (d.source, d.market, d.session, d.side, trade.horizon.horizon)
+        strata.add(stratum)
+        key = (*stratum, trade.arm)
         metrics = groups.setdefault(key, GroupMetrics())
         metrics.attempts += 1
         metrics.entry_outcomes[trade.entry.outcome] = (
@@ -701,10 +787,13 @@ def summarize(trades: Iterable[Trade]) -> list[dict[str, object]]:
         taken.setdefault(key, set()).add(d.decision_key)
         pnl = trade.horizon.net_pnl
         if pnl is not None:
-            order_at = trade.horizon.exit_at or d.decision_at
+            order_at = trade.horizon.filled_at or trade.horizon.exit_at or d.decision_at
             metrics.pnls.append((order_at, d.decision_at, d.decision_key, pnl))
             if trade.arm == ARM_A:
-                a_measured.setdefault(key[:5], {})[d.decision_key] = pnl
+                a_measured.setdefault(stratum, {})[d.decision_key] = pnl
+    for stratum in strata:
+        for arm in ARMS:
+            groups.setdefault((*stratum, arm), GroupMetrics())
     out: list[dict[str, object]] = []
     for key in sorted(groups, key=lambda k: tuple(str(part) for part in k)):
         metrics = groups[key]
