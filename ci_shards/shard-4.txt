@@ -402,6 +402,8 @@ tests/services/test_upbit_market_event.py
 tests/services/test_upbit_wallet_status.py
 tests/services/test_us_peers_iv.py
 tests/services/test_us_symbol_universe_names.py
+tests/services/tv_mock_bridge/test_static_guard.py
+tests/services/tv_mock_bridge/test_tv_mock_bridge.py
 tests/services/upbit_exec_candidates/test_book.py
 tests/services/upbit_exec_candidates/test_events.py
 tests/services/upbit_exec_candidates/test_migration_shape.py

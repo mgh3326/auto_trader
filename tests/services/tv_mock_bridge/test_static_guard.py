@@ -19,38 +19,43 @@ GUARDED_FILES: tuple[pathlib.Path, ...] = (
     REPO_ROOT / "scripts" / "tv_mock_bridge.py",
 )
 
-# Any import under app.services.brokers.* must stay inside these demo/paper
-# packages. Live broker packages (kis, upbit, kiwoom, toss, nhplug, live
-# binance/spot, etc.) and broker order helpers are unreachable by construction.
-ALLOWED_BROKER_PREFIXES: tuple[str, ...] = (
-    "app.services.brokers.alpaca",
-    "app.services.brokers.binance.demo",
-    "app.services.brokers.binance.spot_demo",
-    "app.services.brokers.binance.futures_demo",
-)
+# Pin repository dependencies at their explicit import sites. An import of
+# a parent package is not equivalent to an import of an allowed adapter.
+ALLOWED_IMPORTS = {
+    "app.core.db": {"AsyncSessionLocal"},
+    "app.models.tradingview_alert": {"TradingViewAlert"},
+    "app.services.brokers.alpaca.schemas": {"OrderRequest"},
+    "app.services.mock_strategy": {"us_broker"},
+    "app.services.mock_strategy.crypto_brokers": {"build_broker"},
+    "app.services.mock_strategy.crypto_runner": {"_send"},
+    "app.services.mock_strategy.recorder": {"MockStrategyRecorder", "OrderIntent"},
+    "app.services.tv_mock_bridge": {
+        "client_order_id",
+        "load_registry",
+        "plan_for_alert",
+        "require_bridge_enabled",
+        "run_signal",
+    },
+}
 
 
-def _imported_module_names(tree: ast.Module) -> set[str]:
-    modules: set[str] = set()
+def _repository_imports(tree: ast.Module):
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
-            modules.update(alias.name for alias in node.names)
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            modules.add(node.module)
-            modules.update(f"{node.module}.{alias.name}" for alias in node.names)
-    return modules
+            for alias in node.names:
+                if alias.name.split(".")[0] in {"app", "scripts", "research"}:
+                    yield alias.name, set()
+        elif isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            if node.level or module.split(".")[0] in {"app", "scripts", "research"}:
+                yield module, {alias.name for alias in node.names}
 
 
 @pytest.mark.parametrize("path", GUARDED_FILES, ids=lambda p: p.name)
 def test_no_live_broker_imports(path: pathlib.Path) -> None:
     assert path.exists(), f"expected hk 7442 module missing: {path}"
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-    for module in _imported_module_names(tree):
-        assert "app.services.kis_trading_service" not in module
-        assert not module.startswith("app.mcp_server.tooling"), (
-            f"{path.name} imports MCP order/tooling module {module!r}"
+    for module, names in _repository_imports(tree):
+        assert names and names <= ALLOWED_IMPORTS.get(module, set()), (
+            f"{path.name} imports unapproved dependency {module!r}: {sorted(names)}"
         )
-        if module.startswith("app.services.brokers."):
-            assert any(
-                module.startswith(allowed) for allowed in ALLOWED_BROKER_PREFIXES
-            ), f"{path.name} imports non-mock broker module {module!r}"

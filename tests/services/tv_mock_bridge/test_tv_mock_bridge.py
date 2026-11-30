@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from datetime import UTC, datetime
@@ -98,6 +99,12 @@ def _session_factory(alert):
 class _Recorder:
     def __init__(self):
         self.rows = {}
+        self._account_lock = asyncio.Lock()
+
+    @asynccontextmanager
+    async def account_lock(self, *, venue, account_ref):
+        async with self._account_lock:
+            yield
 
     async def record(self, intent):
         if intent.client_order_id not in self.rows:
@@ -129,13 +136,15 @@ class _Recorder:
         return row
 
     async def list_orders(self, *, venue, account_ref=None, strategy_id=None):
-        return [
+        rows = [
             row
             for row in self.rows.values()
             if row.venue == venue
             and (account_ref is None or row.account_ref == account_ref)
             and (strategy_id is None or row.strategy_id == strategy_id)
         ]
+        await asyncio.sleep(0)
+        return rows
 
 
 class _CryptoBroker:
@@ -202,6 +211,30 @@ async def test_gate_off_refuses_before_db(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("gate", "confirm", "message"),
+    [
+        ("TRUE", True, GATE_ENV),
+        ("true", False, "confirm=True required"),
+    ],
+)
+async def test_run_gates_refuse_before_db(monkeypatch, gate, confirm, message):
+    monkeypatch.setenv(GATE_ENV, gate)
+
+    def unavailable():
+        pytest.fail("database must not be opened")
+
+    with pytest.raises(ValueError, match=message):
+        await run_signal(
+            SIGNAL_ID,
+            registry={},
+            recorder=object(),
+            session_factory=unavailable,
+            confirm=confirm,
+        )
+
+
+@pytest.mark.asyncio
 async def test_unknown_signal_is_record_only(monkeypatch):
     _enabled(monkeypatch)
     outcome = await _run(
@@ -243,11 +276,13 @@ async def test_unmapped_symbol_is_record_only(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_registered_alert_sends_one_futures_order(monkeypatch):
+@pytest.mark.parametrize("venue", ["binance_futures_demo", "binance_spot_demo"])
+async def test_registered_alert_sends_one_demo_order(monkeypatch, venue):
     _enabled(monkeypatch)
     recorder, broker = _Recorder(), _CryptoBroker()
+    monkeypatch.setenv("BINANCE_SPOT_DEMO_ENABLED", "true")
     outcome = await _run(
-        registry=_registry(),
+        registry=_registry(_route(venue=venue)),
         recorder=recorder,
         broker=broker,
         alert=_alert(),
@@ -256,7 +291,7 @@ async def test_registered_alert_sends_one_futures_order(monkeypatch):
     assert outcome["status"] == "filled"
     assert broker.submissions == [client_order_id(SIGNAL_ID)]
     row = recorder.rows[client_order_id(SIGNAL_ID)]
-    assert row.venue == "binance_futures_demo"
+    assert row.venue == venue
     assert row.side == "buy"
     assert row.symbol == "BTCUSDT"
     assert row.qty == Decimal("0.5")  # 50 USDT / 100 price, floored to step
@@ -344,6 +379,28 @@ async def test_strategy_order_cap(monkeypatch):
     assert second["status"] == "cap_reached"
     assert second["submitted"] is False
     assert len(broker.submissions) == 1
+
+
+@pytest.mark.asyncio
+async def test_concurrent_alerts_share_strategy_cap(monkeypatch):
+    _enabled(monkeypatch)
+    registry = _registry(_route(max_orders=1))
+    recorder, broker = _Recorder(), _CryptoBroker()
+    outcomes = await asyncio.gather(
+        *(
+            _run(
+                signal_id,
+                registry=registry,
+                recorder=recorder,
+                broker=broker,
+                alert=_alert(signal_id=signal_id),
+            )
+            for signal_id in (SIGNAL_ID, "OTHER-SIGNAL")
+        )
+    )
+    assert sum(outcome["submitted"] for outcome in outcomes) == 1
+    assert any(outcome["status"] == "cap_reached" for outcome in outcomes)
+    assert len(broker.submissions) == len(recorder.rows) == 1
 
 
 @pytest.mark.asyncio

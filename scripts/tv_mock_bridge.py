@@ -11,14 +11,12 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-from pathlib import Path
 
 from sqlalchemy import select
 
 from app.models.tradingview_alert import TradingViewAlert
 from app.services.mock_strategy.recorder import MockStrategyRecorder
 from app.services.tv_mock_bridge import (
-    DEFAULT_REGISTRY_PATH,
     client_order_id,
     load_registry,
     plan_for_alert,
@@ -29,7 +27,7 @@ from app.services.tv_mock_bridge import (
 
 async def _plan(args: argparse.Namespace) -> dict:
     require_bridge_enabled()
-    registry = load_registry(args.registry)
+    registry = load_registry()
     from app.core.db import AsyncSessionLocal
 
     plans = []
@@ -67,7 +65,10 @@ async def _plan(args: argparse.Namespace) -> dict:
 
 
 async def _run(args: argparse.Namespace) -> dict:
-    registry = load_registry(args.registry)
+    require_bridge_enabled()
+    if args.confirm is not True:
+        raise ValueError("confirm=True required")
+    registry = load_registry()
     recorder = MockStrategyRecorder()
     outcomes = []
     for signal_id in args.signal_id:
@@ -105,7 +106,6 @@ def main() -> None:
     for name in ("plan", "run"):
         cmd = sub.add_parser(name)
         cmd.add_argument("--signal-id", action="append", required=True)
-        cmd.add_argument("--registry", type=Path, default=DEFAULT_REGISTRY_PATH)
         if name == "run":
             cmd.add_argument("--confirm", action="store_true")
     status = sub.add_parser("status")

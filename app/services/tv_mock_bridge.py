@@ -2,7 +2,7 @@
 
 A recorded TradingView alert (hk 7406, ``research.tradingview_alerts``) whose
 ``(strategy, strategy_version)`` and TradingView ``symbol`` are registered in
-``config/tv_mock_bridge_registry.yaml`` can produce exactly one mock order on
+``config/tv_mock_bridge_registry.yaml`` can produce at most one mock order on
 Binance spot/futures demo or Alpaca paper through the existing
 ``review.mock_strategy_orders`` recorder and demo/paper gates.
 
@@ -43,7 +43,9 @@ from app.services.mock_strategy.crypto_runner import _send as _send_crypto
 from app.services.mock_strategy.recorder import MockStrategyRecorder, OrderIntent
 
 GATE_ENV = "TV_MOCK_BRIDGE_ENABLED"
-DEFAULT_REGISTRY_PATH = Path("config/tv_mock_bridge_registry.yaml")
+DEFAULT_REGISTRY_PATH = (
+    Path(__file__).resolve().parents[2] / "config/tv_mock_bridge_registry.yaml"
+)
 
 BRIDGE_VENUES = (
     "alpaca_paper",
@@ -76,7 +78,7 @@ def assert_limits_locked() -> None:
 
 def require_bridge_enabled() -> None:
     """The bridge's own default-off gate; checked before DB or broker access."""
-    if os.environ.get(GATE_ENV, "false").lower() != "true":
+    if os.environ.get(GATE_ENV) != "true":
         raise ValueError(f"{GATE_ENV}=true required")
 
 
@@ -315,6 +317,8 @@ async def run_signal(
     second gate; without it no POST is ever attempted.
     """
     require_bridge_enabled()
+    if confirm is not True:
+        raise ValueError("confirm=True required")
     if recorder is None:
         recorder = MockStrategyRecorder()
     if session_factory is None:
@@ -341,51 +345,61 @@ async def run_signal(
             "submitted": False,
         }
     asof = asof or datetime.now(UTC).date()
-    if broker is None:
+    owns_broker = broker is None
+    if owns_broker:
         broker = await _build_broker(route.venue, confirm=confirm, asof=asof)
-    sid = strategy_id(route)
-    if prior is None:
-        existing = await recorder.list_orders(
-            venue=route.venue, account_ref=broker.account_ref, strategy_id=sid
-        )
-        if len(existing) >= route.max_orders:
-            return {
-                "signal_id": signal_id,
-                "client_order_id": cid,
-                "status": "cap_reached",
-                "submitted": False,
-            }
-    qty, notional = route.qty, route.notional
-    if route.venue != "alpaca_paper" and qty is None:
-        rules = await broker.rules(plan.symbol)
-        price = await broker.price(plan.symbol)
-        qty = rules.floor(notional / price, price)
-    intent = OrderIntent(
-        strategy_id=sid,
-        venue=route.venue,
-        account_ref=broker.account_ref,
-        episode_id=cid,
-        symbol=plan.symbol,
-        side=plan.side,
-        qty=qty,
-        notional=notional,
-        client_order_id=cid,
-        exit_due_at=None,
-        meta=_alert_meta(alert, registry_version),
-    )
-    row = await recorder.record(intent)
-    if route.venue == "alpaca_paper":
-        request = OrderRequest(
+    try:
+        sid = strategy_id(route)
+        qty, notional = route.qty, route.notional
+        if route.venue != "alpaca_paper" and qty is None:
+            rules = await broker.rules(plan.symbol)
+            price = await broker.price(plan.symbol)
+            qty = rules.floor(notional / price, price)
+        intent = OrderIntent(
+            strategy_id=sid,
+            venue=route.venue,
+            account_ref=broker.account_ref,
+            episode_id=cid,
             symbol=plan.symbol,
-            side="buy" if plan.side == "buy" else "sell",
+            side=plan.side,
             qty=qty,
             notional=notional,
-            type="market",
-            time_in_force="day",
             client_order_id=cid,
+            exit_due_at=None,
+            meta=_alert_meta(alert, registry_version),
         )
-        return await _send_us(
-            recorder, broker, row, request, asof=asof, confirm=confirm
-        )
-    outcome = await _send_crypto(recorder, broker, row, confirm=confirm)
-    return {"signal_id": signal_id, **outcome}
+        async with recorder.account_lock(
+            venue=route.venue, account_ref=broker.account_ref
+        ):
+            current = await recorder.get(cid)
+            if current is None:
+                existing = await recorder.list_orders(
+                    venue=route.venue, account_ref=broker.account_ref, strategy_id=sid
+                )
+                if len(existing) >= route.max_orders:
+                    return {
+                        "signal_id": signal_id,
+                        "client_order_id": cid,
+                        "status": "cap_reached",
+                        "submitted": False,
+                    }
+            row = await recorder.record(intent)
+        if route.venue == "alpaca_paper":
+            request = OrderRequest(
+                symbol=plan.symbol,
+                side="buy" if plan.side == "buy" else "sell",
+                qty=qty,
+                notional=notional,
+                type="market",
+                time_in_force="day",
+                client_order_id=cid,
+            )
+            outcome = await _send_us(
+                recorder, broker, row, request, asof=asof, confirm=confirm
+            )
+        else:
+            outcome = await _send_crypto(recorder, broker, row, confirm=confirm)
+        return {"signal_id": signal_id, **outcome}
+    finally:
+        if owns_broker and route.venue != "alpaca_paper":
+            await broker.aclose()

@@ -1595,7 +1595,8 @@ alert(hk 7406의 record-only ingest)가 mock 등록 전략이면 기존 mock 실
   명시적 strategy→venue/symbol/side/size 매핑이며 `extra="forbid"` pydantic 검증을
   거친다. 미등록 strategy 또는 symbol은 기록만 한다(`unregistered`). 전략별
   `max_orders`·주문 크기는 `app/services/tv_mock_bridge.py`의 `LOCKED_LIMITS`
-  천장을 넘을 수 없고 `assert_limits_locked`이 로드 시 거부한다. migration 0.
+  천장을 넘을 수 없고 `assert_limits_locked`이 로드 시 거부한다. 같은 venue·계좌의
+  원장 잠금 안에서 전략 한도 확인과 주문 계획 기록을 수행한다. migration 0.
 - **한 번 송신·멱등**: `client_order_id`는 7406 멱등키 `signal_id`의 deterministic
   digest(`tvmb-<sha256[:24]>`)이고, `review.mock_strategy_orders`의 커밋된
   `planned→sending` CAS만 POST 권한이다. 재전달된 alert는 같은 claim에 도달해
