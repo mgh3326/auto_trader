@@ -192,12 +192,14 @@ async def append_run(
 
 
 async def read_run(
-    db: AsyncSession, market: Market, run_id: UUID | None = None
+    db: AsyncSession, market: Market | None, run_id: UUID | None = None
 ) -> dict[str, Any] | None:
+    if market is None and run_id is None:
+        raise ValueError("market or run_id is required")
     base = """
         SELECT id, market, venue, session, cutoff_at, stored_at, payload
         FROM review.candidate_scoring_runs
-        WHERE market = :market
+        WHERE (CAST(:market AS text) IS NULL OR market = :market)
     """
     query = (
         base + " AND id = :id"
@@ -267,4 +269,50 @@ def top_candidates(run: dict[str, Any], limit: int) -> dict[str, Any]:
         **run,
         "buy": run["buy"][:limit],
         "sell": run["sell"][:limit],
+    }
+
+
+async def read_run_page(
+    db: AsyncSession, market: Market, limit: int, offset: int
+) -> dict[str, Any]:
+    """Count saved rows on each board without transferring their payloads."""
+    rows = (
+        (
+            await db.execute(
+                text("""
+                SELECT id AS run_id, market, venue, session, cutoff_at, stored_at,
+                       payload->>'policy_version' AS policy_version,
+                       jsonb_array_length(payload->'buy') AS buy_count,
+                       jsonb_array_length(payload->'sell') AS sell_count
+                FROM review.candidate_scoring_runs
+                WHERE market = :market
+                ORDER BY cutoff_at DESC, stored_at DESC, id DESC
+                LIMIT :limit OFFSET :offset
+            """),
+                {"market": market, "limit": limit + 1, "offset": offset},
+            )
+        )
+        .mappings()
+        .all()
+    )
+    return {
+        "runs": [
+            {
+                **{
+                    key: row[key]
+                    for key in (
+                        "run_id",
+                        "market",
+                        "venue",
+                        "session",
+                        "cutoff_at",
+                        "stored_at",
+                        "policy_version",
+                    )
+                },
+                "board_counts": {"buy": row["buy_count"], "sell": row["sell_count"]},
+            }
+            for row in rows[:limit]
+        ],
+        "next_offset": offset + limit if len(rows) > limit else None,
     }

@@ -2143,6 +2143,41 @@ Binance 매수 후보는 계좌 스냅샷과 별개로 75일 가격 조회 범�
 `X-Candidate-Scoring-Read-Token` 전용 헤더가 필요하다. 스코어러는 주문이나
 워치리스트를 변경하지 않는다. Dagu 파일은 수동 실행용 복사본이다.
 
+#### 후보 순위 HTTP v1 읽기 계약 (hk 7567)
+
+`contracts/candidate-scoring/v1/openapi.yaml`과 합성 예제가 서버 간 응답 계약이다.
+세 GET 경로의 공통 접두사는 `/trading/api/candidate-scoring/runs`다.
+`CANDIDATE_SCORING_ENABLED`가 꺼져 있으면 DB 접근 전에 404를 반환한다.
+`X-Candidate-Scoring-Read-Token` 헤더가 없거나 서버 토큰이 미설정이면 403,
+헤더 값이 설정된 토큰과 다르면 401이다. 세션 쿠키는 권한을 부여하지 않는다.
+성공 응답은 `Cache-Control: no-store`를 붙인다. 각 요청은 8초 statement
+timeout을 적용한 `REPEATABLE READ READ ONLY` 트랜잭션에서 조회한다.
+DB 읽기 오류는 세부 내용 없이 503으로 반환한다.
+
+- `/runs?market=kr&limit=20&offset=0`은 시장별 회차를 컷오프, 저장 시각, ID
+  내림차순으로 조회한다. 한 페이지는 최대 100건이다. 마지막 페이지에서
+  `next_offset`은 null이다. 다음 페이지를 요청하기 전에 새 회차가 저장되면
+  오프셋은 새 목록의 위치를 가리킨다. 회차마다 `run_id`, `market`, `venue`,
+  `session`, `cutoff_at`, `stored_at`, `policy_version`, `board_counts`를 낸다.
+  보드 개수에는 순위가 없는 저장 행도 포함한다.
+- `/runs/{run_id}`는 회차 메타데이터와 `boards.buy`, `boards.sell`의 저장 행
+  전부를 보드의 원래 순서로 낸다. `/runs/{run_id}/symbols/{symbol}`은 저장된
+  표기와 정확히 일치하는 종목 행만 보드별로 낸다. 회차나 종목이 없으면 404다.
+- 종목 상세는 같은 종목·상품의 hk 7464 저장 계획 중 관측, 커밋, 배치 컷오프와
+  데이터 컷오프가 회차 컷오프 이하인 최신 행을 관측 시각, 플랜 버전 내림차순으로
+  고른다. 커밋 시각은 PostgreSQL의 `pg_xact_commit_timestamp(level_plans.xmin)`
+  으로 확인한다. 추적이 꺼져 있거나 시각이 보존되지 않은 행은 컷오프까지 저장된
+  것으로 인정하지 않는다. 증명된 계획이 없으면
+  `level_plan=null`, `level_plan_reason=no_plan_proven_at_cutoff`이다.
+  플랜 테이블이 없으면 `source_unavailable`이다. NXT 회차는 `kr_nxt`를 읽는다.
+  Binance USD-M 회차의 사유는 `plan_product_unsupported`다. hk 7464의
+  Binance 계획은 현물이다. 역사적 계획의 `valid_until`을 보존한다.
+- 가격·금액·수량·관측 값은 정확한 십진 문자열이다. 점수와 백분위는 십진수로
+  정확히 표현할 수 있으면 십진 문자열로, 순환소수는 저장된 정확한 분수 문자열로
+  낸다. 준비도는 저장된 수치의 문자열 표현이다. 미상 점수·준비도·대기 뉴스·요인은
+  null과 해당 사유를 보존한다. 구형 회차에 사유가 없으면 `not_recorded`를 쓴다.
+  보드에 해당하지 않는 반대 방향 점수는 null이다.
+
 ### 후보 최초 감지 기록 (hk 7545)
 
 수동 CLI `python -m scripts.candidate_early_detection detect --market kr`는

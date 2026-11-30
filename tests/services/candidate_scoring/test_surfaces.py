@@ -107,7 +107,10 @@ async def test_read_api_token_gates_before_session(
     read = AsyncMock(return_value={"buy": [{"symbol": "A", "rank": 1}], "sell": []})
     monkeypatch.setattr(candidate_scoring, "read_run", read)
     app = FastAPI()
+    from contextlib import nullcontext
+
     app.include_router(candidate_scoring.router)
+    monkeypatch.setattr(candidate_scoring, "read_snapshot", lambda db: nullcontext())
     app.add_middleware(AuthMiddleware)
     calls = []
 

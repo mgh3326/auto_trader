@@ -239,13 +239,19 @@ class AuthMiddleware:
         # Routed path, not the Host-derived ``request.url.path`` — see __call__.
         path = scope.get("path") or request.url.path
 
-        if get_route_path(scope).rstrip("/") == "/trading/api/candidate-scoring":
+        scoring_path = get_route_path(scope).rstrip("/")
+        scoring_base = "/trading/api/candidate-scoring"
+        scoring_runs = f"{scoring_base}/runs"
+        is_scoring_run = scoring_path == scoring_runs or scoring_path.startswith(
+            f"{scoring_runs}/"
+        )
+        if scoring_path == scoring_base or is_scoring_run:
             if not settings.candidate_scoring_enabled or request.method != "GET":
                 return JSONResponse(status_code=404, content={"detail": "Not Found"})
             expected = settings.candidate_scoring_read_token
-            if not expected:
-                return JSONResponse(status_code=403, content={"detail": "Scope denied"})
             supplied = request.headers.get("X-Candidate-Scoring-Read-Token", "")
+            if not expected or (is_scoring_run and not supplied):
+                return JSONResponse(status_code=403, content={"detail": "Scope denied"})
             if not hmac.compare_digest(supplied.encode(), expected.encode()):
                 return JSONResponse(
                     status_code=401, content={"detail": "Authentication required"}
