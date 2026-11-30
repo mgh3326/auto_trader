@@ -13,6 +13,7 @@ import logging
 from collections.abc import Iterable, Sequence
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
+from functools import lru_cache
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import bindparam, text
@@ -107,9 +108,9 @@ async def watchlist_bounds(
     }
 
 
-_DAILY_PLAN_BOUNDS = text(
+_DAILY_PLAN_ROWS = text(
     """
-    SELECT DISTINCT ON (r.symbol) r.symbol, r.action, r.body, v.seq
+    SELECT r.symbol, r.row_kind, r.account_ref, r.action, r.body, v.seq
       FROM review.daily_plan_heads h
       JOIN review.daily_plan_versions v ON v.head_id = h.id
       JOIN review.daily_plan_rows r ON r.version_id = v.id
@@ -118,34 +119,70 @@ _DAILY_PLAN_BOUNDS = text(
      ORDER BY r.symbol, v.seq DESC
     """
 ).bindparams(bindparam("symbols", expanding=True))
+#: Row actions a new buy may be built on top of.
+_ACTIONABLE_ACTIONS = frozenset({"new", "add", "watch"})
+
+
+def _row_key(row: object) -> tuple[str, str, str | None]:
+    """The daily-plan row identity across versions (candidate vs holding)."""
+    return (row.symbol, row.row_kind, row.account_ref)
 
 
 async def daily_plan_bounds(
     db: AsyncSession, session_date: date, symbols: Sequence[str]
 ) -> dict[str, DailyPlanBound]:
-    """Latest published KR daily-plan row per symbol, or an empty mapping.
+    """The effective published KR daily-plan rows per symbol, folded.
 
-    Rows are read newest-version-first; the first row for a symbol is the one
-    the published plan still carries. The level-plan producer never writes
-    daily-plan rows (that writer owns the version chain), it only stays inside
-    what was published.
+    Versions carry only changed rows and a symbol can hold a candidate row and
+    a holding row per account, so the effective set is the latest row for each
+    ``(symbol, row_kind, account_ref)`` across the published versions. The
+    bound is conservative: any effective row that is not a buy/watch action
+    makes the symbol non-actionable, the buy cap is the smallest published
+    ``max_buy_price``, the sell floor the largest ``min_sell_price`` and the
+    expiry the earliest ``valid_until``. The level-plan producer never writes
+    daily-plan rows (that writer owns the version chain).
     """
     if not symbols:
         return {}
     rows = await _rows(
         db,
-        _DAILY_PLAN_BOUNDS,
+        _DAILY_PLAN_ROWS,
         {"session_date": session_date, "symbols": list(symbols)},
     )
+    effective: dict[tuple[str, str, str | None], object] = {}
+    for row in rows:  # newest seq first; the first row per key wins
+        effective.setdefault(_row_key(row), row)
+
+    grouped: dict[str, list[object]] = {}
+    for row in effective.values():
+        grouped.setdefault(row.symbol, []).append(row)
+
     bounds: dict[str, DailyPlanBound] = {}
-    for row in rows:
-        body = row.body or {}
-        bounds[row.symbol] = DailyPlanBound(
-            version_seq=int(row.seq),
-            action=row.action,
-            max_buy_price=_optional_decimal(body.get("max_buy_price")),
-            min_sell_price=_optional_decimal(body.get("min_sell_price")),
-            valid_until=_optional_time(body.get("valid_until")),
+    for symbol, rows_for_symbol in grouped.items():
+        buy_caps: list[Decimal] = []
+        sell_floors: list[Decimal] = []
+        expiries: list[datetime] = []
+        actionable = True
+        for row in rows_for_symbol:
+            if row.action not in _ACTIONABLE_ACTIONS:
+                actionable = False
+            body = row.body or {}
+            cap = _optional_decimal(body.get("max_buy_price"))
+            if cap is not None:
+                buy_caps.append(cap)
+            floor = _optional_decimal(body.get("min_sell_price"))
+            if floor is not None:
+                sell_floors.append(floor)
+            until = _optional_time(body.get("valid_until"))
+            if until is not None:
+                expiries.append(until)
+        bounds[symbol] = DailyPlanBound(
+            version_seq=max(int(row.seq) for row in rows_for_symbol),
+            actionable=actionable,
+            max_buy_price=min(buy_caps) if buy_caps else None,
+            min_sell_price=max(sell_floors) if sell_floors else None,
+            valid_until=min(expiries) if expiries else None,
+            actions=tuple(sorted({row.action for row in rows_for_symbol})),
         )
     return bounds
 
@@ -418,17 +455,43 @@ _UPBIT_INSTRUMENTS = text(
 ).bindparams(bindparam("symbols", expanding=True))
 
 
+#: KR daily bars are final after the after-market window closes (20:00 KST).
+_KR_FINAL_KST = time(20, 0)
+#: Last-resort US close when the calendar cannot classify the session.
+_US_FALLBACK_ET = time(20, 0)
+
+
+@lru_cache(maxsize=1024)
+def _us_session_close(day: date) -> datetime | None:
+    from app.services.market_events import session_calendar
+
+    bounds = session_calendar.regular_session_bounds("us", day)
+    return None if bounds is None else bounds[1]
+
+
 def _session_close(market: str, bar_time: datetime) -> datetime:
     """When a daily bar became a completed bar, for cutoff comparisons.
 
-    Daily bars carry a session date (or UTC day for crypto); the next midnight
-    is the first instant at which the bar is provably closed.
+    Daily bars carry a session date (or a UTC day for crypto). A bar is closed
+    at its market-local session end, not at a UTC midnight: KR bars are final
+    after the 20:00 KST after-market window, US bars at the XNYS close (the
+    calendar models early closes) and crypto bars at the next UTC midnight.
+    Using the UTC midnight of the next local date would hold yesterday's KR bar
+    until 09:00 KST and silently plan every market from the bar before it.
     """
     if market in CRYPTO_MARKETS:
         return bar_time + timedelta(days=1)
-    zone = _KST if market in ("kr", "kr_nxt") else _ET
-    day = bar_time.astimezone(zone).date()
-    return datetime.combine(day + timedelta(days=1), time(0, 0), tzinfo=UTC)
+    if market in ("kr", "kr_nxt"):
+        day = bar_time.astimezone(_KST).date()
+        return datetime.combine(day, _KR_FINAL_KST, tzinfo=_KST).astimezone(UTC)
+    # US daily bars store the session date at UTC midnight (the same convention
+    # app/services/daily_candles/repository._us_close uses), so the UTC date is
+    # the bar's date; reading it in ET would shift it back a day.
+    day = bar_time.astimezone(UTC).date()
+    close = _us_session_close(day)
+    if close is not None:
+        return close
+    return datetime.combine(day, _US_FALLBACK_ET, tzinfo=_ET).astimezone(UTC)
 
 
 async def bars_for(

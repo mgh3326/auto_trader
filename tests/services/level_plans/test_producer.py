@@ -77,7 +77,7 @@ def _patch(monkeypatch: pytest.MonkeyPatch, **overrides) -> None:
         )
 
 
-async def test_registry_absent_leaves_plans_actionable(
+async def test_registry_absent_makes_every_plan_mock_only(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _patch(monkeypatch)
@@ -87,7 +87,9 @@ async def test_registry_absent_leaves_plans_actionable(
     assert "registry_absent" in batch.warnings
     plan = batch.plans[0]
     assert plan.state == "active"
-    assert plan.mock_only is False
+    # Without an operator watchlist row there is no live-eligible symbol.
+    assert plan.mock_only is True
+    assert "mock_unlisted_candidate" in plan.rationale_codes
     assert plan.budget_source == "default"
     assert batch.inputs["005930"]["bars"]["count"] == 40
     assert batch.inputs["005930"]["watchlist"] is None
@@ -181,6 +183,33 @@ async def test_us_watchlist_budget_is_converted_with_the_stored_rate(
     assert batch.inputs["AAPL"]["fx"]["usd_krw"] == "1500"
 
 
+async def test_us_regular_plans_are_mock_only_even_when_listed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bound = WatchlistBound(
+        market="us",
+        symbol="AAPL",
+        budget_krw=Decimal("1500000"),
+        allowed_side="both",
+    )
+
+    async def watchlist_bounds(db, market: str):
+        return {"AAPL": bound}
+
+    async def candidates_for(db, market: str, **kwargs):
+        return ["AAPL"]
+
+    _patch(
+        monkeypatch, watchlist_bounds=watchlist_bounds, candidates_for=candidates_for
+    )
+    batch = await producer.build_market(None, "us", top_n=20, now=NOW)
+
+    plan = batch.plans[0]
+    assert plan.state == "active"
+    assert plan.mock_only is True
+    assert "mock_venue" in plan.rationale_codes
+
+
 async def test_unavailable_fx_keeps_the_plan_out_of_the_zone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -252,6 +281,51 @@ async def test_binance_uses_public_bars_and_every_plan_is_mock_only(
     assert [plan.symbol for plan in batch.plans] == list(producer.BINANCE_UNIVERSE)
     assert all(plan.mock_only for plan in batch.plans)
     assert "bar_source_errors" not in batch.warnings
+
+
+async def test_binance_plans_use_the_read_start_as_their_cutoff(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services.brokers.binance.public_daily import DailyKline
+
+    async def fetch_daily_klines(symbols, *, limit=120):
+        return (
+            {
+                symbol: tuple(
+                    DailyKline(
+                        open_time=bar.time,
+                        close_time=bar.time + timedelta(days=1),
+                        open=bar.open,
+                        high=bar.high,
+                        low=bar.low,
+                        close=bar.close,
+                        volume=bar.volume,
+                    )
+                    for bar in _bars()
+                )
+                for symbol in symbols
+            },
+            NOW,
+            {},
+        )
+
+    async def candidates_for(db, market: str, **kwargs):
+        return ["BTCUSDT"]
+
+    _patch(monkeypatch, candidates_for=candidates_for)
+    monkeypatch.setattr(
+        "app.services.brokers.binance.public_daily.fetch_daily_klines",
+        fetch_daily_klines,
+    )
+    # The read starts an hour before it finishes; the bar that closes inside
+    # that hour must not enter the plan.
+    monkeypatch.setattr(producer, "_utcnow", lambda: NOW - timedelta(hours=1))
+
+    batch = await producer.build_market(None, "binance", top_n=1, now=NOW)
+
+    assert batch.cutoff_at == NOW - timedelta(hours=1)
+    assert batch.observed_at == NOW
+    assert batch.inputs["BTCUSDT"]["bars"]["count"] == 39
 
 
 async def test_calendar_gap_is_reported_per_market(

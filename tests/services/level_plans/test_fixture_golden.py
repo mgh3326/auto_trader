@@ -60,6 +60,7 @@ def test_the_stored_fixture_plan_is_pinned() -> None:
         "atr_stop",
         "support_invalidation",
         "budget_default",
+        "mock_unlisted_candidate",
     )
     assert plan.buy_limit_price == Decimal("71800")
     assert plan.buy_max_price == Decimal("74100")
@@ -70,7 +71,8 @@ def test_the_stored_fixture_plan_is_pinned() -> None:
     assert plan.invalidation_price == Decimal("70600")
     assert plan.budget == Decimal("1500000")
     assert plan.budget_source == "default"
-    assert plan.mock_only is False
+    # No operator watchlist row: a mock level, never a live one.
+    assert plan.mock_only is True
     assert plan.quote_currency == "KRW"
 
 

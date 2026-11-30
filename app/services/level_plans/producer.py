@@ -86,17 +86,27 @@ async def _fx_for(
     return quote, []
 
 
+def _utcnow() -> datetime:
+    """Wall clock; tests replace it to pin the public-read cutoff."""
+    return datetime.now(UTC)
+
+
 async def _binance_inputs(
-    symbols: Sequence[str], now: datetime
-) -> tuple[dict[str, tuple[Bar, ...]], datetime, list[str]]:
+    symbols: Sequence[str],
+) -> tuple[dict[str, tuple[Bar, ...]], datetime, datetime, list[str]]:
+    """Public daily klines, the cutoff they prove and the fetch completion.
+
+    ``cut`` is the instant the read began: only klines that had already closed
+    by then are kept, so the plan's ``data_cutoff`` never follows the bar it
+    uses and no bar that closed during the fetch enters the plan.
+    """
     from app.services.brokers.binance.public_daily import fetch_daily_klines
 
+    cut = _utcnow()
     klines, observed_at, errors = await fetch_daily_klines(list(symbols))
     warnings = ["bar_source_errors"] if errors else []
     for symbol, kind in sorted(errors.items()):
         logger.warning("level_plans binance %s failed: %s", symbol, kind)
-    # Only klines whose close time is at or before the read completion are
-    # handed to the rules; the in-progress daily bar is never used.
     bars = {
         symbol: tuple(
             Bar(
@@ -108,11 +118,11 @@ async def _binance_inputs(
                 volume=kline.volume,
             )
             for kline in series
-            if kline.close_time <= observed_at
+            if kline.close_time <= cut
         )
         for symbol, series in klines.items()
     }
-    return bars, observed_at, warnings
+    return bars, cut, observed_at, warnings
 
 
 async def build_market(
@@ -188,8 +198,8 @@ async def _assemble(
     extra_warnings = list(warnings)
 
     if market == "binance":
-        bars, source_observed_at, binance_warnings = await _binance_inputs(
-            symbols, observed_at
+        bars, cutoff_at, source_observed_at, binance_warnings = await _binance_inputs(
+            symbols
         )
         observed_at = max(observed_at, source_observed_at)
         extra_warnings.extend(binance_warnings)
@@ -250,7 +260,10 @@ async def _assemble(
             fx_note=fx_note,
             daily_plan=daily_bounds.get(symbol),
             non_price=non_price.get(symbol, NonPriceInputs()),
-            mock_unlisted=watchlist is not None and bound is None,
+            # Only a symbol the operator listed is live-eligible; without a
+            # registry row (or without the registry at all) the plan is a mock
+            # level, never a live one.
+            mock_unlisted=bound is None,
             halted=symbol in halted,
             nxt_eligible=symbol in nxt_eligible,
         )

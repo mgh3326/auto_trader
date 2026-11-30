@@ -81,7 +81,9 @@ def test_active_plan_has_zone_size_target_stop_and_expiry() -> None:
     assert "atr_stop" in plan.rationale_codes
     assert "support_invalidation" in plan.rationale_codes
     assert plan.budget_source == "default"
-    assert plan.mock_only is False
+    # No operator watchlist row => the plan is a mock level, not a live one.
+    assert plan.mock_only is True
+    assert "mock_unlisted_candidate" in plan.rationale_codes
 
 
 def test_insufficient_history_is_a_watch_row() -> None:
@@ -206,7 +208,7 @@ def test_daily_plan_bound_clamps_price_and_expiry() -> None:
     earlier = CUTOFF + timedelta(days=1)
     bound = DailyPlanBound(
         version_seq=3,
-        action="watch",
+        actionable=True,
         max_buy_price=rules.floor_tick("kr", close - Decimal("1")),
         min_sell_price=None,
         valid_until=earlier,
@@ -226,7 +228,7 @@ def test_an_expiry_before_the_cutoff_is_a_watch_row() -> None:
 def test_a_daily_plan_expiry_before_the_cutoff_is_a_watch_row() -> None:
     bound = DailyPlanBound(
         version_seq=5,
-        action="watch",
+        actionable=True,
         max_buy_price=None,
         min_sell_price=None,
         valid_until=CUTOFF - timedelta(minutes=5),
@@ -238,7 +240,7 @@ def test_a_daily_plan_expiry_before_the_cutoff_is_a_watch_row() -> None:
 def test_daily_plan_non_actionable_row_is_a_watch_row() -> None:
     bound = DailyPlanBound(
         version_seq=4,
-        action="hold",
+        actionable=False,
         max_buy_price=None,
         min_sell_price=None,
         valid_until=None,

@@ -20,6 +20,12 @@ MARKETS: Final[tuple[str, ...]] = (
 
 EQUITY_MARKETS: Final[frozenset[str]] = frozenset({"kr", "kr_nxt", "us", "us_day"})
 CRYPTO_MARKETS: Final[frozenset[str]] = frozenset({"upbit", "binance"})
+#: Markets whose plans are never live-eligible: ``binance`` has no live account
+#: and no operator watchlist market exists for ``us`` yet (the registry names
+#: ``kr``, ``upbit``, ``binance`` and ``us_day`` only). A plan for these markets
+#: is always ``mock_only`` whatever the watchlist says.
+ALWAYS_MOCK_MARKETS: Final[frozenset[str]] = frozenset({"binance", "us"})
+
 QUOTE_CURRENCY: Final[dict[str, str]] = {
     "kr": "KRW",
     "kr_nxt": "KRW",

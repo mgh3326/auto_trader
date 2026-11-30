@@ -15,6 +15,7 @@ from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 
 from app.core.upbit_tick import upbit_krw_tick
 from app.services.level_plans.vocabulary import (
+    ALWAYS_MOCK_MARKETS,
     ATR_PERIOD,
     BINANCE_MIN_NOTIONAL_USDT,
     CONSENSUS_UPSIDE_THRESHOLD_PCT,
@@ -67,13 +68,19 @@ class WatchlistBound:
 
 @dataclass(frozen=True, slots=True)
 class DailyPlanBound:
-    """The published KR daily-plan watch row for the same symbol, if any."""
+    """The effective published KR daily-plan rows for the same symbol.
+
+    ``actionable`` is false when any effective row (candidate or holding) is
+    not a buy/watch action; the prices are the conservative fold of every
+    effective row.
+    """
 
     version_seq: int
-    action: str
+    actionable: bool
     max_buy_price: Decimal | None
     min_sell_price: Decimal | None
     valid_until: datetime | None
+    actions: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -216,6 +223,20 @@ def swing_highs(bars: tuple[Bar, ...], span: int = SWING_SPAN) -> list[Decimal]:
     return levels
 
 
+def _mock_only(request: PlanRequest) -> bool:
+    """A plan without an operator watchlist row is never live-eligible.
+
+    The producer marks unlisted symbols, but the rule is enforced here too so a
+    direct caller cannot publish a live level for an operator-unselected
+    symbol. ``binance`` and ``us`` have no live-eligible path at all.
+    """
+    return (
+        request.watchlist is None
+        or request.mock_unlisted
+        or request.market in ALWAYS_MOCK_MARKETS
+    )
+
+
 def _watch(
     request: PlanRequest,
     reason: str,
@@ -252,7 +273,7 @@ def _watch(
         budget_source=budget_source,
         data_cutoff=request.cutoff,
         last_bar_at=last,
-        mock_only=bool(request.mock_unlisted) or request.market == "binance",
+        mock_only=_mock_only(request),
         atr=atr_value,
         support_price=support,
         resistance_price=resistance,
@@ -461,7 +482,7 @@ def build_plan(request: PlanRequest) -> Plan:
     # ---- daily-plan bounds (KR) -----------------------------------------
     if request.daily_plan is not None:
         bound = request.daily_plan
-        if bound.action not in ("new", "add", "watch"):
+        if not bound.actionable:
             return _watch(
                 request,
                 "daily_plan_row_not_actionable",
@@ -555,9 +576,9 @@ def build_plan(request: PlanRequest) -> Plan:
             )
 
     notional = quantity * buy_limit
-    if request.mock_unlisted:
+    if request.watchlist is None or request.mock_unlisted:
         rationale.append("mock_unlisted_candidate")
-    if market == "binance":
+    if market in ALWAYS_MOCK_MARKETS:
         rationale.append("mock_venue")
 
     return Plan(
@@ -579,7 +600,7 @@ def build_plan(request: PlanRequest) -> Plan:
         budget_source=budget_source,
         data_cutoff=request.cutoff,
         last_bar_at=bars[-1].time,
-        mock_only=bool(request.mock_unlisted) or market == "binance",
+        mock_only=_mock_only(request),
         atr=atr_value,
         support_price=support,
         resistance_price=resistance,

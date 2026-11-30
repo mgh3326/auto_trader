@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 import pytest
@@ -53,7 +53,8 @@ def _bar_row(symbol: str, when: datetime, close: str = "100") -> _Row:
 
 async def test_us_and_us_day_read_the_us_candle_table() -> None:
     for market in ("us", "us_day"):
-        session = _Session([_bar_row("AAPL", NOW - timedelta(days=1))])
+        # 11-26 (Thanksgiving) is not a session; use the 11-25 session.
+        session = _Session([_bar_row("AAPL", NOW - timedelta(days=2))])
         bars = await readers.bars_for(session, market, ["AAPL"], cutoff=NOW)
         assert "public.us_candles_1d" in session.statements[0]
         assert len(bars["AAPL"]) == 1
@@ -67,11 +68,74 @@ async def test_kr_nxt_reads_the_krx_candle_table() -> None:
     assert len(bars["005930"]) == 1
 
 
-async def test_a_bar_whose_session_is_still_open_is_dropped() -> None:
-    # A KR bar dated the cutoff day closes at the following local midnight.
-    session = _Session([_bar_row("005930", datetime(2026, 11, 27, 0, 0, tzinfo=UTC))])
-    bars = await readers.bars_for(session, "kr", ["005930"], cutoff=NOW)
+async def test_a_kr_bar_is_kept_at_a_0840_kst_cutoff_the_next_day() -> None:
+    # 08:40 KST on 11-27 == 23:40 UTC on 11-26. Yesterday's KRX bar closes at
+    # 20:00 KST (11:00 UTC) and is therefore already provably closed.
+    cutoff = datetime(2026, 11, 26, 23, 40, tzinfo=UTC)
+    session = _Session([_bar_row("005930", datetime(2026, 11, 26, tzinfo=UTC))])
+    bars = await readers.bars_for(session, "kr", ["005930"], cutoff=cutoff)
+    assert len(bars["005930"]) == 1
+
+
+async def test_the_same_kr_session_is_dropped_before_its_2000_kst_close() -> None:
+    cutoff = datetime(2026, 11, 26, 10, 0, tzinfo=UTC)  # 19:00 KST
+    session = _Session([_bar_row("005930", datetime(2026, 11, 26, tzinfo=UTC))])
+    bars = await readers.bars_for(session, "kr", ["005930"], cutoff=cutoff)
     assert bars.get("005930", ()) == ()
+
+
+async def test_a_us_bar_closes_at_the_xnys_close_not_a_utc_midnight() -> None:
+    bar_day = datetime(2026, 11, 25, tzinfo=UTC)  # XNYS session
+    # 10:00 ET on 11-26 is after the 16:00 ET close on 11-25.
+    kept = await readers.bars_for(
+        _Session([_bar_row("AAPL", bar_day)]),
+        "us",
+        ["AAPL"],
+        cutoff=datetime(2026, 11, 26, 15, 0, tzinfo=UTC),
+    )
+    assert len(kept["AAPL"]) == 1
+    dropped = await readers.bars_for(
+        _Session([_bar_row("AAPL", bar_day)]),
+        "us",
+        ["AAPL"],
+        cutoff=datetime(2026, 11, 25, 20, 0, tzinfo=UTC),  # 15:00 ET
+    )
+    assert dropped.get("AAPL", ()) == ()
+
+
+async def test_daily_plan_bounds_fold_every_effective_row() -> None:
+    rows = [
+        # The newest version carries only the candidate row (action "new").
+        _Row(
+            symbol="005930",
+            row_kind="candidate",
+            account_ref=None,
+            action="new",
+            seq=2,
+            body={
+                "max_buy_price": "70000",
+                "valid_until": "2026-11-27T15:00:00+09:00",
+            },
+        ),
+        # An older version's holding row is still effective and says trim.
+        _Row(
+            symbol="005930",
+            row_kind="holding",
+            account_ref="acct_" + "0" * 32,
+            action="trim",
+            seq=1,
+            body={"min_sell_price": "80000"},
+        ),
+    ]
+    bounds = await readers.daily_plan_bounds(
+        _Session(rows), date(2026, 11, 27), ["005930"]
+    )
+    bound = bounds["005930"]
+    assert bound.actionable is False
+    assert bound.actions == ("new", "trim")
+    assert bound.max_buy_price == Decimal("70000")
+    assert bound.min_sell_price == Decimal("80000")
+    assert bound.version_seq == 2
 
 
 async def test_upbit_reads_instruments_then_crypto_bars() -> None:

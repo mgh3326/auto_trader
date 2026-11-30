@@ -2034,8 +2034,10 @@ KR 단축코드만(hk 6970): `validator.KR_SHORT_CODE`와 같은 `[0-9A-Z]{6}`�
   시세만 읽으므로 항상 `mock_only`).
 - **가격 근거**: 완결 일봉(`public.kr_candles_1d`·`public.us_candles_1d`·`public.crypto_candles_1d`)
   이고 `binance` 만 공개 `demo-api.binance.com/api/v3/klines` 를 읽는다(서명·자격증명·주문 endpoint
-  없음). 봉은 cutoff 에서 닫힘이 증명돼야 하며 마지막 봉이 오래되면(주식 7일·크립토 2일 초과)
-  `watch`(`stale_bars`)다.
+  없음). 봉은 cutoff 에서 닫힘이 증명돼야 한다 — 일봉의 마감은 **시장 현지 세션 종료**다(KR 20:00
+  KST, US 그 날짜의 XNYS 정규장 마감, crypto 다음 UTC 자정). 그래서 08:40 KST 실행은 전날 KRX 봉을
+  쓴다. `binance` 의 cutoff 는 공개 읽기를 **시작한** 시각이고 그 시각까지 닫힌 봉만 쓴다(읽는 동안
+  닫힌 봉은 들어오지 않는다). 마지막 봉이 오래되면(주식 7일·크립토 2일 초과) `watch`(`stale_bars`)다.
 - **규칙 `level-plan-v1`**(순수 `app/services/level_plans/rules.py`): ATR14 = 최근 14 TR 평균,
   지지 = 종가 아래 최근 스윙 저점(없으면 종가−2×ATR), 저항 = 매수 구간 위 스윙 고점(없으면 최근
   20봉 고점, 그다음 종가+3×ATR). 매수 지정가 = `min(종가−0.5×ATR, 지지+ATR/4)` 내림, 매수 상한 =
@@ -2049,19 +2051,24 @@ KR 단축코드만(hk 6970): `validator.KR_SHORT_CODE`와 같은 `[0-9A-Z]{6}`�
   있으면 `disclosure_recent_unclassified` 로 예산 ×0.5(방향은 추론하지 않는다). FnGuide 컨센서스
   목표주가 상승여력 ≥10% 는 `consensus_upside` 표지일 뿐 크기·가격을 바꾸지 않으며, 저장 스냅샷의
   `fetched_at` 이 cutoff 이하일 때만 쓴다. 입력 부재는 `None`(unknown)이며 0이 아니다.
-- **워치리스트 경계(hk 7454)**: `public.operator_watchlist_current` 가 있고 그 시장
-  (`kr`·`kr_nxt`→`kr`, `us_day`→`us_day`, `upbit`, `binance`)에 행이 있으면 예산·`allowed_side`·
+- **워치리스트 경계(hk 7454)와 `mock_only`(실주문 자격)**: `public.operator_watchlist_current` 가 있고
+  그 시장(`kr`·`kr_nxt`→`kr`, `us_day`→`us_day`, `upbit`, `binance`)에 행이 있으면 예산·`allowed_side`·
   `max_buy_price`·`min_sell_price` 를 지킨다 — 매도 전용이면 `watch`(`watchlist_side_sell_only`),
   상한이 구간 아래면 `watch`(`watchlist_max_buy_below_zone`), 하한 매도가는 목표를 올린다. KRW 예산은
   KRW 표시 시장에서 그대로 쓰고 USD/USDT 표시 시장에서는 빌드 시점 USD/KRW 로 환산해 입력에
-  출처·시각을 남기며(`fx_converted_budget`), 환율을 얻지 못하면 `watch`(`fx_unavailable`)다. 뷰가
-  없으면 `watchlist_state="absent"` 로 계속 만들고, 뷰가 있는데 그 종목 행이 없으면 `mock_only=true`
-  다. `us` 는 레지스트리에 시장 이름이 아직 없으므로 항상 `mock_only=true` 다(7454 쪽 결정).
-- **일일 계획 결선(KR)**: `review.daily_plan_*` 의 해당 세션 `PUBLISHED` 버전에서 종목별 마지막 행을
-  읽어 `max_buy_price`·`min_sell_price`·`valid_until` 을 넘지 않고(`daily_plan_bounds_applied`),
-  행동이 `new`·`add`·`watch` 가 아니면 `watch`(`daily_plan_row_not_actionable`)다. 🔴 레벨 플랜은
-  daily_plan 버전을 쓰지 않는다 — 버전 체인의 유일 writer 는 daily-plan writer 이고 레벨 플랜은
-  발행된 경계 안에 머문다.
+  출처·시각을 남기며(`fx_converted_budget`), 환율을 얻지 못하면 `watch`(`fx_unavailable`)다.
+  🔴 **라이브 자격은 운영자가 그 종목을 워치리스트에 올렸을 때만이다**: 행이 없는 종목(그리고
+  `operator_watchlist_current` 뷰 자체가 없는 경우의 모든 종목)은 `mock_only=true`다 — fillwire 는
+  그 계획으로 실주문을 내지 않는다. `us` 와 `binance` 는 레지스트리에 라이브 시장 이름이 없으므로
+  행이 있어도 항상 `mock_only=true`(`mock_venue`)다. 뷰 부재는 `watchlist_state="absent"` 로
+  보고되지만 계획은 만들어진다.
+- **일일 계획 결선(KR)**: `review.daily_plan_*` 의 해당 세션 `PUBLISHED` 버전들을 접어 **행 키
+  (`row_kind`+`account_ref`)별 가장 최근 행**을 유효 집합으로 삼는다(버전은 변경 행만 담고 한 종목에
+  candidate·holding 행이 공존할 수 있다). 유효 행 중 하나라도 `new`·`add`·`watch` 가 아니면
+  `watch`(`daily_plan_row_not_actionable`)이고, `max_buy_price` 는 유효 행들의 최솟값,
+  `min_sell_price` 는 최댓값, `valid_until` 은 가장 이른 값으로 보수적으로 접는다
+  (`daily_plan_bounds_applied`). 🔴 레벨 플랜은 daily_plan 버전을 쓰지 않는다 — 버전 체인의 유일
+  writer 는 daily-plan writer 이고 레벨 플랜은 발행된 경계 안에 머문다.
 - **만기**: 주식은 세션 날짜 기준 5번째 거래 세션 23:59(시장 현지), 크립토는 cutoff+3일. 달력이
   확인하지 못하면 `watch`(`calendar_unknown`)다.
 - **저장(추가 전용)**: `public.level_plan_batches`(시장·관측·cutoff·세션 날짜·규칙 버전·params·
