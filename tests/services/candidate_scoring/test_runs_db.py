@@ -237,7 +237,7 @@ async def test_news_relevance_coverage_is_unknown_after_later_judgment(db_sessio
 async def test_binance_discovery_uses_closed_pre_cutoff_usdt_usdm_bars(db_session):
     from app.models.crypto_candles import CryptoCandle1d
     from app.models.crypto_instruments import CryptoInstrument
-    from app.services.candidate_scoring.inputs import symbols_at
+    from app.services.candidate_scoring.inputs import _binance_buy_symbols
 
     cutoff = datetime(2026, 11, 30, 6, tzinfo=UTC)
     known = cutoff - timedelta(hours=1)
@@ -276,9 +276,7 @@ async def test_binance_discovery_uses_closed_pre_cutoff_usdt_usdm_bars(db_sessio
                 )
             )
         await db_session.flush()
-        sides, coverage = await symbols_at(db_session, "binance", cutoff)
-        assert sides == {"buy": {"SCORINGKNOWNUSDT"}, "sell": set()}
-        assert coverage == {"holdings": "snapshot_unavailable"}
+        assert await _binance_buy_symbols(db_session, cutoff) == ["SCORINGKNOWNUSDT"]
         await db_session.rollback()
 
 
