@@ -51,7 +51,7 @@ class Candidate:
     symbol: str
     factors: Mapping[str, Observation]
     exclusion: Observation | None = None
-    pending_news: int = 0
+    pending_news: int | None = 0
 
 
 @dataclass(frozen=True)
@@ -69,7 +69,7 @@ class CandidateResult:
     score: Fraction | None
     rank: int | None
     market_risk: Observation | None
-    pending_news: int
+    pending_news: int | None
 
 
 def rank_candidates(

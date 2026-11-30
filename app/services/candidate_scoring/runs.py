@@ -63,16 +63,13 @@ def _candidate(
     row: CandidateResult, side: Side, applicable: set[str]
 ) -> dict[str, Any]:
     present = sum(row.factors[name].observation is not None for name in applicable)
+    total = None if row.pending_news is None else len(applicable) + row.pending_news
     return {
         "symbol": row.symbol,
         "rank": row.rank,
         "buy_strength": _score(row.score) if side == "buy" else None,
         "reduce_basis": _score(row.score) if side == "sell" else None,
-        "data_readiness": (
-            present / (len(applicable) + row.pending_news)
-            if applicable or row.pending_news
-            else None
-        ),
+        "data_readiness": present / total if total else None,
         "pending_news": row.pending_news,
         "exclusion": _observation(row.exclusion),
         "market_risk": _observation(row.market_risk),

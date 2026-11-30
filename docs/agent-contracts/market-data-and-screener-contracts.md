@@ -2039,6 +2039,8 @@ Binance 실보유를 제공하지 않으며 해당 범위는 `snapshot_unavailab
 각각 `buy_strength`와 `reduce_basis`를 기록한다. `data_readiness`는 시장에
 해당하는 정책 요인과 확인 대기 뉴스 링크를 분모로 삼고 관측 가능한 요인 수를
 분자로 삼는다. 대기 뉴스는 `pending_news`에 포함하고 채점에서 제외한다.
+컷오프 이후 링크가 갱신되어 당시 상태를 입증할 수 없으면
+`pending_news`와 `data_readiness`는 null이다.
 `evaluate`는 컷오프 이후 첫 종가를 기준으로 고정 거래일 또는 UTC
 일봉 간격의 비용 차감 수익률을 붙인다. 국내 일봉은 20:00 KST에 정산된다.
 후속 정정이 있으면 연결된 일봉 이력으로 기준 시각 이전 버전을 복원한다.

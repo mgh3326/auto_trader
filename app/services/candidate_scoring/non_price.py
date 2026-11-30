@@ -33,7 +33,11 @@ _EVENTS = """
           AND source IN ('finnhub', 'wisefn')
       ))
       AND updated_at < :cutoff AND (revised_at IS NULL OR revised_at < :cutoff)
-      AND (category = 'earnings' OR source IN ('dart', 'naver_disclosure'))
+      AND (
+          (category = 'earnings' AND status IN ('scheduled', 'tentative')
+           AND event_date >= :as_of_day)
+          OR (category <> 'earnings' AND source IN ('dart', 'naver_disclosure'))
+      )
       AND event_date BETWEEN :start_day AND :end_day
     ORDER BY event_date, observed_at DESC, id DESC
 """
@@ -55,12 +59,16 @@ _NEWS = """
 """
 
 _PENDING_NEWS = """
-    SELECT l.symbol, count(*) AS pending_news
+    SELECT l.symbol,
+           CASE WHEN bool_or(l.updated_at >= :naive_cutoff
+                             OR l.judged_at >= :naive_cutoff)
+                THEN NULL
+                ELSE count(*) FILTER (WHERE l.status = 'pending')
+           END AS pending_news
     FROM public.symbol_news_relevance l
     JOIN public.news_articles n ON n.id = l.article_id
     WHERE l.symbol IN :symbols AND l.market = :market
-      AND l.status = 'pending'
-      AND l.first_seen_at < :naive_cutoff AND l.updated_at < :naive_cutoff
+      AND l.first_seen_at < :naive_cutoff
       AND n.first_received_at < :cutoff AND n.published_at >= :floor
       AND n.published_at < :cutoff
     GROUP BY l.symbol
@@ -77,7 +85,7 @@ async def add_non_price(
     market: Market,
     cutoff: datetime,
     values: dict[str, dict[str, Observation]],
-) -> dict[str, int]:
+) -> dict[str, int | None]:
     local_zone = ZoneInfo("America/New_York" if market == "us" else "Asia/Seoul")
     day = cutoff.astimezone(local_zone).date()
     common = {"symbols": sorted(values), "market": market, "cutoff": cutoff}
@@ -113,6 +121,7 @@ async def add_non_price(
             {
                 **common,
                 "start_day": day - timedelta(days=7),
+                "as_of_day": day,
                 "end_day": day + timedelta(days=30),
             },
         )

@@ -80,7 +80,7 @@ async def test_evaluation_requires_exact_horizon_bar(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("root_path", ["", "/test-prefix"])
+@pytest.mark.parametrize("root_path", ["", "/test-prefix", "/portfolio"])
 @pytest.mark.parametrize(
     ("enabled", "configured", "supplied", "status"),
     [
@@ -261,3 +261,44 @@ def test_pending_news_affects_readiness_without_affecting_score():
     assert buy["C"]["buy_strength"] is None
     assert buy["C"]["data_readiness"] == 0
     assert payload["sell"][0]["reduce_basis"] == "1"
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_bar_replay_uses_captured_current_version(legacy):
+    from app.services.candidate_scoring.inputs import _bar_version
+
+    original = CUTOFF - timedelta(hours=1)
+    captured = CUTOFF + timedelta(hours=1)
+    concurrent = captured + timedelta(hours=1)
+    row = {
+        "close": Decimal(20),
+        "ingested_at": captured,
+        "first_received_at": None if legacy else original,
+    }
+    log = [
+        {
+            "observed_at": concurrent,
+            "prev_ingested_at": captured,
+            "new_close": Decimal(30),
+            "prev_close": Decimal(20),
+        },
+        {
+            "observed_at": captured,
+            "prev_ingested_at": original,
+            "new_close": Decimal(20),
+            "prev_close": Decimal(10),
+        },
+    ]
+    assert _bar_version(row, log, ("close",), CUTOFF) == (
+        {"close": Decimal(10)},
+        original,
+    )
+
+
+def test_unproven_pending_news_coverage_keeps_readiness_unknown():
+    candidates = [Candidate("A", {}, pending_news=None)]
+    payload = build_payload(
+        {"buy": candidates, "sell": candidates}, CUTOFF, "upbit", load_policy()
+    )
+    assert payload["buy"][0]["pending_news"] is None
+    assert payload["buy"][0]["data_readiness"] is None

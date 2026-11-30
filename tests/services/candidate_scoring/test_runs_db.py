@@ -149,6 +149,19 @@ async def test_schedule_uses_persisted_version_available_before_cutoff(db_sessio
                     updated_at=updated,
                 )
             )
+        for offset, status in enumerate(("released", "cancelled")):
+            db_session.add(
+                MarketEvent(
+                    source="wisefn",
+                    category="earnings",
+                    market="us",
+                    symbol="SCORING_KNOWN",
+                    event_date=cutoff.date() + timedelta(days=offset),
+                    status=status,
+                    created_at=observed,
+                    updated_at=observed,
+                )
+            )
         await db_session.flush()
         await add_non_price(db_session, "us", cutoff, values)
         known = values["SCORING_KNOWN"]["earnings_distance"]
@@ -158,4 +171,51 @@ async def test_schedule_uses_persisted_version_available_before_cutoff(db_sessio
             observed,
         )
         assert "earnings_distance" not in values["SCORING_REVISED"]
+        await db_session.rollback()
+
+
+async def test_news_relevance_coverage_is_unknown_after_later_judgment(db_session):
+    from app.models.news import NewsArticle
+    from app.models.symbol_news_relevance import SymbolNewsRelevance
+    from app.services.candidate_scoring.non_price import add_non_price
+
+    cutoff = datetime(2026, 11, 30, 18, tzinfo=UTC)
+    seen = cutoff - timedelta(hours=1)
+    seen_naive = seen.replace(tzinfo=None)
+    async with db_session.begin():
+        article = NewsArticle(
+            url="https://fixture.invalid/candidate-scoring-news",
+            title="Scoring fixture",
+            published_at=seen,
+            first_received_at=seen,
+            scraped_at=seen_naive,
+            created_at=seen_naive,
+        )
+        db_session.add(article)
+        await db_session.flush()
+        link = SymbolNewsRelevance(
+            article_id=article.id,
+            market="crypto",
+            symbol="KRW-TESTSCORING",
+            feed_source="fixture",
+            first_seen_at=seen_naive,
+            created_at=seen_naive,
+            updated_at=seen_naive,
+            status="pending",
+        )
+        db_session.add(link)
+        await db_session.flush()
+        values = {link.symbol: {}}
+        assert await add_non_price(db_session, "upbit", cutoff, values) == {
+            link.symbol: 1
+        }
+
+        link.status = "confirmed"
+        link.judged_at = cutoff.replace(tzinfo=None)
+        link.updated_at = link.judged_at
+        await db_session.flush()
+        assert await add_non_price(db_session, "upbit", cutoff, values) == {
+            link.symbol: None
+        }
+        assert values == {link.symbol: {}}
         await db_session.rollback()

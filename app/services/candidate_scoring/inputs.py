@@ -123,10 +123,14 @@ def _bar_version(
     """Walk backwards from the current row through each post-cutoff write."""
     written = row["ingested_at"]
     first = row["first_received_at"]
-    if (first is not None and first > written) or (written >= cutoff and first is None):
+    if first is not None and first > written:
         return None
     values = tuple(row[field] for field in fields)
     for revision in log:
+        # READ COMMITTED can return revisions committed after we read the bar.
+        # Limit replay to the version witnessed by that first statement.
+        if revision["observed_at"] > row["ingested_at"]:
+            continue
         if written < cutoff:
             break
         previous = revision["prev_ingested_at"]
