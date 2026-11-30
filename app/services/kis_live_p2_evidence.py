@@ -105,7 +105,12 @@ def resolve_lost_ack(
         except ValueError:
             # An otherwise matching row with unknown time prevents a unique match.
             return None
-        if not sent_from <= ordered_at <= claim.sent_through:
+        # hk 7436 consult: a single POST may legitimately reach the broker
+        # after the nominal send bound, so the window has no upper edge —
+        # an otherwise compatible row on the claim's KST trading date at or
+        # after the whole-second send lower bound stays eligible for
+        # positive binding (multiplicity still leaves the leg unresolved).
+        if not (sent_from <= ordered_at and ordered_at.date() == sent_from.date()):
             continue
         order_no = row.get("odno")
         branch_no = row.get("ord_gno_brno")

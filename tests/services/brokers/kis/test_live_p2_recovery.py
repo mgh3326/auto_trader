@@ -133,6 +133,34 @@ async def test_unique_broker_order_without_independent_ownership_is_never_cancel
 
 
 @pytest.mark.asyncio
+async def test_late_accepted_order_binds_for_positive_recovery(journal, monkeypatch):
+    # hk 7436 consult: a single POST can reach the broker after the nominal
+    # send bound (per-phase HTTPX timeouts). A compatible row on the claim's
+    # trading date after that bound still binds instead of staying
+    # unrecoverable — complete readback remains positive-evidence only.
+    now = _CLAIMED.replace(minute=30)
+    late = _OPEN | {"ord_tmd": "080115", "odno": "0000000007"}
+    monkeypatch.setattr(recovery.broker, "daily_orders", AsyncMock(return_value=[late]))
+    monkeypatch.setattr(
+        recovery.broker, "owns_pilot_order", AsyncMock(return_value=True)
+    )
+    monkeypatch.setattr(
+        recovery.broker, "ensure_order_ledger", AsyncMock(return_value=True)
+    )
+
+    events = list((await journal.snapshot(now)).events)
+    assert (
+        await recovery.recover_leg(
+            journal, events, lambda: now, confirm=True, account_ref="a" * 64
+        )
+        == "open"
+    )
+    kinds = [event.kind for event in (await journal.snapshot(now)).events]
+    assert "ack" in kinds
+    assert "unresolved" not in kinds
+
+
+@pytest.mark.asyncio
 async def test_terminal_broker_evidence_survives_legacy_ledger_conflict(
     journal, monkeypatch
 ):
