@@ -155,6 +155,15 @@ async def test_current_plans_are_returned_with_exact_decimal_strings(
     assert seen == {"market": "kr", "state": "active", "symbol": "005930"}
 
 
+async def test_the_route_markets_match_the_vocabulary() -> None:
+    from typing import get_args
+
+    from app.routers.level_plans import PlanMarket
+    from app.services.level_plans.vocabulary import MARKETS
+
+    assert set(get_args(PlanMarket)) == set(MARKETS)
+
+
 async def test_unknown_market_is_a_422() -> None:
     reply = await _get(
         _FakeSession(), headers={HEADER: TOKEN}, params={"market": "forex"}
