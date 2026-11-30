@@ -46,6 +46,7 @@ from app.services.execution_intent_gateway.exposure import (
 )
 from app.services.execution_intent_gateway.gateway import IntentGateway
 from app.services.execution_intent_gateway.kis_mock_forwarder import KisMockForwarder
+from app.services.execution_intent_gateway.kis_us_day_shadow import KisUsDayShadowPath
 from app.services.execution_intent_gateway.query import (
     IntentFillsReader,
     LedgerEvidenceReader,
@@ -138,6 +139,10 @@ def get_upbit_path() -> UpbitGatewayPath:
     )
 
 
+def get_kis_us_day_shadow() -> KisUsDayShadowPath:
+    return KisUsDayShadowPath(AsyncSessionLocal)
+
+
 def get_intent_gateway() -> IntentGateway:
     store = SqlAlchemyGatewayStore(AsyncSessionLocal)
     return IntentGateway(
@@ -145,6 +150,7 @@ def get_intent_gateway() -> IntentGateway:
         forwarders={"kis_mock": KisMockForwarder(journal=store)},
         kill_switch=PostgresKillSwitchStore(),
         upbit=get_upbit_path(),
+        kis_us_day_shadow=get_kis_us_day_shadow(),
     )
 
 
@@ -232,6 +238,21 @@ async def post_child(
         # Design 5438 §3.3: an upbit_live order is replaced by a cancel and a new
         # submit under a new key. The request is not valid for the account.
         raise HTTPException(status_code=422, detail=outcome.reason)
+    return JSONResponse(dataclasses.asdict(outcome))
+
+
+@router.get("/shadow/kis-us-day/children/{idempotency_key}")
+async def get_kis_us_day_child(
+    idempotency_key: str,
+    path: Annotated[KisUsDayShadowPath, Depends(get_kis_us_day_shadow)],
+) -> JSONResponse:
+    try:
+        outcome = await path.read(idempotency_key)
+    except Exception as exc:
+        logger.error("shadow child query failed: error_class=%s", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="query_unavailable") from exc
+    if outcome is None:
+        raise HTTPException(status_code=404, detail="child_not_found")
     return JSONResponse(dataclasses.asdict(outcome))
 
 

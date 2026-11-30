@@ -247,14 +247,11 @@ def test_the_card_shape_is_checked_at_commit_and_on_a_later_rung() -> None:
     assert "FOR EACH ROW WHEN (NEW.exit_handoff_id IS NOT NULL)" in guards
 
 
-def _hk7119_ddl() -> str:
+def _account_control_migration_ddl(filename: str) -> str:
     import importlib.util
 
-    path = (
-        Path(__file__).resolve().parents[3]
-        / "alembic/versions/20261128_hk7119_daily_loss_freeze.py"
-    )
-    spec = importlib.util.spec_from_file_location("hk7119_mig", path)
+    path = Path(__file__).resolve().parents[3] / "alembic/versions" / filename
+    spec = importlib.util.spec_from_file_location(path.stem, path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -283,7 +280,15 @@ def test_new_table_ddl_matches_the_model(model: type) -> None:
         assert f" {column.name} " in block, column.name
     checks = [c for c in table.constraints if isinstance(c, sa.CheckConstraint)]
     assert checks
-    later = _hk7119_ddl() if table.name == "execution_account_control" else ""
+    later = ""
+    if table.name == "execution_account_control":
+        later = "\n".join(
+            _account_control_migration_ddl(filename)
+            for filename in (
+                "20261128_hk7119_daily_loss_freeze.py",
+                "20261130_hk7456_kis_us_day_shadow.py",
+            )
+        )
     for check in checks:
         assert f"CONSTRAINT {check.name}" in block, check.name
         # hk 7119 swaps the account and mode CHECKs of the kill row.

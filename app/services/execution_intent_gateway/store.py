@@ -23,6 +23,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.execution_intent import ExecutionChildRequest, ExecutionIntent
+from app.models.kis_us_day_shadow import KisUsDayShadowChild
 from app.schemas.execution_intent import (
     ExecutionIntentV1,
     ExecutionIntentV3,
@@ -122,6 +123,15 @@ async def lock_child_key(session: AsyncSession, idempotency_key: str) -> None:
     await session.execute(
         text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
         {"key": f"review.execution_child_requests.idempotency_key:{idempotency_key}"},
+    )
+
+
+async def shadow_child_key_exists(session: AsyncSession, key: str) -> bool:
+    return (
+        await session.scalar(
+            select(KisUsDayShadowChild.key).where(KisUsDayShadowChild.key == key)
+        )
+        is not None
     )
 
 
@@ -320,6 +330,8 @@ class SqlAlchemyGatewayStore:
             # hk 5441: the journal is shared with upbit_live. The key lock comes
             # first and is held until this reservation commits.
             await lock_child_key(session, key)
+            if await shadow_child_key_exists(session, key):
+                return Reservation(conflict=True)
             intent_row = await session.scalar(
                 select(ExecutionIntent)
                 .where(ExecutionIntent.id == request.intent_id)
