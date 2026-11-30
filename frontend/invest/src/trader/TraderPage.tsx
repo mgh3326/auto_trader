@@ -10,6 +10,7 @@ import { ApprovalInboxPanel } from "./ApprovalInboxPanel";
 import { FillsTodayPanel } from "./FillsTodayPanel";
 import { OpenOrdersPanel } from "./OpenOrdersPanel";
 import { ProtectedQuantityPanel } from "./ProtectedQuantityPanel";
+import { ScoringBoardsPanel } from "./ScoringBoardsPanel";
 import type {
   TraderFillsResponse,
   TraderOpenOrdersResponse,
@@ -79,6 +80,7 @@ export function TraderPage() {
         <p className="trader-dim">읽기 전용 · trader.robinco.dev</p>
       </header>
       <ApprovalInboxPanel />
+      <ScoringBoardsPanel />
       <OpenOrdersPanel
         data={openOrders.data}
         loading={openOrders.loading}

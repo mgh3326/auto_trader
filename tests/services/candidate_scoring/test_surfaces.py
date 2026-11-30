@@ -452,3 +452,40 @@ def test_required_buy_factor_at_cutoff_disqualifies_otherwise_ready_row():
     assert payload["buy"][0]["symbol"] == "COMPLETE"
     assert payload["buy"][0]["rank"] == 1  # No optional inputs were supplied.
     assert all(row["rank"] is not None for row in payload["sell"])
+
+
+@pytest.mark.asyncio
+async def test_list_runs_returns_recent_metadata_without_board_payloads():
+    from uuid import UUID
+
+    from app.services.candidate_scoring.runs import list_runs
+
+    cutoff = datetime(2026, 11, 30, tzinfo=UTC)
+    row = {
+        "id": UUID("11111111-1111-1111-1111-111111111111"),
+        "market": "kr",
+        "venue": "KRX",
+        "session": "regular",
+        "cutoff_at": cutoff,
+        "stored_at": cutoff,
+        "policy_version": "fixture-v1",
+    }
+    result = SimpleNamespace(
+        mappings=lambda: SimpleNamespace(all=lambda: [row]),
+    )
+    db = SimpleNamespace(execute=AsyncMock(return_value=result))
+
+    runs = await list_runs(db, "kr")
+
+    assert runs == [
+        {
+            "run_id": str(row["id"]),
+            "market": "kr",
+            "venue": "KRX",
+            "session": "regular",
+            "cutoff_at": cutoff.isoformat(),
+            "stored_at": cutoff.isoformat(),
+            "policy_version": "fixture-v1",
+        }
+    ]
+    assert db.execute.await_args.args[1] == {"market": "kr", "limit": 100}
