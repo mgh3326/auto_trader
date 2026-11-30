@@ -47,6 +47,21 @@ def _kinds(storage):
 
 
 @pytest.mark.asyncio
+async def test_global_kill_refuses_entry_without_creating_claim(gate_on, monkeypatch):
+    journal, storage = memory_journal()
+    broker = FakeBroker()
+
+    async def killed(**kwargs):
+        return True
+
+    monkeypatch.setattr(journal, "global_kill_blocked", killed)
+    result = await _run(journal, broker, Clock(START))
+    assert result == {"status": "new_order_blocked"}
+    assert not broker.sent
+    assert not storage.rows
+
+
+@pytest.mark.asyncio
 async def test_dry_run_never_touches_broker_or_journal(monkeypatch):
     monkeypatch.delenv(GATE, raising=False)
     journal, storage = memory_journal()
