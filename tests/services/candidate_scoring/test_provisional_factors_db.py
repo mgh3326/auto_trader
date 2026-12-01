@@ -104,13 +104,13 @@ async def test_run_stores_provisional_validation_and_source(db_session):
 
 
 async def test_absent_rsi_5m_table_reads_as_not_collected(db_session):
-    present = await db_session.scalar(
-        text("SELECT to_regclass('research.kr_rsi_5m') IS NOT NULL")
-    )
-    if present:
-        pytest.skip("research.kr_rsi_5m exists in this database")
-    values = {"000660": {}}
     async with db_session.begin():
+        present = await db_session.scalar(
+            text("SELECT to_regclass('research.kr_rsi_5m') IS NOT NULL")
+        )
+        if present:
+            pytest.skip("research.kr_rsi_5m exists in this database")
+        values = {"000660": {}}
         evidence = await provisional._add_rsi_5m(
             db_session, datetime(2026, 11, 30, tzinfo=UTC), values
         )
