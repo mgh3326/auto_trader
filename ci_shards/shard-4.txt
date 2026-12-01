@@ -217,6 +217,7 @@ tests/services/fnguide_consensus/test_writer.py
 tests/services/funding_advisory/test_containment.py
 tests/services/funding_advisory/test_router.py
 tests/services/funding_advisory/test_service.py
+tests/services/intraday_events/test_store.py
 tests/services/invalid_sample_eligibility/test_binding.py
 tests/services/invalid_sample_eligibility/test_pnl_eligibility_native_evidence.py
 tests/services/invalid_sample_eligibility/test_read_model.py
@@ -655,4 +656,3 @@ tests/unit/services/daily_candles/test_kis_daily_fetcher.py
 tests/unit/tasks/test_daily_candles_tasks.py
 tests/upbit_public_read_model/test_read_model_facade.py
 tests/upbit_public_read_model/test_safety_imports.py
-tests/services/intraday_events/test_store.py
