@@ -187,8 +187,9 @@ def _base_event(
     first_received_at: datetime,
     fetched_at: datetime,
     unix_updated: bool = True,
+    symbols: list[str] | None = None,
 ) -> dict[str, Any]:
-    return {
+    event: dict[str, Any] = {
         "category": category,
         "market": MARKET,
         "country": country,
@@ -213,6 +214,12 @@ def _base_event(
         "first_received_at": first_received_at,
         **_provider_times(row, unix_updated=unix_updated),
     }
+    if symbols is not None:
+        # Only WIIM sets this today: other categories must not send an
+        # explicit None that would clear a stored union (e.g. SEC tickers)
+        # through the repository's update_columns.
+        event["symbols"] = symbols
+    return event
 
 
 def _event_id(category: str, row: dict[str, Any], fallback: str) -> str:
@@ -663,6 +670,31 @@ def _first_stock(row: dict[str, Any]) -> str | None:
     return None
 
 
+def _all_stocks(row: dict[str, Any]) -> list[str]:
+    """Every tagged US symbol, sorted and deduped (hk 7919).
+
+    A WIIM item tags every mover in the story (sector-wide items tag dozens
+    of symbols). The legacy ``symbol`` column keeps the first tag for old
+    readers; this list goes into the ``symbols`` array per the v2 common
+    format so the event is found by every tagged symbol.
+    """
+    stocks = row.get("stocks")
+    if not isinstance(stocks, list):
+        return []
+    seen: list[str] = []
+    for stock in stocks:
+        if isinstance(stock, dict):
+            name = _text(stock.get("name"))
+        else:
+            name = _text(stock)
+        if not name:
+            continue
+        symbol = to_db_symbol(name).upper()
+        if symbol and symbol not in seen:
+            seen.append(symbol)
+    return sorted(seen)
+
+
 def _normalize_wiim(
     row: dict[str, Any], *, first_received_at: datetime, fetched_at: datetime
 ) -> NormalizedRow | None:
@@ -679,12 +711,14 @@ def _normalize_wiim(
     if title is None:
         raise ValueError("benzinga wiim row missing title")
 
+    tagged = _all_stocks(row)
     event = _base_event(
         category="wiim",
         row=row,
         source_event_id=_event_id("wiim", row, f"{title[:40]}:{event_date}"),
         event_date=event_date,
-        symbol=_first_stock(row),
+        symbol=tagged[0] if tagged else None,
+        symbols=tagged or None,
         company_name=None,
         title=title,
         status="released",

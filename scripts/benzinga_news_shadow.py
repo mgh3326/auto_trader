@@ -190,7 +190,7 @@ async def _poll_symbol(
     errors: list[str] = []
     for ticker_param in () if skip_benzinga else ("primaryTickers", "tickers"):
         try:
-            fetched = await bz.fetch_benzinga_news(
+            page = await bz.fetch_benzinga_news_all(
                 symbol,
                 api_key=api_key,
                 poll_id=poll_id,
@@ -200,6 +200,7 @@ async def _poll_symbol(
                 date_to=date_to,
                 ticker_param=ticker_param,
             )
+            fetched = page.records
             seen = datetime.now(UTC)
             for record in fetched:
                 record["query_symbol"] = symbol
@@ -216,6 +217,10 @@ async def _poll_symbol(
                     error_class=None,
                     seen_at=seen,
                     query_param=ticker_param,
+                    extra={
+                        "truncated": page.truncated,
+                        "pages_fetched": page.pages_fetched,
+                    },
                 )
             )
         except Exception as exc:  # noqa: BLE001 - per-source failure must not kill the pass

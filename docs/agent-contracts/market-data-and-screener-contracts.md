@@ -350,10 +350,16 @@ KR Naver 업종과 US Yahoo Finance Industry/Sector를 `symbol_sectors` 테이�
   비수치 FDA 본문은 raw evidence에만 둔다.
   Insider filing의 provider id는 filing `id`, 각 나머지는 row `id`다. 이 아홉 예시 응답은
   `tests/fixtures/benzinga_calendars/*_doc_example.json`에 문서 예시 그대로 보존하고 출처를 README에 기록한다.
-  `ok=false` 오류 봉투·키 누락·비객체·비리스트 행은 **페이지 전체 실패**이고, 읽기 종료는
+  `ok=false` 오류 봉투·키 누락·비객체·비리스트 행은 **페이지 전체 실패**이고, 캘린더 계열의 읽기 종료는
   `len(rows) < pagesize` 가 아니라 **빈 페이지**로만 판정한다 — 제공자가 요청한 `pagesize` 를 조용히 낮게
   캡해도 페이지 0,1,2… 를 끝까지 읽으므로 잘린 첫 페이지를 완전한 읽기로 오인하지 않는다. 페이지 상한
   (기본 20)에 닿았는데 그 페이지가 비어 있지 않으면 잘린 읽기이므로 실패다 — 빈 날로 읽지 않는다.
+  **news/WIIM 예외(hk 7919)**: `/api/v2/news` 는 `pageSize` 와 무관하게 페이지를 25행에서 자른다
+  (2026-12-01 실측: 50·100 요청 모두 25행). 그래서 news 모양 읽기(그림자 `fetch_benzinga_news_all`,
+  캘린더 클라이언트의 `row_key is None` 경로)는 25행보다 짧은 페이지를 빈 페이지와 같은 읽기 종료로 본다.
+  상한에서 멈췄는데 마지막 페이지가 가득 찼으면 잘림을 기록한다 — 그림자는 poll_status 에
+  `truncated=true`·`pages_fetched`·`count` 를 남기고, 캘린더 클라이언트는 모은 행 수와 함께 상한 초과를
+  실패로 올린다. 요청한 `pageSize` 와 비교해 짧다고 끝내지 마라 — 기준은 유효 페이지 크기 25다.
   **빈 결과의 정본은 제공자 문서의 404 다**: Benzinga 캘린더·WIIM 문서는 행이 없는 답을
   `HTTP 404` + `{"ok": false, "errors": [{"code": "no_data_found", …}]}` 로 적는다. 그래서 **정확히 그 404**
   (모든 `errors[].code` 가 `no_data_found`)만 **빈 페이지**로 읽는다 — 0페이지면 빈 날(파티션 `succeeded`,
@@ -375,6 +381,12 @@ KR Naver 업종과 US Yahoo Finance Industry/Sector를 `symbol_sectors` 테이�
   seconds, WIIM `created`/`updated` 는 RFC 2822(`-0400`)다. 해석 불가는 `null` 이며 0 으로 채우지 않는다.
   WIIM 의 `event_date`(파티션 날짜)는 제공자 오프셋대로 `America/New_York` 날짜다 — 20:00 ET 이후 기사는
   UTC 로는 다음 날이지만 ET 로는 같은 날이며, 그 시간대가 WIIM 의 주 모집단이다.
+- **WIIM 다중 태그(hk 7919)**: WIIM 항목은 기사 속 모든 이동 종목에 태그된다(업종 단위 항목은 수십 개).
+  정규화는 태그 전부를 정렬·중복 제거해 `market_events.symbols` 배열(v2 공통 형식)에 저장하고, 레거시
+  `symbol` 열에는 첫 태그를 남겨 옛 리더가 그대로 동작한다. WIIM 을 읽는 리더는 두 열을 함께 본다
+  (`symbol == X OR symbols @> [X]` — `us_mover_causes`·`retro_symbol_events`·시장 이벤트 조회가 같은 규칙):
+  이벤트는 태그된 모든 심볼에서 발견된다. 다른 카테고리는 `symbols` 키를 보내지 않으므로 저장된 합집합
+  (예: SEC 티커 병합)을 지우지 않는다. 개정 해시는 원문 행 기준이라 태그 목록은 개정으로만 바뀐다.
 - **revision**: `market_event_revisions`(append-only, UPDATE/DELETE/TRUNCATE 는 **모든 역할**에 대해 트리거가
   거부). 레코드의 정규화 payload 해시가 최신 revision 과 같으면 아무것도 쓰지 않고(값·`first_received_at`·
   `updated_at` 불변), 다르면 새 revision 행을 추가한 뒤 현재 `market_events` 행을 갱신한다 — **덮어써서
@@ -431,9 +443,13 @@ KR Naver 업종과 US Yahoo Finance Industry/Sector를 `symbol_sectors` 테이�
   downgrade 는 revision 행이나 provider 증거 열이 채워진 `market_events` 행이 있으면 거부한다.
 - **범위 밖**: 뉴스(hk 6511·후속), Benzinga Pro 웹 엔드포인트, short interest 의 기본 symbol 목록 자동 결정,
   스케줄 등록, 주문 경로.
-- **테스트**: `tests/services/benzinga_calendars/`(픽스처 정규화·idempotency·revision·client 계약·비교),
+- **테스트**: `tests/services/benzinga_calendars/`(픽스처 정규화·idempotency·revision·client 계약·비교,
+  hk 7919: WIIM 전 태그 저장·`symbols` 중복 제거·news 짧은 페이지 종료·상한 초과 행 수),
   `tests/mcp_server/test_benzinga_earnings_union.py`(union·게이트 off golden), `tests/test_benzinga_calendars_cli.py`,
-  DB 왕복 `tests/services/benzinga_calendars/test_ingestion_db.py`(CI).
+  DB 왕복 `tests/services/benzinga_calendars/test_ingestion_db.py`(CI),
+  `tests/services/test_market_events_query_service.py`(CI, hk 7919: WIIM 비첫 태그 조회).
+  뉴스 그림자 페이징·잘림 기록은 `tests/services/test_benzinga_news.py`·
+  `tests/scripts/test_benzinga_news_shadow.py`(합성 픽스처, 네트워크 없음).
 
 ### US 공매도 잔고 수집 — Benzinga short interest (hk 7289)
 

@@ -15,6 +15,10 @@ every ``errors[].code`` equal ``no_data_found``) — that answer is how Benzinga
 reports a window with no rows, so failing it would fail every quiet day. Any
 other non-200 status or 200 ``ok=false`` body stays a failure.
 
+News/WIIM exception: /api/v2/news caps pages at 25 rows no matter what
+pageSize we ask for (observed 2026-12-01), so a news-shaped page shorter than
+``EFFECTIVE_NEWS_PAGE_SIZE`` ends the read like an empty page does.
+
 Safety: the caller must pass :func:`app.services.benzinga_http.
 require_calendars_enabled` before constructing this client; the client itself
 never reads the gate, so there is exactly one gate check per run and it happens
@@ -36,6 +40,11 @@ from app.services.benzinga_http import (
 )
 
 DEFAULT_MAX_PAGES = 20
+
+# /api/v2/news (news shadow shape and WIIM) caps pages at 25 rows no matter
+# what pageSize we request (observed 2026-12-01). A news-shaped page shorter
+# than this ends the read; a full one may hide more rows.
+EFFECTIVE_NEWS_PAGE_SIZE = 25
 
 
 def _csv(value: str | None) -> str | None:
@@ -255,14 +264,21 @@ class BenzingaCalendarClient:
                 # read.
                 return collected
             collected.extend(rows)
+            if endpoint.row_key is None and len(rows) < EFFECTIVE_NEWS_PAGE_SIZE:
+                # /api/v2/news caps pages at 25 rows (observed 2026-12-01), so
+                # a shorter news-shaped page is a short page: everything the
+                # provider has for this window is in hand.
+                return collected
         raise BenzingaPaginationCapExceeded(
             f"benzinga {category} reached the page cap ({self._max_pages}) with "
-            f"a non-empty page (path {endpoint.path})"
+            f"a non-empty page (path {endpoint.path}); "
+            f"{len(collected)} rows collected and possibly truncated"
         )
 
 
 __all__ = [
     "DEFAULT_MAX_PAGES",
+    "EFFECTIVE_NEWS_PAGE_SIZE",
     "BenzingaCalendarClient",
     "build_params",
     "extract_rows",
