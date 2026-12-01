@@ -1,0 +1,27 @@
+# Copy of the registered schedule for manual execution. This repository does not
+# install or register it (hk 7906 mirrors the registered OCI DAG).
+# Crypto candidate scoring: capture holdings, score the Upbit market, then build
+# the Upbit level plans from the stored run. Every two hours at :17 UTC.
+description: "Crypto candidate scoring run, then level plans from that run"
+schedule:
+  - "CRON_TZ=UTC 17 */2 * * *"
+max_active_runs: 1
+hist_retention_days: 30
+worker_selector:
+  host: pi
+dotenv: /root/at-secrets/.env.api
+steps:
+  - name: capture-upbit
+    command: docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.account_value_snapshot --account upbit --scoring-market crypto --commit
+    timeout_sec: 300
+  - name: score
+    command: docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.candidate_scoring build --market upbit
+    timeout_sec: 900
+  - name: build-level-plans
+    command: docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.build_level_plans --commit --from-scoring-run latest --markets upbit
+    timeout_sec: 600
+handler_on:
+  success:
+    command: 'logger -t at-dagu-batch "dag=at-candidate-scoring-crypto status=success"'
+  failure:
+    command: 'logger -t at-dagu-batch "dag=at-candidate-scoring-crypto status=failure"'

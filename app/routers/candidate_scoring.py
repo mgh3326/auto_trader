@@ -33,7 +33,7 @@ from app.services.candidate_scoring.runs import (
     read_run_page,
     top_candidates,
 )
-from app.services.level_plans.service import read_as_of
+from app.services.level_plans.service import read_as_of, read_derived_for_run
 from app.services.retro_v1.envelope import RetroReadError, read_snapshot
 
 PATH = "/trading/api/candidate-scoring"
@@ -100,17 +100,48 @@ def _exact_score(value: str | None) -> str | None:
         return format(Decimal(ratio.numerator) / Decimal(ratio.denominator), "f")
 
 
-def _project_row(row: dict, board: str, name: str | None) -> BoardRow:
+_LEVEL_PLAN_TABLES = text("""
+    SELECT to_regclass('public.level_plans') IS NOT NULL
+       AND to_regclass('public.level_plan_batches') IS NOT NULL
+""")
+
+
+async def _plan_context(db: AsyncSession, run: dict) -> tuple[str | None, str | None]:
+    """(plan market, closed unavailable reason) for one run.
+
+    ``None`` for the market means no plan is read; the reason then explains it
+    and is the reason both the point-in-time and the derived fields report.
+    """
+    if run["market"] in LEVEL_PLAN_UNSUPPORTED_MARKETS:
+        return None, "plan_product_unsupported"
+    if not await db.scalar(_LEVEL_PLAN_TABLES):
+        return None, "source_unavailable"
+    return ("kr_nxt" if run["venue"] == "NXT" else run["market"]), None
+
+
+def _project_row(
+    row: dict,
+    board: str,
+    name: str | None,
+    validation: dict[str, dict] | None = None,
+    derived: dict | None = None,
+    derived_reason: str | None = None,
+) -> BoardRow:
     readiness = row["data_readiness"]
     score_key = SCORE_FIELDS[board]
     score_reason = row.get("score_unavailable_reason")
     if row.get(score_key) is None and score_reason is None:
         score_reason = "not_recorded"
+    validation = validation or {}
     return BoardRow.model_validate(
         {
             **{key: row[key] for key in BoardRow.model_fields if key in row},
             "name": name,
             "name_reason": "name_unknown" if name is None else None,
+            "derived_level_plan": derived,
+            "derived_level_plan_reason": None
+            if derived is not None
+            else derived_reason,
             score_key: _exact_score(row.get(score_key)),
             "score_unavailable_reason": score_reason,
             "reduce_basis_unknown_reason": (
@@ -132,6 +163,9 @@ def _project_row(row: dict, board: str, name: str | None) -> BoardRow:
                     "usage_reason": "not_recorded"
                     if factor.get("usage") is None
                     else None,
+                    "validation_state": (validation.get(name) or {}).get(
+                        "validation_state"
+                    ),
                 }
                 for name, factor in row["factors"].items()
             },
@@ -139,7 +173,13 @@ def _project_row(row: dict, board: str, name: str | None) -> BoardRow:
     )
 
 
-async def _detail(db: AsyncSession, run: dict, symbol: str | None = None) -> RunDetail:
+async def _detail(
+    db: AsyncSession,
+    run: dict,
+    symbol: str | None = None,
+    *,
+    context: tuple[str | None, str | None] | None = None,
+) -> RunDetail:
     selected = {
         board: [row for row in run[board] if symbol is None or row["symbol"] == symbol]
         for board in BOARDS
@@ -149,8 +189,29 @@ async def _detail(db: AsyncSession, run: dict, symbol: str | None = None) -> Run
         db, run["market"], {row["symbol"] for rows in selected.values() for row in rows}
     )
     # A board key absent from an older stored run projects as null, not empty.
+    validation = run.get("factor_validation") or {}
+    plan_market, unavailable = context or await _plan_context(db, run)
+    derived: dict[str, dict] = {}
+    if plan_market is not None:
+        derived = await read_derived_for_run(
+            db,
+            plan_market,
+            run["run_id"],
+            sorted({row["symbol"] for rows in selected.values() for row in rows}),
+        )
+    derived_reason = unavailable or "no_plan_for_run"
     boards = {
-        board: [_project_row(row, board, names.get(row["symbol"])) for row in rows]
+        board: [
+            _project_row(
+                row,
+                board,
+                names.get(row["symbol"]),
+                validation,
+                derived.get(row["symbol"]),
+                derived_reason,
+            )
+            for row in rows
+        ]
         for board, rows in selected.items()
     }
     states = run.get("board_states")
@@ -185,25 +246,24 @@ async def get_symbol_detail(
 ) -> SymbolDetail:
     async with _snapshot(db, response):
         run = await _load_run(db, None, run_id)
-        detail = await _detail(db, run, symbol)
+        context = await _plan_context(db, run)
+        detail = await _detail(db, run, symbol, context=context)
         if not any(getattr(detail.boards, board) for board in BOARDS):
             raise HTTPException(404, "Symbol not found in candidate scoring run")
-        plan = None
-        if run["market"] in LEVEL_PLAN_UNSUPPORTED_MARKETS:
-            reason = "plan_product_unsupported"
-        elif await db.scalar(
-            text("""
-            SELECT to_regclass('public.level_plans') IS NOT NULL
-               AND to_regclass('public.level_plan_batches') IS NOT NULL
-        """)
-        ):
-            plan_market = "kr_nxt" if run["venue"] == "NXT" else run["market"]
-            plan = await read_as_of(
+        plan_market, unavailable = context
+        plan = (
+            None
+            if plan_market is None
+            else await read_as_of(
                 db, plan_market, symbol, datetime.fromisoformat(run["cutoff_at"])
             )
-            reason = "no_plan_proven_at_cutoff" if plan is None else None
+        )
+        if unavailable is not None:
+            reason = unavailable
+        elif plan is None:
+            reason = "no_plan_proven_at_cutoff"
         else:
-            reason = "source_unavailable"
+            reason = None
         name = next(
             row.name for board in BOARDS for row in getattr(detail.boards, board) or []
         )

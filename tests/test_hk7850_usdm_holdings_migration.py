@@ -105,3 +105,68 @@ def test_validate_revision_validates_the_check() -> None:
         "ALTER TABLE review.candidate_scoring_holdings VALIDATE CONSTRAINT " + CHECK
     ]
     assert _run(_load(VALIDATE_PATH, "hk7850_migration_validate"), "downgrade") == []
+
+
+def _render_hk7786_create_table_ddl() -> str:
+    """Render hk 7786's op.create_table the way production alembic does.
+
+    Production upgrades run with ``target_metadata=Base.metadata`` in the
+    migration context (``alembic/env.py``), whose ``ck`` naming convention
+    the transient metadata behind ``op.create_table`` inherits. Offline
+    rendering with those same opts reproduces the on-disk names without a
+    database.
+    """
+    from io import StringIO
+
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    from app.models.base import Base
+
+    migration = _load(VERSIONS / "20261201_hk7786_scoring_holdings.py", "hk7786_render")
+    output = StringIO()
+    context = MigrationContext.configure(
+        dialect_name="postgresql",
+        opts={
+            "as_sql": True,
+            "output_buffer": output,
+            "target_metadata": Base.metadata,
+        },
+    )
+    migration.op = Operations(context)
+    migration.upgrade()
+    return output.getvalue()
+
+
+def test_predecessor_on_disk_name_is_not_the_bare_check_name() -> None:
+    """Why the hk 7850 DROP missed: the on-disk name is doubled/truncated.
+
+    hk 7786 passed the full ``ck_...`` name to ``op.create_table`` while the
+    repo ``ck`` naming convention (``ck_%(table_name)s_%(constraint_name)s``)
+    was active, so production stored the CHECK under a truncated doubled
+    name. hk 7850's hard-coded ``DROP CONSTRAINT IF EXISTS <bare name>``
+    matched nothing and ``IF EXISTS`` stayed silent, leaving both CHECKs.
+    This test would have caught it: it fails if anyone assumes the bare
+    name is the on-disk name again. Later widenings must locate the old
+    CHECK by definition (``pg_get_constraintdef``), as hk 7868 does.
+    """
+    import re
+
+    names = re.findall(r"CONSTRAINT (\S+)", _render_hk7786_create_table_ddl())
+    assert CHECK not in names
+    doubled = [n for n in names if n.startswith("ck_candidate_scoring_holdings_ck_")]
+    assert len(doubled) == 1, names
+
+
+def test_upgrade_drop_references_only_the_bare_name() -> None:
+    """Pin the miss: hk 7850 drops exactly one hard-coded name.
+
+    Combined with the test above (the on-disk name is NOT that bare name),
+    this documents that the hk 7850 upgrade left the stale CHECK behind on
+    every database built through the production migration path. Frozen
+    behavior — do not "fix" by editing the shipped migration.
+    """
+    statements = _run(_load(MIGRATION_PATH, "hk7850_migration"), "upgrade")
+    dropped = [s for s in statements if " DROP CONSTRAINT " in s]
+    assert len(dropped) == 1
+    assert CHECK in dropped[0]

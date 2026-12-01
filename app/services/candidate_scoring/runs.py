@@ -11,8 +11,17 @@ from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.candidate_scoring.changes import RECEIPT_FIELD
 from app.services.candidate_scoring.policy import Market, Policy
 from app.services.candidate_scoring.price_factors import PRICE_FACTOR_NAMES
+from app.services.candidate_scoring.provisional import (
+    FACTOR_MARKETS,
+    FACTOR_SOURCES,
+    PENDING_FACTORS,
+    USED_LABEL,
+    UnusedReason,
+    inapplicable_factors,
+)
 from app.services.candidate_scoring.ranking import (
     BOARDS,
     Board,
@@ -238,12 +247,177 @@ def _state(
     return {"state": "ranked", "reason": None}
 
 
+def _validation_entry(
+    state: str,
+    *,
+    source: str | None,
+    source_state: str,
+    first: Any = None,
+    first_reason: str | None = None,
+    reason: str | None = None,
+) -> dict[str, Any]:
+    return {
+        "validation_state": state,
+        "source": source,
+        "source_state": source_state,
+        "first_stored_session": first.isoformat()
+        if hasattr(first, "isoformat")
+        else first,
+        "first_stored_session_reason": first_reason,
+        "source_reason": reason,
+    }
+
+
+def _factor_validation(
+    policy: Policy,
+    market: str,
+    sources: Mapping[str, Mapping[str, Any]] | None,
+) -> dict[str, dict[str, Any]]:
+    """Per factor: validation state, source and that source's first stored session.
+
+    Provisional factors (hk 7856) carry the evidence hk 7858 needs to validate
+    them. Applicability is a property of the factor and the run's market, never
+    of what a read happened to return: a factor outside its declared markets is
+    ``not_applicable``, a tracked factor whose evidence is missing is
+    ``unavailable``/``evidence_missing``, and ``not_tracked`` is reserved for
+    factors with no source at all. A declared slot without a reader reports
+    ``not_collected``.
+    """
+    entries: dict[str, dict[str, Any]] = {}
+    runtime = sources or {}
+    for name in policy.factors["buy"]:
+        state = policy.factor_validation.get(name, "validated")
+        if name in PENDING_FACTORS and market in FACTOR_MARKETS.get(name, frozenset()):
+            entries[name] = _validation_entry(
+                state,
+                source=PENDING_FACTORS[name],
+                source_state="not_collected",
+                first_reason="source_not_collected",
+            )
+            continue
+        declared = FACTOR_SOURCES.get(name, PENDING_FACTORS.get(name))
+        if declared is None:
+            entries[name] = _validation_entry(
+                state,
+                source=None,
+                source_state="not_tracked",
+                first_reason="not_tracked",
+            )
+            continue
+        if market not in FACTOR_MARKETS[name]:
+            entries[name] = _validation_entry(
+                state,
+                source=declared,
+                source_state="not_applicable",
+                first_reason="not_applicable",
+            )
+            continue
+        evidence = runtime.get(name)
+        if evidence is None:
+            entries[name] = _validation_entry(
+                state,
+                source=declared,
+                source_state="unavailable",
+                first_reason="no_stored_session",
+                reason="evidence_missing",
+            )
+            continue
+        first = evidence.get("first_stored_session")
+        first_reason = evidence.get("first_stored_session_reason")
+        if first_reason is None and first is None:
+            first_reason = "no_stored_session"
+        entries[name] = _validation_entry(
+            state,
+            source=evidence.get("source", declared),
+            source_state=evidence.get("source_state", "wired"),
+            first=first,
+            first_reason=first_reason,
+            reason=evidence.get("source_reason"),
+        )
+    return entries
+
+
+# Ranking reasons (``FactorResult.reason``) that mean the value's time could
+# not be proven before the cutoff.
+_TIME_UNPROVEN = frozenset(
+    {"timestamp_unproven", "event_at_or_after_cutoff", "observed_at_or_after_cutoff"}
+)
+
+
+def _provisional_entry(
+    factor: Mapping[str, Any] | None,
+    weight: Any,
+    reader: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    """One provisional factor on one row: used, or exactly one unused reason.
+
+    ``used`` means the factor's value was admitted by the ranking checks and
+    carries the provisional (half) weight. Otherwise the reader's own verdict
+    for the symbol wins; without one, the ranking's reason is mapped onto the
+    closed set (a stale value -> ``stale``, an unproven time ->
+    ``time_unproven``, anything else -> ``not_collected``).
+    """
+    if factor is not None and factor["usage"] == "used":
+        observation = factor["observation"]
+        return {
+            "state": "used",
+            "reason": None,
+            "value": observation["value"],
+            "weight": str(weight),
+            "source": (reader or {}).get("source") or observation["source"],
+            "label": USED_LABEL,
+        }
+    reason: UnusedReason | None = (reader or {}).get("reason")
+    if reason is None:
+        if factor is not None and factor["usage"] == "present_but_stale":
+            reason = "stale"
+        elif factor is not None and factor["reason"] in _TIME_UNPROVEN:
+            reason = "time_unproven"
+        else:
+            reason = "not_collected"
+    return _unused(reason)
+
+
+def _unused(reason: UnusedReason) -> dict[str, Any]:
+    return {
+        "state": "unused",
+        "reason": reason,
+        "value": None,
+        "weight": None,
+        "source": None,
+        "label": None,
+    }
+
+
+def _provisional_block(
+    row: Mapping[str, Any],
+    board: Board,
+    market: str,
+    names: Sequence[str],
+    rules: Mapping[str, FactorRule] | None,
+    sources: Mapping[str, Mapping[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    """Every provisional factor of the policy for one scored row (hk 7900)."""
+    block: dict[str, dict[str, Any]] = {}
+    for name in names:
+        if rules is None or market not in FACTOR_MARKETS.get(name, frozenset()):
+            # The board does not score this factor, or its market has no source.
+            block[name] = _unused("not_applicable")
+            continue
+        reader = (sources.get(name) or {}).get("symbols", {}).get(row["symbol"])
+        block[name] = _provisional_entry(
+            row["factors"].get(name), rules[name].weight, reader
+        )
+    return block
+
+
 def build_payload(
     universe: Mapping[Board, Sequence[Candidate]],
     cutoff: datetime,
     market: Market,
     policy: Policy,
     coverage: Mapping[str, Any] | None = None,
+    factor_sources: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     inapplicable = {
         "kr": set(),
@@ -263,6 +437,10 @@ def build_payload(
     }[market]
     if market != "kr":
         inapplicable.add("common_preferred_comovement")
+    inapplicable |= inapplicable_factors(market)
+    # Provisional factors add rank weight but never gate a board: they are not
+    # part of the readiness denominator until hk 7858 validates them.
+    provisional = policy.provisional_factors
     holdings: dict[str, Any] = {}
     stale = None
     if coverage is not None:
@@ -341,9 +519,24 @@ def build_payload(
         "futures_short": None,
     }
 
+    provisional_names = [name for name in policy.factors["buy"] if name in provisional]
+    runtime_sources = factor_sources or {}
+
     def rows(board: Board, results: list[CandidateResult]) -> list[dict[str, Any]]:
         extra = holdings if board in HOLDINGS_BOARDS else {}
-        return [{**_candidate(row, board), **extra} for row in results]
+        stored = []
+        for row in results:
+            candidate = {**_candidate(row, board), **extra}
+            candidate["provisional_factors"] = _provisional_block(
+                candidate,
+                board,
+                market,
+                provisional_names,
+                board_rules.get(board),
+                runtime_sources,
+            )
+            stored.append(candidate)
+        return stored
 
     boards: dict[Board, list[dict[str, Any]]] = {}
     for board, rules in board_rules.items():
@@ -353,7 +546,7 @@ def build_payload(
                 universe.get(board, ()),
                 cutoff,
                 rules,
-                applicable=rules.keys() - inapplicable,
+                applicable=rules.keys() - inapplicable - provisional,
                 minimum_readiness=policy.minimum_rank_readiness,
                 required_factors=policy.required_buy_factors[market]
                 if board in ("buy", "futures_short")
@@ -444,6 +637,7 @@ def build_payload(
         "required_buy_factors": list(policy.required_buy_factors[market]),
         "holdings_stale_after_days": policy.holdings_stale_after_days,
         "cash_raising_order_factor": policy.cash_raising_order_factor,
+        "factor_validation": _factor_validation(policy, market, factor_sources),
         "rules": {
             board: {
                 name: {"direction": rule.direction, "weight": str(rule.weight)}
@@ -463,6 +657,10 @@ async def append_run(
     universe: Mapping[Board, Sequence[Candidate]],
     policy: Policy,
     coverage: Mapping[str, Any],
+    factor_sources: Mapping[str, Mapping[str, Any]] | None = None,
+    *,
+    trigger: Mapping[str, Any] | None = None,
+    receipt_state: Mapping[str, Any] | None = None,
 ) -> UUID:
     """Insert one scoring snapshot. The caller owns the transaction."""
     run_id = uuid4()
@@ -474,8 +672,16 @@ async def append_run(
             **run_context(market, cutoff),
             "cutoff_at": cutoff,
             "payload": {
-                **build_payload(universe, cutoff, market, policy, coverage),
+                **build_payload(
+                    universe, cutoff, market, policy, coverage, factor_sources
+                ),
                 "coverage": dict(coverage),
+                **({"trigger": dict(trigger)} if trigger is not None else {}),
+                **(
+                    {RECEIPT_FIELD: dict(receipt_state)}
+                    if receipt_state is not None
+                    else {}
+                ),
             },
         },
     )
@@ -498,7 +704,11 @@ async def read_names(
 
 
 async def read_run(
-    db: AsyncSession, market: Market | None, run_id: UUID | None = None
+    db: AsyncSession,
+    market: Market | None,
+    run_id: UUID | None = None,
+    *,
+    include_receipts: bool = False,
 ) -> dict[str, Any] | None:
     if market is None and run_id is None:
         raise ValueError("market or run_id is required")
@@ -527,7 +737,11 @@ async def read_run(
         "as_of": row["cutoff_at"].isoformat(),
         "cutoff_at": row["cutoff_at"].isoformat(),
         "stored_at": row["stored_at"].isoformat(),
-        **row["payload"],
+        **{
+            key: value
+            for key, value in row["payload"].items()
+            if include_receipts or key != RECEIPT_FIELD
+        },
     }
 
 
@@ -542,7 +756,7 @@ async def list_runs(
             await db.execute(
                 text("""
                 SELECT id, market, venue, session, cutoff_at, stored_at,
-                       payload->>'policy_version' AS policy_version
+                       payload->>'policy_version' AS policy_version, payload->'trigger' AS trigger
                 FROM review.candidate_scoring_runs
                 WHERE market = :market
                 ORDER BY cutoff_at DESC, stored_at DESC, id DESC
@@ -563,6 +777,7 @@ async def list_runs(
             "cutoff_at": row["cutoff_at"].isoformat(),
             "stored_at": row["stored_at"].isoformat(),
             "policy_version": row["policy_version"],
+            **({"trigger": row["trigger"]} if row.get("trigger") is not None else {}),
         }
         for row in rows
     ]
@@ -591,6 +806,7 @@ async def read_run_page(
                 text("""
                 SELECT id AS run_id, market, venue, session, cutoff_at, stored_at,
                        payload->>'policy_version' AS policy_version,
+                       payload->'trigger' AS trigger,
                        payload->>'price_basis_at' AS price_basis_at,
                        payload->>'price_basis' AS price_basis,
                        payload->>'price_basis_reason' AS price_basis_reason,
@@ -628,6 +844,11 @@ async def read_run_page(
                         "policy_version",
                     )
                 },
+                **(
+                    {"trigger": row["trigger"]}
+                    if row.get("trigger") is not None
+                    else {}
+                ),
                 "price_basis_at": row.get("price_basis_at"),
                 "price_basis": row.get("price_basis"),
                 "price_basis_reason": row.get("price_basis_reason")

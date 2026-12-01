@@ -39,6 +39,7 @@ from app.models.execution_ledger import (
 from app.services.daily_loss_monitor.accounts import AccountScope
 from app.services.daily_loss_monitor.rules import Fill
 from app.services.execution_ledger import supersede
+from app.services.execution_ledger.run_scope import covers_market_clause
 
 AUTHORITATIVE_SOURCES: tuple[str, ...] = ("reconciler", "manual_import")
 SEED_PREFIX = "SEED-"
@@ -249,16 +250,29 @@ async def _reconcile_fresh(
 
     A historical backfill finished just now does not count: the window must
     start at or before the day start and end within the freshness cap.
+
+    hk 7902: a KIS run may cover one market only, so a KIS account counts only
+    a run whose recorded scope includes its own market (``kis_live_kr`` needs
+    kr, ``kis_live_us`` needs us; a run without a marker is legacy and covered
+    both). A KR-only success never makes the US account fresh.
     """
+    conditions = [
+        ExecutionLedgerReconcileRun.broker == scope.broker,
+        ExecutionLedgerReconcileRun.dry_run.is_(False),
+        ExecutionLedgerReconcileRun.finished_at.is_not(None),
+        ExecutionLedgerReconcileRun.window_start <= day_start,
+        ExecutionLedgerReconcileRun.window_end >= now - RECONCILE_MAX_AGE,
+    ]
+    if scope.broker == "kis":
+        conditions.append(
+            covers_market_clause(
+                ExecutionLedgerReconcileRun.notes,
+                "us" if scope.instrument_type == "equity_us" else "kr",
+            )
+        )
     finished = (
         await session.execute(
-            select(func.max(ExecutionLedgerReconcileRun.finished_at)).where(
-                ExecutionLedgerReconcileRun.broker == scope.broker,
-                ExecutionLedgerReconcileRun.dry_run.is_(False),
-                ExecutionLedgerReconcileRun.finished_at.is_not(None),
-                ExecutionLedgerReconcileRun.window_start <= day_start,
-                ExecutionLedgerReconcileRun.window_end >= now - RECONCILE_MAX_AGE,
-            )
+            select(func.max(ExecutionLedgerReconcileRun.finished_at)).where(*conditions)
         )
     ).scalar_one_or_none()
     if finished is None:

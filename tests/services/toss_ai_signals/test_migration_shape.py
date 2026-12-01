@@ -44,9 +44,9 @@ def test_the_ci_schema_bootstrap_loads_the_insert_only_guard() -> None:
     assert "trg_toss_ai_signal_news_no_truncate" in joined
 
 
-def test_down_revision_follows_the_current_head() -> None:
+def test_down_revision_follows_hk7826() -> None:
     text = MIGRATION.read_text(encoding="utf-8")
     assert (
-        'down_revision: str | Sequence[str] | None = "20261201_hk7850_usdm_hold_val"'
+        'down_revision: str | Sequence[str] | None = "20261201_hk7826_toss_flow"'
         in text
     )

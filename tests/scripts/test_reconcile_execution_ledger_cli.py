@@ -109,3 +109,68 @@ async def test_main_commits_dry_run_audit_row_on_reconcile_error(monkeypatch):
 
     session.commit.assert_awaited_once()
     session.rollback.assert_not_awaited()
+
+
+def _argv(monkeypatch, *args):
+    monkeypatch.setattr("sys.argv", ["reconcile_execution_ledger.py", *args])
+
+
+def test_markets_default_is_none_meaning_both(monkeypatch):
+    _argv(monkeypatch, "--broker", "kis")
+    assert cli.parse_args().markets is None
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("kr", ("kr",)),
+        ("us", ("us",)),
+        ("kr,us", ("kr", "us")),
+        ("us,kr", ("kr", "us")),
+    ],
+)
+def test_markets_option_accepts_kr_us_and_both(monkeypatch, raw, expected):
+    _argv(monkeypatch, "--broker", "kis", "--markets", raw)
+    assert cli.parse_args().markets == expected
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--broker", "kis", "--markets", "jp"],
+        ["--broker", "kis", "--markets", ""],
+        ["--broker", "upbit", "--markets", "kr"],
+    ],
+)
+def test_markets_option_rejects_bad_values_and_upbit(monkeypatch, argv):
+    _argv(monkeypatch, *argv)
+    with pytest.raises(SystemExit) as exc:
+        cli.parse_args()
+    assert exc.value.code == 2
+
+
+@pytest.mark.asyncio
+async def test_main_passes_markets_to_the_reconciler(monkeypatch):
+    _argv(monkeypatch, "--broker", "kis", "--markets", "kr", "--dry-run")
+    session = AsyncMock()
+    session.__aenter__.return_value = session
+    session.__aexit__.return_value = None
+    monkeypatch.setattr(cli, "AsyncSessionLocal", lambda: session)
+    monkeypatch.setattr(cli, "ExecutionLedgerRepository", lambda db: db)
+    seen = {}
+
+    class FakeDiff:
+        def model_dump(self, *, mode: str) -> dict[str, object]:
+            return {}
+
+    class FakeReconciler:
+        def __init__(self, repository: object) -> None: ...
+
+        async def run(self, broker: str, **kwargs: object) -> FakeDiff:
+            seen.update(kwargs)
+            return FakeDiff()
+
+    monkeypatch.setattr(cli, "ExecutionLedgerReconciler", FakeReconciler)
+
+    assert await cli._main() == 0
+    assert seen["markets"] == ("kr",)

@@ -170,7 +170,9 @@ def test_only_approved_operator_scripts_import_the_package() -> None:
     """No app module, task or scheduler reaches the trend package; only the
     named operator CLIs, watcher and truth-gate scripts do (CT-5a). The P4 live
     pilot may share only pure strategy, sizing and constants; the demo live-pair
-    CLI may import only the state service, to read TREND's symbols (hk 7643)."""
+    CLI may import only the state service, to read TREND's symbols (hk 7643).
+    The read-only TradingView comparison (hk 7914) may share only those same
+    pure leaves — it never reaches the executor, client or state service."""
     offenders: list[str] = []
     allowed_operator_scripts = {"compare_tradingview_signals.py"}
     for base in ("app", "scripts", "research"):
@@ -195,6 +197,18 @@ def test_only_approved_operator_scripts_import_the_package() -> None:
                     module == f"{PACKAGE_MODULE}.state"
                     or module == f"{PACKAGE_MODULE}.state.TrendStateService"
                 ):
+                    continue
+                if path.parent == ROOT / "research/tradingview" and (
+                    module == PACKAGE_MODULE
+                    or any(
+                        module == f"{PACKAGE_MODULE}.{leaf}"
+                        or module.startswith(f"{PACKAGE_MODULE}.{leaf}.")
+                        for leaf in ("constants", "sizing", "strategy")
+                    )
+                ):
+                    # The bare package entry is safe here because _imports also
+                    # emits each ``from ... import name`` alias, so a non-pure
+                    # leaf (executor, state, client) is still an offender.
                     continue
                 if module.startswith(PACKAGE_MODULE):
                     offenders.append(f"{path.relative_to(ROOT)} imports {module}")

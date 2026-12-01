@@ -19,6 +19,7 @@ from app.services.account_value.identity import valid_account
 from app.services.candidate_scoring.non_price import add_non_price
 from app.services.candidate_scoring.policy import Market
 from app.services.candidate_scoring.price_factors import Bar, price_factors
+from app.services.candidate_scoring.provisional import add_provisional_factors
 from app.services.candidate_scoring.ranking import (
     BOARDS,
     AssetExclusionReason,
@@ -445,6 +446,19 @@ def is_parking(market: Market, symbol: str) -> bool:
     return parking_market is not None and is_parking_instrument(symbol, parking_market)
 
 
+async def read_watchlist(db: AsyncSession, market: Market, cutoff: datetime):
+    return (
+        (
+            await db.execute(
+                _WATCHLIST,
+                {"market": "us_day" if market == "us" else market, "cutoff": cutoff},
+            )
+        )
+        .mappings()
+        .all()
+    )
+
+
 async def symbols_at(
     db: AsyncSession, market: Market, cutoff: datetime
 ) -> tuple[dict[Board, set[str]], dict[str, Any]]:
@@ -456,16 +470,7 @@ async def symbols_at(
     snapshot (P4 live pilot account); new shorts come from the futures
     universe and sell-side watchlist entries.
     """
-    watchlist = (
-        (
-            await db.execute(
-                _WATCHLIST,
-                {"market": "us_day" if market == "us" else market, "cutoff": cutoff},
-            )
-        )
-        .mappings()
-        .all()
-    )
+    watchlist = await read_watchlist(db, market, cutoff)
     boards: dict[Board, set[str]] = {board: set() for board in BOARDS}
     buy = boards["buy"]
     buy.update(
@@ -772,7 +777,7 @@ async def _asset_exclusions(
 
 async def load_candidates(
     db: AsyncSession, market: Market, cutoff: datetime
-) -> tuple[dict[Board, list[Candidate]], dict[str, Any]]:
+) -> tuple[dict[Board, list[Candidate]], dict[str, Any], dict[str, dict[str, Any]]]:
     if cutoff.utcoffset() is None or cutoff > datetime.now(UTC):
         raise ValueError("scoring cutoff must be a timezone-aware instant in the past")
     by_side, coverage = await symbols_at(db, market, cutoff)
@@ -804,22 +809,27 @@ async def load_candidates(
             bars[symbol] = history
     values = {symbol: price_factors(bars.get(symbol, []), cutoff) for symbol in symbols}
     exclusions = {}
+    factor_sources = await add_provisional_factors(db, market, cutoff, values)
     pending_news = await add_non_price(db, market, cutoff, values) if symbols else {}
     if symbols and market == "kr":
         exclusions = await _kr_inputs(db, values, cutoff)
     if symbols and market == "upbit":
         exclusions = await _upbit_exclusions(db, symbols, cutoff)
     asset_exclusions = await _asset_exclusions(db, market, by_side["buy"], cutoff)
-    return {
-        side: [
-            Candidate(
-                symbol,
-                values[symbol],
-                exclusions.get(symbol),
-                pending_news.get(symbol, 0),
-                asset_exclusions.get(symbol) if side == "buy" else None,
-            )
-            for symbol in sorted(universe)
-        ]
-        for side, universe in by_side.items()
-    }, coverage
+    return (
+        {
+            side: [
+                Candidate(
+                    symbol,
+                    values[symbol],
+                    exclusions.get(symbol),
+                    pending_news.get(symbol, 0),
+                    asset_exclusions.get(symbol) if side == "buy" else None,
+                )
+                for symbol in sorted(universe)
+            ]
+            for side, universe in by_side.items()
+        },
+        coverage,
+        factor_sources,
+    )
