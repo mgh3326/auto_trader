@@ -116,7 +116,7 @@ def parse_futures_contract_symbol(symbol: str) -> tuple[str, str]:
 # 두 형식이 같은 자산을 가리킨다: 자산·시세 조회는 페어 형식(BTC/USD), 포지션
 # 응답과 포지션 조회 경로는 구분자 없는 형식(BTCUSD). 이 두 함수가 그 변환의 단일
 # 원천이다. 주식 심볼을 바꾸지 않도록 호출자가 암호화폐 계정 데이터에만 쓴다.
-# Binance 신호 형식(BTCUSDT)과 USDT 페어는 거부한다 — 조용히 USD 로 바꾸지 않는다.
+# USDT 페어(BTCUSDT 형식)는 거부한다 — 조용히 USD 로 바꾸지 않는다.
 _ALPACA_CRYPTO_BASE = re.compile(r"[A-Z0-9]{2,10}")
 
 
