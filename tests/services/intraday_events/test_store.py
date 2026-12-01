@@ -407,11 +407,9 @@ async def test_read_disclosure_evidence_executes_on_postgres(writer_db):
         assert await read_disclosure_evidence(
             writer_db,
             str(uuid4()),
-            set(),
             through=empty,
             floor=empty.date(),
             day=empty.date(),
-            price_day=empty.date(),
             detected=empty,
         ) == ([], False)
 
