@@ -1,0 +1,336 @@
+"""Stored-only inputs for the manual KR recorder."""
+
+from dataclasses import replace
+from datetime import date, datetime, timedelta
+from decimal import Decimal, InvalidOperation
+
+from sqlalchemy import bindparam, text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.services.disclosures.timing import StoredDisclosureRow, disclosure_timing
+from app.services.intraday_events.detect import KST, Bar, Event, identity
+from app.services.kr_session_replay.model import QuoteTape
+from app.services.market_events.normalizers import dart_base_report_name
+
+_BARS = text("""
+    SELECT b.symbol, b.venue, b.session_segment AS session, b.time_utc AS start,
+           b.retrieved_at AS received_at, b.source, b.batch_id, b.open AS opening,
+           b.close, b.volume, b.value AS turnover,
+           r.revised_at, r.close AS revised_close, r.volume AS revised_volume,
+           r.value AS revised_turnover
+    FROM research.kr_candles_1m b
+    LEFT JOIN research.kr_auction_minute_revisions r
+      ON (b.time_utc, b.symbol, b.venue) = (r.time_utc, r.symbol, r.venue)
+      AND r.revised_at <= :detected
+    WHERE b.session_date_kst = :day AND b.time_utc < :end
+      AND b.retrieved_at <= :detected AND b.symbol IN :symbols
+""").bindparams(bindparam("symbols", expanding=True))
+
+_CLOSES = text("""
+    SELECT symbol, close_price
+    FROM public.krx_official_daily
+    WHERE session_date = :day AND first_received_at <= :detected
+      AND close_price > 0
+""")
+
+_DISCLOSURES = text("""
+    SELECT e.id, e.symbol, e.title, e.category, e.event_date, e.published_at,
+           e.published_precision, e.published_date, e.published_offset, e.first_received_at, e.source,
+           e.source_event_id, e.raw_payload_json, e.provider_created_at,
+           e.provider_created_raw, e.revised_at, e.backfilled, e.updated_at, e.created_at, f.id AS revenue_id, f.revenue
+    FROM public.market_events e
+    LEFT JOIN LATERAL (
+        SELECT id, revenue FROM public.financial_fundamentals_snapshots
+        WHERE market = 'kr' AND symbol = e.symbol AND source = 'dart'
+          AND period_type = 'annual' AND currency = 'KRW' AND revenue > 0
+          AND filing_date <= e.event_date AND source_collected_at <= :detected
+        ORDER BY period_end_date DESC, filing_date DESC, id DESC LIMIT 1
+    ) f ON true
+    WHERE e.market = 'kr' AND e.source IN ('dart', 'naver_disclosure')
+      AND e.event_date BETWEEN :floor AND :day AND e.symbol IS NOT NULL
+      AND e.created_at <= :detected
+    ORDER BY e.event_date, e.source, e.id
+""")
+
+_DART_COVERAGE = text("""
+    SELECT partition_date
+    FROM public.market_event_ingestion_partitions
+    WHERE market = 'kr' AND source = 'dart' AND category = 'disclosure'
+      AND partition_date BETWEEN :floor AND :day
+      AND status = 'succeeded' AND finished_at <= :detected
+""")
+
+
+async def dart_coverage(
+    db: AsyncSession,
+    floor: date,
+    day: date,
+    detected: datetime,
+) -> bool:
+    rows = await db.execute(
+        _DART_COVERAGE,
+        {
+            "floor": floor,
+            "day": day,
+            "detected": detected,
+        },
+    )
+    return len(set(rows.scalars())) == (day - floor).days + 1
+
+
+_NEWS = text("""
+    SELECT DISTINCT ON (a.id, r.symbol) a.id, a.url, a.title, a.published_at,
+           a.published_precision, a.first_received_at, r.symbol,
+           r.relation_type, r.relation_evidence, r.created_at AT TIME ZONE 'UTC' AS verified_at
+    FROM public.news_articles a
+    JOIN public.news_article_related_symbols r ON r.article_id = a.id
+    WHERE r.market = 'kr' AND r.symbol IN :symbols
+      AND r.relation_type IN ('direct','sector','market') AND r.relation_evidence IS NOT NULL
+      AND (a.published_at AT TIME ZONE 'Asia/Seoul')::date BETWEEN :floor AND :day
+      AND r.created_at AT TIME ZONE 'UTC' <= :detected
+      AND (a.first_received_at IS NULL OR a.first_received_at <= :detected)
+    ORDER BY a.id, r.symbol,
+             CASE r.relation_type WHEN 'direct' THEN 0 WHEN 'sector' THEN 1 ELSE 2 END,
+             r.created_at, r.id
+""").bindparams(bindparam("symbols", expanding=True))
+
+
+async def read_bars(db: AsyncSession, **params) -> list[Bar]:
+    rows = (await db.execute(_BARS, params)).mappings()
+    bars = []
+    for row in rows:
+        values = dict(row)
+        correction = {
+            name: values.pop(name)
+            for name in (
+                "revised_at",
+                "revised_close",
+                "revised_volume",
+                "revised_turnover",
+            )
+        }
+        values["correction"] = (
+            correction if correction["revised_at"] is not None else None
+        )
+        batch = values.pop("batch_id") or ""
+        historical = "backfill" in batch.lower() or batch.startswith("promote-")
+        values["source_id"] = f"{row['source']}:{batch}:{row['start'].isoformat()}"
+        values["backfilled"] = historical or not batch
+        bars.append(Bar(**values))
+    return bars
+
+
+async def read_closes(
+    db: AsyncSession, day: date, detected: datetime
+) -> dict[str, Decimal]:
+    rows = await db.execute(_CLOSES, {"day": day, "detected": detected})
+    return dict(rows.tuples().all())
+
+
+def classify(title: str, category: str) -> str | None:
+    report = dart_base_report_name(title)
+    if "공급계약" in report or "판매계약" in report:
+        return "order_win"
+    if "거래정지" in report and "해제" not in report:
+        return "trading_halt"
+    if any(
+        term in report for term in ("유상증자", "전환사채발행", "신주인수권부사채발행")
+    ):
+        return "capital_raise"
+    if "전망" in report or "가이던스" in report:
+        return "guidance"
+    if category == "earnings" or any(
+        term in report for term in ("영업실적", "잠정실적")
+    ):
+        return "earnings"
+    return None
+
+
+def _contract_amount(raw: dict) -> Decimal | None:
+    for key in ("contract_amount_krw", "cntrct_amount", "계약금액"):
+        value = raw.get(key)
+        if value is None or isinstance(value, (bool, dict, list)):
+            continue
+        try:
+            amount = Decimal(str(value).replace(",", ""))
+        except InvalidOperation:
+            continue
+        if amount.is_finite() and amount > 0:
+            return amount
+    return None
+
+
+def disclosure_events(rows, scope: str, detected: datetime) -> list[Event]:
+    groups: dict[tuple[str, str], list] = {}
+    for row in rows:
+        raw = row["raw_payload_json"] or {}
+        receipt = raw.get("dart_rcept_no") or (
+            row["source_event_id"] if row["source"] == "dart" else None
+        )
+        ref = (
+            f"dart:{receipt}"
+            if receipt
+            else f"{row['source']}:{row['source_event_id'] or row['id']}"
+        )
+        groups.setdefault((row["symbol"], ref), []).append(row)
+    result = []
+    for (symbol, ref), group in groups.items():
+        official = group[0]
+        title = official["title"] or ""
+        category = classify(title, official["category"])
+        timing = disclosure_timing(
+            official["event_date"].isoformat(),
+            [
+                StoredDisclosureRow(
+                    source=row["source"],
+                    published_at=row["published_at"],
+                    published_date=row.get("published_date"),
+                    published_offset=row.get("published_offset"),
+                    published_precision=row["published_precision"],
+                    provider_created_at=row.get("provider_created_at"),
+                    provider_created_raw=row.get("provider_created_raw"),
+                    receipt_text=(row["raw_payload_json"] or {}).get("rcept_dt"),
+                )
+                for row in group
+            ],
+        )
+        precision = timing["published_precision"]
+        moment = (
+            datetime.fromisoformat(timing["published_at"])
+            if precision in {"minute", "second"}
+            else None
+        )
+        received = min(
+            (
+                row["first_received_at"]
+                for row in group
+                if row["first_received_at"] and not row["backfilled"]
+            ),
+            default=None,
+        )
+        raw = official["raw_payload_json"] or {}
+        amount = _contract_amount(raw) if category == "order_win" else None
+        revenue = official["revenue"] if category == "order_win" else None
+        ratio = amount * 100 / revenue if amount is not None and revenue else None
+        result.append(
+            Event(
+                identity("disclosure-v1", scope, "kr", symbol, ref),
+                symbol,
+                None,
+                None,
+                "disclosure",
+                moment,
+                official["event_date"],
+                precision,
+                received,
+                detected,
+                "direct",
+                {
+                    "source_ids": [
+                        {
+                            "source": row["source"],
+                            "source_event_id": row["source_event_id"],
+                            "market_event_id": row["id"],
+                            "first_received_at": row["first_received_at"],
+                        }
+                        for row in group
+                    ],
+                    "title": title,
+                    "category": category,
+                    "time_unconfirmed": moment is None,
+                    "filing_kind": "amended"
+                    if (
+                        title.lstrip().startswith(
+                            ("[기재정정]", "[첨부정정]", "[변경등록]")
+                        )
+                        or raw.get("original_rcept_no")
+                    )
+                    else "new",
+                    "contract_amount_krw": amount,
+                    "annual_revenue_krw": revenue,
+                    "contract_pct_annual_revenue": ratio,
+                    "annual_revenue_source_id": official["revenue_id"]
+                    if revenue
+                    else None,
+                    "verified_at": (
+                        None
+                        if received is None
+                        else max(
+                            (row.get("revised_at") or row.get("updated_at") or received)
+                            for row in group
+                        )
+                    ),
+                    "publication_source": timing["published_at_source"],
+                },
+            )
+        )
+    return result
+
+
+async def read_evidence(
+    db: AsyncSession, scope: str, symbols: set[str], **params
+) -> list[Event]:
+    disclosures = (await db.execute(_DISCLOSURES, params)).mappings()
+    result = disclosure_events(disclosures, scope, params["detected"])
+    if not symbols:
+        return result
+    news = (await db.execute(_NEWS, params | {"symbols": sorted(symbols)})).mappings()
+    result.extend(
+        Event(
+            identity("news-v1", scope, "kr", row["symbol"], row["url"]),
+            row["symbol"],
+            None,
+            None,
+            "news",
+            row["published_at"],
+            row["published_at"].astimezone(KST).date(),
+            row["published_precision"] or "unknown",
+            row["first_received_at"],
+            params["detected"],
+            row["relation_type"],
+            {
+                "source_ids": [row["id"]],
+                "url": row["url"],
+                "title": row["title"],
+                "verified_at": row["verified_at"],
+                "relation_evidence": row["relation_evidence"],
+            },
+        )
+        for row in news
+    )
+    return result
+
+
+def with_book(event: Event, tape: QuoteTape | None, seconds: int) -> Event:
+    moment = event.first_received_at
+    if event.venue != "NXT" or not tape or not moment or tape.status != "available":
+        return event
+    quote = max(
+        (q for q in tape.quotes if q.received_at <= moment),
+        key=lambda q: q.received_at,
+        default=None,
+    )
+    if quote is None:
+        return event
+    age = moment - quote.received_at
+    broken = any(quote.received_at <= clock <= moment for clock in tape.resyncs)
+    if broken:
+        return event
+    state = (
+        "stale"
+        if age > timedelta(seconds=seconds)
+        else (
+            "fresh"
+            if tape.covered_until and moment <= tape.covered_until
+            else "unavailable"
+        )
+    )
+    return replace(
+        event,
+        payload=event.payload
+        | {
+            "book_freshness": state,
+            "book_received_at": quote.received_at,
+            "book_age_seconds": age.total_seconds(),
+        },
+    )

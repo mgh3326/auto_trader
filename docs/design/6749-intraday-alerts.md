@@ -95,3 +95,22 @@ Factortrail의 기존 `retro_timeline` MCP 도구가 AT의 `GET /trading/api/ret
 | C. 공시·뉴스·관계 linker | A, 기존 공식 이벤트와 뉴스 저장소. 단독 fixture는 B와 병행, 가격부터의 통합 재생은 B 필요 | 공시·기사 개정 및 시계 불명·철회 검증. 뉴스 관련성 hk 6302에서 제공 가능한 근거를 읽고 미가용이면 검증 대기로 남긴다. 근거 · `app/models/market_events.py:134`, `app/services/symbol_news_store.py:354`. |
 | D. AT·Factortrail 읽기 | A+B+C | 계약 fixture의 §4 기대 응답 검증과 기존 상태 회귀 확인. 머지와 해당 수집 입력 준비 뒤 다음 적격 관측의 수동 기록·지연 측정. 근거 · `app/services/retro_v1/retro_timeline.py:559`. |
 | E. US·crypto 확장 | D와 KR 관측 지연·커버리지 확인 | US 거래일·주간 venue 및 crypto의 24시간 기준·거래소별 가격을 따로 정의한다. 두 시장은 독립 테스트한다. 근거 · `app/services/research_candles/session_minutes_collector.py:317`, `app/services/retro_v1/daily_bars.py:117`. |
+
+## 7. hk 7711 수동 기록기
+
+`uv run python -m scripts.intraday_event_recorder --day 2026-11-26` 또는
+오프셋이 있는 `--start`와 `--end`로 실행한다. Fillwire 파일이 있으면
+`--book-tape`에 테이프 루트를 지정한다. DDL 초안은
+`docs/design/migration-drafts/hk7711-intraday-events.sql`에 있으며 설계 세션의
+마이그레이션 큐를 통해 적용한다.
+
+`config/intraday_events_v1.toml`의 초기 정책값은 잠정값이다. 같은 방향의 3% 첫
+교차 봉으로 기존 canonical key를 만들고 3% 미만으로 복귀한 뒤 재무장한다.
+같은 이동의 5% 도달은 개정으로 추가한다. NXT는 세션 시가로 판정하며 직전 KRX
+종가 대비 수익률을 비교값으로 보존한다. 지연 180초 초과, 백필 또는 기준 미확정
+입력은 비교용으로 기록한다. 호가 수신 나이가 5초를 초과하면 stale이다.
+전 거래일 15:30 KST부터 감지 후 60분까지의 근거를 연결하며 이후에는 동일
+종목을 직접 지목한 근거만 개정으로 연결한다. 날짜 정밀도의 공시는 장중 시각
+미확정 상태로 표시한다. 빈 공시 결과는 수집 범위 증명 전에는
+`coverage_unknown`이다. 이전 거래일부터 요청 거래일까지 모든 DART 일자 파티션이
+수집 성공 상태일 때에만 `none_confirmed`를 기록한다.
