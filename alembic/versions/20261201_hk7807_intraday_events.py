@@ -1,5 +1,9 @@
 """Create append-only intraday event and revision storage."""
 
+# expand-contract: contract-step 7807
+import sqlalchemy as sa
+from sqlalchemy.dialects import postgresql
+
 from alembic import op
 
 revision = "20261201_hk7807_intraday_events"
@@ -9,70 +13,119 @@ depends_on = None
 
 
 def upgrade() -> None:
-    op.execute("CREATE SCHEMA IF NOT EXISTS review")
-    op.execute("""
-        CREATE TABLE review.intraday_events (
-            event_id uuid PRIMARY KEY,
-            canonical_key jsonb NOT NULL UNIQUE,
-            market text NOT NULL CHECK (market = 'kr'),
-            scope text NOT NULL,
-            symbol text NOT NULL,
-            venue text NOT NULL,
-            session text NOT NULL,
-            kind text NOT NULL CHECK (kind IN ('price', 'disclosure', 'news')),
-            event_time timestamptz,
-            event_date date NOT NULL,
-            precision text NOT NULL,
-            first_received_at timestamptz,
-            detected_at timestamptz NOT NULL,
-            relation text NOT NULL CHECK (relation IN ('direct', 'sector', 'market')),
-            payload jsonb NOT NULL,
-            stored_at timestamptz NOT NULL DEFAULT clock_timestamp()
-        )
-    """)
-    op.execute("""
-        CREATE INDEX intraday_events_scope_day
-            ON review.intraday_events (scope, event_date, symbol, kind)
-    """)
-    op.execute("""
-        CREATE TABLE review.intraday_event_revisions (
-            event_id uuid NOT NULL REFERENCES review.intraday_events (event_id),
-            sequence integer NOT NULL CHECK (sequence > 0),
-            operation text NOT NULL,
-            evidence_ref text NOT NULL,
-            evidence_version text NOT NULL,
-            changed_fields text[] NOT NULL CHECK (cardinality(changed_fields) > 0),
-            payload jsonb NOT NULL,
-            stored_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-            PRIMARY KEY (event_id, sequence),
-            UNIQUE (event_id, operation, evidence_ref, evidence_version)
-        )
-    """)
+    op.create_table(
+        "intraday_events",
+        sa.Column("event_id", postgresql.UUID(as_uuid=True), nullable=False),
+        sa.Column("canonical_key", postgresql.JSONB(), nullable=False),
+        sa.Column("market", sa.Text(), nullable=False),
+        sa.Column("scope", sa.Text(), nullable=False),
+        sa.Column("symbol", sa.Text(), nullable=False),
+        sa.Column("venue", sa.Text(), nullable=False),
+        sa.Column("session", sa.Text(), nullable=False),
+        sa.Column("kind", sa.Text(), nullable=False),
+        sa.Column("event_time", sa.DateTime(timezone=True)),
+        sa.Column("event_date", sa.Date(), nullable=False),
+        sa.Column("precision", sa.Text(), nullable=False),
+        sa.Column("first_received_at", sa.DateTime(timezone=True)),
+        sa.Column("detected_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("relation", sa.Text(), nullable=False),
+        sa.Column("payload", postgresql.JSONB(), nullable=False),
+        sa.Column(
+            "stored_at",
+            sa.DateTime(timezone=True),
+            nullable=False,
+            server_default=sa.text("clock_timestamp()"),
+        ),
+        sa.CheckConstraint("market = 'kr'", name="ck_intraday_events_market"),
+        sa.CheckConstraint(
+            "kind IN ('price', 'disclosure', 'news')",
+            name="ck_intraday_events_kind",
+        ),
+        sa.CheckConstraint(
+            "relation IN ('direct', 'sector', 'market')",
+            name="ck_intraday_events_relation",
+        ),
+        sa.PrimaryKeyConstraint("event_id", name="pk_intraday_events"),
+        sa.UniqueConstraint("canonical_key", name="uq_intraday_events_canonical_key"),
+        schema="review",
+    )
+    op.create_index(
+        "intraday_events_scope_day",
+        "intraday_events",
+        ["scope", "event_date", "symbol", "kind"],
+        schema="review",
+    )
+    op.create_table(
+        "intraday_event_revisions",
+        sa.Column("event_id", postgresql.UUID(as_uuid=True), nullable=False),
+        sa.Column("sequence", sa.Integer(), nullable=False),
+        sa.Column("operation", sa.Text(), nullable=False),
+        sa.Column("evidence_ref", sa.Text(), nullable=False),
+        sa.Column("evidence_version", sa.Text(), nullable=False),
+        sa.Column("changed_fields", postgresql.ARRAY(sa.Text()), nullable=False),
+        sa.Column("payload", postgresql.JSONB(), nullable=False),
+        sa.Column(
+            "stored_at",
+            sa.DateTime(timezone=True),
+            nullable=False,
+            server_default=sa.text("clock_timestamp()"),
+        ),
+        sa.CheckConstraint("sequence > 0", name="ck_intraday_event_revisions_sequence"),
+        sa.CheckConstraint(
+            "cardinality(changed_fields) > 0",
+            name="ck_intraday_event_revisions_changed_fields",
+        ),
+        sa.ForeignKeyConstraint(
+            ["event_id"],
+            ["review.intraday_events.event_id"],
+            name="fk_intraday_event_revisions_event_id",
+        ),
+        sa.PrimaryKeyConstraint(
+            "event_id", "sequence", name="pk_intraday_event_revisions"
+        ),
+        sa.UniqueConstraint(
+            "event_id",
+            "operation",
+            "evidence_ref",
+            "evidence_version",
+            name="uq_intraday_event_revisions_evidence",
+        ),
+        schema="review",
+    )
+    # expand-contract: contract-step 7807
     op.execute("""
         CREATE FUNCTION review.intraday_events_reject_mutation()
-        RETURNS trigger LANGUAGE plpgsql AS $$
+        RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog AS $$
         BEGIN
             RAISE EXCEPTION '% is append-only', TG_TABLE_NAME
                 USING ERRCODE = 'restrict_violation';
         END
         $$
     """)
-    for table in ("intraday_events", "intraday_event_revisions"):
-        op.execute(f"""
-            CREATE TRIGGER reject_mutation
-            BEFORE UPDATE OR DELETE OR TRUNCATE ON review.{table}
-            FOR EACH STATEMENT
-            EXECUTE FUNCTION review.intraday_events_reject_mutation()
-        """)
+    # expand-contract: contract-step 7807
+    op.execute("""
+        CREATE TRIGGER reject_mutation
+        BEFORE UPDATE OR DELETE OR TRUNCATE ON review.intraday_events
+        FOR EACH STATEMENT
+        EXECUTE FUNCTION review.intraday_events_reject_mutation()
+    """)
+    # expand-contract: contract-step 7807
+    op.execute("""
+        CREATE TRIGGER reject_mutation
+        BEFORE UPDATE OR DELETE OR TRUNCATE ON review.intraday_event_revisions
+        FOR EACH STATEMENT
+        EXECUTE FUNCTION review.intraday_events_reject_mutation()
+    """)
+    # expand-contract: contract-step 7807
     op.execute("""
         DO $$
         BEGIN
-            IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'at_app') THEN
+            IF EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'at_app') THEN
                 GRANT SELECT, INSERT ON review.intraday_events,
                     review.intraday_event_revisions TO at_app;
             END IF;
             IF EXISTS (
-                SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'at_factortrail_reader'
+                SELECT FROM pg_catalog.pg_roles WHERE rolname = 'at_factortrail_reader'
             ) THEN
                 GRANT SELECT ON review.intraday_events,
                     review.intraday_event_revisions TO at_factortrail_reader;
@@ -83,32 +136,23 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # expand-contract: contract-step 7807
+    op.execute("""
+        LOCK TABLE review.intraday_event_revisions, review.intraday_events
+        IN ACCESS EXCLUSIVE MODE
+    """)
+    # expand-contract: contract-step 7807
     op.execute("""
         DO $$
         BEGIN
-            IF EXISTS (SELECT 1 FROM review.intraday_events)
-               OR EXISTS (SELECT 1 FROM review.intraday_event_revisions) THEN
+            IF EXISTS (SELECT FROM review.intraday_events)
+               OR EXISTS (SELECT FROM review.intraday_event_revisions) THEN
                 RAISE EXCEPTION 'refusing to drop non-empty intraday event store';
             END IF;
         END
         $$
     """)
-    op.execute("""
-        DO $$
-        BEGIN
-            IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'at_app') THEN
-                REVOKE SELECT, INSERT ON review.intraday_events,
-                    review.intraday_event_revisions FROM at_app;
-            END IF;
-            IF EXISTS (
-                SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'at_factortrail_reader'
-            ) THEN
-                REVOKE SELECT ON review.intraday_events,
-                    review.intraday_event_revisions FROM at_factortrail_reader;
-            END IF;
-        END
-        $$
-    """)
-    op.execute("DROP TABLE review.intraday_event_revisions")
-    op.execute("DROP TABLE review.intraday_events")
+    op.drop_table("intraday_event_revisions", schema="review")
+    op.drop_table("intraday_events", schema="review")
+    # expand-contract: contract-step 7807
     op.execute("DROP FUNCTION review.intraday_events_reject_mutation()")

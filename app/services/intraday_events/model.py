@@ -59,6 +59,30 @@ class Event:
     relation: str
     payload: dict
 
+    def __post_init__(self) -> None:
+        for name, value in (
+            ("event_time", self.event_time),
+            ("first_received_at", self.first_received_at),
+            ("detected_at", self.detected_at),
+        ):
+            if value is not None and value.utcoffset() is None:
+                raise ValueError(f"{name} must be timezone-aware")
+
+
+@dataclass(frozen=True)
+class Revision:
+    event_id: UUID
+    operation: str
+    ref: str
+    evidence_version: str
+    payload: dict
+
+    def __post_init__(self) -> None:
+        if not self.operation.strip() or not self.ref.strip():
+            raise ValueError("Revision requires an operation and evidence reference")
+        if not self.evidence_version.strip():
+            raise ValueError("Revision requires a stable evidence version")
+
 
 @dataclass(frozen=True)
 class EventRevision:
@@ -71,5 +95,7 @@ class EventRevision:
 
 @dataclass(frozen=True)
 class StoredEvent:
+    original: Event
     event: Event
     revisions: tuple[EventRevision, ...]
+    stored_at: datetime

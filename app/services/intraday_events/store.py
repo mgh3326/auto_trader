@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 from uuid import UUID
 
@@ -11,16 +11,49 @@ from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .model import (
-    CanonicalEventKey,
-    Event,
-    EventRevision,
-    StoredEvent,
+from .model import CanonicalEventKey, Event, EventRevision, Revision, StoredEvent
+
+_MATERIAL_FIELDS = (
+    "kind",
+    "event_time",
+    "precision",
+    "first_received_at",
+    "relation",
+    "payload",
 )
+_TIMESTAMP_FIELDS = {"event_time", "first_received_at"}
 
 
-def _json(value: object) -> Any:
-    return json.loads(json.dumps(value, sort_keys=True, default=str))
+def _json_value(value: Any) -> Any:
+    if isinstance(value, datetime):
+        if value.utcoffset() is None:
+            raise ValueError("Event timestamps must be timezone-aware")
+        return value.astimezone(UTC).isoformat()
+    if isinstance(value, dict):
+        return {key: _json_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_value(item) for item in value]
+    if value is None or type(value) in {str, int, float, bool}:
+        return value
+    return str(value)
+
+
+def _json(value: Any) -> Any:
+    return json.loads(
+        json.dumps(_json_value(value), sort_keys=True, separators=(",", ":"))
+    )
+
+
+def _field_value(field: str, value: Any) -> Any:
+    if field in _TIMESTAMP_FIELDS and isinstance(value, str):
+        value = datetime.fromisoformat(value)
+    return _json_value(value)
+
+
+def _same_value(field: str, left: Any, right: Any) -> bool:
+    return json.dumps(
+        _field_value(field, left), sort_keys=True, separators=(",", ":")
+    ) == json.dumps(_field_value(field, right), sort_keys=True, separators=(",", ":"))
 
 
 def _material(event: Event) -> dict[str, Any]:
@@ -34,10 +67,53 @@ def _material(event: Event) -> dict[str, Any]:
     }
 
 
+def _key_from_row(row: Any) -> CanonicalEventKey:
+    key_data = row["canonical_key"]
+    return CanonicalEventKey(
+        scope=key_data["scope"],
+        market=key_data["market"],
+        symbol=key_data["symbol"],
+        venue=key_data["venue"],
+        session_date=date.fromisoformat(key_data["session_date"]),
+        session_segment=key_data["session_segment"],
+        bar_start_utc=datetime.fromisoformat(key_data["bar_start_utc"]),
+        price_kind=key_data["price_kind"],
+    )
+
+
 def _as_datetime(value: Any) -> datetime | None:
     if value is None or isinstance(value, datetime):
         return value
     return datetime.fromisoformat(value)
+
+
+def _base_material(row: Any) -> dict[str, Any]:
+    return {field: row[field] for field in _MATERIAL_FIELDS}
+
+
+def _fold_revisions(
+    base: dict[str, Any], revisions: list[EventRevision]
+) -> dict[str, Any]:
+    current = base.copy()
+    for revision in revisions:
+        for field in revision.changed_fields:
+            current[field] = revision.payload[field]
+    return current
+
+
+def _event_from_material(
+    key: CanonicalEventKey, detected_at: datetime, material: dict[str, Any]
+) -> Event:
+    return Event(
+        key=key,
+        kind=material["kind"],
+        event_time=_as_datetime(material["event_time"]),
+        precision=material["precision"],
+        first_received_at=_as_datetime(material["first_received_at"]),
+        detected_at=detected_at,
+        relation=material["relation"],
+        payload=material["payload"],
+    )
 
 
 async def _lock_event(db: AsyncSession, event_id: UUID) -> None:
@@ -47,17 +123,68 @@ async def _lock_event(db: AsyncSession, event_id: UUID) -> None:
     )
 
 
-async def append_event(db: AsyncSession, event: Event) -> StoredEvent:
-    """Append an event or a revision when its canonical event materially changes.
+async def _read_revisions(db: AsyncSession, event_id: UUID) -> list[EventRevision]:
+    rows = (
+        await db.execute(
+            text("""
+            SELECT event_id, sequence, changed_fields, payload, stored_at
+            FROM review.intraday_event_revisions
+            WHERE event_id = :event_id ORDER BY sequence
+            """),
+            {"event_id": event_id},
+        )
+    ).mappings()
+    return [
+        EventRevision(
+            event_id=row["event_id"],
+            sequence=row["sequence"],
+            changed_fields=tuple(row["changed_fields"]),
+            payload=row["payload"],
+            stored_at=row["stored_at"],
+        )
+        for row in rows
+    ]
 
-    The caller owns the transaction. Repeating a write with unchanged material
-    fields is idempotent, including after a prior revision.
+
+async def _read_stored_row(db: AsyncSession, row: Any) -> StoredEvent:
+    revisions = await _read_revisions(db, row["event_id"])
+    key = _key_from_row(row)
+    original = _event_from_material(key, row["detected_at"], _base_material(row))
+    current = _event_from_material(
+        key, row["detected_at"], _fold_revisions(_base_material(row), revisions)
+    )
+    return StoredEvent(original, current, tuple(revisions), row["stored_at"])
+
+
+async def _select_event_by_key(db: AsyncSession, key: CanonicalEventKey) -> Any:
+    return (
+        (
+            await db.execute(
+                text("""
+            SELECT event_id, canonical_key, kind, event_time, precision,
+                   first_received_at, detected_at, relation, payload, stored_at
+            FROM review.intraday_events WHERE canonical_key = :canonical_key
+            """).bindparams(bindparam("canonical_key", type_=JSONB)),
+                {"canonical_key": key.as_dict()},
+            )
+        )
+        .mappings()
+        .one_or_none()
+    )
+
+
+async def append_event(db: AsyncSession, event: Event) -> StoredEvent:
+    """Append the immutable canonical event; identical retries return its record.
+
+    Corrections belong in :func:`append_revision`, where a stable evidence key
+    makes an old delivery idempotent after newer evidence has been stored.
+    The caller owns the transaction.
     """
     key = event.key
     event_id = key.event_id
     await _lock_event(db, event_id)
     values = _material(event)
-    result = await db.execute(
+    await db.execute(
         text("""
         INSERT INTO review.intraday_events (
             event_id, canonical_key, market, scope, symbol, venue, session,
@@ -67,7 +194,7 @@ async def append_event(db: AsyncSession, event: Event) -> StoredEvent:
             :event_id, :canonical_key, :market, :scope, :symbol, :venue,
             :session, :kind, :event_time, :event_date, :precision,
             :first_received_at, :detected_at, :relation, :payload
-        ) ON CONFLICT (canonical_key) DO NOTHING RETURNING event_id
+        ) ON CONFLICT (canonical_key) DO NOTHING
         """).bindparams(
             bindparam("canonical_key", type_=JSONB), bindparam("payload", type_=JSONB)
         ),
@@ -89,108 +216,98 @@ async def append_event(db: AsyncSession, event: Event) -> StoredEvent:
             "payload": values["payload"],
         },
     )
-    inserted = result.scalar_one_or_none() is not None
+    row = await _select_event_by_key(db, key)
+    if row is None or row["event_id"] != event_id:
+        raise ValueError("Canonical event key resolved to an unexpected ID")
+    original = _base_material(row)
+    if any(
+        not _same_value(field, original[field], values[field])
+        for field in _MATERIAL_FIELDS
+    ):
+        raise ValueError("Canonical event key has conflicting immutable evidence")
+    return await _read_stored_row(db, row)
+
+
+async def append_revision(db: AsyncSession, revision: Revision) -> StoredEvent:
+    """Append a material correction under its stable source evidence identity."""
+    await _lock_event(db, revision.event_id)
     row = (
         (
             await db.execute(
                 text("""
-            SELECT event_id, canonical_key, market, scope, symbol, venue, session,
-                   kind, event_time, event_date, precision, first_received_at,
-                   detected_at, relation, payload
-            FROM review.intraday_events WHERE canonical_key = :canonical_key
-            """).bindparams(bindparam("canonical_key", type_=JSONB)),
-                {"canonical_key": key.as_dict()},
+            SELECT event_id, canonical_key, kind, event_time, precision,
+                   first_received_at, detected_at, relation, payload, stored_at
+            FROM review.intraday_events WHERE event_id = :event_id
+            """),
+                {"event_id": revision.event_id},
             )
         )
         .mappings()
-        .one()
+        .one_or_none()
     )
-    if row["event_id"] != event_id:
-        raise ValueError("Canonical event key resolved to an unexpected ID")
-    base = {
-        "kind": row["kind"],
-        "event_time": row["event_time"],
-        "precision": row["precision"],
-        "first_received_at": row["first_received_at"],
-        "relation": row["relation"],
-        "payload": row["payload"],
-    }
-    revisions = await _read_revisions(db, event_id)
-    current = base.copy()
-    for revision in revisions:
-        current.update(revision.changes)
-    if not inserted:
-        changes = {
-            field: value
-            for field, value in values.items()
-            if _json(current[field]) != _json(value)
-        }
-        if changes:
-            sequence = len(revisions) + 1
-            await db.execute(
-                text("""
-                INSERT INTO review.intraday_event_revisions
-                    (event_id, sequence, operation, evidence_ref,
-                     evidence_version, changed_fields, payload)
-                VALUES (:event_id, :sequence, 'updated', 'canonical-event',
-                        :version, :changed_fields, :payload)
-                """).bindparams(bindparam("payload", type_=JSONB)),
-                {
-                    "event_id": event_id,
-                    "sequence": sequence,
-                    "version": str(sequence),
-                    "changed_fields": sorted(changes),
-                    "payload": _json(changes),
-                },
-            )
-            revisions = await _read_revisions(db, event_id)
-    latest = base.copy()
-    for revision in revisions:
-        latest.update(revision.changes)
-    stored = Event(
-        key=key,
-        kind=latest["kind"],
-        event_time=_as_datetime(latest["event_time"]),
-        precision=latest["precision"],
-        first_received_at=_as_datetime(latest["first_received_at"]),
-        detected_at=row["detected_at"],
-        relation=latest["relation"],
-        payload=latest["payload"],
-    )
-    return StoredEvent(stored, tuple(revisions))
-
-
-async def _read_revisions(db: AsyncSession, event_id: UUID) -> list[EventRevision]:
-    rows = (
+    if row is None:
+        raise ValueError("Cannot revise an unknown event")
+    existing = (
         await db.execute(
             text("""
-            SELECT event_id, sequence, changed_fields, payload, stored_at
-            FROM review.intraday_event_revisions
-            WHERE event_id = :event_id ORDER BY sequence
+            SELECT payload FROM review.intraday_event_revisions
+            WHERE event_id = :event_id AND operation = :operation
+              AND evidence_ref = :ref AND evidence_version = :version
             """),
-            {"event_id": event_id},
+            {
+                "event_id": revision.event_id,
+                "operation": revision.operation,
+                "ref": revision.ref,
+                "version": revision.evidence_version,
+            },
         )
-    ).mappings()
-    return [
-        EventRevision(
-            event_id=row["event_id"],
-            sequence=row["sequence"],
-            changed_fields=tuple(row["changed_fields"]),
-            changes=row["payload"],
-            stored_at=row["stored_at"],
-        )
-        for row in rows
-    ]
+    ).scalar_one_or_none()
+    requested = _json(revision.payload)
+    if existing is not None:
+        if not _same_value("payload", existing, requested):
+            raise ValueError("Revision evidence identity has conflicting content")
+        return await _read_stored_row(db, row)
+    if not requested or any(field not in _MATERIAL_FIELDS for field in requested):
+        raise ValueError("Revision payload must contain supported event fields")
+
+    revisions = await _read_revisions(db, revision.event_id)
+    current = _fold_revisions(_base_material(row), revisions)
+    changes = {
+        field: value
+        for field, value in requested.items()
+        if not _same_value(field, current[field], value)
+    }
+    if not changes:
+        return await _read_stored_row(db, row)
+    await db.execute(
+        text("""
+        INSERT INTO review.intraday_event_revisions
+            (event_id, sequence, operation, evidence_ref, evidence_version,
+             changed_fields, payload)
+        VALUES (:event_id, :sequence, :operation, :ref, :version,
+                :changed_fields, :payload)
+        """).bindparams(bindparam("payload", type_=JSONB)),
+        {
+            "event_id": revision.event_id,
+            "sequence": len(revisions) + 1,
+            "operation": revision.operation,
+            "ref": revision.ref,
+            "version": revision.evidence_version,
+            "changed_fields": sorted(changes),
+            "payload": requested,
+        },
+    )
+    return await _read_stored_row(db, row)
 
 
 async def get_event(db: AsyncSession, event_id: UUID) -> StoredEvent | None:
+    """Read the initial event, its storage time, and its folded revisions."""
     row = (
         (
             await db.execute(
                 text("""
-            SELECT event_id, canonical_key, market, scope, symbol, venue, session,
-                   kind, event_time, event_date, precision, first_received_at,
-                   detected_at, relation, payload
+            SELECT event_id, canonical_key, kind, event_time, precision,
+                   first_received_at, detected_at, relation, payload, stored_at
             FROM review.intraday_events WHERE event_id = :event_id
             """),
                 {"event_id": event_id},
@@ -201,29 +318,4 @@ async def get_event(db: AsyncSession, event_id: UUID) -> StoredEvent | None:
     )
     if row is None:
         return None
-    key_data = row["canonical_key"]
-    key = CanonicalEventKey(
-        scope=key_data["scope"],
-        market=key_data["market"],
-        symbol=key_data["symbol"],
-        venue=key_data["venue"],
-        session_date=date.fromisoformat(key_data["session_date"]),
-        session_segment=key_data["session_segment"],
-        bar_start_utc=datetime.fromisoformat(key_data["bar_start_utc"]),
-        price_kind=key_data["price_kind"],
-    )
-    revisions = await _read_revisions(db, event_id)
-    material = {
-        "kind": row["kind"],
-        "event_time": row["event_time"],
-        "precision": row["precision"],
-        "first_received_at": row["first_received_at"],
-        "relation": row["relation"],
-        "payload": row["payload"],
-    }
-    for revision in revisions:
-        material.update(revision.changes)
-    material["event_time"] = _as_datetime(material["event_time"])
-    material["first_received_at"] = _as_datetime(material["first_received_at"])
-    event = Event(key=key, detected_at=row["detected_at"], **material)
-    return StoredEvent(event, tuple(revisions))
+    return await _read_stored_row(db, row)
