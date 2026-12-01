@@ -861,6 +861,18 @@ components:
       properties:
         detail:
           type: string
+    HoldingsAccountState:
+      type: object
+      additionalProperties: false
+      required: [state, last_good_snapshot_at]
+      properties:
+        state:
+          type: string
+          enum: [ok, partial, stale, confirmed_empty, read_failed]
+        last_good_snapshot_at:
+          type: [string, 'null']
+          format: date-time
+          description: Last complete successful holdings observation for this account before the run cutoff.
     BoardState:
       properties:
         state:
@@ -878,6 +890,22 @@ components:
           - type: string
           - type: 'null'
           title: Reason
+        missing_holdings_accounts:
+          type: [array, 'null']
+          description: Broker names or active opaque account references with no admissible market observation.
+          items:
+            type: string
+        holdings_accounts:
+          type: [object, 'null']
+          description: Holdings evidence by opaque account reference on sell and cash_raising boards.
+          additionalProperties:
+            $ref: '#/components/schemas/HoldingsAccountState'
+        excluded_holdings_accounts:
+          type: [object, 'null']
+          description: Historical series omitted from board membership and freshness.
+          additionalProperties:
+            type: string
+            enum: [retired, unidentified]
         ranked_buy_candidates:
           anyOf:
           - type: integer

@@ -157,7 +157,10 @@ def parse_stocks(raw: list[dict[str, Any]]) -> list[TossStockInfo]:
 
 def parse_holdings(raw: dict[str, Any]) -> TossHoldings:
     items = []
-    for row in raw.get("items", []):
+    rows = raw.get("items")
+    if not isinstance(rows, list):
+        raise ValueError("Toss holdings response must contain a position list")
+    for row in rows:
         items.append(
             TossHoldingItem(
                 symbol=str(row["symbol"]),

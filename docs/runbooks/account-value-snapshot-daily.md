@@ -130,3 +130,28 @@ Dagu 워커(`worker_selector: host: pi`)에서:
 - **한 계좌 실패 = 실행 실패**: 나머지 계좌는 계속 돌지만 DAG 는 `failed` 로 끝난다. 핑 URL 이 있으면
   `/fail` 핑을 보내고, 없으면 핑 없이 journal 의 `status=failure` 줄과 Dagu 실행 상태(`failed`)로 남는다.
   어느 계좌가 실패했는지는 step 이름으로 로그에서 읽는다.
+
+## 후보 점수용 장전 관측 (hk 7786)
+
+OCI의 GitOps 작업 복사본은 `fleet-monitoring/dagu/dags/`에 있다. 배포 이미지에
+hk 7786과 마이그레이션이 반영된 뒤, 설계 세션은 아래 신규 DAG를 pi에 지정한다.
+기존 07:40 계좌 가치 작업과 같은 이미지·env를 사용하고 계좌 step은 병렬로 둔다.
+
+| 신규 DAG | Dagu cron | 컷오프 | 계좌 step |
+|---|---|---|---|
+| `at-scoring-holdings-kr` | `CRON_TZ=UTC 15 22 * * *` | 매일 07:40 KST | `kis kr`, `toss kr` |
+| `at-scoring-holdings-us` | `CRON_TZ=America/New_York 45 7 * * 1-5` | 평일 08:10 ET (정규장 80분 전) | `kis us`, `toss us` |
+| `at-scoring-holdings-upbit` | `CRON_TZ=UTC 35 23 * * *` | 매일 00:00 UTC (09:00 KST) | `upbit crypto` |
+
+각 step의 실행 명령은 다음과 같다. `BROKER`, `MARKET`을 표의 값으로 바꾼다.
+
+```sh
+docker run --rm --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.account_value_snapshot --account BROKER --scoring-market MARKET --commit
+```
+
+미국과 암호화폐 컷오프는 수동 스코어링을 위한 제안이다. 점수 작업 자체는 수동이며
+`--cutoff`에 해당 타임존 오프셋을 포함한 시각을 넘길 수 있다. 컷오프 전에 관측 커밋과
+그 이후의 publication 시각이 모두 확인돼야 한다. 후보 점수용 KIS 조회는 보유만
+읽으며 현금과 종가는 미측정이다. 각 계좌의 읽기 실패는 기록 후 step 실패로 반환하므로
+재실행으로 같은 날의 성공 관측을 추가할 수 있다. Binance USD-M에는 현재
+확인된 포지션 스냅샷 원천이 없어 청산 보드는 `position_snapshot_unavailable`이다.

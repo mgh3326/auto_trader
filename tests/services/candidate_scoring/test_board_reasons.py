@@ -44,7 +44,10 @@ def test_empty_sell_board_with_confirmed_holdings_names_no_candidates():
         CUTOFF,
         "kr",
         load_policy(),
-        {"holdings": "snapshot_available"},
+        {
+            "holdings": "snapshot_available",
+            "holdings_oldest_observed_at": (CUTOFF - timedelta(hours=1)).isoformat(),
+        },
     )
     assert payload["board_states"]["sell"] == {
         "state": "empty",
@@ -53,6 +56,20 @@ def test_empty_sell_board_with_confirmed_holdings_names_no_candidates():
     assert payload["board_states"]["buy"] == {
         "state": "empty",
         "reason": "no_candidate_source_rows",
+    }
+
+
+def test_empty_sell_board_with_unknown_holdings_age_is_held():
+    payload = build_payload(
+        {"buy": [], "sell": []},
+        CUTOFF,
+        "kr",
+        load_policy(),
+        {"holdings": "snapshot_available"},
+    )
+    assert payload["board_states"]["sell"] == {
+        "state": "held",
+        "reason": "holdings_snapshot_age_unknown",
     }
 
 
