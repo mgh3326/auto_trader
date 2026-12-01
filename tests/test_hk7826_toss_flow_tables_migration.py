@@ -9,7 +9,7 @@ from alembic.script import ScriptDirectory
 from scripts.export_market_data_schema import ROOT, offline_sql
 
 REVISION = "20261201_hk7826_toss_flow"
-PARENT = "20261201_hk7788_ft_reader"
+PARENT = "20261201_hk7868_hold_drop"
 ROLE = "at_marketdata_writer"
 TABLES = {
     "toss_investor_ranking_snapshots",
