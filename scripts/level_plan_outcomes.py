@@ -2,7 +2,7 @@
 
 import argparse
 import asyncio
-from datetime import date
+from datetime import UTC, date, datetime
 from typing import get_args
 from uuid import UUID
 
@@ -26,6 +26,8 @@ async def _run(args: argparse.Namespace) -> None:
             start_date=args.start_date,
             end_date=args.end_date,
             run_id=args.run_id,
+            batch_id=args.batch_id,
+            evaluated_at=args.evaluated_at,
             limit=MAX_COHORT_PLANS,
         )
     print(report.model_dump_json(indent=2))
@@ -37,6 +39,16 @@ def main() -> None:
     parser.add_argument("--from", dest="start_date", type=date.fromisoformat)
     parser.add_argument("--to", dest="end_date", type=date.fromisoformat)
     parser.add_argument("--run-id", type=UUID)
+    parser.add_argument(
+        "--batch-id",
+        type=int,
+        help="re-read the batch of a previous report (needs --evaluated-at)",
+    )
+    parser.add_argument(
+        "--evaluated-at",
+        type=datetime.fromisoformat,
+        help="past instant with a timezone, as in a previous report; pins any cohort",
+    )
     args = parser.parse_args()
     if (
         args.start_date is not None
@@ -44,6 +56,12 @@ def main() -> None:
         and args.start_date > args.end_date
     ):
         parser.error("--from must be on or before --to")
+    if args.batch_id is not None and args.evaluated_at is None:
+        parser.error("--batch-id needs --evaluated-at")
+    if args.evaluated_at is not None and (
+        args.evaluated_at.tzinfo is None or args.evaluated_at > datetime.now(UTC)
+    ):
+        parser.error("--evaluated-at must be a past instant with a timezone")
     from app.services.retro_v1.envelope import RetroReadError
 
     try:

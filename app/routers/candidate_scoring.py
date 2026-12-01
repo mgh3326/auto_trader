@@ -2,7 +2,7 @@
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal, localcontext
 from fractions import Fraction
 from typing import Annotated
@@ -80,11 +80,19 @@ async def get_plan_outcomes(
     start_date: Annotated[date | None, Query(alias="from")] = None,
     end_date: Annotated[date | None, Query(alias="to")] = None,
     run_id: UUID | None = None,
+    batch_id: Annotated[int | None, Query(ge=1, le=9_223_372_036_854_775_807)] = None,
+    evaluated_at: datetime | None = None,
     limit: Annotated[int, Query(ge=1, le=MAX_PAGE_SIZE)] = DEFAULT_PAGE_SIZE,
     offset: Annotated[int, Query(ge=0, le=2_147_483_647)] = 0,
 ) -> OutcomeReport:
     if start_date is not None and end_date is not None and start_date > end_date:
         raise HTTPException(422, "from must be on or before to")
+    if batch_id is not None and evaluated_at is None:
+        raise HTTPException(422, "batch_id needs evaluated_at")
+    if evaluated_at is not None and (
+        evaluated_at.tzinfo is None or evaluated_at > datetime.now(UTC)
+    ):
+        raise HTTPException(422, "evaluated_at must be a past instant with a timezone")
     response.headers["Cache-Control"] = "no-store"
     try:
         return await read_outcomes(
@@ -93,6 +101,8 @@ async def get_plan_outcomes(
             start_date=start_date,
             end_date=end_date,
             run_id=run_id,
+            batch_id=batch_id,
+            evaluated_at=evaluated_at,
             limit=limit,
             offset=offset,
         )
