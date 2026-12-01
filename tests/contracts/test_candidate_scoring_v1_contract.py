@@ -133,6 +133,8 @@ class StoredScoringDB:
         self.counts = {}
         self.plan_symbol = None
         self.catalog = {"123456": "가상전자"}
+        # hk 7906: the symbol whose plan was built from this scoring run.
+        self.derived_symbol: str | None = "123456"
 
     def in_transaction(self):
         return self.active
@@ -175,7 +177,12 @@ class StoredScoringDB:
                 "sell_count": 1,
                 **{
                     key: (self.payload or {}).get(key)
-                    for key in ("price_basis_at", "price_basis", "price_basis_reason")
+                    for key in (
+                        "price_basis_at",
+                        "price_basis",
+                        "price_basis_reason",
+                        "trigger",
+                    )
                 },
                 **self.counts,
             }
@@ -189,6 +196,26 @@ class StoredScoringDB:
         symbol = self.plan_symbol or (
             "BTCUSDT" if self.market == "binance" else "123456"
         )
+        if "scoring_run_id" in sql:
+            # Derived plan for this run: the newest plan whose inputs name it.
+            assert "level_plans.inputs->>'scoring_run_id' = :run_id" in sql
+            assert params["run_id"] == str(RUN_ID)
+            rows = [
+                SimpleNamespace(
+                    **{
+                        **self.plan,
+                        "symbol": candidate,
+                        "market": self.market,
+                        "rules_version": PLAN["rules_version"],
+                        "observed_at": PLAN["observed_at"],
+                        "scoring_run_id": params["run_id"],
+                        "derived_after_cutoff": True,
+                    }
+                )
+                for candidate in params["symbols"]
+                if candidate == self.derived_symbol and self.plan is not None
+            ]
+            return SimpleNamespace(all=lambda: rows)
         if "FROM public.level_plans" in sql:
             assert params == {"market": self.market, "symbol": symbol, "cutoff": CUTOFF}
             for column in (
@@ -361,6 +388,32 @@ async def test_http_response_matches_contract(scoring_http, url, path, example):
     assert body == yaml.safe_load(
         (CONTRACT / "examples" / f"{example}.yaml").read_text()
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("url,path,_example", ROUTES)
+@pytest.mark.parametrize(
+    "trigger",
+    [
+        {"kind": "schedule"},
+        {
+            "kind": "change",
+            "sources": ["research.kr_candles_1m"],
+            "symbols": 1,
+            "base_run_id": "33333333-3333-4333-8333-333333333333",
+        },
+    ],
+)
+async def test_trigger_is_exposed_in_scoring_reads(
+    scoring_http, url, path, _example, trigger
+):
+    client, db = scoring_http
+    db.payload = {**_example_payload(), "trigger": trigger}
+    response = await client.get("/mount" + url, headers=TOKEN)
+    assert response.status_code == 200
+    body = response.json()
+    validate(path, 200, body)
+    assert (body["runs"][0] if "runs" in body else body)["trigger"] == trigger
 
 
 @pytest.mark.asyncio
@@ -630,3 +683,70 @@ async def test_stale_source_usage_reaches_the_board_without_changing_readiness(
         }
     assert row["factors"]["turnover"]["usage"] == "missing"
     assert body["price_basis_reason"] == "no_used_price_factors"
+
+
+@pytest.mark.asyncio
+async def test_derived_plan_comes_from_the_run_not_the_cutoff(scoring_http):
+    """hk 7906: a plan built after the run is derived evidence, not PIT."""
+    client, db = scoring_http
+    db.payload = _v4_payload()
+    db.derived_symbol = "654321"
+    # The point-in-time rule is unchanged: a plan committed after the cutoff is
+    # still omitted there, while the run-derived plan is attached.
+    db.plan_committed_at = CUTOFF + timedelta(seconds=1)
+
+    response = await client.get("/mount" + RUN, headers=TOKEN)
+    assert response.status_code == 200
+    body = response.json()
+    validate(ROUTES[1][1], 200, body)
+    rows = {row["symbol"]: row for row in body["boards"]["buy"]}
+    derived = rows["654321"]["derived_level_plan"]
+    assert derived["scoring_run_id"] == str(RUN_ID)
+    assert derived["derived_after_cutoff"] is True
+    assert derived["symbol"] == "654321"
+    assert rows["654321"]["derived_level_plan_reason"] is None
+    for symbol in ("223344", "123456"):
+        row = rows.get(symbol) or next(
+            item for item in body["boards"]["sell"] if item["symbol"] == symbol
+        )
+        assert row["derived_level_plan"] is None
+        assert row["derived_level_plan_reason"] == "no_plan_for_run"
+
+    db.plan_symbol = "654321"
+    db.catalog = {"654321": "가상전자"}
+    detail = await client.get(f"/mount{RUN}/symbols/654321", headers=TOKEN)
+    assert detail.status_code == 200
+    symbol_body = detail.json()
+    validate(ROUTES[-1][1], 200, symbol_body)
+    assert symbol_body["level_plan"] is None
+    assert symbol_body["level_plan_reason"] == "no_plan_proven_at_cutoff"
+    assert symbol_body["boards"]["buy"][0]["derived_level_plan"][
+        "scoring_run_id"
+    ] == str(RUN_ID)
+
+
+@pytest.mark.asyncio
+async def test_derived_plan_reports_a_missing_source(scoring_http):
+    client, db = scoring_http
+    db.available = False
+    response = await client.get("/mount" + RUN, headers=TOKEN)
+    assert response.status_code == 200
+    body = response.json()
+    validate(ROUTES[1][1], 200, body)
+    row = body["boards"]["buy"][0]
+    assert row["derived_level_plan"] is None
+    assert row["derived_level_plan_reason"] == "source_unavailable"
+
+
+@pytest.mark.asyncio
+async def test_binance_rows_carry_no_derived_plan(scoring_http):
+    client, db = scoring_http
+    db.market = "binance"
+    response = await client.get("/mount" + RUN, headers=TOKEN)
+    assert response.status_code == 200
+    body = response.json()
+    validate(ROUTES[1][1], 200, body)
+    row = body["boards"]["buy"][0]
+    assert row["derived_level_plan"] is None
+    assert row["derived_level_plan_reason"] == "plan_product_unsupported"
+    assert not any("FROM public.level_plans" in sql for sql in db.statements)

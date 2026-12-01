@@ -30,6 +30,17 @@ class NameFields(Projection):
     name_reason: Literal["name_unknown"] | None = None
 
 
+class ScheduleTrigger(Projection):
+    kind: Literal["schedule"]
+
+
+class ChangeTrigger(Projection):
+    kind: Literal["change"]
+    sources: list[str]
+    symbols: int
+    base_run_id: UUID
+
+
 class RunMetadata(Projection):
     run_id: UUID
     market: Market
@@ -38,6 +49,9 @@ class RunMetadata(Projection):
     cutoff_at: datetime
     stored_at: datetime
     policy_version: str
+    trigger: ScheduleTrigger | ChangeTrigger | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     price_basis_at: datetime | None = None
     price_basis: Literal["latest_price_factor_bar"] | None = None
     price_basis_reason: Literal["not_recorded", "no_used_price_factors"] | None = None
@@ -123,6 +137,13 @@ class BoardRow(NameFields):
     holdings_snapshot_stale: bool | None = None
     # hk 7900. Null for a row stored before the field existed.
     provisional_factors: dict[str, ProvisionalFactor] | None = None
+    # hk 7906: the newest plan a level-plan build made from this run. Null for
+    # runs no build used yet; ``level_plan`` above stays point-in-time.
+    derived_level_plan: "DerivedLevelPlan | None" = None
+    derived_level_plan_reason: (
+        Literal["no_plan_for_run", "plan_product_unsupported", "source_unavailable"]
+        | None
+    ) = None
 
 
 class Boards(Projection):
@@ -190,6 +211,20 @@ class StoredLevelPlan(LevelPlanRow):
     observed_at: datetime
 
 
+class DerivedLevelPlan(StoredLevelPlan):
+    """A plan built from this scoring run (hk 7906).
+
+    It is derived evidence, not point-in-time evidence: it exists only because
+    a level-plan build read the run afterwards, so ``derived_after_cutoff`` is
+    always true and the run cutoff does not bound it.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    scoring_run_id: str
+    derived_after_cutoff: Literal[True] = True
+
+
 class SymbolDetail(RunDetail, NameFields):
     symbol: str
     level_plan: StoredLevelPlan | None
@@ -199,3 +234,7 @@ class SymbolDetail(RunDetail, NameFields):
         ]
         | None
     )
+
+
+# ``BoardRow`` names its derived plan before the class exists; resolve it now.
+BoardRow.model_rebuild()

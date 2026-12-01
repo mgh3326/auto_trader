@@ -12,7 +12,7 @@ import pytest
 
 from app.services.kr_session_replay import reader
 from app.services.kr_session_replay.segments import at_kst
-from app.services.level_plans import producer, readers, store
+from app.services.level_plans import producer, readers, scoring, store
 from app.services.level_plans.rules import Bar, DailyPlanBound, WatchlistBound
 from tests.services.kr_session_replay.fixtures import (
     DAY,
@@ -502,3 +502,102 @@ async def test_kr_plan_input_snapshot_survives_official_close_receipt(monkeypatc
     assert saved["input_sha256"] == digest
     assert producer.input_sha256(during.inputs[symbol]) == digest
     assert producer.input_sha256(after.inputs[symbol]) != digest
+
+
+# ---- hk 7906: candidates from a stored candidate-scoring run ---------------
+
+RUN_ID = "11111111-1111-4111-8111-111111111111"
+
+
+def _scoring_run(*, sell: tuple[str, ...] = ("068270",)) -> scoring.ScoringRun:
+    return scoring.parse_run(
+        {
+            "id": RUN_ID,
+            "market": "kr",
+            "cutoff_at": NOW,
+            "stored_at": NOW,
+            "payload": {
+                "buy": [
+                    {"symbol": "005930", "rank": 2, "buy_strength": "0.25"},
+                    {"symbol": "000270", "rank": 1, "buy_strength": "0.75"},
+                    {"symbol": "035420", "rank": 3, "buy_strength": None},
+                    {"symbol": "000660", "rank": 4, "buy_strength": "0.1"},
+                ],
+                "sell": [
+                    {"symbol": symbol, "rank": None, "reduce_basis": "-0.5"}
+                    for symbol in sell
+                ],
+            },
+        }
+    )
+
+
+async def test_scoring_run_candidates_follow_the_boards(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bound = WatchlistBound(
+        market="kr",
+        symbol="051910",
+        budget_krw=Decimal("600000"),
+        allowed_side="both",
+    )
+
+    async def watchlist_bounds(db, market: str):
+        return {"051910": bound}
+
+    _patch(monkeypatch, watchlist_bounds=watchlist_bounds)
+    batch = await producer.build_market(
+        None, "kr", top_n=3, now=NOW, scoring_run=_scoring_run()
+    )
+
+    assert [plan.symbol for plan in batch.plans] == [
+        "051910",
+        "000270",
+        "005930",
+        "035420",
+        "068270",
+    ]
+    assert batch.params["scoring_run_id"] == RUN_ID
+    buy = batch.inputs["000270"]
+    assert buy["scoring_run_id"] == RUN_ID
+    assert buy["scoring_board"] == "buy"
+    assert buy["scoring_rank"] == 1
+    assert buy["scoring_score"] == "0.75"
+    sell = batch.inputs["068270"]
+    assert (sell["scoring_board"], sell["scoring_rank"]) == ("sell", None)
+    # A watchlist symbol the run does not rank carries no run link.
+    assert "scoring_run_id" not in batch.inputs["051910"]
+
+
+async def test_declared_symbols_do_not_replace_the_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch(monkeypatch)
+    batch = await producer.build_market(
+        None,
+        "kr",
+        top_n=20,
+        now=NOW,
+        configured_symbols=("000660",),
+        scoring_run=_scoring_run(),
+    )
+
+    # ``000660`` is a ranked buy row here, so it is present — through the run,
+    # not because it was declared, and the batch says the declaration was unused.
+    assert "declared_symbols_ignored" in batch.warnings
+    assert batch.inputs["000660"]["scoring_board"] == "buy"
+
+
+async def test_kr_nxt_keeps_only_the_nxt_eligible_symbols(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def nxt_eligible_symbols(db, symbols):
+        return {"000270", "068270"}
+
+    _patch(monkeypatch)
+    monkeypatch.setattr(readers, "nxt_eligible_symbols", nxt_eligible_symbols)
+    batch = await producer.build_market(
+        None, "kr_nxt", top_n=20, now=NOW, scoring_run=_scoring_run()
+    )
+
+    assert [plan.symbol for plan in batch.plans] == ["000270", "068270"]

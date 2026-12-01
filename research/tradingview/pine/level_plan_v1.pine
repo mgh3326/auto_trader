@@ -1,0 +1,153 @@
+//@version=6
+// AT-SOURCE: app/services/level_plans/rules.py (build_plan, atr, true_ranges, swing_lows, swing_highs, floor_tick, ceil_tick)
+// AT-SOURCE: app/services/level_plans/vocabulary.py (level-plan-v1 constants, DEFAULT_BUDGET)
+// AT-RULE: level-plan-v1
+// AT-CONSTANTS: MIN_HISTORY_BARS=20 LOOKBACK_BARS=60 ATR_PERIOD=14 SWING_SPAN=2 ENTRY_ATR_FRACTION=0.5 SUPPORT_ATR_FALLBACK=2 TARGET_ATR_FALLBACK=3 MAX_RISK_FRACTION_EQUITY=0.08 MAX_RISK_FRACTION_CRYPTO=0.15 MIN_TARGET_RETURN_EQUITY=0.02 MIN_TARGET_RETURN_CRYPTO=0.015 EQUITY_EXPIRY_SESSIONS=5 CRYPTO_EXPIRY_DAYS=3 DEFAULT_BUDGET_KR=1500000 DEFAULT_BUDGET_US=1000 DEFAULT_BUDGET_UPBIT=100000 DEFAULT_BUDGET_BINANCE=100 UPBIT_KRW_MIN_ORDER_KRW=5000 BINANCE_MIN_NOTIONAL_USDT=5
+// FILLS: strategy.* orders below are TradingView backtester simulation only —
+// virtual fills. They are not broker fills and never reach an AT ledger.
+// CADENCE: one plan is placed at a flat bar close and its limit buy stays live
+// until the plan's expiry: EQUITY_EXPIRY_SESSIONS observed bars for equity and
+// CRYPTO_EXPIRY_DAYS elapsed days for crypto, as AT computes them. It is never
+// re-priced by an intervening bar; at the first close at or after expiry it is
+// cancelled and the same close may build the next plan, and planning resumes
+// at the first observed close at or after expiry. TradingView can only cancel
+// at a bar close, so a fill inside that single expiry bar is an intrabar
+// difference of the chart, not of the rule. The comparison replay uses the
+// same resume rule.
+// MARKET: set "AT market" to the replay's --market. Budget and minimum notional
+// default to AT's per-market values (DEFAULT_BUDGET and the venue floor); set
+// either override to 0 to use that default. Quantity is only comparable when
+// both sides size from the same market.
+// ROUNDING: Pine floors/ceils to syminfo.mintick. AT uses the venue tick table
+// (KRX table for kr/kr_nxt, Upbit KRW table for upbit, cents for us/us_day and
+// six significant digits for binance), so one level can differ by under a tick.
+strategy("AT level-plan-v1 mirror", overlay=true, process_orders_on_close=true, commission_type=strategy.commission.percent, commission_value=0.0, slippage=0)
+
+market = input.string("kr", "AT market", options=["kr", "kr_nxt", "us", "us_day", "upbit", "binance"])
+atrPeriod = input.int(14, "ATR period (ATR_PERIOD)", minval=1)
+swingSpan = input.int(2, "Swing span (SWING_SPAN)", minval=1)
+lookbackBars = input.int(60, "Lookback bars (LOOKBACK_BARS)", minval=20)
+minHistory = input.int(20, "Minimum completed bars (MIN_HISTORY_BARS)", minval=1)
+entryFraction = input.float(0.5, "Entry ATR fraction (ENTRY_ATR_FRACTION)")
+supportFallback = input.float(2.0, "Support fallback ATRs (SUPPORT_ATR_FALLBACK)")
+targetFallback = input.float(3.0, "Target fallback ATRs (TARGET_ATR_FALLBACK)")
+riskEquity = input.float(0.08, "Max risk / limit, equity (MAX_RISK_FRACTION_EQUITY)")
+riskCrypto = input.float(0.15, "Max risk / limit, crypto (MAX_RISK_FRACTION_CRYPTO)")
+minTargetEquity = input.float(0.02, "Min target return, equity (MIN_TARGET_RETURN_EQUITY)")
+minTargetCrypto = input.float(0.015, "Min target return, crypto (MIN_TARGET_RETURN_CRYPTO)")
+equityExpiry = input.int(5, "Equity expiry sessions (EQUITY_EXPIRY_SESSIONS)", minval=1)
+cryptoExpiry = input.int(3, "Crypto expiry days (CRYPTO_EXPIRY_DAYS)", minval=1)
+budgetInput = input.float(0.0, "Budget override (0 = AT default for the market)")
+minNotionalInput = input.float(0.0, "Min notional override (0 = AT default for the market)")
+
+isCrypto = market == "upbit" or market == "binance"
+// AT DEFAULT_BUDGET: kr/kr_nxt 1,500,000 KRW, us/us_day 1,000 USD,
+// upbit 100,000 KRW, binance 100 USDT.
+float marketBudget = switch market
+    "kr" => 1500000.0
+    "kr_nxt" => 1500000.0
+    "us" => 1000.0
+    "us_day" => 1000.0
+    "upbit" => 100000.0
+    "binance" => 100.0
+    => 1500000.0
+//: UPBIT_KRW_MIN_ORDER_KRW 5,000 KRW; BINANCE_MIN_NOTIONAL_USDT 5; equity has
+//: no notional floor (the whole-share floor is the minimum).
+float marketMinNotional = market == "upbit" ? 5000.0 : market == "binance" ? 5.0 : 0.0
+float budget = budgetInput > 0 ? budgetInput : marketBudget
+float minNotional = minNotionalInput > 0 ? minNotionalInput : marketMinNotional
+float planValidity = isCrypto ? cryptoExpiry : equityExpiry
+
+floorTick(float p) =>
+    float t = syminfo.mintick
+    math.floor(p / t) * t
+
+ceilTick(float p) =>
+    float t = syminfo.mintick
+    math.ceil(p / t) * t
+
+atrValue = ta.sma(ta.tr(true), atrPeriod)
+
+// Last qualifying swing low inside the lookback window (strict extremum, so a
+// swing cannot sit in the last SWING_SPAN bars; same rule as swing_lows()).
+float bestSwingLow = na
+if bar_index >= lookbackBars - 1
+    for off = swingSpan to lookbackBars - swingSpan - 1
+        float candidate = low[off]
+        bool isSwing = true
+        for k = 1 to swingSpan
+            if not (candidate < low[off - k] and candidate < low[off + k])
+                isSwing := false
+                break
+        if isSwing and candidate < close
+            bestSwingLow := na(bestSwingLow) ? candidate : math.max(bestSwingLow, candidate)
+
+float support = na(bestSwingLow) ? close - supportFallback * atrValue : bestSwingLow
+float limitPre = math.min(close - entryFraction * atrValue, support + atrValue / 4.0)
+float buyLimit = floorTick(limitPre)
+float buyMax = floorTick(close)
+
+// Lowest swing high above the buy limit; then the 20-bar high; then close+3ATR.
+float bestSwingHigh = na
+if bar_index >= lookbackBars - 1 and not na(buyLimit)
+    for off = swingSpan to lookbackBars - swingSpan - 1
+        float candidate = high[off]
+        bool isSwing = true
+        for k = 1 to swingSpan
+            if not (candidate > high[off - k] and candidate > high[off + k])
+                isSwing := false
+                break
+        if isSwing and candidate > buyLimit
+            bestSwingHigh := na(bestSwingHigh) ? candidate : math.min(bestSwingHigh, candidate)
+
+float recentHigh = ta.highest(high, 20)
+float resistance = na(bestSwingHigh) ? (recentHigh > buyLimit ? recentHigh : close + targetFallback * atrValue) : bestSwingHigh
+float sellTarget = ceilTick(math.max(resistance, close + atrValue))
+float stopPrice = floorTick(math.min(support - atrValue / 2.0, buyLimit - atrValue))
+float invalidation = floorTick(support - atrValue)
+
+float minReturn = isCrypto ? minTargetCrypto : minTargetEquity
+float maxRisk = isCrypto ? riskCrypto : riskEquity
+float quantity = isCrypto ? math.floor(budget / buyLimit * 1e8) / 1e8 : math.floor(budget / buyLimit)
+bool sizeOk = isCrypto ? (quantity > 0 and quantity * buyLimit >= minNotional) : quantity >= 1
+bool riskOk = not na(buyLimit) and buyLimit > 0 and (buyLimit - stopPrice) / buyLimit <= maxRisk
+bool planActive = bar_index >= minHistory and not na(atrValue) and atrValue > 0 and buyLimit > 0 and buyLimit < buyMax and sellTarget >= buyLimit * (1.0 + minReturn) and stopPrice > 0 and stopPrice < buyLimit and riskOk and sizeOk
+
+var bool orderLive = false
+var int planBar = na
+var int planTime = na
+var float planLimit = na
+var float planStop = na
+var float planTarget = na
+var int lastExitBar = na
+
+// The entry filled: the resting order is no longer live.
+if orderLive and strategy.position_size > 0
+    orderLive := false
+
+// A fill on exit leaves the strategy flat; do not place a new plan on that bar.
+if strategy.position_size == 0 and strategy.position_size[1] > 0
+    lastExitBar := bar_index
+
+if strategy.position_size == 0
+    bool expired = orderLive and not na(planBar) and (isCrypto ? time - planTime >= planValidity * 86400000 : bar_index - planBar >= planValidity)
+    if expired
+        strategy.cancel("Long")
+        orderLive := false
+    bool mayPlace = na(lastExitBar) or bar_index > lastExitBar
+    if not orderLive and mayPlace and planActive
+        strategy.entry("Long", strategy.long, qty=quantity, limit=buyLimit)
+        orderLive := true
+        planBar := bar_index
+        planTime := time
+        planLimit := buyLimit
+        planStop := stopPrice
+        planTarget := sellTarget
+else
+    strategy.exit("Exit", from_entry="Long", stop=planStop, limit=planTarget)
+
+plot(strategy.position_size == 0 and orderLive ? planLimit : na, "Resting buy limit", color=color.new(color.teal, 0))
+plot(strategy.position_size == 0 and planActive and not orderLive ? buyLimit : na, "Next buy limit", color=color.new(color.gray, 0))
+plot(strategy.position_size > 0 ? planTarget : na, "Sell target", color=color.new(color.green, 0))
+plot(strategy.position_size > 0 ? planStop : na, "Stop", color=color.new(color.red, 0))
+plot(strategy.position_size == 0 and planActive ? invalidation : na, "Invalidation", color=color.new(color.orange, 0))

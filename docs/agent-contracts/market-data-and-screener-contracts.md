@@ -1522,6 +1522,16 @@ hk 6343 HTTP 경로의 수집기는 닫힌 1분봉을 토큰 인증 표면으로
 
 The read-only `scripts/compare_tradingview_signals.py --from ... --to ...` compares the `TREND-TSMOM`/`v1`, `BINANCE:BTCUSDT.P`, 4h alert contract to AT `BTCUSDT` signals recomputed from the sealed strategy evaluator and existing complete-only 1m → UTC 4h aggregator. It bounds the requested window to 31 days and reports matched/missing/extra/direction mismatch counts, duplicate delivery receipts joined to the selected alert contract and bar-close window, repeated stored signal keys, price delta, and bar-close→alert and alert→receive latency. If a required complete-only AT bar is unavailable, its close is inconclusive and its alerts are excluded from signal-key comparison rather than called extra. It does not query fills. Any TradingView strategy tester fills are virtual and explicitly reported apart from broker fills. Operator setup and the one record-only alert Pine example are in `docs/runbooks/tradingview-alert-ingest.md`. The ingest endpoint itself stays record-only — no scheduler, order, or forwarding path is connected to it. A separately gated manual consumer, the hk 7442 TradingView alert → mock order bridge (see the broker·ledger contract), may read recorded alerts and produce at most one mock order per registered alert; its env gate, registry, dedupe on this table's `signal_id`, and mock-venue-only boundary are contracted there, not here. Tests: `tests/routers/test_tradingview_alerts.py`, `tests/services/test_hk7406_tradingview_comparison.py`, and `tests/test_hk7406_tradingview_migration.py`.
 
+### TradingView Pine mirrors and export comparison (hk 7914)
+
+`research/tradingview/` holds one Pine v6 strategy per AT rule and a read-only comparison between a Strategy Tester trade export and an AT replay of the same rule. 🔴 It has no runtime path: no database, broker, order, scheduler or clock access, and no MCP tool. `strategy.*` results in TradingView are virtual backtester fills and are never broker fills or ledger evidence.
+
+- **Pine mirrors**: `pine/level_plan_v1.pine` (`level-plan-v1`, `app/services/level_plans/rules.py` + `vocabulary.py`), `pine/trend_tsmom_v1.pine` (`TREND-TSMOM-v1`, `app/services/brokers/binance/trend/{strategy,constants,sizing}.py`), `pine/rsi_band_reentry.pine` (Upbit pullback family, hk 7255 RSI band re-entry, `app/services/upbit_krw_strategy/{signals,exits,constants}.py`). Each header names its AT source paths and the mirrored constants with their AT values, and states that fills are virtual. Inputs default to those constants. Pine rounds to `syminfo.mintick`, not the venue tick table, so a level can differ by under one tick.
+- **Playbook**: `research/tradingview/README.md` — paste, set symbol/timeframe, zero commission/slippage, set the window, export "List of trades"; the suggested symbols are KR `005930`/`000660`/`105560`, US `SPY`/`QQQ`/`NVDA`, crypto `BTC`/`ETH` on the matching exchange.
+- **Comparison**: `uv run python -m research.tradingview.compare_exports --rule level_plan|trend_tsmom|rsi_band --symbol S --bars BARS.csv --export TRADES.csv [--market M] [--export-tz ZONE] [--tolerance T]`. The export header contract is closed (unknown column → exit 2 with a message); dates without an offset need `--export-tz`. Bars come from the caller as `time,open,high,low,close[,volume]` (bar-end, timezone-aware) — the tool never reads a database. Exit code 0 whenever a comparison ran (diffs or not); the last stdout line is one JSON summary whose `mismatches = missing_in_export + extra_in_export + price_mismatches`, with per-pair entry/exit price, time and P&L deltas.
+- **Replays use the AT rule modules, not copies**: `level_plan` calls `level_plans.rules.build_plan` per bar (test-spied), `trend_tsmom` calls `momentum_sign`/`realized_vol_annual`/`target_notional`, `rsi_band` calls `evaluate_pullback`/`evaluate_exit`/`hard_stop_price`/`triggers_reentry_ban`. Only the execution model (fill ordering, stop-first on a same-bar stop+target, no re-entry on a stopped/timed-out bar) is local and documented.
+- **Tests**: `tests/research/tradingview/` (synthetic export+bars → 0 mismatches, shifted exit delta, unknown header, rule-module spy, Pine header contract, import boundary).
+
 ### 장중 급등·급락 관측 로그 (hk 6154)
 
 잠들어 있던 ROB-222 순위 스냅샷(`invest_momentum_event_snapshots`)을 **삽입 전용 관측 로그**로 되살린다. 🔴 주문·승인·정책 경로와 무관하고, 스케줄러 등록은 없다(하드룰 6: DAG 는 `deploy/dagu/at-intraday-movers/` 사본, 등록은 설계 세션). 기본 KR 정규장 면과 기록 규칙은 이 절을 따른다. NXT/장후 면은 hk 6758 절을 따른다. 테마 이벤트(`upsert_theme`)는 범위 밖이다. 미국(3단계)은 hk 6510 이 아래 절로 더했다. 런북 `docs/runbooks/intraday-movers.md`.
@@ -2093,14 +2103,34 @@ KR 단축코드만(hk 6970): `validator.KR_SHORT_CODE`와 같은 `[0-9A-Z]{6}`�
   때만 열리고(아니면 DB 접근 전 404), 토큰 미설정은 403·불일치는 401 이며 세션 쿠키는 대체가 아니다
   (헤더 기본 `X-Level-Plans-Token`). 배치가 없으면 `success=false, error="no_batch"` 다.
 - **생산**: 수동 `uv run python -m scripts.build_level_plans [--markets …] [--top-n N] [--symbols …]
-  [--commit]`(기본 드라이런, 종료 0 정상·1 일부 시장 실패·2 거부). 후보는 워치리스트 종목 먼저,
-  그다음 스크리너 거래대금 상위(KR 은 활성 보통주, `kr_nxt` 는 NXT 적격), Upbit 은 최근 3일 거래대금,
-  Binance 는 `BTCUSDT`·`ETHUSDT`·`SOLUSDT`·`XRPUSDT` 다.
+  [--from-scoring-run latest|RUN_ID] [--commit]`(기본 드라이런, 종료 0 정상·1 일부 시장 실패·2 거부).
+  후보는 워치리스트 종목 먼저, 그다음 스크리너 거래대금 상위(KR 은 활성 보통주, `kr_nxt` 는 NXT 적격),
+  Upbit 은 최근 3일 거래대금, Binance 는 `BTCUSDT`·`ETHUSDT`·`SOLUSDT`·`XRPUSDT` 다.
+- **점수 회차에서 후보 받기 (hk 7906)**: `--from-scoring-run`(값 생략 시 `latest`)을 주면 후보를
+  저장된 후보 점수 회차(`review.candidate_scoring_runs`)의 보드에서 가져온다. 순서는 ① 워치리스트
+  종목(운영자 경계는 그대로 적용), ② 매수 보드의 **순위가 있는** 행을 순위 순으로 `--top-n`(기본 20)개까지,
+  ③ 매도 보드의 모든 종목(보유 종목)이다. 회차가 순위를 주지 않은 매수 행(시장 위험·자산군 제외,
+  필수 요인 누락, 준비도 미달)은 **후보가 아니다** — 제외된 종목에 매수 구간 계획을 만들지 않는다.
+  같은 종목이 두 보드에 있으면 매수 행이 그 종목의
+  `scoring_board`/`scoring_rank`/`scoring_score` 가 된다. 시장 매핑은 점수 `kr` → 계획 `kr`(전체)과
+  `kr_nxt`(`kr_symbol_universe.nxt_eligible` 부분집합만), `us` → `us`, `upbit` → `upbit` 이고,
+  `binance` 점수는 USD-M 선물 인데 계획 `binance` 는 USDT 현물이라 `plan_product_unsupported` 로
+  건너뛰며(배치 행 없음), `us_day` 는 대응 점수 회차가 없어 `scoring_market_unmapped` 다.
+  `latest` 는 매핑된 점수 시장의 **컷오프가 6시간 이내**인 최신 회차만 쓰고, 없으면 기존
+  워치리스트·스크리너 후보로 그대로 폴백한다(사유 `no_recent_scoring_run`; 명시 RUN_ID 는
+  `scoring_run_not_found`/`scoring_run_market_mismatch`). 규칙(`level-plan-v1`)은 바뀌지 않는다 —
+  매도 보드 종목도 같은 규칙의 목표(매도 상단)와 손절(매도 하단)을 받는다. 계획 행의 `inputs` 에
+  `scoring_run_id`·`scoring_board`·`scoring_rank`·`scoring_score` 가 실리고(회차에서 온 종목만),
+  배치 `params.scoring_run_id` 가 그 회차를 가리킨다. 이 키들은 읽기 API 의 `derived_level_plan`
+  연결의 정본이다.
 - **경계**: 생산자·저장소·API 는 주문·원장·승인·브로커 주문 모듈을 import 하지 않는다(정적 테스트).
   유일한 브로커 import 는 공개 데모 마켓데이터 리더다. 스케줄러 등록 없음 —
-  `deploy/dagu/at-level-plans/` 는 미등록 사본이다.
-- **테스트**: `tests/services/level_plans/`(규칙·생산자·정적 가드·마이그레이션 형태),
-  `tests/routers/test_level_plans.py`, `tests/scripts/test_build_level_plans_cli.py`; DB 왕복은 CI.
+  `deploy/dagu/at-level-plans/` 는 미등록 사본이고, 점수 회차 DAG 사본 세 개
+  (`deploy/dagu/at-candidate-scoring/at-candidate-scoring-{kr,us,crypto}.yaml`)가 보유 캡처 →
+  점수 → `build_level_plans --commit --from-scoring-run latest` 단계를 그대로 옮겨 적는다.
+- **테스트**: `tests/services/level_plans/`(규칙·생산자·점수 후보·정적 가드·마이그레이션 형태),
+  `tests/routers/test_level_plans.py`, `tests/scripts/test_build_level_plans_cli.py`,
+  `tests/scripts/test_dagu_candidate_scoring_dags.py`; DB 왕복은 CI.
 
 ### KRX 종가 결정 입력 (hk 7624)
 
@@ -2126,6 +2156,22 @@ KR 단축코드만(hk 6970): `validator.KR_SHORT_CODE`와 같은 `[0-9A-Z]{6}`�
 암호화폐 매수 후보는 저장 일봉 거래대금과 운영자 워치리스트를 사용한다.
 Binance의 일봉 범위는 USDT USD-M이다. 이 계좌 스냅샷은
 Binance 실보유를 제공하지 않으며 해당 범위는 `snapshot_unavailable`로 표시한다.
+
+**변경 감지 (hk 7911)**: `scripts.candidate_scoring_follower`는 최신 회차의
+보드 또는 운영자 워치리스트 종목에 한해 저장 입력의 수신·기록 시각을 확인한다.
+국내(KRX·NXT)와 미국(프리·정규·애프터)은 거래 시간 중 시장별 최소 5분,
+암호화폐는 최소 15분 간격으로만 다시 계산한다. 각 회차는 기존 빌더로
+현재 컷오프의 시점 기준 전체 스냅샷을 추가한다. 변경 회차의 `trigger`는
+`kind="change"`, `sources`(변경 저장소 목록), `symbols`(고유 종목 수),
+`base_run_id`를 담는다. CLI `build`는 `kind="schedule"`을 저장하며
+기존 회차의 payload에는 `trigger`가 없다. 커밋 뒤
+`scoring:runs:<market>` Redis 스트림에 `run_id`, `market`, `cutoff_at`,
+`trigger_kind`를 발행한다(약 1,000개 보존). 발행 실패는 로그에 남기며
+커밋된 스냅샷은 조회할 수 있다. 스케줄·변경 회차는 빌드와 동일한 PostgreSQL
+스냅샷에서 직전 30분 수신 기록의 종목별 해시를 내부에 저장한다. 다음 감지는
+지난 컷오프 이전에 수신됐지만 커밋이 늦어 당시 보이지 않았던 기록도 이 구간에서
+확인한다. 해시가 없는 이전 회차에는 기존 컷오프 경계를 적용한다. 이전 컷오프보다
+30분 넘게 앞선 수신 시각은 이 재확인 범위 밖이다.
 
 **보드 분리 (hk 7551, 정책 v4)**: 한 회차는 다섯 보드를 저장한다.
 - `buy`: 진입 후보. 주차 종목(`is_parking_instrument`, 459580·357870·SGOV·BIL)은
@@ -2190,6 +2236,17 @@ writer(`review.candidate_scoring_holdings`, broker `binance-usdm`, market
 비어 있음을 증명하지 않으며, publication 시각 규칙은 hk 7786과 같다.
 Dagu 사본은 `deploy/dagu/at-candidate-scoring/
 at-candidate-scoring-binance-usdm.yaml`(미등록)이다.
+
+**점수 회차 → 레벨 플랜 (hk 7906)**: 회차는 레벨 플랜 생산자의 후보 원천이기도 하다.
+`deploy/dagu/at-candidate-scoring/at-candidate-scoring-{kr,us,crypto}.yaml`은 등록된
+OCI 일정(KR 평일 07:52·09:33·11:33·14:33·15:47·19:33 KST, US 평일 07:13·09:43·12:43·15:43 ET,
+crypto 매 2시간 :17)을 그대로 옮긴 미등록 사본으로, 보유 캡처(`account_value_snapshot
+--scoring-market … --commit`) → 점수 `build` → `scripts.build_level_plans --commit
+--from-scoring-run latest` 순서의 체인이다. 생산자는 회차의 매수·매도 보드를 후보로 쓰고
+계획 `inputs`에 `scoring_run_id`·`scoring_board`·`scoring_rank`·`scoring_score`를 남기며,
+읽기 API는 그 키로 `derived_level_plan`을 붙인다(레벨 플랜 절·`derived_level_plan` 항목).
+회차가 없거나 6시간보다 오래되면 생산자는 기존 스크리너 후보로 폴백한다. 점수·계획 규칙과
+주문 경로는 바뀌지 않는다.
 
 일일 계획과 같은 동점 평균 백분위 공식을 적용한다. 미관측 값과 표본이 1개인 요인은
 가중평균에서 제외하고 사유를 저장한다. 확인된 시장 경보는 후보를 순위에서
@@ -2366,6 +2423,15 @@ DB 읽기 오류는 세부 내용 없이 503으로 반환한다.
   플랜 테이블이 없으면 `source_unavailable`이다. NXT 회차는 `kr_nxt`를 읽는다.
   Binance USD-M 회차의 사유는 `plan_product_unsupported`다. hk 7464의
   Binance 계획은 현물이다. 역사적 계획의 `valid_until`을 보존한다.
+- **`derived_level_plan` (hk 7906, 호환 확장)**: 회차 상세와 종목 상세의 **모든 보드 행**에
+  추가 필드가 붙는다. `derived_level_plan`은 `inputs.scoring_run_id`가 이 회차인 계획 중
+  (시장, 종목)마다 관측 시각·플랜 버전 내림차순 최신 하나이고, `scoring_run_id`와
+  `derived_after_cutoff: true`를 함께 싣는다 — 회차 **뒤에** 만든 계획이므로 시점 증거가
+  아니다. 없으면 `null` + `derived_level_plan_reason`(`no_plan_for_run`; 계획 표가 없으면
+  `source_unavailable`, Binance 회차는 `plan_product_unsupported`)이다. 위의 점시점
+  `level_plan`과 그 규칙은 바뀌지 않는다(컷오프 뒤 계획은 계속 `no_plan_proven_at_cutoff`).
+  계약 `contracts/candidate-scoring/v1/openapi.yaml`의 `BoardRow`에 두 필드와
+  `DerivedLevelPlan` 스키마가 더해졌고 예제도 같은 모양이다(v1 기존 필드·의미 불변).
 - 가격·금액·수량·관측 값은 정확한 십진 문자열이다. 점수와 백분위는 십진수로
   정확히 표현할 수 있으면 십진 문자열로, 순환소수는 저장된 정확한 분수 문자열로
   낸다. 준비도는 저장된 수치의 문자열 표현이다. 미상 점수·준비도·대기 뉴스·요인은
@@ -2639,6 +2705,66 @@ Adding a table to the board's PostgreSQL reads requires an explicit table-list
 change in a new additive migration; do not broaden the role to schema-wide or
 future-table grants. Redis access for the board is governed separately by the
 Factortrail direct-read decision.
+### Toss investor flow and sector snapshots (hk 7826)
+
+`research.toss_investor_ranking_snapshots` and `research.toss_investor_ranking_rows`
+store the latest-business-day investor rankings from Toss OpenAPI as immutable
+snapshots. A snapshot is one `(investor, side, ranked_at)` view for market KR;
+`ranked_at` is the provider's `rankedAt`, and a null provider time or failed
+request creates no snapshot. Rows keep rank, the provider symbol, exact KRW
+`amount_krw`, and currency. The endpoint reports positive net traded value,
+not quantity, so the schema has no quantity field. `first_received_at` is our
+receipt time, `source` is `toss_openapi`, and `provisional` marks intraday
+foreign/institution data; the writer records a new snapshot only when that
+investor/side's provider time changes. It does not fill an unavailable result
+with zero rows or zero amounts.
+
+`research.toss_sector_tree_versions`, `research.toss_sectors`, and
+`research.toss_sector_members` preserve daily versions of the Toss sector tree
+and its symbol memberships. The version's SHA-256 identifies normalized tree
+content and is globally unique, so a tree seen before is not stored again.
+Sector IDs and
+symbols remain provider strings (current member collection is KR). A sector may
+have multiple member symbols, and a symbol may occur under multiple sectors.
+
+`research.toss_sector_ranking_snapshots` and `research.toss_sector_ranking_rows`
+store Toss rankings by market (`KR` or `US`), type (`TOP_GAINERS` or
+`MARKET_TRADING_AMOUNT`), and duration (`1d`, `1w`, `1mo`, `3mo`, `6mo`, or
+`1y`). Current collection is the KR `1d` pair of types. The endpoint does not
+return a provider timestamp, so `provider_time` is null with
+`provider_time_reason='not_provided'`; `first_received_at` is the local receipt
+time. The writer compares a normalized content hash with the latest snapshot
+for the same market/type/duration and appends only on change; the hash is not
+unique across history, so a previously seen state can be recorded again after
+the ranking changes away and returns. Ranking amounts, market caps, and change
+rates are exact numeric values; nullable provider amounts remain null, and
+currency is retained from each row. The endpoint shapes and provider timing
+rules follow the [Toss OpenAPI specification](https://openapi.tossinvest.com/openapi-docs/latest/openapi.json).
+
+All seven tables reject UPDATE, DELETE, and TRUNCATE with ALWAYS triggers.
+`at_marketdata_writer` receives INSERT on all seven tables, plus column SELECT
+on `id` only for `toss_investor_ranking_snapshots`,
+`toss_sector_tree_versions`, and `toss_sector_ranking_snapshots` so INSERT
+`RETURNING id` works. On `toss_sector_ranking_snapshots` it also receives
+column SELECT on `market`, `ranking_type`, `duration`, `content_sha256`, and
+`first_received_at` to recover the latest series state after restart. It gets
+It gets no other SELECT columns.
+`at_factortrail_reader` and `at_app` receive SELECT
+only, with the Factortrail grant conditional on both `at_factortrail_reader`
+and `factortrail_board_login` existing. The writer also receives `USAGE` on
+the three identity sequences so inserts can allocate IDs. Sector tree hashes
+remain globally unique. Sector ranking content hashes are not globally unique:
+the writer serializes each
+`(market, ranking_type, duration)` series within a transaction (advisory lock
+or equivalent), compares against that
+series' latest snapshot, and appends only when content changes. Thus A→B→A
+records the return to A. Downgrade
+locks the tables and refuses if any contains rows. These tables are storage only: the
+design-session decision `decision/2026-12-01/live-board-flows-sectors-transport`
+assigns scheduled collection to Fillwire, sets investor polling to 60 seconds
+in the 08:00–20:00 KST sessions and sector-tree polling to daily, and leaves
+factor scores unchanged until a same-symbol/same-time comparison justifies a
+new factor.
 
 ### 후보 이벤트 방향 입력 `event_direction` (hk 7859)
 

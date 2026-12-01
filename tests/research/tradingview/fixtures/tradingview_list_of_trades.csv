@@ -1,0 +1,5 @@
+Trade #,Type,Date and time,Signal,Price KRW,Contracts,Profit KRW,Profit %,Cum. Profit KRW,Cum. Profit %,Run-up KRW,Run-up %,Drawdown KRW,Drawdown %,Position size (qty),Position value KRW
+1,Exit long,2026-04-22 06:30,,108,,241935,6.45,241935,6.45,0,0,0,0,16129,1741932
+1,Entry long,2026-02-12 06:30,Long,93,16129,,,,,,,,,16129,1500003
+2,Exit long,2026-06-07 06:30,,108,,241935,6.45,483870,12.9,0,0,0,0,16129,1741932
+2,Entry long,2026-05-24 06:30,Long,93,16129,,,,,,,,,16129,1500003

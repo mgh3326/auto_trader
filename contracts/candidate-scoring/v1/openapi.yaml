@@ -362,6 +362,22 @@ components:
           description: 'hk 7900. Every provisional factor of the run''s policy on
             this row: used at the provisional weight, or unused with exactly one
             reason. Null for a row stored before the field existed.'
+        derived_level_plan:
+          anyOf:
+          - $ref: '#/components/schemas/DerivedLevelPlan'
+          - type: 'null'
+          description: 'Newest plan a level-plan build made from this run (hk 7906).
+            Null when no build has used the run yet; it is derived evidence, not
+            point-in-time evidence.'
+        derived_level_plan_reason:
+          anyOf:
+          - type: string
+            enum:
+            - no_plan_for_run
+            - plan_product_unsupported
+            - source_unavailable
+          - type: 'null'
+          description: 'Why no derived plan is attached. Null when one is.'
       additionalProperties: false
       type: object
       required:
@@ -531,6 +547,30 @@ components:
       - event_at
       - first_observed_at
       title: Observation
+    RunTrigger:
+      description: What caused the snapshot to be stored. Omitted on older runs.
+      oneOf:
+      - type: object
+        additionalProperties: false
+        required: [kind]
+        properties:
+          kind:
+            const: schedule
+      - type: object
+        additionalProperties: false
+        required: [kind, sources, symbols, base_run_id]
+        properties:
+          kind:
+            const: change
+          sources:
+            type: array
+            items:
+              type: string
+          symbols:
+            type: integer
+          base_run_id:
+            type: string
+            format: uuid
     RunDetail:
       properties:
         price_basis_at:
@@ -570,6 +610,8 @@ components:
         policy_version:
           type: string
           title: Policy Version
+        trigger:
+          $ref: '#/components/schemas/RunTrigger'
         boards:
           $ref: '#/components/schemas/Boards'
         board_states:
@@ -646,6 +688,8 @@ components:
         policy_version:
           type: string
           title: Policy Version
+        trigger:
+          $ref: '#/components/schemas/RunTrigger'
         board_counts:
           $ref: '#/components/schemas/BoardCounts'
       additionalProperties: false
@@ -797,6 +841,152 @@ components:
       - rules_version
       - observed_at
       title: StoredLevelPlan
+    DerivedLevelPlan:
+      properties:
+        symbol:
+          type: string
+          title: Symbol
+        plan_version:
+          type: integer
+          title: Plan Version
+        state:
+          type: string
+          enum:
+          - active
+          - watch
+          title: State
+        reason_code:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Reason Code
+        rationale_codes:
+          items:
+            type: string
+          type: array
+          title: Rationale Codes
+        quote_currency:
+          type: string
+          title: Quote Currency
+        buy_limit_price:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Buy Limit Price
+        buy_max_price:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Buy Max Price
+        quantity:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Quantity
+        notional:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Notional
+        sell_target_price:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Sell Target Price
+        stop_price:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Stop Price
+        invalidation_price:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Invalidation Price
+        valid_until:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Valid Until
+        budget:
+          type: string
+          title: Budget
+        budget_source:
+          type: string
+          enum:
+          - default
+          - watchlist
+          title: Budget Source
+        data_cutoff:
+          type: string
+          title: Data Cutoff
+        last_bar_at:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Last Bar At
+        mock_only:
+          type: boolean
+          title: Mock Only
+        atr:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Atr
+        support_price:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Support Price
+        resistance_price:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Resistance Price
+        reason_detail:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Reason Detail
+        input_sha256:
+          type: string
+          title: Input Sha256
+        market:
+          type: string
+          title: Market
+        rules_version:
+          type: string
+          title: Rules Version
+        observed_at:
+          type: string
+          format: date-time
+          title: Observed At
+        scoring_run_id:
+          type: string
+          title: Scoring Run Id
+        derived_after_cutoff:
+          type: boolean
+          const: true
+          title: Derived After Cutoff
+      additionalProperties: false
+      type: object
+      required:
+      - symbol
+      - plan_version
+      - state
+      - rationale_codes
+      - quote_currency
+      - budget
+      - budget_source
+      - data_cutoff
+      - mock_only
+      - input_sha256
+      - market
+      - rules_version
+      - observed_at
+      - scoring_run_id
+      - derived_after_cutoff
+      title: DerivedLevelPlan
     SymbolDetail:
       properties:
         name:
@@ -841,6 +1031,8 @@ components:
         policy_version:
           type: string
           title: Policy Version
+        trigger:
+          $ref: '#/components/schemas/RunTrigger'
         boards:
           $ref: '#/components/schemas/Boards'
         board_states:

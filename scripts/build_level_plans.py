@@ -4,8 +4,10 @@
 ``python -m scripts.build_level_plans --dry-run`` reads the database (and, for
 the ``binance`` market, public Binance daily klines) and prints the plans it
 would store. ``--commit`` runs the same build and stores one append-only batch
-per market. It never sends an order, never touches a ledger, and registers no
-schedule.
+per market. ``--from-scoring-run`` names a stored candidate-scoring run
+(``latest`` by default) and takes the candidates from its boards; when no
+recent run exists the screener candidates are used unchanged. It never sends an
+order, never touches a ledger, and registers no schedule.
 
 Exit 0 = every requested market built, 1 = at least one market failed,
 2 = refused (bad arguments).
@@ -20,8 +22,9 @@ import logging
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from typing import Any
+from uuid import UUID
 
-from app.services.level_plans import producer, readers, store
+from app.services.level_plans import producer, readers, scoring, store
 from app.services.level_plans.vocabulary import MARKETS
 
 logger = logging.getLogger(__name__)
@@ -46,6 +49,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--symbols",
         default="",
         help="Comma-separated symbols to include first (also the Binance universe).",
+    )
+    parser.add_argument(
+        "--from-scoring-run",
+        nargs="?",
+        const="latest",
+        default=None,
+        metavar="latest|RUN_ID",
+        help="Take candidates from a candidate-scoring run (value defaults to "
+        "latest: the newest run of the mapped market within 6 hours). Without "
+        "a recent run the screener candidates are used unchanged.",
     )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="Build and print only.")
@@ -110,12 +123,42 @@ async def run(
     limit = args.top_n if args.top_n is not None else top_n
     if not 1 <= limit <= 200:
         return 2, {"status": "refused", "reason": "invalid_top_n"}
+    selection = getattr(args, "from_scoring_run", None)
+    if selection is not None and selection != "latest":
+        try:
+            UUID(selection)
+        except ValueError:
+            return 2, {"status": "refused", "reason": "invalid_scoring_run_id"}
     configured = tuple(part.strip() for part in args.symbols.split(",") if part.strip())
     observed = (now or datetime.now(UTC)).astimezone(UTC)
 
     batches: list[producer.MarketPlans] = []
     failures: dict[str, str] = {}
+    runs: dict[str, str] = {}
+    skipped: dict[str, str] = {}
+    fallbacks: dict[str, str] = {}
     for market in markets:
+        run: scoring.ScoringRun | None = None
+        if selection is not None:
+            try:
+                async with session_factory() as db:
+                    resolution = await scoring.resolve(db, market, selection, observed)
+            except Exception as exc:  # noqa: BLE001 - one market, never hidden
+                logger.warning(
+                    "level plans scoring lookup %s failed: %s",
+                    market,
+                    type(exc).__name__,
+                )
+                failures[market] = type(exc).__name__
+                continue
+            if resolution.status == "skipped":
+                skipped[market] = resolution.reason or ""
+                continue
+            if resolution.status == "fallback":
+                fallbacks[market] = resolution.reason or ""
+            else:
+                run = resolution.run
+                runs[market] = run.run_id if run is not None else ""
         try:
             async with session_factory() as db:
                 batches.append(
@@ -125,6 +168,7 @@ async def run(
                         top_n=limit,
                         now=observed,
                         configured_symbols=configured,
+                        scoring_run=run,
                     )
                 )
         except readers.CalendarUnavailable as exc:
@@ -142,6 +186,13 @@ async def run(
         "markets": {batch.market: _plan_payload(batch) for batch in batches},
         "failures": failures,
     }
+    if selection is not None:
+        report["from_scoring_run"] = {
+            "selection": selection,
+            "runs": runs,
+            "skipped": skipped,
+            "fallback": fallbacks,
+        }
 
     if args.commit:
         stored: dict[str, int] = {}
