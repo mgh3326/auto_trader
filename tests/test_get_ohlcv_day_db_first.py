@@ -753,6 +753,37 @@ async def test_cache_first_kr_after_cutoff_serves_previous_settled_session():
 
 
 @pytest.mark.asyncio
+async def test_cache_first_kr_require_latest_closed_keeps_the_strict_price_rule():
+    """hk 7647 review: the `get_holdings` price lookup must not accept the
+    previous settled session as the current price.
+
+    A D-1 close is a stale price after the 15:30 KST close, so a
+    ``require_latest_closed`` call returns ``None`` and the caller falls
+    through to a live quote instead of valuing the position at yesterday's
+    close with no as-of marker. The candle-frame call keeps the settled rule.
+    """
+    latest, prev = _krx_latest_and_prev_session()
+    after_cutoff = _kst_at(latest, 16, 0)
+    newest = dt.datetime.combine(prev, dt.time(6, 31), tzinfo=UTC)
+    rows = [
+        _make_row("005930", "KRX", newest - timedelta(days=i), 70000.0 + i)
+        for i in range(2)
+    ]
+
+    with patch(
+        "app.services.daily_candles.repository.DailyCandlesRepository.fetch_recent",
+        new=AsyncMock(return_value=list(reversed(rows))),
+    ):
+        settled = await cache_first_kr("005930", count=2, now=after_cutoff)
+        strict = await cache_first_kr(
+            "005930", count=2, now=after_cutoff, require_latest_closed=True
+        )
+
+    assert settled is not None
+    assert strict is None
+
+
+@pytest.mark.asyncio
 async def test_cache_first_kr_after_cutoff_two_sessions_behind_returns_none():
     """After 15:35 KST, a DB two settled sessions behind is stale → None."""
     latest, prev = _krx_latest_and_prev_session()

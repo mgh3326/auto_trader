@@ -779,7 +779,7 @@ async def _prefetch_kr_candle_frames(kr_symbols: list[str]) -> None:
             for sym in symbols:
                 rows = batched.get(sym, batched.get(sym.upper(), []))
                 if len(rows) >= 2 and _kr_read_service.cache_is_fresh_equity(
-                    rows, "XKRX", now=None
+                    rows, "XKRX", now=None, require_latest_closed=True
                 ):
                     frames[sym] = _kr_read_service.rows_to_frame(rows)
                 else:
@@ -904,7 +904,11 @@ async def _fetch_price_map_for_positions(
     ]:
         if instrument_type == "equity_kr":
             try:
-                cached = await cache_first_kr(symbol, 2)
+                # hk 7647 review: the newest close here is a *price*, not a
+                # candle frame. Keep the latest-closed-session rule so an
+                # evening call falls through to a live quote instead of
+                # valuing the position at yesterday's close with no as-of.
+                cached = await cache_first_kr(symbol, 2, require_latest_closed=True)
                 if (
                     cached is not None
                     and not cached.empty

@@ -236,20 +236,34 @@ def cache_is_fresh_equity(
     rows: list[DailyCandleRow],
     exchange: str,
     now: datetime.datetime | None = None,
+    *,
+    require_latest_closed: bool = False,
 ) -> bool:
-    """Cache is fresh if the newest row covers the latest *settled* session.
+    """Cache is fresh if the newest row covers the expected session.
 
-    For KR (``XKRX``) that is the previous session until the next day's sync
-    writes today's settled bar: hk 7647 writers never store a same-day KR bar,
-    so a store holding yesterday's close would otherwise miss on every call
-    from the 15:30 KST close until the next sync and issue a live KIS fetch
-    that can never be cached. US (``XNYS``) bars settle on their own session
-    day, so its rule is unchanged. ``now`` is injectable for tests; defaults to
-    the real clock.
+    Candle-frame consumers (``get_ohlcv``, indicator and batch reads) accept
+    the latest *settled* session: hk 7647 writers never store a same-day KR
+    bar, so for ``XKRX`` a store holding the previous session's close is as
+    fresh as it can be from the 15:30 KST close until the next day's sync
+    (``latest_settled_session``). Otherwise the store would miss on every
+    call and issue a live KIS fetch that can never be cached.
+
+    ``require_latest_closed=True`` keeps the strict latest-closed-session rule
+    for callers that use the close as a *price* (``get_holdings`` values KR
+    positions at ``cached["close"].iloc[-1]`` with no as-of marker): those
+    must mismatch and fall through to a live quote rather than silently value
+    the position at yesterday's close for the rest of the session.
+
+    US (``XNYS``) bars settle on their own session day, so both rules agree
+    there. ``now`` is injectable for tests; defaults to the real clock.
     """
     if not rows:
         return False
-    latest_session = latest_settled_session(exchange, now=now)
+    latest_session = (
+        latest_exchange_session(exchange, now=now)
+        if require_latest_closed
+        else latest_settled_session(exchange, now=now)
+    )
     if latest_session is None:
         return False
     latest_row = max(r.time_utc for r in rows)
@@ -300,6 +314,7 @@ async def cache_first_kr(
     end: datetime.datetime | None = None,
     *,
     now: datetime.datetime | None = None,
+    require_latest_closed: bool = False,
 ) -> pd.DataFrame | None:
     """DB-first read for KR daily candles. Returns ``None`` on miss/stale/error.
 
@@ -315,6 +330,12 @@ async def cache_first_kr(
 
     Fail-open: any DB/calendar exception is logged and swallowed, returning
     ``None`` so the caller's live path serves.
+
+    The freshness gate accepts the latest *settled* session (hk 7647) because
+    no writer stores a same-day KR bar — pass ``require_latest_closed=True``
+    when the caller uses the newest close as a **price** (``get_holdings``),
+    so it falls through to a live quote instead of valuing a position at
+    yesterday's close.
 
     ``end`` is currently a forward-compatibility placeholder: when non-None
     (historical query), the cache is bypassed and ``None`` is returned, so
@@ -348,7 +369,12 @@ async def cache_first_kr(
             cached = await repo.fetch_recent(
                 market=MarketKey.KR, symbol=symbol, partition=partition, count=count
             )
-            if len(cached) >= count and cache_is_fresh_equity(cached, "XKRX", now=now):
+            if len(cached) >= count and cache_is_fresh_equity(
+                cached,
+                "XKRX",
+                now=now,
+                require_latest_closed=require_latest_closed,
+            ):
                 logger.debug(
                     "daily_candles cache hit market=kr symbol=%s rows=%d",
                     symbol,

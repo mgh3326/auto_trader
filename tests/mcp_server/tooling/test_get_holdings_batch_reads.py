@@ -235,7 +235,9 @@ async def test_statements_constant_with_declared_p_and_crypto(
     from app.services.daily_candles import read_service as _rs
 
     monkeypatch.setattr(_rs, "kr_daily_bar_may_be_forming", lambda now=None: False)
-    monkeypatch.setattr(_rs, "cache_is_fresh_equity", lambda rows, cal, now=None: True)
+    monkeypatch.setattr(
+        _rs, "cache_is_fresh_equity", lambda rows, cal, now=None, **_: True
+    )
 
     async def _fake_quote(symbol: str) -> dict[str, Any]:
         return {"price": 51000.0}
@@ -289,7 +291,9 @@ async def test_batched_equals_per_symbol_with_cache_hits(
     from app.services.daily_candles import read_service as _rs
 
     monkeypatch.setattr(_rs, "kr_daily_bar_may_be_forming", lambda now=None: False)
-    monkeypatch.setattr(_rs, "cache_is_fresh_equity", lambda rows, cal, now=None: True)
+    monkeypatch.setattr(
+        _rs, "cache_is_fresh_equity", lambda rows, cal, now=None, **_: True
+    )
 
     async def _fake_quote(symbol: str) -> dict[str, Any]:
         return {"price": 51000.0}
