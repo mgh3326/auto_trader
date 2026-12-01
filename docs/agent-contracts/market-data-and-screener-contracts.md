@@ -52,6 +52,7 @@
 - US 장전 전향 기록 — 가격·가격+이벤트·대조군 신호 (hk 7360)
 - 레벨 플랜 — fillwire 대기 주문 (hk 7464)
 - KR 세션 재생 — 정규장 종가·15:40 창·NXT 애프터와 호가 기준 체결 판정 (hk 7589, NXT 호가 테이프 hk 7639)
+- 후보 이벤트 방향 입력 `event_direction` (hk 7859)
 
 ## 기준 원문 계약
 
@@ -127,6 +128,7 @@ KR Naver 업종과 US Yahoo Finance Industry/Sector를 `symbol_sectors` 테이�
 - **마스터 모델**: `app/models/symbol_sectors.SymbolSector` (`source_key`가 식별자)
 - **Lazy Fill**: 스크리너 조회 시(enrichment) 섹터가 없는 종목은 실시간 fetch 후 DB에 저장합니다.
 - **서비스**: `app/services/symbol_sectors_service.py` (쓰기 전용), `app/services/us_sector_korean_map.py` (US 한글 매핑)
+- **KR 전체 채우기 (hk 7846)**: `scripts/sync_kr_symbol_sectors.py`는 Naver 모바일 `GET /api/stocks/industry`와 산업별 구성원 API를 읽는 기본 드라이런 CLI다. HTTPS 호스트는 `m.stock.naver.com`만 허용하고 redirect를 따르지 않으며 JSON 응답만 받고 요청 간격은 최소 0.5초다. 산업 목록은 제공자가 선언한 `totalCount`에 도달할 때까지 읽고(끝난 뒤의 목록 페이지는 HTTP 404), 산업별 구성원은 빈 페이지까지 읽어 선언 건수와 대조한다. 요청·형식·페이지 누락·중복 종목이 있으면 전체 실행을 실패시키며 부분 맵은 쓰지 않는다. `--commit`은 완전한 맵을 받은 뒤 `kr_symbol_universe`의 활성 KOSPI/KOSDAQ `STOCK`과 대조하고, 쓰기는 `symbol_sectors_service`만 경유한다. `source="naver_upjong"`, `source_key=str(industry.no)`, `name_kr=industry.name`으로 lazy-fill 행을 재사용하며 업종 개명은 이름 열에 반영한다. 맵에 없는 기존 할당은 지우지 않는다. dry-run은 DB 세션을 열지 않으므로 산업·구성원 수만 계산 가능하며, 활성 우주 coverage와 변경 수는 commit 시 계산한다. `deploy/dagu/at-kr-symbol-sectors/`는 평일 07:20 KST 실행용 미등록 복사본이다.
 - **적용 로더**: `investor_flow`, `consecutive_gainers`, `double_buy`, `fundamentals` 등 주요 스크리너 로더에 JOIN 배선 완료.
 - **표시 규칙**: `SymbolSector.name_kr` ?? `SymbolSector.name_en` ?? "-" (US는 한글 매핑 우선).
 
@@ -2607,3 +2609,60 @@ Adding a table to the board's PostgreSQL reads requires an explicit table-list
 change in a new additive migration; do not broaden the role to schema-wide or
 future-table grants. Redis access for the board is governed separately by the
 Factortrail direct-read decision.
+
+### 후보 이벤트 방향 입력 `event_direction` (hk 7859)
+
+운영자 지시(2026-12-01, `decision/2026-12-01/at-provisional-inputs-for-trading`): Toss AI 신호는
+m1 aside 세션만 Toss 에 로그인하는 holdings/favorites 대상이라 다른 호스트가 넓힐 수 없으므로,
+같은 종류의 "왜 움직였나 + 방향" 입력을 우리 소스로 최대한 채워 지금은 임시 입력으로 쓴다.
+정본은 `app/services/candidate_scoring/event_direction.py` 이며 읽기 전용 SELECT 만 한다.
+쓰기·스케줄러·주문 경로는 없다.
+
+```python
+event_direction(db, symbols, market, cutoff) -> dict[str, EventDirection]
+# EventDirection(direction: 1 | -1 | 0 | None, source, event_ref, observed_at, received_at)
+```
+
+방향 어휘는 `1`(상승), `-1`(하락), `0`(명시적 중립 — 제공자가 변화 없음/유지만 기록),
+`None`(missing — 컷오프에 쓸 수 있는 기록 없음)이다. 🔴 missing 을 0 으로 바꾸지 않는다.
+요청한 심볼마다 항목이 하나 있고, 답이 없으면 `MISSING` 이다. `upbit`·`binance` 는 소스가 없어
+전부 missing 이다(DB 접근 없음). 헤드라인 키워드로 방향을 추론하지 않는다(하드룰 1 — LLM 판정은
+out-of-process 전용).
+
+**우선순위(첫 일치가 이김)와 창**
+
+|#|source|대상|규칙|
+|---|---|---|---|
+|1|`toss_ai`|kr|hk 7857 저장소의 `signalDirection`(닫힌 매핑 `BUY/STRONG_BUY/UP/POSITIVE`=+1, `SELL/STRONG_SELL/DOWN/NEGATIVE`=-1, `NEUTRAL/HOLD/NONE/FLAT`=0, 그 밖=무시). `baseDate` = 컷오프의 KST 세션 날짜|
+|2|`benzinga:analyst_rating`|us|`category='analyst_rating'`, `source='benzinga'` 행의 action/target. 하향 조정(`Downgrades`)·목표가 인하 또는 `pt_current < pt_prior` 면 -1(혼재 행은 하락이 이긴다), 상향 조정·목표가 인상이면 +1, 방향 근거 없이 평점/목표가만 있으면 0. 컷오프 세션을 포함한 최근 3세션(2026-11-30 US 컷오프면 11-30·11-27·11-25 이고 11-24 는 창 밖)|
+|2|`naver_research:goal_price`|kr|`research_reports`(source `naver_research`)의 `symbol_candidates[].goal_price` 를 같은 broker(`broker_code`→`analyst`)의 직전 보고서 목표가와 비교: 인상 +1·인하 -1·동일 0. 직전 보고서가 없으면 missing(중립 아님). 현재 보고서는 컷오프 세션을 포함한 최근 3세션이고 직전 보고서는 창 밖일 수 있다(목표가 비교용)|
+|3|`benzinga:earnings`·`finnhub:earnings`|us|`status='released'` 실적 행의 `eps`(없으면 `revenue`) `actual` vs `forecast`: 초과 +1·미달 -1·동일 0. 공시 후 2세션 이내|
+
+**시점 규칙(non_price.py 와 같다)**: 제공자 시각과 우리 최초 수신(`first_received_at`)이 **둘 다**
+컷오프보다 엄격히 앞서야 하고, 행과 값 행이 컷오프 이전에 쓰였고(`created_at < cutoff`,
+`updated_at < cutoff`) 컷오프 이후 개정(`revised_at`)이 없어야 한다. 제공자 시각은
+`published_at` → Benzinga 행의 원문 `time`(hk 7300 매핑, America/New_York) → `provider_created_at`
+→ 수신 시각 순으로 정하고, 날짜만 있는 시장 이벤트(Naver 보고서, 실적 일정)는 그 로컬 날짜의
+자정을 하한으로 쓴다. 증명할 수 없는 값은 쓰지 않는다. 세션 창은 `market_events.session_calendar`
+의 XKRX/XNYS 세션으로 세며, 달력이 날짜를 분류하지 못하면 fail-closed 로 창 밖이다.
+
+**event_ref**: `market_events` 행은 `MarketEvent.event_ref` 와 같은 `evt-<sha256(uuid)[:20]>`,
+Naver 보고서는 `rr-<sha256(dedup_key)[:20]>`, Toss 신호는 `toss-ai:<baseDate>:<symbol>` 이다.
+`source` 는 위 표의 닫힌 라벨이고 `observed_at` 은 제공자 시각, `received_at` 은 우리 최초 수신
+시각이다.
+
+🔴 **Toss 저장소는 잠정 의존이다**: hk 7857 이 아직 머지되지 않았으므로 이 모듈은
+`TOSS_AI_SIGNALS_TABLE`(`public.toss_ai_signals`, 열 `symbol`·`base_date`·`signal_direction`·
+`observed_at`·`first_received_at`)이 `to_regclass` 로 없으면 조용히 건너뛴다. 프로브와 질의는
+호출자 트랜잭션 안의 **savepoint**(`db.begin_nested()`)에서 돌고, 예외는 그 밖에서 잡는다 —
+그래야 실패한 시도가 호출자 트랜잭션을 abort 시키지 않는다. 저장소 모양이 아직 맞지 않아 나는
+`ProgrammingError` 중 **sqlstate `42P01`(정의되지 않은 테이블)·`42703`(정의되지 않은 열)·
+`42501`(SELECT 권한 없음)** 만 missing 으로 처리하고, 그 밖의 `ProgrammingError` 는 숨기지 않고
+그대로 올린다. hk 7857 의 정의가 확정되면 이 상수·질의를 그 저장소에 맞춘다.
+
+**배선은 아직 없다**: 정책 v5 의 `toss_ai_direction` 슬롯을 `event_direction` 으로 바꾸는 배선은
+hk 7856 머지 뒤 별도 변경이다. 그때까지 이 모듈은 테스트와 계약만 노출하며 점수 회차·후보 순위·
+주문·승인 경로는 이 값을 읽지 않는다.
+
+**테스트**: `tests/services/candidate_scoring/test_event_direction.py`(소스별·우선순위·세션 창·
+수신 지연 제외·missing vs neutral·KR/US·Toss 부재/모양 불일치), `..._db.py`(CI DB 왕복).
