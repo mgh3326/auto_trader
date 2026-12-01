@@ -3,7 +3,8 @@
 Stores ingested market-wide events (US earnings via Finnhub, KR DART disclosures,
 crypto exchange notices, etc.) plus per-day ingestion state for retryable partitions.
 
-All writes must go through MarketEventsRepository. No direct SQL writes.
+Python writes go through MarketEventsRepository. Fillwire may insert DART
+disclosures into market_events under docs/contracts/market-data-writer.md.
 """
 
 from __future__ import annotations

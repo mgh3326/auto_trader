@@ -481,6 +481,200 @@
       }
     ]
   },
+  "public.market_events": {
+    "columns": {
+      "backfilled": {
+        "nullable": true,
+        "type": "boolean"
+      },
+      "category": {
+        "nullable": false,
+        "type": "text"
+      },
+      "company_name": {
+        "nullable": true,
+        "type": "text"
+      },
+      "country": {
+        "nullable": true,
+        "type": "text"
+      },
+      "created_at": {
+        "nullable": false,
+        "type": "timestamp with time zone"
+      },
+      "currency": {
+        "nullable": true,
+        "type": "text"
+      },
+      "effective_at": {
+        "nullable": true,
+        "type": "timestamp with time zone"
+      },
+      "event_date": {
+        "nullable": false,
+        "type": "date"
+      },
+      "event_uuid": {
+        "nullable": false,
+        "type": "uuid"
+      },
+      "fetched_at": {
+        "nullable": true,
+        "type": "timestamp with time zone"
+      },
+      "first_received_at": {
+        "nullable": true,
+        "type": "timestamp with time zone"
+      },
+      "fiscal_quarter": {
+        "nullable": true,
+        "type": "integer"
+      },
+      "fiscal_year": {
+        "nullable": true,
+        "type": "integer"
+      },
+      "group_key": {
+        "nullable": true,
+        "type": "text"
+      },
+      "id": {
+        "nullable": false,
+        "type": "bigint"
+      },
+      "importance": {
+        "nullable": true,
+        "type": "integer"
+      },
+      "instrument_type": {
+        "nullable": true,
+        "type": "text"
+      },
+      "market": {
+        "nullable": false,
+        "type": "text"
+      },
+      "provider_created_at": {
+        "nullable": true,
+        "type": "timestamp with time zone"
+      },
+      "provider_created_raw": {
+        "nullable": true,
+        "type": "text"
+      },
+      "provider_updated_at": {
+        "nullable": true,
+        "type": "timestamp with time zone"
+      },
+      "provider_updated_raw": {
+        "nullable": true,
+        "type": "text"
+      },
+      "published_at": {
+        "nullable": true,
+        "type": "timestamp with time zone"
+      },
+      "published_date": {
+        "nullable": true,
+        "type": "date"
+      },
+      "published_offset": {
+        "nullable": true,
+        "type": "text"
+      },
+      "published_precision": {
+        "nullable": true,
+        "type": "text"
+      },
+      "raw_payload_json": {
+        "nullable": true,
+        "type": "jsonb"
+      },
+      "redistributable": {
+        "nullable": true,
+        "type": "boolean"
+      },
+      "release_time_local": {
+        "nullable": true,
+        "type": "timestamp without time zone"
+      },
+      "release_time_utc": {
+        "nullable": true,
+        "type": "timestamp with time zone"
+      },
+      "relevance": {
+        "nullable": true,
+        "type": "text"
+      },
+      "relevance_basis": {
+        "nullable": true,
+        "type": "text"
+      },
+      "relevance_state": {
+        "nullable": true,
+        "type": "text"
+      },
+      "revised_at": {
+        "nullable": true,
+        "type": "timestamp with time zone"
+      },
+      "source": {
+        "nullable": false,
+        "type": "text"
+      },
+      "source_event_id": {
+        "nullable": true,
+        "type": "text"
+      },
+      "source_timezone": {
+        "nullable": true,
+        "type": "text"
+      },
+      "source_url": {
+        "nullable": true,
+        "type": "text"
+      },
+      "status": {
+        "nullable": false,
+        "type": "text"
+      },
+      "symbol": {
+        "nullable": true,
+        "type": "text"
+      },
+      "symbols": {
+        "nullable": true,
+        "type": "text[]"
+      },
+      "time_hint": {
+        "nullable": true,
+        "type": "text"
+      },
+      "title": {
+        "nullable": true,
+        "type": "text"
+      },
+      "updated_at": {
+        "nullable": false,
+        "type": "timestamp with time zone"
+      }
+    },
+    "keys": [
+      {
+        "columns": [
+          "id"
+        ],
+        "kind": "primary_key"
+      },
+      {
+        "columns": [
+          "event_uuid"
+        ],
+        "kind": "unique"
+      }
+    ]
+  },
   "public.us_candles_1d": {
     "columns": {
       "adj_close": {

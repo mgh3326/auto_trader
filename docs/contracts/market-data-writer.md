@@ -30,7 +30,11 @@ revisions and `research.kr_auction_observations`. It has schema USAGE and SELECT
 the KR, US and Upbit symbol universes, and `public.operator_watchlist_current`.
 The watchlist history and strategy registry stay outside the role.
 The role has SELECT and INSERT on `public.crypto_instruments` and USAGE on its
-ID sequence for the seed path below.
+ID sequence for the seed path below. The hk 7715 revision grants SELECT and
+INSERT on `public.market_events` and USAGE on its ID sequence. If the role is
+absent, replay the hk 7715 grant block after provisioning it, as described above.
+The block fails if the group already has effective UPDATE or DELETE on
+`public.market_events`.
 Daily revision ID sequences stay outside the role. Continuous aggregates,
 including the existing hourly charts, are database-derived. Order, approval,
 account, journal and execution-ledger objects are outside the role. Provision
@@ -184,3 +188,51 @@ address base updates and revision inserts together.
 The writer has SELECT and INSERT on `research.kr_auction_observations`.
 Use the [hk 7543 collection contract](../agent-contracts/market-data-and-screener-contracts.md#kis-실시간-예상체결-관측-hk-7543)
 for the per-record conflict key, KIS source fields, and receipt semantics.
+
+
+## KR DART intraday
+
+Fillwire inserts KR DART disclosure rows into `public.market_events` for every
+category returned by `classify_dart_category(report_nm)`. Set `source = 'dart'`,
+`market = 'kr'` and `source_event_id = rcept_no`. Use the receipt number as the
+provider identity across categories and keep classification aligned with Python.
+For each receipt, use a single READ COMMITTED transaction and acquire the
+same lock as Python's `MarketEventsRepository._align_dart_identity` before
+looking for the row:
+
+1. Hash the UTF-8 bytes of `dart-identity`, one NUL byte and `rcept_no` with
+   BLAKE2b configured for an 8-byte digest. Interpret the digest as a signed
+   big-endian 64-bit integer. For `20261130000001` the key is
+   `6982904960455201963`.
+2. In its own SQL statement, acquire `pg_advisory_xact_lock(key)`. In a
+   subsequent statement, check for a row with `source = 'dart'` and
+   `source_event_id = rcept_no` across all categories and markets. If any row
+   exists, skip insertion. The separate statement sees commits made while
+   waiting for the lock.
+3. If absent, insert with the conflict clause below and commit. Keep the lock
+   through transaction end so concurrent Python and Fillwire attempts
+   serialize on the receipt even when classification changes.
+
+```sql
+ON CONFLICT (source, category, market, source_event_id)
+WHERE source_event_id IS NOT NULL
+DO NOTHING
+```
+
+Match [`normalize_dart_disclosure_row`](../../app/services/market_events/normalizers.py)
+for the event row. Use the valid KRX `stock_code` for `symbol` and follow the
+normalizer's missing-symbol rules. Build `group_key` with `dart_group_key` and
+`source_url` as `https://dart.fss.or.kr/dsaf001/main.do?rcpNo=<rcept_no>`. Redact
+sensitive keys from `raw_payload_json` before insert.
+
+Use the [hk 7434 receipt-time rules](../agent-contracts/market-data-and-screener-contracts.md)
+for publication fields. Store a proven receipt minute from
+`dsac001/search.ax` in `raw_payload_json.rcept_dt` as `YYYY-MM-DD HH:MM:00`
+(KST) and leave all `published_*` columns NULL. When only the receipt date is
+known, use `published_precision = 'date'`, set `published_date` to the receipt
+date, and leave `published_at` and `published_offset` NULL. Stamp
+`first_received_at` from the writer clock after receiving the list response.
+Use the lock, lookup and INSERT sequence above on each retry. The writer role
+has no UPDATE or DELETE grant on this table. The 07:00 and 18:30 KST Python
+collector continues to enrich rows through `MarketEventsRepository` and
+preserves the stored `first_received_at` on conflict.

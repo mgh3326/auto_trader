@@ -140,13 +140,13 @@ KR Naver 업종과 US Yahoo Finance Industry/Sector를 `symbol_sectors` 테이�
 - **CLI**: `scripts/ingest_market_events.py` — `--source finnhub|dart --category earnings|disclosure --market us|kr --from-date --to-date [--dry-run]`
 - **런북**: `docs/runbooks/market-events-ingestion.md`
 
-**안전 경계**: read-mostly 마켓 데이터, 브로커/주문/감시 mutation 없음. `raw_payload_json` 은 저장 전 `_redact_sensitive_keys` 적용. 모든 DB 쓰기는 `MarketEventsRepository` 경유. Prefect 배포는 후속 작업.
+**안전 경계**: read-mostly 마켓 데이터, 브로커/주문/감시 mutation 없음. `raw_payload_json` 은 저장 전 `_redact_sensitive_keys` 적용. Python의 DB 쓰기는 `MarketEventsRepository` 경유. Fillwire의 DART 장중 INSERT는 [hk 7715 writer 계약](../contracts/market-data-writer.md#kr-dart-intraday)을 따른다. Prefect 배포는 후속 작업.
 
 **DART 일일 목록 — 공식 OpenDART list.json과 접수번호 식별 (hk 6408)**
 
 - 시장 전체 일일 목록은 공식 `https://opendart.fss.or.kr/api/list.json`(공시검색)을 `bgn_de=end_de=<접수일>`, `page_count=100`으로 페이지를 넘기며 읽는다(`app/services/market_events/dart_helpers.py::fetch_dart_filings_for_date`). 스크래핑(`OpenDartReader.list_date_ex`)은 쓰지 않는다. 각 요청은 `dart_capital._request`의 닫힌 오류 처리 한 곳을 지난다. 한 접수일이 50쪽(`DART_LIST_MAX_PAGES`, 5,000건)을 넘으면 목록을 불완전으로 보고 실패한다. 같은 접수번호는 한 번만 남긴다(페이지 사이 이동 대비).
 - 🔴 **[결론 — 확인됨]** 공식 `list.json`의 `rcept_dt`는 `YYYYMMDD`뿐이고 접수 시각 필드가 없다(공식 필드표, 2026-11-27 확인: https://opendart.fss.or.kr/guide/detail.do?apiGrpCd=DS001&apiId=2019001). 행의 출처와 식별은 공식 목록이다.
-- **접수 시각 보강 (hk 6968 보존, hk 6408 라운드 7, hk 7434)**: 시각은 같은 날짜의 공개 `dsac001/search.ax` 목록 스크래핑에서만 온다 — 우리가 직접 페이지를 읽는 리더(`dart_helpers.scrape_dart_receipts_for_date`)다. 키도 디스크 캐시도 없다. 이 보강은 **매일 실행(`ingest_market_events`)에만** 있다. 백필(`scripts/backfill_dart_disclosures.py`)은 공식 행을 날짜 정밀도로만 쓰고 스크래핑을 하지 않는다(`--receipt-times` 없음, 예산 대상 호출 없음). 백필된 과거 행은 날짜 정밀도로 남는다. 저장소의 시각 보존 장치(`_keep_known_receipt_time`)가 백필이 이미 있는 시각을 지우지 않게 한다.
+- **접수 시각 보강 (hk 6968 보존, hk 6408 라운드 7, hk 7434)**: 시각은 같은 날짜의 공개 `dsac001/search.ax` 목록 스크래핑에서만 온다 — 우리가 직접 페이지를 읽는 리더(`dart_helpers.scrape_dart_receipts_for_date`)다. 키도 디스크 캐시도 없다. Python 수집기의 이 보강은 **매일 실행(`ingest_market_events`)에만** 있다. 백필(`scripts/backfill_dart_disclosures.py`)은 공식 행을 날짜 정밀도로만 쓰고 스크래핑을 하지 않는다(`--receipt-times` 없음, 예산 대상 호출 없음). 백필된 과거 행은 날짜 정밀도로 남는다. 저장소의 시각 보존 장치(`_keep_known_receipt_time`)가 백필이 이미 있는 시각을 지우지 않게 한다.
 - **[확인됨, hk 7434]** `GET dart.fss.or.kr/dsab007/detailSearch.ax`는 키 없이 되는 목록이지만 결과 표에 접수일자(`YYYY.MM.DD`)뿐이고 접수 시각 열이 없다 — 접수 시각 원천이 아니다(2026-11-30 확인). 시각이 있는 공개 페이지는 `dsac001/search.ax`(기간별 공시, `시간` 열)뿐이다.
 - 보강 규칙: 접수번호가 정확히 일치하고 접수일이 같은 공식 행에만 `HH:MM`을 붙인다(`join_receipt_times`). 시각은 `raw_payload_json.rcept_dt`에 남고 발행 열(`published_*`)은 비운다. 그래서 `disclosure_timing`은 `dart_receipt_time` 출처·분 정밀도로 읽는다. 같은 접수번호가 여러 번 나오면 모든 등장이 같은 시각일 때만 그 시각을 쓴다. 서로 다른 시각이면 모호하므로 버린다.
 - 🔴 **완전성은 적용 범위(coverage)로 판정한다**: 스크래핑 결과가 그날의 공식 접수번호 전부를 포함하지 않으면 보강은 `None`이고, 그날 파티션은 `pending`(`receipt_time_unavailable`)으로 남아 다음 실행이 다시 읽는다. 스크래핑 실패도 같다. 공식 행은 날짜 정밀도로 저장된다(fail-open, 버리지 않는다).
