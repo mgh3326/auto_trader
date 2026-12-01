@@ -11,6 +11,13 @@ code is 0 whenever a comparison ran, however many trades differ, and 2 for an
 input or contract error (an unknown export column, an unparsable value, an
 unknown rule). The last stdout line is always one JSON summary object.
 
+Trades are paired with the *nearest* unused export trade of the same side whose
+entry is within ``--match-window-days`` (default 7) of the AT entry; anything
+outside that window stays unmatched, so an unrelated trade is reported as
+missing + extra instead of being accepted as agreement. A pair whose entry or
+exit time differs by more than ``--time-tolerance-seconds`` (default 86400) is a
+``time_mismatch`` and counts in the headline number.
+
 TradingView ``strategy.*`` fills are backtester simulation, never broker fills.
 """
 
@@ -26,6 +33,7 @@ from typing import Any
 from .bars import BarCsvError, read_bars_csv
 from .export_csv import (
     ExportFormatError,
+    ExportTrades,
     TvTrade,
     read_trades_csv,
     resolve_export_timezone,
@@ -35,6 +43,10 @@ from .replay import RULES, ReplayResult, ReplayTrade, replay
 REPORT = "tradingview-vs-at/v1"
 EXIT_OK = 0
 EXIT_INPUT_ERROR = 2
+DEFAULT_MATCH_WINDOW_DAYS = 7.0
+#: One day: absorbs a chart timezone offset or a bar-open/bar-close label
+#: difference, while a trade displaced by more than a day is reported.
+DEFAULT_TIME_TOLERANCE_SECONDS = 86400.0
 
 
 def _utc(value: datetime) -> datetime:
@@ -86,41 +98,57 @@ def _trade_row(index: int, at: ReplayTrade, tv: TvTrade) -> dict[str, Any]:
 
 def compare_trades(
     replay_result: ReplayResult,
-    tv_trades: list[TvTrade],
+    export: ExportTrades,
     *,
     tolerance: Decimal = Decimal(0),
+    match_window_seconds: float = DEFAULT_MATCH_WINDOW_DAYS * 86400.0,
+    time_tolerance_seconds: float = DEFAULT_TIME_TOLERANCE_SECONDS,
 ) -> dict[str, Any]:
-    """Pair trades by side in order and report per-trade price/P&L deltas."""
-    at_trades = list(replay_result.trades)
+    """Pair each AT trade with the nearest same-side export trade in the window."""
+    at_trades = sorted(replay_result.trades, key=lambda trade: trade.entry_time)
+    tv_trades = list(export.trades)
     used = [False] * len(tv_trades)
     matched: list[tuple[ReplayTrade, TvTrade]] = []
     missing: list[ReplayTrade] = []
     for at in at_trades:
-        found = None
+        best: int | None = None
+        best_delta: float | None = None
         for index, tv in enumerate(tv_trades):
-            if not used[index] and tv.side == at.side:
-                found = index
-                break
-        if found is None:
+            if used[index] or tv.side != at.side:
+                continue
+            delta = abs(_seconds(tv.entry_time, at.entry_time))
+            if delta > match_window_seconds:
+                continue
+            if best_delta is None or delta < best_delta:
+                best, best_delta = index, delta
+        if best is None:
             missing.append(at)
             continue
-        used[found] = True
-        matched.append((at, tv_trades[found]))
+        used[best] = True
+        matched.append((at, tv_trades[best]))
+    matched.sort(key=lambda pair: pair[0].entry_time)
     extra = [tv for index, tv in enumerate(tv_trades) if not used[index]]
 
     rows: list[dict[str, Any]] = []
     price_mismatches = 0
+    time_mismatches = 0
     for index, (at, tv) in enumerate(matched, start=1):
         row = _trade_row(index, at, tv)
-        mismatch = (
+        price_mismatch = (
             abs(tv.entry_price - at.entry_price) > tolerance
             or abs(tv.exit_price - at.exit_price) > tolerance
         )
-        row["price_mismatch"] = mismatch
-        price_mismatches += int(mismatch)
+        time_mismatch = (
+            abs(row["entry_time_delta_seconds"]) > time_tolerance_seconds
+            or abs(row["exit_time_delta_seconds"]) > time_tolerance_seconds
+        )
+        row["price_mismatch"] = price_mismatch
+        row["time_mismatch"] = time_mismatch
+        price_mismatches += int(price_mismatch)
+        time_mismatches += int(time_mismatch)
         rows.append(row)
 
-    mismatches = len(missing) + len(extra) + price_mismatches
+    mismatches = len(missing) + len(extra) + price_mismatches + time_mismatches
     return {
         "report": REPORT,
         "rule": replay_result.rule,
@@ -131,8 +159,12 @@ def compare_trades(
         "missing_in_export": len(missing),
         "extra_in_export": len(extra),
         "price_mismatches": price_mismatches,
+        "time_mismatches": time_mismatches,
         "mismatches": mismatches,
         "tolerance": str(tolerance),
+        "match_window_seconds": match_window_seconds,
+        "time_tolerance_seconds": time_tolerance_seconds,
+        "open_export_entries": export.open_entries,
         "at_open_positions_at_end": len(replay_result.open_positions),
         "trades": rows,
         "missing": [
@@ -166,12 +198,15 @@ def _print_report(report: dict[str, Any], *, quote_currency: str | None) -> None
         f" trade(s), {report['at_open_positions_at_end']} open at the end"
     )
     currency = f" ({quote_currency})" if quote_currency else ""
-    print(f"TradingView export: {report['tv_trades']} trade(s){currency}")
+    open_entries = report["open_export_entries"]
+    suffix = f", {open_entries} open entry row(s) ignored" if open_entries else ""
+    print(f"TradingView export: {report['tv_trades']} trade(s){currency}{suffix}")
     print(
         f"matched {report['matched']}, missing in export"
         f" {report['missing_in_export']}, extra in export"
         f" {report['extra_in_export']}, price mismatches"
-        f" {report['price_mismatches']}"
+        f" {report['price_mismatches']}, time mismatches"
+        f" {report['time_mismatches']}"
     )
     for row in report["trades"]:
         suffix = f" ({', '.join(row['notes'])})" if row["notes"] else ""
@@ -196,6 +231,16 @@ def _decimal_arg(value: str) -> Decimal:
     return parsed
 
 
+def _non_negative(value: str) -> float:
+    try:
+        parsed = float(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(f"not a number: {value!r}") from error
+    if parsed < 0 or parsed != parsed:
+        raise argparse.ArgumentTypeError("value must be a finite non-negative")
+    return parsed
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Compare a TradingView trade export with an AT replay."
@@ -212,6 +257,18 @@ def _parser() -> argparse.ArgumentParser:
         help="timezone for export dates without an offset (IANA, UTC or +HH:MM)",
     )
     parser.add_argument("--tolerance", type=_decimal_arg, default=Decimal(0))
+    parser.add_argument(
+        "--match-window-days",
+        type=_non_negative,
+        default=DEFAULT_MATCH_WINDOW_DAYS,
+        help="pair only trades whose entries are this close (default 7 days)",
+    )
+    parser.add_argument(
+        "--time-tolerance-seconds",
+        type=_non_negative,
+        default=DEFAULT_TIME_TOLERANCE_SECONDS,
+        help="entry/exit time difference counted as a time mismatch (default 1 day)",
+    )
     return parser
 
 
@@ -219,7 +276,7 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
         bars = read_bars_csv(args.bars)
-        trades, quote_currency = read_trades_csv(
+        export = read_trades_csv(
             args.export_path,
             export_tz=(
                 resolve_export_timezone(args.export_tz)
@@ -234,14 +291,20 @@ def main(argv: list[str] | None = None) -> int:
             market=args.market,
             budget=args.budget,
         )
-        report = compare_trades(result, trades, tolerance=args.tolerance)
+        report = compare_trades(
+            result,
+            export,
+            tolerance=args.tolerance,
+            match_window_seconds=args.match_window_days * 86400.0,
+            time_tolerance_seconds=args.time_tolerance_seconds,
+        )
     except (BarCsvError, ExportFormatError, ValueError) as error:
         print(f"error: {error}", file=sys.stderr)
         print(json.dumps({"report": REPORT, "error": str(error)}, sort_keys=True))
         return EXIT_INPUT_ERROR
     report["bars"] = str(args.bars)
     report["export"] = str(args.export_path)
-    _print_report(report, quote_currency=quote_currency)
+    _print_report(report, quote_currency=export.quote_currency)
     print(json.dumps(report, sort_keys=True, default=str))
     return EXIT_OK
 

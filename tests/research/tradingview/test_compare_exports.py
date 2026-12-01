@@ -6,14 +6,23 @@ import math
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from app.services.level_plans import rules as level_rules
 from research.tradingview import compare_exports
 from research.tradingview.bars import BarCsvError, BarRow, read_bars_csv
-from research.tradingview.export_csv import read_trades_csv
+from research.tradingview.compare_exports import compare_trades
+from research.tradingview.export_csv import (
+    ExportFormatError,
+    ExportTrades,
+    TvTrade,
+    read_trades_csv,
+)
 from research.tradingview.replay import (
+    ReplayResult,
+    ReplayTrade,
     replay_level_plan,
     replay_rsi_band,
     replay_trend_tsmom,
@@ -56,6 +65,21 @@ def _level_bars(count: int = 170) -> list[BarRow]:
     return bars
 
 
+def _flat_bars(count: int = 60) -> list[BarRow]:
+    """Bars whose low never reaches the plan's limit (open = low = close)."""
+
+    return [
+        BarRow(
+            time=_START + timedelta(days=index),
+            open=Decimal("100"),
+            high=Decimal("102"),
+            low=Decimal("100"),
+            close=Decimal("100"),
+        )
+        for index in range(count)
+    ]
+
+
 def _trend_bars(count: int = 420) -> list[BarRow]:
     bars: list[BarRow] = []
     price = 100.0
@@ -79,7 +103,7 @@ def _trend_bars(count: int = 420) -> list[BarRow]:
     return bars
 
 
-def _rsi_bars() -> list[BarRow]:
+def _rsi_bars(*, skip: int | None = None) -> list[BarRow]:
     price = 100.0
     prices: list[float] = []
     for _ in range(70):
@@ -94,6 +118,9 @@ def _rsi_bars() -> list[BarRow]:
     bars: list[BarRow] = []
     previous = prices[0]
     for index, value in enumerate(prices):
+        if skip is not None and index == skip:
+            previous = value
+            continue
         bars.append(
             BarRow(
                 time=_START + timedelta(days=index),
@@ -152,8 +179,62 @@ def _run(capsys: pytest.CaptureFixture[str], argv: list[str]) -> tuple[int, str]
     return code, captured.out
 
 
-def _summary(output: str) -> dict:
+def _summary(output: str) -> dict[str, Any]:
     return json.loads(output.strip().splitlines()[-1])
+
+
+def _level_args(bars_path: Path, export_path: Path) -> list[str]:
+    return [
+        "--rule",
+        "level_plan",
+        "--symbol",
+        "005930",
+        "--market",
+        "kr",
+        "--bars",
+        str(bars_path),
+        "--export",
+        str(export_path),
+        "--export-tz",
+        "UTC",
+    ]
+
+
+def _tv_trade(
+    side: str,
+    entry: datetime,
+    exit_at: datetime,
+    entry_price: str = "100",
+    exit_price: str = "110",
+) -> TvTrade:
+    return TvTrade(
+        side=side,
+        entry_time=entry,
+        entry_price=Decimal(entry_price),
+        exit_time=exit_at,
+        exit_price=Decimal(exit_price),
+        quantity=Decimal("1"),
+        profit=None,
+        entry_row=1,
+        exit_row=2,
+    )
+
+
+def _replay(*trades: ReplayTrade) -> ReplayResult:
+    return ReplayResult(rule="level_plan", symbol="X", trades=trades, open_positions=())
+
+
+def _replay_trade(entry: datetime, exit_at: datetime) -> ReplayTrade:
+    return ReplayTrade(
+        side="long",
+        entry_time=entry,
+        entry_price=Decimal("100"),
+        exit_time=exit_at,
+        exit_price=Decimal("110"),
+        quantity=Decimal("1"),
+        pnl=Decimal("10"),
+        exit_reason="target",
+    )
 
 
 def test_level_plan_export_matches_the_at_replay(tmp_path, capsys) -> None:
@@ -162,28 +243,13 @@ def test_level_plan_export_matches_the_at_replay(tmp_path, capsys) -> None:
     assert len(result.trades) == 2
     assert all(trade.exit_reason == "target" for trade in result.trades)
     for trade in result.trades:
+        assert trade.quantity is not None
         assert trade.pnl == (trade.exit_price - trade.entry_price) * trade.quantity
 
     bars_path = _write_bars(tmp_path / "bars.csv", bars)
     export_path = _write_export(tmp_path / "trades.csv", result)
 
-    code, output = _run(
-        capsys,
-        [
-            "--rule",
-            "level_plan",
-            "--symbol",
-            "005930",
-            "--market",
-            "kr",
-            "--bars",
-            str(bars_path),
-            "--export",
-            str(export_path),
-            "--export-tz",
-            "UTC",
-        ],
-    )
+    code, output = _run(capsys, _level_args(bars_path, export_path))
     assert code == compare_exports.EXIT_OK
     report = _summary(output)
     assert report["report"] == compare_exports.REPORT
@@ -191,6 +257,7 @@ def test_level_plan_export_matches_the_at_replay(tmp_path, capsys) -> None:
     assert report["missing_in_export"] == 0
     assert report["extra_in_export"] == 0
     assert report["price_mismatches"] == 0
+    assert report["time_mismatches"] == 0
     assert report["mismatches"] == 0
     for row in report["trades"]:
         assert row["entry_price_delta"] == "0"
@@ -208,27 +275,14 @@ def test_shifted_exit_is_reported_as_a_price_and_time_delta(tmp_path, capsys) ->
         exit_time_shift=timedelta(days=1),
     )
 
-    code, output = _run(
-        capsys,
-        [
-            "--rule",
-            "level_plan",
-            "--symbol",
-            "005930",
-            "--market",
-            "kr",
-            "--bars",
-            str(bars_path),
-            "--export",
-            str(export_path),
-            "--export-tz",
-            "UTC",
-        ],
-    )
+    code, output = _run(capsys, _level_args(bars_path, export_path))
     assert code == compare_exports.EXIT_OK
     report = _summary(output)
     assert report["matched"] == 2
     assert report["price_mismatches"] == 1
+    # Exactly one day is the documented tolerance, so this is a price mismatch
+    # only; the time delta is still reported.
+    assert report["time_mismatches"] == 0
     assert report["mismatches"] == 1
     shifted = report["trades"][0]
     assert shifted["exit_price_delta"] == "2"
@@ -247,22 +301,7 @@ def test_unknown_export_header_fails_closed(tmp_path, capsys) -> None:
         encoding="utf-8",
     )
 
-    code = compare_exports.main(
-        [
-            "--rule",
-            "level_plan",
-            "--symbol",
-            "005930",
-            "--market",
-            "kr",
-            "--bars",
-            str(bars_path),
-            "--export",
-            str(export_path),
-            "--export-tz",
-            "UTC",
-        ]
-    )
+    code = compare_exports.main(_level_args(bars_path, export_path))
     captured = capsys.readouterr()
     assert code == compare_exports.EXIT_INPUT_ERROR
     assert "unknown export CSV column 'Volume'" in captured.err
@@ -296,26 +335,119 @@ def test_level_plan_replay_calls_the_at_rule_module(
     bars_path = _write_bars(tmp_path / "bars.csv", bars)
     export_path = _write_export(tmp_path / "trades.csv", result)
     before = len(seen)
-    code, output = _run(
-        capsys,
-        [
-            "--rule",
-            "level_plan",
-            "--symbol",
-            "005930",
-            "--market",
-            "kr",
-            "--bars",
-            str(bars_path),
-            "--export",
-            str(export_path),
-            "--export-tz",
-            "UTC",
-        ],
-    )
+    code, output = _run(capsys, _level_args(bars_path, export_path))
     assert code == compare_exports.EXIT_OK
     assert len(seen) > before
     assert _summary(output)["mismatches"] == 0
+
+
+def test_level_plan_holds_a_plan_until_its_valid_until(monkeypatch) -> None:
+    built: list[tuple[datetime, str]] = []
+    original = level_rules.build_plan
+
+    def spy(request: level_rules.PlanRequest):
+        plan = original(request)
+        built.append((request.cutoff, plan.state))
+        return plan
+
+    monkeypatch.setattr(level_rules, "build_plan", spy)
+    result = replay_level_plan(_flat_bars(), symbol="005930", market="kr")
+
+    assert result.trades == ()
+    active = [cutoff for cutoff, state in built if state == "active"]
+    assert len(active) >= 3, "the replay must keep evaluating plans while flat"
+    gaps = {
+        (right - left).days for left, right in zip(active[:-1], active[1:], strict=True)
+    }
+    assert gaps == {5}, "an unfilled plan owns the next five bars before a new one"
+
+
+def test_export_pairs_rows_by_consecutive_trade_number(tmp_path) -> None:
+    skipped = tmp_path / "skipped.csv"
+    skipped.write_text(
+        "Trade #,Type,Date and time,Signal,Price KRW\n"
+        "1,Entry long,2026-02-12 06:30,Long,93\n"
+        "3,Exit long,2026-02-13 06:30,,96\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ExportFormatError, match="must be consecutive"):
+        read_trades_csv(skipped, export_tz=UTC)
+
+    double_entry = tmp_path / "double.csv"
+    double_entry.write_text(
+        "Trade #,Type,Date and time,Signal,Price KRW\n"
+        "1,Entry long,2026-02-12 06:30,Long,93\n"
+        "2,Entry long,2026-02-12 07:30,Long,94\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ExportFormatError, match="without an exit"):
+        read_trades_csv(double_entry, export_tz=UTC)
+
+
+def test_export_ending_on_an_entry_is_an_open_trade(tmp_path) -> None:
+    path = tmp_path / "open.csv"
+    path.write_text(
+        "Trade #,Type,Date and time,Signal,Price KRW\n"
+        "1,Entry long,2026-02-12 06:30,Long,93\n",
+        encoding="utf-8",
+    )
+    export = read_trades_csv(path, export_tz=UTC)
+    assert export.trades == ()
+    assert export.open_entries == 1
+
+
+def test_profit_percent_is_never_monetary(tmp_path) -> None:
+    only_percent = tmp_path / "percent.csv"
+    only_percent.write_text(
+        "Trade #,Type,Date and time,Signal,Price KRW,Profit %\n"
+        "1,Entry long,2026-02-12 06:30,Long,93,\n"
+        "2,Exit long,2026-02-13 06:30,,96,3.21\n",
+        encoding="utf-8",
+    )
+    trade = read_trades_csv(only_percent, export_tz=UTC).trades[0]
+    assert trade.profit is None
+
+    percent_first = tmp_path / "percent_first.csv"
+    percent_first.write_text(
+        "Trade #,Type,Date and time,Signal,Price KRW,Profit %,Profit KRW\n"
+        "1,Entry long,2026-02-12 06:30,Long,93,,\n"
+        "2,Exit long,2026-02-13 06:30,,96,3.21,500\n",
+        encoding="utf-8",
+    )
+    trade = read_trades_csv(percent_first, export_tz=UTC).trades[0]
+    assert trade.profit == Decimal("500")
+
+
+def test_unrelated_same_side_trade_is_not_matched() -> None:
+    at = _replay(_replay_trade(_START, _START + timedelta(days=2)))
+    export = ExportTrades(
+        trades=(
+            _tv_trade("long", _START + timedelta(days=30), _START + timedelta(days=32)),
+        ),
+        quote_currency="KRW",
+        open_entries=0,
+    )
+    report = compare_trades(at, export)
+    assert report["matched"] == 0
+    assert report["missing_in_export"] == 1
+    assert report["extra_in_export"] == 1
+    assert report["mismatches"] == 2
+
+
+def test_time_displaced_pair_counts_as_a_time_mismatch() -> None:
+    at = _replay(_replay_trade(_START, _START + timedelta(days=2)))
+    export = ExportTrades(
+        trades=(
+            _tv_trade("long", _START + timedelta(days=3), _START + timedelta(days=5)),
+        ),
+        quote_currency="KRW",
+        open_entries=0,
+    )
+    report = compare_trades(at, export)
+    assert report["matched"] == 1
+    assert report["price_mismatches"] == 0
+    assert report["time_mismatches"] == 1
+    assert report["mismatches"] == 1
 
 
 def test_trend_replay_flips_at_the_at_momentum_signal() -> None:
@@ -336,6 +468,14 @@ def test_rsi_band_replay_enters_on_the_pullback_and_times_out() -> None:
     assert trade.side == "long"
     assert trade.exit_reason == "time_stop"
     assert trade.quantity is not None and trade.quantity > 0
+
+
+def test_rsi_band_manages_the_position_across_a_missing_day() -> None:
+    result = replay_rsi_band(_rsi_bars(skip=86), symbol="KRW-BTC")
+    assert len(result.trades) == 1
+    trade = result.trades[0]
+    assert trade.exit_reason == "time_stop"
+    assert result.open_positions == ()
 
 
 def test_bars_csv_rejects_an_unknown_column(tmp_path) -> None:

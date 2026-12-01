@@ -115,10 +115,12 @@ def replay_level_plan(
 ) -> ReplayResult:
     """Replay ``level-plan-v1`` with resting limit entry and stop/target exits.
 
-    Execution model (mirrored by ``pine/level_plan_v1.pine``): a plan made at a
-    bar close places a limit buy for the following bars up to its expiry; a
-    later bar fills it at the limit, or at its open when the open is better;
-    the stop and target become active on the bar after the fill. When both are
+    Execution model (mirrored by ``pine/level_plan_v1.pine``): one plan is
+    placed at a bar close, its limit buy stays live until the plan's
+    ``valid_until`` (never re-priced by an intervening bar) and a later bar
+    fills it at the limit, or at its open when the open is better. An unfilled
+    plan expires and the next plan is built at the first bar after the window.
+    The stop and target become active on the bar after the fill; when both are
     touched in one bar the stop is taken (conservative) and the trade is noted.
     """
     trades: list[ReplayTrade] = []
@@ -143,19 +145,26 @@ def replay_level_plan(
             continue
         stop_price = plan.stop_price
         target_price = plan.sell_target_price
+        valid_until = plan.valid_until
         fill_index: int | None = None
         fill_price: Decimal | None = None
-        for offset in range(1, validity + 1):
-            position = index + offset
-            if position >= len(bars):
-                break
+        #: The order is live only inside the plan's validity: bounded by the
+        #: plan's time and by at most ``validity`` rows.
+        last_bar = index
+        while last_bar + 1 < len(bars) and last_bar + 1 - index <= validity:
+            position = last_bar + 1
             bar = bars[position]
+            if valid_until is not None and bar.time > valid_until:
+                break
+            last_bar = position
             if bar.low <= limit_price:
                 fill_index = position
                 fill_price = min(bar.open, limit_price)
                 break
         if fill_index is None or fill_price is None:
-            index += 1
+            # The plan expires at ``last_bar``; that bar's close is where the
+            # Pine cancels the order and builds the next plan.
+            index = last_bar if last_bar > index else index + 1
             continue
         quantity = plan.quantity
         notes: list[str] = []
@@ -388,8 +397,11 @@ def replay_rsi_band(bars: list[BarRow], *, symbol: str) -> ReplayResult:
         )
 
     for index, row in enumerate(bars):
-        if index < needed - 1 or not _daily_consecutive(bars, index, needed):
-            continue
+        # The 61-close window only gates a new entry. An open position must be
+        # managed on every bar, including a bar after a missing calendar day.
+        window: tuple[Decimal, ...] | None = None
+        if index >= needed - 1 and _daily_consecutive(bars, index, needed):
+            window = _window_newest_first(bars, index)
         if side is not None and index > entry_index and stop_price is not None:
             if row.low <= stop_price:
                 exit_price = min(row.open, stop_price)
@@ -403,12 +415,13 @@ def replay_rsi_band(bars: list[BarRow], *, symbol: str) -> ReplayResult:
                     banned_until = upbit_exits.reentry_banned_until(row.time)
                 side = None
         if side is not None:
-            window = _window_newest_first(bars, index)
+            # ``None`` (an unprovable 61-close window) is the AT "unverified"
+            # trend input; the time stop is still judged.
             decision = upbit_exits.evaluate_exit(
                 avg_entry_price=entry_price,
                 best_bid_price=row.close,
                 is_decision_slot=True,
-                r60=upbit_signals.r60(window),
+                r60=upbit_signals.r60(window) if window is not None else None,
                 decision_slots_since_fill=index - entry_index,
             )
             if decision.exit and decision.reason is not None:
@@ -423,9 +436,10 @@ def replay_rsi_band(bars: list[BarRow], *, symbol: str) -> ReplayResult:
                 side = None
         if side is not None:
             continue
+        if window is None:
+            continue
         if banned_until is not None and row.time < banned_until:
             continue
-        window = _window_newest_first(bars, index)
         if not upbit_signals.evaluate_pullback(window).enter:
             continue
         sigma = upbit_sizing.realized_vol_annual(window)

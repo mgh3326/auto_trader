@@ -1,10 +1,15 @@
 """Read a TradingView ``List of trades`` CSV export (closed header contract).
 
 The Strategy Tester's trade list is exported as one row per entry and one row
-per exit. This module pairs those rows into trades and fails closed on anything
-it does not recognise: an unknown column, an unparsable value, an exit without
-an entry or a mismatched direction. TradingView fills are backtester simulation
-only — they are never treated as broker fills here.
+per exit, numbered consecutively. This module validates that numbering and the
+entry/exit pairing instead of joining rows by side alone, and fails closed on
+anything outside the contract: an unknown column, an unparsable value, a
+duplicate or non-consecutive trade number, an exit without its entry, a side
+mismatch or an exit before its entry. A file that ends on an entry is reported
+as an open trade, never fabricated into a round trip.
+
+TradingView fills are backtester simulation only — they are never treated as
+broker fills here.
 """
 
 from __future__ import annotations
@@ -70,6 +75,15 @@ class TvTrade:
     exit_row: int
 
 
+@dataclass(frozen=True, slots=True)
+class ExportTrades:
+    """Parsed export: closed trades plus the count of trailing open entries."""
+
+    trades: tuple[TvTrade, ...]
+    quote_currency: str | None
+    open_entries: int
+
+
 def resolve_export_timezone(value: str | None) -> tzinfo:
     """UTC, an IANA zone name, or a fixed ``+HH:MM`` offset."""
     if value is None:
@@ -124,6 +138,17 @@ def _parse_decimal(
     return parsed
 
 
+def _parse_trade_number(value: str, line: int) -> int:
+    text = value.strip()
+    try:
+        number = int(text)
+    except ValueError as error:
+        raise ExportFormatError(f"line {line}: unparsable Trade # {text!r}") from error
+    if number <= 0:
+        raise ExportFormatError(f"line {line}: Trade # must be positive, got {text!r}")
+    return number
+
+
 def _is_currency_column(header: str) -> bool:
     for prefix in PREFIX_COLUMNS:
         if header.startswith(prefix) and len(header) > len(prefix):
@@ -133,8 +158,8 @@ def _is_currency_column(header: str) -> bool:
 
 def read_trades_csv(
     path: str | Path, *, export_tz: tzinfo | None = None
-) -> tuple[list[TvTrade], str | None]:
-    """Read and pair trades. Returns ``(trades, quote_currency)``."""
+) -> ExportTrades:
+    """Read and pair trades, validating numbering, pairing and chronology."""
     source = Path(path)
     try:
         handle = source.open(newline="", encoding="utf-8-sig")
@@ -170,16 +195,24 @@ def read_trades_csv(
             )
         price_column = price_columns[0]
         quote_currency = price_column[len("Price ") :].strip() or None
-        profit_column = next((c for c in names if c.startswith("Profit ")), None)
+        #: Only the currency-qualified monetary column is P&L. ``Profit %`` is
+        #: never money, and a profit column in another currency is not ours.
+        profit_column = (
+            f"Profit {quote_currency}"
+            if quote_currency and f"Profit {quote_currency}" in names
+            else None
+        )
         qty_column = next(
             (c for c in ("Contracts", "Position size (qty)") if c in names), None
         )
         positions = {column: index for index, column in enumerate(names)}
         time_index = positions[time_columns[0]]
         type_index = positions["Type"]
+        number_index = positions["Trade #"]
 
-        open_entry: dict[str, tuple[datetime, Decimal, Decimal | None, int]] = {}
         trades: list[TvTrade] = []
+        pending: tuple[str, datetime, Decimal, Decimal | None, int, int] | None = None
+        previous_number: int | None = None
         for line, record in enumerate(reader, start=2):
             if not any(field.strip() for field in record):
                 continue
@@ -187,6 +220,13 @@ def read_trades_csv(
                 raise ExportFormatError(
                     f"line {line}: expected {len(names)} fields, got {len(record)}"
                 )
+            number = _parse_trade_number(record[number_index], line)
+            if previous_number is not None and number != previous_number + 1:
+                raise ExportFormatError(
+                    f"line {line}: Trade # {number} does not follow"
+                    f" {previous_number}; export rows must be consecutive"
+                )
+            previous_number = number
             kind = _ROW_TYPES_LOWER.get(record[type_index].strip().lower())
             if kind is None:
                 raise ExportFormatError(
@@ -201,9 +241,9 @@ def read_trades_csv(
             if price <= 0:
                 raise ExportFormatError(f"line {line}: non-positive price")
             if kind[0] == "entry":
-                if side in open_entry:
+                if pending is not None:
                     raise ExportFormatError(
-                        f"line {line}: second open {side} entry before an exit"
+                        f"line {line}: entry {side} follows an entry without an exit"
                     )
                 quantity = (
                     _parse_decimal(
@@ -212,14 +252,19 @@ def read_trades_csv(
                     if qty_column is not None
                     else None
                 )
-                open_entry[side] = (moment, price, quantity, line)
+                pending = (side, moment, price, quantity, line, number)
                 continue
-            entry = open_entry.pop(side, None)
-            if entry is None:
+            if pending is None:
+                raise ExportFormatError(f"line {line}: exit {side} without an entry")
+            entry_side, entry_time, entry_price, quantity, entry_row, _ = pending
+            if entry_side != side:
                 raise ExportFormatError(
-                    f"line {line}: exit {side} without an open entry"
+                    f"line {line}: exit {side} closes an entry {entry_side}"
                 )
-            entry_time, entry_price, quantity, entry_row = entry
+            if moment < entry_time:
+                raise ExportFormatError(
+                    f"line {line}: exit {side} is before its entry on line {entry_row}"
+                )
             profit = (
                 _parse_decimal(
                     record[positions[profit_column]],
@@ -243,12 +288,18 @@ def read_trades_csv(
                     exit_row=line,
                 )
             )
-    return trades, quote_currency
+            pending = None
+    return ExportTrades(
+        trades=tuple(trades),
+        quote_currency=quote_currency,
+        open_entries=0 if pending is None else 1,
+    )
 
 
 __all__ = [
     "EXACT_COLUMNS",
     "ExportFormatError",
+    "ExportTrades",
     "PREFIX_COLUMNS",
     "ROW_TYPES",
     "TIME_COLUMNS",

@@ -27,7 +27,11 @@ registers a schedule. The comparison reads two CSV files the caller provides.
    daily bars are exchange-local either way).
 2. Pine Editor → **Open** → paste the whole `.pine` file → **Add to chart**.
 3. Check the inputs: their defaults are the AT constants in the file header.
-   Leave them unless you are deliberately testing a different rule.
+   Leave them unless you are deliberately testing a different rule. For the
+   level plan also set **AT market** to the replay's `--market`; its budget and
+   minimum notional then default to AT's per-market values
+   (`DEFAULT_BUDGET`, the Upbit 5,000 KRW floor, the Binance 5 USDT floor).
+   Override either input explicitly if the comparison runs with `--budget`.
 4. Strategy Tester → Properties: commission `0` and slippage `0` (the AT replay
    is gross; a non-zero commission shows up as a P&L delta, not a price delta).
 5. Set the date range in the Strategy Tester to the same window you export bars
@@ -54,8 +58,12 @@ today. Headers are checked closed — anything unknown aborts with a message:
   `Profit %`, `Cum. Profit <CURRENCY>`, `Cum. Profit %`, `Run-up <CURRENCY>`,
   `Run-up %`, `Drawdown <CURRENCY>`, `Drawdown %`, `Position size`,
   `Position value [<CURRENCY>]`;
-- `Type` must be one of `Entry long`, `Exit long`, `Entry short`, `Exit short`,
-  each exit pairs with the open entry of the same side.
+- `Type` must be one of `Entry long`, `Exit long`, `Entry short`, `Exit short`.
+  Rows are paired by their consecutive `Trade #`: an entry must be followed by
+  its exit of the same side and the exit cannot precede the entry. A file that
+  ends on an entry is reported as an open export trade, never fabricated into a
+  round trip. Monetary P&L comes only from `Profit <CURRENCY>`; `Profit %` is
+  never read as cash.
 
 TradingView writes dates without an offset. Pass `--export-tz` with an IANA zone
 (`Asia/Seoul`, `America/New_York`) or `UTC` for those files.
@@ -79,12 +87,17 @@ uv run python -m research.tradingview.compare_exports \
 `--rule level_plan` needs `--market kr|kr_nxt|us|us_day|upbit|binance` and
 optionally `--budget` (quote currency). `--tolerance` is the absolute price
 difference tolerated before a pair counts as a price mismatch (default `0`, so
-any difference is reported).
+any difference is reported). A pair is only formed with the nearest unused
+export trade of the same side whose entry is within `--match-window-days`
+(default 7); anything outside stays unmatched (missing + extra). A matched pair
+whose entry or exit differs by more than `--time-tolerance-seconds` (default
+one day, which absorbs a chart timezone or bar-open/bar-close label) is a
+`time_mismatch`.
 
 The command prints a short human summary and then **one JSON line**, which is
 always the last stdout line. `mismatches` is `missing_in_export +
-extra_in_export + price_mismatches`; `trades[]` carries the per-pair entry/exit
-price deltas, time deltas and P&L delta. Exit code is `0` whenever a comparison
+extra_in_export + price_mismatches + time_mismatches`; `trades[]` carries the
+per-pair entry/exit price deltas, time deltas and P&L delta. Exit code is `0` whenever a comparison
 ran (diffs or not) and `2` for an input/contract error, which also prints the
 JSON error line.
 
@@ -93,18 +106,24 @@ JSON error line.
 Both sides must be read with the same assumptions; the Pine files implement the
 same model and their headers say so.
 
-- **Level plan**: the plan is rebuilt at every bar close while flat. Its resting
-  limit buy is filled at the limit, or at the bar's open when the open is better.
-  The stop and target become active on the bar after the fill; if one bar touches
-  both, the stop is taken (conservative) and the trade is noted
-  `same_bar_stop_and_target`. No fee or slippage.
+- **Level plan**: one plan is placed at a flat bar close and its limit buy stays
+  live until the plan's `valid_until` (5 equity sessions / 3 crypto days); it is
+  never re-priced by an intervening bar. It fills at the limit, or at the bar's
+  open when the open is better. At the expiry close an unfilled plan is
+  cancelled and the same close builds the next plan. The stop and target become
+  active on the bar after the fill; if one bar touches both, the stop is taken
+  (conservative) and the trade is noted `same_bar_stop_and_target`. No fee or
+  slippage.
 - **TREND-TSMOM**: the signal, entries, flips and the 30-day time exit happen at
   the 4h close. The hard stop is a resting stop checked from the bar after
   entry; a bar that stopped or timed out a position does not re-enter on its own
   close. Size is the AT volatility target (`60 × min(1, 0.60/σ̂)`).
-- **RSI band**: entry at the daily close when `evaluate_pullback` fires; the
-  intrabar 10% hard stop; `evaluate_exit` trend exit and 30-bar time stop at the
-  close; the AT 8-bar re-entry ban after a stop or a −4.5% exit.
+- **RSI band**: entry at the daily close when `evaluate_pullback` fires and the
+  AT 50,000 KRW entry-notional floor is met; the intrabar 10% hard stop;
+  `evaluate_exit` trend exit and 30-bar time stop at the close (judged on every
+  bar, including after a missing calendar day, where the trend input is
+  unverified); re-entry allowed at exit time + 8 days after a stop or a −4.5%
+  exit.
 
 Open positions at the end of the window are counted (`at_open_positions_at_end`)
 and not compared: the export lists closed trades only.

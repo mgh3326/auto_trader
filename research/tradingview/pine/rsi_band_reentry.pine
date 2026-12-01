@@ -3,7 +3,7 @@
 // AT-SOURCE: app/services/upbit_krw_strategy/exits.py (evaluate_exit, hard_stop_price, triggers_reentry_ban, reentry_banned_until)
 // AT-SOURCE: app/services/upbit_krw_strategy/constants.py (upbit-krw-shadow-v1 constants)
 // AT-RULE: upbit-krw-shadow-v1 pullback family (hk 7255 RSI band re-entry idea)
-// AT-CONSTANTS: LOOKBACK_DAYS=60 RSI_PERIOD=14 PULLBACK_RSI_MAX=40 HARD_STOP_FRACTION=0.10 TIME_STOP_DECISION_SLOTS=30 REENTRY_BAN_DAYS=8 REENTRY_BAN_LOSS_FRACTION=0.045 LEG_NOTIONAL_CAP_KRW=480000 SIGMA_STAR=0.60 EWMA_SPAN_DAYS=20 ANNUALISATION_DAYS=365 MIN_ORDER_KRW=5000
+// AT-CONSTANTS: LOOKBACK_DAYS=60 RSI_PERIOD=14 PULLBACK_RSI_MAX=40 HARD_STOP_FRACTION=0.10 TIME_STOP_DECISION_SLOTS=30 REENTRY_BAN_DAYS=8 REENTRY_BAN_LOSS_FRACTION=0.045 LEG_NOTIONAL_CAP_KRW=480000 MIN_ENTRY_NOTIONAL_KRW=50000 SIGMA_STAR=0.60 EWMA_SPAN_DAYS=20 ANNUALISATION_DAYS=365 MIN_ORDER_KRW=5000
 // FILLS: strategy.* orders below are TradingView backtester simulation only —
 // virtual fills. They are not broker fills and never reach an AT ledger.
 // TIMEFRAME: daily bars, one row per calendar day with no gap (the AT rule
@@ -30,6 +30,7 @@ legCapKrw = input.float(480000.0, "Leg notional cap KRW (LEG_NOTIONAL_CAP_KRW)")
 sigmaStar = input.float(0.60, "Volatility target (SIGMA_STAR)", step=0.01)
 ewmaSpanDays = input.int(20, "EWMA span days (EWMA_SPAN_DAYS)", minval=1)
 minOrderKrw = input.float(5000.0, "Minimum order KRW (MIN_ORDER_KRW)")
+minEntryNotionalKrw = input.float(50000.0, "Minimum entry notional KRW (MIN_ENTRY_NOTIONAL_KRW)")
 
 float r60 = bar_index >= lookbackDays ? close / close[lookbackDays] - 1.0 : na
 
@@ -65,28 +66,30 @@ if bar_index >= ewmaSpanDays
 
 float targetNotional = not na(sigma) and sigma > 0 ? math.min(legCapKrw, legCapKrw * sigmaStar / sigma) : na
 float quantity = not na(targetNotional) ? math.floor(targetNotional / close * 1e8) / 1e8 : na
-bool sizeOk = not na(quantity) and quantity > 0 and quantity * close >= minOrderKrw
+bool sizeOk = not na(targetNotional) and targetNotional >= minEntryNotionalKrw and not na(quantity) and quantity > 0 and quantity * close >= minOrderKrw
 
 var int dir = 0
 var float stopPrice = na
 var int entryBar = na
-var int banUntilBar = na
+var int banUntilTime = na
 
 // A closed trade updates the re-entry ban: a hard stop or any exit at
-// -4.5% or worse bans the next REENTRY_BAN_DAYS bars.
+// -4.5% or worse bans re-entry until the exit time + REENTRY_BAN_DAYS. The
+// entry is allowed at that exact bar, as in AT (reentry_banned_until).
 if strategy.closedtrades != strategy.closedtrades[1]
     int lastTrade = strategy.closedtrades - 1
     float entryPx = strategy.closedtrades.entry_price(lastTrade)
     float exitPx = strategy.closedtrades.exit_price(lastTrade)
+    int exitTime = strategy.closedtrades.exit_time(lastTrade)
     if entryPx > 0 and exitPx / entryPx - 1.0 <= -reentryBanLoss
-        banUntilBar := bar_index + reentryBanDays
+        banUntilTime := exitTime + reentryBanDays * 86400000
 
 // A resting stop filled intrabar: the strategy is flat while our bookkeeping
 // still holds a direction.
 if dir != 0 and strategy.position_size == 0
     dir := 0
 
-bool canEnter = dir == 0 and (na(banUntilBar) or bar_index > banUntilBar) and sizeOk
+bool canEnter = dir == 0 and (na(banUntilTime) or time >= banUntilTime) and sizeOk
 bool entrySignal = canEnter and not na(r60) and r60 > 0 and not na(rsi) and rsi <= pullbackRsiMax and close > close[1]
 
 if dir == 1

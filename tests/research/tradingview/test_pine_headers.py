@@ -30,6 +30,12 @@ HEADERS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
             "MIN_TARGET_RETURN_CRYPTO=0.015",
             "EQUITY_EXPIRY_SESSIONS=5",
             "CRYPTO_EXPIRY_DAYS=3",
+            "DEFAULT_BUDGET_KR=1500000",
+            "DEFAULT_BUDGET_US=1000",
+            "DEFAULT_BUDGET_UPBIT=100000",
+            "DEFAULT_BUDGET_BINANCE=100",
+            "UPBIT_KRW_MIN_ORDER_KRW=5000",
+            "BINANCE_MIN_NOTIONAL_USDT=5",
         ),
     ),
     "trend_tsmom_v1.pine": (
@@ -69,6 +75,7 @@ HEADERS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
             "EWMA_SPAN_DAYS=20",
             "ANNUALISATION_DAYS=365",
             "MIN_ORDER_KRW=5000",
+            "MIN_ENTRY_NOTIONAL_KRW=50000",
         ),
     ),
 }
