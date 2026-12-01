@@ -327,15 +327,17 @@ async def test_modify_order_kis_mock_kr_refuses_before_ledger_lookup(monkeypatch
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("method_name", "expected_tr_id"),
+    ("method_name", "expected_tr_id", "mock_kwargs"),
     [
-        ("inquire_daily_order_domestic", "VTTC8001R"),
-        ("inquire_daily_order_overseas", "VTTS3035R"),
+        ("inquire_daily_order_domestic", "VTTC8001R", {"is_mock": True}),
+        ("inquire_daily_order_domestic", "VTTC8001R", {}),
+        ("inquire_daily_order_overseas", "VTTS3035R", {"is_mock": True}),
     ],
-    ids=["domestic", "overseas"],
+    ids=["domestic-explicit", "domestic-client-default", "overseas-explicit"],
 )
 async def test_inquire_daily_order_mock_uses_mock_tr(
     monkeypatch,
+    mock_kwargs: dict,
     method_name: str,
     expected_tr_id: str,
 ):
@@ -354,6 +356,6 @@ async def test_inquire_daily_order_mock_uses_mock_tr(
     monkeypatch.setattr(client, "_request_with_rate_limit", fake_request)
 
     await getattr(client, method_name)(
-        start_date="20260101", end_date="20260102", is_mock=True
+        start_date="20260101", end_date="20260102", **mock_kwargs
     )
     assert captured["tr_id"] == expected_tr_id
