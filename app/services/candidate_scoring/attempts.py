@@ -84,7 +84,8 @@ async def _insert(
         "trigger_kind": trigger_kind,
         "cutoff_at": cutoff,
         "started_at": started_at,
-        "finished_at": clock(),
+        # The wall clock can step back; the table requires finished >= started.
+        "finished_at": max(started_at, clock()),
         "outcome": outcome,
         "failure_reason": classify_failure(exc) if exc is not None else None,
         "exception_class": type(exc).__name__[:100] if exc is not None else None,
