@@ -2091,14 +2091,32 @@ KR 단축코드만(hk 6970): `validator.KR_SHORT_CODE`와 같은 `[0-9A-Z]{6}`�
   때만 열리고(아니면 DB 접근 전 404), 토큰 미설정은 403·불일치는 401 이며 세션 쿠키는 대체가 아니다
   (헤더 기본 `X-Level-Plans-Token`). 배치가 없으면 `success=false, error="no_batch"` 다.
 - **생산**: 수동 `uv run python -m scripts.build_level_plans [--markets …] [--top-n N] [--symbols …]
-  [--commit]`(기본 드라이런, 종료 0 정상·1 일부 시장 실패·2 거부). 후보는 워치리스트 종목 먼저,
-  그다음 스크리너 거래대금 상위(KR 은 활성 보통주, `kr_nxt` 는 NXT 적격), Upbit 은 최근 3일 거래대금,
-  Binance 는 `BTCUSDT`·`ETHUSDT`·`SOLUSDT`·`XRPUSDT` 다.
+  [--from-scoring-run latest|RUN_ID] [--commit]`(기본 드라이런, 종료 0 정상·1 일부 시장 실패·2 거부).
+  후보는 워치리스트 종목 먼저, 그다음 스크리너 거래대금 상위(KR 은 활성 보통주, `kr_nxt` 는 NXT 적격),
+  Upbit 은 최근 3일 거래대금, Binance 는 `BTCUSDT`·`ETHUSDT`·`SOLUSDT`·`XRPUSDT` 다.
+- **점수 회차에서 후보 받기 (hk 7906)**: `--from-scoring-run`(값 생략 시 `latest`)을 주면 후보를
+  저장된 후보 점수 회차(`review.candidate_scoring_runs`)의 보드에서 가져온다. 순서는 ① 워치리스트
+  종목(운영자 경계는 그대로 적용), ② 매수 보드의 순위 행을 순위 순으로 `--top-n`(기본 20)개까지,
+  ③ 매도 보드의 모든 종목(보유 종목)이다. 같은 종목이 두 보드에 있으면 매수 행이 그 종목의
+  `scoring_board`/`scoring_rank`/`scoring_score` 가 된다. 시장 매핑은 점수 `kr` → 계획 `kr`(전체)과
+  `kr_nxt`(`kr_symbol_universe.nxt_eligible` 부분집합만), `us` → `us`, `upbit` → `upbit` 이고,
+  `binance` 점수는 USD-M 선물 인데 계획 `binance` 는 USDT 현물이라 `plan_product_unsupported` 로
+  건너뛰며(배치 행 없음), `us_day` 는 대응 점수 회차가 없어 `scoring_market_unmapped` 다.
+  `latest` 는 매핑된 점수 시장의 **컷오프가 6시간 이내**인 최신 회차만 쓰고, 없으면 기존
+  워치리스트·스크리너 후보로 그대로 폴백한다(사유 `no_recent_scoring_run`; 명시 RUN_ID 는
+  `scoring_run_not_found`/`scoring_run_market_mismatch`). 규칙(`level-plan-v1`)은 바뀌지 않는다 —
+  매도 보드 종목도 같은 규칙의 목표(매도 상단)와 손절(매도 하단)을 받는다. 계획 행의 `inputs` 에
+  `scoring_run_id`·`scoring_board`·`scoring_rank`·`scoring_score` 가 실리고(회차에서 온 종목만),
+  배치 `params.scoring_run_id` 가 그 회차를 가리킨다. 이 키들은 읽기 API 의 `derived_level_plan`
+  연결의 정본이다.
 - **경계**: 생산자·저장소·API 는 주문·원장·승인·브로커 주문 모듈을 import 하지 않는다(정적 테스트).
   유일한 브로커 import 는 공개 데모 마켓데이터 리더다. 스케줄러 등록 없음 —
-  `deploy/dagu/at-level-plans/` 는 미등록 사본이다.
-- **테스트**: `tests/services/level_plans/`(규칙·생산자·정적 가드·마이그레이션 형태),
-  `tests/routers/test_level_plans.py`, `tests/scripts/test_build_level_plans_cli.py`; DB 왕복은 CI.
+  `deploy/dagu/at-level-plans/` 는 미등록 사본이고, 점수 회차 DAG 사본 세 개
+  (`deploy/dagu/at-candidate-scoring/at-candidate-scoring-{kr,us,crypto}.yaml`)가 보유 캡처 →
+  점수 → `build_level_plans --commit --from-scoring-run latest` 단계를 그대로 옮겨 적는다.
+- **테스트**: `tests/services/level_plans/`(규칙·생산자·점수 후보·정적 가드·마이그레이션 형태),
+  `tests/routers/test_level_plans.py`, `tests/scripts/test_build_level_plans_cli.py`,
+  `tests/scripts/test_dagu_candidate_scoring_dags.py`; DB 왕복은 CI.
 
 ### KRX 종가 결정 입력 (hk 7624)
 
@@ -2188,6 +2206,17 @@ writer(`review.candidate_scoring_holdings`, broker `binance-usdm`, market
 비어 있음을 증명하지 않으며, publication 시각 규칙은 hk 7786과 같다.
 Dagu 사본은 `deploy/dagu/at-candidate-scoring/
 at-candidate-scoring-binance-usdm.yaml`(미등록)이다.
+
+**점수 회차 → 레벨 플랜 (hk 7906)**: 회차는 레벨 플랜 생산자의 후보 원천이기도 하다.
+`deploy/dagu/at-candidate-scoring/at-candidate-scoring-{kr,us,crypto}.yaml`은 등록된
+OCI 일정(KR 평일 07:52·09:33·11:33·14:33·15:47·19:33 KST, US 평일 07:13·09:43·12:43·15:43 ET,
+crypto 매 2시간 :17)을 그대로 옮긴 미등록 사본으로, 보유 캡처(`account_value_snapshot
+--scoring-market … --commit`) → 점수 `build` → `scripts.build_level_plans --commit
+--from-scoring-run latest` 순서의 체인이다. 생산자는 회차의 매수·매도 보드를 후보로 쓰고
+계획 `inputs`에 `scoring_run_id`·`scoring_board`·`scoring_rank`·`scoring_score`를 남기며,
+읽기 API는 그 키로 `derived_level_plan`을 붙인다(레벨 플랜 절·`derived_level_plan` 항목).
+회차가 없거나 6시간보다 오래되면 생산자는 기존 스크리너 후보로 폴백한다. 점수·계획 규칙과
+주문 경로는 바뀌지 않는다.
 
 일일 계획과 같은 동점 평균 백분위 공식을 적용한다. 미관측 값과 표본이 1개인 요인은
 가중평균에서 제외하고 사유를 저장한다. 확인된 시장 경보는 후보를 순위에서
@@ -2336,6 +2365,15 @@ DB 읽기 오류는 세부 내용 없이 503으로 반환한다.
   플랜 테이블이 없으면 `source_unavailable`이다. NXT 회차는 `kr_nxt`를 읽는다.
   Binance USD-M 회차의 사유는 `plan_product_unsupported`다. hk 7464의
   Binance 계획은 현물이다. 역사적 계획의 `valid_until`을 보존한다.
+- **`derived_level_plan` (hk 7906, 호환 확장)**: 회차 상세와 종목 상세의 **모든 보드 행**에
+  추가 필드가 붙는다. `derived_level_plan`은 `inputs.scoring_run_id`가 이 회차인 계획 중
+  (시장, 종목)마다 관측 시각·플랜 버전 내림차순 최신 하나이고, `scoring_run_id`와
+  `derived_after_cutoff: true`를 함께 싣는다 — 회차 **뒤에** 만든 계획이므로 시점 증거가
+  아니다. 없으면 `null` + `derived_level_plan_reason`(`no_plan_for_run`; 계획 표가 없으면
+  `source_unavailable`, Binance 회차는 `plan_product_unsupported`)이다. 위의 점시점
+  `level_plan`과 그 규칙은 바뀌지 않는다(컷오프 뒤 계획은 계속 `no_plan_proven_at_cutoff`).
+  계약 `contracts/candidate-scoring/v1/openapi.yaml`의 `BoardRow`에 두 필드와
+  `DerivedLevelPlan` 스키마가 더해졌고 예제도 같은 모양이다(v1 기존 필드·의미 불변).
 - 가격·금액·수량·관측 값은 정확한 십진 문자열이다. 점수와 백분위는 십진수로
   정확히 표현할 수 있으면 십진 문자열로, 순환소수는 저장된 정확한 분수 문자열로
   낸다. 준비도는 저장된 수치의 문자열 표현이다. 미상 점수·준비도·대기 뉴스·요인은

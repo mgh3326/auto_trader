@@ -7,7 +7,7 @@ from decimal import Decimal
 
 import pytest
 
-from app.services.level_plans import producer, rules
+from app.services.level_plans import producer, rules, scoring
 from scripts import build_level_plans
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
@@ -140,3 +140,99 @@ async def test_a_market_failure_still_builds_the_others(
     assert code == 1
     assert report["failures"] == {"kr": "RuntimeError"}
     assert "upbit" in report["markets"]
+
+
+# ---- hk 7906: --from-scoring-run ------------------------------------------
+
+RUN_ID = "11111111-1111-4111-8111-111111111111"
+
+
+async def test_invalid_run_id_is_a_refusal() -> None:
+    args = build_level_plans.parse_args(
+        ["--markets", "kr", "--from-scoring-run", "not-a-run"]
+    )
+    code, report = await build_level_plans.run(
+        args, session_factory=_Factory(), now=NOW
+    )
+    assert code == 2
+    assert report["reason"] == "invalid_scoring_run_id"
+
+
+async def test_binance_is_skipped_without_a_batch() -> None:
+    async def insert_batch(db, batch):
+        raise AssertionError("a skipped market must not store a batch")
+
+    args = build_level_plans.parse_args(
+        ["--markets", "binance", "--from-scoring-run", "latest"]
+    )
+    code, report = await build_level_plans.run(
+        args, session_factory=_Factory(), now=NOW
+    )
+    assert code == 0
+    assert report["markets"] == {}
+    assert report["from_scoring_run"]["skipped"] == {
+        "binance": "plan_product_unsupported"
+    }
+
+
+async def test_latest_run_is_passed_to_the_build(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: dict[str, object] = {}
+
+    async def resolve(db, market: str, selection: str, now: datetime):
+        run = scoring.parse_run(
+            {
+                "id": RUN_ID,
+                "market": market,
+                "cutoff_at": NOW,
+                "stored_at": NOW,
+                "payload": {"buy": [], "sell": []},
+            }
+        )
+        return scoring.Resolution(status="used", reason=None, run=run)
+
+    async def build_market(db, market, **kwargs):
+        seen[market] = kwargs.get("scoring_run")
+        return _batch(market)
+
+    monkeypatch.setattr(scoring, "resolve", resolve)
+    monkeypatch.setattr(producer, "build_market", build_market)
+    args = build_level_plans.parse_args(
+        ["--markets", "kr,kr_nxt", "--from-scoring-run", "latest"]
+    )
+    code, report = await build_level_plans.run(
+        args, session_factory=_Factory(), now=NOW
+    )
+    assert code == 0
+    assert set(seen) == {"kr", "kr_nxt"}
+    assert all(run is not None and run.run_id == RUN_ID for run in seen.values())
+    assert report["from_scoring_run"]["runs"] == {"kr": RUN_ID, "kr_nxt": RUN_ID}
+
+
+async def test_no_recent_run_falls_back_to_the_screener(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: dict[str, object] = {}
+
+    async def resolve(db, market: str, selection: str, now: datetime):
+        return scoring.Resolution("fallback", "no_recent_scoring_run", None)
+
+    async def build_market(db, market, **kwargs):
+        seen[market] = kwargs.get("scoring_run")
+        return _batch(market)
+
+    monkeypatch.setattr(scoring, "resolve", resolve)
+    monkeypatch.setattr(producer, "build_market", build_market)
+    args = build_level_plans.parse_args(
+        ["--markets", "kr", "--from-scoring-run", "latest"]
+    )
+    code, report = await build_level_plans.run(
+        args, session_factory=_Factory(), now=NOW
+    )
+    assert code == 0
+    assert seen == {"kr": None}
+    assert "kr" in report["markets"]
+    assert report["from_scoring_run"]["fallback"] == {
+        "kr": "no_recent_scoring_run"
+    }

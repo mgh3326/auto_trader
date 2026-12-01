@@ -273,6 +273,69 @@ async def halted_symbols(db: AsyncSession, symbols: Sequence[str]) -> set[str]:
     return {row.symbol for row in rows}
 
 
+_SCORING_RUNS_PRESENT = text(
+    "SELECT to_regclass('review.candidate_scoring_runs') IS NOT NULL"
+)
+
+#: One stored scoring run: the newest match of the given bounds. A ``latest``
+#: build asks for the mapped market since a cutoff, a pinned build asks by id.
+_SCORING_RUN = text(
+    """
+    SELECT id, market, cutoff_at, stored_at, payload
+      FROM review.candidate_scoring_runs
+     WHERE (CAST(:run_id AS uuid) IS NULL OR id = CAST(:run_id AS uuid))
+       AND (CAST(:market AS text) IS NULL OR market = CAST(:market AS text))
+       AND (
+           CAST(:since AS timestamptz) IS NULL
+           OR cutoff_at >= CAST(:since AS timestamptz)
+       )
+     ORDER BY cutoff_at DESC, stored_at DESC, id DESC
+     LIMIT 1
+    """
+)
+
+
+async def scoring_run(
+    db: AsyncSession,
+    *,
+    market: str | None = None,
+    run_id: str | None = None,
+    since: datetime | None = None,
+) -> dict | None:
+    """A stored candidate-scoring run, or ``None`` when no row matches.
+
+    The scoring table is read only when it exists; a missing table is a missing
+    run, never an error of the plan build.
+    """
+    if not (await db.execute(_SCORING_RUNS_PRESENT)).scalar_one():
+        return None
+    row = (
+        (
+            await db.execute(
+                _SCORING_RUN,
+                {"market": market, "run_id": run_id, "since": since},
+            )
+        )
+        .mappings()
+        .one_or_none()
+    )
+    return None if row is None else dict(row)
+
+
+_NXT_ELIGIBLE = text(
+    "SELECT symbol FROM public.kr_symbol_universe "
+    "WHERE nxt_eligible AND symbol IN :symbols"
+).bindparams(bindparam("symbols", expanding=True))
+
+
+async def nxt_eligible_symbols(db: AsyncSession, symbols: Sequence[str]) -> set[str]:
+    """The subset of ``symbols`` the stored universe marks NXT-eligible."""
+    if not symbols:
+        return set()
+    rows = await _rows(db, _NXT_ELIGIBLE, {"symbols": list(symbols)})
+    return {row.symbol for row in rows}
+
+
 _KR_TOP = text(
     """
     SELECT s.symbol

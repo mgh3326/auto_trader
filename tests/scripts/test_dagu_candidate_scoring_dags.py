@@ -1,0 +1,122 @@
+"""hk 7906 — candidate-scoring Dagu copies mirror the registered schedules.
+
+The repository keeps unregistered copies only: each copy runs the holdings
+capture, the scoring build and then the level-plan build from that run, as a
+chain of sequential steps.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+pytestmark = pytest.mark.unit
+
+ROOT = Path(__file__).resolve().parents[2]
+DAG_DIR = ROOT / "deploy" / "dagu" / "at-candidate-scoring"
+
+CASES = {
+    "at-candidate-scoring-kr.yaml": {
+        "schedules": [
+            "CRON_TZ=Asia/Seoul 52 7 * * 1-5",
+            "CRON_TZ=Asia/Seoul 33 9 * * 1-5",
+            "CRON_TZ=Asia/Seoul 33 11 * * 1-5",
+            "CRON_TZ=Asia/Seoul 33 14 * * 1-5",
+            "CRON_TZ=Asia/Seoul 47 15 * * 1-5",
+            "CRON_TZ=Asia/Seoul 33 19 * * 1-5",
+        ],
+        "market": "kr",
+        "captures": ["kis", "toss"],
+        "plans": "kr,kr_nxt",
+    },
+    "at-candidate-scoring-us.yaml": {
+        "schedules": [
+            "CRON_TZ=America/New_York 13 7 * * 1-5",
+            "CRON_TZ=America/New_York 43 9 * * 1-5",
+            "CRON_TZ=America/New_York 43 12 * * 1-5",
+            "CRON_TZ=America/New_York 43 15 * * 1-5",
+        ],
+        "market": "us",
+        "captures": ["kis", "toss"],
+        "plans": "us",
+    },
+    "at-candidate-scoring-crypto.yaml": {
+        "schedules": ["CRON_TZ=UTC 17 */2 * * *"],
+        "market": "upbit",
+        "captures": ["upbit"],
+        "plans": "upbit",
+    },
+}
+
+
+def _doc(name: str) -> Any:
+    return yaml.safe_load((DAG_DIR / name).read_text())
+
+
+@pytest.mark.parametrize("name", CASES, ids=lambda item: item)
+def test_the_copy_mirrors_the_registered_schedule(name: str) -> None:
+    doc = _doc(name)
+    case = CASES[name]
+    assert doc["schedule"] == case["schedules"]
+    assert doc["max_active_runs"] == 1
+    assert doc["worker_selector"] == {"host": "pi"}
+    # Steps stay a chain: Dagu's default sequential type, never a graph.
+    assert doc.get("type", "chain") == "chain"
+
+
+@pytest.mark.parametrize("name", CASES, ids=lambda item: item)
+def test_holdings_then_scoring_then_level_plans(name: str) -> None:
+    doc = _doc(name)
+    case = CASES[name]
+    steps = doc["steps"]
+    names = [step["name"] for step in steps]
+    assert names == [
+        *[f"capture-{account}" for account in case["captures"]],
+        "score",
+        "build-level-plans",
+    ]
+
+    for step, account in zip(steps, case["captures"], strict=False):
+        command = step["command"]
+        assert "scripts.account_value_snapshot" in command
+        assert f"--account {account} --scoring-market {case['market']} --commit" in (
+            command
+        )
+
+    score = steps[-2]["command"]
+    assert "scripts.candidate_scoring build" in score
+    assert f"--market {case['market']}" in score
+
+    plans = steps[-1]["command"]
+    assert "scripts.build_level_plans" in plans
+    assert "--commit" in plans
+    assert "--from-scoring-run latest" in plans
+    assert f"--markets {case['plans']}" in plans
+
+
+@pytest.mark.parametrize("name", CASES, ids=lambda item: item)
+def test_the_commands_are_explicit(name: str) -> None:
+    """No shell variables: Dagu expands ``$`` before the shell sees it."""
+    for step in _doc(name)["steps"]:
+        command = step["command"]
+        assert "${" not in command
+        assert "$market" not in command
+        assert "for market" not in command
+        assert '"$(cat /root/at-run/deployed-digest)"' in command
+        assert "--env-file /root/at-secrets/.env.api" in command
+        assert "--rm --init" in command
+
+
+@pytest.mark.parametrize("name", CASES, ids=lambda item: item)
+def test_nothing_registers_the_copies(name: str) -> None:
+    stem = name.removesuffix(".yaml")
+    for path in (ROOT / "deploy").rglob("*"):
+        if not path.is_file() or DAG_DIR in path.parents:
+            continue
+        if path.suffix not in {".sh", ".py", ".yaml", ".yml"}:
+            continue
+        if stem in path.read_text(errors="ignore"):
+            raise AssertionError(f"{path} registers or references {stem}")

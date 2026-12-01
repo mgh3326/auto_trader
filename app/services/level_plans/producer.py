@@ -17,10 +17,9 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from decimal import Decimal
 
-from sqlalchemy import bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.services.level_plans import readers
+from app.services.level_plans import readers, scoring
 from app.services.level_plans.rules import (
     Bar,
     DailyPlanBound,
@@ -132,8 +131,13 @@ async def build_market(
     top_n: int,
     now: datetime | None = None,
     configured_symbols: Sequence[str] = (),
+    scoring_run: scoring.ScoringRun | None = None,
 ) -> MarketPlans:
-    """Build one market's batch. Raises ``CalendarUnavailable`` on a calendar gap."""
+    """Build one market's batch. Raises ``CalendarUnavailable`` on a calendar gap.
+
+    With ``scoring_run`` the candidates come from that run's boards (hk 7906);
+    without it they come from the watchlist and the screener, unchanged.
+    """
     observed_now = now or datetime.now(UTC)
     cutoff_at = observed_now
     session = await readers.session_date_for(market, cutoff_at)
@@ -152,15 +156,38 @@ async def build_market(
     configured = tuple(configured_symbols) or (
         BINANCE_UNIVERSE if market == "binance" else ()
     )
-    candidates = await readers.candidates_for(
-        db,
-        market,
-        limit=top_n,
-        session_date=session,
-        cutoff=cutoff_at,
-        watchlist=watchlist,
-        configured=configured,
-    )
+    selection: scoring.Selection | None = None
+    if scoring_run is None:
+        candidates = await readers.candidates_for(
+            db,
+            market,
+            limit=top_n,
+            session_date=session,
+            cutoff=cutoff_at,
+            watchlist=watchlist,
+            configured=configured,
+        )
+    else:
+        # A scoring build takes its candidates from the run's boards only: the
+        # watchlist first (its bounds still apply), then ranked buys, then the
+        # held symbols of the sell board. ``kr_nxt`` can only trade symbols the
+        # universe marks NXT-eligible, so the run is filtered to those.
+        eligible: set[str] | None = None
+        if market == "kr_nxt":
+            pool = {
+                pick.symbol for picks in scoring_run.boards.values() for pick in picks
+            }
+            pool.update(watchlist or ())
+            eligible = await readers.nxt_eligible_symbols(db, sorted(pool))
+        selection = scoring.select(
+            scoring_run,
+            watchlist=tuple(watchlist or ()),
+            limit=top_n,
+            eligible=eligible,
+        )
+        candidates = list(selection.symbols)
+        if not candidates:
+            warnings.append("scoring_run_no_candidates")
     # A candidate whose symbol cannot be stored is skipped and counted, so one
     # malformed screener row never fails the whole market batch.
     symbols = [s for s in candidates if re.fullmatch(SYMBOL_PATTERN[market], s)]
@@ -178,6 +205,8 @@ async def build_market(
         warnings=warnings,
         top_n=top_n,
         configured=configured,
+        scoring_run=scoring_run,
+        picks=selection.picks if selection is not None else {},
     )
 
 
@@ -194,8 +223,11 @@ async def _assemble(
     warnings: list[str],
     top_n: int,
     configured: Sequence[str],
+    scoring_run: scoring.ScoringRun | None = None,
+    picks: dict[str, scoring.ScoringPick] | None = None,
 ) -> MarketPlans:
     extra_warnings = list(warnings)
+    picks = picks or {}
 
     if market == "binance":
         bars, cutoff_at, source_observed_at, binance_warnings = await _binance_inputs(
@@ -278,6 +310,8 @@ async def _assemble(
             non_price=request.non_price,
             fx=fx,
             cutoff=cutoff_at,
+            scoring_run=scoring_run,
+            pick=picks.get(symbol),
         )
 
     return MarketPlans(
@@ -290,6 +324,11 @@ async def _assemble(
             "top_n": top_n,
             "watchlist_state": "absent" if watchlist is None else "present",
             "declared_symbols": list(configured),
+            **(
+                {"scoring_run_id": scoring_run.run_id}
+                if scoring_run is not None
+                else {}
+            ),
         },
         watchlist_state="absent" if watchlist is None else "present",
         warnings=tuple(dict.fromkeys(extra_warnings)),
@@ -303,12 +342,7 @@ async def _nxt_eligibility(
 ) -> set[str]:
     if market != "kr_nxt" or not symbols:
         return set(symbols)
-    statement = text(
-        "SELECT symbol FROM public.kr_symbol_universe "
-        "WHERE nxt_eligible AND symbol IN :symbols"
-    ).bindparams(bindparam("symbols", expanding=True))
-    rows = (await db.execute(statement, {"symbols": list(symbols)})).all()
-    return {row.symbol for row in rows}
+    return await readers.nxt_eligible_symbols(db, symbols)
 
 
 def _input_record(
@@ -321,6 +355,8 @@ def _input_record(
     non_price: NonPriceInputs,
     fx: tuple[Decimal, str, datetime] | None,
     cutoff: datetime,
+    scoring_run: scoring.ScoringRun | None = None,
+    pick: scoring.ScoringPick | None = None,
 ) -> dict:
     def dec(value: Decimal | None) -> str | None:
         return None if value is None else str(value)
@@ -376,6 +412,18 @@ def _input_record(
         if fx is None
         else {"usd_krw": str(fx[0]), "source": fx[1], "observed_at": at(fx[2])},
         "market": market,
+        # The scoring board row this plan was built from, when the build named
+        # a run. The read API finds derived plans by ``scoring_run_id``.
+        **(
+            {
+                "scoring_run_id": scoring_run.run_id,
+                "scoring_board": pick.board,
+                "scoring_rank": pick.rank,
+                "scoring_score": pick.score,
+            }
+            if scoring_run is not None and pick is not None
+            else {}
+        ),
     }
 
 

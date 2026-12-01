@@ -1,0 +1,213 @@
+"""Plan candidates taken from a stored candidate-scoring run (hk 7906).
+
+The operator reads buy and sell candidates on the scoring boards and wants the
+same symbols to carry buy-zone levels, so a build can name a scoring run instead
+of the screener. This module is pure: it parses a stored run payload, orders its
+candidates for one plan market and decides whether a ``latest`` selection is
+current enough to use. The database read stays in
+:mod:`app.services.level_plans.readers`.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Any, Final, Literal
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.services.level_plans import readers
+
+__all__ = [
+    "MAX_RUN_AGE",
+    "SCORING_MARKET",
+    "SKIP_REASON",
+    "Resolution",
+    "ScoringPick",
+    "ScoringRun",
+    "Selection",
+    "parse_run",
+    "resolve",
+    "select",
+]
+
+#: How old a ``latest`` scoring run may be and still build plans. A scoring run
+#: is a snapshot of the market at its cutoff; six hours is the operator's bound
+#: between two scheduled scoring rounds of the slowest market.
+MAX_RUN_AGE: Final = timedelta(hours=6)
+
+#: Plan market -> the scoring-run market whose boards rank it. ``binance`` and
+#: ``us_day`` have no mapping (see ``SKIP_REASON``).
+SCORING_MARKET: Final[dict[str, str]] = {
+    "kr": "kr",
+    "kr_nxt": "kr",
+    "us": "us",
+    "upbit": "upbit",
+}
+
+#: Plan markets a scoring run never builds, with the closed reason. ``binance``
+#: scoring ranks USD-M futures while the ``binance`` plan prices USDT spot, and
+#: no scoring run ranks the US day market.
+SKIP_REASON: Final[dict[str, str]] = {
+    "binance": "plan_product_unsupported",
+    "us_day": "scoring_market_unmapped",
+}
+
+#: Boards a plan takes candidates from, in selection order.
+BOARDS: Final[tuple[str, ...]] = ("buy", "sell")
+#: The stored row field that carries each board's exact score.
+SCORE_FIELD: Final[dict[str, str]] = {"buy": "buy_strength", "sell": "reduce_basis"}
+
+#: Why a build fell back to the screener when a scoring run was requested.
+FALLBACK_REASONS: Final[tuple[str, ...]] = (
+    "no_recent_scoring_run",
+    "scoring_run_not_found",
+    "scoring_run_market_mismatch",
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ScoringPick:
+    """One stored board row, as the plan inputs record it."""
+
+    symbol: str
+    board: str
+    rank: int | None
+    score: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class ScoringRun:
+    run_id: str
+    market: str
+    cutoff_at: datetime
+    stored_at: datetime
+    boards: dict[str, tuple[ScoringPick, ...]] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class Selection:
+    """Ordered plan candidates and the board row each one came from."""
+
+    symbols: tuple[str, ...]
+    picks: dict[str, ScoringPick]
+
+
+@dataclass(frozen=True, slots=True)
+class Resolution:
+    """What a requested scoring run means for one plan market."""
+
+    status: Literal["used", "fallback", "skipped"]
+    reason: str | None
+    run: ScoringRun | None
+
+
+def parse_run(row: Mapping[str, Any]) -> ScoringRun:
+    """Build the plan-facing view of a stored scoring run."""
+    payload = row.get("payload") or {}
+    boards: dict[str, tuple[ScoringPick, ...]] = {}
+    for board in BOARDS:
+        picks: list[ScoringPick] = []
+        for item in payload.get(board) or ():
+            if not isinstance(item, Mapping):
+                continue
+            symbol = item.get("symbol")
+            if not isinstance(symbol, str) or not symbol:
+                continue
+            rank = item.get("rank")
+            if not isinstance(rank, int) or isinstance(rank, bool):
+                rank = None
+            score = item.get(SCORE_FIELD[board])
+            picks.append(
+                ScoringPick(
+                    symbol=symbol,
+                    board=board,
+                    rank=rank,
+                    score=None if score is None else str(score),
+                )
+            )
+        # Ranked rows first in rank order; a row without a rank keeps the end.
+        picks.sort(key=lambda pick: (pick.rank is None, pick.rank or 0, pick.symbol))
+        boards[board] = tuple(picks)
+    return ScoringRun(
+        run_id=str(row["id"]),
+        market=row["market"],
+        cutoff_at=row["cutoff_at"],
+        stored_at=row["stored_at"],
+        boards=boards,
+    )
+
+
+def select(
+    run: ScoringRun,
+    *,
+    watchlist: Sequence[str] = (),
+    limit: int,
+    eligible: set[str] | None = None,
+) -> Selection:
+    """Order one plan market's candidates from the run's boards.
+
+    Watchlist symbols come first (the operator's bounds still apply to them),
+    then the buy board by rank up to ``limit``, then every sell-board symbol.
+    ``eligible`` filters a market that can only trade some symbols (``kr_nxt``).
+    """
+    symbols: list[str] = []
+    picks: dict[str, ScoringPick] = {}
+    seen: set[str] = set()
+
+    def add(symbol: str) -> None:
+        if symbol and symbol not in seen:
+            seen.add(symbol)
+            symbols.append(symbol)
+
+    for symbol in sorted(watchlist):
+        if eligible is None or symbol in eligible:
+            add(symbol)
+
+    added = 0
+    for pick in run.boards.get("buy", ()):
+        if added >= limit:
+            break
+        if eligible is not None and pick.symbol not in eligible:
+            continue
+        picks.setdefault(pick.symbol, pick)
+        add(pick.symbol)
+        added += 1
+
+    for pick in run.boards.get("sell", ()):
+        if eligible is not None and pick.symbol not in eligible:
+            continue
+        # A symbol on both boards keeps its buy row: it is the ranked entry.
+        picks.setdefault(pick.symbol, pick)
+        add(pick.symbol)
+
+    return Selection(symbols=tuple(symbols), picks=picks)
+
+
+async def resolve(
+    db: AsyncSession, plan_market: str, selection: str, now: datetime
+) -> Resolution:
+    """Decide which scoring run, if any, feeds ``plan_market``.
+
+    ``selection`` is ``latest`` (the newest run of the mapped scoring market
+    within :data:`MAX_RUN_AGE`) or a run id. A market with no mapping is
+    skipped; everything else that cannot use a run falls back to the screener.
+    """
+    skip = SKIP_REASON.get(plan_market)
+    if skip is not None:
+        return Resolution(status="skipped", reason=skip, run=None)
+    scoring_market = SCORING_MARKET[plan_market]
+    if selection == "latest":
+        row = await readers.scoring_run(
+            db, market=scoring_market, since=now - MAX_RUN_AGE
+        )
+        if row is None:
+            return Resolution("fallback", "no_recent_scoring_run", None)
+    else:
+        row = await readers.scoring_run(db, run_id=selection)
+        if row is None:
+            return Resolution("fallback", "scoring_run_not_found", None)
+        if row["market"] != scoring_market:
+            return Resolution("fallback", "scoring_run_market_mismatch", None)
+    return Resolution(status="used", reason=None, run=parse_run(row))
