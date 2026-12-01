@@ -25,8 +25,6 @@ WRITER_ID_HEADERS = (
     "toss_sector_tree_versions",
     "toss_sector_ranking_snapshots",
 )
-
-
 def upgrade() -> None:
     op.create_table(
         "toss_investor_ranking_snapshots",
@@ -240,14 +238,20 @@ def upgrade() -> None:
                     REVOKE ALL ON TABLE research.{table} FROM at_marketdata_writer;
                     GRANT INSERT ON TABLE research.{table} TO at_marketdata_writer;
                     {"GRANT SELECT (id) ON TABLE research." + table + " TO at_marketdata_writer;" if table in WRITER_ID_HEADERS else ""}
+                    {"GRANT USAGE ON SEQUENCE research." + table + "_id_seq TO at_marketdata_writer;" if table in WRITER_ID_HEADERS else ""}
                     {"GRANT SELECT (market, ranking_type, duration, content_sha256, first_received_at) ON TABLE research." + table + " TO at_marketdata_writer;" if table == "toss_sector_ranking_snapshots" else ""}
                 ELSE
                     RAISE WARNING 'Toss flow writer grants skipped: at_marketdata_writer is absent';
                 END IF;
                 IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles
-                           WHERE rolname = 'at_factortrail_reader') THEN
+                           WHERE rolname = 'at_factortrail_reader')
+                   AND EXISTS (SELECT 1 FROM pg_catalog.pg_roles
+                               WHERE rolname = 'factortrail_board_login') THEN
                     REVOKE ALL ON TABLE research.{table} FROM at_factortrail_reader;
                     GRANT SELECT ON TABLE research.{table} TO at_factortrail_reader;
+                ELSIF EXISTS (SELECT 1 FROM pg_catalog.pg_roles
+                              WHERE rolname = 'at_factortrail_reader') THEN
+                    RAISE WARNING 'Toss flow reader grants skipped: factortrail_board_login is absent';
                 END IF;
                 IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles
                            WHERE rolname = 'at_app') THEN

@@ -86,7 +86,6 @@ def test_conditional_grants_allow_only_insert_and_approved_column_reads() -> Non
     assert "rolname = 'at_marketdata_writer'" in upgrade
     assert "rolname = 'at_factortrail_reader'" in upgrade
     assert "rolname = 'at_app'" in upgrade
-    assert "GRANT USAGE ON SEQUENCE" not in upgrade
     for table in (
         "toss_investor_ranking_snapshots",
         "toss_sector_tree_versions",
@@ -96,6 +95,11 @@ def test_conditional_grants_allow_only_insert_and_approved_column_reads() -> Non
             f"GRANT SELECT (id) ON TABLE research.{table} TO at_marketdata_writer;"
             in upgrade
         )
+        assert (
+            f"GRANT USAGE ON SEQUENCE research.{table}_id_seq TO at_marketdata_writer;"
+            in upgrade
+        )
+    assert upgrade.count("GRANT USAGE ON SEQUENCE research.") == 3
     assert (
         "GRANT SELECT (market, ranking_type, duration, content_sha256, first_received_at) "
         "ON TABLE research.toss_sector_ranking_snapshots TO at_marketdata_writer;"
@@ -106,6 +110,22 @@ def test_conditional_grants_allow_only_insert_and_approved_column_reads() -> Non
         "TO at_marketdata_writer;"
         not in upgrade
     )
+
+
+def test_writer_can_allocate_identity_header_ids() -> None:
+    upgrade = offline_sql(_migration())
+    sequence_grants = set(
+        re.findall(
+            r"GRANT USAGE ON SEQUENCE research\.([a-z_]+_id_seq) "
+            r"TO at_marketdata_writer;",
+            upgrade,
+        )
+    )
+    assert sequence_grants == {
+        "toss_investor_ranking_snapshots_id_seq",
+        "toss_sector_tree_versions_id_seq",
+        "toss_sector_ranking_snapshots_id_seq",
+    }
 
 
 def test_downgrade_refuses_any_populated_table(monkeypatch) -> None:
@@ -126,7 +146,22 @@ def test_contract_documents_collection_and_append_only_boundary() -> None:
     contract = Path("docs/agent-contracts/market-data-and-screener-contracts.md").read_text(
         encoding="utf-8"
     )
-    assert "### Toss investor flow and sector snapshots (hk 7826)" in contract
-    assert "provider_time_reason='not_provided'" in contract
-    assert "`at_marketdata_writer` receives INSERT on all seven tables" in contract
-    assert "serializes each `(market, ranking_type, duration)` series" in contract
+    normalized = " ".join(contract.split())
+    assert "### Toss investor flow and sector snapshots (hk 7826)" in normalized
+    assert "provider_time_reason='not_provided'" in normalized
+    assert "`at_marketdata_writer` receives INSERT on all seven tables" in normalized
+    assert "serializes each `(market, ranking_type, duration)` series" in normalized
+    assert "Sector tree hashes remain globally unique" in normalized
+    assert "`USAGE` on the three identity sequences" in normalized
+
+
+def test_factortrail_recovery_orders_closed_7788_grants_before_hk7826() -> None:
+    runbook = Path("docs/runbooks/factortrail-postgres-reader.md").read_text(
+        encoding="utf-8"
+    )
+    assert "## Recover hk 7826 Toss reader grants" in runbook
+    assert "20261201_hk7788_ft_reader" in runbook
+    assert "20261201_hk7868_hold_drop:20261201_hk7826_toss_flow" in runbook
+    for table in TABLES:
+        assert table in runbook
+    assert "Do not replay the hk 7788 grant block after applying hk 7826" in runbook
