@@ -146,3 +146,20 @@ def test_every_capture_command_is_what_its_cli_accepts(name: str) -> None:
         )
         assert args.account == account
         assert args.scoring_market == case["capture_market"]
+
+
+def test_a_binance_usdm_capture_reads_the_p4_env_file() -> None:
+    """The P4 USD-M keys live in ``.env.binance-live``, after ``.env.api``."""
+    checked = 0
+    for path in sorted(DAG_DIR.glob("*.yaml")):
+        doc = yaml.safe_load(path.read_text())
+        for step in doc.get("steps") or []:
+            command = step.get("command", "")
+            if "scripts.account_value_snapshot --account binance-usdm" not in command:
+                continue
+            checked += 1
+            assert (
+                "--env-file /root/at-secrets/.env.api --env-file "
+                "/root/at-secrets/.env.binance-live" in command
+            ), path.name
+    assert checked, "no binance-usdm capture copy to check"
