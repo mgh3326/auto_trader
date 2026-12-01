@@ -2860,7 +2860,7 @@ Naver 보고서는 `rr-<sha256(dedup_key)[:20]>`, Toss 신호는 `toss-ai:<baseD
 그래야 실패한 시도가 호출자 트랜잭션을 abort 시키지 않는다. 저장소 모양이 아직 맞지 않아 나는
 `ProgrammingError` 중 **sqlstate `42P01`(정의되지 않은 테이블)·`42703`(정의되지 않은 열)·
 `42501`(SELECT 권한 없음)** 만 missing 으로 처리하고, 그 밖의 `ProgrammingError` 는 숨기지 않고
-그대로 올린다. hk 7857 의 정의가 확정되면 이 상수·질의를 그 저장소에 맞춘다.
+그대로 올린다. hk 7857 저장소가 머지되면서 이 상수·질의는 그 표의 `observed_at`·`DATE` `base_date`·`ingested_at` 과 일치하며(`ingested_at < :cutoff` 도 요구한다), 그 형태는 `tests/services/toss_ai_signals/test_migration_shape.py` 가 고정한다(아래 「Toss AI signal store」 절).
 
 **배선 (hk 7900)**: 정책 v5 의 잠정 요인 `event_direction` 이 이 함수를 읽는다(`provisional.py`
 `_add_event_direction`, 위 「정책 v5」 절). 점수 회차·후보 순위만 읽고 주문·승인 경로는 이 값을
