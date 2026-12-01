@@ -28,6 +28,7 @@ __all__ = [
     "ScoringRun",
     "Selection",
     "parse_run",
+    "holdings_state",
     "resolve",
     "select",
 ]
@@ -75,6 +76,14 @@ class ScoringPick:
     board: str
     rank: int | None
     score: str | None
+    #: The run's own reason for leaving the row unranked, kept as stored.
+    exclusion_reason: str | None = None
+    score_unavailable_reason: str | None = None
+
+    @property
+    def unranked_reason(self) -> str:
+        """Why the run gave this row no rank (``not_ranked`` if it said nothing)."""
+        return self.exclusion_reason or self.score_unavailable_reason or "not_ranked"
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,14 +93,25 @@ class ScoringRun:
     cutoff_at: datetime
     stored_at: datetime
     boards: dict[str, tuple[ScoringPick, ...]] = field(default_factory=dict)
+    #: The run's per-board state block (``board_states``), as stored.
+    board_states: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
 class Selection:
-    """Ordered plan candidates and the board row each one came from."""
+    """Ordered plan candidates and the board row each one came from.
+
+    ``excluded`` maps a candidate the run kept off its buy board (and that no
+    sell-board row holds) to the run's reason: it is recorded as ``watch`` and
+    never gets a buy plan. ``held_excluded`` maps a symbol the run excluded from
+    buys that a sell-board row holds: it keeps its reduce plan and the buy
+    exclusion is only recorded.
+    """
 
     symbols: tuple[str, ...]
     picks: dict[str, ScoringPick]
+    excluded: dict[str, str] = field(default_factory=dict)
+    held_excluded: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,6 +145,10 @@ def parse_run(row: Mapping[str, Any]) -> ScoringRun:
                     board=board,
                     rank=rank,
                     score=None if score is None else str(score),
+                    exclusion_reason=_text(item.get("exclusion_reason")),
+                    score_unavailable_reason=_text(
+                        item.get("score_unavailable_reason")
+                    ),
                 )
             )
         # Ranked rows first in rank order; a row without a rank keeps the end.
@@ -136,7 +160,42 @@ def parse_run(row: Mapping[str, Any]) -> ScoringRun:
         cutoff_at=row["cutoff_at"],
         stored_at=row["stored_at"],
         boards=boards,
+        board_states=dict(payload.get("board_states") or {}),
     )
+
+
+def _text(value: object) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
+def holdings_state(run: ScoringRun) -> str:
+    """What the run knows about holdings, with a failed read kept apart.
+
+    ``read_failed`` (a holdings read failed) and ``unavailable`` (no usable
+    snapshot) are never ``confirmed_empty`` (a complete read that found no
+    positions). A run that stored no board state reports ``not_recorded``.
+    """
+    state = run.board_states.get("sell")
+    if not isinstance(state, Mapping):
+        return "not_recorded"
+    if state.get("state") == "not_applicable":
+        return "not_applicable"
+    accounts = state.get("holdings_accounts")
+    account_states = (
+        {item.get("state") for item in accounts.values() if isinstance(item, Mapping)}
+        if isinstance(accounts, Mapping)
+        else set()
+    )
+    reason = state.get("reason")
+    if "read_failed" in account_states or reason == "holdings_read_failed":
+        return "read_failed"
+    if state.get("state") == "unavailable":
+        return "unavailable"
+    if state.get("state") == "held":
+        return "unconfirmed"
+    if reason == "confirmed_empty" or account_states == {"confirmed_empty"}:
+        return "confirmed_empty"
+    return "ok"
 
 
 def select(
@@ -150,13 +209,23 @@ def select(
 
     Watchlist symbols come first (the operator's bounds still apply to them),
     then the buy board by rank up to ``limit``, then every sell-board symbol.
-    A buy row the run left unranked (excluded or not scored) is never a
-    candidate. ``eligible`` filters a market that can only trade some symbols
-    (``kr_nxt``).
+    A buy row the run left unranked (excluded or not scored) is never a buy
+    candidate: a watchlisted symbol with such a row is still listed, but in
+    ``Selection.excluded`` with the run's reason, so it is recorded as ``watch``
+    instead of getting a buy plan. A symbol the sell board also holds is a held
+    position and may still yield a reduce plan (``held_excluded`` only records
+    the buy exclusion). ``eligible`` filters a market that can only trade some
+    symbols (``kr_nxt``).
     """
     symbols: list[str] = []
     picks: dict[str, ScoringPick] = {}
     seen: set[str] = set()
+    sell_symbols = {pick.symbol for pick in run.boards.get("sell", ())}
+    unranked = {
+        pick.symbol: pick for pick in run.boards.get("buy", ()) if pick.rank is None
+    }
+    excluded: dict[str, str] = {}
+    held_excluded: dict[str, str] = {}
 
     def add(symbol: str) -> None:
         if symbol and symbol not in seen:
@@ -166,6 +235,8 @@ def select(
     for symbol in sorted(watchlist):
         if eligible is None or symbol in eligible:
             add(symbol)
+            if symbol in unranked and symbol not in sell_symbols:
+                excluded[symbol] = unranked[symbol].unranked_reason
 
     added = 0
     for pick in run.boards.get("buy", ()):
@@ -188,8 +259,15 @@ def select(
         # A symbol on both boards keeps its buy row: it is the ranked entry.
         picks.setdefault(pick.symbol, pick)
         add(pick.symbol)
+        if pick.symbol in unranked:
+            held_excluded[pick.symbol] = unranked[pick.symbol].unranked_reason
 
-    return Selection(symbols=tuple(symbols), picks=picks)
+    return Selection(
+        symbols=tuple(symbols),
+        picks=picks,
+        excluded=excluded,
+        held_excluded=held_excluded,
+    )
 
 
 async def resolve(

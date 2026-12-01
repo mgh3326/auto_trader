@@ -37,6 +37,14 @@ from app.services.level_plans.vocabulary import (
 
 logger = logging.getLogger(__name__)
 
+#: Batch warning for each run holdings state that is not a usable read. A
+#: confirmed empty read is a fact and carries none; it is in ``params`` only.
+HOLDINGS_WARNINGS = {
+    "read_failed": "holdings_read_failed",
+    "unavailable": "holdings_unavailable",
+    "unconfirmed": "holdings_unconfirmed",
+}
+
 #: Mock-venue universe used when no watchlist row names a symbol. Public market
 #: data only; every plan here is ``mock_only``.
 BINANCE_UNIVERSE: tuple[str, ...] = ("BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT")
@@ -192,6 +200,11 @@ async def build_market(
             warnings.append("declared_symbols_ignored")
         if not candidates:
             warnings.append("scoring_run_no_candidates")
+        # A failed holdings read is reported apart from confirmed zero holdings:
+        # the sell board is empty either way, but only one of them is a fact.
+        holdings = scoring.holdings_state(scoring_run)
+        if holdings in HOLDINGS_WARNINGS:
+            warnings.append(HOLDINGS_WARNINGS[holdings])
     # A candidate whose symbol cannot be stored is skipped and counted, so one
     # malformed screener row never fails the whole market batch.
     symbols = [s for s in candidates if re.fullmatch(SYMBOL_PATTERN[market], s)]
@@ -211,6 +224,8 @@ async def build_market(
         configured=configured,
         scoring_run=scoring_run,
         picks=selection.picks if selection is not None else {},
+        excluded=selection.excluded if selection is not None else {},
+        held_excluded=selection.held_excluded if selection is not None else {},
     )
 
 
@@ -229,9 +244,13 @@ async def _assemble(
     configured: Sequence[str],
     scoring_run: scoring.ScoringRun | None = None,
     picks: dict[str, scoring.ScoringPick] | None = None,
+    excluded: dict[str, str] | None = None,
+    held_excluded: dict[str, str] | None = None,
 ) -> MarketPlans:
     extra_warnings = list(warnings)
     picks = picks or {}
+    excluded = excluded or {}
+    held_excluded = held_excluded or {}
 
     if market == "binance":
         bars, cutoff_at, source_observed_at, binance_warnings = await _binance_inputs(
@@ -302,6 +321,7 @@ async def _assemble(
             mock_unlisted=bound is None,
             halted=symbol in halted,
             nxt_eligible=symbol in nxt_eligible,
+            scoring_excluded=excluded.get(symbol),
         )
         plan = build_plan(request)
         plans.append(plan)
@@ -316,6 +336,8 @@ async def _assemble(
             cutoff=cutoff_at,
             scoring_run=scoring_run,
             pick=picks.get(symbol),
+            buy_exclusion=excluded.get(symbol) or held_excluded.get(symbol),
+            buy_excluded=symbol in excluded,
         )
 
     return MarketPlans(
@@ -329,7 +351,10 @@ async def _assemble(
             "watchlist_state": "absent" if watchlist is None else "present",
             "declared_symbols": list(configured),
             **(
-                {"scoring_run_id": scoring_run.run_id}
+                {
+                    "scoring_run_id": scoring_run.run_id,
+                    "holdings_state": scoring.holdings_state(scoring_run),
+                }
                 if scoring_run is not None
                 else {}
             ),
@@ -361,6 +386,8 @@ def _input_record(
     cutoff: datetime,
     scoring_run: scoring.ScoringRun | None = None,
     pick: scoring.ScoringPick | None = None,
+    buy_exclusion: str | None = None,
+    buy_excluded: bool = False,
 ) -> dict:
     def dec(value: Decimal | None) -> str | None:
         return None if value is None else str(value)
@@ -426,6 +453,20 @@ def _input_record(
                 "scoring_score": pick.score,
             }
             if scoring_run is not None and pick is not None
+            else {}
+        ),
+        # hk 8005: the run left this symbol off its buy board. ``outcome`` says
+        # whether that stopped the plan (no sell-board row holds it: ``watch``) or
+        # the symbol is held and keeps its reduce plan (``reduce``).
+        **(
+            {
+                "scoring_buy_exclusion": {
+                    "scoring_run_id": scoring_run.run_id,
+                    "reason": buy_exclusion,
+                    "outcome": "watch" if buy_excluded else "reduce",
+                }
+            }
+            if scoring_run is not None and buy_exclusion is not None
             else {}
         ),
     }

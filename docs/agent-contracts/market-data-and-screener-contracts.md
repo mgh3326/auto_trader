@@ -2130,6 +2130,25 @@ KR 단축코드만(hk 6970): `validator.KR_SHORT_CODE`와 같은 `[0-9A-Z]{6}`�
   `scoring_run_id`·`scoring_board`·`scoring_rank`·`scoring_score` 가 실리고(회차에서 온 종목만),
   배치 `params.scoring_run_id` 가 그 회차를 가리킨다. 이 키들은 읽기 API 의 `derived_level_plan`
   연결의 정본이다.
+- **점수 회차의 매수 제외와 보유 읽기 상태 (hk 8005)**: 회차가 매수 보드에서 순위를 주지 않은 행
+  (`rank` 없음: 시장 위험·자산군 제외·필수 요인 누락·준비도 미달)의 종목은 **어느 경로로 들어와도
+  매수 계획을 만들지 않는다.** 워치리스트가 강제로 넣은 종목이 이런 행이고 매도 보드에 없으면 계획
+  행은 `watch`, `reason_code="scoring_run_excluded"`, `reason_detail` = 회차가 저장한 이유
+  (`exclusion_reason`, 없으면 `score_unavailable_reason`, 둘 다 없으면 `not_ranked`: `market_risk`·
+  `stable_list`·`required_factor_missing:<요인>` 등)이고 가격·수량 필드는 비어 있다. 워치리스트에도
+  없는 제외 행은 전과 같이 후보가 아니며 행도 없다. 🔴 같은 종목이 매도 보드(보유)에도 있으면
+  감축 결정은 매수 제외와 별개이므로 기존대로 매도 보드 행으로 계획이 만들어진다. 이때 매수 제외는
+  계획 행의 `inputs.scoring_buy_exclusion = {scoring_run_id, reason, outcome}` 에만 기록되고
+  (`outcome` = 계획이 막힌 `watch`, 보유라 계획이 유지된 `reduce`) 계획 필드는 바뀌지 않는다.
+  새 닫힌 코드 `scoring_run_excluded` 는 `RATIONALE_CODES`·`WATCH_REASONS` 에 더해졌고 마이그레이션
+  `20261202_hk8005_plan_excluded` 가 rationale CHECK 를 정의로 찾아 그 목록으로 바꾼다(추가형,
+  downgrade 는 그 코드를 쓴 행이 있으면 거부). 점수 회차 빌드는 회차의 보유 읽기 상태를 배치
+  `params.holdings_state` 에 싣는다 — `read_failed`(어느 계좌든 읽기 실패)·`unavailable`(쓸 수 있는
+  스냅샷 없음)·`unconfirmed`(오래됨·일부)·`confirmed_empty`(완전한 읽기에서 포지션 0)·`ok`·
+  `not_applicable`·`not_recorded`(상태 블록 없는 옛 회차). 앞 세 가지는 배치 경고
+  `holdings_read_failed`·`holdings_unavailable`·`holdings_unconfirmed` 도 남긴다. 읽기 실패나
+  미확인은 "보유 없음"이 아니며 `confirmed_empty` 만 사실이다(경고 없음). 스크리너 빌드에는 이
+  키들이 없다.
 - **경계**: 생산자·저장소·API 는 주문·원장·승인·브로커 주문 모듈을 import 하지 않는다(정적 테스트).
   유일한 브로커 import 는 공개 데모 마켓데이터 리더다. 스케줄러 등록 없음 —
   `deploy/dagu/at-level-plans/` 는 미등록 사본이고, 점수 회차 DAG 사본 세 개

@@ -601,3 +601,160 @@ async def test_kr_nxt_keeps_only_the_nxt_eligible_symbols(
     )
 
     assert [plan.symbol for plan in batch.plans] == ["000270", "068270"]
+
+
+# ---- hk 8005: run exclusions never become buy plans -------------------------
+
+
+def _excluding_run(
+    *,
+    sell: tuple[str, ...] = (),
+    board_states: dict | None = None,
+    buy: list[dict] | None = None,
+) -> scoring.ScoringRun:
+    return scoring.parse_run(
+        {
+            "id": RUN_ID,
+            "market": "kr",
+            "cutoff_at": NOW,
+            "stored_at": NOW,
+            "payload": {
+                "buy": buy
+                if buy is not None
+                else [
+                    {"symbol": "005930", "rank": 1, "buy_strength": "1"},
+                    {
+                        "symbol": "068270",
+                        "rank": None,
+                        "exclusion_reason": "market_risk",
+                    },
+                    {
+                        "symbol": "035420",
+                        "rank": None,
+                        "score_unavailable_reason": "required_factor_missing:momentum",
+                    },
+                    {
+                        "symbol": "459580",
+                        "rank": None,
+                        "exclusion_reason": "stable_list",
+                    },
+                ],
+                "sell": [
+                    {"symbol": symbol, "rank": None, "reduce_basis": "-0.5"}
+                    for symbol in sell
+                ],
+                "board_states": board_states or {},
+            },
+        }
+    )
+
+
+def _listed(monkeypatch: pytest.MonkeyPatch, *symbols: str) -> None:
+    bounds = {
+        symbol: WatchlistBound(
+            market="kr",
+            symbol=symbol,
+            budget_krw=Decimal("600000"),
+            allowed_side="both",
+        )
+        for symbol in symbols
+    }
+
+    async def watchlist_bounds(db, market: str):
+        return bounds
+
+    _patch(monkeypatch, watchlist_bounds=watchlist_bounds)
+
+
+@pytest.mark.parametrize(
+    ("symbol", "reason"),
+    [
+        ("068270", "market_risk"),
+        ("035420", "required_factor_missing:momentum"),
+        ("459580", "stable_list"),
+    ],
+)
+async def test_a_watchlisted_symbol_the_run_excluded_gets_no_buy_plan(
+    monkeypatch: pytest.MonkeyPatch, symbol: str, reason: str
+) -> None:
+    _listed(monkeypatch, symbol)
+    batch = await producer.build_market(
+        None, "kr", top_n=20, now=NOW, scoring_run=_excluding_run()
+    )
+
+    plan = next(plan for plan in batch.plans if plan.symbol == symbol)
+    assert plan.state == "watch"
+    assert plan.reason_code == "scoring_run_excluded"
+    assert plan.reason_detail == reason
+    assert plan.buy_limit_price is None and plan.quantity is None
+    record = batch.inputs[symbol]["scoring_buy_exclusion"]
+    assert record == {"scoring_run_id": RUN_ID, "reason": reason, "outcome": "watch"}
+    # The ranked buy row is still an ordinary plan.
+    assert next(p for p in batch.plans if p.symbol == "005930").state == "active"
+
+
+async def test_a_held_excluded_symbol_may_still_get_a_reduce_plan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _listed(monkeypatch, "068270")
+    batch = await producer.build_market(
+        None, "kr", top_n=20, now=NOW, scoring_run=_excluding_run(sell=("068270",))
+    )
+
+    plan = next(plan for plan in batch.plans if plan.symbol == "068270")
+    assert plan.state == "active"
+    assert plan.reason_code is None
+    record = batch.inputs["068270"]
+    assert record["scoring_board"] == "sell"
+    assert record["scoring_buy_exclusion"]["outcome"] == "reduce"
+    assert record["scoring_buy_exclusion"]["reason"] == "market_risk"
+
+
+async def test_a_holdings_read_failure_is_not_confirmed_zero_holdings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch(monkeypatch)
+    failed = await producer.build_market(
+        None,
+        "kr",
+        top_n=20,
+        now=NOW,
+        scoring_run=_excluding_run(
+            board_states={
+                "sell": {
+                    "state": "unavailable",
+                    "reason": "holdings_read_failed",
+                    "holdings_accounts": {"a": {"state": "read_failed"}},
+                }
+            }
+        ),
+    )
+    empty = await producer.build_market(
+        None,
+        "kr",
+        top_n=20,
+        now=NOW,
+        scoring_run=_excluding_run(
+            board_states={
+                "sell": {
+                    "state": "empty",
+                    "reason": "confirmed_empty",
+                    "holdings_accounts": {"a": {"state": "confirmed_empty"}},
+                }
+            }
+        ),
+    )
+
+    assert failed.params["holdings_state"] == "read_failed"
+    assert "holdings_read_failed" in failed.warnings
+    assert empty.params["holdings_state"] == "confirmed_empty"
+    assert not any(w.startswith("holdings_") for w in empty.warnings)
+
+
+async def test_screener_builds_carry_no_scoring_exclusion_keys(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch(monkeypatch)
+    batch = await producer.build_market(None, "kr", top_n=3, now=NOW)
+    assert "holdings_state" not in batch.params
+    assert "scoring_buy_exclusion" not in batch.inputs["005930"]

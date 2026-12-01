@@ -85,10 +85,33 @@ def test_market_symbol_check_matches_the_migration() -> None:
     assert expected in rendered
 
 
+def _load_exclusion_migration() -> Any:
+    spec = importlib.util.spec_from_file_location(
+        "hk8005_migration", ROOT / "alembic/versions/20261202_hk8005_plan_excluded.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def test_vocabulary_matches_the_migration_literals() -> None:
     module = _load()
+    newer = _load_exclusion_migration()
     assert tuple(module.MARKET_VALUES) == vocabulary.MARKETS
-    assert tuple(module.RATIONALE_VALUES) == vocabulary.RATIONALE_CODES
+    # hk 7464 created the CHECK; hk 8005 widened it by exactly one code.
+    assert tuple(module.RATIONALE_VALUES) == newer.PREVIOUS_VALUES
+    assert tuple(newer.RATIONALE_VALUES) == vocabulary.RATIONALE_CODES
+    assert vocabulary.RATIONALE_CODES[-1] == newer.NEW_CODE == "scoring_run_excluded"
+    assert newer.NEW_CODE in vocabulary.WATCH_REASONS
+
+
+def test_the_widening_finds_the_check_by_definition_and_refuses_downgrade() -> None:
+    newer = _load_exclusion_migration()
+    drop, add = newer._replace(newer.RATIONALE_VALUES)
+    assert "pg_get_constraintdef(oid) LIKE '%rationale_codes <@%'" in drop
+    assert "'scoring_run_excluded'" in add
+    assert "ck_level_plans_rationale_codes" in add
 
 
 def test_guard_ddl_refuses_updates_and_truncates() -> None:
