@@ -150,11 +150,15 @@ def replay_level_plan(
         fill_price: Decimal | None = None
         #: The order is live only inside the plan's validity: bounded by the
         #: plan's time and by at most ``validity`` rows.
+        resume_index: int | None = None
         last_bar = index
         while last_bar + 1 < len(bars) and last_bar + 1 - index <= validity:
             position = last_bar + 1
             bar = bars[position]
             if valid_until is not None and bar.time > valid_until:
+                # The plan expired between closes; the next plan starts at the
+                # first observed close at or after the expiry.
+                resume_index = position
                 break
             last_bar = position
             if bar.low <= limit_price:
@@ -162,9 +166,14 @@ def replay_level_plan(
                 fill_price = min(bar.open, limit_price)
                 break
         if fill_index is None or fill_price is None:
-            # The plan expires at ``last_bar``; that bar's close is where the
-            # Pine cancels the order and builds the next plan.
-            index = last_bar if last_bar > index else index + 1
+            # The plan expires at ``valid_until``; planning resumes at the first
+            # observed close at or after it (or at the last bar of the row
+            # window, whose close is where the Pine cancels and re-plans).
+            if resume_index is None:
+                resume_index = last_bar
+            if resume_index >= len(bars):
+                break
+            index = max(resume_index, index + 1)
             continue
         quantity = plan.quantity
         notes: list[str] = []

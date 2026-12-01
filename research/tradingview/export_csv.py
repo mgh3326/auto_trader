@@ -210,9 +210,9 @@ def read_trades_csv(
         type_index = positions["Type"]
         number_index = positions["Trade #"]
 
-        trades: list[TvTrade] = []
-        pending: tuple[str, datetime, Decimal, Decimal | None, int, int] | None = None
-        previous_number: int | None = None
+        groups: list[dict[str, object]] = []
+        current_number: int | None = None
+        current: dict[str, object] | None = None
         for line, record in enumerate(reader, start=2):
             if not any(field.strip() for field in record):
                 continue
@@ -221,12 +221,16 @@ def read_trades_csv(
                     f"line {line}: expected {len(names)} fields, got {len(record)}"
                 )
             number = _parse_trade_number(record[number_index], line)
-            if previous_number is not None and number != previous_number + 1:
-                raise ExportFormatError(
-                    f"line {line}: Trade # {number} does not follow"
-                    f" {previous_number}; export rows must be consecutive"
-                )
-            previous_number = number
+            if current is None or number != current_number:
+                if current is not None:
+                    groups.append(current)
+                    if number != int(current_number) + 1:
+                        raise ExportFormatError(
+                            f"line {line}: Trade # {number} does not follow"
+                            f" {current_number}; trade numbers must ascend by one"
+                        )
+                current_number = number
+                current = {"number": number, "entry": None, "exit": None}
             kind = _ROW_TYPES_LOWER.get(record[type_index].strip().lower())
             if kind is None:
                 raise ExportFormatError(
@@ -240,31 +244,18 @@ def read_trades_csv(
             assert price is not None
             if price <= 0:
                 raise ExportFormatError(f"line {line}: non-positive price")
-            if kind[0] == "entry":
-                if pending is not None:
-                    raise ExportFormatError(
-                        f"line {line}: entry {side} follows an entry without an exit"
-                    )
-                quantity = (
-                    _parse_decimal(
-                        record[positions[qty_column]], qty_column, line, optional=True
-                    )
-                    if qty_column is not None
-                    else None
-                )
-                pending = (side, moment, price, quantity, line, number)
-                continue
-            if pending is None:
-                raise ExportFormatError(f"line {line}: exit {side} without an entry")
-            entry_side, entry_time, entry_price, quantity, entry_row, _ = pending
-            if entry_side != side:
+            slot = kind[0]
+            if current[slot] is not None:
                 raise ExportFormatError(
-                    f"line {line}: exit {side} closes an entry {entry_side}"
+                    f"line {line}: Trade # {number} has two {slot} rows"
                 )
-            if moment < entry_time:
-                raise ExportFormatError(
-                    f"line {line}: exit {side} is before its entry on line {entry_row}"
+            quantity = (
+                _parse_decimal(
+                    record[positions[qty_column]], qty_column, line, optional=True
                 )
+                if slot == "entry" and qty_column is not None
+                else None
+            )
             profit = (
                 _parse_decimal(
                     record[positions[profit_column]],
@@ -272,27 +263,64 @@ def read_trades_csv(
                     line,
                     optional=True,
                 )
-                if profit_column is not None
+                if slot == "exit" and profit_column is not None
                 else None
             )
+            current[slot] = {
+                "side": side,
+                "time": moment,
+                "price": price,
+                "quantity": quantity,
+                "profit": profit,
+                "row": line,
+            }
+        if current is not None:
+            groups.append(current)
+
+        trades: list[TvTrade] = []
+        open_entries = 0
+        for group in groups:
+            entry_row = group["entry"]
+            exit_row = group["exit"]
+            if entry_row is None:
+                assert isinstance(exit_row, dict)
+                raise ExportFormatError(
+                    f"line {exit_row['row']}: Trade # {group['number']} has an"
+                    f" exit {exit_row['side']} without an entry"
+                )
+            if exit_row is None:
+                # A file can end on an open trade; it is never turned into a
+                # round trip.
+                open_entries += 1
+                continue
+            assert isinstance(entry_row, dict)
+            if entry_row["side"] != exit_row["side"]:
+                raise ExportFormatError(
+                    f"line {exit_row['row']}: exit {exit_row['side']} closes an"
+                    f" entry {entry_row['side']} in Trade # {group['number']}"
+                )
+            if exit_row["time"] < entry_row["time"]:
+                raise ExportFormatError(
+                    f"line {exit_row['row']}: exit {exit_row['side']} is before"
+                    f" its entry on line {entry_row['row']}"
+                )
             trades.append(
                 TvTrade(
-                    side=side,
-                    entry_time=entry_time,
-                    entry_price=entry_price,
-                    exit_time=moment,
-                    exit_price=price,
-                    quantity=quantity,
-                    profit=profit,
-                    entry_row=entry_row,
-                    exit_row=line,
+                    side=exit_row["side"],
+                    entry_time=entry_row["time"],
+                    entry_price=entry_row["price"],
+                    exit_time=exit_row["time"],
+                    exit_price=exit_row["price"],
+                    quantity=entry_row["quantity"],
+                    profit=exit_row["profit"],
+                    entry_row=entry_row["row"],
+                    exit_row=exit_row["row"],
                 )
             )
-            pending = None
     return ExportTrades(
         trades=tuple(trades),
         quote_currency=quote_currency,
-        open_entries=0 if pending is None else 1,
+        open_entries=open_entries,
     )
 
 

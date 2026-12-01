@@ -154,18 +154,16 @@ def _write_export(
 ) -> Path:
     header = "Trade #,Type,Date and time,Signal,Price KRW,Contracts,Profit KRW,Profit %"
     lines = [header]
-    number = 0
     for index, trade in enumerate(result.trades, start=1):
-        number += 1
         shift = exit_price_shift if index == 1 else Decimal(0)
         time_shift = exit_time_shift if index == 1 else timedelta(0)
+        # TradingView gives the entry and exit of one trade the same Trade #.
         lines.append(
-            f"{number},Entry long,{trade.entry_time.strftime('%Y-%m-%d %H:%M')},Long,"
-            f"{trade.entry_price},{trade.quantity},,"
+            f"{index},Entry long,{trade.entry_time.strftime('%Y-%m-%d %H:%M')},"
+            f"Long,{trade.entry_price},{trade.quantity},,"
         )
-        number += 1
         lines.append(
-            f"{number},Exit long,"
+            f"{index},Exit long,"
             f"{(trade.exit_time + time_shift).strftime('%Y-%m-%d %H:%M')},,"
             f"{trade.exit_price + shift},,{trade.pnl},"
         )
@@ -362,26 +360,65 @@ def test_level_plan_holds_a_plan_until_its_valid_until(monkeypatch) -> None:
     assert gaps == {5}, "an unfilled plan owns the next five bars before a new one"
 
 
-def test_export_pairs_rows_by_consecutive_trade_number(tmp_path) -> None:
-    skipped = tmp_path / "skipped.csv"
-    skipped.write_text(
-        "Trade #,Type,Date and time,Signal,Price KRW\n"
-        "1,Entry long,2026-02-12 06:30,Long,93\n"
-        "3,Exit long,2026-02-13 06:30,,96\n",
+def test_export_groups_rows_by_trade_number(tmp_path) -> None:
+    path = tmp_path / "grouped.csv"
+    path.write_text(
+        "Trade #,Type,Date and time,Signal,Price KRW,Profit KRW\n"
+        "1,Exit long,2026-02-13 06:30,,96,300\n"
+        "1,Entry long,2026-02-12 06:30,Long,93,\n"
+        "2,Entry long,2026-02-14 06:30,Long,94,\n"
+        "2,Exit long,2026-02-15 06:30,,97,250\n",
         encoding="utf-8",
     )
-    with pytest.raises(ExportFormatError, match="must be consecutive"):
-        read_trades_csv(skipped, export_tz=UTC)
+    export = read_trades_csv(path, export_tz=UTC)
+    assert [(t.side, t.entry_price, t.exit_price, t.profit) for t in export.trades] == [
+        ("long", Decimal("93"), Decimal("96"), Decimal("300")),
+        ("long", Decimal("94"), Decimal("97"), Decimal("250")),
+    ]
+    assert export.open_entries == 0
 
-    double_entry = tmp_path / "double.csv"
-    double_entry.write_text(
+
+def test_export_rejects_bad_trade_groups(tmp_path) -> None:
+    duplicate = tmp_path / "duplicate.csv"
+    duplicate.write_text(
         "Trade #,Type,Date and time,Signal,Price KRW\n"
         "1,Entry long,2026-02-12 06:30,Long,93\n"
-        "2,Entry long,2026-02-12 07:30,Long,94\n",
+        "1,Entry long,2026-02-12 07:30,Long,94\n",
         encoding="utf-8",
     )
-    with pytest.raises(ExportFormatError, match="without an exit"):
-        read_trades_csv(double_entry, export_tz=UTC)
+    with pytest.raises(ExportFormatError, match="two entry rows"):
+        read_trades_csv(duplicate, export_tz=UTC)
+
+    exit_only = tmp_path / "exit_only.csv"
+    exit_only.write_text(
+        "Trade #,Type,Date and time,Signal,Price KRW\n"
+        "1,Exit long,2026-02-13 06:30,,96\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ExportFormatError, match="without an entry"):
+        read_trades_csv(exit_only, export_tz=UTC)
+
+    gap = tmp_path / "gap.csv"
+    gap.write_text(
+        "Trade #,Type,Date and time,Signal,Price KRW\n"
+        "1,Entry long,2026-02-12 06:30,Long,93\n"
+        "1,Exit long,2026-02-13 06:30,,96\n"
+        "3,Entry long,2026-02-14 06:30,Long,94\n"
+        "3,Exit long,2026-02-15 06:30,,97\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ExportFormatError, match="ascend by one"):
+        read_trades_csv(gap, export_tz=UTC)
+
+    wrong_side = tmp_path / "wrong_side.csv"
+    wrong_side.write_text(
+        "Trade #,Type,Date and time,Signal,Price KRW\n"
+        "1,Entry long,2026-02-12 06:30,Long,93\n"
+        "1,Exit short,2026-02-13 06:30,,96\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ExportFormatError, match="closes an entry"):
+        read_trades_csv(wrong_side, export_tz=UTC)
 
 
 def test_export_ending_on_an_entry_is_an_open_trade(tmp_path) -> None:
@@ -401,7 +438,7 @@ def test_profit_percent_is_never_monetary(tmp_path) -> None:
     only_percent.write_text(
         "Trade #,Type,Date and time,Signal,Price KRW,Profit %\n"
         "1,Entry long,2026-02-12 06:30,Long,93,\n"
-        "2,Exit long,2026-02-13 06:30,,96,3.21\n",
+        "1,Exit long,2026-02-13 06:30,,96,3.21\n",
         encoding="utf-8",
     )
     trade = read_trades_csv(only_percent, export_tz=UTC).trades[0]
@@ -411,7 +448,7 @@ def test_profit_percent_is_never_monetary(tmp_path) -> None:
     percent_first.write_text(
         "Trade #,Type,Date and time,Signal,Price KRW,Profit %,Profit KRW\n"
         "1,Entry long,2026-02-12 06:30,Long,93,,\n"
-        "2,Exit long,2026-02-13 06:30,,96,3.21,500\n",
+        "1,Exit long,2026-02-13 06:30,,96,3.21,500\n",
         encoding="utf-8",
     )
     trade = read_trades_csv(percent_first, export_tz=UTC).trades[0]
@@ -476,6 +513,76 @@ def test_rsi_band_manages_the_position_across_a_missing_day() -> None:
     trade = result.trades[0]
     assert trade.exit_reason == "time_stop"
     assert result.open_positions == ()
+
+
+FIXTURE_EXPORT = (
+    Path(__file__).resolve().parent / "fixtures" / "tradingview_list_of_trades.csv"
+)
+
+
+def test_cli_consumes_an_unmodified_tradingview_export(tmp_path, capsys) -> None:
+    """The fixture has TradingView's published headers and exit-first rows."""
+    bars_path = _write_bars(tmp_path / "bars.csv", _level_bars())
+    code, output = _run(capsys, _level_args(bars_path, FIXTURE_EXPORT))
+    assert code == compare_exports.EXIT_OK
+    report = _summary(output)
+    assert report["tv_trades"] == 2
+    assert report["matched"] == 2
+    assert report["missing_in_export"] == 0
+    assert report["extra_in_export"] == 0
+    assert report["mismatches"] == 0
+    # Monetary P&L came from the Profit KRW column.
+    assert report["trades"][0]["tv_pnl"] == "241935"
+
+
+def test_level_plan_resumes_at_the_first_close_after_expiry(monkeypatch) -> None:
+    built: list[datetime] = []
+    original = level_rules.build_plan
+
+    def spy(request: level_rules.PlanRequest):
+        plan = original(request)
+        if plan.state == "active":
+            built.append(request.cutoff)
+        return plan
+
+    monkeypatch.setattr(level_rules, "build_plan", spy)
+    # The expiry close is not observed: closes on days 0..21 and 24..44.
+    # The day-19 plan expires on day 22; the next observed close is day 24.
+    days = list(range(22)) + list(range(24, 45))
+    bars = [
+        BarRow(
+            time=_START + timedelta(days=day),
+            open=Decimal("100"),
+            high=Decimal("102"),
+            low=Decimal("100"),
+            close=Decimal("100"),
+        )
+        for day in days
+    ]
+    result = replay_level_plan(bars, symbol="KRW-BTC", market="upbit")
+
+    assert result.trades == ()
+    offsets = {(cutoff - _START).days for cutoff in built}
+    assert 24 in offsets, "planning resumes at the first close at/after expiry"
+    assert 21 not in offsets, "a plan must not be replaced before it expires"
+
+
+def test_cli_rejects_a_non_finite_match_window(tmp_path, capsys) -> None:
+    bars_path = _write_bars(tmp_path / "bars.csv", _level_bars())
+    code = compare_exports.main(
+        [*_level_args(bars_path, FIXTURE_EXPORT), "--match-window-days", "1e308"]
+    )
+    captured = capsys.readouterr()
+    assert code == compare_exports.EXIT_INPUT_ERROR
+    assert "finite after conversion" in captured.err
+
+
+def test_argparse_refuses_an_infinite_time_tolerance(tmp_path) -> None:
+    bars_path = _write_bars(tmp_path / "bars.csv", _level_bars())
+    with pytest.raises(SystemExit):
+        compare_exports.main(
+            [*_level_args(bars_path, FIXTURE_EXPORT), "--time-tolerance-seconds", "inf"]
+        )
 
 
 def test_bars_csv_rejects_an_unknown_column(tmp_path) -> None:

@@ -71,6 +71,7 @@ bool sizeOk = not na(targetNotional) and targetNotional >= minEntryNotionalKrw a
 var int dir = 0
 var float stopPrice = na
 var int entryBar = na
+var float entryPrice = na
 var int banUntilTime = na
 
 // A closed trade updates the re-entry ban: a hard stop or any exit at
@@ -89,23 +90,27 @@ if strategy.closedtrades != strategy.closedtrades[1]
 if dir != 0 and strategy.position_size == 0
     dir := 0
 
-bool canEnter = dir == 0 and (na(banUntilTime) or time >= banUntilTime) and sizeOk
-bool entrySignal = canEnter and not na(r60) and r60 > 0 and not na(rsi) and rsi <= pullbackRsiMax and close > close[1]
-
 if dir == 1
     bool trendExit = not na(r60) and r60 <= 0
     bool timeExit = not na(entryBar) and bar_index - entryBar >= timeStopSlots
-    if trendExit
-        strategy.close("Long", comment="trend_exit")
+    if trendExit or timeExit
+        strategy.close("Long", comment=trendExit ? "trend_exit" : "time_stop")
         dir := 0
-    else if timeExit
-        strategy.close("Long", comment="time_stop")
-        dir := 0
+        // AT bans re-entry after an exit at -4.5% or worse; judge it on this
+        // close so a same-close re-entry is checked against the ban, exactly
+        // as the replay does after it clears the position.
+        if not na(entryPrice) and close / entryPrice - 1.0 <= -reentryBanLoss
+            banUntilTime := time + reentryBanDays * 86400000
+
+// Evaluated after the exit block: AT may close and re-enter on the same close.
+bool canEnter = dir == 0 and (na(banUntilTime) or time >= banUntilTime) and sizeOk
+bool entrySignal = canEnter and not na(r60) and r60 > 0 and not na(rsi) and rsi <= pullbackRsiMax and close > close[1]
 
 if dir == 0 and entrySignal
     strategy.entry("Long", strategy.long, qty=quantity)
     dir := 1
     stopPrice := close * (1.0 - hardStopFraction)
+    entryPrice := close
     entryBar := bar_index
 
 if dir == 1

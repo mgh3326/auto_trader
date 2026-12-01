@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
@@ -236,7 +237,7 @@ def _non_negative(value: str) -> float:
         parsed = float(value)
     except ValueError as error:
         raise argparse.ArgumentTypeError(f"not a number: {value!r}") from error
-    if parsed < 0 or parsed != parsed:
+    if not math.isfinite(parsed) or parsed < 0:
         raise argparse.ArgumentTypeError("value must be a finite non-negative")
     return parsed
 
@@ -275,6 +276,14 @@ def _parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
+        match_window_seconds = args.match_window_days * 86400.0
+        if not math.isfinite(match_window_seconds) or not math.isfinite(
+            args.time_tolerance_seconds
+        ):
+            raise ValueError(
+                "match window and time tolerance must be finite after "
+                "conversion to seconds"
+            )
         bars = read_bars_csv(args.bars)
         export = read_trades_csv(
             args.export_path,
@@ -295,7 +304,7 @@ def main(argv: list[str] | None = None) -> int:
             result,
             export,
             tolerance=args.tolerance,
-            match_window_seconds=args.match_window_days * 86400.0,
+            match_window_seconds=match_window_seconds,
             time_tolerance_seconds=args.time_tolerance_seconds,
         )
     except (BarCsvError, ExportFormatError, ValueError) as error:

@@ -6,10 +6,14 @@
 // FILLS: strategy.* orders below are TradingView backtester simulation only —
 // virtual fills. They are not broker fills and never reach an AT ledger.
 // CADENCE: one plan is placed at a flat bar close and its limit buy stays live
-// until the plan's expiry (EQUITY_EXPIRY_SESSIONS bars / CRYPTO_EXPIRY_DAYS
-// bars on a daily chart). It is never re-priced by an intervening bar; at the
-// expiry close it is cancelled and the same close may build the next plan.
-// The comparison replay uses exactly this model.
+// until the plan's expiry: EQUITY_EXPIRY_SESSIONS observed bars for equity and
+// CRYPTO_EXPIRY_DAYS elapsed days for crypto, as AT computes them. It is never
+// re-priced by an intervening bar; at the first close at or after expiry it is
+// cancelled and the same close may build the next plan, and planning resumes
+// at the first observed close at or after expiry. TradingView can only cancel
+// at a bar close, so a fill inside that single expiry bar is an intrabar
+// difference of the chart, not of the rule. The comparison replay uses the
+// same resume rule.
 // MARKET: set "AT market" to the replay's --market. Budget and minimum notional
 // default to AT's per-market values (DEFAULT_BUDGET and the venue floor); set
 // either override to 0 to use that default. Quantity is only comparable when
@@ -111,6 +115,8 @@ bool planActive = bar_index >= minHistory and not na(atrValue) and atrValue > 0 
 
 var bool orderLive = false
 var int planBar = na
+var int planTime = na
+var float planLimit = na
 var float planStop = na
 var float planTarget = na
 var int lastExitBar = na
@@ -124,7 +130,8 @@ if strategy.position_size == 0 and strategy.position_size[1] > 0
     lastExitBar := bar_index
 
 if strategy.position_size == 0
-    if orderLive and not na(planBar) and bar_index - planBar >= planValidity
+    bool expired = orderLive and not na(planBar) and (isCrypto ? time - planTime >= planValidity * 86400000 : bar_index - planBar >= planValidity)
+    if expired
         strategy.cancel("Long")
         orderLive := false
     bool mayPlace = na(lastExitBar) or bar_index > lastExitBar
@@ -132,12 +139,14 @@ if strategy.position_size == 0
         strategy.entry("Long", strategy.long, qty=quantity, limit=buyLimit)
         orderLive := true
         planBar := bar_index
+        planTime := time
+        planLimit := buyLimit
         planStop := stopPrice
         planTarget := sellTarget
 else
     strategy.exit("Exit", from_entry="Long", stop=planStop, limit=planTarget)
 
-plot(strategy.position_size == 0 and orderLive ? buyLimit : na, "Resting buy limit", color=color.new(color.teal, 0))
+plot(strategy.position_size == 0 and orderLive ? planLimit : na, "Resting buy limit", color=color.new(color.teal, 0))
 plot(strategy.position_size == 0 and planActive and not orderLive ? buyLimit : na, "Next buy limit", color=color.new(color.gray, 0))
 plot(strategy.position_size > 0 ? planTarget : na, "Sell target", color=color.new(color.green, 0))
 plot(strategy.position_size > 0 ? planStop : na, "Stop", color=color.new(color.red, 0))
