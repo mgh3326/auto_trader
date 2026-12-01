@@ -605,6 +605,7 @@ async def test_stale_source_usage_reaches_the_board_without_changing_readiness(
             "reason": "missing",
             "usage": "present_but_stale",
             "usage_reason": None,
+            "validation_state": "validated",
         }
     assert row["factors"]["turnover"]["usage"] == "missing"
     assert body["price_basis_reason"] == "no_used_price_factors"

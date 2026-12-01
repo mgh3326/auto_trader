@@ -2237,6 +2237,52 @@ Upbit 시장 경보 제외의 `detail`은 관측 상태(`upbit:warning`·`upbit:
 분류 제외(스테이블코인·레버리지 ETF)는 `detail=asset_classification`이다.
 `exclusion_reason`은 이전 값을 유지한다.
 
+#### 정책 v5 — 잠정 요인과 반쪽 가중치 (hk 7856)
+
+운영자 결정(2026-12-01)으로 검증 전용이던 데이터가 매수·매도 판단과 순위에
+들어간다. 정책 파일 `config/candidate_scoring_v1.toml`은 `v5`이고, 요인 표는 세
+항목(`weight`, `buy`, `sell`)에 선택 키 `validation_state`(`provisional` |
+`validated`)를 더한 형태를 받는다. 원래의 세 항목 배열은 `validated`다.
+`provisional` 요인의 저장 가중치는 설정 가중치 × `provisional_weight`(기본
+`"0.5"`)이고 회차 `rules`의 `weight`가 그 값이다. 승인·자동승인·상한·레벨 플랜
+규칙은 바뀌지 않는다.
+
+- 🔴 **준비도 게이트에 들어가지 않는다**: 잠정 요인은 백분위와 가중 점수에만
+  참여하고 `data_readiness`의 분모에서 빠진다. 검증되지 않은 요인이 보드를 통째로
+  순위 없이 만들면 "게이트 추가"가 되기 때문이다.
+- **`rsi_5m`** (KR 전용, 가중치 1 → 0.5, buy −1·sell +1 — 일봉 `rsi`와 같은 방향):
+  hk 7790 저장소 `research.kr_rsi_5m`에서 **컷오프 이전에 저장된**
+  (`first_received_at < cutoff`) **같은 KST 세션 날짜**의 가장 늦은 확정 5분 봉
+  RSI(14)를 쓴다. 같은 봉이 KRX·NTX에 함께 있으면 KRX를 쓴다. 봉이 없는 종목은
+  0이 아니라 `missing`이다. 표가 없는 DB(마이그레이션 전, SQLSTATE `42P01`)는
+  회차를 실패시키지 않고 `source_state="not_collected"`다.
+- **`sector_strength`** (KR·US, 가중치 1 → 0.5, buy +1·sell −1): hk 7325 뷰
+  (`app/services/invest_sector_strength.py`)를 컷오프 기준으로 다시 계산한다
+  (`sector_strength_at`). 각 일봉은 **정산 시각**(KR 20:00 KST, US 그 UTC 날짜의
+  XNYS 정규장 마감)과 저장 시각(`ingested_at`)이 모두 컷오프보다 엄격히 앞서야
+  쓰인다. 값은 `symbol_sectors.source_key` 매핑으로 종목에 붙고, 시장이 커버리지
+  게이트(국내 60%, 미국 75% 매핑과 3개 이상 섹터)를 통과하지 못하면 값이 없다
+  (추측하지 않는다). 그때 `factor_validation`의 `source_state`는 `unavailable`이고
+  `source_reason`에 게이트 사유가 남는다. 섹터 매핑 이력은 저장되지 않아 현재
+  매핑을 쓴다.
+- **선언만 된 슬롯**: `toss_ai_direction`(hk 7857)과 `intraday_investor_flow`
+  (hk 7826/7827)는 소스 표가 아직 없어 아무것도 읽지 않는다. `factor_validation`
+  에서 `source_state="not_collected"`이고 요인 값은 `missing`이다. 0으로 채우지
+  않고 준비도 분모에도 넣지 않는다. 시장 적용 범위가 아닌 요인은 `not_applicable`
+  다(예: KR 밖의 `rsi_5m`, 암호화폐의 `sector_strength`).
+- **회차 기록**: `factor_validation`이 요인마다 `validation_state`, `source`,
+  `source_state`(`wired`·`unavailable`·`not_collected`·`not_applicable`·
+  `not_tracked`), `first_stored_session`(그 소스가 컷오프까지 저장한 첫 세션,
+  없으면 null),
+  `first_stored_session_reason`(`no_stored_session`·`source_not_collected`·
+  `not_applicable`·`not_tracked`)을 남긴다. `rsi_5m`의 첫 세션은
+  `first_received_at < cutoff`인 봉의 최소 KST 날짜이고, `sector_strength`는 뷰가
+  실제로 쓴 봉 중 가장 이른 세션이다. 기존 요인은 `not_tracked`다. 이 값을
+  hk 7858이 20세션 검증의 기준으로 쓴다. 과거 회차는 소급하지 않는다.
+- **계약**: `contracts/candidate-scoring/v1/openapi.yaml`의 `Factor`에 선택 필드
+  `validation_state`가 있고, 이 필드가 없던 시절 회차는 null이다. HTTP v1의 기존
+  필드·의미는 그대로다.
+
 #### 후보 순위 HTTP v1 읽기 계약 (hk 7567)
 
 `contracts/candidate-scoring/v1/openapi.yaml`과 합성 예제가 서버 간 응답 계약이다.

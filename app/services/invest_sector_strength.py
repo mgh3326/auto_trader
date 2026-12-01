@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
+from decimal import Decimal
 from statistics import mean
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,7 +20,11 @@ from app.schemas.invest_sector_strength import (
     SectorStrengthResponse,
     SectorStrengthRow,
 )
-from app.services.market_events.session_calendar import trading_sessions_in_range
+from app.services.daily_candles.settlement import KR_DAILY_SETTLEMENT
+from app.services.market_events.session_calendar import (
+    regular_session_bounds,
+    trading_sessions_in_range,
+)
 
 _PERIODS = {"1w": 5, "1m": 21, "3m": 63, "6m": 126, "1y": 252}
 _SCORE_WEIGHTS = {"1m": 0.15, "3m": 0.25, "6m": 0.30, "1y": 0.30}
@@ -26,21 +32,24 @@ _MIN_RETURN_COVERAGE = 0.70
 _MIN_SECTOR_COVERAGE = {"kr": 0.60, "us": 0.75}
 _MIN_SECTORS = 3
 _MAX_ANCHOR_GAP_SESSIONS = 3
+# Replaced by a point-in-time storage filter in ``sector_strength_at``.
+_KNOWN_FILTER = "/* known_filter */"
 
 _MARKET_SQL: dict[str, str] = {
     "kr": """
         SELECT u.symbol, u.name AS symbol_name,
                s.source_key AS sector_key,
                COALESCE(s.name_kr, s.name_en, s.source_key) AS sector_name,
-               b.session_date, b.close_price, b.return_price
+               b.session_date, b.close_price, b.return_price, b.ingested_at
         FROM public.kr_symbol_universe AS u
         LEFT JOIN public.symbol_sectors AS s
           ON s.id = u.sector_id AND s.market = 'kr'
         LEFT JOIN LATERAL (
             SELECT (c.time AT TIME ZONE 'Asia/Seoul')::date AS session_date,
-                   c.close AS close_price, c.close AS return_price
+                   c.close AS close_price, c.close AS return_price,
+                   c.ingested_at
             FROM public.kr_candles_1d AS c
-            WHERE c.symbol = u.symbol AND c.venue = 'KRX'
+            WHERE c.symbol = u.symbol AND c.venue = 'KRX' /* known_filter */
             ORDER BY c.time DESC
             LIMIT 300
         ) AS b ON s.id IS NOT NULL
@@ -51,19 +60,20 @@ _MARKET_SQL: dict[str, str] = {
         SELECT u.symbol, COALESCE(NULLIF(u.name_en, ''), u.name_kr, u.symbol) AS symbol_name,
                s.source_key AS sector_key,
                COALESCE(s.name_kr, s.name_en, s.source_key) AS sector_name,
-               b.session_date, b.close_price, b.return_price
+               b.session_date, b.close_price, b.return_price, b.ingested_at
         FROM public.us_symbol_universe AS u
         LEFT JOIN public.symbol_sectors AS s
           ON s.id = u.sector_id AND s.market = 'us'
         LEFT JOIN LATERAL (
             SELECT b.session_date, b.close_price,
                    CASE WHEN bool_and(b.adj_close IS NOT NULL) OVER ()
-                        THEN b.adj_close ELSE b.close_price END AS return_price
+                        THEN b.adj_close ELSE b.close_price END AS return_price,
+                   b.ingested_at
             FROM (
                 SELECT (c.time AT TIME ZONE 'UTC')::date AS session_date,
-                       c.close AS close_price, c.adj_close
+                       c.close AS close_price, c.adj_close, c.ingested_at
                 FROM public.us_candles_1d AS c
-                WHERE c.symbol = u.symbol AND c.exchange = u.exchange
+                WHERE c.symbol = u.symbol AND c.exchange = u.exchange /* known_filter */
                 ORDER BY c.time DESC
                 LIMIT 300
             ) AS b
@@ -81,6 +91,9 @@ class _Member:
     sector_key: str | None
     sector_name: str | None
     bars: dict[date, tuple[float, float]] = field(default_factory=dict)
+    # When each bar's current value was first stored. Only the point-in-time
+    # read fills this; the /invest projection does not need it.
+    received: dict[date, datetime] = field(default_factory=dict)
 
 
 async def _begin_read_only(db: AsyncSession) -> None:
@@ -108,6 +121,10 @@ async def build_sector_strength(db: AsyncSession) -> SectorStrengthResponse:
 
 
 def _build_market(market: str, rows: list[Any]) -> SectorStrengthMarket:
+    return _market_from_members(market, _read_members(rows))
+
+
+def _read_members(rows: list[Any]) -> dict[str, _Member]:
     members: dict[str, _Member] = {}
     for row in rows:
         symbol = str(row["symbol"])
@@ -126,7 +143,15 @@ def _build_market(market: str, rows: list[Any]) -> SectorStrengthMarket:
             return_price = _positive_float(row["return_price"])
             if close is not None and return_price is not None:
                 member.bars[session_date] = (close, return_price)
+                ingested = row.get("ingested_at")
+                if isinstance(ingested, datetime):
+                    member.received[session_date] = ingested
+    return members
 
+
+def _market_from_members(
+    market: str, members: dict[str, _Member]
+) -> SectorStrengthMarket:
     total = len(members)
     mapped = [m for m in members.values() if m.sector_key is not None]
     coverage = len(mapped) / total if total else None
@@ -414,3 +439,104 @@ def _positive_float(value: Any) -> float | None:
     except (TypeError, ValueError, OverflowError):
         return None
     return result if result > 0 and result < float("inf") else None
+
+
+@dataclass(frozen=True)
+class SectorStrengthPoint:
+    sector_key: str
+    score: Decimal
+    observed_at: datetime
+
+
+@dataclass(frozen=True)
+class SectorStrengthSnapshot:
+    """Sector strength as it could be known at one instant.
+
+    ``state`` mirrors the /invest projection: a market that fails the coverage
+    gate has no points at all, so callers never guess a sector score.
+    """
+
+    market: str
+    state: str
+    reason: str | None
+    as_of: date | None
+    event_at: datetime | None
+    points: dict[str, SectorStrengthPoint]
+    first_stored_session: date | None
+
+
+def _settlement_at(market: str, day: date) -> datetime | None:
+    """When a session's daily values settle: KR 20:00 KST, US XNYS close."""
+    if market == "kr":
+        return datetime.combine(day, KR_DAILY_SETTLEMENT, ZoneInfo("Asia/Seoul"))
+    bounds = regular_session_bounds("us", day)
+    return bounds[1] if bounds else None
+
+
+async def sector_strength_at(
+    db: AsyncSession, market: str, *, known_at: datetime
+) -> SectorStrengthSnapshot:
+    """Sector strength from bars stored and settled strictly before ``known_at``.
+
+    Only the last stored value of each bar is read (the same columns the
+    /invest view uses), restricted to rows whose write happened before the
+    cutoff, so a bar stored after the cutoff cannot reach this snapshot.
+    """
+    if market not in _MARKET_SQL:
+        raise ValueError(f"unsupported sector strength market: {market}")
+    if known_at.utcoffset() is None:
+        raise ValueError("known_at must include a timezone")
+    sql = _MARKET_SQL[market].replace(_KNOWN_FILTER, "AND c.ingested_at < :known_at")
+    result = await db.execute(text(sql), {"known_at": known_at})
+    members = _read_members(result.mappings().all())
+    for member in members.values():
+        for day in list(member.bars):
+            settled = _settlement_at(market, day)
+            received = member.received.get(day)
+            if (
+                settled is None
+                or settled >= known_at
+                or received is None
+                or received >= known_at
+            ):
+                member.bars.pop(day, None)
+                member.received.pop(day, None)
+    view = _market_from_members(market, members)
+    first_stored = min(
+        (day for member in members.values() for day in member.bars), default=None
+    )
+    event_at = _settlement_at(market, view.as_of) if view.as_of else None
+    if view.state != "ready" or view.as_of is None or event_at is None:
+        return SectorStrengthSnapshot(
+            market, view.state, view.reason, None, None, {}, first_stored
+        )
+    groups: dict[str, list[_Member]] = defaultdict(list)
+    for member in members.values():
+        if member.sector_key is not None:
+            groups[member.sector_key].append(member)
+    points: dict[str, SectorStrengthPoint] = {}
+    for sector in view.sectors:
+        if sector.strength_score.value is None:
+            continue
+        group = groups.get(sector.sector_key, [])
+        received = max(
+            (
+                stamp
+                for member in group
+                for day, stamp in member.received.items()
+                if day <= view.as_of
+            ),
+            default=None,
+        )
+        if received is None:
+            continue
+        point = SectorStrengthPoint(
+            sector.sector_key,
+            Decimal(str(sector.strength_score.value)),
+            received,
+        )
+        for member in group:
+            points[member.symbol] = point
+    return SectorStrengthSnapshot(
+        market, view.state, view.reason, view.as_of, event_at, points, first_stored
+    )

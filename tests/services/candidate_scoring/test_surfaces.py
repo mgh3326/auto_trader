@@ -395,6 +395,7 @@ async def test_buy_asset_exclusions_keep_rows(
     monkeypatch.setattr(inputs, "daily_bars", AsyncMock(return_value={}))
     monkeypatch.setattr(inputs, "price_factors", lambda *_: observed_prices(3))
     monkeypatch.setattr(inputs, "add_non_price", AsyncMock(return_value={}))
+    monkeypatch.setattr(inputs, "add_provisional_factors", AsyncMock(return_value={}))
     monkeypatch.setattr(inputs, "_upbit_exclusions", AsyncMock(return_value={}))
     db = SimpleNamespace(
         scalars=AsyncMock(
@@ -414,8 +415,8 @@ async def test_buy_asset_exclusions_keep_rows(
             ]
         )
     )
-    universe, coverage = await inputs.load_candidates(db, market, CUTOFF)
-    payload = build_payload(universe, CUTOFF, market, load_policy(), coverage)
+    universe, coverage, sources = await inputs.load_candidates(db, market, CUTOFF)
+    payload = build_payload(universe, CUTOFF, market, load_policy(), coverage, sources)
     buy = {row["symbol"]: row for row in payload["buy"]}
     assert set(buy) == symbols
     assert buy[plain]["exclusion_reason"] is None
@@ -457,8 +458,11 @@ async def test_binance_ranks_stored_usdm_bars_without_holdings(monkeypatch):
         execute=AsyncMock(side_effect=[empty, empty, discovered, candles, candles])
     )
     monkeypatch.setattr(inputs, "add_non_price", AsyncMock(return_value={}))
-    universe, coverage = await inputs.load_candidates(db, "binance", CUTOFF)
-    payload = build_payload(universe, CUTOFF, "binance", load_policy(), coverage)
+    monkeypatch.setattr(inputs, "add_provisional_factors", AsyncMock(return_value={}))
+    universe, coverage, sources = await inputs.load_candidates(db, "binance", CUTOFF)
+    payload = build_payload(
+        universe, CUTOFF, "binance", load_policy(), coverage, sources
+    )
     assert coverage == {"positions": "snapshot_unavailable"}
     assert payload["sell"] == []
     assert {row["symbol"] for row in payload["buy"] if row["rank"] is not None} == {
@@ -545,7 +549,12 @@ async def test_kr_scoring_uses_auction_at_receipt_and_keeps_proven_turnover(
     monkeypatch.setattr(
         inputs, "symbols_at", AsyncMock(return_value=({"buy": {symbol}}, {}))
     )
-    for name in ("add_non_price", "_kr_inputs", "_asset_exclusions"):
+    for name in (
+        "add_non_price",
+        "add_provisional_factors",
+        "_kr_inputs",
+        "_asset_exclusions",
+    ):
         monkeypatch.setattr(inputs, name, AsyncMock(return_value={}))
     monkeypatch.setattr(reader, "official_closes", AsyncMock(return_value={}))
 
@@ -560,8 +569,8 @@ async def test_kr_scoring_uses_auction_at_receipt_and_keeps_proven_turnover(
         }
 
     monkeypatch.setattr(reader, "minute_bars", minute_bars)
-    early, _ = await inputs.load_candidates(None, "kr", at_kst(DAY, time(15)))
-    late, _ = await inputs.load_candidates(None, "kr", DECISION)
+    early, _, _ = await inputs.load_candidates(None, "kr", at_kst(DAY, time(15)))
+    late, _, _ = await inputs.load_candidates(None, "kr", DECISION)
     early_factors = early["buy"][0].factors
     late_factors = late["buy"][0].factors
     assert early_factors["momentum"].value == 0

@@ -41,9 +41,9 @@ def by_symbol(rows):
     return {row["symbol"]: row for row in rows}
 
 
-def test_policy_v4_names_the_cash_raising_order(tmp_path: Path):
+def test_policy_names_the_cash_raising_order(tmp_path: Path):
     policy = load_policy()
-    assert policy.version == "v4"
+    assert policy.version == "v5"
     assert policy.cash_raising_order_factor == "turnover"
     source = Path(__file__).resolve().parents[3] / "config/candidate_scoring_v1.toml"
     broken = tmp_path / "policy.toml"
@@ -119,7 +119,7 @@ def test_parking_is_funding_for_ranked_buys_not_a_weak_trend_sell():
         ],
     }
     payload = build_payload(universe, CUTOFF, "kr", load_policy(), FRESH)
-    assert payload["policy_version"] == "v4"
+    assert payload["policy_version"] == "v5"
     parking = {"459580", "357870", "LATE"}
     assert not parking & set(by_symbol(payload["buy"]))
     assert not parking & set(by_symbol(payload["sell"]))
