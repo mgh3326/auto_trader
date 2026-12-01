@@ -196,8 +196,22 @@ Fillwire inserts KR DART disclosure rows into `public.market_events` for every
 category returned by `classify_dart_category(report_nm)`. Set `source = 'dart'`,
 `market = 'kr'` and `source_event_id = rcept_no`. Use the receipt number as the
 provider identity across categories and keep classification aligned with Python.
-PostgreSQL deduplicates conflicts on the full key below, so a category mismatch
-can create a second row for the same receipt.
+For each receipt, use a single READ COMMITTED transaction and acquire the
+same lock as Python's `MarketEventsRepository._align_dart_identity` before
+looking for the row:
+
+1. Hash the UTF-8 bytes of `dart-identity`, one NUL byte and `rcept_no` with
+   BLAKE2b configured for an 8-byte digest. Interpret the digest as a signed
+   big-endian 64-bit integer. For `20261130000001` the key is
+   `6982904960455201963`.
+2. In its own SQL statement, acquire `pg_advisory_xact_lock(key)`. In a
+   subsequent statement, check for a row with `source = 'dart'` and
+   `source_event_id = rcept_no` across all categories and markets. If any row
+   exists, skip insertion. The separate statement sees commits made while
+   waiting for the lock.
+3. If absent, insert with the conflict clause below and commit. Keep the lock
+   through transaction end so concurrent Python and Fillwire attempts
+   serialize on the receipt even when classification changes.
 
 ```sql
 ON CONFLICT (source, category, market, source_event_id)
@@ -218,7 +232,7 @@ for publication fields. Store a proven receipt minute from
 known, use `published_precision = 'date'`, set `published_date` to the receipt
 date, and leave `published_at` and `published_offset` NULL. Stamp
 `first_received_at` from the writer clock after receiving the list response.
-Use INSERT with the conflict clause above for every attempt. The writer role
+Use the lock, lookup and INSERT sequence above on each retry. The writer role
 has no UPDATE or DELETE grant on this table. The 07:00 and 18:30 KST Python
 collector continues to enrich rows through `MarketEventsRepository` and
 preserves the stored `first_received_at` on conflict.
