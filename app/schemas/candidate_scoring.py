@@ -70,9 +70,46 @@ class RunSummary(RunMetadata):
     board_counts: BoardCounts
 
 
+class ScoringRun(Projection):
+    """The market's latest stored run and how fresh its inputs were (hk 8012)."""
+
+    run_id: UUID
+    session: str
+    cutoff_at: datetime
+    stored_at: datetime
+    price_basis_at: datetime | None
+    price_basis_reason: Literal["not_recorded", "no_used_price_factors"] | None
+    last_input_received_at: datetime | None
+    last_input_received_reason: Literal["no_receipt_in_window", "not_recorded"] | None
+
+
+class ScoringAttempt(Projection):
+    attempt_id: UUID
+    market: Market
+    trigger_kind: Literal["schedule", "change"]
+    cutoff_at: datetime
+    started_at: datetime
+    finished_at: datetime
+    outcome: Literal["stored", "failed"]
+    failure_reason: Literal["database_error", "timeout", "build_error"] | None
+    exception_class: str | None
+    run_id: UUID | None
+
+
+class ScoringStatus(Projection):
+    market: Market
+    latest_run: ScoringRun | None
+    latest_attempt: ScoringAttempt | None
+    # Set only while a failure is unresolved: it finished after the latest run
+    # was stored (or no run exists).
+    latest_failed_attempt: ScoringAttempt | None
+    attempts_reason: Literal["source_unavailable", "none_recorded"] | None
+
+
 class RunPage(Projection):
     runs: list[RunSummary]
     next_offset: int | None
+    scoring_status: ScoringStatus | None = None
 
 
 class Observation(Projection):

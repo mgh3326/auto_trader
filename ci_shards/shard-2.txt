@@ -248,6 +248,8 @@ tests/services/buy_gate_ab_shadow/test_v2_server_guards.py
 tests/services/candidate_scoring/test_arm_comparison.py
 tests/services/candidate_scoring/test_arm_comparison_db.py
 tests/services/candidate_scoring/test_arm_rules.py
+tests/services/candidate_scoring/test_attempts.py
+tests/services/candidate_scoring/test_attempts_db.py
 tests/services/candidate_scoring/test_binance_usdm_positions.py
 tests/services/candidate_scoring/test_board_reasons.py
 tests/services/candidate_scoring/test_boards.py
@@ -505,6 +507,7 @@ tests/test_fundamentals_helpers.py
 tests/test_get_ohlcv_end_date_cutoff.py
 tests/test_hk4902_drop_unused_tables_migration.py
 tests/test_hk6968_news_findings.py
+tests/test_hk8012_scoring_attempts_migration.py
 tests/test_intraday_order_review_jobs.py
 tests/test_invest_account_panel_router.py
 tests/test_invest_api_crypto_router.py

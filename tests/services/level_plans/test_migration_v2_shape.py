@@ -50,7 +50,14 @@ def test_the_revision_chains_onto_the_current_head() -> None:
 
     config = Config(str(ROOT / "alembic.ini"))
     config.set_main_option("script_location", str(ROOT / "alembic"))
-    assert ScriptDirectory.from_config(config).get_heads() == [module.revision]
+    directory = ScriptDirectory.from_config(config)
+    heads = directory.get_heads()
+    # Later migrations may extend the chain; it must stay a single line that
+    # still contains this revision.
+    assert len(heads) == 1
+    assert module.revision in {
+        revision.revision for revision in directory.iterate_revisions(heads[0], None)
+    }
 
 
 def test_every_new_orm_column_is_added_by_the_migration() -> None:

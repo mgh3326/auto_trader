@@ -303,6 +303,39 @@ class StoredScoringDB:
             }
             rows = [summary, older][params["offset"] :][: params["limit"]]
             return SimpleNamespace(mappings=lambda: SimpleNamespace(all=lambda: rows))
+        if "has_receipts" in sql:
+            # hk 8012: the market's latest run, with its input-receipt evidence.
+            assert params == {"market": self.market}
+            row = {
+                "id": RUN_ID,
+                "session": META["session"],
+                "cutoff_at": META["cutoff_at"],
+                "stored_at": META["stored_at"],
+                "price_basis_at": None,
+                "price_basis_reason": None,
+                "has_receipts": True,
+                "last_input_received_at": (CUTOFF - timedelta(minutes=2)).isoformat(),
+            }
+            return SimpleNamespace(
+                mappings=lambda: SimpleNamespace(one_or_none=lambda: row)
+            )
+        if "FROM review.candidate_scoring_attempts" in sql:
+            assert params["market"] == self.market
+            row = {
+                "id": UUID("33333333-3333-4333-8333-333333333333"),
+                "market": self.market,
+                "trigger_kind": "schedule",
+                "cutoff_at": CUTOFF + timedelta(minutes=5),
+                "started_at": CUTOFF + timedelta(minutes=5, seconds=1),
+                "finished_at": CUTOFF + timedelta(minutes=5, seconds=3),
+                "outcome": "failed",
+                "failure_reason": "build_error",
+                "exception_class": "DataError",
+                "run_id": None,
+            }
+            return SimpleNamespace(
+                mappings=lambda: SimpleNamespace(one_or_none=lambda: row)
+            )
         symbol = self.plan_symbol or (
             "BTCUSDT" if self.market == "binance" else "123456"
         )
