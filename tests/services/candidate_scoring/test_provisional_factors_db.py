@@ -91,7 +91,7 @@ async def test_run_stores_provisional_validation_and_source(db_session):
         run = await read_run(db_session, "kr", run_id)
 
         assert run is not None
-        assert run["policy_version"] == "v5"
+        assert run["policy_version"] == "v6"
         validation = run["factor_validation"]
         assert validation["rsi_5m"] == {
             "validation_state": "provisional",
