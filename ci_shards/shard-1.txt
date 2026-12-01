@@ -297,6 +297,7 @@ tests/services/kr_trading_flags/test_wiring_import.py
 tests/services/kr_trading_flags/test_wrapper_offline.py
 tests/services/level_plans/test_fixture_golden.py
 tests/services/level_plans/test_migration_shape.py
+tests/services/level_plans/test_outcomes.py
 tests/services/level_plans/test_producer.py
 tests/services/level_plans/test_readers.py
 tests/services/level_plans/test_rules.py

@@ -2,7 +2,7 @@
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal, localcontext
 from fractions import Fraction
 from typing import Annotated
@@ -33,6 +33,14 @@ from app.services.candidate_scoring.runs import (
     read_run_page,
     top_candidates,
 )
+from app.services.level_plans.outcomes import (
+    DEFAULT_PAGE_SIZE,
+    MAX_PAGE_SIZE,
+    OutcomeCohortTooLarge,
+    OutcomeMarket,
+    OutcomeReport,
+    read_outcomes,
+)
 from app.services.level_plans.service import read_as_of, read_derived_for_run
 from app.services.retro_v1.envelope import RetroReadError, read_snapshot
 
@@ -62,6 +70,36 @@ async def get_candidate_scoring(
     async with _snapshot(db, response):
         run = await _load_run(db, market, run_id)
     return top_candidates(run, limit)
+
+
+@router.get(f"{PATH}/plan-outcomes", operation_id="get_level_plan_outcomes")
+async def get_plan_outcomes(
+    market: OutcomeMarket,
+    db: Database,
+    response: Response,
+    start_date: Annotated[date | None, Query(alias="from")] = None,
+    end_date: Annotated[date | None, Query(alias="to")] = None,
+    run_id: UUID | None = None,
+    limit: Annotated[int, Query(ge=1, le=MAX_PAGE_SIZE)] = DEFAULT_PAGE_SIZE,
+    offset: Annotated[int, Query(ge=0, le=2_147_483_647)] = 0,
+) -> OutcomeReport:
+    if start_date is not None and end_date is not None and start_date > end_date:
+        raise HTTPException(422, "from must be on or before to")
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return await read_outcomes(
+            db,
+            market,
+            start_date=start_date,
+            end_date=end_date,
+            run_id=run_id,
+            limit=limit,
+            offset=offset,
+        )
+    except OutcomeCohortTooLarge as exc:
+        raise HTTPException(422, str(exc)) from None
+    except (RetroReadError, PoolTimeoutError):
+        raise HTTPException(503, "Candidate scoring storage unavailable") from None
 
 
 async def _load_run(
