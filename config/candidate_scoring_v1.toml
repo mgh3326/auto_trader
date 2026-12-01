@@ -57,9 +57,12 @@ earnings_distance = ["1", 1, -1]
 rsi_5m = { weight = "1", buy = -1, sell = 1, validation_state = "provisional" }
 # sector_strength: the symbol's industry strength from the hk 7325 view.
 sector_strength = { weight = "1", buy = 1, sell = -1, validation_state = "provisional" }
-# Declared slots: no reader until their tables land (hk 7857, hk 7826/7827).
-# They report source_state "not_collected", never a zero value.
-toss_ai_direction = { weight = "1", buy = 1, sell = -1, validation_state = "provisional" }
+# event_direction (hk 7859, wired by hk 7900): point-in-time event direction,
+# Toss AI signal -> analyst action -> earnings result. +1 up, -1 down, 0 an
+# explicit neutral; missing is not_collected, never 0. KR and US only.
+event_direction = { weight = "1", buy = 1, sell = -1, validation_state = "provisional" }
+# Declared slot: no reader until its table lands (hk 7826/7827). It reports
+# source_state "not_collected", never a zero value.
 intraday_investor_flow = { weight = "1", buy = 1, sell = -1, validation_state = "provisional" }
 
 # Optional intraday factors for a separately versioned research policy.

@@ -110,14 +110,25 @@ async def test_run_stores_provisional_validation_and_source(db_session):
             "first_stored_session_reason": "no_stored_session",
             "source_reason": "not_enough_mapped_sectors",
         }
-        assert validation["toss_ai_direction"]["source_state"] == "not_collected"
+        assert validation["intraday_investor_flow"]["source_state"] == "not_collected"
+        # No event_direction evidence was supplied for this run.
+        assert validation["event_direction"]["source_state"] == "unavailable"
         assert validation["momentum"]["validation_state"] == "validated"
         # Weights are stored as used: half for a provisional factor.
         assert run["rules"]["buy"]["rsi_5m"]["weight"] == "0.5"
         assert run["rules"]["buy"]["momentum"]["weight"] == "1"
         row = run["buy"][0]
-        assert row["factors"]["toss_ai_direction"]["reason"] == "missing"
-        assert row["factors"]["toss_ai_direction"]["observation"] is None
+        assert row["factors"]["event_direction"]["reason"] == "missing"
+        assert row["factors"]["event_direction"]["observation"] is None
+        # hk 7900: the per-row verdict is stored with the row.
+        assert row["provisional_factors"]["event_direction"] == {
+            "state": "unused",
+            "reason": "not_collected",
+            "value": None,
+            "weight": None,
+            "source": None,
+            "label": None,
+        }
         # The migration's DDL, trigger and row must not outlive this test.
         await db_session.rollback()
 
@@ -136,4 +147,7 @@ async def test_absent_rsi_5m_table_reads_as_not_collected(db_session):
         assert values["000660"] == {}
         assert evidence["source_state"] == "not_collected"
         assert evidence["source_reason"] == "source_table_absent"
+        assert evidence["symbols"] == {
+            "000660": {"reason": "not_collected", "source": None}
+        }
         await db_session.rollback()

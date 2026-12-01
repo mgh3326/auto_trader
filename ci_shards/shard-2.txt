@@ -251,6 +251,7 @@ tests/services/candidate_scoring/test_early_detection.py
 tests/services/candidate_scoring/test_early_detection_db.py
 tests/services/candidate_scoring/test_provisional_factors.py
 tests/services/candidate_scoring/test_provisional_factors_db.py
+tests/services/candidate_scoring/test_provisional_reasons.py
 tests/services/candidate_scoring/test_ranking.py
 tests/services/candidate_scoring/test_runs_db.py
 tests/services/candidate_scoring/test_surfaces.py

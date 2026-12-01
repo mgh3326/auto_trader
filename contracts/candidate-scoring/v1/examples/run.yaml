@@ -81,6 +81,21 @@ boards:
       scoring_run_id: 11111111-1111-4111-8111-111111111111
       derived_after_cutoff: true
     derived_level_plan_reason: null
+    provisional_factors:
+      event_direction:
+        state: used
+        reason: null
+        value: '1'
+        weight: '0.5'
+        source: analyst_action
+        label: 점수 반영 · 미검증
+      rsi_5m:
+        state: unused
+        reason: time_unproven
+        value: null
+        weight: null
+        source: null
+        label: null
   - symbol: '654321'
     name: null
     name_reason: name_unknown
@@ -121,6 +136,7 @@ boards:
     holdings_snapshot_state: null
     holdings_oldest_observed_at: null
     holdings_snapshot_stale: null
+    provisional_factors: null
     derived_level_plan: null
     derived_level_plan_reason: no_plan_for_run
   sell:
@@ -195,6 +211,7 @@ boards:
       scoring_run_id: 11111111-1111-4111-8111-111111111111
       derived_after_cutoff: true
     derived_level_plan_reason: null
+    provisional_factors: null
   cash_raising: []
   futures_close: []
   futures_short: []
