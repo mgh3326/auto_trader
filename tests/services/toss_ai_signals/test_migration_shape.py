@@ -32,6 +32,8 @@ def test_migration_is_additive_insert_only_and_refuses_downgrade_with_rows() -> 
     for table in ("toss_ai_signals", "toss_ai_signal_news"):
         assert f"trg_{table}_insert_only BEFORE UPDATE OR DELETE" in guard
         assert f"trg_{table}_no_truncate BEFORE TRUNCATE" in guard
+    assert "ix_toss_ai_signals_symbol_first_received" in text
+    assert "ix_toss_ai_signals_symbol_provider_created" in text
 
 
 def test_the_ci_schema_bootstrap_loads_the_insert_only_guard() -> None:

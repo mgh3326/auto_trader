@@ -2556,24 +2556,31 @@ provider `createdAt` (raw plus parsed UTC, null when unparseable),
 `profit_loss_rate` as an exact decimal, reasoning/related-reasoning payloads,
 and `first_received_at` = the earliest captured `received_at` for that trace.
 News rows are keyed `(trace_id, news_id)` with the provider id, source,
-agency, title and provider time. Detail lines carry the trace; feed-only
-entries join by explicit trace/signal id only — unmatched feed entries are
-counted, not guessed into traces.
+agency, title and provider time. Detail lines carry the trace; feed entries
+join by explicit trace id, or by signal id to a detail trace proved in the
+same commit window — unmatched feed entries are counted, never guessed into
+traces, and the Toss signalId is never stored as a trace id. A numeric
+`profitLossRate` 0 is a value, not absence.
 
 `scripts/load_toss_ai_signals.py --from-date --to-date [--commit]` is the
 manual lever (dry-run default, no DB session; `--commit` writes through
 `app/services/toss_ai_signals/store.py`, `ON CONFLICT DO NOTHING`, so a
-rerun inserts zero rows). `deploy/dagu/at-toss-ai-signals/` is the
-unregistered copy running every 15 minutes after the capture. Both tables
-reject UPDATE/DELETE/TRUNCATE for every role; `at_app` gets conditional
-SELECT+INSERT; downgrade refuses on any row.
+rerun inserts zero rows). Only traces with a detail line are committed:
+feed-only traces are reported as `feed_only_deferred` and left for a later
+run, because the insert-only triggers could never complete a frozen partial
+row. `deploy/dagu/at-toss-ai-signals/` is the unregistered copy running
+every 15 minutes after the capture; the container mounts the host capture
+dir read-only. Both tables reject UPDATE/DELETE/TRUNCATE for every role;
+`at_app` gets conditional SELECT+INSERT; downgrade refuses on any row.
+Read-path indexes: `(symbol, first_received_at)`,
+`(symbol, provider_created_at)`.
 
 `get_toss_ai_signals(symbol=None, since=None, limit)` (DEFAULT only,
 `config/mcp_lane_allowlists/{kr,us}.txt` as `spec:toss-ai-signals`, advisory
 on the DEFAULT route) reads stored rows newest-receipt-first with nested news
 and labels every row as an external AI reference: source Toss, provider
-`createdAt`, our first receipt, direction, category, news. `since` filters our
-first receipt and must carry a timezone.
+`createdAt`, our first receipt, direction, category, news. Ties break on
+`trace_id`. `since` filters our first receipt and must carry a timezone.
 
 `read_latest_signal_before(session, symbol, cutoff)` is the scoring read for
 hk 7856: the latest row both observed (provider `createdAt`) and received

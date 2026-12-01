@@ -100,6 +100,8 @@ async def test_read_signals_shapes_rows_with_news() -> None:
             "created_at": (NOW - dt.timedelta(hours=2)).isoformat(),
         }
     ]
+    assert "ORDER BY" in session.statements[0]
+    assert "trace_id DESC" in session.statements[0]
 
 
 @pytest.mark.asyncio

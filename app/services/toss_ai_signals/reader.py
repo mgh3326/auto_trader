@@ -89,7 +89,9 @@ async def read_signals(
         statement = statement.where(TossAISignal.symbol == symbol)
     if since is not None:
         statement = statement.where(TossAISignal.first_received_at >= since)
-    statement = statement.order_by(desc(TossAISignal.first_received_at)).limit(limit)
+    statement = statement.order_by(
+        desc(TossAISignal.first_received_at), desc(TossAISignal.trace_id)
+    ).limit(limit)
     result = await session.execute(statement)
     rows = list(result.scalars().all())
     if not rows:
@@ -134,6 +136,7 @@ async def read_latest_signal_before(
         .order_by(
             desc(TossAISignal.provider_created_at),
             desc(TossAISignal.first_received_at),
+            desc(TossAISignal.trace_id),
         )
         .limit(1)
     )

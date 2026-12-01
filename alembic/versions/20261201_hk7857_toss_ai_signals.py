@@ -102,6 +102,16 @@ def upgrade() -> None:
             ["trace_id"], [f"{SIGNALS}.trace_id"], name="fk_toss_ai_news_trace"
         ),
     )
+    op.create_index(
+        "ix_toss_ai_signals_symbol_first_received",
+        SIGNALS,
+        ["symbol", "first_received_at"],
+    )
+    op.create_index(
+        "ix_toss_ai_signals_symbol_provider_created",
+        SIGNALS,
+        ["symbol", "provider_created_at"],
+    )
     for statement in GUARD_DDL:
         op.execute(statement)
     op.execute(GRANT_DDL)

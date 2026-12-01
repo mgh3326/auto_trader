@@ -121,3 +121,95 @@ def test_feed_line_enriches_detail_row(tmp_path: Path) -> None:
     assert signal["category_type"] == "급등주"
     assert signal["investment_type"] == "단기"
     assert signal["signal_direction"] == "SELL"
+
+
+def _feedline(received: str, body: dict[str, Any], **extra: Any) -> dict[str, Any]:
+    line: dict[str, Any] = {
+        "kind": "feed",
+        "url": "https://x/feed",
+        "status": 200,
+        "received_at": received,
+        "body": body,
+    }
+    line.update(extra)
+    return line
+
+
+def test_feed_before_detail_keeps_category(tmp_path: Path) -> None:
+    day = tmp_path / "2026-11-30"
+    feed = _feedline(
+        "2026-11-30T23:20:00Z",
+        {
+            "traceId": "trace-order",
+            "category": {"type": "급등주"},
+            "reasoningSummary": {"investmentType": "단기"},
+        },
+    )
+    _write_lines(day / "signals.jsonl", [feed, _detail("trace-order")])
+    loaded = load_dates(tmp_path, dt.date(2026, 11, 30), dt.date(2026, 11, 30))
+    assert loaded["summary"]["signals"] == 1
+    signal = loaded["signals"][0]
+    assert signal["category_type"] == "급등주"
+    assert signal["investment_type"] == "단기"
+    assert signal["signal_direction"] == "SELL"
+
+
+def test_feed_without_trace_joins_by_signal_id(tmp_path: Path) -> None:
+    day = tmp_path / "2026-11-30"
+    detail = _detail("trace-join")
+    detail["body"]["signalId"] = "sig-join"
+    feed = _feedline(
+        "2026-11-30T23:20:00Z",
+        {
+            "signalId": "sig-join",
+            "category": {"type": "급등주"},
+            "reasoningSummary": {"investmentType": "단기"},
+        },
+    )
+    _write_lines(day / "signals.jsonl", [feed, detail])
+    loaded = load_dates(tmp_path, dt.date(2026, 11, 30), dt.date(2026, 11, 30))
+    assert loaded["summary"]["signals"] == 1
+    signal = loaded["signals"][0]
+    assert signal["trace_id"] == "trace-join"
+    assert signal["category_type"] == "급등주"
+
+
+def test_feed_only_trace_is_deferred_not_committed(tmp_path: Path) -> None:
+    day = tmp_path / "2026-11-30"
+    feed = _feedline(
+        "2026-11-30T23:20:00Z",
+        {
+            "traceId": "trace-feed",
+            "category": {"type": "급등주"},
+            "reasoningSummary": {
+                "assetInfo": {"code": "A005930"},
+                "investmentType": "단기",
+            },
+        },
+    )
+    _write_lines(day / "signals.jsonl", [feed])
+    loaded = load_dates(tmp_path, dt.date(2026, 11, 30), dt.date(2026, 11, 30))
+    assert loaded["summary"]["signals"] == 0
+    assert loaded["news"] == []
+    assert loaded["summary"]["feed_only_deferred"] == 1
+
+
+def test_unjoinable_feed_is_counted(tmp_path: Path) -> None:
+    day = tmp_path / "2026-11-30"
+    feed = _feedline("2026-11-30T23:20:00Z", {"signalId": "sig-orphan"})
+    _write_lines(day / "signals.jsonl", [feed])
+    loaded = load_dates(tmp_path, dt.date(2026, 11, 30), dt.date(2026, 11, 30))
+    assert loaded["summary"]["signals"] == 0
+    assert loaded["summary"]["feed_unjoinable"] == 1
+
+
+def test_zero_profit_is_kept_not_nulled(tmp_path: Path) -> None:
+    from decimal import Decimal
+
+    day = tmp_path / "2026-11-30"
+    detail = _detail("trace-zero")
+    detail["body"]["reasoning"]["issue"]["profitLossRate"] = 0
+    _write_lines(day / "signals.jsonl", [detail])
+    loaded = load_dates(tmp_path, dt.date(2026, 11, 30), dt.date(2026, 11, 30))
+    assert loaded["summary"]["signals"] == 1
+    assert loaded["signals"][0]["profit_loss_rate"] == Decimal(0)

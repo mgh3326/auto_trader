@@ -7,6 +7,10 @@ requested inclusive KST date range, aggregates one row per traceId (earliest
 captured ``received_at`` wins as ``first_received_at``) and inserts
 idempotently (``ON CONFLICT DO NOTHING``): a rerun inserts zero rows.
 
+Only traces with a detail line are committed; feed-only traces are reported
+as deferred so a later run inserts the completed row instead of freezing a
+partial one the insert-only triggers could never complete.
+
 Dry-run is the default and never opens a database session; ``--commit``
 writes through ``app.services.toss_ai_signals.store`` only.
 
@@ -26,7 +30,11 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from app.services.toss_ai_signals.parsing import SOURCE, parse_capture_line
+from app.services.toss_ai_signals.parsing import (
+    SOURCE,
+    build_signal,
+    parse_capture_line,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -83,40 +91,58 @@ def _iter_lines(path: Path) -> Any:
                 yield text
 
 
-def _merge_signal(
-    merged: dict[str, Any], parsed: dict[str, Any], received: dt.datetime
+def _merge_parts(
+    merged: dict[str, Any],
+    pending: list[dict[str, Any]],
+    part: dict[str, Any],
+    received: dt.datetime,
 ) -> None:
-    trace_id = parsed["trace_id"]
+    """Fold one parsed entry into the per-trace merge (pure logic).
+
+    Feed entries without a trace id wait in ``pending`` until a detail entry
+    with the same signal id resolves them; entries that never resolve are
+    counted, never guessed into a trace.
+    """
+    if part["trace_id"] is None:
+        pending.append(part)
+        return
+    trace_id = part["trace_id"]
     current = merged.get(trace_id)
     if current is None:
         merged[trace_id] = {
-            "signal": dict(parsed["signal"]),
-            "news": {row["news_id"]: row for row in parsed["news"]},
-            "has_detail": parsed["has_detail"],
+            "detail": part["detail"],
+            "feed": part["feed"],
+            "signal_id": part["signal_id"],
+            "url_product": part["url_product"],
+            "received_at": received,
+            "has_detail": part["has_detail"],
         }
-    else:
-        if parsed["has_detail"] and not current["has_detail"]:
-            kept_received = current["signal"]["first_received_at"]
-            current["signal"] = dict(parsed["signal"])
-            current["has_detail"] = True
-            if kept_received < current["signal"]["first_received_at"]:
-                current["signal"]["first_received_at"] = kept_received
-        feed = parsed["signal"]
-        target = current["signal"]
-        for key in ("category_type", "investment_type", "asset_type"):
-            if target.get(key) is None and feed.get(key) is not None:
-                target[key] = feed[key]
-        for row in parsed["news"]:
-            current["news"].setdefault(row["news_id"], row)
-    entry = merged[trace_id]
-    if received < entry["signal"]["first_received_at"]:
-        entry["signal"]["first_received_at"] = received
+        return
+    previous = dict(current["feed"] or {})
+    if part["has_detail"] and not current["has_detail"]:
+        current["detail"] = part["detail"]
+        current["signal_id"] = part["signal_id"] or current["signal_id"]
+        current["has_detail"] = True
+    for source in (previous, part["feed"] or {}):
+        if current["feed"] is None:
+            current["feed"] = dict(source)
+        else:
+            for key, value in source.items():
+                if value is not None and (
+                    key not in current["feed"] or current["feed"].get(key) is None
+                ):
+                    current["feed"][key] = value
+    if part["signal_id"] and not current["signal_id"]:
+        current["signal_id"] = part["signal_id"]
+    if received < current["received_at"]:
+        current["received_at"] = received
 
 
 def load_dates(
     capture_dir: Path, from_date: dt.date, to_date: dt.date
 ) -> dict[str, Any]:
     merged: dict[str, Any] = {}
+    pending: list[dict[str, Any]] = []
     summary: dict[str, Any] = {"dates": {}, "source": SOURCE}
     failed = False
     day = from_date
@@ -162,18 +188,53 @@ def load_dates(
                     if not parsed["signals"]:
                         day_summary["skipped"] += 1
                         continue
-                    for signal in parsed["signals"]:
-                        _merge_signal(merged, signal, received)
+                    for part in parsed["signals"]:
+                        _merge_parts(merged, pending, part, received)
                     day_summary["parsed"] += len(parsed["signals"])
         except OSError as exc:
             day_summary["error"] = type(exc).__name__
             failed = True
         summary["dates"][day.isoformat()] = day_summary
         day += dt.timedelta(days=1)
-    signals = [entry["signal"] for entry in merged.values()]
-    news = [row for entry in merged.values() for row in entry["news"].values()]
+    # Second pass: resolve feed entries that lacked a trace id via the
+    # signal ids the detail entries proved, then materialize only traces
+    # with a detail. Feed-only traces stay uncommitted so a later run
+    # inserts the completed row instead of freezing a partial one.
+    by_signal: dict[str, str] = {}
+    for trace_id, entry in merged.items():
+        if entry["signal_id"]:
+            by_signal.setdefault(entry["signal_id"], trace_id)
+    unjoinable = 0
+    for part in pending:
+        trace_id = by_signal.get(part["signal_id"]) if part["signal_id"] else None
+        if trace_id is None:
+            unjoinable += 1
+            continue
+        _merge_parts(merged, [], {**part, "trace_id": trace_id}, part["received_at"])
+    signals: list[dict[str, Any]] = []
+    news: list[dict[str, Any]] = []
+    deferred = 0
+    for trace_id, entry in merged.items():
+        if not entry["has_detail"]:
+            deferred += 1
+            continue
+        built = build_signal(
+            trace_id,
+            entry["received_at"],
+            entry["detail"],
+            entry["feed"],
+            entry["url_product"],
+        )
+        if built is None:
+            deferred += 1
+            continue
+        signal, rows = built
+        signals.append(signal)
+        news.extend(rows)
     summary["signals"] = len(signals)
     summary["news"] = len(news)
+    summary["feed_only_deferred"] = deferred
+    summary["feed_unjoinable"] = unjoinable
     summary["failed"] = failed
     return {"signals": signals, "news": news, "summary": summary}
 

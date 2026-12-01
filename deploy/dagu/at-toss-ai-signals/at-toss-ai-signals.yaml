@@ -13,7 +13,7 @@ steps:
   - name: load
     script: |
       rc=0
-      docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.load_toss_ai_signals --from-date "$(TZ=Asia/Seoul date +%F)" --to-date "$(TZ=Asia/Seoul date +%F)" --commit || rc=$?
+      docker run --rm --init --network host --workdir /app -v /var/lib/at-capture/toss-ai:/var/lib/at-capture/toss-ai:ro --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.load_toss_ai_signals --from-date "$(TZ=Asia/Seoul date +%F)" --to-date "$(TZ=Asia/Seoul date +%F)" --commit || rc=$?
       exit "$rc"
     timeout_sec: 600
 handler_on:
