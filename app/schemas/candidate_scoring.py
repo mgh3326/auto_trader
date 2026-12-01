@@ -30,6 +30,17 @@ class NameFields(Projection):
     name_reason: Literal["name_unknown"] | None = None
 
 
+class ScheduleTrigger(Projection):
+    kind: Literal["schedule"]
+
+
+class ChangeTrigger(Projection):
+    kind: Literal["change"]
+    sources: list[str]
+    symbols: int
+    base_run_id: UUID
+
+
 class RunMetadata(Projection):
     run_id: UUID
     market: Market
@@ -38,6 +49,9 @@ class RunMetadata(Projection):
     cutoff_at: datetime
     stored_at: datetime
     policy_version: str
+    trigger: ScheduleTrigger | ChangeTrigger | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     price_basis_at: datetime | None = None
     price_basis: Literal["latest_price_factor_bar"] | None = None
     price_basis_reason: Literal["not_recorded", "no_used_price_factors"] | None = None

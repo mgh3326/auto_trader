@@ -531,6 +531,30 @@ components:
       - event_at
       - first_observed_at
       title: Observation
+    RunTrigger:
+      description: What caused the snapshot to be stored. Omitted on older runs.
+      oneOf:
+      - type: object
+        additionalProperties: false
+        required: [kind]
+        properties:
+          kind:
+            const: schedule
+      - type: object
+        additionalProperties: false
+        required: [kind, sources, symbols, base_run_id]
+        properties:
+          kind:
+            const: change
+          sources:
+            type: array
+            items:
+              type: string
+          symbols:
+            type: integer
+          base_run_id:
+            type: string
+            format: uuid
     RunDetail:
       properties:
         price_basis_at:
@@ -570,6 +594,8 @@ components:
         policy_version:
           type: string
           title: Policy Version
+        trigger:
+          $ref: '#/components/schemas/RunTrigger'
         boards:
           $ref: '#/components/schemas/Boards'
         board_states:
@@ -646,6 +672,8 @@ components:
         policy_version:
           type: string
           title: Policy Version
+        trigger:
+          $ref: '#/components/schemas/RunTrigger'
         board_counts:
           $ref: '#/components/schemas/BoardCounts'
       additionalProperties: false
@@ -841,6 +869,8 @@ components:
         policy_version:
           type: string
           title: Policy Version
+        trigger:
+          $ref: '#/components/schemas/RunTrigger'
         boards:
           $ref: '#/components/schemas/Boards'
         board_states:

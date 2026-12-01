@@ -175,7 +175,12 @@ class StoredScoringDB:
                 "sell_count": 1,
                 **{
                     key: (self.payload or {}).get(key)
-                    for key in ("price_basis_at", "price_basis", "price_basis_reason")
+                    for key in (
+                        "price_basis_at",
+                        "price_basis",
+                        "price_basis_reason",
+                        "trigger",
+                    )
                 },
                 **self.counts,
             }
@@ -361,6 +366,32 @@ async def test_http_response_matches_contract(scoring_http, url, path, example):
     assert body == yaml.safe_load(
         (CONTRACT / "examples" / f"{example}.yaml").read_text()
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("url,path,_example", ROUTES)
+@pytest.mark.parametrize(
+    "trigger",
+    [
+        {"kind": "schedule"},
+        {
+            "kind": "change",
+            "sources": ["research.kr_candles_1m"],
+            "symbols": 1,
+            "base_run_id": "33333333-3333-4333-8333-333333333333",
+        },
+    ],
+)
+async def test_trigger_is_exposed_in_scoring_reads(
+    scoring_http, url, path, _example, trigger
+):
+    client, db = scoring_http
+    db.payload = {**_example_payload(), "trigger": trigger}
+    response = await client.get("/mount" + url, headers=TOKEN)
+    assert response.status_code == 200
+    body = response.json()
+    validate(path, 200, body)
+    assert (body["runs"][0] if "runs" in body else body)["trigger"] == trigger
 
 
 @pytest.mark.asyncio

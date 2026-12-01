@@ -7,9 +7,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID
 
+from app.services.candidate_scoring.build import build_run, publish_run, run_stream
 from app.services.candidate_scoring.policy import DEFAULT_CONFIG, MARKETS, load_policy
 from app.services.candidate_scoring.runs import (
-    append_run,
     read_run,
     run_context,
     top_candidates,
@@ -17,48 +17,19 @@ from app.services.candidate_scoring.runs import (
 
 
 async def _run(args: argparse.Namespace) -> dict:
+    from app.core.config import settings
     from app.core.db import AsyncSessionLocal
     from app.services.candidate_scoring.forward import evaluate_run
-    from app.services.candidate_scoring.inputs import load_candidates
 
     async with AsyncSessionLocal() as db:
         if args.action == "build":
             cutoff = args.cutoff or datetime.now(UTC)
-            universe, coverage, factor_sources = await load_candidates(
-                db, args.market, cutoff
-            )
-            policy = load_policy(args.config)
-            from app.services.candidate_scoring.early_rules import (
-                INTRADAY_FACTORS,
-                PAIR_MINUTES,
-            )
-
-            if any(
-                INTRADAY_FACTORS.intersection(rules)
-                for rules in policy.factors.values()
-            ):
-                from app.services.candidate_scoring.early_detection import (
-                    with_intraday_features,
-                )
-                from app.services.candidate_scoring.early_store import (
-                    session_bounds,
-                    session_date,
-                )
-
-                bounds = session_bounds(args.market, session_date(args.market, cutoff))
-                if bounds is not None and bounds[0] <= cutoff < bounds[1]:
-                    universe, _ = await with_intraday_features(
-                        db,
-                        args.market,
-                        cutoff,
-                        *bounds,
-                        universe,
-                        PAIR_MINUTES,
-                    )
-            run_id = await append_run(
-                db, args.market, cutoff, universe, policy, coverage, factor_sources
+            run_id = await build_run(
+                db, args.market, cutoff, load_policy(args.config), {"kind": "schedule"}
             )
             await db.commit()
+            async with run_stream(settings.get_redis_url()) as redis:
+                await publish_run(redis, run_id, args.market, cutoff, "schedule")
             return {
                 "run_id": str(run_id),
                 "market": args.market,

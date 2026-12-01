@@ -657,6 +657,8 @@ async def append_run(
     policy: Policy,
     coverage: Mapping[str, Any],
     factor_sources: Mapping[str, Mapping[str, Any]] | None = None,
+    *,
+    trigger: Mapping[str, Any] | None = None,
 ) -> UUID:
     """Insert one scoring snapshot. The caller owns the transaction."""
     run_id = uuid4()
@@ -672,6 +674,7 @@ async def append_run(
                     universe, cutoff, market, policy, coverage, factor_sources
                 ),
                 "coverage": dict(coverage),
+                **({"trigger": dict(trigger)} if trigger is not None else {}),
             },
         },
     )
@@ -738,7 +741,7 @@ async def list_runs(
             await db.execute(
                 text("""
                 SELECT id, market, venue, session, cutoff_at, stored_at,
-                       payload->>'policy_version' AS policy_version
+                       payload->>'policy_version' AS policy_version, payload->'trigger' AS trigger
                 FROM review.candidate_scoring_runs
                 WHERE market = :market
                 ORDER BY cutoff_at DESC, stored_at DESC, id DESC
@@ -759,6 +762,7 @@ async def list_runs(
             "cutoff_at": row["cutoff_at"].isoformat(),
             "stored_at": row["stored_at"].isoformat(),
             "policy_version": row["policy_version"],
+            **({"trigger": row["trigger"]} if row.get("trigger") is not None else {}),
         }
         for row in rows
     ]
@@ -787,6 +791,7 @@ async def read_run_page(
                 text("""
                 SELECT id AS run_id, market, venue, session, cutoff_at, stored_at,
                        payload->>'policy_version' AS policy_version,
+                       payload->'trigger' AS trigger,
                        payload->>'price_basis_at' AS price_basis_at,
                        payload->>'price_basis' AS price_basis,
                        payload->>'price_basis_reason' AS price_basis_reason,
@@ -824,6 +829,11 @@ async def read_run_page(
                         "policy_version",
                     )
                 },
+                **(
+                    {"trigger": row["trigger"]}
+                    if row.get("trigger") is not None
+                    else {}
+                ),
                 "price_basis_at": row.get("price_basis_at"),
                 "price_basis": row.get("price_basis"),
                 "price_basis_reason": row.get("price_basis_reason")
