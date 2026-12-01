@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, datetime, time, timedelta
+from datetime import date as _date
 from decimal import Decimal
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -727,7 +728,7 @@ async def test_a_reduce_long_horizon_row_is_accepted(db_session) -> None:
         **{**_V2_ORDER, "trigger_kind": "price_at_or_above"},
         judgement="reduce",
         thesis_state="weakened",
-        next_review_date=date(2095, 1, 8),
+        next_review_date=_date(2095, 1, 8),
     )
     await db_session.rollback()
 
