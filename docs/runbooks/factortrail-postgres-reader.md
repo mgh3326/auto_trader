@@ -7,9 +7,10 @@ repository. The login must have no other role memberships or database grants.
 ## Provision before the migration
 
 An administrator provisions the group and login before running Alembic under
-`at_migration_owner`. This role has `NOCREATEROLE`; if the group is absent, the
-migration warns and skips all reader ACL changes. The following is idempotent
-and refuses role-name collisions with unsafe attributes:
+`at_migration_owner`. This role has `NOCREATEROLE`; if the group or dedicated
+login is absent, the migration warns and skips all reader ACL changes. The
+following is idempotent and refuses role-name collisions with unsafe
+attributes:
 
 ```sql
 DO $$
@@ -50,10 +51,10 @@ Do not grant the group to the login yet. Apply the `20261201_hk7788_ft_reader`
 migration first so the group has its approved read grants before the login
 inherits it.
 
-If this revision already ran while the group was absent, adding the role later
-does not cause Alembic to replay the revision. Render the parent-to-revision
-range and have an authorized object owner apply only the generated grant DO
-block; keep the Alembic version record intact:
+If this revision already ran while the group or login was absent, provisioning
+it later does not cause Alembic to replay the revision. Render the
+parent-to-revision range and have an authorized object owner apply only the
+generated grant DO block; keep the Alembic version record intact:
 
 ```sh
 uv run alembic upgrade --sql 20261201_hk7786_scoring_holdings:20261201_hk7788_ft_reader > /tmp/factortrail-reader-grants.sql

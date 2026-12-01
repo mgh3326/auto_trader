@@ -2508,15 +2508,15 @@ explicit list:
   crypto minute's `instrument_id` can resolve to the board's symbol and venue
 
 The group role is `NOLOGIN NOINHERIT`. If it is absent and the migration runner
-cannot create roles, the migration warns and skips the grants so the split-role
-Alembic upgrade can continue. Before migration, a database administrator must
+cannot create roles, or the dedicated login is absent, the migration warns and
+skips the grants so the Alembic upgrade can continue. Before migration, a database administrator must
 provision the group and the dedicated `factortrail_board_login`, and grant that
 login `CONNECT` on the database. After the migration grants the reader ACL, the
 administrator grants the group to the login with `INHERIT TRUE`, `SET FALSE`,
 and `ADMIN FALSE`, then verifies the login's effective permissions before
 enabling the board. The role receives no write or sequence grants. If the
-migration already ran while the group was absent, an authorized object owner
-replays only its generated grant DO block; see the
+migration already ran while the group or login was absent, an authorized object
+owner replays only its generated grant DO block; see the
 [Factortrail reader provisioning runbook](../runbooks/factortrail-postgres-reader.md).
 Adding a table to the board's PostgreSQL reads requires an explicit table-list
 change in a new additive migration; do not broaden the role to schema-wide or

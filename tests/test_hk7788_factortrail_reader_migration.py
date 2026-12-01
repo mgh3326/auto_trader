@@ -93,8 +93,12 @@ def test_split_runner_skips_absent_role_and_existing_roles_are_checked() -> None
     )
     assert "NOLOGIN NOINHERIT" in upgrade
     assert (
-        "Provision factortrail_board_login before applying Factortrail reader grants"
+        "RAISE WARNING 'Factortrail reader grants skipped: factortrail_board_login is absent'"
         in upgrade
+    )
+    assert (
+        "Provision factortrail_board_login before applying Factortrail reader grants"
+        not in upgrade
     )
     assert "rolcanlogin OR rolinherit OR rolsuper OR rolcreatedb" in upgrade
     assert "must not inherit another role" in upgrade

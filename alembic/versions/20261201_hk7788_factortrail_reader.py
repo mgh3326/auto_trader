@@ -50,8 +50,7 @@ def _acl(*, grant: bool) -> None:
         if grant
         else ""
     )
-    role_guard = (
-        f"""
+    group_guard = f"""
         IF EXISTS (
             SELECT 1 FROM pg_catalog.pg_roles
             WHERE rolname = '{ROLE}'
@@ -60,11 +59,9 @@ def _acl(*, grant: bool) -> None:
         ) THEN
             RAISE EXCEPTION '{ROLE} must be a NOLOGIN NOINHERIT unprivileged group';
         END IF;
-        IF NOT EXISTS (
-            SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '{LOGIN_ROLE}'
-        ) THEN
-            RAISE EXCEPTION 'Provision {LOGIN_ROLE} before applying Factortrail reader grants';
-        END IF;
+        """
+    role_guard = (
+        f"""
         IF EXISTS (
             SELECT 1 FROM pg_catalog.pg_auth_members m
             JOIN pg_catalog.pg_roles r ON r.oid = m.member
@@ -235,10 +232,17 @@ def _acl(*, grant: bool) -> None:
             IF EXISTS (
                 SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '{ROLE}'
             ) THEN
-                {role_guard}
-                {verb} USAGE ON SCHEMA public, research, review {direction} {ROLE};
-                {statements}
-                {column_statements}
+                {group_guard}
+                IF NOT EXISTS (
+                    SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '{LOGIN_ROLE}'
+                ) THEN
+                    RAISE WARNING 'Factortrail reader grants skipped: {LOGIN_ROLE} is absent';
+                ELSE
+                    {role_guard}
+                    {verb} USAGE ON SCHEMA public, research, review {direction} {ROLE};
+                    {statements}
+                    {column_statements}
+                END IF;
             END IF;
         END $$;
     """)
