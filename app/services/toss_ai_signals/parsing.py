@@ -225,9 +225,11 @@ def _news_rows(trace_id: str, news: Any) -> list[dict[str, Any]]:
 
 
 class ParsedSignal(TypedDict):
-    trace_id: str
-    signal: dict[str, Any]
-    news: list[dict[str, Any]]
+    trace_id: str | None
+    signal_id: str | None
+    detail: dict[str, Any] | None
+    feed: dict[str, Any] | None
+    url_product: str | None
     received_at: dt.datetime
     has_detail: bool
 
@@ -252,13 +254,22 @@ def _keywords(raw: Any) -> list[str]:
     return []
 
 
-def _build_signal(
+def _first_present(*values: Any) -> Any:
+    """First value that is not None (explicit so numeric 0 survives)."""
+    for value in values:
+        if value is not None:
+            return value
+    return None
+
+
+def build_signal(
     trace_id: str,
     received_at: dt.datetime,
     detail: dict[str, Any] | None,
     feed: dict[str, Any] | None,
     url_product: str | None,
-) -> ParsedSignal | None:
+) -> tuple[dict[str, Any], list[dict[str, Any]]] | None:
+    """Materialize one loader row for a resolved trace (pure)."""
     product_code = (
         (detail or {}).get("product_code")
         or (feed or {}).get("product_code")
@@ -268,11 +279,14 @@ def _build_signal(
         return None
     symbol, symbol_reason = map_product_code(product_code)
     created_raw = (detail or {}).get("provider_created_at_raw")
-    direction = (detail or {}).get("signal_direction") or (feed or {}).get(
-        "signal_direction"
+    direction = _text_or_none((detail or {}).get("signal_direction")) or (
+        _text_or_none((feed or {}).get("signal_direction"))
     )
     profit = parse_decimal(
-        (detail or {}).get("profit_loss_rate") or (feed or {}).get("profit_loss_rate")
+        _first_present(
+            (detail or {}).get("profit_loss_rate"),
+            (feed or {}).get("profit_loss_rate"),
+        )
     )
     keywords = _keywords((detail or {}).get("keywords")) or _keywords(
         (feed or {}).get("category_keywords")
@@ -286,7 +300,7 @@ def _build_signal(
         "symbol_reason": symbol_reason,
         "asset_type": (feed or {}).get("asset_type")
         or (detail or {}).get("asset_type"),
-        "signal_direction": _text_or_none(direction),
+        "signal_direction": direction,
         "category_type": (feed or {}).get("category_type"),
         "investment_type": (feed or {}).get("investment_type"),
         "serving_type": (detail or {}).get("serving_type"),
@@ -305,17 +319,11 @@ def _build_signal(
         "first_received_at": received_at,
         "source": SOURCE,
     }
-    return {
-        "trace_id": trace_id,
-        "signal": signal,
-        "news": news,
-        "received_at": received_at,
-        "has_detail": detail is not None,
-    }
+    return signal, news
 
 
 def parse_capture_line(line: dict[str, Any]) -> ParsedLine:
-    """Parse one capture line into per-trace signal rows (pure)."""
+    """Parse one capture line into per-entry parts (pure; loader resolves)."""
     received_at = parse_timestamp(line.get("received_at"))
     if received_at is None:
         return {"signals": [], "news": [], "received_at": line.get("received_at")}
@@ -327,47 +335,63 @@ def parse_capture_line(line: dict[str, Any]) -> ParsedLine:
         except ValueError:
             return {"signals": [], "news": [], "received_at": received_at}
     url_product = product_code_from_url(line.get("url"))
-    detail_rows: dict[str, dict[str, Any]] = {}
-    feed_rows: dict[str, dict[str, Any]] = {}
+    signals: list[ParsedSignal] = []
+    for candidate in _iter_parts(
+        line.get("trace_id"), url_product, received_at, kind, body
+    ):
+        signals.append(candidate)
+    news: list[dict[str, Any]] = []
+    return {"signals": signals, "news": news, "received_at": received_at}
+
+
+def _iter_parts(
+    line_trace: Any,
+    url_product: str | None,
+    received_at: dt.datetime,
+    kind: Any,
+    body: Any,
+) -> Any:
+    """Yield one ParsedSignal per detail row or feed candidate (pure)."""
     if kind == "detail" and isinstance(body, dict):
         entry = _detail_entry(body)
-        trace_id = line.get("trace_id") or entry["trace_id"]
+        trace_id = line_trace or entry["trace_id"]
         if isinstance(trace_id, str) and trace_id:
             entry["trace_id"] = trace_id
             if not isinstance(entry["product_code"], str):
                 entry["product_code"] = url_product
-            detail_rows[trace_id] = entry
+            yield {
+                "trace_id": trace_id,
+                "signal_id": entry["signal_id"],
+                "detail": entry,
+                "feed": None,
+                "url_product": url_product,
+                "received_at": received_at,
+                "has_detail": True,
+            }
     elif kind == "feed":
         for candidate in _nested_entries(body):
             entry = _feed_entry(candidate)
             detail_shape = _detail_from_feed_entry(candidate)
             trace_id = (
-                line.get("trace_id")
-                or entry["trace_id"]
-                or (detail_shape or {}).get("trace_id")
-                or (detail_shape or {}).get("signal_id")
+                line_trace or entry["trace_id"] or (detail_shape or {}).get("trace_id")
             )
             if not isinstance(trace_id, str) or not trace_id:
-                continue
-            if detail_shape is not None:
-                detail_shape["trace_id"] = trace_id
-                if not isinstance(detail_shape["product_code"], str):
-                    detail_shape["product_code"] = entry["product_code"] or url_product
-                detail_rows[trace_id] = detail_shape
-            if entry["product_code"] or entry["signal_id"]:
-                feed_rows[trace_id] = entry
-    signals: list[ParsedSignal] = []
-    for trace_id in list(detail_rows) + [
-        key for key in feed_rows if key not in detail_rows
-    ]:
-        built = _build_signal(
-            trace_id,
-            received_at,
-            detail_rows.get(trace_id),
-            feed_rows.get(trace_id),
-            url_product,
-        )
-        if built is not None:
-            signals.append(built)
-    news: list[dict[str, Any]] = [row for parsed in signals for row in parsed["news"]]
-    return {"signals": signals, "news": news, "received_at": received_at}
+                if not isinstance(entry["signal_id"], str) or not entry["signal_id"]:
+                    continue
+                trace_id = None
+            detail = dict(detail_shape) if detail_shape is not None else None
+            if detail is not None:
+                if isinstance(trace_id, str):
+                    detail["trace_id"] = trace_id
+                if not isinstance(detail["product_code"], str):
+                    detail["product_code"] = entry["product_code"] or url_product
+            if isinstance(trace_id, str) or entry["signal_id"]:
+                yield {
+                    "trace_id": trace_id,
+                    "signal_id": entry["signal_id"],
+                    "detail": detail,
+                    "feed": entry,
+                    "url_product": url_product,
+                    "received_at": received_at,
+                    "has_detail": detail is not None,
+                }

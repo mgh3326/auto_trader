@@ -20,6 +20,10 @@ def test_dag_runs_the_loader_every_15_minutes_after_the_capture() -> None:
     (step,) = dag["steps"]
     assert "-m scripts.load_toss_ai_signals" in step["script"]
     assert "--commit" in step["script"]
+    assert (
+        "-v /var/lib/at-capture/toss-ai:/var/lib/at-capture/toss-ai:ro"
+        in step["script"]
+    )
     assert '"$(cat /root/at-run/deployed-digest)"' in step["script"]
     assert "--env-file /root/at-secrets/.env.api" in step["script"]
     assert "--rm --init" in step["script"]
