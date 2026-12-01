@@ -33,6 +33,7 @@ from app.models.execution_ledger import (
 )
 from app.models.order_proposals import OrderProposal, OrderProposalRung
 from app.models.review import KISLiveOrderLedger
+from app.services.execution_ledger.run_scope import covers_market_clause
 from app.services.market_events.session_calendar import regular_session_bounds
 from app.services.order_proposals.kis_leftover_inference import (
     KST,
@@ -194,7 +195,9 @@ class KisLeftoverInferenceService:
     async def _covering_runs(
         self, accept_at: datetime.datetime
     ) -> tuple[ReconcileRunFacts, ...]:
-        """Successful committed KIS runs whose window starts at/before accept."""
+        """Successful committed KIS runs that covered KR and whose window starts
+        at/before accept (hk 7902: a US-only run is not coverage; a run without a
+        market marker is legacy and covered both)."""
         rows = (
             (
                 await self._session.execute(
@@ -205,6 +208,9 @@ class KisLeftoverInferenceService:
                     .where(ExecutionLedgerReconcileRun.finished_at.is_not(None))
                     .where(ExecutionLedgerReconcileRun.window_start <= accept_at)
                     .where(ExecutionLedgerReconcileRun.window_end >= accept_at)
+                    .where(
+                        covers_market_clause(ExecutionLedgerReconcileRun.notes, "kr")
+                    )
                     .execution_options(populate_existing=True)
                 )
             )

@@ -176,6 +176,9 @@ def reconcile_gaps(
 ) -> tuple[list[Row], datetime | None]:
     """KIS reconcile freshness (the 90-minute rule of ``kis_lots``).
 
+    ``latest_runs["kis"]`` is the older of the latest successful runs covering
+    kr and us (hk 7902), so one market that keeps failing shows as stale.
+
     Only KIS has a freshness rule in code; another broker's run is neither
     judged stale nor reported, because no existing check defines "stale" for it.
     """
