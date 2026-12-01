@@ -362,11 +362,22 @@ async def record_day(
                     await append_revision(db, revision)
 
     coverage = "coverage_unknown"
-    if prev_day and await dart_coverage(db, prev_day, day, detected):
+    through = max(
+        [
+            end,
+            *(
+                event.detected_at + timedelta(minutes=policy.link_after_minutes)
+                for event in prices
+            ),
+        ]
+    )
+    coverage_day = through.astimezone(KST).date()
+    if prev_day and await dart_coverage(db, prev_day, coverage_day, detected, through):
         coverage = (
             "covered"
             if any(
-                item.kind == "disclosure" and prev_day <= item.event_date <= day
+                item.kind == "disclosure"
+                and prev_day <= item.event_date <= coverage_day
                 for item in evidence
             )
             else "none_confirmed"
@@ -395,7 +406,11 @@ async def record_day(
             ),
             "evaluation_outcomes": dict(counts),
             "suppressed": [asdict(event) for event in suppressed],
-            "disclosure_coverage": coverage,
+            "disclosure_coverage": {
+                "source": "dart",
+                "through": through,
+                "status": coverage,
+            },
         },
     )
     return [

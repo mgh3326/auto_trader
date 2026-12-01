@@ -67,6 +67,7 @@ _DART_COVERAGE = text("""
     WHERE market = 'kr' AND source = 'dart' AND category = 'disclosure'
       AND partition_date BETWEEN :floor AND :day
       AND status = 'succeeded' AND finished_at <= :detected
+      AND (partition_date < :day OR started_at >= :through)
 """)
 
 
@@ -75,13 +76,17 @@ async def dart_coverage(
     floor: date,
     day: date,
     detected: datetime,
+    through: datetime,
 ) -> bool:
+    if through > detected:
+        return False
     rows = await db.execute(
         _DART_COVERAGE,
         {
             "floor": floor,
             "day": day,
             "detected": detected,
+            "through": through,
         },
     )
     return len(set(rows.scalars())) == (day - floor).days + 1

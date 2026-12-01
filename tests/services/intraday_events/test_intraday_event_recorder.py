@@ -1108,3 +1108,26 @@ def test_partial_minute_uses_same_bound_for_reader_and_fold(monkeypatch):
         }
 
     asyncio.run(exercise())
+
+
+def test_disclosure_absence_requires_coverage_through_link_window():
+    import asyncio
+    from unittest.mock import AsyncMock, Mock
+
+    from app.services.intraday_events.inputs import dart_coverage
+
+    async def exercise():
+        floor = DAY - timedelta(days=1)
+        through = at(10, 0)
+        db = Mock(execute=AsyncMock(return_value=Mock()))
+        assert not await dart_coverage(db, floor, DAY, at(9, 59), through)
+        db.execute.assert_not_awaited()
+        db.execute.return_value.scalars.return_value = [floor]
+        assert not await dart_coverage(db, floor, DAY, at(10, 5), through)
+        statement, params = db.execute.await_args.args
+        assert "started_at >= :through" in str(statement)
+        assert params["through"] == through
+        db.execute.return_value.scalars.return_value = [floor, DAY]
+        assert await dart_coverage(db, floor, DAY, at(10, 5), through)
+
+    asyncio.run(exercise())
