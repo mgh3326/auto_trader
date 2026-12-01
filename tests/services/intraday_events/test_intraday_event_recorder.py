@@ -667,3 +667,38 @@ def test_revenue_batch_start_does_not_prove_version_availability():
     revision = attach_evidence(price, filing, at(15, 30) - timedelta(days=1), POLICY)
     assert revision is not None
     assert revision.payload["availability"] == "unknown"
+
+
+def test_known_late_evidence_clock_takes_precedence_over_unknown_revenue_version():
+    (price,), _ = price_events(
+        [bar("005930", at(9, 0), 103)],
+        {"005930": Decimal(100)},
+        at(9, 15),
+        POLICY,
+    )
+    for received, verified in ((at(9, 30), at(9, 30)), (at(9, 2), at(9, 30))):
+        filing = Event(
+            identity("filing with unknown denominator version"),
+            price.symbol,
+            None,
+            None,
+            "disclosure",
+            at(9, 1),
+            DAY,
+            "minute",
+            received,
+            at(10, 0),
+            "direct",
+            {
+                "verified_at": verified,
+                "annual_revenue_krw": Decimal(1000),
+            },
+        )
+        revision = attach_evidence(
+            price,
+            filing,
+            at(15, 30) - timedelta(days=1),
+            POLICY,
+        )
+        assert revision is not None
+        assert revision.payload["availability"] == "after_detection"

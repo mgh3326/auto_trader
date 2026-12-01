@@ -388,7 +388,12 @@ def attach_evidence(
         # The fundamentals writer stamps collected_at before fetching and
         # upserts in place. Only a proven exact-version clock can certify this.
         clocks.append(evidence.payload.get("annual_revenue_version_available_at"))
-    available = max(clocks) if all(clock is not None for clock in clocks) else None
+    if any(clock is not None and clock > event.detected_at for clock in clocks):
+        availability = "after_detection"
+    elif None in clocks:
+        availability = "unknown"
+    else:
+        availability = "at_detection"
     return Revision(
         event.event_id,
         "evidence_linked",
@@ -400,13 +405,7 @@ def attach_evidence(
             "event_date": evidence.event_date,
             "precision": evidence.precision,
             "first_received_at": received,
-            "availability": (
-                "unknown"
-                if available is None
-                else "after_detection"
-                if available > event.detected_at
-                else "at_detection"
-            ),
+            "availability": availability,
             "causality": "unconfirmed",
             "status": "linked",
             "evidence": evidence.payload,
