@@ -104,7 +104,7 @@ def _batch(
     )
 
 
-async def test_two_batches_assign_versions_and_the_reader_serves_the_newest(
+async def test_two_batches_of_the_same_plan_keep_one_version_and_a_change_advances_it(
     db_session,
 ) -> None:
     symbol = _symbol()
@@ -126,14 +126,43 @@ async def test_two_batches_assign_versions_and_the_reader_serves_the_newest(
             )
         ).all()
     ]
-    assert versions == [1, 2]
+    # hk 8003: the second batch restates the same plan, so the version is kept
+    assert versions == [1, 1]
 
     current = await service.read_current(db_session, "kr", symbol=symbol)
     assert current is not None
     (row,) = current["plans"]
-    assert row["plan_version"] == 2
+    assert row["plan_version"] == 1
     assert row["state"] in {"active", "watch"}
     assert isinstance(row["input_sha256"], str)
+
+
+async def test_a_changed_execution_advances_the_version_in_the_database(
+    db_session,
+) -> None:
+    symbol = _symbol()
+    now = await _newest_now(db_session)
+    plan = _plan(symbol, now)
+    await store.insert_batch(db_session, _batch(symbol, now=now, plan=plan))
+    changed = replace(plan, quantity=(plan.quantity or Decimal("1")) + 1)
+    await store.insert_batch(
+        db_session, _batch(symbol, now=now + timedelta(minutes=1), plan=changed)
+    )
+    await db_session.commit()
+    versions = (
+        (
+            await db_session.execute(
+                text(
+                    "SELECT plan_version FROM public.level_plans "
+                    "WHERE symbol = :symbol ORDER BY id"
+                ),
+                {"symbol": symbol},
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert list(versions) == [1, 2]
 
 
 async def test_as_of_plan_excludes_writer_transaction_straddling_cutoff(

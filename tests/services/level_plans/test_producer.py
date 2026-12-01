@@ -464,7 +464,13 @@ async def test_kr_plan_input_snapshot_survives_official_close_receipt(monkeypatc
     before = await producer.build_market(None, "kr", top_n=1, now=at_kst(DAY, time(15)))
     frozen = await producer.build_market(None, "kr", top_n=1, now=DECISION)
     db = SimpleNamespace(
-        execute=AsyncMock(return_value=SimpleNamespace(scalar_one=lambda: 1))
+        execute=AsyncMock(
+            return_value=SimpleNamespace(
+                scalar_one=lambda: 1,
+                # no stored plan for the symbol yet (the version lookup)
+                mappings=lambda: SimpleNamespace(first=lambda: None),
+            )
+        )
     )
     await store.insert_batch(db, frozen)
     writes = [

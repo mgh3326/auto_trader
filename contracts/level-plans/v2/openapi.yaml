@@ -169,7 +169,13 @@ components:
         plan_version:
           type: integer
           minimum: 1
-          description: Per (market, symbol) version, assigned at insert.
+          description: >-
+            Per (market, symbol) version. It advances only when the row's execution
+            fields change (state, side, venue/session/account_type, trigger, order
+            price method/bounds/params, quantity, expiry, invalidation, stop, target,
+            long-horizon judgement); a later batch that restates the same plan keeps
+            the version (a new row, the same plan_version), so a followed plan is not
+            retired every batch.
         scoring_run_id:
           type:
           - string
@@ -331,7 +337,8 @@ components:
         strings. Rows of rule level-plan-v2-rule-1 use two kinds. ask_at_or_below
         (buy): fire when best ask <= params.price (the buy limit). bid_target_or_stop
         (reduce): fire the target leg when best bid >= params.target_price and the
-        bid depth >= params.min_bid_depth, or the stop leg when best bid <=
+        quantity resting at the best bid price (top of book, not the cumulative size
+        of lower levels) >= params.min_bid_depth, or the stop leg when best bid <=
         params.stop_price (no depth needed). Both carry params.session and
         params.venue (a quote from another session or venue never triggers) and
         params.max_quote_age_seconds (a quote older than this at evaluation time

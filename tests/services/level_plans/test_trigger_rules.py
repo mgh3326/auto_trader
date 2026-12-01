@@ -386,6 +386,12 @@ def test_the_long_horizon_judgement_follows_the_thesis_state(
     assert verdict.next_review_date == date(2026, 12, 2) + timedelta(days=days)
 
 
+def test_min_bid_depth_means_the_size_at_the_best_bid() -> None:
+    # 99 resting at the best bid, however much sits below it, does not cover 100
+    quote = _quote(best_bid=D("10900"), bid_depth=D("99"))
+    assert _run(REDUCE, quote).reason == "bid_depth_below_quantity"
+
+
 def test_the_short_term_target_is_not_an_input_to_the_long_judgement() -> None:
     import inspect
 

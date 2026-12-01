@@ -192,11 +192,9 @@ DEFAULT_BUDGET: Final[dict[str, Decimal]] = {
 }
 
 # ---------------------------------------------------------------------------
-# Plan v2 plumbing (hk 8002). Closed vocabularies for the stored v2 fields. They
-# carry no rule: ``level-plan-v1`` numbers map into them unchanged, and the
-# reduce side, the long horizon and further trigger/price methods are filled in
-# by the rule work (hk 8003). The migration repeats these literals and a test
-# compares the two.
+# Plan v2 (hk 8002 plumbing, hk 8003 rule). Closed vocabularies for the stored v2
+# fields. The rule that fills them is ``trigger_rules``; the migrations repeat these
+# literals and tests compare the two.
 # ---------------------------------------------------------------------------
 
 #: Trading session a plan row is meant to trade in. ``us_day`` is the Toss/KIS

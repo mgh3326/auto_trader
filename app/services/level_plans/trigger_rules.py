@@ -13,8 +13,8 @@ The two methods (direction: hk:doc decision/2026-12-02/score-plan-trigger-retro-
   is at or below the plan buy limit. Order: a limit at the plan buy limit, never
   above ``buy_max_price`` (never chase). Quantity is the plan quantity.
 * **reduce** (side ``reduce``, a held symbol of the sell board). Trigger
-  ``bid_target_or_stop``: the best bid is at or above the target with bid depth
-  for the whole quantity, or the best bid is at or below the stop (protective, no
+  ``bid_target_or_stop``: the best bid is at or above the target with the size at
+  the best bid (``min_bid_depth``) covering the whole quantity, or the best bid is at or below the stop (protective, no
   depth needed). Order: a limit at the best bid clamped into
   ``[floor, target]`` where ``floor`` is the stop less the plan's maximum
   slippage (``ceil_tick(stop * (1 - max_slippage_bps / 10000))``). The protective
@@ -221,6 +221,8 @@ class Quote:
     observed_at: datetime | None
     best_bid: Decimal | None = None
     best_ask: Decimal | None = None
+    #: Quantity resting at the best bid price (top of book), in the plan's
+    #: quantity unit; not the cumulative size of lower levels.
     bid_depth: Decimal | None = None
 
 

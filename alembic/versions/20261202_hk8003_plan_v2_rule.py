@@ -8,6 +8,11 @@ the book quote a trigger reads and how the order is priced, so three closed
 vocabularies grow, and the order price method gets a parameter column. No table,
 grant or trigger changes.
 
+* ``plan_version`` advances only when a row's execution fields change (direction:
+  hk 8003 follow-up from Fillwire), so a new batch restating a plan reuses the
+  version. The unique constraint on ``(market, symbol, plan_version)`` therefore
+  becomes a plain index and ``(batch_id, symbol)`` — one row per symbol per batch,
+  which the writer already guarantees — takes over uniqueness.
 * ``price_params`` (new, nullable jsonb): parameters of the order price method.
   The reduce method (``limit_at_bid``) stores the stop and the maximum slippage
   (``max_slippage_bps``) its lower bound was built from; a CHECK requires both
@@ -174,7 +179,38 @@ PRICE_PARAMS_CHECK = (
 )
 
 
+_DROP_VERSION_UNIQUE = """
+DO $$
+DECLARE c record;
+BEGIN
+    FOR c IN
+        SELECT conname FROM pg_constraint
+        WHERE conrelid = 'public.level_plans'::regclass
+          AND contype = 'u'
+          AND pg_get_constraintdef(oid) = 'UNIQUE (market, symbol, plan_version)'
+    LOOP
+        EXECUTE format(
+            'ALTER TABLE public.level_plans DROP CONSTRAINT %I', c.conname
+        );
+    END LOOP;
+END $$;
+"""
+
+
 def upgrade() -> None:
+    # Add the new uniqueness before dropping the old one.
+    # expand-contract: contract-step 8003
+    op.execute(
+        f"ALTER TABLE public.{TABLE} ADD CONSTRAINT uq_level_plans_batch_symbol "
+        "UNIQUE (batch_id, symbol)"
+    )
+    op.create_index(
+        "ix_level_plans_market_symbol_version",
+        TABLE,
+        ["market", "symbol", "plan_version"],
+    )
+    # expand-contract: contract-step 8003
+    op.execute(_DROP_VERSION_UNIQUE)
     op.add_column(
         TABLE,
         sa.Column(
@@ -206,6 +242,13 @@ def downgrade() -> None:
         BEGIN
             IF EXISTS (
                 SELECT 1 FROM public.{TABLE}
+                GROUP BY market, symbol, plan_version HAVING count(*) > 1
+            ) THEN
+                RAISE EXCEPTION
+                    'level_plans rows share a plan_version; refusing to downgrade';
+            END IF;
+            IF EXISTS (
+                SELECT 1 FROM public.{TABLE}
                 WHERE trigger_kind IN ({new_kinds})
                    OR price_method IN ({new_methods})
                    OR rationale_codes @> ARRAY['long_horizon_hold']::text[]
@@ -225,3 +268,13 @@ def downgrade() -> None:
     _swap_vocabulary(0)
     _swap_rationale(OLD_RATIONALE_CODES)
     op.drop_column(TABLE, "price_params")
+    op.drop_index("ix_level_plans_market_symbol_version", table_name=TABLE)
+    # expand-contract: contract-step 8003
+    op.execute(
+        f"ALTER TABLE public.{TABLE} ADD CONSTRAINT uq_level_plans_version "
+        "UNIQUE (market, symbol, plan_version)"
+    )
+    # expand-contract: contract-step 8003
+    op.execute(
+        f"ALTER TABLE public.{TABLE} DROP CONSTRAINT uq_level_plans_batch_symbol"
+    )

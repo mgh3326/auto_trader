@@ -13,7 +13,7 @@ order price from :mod:`app.services.level_plans.trigger_rules`.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
@@ -24,6 +24,7 @@ __all__ = [
     "PlanV2",
     "derive",
     "derive_buy",
+    "derive_for_store",
     "derive_long_hold",
     "derive_reduce",
     "plain",
@@ -126,6 +127,47 @@ def _account_type(market: str, mock_only: bool) -> str:
     if not mock_only:
         return "live"
     return "demo" if market == "binance" else "mock"
+
+
+def derive_for_store(
+    *,
+    scoring_board: str | None,
+    market: str,
+    state: str,
+    buy_limit_price: Decimal | None,
+    buy_max_price: Decimal | None,
+    quantity: Decimal | None,
+    mock_only: bool,
+    cutoff_at: datetime,
+    rules_version: str,
+) -> PlanV2:
+    """The mapping the writer stores for one plan.
+
+    A plan built from a **sell-board** row (a held symbol, hk 7906/8005) still
+    carries buy-zone numbers, but it is not a buy to act on: it keeps the hk 8002
+    mapping, whose trigger (``price_at_or_below``) names no quote and so never
+    starts an order. Every other plan, from the buy board or the screener, gets the
+    buy rule. Reduce rows are not written yet.
+    """
+    if scoring_board == "sell":
+        return derive(
+            market=market,
+            state=state,
+            buy_limit_price=buy_limit_price,
+            buy_max_price=buy_max_price,
+            mock_only=mock_only,
+            cutoff_at=cutoff_at,
+            rules_version=rules_version,
+        )
+    return derive_buy(
+        market=market,
+        state=state,
+        buy_limit_price=buy_limit_price,
+        buy_max_price=buy_max_price,
+        quantity=quantity,
+        mock_only=mock_only,
+        cutoff_at=cutoff_at,
+    )
 
 
 def _scope(market: str, cutoff_at: datetime) -> tuple[str, str]:
@@ -233,19 +275,25 @@ def derive_long_hold(
     *,
     market: str,
     thesis_state: str,
-    as_of: datetime,
+    cutoff_at: datetime,
+    session_date: date,
     mock_only: bool,
 ) -> PlanV2:
     """A long-horizon row: judgement from the thesis state, no trigger, no order.
 
-    ``hold`` is a valid output. A hold row starts no order, so it is stored as
-    ``watch`` with reason ``long_horizon_hold``; an order for a ``reduce`` or
-    ``exit`` judgement is the short reduce row's job, not this row's.
+    ``hold`` is the only judgement stored here: a hold row starts no order, so it is
+    stored as ``watch`` with reason ``long_horizon_hold``. An order for a ``reduce``
+    or ``exit`` judgement is the reduce row's job. ``session_date`` is the batch's
+    market session date (not the UTC date of the cutoff).
     """
-    session, venue = _scope(market, as_of)
+    session, venue = _scope(market, cutoff_at)
     verdict = trigger_rules.judge_long_horizon(
-        thesis_state=thesis_state, as_of=as_of.date()
+        thesis_state=thesis_state, as_of=session_date
     )
+    if verdict.judgement != "hold":
+        # reduce/exit judgements need an order (the short reduce row), and a no-order
+        # row without a reason code is not a storable row.
+        raise trigger_rules.RuleRefused("long_row_is_hold_only")
     return PlanV2(
         session=session,
         venue=venue,

@@ -277,10 +277,18 @@ plans = Table(
         "valid_until IS NULL OR valid_until > data_cutoff", name="valid_until"
     ),
     *(CheckConstraint(expression, name=name) for name, expression in V2_CHECKS.items()),
-    UniqueConstraint("market", "symbol", "plan_version", name="uq_level_plans_version"),
+    # hk 8003: a batch that restates a plan keeps its version, so a version is no
+    # longer unique per symbol; a batch holds one row per symbol.
+    UniqueConstraint("batch_id", "symbol", name="uq_level_plans_batch_symbol"),
 )
 
 Index("ix_level_plans_batch", plans.c.batch_id, plans.c.symbol)
+Index(
+    "ix_level_plans_market_symbol_version",
+    plans.c.market,
+    plans.c.symbol,
+    plans.c.plan_version,
+)
 Index(
     "ix_level_plans_scoring_run",
     plans.c.scoring_run_id,
