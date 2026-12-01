@@ -2158,6 +2158,53 @@ KR 단축코드만(hk 6970): `validator.KR_SHORT_CODE`와 같은 `[0-9A-Z]{6}`�
   `tests/routers/test_level_plans.py`, `tests/scripts/test_build_level_plans_cli.py`,
   `tests/scripts/test_dagu_candidate_scoring_dags.py`; DB 왕복은 CI.
 
+### 레벨 플랜 v2 저장 필드와 읽기 계약 (hk 8002)
+
+배관만이다 — `level-plan-v1` 규칙·숫자·후보 선정은 바뀌지 않고, 기존 값이 새 필드로 사상된다. 매수/감축 방법(hk 8003),
+E1 의도 발급(hk 8004), Fillwire 감시(hk 7465), 회고(hk 7963/7995)가 이 필드로 조인한다. 방향 정본은
+`decision/2026-12-02/score-plan-trigger-retro-loop` §2b.
+
+- **마이그레이션** `20261202_hk8002_plan_v2`(추가형, 기존 열 변경 없음): `public.level_plans` 에 nullable 열만 더한다.
+  `scoring_run_id`(uuid, 인덱스 `ix_level_plans_scoring_run`) · 묶음 `session`/`venue`/`account_type`/`side`/`rule_version`/`horizon` ·
+  트리거 `trigger_kind`+`trigger_params`(jsonb) 와 주문 가격 `price_method`+`price_lower`+`price_upper`(서로 분리 저장) ·
+  장기 `judgement`/`thesis_state`/`next_review_date`. 수량·만기·무효화는 기존 `quantity`/`valid_until`/`invalidation_price` 를 쓴다.
+  v2 이전에 저장된 행은 모든 v2 열이 NULL 이고 소급 채움은 없다(테이블은 계속 추가 전용: UPDATE·DELETE·TRUNCATE 트리거 불변).
+  새 테이블·시퀀스·함수가 없어 새 객체 GRANT 는 없고, 기존 `at_app` SELECT·INSERT 테이블 GRANT 를 조건부로 다시 건다(하드룰 18).
+  CHECK 는 `NOT VALID` 추가 후 같은 트랜잭션에서 `VALIDATE`. downgrade 는 v2 값이 든 행이 하나라도 있으면 거부한다.
+- **닫힌 어휘**(`app/services/level_plans/vocabulary.py`, 마이그레이션 리터럴과 모델 CHECK 가 같은 텍스트이고 테스트가 대조):
+  `session` = `krx_regular|nxt_pre|nxt_after|us_pre|us_regular|us_post|us_day|crypto_24h`(`us_day` 는 토스/KIS 미국 데이마켓 시장 때문에
+  더한 값) · `venue` = `KRX|NXT|US|US_DAY|UPBIT|BINANCE`(점수 회차의 venue 와 같고 `US_DAY` 만 더했다) ·
+  `account_type` = `live|mock|demo|shadow` · `side` = `buy|reduce` · `horizon` = `short|long` · `judgement` = `hold|reduce|exit`(NULL 가능) ·
+  `thesis_state` = `intact|weakened|broken|unreviewed` · `trigger_kind` = `price_at_or_below|price_at_or_above` · `price_method` = `limit_zone`.
+  (시장, venue, 세션) 조합은 닫혀 있다(`MARKET_VENUE_SESSIONS`). 🔴 이 어휘를 늘리는 것은 새 마이그레이션이다 — hk 8003 이
+  ask/bid 기준 트리거와 가격 방법을 더할 때 그렇게 한다.
+- **불변식(DB CHECK)**: 그룹 6열은 모두 NULL(v2 이전 행) 이거나 모두 값. `active` v2 행은 트리거·가격 5열이 전부 값이고
+  `watch` v2 행은 전부 NULL. `account_type='live'` 는 `mock_only=false` 와 정확히 같다. `price_lower > 0`, `price_upper >= price_lower`.
+  `horizon='long'` 은 `thesis_state`·`next_review_date` 필수, `horizon='short'` 는 `judgement`·`thesis_state`·`next_review_date` 가 NULL.
+- **사상(순수 `app/services/level_plans/v2.py::derive`, 저장 경로와 v2 이전 행 읽기 경로가 같은 함수)**: `side='buy'`, `horizon='short'`,
+  `rule_version=배치 rules_version`; `session`: `kr→krx_regular`, `us→us_regular`, `us_day→us_day`, `upbit/binance→crypto_24h`,
+  `kr_nxt→` 컷오프 KST 08:50 이전 `nxt_pre`·그 뒤 `nxt_after`; `venue` 는 시장별 하나; `account_type`: `mock_only=false→live`,
+  `binance→demo`, 그 밖 `mock`(`shadow` 는 기록 전용 예약값이라 이 생산자가 만들지 않는다); `active` 면 트리거 `price_at_or_below`
+  `{"price": 매수 지정가}` 와 주문 가격 `limit_zone` 하한=`buy_limit_price`·상한=`buy_max_price`, `watch` 면 둘 다 NULL.
+  트리거의 기준 가격(호가 ask/bid/체결가)은 v1 숫자에 없으므로 말하지 않는다 — hk 8003 이 새 종류로 더한다.
+  감축(`reduce`)·장기 행은 어휘와 스키마만 있고 v1 생산자는 만들지 않는다(기존 `state_fields` CHECK 는 그대로라 감축 행의 활성 형태는
+  hk 8003 이 정한다). 점수 회차의 sell 보드 보유 종목도 지금은 매수 구간 숫자를 가진 `buy` 행이다.
+- **`scoring_run_id`**: 배치 `params.scoring_run_id` 를 정규 UUID 로 행마다 저장한다(점수 회차 없이 만든 배치는 NULL, UUID 가 아니면
+  어떤 쓰기 전에 `ValueError`). v2 이전 행은 읽을 때 `inputs->>'scoring_run_id'` 로 채운다.
+- **읽기 API v2**: `GET /trading/api/level-plans/v2?market=…[&state=…][&symbol=…]` — v1 과 같은 게이트·토큰(접두 `/trading/api/level-plans`)이고
+  같은 최신 배치를 낸다. 응답 `schema_version="level-plans/v2"`, 배치 `batch_id`·`scoring_run_id`, 행마다 `plan_id`·`batch_id`·`plan_version`·
+  `scoring_run_id`(조인 키)·`session`/`venue`/`account_type`/`side`/`rule_version`/`horizon`·`trigger{kind,params}`·
+  `order_price{method,lower_bound,upper_bound}`·`quantity`·`expiry`·`invalidation_price`·`stop_price`·`sell_target_price`·
+  `long_horizon{judgement,thesis_state,next_review_date}`(장기일 때만)·`v2_source`(`stored`|`derived`: 저장된 v2 열을 쓰면 `stored`,
+  v2 이전 행을 같은 사상으로 만들면 `derived`)와 v1 의 나머지 정보 필드. 수치는 지수·패딩 없는 정확한 십진 문자열(`plain`)이고
+  v1 은 DB 가 주는 문자열 그대로라 둘의 자릿수 표기가 다를 수 있다. 🔴 v1 경로·응답은 바이트 동일하다
+  (`tests/fixtures/level_plans/v1_read_golden.json` 은 변경 전 origin/main 에서 캡처했고 `test_v2.py::test_the_v1_read_is_unchanged_byte_for_byte` 가 고정).
+- **계약 파일**: `contracts/level-plans/v2/openapi.yaml`(스키마) + `examples/active_kr.yaml`(저장 행과 v2 이전 watch 행)·
+  `examples/long_horizon_reduce.yaml`(hk 8003 용 형태 예시). `tests/contracts/test_level_plans_v2_contract.py` 가 예시·실제 라우트 응답을
+  스키마로 검증하고 Pydantic 모델과 파일의 필드 집합이 같음을 고정한다. 소비자 핀(`consumers.lock`)은 이 계약에 아직 없다.
+- **테스트**: `tests/services/level_plans/test_v2.py`(사상·읽기 모양·v1 골든), `test_migration_v2_shape.py`(오프라인 렌더, 어휘·CHECK 대조),
+  `test_store_db.py`(CI DB: 쓰기 왕복·v2 이전 행 파생·CHECK 거부), `tests/contracts/test_level_plans_v2_contract.py`.
+
 ### 레벨 플랜 결과 회고 (hk 7963)
 
 - 후보 점수 읽기 게이트와 동일한 토큰으로
@@ -2339,10 +2386,13 @@ crypto 매 2시간 :17)을 그대로 옮긴 미등록 사본으로, 보유 캡�
 보존한다. 회차는 시장, 일봉 출처 거래소, 컷오프 당시 정규 세션 상태,
 `as_of`를 기록한다. 초기 국내 보드는 KRX 일봉만 사용한다. 매수와 매도는
 각각 `buy_strength`와 `reduce_basis`를 기록한다. `data_readiness`는 시장에
-해당하는 정책 요인과 확인 대기 뉴스 링크를 분모로 삼고 관측 가능한 요인 수를
-분자로 삼는다. 대기 뉴스는 `pending_news`에 포함하고 채점에서 제외한다.
-컷오프 이후 링크가 갱신되어 당시 상태를 입증할 수 없으면
-`pending_news`와 `data_readiness`는 null이다.
+해당하는 정책 요인 수를 분모로 삼고 관측 가능한 요인 수를 분자로 삼는다
+(정책 v6, hk 8014). 확인 대기(미판정) 뉴스 링크는 분자와 분모 어디에도 넣지
+않고 `pending_news`에 별도 개수로만 기록하며 채점에서도 제외한다. 이전에는
+대기 뉴스가 분모에 들어가 최상위 급등 종목이 준비도 하한 미만으로 순위에서
+빠졌다. 컷오프 이후 링크가 갱신되어 당시 대기 상태를 입증할 수 없으면
+`pending_news`만 null이고 `data_readiness`는 요인 수로 계산된다. v6 이전에
+저장된 회차는 다시 쓰지 않는다.
 정책은 관측 준비도가 0.5 미만이거나 미상인 행을 순위 없이 저장한다.
 v3 매수 보드는 정책에 지정한 필수 가격 요인이 하나라도 없으면
 `required_factor_missing:<name>`을 기록한다. 시장별 첫 누락 요인은 정책 목록

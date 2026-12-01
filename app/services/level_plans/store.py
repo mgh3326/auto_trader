@@ -7,9 +7,13 @@ the same version; the tables themselves refuse UPDATE, DELETE and TRUNCATE.
 
 from __future__ import annotations
 
+import json
+from uuid import UUID
+
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.level_plans import v2
 from app.services.level_plans.producer import MarketPlans, input_sha256
 
 __all__ = ["insert_batch"]
@@ -43,20 +47,28 @@ _INSERT_PLAN = text(
        rationale_codes, quote_currency, buy_limit_price, buy_max_price,
        quantity, notional, sell_target_price, stop_price, invalidation_price,
        valid_until, budget, budget_source, data_cutoff, last_bar_at, mock_only,
-       atr, support_price, resistance_price, reason_detail, input_sha256, inputs)
+       atr, support_price, resistance_price, reason_detail, input_sha256, inputs,
+       scoring_run_id, session, venue, account_type, side, rule_version, horizon,
+       trigger_kind, trigger_params, price_method, price_lower, price_upper,
+       judgement, thesis_state, next_review_date)
     VALUES
       (:batch_id, :market, :symbol, :plan_version, :state, :reason_code,
        :rationale_codes, :quote_currency, :buy_limit_price, :buy_max_price,
        :quantity, :notional, :sell_target_price, :stop_price,
        :invalidation_price, :valid_until, :budget, :budget_source,
        :data_cutoff, :last_bar_at, :mock_only, :atr, :support_price,
-       :resistance_price, :reason_detail, :input_sha256, CAST(:inputs AS jsonb))
+       :resistance_price, :reason_detail, :input_sha256, CAST(:inputs AS jsonb),
+       CAST(:scoring_run_id AS uuid), :session, :venue, :account_type, :side,
+       :rule_version, :horizon, :trigger_kind,
+       CAST(:trigger_params AS jsonb), :price_method, :price_lower, :price_upper,
+       :judgement, :thesis_state, :next_review_date)
     """
 )
 
 
 async def insert_batch(db: AsyncSession, batch: MarketPlans) -> int:
     """Insert one market batch and its plans; the caller owns the transaction."""
+    scoring_run_id = _scoring_run_id(batch.params)
     batch_id = (
         await db.execute(
             _INSERT_BATCH,
@@ -83,6 +95,15 @@ async def insert_batch(db: AsyncSession, batch: MarketPlans) -> int:
             )
         ).scalar_one()
         inputs = batch.inputs.get(plan.symbol, {})
+        fields = v2.derive(
+            market=plan.market,
+            state=plan.state,
+            buy_limit_price=plan.buy_limit_price,
+            buy_max_price=plan.buy_max_price,
+            mock_only=plan.mock_only,
+            cutoff_at=batch.cutoff_at,
+            rules_version=batch.rules_version,
+        )
         await db.execute(
             _INSERT_PLAN,
             {
@@ -113,12 +134,35 @@ async def insert_batch(db: AsyncSession, batch: MarketPlans) -> int:
                 "reason_detail": plan.reason_detail,
                 "input_sha256": input_sha256(inputs),
                 "inputs": _json(inputs),
+                "scoring_run_id": scoring_run_id,
+                "session": fields.session,
+                "venue": fields.venue,
+                "account_type": fields.account_type,
+                "side": fields.side,
+                "rule_version": fields.rule_version,
+                "horizon": fields.horizon,
+                "trigger_kind": fields.trigger_kind,
+                "trigger_params": (
+                    None
+                    if fields.trigger_params is None
+                    else _json(fields.trigger_params)
+                ),
+                "price_method": fields.price_method,
+                "price_lower": fields.price_lower,
+                "price_upper": fields.price_upper,
+                "judgement": fields.judgement,
+                "thesis_state": fields.thesis_state,
+                "next_review_date": fields.next_review_date,
             },
         )
     return batch_id
 
 
-def _json(payload: dict) -> str:
-    import json
+def _scoring_run_id(params: dict) -> str | None:
+    """The scoring run that fed this batch, normalised to a canonical UUID."""
+    run_id = params.get("scoring_run_id")
+    return None if run_id is None else str(UUID(str(run_id)))
 
+
+def _json(payload: dict) -> str:
     return json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)

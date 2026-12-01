@@ -1,0 +1,61 @@
+# Shape example for the rule work (hk 8003): a reduce row on the long horizon.
+# level-plan-v1 never produces it; the closed vocabularies already accept it.
+success: true
+schema_version: level-plans/v2
+market: us
+batch_id: 4102
+scoring_run_id: null
+generated_at: '2026-12-02T13:00:00+00:00'
+cutoff_at: '2026-12-02T13:00:00+00:00'
+session_date: '2026-12-02'
+rules_version: synthetic-reduce-v0
+params: {}
+watchlist_state: absent
+warnings: []
+plan_count: 1
+plans:
+- plan_id: 90010
+  batch_id: 4102
+  plan_version: 5
+  scoring_run_id: null
+  symbol: SYNTH
+  state: active
+  reason_code: null
+  rationale_codes:
+  - swing_resistance
+  quote_currency: USD
+  session: us_regular
+  venue: US
+  account_type: live
+  side: reduce
+  rule_version: synthetic-reduce-v0
+  horizon: long
+  v2_source: stored
+  trigger:
+    kind: price_at_or_above
+    params:
+      price: '52.5'
+  order_price:
+    method: limit_zone
+    lower_bound: '52.5'
+    upper_bound: '53'
+  quantity: '10'
+  notional: '525'
+  expiry: '2026-12-09T23:59:00-05:00'
+  invalidation_price: '47'
+  stop_price: '48'
+  sell_target_price: '56'
+  long_horizon:
+    judgement: reduce
+    thesis_state: weakened
+    next_review_date: '2026-12-16'
+  mock_only: false
+  budget: '1000'
+  budget_source: watchlist
+  data_cutoff: '2026-12-02T13:00:00+00:00'
+  last_bar_at: '2026-12-01T21:00:00+00:00'
+  atr: '1.2'
+  support_price: '49'
+  resistance_price: '55'
+  reason_detail: null
+  input_sha256: '3333333333333333333333333333333333333333333333333333333333333333'

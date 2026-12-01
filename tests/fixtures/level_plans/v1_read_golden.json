@@ -1,0 +1,79 @@
+{
+  "_comment": "hk 8002: v1 read payload and route body captured from origin/main (6adf87fbe) before the v2 change; the v1 test pins them byte for byte.",
+  "body": "{\"success\":true,\"market\":\"kr\",\"generated_at\":\"2026-12-02T07:52:00+00:00\",\"cutoff_at\":\"2026-12-02T07:52:00+00:00\",\"session_date\":\"2026-12-02\",\"rules_version\":\"level-plan-v1\",\"params\":{\"top_n\":20,\"scoring_run_id\":\"11111111-1111-4111-8111-111111111111\"},\"watchlist_state\":\"present\",\"warnings\":[\"registry_absent\"],\"plan_count\":2,\"plans\":[{\"symbol\":\"123456\",\"plan_version\":3,\"state\":\"active\",\"reason_code\":null,\"rationale_codes\":[\"swing_support\",\"atr_stop\"],\"quote_currency\":\"KRW\",\"buy_limit_price\":\"10000.000000000000\",\"buy_max_price\":\"10200.000000000000\",\"quantity\":\"150.000000000000000000\",\"notional\":\"1500000.000000000000\",\"sell_target_price\":\"10900.000000000000\",\"stop_price\":\"9500.000000000000\",\"invalidation_price\":\"9400.000000000000\",\"valid_until\":\"2026-12-08T14:59:00+00:00\",\"budget\":\"1500000.000000000000\",\"budget_source\":\"default\",\"data_cutoff\":\"2026-12-02T07:52:00+00:00\",\"last_bar_at\":\"2026-12-01T06:30:00+00:00\",\"mock_only\":true,\"atr\":\"200.000000000000\",\"support_price\":\"9800.000000000000\",\"resistance_price\":\"10800.000000000000\",\"reason_detail\":null,\"input_sha256\":\"1111111111111111111111111111111111111111111111111111111111111111\"},{\"symbol\":\"654321\",\"plan_version\":1,\"state\":\"watch\",\"reason_code\":\"scoring_run_excluded\",\"rationale_codes\":[\"scoring_run_excluded\"],\"quote_currency\":\"KRW\",\"buy_limit_price\":null,\"buy_max_price\":null,\"quantity\":null,\"notional\":null,\"sell_target_price\":null,\"stop_price\":null,\"invalidation_price\":null,\"valid_until\":null,\"budget\":\"1500000.000000000000\",\"budget_source\":\"default\",\"data_cutoff\":\"2026-12-02T07:52:00+00:00\",\"last_bar_at\":null,\"mock_only\":true,\"atr\":null,\"support_price\":null,\"resistance_price\":null,\"reason_detail\":\"market_risk\",\"input_sha256\":\"2222222222222222222222222222222222222222222222222222222222222222\"}]}",
+  "payload": {
+    "cutoff_at": "2026-12-02T07:52:00+00:00",
+    "generated_at": "2026-12-02T07:52:00+00:00",
+    "market": "kr",
+    "params": {
+      "scoring_run_id": "11111111-1111-4111-8111-111111111111",
+      "top_n": 20
+    },
+    "plan_count": 2,
+    "plans": [
+      {
+        "atr": "200.000000000000",
+        "budget": "1500000.000000000000",
+        "budget_source": "default",
+        "buy_limit_price": "10000.000000000000",
+        "buy_max_price": "10200.000000000000",
+        "data_cutoff": "2026-12-02T07:52:00+00:00",
+        "input_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "invalidation_price": "9400.000000000000",
+        "last_bar_at": "2026-12-01T06:30:00+00:00",
+        "mock_only": true,
+        "notional": "1500000.000000000000",
+        "plan_version": 3,
+        "quantity": "150.000000000000000000",
+        "quote_currency": "KRW",
+        "rationale_codes": [
+          "swing_support",
+          "atr_stop"
+        ],
+        "reason_code": null,
+        "reason_detail": null,
+        "resistance_price": "10800.000000000000",
+        "sell_target_price": "10900.000000000000",
+        "state": "active",
+        "stop_price": "9500.000000000000",
+        "support_price": "9800.000000000000",
+        "symbol": "123456",
+        "valid_until": "2026-12-08T14:59:00+00:00"
+      },
+      {
+        "atr": null,
+        "budget": "1500000.000000000000",
+        "budget_source": "default",
+        "buy_limit_price": null,
+        "buy_max_price": null,
+        "data_cutoff": "2026-12-02T07:52:00+00:00",
+        "input_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "invalidation_price": null,
+        "last_bar_at": null,
+        "mock_only": true,
+        "notional": null,
+        "plan_version": 1,
+        "quantity": null,
+        "quote_currency": "KRW",
+        "rationale_codes": [
+          "scoring_run_excluded"
+        ],
+        "reason_code": "scoring_run_excluded",
+        "reason_detail": "market_risk",
+        "resistance_price": null,
+        "sell_target_price": null,
+        "state": "watch",
+        "stop_price": null,
+        "support_price": null,
+        "symbol": "654321",
+        "valid_until": null
+      }
+    ],
+    "rules_version": "level-plan-v1",
+    "session_date": "2026-12-02",
+    "warnings": [
+      "registry_absent"
+    ],
+    "watchlist_state": "present"
+  }
+}

@@ -1,0 +1,370 @@
+openapi: 3.1.0
+info:
+  title: Level Plans Read API v2
+  version: 2.0.0
+  description: >-
+    Additive successor of GET /trading/api/level-plans (v1, unchanged). Same newest
+    batch per market, with the fields downstream consumers join and trade on. Prices,
+    quantities and money are exact decimal strings (no exponent, no padding); null
+    means the value is not part of the plan, never zero. A plan row is a buy-zone
+    plan from level-plan-v1; the reduce side, the long horizon and further trigger
+    and price methods are produced by later rule work and are already part of the
+    closed vocabularies. A row stored before v2 has no stored v2 columns: its v2
+    fields are derived from the values it does store and v2_source says "derived".
+paths:
+  /trading/api/level-plans/v2:
+    get:
+      tags:
+      - level-plans
+      summary: Newest level-plan batch of one market, v2 shape
+      operationId: get_level_plans_v2
+      parameters:
+      - name: market
+        in: query
+        required: true
+        schema:
+          type: string
+          enum:
+          - kr
+          - kr_nxt
+          - us
+          - us_day
+          - upbit
+          - binance
+      - name: state
+        in: query
+        required: false
+        schema:
+          type: string
+          enum:
+          - active
+          - watch
+      - name: symbol
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 64
+      responses:
+        '200':
+          description: The batch, or success=false/no_batch when none is stored.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                - $ref: '#/components/schemas/LevelPlansResponseV2'
+                - $ref: '#/components/schemas/LevelPlansMissing'
+        '401':
+          description: Wrong token.
+        '403':
+          description: Token or header name not configured.
+        '404':
+          description: Surface disabled (LEVEL_PLANS_ENABLED is not true).
+components:
+  schemas:
+    LevelPlansMissing:
+      type: object
+      additionalProperties: false
+      required:
+      - success
+      - error
+      - market
+      properties:
+        success:
+          const: false
+        error:
+          const: no_batch
+        market:
+          type: string
+    LevelPlansResponseV2:
+      type: object
+      additionalProperties: false
+      required:
+      - success
+      - schema_version
+      - market
+      - batch_id
+      - generated_at
+      - cutoff_at
+      - session_date
+      - rules_version
+      - params
+      - watchlist_state
+      - warnings
+      - plan_count
+      - plans
+      properties:
+        success:
+          const: true
+        schema_version:
+          const: level-plans/v2
+        market:
+          type: string
+        batch_id:
+          type: integer
+          description: public.level_plan_batches.id; every plan row repeats it.
+        scoring_run_id:
+          type:
+          - string
+          - 'null'
+          format: uuid
+          description: Candidate-scoring run the batch was built from, null for a
+            screener-built batch.
+        generated_at:
+          type: string
+          format: date-time
+        cutoff_at:
+          type: string
+          format: date-time
+        session_date:
+          type: string
+          format: date
+        rules_version:
+          type: string
+        params:
+          type: object
+        watchlist_state:
+          enum:
+          - present
+          - absent
+        warnings:
+          type: array
+          items:
+            type: string
+        plan_count:
+          type: integer
+        plans:
+          type: array
+          items:
+            $ref: '#/components/schemas/LevelPlanRowV2'
+    LevelPlanRowV2:
+      type: object
+      additionalProperties: false
+      required:
+      - plan_id
+      - batch_id
+      - plan_version
+      - symbol
+      - state
+      - rationale_codes
+      - quote_currency
+      - session
+      - venue
+      - account_type
+      - side
+      - rule_version
+      - horizon
+      - v2_source
+      - mock_only
+      - budget
+      - budget_source
+      - data_cutoff
+      - input_sha256
+      properties:
+        plan_id:
+          type: integer
+          description: public.level_plans.id.
+        batch_id:
+          type: integer
+        plan_version:
+          type: integer
+          minimum: 1
+          description: Per (market, symbol) version, assigned at insert.
+        scoring_run_id:
+          type:
+          - string
+          - 'null'
+          format: uuid
+        symbol:
+          type: string
+        state:
+          enum:
+          - active
+          - watch
+        reason_code:
+          type:
+          - string
+          - 'null'
+        rationale_codes:
+          type: array
+          items:
+            type: string
+        quote_currency:
+          type: string
+        session:
+          enum:
+          - krx_regular
+          - nxt_pre
+          - nxt_after
+          - us_pre
+          - us_regular
+          - us_post
+          - us_day
+          - crypto_24h
+        venue:
+          enum:
+          - KRX
+          - NXT
+          - US
+          - US_DAY
+          - UPBIT
+          - BINANCE
+        account_type:
+          enum:
+          - live
+          - mock
+          - demo
+          - shadow
+        side:
+          enum:
+          - buy
+          - reduce
+        rule_version:
+          type: string
+        horizon:
+          enum:
+          - short
+          - long
+        v2_source:
+          enum:
+          - stored
+          - derived
+        trigger:
+          oneOf:
+          - type: 'null'
+          - $ref: '#/components/schemas/Trigger'
+        order_price:
+          oneOf:
+          - type: 'null'
+          - $ref: '#/components/schemas/OrderPrice'
+        quantity:
+          type:
+          - string
+          - 'null'
+        notional:
+          type:
+          - string
+          - 'null'
+        expiry:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        invalidation_price:
+          type:
+          - string
+          - 'null'
+        stop_price:
+          type:
+          - string
+          - 'null'
+        sell_target_price:
+          type:
+          - string
+          - 'null'
+        long_horizon:
+          oneOf:
+          - type: 'null'
+          - $ref: '#/components/schemas/LongHorizon'
+        mock_only:
+          type: boolean
+        budget:
+          type: string
+        budget_source:
+          enum:
+          - default
+          - watchlist
+        data_cutoff:
+          type: string
+          format: date-time
+        last_bar_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        atr:
+          type:
+          - string
+          - 'null'
+        support_price:
+          type:
+          - string
+          - 'null'
+        resistance_price:
+          type:
+          - string
+          - 'null'
+        reason_detail:
+          type:
+          - string
+          - 'null'
+        input_sha256:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+    Trigger:
+      type: object
+      additionalProperties: false
+      required:
+      - kind
+      - params
+      description: What starts the order, stored apart from the order price. For
+        level-plan-v1 an active row has kind price_at_or_below with params.price =
+        the buy limit; the reference price (ask, bid, last) is not part of v1 and is
+        added by the rule work as new kinds.
+      properties:
+        kind:
+          enum:
+          - price_at_or_below
+          - price_at_or_above
+        params:
+          type: object
+          additionalProperties:
+            type: string
+    OrderPrice:
+      type: object
+      additionalProperties: false
+      required:
+      - method
+      - lower_bound
+      - upper_bound
+      description: How the order is priced once triggered. limit_zone is a limit order
+        priced within [lower_bound, upper_bound]; for level-plan-v1 lower_bound is
+        the buy limit and upper_bound the buy maximum (never pay above it).
+      properties:
+        method:
+          enum:
+          - limit_zone
+        lower_bound:
+          type: string
+        upper_bound:
+          type: string
+    LongHorizon:
+      type: object
+      additionalProperties: false
+      required:
+      - thesis_state
+      - next_review_date
+      description: Present only when horizon is long. judgement is null until judged.
+      properties:
+        judgement:
+          enum:
+          - hold
+          - reduce
+          - exit
+          - null
+        thesis_state:
+          enum:
+          - intact
+          - weakened
+          - broken
+          - unreviewed
+        next_review_date:
+          type: string
+          format: date
+  securitySchemes:
+    LevelPlansToken:
+      type: apiKey
+      in: header
+      name: X-Level-Plans-Token
+security:
+- LevelPlansToken: []

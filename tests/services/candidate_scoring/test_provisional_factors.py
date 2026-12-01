@@ -47,7 +47,7 @@ def priced(value: int) -> dict[str, Observation]:
 def test_v5_policy_loads_with_provisional_weights_halved():
     policy = load_policy()
 
-    assert policy.version == "v5"
+    assert policy.version == "v6"
     assert policy.factor_validation["momentum"] == "validated"
     assert policy.factor_validation["rsi_5m"] == "provisional"
     assert policy.provisional_factors == {

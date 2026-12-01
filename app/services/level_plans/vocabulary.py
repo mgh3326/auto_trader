@@ -187,3 +187,63 @@ DEFAULT_BUDGET: Final[dict[str, Decimal]] = {
     "upbit": Decimal("100000"),
     "binance": Decimal("100"),
 }
+
+# ---------------------------------------------------------------------------
+# Plan v2 plumbing (hk 8002). Closed vocabularies for the stored v2 fields. They
+# carry no rule: ``level-plan-v1`` numbers map into them unchanged, and the
+# reduce side, the long horizon and further trigger/price methods are filled in
+# by the rule work (hk 8003). The migration repeats these literals and a test
+# compares the two.
+# ---------------------------------------------------------------------------
+
+#: Trading session a plan row is meant to trade in. ``us_day`` is the Toss/KIS
+#: US day market (a plan market of its own); the other values are the sessions
+#: the daily plan and the E1 intent already use.
+PLAN_SESSIONS: Final[tuple[str, ...]] = (
+    "krx_regular",
+    "nxt_pre",
+    "nxt_after",
+    "us_pre",
+    "us_regular",
+    "us_post",
+    "us_day",
+    "crypto_24h",
+)
+#: Venue. The values match the candidate-scoring run venues, plus ``US_DAY``.
+PLAN_VENUES: Final[tuple[str, ...]] = (
+    "KRX",
+    "NXT",
+    "US",
+    "US_DAY",
+    "UPBIT",
+    "BINANCE",
+)
+#: Which account class the plan is eligible for. ``live`` means the operator
+#: listed the symbol (``mock_only`` is false); ``demo`` is the Binance demo
+#: host; ``shadow`` is reserved for record-only plans.
+ACCOUNT_TYPES: Final[tuple[str, ...]] = ("live", "mock", "demo", "shadow")
+PLAN_SIDES: Final[tuple[str, ...]] = ("buy", "reduce")
+HORIZONS: Final[tuple[str, ...]] = ("short", "long")
+#: Long-horizon judgement of a held position (``None`` when not yet judged).
+JUDGEMENTS: Final[tuple[str, ...]] = ("hold", "reduce", "exit")
+THESIS_STATES: Final[tuple[str, ...]] = ("intact", "weakened", "broken", "unreviewed")
+#: What starts the order. ``price_at_or_below`` is the level the buy plan waits
+#: for; the reference price (ask, bid, last) is not part of the v1 numbers and is
+#: added by the rule work as new kinds.
+TRIGGER_KINDS: Final[tuple[str, ...]] = ("price_at_or_below", "price_at_or_above")
+#: How the order price is chosen once triggered. ``limit_zone`` is a limit order
+#: priced between ``lower_bound`` and ``upper_bound``.
+PRICE_METHODS: Final[tuple[str, ...]] = ("limit_zone",)
+
+#: The (market, venue, session) combinations a row may carry.
+MARKET_VENUE_SESSIONS: Final[tuple[tuple[str, str, str], ...]] = (
+    ("kr", "KRX", "krx_regular"),
+    ("kr_nxt", "NXT", "nxt_pre"),
+    ("kr_nxt", "NXT", "nxt_after"),
+    ("us", "US", "us_pre"),
+    ("us", "US", "us_regular"),
+    ("us", "US", "us_post"),
+    ("us_day", "US_DAY", "us_day"),
+    ("upbit", "UPBIT", "crypto_24h"),
+    ("binance", "BINANCE", "crypto_24h"),
+)
