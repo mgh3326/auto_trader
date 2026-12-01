@@ -2096,8 +2096,10 @@ KR 단축코드만(hk 6970): `validator.KR_SHORT_CODE`와 같은 `[0-9A-Z]{6}`�
   Upbit 은 최근 3일 거래대금, Binance 는 `BTCUSDT`·`ETHUSDT`·`SOLUSDT`·`XRPUSDT` 다.
 - **점수 회차에서 후보 받기 (hk 7906)**: `--from-scoring-run`(값 생략 시 `latest`)을 주면 후보를
   저장된 후보 점수 회차(`review.candidate_scoring_runs`)의 보드에서 가져온다. 순서는 ① 워치리스트
-  종목(운영자 경계는 그대로 적용), ② 매수 보드의 순위 행을 순위 순으로 `--top-n`(기본 20)개까지,
-  ③ 매도 보드의 모든 종목(보유 종목)이다. 같은 종목이 두 보드에 있으면 매수 행이 그 종목의
+  종목(운영자 경계는 그대로 적용), ② 매수 보드의 **순위가 있는** 행을 순위 순으로 `--top-n`(기본 20)개까지,
+  ③ 매도 보드의 모든 종목(보유 종목)이다. 회차가 순위를 주지 않은 매수 행(시장 위험·자산군 제외,
+  필수 요인 누락, 준비도 미달)은 **후보가 아니다** — 제외된 종목에 매수 구간 계획을 만들지 않는다.
+  같은 종목이 두 보드에 있으면 매수 행이 그 종목의
   `scoring_board`/`scoring_rank`/`scoring_score` 가 된다. 시장 매핑은 점수 `kr` → 계획 `kr`(전체)과
   `kr_nxt`(`kr_symbol_universe.nxt_eligible` 부분집합만), `us` → `us`, `upbit` → `upbit` 이고,
   `binance` 점수는 USD-M 선물 인데 계획 `binance` 는 USDT 현물이라 `plan_product_unsupported` 로

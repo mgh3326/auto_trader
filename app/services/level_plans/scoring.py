@@ -150,7 +150,9 @@ def select(
 
     Watchlist symbols come first (the operator's bounds still apply to them),
     then the buy board by rank up to ``limit``, then every sell-board symbol.
-    ``eligible`` filters a market that can only trade some symbols (``kr_nxt``).
+    A buy row the run left unranked (excluded or not scored) is never a
+    candidate. ``eligible`` filters a market that can only trade some symbols
+    (``kr_nxt``).
     """
     symbols: list[str] = []
     picks: dict[str, ScoringPick] = {}
@@ -169,6 +171,11 @@ def select(
     for pick in run.boards.get("buy", ()):
         if added >= limit:
             break
+        if pick.rank is None:
+            # The run stored this row without a rank: it was excluded (market
+            # risk, asset class) or not scored (missing required factor, below
+            # minimum readiness). Such a row is not a buy candidate.
+            continue
         if eligible is not None and pick.symbol not in eligible:
             continue
         picks.setdefault(pick.symbol, pick)

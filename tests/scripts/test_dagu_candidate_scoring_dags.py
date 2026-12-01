@@ -7,6 +7,7 @@ chain of sequential steps.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +30,8 @@ CASES = {
             "CRON_TZ=Asia/Seoul 33 19 * * 1-5",
         ],
         "market": "kr",
+        # The capture CLI names the snapshot market, the scoring CLI the rank.
+        "capture_market": "kr",
         "captures": ["kis", "toss"],
         "plans": "kr,kr_nxt",
     },
@@ -40,12 +43,15 @@ CASES = {
             "CRON_TZ=America/New_York 43 15 * * 1-5",
         ],
         "market": "us",
+        "capture_market": "us",
         "captures": ["kis", "toss"],
         "plans": "us",
     },
     "at-candidate-scoring-crypto.yaml": {
         "schedules": ["CRON_TZ=UTC 17 */2 * * *"],
         "market": "upbit",
+        # Upbit holdings are captured under the crypto scoring market.
+        "capture_market": "crypto",
         "captures": ["upbit"],
         "plans": "upbit",
     },
@@ -82,8 +88,9 @@ def test_holdings_then_scoring_then_level_plans(name: str) -> None:
     for step, account in zip(steps, case["captures"], strict=False):
         command = step["command"]
         assert "scripts.account_value_snapshot" in command
-        assert f"--account {account} --scoring-market {case['market']} --commit" in (
-            command
+        assert (
+            f"--account {account} --scoring-market {case['capture_market']} --commit"
+            in command
         )
 
     score = steps[-2]["command"]
@@ -120,3 +127,22 @@ def test_nothing_registers_the_copies(name: str) -> None:
             continue
         if stem in path.read_text(errors="ignore"):
             raise AssertionError(f"{path} registers or references {stem}")
+
+
+@pytest.mark.parametrize("name", CASES, ids=lambda item: item)
+def test_every_capture_command_is_what_its_cli_accepts(name: str) -> None:
+    """The capture flags must parse: ``--scoring-market upbit`` is refused."""
+    from scripts.account_value_snapshot import parser as capture_parser
+
+    case = CASES[name]
+    capture_steps = _doc(name)["steps"][: len(case["captures"])]
+    for step, account in zip(capture_steps, case["captures"], strict=True):
+        match = re.search(
+            r"--account (\S+) --scoring-market (\S+) --commit", step["command"]
+        )
+        assert match is not None, step["command"]
+        args = capture_parser().parse_args(
+            ["--account", match.group(1), "--scoring-market", match.group(2)]
+        )
+        assert args.account == account
+        assert args.scoring_market == case["capture_market"]

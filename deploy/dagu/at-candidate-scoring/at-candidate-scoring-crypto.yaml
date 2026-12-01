@@ -12,7 +12,7 @@ worker_selector:
 dotenv: /root/at-secrets/.env.api
 steps:
   - name: capture-upbit
-    command: docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.account_value_snapshot --account upbit --scoring-market upbit --commit
+    command: docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.account_value_snapshot --account upbit --scoring-market crypto --commit
     timeout_sec: 300
   - name: score
     command: docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.candidate_scoring build --market upbit

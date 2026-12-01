@@ -164,3 +164,42 @@ async def test_markets_without_a_scoring_mapping_are_skipped(
     resolution = await scoring.resolve(NO_DB, market, "latest", NOW)
     assert (resolution.status, resolution.reason) == ("skipped", reason)
     assert resolution.run is None
+
+
+def test_an_unranked_buy_row_is_not_a_candidate() -> None:
+    """A row the run excluded or could not score never gets a buy plan."""
+    run = scoring.parse_run(
+        {
+            "id": RUN_ID,
+            "market": "kr",
+            "cutoff_at": NOW,
+            "stored_at": NOW,
+            "payload": {
+                "buy": [
+                    {"symbol": "005930", "rank": 1, "buy_strength": "1"},
+                    {
+                        "symbol": "068270",
+                        "rank": None,
+                        "buy_strength": None,
+                        "exclusion_reason": "market_risk",
+                        "score_unavailable_reason": "excluded",
+                    },
+                    {
+                        "symbol": "035420",
+                        "rank": None,
+                        "buy_strength": None,
+                        "score_unavailable_reason": "below_minimum_readiness",
+                    },
+                    {"symbol": "000270", "rank": 2, "buy_strength": "1/2"},
+                ],
+                "sell": [],
+            },
+        }
+    )
+
+    # ``limit`` is larger than the two ranked rows: the unranked rows that the
+    # run stored behind them must still not fill the remaining slots.
+    selection = scoring.select(run, limit=20)
+    assert selection.symbols == ("005930", "000270")
+    assert "068270" not in selection.picks
+    assert "035420" not in selection.picks
