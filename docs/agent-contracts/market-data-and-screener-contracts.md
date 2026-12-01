@@ -127,6 +127,7 @@ KR Naver 업종과 US Yahoo Finance Industry/Sector를 `symbol_sectors` 테이�
 - **마스터 모델**: `app/models/symbol_sectors.SymbolSector` (`source_key`가 식별자)
 - **Lazy Fill**: 스크리너 조회 시(enrichment) 섹터가 없는 종목은 실시간 fetch 후 DB에 저장합니다.
 - **서비스**: `app/services/symbol_sectors_service.py` (쓰기 전용), `app/services/us_sector_korean_map.py` (US 한글 매핑)
+- **KR 전체 채우기 (hk 7846)**: `scripts/sync_kr_symbol_sectors.py`는 Naver 모바일 `GET /api/stocks/industry`와 산업별 구성원 API를 읽는 기본 드라이런 CLI다. HTTPS 호스트는 `m.stock.naver.com`만 허용하고 redirect를 따르지 않으며 JSON 응답만 받고 요청 간격은 최소 0.5초다. 산업 목록은 제공자가 선언한 `totalCount`에 도달할 때까지 읽고(끝난 뒤의 목록 페이지는 HTTP 404), 산업별 구성원은 빈 페이지까지 읽어 선언 건수와 대조한다. 요청·형식·페이지 누락·중복 종목이 있으면 전체 실행을 실패시키며 부분 맵은 쓰지 않는다. `--commit`은 완전한 맵을 받은 뒤 `kr_symbol_universe`의 활성 KOSPI/KOSDAQ `STOCK`과 대조하고, 쓰기는 `symbol_sectors_service`만 경유한다. `source="naver_upjong"`, `source_key=<Naver 산업명>`을 유지해 lazy-fill 행을 재사용한다. 맵에 없는 기존 할당은 지우지 않는다. dry-run은 DB 세션을 열지 않으므로 산업·구성원 수만 계산 가능하며, 활성 우주 coverage와 변경 수는 commit 시 계산한다. `deploy/dagu/at-kr-symbol-sectors/`는 평일 07:20 KST 실행용 미등록 복사본이다.
 - **적용 로더**: `investor_flow`, `consecutive_gainers`, `double_buy`, `fundamentals` 등 주요 스크리너 로더에 JOIN 배선 완료.
 - **표시 규칙**: `SymbolSector.name_kr` ?? `SymbolSector.name_en` ?? "-" (US는 한글 매핑 우선).
 
