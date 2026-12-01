@@ -217,6 +217,7 @@ tests/services/fnguide_consensus/test_writer.py
 tests/services/funding_advisory/test_containment.py
 tests/services/funding_advisory/test_router.py
 tests/services/funding_advisory/test_service.py
+tests/services/intraday_events/test_store.py
 tests/services/invalid_sample_eligibility/test_binding.py
 tests/services/invalid_sample_eligibility/test_pnl_eligibility_native_evidence.py
 tests/services/invalid_sample_eligibility/test_read_model.py
