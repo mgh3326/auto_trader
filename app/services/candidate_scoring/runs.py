@@ -31,6 +31,24 @@ _INSERT = text("""
 """).bindparams(bindparam("payload", type_=JSONB))
 
 
+_NAME_QUERIES = {
+    "kr": "SELECT symbol, name FROM public.kr_symbol_universe WHERE symbol IN :symbols",
+    "us": """
+        SELECT symbol, coalesce(nullif(btrim(name_en), ''), name_kr) AS name
+        FROM public.us_symbol_universe WHERE symbol IN :symbols
+    """,
+    "upbit": """
+        SELECT market AS symbol, korean_name AS name FROM public.upbit_symbol_universe
+        WHERE market IN :symbols
+    """,
+    "binance": """
+        SELECT venue_symbol AS symbol, base_asset AS name FROM public.crypto_instruments
+        WHERE venue = 'binance' AND product = 'usdm_futures' AND quote_asset = 'USDT'
+          AND venue_symbol IN :symbols
+    """,
+}
+
+
 def _observation(item: Observation | None) -> dict[str, str] | None:
     if item is None:
         return None
@@ -366,6 +384,21 @@ async def append_run(
         },
     )
     return run_id
+
+
+async def read_names(
+    db: AsyncSession, market: Market, symbols: set[str]
+) -> dict[str, str]:
+    if not symbols:
+        return {}
+    query = text(_NAME_QUERIES[market]).bindparams(bindparam("symbols", expanding=True))
+    rows = (await db.execute(query, {"symbols": sorted(symbols)})).mappings()
+    names: dict[str, str] = {}
+    for row in rows:
+        name = (row["name"] or "").strip()
+        if name:
+            names[row["symbol"]] = name
+    return names
 
 
 async def read_run(

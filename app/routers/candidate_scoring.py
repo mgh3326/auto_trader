@@ -23,12 +23,12 @@ from app.schemas.candidate_scoring import (
     RunPage,
     SymbolDetail,
 )
-from app.services.candidate_scoring.names import read_names
 from app.services.candidate_scoring.policy import LEVEL_PLAN_UNSUPPORTED_MARKETS, Market
 from app.services.candidate_scoring.ranking import BOARDS
 from app.services.candidate_scoring.runs import (
     REDUCE_BOARDS,
     SCORE_FIELDS,
+    read_names,
     read_run,
     read_run_page,
     top_candidates,
