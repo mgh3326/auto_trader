@@ -1,13 +1,10 @@
-"""Record stored KR intraday events for a manual KST day or time range."""
+"""Plan a manual KR intraday recorder range."""
 
 import argparse
-import asyncio
+import sys
 from datetime import UTC, date, datetime, time, timedelta
-from pathlib import Path
 
-from app.services.intraday_events.detect import KST, Policy
-
-DEFAULT_POLICY = Path(__file__).resolve().parents[1] / "config/intraday_events_v1.toml"
+from app.services.intraday_events.recorder import KST, plan_ranges
 
 
 def _instant(value: str) -> datetime:
@@ -17,50 +14,32 @@ def _instant(value: str) -> datetime:
     return instant
 
 
-def parse_args() -> argparse.Namespace:
+def main(argv: list[str] | None = None, *, invoked_at: datetime | None = None) -> int:
+    invoked_at = invoked_at or datetime.now(UTC)
     parser = argparse.ArgumentParser(description=__doc__)
     window = parser.add_mutually_exclusive_group(required=True)
     window.add_argument("--day", type=date.fromisoformat)
     window.add_argument("--start", type=_instant)
     parser.add_argument("--end", type=_instant)
-    parser.add_argument("--policy", type=Path, default=DEFAULT_POLICY)
-    parser.add_argument("--book-tape", type=Path)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.day is not None:
         if args.end is not None:
             parser.error("--end is only used with --start")
         args.start = datetime.combine(args.day, time.min, KST)
         args.end = args.start + timedelta(days=1)
-    if args.end is None or args.end <= args.start or args.start >= datetime.now(UTC):
+    if args.end is None or args.end <= args.start or args.start >= invoked_at:
         parser.error("Provide a nonempty time range starting in the past")
-    return args
 
-
-async def run(args: argparse.Namespace) -> None:
-    from app.core.db import AsyncSessionLocal
-    from app.services.intraday_events.recorder import record_day
-
-    policy = Policy.load(args.policy)
-    detected = datetime.now(UTC)
-    day = args.start.astimezone(KST).date()
-    async with AsyncSessionLocal() as db:
-        while (opened := datetime.combine(day, time.min, KST)) < min(
-            args.end, detected
-        ):
-            async with db.begin():
-                lines = await record_day(
-                    db,
-                    day,
-                    max(args.start, opened),
-                    min(args.end, opened + timedelta(days=1)),
-                    detected,
-                    policy,
-                    args.book_tape,
-                )
-            for line in lines:
-                print(line)
-            day += timedelta(days=1)
+    print("capture_unavailable", file=sys.stderr)
+    for start, end in plan_ranges(args.start, args.end, invoked_at):
+        partial = end < datetime.combine(
+            start.date() + timedelta(days=1), time.min, KST
+        )
+        print(
+            f"{start.isoformat()} | {end.isoformat()} | {'partial' if partial else 'complete'}"
+        )
+    return 1
 
 
 if __name__ == "__main__":
-    asyncio.run(run(parse_args()))
+    raise SystemExit(main())

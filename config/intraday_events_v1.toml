@@ -1,6 +1,0 @@
-version = "kr-intraday-v1-provisional"
-watch_pct = "3"
-alert_pct = "5"
-receipt_seconds = 180
-book_seconds = 5
-link_after_minutes = 60
