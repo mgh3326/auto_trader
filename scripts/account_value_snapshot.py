@@ -21,7 +21,7 @@ from app.services.account_value.readers import (
 )
 from app.services.account_value.snapshot import capture
 
-BROKER_ACCOUNTS = ("kis", "toss", "upbit", "binance-usdm")
+BROKER_ACCOUNTS = ("kis", "toss", "upbit")
 
 
 class AccountInputError(ValueError):
@@ -39,9 +39,7 @@ async def confirmation_account(value: str) -> str:
         return key
     if valid_account(value) and not value.endswith(":identity_unknown"):
         return value
-    raise AccountInputError(
-        "ACCOUNT: kis, toss, upbit, binance-usdm 또는 내부 계좌 키여야 합니다"
-    )
+    raise AccountInputError("ACCOUNT: kis, toss, upbit 또는 내부 계좌 키여야 합니다")
 
 
 def parser():
@@ -80,6 +78,13 @@ def session_factory():
 
 
 async def run(args):
+    if (
+        getattr(args, "account", None) == "binance-usdm"
+        and getattr(args, "scoring_market", None) != "binance"
+    ):
+        raise AccountInputError(
+            "--account binance-usdm requires --scoring-market binance"
+        )
     async with session_factory() as session:
         if getattr(args, "scoring_market", None):
             if not args.account or any(

@@ -1,8 +1,10 @@
-"""Read-only USD-M position capture for candidate scoring futures_close.
+"""Read-only USD-M position capture for candidate scoring futures_close (hk 7850).
 
-Reads the P4 live pilot account through the existing P4 readiness client's
-signed GET endpoints only: ``/fapi/v3/positionRisk`` and ``/fapi/v3/balance``.
-No trading, configuration-change, or user-stream calls exist in this module.
+This module lives in the one Binance package (ROB-285): it performs no HTTP
+itself and issues signed GETs only through the existing P4 readiness client
+(``usdm_live_pilot.readiness``): ``/fapi/v3/positionRisk`` and
+``/fapi/v3/balance``. No trading, configuration-change, or user-stream calls
+exist in this module.
 """
 
 from __future__ import annotations

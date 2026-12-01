@@ -2138,9 +2138,11 @@ Binance 실보유를 제공하지 않으며 해당 범위는 `snapshot_unavailab
   P4 live pilot 계좌(`BINANCE_USDM_LIVE_PILOT_ACCOUNT_FINGERPRINT`)의
   positionRisk 전수 읽기를 `review.candidate_scoring_holdings`
   (broker `binance-usdm`, market `binance`)에 저장하고, 0이 아닌 포지션의
-  종목·방향·수량을 후보로 읽는다. 전수 읽기가 확인한 빈 스냅샷일 때만
-  `no_positions`이며, 그 밖에는 `position_snapshot_unavailable`·stale로
-  보류한다(불완전·실패 읽기로 비어 있음을 증명하지 않는다).
+  종목만 후보로 읽는다. 후보 행은 심볼만 싣는다(방향·수량은 싣지 않는다) —
+  청산 방향(롱 청산=매도, 숏 청산=매수)과 수량은 해당 스냅샷 행의 holdings
+  JSON에서 읽어야 한다. 전수 읽기가 확인한 빈 스냅샷일 때만 `no_positions`이며,
+  그 밖에는 `position_snapshot_unavailable`·stale로 보류한다(불완전·실패 읽기로
+  비어 있음을 증명하지 않는다).
 - `futures_short`: Binance USD-M 신규 숏. 매수와 같은 선물 후보와
   `allowed_side`가 `sell`·`both`인 워치리스트 종목이며, 매도 방향 요인 규칙과
   `required_buy_factors`(진입 필수 요인)를 적용해 `short_strength`를 기록한다.
@@ -2176,8 +2178,10 @@ hk 7850부터 `scripts.account_value_snapshot --account binance-usdm
 writer(`review.candidate_scoring_holdings`, broker `binance-usdm`, market
 `binance`)에 추가한다. 읽기는 P4 readiness 클라이언트의 서명 GET
 `/fapi/v3/positionRisk`(계좌 증명은 `/fapi/v3/balance`)만 사용하며 주문·
-레버리지·마진·listenKey 호출이 없다. 전수 읽기의 0이 아닌 포지션(심볼·
-방향·수량)만 `futures_close` 후보가 되고, 0 포지션 전수 읽기만
+레버리지·마진·listenKey 호출이 없다. 서명 GET 어댑터는 브로커 패키지의
+`app/services/brokers/binance/usdm_position_snapshot.py` 하나뿐이다
+(ROB-285). 전수 읽기의 0이 아닌 포지션(심볼·방향·수량을 스냅샷 행에 저장)
+중 종목만 `futures_close` 후보가 되고, 0 포지션 전수 읽기만
 `confirmed_empty`다. 부분·실패 읽기는 `holdings_read_failed`로 저장해
 비어 있음을 증명하지 않으며, publication 시각 규칙은 hk 7786과 같다.
 Dagu 사본은 `deploy/dagu/at-candidate-scoring/

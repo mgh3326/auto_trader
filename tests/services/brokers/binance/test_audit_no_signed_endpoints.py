@@ -264,6 +264,16 @@ ALLOWED_LEGACY_FILES: frozenset[str] = frozenset(
         # live in app/services/brokers/binance/usdm_daily_klines.py (unsigned
         # GETs on the Futures Demo data host only).
         "app/services/candidate_scoring/usdm_daily.py",
+        # hk 7850 — the USD-M position capture writer names the "binance-usdm"
+        # broker and "binance" market labels and imports the in-package reader
+        # (app/services/brokers/binance/usdm_position_snapshot.py). All signed
+        # reads go through the existing P4 readiness client; this file defines
+        # no HTTP/WS client, signing, credential, or endpoint behavior.
+        "app/services/candidate_scoring/holdings_capture.py",
+        # hk 7850 — the opaque account-series regex admits the
+        # "binance-usdm:binance_usdm:<sha256>" series key. Stdlib `re` only;
+        # no HTTP/WS client, signing, credential, or endpoint behavior.
+        "app/services/account_value/identity.py",
         # hk 7590 — arm comparison and arm rules name the venue label "binance" in
         # their closed venue tables only. They have no HTTP or WS client.
         "app/services/candidate_scoring/arm_comparison.py",

@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.timezone import today_kst
 from app.services.account_value.readers import BrokerReader
 from app.services.account_value.snapshot import Holding, Observation, serialize
-from app.services.candidate_scoring.binance_usdm_positions import (
+from app.services.brokers.binance.usdm_position_snapshot import (
     client_from_env,
     load_confirmed,
 )
@@ -44,7 +44,7 @@ async def _commit_observation(session: AsyncSession, row: dict) -> None:
 async def _capture_binance_usdm(
     session: AsyncSession, observed_at: datetime, *, commit: bool
 ) -> dict:
-    from app.services.candidate_scoring.binance_usdm_positions import UsdmPositionsError
+    from app.services.brokers.binance.usdm_position_snapshot import UsdmPositionsError
 
     account = "binance-usdm:binance_usdm:identity_unknown"
     client = None

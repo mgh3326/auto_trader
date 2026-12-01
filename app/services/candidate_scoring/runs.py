@@ -319,6 +319,21 @@ def build_payload(
             > timedelta(days=policy.holdings_stale_after_days)
         )
         positions_hold = _positions_hold(coverage, positions_stale)
+    if coverage is not None and market == "binance":
+        # futures_close rows are ranked from the confirmed USD-M position
+        # snapshot, not from spot holdings: derive their provenance keys from
+        # the positions coverage so ranked rows never report the spot feed as
+        # their source.
+        positions_state = coverage.get("positions", "snapshot_unavailable")
+        holdings = {
+            "holdings_snapshot_state": (
+                "snapshot_available"
+                if positions_state in ("snapshot_available", "confirmed_empty")
+                else "snapshot_unavailable"
+            ),
+            "holdings_oldest_observed_at": coverage.get("positions_oldest_observed_at"),
+            "holdings_snapshot_stale": positions_stale,
+        }
     holds: dict[Board, str | None] = {
         "buy": None,
         "sell": held,

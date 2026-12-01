@@ -9,11 +9,11 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.services.candidate_scoring import inputs
-from app.services.candidate_scoring.binance_usdm_positions import (
+from app.services.brokers.binance.usdm_position_snapshot import (
     UsdmPositionsError,
     select_positions,
 )
+from app.services.candidate_scoring import inputs
 from app.services.candidate_scoring.ranking import Candidate
 from app.services.candidate_scoring.runs import build_payload
 
@@ -167,6 +167,12 @@ def test_confirmed_positions_rank_futures_close_rows():
         "BTCUSDT",
         "ETHUSDT",
     }
+    # The ranked rows must report the positions snapshot as their source,
+    # never the spot-holdings feed.
+    for row in payload["futures_close"]:
+        assert row["holdings_snapshot_state"] == "snapshot_available"
+        assert row["holdings_oldest_observed_at"] == KNOWN.isoformat()
+        assert row["holdings_snapshot_stale"] is False
 
 
 @pytest.mark.asyncio
@@ -192,7 +198,7 @@ async def test_capture_stores_side_and_failure_is_read_failed(monkeypatch):
 
     async def fake_load(client, fingerprint):
         assert fingerprint == expected
-        from app.services.candidate_scoring.binance_usdm_positions import UsdmPosition
+        from app.services.brokers.binance.usdm_position_snapshot import UsdmPosition
 
         return [UsdmPosition("BTCUSDT", "long", Decimal("0.5"))]
 
@@ -232,9 +238,18 @@ def test_cli_accepts_binance_usdm_scoring_flags():
     assert args.scoring_market == "binance"
 
 
+@pytest.mark.asyncio
+async def test_binance_usdm_alias_requires_scoring_mode():
+    import scripts.account_value_snapshot as snapshot_cli
+
+    args = snapshot_cli.parser().parse_args(["--account", "binance-usdm"])
+    with pytest.raises(snapshot_cli.AccountInputError, match="scoring-market"):
+        await snapshot_cli.run(args)
+
+
 def test_position_reader_reaches_only_position_and_account_endpoints():
     root = Path(__file__).resolve().parents[3]
-    path = root / "app/services/candidate_scoring/binance_usdm_positions.py"
+    path = root / "app/services/brokers/binance/usdm_position_snapshot.py"
     tree = ast.parse(path.read_text())
     imported = set()
     for node in ast.walk(tree):
@@ -244,15 +259,15 @@ def test_position_reader_reaches_only_position_and_account_endpoints():
             for alias in node.names:
                 imported.add(alias.name)
     assert "app.services.brokers.binance.usdm_live_pilot.readiness" in imported
-    assert not any(
-        name.startswith("app.services.brokers.binance.usdm_live_pilot.runner")
-        or name.startswith("app.services.brokers.binance")
-        and "readiness" not in name
-        or "order" in name
-        or "ledger" in name
-        or "approval" in name
-        for name in imported
-    )
+    # The reader lives in the one Binance package (ROB-285); the only broker
+    # import it may carry is the P4 readiness transport it delegates to.
+    for name in imported:
+        assert name == ("app.services.brokers.binance.usdm_live_pilot.readiness") or (
+            not name.startswith("app.services.brokers.binance")
+            and "order" not in name
+            and "ledger" not in name
+            and "approval" not in name
+        ), name
     literals: set[str] = set()
 
     class Strings(ast.NodeVisitor):
