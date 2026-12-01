@@ -25,6 +25,11 @@ class Projection(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class NameFields(Projection):
+    name: str | None = None
+    name_reason: Literal["name_unknown"] | None = None
+
+
 class RunMetadata(Projection):
     run_id: UUID
     market: Market
@@ -33,6 +38,9 @@ class RunMetadata(Projection):
     cutoff_at: datetime
     stored_at: datetime
     policy_version: str
+    price_basis_at: datetime | None = None
+    price_basis: Literal["latest_price_factor_bar"] | None = None
+    price_basis_reason: Literal["not_recorded", "no_used_price_factors"] | None = None
 
 
 class BoardCounts(Projection):
@@ -64,9 +72,11 @@ class Factor(Projection):
     observation: Observation | None
     percentile: ExactScore | None
     reason: str | None
+    usage: Literal["used", "present_but_stale", "missing"] | None = None
+    usage_reason: Literal["not_recorded"] | None = None
 
 
-class BoardRow(Projection):
+class BoardRow(NameFields):
     symbol: str
     rank: int | None
     buy_strength: ExactScore | None
@@ -151,7 +161,7 @@ class StoredLevelPlan(LevelPlanRow):
     observed_at: datetime
 
 
-class SymbolDetail(RunDetail):
+class SymbolDetail(RunDetail, NameFields):
     symbol: str
     level_plan: StoredLevelPlan | None
     level_plan_reason: (

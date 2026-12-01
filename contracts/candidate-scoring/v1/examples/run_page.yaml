@@ -6,6 +6,9 @@ runs:
   cutoff_at: '2026-11-30T05:00:00Z'
   stored_at: '2026-11-30T05:01:00Z'
   policy_version: synthetic-v1
+  price_basis_at: null
+  price_basis: null
+  price_basis_reason: not_recorded
   board_counts:
     buy: 2
     sell: 1

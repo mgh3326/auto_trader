@@ -111,6 +111,7 @@ class StoredScoringDB:
         self.payload = None
         self.counts = {}
         self.plan_symbol = None
+        self.catalog = {"123456": "가상전자"}
 
     def in_transaction(self):
         return self.active
@@ -151,6 +152,10 @@ class StoredScoringDB:
                 "policy_version": "synthetic-v1",
                 "buy_count": 2,
                 "sell_count": 1,
+                **{
+                    key: (self.payload or {}).get(key)
+                    for key in ("price_basis_at", "price_basis", "price_basis_reason")
+                },
                 **self.counts,
             }
             older = {
@@ -180,6 +185,22 @@ class StoredScoringDB:
             return SimpleNamespace(
                 first=lambda: SimpleNamespace(**plan) if plan else None
             )
+        if any(
+            f"FROM public.{catalog}" in sql
+            for catalog in (
+                "kr_symbol_universe",
+                "us_symbol_universe",
+                "upbit_symbol_universe",
+                "crypto_instruments",
+            )
+        ):
+            assert params["symbols"] == sorted(set(params["symbols"]))
+            rows = [
+                {"symbol": symbol, "name": self.catalog[symbol]}
+                for symbol in params["symbols"]
+                if symbol in self.catalog
+            ]
+            return SimpleNamespace(mappings=lambda: rows)
         assert "FROM review.candidate_scoring_runs" in sql
         data = {
             **META,
@@ -407,6 +428,11 @@ async def test_split_boards_match_contract(scoring_http):
     assert [row["symbol"] for row in body["boards"]["cash_raising"]] == ["459580"]
     funding = body["boards"]["cash_raising"][0]
     assert funding["rank"] == 1
+    assert funding["factors"]["turnover"]["usage"] == "used"
+    assert body["price_basis_at"] == "2026-11-30T04:00:00Z"
+    assert body["price_basis"] == "latest_price_factor_bar"
+    assert body["price_basis_reason"] is None
+    assert body["boards"]["sell"][0]["name"] == "가상전자"
     assert funding["funding_priority"] == "5"
     assert funding["reduce_basis_unknown_reason"] is None
     assert body["boards"]["futures_short"] == []
@@ -426,6 +452,7 @@ async def test_split_boards_match_contract(scoring_http):
 
     page = await client.get(f"/mount{RUNS}?market=kr&limit=1", headers=TOKEN)
     validate(ROUTES[0][1], 200, page.json())
+    assert page.json()["runs"][0]["price_basis_at"] == body["price_basis_at"]
     assert page.json()["runs"][0]["board_counts"] == {
         "buy": 2,
         "sell": 1,
@@ -433,3 +460,100 @@ async def test_split_boards_match_contract(scoring_http):
         "futures_close": 0,
         "futures_short": None,
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("market", "symbol", "name", "query"),
+    [
+        ("kr", "005930", "삼성전자", "kr_symbol_universe"),
+        ("us", "BRK.B", "Berkshire Hathaway", "us_symbol_universe"),
+        ("upbit", "KRW-BTC", "비트코인", "upbit_symbol_universe"),
+        ("binance", "BTCUSDT", "BTC", "crypto_instruments"),
+    ],
+)
+async def test_symbol_detail_catalog_label(scoring_http, market, symbol, name, query):
+    client, db = scoring_http
+    db.market = market
+    db.plan_symbol = symbol
+    db.catalog = {symbol: name}
+    response = await client.get(f"/mount{RUN}/symbols/{symbol}", headers=TOKEN)
+    assert response.status_code == 200
+    body = response.json()
+    validate(ROUTES[-1][1], 200, body)
+    assert body["name"] == body["boards"]["buy"][0]["name"] == name
+    assert body["name_reason"] is None
+    assert sum(f"FROM public.{query}" in sql for sql in db.statements) == 1
+
+
+@pytest.mark.asyncio
+async def test_stale_source_usage_reaches_the_board_without_changing_readiness(
+    scoring_http, monkeypatch
+):
+    from app.services.candidate_scoring import non_price
+    from app.services.candidate_scoring.policy import load_policy
+    from app.services.candidate_scoring.ranking import Candidate
+    from app.services.candidate_scoring.runs import build_payload
+
+    aged = CUTOFF - timedelta(days=35)
+    symbol = "123456"
+    values = {symbol: {}}
+
+    async def fetch(_db, query, _params):
+        if "fnguide_snapshots" in query:
+            return [
+                {
+                    "symbol": symbol,
+                    "fetched_at": at,
+                    "created_at": at,
+                    "value_text": value,
+                }
+                for at, value in ((aged, "20"), (aged - timedelta(days=1), "10"))
+            ]
+        if "public.market_events" in query:
+            return [
+                {
+                    "symbol": symbol,
+                    "published_at": aged,
+                    "observed_at": aged,
+                    "updated_at": aged,
+                    "event_date": aged.date(),
+                    "category": "filing",
+                    "direction": "positive",
+                    "source": "dart",
+                }
+            ]
+        if "DISTINCT ON (l.symbol)" in query:
+            return [
+                {
+                    "symbol": symbol,
+                    "direction": "positive",
+                    "published_at": aged,
+                    "observed_at": aged,
+                    "feed_source": "fixture",
+                }
+            ]
+        return []
+
+    monkeypatch.setattr(non_price, "_fetch", fetch)
+    await non_price.add_non_price(None, "kr", CUTOFF, values)
+    client, db = scoring_http
+    db.payload = build_payload(
+        {"buy": [Candidate(symbol, values[symbol])]}, CUTOFF, "kr", load_policy()
+    )
+    response = await client.get("/mount" + RUN, headers=TOKEN)
+    assert response.status_code == 200
+    body = response.json()
+    validate(ROUTES[1][1], 200, body)
+    row = body["boards"]["buy"][0]
+    assert row["data_readiness"] == "0.0"
+    for name in ("consensus_revision", "disclosure_direction", "news_direction"):
+        assert row["factors"][name] == {
+            "observation": None,
+            "percentile": None,
+            "reason": "missing",
+            "usage": "present_but_stale",
+            "usage_reason": None,
+        }
+    assert row["factors"]["turnover"]["usage"] == "missing"
+    assert body["price_basis_reason"] == "no_used_price_factors"

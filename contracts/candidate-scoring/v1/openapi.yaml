@@ -234,6 +234,11 @@ components:
       title: BoardCounts
     BoardRow:
       properties:
+        name:
+          type: [string, 'null']
+          description: Current catalog display name.
+        name_reason:
+          enum: [name_unknown, null]
         symbol:
           type: string
           title: Symbol
@@ -412,6 +417,11 @@ components:
       title: Boards
     Factor:
       properties:
+        usage:
+          enum: [used, present_but_stale, missing, null]
+          description: Used means admitted by the factor checks. Market-applicable admitted values count toward readiness, including values with no percentile. Stale means an observed value fell outside its existing freshness window. Missing means neither an admissible value nor proven stale evidence was available. Null when usage was not recorded.
+        usage_reason:
+          enum: [not_recorded, null]
         observation:
           anyOf:
           - $ref: '#/components/schemas/Observation'
@@ -471,6 +481,14 @@ components:
       title: Observation
     RunDetail:
       properties:
+        price_basis_at:
+          type: [string, 'null']
+          format: date-time
+          description: Latest bar event time among the run's admitted price factors, across all boards.
+        price_basis:
+          enum: [latest_price_factor_bar, null]
+        price_basis_reason:
+          enum: [not_recorded, no_used_price_factors, null]
         run_id:
           type: string
           format: uuid
@@ -539,6 +557,14 @@ components:
       title: RunPage
     RunSummary:
       properties:
+        price_basis_at:
+          type: [string, 'null']
+          format: date-time
+          description: Latest bar event time among the run's admitted price factors, across all boards.
+        price_basis:
+          enum: [latest_price_factor_bar, null]
+        price_basis_reason:
+          enum: [not_recorded, no_used_price_factors, null]
         run_id:
           type: string
           format: uuid
@@ -721,6 +747,19 @@ components:
       title: StoredLevelPlan
     SymbolDetail:
       properties:
+        name:
+          type: [string, 'null']
+          description: Current catalog display name.
+        name_reason:
+          enum: [name_unknown, null]
+        price_basis_at:
+          type: [string, 'null']
+          format: date-time
+          description: Latest bar event time among the run's admitted price factors, across all boards.
+        price_basis:
+          enum: [latest_price_factor_bar, null]
+        price_basis_reason:
+          enum: [not_recorded, no_used_price_factors, null]
         run_id:
           type: string
           format: uuid
@@ -834,6 +873,7 @@ components:
           - not_applicable
           title: State
         reason:
+          description: For futures_close, no_positions requires a confirmed empty snapshot. Without confirmation, position_snapshot_unavailable.
           anyOf:
           - type: string
           - type: 'null'

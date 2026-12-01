@@ -5,9 +5,14 @@ session: regular
 cutoff_at: '2026-11-30T05:00:00Z'
 stored_at: '2026-11-30T05:01:00Z'
 policy_version: synthetic-v1
+price_basis_at: null
+price_basis: null
+price_basis_reason: not_recorded
 boards:
   buy:
   - symbol: '123456'
+    name: 가상전자
+    name_reason: null
     rank: 1
     buy_strength: '0.5'
     reduce_basis: null
@@ -32,14 +37,20 @@ boards:
           first_observed_at: '2026-11-30T05:00:00Z'
         percentile: 1/3
         reason: null
+        usage: null
+        usage_reason: not_recorded
       flow:
         observation: null
         percentile: null
         reason: missing_data
+        usage: null
+        usage_reason: not_recorded
     holdings_snapshot_state: null
     holdings_oldest_observed_at: null
     holdings_snapshot_stale: null
   - symbol: '654321'
+    name: null
+    name_reason: name_unknown
     rank: 1
     buy_strength: '0.5'
     reduce_basis: null
@@ -64,15 +75,21 @@ boards:
           first_observed_at: '2026-11-30T05:00:00Z'
         percentile: 1/3
         reason: null
+        usage: null
+        usage_reason: not_recorded
       flow:
         observation: null
         percentile: null
         reason: missing_data
+        usage: null
+        usage_reason: not_recorded
     holdings_snapshot_state: null
     holdings_oldest_observed_at: null
     holdings_snapshot_stale: null
   sell:
   - symbol: '123456'
+    name: 가상전자
+    name_reason: null
     rank: null
     buy_strength: null
     reduce_basis: null
@@ -97,10 +114,14 @@ boards:
           first_observed_at: '2026-11-30T05:00:00Z'
         percentile: 1/3
         reason: null
+        usage: null
+        usage_reason: not_recorded
       flow:
         observation: null
         percentile: null
         reason: missing_data
+        usage: null
+        usage_reason: not_recorded
     holdings_snapshot_state: null
     holdings_oldest_observed_at: null
     holdings_snapshot_stale: null
