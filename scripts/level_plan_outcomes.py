@@ -42,12 +42,12 @@ def main() -> None:
     parser.add_argument(
         "--batch-id",
         type=int,
-        help="re-read the cohort of a previous report (needs --evaluated-at)",
+        help="re-read the batch of a previous report (needs --evaluated-at)",
     )
     parser.add_argument(
         "--evaluated-at",
         type=datetime.fromisoformat,
-        help="past instant with a timezone, as in a previous report",
+        help="past instant with a timezone, as in a previous report; pins any cohort",
     )
     args = parser.parse_args()
     if (
@@ -56,8 +56,8 @@ def main() -> None:
         and args.start_date > args.end_date
     ):
         parser.error("--from must be on or before --to")
-    if (args.batch_id is None) != (args.evaluated_at is None):
-        parser.error("--batch-id and --evaluated-at must be given together")
+    if args.batch_id is not None and args.evaluated_at is None:
+        parser.error("--batch-id needs --evaluated-at")
     if args.evaluated_at is not None and (
         args.evaluated_at.tzinfo is None or args.evaluated_at > datetime.now(UTC)
     ):

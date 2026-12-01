@@ -743,3 +743,45 @@ async def test_later_pages_read_the_pinned_batch_after_a_newer_batch(db_session)
     )
     assert (unpinned.batch_id, unpinned.total) == (None, 3)
     assert batch_b != batch_a
+
+
+async def test_filtered_pages_are_pinned_by_the_evaluation_time_alone(db_session):
+    minute = timedelta(minutes=1)
+    cutoff = _now().replace(second=0)
+    evaluation = cutoff + 5 * minute
+    run = uuid4()
+    names = ["KRW-" + uuid4().hex[:6].upper() for _ in range(4)]
+    plans = [_upbit_plan(name, cutoff, cutoff + 7 * minute) for name in names]
+    await store.insert_batch(
+        db_session, _upbit_batch(tuple(plans[:2]), now=cutoff, run=run)
+    )
+    await store.insert_batch(
+        db_session, _upbit_batch((plans[2],), now=cutoff + minute, run=run)
+    )
+    await db_session.commit()
+    first = await outcomes.read_outcomes(
+        db_session, "upbit", run_id=run, evaluated_at=evaluation, limit=1
+    )
+    # Two batches: no single batch to name, so only the cutoff can pin the page.
+    assert (first.batch_id, first.total, first.next_offset) == (None, 3, 1)
+
+    # A batch observed after the first page's cutoff must not join page two.
+    await store.insert_batch(
+        db_session, _upbit_batch((plans[3],), now=cutoff + 10 * minute, run=run)
+    )
+    await db_session.commit()
+    second = await outcomes.read_outcomes(
+        db_session,
+        "upbit",
+        run_id=run,
+        evaluated_at=first.evaluated_at,
+        limit=1,
+        offset=1,
+    )
+    assert (second.total, second.aggregate) == (3, first.aggregate)
+    assert second.rows[0].symbol == names[1]
+
+    later = await outcomes.read_outcomes(
+        db_session, "upbit", run_id=run, evaluated_at=cutoff + 20 * minute
+    )
+    assert later.total == 4

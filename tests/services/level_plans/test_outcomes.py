@@ -351,3 +351,48 @@ def test_upbit_coverage_only_counts_ranges_completed_by_the_evaluation():
     assert "public.upbit_minute_collection_coverage" in sql
     assert "k.completed_at <= :evaluated_at" in sql
     assert "range_agg(" in sql
+
+
+def test_open_plan_whose_proof_stops_short_of_the_evaluation_is_provisional():
+    # One non-touching minute at 09:00, nothing for the next two, evaluated at
+    # minute 3: the plan is open and no later minute exists, yet minutes 1 and 2
+    # may have touched.
+    now = START + 3 * MINUTE
+    short = _evaluate([bar(0, low=101)], now=now, covered_until=START + MINUTE)
+    assert (short.outcome, short.reason) == ("pending", COVERAGE_GAP)
+    complete = _evaluate([bar(0, low=101)], now=now, covered_until=now)
+    assert (complete.outcome, complete.reason) == ("pending", None)
+
+
+def test_an_event_before_the_trailing_gap_stays_terminal():
+    now = START + 3 * MINUTE
+    result = _evaluate(
+        [bar(0), bar(1, high=110)], now=now, covered_until=START + 2 * MINUTE
+    )
+    assert (result.outcome, result.reason) == ("target_hit", None)
+
+
+def test_provisional_open_plan_stays_out_of_the_touch_rate():
+    def row(bars, covered_until):
+        result = _evaluate(bars, now=START + 3 * MINUTE, covered_until=covered_until)
+        return OutcomeRow(
+            **result.model_dump(),
+            plan_id=1,
+            market="kr",
+            board="buy",
+            rank=1,
+            symbol="123456",
+            valid_until=EXPIRY,
+            cutoff_at=START,
+            mock_only=True,
+            scoring_run_id=None,
+        )
+
+    [group] = aggregate(
+        [
+            row([bar(0, low=101)], START + 3 * MINUTE),
+            row([bar(0, low=101)], START + MINUTE),
+        ]
+    )
+    assert group.counts == {"pending": 2}
+    assert group.touch_rate == Decimal(0)

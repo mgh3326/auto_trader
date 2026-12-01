@@ -87,8 +87,8 @@ async def get_plan_outcomes(
 ) -> OutcomeReport:
     if start_date is not None and end_date is not None and start_date > end_date:
         raise HTTPException(422, "from must be on or before to")
-    if (batch_id is None) != (evaluated_at is None):
-        raise HTTPException(422, "batch_id and evaluated_at must be sent together")
+    if batch_id is not None and evaluated_at is None:
+        raise HTTPException(422, "batch_id needs evaluated_at")
     if evaluated_at is not None and (
         evaluated_at.tzinfo is None or evaluated_at > datetime.now(UTC)
     ):

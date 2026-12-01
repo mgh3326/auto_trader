@@ -966,15 +966,34 @@ async def test_plan_outcomes_page_rows_but_keep_the_cohort_aggregate(
     "query",
     [
         "batch_id=41",
-        "evaluated_at=2026-12-01T04:00:00Z",
+        "evaluated_at=2026-12-01T04:00:00",
         "batch_id=41&evaluated_at=2026-12-01T04:00:00",
         "batch_id=41&evaluated_at=2999-01-01T00:00:00Z",
         "batch_id=0&evaluated_at=2026-12-01T04:00:00Z",
     ],
 )
-async def test_plan_outcome_continuation_needs_a_full_valid_pin(scoring_http, query):
+async def test_plan_outcome_continuation_pin_must_be_valid(scoring_http, query):
     client, db = scoring_http
     response = await client.get(f"/mount{OUTCOMES}?market=kr&{query}", headers=TOKEN)
     assert response.status_code == 422
     validate(OUTCOMES, 422, response.json())
     assert not db.statements
+
+
+@pytest.mark.asyncio
+async def test_plan_outcome_evaluated_at_alone_pins_a_date_filtered_page(scoring_http):
+    client, db = scoring_http
+    first = await client.get(
+        f"/mount{OUTCOMES}?market=kr&from=2026-12-01&to=2026-12-01&limit=1",
+        headers=TOKEN,
+    )
+    assert first.status_code == 200
+    pin = "evaluated_at=2026-12-01T04:00:00Z"
+    page = await client.get(
+        f"/mount{OUTCOMES}?market=kr&from=2026-12-01&to=2026-12-01&{pin}",
+        headers=TOKEN,
+    )
+    assert page.status_code == 200
+    validate(OUTCOMES, 200, page.json())
+    assert page.json()["evaluated_at"] == "2026-12-01T04:00:00Z"
+    assert db.outcome_params[-1]["batch_id"] is None

@@ -169,7 +169,8 @@ def evaluate(
     covered every minute continuously, starting at the first minute at or after
     ``cutoff_at`` (``None`` when nothing is proven). A minute that closes after it
     cannot be the first event, because an earlier one may sit in the uncovered
-    stretch, and an expiry outcome needs the proof to reach the expiry.
+    stretch. A result with no event, open or expired, needs the proof to reach the
+    evaluation or the expiry; otherwise it is ``pending`` with a coverage reason.
     """
     if levels is None:
         return Result(outcome="not_evaluated", reason=watch_reason)
@@ -180,7 +181,7 @@ def evaluate(
     touched_at = None
     last_close = None
     highest = lowest = None
-    has_bars = unproven_bar = False
+    has_bars = False
     outcome: Outcome = "pending"
     reason = None
     exit_at = exit_reference = None
@@ -195,7 +196,6 @@ def evaluate(
             continue
         has_bars = True
         if proof_end is None or closed_at > proof_end:
-            unproven_bar = True
             break
         if touched_at is None:
             if bar.low <= levels.entry:
@@ -224,13 +224,15 @@ def evaluate(
     if not has_bars:
         return Result(outcome="no_minute_bars")
     if outcome == "pending":
-        window_closed = evaluated_at >= levels.valid_until
+        # No event in the proven stretch. The result stands only if the proof
+        # reaches the evaluation (or the expiry, whichever comes first): minutes
+        # after it may hold an event, or a touch, that nothing has recorded.
         proven_through_end = (
             covered_until is not None and covered_until >= _floor_minute(end)
         )
-        if unproven_bar or (window_closed and not proven_through_end):
+        if not proven_through_end:
             reason = COVERAGE_UNPROVEN if covered_until is None else COVERAGE_GAP
-        elif window_closed:
+        elif evaluated_at >= levels.valid_until:
             if touched_at is None:
                 outcome = "not_touched"
             else:
