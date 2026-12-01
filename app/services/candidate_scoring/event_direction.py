@@ -661,7 +661,7 @@ async def event_direction(
 
     Returns one entry per requested symbol; ``MISSING`` means no source
     answered at the cutoff (it is never an explicit neutral). Markets without a
-    source (``upbit``, ``binance``) return all missing.
+    source (``upbit`` and the USD-M futures market) return all missing.
     """
     requested = sorted({symbol for symbol in symbols if symbol})
     result = dict.fromkeys(requested, MISSING)
