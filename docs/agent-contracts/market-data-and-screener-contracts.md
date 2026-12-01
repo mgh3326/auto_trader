@@ -325,6 +325,7 @@ KR Naver 업종과 US Yahoo Finance Industry/Sector를 `symbol_sectors` 테이�
   | insider_trade | `GET /api/v1/sec/insider_transactions/filings` → `data[]` | https://docs.benzinga.com/api-reference/calendar-api/insider-transaction/get-insider-transaction-filing |
   | congress_trade | `GET /api/v1/gov/usa/congress/trades` → `data[]` | https://docs.benzinga.com/api-reference/calendar-api/government-trades/get-government-trades |
   | analyst_insight | `GET /api/v1/analyst/insights` → `analyst-insights[]` | https://docs.benzinga.com/api-reference/calendar-api/analyst-insights/get-analyst-insights |
+  | call_summary | `GET /api/v1/transcripts/summaries` → `data[]` | https://docs.benzinga.com/api-reference/delivery-api/summaries/fetch-summaries |
 
   캘린더 계열은 `page`/`pagesize` + `parameters[date_from]`/`parameters[date_to]`(선택 `parameters[tickers]`),
   short interest 는 `symbols`(필수)/`from`/`to` + `page`/`pageSize`, news/WIIM 은 `dateFrom`/`dateTo` +
@@ -337,6 +338,15 @@ KR Naver 업종과 US Yahoo Finance Industry/Sector를 `symbol_sectors` 테이�
   ingestion은 disclosure를 놓치지 않도록 category 조회/파티션 창을 30일 뒤로 확장하며 `report_date`를 event_date로 쓴다;
   선택 `--symbols`는 `search_keys_type=ticker`와 `search_keys`로 보낸다. analyst insights는 `page`/`pageSize`와
   `date_from`/`date_to`(선택 `symbols`)를 쓴다.
+  Transcript summaries(hk 7920)는 delivery API라 `page`(1부터)+`page_size`와 RFC 3339 `from`/`to`(창 날짜의
+  `00:00:00Z`~`23:59:59Z`), `sort_by=created_at`을 쓰고, 선택 `--symbols`는 `symbol` 하나로 보낸다.
+  `call_summary`=`created_at`(ISO instant, 오프셋 없음은 UTC)의 ET 날짜(`event_date`), `symbol`, `released` 상태이며,
+  정체성은 `summary_id`→`call_id`→`transcript_id`→`symbol:date` 순이다. 서사는 bounded raw payload에만 두고
+  수치 `sentiment`만 `score` 단위 값 행으로 저장한다(없으면 값 없이 보관, 있으나 숫자가 아니면 행 실패).
+  수집 CLI는 `scripts/ingest_benzinga_call_summaries.py`(dry-run 기본, `--date`/`--from-date`/`--to-date`·선택
+  `--symbols`·`--commit`·`--force`·`--max-pages`, 미지정 창은 ET 오늘-6일~오늘)이며 같은
+  `BENZINGA_CALENDARS_ENABLED` 게이트·키·토큰 규칙을 따른다. DAG 사본은
+  `deploy/dagu/at-benzinga-call-summaries/`(평일 ET 07:15, 어제~오늘 `--force`, 미등록)뿐이다.
   새 category의 날짜·값 정규화는 문서 필드에 한정한다: split=`date_announced`(ratio 분자/분모, shares),
   merger_acquisition=`date`(deal_size, 통화), offering=`date`(주식 수와 금액은 각각 shares/통화), fda=`date`,
   ipo=`date`(`pricing_date`는 date가 유효하지 않을 때만 대체; 둘 다 날짜 정밀도가 없으면 해당 row를 건너뜀),
@@ -367,7 +377,7 @@ KR Naver 업종과 US Yahoo Finance Industry/Sector를 `symbol_sectors` 테이�
   꺼져 있으면 어떤 모드도 네트워크·DB 세션·키 읽기 없이 exit 2 다(비교 모드도 예외가 아니다).
 - **taxonomy 확장(추가형)**: `CATEGORIES` 에 `analyst_rating`·`guidance`·`dividend`·`short_interest`·`wiim`·
   `split`·`merger_acquisition`·`offering`·`fda`·`ipo`·`option_activity`·`insider_trade`·`congress_trade`·
-  `analyst_insight`, `SOURCES` 에 `benzinga`. 컨퍼런스콜은 기존 `conference`, 경제지표는 기존 `economic`(미국 행만)을 쓴다.
+  `analyst_insight`·`call_summary`(hk 7920), `SOURCES` 에 `benzinga`. 컨퍼런스콜은 기존 `conference`, 경제지표는 기존 `economic`(미국 행만)을 쓴다.
   기존 값은 그대로이고 `market_events` 에 category/source CHECK 는 없다(코드가 정본).
 - **시각 계약**: `first_received_at` 은 **우리 시계의 최초 관측**이며 재수집이 덮어쓰지 않는다(리포지토리
   갱신 열에서 제외). 제공자 시각은 `provider_created_at`/`provider_updated_at`(aware UTC)과
@@ -433,7 +443,9 @@ KR Naver 업종과 US Yahoo Finance Industry/Sector를 `symbol_sectors` 테이�
   스케줄 등록, 주문 경로.
 - **테스트**: `tests/services/benzinga_calendars/`(픽스처 정규화·idempotency·revision·client 계약·비교),
   `tests/mcp_server/test_benzinga_earnings_union.py`(union·게이트 off golden), `tests/test_benzinga_calendars_cli.py`,
-  DB 왕복 `tests/services/benzinga_calendars/test_ingestion_db.py`(CI).
+  `tests/services/benzinga_calendars/test_call_summary.py`(hk 7920: docs형 픽스처·ET 날짜·sentiment·delivery 페이징),
+  `tests/test_ingest_benzinga_call_summaries_cli.py`(게이트·드라이런·키 실패), DB 왕복
+  `tests/services/benzinga_calendars/test_ingestion_db.py`(CI).
 
 ### US 공매도 잔고 수집 — Benzinga short interest (hk 7289)
 

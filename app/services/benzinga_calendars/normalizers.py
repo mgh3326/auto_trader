@@ -24,7 +24,7 @@ import json
 import math
 import re
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -110,6 +110,27 @@ def _parse_iso_date(value: Any) -> date | None:
             return datetime.fromisoformat(raw.replace("Z", "+00:00")).date()
         except ValueError:
             return None
+
+
+def _parse_iso_instant(value: Any) -> datetime | None:
+    """Parse an ISO 8601 instant (delivery API ``created_at``) to aware UTC.
+
+    A value without an offset is read as UTC, matching the delivery API
+    contract (``from``/``to`` without an offset are UTC). Naive, empty or
+    malformed values return ``None`` instead of raising.
+    """
+    if not isinstance(value, str):
+        return None
+    raw = value.strip()
+    if not raw:
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
 
 
 def _json_safe(value: Any) -> Any:
@@ -1088,6 +1109,67 @@ def _normalize_analyst_insight(
     return NormalizedRow(event=event, values=values)
 
 
+def _normalize_call_summary(
+    row: dict[str, Any], *, first_received_at: datetime, fetched_at: datetime
+) -> NormalizedRow:
+    """One transcript summary (hk 7920, delivery API ``data`` row).
+
+    Identity is the provider ``summary_id`` (one row per summary revision);
+    without it the call or transcript id proves the call, and only then a
+    ``symbol:date`` fallback. The narrative stays in the bounded raw payload;
+    only the numeric ``sentiment`` becomes a value row.
+    """
+    created_at = _parse_iso_instant(row.get("created_at"))
+    if created_at is None:
+        raise ValueError("benzinga call summary row missing created_at")
+    updated_at = _parse_iso_instant(row.get("updated_at"))
+    symbol = _row_symbol(row, key="symbol")
+    # Partition by the ET calendar date of the summary instant, like WIIM:
+    # a post-20:00 ET summary belongs to the same ET day, not the next UTC day.
+    event_date = created_at.astimezone(_EASTERN).date()
+    summary_id = _text(row.get("summary_id"))
+    call_id = _text(row.get("call_id"))
+    transcript_id = _text(row.get("transcript_id"))
+    provider_id = summary_id or call_id or transcript_id
+    source_event_id = (
+        f"benzinga:call_summary:{provider_id}"
+        if provider_id
+        else f"benzinga:call_summary:{symbol}:{event_date.isoformat()}"
+    )
+    title = f"{symbol} earnings call summary" if symbol else "Earnings call summary"
+    event = _base_event(
+        category="call_summary",
+        row=row,
+        source_event_id=source_event_id,
+        event_date=event_date,
+        symbol=symbol,
+        company_name=None,
+        title=title,
+        status="released",
+        first_received_at=first_received_at,
+        fetched_at=fetched_at,
+        currency="USD",
+        unix_updated=False,
+    )
+    # created_at/updated_at are ISO instants, not the RFC 2822 ``created`` the
+    # shared helper reads: record them explicitly instead of leaving nulls.
+    event["provider_created_at"] = created_at
+    event["provider_created_raw"] = _text(row.get("created_at"))
+    event["provider_updated_at"] = updated_at
+    event["provider_updated_raw"] = _text(row.get("updated_at"))
+    values: list[dict[str, Any]] = []
+    if "sentiment" in row and row.get("sentiment") is not None:
+        sentiment = _decimal(row.get("sentiment"))
+        if sentiment is None:
+            raise ValueError("benzinga call summary row has non-numeric sentiment")
+        values.append(
+            {"metric_name": "sentiment", "actual": sentiment, "unit": "score"}
+        )
+    # A missing sentiment keeps the summary as evidence (values stay empty);
+    # only a present-but-unparseable sentiment fails the row.
+    return NormalizedRow(event=event, values=values)
+
+
 _NORMALIZERS = {
     "earnings": _normalize_earnings,
     "analyst_rating": _normalize_rating,
@@ -1106,6 +1188,7 @@ _NORMALIZERS = {
     "insider_trade": _normalize_insider_trade,
     "congress_trade": _normalize_congress_trade,
     "analyst_insight": _normalize_analyst_insight,
+    "call_summary": _normalize_call_summary,
 }
 
 

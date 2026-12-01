@@ -42,6 +42,10 @@ CATEGORIES: frozenset[str] = frozenset(
         # (Benzinga NewsQuantified). Named for what the row holds, not for the
         # provider product; distinct from breaking_news and wiim.
         "news_reaction",
+        # hk 7920: Benzinga earnings-call transcript summaries
+        # (GET /api/v1/transcripts/summaries). Named for what the row holds;
+        # the sentiment value rides along as a market_event_values row.
+        "call_summary",
     }
 )
 

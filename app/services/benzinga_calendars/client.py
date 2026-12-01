@@ -87,6 +87,19 @@ def build_params(
         tickers = _csv(symbols)
         if tickers:
             params["symbols"] = tickers
+    elif endpoint.paging_style == "delivery":
+        # Transcript summaries (hk 7920): the delivery API pages from 1 with
+        # ``page``/``page_size`` and filters call-start time with RFC 3339
+        # ``from``/``to``; ``symbol`` takes one ticker, ``sort_by`` keeps
+        # pages deterministic. Our pager counts from 0, so shift by one.
+        params["page"] = page + 1
+        params["page_size"] = endpoint.page_size
+        params["from"] = f"{from_date.isoformat()}T00:00:00Z"
+        params["to"] = f"{to_date.isoformat()}T23:59:59Z"
+        params["sort_by"] = "created_at"
+        tickers = _csv(symbols)
+        if tickers:
+            params["symbol"] = tickers
     elif endpoint.requires_symbols:
         params["symbols"] = _csv(symbols) or ""
         params["from"] = from_date.isoformat()

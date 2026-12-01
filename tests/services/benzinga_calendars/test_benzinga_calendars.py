@@ -1051,6 +1051,7 @@ def test_endpoint_registry_matches_the_taxonomy():
         "insider_trade",
         "congress_trade",
         "analyst_insight",
+        "call_summary",
     }
     assert set(spec.CALENDAR_ENDPOINTS) <= taxonomy.CATEGORIES
     assert "benzinga" in taxonomy.SOURCES
