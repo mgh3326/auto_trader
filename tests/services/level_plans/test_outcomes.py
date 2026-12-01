@@ -1,13 +1,18 @@
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 import pytest
 
+from app.services.level_plans import outcomes
 from app.services.level_plans.outcomes import (
+    COVERAGE_GAP,
+    COVERAGE_UNPROVEN,
     Levels,
     Minute,
     OutcomeRow,
     aggregate,
+    continuous_until,
     evaluate,
 )
 
@@ -49,7 +54,9 @@ def bar(index, low=99, high=106, close=101, *, volume=1, received_at=None):
     ],
 )
 def test_outcome_rules(bars, now, outcome, exit_reference):
-    result = evaluate(LEVELS, bars, cutoff_at=START, evaluated_at=now)
+    result = evaluate(
+        LEVELS, bars, cutoff_at=START, evaluated_at=now, covered_until=EXPIRY
+    )
     assert result.outcome == outcome
     assert result.exit_reference == exit_reference
     if exit_reference is not None:
@@ -67,6 +74,7 @@ def test_touch_is_distinct_from_exit_and_excursions():
         [bar(0, low=85, high=120), bar(1, low=97, high=110), bar(2, low=85)],
         cutoff_at=START,
         evaluated_at=EXPIRY,
+        covered_until=EXPIRY,
     )
     assert result.touched_at == START
     assert result.touch_label == "touch, not a fill"
@@ -82,6 +90,7 @@ def test_watch_reason_has_precedence():
         [],
         cutoff_at=START,
         evaluated_at=EXPIRY,
+        covered_until=None,
         watch_reason="missing_bars",
         unreconciled_close=True,
     )
@@ -94,6 +103,7 @@ def test_unreconciled_close_is_excluded():
         [bar(0)],
         cutoff_at=START,
         evaluated_at=EXPIRY,
+        covered_until=None,
         unreconciled_close=True,
     )
     assert result.outcome == "excluded_unreconciled_close"
@@ -101,7 +111,9 @@ def test_unreconciled_close_is_excluded():
 
 def test_aggregate_by_market_board_and_rank():
     def row(rank, bars, *, market="kr", board="buy"):
-        result = evaluate(LEVELS, bars, cutoff_at=START, evaluated_at=EXPIRY)
+        result = evaluate(
+            LEVELS, bars, cutoff_at=START, evaluated_at=EXPIRY, covered_until=EXPIRY
+        )
         return OutcomeRow(
             **result.model_dump(),
             plan_id=rank or 0,
@@ -144,3 +156,243 @@ def test_aggregate_by_market_board_and_rank():
     assert group.mean_mae_pct == Decimal(-1)
     assert groups["kr", "buy", "21+"].touch_rate is None
     assert groups["kr", "buy", "11-20"].target_first_rate is None
+
+
+def _evaluate(bars, *, now=EXPIRY, covered_until=EXPIRY):
+    return evaluate(
+        LEVELS,
+        bars,
+        cutoff_at=START,
+        evaluated_at=now,
+        covered_until=covered_until,
+    )
+
+
+@pytest.mark.parametrize(
+    ("covered_until", "reason"),
+    [
+        (START + 7 * MINUTE, COVERAGE_GAP),
+        (START, COVERAGE_GAP),
+        (None, COVERAGE_UNPROVEN),
+    ],
+)
+def test_expiry_needs_coverage_through_the_expiry(covered_until, reason):
+    # Evaluated after expiry, but the collector is only proven up to
+    # ``covered_until``: no minute proves the plan never touched or never exited.
+    for bars in ([bar(0, low=101), bar(1, low=101)], [bar(0), bar(1, close=105)]):
+        result = _evaluate(bars, covered_until=covered_until)
+        assert (result.outcome, result.reason) == ("pending", reason)
+        assert result.exit_at is None and result.gross_return is None
+
+
+def test_expiry_is_terminal_once_coverage_reaches_it():
+    assert _evaluate([bar(0, low=101)]).outcome == "not_touched"
+    assert _evaluate([bar(0, low=101)], covered_until=EXPIRY + MINUTE).reason is None
+
+
+def test_collector_gap_before_a_later_target_is_not_the_first_event():
+    # The target at minute 6 sits behind an uncovered stretch that begins at
+    # minute 3, where the stop may already have been hit.
+    bars = [bar(0, low=99), bar(1), bar(6, high=120)]
+    result = _evaluate(bars, covered_until=START + 3 * MINUTE)
+    assert (result.outcome, result.reason) == ("pending", COVERAGE_GAP)
+    assert result.touched_at == START
+    assert result.exit_at is None and result.exit_reference is None
+
+
+def test_an_event_inside_the_proven_stretch_stays_terminal():
+    bars = [bar(0), bar(1, high=110), bar(6, low=80)]
+    result = _evaluate(bars, covered_until=START + 3 * MINUTE)
+    assert (result.outcome, result.reason) == ("target_hit", None)
+    assert result.exit_at == START + MINUTE
+
+
+def test_open_window_with_proof_has_no_reason():
+    result = _evaluate(
+        [bar(0, low=101)], now=START + 2 * MINUTE, covered_until=START + 2 * MINUTE
+    )
+    assert (result.outcome, result.reason) == ("pending", None)
+
+
+def test_candle_received_after_the_evaluation_is_not_used():
+    late = bar(1, high=120, received_at=EXPIRY + MINUTE)
+    result = _evaluate([bar(0), late])
+    assert result.outcome == "expired_open"
+
+
+def test_unproven_provisional_rows_stay_out_of_rates_but_in_counts():
+    def row(bars, covered_until):
+        result = _evaluate(bars, covered_until=covered_until)
+        return OutcomeRow(
+            **result.model_dump(),
+            plan_id=1,
+            market="kr",
+            board="buy",
+            rank=1,
+            symbol="123456",
+            valid_until=EXPIRY,
+            cutoff_at=START,
+            mock_only=True,
+            scoring_run_id=None,
+        )
+
+    [group] = aggregate(
+        [
+            row([bar(0), bar(1, high=110)], EXPIRY),
+            row([bar(0, low=101)], START),
+            row([bar(0)], START),
+        ]
+    )
+    assert group.counts == {"target_hit": 1, "pending": 2}
+    assert group.touch_rate == Decimal(1)
+    assert group.target_first_rate == Decimal(1)
+    assert group.mean_net_return_10bp == Decimal("0.099")
+    assert group.mean_mfe_pct == Decimal(10)
+
+
+KST = ZoneInfo("Asia/Seoul")
+ET = ZoneInfo("America/New_York")
+
+
+def _minutes(first, count):
+    return {first + index * MINUTE for index in range(count)}
+
+
+def test_kr_continuity_ends_at_the_first_absent_minute():
+    open_ = datetime(2026, 12, 1, 9, 0, tzinfo=KST)  # a Tuesday session
+    present = _minutes(open_, 30) - {open_ + 12 * MINUTE}
+    end = open_ + 30 * MINUTE
+    assert continuous_until("kr", open_, end, present) == open_ + 12 * MINUTE
+    assert continuous_until("kr", open_, end, _minutes(open_, 30)) == end
+    # Absent before the window start does not matter.
+    start = open_ + 20 * MINUTE
+    assert continuous_until("kr", start, end, present) == end
+
+
+def test_kr_continuity_skips_closed_days_and_the_closing_auction():
+    friday = datetime(2026, 11, 27, 15, 0, tzinfo=KST)
+    monday_open = datetime(2026, 11, 30, 9, 0, tzinfo=KST)
+    present = _minutes(friday, 20) | _minutes(monday_open, 10)
+    end = monday_open + 10 * MINUTE
+    # 15:20-15:30 (auction), the weekend and the pre-open stretch need no rows.
+    assert continuous_until("kr", friday, end, present) == end
+    assert (
+        continuous_until("kr", friday, end, present - {monday_open + 3 * MINUTE})
+        == monday_open + 3 * MINUTE
+    )
+
+
+def test_kr_nxt_continuity_uses_pre_and_after_windows_only():
+    day = date(2026, 12, 1)
+    pre = datetime.combine(day, time(8, 0), KST)
+    after = datetime.combine(day, time(15, 40), KST)
+    present = _minutes(pre, 50) | _minutes(after, 5)
+    end = after + 5 * MINUTE
+    assert continuous_until("kr_nxt", pre, end, present) == end
+    assert continuous_until("kr_nxt", pre, end, present - {pre + 49 * MINUTE}) == (
+        pre + 49 * MINUTE
+    )
+    assert continuous_until("kr_nxt", pre, end, set()) == pre
+
+
+def test_us_continuity_uses_the_regular_session_with_its_early_close():
+    open_ = datetime(2026, 12, 1, 9, 30, tzinfo=ET)
+    end = open_ + 5 * MINUTE
+    assert continuous_until("us", open_, end, _minutes(open_, 5)) == end
+    assert continuous_until("us", open_, end, _minutes(open_, 5) - {open_}) == open_
+    # The day after Thanksgiving closes at 13:00 ET: nothing is required after it.
+    early = datetime(2026, 11, 27, 12, 55, tzinfo=ET)
+    assert continuous_until("us", early, early + 30 * MINUTE, _minutes(early, 5)) == (
+        early + 30 * MINUTE
+    )
+
+
+def test_calendar_unknown_date_is_a_gap():
+    far = datetime(2099, 1, 5, 9, 0, tzinfo=KST)
+    assert continuous_until("kr", far, far + 5 * MINUTE, _minutes(far, 5)) == far
+
+
+def test_kr_windows_match_the_stored_session_segments():
+    from app.services.research_candles.session_segment import session_segment_of
+
+    day = date(2026, 12, 1)
+    for market, venue, segments in (
+        ("kr", "KRX", {"KRX_REGULAR"}),
+        ("kr_nxt", "NTX", {"NXT_PRE", "NXT_POST"}),
+    ):
+        required = {
+            datetime.combine(day, opens, KST) + index * MINUTE
+            for opens, closes in outcomes._KR_WINDOWS[market]
+            for index in range(
+                int(
+                    (
+                        datetime.combine(day, closes, KST)
+                        - datetime.combine(day, opens, KST)
+                    )
+                    / MINUTE
+                )
+            )
+        }
+        assert required
+        for minute in required:
+            assert session_segment_of("kr", venue, minute) in segments
+
+
+def test_upbit_receipt_is_the_later_of_ingest_and_page_receipt():
+    expression = "greatest(c.ingested_at, coalesce(c.source_event_at, c.ingested_at))"
+    sql = " ".join(outcomes._UPBIT_BARS.split())
+    assert f"{expression} AS received_at" in sql
+    assert f"AND {expression} <= :evaluated_at" in sql
+    assert "c.ingested_at <= :evaluated_at" not in sql
+
+
+def test_upbit_coverage_only_counts_ranges_completed_by_the_evaluation():
+    sql = " ".join(str(outcomes._statement("upbit").text).split())
+    assert "public.upbit_minute_collection_coverage" in sql
+    assert "k.completed_at <= :evaluated_at" in sql
+    assert "range_agg(" in sql
+
+
+def test_open_plan_whose_proof_stops_short_of_the_evaluation_is_provisional():
+    # One non-touching minute at 09:00, nothing for the next two, evaluated at
+    # minute 3: the plan is open and no later minute exists, yet minutes 1 and 2
+    # may have touched.
+    now = START + 3 * MINUTE
+    short = _evaluate([bar(0, low=101)], now=now, covered_until=START + MINUTE)
+    assert (short.outcome, short.reason) == ("pending", COVERAGE_GAP)
+    complete = _evaluate([bar(0, low=101)], now=now, covered_until=now)
+    assert (complete.outcome, complete.reason) == ("pending", None)
+
+
+def test_an_event_before_the_trailing_gap_stays_terminal():
+    now = START + 3 * MINUTE
+    result = _evaluate(
+        [bar(0), bar(1, high=110)], now=now, covered_until=START + 2 * MINUTE
+    )
+    assert (result.outcome, result.reason) == ("target_hit", None)
+
+
+def test_provisional_open_plan_stays_out_of_the_touch_rate():
+    def row(bars, covered_until):
+        result = _evaluate(bars, now=START + 3 * MINUTE, covered_until=covered_until)
+        return OutcomeRow(
+            **result.model_dump(),
+            plan_id=1,
+            market="kr",
+            board="buy",
+            rank=1,
+            symbol="123456",
+            valid_until=EXPIRY,
+            cutoff_at=START,
+            mock_only=True,
+            scoring_run_id=None,
+        )
+
+    [group] = aggregate(
+        [
+            row([bar(0, low=101)], START + 3 * MINUTE),
+            row([bar(0, low=101)], START + MINUTE),
+        ]
+    )
+    assert group.counts == {"pending": 2}
+    assert group.touch_rate == Decimal(0)
