@@ -214,3 +214,9 @@ def test_parse_warnings_converts_fields() -> None:
     assert warnings[1].exchange is None
     assert warnings[1].start_date == "2026-03-26"
     assert warnings[1].end_date is None
+
+
+def test_parse_holdings_requires_explicit_position_list() -> None:
+    with pytest.raises(ValueError, match="position list"):
+        parse_holdings({})
+    assert parse_holdings({"items": []}).items == []

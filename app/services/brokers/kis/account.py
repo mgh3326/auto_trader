@@ -465,6 +465,7 @@ class AccountClient:
             f"{'거래소: ' + exchange_code if is_overseas else ''}"
         )
 
+        valid_position_pages = True
         while page <= max_pages:
             if is_overseas:
                 params = {
@@ -534,6 +535,7 @@ class AccountClient:
 
             # output1: 종목별 보유 내역
             stocks = js.get("output1", [])
+            valid_position_pages &= isinstance(js.get("output1"), list)
 
             if not stocks:
                 logging.info(f"페이지 {page}에서 더 이상 종목이 없음")
@@ -576,7 +578,7 @@ class AccountClient:
         malformed_dropped = any(
             qty_key not in s or int(s.get(qty_key, 0)) < 0 for s in all_stocks
         )
-        complete = page <= max_pages and not malformed_dropped
+        complete = page <= max_pages and valid_position_pages and not malformed_dropped
 
         all_stocks = self._filter_nonzero_holdings(all_stocks, is_overseas=is_overseas)
 

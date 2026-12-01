@@ -159,7 +159,7 @@ async def test_sell_membership_keeps_proven_symbols_from_partial_holdings():
                 mapped(
                     [
                         {
-                            "account": "kis:test-account",
+                            "account": "kis:kis_live:" + "a" * 64,
                             "observed_at": observed,
                             "reasons": ["holdings_completeness_unknown"],
                             "holdings": [
@@ -183,10 +183,9 @@ async def test_sell_membership_keeps_proven_symbols_from_partial_holdings():
         "futures_close": set(),
         "futures_short": set(),
     }
-    assert coverage == {
-        "holdings": "snapshot_partial",
-        "holdings_oldest_observed_at": observed.isoformat(),
-    }
+    assert coverage["holdings"] == "snapshot_partial"
+    assert coverage["holdings_oldest_observed_at"] == observed.isoformat()
+    assert next(iter(coverage["holdings_accounts"].values()))["state"] == "partial"
     payload = build_payload(
         {
             side: [Candidate(symbol, {}) for symbol in symbols]
@@ -205,10 +204,11 @@ async def test_sell_membership_keeps_proven_symbols_from_partial_holdings():
         # Older than holdings_stale_after_days: held, not ranked.
         assert row["rank"] is None
         assert row["reduce_basis_unknown_reason"] == "holdings_snapshot_stale"
-    assert payload["board_states"]["sell"] == {
-        "state": "held",
-        "reason": "holdings_snapshot_stale",
-    }
+    sell = payload["board_states"]["sell"]
+    assert (sell["state"], sell["reason"]) == ("held", "holdings_snapshot_stale")
+    assert list(sell["holdings_accounts"].values()) == [
+        {"state": "stale", "last_good_snapshot_at": None}
+    ]
 
 
 @pytest.mark.asyncio

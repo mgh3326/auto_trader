@@ -129,9 +129,18 @@ class Boards(Projection):
     )
 
 
+class HoldingsAccountState(Projection):
+    state: Literal["ok", "partial", "stale", "confirmed_empty", "read_failed"]
+    last_good_snapshot_at: datetime | None
+
+
 class BoardState(Projection):
     state: Literal["ranked", "held", "empty", "unavailable", "not_applicable"]
     reason: str | None
+    holdings_accounts: dict[str, HoldingsAccountState] | None = None
+    excluded_holdings_accounts: dict[str, Literal["retired", "unidentified"]] | None = (
+        None
+    )
     ranked_buy_candidates: int | None = Field(
         default=None,
         description="cash_raising only: ranked buy rows this funding serves.",

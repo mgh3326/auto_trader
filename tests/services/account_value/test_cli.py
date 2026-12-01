@@ -149,3 +149,48 @@ async def test_flow_preview_requires_stable_id_and_does_not_write(monkeypatch, c
     )
     with pytest.raises(ValueError, match="--flow-id"):
         await account_value_snapshot.run(missing)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failed", [False, True])
+async def test_scoring_capture_records_observation_and_propagates_failure(
+    monkeypatch, capsys, failed
+):
+    from unittest.mock import AsyncMock
+
+    from app.services.candidate_scoring import holdings_capture
+
+    class Broker:
+        account = "kis:kis_live:" + "a" * 64
+
+        async def read(self):
+            if failed:
+                raise RuntimeError("private broker details")
+            from datetime import UTC, date, datetime
+
+            from app.services.account_value.snapshot import Observation
+
+            return [
+                Observation(self.account, "kr", date.today(), datetime.now(UTC), (), {})
+            ]
+
+    session = AsyncMock()
+    monkeypatch.setattr(holdings_capture, "BrokerReader", lambda *_: Broker())
+    monkeypatch.setattr(
+        account_value_snapshot, "session_factory", lambda: SessionContext(session)
+    )
+    args = account_value_snapshot.parser().parse_args(
+        ["--account", "kis", "--scoring-market", "kr", "--commit"]
+    )
+    if failed:
+        with pytest.raises(RuntimeError):
+            await account_value_snapshot.run(args)
+        session.rollback.assert_awaited_once()
+    else:
+        await account_value_snapshot.run(args)
+        assert '"position_count": 0' in capsys.readouterr().out
+    session.execute.assert_awaited_once()
+    assert session.execute.await_args.args[1]["reasons"] == (
+        ["holdings_read_failed"] if failed else []
+    )
+    session.commit.assert_awaited_once()

@@ -230,3 +230,12 @@ class TestFetchMyStocksCompletion:
         result = await AccountClient(parent).fetch_my_stocks_with_completion()
         assert len(result["rows"]) == 10
         assert result["complete"] is False
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "response, complete", [({}, False), ({"output1": []}, True)]
+    )
+    async def test_empty_requires_an_explicit_position_list(self, response, complete):
+        parent = self._parent([{"rt_cd": "0", **response}])
+        result = await AccountClient(parent).fetch_my_stocks_with_completion()
+        assert result == {"rows": [], "complete": complete}

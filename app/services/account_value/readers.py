@@ -103,6 +103,7 @@ class BrokerReader:
             "toss": "toss:toss_live:identity_unknown",
         }[account]
         self.market = market
+        self.account = self.unknown_account
 
     async def read(self):
         now = datetime.now(UTC)
@@ -116,9 +117,15 @@ class BrokerReader:
             from app.services.brokers.upbit import client
 
             identity = upbit_live_identity()
+            self.account = identity or self.unknown_account
             view = read_only_view("upbit", client)
             rows = await view.fetch_my_coins()
+            if not isinstance(rows, list):
+                raise ValueError("invalid broker balance response")
             for row in rows:
+                if not isinstance(row, dict):
+                    reasons.append("invalid_broker_balance")
+                    continue
                 code = row.get("currency")
                 balance, locked = (
                     _decimal(row.get("balance")),
@@ -144,6 +151,7 @@ class BrokerReader:
             from app.services.invest_home_readers import SafeKISClient
 
             identity = kis_live_identity()
+            self.account = identity or self.unknown_account
             client = SafeKISClient()
             view = read_only_view("kis", client.account)
             closer = read_only_view("kis_close", client)
@@ -209,6 +217,7 @@ class BrokerReader:
             view = read_only_view("toss", TossReadClient.from_settings())
             try:
                 identity = await toss_live_identity(view)
+                self.account = identity or self.unknown_account
                 response = await view.holdings()
                 for item in response.items:
                     if item.market_country.lower() != self.market:
