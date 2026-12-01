@@ -131,7 +131,7 @@ _HOLDINGS_PREFIXES = {
     "upbit": ("upbit:",),
     "kr": ("kis:", "toss:"),
     "us": ("kis:", "toss:"),
-    "binance": (),
+    "binance": ("binance-usdm:",),
 }
 
 
@@ -140,9 +140,63 @@ def _account_ref(account: str) -> str:
     return broker + ":" + sha256(account.encode()).hexdigest()[:16]
 
 
+def _active_positions(rows, boards: dict[Board, set[str]]) -> dict[str, Any]:
+    """Confirmed USD-M positions. Partial/failed reads never prove empty."""
+    series = sorted(
+        (
+            row
+            for row in rows
+            if row["account"].startswith("binance-usdm:") and row["market"] == "binance"
+        ),
+        key=lambda row: (row["observed_at"], row["account"]),
+        reverse=True,
+    )
+    identified = [
+        row
+        for row in series
+        if valid_account(row["account"])
+        and not row["account"].endswith(":identity_unknown")
+        and "account_identity_unknown" not in row["reasons"]
+    ]
+    active = identified[0] if identified else None
+    failure = next(
+        (
+            row
+            for row in series
+            if _READ_FAILED in row["reasons"] and row not in identified
+        ),
+        None,
+    )
+    unknown_failed = failure is not None and (
+        active is None or failure["observed_at"] >= active["observed_at"]
+    )
+    if active is None and not unknown_failed:
+        return {"positions": "snapshot_unavailable"}
+    row = failure if unknown_failed else active
+    assert row is not None
+    if _READ_FAILED in row["reasons"]:
+        return {"positions": "snapshot_unavailable"}
+    symbols = {
+        holding["symbol"]
+        for holding in row["holdings"]
+        if isinstance(holding, dict)
+        and _holding_market(row["account"], holding) == "binance"
+        and isinstance(holding.get("symbol"), str)
+        and _positive_quantity(holding.get("quantity"))
+    }
+    boards["futures_close"].update(symbols)
+    coverage: dict[str, Any] = {
+        "positions": "confirmed_empty" if not symbols else "snapshot_available",
+        "positions_oldest_observed_at": row["observed_at"].isoformat(),
+    }
+    return coverage
+
+
 def _active_holdings(
     rows, market: Market, boards: dict[Board, set[str]]
 ) -> dict[str, Any]:
+    if market == "binance":
+        return _active_positions(rows, boards)
     accounts = {}
     excluded = {}
     observed = []
@@ -363,6 +417,8 @@ async def _bar_revisions(
 def _holding_market(account: str, holding: dict[str, Any]) -> str | None:
     if account.startswith("upbit:"):
         return "upbit"
+    if account.startswith("binance-usdm:"):
+        return "binance"
     if account.startswith("binance:"):
         return "binance"
     currency = holding.get("currency")
@@ -395,9 +451,10 @@ async def symbols_at(
     """Board membership known before the cutoff.
 
     Reduce (``sell``) and ``cash_raising`` rows come only from confirmed
-    holdings; parking instruments appear only on ``cash_raising``. Binance has
-    no confirmed position feed, so ``futures_close`` stays empty and new
-    shorts come from the futures universe and sell-side watchlist entries.
+    holdings; parking instruments appear only on ``cash_raising``.
+    Binance ``futures_close`` comes from the confirmed USD-M position
+    snapshot (P4 live pilot account); new shorts come from the futures
+    universe and sell-side watchlist entries.
     """
     watchlist = (
         (

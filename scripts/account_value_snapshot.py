@@ -44,10 +44,10 @@ async def confirmation_account(value: str) -> str:
 
 def parser():
     result = argparse.ArgumentParser(description=__doc__)
-    result.add_argument("--account", choices=("kis", "upbit", "toss"))
+    result.add_argument("--account", choices=("kis", "upbit", "toss", "binance-usdm"))
     result.add_argument(
         "--scoring-market",
-        choices=("kr", "us", "crypto"),
+        choices=("kr", "us", "crypto", "binance"),
         help="Capture one market for candidate scoring.",
     )
     result.add_argument(
@@ -78,6 +78,13 @@ def session_factory():
 
 
 async def run(args):
+    if (
+        getattr(args, "account", None) == "binance-usdm"
+        and getattr(args, "scoring_market", None) != "binance"
+    ):
+        raise AccountInputError(
+            "--account binance-usdm requires --scoring-market binance"
+        )
     async with session_factory() as session:
         if getattr(args, "scoring_market", None):
             if not args.account or any(
