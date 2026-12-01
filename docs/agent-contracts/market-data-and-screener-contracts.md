@@ -2703,6 +2703,66 @@ Adding a table to the board's PostgreSQL reads requires an explicit table-list
 change in a new additive migration; do not broaden the role to schema-wide or
 future-table grants. Redis access for the board is governed separately by the
 Factortrail direct-read decision.
+### Toss investor flow and sector snapshots (hk 7826)
+
+`research.toss_investor_ranking_snapshots` and `research.toss_investor_ranking_rows`
+store the latest-business-day investor rankings from Toss OpenAPI as immutable
+snapshots. A snapshot is one `(investor, side, ranked_at)` view for market KR;
+`ranked_at` is the provider's `rankedAt`, and a null provider time or failed
+request creates no snapshot. Rows keep rank, the provider symbol, exact KRW
+`amount_krw`, and currency. The endpoint reports positive net traded value,
+not quantity, so the schema has no quantity field. `first_received_at` is our
+receipt time, `source` is `toss_openapi`, and `provisional` marks intraday
+foreign/institution data; the writer records a new snapshot only when that
+investor/side's provider time changes. It does not fill an unavailable result
+with zero rows or zero amounts.
+
+`research.toss_sector_tree_versions`, `research.toss_sectors`, and
+`research.toss_sector_members` preserve daily versions of the Toss sector tree
+and its symbol memberships. The version's SHA-256 identifies normalized tree
+content and is globally unique, so a tree seen before is not stored again.
+Sector IDs and
+symbols remain provider strings (current member collection is KR). A sector may
+have multiple member symbols, and a symbol may occur under multiple sectors.
+
+`research.toss_sector_ranking_snapshots` and `research.toss_sector_ranking_rows`
+store Toss rankings by market (`KR` or `US`), type (`TOP_GAINERS` or
+`MARKET_TRADING_AMOUNT`), and duration (`1d`, `1w`, `1mo`, `3mo`, `6mo`, or
+`1y`). Current collection is the KR `1d` pair of types. The endpoint does not
+return a provider timestamp, so `provider_time` is null with
+`provider_time_reason='not_provided'`; `first_received_at` is the local receipt
+time. The writer compares a normalized content hash with the latest snapshot
+for the same market/type/duration and appends only on change; the hash is not
+unique across history, so a previously seen state can be recorded again after
+the ranking changes away and returns. Ranking amounts, market caps, and change
+rates are exact numeric values; nullable provider amounts remain null, and
+currency is retained from each row. The endpoint shapes and provider timing
+rules follow the [Toss OpenAPI specification](https://openapi.tossinvest.com/openapi-docs/latest/openapi.json).
+
+All seven tables reject UPDATE, DELETE, and TRUNCATE with ALWAYS triggers.
+`at_marketdata_writer` receives INSERT on all seven tables, plus column SELECT
+on `id` only for `toss_investor_ranking_snapshots`,
+`toss_sector_tree_versions`, and `toss_sector_ranking_snapshots` so INSERT
+`RETURNING id` works. On `toss_sector_ranking_snapshots` it also receives
+column SELECT on `market`, `ranking_type`, `duration`, `content_sha256`, and
+`first_received_at` to recover the latest series state after restart. It gets
+It gets no other SELECT columns.
+`at_factortrail_reader` and `at_app` receive SELECT
+only, with the Factortrail grant conditional on both `at_factortrail_reader`
+and `factortrail_board_login` existing. The writer also receives `USAGE` on
+the three identity sequences so inserts can allocate IDs. Sector tree hashes
+remain globally unique. Sector ranking content hashes are not globally unique:
+the writer serializes each
+`(market, ranking_type, duration)` series within a transaction (advisory lock
+or equivalent), compares against that
+series' latest snapshot, and appends only when content changes. Thus A→B→A
+records the return to A. Downgrade
+locks the tables and refuses if any contains rows. These tables are storage only: the
+design-session decision `decision/2026-12-01/live-board-flows-sectors-transport`
+assigns scheduled collection to Fillwire, sets investor polling to 60 seconds
+in the 08:00–20:00 KST sessions and sector-tree polling to daily, and leaves
+factor scores unchanged until a same-symbol/same-time comparison justifies a
+new factor.
 
 ### 후보 이벤트 방향 입력 `event_direction` (hk 7859)
 
