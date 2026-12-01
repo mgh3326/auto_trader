@@ -3091,3 +3091,11 @@ same predicate in its SQL. Rows without a parsable provider time never qualify
 AI summary. It is reference evidence for scoring, never a verified fact and
 never an order basis: the MCP response carries `provisional=true`, and no
 policy, gate, approval or order path reads these tables.
+
+### KR 사례 회고 스크립트 (hk 7995)
+
+`scripts/kr_case_retro.py`는 종목·거래일별 KR 사례 회고 표(각 입력이 우리에게 알려진 시각, 후보 점수 회차 행, 분봉 수집 범위,
+일봉, 레벨 플랜 존재 여부, hk 7589 세션 재생 요약)를 저장된 데이터에서 다시 만드는 읽기 전용 도구다. 모든 질의는
+`REPEATABLE READ READ ONLY` 트랜잭션 하나의 SELECT뿐이며(`tests/scripts/test_kr_case_retro.py`가 질의 집합·트랜잭션 순서·
+주문/브로커 import 부재를 고정), 쓰기·스케줄러·MCP 연결이 없다. 저장된 데이터가 답하지 못하는 값은 0이 아니라 `unknown`과 그 출처로
+표시한다. 첫 보고서: `docs/research/kr-case-retro-2026-12-01.md`.
