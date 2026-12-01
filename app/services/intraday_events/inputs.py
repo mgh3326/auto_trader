@@ -283,6 +283,16 @@ def disclosure_events(rows, scope: str, detected: datetime) -> list[Event]:
             ),
             default=None,
         )
+        # A generic upsert advances updated_at even for identical input.
+        # It can make the version uncertain, but cannot prove a late revision.
+        version_unproven = any(
+            row.get("revised_at") is None
+            and row.get("updated_at") is not None
+            and (row.get("created_at") is None or row["updated_at"] > row["created_at"])
+            for row in group
+        )
+        revision_clocks = [row["revised_at"] for row in group if row.get("revised_at")]
+        verified_at = max(revision_clocks, default=received)
         raw = official["raw_payload_json"] or {}
         amount = _contract_amount(raw) if category == "order_win" else None
         revenue = official["revenue"] if category == "order_win" else None
@@ -330,14 +340,8 @@ def disclosure_events(rows, scope: str, detected: datetime) -> list[Event]:
                     "annual_revenue_collected_at": official.get("revenue_collected_at")
                     if revenue
                     else None,
-                    "verified_at": (
-                        None
-                        if received is None
-                        else max(
-                            (row.get("revised_at") or row.get("updated_at") or received)
-                            for row in group
-                        )
-                    ),
+                    "verified_at": verified_at,
+                    "disclosure_version_unproven": version_unproven,
                     "publication_source": timing["published_at_source"],
                 },
             )

@@ -384,6 +384,8 @@ def attach_evidence(
     received = evidence.first_received_at
     verified_at = evidence.payload.get("verified_at")
     clocks = [received, verified_at]
+    if evidence.payload.get("disclosure_version_unproven"):
+        clocks.append(None)
     if evidence.payload.get("annual_revenue_krw") is not None:
         # The fundamentals writer stamps collected_at before fetching and
         # upserts in place. Only a proven exact-version clock can certify this.

@@ -702,3 +702,42 @@ def test_known_late_evidence_clock_takes_precedence_over_unknown_revenue_version
         )
         assert revision is not None
         assert revision.payload["availability"] == "after_detection"
+
+
+def test_disclosure_reingest_bookkeeping_cannot_prove_late_content():
+    (price,), _ = price_events(
+        [bar("005930", at(9, 0), 103)],
+        {"005930": Decimal(100)},
+        at(9, 15),
+        POLICY,
+    )
+    row = {
+        "source": "dart",
+        "id": 1,
+        "source_event_id": "fixture",
+        "symbol": price.symbol,
+        "title": "단일판매 공급계약",
+        "category": "disclosure",
+        "event_date": DAY,
+        "published_at": None,
+        "published_precision": "date",
+        "backfilled": False,
+        "first_received_at": at(9, 5),
+        "created_at": at(9, 5),
+        "updated_at": at(9, 30),
+        "raw_payload_json": {"contract_amount_krw": "125"},
+        "revenue": Decimal(1000),
+        "revenue_id": 7,
+    }
+
+    def availability(disclosure):
+        (filing,) = disclosure_events([disclosure], "fixture", at(10, 0))
+        revision = attach_evidence(
+            price, filing, at(15, 30) - timedelta(days=1), POLICY
+        )
+        assert revision is not None
+        return revision.payload["availability"]
+
+    assert availability(row) == "unknown"
+    assert availability(row | {"revenue": None}) == "unknown"
+    assert availability(row | {"revised_at": at(9, 30)}) == "after_detection"
