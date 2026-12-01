@@ -784,7 +784,11 @@ async def _prefetch_kr_candle_frames(kr_symbols: list[str]) -> None:
                     frames[sym] = _kr_read_service.rows_to_frame(rows)
                 else:
                     frames[sym] = None
-            _kr_read_service.install_kr_batch_cache(frames)
+            # The map is read only by the get_holdings price lookup, so it is
+            # built under the strict latest-closed rule (hk 7647 review).
+            _kr_read_service.install_kr_batch_cache(
+                frames, require_latest_closed=True
+            )
     except Exception:
         logger.debug(
             "KR candle batch prefetch failed; per-symbol fallback", exc_info=True

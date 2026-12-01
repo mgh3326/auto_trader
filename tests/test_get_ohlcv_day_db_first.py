@@ -1115,3 +1115,26 @@ def test_upsert_sql_excludes_adj_close_from_update_when_guarded():
     assert "held.adj_close" in guarded  # the revision keeps the stored value
     assert "adj_close = revision.new_adj_close" in default
     assert "CAST(:adj_close AS numeric)" in default
+
+
+@pytest.mark.asyncio
+async def test_strict_caller_ignores_a_settled_batch_cache_entry():
+    """hk 7647 review: the request-scoped map records the gate it was built
+    with, so a strict price caller never receives a settled frame from a
+    relaxed prefetch (the flag must not rely on two gates agreeing)."""
+    from app.services.daily_candles import read_service as _rs
+
+    frame = pd.DataFrame({"close": [70_000.0]})
+    _rs.install_kr_batch_cache({"005930": frame}, require_latest_closed=False)
+    try:
+        with patch(
+            "app.services.daily_candles.repository.DailyCandlesRepository.fetch_recent",
+            new=AsyncMock(return_value=[]),
+        ):
+            strict = await cache_first_kr("005930", count=2, require_latest_closed=True)
+        settled = await cache_first_kr("005930", count=2)
+    finally:
+        _rs.clear_kr_batch_cache()
+
+    assert strict is None  # fell through instead of taking the settled frame
+    assert settled is frame

@@ -485,3 +485,75 @@ async def test_shared_snapshot_protection_reads(
     assert len(before) == (symbol_count + extra) * 2
     assert len(after) == (1 + extra) * 2  # head + drift
     assert output == legacy_output
+
+
+@pytest.mark.asyncio
+async def test_kr_batch_prefetch_uses_the_strict_price_gate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """hk 7647 review: the request map feeds only the get_holdings price
+    lookup, so it is built — and installed — under require_latest_closed."""
+    from app.core import db as _db
+    from app.mcp_server.tooling import portfolio_holdings
+    from app.services.daily_candles import read_service as _rs
+    from app.services.daily_candles.repository import DailyCandleRow
+
+    rows = [
+        DailyCandleRow(
+            time_utc=datetime(2026, 11, day, 6, 31, tzinfo=UTC),
+            symbol="005930",
+            partition="KRX",
+            open=70_000.0,
+            high=71_000.0,
+            low=69_000.0,
+            close=70_500.0,
+            adj_close=None,
+            volume=1_000.0,
+            value=70_500_000.0,
+            source="kis",
+        )
+        for day in (27, 30)
+    ]
+    captured: dict[str, Any] = {}
+
+    def _fresh(
+        rows_: object,
+        cal: str,
+        now: object = None,
+        *,
+        require_latest_closed: bool = False,
+    ) -> bool:
+        captured["require_latest_closed"] = require_latest_closed
+        return False  # a D-1 store is strict-stale after the close
+
+    monkeypatch.setattr(_rs, "cache_is_fresh_equity", _fresh)
+    monkeypatch.setattr(_rs, "kr_daily_bar_may_be_forming", lambda now=None: False)
+    monkeypatch.setattr(
+        _rs,
+        "install_kr_batch_cache",
+        lambda frames, *, require_latest_closed: captured.update(
+            frames=frames, installed_strict=require_latest_closed
+        ),
+    )
+
+    class _Session:
+        async def __aenter__(self) -> object:
+            return self
+
+        async def __aexit__(self, *args: object) -> None:
+            return None
+
+        async def execute(self, *args: object, **kwargs: object) -> None:
+            raise AssertionError("the prefetch must not issue its own statements")
+
+    monkeypatch.setattr(_db, "AsyncSessionLocal", lambda: _Session())
+    monkeypatch.setattr(
+        "app.services.daily_candles.repository.DailyCandlesRepository.fetch_recent_batch",
+        AsyncMock(return_value={"005930": rows}),
+    )
+
+    await portfolio_holdings._prefetch_kr_candle_frames(["005930"])
+
+    assert captured["require_latest_closed"] is True
+    assert captured["installed_strict"] is True
+    assert captured["frames"] == {"005930": None}

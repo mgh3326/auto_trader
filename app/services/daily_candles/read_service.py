@@ -47,14 +47,21 @@ logger = logging.getLogger(__name__)
 # (count == 2, end is None) serves from it without opening a session, so N
 # symbols cost 1 batched SELECT instead of N. Fail-open: miss means "not
 # prefetched", never a DB statement.
-_KR_BATCH_CACHE: ContextVar[dict[str, object] | None] = ContextVar(
+_KR_BATCH_CACHE: ContextVar[tuple[dict[str, object | None], bool] | None] = ContextVar(
     "kr_batch_cache", default=None
 )
 
 
-def install_kr_batch_cache(frames: dict[str, object | None]) -> None:
-    """Install a request-scoped KR frame map for count == 2 lookups."""
-    _KR_BATCH_CACHE.set(dict(frames))
+def install_kr_batch_cache(
+    frames: dict[str, object | None], *, require_latest_closed: bool
+) -> None:
+    """Install a request-scoped KR frame map for count == 2 lookups.
+
+    ``require_latest_closed`` records the gate the frames were built with: a
+    strict frame may serve a relaxed caller, never the other way round (hk
+    7647 review — the flag must not depend on two independent gates agreeing).
+    """
+    _KR_BATCH_CACHE.set((dict(frames), require_latest_closed))
 
 
 def clear_kr_batch_cache() -> None:
@@ -241,8 +248,8 @@ def cache_is_fresh_equity(
 ) -> bool:
     """Cache is fresh if the newest row covers the expected session.
 
-    Candle-frame consumers (``get_ohlcv``, indicator and batch reads) accept
-    the latest *settled* session: hk 7647 writers never store a same-day KR
+    Candle-frame consumers (``get_ohlcv`` and indicator reads) accept the
+    latest *settled* session: hk 7647 writers never store a same-day KR
     bar, so for ``XKRX`` a store holding the previous session's close is as
     fresh as it can be from the 15:30 KST close until the next day's sync
     (``latest_settled_session``). Otherwise the store would miss on every
@@ -250,7 +257,8 @@ def cache_is_fresh_equity(
 
     ``require_latest_closed=True`` keeps the strict latest-closed-session rule
     for callers that use the close as a *price* (``get_holdings`` values KR
-    positions at ``cached["close"].iloc[-1]`` with no as-of marker): those
+    positions at ``cached["close"].iloc[-1]`` with no as-of marker; its batch
+    prefetch installs the request cache under this same flag): those
     must mismatch and fall through to a live quote rather than silently value
     the position at yesterday's close for the rest of the session.
 
@@ -349,10 +357,11 @@ async def cache_first_kr(
     try:
         if end is None and count == 2 and now is None:
             batched = _KR_BATCH_CACHE.get()
-            if batched is not None and symbol in batched:
-                cached_frame = batched[symbol]
-                # None means the batch already proved miss/stale: no DB stmt.
-                return cached_frame  # type: ignore[return-value]
+            if batched is not None:
+                frames, cached_strict = batched
+                if symbol in frames and (cached_strict or not require_latest_closed):
+                    # None means the batch already proved miss/stale: no DB stmt.
+                    return frames[symbol]  # type: ignore[return-value]
         if kr_daily_bar_may_be_forming(now):
             # ROB-639: intraday KRX — serve live so today's forming bar is
             # included (parity with the pre-DB-first live path).
