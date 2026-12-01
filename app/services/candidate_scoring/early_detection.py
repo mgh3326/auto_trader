@@ -81,7 +81,7 @@ async def detection_rows(
     if bounds is None or not bounds[0] <= cutoff < bounds[1]:
         return []
     opened, closed = bounds
-    universe, coverage = await load_candidates(db, market, cutoff)
+    universe, coverage, factor_sources = await load_candidates(db, market, cutoff)
     enriched, intraday = await with_intraday_features(
         db,
         market,
@@ -93,7 +93,7 @@ async def detection_rows(
     )
     if not intraday:
         return []
-    payload = build_payload(enriched, cutoff, market, policy, coverage)
+    payload = build_payload(enriched, cutoff, market, policy, coverage, factor_sources)
     priced, price_reason = await load_prices(db, market, intraday.keys(), cutoff)
     prior = (
         previous_trading_session(market, day)

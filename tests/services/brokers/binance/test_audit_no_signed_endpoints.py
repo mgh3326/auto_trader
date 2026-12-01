@@ -46,6 +46,12 @@ ALLOWED_LEGACY_FILES: frozenset[str] = frozenset(
         # hk 7545 — market label for assigning UTC daily candle settlement
         # to its session date. The scorer uses its existing input readers.
         "app/services/candidate_scoring/early_detection.py",
+        # hk 7859 — "binance" appears only as a closed source label in a
+        # docstring sentence listing the venues an event-direction read answers
+        # for; the module has no HTTP/WS client or signed endpoint. Landed on
+        # main with hk 7859 and is recorded here so the merge with this branch
+        # keeps main's guard green; hk 7859 owns the wording.
+        "app/services/candidate_scoring/event_direction.py",
         # hk 6729 — execution-stage metrics use "binance" only as a closed venue
         # label value; the module has no HTTP/WS client or signed endpoint.
         "app/monitoring/execution_metrics.py",

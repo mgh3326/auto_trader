@@ -313,7 +313,7 @@ async def test_detection_uses_scored_rows_and_preserves_unknown_price(monkeypatc
     monkeypatch.setattr(
         early_detection,
         "load_candidates",
-        AsyncMock(return_value=({"buy": candidates, "sell": []}, {})),
+        AsyncMock(return_value=({"buy": candidates, "sell": []}, {}, {})),
     )
     previous = OPEN - timedelta(days=3) + timedelta(hours=11)
     monkeypatch.setattr(

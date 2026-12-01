@@ -438,6 +438,12 @@ components:
           - type: string
           - type: 'null'
           title: Reason
+        validation_state:
+          anyOf:
+          - enum: [provisional, validated]
+          - type: 'null'
+          description: 'hk 7856. Provisional factors are scored at half weight until they are validated over 20 stored sessions (hk 7858). Null for a run stored before the field existed.'
+          title: Validation State
       additionalProperties: false
       type: object
       required:
