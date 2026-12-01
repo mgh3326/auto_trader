@@ -229,6 +229,69 @@ def test_rating_normalizer_keeps_old_and_new_price_target():
 
 
 @pytest.mark.unit
+def test_analyst_insight_normalizer_stores_action_and_rating_as_text_values():
+    from app.services.benzinga_calendars.normalizers import normalize_row
+
+    row = ROWS_BY_CATEGORY["analyst_insight"][0]
+    item = normalize_row(
+        "analyst_insight", row, first_received_at=OBSERVED, fetched_at=OBSERVED
+    )
+    assert item is not None
+    by_name = {v["metric_name"]: v for v in item.values}
+    assert by_name["action"]["value_details"] == {"value": "Upgrades"}
+    assert by_name["action"]["actual"] is None
+    assert by_name["rating"]["value_details"] == {"value": "Top Pick"}
+    assert by_name["rating"]["actual"] is None
+    assert by_name["price_target"]["actual"] == Decimal("110.00")
+    assert by_name["price_target"]["unit"] == "USD/share"
+    assert "rating_prior" not in by_name
+    assert "price_target_prior" not in by_name
+
+
+@pytest.mark.unit
+def test_analyst_insight_normalizer_stores_prior_fields_when_present():
+    from app.services.benzinga_calendars.normalizers import normalize_row
+
+    row = {
+        **ROWS_BY_CATEGORY["analyst_insight"][0],
+        "rating_prior": "Buy",
+        "pt_prior": "95.00",
+    }
+    item = normalize_row(
+        "analyst_insight", row, first_received_at=OBSERVED, fetched_at=OBSERVED
+    )
+    assert item is not None
+    by_name = {v["metric_name"]: v for v in item.values}
+    assert by_name["rating_prior"]["value_details"] == {"value": "Buy"}
+    assert by_name["rating_prior"]["actual"] is None
+    assert by_name["price_target_prior"]["actual"] == Decimal("95.00")
+    assert by_name["price_target_prior"]["unit"] == "USD/share"
+    assert by_name["price_target"]["actual"] == Decimal("110.00")
+
+
+@pytest.mark.unit
+def test_insider_trade_normalizer_stores_code_and_acquired_per_transaction():
+    from app.services.benzinga_calendars.normalizers import normalize_row
+
+    row = ROWS_BY_CATEGORY["insider_trade"][0]
+    item = normalize_row(
+        "insider_trade", row, first_received_at=OBSERVED, fetched_at=OBSERVED
+    )
+    assert item is not None
+    by_name = {v["metric_name"]: v for v in item.values}
+    assert by_name["transaction_1_code"]["value_details"] == {"value": "a"}
+    assert by_name["transaction_1_code"]["actual"] is None
+    assert by_name["transaction_1_acquired_or_disposed"]["value_details"] == {
+        "value": "A"
+    }
+    assert by_name["transaction_1_shares"]["actual"] == Decimal("233")
+    assert (
+        by_name["transaction_1_code"]["period"]
+        == by_name["transaction_1_shares"]["period"]
+    )
+
+
+@pytest.mark.unit
 def test_wiim_keeps_rfc2822_times_as_given_and_as_utc():
     from app.services.benzinga_calendars.normalizers import normalize_row
 
