@@ -95,3 +95,19 @@ Factortrail의 기존 `retro_timeline` MCP 도구가 AT의 `GET /trading/api/ret
 | C. 공시·뉴스·관계 linker | A, 기존 공식 이벤트와 뉴스 저장소. 단독 fixture는 B와 병행, 가격부터의 통합 재생은 B 필요 | 공시·기사 개정 및 시계 불명·철회 검증. 뉴스 관련성 hk 6302에서 제공 가능한 근거를 읽고 미가용이면 검증 대기로 남긴다. 근거 · `app/models/market_events.py:134`, `app/services/symbol_news_store.py:354`. |
 | D. AT·Factortrail 읽기 | A+B+C | 계약 fixture의 §4 기대 응답 검증과 기존 상태 회귀 확인. 머지와 해당 수집 입력 준비 뒤 다음 적격 관측의 수동 기록·지연 측정. 근거 · `app/services/retro_v1/retro_timeline.py:559`. |
 | E. US·crypto 확장 | D와 KR 관측 지연·커버리지 확인 | US 거래일·주간 venue 및 crypto의 24시간 기준·거래소별 가격을 따로 정의한다. 두 시장은 독립 테스트한다. 근거 · `app/services/research_candles/session_minutes_collector.py:317`, `app/services/retro_v1/daily_bars.py:117`. |
+
+## 7. hk 7711 DDL 초안과 잠정 정책
+
+추가 전용 실행·이벤트·결과·개정 테이블의 DDL 초안은
+`docs/design/migration-drafts/hk7711-intraday-events.sql`에 있다.
+`config/intraday_events_v1.toml`에는 후속 구현의 잠정 정책을 보관한다.
+
+첫 교차는 3%, 최초 경보 승격은 5%다. 같은 방향에서 3% 미만으로 복귀하면
+재무장한다. NXT에서는 세션 시가로 판정하고 직전 KRX 종가는 비교값으로
+보존한다. 봉 종료 후 180초를 넘겨 수신한 봉은 교차 감지에서 제외한다.
+커버리지가 확인된 호가는 수신 시각 기준 5초 초과부터 오래된 값으로 본다.
+직전 KRX 거래일 15:30 KST부터 감지 60분 후까지의 근거를 연결하며, 이후에는
+동일 종목을 직접 지목한 근거만 연결한다.
+
+저장소 API, 수동 실행과 범위 계획, 입력 어댑터, 감지기, 근거 연결 및 테스트는
+hk 7749가 담당한다. DDL 적용은 설계 세션의 마이그레이션 큐를 따른다.
