@@ -67,6 +67,12 @@ def clear_kr_batch_cache() -> None:
 # truth for the frame shape.
 OHLCV_COLUMNS = ["date", "open", "high", "low", "close", "volume", "value"]
 
+# Exchanges whose daily store only ever holds *settled* bars (hk 7647): every
+# KR writer drops a bar dated on the run's KST day, so the store's newest KR
+# row is the previous session until the next day's sync. US bars settle at the
+# same-day close and are written on their own session day.
+SETTLED_ONLY_EXCHANGES = frozenset({"XKRX"})
+
 
 @lru_cache(maxsize=4)
 def get_calendar(exchange: str):
@@ -132,6 +138,29 @@ def kr_daily_bar_may_be_forming(now: datetime.datetime | None = None) -> bool:
         # check downstream is the authority and also fails closed to live.
         return False
     return current.time() < KRX_DAILY_CACHE_CUTOFF
+
+
+def latest_settled_session(
+    exchange: str, now: datetime.datetime | None = None
+) -> datetime.date | None:
+    """Most-recent session whose daily bar may exist in the store as settled.
+
+    For ``SETTLED_ONLY_EXCHANGES`` (XKRX) the latest *closed* session is
+    stepped back one session when it is the run's own KST day: hk 7647 writers
+    never store a same-day KR bar, so a store holding the previous session's
+    close is as fresh as it can be until the next day's sync writes today's
+    settled bar (hk 6245/7647). Other exchanges are unchanged.
+    """
+    latest = latest_exchange_session(exchange, now=now)
+    if latest is None or exchange not in SETTLED_ONLY_EXCHANGES:
+        return latest
+    if latest < _coerce_kst(now).date():
+        return latest
+    try:
+        cal = get_calendar(exchange)
+        return pd.Timestamp(cal.previous_session(pd.Timestamp(latest))).date()
+    except Exception:
+        return None
 
 
 def last_final_session_kr(now: datetime.datetime | None = None) -> datetime.date | None:
@@ -208,15 +237,19 @@ def cache_is_fresh_equity(
     exchange: str,
     now: datetime.datetime | None = None,
 ) -> bool:
-    """Cache is fresh if the newest row covers the latest closed exchange session.
+    """Cache is fresh if the newest row covers the latest *settled* session.
 
-    For KR this encodes the 15:30 KST (06:30 UTC) session close of ``XKRX`` —
-    a row timestamped after the latest session's close satisfies the rule.
-    ``now`` is injectable for tests; defaults to the real clock.
+    For KR (``XKRX``) that is the previous session until the next day's sync
+    writes today's settled bar: hk 7647 writers never store a same-day KR bar,
+    so a store holding yesterday's close would otherwise miss on every call
+    from the 15:30 KST close until the next sync and issue a live KIS fetch
+    that can never be cached. US (``XNYS``) bars settle on their own session
+    day, so its rule is unchanged. ``now`` is injectable for tests; defaults to
+    the real clock.
     """
     if not rows:
         return False
-    latest_session = latest_exchange_session(exchange, now=now)
+    latest_session = latest_settled_session(exchange, now=now)
     if latest_session is None:
         return False
     latest_row = max(r.time_utc for r in rows)
@@ -534,6 +567,7 @@ async def write_back_us(
 
 __all__ = [
     "OHLCV_COLUMNS",
+    "SETTLED_ONLY_EXCHANGES",
     "cache_first_kr",
     "cache_first_us",
     "cache_is_fresh_crypto",
@@ -546,6 +580,7 @@ __all__ = [
     "last_final_session_kr",
     "last_final_session_us",
     "latest_exchange_session",
+    "latest_settled_session",
     "rows_to_frame",
     "write_back_kr",
     "write_back_us",

@@ -559,17 +559,59 @@ def test_cache_is_fresh_equity_true_when_row_matches_latest_session():
         assert cache_is_fresh_equity(rows, "XKRX") is True
 
 
-def test_cache_is_fresh_equity_false_when_row_is_older_than_latest_session():
-    """Row from yesterday but latest session is today → stale."""
+def test_cache_is_fresh_equity_false_when_row_is_older_than_settled_session():
+    """Row from two sessions back, latest closed session is today → stale.
+
+    hk 7647: a row from the *previous* session is fresh after the close (see
+    the next test); only an older row misses.
+    """
     today = dt.datetime.now(UTC).replace(hour=12, minute=0, second=0, microsecond=0)
-    yesterday = today - timedelta(days=1)
-    rows = [_make_row("005930", "KRX", yesterday, 70000.0)]
+    _latest, prev = _krx_latest_and_prev_session()
+    older = pd.Timestamp(
+        xcals.get_calendar("XKRX").previous_session(pd.Timestamp(prev))
+    ).date()
+    rows = [
+        _make_row(
+            "005930", "KRX", dt.datetime.combine(older, dt.time(6, 31), tzinfo=UTC), 1.0
+        )
+    ]
 
     with patch(
         "app.services.daily_candles.read_service.latest_exchange_session",
         return_value=today.date(),
     ):
         assert cache_is_fresh_equity(rows, "XKRX") is False
+
+
+def test_cache_is_fresh_equity_previous_settled_session_is_fresh_after_close():
+    """After the 15:30 KST close the newest storable KR bar is the previous
+    session (hk 7647: no writer stores a same-day bar), so a row from that
+    session is fresh instead of triggering an uncacheable live fetch."""
+    latest, prev = _krx_latest_and_prev_session()
+    after_close = _kst_at(latest, 16, 0)
+    newest = dt.datetime.combine(prev, dt.time(6, 31), tzinfo=UTC)
+    rows = [_make_row("005930", "KRX", newest, 70000.0)]
+
+    with patch(
+        "app.services.daily_candles.read_service.latest_exchange_session",
+        return_value=latest,
+    ):
+        assert cache_is_fresh_equity(rows, "XKRX", now=after_close) is True
+
+
+def test_cache_is_fresh_equity_us_keeps_the_same_day_close_rule():
+    """US bars settle on their own session day, so its rule is unchanged."""
+    latest, _prev = _xnys_latest_and_prev_session()
+    same_day_close = dt.datetime.combine(latest, dt.time(21, 0), tzinfo=UTC)
+    fresh = [_make_row("AAPL", "NASD", same_day_close, 200.0)]
+    stale = [_make_row("AAPL", "NASD", same_day_close - timedelta(days=1), 200.0)]
+
+    with patch(
+        "app.services.daily_candles.read_service.latest_exchange_session",
+        return_value=latest,
+    ):
+        assert cache_is_fresh_equity(fresh, "XNYS", now=same_day_close) is True
+        assert cache_is_fresh_equity(stale, "XNYS", now=same_day_close) is False
 
 
 def test_cache_is_fresh_equity_false_for_empty_rows():
@@ -689,12 +731,36 @@ async def test_cache_first_kr_after_cutoff_serves_db_covering_today():
 
 
 @pytest.mark.asyncio
-async def test_cache_first_kr_after_cutoff_stale_db_returns_none():
-    """After 15:35 KST on a session day, a DB whose newest row only covers the
-    PREVIOUS session is stale → None (live path must refresh today's close)."""
+async def test_cache_first_kr_after_cutoff_serves_previous_settled_session():
+    """After 15:35 KST, a DB whose newest row is the previous session's settled
+    close is served (hk 7647) — no live fetch that could never be cached."""
     latest, prev = _krx_latest_and_prev_session()
     after_cutoff = _kst_at(latest, 16, 0)
     newest = dt.datetime.combine(prev, dt.time(6, 31), tzinfo=UTC)
+    rows = [
+        _make_row("005930", "KRX", newest - timedelta(days=i), 70000.0 + i)
+        for i in range(5)
+    ]
+
+    with patch(
+        "app.services.daily_candles.repository.DailyCandlesRepository.fetch_recent",
+        new=AsyncMock(return_value=list(reversed(rows))),
+    ):
+        result = await cache_first_kr("005930", count=5, now=after_cutoff)
+
+    assert result is not None
+    assert result["date"].max() == newest.date()
+
+
+@pytest.mark.asyncio
+async def test_cache_first_kr_after_cutoff_two_sessions_behind_returns_none():
+    """After 15:35 KST, a DB two settled sessions behind is stale → None."""
+    latest, prev = _krx_latest_and_prev_session()
+    after_cutoff = _kst_at(latest, 16, 0)
+    older = pd.Timestamp(
+        xcals.get_calendar("XKRX").previous_session(pd.Timestamp(prev))
+    ).date()
+    newest = dt.datetime.combine(older, dt.time(6, 31), tzinfo=UTC)
     rows = [
         _make_row("005930", "KRX", newest - timedelta(days=i), 70000.0 + i)
         for i in range(5)

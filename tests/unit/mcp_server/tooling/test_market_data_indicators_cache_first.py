@@ -294,3 +294,45 @@ class TestCacheFirstKrSettlement:
             yesterday - timedelta(days=1),
             yesterday,
         ]
+
+    @pytest.mark.asyncio
+    async def test_after_close_cached_previous_session_skips_the_live_fetch(self):
+        """hk 7647: after the KRX close the newest storable bar is the previous
+        session, so a DB covering it is served and KIS is never called — the
+        write rule must not turn every read into an uncacheable live fetch."""
+        import exchange_calendars as xcals
+
+        from app.core.timezone import KST
+        from app.mcp_server.tooling.market_data_indicators import _cache_first_kr
+
+        cal = xcals.get_calendar("XKRX")
+        today = datetime.now(KST).date()
+        latest = pd.Timestamp(
+            cal.date_to_session(pd.Timestamp(today), direction="previous")
+        ).date()
+        prev = pd.Timestamp(cal.previous_session(pd.Timestamp(latest))).date()
+        after_close = datetime.combine(latest, datetime.min.time(), tzinfo=KST).replace(
+            hour=16, minute=5
+        )
+        newest = datetime.combine(prev, datetime.min.time(), tzinfo=UTC).replace(
+            hour=6, minute=31
+        )
+        cached_rows = [
+            _make_row("005930", "KRX", newest - timedelta(days=i), 70000.0 + i)
+            for i in range(5)
+        ]
+
+        with (
+            patch(
+                "app.services.daily_candles.repository.DailyCandlesRepository.fetch_recent",
+                new=AsyncMock(return_value=list(reversed(cached_rows))),
+            ),
+            patch(
+                "app.services.daily_candles.kis_daily_fetcher.fetch_kr_daily_unclamped",
+                new=AsyncMock(),
+            ) as mock_kis,
+        ):
+            df = await _cache_first_kr(symbol="005930", count=5, now=after_close)
+
+        mock_kis.assert_not_awaited()
+        assert len(df) == 5
