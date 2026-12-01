@@ -536,6 +536,7 @@ jobs:
       contents: read
     env:
       PYTHON_VERSION: "3.13"
+      AUTO_TRADER_TEST_DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/test_db
 
     services:
       postgres:
