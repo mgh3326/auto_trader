@@ -17,6 +17,21 @@ def _json(value: dict) -> dict:
     return json.loads(json.dumps(value, default=str))
 
 
+def _json_equal(left: object, right: object) -> bool:
+    # Python considers True equal to 1, unlike JSON.
+    if isinstance(left, bool) or isinstance(right, bool):
+        return left is right
+    if isinstance(left, dict) and isinstance(right, dict):
+        return left.keys() == right.keys() and all(
+            _json_equal(left[key], right[key]) for key in left
+        )
+    if isinstance(left, list) and isinstance(right, list):
+        return len(left) == len(right) and all(
+            _json_equal(a, b) for a, b in zip(left, right, strict=True)
+        )
+    return left == right
+
+
 async def lock_scope(db: AsyncSession, scope: str, day: date) -> None:
     key = f"intraday-events:{scope}:{day}"
     await db.execute(
@@ -113,8 +128,10 @@ async def append_event(db: AsyncSession, scope: str, event: Event) -> Event:
         .one()
     )
     stored = dict(original)
-    if any(
-        value != values[key] for key, value in stored.items() if key != "detected_at"
+    if not _json_equal(stored["payload"], values["payload"]) or any(
+        value != values[key]
+        for key, value in stored.items()
+        if key not in {"detected_at", "payload"}
     ):
         raise ValueError("Event ID has conflicting immutable evidence")
     stored.pop("scope")

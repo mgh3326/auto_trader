@@ -318,3 +318,22 @@ async def test_revision_conflict_key_uses_stable_source_version():
     writes = session.execute.await_args_list[2::3]
     assert [write.args[1]["version"] for write in writes] == ["article-version-1"] * 2
     assert writes[0].args[1]["payload"] != writes[1].args[1]["payload"]
+
+
+@pytest.mark.asyncio
+async def test_nested_json_boolean_and_number_are_conflicting_evidence():
+    from dataclasses import asdict
+    from unittest.mock import AsyncMock, Mock
+
+    original = replace(fixture_event(), payload={"rules": [{"passed": True}]})
+    insert = Mock()
+    insert.scalar_one_or_none.return_value = None
+    existing = Mock()
+    existing.mappings.return_value.one.return_value = asdict(original) | {
+        "scope": _SCOPE
+    }
+    session = Mock(execute=AsyncMock(side_effect=[None, insert, existing]))
+    with pytest.raises(ValueError, match="conflicting immutable evidence"):
+        await append_event(
+            session, _SCOPE, replace(original, payload={"rules": [{"passed": 1}]})
+        )
