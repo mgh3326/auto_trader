@@ -260,6 +260,7 @@ ALLOWED_LEGACY_FILES: frozenset[str] = frozenset(
         "app/models/level_plan.py",
         # hk 7457: DB-only scoring uses Binance as a market, product,
         # or venue label. These files contain no broker transport or signing.
+        "app/services/candidate_scoring/changes.py",  # Stored market/venue keys only.
         "app/services/candidate_scoring/inputs.py",
         "app/services/candidate_scoring/non_price.py",
         "app/services/candidate_scoring/policy.py",

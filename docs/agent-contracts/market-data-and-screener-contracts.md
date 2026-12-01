@@ -2145,6 +2145,22 @@ KR 단축코드만(hk 6970): `validator.KR_SHORT_CODE`와 같은 `[0-9A-Z]{6}`�
 Binance의 일봉 범위는 USDT USD-M이다. 이 계좌 스냅샷은
 Binance 실보유를 제공하지 않으며 해당 범위는 `snapshot_unavailable`로 표시한다.
 
+**변경 감지 (hk 7911)**: `scripts.candidate_scoring_follower`는 최신 회차의
+보드 또는 운영자 워치리스트 종목에 한해 저장 입력의 수신·기록 시각을 확인한다.
+국내(KRX·NXT)와 미국(프리·정규·애프터)은 거래 시간 중 시장별 최소 5분,
+암호화폐는 최소 15분 간격으로만 다시 계산한다. 각 회차는 기존 빌더로
+현재 컷오프의 시점 기준 전체 스냅샷을 추가한다. 변경 회차의 `trigger`는
+`kind="change"`, `sources`(변경 저장소 목록), `symbols`(고유 종목 수),
+`base_run_id`를 담는다. CLI `build`는 `kind="schedule"`을 저장하며
+기존 회차의 payload에는 `trigger`가 없다. 커밋 뒤
+`scoring:runs:<market>` Redis 스트림에 `run_id`, `market`, `cutoff_at`,
+`trigger_kind`를 발행한다(약 1,000개 보존). 발행 실패는 로그에 남기며
+커밋된 스냅샷은 조회할 수 있다. 스케줄·변경 회차는 빌드와 동일한 PostgreSQL
+스냅샷에서 직전 30분 수신 기록의 종목별 해시를 내부에 저장한다. 다음 감지는
+지난 컷오프 이전에 수신됐지만 커밋이 늦어 당시 보이지 않았던 기록도 이 구간에서
+확인한다. 해시가 없는 이전 회차에는 기존 컷오프 경계를 적용한다. 이전 컷오프보다
+30분 넘게 앞선 수신 시각은 이 재확인 범위 밖이다.
+
 **보드 분리 (hk 7551, 정책 v4)**: 한 회차는 다섯 보드를 저장한다.
 - `buy`: 진입 후보. 주차 종목(`is_parking_instrument`, 459580·357870·SGOV·BIL)은
   워치리스트·모멘텀에 있어도 이 보드에 오르지 않는다.

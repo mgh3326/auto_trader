@@ -446,6 +446,19 @@ def is_parking(market: Market, symbol: str) -> bool:
     return parking_market is not None and is_parking_instrument(symbol, parking_market)
 
 
+async def read_watchlist(db: AsyncSession, market: Market, cutoff: datetime):
+    return (
+        (
+            await db.execute(
+                _WATCHLIST,
+                {"market": "us_day" if market == "us" else market, "cutoff": cutoff},
+            )
+        )
+        .mappings()
+        .all()
+    )
+
+
 async def symbols_at(
     db: AsyncSession, market: Market, cutoff: datetime
 ) -> tuple[dict[Board, set[str]], dict[str, Any]]:
@@ -457,16 +470,7 @@ async def symbols_at(
     snapshot (P4 live pilot account); new shorts come from the futures
     universe and sell-side watchlist entries.
     """
-    watchlist = (
-        (
-            await db.execute(
-                _WATCHLIST,
-                {"market": "us_day" if market == "us" else market, "cutoff": cutoff},
-            )
-        )
-        .mappings()
-        .all()
-    )
+    watchlist = await read_watchlist(db, market, cutoff)
     boards: dict[Board, set[str]] = {board: set() for board in BOARDS}
     buy = boards["buy"]
     buy.update(
