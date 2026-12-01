@@ -138,9 +138,7 @@ def rsi_5m_observations(
             continue
         if not score.is_finite() or not 0 <= score <= 100:
             continue
-        result[symbol] = Observation(
-            score, start, stored, f"kr_rsi_5m:{row['venue']}"
-        )
+        result[symbol] = Observation(score, start, stored, f"kr_rsi_5m:{row['venue']}")
     return result
 
 
