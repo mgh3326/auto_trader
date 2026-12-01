@@ -279,6 +279,9 @@ tests/services/fill_watch_context/test_migration_roundtrip.py
 tests/services/fillwire_chart/test_client.py
 tests/services/funding_advisory/test_telegram.py
 tests/services/invalid_sample_eligibility/test_migration.py
+tests/services/intraday_events/test_intraday_event_recorder.py
+tests/services/intraday_events/test_market_capture_fixtures.py
+tests/services/intraday_events/test_store.py
 tests/services/invest_momentum_events/test_us_alpaca_credentials.py
 tests/services/invest_momentum_events/test_us_new_sources.py
 tests/services/invest_screener_snapshots/test_alerts.py
