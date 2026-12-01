@@ -219,6 +219,8 @@ tests/services/buy_gate_ab_shadow/test_no_live_path_impact.py
 tests/services/buy_gate_ab_shadow/test_rob1351_lifecycle.py
 tests/services/buy_gate_ab_shadow/test_spec_freeze.py
 tests/services/buy_gate_ab_shadow/test_v2_caller_wiring.py
+tests/services/candidate_scoring/test_event_direction.py
+tests/services/candidate_scoring/test_event_direction_db.py
 tests/services/daily_candles/test_migration_round_trip.py
 tests/services/daily_candles/test_repository_crypto_path.py
 tests/services/daily_candles/test_sync_service.py
