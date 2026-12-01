@@ -779,9 +779,14 @@ async def load_candidates(
     by_side, coverage = await symbols_at(db, market, cutoff)
     symbols = set().union(*by_side.values())
     bars = await daily_bars(db, market, symbols, cutoff - _BAR_LOOKBACK, cutoff, cutoff)
+    # hk 7912: the intraday move measures from the previous settled close, so it
+    # reads the settled daily bars, never the cutoff's own auction close the KR
+    # block below appends for the price factors.
+    price_bars = bars
     if market == "kr" and symbols:
         today = equity_session_date("kr", cutoff)
         closes = await decision_closes(db, sorted(symbols), cutoff)
+        price_bars = dict(bars)
         for symbol in symbols:
             selected = closes.get(symbol)
             day = selected.bar.time.date() if selected is not None else today
@@ -802,10 +807,12 @@ async def load_candidates(
                         selected.basis,
                     )
                 )
-            bars[symbol] = history
-    values = {symbol: price_factors(bars.get(symbol, []), cutoff) for symbol in symbols}
+            price_bars[symbol] = history
+    values = {
+        symbol: price_factors(price_bars.get(symbol, []), cutoff) for symbol in symbols
+    }
     exclusions = {}
-    factor_sources = await add_provisional_factors(db, market, cutoff, values)
+    factor_sources = await add_provisional_factors(db, market, cutoff, values, bars)
     pending_news = await add_non_price(db, market, cutoff, values) if symbols else {}
     if symbols and market == "kr":
         exclusions = await _kr_inputs(db, values, cutoff)

@@ -2292,6 +2292,37 @@ Upbit 시장 경보 제외의 `detail`은 관측 상태(`upbit:warning`·`upbit:
   `toss_ai`·`analyst_action`(Benzinga 등급·Naver 목표가)·`earnings_result`이고,
   관측의 `source`는 원 소스와 사건 참조(`benzinga:analyst_rating:evt-…`)다. 회차
   증거의 `first_stored_session_reason`은 여러 저장소의 합성이라 `not_tracked`다.
+- **`intraday_move`** (KR·US·upbit, 가중치 1 → 0.5, buy +1·sell −1, hk 7912): 값은
+  `(P_now / P_ref) − 1`의 정확한 Decimal이고, `P_now`는 컷오프까지 **닫힌** 1분 봉의
+  최신 체결 종가, `P_ref`는 직전 정산 종가다. 일봉만 쓰던 점수가 세션 안에서 새
+  분봉이 들어올 때 움직이게 하는 요인이다(hk 7911의 분봉 추종 재구성).
+  - **읽는 표**: `research.kr_candles_1m`·`research.us_candles_1m`·
+    `public.crypto_candles_1m`뿐이다. `batch_id`가 backfill/promote 인 행은 최초
+    수신이 아니므로 버린다.
+  - **닫힘·수용**: `bar_start + 1분 + 10초 <= cutoff`이고 최초 수신
+    (`retrieved_at`, 크립토는 `coalesce(source_event_at, ingested_at)`, KRX 단일가
+    정정은 `revised_at`)이 컷오프보다 엄격히 앞서야 한다. 정정이 컷오프 뒤에
+    저장됐으면 원본 값을 쓴다(hk 7624의 `known_at` 규칙). 거래량 0 봉은 체결이
+    아니라 carry 라서 건너뛰고, 15분보다 오래된 봉은 읽지 않는다.
+  - **venue**: KR은 컷오프가 든 세션의 venue다 — KRX 창(정규 09:00–15:30, 애프터
+    16:00–20:00)이 컷오프를 담으면 KRX, 아니면 NXT(장전 08:00–08:50, 15:40–16:00).
+    세션 밖(08:50–09:00·15:30–15:40 등)이거나 비거래일이면 읽지 않고 전 종목
+    `stale`이다. US는 상장 거래소(`us_symbol_universe.exchange`) 행만 쓰고
+    `TOSS_INTEGRATED`·`KIS_DAY`는 저장 표지가 `US_DAY`인 행만 쓴다(KIS 창 밖에서
+    데이마켓이 도는지는 이 리더가 달력을 읽지 않고 그 표지로 판단한다). upbit는
+    24시간 장이라 항상 세션 안이다.
+  - **P_ref**: KR은 컷오프 당일 세션의 봉을 **절대 쓰지 않고**(hk 6245/hk 7624)
+    직전 정산 KRX 종가를 쓴다 — `krx_official_daily` 행이 컷오프 이전에 수신됐으면
+    그 종가, 아니면 정산된 `public.kr_candles_1d` KRX 봉이다(기존 일봉 PIT 재생을
+    그대로 쓰므로 컷오프 뒤 재작성은 revision 이전 판본으로 복원된다). US는 컷오프
+    아래 마지막 정산 정규장 종가, upbit는 마지막으로 끝난 UTC 일봉 종가다. P_ref가
+    없으면 `not_collected`다.
+  - **사유**: 세션 안에서 닫힌 체결 봉이 오늘 없으면 `not_collected`, 닫힌 봉이
+    있지만 모두 컷오프 이전 수신이 아니면 `time_unproven`(15분 안에 수용 가능한
+    이전 봉이 있으면 그 봉을 쓴다), 오늘 체결 봉은 있으나 15분 안에 없으면 `stale`.
+    Binance는 이 레포에 분봉 표가 없어 `not_applicable`이다.
+  - `first_stored_session`은 그 시장 분봉 표가 컷오프 이전 수신으로 저장한 첫
+    세션이다.
 - **선언만 된 슬롯**: `intraday_investor_flow`(hk 7826/7827, KR)는 소스 표가 아직
   없어 아무것도 읽지 않는다. KR `factor_validation`에서
   `source_state="not_collected"`이고 요인 값은 `missing`이며, KR 밖에서는

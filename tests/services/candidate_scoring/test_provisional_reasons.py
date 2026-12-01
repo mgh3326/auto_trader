@@ -35,7 +35,13 @@ CUTOFF = datetime(2026, 11, 30, 5, 2, tzinfo=UTC)  # 14:02 KST
 DAY = CUTOFF.astimezone(KST).date()
 CUTOFF_US = datetime(2026, 11, 30, 10, 0, tzinfo=ET)
 PRICE_FACTORS = ("momentum", "distance_to_support", "rsi", "volatility", "turnover")
-PROVISIONAL = ("rsi_5m", "sector_strength", "event_direction", "intraday_investor_flow")
+PROVISIONAL = (
+    "rsi_5m",
+    "sector_strength",
+    "event_direction",
+    "intraday_move",
+    "intraday_investor_flow",
+)
 UNUSED_KEYS = {"value": None, "weight": None, "source": None, "label": None}
 
 
@@ -299,7 +305,12 @@ def test_market_without_the_factor_is_not_applicable():
         None,
         {},
     )["buy"][0]["provisional_factors"]
-    assert upbit == dict.fromkeys(PROVISIONAL, unused("not_applicable"))
+    assert upbit["rsi_5m"] == unused("not_applicable")
+    assert upbit["sector_strength"] == unused("not_applicable")
+    assert upbit["event_direction"] == unused("not_applicable")
+    # The move applies to Upbit; no evidence was supplied for it here.
+    assert upbit["intraday_move"] == unused("not_collected")
+    assert upbit["intraday_investor_flow"] == unused("not_applicable")
 
 
 def test_board_that_does_not_score_the_factor_is_not_applicable():

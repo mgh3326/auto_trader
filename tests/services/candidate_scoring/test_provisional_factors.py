@@ -54,6 +54,7 @@ def test_v5_policy_loads_with_provisional_weights_halved():
         "rsi_5m",
         "sector_strength",
         "event_direction",
+        "intraday_move",
         "intraday_investor_flow",
     }
     assert policy.factor_validation["event_direction"] == "provisional"
@@ -498,7 +499,12 @@ async def test_empty_run_still_records_source_evidence():
 
     sources = await provisional.add_provisional_factors(db, "kr", CUTOFF, values)
 
-    assert set(sources) == {"rsi_5m", "sector_strength", "event_direction"}
+    assert set(sources) == {
+        "rsi_5m",
+        "sector_strength",
+        "event_direction",
+        "intraday_move",
+    }
     assert sources["event_direction"]["source_state"] == "wired"
     assert sources["event_direction"]["covered_symbols"] == 0
     assert sources["rsi_5m"]["source_state"] == "wired"
@@ -507,16 +513,25 @@ async def test_empty_run_still_records_source_evidence():
     assert sources["sector_strength"]["source_state"] == "wired"
     assert sources["sector_strength"]["covered_symbols"] == 0
     assert sources["sector_strength"]["first_stored_session"] is not None
+    # No candidate set means no settled bars and nothing to read.
+    assert sources["intraday_move"]["source_state"] == "wired"
+    assert sources["intraday_move"]["covered_symbols"] == 0
+    assert sources["intraday_move"]["symbols"] == {}
 
 
 @pytest.mark.asyncio
-async def test_crypto_markets_read_no_provisional_source():
+async def test_crypto_markets_read_only_the_intraday_move():
+    # Upbit has no rsi_5m/sector/event reader; the move needs settled bars, so a
+    # call without them reads nothing and reports the source as wired.
     db = FakeDb()
 
-    assert (
-        await provisional.add_provisional_factors(db, "upbit", CUTOFF, {"KRW-BTC": {}})
-        == {}
+    sources = await provisional.add_provisional_factors(
+        db, "upbit", CUTOFF, {"KRW-BTC": {}}
     )
+
+    assert set(sources) == {"intraday_move"}
+    assert sources["intraday_move"]["covered_symbols"] == 0
+    assert sources["intraday_move"]["source_reason"] == "no_settled_bars"
     assert db.calls == []
 
 
