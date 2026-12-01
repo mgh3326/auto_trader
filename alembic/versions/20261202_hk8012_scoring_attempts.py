@@ -1,7 +1,7 @@
 """hk 8012: record every candidate scoring build attempt.
 
 Revision ID: 20261202_hk8012_attempts
-Revises: 20261202_hk8005_plan_excluded
+Revises: 20261202_hk8002_plan_v2
 
 A failed build rolls back and used to leave nothing, so the board kept showing
 the previous run with no sign that newer builds were failing (2026-12-02 07:52
@@ -25,7 +25,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "20261202_hk8012_attempts"
-down_revision: str | Sequence[str] | None = "20261202_hk8005_plan_excluded"
+down_revision: str | Sequence[str] | None = "20261202_hk8002_plan_v2"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

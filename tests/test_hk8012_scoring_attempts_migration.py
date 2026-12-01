@@ -15,7 +15,7 @@ MIGRATION = ROOT / "alembic/versions/20261202_hk8012_scoring_attempts.py"
 def test_revision_chains_after_the_previous_head_and_is_the_only_head() -> None:
     directory = ScriptDirectory(str(ROOT / "alembic"))
     migration = directory.get_revision(REVISION)
-    assert migration.down_revision == "20261202_hk8005_plan_excluded"
+    assert migration.down_revision == "20261202_hk8002_plan_v2"
     assert directory.get_heads() == [REVISION]
 
 
