@@ -2862,7 +2862,7 @@ Naver 보고서는 `rr-<sha256(dedup_key)[:20]>`, Toss 신호는 `toss-ai:<baseD
 그래야 실패한 시도가 호출자 트랜잭션을 abort 시키지 않는다. 저장소 모양이 아직 맞지 않아 나는
 `ProgrammingError` 중 **sqlstate `42P01`(정의되지 않은 테이블)·`42703`(정의되지 않은 열)·
 `42501`(SELECT 권한 없음)** 만 missing 으로 처리하고, 그 밖의 `ProgrammingError` 는 숨기지 않고
-그대로 올린다. hk 7857 의 정의가 확정되면 이 상수·질의를 그 저장소에 맞춘다.
+그대로 올린다. hk 7857 저장소가 머지되면서 이 상수·질의는 그 표의 `observed_at`·`DATE` `base_date`·`ingested_at` 과 일치하며(`ingested_at < :cutoff` 도 요구한다), 그 형태는 `tests/services/toss_ai_signals/test_migration_shape.py` 가 고정한다(아래 「Toss AI signal store」 절).
 
 **배선 (hk 7900)**: 정책 v5 의 잠정 요인 `event_direction` 이 이 함수를 읽는다(`provisional.py`
 `_add_event_direction`, 위 「정책 v5」 절). 점수 회차·후보 순위만 읽고 주문·승인 경로는 이 값을
@@ -2870,3 +2870,88 @@ Naver 보고서는 `rr-<sha256(dedup_key)[:20]>`, Toss 신호는 `toss-ai:<baseD
 
 **테스트**: `tests/services/candidate_scoring/test_event_direction.py`(소스별·우선순위·세션 창·
 수신 지연 제외·missing vs neutral·KR/US·Toss 부재/모양 불일치), `..._db.py`(CI DB 왕복).
+### Toss AI signal store (hk 7857)
+
+`public.toss_ai_signals` and `public.toss_ai_signal_news` preserve the
+`at-toss-ai-signals-capture` DAG's `signals.jsonl[.gz]` lines as an
+append-only store. One signal row per capture `trace_id`: Toss `signalId`,
+product code, mapped `symbol` (KR 6-digit, or US DB dot symbol via
+`app/core/symbol.py`; unmapped codes stay stored with `symbol_reason`),
+`asset_type`, raw `signal_direction`, feed `category_type`/`investment_type`,
+provider time, `base_date`, `profit_loss_rate` as an exact decimal,
+reasoning/related-reasoning payloads. News rows are keyed `(trace_id, news_id)`
+with the provider id, source, agency, title and provider time. Detail lines
+carry the trace; feed entries join by explicit trace id, or by signal id to a
+detail trace proved in the same commit window — unmatched feed entries are
+counted, never guessed into traces, and the Toss signalId is never stored as a
+trace id. A numeric `profitLossRate` 0 is a value, not absence; a JSON float is
+kept exactly (`Decimal(repr(...))`) and `NaN`/`Infinity` are missing; a bare number
+keeps the provider's ratio scale and a percent string is divided by 100 once.
+
+**Column contract (shared with the hk 7856/7859 scoring path).**
+`app/services/candidate_scoring/event_direction.py` (hk 7859, wired into the
+hk 7856 provisional factor) reads `symbol`, `base_date`, `signal_direction`,
+`observed_at`, `first_received_at`, `ingested_at` from this table with
+`base_date = :day` (a Python `date`) and calls `base_date.isoformat()`, so:
+
+|column|meaning|
+|---|---|
+|`observed_at`|provider `createdAt` (UTC); raw kept in `observed_at_raw`|
+|`base_date`|provider `baseDate` as a SQL `DATE`; raw kept in `base_date_raw`|
+|`first_received_at`|receipt of the **detail line that supplied the row's values** — every value the row exposes was captured by this instant|
+|`ingested_at`|when the loader committed the row (server `now()`)|
+
+`tests/services/toss_ai_signals/test_migration_shape.py` pins the names and the
+`DATE` type against `event_direction._TOSS_AI`.
+
+**Loader.** `scripts/load_toss_ai_signals.py --from-date --to-date [--commit]`
+is the manual lever (dry-run default, no DB session; `--commit` writes through
+`app/services/toss_ai_signals/store.py`, `ON CONFLICT DO NOTHING`, so a rerun
+inserts zero rows). Rules:
+
+- Any line whose `status` is not `200`/`ok`/absent, or that carries an `error`
+  key, is skipped before parsing — an error response with an object body is
+  never read as a detail.
+- Only complete, provable traces are committed. Feed-only traces are reported
+  as `feed_only_deferred`; a detail-only trace is held for
+  `DETAIL_FEED_GRACE` (60 min), so a feed line captured in a later tick can
+  still join it before the insert-only row is frozen.
+- The preceding KST day is read as join context, so a feed at 23:50 on D and
+  its detail at 00:05 on D+1 (or the reverse) still join. Context absence or
+  read error is reported in `summary.context` and never fails the run.
+- A run whose file read failed partway commits nothing
+  (`commit_skipped="read_failed"`); the next run retries the whole window.
+
+Residual limit: a feed line first captured after the grace window cannot
+complete an already committed detail-only row (the store is insert-only), so
+that row keeps `category_type`/`investment_type` NULL — the fields the feed
+would have supplied stay unknown rather than being back-filled.
+
+`deploy/dagu/at-toss-ai-signals/` is the unregistered copy running every 15
+minutes after the capture; the container mounts the host capture dir
+read-only. Both tables reject UPDATE/DELETE/TRUNCATE for every role; `at_app`
+gets conditional SELECT+INSERT; downgrade refuses on any row. Read-path
+indexes: `(first_received_at)`, `(symbol, first_received_at)`,
+`(symbol, observed_at)`.
+
+`get_toss_ai_signals(symbol=None, since=None, limit)` (DEFAULT only,
+`config/mcp_lane_allowlists/{kr,us}.txt` as `spec:toss-ai-signals`, advisory
+on the DEFAULT route) reads stored rows newest-receipt-first (ties break on
+`trace_id`) with nested news and labels every row as an external AI reference:
+source Toss, provider `createdAt`, our first receipt, `base_date`, direction,
+category, news. `since` filters our first receipt and must carry a timezone.
+
+`read_latest_signal_before(session, symbol, cutoff)` is the same rule as a
+reusable reader for callers that take one symbol: the latest row whose
+`observed_at`, `first_received_at` **and** `ingested_at` are at or before
+`cutoff`, mapped to +1 (`buy`-family) or -1 (`sell`-family); anything else is
+missing with a reason (`no_signal_before_cutoff`, `direction_unknown`). The
+`ingested_at` predicate is what makes a historical cutoff reproducible when the
+loader commits up to 15 minutes after the capture; `event_direction` applies the
+same predicate in its SQL. Rows without a parsable provider time never qualify
+(the MCP read still shows them). Missing is never zero.
+
+🔴 **Provisional reference input (hk 7858)**: a Toss AI signal is an external
+AI summary. It is reference evidence for scoring, never a verified fact and
+never an order basis: the MCP response carries `provisional=true`, and no
+policy, gate, approval or order path reads these tables.
