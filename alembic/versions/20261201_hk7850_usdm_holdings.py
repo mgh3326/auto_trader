@@ -34,12 +34,12 @@ depends_on: str | Sequence[str] | None = None
 
 def upgrade() -> None:
     """Widen the broker/market CHECK without scanning the table under lock."""
-    # expand-contract: expand-step 7850
+    # expand-contract: contract-step 7850
     op.execute(
         "ALTER TABLE review.candidate_scoring_holdings "
         "DROP CONSTRAINT ck_candidate_scoring_holdings_broker_market"
     )
-    # expand-contract: expand-step 7850
+    # expand-contract: contract-step 7850
     op.execute(
         "ALTER TABLE review.candidate_scoring_holdings "
         "ADD CONSTRAINT ck_candidate_scoring_holdings_broker_market CHECK "
