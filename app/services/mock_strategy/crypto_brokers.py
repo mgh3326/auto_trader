@@ -8,6 +8,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Protocol
 
+from app.core.symbol import to_alpaca_position_symbol
 from app.services.alpaca_paper_crypto_fee_feeds import (
     FeeFeeds,
     read_crypto_fee_feeds,
@@ -428,7 +429,7 @@ class AlpacaCryptoPaper:
 
     async def available_qty(self, order: Any) -> Decimal:
         position = await self.client.get_position(
-            order.symbol.removesuffix("USDT") + "USD"
+            to_alpaca_position_symbol(self.execution_symbol(order.symbol))
         )
         if (
             position is None
@@ -446,8 +447,7 @@ class AlpacaCryptoPaper:
     def _evidence(self, response: Any, order: Any) -> FillEvidence:
         execution = self.execution_symbol(order.symbol)
         if (
-            response.symbol
-            not in {execution, order.symbol.removesuffix("USDT") + "USD"}
+            response.symbol not in {execution, to_alpaca_position_symbol(execution)}
             or response.side != order.side
             or response.client_order_id != order.client_order_id
             or response.qty != order.qty

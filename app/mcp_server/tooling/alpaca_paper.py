@@ -13,12 +13,19 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
 
+from app.core.symbol import to_alpaca_pair_symbol
 from app.mcp_server.caller_input_errors import CallerInputError
 from app.services.alpaca_paper_account_modes import (
     ALPACA_PAPER_ACCOUNT_MODE,
+    ALPACA_PAPER_CRYPTO_ACCOUNT_MODE,
     normalize_alpaca_paper_account_mode,
     profile_for_account_mode,
 )
+from app.services.brokers.alpaca.config import (
+    CRYPTO_ROUTE_REASON_UNCONFIGURED,
+    crypto_route_unavailable_reason,
+)
+from app.services.brokers.alpaca.exceptions import AlpacaPaperConfigurationError
 from app.services.brokers.alpaca.service import AlpacaPaperBrokerService
 
 if TYPE_CHECKING:
@@ -105,13 +112,37 @@ def _normalize_optional_limit(limit: int | None, *, max_limit: int = 500) -> int
     return min(limit, max_limit)
 
 
+def _crypto_route_unavailable(selected: str) -> dict[str, Any]:
+    """Structured answer for an unconfigured clean crypto route (never a zero)."""
+
+    return {
+        "success": False,
+        "account_mode": selected,
+        "source": "alpaca_paper",
+        "unavailable": True,
+        "reason": crypto_route_unavailable_reason() or CRYPTO_ROUTE_REASON_UNCONFIGURED,
+    }
+
+
+def _pair_symbol_or_none(symbol: str) -> str | None:
+    try:
+        return to_alpaca_pair_symbol(symbol)
+    except ValueError:
+        return None
+
+
 async def alpaca_paper_get_account(
     account_mode: str = ALPACA_PAPER_ACCOUNT_MODE,
 ) -> dict[str, Any]:
     """Return the Alpaca paper account snapshot using the paper-only service."""
 
     selected = normalize_alpaca_paper_account_mode(account_mode)
-    account = await _service_for_account_mode(selected).get_account()
+    try:
+        account = await _service_for_account_mode(selected).get_account()
+    except AlpacaPaperConfigurationError:
+        if selected != ALPACA_PAPER_CRYPTO_ACCOUNT_MODE:
+            raise
+        return _crypto_route_unavailable(selected)
     return {
         "success": True,
         "account_mode": selected,
@@ -126,7 +157,12 @@ async def alpaca_paper_get_cash(
     """Return paper cash and buying power."""
 
     selected = normalize_alpaca_paper_account_mode(account_mode)
-    cash = await _service_for_account_mode(selected).get_cash()
+    try:
+        cash = await _service_for_account_mode(selected).get_cash()
+    except AlpacaPaperConfigurationError:
+        if selected != ALPACA_PAPER_CRYPTO_ACCOUNT_MODE:
+            raise
+        return _crypto_route_unavailable(selected)
     return {
         "success": True,
         "account_mode": selected,
@@ -141,13 +177,24 @@ async def alpaca_paper_list_positions(
     """List current Alpaca paper positions."""
 
     selected = normalize_alpaca_paper_account_mode(account_mode)
-    positions = await _service_for_account_mode(selected).list_positions()
+    try:
+        positions = await _service_for_account_mode(selected).list_positions()
+    except AlpacaPaperConfigurationError:
+        if selected != ALPACA_PAPER_CRYPTO_ACCOUNT_MODE:
+            raise
+        return _crypto_route_unavailable(selected)
+    rows = _model_to_jsonable(positions)
+    if selected == ALPACA_PAPER_CRYPTO_ACCOUNT_MODE:
+        # Broker position keys are slashless (BTCUSD); expose the asset/quote form
+        # (BTC/USD) beside it so every crypto surface names the same asset.
+        for row in rows:
+            row["symbol_pair"] = _pair_symbol_or_none(row["symbol"])
     return {
         "success": True,
         "account_mode": selected,
         "source": "alpaca_paper",
         "count": len(positions),
-        "positions": _model_to_jsonable(positions),
+        "positions": rows,
     }
 
 

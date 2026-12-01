@@ -17,10 +17,15 @@ from pydantic import BaseModel, field_validator, model_validator
 from app.mcp_server.caller_input_errors import CallerInputError
 from app.services.alpaca_paper_account_modes import (
     ALPACA_PAPER_ACCOUNT_MODE,
+    ALPACA_PAPER_CRYPTO_ACCOUNT_MODE,
     ALPACA_PAPER_LAB_ACCOUNT_MODE,
     normalize_alpaca_paper_account_mode,
     profile_for_account_mode,
     validate_alpaca_paper_asset_class,
+)
+from app.services.brokers.alpaca.config import (
+    CRYPTO_ROUTE_REASON_UNCONFIGURED,
+    crypto_route_unavailable_reason,
 )
 from app.services.brokers.alpaca.exceptions import (
     AlpacaPaperConfigurationError,
@@ -345,6 +350,7 @@ async def alpaca_paper_preview_order(
 
     warnings: list[str] = []
     account_context: dict[str, Any] | None = None
+    context_reason: str | None = None
     estimated_cost: str | None = None
     would_exceed_buying_power: bool | None = None
 
@@ -361,8 +367,18 @@ async def alpaca_paper_preview_order(
         if selected == ALPACA_PAPER_LAB_ACCOUNT_MODE:
             raise
         warnings.append("context_unavailable")
+        context_reason = (
+            crypto_route_unavailable_reason() or CRYPTO_ROUTE_REASON_UNCONFIGURED
+            if selected == ALPACA_PAPER_CRYPTO_ACCOUNT_MODE
+            else None
+        )
     except AlpacaPaperRequestError:
         warnings.append("context_unavailable")
+        context_reason = (
+            "alpaca_crypto_route_request_failed"
+            if selected == ALPACA_PAPER_CRYPTO_ACCOUNT_MODE
+            else None
+        )
 
     if validated.qty is not None and validated.limit_price is not None:
         cost = validated.qty * validated.limit_price
@@ -380,7 +396,7 @@ async def alpaca_paper_preview_order(
             else None
         )
 
-    return {
+    result: dict[str, Any] = {
         "success": True,
         "account_mode": selected,
         "source": "alpaca_paper",
@@ -392,6 +408,10 @@ async def alpaca_paper_preview_order(
         "would_exceed_buying_power": would_exceed_buying_power,
         "warnings": warnings,
     }
+    # Crypto only: say why no account context exists. Equity output is unchanged.
+    if selected == ALPACA_PAPER_CRYPTO_ACCOUNT_MODE and account_context is None:
+        result["account_context_reason"] = context_reason
+    return result
 
 
 def register_alpaca_paper_preview_tools(mcp: FastMCP) -> None:

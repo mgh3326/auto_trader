@@ -349,6 +349,7 @@ tests/services/strategy_sleeves/test_shared_account.py
 tests/services/strategy_sleeves/test_shared_account_db.py
 tests/services/strategy_sleeves/test_store_db.py
 tests/services/strategy_sleeves/test_store_inputs.py
+tests/services/test_alpaca_crypto_read_surfaces.py
 tests/services/test_alpaca_paper_crypto_fee_ledger_db.py
 tests/services/test_alpaca_paper_extended_hours.py
 tests/services/test_alpaca_paper_ledger_lifecycle_fixture.py
