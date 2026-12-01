@@ -123,10 +123,30 @@ class AttributeMapping(dict):
     __getattr__ = dict.__getitem__
 
 
+class FixtureStream:
+    def __init__(self, records):
+        self.records = records
+
+    def mappings(self):
+        return self
+
+    def yield_per(self, size):
+        assert size == 256
+        return self
+
+    async def __aiter__(self):
+        for record in self.records:
+            yield record
+
+    async def close(self):
+        pass
+
+
 class StoredScoringDB:
     """Route fixture for the database boundary. Records transaction and bound SQL."""
 
     def __init__(self):
+        self.outcome_plan_ids = [812]
         self.entered = 0
         self.active = False
         self.statements = []
@@ -159,6 +179,65 @@ class StoredScoringDB:
         assert str(statement).strip().startswith("SELECT to_regclass")
         return self.available
 
+    async def scalars(self, statement, params):
+        assert self.active
+        sql = " ".join(str(statement).split())
+        self.statements.append(sql)
+        assert "LIMIT :cohort_probe_limit" in sql
+        assert params["cohort_probe_limit"] == 301
+        assert params["market"] == "kr"
+        if params["latest_only"]:
+            assert params["start_date"] is None and params["end_date"] is None
+        else:
+            assert params["start_date"].isoformat() == "2026-12-01"
+            assert params["end_date"].isoformat() == "2026-12-01"
+        return SimpleNamespace(all=lambda: self.outcome_plan_ids)
+
+    async def stream(self, statement, params):
+        assert self.active
+        self.statements.append(str(statement))
+        assert params["plan_ids"] == self.outcome_plan_ids
+        assert params["segments"] == ["KRX_REGULAR"]
+        day = datetime(2026, 12, 1, 1, tzinfo=UTC)
+        base = {
+            "id": 812,
+            "state": "active",
+            "cutoff_at": day,
+            "reason_code": None,
+            "unreconciled_close": False,
+            "symbol": "123456",
+            "mock_only": True,
+            "valid_until": day + timedelta(hours=5),
+            "scoring_run_id": str(RUN_ID),
+            "board": "buy",
+            "rank": 3,
+            "buy_limit_price": Decimal(100),
+            "sell_target_price": Decimal(110),
+            "stop_price": Decimal(90),
+            "invalidation_price": Decimal(95),
+            "volume": Decimal(1),
+        }
+        records = []
+        for minute, low, high in [(3, 99, 102), (61, 98, 111)]:
+            start = day + timedelta(minutes=minute)
+            records.append(
+                AttributeMapping(
+                    **base,
+                    start=start,
+                    received_at=start + timedelta(minutes=1),
+                    low=Decimal(low),
+                    high=Decimal(high),
+                    close=Decimal(100),
+                )
+            )
+        return FixtureStream(
+            [
+                AttributeMapping(record, id=plan_id)
+                for plan_id in self.outcome_plan_ids
+                for record in records
+            ]
+        )
+
     async def execute(self, statement, params=None):
         assert self.active
         sql = " ".join(str(statement).split())
@@ -168,43 +247,6 @@ class StoredScoringDB:
             if self.checkout_error is not None:
                 raise self.checkout_error
             return None
-        if sql.startswith("WITH plans AS"):
-            assert params["market"] == "kr"
-            assert params["start_date"].isoformat() == "2026-12-01"
-            assert params["end_date"].isoformat() == "2026-12-01"
-            day = datetime(2026, 12, 1, 1, tzinfo=UTC)
-            base = {
-                "id": 812,
-                "state": "active",
-                "cutoff_at": day,
-                "reason_code": None,
-                "unreconciled_close": False,
-                "symbol": "123456",
-                "mock_only": True,
-                "valid_until": day + timedelta(hours=5),
-                "scoring_run_id": str(RUN_ID),
-                "board": "buy",
-                "rank": 3,
-                "buy_limit_price": Decimal(100),
-                "sell_target_price": Decimal(110),
-                "stop_price": Decimal(90),
-                "invalidation_price": Decimal(95),
-                "volume": Decimal(1),
-            }
-            records = []
-            for minute, low, high in [(3, 99, 102), (61, 98, 111)]:
-                start = day + timedelta(minutes=minute)
-                records.append(
-                    AttributeMapping(
-                        **base,
-                        start=start,
-                        received_at=start + timedelta(minutes=1),
-                        low=Decimal(low),
-                        high=Decimal(high),
-                        close=Decimal(100),
-                    )
-                )
-            return SimpleNamespace(mappings=lambda: records)
         assert sql.startswith("SELECT ")
         if sql.startswith("SELECT set_config"):
             assert params == {"ms": "8000"}
@@ -812,7 +854,7 @@ async def test_plan_outcome_read_matches_contract(scoring_http, monkeypatch):
     )
     assert response.status_code == 200
     assert response.headers["Cache-Control"] == "no-store"
-    assert len(db.statements) == 3
+    assert len(db.statements) == 4
     assert not db.active
     body = response.json()
     validate(OUTCOMES, 200, body)
@@ -831,3 +873,43 @@ async def test_plan_outcome_inverted_range(scoring_http):
     assert response.status_code == 422
     validate(OUTCOMES, 422, response.json())
     assert not db.statements
+
+
+@pytest.mark.asyncio
+async def test_plan_outcomes_bound_the_cohort_before_streaming(scoring_http):
+    client, db = scoring_http
+    db.outcome_plan_ids = list(range(301))
+    response = await client.get(f"/mount{OUTCOMES}?market=kr", headers=TOKEN)
+    assert response.status_code == 422
+    validate(OUTCOMES, 422, response.json())
+    assert "300 plans" in response.json()["detail"]
+    assert len(db.statements) == 3
+
+
+@pytest.mark.asyncio
+async def test_plan_outcomes_page_rows_but_keep_the_cohort_aggregate(
+    scoring_http, monkeypatch
+):
+    client, db = scoring_http
+    read = candidate_scoring.read_outcomes
+
+    async def read_at_fixture_time(*args, **kwargs):
+        return await read(
+            *args, **kwargs, evaluated_at=datetime(2026, 12, 1, 4, tzinfo=UTC)
+        )
+
+    monkeypatch.setattr(candidate_scoring, "read_outcomes", read_at_fixture_time)
+    db.outcome_plan_ids = [812, 813]
+    response = await client.get(f"/mount{OUTCOMES}?market=kr&limit=1", headers=TOKEN)
+    assert response.status_code == 200
+    body = response.json()
+    assert len(body["rows"]) == 1
+    assert body["total"] == 2 and body["next_offset"] == 1
+    assert body["aggregate"][0]["counts"] == {"target_hit": 2}
+
+    page_two = await client.get(
+        f"/mount{OUTCOMES}?market=kr&limit=1&offset=1", headers=TOKEN
+    )
+    assert page_two.status_code == 200
+    assert page_two.json()["rows"][0]["plan_id"] == 813
+    assert page_two.json()["next_offset"] is None

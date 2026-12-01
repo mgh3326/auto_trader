@@ -5,12 +5,11 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
-from itertools import chain, groupby
 from typing import Annotated, Literal, get_args
 from uuid import UUID
 
 from pydantic import BaseModel, PlainSerializer, WithJsonSchema
-from sqlalchemy import text
+from sqlalchemy import RowMapping, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 OutcomeMarket = Literal["kr", "kr_nxt", "us", "upbit"]
@@ -28,6 +27,15 @@ Outcome = Literal[
 ]
 _ONE_MINUTE = timedelta(minutes=1)
 _UNOBSERVABLE = {"not_evaluated", "excluded_unreconciled_close", "no_minute_bars"}
+
+
+MAX_COHORT_PLANS = 300
+DEFAULT_PAGE_SIZE = 50
+MAX_PAGE_SIZE = 100
+
+
+class OutcomeCohortTooLarge(ValueError):
+    """The date or run filters matched more plans than one report can evaluate."""
 
 
 @dataclass(frozen=True)
@@ -106,6 +114,8 @@ class OutcomeGroup(BaseModel):
 class OutcomeReport(BaseModel):
     evaluated_at: datetime
     rows: list[OutcomeRow]
+    total: int = 0
+    next_offset: int | None = None
     aggregate: list[OutcomeGroup]
 
 
@@ -257,6 +267,7 @@ _KR_BARS = """
       ON (r.symbol, r.venue, r.time_utc) = (c.symbol, c.venue, c.time_utc)
      AND r.revised_at <= :evaluated_at
     WHERE c.symbol = p.symbol AND c.venue = :venue
+      AND c.session_segment = ANY(CAST(:segments AS text[]))
       AND c.time_utc >= p.cutoff_at AND c.time_utc <= p.last_minute
       AND c.retrieved_at <= :evaluated_at AND coalesce(r.volume, c.volume) > 0
       AND c.batch_id NOT ILIKE '%backfill%' AND c.batch_id NOT ILIKE 'promote-%'
@@ -264,9 +275,9 @@ _KR_BARS = """
 _US_BARS = """
     SELECT c.time_utc AS start, c.retrieved_at AS received_at,
            c.low, c.high, c.close, c.volume
-    FROM public.us_symbol_universe u
-    JOIN research.us_candles_1m c ON c.symbol = u.symbol AND c.venue = u.exchange
-    WHERE u.symbol = p.symbol AND c.time_utc >= p.cutoff_at
+    FROM research.us_candles_1m c
+    WHERE c.symbol = p.symbol AND c.venue = p.listing_venue
+      AND c.session_segment = 'US_REGULAR' AND c.time_utc >= p.cutoff_at
       AND c.time_utc <= p.last_minute AND c.retrieved_at <= :evaluated_at AND c.volume > 0
       AND c.batch_id NOT ILIKE '%backfill%' AND c.batch_id NOT ILIKE 'promote-%'
 """
@@ -288,6 +299,34 @@ _OFFICIAL_JOIN = """
 _UNRECONCILED = "o.close_price <> CAST(p.inputs #>> '{bars,last_close}' AS numeric)"
 
 
+# With no explicit filters, use the newest observed batch for the market.
+_COHORT = text("""
+    SELECT p.id
+      FROM public.level_plan_batches b
+      JOIN public.level_plans p ON p.batch_id = b.id AND p.market = b.market
+     WHERE b.market = :market AND b.cutoff_at <= :evaluated_at
+       AND b.observed_at <= :evaluated_at AND p.created_at <= :evaluated_at
+       AND (CAST(:start_date AS date) IS NULL OR b.session_date >= :start_date)
+       AND (CAST(:end_date AS date) IS NULL OR b.session_date <= :end_date)
+       AND (CAST(:run_id AS text) IS NULL OR p.inputs ->> 'scoring_run_id' = :run_id)
+       AND (NOT :latest_only OR b.id = (
+           SELECT recent.id FROM public.level_plan_batches recent
+            WHERE recent.market = :market AND recent.cutoff_at <= :evaluated_at
+              AND recent.observed_at <= :evaluated_at
+            ORDER BY recent.observed_at DESC, recent.id DESC LIMIT 1
+       ))
+     ORDER BY p.id
+     LIMIT :cohort_probe_limit
+""")
+
+# Same timestamp proof as candidate scoring's point-in-time listing lookup.
+_US_LISTING_JOIN = """
+    LEFT JOIN public.us_symbol_universe u ON u.symbol = p.symbol AND u.is_active
+     AND u.created_at <= b.cutoff_at AND u.updated_at <= b.cutoff_at
+     AND u.exchange IN ('NASD', 'NYSE', 'AMEX')
+"""
+
+
 def _statement(market: OutcomeMarket):
     bars = {"kr": _KR_BARS, "kr_nxt": _KR_BARS, "us": _US_BARS, "upbit": _UPBIT_BARS}[
         market
@@ -295,6 +334,8 @@ def _statement(market: OutcomeMarket):
     is_kr = market in ("kr", "kr_nxt")
     unreconciled = _UNRECONCILED if is_kr else "FALSE"
     official = _OFFICIAL_JOIN if is_kr else ""
+    listing_join = _US_LISTING_JOIN if market == "us" else ""
+    listing = "u.exchange" if market == "us" else "NULL::text"
     return text(f"""
         WITH plans AS (
             SELECT p.id, p.market, p.symbol, p.state, p.reason_code, p.mock_only,
@@ -303,16 +344,14 @@ def _statement(market: OutcomeMarket):
                    p.inputs ->> 'scoring_run_id' AS scoring_run_id,
                    p.inputs ->> 'scoring_board' AS board,
                    CAST(p.inputs ->> 'scoring_rank' AS integer) AS rank,
+                   {listing} AS listing_venue,
                    coalesce({unreconciled}, FALSE) AS unreconciled_close,
                    least(p.valid_until, :evaluated_at) - interval '1 minute' AS last_minute
               FROM public.level_plans p
               JOIN public.level_plan_batches b ON b.id = p.batch_id
               {official}
-             WHERE p.market = :market AND b.cutoff_at <= :evaluated_at
-               AND b.observed_at <= :evaluated_at AND p.created_at <= :evaluated_at
-               AND (CAST(:start_date AS date) IS NULL OR b.session_date >= :start_date)
-               AND (CAST(:end_date AS date) IS NULL OR b.session_date <= :end_date)
-               AND (CAST(:run_id AS text) IS NULL OR p.inputs ->> 'scoring_run_id' = :run_id)
+              {listing_join}
+             WHERE p.id = ANY(CAST(:plan_ids AS bigint[]))
         )
         SELECT p.*, minute.*
         FROM plans p
@@ -324,6 +363,48 @@ def _statement(market: OutcomeMarket):
     """)
 
 
+def _outcome_row(
+    first: RowMapping, bars: Iterable[Minute], market: OutcomeMarket, now: datetime
+) -> OutcomeRow:
+    levels = (
+        None
+        if first.state == "watch"
+        else Levels(
+            first.buy_limit_price,
+            first.sell_target_price,
+            first.stop_price,
+            first.invalidation_price,
+            first.valid_until,
+        )
+    )
+    result = evaluate(
+        levels,
+        bars,
+        cutoff_at=first.cutoff_at,
+        evaluated_at=now,
+        watch_reason=first.reason_code,
+        unreconciled_close=first.unreconciled_close,
+    )
+    if (
+        market == "us"
+        and result.outcome == "no_minute_bars"
+        and first.listing_venue is None
+    ):
+        result.reason = "listing_venue_unproven"
+    return OutcomeRow(
+        **result.model_dump(),
+        plan_id=first.id,
+        market=market,
+        symbol=first.symbol,
+        cutoff_at=first.cutoff_at,
+        valid_until=first.valid_until,
+        mock_only=first.mock_only,
+        scoring_run_id=first.scoring_run_id,
+        board=first.board,
+        rank=first.rank,
+    )
+
+
 async def read_outcomes(
     db: AsyncSession,
     market: OutcomeMarket,
@@ -332,60 +413,73 @@ async def read_outcomes(
     end_date: date | None = None,
     run_id: UUID | None = None,
     evaluated_at: datetime | None = None,
+    limit: int = DEFAULT_PAGE_SIZE,
+    offset: int = 0,
 ) -> OutcomeReport:
-    """Read the entire cohort in a read-only snapshot with an 8 s statement timeout."""
+    """Read a bounded cohort in a read-only snapshot with an 8 s statement timeout."""
     from app.services.retro_v1.envelope import read_snapshot
 
     now = evaluated_at if evaluated_at is not None else datetime.now(UTC)
-    params = {
-        "market": market,
-        "start_date": start_date,
-        "end_date": end_date,
-        "run_id": str(run_id) if run_id else None,
-        "evaluated_at": now,
-        "venue": "NTX" if market == "kr_nxt" else "KRX",
-    }
+    run = str(run_id) if run_id is not None else None
     rows = []
     async with read_snapshot(db):
-        records = (await db.execute(_statement(market), params)).mappings()
-        for _, records_for_plan in groupby(records, key=lambda record: record["id"]):
-            first = next(records_for_plan)
-            levels = (
-                None
-                if first.state == "watch"
-                else Levels(
-                    first.buy_limit_price,
-                    first.sell_target_price,
-                    first.stop_price,
-                    first.invalidation_price,
-                    first.valid_until,
-                )
+        plan_ids = (
+            await db.scalars(
+                _COHORT,
+                {
+                    "market": market,
+                    "start_date": start_date,
+                    "end_date": end_date,
+                    "run_id": run,
+                    "evaluated_at": now,
+                    "latest_only": start_date is None
+                    and end_date is None
+                    and run is None,
+                    "cohort_probe_limit": MAX_COHORT_PLANS + 1,
+                },
             )
-
-            result = evaluate(
-                levels,
-                (
-                    Minute(r.start, r.received_at, r.low, r.high, r.close, r.volume)
-                    for r in chain((first,), records_for_plan)
-                    if r.start is not None
-                ),
-                cutoff_at=first.cutoff_at,
-                evaluated_at=now,
-                watch_reason=first.reason_code,
-                unreconciled_close=first.unreconciled_close,
+        ).all()
+        if len(plan_ids) > MAX_COHORT_PLANS:
+            raise OutcomeCohortTooLarge(
+                "At most 300 plans per report. Narrow the date or run filters."
             )
-            rows.append(
-                OutcomeRow(
-                    **result.model_dump(),
-                    plan_id=first.id,
-                    market=market,
-                    symbol=first.symbol,
-                    cutoff_at=first.cutoff_at,
-                    valid_until=first.valid_until,
-                    mock_only=first.mock_only,
-                    scoring_run_id=first.scoring_run_id,
-                    board=first.board,
-                    rank=first.rank,
-                )
-            )
-    return OutcomeReport(evaluated_at=now, rows=rows, aggregate=aggregate(rows))
+        if plan_ids:
+            params = {
+                "plan_ids": list(plan_ids),
+                "evaluated_at": now,
+                "venue": "NTX" if market == "kr_nxt" else "KRX",
+                "segments": ["NXT_PRE", "NXT_POST"]
+                if market == "kr_nxt"
+                else ["KRX_REGULAR"],
+            }
+            records = await db.stream(_statement(market), params)
+            try:
+                first = None
+                bars: list[Minute] = []
+                async for record in records.mappings().yield_per(256):
+                    if first is None or record.id != first.id:
+                        if first is not None:
+                            rows.append(_outcome_row(first, bars, market, now))
+                        first, bars = record, []
+                    if record.start is not None:
+                        bars.append(
+                            Minute(
+                                record.start,
+                                record.received_at,
+                                record.low,
+                                record.high,
+                                record.close,
+                                record.volume,
+                            )
+                        )
+                if first is not None:
+                    rows.append(_outcome_row(first, bars, market, now))
+            finally:
+                await records.close()
+    return OutcomeReport(
+        evaluated_at=now,
+        rows=rows[offset : offset + limit],
+        aggregate=aggregate(rows),
+        total=len(rows),
+        next_offset=offset + limit if offset + limit < len(rows) else None,
+    )

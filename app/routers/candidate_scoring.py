@@ -34,6 +34,9 @@ from app.services.candidate_scoring.runs import (
     top_candidates,
 )
 from app.services.level_plans.outcomes import (
+    DEFAULT_PAGE_SIZE,
+    MAX_PAGE_SIZE,
+    OutcomeCohortTooLarge,
     OutcomeMarket,
     OutcomeReport,
     read_outcomes,
@@ -76,12 +79,25 @@ async def get_plan_outcomes(
     response: Response,
     start_date: Annotated[date | None, Query(alias="from")] = None,
     end_date: Annotated[date | None, Query(alias="to")] = None,
+    run_id: UUID | None = None,
+    limit: Annotated[int, Query(ge=1, le=MAX_PAGE_SIZE)] = DEFAULT_PAGE_SIZE,
+    offset: Annotated[int, Query(ge=0, le=2_147_483_647)] = 0,
 ) -> OutcomeReport:
     if start_date is not None and end_date is not None and start_date > end_date:
         raise HTTPException(422, "from must be on or before to")
     response.headers["Cache-Control"] = "no-store"
     try:
-        return await read_outcomes(db, market, start_date=start_date, end_date=end_date)
+        return await read_outcomes(
+            db,
+            market,
+            start_date=start_date,
+            end_date=end_date,
+            run_id=run_id,
+            limit=limit,
+            offset=offset,
+        )
+    except OutcomeCohortTooLarge as exc:
+        raise HTTPException(422, str(exc)) from None
     except (RetroReadError, PoolTimeoutError):
         raise HTTPException(503, "Candidate scoring storage unavailable") from None
 

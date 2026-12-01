@@ -2137,9 +2137,16 @@ KR 단축코드만(hk 6970): `validator.KR_SHORT_CODE`와 같은 `[0-9A-Z]{6}`�
 - 후보 점수 읽기 게이트와 동일한 토큰으로
   `GET /trading/api/candidate-scoring/plan-outcomes?market=kr|kr_nxt|us|upbit[&from=YYYY-MM-DD&to=YYYY-MM-DD]`
   를 조회한다. CLI는 `uv run python -m scripts.level_plan_outcomes --market M [--from D --to D] [--run-id UUID]`다.
-  날짜 경계는 배치의 세션 날짜를 양끝 포함해 거른다. 두 경로 모두 READ ONLY 스냅샷과 8초 문장 제한을 쓴다.
-- 분봉 시작이 배치 컷오프 이후이고 종료가 만료·평가 시각 중 이른 시각 이하여야 한다.
-  KR은 research 1분봉의 KRX 또는 NTX, US는 research 1분봉의 상장 거래소,
+  날짜 경계는 배치의 세션 날짜를 양끝 포함해 거른다. 필터를 생략하면 시장의 최신 배치 하나를 읽고,
+  300개 플랜을 넘는 조회는 날짜 또는 `run_id`로 범위를 좁히도록 거부한다. API의 `limit`(기본 50, 최대 100)과
+  `offset`(기본 0)은 플랜 ID 순서로 행을 나눈다. `total`과 집계는 필터에 맞는 전체 플랜을 반영하며
+  `next_offset`은 다음 페이지가 있을 때 반환한다. CLI는 해당 범위의 행을 모두 반환한다.
+  두 경로 모두 READ ONLY 스냅샷과 8초 문장 제한을 쓰고 분봉은 한 플랜씩 모아 평가한다.
+- 분봉 시작이 배치의 입력 컷오프 이상이고 종료가 만료·평가 시각 중 이른 시각 이하여야 한다.
+  입력 컷오프부터의 가상 레벨 터치를 평가한다.
+  KR은 research 1분봉의 KRX 정규 또는 NTX 프리·애프터, US는 research 1분봉의 상장 거래소 정규장을 쓴다.
+  US 상장 거래소는 컷오프까지 존재하고 마지막 갱신까지 확인된 거래소를 쓴다. 증명이 없으면
+  `no_minute_bars`와 `listing_venue_unproven`을 반환한다.
   Upbit은 spot의 닫힌 1분봉을 쓴다. 양의 거래량과 평가 시각까지의 최초 수신이 필수다.
   최초 수신을 증명하지 못하는 research backfill·promotion 배치는 제외한다.
   KR 경매 개정도 `revised_at`이 평가 시각 이하여야 한다. 적격 봉이 없으면 `no_minute_bars`다.

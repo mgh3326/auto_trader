@@ -8,6 +8,8 @@ paths:
       tags:
       - candidate-scoring
       summary: Evaluate stored level plans using closed one-minute bars
+      description: Defaults to the newest batch. At most 300 plans may match the selected filters.
+        The aggregate covers the selected cohort, and limit and offset page the rows.
       operationId: get_level_plan_outcomes
       parameters:
       - name: market
@@ -34,6 +36,29 @@ paths:
         schema:
           type: string
           format: date
+      - name: run_id
+        in: query
+        required: false
+        description: Candidate-scoring run ID
+        schema:
+          type: string
+          format: uuid
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 50
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+          default: 0
       responses:
         '200':
           description: Successful Response
@@ -47,7 +72,7 @@ paths:
                 type: string
                 const: no-store
         '422':
-          description: Invalid query or inverted session date range
+          description: Invalid query, inverted session date range, or cohort exceeds 300 plans
           content:
             application/json:
               schema:
@@ -526,6 +551,16 @@ components:
             $ref: '#/components/schemas/OutcomeRow'
           title: Rows
           type: array
+        total:
+          type: integer
+          minimum: 0
+          maximum: 300
+          description: Number of plans in the selected cohort
+        next_offset:
+          type:
+          - integer
+          - 'null'
+          description: Next row offset, or null at the end of the cohort
         aggregate:
           items:
             $ref: '#/components/schemas/OutcomeGroup'
@@ -534,6 +569,8 @@ components:
       required:
       - evaluated_at
       - rows
+      - total
+      - next_offset
       - aggregate
       title: OutcomeReport
       type: object

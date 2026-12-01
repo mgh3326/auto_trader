@@ -310,18 +310,19 @@ async def test_outcome_snapshot_uses_venue_receipts_and_reference_session(db_ses
                 "day": cutoff.date(),
                 "symbol": symbol,
                 "venue": venue,
-                "segment": "KRX_REGULAR" if venue == "KRX" else "NXT_OVERLAP",
+                "segment": segment,
                 "high": high,
                 "low": low,
                 "volume": volume,
                 "received": received,
             }
-            for index, venue, low, high, volume, received in [
-                (0, "KRX", 99, 106, 1, cutoff + minute),
-                (1, "NTX", 85, 120, 1, cutoff + 2 * minute),
-                (1, "KRX", 85, 120, 0, cutoff + 2 * minute),
-                (2, "KRX", 85, 120, 1, evaluation + 2 * minute),
-                (3, "KRX", 99, 109, 1, cutoff + 4 * minute),
+            for index, venue, segment, low, high, volume, received in [
+                (0, "KRX", "KRX_REGULAR", 99, 106, 1, cutoff + minute),
+                (1, "NTX", "NXT_OVERLAP", 85, 120, 1, cutoff + 2 * minute),
+                (1, "KRX", "KRX_REGULAR", 85, 120, 0, cutoff + 2 * minute),
+                (2, "KRX", "KRX_REGULAR", 85, 120, 1, evaluation + 2 * minute),
+                (3, "KRX", "KRX_REGULAR", 99, 109, 1, cutoff + 4 * minute),
+                (4, "KRX", "UNKNOWN", 85, 120, 1, evaluation),
             ]
         ],
     )
@@ -362,3 +363,95 @@ async def test_outcome_snapshot_uses_venue_receipts_and_reference_session(db_ses
     updated = next(row for row in changed.rows if row.symbol == symbol)
     assert updated.outcome == "target_hit"
     assert updated.exit_at == cutoff + 3 * minute
+
+
+async def test_us_outcomes_do_not_use_listing_updated_after_plan_cutoff(db_session):
+    from app.models.us_symbol_universe import USSymbolUniverse
+    from tests.services.retro_v1.test_session_observation_db import _create_table_sql
+
+    market = "us"
+    table = "research.us_candles_1m"
+    if (
+        await db_session.scalar(text("SELECT to_regclass(:name)"), {"name": table})
+        is None
+    ):
+        await db_session.execute(
+            text(_create_table_sql("20261124_hk6145_session_minutes.py", table))
+        )
+    cutoff = _now().replace(hour=15, minute=0, second=0)
+    interval = timedelta(minutes=1)
+    evaluation = cutoff + 5 * interval
+    symbol = _symbol()
+    run = uuid4()
+    plan = replace(
+        _plan(symbol, cutoff),
+        market=market,
+        quote_currency="USD",
+        state="active",
+        reason_code=None,
+        buy_limit_price=Decimal(100),
+        buy_max_price=Decimal(101),
+        sell_target_price=Decimal(110),
+        stop_price=Decimal(90),
+        invalidation_price=Decimal(92),
+        quantity=Decimal(1),
+        notional=Decimal(100),
+        valid_until=cutoff + timedelta(days=7),
+    )
+    await store.insert_batch(
+        db_session,
+        replace(
+            _batch(symbol, now=cutoff, plan=plan),
+            market=market,
+            inputs={symbol: {"scoring_run_id": str(run)}},
+        ),
+    )
+    universe = USSymbolUniverse(
+        symbol=symbol,
+        exchange="NASD",
+        is_active=True,
+        created_at=cutoff - interval,
+        updated_at=cutoff - interval,
+    )
+    db_session.add(universe)
+    await db_session.execute(
+        text("""
+        INSERT INTO research.us_candles_1m (
+            time_utc, session_date, symbol, venue, session_segment, source,
+            open, high, low, close, volume, value, retrieved_at, batch_id
+        ) VALUES
+            (:start, :day, :symbol, 'NASD', 'US_REGULAR', 'KIS', 101, 102, 99, 101,
+             1, 101, :seen, 'hk7963-us-test'),
+            (:start, :day, :symbol, 'NYSE', 'US_REGULAR', 'KIS', 101, 102, 99, 101,
+             1, 101, :seen, 'hk7963-us-test')
+    """),
+        {
+            "start": cutoff,
+            "day": cutoff.date(),
+            "symbol": symbol,
+            "seen": cutoff + interval,
+        },
+    )
+    await db_session.commit()
+
+    proven = await outcomes.read_outcomes(
+        db_session, "us", run_id=run, evaluated_at=evaluation
+    )
+    assert proven.rows[0].touched_at == cutoff
+
+    await db_session.execute(
+        text(
+            "UPDATE public.us_symbol_universe SET exchange = 'NYSE', updated_at = :seen WHERE symbol = :symbol"
+        ),
+        {"seen": cutoff + interval, "symbol": symbol},
+    )
+    await db_session.commit()
+    after_transfer = await outcomes.read_outcomes(
+        db_session, "us", run_id=run, evaluated_at=evaluation
+    )
+    row = after_transfer.rows[0]
+    assert (row.outcome, row.reason, row.touched_at) == (
+        "no_minute_bars",
+        "listing_venue_unproven",
+        None,
+    )

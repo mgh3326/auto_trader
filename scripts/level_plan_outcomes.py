@@ -8,7 +8,12 @@ from uuid import UUID
 
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
-from app.services.level_plans.outcomes import OutcomeMarket, read_outcomes
+from app.services.level_plans.outcomes import (
+    MAX_COHORT_PLANS,
+    OutcomeCohortTooLarge,
+    OutcomeMarket,
+    read_outcomes,
+)
 
 
 async def _run(args: argparse.Namespace) -> None:
@@ -21,6 +26,7 @@ async def _run(args: argparse.Namespace) -> None:
             start_date=args.start_date,
             end_date=args.end_date,
             run_id=args.run_id,
+            limit=MAX_COHORT_PLANS,
         )
     print(report.model_dump_json(indent=2))
 
@@ -42,6 +48,8 @@ def main() -> None:
 
     try:
         asyncio.run(_run(args))
+    except OutcomeCohortTooLarge as exc:
+        parser.exit(2, f"{exc}\n")
     except (RetroReadError, PoolTimeoutError):
         parser.exit(1, "Level-plan outcome storage unavailable\n")
 
