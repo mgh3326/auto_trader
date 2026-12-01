@@ -148,6 +148,29 @@ def _toss_row(
     }
 
 
+class _FakeNested:
+    def __init__(self, log: list[str]):
+        self.log = log
+
+    async def __aenter__(self):
+        self.log.append("savepoint")
+        return None
+
+    async def __aexit__(self, *_exc):
+        self.log.append("release")
+        return False
+
+
+class _FakeDB:
+    """Only what the provisional Toss probe touches."""
+
+    def __init__(self):
+        self.log: list[str] = []
+
+    def begin_nested(self):
+        return _FakeNested(self.log)
+
+
 def _patch(
     monkeypatch,
     *,
@@ -186,7 +209,7 @@ def _patch(
 
 
 async def _run(market, cutoff, symbols, **kwargs):
-    return await ed.event_direction(None, symbols, market, cutoff)
+    return await ed.event_direction(_FakeDB(), symbols, market, cutoff)
 
 
 # ---- priority and the Toss AI source --------------------------------------
@@ -234,14 +257,57 @@ async def test_toss_absent_table_is_skipped(monkeypatch):
     assert "toss" not in seen
 
 
+class _DriverError(Exception):
+    def __init__(self, sqlstate: str):
+        super().__init__(sqlstate)
+        self.sqlstate = sqlstate
+
+
 async def test_toss_shape_mismatch_is_missing_not_an_error(monkeypatch):
     _patch(
         monkeypatch,
-        toss_error=ProgrammingError("SELECT 1", {}, Exception("undefined column")),
+        toss_error=ProgrammingError(
+            "SELECT 1", {}, _DriverError("42703")
+        ),  # undefined column
         kr_analyst=[],
     )
     value = (await _run("kr", CUTOFF_KR, ["005930"]))["005930"]
     assert value.missing
+
+
+@pytest.mark.parametrize("sqlstate", ["42P01", "42703", "42501"])
+async def test_provisional_toss_errors_degrade_to_missing(monkeypatch, sqlstate):
+    _patch(
+        monkeypatch,
+        toss_error=ProgrammingError("SELECT 1", {}, _DriverError(sqlstate)),
+        kr_analyst=[],
+    )
+    assert (await _run("kr", CUTOFF_KR, ["005930"]))["005930"].missing
+
+
+async def test_other_programming_errors_are_not_hidden(monkeypatch):
+    _patch(
+        monkeypatch,
+        toss_error=ProgrammingError("SELECT 1", {}, _DriverError("42601")),
+        kr_analyst=[],
+    )
+    with pytest.raises(ProgrammingError):
+        await _run("kr", CUTOFF_KR, ["005930"])
+
+
+async def test_toss_probe_and_read_run_inside_a_savepoint(monkeypatch):
+    _patch(monkeypatch, toss=[_toss_row(signal_direction="BUY")], kr_analyst=[])
+    db = _FakeDB()
+    result = await ed.event_direction(db, ["005930"], "kr", CUTOFF_KR)
+    assert result["005930"].direction == 1
+    assert db.log == ["savepoint", "release"]
+
+
+async def test_toss_absent_relation_still_releases_the_savepoint(monkeypatch):
+    _patch(monkeypatch, has_toss=False, kr_analyst=[])
+    db = _FakeDB()
+    assert (await ed.event_direction(db, ["005930"], "kr", CUTOFF_KR))["005930"].missing
+    assert db.log == ["savepoint", "release"]
 
 
 # ---- KR analyst: Naver goal price vs the same broker's previous -----------
@@ -454,10 +520,10 @@ async def test_us_target_revised_after_cutoff_is_not_used(monkeypatch):
     assert (await _run("us", CUTOFF_US, ["AAPL"]))["AAPL"].direction == 0
 
 
-async def test_us_event_outside_three_sessions_is_ignored(monkeypatch):
+async def test_us_event_one_session_past_the_window_is_ignored(monkeypatch):
     _patch(
         monkeypatch,
-        us_analyst=[_us_analyst_row(event_date=date(2026, 11, 23))],
+        us_analyst=[_us_analyst_row(event_date=date(2026, 11, 24))],
     )
     assert (await _run("us", CUTOFF_US, ["AAPL"]))["AAPL"].missing
 
@@ -537,8 +603,11 @@ async def test_markets_without_a_source_are_missing_without_reads(monkeypatch):
 
 
 async def test_within_session_helpers_fail_closed(monkeypatch):
-    assert ed.within_last_sessions("us", DAY, date(2026, 11, 24), 3)
-    assert not ed.within_last_sessions("us", DAY, date(2026, 11, 23), 3)
+    # The cutoff's own session counts as the first of the three.
+    assert ed.within_last_sessions("us", DAY, DAY, 3)
+    assert ed.within_last_sessions("us", DAY, date(2026, 11, 25), 3)
+    # 11-24 is the fourth session back (11-30, 11-27, 11-25 are the three).
+    assert not ed.within_last_sessions("us", DAY, date(2026, 11, 24), 3)
     assert ed.within_sessions_after("us", DAY, date(2026, 11, 26), 2)
     # 11-25 -> 11-27 (Thanksgiving 11-26 is closed) -> 11-30: also inside two.
     assert ed.within_sessions_after("us", DAY, date(2026, 11, 25), 2)
@@ -560,7 +629,7 @@ def _imports(path: Path) -> set[str]:
     return names
 
 
-def test_no_broker_order_or_writer_imports():
+async def test_no_broker_order_or_writer_imports():
     banned = ("app.services.brokers", "order", "ledger", "approval", "execution")
     imported = _imports(ROOT / "app/services/candidate_scoring/event_direction.py")
     assert imported
@@ -568,7 +637,7 @@ def test_no_broker_order_or_writer_imports():
         assert not any(word in name for word in banned), name
 
 
-def test_reader_sql_only_selects():
+async def test_reader_sql_only_selects():
     source = (
         (ROOT / "app/services/candidate_scoring/event_direction.py").read_text().upper()
     )

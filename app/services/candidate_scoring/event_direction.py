@@ -230,6 +230,16 @@ def _digest_ref(kind: str, key: str) -> str:
     return f"{kind}-" + hashlib.sha256(key.encode()).hexdigest()[:20]
 
 
+_PROVISIONAL_SHAPE_SQLSTATES = frozenset({"42P01", "42703", "42501"})
+
+
+def _provisional_shape_error(exc: ProgrammingError) -> bool:
+    """A missing relation/column/grant for the provisional Toss store."""
+    orig = getattr(exc, "orig", None)
+    sqlstate = getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
+    return sqlstate in _PROVISIONAL_SHAPE_SQLSTATES
+
+
 def _missibility(
     *,
     observed_at: datetime | None,
@@ -247,11 +257,16 @@ def _missibility(
 def within_last_sessions(
     market: Market, day: date, event_day: date, sessions: int
 ) -> bool:
-    """``event_day`` is one of the last ``sessions`` sessions up to ``day``."""
+    """``event_day`` is one of the last ``sessions`` sessions up to ``day``.
+
+    ``day`` itself counts as the first session when it is a session, so
+    ``sessions=3`` at a 2026-11-30 US cutoff admits 11-30, 11-27 and 11-25 and
+    rejects 11-24.
+    """
     if event_day > day:
         return False
     floor = day
-    for _ in range(sessions):
+    for _ in range(max(sessions - 1, 0)):
         floor = previous_trading_session(market, floor)  # type: ignore[arg-type]
         if floor is None:
             return False
@@ -366,6 +381,19 @@ _US_EARNINGS = """
 """
 
 
+async def _toss_rows(db: AsyncSession, params: dict[str, Any]) -> list[Any] | None:
+    """Probe and read the provisional hk 7857 store inside a savepoint.
+
+    The probe starts the caller's transaction, so a failing statement aborts it
+    unless the whole attempt sits in its own savepoint. ``None`` means the
+    relation does not exist yet.
+    """
+    async with db.begin_nested():
+        if not await _has_relation(db, TOSS_AI_SIGNALS_TABLE):
+            return None
+        return await _fetch(db, _TOSS_AI, params)
+
+
 async def _apply_toss(
     db: AsyncSession,
     symbols: Sequence[str],
@@ -374,13 +402,19 @@ async def _apply_toss(
     day: date,
 ) -> None:
     try:
-        if not await _has_relation(db, TOSS_AI_SIGNALS_TABLE):
-            return
-        rows = await _fetch(
-            db, _TOSS_AI, {"symbols": list(symbols), "day": day, "cutoff": cutoff}
+        rows = await _toss_rows(
+            db, {"symbols": list(symbols), "day": day, "cutoff": cutoff}
         )
-    except ProgrammingError:
-        # The hk 7857 store is provisional here; a shape mismatch is "missing".
+    except ProgrammingError as exc:
+        # The hk 7857 store is provisional here: a missing relation, missing
+        # column or missing grant degrades to "missing". Any other programming
+        # error is a real bug and is not hidden. The savepoint above has
+        # already rolled the failed attempt back, so the caller's transaction
+        # stays usable.
+        if not _provisional_shape_error(exc):
+            raise
+        return
+    if rows is None:
         return
     for row in rows:
         direction = toss_direction(row["signal_direction"])

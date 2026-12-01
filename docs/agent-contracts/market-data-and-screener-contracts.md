@@ -2570,8 +2570,8 @@ out-of-process 전용).
 |#|source|대상|규칙|
 |---|---|---|---|
 |1|`toss_ai`|kr|hk 7857 저장소의 `signalDirection`(닫힌 매핑 `BUY/STRONG_BUY/UP/POSITIVE`=+1, `SELL/STRONG_SELL/DOWN/NEGATIVE`=-1, `NEUTRAL/HOLD/NONE/FLAT`=0, 그 밖=무시). `baseDate` = 컷오프의 KST 세션 날짜|
-|2|`benzinga:analyst_rating`|us|`category='analyst_rating'`, `source='benzinga'` 행의 action/target. 하향 조정(`Downgrades`)·목표가 인하 또는 `pt_current < pt_prior` 면 -1(혼재 행은 하락이 이긴다), 상향 조정·목표가 인상이면 +1, 방향 근거 없이 평점/목표가만 있으면 0. 최근 3세션|
-|2|`naver_research:goal_price`|kr|`research_reports`(source `naver_research`)의 `symbol_candidates[].goal_price` 를 같은 broker(`broker_code`→`analyst`)의 직전 보고서 목표가와 비교: 인상 +1·인하 -1·동일 0. 직전 보고서가 없으면 missing(중립 아님). 보고서는 최근 3세션|
+|2|`benzinga:analyst_rating`|us|`category='analyst_rating'`, `source='benzinga'` 행의 action/target. 하향 조정(`Downgrades`)·목표가 인하 또는 `pt_current < pt_prior` 면 -1(혼재 행은 하락이 이긴다), 상향 조정·목표가 인상이면 +1, 방향 근거 없이 평점/목표가만 있으면 0. 컷오프 세션을 포함한 최근 3세션(2026-11-30 US 컷오프면 11-30·11-27·11-25 이고 11-24 는 창 밖)|
+|2|`naver_research:goal_price`|kr|`research_reports`(source `naver_research`)의 `symbol_candidates[].goal_price` 를 같은 broker(`broker_code`→`analyst`)의 직전 보고서 목표가와 비교: 인상 +1·인하 -1·동일 0. 직전 보고서가 없으면 missing(중립 아님). 현재 보고서는 컷오프 세션을 포함한 최근 3세션이고 직전 보고서는 창 밖일 수 있다(목표가 비교용)|
 |3|`benzinga:earnings`·`finnhub:earnings`|us|`status='released'` 실적 행의 `eps`(없으면 `revenue`) `actual` vs `forecast`: 초과 +1·미달 -1·동일 0. 공시 후 2세션 이내|
 
 **시점 규칙(non_price.py 와 같다)**: 제공자 시각과 우리 최초 수신(`first_received_at`)이 **둘 다**
@@ -2589,9 +2589,12 @@ Naver 보고서는 `rr-<sha256(dedup_key)[:20]>`, Toss 신호는 `toss-ai:<baseD
 
 🔴 **Toss 저장소는 잠정 의존이다**: hk 7857 이 아직 머지되지 않았으므로 이 모듈은
 `TOSS_AI_SIGNALS_TABLE`(`public.toss_ai_signals`, 열 `symbol`·`base_date`·`signal_direction`·
-`observed_at`·`first_received_at`)이 `to_regclass` 로 없으면 조용히 건너뛰고, 열 모양이 아직
-맞지 않아 `ProgrammingError` 가 나도 missing 으로 처리한다(오류로 승격하지 않는다). hk 7857 의
-정의가 확정되면 이 상수·질의를 그 저장소에 맞춘다.
+`observed_at`·`first_received_at`)이 `to_regclass` 로 없으면 조용히 건너뛴다. 프로브와 질의는
+호출자 트랜잭션 안의 **savepoint**(`db.begin_nested()`)에서 돌고, 예외는 그 밖에서 잡는다 —
+그래야 실패한 시도가 호출자 트랜잭션을 abort 시키지 않는다. 저장소 모양이 아직 맞지 않아 나는
+`ProgrammingError` 중 **sqlstate `42P01`(정의되지 않은 테이블)·`42703`(정의되지 않은 열)·
+`42501`(SELECT 권한 없음)** 만 missing 으로 처리하고, 그 밖의 `ProgrammingError` 는 숨기지 않고
+그대로 올린다. hk 7857 의 정의가 확정되면 이 상수·질의를 그 저장소에 맞춘다.
 
 **배선은 아직 없다**: 정책 v5 의 `toss_ai_direction` 슬롯을 `event_direction` 으로 바꾸는 배선은
 hk 7856 머지 뒤 별도 변경이다. 그때까지 이 모듈은 테스트와 계약만 노출하며 점수 회차·후보 순위·
