@@ -65,7 +65,28 @@ ROW = {
         },
         "flow": {"observation": None, "percentile": None, "reason": "missing_data"},
     },
+    # hk 7900: a row stored with the per-row provisional verdicts.
+    "provisional_factors": {
+        "event_direction": {
+            "state": "used",
+            "reason": None,
+            "value": "1",
+            "weight": "0.5",
+            "source": "analyst_action",
+            "label": "점수 반영 · 미검증",
+        },
+        "rsi_5m": {
+            "state": "unused",
+            "reason": "time_unproven",
+            "value": None,
+            "weight": None,
+            "source": None,
+            "label": None,
+        },
+    },
 }
+# A row stored before hk 7900 has no provisional_factors key.
+LEGACY_ROW = {key: value for key, value in ROW.items() if key != "provisional_factors"}
 PLAN = {
     "symbol": "123456",
     "plan_version": 2,
@@ -292,10 +313,10 @@ def _example_payload():
     }
     return {
         "policy_version": "synthetic-v1",
-        "buy": [ROW, {**ROW, "symbol": "654321"}],
+        "buy": [ROW, {**LEGACY_ROW, "symbol": "654321"}],
         "sell": [
             {
-                **ROW,
+                **LEGACY_ROW,
                 "rank": None,
                 "buy_strength": None,
                 "pending_news": None,

@@ -2253,18 +2253,21 @@ Upbit 시장 경보 제외의 `detail`은 관측 상태(`upbit:warning`·`upbit:
   참여하고 `data_readiness`의 분모에서 빠진다. 검증되지 않은 요인이 보드를 통째로
   순위 없이 만들면 "게이트 추가"가 되기 때문이다.
 - **`rsi_5m`** (KR 전용, 가중치 1 → 0.5, buy −1·sell +1 — 일봉 `rsi`와 같은 방향):
-  hk 7790 저장소 `research.kr_rsi_5m`에서 **같은 KST 세션 날짜**의 **가장 늦은
-  닫힌** 5분 봉 RSI(14)를 쓴다. 닫힘이란 봉 종료(`bucket_start + 5분`)가 컷오프보다
-  엄격히 앞선 것이고, 🔴 그 RSI 행 자체도 컷오프보다 엄격히 앞서 저장됐어야
-  한다(`stored_at < cutoff` — `first_received_at`은 입력 분봉의 수신일 뿐이고
-  기록기가 늦게 append할 수 있다). 그래서 cutoff 이후에 추가된 행(늦은 recorder
-  실행이 만든 NULL 봉 포함)은 그 cutoff의 판단을 바꾸지 못하고, 관측 가용
-  시각(`first_observed_at`)도 `stored_at`이다. 또 유예(grace) 경로로 확인된 짧은
-  봉이 닫히기 전에 들어오지 않고, 열린 봉·늦게 저장된 봉은 더 이른 닫힌 봉으로
-  넘어간다. 같은 봉이 KRX·NTX에 함께 있으면 KRX를 쓴다. 🔴 그렇게 선택된 최신
-  닫힌 봉의 `rsi`가 NULL이면(저장소의 `undefined_rsi` 등) 그 종목은 **관측 없음**
-  (`missing`)이며 더 오래된 봉으로 대체하지 않는다. 표가 없는 DB(마이그레이션 전,
-  SQLSTATE `42P01`)는 회차를 실패시키지 않고 `source_state="not_collected"`다.
+  hk 7790 저장소 `research.kr_rsi_5m`에서 **가장 늦은 닫힌** 5분 봉 RSI(14)를
+  쓴다(hk 7900). 닫힘이란 봉 종료(`bucket_start + 5분`)가 컷오프보다 엄격히 앞선
+  것이다. 🔴 **그 봉 하나만 판단한다**: 그 봉의 행이 컷오프보다 엄격히 앞서
+  수신(`first_received_at`)·저장(`stored_at`)되지 않았거나 수신이 봉 시작보다
+  이르거나 저장보다 늦으면 요인은 쓰이지 않고 사유가 `time_unproven`이며, **더 이른
+  봉으로 대체하지 않는다**(hk 7856의 "늦게 저장된 봉은 더 이른 봉으로 넘어간다"를
+  대체한다). 읽기는 컷오프 이후에 저장된 행까지 읽어 그 봉이 결정 봉임을 안다.
+  관측 가용 시각(`first_observed_at`)은 `stored_at`이다. 유예(grace) 경로로 확인된
+  짧은 봉은 닫히기 전에 결정 봉이 되지 않는다. 같은 봉에서는 받아들일 수 있는 행 중
+  KRX를 NTX보다 먼저 쓴다. 결정 봉이 컷오프의 KST 세션 날짜가 아니면 `stale`이다.
+  결정 봉의 첫 행의 `rsi`가 NULL·범위 밖이면(저장소의 `undefined_rsi` 등)
+  `not_collected`이며 더 오래된 봉으로 대체하지 않는다. 최근 14일 안에 닫힌 봉이
+  없는 종목은 `not_collected`다. 표가 없는 DB(마이그레이션 전, SQLSTATE `42P01`,
+  hk 7901 전 운영 상태)는 회차를 실패시키지 않고 `source_state="not_collected"`이며
+  모든 KR 행의 `rsi_5m`이 `not_collected`다.
 - **`sector_strength`** (KR·US, 가중치 1 → 0.5, buy +1·sell −1): hk 7325 뷰
   (`app/services/invest_sector_strength.py`)를 컷오프 기준으로 다시 계산한다
   (`sector_strength_at`). 각 일봉은 **정산 시각**(KR 20:00 KST, US 그 UTC 날짜의
@@ -2278,12 +2281,35 @@ Upbit 시장 경보 제외의 `detail`은 관측 상태(`upbit:warning`·`upbit:
   게이트(국내 60%, 미국 75% 매핑과 3개 이상 섹터)를 통과하지 못하면 값이 없다
   (추측하지 않는다). 그때 `factor_validation`의 `source_state`는 `unavailable`이고
   `source_reason`에 게이트 사유가 남는다. 섹터 매핑 이력은 저장되지 않아 현재
-  매핑을 쓴다.
-- **선언만 된 슬롯**: `toss_ai_direction`(hk 7857)과 `intraday_investor_flow`
-  (hk 7826/7827)는 소스 표가 아직 없어 아무것도 읽지 않는다. `factor_validation`
-  에서 `source_state="not_collected"`이고 요인 값은 `missing`이다. 0으로 채우지
-  않고 준비도 분모에도 넣지 않는다. 시장 적용 범위가 아닌 요인은 `not_applicable`
-  다(예: KR 밖의 `rsi_5m`, 암호화폐의 `sector_strength`).
+  매핑을 쓴다. 뷰의 마지막 정산 시각이 컷오프보다 7일 넘게 앞서면 값을 붙이지 않고
+  모든 행이 `stale`이다(hk 7900). 달력 미상(`session_calendar_unavailable`)은
+  `time_unproven`, 그 밖의 게이트와 매핑 없는 종목은 `not_collected`다.
+- **`event_direction`** (KR·US, 가중치 1 → 0.5, buy +1·sell −1; hk 7900에서
+  `toss_ai_direction` 슬롯 이름을 바꾸고 배선): 아래 hk 7859 절의
+  `event_direction(session, symbols, market, cutoff)`를 그대로 읽는다. 값은 +1·−1,
+  명시적 중립은 **쓰이는 값 0**이고, 결측(`MISSING`)은 `not_collected`이며 0으로
+  채우지 않는다. 행의 `provisional_factors.event_direction.source`는 닫힌 라벨
+  `toss_ai`·`analyst_action`(Benzinga 등급·Naver 목표가)·`earnings_result`이고,
+  관측의 `source`는 원 소스와 사건 참조(`benzinga:analyst_rating:evt-…`)다. 회차
+  증거의 `first_stored_session_reason`은 여러 저장소의 합성이라 `not_tracked`다.
+- **선언만 된 슬롯**: `intraday_investor_flow`(hk 7826/7827, KR)는 소스 표가 아직
+  없어 아무것도 읽지 않는다. KR `factor_validation`에서
+  `source_state="not_collected"`이고 요인 값은 `missing`이며, KR 밖에서는
+  `not_applicable`이다. 0으로 채우지 않고 준비도 분모에도 넣지 않는다. 시장 적용
+  범위가 아닌 요인은 `not_applicable`다(예: KR 밖의 `rsi_5m`, 암호화폐의
+  `sector_strength`·`event_direction`).
+- **행별 판정 `provisional_factors` (hk 7900)**: 새 회차의 모든 보드 행은 정책의
+  잠정 요인마다 하나의 판정을 저장한다 — `used`(값이 순위 검사를 통과해 잠정
+  가중치로 들어감: `value`, `weight`(예: `"0.5"`), `source`, 라벨
+  `"점수 반영 · 미검증"`) 또는 `unused`와 닫힌 사유 하나: `not_collected`(그 종목의
+  소스 행이 없음, 소스 표 없음, 결정 행에 값 없음), `time_unproven`(결정 행의
+  제공자·사건 시각이나 우리 최초 수신·저장 시각이 컷오프보다 앞섬을 증명할 수 없음,
+  컷오프 이후 수신·개정 포함), `stale`(받아들일 수 있는 최신 값이 요인의 허용 나이보다
+  오래됨), `not_applicable`(시장이나 보드가 그 요인을 쓰지 않음 — `cash_raising`
+  보드는 모든 잠정 요인이 `not_applicable`). 사유는 읽기 경로가 종목별로 정한
+  판정이 우선이고, 없으면 순위 계산의 사유를 닫힌 집합으로 옮긴다(오래된 값 →
+  `stale`, 시각 미증명 → `time_unproven`, 그 밖 → `not_collected`). 과거 회차는
+  다시 쓰지 않는다.
 - **회차 기록**: `factor_validation`이 요인마다 `validation_state`, `source`,
   `source_state`(`wired`·`unavailable`·`not_collected`·`not_applicable`·
   `not_tracked`), `first_stored_session`(그 소스가 컷오프까지 저장한 첫 세션,
@@ -2299,8 +2325,10 @@ Upbit 시장 경보 제외의 `detail`은 관측 상태(`upbit:warning`·`upbit:
   실제로 쓴 봉 중 가장 이른 세션이다. 기존 요인은 `not_tracked`다. 이 값을
   hk 7858이 20세션 검증의 기준으로 쓴다. 과거 회차는 소급하지 않는다.
 - **계약**: `contracts/candidate-scoring/v1/openapi.yaml`의 `Factor`에 선택 필드
-  `validation_state`가 있고, 이 필드가 없던 시절 회차는 null이다. HTTP v1의 기존
-  필드·의미는 그대로다.
+  `validation_state`가 있고, 이 필드가 없던 시절 회차는 null이다. `BoardRow`에는
+  선택 필드 `provisional_factors`(요인 이름 → `ProvisionalFactor`: `state`·`reason`·
+  `value`·`weight`·`source`·`label`)가 있고, hk 7900 전에 저장된 행은 null이다.
+  HTTP v1의 기존 필드·의미는 그대로다(호환 확장).
 
 #### 후보 순위 HTTP v1 읽기 계약 (hk 7567)
 
@@ -2660,9 +2688,9 @@ Naver 보고서는 `rr-<sha256(dedup_key)[:20]>`, Toss 신호는 `toss-ai:<baseD
 `42501`(SELECT 권한 없음)** 만 missing 으로 처리하고, 그 밖의 `ProgrammingError` 는 숨기지 않고
 그대로 올린다. hk 7857 의 정의가 확정되면 이 상수·질의를 그 저장소에 맞춘다.
 
-**배선은 아직 없다**: 정책 v5 의 `toss_ai_direction` 슬롯을 `event_direction` 으로 바꾸는 배선은
-hk 7856 머지 뒤 별도 변경이다. 그때까지 이 모듈은 테스트와 계약만 노출하며 점수 회차·후보 순위·
-주문·승인 경로는 이 값을 읽지 않는다.
+**배선 (hk 7900)**: 정책 v5 의 잠정 요인 `event_direction` 이 이 함수를 읽는다(`provisional.py`
+`_add_event_direction`, 위 「정책 v5」 절). 점수 회차·후보 순위만 읽고 주문·승인 경로는 이 값을
+읽지 않는다.
 
 **테스트**: `tests/services/candidate_scoring/test_event_direction.py`(소스별·우선순위·세션 창·
 수신 지연 제외·missing vs neutral·KR/US·Toss 부재/모양 불일치), `..._db.py`(CI DB 왕복).

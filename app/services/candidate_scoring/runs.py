@@ -17,6 +17,8 @@ from app.services.candidate_scoring.provisional import (
     FACTOR_MARKETS,
     FACTOR_SOURCES,
     PENDING_FACTORS,
+    USED_LABEL,
+    UnusedReason,
     inapplicable_factors,
 )
 from app.services.candidate_scoring.ranking import (
@@ -284,7 +286,7 @@ def _factor_validation(
     runtime = sources or {}
     for name in policy.factors["buy"]:
         state = policy.factor_validation.get(name, "validated")
-        if name in PENDING_FACTORS:
+        if name in PENDING_FACTORS and market in FACTOR_MARKETS.get(name, frozenset()):
             entries[name] = _validation_entry(
                 state,
                 source=PENDING_FACTORS[name],
@@ -292,7 +294,7 @@ def _factor_validation(
                 first_reason="source_not_collected",
             )
             continue
-        declared = FACTOR_SOURCES.get(name)
+        declared = FACTOR_SOURCES.get(name, PENDING_FACTORS.get(name))
         if declared is None:
             entries[name] = _validation_entry(
                 state,
@@ -332,6 +334,80 @@ def _factor_validation(
             reason=evidence.get("source_reason"),
         )
     return entries
+
+
+# Ranking reasons (``FactorResult.reason``) that mean the value's time could
+# not be proven before the cutoff.
+_TIME_UNPROVEN = frozenset(
+    {"timestamp_unproven", "event_at_or_after_cutoff", "observed_at_or_after_cutoff"}
+)
+
+
+def _provisional_entry(
+    factor: Mapping[str, Any] | None,
+    weight: Any,
+    reader: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    """One provisional factor on one row: used, or exactly one unused reason.
+
+    ``used`` means the factor's value was admitted by the ranking checks and
+    carries the provisional (half) weight. Otherwise the reader's own verdict
+    for the symbol wins; without one, the ranking's reason is mapped onto the
+    closed set (a stale value -> ``stale``, an unproven time ->
+    ``time_unproven``, anything else -> ``not_collected``).
+    """
+    if factor is not None and factor["usage"] == "used":
+        observation = factor["observation"]
+        return {
+            "state": "used",
+            "reason": None,
+            "value": observation["value"],
+            "weight": str(weight),
+            "source": (reader or {}).get("source") or observation["source"],
+            "label": USED_LABEL,
+        }
+    reason: UnusedReason | None = (reader or {}).get("reason")
+    if reason is None:
+        if factor is not None and factor["usage"] == "present_but_stale":
+            reason = "stale"
+        elif factor is not None and factor["reason"] in _TIME_UNPROVEN:
+            reason = "time_unproven"
+        else:
+            reason = "not_collected"
+    return _unused(reason)
+
+
+def _unused(reason: UnusedReason) -> dict[str, Any]:
+    return {
+        "state": "unused",
+        "reason": reason,
+        "value": None,
+        "weight": None,
+        "source": None,
+        "label": None,
+    }
+
+
+def _provisional_block(
+    row: Mapping[str, Any],
+    board: Board,
+    market: str,
+    names: Sequence[str],
+    rules: Mapping[str, FactorRule] | None,
+    sources: Mapping[str, Mapping[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    """Every provisional factor of the policy for one scored row (hk 7900)."""
+    block: dict[str, dict[str, Any]] = {}
+    for name in names:
+        if rules is None or market not in FACTOR_MARKETS.get(name, frozenset()):
+            # The board does not score this factor, or its market has no source.
+            block[name] = _unused("not_applicable")
+            continue
+        reader = (sources.get(name) or {}).get("symbols", {}).get(row["symbol"])
+        block[name] = _provisional_entry(
+            row["factors"].get(name), rules[name].weight, reader
+        )
+    return block
 
 
 def build_payload(
@@ -442,9 +518,24 @@ def build_payload(
         "futures_short": None,
     }
 
+    provisional_names = [name for name in policy.factors["buy"] if name in provisional]
+    runtime_sources = factor_sources or {}
+
     def rows(board: Board, results: list[CandidateResult]) -> list[dict[str, Any]]:
         extra = holdings if board in HOLDINGS_BOARDS else {}
-        return [{**_candidate(row, board), **extra} for row in results]
+        stored = []
+        for row in results:
+            candidate = {**_candidate(row, board), **extra}
+            candidate["provisional_factors"] = _provisional_block(
+                candidate,
+                board,
+                market,
+                provisional_names,
+                board_rules.get(board),
+                runtime_sources,
+            )
+            stored.append(candidate)
+        return stored
 
     boards: dict[Board, list[dict[str, Any]]] = {}
     for board, rules in board_rules.items():
