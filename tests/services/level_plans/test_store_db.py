@@ -504,8 +504,10 @@ async def test_us_outcomes_do_not_use_listing_updated_after_plan_cutoff(
 
 
 def _upbit_plan(symbol: str, cutoff: datetime, valid_until: datetime) -> rules.Plan:
+    # ``_plan`` builds a KR plan and validates a KR symbol; relabel it afterwards.
     return replace(
-        _plan(symbol, cutoff),
+        _plan(_symbol(), cutoff),
+        symbol=symbol,
         market="upbit",
         quote_currency="KRW",
         state="active",
