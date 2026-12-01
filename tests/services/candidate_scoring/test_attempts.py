@@ -148,8 +148,8 @@ def test_migration_vocabulary_matches_the_code():
         Path(__file__).resolve().parents[3]
         / "alembic/versions/20261202_hk8012_scoring_attempts.py"
     ).read_text()
-    reasons = re.search(r'_FAILURE_REASONS = "\((.*?)\)"', text)
-    triggers = re.search(r'_TRIGGER_KINDS = "\((.*?)\)"', text)
+    reasons = re.search(r"failure_reason IN \((.*?)\)", text)
+    triggers = re.search(r"trigger_kind IN \((.*?)\)", text)
     assert reasons and triggers
     assert tuple(re.findall(r"'(\w+)'", reasons.group(1))) == attempts.FAILURE_REASONS
     assert tuple(re.findall(r"'(\w+)'", triggers.group(1))) == attempts.TRIGGER_KINDS

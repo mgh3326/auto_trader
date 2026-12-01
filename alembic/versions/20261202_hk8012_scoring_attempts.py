@@ -29,13 +29,10 @@ down_revision: str | Sequence[str] | None = "20261202_hk8005_plan_excluded"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
-# The closed vocabularies; ``app.services.candidate_scoring.attempts`` repeats
-# them and a test pins the two copies together.
-_TRIGGER_KINDS = "('schedule', 'change')"
-_FAILURE_REASONS = "('database_error', 'timeout', 'build_error')"
-
 
 def upgrade() -> None:
+    # The closed vocabularies below are repeated by
+    # ``app.services.candidate_scoring.attempts``; a test pins the two copies.
     op.create_table(
         "candidate_scoring_attempts",
         sa.Column("id", sa.Uuid(), primary_key=True),
@@ -58,7 +55,7 @@ def upgrade() -> None:
             name="ck_candidate_scoring_attempts_market",
         ),
         sa.CheckConstraint(
-            f"trigger_kind IN {_TRIGGER_KINDS}",
+            "trigger_kind IN ('schedule', 'change')",
             name="ck_candidate_scoring_attempts_trigger",
         ),
         sa.CheckConstraint(
@@ -70,7 +67,7 @@ def upgrade() -> None:
             "(outcome = 'stored' AND run_id IS NOT NULL AND failure_reason IS NULL"
             " AND exception_class IS NULL)"
             " OR (outcome = 'failed' AND run_id IS NULL"
-            f" AND failure_reason IN {_FAILURE_REASONS}"
+            " AND failure_reason IN ('database_error', 'timeout', 'build_error')"
             " AND exception_class IS NOT NULL AND char_length(exception_class) <= 100)",
             name="ck_candidate_scoring_attempts_outcome",
         ),
