@@ -47,30 +47,50 @@ def parse_timestamp(raw: Any) -> dt.datetime | None:
 
 
 def parse_decimal(raw: Any) -> Decimal | None:
-    """Parse an exact decimal; percent strings are divided by 100. Never float."""
+    """Parse an exact decimal on one ratio scale.
+
+    A bare JSON number is kept at the scale the provider wrote it (the capture's
+    ``profitLossRate`` is already a ratio: ``0`` stays 0 and ``2.5`` stays 2.5),
+    and a percent string is converted to that same ratio scale exactly once
+    (``"2.5%"`` -> ``0.025``). JSON floats go through ``repr`` so the exact
+    decimal the provider wrote is kept without binary noise. A non-finite value
+    (``NaN``/``Infinity``) is missing, never a value.
+    """
     if raw is None or isinstance(raw, bool):
         return None
-    if isinstance(raw, (int,)):
-        return Decimal(raw)
-    if isinstance(raw, float):
+    if isinstance(raw, int):
+        value = Decimal(raw)
+    elif isinstance(raw, float):
+        value = Decimal(repr(raw))
+    elif isinstance(raw, Decimal):
+        value = raw
+    elif isinstance(raw, str):
+        text = raw.strip().replace(",", "")
+        if not text:
+            return None
+        percent = text.endswith("%")
+        if percent:
+            text = text[:-1].strip()
+        try:
+            value = Decimal(text)
+        except InvalidOperation:
+            return None
+        if percent:
+            value = value / Decimal(100)
+    else:
         return None
-    if isinstance(raw, Decimal):
-        return raw
-    if not isinstance(raw, str):
+    return value if value.is_finite() else None
+
+
+def parse_date(raw: Any) -> dt.date | None:
+    """Parse a provider date (``baseDate``) as a calendar date; never guessed."""
+    text = _text_or_none(raw)
+    if text is None:
         return None
-    text = raw.strip().replace(",", "")
-    if not text:
-        return None
-    percent = text.endswith("%")
-    if percent:
-        text = text[:-1].strip()
     try:
-        value = Decimal(text)
-    except InvalidOperation:
+        return dt.date.fromisoformat(text.strip())
+    except ValueError:
         return None
-    if percent:
-        value = value / Decimal(100)
-    return value
 
 
 def map_product_code(product_code: Any) -> tuple[str | None, str | None]:
@@ -138,8 +158,8 @@ def _feed_entry(entry: dict[str, Any]) -> dict[str, Any]:
     summary = _as_dict(entry.get("reasoningSummary"))
     asset_info = _as_dict(summary.get("assetInfo"))
     return {
-        "trace_id": entry.get("traceId") or entry.get("trace_id"),
-        "signal_id": entry.get("signalId") or entry.get("signal_id"),
+        "trace_id": _text_or_none(entry.get("traceId") or entry.get("trace_id")),
+        "signal_id": _text_or_none(entry.get("signalId") or entry.get("signal_id")),
         "product_code": (
             asset_info.get("code")
             or entry.get("productCode")
@@ -161,8 +181,8 @@ def _detail_entry(body: dict[str, Any]) -> dict[str, Any]:
     description = _as_dict(reasoning.get("description"))
     related = _as_dict(body.get("relatedReasoning"))
     return {
-        "trace_id": body.get("traceId") or body.get("trace_id"),
-        "signal_id": body.get("signalId") or body.get("signal_id"),
+        "trace_id": _text_or_none(body.get("traceId") or body.get("trace_id")),
+        "signal_id": _text_or_none(body.get("signalId") or body.get("signal_id")),
         "product_code": (
             issue.get("assetCode")
             or _as_dict(body.get("issue")).get("assetCode")
@@ -173,7 +193,7 @@ def _detail_entry(body: dict[str, Any]) -> dict[str, Any]:
         "signal_direction": body.get("signalDirection"),
         "serving_type": body.get("servingType"),
         "base_date": body.get("baseDate"),
-        "provider_created_at_raw": body.get("createdAt"),
+        "observed_at_raw": body.get("createdAt"),
         "profit_loss_rate": issue.get("profitLossRate"),
         "reasoning_description": (
             description.get("text")
@@ -278,7 +298,8 @@ def build_signal(
     if not isinstance(product_code, str) or not product_code.strip():
         return None
     symbol, symbol_reason = map_product_code(product_code)
-    created_raw = (detail or {}).get("provider_created_at_raw")
+    created_raw = (detail or {}).get("observed_at_raw")
+    base_date_raw = _text_or_none((detail or {}).get("base_date"))
     direction = _text_or_none((detail or {}).get("signal_direction")) or (
         _text_or_none((feed or {}).get("signal_direction"))
     )
@@ -294,21 +315,21 @@ def build_signal(
     news = _news_rows(trace_id, (detail or {}).get("news"))
     signal: dict[str, Any] = {
         "trace_id": trace_id,
-        "signal_id": (detail or {}).get("signal_id") or (feed or {}).get("signal_id"),
+        "signal_id": _text_or_none((detail or {}).get("signal_id"))
+        or _text_or_none((feed or {}).get("signal_id")),
         "product_code": product_code.strip(),
         "symbol": symbol,
         "symbol_reason": symbol_reason,
-        "asset_type": (feed or {}).get("asset_type")
-        or (detail or {}).get("asset_type"),
+        "asset_type": _text_or_none((feed or {}).get("asset_type"))
+        or _text_or_none((detail or {}).get("asset_type")),
         "signal_direction": direction,
-        "category_type": (feed or {}).get("category_type"),
-        "investment_type": (feed or {}).get("investment_type"),
-        "serving_type": (detail or {}).get("serving_type"),
-        "base_date": _text_or_none((detail or {}).get("base_date")),
-        "provider_created_at": parse_timestamp(created_raw),
-        "provider_created_at_raw": created_raw
-        if isinstance(created_raw, str)
-        else None,
+        "category_type": _text_or_none((feed or {}).get("category_type")),
+        "investment_type": _text_or_none((feed or {}).get("investment_type")),
+        "serving_type": _text_or_none((detail or {}).get("serving_type")),
+        "base_date": parse_date(base_date_raw),
+        "base_date_raw": base_date_raw,
+        "observed_at": parse_timestamp(created_raw),
+        "observed_at_raw": created_raw if isinstance(created_raw, str) else None,
         "profit_loss_rate": profit,
         "reasoning_description": _text_or_none(
             (detail or {}).get("reasoning_description")

@@ -129,8 +129,24 @@ def test_parse_decimal_exact_and_percent() -> None:
     assert p.parse_decimal("1,234.5") == Decimal("1234.5")
     assert p.parse_decimal(3) == Decimal(3)
     assert p.parse_decimal(0) == Decimal(0)
-    assert p.parse_decimal(2.5) is None
+    # A bare JSON number keeps the scale the provider wrote; a percent string
+    # is converted to that same ratio scale exactly once.
+    assert p.parse_decimal(2.5) == Decimal("2.5")
+    assert p.parse_decimal("2.5") == Decimal("2.5")
+    assert p.parse_decimal(0.1) == Decimal("0.1")
     assert p.parse_decimal("") is None
+
+
+def test_parse_decimal_rejects_non_finite_values() -> None:
+    for raw in ("NaN", "sNaN", "Infinity", "-Infinity", float("nan"), float("inf")):
+        assert p.parse_decimal(raw) is None
+
+
+def test_parse_date_reads_provider_base_date() -> None:
+    assert p.parse_date("2026-12-01") == dt.date(2026, 12, 1)
+    assert p.parse_date("2026-12-01T00:00:00Z") is None
+    assert p.parse_date("") is None
+    assert p.parse_date(None) is None
 
 
 def test_map_product_code_kr_us_and_unmapped() -> None:
@@ -159,7 +175,7 @@ def test_build_signal_materializes_row_and_dedupes_news() -> None:
     assert signal["symbol"] == "005930"
     assert signal["symbol_reason"] is None
     assert signal["signal_direction"] == "BUY"
-    assert signal["provider_created_at"] == dt.datetime(
+    assert signal["observed_at"] == dt.datetime(
         2026,
         12,
         1,
@@ -167,11 +183,36 @@ def test_build_signal_materializes_row_and_dedupes_news() -> None:
         15,
         tzinfo=dt.timezone(dt.timedelta(hours=9)),
     )
+    assert signal["base_date"] == dt.date(2026, 12, 1)
+    assert signal["base_date_raw"] == "2026-12-01"
     assert signal["profit_loss_rate"] == Decimal("0.025")
     assert signal["keywords"] == ["반도체", "HBM"]
     assert signal["source"] == "toss_ai_capture"
     # duplicate news id collapses to one row
     assert [item["news_id"] for item in news] == ["n1"]
+
+
+def test_non_text_provider_values_are_dropped_not_stored() -> None:
+    body = _detail_body()
+    body["signalId"] = 12345
+    body["servingType"] = {"oops": True}
+    parsed = p.parse_capture_line(_line("detail", body, trace_id="trace-types"))
+    signal, _ = _materialize(parsed["signals"][0])
+    assert signal["signal_id"] is None
+    assert signal["serving_type"] is None
+
+    feed_body = _feed_body()
+    feed_body["traceId"] = "trace-types"
+    feed_body["category"] = {"type": ["not", "text"]}
+    feed_body["reasoningSummary"]["investmentType"] = 7
+    part = p.parse_capture_line(_line("feed", feed_body))["signals"][0]
+    assert part["feed"]["category_type"] == ["not", "text"]
+    from_feed = p.build_signal(
+        "trace-types", part["received_at"], None, part["feed"], None
+    )
+    assert from_feed is not None
+    assert from_feed[0]["category_type"] is None
+    assert from_feed[0]["investment_type"] is None
 
 
 def test_zero_profit_survives_detail_and_feed_merge() -> None:

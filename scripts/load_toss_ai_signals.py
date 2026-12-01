@@ -3,13 +3,15 @@
 
 Manual lever. Reads the capture DAG's pi files
 ``/var/lib/at-capture/toss-ai/<KST date>/signals.jsonl[.gz]`` for the
-requested inclusive KST date range, aggregates one row per traceId (earliest
-captured ``received_at`` wins as ``first_received_at``) and inserts
-idempotently (``ON CONFLICT DO NOTHING``): a rerun inserts zero rows.
+requested inclusive KST date range (plus the preceding day as join context),
+aggregates one row per traceId and inserts idempotently
+(``ON CONFLICT DO NOTHING``): a rerun inserts zero rows.
 
-Only traces with a detail line are committed; feed-only traces are reported
-as deferred so a later run inserts the completed row instead of freezing a
-partial one the insert-only triggers could never complete.
+Only a complete, provable trace is committed. Feed-only traces are reported as
+``feed_only_deferred``; a detail-only trace is held for a grace window so a
+feed line captured in a later tick can still join it. The row's
+``first_received_at`` is the receipt of the detail line that supplied its
+values. A run whose file read failed partway commits nothing.
 
 Dry-run is the default and never opens a database session; ``--commit``
 writes through ``app.services.toss_ai_signals.store`` only.
@@ -44,6 +46,9 @@ EXIT_USAGE = 2
 
 CAPTURE_DIR = Path("/var/lib/at-capture/toss-ai")
 FILE_NAMES = ("signals.jsonl", "signals.jsonl.gz")
+# A detail-only trace is held this long so a feed line captured in a later tick
+# can join it before the insert-only row is frozen (the DAG ticks every 15 min).
+DETAIL_FEED_GRACE = dt.timedelta(minutes=60)
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -91,115 +96,152 @@ def _iter_lines(path: Path) -> Any:
                 yield text
 
 
+def _is_skipped_line(line: dict[str, Any]) -> bool:
+    """A non-200 line, or a line carrying an error, is not capture data.
+
+    The capture writes ``body`` for a success and ``error`` for a failure; an
+    error response that happens to carry an object body must not be parsed as a
+    detail (it would be frozen by the insert-only store).
+    """
+    if line.get("status") not in (200, "200", "ok", None):
+        return True
+    if "error" in line:
+        # An error response carrying an object body must not be read as data; an
+        # explicit ``error: null`` next to a body is not a failure.
+        return line.get("error") is not None or line.get("body") is None
+    return False
+
+
 def _merge_parts(
     merged: dict[str, Any],
     pending: list[dict[str, Any]],
     part: dict[str, Any],
-    received: dt.datetime,
 ) -> None:
     """Fold one parsed entry into the per-trace merge (pure logic).
 
     Feed entries without a trace id wait in ``pending`` until a detail entry
     with the same signal id resolves them; entries that never resolve are
-    counted, never guessed into a trace.
+    counted, never guessed into a trace. The row's values (and therefore its
+    ``first_received_at``) come from the first detail line; feed metadata only
+    fills the feed-derived columns.
     """
     if part["trace_id"] is None:
         pending.append(part)
         return
     trace_id = part["trace_id"]
+    received = part["received_at"]
     current = merged.get(trace_id)
     if current is None:
         merged[trace_id] = {
             "detail": part["detail"],
-            "feed": part["feed"],
+            "feed": dict(part["feed"]) if part["feed"] else None,
             "signal_id": part["signal_id"],
             "url_product": part["url_product"],
-            "received_at": received,
+            "detail_received_at": received if part["has_detail"] else None,
             "has_detail": part["has_detail"],
         }
         return
-    previous = dict(current["feed"] or {})
     if part["has_detail"] and not current["has_detail"]:
         current["detail"] = part["detail"]
-        current["signal_id"] = part["signal_id"] or current["signal_id"]
+        current["detail_received_at"] = received
         current["has_detail"] = True
-    for source in (previous, part["feed"] or {}):
+    incoming = part["feed"]
+    if incoming:
         if current["feed"] is None:
-            current["feed"] = dict(source)
+            current["feed"] = dict(incoming)
         else:
-            for key, value in source.items():
-                if value is not None and (
-                    key not in current["feed"] or current["feed"].get(key) is None
-                ):
+            for key, value in incoming.items():
+                if value is not None and current["feed"].get(key) is None:
                     current["feed"][key] = value
     if part["signal_id"] and not current["signal_id"]:
         current["signal_id"] = part["signal_id"]
-    if received < current["received_at"]:
-        current["received_at"] = received
+
+
+def _scan_day(capture_dir: Path, day: dt.date) -> tuple[dict[str, Any], list[Any]]:
+    """Read one capture day; returns its summary and the parsed parts in order."""
+    day_dir = capture_dir / day.isoformat()
+    day_summary: dict[str, Any] = {"lines": 0, "parsed": 0, "skipped": 0, "files": []}
+    parts: list[Any] = []
+    paths = [day_dir / name for name in FILE_NAMES if (day_dir / name).is_file()]
+    if not paths:
+        day_summary["error"] = "no_capture_file"
+        return day_summary, parts
+    try:
+        for path in paths:
+            day_summary["files"].append(path.name)
+            for raw in _iter_lines(path):
+                day_summary["lines"] += 1
+                try:
+                    line = json.loads(raw)
+                except ValueError:
+                    day_summary["skipped"] += 1
+                    continue
+                if not isinstance(line, dict) or _is_skipped_line(line):
+                    day_summary["skipped"] += 1
+                    continue
+                parsed = parse_capture_line(line)
+                if not isinstance(parsed["received_at"], dt.datetime):
+                    day_summary["skipped"] += 1
+                    continue
+                if not parsed["signals"]:
+                    day_summary["skipped"] += 1
+                    continue
+                day_summary["parsed"] += len(parsed["signals"])
+                parts.extend(parsed["signals"])
+    except OSError as exc:
+        day_summary["error"] = type(exc).__name__
+    return day_summary, parts
 
 
 def load_dates(
-    capture_dir: Path, from_date: dt.date, to_date: dt.date
+    capture_dir: Path,
+    from_date: dt.date,
+    to_date: dt.date,
+    *,
+    now: dt.datetime | None = None,
+    detail_grace: dt.timedelta = DETAIL_FEED_GRACE,
 ) -> dict[str, Any]:
+    """Merge the requested KST dates (plus the preceding day as join context).
+
+    The preceding day is read so a capture file pair split across midnight
+    (feed at 23:50 on D, detail at 00:05 on D+1) still joins; its absence or
+    failure never fails the run. A trace is committed only from a complete,
+    provable shape: feed-only traces are deferred, and a detail-only trace is
+    held for ``detail_grace`` after its receipt so a feed line captured in the
+    next tick can still join it before the insert-only row is frozen. The
+    row's ``first_received_at`` is the receipt of the detail line that supplied
+    its values, so no value the row exposes was captured after that instant.
+    """
+    if now is None:
+        now = dt.datetime.now(dt.UTC)
     merged: dict[str, Any] = {}
     pending: list[dict[str, Any]] = []
     summary: dict[str, Any] = {"dates": {}, "source": SOURCE}
     failed = False
+    context_day = from_date - dt.timedelta(days=1)
+    if (capture_dir / context_day.isoformat()).is_dir():
+        context_summary, context_parts = _scan_day(capture_dir, context_day)
+        for part in context_parts:
+            _merge_parts(merged, pending, part)
+        summary["context"] = {
+            **context_summary,
+            "date": context_day.isoformat(),
+            # Context is join input only; its absence or read error is reported
+            # but never fails the requested range.
+            "required": False,
+        }
     day = from_date
     while day <= to_date:
-        day_dir = capture_dir / day.isoformat()
-        day_summary: dict[str, Any] = {
-            "lines": 0,
-            "parsed": 0,
-            "skipped": 0,
-            "files": [],
-        }
-        paths = [day_dir / name for name in FILE_NAMES if (day_dir / name).is_file()]
-        if not paths:
-            day_summary["error"] = "no_capture_file"
+        day_summary, day_parts = _scan_day(capture_dir, day)
+        if day_summary.get("error"):
             failed = True
-            summary["dates"][day.isoformat()] = day_summary
-            day += dt.timedelta(days=1)
-            continue
-        try:
-            for path in paths:
-                day_summary["files"].append(path.name)
-                for raw in _iter_lines(path):
-                    day_summary["lines"] += 1
-                    try:
-                        line = json.loads(raw)
-                    except ValueError:
-                        day_summary["skipped"] += 1
-                        continue
-                    if not isinstance(line, dict):
-                        day_summary["skipped"] += 1
-                        continue
-                    if line.get("status") not in (200, "200", "ok", None) or (
-                        "error" in line and line.get("body") is None
-                    ):
-                        if line.get("body") is None:
-                            day_summary["skipped"] += 1
-                            continue
-                    parsed = parse_capture_line(line)
-                    received = parsed["received_at"]
-                    if not isinstance(received, dt.datetime):
-                        day_summary["skipped"] += 1
-                        continue
-                    if not parsed["signals"]:
-                        day_summary["skipped"] += 1
-                        continue
-                    for part in parsed["signals"]:
-                        _merge_parts(merged, pending, part, received)
-                    day_summary["parsed"] += len(parsed["signals"])
-        except OSError as exc:
-            day_summary["error"] = type(exc).__name__
-            failed = True
+        for part in day_parts:
+            _merge_parts(merged, pending, part)
         summary["dates"][day.isoformat()] = day_summary
         day += dt.timedelta(days=1)
     # Second pass: resolve feed entries that lacked a trace id via the
-    # signal ids the detail entries proved, then materialize only traces
-    # with a detail. Feed-only traces stay uncommitted so a later run
-    # inserts the completed row instead of freezing a partial one.
+    # signal ids the detail entries proved, then materialize only complete,
+    # provable traces.
     by_signal: dict[str, str] = {}
     for trace_id, entry in merged.items():
         if entry["signal_id"]:
@@ -210,30 +252,36 @@ def load_dates(
         if trace_id is None:
             unjoinable += 1
             continue
-        _merge_parts(merged, [], {**part, "trace_id": trace_id}, part["received_at"])
+        _merge_parts(merged, [], {**part, "trace_id": trace_id})
     signals: list[dict[str, Any]] = []
     news: list[dict[str, Any]] = []
-    deferred = 0
+    feed_only = 0
+    detail_waiting = 0
     for trace_id, entry in merged.items():
         if not entry["has_detail"]:
-            deferred += 1
+            feed_only += 1
+            continue
+        detail_received = entry["detail_received_at"]
+        if entry["feed"] is None and now - detail_received < detail_grace:
+            detail_waiting += 1
             continue
         built = build_signal(
             trace_id,
-            entry["received_at"],
+            detail_received,
             entry["detail"],
             entry["feed"],
             entry["url_product"],
         )
         if built is None:
-            deferred += 1
+            feed_only += 1
             continue
         signal, rows = built
         signals.append(signal)
         news.extend(rows)
     summary["signals"] = len(signals)
     summary["news"] = len(news)
-    summary["feed_only_deferred"] = deferred
+    summary["feed_only_deferred"] = feed_only
+    summary["detail_without_feed_deferred"] = detail_waiting
     summary["feed_unjoinable"] = unjoinable
     summary["failed"] = failed
     return {"signals": signals, "news": news, "summary": summary}
@@ -267,6 +315,13 @@ async def run(args: argparse.Namespace) -> int:
     if args.dry_run:
         print(json.dumps(summary, ensure_ascii=False, default=str))
         return EXIT_FAILURE if summary["failed"] else EXIT_OK
+    if summary["failed"]:
+        # A read that failed partway leaves the merge incomplete (a detail whose
+        # feed sits in the unread tail, or the reverse). The next run retries the
+        # whole window; never freeze a partial row.
+        summary["commit_skipped"] = "read_failed"
+        print(json.dumps(summary, ensure_ascii=False, default=str))
+        return EXIT_FAILURE
     try:
         counts = await _commit(loaded["signals"], loaded["news"])
     except Exception as exc:  # noqa: BLE001 - report the class only

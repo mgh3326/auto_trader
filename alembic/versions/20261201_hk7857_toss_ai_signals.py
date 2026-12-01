@@ -65,9 +65,10 @@ def upgrade() -> None:
         sa.Column("category_type", sa.Text(), nullable=True),
         sa.Column("investment_type", sa.Text(), nullable=True),
         sa.Column("serving_type", sa.Text(), nullable=True),
-        sa.Column("base_date", sa.Text(), nullable=True),
-        sa.Column("provider_created_at", sa.TIMESTAMP(timezone=True), nullable=True),
-        sa.Column("provider_created_at_raw", sa.Text(), nullable=True),
+        sa.Column("base_date", sa.Date(), nullable=True),
+        sa.Column("base_date_raw", sa.Text(), nullable=True),
+        sa.Column("observed_at", sa.TIMESTAMP(timezone=True), nullable=True),
+        sa.Column("observed_at_raw", sa.Text(), nullable=True),
         sa.Column("profit_loss_rate", sa.Numeric(), nullable=True),
         sa.Column("reasoning_description", sa.Text(), nullable=True),
         sa.Column("keywords", postgresql.JSONB(astext_type=sa.Text()), nullable=False),
@@ -79,6 +80,12 @@ def upgrade() -> None:
         ),
         sa.Column(
             "first_received_at", sa.TIMESTAMP(timezone=True), nullable=False
+        ),
+        sa.Column(
+            "ingested_at",
+            sa.TIMESTAMP(timezone=True),
+            nullable=False,
+            server_default=sa.text("now()"),
         ),
         sa.Column("source", sa.String(30), nullable=False),
         sa.CheckConstraint(
@@ -103,14 +110,19 @@ def upgrade() -> None:
         ),
     )
     op.create_index(
+        "ix_toss_ai_signals_first_received_at",
+        SIGNALS,
+        ["first_received_at"],
+    )
+    op.create_index(
         "ix_toss_ai_signals_symbol_first_received",
         SIGNALS,
         ["symbol", "first_received_at"],
     )
     op.create_index(
-        "ix_toss_ai_signals_symbol_provider_created",
+        "ix_toss_ai_signals_symbol_observed",
         SIGNALS,
-        ["symbol", "provider_created_at"],
+        ["symbol", "observed_at"],
     )
     for statement in GUARD_DDL:
         op.execute(statement)

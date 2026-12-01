@@ -2828,43 +2828,78 @@ append-only store. One signal row per capture `trace_id`: Toss `signalId`,
 product code, mapped `symbol` (KR 6-digit, or US DB dot symbol via
 `app/core/symbol.py`; unmapped codes stay stored with `symbol_reason`),
 `asset_type`, raw `signal_direction`, feed `category_type`/`investment_type`,
-provider `createdAt` (raw plus parsed UTC, null when unparseable),
-`profit_loss_rate` as an exact decimal, reasoning/related-reasoning payloads,
-and `first_received_at` = the earliest captured `received_at` for that trace.
-News rows are keyed `(trace_id, news_id)` with the provider id, source,
-agency, title and provider time. Detail lines carry the trace; feed entries
-join by explicit trace id, or by signal id to a detail trace proved in the
-same commit window — unmatched feed entries are counted, never guessed into
-traces, and the Toss signalId is never stored as a trace id. A numeric
-`profitLossRate` 0 is a value, not absence.
+provider time, `base_date`, `profit_loss_rate` as an exact decimal,
+reasoning/related-reasoning payloads. News rows are keyed `(trace_id, news_id)`
+with the provider id, source, agency, title and provider time. Detail lines
+carry the trace; feed entries join by explicit trace id, or by signal id to a
+detail trace proved in the same commit window — unmatched feed entries are
+counted, never guessed into traces, and the Toss signalId is never stored as a
+trace id. A numeric `profitLossRate` 0 is a value, not absence; a JSON float is
+kept exactly (`Decimal(repr(...))`) and `NaN`/`Infinity` are missing; a bare number
+keeps the provider's ratio scale and a percent string is divided by 100 once.
 
-`scripts/load_toss_ai_signals.py --from-date --to-date [--commit]` is the
-manual lever (dry-run default, no DB session; `--commit` writes through
-`app/services/toss_ai_signals/store.py`, `ON CONFLICT DO NOTHING`, so a
-rerun inserts zero rows). Only traces with a detail line are committed:
-feed-only traces are reported as `feed_only_deferred` and left for a later
-run, because the insert-only triggers could never complete a frozen partial
-row. `deploy/dagu/at-toss-ai-signals/` is the unregistered copy running
-every 15 minutes after the capture; the container mounts the host capture
-dir read-only. Both tables reject UPDATE/DELETE/TRUNCATE for every role;
-`at_app` gets conditional SELECT+INSERT; downgrade refuses on any row.
-Read-path indexes: `(symbol, first_received_at)`,
-`(symbol, provider_created_at)`.
+**Column contract (shared with the hk 7856/7859 scoring path).**
+`app/services/candidate_scoring/event_direction.py` (hk 7859, wired into the
+hk 7856 provisional factor) reads `symbol`, `base_date`, `signal_direction`,
+`observed_at`, `first_received_at`, `ingested_at` from this table with
+`base_date = :day` (a Python `date`) and calls `base_date.isoformat()`, so:
+
+|column|meaning|
+|---|---|
+|`observed_at`|provider `createdAt` (UTC); raw kept in `observed_at_raw`|
+|`base_date`|provider `baseDate` as a SQL `DATE`; raw kept in `base_date_raw`|
+|`first_received_at`|receipt of the **detail line that supplied the row's values** — every value the row exposes was captured by this instant|
+|`ingested_at`|when the loader committed the row (server `now()`)|
+
+`tests/services/toss_ai_signals/test_migration_shape.py` pins the names and the
+`DATE` type against `event_direction._TOSS_AI`.
+
+**Loader.** `scripts/load_toss_ai_signals.py --from-date --to-date [--commit]`
+is the manual lever (dry-run default, no DB session; `--commit` writes through
+`app/services/toss_ai_signals/store.py`, `ON CONFLICT DO NOTHING`, so a rerun
+inserts zero rows). Rules:
+
+- Any line whose `status` is not `200`/`ok`/absent, or that carries an `error`
+  key, is skipped before parsing — an error response with an object body is
+  never read as a detail.
+- Only complete, provable traces are committed. Feed-only traces are reported
+  as `feed_only_deferred`; a detail-only trace is held for
+  `DETAIL_FEED_GRACE` (60 min), so a feed line captured in a later tick can
+  still join it before the insert-only row is frozen.
+- The preceding KST day is read as join context, so a feed at 23:50 on D and
+  its detail at 00:05 on D+1 (or the reverse) still join. Context absence or
+  read error is reported in `summary.context` and never fails the run.
+- A run whose file read failed partway commits nothing
+  (`commit_skipped="read_failed"`); the next run retries the whole window.
+
+Residual limit: a feed line first captured after the grace window cannot
+complete an already committed detail-only row (the store is insert-only), so
+that row keeps `category_type`/`investment_type` NULL — the fields the feed
+would have supplied stay unknown rather than being back-filled.
+
+`deploy/dagu/at-toss-ai-signals/` is the unregistered copy running every 15
+minutes after the capture; the container mounts the host capture dir
+read-only. Both tables reject UPDATE/DELETE/TRUNCATE for every role; `at_app`
+gets conditional SELECT+INSERT; downgrade refuses on any row. Read-path
+indexes: `(first_received_at)`, `(symbol, first_received_at)`,
+`(symbol, observed_at)`.
 
 `get_toss_ai_signals(symbol=None, since=None, limit)` (DEFAULT only,
 `config/mcp_lane_allowlists/{kr,us}.txt` as `spec:toss-ai-signals`, advisory
-on the DEFAULT route) reads stored rows newest-receipt-first with nested news
-and labels every row as an external AI reference: source Toss, provider
-`createdAt`, our first receipt, direction, category, news. Ties break on
-`trace_id`. `since` filters our first receipt and must carry a timezone.
+on the DEFAULT route) reads stored rows newest-receipt-first (ties break on
+`trace_id`) with nested news and labels every row as an external AI reference:
+source Toss, provider `createdAt`, our first receipt, `base_date`, direction,
+category, news. `since` filters our first receipt and must carry a timezone.
 
-`read_latest_signal_before(session, symbol, cutoff)` is the scoring read for
-hk 7856: the latest row both observed (provider `createdAt`) and received
-(`first_received_at`) at or before `cutoff`, mapped to +1 (`buy`-family) or
--1 (`sell`-family); anything else is missing with a reason
-(`no_signal_before_cutoff`, `direction_unknown`). Rows without a parsable
-provider time never qualify here (the MCP read still shows them). Missing is
-never zero.
+`read_latest_signal_before(session, symbol, cutoff)` is the same rule as a
+reusable reader for callers that take one symbol: the latest row whose
+`observed_at`, `first_received_at` **and** `ingested_at` are at or before
+`cutoff`, mapped to +1 (`buy`-family) or -1 (`sell`-family); anything else is
+missing with a reason (`no_signal_before_cutoff`, `direction_unknown`). The
+`ingested_at` predicate is what makes a historical cutoff reproducible when the
+loader commits up to 15 minutes after the capture; `event_direction` applies the
+same predicate in its SQL. Rows without a parsable provider time never qualify
+(the MCP read still shows them). Missing is never zero.
 
 🔴 **Provisional reference input (hk 7858)**: a Toss AI signal is an external
 AI summary. It is reference evidence for scoring, never a verified fact and

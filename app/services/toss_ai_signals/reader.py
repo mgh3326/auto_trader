@@ -5,9 +5,14 @@ Two consumers share this module:
 * the MCP tool ``get_toss_ai_signals`` (stored rows with their external
   reference labels), and
 * the candidate scorer (hk 7856): ``read_latest_signal_before`` returns the
-  latest signal per symbol both observed (provider ``createdAt``) and
-  received (our ``first_received_at``) before a cutoff, mapped to +1/-1, or
-  missing with a reason. Unknown values are never zero.
+  latest signal per symbol observed (provider ``createdAt``), received (our
+  ``first_received_at``) and stored (``ingested_at``) before a cutoff, mapped
+  to +1/-1, or missing with a reason. Unknown values are never zero.
+
+``first_received_at`` is the receipt of the detail line that supplied the
+row's values; ``ingested_at`` is when the loader committed it (server clock).
+A cutoff before the commit therefore sees nothing, so a historical score can be
+reproduced rather than changing once the loader catches up.
 
 DB round trip is CI's; unit tests use a fake session.
 """
@@ -49,13 +54,16 @@ class ScoringSignal:
     direction: int | None
     reason: str
     trace_id: str | None = None
-    provider_created_at: dt.datetime | None = None
+    observed_at: dt.datetime | None = None
     first_received_at: dt.datetime | None = None
+    ingested_at: dt.datetime | None = None
 
 
 def _signal_dict(row: Any, news: list[dict[str, Any]]) -> dict[str, Any]:
-    created = row.provider_created_at
+    observed = row.observed_at
     received = row.first_received_at
+    ingested = row.ingested_at
+    base_date = row.base_date
     return {
         "trace_id": row.trace_id,
         "signal_id": row.signal_id,
@@ -66,8 +74,11 @@ def _signal_dict(row: Any, news: list[dict[str, Any]]) -> dict[str, Any]:
         "direction_sign": direction_sign(row.signal_direction),
         "category_type": row.category_type,
         "investment_type": row.investment_type,
-        "provider_created_at": created.isoformat() if created is not None else None,
+        "base_date": base_date.isoformat() if base_date is not None else None,
+        "observed_at": observed.isoformat() if observed is not None else None,
+        "observed_at_raw": row.observed_at_raw,
         "first_received_at": received.isoformat() if received is not None else None,
+        "ingested_at": ingested.isoformat() if ingested is not None else None,
         "profit_loss_rate": (
             str(row.profit_loss_rate) if row.profit_loss_rate is not None else None
         ),
@@ -120,21 +131,24 @@ async def read_latest_signal_before(
 ) -> ScoringSignal:
     """Latest PIT-provable signal for ``symbol`` at ``cutoff``.
 
-    Both the provider observation (``provider_created_at``) and our receipt
-    (``first_received_at``) must be at or before ``cutoff``. Rows without a
-    parsable provider time cannot prove they were observed in time, so they
-    never qualify here (the MCP read still shows them).
+    The provider observation (``observed_at``), our receipt
+    (``first_received_at``) and the commit (``ingested_at``) must all be at or
+    before ``cutoff``. Rows without a parsable provider time cannot prove they
+    were observed in time, so they never qualify here (the MCP read still shows
+    them). The receipt is the detail line's receipt, so the direction and
+    ``observed_at`` the row exposes were both captured by then.
     """
     statement = (
         select(TossAISignal)
         .where(
             TossAISignal.symbol == symbol,
             TossAISignal.first_received_at <= cutoff,
-            TossAISignal.provider_created_at.is_not(None),
-            TossAISignal.provider_created_at <= cutoff,
+            TossAISignal.ingested_at <= cutoff,
+            TossAISignal.observed_at.is_not(None),
+            TossAISignal.observed_at <= cutoff,
         )
         .order_by(
-            desc(TossAISignal.provider_created_at),
+            desc(TossAISignal.observed_at),
             desc(TossAISignal.first_received_at),
             desc(TossAISignal.trace_id),
         )
@@ -153,14 +167,16 @@ async def read_latest_signal_before(
             direction=None,
             reason="direction_unknown",
             trace_id=row.trace_id,
-            provider_created_at=row.provider_created_at,
+            observed_at=row.observed_at,
             first_received_at=row.first_received_at,
+            ingested_at=row.ingested_at,
         )
     return ScoringSignal(
         symbol=symbol,
         direction=sign,
         reason="signal_before_cutoff",
         trace_id=row.trace_id,
-        provider_created_at=row.provider_created_at,
+        observed_at=row.observed_at,
         first_received_at=row.first_received_at,
+        ingested_at=row.ingested_at,
     )

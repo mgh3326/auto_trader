@@ -54,8 +54,11 @@ def _row(**overrides):
         "signal_direction": "BUY",
         "category_type": "급등주",
         "investment_type": "단기",
-        "provider_created_at": NOW - dt.timedelta(hours=1),
+        "base_date": dt.date(2030, 3, 4),
+        "observed_at": NOW - dt.timedelta(hours=1),
+        "observed_at_raw": "2030-03-04T08:08:30+00:00",
         "first_received_at": NOW,
+        "ingested_at": NOW,
         "profit_loss_rate": Decimal("0.025"),
         "reasoning_description": "반도체 업황 개선",
         "keywords": ["반도체"],
@@ -102,6 +105,9 @@ async def test_read_signals_shapes_rows_with_news() -> None:
     ]
     assert "ORDER BY" in session.statements[0]
     assert "trace_id DESC" in session.statements[0]
+    assert row["base_date"] == "2030-03-04"
+    assert row["observed_at"] == (NOW - dt.timedelta(hours=1)).isoformat()
+    assert row["ingested_at"] == NOW.isoformat()
 
 
 @pytest.mark.asyncio
@@ -118,6 +124,11 @@ async def test_latest_before_cutoff_maps_sign() -> None:
     assert out.direction == 1
     assert out.reason == "signal_before_cutoff"
     assert out.trace_id == "trace-1"
+    statement = session.statements[0]
+    # The commit time is part of the point-in-time proof: a cutoff evaluated
+    # before the loader committed the row must not see it.
+    assert "ingested_at" in statement
+    assert "observed_at" in statement
 
 
 @pytest.mark.asyncio

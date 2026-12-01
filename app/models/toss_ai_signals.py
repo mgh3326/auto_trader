@@ -5,22 +5,33 @@ code, mapped symbol, asset type, direction, provider timestamps, reasoning
 and related-reasoning payloads) plus one row per cited news item keyed by
 ``(trace_id, news_id)``. No row is ever updated or deleted: a later loader run
 or a retro read sees exactly what the capture saw.
+
+Times: ``observed_at`` is the provider ``createdAt`` (raw kept in
+``observed_at_raw``), ``base_date`` is the provider ``baseDate`` as a calendar
+date, ``first_received_at`` is the receipt of the detail line that supplied the
+row's values, and ``ingested_at`` is when the loader committed the row (server
+``now()``). ``app/services/candidate_scoring/event_direction.py`` (hk 7859)
+reads ``symbol``/``base_date``/``signal_direction``/``observed_at``/
+``first_received_at`` from this table, so those names and the ``DATE`` type of
+``base_date`` are part of that consumer's contract.
 ``app/services/toss_ai_signals/store.py`` is the only writer; the insert-only
 triggers are installed by
 ``alembic/versions/20261201_hk7857_toss_ai_signals.py``.
 """
 
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import (
     TIMESTAMP,
     CheckConstraint,
+    Date,
     ForeignKeyConstraint,
     Numeric,
     String,
     Text,
+    func,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
@@ -48,11 +59,12 @@ class TossAISignal(Base):
     category_type: Mapped[str | None] = mapped_column(Text, nullable=True)
     investment_type: Mapped[str | None] = mapped_column(Text, nullable=True)
     serving_type: Mapped[str | None] = mapped_column(Text, nullable=True)
-    base_date: Mapped[str | None] = mapped_column(Text, nullable=True)
-    provider_created_at: Mapped[datetime | None] = mapped_column(
+    base_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    base_date_raw: Mapped[str | None] = mapped_column(Text, nullable=True)
+    observed_at: Mapped[datetime | None] = mapped_column(
         TIMESTAMP(timezone=True), nullable=True
     )
-    provider_created_at_raw: Mapped[str | None] = mapped_column(Text, nullable=True)
+    observed_at_raw: Mapped[str | None] = mapped_column(Text, nullable=True)
     profit_loss_rate: Mapped[Decimal | None] = mapped_column(Numeric(), nullable=True)
     reasoning_description: Mapped[str | None] = mapped_column(Text, nullable=True)
     keywords: Mapped[Any] = mapped_column(JSONB, nullable=False)
@@ -60,6 +72,9 @@ class TossAISignal(Base):
     related_payload: Mapped[Any] = mapped_column(JSONB, nullable=False)
     first_received_at: Mapped[datetime] = mapped_column(
         TIMESTAMP(timezone=True), nullable=False
+    )
+    ingested_at: Mapped[datetime] = mapped_column(
+        TIMESTAMP(timezone=True), nullable=False, server_default=func.now()
     )
     source: Mapped[str] = mapped_column(String(30), nullable=False)
 
