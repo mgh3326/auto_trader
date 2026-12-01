@@ -2558,10 +2558,20 @@ currency is retained from each row. The endpoint shapes and provider timing
 rules follow the [Toss OpenAPI specification](https://openapi.tossinvest.com/openapi-docs/latest/openapi.json).
 
 All seven tables reject UPDATE, DELETE, and TRUNCATE with ALWAYS triggers.
-`at_marketdata_writer` receives INSERT only; `at_factortrail_reader` and
-`at_app` receive SELECT only, each grant conditional on the role existing.
-No sequence grant is required for identity columns. Downgrade locks the tables
-and refuses if any contains rows. These tables are storage only: the
+`at_marketdata_writer` receives INSERT on all seven tables, plus column SELECT
+on `id` only for `toss_investor_ranking_snapshots`,
+`toss_sector_tree_versions`, and `toss_sector_ranking_snapshots` so INSERT
+`RETURNING id` works. On `toss_sector_ranking_snapshots` it also receives
+column SELECT on `market`, `ranking_type`, `duration`, `content_sha256`, and
+`first_received_at` to recover the latest series state after restart. It gets
+no other SELECT columns. `at_factortrail_reader` and `at_app` receive SELECT
+only, each grant conditional on the role existing. No sequence grant is
+required for identity columns. Sector ranking content hashes are not globally
+unique: the writer serializes each `(market, ranking_type, duration)` series
+within a transaction (advisory lock or equivalent), compares against that
+series' latest snapshot, and appends only when content changes. Thus A→B→A
+records the return to A. Sector tree hashes remain globally unique. Downgrade
+locks the tables and refuses if any contains rows. These tables are storage only: the
 design-session decision `decision/2026-12-01/live-board-flows-sectors-transport`
 assigns scheduled collection to Fillwire, sets investor polling to 60 seconds
 in the 08:00–20:00 KST sessions and sector-tree polling to daily, and leaves

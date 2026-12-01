@@ -50,17 +50,21 @@ def test_revision_and_snapshot_shapes() -> None:
     assert "quantity" not in upgrade.lower()
     assert "content_sha256 ~ '^[0-9a-f]{64}$'" in upgrade
     assert "UNIQUE (content_sha256)" in upgrade
+    assert "UNIQUE (market, ranking_type, duration, content_sha256)" not in upgrade
     assert "provider_time_reason = 'not_provided'" in upgrade
     assert "change_rate NUMERIC" in upgrade
     assert "trading_amount NUMERIC" in upgrade
     assert "market_cap NUMERIC" in upgrade
 
 
-def test_conditional_grants_keep_writer_insert_only() -> None:
+def test_conditional_grants_allow_only_insert_and_approved_column_reads() -> None:
     migration = _migration()
     upgrade = offline_sql(migration)
     writer_grants = set(
-        re.findall(r"GRANT (.+?) ON TABLE research\.[a-z_]+ TO at_marketdata_writer;", upgrade)
+        re.findall(
+            r"GRANT (.+?) ON TABLE research\.[a-z_]+ TO at_marketdata_writer;",
+            upgrade,
+        )
     )
     reader_grants = set(
         re.findall(r"GRANT (.+?) ON TABLE research\.[a-z_]+ TO at_factortrail_reader;", upgrade)
@@ -68,7 +72,11 @@ def test_conditional_grants_keep_writer_insert_only() -> None:
     app_grants = set(
         re.findall(r"GRANT (.+?) ON TABLE research\.[a-z_]+ TO at_app;", upgrade)
     )
-    assert writer_grants == {"INSERT"}
+    assert writer_grants == {
+        "INSERT",
+        "SELECT (id)",
+        "SELECT (market, ranking_type, duration, content_sha256, first_received_at)",
+    }
     assert reader_grants == {"SELECT"}
     assert app_grants == {"SELECT"}
     assert "REVOKE ALL ON TABLE research.toss_investor_ranking_snapshots FROM PUBLIC;" in upgrade
@@ -79,6 +87,25 @@ def test_conditional_grants_keep_writer_insert_only() -> None:
     assert "rolname = 'at_factortrail_reader'" in upgrade
     assert "rolname = 'at_app'" in upgrade
     assert "GRANT USAGE ON SEQUENCE" not in upgrade
+    for table in (
+        "toss_investor_ranking_snapshots",
+        "toss_sector_tree_versions",
+        "toss_sector_ranking_snapshots",
+    ):
+        assert (
+            f"GRANT SELECT (id) ON TABLE research.{table} TO at_marketdata_writer;"
+            in upgrade
+        )
+    assert (
+        "GRANT SELECT (market, ranking_type, duration, content_sha256, first_received_at) "
+        "ON TABLE research.toss_sector_ranking_snapshots TO at_marketdata_writer;"
+        in upgrade
+    )
+    assert (
+        "GRANT SELECT (id) ON TABLE research.toss_investor_ranking_rows "
+        "TO at_marketdata_writer;"
+        not in upgrade
+    )
 
 
 def test_downgrade_refuses_any_populated_table(monkeypatch) -> None:
@@ -101,4 +128,5 @@ def test_contract_documents_collection_and_append_only_boundary() -> None:
     )
     assert "### Toss investor flow and sector snapshots (hk 7826)" in contract
     assert "provider_time_reason='not_provided'" in contract
-    assert "`at_marketdata_writer` receives INSERT only" in contract
+    assert "`at_marketdata_writer` receives INSERT on all seven tables" in contract
+    assert "serializes each `(market, ranking_type, duration)` series" in contract
