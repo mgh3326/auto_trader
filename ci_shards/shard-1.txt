@@ -487,6 +487,7 @@ tests/test_hk6663_us_mover_sources_migration.py
 tests/test_hk7246_upbit_squeeze_shadow_migration_db.py
 tests/test_hk7266_upbit_squeeze_timing_db.py
 tests/test_hk7788_factortrail_reader_migration.py
+tests/test_hk7826_toss_flow_tables_migration.py
 tests/test_import_contracts.py
 tests/test_integration.py
 tests/test_intraday_order_review_tasks.py
