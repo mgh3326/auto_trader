@@ -33,7 +33,7 @@ class Policy:
     @classmethod
     def load(cls, path: Path) -> "Policy":
         with path.open("rb") as stream:
-            values = tomllib.load(stream)
+            values = tomllib.load(stream, parse_float=Decimal)
         policy = cls(
             **(
                 values
@@ -60,8 +60,6 @@ class PriceContext:
     session_open: Decimal | None
     opener_id: str | None
     opener_received_at: datetime | None
-    member: bool
-    evaluated_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -78,8 +76,6 @@ class Bar:
     volume: Decimal
     turnover: Decimal | None
     backfilled: bool = False
-    correction: dict | None = None
-    context: PriceContext | None = None
 
     @property
     def normalized_venue(self) -> str:
@@ -122,28 +118,20 @@ def _basis_at(
     return basis
 
 
-def price_context(bar, opener, previous, comparison, eligibility, available_at):
-    received = bar.received_at
+def _price_context(bar, opener, previous, comparison):
+    available_at = bar.received_at
     if opener is not None and (
         available_at is None
         or opener.received_at is None
         or opener.received_at > available_at
     ):
         opener = None
-    member = eligibility is None or (
-        received is not None
-        and any(
-            start <= received and (stop is None or received < stop)
-            for start, stop in eligibility.get(bar.symbol, ())
-        )
-    )
     return PriceContext(
         _basis_at(previous.get(bar.symbol), available_at),
         _basis_at(comparison.get(bar.symbol), available_at),
         opener.opening if opener else None,
         opener.source_id if opener else None,
         opener.received_at if opener else None,
-        member,
     )
 
 
@@ -155,7 +143,6 @@ def price_events(
     *,
     scope: str = "prospective",
     replay_prior_minute: bool = False,
-    eligibility: dict[str, list[tuple[datetime, datetime | None]]] | None = None,
     comparison_closes: dict[str, Decimal | tuple[Decimal, datetime]] | None = None,
     evaluations: list[tuple[str, datetime, str]] | None = None,
 ) -> tuple[list[Event], list[Revision]]:
@@ -182,13 +169,11 @@ def price_events(
         fresh_receipt = closed_receipt and received <= deadline
         if bar.is_opener:
             opens[stream] = bar
-        context = bar.context or price_context(
+        context = _price_context(
             bar,
             opens.get(stream),
             previous_closes,
             comparison_closes if comparison_closes is not None else previous_closes,
-            eligibility,
-            received,
         )
         verified_close = context.verified_close
         close_basis = context.comparison_close
@@ -217,10 +202,6 @@ def price_events(
             value is None for value in changes.values()
         ):
             reason = "basis_unproven"
-
-        basis_valid = reason is None
-        if basis_valid and not context.member:
-            reason = "membership_unproven_at_receipt"
 
         threshold = policy.watch_pct
         payload = {
@@ -259,7 +240,7 @@ def price_events(
             for direction in (1, -1)
         }
         for direction, strength in signals.items():
-            if basis_valid and strength < threshold:
+            if reason is None and strength < threshold:
                 active.pop((*series, direction), None)
         if reason:
             if evaluations is not None:
@@ -275,7 +256,7 @@ def price_events(
                     bar.day,
                     "minute",
                     None if bar.backfilled else received,
-                    context.evaluated_at or evaluated_at,
+                    evaluated_at,
                     "direct",
                     payload,
                     reason,
@@ -313,16 +294,6 @@ def price_events(
                         },
                     )
                 )
-                if bar.correction:
-                    revisions.append(
-                        Revision(
-                            initial.event_id,
-                            "source_correction",
-                            bar.source_id,
-                            fingerprint(bar.correction),
-                            bar.correction | {"crossing_time": bar.start},
-                        )
-                    )
                 active[key] = initial, True
         if evaluations is not None:
             result = (
@@ -344,7 +315,7 @@ def price_events(
                 bar.day,
                 "minute",
                 received,
-                context.evaluated_at or evaluated_at,
+                evaluated_at,
                 "direct",
                 payload
                 | {
@@ -356,16 +327,6 @@ def price_events(
                 },
             )
             events.append(event)
-            if bar.correction:
-                revisions.append(
-                    Revision(
-                        event_id,
-                        "source_correction",
-                        bar.source_id,
-                        fingerprint(bar.correction),
-                        bar.correction | {"crossing_time": bar.start},
-                    )
-                )
             for direction in new_directions:
                 active[(*series, direction)] = (
                     event,

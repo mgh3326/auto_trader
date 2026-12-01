@@ -43,7 +43,9 @@ def fixture_event(symbol="005930"):
 @pytest_asyncio.fixture
 async def writer_db(db_session):
     from app.core.db import engine
+    from tests._run_owned_database import validate_run_owned_database_url
 
+    validate_run_owned_database_url(engine.url)
     # Shared CI databases serialize the draft fixture. Other tests use isolated
     # workers or unrelated tables. Only drop objects this fixture created.
     async with engine.begin() as guard:
@@ -351,102 +353,23 @@ async def test_cli_clamps_run_end_to_invocation_time(monkeypatch, capsys):
 
 
 @pytest.mark.asyncio
-async def test_disclosure_revenue_version_and_day_bound(monkeypatch):
-    from dataclasses import asdict
-    from unittest.mock import AsyncMock, Mock
-
-    from app.services.intraday_events import store
-
-    original = replace(
-        fixture_event(),
-        kind="disclosure",
-        payload={
-            "annual_revenue_krw": "10000",
-            "annual_revenue_source_id": 7,
-        },
-    )
-    result = Mock()
-    result.mappings.return_value.one_or_none.return_value = asdict(original) | {
-        "scope": _SCOPE
-    }
-    db = Mock(execute=AsyncMock(return_value=result))
-    revision = AsyncMock()
-    monkeypatch.setattr(store, "append_revision", revision)
-    assert await store.append_disclosure(db, _SCOPE, original) == original
-    revision.assert_not_awaited()
-    changed = replace(
-        original, payload=original.payload | {"annual_revenue_source_id": 8}
-    )
-    assert (
-        await store.append_disclosure(
-            db, _SCOPE, changed, reconcile_day=original.event_date + timedelta(days=1)
-        )
-        is None
-    )
-    revision.assert_not_awaited()
-    assert (
-        await store.append_disclosure(
-            db, _SCOPE, changed, reconcile_day=original.event_date
-        )
-        == original
-    )
-    revision.assert_awaited_once()
-    assert (
-        revision.await_args.args[1].payload["evidence"]["annual_revenue_source_id"] == 8
-    )
-
-
-@pytest.mark.asyncio
-async def test_read_disclosure_evidence_executes_on_postgres(writer_db):
-    from uuid import uuid4
-
-    from app.services.intraday_events.inputs import read_disclosure_evidence
-
-    empty = NOW.replace(year=2000)
-    async with writer_db.begin():
-        assert await read_disclosure_evidence(
-            writer_db,
-            str(uuid4()),
-            through=empty,
-            floor=empty.date(),
-            day=empty.date(),
-            detected=empty,
-        ) == ([], False)
-
-
-@pytest.mark.asyncio
 async def test_record_day_smoke_on_postgres(writer_db, monkeypatch):
     from uuid import uuid4
 
-    from app.models.account_value import AccountValueSnapshot
     from app.services.intraday_events import recorder
     from app.services.intraday_events.detect import Policy
-    from tests.services.retro_v1.test_session_observation_db import (
-        _create_table_sql,
-        _upgrade,
-    )
+    from tests.services.retro_v1.test_session_observation_db import _create_table_sql
 
     scope = f"fixture:{uuid4()}"
-    account = f"kis:{scope}"
     symbol = "947749"
     start = NOW.replace(hour=9)
-    clock = start - timedelta(minutes=5)
     policy = Policy.load(Path("config/intraday_events_v1.toml"))
     kr_table = "research.kr_candles_1m"
-    revision_table = "research.kr_auction_minute_revisions"
     monkeypatch.setattr(recorder, "_SCOPE", scope)
-    watch_table = "public.operator_watchlist_history"
-    made_bars = made_revisions = made_watch = False
+    made_bars = False
     try:
         async with writer_db.begin():
             await writer_db.execute(text("CREATE SCHEMA IF NOT EXISTS research"))
-            made_watch = not await writer_db.scalar(
-                text("SELECT to_regclass(:name)"), {"name": watch_table}
-            )
-            if made_watch:
-                await writer_db.execute(
-                    text(_create_table_sql("20261130_hk7454_registry.py", watch_table))
-                )
             made_bars = not await writer_db.scalar(
                 text("SELECT to_regclass(:name)"), {"name": kr_table}
             )
@@ -454,43 +377,6 @@ async def test_record_day_smoke_on_postgres(writer_db, monkeypatch):
                 await writer_db.execute(
                     text(_create_table_sql("20260803_research_kr_candles.py", kr_table))
                 )
-            made_revisions = not await writer_db.scalar(
-                text("SELECT to_regclass(:name)"), {"name": revision_table}
-            )
-            if made_revisions:
-                connection = await writer_db.connection()
-                await connection.run_sync(
-                    _upgrade, "20261126_hk6757_kr_auction_revisions.py"
-                )
-            writer_db.add_all(
-                [
-                    AccountValueSnapshot(
-                        account=account,
-                        market=market,
-                        day=start.date(),
-                        observed_at=clock + timedelta(minutes=1)
-                        if market == "account"
-                        else clock,
-                        created_at=clock,
-                        holdings=[
-                            {"symbol": symbol, "currency": "KRW", "quantity": "1"}
-                        ],
-                        cash={},
-                        fx={},
-                        reasons=[],
-                    )
-                    for market in ("kr", "account")
-                ]
-            )
-            await writer_db.flush()
-            _, before_capture = await recorder._universe(
-                writer_db, start.replace(hour=0), clock + timedelta(seconds=30)
-            )
-            assert symbol not in before_capture
-            _, after_capture = await recorder._universe(
-                writer_db, start.replace(hour=0), start
-            )
-            assert after_capture[symbol] == [(clock + timedelta(minutes=1), None)]
             await writer_db.execute(
                 text("""
                 INSERT INTO research.kr_candles_1m
@@ -511,11 +397,26 @@ async def test_record_day_smoke_on_postgres(writer_db, monkeypatch):
                     for minute, close in [(0, 100), (1, 104)]
                 ],
             )
+        end = start + timedelta(minutes=2)
+        async with writer_db.begin():
+            assert (
+                await recorder.record_day(
+                    writer_db,
+                    start.date(),
+                    start,
+                    end,
+                    end + timedelta(seconds=1),
+                    policy,
+                    None,
+                )
+                == []
+            )
+        async with writer_db.begin():
             lines = await recorder.record_day(
                 writer_db,
                 start.date(),
                 start,
-                start + timedelta(minutes=2),
+                end,
                 start + timedelta(minutes=10),
                 policy,
                 None,
@@ -530,20 +431,20 @@ async def test_record_day_smoke_on_postgres(writer_db, monkeypatch):
                 {"scope": scope},
             )
             assert result.one() == (start + timedelta(minutes=1), "recorded")
+            coverage = await writer_db.scalar(
+                text(
+                    "SELECT coverage FROM review.intraday_event_runs "
+                    "WHERE scope = :scope ORDER BY detected_at DESC LIMIT 1"
+                ),
+                {"scope": scope},
+            )
+            assert coverage["disclosure_coverage"] == {
+                "status": "unknown",
+                "reason": "no_completeness_signal",
+            }
+            assert coverage["eligibility"]["status"] == "unknown"
     finally:
         async with writer_db.begin():
-            if made_watch and await writer_db.scalar(
-                text("SELECT to_regclass(:name)"), {"name": watch_table}
-            ):
-                await writer_db.execute(
-                    text("DROP TABLE public.operator_watchlist_history")
-                )
-            await writer_db.execute(
-                text(
-                    "DELETE FROM review.account_value_snapshots WHERE account = :account"
-                ),
-                {"account": account},
-            )
             if await writer_db.scalar(
                 text("SELECT to_regclass(:name)"), {"name": kr_table}
             ):
@@ -553,9 +454,3 @@ async def test_record_day_smoke_on_postgres(writer_db, monkeypatch):
                 )
                 if made_bars:
                     await writer_db.execute(text("DROP TABLE research.kr_candles_1m"))
-            if made_revisions and await writer_db.scalar(
-                text("SELECT to_regclass(:name)"), {"name": revision_table}
-            ):
-                await writer_db.execute(
-                    text("DROP TABLE research.kr_auction_minute_revisions")
-                )

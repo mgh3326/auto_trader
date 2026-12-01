@@ -2,7 +2,7 @@
 
 import json
 from dataclasses import asdict
-from datetime import UTC, date, datetime
+from datetime import date, datetime
 from uuid import uuid4
 
 from sqlalchemy import bindparam, text
@@ -13,7 +13,6 @@ from app.services.intraday_events.model import (
     KST,
     Event,
     Revision,
-    fingerprint,
     price_event_id,
 )
 
@@ -129,87 +128,6 @@ async def append_event(db: AsyncSession, scope: str, event: Event) -> Event:
     return Event(**stored)
 
 
-def _disclosure_version(event: Event) -> str:
-    return fingerprint(
-        {
-            key: event.payload.get(key)
-            for key in (
-                "title",
-                "category",
-                "filing_kind",
-                "contract_amount_krw",
-                "annual_revenue_krw",
-                "annual_revenue_source_id",
-                "source_ids",
-                "material_revised_at",
-            )
-        }
-        | {
-            "event_time": event.event_time.astimezone(UTC)
-            if event.event_time
-            else None,
-            "precision": event.precision,
-        }
-    )
-
-
-async def append_disclosure(
-    db: AsyncSession,
-    scope: str,
-    event: Event,
-    *,
-    allow_new: bool = True,
-    reconcile_day: date | None = None,
-) -> Event | None:
-    original = (
-        (
-            await db.execute(
-                text("""
-        SELECT e.event_id, e.symbol, e.venue, e.session, e.kind, e.event_time,
-               e.event_date, e.precision, e.first_received_at, e.detected_at,
-               e.relation, e.payload, o.reason, e.scope
-        FROM review.intraday_events e
-        JOIN review.intraday_event_outcomes o USING (event_id)
-        WHERE e.event_id = :id
-        """),
-                {"id": event.event_id},
-            )
-        )
-        .mappings()
-        .one_or_none()
-    )
-    if original is None:
-        if not allow_new or (
-            reconcile_day is not None and event.event_date != reconcile_day
-        ):
-            return None
-        return await append_event(db, scope, event)
-    values = dict(original)
-    if values.pop("scope") != scope or values["kind"] != "disclosure":
-        raise ValueError("Disclosure ID has conflicting immutable identity")
-    saved = Event(**values)
-    if reconcile_day is not None and saved.event_date != reconcile_day:
-        return None
-    version = _disclosure_version(event)
-    if version != _disclosure_version(saved):
-        await append_revision(
-            db,
-            Revision(
-                event.event_id,
-                "disclosure_correction",
-                str(event.event_id),
-                version,
-                {
-                    "evidence": event.payload,
-                    "event_time": event.event_time,
-                    "first_received_at": event.first_received_at,
-                    "precision": event.precision,
-                },
-            ),
-        )
-    return saved
-
-
 async def append_revision(db: AsyncSession, revision: Revision) -> None:
     partition = (
         await db.execute(
@@ -239,7 +157,7 @@ async def append_revision(db: AsyncSession, revision: Revision) -> None:
     )
 
 
-async def price_rows(db: AsyncSession, scope: str, day) -> list[Event]:
+async def recorded_events(db: AsyncSession, scope: str, day: date) -> list[Event]:
     rows = (
         await db.execute(
             text("""
@@ -248,7 +166,7 @@ async def price_rows(db: AsyncSession, scope: str, day) -> list[Event]:
                e.relation, e.payload, o.reason
         FROM review.intraday_events e
         JOIN review.intraday_event_outcomes o USING (event_id)
-        WHERE e.scope = :scope AND e.event_date = :day AND e.kind = 'price'
+        WHERE e.scope = :scope AND e.event_date = :day
           AND o.outcome = 'recorded'
         ORDER BY e.event_time, e.event_id
         """),

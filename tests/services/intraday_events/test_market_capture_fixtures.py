@@ -33,7 +33,6 @@ def clock(hour, minute, second=0):
         "venue",
         "session_segment",
         "close",
-        "admitted",
         "expected",
     ),
     [
@@ -45,7 +44,6 @@ def clock(hour, minute, second=0):
             "NTX",
             "NXT_PRE",
             50100,
-            clock(9, 10),
             "backfill_or_receipt_unproven_or_late",
         ),
         (
@@ -56,7 +54,6 @@ def clock(hour, minute, second=0):
             "KRX",
             "KRX_REGULAR",
             494500,
-            clock(9, 10),
             "backfill_or_receipt_unproven_or_late",
         ),
         (
@@ -67,11 +64,10 @@ def clock(hour, minute, second=0):
             "KRX",
             "KRX_REGULAR",
             151800,
-            clock(7, 21),
             "basis_unproven",
         ),
-        ("454910", 56300, None, None, None, None, None, None, None),
-        ("439260", 38700, None, None, None, None, None, None, None),
+        ("454910", 56300, None, None, None, None, None, None),
+        ("439260", 38700, None, None, None, None, None, None),
     ],
 )
 def test_reported_market_capture(
@@ -82,7 +78,6 @@ def test_reported_market_capture(
     venue,
     session_segment,
     close,
-    admitted,
     expected,
 ):
     bars = []
@@ -111,7 +106,6 @@ def test_reported_market_capture(
         POLICY,
         scope=SCOPE,
         comparison_closes={symbol: Decimal(previous_close)},
-        eligibility={symbol: [(admitted, None)]} if admitted else {},
     )
     assert not revisions
     if expected is None:

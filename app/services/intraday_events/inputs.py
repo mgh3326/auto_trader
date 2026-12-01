@@ -4,28 +4,23 @@ from dataclasses import replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 
-from sqlalchemy import bindparam, text
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.disclosures.timing import StoredDisclosureRow, disclosure_timing
 from app.services.intraday_events.detect import Bar
-from app.services.intraday_events.model import KST, Event, identity
+from app.services.intraday_events.model import Event, identity
 from app.services.kr_session_replay.model import QuoteTape
 from app.services.market_events.normalizers import dart_base_report_name
 
 _BARS = text("""
     SELECT b.symbol, b.venue, b.session_segment AS session, b.time_utc AS start,
            b.retrieved_at AS received_at, b.source, b.batch_id, b.open AS opening,
-           b.close, b.volume, b.value AS turnover,
-           r.revised_at, r.close AS revised_close, r.volume AS revised_volume,
-           r.value AS revised_turnover
+           b.close, b.volume, b.value AS turnover
     FROM research.kr_candles_1m b
-    LEFT JOIN research.kr_auction_minute_revisions r
-      ON (b.time_utc, b.symbol, b.venue) = (r.time_utc, r.symbol, r.venue)
-      AND r.revised_at <= :detected
     WHERE b.session_date_kst = :day AND b.time_utc < :end
-      AND b.retrieved_at <= :detected AND b.symbol IN :symbols
-""").bindparams(bindparam("symbols", expanding=True))
+      AND b.retrieved_at <= :detected
+""")
 
 _CLOSES = text("""
     SELECT p.symbol, p.close_price, p.listed_shares AS prior_shares,
@@ -59,49 +54,12 @@ _DISCLOSURES = text("""
     ORDER BY e.event_date, e.source, e.id
 """)
 
-_DART_COVERAGE = text("""
-    SELECT partition_date
-    FROM public.market_event_ingestion_partitions
-    WHERE market = 'kr' AND source = 'dart' AND category = 'disclosure'
-      AND partition_date BETWEEN :floor AND :coverage_day
-      AND status = 'succeeded' AND finished_at <= :detected
-      AND started_at >= LEAST(
-          CAST(:through AS timestamptz),
-          (CAST(partition_date + 1 AS timestamp) AT TIME ZONE 'Asia/Seoul')
-      )
-""")
-
-
-_DISCLOSURE_SNAPSHOT = text(f"""
-    WITH filings AS ({_DISCLOSURES}), partitions AS ({_DART_COVERAGE})
-    SELECT filings.*, proof.covered
-    FROM (
-        SELECT CAST(:through AS timestamptz) <= CAST(:detected AS timestamptz)
-          AND COUNT(DISTINCT partition_date) = :partition_count AS covered
-        FROM partitions
-    ) proof
-    LEFT JOIN filings ON true
-    ORDER BY filings.event_date, filings.source, filings.id
-""")
-
 
 async def read_bars(db: AsyncSession, **params) -> list[Bar]:
     rows = (await db.execute(_BARS, params)).mappings()
     bars = []
     for row in rows:
         values = dict(row)
-        correction = {
-            name: values.pop(name)
-            for name in (
-                "revised_at",
-                "revised_close",
-                "revised_volume",
-                "revised_turnover",
-            )
-        }
-        values["correction"] = (
-            correction if correction["revised_at"] is not None else None
-        )
         batch = values.pop("batch_id") or ""
         historical = "backfill" in batch.lower() or batch.startswith("promote-")
         values["source_id"] = f"{row['source']}:{batch}:{row['start'].isoformat()}"
@@ -342,28 +300,14 @@ def disclosure_events(rows, scope: str, detected: datetime) -> list[Event]:
 
 
 async def read_disclosure_evidence(
-    db: AsyncSession, scope: str, *, through: datetime, **params
-) -> tuple[list[Event], bool]:
-    coverage_day = (through.astimezone(KST) - timedelta(microseconds=1)).date()
-    snapshot = (
-        (
-            await db.execute(
-                _DISCLOSURE_SNAPSHOT,
-                params
-                | {
-                    "through": through,
-                    "coverage_day": coverage_day,
-                    "partition_count": (coverage_day - params["floor"]).days + 1,
-                },
-            )
+    db: AsyncSession, scope: str, *, floor: date, day: date, detected: datetime
+) -> list[Event]:
+    rows = (
+        await db.execute(
+            _DISCLOSURES, {"floor": floor, "day": day, "detected": detected}
         )
-        .mappings()
-        .all()
-    )
-    result = disclosure_events(
-        (row for row in snapshot if row["id"] is not None), scope, params["detected"]
-    )
-    return result, snapshot[0]["covered"]
+    ).mappings()
+    return disclosure_events(rows, scope, detected)
 
 
 def with_book(event: Event, tape: QuoteTape | None, seconds: int) -> Event:
