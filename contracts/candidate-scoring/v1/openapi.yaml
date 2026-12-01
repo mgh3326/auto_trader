@@ -10,6 +10,12 @@ paths:
       summary: Evaluate stored level plans using closed one-minute bars
       description: Defaults to the newest batch. At most 300 plans may match the selected filters.
         The aggregate covers the selected cohort, and limit and offset page the rows.
+        To read a later page from the same cohort, send the first response's batch_id and
+        evaluated_at back with the next offset; both are pinned, so a batch or minute stored
+        in between changes nothing. A row whose outcome is pending and whose reason is
+        collection_coverage_unproven or collection_gap is provisional, not a miss. The
+        collector is not proven to have covered every minute through the event or the
+        expiry, so the row is left out of the aggregate rates and means.
       operationId: get_level_plan_outcomes
       parameters:
       - name: market
@@ -43,6 +49,20 @@ paths:
         schema:
           type: string
           format: uuid
+      - name: batch_id
+        in: query
+        required: false
+        description: Level-plan batch of a previous response; must be sent with evaluated_at
+        schema:
+          type: integer
+          minimum: 1
+      - name: evaluated_at
+        in: query
+        required: false
+        description: Past instant with a timezone, from a previous response; must be sent with batch_id
+        schema:
+          type: string
+          format: date-time
       - name: limit
         in: query
         required: false
@@ -546,6 +566,12 @@ components:
           format: date-time
           title: Evaluated At
           type: string
+        batch_id:
+          type:
+          - integer
+          - 'null'
+          description: The one batch every row belongs to, or null when the cohort spans
+            several batches or is empty
         rows:
           items:
             $ref: '#/components/schemas/OutcomeRow'
@@ -568,6 +594,7 @@ components:
           type: array
       required:
       - evaluated_at
+      - batch_id
       - rows
       - total
       - next_offset

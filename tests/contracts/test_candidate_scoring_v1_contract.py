@@ -147,6 +147,11 @@ class StoredScoringDB:
 
     def __init__(self):
         self.outcome_plan_ids = [812]
+        # hk 7974: the newest batch; a newer one lands after the first page.
+        self.outcome_batch_id = 41
+        self.older_batches = {}
+        self.read_batch = None
+        self.outcome_params = []
         self.entered = 0
         self.active = False
         self.statements = []
@@ -186,21 +191,35 @@ class StoredScoringDB:
         assert "LIMIT :cohort_probe_limit" in sql
         assert params["cohort_probe_limit"] == 301
         assert params["market"] == "kr"
+        self.outcome_params.append(params)
         if params["latest_only"]:
             assert params["start_date"] is None and params["end_date"] is None
-        else:
+            assert params["batch_id"] is None
+        elif params["batch_id"] is None:
             assert params["start_date"].isoformat() == "2026-12-01"
             assert params["end_date"].isoformat() == "2026-12-01"
-        return SimpleNamespace(all=lambda: self.outcome_plan_ids)
+        self.read_batch = (
+            self.outcome_batch_id if params["batch_id"] is None else params["batch_id"]
+        )
+        return SimpleNamespace(all=lambda: self._batch_plan_ids())
+
+    def _batch_plan_ids(self):
+        if self.read_batch == self.outcome_batch_id:
+            return self.outcome_plan_ids
+        return self.older_batches[self.read_batch]
 
     async def stream(self, statement, params):
         assert self.active
         self.statements.append(str(statement))
-        assert params["plan_ids"] == self.outcome_plan_ids
+        plan_ids = self._batch_plan_ids()
+        assert params["plan_ids"] == plan_ids
         assert params["segments"] == ["KRX_REGULAR"]
         day = datetime(2026, 12, 1, 1, tzinfo=UTC)
         base = {
             "id": 812,
+            "batch_id": self.read_batch,
+            "window_start": day,
+            "covered_until": None,
             "state": "active",
             "cutoff_at": day,
             "reason_code": None,
@@ -218,7 +237,13 @@ class StoredScoringDB:
             "volume": Decimal(1),
         }
         records = []
-        for minute, low, high in [(3, 99, 102), (61, 98, 111)]:
+        # Every minute of the continuous KRX session is stored, so the first
+        # event is provable; the minute at 03 touches and the one at 61 hits.
+        quiet = (101, 102)
+        for minute, low, high in [
+            (minute, *{3: (99, 102), 61: (98, 111)}.get(minute, quiet))
+            for minute in range(62)
+        ]:
             start = day + timedelta(minutes=minute)
             records.append(
                 AttributeMapping(
@@ -233,7 +258,7 @@ class StoredScoringDB:
         return FixtureStream(
             [
                 AttributeMapping(record, id=plan_id)
-                for plan_id in self.outcome_plan_ids
+                for plan_id in plan_ids
                 for record in records
             ]
         )
@@ -843,9 +868,10 @@ async def test_plan_outcome_read_matches_contract(scoring_http, monkeypatch):
     read = candidate_scoring.read_outcomes
 
     async def read_at_fixture_time(*args, **kwargs):
-        return await read(
-            *args, **kwargs, evaluated_at=datetime(2026, 12, 1, 4, tzinfo=UTC)
+        kwargs["evaluated_at"] = kwargs["evaluated_at"] or datetime(
+            2026, 12, 1, 4, tzinfo=UTC
         )
+        return await read(*args, **kwargs)
 
     monkeypatch.setattr(candidate_scoring, "read_outcomes", read_at_fixture_time)
     response = await client.get(
@@ -894,9 +920,10 @@ async def test_plan_outcomes_page_rows_but_keep_the_cohort_aggregate(
     read = candidate_scoring.read_outcomes
 
     async def read_at_fixture_time(*args, **kwargs):
-        return await read(
-            *args, **kwargs, evaluated_at=datetime(2026, 12, 1, 4, tzinfo=UTC)
+        kwargs["evaluated_at"] = kwargs["evaluated_at"] or datetime(
+            2026, 12, 1, 4, tzinfo=UTC
         )
+        return await read(*args, **kwargs)
 
     monkeypatch.setattr(candidate_scoring, "read_outcomes", read_at_fixture_time)
     db.outcome_plan_ids = [812, 813]
@@ -907,9 +934,47 @@ async def test_plan_outcomes_page_rows_but_keep_the_cohort_aggregate(
     assert body["total"] == 2 and body["next_offset"] == 1
     assert body["aggregate"][0]["counts"] == {"target_hit": 2}
 
+    assert body["batch_id"] == 41
+    validate(OUTCOMES, 200, body)
+
+    # A newer batch lands before page two. Page two names batch 41 and the first
+    # page's cutoff, so it still reads batch 41 and the same cohort.
+    db.older_batches[41] = [812, 813]
+    db.outcome_batch_id, db.outcome_plan_ids = 42, [900]
+    pinned = f"batch_id={body['batch_id']}&evaluated_at={body['evaluated_at']}"
     page_two = await client.get(
-        f"/mount{OUTCOMES}?market=kr&limit=1&offset=1", headers=TOKEN
+        f"/mount{OUTCOMES}?market=kr&limit=1&offset=1&{pinned}", headers=TOKEN
     )
-    assert page_two.status_code == 200
+    assert page_two.status_code == 200, page_two.text
     assert page_two.json()["rows"][0]["plan_id"] == 813
     assert page_two.json()["next_offset"] is None
+    assert page_two.json()["total"] == 2 and page_two.json()["batch_id"] == 41
+    assert page_two.json()["evaluated_at"] == body["evaluated_at"]
+    assert page_two.json()["aggregate"] == body["aggregate"]
+    assert db.outcome_params[-1]["batch_id"] == 41
+    assert db.outcome_params[-1]["latest_only"] is False
+
+    # Without the pin the cohort moves to the newest batch.
+    unpinned = await client.get(
+        f"/mount{OUTCOMES}?market=kr&limit=1&offset=0", headers=TOKEN
+    )
+    assert unpinned.json()["batch_id"] == 42 and unpinned.json()["total"] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "query",
+    [
+        "batch_id=41",
+        "evaluated_at=2026-12-01T04:00:00Z",
+        "batch_id=41&evaluated_at=2026-12-01T04:00:00",
+        "batch_id=41&evaluated_at=2999-01-01T00:00:00Z",
+        "batch_id=0&evaluated_at=2026-12-01T04:00:00Z",
+    ],
+)
+async def test_plan_outcome_continuation_needs_a_full_valid_pin(scoring_http, query):
+    client, db = scoring_http
+    response = await client.get(f"/mount{OUTCOMES}?market=kr&{query}", headers=TOKEN)
+    assert response.status_code == 422
+    validate(OUTCOMES, 422, response.json())
+    assert not db.statements

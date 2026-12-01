@@ -7,9 +7,10 @@ version sequence starts at one.
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import pytest
 from sqlalchemy import text
@@ -41,6 +42,24 @@ async def _newest_now(session) -> datetime:
 
 def _symbol() -> str:
     return "T" + uuid4().hex[:5].upper()
+
+
+@pytest.fixture
+def open_calendar(monkeypatch):
+    """Far-future test dates are outside the exchange calendars: call every day open."""
+    zone = ZoneInfo("America/New_York")
+    monkeypatch.setattr(outcomes, "trading_session_status", lambda market, day: "open")
+    monkeypatch.setattr(
+        outcomes,
+        "regular_session_bounds",
+        lambda market, day: (
+            datetime.combine(day, time(9, 30), zone).astimezone(UTC),
+            datetime.combine(day, time(16, 0), zone).astimezone(UTC),
+        ),
+    )
+    outcomes._expected_windows.cache_clear()
+    yield
+    outcomes._expected_windows.cache_clear()
 
 
 def _plan(symbol: str, now: datetime) -> rules.Plan:
@@ -242,7 +261,9 @@ async def test_derived_plan_is_read_by_the_scoring_run_id(db_session) -> None:
     assert await service.read_derived_for_run(db_session, "kr", run_id, []) == {}
 
 
-async def test_outcome_snapshot_uses_venue_receipts_and_reference_session(db_session):
+async def test_outcome_snapshot_uses_venue_receipts_and_reference_session(
+    db_session, open_calendar
+):
     from tests.services.retro_v1.test_session_observation_db import _create_table_sql
 
     for migration, table in (
@@ -318,11 +339,17 @@ async def test_outcome_snapshot_uses_venue_receipts_and_reference_session(db_ses
             }
             for index, venue, segment, low, high, volume, received in [
                 (0, "KRX", "KRX_REGULAR", 99, 106, 1, cutoff + minute),
+                # Another venue's minute and a zero-volume minute: neither is a bar.
                 (1, "NTX", "NXT_OVERLAP", 85, 120, 1, cutoff + 2 * minute),
                 (1, "KRX", "KRX_REGULAR", 85, 120, 0, cutoff + 2 * minute),
-                (2, "KRX", "KRX_REGULAR", 85, 120, 1, evaluation + 2 * minute),
+                # Received after the first two evaluations: until then minute 2 is
+                # a collection gap, so nothing behind it is a first event.
+                (2, "KRX", "KRX_REGULAR", 101, 102, 1, evaluation + 2 * minute),
                 (3, "KRX", "KRX_REGULAR", 99, 109, 1, cutoff + 4 * minute),
-                (4, "KRX", "UNKNOWN", 85, 120, 1, evaluation),
+                (4, "KRX", "KRX_REGULAR", 101, 102, 1, cutoff + 5 * minute),
+                (5, "KRX", "KRX_REGULAR", 101, 102, 1, cutoff + 6 * minute),
+                (6, "KRX", "KRX_REGULAR", 101, 102, 1, cutoff + 7 * minute),
+                (7, "KRX", "UNKNOWN", 85, 120, 1, evaluation),
             ]
         ],
     )
@@ -350,22 +377,41 @@ async def test_outcome_snapshot_uses_venue_receipts_and_reference_session(db_ses
     )
     by_symbol = {row.symbol: row for row in report.rows}
     assert by_symbol[symbol].outcome == "pending"
+    assert by_symbol[symbol].reason == "collection_gap"
     assert by_symbol[symbol].touched_at == cutoff
     assert by_symbol[excluded].outcome == "excluded_unreconciled_close"
-    assert report.aggregate[0].touch_rate == 1
+    assert report.aggregate[0].counts == {
+        "pending": 1,
+        "excluded_unreconciled_close": 1,
+    }
+    assert report.aggregate[0].touch_rate is None
 
-    changed = await outcomes.read_outcomes(
+    # The revision is visible now, but minute 2 is still missing: the target at
+    # minute 3 is not provably the first event.
+    gap = await outcomes.read_outcomes(
         db_session,
         "kr",
         run_id=run,
         evaluated_at=evaluation + minute,
     )
+    held = next(row for row in gap.rows if row.symbol == symbol)
+    assert (held.outcome, held.reason) == ("pending", "collection_gap")
+    assert held.exit_at is None
+
+    changed = await outcomes.read_outcomes(
+        db_session,
+        "kr",
+        run_id=run,
+        evaluated_at=evaluation + 2 * minute,
+    )
     updated = next(row for row in changed.rows if row.symbol == symbol)
-    assert updated.outcome == "target_hit"
+    assert (updated.outcome, updated.reason) == ("target_hit", None)
     assert updated.exit_at == cutoff + 3 * minute
 
 
-async def test_us_outcomes_do_not_use_listing_updated_after_plan_cutoff(db_session):
+async def test_us_outcomes_do_not_use_listing_updated_after_plan_cutoff(
+    db_session, open_calendar
+):
     from app.models.us_symbol_universe import USSymbolUniverse
     from tests.services.retro_v1.test_session_observation_db import _create_table_sql
 
@@ -455,3 +501,243 @@ async def test_us_outcomes_do_not_use_listing_updated_after_plan_cutoff(db_sessi
         "listing_venue_unproven",
         None,
     )
+
+
+def _upbit_plan(symbol: str, cutoff: datetime, valid_until: datetime) -> rules.Plan:
+    return replace(
+        _plan(symbol, cutoff),
+        market="upbit",
+        quote_currency="KRW",
+        state="active",
+        reason_code=None,
+        buy_limit_price=Decimal(100),
+        buy_max_price=Decimal(101),
+        sell_target_price=Decimal(110),
+        stop_price=Decimal(90),
+        invalidation_price=Decimal(92),
+        quantity=Decimal(1),
+        notional=Decimal(100),
+        valid_until=valid_until,
+    )
+
+
+def _upbit_batch(
+    plans: tuple[rules.Plan, ...], *, now: datetime, run: object
+) -> MarketPlans:
+    return replace(
+        _batch(plans[0].symbol, now=now, plan=plans[0]),
+        market="upbit",
+        plans=plans,
+        inputs={
+            plan.symbol: {"scoring_run_id": str(run), "scoring_board": "buy"}
+            for plan in plans
+        },
+    )
+
+
+async def _upbit_instrument(db_session, symbol: str) -> int:
+    return (
+        await db_session.execute(
+            text("""
+                INSERT INTO public.crypto_instruments
+                    (venue, product, venue_symbol, base_asset, quote_asset, status)
+                VALUES ('upbit', 'spot', :symbol, :base, 'KRW', 'active')
+                ON CONFLICT (venue, product, venue_symbol)
+                DO UPDATE SET venue_symbol = excluded.venue_symbol
+                RETURNING id
+            """),
+            {"symbol": symbol, "base": symbol.removeprefix("KRW-")},
+        )
+    ).scalar_one()
+
+
+async def _upbit_candle(
+    db_session,
+    instrument_id: int,
+    start: datetime,
+    *,
+    low: int,
+    high: int,
+    ingested_at: datetime,
+    source_event_at: datetime,
+) -> None:
+    await db_session.execute(
+        text("""
+            INSERT INTO public.crypto_candles_1m
+                (instrument_id, time, open, high, low, close, base_volume, is_closed,
+                 source, source_event_at, ingested_at)
+            VALUES (:instrument_id, :start, 101, :high, :low, 101, 1, TRUE,
+                    'upbit_rest_1m', :source_event_at, :ingested_at)
+        """),
+        {
+            "instrument_id": instrument_id,
+            "start": start,
+            "low": low,
+            "high": high,
+            "source_event_at": source_event_at,
+            "ingested_at": ingested_at,
+        },
+    )
+
+
+async def _upbit_coverage(
+    db_session, market: str, start: datetime, until: datetime, completed: datetime
+) -> None:
+    await db_session.execute(
+        text("""
+            INSERT INTO public.upbit_minute_collection_coverage
+                (market, covered_from, covered_until, completed_at)
+            VALUES (:market, :start, :until, :completed)
+        """),
+        {"market": market, "start": start, "until": until, "completed": completed},
+    )
+
+
+async def test_upbit_outcomes_need_published_coverage_through_the_event(db_session):
+    minute = timedelta(minutes=1)
+    cutoff = _now().replace(second=0)
+    expiry, evaluation = cutoff + 10 * minute, cutoff + 12 * minute
+    run = uuid4()
+    other = "KRW-" + uuid4().hex[:6].upper()
+    plans = tuple(_upbit_plan(name, cutoff, expiry) for name in ("KRW-BTC", other))
+    await store.insert_batch(db_session, _upbit_batch(plans, now=cutoff, run=run))
+    for name in ("KRW-BTC", other):
+        instrument = await _upbit_instrument(db_session, name)
+        for index, low, high in [(0, 99, 106), (4, 101, 111), (7, 85, 106)]:
+            start = cutoff + index * minute
+            await _upbit_candle(
+                db_session,
+                instrument,
+                start,
+                low=low,
+                high=high,
+                ingested_at=start + minute,
+                source_event_at=start + minute,
+            )
+    await _upbit_coverage(
+        db_session, "KRW-BTC", cutoff, cutoff + 3 * minute, cutoff + 3 * minute
+    )
+    await db_session.commit()
+
+    def rows(report):
+        return {row.symbol: row for row in report.rows}
+
+    # The collector is proven through minute 3 only: minute 4 may sit behind a
+    # missed stretch, so it is not the first event, and expiry is not a miss.
+    gap = rows(
+        await outcomes.read_outcomes(
+            db_session, "upbit", run_id=run, evaluated_at=evaluation
+        )
+    )
+    held = gap["KRW-BTC"]
+    assert (held.outcome, held.reason) == ("pending", "collection_gap")
+    assert (held.touched_at, held.exit_at) == (cutoff, None)
+    # No range was ever published for the other symbol.
+    assert (gap[other].outcome, gap[other].reason) == (
+        "pending",
+        "collection_coverage_unproven",
+    )
+
+    # A range completed after the evaluation does not exist yet at that time.
+    await _upbit_coverage(
+        db_session,
+        "KRW-BTC",
+        cutoff + 3 * minute,
+        cutoff + 11 * minute,
+        evaluation + minute,
+    )
+    await db_session.commit()
+    before = rows(
+        await outcomes.read_outcomes(
+            db_session, "upbit", run_id=run, evaluated_at=evaluation
+        )
+    )
+    assert before["KRW-BTC"].reason == "collection_gap"
+
+    after = rows(
+        await outcomes.read_outcomes(
+            db_session, "upbit", run_id=run, evaluated_at=evaluation + 2 * minute
+        )
+    )
+    assert (after["KRW-BTC"].outcome, after["KRW-BTC"].reason) == ("target_hit", None)
+    assert after["KRW-BTC"].exit_at == cutoff + 4 * minute
+    assert after[other].reason == "collection_coverage_unproven"
+
+
+async def test_upbit_candle_page_received_after_the_evaluation_is_not_used(db_session):
+    minute = timedelta(minutes=1)
+    cutoff = _now().replace(second=0)
+    expiry = cutoff + 10 * minute
+    run = uuid4()
+    plan = _upbit_plan("KRW-XRP", cutoff, expiry)
+    await store.insert_batch(db_session, _upbit_batch((plan,), now=cutoff, run=run))
+    instrument = await _upbit_instrument(db_session, "KRW-XRP")
+    # The write transaction began at +1 min but the page was received at +9 min.
+    await _upbit_candle(
+        db_session,
+        instrument,
+        cutoff,
+        low=99,
+        high=106,
+        ingested_at=cutoff + minute,
+        source_event_at=cutoff + 9 * minute,
+    )
+    await _upbit_coverage(
+        db_session, "KRW-XRP", cutoff, cutoff + 5 * minute, cutoff + 5 * minute
+    )
+    await _upbit_coverage(db_session, "KRW-XRP", cutoff + 5 * minute, expiry, expiry)
+    await db_session.commit()
+
+    early = await outcomes.read_outcomes(
+        db_session, "upbit", run_id=run, evaluated_at=cutoff + 5 * minute
+    )
+    assert early.rows[0].outcome == "no_minute_bars"
+
+    closed = await outcomes.read_outcomes(
+        db_session, "upbit", run_id=run, evaluated_at=expiry
+    )
+    assert (closed.rows[0].outcome, closed.rows[0].touched_at) == (
+        "expired_open",
+        cutoff,
+    )
+
+
+async def test_later_pages_read_the_pinned_batch_after_a_newer_batch(db_session):
+    minute = timedelta(minutes=1)
+    cutoff = _now().replace(second=0)
+    evaluation = cutoff + 5 * minute
+    run = uuid4()
+    names = ["KRW-" + uuid4().hex[:6].upper() for _ in range(3)]
+    plans = tuple(_upbit_plan(name, cutoff, cutoff + 7 * minute) for name in names)
+    batch_a = await store.insert_batch(
+        db_session, _upbit_batch(plans[:2], now=cutoff, run=run)
+    )
+    await db_session.commit()
+    first = await outcomes.read_outcomes(
+        db_session, "upbit", run_id=run, evaluated_at=evaluation, limit=1
+    )
+    assert (first.batch_id, first.total, first.next_offset) == (batch_a, 2, 1)
+
+    # A batch with an earlier observation time commits after the first page.
+    batch_b = await store.insert_batch(
+        db_session, _upbit_batch(plans[2:], now=cutoff + minute, run=run)
+    )
+    await db_session.commit()
+    pinned = await outcomes.read_outcomes(
+        db_session,
+        "upbit",
+        run_id=run,
+        batch_id=first.batch_id,
+        evaluated_at=first.evaluated_at,
+        limit=1,
+        offset=1,
+    )
+    assert (pinned.batch_id, pinned.total, pinned.next_offset) == (batch_a, 2, None)
+    assert pinned.rows[0].symbol == names[1]
+    assert pinned.aggregate == first.aggregate
+
+    unpinned = await outcomes.read_outcomes(
+        db_session, "upbit", run_id=run, evaluated_at=evaluation, limit=1
+    )
+    assert (unpinned.batch_id, unpinned.total) == (None, 3)
+    assert batch_b != batch_a
