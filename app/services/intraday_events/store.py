@@ -9,7 +9,7 @@ from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.services.intraday_events.model import Event, Revision, fingerprint
+from app.services.intraday_events.model import Event, Revision, price_event_id
 from app.services.intraday_events.recorder import KST
 
 
@@ -53,6 +53,21 @@ async def append_run(
 async def append_event(db: AsyncSession, scope: str, event: Event) -> Event:
     if event.reason is not None:
         raise ValueError("Suppressed evaluations belong to the run ledger")
+    if event.kind == "price" and (
+        event.venue is None
+        or event.session is None
+        or event.event_time is None
+        or event.event_id
+        != price_event_id(
+            scope,
+            event.symbol,
+            event.venue,
+            event.event_date,
+            event.session,
+            event.event_time,
+        )
+    ):
+        raise ValueError("Price event requires its canonical price ID")
     await lock_scope(db, scope, event.event_date)
     values = asdict(event) | {"scope": scope, "payload": _json(event.payload)}
     result = await db.execute(
@@ -98,8 +113,11 @@ async def append_event(db: AsyncSession, scope: str, event: Event) -> Event:
         .one()
     )
     stored = dict(original)
-    if stored.pop("scope") != scope or stored["event_date"] != event.event_date:
-        raise ValueError("Event ID belongs to a different scope or day")
+    if any(
+        value != values[key] for key, value in stored.items() if key != "detected_at"
+    ):
+        raise ValueError("Event ID has conflicting immutable evidence")
+    stored.pop("scope")
     return Event(**stored)
 
 
@@ -126,7 +144,7 @@ async def append_revision(db: AsyncSession, revision: Revision) -> None:
             "id": revision.event_id,
             "operation": revision.operation,
             "ref": revision.ref,
-            "version": fingerprint(payload),
+            "version": revision.evidence_version,
             "payload": payload,
         },
     )

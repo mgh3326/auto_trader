@@ -3,7 +3,7 @@
 import asyncio
 import sys
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from types import ModuleType
@@ -13,7 +13,7 @@ import pytest_asyncio
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
-from app.services.intraday_events.model import Event, Revision, identity
+from app.services.intraday_events.model import Event, Revision, price_event_id
 from app.services.intraday_events.recorder import KST
 from app.services.intraday_events.store import append_event, append_revision, append_run
 from scripts.intraday_event_recorder import main
@@ -97,17 +97,7 @@ def test_cli_rejects_future_day(capsys):
 
 def fixture_event(symbol="005930"):
     return Event(
-        identity(
-            "price-v1",
-            _SCOPE,
-            "kr",
-            symbol,
-            "KRX",
-            NOW.date(),
-            "KRX_REGULAR",
-            NOW,
-            "trade_close",
-        ),
+        price_event_id(_SCOPE, symbol, "KRX", NOW.date(), "KRX_REGULAR", NOW),
         symbol,
         "KRX",
         "KRX_REGULAR",
@@ -163,11 +153,18 @@ async def test_writer_preserves_initial_row_on_conflict(writer_db):
             writer_db,
             _SCOPE,
             replace(
-                initial, detected_at=NOW + timedelta(minutes=3), payload={"price": 999}
+                initial,
+                event_time=NOW.astimezone(UTC),
+                detected_at=NOW + timedelta(minutes=3),
             ),
         )
         assert retry.detected_at == NOW
         assert retry.payload == {"price": "103.125000000000000001"}
+        with pytest.raises(ValueError, match="conflicting immutable evidence"):
+            await append_event(
+                writer_db, _SCOPE, replace(initial, payload={"price": 999})
+            )
+
         assert (
             await writer_db.scalar(text("SELECT count(*) FROM review.intraday_events"))
             == 1
@@ -201,14 +198,21 @@ async def test_writer_retry_serializes_revisions_and_rolls_back_atomically(write
         """)
         )
 
-    async def write(ref):
+    async def write(ref, clock=NOW):
         async with AsyncSessionLocal() as session, session.begin():
             await append_revision(
-                session, Revision(event.event_id, "correction", ref, {})
+                session,
+                Revision(
+                    event.event_id,
+                    "correction",
+                    ref,
+                    "source-v1",
+                    {"verified_at": clock},
+                ),
             )
 
     await asyncio.gather(write("first"), write("second"))
-    await write("first")
+    await write("first", NOW + timedelta(minutes=1))
     with pytest.raises(IntegrityError):
         async with writer_db.begin():
             await append_event(writer_db, _SCOPE, fixture_event("000660"))
@@ -255,3 +259,62 @@ async def test_writer_rejects_suppression_and_table_mutation(writer_db):
         with pytest.raises(DBAPIError, match="append-only"):
             async with writer_db.begin():
                 await writer_db.execute(text(query))
+
+
+def test_price_identity_normalizes_offsets_and_rejects_naive_time():
+    kst_id = price_event_id(_SCOPE, "005930", "KRX", NOW.date(), "KRX_REGULAR", NOW)
+    assert kst_id == price_event_id(
+        _SCOPE, "005930", "KRX", NOW.date(), "KRX_REGULAR", NOW.astimezone(UTC)
+    )
+    with pytest.raises(ValueError, match="timezone"):
+        price_event_id(
+            _SCOPE, "005930", "KRX", NOW.date(), "KRX_REGULAR", NOW.replace(tzinfo=None)
+        )
+
+
+@pytest.mark.asyncio
+async def test_conflicting_retry_raises_and_identical_retry_keeps_first_detection():
+    from dataclasses import asdict
+    from unittest.mock import AsyncMock, Mock
+
+    original = fixture_event()
+    stored = asdict(original) | {
+        "scope": _SCOPE,
+        "payload": {"price": str(original.payload["price"])},
+    }
+    insert = Mock()
+    insert.scalar_one_or_none.return_value = None
+    existing = Mock()
+    existing.mappings.return_value.one.return_value = stored
+    session = Mock(execute=AsyncMock(side_effect=[None, insert, existing] * 2))
+    assert (
+        await append_event(
+            session, _SCOPE, replace(original, detected_at=NOW + timedelta(minutes=1))
+        )
+    ).detected_at == NOW
+    with pytest.raises(ValueError, match="conflicting immutable evidence"):
+        await append_event(session, _SCOPE, replace(original, payload={"price": 999}))
+
+
+@pytest.mark.asyncio
+async def test_revision_conflict_key_uses_stable_source_version():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    partition = Mock()
+    partition.one.return_value = SimpleNamespace(scope=_SCOPE, event_date=NOW.date())
+    session = Mock(execute=AsyncMock(side_effect=[partition, None, None] * 2))
+    first = Revision(
+        fixture_event().event_id,
+        "evidence_linked",
+        "article",
+        payload={"verified_at": NOW},
+        evidence_version="article-version-1",
+    )
+    await append_revision(session, first)
+    await append_revision(
+        session, replace(first, payload={"verified_at": NOW + timedelta(seconds=5)})
+    )
+    writes = session.execute.await_args_list[2::3]
+    assert [write.args[1]["version"] for write in writes] == ["article-version-1"] * 2
+    assert writes[0].args[1]["payload"] != writes[1].args[1]["payload"]

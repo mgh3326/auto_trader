@@ -2,7 +2,7 @@
 
 import json
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from hashlib import sha256
 from uuid import UUID, uuid5
 
@@ -15,6 +15,29 @@ def fingerprint(value: object) -> str:
 
 def identity(*parts: object) -> UUID:
     return uuid5(_NAMESPACE, fingerprint(parts))
+
+
+def price_event_id(
+    scope: str,
+    symbol: str,
+    venue: str,
+    day: date,
+    session: str,
+    bar_start: datetime,
+) -> UUID:
+    if bar_start.utcoffset() is None:
+        raise ValueError("Price bar start requires a timezone")
+    return identity(
+        "price-v1",
+        scope,
+        "kr",
+        symbol,
+        venue,
+        day,
+        session,
+        bar_start.astimezone(UTC),
+        "trade_close",
+    )
 
 
 @dataclass(frozen=True)
@@ -43,4 +66,9 @@ class Revision:
     event_id: UUID
     operation: str
     ref: str
+    evidence_version: str
     payload: dict
+
+    def __post_init__(self) -> None:
+        if not self.evidence_version.strip():
+            raise ValueError("Revision requires a stable source evidence version")
