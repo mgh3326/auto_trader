@@ -605,7 +605,7 @@ def test_revenue_clock_limits_disclosure_link_availability():
         {
             "verified_at": at(9, 2),
             "annual_revenue_krw": Decimal(1000),
-            "annual_revenue_collected_at": at(9, 30),
+            "annual_revenue_version_available_at": at(9, 30),
         },
     )
     revision = attach_evidence(price, evidence, at(15, 30) - timedelta(days=1), POLICY)
@@ -624,3 +624,46 @@ def test_news_retraction_requires_pinned_dictionary_and_lost_match():
     assert not news_match_invalidated(previous, "000880", "한화의 수정 기사")
     assert news_match_invalidated(previous, "000880", "한화오션의 수정 기사")
     assert not news_match_invalidated({}, "000880", "한화오션의 수정 기사")
+
+
+def test_delayed_nxt_opener_can_supply_basis_but_cannot_trigger():
+    opener = bar("278470", at(15, 40), 105, venue="NTX", session="NXT_POST", delay=241)
+    before_basis = bar("278470", at(15, 41), 105, venue="NTX", session="NXT_POST")
+    fresh = bar("278470", at(15, 45), 105, venue="NTX", session="NXT_POST")
+    events, _ = price_events([opener, before_basis, fresh], {}, at(15, 50), POLICY)
+    assert [(event.event_time, event.outcome) for event in events] == [
+        (at(15, 40), "suppressed"),
+        (at(15, 41), "suppressed"),
+        (at(15, 45), "recorded"),
+    ]
+    assert events[2].payload["session_open"] == Decimal(100)
+
+
+def test_revenue_batch_start_does_not_prove_version_availability():
+    (price,), _ = price_events(
+        [bar("005930", at(9, 0), 103)],
+        {"005930": Decimal(100)},
+        at(9, 15),
+        POLICY,
+    )
+    filing = Event(
+        identity("filing with revenue"),
+        price.symbol,
+        None,
+        None,
+        "disclosure",
+        at(9, 1),
+        DAY,
+        "minute",
+        at(9, 2),
+        at(10, 0),
+        "direct",
+        {
+            "verified_at": at(9, 2),
+            "annual_revenue_krw": Decimal(1000),
+            "annual_revenue_collected_at": at(9, 0),
+        },
+    )
+    revision = attach_evidence(price, filing, at(15, 30) - timedelta(days=1), POLICY)
+    assert revision is not None
+    assert revision.payload["availability"] == "unknown"

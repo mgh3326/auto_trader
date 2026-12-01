@@ -145,12 +145,12 @@ def price_events(
         received = bar.received_at
         if received is not None and received > evaluated_at:
             continue
-        fresh_receipt = received is not None and end <= received <= end + timedelta(
-            seconds=policy.receipt_seconds
-        )
+        deadline = end + timedelta(seconds=policy.receipt_seconds)
+        closed_receipt = received is not None and end <= received
+        fresh_receipt = closed_receipt and received <= deadline
         if (
             opened == (bar.start.astimezone(KST).hour, bar.start.astimezone(KST).minute)
-            and fresh_receipt
+            and closed_receipt
             and not bar.backfilled
             and bar.volume > 0
             and bar.opening > 0
@@ -159,6 +159,12 @@ def price_events(
         verified_close = previous_closes.get(bar.symbol)
         close_basis = (comparison_closes or previous_closes).get(bar.symbol)
         opening_bar = opens.get(stream)
+        # Baseline observations may arrive on the next collector poll.
+        # They cannot establish a basis for a minute whose input deadline passed.
+        if opening_bar is not None and (
+            opening_bar.received_at is None or opening_bar.received_at > deadline
+        ):
+            opening_bar = None
         open_basis = opening_bar.opening if opening_bar is not None else None
         close_change = percent(bar.close, close_basis)
         open_change = percent(bar.close, open_basis)
@@ -212,6 +218,9 @@ def price_events(
             "previous_close_basis_verified": verified_close is not None,
             "session_open": open_basis,
             "session_open_source_id": opening_bar.source_id if opening_bar else None,
+            "session_open_first_received_at": opening_bar.received_at
+            if opening_bar
+            else None,
             "change_vs_previous_krx_close": close_change,
             "change_vs_session_open": open_change,
             "returns": changes,
@@ -376,7 +385,9 @@ def attach_evidence(
     verified_at = evidence.payload.get("verified_at")
     clocks = [received, verified_at]
     if evidence.payload.get("annual_revenue_krw") is not None:
-        clocks.append(evidence.payload.get("annual_revenue_collected_at"))
+        # The fundamentals writer stamps collected_at before fetching and
+        # upserts in place. Only a proven exact-version clock can certify this.
+        clocks.append(evidence.payload.get("annual_revenue_version_available_at"))
     available = max(clocks) if all(clock is not None for clock in clocks) else None
     return Revision(
         event.event_id,
