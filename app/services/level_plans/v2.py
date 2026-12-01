@@ -201,7 +201,11 @@ def derive_buy(
         "rule_version": trigger_rules.RULE_VERSION,
         "horizon": "short",
     }
-    if state != "active":
+    incomplete = buy_limit_price is None or buy_max_price is None or quantity is None
+    if state != "active" or incomplete:
+        # A watch plan has no order. An active plan missing a number is not
+        # expressible as one; it is stored without a trigger so the table's own
+        # CHECKs reject it, as they did before the rule existed.
         return PlanV2(
             **base,
             trigger_kind=None,
@@ -210,8 +214,8 @@ def derive_buy(
             price_lower=None,
             price_upper=None,
         )
-    if buy_limit_price is None or buy_max_price is None or quantity is None:
-        raise ValueError("an active buy plan needs limit, max and quantity")
+    assert buy_limit_price is not None and buy_max_price is not None
+    assert quantity is not None
     rule = trigger_rules.buy_rule(
         session=session,
         venue=venue,

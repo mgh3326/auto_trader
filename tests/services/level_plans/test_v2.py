@@ -512,3 +512,16 @@ def test_the_writer_chooses_the_mapping_through_the_helper() -> None:
     source = inspect.getsource(store.insert_batch)
     assert "derive_for_store" in source
     assert 'inputs.get("scoring_board")' in source
+
+
+def test_an_active_buy_missing_a_number_is_left_for_the_table_to_reject() -> None:
+    fields = v2.derive_buy(
+        market="kr",
+        state="active",
+        buy_limit_price=None,
+        buy_max_price=MAX,
+        quantity=Decimal("1"),
+        mock_only=True,
+        cutoff_at=fake.CUTOFF,
+    )
+    assert (fields.trigger_kind, fields.price_method) == (None, None)
