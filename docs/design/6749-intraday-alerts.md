@@ -111,3 +111,6 @@ Factortrail의 기존 `retro_timeline` MCP 도구가 AT의 `GET /trading/api/ret
 
 저장소 API, 수동 실행과 범위 계획, 입력 어댑터, 감지기, 근거 연결 및 테스트는
 hk 7749가 담당한다. DDL 적용은 설계 세션의 마이그레이션 큐를 따른다.
+
+hk 7749의 기록기는 가격과 저장된 공시를 다룬다. 이 범위의 뉴스 커버리지는
+`unknown/not_linked`로 남기며 뉴스 연결·철회·재연결은 hk 7800에서 검증한다.

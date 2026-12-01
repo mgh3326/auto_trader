@@ -377,7 +377,12 @@ def price_events(
 def attach_evidence(
     event: Event, evidence: Event, previous_close_at: datetime, policy: Policy
 ) -> Revision | None:
-    if event.reason or evidence.symbol != event.symbol or evidence.reason:
+    if (
+        event.reason
+        or evidence.symbol != event.symbol
+        or evidence.reason
+        or evidence.kind != "disclosure"
+    ):
         return None
     upper = event.detected_at + timedelta(minutes=policy.link_after_minutes)
     moment = evidence.event_time
@@ -394,8 +399,6 @@ def attach_evidence(
     received = evidence.first_received_at
     verified_at = evidence.payload.get("verified_at")
     clocks = [received, verified_at]
-    if evidence.payload.get("content_revised_at") is not None:
-        clocks.append(evidence.payload["content_revised_at"])
     if evidence.payload.get("disclosure_version_unproven"):
         clocks.append(None)
     if evidence.payload.get("annual_revenue_krw") is not None:
@@ -412,7 +415,7 @@ def attach_evidence(
         event.event_id,
         "evidence_linked",
         str(evidence.event_id),
-        evidence.payload.get("article_match_version") or fingerprint(evidence.payload),
+        fingerprint(evidence.payload),
         {
             "kind": evidence.kind,
             "relation": evidence.relation,

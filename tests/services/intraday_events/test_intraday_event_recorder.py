@@ -101,27 +101,11 @@ def test_dongsung_finctec_replay_preserves_unknown_clocks_and_first_event():
         "direct",
         {"title": "50억 원 자기주식 취득 신탁계약"},
     )
-    news = Event(
-        identity("fixture-article"),
-        "033500",
-        None,
-        None,
-        "news",
-        at(14, 59),
-        DAY,
-        "minute",
-        None,
-        at(15, 0),
-        "direct",
-        {"title": "fixture news"},
+    attached = attach_evidence(
+        event, disclosure, at(15, 30) - timedelta(days=1), POLICY
     )
-    attached = [
-        attach_evidence(event, item, at(15, 30) - timedelta(days=1), POLICY)
-        for item in (disclosure, news)
-    ]
-    assert all(item is not None for item in attached)
-    assert len({item.ref for item in attached if item}) == 2
-    assert {item.payload["availability"] for item in attached if item} == {"unknown"}
+    assert attached is not None
+    assert attached.payload["availability"] == "unknown"
 
 
 def test_apr_venues_distinct_and_late_nxt_bar_comparison_only():
@@ -265,7 +249,7 @@ def test_late_direct_evidence_links_but_sector_evidence_does_not():
         price.symbol,
         None,
         None,
-        "news",
+        "disclosure",
         at(10, 2),
         DAY,
         "minute",
@@ -407,53 +391,6 @@ def test_in_range_evaluations_count_eligible_non_crossings():
     ]
 
 
-def test_news_relation_and_content_clocks_are_independent():
-    from app.services.intraday_events.inputs import news_verification
-
-    row = {
-        "source": "kr_symbol_universe_name",
-        "symbol": "005930",
-        "created_at": at(9, 3).replace(tzinfo=None),
-        "revised_at": at(9, 30),
-        "relation_evidence": {
-            "kind": "title_or_summary_name_match",
-            "matched_term": "삼성전자",
-            "verified_at": at(9, 3).isoformat(),
-        },
-        "title": "삼성전자 실적",
-        "summary": None,
-    }
-    assert news_verification(row, at(10, 0), {"005930"}) == (True, at(9, 30))
-    assert news_verification(row, at(9, 15), {"005930"}) == (False, None)
-    assert news_verification(row | {"revised_at": None}, at(10, 0), {"005930"}) == (
-        True,
-        at(9, 3),
-    )
-    assert news_verification(
-        row
-        | {
-            "revised_at": None,
-            "relation_evidence": {
-                "kind": "title_or_summary_name_match",
-                "matched_term": "삼성전자",
-            },
-        },
-        at(10, 0),
-        {"005930"},
-    ) == (True, None)
-    assert news_verification(
-        row
-        | {
-            "relation_evidence": {
-                "kind": "provider_candidate",
-                "judgment_state": "pending",
-            }
-        },
-        at(10, 0),
-        {"005930"},
-    ) == (False, None)
-
-
 def test_krx_session_open_crosses_without_verified_previous_close():
     events, _ = price_events(
         [bar("005930", at(9, 0), 105)],
@@ -496,82 +433,6 @@ def test_membership_receipt_cutoff_cannot_include_next_day_pick():
         9, 18
     )
     assert membership_cutoff(at(9, 15), at(9, 16), POLICY) == at(9, 16)
-
-
-def test_news_correction_revalidates_longest_name_and_retracts_previous_link():
-    import asyncio
-    from unittest.mock import AsyncMock, Mock, patch
-
-    from app.services.intraday_events.inputs import news_events
-    from app.services.intraday_events.store import retract_evidence
-
-    row = {
-        "id": 1,
-        "url": "fixture:article",
-        "title": "한화",
-        "summary": None,
-        "symbol": "000880",
-        "published_at": at(9, 5),
-        "published_precision": "minute",
-        "first_received_at": at(9, 6),
-        "relation_type": "direct",
-        "revised_at": None,
-        "relation_evidence": {
-            "kind": "title_or_summary_name_match",
-            "matched_term": "한화",
-        },
-    }
-    universe = [("000880", "한화"), ("042660", "한화오션")]
-    (initial,) = news_events([row], "fixture", at(9, 10), universe)
-    assert initial.reason is None
-    (corrected,) = news_events(
-        [row | {"title": "한화오션", "revised_at": at(9, 30)}],
-        "fixture",
-        at(10, 0),
-        universe,
-    )
-    assert corrected.event_id == initial.event_id
-    assert corrected.reason == "news_relation_retracted"
-
-    result = Mock()
-    result.mappings.return_value.one_or_none.side_effect = [
-        {
-            "sequence": 2,
-            "operation": "evidence_linked",
-            "payload": {"evidence": initial.payload},
-        },
-        {"sequence": 3, "operation": "evidence_retracted", "payload": {}},
-    ]
-    db = Mock(execute=AsyncMock(return_value=result))
-    price_id = identity("fixture price")
-    with patch(
-        "app.services.intraday_events.store.append_revision", new_callable=AsyncMock
-    ) as append:
-        asyncio.run(
-            retract_evidence(
-                db,
-                price_id,
-                str(corrected.event_id),
-                corrected.symbol,
-                corrected.payload["matched_text"],
-                corrected.payload["content_revised_at"],
-            )
-        )
-        asyncio.run(
-            retract_evidence(
-                db,
-                price_id,
-                str(corrected.event_id),
-                corrected.symbol,
-                corrected.payload["matched_text"],
-                corrected.payload["content_revised_at"],
-            )
-        )
-        append.assert_awaited_once()
-        revision = append.await_args.args[1]
-        assert revision.operation == "evidence_retracted"
-        assert revision.ref == str(initial.event_id)
-        assert revision.payload["retracted_sequence"] == 2
 
 
 def test_escalation_bar_correction_is_recorded_on_parent():
@@ -629,19 +490,6 @@ def test_revenue_clock_limits_disclosure_link_availability():
     revision = attach_evidence(price, evidence, at(15, 30) - timedelta(days=1), POLICY)
     assert revision is not None
     assert revision.payload["availability"] == "after_detection"
-
-
-def test_news_retraction_requires_pinned_dictionary_and_lost_match():
-    from app.services.intraday_events.store import news_match_invalidated
-
-    previous = {
-        "name_dictionary": [["000880", "한화"], ["042660", "한화오션"]],
-        "matcher_version": "kr-full-name-v1",
-        "matched_text_digest": "earlier-content",
-    }
-    assert not news_match_invalidated(previous, "000880", "한화의 수정 기사")
-    assert news_match_invalidated(previous, "000880", "한화오션의 수정 기사")
-    assert not news_match_invalidated({}, "000880", "한화오션의 수정 기사")
 
 
 def test_delayed_nxt_opener_can_supply_basis_but_cannot_trigger():
@@ -926,27 +774,6 @@ def test_disclosure_same_receipt_rewrite_keeps_as_of_payload():
     )
 
 
-def test_news_retraction_uses_pinned_match_outside_window():
-    from app.services.intraday_events.model import fingerprint
-    from app.services.intraday_events.store import news_match_invalidated
-
-    proof = {
-        "matcher_version": "kr-full-name-v1",
-        "name_dictionary": [
-            ["000880", "한화"],
-            ["042660", "한화오션"],
-            ["000880", "Hanwha"],
-            ["042660", "Hanwha Ocean"],
-        ],
-        "matched_text_digest": fingerprint("Hanwha reported earnings"),
-    }
-    assert not news_match_invalidated(proof, "000880", "Hanwha reported earnings")
-    assert not news_match_invalidated(proof, "000880", "한화 reported earnings")
-    assert news_match_invalidated(proof, "000880", "Hanwha Ocean reported earnings")
-    assert news_match_invalidated(proof, "000880", "No company mentioned")
-    assert not news_match_invalidated({}, "000880", "No company mentioned")
-
-
 async def _recording_fixture(monkeypatch):
     """Assemble the recorder, replacing only its storage and source boundaries."""
     import json
@@ -1024,7 +851,7 @@ async def _recording_fixture(monkeypatch):
         "append_run": append_run,
         "append_revision": append_revision,
         "lock_scope": AsyncMock(),
-        "read_evidence": AsyncMock(return_value=([], False, [])),
+        "read_disclosure_evidence": AsyncMock(return_value=([], False)),
         "price_rows": AsyncMock(side_effect=lambda *_: list(store.events.values())),
     }
     for name, boundary in replacements.items():
@@ -1123,22 +950,15 @@ def test_disclosure_coverage_reads_filings_and_each_partition_in_one_snapshot(
         snapshot.mappings.return_value.all.return_value = [
             {"id": None, "covered": False}
         ]
-        news = Mock()
-        news.mappings.return_value.all.return_value = []
-        db = Mock(execute=AsyncMock(side_effect=[snapshot, news]))
-        monkeypatch.setattr(
-            inputs, "list_active_kr_symbol_names", AsyncMock(return_value=[])
-        )
-        assert await inputs.read_evidence(
+        db = Mock(execute=AsyncMock(return_value=snapshot))
+        assert await inputs.read_disclosure_evidence(
             db,
             "test",
-            set(),
             through=through,
             floor=floor,
             day=DAY,
-            price_day=DAY,
             detected=through + timedelta(minutes=5),
-        ) == ([], False, [])
+        ) == ([], False)
         statement, params = db.execute.await_args_list[0].args
         sql = str(statement)
         assert "market_event_ingestion_partitions" in sql
@@ -1148,10 +968,7 @@ def test_disclosure_coverage_reads_filings_and_each_partition_in_one_snapshot(
         assert params["through"] == through
         assert params["coverage_day"] == DAY
         assert params["partition_count"] == 2
-        news_sql = str(db.execute.await_args_list[1].args[0])
-        assert "public.news_article_related_symbols" in news_sql
-        assert "review.intraday_event_revisions" in news_sql
-        assert "UNION ALL" in news_sql
+        db.execute.assert_awaited_once()
 
     asyncio.run(exercise())
 
@@ -1295,7 +1112,9 @@ def test_existing_disclosure_reconciles_outside_range_even_when_unclassified(
             payload={"category": None},
         )
         monkeypatch.setattr(
-            recorder, "read_evidence", AsyncMock(return_value=([changed], False, []))
+            recorder,
+            "read_disclosure_evidence",
+            AsyncMock(return_value=([changed], False)),
         )
         writer = AsyncMock(return_value=previous)
         monkeypatch.setattr(recorder, "append_disclosure", writer)
@@ -1305,63 +1124,6 @@ def test_existing_disclosure_reconciles_outside_range_even_when_unclassified(
         assert writer.await_args.kwargs == {"allow_new": False, "reconcile_day": DAY}
 
     asyncio.run(exercise())
-
-
-def test_pinned_dictionary_retains_overlapping_multiword_competitors():
-    from app.services.intraday_events.inputs import news_events
-    from app.services.intraday_events.store import news_match_invalidated
-
-    row = {
-        "id": 1,
-        "symbol": "005930",
-        "url": "fixture:news",
-        "title": "ABC DEF",
-        "summary": None,
-        "relation_type": "direct",
-        "first_received_at": at(9, 2),
-        "published_at": at(9, 1),
-        "published_precision": "minute",
-        "revised_at": None,
-        "relation_evidence": {
-            "kind": "title_or_summary_name_match",
-            "matched_term": "ABC DEF",
-        },
-    }
-    (event,) = news_events(
-        [row],
-        "fixture",
-        at(9, 30),
-        [
-            ("005930", "ABC DEF"),
-            ("000660", "DEF GHI JKL"),
-        ],
-    )
-    assert not news_match_invalidated(
-        event.payload, event.symbol, "ABC DEF reported earnings"
-    )
-    assert news_match_invalidated(event.payload, event.symbol, "ABC DEF GHI JKL")
-
-
-def test_news_revision_proves_late_availability_without_relation_clock():
-    from dataclasses import replace
-
-    (price,) = price_events([bar("005930", at(9, 0), 103)], {}, at(9, 15), POLICY)[0]
-    news = replace(
-        price,
-        kind="news",
-        event_time=at(9, 1),
-        first_received_at=at(9, 2),
-        payload={"verified_at": None, "content_revised_at": at(9, 30)},
-    )
-    assert (
-        attach_evidence(price, news, at(9, 0), POLICY).payload["availability"]
-        == "after_detection"
-    )
-    unrevised = replace(news, payload={"verified_at": None})
-    assert (
-        attach_evidence(price, unrevised, at(9, 0), POLICY).payload["availability"]
-        == "unknown"
-    )
 
 
 def test_older_invocation_does_not_restore_future_sealed_crossing(monkeypatch):
@@ -1417,54 +1179,6 @@ def test_older_invocation_with_future_seal_does_not_publish_later_bar(monkeypatc
     asyncio.run(exercise())
 
 
-def _news_link_fixture(universe):
-    from app.services.intraday_events.inputs import news_events
-
-    article = {
-        "id": 22,
-        "symbol": "005930",
-        "url": "fixture:stable-news",
-        "title": "ABC DEF",
-        "summary": None,
-        "relation_type": "direct",
-        "first_received_at": at(9, 2),
-        "published_at": at(9, 1),
-        "published_precision": "minute",
-        "revised_at": None,
-        "relation_evidence": {
-            "kind": "title_or_summary_name_match",
-            "matched_term": "ABC DEF",
-        },
-    }
-    (news,) = news_events([article], "fixture", at(9, 30), universe)
-    (price,) = price_events([bar("005930", at(9, 0), 103)], {}, at(9, 15), POLICY)[0]
-    return attach_evidence(price, news, at(9, 0), POLICY)
-
-
-def test_unrelated_universe_change_does_not_append_news_revision():
-    base = [("005930", "ABC DEF"), ("000660", "XYZ")]
-    first = _news_link_fixture(base)
-    second = _news_link_fixture([*base, ("000270", "Other")])
-    assert (
-        first.payload["evidence"]["name_dictionary"]
-        != second.payload["evidence"]["name_dictionary"]
-    )
-    assert (first.event_id, first.operation, first.ref, first.evidence_version) == (
-        second.event_id,
-        second.operation,
-        second.ref,
-        second.evidence_version,
-    )
-
-
-def test_universe_row_order_does_not_change_link_version():
-    base = [("005930", "ABC DEF"), ("000660", "XYZ")]
-    first = _news_link_fixture(base)
-    second = _news_link_fixture(reversed(base))
-    assert first.evidence_version == second.evidence_version
-    assert first.payload == second.payload
-
-
 def test_kr_holding_known_at_not_before_read_completion():
     import asyncio
     from unittest.mock import AsyncMock, Mock
@@ -1495,5 +1209,25 @@ def test_kr_holding_known_at_not_before_read_completion():
         starts, stops = membership["005930"][0]
         assert starts == completed and stops is None
         assert at(9, 1, 2) < starts
+
+    asyncio.run(exercise())
+
+
+def test_recorder_records_news_as_unknown_and_unlinked(monkeypatch):
+    import asyncio
+    from dataclasses import replace
+
+    async def exercise():
+        store, record = await _recording_fixture(monkeypatch)
+        store.bars = [bar("005930", at(9, 0), 103)]
+        await record(at(9, 0), at(9, 1), at(9, 5))
+        (event,) = store.events.values()
+        assert store.runs[-1][3]["news_coverage"] == {
+            "status": "unknown",
+            "reason": "not_linked",
+        }
+        supplied_news = replace(event, kind="news")
+        assert attach_evidence(event, supplied_news, at(8, 0), POLICY) is None
+        assert not store.revisions
 
     asyncio.run(exercise())

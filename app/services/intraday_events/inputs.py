@@ -1,6 +1,5 @@
 """Stored-only inputs for the manual KR recorder."""
 
-from collections.abc import Collection
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -10,11 +9,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.disclosures.timing import StoredDisclosureRow, disclosure_timing
 from app.services.intraday_events.detect import Bar
-from app.services.intraday_events.model import KST, Event, fingerprint, identity
+from app.services.intraday_events.model import KST, Event, identity
 from app.services.kr_session_replay.model import QuoteTape
-from app.services.kr_symbol_universe_service import list_active_kr_symbol_names
 from app.services.market_events.normalizers import dart_base_report_name
-from app.services.news_entity_matcher import match_kr_universe_symbols
 
 _BARS = text("""
     SELECT b.symbol, b.venue, b.session_segment AS session, b.time_utc AS start,
@@ -86,74 +83,6 @@ _DISCLOSURE_SNAPSHOT = text(f"""
     LEFT JOIN filings ON true
     ORDER BY filings.event_date, filings.source, filings.id
 """)
-
-
-_NEWS = """
-    SELECT a.id, a.url, a.title, a.summary, a.published_at, a.revised_at,
-           a.published_precision, a.first_received_at, r.symbol, r.source,
-           r.relation_type, r.relation_evidence, r.created_at,
-           CAST(NULL AS uuid) AS event_id, CAST(NULL AS text) AS evidence_ref
-    FROM public.news_articles a
-    JOIN public.news_article_related_symbols r ON r.article_id = a.id
-    WHERE r.market = 'kr'
-      AND r.relation_type = 'direct' AND r.relation_evidence IS NOT NULL
-      AND r.symbol IN :symbols
-      AND (a.published_at AT TIME ZONE 'Asia/Seoul')::date BETWEEN :floor AND :day
-      AND (a.first_received_at IS NULL OR a.first_received_at <= :detected)
-""".strip()
-
-
-_NEWS_SNAPSHOT = text(f"""
-    {_NEWS}
-    UNION ALL
-    SELECT DISTINCT a.id, a.url, a.title, a.summary, a.published_at, a.revised_at,
-           a.published_precision, a.first_received_at, e.symbol,
-           CAST(NULL AS text) AS source, CAST(NULL AS text) AS relation_type,
-           CAST(NULL AS jsonb) AS relation_evidence, CAST(NULL AS timestamp) AS created_at,
-           e.event_id, v.evidence_ref
-    FROM review.intraday_events e
-    JOIN review.intraday_event_revisions v ON v.event_id = e.event_id
-    JOIN public.news_articles a
-      ON CAST(a.id AS text) = v.payload->'evidence'->'source_ids'->>0
-    WHERE e.scope = :scope AND e.event_date = :price_day AND e.kind = 'price'
-      AND v.operation = 'evidence_linked' AND v.payload->>'kind' = 'news'
-      AND a.revised_at <= :detected
-    ORDER BY id, symbol, source, created_at
-""").bindparams(bindparam("symbols", expanding=True))
-
-
-def news_relation(row) -> bool:
-    evidence = row["relation_evidence"]
-    return (
-        evidence.get("judgment_state") != "pending"
-        and evidence.get("kind") == "title_or_summary_name_match"
-    )
-
-
-def news_verification(
-    row,
-    detected: datetime,
-    matched_symbols: Collection[str],
-) -> tuple[bool, datetime | None]:
-    if not news_relation(row) or row["symbol"] not in matched_symbols:
-        return False, None
-    evidence = row["relation_evidence"]
-    revised = row["revised_at"]
-    if revised is not None and revised > detected:
-        return False, None
-    raw_clock = evidence.get("verified_at")
-    if not isinstance(raw_clock, str):
-        # Both legacy writers used the same source and different naive zones.
-        return True, None
-    try:
-        verified = datetime.fromisoformat(raw_clock)
-    except ValueError:
-        return True, None
-    if verified.utcoffset() is None:
-        return True, None
-    if verified > detected:
-        return False, None
-    return True, max(verified, revised) if revised is not None else verified
 
 
 async def read_bars(db: AsyncSession, **params) -> list[Bar]:
@@ -412,9 +341,9 @@ def disclosure_events(rows, scope: str, detected: datetime) -> list[Event]:
     return result
 
 
-async def read_evidence(
-    db: AsyncSession, scope: str, symbols: set[str], *, through: datetime, **params
-) -> tuple[list[Event], bool, list]:
+async def read_disclosure_evidence(
+    db: AsyncSession, scope: str, *, through: datetime, **params
+) -> tuple[list[Event], bool]:
     coverage_day = (through.astimezone(KST) - timedelta(microseconds=1)).date()
     snapshot = (
         (
@@ -434,116 +363,7 @@ async def read_evidence(
     result = disclosure_events(
         (row for row in snapshot if row["id"] is not None), scope, params["detected"]
     )
-    news = (
-        (
-            await db.execute(
-                _NEWS_SNAPSHOT, params | {"symbols": sorted(symbols), "scope": scope}
-            )
-        )
-        .mappings()
-        .all()
-    )
-    universe = await list_active_kr_symbol_names(db)
-    result.extend(
-        news_events(
-            (row for row in news if row["event_id"] is None),
-            scope,
-            params["detected"],
-            universe,
-        )
-    )
-    return (
-        result,
-        snapshot[0]["covered"],
-        [row for row in news if row["event_id"] is not None],
-    )
-
-
-def news_events(rows, scope: str, detected: datetime, universe) -> list[Event]:
-    result = []
-    selected = {}
-    matches_by_article = {}
-    spans_by_article: dict[object, dict[str, tuple[int, int]]] = {}
-    universe = tuple(sorted(universe))
-    for row in rows:
-        if not news_relation(row):
-            continue
-        article = row["id"]
-        if article not in matches_by_article:
-            spans_by_article[article] = {}
-            matches_by_article[article] = {
-                match.symbol: match
-                for match in match_kr_universe_symbols(
-                    f"{row['title'] or ''}\n{row['summary'] or ''}",
-                    universe,
-                    spans=spans_by_article[article],
-                )
-            }
-        matches = matches_by_article[article]
-        accepted, verified = news_verification(row, detected, matches.keys())
-        revised = row["revised_at"]
-        retract = (
-            row["symbol"] not in matches and revised is not None and revised <= detected
-        )
-        if not accepted and not retract:
-            continue
-        key = article, row["symbol"]
-        if key not in selected or (selected[key][1] is None and verified is not None):
-            selected[key] = row, verified, retract
-    for row, verified, retract in selected.values():
-        published = row["published_at"]
-        if published is None and not retract:
-            continue
-        event_day = (published or row["revised_at"]).astimezone(KST).date()
-        matched_text = f"{row['title'] or ''}\n{row['summary'] or ''}"
-        text_digest = fingerprint(matched_text)
-        match = matches_by_article[row["id"]].get(row["symbol"])
-        version = fingerprint(
-            (
-                row["id"],
-                row["revised_at"],
-                text_digest,
-                published,
-                row["published_precision"],
-                row["first_received_at"],
-                row["relation_type"],
-                row["relation_evidence"],
-                row["symbol"],
-                match.matched_term if match else None,
-                spans_by_article[row["id"]].get(row["symbol"]),
-            )
-        )
-
-        result.append(
-            Event(
-                identity("news-v1", scope, "kr", row["symbol"], row["url"]),
-                row["symbol"],
-                None,
-                None,
-                "news",
-                row["published_at"],
-                event_day,
-                row["published_precision"] or "unknown",
-                row["first_received_at"],
-                detected,
-                row["relation_type"],
-                {
-                    "source_ids": [row["id"]],
-                    "url": row["url"],
-                    "title": row["title"],
-                    "verified_at": verified,
-                    "content_revised_at": row["revised_at"],
-                    "relation_evidence": row["relation_evidence"],
-                    "matcher_version": "kr-full-name-v1",
-                    "name_dictionary": [list(pair) for pair in universe],
-                    "matched_text_digest": text_digest,
-                    "article_match_version": version,
-                    **({"matched_text": matched_text} if retract else {}),
-                },
-                "news_relation_retracted" if retract else None,
-            )
-        )
-    return result
+    return result, snapshot[0]["covered"]
 
 
 def with_book(event: Event, tape: QuoteTape | None, seconds: int) -> Event:

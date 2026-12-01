@@ -19,7 +19,7 @@ from app.services.intraday_events.detect import (
 from app.services.intraday_events.inputs import (
     read_bars,
     read_closes,
-    read_evidence,
+    read_disclosure_evidence,
     with_book,
 )
 from app.services.intraday_events.model import KST, Event, fingerprint
@@ -31,7 +31,6 @@ from app.services.intraday_events.store import (
     append_run,
     lock_scope,
     price_rows,
-    retract_evidence,
 )
 from app.services.kr_session_replay.book_tape import read_book_tape
 from app.services.market_events.session_calendar import previous_trading_session
@@ -281,7 +280,6 @@ async def record_day(
         for event in await price_rows(db, _SCOPE, day)
         if event.detected_at <= detected
     }
-    symbols.update(event.symbol for event in originals.values())
     through = max(
         [
             end,
@@ -291,13 +289,11 @@ async def record_day(
             ),
         ]
     )
-    evidence, covered, news_corrections = await read_evidence(
+    evidence, covered = await read_disclosure_evidence(
         db,
         _SCOPE,
-        symbols,
         through=through,
         floor=prev_day or day,
-        price_day=day,
         day=max(day, detected.astimezone(KST).date()),
         detected=detected,
     )
@@ -362,21 +358,6 @@ async def record_day(
             or start <= revision.payload["crossing_time"] < end
         ):
             await append_revision(db, revision)
-    blocked_evidence = set()
-    for row in news_corrections:
-        if row["event_id"] not in price_ids:
-            continue
-        blocked = await retract_evidence(
-            db,
-            row["event_id"],
-            row["evidence_ref"],
-            row["symbol"],
-            f"{row['title'] or ''}\n{row['summary'] or ''}",
-            row["revised_at"],
-        )
-        if blocked:
-            blocked_evidence.add((row["event_id"], row["evidence_ref"]))
-
     if prev_day:
         by_symbol = defaultdict(list)
         for item in evidence:
@@ -384,8 +365,6 @@ async def record_day(
         lower = datetime.combine(prev_day, time(15, 30), KST)
         for event in prices:
             for item in by_symbol[event.symbol]:
-                if (event.event_id, str(item.event_id)) in blocked_evidence:
-                    continue
                 revision = attach_evidence(event, item, lower, policy)
                 if revision:
                     await append_revision(db, revision)
@@ -438,6 +417,7 @@ async def record_day(
             ),
             "evaluation_outcomes": dict(counts),
             "suppressed": [asdict(event) for event in suppressed],
+            "news_coverage": {"status": "unknown", "reason": "not_linked"},
             "disclosure_coverage": {
                 "source": "dart",
                 "through": through,

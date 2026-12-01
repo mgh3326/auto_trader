@@ -3,7 +3,7 @@
 import json
 from dataclasses import asdict
 from datetime import UTC, date, datetime
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
@@ -16,7 +16,6 @@ from app.services.intraday_events.model import (
     fingerprint,
     price_event_id,
 )
-from app.services.news_entity_matcher import match_kr_universe_symbols
 
 
 def _json(value: dict) -> dict:
@@ -238,78 +237,6 @@ async def append_revision(db: AsyncSession, revision: Revision) -> None:
             "payload": payload,
         },
     )
-
-
-def news_match_invalidated(previous: dict, symbol: str, text: str) -> bool:
-    dictionary = previous.get("name_dictionary") or ()
-    if (
-        previous.get("matcher_version") != "kr-full-name-v1"
-        or not previous.get("matched_text_digest")
-        or previous["matched_text_digest"] == fingerprint(text)
-        or not any(code == symbol for code, _ in dictionary)
-    ):
-        return False
-    return all(
-        match.symbol != symbol for match in match_kr_universe_symbols(text, dictionary)
-    )
-
-
-async def retract_evidence(
-    db: AsyncSession,
-    event_id: UUID,
-    ref: str,
-    symbol: str,
-    matched_text: str,
-    revised_at: datetime,
-) -> bool:
-    """Reconcile the pinned article version. Return whether this ref is blocked."""
-    row = (
-        (
-            await db.execute(
-                text("""
-        SELECT sequence, operation, payload FROM review.intraday_event_revisions
-        WHERE event_id = :event_id AND evidence_ref = :ref
-          AND operation IN ('evidence_linked', 'evidence_retracted')
-        ORDER BY sequence DESC LIMIT 1
-        """),
-                {"event_id": event_id, "ref": ref},
-            )
-        )
-        .mappings()
-        .one_or_none()
-    )
-    if row is None:
-        return False
-    if row["operation"] == "evidence_retracted":
-        invalidated_at = row["payload"].get("content_revised_at")
-        if invalidated_at is None or revised_at <= datetime.fromisoformat(
-            invalidated_at
-        ):
-            return True
-        pinned = row["payload"].get("pinned_match", {})
-        dictionary = pinned.get("name_dictionary", ())
-        return pinned.get("matcher_version") != "kr-full-name-v1" or not any(
-            match.symbol == symbol
-            for match in match_kr_universe_symbols(matched_text, dictionary)
-        )
-    if not news_match_invalidated(row["payload"]["evidence"], symbol, matched_text):
-        return False
-    await append_revision(
-        db,
-        Revision(
-            event_id,
-            "evidence_retracted",
-            ref,
-            fingerprint((row["sequence"], revised_at, matched_text)),
-            {
-                "retracted_sequence": row["sequence"],
-                "pinned_match": row["payload"]["evidence"],
-                "reason": "news_relation_retracted",
-                "content_revised_at": revised_at,
-            },
-        ),
-    )
-    return True
 
 
 async def price_rows(db: AsyncSession, scope: str, day) -> list[Event]:

@@ -351,35 +351,6 @@ async def test_cli_clamps_run_end_to_invocation_time(monkeypatch, capsys):
 
 
 @pytest.mark.asyncio
-async def test_retraction_blocks_only_invalidated_or_older_article_versions():
-    from unittest.mock import AsyncMock, Mock
-
-    from app.services.intraday_events.store import retract_evidence
-
-    result = Mock()
-    result.mappings.return_value.one_or_none.return_value = {
-        "sequence": 2,
-        "operation": "evidence_retracted",
-        "payload": {
-            "content_revised_at": str(NOW),
-            "pinned_match": {
-                "matcher_version": "kr-full-name-v1",
-                "name_dictionary": [["005930", "Samsung"]],
-            },
-        },
-    }
-    db = Mock(execute=AsyncMock(return_value=result))
-    args = (db, fixture_event().event_id, "article-1", "005930", "Samsung")
-    assert await retract_evidence(*args, NOW)
-    assert await retract_evidence(*args, NOW - timedelta(minutes=1))
-    assert not await retract_evidence(*args, NOW + timedelta(minutes=1))
-
-    assert await retract_evidence(
-        db, args[1], args[2], args[3], "No matching company", NOW + timedelta(minutes=1)
-    )
-
-
-@pytest.mark.asyncio
 async def test_disclosure_revenue_version_and_day_bound(monkeypatch):
     from dataclasses import asdict
     from unittest.mock import AsyncMock, Mock
@@ -426,87 +397,14 @@ async def test_disclosure_revenue_version_and_day_bound(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_news_snapshot_statement_executes_on_postgres(writer_db):
+async def test_read_disclosure_evidence_executes_on_postgres(writer_db):
     from uuid import uuid4
 
-    from app.models.news import NewsArticle, NewsArticleRelatedSymbol
-    from app.services.intraday_events.inputs import _NEWS_SNAPSHOT
-
-    scope = f"fixture:{uuid4()}"
-    params = {
-        "scope": scope,
-        "symbols": [],
-        "floor": NOW.date(),
-        "day": NOW.date(),
-        "price_day": NOW.date(),
-        "detected": NOW,
-    }
-    async with writer_db.begin():
-        assert (await writer_db.execute(_NEWS_SNAPSHOT, params)).all() == []
-        clock = NOW - timedelta(minutes=5)
-        naive = clock.astimezone(UTC).replace(tzinfo=None)
-        article = NewsArticle(
-            url=f"https://example.invalid/{uuid4()}",
-            title="Samsung",
-            published_at=clock,
-            published_precision="minute",
-            first_received_at=clock,
-            revised_at=clock,
-            scraped_at=naive,
-            created_at=naive,
-        )
-        writer_db.add(article)
-        await writer_db.flush()
-        writer_db.add(
-            NewsArticleRelatedSymbol(
-                article_id=article.id,
-                market="kr",
-                symbol="947749",
-                source="fixture",
-                relation_type="direct",
-                relation_evidence={"kind": "title_or_summary_name_match"},
-                created_at=naive,
-            )
-        )
-        await writer_db.flush()
-        parent = replace(
-            fixture_event("947749"),
-            event_id=price_event_id(
-                scope, "947749", "KRX", NOW.date(), "KRX_REGULAR", NOW
-            ),
-        )
-        await append_event(writer_db, scope, parent)
-        await append_revision(
-            writer_db,
-            Revision(
-                parent.event_id,
-                "evidence_linked",
-                "fixture:article",
-                "v1",
-                {"kind": "news", "evidence": {"source_ids": [article.id]}},
-            ),
-        )
-        rows = (
-            (await writer_db.execute(_NEWS_SNAPSHOT, params | {"symbols": ["947749"]}))
-            .mappings()
-            .all()
-        )
-        assert {row["event_id"] for row in rows} == {None, parent.event_id}
-        linked = next(row for row in rows if row["event_id"] is not None)
-        assert linked["relation_evidence"] is None and linked["created_at"] is None
-        assert next(row for row in rows if row["event_id"] is None)["relation_evidence"]
-        await writer_db.delete(article)
-
-
-@pytest.mark.asyncio
-async def test_read_evidence_executes_every_statement_on_postgres(writer_db):
-    from uuid import uuid4
-
-    from app.services.intraday_events.inputs import read_evidence
+    from app.services.intraday_events.inputs import read_disclosure_evidence
 
     empty = NOW.replace(year=2000)
     async with writer_db.begin():
-        assert await read_evidence(
+        assert await read_disclosure_evidence(
             writer_db,
             str(uuid4()),
             set(),
@@ -515,7 +413,7 @@ async def test_read_evidence_executes_every_statement_on_postgres(writer_db):
             day=empty.date(),
             price_day=empty.date(),
             detected=empty,
-        ) == ([], False, [])
+        ) == ([], False)
 
 
 @pytest.mark.asyncio
@@ -539,10 +437,18 @@ async def test_record_day_smoke_on_postgres(writer_db, monkeypatch):
     kr_table = "research.kr_candles_1m"
     revision_table = "research.kr_auction_minute_revisions"
     monkeypatch.setattr(recorder, "_SCOPE", scope)
-    made_bars = made_revisions = False
+    watch_table = "public.operator_watchlist_history"
+    made_bars = made_revisions = made_watch = False
     try:
         async with writer_db.begin():
             await writer_db.execute(text("CREATE SCHEMA IF NOT EXISTS research"))
+            made_watch = not await writer_db.scalar(
+                text("SELECT to_regclass(:name)"), {"name": watch_table}
+            )
+            if made_watch:
+                await writer_db.execute(
+                    text(_create_table_sql("20261130_hk7454_registry.py", watch_table))
+                )
             made_bars = not await writer_db.scalar(
                 text("SELECT to_regclass(:name)"), {"name": kr_table}
             )
@@ -628,6 +534,12 @@ async def test_record_day_smoke_on_postgres(writer_db, monkeypatch):
             assert result.one() == (start + timedelta(minutes=1), "recorded")
     finally:
         async with writer_db.begin():
+            if made_watch and await writer_db.scalar(
+                text("SELECT to_regclass(:name)"), {"name": watch_table}
+            ):
+                await writer_db.execute(
+                    text("DROP TABLE public.operator_watchlist_history")
+                )
             await writer_db.execute(
                 text(
                     "DELETE FROM review.account_value_snapshots WHERE account = :account"
