@@ -233,6 +233,4 @@ async def test_no_recent_run_falls_back_to_the_screener(
     assert code == 0
     assert seen == {"kr": None}
     assert "kr" in report["markets"]
-    assert report["from_scoring_run"]["fallback"] == {
-        "kr": "no_recent_scoring_run"
-    }
+    assert report["from_scoring_run"]["fallback"] == {"kr": "no_recent_scoring_run"}

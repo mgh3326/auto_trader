@@ -43,6 +43,11 @@ ALLOWED_PACKAGE_PATHS: frozenset[str] = frozenset(
 # must live inside ``ALLOWED_PACKAGE_PATHS`` and must not be added here.
 ALLOWED_LEGACY_FILES: frozenset[str] = frozenset(
     {
+        # hk 7906 — the plan candidate module names "binance" only as the
+        # scoring-market label it skips (USD-M scoring vs the spot plan). It
+        # has no HTTP/WS client or signed endpoint; the level-plan package's
+        # one broker import is the public daily-kline reader in producer.py.
+        "app/services/level_plans/scoring.py",
         # hk 7545 — market label for assigning UTC daily candle settlement
         # to its session date. The scorer uses its existing input readers.
         "app/services/candidate_scoring/early_detection.py",
