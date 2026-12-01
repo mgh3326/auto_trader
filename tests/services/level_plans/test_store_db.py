@@ -6,8 +6,9 @@ version sequence starts at one.
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from uuid import uuid4
 
@@ -455,3 +456,243 @@ async def test_us_outcomes_do_not_use_listing_updated_after_plan_cutoff(db_sessi
         "listing_venue_unproven",
         None,
     )
+
+
+# --- hk 8002: v2 plumbing ------------------------------------------------------
+
+_RAW_PLAN = """
+    INSERT INTO public.level_plans
+      (batch_id, market, symbol, plan_version, state, reason_code,
+       rationale_codes, quote_currency, budget, budget_source, data_cutoff,
+       mock_only, input_sha256, inputs, {extra_columns})
+    VALUES
+      (:batch_id, 'kr', :symbol, 1, :state, :reason_code,
+       ARRAY['swing_support'], 'KRW', 1000, 'default', :cutoff,
+       :mock_only, :sha, CAST(:inputs AS jsonb), {extra_values})
+"""
+_ACTIVE_NUMBERS = {
+    "buy_limit_price": 100,
+    "buy_max_price": 101,
+    "quantity": 1,
+    "notional": 100,
+    "sell_target_price": 110,
+    "stop_price": 90,
+    "invalidation_price": 88,
+    "valid_until": None,  # replaced with cutoff + 1 day
+}
+
+
+async def _raw_plan(
+    db_session, symbol: str, *, state: str = "watch", **columns
+) -> None:
+    """Insert one row with explicit columns (the writer is bypassed on purpose)."""
+    now = await _newest_now(db_session)
+    batch_id = await store.insert_batch(
+        db_session, replace(_batch(symbol, now=now), plans=())
+    )
+    run = columns.pop("inputs_run", None)
+    values: dict = {
+        "batch_id": batch_id,
+        "symbol": symbol,
+        "state": state,
+        "reason_code": None if state == "active" else "zone_empty",
+        "cutoff": now,
+        "mock_only": columns.pop("mock_only", True),
+        "sha": "0" * 64,
+        "inputs": json.dumps({} if run is None else {"scoring_run_id": run}),
+    }
+    names = list(columns)
+    if state == "active":
+        values.update(_ACTIVE_NUMBERS, valid_until=now + timedelta(days=1))
+        names += list(_ACTIVE_NUMBERS)
+    values.update(columns)
+    # A JSON column gets an explicit cast, as the writer does.
+    placeholders = [
+        f"CAST(:{name} AS jsonb)" if name == "trigger_params" else f":{name}"
+        for name in names
+    ]
+    statement = _RAW_PLAN.format(
+        extra_columns=", ".join(names) or "side",
+        extra_values=", ".join(placeholders) or "NULL",
+    )
+    await db_session.execute(text(statement), values)
+
+
+_V2_GROUP = {
+    "session": "krx_regular",
+    "venue": "KRX",
+    "account_type": "mock",
+    "side": "buy",
+    "rule_version": "level-plan-v1",
+    "horizon": "short",
+}
+_V2_ORDER = {
+    "trigger_kind": "price_at_or_below",
+    "trigger_params": '{"price": "100"}',
+    "price_method": "limit_zone",
+    "price_lower": 100,
+    "price_upper": 101,
+}
+
+
+async def test_the_writer_stores_the_v2_fields_and_the_join_keys(db_session) -> None:
+    symbol = _symbol()
+    run_id = str(uuid4())
+    now = await _newest_now(db_session)
+    plan = replace(_plan(symbol, now), mock_only=True)
+    batch = replace(
+        _batch(symbol, now=now, plan=plan),
+        params={"top_n": 20, "scoring_run_id": run_id},
+    )
+    batch_id = await store.insert_batch(db_session, batch)
+    await db_session.commit()
+
+    stored = (
+        await db_session.execute(
+            text(
+                "SELECT id, batch_id, plan_version, CAST(scoring_run_id AS text) AS run, "
+                "session, venue, account_type, side, rule_version, horizon, "
+                "trigger_kind, trigger_params, price_method, price_lower, "
+                "price_upper, judgement, thesis_state, next_review_date, state "
+                "FROM public.level_plans WHERE symbol = :symbol"
+            ),
+            {"symbol": symbol},
+        )
+    ).one()
+    assert stored.batch_id == batch_id
+    assert stored.plan_version == 1
+    assert stored.run == run_id
+    assert (stored.session, stored.venue, stored.side) == ("krx_regular", "KRX", "buy")
+    assert (stored.account_type, stored.horizon) == ("mock", "short")
+    assert stored.rule_version == "level-plan-v1"
+    assert (stored.judgement, stored.thesis_state, stored.next_review_date) == (
+        None,
+        None,
+        None,
+    )
+    if stored.state == "active":
+        assert stored.trigger_kind == "price_at_or_below"
+        assert Decimal(stored.trigger_params["price"]) == plan.buy_limit_price
+        assert stored.price_method == "limit_zone"
+        assert stored.price_lower == plan.buy_limit_price
+        assert stored.price_upper == plan.buy_max_price
+    else:
+        assert stored.trigger_kind is None
+        assert stored.price_method is None
+
+    current = await service.read_current_v2(db_session, "kr", symbol=symbol)
+    assert current["batch_id"] == batch_id
+    assert current["scoring_run_id"] == run_id
+    (row,) = current["plans"]
+    assert row["v2_source"] == "stored"
+    assert row["plan_id"] == stored.id
+    assert row["batch_id"] == batch_id
+    assert row["plan_version"] == 1
+    assert row["scoring_run_id"] == run_id
+    # v1 still serves the same row with its v1 keys only.
+    v1 = await service.read_current(db_session, "kr", symbol=symbol)
+    assert "session" not in v1["plans"][0]
+    assert "scoring_run_id" not in v1["plans"][0]
+
+
+async def test_a_batch_without_a_scoring_run_stores_a_null_run(db_session) -> None:
+    symbol = _symbol()
+    await store.insert_batch(
+        db_session, _batch(symbol, now=await _newest_now(db_session))
+    )
+    await db_session.commit()
+    run = await db_session.scalar(
+        text("SELECT scoring_run_id FROM public.level_plans WHERE symbol = :s"),
+        {"s": symbol},
+    )
+    assert run is None
+
+
+async def test_a_scoring_run_that_is_not_a_uuid_is_refused_before_any_write(
+    db_session,
+) -> None:
+    symbol = _symbol()
+    batch = replace(
+        _batch(symbol, now=_now()), params={"top_n": 20, "scoring_run_id": "not-a-uuid"}
+    )
+    with pytest.raises(ValueError):
+        await store.insert_batch(db_session, batch)
+    await db_session.rollback()
+
+
+async def test_a_row_stored_before_v2_is_derived_and_finds_its_run_in_the_inputs(
+    db_session,
+) -> None:
+    symbol = _symbol()
+    run_id = str(uuid4())
+    await _raw_plan(db_session, symbol, state="active", inputs_run=run_id)
+    await db_session.commit()
+
+    current = await service.read_current_v2(db_session, "kr", symbol=symbol)
+    (row,) = current["plans"]
+    assert row["v2_source"] == "derived"
+    assert row["scoring_run_id"] == run_id
+    assert row["side"] == "buy"
+    assert row["horizon"] == "short"
+    assert row["trigger"] == {"kind": "price_at_or_below", "params": {"price": "100"}}
+    assert row["order_price"]["lower_bound"] == "100"
+    assert row["order_price"]["upper_bound"] == "101"
+
+
+@pytest.mark.parametrize(
+    "columns",
+    [
+        # a partial group
+        {"side": "buy"},
+        # an unknown market/venue/session combination
+        {**_V2_GROUP, "venue": "NXT"},
+        # live account on a mock-only plan
+        {**_V2_GROUP, "account_type": "live"},
+        # an unknown word
+        {**_V2_GROUP, "horizon": "medium"},
+        # a long horizon needs the thesis and the review date
+        {**_V2_GROUP, "horizon": "long"},
+        # a short horizon carries no judgement
+        {**_V2_GROUP, "judgement": "hold"},
+        # a watch row has no trigger
+        {**_V2_GROUP, **_V2_ORDER},
+    ],
+)
+async def test_a_v2_row_that_breaks_a_rule_is_refused(db_session, columns) -> None:
+    with pytest.raises(IntegrityError):
+        await _raw_plan(db_session, _symbol(), state="watch", **columns)
+    await db_session.rollback()
+
+
+async def test_an_active_v2_row_needs_its_trigger_and_order_price(db_session) -> None:
+    with pytest.raises(IntegrityError):
+        await _raw_plan(db_session, _symbol(), state="active", **_V2_GROUP)
+    await db_session.rollback()
+    await _raw_plan(db_session, _symbol(), state="active", **_V2_GROUP, **_V2_ORDER)
+    await db_session.rollback()
+
+
+async def test_a_reduce_long_horizon_row_is_accepted(db_session) -> None:
+    await _raw_plan(
+        db_session,
+        _symbol(),
+        state="active",
+        **{**_V2_GROUP, "side": "reduce", "horizon": "long"},
+        **{**_V2_ORDER, "trigger_kind": "price_at_or_above"},
+        judgement="reduce",
+        thesis_state="weakened",
+        next_review_date=date(2095, 1, 8),
+    )
+    await db_session.rollback()
+
+
+async def test_the_v2_columns_are_append_only_too(db_session) -> None:
+    symbol = _symbol()
+    await store.insert_batch(db_session, _batch(symbol, now=_now()))
+    await db_session.commit()
+    with pytest.raises(DBAPIError):
+        await db_session.execute(
+            text("UPDATE public.level_plans SET horizon = 'long' WHERE symbol = :s"),
+            {"s": symbol},
+        )
+    await db_session.rollback()

@@ -1,0 +1,259 @@
+"""hk 8002 — the v1 -> v2 mapping and the v2 read shape (no database)."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+
+from app.schemas.level_plans import LevelPlansResponse
+from app.schemas.level_plans_v2 import LevelPlansResponseV2
+from app.services.level_plans import service, v2, vocabulary
+from tests.services.level_plans import _fake_db as fake
+
+pytestmark = [pytest.mark.unit]
+
+GOLDEN = (
+    Path(__file__).resolve().parents[2]
+    / "fixtures"
+    / "level_plans"
+    / "v1_read_golden.json"
+)
+LIMIT = Decimal("10000")
+MAX = Decimal("10200")
+
+
+def _derive(market: str, *, state="active", mock_only=True, cutoff=fake.CUTOFF):
+    return v2.derive(
+        market=market,
+        state=state,
+        buy_limit_price=LIMIT if state == "active" else None,
+        buy_max_price=MAX if state == "active" else None,
+        mock_only=mock_only,
+        cutoff_at=cutoff,
+        rules_version="level-plan-v1",
+    )
+
+
+@pytest.mark.parametrize("market", vocabulary.MARKETS)
+def test_every_market_maps_to_an_allowed_market_venue_session(market: str) -> None:
+    fields = _derive(market)
+    assert (market, fields.venue, fields.session) in vocabulary.MARKET_VENUE_SESSIONS
+    assert fields.side == "buy"
+    assert fields.horizon == "short"
+    assert fields.rule_version == "level-plan-v1"
+    assert (fields.judgement, fields.thesis_state, fields.next_review_date) == (
+        None,
+        None,
+        None,
+    )
+
+
+def test_an_active_plan_stores_trigger_and_order_price_apart() -> None:
+    fields = _derive("kr")
+    assert fields.trigger_kind == "price_at_or_below"
+    assert fields.trigger_params == {"price": "10000"}
+    assert fields.price_method == "limit_zone"
+    assert (fields.price_lower, fields.price_upper) == (LIMIT, MAX)
+
+
+def test_a_watch_plan_has_no_trigger_and_no_order_price() -> None:
+    fields = _derive("kr", state="watch")
+    assert fields.trigger_kind is None
+    assert fields.trigger_params is None
+    assert fields.price_method is None
+    assert fields.price_lower is None
+    assert fields.price_upper is None
+
+
+@pytest.mark.parametrize(
+    ("hour", "minute", "expected"),
+    [
+        (7, 52, "nxt_pre"),
+        (8, 49, "nxt_pre"),
+        (8, 50, "nxt_after"),
+        (15, 47, "nxt_after"),
+    ],
+)
+def test_the_nxt_session_follows_the_kst_cutoff(hour, minute, expected) -> None:
+    # 2026-12-02 is a UTC date; build the cutoff from its KST wall time.
+    cutoff = datetime(2026, 12, 2, hour, minute, tzinfo=v2._KST).astimezone(UTC)
+    assert _derive("kr_nxt", cutoff=cutoff).session == expected
+
+
+@pytest.mark.parametrize(
+    ("market", "mock_only", "account_type"),
+    [
+        ("kr", False, "live"),
+        ("kr", True, "mock"),
+        ("upbit", True, "mock"),
+        ("binance", True, "demo"),
+        ("us", True, "mock"),
+    ],
+)
+def test_account_type_follows_mock_only(market, mock_only, account_type) -> None:
+    assert _derive(market, mock_only=mock_only).account_type == account_type
+
+
+def test_plain_is_exact_without_exponent_or_padding() -> None:
+    assert v2.plain(Decimal("118000.000000000000")) == "118000"
+    assert v2.plain(Decimal("1E+5")) == "100000"
+    assert v2.plain(Decimal("0.010000")) == "0.01"
+    assert v2.plain(Decimal("0E-12")) == "0"
+    assert v2.plain(None) is None
+
+
+def test_the_v2_vocabularies_are_closed_and_distinct() -> None:
+    for words in (
+        vocabulary.PLAN_SESSIONS,
+        vocabulary.PLAN_VENUES,
+        vocabulary.ACCOUNT_TYPES,
+        vocabulary.PLAN_SIDES,
+        vocabulary.HORIZONS,
+        vocabulary.JUDGEMENTS,
+        vocabulary.THESIS_STATES,
+        vocabulary.TRIGGER_KINDS,
+        vocabulary.PRICE_METHODS,
+    ):
+        assert len(set(words)) == len(words)
+    assert set(vocabulary.MARKET_VENUE_SESSIONS) == {
+        (m, v, s) for m, v, s in vocabulary.MARKET_VENUE_SESSIONS
+    }
+    for market, venue, session in vocabulary.MARKET_VENUE_SESSIONS:
+        assert market in vocabulary.MARKETS
+        assert venue in vocabulary.PLAN_VENUES
+        assert session in vocabulary.PLAN_SESSIONS
+
+
+def test_the_scoring_run_is_stored_as_a_canonical_uuid() -> None:
+    from app.services.level_plans import store
+
+    upper = "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA"
+    assert store._scoring_run_id({"scoring_run_id": upper}) == upper.lower()
+    assert store._scoring_run_id({}) is None
+    with pytest.raises(ValueError):
+        store._scoring_run_id({"scoring_run_id": "not-a-uuid"})
+
+
+# --- read shape -------------------------------------------------------------
+
+
+def _stored(**overrides):
+    base = {
+        **fake.V2_NULLS,
+        "scoring_run_id": fake.RUN_ID,
+        "session": "krx_regular",
+        "venue": "KRX",
+        "account_type": "mock",
+        "side": "buy",
+        "rule_version": "level-plan-v1",
+        "horizon": "short",
+        "trigger_kind": "price_at_or_below",
+        "trigger_params": {"price": "10000"},
+        "price_method": "limit_zone",
+        "price_lower": Decimal("10000.000000000000"),
+        "price_upper": Decimal("10200.000000000000"),
+    }
+    base.update(overrides)
+    return fake.row(**base)
+
+
+@pytest.mark.asyncio
+async def test_a_stored_v2_row_is_served_as_stored() -> None:
+    payload = await service.read_current_v2(fake.FakeDb([_stored()]), "kr")
+    LevelPlansResponseV2(**payload)  # the response model accepts it
+    (plan,) = payload["plans"]
+    assert plan["v2_source"] == "stored"
+    assert plan["plan_id"] == 90001
+    assert plan["batch_id"] == 4101
+    assert plan["plan_version"] == 3
+    assert plan["scoring_run_id"] == fake.RUN_ID
+    assert plan["trigger"] == {
+        "kind": "price_at_or_below",
+        "params": {"price": "10000"},
+    }
+    assert plan["order_price"] == {
+        "method": "limit_zone",
+        "lower_bound": "10000",
+        "upper_bound": "10200",
+    }
+    assert plan["quantity"] == "150"
+    assert plan["expiry"] == "2026-12-08T14:59:00+00:00"
+    assert plan["long_horizon"] is None
+    assert payload["batch_id"] == 4101
+    assert payload["scoring_run_id"] == fake.RUN_ID
+
+
+@pytest.mark.asyncio
+async def test_a_pre_v2_row_is_derived_with_the_same_mapping() -> None:
+    legacy = fake.row(**fake.V2_NULLS, **{})
+    payload = await service.read_current_v2(fake.FakeDb([legacy]), "kr")
+    (plan,) = payload["plans"]
+    assert plan["v2_source"] == "derived"
+    assert plan["side"] == "buy"
+    assert plan["session"] == "krx_regular"
+    assert plan["venue"] == "KRX"
+    assert plan["account_type"] == "mock"
+    assert plan["trigger"]["params"] == {"price": "10000"}
+    assert plan["order_price"]["upper_bound"] == "10200"
+    # The scoring run of a pre-v2 row comes from the stored inputs, via the
+    # SELECT's COALESCE; the fake returns what that expression would.
+    assert plan["scoring_run_id"] is None
+
+
+@pytest.mark.asyncio
+async def test_a_pre_v2_watch_row_has_no_trigger() -> None:
+    legacy = fake.watch_row(**fake.V2_NULLS)
+    payload = await service.read_current_v2(fake.FakeDb([legacy]), "kr")
+    (plan,) = payload["plans"]
+    assert plan["state"] == "watch"
+    assert plan["trigger"] is None
+    assert plan["order_price"] is None
+    assert plan["expiry"] is None
+
+
+@pytest.mark.asyncio
+async def test_a_long_horizon_row_carries_the_review_fields() -> None:
+    long_row = _stored(
+        horizon="long",
+        side="reduce",
+        judgement="reduce",
+        thesis_state="weakened",
+        next_review_date=datetime(2026, 12, 16).date(),
+    )
+    payload = await service.read_current_v2(fake.FakeDb([long_row]), "kr")
+    LevelPlansResponseV2(**payload)
+    (plan,) = payload["plans"]
+    assert plan["side"] == "reduce"
+    assert plan["long_horizon"] == {
+        "judgement": "reduce",
+        "thesis_state": "weakened",
+        "next_review_date": "2026-12-16",
+    }
+
+
+@pytest.mark.asyncio
+async def test_no_batch_is_none() -> None:
+    class _Empty:
+        async def execute(self, statement, params=None):
+            return fake._Result(None)
+
+    assert await service.read_current_v2(_Empty(), "kr") is None
+
+
+# --- v1 stays byte for byte ---------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_the_v1_read_is_unchanged_byte_for_byte() -> None:
+    """Payload and route body captured from origin/main before this change."""
+    golden = json.loads(GOLDEN.read_text())
+    db = fake.FakeDb([fake.row(), fake.watch_row()])
+    payload = await service.read_current(db, "kr")
+    assert json.dumps(payload, sort_keys=True, indent=2) == json.dumps(
+        golden["payload"], sort_keys=True, indent=2
+    )
+    assert LevelPlansResponse(**payload).model_dump_json() == golden["body"]
