@@ -242,7 +242,7 @@ def test_unknown_membership_does_not_consume_later_eligible_crossing():
         {"005930": Decimal(100)},
         at(10, 0),
         POLICY,
-        eligible_at={"005930": at(9, 2, 3)},
+        eligibility={"005930": [(at(9, 2, 3), None)]},
     )
     assert events[0].reason == "membership_unproven_at_receipt"
     assert events[1].reason == "membership_unproven_at_receipt"
@@ -308,3 +308,141 @@ def test_material_bar_correction_keeps_initial_crossing():
     assert revision.operation == "source_correction"
     assert revision.event_id == events[0].event_id
     assert revision.payload["revised_close"] == Decimal(102)
+
+
+def test_close_basis_requires_same_share_count():
+    from app.services.intraday_events.inputs import verified_previous_closes
+
+    rows = [
+        {
+            "symbol": "split",
+            "close_price": Decimal(100),
+            "prior_shares": 100,
+            "current_shares": 200,
+        },
+        {
+            "symbol": "unknown",
+            "close_price": Decimal(100),
+            "prior_shares": 100,
+            "current_shares": None,
+        },
+        {
+            "symbol": "stable",
+            "close_price": Decimal(100),
+            "prior_shares": 100,
+            "current_shares": 100,
+        },
+    ]
+    assert verified_previous_closes(rows) == {"stable": Decimal(100)}
+    events, _ = price_events(
+        [bar("split", at(9, 0), 50, opening=50)],
+        verified_previous_closes(rows),
+        at(10, 0),
+        POLICY,
+        comparison_closes={"split": Decimal(100)},
+    )
+    (event,) = events
+    assert event.reason == "basis_unproven"
+    assert event.payload["change_vs_previous_krx_close"] == Decimal(-50)
+    assert event.payload["returns"]["previous_close"] is None
+
+
+def test_membership_intervals_survive_edits_and_end_at_removal():
+    from app.services.intraday_events.recorder import membership_intervals
+
+    original = {"symbol": "005930", "known_at": at(9, 0), "active": True}
+    rows = [
+        original,
+        original | {"known_at": at(9, 30)},
+        original | {"known_at": at(10, 0), "active": False},
+    ]
+    assert membership_intervals(rows) == {"005930": [(at(9, 0), at(10, 0))]}
+    events, _ = price_events(
+        [
+            bar("005930", at(9, 0), 100),
+            bar("005930", at(9, 5), 103),
+            bar("005930", at(10, 1), 105),
+        ],
+        {"005930": Decimal(100)},
+        at(11, 0),
+        POLICY,
+        eligibility=membership_intervals(rows),
+    )
+    assert [(event.event_time, event.reason) for event in events] == [
+        (at(9, 5), None),
+        (at(10, 1), "membership_unproven_at_receipt"),
+    ]
+
+
+def test_suppression_does_not_reserve_canonical_event_and_range_keeps_parent():
+    from app.services.intraday_events.recorder import select_price_events
+
+    bars = [
+        bar("005930", at(9, 0), 100),
+        bar("005930", at(9, 5), 103),
+        bar("005930", at(9, 15), 105),
+    ]
+    previous = {"005930": Decimal(100)}
+    suppressed, _ = price_events(bars[1:2], previous, at(9, 7), POLICY)
+    assert select_price_events(suppressed, [], at(9, 0), at(9, 10)) == []
+    events, revisions = price_events(bars, previous, at(9, 20), POLICY)
+    assert suppressed[0].event_id == events[0].event_id
+    assert select_price_events(events, revisions, at(9, 10), at(9, 20)) == [events[0]]
+
+
+def test_in_range_evaluations_count_eligible_non_crossings():
+    outcomes = []
+    bars = [bar("005930", at(9, 0), 100), bar("005930", at(9, 1), 101)]
+    events, _ = price_events(
+        bars,
+        {"005930": Decimal(100)},
+        at(10, 0),
+        POLICY,
+        evaluations=outcomes,
+    )
+    assert events == []
+    assert outcomes == [
+        ("005930", at(9, 0), "below_threshold"),
+        ("005930", at(9, 1), "below_threshold"),
+    ]
+
+
+def test_news_relation_and_content_clocks_are_independent():
+    from app.services.intraday_events.inputs import news_verification
+
+    row = {
+        "source": "kr_symbol_universe_name",
+        "created_at": at(9, 3).replace(tzinfo=None),
+        "revised_at": at(9, 30),
+        "relation_evidence": {
+            "kind": "title_or_summary_name_match",
+            "matched_term": "삼성전자",
+            "verified_at": at(9, 3).isoformat(),
+        },
+        "title": "삼성전자 실적",
+        "summary": None,
+    }
+    assert news_verification(row, at(10, 0)) == (True, at(9, 30))
+    assert news_verification(row, at(9, 15)) == (False, None)
+    assert news_verification(row | {"revised_at": None}, at(10, 0)) == (True, at(9, 3))
+    assert news_verification(
+        row
+        | {
+            "revised_at": None,
+            "relation_evidence": {
+                "kind": "title_or_summary_name_match",
+                "matched_term": "삼성전자",
+            },
+        },
+        at(10, 0),
+    ) == (True, None)
+    assert news_verification(
+        row
+        | {
+            "relation_evidence": {
+                "kind": "provider_candidate",
+                "judgment_state": "pending",
+            }
+        },
+        at(10, 0),
+    ) == (False, None)

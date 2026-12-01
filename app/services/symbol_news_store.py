@@ -598,6 +598,7 @@ async def upsert_related_symbols(
     """
     if not rows:
         return 0
+    verified_at = datetime.now(UTC).isoformat()
     for row in rows:
         relation_type = row.get("relation_type")
         if relation_type is not None and (
@@ -615,6 +616,8 @@ async def upsert_related_symbols(
                 "matched_term": row.get("matched_term"),
                 "candidate": row.get("raw") or {},
             }
+        elif evidence.get("kind") == "title_or_summary_name_match":
+            row["relation_evidence"] = {**evidence, "verified_at": verified_at}
         # Every row carries the key so the multi-row INSERT stays uniform.
         row["relation_type"] = relation_type
     result = await db.execute(

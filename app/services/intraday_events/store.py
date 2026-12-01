@@ -49,6 +49,8 @@ async def append_run(
 
 
 async def append_event(db: AsyncSession, scope: str, event: Event) -> Event:
+    if event.reason is not None:
+        raise ValueError("Suppressed evaluations belong to the run ledger")
     values = asdict(event) | {"scope": scope, "payload": _json(event.payload)}
     result = await db.execute(
         text("""

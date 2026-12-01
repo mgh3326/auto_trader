@@ -27,10 +27,13 @@ _BARS = text("""
 """).bindparams(bindparam("symbols", expanding=True))
 
 _CLOSES = text("""
-    SELECT symbol, close_price
-    FROM public.krx_official_daily
-    WHERE session_date = :day AND first_received_at <= :detected
-      AND close_price > 0
+    SELECT p.symbol, p.close_price, p.listed_shares AS prior_shares,
+           c.listed_shares AS current_shares
+    FROM public.krx_official_daily p
+    LEFT JOIN public.krx_official_daily c ON c.symbol = p.symbol
+      AND c.session_date = :current_day AND c.first_received_at <= :detected
+    WHERE p.session_date = :day AND p.first_received_at <= :detected
+      AND p.close_price > 0
 """)
 
 _DISCLOSURES = text("""
@@ -79,20 +82,49 @@ async def dart_coverage(
 
 
 _NEWS = text("""
-    SELECT DISTINCT ON (a.id, r.symbol) a.id, a.url, a.title, a.published_at,
-           a.published_precision, a.first_received_at, r.symbol,
-           r.relation_type, r.relation_evidence, r.created_at AT TIME ZONE 'UTC' AS verified_at
+    SELECT a.id, a.url, a.title, a.summary, a.published_at, a.revised_at,
+           a.published_precision, a.first_received_at, r.symbol, r.source,
+           r.relation_type, r.relation_evidence, r.created_at
     FROM public.news_articles a
     JOIN public.news_article_related_symbols r ON r.article_id = a.id
     WHERE r.market = 'kr' AND r.symbol IN :symbols
-      AND r.relation_type IN ('direct','sector','market') AND r.relation_evidence IS NOT NULL
+      AND r.relation_type = 'direct' AND r.relation_evidence IS NOT NULL
       AND (a.published_at AT TIME ZONE 'Asia/Seoul')::date BETWEEN :floor AND :day
-      AND r.created_at AT TIME ZONE 'UTC' <= :detected
       AND (a.first_received_at IS NULL OR a.first_received_at <= :detected)
-    ORDER BY a.id, r.symbol,
-             CASE r.relation_type WHEN 'direct' THEN 0 WHEN 'sector' THEN 1 ELSE 2 END,
-             r.created_at, r.id
+    ORDER BY a.id, r.symbol, r.id
 """).bindparams(bindparam("symbols", expanding=True))
+
+
+def news_verification(row, detected: datetime) -> tuple[bool, datetime | None]:
+    evidence = row["relation_evidence"]
+    term = evidence.get("matched_term")
+    if (
+        evidence.get("judgment_state") == "pending"
+        or evidence.get("kind") != "title_or_summary_name_match"
+        or not isinstance(term, str)
+        or not term.strip()
+        or not any(
+            term.casefold() in (row[field] or "").casefold()
+            for field in ("title", "summary")
+        )
+    ):
+        return False, None
+    revised = row["revised_at"]
+    if revised is not None and revised > detected:
+        return False, None
+    raw_clock = evidence.get("verified_at")
+    if not isinstance(raw_clock, str):
+        # Both legacy writers used the same source and different naive zones.
+        return True, None
+    try:
+        verified = datetime.fromisoformat(raw_clock)
+    except ValueError:
+        return True, None
+    if verified.utcoffset() is None:
+        return True, None
+    if verified > detected:
+        return False, None
+    return True, max(verified, revised) if revised is not None else verified
 
 
 async def read_bars(db: AsyncSession, **params) -> list[Bar]:
@@ -120,11 +152,39 @@ async def read_bars(db: AsyncSession, **params) -> list[Bar]:
     return bars
 
 
+def verified_previous_closes(rows) -> dict[str, Decimal]:
+    return {
+        row["symbol"]: row["close_price"]
+        for row in rows
+        if row["prior_shares"] is not None
+        and row["prior_shares"] > 0
+        and row["prior_shares"] == row["current_shares"]
+    }
+
+
 async def read_closes(
-    db: AsyncSession, day: date, detected: datetime
-) -> dict[str, Decimal]:
-    rows = await db.execute(_CLOSES, {"day": day, "detected": detected})
-    return dict(rows.tuples().all())
+    db: AsyncSession,
+    day: date,
+    current_day: date,
+    detected: datetime,
+) -> tuple[dict[str, Decimal], dict[str, Decimal]]:
+    rows = (
+        (
+            await db.execute(
+                _CLOSES,
+                {
+                    "day": day,
+                    "current_day": current_day,
+                    "detected": detected,
+                },
+            )
+        )
+        .mappings()
+        .all()
+    )
+    return verified_previous_closes(rows), {
+        row["symbol"]: row["close_price"] for row in rows
+    }
 
 
 def classify(title: str, category: str) -> str | None:
@@ -275,29 +335,38 @@ async def read_evidence(
     if not symbols:
         return result
     news = (await db.execute(_NEWS, params | {"symbols": sorted(symbols)})).mappings()
-    result.extend(
-        Event(
-            identity("news-v1", scope, "kr", row["symbol"], row["url"]),
-            row["symbol"],
-            None,
-            None,
-            "news",
-            row["published_at"],
-            row["published_at"].astimezone(KST).date(),
-            row["published_precision"] or "unknown",
-            row["first_received_at"],
-            params["detected"],
-            row["relation_type"],
-            {
-                "source_ids": [row["id"]],
-                "url": row["url"],
-                "title": row["title"],
-                "verified_at": row["verified_at"],
-                "relation_evidence": row["relation_evidence"],
-            },
+    selected = {}
+    for row in news:
+        accepted, verified = news_verification(row, params["detected"])
+        if not accepted:
+            continue
+        key = row["id"], row["symbol"]
+        if key not in selected or (selected[key][1] is None and verified is not None):
+            selected[key] = row, verified
+    for row, verified in selected.values():
+        result.append(
+            Event(
+                identity("news-v1", scope, "kr", row["symbol"], row["url"]),
+                row["symbol"],
+                None,
+                None,
+                "news",
+                row["published_at"],
+                row["published_at"].astimezone(KST).date(),
+                row["published_precision"] or "unknown",
+                row["first_received_at"],
+                params["detected"],
+                row["relation_type"],
+                {
+                    "source_ids": [row["id"]],
+                    "url": row["url"],
+                    "title": row["title"],
+                    "verified_at": verified,
+                    "content_revised_at": row["revised_at"],
+                    "relation_evidence": row["relation_evidence"],
+                },
+            )
         )
-        for row in news
-    )
     return result
 
 

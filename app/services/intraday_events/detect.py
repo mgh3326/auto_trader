@@ -123,7 +123,9 @@ def price_events(
     *,
     scope: str = "prospective",
     replay_prior_minute: bool = False,
-    eligible_at: dict[str, datetime] | None = None,
+    eligibility: dict[str, list[tuple[datetime, datetime | None]]] | None = None,
+    comparison_closes: dict[str, Decimal] | None = None,
+    evaluations: list[tuple[str, datetime, str]] | None = None,
 ) -> tuple[list[Event], list[Revision]]:
     if replay_prior_minute and scope == "prospective":
         raise ValueError("Prior-minute fixture rule requires a replay scope")
@@ -154,7 +156,8 @@ def price_events(
             and bar.opening > 0
         ):
             opens[stream] = bar
-        close_basis = previous_closes.get(bar.symbol)
+        verified_close = previous_closes.get(bar.symbol)
+        close_basis = (comparison_closes or previous_closes).get(bar.symbol)
         opening_bar = opens.get(stream)
         open_basis = opening_bar.opening if opening_bar is not None else None
         close_change = percent(bar.close, close_basis)
@@ -168,7 +171,7 @@ def price_events(
         else:
             changes = {"session_open": open_change}
             if venue == "KRX":
-                changes["previous_close"] = close_change
+                changes["previous_close"] = percent(bar.close, verified_close)
 
         reason = None
         if opened is None:
@@ -184,11 +187,13 @@ def price_events(
 
         if (
             reason is None
-            and eligible_at is not None
+            and eligibility is not None
             and (
                 received is None
-                or bar.symbol not in eligible_at
-                or received < eligible_at[bar.symbol]
+                or not any(
+                    start <= received and (stop is None or received < stop)
+                    for start, stop in eligibility.get(bar.symbol, ())
+                )
             )
         ):
             reason = "membership_unproven_at_receipt"
@@ -203,6 +208,7 @@ def price_events(
             "bar_end": end,
             "close": bar.close,
             "previous_krx_close": close_basis,
+            "previous_close_basis_verified": verified_close is not None,
             "session_open": open_basis,
             "session_open_source_id": opening_bar.source_id if opening_bar else None,
             "change_vs_previous_krx_close": close_change,
@@ -229,6 +235,8 @@ def price_events(
             "trade_close",
         )
         if reason:
+            if evaluations is not None:
+                evaluations.append((bar.symbol, bar.start, reason))
             events.append(
                 Event(
                     event_id,
@@ -288,6 +296,15 @@ def price_events(
                     )
                 )
                 active[key] = initial, True
+        if evaluations is not None:
+            result = (
+                "crossing"
+                if new_directions
+                else "in_move"
+                if crossings
+                else "below_threshold"
+            )
+            evaluations.append((bar.symbol, bar.start, result))
         if new_directions:
             event = Event(
                 event_id,

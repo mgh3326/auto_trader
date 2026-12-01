@@ -53,57 +53,110 @@ _MOVERS = text("""
 """)
 
 _WATCH = text("""
-    SELECT DISTINCT ON (symbol) symbol, version, recorded_at, removed
+    SELECT symbol, version, recorded_at AS known_at, NOT removed AS active
     FROM public.operator_watchlist_history
-    WHERE market = 'kr' AND recorded_at <= :detected
-    ORDER BY symbol, version DESC
+    WHERE market = 'kr' AND recorded_at <= :detected AND recorded_at >= :day
+    UNION ALL
+    SELECT * FROM (
+        SELECT DISTINCT ON (symbol) symbol, version, recorded_at, NOT removed
+        FROM public.operator_watchlist_history
+        WHERE market = 'kr' AND recorded_at < :day
+        ORDER BY symbol, recorded_at DESC, version DESC
+    ) AS seed
+    ORDER BY known_at, version
+""")
+
+_HOLDINGS = text("""
+    SELECT id, account, holdings, greatest(observed_at, created_at) AS known_at
+    FROM review.account_value_snapshots
+    WHERE market = 'account' AND greatest(observed_at, created_at) BETWEEN :day AND :detected
+    UNION ALL
+    SELECT * FROM (
+        SELECT DISTINCT ON (account) id, account, holdings, greatest(observed_at, created_at)
+        FROM review.account_value_snapshots
+        WHERE market = 'account' AND greatest(observed_at, created_at) < :day
+        ORDER BY account, greatest(observed_at, created_at) DESC, id DESC
+    ) AS seed
+    ORDER BY known_at, id
 """)
 
 
-async def _universe(
-    db: AsyncSession, day: datetime, detected: datetime
-) -> dict[str, list[dict]]:
-    found: dict[str, list[dict]] = defaultdict(list)
-    params = {"day": day, "detected": detected, "cutoff": detected}
-    accounts = (await db.execute(scoring_inputs._HOLDINGS, params)).mappings()
-    for account in accounts:
-        if not account["account"].startswith(("kis:", "toss:")):
+def membership_intervals(rows) -> dict[str, list[tuple[datetime, datetime | None]]]:
+    opened: dict[str, datetime] = {}
+    intervals = defaultdict(list)
+    for row in rows:
+        symbol = to_db_symbol(row["symbol"])
+        if row["active"]:
+            opened.setdefault(symbol, row["known_at"])
+        elif symbol in opened:
+            intervals[symbol].append((opened.pop(symbol), row["known_at"]))
+    for symbol, start in opened.items():
+        intervals[symbol].append((start, None))
+    return dict(intervals)
+
+
+async def _universe(db: AsyncSession, day: datetime, detected: datetime):
+    found = defaultdict(list)
+    eligibility = defaultdict(list)
+    params = {"day": day, "detected": detected}
+    account_rows = defaultdict(list)
+    previous = {}
+    for account in (await db.execute(_HOLDINGS, params)).mappings():
+        name = account["account"]
+        if not name.startswith(("kis:", "toss:")):
             continue
-        for row in account["holdings"]:
-            if (
-                isinstance(row, dict)
-                and isinstance(row.get("symbol"), str)
-                and scoring_inputs._holding_market(account["account"], row) == "kr"
-                and scoring_inputs._positive_quantity(row.get("quantity"))
-            ):
-                found[to_db_symbol(row["symbol"])].append(
-                    {
-                        "source": "holding",
-                        "known_at": account["observed_at"],
-                    }
-                )
-    for row in (await db.execute(_WATCH, params)).mappings():
-        if not row["removed"]:
-            found[to_db_symbol(row["symbol"])].append(
-                {
-                    "source": "watch",
-                    "ref": row["version"],
-                    "known_at": row["recorded_at"],
-                }
-            )
+        held = {
+            to_db_symbol(row["symbol"])
+            for row in account["holdings"]
+            if isinstance(row, dict)
+            and isinstance(row.get("symbol"), str)
+            and scoring_inputs._holding_market(name, row) == "kr"
+            and scoring_inputs._positive_quantity(row.get("quantity"))
+        }
+        for symbol in held | previous.get(name, set()):
+            row = {
+                "symbol": symbol,
+                "active": symbol in held,
+                "known_at": account["known_at"],
+                "source": "holding",
+                "ref": account["id"],
+            }
+            account_rows[name].append(row)
+            found[symbol].append(row)
+        previous[name] = held
+    watch = (await db.execute(_WATCH, params)).mappings().all()
+    for row in watch:
+        found[to_db_symbol(row["symbol"])].append(dict(row) | {"source": "watch"})
+    for rows in (watch, *account_rows.values()):
+        for symbol, intervals in membership_intervals(rows).items():
+            eligibility[symbol].extend(intervals)
     for query, source, clock in (
         (_MOVERS, "mover", "known_at"),
         (_PICKS, "screener_pick", "recorded_at"),
     ):
         for row in (await db.execute(query, params)).mappings():
-            found[to_db_symbol(row["symbol"])].append(
-                {
-                    "source": source,
-                    "ref": row["id"],
-                    "known_at": row[clock],
-                }
+            symbol = to_db_symbol(row["symbol"])
+            found[symbol].append(
+                {"source": source, "ref": row["id"], "known_at": row[clock]}
             )
-    return dict(found)
+            eligibility[symbol].append((row[clock], None))
+    return dict(found), dict(eligibility)
+
+
+def select_price_events(events, revisions, start, end):
+    prerequisites = {
+        revision.event_id
+        for revision in revisions
+        if revision.operation == "alert_threshold"
+        and start <= revision.payload["crossing_time"] < end
+    }
+    return [
+        event
+        for event in events
+        if event.reason is None
+        and event.event_time is not None
+        and (start <= event.event_time < end or event.event_id in prerequisites)
+    ]
 
 
 def _line(event: Event, run: dict | None) -> str:
@@ -136,22 +189,24 @@ async def record_day(
     await lock_scope(db, _SCOPE, day.isoformat())
     midnight = datetime.combine(day, time.min, KST)
     prev_day = previous_trading_session("kr", day)
-    previous = await read_closes(db, prev_day, detected) if prev_day else {}
-    universe = await _universe(db, midnight, min(end, detected))
-    symbols = set(universe)
+    previous, raw_closes = (
+        await read_closes(db, prev_day, day, detected) if prev_day else ({}, {})
+    )
+    universe, eligibility = await _universe(db, midnight, detected)
+    symbols = set(eligibility)
     bars = await read_bars(
         db, day=day, end=end, detected=detected, symbols=sorted(symbols)
     )
     # Keep pre-range bars for venue opening bases and existing moves.
+    evaluations: list[tuple[str, datetime, str]] = []
     events, revisions = price_events(
         bars,
         previous,
         detected,
         policy,
-        eligible_at={
-            symbol: min(ref["known_at"] for ref in refs)
-            for symbol, refs in universe.items()
-        },
+        eligibility=eligibility,
+        comparison_closes=raw_closes,
+        evaluations=evaluations,
     )
     tapes = read_book_tape(tape_root, day, sorted(symbols)) if tape_root else {}
     evidence = await read_evidence(
@@ -162,10 +217,13 @@ async def record_day(
         day=max(day, detected.astimezone(KST).date()),
         detected=detected,
     )
-    in_range = [
+    in_range = select_price_events(events, revisions, start, end)
+    suppressed = [
         event
         for event in events
-        if event.event_time is not None and start <= event.event_time < end
+        if event.reason
+        and event.event_time is not None
+        and start <= event.event_time < end
     ]
     for event in evidence:
         if (
@@ -223,6 +281,10 @@ async def record_day(
             else "none_confirmed"
         )
 
+    counts = defaultdict(Counter)
+    for symbol, instant, reason in evaluations:
+        if start <= instant < end:
+            counts[symbol][reason] += 1
     await append_run(
         db,
         _SCOPE,
@@ -232,21 +294,22 @@ async def record_day(
         {
             "policy": asdict(policy),
             "universe": universe,
-            "bars_by_symbol": Counter(bar.symbol for bar in bars),
+            "bars_by_symbol": {
+                symbol: sum(counter.values()) for symbol, counter in counts.items()
+            },
             "no_bars": dict.fromkeys(
-                sorted(symbols - {b.symbol for b in bars}), "coverage_unknown"
+                sorted(symbols - counts.keys()), "coverage_unknown"
             ),
-            "evaluation_outcomes": Counter(
-                event.reason or "recorded" for event in stored.values()
-            ),
+            "evaluation_outcomes": dict(counts),
+            "suppressed": [asdict(event) for event in suppressed],
             "disclosure_coverage": coverage,
         },
     )
-    candidate_run = await read_run(db, "kr") if stored else None
+    candidate_run = await read_run(db, "kr") if stored or suppressed else None
     return [
         _line(event, candidate_run)
         for event in sorted(
-            stored.values(),
+            [*stored.values(), *suppressed],
             key=lambda event: (
                 event.event_date,
                 event.event_time is None,
