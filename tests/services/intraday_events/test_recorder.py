@@ -335,7 +335,7 @@ def test_close_basis_requires_same_share_count():
     ]
     assert verified_previous_closes(rows) == {"stable": Decimal(100)}
     events, _ = price_events(
-        [bar("split", at(9, 0), 50, opening=50)],
+        [bar("split", at(9, 1), 50, opening=50)],
         verified_previous_closes(rows),
         at(10, 0),
         POLICY,
@@ -383,7 +383,7 @@ def test_suppression_does_not_reserve_canonical_event_and_range_keeps_parent():
         bar("005930", at(9, 15), 105),
     ]
     previous = {"005930": Decimal(100)}
-    suppressed, _ = price_events(bars[1:2], previous, at(9, 7), POLICY)
+    suppressed, _ = price_events(bars[1:2], {}, at(9, 7), POLICY)
     assert select_price_events(suppressed, [], at(9, 0), at(9, 10)) == []
     events, revisions = price_events(bars, previous, at(9, 20), POLICY)
     assert suppressed[0].event_id == events[0].event_id
@@ -412,6 +412,7 @@ def test_news_relation_and_content_clocks_are_independent():
 
     row = {
         "source": "kr_symbol_universe_name",
+        "symbol": "005930",
         "created_at": at(9, 3).replace(tzinfo=None),
         "revised_at": at(9, 30),
         "relation_evidence": {
@@ -422,9 +423,12 @@ def test_news_relation_and_content_clocks_are_independent():
         "title": "삼성전자 실적",
         "summary": None,
     }
-    assert news_verification(row, at(10, 0)) == (True, at(9, 30))
-    assert news_verification(row, at(9, 15)) == (False, None)
-    assert news_verification(row | {"revised_at": None}, at(10, 0)) == (True, at(9, 3))
+    assert news_verification(row, at(10, 0), {"005930"}) == (True, at(9, 30))
+    assert news_verification(row, at(9, 15), {"005930"}) == (False, None)
+    assert news_verification(row | {"revised_at": None}, at(10, 0), {"005930"}) == (
+        True,
+        at(9, 3),
+    )
     assert news_verification(
         row
         | {
@@ -435,6 +439,7 @@ def test_news_relation_and_content_clocks_are_independent():
             },
         },
         at(10, 0),
+        {"005930"},
     ) == (True, None)
     assert news_verification(
         row
@@ -445,4 +450,103 @@ def test_news_relation_and_content_clocks_are_independent():
             }
         },
         at(10, 0),
+        {"005930"},
     ) == (False, None)
+
+
+def test_krx_session_open_crosses_without_verified_previous_close():
+    events, _ = price_events(
+        [bar("005930", at(9, 0), 105)],
+        {},
+        at(9, 2),
+        POLICY,
+        comparison_closes={"005930": Decimal(200)},
+    )
+    (event,) = events
+    assert event.outcome == "recorded"
+    assert event.payload["returns"] == {
+        "session_open": Decimal(5),
+        "previous_close": None,
+    }
+
+
+def test_fresh_below_threshold_bar_rearms_during_membership_gap():
+    bars = [
+        bar("123456", at(9, minute), close)
+        for minute, close in enumerate([100, 103, 101, 103])
+    ]
+    events, _ = price_events(
+        bars,
+        {"123456": Decimal(100)},
+        at(10, 0),
+        POLICY,
+        eligibility={"123456": [(at(9, 0), at(9, 3)), (at(9, 4), None)]},
+    )
+    assert [(event.event_time, event.outcome) for event in events] == [
+        (at(9, 1), "recorded"),
+        (at(9, 2), "suppressed"),
+        (at(9, 3), "recorded"),
+    ]
+
+
+def test_membership_receipt_cutoff_cannot_include_next_day_pick():
+    from app.services.intraday_events.recorder import membership_cutoff
+
+    assert membership_cutoff(at(9, 15), at(10, 0) + timedelta(days=2), POLICY) == at(
+        9, 18
+    )
+    assert membership_cutoff(at(9, 15), at(9, 16), POLICY) == at(9, 16)
+
+
+def test_news_correction_revalidates_longest_name_and_retracts_previous_link():
+    import asyncio
+    from unittest.mock import AsyncMock, Mock, patch
+
+    from app.services.intraday_events.inputs import news_events
+    from app.services.intraday_events.store import retract_evidence
+
+    row = {
+        "id": 1,
+        "url": "fixture:article",
+        "title": "한화",
+        "summary": None,
+        "symbol": "000880",
+        "published_at": at(9, 5),
+        "published_precision": "minute",
+        "first_received_at": at(9, 6),
+        "relation_type": "direct",
+        "revised_at": None,
+        "relation_evidence": {
+            "kind": "title_or_summary_name_match",
+            "matched_term": "한화",
+        },
+    }
+    universe = [("000880", "한화"), ("042660", "한화오션")]
+    (initial,) = news_events([row], "fixture", at(9, 10), universe)
+    assert initial.reason is None
+    (corrected,) = news_events(
+        [row | {"title": "한화오션", "revised_at": at(9, 30)}],
+        "fixture",
+        at(10, 0),
+        universe,
+    )
+    assert corrected.event_id == initial.event_id
+    assert corrected.reason == "news_relation_retracted"
+
+    result = Mock()
+    result.mappings.return_value.one_or_none.side_effect = [
+        {"sequence": 2, "operation": "evidence_linked"},
+        {"sequence": 3, "operation": "evidence_retracted"},
+    ]
+    db = Mock(execute=AsyncMock(return_value=result))
+    price_id = identity("fixture price")
+    with patch(
+        "app.services.intraday_events.store.append_revision", new_callable=AsyncMock
+    ) as append:
+        asyncio.run(retract_evidence(db, price_id, corrected))
+        asyncio.run(retract_evidence(db, price_id, corrected))
+        append.assert_awaited_once()
+        revision = append.await_args.args[1]
+        assert revision.operation == "evidence_retracted"
+        assert revision.ref == str(initial.event_id)
+        assert revision.payload["retracted_sequence"] == 2

@@ -3,7 +3,7 @@
 import json
 from dataclasses import asdict
 from datetime import datetime
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
@@ -133,6 +133,39 @@ async def append_revision(db: AsyncSession, revision: Revision) -> None:
             "payload": payload,
         },
     )
+
+
+async def retract_evidence(db: AsyncSession, event_id: UUID, item: Event) -> None:
+    ref = str(item.event_id)
+    row = (
+        (
+            await db.execute(
+                text("""
+        SELECT sequence, operation FROM review.intraday_event_revisions
+        WHERE event_id = :event_id AND evidence_ref = :ref
+          AND operation IN ('evidence_linked', 'evidence_retracted')
+        ORDER BY sequence DESC LIMIT 1
+        """),
+                {"event_id": event_id, "ref": ref},
+            )
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if row is not None and row["operation"] == "evidence_linked":
+        await append_revision(
+            db,
+            Revision(
+                event_id,
+                "evidence_retracted",
+                ref,
+                {
+                    "retracted_sequence": row["sequence"],
+                    "reason": item.reason,
+                    "content_revised_at": item.payload["content_revised_at"],
+                },
+            ),
+        )
 
 
 async def price_rows(

@@ -10,7 +10,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.services.disclosures.timing import StoredDisclosureRow, disclosure_timing
 from app.services.intraday_events.detect import KST, Bar, Event, identity
 from app.services.kr_session_replay.model import QuoteTape
+from app.services.kr_symbol_universe_service import list_active_kr_symbol_names
 from app.services.market_events.normalizers import dart_base_report_name
+from app.services.news_entity_matcher import match_kr_universe_symbols
 
 _BARS = text("""
     SELECT b.symbol, b.venue, b.session_segment AS session, b.time_utc AS start,
@@ -89,26 +91,31 @@ _NEWS = text("""
     JOIN public.news_article_related_symbols r ON r.article_id = a.id
     WHERE r.market = 'kr' AND r.symbol IN :symbols
       AND r.relation_type = 'direct' AND r.relation_evidence IS NOT NULL
-      AND (a.published_at AT TIME ZONE 'Asia/Seoul')::date BETWEEN :floor AND :day
+      AND (
+          (a.published_at AT TIME ZONE 'Asia/Seoul')::date BETWEEN :floor AND :day
+          OR (a.revised_at AT TIME ZONE 'Asia/Seoul')::date BETWEEN :floor AND :day
+      )
       AND (a.first_received_at IS NULL OR a.first_received_at <= :detected)
     ORDER BY a.id, r.symbol, r.id
 """).bindparams(bindparam("symbols", expanding=True))
 
 
-def news_verification(row, detected: datetime) -> tuple[bool, datetime | None]:
+def news_relation(row) -> bool:
     evidence = row["relation_evidence"]
-    term = evidence.get("matched_term")
-    if (
-        evidence.get("judgment_state") == "pending"
-        or evidence.get("kind") != "title_or_summary_name_match"
-        or not isinstance(term, str)
-        or not term.strip()
-        or not any(
-            term.casefold() in (row[field] or "").casefold()
-            for field in ("title", "summary")
-        )
-    ):
+    return (
+        evidence.get("judgment_state") != "pending"
+        and evidence.get("kind") == "title_or_summary_name_match"
+    )
+
+
+def news_verification(
+    row,
+    detected: datetime,
+    matched_symbols: set[str],
+) -> tuple[bool, datetime | None]:
+    if not news_relation(row) or row["symbol"] not in matched_symbols:
         return False, None
+    evidence = row["relation_evidence"]
     revised = row["revised_at"]
     if revised is not None and revised > detected:
         return False, None
@@ -335,15 +342,42 @@ async def read_evidence(
     if not symbols:
         return result
     news = (await db.execute(_NEWS, params | {"symbols": sorted(symbols)})).mappings()
+    universe = await list_active_kr_symbol_names(db)
+    result.extend(news_events(news, scope, params["detected"], universe))
+    return result
+
+
+def news_events(rows, scope: str, detected: datetime, universe) -> list[Event]:
+    result = []
     selected = {}
-    for row in news:
-        accepted, verified = news_verification(row, params["detected"])
-        if not accepted:
+    matches_by_article = {}
+    for row in rows:
+        if not news_relation(row):
             continue
-        key = row["id"], row["symbol"]
+        article = row["id"]
+        if article not in matches_by_article:
+            matches_by_article[article] = {
+                match.symbol
+                for match in match_kr_universe_symbols(
+                    f"{row['title'] or ''}\n{row['summary'] or ''}", universe
+                )
+            }
+        matches = matches_by_article[article]
+        accepted, verified = news_verification(row, detected, matches)
+        revised = row["revised_at"]
+        retract = (
+            row["symbol"] not in matches and revised is not None and revised <= detected
+        )
+        if not accepted and not retract:
+            continue
+        key = article, row["symbol"]
         if key not in selected or (selected[key][1] is None and verified is not None):
-            selected[key] = row, verified
-    for row, verified in selected.values():
+            selected[key] = row, verified, retract
+    for row, verified, retract in selected.values():
+        published = row["published_at"]
+        if published is None and not retract:
+            continue
+        event_day = (published or row["revised_at"]).astimezone(KST).date()
         result.append(
             Event(
                 identity("news-v1", scope, "kr", row["symbol"], row["url"]),
@@ -352,10 +386,10 @@ async def read_evidence(
                 None,
                 "news",
                 row["published_at"],
-                row["published_at"].astimezone(KST).date(),
+                event_day,
                 row["published_precision"] or "unknown",
                 row["first_received_at"],
-                params["detected"],
+                detected,
                 row["relation_type"],
                 {
                     "source_ids": [row["id"]],
@@ -365,6 +399,7 @@ async def read_evidence(
                     "content_revised_at": row["revised_at"],
                     "relation_evidence": row["relation_evidence"],
                 },
+                "news_relation_retracted" if retract else None,
             )
         )
     return result

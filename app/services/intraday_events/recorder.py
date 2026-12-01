@@ -2,7 +2,7 @@
 
 from collections import Counter, defaultdict
 from dataclasses import asdict, replace
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
 from sqlalchemy import text
@@ -31,6 +31,7 @@ from app.services.intraday_events.store import (
     append_run,
     lock_scope,
     price_rows,
+    retract_evidence,
 )
 from app.services.kr_session_replay.book_tape import read_book_tape
 from app.services.market_events.session_calendar import previous_trading_session
@@ -177,6 +178,13 @@ def _line(event: Event, run: dict | None) -> str:
     return f"{event.symbol} | {stamp} | {receipt} | {event.detected_at.isoformat()} | {outcome} | read-only ({ref})"
 
 
+def membership_cutoff(end: datetime, detected: datetime, policy: Policy) -> datetime:
+    # The last included minute can close at the exclusive range boundary.
+    last_day = (end - timedelta(microseconds=1)).astimezone(KST).date()
+    midnight = datetime.combine(last_day + timedelta(days=1), time.min, KST)
+    return min(detected, midnight, end + timedelta(seconds=policy.receipt_seconds))
+
+
 async def record_day(
     db: AsyncSession,
     day: date,
@@ -192,7 +200,9 @@ async def record_day(
     previous, raw_closes = (
         await read_closes(db, prev_day, day, detected) if prev_day else ({}, {})
     )
-    universe, eligibility = await _universe(db, midnight, detected)
+    universe, eligibility = await _universe(
+        db, midnight, membership_cutoff(end, detected, policy)
+    )
     symbols = set(eligibility)
     bars = await read_bars(
         db, day=day, end=end, detected=detected, symbols=sorted(symbols)
@@ -227,9 +237,13 @@ async def record_day(
     ]
     for event in evidence:
         if (
-            (event.event_time is not None and start <= event.event_time < end)
-            or (event.event_time is None and event.event_date == day)
-        ) and (event.kind == "news" or event.payload["category"] is not None):
+            (
+                (event.event_time is not None and start <= event.event_time < end)
+                or (event.event_time is None and event.event_date == day)
+            )
+            and event.reason is None
+            and (event.kind == "news" or event.payload["category"] is not None)
+        ):
             in_range.append(event)
 
     stored = {}
@@ -266,6 +280,9 @@ async def record_day(
         lower = datetime.combine(prev_day, time(15, 30), KST)
         for event in prices:
             for item in by_symbol[event.symbol]:
+                if item.reason == "news_relation_retracted":
+                    await retract_evidence(db, event.event_id, item)
+                    continue
                 revision = attach_evidence(event, item, lower, policy)
                 if revision:
                     await append_revision(db, revision)

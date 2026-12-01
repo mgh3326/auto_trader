@@ -180,13 +180,14 @@ def price_events(
             reason = "unclosed_or_no_trade"
         elif not replay_prior_minute and (bar.backfilled or not fresh_receipt):
             reason = "backfill_or_receipt_unproven_or_late"
-        elif not replay_prior_minute and any(
+        elif not replay_prior_minute and all(
             value is None for value in changes.values()
         ):
             reason = "basis_unproven"
 
+        basis_valid = reason is None
         if (
-            reason is None
+            basis_valid
             and eligibility is not None
             and (
                 received is None
@@ -234,6 +235,16 @@ def price_events(
             bar.start.astimezone(UTC),
             "trade_close",
         )
+        signals = {
+            direction: max(
+                (value * direction for value in changes.values() if value is not None),
+                default=Decimal(0),
+            )
+            for direction in (1, -1)
+        }
+        for direction, strength in signals.items():
+            if basis_valid and strength < threshold:
+                active.pop((*series, direction), None)
         if reason:
             if evaluations is not None:
                 evaluations.append((bar.symbol, bar.start, reason))
@@ -255,16 +266,6 @@ def price_events(
                 )
             )
             continue
-        signals = {
-            direction: max(
-                (value * direction for value in changes.values() if value is not None),
-                default=Decimal(0),
-            )
-            for direction in (1, -1)
-        }
-        for direction, strength in signals.items():
-            if strength < threshold:
-                active.pop((*series, direction), None)
         crossings = {
             direction: strength
             for direction, strength in signals.items()
