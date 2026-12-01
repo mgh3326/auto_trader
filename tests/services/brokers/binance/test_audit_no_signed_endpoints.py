@@ -48,6 +48,11 @@ ALLOWED_LEGACY_FILES: frozenset[str] = frozenset(
         # has no HTTP/WS client or signed endpoint; the level-plan package's
         # one broker import is the public daily-kline reader in producer.py.
         "app/services/level_plans/scoring.py",
+        # hk 8002 — the plan v2 venue/market vocabulary names ``BINANCE`` and
+        # ``binance`` as closed labels (plan market, venue, demo account type).
+        # Neither file has an HTTP/WS client, a signed endpoint or a broker import.
+        "app/schemas/level_plans_v2.py",
+        "app/services/level_plans/v2.py",
         # hk 7545 — market label for assigning UTC daily candle settlement
         # to its session date. The scorer uses its existing input readers.
         "app/services/candidate_scoring/early_detection.py",

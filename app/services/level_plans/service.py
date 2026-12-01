@@ -9,7 +9,9 @@ from typing import Any
 from sqlalchemy import bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-__all__ = ["read_as_of", "read_current", "read_derived_for_run"]
+from app.services.level_plans import v2
+
+__all__ = ["read_as_of", "read_current", "read_current_v2", "read_derived_for_run"]
 
 _BATCH = text(
     """
@@ -182,4 +184,162 @@ async def read_as_of(
         "market": market,
         "rules_version": row.rules_version,
         "observed_at": row.observed_at,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Read API v2 (hk 8002). Additive: ``read_current`` and its payload are untouched.
+# ---------------------------------------------------------------------------
+
+_V2_PLAN_COLUMNS = """id, batch_id, symbol, plan_version, state, reason_code,
+           rationale_codes, quote_currency, quantity, notional,
+           sell_target_price, stop_price, invalidation_price, valid_until,
+           budget, budget_source, data_cutoff, last_bar_at, mock_only, atr,
+           support_price, resistance_price, reason_detail, input_sha256,
+           buy_limit_price, buy_max_price,
+           COALESCE(CAST(scoring_run_id AS text), inputs->>'scoring_run_id')
+               AS scoring_run_id,
+           session, venue, account_type, side, rule_version, horizon,
+           trigger_kind, trigger_params, price_method, price_lower, price_upper,
+           judgement, thesis_state, next_review_date"""
+
+_ROWS_V2 = text(
+    f"""
+    SELECT {_V2_PLAN_COLUMNS}
+      FROM public.level_plans
+     WHERE batch_id = :batch_id
+       AND (CAST(:state AS text) IS NULL OR state = CAST(:state AS text))
+       AND (CAST(:symbol AS text) IS NULL OR symbol = CAST(:symbol AS text))
+     ORDER BY symbol
+    """
+)
+
+
+async def read_current_v2(
+    db: AsyncSession,
+    market: str,
+    *,
+    state: str | None = None,
+    symbol: str | None = None,
+) -> dict[str, Any] | None:
+    """Newest batch for ``market`` in the v2 shape, or ``None``.
+
+    A row stored before v2 has no stored v2 columns; its fields are derived by
+    :func:`app.services.level_plans.v2.derive` from the values it does store, and
+    the row says so in ``v2_source``.
+    """
+    batch = (await db.execute(_BATCH, {"market": market})).first()
+    if batch is None:
+        return None
+    rows = (
+        await db.execute(
+            _ROWS_V2, {"batch_id": batch.id, "state": state, "symbol": symbol}
+        )
+    ).all()
+    params = batch.params or {}
+    return {
+        "schema_version": "level-plans/v2",
+        "market": batch.market,
+        "batch_id": batch.id,
+        "scoring_run_id": params.get("scoring_run_id"),
+        "generated_at": _at(batch.observed_at),
+        "cutoff_at": _at(batch.cutoff_at),
+        "session_date": batch.session_date.isoformat(),
+        "rules_version": batch.rules_version,
+        "params": params,
+        "watchlist_state": batch.watchlist_state,
+        "warnings": list(batch.warnings or ()),
+        "plan_count": batch.plan_count,
+        "plans": [_plan_v2(row, batch) for row in rows],
+    }
+
+
+def _plan_v2(row, batch) -> dict[str, Any]:
+    stored = row.side is not None
+    if stored:
+        fields = v2.PlanV2(
+            session=row.session,
+            venue=row.venue,
+            account_type=row.account_type,
+            side=row.side,
+            rule_version=row.rule_version,
+            horizon=row.horizon,
+            trigger_kind=row.trigger_kind,
+            trigger_params=row.trigger_params,
+            price_method=row.price_method,
+            price_lower=row.price_lower,
+            price_upper=row.price_upper,
+            judgement=row.judgement,
+            thesis_state=row.thesis_state,
+            next_review_date=(
+                None
+                if row.next_review_date is None
+                else row.next_review_date.isoformat()
+            ),
+        )
+    else:
+        fields = v2.derive(
+            market=batch.market,
+            state=row.state,
+            buy_limit_price=row.buy_limit_price,
+            buy_max_price=row.buy_max_price,
+            mock_only=row.mock_only,
+            cutoff_at=batch.cutoff_at,
+            rules_version=batch.rules_version,
+        )
+    long_horizon = None
+    if fields.horizon == "long":
+        long_horizon = {
+            "judgement": fields.judgement,
+            "thesis_state": fields.thesis_state,
+            "next_review_date": fields.next_review_date,
+        }
+    return {
+        "plan_id": row.id,
+        "batch_id": row.batch_id,
+        "plan_version": row.plan_version,
+        "scoring_run_id": row.scoring_run_id,
+        "symbol": row.symbol,
+        "state": row.state,
+        "reason_code": row.reason_code,
+        "rationale_codes": list(row.rationale_codes or ()),
+        "quote_currency": row.quote_currency,
+        "session": fields.session,
+        "venue": fields.venue,
+        "account_type": fields.account_type,
+        "side": fields.side,
+        "rule_version": fields.rule_version,
+        "horizon": fields.horizon,
+        "v2_source": "stored" if stored else "derived",
+        "trigger": (
+            None
+            if fields.trigger_kind is None
+            else {"kind": fields.trigger_kind, "params": fields.trigger_params}
+        ),
+        "order_price": (
+            None
+            if fields.price_method is None
+            else {
+                "method": fields.price_method,
+                "lower_bound": v2.plain(fields.price_lower),
+                "upper_bound": v2.plain(fields.price_upper),
+            }
+        ),
+        "quantity": v2.plain(row.quantity),
+        "notional": v2.plain(row.notional),
+        "expiry": _at(row.valid_until),
+        "invalidation_price": v2.plain(row.invalidation_price),
+        "stop_price": v2.plain(row.stop_price),
+        "sell_target_price": v2.plain(row.sell_target_price),
+        "long_horizon": long_horizon,
+        "mock_only": row.mock_only,
+        "budget": v2.plain(row.budget),
+        "budget_source": row.budget_source,
+        "data_cutoff": _at(row.data_cutoff),
+        "last_bar_at": _at(row.last_bar_at),
+        "atr": v2.plain(row.atr),
+        "support_price": v2.plain(row.support_price),
+        "resistance_price": v2.plain(row.resistance_price),
+        "reason_detail": row.reason_detail,
+        "input_sha256": row.input_sha256,
     }
