@@ -147,6 +147,7 @@ tests/scripts/test_dagu_kr_trading_flags_dag.py
 tests/scripts/test_dagu_kr_valuation_dag.py
 tests/scripts/test_dagu_level_plans_dag.py
 tests/scripts/test_dagu_naver_disclosures_dag.py
+tests/scripts/test_dagu_rsi_5m_dag.py
 tests/scripts/test_dagu_session_minutes_dags.py
 tests/scripts/test_dagu_upbit_squeeze_shadow.py
 tests/scripts/test_diagnose_investment_reports.py
@@ -498,6 +499,7 @@ tests/test_hk7826_toss_flow_tables_migration.py
 tests/test_hk7850_usdm_holdings_migration.py
 tests/test_hk7868_hold_drop_migration.py
 tests/test_hk7868_holdings_check_fix_db.py
+tests/test_hk7901_kr_rsi_5m_migration_db.py
 tests/test_import_contracts.py
 tests/test_integration.py
 tests/test_intraday_order_review_tasks.py

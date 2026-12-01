@@ -1,0 +1,23 @@
+# KR 5분봉 RSI 기록: 월–금 08:02–20:12 KST 5분 간격(분봉 수집기 +2분). 이 파일은 Dagu 복사본이며 저장소가 등록하지 않는다.
+# research.kr_candles_1m 에 저장된 KR 세션 분봉으로 research.kr_rsi_5m 에 삽입 전용으로 쓴다.
+# 등록은 hk 7901 마이그레이션(20261202_hk7901_kr_rsi_5m) 적용 뒤 설계 세션이 한다.
+description: "KR 5-minute RSI(14) observations into research.kr_rsi_5m"
+schedule:
+  - "CRON_TZ=Asia/Seoul 2-57/5 8-19 * * 1-5"
+  - "CRON_TZ=Asia/Seoul 2,7,12 20 * * 1-5"
+max_active_runs: 1
+hist_retention_days: 30
+worker_selector:
+  host: pi
+steps:
+  - name: record
+    script: |
+      rc=0
+      docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.record_rsi_5m --date "$(TZ=Asia/Seoul date +%F)" --commit || rc=$?
+      exit "$rc"
+    timeout_sec: 240
+handler_on:
+  success:
+    command: 'logger -t at-dagu-rsi-5m "dag=at-rsi-5m status=success"'
+  failure:
+    command: 'logger -t at-dagu-rsi-5m "dag=at-rsi-5m status=failure"'
