@@ -110,3 +110,36 @@ def parse_futures_contract_symbol(symbol: str) -> tuple[str, str]:
     if to_futures_contract_symbol(product_short, contract_month) != symbol:
         raise ValueError("파생 계약 심볼 형식이 올바르지 않습니다")
     return product_short, contract_month
+
+
+# --- Alpaca 암호화폐 USD 페어 (hk 7994) ---------------------------------------
+# 두 형식이 같은 자산을 가리킨다: 자산·시세 조회는 페어 형식(BTC/USD), 포지션
+# 응답과 포지션 조회 경로는 구분자 없는 형식(BTCUSD). 이 두 함수가 그 변환의 단일
+# 원천이다. 주식 심볼을 바꾸지 않도록 호출자가 암호화폐 계정 데이터에만 쓴다.
+# Binance 신호 형식(BTCUSDT)과 USDT 페어는 거부한다 — 조용히 USD 로 바꾸지 않는다.
+_ALPACA_CRYPTO_BASE = re.compile(r"[A-Z0-9]{2,10}")
+
+
+def to_alpaca_pair_symbol(symbol: str) -> str:
+    """Alpaca 암호화폐 USD 페어 형식(``BTC/USD``)으로 정규화.
+
+    ``BTC/USD`` 와 포지션 형식 ``BTCUSD`` 를 받는다. 그 밖(USDT 페어, 점·하이픈
+    구분자, 빈 기초자산)은 ``ValueError``.
+    """
+    normalized = symbol.strip().upper()
+    if "/" in normalized:
+        base, _, quote = normalized.partition("/")
+        if quote != "USD":
+            raise ValueError(f"not an Alpaca crypto USD pair: {symbol!r}")
+    elif normalized.endswith("USD"):
+        base = normalized[: -len("USD")]
+    else:
+        raise ValueError(f"not an Alpaca crypto USD pair: {symbol!r}")
+    if not _ALPACA_CRYPTO_BASE.fullmatch(base):
+        raise ValueError(f"not an Alpaca crypto USD pair: {symbol!r}")
+    return f"{base}/USD"
+
+
+def to_alpaca_position_symbol(symbol: str) -> str:
+    """Alpaca 포지션·주문 조회 형식(``BTCUSD``)으로 정규화. ``to_alpaca_pair_symbol`` 기준."""
+    return to_alpaca_pair_symbol(symbol).replace("/", "")

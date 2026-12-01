@@ -61,6 +61,8 @@ app/core/symbol.py              # 심볼 변환 유틸리티
 - `app/services/kis_holdings_service.py` - 보유주식 조회 시 정규화
 - `app/services/kis_trading_service.py` - 매도 주문 시 정규화
 
+**Alpaca 암호화폐 USD 페어 (hk 7994):** `to_alpaca_pair_symbol`은 `BTC/USD`(자산·시세 형식)를, `to_alpaca_position_symbol`은 `BTCUSD`(포지션·주문 조회 형식)를 만든다. 둘 다 입력이 `BTC/USD` 또는 `BTCUSD`인 USD 암호화폐 페어만 받고, USDT·점·하이픈 형식은 `ValueError`다. 암호화폐 계정 데이터에만 쓴다. 주식 심볼의 DB 점 표기 규칙과 별개이며 이 함수로 주식 심볼을 바꾸지 않는다.
+
 **DB 테이블 (해외주식 심볼 저장):**
 | 테이블 | 컬럼 | 설명 |
 |--------|------|------|
