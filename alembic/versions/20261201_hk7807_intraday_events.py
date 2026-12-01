@@ -7,7 +7,7 @@ from sqlalchemy.dialects import postgresql
 from alembic import op
 
 revision = "20261201_hk7807_intraday_events"
-down_revision = "20261201_hk7786_scoring_holdings"
+down_revision = "20261201_hk7788_ft_reader"
 branch_labels = None
 depends_on = None
 
