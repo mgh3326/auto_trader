@@ -394,6 +394,8 @@ def attach_evidence(
     received = evidence.first_received_at
     verified_at = evidence.payload.get("verified_at")
     clocks = [received, verified_at]
+    if evidence.payload.get("content_revised_at") is not None:
+        clocks.append(evidence.payload["content_revised_at"])
     if evidence.payload.get("disclosure_version_unproven"):
         clocks.append(None)
     if evidence.payload.get("annual_revenue_krw") is not None:

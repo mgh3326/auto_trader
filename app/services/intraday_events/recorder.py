@@ -20,7 +20,6 @@ from app.services.intraday_events.inputs import (
     read_bars,
     read_closes,
     read_evidence,
-    read_linked_news_corrections,
     with_book,
 )
 from app.services.intraday_events.model import KST, Event, fingerprint
@@ -72,11 +71,11 @@ _HOLDINGS = text("""
     WITH eligible AS (
         SELECT id, account, holdings, reasons, greatest(observed_at, created_at) AS known_at
         FROM review.account_value_snapshots
-        WHERE market = 'account' AND greatest(observed_at, created_at) <= :detected
+        WHERE market = 'kr' AND greatest(observed_at, created_at) <= :detected
     ), seed AS (
         SELECT DISTINCT ON (account) account, known_at, id
         FROM eligible
-        WHERE known_at < :day AND NOT (reasons ? 'holdings_completeness_unknown')
+        WHERE known_at < :day AND NOT (reasons ?| ARRAY['holdings_completeness_unknown', 'invalid_broker_holding'])
         ORDER BY account, known_at DESC, id DESC
     )
     SELECT e.* FROM eligible e
@@ -119,7 +118,11 @@ async def _universe(db: AsyncSession, day: datetime, detected: datetime):
             and scoring_inputs._positive_quantity(row.get("quantity"))
         }
         before = previous.get(name, set())
-        partial = "holdings_completeness_unknown" in account["reasons"]
+        partial = bool(
+            {"holdings_completeness_unknown", "invalid_broker_holding"}.intersection(
+                account["reasons"]
+            )
+        )
         for symbol in held if partial else held | before:
             row = {
                 "symbol": symbol,
@@ -267,7 +270,11 @@ async def record_day(
     )
     tapes = read_book_tape(tape_root, day, sorted(symbols)) if tape_root else {}
     in_range = select_price_events(events, revisions, start, end)
-    originals = {event.event_id: event for event in await price_rows(db, _SCOPE, day)}
+    originals = {
+        event.event_id: event
+        for event in await price_rows(db, _SCOPE, day)
+        if event.detected_at <= detected
+    }
     symbols.update(event.symbol for event in originals.values())
     through = max(
         [
@@ -278,7 +285,7 @@ async def record_day(
             ),
         ]
     )
-    evidence, covered = await read_evidence(
+    evidence, covered, news_corrections = await read_evidence(
         db,
         _SCOPE,
         symbols,
@@ -313,8 +320,9 @@ async def record_day(
             _SCOPE,
             event,
             allow_new=in_window and event.payload["category"] is not None,
+            reconcile_day=day,
         )
-        if saved is not None:
+        if saved is not None and in_window and saved.detected_at <= detected:
             stored[saved.event_id] = saved
 
     for event in in_range:
@@ -349,9 +357,9 @@ async def record_day(
         ):
             await append_revision(db, revision)
     blocked_evidence = set()
-    for row in await read_linked_news_corrections(
-        db, scope=_SCOPE, price_day=day, detected=detected
-    ):
+    for row in news_corrections:
+        if row["event_id"] not in price_ids:
+            continue
         blocked = await retract_evidence(
             db,
             row["event_id"],

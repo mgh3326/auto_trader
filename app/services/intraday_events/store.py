@@ -140,6 +140,7 @@ def _disclosure_version(event: Event) -> str:
                 "filing_kind",
                 "contract_amount_krw",
                 "annual_revenue_krw",
+                "annual_revenue_source_id",
                 "source_ids",
                 "material_revised_at",
             )
@@ -154,7 +155,12 @@ def _disclosure_version(event: Event) -> str:
 
 
 async def append_disclosure(
-    db: AsyncSession, scope: str, event: Event, *, allow_new: bool = True
+    db: AsyncSession,
+    scope: str,
+    event: Event,
+    *,
+    allow_new: bool = True,
+    reconcile_day: date | None = None,
 ) -> Event | None:
     original = (
         (
@@ -174,11 +180,17 @@ async def append_disclosure(
         .one_or_none()
     )
     if original is None:
-        return await append_event(db, scope, event) if allow_new else None
+        if not allow_new or (
+            reconcile_day is not None and event.event_date != reconcile_day
+        ):
+            return None
+        return await append_event(db, scope, event)
     values = dict(original)
     if values.pop("scope") != scope or values["kind"] != "disclosure":
         raise ValueError("Disclosure ID has conflicting immutable identity")
     saved = Event(**values)
+    if reconcile_day is not None and saved.event_date != reconcile_day:
+        return None
     version = _disclosure_version(event)
     if version != _disclosure_version(saved):
         await append_revision(
@@ -270,8 +282,15 @@ async def retract_evidence(
         return False
     if row["operation"] == "evidence_retracted":
         invalidated_at = row["payload"].get("content_revised_at")
-        return invalidated_at is None or revised_at <= datetime.fromisoformat(
+        if invalidated_at is None or revised_at <= datetime.fromisoformat(
             invalidated_at
+        ):
+            return True
+        pinned = row["payload"].get("pinned_match", {})
+        dictionary = pinned.get("name_dictionary", ())
+        return pinned.get("matcher_version") != "kr-full-name-v1" or not any(
+            match.symbol == symbol
+            for match in match_kr_universe_symbols(matched_text, dictionary)
         )
     if not news_match_invalidated(row["payload"]["evidence"], symbol, matched_text):
         return False
@@ -284,6 +303,7 @@ async def retract_evidence(
             fingerprint((row["sequence"], revised_at, matched_text)),
             {
                 "retracted_sequence": row["sequence"],
+                "pinned_match": row["payload"]["evidence"],
                 "reason": "news_relation_retracted",
                 "content_revised_at": revised_at,
             },

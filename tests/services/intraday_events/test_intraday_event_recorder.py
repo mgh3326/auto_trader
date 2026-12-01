@@ -1024,9 +1024,8 @@ async def _recording_fixture(monkeypatch):
         "append_run": append_run,
         "append_revision": append_revision,
         "lock_scope": AsyncMock(),
-        "read_evidence": AsyncMock(return_value=([], False)),
+        "read_evidence": AsyncMock(return_value=([], False, [])),
         "price_rows": AsyncMock(side_effect=lambda *_: list(store.events.values())),
-        "read_linked_news_corrections": AsyncMock(return_value=[]),
     }
     for name, boundary in replacements.items():
         monkeypatch.setattr(recorder, name, boundary)
@@ -1125,7 +1124,7 @@ def test_disclosure_coverage_reads_filings_and_each_partition_in_one_snapshot(
             {"id": None, "covered": False}
         ]
         news = Mock()
-        news.mappings.return_value = []
+        news.mappings.return_value.all.return_value = []
         db = Mock(execute=AsyncMock(side_effect=[snapshot, news]))
         monkeypatch.setattr(
             inputs, "list_active_kr_symbol_names", AsyncMock(return_value=[])
@@ -1139,7 +1138,7 @@ def test_disclosure_coverage_reads_filings_and_each_partition_in_one_snapshot(
             day=DAY,
             price_day=DAY,
             detected=through + timedelta(minutes=5),
-        ) == ([], False)
+        ) == ([], False, [])
         statement, params = db.execute.await_args_list[0].args
         sql = str(statement)
         assert "market_event_ingestion_partitions" in sql
@@ -1149,6 +1148,10 @@ def test_disclosure_coverage_reads_filings_and_each_partition_in_one_snapshot(
         assert params["through"] == through
         assert params["coverage_day"] == DAY
         assert params["partition_count"] == 2
+        news_sql = str(db.execute.await_args_list[1].args[0])
+        assert "public.news_article_related_symbols" in news_sql
+        assert "review.intraday_event_revisions" in news_sql
+        assert "UNION ALL" in news_sql
 
     asyncio.run(exercise())
 
@@ -1235,7 +1238,7 @@ def test_partial_holdings_do_not_remove_omitted_positions():
                 "id": 2,
                 "account": "kis:test",
                 "known_at": at(9, 0),
-                "reasons": ["holdings_completeness_unknown"],
+                "reasons": ["invalid_broker_holding"],
                 "holdings": [{"symbol": "000660", "currency": "KRW", "quantity": 1}],
             },
             {
@@ -1254,9 +1257,8 @@ def test_partial_holdings_do_not_remove_omitted_positions():
         _, membership = await _universe(db, at(0, 0), at(11, 0))
         assert membership["005930"] == [(at(8, 0), at(10, 0))]
         assert membership["000660"] == [(at(9, 0), at(10, 0))]
-        assert "NOT (reasons ? 'holdings_completeness_unknown')" in str(
-            db.execute.await_args_list[0].args[0]
-        )
+        assert "market = 'kr'" in str(db.execute.await_args_list[0].args[0])
+        assert "invalid_broker_holding" in str(db.execute.await_args_list[0].args[0])
 
     asyncio.run(exercise())
 
@@ -1293,13 +1295,105 @@ def test_existing_disclosure_reconciles_outside_range_even_when_unclassified(
             payload={"category": None},
         )
         monkeypatch.setattr(
-            recorder, "read_evidence", AsyncMock(return_value=([changed], False))
+            recorder, "read_evidence", AsyncMock(return_value=([changed], False, []))
         )
         writer = AsyncMock(return_value=previous)
         monkeypatch.setattr(recorder, "append_disclosure", writer)
-        await record(at(9, 0), at(10, 0), at(10, 30))
+        assert await record(at(9, 0), at(10, 0), at(10, 30)) == []
         writer.assert_awaited_once()
         assert writer.await_args.args[2] == changed
-        assert writer.await_args.kwargs == {"allow_new": False}
+        assert writer.await_args.kwargs == {"allow_new": False, "reconcile_day": DAY}
+
+    asyncio.run(exercise())
+
+
+def test_pinned_dictionary_retains_overlapping_multiword_competitors():
+    from app.services.intraday_events.inputs import news_events
+    from app.services.intraday_events.store import news_match_invalidated
+
+    row = {
+        "id": 1,
+        "symbol": "005930",
+        "url": "fixture:news",
+        "title": "ABC DEF",
+        "summary": None,
+        "relation_type": "direct",
+        "first_received_at": at(9, 2),
+        "published_at": at(9, 1),
+        "published_precision": "minute",
+        "revised_at": None,
+        "relation_evidence": {
+            "kind": "title_or_summary_name_match",
+            "matched_term": "ABC DEF",
+        },
+    }
+    (event,) = news_events(
+        [row],
+        "fixture",
+        at(9, 30),
+        [
+            ("005930", "ABC DEF"),
+            ("000660", "DEF GHI JKL"),
+        ],
+    )
+    assert not news_match_invalidated(
+        event.payload, event.symbol, "ABC DEF reported earnings"
+    )
+    assert news_match_invalidated(event.payload, event.symbol, "ABC DEF GHI JKL")
+
+
+def test_news_revision_proves_late_availability_without_relation_clock():
+    from dataclasses import replace
+
+    (price,) = price_events([bar("005930", at(9, 0), 103)], {}, at(9, 15), POLICY)[0]
+    news = replace(
+        price,
+        kind="news",
+        event_time=at(9, 1),
+        first_received_at=at(9, 2),
+        payload={"verified_at": None, "content_revised_at": at(9, 30)},
+    )
+    assert (
+        attach_evidence(price, news, at(9, 0), POLICY).payload["availability"]
+        == "after_detection"
+    )
+    unrevised = replace(news, payload={"verified_at": None})
+    assert (
+        attach_evidence(price, unrevised, at(9, 0), POLICY).payload["availability"]
+        == "unknown"
+    )
+
+
+def test_older_invocation_does_not_restore_future_sealed_crossing(monkeypatch):
+    import asyncio
+
+    async def exercise():
+        store, record = await _recording_fixture(monkeypatch)
+        store.bars = [bar("005930", at(9, 0), 100), bar("005930", at(9, 1), 103)]
+        # A concurrent invocation has sealed the earlier bar as a pre-range input.
+        await record(at(9, 2), at(9, 3), at(9, 5))
+        assert not store.events
+        assert await record(at(9, 0), at(9, 3), at(9, 3)) == []
+        assert not store.events
+        assert store.runs[-1][3]["evaluation_outcomes"]["005930"] == {"pending": 2}
+
+    asyncio.run(exercise())
+
+
+def test_comparison_only_suffix_does_not_hide_newly_visible_crossing(monkeypatch):
+    import asyncio
+
+    async def exercise():
+        store, record = await _recording_fixture(monkeypatch)
+        store.bars = [
+            bar("005930", at(9, 0), 100),
+            bar("005930", at(9, 2), 105, backfill=True),
+        ]
+        await record(at(9, 0), at(9, 3), at(9, 7))
+        assert not store.events
+        store.bars.append(bar("005930", at(9, 1), 103))
+        await record(at(9, 0), at(9, 3), at(9, 8))
+        (event,) = store.events.values()
+        assert event.event_time == at(9, 1)
 
     asyncio.run(exercise())

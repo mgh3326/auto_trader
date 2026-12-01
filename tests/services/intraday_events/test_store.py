@@ -360,10 +360,66 @@ async def test_retraction_blocks_only_invalidated_or_older_article_versions():
     result.mappings.return_value.one_or_none.return_value = {
         "sequence": 2,
         "operation": "evidence_retracted",
-        "payload": {"content_revised_at": str(NOW)},
+        "payload": {
+            "content_revised_at": str(NOW),
+            "pinned_match": {
+                "matcher_version": "kr-full-name-v1",
+                "name_dictionary": [["005930", "Samsung"]],
+            },
+        },
     }
     db = Mock(execute=AsyncMock(return_value=result))
     args = (db, fixture_event().event_id, "article-1", "005930", "Samsung")
     assert await retract_evidence(*args, NOW)
     assert await retract_evidence(*args, NOW - timedelta(minutes=1))
     assert not await retract_evidence(*args, NOW + timedelta(minutes=1))
+
+    assert await retract_evidence(
+        db, args[1], args[2], args[3], "No matching company", NOW + timedelta(minutes=1)
+    )
+
+
+@pytest.mark.asyncio
+async def test_disclosure_revenue_version_and_day_bound(monkeypatch):
+    from dataclasses import asdict
+    from unittest.mock import AsyncMock, Mock
+
+    from app.services.intraday_events import store
+
+    original = replace(
+        fixture_event(),
+        kind="disclosure",
+        payload={
+            "annual_revenue_krw": "10000",
+            "annual_revenue_source_id": 7,
+        },
+    )
+    result = Mock()
+    result.mappings.return_value.one_or_none.return_value = asdict(original) | {
+        "scope": _SCOPE
+    }
+    db = Mock(execute=AsyncMock(return_value=result))
+    revision = AsyncMock()
+    monkeypatch.setattr(store, "append_revision", revision)
+    assert await store.append_disclosure(db, _SCOPE, original) == original
+    revision.assert_not_awaited()
+    changed = replace(
+        original, payload=original.payload | {"annual_revenue_source_id": 8}
+    )
+    assert (
+        await store.append_disclosure(
+            db, _SCOPE, changed, reconcile_day=original.event_date + timedelta(days=1)
+        )
+        is None
+    )
+    revision.assert_not_awaited()
+    assert (
+        await store.append_disclosure(
+            db, _SCOPE, changed, reconcile_day=original.event_date
+        )
+        == original
+    )
+    revision.assert_awaited_once()
+    assert (
+        revision.await_args.args[1].payload["evidence"]["annual_revenue_source_id"] == 8
+    )

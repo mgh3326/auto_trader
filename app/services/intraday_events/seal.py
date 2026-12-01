@@ -7,7 +7,13 @@ from decimal import Decimal
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.services.intraday_events.detect import MINUTE, Bar, PriceContext, price_context
+from app.services.intraday_events.detect import (
+    MINUTE,
+    SESSIONS,
+    Bar,
+    PriceContext,
+    price_context,
+)
 
 _SEALS = text("""
     SELECT coverage->'price_seal' FROM review.intraday_event_runs
@@ -62,6 +68,29 @@ async def read_seals(db: AsyncSession, scope: str, midnight: datetime):
     return seals
 
 
+def _can_change_fold(bar: Bar, receipt_seconds: int) -> bool:
+    context = bar.context
+    return (
+        bar.session in SESSIONS.get(bar.normalized_venue, {})
+        and not bar.backfilled
+        and bar.received_at is not None
+        and bar.start + MINUTE
+        <= bar.received_at
+        <= bar.start + MINUTE + timedelta(seconds=receipt_seconds)
+        and bar.volume > 0
+        and bar.close > 0
+        and context is not None
+        and (
+            (context.session_open is not None and context.session_open > 0)
+            or (
+                bar.normalized_venue == "KRX"
+                and context.verified_close is not None
+                and context.verified_close > 0
+            )
+        )
+    )
+
+
 def apply_seals(
     seals,
     bars,
@@ -84,10 +113,21 @@ def apply_seals(
     frozen_keys = {(bar.stream[:-1], bar.start) for bar in frozen}
     last_frozen = {}
     for bar in frozen:
+        if not _can_change_fold(bar, policy.receipt_seconds):
+            continue
         series = bar.stream[:-1]
         last_frozen[series] = max(last_frozen.get(series, bar.start), bar.start)
     opens = {bar.stream: bar for bar in bars if bar.is_opener}
     current = {(bar.stream, bar.start, bar.source_id): bar for bar in bars}
+    pending = [
+        bar
+        for bar in frozen
+        if bar.start < end
+        and bar.context is not None
+        and bar.context.evaluated_at is not None
+        and bar.context.evaluated_at > cutoff
+    ]
+    pending_keys = {(bar.stream[:-1], bar.start) for bar in pending}
     ready = [
         replace(
             bar,
@@ -96,10 +136,9 @@ def apply_seals(
             ).correction,
         )
         for bar in frozen
-        if bar.start < end
+        if bar.start < end and (bar.stream[:-1], bar.start) not in pending_keys
     ]
     accepted = []
-    pending = []
     gaps = []
     for bar in bars:
         series = bar.stream[:-1]

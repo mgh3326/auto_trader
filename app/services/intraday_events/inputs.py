@@ -87,10 +87,11 @@ _DISCLOSURE_SNAPSHOT = text(f"""
 """)
 
 
-_NEWS = text("""
+_NEWS = """
     SELECT a.id, a.url, a.title, a.summary, a.published_at, a.revised_at,
            a.published_precision, a.first_received_at, r.symbol, r.source,
-           r.relation_type, r.relation_evidence, r.created_at
+           r.relation_type, r.relation_evidence, r.created_at,
+           CAST(NULL AS uuid) AS event_id, CAST(NULL AS text) AS evidence_ref
     FROM public.news_articles a
     JOIN public.news_article_related_symbols r ON r.article_id = a.id
     WHERE r.market = 'kr'
@@ -98,12 +99,15 @@ _NEWS = text("""
       AND r.symbol IN :symbols
       AND (a.published_at AT TIME ZONE 'Asia/Seoul')::date BETWEEN :floor AND :day
       AND (a.first_received_at IS NULL OR a.first_received_at <= :detected)
-    ORDER BY a.id, r.symbol, r.id
-""").bindparams(bindparam("symbols", expanding=True))
+""".strip()
 
 
-_LINKED_NEWS_CORRECTIONS = text("""
-    SELECT DISTINCT e.event_id, e.symbol, v.evidence_ref, a.title, a.summary, a.revised_at
+_NEWS_SNAPSHOT = text(f"""
+    {_NEWS}
+    UNION ALL
+    SELECT DISTINCT a.id, a.url, a.title, a.summary, a.published_at, a.revised_at,
+           a.published_precision, a.first_received_at, e.symbol, NULL, NULL, NULL, NULL,
+           e.event_id, v.evidence_ref
     FROM review.intraday_events e
     JOIN review.intraday_event_revisions v ON v.event_id = e.event_id
     JOIN public.news_articles a
@@ -111,11 +115,8 @@ _LINKED_NEWS_CORRECTIONS = text("""
     WHERE e.scope = :scope AND e.event_date = :price_day AND e.kind = 'price'
       AND v.operation = 'evidence_linked' AND v.payload->>'kind' = 'news'
       AND a.revised_at <= :detected
-""")
-
-
-async def read_linked_news_corrections(db: AsyncSession, **params):
-    return (await db.execute(_LINKED_NEWS_CORRECTIONS, params)).mappings().all()
+    ORDER BY id, symbol, source, created_at
+""").bindparams(bindparam("symbols", expanding=True))
 
 
 def news_relation(row) -> bool:
@@ -410,7 +411,7 @@ def disclosure_events(rows, scope: str, detected: datetime) -> list[Event]:
 
 async def read_evidence(
     db: AsyncSession, scope: str, symbols: set[str], *, through: datetime, **params
-) -> tuple[list[Event], bool]:
+) -> tuple[list[Event], bool, list]:
     coverage_day = (through.astimezone(KST) - timedelta(microseconds=1)).date()
     snapshot = (
         (
@@ -431,11 +432,28 @@ async def read_evidence(
         (row for row in snapshot if row["id"] is not None), scope, params["detected"]
     )
     news = (
-        await db.execute(_NEWS, params | {"symbols": sorted(symbols), "scope": scope})
-    ).mappings()
+        (
+            await db.execute(
+                _NEWS_SNAPSHOT, params | {"symbols": sorted(symbols), "scope": scope}
+            )
+        )
+        .mappings()
+        .all()
+    )
     universe = await list_active_kr_symbol_names(db)
-    result.extend(news_events(news, scope, params["detected"], universe))
-    return result, snapshot[0]["covered"]
+    result.extend(
+        news_events(
+            (row for row in news if row["event_id"] is None),
+            scope,
+            params["detected"],
+            universe,
+        )
+    )
+    return (
+        result,
+        snapshot[0]["covered"],
+        [row for row in news if row["event_id"] is not None],
+    )
 
 
 def news_events(rows, scope: str, detected: datetime, universe) -> list[Event]:
@@ -471,14 +489,6 @@ def news_events(rows, scope: str, detected: datetime, universe) -> list[Event]:
             continue
         event_day = (published or row["revised_at"]).astimezone(KST).date()
         matched_text = f"{row['title'] or ''}\n{row['summary'] or ''}"
-        terms = {
-            name.casefold() for symbol, name in universe if symbol == row["symbol"]
-        }
-        dictionary = [
-            [symbol, name]
-            for symbol, name in universe
-            if any(term in name.casefold() or name.casefold() in term for term in terms)
-        ]
 
         result.append(
             Event(
@@ -501,7 +511,7 @@ def news_events(rows, scope: str, detected: datetime, universe) -> list[Event]:
                     "content_revised_at": row["revised_at"],
                     "relation_evidence": row["relation_evidence"],
                     "matcher_version": "kr-full-name-v1",
-                    "name_dictionary": sorted(dictionary),
+                    "name_dictionary": [list(pair) for pair in universe],
                     "matched_text_digest": fingerprint(matched_text),
                     **({"matched_text": matched_text} if retract else {}),
                 },
