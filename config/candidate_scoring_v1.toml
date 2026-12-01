@@ -61,6 +61,11 @@ sector_strength = { weight = "1", buy = 1, sell = -1, validation_state = "provis
 # Toss AI signal -> analyst action -> earnings result. +1 up, -1 down, 0 an
 # explicit neutral; missing is not_collected, never 0. KR and US only.
 event_direction = { weight = "1", buy = 1, sell = -1, validation_state = "provisional" }
+# intraday_move (hk 7912): (last closed 1-minute trade / previous settled
+# close) - 1, so a rebuild on new minute bars moves the score within the
+# session. A rising move favors buy and disfavors sell. KR, US and Upbit only:
+# Binance records no minute bars here.
+intraday_move = { weight = "1", buy = 1, sell = -1, validation_state = "provisional" }
 # Declared slot: no reader until its table lands (hk 7826/7827). It reports
 # source_state "not_collected", never a zero value.
 intraday_investor_flow = { weight = "1", buy = 1, sell = -1, validation_state = "provisional" }
