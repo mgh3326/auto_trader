@@ -67,23 +67,32 @@ _MOMENTUM = text("""
 """)
 _HOLDINGS = text("""
     WITH eligible AS (
-        SELECT id, account, holdings, reasons, observed_at, 0 AS priority
+        SELECT id, account, market, holdings,
+               CASE WHEN holdings = '[]'::jsonb
+                    THEN reasons || '["holdings_completeness_unknown"]'::jsonb
+                    ELSE reasons END AS reasons,
+               observed_at, 0 AS priority
         FROM review.account_value_snapshots
-        WHERE market = :market AND observed_at < :cutoff AND created_at < :cutoff
+        WHERE market IN ('kr', 'us', 'crypto') AND observed_at < :cutoff
+          AND CASE WHEN current_setting('track_commit_timestamp') = 'on'
+                   THEN pg_xact_commit_timestamp(xmin) < :cutoff ELSE false END
         UNION ALL
-        SELECT id, account, holdings, reasons, observed_at, 1 AS priority
-        FROM review.candidate_scoring_holdings
-        WHERE market = :market AND observed_at < :cutoff AND created_at < :cutoff
+        SELECT s.id, s.account, s.market, s.holdings, s.reasons,
+               s.observed_at, 1 AS priority
+        FROM review.candidate_scoring_holdings AS s
+        JOIN review.candidate_scoring_holdings_publications AS p
+          ON p.snapshot_id = s.id
+        WHERE s.observed_at < :cutoff AND p.published_at < :cutoff
     ), series AS (
         SELECT *, max(observed_at) FILTER (
             WHERE NOT jsonb_exists_any(reasons, CAST(:bad_reasons AS text[]))
-        ) OVER (PARTITION BY account) AS last_good_snapshot_at
+        ) OVER (PARTITION BY account, market) AS last_good_snapshot_at
         FROM eligible
     )
-    SELECT DISTINCT ON (account) account, holdings, reasons, observed_at,
-                                 last_good_snapshot_at
+    SELECT DISTINCT ON (account, market) account, market, holdings, reasons,
+                                         observed_at, last_good_snapshot_at
     FROM series
-    ORDER BY account, observed_at DESC, priority DESC, id DESC
+    ORDER BY account, market, observed_at DESC, priority DESC, id DESC
 """)
 _CRYPTO_SYMBOLS = text("""
     SELECT venue_symbol FROM (
@@ -137,6 +146,8 @@ def _active_holdings(
     accounts = {}
     excluded = {}
     observed = []
+    missing = []
+    snapshot_market = "crypto" if market == "upbit" else market
     for prefix in _HOLDINGS_PREFIXES[market]:
         series = sorted(
             (row for row in rows if row["account"].startswith(prefix)),
@@ -150,9 +161,17 @@ def _active_holdings(
             and not row["account"].endswith(":identity_unknown")
             and "account_identity_unknown" not in row["reasons"]
         ]
-        active = identified[0] if identified else None
+        active_account = identified[0]["account"] if identified else None
+        active = next(
+            (
+                row
+                for row in identified
+                if row["account"] == active_account and row["market"] == snapshot_market
+            ),
+            None,
+        )
         for row in series:
-            if row is not active:
+            if row["account"] != active_account:
                 excluded[_account_ref(row["account"])] = (
                     "retired" if row in identified else "unidentified"
                 )
@@ -160,7 +179,9 @@ def _active_holdings(
             (
                 row
                 for row in series
-                if _READ_FAILED in row["reasons"] and row not in identified
+                if _READ_FAILED in row["reasons"]
+                and row not in identified
+                and row["market"] == snapshot_market
             ),
             None,
         )
@@ -168,6 +189,9 @@ def _active_holdings(
             active is None or failure["observed_at"] >= active["observed_at"]
         )
         if active is None and not unknown_failed:
+            missing.append(
+                _account_ref(active_account) if active_account else prefix[:-1]
+            )
             continue
         row = failure if unknown_failed else active
         ref = (
@@ -203,16 +227,17 @@ def _active_holdings(
             "last_good_snapshot_at": last_good.isoformat() if last_good else None,
         }
     coverage: dict[str, Any] = {"holdings": "snapshot_unavailable"}
-    if accounts or excluded:
+    if accounts or excluded or missing:
         coverage.update(
             holdings_accounts=accounts,
             excluded_holdings_accounts=excluded,
-            holdings_scope_missing=len(accounts) < len(_HOLDINGS_PREFIXES[market]),
+            missing_holdings_accounts=missing,
         )
     if observed:
         coverage["holdings"] = (
             "snapshot_partial"
-            if any(
+            if missing
+            or any(
                 item["state"] in {"partial", "read_failed"}
                 for item in accounts.values()
             )
@@ -395,7 +420,6 @@ async def symbols_at(
                 _HOLDINGS,
                 {
                     "cutoff": cutoff,
-                    "market": "crypto" if market == "upbit" else market,
                     "bad_reasons": _BAD_HOLDINGS_REASONS,
                 },
             )

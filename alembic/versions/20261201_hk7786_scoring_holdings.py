@@ -30,6 +30,13 @@ def upgrade():
         CREATE INDEX ix_candidate_scoring_holdings_market_observed
         ON review.candidate_scoring_holdings (market, observed_at DESC)
     """)
+    op.execute("""
+        CREATE TABLE review.candidate_scoring_holdings_publications (
+            snapshot_id bigint PRIMARY KEY
+                REFERENCES review.candidate_scoring_holdings(id),
+            published_at timestamptz NOT NULL DEFAULT clock_timestamp()
+        )
+    """)
     # expand-contract: contract-step 7786
     op.execute("""
         CREATE TRIGGER trg_candidate_scoring_holdings_append_only
@@ -38,9 +45,16 @@ def upgrade():
     """)
     # expand-contract: contract-step 7786
     op.execute("""
+        CREATE TRIGGER trg_scoring_holdings_publications_append_only
+        BEFORE UPDATE OR DELETE OR TRUNCATE ON review.candidate_scoring_holdings_publications
+        FOR EACH STATEMENT EXECUTE FUNCTION review.reject_candidate_scoring_mutation()
+    """)
+    # expand-contract: contract-step 7786
+    op.execute("""
         DO $$ BEGIN
             IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'at_app') THEN
-                GRANT SELECT, INSERT ON review.candidate_scoring_holdings TO at_app;
+                GRANT SELECT, INSERT ON review.candidate_scoring_holdings,
+                    review.candidate_scoring_holdings_publications TO at_app;
             END IF;
         END $$
     """)
@@ -55,4 +69,5 @@ def downgrade():
             END IF;
         END $$
     """)
+    op.execute("DROP TABLE review.candidate_scoring_holdings_publications")
     op.execute("DROP TABLE review.candidate_scoring_holdings")

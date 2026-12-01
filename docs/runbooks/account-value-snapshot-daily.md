@@ -150,7 +150,8 @@ docker run --rm --network host --workdir /app --env-file /root/at-secrets/.env.a
 ```
 
 미국과 암호화폐 컷오프는 수동 스코어링을 위한 제안이다. 점수 작업 자체는 수동이며
-`--cutoff`에 해당 타임존 오프셋을 포함한 시각을 넘길 수 있다. 컷오프 전에 관측과
-기록이 모두 완료돼야 한다. 각 계좌의 읽기 실패는 기록 후 step 실패로 반환하므로
+`--cutoff`에 해당 타임존 오프셋을 포함한 시각을 넘길 수 있다. 컷오프 전에 관측 커밋과
+그 이후의 publication 시각이 모두 확인돼야 한다. 후보 점수용 KIS 조회는 보유만
+읽으며 현금과 종가는 미측정이다. 각 계좌의 읽기 실패는 기록 후 step 실패로 반환하므로
 재실행으로 같은 날의 성공 관측을 추가할 수 있다. Binance USD-M에는 현재
 확인된 포지션 스냅샷 원천이 없어 청산 보드는 `position_snapshot_unavailable`이다.

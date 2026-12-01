@@ -169,6 +169,8 @@ def _holdings_hold(
         return "holdings_coverage_unknown"
     if coverage.get("holdings", "snapshot_unavailable") == "snapshot_unavailable":
         return "holdings_snapshot_unavailable"
+    if coverage.get("missing_holdings_accounts"):
+        return "holdings_snapshot_unavailable"
     if stale is None:
         return "holdings_snapshot_age_unknown"
     if stale:
@@ -366,6 +368,9 @@ def build_payload(
                 state["reason"] = "confirmed_empty"
         state["holdings_accounts"] = account_states
         state["excluded_holdings_accounts"] = excluded_accounts
+        state["missing_holdings_accounts"] = coverage.get(
+            "missing_holdings_accounts", []
+        )
     if applies["cash_raising"]:
         states["cash_raising"]["ranked_buy_candidates"] = ranked_buys
     price_basis_at = max(

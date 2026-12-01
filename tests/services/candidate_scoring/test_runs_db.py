@@ -338,33 +338,49 @@ async def test_holdings_history_uses_observation_and_storage_cutoffs(db_session)
         connection = await db_session.connection()
         await connection.run_sync(_migrate)
         await connection.run_sync(_migrate, path=migration)
+        # Include a legacy empty observation with no durable publication
+        # evidence and a dedicated observation whose watermark is at cutoff.
         await db_session.execute(
             text("""
                 INSERT INTO review.account_value_snapshots
                     (account, market, day, observed_at, created_at,
                      holdings, cash, reasons, fx)
-                VALUES (:account, 'kr', '2026-12-01', :good, :good,
+                VALUES (:account, 'kr', '2026-12-01', :failure, :failure,
                         '[]', '{}', '[]', '{}')
             """),
-            {"account": account, "good": good},
+            {"account": account, "failure": failure},
         )
-        await db_session.execute(
-            text("""
-                INSERT INTO review.candidate_scoring_holdings
-                    (broker, market, account, observed_at, created_at, holdings, cash, reasons)
-                VALUES
-                    ('kis', 'kr', :account, :failure, :failure,
-                     '[]', '{}', '["holdings_read_failed"]'),
-                    ('kis', 'kr', :account, :failure, :cutoff, '[]', '{}', '[]'),
-                    ('kis', 'kr', :account, :cutoff, :cutoff, '[]', '{}', '[]')
-            """),
-            {"account": account, "failure": failure, "cutoff": cutoff},
-        )
+        for observed, watermark, reasons in (
+            (good, good, "[]"),
+            (failure, failure, '["holdings_read_failed"]'),
+            (failure, cutoff, "[]"),
+            (cutoff, cutoff - timedelta(seconds=1), "[]"),
+            (failure, None, "[]"),
+        ):
+            snapshot_id = (
+                await db_session.execute(
+                    text("""
+                        INSERT INTO review.candidate_scoring_holdings
+                        (broker, market, account, observed_at, created_at, holdings, cash, reasons)
+                        VALUES ('kis', 'kr', :account, :observed, :observed,
+                                '[]', '{}', CAST(:reasons AS jsonb))
+                        RETURNING id
+                    """),
+                    {"account": account, "observed": observed, "reasons": reasons},
+                )
+            ).scalar_one()
+            if watermark is not None:
+                await db_session.execute(
+                    text("""
+                        INSERT INTO review.candidate_scoring_holdings_publications
+                        (snapshot_id, published_at) VALUES (:id, :watermark)
+                    """),
+                    {"id": snapshot_id, "watermark": watermark},
+                )
         rows = (
             await db_session.execute(
                 _HOLDINGS,
                 {
-                    "market": "kr",
                     "cutoff": cutoff,
                     "bad_reasons": _BAD_HOLDINGS_REASONS,
                 },

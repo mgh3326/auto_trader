@@ -177,6 +177,19 @@ class TestFetchMyStocksCompletion:
         parent._ensure_token = AsyncMock()
         parent._kis_url = lambda path: f"https://mock.example{path}"
         parent._request_with_rate_limit = AsyncMock(side_effect=list(pages))
+        parent._request_with_rate_limit_with_headers = AsyncMock(
+            side_effect=[
+                (
+                    page,
+                    {
+                        "tr_cont": page.get(
+                            "test_cont", "F" if page.get("CTX_AREA_NK100") else "D"
+                        )
+                    },
+                )
+                for page in pages
+            ]
+        )
         return parent
 
     @pytest.mark.asyncio
@@ -239,3 +252,25 @@ class TestFetchMyStocksCompletion:
         parent = self._parent([{"rt_cd": "0", **response}])
         result = await AccountClient(parent).fetch_my_stocks_with_completion()
         assert result == {"rows": [], "complete": complete}
+
+    @pytest.mark.asyncio
+    async def test_continuation_follows_empty_page_and_rejects_repeated_cursor(self):
+        first = {"rt_cd": "0", "output1": [], "test_cont": "F", "CTX_AREA_NK100": "NK1"}
+        terminal = {
+            "rt_cd": "0",
+            "output1": [],
+            "test_cont": "D",
+            "CTX_AREA_NK100": "NK1",
+        }
+        repeated = {**terminal, "test_cont": "M"}
+        for pages, complete in (([first, terminal], True), ([first, repeated], False)):
+            parent = self._parent(pages)
+            result = await AccountClient(parent).fetch_my_stocks_with_completion()
+            assert parent._request_with_rate_limit_with_headers.await_count == 2
+            assert result == {"rows": [], "complete": complete}
+
+    @pytest.mark.asyncio
+    async def test_empty_page_with_continuation_without_cursor_is_incomplete(self):
+        parent = self._parent([{"rt_cd": "0", "output1": [], "test_cont": "M"}])
+        result = await AccountClient(parent).fetch_my_stocks_with_completion()
+        assert result == {"rows": [], "complete": False}

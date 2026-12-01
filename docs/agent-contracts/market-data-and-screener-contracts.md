@@ -2152,8 +2152,12 @@ Binance 실보유를 제공하지 않으며 해당 범위는 `snapshot_unavailab
 
 hk 7786부터 `scripts.account_value_snapshot --scoring-market`가 시장별 보유 관측을
 `review.candidate_scoring_holdings`에 추가한다. 기존 일별 가치 스냅샷과 합쳐
-관측 시각과 저장 시각이 컷오프보다 엄격히 앞선 행만 읽는다. 브로커별 최신
-식별 계좌가 활성 범위이며, 이전·미식별 시리즈는 후보와 freshness에서 제외한다.
+관측 시각과 저장 증명 시각이 컷오프보다 엄격히 앞선 행만 읽는다. 새 관측은
+커밋 후 별도 publication 시각을 남긴다. 일별 가치 관측은 PostgreSQL에 커밋 시각이
+남아 있어야 사용하며, 일별 빈 보유는 완전한 읽기로 인정하지 않는다. 브로커별
+최신 식별 계좌는 시장을 가로질러 고르고, 대상 시장 관측이 없는 활성 계좌 또는
+브로커는 `missing_holdings_accounts`에 기록한다. 이전·미식별 시리즈는 후보와
+freshness에서 제외한다.
 `sell`·`cash_raising`의 `board_states`는 계좌별 `holdings_accounts`에
 `ok | partial | stale | confirmed_empty | read_failed`와
 `last_good_snapshot_at`을 기록하고, `excluded_holdings_accounts`에 제외 사유를

@@ -105,8 +105,8 @@ class BrokerReader:
         self.market = market
         self.account = self.unknown_account
 
-    async def read(self):
-        now = datetime.now(UTC)
+    async def read(self, *, scoring: bool = False, observed_at: datetime | None = None):
+        now = observed_at or datetime.now(UTC)
         reasons = []
         identity = None
         self.account = self.unknown_account
@@ -179,7 +179,9 @@ class BrokerReader:
                     reasons.append("holdings_completeness_unknown")
                 # This account's cash is not evidence of market allocation.
                 reasons.append("cash_allocation_unknown")
-                if self.market == "kr":
+                if scoring:
+                    reasons.append("cash_unknown")
+                elif self.market == "kr":
                     margin = await view.inquire_integrated_margin()
                     raw = (
                         margin.get("raw")
@@ -241,7 +243,7 @@ class BrokerReader:
         symbols = [symbol for symbol, _ in holdings]
         if len(symbols) != len(set(symbols)):
             reasons.append("duplicate_holding_symbol")
-        marks = await self._marks(symbols, now)
+        marks = {} if scoring else await self._marks(symbols, now)
         positions = tuple(
             Holding(symbol, qty, currency, *marks.get(symbol, (None, None, None)))
             for symbol, qty in holdings

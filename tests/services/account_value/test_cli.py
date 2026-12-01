@@ -162,19 +162,25 @@ async def test_scoring_capture_records_observation_and_propagates_failure(
 
     class Broker:
         account = "kis:kis_live:" + "a" * 64
+        starts = []
 
-        async def read(self):
+        async def read(self, **kwargs):
+            self.starts.append(kwargs.get("observed_at"))
+            assert kwargs.get("scoring") is True
             if failed:
                 raise RuntimeError("private broker details")
-            from datetime import UTC, date, datetime
+            from datetime import date
 
             from app.services.account_value.snapshot import Observation
 
             return [
-                Observation(self.account, "kr", date.today(), datetime.now(UTC), (), {})
+                Observation(self.account, "kr", date.today(), self.starts[-1], (), {})
             ]
 
+    from types import SimpleNamespace
+
     session = AsyncMock()
+    session.execute.return_value = SimpleNamespace(scalar_one=lambda: 42)
     monkeypatch.setattr(holdings_capture, "BrokerReader", lambda *_: Broker())
     monkeypatch.setattr(
         account_value_snapshot, "session_factory", lambda: SessionContext(session)
@@ -189,8 +195,17 @@ async def test_scoring_capture_records_observation_and_propagates_failure(
     else:
         await account_value_snapshot.run(args)
         assert '"position_count": 0' in capsys.readouterr().out
-    session.execute.assert_awaited_once()
-    assert session.execute.await_args.args[1]["reasons"] == (
+    (observation, publication) = session.execute.await_args_list
+    assert observation.args[1]["observed_at"] == Broker.starts[0]
+    assert observation.args[1]["reasons"] == (
         ["holdings_read_failed"] if failed else []
     )
-    session.commit.assert_awaited_once()
+    assert publication.args[1] == {"snapshot_id": 42}
+    assert [
+        call[0] for call in session.mock_calls if call[0] in {"execute", "commit"}
+    ] == [
+        "execute",
+        "commit",
+        "execute",
+        "commit",
+    ]

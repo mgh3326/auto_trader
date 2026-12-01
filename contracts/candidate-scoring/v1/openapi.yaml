@@ -890,6 +890,11 @@ components:
           - type: string
           - type: 'null'
           title: Reason
+        missing_holdings_accounts:
+          type: [array, 'null']
+          description: Broker names or active opaque account references with no admissible market observation.
+          items:
+            type: string
         holdings_accounts:
           type: [object, 'null']
           description: Holdings evidence by opaque account reference on sell and cash_raising boards.

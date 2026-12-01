@@ -137,6 +137,7 @@ class HoldingsAccountState(Projection):
 class BoardState(Projection):
     state: Literal["ranked", "held", "empty", "unavailable", "not_applicable"]
     reason: str | None
+    missing_holdings_accounts: list[str] | None = None
     holdings_accounts: dict[str, HoldingsAccountState] | None = None
     excluded_holdings_accounts: dict[str, Literal["retired", "unidentified"]] | None = (
         None

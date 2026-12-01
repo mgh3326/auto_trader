@@ -431,6 +431,7 @@ class AccountClient:
             is_overseas=is_overseas,
             exchange_code=exchange_code,
             currency_code=currency_code,
+            require_complete=True,
         )
         return {"rows": stocks, "complete": complete}
 
@@ -440,6 +441,7 @@ class AccountClient:
         is_overseas: bool = False,
         exchange_code: str = "NASD",
         currency_code: str = "USD",
+        require_complete: bool = False,
     ) -> tuple[list[dict], bool]:
         await self._parent._ensure_token()
 
@@ -466,6 +468,7 @@ class AccountClient:
         )
 
         valid_position_pages = True
+        seen_cursors = set()
         while page <= max_pages:
             if is_overseas:
                 params = {
@@ -502,7 +505,12 @@ class AccountClient:
                 f"{ctx_key_nk}: '{ctx_area_nk[:20] if ctx_area_nk else 'empty'}...')"
             )
 
-            js = await self._parent._request_with_rate_limit(
+            request = (
+                self._parent._request_with_rate_limit_with_headers
+                if require_complete
+                else self._parent._request_with_rate_limit
+            )
+            response = await request(
                 "GET",
                 self._parent._kis_url(url),
                 headers=hdr,
@@ -515,6 +523,8 @@ class AccountClient:
                 ),
                 tr_id=tr_id,
             )
+
+            js, response_headers = response if require_complete else (response, {})
 
             if js.get("rt_cd") != "0":
                 if js.get("msg_cd") in [
@@ -536,6 +546,33 @@ class AccountClient:
             # output1: 종목별 보유 내역
             stocks = js.get("output1", [])
             valid_position_pages &= isinstance(js.get("output1"), list)
+
+            if require_complete:
+                if not valid_position_pages or any(
+                    not isinstance(row, dict) for row in stocks
+                ):
+                    valid_position_pages = False
+                    break
+                all_stocks.extend(stocks)
+                continuation = (response_headers.get("tr_cont") or "").strip().upper()
+                if continuation in {"D", "E"}:
+                    break
+                cursor = (js.get(ctx_key_fk, ""), js.get(ctx_key_nk, ""))
+                if (
+                    continuation not in {"F", "M"}
+                    or not all(isinstance(value, str) for value in cursor)
+                    or not cursor[1].strip()
+                    or cursor in seen_cursors
+                ):
+                    valid_position_pages = False
+                    break
+                seen_cursors.add(cursor)
+                ctx_area_fk, ctx_area_nk = cursor
+                tr_cont = "N"
+                page += 1
+                if page <= max_pages:
+                    await asyncio.sleep(0.1)
+                continue
 
             if not stocks:
                 logging.info(f"페이지 {page}에서 더 이상 종목이 없음")

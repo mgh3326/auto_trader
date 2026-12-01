@@ -95,6 +95,7 @@ board_states:
   sell:
     state: ranked
     reason: null
+    missing_holdings_accounts: []
     holdings_accounts:
       'kis:0123456789abcdef':
         state: ok
@@ -107,6 +108,7 @@ board_states:
     state: empty
     reason: no_cash_raising_candidates
     ranked_buy_candidates: 2
+    missing_holdings_accounts: []
     holdings_accounts:
       'kis:0123456789abcdef':
         state: ok

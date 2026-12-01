@@ -64,6 +64,7 @@ async def test_kr_parking_holdings_only_join_the_cash_raising_board():
                     [
                         {
                             "account": "kis:kis_live:" + "a" * 64,
+                            "market": "kr",
                             "observed_at": KNOWN,
                             "reasons": [],
                             "holdings": [
@@ -78,7 +79,14 @@ async def test_kr_parking_holdings_only_join_the_cash_raising_board():
                                     "quantity": "1",
                                 },
                             ],
-                        }
+                        },
+                        {
+                            "account": "toss:toss_live:" + "b" * 64,
+                            "market": "kr",
+                            "observed_at": KNOWN,
+                            "reasons": [],
+                            "holdings": [],
+                        },
                     ]
                 ),
                 SimpleNamespace(scalars=lambda: ["459580", "000660"]),
@@ -384,6 +392,7 @@ async def test_holdings_state_excludes_retired_and_unidentified_series(
                     [
                         {
                             "account": account,
+                            "market": "kr",
                             "observed_at": observed - timedelta(days=delta),
                             "last_good_snapshot_at": last_good
                             if account == active
@@ -454,6 +463,7 @@ def test_empty_account_does_not_prove_missing_broker_has_no_positions():
         [
             {
                 "account": "kis:kis_live:" + "a" * 64,
+                "market": "kr",
                 "observed_at": KNOWN,
                 "reasons": [],
                 "holdings": [],
@@ -472,3 +482,56 @@ def test_empty_account_does_not_prove_missing_broker_has_no_positions():
         assert (
             list(state["holdings_accounts"].values())[0]["state"] == "confirmed_empty"
         )
+
+
+@pytest.mark.parametrize("rotated", [False, True])
+def test_missing_market_observation_holds_boards_with_known_rows(rotated):
+    boards = {board: set() for board in inputs.BOARDS}
+    old_kis = "kis:kis_live:" + "a" * 64
+    new_kis = "kis:kis_live:" + "b" * 64
+    holding = {"symbol": "AAPL", "currency": "USD", "quantity": "2"}
+    rows = [
+        {
+            "account": old_kis,
+            "market": "us",
+            "observed_at": KNOWN,
+            "holdings": [holding],
+            "reasons": [],
+        },
+    ]
+    if rotated:
+        rows.extend(
+            [
+                {
+                    "account": new_kis,
+                    "market": "kr",
+                    "observed_at": KNOWN + timedelta(minutes=1),
+                    "holdings": [],
+                    "reasons": [],
+                },
+                {
+                    "account": "toss:toss_live:" + "c" * 64,
+                    "market": "us",
+                    "observed_at": KNOWN,
+                    "holdings": [{**holding, "symbol": "MSFT"}],
+                    "reasons": [],
+                },
+            ]
+        )
+    coverage = inputs._active_holdings(rows, "us", boards)
+    assert boards["sell"] == ({"MSFT"} if rotated else {"AAPL"})
+    candidates = {"sell": [Candidate(symbol, priced(1)) for symbol in boards["sell"]]}
+    payload = build_payload(candidates, CUTOFF, "us", load_policy(), coverage)
+    state = payload["board_states"]["sell"]
+    assert (state["state"], state["reason"]) == (
+        "held",
+        "holdings_snapshot_unavailable",
+    )
+    assert state["missing_holdings_accounts"] == (
+        [inputs._account_ref(new_kis)] if rotated else ["toss"]
+    )
+    assert all(row["rank"] is None for row in payload["sell"])
+    if rotated:
+        assert state["excluded_holdings_accounts"] == {
+            inputs._account_ref(old_kis): "retired"
+        }
