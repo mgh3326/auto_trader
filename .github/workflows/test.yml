@@ -475,11 +475,16 @@ jobs:
     - name: Record authoritative test collection
       run: |
         set -euo pipefail
-        # Keep pytest collection errors visible in Actions logs; pipefail still
-        # makes a collection error fail this required check.
-        uv run pytest tests/ --collect-only -q --no-cov -m "not live" \
-          | grep '^tests/.*::' | LC_ALL=C sort \
-          > authoritative-collected-nodes.txt
+        collection_output="$RUNNER_TEMP/authoritative-collection.txt"
+        if uv run pytest tests/ --collect-only -q --no-cov -m "not live" \
+          > "$collection_output" 2>&1; then
+          grep '^tests/.*::' "$collection_output" | LC_ALL=C sort \
+            > authoritative-collected-nodes.txt
+        else
+          result=$?
+          sed '/^tests\/.*::/d' "$collection_output" >&2
+          exit "$result"
+        fi
         test -s authoritative-collected-nodes.txt
 
     - name: Validate file-shard manifests (exact-cover)
@@ -595,11 +600,16 @@ jobs:
       if: ${{ needs.change-classifier.outputs.check_manifests == 'true' }}
       run: |
         set -euo pipefail
-        # Keep pytest collection errors visible in Actions logs; pipefail still
-        # makes a collection error fail this required check.
-        uv run pytest tests/ --collect-only -q --no-cov -m "not live" \
-          | grep '^tests/.*::' | LC_ALL=C sort \
-          > authoritative-collected-nodes.txt
+        collection_output="$RUNNER_TEMP/authoritative-collection.txt"
+        if uv run pytest tests/ --collect-only -q --no-cov -m "not live" \
+          > "$collection_output" 2>&1; then
+          grep '^tests/.*::' "$collection_output" | LC_ALL=C sort \
+            > authoritative-collected-nodes.txt
+        else
+          result=$?
+          sed '/^tests\/.*::/d' "$collection_output" >&2
+          exit "$result"
+        fi
         test -s authoritative-collected-nodes.txt
 
     - name: Validate file-shard manifests (exact-cover)
