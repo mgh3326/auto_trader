@@ -412,7 +412,7 @@ def attach_evidence(
         event.event_id,
         "evidence_linked",
         str(evidence.event_id),
-        fingerprint(evidence.payload),
+        evidence.payload.get("article_match_version") or fingerprint(evidence.payload),
         {
             "kind": evidence.kind,
             "relation": evidence.relation,

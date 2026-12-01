@@ -91,6 +91,8 @@ def match_symbols(
 def match_kr_universe_symbols(
     text: str,
     universe: Iterable[tuple[str, str]],
+    *,
+    spans: dict[str, tuple[int, int]] | None = None,
 ) -> list[SymbolMatch]:
     """Longest-match-wins full-name matcher over a DB-backed KR symbol universe.
 
@@ -138,6 +140,8 @@ def match_kr_universe_symbols(
             if any(start < c_end and end > c_start for c_start, c_end in claimed):
                 continue
             claimed.append((start, end))
+            if spans is not None:
+                spans[symbol] = (start, end)
             matches[symbol] = SymbolMatch(
                 symbol=symbol,
                 market="kr",

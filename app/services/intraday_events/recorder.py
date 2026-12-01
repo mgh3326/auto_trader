@@ -69,9 +69,14 @@ _WATCH = text("""
 
 _HOLDINGS = text("""
     WITH eligible AS (
-        SELECT id, account, holdings, reasons, greatest(observed_at, created_at) AS known_at
-        FROM review.account_value_snapshots
-        WHERE market = 'kr' AND greatest(observed_at, created_at) <= :detected
+        SELECT kr.id, kr.account, kr.holdings, kr.reasons,
+               greatest(kr.observed_at, kr.created_at, batch.observed_at) AS known_at
+        FROM review.account_value_snapshots kr
+        JOIN review.account_value_snapshots batch ON batch.account = kr.account
+          AND batch.day = kr.day AND batch.market = 'account'
+          AND batch.created_at = kr.created_at
+        WHERE kr.market = 'kr'
+          AND greatest(kr.observed_at, kr.created_at, batch.observed_at) <= :detected
     ), seed AS (
         SELECT DISTINCT ON (account) account, known_at, id
         FROM eligible
@@ -264,6 +269,7 @@ async def record_day(
         previous,
         detected,
         policy,
+        scope=_SCOPE,
         eligibility=eligibility,
         comparison_closes=raw_closes,
         evaluations=evaluations,

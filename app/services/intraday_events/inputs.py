@@ -1,5 +1,6 @@
 """Stored-only inputs for the manual KR recorder."""
 
+from collections.abc import Collection
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -106,7 +107,9 @@ _NEWS_SNAPSHOT = text(f"""
     {_NEWS}
     UNION ALL
     SELECT DISTINCT a.id, a.url, a.title, a.summary, a.published_at, a.revised_at,
-           a.published_precision, a.first_received_at, e.symbol, NULL, NULL, NULL, NULL,
+           a.published_precision, a.first_received_at, e.symbol,
+           CAST(NULL AS text) AS source, CAST(NULL AS text) AS relation_type,
+           CAST(NULL AS jsonb) AS relation_evidence, CAST(NULL AS timestamp) AS created_at,
            e.event_id, v.evidence_ref
     FROM review.intraday_events e
     JOIN review.intraday_event_revisions v ON v.event_id = e.event_id
@@ -130,7 +133,7 @@ def news_relation(row) -> bool:
 def news_verification(
     row,
     detected: datetime,
-    matched_symbols: set[str],
+    matched_symbols: Collection[str],
 ) -> tuple[bool, datetime | None]:
     if not news_relation(row) or row["symbol"] not in matched_symbols:
         return False, None
@@ -460,20 +463,24 @@ def news_events(rows, scope: str, detected: datetime, universe) -> list[Event]:
     result = []
     selected = {}
     matches_by_article = {}
-    universe = tuple(universe)
+    spans_by_article: dict[object, dict[str, tuple[int, int]]] = {}
+    universe = tuple(sorted(universe))
     for row in rows:
         if not news_relation(row):
             continue
         article = row["id"]
         if article not in matches_by_article:
+            spans_by_article[article] = {}
             matches_by_article[article] = {
-                match.symbol
+                match.symbol: match
                 for match in match_kr_universe_symbols(
-                    f"{row['title'] or ''}\n{row['summary'] or ''}", universe
+                    f"{row['title'] or ''}\n{row['summary'] or ''}",
+                    universe,
+                    spans=spans_by_article[article],
                 )
             }
         matches = matches_by_article[article]
-        accepted, verified = news_verification(row, detected, matches)
+        accepted, verified = news_verification(row, detected, matches.keys())
         revised = row["revised_at"]
         retract = (
             row["symbol"] not in matches and revised is not None and revised <= detected
@@ -489,6 +496,23 @@ def news_events(rows, scope: str, detected: datetime, universe) -> list[Event]:
             continue
         event_day = (published or row["revised_at"]).astimezone(KST).date()
         matched_text = f"{row['title'] or ''}\n{row['summary'] or ''}"
+        text_digest = fingerprint(matched_text)
+        match = matches_by_article[row["id"]].get(row["symbol"])
+        version = fingerprint(
+            (
+                row["id"],
+                row["revised_at"],
+                text_digest,
+                published,
+                row["published_precision"],
+                row["first_received_at"],
+                row["relation_type"],
+                row["relation_evidence"],
+                row["symbol"],
+                match.matched_term if match else None,
+                spans_by_article[row["id"]].get(row["symbol"]),
+            )
+        )
 
         result.append(
             Event(
@@ -512,7 +536,8 @@ def news_events(rows, scope: str, detected: datetime, universe) -> list[Event]:
                     "relation_evidence": row["relation_evidence"],
                     "matcher_version": "kr-full-name-v1",
                     "name_dictionary": [list(pair) for pair in universe],
-                    "matched_text_digest": fingerprint(matched_text),
+                    "matched_text_digest": text_digest,
+                    "article_match_version": version,
                     **({"matched_text": matched_text} if retract else {}),
                 },
                 "news_relation_retracted" if retract else None,

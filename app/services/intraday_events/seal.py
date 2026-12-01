@@ -119,15 +119,21 @@ def apply_seals(
         last_frozen[series] = max(last_frozen.get(series, bar.start), bar.start)
     opens = {bar.stream: bar for bar in bars if bar.is_opener}
     current = {(bar.stream, bar.start, bar.source_id): bar for bar in bars}
+    pending_from = {}
+    for bar in frozen:
+        if (
+            bar.start < end
+            and bar.context is not None
+            and bar.context.evaluated_at is not None
+            and bar.context.evaluated_at > cutoff
+        ):
+            series = bar.stream[:-1]
+            pending_from[series] = min(pending_from.get(series, bar.start), bar.start)
     pending = [
         bar
         for bar in frozen
-        if bar.start < end
-        and bar.context is not None
-        and bar.context.evaluated_at is not None
-        and bar.context.evaluated_at > cutoff
+        if bar.start < end and bar.start >= pending_from.get(bar.stream[:-1], end)
     ]
-    pending_keys = {(bar.stream[:-1], bar.start) for bar in pending}
     ready = [
         replace(
             bar,
@@ -136,7 +142,7 @@ def apply_seals(
             ).correction,
         )
         for bar in frozen
-        if bar.start < end and (bar.stream[:-1], bar.start) not in pending_keys
+        if bar.start < end and bar.start < pending_from.get(bar.stream[:-1], end)
     ]
     accepted = []
     gaps = []
@@ -145,7 +151,7 @@ def apply_seals(
         if (series, bar.start) in frozen_keys:
             continue
         deadline = bar.start + MINUTE + timedelta(seconds=policy.receipt_seconds)
-        if deadline > cutoff:
+        if deadline > cutoff or bar.start >= pending_from.get(series, end):
             pending.append(bar)
             continue
         if (

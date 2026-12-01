@@ -1397,3 +1397,103 @@ def test_comparison_only_suffix_does_not_hide_newly_visible_crossing(monkeypatch
         assert event.event_time == at(9, 1)
 
     asyncio.run(exercise())
+
+
+def test_older_invocation_with_future_seal_does_not_publish_later_bar(monkeypatch):
+    import asyncio
+
+    async def exercise():
+        store, record = await _recording_fixture(monkeypatch)
+        store.bars = [bar("005930", at(9, 0), 103), bar("005930", at(9, 5), 105)]
+        await record(at(9, 0), at(9, 1), at(9, 11))
+        assert len(store.events) == 1
+        assert await record(at(9, 0), at(9, 6), at(9, 10)) == []
+        assert len(store.events) == 1
+        assert store.runs[-1][3]["evaluation_outcomes"]["005930"] == {"pending": 2}
+        await record(at(9, 0), at(9, 6), at(9, 12))
+        assert len(store.events) == 1
+        assert [r.operation for r in store.revisions.values()] == ["alert_threshold"]
+
+    asyncio.run(exercise())
+
+
+def _news_link_fixture(universe):
+    from app.services.intraday_events.inputs import news_events
+
+    article = {
+        "id": 22,
+        "symbol": "005930",
+        "url": "fixture:stable-news",
+        "title": "ABC DEF",
+        "summary": None,
+        "relation_type": "direct",
+        "first_received_at": at(9, 2),
+        "published_at": at(9, 1),
+        "published_precision": "minute",
+        "revised_at": None,
+        "relation_evidence": {
+            "kind": "title_or_summary_name_match",
+            "matched_term": "ABC DEF",
+        },
+    }
+    (news,) = news_events([article], "fixture", at(9, 30), universe)
+    (price,) = price_events([bar("005930", at(9, 0), 103)], {}, at(9, 15), POLICY)[0]
+    return attach_evidence(price, news, at(9, 0), POLICY)
+
+
+def test_unrelated_universe_change_does_not_append_news_revision():
+    base = [("005930", "ABC DEF"), ("000660", "XYZ")]
+    first = _news_link_fixture(base)
+    second = _news_link_fixture([*base, ("000270", "Other")])
+    assert (
+        first.payload["evidence"]["name_dictionary"]
+        != second.payload["evidence"]["name_dictionary"]
+    )
+    assert (first.event_id, first.operation, first.ref, first.evidence_version) == (
+        second.event_id,
+        second.operation,
+        second.ref,
+        second.evidence_version,
+    )
+
+
+def test_universe_row_order_does_not_change_link_version():
+    base = [("005930", "ABC DEF"), ("000660", "XYZ")]
+    first = _news_link_fixture(base)
+    second = _news_link_fixture(reversed(base))
+    assert first.evidence_version == second.evidence_version
+    assert first.payload == second.payload
+
+
+def test_kr_holding_known_at_not_before_read_completion():
+    import asyncio
+    from unittest.mock import AsyncMock, Mock
+
+    from app.services.intraday_events.recorder import _universe
+
+    async def exercise():
+        completed = at(9, 1, 10)
+        holdings = Mock()
+        holdings.mappings.return_value = [
+            {
+                "id": 1,
+                "account": "kis:test",
+                "known_at": completed,
+                "reasons": [],
+                "holdings": [{"symbol": "005930", "currency": "KRW", "quantity": 1}],
+            }
+        ]
+        watch = Mock()
+        watch.mappings.return_value.all.return_value = []
+        other = Mock()
+        other.mappings.return_value = []
+        db = Mock(execute=AsyncMock(side_effect=[holdings, watch, other, other]))
+        _, membership = await _universe(db, at(0, 0), at(9, 15))
+        query = str(db.execute.await_args_list[0].args[0])
+        assert "batch.created_at = kr.created_at" in query
+        assert "greatest(kr.observed_at, kr.created_at, batch.observed_at)" in query
+        starts, stops = membership["005930"][0]
+        assert starts == completed and stops is None
+        assert at(9, 1, 2) < starts
+
+    asyncio.run(exercise())
