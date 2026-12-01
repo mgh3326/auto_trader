@@ -569,6 +569,25 @@ async def test_scoring_run_candidates_follow_the_boards(
     assert "scoring_run_id" not in batch.inputs["051910"]
 
 
+async def test_declared_symbols_do_not_replace_the_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch(monkeypatch)
+    batch = await producer.build_market(
+        None,
+        "kr",
+        top_n=20,
+        now=NOW,
+        configured_symbols=("000660",),
+        scoring_run=_scoring_run(),
+    )
+
+    # ``000660`` is a ranked buy row here, so it is present — through the run,
+    # not because it was declared, and the batch says the declaration was unused.
+    assert "declared_symbols_ignored" in batch.warnings
+    assert batch.inputs["000660"]["scoring_board"] == "buy"
+
+
 async def test_kr_nxt_keeps_only_the_nxt_eligible_symbols(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

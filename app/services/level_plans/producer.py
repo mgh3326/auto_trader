@@ -186,6 +186,10 @@ async def build_market(
             eligible=eligible,
         )
         candidates = list(selection.symbols)
+        if configured and market != "binance":
+            # A scoring build takes its candidates from the run only; an
+            # explicit --symbols list is recorded but not used.
+            warnings.append("declared_symbols_ignored")
         if not candidates:
             warnings.append("scoring_run_no_candidates")
     # A candidate whose symbol cannot be stored is skipped and counted, so one
