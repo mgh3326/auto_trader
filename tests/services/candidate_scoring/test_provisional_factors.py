@@ -19,7 +19,7 @@ from app.services.candidate_scoring.ranking import (
     rank_candidates,
 )
 from app.services.candidate_scoring.runs import build_payload
-from app.services.invest_sector_strength import sector_strength_at
+from app.services.invest_sector_strength import _settled_through, sector_strength_at
 from app.services.market_events.session_calendar import trading_sessions_in_range
 
 KST = ZoneInfo("Asia/Seoul")
@@ -150,6 +150,7 @@ def test_declared_slots_are_never_read_and_never_zero():
         assert validation[name]["validation_state"] == "provisional"
         assert validation[name]["source_state"] == "not_collected"
         assert validation[name]["first_stored_session"] is None
+        assert validation[name]["source_reason"] is None
         factor = row["factors"][name]
         assert factor["observation"] is None
         assert factor["percentile"] is None
@@ -171,14 +172,22 @@ def test_provisional_factors_do_not_change_the_readiness_denominator():
     assert row["data_readiness"] == 5 / 10
 
 
-def test_factor_validation_records_source_and_first_stored_session():
+def test_factor_validation_carries_source_and_its_reason():
     sources = {
         "rsi_5m": {
             "source": provisional.RSI_5M_SOURCE,
             "source_state": "wired",
             "first_stored_session": date(2026, 11, 28),
             "first_stored_session_reason": None,
-        }
+            "source_reason": None,
+        },
+        "sector_strength": {
+            "source": provisional.SECTOR_SOURCE,
+            "source_state": "unavailable",
+            "first_stored_session": date(2026, 10, 1),
+            "first_stored_session_reason": None,
+            "source_reason": "not_enough_mapped_sectors",
+        },
     }
     payload = build_payload(
         {"buy": [Candidate("000660", priced(2))]},
@@ -188,19 +197,63 @@ def test_factor_validation_records_source_and_first_stored_session():
         None,
         sources,
     )
-    entry = payload["factor_validation"]["rsi_5m"]
 
-    assert entry == {
+    assert payload["factor_validation"]["rsi_5m"] == {
         "validation_state": "provisional",
         "source": "research.kr_rsi_5m",
         "source_state": "wired",
         "first_stored_session": "2026-11-28",
         "first_stored_session_reason": None,
+        "source_reason": None,
     }
-    assert payload["factor_validation"]["sector_strength"]["source_state"] == (
-        "not_applicable"
-    )
-    assert payload["factor_validation"]["momentum"]["source_state"] == "not_tracked"
+    assert payload["factor_validation"]["sector_strength"] == {
+        "validation_state": "provisional",
+        "source": "invest_sector_strength",
+        "source_state": "unavailable",
+        "first_stored_session": "2026-10-01",
+        "first_stored_session_reason": None,
+        "source_reason": "not_enough_mapped_sectors",
+    }
+    assert payload["factor_validation"]["momentum"] == {
+        "validation_state": "validated",
+        "source": None,
+        "source_state": "not_tracked",
+        "first_stored_session": None,
+        "first_stored_session_reason": "not_tracked",
+        "source_reason": None,
+    }
+
+
+def test_validation_states_follow_the_declared_market():
+    # A market where neither wired source applies: not_applicable, never
+    # not_tracked, even though the reader returned nothing at all.
+    upbit = build_payload(
+        {"buy": [Candidate("KRW-BTC", {})]},
+        CUTOFF,
+        "upbit",
+        load_policy(),
+        None,
+        {},
+    )["factor_validation"]
+    assert upbit["rsi_5m"]["source_state"] == "not_applicable"
+    assert upbit["rsi_5m"]["source_reason"] is None
+    assert upbit["sector_strength"]["source_state"] == "not_applicable"
+
+    # A KR run whose caller supplied no evidence still asks about a tracked
+    # source: unavailable with the reason, not "no source at all".
+    kr = build_payload(
+        {"buy": [Candidate("000660", priced(2))]},
+        CUTOFF,
+        "kr",
+        load_policy(),
+        None,
+        {},
+    )["factor_validation"]
+    assert kr["rsi_5m"]["source_state"] == "unavailable"
+    assert kr["rsi_5m"]["source_reason"] == "evidence_missing"
+    assert kr["rsi_5m"]["first_stored_session_reason"] == "no_stored_session"
+    assert kr["sector_strength"]["source_state"] == "unavailable"
+    assert kr["sector_strength"]["source_reason"] == "evidence_missing"
 
 
 def test_rsi_5m_is_not_applicable_outside_kr():
@@ -220,7 +273,7 @@ def rsi_row(symbol="000660", *, start=None, rsi=62.5, received=None, venue="KRX"
     return {
         "symbol": symbol,
         "venue": venue,
-        "bucket_start": start if start is not None else kst(DAY, 13, 55),
+        "bucket_start": start if start is not None else kst(DAY, 13, 50),
         "rsi": rsi,
         "first_received_at": received
         if received is not None
@@ -228,36 +281,85 @@ def rsi_row(symbol="000660", *, start=None, rsi=62.5, received=None, venue="KRX"
     }
 
 
-def test_rsi_5m_keeps_only_admissible_buckets():
+def test_rsi_5m_takes_the_latest_closed_bucket():
+    rows = [
+        rsi_row(start=kst(DAY, 13, 50), rsi=62.5),
+        rsi_row(start=kst(DAY, 13, 45), rsi=10),
+    ]
+    observations = provisional.rsi_5m_observations(rows, CUTOFF)
+
+    kept = observations["000660"]
+    assert kept.value == Decimal("62.5")
+    assert kept.source == "kr_rsi_5m:KRX"
+    assert kept.event_at == kst(DAY, 13, 50)
+    assert kept.first_observed_at == CUTOFF - timedelta(seconds=1)
+    assert kept.unavailable_reason(CUTOFF) is None
+
+
+def test_rsi_5m_rejects_a_bucket_that_has_not_closed_yet():
+    # The bucket closes exactly at the cutoff, so it is not strictly before it;
+    # the earlier closed bucket is used instead.
+    rows = [
+        rsi_row(start=kst(DAY, 13, 55), rsi=99),
+        rsi_row(start=kst(DAY, 13, 50), rsi=40),
+    ]
+    assert provisional.rsi_5m_observations(rows, CUTOFF)["000660"].value == Decimal(
+        "40"
+    )
+    # Alone, the open bucket yields nothing at all.
+    assert provisional.rsi_5m_observations(rows[:1], CUTOFF) == {}
+
+
+def test_rsi_5m_grace_confirmed_short_bucket_needs_a_closed_window():
+    # A short bucket can be confirmed before it closes; its receipt is early
+    # but the window is still open, so it must not be admitted.
+    early_receipt = kst(DAY, 13, 52)
+    rows = [
+        rsi_row(
+            start=kst(DAY, 13, 50),
+            rsi=70,
+            received=early_receipt,
+        )
+    ]
+    open_cutoff = kst(DAY, 13, 53)
+    assert provisional.rsi_5m_observations(rows, open_cutoff) == {}
+    closed_cutoff = kst(DAY, 13, 56)
+    assert provisional.rsi_5m_observations(rows, closed_cutoff)[
+        "000660"
+    ].value == Decimal("70")
+
+
+def test_rsi_5m_null_latest_bucket_does_not_fall_back():
+    rows = [
+        rsi_row(start=kst(DAY, 13, 50), rsi=None),
+        rsi_row(start=kst(DAY, 13, 45), rsi=10),
+    ]
+    assert provisional.rsi_5m_observations(rows, CUTOFF) == {}
+
+
+def test_rsi_5m_rejects_late_or_foreign_rows():
     previous = DAY - timedelta(days=1)
     rows = [
         rsi_row(received=CUTOFF),  # stored at the cutoff, not before it
-        rsi_row(rsi=None),  # no value
-        rsi_row(start=kst(previous, 14, 55)),  # another session day
-        rsi_row(received=kst(DAY, 13, 50)),  # received before its own bucket
+        rsi_row(start=kst(previous, 13, 50)),  # another session day
+        rsi_row(received=kst(DAY, 13, 40)),  # received before its own bucket
         rsi_row(rsi=150),  # outside 0..100
-        rsi_row(start=kst(DAY, 13, 55), rsi=62.5),  # the admissible bucket
-        rsi_row(start=kst(DAY, 13, 50), rsi=10),  # older bucket, same symbol
-        rsi_row(
-            start=kst(DAY, 13, 55), rsi=10, venue="NTX"
-        ),  # same bucket, other venue
         rsi_row("000270", start=kst(DAY, 13, 50), rsi=41, venue="NTX"),
     ]
     observations = provisional.rsi_5m_observations(rows, CUTOFF)
 
-    assert set(observations) == {"000660", "000270"}
-    kept = observations["000660"]
-    assert kept.value == Decimal("62.5")
-    assert kept.source == "kr_rsi_5m:KRX"
-    assert kept.event_at == kst(DAY, 13, 55)
-    assert kept.first_observed_at == CUTOFF - timedelta(seconds=1)
-    assert kept.unavailable_reason(CUTOFF) is None
+    assert set(observations) == {"000270"}
     assert observations["000270"].source == "kr_rsi_5m:NTX"
 
 
-def test_rsi_5m_bucket_at_or_after_the_cutoff_is_dropped():
-    rows = [rsi_row(start=CUTOFF, received=CUTOFF - timedelta(seconds=1))]
-    assert provisional.rsi_5m_observations(rows, CUTOFF) == {}
+def test_rsi_5m_prefers_krx_for_the_same_bucket():
+    rows = [
+        rsi_row(start=kst(DAY, 13, 50), rsi=62.5, venue="KRX"),
+        rsi_row(start=kst(DAY, 13, 50), rsi=10, venue="NTX"),
+    ]
+    assert provisional.rsi_5m_observations(rows, CUTOFF)["000660"].value == Decimal(
+        "62.5"
+    )
 
 
 class _Rows:
@@ -300,13 +402,13 @@ class FakeDb:
     def __init__(self, *results, error=None):
         self.results = list(results)
         self.error = error
-        self.calls = 0
+        self.calls = []
 
     def begin_nested(self):
         return _RaisingNested(self.error) if self.error else _Nested()
 
     async def execute(self, statement, params=None):
-        self.calls += 1
+        self.calls.append((str(statement), params))
         return self.results.pop(0)
 
 
@@ -347,11 +449,23 @@ async def test_other_database_errors_are_not_swallowed():
 
 
 @pytest.mark.asyncio
-async def test_no_candidates_reads_no_source():
-    db = FakeDb()
+async def test_empty_run_still_records_source_evidence():
+    db = FakeDb(
+        _Rows([]),  # no minute rows for an empty candidate set
+        _Scalar(None),
+        _Rows(sector_rows()),
+    )
+    values: dict[str, dict[str, Observation]] = {}
 
-    assert await provisional.add_provisional_factors(db, "kr", CUTOFF, {}) == {}
-    assert db.calls == 0
+    sources = await provisional.add_provisional_factors(db, "kr", CUTOFF, values)
+
+    assert set(sources) == {"rsi_5m", "sector_strength"}
+    assert sources["rsi_5m"]["source_state"] == "wired"
+    assert sources["rsi_5m"]["first_stored_session"] is None
+    assert sources["rsi_5m"]["first_stored_session_reason"] == "no_stored_session"
+    assert sources["sector_strength"]["source_state"] == "wired"
+    assert sources["sector_strength"]["covered_symbols"] == 0
+    assert sources["sector_strength"]["first_stored_session"] is not None
 
 
 @pytest.mark.asyncio
@@ -362,7 +476,7 @@ async def test_crypto_markets_read_no_provisional_source():
         await provisional.add_provisional_factors(db, "upbit", CUTOFF, {"KRW-BTC": {}})
         == {}
     )
-    assert db.calls == 0
+    assert db.calls == []
 
 
 # --- sector strength point in time ----------------------------------------
@@ -400,6 +514,14 @@ def sector_rows(*, sessions=280, ingested_at=None):
     return rows
 
 
+def test_settled_through_walks_back_to_a_closed_session():
+    # 14:00 KST: that day's 20:00 settlement is still ahead, so the last
+    # settled day is the previous one.
+    assert _settled_through("kr", CUTOFF) == DAY - timedelta(days=1)
+    # After 20:00 KST the same day is settled.
+    assert _settled_through("kr", kst(DAY, 20, 5)) == DAY
+
+
 @pytest.mark.asyncio
 async def test_sector_strength_snapshot_is_point_in_time():
     rows = sector_rows()
@@ -422,6 +544,49 @@ async def test_sector_strength_snapshot_is_point_in_time():
     for point in snapshot.points.values():
         assert 0 <= point.score <= 100
         assert point.observed_at < cutoff
+
+
+@pytest.mark.asyncio
+async def test_sector_strength_bounds_rows_by_settlement_in_sql():
+    db = FakeDb(_Rows(sector_rows()))
+    cutoff = settlement(kr_sessions()[-1]) + timedelta(minutes=10)
+
+    await sector_strength_at(db, "kr", known_at=cutoff)
+
+    statement, params = db.calls[0]
+    assert "settled_through" in statement
+    assert "(c.time AT TIME ZONE 'Asia/Seoul')::date <= :settled_through" in statement
+    assert params == {
+        "known_at": cutoff,
+        "settled_through": kr_sessions()[-1],
+    }
+
+
+@pytest.mark.asyncio
+async def test_sector_strength_bounds_us_rows_with_the_utc_session_date():
+    db = FakeDb(_Rows([]))
+    cutoff = datetime(2026, 12, 1, 10, tzinfo=UTC)
+
+    await sector_strength_at(db, "us", known_at=cutoff)
+
+    statement, _ = db.calls[0]
+    assert "(c.time AT TIME ZONE 'UTC')::date <= :settled_through" in statement
+
+
+@pytest.mark.asyncio
+async def test_sector_strength_does_not_query_without_a_settled_day(monkeypatch):
+    db = FakeDb()
+
+    monkeypatch.setattr(
+        "app.services.invest_sector_strength._settled_through",
+        lambda market, known_at: None,
+    )
+    snapshot = await sector_strength_at(db, "kr", known_at=CUTOFF)
+
+    assert db.calls == []
+    assert snapshot.state == "no_data"
+    assert snapshot.reason == "session_calendar_unavailable"
+    assert snapshot.points == {}
 
 
 @pytest.mark.asyncio

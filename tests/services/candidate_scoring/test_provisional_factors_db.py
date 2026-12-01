@@ -63,7 +63,15 @@ async def test_run_stores_provisional_validation_and_source(db_session):
             "source_state": "wired",
             "first_stored_session": observed.date(),
             "first_stored_session_reason": None,
-        }
+            "source_reason": None,
+        },
+        "sector_strength": {
+            "source": provisional.SECTOR_SOURCE,
+            "source_state": "unavailable",
+            "first_stored_session": None,
+            "first_stored_session_reason": "no_stored_session",
+            "source_reason": "not_enough_mapped_sectors",
+        },
     }
     async with db_session.begin():
         conn = await db_session.connection()
@@ -82,25 +90,36 @@ async def test_run_stores_provisional_validation_and_source(db_session):
         )
         run = await read_run(db_session, "kr", run_id)
 
-    assert run is not None
-    assert run["policy_version"] == "v5"
-    validation = run["factor_validation"]
-    assert validation["rsi_5m"] == {
-        "validation_state": "provisional",
-        "source": "research.kr_rsi_5m",
-        "source_state": "wired",
-        "first_stored_session": observed.date().isoformat(),
-        "first_stored_session_reason": None,
-    }
-    assert validation["sector_strength"]["source_state"] == "not_applicable"
-    assert validation["toss_ai_direction"]["source_state"] == "not_collected"
-    assert validation["momentum"]["validation_state"] == "validated"
-    # Weights are stored as used: half for a provisional factor.
-    assert run["rules"]["buy"]["rsi_5m"]["weight"] == "0.5"
-    assert run["rules"]["buy"]["momentum"]["weight"] == "1"
-    row = run["buy"][0]
-    assert row["factors"]["toss_ai_direction"]["reason"] == "missing"
-    assert row["factors"]["toss_ai_direction"]["observation"] is None
+        assert run is not None
+        assert run["policy_version"] == "v5"
+        validation = run["factor_validation"]
+        assert validation["rsi_5m"] == {
+            "validation_state": "provisional",
+            "source": "research.kr_rsi_5m",
+            "source_state": "wired",
+            "first_stored_session": observed.date().isoformat(),
+            "first_stored_session_reason": None,
+            "source_reason": None,
+        }
+        # The sector evidence is stored verbatim, gate reason included.
+        assert validation["sector_strength"] == {
+            "validation_state": "provisional",
+            "source": "invest_sector_strength",
+            "source_state": "unavailable",
+            "first_stored_session": None,
+            "first_stored_session_reason": "no_stored_session",
+            "source_reason": "not_enough_mapped_sectors",
+        }
+        assert validation["toss_ai_direction"]["source_state"] == "not_collected"
+        assert validation["momentum"]["validation_state"] == "validated"
+        # Weights are stored as used: half for a provisional factor.
+        assert run["rules"]["buy"]["rsi_5m"]["weight"] == "0.5"
+        assert run["rules"]["buy"]["momentum"]["weight"] == "1"
+        row = run["buy"][0]
+        assert row["factors"]["toss_ai_direction"]["reason"] == "missing"
+        assert row["factors"]["toss_ai_direction"]["observation"] is None
+        # The migration's DDL, trigger and row must not outlive this test.
+        await db_session.rollback()
 
 
 async def test_absent_rsi_5m_table_reads_as_not_collected(db_session):
@@ -117,3 +136,4 @@ async def test_absent_rsi_5m_table_reads_as_not_collected(db_session):
         assert values["000660"] == {}
         assert evidence["source_state"] == "not_collected"
         assert evidence["source_reason"] == "source_table_absent"
+        await db_session.rollback()

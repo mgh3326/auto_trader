@@ -2251,16 +2251,25 @@ Upbit 시장 경보 제외의 `detail`은 관측 상태(`upbit:warning`·`upbit:
   참여하고 `data_readiness`의 분모에서 빠진다. 검증되지 않은 요인이 보드를 통째로
   순위 없이 만들면 "게이트 추가"가 되기 때문이다.
 - **`rsi_5m`** (KR 전용, 가중치 1 → 0.5, buy −1·sell +1 — 일봉 `rsi`와 같은 방향):
-  hk 7790 저장소 `research.kr_rsi_5m`에서 **컷오프 이전에 저장된**
-  (`first_received_at < cutoff`) **같은 KST 세션 날짜**의 가장 늦은 확정 5분 봉
-  RSI(14)를 쓴다. 같은 봉이 KRX·NTX에 함께 있으면 KRX를 쓴다. 봉이 없는 종목은
-  0이 아니라 `missing`이다. 표가 없는 DB(마이그레이션 전, SQLSTATE `42P01`)는
-  회차를 실패시키지 않고 `source_state="not_collected"`다.
+  hk 7790 저장소 `research.kr_rsi_5m`에서 **같은 KST 세션 날짜**의 **가장 늦은
+  닫힌** 5분 봉 RSI(14)를 쓴다. 닫힘이란 봉 종료(`bucket_start + 5분`)가 컷오프보다
+  엄격히 앞선 것이고, 그 봉의 저장(`first_received_at`, Wilder 입력 prefix 전체를
+  덮는다)도 컷오프보다 엄격히 앞서야 한다. 그래서 유예(grace) 경로로 확인된 짧은
+  봉이 닫히기 전에 들어오지 않고, 열린 봉·늦게 저장된 봉은 더 이른 닫힌 봉으로
+  넘어간다. 같은 봉이 KRX·NTX에 함께 있으면 KRX를 쓴다. 🔴 그렇게 선택된 최신
+  닫힌 봉의 `rsi`가 NULL이면(저장소의 `undefined_rsi` 등) 그 종목은 **관측 없음**
+  (`missing`)이며 더 오래된 봉으로 대체하지 않는다. 표가 없는 DB(마이그레이션 전,
+  SQLSTATE `42P01`)는 회차를 실패시키지 않고 `source_state="not_collected"`다.
 - **`sector_strength`** (KR·US, 가중치 1 → 0.5, buy +1·sell −1): hk 7325 뷰
   (`app/services/invest_sector_strength.py`)를 컷오프 기준으로 다시 계산한다
   (`sector_strength_at`). 각 일봉은 **정산 시각**(KR 20:00 KST, US 그 UTC 날짜의
   XNYS 정규장 마감)과 저장 시각(`ingested_at`)이 모두 컷오프보다 엄격히 앞서야
-  쓰인다. 값은 `symbol_sectors.source_key` 매핑으로 종목에 붙고, 시장이 커버리지
+  쓰인다. 정산 경계는 SQL에서 먼저 적용한다 — 컷오프보다 엄격히 앞서 정산된 마지막
+  세션일(`settled_through`)을 바인딩해 그보다 늦은 세션 행이 조정 종가 판정
+  (`bool_and(adj_close ...)`)과 300행 상한에 닿지 않게 하고, 파이썬 후처리가 봉별
+  수신 시각까지 다시 확인한다. 정산일을 해석할 수 없으면(달력 미상) 읽지 않고
+  `source_state="unavailable"`·`source_reason="session_calendar_unavailable"`이다.
+  값은 `symbol_sectors.source_key` 매핑으로 종목에 붙고, 시장이 커버리지
   게이트(국내 60%, 미국 75% 매핑과 3개 이상 섹터)를 통과하지 못하면 값이 없다
   (추측하지 않는다). 그때 `factor_validation`의 `source_state`는 `unavailable`이고
   `source_reason`에 게이트 사유가 남는다. 섹터 매핑 이력은 저장되지 않아 현재
@@ -2273,9 +2282,14 @@ Upbit 시장 경보 제외의 `detail`은 관측 상태(`upbit:warning`·`upbit:
 - **회차 기록**: `factor_validation`이 요인마다 `validation_state`, `source`,
   `source_state`(`wired`·`unavailable`·`not_collected`·`not_applicable`·
   `not_tracked`), `first_stored_session`(그 소스가 컷오프까지 저장한 첫 세션,
-  없으면 null),
-  `first_stored_session_reason`(`no_stored_session`·`source_not_collected`·
-  `not_applicable`·`not_tracked`)을 남긴다. `rsi_5m`의 첫 세션은
+  없으면 null), `first_stored_session_reason`(`no_stored_session`·
+  `source_not_collected`·`not_applicable`·`not_tracked`)과 **모든 항목에 있는**
+  `source_reason`(사유가 없으면 null)을 남긴다. 적용 가능 여부는 **요인과 회차
+  시장**이 정한다(`FACTOR_MARKETS`): 시장 범위 밖이면 `not_applicable`,
+  소스가 있는데 증거가 없으면 `unavailable`·`source_reason="evidence_missing"`,
+  `not_tracked`는 소스 자체가 없는 요인에만 쓴다. 후보가 0건인 회차도 읽기를
+  건너뛰고 증거를 남기지 않는 대신 `wired`(또는 `not_collected`)와 그 소스의 첫
+  저장 세션을 기록한다. `rsi_5m`의 첫 세션은
   `first_received_at < cutoff`인 봉의 최소 KST 날짜이고, `sector_strength`는 뷰가
   실제로 쓴 봉 중 가장 이른 세션이다. 기존 요인은 `not_tracked`다. 이 값을
   hk 7858이 20세션 검증의 기준으로 쓴다. 과거 회차는 소급하지 않는다.

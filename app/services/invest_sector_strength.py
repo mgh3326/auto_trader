@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from statistics import mean
 from typing import Any
@@ -473,21 +473,61 @@ def _settlement_at(market: str, day: date) -> datetime | None:
     return bounds[1] if bounds else None
 
 
+# The session-date expression each market's SQL selects, reused to bound the
+# rows by settlement before the adjusted-price window and its LIMIT.
+_SESSION_DATE_SQL = {
+    "kr": "(c.time AT TIME ZONE 'Asia/Seoul')::date",
+    "us": "(c.time AT TIME ZONE 'UTC')::date",
+}
+_SETTLEMENT_LOOKBACK_DAYS = 14
+
+
+def _settled_through(market: str, known_at: datetime) -> date | None:
+    """Latest session day whose settlement is strictly before ``known_at``.
+
+    Settlement is monotonic in the session day, so walking back from the
+    cutoff's local day finds it. ``None`` means the calendar cannot resolve
+    one; the caller then reports the source as unavailable instead of reading.
+    """
+    zone = ZoneInfo("Asia/Seoul") if market == "kr" else UTC
+    day = known_at.astimezone(zone).date()
+    for _ in range(_SETTLEMENT_LOOKBACK_DAYS):
+        settled = _settlement_at(market, day)
+        if settled is not None and settled < known_at:
+            return day
+        day -= timedelta(days=1)
+    return None
+
+
 async def sector_strength_at(
     db: AsyncSession, market: str, *, known_at: datetime
 ) -> SectorStrengthSnapshot:
     """Sector strength from bars stored and settled strictly before ``known_at``.
 
     Only the last stored value of each bar is read (the same columns the
-    /invest view uses), restricted to rows whose write happened before the
-    cutoff, so a bar stored after the cutoff cannot reach this snapshot.
+    /invest view uses). Rows are bounded in SQL by ``ingested_at`` and by a
+    settled-through session day, so a bar stored after the cutoff, or one whose
+    session had not settled, never reaches the adjusted-price window or its
+    LIMIT. The Python pass below repeats the per-bar check.
     """
     if market not in _MARKET_SQL:
         raise ValueError(f"unsupported sector strength market: {market}")
     if known_at.utcoffset() is None:
         raise ValueError("known_at must include a timezone")
-    sql = _MARKET_SQL[market].replace(_KNOWN_FILTER, "AND c.ingested_at < :known_at")
-    result = await db.execute(text(sql), {"known_at": known_at})
+    settled_through = _settled_through(market, known_at)
+    if settled_through is None:
+        return SectorStrengthSnapshot(
+            market, "no_data", "session_calendar_unavailable", None, None, {}, None
+        )
+    sql = _MARKET_SQL[market].replace(
+        _KNOWN_FILTER,
+        "AND c.ingested_at < :known_at "
+        f"AND {_SESSION_DATE_SQL[market]} <= :settled_through",
+    )
+    result = await db.execute(
+        text(sql),
+        {"known_at": known_at, "settled_through": settled_through},
+    )
     members = _read_members(result.mappings().all())
     for member in members.values():
         for day in list(member.bars):

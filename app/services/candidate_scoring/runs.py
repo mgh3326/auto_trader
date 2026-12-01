@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.services.candidate_scoring.policy import Market, Policy
 from app.services.candidate_scoring.price_factors import PRICE_FACTOR_NAMES
 from app.services.candidate_scoring.provisional import (
+    FACTOR_MARKETS,
     FACTOR_SOURCES,
     PENDING_FACTORS,
     inapplicable_factors,
@@ -243,55 +244,93 @@ def _state(
     return {"state": "ranked", "reason": None}
 
 
+def _validation_entry(
+    state: str,
+    *,
+    source: str | None,
+    source_state: str,
+    first: Any = None,
+    first_reason: str | None = None,
+    reason: str | None = None,
+) -> dict[str, Any]:
+    return {
+        "validation_state": state,
+        "source": source,
+        "source_state": source_state,
+        "first_stored_session": first.isoformat()
+        if hasattr(first, "isoformat")
+        else first,
+        "first_stored_session_reason": first_reason,
+        "source_reason": reason,
+    }
+
+
 def _factor_validation(
-    policy: Policy, sources: Mapping[str, Mapping[str, Any]] | None
+    policy: Policy,
+    market: str,
+    sources: Mapping[str, Mapping[str, Any]] | None,
 ) -> dict[str, dict[str, Any]]:
     """Per factor: validation state, source and that source's first stored session.
 
     Provisional factors (hk 7856) carry the evidence hk 7858 needs to validate
-    them. A declared slot without a reader reports ``not_collected`` and never
-    a value; a factor with no tracked source reports ``not_tracked``.
+    them. Applicability is a property of the factor and the run's market, never
+    of what a read happened to return: a factor outside its declared markets is
+    ``not_applicable``, a tracked factor whose evidence is missing is
+    ``unavailable``/``evidence_missing``, and ``not_tracked`` is reserved for
+    factors with no source at all. A declared slot without a reader reports
+    ``not_collected``.
     """
     entries: dict[str, dict[str, Any]] = {}
     runtime = sources or {}
     for name in policy.factors["buy"]:
         state = policy.factor_validation.get(name, "validated")
         if name in PENDING_FACTORS:
-            entries[name] = {
-                "validation_state": state,
-                "source": PENDING_FACTORS[name],
-                "source_state": "not_collected",
-                "first_stored_session": None,
-                "first_stored_session_reason": "source_not_collected",
-            }
+            entries[name] = _validation_entry(
+                state,
+                source=PENDING_FACTORS[name],
+                source_state="not_collected",
+                first_reason="source_not_collected",
+            )
             continue
         declared = FACTOR_SOURCES.get(name)
         if declared is None:
-            entries[name] = {
-                "validation_state": state,
-                "source": None,
-                "source_state": "not_tracked",
-                "first_stored_session": None,
-                "first_stored_session_reason": "not_tracked",
-            }
+            entries[name] = _validation_entry(
+                state,
+                source=None,
+                source_state="not_tracked",
+                first_reason="not_tracked",
+            )
             continue
-        evidence = runtime.get(name, {})
-        untracked = not runtime
+        if market not in FACTOR_MARKETS[name]:
+            entries[name] = _validation_entry(
+                state,
+                source=declared,
+                source_state="not_applicable",
+                first_reason="not_applicable",
+            )
+            continue
+        evidence = runtime.get(name)
+        if evidence is None:
+            entries[name] = _validation_entry(
+                state,
+                source=declared,
+                source_state="unavailable",
+                first_reason="no_stored_session",
+                reason="evidence_missing",
+            )
+            continue
         first = evidence.get("first_stored_session")
-        entries[name] = {
-            "validation_state": state,
-            "source": evidence.get("source", declared),
-            "source_state": evidence.get(
-                "source_state", "not_tracked" if untracked else "not_applicable"
-            ),
-            "first_stored_session": first.isoformat()
-            if hasattr(first, "isoformat")
-            else first,
-            "first_stored_session_reason": evidence.get(
-                "first_stored_session_reason",
-                "not_tracked" if untracked else "not_applicable",
-            ),
-        }
+        first_reason = evidence.get("first_stored_session_reason")
+        if first_reason is None and first is None:
+            first_reason = "no_stored_session"
+        entries[name] = _validation_entry(
+            state,
+            source=evidence.get("source", declared),
+            source_state=evidence.get("source_state", "wired"),
+            first=first,
+            first_reason=first_reason,
+            reason=evidence.get("source_reason"),
+        )
     return entries
 
 
@@ -506,7 +545,7 @@ def build_payload(
         "required_buy_factors": list(policy.required_buy_factors[market]),
         "holdings_stale_after_days": policy.holdings_stale_after_days,
         "cash_raising_order_factor": policy.cash_raising_order_factor,
-        "factor_validation": _factor_validation(policy, factor_sources),
+        "factor_validation": _factor_validation(policy, market, factor_sources),
         "rules": {
             board: {
                 name: {"direction": rule.direction, "weight": str(rule.weight)}

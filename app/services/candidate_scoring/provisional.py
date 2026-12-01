@@ -18,7 +18,7 @@ observation instant and its storage instant.
 """
 
 from collections.abc import Sequence
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -47,6 +47,9 @@ FACTOR_MARKETS: dict[str, frozenset[str]] = {
     "sector_strength": frozenset({"kr", "us"}),
 }
 _UNDEFINED_TABLE = "42P01"
+# research_candles.rsi_5m buckets are five minutes wide; a bucket is only a
+# usable observation once it has closed before the cutoff.
+BUCKET_WIDTH = timedelta(minutes=5)
 
 _RSI_5M = text("""
     SELECT DISTINCT ON (symbol) symbol, venue, bucket_start, rsi,
@@ -54,8 +57,8 @@ _RSI_5M = text("""
     FROM research.kr_rsi_5m
     WHERE policy_version = :policy_version AND symbol IN :symbols
       AND (bucket_start AT TIME ZONE 'Asia/Seoul')::date = :day
-      AND bucket_start < :cutoff AND first_received_at < :cutoff
-      AND rsi IS NOT NULL
+      AND bucket_start + interval '5 minutes' < :cutoff
+      AND first_received_at < :cutoff
     ORDER BY symbol, bucket_start DESC, venue ASC
 """).bindparams(bindparam("symbols", expanding=True))
 _RSI_5M_FIRST = text("""
@@ -89,23 +92,37 @@ def _undefined_table(exc: DBAPIError) -> bool:
 def rsi_5m_observations(
     rows: Sequence[Any], cutoff: datetime
 ) -> dict[str, Observation]:
-    """Latest admissible 5-minute RSI per symbol, or nothing for that symbol."""
+    """Latest closed 5-minute RSI per symbol, or nothing for that symbol.
+
+    Rows arrive newest first (``bucket_start DESC``). Only a bucket that has
+    closed before the cutoff and was stored before it can decide a symbol: an
+    open bucket, or one stored at/after the cutoff, falls through to the latest
+    earlier admissible bucket. The first admissible row *decides* the symbol,
+    so a NULL or invalid RSI there yields no observation instead of an older,
+    milder bucket.
+    """
     day = cutoff.astimezone(KST).date()
     result: dict[str, Observation] = {}
+    decided: set[str] = set()
     for row in rows:
         symbol = row["symbol"]
-        if symbol in result:
+        if symbol in decided:
             continue
         start = row["bucket_start"]
         received = row["first_received_at"]
-        value = row["rsi"]
-        if start is None or received is None or value is None:
+        if start is None or received is None:
+            continue
+        if start.astimezone(KST).date() != day:
+            continue
+        if start + BUCKET_WIDTH >= cutoff:
             continue
         # The store's receipt covers the whole Wilder input prefix, so a
         # bucket is admissible only once it was stored before the cutoff.
-        if start.astimezone(KST).date() != day:
+        if received >= cutoff or received < start:
             continue
-        if start >= cutoff or received >= cutoff or received < start:
+        decided.add(symbol)
+        value = row["rsi"]
+        if value is None:
             continue
         try:
             score = Decimal(str(value))
@@ -220,9 +237,11 @@ async def add_provisional_factors(
     whether it answered, and the first stored session of that source at the
     cutoff. A symbol without an admissible value simply gets no factor, which
     the ranking reports as missing -- never as zero.
+
+    Evidence is emitted even when the candidate set is empty, so an empty run
+    records ``wired`` with only its source's first stored session rather than
+    falling back to a "no source" state.
     """
-    if not values:
-        return {}
     sources: dict[str, dict[str, Any]] = {}
     if market in FACTOR_MARKETS["rsi_5m"]:
         sources["rsi_5m"] = await _add_rsi_5m(db, cutoff, values)
