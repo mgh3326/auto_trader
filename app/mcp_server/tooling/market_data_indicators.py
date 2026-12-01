@@ -180,8 +180,16 @@ from app.services.daily_candles.read_service import (  # noqa: E402
 )
 
 
-async def _cache_first_kr(*, symbol: str, count: int) -> pd.DataFrame:
-    """Read KR daily candles from DB; fall back to KIS and upsert on miss."""
+async def _cache_first_kr(
+    *, symbol: str, count: int, now: datetime.datetime | None = None
+) -> pd.DataFrame:
+    """Read KR daily candles from DB; fall back to KIS and upsert on miss.
+
+    The live KIS frame is returned to the caller unchanged; only bars whose KST
+    session day is earlier than the run's KST today are persisted (hk 7647 — a
+    same-day bar is an intraday/after-hours print, not the settled close, and
+    ``kr_candles_1d`` is read as settled from 20:00 KST by hk 7095).
+    """
     from app.core.db import AsyncSessionLocal
     from app.services.brokers.kis.client import KISClient as _KISClient
     from app.services.daily_candles.kis_daily_fetcher import fetch_kr_daily_unclamped
@@ -210,14 +218,28 @@ async def _cache_first_kr(*, symbol: str, count: int) -> pd.DataFrame:
             return _rows_to_frame(cached)
 
         from app.services.daily_candles.converters import frame_to_rows
+        from app.services.daily_candles.kr_daily_bars import (
+            drop_same_day_kr_rows,
+            kr_run_date,
+        )
 
-        repo_rows = frame_to_rows(
+        live_rows = frame_to_rows(
             frame, symbol=symbol, partition=partition, source="kis"
         )
+        repo_rows, dropped = drop_same_day_kr_rows(live_rows, run_date=kr_run_date(now))
+        if dropped:
+            logger.debug(
+                "daily_candles same-day KR rows not written symbol=%s dropped=%d",
+                symbol,
+                dropped,
+            )
         if repo_rows:
             await repo.upsert_rows(market=MarketKey.KR, rows=repo_rows)
             await session.commit()
-        return _rows_to_frame(repo_rows) if repo_rows else _rows_to_frame(cached)
+        # The caller keeps the live frame, including today's unsettled bar.
+        if live_rows:
+            return _rows_to_frame(live_rows)
+        return _rows_to_frame(cached)
 
 
 async def _cache_first_us(*, symbol: str, count: int) -> pd.DataFrame:

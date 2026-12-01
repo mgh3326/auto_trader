@@ -559,17 +559,59 @@ def test_cache_is_fresh_equity_true_when_row_matches_latest_session():
         assert cache_is_fresh_equity(rows, "XKRX") is True
 
 
-def test_cache_is_fresh_equity_false_when_row_is_older_than_latest_session():
-    """Row from yesterday but latest session is today → stale."""
+def test_cache_is_fresh_equity_false_when_row_is_older_than_settled_session():
+    """Row from two sessions back, latest closed session is today → stale.
+
+    hk 7647: a row from the *previous* session is fresh after the close (see
+    the next test); only an older row misses.
+    """
     today = dt.datetime.now(UTC).replace(hour=12, minute=0, second=0, microsecond=0)
-    yesterday = today - timedelta(days=1)
-    rows = [_make_row("005930", "KRX", yesterday, 70000.0)]
+    _latest, prev = _krx_latest_and_prev_session()
+    older = pd.Timestamp(
+        xcals.get_calendar("XKRX").previous_session(pd.Timestamp(prev))
+    ).date()
+    rows = [
+        _make_row(
+            "005930", "KRX", dt.datetime.combine(older, dt.time(6, 31), tzinfo=UTC), 1.0
+        )
+    ]
 
     with patch(
         "app.services.daily_candles.read_service.latest_exchange_session",
         return_value=today.date(),
     ):
         assert cache_is_fresh_equity(rows, "XKRX") is False
+
+
+def test_cache_is_fresh_equity_previous_settled_session_is_fresh_after_close():
+    """After the 15:30 KST close the newest storable KR bar is the previous
+    session (hk 7647: no writer stores a same-day bar), so a row from that
+    session is fresh instead of triggering an uncacheable live fetch."""
+    latest, prev = _krx_latest_and_prev_session()
+    after_close = _kst_at(latest, 16, 0)
+    newest = dt.datetime.combine(prev, dt.time(6, 31), tzinfo=UTC)
+    rows = [_make_row("005930", "KRX", newest, 70000.0)]
+
+    with patch(
+        "app.services.daily_candles.read_service.latest_exchange_session",
+        return_value=latest,
+    ):
+        assert cache_is_fresh_equity(rows, "XKRX", now=after_close) is True
+
+
+def test_cache_is_fresh_equity_us_keeps_the_same_day_close_rule():
+    """US bars settle on their own session day, so its rule is unchanged."""
+    latest, _prev = _xnys_latest_and_prev_session()
+    same_day_close = dt.datetime.combine(latest, dt.time(21, 0), tzinfo=UTC)
+    fresh = [_make_row("AAPL", "NASD", same_day_close, 200.0)]
+    stale = [_make_row("AAPL", "NASD", same_day_close - timedelta(days=1), 200.0)]
+
+    with patch(
+        "app.services.daily_candles.read_service.latest_exchange_session",
+        return_value=latest,
+    ):
+        assert cache_is_fresh_equity(fresh, "XNYS", now=same_day_close) is True
+        assert cache_is_fresh_equity(stale, "XNYS", now=same_day_close) is False
 
 
 def test_cache_is_fresh_equity_false_for_empty_rows():
@@ -689,12 +731,67 @@ async def test_cache_first_kr_after_cutoff_serves_db_covering_today():
 
 
 @pytest.mark.asyncio
-async def test_cache_first_kr_after_cutoff_stale_db_returns_none():
-    """After 15:35 KST on a session day, a DB whose newest row only covers the
-    PREVIOUS session is stale → None (live path must refresh today's close)."""
+async def test_cache_first_kr_after_cutoff_serves_previous_settled_session():
+    """After 15:35 KST, a DB whose newest row is the previous session's settled
+    close is served (hk 7647) — no live fetch that could never be cached."""
     latest, prev = _krx_latest_and_prev_session()
     after_cutoff = _kst_at(latest, 16, 0)
     newest = dt.datetime.combine(prev, dt.time(6, 31), tzinfo=UTC)
+    rows = [
+        _make_row("005930", "KRX", newest - timedelta(days=i), 70000.0 + i)
+        for i in range(5)
+    ]
+
+    with patch(
+        "app.services.daily_candles.repository.DailyCandlesRepository.fetch_recent",
+        new=AsyncMock(return_value=list(reversed(rows))),
+    ):
+        result = await cache_first_kr("005930", count=5, now=after_cutoff)
+
+    assert result is not None
+    assert result["date"].max() == newest.date()
+
+
+@pytest.mark.asyncio
+async def test_cache_first_kr_require_latest_closed_keeps_the_strict_price_rule():
+    """hk 7647 review: the `get_holdings` price lookup must not accept the
+    previous settled session as the current price.
+
+    A D-1 close is a stale price after the 15:30 KST close, so a
+    ``require_latest_closed`` call returns ``None`` and the caller falls
+    through to a live quote instead of valuing the position at yesterday's
+    close with no as-of marker. The candle-frame call keeps the settled rule.
+    """
+    latest, prev = _krx_latest_and_prev_session()
+    after_cutoff = _kst_at(latest, 16, 0)
+    newest = dt.datetime.combine(prev, dt.time(6, 31), tzinfo=UTC)
+    rows = [
+        _make_row("005930", "KRX", newest - timedelta(days=i), 70000.0 + i)
+        for i in range(2)
+    ]
+
+    with patch(
+        "app.services.daily_candles.repository.DailyCandlesRepository.fetch_recent",
+        new=AsyncMock(return_value=list(reversed(rows))),
+    ):
+        settled = await cache_first_kr("005930", count=2, now=after_cutoff)
+        strict = await cache_first_kr(
+            "005930", count=2, now=after_cutoff, require_latest_closed=True
+        )
+
+    assert settled is not None
+    assert strict is None
+
+
+@pytest.mark.asyncio
+async def test_cache_first_kr_after_cutoff_two_sessions_behind_returns_none():
+    """After 15:35 KST, a DB two settled sessions behind is stale → None."""
+    latest, prev = _krx_latest_and_prev_session()
+    after_cutoff = _kst_at(latest, 16, 0)
+    older = pd.Timestamp(
+        xcals.get_calendar("XKRX").previous_session(pd.Timestamp(prev))
+    ).date()
+    newest = dt.datetime.combine(older, dt.time(6, 31), tzinfo=UTC)
     rows = [
         _make_row("005930", "KRX", newest - timedelta(days=i), 70000.0 + i)
         for i in range(5)
@@ -853,10 +950,61 @@ async def test_write_back_kr_all_forming_rows_writes_nothing():
 
 
 @pytest.mark.asyncio
-async def test_write_back_kr_after_cutoff_keeps_todays_bar():
-    """After 15:35 KST, today's bar is final and must be persisted."""
+async def test_write_back_kr_after_cutoff_still_drops_todays_bar():
+    """After 15:35 KST today's bar is still unsettled (hk 7647).
+
+    The KRX regular close for session S is authoritative only from the next
+    KST day; a 20:28 KST run carries the after-hours print. The writer must
+    hand only the earlier bar to the repository, which is the sole writer of
+    ``kr_candles_1d`` and of its revision log — so no row and no revision is
+    created for S.
+    """
     latest, prev = _krx_latest_and_prev_session()
-    after_cutoff = _kst_at(latest, 16, 0)
+    after_hours = _kst_at(latest, 20, 28)
+    frame = pd.DataFrame(
+        [
+            {
+                "date": prev,
+                "open": 100.0,
+                "high": 110.0,
+                "low": 90.0,
+                "close": 105.0,
+                "volume": 1000.0,
+                "value": 105000.0,
+            },
+            {
+                "date": latest,  # after-hours price of the trading day
+                "open": 105.0,
+                "high": 108.0,
+                "low": 104.0,
+                "close": 107.0,
+                "volume": 500.0,
+                "value": 53500.0,
+            },
+        ]
+    )
+    upsert_mock = AsyncMock(return_value=1)
+
+    with (
+        patch("app.core.db.AsyncSessionLocal", new=lambda: _FakeSession()),
+        patch(
+            "app.services.daily_candles.repository.DailyCandlesRepository.upsert_rows",
+            new=upsert_mock,
+        ),
+    ):
+        upserted = await write_back_kr(frame, symbol="ZZWBKR3", now=after_hours)
+
+    assert upserted == 1
+    upsert_mock.assert_awaited_once()
+    persisted = upsert_mock.call_args.kwargs["rows"]
+    assert [r.time_utc.date() for r in persisted] == [prev]
+
+
+@pytest.mark.asyncio
+async def test_write_back_kr_next_morning_writes_the_settled_bar():
+    """The first run on the next KST day writes the previous session's bar."""
+    latest, prev = _krx_latest_and_prev_session()
+    next_morning = _kst_at(latest + dt.timedelta(days=1), 7, 10)
     frame = pd.DataFrame(
         [
             {
@@ -888,7 +1036,7 @@ async def test_write_back_kr_after_cutoff_keeps_todays_bar():
             new=upsert_mock,
         ),
     ):
-        upserted = await write_back_kr(frame, symbol="ZZWBKR3", now=after_cutoff)
+        upserted = await write_back_kr(frame, symbol="ZZWBKR4", now=next_morning)
 
     assert upserted == 2
     persisted = upsert_mock.call_args.kwargs["rows"]
@@ -967,3 +1115,26 @@ def test_upsert_sql_excludes_adj_close_from_update_when_guarded():
     assert "held.adj_close" in guarded  # the revision keeps the stored value
     assert "adj_close = revision.new_adj_close" in default
     assert "CAST(:adj_close AS numeric)" in default
+
+
+@pytest.mark.asyncio
+async def test_strict_caller_ignores_a_settled_batch_cache_entry():
+    """hk 7647 review: the request-scoped map records the gate it was built
+    with, so a strict price caller never receives a settled frame from a
+    relaxed prefetch (the flag must not rely on two gates agreeing)."""
+    from app.services.daily_candles import read_service as _rs
+
+    frame = pd.DataFrame({"close": [70_000.0]})
+    _rs.install_kr_batch_cache({"005930": frame}, require_latest_closed=False)
+    try:
+        with patch(
+            "app.services.daily_candles.repository.DailyCandlesRepository.fetch_recent",
+            new=AsyncMock(return_value=[]),
+        ):
+            strict = await cache_first_kr("005930", count=2, require_latest_closed=True)
+        settled = await cache_first_kr("005930", count=2)
+    finally:
+        _rs.clear_kr_batch_cache()
+
+    assert strict is None  # fell through instead of taking the settled frame
+    assert settled is frame

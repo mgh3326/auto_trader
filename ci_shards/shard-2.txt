@@ -665,6 +665,7 @@ tests/test_yahoo_ohlcv_cache.py
 tests/unit/scripts/test_backfill_daily_candles.py
 tests/unit/services/daily_candles/test_constants.py
 tests/unit/services/daily_candles/test_fetch_recent_query.py
+tests/unit/services/daily_candles/test_kr_daily_bars.py
 tests/unit/services/daily_candles/test_repository.py
 tests/unit/services/daily_candles/test_toss_ohlcv_daily_adjusted.py
 tests/upbit_public_read_model/test_trades_cache.py
