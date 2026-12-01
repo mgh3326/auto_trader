@@ -537,6 +537,21 @@ def _upbit_batch(
     )
 
 
+async def _ensure_upbit_coverage_table(db_session) -> None:
+    """The test schema is built without this migration-only table; create it."""
+    from tests.services.retro_v1.test_session_observation_db import _create_table_sql
+
+    table = "public.upbit_minute_collection_coverage"
+    if (
+        await db_session.scalar(text("SELECT to_regclass(:name)"), {"name": table})
+        is None
+    ):
+        await db_session.execute(
+            text(_create_table_sql("20261129_hk7266_squeeze_timing.py", table))
+        )
+        await db_session.commit()
+
+
 async def _upbit_instrument(db_session, symbol: str) -> int:
     return (
         await db_session.execute(
@@ -596,6 +611,7 @@ async def _upbit_coverage(
 
 
 async def test_upbit_outcomes_need_published_coverage_through_the_event(db_session):
+    await _ensure_upbit_coverage_table(db_session)
     minute = timedelta(minutes=1)
     cutoff = _now().replace(second=0)
     expiry, evaluation = cutoff + 10 * minute, cutoff + 12 * minute
@@ -667,6 +683,7 @@ async def test_upbit_outcomes_need_published_coverage_through_the_event(db_sessi
 
 
 async def test_upbit_candle_page_received_after_the_evaluation_is_not_used(db_session):
+    await _ensure_upbit_coverage_table(db_session)
     minute = timedelta(minutes=1)
     cutoff = _now().replace(second=0)
     expiry = cutoff + 10 * minute
@@ -705,6 +722,7 @@ async def test_upbit_candle_page_received_after_the_evaluation_is_not_used(db_se
 
 
 async def test_later_pages_read_the_pinned_batch_after_a_newer_batch(db_session):
+    await _ensure_upbit_coverage_table(db_session)
     minute = timedelta(minutes=1)
     cutoff = _now().replace(second=0)
     evaluation = cutoff + 5 * minute
@@ -746,6 +764,7 @@ async def test_later_pages_read_the_pinned_batch_after_a_newer_batch(db_session)
 
 
 async def test_filtered_pages_are_pinned_by_the_evaluation_time_alone(db_session):
+    await _ensure_upbit_coverage_table(db_session)
     minute = timedelta(minutes=1)
     cutoff = _now().replace(second=0)
     evaluation = cutoff + 5 * minute
