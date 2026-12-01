@@ -2331,9 +2331,11 @@ Upbit 시장 경보 제외의 `detail`은 관측 상태(`upbit:warning`·`upbit:
     `time_unproven`이고, 15분 stale 판정도 그 값을 쓴다(늦게 쓴 봉을 stale로 오인하지
     않는다).
   - **사유**: 세션 안에서 닫힌 체결 봉이 오늘 없으면 `not_collected`, 닫힌 봉이
-    있지만 어느 것도 컷오프 이전에 수용되지 않았으면 `time_unproven`, 오늘 체결
-    봉은 있으나 15분 창 안에 없으면 `stale`. Binance는 이 레포에 분봉 표가 없어
-    `not_applicable`이다.
+    있지만 어느 것도 컷오프 이전에 수용되지 않았으면 `time_unproven`, 15분 창 밖의
+    체결 봉이 **컷오프 이전에 수신되어** 있으면 `stale`이다. 그래서 컷오프 뒤에
+    처음 저장된 봉은 수집 증거가 아니다 — 과거 컷오프를 다시 계산할 때 첫 봉을
+    늦게 받은 종목이 `stale`(수집은 되는데 창 안에 없음)로 오인되지 않고
+    `not_collected`다. Binance는 이 레포에 분봉 표가 없어 `not_applicable`이다.
   - `first_stored_session`은 그 시장 분봉 표가 컷오프 이전 수신으로 저장한 첫
     세션이다 — **시장 전체** 기준이고 같은 최초 수신 규칙을 쓴다. 보드 후보가
     바뀌어도 움직이지 않으며 `backfill`·`promote-` 행은 시작이 아니다(hk 7858의

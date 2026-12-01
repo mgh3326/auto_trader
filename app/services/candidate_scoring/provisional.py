@@ -200,15 +200,18 @@ _UPBIT_MINUTES = text("""
        AND c.time >= :lo AND c.time < :hi
 """).bindparams(bindparam("symbols", expanding=True))
 
-# A trade bar (volume > 0) stored for the cutoff's own session proves the
-# symbol is collected; without one the factor is `not_collected`, not `stale`.
+# A trade bar (volume > 0) of the cutoff's own session that was already received
+# proves the symbol is collected; without one the factor is `not_collected`, not
+# `stale`. Like the Upbit probe, the receipt must precede the cutoff: a row
+# first stored after it cannot establish that a trade was already known, so a
+# rebuilt cutoff does not read a late first bar as stale coverage.
 _TRADE_BARS_KR = text(
     f"""
     SELECT DISTINCT b.symbol, b.venue
       FROM research.kr_candles_1m AS b
      WHERE b.symbol IN :symbols AND b.venue = :venue
        AND b.session_date_kst = :day AND b.time_utc < :cutoff
-       AND b.volume > 0 AND {_NOT_FIRST_RECEIPT}
+       AND b.volume > 0 AND b.retrieved_at < :cutoff AND {_NOT_FIRST_RECEIPT}
     """
 ).bindparams(bindparam("symbols", expanding=True))
 _TRADE_BARS_US = text(
@@ -217,7 +220,7 @@ _TRADE_BARS_US = text(
       FROM research.us_candles_1m AS b
      WHERE b.symbol IN :symbols AND b.session_segment = ANY(:segments)
        AND b.session_date = :day AND b.time_utc < :cutoff AND b.volume > 0
-       AND {_NOT_FIRST_RECEIPT}
+       AND b.retrieved_at < :cutoff AND {_NOT_FIRST_RECEIPT}
     """
 ).bindparams(bindparam("symbols", expanding=True))
 _TRADE_BARS_UPBIT = text("""

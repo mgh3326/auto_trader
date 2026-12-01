@@ -181,6 +181,57 @@ async def test_kr_move_reads_the_minute_rows_and_the_official_close(db):
     assert evidence["first_stored_session"] == date(2026, 11, 25)
 
 
+async def test_stale_coverage_needs_a_bar_received_before_the_cutoff(db):
+    # A bar of the cutoff's session that was only stored after it proves
+    # nothing at the cutoff: with no bar inside the 15-minute window and no
+    # admissible receipt, the factor is not_collected, not stale.
+    for symbol, moment, received in (
+        (
+            "000100",
+            datetime(2026, 11, 30, 4, 30, tzinfo=UTC),
+            KR_CUTOFF + timedelta(seconds=1),
+        ),
+        (
+            "000200",
+            datetime(2026, 11, 30, 4, 30, tzinfo=UTC),
+            datetime(2026, 11, 30, 4, 31, tzinfo=UTC),
+        ),
+        (
+            "000300",
+            datetime(2026, 11, 30, 4, 58, tzinfo=UTC),
+            KR_CUTOFF + timedelta(seconds=1),
+        ),
+    ):
+        await db.execute(
+            text(
+                """
+                INSERT INTO research.kr_candles_1m
+                    (time_utc, session_date_kst, symbol, venue, session_segment,
+                     source, open, high, low, close, volume, value, retrieved_at,
+                     batch_id)
+                VALUES (:time, :day, :symbol, 'KRX', 'KRX_REGULAR', 'KIS',
+                        123500, 123500, 123500, 123500, 100, NULL, :received,
+                        'session-x')
+                """
+            ),
+            {"time": moment, "day": DAY, "symbol": symbol, "received": received},
+        )
+    symbols = ("000100", "000200", "000300")
+    values = {symbol: {} for symbol in symbols}
+    bars = {symbol: [settled(PREVIOUS)] for symbol in symbols}
+
+    evidence = await provisional._add_intraday_move(db, "kr", KR_CUTOFF, values, bars)
+
+    reasons = {symbol: evidence["symbols"][symbol]["reason"] for symbol in symbols}
+    assert values["000100"] == {}
+    assert reasons["000100"] == "not_collected"
+    # A bar received in time but older than the window is stale coverage.
+    assert reasons["000200"] == "stale"
+    # Inside the window but written after the cutoff: the time is unproven.
+    assert values["000300"] == {}
+    assert reasons["000300"] == "time_unproven"
+
+
 async def test_us_move_reads_the_listing_exchange_rows(db):
     await db.execute(
         text("""
