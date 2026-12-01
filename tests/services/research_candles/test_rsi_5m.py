@@ -129,3 +129,41 @@ def test_cli_uses_read_only_transaction_by_default(monkeypatch, capsys, commit):
     assert report["dry_run"] is not commit
     assert report["inserted"] == int(commit)
     assert report["observations"][0]["bucket_start"] == OPEN.isoformat()
+
+
+def test_cli_without_symbols_reads_the_stored_minute_universe(monkeypatch, capsys):
+    import json
+    import sys
+    from unittest.mock import AsyncMock, MagicMock
+
+    from app.core import db
+    from scripts import record_rsi_5m
+
+    session = MagicMock()
+    session.__aenter__.return_value = session
+    symbols_result = MagicMock()
+    symbols_result.scalars.return_value.all.return_value = ["000660", "005930"]
+    rows = [(r.symbol, r.venue, r.time_utc, r.close, r.retrieved_at) for r in bucket(0)]
+    session.execute = AsyncMock(side_effect=[None, symbols_result, rows])
+    monkeypatch.setattr(db, "AsyncSessionLocal", lambda: session)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "record_rsi_5m",
+            "--date",
+            OPEN.date().isoformat(),
+        ],
+    )
+    record_rsi_5m.main()
+
+    statements = [str(call.args[0]) for call in session.execute.await_args_list]
+    assert statements[0] == "SET TRANSACTION READ ONLY"
+    assert "SELECT DISTINCT symbol FROM research.kr_candles_1m" in statements[1]
+    assert "session_date_kst = :day" in statements[1]
+    assert "FROM research.kr_candles_1m" in statements[2]
+    # The expanding :symbols bind received the stored universe, sorted.
+    params = session.execute.await_args_list[2].args[1]
+    assert params["symbols"] == ["000660", "005930"]
+    report = json.loads(capsys.readouterr().out)
+    assert report["dry_run"] is True
