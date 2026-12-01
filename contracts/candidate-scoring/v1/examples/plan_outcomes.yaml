@@ -1,0 +1,35 @@
+evaluated_at: '2026-12-01T04:00:00Z'
+rows:
+- outcome: target_hit
+  reason: null
+  touched_at: '2026-12-01T01:03:00Z'
+  touch_label: touch, not a fill
+  exit_at: '2026-12-01T02:01:00Z'
+  entry_reference: '100'
+  exit_reference: '110'
+  gross_return: '0.1'
+  net_return_10bp: '0.099'
+  net_return_25bp: '0.0975'
+  mfe_pct: '11.00'
+  mae_pct: '-2.00'
+  plan_id: 812
+  market: kr
+  symbol: '123456'
+  cutoff_at: '2026-12-01T01:00:00Z'
+  valid_until: '2026-12-01T06:00:00Z'
+  mock_only: true
+  scoring_run_id: 11111111-1111-4111-8111-111111111111
+  board: buy
+  rank: 3
+aggregate:
+- market: kr
+  board: buy
+  rank_bucket: 1-5
+  counts:
+    target_hit: 1
+  touch_rate: '1'
+  target_first_rate: '1'
+  mean_net_return_10bp: '0.099'
+  mean_net_return_25bp: '0.0975'
+  mean_mfe_pct: '11.00'
+  mean_mae_pct: '-2.00'

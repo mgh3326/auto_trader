@@ -3,6 +3,79 @@ info:
   title: Candidate Scoring Read API
   version: 1.0.0
 paths:
+  /trading/api/candidate-scoring/plan-outcomes:
+    get:
+      tags:
+      - candidate-scoring
+      summary: Evaluate stored level plans using closed one-minute bars
+      operationId: get_level_plan_outcomes
+      parameters:
+      - name: market
+        in: query
+        required: true
+        schema:
+          type: string
+          enum:
+          - kr
+          - kr_nxt
+          - us
+          - upbit
+      - name: from
+        in: query
+        required: false
+        description: Inclusive plan session date (lower bound)
+        schema:
+          type: string
+          format: date
+      - name: to
+        in: query
+        required: false
+        description: Inclusive plan session date (upper bound)
+        schema:
+          type: string
+          format: date
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OutcomeReport'
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+        '422':
+          description: Invalid query or inverted session date range
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OutcomeQueryError'
+        '401':
+          description: Read token mismatch
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: Read token missing or unconfigured
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Surface disabled or requested resource absent
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Read storage unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /trading/api/candidate-scoring/runs:
     get:
       tags:
@@ -203,6 +276,267 @@ paths:
                 $ref: '#/components/schemas/Error'
 components:
   schemas:
+    OutcomeQueryError:
+      oneOf:
+      - $ref: '#/components/schemas/HTTPValidationError'
+      - $ref: '#/components/schemas/Error'
+    OutcomeGroup:
+      properties:
+        market:
+          enum:
+          - kr
+          - kr_nxt
+          - us
+          - upbit
+          title: Market
+          type: string
+        board:
+          title: Board
+          type: string
+        rank_bucket:
+          enum:
+          - 1-5
+          - 6-10
+          - 11-20
+          - 21+
+          title: Rank Bucket
+          type: string
+        counts:
+          additionalProperties:
+            type: integer
+          propertyNames:
+            enum:
+            - not_evaluated
+            - excluded_unreconciled_close
+            - no_minute_bars
+            - pending
+            - not_touched
+            - expired_open
+            - stopped
+            - target_hit
+            - ambiguous_same_bar
+            - invalidated
+          title: Counts
+          type: object
+        touch_rate:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          title: Touch Rate
+        target_first_rate:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          title: Target First Rate
+        mean_net_return_10bp:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          title: Mean Net Return 10Bp
+        mean_net_return_25bp:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          title: Mean Net Return 25Bp
+        mean_mfe_pct:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          title: Mean Mfe Pct
+        mean_mae_pct:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          title: Mean Mae Pct
+      required:
+      - market
+      - board
+      - rank_bucket
+      - counts
+      - touch_rate
+      - target_first_rate
+      - mean_net_return_10bp
+      - mean_net_return_25bp
+      - mean_mfe_pct
+      - mean_mae_pct
+      title: OutcomeGroup
+      type: object
+    OutcomeRow:
+      properties:
+        outcome:
+          enum:
+          - not_evaluated
+          - excluded_unreconciled_close
+          - no_minute_bars
+          - pending
+          - not_touched
+          - expired_open
+          - stopped
+          - target_hit
+          - ambiguous_same_bar
+          - invalidated
+          title: Outcome
+          type: string
+        reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          title: Reason
+        touched_at:
+          anyOf:
+          - format: date-time
+            type: string
+          - type: 'null'
+          default: null
+          title: Touched At
+        touch_label:
+          anyOf:
+          - const: touch, not a fill
+            type: string
+          - type: 'null'
+          default: null
+          title: Touch Label
+        exit_at:
+          anyOf:
+          - format: date-time
+            type: string
+          - type: 'null'
+          default: null
+          title: Exit At
+        entry_reference:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          default: null
+          title: Entry Reference
+        exit_reference:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          default: null
+          title: Exit Reference
+        gross_return:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          default: null
+          title: Gross Return
+        net_return_10bp:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          default: null
+          title: Net Return 10Bp
+        net_return_25bp:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          default: null
+          title: Net Return 25Bp
+        mfe_pct:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          default: null
+          title: Mfe Pct
+        mae_pct:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          default: null
+          title: Mae Pct
+        plan_id:
+          title: Plan Id
+          type: integer
+        market:
+          enum:
+          - kr
+          - kr_nxt
+          - us
+          - upbit
+          title: Market
+          type: string
+        symbol:
+          title: Symbol
+          type: string
+        cutoff_at:
+          format: date-time
+          title: Cutoff At
+          type: string
+        valid_until:
+          anyOf:
+          - format: date-time
+            type: string
+          - type: 'null'
+          title: Valid Until
+        mock_only:
+          title: Mock Only
+          type: boolean
+        scoring_run_id:
+          anyOf:
+          - format: uuid
+            type: string
+          - type: 'null'
+          title: Scoring Run Id
+        board:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Board
+        rank:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Rank
+      required:
+      - outcome
+      - plan_id
+      - market
+      - symbol
+      - cutoff_at
+      - valid_until
+      - mock_only
+      - scoring_run_id
+      - board
+      - rank
+      title: OutcomeRow
+      type: object
+    OutcomeReport:
+      properties:
+        evaluated_at:
+          format: date-time
+          title: Evaluated At
+          type: string
+        rows:
+          items:
+            $ref: '#/components/schemas/OutcomeRow'
+          title: Rows
+          type: array
+        aggregate:
+          items:
+            $ref: '#/components/schemas/OutcomeGroup'
+          title: Aggregate
+          type: array
+      required:
+      - evaluated_at
+      - rows
+      - aggregate
+      title: OutcomeReport
+      type: object
     BoardCounts:
       properties:
         buy:

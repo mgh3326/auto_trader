@@ -19,6 +19,7 @@ from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from app.core.config import settings
 from app.core.db import get_db
 from app.middleware.auth import AuthMiddleware
+from app.routers import candidate_scoring
 from app.routers.candidate_scoring import PATH, router
 
 CONTRACT = Path(__file__).resolve().parents[2] / "contracts/candidate-scoring/v1"
@@ -26,6 +27,7 @@ RUN_ID = UUID("11111111-1111-4111-8111-111111111111")
 CUTOFF = datetime(2026, 11, 30, 5, tzinfo=UTC)
 RUNS = f"{PATH}/runs"
 RUN = f"{RUNS}/{RUN_ID}"
+OUTCOMES = f"{PATH}/plan-outcomes"
 SYMBOL = f"{RUN}/symbols/123456"
 ROUTES = [
     (f"{RUNS}?market=kr&limit=1", f"{RUNS}", "run_page"),
@@ -117,6 +119,10 @@ PLAN = {
 }
 
 
+class AttributeMapping(dict):
+    __getattr__ = dict.__getitem__
+
+
 class StoredScoringDB:
     """Route fixture for the database boundary. Records transaction and bound SQL."""
 
@@ -162,6 +168,43 @@ class StoredScoringDB:
             if self.checkout_error is not None:
                 raise self.checkout_error
             return None
+        if sql.startswith("WITH plans AS"):
+            assert params["market"] == "kr"
+            assert params["start_date"].isoformat() == "2026-12-01"
+            assert params["end_date"].isoformat() == "2026-12-01"
+            day = datetime(2026, 12, 1, 1, tzinfo=UTC)
+            base = {
+                "id": 812,
+                "state": "active",
+                "cutoff_at": day,
+                "reason_code": None,
+                "unreconciled_close": False,
+                "symbol": "123456",
+                "mock_only": True,
+                "valid_until": day + timedelta(hours=5),
+                "scoring_run_id": str(RUN_ID),
+                "board": "buy",
+                "rank": 3,
+                "buy_limit_price": Decimal(100),
+                "sell_target_price": Decimal(110),
+                "stop_price": Decimal(90),
+                "invalidation_price": Decimal(95),
+                "volume": Decimal(1),
+            }
+            records = []
+            for minute, low, high in [(3, 99, 102), (61, 98, 111)]:
+                start = day + timedelta(minutes=minute)
+                records.append(
+                    AttributeMapping(
+                        **base,
+                        start=start,
+                        received_at=start + timedelta(minutes=1),
+                        low=Decimal(low),
+                        high=Decimal(high),
+                        close=Decimal(100),
+                    )
+                )
+            return SimpleNamespace(mappings=lambda: records)
         assert sql.startswith("SELECT ")
         if sql.startswith("SELECT set_config"):
             assert params == {"ms": "8000"}
@@ -417,7 +460,7 @@ async def test_trigger_is_exposed_in_scoring_reads(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("url,path,_example", ROUTES)
+@pytest.mark.parametrize("url,path,_example", [*ROUTES, (OUTCOMES, OUTCOMES, "")])
 @pytest.mark.parametrize(
     "enabled,configured,headers,status",
     [
@@ -750,3 +793,41 @@ async def test_binance_rows_carry_no_derived_plan(scoring_http):
     assert row["derived_level_plan"] is None
     assert row["derived_level_plan_reason"] == "plan_product_unsupported"
     assert not any("FROM public.level_plans" in sql for sql in db.statements)
+
+
+@pytest.mark.asyncio
+async def test_plan_outcome_read_matches_contract(scoring_http, monkeypatch):
+    client, db = scoring_http
+    read = candidate_scoring.read_outcomes
+
+    async def read_at_fixture_time(*args, **kwargs):
+        return await read(
+            *args, **kwargs, evaluated_at=datetime(2026, 12, 1, 4, tzinfo=UTC)
+        )
+
+    monkeypatch.setattr(candidate_scoring, "read_outcomes", read_at_fixture_time)
+    response = await client.get(
+        f"/mount{OUTCOMES}?market=kr&from=2026-12-01&to=2026-12-01",
+        headers=TOKEN,
+    )
+    assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "no-store"
+    assert len(db.statements) == 3
+    assert not db.active
+    body = response.json()
+    validate(OUTCOMES, 200, body)
+    example = yaml.safe_load((CONTRACT / "examples/plan_outcomes.yaml").read_text())
+    validate(OUTCOMES, 200, example)
+    assert body == example
+
+
+@pytest.mark.asyncio
+async def test_plan_outcome_inverted_range(scoring_http):
+    client, db = scoring_http
+    response = await client.get(
+        f"/mount{OUTCOMES}?market=kr&from=2026-12-02&to=2026-12-01",
+        headers=TOKEN,
+    )
+    assert response.status_code == 422
+    validate(OUTCOMES, 422, response.json())
+    assert not db.statements
