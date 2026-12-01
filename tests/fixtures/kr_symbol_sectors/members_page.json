@@ -1,0 +1,11 @@
+{
+  "stockListSortType": "INDUSTRY",
+  "stocks": [
+    {"itemCode": "032830", "stockName": "삼성생명", "stockEndType": "stock"},
+    {"itemCode": "085620", "stockName": "미래에셋생명", "stockEndType": "stock"}
+  ],
+  "groupInfo": {"no": 330, "totalCount": 2},
+  "totalCount": 2,
+  "page": 1,
+  "pageSize": 100
+}
