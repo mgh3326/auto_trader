@@ -259,6 +259,13 @@ def test_the_committed_report_carries_no_private_trading_data() -> None:
         "pre-market sell",
         "pilot sell",
         "pilot journal",
+        "11-30 buy",
+        "the 11-30",
+        "of the pilot kind",
+        "pilot rule",
+        "recorded fill",
+        "real nxt fill",
+        "overnight nxt round",
     ):
         assert token not in body, token
 

@@ -222,7 +222,7 @@ last. No plan or proposal followed. (Whether and where the operator held the sym
 (e.g. 단일판매ㆍ공급계약체결) to impact_hint and give DART rows an event time, so `disclosure_direction` is used"* — a
 fixed table, no model call (ROB-501).
 
-## Case 3 — SK하이닉스 000660 (an overnight NXT round is not reproducible by the after-hours-buy-only replay)
+## Case 3 — SK하이닉스 000660 (limits of the after-hours-buy-only replay)
 
 <!-- generated:timeline 000660 -->
 | known (KST) | source | what |
@@ -281,18 +281,17 @@ fixed table, no model call (ROB-501).
 - replay NXT after-hours range: low 1244000.0 high 1288000.0 close 1286000.0; KRX regular close 1261000.0 (unrevised_auction_bar)
 - replay entry: undeterminable (book_tape_not_read); bar touch of the limit: no bar reached it; outcome undeterminable (book_tape_not_read)
 
-**Scope.** Trading journals are private and are not described in this public report; the case-specific version is kept
-outside the repository. This section states only why the replay cannot reproduce an overnight NXT round of the pilot
-kind (a buy in the NXT after-market, a sell in the next NXT pre-market). Public fact from the table above: the stored
-NXT pre-market bars for the symbol are complete (50 of 50 minutes), so the pre-market was collected live.
+**Scope.** Trading journals are private and are not described in this public report. This section is hypothetical: it
+states only what the after-hours-buy-only replay can and cannot say about an NXT pre-market exit on the next day.
+Public fact from the table above: the stored NXT pre-market bars for the symbol are complete (50 of 50 minutes), so the
+pre-market was collected live.
 
-**Why the replay cannot reproduce it.** The replay (hk 7589/7639): (1) judges **one buy** of a level plan whose order
+**Why the replay cannot reproduce such an exit.** The replay (hk 7589/7639): (1) judges **one buy** of a level plan whose order
 goes live at or after the 16:30 decision and 16:00 — a buy placed in the 15:40–16:00 NXT window is before both; (2) exits only that
 entry, ending at 20:00 of the **same day** — there is no overnight carry, so the next-morning NXT pre-market (08:00–08:50) is
 outside every window it reads; (3) does not read holdings or any order journal, so a sell that nothing in the replay
 bought is invisible; (4) decides with a different rule: the replay plan is a buy limit 1,191,000 (target 1,329,000, stop
-1,099,000) below a market that traded 1,236,000–1,288,000 after hours, while the pilot rule uses its own bid/ask alternation; (5) has no book tape for the day: the tape exists from 12-01 only, so the 11-30 buy is
-`undeterminable`, and for 12-01 the tape directory is not readable here, so every replay row says
+1,099,000) below a market that traded 1,244,000–1,288,000 after hours, and any other order rule would give a different plan; (5) has no book tape for days before the tape starts (12-01), which would make such a day `undeterminable`, and for 12-01 the tape directory is not readable here, so every replay row says
 `book_tape_not_read` (**unknown**, missing source: `/var/lib/fillwire-serve/kis-tape/kis-book/`).
 
 **Decision.** For the system's own scoring: the buy board ranked 000660 #7 on 11-30 15:54 (policy v1) and **unranked
@@ -304,8 +303,8 @@ denominator (0.135–0.194 against a minimum of 0.5). No level plan existed.
 high 1,329,000, low 1,236,000, close 1,260,000; the replay's NXT after-hours range was 1,244,000–1,288,000.
 
 **Next improvement.** Proposed hk task title: *"kr_session_replay: replay journaled NXT legs, including an
-overnight carry into NXT pre-market, against the fillwire book tape, and compare its fill judgement with the recorded fill"* —
-the one test that shows whether the replay's fill judge agrees with a real NXT fill, which today it cannot because it
+overnight carry into NXT pre-market, against the fillwire book tape, and compare its fill judgement with the book evidence"* —
+the one test that shows whether the replay's fill judge agrees with an NXT fill that has independent evidence, which today it cannot because it
 only judges its own same-day after-hours buy.
 
 **Observation outside this case (not a proposal).** The readiness denominator counting pending news links kept the day's
