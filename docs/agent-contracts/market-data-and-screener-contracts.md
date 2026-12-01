@@ -2349,6 +2349,54 @@ Upbit 시장 경보 제외의 `detail`은 관측 상태(`upbit:warning`·`upbit:
   `toss_ai`·`analyst_action`(Benzinga 등급·Naver 목표가)·`earnings_result`이고,
   관측의 `source`는 원 소스와 사건 참조(`benzinga:analyst_rating:evt-…`)다. 회차
   증거의 `first_stored_session_reason`은 여러 저장소의 합성이라 `not_tracked`다.
+- **`intraday_move`** (KR·US·upbit, 가중치 1 → 0.5, buy +1·sell −1, hk 7912): 값은
+  `(P_now / P_ref) − 1`의 정확한 Decimal이고, `P_now`는 컷오프까지 **닫힌** 1분 봉의
+  최신 체결 종가, `P_ref`는 직전 정산 종가다. 일봉만 쓰던 점수가 세션 안에서 새
+  분봉이 들어올 때 움직이게 하는 요인이다(hk 7911의 분봉 추종 재구성).
+  - **읽는 표**: `research.kr_candles_1m`·`research.us_candles_1m`·
+    `public.crypto_candles_1m`뿐이다. `batch_id`가 backfill/promote 인 행은 최초
+    수신이 아니므로 버린다.
+  - **닫힘·수용**: `bar_start + 1분 + 10초 <= cutoff`이고 최초 수신
+    (`retrieved_at`, 크립토는 `coalesce(source_event_at, ingested_at)`, KRX 단일가
+    정정은 `revised_at`)이 컷오프보다 엄격히 앞서야 한다. 정정이 컷오프 뒤에
+    저장됐으면 원본 값을 쓴다(hk 7624의 `known_at` 규칙). 거래량 0 봉은 체결이
+    아니라 carry 라서 건너뛰고, 15분보다 오래된 봉은 읽지 않는다.
+  - **venue (KR)**: 컷오프가 든 세션의 venue다 — `session_segment_of`가 KRX
+    창(정규 09:00–15:30, 애프터 16:00–20:00)을 먼저 보므로 겹치는 09:00–15:20은
+    KRX, 15:40–20:00·08:00–08:50은 NXT다. 세션 밖(08:50–09:00·15:30–15:40 등)이거나
+    비거래일이면 행을 읽지 않고 전 종목 `stale`이다.
+  - **venue (US)**: 저장 표지는 KIS 창(`us_pre`/`us_regular`/`us_post`)에서 정하고,
+    그 창 안에서는 `US_DAY` 표지도 함께 받는다(데이마켓 봉은 달력이 있으면 US_DAY로
+    저장된다 — hk 6322). KIS 창 밖에서는 `US_DAY` 표지만 읽는다. 🔴 상장 거래소는
+    컷오프 시점에 증명된 행(`us_symbol_universe`가 `is_active`이고
+    `created_at < cutoff`·`updated_at < cutoff`)에서만 온다: 증명된 거래소의 행이
+    먼저이고, 같은 심볼의 다른 거래소 행이나 자동 등록 행은 섞지 않는다. 증명된
+    상장이 없으면 데이마켓 venue(`TOSS_INTEGRATED`·`KIS_DAY`)만 답할 수 있다. 한
+    시작 시각에 허용 venue가 여럿이면 상장 거래소 → `TOSS_INTEGRATED` → `KIS_DAY`
+    순서이고 `source`는 `intraday_move:<venue>`다.
+  - **P_ref (KR)**: 기준 세션은 **달력이 정한다** — 컷오프의 KST 날짜보다 엄격히
+    앞선 마지막 XKRX 세션이고, 달력이 답하지 못하면 기준이 없다(`not_collected`).
+    보이는 행에서 세션을 추론하지 않으므로 목요일 봉 하나만 있을 때 금요일 기준을
+    목요일로 늘리지 않는다. 그 세션의 `krx_official_daily` 행이 컷오프 이전에
+    수신됐으면 그 종가, 아니면 같은 세션의 정산된 `public.kr_candles_1d` KRX 봉이다
+    (정산 = `event_at`·최초 관측이 모두 컷오프 이전; 컷오프 뒤 재작성은 기존 일봉
+    PIT 재생으로 revision 이전 판본을 복원한다). 🔴 컷오프 당일 세션의 봉은 어떤
+    경우에도 P_ref가 아니다(hk 6245/hk 7624). US는 컷오프 아래 마지막 정산 정규장
+    종가, upbit는 마지막으로 끝난 UTC 일봉 종가다. P_ref가 없으면 `not_collected`다.
+  - **upbit 가용성**: `greatest(retrieved_at, coalesce(source_event_at,
+    ingested_at)) < cutoff`다 — 페이지를 나중에 받아 쓴 봉은 컷오프 시점에 없었으므로
+    `time_unproven`이고, 15분 stale 판정도 그 값을 쓴다(늦게 쓴 봉을 stale로 오인하지
+    않는다).
+  - **사유**: 세션 안에서 닫힌 체결 봉이 오늘 없으면 `not_collected`, 닫힌 봉이
+    있지만 어느 것도 컷오프 이전에 수용되지 않았으면 `time_unproven`, 15분 창 밖의
+    체결 봉이 **컷오프 이전에 수신되어** 있으면 `stale`이다. 그래서 컷오프 뒤에
+    처음 저장된 봉은 수집 증거가 아니다 — 과거 컷오프를 다시 계산할 때 첫 봉을
+    늦게 받은 종목이 `stale`(수집은 되는데 창 안에 없음)로 오인되지 않고
+    `not_collected`다. Binance는 이 레포에 분봉 표가 없어 `not_applicable`이다.
+  - `first_stored_session`은 그 시장 분봉 표가 컷오프 이전 수신으로 저장한 첫
+    세션이다 — **시장 전체** 기준이고 같은 최초 수신 규칙을 쓴다. 보드 후보가
+    바뀌어도 움직이지 않으며 `backfill`·`promote-` 행은 시작이 아니다(hk 7858의
+    검증 기준).
 - **선언만 된 슬롯**: `intraday_investor_flow`(hk 7826/7827, KR)는 소스 표가 아직
   없어 아무것도 읽지 않는다. KR `factor_validation`에서
   `source_state="not_collected"`이고 요인 값은 `missing`이며, KR 밖에서는

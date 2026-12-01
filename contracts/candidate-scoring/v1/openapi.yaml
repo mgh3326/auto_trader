@@ -491,7 +491,9 @@ components:
             receipt/stored time is not provably before the cutoff (including rows
             received or revised after it). stale: the latest admissible value is
             older than the factor allows (rsi_5m: not the cutoff''s KST session
-            day). not_applicable: the market or board does not use the factor.'
+            day; intraday_move: older than 15 minutes, or the cutoff is outside
+            every session of the market). not_applicable: the market or board
+            does not use the factor.'
         value:
           anyOf:
           - type: string
