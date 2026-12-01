@@ -2253,8 +2253,11 @@ Upbit 시장 경보 제외의 `detail`은 관측 상태(`upbit:warning`·`upbit:
 - **`rsi_5m`** (KR 전용, 가중치 1 → 0.5, buy −1·sell +1 — 일봉 `rsi`와 같은 방향):
   hk 7790 저장소 `research.kr_rsi_5m`에서 **같은 KST 세션 날짜**의 **가장 늦은
   닫힌** 5분 봉 RSI(14)를 쓴다. 닫힘이란 봉 종료(`bucket_start + 5분`)가 컷오프보다
-  엄격히 앞선 것이고, 그 봉의 저장(`first_received_at`, Wilder 입력 prefix 전체를
-  덮는다)도 컷오프보다 엄격히 앞서야 한다. 그래서 유예(grace) 경로로 확인된 짧은
+  엄격히 앞선 것이고, 🔴 그 RSI 행 자체도 컷오프보다 엄격히 앞서 저장됐어야
+  한다(`stored_at < cutoff` — `first_received_at`은 입력 분봉의 수신일 뿐이고
+  기록기가 늦게 append할 수 있다). 그래서 cutoff 이후에 추가된 행(늦은 recorder
+  실행이 만든 NULL 봉 포함)은 그 cutoff의 판단을 바꾸지 못하고, 관측 가용
+  시각(`first_observed_at`)도 `stored_at`이다. 또 유예(grace) 경로로 확인된 짧은
   봉이 닫히기 전에 들어오지 않고, 열린 봉·늦게 저장된 봉은 더 이른 닫힌 봉으로
   넘어간다. 같은 봉이 KRX·NTX에 함께 있으면 KRX를 쓴다. 🔴 그렇게 선택된 최신
   닫힌 봉의 `rsi`가 NULL이면(저장소의 `undefined_rsi` 등) 그 종목은 **관측 없음**
@@ -2290,7 +2293,7 @@ Upbit 시장 경보 제외의 `detail`은 관측 상태(`upbit:warning`·`upbit:
   `not_tracked`는 소스 자체가 없는 요인에만 쓴다. 후보가 0건인 회차도 읽기를
   건너뛰고 증거를 남기지 않는 대신 `wired`(또는 `not_collected`)와 그 소스의 첫
   저장 세션을 기록한다. `rsi_5m`의 첫 세션은
-  `first_received_at < cutoff`인 봉의 최소 KST 날짜이고, `sector_strength`는 뷰가
+  `first_received_at < cutoff`·`stored_at < cutoff`인 봉의 최소 KST 날짜이고, `sector_strength`는 뷰가
   실제로 쓴 봉 중 가장 이른 세션이다. 기존 요인은 `not_tracked`다. 이 값을
   hk 7858이 20세션 검증의 기준으로 쓴다. 과거 회차는 소급하지 않는다.
 - **계약**: `contracts/candidate-scoring/v1/openapi.yaml`의 `Factor`에 선택 필드

@@ -269,7 +269,9 @@ def test_rsi_5m_is_not_applicable_outside_kr():
 # --- rsi_5m point in time --------------------------------------------------
 
 
-def rsi_row(symbol="000660", *, start=None, rsi=62.5, received=None, venue="KRX"):
+def rsi_row(
+    symbol="000660", *, start=None, rsi=62.5, received=None, stored=None, venue="KRX"
+):
     return {
         "symbol": symbol,
         "venue": venue,
@@ -277,7 +279,8 @@ def rsi_row(symbol="000660", *, start=None, rsi=62.5, received=None, venue="KRX"
         "rsi": rsi,
         "first_received_at": received
         if received is not None
-        else CUTOFF - timedelta(seconds=1),
+        else CUTOFF - timedelta(seconds=2),
+        "stored_at": stored if stored is not None else CUTOFF - timedelta(seconds=1),
     }
 
 
@@ -292,6 +295,7 @@ def test_rsi_5m_takes_the_latest_closed_bucket():
     assert kept.value == Decimal("62.5")
     assert kept.source == "kr_rsi_5m:KRX"
     assert kept.event_at == kst(DAY, 13, 50)
+    # Availability is the row's own store write, not the minute receipts.
     assert kept.first_observed_at == CUTOFF - timedelta(seconds=1)
     assert kept.unavailable_reason(CUTOFF) is None
 
@@ -319,6 +323,7 @@ def test_rsi_5m_grace_confirmed_short_bucket_needs_a_closed_window():
             start=kst(DAY, 13, 50),
             rsi=70,
             received=early_receipt,
+            stored=early_receipt,
         )
     ]
     open_cutoff = kst(DAY, 13, 53)
@@ -340,7 +345,7 @@ def test_rsi_5m_null_latest_bucket_does_not_fall_back():
 def test_rsi_5m_rejects_late_or_foreign_rows():
     previous = DAY - timedelta(days=1)
     rows = [
-        rsi_row(received=CUTOFF),  # stored at the cutoff, not before it
+        rsi_row(stored=CUTOFF),  # the row appeared at the cutoff, not before it
         rsi_row(start=kst(previous, 13, 50)),  # another session day
         rsi_row(received=kst(DAY, 13, 40)),  # received before its own bucket
         rsi_row(rsi=150),  # outside 0..100
@@ -350,6 +355,24 @@ def test_rsi_5m_rejects_late_or_foreign_rows():
 
     assert set(observations) == {"000270"}
     assert observations["000270"].source == "kr_rsi_5m:NTX"
+
+
+def test_rsi_5m_row_written_after_the_cutoff_is_not_visible():
+    # A later recorder run appends the 13:55 bucket (NULL RSI) at 14:10; a
+    # build at 14:02 must still see the value it had then.
+    cutoff = kst(DAY, 14, 2)
+    rows = [
+        rsi_row(
+            start=kst(DAY, 13, 55),
+            rsi=None,
+            received=kst(DAY, 13, 56),
+            stored=kst(DAY, 14, 10),
+        ),
+        rsi_row(start=kst(DAY, 13, 50), rsi=40),
+    ]
+    observations = provisional.rsi_5m_observations(rows, cutoff)
+
+    assert observations["000660"].value == Decimal("40")
 
 
 def test_rsi_5m_prefers_krx_for_the_same_bucket():

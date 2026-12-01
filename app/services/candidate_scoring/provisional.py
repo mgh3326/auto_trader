@@ -53,18 +53,19 @@ BUCKET_WIDTH = timedelta(minutes=5)
 
 _RSI_5M = text("""
     SELECT DISTINCT ON (symbol) symbol, venue, bucket_start, rsi,
-           first_received_at
+           first_received_at, stored_at
     FROM research.kr_rsi_5m
     WHERE policy_version = :policy_version AND symbol IN :symbols
       AND (bucket_start AT TIME ZONE 'Asia/Seoul')::date = :day
       AND bucket_start + interval '5 minutes' < :cutoff
       AND first_received_at < :cutoff
+      AND stored_at < :cutoff
     ORDER BY symbol, bucket_start DESC, venue ASC
 """).bindparams(bindparam("symbols", expanding=True))
 _RSI_5M_FIRST = text("""
     SELECT min((bucket_start AT TIME ZONE 'Asia/Seoul')::date) AS session
     FROM research.kr_rsi_5m
-    WHERE first_received_at < :cutoff
+    WHERE first_received_at < :cutoff AND stored_at < :cutoff
 """)
 
 
@@ -95,11 +96,15 @@ def rsi_5m_observations(
     """Latest closed 5-minute RSI per symbol, or nothing for that symbol.
 
     Rows arrive newest first (``bucket_start DESC``). Only a bucket that has
-    closed before the cutoff and was stored before it can decide a symbol: an
-    open bucket, or one stored at/after the cutoff, falls through to the latest
-    earlier admissible bucket. The first admissible row *decides* the symbol,
-    so a NULL or invalid RSI there yields no observation instead of an older,
-    milder bucket.
+    closed before the cutoff, whose RSI row was stored before it, and whose
+    minutes were received before it can decide a symbol: an open bucket, or one
+    written at/after the cutoff, falls through to the latest earlier admissible
+    bucket. The first admissible row *decides* the symbol, so a NULL or invalid
+    RSI there yields no observation instead of an older, milder bucket.
+
+    ``stored_at`` is when the RSI observation itself was appended, which is
+    what makes it knowable; ``first_received_at`` only covers the underlying
+    minutes and can precede a late writer run.
     """
     day = cutoff.astimezone(KST).date()
     result: dict[str, Observation] = {}
@@ -110,15 +115,18 @@ def rsi_5m_observations(
             continue
         start = row["bucket_start"]
         received = row["first_received_at"]
-        if start is None or received is None:
+        stored = row["stored_at"]
+        if start is None or received is None or stored is None:
             continue
         if start.astimezone(KST).date() != day:
             continue
         if start + BUCKET_WIDTH >= cutoff:
             continue
-        # The store's receipt covers the whole Wilder input prefix, so a
-        # bucket is admissible only once it was stored before the cutoff.
-        if received >= cutoff or received < start:
+        # The row must have existed at the cutoff, and its inputs must have
+        # been received no later than the row was written.
+        if stored >= cutoff or received >= cutoff or received > stored:
+            continue
+        if received < start:
             continue
         decided.add(symbol)
         value = row["rsi"]
@@ -131,7 +139,7 @@ def rsi_5m_observations(
         if not score.is_finite() or not 0 <= score <= 100:
             continue
         result[symbol] = Observation(
-            score, start, received, f"kr_rsi_5m:{row['venue']}"
+            score, start, stored, f"kr_rsi_5m:{row['venue']}"
         )
     return result
 
