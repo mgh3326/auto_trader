@@ -108,6 +108,12 @@ while IFS= read -r line; do
     fi
 done < "$ENV_EXAMPLE_FILE"
 
+# Test-only database selection: the pytest guard derives its run-owned target
+# from this localhost base URL and never connects during collection.
+if [ -n "$GITHUB_ENV" ]; then
+    echo "AUTO_TRADER_TEST_DATABASE_URL=postgresql+asyncpg://postgres:postgres@localhost:5432/test_db" >> "$OUTPUT_TARGET"
+fi
+
 # 필수 테스트 환경 변수 추가
 echo "ENVIRONMENT=test" >> "$OUTPUT_TARGET"
 
