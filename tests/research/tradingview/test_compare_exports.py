@@ -410,6 +410,17 @@ def test_export_rejects_bad_trade_groups(tmp_path) -> None:
     with pytest.raises(ExportFormatError, match="ascend by one"):
         read_trades_csv(gap, export_tz=UTC)
 
+    early_open = tmp_path / "early_open.csv"
+    early_open.write_text(
+        "Trade #,Type,Date and time,Signal,Price KRW\n"
+        "1,Entry long,2026-02-12 06:30,Long,93\n"
+        "2,Entry long,2026-02-12 07:30,Long,94\n"
+        "2,Exit long,2026-02-13 06:30,,97\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ExportFormatError, match="before later trades"):
+        read_trades_csv(early_open, export_tz=UTC)
+
     wrong_side = tmp_path / "wrong_side.csv"
     wrong_side.write_text(
         "Trade #,Type,Date and time,Signal,Price KRW\n"
@@ -565,6 +576,37 @@ def test_level_plan_resumes_at_the_first_close_after_expiry(monkeypatch) -> None
     offsets = {(cutoff - _START).days for cutoff in built}
     assert 24 in offsets, "planning resumes at the first close at/after expiry"
     assert 21 not in offsets, "a plan must not be replaced before it expires"
+
+
+def test_level_plan_resumes_on_the_observed_expiry_bar(monkeypatch) -> None:
+    built: list[datetime] = []
+    original = level_rules.build_plan
+
+    def spy(request: level_rules.PlanRequest):
+        plan = original(request)
+        if plan.state == "active":
+            built.append(request.cutoff)
+        return plan
+
+    monkeypatch.setattr(level_rules, "build_plan", spy)
+    # The day-19 plan expires on day 22, and day 22 is observed while one row
+    # of the crypto window is still free: the replacement belongs on day 22.
+    days = list(range(20)) + [21, 22] + list(range(24, 41))
+    bars = [
+        BarRow(
+            time=_START + timedelta(days=day),
+            open=Decimal("100"),
+            high=Decimal("102"),
+            low=Decimal("100"),
+            close=Decimal("100"),
+        )
+        for day in days
+    ]
+    replay_level_plan(bars, symbol="KRW-BTC", market="upbit")
+
+    offsets = {(cutoff - _START).days for cutoff in built}
+    assert 22 in offsets, "the observed expiry bar hosts the replacement plan"
+    assert 24 not in offsets, "planning must not skip the expiry bar"
 
 
 def test_cli_rejects_a_non_finite_match_window(tmp_path, capsys) -> None:

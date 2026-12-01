@@ -279,7 +279,7 @@ def read_trades_csv(
 
         trades: list[TvTrade] = []
         open_entries = 0
-        for group in groups:
+        for position, group in enumerate(groups):
             entry_row = group["entry"]
             exit_row = group["exit"]
             if entry_row is None:
@@ -289,8 +289,14 @@ def read_trades_csv(
                     f" exit {exit_row['side']} without an entry"
                 )
             if exit_row is None:
-                # A file can end on an open trade; it is never turned into a
-                # round trip.
+                assert isinstance(entry_row, dict)
+                if position != len(groups) - 1:
+                    raise ExportFormatError(
+                        f"line {entry_row['row']}: Trade # {group['number']} has"
+                        f" an entry without an exit before later trades"
+                    )
+                # Only a trailing open trade is reported; it is never turned
+                # into a round trip.
                 open_entries += 1
                 continue
             assert isinstance(entry_row, dict)
