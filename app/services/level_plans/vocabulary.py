@@ -105,6 +105,8 @@ RATIONALE_CODES: Final[tuple[str, ...]] = (
     "halted_suspect",
     "symbol_not_nxt_eligible",
     "expiry_passed",
+    # hk 8005: the scoring run excluded the symbol from its buy board
+    "scoring_run_excluded",
 )
 
 WATCH_REASONS: Final[frozenset[str]] = frozenset(
@@ -126,6 +128,7 @@ WATCH_REASONS: Final[frozenset[str]] = frozenset(
         "halted_suspect",
         "symbol_not_nxt_eligible",
         "expiry_passed",
+        "scoring_run_excluded",
     }
 )
 

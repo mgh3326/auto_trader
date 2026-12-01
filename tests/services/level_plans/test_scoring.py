@@ -203,3 +203,158 @@ def test_an_unranked_buy_row_is_not_a_candidate() -> None:
     assert selection.symbols == ("005930", "000270")
     assert "068270" not in selection.picks
     assert "035420" not in selection.picks
+
+
+# ---- hk 8005: buy exclusions and holdings state -----------------------------
+
+
+def _excluding_run(
+    *, sell: tuple[str, ...] = (), board_states: dict[str, Any] | None = None
+) -> scoring.ScoringRun:
+    return scoring.parse_run(
+        {
+            "id": RUN_ID,
+            "market": "kr",
+            "cutoff_at": NOW,
+            "stored_at": NOW,
+            "payload": {
+                "buy": [
+                    {"symbol": "005930", "rank": 1, "buy_strength": "1"},
+                    {
+                        "symbol": "068270",
+                        "rank": None,
+                        "exclusion_reason": "market_risk",
+                        "score_unavailable_reason": "excluded",
+                    },
+                    {
+                        "symbol": "035420",
+                        "rank": None,
+                        "score_unavailable_reason": "required_factor_missing:momentum",
+                    },
+                    {
+                        "symbol": "459580",
+                        "rank": None,
+                        "exclusion_reason": "stable_list",
+                    },
+                    {"symbol": "000270", "rank": None},
+                ],
+                "sell": [
+                    {"symbol": symbol, "rank": None, "reduce_basis": "-0.5"}
+                    for symbol in sell
+                ],
+                "board_states": board_states or {},
+            },
+        }
+    )
+
+
+def test_a_watchlisted_symbol_the_run_excluded_is_recorded_not_planned() -> None:
+    selection = scoring.select(
+        _excluding_run(),
+        watchlist=("068270", "035420", "459580", "000270"),
+        limit=20,
+    )
+    assert selection.excluded == {
+        "068270": "market_risk",
+        "035420": "required_factor_missing:momentum",
+        "459580": "stable_list",
+        "000270": "not_ranked",
+    }
+    assert selection.held_excluded == {}
+    # They are still listed (so the producer records a watch row) but none of
+    # them carries a board pick.
+    assert set(selection.excluded) <= set(selection.symbols)
+    assert not set(selection.excluded) & set(selection.picks)
+
+
+def test_a_held_excluded_symbol_keeps_its_reduce_plan() -> None:
+    selection = scoring.select(
+        _excluding_run(sell=("068270",)), watchlist=("068270",), limit=20
+    )
+    assert selection.excluded == {}
+    assert selection.held_excluded == {"068270": "market_risk"}
+    assert selection.picks["068270"].board == "sell"
+    assert selection.symbols.count("068270") == 1
+
+
+def test_a_held_excluded_symbol_off_the_watchlist_is_recorded_too() -> None:
+    selection = scoring.select(_excluding_run(sell=("035420",)), limit=20)
+    assert selection.held_excluded == {"035420": "required_factor_missing:momentum"}
+    assert selection.excluded == {}
+
+
+def test_an_excluded_symbol_off_the_watchlist_is_still_not_a_candidate() -> None:
+    selection = scoring.select(_excluding_run(), watchlist=(), limit=20)
+    assert selection.symbols == ("005930",)
+    assert selection.excluded == {}
+
+
+def test_a_nxt_ineligible_excluded_symbol_is_dropped() -> None:
+    selection = scoring.select(
+        _excluding_run(), watchlist=("068270",), limit=20, eligible={"005930"}
+    )
+    assert "068270" not in selection.symbols
+    assert selection.excluded == {}
+
+
+@pytest.mark.parametrize(
+    ("states", "expected"),
+    [
+        ({}, "not_recorded"),
+        ({"sell": {"state": "not_applicable", "reason": None}}, "not_applicable"),
+        (
+            {
+                "sell": {
+                    "state": "unavailable",
+                    "reason": "holdings_read_failed",
+                    "holdings_accounts": {"a": {"state": "read_failed"}},
+                }
+            },
+            "read_failed",
+        ),
+        (
+            {
+                "sell": {
+                    "state": "empty",
+                    "reason": None,
+                    "holdings_accounts": {
+                        "a": {"state": "ok"},
+                        "b": {"state": "read_failed"},
+                    },
+                }
+            },
+            "read_failed",
+        ),
+        (
+            {
+                "sell": {
+                    "state": "unavailable",
+                    "reason": "holdings_snapshot_unavailable",
+                }
+            },
+            "unavailable",
+        ),
+        (
+            {"sell": {"state": "held", "reason": "holdings_snapshot_stale"}},
+            "unconfirmed",
+        ),
+        (
+            {
+                "sell": {
+                    "state": "empty",
+                    "reason": "confirmed_empty",
+                    "holdings_accounts": {"a": {"state": "confirmed_empty"}},
+                }
+            },
+            "confirmed_empty",
+        ),
+        (
+            {"sell": {"state": "ranked", "reason": None}},
+            "ok",
+        ),
+    ],
+)
+def test_holdings_state_keeps_a_failed_read_apart_from_zero_holdings(
+    states: dict[str, Any], expected: str
+) -> None:
+    assert scoring.holdings_state(_excluding_run(board_states=states)) == expected

@@ -85,10 +85,49 @@ def test_market_symbol_check_matches_the_migration() -> None:
     assert expected in rendered
 
 
+def _exclusion_sql(fn: str) -> str:
+    spec = importlib.util.spec_from_file_location(
+        "hk8005_migration", ROOT / "alembic/versions/20261202_hk8005_plan_excluded.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    buffer = io.StringIO()
+    context = MigrationContext.configure(
+        dialect_name="postgresql",
+        opts={"as_sql": True, "output_buffer": buffer},
+    )
+    with Operations.context(context):
+        getattr(module, fn)()
+    return buffer.getvalue()
+
+
+def _array_codes(sql: str) -> tuple[str, ...]:
+    start = sql.index("rationale_codes <@ ARRAY[") + len("rationale_codes <@ ARRAY[")
+    end = sql.index("]::text[]", start)
+    return tuple(item.strip().strip("'") for item in sql[start:end].split(","))
+
+
 def test_vocabulary_matches_the_migration_literals() -> None:
     module = _load()
     assert tuple(module.MARKET_VALUES) == vocabulary.MARKETS
-    assert tuple(module.RATIONALE_VALUES) == vocabulary.RATIONALE_CODES
+    # hk 7464 created the CHECK; hk 8005 widened it by exactly one code.
+    previous = tuple(module.RATIONALE_VALUES)
+    assert previous == vocabulary.RATIONALE_CODES[:-1]
+    assert vocabulary.RATIONALE_CODES[-1] == "scoring_run_excluded"
+    assert "scoring_run_excluded" in vocabulary.WATCH_REASONS
+    assert _array_codes(_exclusion_sql("upgrade")) == vocabulary.RATIONALE_CODES
+    assert _array_codes(_exclusion_sql("downgrade")) == previous
+
+
+def test_the_widening_finds_the_check_by_definition_and_refuses_downgrade() -> None:
+    up = _exclusion_sql("upgrade")
+    assert "pg_get_constraintdef(oid) LIKE" in up
+    assert "FROM pg_constraint" in up
+    assert "ck_level_plans_rationale_codes" in up
+    down = _exclusion_sql("downgrade")
+    assert "refusing to downgrade" in down
+    assert down.index("refusing to downgrade") < down.index("DROP CONSTRAINT")
 
 
 def test_guard_ddl_refuses_updates_and_truncates() -> None:
