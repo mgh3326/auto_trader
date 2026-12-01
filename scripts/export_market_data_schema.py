@@ -1,4 +1,4 @@
-"""Export the stored-chart PostgreSQL column and key contract without a database."""
+"""Export the stored market-data PostgreSQL column and key contract without a database."""
 
 import json
 import re
@@ -12,12 +12,14 @@ from sqlalchemy import ForeignKeyConstraint, PrimaryKeyConstraint, UniqueConstra
 from sqlalchemy.dialects import postgresql
 
 from app.models.crypto_candles import CryptoCandle1d, CryptoCandle1m
+from app.models.market_events import MarketEvent
 
 ROOT = Path(__file__).resolve().parents[1]
 SNAPSHOT = ROOT / "contracts/market-data/v1/tables.json"
 WRITER_REVISION = "20261130_hk7488_mdata_writer"
 AUCTION_REVISION = "20261130_hk7543_auction_obs"
 AUCTION_TABLE = "research.kr_auction_observations"
+MARKET_EVENTS_TABLE = "public.market_events"
 REVIEWED_HEAD = AUCTION_REVISION
 
 # These migrations contain the raw SQL definitions and column changes. Crypto
@@ -123,7 +125,7 @@ def build_snapshot():
     # New migrations touching chart DDL must be brought into this projection.
     # Limit inspection to post-baseline revisions, so data-only changes in
     # historical migrations do not become snapshot inputs.
-    market_data_tables = (*writer.CHART_TABLES, AUCTION_TABLE)
+    market_data_tables = (*writer.CHART_TABLES, AUCTION_TABLE, MARKET_EVENTS_TABLE)
     known_names = "|".join(re.escape(name.split(".")[1]) for name in market_data_tables)
     chart_name = rf"(?:public\.|research\.)?(?:{known_names}|\w+_candles_\w+)\b"
     structural_ddl = re.compile(
@@ -140,7 +142,7 @@ def build_snapshot():
         sql = offline_sql(revisions.get_revision(revision).module)
         apply_ddl(tables, sql, market_data_tables)
 
-    for model in (CryptoCandle1m, CryptoCandle1d):
+    for model in (CryptoCandle1m, CryptoCandle1d, MarketEvent):
         table = model.__table__
         keys = [
             {

@@ -6,6 +6,7 @@ from alembic.script import ScriptDirectory
 from scripts.export_market_data_schema import (
     AUCTION_REVISION,
     AUCTION_TABLE,
+    MARKET_EVENTS_TABLE,
     ROOT,
     SNAPSHOT,
     WRITER_REVISION,
@@ -47,7 +48,9 @@ def test_market_data_permission_scope_and_downgrade(monkeypatch):
         "USAGE ON SCHEMA public, research",
         *(
             f"SELECT, INSERT ON TABLE {table}"
-            for table in snapshot.keys() - daily_revisions - {AUCTION_TABLE}
+            for table in snapshot.keys()
+            - daily_revisions
+            - {AUCTION_TABLE, MARKET_EVENTS_TABLE}
         ),
         *(f"SELECT ON TABLE {table}" for table in daily_revisions),
         "SELECT, INSERT ON TABLE public.crypto_instruments",
@@ -96,3 +99,65 @@ def test_auction_revision_grants_writer_and_repeats_the_skip_warning():
         "RAISE WARNING 'Market-data grants skipped: at_marketdata_writer is absent'"
         in upgrade
     )
+
+
+def test_market_events_writer_grants_and_downgrade(monkeypatch):
+    directory = ScriptDirectory(str(ROOT / "alembic"))
+    migration = directory.get_revision("20261201_hk7715_market_events").module
+    upgrade = offline_sql(migration)
+    with monkeypatch.context() as patch:
+        patch.setattr(migration, "upgrade", migration.downgrade)
+        downgrade = offline_sql(migration)
+
+    role_guard = (
+        "SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'at_marketdata_writer'"
+    )
+    assert re.search(
+        r"has_any_column_privilege\(\s*'at_marketdata_writer', 'public.market_events', 'UPDATE'",
+        upgrade,
+    )
+    assert re.search(
+        r"has_table_privilege\(\s*'at_marketdata_writer', 'public.market_events', 'DELETE'",
+        upgrade,
+    )
+    assert (
+        "RAISE EXCEPTION 'at_marketdata_writer already has UPDATE or DELETE" in upgrade
+    )
+    expected = {
+        "SELECT, INSERT ON TABLE public.market_events",
+        "USAGE ON SEQUENCE public.market_events_id_seq",
+    }
+    for sql, verb, direction in (
+        (upgrade, "GRANT", "TO"),
+        (downgrade, "REVOKE", "FROM"),
+    ):
+        assert sql.index(role_guard) < sql.index(verb) < sql.rindex("END IF;")
+        assert (
+            set(re.findall(rf"{verb} (.+?) {direction} at_marketdata_writer;", sql))
+            == expected
+        )
+    assert (
+        "RAISE WARNING 'Market-data grants skipped: at_marketdata_writer is absent'"
+        in upgrade
+    )
+
+
+def test_market_events_export_contains_dart_columns():
+    table = build_snapshot()[MARKET_EVENTS_TABLE]
+    columns = table["columns"]
+    for name in ("source", "category", "market"):
+        assert columns[name] == {"type": "text", "nullable": False}
+    for name in (
+        "source_event_id",
+        "symbol",
+        "group_key",
+        "source_url",
+        "published_precision",
+        "published_offset",
+    ):
+        assert columns[name] == {"type": "text", "nullable": True}
+    assert columns["published_date"] == {"type": "date", "nullable": True}
+    assert columns["raw_payload_json"] == {"type": "jsonb", "nullable": True}
+    for name in ("first_received_at", "published_at"):
+        assert columns[name] == {"type": "timestamp with time zone", "nullable": True}
+    assert {"kind": "primary_key", "columns": ["id"]} in table["keys"]
