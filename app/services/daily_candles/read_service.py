@@ -169,6 +169,10 @@ def drop_forming_daily_rows(
     never persisted into ``kr/us_candles_1d`` as an authoritative daily row.
     ``market`` is ``'kr'`` or ``'us'``. If the last final session cannot be
     determined, the frame is returned unchanged (best-effort write-back).
+
+    🔴 KR writers use ``daily_candles.kr_daily_bars.drop_same_day_kr_rows``
+    instead (hk 7647): a KRX day is final only from the next KST date, so this
+    15:35-cutoff view must not gate a KR write.
     """
     if frame is None or frame.empty:
         return frame
@@ -404,9 +408,11 @@ async def write_back_kr(
 ) -> int:
     """Write a freshly fetched KR daily frame back into ``kr_candles_1d``.
 
-    Rows whose session is not yet final (today's forming intraday bar) are
-    dropped before the upsert so a partial bar is never persisted as an
-    authoritative daily row.
+    Rows whose KST session day is the run's KST today are dropped before the
+    upsert: a KST trading day is still trading on its own date (after-market
+    included), so its bar is not the settled close and only the daily sync may
+    store it, once a later run sees it settled. Reads elsewhere still serve the
+    live frame to their caller.
 
     Best-effort: any error is swallowed and logged so that write-back
     failures never propagate to the caller's read path. Returns the number
@@ -417,15 +423,25 @@ async def write_back_kr(
     try:
         from app.core.db import AsyncSessionLocal
         from app.services.daily_candles.converters import frame_to_rows
+        from app.services.daily_candles.kr_daily_bars import (
+            drop_same_day_kr_rows,
+            kr_run_date,
+        )
         from app.services.daily_candles.repository import (
             DailyCandlesRepository,
             MarketKey,
         )
 
-        frame = drop_forming_daily_rows(frame, market="kr", now=now)
-        repo_rows = frame_to_rows(
-            frame, symbol=symbol, partition=partition, source=source
+        repo_rows, dropped = drop_same_day_kr_rows(
+            frame_to_rows(frame, symbol=symbol, partition=partition, source=source),
+            run_date=kr_run_date(now),
         )
+        if dropped:
+            logger.debug(
+                "write_back_kr dropped %d same-day row(s) symbol=%s",
+                dropped,
+                symbol,
+            )
         if not repo_rows:
             return 0
         async with AsyncSessionLocal() as session:

@@ -853,10 +853,61 @@ async def test_write_back_kr_all_forming_rows_writes_nothing():
 
 
 @pytest.mark.asyncio
-async def test_write_back_kr_after_cutoff_keeps_todays_bar():
-    """After 15:35 KST, today's bar is final and must be persisted."""
+async def test_write_back_kr_after_cutoff_still_drops_todays_bar():
+    """After 15:35 KST today's bar is still unsettled (hk 7647).
+
+    The KRX regular close for session S is authoritative only from the next
+    KST day; a 20:28 KST run carries the after-hours print. The writer must
+    hand only the earlier bar to the repository, which is the sole writer of
+    ``kr_candles_1d`` and of its revision log — so no row and no revision is
+    created for S.
+    """
     latest, prev = _krx_latest_and_prev_session()
-    after_cutoff = _kst_at(latest, 16, 0)
+    after_hours = _kst_at(latest, 20, 28)
+    frame = pd.DataFrame(
+        [
+            {
+                "date": prev,
+                "open": 100.0,
+                "high": 110.0,
+                "low": 90.0,
+                "close": 105.0,
+                "volume": 1000.0,
+                "value": 105000.0,
+            },
+            {
+                "date": latest,  # after-hours price of the trading day
+                "open": 105.0,
+                "high": 108.0,
+                "low": 104.0,
+                "close": 107.0,
+                "volume": 500.0,
+                "value": 53500.0,
+            },
+        ]
+    )
+    upsert_mock = AsyncMock(return_value=1)
+
+    with (
+        patch("app.core.db.AsyncSessionLocal", new=lambda: _FakeSession()),
+        patch(
+            "app.services.daily_candles.repository.DailyCandlesRepository.upsert_rows",
+            new=upsert_mock,
+        ),
+    ):
+        upserted = await write_back_kr(frame, symbol="ZZWBKR3", now=after_hours)
+
+    assert upserted == 1
+    upsert_mock.assert_awaited_once()
+    persisted = upsert_mock.call_args.kwargs["rows"]
+    assert [r.time_utc.date() for r in persisted] == [prev]
+
+
+@pytest.mark.asyncio
+async def test_write_back_kr_next_morning_writes_the_settled_bar():
+    """The first run on the next KST day writes the previous session's bar."""
+    latest, prev = _krx_latest_and_prev_session()
+    next_morning = _kst_at(latest + dt.timedelta(days=1), 7, 10)
     frame = pd.DataFrame(
         [
             {
@@ -888,7 +939,7 @@ async def test_write_back_kr_after_cutoff_keeps_todays_bar():
             new=upsert_mock,
         ),
     ):
-        upserted = await write_back_kr(frame, symbol="ZZWBKR3", now=after_cutoff)
+        upserted = await write_back_kr(frame, symbol="ZZWBKR4", now=next_morning)
 
     assert upserted == 2
     persisted = upsert_mock.call_args.kwargs["rows"]

@@ -34,6 +34,7 @@ from app.services.brokers.kiwoom.chart_compare import (
     extract_rows,
     normalize_value,
 )
+from app.services.daily_candles.kr_daily_bars import drop_same_day_kr_rows
 
 logger = logging.getLogger(__name__)
 
@@ -331,6 +332,16 @@ class KiwoomDailyCandleRepository:
         self._session = session
 
     async def insert_missing(self, rows: Sequence[KiwoomDailyCandle]) -> int:
+        if not rows:
+            return 0
+        # hk 7647: a same-day KR bar is an intraday/after-hours print, not the
+        # settled close. Only a later run may store it.
+        rows, same_day_dropped = drop_same_day_kr_rows(rows)
+        if same_day_dropped:
+            logger.info(
+                "Kiwoom Stage 2 daily: dropped %d same-day KR bar(s)",
+                same_day_dropped,
+            )
         if not rows:
             return 0
         payload = [
