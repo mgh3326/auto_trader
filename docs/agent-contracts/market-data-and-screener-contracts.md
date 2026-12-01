@@ -2491,3 +2491,34 @@ JSON 보고서를 표준 출력에만 쓰고, `--out` 은 새 파일 하나만 �
   19:39 1,245,000 도달, 19:58 종가 1,249,000 — 와 호가 기반 체결·비용·PIT·CLI·정적 경계), `test_book_tape.py`
   (문서화된 테이프 형식으로 만든 합성 줄: 체결 가능·가격 부족·잔량 부족·행 없음·재연결 공백·결정 뒤 수신 행). 실데이터 값은
   운영 리더로 CLI 를 돌려 확인한다.
+
+### Factortrail live board PostgreSQL reader (hk 7788)
+
+Factortrail's live board may read AT PostgreSQL through the dedicated
+`at_factortrail_reader` role. The additive migration grants schema `USAGE`
+only on `public`, `research`, and `review`, and table `SELECT` only on this
+explicit list:
+
+- `review.candidate_scoring_runs` (its JSONB payload contains the scored rows)
+- `research.kr_candles_1m`, `research.us_candles_1m`, `public.crypto_candles_1m`
+- `public.market_events`, `public.market_event_values`
+- `public.kr_symbol_universe`, `public.us_symbol_universe`,
+  `public.upbit_symbol_universe`
+- `public.crypto_instruments` columns `id`, `venue`, and `venue_symbol`, so a
+  crypto minute's `instrument_id` can resolve to the board's symbol and venue
+
+The group role is `NOLOGIN NOINHERIT`. If it is absent and the migration runner
+cannot create roles, or the dedicated login is absent, the migration warns and
+skips the grants so the Alembic upgrade can continue. Before migration, a database administrator must
+provision the group and the dedicated `factortrail_board_login`, and grant that
+login `CONNECT` on the database. After the migration grants the reader ACL, the
+administrator grants the group to the login with `INHERIT TRUE`, `SET FALSE`,
+and `ADMIN FALSE`, then verifies the login's effective permissions before
+enabling the board. The role receives no write or sequence grants. If the
+migration already ran while the group or login was absent, an authorized object
+owner replays only its generated grant DO block; see the
+[Factortrail reader provisioning runbook](../runbooks/factortrail-postgres-reader.md).
+Adding a table to the board's PostgreSQL reads requires an explicit table-list
+change in a new additive migration; do not broaden the role to schema-wide or
+future-table grants. Redis access for the board is governed separately by the
+Factortrail direct-read decision.
