@@ -63,7 +63,8 @@ async def test_kr_parking_holdings_only_join_the_cash_raising_board():
                 mapped(
                     [
                         {
-                            "account": "kis:test",
+                            "account": "kis:kis_live:" + "a" * 64,
+                            "market": "kr",
                             "observed_at": KNOWN,
                             "reasons": [],
                             "holdings": [
@@ -78,7 +79,14 @@ async def test_kr_parking_holdings_only_join_the_cash_raising_board():
                                     "quantity": "1",
                                 },
                             ],
-                        }
+                        },
+                        {
+                            "account": "toss:toss_live:" + "b" * 64,
+                            "market": "kr",
+                            "observed_at": KNOWN,
+                            "reasons": [],
+                            "holdings": [],
+                        },
                     ]
                 ),
                 SimpleNamespace(scalars=lambda: ["459580", "000660"]),
@@ -311,3 +319,219 @@ def test_old_run_without_new_boards_still_lists():
     )
     old = {key: payload[key] for key in ("buy", "sell")}
     assert top_candidates(old, 1) == {"buy": payload["buy"][:1], "sell": []}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("state", "age", "with_positions", "reasons", "board_state", "board_reason"),
+    [
+        ("ok", 0, True, [], "ranked", None),
+        (
+            "stale",
+            8,
+            True,
+            [],
+            "held",
+            "holdings_snapshot_stale",
+        ),
+        (
+            "stale",
+            8,
+            False,
+            [],
+            "held",
+            "holdings_snapshot_stale",
+        ),
+        (
+            "partial",
+            0,
+            False,
+            ["holdings_completeness_unknown"],
+            "held",
+            "holdings_snapshot_partial",
+        ),
+        (
+            "partial",
+            0,
+            True,
+            ["holdings_completeness_unknown"],
+            "held",
+            "holdings_snapshot_partial",
+        ),
+        ("confirmed_empty", 0, False, [], "empty", "confirmed_empty"),
+        (
+            "read_failed",
+            0,
+            False,
+            ["holdings_read_failed"],
+            "unavailable",
+            "holdings_read_failed",
+        ),
+    ],
+)
+async def test_holdings_state_excludes_retired_and_unidentified_series(
+    state, age, with_positions, reasons, board_state, board_reason
+):
+    from app.schemas.candidate_scoring import BoardStates
+
+    observed = KNOWN - timedelta(days=age)
+    last_good = observed - timedelta(days=1) if reasons else observed
+    active, retired, unknown = (
+        "kis:kis_live:" + account
+        for account in ("a" * 64, "b" * 64, "identity_unknown")
+    )
+    positions = [
+        {"symbol": symbol, "currency": "KRW", "quantity": "1"}
+        for symbol in ("005930", "000270", "459580")
+    ]
+    db = SimpleNamespace(
+        execute=AsyncMock(
+            side_effect=[
+                mapped([]),
+                mapped(
+                    [
+                        {
+                            "account": account,
+                            "market": "kr",
+                            "observed_at": observed - timedelta(days=delta),
+                            "last_good_snapshot_at": last_good
+                            if account == active
+                            else None,
+                            "reasons": notes,
+                            "holdings": rows,
+                        }
+                        for account, delta, notes, rows in (
+                            (
+                                retired,
+                                20,
+                                [],
+                                [
+                                    {
+                                        "symbol": "123456",
+                                        "currency": "KRW",
+                                        "quantity": "2",
+                                    }
+                                ],
+                            ),
+                            (unknown, 15, ["account_identity_unknown"], positions),
+                            (active, 0, reasons, positions if with_positions else []),
+                            ("toss:toss_live:" + "c" * 64, 0, [], []),
+                        )
+                    ]
+                ),
+                SimpleNamespace(scalars=lambda: ["000660", "035420"]),
+            ]
+        ),
+    )
+    boards, coverage = await inputs.symbols_at(db, "kr", CUTOFF)
+    assert "123456" not in boards["sell"]
+    assert bool(boards["sell"]) is with_positions
+    universe = {
+        board: [
+            Candidate(symbol, priced(value))
+            for value, symbol in enumerate(sorted(symbols), 1)
+        ]
+        for board, symbols in boards.items()
+    }
+    payload = build_payload(universe, CUTOFF, "kr", load_policy(), coverage)
+    projection = BoardStates.model_validate(payload["board_states"]).model_dump(
+        mode="json"
+    )
+    for board in ("sell", "cash_raising"):
+        projected = projection[board]
+        assert (projected["state"], projected["reason"]) == (board_state, board_reason)
+        (kis,) = (
+            details
+            for account, details in projected["holdings_accounts"].items()
+            if account.startswith("kis:")
+        )
+        assert kis == {
+            "state": state,
+            "last_good_snapshot_at": last_good.isoformat().replace("+00:00", "Z"),
+        }
+        if with_positions and state in {"stale", "partial"}:
+            assert all(row["rank"] is None for row in payload[board])
+        assert sorted(projected["excluded_holdings_accounts"].values()) == [
+            "retired",
+            "unidentified",
+        ]
+
+
+def test_empty_account_does_not_prove_missing_broker_has_no_positions():
+    boards = {board: set() for board in inputs.BOARDS}
+    coverage = inputs._active_holdings(
+        [
+            {
+                "account": "kis:kis_live:" + "a" * 64,
+                "market": "kr",
+                "observed_at": KNOWN,
+                "reasons": [],
+                "holdings": [],
+            }
+        ],
+        "kr",
+        boards,
+    )
+    payload = build_payload({}, CUTOFF, "kr", load_policy(), coverage)
+    for board in ("sell", "cash_raising"):
+        state = payload["board_states"][board]
+        assert (state["state"], state["reason"]) == (
+            "unavailable",
+            "holdings_snapshot_unavailable",
+        )
+        assert (
+            list(state["holdings_accounts"].values())[0]["state"] == "confirmed_empty"
+        )
+
+
+@pytest.mark.parametrize("rotated", [False, True])
+def test_missing_market_observation_holds_boards_with_known_rows(rotated):
+    boards = {board: set() for board in inputs.BOARDS}
+    old_kis = "kis:kis_live:" + "a" * 64
+    new_kis = "kis:kis_live:" + "b" * 64
+    holding = {"symbol": "AAPL", "currency": "USD", "quantity": "2"}
+    rows = [
+        {
+            "account": old_kis,
+            "market": "us",
+            "observed_at": KNOWN,
+            "holdings": [holding],
+            "reasons": [],
+        },
+    ]
+    if rotated:
+        rows.extend(
+            [
+                {
+                    "account": new_kis,
+                    "market": "kr",
+                    "observed_at": KNOWN + timedelta(minutes=1),
+                    "holdings": [],
+                    "reasons": [],
+                },
+                {
+                    "account": "toss:toss_live:" + "c" * 64,
+                    "market": "us",
+                    "observed_at": KNOWN,
+                    "holdings": [{**holding, "symbol": "MSFT"}],
+                    "reasons": [],
+                },
+            ]
+        )
+    coverage = inputs._active_holdings(rows, "us", boards)
+    assert boards["sell"] == ({"MSFT"} if rotated else {"AAPL"})
+    candidates = {"sell": [Candidate(symbol, priced(1)) for symbol in boards["sell"]]}
+    payload = build_payload(candidates, CUTOFF, "us", load_policy(), coverage)
+    state = payload["board_states"]["sell"]
+    assert (state["state"], state["reason"]) == (
+        "held",
+        "holdings_snapshot_unavailable",
+    )
+    assert state["missing_holdings_accounts"] == (
+        [inputs._account_ref(new_kis)] if rotated else ["toss"]
+    )
+    assert all(row["rank"] is None for row in payload["sell"])
+    if rotated:
+        assert state["excluded_holdings_accounts"] == {
+            inputs._account_ref(old_kis): "retired"
+        }

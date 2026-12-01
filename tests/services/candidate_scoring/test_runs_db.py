@@ -28,8 +28,8 @@ _MIGRATION = (
 )
 
 
-def _migrate(conn, direction="upgrade"):
-    spec = importlib.util.spec_from_file_location(_MIGRATION.stem, _MIGRATION)
+def _migrate(conn, direction="upgrade", path=_MIGRATION):
+    spec = importlib.util.spec_from_file_location(path.stem, path)
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -323,4 +323,71 @@ async def test_us_asset_exclusion_ignores_master_written_at_cutoff(db_session):
         assert await _asset_exclusions(
             db_session, "us", {"SCOREKNOWN", "SCORELATE"}, cutoff
         ) == {"SCOREKNOWN": "leveraged_or_inverse_etf"}
+        await db_session.rollback()
+
+
+async def test_holdings_history_uses_observation_and_storage_cutoffs(db_session):
+    from app.services.candidate_scoring.inputs import _BAD_HOLDINGS_REASONS, _HOLDINGS
+
+    cutoff = datetime(2026, 12, 1, tzinfo=UTC)
+    good = cutoff - timedelta(minutes=20)
+    failure = cutoff - timedelta(minutes=10)
+    account = "kis:kis_live:" + "d" * 64
+    migration = _MIGRATION.with_name("20261201_hk7786_scoring_holdings.py")
+    async with db_session.begin():
+        connection = await db_session.connection()
+        await connection.run_sync(_migrate)
+        await connection.run_sync(_migrate, path=migration)
+        # Include a legacy empty observation with no durable publication
+        # evidence and a dedicated observation whose watermark is at cutoff.
+        await db_session.execute(
+            text("""
+                INSERT INTO review.account_value_snapshots
+                    (account, market, day, observed_at, created_at,
+                     holdings, cash, reasons, fx)
+                VALUES (:account, 'kr', '2026-12-01', :failure, :failure,
+                        '[]', '{}', '[]', '{}')
+            """),
+            {"account": account, "failure": failure},
+        )
+        for observed, watermark, reasons in (
+            (good, good, "[]"),
+            (failure, failure, '["holdings_read_failed"]'),
+            (failure, cutoff, "[]"),
+            (cutoff, cutoff - timedelta(seconds=1), "[]"),
+            (failure, None, "[]"),
+        ):
+            snapshot_id = (
+                await db_session.execute(
+                    text("""
+                        INSERT INTO review.candidate_scoring_holdings
+                        (broker, market, account, observed_at, created_at, holdings, cash, reasons)
+                        VALUES ('kis', 'kr', :account, :observed, :observed,
+                                '[]', '{}', CAST(:reasons AS jsonb))
+                        RETURNING id
+                    """),
+                    {"account": account, "observed": observed, "reasons": reasons},
+                )
+            ).scalar_one()
+            if watermark is not None:
+                await db_session.execute(
+                    text("""
+                        INSERT INTO review.candidate_scoring_holdings_publications
+                        (snapshot_id, published_at) VALUES (:id, :watermark)
+                    """),
+                    {"id": snapshot_id, "watermark": watermark},
+                )
+        rows = (
+            await db_session.execute(
+                _HOLDINGS,
+                {
+                    "cutoff": cutoff,
+                    "bad_reasons": _BAD_HOLDINGS_REASONS,
+                },
+            )
+        ).mappings()
+        row = next(row for row in rows if row["account"] == account)
+        assert row["reasons"] == ["holdings_read_failed"]
+        assert row["last_good_snapshot_at"] == good
+        assert row["observed_at"] == failure
         await db_session.rollback()

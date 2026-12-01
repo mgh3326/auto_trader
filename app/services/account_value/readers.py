@@ -103,9 +103,10 @@ class BrokerReader:
             "toss": "toss:toss_live:identity_unknown",
         }[account]
         self.market = market
+        self.account = self.unknown_account
 
-    async def read(self):
-        now = datetime.now(UTC)
+    async def read(self, *, scoring: bool = False, observed_at: datetime | None = None):
+        now = observed_at or datetime.now(UTC)
         reasons = []
         identity = None
         self.account = self.unknown_account
@@ -116,9 +117,15 @@ class BrokerReader:
             from app.services.brokers.upbit import client
 
             identity = upbit_live_identity()
+            self.account = identity or self.unknown_account
             view = read_only_view("upbit", client)
             rows = await view.fetch_my_coins()
+            if not isinstance(rows, list):
+                raise ValueError("invalid broker balance response")
             for row in rows:
+                if not isinstance(row, dict):
+                    reasons.append("invalid_broker_balance")
+                    continue
                 code = row.get("currency")
                 balance, locked = (
                     _decimal(row.get("balance")),
@@ -144,6 +151,7 @@ class BrokerReader:
             from app.services.invest_home_readers import SafeKISClient
 
             identity = kis_live_identity()
+            self.account = identity or self.unknown_account
             client = SafeKISClient()
             view = read_only_view("kis", client.account)
             closer = read_only_view("kis_close", client)
@@ -171,7 +179,9 @@ class BrokerReader:
                     reasons.append("holdings_completeness_unknown")
                 # This account's cash is not evidence of market allocation.
                 reasons.append("cash_allocation_unknown")
-                if self.market == "kr":
+                if scoring:
+                    reasons.append("cash_unknown")
+                elif self.market == "kr":
                     margin = await view.inquire_integrated_margin()
                     raw = (
                         margin.get("raw")
@@ -209,6 +219,7 @@ class BrokerReader:
             view = read_only_view("toss", TossReadClient.from_settings())
             try:
                 identity = await toss_live_identity(view)
+                self.account = identity or self.unknown_account
                 response = await view.holdings()
                 for item in response.items:
                     if item.market_country.lower() != self.market:
@@ -232,7 +243,7 @@ class BrokerReader:
         symbols = [symbol for symbol, _ in holdings]
         if len(symbols) != len(set(symbols)):
             reasons.append("duplicate_holding_symbol")
-        marks = await self._marks(symbols, now)
+        marks = {} if scoring else await self._marks(symbols, now)
         positions = tuple(
             Holding(symbol, qty, currency, *marks.get(symbol, (None, None, None)))
             for symbol, qty in holdings

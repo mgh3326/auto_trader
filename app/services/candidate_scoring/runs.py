@@ -169,15 +169,22 @@ def _holdings_hold(
         return "holdings_coverage_unknown"
     if coverage.get("holdings", "snapshot_unavailable") == "snapshot_unavailable":
         return "holdings_snapshot_unavailable"
+    if coverage.get("missing_holdings_accounts"):
+        return "holdings_snapshot_unavailable"
     if stale is None:
         return "holdings_snapshot_age_unknown"
-    return "holdings_snapshot_stale" if stale else None
+    if stale:
+        return "holdings_snapshot_stale"
+    if coverage.get("holdings") == "snapshot_partial":
+        return "holdings_snapshot_partial"
+    return None
 
 
 _UNAVAILABLE_SOURCES = frozenset(
     {
         "holdings_coverage_unknown",
         "holdings_snapshot_unavailable",
+        "holdings_read_failed",
         "position_snapshot_unavailable",
     }
 )
@@ -200,6 +207,12 @@ def _state(
     if not rows:
         if hold in _UNAVAILABLE_SOURCES:
             return {"state": "unavailable", "reason": hold}
+        if hold in {
+            "holdings_snapshot_stale",
+            "holdings_snapshot_age_unknown",
+            "holdings_snapshot_partial",
+        }:
+            return {"state": "held", "reason": hold}
         return {"state": "empty", "reason": empty_reason}
     if hold is not None:
         return {"state": "held", "reason": hold}
@@ -213,7 +226,7 @@ def build_payload(
     cutoff: datetime,
     market: Market,
     policy: Policy,
-    coverage: Mapping[str, str] | None = None,
+    coverage: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     inapplicable = {
         "kr": set(),
@@ -249,6 +262,25 @@ def build_payload(
         )
         holdings["holdings_snapshot_stale"] = stale
     held = _holdings_hold(coverage, stale)
+    account_states = {}
+    excluded_accounts = {}
+    if coverage is not None:
+        for account, details in coverage.get("holdings_accounts", {}).items():
+            state = details["state"]
+            if state != "read_failed" and (
+                cutoff - datetime.fromisoformat(details["observed_at"])
+                > timedelta(days=policy.holdings_stale_after_days)
+            ):
+                state = "stale"
+            account_states[account] = {
+                "state": state,
+                "last_good_snapshot_at": details["last_good_snapshot_at"],
+            }
+        excluded_accounts = coverage.get("excluded_holdings_accounts", {})
+    statuses = {item["state"] for item in account_states.values()}
+    if "read_failed" in statuses:
+        held = "holdings_read_failed"
+
     applies = _board_markets(market)
     for board, candidates in universe.items():
         if candidates and not applies[board]:
@@ -319,6 +351,26 @@ def build_payload(
                 if board == "futures_close" and confirmed_flat
                 else _empty_reason(board, market),
             )
+    for board in ("sell", "cash_raising"):
+        if (
+            not applies[board]
+            or coverage is None
+            or "holdings_accounts" not in coverage
+        ):
+            continue
+        state = states[board]
+        if not boards[board] and held is None:
+            if coverage.get("holdings_scope_missing"):
+                state.update(
+                    state="unavailable", reason="holdings_snapshot_unavailable"
+                )
+            elif statuses == {"confirmed_empty"}:
+                state["reason"] = "confirmed_empty"
+        state["holdings_accounts"] = account_states
+        state["excluded_holdings_accounts"] = excluded_accounts
+        state["missing_holdings_accounts"] = coverage.get(
+            "missing_holdings_accounts", []
+        )
     if applies["cash_raising"]:
         states["cash_raising"]["ranked_buy_candidates"] = ranked_buys
     price_basis_at = max(
@@ -366,7 +418,7 @@ async def append_run(
     cutoff: datetime,
     universe: Mapping[Board, Sequence[Candidate]],
     policy: Policy,
-    coverage: Mapping[str, str],
+    coverage: Mapping[str, Any],
 ) -> UUID:
     """Insert one scoring snapshot. The caller owns the transaction."""
     run_id = uuid4()

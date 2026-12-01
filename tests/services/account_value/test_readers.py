@@ -335,3 +335,21 @@ async def test_toss_fingerprint_rejects_configured_account_absent_from_response(
 
     assert observation.account.endswith(":identity_unknown")
     assert "account_identity_unknown" in observation.reasons
+
+
+@pytest.mark.asyncio
+async def test_scoring_holdings_do_not_depend_on_margin_or_marks(monkeypatch):
+    from app.services import invest_home_readers
+
+    client = _fake_kis_client(rows=[{"pdno": "005930", "hldg_qty": "2"}], complete=True)
+
+    async def unavailable(*args, **kwargs):
+        raise RuntimeError("valuation unavailable")
+
+    monkeypatch.setattr(invest_home_readers, "SafeKISClient", client)
+    monkeypatch.setattr(client.account, "inquire_integrated_margin", unavailable)
+    reader = BrokerReader(None, "kis", "kr")
+    monkeypatch.setattr(reader, "_marks", unavailable)
+    (observation,) = await reader.read(scoring=True)
+    assert [item.symbol for item in observation.holdings] == ["005930"]
+    assert observation.cash["KRW"] is None

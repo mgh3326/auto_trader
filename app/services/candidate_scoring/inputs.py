@@ -4,6 +4,7 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
+from hashlib import sha256
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
@@ -14,6 +15,7 @@ from app.models.investor_flow_snapshot import InvestorFlowSnapshot
 from app.models.kr_trading_flags import KRSymbolTradingFlag
 from app.models.upbit_symbol_universe import UpbitSymbolUniverse
 from app.models.us_symbol_universe import USSymbolUniverse
+from app.services.account_value.identity import valid_account
 from app.services.candidate_scoring.non_price import add_non_price
 from app.services.candidate_scoring.policy import Market
 from app.services.candidate_scoring.price_factors import Bar, price_factors
@@ -64,10 +66,33 @@ _MOMENTUM = text("""
     GROUP BY symbol ORDER BY max(snapshot_at) DESC, min(rank), symbol LIMIT 200
 """)
 _HOLDINGS = text("""
-    SELECT DISTINCT ON (account) account, holdings, reasons, observed_at
-    FROM review.account_value_snapshots
-    WHERE market = 'account' AND observed_at < :cutoff AND created_at < :cutoff
-    ORDER BY account, observed_at DESC, id DESC
+    WITH eligible AS (
+        SELECT id, account, market, holdings,
+               CASE WHEN holdings = '[]'::jsonb
+                    THEN reasons || '["holdings_completeness_unknown"]'::jsonb
+                    ELSE reasons END AS reasons,
+               observed_at, 0 AS priority
+        FROM review.account_value_snapshots
+        WHERE market IN ('kr', 'us', 'crypto') AND observed_at < :cutoff
+          AND CASE WHEN current_setting('track_commit_timestamp') = 'on'
+                   THEN pg_xact_commit_timestamp(xmin) < :cutoff ELSE false END
+        UNION ALL
+        SELECT s.id, s.account, s.market, s.holdings, s.reasons,
+               s.observed_at, 1 AS priority
+        FROM review.candidate_scoring_holdings AS s
+        JOIN review.candidate_scoring_holdings_publications AS p
+          ON p.snapshot_id = s.id
+        WHERE s.observed_at < :cutoff AND p.published_at < :cutoff
+    ), series AS (
+        SELECT *, max(observed_at) FILTER (
+            WHERE NOT jsonb_exists_any(reasons, CAST(:bad_reasons AS text[]))
+        ) OVER (PARTITION BY account, market) AS last_good_snapshot_at
+        FROM eligible
+    )
+    SELECT DISTINCT ON (account, market) account, market, holdings, reasons,
+                                         observed_at, last_good_snapshot_at
+    FROM series
+    ORDER BY account, market, observed_at DESC, priority DESC, id DESC
 """)
 _CRYPTO_SYMBOLS = text("""
     SELECT venue_symbol FROM (
@@ -100,6 +125,128 @@ _HOLDINGS_INCOMPLETE = frozenset(
         "account_identity_unknown",
     }
 )
+_READ_FAILED = "holdings_read_failed"
+_BAD_HOLDINGS_REASONS = sorted(_HOLDINGS_INCOMPLETE | {_READ_FAILED})
+_HOLDINGS_PREFIXES = {
+    "upbit": ("upbit:",),
+    "kr": ("kis:", "toss:"),
+    "us": ("kis:", "toss:"),
+    "binance": (),
+}
+
+
+def _account_ref(account: str) -> str:
+    broker, _, _ = account.partition(":")
+    return broker + ":" + sha256(account.encode()).hexdigest()[:16]
+
+
+def _active_holdings(
+    rows, market: Market, boards: dict[Board, set[str]]
+) -> dict[str, Any]:
+    accounts = {}
+    excluded = {}
+    observed = []
+    missing = []
+    snapshot_market = "crypto" if market == "upbit" else market
+    for prefix in _HOLDINGS_PREFIXES[market]:
+        series = sorted(
+            (row for row in rows if row["account"].startswith(prefix)),
+            key=lambda row: (row["observed_at"], row["account"]),
+            reverse=True,
+        )
+        identified = [
+            row
+            for row in series
+            if valid_account(row["account"])
+            and not row["account"].endswith(":identity_unknown")
+            and "account_identity_unknown" not in row["reasons"]
+        ]
+        active_account = identified[0]["account"] if identified else None
+        active = next(
+            (
+                row
+                for row in identified
+                if row["account"] == active_account and row["market"] == snapshot_market
+            ),
+            None,
+        )
+        for row in series:
+            if row["account"] != active_account:
+                excluded[_account_ref(row["account"])] = (
+                    "retired" if row in identified else "unidentified"
+                )
+        failure = next(
+            (
+                row
+                for row in series
+                if _READ_FAILED in row["reasons"]
+                and row not in identified
+                and row["market"] == snapshot_market
+            ),
+            None,
+        )
+        unknown_failed = failure is not None and (
+            active is None or failure["observed_at"] >= active["observed_at"]
+        )
+        if active is None and not unknown_failed:
+            missing.append(
+                _account_ref(active_account) if active_account else prefix[:-1]
+            )
+            continue
+        row = failure if unknown_failed else active
+        ref = (
+            prefix + "unidentified"
+            if active is None
+            else _account_ref(active["account"])
+        )
+        last_good = active.get("last_good_snapshot_at") if active is not None else None
+        if _READ_FAILED in row["reasons"]:
+            state = "read_failed"
+        else:
+            symbols = {
+                holding["symbol"]
+                for holding in row["holdings"]
+                if isinstance(holding, dict)
+                and _holding_market(row["account"], holding) == market
+                and isinstance(holding.get("symbol"), str)
+                and _positive_quantity(holding.get("quantity"))
+            }
+            for symbol in symbols:
+                boards["cash_raising" if is_parking(market, symbol) else "sell"].add(
+                    symbol
+                )
+            if _HOLDINGS_INCOMPLETE.intersection(row["reasons"]):
+                state = "partial"
+            else:
+                state = "ok" if symbols else "confirmed_empty"
+                last_good = row["observed_at"]
+            observed.append(row["observed_at"])
+        accounts[ref] = {
+            "state": state,
+            "observed_at": row["observed_at"].isoformat(),
+            "last_good_snapshot_at": last_good.isoformat() if last_good else None,
+        }
+    coverage: dict[str, Any] = {"holdings": "snapshot_unavailable"}
+    if accounts or excluded or missing:
+        coverage.update(
+            holdings_accounts=accounts,
+            excluded_holdings_accounts=excluded,
+            missing_holdings_accounts=missing,
+        )
+    if observed:
+        coverage["holdings"] = (
+            "snapshot_partial"
+            if missing
+            or any(
+                item["state"] in {"partial", "read_failed"}
+                for item in accounts.values()
+            )
+            else "snapshot_available"
+        )
+        coverage["holdings_oldest_observed_at"] = min(observed).isoformat()
+    return coverage
+
+
 _EQUITY_BARS = {
     "kr": """
         SELECT symbol, time, open, high, close, low, volume, value, source,
@@ -244,7 +391,7 @@ def is_parking(market: Market, symbol: str) -> bool:
 
 async def symbols_at(
     db: AsyncSession, market: Market, cutoff: datetime
-) -> tuple[dict[Board, set[str]], dict[str, str]]:
+) -> tuple[dict[Board, set[str]], dict[str, Any]]:
     """Board membership known before the cutoff.
 
     Reduce (``sell``) and ``cash_raising`` rows come only from confirmed
@@ -267,26 +414,20 @@ async def symbols_at(
     buy.update(
         row["symbol"] for row in watchlist if row["allowed_side"] in ("buy", "both")
     )
-    holdings = (await db.execute(_HOLDINGS, {"cutoff": cutoff})).mappings().all()
-    prefixes = {
-        "upbit": ("upbit:",),
-        "kr": ("kis:", "toss:"),
-        "us": ("kis:", "toss:"),
-        "binance": (),
-    }[market]
-    relevant = [row for row in holdings if row["account"].startswith(prefixes)]
-    for row in relevant:
-        for holding in row["holdings"]:
-            if (
-                isinstance(holding, dict)
-                and _holding_market(row["account"], holding) == market
-                and isinstance(holding.get("symbol"), str)
-                and _positive_quantity(holding.get("quantity"))
-            ):
-                symbol = holding["symbol"]
-                boards["cash_raising" if is_parking(market, symbol) else "sell"].add(
-                    symbol
-                )
+    holdings = (
+        (
+            await db.execute(
+                _HOLDINGS,
+                {
+                    "cutoff": cutoff,
+                    "bad_reasons": _BAD_HOLDINGS_REASONS,
+                },
+            )
+        )
+        .mappings()
+        .all()
+    )
+    coverage = _active_holdings(holdings, market, boards)
     if market in ("kr", "us"):
         buy.update(
             (
@@ -325,15 +466,6 @@ async def symbols_at(
             ).scalars()
         )
     boards["buy"] = {symbol for symbol in buy if not is_parking(market, symbol)}
-    coverage = {"holdings": "snapshot_unavailable"}
-    if relevant:
-        partial = any(
-            _HOLDINGS_INCOMPLETE.intersection(row["reasons"]) for row in relevant
-        )
-        coverage["holdings"] = "snapshot_partial" if partial else "snapshot_available"
-        coverage["holdings_oldest_observed_at"] = min(
-            row["observed_at"] for row in relevant
-        ).isoformat()
     return boards, coverage
 
 
@@ -583,7 +715,7 @@ async def _asset_exclusions(
 
 async def load_candidates(
     db: AsyncSession, market: Market, cutoff: datetime
-) -> tuple[dict[Board, list[Candidate]], dict[str, str]]:
+) -> tuple[dict[Board, list[Candidate]], dict[str, Any]]:
     if cutoff.utcoffset() is None or cutoff > datetime.now(UTC):
         raise ValueError("scoring cutoff must be a timezone-aware instant in the past")
     by_side, coverage = await symbols_at(db, market, cutoff)

@@ -2150,6 +2150,22 @@ Binance 실보유를 제공하지 않으며 해당 범위는 `snapshot_unavailab
 해당하지 않는 보드에 후보를 넣으면 저장 전에 거부한다. `evaluate`는 `buy`,
 `sell`, `futures_short`(숏 방향 수익률)만 평가하고 자금 순서는 평가하지 않는다.
 
+hk 7786부터 `scripts.account_value_snapshot --scoring-market`가 시장별 보유 관측을
+`review.candidate_scoring_holdings`에 추가한다. 기존 일별 가치 스냅샷과 합쳐
+관측 시각과 저장 증명 시각이 컷오프보다 엄격히 앞선 행만 읽는다. 새 관측은
+커밋 후 별도 publication 시각을 남긴다. 일별 가치 관측은 PostgreSQL에 커밋 시각이
+남아 있어야 사용하며, 일별 빈 보유는 완전한 읽기로 인정하지 않는다. 브로커별
+최신 식별 계좌는 시장을 가로질러 고르고, 대상 시장 관측이 없는 활성 계좌 또는
+브로커는 `missing_holdings_accounts`에 기록한다. 이전·미식별 시리즈는 후보와
+freshness에서 제외한다.
+`sell`·`cash_raising`의 `board_states`는 계좌별 `holdings_accounts`에
+`ok | partial | stale | confirmed_empty | read_failed`와
+`last_good_snapshot_at`을 기록하고, `excluded_holdings_accounts`에 제외 사유를
+기록한다. `confirmed_empty`는 신선하고 완전한 읽기가 확인된 0 포지션만 의미한다.
+읽기 실패와 stale은 후보가 0개인 경우에도 사유를 유지한다. 오래된 저장 회차의
+계좌 상태 필드는 null이다. Dagu 적용 명령과 컷오프는
+[계좌 가치 스냅샷 런북](../runbooks/account-value-snapshot-daily.md)에 있다.
+
 일일 계획과 같은 동점 평균 백분위 공식을 적용한다. 미관측 값과 표본이 1개인 요인은
 가중평균에서 제외하고 사유를 저장한다. 확인된 시장 경보는 후보를 순위에서
 제외한다. 정책 버전, 실제 가중치, 원시 요인 값과 시각, 점수와 동점 순위를
@@ -2488,11 +2504,21 @@ explicit list:
 - `public.market_events`, `public.market_event_values`
 - `public.kr_symbol_universe`, `public.us_symbol_universe`,
   `public.upbit_symbol_universe`
+- `public.crypto_instruments` columns `id`, `venue`, and `venue_symbol`, so a
+  crypto minute's `instrument_id` can resolve to the board's symbol and venue
 
-The migration creates the group role as `NOLOGIN` when it is absent and the
-migration runner has role-creation authority. An operator-provisioned login
-may be granted membership in that group role. The role receives no write
-privileges or sequence privileges. Adding a table to the board's PostgreSQL
-reads requires an explicit table-list change in a new additive migration; do
-not broaden the role to schema-wide or future-table grants. Redis access for
-the board is governed separately by the Factortrail direct-read decision.
+The group role is `NOLOGIN NOINHERIT`. If it is absent and the migration runner
+cannot create roles, the migration warns and skips the grants so the split-role
+Alembic upgrade can continue. Before migration, a database administrator must
+provision the group and the dedicated `factortrail_board_login`, and grant that
+login `CONNECT` on the database. After the migration grants the reader ACL, the
+administrator grants the group to the login with `INHERIT TRUE`, `SET FALSE`,
+and `ADMIN FALSE`, then verifies the login's effective permissions before
+enabling the board. The role receives no write or sequence grants. If the
+migration already ran while the group was absent, an authorized object owner
+replays only its generated grant DO block; see the
+[Factortrail reader provisioning runbook](../runbooks/factortrail-postgres-reader.md).
+Adding a table to the board's PostgreSQL reads requires an explicit table-list
+change in a new additive migration; do not broaden the role to schema-wide or
+future-table grants. Redis access for the board is governed separately by the
+Factortrail direct-read decision.

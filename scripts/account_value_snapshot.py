@@ -46,6 +46,11 @@ def parser():
     result = argparse.ArgumentParser(description=__doc__)
     result.add_argument("--account", choices=("kis", "upbit", "toss"))
     result.add_argument(
+        "--scoring-market",
+        choices=("kr", "us", "crypto"),
+        help="Capture one market for candidate scoring.",
+    )
+    result.add_argument(
         "--flow", nargs=4, metavar=("ACCOUNT", "CURRENCY", "AMOUNT", "DATE")
     )
     result.add_argument(
@@ -74,6 +79,21 @@ def session_factory():
 
 async def run(args):
     async with session_factory() as session:
+        if getattr(args, "scoring_market", None):
+            if not args.account or any(
+                getattr(args, field, None)
+                for field in ("flow", "flow_id", "confirm_flows", "revoke_confirmation")
+            ):
+                raise ValueError("--scoring-market requires only --account")
+            from app.services.candidate_scoring.holdings_capture import capture_holdings
+
+            summary = await capture_holdings(
+                session, args.account, args.scoring_market, commit=args.commit
+            )
+            print(
+                json.dumps({"mode": "commit" if args.commit else "preview", **summary})
+            )
+            return
         if getattr(args, "revoke_confirmation", None):
             confirmation_id, revoked_by, reason = args.revoke_confirmation
             if (

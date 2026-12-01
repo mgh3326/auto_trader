@@ -277,10 +277,58 @@ def validate(path, status, body):
     ).validate(body)
 
 
+def _example_payload():
+    known = "2026-11-27T22:15:00+00:00"
+    holdings = {
+        "holdings_accounts": {
+            "kis:0123456789abcdef": {"state": "ok", "last_good_snapshot_at": known},
+            "toss:fedcba9876543210": {
+                "state": "confirmed_empty",
+                "last_good_snapshot_at": "2026-11-27T22:15:02+00:00",
+            },
+        },
+        "excluded_holdings_accounts": {"kis:0000000000000000": "retired"},
+        "missing_holdings_accounts": [],
+    }
+    return {
+        "policy_version": "synthetic-v1",
+        "buy": [ROW, {**ROW, "symbol": "654321"}],
+        "sell": [
+            {
+                **ROW,
+                "rank": None,
+                "buy_strength": None,
+                "pending_news": None,
+                "data_readiness": None,
+                "holdings_snapshot_state": "snapshot_available",
+                "holdings_oldest_observed_at": known,
+                "holdings_snapshot_stale": False,
+            }
+        ],
+        "cash_raising": [],
+        "futures_close": [],
+        "futures_short": [],
+        "board_states": {
+            "buy": {"state": "ranked", "reason": None},
+            "sell": {"state": "empty", "reason": "no_ranked_candidates", **holdings},
+            "cash_raising": {
+                "state": "empty",
+                "reason": "no_cash_raising_candidates",
+                "ranked_buy_candidates": 2,
+                **holdings,
+            },
+            "futures_close": {"state": "not_applicable", "reason": None},
+            "futures_short": {"state": "not_applicable", "reason": None},
+        },
+    }
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("url,path,example", ROUTES)
 async def test_http_response_matches_contract(scoring_http, url, path, example):
     client, db = scoring_http
+    if example != "run_page":
+        db.payload = _example_payload()
     response = await client.get("/mount" + url, headers=TOKEN)
     assert response.status_code == 200
     assert response.headers["Cache-Control"] == "no-store"
@@ -440,6 +488,9 @@ async def test_split_boards_match_contract(scoring_http):
         "state": "ranked",
         "reason": None,
         "ranked_buy_candidates": 2,
+        "holdings_accounts": None,
+        "excluded_holdings_accounts": None,
+        "missing_holdings_accounts": None,
     }
     assert body["board_states"]["futures_close"]["state"] == "not_applicable"
 

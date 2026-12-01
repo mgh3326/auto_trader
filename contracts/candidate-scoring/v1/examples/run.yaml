@@ -122,10 +122,57 @@ boards:
         reason: missing_data
         usage: null
         usage_reason: not_recorded
-    holdings_snapshot_state: null
-    holdings_oldest_observed_at: null
-    holdings_snapshot_stale: null
-  cash_raising: null
-  futures_close: null
-  futures_short: null
-board_states: null
+    holdings_snapshot_state: snapshot_available
+    holdings_oldest_observed_at: '2026-11-27T22:15:00Z'
+    holdings_snapshot_stale: false
+  cash_raising: []
+  futures_close: []
+  futures_short: []
+board_states:
+  buy:
+    state: ranked
+    reason: null
+    ranked_buy_candidates: null
+    holdings_accounts: null
+    excluded_holdings_accounts: null
+    missing_holdings_accounts: null
+  sell:
+    state: empty
+    reason: no_ranked_candidates
+    ranked_buy_candidates: null
+    missing_holdings_accounts: []
+    holdings_accounts:
+      'kis:0123456789abcdef':
+        state: ok
+        last_good_snapshot_at: '2026-11-27T22:15:00Z'
+      'toss:fedcba9876543210':
+        state: confirmed_empty
+        last_good_snapshot_at: '2026-11-27T22:15:02Z'
+    excluded_holdings_accounts: {'kis:0000000000000000': retired}
+  cash_raising:
+    state: empty
+    reason: no_cash_raising_candidates
+    ranked_buy_candidates: 2
+    missing_holdings_accounts: []
+    holdings_accounts:
+      'kis:0123456789abcdef':
+        state: ok
+        last_good_snapshot_at: '2026-11-27T22:15:00Z'
+      'toss:fedcba9876543210':
+        state: confirmed_empty
+        last_good_snapshot_at: '2026-11-27T22:15:02Z'
+    excluded_holdings_accounts: {'kis:0000000000000000': retired}
+  futures_close:
+    state: not_applicable
+    reason: null
+    ranked_buy_candidates: null
+    holdings_accounts: null
+    excluded_holdings_accounts: null
+    missing_holdings_accounts: null
+  futures_short:
+    state: not_applicable
+    reason: null
+    ranked_buy_candidates: null
+    holdings_accounts: null
+    excluded_holdings_accounts: null
+    missing_holdings_accounts: null

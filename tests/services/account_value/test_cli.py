@@ -149,3 +149,63 @@ async def test_flow_preview_requires_stable_id_and_does_not_write(monkeypatch, c
     )
     with pytest.raises(ValueError, match="--flow-id"):
         await account_value_snapshot.run(missing)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failed", [False, True])
+async def test_scoring_capture_records_observation_and_propagates_failure(
+    monkeypatch, capsys, failed
+):
+    from unittest.mock import AsyncMock
+
+    from app.services.candidate_scoring import holdings_capture
+
+    class Broker:
+        account = "kis:kis_live:" + "a" * 64
+        starts = []
+
+        async def read(self, **kwargs):
+            self.starts.append(kwargs.get("observed_at"))
+            assert kwargs.get("scoring") is True
+            if failed:
+                raise RuntimeError("private broker details")
+            from datetime import date
+
+            from app.services.account_value.snapshot import Observation
+
+            return [
+                Observation(self.account, "kr", date.today(), self.starts[-1], (), {})
+            ]
+
+    from types import SimpleNamespace
+
+    session = AsyncMock()
+    session.execute.return_value = SimpleNamespace(scalar_one=lambda: 42)
+    monkeypatch.setattr(holdings_capture, "BrokerReader", lambda *_: Broker())
+    monkeypatch.setattr(
+        account_value_snapshot, "session_factory", lambda: SessionContext(session)
+    )
+    args = account_value_snapshot.parser().parse_args(
+        ["--account", "kis", "--scoring-market", "kr", "--commit"]
+    )
+    if failed:
+        with pytest.raises(RuntimeError):
+            await account_value_snapshot.run(args)
+        session.rollback.assert_awaited_once()
+    else:
+        await account_value_snapshot.run(args)
+        assert '"position_count": 0' in capsys.readouterr().out
+    (observation, publication) = session.execute.await_args_list
+    assert observation.args[1]["observed_at"] == Broker.starts[0]
+    assert observation.args[1]["reasons"] == (
+        ["holdings_read_failed"] if failed else []
+    )
+    assert publication.args[1] == {"snapshot_id": 42}
+    assert [
+        call[0] for call in session.mock_calls if call[0] in {"execute", "commit"}
+    ] == [
+        "execute",
+        "commit",
+        "execute",
+        "commit",
+    ]
