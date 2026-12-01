@@ -17,7 +17,6 @@ from app.services.intraday_events.detect import (
     price_events,
 )
 from app.services.intraday_events.inputs import (
-    dart_coverage,
     read_bars,
     read_closes,
     read_evidence,
@@ -70,17 +69,20 @@ _WATCH = text("""
 """)
 
 _HOLDINGS = text("""
-    SELECT id, account, holdings, greatest(observed_at, created_at) AS known_at
-    FROM review.account_value_snapshots
-    WHERE market = 'account' AND greatest(observed_at, created_at) BETWEEN :day AND :detected
-    UNION ALL
-    SELECT * FROM (
-        SELECT DISTINCT ON (account) id, account, holdings, greatest(observed_at, created_at)
+    WITH eligible AS (
+        SELECT id, account, holdings, reasons, greatest(observed_at, created_at) AS known_at
         FROM review.account_value_snapshots
-        WHERE market = 'account' AND greatest(observed_at, created_at) < :day
-        ORDER BY account, greatest(observed_at, created_at) DESC, id DESC
-    ) AS seed
-    ORDER BY known_at, id
+        WHERE market = 'account' AND greatest(observed_at, created_at) <= :detected
+    ), seed AS (
+        SELECT DISTINCT ON (account) account, known_at, id
+        FROM eligible
+        WHERE known_at < :day AND NOT (reasons ? 'holdings_completeness_unknown')
+        ORDER BY account, known_at DESC, id DESC
+    )
+    SELECT e.* FROM eligible e
+    LEFT JOIN seed s USING (account)
+    WHERE s.id IS NULL OR (e.known_at, e.id) >= (s.known_at, s.id)
+    ORDER BY e.known_at, e.id
 """)
 
 
@@ -116,7 +118,9 @@ async def _universe(db: AsyncSession, day: datetime, detected: datetime):
             and scoring_inputs._holding_market(name, row) == "kr"
             and scoring_inputs._positive_quantity(row.get("quantity"))
         }
-        for symbol in held | previous.get(name, set()):
+        before = previous.get(name, set())
+        partial = "holdings_completeness_unknown" in account["reasons"]
+        for symbol in held if partial else held | before:
             row = {
                 "symbol": symbol,
                 "active": symbol in held,
@@ -126,7 +130,7 @@ async def _universe(db: AsyncSession, day: datetime, detected: datetime):
             }
             account_rows[name].append(row)
             found[symbol].append(row)
-        previous[name] = held
+        previous[name] = held | before if partial else held
     watch = (await db.execute(_WATCH, params)).mappings().all()
     for row in watch:
         found[to_db_symbol(row["symbol"])].append(dict(row) | {"source": "watch"})
@@ -228,12 +232,13 @@ async def record_day(
     seals = await read_seals(db, _SCOPE, midnight)
     evaluations: list[tuple[str, datetime, str]] = []
     price_seal = None
+    gaps = []
     price_provenance = "sealed"
     if seals is None:
         price_provenance = "legacy_seed_unresolved"
         bars = []
     else:
-        bars, pending, price_seal = apply_seals(
+        bars, pending, gaps, price_seal = apply_seals(
             seals,
             bars,
             midnight,
@@ -246,6 +251,9 @@ async def record_day(
             eligibility,
         )
         evaluations.extend((bar.symbol, bar.start, "pending") for bar in pending)
+        evaluations.extend(
+            (bar.symbol, bar.start, "late_visibility_provenance_gap") for bar in gaps
+        )
     symbols.update(bar.symbol for bar in bars)
     # Reconstruct the prefix before publishing the requested suffix.
     events, revisions = price_events(
@@ -258,16 +266,28 @@ async def record_day(
         evaluations=evaluations,
     )
     tapes = read_book_tape(tape_root, day, sorted(symbols)) if tape_root else {}
-    evidence = await read_evidence(
+    in_range = select_price_events(events, revisions, start, end)
+    originals = {event.event_id: event for event in await price_rows(db, _SCOPE, day)}
+    symbols.update(event.symbol for event in originals.values())
+    through = max(
+        [
+            end,
+            *(
+                event.detected_at + timedelta(minutes=policy.link_after_minutes)
+                for event in ({e.event_id: e for e in in_range} | originals).values()
+            ),
+        ]
+    )
+    evidence, covered = await read_evidence(
         db,
         _SCOPE,
         symbols,
+        through=through,
         floor=prev_day or day,
         price_day=day,
         day=max(day, detected.astimezone(KST).date()),
         detected=detected,
     )
-    in_range = select_price_events(events, revisions, start, end)
     suppressed = [
         event
         for event in events
@@ -275,52 +295,47 @@ async def record_day(
         and event.event_time is not None
         and start <= event.event_time < end
     ]
-    for event in evidence:
-        if (
-            event.kind == "disclosure"
-            and (
-                (event.event_time is not None and start <= event.event_time < end)
-                or (event.event_time is None and event.event_date == day)
-            )
-            and event.reason is None
-            and event.payload["category"] is not None
-        ):
-            in_range.append(event)
-
-    suppressed.extend(
-        event
-        for event in evidence
-        if event.kind == "disclosure" and event.reason and event.event_date == day
-    )
-
-    originals = {
-        event.event_id: event
-        for event in await price_rows(
-            db, _SCOPE, day, symbols | {item.symbol for item in evidence}
-        )
-    }
     stored = {}
+    for event in evidence:
+        if event.kind != "disclosure":
+            continue
+        in_window = (
+            start <= event.event_time < end
+            if event.event_time is not None
+            else event.event_date == day
+        )
+        if event.reason:
+            if in_window:
+                suppressed.append(event)
+            continue
+        saved = await append_disclosure(
+            db,
+            _SCOPE,
+            event,
+            allow_new=in_window and event.payload["category"] is not None,
+        )
+        if saved is not None:
+            stored[saved.event_id] = saved
+
     for event in in_range:
-        if event.kind == "price":
-            if (original := originals.get(event.event_id)) is not None:
-                stored[event.event_id] = original
-                continue
-            event = replace(
-                event,
-                payload=event.payload
-                | {
-                    "previous_krx_close_date": prev_day,
-                    "universe_evidence": [
-                        ref
-                        for ref in universe.get(event.symbol, ())
-                        if event.first_received_at
-                        and ref["known_at"] <= event.first_received_at
-                    ],
-                },
-            )
-            event = with_book(event, tapes.get(event.symbol), policy.book_seconds)
-        writer = append_disclosure if event.kind == "disclosure" else append_event
-        stored[event.event_id] = await writer(db, _SCOPE, event)
+        if (original := originals.get(event.event_id)) is not None:
+            stored[event.event_id] = original
+            continue
+        event = replace(
+            event,
+            payload=event.payload
+            | {
+                "previous_krx_close_date": prev_day,
+                "universe_evidence": [
+                    ref
+                    for ref in universe.get(event.symbol, ())
+                    if event.first_received_at
+                    and ref["known_at"] <= event.first_received_at
+                ],
+            },
+        )
+        event = with_book(event, tapes.get(event.symbol), policy.book_seconds)
+        stored[event.event_id] = await append_event(db, _SCOPE, event)
 
     prices = (
         originals
@@ -362,17 +377,8 @@ async def record_day(
                     await append_revision(db, revision)
 
     coverage = "coverage_unknown"
-    through = max(
-        [
-            end,
-            *(
-                event.detected_at + timedelta(minutes=policy.link_after_minutes)
-                for event in prices
-            ),
-        ]
-    )
-    coverage_day = through.astimezone(KST).date()
-    if prev_day and await dart_coverage(db, prev_day, coverage_day, detected, through):
+    coverage_day = (through.astimezone(KST) - timedelta(microseconds=1)).date()
+    if prev_day and covered:
         coverage = (
             "covered"
             if any(
@@ -396,6 +402,18 @@ async def record_day(
         {
             **({"price_seal": price_seal} if price_seal is not None else {}),
             "price_provenance": price_provenance,
+            "late_visibility_gaps": [
+                {
+                    "symbol": bar.symbol,
+                    "venue": bar.normalized_venue,
+                    "session": bar.session,
+                    "bar_start": bar.start,
+                    "first_received_at": bar.received_at,
+                    "source_id": bar.source_id,
+                }
+                for bar in gaps
+                if start <= bar.start < end
+            ],
             "policy": asdict(policy),
             "universe": universe,
             "bars_by_symbol": {

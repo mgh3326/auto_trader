@@ -153,8 +153,9 @@ def _disclosure_version(event: Event) -> str:
     )
 
 
-async def append_disclosure(db: AsyncSession, scope: str, event: Event) -> Event:
-    await lock_scope(db, scope, event.event_date)
+async def append_disclosure(
+    db: AsyncSession, scope: str, event: Event, *, allow_new: bool = True
+) -> Event | None:
     original = (
         (
             await db.execute(
@@ -173,7 +174,7 @@ async def append_disclosure(db: AsyncSession, scope: str, event: Event) -> Event
         .one_or_none()
     )
     if original is None:
-        return await append_event(db, scope, event)
+        return await append_event(db, scope, event) if allow_new else None
     values = dict(original)
     if values.pop("scope") != scope or values["kind"] != "disclosure":
         raise ValueError("Disclosure ID has conflicting immutable identity")
@@ -268,7 +269,10 @@ async def retract_evidence(
     if row is None:
         return False
     if row["operation"] == "evidence_retracted":
-        return True
+        invalidated_at = row["payload"].get("content_revised_at")
+        return invalidated_at is None or revised_at <= datetime.fromisoformat(
+            invalidated_at
+        )
     if not news_match_invalidated(row["payload"]["evidence"], symbol, matched_text):
         return False
     await append_revision(
@@ -288,9 +292,7 @@ async def retract_evidence(
     return True
 
 
-async def price_rows(
-    db: AsyncSession, scope: str, day, symbols: set[str]
-) -> list[Event]:
+async def price_rows(db: AsyncSession, scope: str, day) -> list[Event]:
     rows = (
         await db.execute(
             text("""
@@ -300,10 +302,10 @@ async def price_rows(
         FROM review.intraday_events e
         JOIN review.intraday_event_outcomes o USING (event_id)
         WHERE e.scope = :scope AND e.event_date = :day AND e.kind = 'price'
-          AND o.outcome = 'recorded' AND e.symbol IN :symbols
+          AND o.outcome = 'recorded'
         ORDER BY e.event_time, e.event_id
-        """).bindparams(bindparam("symbols", expanding=True)),
-            {"scope": scope, "day": day, "symbols": sorted(symbols)},
+        """),
+            {"scope": scope, "day": day},
         )
     ).mappings()
     return [Event(**row) for row in rows]

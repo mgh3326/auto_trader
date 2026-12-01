@@ -65,31 +65,26 @@ _DART_COVERAGE = text("""
     SELECT partition_date
     FROM public.market_event_ingestion_partitions
     WHERE market = 'kr' AND source = 'dart' AND category = 'disclosure'
-      AND partition_date BETWEEN :floor AND :day
+      AND partition_date BETWEEN :floor AND :coverage_day
       AND status = 'succeeded' AND finished_at <= :detected
-      AND (partition_date < :day OR started_at >= :through)
+      AND started_at >= LEAST(
+          CAST(:through AS timestamptz),
+          (CAST(partition_date + 1 AS timestamp) AT TIME ZONE 'Asia/Seoul')
+      )
 """)
 
 
-async def dart_coverage(
-    db: AsyncSession,
-    floor: date,
-    day: date,
-    detected: datetime,
-    through: datetime,
-) -> bool:
-    if through > detected:
-        return False
-    rows = await db.execute(
-        _DART_COVERAGE,
-        {
-            "floor": floor,
-            "day": day,
-            "detected": detected,
-            "through": through,
-        },
-    )
-    return len(set(rows.scalars())) == (day - floor).days + 1
+_DISCLOSURE_SNAPSHOT = text(f"""
+    WITH filings AS ({_DISCLOSURES}), partitions AS ({_DART_COVERAGE})
+    SELECT filings.*, proof.covered
+    FROM (
+        SELECT CAST(:through AS timestamptz) <= CAST(:detected AS timestamptz)
+          AND COUNT(DISTINCT partition_date) = :partition_count AS covered
+        FROM partitions
+    ) proof
+    LEFT JOIN filings ON true
+    ORDER BY filings.event_date, filings.source, filings.id
+""")
 
 
 _NEWS = text("""
@@ -414,16 +409,33 @@ def disclosure_events(rows, scope: str, detected: datetime) -> list[Event]:
 
 
 async def read_evidence(
-    db: AsyncSession, scope: str, symbols: set[str], **params
-) -> list[Event]:
-    disclosures = (await db.execute(_DISCLOSURES, params)).mappings()
-    result = disclosure_events(disclosures, scope, params["detected"])
+    db: AsyncSession, scope: str, symbols: set[str], *, through: datetime, **params
+) -> tuple[list[Event], bool]:
+    coverage_day = (through.astimezone(KST) - timedelta(microseconds=1)).date()
+    snapshot = (
+        (
+            await db.execute(
+                _DISCLOSURE_SNAPSHOT,
+                params
+                | {
+                    "through": through,
+                    "coverage_day": coverage_day,
+                    "partition_count": (coverage_day - params["floor"]).days + 1,
+                },
+            )
+        )
+        .mappings()
+        .all()
+    )
+    result = disclosure_events(
+        (row for row in snapshot if row["id"] is not None), scope, params["detected"]
+    )
     news = (
         await db.execute(_NEWS, params | {"symbols": sorted(symbols), "scope": scope})
     ).mappings()
     universe = await list_active_kr_symbol_names(db)
     result.extend(news_events(news, scope, params["detected"], universe))
-    return result
+    return result, snapshot[0]["covered"]
 
 
 def news_events(rows, scope: str, detected: datetime, universe) -> list[Event]:

@@ -81,6 +81,11 @@ def apply_seals(
             raise ValueError("Intraday policy changed within a sealed prospective day")
         prefix_end = max(prefix_end, datetime.fromisoformat(seal["end"]))
         frozen.extend(_bar(row) for row in seal["bars"])
+    frozen_keys = {(bar.stream[:-1], bar.start) for bar in frozen}
+    last_frozen = {}
+    for bar in frozen:
+        series = bar.stream[:-1]
+        last_frozen[series] = max(last_frozen.get(series, bar.start), bar.start)
     opens = {bar.stream: bar for bar in bars if bar.is_opener}
     current = {(bar.stream, bar.start, bar.source_id): bar for bar in bars}
     ready = [
@@ -95,12 +100,22 @@ def apply_seals(
     ]
     accepted = []
     pending = []
+    gaps = []
     for bar in bars:
-        if bar.start < prefix_end:
+        series = bar.stream[:-1]
+        if (series, bar.start) in frozen_keys:
             continue
         deadline = bar.start + MINUTE + timedelta(seconds=policy.receipt_seconds)
         if deadline > cutoff:
             pending.append(bar)
+            continue
+        if (
+            bar.start < last_frozen.get(series, bar.start)
+            and bar.received_at is not None
+            and bar.start + MINUTE <= bar.received_at <= deadline
+            and not bar.backfilled
+        ):
+            gaps.append(bar)
             continue
         context = price_context(
             bar, opens.get(bar.stream), previous, comparison, eligibility, deadline
@@ -110,12 +125,13 @@ def apply_seals(
         accepted.append(asdict(replace(bar, context=context, correction=None)))
     seal_end = min(
         end,
-        cutoff.replace(second=0, microsecond=0)
-        - timedelta(seconds=policy.receipt_seconds),
+        (cutoff - timedelta(seconds=policy.receipt_seconds)).replace(
+            second=0, microsecond=0
+        ),
     )
     delta = (
-        {"end": seal_end, "policy_hash": policy_hash, "bars": accepted}
-        if seal_end > prefix_end
+        {"end": max(seal_end, prefix_end), "policy_hash": policy_hash, "bars": accepted}
+        if accepted or seal_end > prefix_end
         else None
     )
-    return ready, pending, delta
+    return ready, pending, gaps, delta

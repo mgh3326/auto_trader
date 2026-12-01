@@ -348,3 +348,22 @@ async def test_cli_clamps_run_end_to_invocation_time(monkeypatch, capsys):
     capture.reset_mock()
     await cli.run(SimpleNamespace(**(vars(args) | {"start": args.end})))
     capture.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_retraction_blocks_only_invalidated_or_older_article_versions():
+    from unittest.mock import AsyncMock, Mock
+
+    from app.services.intraday_events.store import retract_evidence
+
+    result = Mock()
+    result.mappings.return_value.one_or_none.return_value = {
+        "sequence": 2,
+        "operation": "evidence_retracted",
+        "payload": {"content_revised_at": str(NOW)},
+    }
+    db = Mock(execute=AsyncMock(return_value=result))
+    args = (db, fixture_event().event_id, "article-1", "005930", "Samsung")
+    assert await retract_evidence(*args, NOW)
+    assert await retract_evidence(*args, NOW - timedelta(minutes=1))
+    assert not await retract_evidence(*args, NOW + timedelta(minutes=1))

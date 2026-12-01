@@ -540,7 +540,7 @@ def test_news_correction_revalidates_longest_name_and_retracts_previous_link():
             "operation": "evidence_linked",
             "payload": {"evidence": initial.payload},
         },
-        {"sequence": 3, "operation": "evidence_retracted"},
+        {"sequence": 3, "operation": "evidence_retracted", "payload": {}},
     ]
     db = Mock(execute=AsyncMock(return_value=result))
     price_id = identity("fixture price")
@@ -1024,8 +1024,7 @@ async def _recording_fixture(monkeypatch):
         "append_run": append_run,
         "append_revision": append_revision,
         "lock_scope": AsyncMock(),
-        "read_evidence": AsyncMock(return_value=[]),
-        "dart_coverage": AsyncMock(return_value=False),
+        "read_evidence": AsyncMock(return_value=([], False)),
         "price_rows": AsyncMock(side_effect=lambda *_: list(store.events.values())),
         "read_linked_news_corrections": AsyncMock(return_value=[]),
     }
@@ -1110,24 +1109,197 @@ def test_partial_minute_uses_same_bound_for_reader_and_fold(monkeypatch):
     asyncio.run(exercise())
 
 
-def test_disclosure_absence_requires_coverage_through_link_window():
+def test_disclosure_coverage_reads_filings_and_each_partition_in_one_snapshot(
+    monkeypatch,
+):
     import asyncio
     from unittest.mock import AsyncMock, Mock
 
-    from app.services.intraday_events.inputs import dart_coverage
+    from app.services.intraday_events import inputs
 
     async def exercise():
         floor = DAY - timedelta(days=1)
-        through = at(10, 0)
-        db = Mock(execute=AsyncMock(return_value=Mock()))
-        assert not await dart_coverage(db, floor, DAY, at(9, 59), through)
-        db.execute.assert_not_awaited()
-        db.execute.return_value.scalars.return_value = [floor]
-        assert not await dart_coverage(db, floor, DAY, at(10, 5), through)
-        statement, params = db.execute.await_args.args
-        assert "started_at >= :through" in str(statement)
+        through = at(0, 0) + timedelta(days=1)
+        snapshot = Mock()
+        snapshot.mappings.return_value.all.return_value = [
+            {"id": None, "covered": False}
+        ]
+        news = Mock()
+        news.mappings.return_value = []
+        db = Mock(execute=AsyncMock(side_effect=[snapshot, news]))
+        monkeypatch.setattr(
+            inputs, "list_active_kr_symbol_names", AsyncMock(return_value=[])
+        )
+        assert await inputs.read_evidence(
+            db,
+            "test",
+            set(),
+            through=through,
+            floor=floor,
+            day=DAY,
+            price_day=DAY,
+            detected=through + timedelta(minutes=5),
+        ) == ([], False)
+        statement, params = db.execute.await_args_list[0].args
+        sql = str(statement)
+        assert "market_event_ingestion_partitions" in sql
+        assert "FROM public.market_events e" in sql
+        assert "started_at >= LEAST(" in sql
+        assert "partition_date + 1" in sql
         assert params["through"] == through
-        db.execute.return_value.scalars.return_value = [floor, DAY]
-        assert await dart_coverage(db, floor, DAY, at(10, 5), through)
+        assert params["coverage_day"] == DAY
+        assert params["partition_count"] == 2
+
+    asyncio.run(exercise())
+
+
+def test_newly_committed_on_time_bar_survives_empty_seal(monkeypatch):
+    import asyncio
+
+    async def exercise():
+        store, record = await _recording_fixture(monkeypatch)
+        await record(at(9, 0), at(9, 1), at(9, 4))
+        assert not store.events
+        store.bars = [bar("005930", at(9, 0), 103, delay=179)]
+        await record(at(9, 0), at(9, 1), at(9, 5))
+        (parent,) = store.events.values()
+        assert parent.event_time == at(9, 0)
+        assert parent.detected_at == at(9, 5)
+
+    asyncio.run(exercise())
+
+
+def test_non_minute_receipt_policy_keeps_pending_bar_eligible(monkeypatch):
+    import asyncio
+    from dataclasses import replace
+
+    async def exercise():
+        monkeypatch.setitem(globals(), "POLICY", replace(POLICY, receipt_seconds=200))
+        store, record = await _recording_fixture(monkeypatch)
+        store.bars = [bar("005930", at(9, 0), 103, delay=2)]
+        await record(at(9, 0), at(9, 1), at(9, 4, 5))
+        assert not store.events
+        assert store.runs[-1][3]["evaluation_outcomes"]["005930"] == {"pending": 1}
+        await record(at(9, 0), at(9, 1), at(9, 4, 20))
+        assert len(store.events) == 1
+
+    asyncio.run(exercise())
+
+
+def test_late_visibility_gap_preserves_frozen_suffix_and_late_comparison(monkeypatch):
+    import asyncio
+
+    async def exercise():
+        store, record = await _recording_fixture(monkeypatch)
+        symbol = "005930"
+        store.bars = [bar(symbol, at(9, 0), 100), bar(symbol, at(9, 3), 105)]
+        await record(at(9, 0), at(9, 5), at(9, 8))
+        (parent,) = store.events.values()
+        store.bars += [
+            bar(symbol, at(9, 1), 103),
+            bar(symbol, at(9, 2), 104, delay=181),
+        ]
+        await record(at(9, 0), at(9, 5), at(9, 9))
+        assert list(store.events.values()) == [parent]
+        coverage = store.runs[-1][3]
+        assert coverage["late_visibility_gaps"][0]["bar_start"] == str(at(9, 1))
+        assert (
+            coverage["evaluation_outcomes"][symbol]["late_visibility_provenance_gap"]
+            == 1
+        )
+        assert (
+            coverage["suppressed"][0]["reason"]
+            == "backfill_or_receipt_unproven_or_late"
+        )
+
+    asyncio.run(exercise())
+
+
+def test_partial_holdings_do_not_remove_omitted_positions():
+    import asyncio
+    from unittest.mock import AsyncMock, Mock
+
+    from app.services.intraday_events.recorder import _universe
+
+    async def exercise():
+        rows = Mock()
+        rows.mappings.return_value = [
+            {
+                "id": 1,
+                "account": "kis:test",
+                "known_at": at(8, 0),
+                "reasons": [],
+                "holdings": [{"symbol": "005930", "currency": "KRW", "quantity": 1}],
+            },
+            {
+                "id": 2,
+                "account": "kis:test",
+                "known_at": at(9, 0),
+                "reasons": ["holdings_completeness_unknown"],
+                "holdings": [{"symbol": "000660", "currency": "KRW", "quantity": 1}],
+            },
+            {
+                "id": 3,
+                "account": "kis:test",
+                "known_at": at(10, 0),
+                "reasons": [],
+                "holdings": [],
+            },
+        ]
+        watch = Mock()
+        watch.mappings.return_value.all.return_value = []
+        other = Mock()
+        other.mappings.return_value = []
+        db = Mock(execute=AsyncMock(side_effect=[rows, watch, other, other]))
+        _, membership = await _universe(db, at(0, 0), at(11, 0))
+        assert membership["005930"] == [(at(8, 0), at(10, 0))]
+        assert membership["000660"] == [(at(9, 0), at(10, 0))]
+        assert "NOT (reasons ? 'holdings_completeness_unknown')" in str(
+            db.execute.await_args_list[0].args[0]
+        )
+
+    asyncio.run(exercise())
+
+
+def test_existing_disclosure_reconciles_outside_range_even_when_unclassified(
+    monkeypatch,
+):
+    import asyncio
+    from dataclasses import replace
+    from unittest.mock import AsyncMock
+
+    from app.services.intraday_events import recorder
+
+    async def exercise():
+        _, record = await _recording_fixture(monkeypatch)
+        previous = Event(
+            identity("disclosure"),
+            "005930",
+            None,
+            None,
+            "disclosure",
+            None,
+            DAY,
+            "date",
+            at(9, 0),
+            at(10, 0),
+            "direct",
+            {"category": "order_win"},
+        )
+        changed = replace(
+            previous,
+            event_time=at(10, 15),
+            precision="minute",
+            payload={"category": None},
+        )
+        monkeypatch.setattr(
+            recorder, "read_evidence", AsyncMock(return_value=([changed], False))
+        )
+        writer = AsyncMock(return_value=previous)
+        monkeypatch.setattr(recorder, "append_disclosure", writer)
+        await record(at(9, 0), at(10, 0), at(10, 30))
+        writer.assert_awaited_once()
+        assert writer.await_args.args[2] == changed
+        assert writer.await_args.kwargs == {"allow_new": False}
 
     asyncio.run(exercise())
