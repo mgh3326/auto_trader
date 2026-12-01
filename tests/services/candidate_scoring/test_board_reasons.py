@@ -142,7 +142,9 @@ def test_futures_close_empty_only_with_confirmed_flat_snapshot():
         (
             {
                 "positions": "confirmed_empty",
-                "positions_oldest_observed_at": (CUTOFF - timedelta(hours=1)).isoformat(),
+                "positions_oldest_observed_at": (
+                    CUTOFF - timedelta(hours=1)
+                ).isoformat(),
             },
             ("empty", "no_positions"),
         ),

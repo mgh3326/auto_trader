@@ -77,6 +77,14 @@ def test_the_migration_graph_has_exactly_one_head() -> None:
 def test_upgrade_adds_the_check_not_valid_and_never_validates() -> None:
     statements = _run(_load(MIGRATION_PATH, "hk7850_migration"), "upgrade")
 
+    added = [statement for statement in statements if " ADD CONSTRAINT " in statement]
+    assert len(added) == 1
+    assert CHECK in added[0]
+    assert "binance-usdm" in added[0]
+    assert added[0].rstrip().endswith("NOT VALID")
+    # The scan belongs to the follow-up revision, not this lock.
+    assert not any("VALIDATE CONSTRAINT" in statement for statement in statements)
+
 
 def test_downgrade_refuses_binance_usdm_rows() -> None:
     statements = _run(_load(MIGRATION_PATH, "hk7850_migration"), "downgrade")
