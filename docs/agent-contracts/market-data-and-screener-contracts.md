@@ -2544,3 +2544,46 @@ Adding a table to the board's PostgreSQL reads requires an explicit table-list
 change in a new additive migration; do not broaden the role to schema-wide or
 future-table grants. Redis access for the board is governed separately by the
 Factortrail direct-read decision.
+### Toss AI signal store (hk 7857)
+
+`public.toss_ai_signals` and `public.toss_ai_signal_news` preserve the
+`at-toss-ai-signals-capture` DAG's `signals.jsonl[.gz]` lines as an
+append-only store. One signal row per capture `trace_id`: Toss `signalId`,
+product code, mapped `symbol` (KR 6-digit, or US DB dot symbol via
+`app/core/symbol.py`; unmapped codes stay stored with `symbol_reason`),
+`asset_type`, raw `signal_direction`, feed `category_type`/`investment_type`,
+provider `createdAt` (raw plus parsed UTC, null when unparseable),
+`profit_loss_rate` as an exact decimal, reasoning/related-reasoning payloads,
+and `first_received_at` = the earliest captured `received_at` for that trace.
+News rows are keyed `(trace_id, news_id)` with the provider id, source,
+agency, title and provider time. Detail lines carry the trace; feed-only
+entries join by explicit trace/signal id only — unmatched feed entries are
+counted, not guessed into traces.
+
+`scripts/load_toss_ai_signals.py --from-date --to-date [--commit]` is the
+manual lever (dry-run default, no DB session; `--commit` writes through
+`app/services/toss_ai_signals/store.py`, `ON CONFLICT DO NOTHING`, so a
+rerun inserts zero rows). `deploy/dagu/at-toss-ai-signals/` is the
+unregistered copy running every 15 minutes after the capture. Both tables
+reject UPDATE/DELETE/TRUNCATE for every role; `at_app` gets conditional
+SELECT+INSERT; downgrade refuses on any row.
+
+`get_toss_ai_signals(symbol=None, since=None, limit)` (DEFAULT only,
+`config/mcp_lane_allowlists/{kr,us}.txt` as `spec:toss-ai-signals`, advisory
+on the DEFAULT route) reads stored rows newest-receipt-first with nested news
+and labels every row as an external AI reference: source Toss, provider
+`createdAt`, our first receipt, direction, category, news. `since` filters our
+first receipt and must carry a timezone.
+
+`read_latest_signal_before(session, symbol, cutoff)` is the scoring read for
+hk 7856: the latest row both observed (provider `createdAt`) and received
+(`first_received_at`) at or before `cutoff`, mapped to +1 (`buy`-family) or
+-1 (`sell`-family); anything else is missing with a reason
+(`no_signal_before_cutoff`, `direction_unknown`). Rows without a parsable
+provider time never qualify here (the MCP read still shows them). Missing is
+never zero.
+
+🔴 **Provisional reference input (hk 7858)**: a Toss AI signal is an external
+AI summary. It is reference evidence for scoring, never a verified fact and
+never an order basis: the MCP response carries `provisional=true`, and no
+policy, gate, approval or order path reads these tables.

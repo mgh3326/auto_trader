@@ -215,6 +215,7 @@ from .telegram_callback_inbox import (
     TelegramCallbackInboxJob,
     TelegramCallbackRecoveryCursor,
 )
+from .toss_ai_signals import TossAISignal, TossAISignalNews
 from .trade_journal import JournalStatus, TradeJournal
 from .trade_profile import (
     AssetProfile,
@@ -409,6 +410,8 @@ __all__ = [
     "FundingAdvisoryRevision",
     "Trade",
     "TossLiveOrderLedger",
+    "TossAISignal",
+    "TossAISignalNews",
     "TradeSnapshot",
     "TradeReview",
     "TradeRetrospectiveAction",
