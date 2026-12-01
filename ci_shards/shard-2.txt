@@ -43,6 +43,7 @@ tests/mcp_server/test_session_bootstrap_profile_sections.py
 tests/mcp_server/test_shared_converters.py
 tests/mcp_server/test_support_resistance_single_source.py
 tests/mcp_server/test_support_resistance_tick_precision.py
+tests/mcp_server/test_toss_ai_signals_tool.py
 tests/mcp_server/test_toss_proposal_accounts.py
 tests/mcp_server/test_upbit_exec_candidates_tool.py
 tests/mcp_server/test_us_peers_iv_tools.py
@@ -151,11 +152,13 @@ tests/scripts/test_dagu_news_shadow_dag.py
 tests/scripts/test_dagu_official_events_dags.py
 tests/scripts/test_dagu_snapshot_refresh_dags.py
 tests/scripts/test_dagu_terminal_reconcile_dag.py
+tests/scripts/test_dagu_toss_ai_signals_dag.py
 tests/scripts/test_dagu_toss_fill_poll_dag.py
 tests/scripts/test_dagu_us_premarket_forward.py
 tests/scripts/test_daily_candle_and_night_sweep_clis.py
 tests/scripts/test_deploy_ci_gate_anonymous.py
 tests/scripts/test_list_recent_watch_events_cli.py
+tests/scripts/test_load_toss_ai_signals_cli.py
 tests/scripts/test_mcp_tool_usage_audit.py
 tests/scripts/test_mock_data_refresh.py
 tests/scripts/test_mock_signal_fanout.py

@@ -153,7 +153,9 @@ _7203_TOOLS = {"get_us_option_iv", "get_us_peers"}
 # hk 7356: default-off Upbit candidate snapshot, advisory on the DEFAULT route
 # (registered only when its gate is on).
 _7356_TOOLS = {"get_upbit_exec_candidates"}
-_DEFAULT_ONLY_READ_TOOLS = _6664_TOOLS | _7203_TOOLS | _7356_TOOLS
+# hk 7857: stored Toss AI signal read, advisory on the DEFAULT route (ungated).
+_7857_TOOLS = {"get_toss_ai_signals"}
+_DEFAULT_ONLY_READ_TOOLS = _6664_TOOLS | _7203_TOOLS | _7356_TOOLS | _7857_TOOLS
 
 
 def _undo_3717(

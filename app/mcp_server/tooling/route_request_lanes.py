@@ -656,6 +656,8 @@ READ_ONLY_ADVISORY_TOOLS: frozenset[str] = frozenset(
         "get_theme_events",
         "get_top_stocks",
         "get_toss_ai_signal",
+        # hk 7857: stored Toss AI signals; append-only capture read, never live.
+        "get_toss_ai_signals",
         "get_toss_buy_balance",
         "get_trade_journal",
         "get_trade_retrospectives",
