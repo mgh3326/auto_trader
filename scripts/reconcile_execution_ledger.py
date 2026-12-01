@@ -10,6 +10,7 @@ from datetime import UTC, datetime, time
 from app.core.db import AsyncSessionLocal
 from app.services.execution_ledger.reconciler import ExecutionLedgerReconciler
 from app.services.execution_ledger.repository import ExecutionLedgerRepository
+from app.services.execution_ledger.run_scope import normalize_markets
 from app.services.protected_position_auto_follow import follow_committed_fills
 
 
@@ -35,11 +36,27 @@ def resolve_window_args(
     return start_at, end_at
 
 
+def _parse_markets(value: str) -> tuple[str, ...]:
+    try:
+        return normalize_markets(value.split(","))
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Reconcile broker filled orders into the execution ledger."
     )
     parser.add_argument("--broker", choices=["kis", "upbit"], required=True)
+    parser.add_argument(
+        "--markets",
+        type=_parse_markets,
+        default=None,
+        help=(
+            "KIS only: kr, us or kr,us (default kr,us). A kr-only run fetches "
+            "and books KR only, so a US fetch error cannot fail it."
+        ),
+    )
     parser.add_argument("--window-hours", type=int, default=24)
     parser.add_argument("--start-date", help="UTC date YYYY-MM-DD or YYYYMMDD")
     parser.add_argument("--end-date", help="UTC date YYYY-MM-DD or YYYYMMDD")
@@ -47,7 +64,10 @@ def parse_args() -> argparse.Namespace:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", default=True)
     mode.add_argument("--commit", action="store_true")
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.markets is not None and args.broker != "kis":
+        parser.error("--markets is only valid with --broker kis")
+    return args
 
 
 async def _main() -> int:
@@ -64,6 +84,7 @@ async def _main() -> int:
                 end_at=end_at,
                 max_pages=args.max_pages,
                 dry_run=dry_run,
+                markets=args.markets,
             )
         except Exception:
             if dry_run:

@@ -1,0 +1,17 @@
+{
+  "stockListSortType": "INDUSTRY",
+  "groups": [
+    {
+      "no": 330,
+      "name": "생명보험",
+      "totalCount": 2,
+      "changeRate": "1.25",
+      "riseCount": 2,
+      "fallCount": 0,
+      "steadyCount": 0
+    }
+  ],
+  "totalCount": 1,
+  "page": 1,
+  "pageSize": 100
+}

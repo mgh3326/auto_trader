@@ -6,7 +6,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "20261201_hk7826_toss_flow"
-down_revision = "20261201_hk7788_ft_reader"
+down_revision = "20261201_hk7868_hold_drop"
 branch_labels = None
 depends_on = None
 

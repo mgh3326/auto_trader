@@ -100,12 +100,18 @@ def _exact_score(value: str | None) -> str | None:
         return format(Decimal(ratio.numerator) / Decimal(ratio.denominator), "f")
 
 
-def _project_row(row: dict, board: str, name: str | None) -> BoardRow:
+def _project_row(
+    row: dict,
+    board: str,
+    name: str | None,
+    validation: dict[str, dict] | None = None,
+) -> BoardRow:
     readiness = row["data_readiness"]
     score_key = SCORE_FIELDS[board]
     score_reason = row.get("score_unavailable_reason")
     if row.get(score_key) is None and score_reason is None:
         score_reason = "not_recorded"
+    validation = validation or {}
     return BoardRow.model_validate(
         {
             **{key: row[key] for key in BoardRow.model_fields if key in row},
@@ -132,6 +138,9 @@ def _project_row(row: dict, board: str, name: str | None) -> BoardRow:
                     "usage_reason": "not_recorded"
                     if factor.get("usage") is None
                     else None,
+                    "validation_state": (validation.get(name) or {}).get(
+                        "validation_state"
+                    ),
                 }
                 for name, factor in row["factors"].items()
             },
@@ -149,8 +158,12 @@ async def _detail(db: AsyncSession, run: dict, symbol: str | None = None) -> Run
         db, run["market"], {row["symbol"] for rows in selected.values() for row in rows}
     )
     # A board key absent from an older stored run projects as null, not empty.
+    validation = run.get("factor_validation") or {}
     boards = {
-        board: [_project_row(row, board, names.get(row["symbol"])) for row in rows]
+        board: [
+            _project_row(row, board, names.get(row["symbol"]), validation)
+            for row in rows
+        ]
         for board, rows in selected.items()
     }
     states = run.get("board_states")

@@ -24,7 +24,9 @@ async def _run(args: argparse.Namespace) -> dict:
     async with AsyncSessionLocal() as db:
         if args.action == "build":
             cutoff = args.cutoff or datetime.now(UTC)
-            universe, coverage = await load_candidates(db, args.market, cutoff)
+            universe, coverage, factor_sources = await load_candidates(
+                db, args.market, cutoff
+            )
             policy = load_policy(args.config)
             from app.services.candidate_scoring.early_rules import (
                 INTRADAY_FACTORS,
@@ -54,7 +56,7 @@ async def _run(args: argparse.Namespace) -> dict:
                         PAIR_MINUTES,
                     )
             run_id = await append_run(
-                db, args.market, cutoff, universe, policy, coverage
+                db, args.market, cutoff, universe, policy, coverage, factor_sources
             )
             await db.commit()
             return {

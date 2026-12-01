@@ -57,8 +57,10 @@ same function with ``market="us"``; only the inputs differ:
 * "today" is the US trading date, which rolls over at 20:00 America/New_York
   (after-hours close; a KIS daytime-session order placed after it belongs to
   the next US date), not the KST calendar day;
-* freshness is the same KIS reconcile run: one run fetches ``kr,us`` and a
-  failed US fetch fails the whole run, so a successful run covers both.
+* freshness is per market (hk 7902): a KIS reconcile run records its market
+  scope (``markets=kr|us|kr,us``; no marker = both, legacy), so US freshness
+  needs a successful run whose scope includes ``us`` and a KR-only success
+  never makes US fresh (and the other way round).
 
 hk 1295 closes the same normalized-key collision on the KR side: two or more
 KR positions sharing a ``_kr_symbol_key`` (strip+upper, the ``equity_kr``
@@ -1051,7 +1053,9 @@ async def load_kis_live_kr_lot_blocks(
         return {}
 
     repo = ExecutionLedgerRepository(db)
-    latest = await repo.latest_run_per_broker()
+    # hk 7902: a KIS run may cover one market only; KR freshness needs a
+    # successful run whose scope includes kr (a US-only run does not count).
+    latest = await repo.latest_run_per_broker(("kr",))
     run = latest.get("kis")
     freshness = compute_freshness(run.finished_at if run else None, moment)
 
@@ -1238,9 +1242,9 @@ async def load_kis_live_us_lot_blocks(
         return []
 
     repo = ExecutionLedgerRepository(db)
-    latest = await repo.latest_run_per_broker()
-    # One KIS reconcile run fetches markets "kr,us" and any US fetch error fails
-    # the run (error_summary set), so the latest successful KIS run covers US.
+    # hk 7902: a KIS run may cover one market only; US freshness needs a
+    # successful run whose scope includes us (a KR-only run does not count).
+    latest = await repo.latest_run_per_broker(("us",))
     run = latest.get("kis")
     freshness = compute_freshness(run.finished_at if run else None, moment)
 

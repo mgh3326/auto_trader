@@ -3,7 +3,7 @@
 import re
 
 _ACCOUNT = re.compile(
-    r"(?:kis:kis_live|toss:toss_live|upbit:upbit):(?:[0-9a-f]{64}|identity_unknown)\Z"
+    r"(?:kis:kis_live|toss:toss_live|upbit:upbit|binance-usdm:binance_usdm):(?:[0-9a-f]{64}|identity_unknown)\Z"
 )
 
 
@@ -19,7 +19,12 @@ def valid_account_market(account: str, market: str) -> bool:
     broker = account.split(":", 1)[0]
     return (
         market
-        in {"kis": {"kr", "us"}, "toss": {"kr", "us"}, "upbit": {"crypto"}}[broker]
+        in {
+            "kis": {"kr", "us"},
+            "toss": {"kr", "us"},
+            "upbit": {"crypto"},
+            "binance-usdm": {"binance"},
+        }[broker]
     )
 
 

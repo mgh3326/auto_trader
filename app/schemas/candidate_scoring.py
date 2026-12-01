@@ -74,6 +74,23 @@ class Factor(Projection):
     reason: str | None
     usage: Literal["used", "present_but_stale", "missing"] | None = None
     usage_reason: Literal["not_recorded"] | None = None
+    # hk 7856. Null for a run stored before the field existed.
+    validation_state: Literal["provisional", "validated"] | None = None
+
+
+class ProvisionalFactor(Projection):
+    """One provisional factor on one scored row (hk 7900).
+
+    ``used``: the value entered the score at the provisional (half) weight.
+    ``unused``: exactly one closed reason why it did not.
+    """
+
+    state: Literal["used", "unused"]
+    reason: Literal["not_collected", "time_unproven", "stale", "not_applicable"] | None
+    value: DecimalString | None
+    weight: DecimalString | None
+    source: str | None
+    label: Literal["점수 반영 · 미검증"] | None
 
 
 class BoardRow(NameFields):
@@ -104,6 +121,8 @@ class BoardRow(NameFields):
     holdings_snapshot_state: str | None = None
     holdings_oldest_observed_at: datetime | None = None
     holdings_snapshot_stale: bool | None = None
+    # hk 7900. Null for a row stored before the field existed.
+    provisional_factors: dict[str, ProvisionalFactor] | None = None
 
 
 class Boards(Projection):

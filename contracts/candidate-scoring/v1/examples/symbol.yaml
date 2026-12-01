@@ -39,15 +39,32 @@ boards:
         reason: null
         usage: null
         usage_reason: not_recorded
+        validation_state: null
       flow:
         observation: null
         percentile: null
         reason: missing_data
         usage: null
         usage_reason: not_recorded
+        validation_state: null
     holdings_snapshot_state: null
     holdings_oldest_observed_at: null
     holdings_snapshot_stale: null
+    provisional_factors:
+      event_direction:
+        state: used
+        reason: null
+        value: '1'
+        weight: '0.5'
+        source: analyst_action
+        label: 점수 반영 · 미검증
+      rsi_5m:
+        state: unused
+        reason: time_unproven
+        value: null
+        weight: null
+        source: null
+        label: null
   sell:
   - symbol: '123456'
     name: 가상전자
@@ -78,15 +95,18 @@ boards:
         reason: null
         usage: null
         usage_reason: not_recorded
+        validation_state: null
       flow:
         observation: null
         percentile: null
         reason: missing_data
         usage: null
         usage_reason: not_recorded
+        validation_state: null
     holdings_snapshot_state: snapshot_available
     holdings_oldest_observed_at: '2026-11-27T22:15:00Z'
     holdings_snapshot_stale: false
+    provisional_factors: null
   cash_raising: []
   futures_close: []
   futures_short: []
