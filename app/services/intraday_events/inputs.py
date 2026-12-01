@@ -8,7 +8,7 @@ from sqlalchemy import bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.disclosures.timing import StoredDisclosureRow, disclosure_timing
-from app.services.intraday_events.detect import KST, Bar, Event, identity
+from app.services.intraday_events.detect import KST, Bar, Event, fingerprint, identity
 from app.services.kr_session_replay.model import QuoteTape
 from app.services.kr_symbol_universe_service import list_active_kr_symbol_names
 from app.services.market_events.normalizers import dart_base_report_name
@@ -42,10 +42,10 @@ _DISCLOSURES = text("""
     SELECT e.id, e.symbol, e.title, e.category, e.event_date, e.published_at,
            e.published_precision, e.published_date, e.published_offset, e.first_received_at, e.source,
            e.source_event_id, e.raw_payload_json, e.provider_created_at,
-           e.provider_created_raw, e.revised_at, e.backfilled, e.updated_at, e.created_at, f.id AS revenue_id, f.revenue
+           e.provider_created_raw, e.revised_at, e.backfilled, e.updated_at, e.created_at, f.id AS revenue_id, f.revenue, f.source_collected_at AS revenue_collected_at
     FROM public.market_events e
     LEFT JOIN LATERAL (
-        SELECT id, revenue FROM public.financial_fundamentals_snapshots
+        SELECT id, revenue, source_collected_at FROM public.financial_fundamentals_snapshots
         WHERE market = 'kr' AND symbol = e.symbol AND source = 'dart'
           AND period_type = 'annual' AND currency = 'KRW' AND revenue > 0
           AND filing_date <= e.event_date AND source_collected_at <= :detected
@@ -89,11 +89,19 @@ _NEWS = text("""
            r.relation_type, r.relation_evidence, r.created_at
     FROM public.news_articles a
     JOIN public.news_article_related_symbols r ON r.article_id = a.id
-    WHERE r.market = 'kr' AND r.symbol IN :symbols
+    WHERE r.market = 'kr'
       AND r.relation_type = 'direct' AND r.relation_evidence IS NOT NULL
       AND (
-          (a.published_at AT TIME ZONE 'Asia/Seoul')::date BETWEEN :floor AND :day
-          OR (a.revised_at AT TIME ZONE 'Asia/Seoul')::date BETWEEN :floor AND :day
+          (r.symbol IN :symbols AND
+           (a.published_at AT TIME ZONE 'Asia/Seoul')::date BETWEEN :floor AND :day)
+          OR EXISTS (
+              SELECT 1 FROM review.intraday_events e
+              JOIN review.intraday_event_revisions v ON v.event_id = e.event_id
+              WHERE e.market = 'kr' AND e.scope = :scope AND e.event_date = :price_day
+                AND e.symbol = r.symbol AND v.operation = 'evidence_linked'
+                AND v.payload->>'kind' = 'news'
+                AND v.payload->'evidence'->'source_ids'->>0 = CAST(a.id AS text)
+          )
       )
       AND (a.first_received_at IS NULL OR a.first_received_at <= :detected)
     ORDER BY a.id, r.symbol, r.id
@@ -319,6 +327,9 @@ def disclosure_events(rows, scope: str, detected: datetime) -> list[Event]:
                     "annual_revenue_source_id": official["revenue_id"]
                     if revenue
                     else None,
+                    "annual_revenue_collected_at": official.get("revenue_collected_at")
+                    if revenue
+                    else None,
                     "verified_at": (
                         None
                         if received is None
@@ -339,9 +350,9 @@ async def read_evidence(
 ) -> list[Event]:
     disclosures = (await db.execute(_DISCLOSURES, params)).mappings()
     result = disclosure_events(disclosures, scope, params["detected"])
-    if not symbols:
-        return result
-    news = (await db.execute(_NEWS, params | {"symbols": sorted(symbols)})).mappings()
+    news = (
+        await db.execute(_NEWS, params | {"symbols": sorted(symbols), "scope": scope})
+    ).mappings()
     universe = await list_active_kr_symbol_names(db)
     result.extend(news_events(news, scope, params["detected"], universe))
     return result
@@ -351,6 +362,7 @@ def news_events(rows, scope: str, detected: datetime, universe) -> list[Event]:
     result = []
     selected = {}
     matches_by_article = {}
+    universe = tuple(universe)
     for row in rows:
         if not news_relation(row):
             continue
@@ -378,6 +390,18 @@ def news_events(rows, scope: str, detected: datetime, universe) -> list[Event]:
         if published is None and not retract:
             continue
         event_day = (published or row["revised_at"]).astimezone(KST).date()
+        matched_text = f"{row['title'] or ''}\n{row['summary'] or ''}"
+        term = row["relation_evidence"].get("matched_term")
+        dictionary = [
+            [symbol, name]
+            for symbol, name in universe
+            if isinstance(term, str)
+            and term.strip()
+            and (
+                term.casefold() in name.casefold() or name.casefold() in term.casefold()
+            )
+        ]
+
         result.append(
             Event(
                 identity("news-v1", scope, "kr", row["symbol"], row["url"]),
@@ -398,6 +422,10 @@ def news_events(rows, scope: str, detected: datetime, universe) -> list[Event]:
                     "verified_at": verified,
                     "content_revised_at": row["revised_at"],
                     "relation_evidence": row["relation_evidence"],
+                    "matcher_version": "kr-full-name-v1",
+                    "name_dictionary": sorted(dictionary),
+                    "matched_text_digest": fingerprint(matched_text),
+                    **({"matched_text": matched_text} if retract else {}),
                 },
                 "news_relation_retracted" if retract else None,
             )

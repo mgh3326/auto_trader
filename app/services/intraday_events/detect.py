@@ -296,6 +296,15 @@ def price_events(
                         },
                     )
                 )
+                if bar.correction:
+                    revisions.append(
+                        Revision(
+                            initial.event_id,
+                            "source_correction",
+                            bar.source_id,
+                            bar.correction | {"crossing_time": bar.start},
+                        )
+                    )
                 active[key] = initial, True
         if evaluations is not None:
             result = (
@@ -365,7 +374,10 @@ def attach_evidence(
         return None
     received = evidence.first_received_at
     verified_at = evidence.payload.get("verified_at")
-    available = max(received, verified_at) if received and verified_at else None
+    clocks = [received, verified_at]
+    if evidence.payload.get("annual_revenue_krw") is not None:
+        clocks.append(evidence.payload.get("annual_revenue_collected_at"))
+    available = max(clocks) if all(clock is not None for clock in clocks) else None
     return Revision(
         event.event_id,
         "evidence_linked",

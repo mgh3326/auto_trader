@@ -535,7 +535,11 @@ def test_news_correction_revalidates_longest_name_and_retracts_previous_link():
 
     result = Mock()
     result.mappings.return_value.one_or_none.side_effect = [
-        {"sequence": 2, "operation": "evidence_linked"},
+        {
+            "sequence": 2,
+            "operation": "evidence_linked",
+            "payload": {"evidence": initial.payload},
+        },
         {"sequence": 3, "operation": "evidence_retracted"},
     ]
     db = Mock(execute=AsyncMock(return_value=result))
@@ -550,3 +554,73 @@ def test_news_correction_revalidates_longest_name_and_retracts_previous_link():
         assert revision.operation == "evidence_retracted"
         assert revision.ref == str(initial.event_id)
         assert revision.payload["retracted_sequence"] == 2
+
+
+def test_escalation_bar_correction_is_recorded_on_parent():
+    from dataclasses import replace
+
+    opening = bar("005930", at(9, 0), 100)
+    watch = bar("005930", at(9, 1), 103)
+    alert = replace(
+        bar("005930", at(9, 2), 105),
+        correction={
+            "revised_at": at(9, 5),
+            "revised_close": Decimal(102),
+        },
+    )
+    (event,), revisions = price_events(
+        [opening, watch, alert],
+        {"005930": Decimal(100)},
+        at(9, 10),
+        POLICY,
+    )
+    threshold, correction = revisions
+    assert threshold.operation == "alert_threshold"
+    assert correction.event_id == event.event_id
+    assert correction.operation == "source_correction"
+    assert correction.ref == alert.source_id
+    assert correction.payload["crossing_time"] == alert.start
+    assert correction.payload["revised_close"] == Decimal(102)
+
+
+def test_revenue_clock_limits_disclosure_link_availability():
+    (price,), _ = price_events(
+        [bar("005930", at(9, 0), 103)],
+        {"005930": Decimal(100)},
+        at(9, 10),
+        POLICY,
+    )
+    evidence = Event(
+        identity("filing"),
+        price.symbol,
+        None,
+        None,
+        "disclosure",
+        at(9, 1),
+        DAY,
+        "minute",
+        at(9, 2),
+        at(10, 0),
+        "direct",
+        {
+            "verified_at": at(9, 2),
+            "annual_revenue_krw": Decimal(1000),
+            "annual_revenue_collected_at": at(9, 30),
+        },
+    )
+    revision = attach_evidence(price, evidence, at(15, 30) - timedelta(days=1), POLICY)
+    assert revision is not None
+    assert revision.payload["availability"] == "after_detection"
+
+
+def test_news_retraction_requires_pinned_dictionary_and_lost_match():
+    from app.services.intraday_events.store import news_match_invalidated
+
+    previous = {
+        "name_dictionary": [["000880", "한화"], ["042660", "한화오션"]],
+        "matcher_version": "kr-full-name-v1",
+        "matched_text_digest": "earlier-content",
+    }
+    assert not news_match_invalidated(previous, "000880", "한화의 수정 기사")
+    assert news_match_invalidated(previous, "000880", "한화오션의 수정 기사")
+    assert not news_match_invalidated({}, "000880", "한화오션의 수정 기사")

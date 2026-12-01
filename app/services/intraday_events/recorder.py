@@ -224,6 +224,7 @@ async def record_day(
         _SCOPE,
         symbols,
         floor=prev_day or day,
+        price_day=day,
         day=max(day, detected.astimezone(KST).date()),
         detected=detected,
     )
@@ -265,7 +266,9 @@ async def record_day(
             event = with_book(event, tapes.get(event.symbol), policy.book_seconds)
         stored[event.event_id] = await append_event(db, _SCOPE, event)
 
-    prices = await price_rows(db, _SCOPE, day, symbols)
+    prices = await price_rows(
+        db, _SCOPE, day, symbols | {item.symbol for item in evidence}
+    )
     price_ids = {event.event_id for event in prices}
     for revision in revisions:
         if revision.event_id in price_ids and (

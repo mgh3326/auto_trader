@@ -10,6 +10,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.intraday_events.detect import Event, Revision, fingerprint
+from app.services.news_entity_matcher import match_kr_universe_symbols
 
 
 def _json(value: dict) -> dict:
@@ -135,13 +136,27 @@ async def append_revision(db: AsyncSession, revision: Revision) -> None:
     )
 
 
+def news_match_invalidated(previous: dict, symbol: str, text: str) -> bool:
+    dictionary = previous.get("name_dictionary") or ()
+    if (
+        previous.get("matcher_version") != "kr-full-name-v1"
+        or not previous.get("matched_text_digest")
+        or previous["matched_text_digest"] == fingerprint(text)
+        or not any(code == symbol for code, _ in dictionary)
+    ):
+        return False
+    return all(
+        match.symbol != symbol for match in match_kr_universe_symbols(text, dictionary)
+    )
+
+
 async def retract_evidence(db: AsyncSession, event_id: UUID, item: Event) -> None:
     ref = str(item.event_id)
     row = (
         (
             await db.execute(
                 text("""
-        SELECT sequence, operation FROM review.intraday_event_revisions
+        SELECT sequence, operation, payload FROM review.intraday_event_revisions
         WHERE event_id = :event_id AND evidence_ref = :ref
           AND operation IN ('evidence_linked', 'evidence_retracted')
         ORDER BY sequence DESC LIMIT 1
@@ -152,7 +167,13 @@ async def retract_evidence(db: AsyncSession, event_id: UUID, item: Event) -> Non
         .mappings()
         .one_or_none()
     )
-    if row is not None and row["operation"] == "evidence_linked":
+    if (
+        row is not None
+        and row["operation"] == "evidence_linked"
+        and news_match_invalidated(
+            row["payload"]["evidence"], item.symbol, item.payload["matched_text"]
+        )
+    ):
         await append_revision(
             db,
             Revision(
