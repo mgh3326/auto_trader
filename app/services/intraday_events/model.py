@@ -89,7 +89,7 @@ class EventRevision:
     event_id: UUID
     sequence: int
     changed_fields: tuple[str, ...]
-    changes: dict
+    payload: dict
     stored_at: datetime
 
 

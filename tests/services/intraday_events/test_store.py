@@ -88,10 +88,7 @@ def test_migration_marks_contract_and_locks_both_tables_before_downgrade_check()
     assert migration.splitlines()[2] == "# expand-contract: contract-step 7807"
     assert "CREATE SCHEMA" not in migration
     assert "op.create_table(" in migration
-    assert (
-        "LOCK TABLE review.intraday_event_revisions, review.intraday_events"
-        in migration
-    )
+    assert "LOCK TABLE review.intraday_event_revision_receipts," in migration
     assert migration.index("LOCK TABLE") < migration.index(
         "IF EXISTS (SELECT FROM review.intraday_events)"
     )
@@ -132,7 +129,8 @@ async def writer_db(db_session):
             async with engine.begin() as cleanup:
                 await cleanup.execute(
                     text("""
-                    DROP TABLE review.intraday_event_revisions,
+                    DROP TABLE review.intraday_event_revision_receipts,
+                        review.intraday_event_revisions,
                         review.intraday_events
                 """)
                 )
@@ -165,35 +163,21 @@ async def test_postgres_round_trip_is_idempotent_and_appends_material_changes(
         assert retry.revisions == ()
 
     async with writer_db.begin():
-        corrected = await append_revision(
+        no_op = await append_revision(
             writer_db,
             Revision(
                 event.key.event_id,
                 "correction",
                 "fixture-source",
                 "v1",
-                {"payload": {"value": 1}},
+                {"payload": {"value": True}},
             ),
         )
-        assert corrected.event.payload == {"value": 1}
-        assert len(corrected.revisions) == 1
-        assert corrected.revisions[0].changed_fields == ("payload",)
-        assert corrected.original.payload == {"value": True}
-        assert corrected.stored_at is not None
+        assert no_op.event.payload == {"value": True}
+        assert no_op.revisions == ()
 
     async with writer_db.begin():
-        retry_correction = await append_revision(
-            writer_db,
-            Revision(
-                event.key.event_id,
-                "correction",
-                "fixture-source",
-                "v1",
-                {"payload": {"value": 1}},
-            ),
-        )
-        assert len(retry_correction.revisions) == 1
-        newer = await append_revision(
+        corrected = await append_revision(
             writer_db,
             Revision(
                 event.key.event_id,
@@ -203,21 +187,60 @@ async def test_postgres_round_trip_is_idempotent_and_appends_material_changes(
                 {"payload": {"value": 2}},
             ),
         )
-        stale_retry = await append_revision(
+        assert corrected.event.payload == {"value": 2}
+        assert len(corrected.revisions) == 1
+        assert corrected.revisions[0].changed_fields == ("payload",)
+        assert corrected.original.payload == {"value": True}
+        assert corrected.stored_at is not None
+
+    async with writer_db.begin():
+        replay_no_op = await append_revision(
             writer_db,
             Revision(
                 event.key.event_id,
                 "correction",
                 "fixture-source",
                 "v1",
+                {"payload": {"value": True}},
+            ),
+        )
+        assert replay_no_op.event.payload == {"value": 2}
+        with pytest.raises(ValueError, match="conflicting content"):
+            await append_revision(
+                writer_db,
+                Revision(
+                    event.key.event_id,
+                    "correction",
+                    "fixture-source",
+                    "v1",
+                    {"payload": {"value": False}},
+                ),
+            )
+        newest = await append_revision(
+            writer_db,
+            Revision(
+                event.key.event_id,
+                "correction",
+                "fixture-source",
+                "v3",
                 {"payload": {"value": 1}},
             ),
         )
-        assert stale_retry.event.payload == {"value": 2}
+        stale_retry = await append_revision(
+            writer_db,
+            Revision(
+                event.key.event_id,
+                "correction",
+                "fixture-source",
+                "v2",
+                {"payload": {"value": 2}},
+            ),
+        )
+        assert stale_retry.event.payload == {"value": 1}
         assert stale_retry.original.payload == {"value": True}
-        assert type(newer.event.payload["value"]) is int
+        assert type(newest.event.payload["value"]) is int
         assert len(stale_retry.revisions) == 2
-        assert (await append_event(writer_db, event)).event.payload == {"value": 2}
+        assert (await append_event(writer_db, event)).event.payload == {"value": 1}
         loaded = await get_event(writer_db, event.key.event_id)
         assert loaded == stale_retry
         assert (
@@ -230,17 +253,12 @@ async def test_postgres_round_trip_is_idempotent_and_appends_material_changes(
             )
             == 2
         )
-        with pytest.raises(ValueError, match="conflicting content"):
-            await append_revision(
-                writer_db,
-                Revision(
-                    event.key.event_id,
-                    "correction",
-                    "fixture-source",
-                    "v1",
-                    {"payload": {"value": False}},
-                ),
+        assert (
+            await writer_db.scalar(
+                text("SELECT count(*) FROM review.intraday_event_revision_receipts")
             )
+            == 3
+        )
         with pytest.raises(ValueError, match="conflicting immutable evidence"):
             await append_event(writer_db, _event(payload={"value": False}))
     with pytest.raises(DBAPIError, match="append-only"):

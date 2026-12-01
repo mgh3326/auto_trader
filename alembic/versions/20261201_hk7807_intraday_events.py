@@ -92,6 +92,46 @@ def upgrade() -> None:
         ),
         schema="review",
     )
+    op.create_table(
+        "intraday_event_revision_receipts",
+        sa.Column("event_id", postgresql.UUID(as_uuid=True), nullable=False),
+        sa.Column("operation", sa.Text(), nullable=False),
+        sa.Column("evidence_ref", sa.Text(), nullable=False),
+        sa.Column("evidence_version", sa.Text(), nullable=False),
+        sa.Column("payload", postgresql.JSONB(), nullable=False),
+        sa.Column("revision_sequence", sa.Integer()),
+        sa.Column(
+            "stored_at",
+            sa.DateTime(timezone=True),
+            nullable=False,
+            server_default=sa.text("clock_timestamp()"),
+        ),
+        sa.CheckConstraint(
+            "revision_sequence IS NULL OR revision_sequence > 0",
+            name="ck_intraday_event_revision_receipts_sequence",
+        ),
+        sa.ForeignKeyConstraint(
+            ["event_id"],
+            ["review.intraday_events.event_id"],
+            name="fk_intraday_event_revision_receipts_event_id",
+        ),
+        sa.ForeignKeyConstraint(
+            ["event_id", "revision_sequence"],
+            [
+                "review.intraday_event_revisions.event_id",
+                "review.intraday_event_revisions.sequence",
+            ],
+            name="fk_intraday_event_revision_receipts_revision",
+        ),
+        sa.PrimaryKeyConstraint(
+            "event_id",
+            "operation",
+            "evidence_ref",
+            "evidence_version",
+            name="pk_intraday_event_revision_receipts",
+        ),
+        schema="review",
+    )
     # expand-contract: contract-step 7807
     op.execute("""
         CREATE FUNCTION review.intraday_events_reject_mutation()
@@ -118,17 +158,26 @@ def upgrade() -> None:
     """)
     # expand-contract: contract-step 7807
     op.execute("""
+        CREATE TRIGGER reject_mutation
+        BEFORE UPDATE OR DELETE OR TRUNCATE ON review.intraday_event_revision_receipts
+        FOR EACH STATEMENT
+        EXECUTE FUNCTION review.intraday_events_reject_mutation()
+    """)
+    # expand-contract: contract-step 7807
+    op.execute("""
         DO $$
         BEGIN
             IF EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'at_app') THEN
                 GRANT SELECT, INSERT ON review.intraday_events,
-                    review.intraday_event_revisions TO at_app;
+                    review.intraday_event_revisions,
+                    review.intraday_event_revision_receipts TO at_app;
             END IF;
             IF EXISTS (
                 SELECT FROM pg_catalog.pg_roles WHERE rolname = 'at_factortrail_reader'
             ) THEN
                 GRANT SELECT ON review.intraday_events,
-                    review.intraday_event_revisions TO at_factortrail_reader;
+                    review.intraday_event_revisions,
+                    review.intraday_event_revision_receipts TO at_factortrail_reader;
             END IF;
         END
         $$
@@ -138,7 +187,8 @@ def upgrade() -> None:
 def downgrade() -> None:
     # expand-contract: contract-step 7807
     op.execute("""
-        LOCK TABLE review.intraday_event_revisions, review.intraday_events
+        LOCK TABLE review.intraday_event_revision_receipts,
+            review.intraday_event_revisions, review.intraday_events
         IN ACCESS EXCLUSIVE MODE
     """)
     # expand-contract: contract-step 7807
@@ -146,12 +196,14 @@ def downgrade() -> None:
         DO $$
         BEGIN
             IF EXISTS (SELECT FROM review.intraday_events)
-               OR EXISTS (SELECT FROM review.intraday_event_revisions) THEN
+               OR EXISTS (SELECT FROM review.intraday_event_revisions)
+               OR EXISTS (SELECT FROM review.intraday_event_revision_receipts) THEN
                 RAISE EXCEPTION 'refusing to drop non-empty intraday event store';
             END IF;
         END
         $$
     """)
+    op.drop_table("intraday_event_revision_receipts", schema="review")
     op.drop_table("intraday_event_revisions", schema="review")
     op.drop_table("intraday_events", schema="review")
     # expand-contract: contract-step 7807

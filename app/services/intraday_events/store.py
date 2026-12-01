@@ -250,7 +250,7 @@ async def append_revision(db: AsyncSession, revision: Revision) -> StoredEvent:
     existing = (
         await db.execute(
             text("""
-            SELECT payload FROM review.intraday_event_revisions
+            SELECT payload FROM review.intraday_event_revision_receipts
             WHERE event_id = :event_id AND operation = :operation
               AND evidence_ref = :ref AND evidence_version = :version
             """),
@@ -277,24 +277,40 @@ async def append_revision(db: AsyncSession, revision: Revision) -> StoredEvent:
         for field, value in requested.items()
         if not _same_value(field, current[field], value)
     }
-    if not changes:
-        return await _read_stored_row(db, row)
+    sequence = len(revisions) + 1 if changes else None
+    if changes:
+        await db.execute(
+            text("""
+            INSERT INTO review.intraday_event_revisions
+                (event_id, sequence, operation, evidence_ref, evidence_version,
+                 changed_fields, payload)
+            VALUES (:event_id, :sequence, :operation, :ref, :version,
+                    :changed_fields, :payload)
+            """).bindparams(bindparam("payload", type_=JSONB)),
+            {
+                "event_id": revision.event_id,
+                "sequence": sequence,
+                "operation": revision.operation,
+                "ref": revision.ref,
+                "version": revision.evidence_version,
+                "changed_fields": sorted(changes),
+                "payload": requested,
+            },
+        )
     await db.execute(
         text("""
-        INSERT INTO review.intraday_event_revisions
-            (event_id, sequence, operation, evidence_ref, evidence_version,
-             changed_fields, payload)
-        VALUES (:event_id, :sequence, :operation, :ref, :version,
-                :changed_fields, :payload)
+        INSERT INTO review.intraday_event_revision_receipts
+            (event_id, operation, evidence_ref, evidence_version,
+             payload, revision_sequence)
+        VALUES (:event_id, :operation, :ref, :version, :payload, :sequence)
         """).bindparams(bindparam("payload", type_=JSONB)),
         {
             "event_id": revision.event_id,
-            "sequence": len(revisions) + 1,
             "operation": revision.operation,
             "ref": revision.ref,
             "version": revision.evidence_version,
-            "changed_fields": sorted(changes),
             "payload": requested,
+            "sequence": sequence,
         },
     )
     return await _read_stored_row(db, row)
