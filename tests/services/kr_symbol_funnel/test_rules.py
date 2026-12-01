@@ -247,7 +247,7 @@ def outcome(kind="pending", reason=None, touched=None) -> rules.OutcomeFact:
 
 
 def order(state="filled", at=START + timedelta(minutes=5)) -> rules.OrderFact:
-    return rules.OrderFact("execution_ledger", "1", state, at)
+    return rules.OrderFact("kiwoom_mock_order_ledger", "1", state, at)
 
 
 def trigger(plan_=None, out=None, orders=()) -> rules.StageRow:

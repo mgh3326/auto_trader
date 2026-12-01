@@ -3065,7 +3065,7 @@ KR 종목 하나를 세션별로 저장된 데이터만으로 추적해 단계�
   `below_minimum_readiness` + 대기 뉴스면 `delayed`(hk 8014), 필수 요인 결측 등은 `unknown`(요인 이름을 소스에 적는다), 회차가 없으면 `unknown`(실패한 시도는 저장되지 않는다, hk 8012).
   ⑤ `level_plan` — 세션 종료 전에 관측된 해당 시장(`kr`/`kr_nxt`)의 유효 계획: `active` 통과, `watch` 는 `vocabulary.PLAN_WATCH_REASON` 로 정책성(`policy_hold`)·지연(`delayed`)·데이터 결측(`unknown`)으로 접고,
   배치는 있는데 계획이 없으면 `not_targeted`, 배치가 없으면 `unknown`. ⑥ `trigger_order` — `active` 계획만: hk 7974 `evaluate_plan_ids`(수집 연속성 규칙 그대로, 평가 시각 = min(지금, 세션 종료 + 30분))의 결과로
-  미접촉·연속 증명 → `condition_not_met`, 연속 미증명 → `delayed`, 접촉은 체결이 아니다(`touch, not a fill`). 세션 구간의 매수 주문 기록(kis/kiwoom 모의·kis/toss 실계좌 원장, E1 child, `execution_ledger` 체결)이 있으면:
+  미접촉·연속 증명 → `condition_not_met`, 연속 미증명 → `delayed`, 접촉은 체결이 아니다(`touch, not a fill`). 세션 구간의 매수 주문 기록(kis/kiwoom 모의·kis/toss 실계좌 원장의 `filled_qty`·상태, E1 child)이 있으면 — `review.execution_ledger` 는 읽지 않는다(원장 raw SQL 금지 가드, #1175; 체결 증거는 주문 원장의 `filled_qty` 뿐이라 원장 부킹 전의 체결은 보이지 않는다):
   체결 → 통과, 열림·부분·거절(브로커)·취소 → `order_unfilled`, E1 거부 → `policy_hold`; 접촉했는데 주문 기록이 없으면 `unknown`.
 - **원칙**: 저장된 근거로 증명되지 않는 것은 `unknown` + 소스 이름이며 0·미체결·미접촉으로 채우지 않는다. `known_at` 은 우리가 처음 받은 시각(수신·저장)이다.
 - **실행(운영 데이터)**: `DATABASE_URL=<reader> uv run python -m scripts.kr_symbol_funnel --date YYYY-MM-DD --symbols 005930,000660 [--sessions nxt_pre,regular] [--format md|json] [--out NEW_FILE] [--book-tape-dir DIR]`.

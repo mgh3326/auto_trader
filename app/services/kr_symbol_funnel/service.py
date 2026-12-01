@@ -105,8 +105,6 @@ def classify_order(
     source: str, state: str | None, filled_qty: Any, quantity: Any
 ) -> str | None:
     """Closed order word of one stored record; ``None`` = not a sent order."""
-    if source == "execution_ledger":
-        return "filled"
     raw = (state or "").lower()
     if raw in {"planned", "previewed", "validated", "stale"}:
         return None

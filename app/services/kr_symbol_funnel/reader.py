@@ -119,12 +119,6 @@ QUERIES: dict[str, str] = {
         JOIN review.execution_intents i ON i.id = c.intent_id
         WHERE c.action = 'submit' AND i.symbol IN :symbols
           AND c.created_at >= :start_at AND c.created_at < :end_at
-        UNION ALL
-        SELECT 'execution_ledger', id::text, symbol, side,
-               'filled', filled_qty, filled_qty, filled_at
-        FROM review.execution_ledger
-        WHERE quarantined_at IS NULL AND symbol IN :symbols
-          AND filled_at >= :start_at AND filled_at < :end_at
     """,
 }
 

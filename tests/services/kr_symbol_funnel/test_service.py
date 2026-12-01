@@ -101,7 +101,7 @@ def canned(name: str, **params: Any) -> list[dict[str, Any]]:
         ],
         "orders": [
             {
-                "source": "execution_ledger",
+                "source": "kiwoom_mock_order_ledger",
                 "ref": "9",
                 "symbol": A,
                 "side": "buy",
@@ -111,7 +111,7 @@ def canned(name: str, **params: Any) -> list[dict[str, Any]]:
                 "at": OPEN_PRE + timedelta(minutes=12),
             },
             {
-                "source": "execution_ledger",
+                "source": "kiwoom_mock_order_ledger",
                 "ref": "10",
                 "symbol": A,
                 "side": "sell",
@@ -272,7 +272,7 @@ def test_unknown_sessions_are_refused() -> None:
         ("toss_live_order_ledger", "rejected", None, 1, "rejected"),
         ("execution_intent_child", "refused", None, 1, "refused"),
         ("execution_intent_child", "not_sent", None, 1, "refused"),
-        ("execution_ledger", "filled", 1, 1, "filled"),
+        ("kiwoom_mock_order_ledger", "filled", 1, 1, "filled"),
         ("kis_live_order_ledger", "weird", None, 1, "unknown"),
     ],
 )
