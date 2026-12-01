@@ -172,6 +172,8 @@ def test_usage_tracks_admissibility_without_changing_readiness_or_rejection_reas
         "observation": None,
         "percentile": None,
         "reason": "missing",
+        "validation_state": "validated",
+        "weight": "1",
     }
     del factors["news_direction"]
     baseline = build_payload({"buy": [Candidate("AAA", factors)]}, CUTOFF, "us", policy)

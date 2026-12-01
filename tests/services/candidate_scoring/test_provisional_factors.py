@@ -440,7 +440,7 @@ async def test_rsi_5m_reader_attaches_values_and_first_session():
     db = FakeDb(_Rows([rsi_row()]), _Scalar(date(2026, 11, 27)))
     values = {"000660": {}}
 
-    evidence = await provisional._add_rsi_5m(db, CUTOFF, values)
+    evidence, reasons = await provisional._add_rsi_5m(db, CUTOFF, values)
 
     assert values["000660"]["rsi_5m"].value == Decimal("62.5")
     assert evidence["source_state"] == "wired"
@@ -453,12 +453,13 @@ async def test_absent_rsi_5m_table_is_not_collected_not_an_error():
     db = FakeDb(error=ProgrammingError("select", {}, _AbsentTable()))
     values = {"000660": {}}
 
-    evidence = await provisional._add_rsi_5m(db, CUTOFF, values)
+    evidence, reasons = await provisional._add_rsi_5m(db, CUTOFF, values)
 
     assert values["000660"] == {}
     assert evidence["source_state"] == "not_collected"
     assert evidence["first_stored_session_reason"] == "source_not_collected"
     assert evidence["source_reason"] == "source_table_absent"
+    assert reasons == {"000660": "not_collected"}
 
 
 @pytest.mark.asyncio
@@ -480,7 +481,8 @@ async def test_empty_run_still_records_source_evidence():
     )
     values: dict[str, dict[str, Observation]] = {}
 
-    sources = await provisional.add_provisional_factors(db, "kr", CUTOFF, values)
+    inputs = await provisional.add_provisional_factors(db, "kr", CUTOFF, values)
+    sources = inputs.sources
 
     assert set(sources) == {"rsi_5m", "sector_strength"}
     assert sources["rsi_5m"]["source_state"] == "wired"
@@ -495,10 +497,14 @@ async def test_empty_run_still_records_source_evidence():
 async def test_crypto_markets_read_no_provisional_source():
     db = FakeDb()
 
-    assert (
-        await provisional.add_provisional_factors(db, "upbit", CUTOFF, {"KRW-BTC": {}})
-        == {}
+    inputs = await provisional.add_provisional_factors(
+        db, "upbit", CUTOFF, {"KRW-BTC": {}}
     )
+
+    assert inputs.sources == {}
+    assert inputs.reasons["rsi_5m"] == {"KRW-BTC": "not_applicable"}
+    assert inputs.reasons["sector_strength"] == {"KRW-BTC": "not_applicable"}
+    assert inputs.reasons["toss_ai_direction"] == {"KRW-BTC": "not_collected"}
     assert db.calls == []
 
 
@@ -677,16 +683,167 @@ async def test_gated_sector_market_reports_unavailable_source():
     ]
     values = {"000001": {}}
 
-    evidence = await provisional._add_sector_strength(
+    evidence, reasons = await provisional._add_sector_strength(
         FakeDb(_Rows(rows)), "kr", datetime(2027, 1, 1, tzinfo=UTC), values
     )
 
     assert values == {"000001": {}}
     assert evidence["source_state"] == "unavailable"
     assert evidence["source_reason"] == "not_enough_mapped_sectors"
+    assert reasons == {"000001": "not_collected"}
 
 
 @pytest.mark.asyncio
 async def test_sector_strength_rejects_a_timezone_free_cutoff():
     with pytest.raises(ValueError, match="timezone"):
         await sector_strength_at(FakeDb(), "kr", known_at=datetime(2026, 11, 30))
+
+
+# --- closed unused reasons (hk 7904) --------------------------------------
+
+
+def test_rsi_5m_unused_reasons_cover_the_closed_set():
+    previous = DAY - timedelta(days=1)
+    rows = [
+        # Stored after the cutoff: the value was not knowable at it.
+        rsi_row(
+            "LATE",
+            start=kst(DAY, 13, 50),
+            received=kst(DAY, 13, 56),
+            stored=kst(DAY, 14, 10),
+        ),
+        # Only an earlier session's value: beyond the same-session age.
+        rsi_row("OLD", start=kst(previous, 13, 50)),
+        # Every bucket of the session is still open at the cutoff.
+        rsi_row("OPEN", start=kst(DAY, 13, 55)),
+        # The latest closed bucket has no computable value.
+        rsi_row("NULL", start=kst(DAY, 13, 50), rsi=None),
+    ]
+
+    assert provisional.rsi_5m_unused_reasons(rows, CUTOFF) == {
+        "LATE": "time_unproven",
+        "OLD": "stale",
+        "OPEN": "time_unproven",
+        "NULL": "not_collected",
+    }
+    assert provisional.rsi_5m_observations(rows, CUTOFF) == {}
+
+
+@pytest.mark.asyncio
+async def test_symbol_without_rows_is_not_collected():
+    db = FakeDb(_Rows([]), _Scalar(None))
+    values = {"000660": {}}
+
+    evidence, reasons = await provisional._add_rsi_5m(db, CUTOFF, values)
+
+    assert evidence["covered_symbols"] == 0
+    assert reasons == {"000660": "not_collected"}
+
+
+@pytest.mark.asyncio
+async def test_stale_sector_score_is_unused_and_reported():
+    as_of = kr_sessions()[-1]
+    rows = sector_rows()
+    cutoff = settlement(as_of) + timedelta(days=5)
+    values = {symbol: {} for symbol in {row["symbol"] for row in rows}}
+
+    evidence, reasons = await provisional._add_sector_strength(
+        FakeDb(_Rows(rows)), "kr", cutoff, values
+    )
+
+    assert all(not symbol for symbol in values.values())
+    assert set(reasons.values()) == {"stale"}
+    assert evidence["covered_symbols"] == 0
+    assert evidence["source_reason"] == "no_usable_value"
+
+
+@pytest.mark.asyncio
+async def test_sector_calendar_unknown_is_time_unproven(monkeypatch):
+    monkeypatch.setattr(
+        "app.services.invest_sector_strength._settled_through",
+        lambda market, known_at: None,
+    )
+    values = {"000660": {}}
+
+    evidence, reasons = await provisional._add_sector_strength(
+        FakeDb(), "kr", CUTOFF, values
+    )
+
+    assert reasons == {"000660": "time_unproven"}
+    assert evidence["source_reason"] == "session_calendar_unavailable"
+
+
+@pytest.mark.asyncio
+async def test_sector_symbol_without_a_mapping_is_not_collected():
+    rows = sector_rows()
+    as_of = kr_sessions()[-1]
+    cutoff = settlement(as_of) + timedelta(minutes=10)
+    values = {"999999": {}}
+
+    _, reasons = await provisional._add_sector_strength(
+        FakeDb(_Rows(rows)), "kr", cutoff, values
+    )
+
+    assert reasons == {"999999": "not_collected"}
+
+
+def test_rows_tag_used_provisional_factors_with_half_weight():
+    payload = build_payload(
+        {
+            "buy": [
+                Candidate("000660", priced(2)),
+                Candidate("000270", priced(1)),
+            ]
+        },
+        CUTOFF,
+        "kr",
+        load_policy(),
+    )
+    factor = payload["buy"][0]["factors"]["rsi_5m"]
+
+    assert factor["validation_state"] == "provisional"
+    assert factor["weight"] == "0.5"
+    assert payload["buy"][0]["factors"]["momentum"]["validation_state"] == "validated"
+    assert payload["buy"][0]["factors"]["momentum"]["weight"] == "1"
+
+
+def test_unused_provisional_reason_reaches_the_row():
+    results = rank_candidates(
+        [
+            Candidate(
+                "A",
+                priced(2),
+                factor_reasons={"rsi_5m": "stale", "sector_strength": "time_unproven"},
+            ),
+            Candidate("B", priced(1)),
+        ],
+        CUTOFF,
+        load_policy().factors["buy"],
+    )
+    row = next(result for result in results if result.symbol == "A")
+
+    assert row.factors["rsi_5m"].reason == "stale"
+    assert row.factors["sector_strength"].reason == "time_unproven"
+    assert row.factors["toss_ai_direction"].reason == "missing"
+    assert row.factors["rsi_5m"].usage == "missing"
+    assert row.factors["rsi_5m"].observation is None
+
+
+@pytest.mark.asyncio
+async def test_sector_drops_a_bar_rewritten_after_the_cutoff():
+    rows = sector_rows()
+    as_of = kr_sessions()[-1]
+    cutoff = settlement(as_of) + timedelta(minutes=10)
+    # A revision after the cutoff moves ingested_at past it, so that session is
+    # not usable at the cutoff even though it had settled.
+    revised = [
+        {**row, "ingested_at": cutoff + timedelta(hours=1)}
+        if row["session_date"] == as_of
+        else row
+        for row in rows
+    ]
+
+    snapshot = await sector_strength_at(FakeDb(_Rows(revised)), "kr", known_at=cutoff)
+
+    assert snapshot.as_of is not None and snapshot.as_of < as_of
+    assert snapshot.event_at is not None and snapshot.event_at < cutoff

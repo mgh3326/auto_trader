@@ -805,7 +805,8 @@ async def load_candidates(
             bars[symbol] = history
     values = {symbol: price_factors(bars.get(symbol, []), cutoff) for symbol in symbols}
     exclusions = {}
-    factor_sources = await add_provisional_factors(db, market, cutoff, values)
+    provisional_inputs = await add_provisional_factors(db, market, cutoff, values)
+    factor_sources = provisional_inputs.sources
     pending_news = await add_non_price(db, market, cutoff, values) if symbols else {}
     if symbols and market == "kr":
         exclusions = await _kr_inputs(db, values, cutoff)
@@ -821,6 +822,11 @@ async def load_candidates(
                     exclusions.get(symbol),
                     pending_news.get(symbol, 0),
                     asset_exclusions.get(symbol) if side == "buy" else None,
+                    {
+                        name: reasons[symbol]
+                        for name, reasons in provisional_inputs.reasons.items()
+                        if symbol in reasons
+                    },
                 )
                 for symbol in sorted(universe)
             ]

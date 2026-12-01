@@ -2298,6 +2298,22 @@ Upbit 시장 경보 제외의 `detail`은 관측 상태(`upbit:warning`·`upbit:
   `first_received_at < cutoff`·`stored_at < cutoff`인 봉의 최소 KST 날짜이고, `sector_strength`는 뷰가
   실제로 쓴 봉 중 가장 이른 세션이다. 기존 요인은 `not_tracked`다. 이 값을
   hk 7858이 20세션 검증의 기준으로 쓴다. 과거 회차는 소급하지 않는다.
+- **미사용 사유는 닫힌 넷 (hk 7904)**: 잠정 요인을 쓰지 못한 행은 그 요인의
+  `reason`에 다음 중 하나를 남긴다(하나의 "unavailable"로 뭉개지 않는다).
+  - `not_collected`: 그 종목·세션에 쓸 값이 저장돼 있지 않다 — 표 없음, 행 없음,
+    저장값이 NULL/범위 밖(`undefined_rsi`·`insufficient_bars` 포함), 섹터 매핑 없음.
+  - `time_unproven`: 행은 있으나 cutoff 이전 가용성을 증명할 수 없다 — 봉이 아직
+    닫히지 않았거나, cutoff 이후 최초 수신·저장됐거나, 입력 수신이 봉보다 이르다.
+  - `stale`: 최신 사용 가능 값이 허용 나이를 넘었다. `rsi_5m`은 cutoff와 같은 KST
+    세션 날짜만 허용하므로 이전 세션 값은 여기 해당하고, `sector_strength`는 마지막
+    정산 세션(`event_at`)이 cutoff보다 `SECTOR_MAX_AGE`(4일) 넘게 이르면 stale이며
+    그 값은 쓰지 않는다.
+  - `not_applicable`: 그 시장이 요인을 쓰지 않는다(예: KR 밖의 `rsi_5m`).
+  분류를 위해 `rsi_5m` 읽기는 최근 30일 행을 보지만 **사용**은 위 규칙을 통과한
+  행뿐이다(cutoff 이후 저장된 행·다른 날 행은 분류에만 쓰인다).
+- **행 표시 (hk 7904)**: 모든 행의 `factors[name]`이 `validation_state`
+  (`provisional`/`validated`)와 `weight`(그 보드 규칙의 실제 가중치, 잠정 요인은
+  `"0.5"`)를 싣는다. 잠정 요인은 반쪽 가중치로 쓰였음이 행에서 바로 보인다.
 - **계약**: `contracts/candidate-scoring/v1/openapi.yaml`의 `Factor`에 선택 필드
   `validation_state`가 있고, 이 필드가 없던 시절 회차는 null이다. HTTP v1의 기존
   필드·의미는 그대로다.

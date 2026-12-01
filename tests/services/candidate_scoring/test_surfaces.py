@@ -15,6 +15,7 @@ from app.routers import candidate_scoring
 from app.services.candidate_scoring import forward, inputs
 from app.services.candidate_scoring.policy import load_policy
 from app.services.candidate_scoring.price_factors import Bar, price_factors
+from app.services.candidate_scoring.provisional import ProvisionalInputs
 from app.services.candidate_scoring.ranking import Candidate, Observation
 from app.services.candidate_scoring.runs import build_payload
 from app.services.kr_session_replay import reader
@@ -395,7 +396,9 @@ async def test_buy_asset_exclusions_keep_rows(
     monkeypatch.setattr(inputs, "daily_bars", AsyncMock(return_value={}))
     monkeypatch.setattr(inputs, "price_factors", lambda *_: observed_prices(3))
     monkeypatch.setattr(inputs, "add_non_price", AsyncMock(return_value={}))
-    monkeypatch.setattr(inputs, "add_provisional_factors", AsyncMock(return_value={}))
+    monkeypatch.setattr(
+        inputs, "add_provisional_factors", AsyncMock(return_value=ProvisionalInputs())
+    )
     monkeypatch.setattr(inputs, "_upbit_exclusions", AsyncMock(return_value={}))
     db = SimpleNamespace(
         scalars=AsyncMock(
@@ -458,7 +461,9 @@ async def test_binance_ranks_stored_usdm_bars_without_holdings(monkeypatch):
         execute=AsyncMock(side_effect=[empty, empty, discovered, candles, candles])
     )
     monkeypatch.setattr(inputs, "add_non_price", AsyncMock(return_value={}))
-    monkeypatch.setattr(inputs, "add_provisional_factors", AsyncMock(return_value={}))
+    monkeypatch.setattr(
+        inputs, "add_provisional_factors", AsyncMock(return_value=ProvisionalInputs())
+    )
     universe, coverage, sources = await inputs.load_candidates(db, "binance", CUTOFF)
     payload = build_payload(
         universe, CUTOFF, "binance", load_policy(), coverage, sources
@@ -549,13 +554,11 @@ async def test_kr_scoring_uses_auction_at_receipt_and_keeps_proven_turnover(
     monkeypatch.setattr(
         inputs, "symbols_at", AsyncMock(return_value=({"buy": {symbol}}, {}))
     )
-    for name in (
-        "add_non_price",
-        "add_provisional_factors",
-        "_kr_inputs",
-        "_asset_exclusions",
-    ):
+    for name in ("add_non_price", "_kr_inputs", "_asset_exclusions"):
         monkeypatch.setattr(inputs, name, AsyncMock(return_value={}))
+    monkeypatch.setattr(
+        inputs, "add_provisional_factors", AsyncMock(return_value=ProvisionalInputs())
+    )
     monkeypatch.setattr(reader, "official_closes", AsyncMock(return_value={}))
 
     async def minute_bars(db, symbols, day, *, cutoff):

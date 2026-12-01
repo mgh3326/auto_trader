@@ -76,6 +76,8 @@ class Factor(Projection):
     usage_reason: Literal["not_recorded"] | None = None
     # hk 7856. Null for a run stored before the field existed.
     validation_state: Literal["provisional", "validated"] | None = None
+    # hk 7904: the weight the factor was scored at (a provisional factor is 0.5).
+    weight: DecimalString | None = None
 
 
 class BoardRow(NameFields):

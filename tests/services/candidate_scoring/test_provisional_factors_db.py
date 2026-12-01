@@ -130,10 +130,11 @@ async def test_absent_rsi_5m_table_reads_as_not_collected(db_session):
         if present:
             pytest.skip("research.kr_rsi_5m exists in this database")
         values = {"000660": {}}
-        evidence = await provisional._add_rsi_5m(
+        evidence, reasons = await provisional._add_rsi_5m(
             db_session, datetime(2026, 11, 30, tzinfo=UTC), values
         )
         assert values["000660"] == {}
         assert evidence["source_state"] == "not_collected"
         assert evidence["source_reason"] == "source_table_absent"
+        assert reasons == {"000660": "not_collected"}
         await db_session.rollback()

@@ -138,9 +138,8 @@ def _project_row(
                     "usage_reason": "not_recorded"
                     if factor.get("usage") is None
                     else None,
-                    "validation_state": (validation.get(name) or {}).get(
-                        "validation_state"
-                    ),
+                    "validation_state": factor.get("validation_state")
+                    or (validation.get(name) or {}).get("validation_state"),
                 }
                 for name, factor in row["factors"].items()
             },

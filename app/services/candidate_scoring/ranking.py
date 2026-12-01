@@ -1,7 +1,7 @@
 """Pure point-in-time cross-sectional ranking and replay."""
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
 from fractions import Fraction
@@ -70,6 +70,9 @@ class Candidate:
     exclusion: Observation | None = None
     pending_news: int | None = 0
     asset_exclusion: AssetExclusionReason | None = None
+    # Why a factor the candidate has no value for is unused; one of the
+    # provisional reasons. Provisional factors only (hk 7904).
+    factor_reasons: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -145,7 +148,7 @@ def rank_candidates(
             symbol = candidate.symbol
             observation = candidate.factors.get(name)
             reason = (
-                "missing"
+                candidate.factor_reasons.get(name, "missing")
                 if observation is None
                 else observation.unavailable_reason(cutoff)
             )

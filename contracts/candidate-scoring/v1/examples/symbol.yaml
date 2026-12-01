@@ -40,6 +40,7 @@ boards:
         usage: null
         usage_reason: not_recorded
         validation_state: null
+        weight: null
       flow:
         observation: null
         percentile: null
@@ -47,6 +48,7 @@ boards:
         usage: null
         usage_reason: not_recorded
         validation_state: null
+        weight: null
     holdings_snapshot_state: null
     holdings_oldest_observed_at: null
     holdings_snapshot_stale: null
@@ -81,6 +83,7 @@ boards:
         usage: null
         usage_reason: not_recorded
         validation_state: null
+        weight: null
       flow:
         observation: null
         percentile: null
@@ -88,6 +91,7 @@ boards:
         usage: null
         usage_reason: not_recorded
         validation_state: null
+        weight: null
     holdings_snapshot_state: snapshot_available
     holdings_oldest_observed_at: '2026-11-27T22:15:00Z'
     holdings_snapshot_stale: false

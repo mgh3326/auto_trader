@@ -444,6 +444,13 @@ components:
           - type: 'null'
           description: 'hk 7856. Provisional factors are scored at half weight until they are validated over 20 stored sessions (hk 7858). Null for a run stored before the field existed.'
           title: Validation State
+        weight:
+          anyOf:
+          - type: string
+            pattern: ^-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$
+            description: 'hk 7904. The weight this factor was scored at on this row; a provisional factor is 0.5. Absent on runs stored before the field existed.'
+          - type: 'null'
+          title: Weight
       additionalProperties: false
       type: object
       required:

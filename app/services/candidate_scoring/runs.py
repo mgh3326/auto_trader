@@ -118,7 +118,12 @@ def _exclusion_details(row: CandidateResult) -> list[dict[str, str]]:
     return details
 
 
-def _candidate(row: CandidateResult, board: Board) -> dict[str, Any]:
+def _candidate(
+    row: CandidateResult,
+    board: Board,
+    policy: Policy,
+    rules: Mapping[str, FactorRule],
+) -> dict[str, Any]:
     field = SCORE_FIELDS[board]
     return {
         "symbol": row.symbol,
@@ -150,6 +155,10 @@ def _candidate(row: CandidateResult, board: Board) -> dict[str, Any]:
                 "reason": item.reason,
                 "usage": item.usage,
                 "usage_reason": None,
+                # hk 7904: the row carries the factor's validation state and
+                # the weight it was scored at (0.5 while provisional).
+                "validation_state": policy.factor_validation.get(name, "validated"),
+                "weight": str(rules[name].weight) if name in rules else None,
             }
             for name, item in row.factors.items()
         },
@@ -444,7 +453,8 @@ def build_payload(
 
     def rows(board: Board, results: list[CandidateResult]) -> list[dict[str, Any]]:
         extra = holdings if board in HOLDINGS_BOARDS else {}
-        return [{**_candidate(row, board), **extra} for row in results]
+        rules = board_rules.get(board) or policy.factors["buy"]
+        return [{**_candidate(row, board, policy, rules), **extra} for row in results]
 
     boards: dict[Board, list[dict[str, Any]]] = {}
     for board, rules in board_rules.items():
