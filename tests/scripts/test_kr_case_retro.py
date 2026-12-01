@@ -229,3 +229,75 @@ def test_parse_args_rejects_a_bad_symbol() -> None:
         retro.parse_args(["--symbols", "ab12"])
     args = retro.parse_args(["--symbols", "105560,105560"])
     assert args.symbols == ("105560",)
+
+
+# ---- review findings on PR 2878 -------------------------------------------
+
+
+def test_the_committed_report_carries_no_private_trading_data() -> None:
+    body = REPORT.read_text(encoding="utf-8").lower()
+    for token in (
+        "08:18:37",
+        "15:46:11",
+        "brokers listing",
+        "sell board",
+        "| p2 pilot journal |",
+        "kis_live_p2_nxt_events",
+        "[unverified]",
+        "reserved_upper_bound",
+        "toss",
+        "1,276,000",
+        "1276000",
+        "holdings: ",
+        "gross per share",
+    ):
+        assert token not in body, token
+
+
+def test_private_rows_are_not_read_unless_asked() -> None:
+    public, private = FakeConnection(), FakeConnection()
+
+    async def go() -> None:
+        await retro.collect(public, ("105560",), DAY)
+        await retro.collect(private, ("105560",), DAY, include_private=True)
+
+    asyncio.run(go())
+    for marker in ("candidate_scoring_holdings", "kis_live_p2_nxt_events"):
+        assert not any(marker in sql for sql in public.statements)
+        assert any(marker in sql for sql in private.statements)
+
+
+def test_sell_boards_are_hidden_without_the_private_flag() -> None:
+    data = _data()
+    data["runs"].append({**data["runs"][0], "board": "sell", "rank": "17"})
+    assert len(retro.run_rows(data, "034020")) == 1
+    data["private_included"] = True
+    assert len(retro.run_rows(data, "034020")) == 2
+
+
+def test_first_receipt_queries_exclude_backfill_and_promote_rows() -> None:
+    for name in ("batches", "first_batch"):
+        sql = retro.QUERIES[name]
+        assert "NOT ILIKE '%backfill%'" in sql and "NOT ILIKE 'promote-%'" in sql
+
+
+def test_plans_and_batches_stop_at_the_end_of_the_retro_day() -> None:
+    assert "b.observed_at < :end_at" in retro.QUERIES["plans"]
+    assert "observed_at < :end_at" in retro.QUERIES["plan_batches"]
+
+
+def test_holdings_match_the_symbol_field_not_a_text_substring() -> None:
+    sql = retro.QUERIES["holdings"]
+    assert "jsonb_path_exists" in sql and "LIKE" not in sql
+
+
+def test_json_output_serialises_uuid_values() -> None:
+    from uuid import uuid4
+
+    value = uuid4()
+    assert retro.jsonable({"id": value}) == {"id": str(value)}
+
+
+def test_a_future_decision_time_is_refused_before_any_query(monkeypatch) -> None:
+    monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://x@127.0.0.1/none")
+    assert retro.main(["--date", "2999-01-01"]) == 2

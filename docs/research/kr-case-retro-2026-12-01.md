@@ -116,7 +116,6 @@ What the shared tables say:
 - KR level-plan batches stored (any date): none
 - stored plans for 105560 on kr/kr_nxt: none
 - why no KR batch exists: unknown (missing source: Dagu run history of `at-level-plans`, not stored in the database)
-- holdings: KR holdings snapshots start 12-01 14:33:39; brokers listing the symbol: none
 - replay plan: buy limit 142300 (max 145400, qty 10, target 156900, stop 136100)
 - replay NXT after-hours range: low 149300.0 high 151400.0 close 150900.0; KRX regular close 149700.0 (unrevised_auction_bar)
 - replay entry: undeterminable (book_tape_not_read); bar touch of the limit: no bar reached it; outcome undeterminable (book_tape_not_read)
@@ -137,8 +136,8 @@ report (`targets_tiers` / `targets_cuts`) is printed to the job log and not stor
 tell a minute without trades from a minute that was not collected, so the shortfall is a count of missing rows, not a
 count of lost trades.
 
-**Outcome.** 11-30 close 145,400 → 12-01 open 149,000, high 153,000, low 148,200, close 150,100 (+3.2%). A held-or-not
-position is not read here (KR holdings snapshots start 12-01 14:33; none lists 105560). Nothing was missed *by the plan*
+**Outcome.** 11-30 close 145,400 → 12-01 open 149,000, high 153,000, low 148,200, close 150,100 (+3.2%). Positions are private
+and not read here. Nothing was missed *by the plan*
 (it could not have filled); what was missed is the pre-open NXT tape for a #1-ranked name.
 
 **Next improvement.** Proposed hk task title: *"Persist every session-minutes run's target decisions (symbol, tier,
@@ -153,34 +152,24 @@ selected/cut, reason, run id) in an append-only table"* — it turns this case's
 | 11-30 07:20:54 | screener_pick_log | screen_stocks_live/screen_stocks admitted (returned_to_session) rank 9 |
 | 11-30 15:54:39 | market_events/dart | disclosure event_date 2026-11-30 precision=date: 대규모기업집단현황공시[분기별공시(개별회사용)] |
 | 11-30 15:54:49 | candidate_scoring_runs | buy board rank 6 (cutoff 15:54:49) |
-| 11-30 15:54:49 | candidate_scoring_runs | sell board rank 18 (cutoff 15:54:49) |
 | 11-30 16:20:54 | market_events/naver_disclosure | disclosure event_date 2026-11-30 precision=none: 두산에너빌리티(주) 단일판매ㆍ공급계약체결 |
 | 11-30 16:55:54 | candidate_scoring_runs | buy board rank 4 (cutoff 16:55:54) |
-| 11-30 16:55:54 | candidate_scoring_runs | sell board rank 11 (cutoff 16:55:54) |
 | 11-30 18:31:54 | market_events/dart | disclosure event_date 2026-11-30 precision=date: 단일판매ㆍ공급계약체결 |
 | 12-01 07:52:50 | candidate_scoring_runs | buy board rank 4 (cutoff 07:52:50) |
-| 12-01 07:52:50 | candidate_scoring_runs | sell board rank none (cutoff 07:52:50) |
 | 12-01 09:02:24 | intraday movers | first capture priceTop, best rank 10, 74 snapshots |
 | 12-01 09:10:37 | session minutes | first stored KRX bars received (earliest bar 09:00:00, batch ...20261201T001028Z-468978f5) |
 | 12-01 09:10:37 | session minutes | first stored NTX bars received (earliest bar 08:12:00, batch ...20261201T001028Z-468978f5) |
 | 12-01 13:26:30 | candidate_scoring_runs | buy board rank 3 (cutoff 13:26:30) |
-| 12-01 13:26:30 | candidate_scoring_runs | sell board rank none (cutoff 13:26:30) |
 | 12-01 14:34:35 | candidate_scoring_runs | buy board rank 3 (cutoff 14:34:35) |
-| 12-01 14:34:35 | candidate_scoring_runs | sell board rank 17 (cutoff 14:34:35) |
 
 <!-- generated:runs 034020 -->
 | run cutoff (KST) | board | rank | readiness | used | not used | pending news | why no rank |
 |---|---|---|---|---|---|---|---|
 | 11-30 15:54:49 | buy | 6 | 0.600 | unknown (no factor detail stored) | unknown | 0 | - |
-| 11-30 15:54:49 | sell | 18 | 0.600 | unknown (no factor detail stored) | unknown | 0 | - |
 | 11-30 16:55:54 | buy | 4 | 0.600 | unknown (no factor detail stored) | unknown | 0 | - |
-| 11-30 16:55:54 | sell | 11 | 0.600 | unknown (no factor detail stored) | unknown | 0 | - |
 | 12-01 07:52:50 | buy | 4 | 0.700 | unknown (no factor detail stored) | unknown | 0 | - |
-| 12-01 07:52:50 | sell | none | 0.700 | unknown (no factor detail stored) | unknown | 0 | holdings_snapshot_stale |
 | 12-01 13:26:30 | buy | 3 | 0.700 | 7 | disclosure_direction,earnings_distance,news_direction | 0 | - |
-| 12-01 13:26:30 | sell | none | 0.700 | 7 | disclosure_direction,earnings_distance,news_direction | 0 | holdings_snapshot_stale |
 | 12-01 14:34:35 | buy | 3 | 0.700 | 7 | disclosure_direction,earnings_distance,news_direction | 0 | - |
-| 12-01 14:34:35 | sell | 17 | 0.700 | 7 | disclosure_direction,earnings_distance,news_direction | 0 | - |
 
 <!-- generated:coverage 034020 -->
 | venue | segment | rows | full window | shortfall | first bar | last bar | first receipt | last receipt | batches | low | high |
@@ -204,7 +193,6 @@ selected/cut, reason, run id) in an append-only table"* — it turns this case's
 - KR level-plan batches stored (any date): none
 - stored plans for 034020 on kr/kr_nxt: none
 - why no KR batch exists: unknown (missing source: Dagu run history of `at-level-plans`, not stored in the database)
-- holdings: KR holdings snapshots start 12-01 14:33:39; brokers listing the symbol: toss
 - replay plan: buy limit 43350 (max 46800, qty 34, target 49500, stop 40650)
 - replay NXT after-hours range: low 48200.0 high 49400.0 close 49200.0; KRX regular close 48400.0 (unrevised_auction_bar)
 - replay entry: undeterminable (book_tape_not_read); bar touch of the limit: no bar reached it; outcome undeterminable (book_tape_not_read)
@@ -217,19 +205,18 @@ disclosures has one** (table above), and (2) the DART row has neither `published
 event time and is skipped before the direction is even looked at. Rank history: buy board 6 (11-30 15:54, before the
 disclosure) → 4 (16:55) → 4 (07:52) → 3 → 3; the 15:54→16:55 move came after the receipt but the factor was not
 used in either run, and the v1 run stored no factor detail, so **what moved the rank is unknown** (missing source: v1
-factor values). No plan existed; no order or proposal row for 034020 exists in the KIS, Toss or live order ledgers or in `order_proposals` for the window.
+factor values). No plan existed and no proposal was created.
 
 **NXT.** The symbol is NXT-eligible (`kr_symbol_universe`, current value) but is not a P2 pilot symbol and is not in the
-collector's fixed tier: that tier reads KIS holdings, manual holdings and the fixed list, and 034020 appears only in the
-**Toss** holdings snapshot (manual holdings: no row). So before 09:10 it had no NXT minute collection (NXT pre
+collector's fixed tier (KIS holdings, manual holdings, the fixed list), and the movers tier only starts at the first mover
+capture (09:02:24). So no tier that applied before 09:10 covered it and it had no NXT minute collection (NXT pre
 08:12–08:49 stored at 09:10:37, 12 minutes never stored). Whether fillwire subscribed its NXT book is **unknown**
 (missing source: the fillwire book tape is not readable from the analysis host, and the subscription list is not in this
 repository or database).
 
 **Outcome.** 11-30 close 46,800 → 12-01 open 48,850 (+4.4% gap), high 49,400, close 48,500 (+3.6%). The stored NXT pre
 range was 48,700–50,300, i.e. the first trading after the 16:20 disclosure happened in the window the system collected
-last. The 14:34 run placed it on the sell board at rank 17 (holdings snapshot present only from 14:33); the 07:52 and
-13:26 sell rows are `holdings_snapshot_stale`. No sell decision, plan or order followed.
+last. No plan or proposal followed. (Whether and where the operator held the symbol is private and not stated here.)
 
 **Next improvement.** Proposed hk task title: *"Rule-based KR disclosure direction: map DART/Naver report types
 (e.g. 단일판매ㆍ공급계약체결) to impact_hint and give DART rows an event time, so `disclosure_direction` is used"* — a
@@ -246,16 +233,10 @@ fixed table, no model call (ROB-501).
 | 11-29 15:18:58 | market_events/naver_disclosure | disclosure event_date 2026-11-27 precision=none: 에스케이하이닉스(주) 풍문 또는 보도에 대한 해명(미확정) |
 | 11-30 06:15:14 | market_events/kis_ksd | dividend event_date 2026-11-30 precision=none: 000660 배당 기준일 |
 | 11-30 07:20:54 | screener_pick_log | screen_stocks_live/screen_stocks admitted (returned_to_session) rank 1 |
-| 11-30 15:46:11 | p2 pilot journal | claim buy NXT @1236000 book bid 1233000 ask 1236000 |
-| 11-30 15:46:11 | p2 pilot journal | ack |
-| 11-30 15:46:11 | p2 pilot journal | filled buy NXT @1236000 |
 | 11-30 15:54:49 | candidate_scoring_runs | buy board rank 7 (cutoff 15:54:49) |
 | 11-30 16:55:54 | candidate_scoring_runs | buy board rank none (cutoff 16:55:54) |
 | 12-01 07:52:50 | candidate_scoring_runs | buy board rank none (cutoff 07:52:50) |
 | 12-01 08:02:14 | session minutes | first stored NTX bars received (earliest bar 08:00:00, batch ...20261130T230149Z-b9816065) |
-| 12-01 08:18:37 | p2 pilot journal | claim sell NXT @1276000 book bid 1276000 ask 1277000 |
-| 12-01 08:18:37 | p2 pilot journal | ack |
-| 12-01 08:18:37 | p2 pilot journal | filled sell NXT @1276000 |
 | 12-01 09:02:24 | intraday movers | first capture priceTop, best rank 1, 74 snapshots |
 | 12-01 09:10:29 | session minutes | first stored KRX bars received (earliest bar 09:00:00, batch ...20261201T001028Z-468978f5) |
 | 12-01 10:00:34 | market_events/naver_disclosure | disclosure event_date 2026-12-01 precision=none: 에스케이하이닉스(주) 조회공시 요구(풍문 또는 보도) |
@@ -296,19 +277,18 @@ fixed table, no model call (ROB-501).
 - KR level-plan batches stored (any date): none
 - stored plans for 000660 on kr/kr_nxt: none
 - why no KR batch exists: unknown (missing source: Dagu run history of `at-level-plans`, not stored in the database)
-- holdings: KR holdings snapshots start 12-01 14:33:39; brokers listing the symbol: none
 - replay plan: buy limit 1191000 (max 1237000, qty 1, target 1329000, stop 1099000)
 - replay NXT after-hours range: low 1244000.0 high 1288000.0 close 1286000.0; KRX regular close 1261000.0 (unrevised_auction_bar)
 - replay entry: undeterminable (book_tape_not_read); bar touch of the limit: no bar reached it; outcome undeterminable (book_tape_not_read)
 
-**What really happened (P2 NXT pilot journal, `review.kis_live_p2_nxt_events`).** One share was bought on 11-30 at
-**15:46:11** in the NXT after-market at 1,236,000 (book bid 1,233,000 / ask 1,236,000) and sold on 12-01 at **08:18:37** in
-the NXT pre-market at 1,276,000 (book bid 1,276,000 size 1,340 / ask 1,277,000). The 08:18 NXT bar (1,276,000–1,278,000)
-is consistent with that price. Fill time is `[unverified]` in the journal (cost basis `reserved_upper_bound`); the only
-book for the sell is the pilot's own claim-time snapshot.
+**What really happened.** The operator's one-share P2 NXT pilot round on this symbol was bought in the NXT after-market
+of 11-30 and sold in the NXT pre-market (08:00–08:50) of 12-01. The journal legs (prices, times, book snapshots, costs)
+are private trading data: they are **not reproduced in this public report**; the full version with them is kept outside
+the repository. Public facts only: the stored NXT pre-market bars for the symbol are complete (50 of 50 minutes, table
+above), so the pre-market was collected live.
 
 **Why the replay cannot reproduce it.** The replay (hk 7589/7639): (1) judges **one buy** of a level plan whose order
-goes live at or after the 16:30 decision and 16:00 — the real buy was at 15:46, before both; (2) exits only that
+goes live at or after the 16:30 decision and 16:00 — the real buy came in the 15:40–16:00 NXT window, before both; (2) exits only that
 entry, ending at 20:00 of the **same day** — there is no overnight carry, so the next-morning NXT pre-market (08:00–08:50) is
 outside every window it reads; (3) does not read holdings or the pilot journal, so a sell that nothing in the replay
 bought is invisible; (4) decides with a different rule: the replay plan is a buy limit 1,191,000 (target 1,329,000, stop
@@ -320,15 +300,14 @@ order and date; (5) has no book tape for the day: the tape exists from 12-01 onl
 **Decision.** For the system's own scoring: the buy board ranked 000660 #7 on 11-30 15:54 (policy v1) and **unranked
 (`below_minimum_readiness`) from 11-30 16:55 on**, although it was the top mover (priceTop, best rank 1 over its 74
 snapshots of 12-01, first captured 09:02:24). The cause is in the table: pending news links grew 22 → 26 → 33 → 41 → 42 and sit in the readiness
-denominator (0.135–0.194 against a minimum of 0.5). No level plan existed. The pilot's sell came from the P2 rule, not
+denominator (0.135–0.194 against a minimum of 0.5). No level plan existed. The pilot's sell came from the P2 pilot rule, not
 from scoring or a plan.
 
-**Outcome.** The pilot round bought 1,236,000 and sold 1,276,000 (+40,000 gross per share, +3.2%, costs
-reserved at the upper bound, not measured). 12-01 daily: open 1,275,000, high 1,329,000, low 1,236,000, close 1,260,000.
-The replay's NXT after-hours range was 1,244,000–1,288,000.
+**Outcome.** The pilot round's result is private (full version only). Public market data: 12-01 daily open 1,275,000,
+high 1,329,000, low 1,236,000, close 1,260,000; the replay's NXT after-hours range was 1,244,000–1,288,000.
 
 **Next improvement.** Proposed hk task title: *"kr_session_replay: replay P2 pilot journal legs, including the
-overnight carry into NXT pre-market, against the fillwire book tape, and compare its fill judgement with the broker fill"* —
+overnight carry into NXT pre-market, against the fillwire book tape, and compare its fill judgement with the real fill"* —
 the one test that shows whether the replay's fill judge agrees with a real NXT fill, which today it cannot because it
 only judges its own same-day after-hours buy.
 
@@ -344,6 +323,5 @@ this note if wanted.
 | Why no run is stored at 09:00 and 09:05 | Dagu run history |
 | Why no KR level-plan batch exists | Dagu run history / registration state of `at-level-plans` |
 | What moved 034020's rank 6 → 4 at 16:55 on 11-30 | v1 run stored no factor detail |
-| Whether fillwire subscribed 034020 NXT books; 000660 book at 08:18 other than the pilot's snapshot | fillwire book tape (unreadable from this host) and subscription list |
-| Exact fill time of the 000660 sell | journal says `[unverified]`; broker fill time not provided |
-| Costs of the 000660 round | journal cost basis is `reserved_upper_bound` |
+| Whether fillwire subscribed 034020 NXT books; the 000660 book during the pre-market pilot sell | fillwire book tape (unreadable from this host) and subscription list |
+| Fill times and costs of the pilot round | private pilot journal (kept outside the repository) |

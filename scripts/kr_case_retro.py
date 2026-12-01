@@ -1,7 +1,9 @@
 """Regenerate the per-case KR retro timeline tables from stored data (hk 7995).
 
-Read-only. Every query is a SELECT run in one ``REPEATABLE READ READ ONLY``
-transaction; nothing is written, no broker or order module is imported and the
+Read-only. Every query is a SELECT run in a ``REPEATABLE READ READ ONLY``
+transaction (the hk 7589 replay summary reads in its own second READ ONLY
+transaction, so the two snapshots can differ by rows that arrive between them);
+nothing is written, no broker or order module is imported and the
 report goes to stdout (``--out`` writes a new file and never overwrites).
 
     DATABASE_URL=postgresql+asyncpg://reader@host/db \\
@@ -20,6 +22,9 @@ For each symbol it prints, as markdown tables (or JSON):
    decides whether the replay can judge fills; without it every fill is
    ``undeterminable``).
 
+The operator's P2 pilot journal rows and per-broker holdings are read only with
+``--include-private``; that output must stay out of the public repository.
+
 Anything the stored data cannot answer is printed as ``unknown`` with the
 missing source; nothing is guessed or filled with zero.
 """
@@ -36,6 +41,7 @@ from collections.abc import Sequence
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 from sqlalchemy import bindparam, text
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
@@ -95,6 +101,7 @@ QUERIES: dict[str, str] = {
         FROM research.kr_candles_1m
         WHERE symbol IN :symbols AND time_utc >= :start_at
           AND time_utc < :end_at
+          AND batch_id NOT ILIKE '%backfill%' AND batch_id NOT ILIKE 'promote-%'
         GROUP BY symbol, venue, session_segment
         ORDER BY symbol, venue, min(time_utc)
     """,
@@ -105,10 +112,11 @@ QUERIES: dict[str, str] = {
         FROM research.kr_candles_1m
         WHERE symbol IN :symbols AND time_utc >= :start_at
           AND time_utc < :end_at
+          AND batch_id NOT ILIKE '%backfill%' AND batch_id NOT ILIKE 'promote-%'
         ORDER BY symbol, venue, retrieved_at, time_utc
     """,
     "runs": """
-        SELECT r.id, r.cutoff_at, r.stored_at, r.venue, r.session,
+        SELECT r.cutoff_at, r.stored_at, r.venue, r.session,
                b.board, e ->> 'symbol' AS symbol, e ->> 'rank' AS rank,
                coalesce(e ->> 'buy_strength', e ->> 'reduce_basis') AS strength,
                e ->> 'data_readiness' AS readiness,
@@ -168,6 +176,7 @@ QUERIES: dict[str, str] = {
         SELECT market, count(*) AS batches, min(observed_at) AS first_observed,
                max(observed_at) AS last_observed
         FROM public.level_plan_batches
+        WHERE observed_at < :end_at
         GROUP BY market
         ORDER BY market
     """,
@@ -177,7 +186,7 @@ QUERIES: dict[str, str] = {
         FROM public.level_plans p
         JOIN public.level_plan_batches b ON b.id = p.batch_id
         WHERE p.symbol IN :symbols AND p.market IN ('kr', 'kr_nxt')
-          AND b.observed_at >= :start_at
+          AND b.observed_at >= :start_at AND b.observed_at < :end_at
         ORDER BY p.symbol, b.observed_at
     """,
     "daily": """
@@ -189,7 +198,7 @@ QUERIES: dict[str, str] = {
     """,
     "holdings": """
         SELECT broker, observed_at,
-               holdings::text LIKE '%' || :symbol || '%' AS holds
+               jsonb_path_exists(holdings, '$[*] ? (@.symbol == $s)', jsonb_build_object('s', CAST(:symbol AS text))) AS holds
         FROM review.candidate_scoring_holdings
         WHERE market = 'kr' AND observed_at < :end_at
         ORDER BY observed_at
@@ -264,7 +273,11 @@ async def read_only_transaction(conn: AsyncConnection) -> None:
 
 
 async def collect(
-    conn: AsyncConnection, symbols: tuple[str, ...], day: date
+    conn: AsyncConnection,
+    symbols: tuple[str, ...],
+    day: date,
+    *,
+    include_private: bool = False,
 ) -> dict[str, Any]:
     """Run every query inside the caller's open (READ ONLY) transaction."""
     day_start = at_kst(day, time(0, 0))
@@ -323,11 +336,15 @@ async def collect(
             {"from_day": date(day.year, day.month, 1), "to_day": day},
         ),
         "runs_total": await _run(conn, "runs_total", {**window, "start_at": prev_eve}),
-        "plan_batches": await _run(conn, "plan_batches", {}),
+        "plan_batches": await _run(conn, "plan_batches", {"end_at": day_end}),
         "plans": await _run(
             conn,
             "plans",
-            {"symbols": tuple(symbols), "start_at": day_start - timedelta(days=3)},
+            {
+                "symbols": tuple(symbols),
+                "start_at": day_start - timedelta(days=3),
+                "end_at": day_end,
+            },
             expanding=("symbols",),
         ),
         "daily": await _run(
@@ -344,8 +361,11 @@ async def collect(
             },
             expanding=("symbols",),
         ),
+        "private_included": include_private,
         "holdings": {
             symbol: await _run(conn, "holdings", {"symbol": symbol, "end_at": day_end})
+            if include_private
+            else []
             for symbol in symbols
         },
         "pilot": {
@@ -358,6 +378,8 @@ async def collect(
                     "end_at": day_end,
                 },
             )
+            if include_private
+            else []
             for symbol in symbols
         },
     }
@@ -459,7 +481,7 @@ def timeline_rows(data: dict[str, Any], symbol: str) -> list[tuple[Any, ...]]:
                 )
             )
     for row in data["runs"]:
-        if row["symbol"] == symbol:
+        if row["symbol"] == symbol and _board_visible(data, row):
             entries.append(
                 (
                     row["stored_at"],
@@ -487,6 +509,11 @@ def timeline_rows(data: dict[str, Any], symbol: str) -> list[tuple[Any, ...]]:
     return [(kst(when), source, what) for when, source, what in entries]
 
 
+def _board_visible(data: dict[str, Any], row: dict[str, Any]) -> bool:
+    """Sell and cash boards list only held positions: private, never public."""
+    return row["board"] == "buy" or bool(data.get("private_included"))
+
+
 def _ratio(value: str | None) -> str:
     try:
         return f"{float(value):.3f}" if value is not None else "unknown"
@@ -497,7 +524,7 @@ def _ratio(value: str | None) -> str:
 def run_rows(data: dict[str, Any], symbol: str) -> list[tuple[Any, ...]]:
     rows = []
     for row in data["runs"]:
-        if row["symbol"] != symbol:
+        if row["symbol"] != symbol or not _board_visible(data, row):
             continue
         detail = row["used"] is not None and bool(row["used"] or row["not_used"])
         rows.append(
@@ -675,7 +702,8 @@ def render_markdown(
         out.append(table(DAILY_HEADERS, daily_rows(data, symbol)))
         out.append(f"\n<!-- generated:plan {symbol} -->")
         out.extend(plan_summary(data, symbol))
-        out.append(f"- holdings: {holdings_summary(data, symbol)}")
+        if data.get("private_included"):
+            out.append(f"- holdings: {holdings_summary(data, symbol)}")
         out.extend(replay_lines(replay, symbol))
     return "\n".join(out) + "\n"
 
@@ -687,7 +715,7 @@ def jsonable(value: Any) -> Any:
         return {k: jsonable(v) for k, v in value.items()}
     if isinstance(value, list | tuple):
         return [jsonable(v) for v in value]
-    if hasattr(value, "as_tuple"):  # Decimal
+    if hasattr(value, "as_tuple") or isinstance(value, UUID):  # Decimal, UUID
         return str(value)
     return value
 
@@ -704,6 +732,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--book-tape-dir", type=Path)
     parser.add_argument("--decision-time", default="16:30")
     parser.add_argument("--no-replay", action="store_true")
+    parser.add_argument(
+        "--include-private",
+        action="store_true",
+        help="also read the operator's P2 pilot journal rows and per-broker holdings"
+        " (never commit this output: the repository is public)",
+    )
     parser.add_argument("--database-url-env", default="DATABASE_URL")
     args = parser.parse_args(argv)
     args.symbols = tuple(
@@ -715,12 +749,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return args
 
 
-async def _collect_all(url: str, symbols: tuple[str, ...], day: date) -> dict[str, Any]:
+async def _collect_all(
+    url: str, symbols: tuple[str, ...], day: date, include_private: bool = False
+) -> dict[str, Any]:
     engine = create_async_engine(url)
     try:
         async with engine.connect() as conn, conn.begin():
             await read_only_transaction(conn)
-            return await collect(conn, symbols, day)
+            return await collect(conn, symbols, day, include_private=include_private)
     finally:
         await engine.dispose()
 
@@ -757,7 +793,12 @@ def main(argv: list[str] | None = None) -> int:
     if not url:
         print(f"refused: {args.database_url_env} is not set", file=sys.stderr)
         return 2
-    data = asyncio.run(_collect_all(url, args.symbols, args.date))
+    if not args.no_replay:
+        decision_at = at_kst(args.date, time.fromisoformat(args.decision_time))
+        if decision_at > datetime.now(KST):
+            print("refused: decision time is in the future", file=sys.stderr)
+            return 2
+    data = asyncio.run(_collect_all(url, args.symbols, args.date, args.include_private))
     replay = None
     if not args.no_replay:
         replay = _replay(args, url)
