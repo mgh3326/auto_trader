@@ -11,7 +11,8 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
+from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -114,7 +115,7 @@ async def test_us_analyst_rating_and_price_target(db_session):
             db_session,
             category="analyst_rating",
             market="us",
-            event_date="2026-11-25",
+            event_date=date(2026, 11, 25),
             symbol="HK7859A",
             source_event_id="hk7859:rating:Hk7859A",
             status="released",
@@ -126,9 +127,9 @@ async def test_us_analyst_rating_and_price_target(db_session):
             db_session,
             event_id=event_id,
             metric="price_target",
-            actual=300,
+            actual=Decimal("300"),
             forecast=None,
-            previous=260,
+            previous=Decimal("260"),
             created=created,
         )
         result = await ed.event_direction(db_session, ["HK7859A"], "us", US_CUTOFF)
@@ -148,7 +149,7 @@ async def test_us_row_received_after_the_cutoff_is_excluded(db_session):
             db_session,
             category="analyst_rating",
             market="us",
-            event_date="2026-11-27",
+            event_date=date(2026, 11, 27),
             symbol="HK7859B",
             source_event_id="hk7859:rating:Hk7859B",
             status="released",
@@ -168,7 +169,7 @@ async def test_us_earnings_beat_is_read_from_the_values(db_session):
             db_session,
             category="earnings",
             market="us",
-            event_date="2026-11-27",
+            event_date=date(2026, 11, 27),
             symbol="HK7859C",
             source_event_id="hk7859:earnings:Hk7859C",
             status="released",
@@ -179,8 +180,8 @@ async def test_us_earnings_beat_is_read_from_the_values(db_session):
             db_session,
             event_id=event_id,
             metric="eps",
-            actual=2.10,
-            forecast=2.00,
+            actual=Decimal("2.10"),
+            forecast=Decimal("2.00"),
             previous=None,
             created=created,
         )
@@ -213,14 +214,16 @@ async def test_kr_goal_price_series_uses_the_same_broker(db_session):
                          published_date, published_at_text, first_received_at,
                          symbol_candidates, created_at, updated_at)
                     VALUES (:dedup, 'equity_research', 'naver_research',
-                            '미래에셋증권', :published, :published, :received,
-                            CAST(:candidates AS jsonb), :received, :received)
+                            '미래에셋증권', :published_date, :published_text,
+                            :received, CAST(:candidates AS jsonb),
+                            :received, :received)
                     ON CONFLICT (dedup_key) DO NOTHING
                     """
                 ),
                 {
                     "dedup": dedup,
-                    "published": published,
+                    "published_date": date.fromisoformat(published),
+                    "published_text": published,
                     "received": received.astimezone(UTC),
                     "candidates": (
                         '[{"symbol": "HK7859D", "market": "kr", '
