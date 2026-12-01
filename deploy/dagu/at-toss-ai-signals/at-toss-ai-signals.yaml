@@ -1,0 +1,23 @@
+# Toss AI signal loader: reads the at-toss-ai-signals-capture files into the
+# append-only store. This file is an UNREGISTERED copy; registration is the
+# operator's call. It runs every 15 minutes, a few minutes after the capture
+# (capture ticks near minute 1), so each capture file is loaded once it lands.
+description: "Toss AI captured signals into append-only store (manual lever implementation)"
+schedule:
+  - "CRON_TZ=Asia/Seoul 7,22,37,52 * * * *"
+max_active_runs: 1
+hist_retention_days: 30
+worker_selector:
+  host: pi
+steps:
+  - name: load
+    script: |
+      rc=0
+      docker run --rm --init --network host --workdir /app -v /var/lib/at-capture/toss-ai:/var/lib/at-capture/toss-ai:ro --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.load_toss_ai_signals --from-date "$(TZ=Asia/Seoul date +%F)" --to-date "$(TZ=Asia/Seoul date +%F)" --commit || rc=$?
+      exit "$rc"
+    timeout_sec: 600
+handler_on:
+  success:
+    command: 'logger -t at-dagu-toss-ai-signals "dag=at-toss-ai-signals status=success"'
+  failure:
+    command: 'logger -t at-dagu-toss-ai-signals "dag=at-toss-ai-signals status=failure"'

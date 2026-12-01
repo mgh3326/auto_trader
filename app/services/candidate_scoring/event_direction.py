@@ -59,9 +59,11 @@ SOURCE_TOSS_AI = "toss_ai"
 SOURCE_BENZINGA_ANALYST = "benzinga:analyst_rating"
 SOURCE_NAVER_ANALYST = "naver_research:goal_price"
 
-# The hk 7857 store's relation, filled in when that store lands. The read below
-# is provisional: a missing relation (or a shape that does not match these
-# columns yet) is treated as "no Toss signal", never as an error.
+# The hk 7857 store's relation. Its column contract (symbol, base_date DATE,
+# signal_direction, observed_at, first_received_at, ingested_at) is pinned by
+# tests/services/toss_ai_signals/test_migration_shape.py. The read stays
+# provisional: a missing relation (or a shape that does not match these
+# columns) is treated as "no Toss signal", never as an error.
 TOSS_AI_SIGNALS_TABLE = "public.toss_ai_signals"
 
 ANALYST_WINDOW_SESSIONS = 3
@@ -319,6 +321,7 @@ _TOSS_AI = f"""
     FROM {TOSS_AI_SIGNALS_TABLE}
     WHERE symbol IN :symbols AND base_date = :day
       AND observed_at < :cutoff AND first_received_at < :cutoff
+      AND ingested_at < :cutoff
     ORDER BY symbol, observed_at DESC, first_received_at DESC
 """
 

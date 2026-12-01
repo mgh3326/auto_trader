@@ -36,6 +36,7 @@ get_quote	prompt
 get_support_resistance	prompt
 get_top_stocks	prompt
 get_toss_ai_signal	prompt
+get_toss_ai_signals	spec:toss-ai-signals
 get_toss_buy_balance	prompt
 get_trading_policy	prompt
 investment_report_create	prompt

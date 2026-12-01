@@ -275,6 +275,10 @@ async def scratch_database() -> AsyncIterator[str]:
                     text("DROP TABLE research.tradingview_alert_duplicates")
                 )
                 await connection.execute(text("DROP TABLE research.tradingview_alerts"))
+                # hk 7857 tables are migration-owned but current metadata creates
+                # them here; drop them so the upgrade chain exercises their DDL.
+                await connection.execute(text("DROP TABLE public.toss_ai_signal_news"))
+                await connection.execute(text("DROP TABLE public.toss_ai_signals"))
                 # hk 6784 fee fields are post-parent columns materialized by
                 # current metadata; let the migration add them during replay.
                 await connection.execute(
