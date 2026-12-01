@@ -20,9 +20,7 @@ TABLES = {
     "toss_sector_ranking_snapshots",
     "toss_sector_ranking_rows",
 }
-MIGRATION_PATH = (
-    ROOT / "alembic/versions/20261201_hk7826_toss_flow_tables.py"
-)
+MIGRATION_PATH = ROOT / "alembic/versions/20261201_hk7826_toss_flow_tables.py"
 
 
 def _migration():
@@ -67,7 +65,9 @@ def test_conditional_grants_allow_only_insert_and_approved_column_reads() -> Non
         )
     )
     reader_grants = set(
-        re.findall(r"GRANT (.+?) ON TABLE research\.[a-z_]+ TO at_factortrail_reader;", upgrade)
+        re.findall(
+            r"GRANT (.+?) ON TABLE research\.[a-z_]+ TO at_factortrail_reader;", upgrade
+        )
     )
     app_grants = set(
         re.findall(r"GRANT (.+?) ON TABLE research\.[a-z_]+ TO at_app;", upgrade)
@@ -79,10 +79,22 @@ def test_conditional_grants_allow_only_insert_and_approved_column_reads() -> Non
     }
     assert reader_grants == {"SELECT"}
     assert app_grants == {"SELECT"}
-    assert "REVOKE ALL ON TABLE research.toss_investor_ranking_snapshots FROM PUBLIC;" in upgrade
-    assert "REVOKE ALL ON TABLE research.toss_investor_ranking_snapshots FROM at_marketdata_writer;" in upgrade
-    assert "GRANT SELECT ON TABLE research.toss_investor_ranking_snapshots TO at_factortrail_reader;" in upgrade
-    assert "GRANT SELECT ON TABLE research.toss_investor_ranking_snapshots TO at_app;" in upgrade
+    assert (
+        "REVOKE ALL ON TABLE research.toss_investor_ranking_snapshots FROM PUBLIC;"
+        in upgrade
+    )
+    assert (
+        "REVOKE ALL ON TABLE research.toss_investor_ranking_snapshots FROM at_marketdata_writer;"
+        in upgrade
+    )
+    assert (
+        "GRANT SELECT ON TABLE research.toss_investor_ranking_snapshots TO at_factortrail_reader;"
+        in upgrade
+    )
+    assert (
+        "GRANT SELECT ON TABLE research.toss_investor_ranking_snapshots TO at_app;"
+        in upgrade
+    )
     assert "rolname = 'at_marketdata_writer'" in upgrade
     assert "rolname = 'at_factortrail_reader'" in upgrade
     assert "rolname = 'at_app'" in upgrade
@@ -107,8 +119,7 @@ def test_conditional_grants_allow_only_insert_and_approved_column_reads() -> Non
     )
     assert (
         "GRANT SELECT (id) ON TABLE research.toss_investor_ranking_rows "
-        "TO at_marketdata_writer;"
-        not in upgrade
+        "TO at_marketdata_writer;" not in upgrade
     )
 
 
@@ -134,18 +145,21 @@ def test_downgrade_refuses_any_populated_table(monkeypatch) -> None:
         patch.setattr(migration, "upgrade", migration.downgrade)
         downgrade = offline_sql(migration)
 
-    assert "LOCK TABLE " + ", ".join(
-        f"research.{table}" for table in migration.TABLES
-    ) in downgrade
+    assert (
+        "LOCK TABLE " + ", ".join(f"research.{table}" for table in migration.TABLES)
+        in downgrade
+    )
     for table in migration.TABLES:
         assert f"IF EXISTS (SELECT 1 FROM research.{table})" in downgrade
-        assert f"cannot downgrade nonempty Toss flow table research.{table}" in downgrade
+        assert (
+            f"cannot downgrade nonempty Toss flow table research.{table}" in downgrade
+        )
 
 
 def test_contract_documents_collection_and_append_only_boundary() -> None:
-    contract = Path("docs/agent-contracts/market-data-and-screener-contracts.md").read_text(
-        encoding="utf-8"
-    )
+    contract = Path(
+        "docs/agent-contracts/market-data-and-screener-contracts.md"
+    ).read_text(encoding="utf-8")
     normalized = " ".join(contract.split())
     assert "### Toss investor flow and sector snapshots (hk 7826)" in normalized
     assert "provider_time_reason='not_provided'" in normalized

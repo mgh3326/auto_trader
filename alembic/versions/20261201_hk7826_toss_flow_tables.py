@@ -25,6 +25,8 @@ WRITER_ID_HEADERS = (
     "toss_sector_tree_versions",
     "toss_sector_ranking_snapshots",
 )
+
+
 def upgrade() -> None:
     op.create_table(
         "toss_investor_ranking_snapshots",
@@ -72,14 +74,10 @@ def upgrade() -> None:
         sa.Column("symbol", sa.Text(), nullable=False),
         sa.Column("amount_krw", sa.Numeric(), nullable=False),
         sa.Column("currency", sa.Text(), nullable=False),
-        sa.CheckConstraint(
-            "rank BETWEEN 1 AND 100", name="ck_toss_investor_rows_rank"
-        ),
+        sa.CheckConstraint("rank BETWEEN 1 AND 100", name="ck_toss_investor_rows_rank"),
         sa.CheckConstraint("symbol <> ''", name="ck_toss_investor_rows_symbol"),
         sa.CheckConstraint("amount_krw > 0", name="ck_toss_investor_rows_amount"),
-        sa.CheckConstraint(
-            "currency = 'KRW'", name="ck_toss_investor_rows_currency"
-        ),
+        sa.CheckConstraint("currency = 'KRW'", name="ck_toss_investor_rows_currency"),
         sa.ForeignKeyConstraint(
             ["snapshot_id"],
             ["research.toss_investor_ranking_snapshots.id"],
