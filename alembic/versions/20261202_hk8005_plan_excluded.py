@@ -29,105 +29,107 @@ down_revision: str | Sequence[str] | None = "20261202_hk7901_kr_rsi_5m"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
-NEW_CODE = "scoring_run_excluded"
-CONSTRAINT = "ck_level_plans_rationale_codes"
-
-#: The closed vocabulary before this revision (hk 7464).
-PREVIOUS_VALUES = (
-    "swing_support",
-    "atr_support_fallback",
-    "swing_resistance",
-    "atr_target_fallback",
-    "atr_stop",
-    "support_invalidation",
-    "recent_range_target",
-    "budget_default",
-    "budget_watchlist",
-    "watchlist_bounds_applied",
-    "watchlist_max_buy_clamped",
-    "watchlist_min_sell_raised",
-    "daily_plan_bounds_applied",
-    "daily_plan_max_buy_clamped",
-    "fx_converted_budget",
-    "flow_supportive",
-    "flow_against",
-    "disclosure_recent_unclassified",
-    "consensus_upside",
-    "mock_unlisted_candidate",
-    "mock_venue",
-    "insufficient_history",
-    "bars_unavailable",
-    "stale_bars",
-    "price_missing",
-    "zone_empty",
-    "risk_too_wide",
-    "target_too_close",
-    "budget_below_one_share",
-    "budget_below_min_notional",
-    "calendar_unknown",
-    "watchlist_side_sell_only",
-    "watchlist_max_buy_below_zone",
-    "daily_plan_row_not_actionable",
-    "fx_unavailable",
-    "halted_suspect",
-    "symbol_not_nxt_eligible",
-    "expiry_passed",
-)
-RATIONALE_VALUES = (*PREVIOUS_VALUES, NEW_CODE)
-
-
-def _check(values: Sequence[str]) -> str:
-    return (
-        "cardinality(rationale_codes) > 0 AND rationale_codes <@ ARRAY["
-        + ",".join(f"'{value}'" for value in values)
-        + "]::text[]"
-    )
-
-
-def _replace(values: Sequence[str]) -> list[str]:
-    drop = """
-    DO $$
-    DECLARE c record;
-    BEGIN
-        FOR c IN
-            SELECT conname FROM pg_constraint
-            WHERE conrelid = 'public.level_plans'::regclass
-              AND contype = 'c'
-              AND pg_get_constraintdef(oid) LIKE '%rationale_codes <@%'
-        LOOP
-            EXECUTE format(
-                'ALTER TABLE public.level_plans DROP CONSTRAINT %I', c.conname
-            );
-        END LOOP;
-    END $$;
-    """
-    add = (
-        f"ALTER TABLE public.level_plans ADD CONSTRAINT {CONSTRAINT} "
-        f"CHECK ({_check(values)})"
-    )
-    return [drop, add]
-
 
 def upgrade() -> None:
-    for statement in _replace(RATIONALE_VALUES):
-        op.execute(statement)
+    # The hk 7464 vocabulary plus the new ``scoring_run_excluded`` code.
+    # expand-contract: contract-step 8005
+    op.execute(
+        """
+        DO $$
+        DECLARE c record;
+        BEGIN
+            FOR c IN
+                SELECT conname FROM pg_constraint
+                WHERE conrelid = 'public.level_plans'::regclass
+                  AND contype = 'c'
+                  AND pg_get_constraintdef(oid) LIKE '%rationale_codes <@%'
+            LOOP
+                EXECUTE format(
+                    'ALTER TABLE public.level_plans DROP CONSTRAINT %I', c.conname
+                );
+            END LOOP;
+        END $$;
+        """
+    )
+    # expand-contract: contract-step 8005
+    op.execute(
+        "ALTER TABLE public.level_plans ADD CONSTRAINT "
+        "ck_level_plans_rationale_codes CHECK ("
+        "cardinality(rationale_codes) > 0 AND rationale_codes <@ ARRAY["
+        "'swing_support','atr_support_fallback','swing_resistance',"
+        "'atr_target_fallback','atr_stop','support_invalidation',"
+        "'recent_range_target','budget_default','budget_watchlist',"
+        "'watchlist_bounds_applied','watchlist_max_buy_clamped',"
+        "'watchlist_min_sell_raised','daily_plan_bounds_applied',"
+        "'daily_plan_max_buy_clamped','fx_converted_budget',"
+        "'flow_supportive','flow_against','disclosure_recent_unclassified',"
+        "'consensus_upside','mock_unlisted_candidate','mock_venue',"
+        "'insufficient_history','bars_unavailable','stale_bars',"
+        "'price_missing','zone_empty','risk_too_wide','target_too_close',"
+        "'budget_below_one_share','budget_below_min_notional',"
+        "'calendar_unknown','watchlist_side_sell_only',"
+        "'watchlist_max_buy_below_zone','daily_plan_row_not_actionable',"
+        "'fx_unavailable','halted_suspect','symbol_not_nxt_eligible',"
+        "'expiry_passed','scoring_run_excluded'"
+        "]::text[])"
+    )
 
 
 def downgrade() -> None:
+    # expand-contract: contract-step 8005
     op.execute(
-        f"""
+        """
         DO $$
         BEGIN
             IF EXISTS (
                 SELECT 1 FROM public.level_plans
-                WHERE rationale_codes @> ARRAY['{NEW_CODE}']::text[]
-                   OR reason_code = '{NEW_CODE}'
+                WHERE rationale_codes @> ARRAY['scoring_run_excluded']::text[]
+                   OR reason_code = 'scoring_run_excluded'
             ) THEN
                 RAISE EXCEPTION
-                    'level_plans rows use {NEW_CODE}; refusing to downgrade';
+                    'level_plans rows use scoring_run_excluded; refusing to downgrade';
             END IF;
         END $$;
         """
     )
-    for statement in _replace(PREVIOUS_VALUES):
-        op.execute(statement)
+    # expand-contract: contract-step 8005
+    op.execute(
+        """
+        DO $$
+        DECLARE c record;
+        BEGIN
+            FOR c IN
+                SELECT conname FROM pg_constraint
+                WHERE conrelid = 'public.level_plans'::regclass
+                  AND contype = 'c'
+                  AND pg_get_constraintdef(oid) LIKE '%rationale_codes <@%'
+            LOOP
+                EXECUTE format(
+                    'ALTER TABLE public.level_plans DROP CONSTRAINT %I', c.conname
+                );
+            END LOOP;
+        END $$;
+        """
+    )
+    # expand-contract: contract-step 8005
+    op.execute(
+        "ALTER TABLE public.level_plans ADD CONSTRAINT "
+        "ck_level_plans_rationale_codes CHECK ("
+        "cardinality(rationale_codes) > 0 AND rationale_codes <@ ARRAY["
+        "'swing_support','atr_support_fallback','swing_resistance',"
+        "'atr_target_fallback','atr_stop','support_invalidation',"
+        "'recent_range_target','budget_default','budget_watchlist',"
+        "'watchlist_bounds_applied','watchlist_max_buy_clamped',"
+        "'watchlist_min_sell_raised','daily_plan_bounds_applied',"
+        "'daily_plan_max_buy_clamped','fx_converted_budget',"
+        "'flow_supportive','flow_against','disclosure_recent_unclassified',"
+        "'consensus_upside','mock_unlisted_candidate','mock_venue',"
+        "'insufficient_history','bars_unavailable','stale_bars',"
+        "'price_missing','zone_empty','risk_too_wide','target_too_close',"
+        "'budget_below_one_share','budget_below_min_notional',"
+        "'calendar_unknown','watchlist_side_sell_only',"
+        "'watchlist_max_buy_below_zone','daily_plan_row_not_actionable',"
+        "'fx_unavailable','halted_suspect','symbol_not_nxt_eligible',"
+        "'expiry_passed'"
+        "]::text[])"
+    )
