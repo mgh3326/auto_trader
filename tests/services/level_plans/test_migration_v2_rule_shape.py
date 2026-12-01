@@ -1,0 +1,126 @@
+"""hk 8003 migration shape, rendered offline (no database)."""
+
+from __future__ import annotations
+
+import importlib.util
+import io
+import re
+from pathlib import Path
+from typing import Any
+
+import pytest
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
+
+from app.models.level_plan import V2_CHECKS, plans
+from app.services.level_plans import vocabulary
+
+pytestmark = pytest.mark.unit
+
+ROOT = Path(__file__).resolve().parents[3]
+MIGRATION = ROOT / "alembic/versions/20261202_hk8003_plan_v2_rule.py"
+
+
+def _load() -> Any:
+    spec = importlib.util.spec_from_file_location("hk8003_migration", MIGRATION)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _sql(direction: str) -> str:
+    module = _load()
+    buffer = io.StringIO()
+    context = MigrationContext.configure(
+        dialect_name="postgresql", opts={"as_sql": True, "output_buffer": buffer}
+    )
+    with Operations.context(context):
+        getattr(module, direction)()
+    return " ".join(buffer.getvalue().split())
+
+
+def test_the_revision_is_the_single_head_after_hk_8002() -> None:
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+
+    module = _load()
+    assert module.down_revision == "20261202_hk8002_plan_v2"
+    config = Config(str(ROOT / "alembic.ini"))
+    config.set_main_option("script_location", str(ROOT / "alembic"))
+    assert ScriptDirectory.from_config(config).get_heads() == [module.revision]
+
+
+def test_the_new_words_are_the_vocabulary() -> None:
+    module = _load()
+    assert tuple(module.NEW_TRIGGER_KINDS) == vocabulary.TRIGGER_KINDS
+    assert tuple(module.NEW_PRICE_METHODS) == vocabulary.PRICE_METHODS
+    assert tuple(module.NEW_RATIONALE_CODES) == vocabulary.RATIONALE_CODES
+    assert vocabulary.RATIONALE_CODES[-1] == "long_horizon_hold"
+    assert "long_horizon_hold" in vocabulary.WATCH_REASONS
+    # the widening is additive: the hk 8002 words stay
+    assert module.OLD_TRIGGER_KINDS == vocabulary.TRIGGER_KINDS[:2]
+    assert module.OLD_PRICE_METHODS == vocabulary.PRICE_METHODS[:1]
+
+
+def test_the_upgrade_checks_equal_the_model_checks() -> None:
+    sql = _sql("upgrade")
+    for name in ("v2_trigger_kind", "v2_price_method"):
+        expression = " ".join(V2_CHECKS[name].split())
+        assert (
+            f"ADD CONSTRAINT ck_level_plans_{name} CHECK ({expression}) NOT VALID"
+            in sql
+        )
+        assert f"VALIDATE CONSTRAINT ck_level_plans_{name}" in sql
+    rationale = next(
+        c for c in plans.constraints if str(c.name) == "ck_level_plans_rationale_codes"
+    )
+    found = re.search(
+        r"ARRAY\[(.*?)\]::text\[\]", " ".join(str(rationale.sqltext).split())
+    )
+    up = re.search(r"rationale_codes <@ ARRAY\[(.*?)\]::text\[\]", sql)
+    assert found and up
+    strip = lambda text: tuple(t.strip().strip("'") for t in text.split(","))  # noqa: E731
+    assert strip(up.group(1)) == strip(found.group(1)) == vocabulary.RATIONALE_CODES
+
+
+def test_the_migration_adds_one_nullable_column_and_no_table_grant_or_trigger() -> None:
+    sql = _sql("upgrade")
+    assert re.findall(r"ADD COLUMN (\w+) (\w+)", sql) == [("price_params", "JSONB")]
+    assert plans.c.price_params.nullable
+    expression = " ".join(V2_CHECKS["v2_price_params"].split())
+    assert (
+        f"ADD CONSTRAINT ck_level_plans_v2_price_params CHECK ({expression}) NOT VALID"
+        in sql
+    )
+    for forbidden in (
+        "CREATE TABLE",
+        "GRANT",
+        "CREATE FUNCTION",
+        "TRIGGER",
+    ):
+        assert forbidden not in sql.upper().replace("TRIGGER_", "")
+    # the rationale CHECK is found by definition (hk 8005 lesson)
+    assert "pg_get_constraintdef(oid) LIKE" in sql
+
+
+def test_downgrade_refuses_while_a_row_uses_a_new_word_then_restores_the_old_checks() -> (
+    None
+):
+    down = _sql("downgrade")
+    assert "refusing to downgrade" in down
+    assert down.index("refusing to downgrade") < down.index("DROP CONSTRAINT")
+    for word in (
+        "ask_at_or_below",
+        "bid_target_or_stop",
+        "limit_at_plan",
+        "limit_at_bid",
+    ):
+        assert word in down.split("refusing to downgrade")[0]
+    assert "long_horizon_hold" in down.split("refusing to downgrade")[0]
+    assert "trigger_kind IN ('price_at_or_below', 'price_at_or_above')" in down
+    assert "price_method IN ('limit_zone')" in down
+    assert (
+        "long_horizon_hold"
+        not in down.split("ADD CONSTRAINT ck_level_plans_rationale")[1]
+    )

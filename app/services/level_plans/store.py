@@ -50,7 +50,7 @@ _INSERT_PLAN = text(
        atr, support_price, resistance_price, reason_detail, input_sha256, inputs,
        scoring_run_id, session, venue, account_type, side, rule_version, horizon,
        trigger_kind, trigger_params, price_method, price_lower, price_upper,
-       judgement, thesis_state, next_review_date)
+       price_params, judgement, thesis_state, next_review_date)
     VALUES
       (:batch_id, :market, :symbol, :plan_version, :state, :reason_code,
        :rationale_codes, :quote_currency, :buy_limit_price, :buy_max_price,
@@ -61,7 +61,7 @@ _INSERT_PLAN = text(
        CAST(:scoring_run_id AS uuid), :session, :venue, :account_type, :side,
        :rule_version, :horizon, :trigger_kind,
        CAST(:trigger_params AS jsonb), :price_method, :price_lower, :price_upper,
-       :judgement, :thesis_state, :next_review_date)
+       CAST(:price_params AS jsonb), :judgement, :thesis_state, :next_review_date)
     """
 )
 
@@ -95,14 +95,14 @@ async def insert_batch(db: AsyncSession, batch: MarketPlans) -> int:
             )
         ).scalar_one()
         inputs = batch.inputs.get(plan.symbol, {})
-        fields = v2.derive(
+        fields = v2.derive_buy(
             market=plan.market,
             state=plan.state,
             buy_limit_price=plan.buy_limit_price,
             buy_max_price=plan.buy_max_price,
+            quantity=plan.quantity,
             mock_only=plan.mock_only,
             cutoff_at=batch.cutoff_at,
-            rules_version=batch.rules_version,
         )
         await db.execute(
             _INSERT_PLAN,
@@ -150,6 +150,9 @@ async def insert_batch(db: AsyncSession, batch: MarketPlans) -> int:
                 "price_method": fields.price_method,
                 "price_lower": fields.price_lower,
                 "price_upper": fields.price_upper,
+                "price_params": (
+                    None if fields.price_params is None else _json(fields.price_params)
+                ),
                 "judgement": fields.judgement,
                 "thesis_state": fields.thesis_state,
                 "next_review_date": fields.next_review_date,

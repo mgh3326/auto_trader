@@ -611,16 +611,20 @@ async def test_the_writer_stores_the_v2_fields_and_the_join_keys(db_session) -> 
     assert stored.run == run_id
     assert (stored.session, stored.venue, stored.side) == ("krx_regular", "KRX", "buy")
     assert (stored.account_type, stored.horizon) == ("mock", "short")
-    assert stored.rule_version == "level-plan-v1"
+    # hk 8003: the row names the v2 rule; the batch keeps level-plan-v1.
+    assert stored.rule_version == "level-plan-v2-rule-1"
     assert (stored.judgement, stored.thesis_state, stored.next_review_date) == (
         None,
         None,
         None,
     )
     if stored.state == "active":
-        assert stored.trigger_kind == "price_at_or_below"
+        assert stored.trigger_kind == "ask_at_or_below"
         assert Decimal(stored.trigger_params["price"]) == plan.buy_limit_price
-        assert stored.price_method == "limit_zone"
+        assert stored.trigger_params["session"] == "krx_regular"
+        assert stored.trigger_params["venue"] == "KRX"
+        assert stored.trigger_params["max_quote_age_seconds"] == "5"
+        assert stored.price_method == "limit_at_plan"
         assert stored.price_lower == plan.buy_limit_price
         assert stored.price_upper == plan.buy_max_price
     else:

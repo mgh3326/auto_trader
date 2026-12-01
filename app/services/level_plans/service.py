@@ -201,7 +201,10 @@ _V2_PLAN_COLUMNS = """id, batch_id, symbol, plan_version, state, reason_code,
                AS scoring_run_id,
            session, venue, account_type, side, rule_version, horizon,
            trigger_kind, trigger_params, price_method, price_lower, price_upper,
-           judgement, thesis_state, next_review_date"""
+           price_params, judgement, thesis_state, next_review_date,
+           inputs->>'scoring_board' AS scoring_board,
+           CAST(inputs->>'scoring_rank' AS integer) AS scoring_rank,
+           inputs->>'scoring_score' AS scoring_score"""
 
 _ROWS_V2 = text(
     f"""
@@ -269,6 +272,7 @@ def _plan_v2(row, batch) -> dict[str, Any]:
             price_method=row.price_method,
             price_lower=row.price_lower,
             price_upper=row.price_upper,
+            price_params=row.price_params,
             judgement=row.judgement,
             thesis_state=row.thesis_state,
             next_review_date=(
@@ -299,6 +303,11 @@ def _plan_v2(row, batch) -> dict[str, Any]:
         "batch_id": row.batch_id,
         "plan_version": row.plan_version,
         "scoring_run_id": row.scoring_run_id,
+        # The scoring-board row this plan was built from, for ranking competing
+        # triggers. Null for a plan that did not come from a scoring run.
+        "scoring_board": row.scoring_board,
+        "scoring_rank": row.scoring_rank,
+        "scoring_score": row.scoring_score,
         "symbol": row.symbol,
         "state": row.state,
         "reason_code": row.reason_code,
@@ -323,6 +332,7 @@ def _plan_v2(row, batch) -> dict[str, Any]:
                 "method": fields.price_method,
                 "lower_bound": v2.plain(fields.price_lower),
                 "upper_bound": v2.plain(fields.price_upper),
+                "params": fields.price_params,
             }
         ),
         "quantity": v2.plain(row.quantity),

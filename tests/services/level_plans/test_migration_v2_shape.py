@@ -50,7 +50,15 @@ def test_the_revision_chains_onto_the_current_head() -> None:
 
     config = Config(str(ROOT / "alembic.ini"))
     config.set_main_option("script_location", str(ROOT / "alembic"))
-    assert ScriptDirectory.from_config(config).get_heads() == [module.revision]
+    script = ScriptDirectory.from_config(config)
+    # hk 8003 chains on this revision; it must be the only child, never a fork.
+    children = [
+        rev.revision
+        for rev in script.walk_revisions()
+        if rev.down_revision == module.revision
+    ]
+    assert children == ["20261202_hk8003_plan_v2_rule"]
+    assert len(script.get_heads()) == 1
 
 
 def test_every_new_orm_column_is_added_by_the_migration() -> None:
@@ -77,15 +85,27 @@ def test_the_new_columns_are_all_nullable() -> None:
 
 def test_the_migration_checks_equal_the_model_checks() -> None:
     module = _load()
-    assert module.CHECKS == V2_CHECKS
+    # hk 8003 widened exactly these two vocabulary CHECKs; the model carries the
+    # latest text, the hk 8002 migration the original (pinned in the 8003 test).
+    widened = {"v2_trigger_kind", "v2_price_method"}
+    added_later = {"v2_price_params"}  # hk 8003
+    assert {k: v for k, v in module.CHECKS.items() if k not in widened} == {
+        k: v for k, v in V2_CHECKS.items() if k not in widened | added_later
+    }
+    assert set(module.CHECKS) | added_later == set(V2_CHECKS)
     sql = " ".join(_upgrade_sql().split())
     model = {
         c.name: " ".join(str(c.sqltext).split())
         for c in plans.constraints
         if str(c.name).startswith("ck_level_plans_v2_")
     }
-    assert set(model) == {f"ck_level_plans_{name}" for name in module.CHECKS}
+    assert set(model) == {
+        f"ck_level_plans_{name}"
+        for name in module.CHECKS | {"v2_price_params": 0}.keys()
+    }
     for name, expression in module.CHECKS.items():
+        if name in widened:
+            continue
         assert model[f"ck_level_plans_{name}"] == " ".join(expression.split())
         assert (
             f"ADD CONSTRAINT ck_level_plans_{name} CHECK ({expression}) NOT VALID"
@@ -103,8 +123,13 @@ def test_vocabulary_matches_the_migration_literals() -> None:
     assert tuple(module.HORIZONS) == vocabulary.HORIZONS
     assert tuple(module.JUDGEMENTS) == vocabulary.JUDGEMENTS
     assert tuple(module.THESIS_STATES) == vocabulary.THESIS_STATES
-    assert tuple(module.TRIGGER_KINDS) == vocabulary.TRIGGER_KINDS
-    assert tuple(module.PRICE_METHODS) == vocabulary.PRICE_METHODS
+    # hk 8003 appended to both; the hk 8002 words stay a prefix.
+    assert vocabulary.TRIGGER_KINDS[: len(module.TRIGGER_KINDS)] == tuple(
+        module.TRIGGER_KINDS
+    )
+    assert vocabulary.PRICE_METHODS[: len(module.PRICE_METHODS)] == tuple(
+        module.PRICE_METHODS
+    )
     assert tuple(module.MARKET_VENUE_SESSIONS) == vocabulary.MARKET_VENUE_SESSIONS
 
 

@@ -80,7 +80,8 @@ def test_migration_matches_the_orm_model(name: str, model: Any) -> None:
     orm = str(CreateTable(model).compile(dialect=postgresql.dialect()))
     # hk 8002 added the v2 columns to ``level_plans`` in its own revision; the
     # creating revision plus that one describe the model.
-    later = _v2_columns() if name == "level_plans" else set()
+    # hk 8003 added ``price_params``.
+    later = _v2_columns() | {"price_params"} if name == "level_plans" else set()
     assert _columns(rendered) | later == _columns(orm)
 
 
@@ -124,12 +125,13 @@ def _array_codes(sql: str) -> tuple[str, ...]:
 def test_vocabulary_matches_the_migration_literals() -> None:
     module = _load()
     assert tuple(module.MARKET_VALUES) == vocabulary.MARKETS
-    # hk 7464 created the CHECK; hk 8005 widened it by exactly one code.
+    # hk 7464 created the CHECK; hk 8005 widened it by one code (hk 8003 adds a
+    # later one, pinned in test_migration_v2_rule_shape).
     previous = tuple(module.RATIONALE_VALUES)
-    assert previous == vocabulary.RATIONALE_CODES[:-1]
-    assert vocabulary.RATIONALE_CODES[-1] == "scoring_run_excluded"
+    assert previous == vocabulary.RATIONALE_CODES[:-2]
+    assert vocabulary.RATIONALE_CODES[-2] == "scoring_run_excluded"
     assert "scoring_run_excluded" in vocabulary.WATCH_REASONS
-    assert _array_codes(_exclusion_sql("upgrade")) == vocabulary.RATIONALE_CODES
+    assert _array_codes(_exclusion_sql("upgrade")) == vocabulary.RATIONALE_CODES[:-1]
     assert _array_codes(_exclusion_sql("downgrade")) == previous
 
 
