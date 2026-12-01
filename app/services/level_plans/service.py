@@ -6,10 +6,10 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-__all__ = ["read_as_of", "read_current"]
+__all__ = ["read_as_of", "read_current", "read_derived_for_run"]
 
 _BATCH = text(
     """
@@ -105,6 +105,48 @@ def _plan(row) -> dict[str, Any]:
         "resistance_price": _dec(row.resistance_price),
         "reason_detail": row.reason_detail,
         "input_sha256": row.input_sha256,
+    }
+
+
+#: Newest plan per symbol built from one candidate-scoring run (hk 7906). The
+#: run id lives in the plan inputs, so this is a derivation of the run, not
+#: point-in-time evidence for it.
+_DERIVED = text(
+    f"""
+    SELECT DISTINCT ON (level_plans.symbol)
+           {_PLAN_COLUMNS}, level_plans.market, b.rules_version, b.observed_at
+      FROM public.level_plans
+      JOIN public.level_plan_batches b
+        ON b.id = level_plans.batch_id AND b.market = level_plans.market
+     WHERE level_plans.market = :market
+       AND level_plans.inputs->>'scoring_run_id' = :run_id
+       AND level_plans.symbol IN :symbols
+     ORDER BY level_plans.symbol, b.observed_at DESC, level_plans.plan_version DESC
+    """
+).bindparams(bindparam("symbols", expanding=True))
+
+
+async def read_derived_for_run(
+    db: AsyncSession, market: str, run_id: str, symbols: list[str]
+) -> dict[str, dict[str, Any]]:
+    """Plans built from ``run_id``, newest per symbol, keyed by symbol."""
+    if not symbols:
+        return {}
+    rows = (
+        await db.execute(
+            _DERIVED, {"market": market, "run_id": run_id, "symbols": symbols}
+        )
+    ).all()
+    return {
+        row.symbol: {
+            **_plan(row),
+            "market": market,
+            "rules_version": row.rules_version,
+            "observed_at": row.observed_at,
+            "scoring_run_id": run_id,
+            "derived_after_cutoff": True,
+        }
+        for row in rows
     }
 
 

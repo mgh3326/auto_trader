@@ -201,3 +201,42 @@ async def test_an_active_row_without_prices_is_rejected(db_session) -> None:
     with pytest.raises(IntegrityError):
         await store.insert_batch(db_session, _batch(symbol, now=now, plan=broken))
     await db_session.rollback()
+
+
+async def test_derived_plan_is_read_by_the_scoring_run_id(db_session) -> None:
+    """hk 7906: the plan inputs carry the run the read API joins on."""
+    symbol = _symbol()
+    other = _symbol()
+    run_id = str(uuid4())
+    now = await _newest_now(db_session)
+    linked = replace(
+        _batch(symbol, now=now),
+        inputs={
+            symbol: {
+                "scoring_run_id": run_id,
+                "scoring_board": "buy",
+                "scoring_rank": 1,
+                "scoring_score": "1/2",
+            }
+        },
+    )
+    await store.insert_batch(db_session, linked)
+    await store.insert_batch(db_session, _batch(other, now=now))
+    await db_session.commit()
+
+    found = await service.read_derived_for_run(
+        db_session, "kr", run_id, [symbol, other]
+    )
+    assert set(found) == {symbol}
+    plan = found[symbol]
+    assert plan["scoring_run_id"] == run_id
+    assert plan["derived_after_cutoff"] is True
+    assert plan["market"] == "kr"
+    assert plan["rules_version"] == "level-plan-v1"
+
+    missing_run = str(uuid4())
+    assert (
+        await service.read_derived_for_run(db_session, "kr", missing_run, [symbol])
+        == {}
+    )
+    assert await service.read_derived_for_run(db_session, "kr", run_id, []) == {}

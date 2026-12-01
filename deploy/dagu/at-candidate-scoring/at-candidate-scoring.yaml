@@ -1,9 +1,0 @@
-# Copy for manual execution on a migrated DB. No schedule.
-description: "Append DB-only candidate scoring runs for all four markets"
-max_active_runs: 1
-steps:
-  - name: score
-    command: >-
-      sh -ec 'for market in kr us upbit binance; do
-      python -m scripts.candidate_scoring build --market "$market";
-      done'

@@ -138,6 +138,7 @@ tests/scripts/test_build_market_valuation_cli_gates.py
 tests/scripts/test_correct_journal_exit_fields_cli.py
 tests/scripts/test_dagu_account_value_snapshot_dag.py
 tests/scripts/test_dagu_at_pg_backup_dag.py
+tests/scripts/test_dagu_candidate_scoring_dags.py
 tests/scripts/test_dagu_futures_minutes_dags.py
 tests/scripts/test_dagu_intraday_movers_dag.py
 tests/scripts/test_dagu_kr_trading_flags_dag.py
@@ -297,6 +298,7 @@ tests/services/level_plans/test_migration_shape.py
 tests/services/level_plans/test_producer.py
 tests/services/level_plans/test_readers.py
 tests/services/level_plans/test_rules.py
+tests/services/level_plans/test_scoring.py
 tests/services/level_plans/test_static_guard.py
 tests/services/level_plans/test_store_db.py
 tests/services/market_close_digest/test_service.py
