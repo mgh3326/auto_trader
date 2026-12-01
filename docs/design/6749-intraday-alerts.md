@@ -96,19 +96,18 @@ Factortrail의 기존 `retro_timeline` MCP 도구가 AT의 `GET /trading/api/ret
 | D. AT·Factortrail 읽기 | A+B+C | 계약 fixture의 §4 기대 응답 검증과 기존 상태 회귀 확인. 머지와 해당 수집 입력 준비 뒤 다음 적격 관측의 수동 기록·지연 측정. 근거 · `app/services/retro_v1/retro_timeline.py:559`. |
 | E. US·crypto 확장 | D와 KR 관측 지연·커버리지 확인 | US 거래일·주간 venue 및 crypto의 24시간 기준·거래소별 가격을 따로 정의한다. 두 시장은 독립 테스트한다. 근거 · `app/services/research_candles/session_minutes_collector.py:317`, `app/services/retro_v1/daily_bars.py:117`. |
 
-## 7. hk 7711 저장소 및 CLI 골격
-
-`uv run python -m scripts.intraday_event_recorder --day 2026-11-26` 또는
-오프셋이 있는 `--start`와 `--end`는 요청을 KST 날짜 경계와 호출 시각에
-맞춰 분할하고 범위를 표시한다. 현재 CLI는 `capture_unavailable`을 출력하고
-종료 코드 1을 반환한다. 실행 범위를 계획하기 위해 DB 연결은 필요하지 않다.
+## 7. hk 7711 DDL 초안과 잠정 정책
 
 추가 전용 실행·이벤트·결과·개정 테이블의 DDL 초안은
-`docs/design/migration-drafts/hk7711-intraday-events.sql`에 있다. 저장소의
-쓰기 API는 호출자 트랜잭션에서 범위와 날짜의 잠금을 공유한다. 가격 봉 식별자는
-시간대가 명시된 UTC 기준으로 계산한다. 같은 식별자의 재시도는 최초 감지 시각을
-반환하며, 불변 근거가 다르면 오류를 반환한다. 개정의 멱등키에는 호출자가 제공한
-원본 근거 버전을 사용한다.
+`docs/design/migration-drafts/hk7711-intraday-events.sql`에 있다.
+`config/intraday_events_v1.toml`에는 후속 구현의 잠정 정책을 보관한다.
 
-가격 교차·재무장, 공시 탐지, 뉴스 근거 연결 및 취소는 hk 7749의 후속 범위다.
-위 절은 그 구현의 설계 계약이다.
+첫 교차는 3%, 최초 경보 승격은 5%다. 같은 방향에서 3% 미만으로 복귀하면
+재무장한다. NXT에서는 세션 시가로 판정하고 직전 KRX 종가는 비교값으로
+보존한다. 봉 종료 후 180초를 넘겨 수신한 봉은 교차 감지에서 제외한다.
+커버리지가 확인된 호가는 수신 시각 기준 5초 초과부터 오래된 값으로 본다.
+직전 KRX 거래일 15:30 KST부터 감지 60분 후까지의 근거를 연결하며, 이후에는
+동일 종목을 직접 지목한 근거만 연결한다.
+
+저장소 API, 수동 실행과 범위 계획, 입력 어댑터, 감지기, 근거 연결 및 테스트는
+hk 7749가 담당한다. DDL 적용은 설계 세션의 마이그레이션 큐를 따른다.
