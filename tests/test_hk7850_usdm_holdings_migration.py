@@ -84,6 +84,12 @@ def test_upgrade_adds_the_check_not_valid_and_never_validates() -> None:
     assert added[0].rstrip().endswith("NOT VALID")
     # The scan belongs to the follow-up revision, not this lock.
     assert not any("VALIDATE CONSTRAINT" in statement for statement in statements)
+    # The drops are unconditional so re-runs after a partial failure replace
+    # the constraint instead of failing on a missing name.
+    dropped = [
+        statement for statement in statements if " DROP CONSTRAINT " in statement
+    ]
+    assert dropped and all("IF EXISTS" in statement for statement in dropped)
 
 
 def test_downgrade_refuses_binance_usdm_rows() -> None:

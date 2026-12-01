@@ -37,7 +37,7 @@ def upgrade() -> None:
     # expand-contract: contract-step 7850
     op.execute(
         "ALTER TABLE review.candidate_scoring_holdings "
-        "DROP CONSTRAINT ck_candidate_scoring_holdings_broker_market"
+        "DROP CONSTRAINT IF EXISTS ck_candidate_scoring_holdings_broker_market"
     )
     # expand-contract: contract-step 7850
     op.execute(
@@ -64,7 +64,7 @@ def downgrade() -> None:
     )
     op.execute(
         "ALTER TABLE review.candidate_scoring_holdings "
-        "DROP CONSTRAINT ck_candidate_scoring_holdings_broker_market"
+        "DROP CONSTRAINT IF EXISTS ck_candidate_scoring_holdings_broker_market"
     )
     op.execute(
         "ALTER TABLE review.candidate_scoring_holdings "
