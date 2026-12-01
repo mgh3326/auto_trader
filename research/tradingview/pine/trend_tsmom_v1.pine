@@ -1,0 +1,100 @@
+//@version=6
+// AT-SOURCE: app/services/brokers/binance/trend/strategy.py (momentum_sign, realized_vol_annual, TrendStrategy)
+// AT-SOURCE: app/services/brokers/binance/trend/constants.py (TREND-TSMOM-v1 locked constants)
+// AT-SOURCE: app/services/brokers/binance/trend/sizing.py (target_notional)
+// AT-RULE: TREND-TSMOM-v1
+// AT-CONSTANTS: SEAL_LOOKBACK_DAYS=60 SEAL_HARD_STOP_FRACTION=0.10 TIME_EXIT_DAYS=30 SIGMA_STAR=0.60 EWMA_SPAN_DAYS=20 ANNUALISATION_DAYS=365 LEG_NOTIONAL_CAP_USDT=60
+// FILLS: strategy.* orders below are TradingView backtester simulation only —
+// virtual fills. They are not broker fills and never reach an AT ledger.
+// TIMEFRAME: 4h UTC bars only. Every sample is the close of the 4h bar that
+// closed k days before the decision bar (6 bars per UTC day), so a missing bar
+// is NO_SIGNAL and is never forward-filled.
+// EXECUTION: entries, flips and the time exit are evaluated at bar close and
+// filled at that close (process_orders_on_close); the hard stop is a resting
+// stop order active from the bar after entry, as in the comparison replay.
+// The daily samples below use close[6*k]; rows must be gap-free 4h bars.
+strategy("AT TREND-TSMOM-v1 mirror", overlay=true, process_orders_on_close=true, commission_type=strategy.commission.percent, commission_value=0.0, slippage=0)
+
+lookbackDays = input.int(60, "Lookback days L (SEAL_LOOKBACK_DAYS)", minval=20)
+hardStopFraction = input.float(0.10, "Hard stop fraction (SEAL_HARD_STOP_FRACTION)", step=0.01)
+timeExitDays = input.int(30, "Time exit days (TIME_EXIT_DAYS)", minval=1)
+sigmaStar = input.float(0.60, "Volatility target (SIGMA_STAR)", step=0.01)
+ewmaSpanDays = input.int(20, "EWMA span days (EWMA_SPAN_DAYS)", minval=1)
+annualisationDays = input.int(365, "Annualisation days (ANNUALISATION_DAYS)", minval=1)
+legCapUsdt = input.float(60.0, "Leg notional cap (LEG_NOTIONAL_CAP_USDT)")
+
+barsPerDay = 6  // UTC 4h bars per day
+
+float momentum = na
+if bar_index >= lookbackDays * barsPerDay
+    momentum := close / close[lookbackDays * barsPerDay] - 1.0
+
+// EWMA (span 20) of daily simple returns, zero-mean second moment, newest
+// first, annualised by sqrt(365) — realized_vol_annual in the AT strategy.
+float sigma = na
+if bar_index >= ewmaSpanDays * barsPerDay
+    float alpha = 2.0 / (ewmaSpanDays + 1.0)
+    float weight = 1.0
+    float totalWeight = 0.0
+    float secondMoment = 0.0
+    for k = 0 to ewmaSpanDays - 1
+        float newer = close[k * barsPerDay]
+        float older = close[(k + 1) * barsPerDay]
+        float daily = newer / older - 1.0
+        secondMoment += weight * daily * daily
+        totalWeight += weight
+        weight *= 1.0 - alpha
+    float variance = secondMoment / totalWeight
+    sigma := variance > 0 ? math.sqrt(variance) * math.sqrt(annualisationDays) : na
+
+float targetNotional = not na(sigma) and sigma > 0 ? math.min(legCapUsdt, legCapUsdt * sigmaStar / sigma) : na
+float quantity = not na(targetNotional) ? math.floor(targetNotional / close * 1e8) / 1e8 : na
+
+bool longNow = not na(momentum) and momentum > 0 and not na(sigma) and quantity > 0
+bool shortNow = not na(momentum) and momentum < 0 and not na(sigma) and quantity > 0
+
+var int dir = 0            // 0 flat, 1 long, -1 short
+var float stopPrice = na
+var int entryTime = na
+var int lastClosedBar = na
+
+// The hard stop filled intrabar: the strategy position is flat while our own
+// bookkeeping still holds a direction. Record the bar so it does not re-enter
+// on the same close (the replay has the same rule).
+if dir != 0 and strategy.position_size == 0
+    dir := 0
+    lastClosedBar := bar_index
+
+bool canEnter = dir == 0 and (na(lastClosedBar) or bar_index > lastClosedBar)
+bool timeUp = dir != 0 and not na(entryTime) and (time - entryTime) >= timeExitDays * 86400000
+bool flip = (dir == 1 and shortNow) or (dir == -1 and longNow)
+
+if dir != 0 and timeUp
+    strategy.close_all(comment="time_exit")
+    dir := 0
+    lastClosedBar := bar_index
+else if dir != 0 and flip
+    strategy.close_all(comment="signal_flip")
+    dir := 0
+    canEnter := true
+
+if dir == 0 and canEnter and longNow
+    strategy.entry("Long", strategy.long, qty=quantity)
+    dir := 1
+    stopPrice := close * (1.0 - hardStopFraction)
+    entryTime := time
+else if dir == 0 and canEnter and shortNow
+    strategy.entry("Short", strategy.short, qty=quantity)
+    dir := -1
+    stopPrice := close * (1.0 + hardStopFraction)
+    entryTime := time
+
+if dir == 1
+    strategy.exit("StopLong", from_entry="Long", stop=stopPrice)
+else if dir == -1
+    strategy.exit("StopShort", from_entry="Short", stop=stopPrice)
+
+plot(dir == 1 ? stopPrice : na, "Long stop", color=color.new(color.red, 0))
+plot(dir == -1 ? stopPrice : na, "Short stop", color=color.new(color.red, 0))
+plotshape(longNow and dir == 0, "Long signal", style=shape.triangleup, location=location.belowbar, color=color.new(color.green, 0))
+plotshape(shortNow and dir == 0, "Short signal", style=shape.triangledown, location=location.abovebar, color=color.new(color.red, 0))

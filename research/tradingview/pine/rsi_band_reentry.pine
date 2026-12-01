@@ -1,0 +1,113 @@
+//@version=6
+// AT-SOURCE: app/services/upbit_krw_strategy/signals.py (evaluate_pullback, r60, rsi14)
+// AT-SOURCE: app/services/upbit_krw_strategy/exits.py (evaluate_exit, hard_stop_price, triggers_reentry_ban, reentry_banned_until)
+// AT-SOURCE: app/services/upbit_krw_strategy/constants.py (upbit-krw-shadow-v1 constants)
+// AT-RULE: upbit-krw-shadow-v1 pullback family (hk 7255 RSI band re-entry idea)
+// AT-CONSTANTS: LOOKBACK_DAYS=60 RSI_PERIOD=14 PULLBACK_RSI_MAX=40 HARD_STOP_FRACTION=0.10 TIME_STOP_DECISION_SLOTS=30 REENTRY_BAN_DAYS=8 REENTRY_BAN_LOSS_FRACTION=0.045 LEG_NOTIONAL_CAP_KRW=480000 SIGMA_STAR=0.60 EWMA_SPAN_DAYS=20 ANNUALISATION_DAYS=365 MIN_ORDER_KRW=5000
+// FILLS: strategy.* orders below are TradingView backtester simulation only —
+// virtual fills. They are not broker fills and never reach an AT ledger.
+// TIMEFRAME: daily bars, one row per calendar day with no gap (the AT rule
+// needs C_0..C_60 and returns NO_SIGNAL on a missing close).
+// EXECUTION: the entry and the trend/time exits fill at the same bar close
+// (process_orders_on_close); the 10% hard stop is a resting stop order active
+// from the bar after entry, as in the comparison replay.
+// RSI: the loop reproduces AT rsi14 exactly — Wilder averages seeded at zero
+// over the last 61 closes — not ta.rsi (which seeds with a 14-bar mean).
+// NOT MIRRORED: the Upbit take-profit ladder (exits.py take_profit_ladder,
+// +2/+4/+6% in three rungs and its 12h renewal cycles) is an execution rung
+// layer, not part of the band re-entry signal; this mirror holds a single
+// position and leaves the remainder to the stop, trend exit and time stop.
+strategy("AT RSI band re-entry mirror", overlay=true, process_orders_on_close=true, commission_type=strategy.commission.percent, commission_value=0.0, slippage=0)
+
+lookbackDays = input.int(60, "Lookback days (LOOKBACK_DAYS)", minval=2)
+rsiPeriod = input.int(14, "RSI period (RSI_PERIOD)", minval=2)
+pullbackRsiMax = input.float(40.0, "Pullback RSI band max (PULLBACK_RSI_MAX)")
+hardStopFraction = input.float(0.10, "Hard stop fraction (HARD_STOP_FRACTION)", step=0.01)
+timeStopSlots = input.int(30, "Time stop decision slots (TIME_STOP_DECISION_SLOTS)", minval=1)
+reentryBanDays = input.int(8, "Re-entry ban days (REENTRY_BAN_DAYS)", minval=1)
+reentryBanLoss = input.float(0.045, "Re-entry ban loss fraction (REENTRY_BAN_LOSS_FRACTION)", step=0.005)
+legCapKrw = input.float(480000.0, "Leg notional cap KRW (LEG_NOTIONAL_CAP_KRW)")
+sigmaStar = input.float(0.60, "Volatility target (SIGMA_STAR)", step=0.01)
+ewmaSpanDays = input.int(20, "EWMA span days (EWMA_SPAN_DAYS)", minval=1)
+minOrderKrw = input.float(5000.0, "Minimum order KRW (MIN_ORDER_KRW)")
+
+float r60 = bar_index >= lookbackDays ? close / close[lookbackDays] - 1.0 : na
+
+// AT rsi14: averages start at 0 on the first close of the window and then
+// follow avg = (1 - a) * avg + a * x with a = 1 / RSI_PERIOD.
+rsiBand() =>
+    float alpha = 1.0 / rsiPeriod
+    float keep = 1.0 - alpha
+    float avgGain = 0.0
+    float avgLoss = 0.0
+    for j = lookbackDays to 1
+        float delta = close[j - 1] - close[j]
+        avgGain := keep * avgGain + alpha * (delta > 0 ? delta : 0.0)
+        avgLoss := keep * avgLoss + alpha * (delta < 0 ? -delta : 0.0)
+    avgLoss > 0 ? 100.0 - 100.0 / (1.0 + avgGain / avgLoss) : na
+
+float rsi = bar_index >= lookbackDays ? rsiBand() : na
+
+// EWMA (span 20) of daily simple returns, annualised by sqrt(365).
+float sigma = na
+if bar_index >= ewmaSpanDays
+    float alpha = 2.0 / (ewmaSpanDays + 1.0)
+    float weight = 1.0
+    float totalWeight = 0.0
+    float secondMoment = 0.0
+    for k = 0 to ewmaSpanDays - 1
+        float daily = close[k] / close[k + 1] - 1.0
+        secondMoment += weight * daily * daily
+        totalWeight += weight
+        weight *= 1.0 - alpha
+    float variance = secondMoment / totalWeight
+    sigma := variance > 0 ? math.sqrt(variance) * math.sqrt(365.0) : na
+
+float targetNotional = not na(sigma) and sigma > 0 ? math.min(legCapKrw, legCapKrw * sigmaStar / sigma) : na
+float quantity = not na(targetNotional) ? math.floor(targetNotional / close * 1e8) / 1e8 : na
+bool sizeOk = not na(quantity) and quantity > 0 and quantity * close >= minOrderKrw
+
+var int dir = 0
+var float stopPrice = na
+var int entryBar = na
+var int banUntilBar = na
+
+// A closed trade updates the re-entry ban: a hard stop or any exit at
+// -4.5% or worse bans the next REENTRY_BAN_DAYS bars.
+if strategy.closedtrades != strategy.closedtrades[1]
+    int lastTrade = strategy.closedtrades - 1
+    float entryPx = strategy.closedtrades.entry_price(lastTrade)
+    float exitPx = strategy.closedtrades.exit_price(lastTrade)
+    if entryPx > 0 and exitPx / entryPx - 1.0 <= -reentryBanLoss
+        banUntilBar := bar_index + reentryBanDays
+
+// A resting stop filled intrabar: the strategy is flat while our bookkeeping
+// still holds a direction.
+if dir != 0 and strategy.position_size == 0
+    dir := 0
+
+bool canEnter = dir == 0 and (na(banUntilBar) or bar_index > banUntilBar) and sizeOk
+bool entrySignal = canEnter and not na(r60) and r60 > 0 and not na(rsi) and rsi <= pullbackRsiMax and close > close[1]
+
+if dir == 1
+    bool trendExit = not na(r60) and r60 <= 0
+    bool timeExit = not na(entryBar) and bar_index - entryBar >= timeStopSlots
+    if trendExit
+        strategy.close("Long", comment="trend_exit")
+        dir := 0
+    else if timeExit
+        strategy.close("Long", comment="time_stop")
+        dir := 0
+
+if dir == 0 and entrySignal
+    strategy.entry("Long", strategy.long, qty=quantity)
+    dir := 1
+    stopPrice := close * (1.0 - hardStopFraction)
+    entryBar := bar_index
+
+if dir == 1
+    strategy.exit("Stop", from_entry="Long", stop=stopPrice)
+
+plot(dir == 1 ? stopPrice : na, "Hard stop", color=color.new(color.red, 0))
+plot(not na(r60) and r60 > 0 ? close : na, "R60 positive", color=color.new(color.teal, 90))
+plotshape(entrySignal, "RSI band re-entry", style=shape.triangleup, location=location.belowbar, color=color.new(color.green, 0))
