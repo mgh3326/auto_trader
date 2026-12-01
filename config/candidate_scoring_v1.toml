@@ -1,9 +1,13 @@
-version = "v4"
+version = "v5"
 
 # Observed applicable factors / (applicable factors + pending news).
+# Provisional factors do not count here: they add rank weight but cannot gate
+# a board while their source is being validated (hk 7858).
 minimum_rank_readiness = "0.5"
 # Older holdings snapshots hold the reduce and cash-raising boards unranked.
 holdings_stale_after_days = 7
+# A provisional factor carries this fraction of its declared weight.
+provisional_weight = "0.5"
 
 # Entry boards (buy, Binance futures_short) require these factors.
 [required_buy_factors]
@@ -42,6 +46,21 @@ consensus_revision = ["1", 1, -1]
 disclosure_direction = ["1", 1, -1]
 news_direction = ["1", 1, -1]
 earnings_distance = ["1", 1, -1]
+
+# hk 7856: data that was verification-only now feeds the buy and sell
+# judgment. Declared weight "1" is halved to 0.5 by provisional_weight until
+# hk 7858 validates the factor over 20 stored sessions; the run records each
+# factor's validation state and the first stored session of its source.
+#
+# rsi_5m: latest closed 5-minute RSI(14) of the same KST session day, KR only.
+# Elevated short-term RSI reads as extended, the same sense as daily rsi.
+rsi_5m = { weight = "1", buy = -1, sell = 1, validation_state = "provisional" }
+# sector_strength: the symbol's industry strength from the hk 7325 view.
+sector_strength = { weight = "1", buy = 1, sell = -1, validation_state = "provisional" }
+# Declared slots: no reader until their tables land (hk 7857, hk 7826/7827).
+# They report source_state "not_collected", never a zero value.
+toss_ai_direction = { weight = "1", buy = 1, sell = -1, validation_state = "provisional" }
+intraday_investor_flow = { weight = "1", buy = 1, sell = -1, validation_state = "provisional" }
 
 # Optional intraday factors for a separately versioned research policy.
 # common_preferred_comovement = ["1", 1, 1]

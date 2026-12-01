@@ -74,6 +74,8 @@ class Factor(Projection):
     reason: str | None
     usage: Literal["used", "present_but_stale", "missing"] | None = None
     usage_reason: Literal["not_recorded"] | None = None
+    # hk 7856. Null for a run stored before the field existed.
+    validation_state: Literal["provisional", "validated"] | None = None
 
 
 class BoardRow(NameFields):
