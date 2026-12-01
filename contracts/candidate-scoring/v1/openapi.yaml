@@ -1045,12 +1045,113 @@ components:
           - type: integer
           - type: 'null'
           title: Next Offset
+        scoring_status:
+          anyOf:
+          - $ref: '#/components/schemas/ScoringStatus'
+          - type: 'null'
+          description: >-
+            hk 8012. The market's latest stored run and latest build attempt,
+            including a failed attempt newer than that run. Additive; omitted
+            by servers that predate it.
       additionalProperties: false
       type: object
       required:
       - runs
       - next_offset
       title: RunPage
+    ScoringStatus:
+      properties:
+        market:
+          enum: [kr, us, upbit, binance]
+        latest_run:
+          anyOf:
+          - $ref: '#/components/schemas/ScoringRun'
+          - type: 'null'
+        latest_attempt:
+          anyOf:
+          - $ref: '#/components/schemas/ScoringAttempt'
+          - type: 'null'
+        latest_failed_attempt:
+          anyOf:
+          - $ref: '#/components/schemas/ScoringAttempt'
+          - type: 'null'
+          description: >-
+            Set only while a failure is unresolved: the latest failed attempt
+            finished after the latest run was stored, or no run exists.
+        attempts_reason:
+          enum: [source_unavailable, none_recorded, null]
+          description: Why latest_attempt is null.
+      additionalProperties: false
+      type: object
+      required: [market, latest_run, latest_attempt, latest_failed_attempt, attempts_reason]
+      title: ScoringStatus
+    ScoringRun:
+      properties:
+        run_id: {type: string, format: uuid}
+        session: {type: string}
+        cutoff_at: {type: string, format: date-time}
+        stored_at: {type: string, format: date-time}
+        price_basis_at:
+          type: [string, 'null']
+          format: date-time
+        price_basis_reason:
+          enum: [not_recorded, no_used_price_factors, null]
+        last_input_received_at:
+          type: [string, 'null']
+          format: date-time
+          description: >-
+            Newest input receipt in the 30-minute window before the run's
+            cutoff, across every receipt source and tracked symbol.
+        last_input_received_reason:
+          enum: [no_receipt_in_window, not_recorded, null]
+          description: >-
+            no_receipt_in_window: recorded, nothing arrived in the window.
+            not_recorded: the run predates the field.
+      additionalProperties: false
+      type: object
+      required:
+      - run_id
+      - session
+      - cutoff_at
+      - stored_at
+      - price_basis_at
+      - price_basis_reason
+      - last_input_received_at
+      - last_input_received_reason
+      title: ScoringRun
+    ScoringAttempt:
+      properties:
+        attempt_id: {type: string, format: uuid}
+        market:
+          enum: [kr, us, upbit, binance]
+        trigger_kind:
+          enum: [schedule, change]
+        cutoff_at: {type: string, format: date-time}
+        started_at: {type: string, format: date-time}
+        finished_at: {type: string, format: date-time}
+        outcome:
+          enum: [stored, failed]
+        failure_reason:
+          enum: [database_error, timeout, build_error, null]
+        exception_class:
+          type: [string, 'null']
+        run_id:
+          type: [string, 'null']
+          format: uuid
+      additionalProperties: false
+      type: object
+      required:
+      - attempt_id
+      - market
+      - trigger_kind
+      - cutoff_at
+      - started_at
+      - finished_at
+      - outcome
+      - failure_reason
+      - exception_class
+      - run_id
+      title: ScoringAttempt
     RunSummary:
       properties:
         price_basis_at:

@@ -2809,6 +2809,42 @@ JSON 보고서를 표준 출력에만 쓰고, `--out` 은 새 파일 하나만 �
   (문서화된 테이프 형식으로 만든 합성 줄: 체결 가능·가격 부족·잔량 부족·행 없음·재연결 공백·결정 뒤 수신 행). 실데이터 값은
   운영 리더로 CLI 를 돌려 확인한다.
 
+### 후보 점수 빌드 시도 기록과 신선도 블록 (hk 8012)
+
+2026-12-02 07:52 KST KR 점수 빌드가 실패했지만(hk 8010) 보드는 12-01 회차를 그대로 보였다. 실패한 빌드는
+롤백되어 아무 흔적도 남기지 않았기 때문이다. 이제 모든 빌드 시도가 추가 전용 행을 남기고, 읽기가 그것을
+회차 옆에 보여 준다. 🔴 기록은 증거이지 권한이 아니다: 기록 쓰기가 실패하거나 표가 없어도 빌드·커밋은 막히지 않고
+막히면 안 된다(경고 로그만).
+
+- **표** `review.candidate_scoring_attempts`(마이그레이션 `20261202_hk8012_attempts`, 추가형): `id`, `market`,
+  `trigger_kind`(`schedule`|`change`), `cutoff_at`, `started_at`, `finished_at`, `outcome`(`stored`|`failed`),
+  `failure_reason`(닫힌 `database_error`|`timeout`|`build_error`), `exception_class`(예외 클래스 이름만, 메시지 없음, 100자 이하),
+  `run_id`(저장된 회차 FK). CHECK 가 `stored` ⇒ `run_id` 있음·실패 열 없음, `failed` ⇒ `run_id` 없음·사유와 클래스 있음을 강제한다.
+  UPDATE·DELETE·TRUNCATE 는 모든 역할에 거부, `at_app` 은 조건부 SELECT·INSERT 만(하드룰 18), downgrade 는 행이 있으면 거부한다.
+  어휘의 두 사본(코드 `attempts.py` 와 마이그레이션)은 테스트가 같은 값임을 고정한다.
+- **쓰기** `app/services/candidate_scoring/attempts.py::build_and_commit`: `scripts.candidate_scoring build`(`schedule`)와
+  팔로워(`change`)가 `build_run`+`commit` 대신 이것을 부른다. `stored` 행은 회차와 같은 트랜잭션(savepoint)에서 커밋되고,
+  실패하면 롤백 뒤 새 트랜잭션에서 `failed` 행을 쓰고 원래 예외를 그대로 다시 올린다(팔로워 종료 동작 불변).
+  🔴 한계: SIGKILL·OOM·프로세스 시간 초과로 죽은 빌드는 아무것도 남기지 않는다(시작 행을 먼저 쓰면 UPDATE 가 필요한데
+  추가 전용이다). 스냅샷 고정·`detect_changes` 의 실패는 빌드 시도가 아니라서 기록하지 않는다.
+- **입력 수신 시각** 회차 payload 의 `_receipt_digests.last_received_at`(`receipt_digests` 가 쓴다): 기존 30분 수신 창
+  (`RECEIPT_OVERLAP`) 안에서 추적 종목 전체·모든 수신 소스의 가장 늦은 수신 시각이다. 창 안에 수신이 없으면 null 이고
+  이 필드가 없던 시절 회차는 키 자체가 없다. 읽을 때 사유는 `no_receipt_in_window`(기록됨, 창 안에 없음) /
+  `not_recorded`(옛 회차)다. 변경 감지 로직은 이 값을 읽지 않는다.
+- **읽기 블록** `scoring_status`(`read_scoring_status(db, market)` 하나): `latest_run`(`run_id`·`session`·`cutoff_at`·`stored_at`·
+  `price_basis_at`·`price_basis_reason`·`last_input_received_at`·`last_input_received_reason`), `latest_attempt`(결과 불문 최신),
+  `latest_failed_attempt`, `attempts_reason`. 🔴 `latest_failed_attempt` 는 **미해소 실패**일 때만 값이다: 최신 실패 시도가
+  최신 회차의 `stored_at` 뒤에 끝났거나 회차가 없을 때. 실패 뒤 회차가 저장됐으면 이력일 뿐이라 null 이다.
+  `attempts_reason` 은 `latest_attempt` 가 null 인 이유(`source_unavailable`: 표 없음, `none_recorded`: 기록 없음).
+  같은 블록이 `GET /trading/api/candidate-scoring`(`scoring_status` 키), MCP `get_candidate_scoring`(같은 키),
+  v1 `GET .../runs`(`RunPage.scoring_status`, 선택 필드)에 실린다. 요청한 `run_id` 가 옛 회차여도 블록은 시장의 최신 상태다.
+  기존 v1 필드·의미는 그대로다(추가만). 회차가 하나도 없으면 기존대로 404 / `candidate_scoring_run_not_found` 이며
+  그 경우 실패 시도는 보이지 않는다(첫 회차 이전의 한계).
+- **후속(이 PR 밖)** Factortrail 보드 머리말은 이 블록을 읽어 "마지막 성공 회차 시각 + 그 뒤 실패" 를 보여야 한다.
+  보드가 PostgreSQL 을 직접 읽는 경로를 쓰려면 위 hk 7788 의 명시 표 목록에 이 표를 넣는 별도 추가형 마이그레이션이 필요하다.
+- **테스트** `tests/services/candidate_scoring/test_attempts.py`(실패 행·사유·회차 없음, HTTP 와 MCP 동일 블록, 수신 시각),
+  `test_attempts_db.py`(CI), `tests/test_hk8012_scoring_attempts_migration.py`, v1 계약 `test_candidate_scoring_v1_contract.py`.
+
 ### Factortrail live board PostgreSQL reader (hk 7788)
 
 Factortrail's live board may read AT PostgreSQL through the dedicated

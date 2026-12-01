@@ -12,7 +12,7 @@ from app.core.config import settings
 from app.core.db import get_db
 from app.middleware.auth import AuthMiddleware
 from app.routers import candidate_scoring
-from app.services.candidate_scoring import forward, inputs
+from app.services.candidate_scoring import attempts, forward, inputs
 from app.services.candidate_scoring.policy import load_policy
 from app.services.candidate_scoring.price_factors import Bar, price_factors
 from app.services.candidate_scoring.ranking import Candidate, Observation
@@ -115,6 +115,11 @@ async def test_read_api_token_gates_before_session(
     monkeypatch.setattr(settings, "candidate_scoring_read_token", configured)
     read = AsyncMock(return_value={"buy": [{"symbol": "A", "rank": 1}], "sell": []})
     monkeypatch.setattr(candidate_scoring, "read_run", read)
+    # The freshness block has its own tests; here only the gates are under test.
+    scoring = {"market": "kr", "latest_run": None, "latest_attempt": None}
+    monkeypatch.setattr(
+        attempts, "read_scoring_status", AsyncMock(return_value=scoring)
+    )
     app = FastAPI()
     from contextlib import nullcontext
 
@@ -139,7 +144,11 @@ async def test_read_api_token_gates_before_session(
         )
     assert response.status_code == status
     if status == 200:
-        assert response.json() == {"buy": [{"symbol": "A", "rank": 1}], "sell": []}
+        assert response.json() == {
+            "buy": [{"symbol": "A", "rank": 1}],
+            "sell": [],
+            "scoring_status": scoring,
+        }
         assert calls == ["entered"]
     else:
         assert not calls
