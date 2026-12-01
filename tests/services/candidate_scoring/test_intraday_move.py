@@ -121,11 +121,21 @@ class _Nested:
 class FakeDb:
     """Answers the intraday rows by statement shape."""
 
-    def __init__(self, *, first=None, minutes=(), official=(), trade=(), error=None):
+    def __init__(
+        self,
+        *,
+        first=None,
+        minutes=(),
+        official=(),
+        trade=(),
+        listing=(),
+        error=None,
+    ):
         self.first = first
         self.minutes = list(minutes)
         self.official = list(official)
         self.trade = list(trade)
+        self.listing = list(listing)
         self.error = error
         self.calls: list[tuple[str, dict | None]] = []
 
@@ -139,6 +149,8 @@ class FakeDb:
         sql = str(statement)
         if "krx_official_daily" in sql:
             return _Rows(self.official)
+        if "us_symbol_universe" in sql:
+            return _Rows(self.listing)
         if "DISTINCT" in sql:
             return _Rows(self.trade)
         if "min(" in sql:
@@ -152,6 +164,15 @@ class _AbsentTable(Exception):
 
 def sql_for(db: FakeDb, needle: str) -> list[dict | None]:
     return [params for sql, params in db.calls if needle in sql]
+
+
+def minute_params(db: FakeDb, needle: str = "candles_1m AS b") -> list[dict]:
+    """Params of the recent-window minute reads (they carry the ``lo`` bound)."""
+    return [
+        params
+        for sql, params in db.calls
+        if needle in sql and params is not None and "lo" in params
+    ]
 
 
 # --- policy ---------------------------------------------------------------
@@ -233,23 +254,15 @@ async def test_kr_nxt_pre_reads_the_ntx_venue():
     observation = values["000660"]["intraday_move"]
     assert observation.source == "intraday_move:NTX"
     assert observation.value == (Decimal("121000") / Decimal("120000")) - 1
-    assert sql_for(db, "AS start")[0]["venue"] == "NTX"
+    assert minute_params(db, "kr_candles_1m")[0]["venue"] == "NTX"
 
 
 @pytest.mark.asyncio
-async def test_us_regular_reads_only_the_listing_exchange(monkeypatch):
-    from app.services import us_symbol_universe_service
-
-    async def exchanges(symbols, db=None):
-        return {"AAPL": "NASD"}
-
-    monkeypatch.setattr(
-        us_symbol_universe_service, "get_us_exchanges_by_symbols", exchanges
-    )
+async def test_us_regular_prefers_the_listing_exchange():
     rows = [
         minute("AAPL", datetime(2026, 11, 30, 15, 57, tzinfo=UTC), "190", venue="NASD"),
         minute("AAPL", datetime(2026, 11, 30, 15, 58, tzinfo=UTC), "191", venue="NASD"),
-        # A day-market venue labelled US_REGULAR cannot answer for the listing.
+        # The day-market family is eligible but ranks after the listing.
         minute(
             "AAPL",
             datetime(2026, 11, 30, 15, 58, tzinfo=UTC),
@@ -257,7 +270,7 @@ async def test_us_regular_reads_only_the_listing_exchange(monkeypatch):
             venue=provisional.TOSS_US_VENUE,
         ),
     ]
-    db = FakeDb(minutes=rows)
+    db = FakeDb(minutes=rows, listing=[{"symbol": "AAPL", "exchange": "NASD"}])
     values = {"AAPL": {}}
 
     await provisional._add_intraday_move(
@@ -267,7 +280,92 @@ async def test_us_regular_reads_only_the_listing_exchange(monkeypatch):
     observation = values["AAPL"]["intraday_move"]
     assert observation.source == "intraday_move:NASD"
     assert observation.value == (Decimal("191") / Decimal("180")) - 1
-    assert sql_for(db, "us_candles_1m AS b")[0]["segments"] == ["US_REGULAR"]
+    assert minute_params(db, "us_candles_1m")[0]["segments"] == [
+        "US_DAY",
+        "US_REGULAR",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_us_unproven_listing_never_falls_back_to_any_exchange():
+    # The universe row was last written after the cutoff, so the exchange at
+    # the cutoff is unproven; listing-exchange bars must not answer.
+    rows = [
+        minute("AAPL", datetime(2026, 11, 30, 15, 58, tzinfo=UTC), "191", venue="NASD")
+    ]
+    db = FakeDb(minutes=rows, listing=[])
+    values = {"AAPL": {}}
+
+    evidence = await provisional._add_intraday_move(
+        db, "us", US_CUTOFF, values, {"AAPL": [us_daily("180")]}
+    )
+
+    assert values["AAPL"] == {}
+    assert evidence["symbols"]["AAPL"]["reason"] == "not_collected"
+    assert minute_params(db, "us_candles_1m")[0]["segments"] == [
+        "US_DAY",
+        "US_REGULAR",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_us_unproven_listing_still_accepts_a_day_market_row():
+    rows = [
+        minute(
+            "AAPL",
+            datetime(2026, 11, 30, 15, 58, tzinfo=UTC),
+            "192",
+            venue=provisional.TOSS_US_VENUE,
+        )
+    ]
+    db = FakeDb(minutes=rows, listing=[])
+    values = {"AAPL": {}}
+
+    await provisional._add_intraday_move(
+        db, "us", US_CUTOFF, values, {"AAPL": [us_daily("180")]}
+    )
+
+    observation = values["AAPL"]["intraday_move"]
+    assert observation.source == "intraday_move:TOSS_INTEGRATED"
+    assert observation.value == (Decimal("192") / Decimal("180")) - 1
+
+
+@pytest.mark.asyncio
+async def test_us_day_market_answers_inside_the_premarket_overlap():
+    # 04:10 ET is inside the KIS pre-market window while the Toss day market can
+    # still be trading (its documented span ends at 04:50 ET).
+    cutoff = datetime(2026, 11, 30, 9, 10, tzinfo=UTC)
+    rows = [
+        minute(
+            "AAPL",
+            datetime(2026, 11, 30, 9, 8, tzinfo=UTC),
+            "205",
+            venue=provisional.TOSS_US_VENUE,
+        )
+    ]
+    db = FakeDb(minutes=rows, listing=[{"symbol": "AAPL", "exchange": "NASD"}])
+    values = {"AAPL": {}}
+
+    await provisional._add_intraday_move(
+        db, "us", cutoff, values, {"AAPL": [us_daily("200")]}
+    )
+
+    observation = values["AAPL"]["intraday_move"]
+    assert observation.source == "intraday_move:TOSS_INTEGRATED"
+    assert minute_params(db, "us_candles_1m")[0]["segments"] == ["US_DAY", "US_PRE"]
+    assert provisional.minute_window("us", cutoff).day == date(2026, 11, 30)
+
+
+def test_a_sunday_evening_cutoff_belongs_to_the_monday_day_market():
+    # 21:00 ET Sunday is 06:00 ET Monday by the 20:00 ET rollover; the XNYS
+    # check must use that rolled trading day, not the Sunday civil date.
+    sunday = datetime(2026, 11, 29, 21, 0, tzinfo=provisional.ET)
+
+    window = provisional.minute_window("us", sunday)
+
+    assert window is not None
+    assert window.day == date(2026, 11, 30)
+    assert window.segments == frozenset({provisional.US_DAY})
 
 
 @pytest.mark.asyncio
@@ -298,8 +396,38 @@ async def test_upbit_reads_the_24_hour_market():
     )
 
     observation = values["KRW-BTC"]["intraday_move"]
+    observation = values["KRW-BTC"]["intraday_move"]
     assert observation.source == "intraday_move:upbit"
     assert observation.value == Decimal("0.02")
+
+
+@pytest.mark.asyncio
+async def test_upbit_late_write_is_time_unproven_not_stale():
+    # The candle exists and is fresh, but its first receipt (the later of page
+    # receipt and write) is after the cutoff: that is an unproven time, and the
+    # stale probe must not count a row that was not available before the cutoff.
+    rows = [
+        minute(
+            "KRW-BTC",
+            datetime(2026, 11, 30, 17, 58, tzinfo=UTC),
+            "102",
+            venue="upbit",
+            received=CRYPTO_CUTOFF + timedelta(seconds=1),
+        )
+    ]
+    db = FakeDb(minutes=rows, trade=[])
+    values = {"KRW-BTC": {}}
+
+    evidence = await provisional._add_intraday_move(
+        db,
+        "upbit",
+        CRYPTO_CUTOFF,
+        values,
+        {"KRW-BTC": [crypto_daily("100", date(2026, 11, 29))]},
+    )
+
+    assert values["KRW-BTC"] == {}
+    assert evidence["symbols"]["KRW-BTC"]["reason"] == "time_unproven"
 
 
 @pytest.mark.asyncio
@@ -489,18 +617,20 @@ async def test_the_reference_never_uses_the_cutoff_session():
     )
 
 
-def test_prior_settled_close_skips_the_cutoff_session_bar():
+def test_the_reference_session_ignores_the_cutoff_sessions_bar():
     cutoff = kst(16, 30)
     today_bar = Bar(
         Decimal("130000"), Decimal("130000"), None, kst(15, 30), kst(15, 32), "official"
     )
 
-    settled = provisional.prior_settled_close(
-        [kr_daily("120000"), today_bar], cutoff, "kr"
+    settled = provisional.settled_close_on(
+        [kr_daily("120000"), today_bar], PREVIOUS, cutoff
     )
 
     assert settled is not None
     assert settled.close == Decimal("120000")
+    # A bar of the cutoff's own session is never the previous session's close.
+    assert provisional.settled_close_on([today_bar], PREVIOUS, cutoff) is None
 
 
 @pytest.mark.asyncio
@@ -527,6 +657,45 @@ async def test_the_krx_official_close_wins_when_received_before_the_cutoff():
         values["000660"]["intraday_move"].value
         == (Decimal("123500") / Decimal("121000")) - 1
     )
+
+
+@pytest.mark.asyncio
+async def test_the_official_close_answers_without_a_synced_bar():
+    # Friday's synced KRX bar is missing or late; the official close received
+    # before the cutoff still gives the previous session's reference, instead
+    # of a Thursday bar (a multi-session "intraday" move).
+    rows = [minute("000660", kst(13, 58), "123500")]
+    db = FakeDb(
+        first=PREVIOUS,
+        minutes=rows,
+        official=[{"symbol": "000660", "close_price": Decimal("121000")}],
+    )
+    values = {"000660": {}}
+
+    await provisional._add_intraday_move(db, "kr", KR_CUTOFF, values, {})
+
+    assert (
+        values["000660"]["intraday_move"].value
+        == (Decimal("123500") / Decimal("121000")) - 1
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_krx_reference_session_comes_from_the_calendar():
+    # The reference session is Friday; only Thursday's synced bar exists, so the
+    # factor is unused rather than measuring a multi-session return.
+    thursday = date(2026, 11, 26)
+    rows = [minute("000660", kst(13, 58), "123500")]
+    db = FakeDb(first=PREVIOUS, minutes=rows, official=[])
+    values = {"000660": {}}
+
+    evidence = await provisional._add_intraday_move(
+        db, "kr", KR_CUTOFF, values, {"000660": [kr_daily("120000", thursday)]}
+    )
+
+    assert values["000660"] == {}
+    assert evidence["symbols"]["000660"]["reason"] == "not_collected"
+    assert sql_for(db, "krx_official_daily")[0]["day"] == PREVIOUS
 
 
 @pytest.mark.asyncio

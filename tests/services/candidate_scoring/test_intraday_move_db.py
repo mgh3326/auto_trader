@@ -130,6 +130,42 @@ async def test_kr_move_reads_the_minute_rows_and_the_official_close(db):
                 "batch": batch,
             },
         )
+    # The validation baseline is market-wide and ignores non-first receipts: a
+    # promoted row from an older session and an eligible row of a symbol that is
+    # not on this board both exist, and only the eligible one counts.
+    for moment, day, symbol, batch in (
+        (
+            datetime(2026, 11, 20, 4, 57, tzinfo=UTC),
+            date(2026, 11, 20),
+            "000660",
+            "promote-x",
+        ),
+        (
+            datetime(2026, 11, 25, 4, 57, tzinfo=UTC),
+            date(2026, 11, 25),
+            "000270",
+            "session-x",
+        ),
+    ):
+        await db.execute(
+            text(
+                """
+                INSERT INTO research.kr_candles_1m
+                    (time_utc, session_date_kst, symbol, venue, session_segment,
+                     source, open, high, low, close, volume, value, retrieved_at,
+                     batch_id)
+                VALUES (:time, :day, :symbol, 'KRX', 'KRX_REGULAR', 'KIS',
+                        1, 1, 1, 1, 100, NULL, :received, :batch)
+                """
+            ),
+            {
+                "time": moment,
+                "day": day,
+                "symbol": symbol,
+                "received": moment + timedelta(seconds=80),
+                "batch": batch,
+            },
+        )
     values = {"000660": {}}
 
     evidence = await provisional._add_intraday_move(
@@ -142,16 +178,18 @@ async def test_kr_move_reads_the_minute_rows_and_the_official_close(db):
     assert observation.value == (Decimal("123500") / Decimal("121000")) - 1
     assert observation.source == "intraday_move:KRX"
     assert evidence["symbols"]["000660"]["reason"] is None
-    assert evidence["first_stored_session"] == DAY
+    assert evidence["first_stored_session"] == date(2026, 11, 25)
 
 
 async def test_us_move_reads_the_listing_exchange_rows(db):
     await db.execute(
         text("""
             INSERT INTO public.us_symbol_universe
-                (symbol, exchange, name_kr, name_en, is_active)
-            VALUES ('HK7912', 'NASD', '테스트', 'Fixture', true)
-        """)
+                (symbol, exchange, name_kr, name_en, is_active,
+                 created_at, updated_at)
+            VALUES ('HK7912', 'NASD', '테스트', 'Fixture', true, :seen, :seen)
+        """),
+        {"seen": datetime(2026, 11, 28, tzinfo=UTC)},
     )
     for offset, close in ((1, Decimal("190")), (2, Decimal("191"))):
         moment = US_CUTOFF - timedelta(minutes=offset)

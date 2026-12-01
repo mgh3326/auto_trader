@@ -109,6 +109,39 @@ half = { weight = "1", buy = 1, sell = 1, validation_state = "provisional" }
     assert str(score["B"]) == "1/3"
 
 
+def test_intraday_move_flips_the_rank_at_half_weight():
+    # Two symbols identical on every validated price factor: the only difference
+    # is the intraday move, so the provisional factor decides the rank.
+    policy = load_policy()
+    known = CUTOFF - timedelta(hours=1)
+
+    def candidate(symbol: str, move: str) -> Candidate:
+        return Candidate(
+            symbol,
+            {
+                **priced(1),
+                "intraday_move": Observation(
+                    Decimal(move), known, known, "intraday_move:KRX"
+                ),
+            },
+        )
+
+    payload = build_payload(
+        {"buy": [candidate("000660", "0.02"), candidate("000270", "-0.02")]},
+        CUTOFF,
+        "kr",
+        policy,
+    )
+
+    rows = {row["symbol"]: row for row in payload["buy"]}
+    up, down = rows["000660"], rows["000270"]
+    assert (up["rank"], down["rank"]) == (1, 2)
+    assert up["provisional_factors"]["intraday_move"]["state"] == "used"
+    assert up["provisional_factors"]["intraday_move"]["weight"] == "0.5"
+    assert down["provisional_factors"]["intraday_move"]["state"] == "used"
+    assert up["buy_strength"] > down["buy_strength"]
+
+
 def test_policy_rejects_unknown_validation_state(tmp_path):
     broken = tmp_path / "policy.toml"
     broken.write_text(

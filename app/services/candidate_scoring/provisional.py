@@ -17,8 +17,9 @@ half weight until hk 7858 validates them over 20 stored sessions:
 - ``intraday_move`` (hk 7912): the move of the last closed 1-minute trade price
   against the previous settled daily close, so a build that rebuilds on new
   minute bars actually moves the score. KR uses the venue of the session the
-  cutoff is in, US the listing exchange, Upbit the 24-hour market. The USD-M
-  futures market has no minute table here, so it stays ``not_applicable``.
+  cutoff is in, US the listing exchange proven at the cutoff (else only the
+  day-market venues answer), Upbit the 24-hour market. The USD-M futures market
+  has no minute table here, so it stays ``not_applicable``.
 
 ``intraday_investor_flow`` (hk 7826/7827) is a declared slot with no reader
 yet: it always reports ``not_collected`` and never a zero.
@@ -49,7 +50,10 @@ from app.services.candidate_scoring.event_direction import (
 )
 from app.services.candidate_scoring.price_factors import Bar
 from app.services.candidate_scoring.ranking import Observation
-from app.services.market_events.session_calendar import regular_session_bounds
+from app.services.market_events.session_calendar import (
+    previous_trading_session,
+    regular_session_bounds,
+)
 from app.services.research_candles.session_segment import (
     KIS_DAY_VENUE,
     TOSS_US_VENUE,
@@ -182,14 +186,18 @@ _US_MINUTES = text(
 _UPBIT_MINUTES = text("""
     SELECT i.venue_symbol AS symbol, c.time AS start, i.venue, c.close,
            c.base_volume AS volume,
-           coalesce(c.source_event_at, c.ingested_at) AS retrieved_at,
+           -- The later of the page receipt and the write is the first moment
+           -- the value existed for us; a row written after the cutoff stays
+           -- visible so it reads as time_unproven, not as an absent bar.
+           greatest(c.ingested_at, coalesce(c.source_event_at, c.ingested_at))
+               AS retrieved_at,
            NULL::numeric AS revised_close, NULL::numeric AS revised_volume,
            NULL::timestamptz AS revised_at
       FROM public.crypto_candles_1m AS c
       JOIN public.crypto_instruments AS i ON i.id = c.instrument_id
      WHERE i.venue = 'upbit' AND i.product = 'spot' AND i.quote_asset = 'KRW'
        AND i.venue_symbol IN :symbols AND c.is_closed
-       AND c.time >= :lo AND c.time < :hi AND c.ingested_at < :cutoff
+       AND c.time >= :lo AND c.time < :hi
 """).bindparams(bindparam("symbols", expanding=True))
 
 # A trade bar (volume > 0) stored for the cutoff's own session proves the
@@ -213,35 +221,48 @@ _TRADE_BARS_US = text(
     """
 ).bindparams(bindparam("symbols", expanding=True))
 _TRADE_BARS_UPBIT = text("""
+    -- Stale coverage must itself be proven available before the cutoff: a row
+    -- first written after it cannot establish that a trade was already known.
     SELECT DISTINCT i.venue_symbol AS symbol, i.venue
       FROM public.crypto_candles_1m AS c
       JOIN public.crypto_instruments AS i ON i.id = c.instrument_id
      WHERE i.venue = 'upbit' AND i.product = 'spot' AND i.quote_asset = 'KRW'
        AND i.venue_symbol IN :symbols AND c.is_closed AND c.base_volume > 0
-       AND c.time >= :lo AND c.time < :cutoff
+       AND c.time >= :lo AND c.time < :cutoff AND c.ingested_at < :cutoff
+       AND coalesce(c.source_event_at, c.ingested_at) < :cutoff
 """).bindparams(bindparam("symbols", expanding=True))
 
 # The source's first stored session, the baseline hk 7858 validates against.
-_FIRST_KR_MINUTE = text("""
-    SELECT min(time_utc) FROM research.kr_candles_1m
-     WHERE symbol IN :symbols AND retrieved_at < :cutoff
-""").bindparams(bindparam("symbols", expanding=True))
-_FIRST_US_MINUTE = text("""
-    SELECT min(time_utc) FROM research.us_candles_1m
-     WHERE symbol IN :symbols AND retrieved_at < :cutoff
-""").bindparams(bindparam("symbols", expanding=True))
+# Market-wide and under the same eligible-receipt rules as the price read: a
+# board's candidate rotation must not move it, and a promote/backfill row is
+# never the source's start.
+_FIRST_KR_MINUTE = text(f"""
+    SELECT min(b.session_date_kst) FROM research.kr_candles_1m AS b
+     WHERE b.retrieved_at < :cutoff AND {_NOT_FIRST_RECEIPT}
+""")
+_FIRST_US_MINUTE = text(f"""
+    SELECT min(b.session_date) FROM research.us_candles_1m AS b
+     WHERE b.retrieved_at < :cutoff AND {_NOT_FIRST_RECEIPT}
+""")
 _FIRST_UPBIT_MINUTE = text("""
     SELECT min(c.time)
       FROM public.crypto_candles_1m AS c
       JOIN public.crypto_instruments AS i ON i.id = c.instrument_id
      WHERE i.venue = 'upbit' AND i.product = 'spot' AND i.quote_asset = 'KRW'
-       AND i.venue_symbol IN :symbols AND c.ingested_at < :cutoff
+       AND c.ingested_at < :cutoff
        AND coalesce(c.source_event_at, c.ingested_at) < :cutoff
-""").bindparams(bindparam("symbols", expanding=True))
+""")
 _KR_OFFICIAL_CLOSES = text("""
-    SELECT symbol, session_date, close_price FROM public.krx_official_daily
-     WHERE symbol IN :symbols AND session_date = ANY(:days)
+    SELECT symbol, close_price FROM public.krx_official_daily
+     WHERE symbol IN :symbols AND session_date = :day
        AND first_received_at < :cutoff
+""").bindparams(bindparam("symbols", expanding=True))
+# The listing exchange proven at the cutoff: the row existed and was last
+# written before it, so a later transfer or delisting cannot rewrite history.
+_US_LISTING = text("""
+    SELECT symbol, exchange FROM public.us_symbol_universe
+     WHERE symbol IN :symbols AND is_active
+       AND created_at < :cutoff AND updated_at < :cutoff
 """).bindparams(bindparam("symbols", expanding=True))
 
 
@@ -535,13 +556,18 @@ def minute_window(market: str, cutoff: datetime) -> MinuteWindow | None:
                 )
         return None
     if market == "us":
-        if regular_session_bounds("us", cutoff.astimezone(ET).date()) is None:
+        # The rolled ET trading day, not the civil date: a Sunday 21:00 ET
+        # cutoff is already the Monday day market (20:00 ET rollover).
+        day = _session_day(market, cutoff)
+        if regular_session_bounds("us", day) is None:
             return None
         label = session_segment_of("us", US_EXCHANGE_VENUES[0], cutoff)
-        day = _session_day(market, cutoff)
-        if label != UNKNOWN:
-            return MinuteWindow(None, frozenset({label}), day)
-        return MinuteWindow(None, frozenset({US_DAY}), day)
+        if label == UNKNOWN:
+            return MinuteWindow(None, frozenset({US_DAY}), day)
+        # The day market can still be trading inside the pre-market window
+        # (its documented ET 20:00-04:50 span), so its labelled rows stay
+        # eligible; the venue order prefers the listing exchange.
+        return MinuteWindow(None, frozenset({label, US_DAY}), day)
     return MinuteWindow(None, None, _session_day(market, cutoff))
 
 
@@ -580,7 +606,7 @@ def minute_prices(
     rows: Sequence[Mapping[str, Any]],
     cutoff: datetime,
     *,
-    venues: Mapping[str, frozenset[str] | None] | None = None,
+    venues: Mapping[str, tuple[str, ...] | None] | None = None,
 ) -> tuple[dict[str, MinutePrice], dict[str, UnusedReason]]:
     """Per symbol: the latest admissible closed 1-minute trade, or why not.
 
@@ -592,7 +618,9 @@ def minute_prices(
     none the symbol is ``time_unproven`` rather than falling back further.
 
     ``venues`` restricts a symbol's rows to the venues that may answer for it
-    (US listing exchange, or the day-market venues); ``None`` accepts any.
+    **in preference order** (the US listing exchange before the day-market
+    family); ``None`` accepts any. A symbol absent from the map keeps every
+    row, so callers pass an explicit tuple whenever the venue is decided.
     """
     closed: dict[str, list[MinutePrice]] = {}
     for row in rows:
@@ -623,7 +651,15 @@ def minute_prices(
         if not admitted:
             reasons[symbol] = "time_unproven"
             continue
-        prices[symbol] = max(admitted, key=lambda item: (item.start, item.venue))
+        order: tuple[str, ...] = () if venues is None else venues.get(symbol) or ()
+        prices[symbol] = max(
+            admitted,
+            key=lambda item: (
+                item.start,
+                -order.index(item.venue) if item.venue in order else 0,
+                item.venue,
+            ),
+        )
     return prices, reasons
 
 
@@ -632,12 +668,11 @@ def prior_settled_close(
 ) -> Bar | None:
     """The latest daily close settled and known strictly before the cutoff.
 
-    KR never uses the cutoff's own session (hk 6245/hk 7624): the reference is
-    the previous settled KRX close even after a same-day bar or the 15:30
-    auction bar exists. US and Upbit take the last settled close below the
-    cutoff, which is the previous regular session outside its own session.
+    US and Upbit take the last settled close below the cutoff, which is the
+    previous session outside its own. KR resolves its session from the calendar
+    instead (:func:`settled_close_on`): a missing synced bar must not silently
+    widen the move's window.
     """
-    day = _session_day(market, cutoff)
     latest: Bar | None = None
     for bar in bars:
         if (
@@ -649,11 +684,27 @@ def prior_settled_close(
             continue
         if not (bar.close.is_finite() and bar.close > 0):
             continue
-        if market == "kr" and bar.event_at.astimezone(KST).date() >= day:
-            continue
         if latest is None or bar.event_at > latest.event_at:
             latest = bar
     return latest
+
+
+def settled_close_on(bars: Sequence[Bar], day: date, cutoff: datetime) -> Bar | None:
+    """The settled daily bar of exactly ``day``, known strictly before the cutoff."""
+    for bar in bars:
+        if (
+            bar.event_at.utcoffset() is None
+            or bar.first_observed_at.utcoffset() is None
+        ):
+            continue
+        if bar.event_at.astimezone(KST).date() != day:
+            continue
+        if bar.event_at >= cutoff or bar.first_observed_at >= cutoff:
+            continue
+        if not (bar.close.is_finite() and bar.close > 0):
+            continue
+        return bar
+    return None
 
 
 def prior_settled_closes(
@@ -671,26 +722,9 @@ def prior_settled_closes(
     return references
 
 
-def reference_prices(
-    references: Mapping[str, Bar],
-    market: str,
-    *,
-    official: Mapping[tuple[str, date], Decimal] | None = None,
-) -> dict[str, Decimal]:
-    """Per symbol the move's denominator, or nothing when it is unproven.
-
-    ``official`` holds ``public.krx_official_daily`` closes received before the
-    cutoff (hk 7624 prefers them over the synced daily bar for that session).
-    """
-    prices: dict[str, Decimal] = {}
-    for symbol, bar in references.items():
-        price = bar.close
-        if market == "kr" and official:
-            value = official.get((symbol, bar.event_at.astimezone(KST).date()))
-            if value is not None and value.is_finite() and value > 0:
-                price = value
-        prices[symbol] = price
-    return prices
+def reference_prices(references: Mapping[str, Bar]) -> dict[str, Decimal]:
+    """Per symbol the move's denominator, or nothing when it is unproven."""
+    return {symbol: bar.close for symbol, bar in references.items()}
 
 
 def intraday_move_observations(
@@ -715,46 +749,90 @@ def intraday_move_observations(
 
 
 async def _first_minute_session(
-    db: AsyncSession, market: str, cutoff: datetime, symbols: Sequence[str]
+    db: AsyncSession, market: str, cutoff: datetime
 ) -> date | None:
+    """The source's first eligible stored session, market-wide."""
     statement = {
         "kr": _FIRST_KR_MINUTE,
         "us": _FIRST_US_MINUTE,
         "upbit": _FIRST_UPBIT_MINUTE,
     }[market]
-    params = {"symbols": sorted(symbols), "cutoff": cutoff}
-    first = (await db.execute(statement, params)).scalar()
-    return None if first is None else _session_day(market, first)
+    first = (await db.execute(statement, {"cutoff": cutoff})).scalar()
+    if first is None:
+        return None
+    if isinstance(first, datetime):
+        return first.astimezone(UTC).date()
+    return first
 
 
 async def _official_closes(
-    db: AsyncSession, references: Mapping[str, Bar], cutoff: datetime
-) -> dict[tuple[str, date], Decimal]:
-    """KRX official closes of the reference sessions received before the cutoff."""
-    days = sorted({bar.event_at.astimezone(KST).date() for bar in references.values()})
-    if not days:
-        return {}
-    params = {"symbols": sorted(references), "days": days, "cutoff": cutoff}
+    db: AsyncSession, day: date, symbols: Sequence[str], cutoff: datetime
+) -> dict[str, Decimal]:
+    """Official closes of one session received strictly before the cutoff."""
+    params = {"symbols": sorted(symbols), "day": day, "cutoff": cutoff}
     rows = (await db.execute(_KR_OFFICIAL_CLOSES, params)).mappings().all()
-    closes: dict[tuple[str, date], Decimal] = {}
+    closes: dict[str, Decimal] = {}
     for row in rows:
         close = _decimal(row["close_price"])
         if close is not None:
-            closes[(row["symbol"], row["session_date"])] = close
+            closes[row["symbol"]] = close
     return closes
 
 
-async def _per_symbol_venues(
-    symbols: Sequence[str], db: AsyncSession
-) -> Mapping[str, frozenset[str] | None]:
-    """The listing exchange of each symbol; an unproven listing reads any exchange."""
-    from app.services.us_symbol_universe_service import get_us_exchanges_by_symbols
+async def _kr_references(
+    db: AsyncSession,
+    cutoff: datetime,
+    symbols: Sequence[str],
+    bars: Mapping[str, Sequence[Bar]],
+) -> dict[str, Decimal]:
+    """The previous KRX session's close, resolved from the calendar (hk 7624).
 
-    exchanges = await get_us_exchanges_by_symbols(symbols, db=db)
+    The session is the last XKRX session strictly before the cutoff's KST date,
+    independent of which synced daily bars exist: using an older synced bar
+    would turn a multi-session return into an intraday move. Evidence for that
+    one session is preferred in order -- the official daily close received
+    before the cutoff, then the settled synced KRX bar of the same session.
+    """
+    day = previous_trading_session("kr", cutoff.astimezone(KST).date())
+    if day is None:
+        return {}
+    official = await _official_closes(db, day, symbols, cutoff)
+    prices: dict[str, Decimal] = {}
+    for symbol in symbols:
+        price = official.get(symbol)
+        if price is None:
+            bar = settled_close_on(bars.get(symbol, ()), day, cutoff)
+            if bar is not None:
+                price = bar.close
+        if price is not None and price.is_finite() and price > 0:
+            prices[symbol] = price
+    return prices
+
+
+async def _us_venues(
+    db: AsyncSession,
+    cutoff: datetime,
+    symbols: Sequence[str],
+    window: MinuteWindow,
+) -> Mapping[str, tuple[str, ...]]:
+    """Venues allowed for each symbol, the listing exchange first.
+
+    The listing evidence is point in time: the universe row must have existed
+    and been last written before the cutoff, so a later transfer or delisting
+    cannot move a historical read, and an unproven listing never falls back to
+    "any exchange". Day-market rows answer on their own stored ``US_DAY``
+    label, after the listing family.
+    """
+    rows = (
+        (await db.execute(_US_LISTING, {"symbols": sorted(symbols), "cutoff": cutoff}))
+        .mappings()
+        .all()
+    )
+    proven = {row["symbol"]: row["exchange"] for row in rows}
     return {
-        symbol: frozenset({exchanges[symbol]})
-        if symbol in exchanges
-        else frozenset(US_EXCHANGE_VENUES)
+        symbol: (
+            (proven[symbol], *US_DAY_VENUES) if symbol in proven else US_DAY_VENUES
+        )
         for symbol in symbols
     }
 
@@ -765,7 +843,7 @@ async def _trade_bars_today(
     cutoff: datetime,
     symbols: Sequence[str],
     window: MinuteWindow,
-    venues: Mapping[str, frozenset[str] | None] | None,
+    venues: Mapping[str, tuple[str, ...]] | None,
 ) -> set[str]:
     """Symbols with a stored trade bar (volume > 0) for the cutoff's session.
 
@@ -805,31 +883,26 @@ async def _read_intraday(
     window: MinuteWindow,
     bars: Mapping[str, Sequence[Bar]],
 ) -> tuple[dict[str, Observation], dict[str, UnusedReason], date | None]:
-    first = await _first_minute_session(db, market, cutoff, symbols)
-    references = prior_settled_closes(bars, symbols, cutoff, market)
-    official = (
-        await _official_closes(db, references, cutoff) if market == "kr" else None
+    first = await _first_minute_session(db, market, cutoff)
+    denominators = (
+        await _kr_references(db, cutoff, symbols, bars)
+        if market == "kr"
+        else reference_prices(prior_settled_closes(bars, symbols, cutoff, market))
     )
-    denominators = reference_prices(references, market, official=official)
     params: dict[str, Any] = {
         "symbols": sorted(symbols),
         "lo": cutoff - INTRADAY_MAX_AGE,
         "hi": cutoff,
         "cutoff": cutoff,
     }
-    venues: Mapping[str, frozenset[str] | None] | None = None
+    venues: Mapping[str, tuple[str, ...]] | None = None
     if market == "kr":
         statement = _KR_MINUTES
         params["venue"] = window.venue
     elif market == "us":
         statement = _US_MINUTES
-        segments = sorted(window.segments or ())
-        params["segments"] = segments
-        venues = (
-            dict.fromkeys(symbols, frozenset(US_DAY_VENUES))
-            if window.segments == frozenset({US_DAY})
-            else await _per_symbol_venues(symbols, db)
-        )
+        params["segments"] = sorted(window.segments or ())
+        venues = await _us_venues(db, cutoff, symbols, window)
     else:
         statement = _UPBIT_MINUTES
     rows = (await db.execute(statement, params)).mappings().all()
