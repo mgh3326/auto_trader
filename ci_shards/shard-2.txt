@@ -244,6 +244,7 @@ tests/services/buy_gate_ab_shadow/test_v2_server_guards.py
 tests/services/candidate_scoring/test_arm_comparison.py
 tests/services/candidate_scoring/test_arm_comparison_db.py
 tests/services/candidate_scoring/test_arm_rules.py
+tests/services/candidate_scoring/test_binance_usdm_positions.py
 tests/services/candidate_scoring/test_board_reasons.py
 tests/services/candidate_scoring/test_boards.py
 tests/services/candidate_scoring/test_early_detection.py

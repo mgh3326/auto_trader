@@ -135,7 +135,17 @@ def test_futures_close_empty_only_with_confirmed_flat_snapshot():
             {"holdings": "snapshot_available"},
             ("unavailable", "position_snapshot_unavailable"),
         ),
-        ({"positions": "confirmed_empty"}, ("empty", "no_positions")),
+        (
+            {"positions": "confirmed_empty"},
+            ("held", "position_snapshot_age_unknown"),
+        ),
+        (
+            {
+                "positions": "confirmed_empty",
+                "positions_oldest_observed_at": (CUTOFF - timedelta(hours=1)).isoformat(),
+            },
+            ("empty", "no_positions"),
+        ),
     ):
         payload = build_payload({}, CUTOFF, "binance", policy, coverage)
         assert payload["board_states"]["futures_close"] == dict(

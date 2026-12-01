@@ -459,7 +459,7 @@ async def test_binance_ranks_stored_usdm_bars_without_holdings(monkeypatch):
     monkeypatch.setattr(inputs, "add_non_price", AsyncMock(return_value={}))
     universe, coverage = await inputs.load_candidates(db, "binance", CUTOFF)
     payload = build_payload(universe, CUTOFF, "binance", load_policy(), coverage)
-    assert coverage == {"holdings": "snapshot_unavailable"}
+    assert coverage == {"positions": "snapshot_unavailable"}
     assert payload["sell"] == []
     assert {row["symbol"] for row in payload["buy"] if row["rank"] is not None} == {
         "BTCUSDT",

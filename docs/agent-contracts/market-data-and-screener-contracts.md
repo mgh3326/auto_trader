@@ -2134,8 +2134,13 @@ Binance 실보유를 제공하지 않으며 해당 범위는 `snapshot_unavailab
   순위를 매기고 그 값을 `funding_priority`에 기록한다. 값이 없거나 컷오프 뒤에
   확정되면 `required_factor_missing:<factor>`로 순위가 없다. 순위가 매겨진 매수
   행이 없으면 보드 전체가 `no_ranked_buy_to_fund`로 보류된다.
-- `futures_close`: Binance USD-M에서 확인된 기존 포지션 청산. 확인된 포지션
-  원천이 아직 없으므로 행이 없고 `position_snapshot_unavailable`이다.
+- `futures_close`: Binance USD-M에서 확인된 기존 포지션 청산. hk 7850부터
+  P4 live pilot 계좌(`BINANCE_USDM_LIVE_PILOT_ACCOUNT_FINGERPRINT`)의
+  positionRisk 전수 읽기를 `review.candidate_scoring_holdings`
+  (broker `binance-usdm`, market `binance`)에 저장하고, 0이 아닌 포지션의
+  종목·방향·수량을 후보로 읽는다. 전수 읽기가 확인한 빈 스냅샷일 때만
+  `no_positions`이며, 그 밖에는 `position_snapshot_unavailable`·stale로
+  보류한다(불완전·실패 읽기로 비어 있음을 증명하지 않는다).
 - `futures_short`: Binance USD-M 신규 숏. 매수와 같은 선물 후보와
   `allowed_side`가 `sell`·`both`인 워치리스트 종목이며, 매도 방향 요인 규칙과
   `required_buy_factors`(진입 필수 요인)를 적용해 `short_strength`를 기록한다.
@@ -2165,6 +2170,18 @@ freshness에서 제외한다.
 읽기 실패와 stale은 후보가 0개인 경우에도 사유를 유지한다. 오래된 저장 회차의
 계좌 상태 필드는 null이다. Dagu 적용 명령과 컷오프는
 [계좌 가치 스냅샷 런북](../runbooks/account-value-snapshot-daily.md)에 있다.
+
+hk 7850부터 `scripts.account_value_snapshot --account binance-usdm
+--scoring-market binance`가 P4 live pilot 계좌의 USD-M 포지션을 같은
+writer(`review.candidate_scoring_holdings`, broker `binance-usdm`, market
+`binance`)에 추가한다. 읽기는 P4 readiness 클라이언트의 서명 GET
+`/fapi/v3/positionRisk`(계좌 증명은 `/fapi/v3/balance`)만 사용하며 주문·
+레버리지·마진·listenKey 호출이 없다. 전수 읽기의 0이 아닌 포지션(심볼·
+방향·수량)만 `futures_close` 후보가 되고, 0 포지션 전수 읽기만
+`confirmed_empty`다. 부분·실패 읽기는 `holdings_read_failed`로 저장해
+비어 있음을 증명하지 않으며, publication 시각 규칙은 hk 7786과 같다.
+Dagu 사본은 `deploy/dagu/at-candidate-scoring/
+at-candidate-scoring-binance-usdm.yaml`(미등록)이다.
 
 일일 계획과 같은 동점 평균 백분위 공식을 적용한다. 미관측 값과 표본이 1개인 요인은
 가중평균에서 제외하고 사유를 저장한다. 확인된 시장 경보는 후보를 순위에서
@@ -2268,8 +2285,9 @@ DB 읽기 오류는 세부 내용 없이 503으로 반환한다.
 채택된 경우 준비도 분자에 포함된다. 기존 요인 사유와 점수 규칙은 유지한다.
 사용 상태를 저장하기 전 회차는 `usage=null`, `usage_reason=not_recorded`이다.
 Binance 청산 보드는 완전한 빈 포지션 스냅샷이 확인된 경우에만
-`no_positions`다. 현재 빌더에는 그런 원천이 없어
-`position_snapshot_unavailable`을 기록한다.
+`no_positions`다. hk 7850의 USD-M 포지션 원천(P4 live pilot 계좌의
+positionRisk 전수 읽기)이 그 빈 스냅샷을 제공한다. 읽기가 없거나
+불완전·stale이면 `position_snapshot_unavailable`·stale로 보류한다.
 
 ### 후보 최초 감지 기록 (hk 7545)
 

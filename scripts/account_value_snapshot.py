@@ -21,7 +21,7 @@ from app.services.account_value.readers import (
 )
 from app.services.account_value.snapshot import capture
 
-BROKER_ACCOUNTS = ("kis", "toss", "upbit")
+BROKER_ACCOUNTS = ("kis", "toss", "upbit", "binance-usdm")
 
 
 class AccountInputError(ValueError):
@@ -39,15 +39,17 @@ async def confirmation_account(value: str) -> str:
         return key
     if valid_account(value) and not value.endswith(":identity_unknown"):
         return value
-    raise AccountInputError("ACCOUNT: kis, toss, upbit 또는 내부 계좌 키여야 합니다")
+    raise AccountInputError(
+        "ACCOUNT: kis, toss, upbit, binance-usdm 또는 내부 계좌 키여야 합니다"
+    )
 
 
 def parser():
     result = argparse.ArgumentParser(description=__doc__)
-    result.add_argument("--account", choices=("kis", "upbit", "toss"))
+    result.add_argument("--account", choices=("kis", "upbit", "toss", "binance-usdm"))
     result.add_argument(
         "--scoring-market",
-        choices=("kr", "us", "crypto"),
+        choices=("kr", "us", "crypto", "binance"),
         help="Capture one market for candidate scoring.",
     )
     result.add_argument(

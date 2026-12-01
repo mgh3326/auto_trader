@@ -180,6 +180,21 @@ def _holdings_hold(
     return None
 
 
+def _positions_hold(
+    coverage: Mapping[str, Any] | None, stale: bool | None
+) -> str | None:
+    """Why confirmed USD-M positions cannot be ranked at this cutoff."""
+    if coverage is None:
+        return "position_snapshot_unavailable"
+    if coverage.get("positions", "snapshot_unavailable") == "snapshot_unavailable":
+        return "position_snapshot_unavailable"
+    if stale is None:
+        return "position_snapshot_age_unknown"
+    if stale:
+        return "position_snapshot_stale"
+    return None
+
+
 _UNAVAILABLE_SOURCES = frozenset(
     {
         "holdings_coverage_unknown",
@@ -211,6 +226,8 @@ def _state(
             "holdings_snapshot_stale",
             "holdings_snapshot_age_unknown",
             "holdings_snapshot_partial",
+            "position_snapshot_stale",
+            "position_snapshot_age_unknown",
         }:
             return {"state": "held", "reason": hold}
         return {"state": "empty", "reason": empty_reason}
@@ -291,11 +308,21 @@ def build_payload(
         "futures_close": policy.factors["sell"],
         "futures_short": policy.factors["sell"],
     }
-    # There is no confirmed Binance position feed yet; never rank a close.
+    positions_stale: bool | None = None
+    positions_hold: str | None = "position_snapshot_unavailable"
+    if coverage is not None and market == "binance":
+        oldest_positions = coverage.get("positions_oldest_observed_at")
+        positions_stale = (
+            None
+            if oldest_positions is None
+            else cutoff - datetime.fromisoformat(oldest_positions)
+            > timedelta(days=policy.holdings_stale_after_days)
+        )
+        positions_hold = _positions_hold(coverage, positions_stale)
     holds: dict[Board, str | None] = {
         "buy": None,
         "sell": held,
-        "futures_close": "position_snapshot_unavailable",
+        "futures_close": positions_hold,
         "futures_short": None,
     }
 
@@ -331,10 +358,12 @@ def build_payload(
         ),
     )
     # A complete empty snapshot is an explicit upstream fact. Candidate-list
-    # emptiness or a spot holdings snapshot cannot establish it.
+    # emptiness or a spot holdings snapshot cannot establish it. Only a
+    # fresh confirmed-empty position snapshot reports no_positions.
     confirmed_flat = (
         coverage is not None
         and coverage.get("positions") == "confirmed_empty"
+        and positions_stale is False
         and not boards["futures_close"]
     )
     if confirmed_flat:
