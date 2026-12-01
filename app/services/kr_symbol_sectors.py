@@ -186,10 +186,10 @@ class NaverKRSectorClient:
                 f"Naver industry list invalid: {type(exc).__name__}"
             ) from exc
 
-    async def fetch_sector_map(self) -> tuple[list[Industry], dict[str, str]]:
+    async def fetch_sector_map(self) -> tuple[list[Industry], dict[str, Industry]]:
         """Read every industry page through an empty page; partial maps never escape."""
         industries = await self.fetch_industries()
-        mapping: dict[str, str] = {}
+        mapping: dict[str, Industry] = {}
         try:
             for industry in industries:
                 page = 1
@@ -218,7 +218,7 @@ class NaverKRSectorClient:
                         if symbol in mapping:
                             raise ValueError("symbol appears in multiple industries")
                         seen_in_industry.add(symbol)
-                        mapping[symbol] = industry.name
+                        mapping[symbol] = industry
                     member_count += len(symbols)
                     page += 1
                 if expected_total is None or member_count != expected_total:

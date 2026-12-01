@@ -52,8 +52,8 @@ async def test_reconciliation_reuses_industry_key_and_counts_reassignments(
     class Result:
         def all(self):
             return [
-                ("032830", "naver_upjong", "old-name"),
-                ("085620", "naver_upjong", "생명보험"),
+                ("032830", "naver_upjong", "331"),
+                ("085620", "naver_upjong", "330"),
             ]
 
     class Session:
@@ -69,7 +69,11 @@ async def test_reconciliation_reuses_industry_key_and_counts_reassignments(
     plan = await sync.plan_kr_symbol_sectors_sync(
         Session(),
         industries_count=1,
-        members={"032830": "생명보험", "085620": "생명보험", "999999": "생명보험"},
+        members={
+            "032830": Industry(no=330, name="생명보험", total_count=2),
+            "085620": Industry(no=330, name="생명보험", total_count=2),
+            "999999": Industry(no=330, name="생명보험", total_count=2),
+        },
     )
 
     async def get_or_create(_session, **kwargs):
@@ -77,7 +81,8 @@ async def test_reconciliation_reuses_industry_key_and_counts_reassignments(
             ("sector", kwargs["source"], kwargs["source_key"], kwargs["name_kr"])
         )
         # Simulate reuse of the row already stored under the lazy-fill key.
-        assert kwargs["source_key"] == "생명보험"
+        assert kwargs["source_key"] == "330"
+        assert kwargs["name_kr"] == "생명보험"
         return 17
 
     async def assign(_session, **kwargs):
@@ -88,7 +93,7 @@ async def test_reconciliation_reuses_industry_key_and_counts_reassignments(
     await sync.apply_kr_symbol_sectors_sync(Session(), plan=plan)
 
     assert calls == [
-        ("sector", "naver_upjong", "생명보험", "생명보험"),
+        ("sector", "naver_upjong", "330", "생명보험"),
         ("assign", "032830", 17),
     ]
     assert plan.summary == {
@@ -129,7 +134,7 @@ async def test_commit_prints_full_summary_before_first_write(
     class FakeClient:
         async def fetch_sector_map(self):
             return [Industry(no=330, name="생명보험", total_count=2)], {
-                "032830": "생명보험"
+                "032830": Industry(no=330, name="생명보험", total_count=2)
             }
 
     async def plan(_session, **_kwargs):

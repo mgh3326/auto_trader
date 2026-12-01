@@ -71,7 +71,11 @@ async def test_client_reads_list_and_members_until_empty_page() -> None:
     industries, mapping = await client.fetch_sector_map()
 
     assert [industry.name for industry in industries] == ["생명보험"]
-    assert mapping == {"032830": "생명보험", "085620": "생명보험"}
+    assert set(mapping) == {"032830", "085620"}
+    assert all(
+        (industry.no, industry.name) == (330, "생명보험")
+        for industry in mapping.values()
+    )
     assert [params["page"] for _, params in requested] == ["1", "1", "2"]
     assert all(params["pageSize"] == "100" for _, params in requested)
 
