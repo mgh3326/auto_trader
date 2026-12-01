@@ -78,6 +78,22 @@ def test_material_comparison_normalizes_instants_and_preserves_json_types():
     kst = _NOW.astimezone(ZoneInfo("Asia/Seoul"))
     assert _same_value("event_time", _NOW, kst)
     assert not _same_value("payload", {"nested": [True]}, {"nested": [1]})
+    assert _same_value("payload", {"nested": [1e20]}, {"nested": [10**20]})
+
+
+@pytest.mark.parametrize(
+    "changes, message",
+    [
+        ({"kind": "typo"}, "kind"),
+        ({"relation": None}, "relation"),
+        ({"precision": 1}, "precision"),
+        ({"payload": "not-an-object"}, "payload"),
+        ({"event_time": 123}, "event_time"),
+    ],
+)
+def test_event_rejects_values_outside_the_store_contract(changes, message):
+    with pytest.raises(ValueError, match=message):
+        replace(_event(), **changes)
 
 
 def test_migration_marks_contract_and_locks_both_tables_before_downgrade_check():
@@ -88,6 +104,7 @@ def test_migration_marks_contract_and_locks_both_tables_before_downgrade_check()
     assert migration.splitlines()[2] == "# expand-contract: contract-step 7807"
     assert "CREATE SCHEMA" not in migration
     assert "op.create_table(" in migration
+    assert "GRANT USAGE ON SCHEMA review TO at_factortrail_reader" in migration
     assert "LOCK TABLE review.intraday_event_revision_receipts," in migration
     assert migration.index("LOCK TABLE") < migration.index(
         "IF EXISTS (SELECT FROM review.intraday_events)"
@@ -157,7 +174,7 @@ async def test_postgres_round_trip_is_idempotent_and_appends_material_changes(
 
     async with writer_db.begin():
         retry = await append_event(
-            writer_db, _event(detected_at=_NOW + timedelta(minutes=2))
+            writer_db, replace(event, detected_at=_NOW + timedelta(minutes=2))
         )
         assert retry.event.detected_at == event.detected_at
         assert retry.revisions == ()
@@ -265,4 +282,58 @@ async def test_postgres_round_trip_is_idempotent_and_appends_material_changes(
         async with writer_db.begin():
             await writer_db.execute(
                 text("UPDATE review.intraday_events SET payload = '{}'::jsonb")
+            )
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_postgres_append_retry_accepts_large_float_payload(writer_db):
+    event = _event(_key("large-float"), payload={"value": 1e20})
+    async with writer_db.begin():
+        first = await append_event(writer_db, event)
+        retry = await append_event(
+            writer_db, replace(event, detected_at=_NOW + timedelta(minutes=2))
+        )
+        assert first.event.payload["value"] == 10**20
+        assert retry.event.payload["value"] == 10**20
+        assert retry.event.detected_at == event.detected_at
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_invalid_revision_values_do_not_write_revisions_or_receipts(writer_db):
+    event = _event()
+    invalid = (
+        ({"kind": "typo"}, "kind"),
+        ({"relation": None}, "relation"),
+        ({"precision": 1}, "precision"),
+        ({"payload": "not-an-object"}, "payload"),
+        ({"event_time": 123}, "event_time"),
+        ({"event_time": "2026-11-26T05:50:00"}, "timezone-aware"),
+    )
+    async with writer_db.begin():
+        await append_event(writer_db, event)
+        for index, (payload, message) in enumerate(invalid):
+            with pytest.raises(ValueError, match=message):
+                await append_revision(
+                    writer_db,
+                    Revision(
+                        event.key.event_id,
+                        "correction",
+                        "invalid-source",
+                        f"v{index}",
+                        payload,
+                    ),
+                )
+            assert (
+                await writer_db.scalar(
+                    text("SELECT count(*) FROM review.intraday_event_revisions")
+                )
+                == 0
+            )
+            assert (
+                await writer_db.scalar(
+                    text("SELECT count(*) FROM review.intraday_event_revision_receipts")
+                )
+                == 0
             )

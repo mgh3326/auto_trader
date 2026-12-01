@@ -175,6 +175,7 @@ def upgrade() -> None:
             IF EXISTS (
                 SELECT FROM pg_catalog.pg_roles WHERE rolname = 'at_factortrail_reader'
             ) THEN
+                GRANT USAGE ON SCHEMA review TO at_factortrail_reader;
                 GRANT SELECT ON review.intraday_events,
                     review.intraday_event_revisions,
                     review.intraday_event_revision_receipts TO at_factortrail_reader;

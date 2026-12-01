@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, date, datetime
+from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
@@ -51,9 +52,23 @@ def _field_value(field: str, value: Any) -> Any:
 
 
 def _same_value(field: str, left: Any, right: Any) -> bool:
-    return json.dumps(
-        _field_value(field, left), sort_keys=True, separators=(",", ":")
-    ) == json.dumps(_field_value(field, right), sort_keys=True, separators=(",", ":"))
+    return _same_json_value(_field_value(field, left), _field_value(field, right))
+
+
+def _same_json_value(left: Any, right: Any) -> bool:
+    if isinstance(left, bool) or isinstance(right, bool):
+        return type(left) is type(right) and left == right
+    if type(left) in {int, float} and type(right) in {int, float}:
+        return Decimal(str(left)) == Decimal(str(right))
+    if isinstance(left, dict) and isinstance(right, dict):
+        return left.keys() == right.keys() and all(
+            _same_json_value(left[key], right[key]) for key in left
+        )
+    if isinstance(left, list) and isinstance(right, list):
+        return len(left) == len(right) and all(
+            _same_json_value(a, b) for a, b in zip(left, right, strict=True)
+        )
+    return type(left) is type(right) and left == right
 
 
 def _material(event: Event) -> dict[str, Any]:
@@ -81,10 +96,15 @@ def _key_from_row(row: Any) -> CanonicalEventKey:
     )
 
 
-def _as_datetime(value: Any) -> datetime | None:
+def _as_datetime(value: Any, field: str) -> datetime | None:
     if value is None or isinstance(value, datetime):
         return value
-    return datetime.fromisoformat(value)
+    if not isinstance(value, str):
+        raise ValueError(f"{field} must be a datetime or ISO string")
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError as exc:
+        raise ValueError(f"{field} must be a valid ISO string") from exc
 
 
 def _base_material(row: Any) -> dict[str, Any]:
@@ -107,9 +127,11 @@ def _event_from_material(
     return Event(
         key=key,
         kind=material["kind"],
-        event_time=_as_datetime(material["event_time"]),
+        event_time=_as_datetime(material["event_time"], "event_time"),
         precision=material["precision"],
-        first_received_at=_as_datetime(material["first_received_at"]),
+        first_received_at=_as_datetime(
+            material["first_received_at"], "first_received_at"
+        ),
         detected_at=detected_at,
         relation=material["relation"],
         payload=material["payload"],
@@ -272,6 +294,7 @@ async def append_revision(db: AsyncSession, revision: Revision) -> StoredEvent:
 
     revisions = await _read_revisions(db, revision.event_id)
     current = _fold_revisions(_base_material(row), revisions)
+    _event_from_material(_key_from_row(row), row["detected_at"], current | requested)
     changes = {
         field: value
         for field, value in requested.items()

@@ -9,6 +9,8 @@ from hashlib import sha256
 from uuid import UUID, uuid5
 
 _EVENT_NAMESPACE = UUID("a7080db3-87a8-4dc8-a284-90618c8464cb")
+EVENT_KINDS = frozenset({"price", "disclosure", "news"})
+EVENT_RELATIONS = frozenset({"direct", "sector", "market"})
 
 
 def _canonical_json(value: object) -> str:
@@ -60,13 +62,24 @@ class Event:
     payload: dict
 
     def __post_init__(self) -> None:
+        if not isinstance(self.kind, str) or self.kind not in EVENT_KINDS:
+            raise ValueError("kind must be a supported event kind")
+        if not isinstance(self.relation, str) or self.relation not in EVENT_RELATIONS:
+            raise ValueError("relation must be a supported event relation")
+        if not isinstance(self.precision, str) or not self.precision:
+            raise ValueError("precision must be a non-empty string")
+        if not isinstance(self.payload, dict):
+            raise ValueError("payload must be an object")
         for name, value in (
             ("event_time", self.event_time),
             ("first_received_at", self.first_received_at),
             ("detected_at", self.detected_at),
         ):
-            if value is not None and value.utcoffset() is None:
-                raise ValueError(f"{name} must be timezone-aware")
+            if value is not None:
+                if not isinstance(value, datetime):
+                    raise ValueError(f"{name} must be a datetime or None")
+                if value.utcoffset() is None:
+                    raise ValueError(f"{name} must be timezone-aware")
 
 
 @dataclass(frozen=True)
