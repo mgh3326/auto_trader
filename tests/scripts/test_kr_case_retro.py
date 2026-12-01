@@ -250,6 +250,15 @@ def test_the_committed_report_carries_no_private_trading_data() -> None:
         "1276000",
         "holdings: ",
         "gross per share",
+        "pilot round",
+        "bought in the nxt",
+        "real buy",
+        "real sell",
+        "real fill",
+        "its real",
+        "pre-market sell",
+        "pilot sell",
+        "pilot journal",
     ):
         assert token not in body, token
 

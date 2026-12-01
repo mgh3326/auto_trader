@@ -222,7 +222,7 @@ last. No plan or proposal followed. (Whether and where the operator held the sym
 (e.g. 단일판매ㆍ공급계약체결) to impact_hint and give DART rows an event time, so `disclosure_direction` is used"* — a
 fixed table, no model call (ROB-501).
 
-## Case 3 — SK하이닉스 000660 (real NXT pre-market sell not reproducible by the after-hours-buy-only replay)
+## Case 3 — SK하이닉스 000660 (an overnight NXT round is not reproducible by the after-hours-buy-only replay)
 
 <!-- generated:timeline 000660 -->
 | known (KST) | source | what |
@@ -281,33 +281,30 @@ fixed table, no model call (ROB-501).
 - replay NXT after-hours range: low 1244000.0 high 1288000.0 close 1286000.0; KRX regular close 1261000.0 (unrevised_auction_bar)
 - replay entry: undeterminable (book_tape_not_read); bar touch of the limit: no bar reached it; outcome undeterminable (book_tape_not_read)
 
-**What really happened.** The operator's one-share P2 NXT pilot round on this symbol was bought in the NXT after-market
-of 11-30 and sold in the NXT pre-market (08:00–08:50) of 12-01. The journal legs (prices, times, book snapshots, costs)
-are private trading data: they are **not reproduced in this public report**; the full version with them is kept outside
-the repository. Public facts only: the stored NXT pre-market bars for the symbol are complete (50 of 50 minutes, table
-above), so the pre-market was collected live.
+**Scope.** Trading journals are private and are not described in this public report; the case-specific version is kept
+outside the repository. This section states only why the replay cannot reproduce an overnight NXT round of the pilot
+kind (a buy in the NXT after-market, a sell in the next NXT pre-market). Public fact from the table above: the stored
+NXT pre-market bars for the symbol are complete (50 of 50 minutes), so the pre-market was collected live.
 
 **Why the replay cannot reproduce it.** The replay (hk 7589/7639): (1) judges **one buy** of a level plan whose order
-goes live at or after the 16:30 decision and 16:00 — the real buy came in the 15:40–16:00 NXT window, before both; (2) exits only that
+goes live at or after the 16:30 decision and 16:00 — a buy placed in the 15:40–16:00 NXT window is before both; (2) exits only that
 entry, ending at 20:00 of the **same day** — there is no overnight carry, so the next-morning NXT pre-market (08:00–08:50) is
-outside every window it reads; (3) does not read holdings or the pilot journal, so a sell that nothing in the replay
+outside every window it reads; (3) does not read holdings or any order journal, so a sell that nothing in the replay
 bought is invisible; (4) decides with a different rule: the replay plan is a buy limit 1,191,000 (target 1,329,000, stop
-1,099,000) below a market that traded 1,236,000–1,288,000 after hours, while the pilot alternates bid/ask by symbol
-order and date; (5) has no book tape for the day: the tape exists from 12-01 only, so the 11-30 buy is
+1,099,000) below a market that traded 1,236,000–1,288,000 after hours, while the pilot rule uses its own bid/ask alternation; (5) has no book tape for the day: the tape exists from 12-01 only, so the 11-30 buy is
 `undeterminable`, and for 12-01 the tape directory is not readable here, so every replay row says
 `book_tape_not_read` (**unknown**, missing source: `/var/lib/fillwire-serve/kis-tape/kis-book/`).
 
 **Decision.** For the system's own scoring: the buy board ranked 000660 #7 on 11-30 15:54 (policy v1) and **unranked
 (`below_minimum_readiness`) from 11-30 16:55 on**, although it was the top mover (priceTop, best rank 1 over its 74
 snapshots of 12-01, first captured 09:02:24). The cause is in the table: pending news links grew 22 → 26 → 33 → 41 → 42 and sit in the readiness
-denominator (0.135–0.194 against a minimum of 0.5). No level plan existed. The pilot's sell came from the P2 pilot rule, not
-from scoring or a plan.
+denominator (0.135–0.194 against a minimum of 0.5). No level plan existed.
 
-**Outcome.** The pilot round's result is private (full version only). Public market data: 12-01 daily open 1,275,000,
+**Outcome.** No trade result is stated here. Public market data: 12-01 daily open 1,275,000,
 high 1,329,000, low 1,236,000, close 1,260,000; the replay's NXT after-hours range was 1,244,000–1,288,000.
 
-**Next improvement.** Proposed hk task title: *"kr_session_replay: replay P2 pilot journal legs, including the
-overnight carry into NXT pre-market, against the fillwire book tape, and compare its fill judgement with the real fill"* —
+**Next improvement.** Proposed hk task title: *"kr_session_replay: replay journaled NXT legs, including an
+overnight carry into NXT pre-market, against the fillwire book tape, and compare its fill judgement with the recorded fill"* —
 the one test that shows whether the replay's fill judge agrees with a real NXT fill, which today it cannot because it
 only judges its own same-day after-hours buy.
 
@@ -323,5 +320,4 @@ this note if wanted.
 | Why no run is stored at 09:00 and 09:05 | Dagu run history |
 | Why no KR level-plan batch exists | Dagu run history / registration state of `at-level-plans` |
 | What moved 034020's rank 6 → 4 at 16:55 on 11-30 | v1 run stored no factor detail |
-| Whether fillwire subscribed 034020 NXT books; the 000660 book during the pre-market pilot sell | fillwire book tape (unreadable from this host) and subscription list |
-| Fill times and costs of the pilot round | private pilot journal (kept outside the repository) |
+| Whether fillwire subscribed 034020 NXT books; the 000660 book during the NXT pre-market | fillwire book tape (unreadable from this host) and subscription list |
