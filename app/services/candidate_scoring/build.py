@@ -10,12 +10,19 @@ from uuid import UUID
 from redis.asyncio import Redis
 from redis.asyncio.retry import Retry
 from redis.backoff import NoBackoff
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.candidate_scoring.changes import receipt_digests
 from app.services.candidate_scoring.policy import Market, Policy
 from app.services.candidate_scoring.runs import append_run
 
 logger = logging.getLogger(__name__)
+
+
+async def pin_build_snapshot(db: AsyncSession) -> None:
+    # The receipt baseline and the builder must see the same committed rows.
+    await db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"))
 
 
 async def build_run(
@@ -53,8 +60,19 @@ async def build_run(
                 universe,
                 PAIR_MINUTES,
             )
+    receipt_state = await receipt_digests(
+        db, market, {row.symbol for board in universe.values() for row in board}, cutoff
+    )
     return await append_run(
-        db, market, cutoff, universe, policy, coverage, factor_sources, trigger=trigger
+        db,
+        market,
+        cutoff,
+        universe,
+        policy,
+        coverage,
+        factor_sources,
+        trigger=trigger,
+        receipt_state=receipt_state,
     )
 
 

@@ -7,7 +7,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID
 
-from app.services.candidate_scoring.build import build_run, publish_run, run_stream
+from app.services.candidate_scoring.build import (
+    build_run,
+    pin_build_snapshot,
+    publish_run,
+    run_stream,
+)
 from app.services.candidate_scoring.policy import DEFAULT_CONFIG, MARKETS, load_policy
 from app.services.candidate_scoring.runs import (
     read_run,
@@ -24,6 +29,7 @@ async def _run(args: argparse.Namespace) -> dict:
     async with AsyncSessionLocal() as db:
         if args.action == "build":
             cutoff = args.cutoff or datetime.now(UTC)
+            await pin_build_snapshot(db)
             run_id = await build_run(
                 db, args.market, cutoff, load_policy(args.config), {"kind": "schedule"}
             )

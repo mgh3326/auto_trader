@@ -11,6 +11,7 @@ from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.candidate_scoring.changes import RECEIPT_FIELD
 from app.services.candidate_scoring.policy import Market, Policy
 from app.services.candidate_scoring.price_factors import PRICE_FACTOR_NAMES
 from app.services.candidate_scoring.provisional import (
@@ -659,6 +660,7 @@ async def append_run(
     factor_sources: Mapping[str, Mapping[str, Any]] | None = None,
     *,
     trigger: Mapping[str, Any] | None = None,
+    receipt_state: Mapping[str, Any] | None = None,
 ) -> UUID:
     """Insert one scoring snapshot. The caller owns the transaction."""
     run_id = uuid4()
@@ -675,6 +677,11 @@ async def append_run(
                 ),
                 "coverage": dict(coverage),
                 **({"trigger": dict(trigger)} if trigger is not None else {}),
+                **(
+                    {RECEIPT_FIELD: dict(receipt_state)}
+                    if receipt_state is not None
+                    else {}
+                ),
             },
         },
     )
@@ -697,7 +704,11 @@ async def read_names(
 
 
 async def read_run(
-    db: AsyncSession, market: Market | None, run_id: UUID | None = None
+    db: AsyncSession,
+    market: Market | None,
+    run_id: UUID | None = None,
+    *,
+    include_receipts: bool = False,
 ) -> dict[str, Any] | None:
     if market is None and run_id is None:
         raise ValueError("market or run_id is required")
@@ -726,7 +737,11 @@ async def read_run(
         "as_of": row["cutoff_at"].isoformat(),
         "cutoff_at": row["cutoff_at"].isoformat(),
         "stored_at": row["stored_at"].isoformat(),
-        **row["payload"],
+        **{
+            key: value
+            for key, value in row["payload"].items()
+            if include_receipts or key != RECEIPT_FIELD
+        },
     }
 
 

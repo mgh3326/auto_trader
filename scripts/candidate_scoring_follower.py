@@ -15,7 +15,12 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
 
-from app.services.candidate_scoring.build import build_run, publish_run, run_stream
+from app.services.candidate_scoring.build import (
+    build_run,
+    pin_build_snapshot,
+    publish_run,
+    run_stream,
+)
 from app.services.candidate_scoring.changes import detect_changes
 from app.services.candidate_scoring.policy import (
     DEFAULT_CONFIG,
@@ -58,7 +63,8 @@ async def _tick(
 ) -> None:
     if not _in_session(market, cutoff):
         return
-    base = await read_run(db, market)
+    await pin_build_snapshot(db)
+    base = await read_run(db, market, include_receipts=True)
     interval = timedelta(minutes=5 if market in ("kr", "us") else 15)
     if base is None or cutoff - datetime.fromisoformat(base["cutoff_at"]) < interval:
         return
@@ -100,7 +106,7 @@ async def follow(
             _LOCK, {"key": f"candidate-scoring-follower:{host_id}"}
         ):
             logger.warning("candidate scoring follower lock already held")
-            return 0
+            return 75
         await connection.commit()
         heartbeat = asyncio.create_task(_health(markets))
         try:

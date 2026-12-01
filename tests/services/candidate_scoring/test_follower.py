@@ -53,7 +53,7 @@ async def test_debounce_coalesces_changes_against_latest_run(
     monkeypatch.setattr(follower, "read_run", reader)
     monkeypatch.setattr(follower, "detect_changes", detect)
     monkeypatch.setattr(follower, "build_run", writer)
-    db = SimpleNamespace(commit=AsyncMock())
+    db = SimpleNamespace(commit=AsyncMock(), execute=AsyncMock())
     redis = SimpleNamespace(xadd=AsyncMock())
     policy = load_policy()
     stop = asyncio.Event()
@@ -131,8 +131,8 @@ async def test_redis_failure_preserves_committed_run_and_next_tick(monkeypatch, 
         raise ConnectionError("fixture")
 
     redis = SimpleNamespace(xadd=AsyncMock(side_effect=xadd))
-    db = SimpleNamespace(commit=commit)
-    read = AsyncMock(side_effect=lambda *_: stored or base)
+    db = SimpleNamespace(commit=commit, execute=AsyncMock())
+    read = AsyncMock(side_effect=lambda *_, **__: stored or base)
     detect = AsyncMock(side_effect=[{"kind": "change"}, None])
     writer = AsyncMock(side_effect=build)
     monkeypatch.setattr(follower, "read_run", read)
@@ -166,7 +166,7 @@ async def test_second_instance_exits_on_held_lock(monkeypatch):
         await follower.follow(
             engine, None, ["kr"], load_policy(), asyncio.Event(), "same-host"
         )
-        == 0
+        == 75
     )
 
     lock_query, params = connection.scalar.await_args.args
@@ -183,17 +183,17 @@ async def test_crypto_changes_map_base_asset_to_tracked_venue_symbol(monkeypatch
 
     monkeypatch.setattr(inputs, "read_watchlist", AsyncMock(return_value=[]))
 
-    def scalars(statement, params):
+    def execute(statement, params):
+        if str(statement).lstrip().startswith("SELECT venue_symbol, base_asset"):
+            return [("KRW-BTC", "BTC")]
+        rows = []
         if "symbol_news_relevance" in str(statement):
             assert params["symbols"] == ["BTC", "KRW-BTC"]
             assert params["event_market"] == "crypto"
-            return SimpleNamespace(all=lambda: ["BTC"])
-        return SimpleNamespace(all=list)
+            rows = [{"symbol": "BTC", "new_receipt": True, "prior_digest": None}]
+        return SimpleNamespace(mappings=lambda: rows)
 
-    db = SimpleNamespace(
-        execute=AsyncMock(return_value=[("KRW-BTC", "BTC")]),
-        scalars=AsyncMock(side_effect=scalars),
-    )
+    db = SimpleNamespace(execute=AsyncMock(side_effect=execute))
     base = {
         "run_id": BASE_ID,
         "cutoff_at": START.isoformat(),
@@ -216,7 +216,7 @@ async def test_missing_optional_relations_are_skipped(monkeypatch):
     )
     db = SimpleNamespace(
         scalar=AsyncMock(return_value=False),
-        scalars=AsyncMock(return_value=SimpleNamespace(all=list)),
+        execute=AsyncMock(return_value=SimpleNamespace(mappings=list)),
     )
     assert (
         await detect_changes(
@@ -229,9 +229,10 @@ async def test_missing_optional_relations_are_skipped(monkeypatch):
     )
     assert all(
         "toss_" not in str(call.args[0]) and "kr_rsi_5m" not in str(call.args[0])
-        for call in db.scalars.await_args_list
+        for call in db.execute.await_args_list
     )
     assert {call.args[1]["name"] for call in db.scalar.await_args_list} == {
+        "research.kr_auction_minute_revisions",
         "research.kr_rsi_5m",
         "research.toss_investor_ranking_snapshots",
         "research.toss_sector_ranking_snapshots",
@@ -244,11 +245,12 @@ async def test_schedule_cli_stores_trigger_and_publishes_after_commit(monkeypatc
     from app.services.candidate_scoring import build, inputs
     from scripts import candidate_scoring
 
-    async def append(*args, trigger):
+    async def append(*args, trigger, receipt_state):
+        assert receipt_state == {"tracked": [], "sources": {}}
         assert trigger == {"kind": "schedule"}
         return RUN_ID
 
-    db = MagicMock(commit=AsyncMock())
+    db = MagicMock(commit=AsyncMock(), execute=AsyncMock())
     db.__aenter__.return_value = db
 
     async def xadd(_name, fields, **_kwargs):
@@ -259,6 +261,7 @@ async def test_schedule_cli_stores_trigger_and_publishes_after_commit(monkeypatc
     redis.__aenter__.return_value = redis
     monkeypatch.setattr(db_module, "AsyncSessionLocal", lambda: db)
     monkeypatch.setattr(inputs, "load_candidates", AsyncMock(return_value=({}, {}, {})))
+    monkeypatch.setattr(inputs, "read_watchlist", AsyncMock(return_value=[]))
     monkeypatch.setattr(build, "append_run", AsyncMock(side_effect=append))
     monkeypatch.setattr(candidate_scoring, "run_stream", lambda _url: redis)
     args = SimpleNamespace(
@@ -269,3 +272,57 @@ async def test_schedule_cli_stores_trigger_and_publishes_after_commit(monkeypatc
 
     assert result["run_id"] == str(RUN_ID)
     redis.xadd.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_late_commit_is_detected_once_after_new_baseline(monkeypatch):
+    from app.services.candidate_scoring import changes, inputs
+
+    monkeypatch.setattr(inputs, "read_watchlist", AsyncMock(return_value=[]))
+    source = "research.kr_candles_1m"
+    receipt = START - timedelta(seconds=1)
+
+    def execute(statement, params):
+        rows = []
+        if source in str(statement) and params["floor"] <= receipt < params["cutoff"]:
+            rows = [
+                {
+                    "symbol": "005930",
+                    "new_receipt": receipt >= params["since"],
+                    "prior_digest": "fixture",
+                }
+            ]
+        return SimpleNamespace(mappings=lambda: rows)
+
+    def legacy_scalars(statement, params):
+        # The reviewed head used the run cutoff as its only lower bound.
+        rows = (
+            ["005930"]
+            if source in str(statement)
+            and params["since"] <= receipt < params["cutoff"]
+            else []
+        )
+        return SimpleNamespace(all=lambda: rows)
+
+    db = SimpleNamespace(
+        execute=AsyncMock(side_effect=execute),
+        scalar=AsyncMock(return_value=False),
+        scalars=AsyncMock(side_effect=legacy_scalars),
+    )
+    base = {
+        "run_id": BASE_ID,
+        "cutoff_at": START.isoformat(),
+        "buy": [{"symbol": "005930"}],
+        "_receipt_digests": {"tracked": ["005930"], "sources": {source: {}}},
+    }
+    new_cutoff = START + timedelta(minutes=5)
+    trigger = await detect_changes(db, "kr", base, new_cutoff)
+    assert trigger is not None
+    assert trigger["sources"] == [source]
+    base.update(cutoff_at=new_cutoff.isoformat())
+    base["_receipt_digests"] = await changes.receipt_digests(
+        db, "kr", {"005930"}, new_cutoff
+    )
+    assert (
+        await detect_changes(db, "kr", base, new_cutoff + timedelta(minutes=5)) is None
+    )

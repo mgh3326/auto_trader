@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.candidate_scoring.changes import detect_changes
 from tests.services.candidate_scoring.test_runs_db import _migrate
-from tests.test_hk6145_session_minutes_migration_db import conn  # noqa: F401
+from tests.test_hk6145_session_minutes_migration_db import _run_step, conn  # noqa: F401
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 _REGISTRY_MIGRATION = (
@@ -81,3 +81,172 @@ async def test_receipts_and_revisions_trigger_only_tracked_symbols(conn):  # noq
             "sources": ["public.market_event_revisions", "research.kr_candles_1m"],
             "symbols": 2,
         }
+
+
+async def test_legacy_event_symbol_and_auction_correction_trigger(conn, monkeypatch):  # noqa: F811
+    from unittest.mock import AsyncMock
+
+    from app.services.candidate_scoring import inputs
+
+    monkeypatch.setattr(inputs, "read_watchlist", AsyncMock(return_value=[]))
+    since = datetime(2026, 11, 30, 1, tzinfo=UTC)
+    seen = since + timedelta(minutes=1)
+    await conn.execute(
+        text("""
+        INSERT INTO public.market_events
+            (category, market, event_date, source, source_event_id, symbol, first_received_at)
+        VALUES ('earnings', 'kr', '2026-11-28', 'fixture', 'hk7911:legacy', '005930', :seen)
+    """),
+        {"seen": seen},
+    )
+    # The real correction relation is present on a migrated database, with
+    # a series of auction evidence columns irrelevant to this query.
+    if not await conn.scalar(
+        text("SELECT to_regclass('research.kr_auction_minute_revisions')")
+    ):
+        await conn.run_sync(
+            _migrate,
+            path=_REGISTRY_MIGRATION.with_name(
+                "20261126_hk6757_kr_auction_revisions.py"
+            ),
+        )
+    await conn.execute(
+        text("""
+        INSERT INTO research.kr_auction_minute_revisions
+            (time_utc, symbol, venue, open, high, low, close, volume, revised_at)
+        VALUES (:seen, '005930', 'KRX', 1, 1, 1, 1, 1, :seen)
+    """),
+        {"seen": seen},
+    )
+    async with AsyncSession(bind=conn) as db:
+        trigger = await detect_changes(
+            db,
+            "kr",
+            {
+                "run_id": "11111111-1111-1111-1111-111111111111",
+                "cutoff_at": since.isoformat(),
+                "buy": [{"symbol": "005930"}],
+            },
+            since + timedelta(minutes=5),
+        )
+    assert trigger["sources"] == [
+        "public.market_events",
+        "research.kr_auction_minute_revisions",
+    ]
+    assert trigger["symbols"] == 1
+
+
+async def test_revision_can_remove_the_only_tracked_symbol(conn, monkeypatch):  # noqa: F811
+    from unittest.mock import AsyncMock
+
+    from app.services.candidate_scoring import inputs
+
+    monkeypatch.setattr(inputs, "read_watchlist", AsyncMock(return_value=[]))
+    await conn.run_sync(_run_step, "upgrade")
+    since = datetime(2026, 11, 30, 15, tzinfo=UTC)
+    old, recent = since - timedelta(minutes=1), since + timedelta(minutes=1)
+    await conn.execute(
+        text("""
+        INSERT INTO public.market_events
+            (category, market, event_date, source, source_event_id, symbol, first_received_at)
+        VALUES ('earnings', 'us', '2026-11-30', 'benzinga', 'hk7911:move', 'UNTRACKED', :old)
+    """),
+        {"old": old},
+    )
+    await conn.execute(
+        text("""
+        INSERT INTO public.market_event_revisions
+            (source, category, market, source_event_id, revision_seq, content_hash,
+             observed_at, raw_payload_json)
+        VALUES
+            ('benzinga', 'earnings', 'us', 'hk7911:move', 1, 'old', :old, '{"ticker":"BRK-B"}'),
+            ('benzinga', 'earnings', 'us', 'hk7911:move', 2, 'new', :recent, '{"ticker":"UNTRACKED"}')
+    """),
+        {"old": old, "recent": recent},
+    )
+    async with AsyncSession(bind=conn) as db:
+        trigger = await detect_changes(
+            db,
+            "us",
+            {
+                "run_id": "11111111-1111-1111-1111-111111111111",
+                "cutoff_at": since.isoformat(),
+                "buy": [{"symbol": "BRK.B"}],
+            },
+            since + timedelta(minutes=5),
+        )
+    assert trigger["sources"] == ["public.market_event_revisions"]
+    assert trigger["symbols"] == 1
+
+
+async def test_postgres_receipt_committed_after_run_baseline_is_detected(
+    conn,  # noqa: F811
+    monkeypatch,
+):
+    import json
+    from unittest.mock import AsyncMock
+
+    from app.core.db import engine
+    from app.services.candidate_scoring import inputs
+    from app.services.candidate_scoring.changes import RECEIPT_FIELD, receipt_digests
+
+    monkeypatch.setattr(inputs, "read_watchlist", AsyncMock(return_value=[]))
+    since = datetime(2026, 11, 30, 1, tzinfo=UTC)
+    seen = since - timedelta(seconds=1)
+    marker = "hk7911:late-commit"
+    base = {
+        "run_id": "11111111-1111-1111-1111-111111111111",
+        "cutoff_at": since.isoformat(),
+        "buy": [{"symbol": "HK7911LATE"}],
+    }
+    async with (
+        engine.connect() as writer,
+        engine.connect() as run_store,
+        AsyncSession(bind=conn) as db,
+    ):
+        await run_store.execute(
+            text(
+                "CREATE TEMP TABLE follower_baseline (payload jsonb) ON COMMIT PRESERVE ROWS"
+            )
+        )
+        await writer.execute(
+            text("""
+            INSERT INTO public.market_events
+                (category, market, event_date, source, source_event_id, symbol, first_received_at)
+            VALUES ('earnings', 'kr', '2026-11-28', 'fixture', :marker, 'HK7911LATE', :seen)
+        """),
+            {"seen": seen, "marker": marker},
+        )
+        baseline = await receipt_digests(db, "kr", {"HK7911LATE"}, since)
+        assert baseline["sources"]["public.market_events"] == {}
+        await run_store.execute(
+            text("INSERT INTO follower_baseline VALUES (CAST(:payload AS jsonb))"),
+            {"payload": json.dumps(baseline)},
+        )
+        await run_store.commit()
+        await writer.commit()
+        try:
+            base[RECEIPT_FIELD] = await run_store.scalar(
+                text("SELECT payload FROM follower_baseline")
+            )
+            next_cutoff = since + timedelta(minutes=5)
+            trigger = await detect_changes(db, "kr", base, next_cutoff)
+            assert trigger["sources"] == ["public.market_events"]
+            base["cutoff_at"] = next_cutoff.isoformat()
+            base[RECEIPT_FIELD] = await receipt_digests(
+                db, "kr", {"HK7911LATE"}, next_cutoff
+            )
+            assert (
+                await detect_changes(db, "kr", base, next_cutoff + timedelta(minutes=5))
+                is None
+            )
+        finally:
+            await writer.execute(
+                text(
+                    "DELETE FROM public.market_events WHERE source_event_id = :marker"
+                ),
+                {"marker": marker},
+            )
+            await writer.commit()
+            await run_store.execute(text("DROP TABLE follower_baseline"))
+            await run_store.commit()
