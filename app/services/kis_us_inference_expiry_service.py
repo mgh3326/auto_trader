@@ -18,6 +18,7 @@ from app.models.execution_ledger import (
 )
 from app.models.review import KISUSInferenceExpiryEvent, LiveOrderLedger
 from app.services.execution_ledger.kis_lots import us_trading_day_window
+from app.services.execution_ledger.run_scope import covers_market_clause
 from app.services.execution_ledger.supersede import normalize_order_id, order_identity
 from app.services.kis_us_inference_expiry import (
     DECISION_REF,
@@ -130,6 +131,8 @@ async def _decide(session: AsyncSession, row: LiveOrderLedger, now: datetime) ->
                 ExecutionLedgerReconcileRun.window_start <= accepted,
                 ExecutionLedgerReconcileRun.window_end >= deadline,
                 ExecutionLedgerReconcileRun.finished_at > deadline,
+                # hk 7902: a KR-only run is not coverage of a US order.
+                covers_market_clause(ExecutionLedgerReconcileRun.notes, "us"),
             )
             .limit(1)
         )
