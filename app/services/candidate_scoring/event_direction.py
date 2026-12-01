@@ -356,7 +356,8 @@ _KR_ANALYST = """
       AND EXISTS (
           SELECT 1
           FROM jsonb_array_elements(
-                   coalesce(r.symbol_candidates, '[]'::jsonb)) AS candidate
+                   CASE WHEN jsonb_typeof(r.symbol_candidates) = 'array'
+                        THEN r.symbol_candidates ELSE '[]'::jsonb END) AS candidate
           WHERE candidate->>'symbol' = ANY(CAST(:symbol_array AS text[]))
       )
     ORDER BY r.published_date DESC, r.first_received_at DESC, r.id DESC

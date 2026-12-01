@@ -61,6 +61,16 @@ def _table(sql: str, table: str) -> str:
     return sql[start : sql.index(";", start)]
 
 
+def _v2_columns() -> set[str]:
+    spec = importlib.util.spec_from_file_location(
+        "hk8002_columns", ROOT / "alembic/versions/20261202_hk8002_plan_v2.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return set(module.NEW_COLUMNS)
+
+
 @pytest.mark.parametrize(
     ("name", "model"),
     [("level_plan_batches", batches), ("level_plans", plans)],
@@ -68,7 +78,10 @@ def _table(sql: str, table: str) -> str:
 def test_migration_matches_the_orm_model(name: str, model: Any) -> None:
     rendered = _table(_render("upgrade"), name)
     orm = str(CreateTable(model).compile(dialect=postgresql.dialect()))
-    assert _columns(rendered) == _columns(orm)
+    # hk 8002 added the v2 columns to ``level_plans`` in its own revision; the
+    # creating revision plus that one describe the model.
+    later = _v2_columns() if name == "level_plans" else set()
+    assert _columns(rendered) | later == _columns(orm)
 
 
 def test_market_symbol_check_matches_the_migration() -> None:

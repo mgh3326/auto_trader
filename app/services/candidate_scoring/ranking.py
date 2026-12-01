@@ -171,13 +171,13 @@ def rank_candidates(
     for candidate in candidates:
         symbol = candidate.symbol
         breakdown = factors[symbol]
-        if candidate.pending_news is not None:
-            total = len(applicable) + candidate.pending_news
-            if total:
-                present = sum(
-                    breakdown[name].observation is not None for name in applicable
-                )
-                readiness[symbol] = Fraction(present, total)
+        # Pending (unjudged) news links are recorded in ``pending_news`` but
+        # are not scored, so they count in neither numerator nor denominator.
+        if applicable:
+            present = sum(
+                breakdown[name].observation is not None for name in applicable
+            )
+            readiness[symbol] = Fraction(present, len(applicable))
         if held_reason is not None:
             unavailable[symbol] = held_reason
             continue

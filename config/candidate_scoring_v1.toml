@@ -1,6 +1,7 @@
-version = "v5"
+version = "v6"
 
-# Observed applicable factors / (applicable factors + pending news).
+# Observed applicable factors / applicable factors. Pending (unjudged) news
+# links are recorded as pending_news but count in neither term (hk 8014).
 # Provisional factors do not count here: they add rank weight but cannot gate
 # a board while their source is being validated (hk 7858).
 minimum_rank_readiness = "0.5"

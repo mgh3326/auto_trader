@@ -232,6 +232,25 @@ async def test_kr_goal_price_series_uses_the_same_broker(db_session):
                     ),
                 },
             )
+        # hk 8010: most stored reports carry a JSON null (not SQL NULL) in
+        # symbol_candidates; jsonb_array_elements on that scalar failed the
+        # whole KR scoring run. Such a row is simply not a candidate.
+        await db_session.execute(
+            text(
+                """
+                INSERT INTO public.research_reports
+                    (dedup_key, report_type, source, analyst, published_date,
+                     published_at_text, first_received_at, symbol_candidates,
+                     created_at, updated_at)
+                VALUES ('hk8010:naver:json-null', 'market_research',
+                        'naver_research', '미래에셋증권', DATE '2026-11-27',
+                        '2026-11-27', :received, 'null'::jsonb, :received,
+                        :received)
+                ON CONFLICT (dedup_key) DO NOTHING
+                """
+            ),
+            {"received": datetime(2026, 11, 27, 8, 0, tzinfo=KR).astimezone(UTC)},
+        )
         result = await ed.event_direction(db_session, ["HK7859D"], "kr", KR_CUTOFF)
         value = result["HK7859D"]
         assert (value.direction, value.source) == (1, ed.SOURCE_NAVER_ANALYST)
