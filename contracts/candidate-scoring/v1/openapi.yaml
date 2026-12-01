@@ -352,6 +352,16 @@ components:
           - type: boolean
           - type: 'null'
           title: Holdings Snapshot Stale
+        provisional_factors:
+          anyOf:
+          - additionalProperties:
+              $ref: '#/components/schemas/ProvisionalFactor'
+            type: object
+          - type: 'null'
+          title: Provisional Factors
+          description: 'hk 7900. Every provisional factor of the run''s policy on
+            this row: used at the provisional weight, or unused with exactly one
+            reason. Null for a row stored before the field existed.'
       additionalProperties: false
       type: object
       required:
@@ -451,6 +461,42 @@ components:
       - percentile
       - reason
       title: Factor
+    ProvisionalFactor:
+      properties:
+        state:
+          enum: [used, unused]
+          description: Used means the value entered the score at the provisional
+            (half) weight. Unused means it did not; reason says why.
+        reason:
+          enum: [not_collected, time_unproven, stale, not_applicable, null]
+          description: 'Null when used. not_collected: no source rows for the
+            symbol, the source table is absent, or the deciding row holds no
+            value. time_unproven: the deciding row''s provider/event time or our
+            receipt/stored time is not provably before the cutoff (including rows
+            received or revised after it). stale: the latest admissible value is
+            older than the factor allows (rsi_5m: not the cutoff''s KST session
+            day). not_applicable: the market or board does not use the factor.'
+        value:
+          anyOf:
+          - type: string
+            pattern: ^-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$
+          - type: 'null'
+        weight:
+          anyOf:
+          - type: string
+            pattern: ^-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$
+          - type: 'null'
+          description: The provisional weight the value carried. Null when unused.
+        source:
+          type: [string, 'null']
+          description: 'Per-symbol source. event_direction: toss_ai, analyst_action
+            or earnings_result.'
+        label:
+          enum: [점수 반영 · 미검증, null]
+      additionalProperties: false
+      type: object
+      required: [state, reason, value, weight, source, label]
+      title: ProvisionalFactor
     HTTPValidationError:
       properties:
         detail:

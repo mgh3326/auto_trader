@@ -53,9 +53,11 @@ def test_v5_policy_loads_with_provisional_weights_halved():
     assert policy.provisional_factors == {
         "rsi_5m",
         "sector_strength",
-        "toss_ai_direction",
+        "event_direction",
         "intraday_investor_flow",
     }
+    assert policy.factor_validation["event_direction"] == "provisional"
+    assert policy.factors["buy"]["event_direction"].weight == Decimal("0.5")
     assert policy.factors["buy"]["rsi_5m"].weight == Decimal("0.5")
     assert policy.factors["sell"]["rsi_5m"].weight == Decimal("0.5")
     assert policy.factors["buy"]["momentum"].weight == Decimal("1")
@@ -131,7 +133,7 @@ def test_policy_rejects_provisional_weight_outside_unit_interval(tmp_path):
 # --- applicability and stored evidence ------------------------------------
 
 
-def test_declared_slots_are_never_read_and_never_zero():
+def test_declared_slot_is_never_read_and_never_zero():
     payload = build_payload(
         {
             "buy": [
@@ -146,15 +148,17 @@ def test_declared_slots_are_never_read_and_never_zero():
     row = payload["buy"][0]
 
     validation = payload["factor_validation"]
-    for name in ("toss_ai_direction", "intraday_investor_flow"):
-        assert validation[name]["validation_state"] == "provisional"
-        assert validation[name]["source_state"] == "not_collected"
-        assert validation[name]["first_stored_session"] is None
-        assert validation[name]["source_reason"] is None
-        factor = row["factors"][name]
-        assert factor["observation"] is None
-        assert factor["percentile"] is None
-        assert factor["reason"] == "missing"
+    name = "intraday_investor_flow"
+    assert validation[name]["validation_state"] == "provisional"
+    assert validation[name]["source_state"] == "not_collected"
+    assert validation[name]["first_stored_session"] is None
+    assert validation[name]["source_reason"] is None
+    factor = row["factors"][name]
+    assert factor["observation"] is None
+    assert factor["percentile"] is None
+    assert factor["reason"] == "missing"
+    assert row["provisional_factors"][name]["state"] == "unused"
+    assert row["provisional_factors"][name]["reason"] == "not_collected"
     # The uncollected slots do not gate ranking: five validated price factors
     # still reach the 0.5 readiness floor.
     assert row["rank"] is not None
@@ -259,9 +263,10 @@ def test_validation_states_follow_the_declared_market():
 def test_rsi_5m_is_not_applicable_outside_kr():
     assert "rsi_5m" in provisional.inapplicable_factors("us")
     assert "sector_strength" in provisional.inapplicable_factors("upbit")
-    assert "toss_ai_direction" in provisional.inapplicable_factors("kr")
-    assert provisional.inapplicable_factors("kr") == {
-        "toss_ai_direction",
+    assert "event_direction" in provisional.inapplicable_factors("upbit")
+    assert provisional.inapplicable_factors("kr") == {"intraday_investor_flow"}
+    assert provisional.inapplicable_factors("us") == {
+        "rsi_5m",
         "intraday_investor_flow",
     }
 
@@ -339,27 +344,37 @@ def test_rsi_5m_null_latest_bucket_does_not_fall_back():
         rsi_row(start=kst(DAY, 13, 50), rsi=None),
         rsi_row(start=kst(DAY, 13, 45), rsi=10),
     ]
-    assert provisional.rsi_5m_observations(rows, CUTOFF) == {}
+    observations, reasons = provisional.rsi_5m_decisions(rows, CUTOFF)
+    assert observations == {}
+    assert reasons == {"000660": "not_collected"}
 
 
 def test_rsi_5m_rejects_late_or_foreign_rows():
     previous = DAY - timedelta(days=1)
     rows = [
-        rsi_row(stored=CUTOFF),  # the row appeared at the cutoff, not before it
-        rsi_row(start=kst(previous, 13, 50)),  # another session day
-        rsi_row(received=kst(DAY, 13, 40)),  # received before its own bucket
-        rsi_row(rsi=150),  # outside 0..100
+        rsi_row("A", stored=CUTOFF),  # the row appeared at the cutoff
+        rsi_row("B", start=kst(previous, 13, 50)),  # another session day
+        rsi_row("C", received=kst(DAY, 13, 40)),  # received before its bucket
+        rsi_row("D", rsi=150),  # outside 0..100
         rsi_row("000270", start=kst(DAY, 13, 50), rsi=41, venue="NTX"),
     ]
-    observations = provisional.rsi_5m_observations(rows, CUTOFF)
+    observations, reasons = provisional.rsi_5m_decisions(rows, CUTOFF)
 
     assert set(observations) == {"000270"}
     assert observations["000270"].source == "kr_rsi_5m:NTX"
+    assert reasons == {
+        "A": "time_unproven",
+        "B": "stale",
+        "C": "time_unproven",
+        "D": "not_collected",
+    }
 
 
-def test_rsi_5m_row_written_after_the_cutoff_is_not_visible():
-    # A later recorder run appends the 13:55 bucket (NULL RSI) at 14:10; a
-    # build at 14:02 must still see the value it had then.
+def test_rsi_5m_late_deciding_bucket_never_falls_back():
+    # A later recorder run appends the 13:55 bucket at 14:10. At a 14:02 build
+    # that bucket is the latest closed one, so it alone decides: it was not
+    # stored before the cutoff, so the factor is unused (time_unproven) rather
+    # than silently answered by the 13:50 bucket.
     cutoff = kst(DAY, 14, 2)
     rows = [
         rsi_row(
@@ -370,9 +385,10 @@ def test_rsi_5m_row_written_after_the_cutoff_is_not_visible():
         ),
         rsi_row(start=kst(DAY, 13, 50), rsi=40),
     ]
-    observations = provisional.rsi_5m_observations(rows, cutoff)
+    observations, reasons = provisional.rsi_5m_decisions(rows, cutoff)
 
-    assert observations["000660"].value == Decimal("40")
+    assert observations == {}
+    assert reasons == {"000660": "time_unproven"}
 
 
 def test_rsi_5m_prefers_krx_for_the_same_bucket():
@@ -482,7 +498,9 @@ async def test_empty_run_still_records_source_evidence():
 
     sources = await provisional.add_provisional_factors(db, "kr", CUTOFF, values)
 
-    assert set(sources) == {"rsi_5m", "sector_strength"}
+    assert set(sources) == {"rsi_5m", "sector_strength", "event_direction"}
+    assert sources["event_direction"]["source_state"] == "wired"
+    assert sources["event_direction"]["covered_symbols"] == 0
     assert sources["rsi_5m"]["source_state"] == "wired"
     assert sources["rsi_5m"]["first_stored_session"] is None
     assert sources["rsi_5m"]["first_stored_session_reason"] == "no_stored_session"
