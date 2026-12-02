@@ -732,3 +732,32 @@ async def cancel_and_reorder(
                 if release_warning not in warnings:
                     warnings.append(release_warning)
                 response["warnings"] = warnings
+
+
+async def fetch_all_open_orders() -> list[dict[str, Any]]:
+    """Read every ordinary and reserved open order or reject the collection."""
+    size = 100
+    rows: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for page in range(1, 51):
+        batch = await _client._request_with_auth(
+            "GET",
+            f"{_client.UPBIT_REST}/orders/open",
+            query_params={
+                "states[]": ["wait", "watch"],
+                "limit": size,
+                "page": page,
+                "order_by": "asc",
+            },
+        )
+        if not isinstance(batch, list) or len(batch) > size:
+            raise ValueError("Invalid open-order page")
+        for row in batch:
+            ident = row.get("uuid") if isinstance(row, dict) else None
+            if not isinstance(ident, str) or not ident or ident in seen:
+                raise ValueError("Open-order pagination changed during read")
+            rows.append(row)
+            seen.add(ident)
+        if len(batch) < size:
+            return rows
+    raise ValueError("Open-order pagination incomplete")

@@ -433,6 +433,8 @@ class OverseasOrderClient:
         self,
         exchange_code: str = "NASD",
         is_mock: bool = False,
+        *,
+        require_complete: bool = False,
     ) -> list[dict]:
         """
         해외주식 미체결 주문 조회 (모든 페이지 조회)
@@ -537,6 +539,14 @@ class OverseasOrderClient:
             # output: 미체결 주문 목록
             orders = js.get("output", [])
 
+            if require_complete and not isinstance(js.get("output"), list):
+                raise RuntimeError("Open-order response missing rows")
+            if (
+                require_complete
+                and not orders
+                and str(js.get("ctx_area_nk200") or "").strip()
+            ):
+                raise RuntimeError("Open-order response has an empty continuation page")
             if not orders:
                 logging.info(f"페이지 {page}에서 더 이상 주문이 없음")
                 break
@@ -558,6 +568,12 @@ class OverseasOrderClient:
             )
 
             # 연속조회 키가 없거나 이전과 동일하면 마지막 페이지
+            if (
+                require_complete
+                and new_ctx_area_nk200
+                and (new_ctx_area_nk200 == ctx_area_nk200 or page == max_pages)
+            ):
+                raise RuntimeError("Open-order pagination incomplete")
             if not new_ctx_area_nk200 or new_ctx_area_nk200 == ctx_area_nk200:
                 logging.info("마지막 페이지 도달 (연속조회 키 없음 또는 동일)")
                 break

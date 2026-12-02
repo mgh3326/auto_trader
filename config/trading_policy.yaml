@@ -1927,6 +1927,8 @@ mechanical_loss_cut:
 # mechanical_loss_cut floor. The change-flag band (§6.2 item 5) is not a number
 # in the design: it is fixed at seal time (T7), so it is not declared here.
 daily_plan:
+  # decision/2026-12-02/at-addon-loss-budget-0p5 (hk 8090)
+  add_on_estimated_loss_budget_pct: 0.5
   no_add_floor_pct: -8
   max_adopt: 10
   judged_top_n: 20

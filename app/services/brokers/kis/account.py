@@ -843,6 +843,13 @@ class AccountClient:
                     deposit = deposit_amount(item.get("frcr_dncl_amt_2"))
                 result["frcr_dncl_amt1"] = deposit
                 result["frcr_dncl_amt1_present"] = deposit is not None
+                result["foreign_orderable_cash_exact"] = deposit_amount(
+                    item.get("frcr_ord_psbl_amt1")
+                )
+                if result["foreign_orderable_cash_exact"] is None:
+                    result["foreign_orderable_cash_exact"] = deposit_amount(
+                        item.get("frcr_ord_psbl_amt")
+                    )
             results.append(result)
 
         usd_rows = [

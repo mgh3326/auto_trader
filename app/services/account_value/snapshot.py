@@ -37,6 +37,7 @@ class Observation:
     cash: dict[str, Decimal | None]
     reasons: tuple[str, ...] = ()
     fx: dict = field(default_factory=dict)
+    scoring_funding: dict | None = None
 
 
 class Reader(Protocol):

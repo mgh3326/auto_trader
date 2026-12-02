@@ -9,13 +9,23 @@ ALLOWED_METHODS = {
             "fetch_my_overseas_stocks",
             "fetch_my_stocks_with_completion",
             "inquire_integrated_margin",
+            "inquire_domestic_cash_balance",
             "inquire_overseas_margin",
         }
     ),
+    "kis_orders": frozenset({"inquire_korea_orders", "inquire_overseas_orders"}),
+    "upbit_orders": frozenset({"fetch_all_open_orders"}),
     "kis_close": frozenset({"close"}),
     "upbit": frozenset({"fetch_my_coins"}),
     "toss": frozenset(
-        {"accounts", "holdings", "buying_power", "exchange_rate", "aclose"}
+        {
+            "accounts",
+            "holdings",
+            "buying_power",
+            "exchange_rate",
+            "list_orders",
+            "aclose",
+        }
     ),
 }
 

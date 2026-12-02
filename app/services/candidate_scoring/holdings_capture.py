@@ -13,6 +13,7 @@ from app.services.brokers.binance.usdm_position_snapshot import (
     client_from_env,
     load_confirmed,
 )
+from app.services.candidate_scoring.add_on_budget import FUNDING_KEY
 
 _INSERT = text("""
     INSERT INTO review.candidate_scoring_holdings
@@ -118,8 +119,12 @@ async def capture_holdings(
     observed_at = datetime.now(UTC)
     reader = BrokerReader(session, broker, market)
     try:
-        (observation,) = await reader.read(scoring=True, observed_at=observed_at)
+        (observation,) = await reader.read(
+            scoring=True, observed_at=observed_at, capture_funding=True
+        )
         row = serialize(observation)
+        if observation.scoring_funding is not None:
+            row["cash"][FUNDING_KEY] = observation.scoring_funding
         if "account_identity_unknown" in row["reasons"]:
             raise ValueError("scoring holdings account identity unavailable")
     except Exception:

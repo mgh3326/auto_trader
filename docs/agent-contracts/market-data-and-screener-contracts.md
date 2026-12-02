@@ -3311,28 +3311,43 @@ KR 종목 하나를 세션별로 저장된 데이터만으로 추적해 단계�
 주문/브로커 import 부재를 고정), 쓰기·스케줄러·MCP 연결이 없다. 저장된 데이터가 답하지 못하는 값은 0이 아니라 `unknown`과 그 출처로
 표시한다. 첫 보고서: `docs/research/kr-case-retro-2026-12-01.md`.
 
-### Scored add-on sizing (hk 8080)
+### Scored add-on sizing (hk 8080, hk 8090)
 
 The scoring run records sizing under `add_on_comparison.accounts[account_ref].add_ons[symbol]`.
 The KR-only `daily_plan.no_add_floor_pct` verdict and the ranking against new buys and
 cash take precedence. A rejected row retains its closed reason and zero amount.
 Only the winning add-on gets a sizing record.
 
-The cap is the minimum of settled cash less outstanding buy reservations, remaining
-symbol notional, remaining sector notional, and the loss limit, all in the plan's
-quote currency. Live cash comes from the same account's latest eligible account-value
-snapshot. Other accounts and projected sell proceeds contribute nothing. The
-hk 8027/8061 reservation book applies to KIS mock. A live scoring account without
-authoritative reservations records `reservation_unknown`. The symbol cap uses the
-market's policy band maximum less marked symbol exposure. The sizing-only sector
-cap uses `portfolio.sector_cluster_cap_pct` of account value less marked exposure to
-the market's sector. Missing sector or valuation is `sector_cap_unknown`. The
-loss limit currently has no approved policy value and is recorded as
-`loss_cap_undefined`. A missing term gives zero and leaves the total cap unknown.
+`daily_plan.add_on_estimated_loss_budget_pct` is 0.5% of the same account's
+eligible net asset snapshot, converted to the market's quote currency
+(`decision/2026-12-02/at-addon-loss-budget-0p5`). Both tranches share that
+budget. The loss estimate uses the upper entry price for both tranches, the
+plan's stop (or close invalidation when a stop is absent) less the existing
+protective slippage assumption, and the scoring policy's round-trip cost
+charged on entry notional. Quantities round down to the market's quantity
+step. The first tranche receives any odd unit and the second requires a
+confirmed first fill, price at or below support, and an unchanged thesis. Both
+tranches fit under the minimum of the remaining loss budget expressed as
+quantity, confirmed orderable cash, remaining symbol cap, and remaining
+sector cap. Unknown inputs give zero and a closed reason. This estimate
+assumes an exit at the modeled price and can be exceeded by a price gap.
 
-The eligible v2 buy zone supplies the first price (upper bound), second-entry
-support (lower bound), and invalidation (stop). The close must be above both the
-stop and the plan's separate close-invalidation price. The first quantity rounds
-down to the market quantity step. The second condition requires the first fill and
-an unchanged thesis, with sizing subject to the remaining cap at that point.
-Sizing is scoring evidence. The level-plan buy-row work is tracked in hk 8088.
+The scoring holdings capture records the same broker account's open orders
+and confirmed orderable cash in a versioned JSON field of the existing
+observation. Its usual capture step precedes scheduled scoring. The scoring
+builder remains database-only and uses eligible evidence at most 15 minutes
+old. KIS caps orderable cash by the broker-reported current deposit. Upbit uses
+the unlocked KRW balance. The Toss DTO does not establish settled orderable
+cash, so the builder records unknown there. A later capture after a sell fill
+provides the next orderable balance. Open sells, projected proceeds and
+valuation-snapshot cash provide no buying power.
+
+The account portfolio projection records marked holdings and outstanding
+buy/sell notionals by symbol. For concentration, open buys add to current
+positions and open sells provide no headroom. Within a held symbol, buys
+still open count conservatively as concurrent add-on exposure, including any
+part of those orders already filled. Scoring has no durable tranche-to-order
+identity before hk 8088. The aggregate includes these exposures and the
+current proposed split, with a known subtotal when an open listing or its
+stop evidence is unproven. The aggregate is reporting only. Sizing and
+observations provide no send authority.

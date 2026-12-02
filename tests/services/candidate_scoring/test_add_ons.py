@@ -255,7 +255,7 @@ async def test_sizing_reads_same_account_cash_and_v2_levels(
     from app.services.candidate_scoring.add_ons import load_add_on_evidence
 
     ref = inputs._account_ref(ACCOUNT)
-    observed = CUTOFF - timedelta(hours=1)
+    observed = CUTOFF - timedelta(minutes=1)
     symbol = "AAPL"
     other = "toss:toss_live:" + "b" * 64
     holder = {"symbol": symbol, "quantity": "2", "currency": "USD"}
@@ -307,22 +307,76 @@ async def test_sizing_reads_same_account_cash_and_v2_levels(
                 ]
             )
         if "p.side = 'reduce'" in sql:
-            return SimpleNamespace(mappings=lambda: [])
+            return SimpleNamespace(
+                mappings=lambda: [
+                    {
+                        "symbol": "MSFT",
+                        "stop_price": "90",
+                        "thesis_state": "intact",
+                        "valid_until": CUTOFF + timedelta(hours=1),
+                    }
+                ]
+            )
         if "sector_updated_at" in sql:
-            rows = [(symbol, 5)] if sector_known else []
+            rows = [(symbol, 5), ("MSFT", 5)] if sector_known else []
             return SimpleNamespace(tuples=lambda: SimpleNamespace(all=lambda: rows))
         raise AssertionError(sql)
 
     evidence = AddOnInputs(
-        accounts={ref: AccountHoldings(observed, True, {symbol: holder}, ACCOUNT)}
+        accounts={
+            ref: AccountHoldings(
+                observed,
+                True,
+                {symbol: holder, "MSFT": {"quantity": "2"}},
+                ACCOUNT,
+                funding={
+                    "orderable_cash": "120",
+                    "open_orders": [
+                        {
+                            "symbol": symbol,
+                            "side": "buy",
+                            "price": "99",
+                            "remaining": "1",
+                            "filled": "1",
+                        },
+                        {
+                            "symbol": "MSFT",
+                            "side": "buy",
+                            "price": "95",
+                            "remaining": "1",
+                            "filled": "0",
+                        },
+                        {
+                            "symbol": symbol,
+                            "side": "sell",
+                            "price": "101",
+                            "remaining": "1",
+                            "filled": "0",
+                        },
+                    ],
+                },
+            )
+        }
     )
     bar = Bar(Decimal(close), Decimal(95), Decimal(500), observed, observed, "fixture")
     await load_add_on_evidence(
         SimpleNamespace(execute=execute),
         "us",
         CUTOFF,
-        {symbol},
-        {symbol: [bar]},
+        {symbol, "MSFT"},
+        {
+            symbol: [bar],
+            "MSFT": [
+                Bar(
+                    Decimal(100),
+                    Decimal(95),
+                    Decimal(500),
+                    observed,
+                    observed,
+                    "fixture",
+                )
+            ],
+        },
         evidence,
     )
     comparison = AddOnComparison.model_validate(
@@ -338,25 +392,116 @@ async def test_sizing_reads_same_account_cash_and_v2_levels(
         assert (outcome.add_on, outcome.reason) == (0, "below_invalidation")
         assert outcome.sizing is None
         return
-    assert (outcome.add_on, outcome.reason) == (0, "reservation_unknown")
+    assert outcome.reason == (None if sector_known else "sector_cap_unknown")
     sizing = outcome.sizing
     assert sizing is not None
-    assert sizing.amount == "0"
-    assert sizing.settled_cash == "9800"
-    assert sizing.reserved_notional is None
-    assert sizing.limits == {
-        "account_available_cash": None,
-        "symbol_remaining_cap": "250",
-        "sector_remaining_cap": "801" if sector_known else None,
-        "loss_limit_cap": None,
-    }
-    assert sizing.blockers == [
-        "reservation_unknown",
-        *([] if sector_known else ["sector_cap_unknown"]),
-        "loss_cap_undefined",
-    ]
+    assert Decimal(sizing.amount) == (99 if sector_known else 0)
+    # Gross account valuation had $9,800 USD cash. Only the independently
+    # observed $120 can fund this run, even with a $101 open sell.
+    assert sizing.orderable_cash == "120"
+    assert sizing.reserved_notional == "194"
+    assert sizing.limits["account_available_cash"] == "120"
+    assert sizing.limits["symbol_remaining_cap"] == "151"
+    assert sizing.limits["sector_remaining_cap"] == ("407" if sector_known else None)
+    assert Decimal(sizing.estimated_loss_budget) == Decimal("50.05")
+    assert Decimal(sizing.reserved_estimated_loss) == Decimal("16.038")
+    assert Decimal(sizing.estimated_loss_per_unit) == Decimal("8.019")
     assert sizing.first_price == "99"
-    assert sizing.first_quantity == "0"
     assert sizing.second_condition is not None
     assert sizing.second_condition.price_at_or_below == "95"
     assert sizing.invalidation == "92"
+
+    portfolio = comparison.accounts[ref].portfolio
+    assert portfolio is not None
+    assert portfolio.symbol_exposure[symbol].model_dump() == {
+        "holdings_notional": "200",
+        "open_buy_notional": "99",
+        "open_sell_notional": "101",
+        "total_notional": "299",
+    }
+    assert portfolio.symbol_exposure["MSFT"].total_notional == "295"
+    assert portfolio.open_add_on_estimated_loss == {symbol: "16.038", "MSFT": "5.995"}
+    assert Decimal(portfolio.aggregate_estimated_loss) == Decimal(
+        "30.052" if sector_known else "22.033"
+    )
+
+
+@pytest.mark.parametrize(
+    ("settled", "orderable", "expected"),
+    [
+        ("120", "220", "120"),  # Buying power includes unsettled sale proceeds.
+        ("220", "220", "220"),  # The later cash read confirms the proceeds.
+        ("220", "90", "90"),
+        ("220", None, None),
+        (None, "220", None),
+        ("0", "220", "0"),
+    ],
+)
+async def test_orderable_capture_requires_broker_cash_and_settlement(
+    settled, orderable, expected, monkeypatch
+):
+    from app.services.brokers.kis.domestic_orders import DomesticOrderClient
+    from app.services.candidate_scoring.funding_capture import kis_funding
+
+    read_orders = AsyncMock(
+        return_value=[
+            {
+                "ord_no": "1",
+                "sll_buy_dvsn_cd": "02",
+                "pdno": "005930",
+                "ord_qty": "3",
+                "ccld_qty": "1",
+                "ord_unpr": "100",
+            }
+        ]
+    )
+    monkeypatch.setattr(DomesticOrderClient, "inquire_korea_orders", read_orders)
+    account = SimpleNamespace(
+        inquire_domestic_cash_balance=AsyncMock(
+            return_value={
+                "raw": {"dnca_tot_amt": settled, "stck_cash_ord_psbl_amt": orderable}
+            }
+        )
+    )
+    result = await kis_funding(account, object(), "kr")
+    read_orders.assert_awaited_once_with(require_complete=True)
+    assert result == {
+        "orderable_cash": expected,
+        "open_orders": [
+            {
+                "symbol": "005930",
+                "side": "buy",
+                "price": "100",
+                "remaining": "2",
+                "filled": "1",
+            }
+        ],
+    }
+
+
+async def test_scoring_capture_publishes_funding_with_same_account_observation(
+    monkeypatch,
+):
+    from app.services.account_value.snapshot import Observation
+    from app.services.candidate_scoring import holdings_capture
+
+    observed = CUTOFF - timedelta(minutes=1)
+    evidence = {"orderable_cash": "220", "open_orders": []}
+    snapshot = Observation(
+        ACCOUNT,
+        "kr",
+        observed.date(),
+        observed,
+        (),
+        {"KRW": None},
+        scoring_funding=evidence,
+    )
+    reader = AsyncMock(return_value=[snapshot])
+    published = AsyncMock()
+    monkeypatch.setattr(holdings_capture.BrokerReader, "read", reader)
+    monkeypatch.setattr(holdings_capture, "_commit_observation", published)
+    await holdings_capture.capture_holdings(object(), "kis", "kr", commit=True)
+    assert reader.await_args.kwargs["capture_funding"] is True
+    stored = published.await_args.args[1]
+    assert stored["account"] == ACCOUNT
+    assert stored["cash"] == {"KRW": None, "add_on_funding_v1": evidence}

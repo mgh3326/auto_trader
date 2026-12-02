@@ -377,7 +377,8 @@ def test_shipped_config_validates():
     doc = TradingPolicyDocument.model_validate(_raw())
     assert doc.version == load_trading_policy().version
     assert doc.version == "2026-11-02.1"
-    assert policy_content_hash() == "4c0f1bdcfa06"
+    assert policy_content_hash() == "de9aa9b981a4"
+    assert doc.daily_plan.add_on_estimated_loss_budget_pct == 0.5
     # verbatim seed values from the playbook policy_keys
     assert doc.thresholds["portfolio.sector_cluster_cap_pct"].value == 10
     assert doc.thresholds["sell.loss_guard_min_multiple"].value == 1.01
@@ -4281,4 +4282,12 @@ def test_876_day_expiry_kst_map_must_declare_exactly_the_live_modes(broker_map):
     raw = _raw()
     raw["thresholds"]["order.day_expiry_kst"]["value"] = broker_map
     with pytest.raises(ValidationError):
+        TradingPolicyDocument.model_validate(raw)
+
+
+@pytest.mark.parametrize("value", [0, -0.5, 100.01, True, "0.5", float("nan")])
+def test_add_on_loss_budget_requires_a_positive_percentage(value):
+    raw = _raw()
+    raw["daily_plan"]["add_on_estimated_loss_budget_pct"] = value
+    with pytest.raises(ValidationError, match="add_on_estimated_loss_budget_pct"):
         TradingPolicyDocument.model_validate(raw)

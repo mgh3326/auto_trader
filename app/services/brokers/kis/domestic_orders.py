@@ -202,6 +202,8 @@ class DomesticOrderClient:
     async def inquire_korea_orders(
         self,
         is_mock: bool = False,
+        *,
+        require_complete: bool = False,
     ) -> list[dict]:
         """
         국내주식 정정취소가능주문 조회 (모든 페이지 조회)
@@ -244,6 +246,7 @@ class DomesticOrderClient:
         tr_cont = ""  # 연속조회 구분: 최초 조회 시 공백, 연속 조회 시 "N"
         page = 1
         max_pages = 10  # 최대 페이지 수 제한
+        token_refresh_resubmits = 0
 
         logging.info("국내주식 미체결 주문 조회 시작")
 
@@ -279,6 +282,12 @@ class DomesticOrderClient:
 
             if js.get("rt_cd") != "0":
                 if js.get("msg_cd") in ["EGW00123", "EGW00121"]:
+                    if (
+                        require_complete
+                        and token_refresh_resubmits >= _MAX_TOKEN_REFRESH_RESUBMITS
+                    ):
+                        raise RuntimeError("Open-order token refresh exhausted")
+                    token_refresh_resubmits += 1
                     await self._parent._token_manager.clear_token(
                         hdr["authorization"].removeprefix("Bearer ")
                     )
@@ -292,6 +301,14 @@ class DomesticOrderClient:
             # output: 미체결 주문 목록
             orders = js.get("output", [])
 
+            if require_complete and not isinstance(js.get("output"), list):
+                raise RuntimeError("Open-order response missing rows")
+            if (
+                require_complete
+                and not orders
+                and str(js.get("ctx_area_nk100") or "").strip()
+            ):
+                raise RuntimeError("Open-order response has an empty continuation page")
             if not orders:
                 logging.info(f"페이지 {page}에서 더 이상 주문이 없음")
                 break
@@ -313,6 +330,12 @@ class DomesticOrderClient:
             )
 
             # 연속조회 키가 없거나 이전과 동일하면 마지막 페이지
+            if (
+                require_complete
+                and new_ctx_area_nk100
+                and (new_ctx_area_nk100 == ctx_area_nk100 or page == max_pages)
+            ):
+                raise RuntimeError("Open-order pagination incomplete")
             if not new_ctx_area_nk100 or new_ctx_area_nk100 == ctx_area_nk100:
                 logging.info("마지막 페이지 도달 (연속조회 키 없음 또는 동일)")
                 break

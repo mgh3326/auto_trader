@@ -941,6 +941,7 @@ class TossReadClient:
         to_date: str | None = None,
         cursor: str | None = None,
         limit: int | None = None,
+        require_order_rows: bool = False,
     ):
         params = {
             key: value
@@ -954,15 +955,19 @@ class TossReadClient:
             }.items()
             if value is not None
         }
-        return parse_orders(
-            await self._request(
-                "GET",
-                "/api/v1/orders",
-                group=TossApiGroup.ORDER_HISTORY,
-                params=params,
-                account_required=True,
-            )
+        raw = await self._request(
+            "GET",
+            "/api/v1/orders",
+            group=TossApiGroup.ORDER_HISTORY,
+            params=params,
+            account_required=True,
         )
+        if require_order_rows and (
+            not isinstance(raw.get("orders"), list)
+            or type(raw.get("hasNext")) is not bool
+        ):
+            raise ValueError("Open-order response missing rows or pagination state")
+        return parse_orders(raw)
 
     async def get_order(self, order_id: str):
         return parse_order(

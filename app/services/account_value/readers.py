@@ -105,7 +105,13 @@ class BrokerReader:
         self.market = market
         self.account = self.unknown_account
 
-    async def read(self, *, scoring: bool = False, observed_at: datetime | None = None):
+    async def read(
+        self,
+        *,
+        scoring: bool = False,
+        observed_at: datetime | None = None,
+        capture_funding: bool = False,
+    ):
         now = observed_at or datetime.now(UTC)
         reasons = []
         identity = None
@@ -114,6 +120,7 @@ class BrokerReader:
         average_costs: dict[str, Decimal] = {}
         currency = "USD" if self.market == "us" else "KRW"
         cash = {currency: None}
+        funding = None
         if self.broker == "upbit" and self.market == "crypto":
             from app.services.brokers.upbit import client
 
@@ -123,6 +130,7 @@ class BrokerReader:
             rows = await view.fetch_my_coins()
             if not isinstance(rows, list):
                 raise ValueError("invalid broker balance response")
+            available_krw = None
             for row in rows:
                 if not isinstance(row, dict):
                     reasons.append("invalid_broker_balance")
@@ -146,8 +154,13 @@ class BrokerReader:
                     if cash["KRW"] is not None:
                         reasons.append("duplicate_cash")
                     cash["KRW"] = quantity
+                    available_krw = balance
                 elif quantity > 0:
                     holdings.append((to_upbit_symbol(code), quantity))
+            if capture_funding and identity is not None:
+                from app.services.candidate_scoring.funding_capture import upbit_funding
+
+                funding = await upbit_funding(available_krw if not reasons else None)
         elif self.broker == "kis" and self.market in {"kr", "us"}:
             from app.services.invest_home_readers import SafeKISClient
 
@@ -187,6 +200,14 @@ class BrokerReader:
                 reasons.append("cash_allocation_unknown")
                 if scoring:
                     reasons.append("cash_unknown")
+                    if capture_funding and identity is not None:
+                        from app.services.candidate_scoring.funding_capture import (
+                            kis_funding,
+                        )
+
+                        funding = await kis_funding(
+                            view, client, "kr" if self.market == "kr" else "us"
+                        )
                 elif self.market == "kr":
                     margin = await view.inquire_integrated_margin()
                     raw = (
@@ -241,6 +262,12 @@ class BrokerReader:
                             cost = _decimal(item.average_purchase_price)
                             if cost is not None and cost > 0:
                                 average_costs[symbol] = cost
+                if capture_funding and identity is not None:
+                    from app.services.candidate_scoring.funding_capture import (
+                        toss_funding,
+                    )
+
+                    funding = await toss_funding(view, self.market)
             finally:
                 await view.aclose()
             # Buying power is not evidence of allocated cash.
@@ -274,6 +301,7 @@ class BrokerReader:
                 positions,
                 cash,
                 tuple(reasons),
+                scoring_funding=funding,
             )
         ]
 

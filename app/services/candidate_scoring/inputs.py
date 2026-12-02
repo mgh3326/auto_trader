@@ -17,6 +17,7 @@ from app.models.kr_trading_flags import KRSymbolTradingFlag
 from app.models.upbit_symbol_universe import UpbitSymbolUniverse
 from app.models.us_symbol_universe import USSymbolUniverse
 from app.services.account_value.identity import valid_account
+from app.services.candidate_scoring.add_on_budget import FUNDING_KEY
 from app.services.candidate_scoring.add_ons import AccountHoldings, AddOnInputs
 from app.services.candidate_scoring.non_price import add_non_price
 from app.services.candidate_scoring.policy import Market
@@ -74,14 +75,14 @@ _HOLDINGS = text("""
                CASE WHEN holdings = '[]'::jsonb
                     THEN reasons || '["holdings_completeness_unknown"]'::jsonb
                     ELSE reasons END AS reasons,
-               observed_at, 0 AS priority
+               observed_at, 0 AS priority, NULL::jsonb AS funding
         FROM review.account_value_snapshots
         WHERE market IN ('kr', 'us', 'crypto') AND observed_at < :cutoff
           AND CASE WHEN current_setting('track_commit_timestamp') = 'on'
                    THEN pg_xact_commit_timestamp(xmin) < :cutoff ELSE false END
         UNION ALL
         SELECT s.id, s.account, s.market, s.holdings, s.reasons,
-               s.observed_at, 1 AS priority
+               s.observed_at, 1 AS priority, s.cash -> :funding_key AS funding
         FROM review.candidate_scoring_holdings AS s
         JOIN review.candidate_scoring_holdings_publications AS p
           ON p.snapshot_id = s.id
@@ -93,10 +94,10 @@ _HOLDINGS = text("""
         FROM eligible
     )
     SELECT DISTINCT ON (account, market) account, market, holdings, reasons,
-                                         observed_at, last_good_snapshot_at
+                                         observed_at, last_good_snapshot_at, funding
     FROM series
     ORDER BY account, market, observed_at DESC, priority DESC, id DESC
-""")
+""").bindparams(funding_key=FUNDING_KEY)
 _CRYPTO_SYMBOLS = text("""
     SELECT venue_symbol FROM (
         SELECT DISTINCT ON (i.venue_symbol) i.venue_symbol,
@@ -295,6 +296,7 @@ def _active_holdings(
                     and _positive_quantity(holding.get("quantity"))
                 },
                 identity=row["account"],
+                funding=row.get("funding"),
             )
         accounts[ref] = {
             "state": state,
@@ -940,7 +942,7 @@ async def load_candidates(
         exclusions = await _kr_inputs(db, values, cutoff)
     if symbols and market == "upbit":
         exclusions = await _upbit_exclusions(db, symbols, cutoff)
-    if add_ons is not None and by_side["sell"]:
+    if add_ons is not None and add_ons.accounts:
         from app.services.candidate_scoring.add_ons import load_add_on_evidence
 
         await load_add_on_evidence(

@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime
 from decimal import Decimal
+from fractions import Fraction
 
 import pytest
 
@@ -9,23 +10,96 @@ from app.schemas.candidate_scoring import AddOnComparison
 from app.services.candidate_scoring.add_on_budget import (
     AccountCash,
     EntryLevels,
+    PlanLoss,
     RiskCaps,
+    size_add_on,
 )
 from app.services.candidate_scoring.add_ons import (
     AccountHoldings,
     AddOnInputs,
     compare_accounts,
 )
+from app.services.trading_policy_service import load_trading_policy
 
 pytestmark = pytest.mark.unit
 NOW = datetime(2026, 12, 2, tzinfo=UTC)
 ACCOUNT = "account"
-OTHER = "other"
 SYMBOL = "005930"
-LEVELS = EntryLevels(Decimal(3), Decimal(2), Decimal(1))
+LEVELS = EntryLevels(Decimal(100), Decimal(99), Decimal(95))
 
 
-def _outcome(*, cash=None, caps=None, floor=None, add_score="3/4", new_score="1/4"):
+@pytest.mark.parametrize(
+    ("available", "symbol_cap", "sector_cap", "budget", "binding"),
+    [
+        (1000, 2000, 3000, 500_000, "account_available_cash"),
+        (2000, 1000, 3000, 500_000, "symbol_remaining_cap"),
+        (2000, 3000, 1000, 500_000, "sector_remaining_cap"),
+        (2000, 3000, 4000, 52, "estimated_loss_budget"),
+    ],
+)
+def test_names_each_binding_limit(available, symbol_cap, sector_cap, budget, binding):
+    sizing = size_add_on(
+        "kr",
+        AccountCash(Decimal(available), Decimal(0)),
+        RiskCaps(Fraction(symbol_cap), Fraction(sector_cap)),
+        LEVELS,
+        PlanLoss(Fraction(budget), Fraction(), Decimal(20)),
+    )
+    assert sizing["blockers"] == []
+    assert Decimal(sizing["total_cap"]) == 1000
+    assert Decimal(sizing["amount"]) == 995
+    assert Decimal(sizing["first_quantity"]) == Decimal(sizing["second_quantity"]) == 5
+    assert sizing["binding_constraints"] == [binding]
+
+
+@pytest.mark.parametrize("reserved", [0, 260_000, 510_000])
+def test_first_and_second_tranche_share_the_budget(reserved):
+    policy_pct = load_trading_policy().daily_plan.add_on_estimated_loss_budget_pct
+    budget = Fraction(100_000_000) * Fraction(str(policy_pct)) / 100
+    sizing = size_add_on(
+        "kr",
+        AccountCash(Decimal(100_000_000), Decimal(0)),
+        RiskCaps(Fraction(100_000_000), Fraction(100_000_000)),
+        LEVELS,
+        PlanLoss(budget, Fraction(reserved), Decimal(20)),
+    )
+    assert Decimal(sizing["estimated_loss_budget"]) == 500_000
+    assert Decimal(sizing["estimated_loss_per_unit"]) == Decimal("5.2")
+    first, second = (Decimal(sizing[k]) for k in ("first_quantity", "second_quantity"))
+    assert first + second == max(budget - reserved, 0) // Fraction("5.2")
+    assert first >= second and first - second <= 1
+    assert Decimal(sizing["estimated_loss"]) == (first + second) * Decimal("5.2")
+    assert sizing["second_condition"] == {
+        "price_at_or_below": "99",
+        "requires_first_fill": True,
+        "requires_unchanged_thesis": True,
+    }
+
+
+def test_no_stop_blocks_a_funded_plan():
+    sizing = size_add_on(
+        "kr",
+        AccountCash(Decimal(1000), Decimal(0)),
+        RiskCaps(Fraction(1000), Fraction(1000)),
+        None,
+        PlanLoss(Fraction(500), Fraction()),
+        basis_blocker="stop_basis_unknown",
+    )
+    assert (sizing["amount"], sizing["blockers"]) == ("0", ["stop_basis_unknown"])
+
+
+@pytest.mark.parametrize(
+    ("floor", "add_score", "new_score", "reason"),
+    [
+        (Decimal("-8"), "3/4", "1/4", "at_or_below_no_add_floor"),
+        (None, "3/4", "7/8", "new_buy_higher_or_tied"),
+        (None, "1/4", "1/8", "cash_higher_or_tied"),
+        (None, "3/4", "1/4", "reservation_unknown"),
+    ],
+)
+def test_comparison_precedes_sizing_and_other_account_cannot_fund(
+    floor, add_score, new_score, reason
+):
     inputs = AddOnInputs(
         accounts={
             ACCOUNT: AccountHoldings(
@@ -36,8 +110,7 @@ def _outcome(*, cash=None, caps=None, floor=None, add_score="3/4", new_score="1/
         no_add_floor_pct=floor,
         discovered_buys={"000660"},
         market="kr",
-        cash=cash or {},
-        caps=caps or {},
+        cash={"other": AccountCash(Decimal(1000), Decimal(0))},
         levels={SYMBOL: LEVELS},
     )
     ranked = [
@@ -47,80 +120,10 @@ def _outcome(*, cash=None, caps=None, floor=None, add_score="3/4", new_score="1/
     comparison = AddOnComparison.model_validate(
         compare_accounts(ranked, inputs, NOW, 7)
     )
-    return comparison.accounts[ACCOUNT].add_ons[SYMBOL]
-
-
-@pytest.mark.parametrize(
-    ("available", "symbol_cap", "sector_cap", "loss_cap", "binding"),
-    [
-        (10, 20, 30, 40, "account_available_cash"),
-        (20, 10, 30, 40, "symbol_remaining_cap"),
-        (20, 30, 10, 40, "sector_remaining_cap"),
-        (20, 30, 40, 10, "loss_limit_cap"),
-    ],
-)
-def test_names_each_binding_limit(available, symbol_cap, sector_cap, loss_cap, binding):
-    outcome = _outcome(
-        cash={
-            ACCOUNT: AccountCash(Decimal(available + 5), Decimal(5)),
-            OTHER: AccountCash(Decimal(1000), Decimal(0)),
-        },
-        caps={
-            (ACCOUNT, SYMBOL): RiskCaps(
-                Decimal(symbol_cap), Decimal(sector_cap), Decimal(loss_cap)
-            )
-        },
-    )
-    sizing = outcome.sizing
-    assert sizing is not None
-    assert sizing.total_cap == "10"
-    assert sizing.amount == "9"
-    assert sizing.first_quantity == "3"
-    assert sizing.first_price == "3"
-    assert sizing.second_condition is not None
-    assert sizing.second_condition.model_dump() == {
-        "price_at_or_below": "2",
-        "requires_first_fill": True,
-        "requires_unchanged_thesis": True,
-    }
-    assert sizing.invalidation == "1"
-    assert sizing.binding_constraints == [binding]
-    assert outcome.reason is None
-
-
-def test_other_account_cannot_supply_cash_or_reservations():
-    outcome = _outcome(
-        cash={OTHER: AccountCash(Decimal(1000), Decimal(0))},
-        caps={(ACCOUNT, SYMBOL): RiskCaps(Decimal(100), Decimal(100), Decimal(100))},
-    )
-    assert outcome.add_on == 0
-    assert outcome.reason == "reservation_unknown"
-    assert outcome.sizing is not None
-    assert outcome.sizing.amount == "0"
-    assert outcome.sizing.settled_cash is None
-    assert outcome.sizing.reserved_notional is None
-
-
-def test_loss_cap_undefined_closes_an_otherwise_funded_row():
-    outcome = _outcome(
-        cash={ACCOUNT: AccountCash(Decimal(10), Decimal(0))},
-        caps={(ACCOUNT, SYMBOL): RiskCaps(Decimal(100), Decimal(100))},
-    )
-    assert (outcome.add_on, outcome.reason) == (0, "loss_cap_undefined")
-    assert outcome.sizing is not None
-    assert outcome.sizing.amount == "0"
-    assert outcome.sizing.total_cap is None
-
-
-@pytest.mark.parametrize(
-    ("floor", "add_score", "new_score", "reason"),
-    [
-        (Decimal("-8"), "3/4", "1/4", "at_or_below_no_add_floor"),
-        (None, "3/4", "7/8", "new_buy_higher_or_tied"),
-        (None, "1/4", "1/8", "cash_higher_or_tied"),
-    ],
-)
-def test_closed_comparison_reason_takes_precedence(floor, add_score, new_score, reason):
-    outcome = _outcome(floor=floor, add_score=add_score, new_score=new_score)
+    outcome = comparison.accounts[ACCOUNT].add_ons[SYMBOL]
     assert (outcome.add_on, outcome.reason) == (0, reason)
-    assert outcome.sizing is None
+    if reason == "reservation_unknown":
+        assert outcome.sizing is not None
+        assert outcome.sizing.orderable_cash is None
+    else:
+        assert outcome.sizing is None
