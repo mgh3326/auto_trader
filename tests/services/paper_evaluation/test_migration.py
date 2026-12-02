@@ -504,6 +504,8 @@ async def test_real_postgresql_upgrade_downgrade_upgrade_single_head() -> None:
                 "kr_market_deposit_credit",
                 "krx_official_daily",
                 "krx_short_daily",
+                # hk 8035: insert-only KR program-trading observations (create_all builds it).
+                "kr_program_trading_observations",
                 # hk 7356: rows reference snapshots, so rows drop first.
                 "upbit_exec_candidate_rows",
                 "upbit_exec_candidate_snapshots",
