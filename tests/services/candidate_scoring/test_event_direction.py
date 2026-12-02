@@ -230,6 +230,14 @@ async def test_toss_signal_wins_over_analyst_and_earnings(monkeypatch):
     assert value.event_ref == "toss-ai:2026-11-30:005930"
 
 
+async def test_toss_signal_received_after_cutoff_is_unused(monkeypatch):
+    row = _toss_row(received_at=CUTOFF_KR + timedelta(minutes=1))
+    row["observed_at"] = CUTOFF_KR - timedelta(minutes=20)
+    _patch(monkeypatch, toss=[row])
+    result = await _run("kr", CUTOFF_KR, ["005930"])
+    assert result["005930"].missing
+
+
 async def test_toss_unknown_token_falls_through_to_analyst(monkeypatch):
     _patch(
         monkeypatch,

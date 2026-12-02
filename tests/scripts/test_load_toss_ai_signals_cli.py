@@ -355,3 +355,75 @@ async def test_commit_mode_writes_nothing_when_a_date_failed(
     assert calls == []
     printed = json.loads(capsys.readouterr().out)
     assert printed["commit_skipped"] == "read_failed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("corrupt_day", ["2026-11-29", "2026-11-30"])
+async def test_truncated_capture_skips_commit_after_parsing_rows(
+    tmp_path: Path, monkeypatch, capsys, corrupt_day: str
+) -> None:
+    from scripts import load_toss_ai_signals as cli
+
+    _write_lines(tmp_path / "2026-11-30" / "signals.jsonl", [_detail("valid")])
+    archive = tmp_path / corrupt_day / "signals.jsonl.gz"
+    _write_lines(archive, [_detail("partial")] * 100)
+    archive.write_bytes(archive.read_bytes()[:-8])
+
+    async def unexpected_commit(*_args):
+        pytest.fail("attempted to commit after an incomplete capture read")
+
+    monkeypatch.setattr(cli, "_commit", unexpected_commit)
+    code = await cli.run(
+        cli.parse_args(
+            [
+                "--from-date",
+                "2026-11-30",
+                "--to-date",
+                "2026-11-30",
+                "--capture-dir",
+                str(tmp_path),
+                "--commit",
+            ]
+        )
+    )
+    assert code == cli.EXIT_FAILURE
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["commit_skipped"] == "read_failed"
+    scan = (
+        summary["dates"][corrupt_day]
+        if corrupt_day == "2026-11-30"
+        else summary["context"]
+    )
+    assert scan["parsed"] >= 1
+    assert scan["error"] == "EOFError"
+
+
+@pytest.mark.asyncio
+async def test_dry_run_parses_a_capture_without_committing(
+    tmp_path, monkeypatch, capsys
+):
+    from scripts import load_toss_ai_signals as cli
+
+    _write_lines(tmp_path / "2026-11-30" / "signals.jsonl", [_detail("valid")])
+
+    async def unexpected_commit(*_args):
+        pytest.fail("dry-run attempted a write")
+
+    monkeypatch.setattr(cli, "_commit", unexpected_commit)
+    code = await cli.run(
+        cli.parse_args(
+            [
+                "--from-date",
+                "2026-11-30",
+                "--to-date",
+                "2026-11-30",
+                "--capture-dir",
+                str(tmp_path),
+                "--dry-run",
+            ]
+        )
+    )
+    assert code == cli.EXIT_OK
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["signals"] == 1
+    assert "inserted" not in summary
