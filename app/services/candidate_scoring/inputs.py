@@ -896,6 +896,7 @@ async def load_candidates(
     if add_ons is None:
         by_side, coverage = await symbols_at(db, market, cutoff)
     else:
+        add_ons.market = market
         by_side, coverage = await symbols_at(db, market, cutoff, add_ons=add_ons)
         add_ons.discovered_buys.update(by_side["buy"])
         by_side["buy"].update(by_side["sell"])

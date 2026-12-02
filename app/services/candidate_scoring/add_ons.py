@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from decimal import ROUND_FLOOR, Decimal, InvalidOperation, localcontext
+from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Literal
@@ -17,13 +17,16 @@ from app.services.account_value.report import account_total
 from app.services.candidate_scoring.add_on_budget import (
     AccountCash,
     EntryLevels,
+    PlanLoss,
     RiskCaps,
+    decimal_text,
     size_add_on,
 )
+from app.services.candidate_scoring.arm_rules import COST_BPS
 from app.services.candidate_scoring.policy import Market
 from app.services.candidate_scoring.price_factors import Bar
 from app.services.kr_decision_close import AUCTION_PROVISIONAL
-from app.services.level_plans.trigger_rules import BUY_PRICE_METHOD
+from app.services.level_plans.trigger_rules import BUY_PRICE_METHOD, MAX_SLIPPAGE_BPS
 from app.services.level_plans.vocabulary import (
     CRYPTO_STALE_AFTER_DAYS,
     EQUITY_STALE_AFTER_DAYS,
@@ -60,6 +63,15 @@ class AccountHoldings:
     identity: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class OpenOrderExposure:
+    """Known order notionals and the estimated loss reserved for an add-on plan."""
+
+    buy_notional: Fraction
+    sell_notional: Fraction
+    add_on_estimated_loss: Fraction | None
+
+
 @dataclass
 class AddOnInputs:
     accounts: dict[str, AccountHoldings] = field(default_factory=dict)
@@ -70,6 +82,10 @@ class AddOnInputs:
     cash: dict[str, AccountCash] = field(default_factory=dict)
     caps: dict[tuple[str, str], RiskCaps] = field(default_factory=dict)
     levels: dict[str, EntryLevels] = field(default_factory=dict)
+    stop_missing: set[str] = field(default_factory=set)
+    loss_budgets: dict[str, Fraction] = field(default_factory=dict)
+    # A missing account means unknown coverage. An empty mapping proves no orders.
+    open_orders: dict[str, dict[str, OpenOrderExposure]] = field(default_factory=dict)
 
 
 _PLAN = text(f"""
@@ -193,6 +209,7 @@ async def load_add_on_evidence(
         stop = positive(zone["stop_price"])
         invalidation = positive(zone["invalidation_price"])
         if stop is None or invalidation is None:
+            inputs.stop_missing.add(zone["symbol"])
             continue
         boundary = max(stop, invalidation)
         symbol = zone["symbol"]
@@ -203,7 +220,7 @@ async def load_add_on_evidence(
             evidence = inputs.evidence[symbol]
             evidence["reason"] = evidence["reason"] or "below_invalidation"
         elif first is not None and support is not None and boundary < support <= first:
-            inputs.levels[symbol] = EntryLevels(first, support, stop)
+            inputs.levels[symbol] = EntryLevels(first, support, boundary)
 
     await _load_sizing_limits(db, market, cutoff, held, inputs, policy)
 
@@ -244,6 +261,7 @@ async def _load_sizing_limits(
     )
     sector_limit = policy.thresholds.get("portfolio.sector_cluster_cap_pct")
     percent = positive(sector_limit.value) if sector_limit else None
+    budget_pct = Fraction(str(policy.daily_plan.add_on_estimated_loss_budget_pct)) / 100
     values = {}
     for snapshot in snapshots:
         ref = identities[snapshot["account"]]
@@ -261,6 +279,7 @@ async def _load_sizing_limits(
                 cash = None
             # hk 8027/8061 proves reservations for kis_mock only. Scoring
             # accounts here are live and cannot borrow that reservation book.
+            # Valuation cash also does not prove the amount available to order.
             inputs.cash[ref] = AccountCash(settled=cash)
         value_krw = account_total(SimpleNamespace(**snapshot))
         rate = (
@@ -270,30 +289,26 @@ async def _load_sizing_limits(
         )
         if value_krw is not None and value_krw >= 0 and rate is not None:
             values[ref] = Fraction(value_krw) / Fraction(rate)
+            inputs.loss_budgets[ref] = values[ref] * budget_pct
 
     for symbol, evidence in inputs.evidence.items():
         for ref, exposure in evidence["post_add_concentration"].items():
             symbol_value = exposure["symbol_notional"]
             sector_value = exposure["sector_notional"]
-            with localcontext(rounding=ROUND_FLOOR):
-                inputs.caps[ref, symbol] = RiskCaps(
-                    symbol_remaining=_remaining(Fraction(band_max), symbol_value)
-                    if band_max is not None and symbol_value is not None
-                    else None,
-                    sector_remaining=_remaining(
-                        values[ref] * Fraction(percent) / 100, sector_value
-                    )
-                    if ref in values
-                    and percent is not None
-                    and sector_value is not None
-                    else None,
-                    # The loss-limit cap has no approved policy value.
+            inputs.caps[ref, symbol] = RiskCaps(
+                symbol_remaining=_remaining(Fraction(band_max), symbol_value)
+                if band_max is not None and symbol_value is not None
+                else None,
+                sector_remaining=_remaining(
+                    values[ref] * Fraction(percent) / 100, sector_value
                 )
+                if ref in values and percent is not None and sector_value is not None
+                else None,
+            )
 
 
-def _remaining(limit: Fraction, exposure: str) -> Decimal:
-    remaining = max(Fraction(), limit - Fraction(exposure))
-    return Decimal(remaining.numerator) / Decimal(remaining.denominator)
+def _remaining(limit: Fraction, exposure: str) -> Fraction:
+    return max(Fraction(), limit - Fraction(exposure))
 
 
 def finite_decimal(value: object) -> Decimal | None:
@@ -361,6 +376,66 @@ def concentration(
         "symbol_notional": str(values[symbol]) if symbol in values else None,
         "sector_id": sector,
         "sector_notional": str(sector_value) if sector_value is not None else None,
+    }
+
+
+def _portfolio(
+    inputs: AddOnInputs, ref: str, proposed_loss: Fraction, holdings_known: bool
+) -> dict[str, Any]:
+    account = inputs.accounts[ref]
+    orders = inputs.open_orders.get(ref)
+    exposures = {}
+    for symbol in sorted(account.holdings.keys() | (orders or {}).keys()):
+        marked = (
+            inputs.evidence.get(symbol, {})
+            .get("post_add_concentration", {})
+            .get(ref, {})
+            .get("symbol_notional")
+        )
+        holdings = (
+            None
+            if not holdings_known
+            else Fraction(marked)
+            if marked is not None
+            else Fraction()
+            if symbol not in account.holdings
+            else None
+        )
+        order = (orders or {}).get(symbol)
+        buys = (
+            order.buy_notional if order else Fraction() if orders is not None else None
+        )
+        sells = (
+            order.sell_notional if order else Fraction() if orders is not None else None
+        )
+        exposures[symbol] = {
+            "holdings_notional": decimal_text(holdings),
+            "open_buy_notional": decimal_text(buys),
+            "open_sell_notional": decimal_text(sells),
+            "total_notional": decimal_text(
+                holdings + buys if holdings is not None and buys is not None else None
+            ),
+        }
+    risks = {
+        symbol: order.add_on_estimated_loss for symbol, order in (orders or {}).items()
+    }
+    known = proposed_loss + sum(
+        (risk for risk in risks.values() if risk is not None), Fraction()
+    )
+    return {
+        "quote_currency": "USD" if inputs.market == "us" else "KRW",
+        "symbol_exposure": exposures,
+        "open_add_on_estimated_loss": (
+            {symbol: decimal_text(risk) for symbol, risk in risks.items()}
+            if orders is not None
+            else None
+        ),
+        "aggregate_known_estimated_loss": decimal_text(known),
+        "aggregate_estimated_loss": (
+            decimal_text(known)
+            if orders is not None and all(risk is not None for risk in risks.values())
+            else None
+        ),
     }
 
 
@@ -440,6 +515,7 @@ def compare_accounts(
         ):
             winner = "add_on"
         outcomes = {}
+        proposed_loss = Fraction()
         for symbol, score, rejected, floor_reason in options:
             outcome = {
                 "score": str(score) if score is not None else None,
@@ -447,12 +523,33 @@ def compare_accounts(
             }
             if winner == "add_on" and best_add is not None and symbol == best_add[0]:
                 if inputs.market is not None:
+                    orders = inputs.open_orders.get(ref)
+                    order = (orders or {}).get(symbol)
+                    reserved_loss = (
+                        order.add_on_estimated_loss
+                        if order
+                        else Fraction()
+                        if orders is not None
+                        else None
+                    )
                     sizing = size_add_on(
                         inputs.market,
                         inputs.cash.get(ref, AccountCash()),
                         inputs.caps.get((ref, symbol), RiskCaps()),
                         inputs.levels.get(symbol),
+                        PlanLoss(
+                            budget=inputs.loss_budgets.get(ref),
+                            reserved=reserved_loss,
+                            cost_bps=COST_BPS[inputs.market],
+                            slippage_bps=MAX_SLIPPAGE_BPS,
+                        ),
+                        basis_blocker=(
+                            "stop_basis_unknown"
+                            if symbol in inputs.stop_missing
+                            else "entry_levels_unknown"
+                        ),
                     )
+                    proposed_loss = Fraction(sizing["estimated_loss"])
                     outcome["sizing"] = sizing
                     if sizing["blockers"]:
                         outcome.update(add_on=0, reason=sizing["blockers"][0])
@@ -474,6 +571,11 @@ def compare_accounts(
             "new_buy_symbol": new["symbol"] if new is not None else None,
             "new_buy_score": str(new_score) if new_score is not None else None,
             "add_ons": outcomes,
+            **(
+                {"portfolio": _portfolio(inputs, ref, proposed_loss, reason is None)}
+                if inputs.market
+                else {}
+            ),
         }
     return {
         "cash_score": str(CASH_SCORE),
