@@ -194,6 +194,57 @@ class ExecutionIntentV3(ExecutionIntentV1):
         return self
 
 
+class LevelPlanBinding(_Contract):
+    """hk 8004 (design 6939 §2d): the level-plan version a v3 intent was issued from.
+
+    A level plan row is ``public.level_plans`` (hk 7464/8002). The binding names
+    the scoring run that fed it, the batch that stored it, the plan row and its
+    version, and the symbol-level lock identity. ``account_ref``/``venue`` with
+    the intent's ``symbol`` form the same per-row lock identity the daily_plan
+    binding uses, so both sources serialize on one lock (``row_lock``).
+
+    A separate class from :class:`PlanBinding`: adding a field there would change
+    the canonical digest of every stored daily_plan v3 intent.
+    """
+
+    scoring_run_id: UUID
+    batch_id: Annotated[StrictInt, Field(ge=1)]
+    plan_id: Annotated[StrictInt, Field(ge=1)]
+    #: The per-(market, symbol) version of ``public.level_plans``.
+    plan_version: Annotated[StrictInt, Field(ge=1)]
+    market: Literal["kr"]
+    #: The level plan row's side. ``reduce`` has no active shape until hk 8003,
+    #: so the issuer refuses it; the field is stored so the binding is explicit.
+    side: Literal["buy"]
+    account_ref: _PlanAccountRef
+    venue: Literal["KRX"]
+    session: Literal["krx_regular"]
+    invalidation_price_krw: _PriceKrw
+
+
+class LevelPlanIntentV3(ExecutionIntentV1):
+    """A v1-shaped kis_mock KRX intent bound to one level plan version.
+
+    Same ``schema_version`` 3 and the same gateway path as the daily_plan-bound
+    :class:`ExecutionIntentV3` (row lock, ``plan_version_stale``,
+    ``prior_intent_unsettled``); only the binding differs. Only the level plan
+    issuer builds one. ``LOCKED_ENVELOPE`` and ``MAX_INTENT_NOTIONAL_KRW`` bound
+    it exactly as they bound v1.
+    """
+
+    schema_version: Literal[3]  # type: ignore[assignment]
+    level_plan: LevelPlanBinding
+
+    @model_validator(mode="after")
+    def _binding_is_consistent(self) -> LevelPlanIntentV3:
+        plan = self.level_plan
+        if self.side != "buy":
+            raise ValueError("a level plan buy binding issues a buy intent")
+        if plan.invalidation_price_krw >= self.limit_price_krw:
+            raise ValueError("invalidation price must be below the entry limit")
+        return self
+
+
 class SubmitChild(_Contract):
     action: Literal["submit"]
     intent_id: UUID

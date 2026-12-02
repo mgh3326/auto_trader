@@ -224,3 +224,42 @@ The account control row starts at `GLOBAL_FREEZE`. Changing it or setting an
 environment variable cannot arm the account. Live promotion requires a
 separate decision covering the P6 caps, USD-to-KRW budget authority, cancellation
 ownership before market close, and expiry.
+
+## Level plan intents and the dry replay (hk 8004)
+
+A `public.level_plans` version row (account type `mock`, KRX, `krx_regular`, a buy)
+becomes one immutable v3 intent bound to its scoring run, batch, plan row and plan
+version. The rules, refusal codes and the order-status read before any cancel are
+in `docs/agent-contracts/broker-and-ledger-contracts.md` (the hk 8004 section).
+
+- **Not wired to a route or a scheduler.** `issue_level_plan_intent` is a library
+  function, like the daily_plan issuer. Nothing calls it from the loopback route;
+  a caller (Fillwire hk 7465 through a later route) must be decided and reviewed
+  separately. Applying `20261202_hk8004_level_plan_intent` is an operator step and
+  changes no behaviour by itself.
+- **Dry replay** (no database, no broker, no environment change):
+
+  ```bash
+  uv run python -m scripts.level_plan_intent_replay \
+    --plans contracts/level-plans/v2/examples/active_kr.yaml \
+    --account-ref acct_0123456789abcdef0123456789abcdef \
+    --now 2026-12-02T01:00:00+00:00 --expect-sends 1
+  ```
+
+  The default replay is a trigger delivered twice, a reconnect replay, a newer
+  version of the symbol and a trigger for the old one; it must print one order
+  sent, the duplicate and the reconnect as `replayed: true`, and the old version
+  refused as `plan_version_stale`. Exit 1 means `--expect-sends` was not met.
+  `--events FILE` takes `trigger`, `reconnect`, `publish` and `settle` steps.
+- **The entry order's key is `lps:<intent_id>`**: derived from the intent only, so a
+  duplicate or reconnect delivery of the same trigger reuses it and E1 replays the
+  first answer. Fillwire must use that key for the intent's entry order.
+- **`broker_final_filled_qty`**: `GET /execution-intents/intents/<id>` serves it in
+  `exposure.orders[].cancel_evidence` only from broker evidence, and `null` with
+  `broker_final_filled_qty_reason` otherwise. Size dependent sells from the value only;
+  `null` means wait, it never means 0, and a missing fill notice is not "nothing
+  traded". For `upbit_live` it is the broker's own executed volume once the order is
+  read in a final state. For `kis_mock` the database holds no order-level broker total
+  (fill notices are a lower bound, kept in `ledger_fill_qty`), so a number is served
+  only for a single order whose fill notices add up to its whole quantity; a confirmed
+  cancel, an expiry or a partial fill answer `null`.

@@ -223,7 +223,11 @@ from app.models.rung_reason_vocabulary import RUNG_VOID_REASON_GROUPS, sql_in_li
 # v85 (hk 7369): insert-only trigger guard for review.binance_usdm_income, loaded
 # from the production migration 20261129_hk7369_usdm_income.
 # v86 (hk 7456): v4 KIS US day shadow journal guards and frozen account seed.
-SCHEMA_BOOTSTRAP_VERSION = 86
+# v87 (hk 8004): review.execution_intents gains the level plan binding columns
+# (ADD COLUMN IF NOT EXISTS for a persistent test DB) and the two replaced v3
+# CHECKs, loaded from the production migration 20261202_hk8004_level_plan_intent.
+# It must run after the hk 6991 v3 CHECKs it replaces.
+SCHEMA_BOOTSTRAP_VERSION = 87
 
 # ---- constraints + enums (moved verbatim from conftest.py) ----
 MARKET_VALUATION_SOURCE_CHECK_NAME = "ck_market_valuation_snapshots_source"
@@ -2782,6 +2786,27 @@ def _hk6991_intent_v3_ddl() -> tuple[str, ...]:
 
 
 _DDL_STATEMENTS = _DDL_STATEMENTS + _hk6991_intent_v3_ddl()
+
+
+def _hk8004_level_plan_intent_ddl() -> tuple[str, ...]:
+    """hk 8004 DDL, read from the production migration (one source)."""
+    import importlib.util
+    from pathlib import Path
+
+    path = (
+        Path(__file__).resolve().parents[1]
+        / "alembic/versions/20261202_hk8004_level_plan_intent.py"
+    )
+    spec = importlib.util.spec_from_file_location(
+        "hk8004_level_plan_intent_migration", path
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.ALTER_DDL
+
+
+_DDL_STATEMENTS = _DDL_STATEMENTS + _hk8004_level_plan_intent_ddl()
 
 
 # --------------------------------------------------------------------------- #

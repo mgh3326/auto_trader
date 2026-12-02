@@ -1,0 +1,783 @@
+"""hk 8004 — the AT intent issuer for level plans: one plan version → one v3 intent.
+
+Design 6939 §1.3, direction ``decision/2026-12-02/score-plan-trigger-retro-loop``
+§2d. The issuer turns one ``public.level_plans`` row (``account_type`` mock,
+KRX, ``krx_regular``, a buy) into an immutable ``schema_version`` 3 intent that
+binds the scoring run, the batch, the plan row and its version. Every value is a
+copy of the plan row; the row stays the source.
+
+* **Superseded versions issue nothing.** A newer version of the same symbol
+  (active or watch) exists → ``plan_version_stale``, nothing stored. The gateway
+  repeats the rule at reservation and pre-send (``plan_binding``), so an intent
+  issued before a newer version arrived still cannot send.
+* **Refused rows.** Anything that is not an active, v2-complete, mock, KRX
+  regular-session buy with whole-won prices and a whole quantity is refused with
+  a closed code (:data:`REFUSAL_CODES`); nothing is stored.
+* **An existing order is read before it is touched.** Earlier v3 intents of the
+  same (account, symbol, venue) are reconciled from the E1 journal and the
+  kis_mock ledger (``query.build_reconciliation``). Unknown → nothing issued,
+  nothing cancelled. A working order → one cancel with a deterministic key
+  (replayed, never re-sent) and still nothing issued: a journal "cancel
+  accepted" is not a settled order. Only a reconciled lineage is replaced, and
+  its execution-ledger fills of the same batch session date reduce the new
+  intent's quantity (remainder handling).
+* **Deterministic.** The intent id is a pure function of the plan row and the KST
+  issue day; the contents are a pure function of the row, that day and the prior
+  fills; ``expires_at`` is the earlier of the plan's expiry and that day's
+  session close (never ``now``, and inside the store's 24 hour window). An intent
+  that already exists for the plan and day is returned as it is, so the same
+  trigger delivered twice, or after a reconnect, issues one intent.
+
+The issuer never sends an order. Its only broker-facing act is the optional
+cancel it passes to the gateway, after the status read, and only for an order the
+journal and ledger show as working.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import date, datetime
+from decimal import Decimal, InvalidOperation
+from typing import Any, Final, Protocol
+from uuid import UUID, uuid5
+from zoneinfo import ZoneInfo
+
+from pydantic import ValidationError
+
+from app.schemas.execution_intent import (
+    MAX_INTENT_NOTIONAL_KRW,
+    MAX_SLIPPAGE_BPS,
+    CancelChild,
+    LevelPlanIntentV3,
+    SubmitChild,
+)
+from app.services.execution_intent_gateway.decisions import (
+    ChildSnapshot,
+    IntentSnapshot,
+    _root_of,
+)
+from app.services.execution_intent_gateway.kis_mock_forwarder import (
+    OPEN_LEDGER_STATES,
+)
+from app.services.execution_intent_gateway.level_plan_source import (
+    LevelPlanRow,
+    PriorIntent,
+)
+from app.services.execution_intent_gateway.plan_binding import (
+    intent_unsettled,
+    ledger_row_settled,
+    order_roots,
+    snapshot_of_level_plan,
+)
+from app.services.execution_intent_gateway.plan_issuer import IssueRefused
+from app.services.execution_intent_gateway.query import (
+    LedgerEvidence,
+    Reconciliation,
+    WorkingOrder,
+    _order_number,
+    build_reconciliation,
+)
+from app.services.execution_intent_gateway.store import IntentConflict
+
+_NAMESPACE: Final = UUID("8004c0de-0000-5000-8000-000000006939")
+_KST = ZoneInfo("Asia/Seoul")
+_KRX_SYMBOL = re.compile(r"^[0-9][0-9A-Z]{5}$")
+_ACCOUNT_REF = re.compile(r"^(?:acct_[0-9a-f]{32}|[0-9a-f]{64})$")
+
+#: What the issuer binds. Everything else is refused (``*_not_supported``).
+MARKET: Final = "kr"
+VENUE: Final = "KRX"
+SESSION: Final = "krx_regular"
+ACCOUNT_TYPE: Final = "mock"
+SIDE: Final = "buy"
+HORIZON: Final = "short"
+TRIGGER_KIND: Final = "price_at_or_below"
+PRICE_METHOD: Final = "limit_zone"
+RULE_PREFIX: Final = "level_plan."
+
+#: The closed refusal vocabulary. A test pins it, with one case per code.
+REFUSAL_CODES: Final[frozenset[str]] = frozenset(
+    {
+        "plan_not_found",
+        "row_not_active",
+        "row_not_v2",
+        "scoring_run_missing",
+        "account_type_not_mock",
+        "market_not_supported",
+        "venue_not_supported",
+        "session_not_supported",
+        "side_not_supported",
+        "horizon_not_supported",
+        "trigger_not_supported",
+        "price_method_not_supported",
+        "symbol_invalid",
+        "price_not_whole_krw",
+        "price_zone_invalid",
+        "invalidation_not_below_limit",
+        "quantity_not_whole",
+        "notional_cap_exceeded",
+        "row_expired",
+        "account_unassigned",
+        "position_invalid",
+        "calendar_unknown",
+        "session_closed",
+        "plan_version_stale",
+        "prior_order_status_unknown",
+        "prior_order_working",
+        "prior_intent_unsettled",
+        "prior_fills_invalid",
+        "no_remaining_quantity",
+        "intent_invalid",
+        "intent_conflict",
+    }
+)
+
+
+class LevelPlanRefused(IssueRefused):
+    """The plan version cannot be issued. ``code`` is in :data:`REFUSAL_CODES`;
+    ``detail`` is closed, read-only context (intent ids, journal keys, reasons).
+    """
+
+    def __init__(self, code: str, detail: Mapping[str, Any] | None = None) -> None:
+        if code not in REFUSAL_CODES:
+            raise ValueError(f"unknown level plan refusal {code!r}")
+        super().__init__(code)
+        self.detail: Mapping[str, Any] = dict(detail or {})
+
+
+# --- ids and keys -----------------------------------------------------------
+
+
+def level_plan_intent_id(plan_id: int, issue_day: date) -> UUID:
+    """One intent per plan row per KST issue day."""
+    return uuid5(_NAMESPACE, f"level-plan:{plan_id}:{issue_day.isoformat()}")
+
+
+def submit_key(intent_id: UUID) -> str:
+    """The journal key of the intent's one entry order.
+
+    A function of the intent only — never of the trigger event, a receipt time or
+    a quote — so a duplicate or reconnect redelivery of the same trigger reuses
+    the key and E1 replays the first answer instead of sending again.
+    """
+    return f"lps:{intent_id}"
+
+
+def cancel_key(intent_id: UUID, target_key: str) -> str:
+    """The journal key of the cancel of one working order."""
+    digest = hashlib.sha256(target_key.encode()).hexdigest()[:16]
+    return f"lpx:{intent_id}:{digest}"
+
+
+def trigger_child(intent: IntentSnapshot) -> SubmitChild:
+    """The entry order of a level plan intent: all of it, at the plan's limit."""
+    return SubmitChild(
+        action="submit",
+        intent_id=intent.intent_id,
+        idempotency_key=submit_key(intent.intent_id),
+        quantity=intent.max_quantity,
+        limit_price_krw=intent.limit_price_krw,
+    )
+
+
+# --- the row ------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class ParsedRow:
+    limit: int
+    ceiling: int
+    invalidation: int
+    approved: int
+    valid_until: datetime
+    scoring_run_id: UUID
+
+
+def _whole(value: Decimal | None, code: str) -> int:
+    if value is None:
+        raise LevelPlanRefused(code)
+    try:
+        number = Decimal(value)
+    except (InvalidOperation, ValueError) as exc:
+        raise LevelPlanRefused(code) from exc
+    if not number.is_finite() or number < 1 or number != number.to_integral_value():
+        raise LevelPlanRefused(code)
+    return int(number)
+
+
+def check_row(row: LevelPlanRow, *, now: datetime) -> ParsedRow:
+    """Pure: refuse a row the issuer must not trade, in a fixed order.
+
+    The order is the order of :data:`REFUSAL_CODES`' meaning: what the row is,
+    then what it asks for, then its numbers.
+    """
+    if row.state != "active":
+        raise LevelPlanRefused("row_not_active", {"reason_code": row.reason_code})
+    v2 = (
+        row.session,
+        row.venue,
+        row.account_type,
+        row.side,
+        row.rule_version,
+        row.horizon,
+        row.trigger_kind,
+        row.price_method,
+        row.price_lower,
+        row.price_upper,
+    )
+    if any(value is None for value in v2):
+        raise LevelPlanRefused("row_not_v2")
+    if row.scoring_run_id is None:
+        raise LevelPlanRefused("scoring_run_missing")
+    if row.account_type != ACCOUNT_TYPE or not row.mock_only:
+        raise LevelPlanRefused("account_type_not_mock")
+    if row.market != MARKET:
+        raise LevelPlanRefused("market_not_supported")
+    if row.venue != VENUE:
+        raise LevelPlanRefused("venue_not_supported")
+    if row.session != SESSION:
+        raise LevelPlanRefused("session_not_supported")
+    if row.side != SIDE:
+        raise LevelPlanRefused("side_not_supported")
+    if row.horizon != HORIZON:
+        raise LevelPlanRefused("horizon_not_supported")
+    if row.trigger_kind != TRIGGER_KIND:
+        raise LevelPlanRefused("trigger_not_supported")
+    if row.price_method != PRICE_METHOD:
+        raise LevelPlanRefused("price_method_not_supported")
+    if not _KRX_SYMBOL.fullmatch(row.symbol):
+        raise LevelPlanRefused("symbol_invalid")
+
+    limit = _whole(row.price_lower, "price_not_whole_krw")
+    ceiling = _whole(row.price_upper, "price_not_whole_krw")
+    invalidation = _whole(row.invalidation_price, "price_not_whole_krw")
+    if ceiling < limit:
+        raise LevelPlanRefused("price_zone_invalid")
+    if invalidation >= limit:
+        raise LevelPlanRefused("invalidation_not_below_limit")
+    approved = _whole(row.quantity, "quantity_not_whole")
+    if row.valid_until is None or row.valid_until.utcoffset() is None:
+        raise LevelPlanRefused("row_expired")
+    if row.valid_until <= now:
+        raise LevelPlanRefused("row_expired")
+    return ParsedRow(
+        limit=limit,
+        ceiling=ceiling,
+        invalidation=invalidation,
+        approved=approved,
+        valid_until=row.valid_until,
+        scoring_run_id=row.scoring_run_id,
+    )
+
+
+def build_level_plan_intent(
+    *,
+    row: LevelPlanRow,
+    parsed: ParsedRow,
+    account_ref: str,
+    position: int,
+    prior_filled_quantity: int,
+    issue_day: date,
+    session_close: datetime,
+) -> LevelPlanIntentV3:
+    """Pure: the intent for a checked row. Nothing here reads a clock."""
+    if prior_filled_quantity < 0:
+        raise LevelPlanRefused("prior_fills_invalid")
+    quantity = parsed.approved - prior_filled_quantity
+    if quantity < 1:
+        raise LevelPlanRefused("no_remaining_quantity")
+    if quantity * parsed.limit > MAX_INTENT_NOTIONAL_KRW:
+        raise LevelPlanRefused("notional_cap_exceeded")
+    if position < 0:
+        raise LevelPlanRefused("position_invalid")
+    slippage = min(
+        MAX_SLIPPAGE_BPS, (parsed.ceiling - parsed.limit) * 10_000 // parsed.limit
+    )
+    # The earlier of the plan's own expiry and the issue day's session close: an
+    # authorization that outlives the day is a standing permission, and the
+    # store refuses more than 24 hours.
+    expires_at = min(parsed.valid_until, session_close)
+    rule_version = row.rule_version or ""
+    try:
+        return LevelPlanIntentV3.model_validate(
+            {
+                "schema_version": 3,
+                "intent_id": level_plan_intent_id(row.plan_id, issue_day),
+                "strategy": f"{RULE_PREFIX}{rule_version}",
+                "account": "kis_mock",
+                "venue": "krx",
+                "symbol": row.symbol,
+                "side": "buy",
+                "max_quantity": quantity,
+                "max_notional_krw": quantity * parsed.limit,
+                "limit_price_krw": parsed.limit,
+                "max_slippage_bps": int(slippage),
+                "expires_at": expires_at,
+                "inventory": {
+                    "position_at_authorization": position,
+                    "min_position_after": position,
+                    "max_position_after": position + quantity,
+                },
+                "policy_version": rule_version,
+                "authorization_ref": (
+                    f"level-plan:{parsed.scoring_run_id}:{row.batch_id}:{row.plan_id}"
+                ),
+                "level_plan": {
+                    "scoring_run_id": parsed.scoring_run_id,
+                    "batch_id": row.batch_id,
+                    "plan_id": row.plan_id,
+                    "plan_version": row.plan_version,
+                    "market": row.market,
+                    "side": row.side,
+                    "account_ref": account_ref,
+                    "venue": row.venue,
+                    "session": row.session,
+                    "invalidation_price_krw": parsed.invalidation,
+                },
+            }
+        )
+    except ValidationError as exc:
+        raise LevelPlanRefused("intent_invalid") from exc
+
+
+# --- earlier orders -----------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class PriorStatus:
+    """What the journal and the ledger say about one earlier intent's orders."""
+
+    intent_id: UUID
+    reconciliation: Reconciliation
+    #: The same plan lineage: a level plan intent of the same batch session date.
+    same_lineage: bool
+    #: The gateway's own ``prior_intent_unsettled`` rule for this intent: a send
+    #: in flight, or an order without terminal ledger evidence. A journal "cancel
+    #: accepted" does not settle an order; only the ledger does.
+    unsettled: bool = False
+    #: A level plan intent: the only kind this issuer replaces. An order of any
+    #: other binding (a daily_plan row) is reported, never cancelled.
+    ours: bool = True
+    #: Why a follow-up cancel of its working order would be refused, ``None`` when
+    #: it would be accepted (see :func:`cancel_blocker`).
+    cancel_blocker: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class PriorAssessment:
+    unknown: tuple[PriorStatus, ...] = ()
+    #: Working orders this issuer may cancel, as ``(status, order key)``.
+    working: tuple[tuple[PriorStatus, str], ...] = ()
+    #: Working orders it may not or cannot cancel: ``(status, order key, reason)``.
+    blocked: tuple[tuple[PriorStatus, str, str], ...] = ()
+    unsettled: tuple[PriorStatus, ...] = ()
+    #: Execution-ledger fills of the same lineage; ``None`` when any is unknown.
+    filled_quantity: int | None = 0
+
+
+#: ``cancel_blocker`` / blocked reasons that mean "not ours to cancel", as opposed
+#: to "its ledger does not yet prove it can be cancelled".
+OTHER_BINDING: Final = "other_binding"
+
+
+def terminal_roots(
+    children: Sequence[ChildSnapshot], evidence: LedgerEvidence
+) -> dict[str, bool]:
+    """Which order roots the kis_mock ledger proves finished.
+
+    The same rule as ``plan_binding.KisMockLedgerSettlement`` (every ledger row
+    of the root settled, and at least one), read from the evidence already in
+    hand. A root with no ledger row is not proven.
+    """
+    terminal: dict[str, bool] = {}
+    for root in order_roots(children):
+        rows = evidence.orders_by_root.get(root, ())
+        terminal[root] = bool(rows) and all(
+            ledger_row_settled(
+                row.lifecycle_state,
+                {"broker_cancel_confirmed": row.broker_cancel_confirmed},
+            )
+            for row in rows
+        )
+    return terminal
+
+
+def cancel_blocker(
+    children: Sequence[ChildSnapshot],
+    evidence: LedgerEvidence,
+    working: WorkingOrder,
+) -> str | None:
+    """Why the forwarder would refuse a follow-up cancel of this order, else ``None``.
+
+    A cancel the forwarder refuses (``followup_refusal``) is still journaled, as
+    ``uncertain`` under its deterministic key, and a key is never sent twice. So
+    the earlier intent would read as unresolved for good and the symbol would stay
+    at ``prior_order_status_unknown``. The cancel is therefore sent only when the
+    ledger already proves what the forwarder needs: one row for the order's
+    lineage (so it is the gateway's own order), still open, naming the journaled
+    order number, with a remainder left to cancel.
+    """
+    by_key = {child.idempotency_key: child for child in children}
+    target = by_key.get(working.key)
+    if target is None or not _order_number(target.broker_order_id):
+        return "order_not_numbered"
+    rows = evidence.orders_by_root.get(_root_of(working.key, by_key), ())
+    if not rows:
+        return "ledger_row_missing"
+    if len(rows) > 1:
+        return "ledger_row_ambiguous"
+    (row,) = rows
+    if row.lifecycle_state not in OPEN_LEDGER_STATES:
+        return "ledger_row_not_open"
+    if _order_number(row.order_no) != _order_number(target.broker_order_id):
+        return "ledger_order_number_mismatch"
+    if row.lifecycle_state == "fill" and (
+        row.filled_qty is None or row.filled_qty >= working.qty
+    ):
+        # The forwarder reads the remainder from the row's own fill estimate.
+        return "remainder_unknown"
+    return None
+
+
+def assess_prior(statuses: list[PriorStatus]) -> PriorAssessment:
+    """Pure: sort earlier intents into unknown, working, blocked, unsettled, fills."""
+    unknown = tuple(s for s in statuses if not s.reconciliation.reconciled)
+    working: list[tuple[PriorStatus, str]] = []
+    blocked: list[tuple[PriorStatus, str, str]] = []
+    for status in statuses:
+        order = status.reconciliation.order
+        if not status.reconciliation.reconciled or order is None:
+            continue
+        if not status.ours:
+            blocked.append((status, order.key, OTHER_BINDING))
+        elif status.cancel_blocker is not None:
+            blocked.append((status, order.key, status.cancel_blocker))
+        else:
+            working.append((status, order.key))
+    unsettled = tuple(
+        s
+        for s in statuses
+        if s.reconciliation.reconciled
+        and s.reconciliation.order is None
+        and s.unsettled
+    )
+    if unknown:
+        return PriorAssessment(
+            unknown=unknown,
+            working=tuple(working),
+            blocked=tuple(blocked),
+            unsettled=unsettled,
+            filled_quantity=None,
+        )
+    filled = sum(s.reconciliation.filled_qty or 0 for s in statuses if s.same_lineage)
+    return PriorAssessment(
+        working=tuple(working),
+        blocked=tuple(blocked),
+        unsettled=unsettled,
+        filled_quantity=filled,
+    )
+
+
+def _unknown_detail(assessment: PriorAssessment) -> dict[str, Any]:
+    return {
+        "intents": [
+            {
+                "intent_id": str(status.intent_id),
+                "unresolved": [
+                    {
+                        "idempotency_key": item.idempotency_key,
+                        "reason": item.reason.value,
+                    }
+                    for item in status.reconciliation.unresolved
+                ],
+            }
+            for status in assessment.unknown
+        ]
+    }
+
+
+# --- the issuer ---------------------------------------------------------------
+
+
+class PlanSource(Protocol):
+    async def plan(self, plan_id: int) -> LevelPlanRow | None: ...
+
+    async def latest_version(self, *, market: str, symbol: str) -> int | None: ...
+
+    async def intent(self, intent_id: UUID) -> IntentSnapshot | None: ...
+
+    async def other_intents(
+        self, *, account_ref: str, symbol: str, venue: str, exclude: UUID
+    ) -> list[PriorIntent]: ...
+
+
+class EvidenceReader(Protocol):
+    async def read(
+        self, intent: IntentSnapshot, children: Sequence[ChildSnapshot]
+    ) -> LedgerEvidence: ...
+
+
+class IntentWriter(Protocol):
+    async def store_intent(
+        self, intent: LevelPlanIntentV3, *, now: datetime
+    ) -> None: ...
+
+
+class CancelOutcome(Protocol):
+    status: str
+    reason: str | None
+
+
+CancelSender = Callable[[CancelChild], Awaitable[CancelOutcome]]
+
+
+@dataclass(frozen=True, slots=True)
+class IssueRequest:
+    plan_id: int
+    #: The broker-confirmed holding the intent assumes (inventory bound).
+    position: int
+    #: ``derive_account_ref("kis_mock", ...)``; ``None`` is refused, never guessed.
+    account_ref: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class IssueResult:
+    intent_id: UUID
+    #: ``False`` when an intent for this plan and day already existed.
+    created: bool
+    #: What was built (``None`` when an existing intent was returned as stored).
+    intent: LevelPlanIntentV3 | None
+    #: The intent as the journal reads it; the entry order is built from this.
+    snapshot: IntentSnapshot
+    prior_filled_quantity: int = 0
+
+
+def kis_mock_account_ref() -> str | None:
+    """The lock-identity reference of the configured kis_mock account.
+
+    ``derive_account_ref(account_mode, identifier)`` with the same ``SECRET_KEY``
+    keyed digest the mandate and daily_plan evidence use; ``None`` (refused as
+    ``account_unassigned``) when the account number or secret is missing.
+    """
+    from app.core.config import settings
+    from app.services.mandate.account_ref import derive_account_ref
+
+    identifier = getattr(settings, "kis_mock_account_no", None)
+    if identifier is None:
+        return None
+    return derive_account_ref("kis_mock", str(identifier), secret=settings.SECRET_KEY)
+
+
+def krx_session_close(day: date) -> tuple[str, datetime | None]:
+    """``("open", close)`` for an XKRX session, else ``("closed"|"unknown", None)``."""
+    from app.services.market_events.session_calendar import (
+        regular_session_bounds,
+        trading_session_status,
+    )
+
+    status = trading_session_status("kr", day)
+    if status != "open":
+        return status, None
+    bounds = regular_session_bounds("kr", day)
+    return ("open", None) if bounds is None else ("open", bounds[1])
+
+
+async def issue_level_plan_intent(
+    source: PlanSource,
+    evidence: EvidenceReader,
+    writer: IntentWriter,
+    *,
+    request: IssueRequest,
+    now: datetime,
+    cancel: CancelSender | None = None,
+    session_close: Callable[[date], tuple[str, datetime | None]] = krx_session_close,
+) -> IssueResult:
+    """Read the plan version, check the orders it would replace, store its intent.
+
+    Raises :class:`LevelPlanRefused` (nothing stored) for anything not issuable.
+    """
+    if now.utcoffset() is None:
+        raise ValueError("now must be timezone-aware")
+    if request.position < 0:
+        raise LevelPlanRefused("position_invalid")
+    row = await source.plan(request.plan_id)
+    if row is None:
+        raise LevelPlanRefused("plan_not_found")
+    parsed = check_row(row, now=now)
+
+    latest = await source.latest_version(market=row.market, symbol=row.symbol)
+    if latest is None or latest > row.plan_version:
+        raise LevelPlanRefused(
+            "plan_version_stale",
+            {"plan_version": row.plan_version, "latest_version": latest},
+        )
+
+    account_ref = request.account_ref
+    if not account_ref or not _ACCOUNT_REF.fullmatch(account_ref):
+        raise LevelPlanRefused("account_unassigned")
+
+    issue_day = now.astimezone(_KST).date()
+    status, close = session_close(issue_day)
+    if status == "unknown":
+        raise LevelPlanRefused("calendar_unknown")
+    if close is None or now >= close:
+        raise LevelPlanRefused("session_closed")
+
+    intent_id = level_plan_intent_id(row.plan_id, issue_day)
+    existing = await source.intent(intent_id)
+    if existing is not None:
+        if existing.level_plan_id != row.plan_id or existing.symbol != row.symbol:
+            raise LevelPlanRefused("intent_conflict")
+        return IssueResult(
+            intent_id=intent_id, created=False, intent=None, snapshot=existing
+        )
+
+    # Everything that needs no status read is decided before any order can be
+    # cancelled: an intent that cannot be issued must not cost a working order.
+    # The notional cap is the one exception, since a partial fill of the earlier
+    # order shrinks the remainder; it is decided by the final build.
+    try:
+        build_level_plan_intent(
+            row=row,
+            parsed=parsed,
+            account_ref=account_ref,
+            position=request.position,
+            prior_filled_quantity=0,
+            issue_day=issue_day,
+            session_close=close,
+        )
+    except LevelPlanRefused as refusal:
+        if refusal.code != "notional_cap_exceeded":
+            raise
+
+    others = await source.other_intents(
+        account_ref=account_ref,
+        symbol=row.symbol,
+        venue=row.venue or VENUE,
+        exclude=intent_id,
+    )
+    statuses: list[PriorStatus] = []
+    for other in others:
+        if not other.children:
+            continue  # nothing was ever journaled: nothing to read or cancel
+        reading = await evidence.read(other.intent, other.children)
+        reconciliation = build_reconciliation(other.children, reading)
+        ours = other.intent.level_plan_id is not None
+        blocker: str | None = None
+        if reconciliation.reconciled and reconciliation.order is not None and ours:
+            blocker = cancel_blocker(other.children, reading, reconciliation.order)
+        statuses.append(
+            PriorStatus(
+                intent_id=other.intent.intent_id,
+                reconciliation=reconciliation,
+                same_lineage=(ours and other.batch_session_date == row.session_date),
+                unsettled=intent_unsettled(
+                    other.children, terminal_roots(other.children, reading)
+                ),
+                ours=ours,
+                cancel_blocker=blocker,
+            )
+        )
+    assessment = assess_prior(statuses)
+    if assessment.unknown:
+        # The status of an earlier order is not known: send nothing, cancel
+        # nothing, issue nothing (a cancel of an order that may not exist, or a
+        # new order beside one that may be live, are both worse than waiting).
+        raise LevelPlanRefused(
+            "prior_order_status_unknown", _unknown_detail(assessment)
+        )
+    if assessment.blocked:
+        # A working order this issuer may not cancel (another binding's) or whose
+        # ledger does not yet prove a cancel would be accepted. Nothing is sent
+        # for any order: a partial replacement helps nobody.
+        detail = {
+            "blocked": [
+                {
+                    "intent_id": str(status_.intent_id),
+                    "idempotency_key": key,
+                    "reason": reason,
+                }
+                for status_, key, reason in assessment.blocked
+            ],
+            "cancels": [],
+        }
+        if all(reason == OTHER_BINDING for _, _, reason in assessment.blocked):
+            raise LevelPlanRefused("prior_order_working", detail)
+        raise LevelPlanRefused("prior_order_status_unknown", detail)
+    if assessment.working:
+        sent: list[str] = []
+        if cancel is not None:
+            for status_, target in assessment.working:
+                child = CancelChild(
+                    action="cancel",
+                    intent_id=status_.intent_id,
+                    idempotency_key=cancel_key(status_.intent_id, target),
+                    target_idempotency_key=target,
+                )
+                outcome = await cancel(child)
+                sent.append(f"{child.idempotency_key}:{outcome.status}")
+        raise LevelPlanRefused(
+            "prior_order_working",
+            {
+                "working": [
+                    {"intent_id": str(s.intent_id), "idempotency_key": key}
+                    for s, key in assessment.working
+                ],
+                "cancels": sent,
+            },
+        )
+
+    if assessment.unsettled:
+        # The journal may say a cancel was accepted, but only the ledger settles
+        # an order. The gateway would refuse the new submit with the same code.
+        raise LevelPlanRefused(
+            "prior_intent_unsettled",
+            {"intents": [str(s.intent_id) for s in assessment.unsettled]},
+        )
+
+    intent = build_level_plan_intent(
+        row=row,
+        parsed=parsed,
+        account_ref=account_ref,
+        position=request.position,
+        prior_filled_quantity=assessment.filled_quantity or 0,
+        issue_day=issue_day,
+        session_close=close,
+    )
+    try:
+        await writer.store_intent(intent, now=now)
+    except IntentConflict as exc:
+        raise LevelPlanRefused("intent_conflict") from exc
+    return IssueResult(
+        intent_id=intent.intent_id,
+        created=True,
+        intent=intent,
+        snapshot=snapshot_of_level_plan(intent),
+        prior_filled_quantity=assessment.filled_quantity or 0,
+    )
+
+
+__all__ = [
+    "ACCOUNT_TYPE",
+    "REFUSAL_CODES",
+    "IssueRequest",
+    "IssueResult",
+    "LevelPlanRefused",
+    "OTHER_BINDING",
+    "PriorAssessment",
+    "PriorStatus",
+    "assess_prior",
+    "build_level_plan_intent",
+    "cancel_blocker",
+    "cancel_key",
+    "check_row",
+    "issue_level_plan_intent",
+    "kis_mock_account_ref",
+    "krx_session_close",
+    "level_plan_intent_id",
+    "submit_key",
+    "trigger_child",
+]
