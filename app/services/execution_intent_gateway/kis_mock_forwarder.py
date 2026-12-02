@@ -23,11 +23,13 @@ from typing import TYPE_CHECKING, Any, Final, Protocol
 from uuid import UUID
 
 from app.schemas.execution_intent import AmendChild, CancelChild, SubmitChild
+from app.services.execution_intent_gateway.attributed_exits import ExitLotProof
 from app.services.execution_intent_gateway.decisions import (
     MOCK_ACCOUNTS,
     ChildSnapshot,
     ChildState,
     IntentSnapshot,
+    Refusal,
     _root_of,
 )
 from app.services.execution_intent_gateway.gateway import ForwardResult
@@ -162,14 +164,48 @@ class KisMockForwarder:
         *,
         journal: FollowupJournal,
         lease_factory: Callable[[], KISMockWriterLease] | None = None,
+        attributed_exit_reader: Callable[
+            [IntentSnapshot, SubmitChild], Awaitable[ExitLotProof | None]
+        ]
+        | None = None,
     ) -> None:
         self._journal = journal
         self._lease_factory = lease_factory
+        self._attributed_exit_reader = attributed_exit_reader
 
     async def submit(
         self, intent: IntentSnapshot, request: SubmitChild
     ) -> ForwardResult:
         from app.mcp_server.tooling.order_execution import _place_order_impl
+
+        guard_kwargs: dict[str, Any] = {}
+        if intent.acquisition_intent_ids:
+            # The v3 gateway holds the plan-row lock through this check and the send.
+            proof = None
+            if self._attributed_exit_reader is not None:
+                try:
+                    proof = await self._attributed_exit_reader(intent, request)
+                except Exception:  # noqa: BLE001 - no order call has been entered
+                    proof = None
+            refusal = None
+            if proof is None:
+                refusal = Refusal.ATTRIBUTED_EXIT_UNPROVEN
+            elif proof.unit_cost is not None and Decimal(
+                request.limit_price_krw
+            ) < proof.unit_cost * Decimal("1.01"):
+                refusal = Refusal.ATTRIBUTED_EXIT_BELOW_COST
+            if refusal is not None:
+                return ForwardResult(
+                    accepted=False,
+                    broker_order_id=None,
+                    result={"not_sent_reason": refusal.value},
+                    not_sent_reason=refusal.value,
+                )
+            assert proof is not None
+            guard_kwargs = {
+                "attributed_unit_cost": proof.unit_cost,
+                "require_sell_floor": True,
+            }
 
         result = await _place_order_impl(
             symbol=intent.symbol,
@@ -183,11 +219,18 @@ class KisMockForwarder:
             strategy=intent.strategy,
             correlation_id=order_correlation_id(request.idempotency_key),
             is_mock=True,
+            **guard_kwargs,
         )
         return ForwardResult(
             accepted=result.get("success") is True,
             broker_order_id=_text_or_none(result.get("order_no")),
             result=result,
+            not_sent_reason=(
+                Refusal.LOWER_GUARD_REFUSED.value
+                if intent.acquisition_intent_ids
+                and result.get("mutation_sent") is False
+                else None
+            ),
         )
 
     async def amend(

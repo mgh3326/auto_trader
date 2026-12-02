@@ -1205,3 +1205,31 @@ async def test_i7_the_kill_row_is_read_as_what_it_says_through_a_real_session(
         ).mode is KillMode.GLOBAL_FREEZE
     finally:
         await engine.dispose()
+
+
+@pytest.mark.parametrize(
+    ("quantity", "authoritative", "expected"),
+    [
+        ("10", True, None),
+        ("11", True, Refusal.LOSS_SELL_REQUIRES_CARD),
+        ("10", False, Refusal.LOSS_SELL_REQUIRES_CARD),
+    ],
+)
+def test_live_sell_floor_uses_only_proven_fifo_quantity(
+    quantity, authoritative, expected
+):
+    intent = sell_intent()
+    observed = facts(
+        sleeve=SleeveView(
+            version=version(),
+            book=held_book(quantity="10", price="2800", authoritative=authoritative),
+        ),
+        symbol=symbol_view(holdings=Decimal("100")),
+    )
+    decision = _decide(
+        intent,
+        submit(intent, quantity_decimal=quantity),
+        facts=observed,
+        reads=reads(avg_buy_price=Decimal("3300")),
+    )
+    assert decision.refusal is expected

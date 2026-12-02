@@ -75,6 +75,8 @@ class SleeveOrder:
     signal_at: datetime | None = None
     #: The order's fills cannot be proven complete (see the module docstring).
     fill_unproven: bool = False
+    #: A terminal order with a broker id may have traded before it closed.
+    broker_order_bound: bool = False
 
 
 @dataclass(frozen=True)
@@ -95,6 +97,8 @@ class SleeveFill:
     #: order the reservations were actually made in. ``None`` for every ledger
     #: fill: those keep their ledger time.
     fifo_rank: int | None = None
+    attribution_proven: bool = False
+    fee_proven: bool = False
 
 
 def _fifo_key(fill: SleeveFill) -> tuple[bool, int, datetime, int]:
@@ -120,6 +124,12 @@ class SymbolPosition:
     unrealized_pnl: Decimal | None
 
 
+@dataclass
+class _OpenLot:
+    fill: SleeveFill
+    remaining: Decimal
+
+
 @dataclass(frozen=True)
 class SleeveBook:
     positions: tuple[SymbolPosition, ...]
@@ -139,6 +149,26 @@ class SleeveBook:
     #: Orders whose fills cannot be proven complete; any entry makes
     #: ``net_pnl`` and ``used`` unknown.
     unproven_orders: tuple[int, ...] = field(default=())
+    # (remaining units, acquisition cost per unit including fees if proven).
+    sell_lots: Mapping[str, tuple[tuple[Decimal, Decimal | None], ...]] = field(
+        default_factory=dict
+    )
+
+    def sell_unit_cost(self, symbol: str, quantity: Decimal) -> Decimal | None:
+        """Quote-currency acquisition cost of exactly this FIFO sell quantity."""
+        if not quantity.is_finite() or quantity <= 0:
+            return None
+        remaining = quantity
+        cost = ZERO
+        for available, unit_cost in self.sell_lots.get(symbol, ()):
+            if unit_cost is None:
+                return None
+            matched = min(available, remaining)
+            cost += matched * unit_cost
+            remaining -= matched
+            if remaining == 0:
+                return cost / quantity
+        return None
 
     @property
     def loss(self) -> Decimal | None:
@@ -174,7 +204,8 @@ def compute_sleeve_book(
     fill_list = sorted(fills, key=_fifo_key)
     attributed_qty: dict[int, Decimal] = defaultdict(lambda: ZERO)
     attributed_notional: dict[int, Decimal] = defaultdict(lambda: ZERO)
-    queues: dict[str, deque[list[Decimal]]] = defaultdict(deque)
+    queues: dict[str, deque[_OpenLot]] = defaultdict(deque)
+    unproven_symbols: set[str] = set()
     realized = ZERO
     fees = ZERO
     unmatched = ZERO
@@ -187,29 +218,33 @@ def compute_sleeve_book(
         traded_rungs.add(fill.rung_id)
         fees += fill.fee
         queue = queues[fill.symbol]
+        if not fill.attribution_proven or fill.fifo_rank is not None:
+            unproven_symbols.add(fill.symbol)
         if fill.side == "buy":
-            queue.append([fill.quantity, fill.price])
+            queue.append(_OpenLot(fill, fill.quantity))
             continue
         remaining = fill.quantity
         while remaining > 0 and queue:
             head = queue[0]
-            matched = min(remaining, head[0])
-            realized += (fill.price - head[1]) * matched
-            head[0] -= matched
+            matched = min(remaining, head.remaining)
+            realized += (fill.price - head.fill.price) * matched
+            head.remaining -= matched
             remaining -= matched
-            if head[0] <= 0:
+            if head.remaining <= 0:
                 queue.popleft()
         unmatched += remaining
+        if remaining > 0:
+            unproven_symbols.add(fill.symbol)
 
     positions: list[SymbolPosition] = []
     held_cost = ZERO
     unrealized: Decimal | None = ZERO
     missing: list[str] = []
     for symbol in sorted(queues):
-        qty = sum((lot[0] for lot in queues[symbol]), ZERO)
+        qty = sum((lot.remaining for lot in queues[symbol]), ZERO)
         if qty <= 0:
             continue
-        cost = sum((lot[0] * lot[1] for lot in queues[symbol]), ZERO)
+        cost = sum((lot.remaining * lot.fill.price for lot in queues[symbol]), ZERO)
         held_cost += cost
         mark = marks.get(symbol)
         if mark is None or mark <= 0:
@@ -226,9 +261,30 @@ def compute_sleeve_book(
     unbooked = ZERO
     unmeasured: list[int] = []
     for order in orders:
+        booked_qty = attributed_qty[order.rung_id]
+        reported = order.rung_filled_qty
+        if (
+            order.fill_unproven
+            or order.rung_id in unattributed_rungs
+            or order.state == "unverified"
+            or booked_qty > order.quantity
+            or (order.state in OPEN_ORDER_STATES and order.quantity > booked_qty)
+            or (reported is not None and reported != booked_qty)
+            or (
+                order.state == "filled"
+                and reported is None
+                and (booked_qty <= 0 or booked_qty != order.quantity)
+            )
+            or (
+                order.side == "sell"
+                and order.state in {"cancelled", "expired"}
+                and order.broker_order_bound
+                and reported is None
+            )
+        ):
+            unproven_symbols.add(order.symbol)
         if order.side != "buy":
             continue
-        booked_qty = attributed_qty[order.rung_id]
         if order.state in OPEN_ORDER_STATES:
             price = _order_price(order)
             if price is not None:
@@ -283,4 +339,17 @@ def compute_sleeve_book(
         unmeasured_orders=tuple(sorted(unmeasured)),
         unattributed_rungs=unattributed,
         unproven_orders=unproven,
+        sell_lots={
+            symbol: tuple(
+                (
+                    lot.remaining,
+                    lot.fill.price + lot.fill.fee / lot.fill.quantity
+                    if lot.fill.fee_proven
+                    else None,
+                )
+                for lot in queue
+            )
+            for symbol, queue in queues.items()
+            if symbol not in unproven_symbols and "" not in unproven_symbols
+        },
     )

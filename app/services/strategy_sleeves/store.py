@@ -800,6 +800,7 @@ async def load_sleeve_inputs(
     orders: list[tuple[SleeveOrder, datetime, str | None]] = []
     send_keys: list[_SendKeys] = []
     for proposal, rung in rung_rows.all():
+        order_id = normalize_order_id(rung.broker_order_id) or None
         order = SleeveOrder(
             proposal_pk=proposal.id,
             rung_id=rung.id,
@@ -812,8 +813,8 @@ async def load_sleeve_inputs(
             rung_filled_qty=_dec(rung.filled_qty),
             signal_key=str(proposal.root_proposal_id),
             signal_at=proposal.created_at,
+            broker_order_bound=order_id is not None,
         )
-        order_id = normalize_order_id(rung.broker_order_id) or None
         orders.append((order, proposal.created_at, order_id))
         if order_id:
             send_keys.append(
@@ -1078,7 +1079,8 @@ def attribute_fills(
         if quantity is None or price is None or quantity <= 0 or price <= 0:
             skipped["unreadable_fill"] += 1
             continue
-        fee = _dec(row.fee_amount) or ZERO
+        recorded_fee = _dec(row.fee_amount)
+        fee = recorded_fee or ZERO
         fee_currency = str(row.fee_currency or "").upper()
         if fee and fee_currency and fee_currency != sleeve.currency:
             skipped["fee_other_currency"] += 1
@@ -1093,6 +1095,13 @@ def attribute_fills(
                 price=price,
                 fee=fee,
                 filled_at=row.filled_at,
+                attribution_proven=len(matches) == 1,
+                fee_proven=(
+                    recorded_fee is not None
+                    and recorded_fee >= ZERO
+                    and (recorded_fee == ZERO or fee_currency == sleeve.currency)
+                    and getattr(row, "fee_basis", None) != "not_provided"
+                ),
             )
         )
     return fills, skipped, unattributed

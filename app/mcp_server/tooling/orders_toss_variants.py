@@ -151,6 +151,7 @@ class _OrderProposalContext:
     proposal_id: uuid.UUID | None = None
     rung_index: int | None = None
     decision_id: uuid.UUID | None = None
+    attributed_unit_cost: Decimal | None = None
 
 
 _order_proposal_context: ContextVar[_OrderProposalContext | None] = ContextVar(
@@ -170,6 +171,7 @@ def _bind_order_proposal_context(
     proposal_id: uuid.UUID | None = None,
     rung_index: int | None = None,
     decision_id: uuid.UUID | None = None,
+    attributed_unit_cost: Decimal | None = None,
 ):
     """Bind trusted proposal identity without exposing it in the MCP schema."""
     parent = _order_proposal_context.get()
@@ -190,6 +192,7 @@ def _bind_order_proposal_context(
             decision_id
             if decision_id is not None
             else (parent.decision_id if parent else None),
+            attributed_unit_cost,
         )
     )
     try:
@@ -733,6 +736,7 @@ async def _sell_loss_guard(
     parking_sell_ctx: ParkingSellContext | None = None,
     current_price: Decimal | None = None,
     evidence_context: dict[str, Any] | None = None,
+    attributed_unit_cost: Decimal | None = None,
 ) -> dict[str, Any] | None:
     try:
         holding = await _find_holding(client, symbol)
@@ -758,10 +762,21 @@ async def _sell_loss_guard(
             "error": f"Invalid holding average purchase price for symbol {symbol}: {avg} (fail closed).",
         }
 
-    floor = avg * Decimal("1.01")
+    floor = (avg if attributed_unit_cost is None else attributed_unit_cost) * Decimal(
+        "1.01"
+    )
+    floor_basis = (
+        "avg_purchase_price * 1.01"
+        if attributed_unit_cost is None
+        else "strategy FIFO cost with fees * 1.01"
+    )
 
     if evidence_context is not None:
         evidence_context["avg_buy_price"] = _stringify_decimal(avg)
+        if attributed_unit_cost is not None:
+            evidence_context["attributed_sell_unit_cost"] = _stringify_decimal(
+                attributed_unit_cost
+            )
 
     if (
         loss_cut_ctx is not None
@@ -802,6 +817,7 @@ async def _sell_loss_guard(
             loss_cut_ctx=loss_cut_ctx,
             cash_funding_ctx=cash_funding_ctx,
             parking_sell_ctx=parking_sell_ctx,
+            attributed_unit_cost=attributed_unit_cost,
         )
         if error is not None:
             return {"success": False, **base, "error": error}
@@ -818,7 +834,7 @@ async def _sell_loss_guard(
             return {
                 "success": False,
                 **base,
-                "error": f"Limit sell price {price} is below average purchase price floor ({floor}) (sell floor is avg_purchase_price * 1.01).",
+                "error": f"Limit sell price {price} is below {('average purchase price' if attributed_unit_cost is None else 'attributed lot cost')} floor ({floor}) (sell floor is {floor_basis}).",
             }
     else:  # market
         try:
@@ -833,7 +849,7 @@ async def _sell_loss_guard(
             return {
                 "success": False,
                 **base,
-                "error": f"Market sell proxy price {curr_price} is below average purchase price floor ({floor}) (sell floor is avg_purchase_price * 1.01).",
+                "error": f"Market sell proxy price {curr_price} is below {('average purchase price' if attributed_unit_cost is None else 'attributed lot cost')} floor ({floor}) (sell floor is {floor_basis}).",
             }
 
     return None
@@ -1412,6 +1428,9 @@ async def toss_preview_order(
                 parking_sell_ctx=parking_sell_ctx,
                 current_price=current_price_dec,
                 evidence_context=sell_evidence,
+                attributed_unit_cost=(
+                    proposal_context.attributed_unit_cost if proposal_context else None
+                ),
             )
             if sell_guard is not None:
                 return sell_guard
@@ -1958,6 +1977,11 @@ async def _toss_place_order_impl(
                         cash_funding_ctx=cash_funding_ctx,
                         parking_sell_ctx=parking_sell_ctx,
                         current_price=cash_funding_current_price,
+                        attributed_unit_cost=(
+                            proposal_context.attributed_unit_cost
+                            if proposal_context
+                            else None
+                        ),
                     )
                 ) is not None:
                     return sell_guard

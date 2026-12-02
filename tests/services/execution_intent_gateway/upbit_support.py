@@ -133,7 +133,11 @@ def book(
 
 
 def held_book(
-    symbol: str = SYMBOL, quantity: str = "100", price: str = "3000"
+    symbol: str = SYMBOL,
+    quantity: str = "100",
+    price: str = "3000",
+    *,
+    authoritative: bool = False,
 ) -> SleeveBook:
     """A book holding one bought lot, marked at its cost."""
     order = SleeveOrder(
@@ -156,6 +160,8 @@ def held_book(
         price=Decimal(price),
         fee=Decimal("0"),
         filled_at=NOW,
+        attribution_proven=authoritative,
+        fee_proven=authoritative,
     )
     return book(orders=[order], fills=[fill], marks={symbol: Decimal(price)})
 

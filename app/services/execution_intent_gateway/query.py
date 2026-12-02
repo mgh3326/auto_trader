@@ -27,6 +27,7 @@ from sqlalchemy.orm import load_only
 from app.core.timezone import trade_day_kst
 from app.models.execution_ledger import ExecutionLedger, execution_ledger_in_effect
 from app.models.review import KISMockOrderLedger
+from app.services.execution_intent_gateway.attributed_exits import CostFill
 from app.services.execution_intent_gateway.decisions import (
     ChildSnapshot,
     ChildState,
@@ -537,6 +538,97 @@ class SqlLedgerEvidenceReader:
 
     def __init__(self, session_factory: Callable[[], AsyncSession]) -> None:
         self._session_factory = session_factory
+
+    async def read_cost_fills(
+        self, intent: IntentSnapshot, children: Sequence[ChildSnapshot]
+    ) -> tuple[CostFill, ...] | None:
+        """Prove the complete fill list for a settled KIS mock intent."""
+        from app.services.execution_intent_gateway.plan_binding import (
+            ledger_row_settled,
+        )
+        from app.services.execution_ledger.supersede import AUTHORITATIVE_SOURCES
+
+        if not children:
+            return ()
+        evidence = await self.read(intent, children)
+        reconciliation = build_reconciliation(children, evidence)
+        if not reconciliation.reconciled or reconciliation.order is not None:
+            return None
+        correlations: dict[OrderDay, str] = {}
+        for root, lineage in _lineages(children).items():
+            order = _single(evidence.orders_by_root.get(root, ()))
+            if order is None:
+                return None
+            placed = lineage_orders(lineage, order).placed
+            if order.status == "rejected" and not placed and not order.order_no:
+                continue
+            if not ledger_row_settled(
+                order.lifecycle_state,
+                {"broker_cancel_confirmed": order.broker_cancel_confirmed},
+            ):
+                return None
+            for item in placed:
+                if item.key in correlations:
+                    return None
+                correlations[item.key] = order_correlation_id(root)
+        if not correlations:
+            return () if reconciliation.filled_qty == 0 else None
+
+        async with self._session_factory() as session:
+            await session.execute(text("SET TRANSACTION READ ONLY"))
+            rows = (
+                await session.scalars(
+                    select(ExecutionLedger).where(
+                        execution_ledger_in_effect(),
+                        ExecutionLedger.broker == "kis",
+                        ExecutionLedger.account_mode == "mock",
+                        ExecutionLedger.venue == intent.venue,
+                        ExecutionLedger.instrument_type == "equity_kr",
+                        ExecutionLedger.symbol == intent.symbol,
+                        ExecutionLedger.side == intent.side,
+                        ExecutionLedger.currency == "KRW",
+                        ExecutionLedger.source.in_(AUTHORITATIVE_SOURCES),
+                        func.ltrim(ExecutionLedger.broker_order_id, "0").in_(
+                            {number.lstrip("0") for number, _ in correlations}
+                        ),
+                    )
+                )
+            ).all()
+            fills: list[CostFill] = []
+            totals: Counter[OrderDay] = Counter()
+            for row in rows:
+                key = (_order_number(row.broker_order_id), trade_day_kst(row.filled_at))
+                if key not in correlations:
+                    continue
+                if row.correlation_id and row.correlation_id != correlations[key]:
+                    return None
+                quantity = _whole_shares(row.filled_qty)
+                if (
+                    quantity <= 0
+                    or not row.filled_price.is_finite()
+                    or row.filled_price <= 0
+                ):
+                    return None
+                fee = row.fee_amount
+                if (
+                    fee is None
+                    or not fee.is_finite()
+                    or fee < 0
+                    or (fee > 0 and row.fee_currency != "KRW")
+                    or row.fee_basis == "not_provided"
+                ):
+                    fee = None
+                totals[key] += quantity
+                fills.append(
+                    CostFill(row.id, row.filled_at, quantity, row.filled_price, fee)
+                )
+            if any(
+                totals[key] != evidence.filled_by_order_day.get(key, 0)
+                for key in correlations
+            ):
+                return None
+            await session.rollback()
+        return tuple(fills)
 
     async def read(
         self, intent: IntentSnapshot, children: Sequence[ChildSnapshot]

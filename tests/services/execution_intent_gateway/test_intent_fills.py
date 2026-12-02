@@ -233,3 +233,72 @@ def test_db_failure_is_sanitized_503(client):
     answer = http.get(path, headers={"X-Execution-Intent-Gateway-Token": "test-token"})
     assert answer.status_code == 503
     assert answer.json() == {"detail": "query_unavailable"}
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("authoritative_available", [True, False])
+async def test_cost_reader_requires_effective_authoritative_fill(
+    monkeypatch, authoritative_available
+):
+    from unittest.mock import AsyncMock
+
+    from sqlalchemy.dialects import postgresql
+
+    from app.core.timezone import trade_day_kst
+    from app.services.execution_intent_gateway.query import (
+        LedgerEvidence,
+        LedgerOrder,
+        SqlLedgerEvidenceReader,
+    )
+
+    sender = children()[0]
+    evidence = LedgerEvidence(
+        orders_by_root={
+            sender.idempotency_key: (
+                LedgerOrder("000123", "accepted", "cancelled", 2, True),
+            ),
+        },
+        filled_by_order_day={("123", trade_day_kst(NOW)): 2},
+    )
+    row = fill(
+        source="reconciler",
+        fee_amount=Decimal("5"),
+        fee_currency="KRW",
+        fee_basis="broker_reported",
+    )
+
+    class Session:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return None
+
+        async def execute(self, _):
+            pass
+
+        async def scalars(self, statement):
+            compiled = statement.compile(dialect=postgresql.dialect())
+            assert "quarantined_at IS NULL" in str(compiled)
+            assert {"manual_import", "reconciler"} in [
+                set(value)
+                for value in compiled.params.values()
+                if isinstance(value, (tuple, list, set, frozenset))
+            ]
+            return self
+
+        def all(self):
+            return [row] if authoritative_available else []
+
+        async def rollback(self):
+            pass
+
+    reader = SqlLedgerEvidenceReader(Session)
+    monkeypatch.setattr(reader, "read", AsyncMock(return_value=evidence))
+    measured = await reader.read_cost_fills(intent_snapshot(), [sender])
+    if authoritative_available:
+        [cost_fill] = measured
+        assert (cost_fill.quantity, cost_fill.fee) == (2, Decimal("5"))
+    else:
+        assert measured is None

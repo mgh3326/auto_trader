@@ -89,6 +89,8 @@ class Refusal(StrEnum):
     PLAN_VERSION_STALE = "plan_version_stale"
     PRIOR_INTENT_UNSETTLED = "prior_intent_unsettled"
     PLAN_GUARD_UNAVAILABLE = "plan_guard_unavailable"
+    ATTRIBUTED_EXIT_UNPROVEN = "attributed_exit_unproven"
+    ATTRIBUTED_EXIT_BELOW_COST = "attributed_exit_below_cost"
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,6 +148,7 @@ class IntentSnapshot:
     # (``target`` or ``stop``) and how its plan version is delivered.
     level_plan_leg: str | None = None
     level_plan_delivery: str | None = None
+    acquisition_intent_ids: tuple[UUID, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -343,6 +346,8 @@ def decide(
         return Decision(refusal=Refusal.PRICE_OUTSIDE_BOUND)
 
     if isinstance(request, AmendChild):
+        if intent.acquisition_intent_ids:
+            return Decision(refusal=Refusal.ATTRIBUTED_EXIT_UNPROVEN)
         return _decide_amend(request, intent, children, by_key)
 
     return Decision(

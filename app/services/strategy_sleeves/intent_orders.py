@@ -157,6 +157,7 @@ class IntentChildOrder:
             signal_key=self.decision_ref,
             signal_at=self.intent_created_at,
             fill_unproven=filled is None and self.order_uuid is None,
+            broker_order_bound=self.order_uuid is not None,
         )
 
 

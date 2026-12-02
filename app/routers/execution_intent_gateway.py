@@ -39,6 +39,9 @@ from app.schemas.execution_intent import (
 from app.services.execution_intent_gateway.account_control import (
     PostgresAccountControlStore,
 )
+from app.services.execution_intent_gateway.attributed_exits import (
+    KisAttributedExitReader,
+)
 from app.services.execution_intent_gateway.decisions import MOCK_ACCOUNTS, Refusal
 from app.services.execution_intent_gateway.exposure import (
     build_kis_exposure,
@@ -47,6 +50,8 @@ from app.services.execution_intent_gateway.exposure import (
 from app.services.execution_intent_gateway.gateway import IntentGateway
 from app.services.execution_intent_gateway.kis_mock_forwarder import KisMockForwarder
 from app.services.execution_intent_gateway.kis_us_day_shadow import KisUsDayShadowPath
+from app.services.execution_intent_gateway.level_plan_issuer import kis_mock_account_ref
+from app.services.execution_intent_gateway.level_plan_source import SqlLevelPlanSource
 from app.services.execution_intent_gateway.query import (
     IntentFillsReader,
     LedgerEvidenceReader,
@@ -145,9 +150,18 @@ def get_kis_us_day_shadow() -> KisUsDayShadowPath:
 
 def get_intent_gateway() -> IntentGateway:
     store = SqlAlchemyGatewayStore(AsyncSessionLocal)
+    attributed_exit_reader = KisAttributedExitReader(
+        SqlLevelPlanSource(AsyncSessionLocal),
+        SqlLedgerEvidenceReader(AsyncSessionLocal),
+        account_ref=kis_mock_account_ref,
+    )
     return IntentGateway(
         store=store,
-        forwarders={"kis_mock": KisMockForwarder(journal=store)},
+        forwarders={
+            "kis_mock": KisMockForwarder(
+                journal=store, attributed_exit_reader=attributed_exit_reader
+            )
+        },
         kill_switch=PostgresKillSwitchStore(),
         upbit=get_upbit_path(),
         kis_us_day_shadow=get_kis_us_day_shadow(),

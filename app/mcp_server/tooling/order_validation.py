@@ -6,6 +6,7 @@ import datetime
 import json
 import math
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Any, Final
 
 import app.services.brokers.upbit.client as upbit_service
@@ -144,6 +145,7 @@ def evaluate_sell_price_guards(
     loss_cut_ctx: LossCutContext | None = None,
     cash_funding_ctx: CashFundingContext | None = None,
     parking_sell_ctx: ParkingSellContext | None = None,
+    attributed_unit_cost: Decimal | None = None,
 ) -> str | None:
     """Single source of truth for limit-sell price guards.
 
@@ -198,12 +200,27 @@ def evaluate_sell_price_guards(
             )
         return None
     min_sell_price = avg_price * 1.01
+    lot_floor = (
+        attributed_unit_cost * Decimal("1.01")
+        if attributed_unit_cost is not None
+        else None
+    )
+    below_floor = (
+        Decimal(str(price)) < lot_floor
+        if lot_floor is not None and math.isfinite(price)
+        else price < min_sell_price
+    )
     if (
-        price < min_sell_price
+        below_floor
         and defensive_trim_ctx is None
         and cash_funding_ctx is None
         and parking_sell_ctx is None
     ):
+        if lot_floor is not None:
+            return (
+                f"Sell price {price} below minimum "
+                f"(strategy FIFO cost with fees * 1.01 = {lot_floor:f})"
+            )
         return (
             f"Sell price {price} below minimum "
             f"(avg_buy_price * 1.01 = {min_sell_price:.0f})"
@@ -225,6 +242,7 @@ def evaluate_market_sell_loss_guard(
     avg_price: float,
     allow_loss_sell: bool = False,
     cash_funding_ctx: CashFundingContext | None = None,
+    attributed_unit_cost: Decimal | None = None,
 ) -> str | None:
     """ROB-518: live market sells must not realize a loss by mistake.
 
@@ -238,6 +256,14 @@ def evaluate_market_sell_loss_guard(
     """
     _ = cash_funding_ctx
     if allow_loss_sell:
+        return None
+    if attributed_unit_cost is not None and math.isfinite(current_price):
+        floor = attributed_unit_cost * Decimal("1.01")
+        if Decimal(str(current_price)) < floor:
+            return (
+                f"Live market sell blocked: current price {current_price} below "
+                f"strategy FIFO cost with fees * 1.01 = {floor:f}."
+            )
         return None
     if avg_price <= 0:
         return None
@@ -1236,6 +1262,8 @@ async def _preview_sell(
     loss_cut_ctx: LossCutContext | None = None,
     cash_funding_ctx: CashFundingContext | None = None,
     parking_sell_ctx: ParkingSellContext | None = None,
+    attributed_unit_cost: Decimal | None = None,
+    require_sell_floor: bool = False,
 ) -> dict[str, Any]:
     """Build a dry-run preview dict for a sell order."""
     result: dict[str, Any] = {
@@ -1251,6 +1279,15 @@ async def _preview_sell(
         return result
 
     avg_price = holdings["avg_price"]
+    if (
+        require_sell_floor
+        and attributed_unit_cost is None
+        and (not math.isfinite(avg_price) or avg_price <= 0)
+    ):
+        result["error"] = (
+            "Account average cost is required when strategy lot fees are unproven."
+        )
+        return result
     if loss_cut_ctx is not None and holdings.get("sellable_observed") is not True:
         result["error"] = "Fresh orderable quantity is required for a loss_cut preview."
         return result
@@ -1273,10 +1310,16 @@ async def _preview_sell(
         # ROB-518 — market sells used to skip the price guards entirely, letting
         # a live sell realize a loss in one call. Same allow_loss_sell scope as
         # the limit path (mock equity only; crypto/live stay guarded).
-        allow_loss_sell = is_mock and market_type in ("equity_kr", "equity_us")
+        allow_loss_sell = (
+            is_mock
+            and not require_sell_floor
+            and attributed_unit_cost is None
+            and market_type in ("equity_kr", "equity_us")
+        )
         guard_error = evaluate_market_sell_loss_guard(
             current_price=current_price,
             avg_price=avg_price,
+            attributed_unit_cost=attributed_unit_cost,
             allow_loss_sell=allow_loss_sell,
             cash_funding_ctx=cash_funding_ctx,
         )
@@ -1292,7 +1335,11 @@ async def _preview_sell(
                 avg_price=avg_price,
                 phase="preview",
             )
-        order_quantity = sellable_quantity
+        order_quantity = (
+            quantity
+            if attributed_unit_cost is not None and quantity is not None
+            else sellable_quantity
+        )
         execution_price = current_price
         result["price"] = execution_price
     else:
@@ -1303,11 +1350,17 @@ async def _preview_sell(
         # mock-only (is_mock=True, equity). Orthogonal by design. If they ever
         # coexist, allow_loss_sell wins (it early-returns first in the guard), so the
         # logging elif chain below also gates defensive_trim on `not allow_loss_sell`.
-        allow_loss_sell = is_mock and market_type in ("equity_kr", "equity_us")
+        allow_loss_sell = (
+            is_mock
+            and not require_sell_floor
+            and attributed_unit_cost is None
+            and market_type in ("equity_kr", "equity_us")
+        )
         guard_error = evaluate_sell_price_guards(
             price=price,
             current_price=current_price,
             avg_price=avg_price,
+            attributed_unit_cost=attributed_unit_cost,
             defensive_trim_ctx=defensive_trim_ctx,
             scalping_exit_ctx=scalping_exit_ctx,
             allow_loss_sell=allow_loss_sell,
@@ -1388,6 +1441,8 @@ async def _preview_sell(
     result["fee"] = estimated_value * 0.0005
     result["realized_pnl"] = realized_pnl
     result["avg_buy_price"] = avg_price
+    if attributed_unit_cost is not None:
+        result["attributed_sell_unit_cost"] = format(attributed_unit_cost, "f")
     return result
 
 
@@ -1405,6 +1460,8 @@ async def _preview_order(
     loss_cut_ctx: LossCutContext | None = None,
     cash_funding_ctx: CashFundingContext | None = None,
     parking_sell_ctx: ParkingSellContext | None = None,
+    attributed_unit_cost: Decimal | None = None,
+    require_sell_floor: bool = False,
     allow_marketable_parking_buy: bool = False,
 ) -> dict[str, Any]:
     """Validate order and return a dry-run simulation dict.
@@ -1435,6 +1492,8 @@ async def _preview_order(
         loss_cut_ctx=loss_cut_ctx,
         cash_funding_ctx=cash_funding_ctx,
         parking_sell_ctx=parking_sell_ctx,
+        attributed_unit_cost=attributed_unit_cost,
+        require_sell_floor=require_sell_floor,
     )
 
 
@@ -1504,6 +1563,8 @@ async def _validate_sell_side(
     loss_cut_ctx: LossCutContext | None = None,
     cash_funding_ctx: CashFundingContext | None = None,
     parking_sell_ctx: ParkingSellContext | None = None,
+    attributed_unit_cost: Decimal | None = None,
+    require_sell_floor: bool = False,
 ) -> tuple[float, float, dict[str, Any] | None]:
     """Validate sell-side: check holdings, locked, price constraints.
 
@@ -1560,14 +1621,32 @@ async def _validate_sell_side(
 
     order_quantity = available_quantity if quantity is None else quantity
     avg_price = _to_float(holdings.get("avg_price"), default=0.0)
+    if (
+        require_sell_floor
+        and attributed_unit_cost is None
+        and (not math.isfinite(avg_price) or avg_price <= 0)
+    ):
+        return (
+            0.0,
+            avg_price,
+            order_error_fn(
+                "Account average cost is required when strategy lot fees are unproven."
+            ),
+        )
 
     if order_type == "market":
         # ROB-518 — mirror the preview-side market loss guard on the execution
         # path (single behavior regardless of entry point).
-        allow_loss_sell = is_mock and market_type in ("equity_kr", "equity_us")
+        allow_loss_sell = (
+            is_mock
+            and not require_sell_floor
+            and attributed_unit_cost is None
+            and market_type in ("equity_kr", "equity_us")
+        )
         guard_error = evaluate_market_sell_loss_guard(
             current_price=current_price,
             avg_price=avg_price,
+            attributed_unit_cost=attributed_unit_cost,
             allow_loss_sell=allow_loss_sell,
             cash_funding_ctx=cash_funding_ctx,
         )
@@ -1588,11 +1667,17 @@ async def _validate_sell_side(
         # mock-only (is_mock=True, equity). Orthogonal by design. If they ever
         # coexist, allow_loss_sell wins (it early-returns first in the guard), so the
         # logging elif chain below also gates defensive_trim on `not allow_loss_sell`.
-        allow_loss_sell = is_mock and market_type in ("equity_kr", "equity_us")
+        allow_loss_sell = (
+            is_mock
+            and not require_sell_floor
+            and attributed_unit_cost is None
+            and market_type in ("equity_kr", "equity_us")
+        )
         guard_error = evaluate_sell_price_guards(
             price=price,
             current_price=current_price,
             avg_price=avg_price,
+            attributed_unit_cost=attributed_unit_cost,
             defensive_trim_ctx=defensive_trim_ctx,
             scalping_exit_ctx=scalping_exit_ctx,
             allow_loss_sell=allow_loss_sell,

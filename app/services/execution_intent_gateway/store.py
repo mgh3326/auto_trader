@@ -158,6 +158,10 @@ def _intent_snapshot(row: ExecutionIntent) -> IntentSnapshot:
             "level_plan_side": row.level_plan_side,
             "level_plan_leg": row.level_plan_leg,
             "level_plan_delivery": row.level_plan_delivery,
+            "acquisition_intent_ids": tuple(
+                UUID(value)
+                for value in (getattr(row, "acquisition_intent_ids", None) or ())
+            ),
             "created_at": row.created_at,
         }
     return IntentSnapshot(
@@ -314,6 +318,10 @@ class SqlAlchemyGatewayStore:
                 "level_plan_side": reduce_binding.side,
                 "level_plan_leg": reduce_binding.leg,
                 "level_plan_delivery": reduce_binding.delivery,
+                "acquisition_intent_ids": [
+                    str(value) for value in reduce_binding.acquisition_intent_ids
+                ]
+                or None,
                 "plan_version": reduce_binding.plan_version,
                 "plan_account_ref": reduce_binding.account_ref,
                 "plan_venue": reduce_binding.venue,

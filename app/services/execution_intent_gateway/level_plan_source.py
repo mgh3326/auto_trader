@@ -221,7 +221,7 @@ class SqlLevelPlanSource:
         return snapshot
 
     async def other_intents(
-        self, *, account_ref: str, symbol: str, venue: str, exclude: UUID
+        self, *, account_ref: str, symbol: str, venue: str, exclude: UUID | None
     ) -> list[PriorIntent]:
         """Every other v3 intent on the lock identity, daily_plan or level plan.
 
@@ -238,7 +238,7 @@ class SqlLevelPlanSource:
                         ExecutionIntent.plan_account_ref == account_ref,
                         ExecutionIntent.symbol == symbol,
                         ExecutionIntent.plan_venue == venue,
-                        ExecutionIntent.id != exclude,
+                        *(() if exclude is None else (ExecutionIntent.id != exclude,)),
                     )
                     .order_by(ExecutionIntent.created_at, ExecutionIntent.id)
                 )

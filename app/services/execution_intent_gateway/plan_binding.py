@@ -414,4 +414,5 @@ def snapshot_of_level_plan_reduce(intent: LevelPlanReduceIntentV3) -> IntentSnap
         level_plan_side=binding.side,
         level_plan_leg=binding.leg,
         level_plan_delivery=binding.delivery,
+        acquisition_intent_ids=binding.acquisition_intent_ids,
     )

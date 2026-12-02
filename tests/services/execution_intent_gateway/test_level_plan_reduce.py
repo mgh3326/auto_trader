@@ -24,6 +24,7 @@ from dataclasses import replace
 from datetime import timedelta
 from decimal import Decimal
 from typing import Any
+from uuid import UUID
 
 import pytest
 from pydantic import ValidationError
@@ -101,6 +102,7 @@ from tests.services.execution_intent_gateway.test_level_plan_trigger import (
 pytestmark = pytest.mark.unit
 
 RSYMBOL = "234567"
+_REAL_PLACE_ORDER = order_execution._place_order_impl
 
 
 # --- the harness ---------------------------------------------------------------------
@@ -126,6 +128,7 @@ async def issue_reduce(
     cancel: bool = True,
     close: Any = fake_close,
     opened: Any = opens_at_nine,
+    acquisition_intent_ids: tuple[UUID, ...] = (),
 ) -> Any:
     async def send_cancel(child: CancelChild) -> Any:
         return await w.gateway.handle(child, confirm=True)
@@ -142,6 +145,7 @@ async def issue_reduce(
             leg=leg,
             sellable=sellable,
             quote=quote,
+            acquisition_intent_ids=acquisition_intent_ids,
         ),
         now=now,
         funding=w.funding,
@@ -1876,3 +1880,168 @@ async def test_a_buy_row_still_issues_a_buy_beside_a_reduce_row_of_another_symbo
     buy = await world.issue(plan_id=90001)
     assert buy.intent is not None and buy.intent.side == "buy"
     assert plan_row().side == "buy"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("acquisition_count", "sell_quantity", "proof_valid_at_send", "expected"),
+    [
+        (4, 4, True, "accepted"),
+        (4, 5, True, "attributed_exit_unproven"),
+        (4, 4, False, "attributed_exit_unproven"),
+    ],
+)
+async def test_mock_only_exits_the_acquired_quantity(
+    world: World,  # noqa: F811 - pytest fixture
+    monkeypatch: pytest.MonkeyPatch,
+    acquisition_count: int,
+    sell_quantity: int,
+    proof_valid_at_send: bool,
+    expected: str,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from app.mcp_server.tooling import order_validation
+    from app.services.execution_intent_gateway.attributed_exits import (
+        CostFill,
+        KisAttributedExitReader,
+    )
+    from app.services.execution_intent_gateway.gateway import IntentGateway
+    from app.services.execution_intent_gateway.kis_mock_forwarder import (
+        KisMockForwarder,
+    )
+    from tests.services.execution_intent_gateway.support import ENABLED, FakeKillSwitch
+
+    original_quantity = 50
+    broker_quantity = original_quantity
+    buy_plan = plan_row(
+        symbol=RSYMBOL,
+        plan_version=1,
+        quantity=Decimal(acquisition_count),
+        rule_version=reduce_row().rule_version,
+    )
+    world.table.rows[buy_plan.plan_id] = buy_plan
+    buy = await world.issue(buy_plan.plan_id)
+    buy_request = trigger_child(buy.snapshot)
+    assert (
+        sent := await world.gateway.handle(buy_request, confirm=True)
+    ).status == "accepted"
+    assert sent.broker_order_id is not None
+    broker_quantity += buy_request.quantity
+    world.settle(
+        buy_request.idempotency_key, sent.broker_order_id, filled=acquisition_count
+    )
+    fills = {
+        buy.intent_id: (
+            CostFill(1, NOW, acquisition_count, Decimal("10000"), Decimal("10")),
+        ),
+    }
+
+    async def read_cost_fills(intent, children):
+        if not children:
+            return ()
+        return fills.get(intent.intent_id)
+
+    monkeypatch.setattr(
+        world.evidence, "read_cost_fills", read_cost_fills, raising=False
+    )
+    add_reduce(world, quantity=sell_quantity)
+    requested = issue_reduce(
+        world,
+        position=broker_quantity,
+        sellable=broker_quantity,
+        acquisition_intent_ids=(buy.intent_id,),
+    )
+    if sell_quantity > acquisition_count:
+        assert (await refusal_of(requested)).code == expected
+        assert broker_quantity == original_quantity + acquisition_count
+        return
+    sell = await requested
+    assert sell.snapshot.acquisition_intent_ids == (buy.intent_id,)
+    if not proof_valid_at_send:
+        fills.clear()
+
+    monkeypatch.setattr(order_execution, "_place_order_impl", _REAL_PLACE_ORDER)
+    monkeypatch.setattr(
+        order_execution, "_fetch_current_price", AsyncMock(return_value=TARGET)
+    )
+    monkeypatch.setattr(
+        order_validation,
+        "_get_holdings_for_order",
+        AsyncMock(return_value={"avg_price": 12500.0, "quantity": broker_quantity}),
+    )
+    monkeypatch.setattr(
+        order_validation,
+        "_get_kis_mock_shadow_exposure",
+        AsyncMock(
+            return_value={
+                "confidence": "db_shadow_pending",
+                "sell_reserved_quantity": 0,
+            }
+        ),
+    )
+
+    async def fake_sell(**kwargs):
+        nonlocal broker_quantity
+        assert kwargs["is_mock"] and kwargs["side"] == "sell"
+        assert kwargs["avg_price"] == 12500.0  # display and account accounting
+        assert Decimal(
+            str(kwargs["dry_run_result"]["attributed_sell_unit_cost"])
+        ) == Decimal("10002.5")
+        assert kwargs["order_quantity"] == sell_quantity
+        broker_quantity -= sell_quantity
+        fills[sell.intent_id] = (
+            CostFill(
+                2,
+                NOW + timedelta(minutes=1),
+                sell_quantity,
+                Decimal(TARGET),
+                Decimal(0),
+            ),
+        )
+        return {"success": True, "order_no": "9002"}
+
+    monkeypatch.setattr(order_execution, "_execute_and_record", fake_sell)
+    gateway = IntentGateway(
+        store=world.store,
+        forwarders={
+            "kis_mock": KisMockForwarder(
+                journal=world.store,
+                attributed_exit_reader=KisAttributedExitReader(
+                    world.source, world.evidence, account_ref=lambda: ACCOUNT
+                ),
+            )
+        },
+        kill_switch=FakeKillSwitch(),
+        environment=ENABLED,
+        clock=lambda: NOW,
+        plan_guard=world.guard,
+    )
+    outcome = await gateway.handle(trigger_child(sell.snapshot), confirm=True)
+    if expected != "accepted":
+        assert (outcome.status, outcome.reason) == ("refused", expected)
+        assert broker_quantity == original_quantity + acquisition_count
+        return
+    assert outcome.status == "accepted"
+    ledger_remaining = sum(
+        fill.quantity * (1 if intent_id == buy.intent_id else -1)
+        for intent_id, intent_fills in fills.items()
+        for fill in intent_fills
+    )
+    assert ledger_remaining == 0
+    assert broker_quantity == original_quantity + ledger_remaining
+    assert outcome.broker_order_id is not None
+    world.settle(
+        submit_key(sell.intent_id), outcome.broker_order_id, filled=sell_quantity
+    )
+    new = add_reduce(world, plan_id=90021, plan_version=3, quantity=1)
+    refused = await refusal_of(
+        issue_reduce(
+            world,
+            new.plan_id,
+            position=broker_quantity,
+            sellable=broker_quantity,
+            acquisition_intent_ids=(buy.intent_id,),
+        )
+    )
+    assert refused.code == "attributed_exit_unproven"

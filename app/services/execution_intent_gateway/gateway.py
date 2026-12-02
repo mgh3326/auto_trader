@@ -329,33 +329,35 @@ class IntentGateway:
             )
         try:
             if refusal is not None:
-                try:
-                    recorded = await self._store.finish(
-                        child.child_id,
-                        state=ChildState.NOT_SENT,
-                        broker_order_id=None,
-                        result={"not_sent_reason": refusal.value},
-                        now=self._clock(),
-                        refusal_reason=refusal.value,
-                    )
-                except Exception as exc:  # noqa: BLE001 - stays sending, not resent
-                    logger.error(
-                        "intent gateway not_sent not recorded: child_id=%s "
-                        "error_class=%s",
-                        child.child_id,
-                        type(exc).__name__,
-                    )
-                    recorded = False
-                if not recorded:
-                    return GatewayOutcome(
-                        status="sending",
-                        child_id=child.child_id,
-                        outcome_not_recorded=True,
-                    )
-                return _refused(refusal, child.child_id)
+                return await self._record_plan_refusal(child.child_id, refusal)
             return await self._forward_and_record(request, intent, child, decision)
         finally:
             await hook.__aexit__(None, None, None)
+
+    async def _record_plan_refusal(
+        self, child_id: int, refusal: Refusal
+    ) -> GatewayOutcome:
+        try:
+            recorded = await self._store.finish(
+                child_id,
+                state=ChildState.NOT_SENT,
+                broker_order_id=None,
+                result={"not_sent_reason": refusal.value},
+                now=self._clock(),
+                refusal_reason=refusal.value,
+            )
+        except Exception as exc:  # noqa: BLE001 - stays sending, never resent
+            logger.error(
+                "intent gateway not_sent not recorded: child_id=%s error_class=%s",
+                child_id,
+                type(exc).__name__,
+            )
+            recorded = False
+        if not recorded:
+            return GatewayOutcome(
+                status="sending", child_id=child_id, outcome_not_recorded=True
+            )
+        return _refused(refusal, child_id)
 
     async def _forward_and_record(
         self,
@@ -389,6 +391,23 @@ class IntentGateway:
                 accepted=False,
                 broker_order_id=None,
                 result={"error_class": type(exc).__name__},
+            )
+
+        if (
+            intent.schema_version == 3
+            and intent.acquisition_intent_ids
+            and request.action == "submit"
+            and not forwarded.accepted
+            and forwarded.broker_order_id is None
+            and forwarded.not_sent_reason
+            in (
+                Refusal.ATTRIBUTED_EXIT_UNPROVEN.value,
+                Refusal.ATTRIBUTED_EXIT_BELOW_COST.value,
+                Refusal.LOWER_GUARD_REFUSED.value,
+            )
+        ):
+            return await self._record_plan_refusal(
+                child.child_id, Refusal(forwarded.not_sent_reason)
             )
 
         needs_order_id = request.action != "cancel"

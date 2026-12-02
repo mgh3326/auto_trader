@@ -638,6 +638,60 @@ class OrderProposalsService:
             str, _WatchToOrderScopeReservation
         ] = {}
 
+    async def sleeve_sell_unit_cost(
+        self, group: OrderProposal, rung: OrderProposalRung
+    ) -> Decimal | None:
+        """Prove the rung's exact FIFO cost in its persisted sleeve.
+
+        Hold the sleeve lock through the proposal transaction, including the send.
+        The current rung has no broker order yet and is excluded from reservations.
+        """
+        from app.services.strategy_sleeves.book import compute_sleeve_book
+        from app.services.strategy_sleeves.store import (
+            acquire_sleeve_lock,
+            get_sleeve,
+            load_sleeve_inputs,
+            sleeve_symbol,
+        )
+
+        sleeve_id = group.sleeve_id
+        if (
+            sleeve_id is None
+            or rung.quantity is None
+            or rung.broker_order_id is not None
+            or rung.filled_qty not in (None, 0)
+        ):
+            return None
+        try:
+            async with self._session.begin_nested():
+                await acquire_sleeve_lock(self._session, sleeve_id)
+                sleeve = await get_sleeve(self._session, sleeve_id)
+                if (
+                    sleeve is None
+                    or sleeve.account_mode != group.account_mode
+                    or sleeve.market != group.market
+                ):
+                    return None
+                inputs = await load_sleeve_inputs(self._session, sleeve)
+                book = compute_sleeve_book(
+                    orders=tuple(
+                        order for order in inputs.orders if order.rung_id != rung.id
+                    ),
+                    fills=inputs.fills,
+                    marks={},
+                    unattributed_rungs=inputs.unattributed_rungs,
+                )
+                return book.sell_unit_cost(
+                    sleeve_symbol(group.symbol, sleeve.market),
+                    Decimal(str(rung.quantity)),
+                )
+        except Exception as exc:  # noqa: BLE001 - uncertain proof keeps the account guard
+            logger.warning(
+                "proposal sleeve sell cost unavailable: error_class=%s",
+                type(exc).__name__,
+            )
+            return None
+
     async def acquire_target_mutation_lock(self, group: OrderProposal) -> bool:
         """Serialize replace/cancel transactions for one broker order target.
 

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from app.services.strategy_sleeves.book import compute_sleeve_book
@@ -135,3 +137,42 @@ def test_two_sleeves_books_are_independent_of_each_others_fills() -> None:
     assert sleeve_a.net_pnl == D("-100")
     assert sleeve_b_before == sleeve_b_after
     assert sleeve_b_after.positions == ()
+
+
+def test_sell_unit_cost_uses_remaining_fifo_and_prorates_buy_fees() -> None:
+    orders = [
+        order(1, quantity="10", rung_filled_qty="10"),
+        order(2, quantity="10", rung_filled_qty="10"),
+        order(3, side="sell", quantity="8", rung_filled_qty="8"),
+    ]
+    fills = [
+        fill(1, 1, quantity="10", price="100", fee="10", minutes=0),
+        fill(2, 2, quantity="10", price="200", fee="20", minutes=1),
+        fill(3, 3, side="sell", quantity="8", price="150", minutes=2),
+    ]
+    book = compute_sleeve_book(
+        orders=orders,
+        fills=[
+            replace(fill, attribution_proven=True, fee_proven=True) for fill in fills
+        ],
+        marks={},
+    )
+
+    # 2 @ 101 from the first lot, then 2 @ 202 from the second.
+    assert book.sell_unit_cost("AAA", D("4")) == D("151.5")
+    assert book.sell_unit_cost("AAA", D("13")) is None
+    assert book.sell_unit_cost("BBB", D("4")) is None
+
+
+@pytest.mark.parametrize("sell_state", ["resting", "filled", "unverified"])
+def test_sell_unit_cost_is_unproven_with_an_unaccounted_sell(sell_state: str) -> None:
+    buy = order(1, quantity="10", rung_filled_qty="10")
+    sell = order(2, side="sell", state=sell_state, rung_filled_qty=None)
+    book = compute_sleeve_book(
+        orders=[buy, sell],
+        fills=[
+            replace(fill(1, 1, quantity="10"), attribution_proven=True, fee_proven=True)
+        ],
+        marks={},
+    )
+    assert book.sell_unit_cost("AAA", D("1")) is None

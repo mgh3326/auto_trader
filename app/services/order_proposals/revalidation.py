@@ -440,7 +440,10 @@ def _is_guard_blocked_preview(preview: dict[str, Any]) -> bool:
 # evaluate_market_sell_loss_guard, the single source of truth for the threshold
 # (order_validation.py); nothing here re-derives avg x 1.01.
 _LOSS_GUARD_ERROR_CODES = frozenset({"loss_sell_blocked"})
-_LOSS_GUARD_ERROR_MARKERS = ("avg_buy_price * 1.01",)
+_LOSS_GUARD_ERROR_MARKERS = (
+    "avg_buy_price * 1.01",
+    "strategy fifo cost with fees * 1.01",
+)
 
 
 def _is_loss_guard_preview(preview: dict[str, Any]) -> bool:
@@ -951,6 +954,12 @@ async def _default_place_order_fn(**kwargs: Any) -> dict[str, Any]:
     cash_funding_target = kwargs.pop("cash_funding_target", None)
     cash_funding_shortfall = kwargs.pop("cash_funding_shortfall", None)
     parking_sell_ctx: ParkingSellContext | None = kwargs.pop("parking_sell_ctx", None)
+    attributed_unit_cost: Decimal | None = kwargs.pop("attributed_unit_cost", None)
+    lot_kwargs = (
+        {"attributed_unit_cost": attributed_unit_cost}
+        if attributed_unit_cost is not None
+        else {}
+    )
     if parking_sell_ctx is not None and not parking_sell_ctx.matches(
         symbol=kwargs.get("symbol"),
         market=kwargs.get("market"),
@@ -1006,6 +1015,7 @@ async def _default_place_order_fn(**kwargs: Any) -> dict[str, Any]:
                 cash_funding_target=cash_funding_target,
                 cash_funding_shortfall=cash_funding_shortfall,
                 parking_sell_ctx=parking_sell_ctx,
+                **lot_kwargs,
             ):
                 preview = await toss_preview_order(**toss_kwargs)
             return _adapt_toss_preview_response(preview)
@@ -1029,6 +1039,7 @@ async def _default_place_order_fn(**kwargs: Any) -> dict[str, Any]:
                 cash_funding_target=cash_funding_target,
                 cash_funding_shortfall=cash_funding_shortfall,
                 parking_sell_ctx=parking_sell_ctx,
+                **lot_kwargs,
             ),
             _bind_toss_pre_send_hook(kwargs.get("pre_send_hook")),
         ):
@@ -1045,6 +1056,19 @@ async def _default_place_order_fn(**kwargs: Any) -> dict[str, Any]:
             submit,
             order_type=str(kwargs.get("order_type")),
         )
+
+    if (
+        account_mode in {_KIWOOM_MOCK_ACCOUNT_MODE, _KIWOOM_MOCK_US_ACCOUNT_MODE}
+        and attributed_unit_cost is not None
+        and kwargs.get("order_type") == "limit"
+        and kwargs.get("price") is not None
+    ):
+        floor = attributed_unit_cost * Decimal("1.01")
+        if Decimal(str(kwargs["price"])) < floor:
+            return _kiwoom_mock_refusal(
+                "loss_sell_blocked",
+                f"Sell price below strategy FIFO cost with fees * 1.01 = {floor:f}.",
+            )
 
     if account_mode == _KIWOOM_MOCK_ACCOUNT_MODE:
         # hk 4732: the KR mock lane reuses the shared service-layer place
@@ -1086,6 +1110,7 @@ async def _default_place_order_fn(**kwargs: Any) -> dict[str, Any]:
 
     submit = await _place_order_impl(
         **kwargs,
+        **lot_kwargs,
         proposal_flow=True,
         proposal_account_mode=account_mode,
     )
@@ -1094,6 +1119,44 @@ async def _default_place_order_fn(**kwargs: Any) -> dict[str, Any]:
             submit, order_type=str(kwargs.get("order_type"))
         )
     return submit
+
+
+async def _sleeve_lot_kwargs(
+    service: OrderProposalsService, group: OrderProposal, rung: OrderProposalRung
+) -> dict[str, Decimal]:
+    if (
+        rung.side != "sell"
+        or getattr(group, "sleeve_id", None) is None
+        or getattr(group, "exit_handoff_id", None) is not None
+        or group.exit_intent in {"loss_cut", CASH_FUNDING_EXIT_INTENT}
+        or rung.quantity is None
+    ):
+        return {}
+    quantity = Decimal(str(rung.quantity))
+    if group.account_mode != "toss_live":
+        if group.market == "crypto":
+            # The order adapter sends eight decimal places. An adjusted
+            # quantity could use a different FIFO slice.
+            if Decimal(f"{float(quantity):.8f}") != quantity:
+                return {}
+            if rung.limit_price is not None:
+                from app.services.brokers.upbit.orders import adjust_price_to_upbit_unit
+
+                price = Decimal(str(rung.limit_price))
+                if Decimal(str(adjust_price_to_upbit_unit(float(price)))) != price:
+                    return {}
+        elif (
+            quantity != quantity.to_integral_value()
+            or Decimal(str(float(quantity))) != quantity
+            or (
+                group.market == "equity_kr"
+                and rung.limit_price is not None
+                and Decimal(str(rung.limit_price)) % 1 != 0
+            )
+        ):
+            return {}
+    cost = await service.sleeve_sell_unit_cost(group, rung)
+    return {} if cost is None else {"attributed_unit_cost": cost}
 
 
 def _cash_funding_revalidation_kwargs(group: OrderProposal) -> dict[str, Any]:
@@ -1609,6 +1672,7 @@ async def _revalidate_place_rung(
                 approval_issue_id=group.approval_issue_id,
                 reason=_PREVIEW_REASON.format(rung=rung_index),
                 rung=rung_index,
+                **await _sleeve_lot_kwargs(service, group, rung),
                 **_cash_funding_revalidation_kwargs(group),
                 **(
                     {"parking_sell_ctx": parking_sell_ctx}
@@ -1908,6 +1972,7 @@ async def _revalidate_place_rung(
                     rung=rung_index,
                     correlation_id=corr,
                     pre_send_hook=send_hook,
+                    **await _sleeve_lot_kwargs(service, group, rung),
                     **_cash_funding_revalidation_kwargs(group),
                     **(
                         {"parking_sell_ctx": parking_sell_ctx}

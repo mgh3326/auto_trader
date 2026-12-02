@@ -609,19 +609,25 @@ def classify_sell_profit(
     avg cost is inside the band even though its gross P&L is positive.
     """
     avg_buy_price = _decimal(preview.get("avg_buy_price"))
-    if avg_buy_price is None or avg_buy_price <= 0:
+    attributed = _decimal(preview.get("attributed_sell_unit_cost"))
+    cost_basis = avg_buy_price if attributed is None else attributed
+    if cost_basis is None or cost_basis <= 0:
         # No cost basis => no P&L => no classification. The avg*1.01 preview
         # guard fails open on unknown cost basis (order_validation), so a
         # passing preview is not evidence of profit here.
         return SellProfitVerdict("unclassifiable", {"avg_buy_price": "unavailable"})
 
-    band = avg_buy_price * limits.breakeven_band_pct / Decimal("100")
-    distance_from_avg = limit_price - avg_buy_price
+    band = cost_basis * limits.breakeven_band_pct / Decimal("100")
+    distance_from_avg = limit_price - cost_basis
     base = {
-        "avg_buy_price": _text(avg_buy_price),
+        "avg_buy_price": _text(avg_buy_price)
+        if avg_buy_price is not None
+        else "unavailable",
         "breakeven_band_pct": _text(limits.breakeven_band_pct),
         "round_trip_cost_bps": _text(limits.round_trip_cost_bps),
     }
+    if attributed is not None:
+        base["attributed_sell_unit_cost"] = _text(attributed)
     if abs(distance_from_avg) <= band:
         return SellProfitVerdict(
             "breakeven_band",
@@ -632,7 +638,7 @@ def classify_sell_profit(
     # are charged at the same rate rather than split, which overstates the cost
     # -- the direction that narrows the profit-take test.
     cost = (
-        max(limit_price, avg_buy_price)
+        max(limit_price, cost_basis)
         * quantity
         * limits.round_trip_cost_bps
         / Decimal("10000")
@@ -641,7 +647,7 @@ def classify_sell_profit(
     # The preview computes its own gross P&L from the same avg cost. If it is
     # more pessimistic than ours, believe it.
     preview_gross = _decimal(preview.get("realized_pnl"))
-    if preview_gross is not None:
+    if attributed is None and preview_gross is not None:
         gross = min(gross, preview_gross)
     net = gross - cost
     details = {

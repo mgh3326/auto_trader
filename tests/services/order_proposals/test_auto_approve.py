@@ -2907,3 +2907,21 @@ async def test_t4c_no_live_account_gets_a_plan_bound_proposal(
                 tranche_index=1,
                 now=datetime(2026, 11, 20, 1, tzinfo=UTC),
             )
+
+
+@pytest.mark.unit
+def test_profit_gate_uses_proven_lot_cost_and_preserves_account_display():
+    from app.services.order_proposals.auto_approve import classify_sell_profit
+
+    preview = {"avg_buy_price": "12500", "realized_pnl": "-3200"}
+    kwargs = {
+        "limit_price": Decimal("10900"),
+        "quantity": Decimal("2"),
+        "limits": _LIMITS,
+    }
+    assert classify_sell_profit(preview=preview, **kwargs).verdict == "not_profitable"
+    eligible = classify_sell_profit(
+        preview={**preview, "attributed_sell_unit_cost": "10002.5"}, **kwargs
+    )
+    assert eligible.verdict == "take_profit"
+    assert eligible.details["avg_buy_price"] == "12500"

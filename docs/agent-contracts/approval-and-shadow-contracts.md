@@ -438,6 +438,17 @@ without blocking a commit; `blocking_data_gaps` records the required missing bar
   부킹은 별도 대사 경로(hk 4734)가 담당하고 저널·실현손익 투영은 hk 4802 이다. propose 경유
   modify/cancel과 스케줄러 연결은 없다.
 
+### Strategy lot cost during proposal revalidation (hk 8078)
+
+`decision/2026-12-02/held-sell-table-and-lot-cost` §2. A persisted sleeve sell
+can use the requested quantity's fee-inclusive FIFO cost from authoritative
+fills. Revalidation recalculates it before dispatch and retains the broker's
+account average in the preview. The auto-approval profit check uses the lot
+cost when the order preview proved it. Its profit band, cost policy and
+order caps still apply. Unproven or oversized sleeve sells and ordinary
+holdings reductions use the existing account rule. See the broker and ledger
+contract for attribution and order identity requirements.
+
 ## 유지 규약
 
 새 기능·안전 경계·계약을 추가하거나 변경할 때에는 관련 분야 계약을 같은 PR에서 갱신하고, 필요하면 루트 `AGENTS.md`의 최소 하드룰과 명시적 필독 목록도 함께 갱신한다.
