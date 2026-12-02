@@ -8,6 +8,7 @@ the same version; the tables themselves refuse UPDATE, DELETE and TRUNCATE.
 from __future__ import annotations
 
 import json
+from datetime import date
 from uuid import UUID
 
 from sqlalchemy import text
@@ -164,10 +165,16 @@ async def insert_batch(db: AsyncSession, batch: MarketPlans) -> int:
                 ),
                 "judgement": fields.judgement,
                 "thesis_state": fields.thesis_state,
-                "next_review_date": fields.next_review_date,
+                "next_review_date": review_date(fields.next_review_date),
             },
         )
     return batch_id
+
+
+def review_date(value: str | None) -> date | None:
+    """The candidate carries ISO text; the stored column is a date."""
+
+    return None if value is None else date.fromisoformat(value)
 
 
 async def _plan_version(
