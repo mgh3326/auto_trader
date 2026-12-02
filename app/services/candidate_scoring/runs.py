@@ -11,6 +11,7 @@ from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.candidate_scoring.add_ons import AddOnInputs, compare_accounts
 from app.services.candidate_scoring.changes import RECEIPT_FIELD
 from app.services.candidate_scoring.policy import Market, Policy
 from app.services.candidate_scoring.price_factors import PRICE_FACTOR_NAMES
@@ -418,6 +419,8 @@ def build_payload(
     policy: Policy,
     coverage: Mapping[str, Any] | None = None,
     factor_sources: Mapping[str, Mapping[str, Any]] | None = None,
+    *,
+    add_ons: AddOnInputs | None = None,
 ) -> dict[str, Any]:
     inapplicable = {
         "kr": set(),
@@ -538,12 +541,14 @@ def build_payload(
             stored.append(candidate)
         return stored
 
-    boards: dict[Board, list[dict[str, Any]]] = {}
-    for board, rules in board_rules.items():
-        boards[board] = rows(
+    def ranked_rows(
+        board: Board, candidates: Sequence[Candidate]
+    ) -> list[dict[str, Any]]:
+        rules = board_rules[board]
+        return rows(
             board,
             rank_candidates(
-                universe.get(board, ()),
+                candidates,
                 cutoff,
                 rules,
                 applicable=rules.keys() - inapplicable - provisional,
@@ -554,7 +559,82 @@ def build_payload(
                 held_reason=holds[board],
             ),
         )
+
+    discovered = universe.get("buy", ())
+    if add_ons is not None:
+        discovered = [
+            candidate
+            for candidate in discovered
+            if candidate.symbol in add_ons.discovered_buys
+        ]
+    boards = {
+        board: ranked_rows(
+            board, discovered if board == "buy" else universe.get(board, ())
+        )
+        for board in board_rules
+    }
     ranked_buys = sum(row["rank"] is not None for row in boards["buy"])
+    add_on_comparison = None
+    if add_ons is not None:
+        fresh_accounts = {
+            ref
+            for ref, account in add_ons.accounts.items()
+            if account.complete
+            and cutoff - account.observed_at
+            <= timedelta(days=policy.holdings_stale_after_days)
+        }
+        eligible_adds = {
+            symbol
+            for symbol, evidence in add_ons.evidence.items()
+            if not evidence["reason"]
+            and fresh_accounts.intersection(evidence["post_add_concentration"])
+        }
+        # Keep discovery rows and ranks intact for existing consumers. The
+        # account comparison uses a joint research pool so scores share a basis.
+        research = (
+            ranked_rows(
+                "buy",
+                [
+                    candidate
+                    for candidate in universe.get("buy", ())
+                    if candidate.symbol in add_ons.discovered_buys
+                    or candidate.symbol in eligible_adds
+                ],
+            )
+            if eligible_adds
+            else boards["buy"]
+        )
+        for row in research:
+            symbol = row["symbol"]
+            if symbol not in eligible_adds or row["rank"] is None:
+                continue
+            evidence = add_ons.evidence[symbol]
+            boards["buy"].append(
+                {
+                    **row,
+                    "row_kind": "add_on",
+                    "add_on_evidence": {
+                        **{
+                            key: value
+                            for key, value in evidence.items()
+                            if key != "reason"
+                        },
+                        "post_add_concentration": {
+                            ref: values
+                            for ref, values in evidence[
+                                "post_add_concentration"
+                            ].items()
+                            if ref in fresh_accounts
+                        },
+                    },
+                }
+            )
+        add_on_comparison = compare_accounts(
+            research,
+            add_ons,
+            cutoff,
+            policy.holdings_stale_after_days,
+        )
     holds["cash_raising"] = held or (None if ranked_buys else "no_ranked_buy_to_fund")
     boards["cash_raising"] = rows(
         "cash_raising",
@@ -646,6 +726,11 @@ def build_payload(
             for board, rules in board_rules.items()
         },
         "board_states": states,
+        **(
+            {"add_on_comparison": add_on_comparison}
+            if add_on_comparison is not None
+            else {}
+        ),
         **{board: boards[board] for board in BOARDS},
     }
 
@@ -661,6 +746,7 @@ async def append_run(
     *,
     trigger: Mapping[str, Any] | None = None,
     receipt_state: Mapping[str, Any] | None = None,
+    add_ons: AddOnInputs | None = None,
 ) -> UUID:
     """Insert one scoring snapshot. The caller owns the transaction."""
     run_id = uuid4()
@@ -673,7 +759,13 @@ async def append_run(
             "cutoff_at": cutoff,
             "payload": {
                 **build_payload(
-                    universe, cutoff, market, policy, coverage, factor_sources
+                    universe,
+                    cutoff,
+                    market,
+                    policy,
+                    coverage,
+                    factor_sources,
+                    add_ons=add_ons,
                 ),
                 "coverage": dict(coverage),
                 **({"trigger": dict(trigger)} if trigger is not None else {}),

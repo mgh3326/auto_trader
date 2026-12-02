@@ -33,9 +33,13 @@ async def build_run(
     trigger: Mapping[str, Any],
 ) -> UUID:
     """Build and append a snapshot in the caller's transaction."""
+    from app.services.candidate_scoring.add_ons import AddOnInputs
     from app.services.candidate_scoring.inputs import load_candidates
 
-    universe, coverage, factor_sources = await load_candidates(db, market, cutoff)
+    add_ons = AddOnInputs()
+    universe, coverage, factor_sources = await load_candidates(
+        db, market, cutoff, add_ons=add_ons
+    )
     from app.services.candidate_scoring.early_rules import (
         INTRADAY_FACTORS,
         PAIR_MINUTES,
@@ -73,6 +77,7 @@ async def build_run(
         factor_sources,
         trigger=trigger,
         receipt_state=receipt_state,
+        **({"add_ons": add_ons} if add_ons.accounts else {}),
     )
 
 

@@ -278,6 +278,7 @@ async def _detail(
         price_basis_reason=run.get("price_basis_reason")
         or ("not_recorded" if run.get("price_basis_at") is None else None),
         boards=Boards(**boards),
+        add_on_comparison=run.get("add_on_comparison"),
         board_states=BoardStates.model_validate(states) if states else None,
     )
 

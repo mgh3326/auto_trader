@@ -7,6 +7,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.schemas.level_plans import LevelPlanRow
+from app.services.candidate_scoring.add_ons import AddOnReason
 from app.services.candidate_scoring.policy import Market
 
 DecimalString = Annotated[
@@ -144,7 +145,59 @@ class ProvisionalFactor(Projection):
     label: Literal["점수 반영 · 미검증"] | None
 
 
+class PostAddConcentration(Projection):
+    basis: Literal["marked_holdings_plus_add_notional"]
+    holdings_notional: ExactScore | None
+    symbol_notional: ExactScore | None
+    sector_id: int | None
+    sector_notional: ExactScore | None
+
+
+class AddOnEvidence(Projection):
+    price_as_of: datetime
+    close: DecimalString
+    thesis_state: str
+    stop_or_invalidation: DecimalString | None
+    downside_pct: ExactScore | None
+    post_add_concentration: dict[str, PostAddConcentration]
+
+
+class AddOnOutcome(Projection):
+    score: ExactScore | None
+    no_add_floor_state: Literal[
+        "not_applicable", "lot_cost_unproven", "at_or_below_no_add_floor"
+    ]
+    add_on: Literal[0] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    reason: AddOnReason | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+
+class AddOnAccountComparison(Projection):
+    winner: Literal["add_on", "new_buy", "cash"] | None
+    reason: AddOnReason | None
+    holdings_observed_at: datetime
+    new_buy_symbol: str | None
+    new_buy_score: ExactScore | None
+    add_ons: dict[str, AddOnOutcome]
+
+
+class AddOnComparison(Projection):
+    cash_score: ExactScore
+    no_add_floor_pct: DecimalString | None
+    no_add_floor_scope: Literal["kr_only"]
+    accounts: dict[str, AddOnAccountComparison]
+
+
 class BoardRow(NameFields):
+    row_kind: Literal["add_on"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    add_on_evidence: AddOnEvidence | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     symbol: str
     rank: int | None
     buy_strength: ExactScore | None
@@ -234,6 +287,9 @@ class BoardStates(Projection):
 
 
 class RunDetail(RunMetadata):
+    add_on_comparison: AddOnComparison | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     boards: Boards
     board_states: BoardStates | None = Field(
         default=None, description="Null for a run stored before policy v4."

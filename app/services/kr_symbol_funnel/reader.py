@@ -73,6 +73,7 @@ QUERIES: dict[str, str] = {
                  THEN r.payload -> 'buy' ELSE '[]'::jsonb END) AS e
         WHERE r.market = 'kr' AND r.stored_at < :end_at AND r.cutoff_at >= :since
           AND e ->> 'symbol' IN :symbols
+          AND (e ->> 'row_kind') IS DISTINCT FROM 'add_on'
     """,
     "plans": """
         SELECT p.id, p.symbol, p.market, p.state, p.reason_code,

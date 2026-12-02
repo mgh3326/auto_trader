@@ -136,7 +136,7 @@ def parse_run(row: Mapping[str, Any]) -> ScoringRun:
     for board in BOARDS:
         picks: list[ScoringPick] = []
         for item in payload.get(board) or ():
-            if not isinstance(item, Mapping):
+            if not isinstance(item, Mapping) or item.get("row_kind") == "add_on":
                 continue
             symbol = item.get("symbol")
             if not isinstance(symbol, str) or not symbol:

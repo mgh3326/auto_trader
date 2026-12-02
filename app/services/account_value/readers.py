@@ -111,6 +111,7 @@ class BrokerReader:
         identity = None
         self.account = self.unknown_account
         holdings = []
+        average_costs: dict[str, Decimal] = {}
         currency = "USD" if self.market == "us" else "KRW"
         cash = {currency: None}
         if self.broker == "upbit" and self.market == "crypto":
@@ -171,7 +172,12 @@ class BrokerReader:
                         invalid_rows += 1
                         continue
                     if quantity > 0:
-                        holdings.append((to_db_symbol(str(code)).upper(), quantity))
+                        symbol = to_db_symbol(str(code)).upper()
+                        holdings.append((symbol, quantity))
+                        if scoring and self.market == "kr":
+                            cost = _decimal(row.get("pchs_avg_pric"))
+                            if cost is not None and cost > 0:
+                                average_costs[symbol] = cost
                 # Completeness is only proven when the paginated fetch ended
                 # normally (no page-cap truncation, no exception) and every
                 # returned row parsed.
@@ -229,7 +235,12 @@ class BrokerReader:
                         reasons.append("invalid_broker_holding")
                         continue
                     if quantity > 0:
-                        holdings.append((to_db_symbol(item.symbol).upper(), quantity))
+                        symbol = to_db_symbol(item.symbol).upper()
+                        holdings.append((symbol, quantity))
+                        if scoring and self.market == "kr":
+                            cost = _decimal(item.average_purchase_price)
+                            if cost is not None and cost > 0:
+                                average_costs[symbol] = cost
             finally:
                 await view.aclose()
             # Buying power is not evidence of allocated cash.
@@ -245,7 +256,13 @@ class BrokerReader:
             reasons.append("duplicate_holding_symbol")
         marks = {} if scoring else await self._marks(symbols, now)
         positions = tuple(
-            Holding(symbol, qty, currency, *marks.get(symbol, (None, None, None)))
+            Holding(
+                symbol,
+                qty,
+                currency,
+                *marks.get(symbol, (None, None, None)),
+                average_cost=average_costs.get(symbol),
+            )
             for symbol, qty in holdings
         )
         return [

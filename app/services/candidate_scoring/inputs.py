@@ -17,6 +17,7 @@ from app.models.kr_trading_flags import KRSymbolTradingFlag
 from app.models.upbit_symbol_universe import UpbitSymbolUniverse
 from app.models.us_symbol_universe import USSymbolUniverse
 from app.services.account_value.identity import valid_account
+from app.services.candidate_scoring.add_ons import AccountHoldings, AddOnInputs
 from app.services.candidate_scoring.non_price import add_non_price
 from app.services.candidate_scoring.policy import Market
 from app.services.candidate_scoring.price_factors import Bar, price_factors
@@ -195,7 +196,10 @@ def _active_positions(rows, boards: dict[Board, set[str]]) -> dict[str, Any]:
 
 
 def _active_holdings(
-    rows, market: Market, boards: dict[Board, set[str]]
+    rows,
+    market: Market,
+    boards: dict[Board, set[str]],
+    add_ons: AddOnInputs | None = None,
 ) -> dict[str, Any]:
     if market == "binance":
         return _active_positions(rows, boards)
@@ -277,6 +281,20 @@ def _active_holdings(
                 state = "ok" if symbols else "confirmed_empty"
                 last_good = row["observed_at"]
             observed.append(row["observed_at"])
+        if add_ons is not None:
+            add_ons.accounts[ref] = AccountHoldings(
+                row["observed_at"],
+                state in {"ok", "confirmed_empty"},
+                {
+                    holding["symbol"]: holding
+                    for holding in row["holdings"]
+                    if state != "read_failed"
+                    and isinstance(holding, dict)
+                    and _holding_market(row["account"], holding) == market
+                    and isinstance(holding.get("symbol"), str)
+                    and _positive_quantity(holding.get("quantity"))
+                },
+            )
         accounts[ref] = {
             "state": state,
             "observed_at": row["observed_at"].isoformat(),
@@ -546,7 +564,11 @@ async def read_watchlist(db: AsyncSession, market: Market, cutoff: datetime):
 
 
 async def symbols_at(
-    db: AsyncSession, market: Market, cutoff: datetime
+    db: AsyncSession,
+    market: Market,
+    cutoff: datetime,
+    *,
+    add_ons: AddOnInputs | None = None,
 ) -> tuple[dict[Board, set[str]], dict[str, Any]]:
     """Board membership known before the cutoff.
 
@@ -575,7 +597,7 @@ async def symbols_at(
         .mappings()
         .all()
     )
-    coverage = _active_holdings(holdings, market, boards)
+    coverage = _active_holdings(holdings, market, boards, add_ons)
     if market in ("kr", "us"):
         buy.update(
             (
@@ -862,11 +884,20 @@ async def _asset_exclusions(
 
 
 async def load_candidates(
-    db: AsyncSession, market: Market, cutoff: datetime
+    db: AsyncSession,
+    market: Market,
+    cutoff: datetime,
+    *,
+    add_ons: AddOnInputs | None = None,
 ) -> tuple[dict[Board, list[Candidate]], dict[str, Any], dict[str, dict[str, Any]]]:
     if cutoff.utcoffset() is None or cutoff > datetime.now(UTC):
         raise ValueError("scoring cutoff must be a timezone-aware instant in the past")
-    by_side, coverage = await symbols_at(db, market, cutoff)
+    if add_ons is None:
+        by_side, coverage = await symbols_at(db, market, cutoff)
+    else:
+        by_side, coverage = await symbols_at(db, market, cutoff, add_ons=add_ons)
+        add_ons.discovered_buys.update(by_side["buy"])
+        by_side["buy"].update(by_side["sell"])
     symbols = set().union(*by_side.values())
     bars = await daily_bars(db, market, symbols, cutoff - _BAR_LOOKBACK, cutoff, cutoff)
     # hk 7912: the intraday move measures from the previous settled close, so it
@@ -908,6 +939,12 @@ async def load_candidates(
         exclusions = await _kr_inputs(db, values, cutoff)
     if symbols and market == "upbit":
         exclusions = await _upbit_exclusions(db, symbols, cutoff)
+    if add_ons is not None and by_side["sell"]:
+        from app.services.candidate_scoring.add_ons import load_add_on_evidence
+
+        await load_add_on_evidence(
+            db, market, cutoff, by_side["sell"], price_bars, add_ons
+        )
     asset_exclusions = await _asset_exclusions(db, market, by_side["buy"], cutoff)
     return (
         {
