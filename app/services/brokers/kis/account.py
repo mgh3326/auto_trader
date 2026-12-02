@@ -469,6 +469,7 @@ class AccountClient:
 
         valid_position_pages = True
         seen_cursors = set()
+        refreshed_token = False
         while page <= max_pages:
             if is_overseas:
                 params = {
@@ -531,6 +532,9 @@ class AccountClient:
                     "EGW00123",
                     "EGW00121",
                 ]:
+                    if require_complete and refreshed_token:
+                        raise RuntimeError("KIS holdings token refresh exhausted")
+                    refreshed_token = True
                     await self._parent._token_manager.clear_token(
                         hdr["authorization"].removeprefix("Bearer ")
                     )
@@ -626,7 +630,9 @@ class AccountClient:
 
         return all_stocks, complete
 
-    async def inquire_domestic_cash_balance(self, is_mock: bool = False) -> dict:
+    async def inquire_domestic_cash_balance(
+        self, is_mock: bool = False, *, max_token_refreshes: int | None = None
+    ) -> dict:
         """
         국내주식 현금 잔고(예수금/주문가능현금) 조회
 
@@ -692,11 +698,17 @@ class AccountClient:
                 msg1=msg1,
             )
             if msg_cd in ["EGW00123", "EGW00121"]:
+                if max_token_refreshes == 0:
+                    raise RuntimeError("KIS domestic cash token refresh exhausted")
                 await self._parent._token_manager.clear_token(
                     hdr["authorization"].removeprefix("Bearer ")
                 )
                 await self._parent._ensure_token()
-                return await self.inquire_domestic_cash_balance(is_mock)
+                if max_token_refreshes is None:
+                    return await self.inquire_domestic_cash_balance(is_mock)
+                return await self.inquire_domestic_cash_balance(
+                    is_mock, max_token_refreshes=max_token_refreshes - 1
+                )
             raise RuntimeError(f"{msg_cd} {msg1}")
 
         output2 = js.get("output2", [])
@@ -782,7 +794,11 @@ class AccountClient:
         return min(orderable, no_credit)
 
     async def inquire_overseas_margin(
-        self, is_mock: bool = False, include_field_presence: bool = False
+        self,
+        is_mock: bool = False,
+        include_field_presence: bool = False,
+        *,
+        max_token_refreshes: int | None = None,
     ) -> list[dict]:
         """
         해외증거금 통화별 조회
@@ -834,12 +850,20 @@ class AccountClient:
         )
         if js.get("rt_cd") != "0":
             if js.get("msg_cd") in ["EGW00123", "EGW00121"]:
+                if max_token_refreshes == 0:
+                    raise RuntimeError("KIS overseas cash token refresh exhausted")
                 await self._parent._token_manager.clear_token(
                     hdr["authorization"].removeprefix("Bearer ")
                 )
                 await self._parent._ensure_token()
+                if max_token_refreshes is None:
+                    return await self.inquire_overseas_margin(
+                        is_mock, include_field_presence
+                    )
                 return await self.inquire_overseas_margin(
-                    is_mock, include_field_presence
+                    is_mock,
+                    include_field_presence,
+                    max_token_refreshes=max_token_refreshes - 1,
                 )
             raise RuntimeError(f"{js.get('msg_cd')} {js.get('msg1')}")
 

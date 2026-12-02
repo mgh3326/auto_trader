@@ -1,5 +1,6 @@
 """Fixture builds exercise the saved run, optional projections and research cohorts."""
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
@@ -491,6 +492,7 @@ async def test_kis_domestic_funding_reads_cash_only_endpoint_and_partial_order(
         return_value=[
             {
                 "ord_no": "1",
+                "ord_gno_brno": "00001",
                 "sll_buy_dvsn_cd": "02",
                 "pdno": symbol,
                 "ord_qty": "3",
@@ -696,6 +698,7 @@ async def test_funding_is_unknown_if_order_fills_during_holdings_read(
         raw = [
             {
                 "odno": "1",
+                "ord_gno_brno": "00001",
                 "sll_buy_dvsn_cd": "02",
                 "pdno": "AAPL",
                 "ft_ord_qty": "2",
@@ -936,10 +939,21 @@ async def test_scoring_capture_publishes_funding_with_same_account_observation(
 
 
 @pytest.mark.parametrize(
-    "conflict", [False, True], ids=["dedupe-copy", "ambiguous-copy"]
+    ("case", "expected"),
+    [
+        ("dedupe-copy", 1),
+        ("ambiguous-copy", None),
+        ("different-branch", 2),
+        ("different-date", 2),
+        ("branch-changes", None),
+        ("missing-branch", None),
+        ("ambiguous-date", None),
+    ],
 )
 async def test_kis_funding_deduplicates_only_matching_normalized_order_rows(
-    monkeypatch, conflict
+    monkeypatch,
+    case,
+    expected,
 ):
     from app.services.brokers.kis.domestic_orders import DomesticOrderClient
 
@@ -956,6 +970,8 @@ async def test_kis_funding_deduplicates_only_matching_normalized_order_rows(
     ]
     order = {
         "ord_no": "1",
+        "ord_gno_brno": "00001",
+        "ord_dt": "20261130",
         "sll_buy_dvsn_cd": "02",
         "pdno": "005930",
         "ord_qty": "3",
@@ -964,20 +980,30 @@ async def test_kis_funding_deduplicates_only_matching_normalized_order_rows(
         "ord_unpr": "100",
         "excg_id_dvsn_cd": "KRX",
     }
-    copy = {
-        **order,
-        "excg_id_dvsn_cd": "NXT",
-        "ord_unpr": "101" if conflict else "100.0",
-    }
+    update = {
+        "dedupe-copy": {"ord_unpr": "100.0"},
+        "ambiguous-copy": {"ord_unpr": "101"},
+        "different-branch": {"ord_gno_brno": "00002"},
+        "different-date": {"ord_dt": "20261129"},
+        "branch-changes": {"ord_gno_brno": "00002"},
+        "missing-branch": {"ord_gno_brno": None},
+        "ambiguous-date": {"ord_dt": None},
+    }[case]
+    copy = {**order, "excg_id_dvsn_cd": "NXT", **update}
+    listings = (
+        [[order], [copy]]
+        if case == "branch-changes"
+        else [[order, copy], [copy, order]]
+    )
     monkeypatch.setattr(
         DomesticOrderClient,
         "inquire_korea_orders",
-        AsyncMock(side_effect=[[order, copy], [copy, order]]),
+        AsyncMock(side_effect=listings),
     )
     [observation] = await reader.read(scoring=True, capture_funding=True)
     funding = observation.scoring_funding
-    assert funding["orderable_cash"] == (None if conflict else "220")
-    if conflict:
+    assert funding["orderable_cash"] == (None if expected is None else "220")
+    if expected is None:
         assert funding["open_orders"] is None
     else:
         assert [
@@ -990,7 +1016,7 @@ async def test_kis_funding_deduplicates_only_matching_normalized_order_rows(
                 "remaining": "2",
                 "filled": "1",
             }
-        ]
+        ] * expected
 
 
 @pytest.mark.parametrize("market", ["kr", "us"])
@@ -1052,3 +1078,202 @@ async def test_toss_routes_alphanumeric_etf_order_by_currency(monkeypatch, marke
         if market == "kr"
         else []
     )
+
+
+async def test_non_krw_upbit_order_keeps_combined_eth_exposure_unknown(monkeypatch):
+    from app.services.account_value import readers
+    from app.services.brokers.upbit import client as upbit_client
+    from app.services.brokers.upbit import orders as upbit_orders
+
+    monkeypatch.setattr(
+        readers, "upbit_live_identity", lambda: "upbit:upbit:" + "a" * 64
+    )
+    monkeypatch.setattr(
+        upbit_client,
+        "fetch_my_coins",
+        AsyncMock(
+            return_value=[
+                {"currency": "ETH", "balance": "3", "locked": "0"},
+                {"currency": "KRW", "balance": "900", "locked": "0"},
+            ]
+        ),
+    )
+    monkeypatch.setattr(
+        upbit_orders,
+        "fetch_all_open_orders",
+        AsyncMock(
+            return_value=[
+                {
+                    "uuid": "1",
+                    "market": "BTC-ETH",
+                    "side": "bid",
+                    "price": "0.04",
+                    "volume": "1",
+                    "remaining_volume": "1",
+                    "executed_volume": "0",
+                },
+            ]
+        ),
+    )
+    [observation] = await readers.BrokerReader(None, "upbit", "crypto").read(
+        scoring=True, capture_funding=True
+    )
+    assert [item.symbol for item in observation.holdings] == ["KRW-ETH"]
+    assert observation.scoring_funding == {"orderable_cash": None, "open_orders": None}
+
+
+@pytest.mark.parametrize(
+    "halt_at",
+    ["deposit", "buy-possible", "usd-margin", "holdings-recheck", "orders-recheck"],
+)
+async def test_slow_kis_supporting_read_does_not_discard_initial_holdings(
+    monkeypatch, halt_at
+):
+    from app.services.brokers.kis.domestic_orders import DomesticOrderClient
+    from app.services.brokers.kis.overseas_orders import OverseasOrderClient
+    from app.services.candidate_scoring import funding_capture
+
+    market = "us" if halt_at == "usd-margin" else "kr"
+    holding = (
+        {"ovrs_pdno": "AAPL", "ovrs_cblc_qty": "3"}
+        if market == "us"
+        else {"pdno": "005930", "hldg_qty": "3", "prpr": "100"}
+    )
+    settings = SimpleNamespace(kis_account_no="1234567890", kis_access_token="test")
+    reader, request, account = _scoring_kis_client(
+        monkeypatch, settings, [holding], market
+    )
+    monkeypatch.setattr(funding_capture, "READ_TIMEOUT_SECONDS", 0.01, raising=False)
+    cancelled = []
+
+    async def stuck():
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.append(halt_at)
+
+    replies = {
+        "inquire_domestic_cash_balance": (
+            "deposit",
+            {"rt_cd": "0", "output2": [{"dnca_tot_amt": "220"}]},
+        ),
+        "inquire_domestic_orderable_cash": (
+            "buy-possible",
+            {"rt_cd": "0", "output": {"ord_psbl_cash": "220", "nrcvb_buy_amt": "220"}},
+        ),
+        "inquire_overseas_margin": ("usd-margin", None),
+    }
+
+    async def cash_reply(*args, api_name, **kwargs):
+        phase, value = replies[api_name]
+        if phase == halt_at:
+            return await stuck()
+        return value
+
+    request.side_effect = cash_reply
+    primary = account.fetch_my_stocks_with_completion.return_value
+    position_reads = iter([primary, primary])
+    order_reads = iter([[], []])
+    holdings_calls, orders_calls = 0, 0
+
+    async def positions(*args, **kwargs):
+        nonlocal holdings_calls
+        holdings_calls += 1
+        if halt_at == "holdings-recheck" and holdings_calls == 2:
+            return await stuck()
+        return next(position_reads)
+
+    async def pending(*args, **kwargs):
+        nonlocal orders_calls
+        orders_calls += 1
+        if halt_at == "orders-recheck" and orders_calls == 2:
+            return await stuck()
+        return next(order_reads)
+
+    account.fetch_my_stocks_with_completion.side_effect = positions
+    monkeypatch.setattr(DomesticOrderClient, "inquire_korea_orders", pending)
+    monkeypatch.setattr(OverseasOrderClient, "inquire_overseas_orders", pending)
+    async with asyncio.timeout(1):
+        [observation] = await reader.read(scoring=True, capture_funding=True)
+        assert cancelled == [halt_at]
+    assert observation.holdings[0].quantity == 3
+    assert observation.scoring_funding == {
+        "orderable_cash": None,
+        "open_orders": None if halt_at.endswith("recheck") else [],
+    }
+
+
+async def test_token_expiry_on_kis_holdings_recheck_has_one_refresh_budget(monkeypatch):
+    from app.services.brokers.kis.domestic_orders import DomesticOrderClient
+
+    settings = SimpleNamespace(kis_account_no="1234567890", kis_access_token="test")
+    reader, request, account = _scoring_kis_client(monkeypatch, settings, [], "kr")
+    del account.fetch_my_stocks_with_completion
+    parent = account._parent
+    parent._token_manager = SimpleNamespace(clear_token=AsyncMock())
+    position = (
+        {"rt_cd": "0", "output1": [{"pdno": "005930", "hldg_qty": "3", "prpr": "100"}]},
+        {"tr_cont": "D"},
+    )
+    expired = ({"rt_cd": "1", "msg_cd": "EGW00123"}, {})
+    parent._request_with_rate_limit_with_headers = AsyncMock(
+        side_effect=[position, expired, expired, position]
+    )
+    request.side_effect = [
+        {"rt_cd": "0", "output2": [{"dnca_tot_amt": "1000"}]},
+        {"rt_cd": "0", "output": {"ord_psbl_cash": "1000", "nrcvb_buy_amt": "1000"}},
+    ]
+    monkeypatch.setattr(
+        DomesticOrderClient, "inquire_korea_orders", AsyncMock(return_value=[])
+    )
+    [observation] = await reader.read(scoring=True, capture_funding=True)
+    assert observation.holdings[0].quantity == 3
+    assert observation.scoring_funding == {"orderable_cash": None, "open_orders": None}
+    assert parent._request_with_rate_limit_with_headers.await_count == 3
+    assert parent._token_manager.clear_token.await_count == 1
+
+
+@pytest.mark.parametrize("market", ["kr", "us"])
+async def test_scoring_kis_cash_caps_token_refresh_retries(monkeypatch, market):
+    from app.services.brokers.kis.domestic_orders import DomesticOrderClient
+    from app.services.brokers.kis.overseas_orders import OverseasOrderClient
+
+    holding = (
+        {"ovrs_pdno": "AAPL", "ovrs_cblc_qty": "3"}
+        if market == "us"
+        else {"pdno": "005930", "hldg_qty": "3", "prpr": "100"}
+    )
+    settings = SimpleNamespace(kis_account_no="1234567890", kis_access_token="test")
+    reader, request, account = _scoring_kis_client(
+        monkeypatch, settings, [holding], market
+    )
+    account._parent._token_manager = SimpleNamespace(clear_token=AsyncMock())
+    expired = {"rt_cd": "1", "msg_cd": "EGW00123"}
+    # The later response would fund an otherwise successful read if it retried again.
+    request.side_effect = [
+        expired,
+        expired,
+        {
+            "rt_cd": "0",
+            "output2": [{"dnca_tot_amt": "1000"}],
+            "output": [
+                {
+                    "crcy_cd": "USD",
+                    "natn_name": "US",
+                    "frcr_dncl_amt1": "1000",
+                    "frcr_gnrl_ord_psbl_amt": "1000",
+                }
+            ],
+        },
+        {"rt_cd": "0", "output": {"ord_psbl_cash": "1000", "nrcvb_buy_amt": "1000"}},
+    ]
+    monkeypatch.setattr(
+        DomesticOrderClient, "inquire_korea_orders", AsyncMock(return_value=[])
+    )
+    monkeypatch.setattr(
+        OverseasOrderClient, "inquire_overseas_orders", AsyncMock(return_value=[])
+    )
+    [observation] = await reader.read(scoring=True, capture_funding=True)
+    assert observation.scoring_funding == {"orderable_cash": None, "open_orders": []}
+    assert request.await_count == 2
+    assert account._parent._token_manager.clear_token.await_count == 1

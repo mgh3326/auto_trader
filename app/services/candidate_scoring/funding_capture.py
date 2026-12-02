@@ -1,6 +1,8 @@
 """Collect broker-origin funding evidence only in the scoring snapshot writer."""
 
+import asyncio
 from collections.abc import Awaitable, Callable, Iterable, Sequence
+from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
 
@@ -12,6 +14,26 @@ from app.services.current_orders_service import (
     normalize_toss_order,
     normalize_upbit_order,
 )
+
+# Bound complete scoring reads, including page waits, rate limits and token work.
+READ_TIMEOUT_SECONDS = 30
+KIS_CASH_TOKEN_REFRESHES = 1
+
+
+async def bounded_read[T](request: Awaitable[T]) -> T:
+    async with asyncio.timeout(READ_TIMEOUT_SECONDS):
+        return await request
+
+
+@dataclass(frozen=True, slots=True)
+class FundingOrder:
+    row: OpenOrderRow
+    numbering_branch: str = ""
+    broker_order_date: str = ""
+
+    @property
+    def identity(self) -> tuple[str, str, str]:
+        return self.row.order_no, self.numbering_branch, self.broker_order_date
 
 
 def nonnegative(value: object) -> Decimal | None:
@@ -34,8 +56,8 @@ def confirmed_orderable(settled: object, orderable: object) -> Decimal | None:
 
 def funding_payload(
     cash: Decimal | None,
-    before: list[OpenOrderRow] | None,
-    after: list[OpenOrderRow] | None,
+    before: list[FundingOrder] | None,
+    after: list[FundingOrder] | None,
     market: str,
     *,
     positions_match: bool,
@@ -72,10 +94,10 @@ def _funding_fields(order: OpenOrderRow) -> tuple:
     )
 
 
-def _order_state(orders: list[OpenOrderRow]) -> list[tuple]:
+def _order_state(orders: list[FundingOrder]) -> list[tuple]:
     return [
-        (order.order_no, _funding_fields(order))
-        for order in sorted(orders, key=lambda order: order.order_no)
+        (order.identity, _funding_fields(order.row))
+        for order in sorted(orders, key=lambda order: order.identity)
     ]
 
 
@@ -102,7 +124,7 @@ async def positions_unchanged[T](
 ) -> bool:
     try:
         before = project(first)
-        return before is not None and project(await read()) == before
+        return before is not None and project(await bounded_read(read())) == before
     except Exception:
         return False
 
@@ -138,15 +160,14 @@ def upbit_positions(rows: list[dict]) -> dict[str, tuple[Decimal, ...]] | None:
 
 
 def _funding_rows(
-    orders: list[OpenOrderRow], market: str
+    orders: list[FundingOrder], market: str
 ) -> list[dict[str, str]] | None:
     rows = []
     seen = set()
     currency = "USD" if market == "us" else "KRW"
-    for order in orders:
+    for item in orders:
+        order = item.row
         if order.market != market:
-            continue
-        if market == "crypto" and order.currency != currency:
             continue
         quantity, price = nonnegative(order.remaining_qty), nonnegative(order.price)
         if quantity == 0:
@@ -155,7 +176,7 @@ def _funding_rows(
             order.currency != currency
             or order.symbol in {"", "unknown"}
             or order.order_no in {"", "unknown"}
-            or order.order_no in seen
+            or item.identity in seen
             or order.side not in {"buy", "sell"}
             or quantity is None
             or price is None
@@ -184,7 +205,7 @@ def _funding_rows(
                 filled or Decimal(0),
                 total - quantity if total is not None else Decimal(0),
             )
-        seen.add(order.order_no)
+        seen.add(item.identity)
         rows.append(
             {
                 "symbol": (
@@ -218,13 +239,25 @@ async def kis_cash(
                     and quantity
                     and price
                 ):
-                    raw = (await account.inquire_domestic_cash_balance())["raw"]
-                    orderable = await account.inquire_domestic_orderable_cash(
-                        symbol, format(price, "f")
+                    balance = await bounded_read(
+                        account.inquire_domestic_cash_balance(
+                            max_token_refreshes=KIS_CASH_TOKEN_REFRESHES
+                        )
+                    )
+                    raw = balance["raw"]
+                    orderable = await bounded_read(
+                        account.inquire_domestic_orderable_cash(
+                            symbol, format(price, "f")
+                        )
                     )
                     return confirmed_orderable(raw.get("dnca_tot_amt"), orderable)
         else:
-            rows = await account.inquire_overseas_margin(include_field_presence=True)
+            rows = await bounded_read(
+                account.inquire_overseas_margin(
+                    include_field_presence=True,
+                    max_token_refreshes=KIS_CASH_TOKEN_REFRESHES,
+                )
+            )
             usd = [row for row in rows if row.get("crcy_cd") == "USD"]
             us_rows = [
                 row
@@ -245,19 +278,24 @@ async def kis_cash(
 
 async def kis_orders(
     client: Any, market: Literal["kr", "us"]
-) -> list[OpenOrderRow] | None:
+) -> list[FundingOrder] | None:
     from app.services.brokers.kis.domestic_orders import DomesticOrderClient
     from app.services.brokers.kis.overseas_orders import OverseasOrderClient
 
     try:
         if market == "kr":
             order_view = read_only_view("kis_orders", DomesticOrderClient(client))
-            raw_orders = await order_view.inquire_korea_orders(require_complete=True)
+            raw_orders = await bounded_read(
+                order_view.inquire_korea_orders(require_complete=True)
+            )
         else:
             order_view = read_only_view("kis_orders", OverseasOrderClient(client))
             # NASD is the account-wide US view on this KIS inquiry.
-            raw_orders = await order_view.inquire_overseas_orders(require_complete=True)
-        orders: dict[str, OpenOrderRow] = {}
+            raw_orders = await bounded_read(
+                order_view.inquire_overseas_orders(require_complete=True)
+            )
+        orders: dict[tuple[str, str, str], FundingOrder] = {}
+        dated: dict[tuple[str, str], bool] = {}
         for row in raw_orders:
             order = normalize_kis_order(row, market=market, exchange="KIS")
             if market == "kr":
@@ -269,53 +307,70 @@ async def kis_orders(
                 order = order.model_copy(
                     update={"remaining_qty": remaining, "filled_qty": filled}
                 )
-            previous = orders.get(order.order_no)
-            if previous is not None and _funding_fields(previous) != _funding_fields(
-                order
-            ):
+            branch = row.get("ord_gno_brno")
+            if not isinstance(branch, str) or not branch.strip():
                 return None
-            orders.setdefault(order.order_no, order)
+            order_date = row.get("ord_dt") or ""
+            if not isinstance(order_date, str):
+                return None
+            item = FundingOrder(order, branch.strip(), order_date.strip())
+            # A dated and an undated row for the same branch/order could
+            # describe the same order. That listing cannot prove uniqueness.
+            has_date = bool(item.broker_order_date)
+            if dated.setdefault(item.identity[:2], has_date) != has_date:
+                return None
+            previous = orders.get(item.identity)
+            if previous is not None and _funding_fields(
+                previous.row
+            ) != _funding_fields(order):
+                return None
+            orders.setdefault(item.identity, item)
         return list(orders.values())
     except Exception:
         return None
 
 
-async def toss_orders(view: Any) -> list[OpenOrderRow] | None:
+async def toss_orders(view: Any) -> list[FundingOrder] | None:
+    try:
+        return await bounded_read(_toss_order_pages(view))
+    except Exception:
+        return None
+
+
+async def _toss_order_pages(view: Any) -> list[FundingOrder] | None:
     orders = []
     cursor = None
     seen = set()
-    try:
-        for _ in range(50):
-            page = await view.list_orders(
-                status="OPEN", cursor=cursor, limit=100, require_order_rows=True
-            )
-            for row in page.orders:
-                order = normalize_toss_order(row)
-                if order.currency == "KRW" and KR_SHORT_CODE.fullmatch(order.symbol):
-                    market = "kr"
-                elif order.currency == "USD":
-                    market = "us"
-                else:
-                    return None
-                orders.append(order.model_copy(update={"market": market}))
-            if not page.has_next and not page.next_cursor:
-                return orders
-            cursor = page.next_cursor
-            if not page.has_next or not cursor or cursor in seen:
-                break
-            seen.add(cursor)
-    except Exception:
-        pass
+    for _ in range(50):
+        page = await view.list_orders(
+            status="OPEN", cursor=cursor, limit=100, require_order_rows=True
+        )
+        for row in page.orders:
+            order = normalize_toss_order(row)
+            if order.currency == "KRW" and KR_SHORT_CODE.fullmatch(order.symbol):
+                market = "kr"
+            elif order.currency == "USD":
+                market = "us"
+            else:
+                return None
+            orders.append(FundingOrder(order.model_copy(update={"market": market})))
+        if not page.has_next and not page.next_cursor:
+            return orders
+        cursor = page.next_cursor
+        if not page.has_next or not cursor or cursor in seen:
+            break
+        seen.add(cursor)
     return None
 
 
-async def upbit_orders() -> list[OpenOrderRow] | None:
+async def upbit_orders() -> list[FundingOrder] | None:
     from app.services.brokers.upbit import orders as order_client
 
     view = read_only_view("upbit_orders", order_client)
     try:
         return [
-            normalize_upbit_order(row) for row in await view.fetch_all_open_orders()
+            FundingOrder(normalize_upbit_order(row))
+            for row in await bounded_read(view.fetch_all_open_orders())
         ]
     except Exception:
         return None

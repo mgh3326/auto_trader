@@ -134,7 +134,10 @@ class BrokerReader:
             view = read_only_view("upbit", client)
             capture = collector if identity is not None else None
             before = await capture.upbit_orders() if capture else None
-            rows = await view.fetch_my_coins()
+            coins_request = view.fetch_my_coins()
+            rows = await (
+                capture.bounded_read(coins_request) if capture else coins_request
+            )
             if not isinstance(rows, list):
                 raise ValueError("invalid broker balance response")
             available_krw = None
@@ -187,8 +190,13 @@ class BrokerReader:
             capture = collector if identity is not None else None
             try:
                 before = await capture.kis_orders(client, market) if capture else None
-                evidence = await view.fetch_my_stocks_with_completion(
+                holdings_request = view.fetch_my_stocks_with_completion(
                     is_overseas=self.market == "us"
+                )
+                evidence = await (
+                    capture.bounded_read(holdings_request)
+                    if capture
+                    else holdings_request
                 )
                 rows = evidence["rows"]
                 invalid_rows = 0
@@ -270,11 +278,21 @@ class BrokerReader:
 
             view = read_only_view("toss", TossReadClient.from_settings())
             try:
-                identity = await toss_live_identity(view)
+                identity_request = toss_live_identity(view)
+                identity = await (
+                    collector.bounded_read(identity_request)
+                    if collector
+                    else identity_request
+                )
                 self.account = identity or self.unknown_account
                 capture = collector if identity is not None else None
                 before = await capture.toss_orders(view) if capture else None
-                response = await view.holdings()
+                holdings_request = view.holdings()
+                response = await (
+                    capture.bounded_read(holdings_request)
+                    if capture
+                    else holdings_request
+                )
                 for item in response.items:
                     if item.market_country.lower() != self.market:
                         continue
