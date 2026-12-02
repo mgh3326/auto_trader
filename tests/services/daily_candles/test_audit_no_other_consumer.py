@@ -60,6 +60,11 @@ ALLOWED = {
     # on the candle table itself; it is manual (no schedule). The module
     # docstring names the table, which is why it is listed here.
     "app/services/candidate_scoring/usdm_daily.py",
+    # hk 8103: the advisory sector concentration in order preview values stored
+    # holdings at the latest closed Upbit KRW spot daily close, joined through
+    # the instrument FK. Read only, one SELECT per preview; it writes nothing,
+    # sends nothing and replaces a live price fan-out to the brokers.
+    "app/mcp_server/tooling/order_validation.py",
 }
 
 
