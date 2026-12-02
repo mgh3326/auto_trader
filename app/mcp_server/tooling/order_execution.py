@@ -634,7 +634,6 @@ async def _build_preview(
     parking_sell_ctx: ParkingSellContext | None = None,
     allow_marketable_parking_buy: bool = False,
     attributed_unit_cost: Decimal | None = None,
-    require_sell_floor: bool = False,
 ) -> dict[str, Any]:
     """Run preview and enrich result with defaults."""
     dry_run_result = await _preview_order(
@@ -653,7 +652,6 @@ async def _build_preview(
         parking_sell_ctx=parking_sell_ctx,
         allow_marketable_parking_buy=allow_marketable_parking_buy,
         attributed_unit_cost=attributed_unit_cost,
-        require_sell_floor=require_sell_floor,
     )
     if not isinstance(dry_run_result, dict):
         raise ValueError("Order preview returned invalid result")
@@ -2135,7 +2133,6 @@ async def _place_order_impl(
     reserve_mock_derived_idempotency: bool = False,
     prevalidated_wire: PrevalidatedCryptoWire | None = None,
     attributed_unit_cost: Decimal | None = None,
-    require_sell_floor: bool = False,
 ) -> dict[str, Any]:
     received_at = time.perf_counter()
     symbol, side_lower, order_type_lower = _validate_inputs(
@@ -2370,11 +2367,8 @@ async def _place_order_impl(
                 cash_funding_ctx=cash_funding_ctx,
                 parking_sell_ctx=parking_sell_ctx,
                 attributed_unit_cost=attributed_unit_cost,
-                require_sell_floor=require_sell_floor,
             )
             if sell_error is not None:
-                if require_sell_floor:
-                    sell_error["mutation_sent"] = False
                 return sell_error
 
         # Build preview
@@ -2395,14 +2389,10 @@ async def _place_order_impl(
                 parking_sell_ctx=parking_sell_ctx,
                 allow_marketable_parking_buy=allow_marketable_parking_buy,
                 attributed_unit_cost=attributed_unit_cost,
-                require_sell_floor=require_sell_floor,
             )
         except ValueError as preview_exc:
             preview_error = str(preview_exc) or preview_exc.__class__.__name__
-            error = _order_error(f"Order preview failed: {preview_error}")
-            if require_sell_floor:
-                error["mutation_sent"] = False
-            return error
+            return _order_error(f"Order preview failed: {preview_error}")
 
         order_amount = _to_float(dry_run_result.get("estimated_value"), default=0.0)
 

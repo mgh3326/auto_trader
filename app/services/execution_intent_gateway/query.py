@@ -14,21 +14,19 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
 from typing import Any, Final, Protocol
 from uuid import UUID
 
-from sqlalchemy import and_, func, not_, select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 
-from app.core.timezone import KST, trade_day_kst
-from app.models.execution_intent import ExecutionChildRequest, ExecutionIntent
+from app.core.timezone import trade_day_kst
 from app.models.execution_ledger import ExecutionLedger, execution_ledger_in_effect
 from app.models.review import KISMockOrderLedger
-from app.services.execution_intent_gateway.attributed_exits import CostFill
 from app.services.execution_intent_gateway.decisions import (
     ChildSnapshot,
     ChildState,
@@ -539,219 +537,6 @@ class SqlLedgerEvidenceReader:
 
     def __init__(self, session_factory: Callable[[], AsyncSession]) -> None:
         self._session_factory = session_factory
-
-    async def account_sales_clear(
-        self,
-        intent: IntentSnapshot,
-        *,
-        since: datetime,
-        accounted_sales: frozenset[OrderDay],
-    ) -> bool:
-        """Prove account-wide coverage, including orders outside the V3 journal."""
-        from app.services.execution_intent_gateway.level_plan_issuer import (
-            kis_mock_account_ref,
-        )
-        from app.services.execution_ledger.kis_mock_rest import (
-            is_proven_zero_close,
-            mock_order_key,
-            read_mock_kr_orders,
-        )
-
-        start = since.astimezone(KST).replace(hour=0, minute=0, second=0, microsecond=0)
-        now = datetime.now(UTC)
-        if (
-            start > now
-            or intent.account != "kis_mock"
-            or intent.venue != "krx"
-            or intent.plan_account_ref is None
-            or intent.plan_account_ref != kis_mock_account_ref()
-        ):
-            return False
-        broker_rows = await read_mock_kr_orders(
-            start_at=start, end_at=now, symbol=intent.symbol, side="01"
-        )
-        broker_zero: set[OrderDay] = set()
-        for row in broker_rows:
-            key = mock_order_key(row)
-            if (
-                key is None
-                or row.get("pdno") != intent.symbol
-                or row.get("sll_buy_dvsn_cd") != "01"
-                or key[1] < trade_day_kst(start)
-                or key[1] > trade_day_kst(now)
-            ):
-                return False
-            if key in accounted_sales:
-                continue
-            if not is_proven_zero_close(row):
-                return False
-            broker_zero.add(key)
-
-        async with self._session_factory() as session:
-            await session.execute(text("SET TRANSACTION READ ONLY"))
-            # Unbound V1 claims can exist before the transport or order ledger has an ACK.
-            pending = await session.scalar(
-                select(ExecutionChildRequest.id)
-                .join(
-                    ExecutionIntent,
-                    ExecutionIntent.id == ExecutionChildRequest.intent_id,
-                )
-                .where(
-                    ExecutionIntent.schema_version == 1,
-                    ExecutionIntent.account == "kis_mock",
-                    ExecutionIntent.symbol == intent.symbol,
-                    ExecutionIntent.side == "sell",
-                    ExecutionChildRequest.action.in_(("submit", "amend")),
-                    ExecutionChildRequest.state.in_(("sending", "uncertain")),
-                    ExecutionChildRequest.created_at >= start,
-                )
-                .limit(1)
-            )
-            if pending is not None:
-                return False
-            order_rows = await session.execute(
-                select(
-                    KISMockOrderLedger.order_no, KISMockOrderLedger.trade_date
-                ).where(
-                    KISMockOrderLedger.broker == "kis",
-                    KISMockOrderLedger.account_mode == "kis_mock",
-                    KISMockOrderLedger.symbol == intent.symbol,
-                    KISMockOrderLedger.instrument_type == "equity_kr",
-                    KISMockOrderLedger.side == "sell",
-                    KISMockOrderLedger.trade_date >= start,
-                    not_(
-                        and_(
-                            KISMockOrderLedger.status == "rejected",
-                            KISMockOrderLedger.order_no.is_(None),
-                        )
-                    ),
-                )
-            )
-            if any(
-                (_order_number(number), trade_day_kst(day))
-                not in accounted_sales | broker_zero
-                for number, day in order_rows
-            ):
-                return False
-            fill_rows = await session.execute(
-                select(
-                    ExecutionLedger.broker_order_id, ExecutionLedger.filled_at
-                ).where(
-                    execution_ledger_in_effect(),
-                    ExecutionLedger.broker == "kis",
-                    ExecutionLedger.account_mode == "mock",
-                    ExecutionLedger.instrument_type == "equity_kr",
-                    ExecutionLedger.symbol == intent.symbol,
-                    ExecutionLedger.side == "sell",
-                    ExecutionLedger.filled_at >= start,
-                )
-            )
-            return all(
-                (_order_number(number), trade_day_kst(filled_at)) in accounted_sales
-                for number, filled_at in fill_rows
-            )
-
-    async def read_cost_fills(
-        self, intent: IntentSnapshot, children: Sequence[ChildSnapshot]
-    ) -> tuple[CostFill, ...] | None:
-        """Prove the complete fill list for a settled KIS mock intent."""
-        from app.services.execution_intent_gateway.plan_binding import (
-            ledger_row_settled,
-        )
-        from app.services.execution_ledger.supersede import AUTHORITATIVE_SOURCES
-
-        if not children:
-            return ()
-        evidence = await self.read(intent, children)
-        reconciliation = build_reconciliation(children, evidence)
-        if not reconciliation.reconciled or reconciliation.order is not None:
-            return None
-        orders: dict[OrderDay, tuple[str, int]] = {}
-        for root, lineage in _lineages(children).items():
-            order = _single(evidence.orders_by_root.get(root, ()))
-            if order is None:
-                return None
-            placed = lineage_orders(lineage, order).placed
-            if order.status == "rejected" and not placed and not order.order_no:
-                continue
-            if not placed or not ledger_row_settled(
-                order.lifecycle_state,
-                {"broker_cancel_confirmed": order.broker_cancel_confirmed},
-            ):
-                return None
-            for item in placed:
-                if item.key in orders:
-                    return None
-                orders[item.key] = (order_correlation_id(root), item.quantity)
-        if not orders:
-            return () if reconciliation.filled_qty == 0 else None
-
-        async with self._session_factory() as session:
-            await session.execute(text("SET TRANSACTION READ ONLY"))
-            rows = (
-                await session.scalars(
-                    select(ExecutionLedger).where(
-                        execution_ledger_in_effect(),
-                        ExecutionLedger.broker == "kis",
-                        ExecutionLedger.account_mode == "mock",
-                        ExecutionLedger.venue == intent.venue,
-                        ExecutionLedger.instrument_type == "equity_kr",
-                        ExecutionLedger.symbol == intent.symbol,
-                        ExecutionLedger.side == intent.side,
-                        ExecutionLedger.currency == "KRW",
-                        ExecutionLedger.source.in_(AUTHORITATIVE_SOURCES),
-                        func.ltrim(ExecutionLedger.broker_order_id, "0").in_(
-                            {number.lstrip("0") for number, _ in orders}
-                        ),
-                    )
-                )
-            ).all()
-            fills: list[CostFill] = []
-            totals: Counter[OrderDay] = Counter()
-            for row in rows:
-                key = (_order_number(row.broker_order_id), trade_day_kst(row.filled_at))
-                if key not in orders:
-                    continue
-                if row.correlation_id and row.correlation_id != orders[key][0]:
-                    return None
-                quantity = _whole_shares(row.filled_qty)
-                if (
-                    quantity <= 0
-                    or not row.filled_price.is_finite()
-                    or row.filled_price <= 0
-                ):
-                    return None
-                fee = row.fee_amount
-                if (
-                    fee is None
-                    or not fee.is_finite()
-                    or fee < 0
-                    or (fee > 0 and row.fee_currency != "KRW")
-                    or row.fee_basis == "not_provided"
-                ):
-                    fee = None
-                totals[key] += quantity
-                fills.append(
-                    CostFill(
-                        row.id,
-                        row.filled_at,
-                        quantity,
-                        row.filled_price,
-                        fee,
-                        execution_time_proven=row.filled_at_basis == "broker_fill_time",
-                        order_key=key,
-                    )
-                )
-            # The KIS mock lifecycle supplies no authoritative final cumulative
-            # count on a partial close. Only a fully booked order proves its total.
-            if any(
-                totals[key] != ordered
-                or totals[key] != evidence.filled_by_order_day.get(key, 0)
-                for key, (_, ordered) in orders.items()
-            ):
-                return None
-            await session.rollback()
-        return tuple(fills)
 
     async def read(
         self, intent: IntentSnapshot, children: Sequence[ChildSnapshot]

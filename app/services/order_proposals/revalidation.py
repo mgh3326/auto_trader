@@ -673,6 +673,9 @@ def _adapt_live_submit_response(
 
 _KIWOOM_MOCK_ACCOUNT_MODE = "kiwoom_mock"
 _KIWOOM_MOCK_US_ACCOUNT_MODE = "kiwoom_mock_us"
+_SLEEVE_LOT_ACCOUNTS = frozenset(
+    {"upbit", "toss_live", _KIWOOM_MOCK_ACCOUNT_MODE, _KIWOOM_MOCK_US_ACCOUNT_MODE}
+)
 
 
 def _kiwoom_sleeve_kwargs(group: Any, rung: Any) -> dict[str, Any]:
@@ -955,6 +958,8 @@ async def _default_place_order_fn(**kwargs: Any) -> dict[str, Any]:
     cash_funding_shortfall = kwargs.pop("cash_funding_shortfall", None)
     parking_sell_ctx: ParkingSellContext | None = kwargs.pop("parking_sell_ctx", None)
     attributed_unit_cost: Decimal | None = kwargs.pop("attributed_unit_cost", None)
+    if account_mode not in _SLEEVE_LOT_ACCOUNTS:
+        attributed_unit_cost = None
     lot_kwargs = (
         {"attributed_unit_cost": attributed_unit_cost}
         if attributed_unit_cost is not None
@@ -1126,6 +1131,7 @@ async def _sleeve_lot_kwargs(
 ) -> dict[str, Decimal]:
     if (
         rung.side != "sell"
+        or group.account_mode not in _SLEEVE_LOT_ACCOUNTS
         or getattr(group, "sleeve_id", None) is None
         or getattr(group, "exit_handoff_id", None) is not None
         or group.exit_intent in {"loss_cut", CASH_FUNDING_EXIT_INTENT}

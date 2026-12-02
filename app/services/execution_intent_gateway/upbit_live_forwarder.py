@@ -116,15 +116,15 @@ class _PreSendGate:
         self.refusal: Refusal | None = None
         self.attributed_unit_cost: Decimal | None = None
 
-    async def _refusal(self) -> Refusal | None:
+    async def _refusal(self) -> tuple[Refusal | None, Decimal | None]:
         if not live_enabled(self._environment):
-            return Refusal.UPBIT_LIVE_DISABLED
+            return Refusal.UPBIT_LIVE_DISABLED, None
         kill_mode = (await read_effective_kill_switch(self._kill_switch)).mode
         loaded = await self._facts.facts_before_send(
             self._intent_id, now=self._clock(), exclude_child_id=self._child_id
         )
         if loaded is None:
-            return Refusal.MANDATE_MISSING
+            return Refusal.MANDATE_MISSING, None
         intent, facts = loaded
         # The reads above waited on the database. Expiry is judged against the
         # clock as it is now, immediately before the request, not as it was
@@ -138,29 +138,33 @@ class _PreSendGate:
             configured_account_ref=self._account_ref(),
         )
         if refusal is not None:
-            return refusal
+            return refusal, None
         unit_cost = live_sell_unit_cost(intent, quantity=self._quantity, facts=facts)
         if unit_cost is None:
-            return (
+            refusal = (
                 Refusal.SLEEVE_HOLDINGS_UNMEASURED
                 if self.attributed_unit_cost is not None
                 else None
             )
+            return refusal, None
         if Decimal(self._limit_price) < loss_sell_floor(unit_cost):
-            return Refusal.LOSS_SELL_REQUIRES_CARD
-        return None
+            return Refusal.LOSS_SELL_REQUIRES_CARD, None
+        return None, unit_cost
 
-    async def __call__(self) -> None:
-        from app.services.brokers.kis.pre_send import PreSendFreshnessError
-
+    async def evaluate(self) -> tuple[Refusal | None, Decimal | None]:
         try:
-            refusal = await self._refusal()
+            return await self._refusal()
         except Exception as exc:  # noqa: BLE001 - an unreadable check sends nothing
             logger.error(
                 "intent gateway upbit pre-send check raised: error_class=%s",
                 type(exc).__name__,
             )
-            refusal = Refusal.SLEEVE_UNREADABLE
+            return Refusal.SLEEVE_UNREADABLE, None
+
+    async def __call__(self) -> None:
+        from app.services.brokers.kis.pre_send import PreSendFreshnessError
+
+        refusal, _ = await self.evaluate()
         if refusal is not None:
             self.refusal = refusal
             raise PreSendFreshnessError((refusal.value,))
@@ -250,16 +254,17 @@ class UpbitLiveForwarder:
         try:
             guard_kwargs: dict[str, Any] = {}
             if intent.side == "sell" and intent.sleeve_id is not None:
-                loaded = await self._facts.facts_before_send(
-                    intent.intent_id, now=self._clock(), exclude_child_id=child_id
-                )
-                if loaded is not None:
-                    fresh_intent, facts = loaded
-                    gate.attributed_unit_cost = live_sell_unit_cost(
-                        fresh_intent, quantity=quantity, facts=facts
+                refusal, unit_cost = await gate.evaluate()
+                if refusal is not None:
+                    return ForwardResult(
+                        accepted=False,
+                        broker_order_id=None,
+                        result={"success": False},
+                        not_sent_reason=not_sent_reason(refusal.value),
                     )
-                    if gate.attributed_unit_cost is not None:
-                        guard_kwargs["attributed_unit_cost"] = gate.attributed_unit_cost
+                gate.attributed_unit_cost = unit_cost
+                if unit_cost is not None:
+                    guard_kwargs["attributed_unit_cost"] = unit_cost
             result = await _place_order_impl(
                 symbol=intent.symbol,
                 side=intent.side,

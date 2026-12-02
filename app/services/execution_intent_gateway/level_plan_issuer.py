@@ -84,10 +84,6 @@ from app.schemas.execution_intent import (
     LevelPlanReduceIntentV3,
     SubmitChild,
 )
-from app.services.execution_intent_gateway.attributed_exits import (
-    CostFillReader,
-    read_exit_lot_proof,
-)
 from app.services.execution_intent_gateway.decisions import (
     NEVER_SENT_STATES,
     ChildSnapshot,
@@ -219,8 +215,6 @@ REFUSAL_CODES: Final[frozenset[str]] = frozenset(
         "delivery_mode_required",
         "delivery_mode_conflict",
         "delivery_not_applicable",
-        "attributed_exit_unproven",
-        "attributed_exit_below_cost",
         "leg_required",
         "trigger_required",
         "trigger_not_fired",
@@ -690,7 +684,6 @@ def build_reduce_intent(
     session_close: datetime,
     delivery: str,
     leg: str,
-    acquisition_intent_ids: tuple[UUID, ...] = (),
 ) -> LevelPlanReduceIntentV3:
     """Pure: the sell intent of one leg of a checked reduce row. Reads no clock.
 
@@ -753,7 +746,6 @@ def build_reduce_intent(
                     "account_ref": account_ref,
                     "venue": row.venue,
                     "session": row.session,
-                    "acquisition_intent_ids": acquisition_intent_ids,
                 },
             }
         )
@@ -965,7 +957,6 @@ class IssueRequest:
     sellable: int | None = None
     #: The book quote that fired the leg (every leg but a resting take-profit).
     quote: trigger_rules.Quote | None = None
-    acquisition_intent_ids: tuple[UUID, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -1066,15 +1057,6 @@ async def _prepare(
     if row is None:
         raise LevelPlanRefused("plan_not_found")
     reduce = row.side == REDUCE_SIDE
-    acquisitions = request.acquisition_intent_ids
-    if (
-        len(acquisitions) > 32
-        or any(not isinstance(value, UUID) for value in acquisitions)
-        or len(set(acquisitions)) != len(acquisitions)
-        or (acquisitions and not reduce)
-    ):
-        raise LevelPlanRefused("attributed_exit_unproven")
-    acquisitions = tuple(sorted(acquisitions))
     parsed_buy: ParsedRow | None = None
     parsed_reduce: ParsedReduce | None = None
     if reduce:
@@ -1138,8 +1120,6 @@ async def _prepare(
         # that restates the same version is the same plan and the same intent.
         if existing.plan_version != row.plan_version or existing.symbol != row.symbol:
             raise LevelPlanRefused("intent_conflict")
-        if existing.acquisition_intent_ids != acquisitions:
-            raise LevelPlanRefused("intent_conflict")
         if reduce and existing.level_plan_delivery != delivery:
             # The version was delivered the other way first: not this way too.
             raise LevelPlanRefused(
@@ -1187,7 +1167,6 @@ async def _prepare(
             session_close=close,
             delivery=delivery,
             leg=leg,
-            acquisition_intent_ids=acquisitions,
         )
     else:
         assert parsed_buy is not None
@@ -1209,12 +1188,6 @@ async def _prepare(
     )
     if reduce:
         for other in others:
-            if (
-                other.intent.level_plan_side == REDUCE_SIDE
-                and other.intent.plan_version == row.plan_version
-                and other.intent.acquisition_intent_ids != acquisitions
-            ):
-                raise LevelPlanRefused("intent_conflict")
             # A version is delivered one way, whatever the day or the leg.
             if (
                 other.intent.level_plan_side == REDUCE_SIDE
@@ -1298,9 +1271,7 @@ async def _prepare(
         raise LevelPlanRefused("prior_order_status_unknown", detail)
     if assessment.working:
         sent: list[str] = []
-        if cancel is not None and not acquisitions:
-            # An explicit exit cannot prove its remaining quantity while an
-            # earlier order might still fill. It has no authority to replace it.
+        if cancel is not None:
             for status_, target in assessment.working:
                 child = CancelChild(
                     action="cancel",
@@ -1343,32 +1314,7 @@ async def _prepare(
             session_close=close,
             delivery=delivery,
             leg=leg,
-            acquisition_intent_ids=acquisitions,
         )
-        if acquisitions:
-            if not isinstance(evidence, CostFillReader):
-                raise LevelPlanRefused("attributed_exit_unproven")
-            try:
-                proof = await read_exit_lot_proof(
-                    evidence,
-                    intent=snapshot_of_level_plan_reduce(reduce_intent),
-                    history=others,
-                    quantity=reduce_intent.max_quantity,
-                )
-            except Exception as exc:  # noqa: BLE001 - unreadable evidence cannot issue
-                logger.warning(
-                    "attributed exit lot read failed: error_class=%s",
-                    type(exc).__name__,
-                )
-                raise LevelPlanRefused("attributed_exit_unproven") from exc
-            if proof is None:
-                raise LevelPlanRefused("attributed_exit_unproven")
-            if (
-                proof.unit_cost is not None
-                and order_price is not None
-                and Decimal(order_price) < proof.unit_cost * Decimal("1.01")
-            ):
-                raise LevelPlanRefused("attributed_exit_below_cost")
         return Prepared(
             request=request,
             row=row,
@@ -1674,19 +1620,8 @@ async def _store_reduces(
     """
     results: dict[int, BatchEntry] = {}
     decided: dict[UUID, BatchEntry] = {}
-    version_acquisitions: dict[tuple[str, str, int], tuple[UUID, ...]] = {}
     for index, prepared in pending:
         intent = prepared.intent
-        if not isinstance(intent, LevelPlanReduceIntentV3):  # pragma: no cover
-            raise RuntimeError("a reduce row prepared a buy intent")
-        version = (prepared.row.market, intent.symbol, intent.level_plan.plan_version)
-        acquisitions = intent.level_plan.acquisition_intent_ids
-        previous_acquisitions = version_acquisitions.get(version)
-        if previous_acquisitions is not None and previous_acquisitions != acquisitions:
-            results[index] = BatchEntry(
-                prepared.request, refusal=LevelPlanRefused("intent_conflict")
-            )
-            continue
         intent_id = intent.intent_id
         first = decided.get(intent_id)
         if first is not None:
@@ -1712,7 +1647,8 @@ async def _store_reduces(
                 prepared.request, refusal=LevelPlanRefused("intent_conflict")
             )
         else:
-            version_acquisitions[version] = acquisitions
+            if not isinstance(intent, LevelPlanReduceIntentV3):  # pragma: no cover
+                raise RuntimeError("a reduce row prepared a buy intent")
             entry = BatchEntry(
                 prepared.request,
                 result=IssueResult(

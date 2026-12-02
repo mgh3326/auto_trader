@@ -832,3 +832,34 @@ async def test_proven_unsent_loss_and_handoff_use_one_sleeve_locked_transaction(
     with pytest.raises(RuntimeError, match="handoff unavailable"):
         await store.finish(2, **kwargs)
     assert steps == ["lock", "child", "handoff"]
+
+
+@pytest.mark.asyncio
+async def test_sell_proven_below_fifo_on_first_read_requests_card_without_order_call(
+    place: _RecordingPlace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from tests.services.execution_intent_gateway.upbit_support import held_book
+
+    intent = sell_intent()
+    early = facts(
+        sleeve=SleeveView(version=version(), book=held_book(price="3500")),
+        symbol=symbol_view(holdings=Decimal("100")),
+    )
+    latest = facts(
+        sleeve=SleeveView(
+            version=version(), book=held_book(price="3500", authoritative=True)
+        ),
+        symbol=early.symbol,
+    )
+    store = MemoryUpbitStore(intent, facts=early)
+    monkeypatch.setattr(
+        store,
+        "facts_before_send",
+        AsyncMock(return_value=(intent, latest)),
+    )
+    place.reach_post = False
+    result = await _forwarder(store).submit(intent, submit(intent), child_id=1)
+    assert result.not_sent_reason == Refusal.LOSS_SELL_REQUIRES_CARD.value
+    assert place.calls == []

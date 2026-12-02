@@ -33,7 +33,6 @@ from pydantic import (
     StringConstraints,
     TypeAdapter,
     ValidationError,
-    field_validator,
     model_validator,
 )
 
@@ -273,14 +272,6 @@ class LevelPlanReduceBinding(_Contract):
     account_ref: _PlanAccountRef
     venue: Literal["KRX"]
     session: Literal["krx_regular"]
-    acquisition_intent_ids: Annotated[tuple[UUID, ...], Field(max_length=32)] = ()
-
-    @field_validator("acquisition_intent_ids")
-    @classmethod
-    def _distinct_acquisitions(cls, values: tuple[UUID, ...]) -> tuple[UUID, ...]:
-        if len(set(values)) != len(values):
-            raise ValueError("acquisition intent ids must be distinct")
-        return tuple(sorted(values))
 
 
 class LevelPlanReduceIntentV3(ExecutionIntentV1):
@@ -610,11 +601,7 @@ def child_quantity(child: Any) -> Decimal | None:
 
 def contract_digest(contract: BaseModel) -> str:
     """SHA-256 of the canonical JSON form; equal payloads have equal digests."""
-    payload = contract.model_dump(mode="json")
-    if (
-        isinstance(contract, LevelPlanReduceIntentV3)
-        and not contract.level_plan.acquisition_intent_ids
-    ):
-        del payload["level_plan"]["acquisition_intent_ids"]
-    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    canonical = json.dumps(
+        contract.model_dump(mode="json"), sort_keys=True, separators=(",", ":")
+    )
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()

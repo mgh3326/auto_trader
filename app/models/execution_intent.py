@@ -39,13 +39,6 @@ INTENT_ACCOUNT_BY_VERSION_SQL = (
     "OR (schema_version = 2 AND account = 'upbit_live' AND venue = 'upbit') "
     "OR (schema_version = 3 AND account = 'kis_mock' AND venue = 'krx')"
 )
-INTENT_ACQUISITION_SCOPE_SQL = (
-    "acquisition_intent_ids IS NULL OR (schema_version = 3 AND side = 'sell' "
-    "AND level_plan_side IS NOT DISTINCT FROM 'reduce' "
-    "AND CASE WHEN jsonb_typeof(acquisition_intent_ids) = 'array' "
-    "THEN jsonb_array_length(acquisition_intent_ids) BETWEEN 1 AND 32 "
-    "ELSE FALSE END)"
-)
 INTENT_V1_SHAPE_SQL = (
     "schema_version <> 1 OR ("
     "max_quantity IS NOT NULL AND max_quantity BETWEEN 1 AND 1000000 "
@@ -175,7 +168,6 @@ class ExecutionIntent(Base):
         CheckConstraint(INTENT_V1_SHAPE_SQL, name="v1_shape"),
         CheckConstraint(INTENT_V2_SHAPE_SQL, name="v2_shape"),
         CheckConstraint(INTENT_V3_SHAPE_SQL, name="v3_shape"),
-        CheckConstraint(INTENT_ACQUISITION_SCOPE_SQL, name="acquisition_scope"),
         CheckConstraint(INTENT_PLAN_COLUMNS_V3_ONLY_SQL, name="plan_columns_v3_only"),
         Index(
             "ix_execution_intents_plan_lock", "plan_account_ref", "symbol", "plan_venue"
@@ -245,9 +237,6 @@ class ExecutionIntent(Base):
     # (``pre_submit`` or ``trigger``); NULL on every other row.
     level_plan_leg: Mapped[str | None] = mapped_column(Text)
     level_plan_delivery: Mapped[str | None] = mapped_column(Text)
-    acquisition_intent_ids: Mapped[list[str] | None] = mapped_column(
-        JSONB(none_as_null=True)
-    )
     policy_version: Mapped[str] = mapped_column(Text, nullable=False)
     model_version: Mapped[str | None] = mapped_column(Text)
     authorization_ref: Mapped[str] = mapped_column(Text, nullable=False)

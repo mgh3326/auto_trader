@@ -2834,25 +2834,25 @@ def _hk8063_level_reduce_intent_ddl() -> tuple[str, ...]:
 _DDL_STATEMENTS = _DDL_STATEMENTS + _hk8063_level_reduce_intent_ddl()
 
 
-def _hk8078_attributed_exits_ddl() -> tuple[str, ...]:
+def _hk8078_upbit_lot_handoff_ddl() -> tuple[str, ...]:
     """hk 8078 DDL, read from the production migration (one source)."""
     import importlib.util
     from pathlib import Path
 
     path = (
         Path(__file__).resolve().parents[1]
-        / "alembic/versions/20261202_hk8078_attributed_exits.py"
+        / "alembic/versions/20261202_hk8078_upbit_lot_handoff.py"
     )
     spec = importlib.util.spec_from_file_location(
-        "hk8078_attributed_exits_migration", path
+        "hk8078_upbit_lot_handoff_migration", path
     )
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return (*module.ALTER_DDL, *module.GUARD_DDL)
+    return module.GUARD_DDL
 
 
-_DDL_STATEMENTS = _DDL_STATEMENTS + _hk8078_attributed_exits_ddl()
+_DDL_STATEMENTS = _DDL_STATEMENTS + _hk8078_upbit_lot_handoff_ddl()
 
 
 # --------------------------------------------------------------------------- #

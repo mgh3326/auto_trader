@@ -180,7 +180,7 @@ def test_not_sent_reasons_are_the_same_in_the_trigger_and_in_python() -> None:
     import runpy
 
     extension = runpy.run_path(
-        str(MIGRATION.with_name("20261202_hk8078_attributed_exits.py"))
+        str(MIGRATION.with_name("20261202_hk8078_upbit_lot_handoff.py"))
     )
     reason = extension["UPBIT_LOT_NOT_SENT_REASON"]
     assert set(_migration().NOT_SENT_REASONS) | {reason} == set(NOT_SENT_REASONS)

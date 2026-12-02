@@ -870,7 +870,7 @@ class UpbitGatewayStore:
                         ExecutionIntent.account == "upbit_live",
                         ExecutionIntent.execution_mode == "live",
                         ExecutionIntent.side == "sell",
-                        ExecutionIntent.origin != "operator_exit",
+                        ExecutionIntent.origin == "strategy",
                     )
                 )
                 if (

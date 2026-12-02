@@ -1233,3 +1233,89 @@ def test_live_sell_floor_uses_only_proven_fifo_quantity(
         reads=reads(avg_buy_price=Decimal("3300")),
     )
     assert decision.refusal is expected
+
+
+@pytest.mark.asyncio
+async def test_strategy_round_trip_leaves_the_preexisting_broker_holding():
+    from app.services.strategy_sleeves.book import SleeveFill
+
+    entry = upbit_intent(limit_price_krw=2800)
+    exit_intent = sell_intent()
+    repeated_exit = sell_intent()
+    store = MemoryUpbitStore(entry, exit_intent, repeated_exit, facts=facts())
+    broker_quantity = Decimal("100")
+    sleeve_orders = []
+    sleeve_fills = []
+
+    class Broker(FakeLiveForwarder):
+        async def submit(self, intent, request, *, child_id):
+            nonlocal broker_quantity
+            quantity = Decimal(request.quantity_decimal)
+            price = Decimal(request.limit_price_krw)
+            broker_quantity += quantity if intent.side == "buy" else -quantity
+            sleeve_orders.append(
+                SleeveOrder(
+                    proposal_pk=0,
+                    rung_id=child_id,
+                    symbol=intent.symbol,
+                    side=intent.side,
+                    state="filled",
+                    quantity=quantity,
+                    limit_price=price,
+                    notional=None,
+                    rung_filled_qty=quantity,
+                )
+            )
+            sleeve_fills.append(
+                SleeveFill(
+                    ledger_id=child_id,
+                    rung_id=child_id,
+                    symbol=intent.symbol,
+                    side=intent.side,
+                    quantity=quantity,
+                    price=price,
+                    fee=Decimal("1"),
+                    filled_at=NOW + timedelta(seconds=child_id),
+                    attribution_proven=True,
+                    fee_proven=True,
+                    execution_time_proven=True,
+                )
+            )
+            measured = book(
+                orders=sleeve_orders,
+                fills=sleeve_fills,
+                marks={intent.symbol: Decimal("3000")},
+            )
+            store.facts = facts(
+                sleeve=SleeveView(version=version(), book=measured),
+                symbol=symbol_view(
+                    holdings=sum(
+                        (position.quantity for position in measured.positions),
+                        Decimal(0),
+                    )
+                ),
+            )
+            return await super().submit(intent, request, child_id=child_id)
+
+    broker = Broker()
+    path, _, _ = _path(store, live=broker, avg_price=Decimal("3300"))
+    buy_order = submit(
+        entry, key="strategy-buy", quantity_decimal="4", limit_price_krw=2800
+    )
+    assert (await path.handle(buy_order)).status == "accepted"
+    assert broker_quantity == Decimal("104")
+    assert store.facts.sleeve.book.sell_unit_cost(
+        entry.symbol, Decimal("4")
+    ) == Decimal("2800.25")
+
+    sell_order = submit(exit_intent, key="strategy-sell", quantity_decimal="4")
+    assert (await path.handle(sell_order)).status == "accepted"
+    assert broker_quantity == Decimal("100")
+    assert store.facts.sleeve.book.positions == ()
+    assert store.facts.sleeve.book.sell_unit_cost(entry.symbol, Decimal("4")) is None
+
+    second = await path.handle(
+        submit(repeated_exit, key="strategy-repeat", quantity_decimal="4")
+    )
+    assert second.reason == Refusal.INVENTORY_CONSTRAINT_EXCEEDED.value
+    assert len(broker.calls) == 2

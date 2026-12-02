@@ -57,9 +57,6 @@ def parse_args() -> argparse.Namespace:
             "and books KR only, so a US fetch error cannot fail it."
         ),
     )
-    parser.add_argument(
-        "--kis-mock", action="store_true", help="Read KIS domestic mock orders."
-    )
     parser.add_argument("--window-hours", type=int, default=24)
     parser.add_argument("--start-date", help="UTC date YYYY-MM-DD or YYYYMMDD")
     parser.add_argument("--end-date", help="UTC date YYYY-MM-DD or YYYYMMDD")
@@ -70,8 +67,6 @@ def parse_args() -> argparse.Namespace:
     args = parser.parse_args()
     if args.markets is not None and args.broker != "kis":
         parser.error("--markets is only valid with --broker kis")
-    if args.kis_mock and (args.broker != "kis" or args.markets not in (None, ("kr",))):
-        parser.error("--kis-mock requires --broker kis and domestic scope")
     return args
 
 
@@ -90,7 +85,6 @@ async def _main() -> int:
                 max_pages=args.max_pages,
                 dry_run=dry_run,
                 markets=args.markets,
-                **({"kis_mock": True} if getattr(args, "kis_mock", False) else {}),
             )
         except Exception:
             if dry_run:
@@ -101,7 +95,7 @@ async def _main() -> int:
             raise
         # Dry-run skips ledger upserts; commit only preserves the run audit row.
         await db.commit()
-    if not dry_run and not getattr(args, "kis_mock", False):
+    if not dry_run:
         # #943: after the ledger commit only; kill-switched and fail-open.
         await follow_committed_fills(reconciler.committed_fill_ids)
     print(json.dumps(diff.model_dump(mode="json"), ensure_ascii=False, sort_keys=True))
