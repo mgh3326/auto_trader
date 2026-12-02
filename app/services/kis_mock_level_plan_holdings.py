@@ -69,7 +69,9 @@ async def _kis_mock_balance() -> dict[str, Any]:
     from app.services.brokers.kis.client import KISClient
 
     client = KISClient(is_mock=True)
-    return await client.fetch_my_stocks_with_completion(is_mock=True)
+    # The completion-proven read lives on the account client; KISClient does not
+    # delegate it (hk 8086).
+    return await client._account.fetch_my_stocks_with_completion(is_mock=True)
 
 
 def _positive(value: object) -> Decimal | None:
