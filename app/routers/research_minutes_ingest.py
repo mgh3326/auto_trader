@@ -318,6 +318,8 @@ async def get_research_minute_targets(
         fixed_budget=settings.SESSION_MINUTES_BUDGET_FIXED,
         intraday_budget=settings.SESSION_MINUTES_BUDGET_INTRADAY,
         screener_budget=settings.SESSION_MINUTES_BUDGET_SCREENER,
+        scoring_top_n=settings.SESSION_MINUTES_SCORING_TOP_N,
+        scoring_budget=settings.SESSION_MINUTES_BUDGET_SCORING,
     )
 
 

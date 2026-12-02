@@ -8,7 +8,7 @@ with that tier and the closed reason ``budget_cut``.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
@@ -67,15 +67,31 @@ class _Result:
     def all(self):
         return list(self._values)
 
+    def mappings(self):
+        return self
+
+    def one_or_none(self):
+        return self._values[0] if self._values else None
+
 
 class _Session:
     """Dispatches by statement text: first captures, minute rows today, pick log."""
 
-    def __init__(self, pick=(), movers=(), have_today=(), us_earliest=()):
+    def __init__(
+        self,
+        pick=(),
+        movers=(),
+        have_today=(),
+        us_earliest=(),
+        scoring_run=None,
+        watchlist=(),
+    ):
         self.pick = list(pick)
         self.movers = list(movers)
         self.have_today = list(have_today)
         self.us_earliest = list(us_earliest)
+        self.scoring_run = scoring_run
+        self.watchlist = list(watchlist)
         self.statements: list[str] = []
         self.calls: list[tuple[str, dict]] = []
 
@@ -83,6 +99,10 @@ class _Session:
         text = str(statement)
         self.statements.append(text)
         self.calls.append((text, params or {}))
+        if "review.candidate_scoring_runs" in text:
+            return _Result([self.scoring_run] if self.scoring_run else [])
+        if "operator_watchlist_current" in text:
+            return _Result(self.watchlist)
         if "invest_momentum_event_snapshots" in text:
             return _Result(self.movers)
         if "kr_candles_1m" in text:
@@ -349,6 +369,99 @@ async def test_promotion_order_is_earliest_capture_then_best_rank() -> None:
 
 
 @pytest.mark.asyncio
+async def test_candidate_scoring_adds_ranked_buys_sell_board_and_watchlist_then_cuts() -> (
+    None
+):
+    session = _Session(
+        scoring_run={
+            "stored_at": NOW,
+            "payload": {
+                "buy": [
+                    {"symbol": "000101", "rank": 1},
+                    {"symbol": "000102", "rank": 2},
+                    {"symbol": "000103", "rank": 3},
+                    {"symbol": "000104", "rank": None},
+                ],
+                "sell": [{"symbol": "000201", "rank": 1}],
+                "cash_raising": [{"symbol": "000202", "rank": 1}],
+            },
+        },
+        watchlist=["000301"],
+    )
+    targets = await _targets(
+        session=session,
+        kis=_Kis(),
+        fixed="",
+        screener=[],
+        scoring_top_n=2,
+        scoring_budget=2,
+        max_symbols=20,
+    )
+
+    assert targets.symbols == ["000101", "000102"]
+    assert targets.by_origin["candidate_scoring"] == 5
+    assert targets.truncated == {"candidate_scoring": 3}
+    assert targets.cuts == [
+        {"symbol": "000201", "tier": "candidate_scoring", "reason": "budget_cut"},
+        {"symbol": "000202", "tier": "candidate_scoring", "reason": "budget_cut"},
+        {"symbol": "000301", "tier": "candidate_scoring", "reason": "budget_cut"},
+    ]
+    assert _tier(targets, "candidate_scoring").selected == 2
+    assert all(
+        statement.lstrip().upper().startswith("SELECT")
+        for statement in session.statements
+    )
+
+
+@pytest.mark.asyncio
+async def test_missing_candidate_scoring_run_is_reported_as_empty_tier() -> None:
+    targets = await _targets(
+        session=_Session(), kis=_Kis(), fixed="", screener=[], max_symbols=10
+    )
+
+    report = sc.targets_report(targets)
+    scoring = next(
+        t for t in report["targets_tiers"] if t["tier"] == "candidate_scoring"
+    )
+    assert scoring == {
+        "tier": "candidate_scoring",
+        "budget": 60,
+        "allowance": 60,
+        "candidates": 0,
+        "selected": 0,
+        "cut": 0,
+        "reason": "no_scoring_run",
+    }
+    assert targets.errors == []
+
+
+@pytest.mark.asyncio
+async def test_stale_candidate_scoring_run_is_empty_but_watchlist_remains() -> None:
+    targets = await _targets(
+        session=_Session(
+            scoring_run={
+                "stored_at": NOW - timedelta(days=1, seconds=1),
+                "payload": {"buy": [{"symbol": "000101", "rank": 1}]},
+            },
+            watchlist=["000301"],
+        ),
+        kis=_Kis(),
+        fixed="",
+        screener=[],
+    )
+
+    assert targets.by_origin["candidate_scoring"] == 1
+    assert "000101" not in targets.symbols
+    assert "000301" in targets.symbols
+    scoring = next(
+        t
+        for t in sc.targets_report(targets)["targets_tiers"]
+        if t["tier"] == "candidate_scoring"
+    )
+    assert scoring["reason"] == "scoring_run_stale"
+
+
+@pytest.mark.asyncio
 async def test_us_selects_the_fixed_defaults_and_its_own_movers_tier(
     monkeypatch,
 ) -> None:
@@ -443,6 +556,7 @@ async def test_report_lists_every_cut_with_tier_and_reason() -> None:
     tiers = {t["tier"]: t for t in report["targets_tiers"]}
     assert set(tiers) == {
         "fixed",
+        "candidate_scoring",
         "intraday_movers",
         "screener_snapshot",
         "screener_pick_log",

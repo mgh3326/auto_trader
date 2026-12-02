@@ -145,6 +145,8 @@ async def run(args: argparse.Namespace) -> dict[str, object]:
         "fixed_budget": settings.SESSION_MINUTES_BUDGET_FIXED,
         "intraday_budget": settings.SESSION_MINUTES_BUDGET_INTRADAY,
         "screener_budget": settings.SESSION_MINUTES_BUDGET_SCREENER,
+        "scoring_top_n": settings.SESSION_MINUTES_SCORING_TOP_N,
+        "scoring_budget": settings.SESSION_MINUTES_BUDGET_SCORING,
         "us_mover_dollar_volume_floor": Decimal(
             settings.SESSION_MINUTES_US_MOVER_MIN_DOLLAR_VOLUME
         ),

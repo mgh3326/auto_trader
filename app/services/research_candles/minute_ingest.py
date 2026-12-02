@@ -520,6 +520,8 @@ async def build_targets_payload(
     fixed_budget: int,
     intraday_budget: int,
     screener_budget: int,
+    scoring_top_n: int = 30,
+    scoring_budget: int = 60,
 ) -> dict[str, object]:
     """The read-only ``targets`` answer: ``build_targets`` + ``targets_report``.
 
@@ -539,6 +541,8 @@ async def build_targets_payload(
         fixed_budget=fixed_budget,
         intraday_budget=intraday_budget,
         screener_budget=screener_budget,
+        scoring_top_n=scoring_top_n,
+        scoring_budget=scoring_budget,
     )
     payload = targets_report(targets)
     payload["market"] = market
