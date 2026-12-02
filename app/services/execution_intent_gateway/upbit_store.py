@@ -852,6 +852,39 @@ class UpbitGatewayStore:
         if state is ChildState.NOT_SENT:
             values["refusal_reason"] = refusal_reason
         async with self._session_factory() as session:
+            handoff_intent = None
+            if (
+                state is ChildState.NOT_SENT
+                and refusal_reason == Refusal.LOSS_SELL_REQUIRES_CARD.value
+            ):
+                handoff_intent = await session.scalar(
+                    select(ExecutionIntent)
+                    .join(
+                        ExecutionChildRequest,
+                        ExecutionChildRequest.intent_id == ExecutionIntent.id,
+                    )
+                    .where(
+                        ExecutionChildRequest.id == child_id,
+                        ExecutionChildRequest.action == "submit",
+                        ExecutionChildRequest.state == ChildState.SENDING.value,
+                        ExecutionIntent.account == "upbit_live",
+                        ExecutionIntent.execution_mode == "live",
+                        ExecutionIntent.side == "sell",
+                        ExecutionIntent.origin != "operator_exit",
+                    )
+                )
+                if (
+                    handoff_intent is None
+                    or handoff_intent.sleeve_id is None
+                    or handoff_intent.mandate_id is None
+                    or broker_order_id is not None
+                ):
+                    return False
+                await self._lock_scope(
+                    session,
+                    sleeve_id=handoff_intent.sleeve_id,
+                    mandate_id=handoff_intent.mandate_id,
+                )
             outcome = await session.execute(
                 update(ExecutionChildRequest)
                 .where(
@@ -860,8 +893,22 @@ class UpbitGatewayStore:
                 )
                 .values(**values)
             )
+            recorded = (outcome.rowcount or 0) == 1
+            if recorded and handoff_intent is not None:
+                assert (
+                    handoff_intent.sleeve_id is not None
+                    and handoff_intent.mandate_id is not None
+                )
+                await open_exit_handoff(
+                    session,
+                    sleeve_id=handoff_intent.sleeve_id,
+                    symbol=handoff_intent.symbol,
+                    mandate_id=handoff_intent.mandate_id,
+                    reason=Refusal.LOSS_SELL_REQUIRES_CARD.value,
+                    opened_by=GATEWAY_HANDOFF_ACTOR,
+                )
             await session.commit()
-        return (outcome.rowcount or 0) == 1
+        return recorded
 
 
 def intent_json(intent: IntentSnapshot) -> dict[str, Any]:

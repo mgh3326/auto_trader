@@ -174,3 +174,20 @@ async def test_main_passes_markets_to_the_reconciler(monkeypatch):
 
     assert await cli._main() == 0
     assert seen["markets"] == ("kr",)
+
+
+@pytest.mark.parametrize("broker,markets", [("upbit", None), ("kis", "us")])
+def test_mock_reconciliation_rejects_non_domestic_scope(monkeypatch, broker, markets):
+    argv = ["--broker", broker, "--kis-mock"]
+    if markets is not None:
+        argv += ["--markets", markets]
+    _argv(monkeypatch, *argv)
+    with pytest.raises(SystemExit) as exc:
+        cli.parse_args()
+    assert exc.value.code == 2
+
+
+def test_mock_reconciliation_is_explicit_and_dry_run_by_default(monkeypatch):
+    _argv(monkeypatch, "--broker", "kis", "--kis-mock")
+    args = cli.parse_args()
+    assert args.kis_mock and not args.commit

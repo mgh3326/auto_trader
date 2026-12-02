@@ -65,10 +65,12 @@ def test_sql_clause_agrees_with_python_twin() -> None:
         "markets=kr",
         "markets=us",
         "markets=kr,us",
+        "markets=kr; account_mode=mock",
         "commit disabled; markets=kr",
         "commit disabled; markets=us",
         "commit disabled; markets=kr,us",
     ]
+    assert not run_covers_market("markets=kr; account_mode=mock", "kr")
     conn = sqlite3.connect(":memory:")
     conn.execute("CREATE TABLE runs (notes TEXT)")
     conn.executemany("INSERT INTO runs VALUES (?)", [(v,) for v in notes_values])

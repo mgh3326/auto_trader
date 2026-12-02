@@ -147,7 +147,7 @@ class _PreSendGate:
                 else None
             )
         if Decimal(self._limit_price) < loss_sell_floor(unit_cost):
-            return Refusal.LOWER_GUARD_REFUSED
+            return Refusal.LOSS_SELL_REQUIRES_CARD
         return None
 
     async def __call__(self) -> None:

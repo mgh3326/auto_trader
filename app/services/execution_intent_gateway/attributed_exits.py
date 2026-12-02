@@ -31,6 +31,7 @@ class CostFill:
     price: Decimal
     fee: Decimal | None
     execution_time_proven: bool = False
+    order_key: tuple[str, str] | None = None
 
 
 @runtime_checkable
@@ -38,6 +39,14 @@ class CostFillReader(Protocol):
     async def read_cost_fills(
         self, intent: IntentSnapshot, children: Sequence[ChildSnapshot]
     ) -> tuple[CostFill, ...] | None: ...
+
+    async def account_sales_clear(
+        self,
+        intent: IntentSnapshot,
+        *,
+        since: datetime,
+        accounted_sales: frozenset[tuple[str, str]],
+    ) -> bool: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -189,6 +198,11 @@ async def read_exit_lot_proof(
             events.append((prior, fill))
 
     acquisition_fills = [fill for prior, fill in events if prior.intent.side == "buy"]
+    accounted_sales = {
+        fill.order_key
+        for prior, fill in events
+        if prior.intent.side == "sell" and fill.order_key is not None
+    }
     earliest_acquisition = (
         min(fill.filled_at for fill in acquisition_fills)
         if all(fill.execution_time_proven for fill in acquisition_fills)
@@ -218,6 +232,31 @@ async def read_exit_lot_proof(
             for sale in fills
         ):
             return None
+        accounted_sales.update(
+            fill.order_key for fill in fills if fill.order_key is not None
+        )
+
+    first_send = min(
+        (
+            child.created_at
+            for prior in acquisitions
+            for child in prior.children
+            if child.action in {"submit", "amend"}
+            and child.state not in NEVER_SENT_STATES
+        ),
+        default=None,
+    )
+    if first_send is None or not await reader.account_sales_clear(
+        intent, since=first_send, accounted_sales=frozenset(accounted_sales)
+    ):
+        return None
+
+    chronological = all(fill.execution_time_proven for _, fill in events) and len(
+        {fill.filled_at for _, fill in events}
+    ) == len(events)
+    if not chronological and any(prior.intent.side == "sell" for prior, _ in events):
+        # The sell could consume different acquisitions or precede their fills.
+        return None
 
     lots: list[_Lot] = []
     for prior, fill in sorted(
@@ -251,5 +290,12 @@ async def read_exit_lot_proof(
         )
         remaining -= matched
         if remaining == 0:
-            return ExitLotProof(cost / quantity if fee_proven else None)
+            consumes_all = quantity == sum(
+                lot.remaining for lot in lots if lot.acquisition in refs
+            )
+            return ExitLotProof(
+                cost / quantity
+                if fee_proven and (chronological or consumes_all)
+                else None
+            )
     return None

@@ -177,7 +177,14 @@ def test_a_system_or_blank_actor_is_refused(actor: str) -> None:
 
 
 def test_not_sent_reasons_are_the_same_in_the_trigger_and_in_python() -> None:
-    assert set(_migration().NOT_SENT_REASONS) == set(NOT_SENT_REASONS)
+    import runpy
+
+    extension = runpy.run_path(
+        str(MIGRATION.with_name("20261202_hk8078_attributed_exits.py"))
+    )
+    reason = extension["UPBIT_LOT_NOT_SENT_REASON"]
+    assert set(_migration().NOT_SENT_REASONS) | {reason} == set(NOT_SENT_REASONS)
+    assert f"NEW.refusal_reason = '{reason}'" in extension["GUARD_DDL"][0]
 
 
 def test_the_migration_grants_are_conditional_and_grant_no_delete() -> None:

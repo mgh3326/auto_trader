@@ -768,4 +768,67 @@ async def test_sell_hook_checks_fifo_cost_that_became_proven_after_account_check
     [call] = place.calls
     assert "attributed_unit_cost" not in call
     assert not place.posted
-    assert result.not_sent_reason == Refusal.LOWER_GUARD_REFUSED.value
+    assert result.not_sent_reason == Refusal.LOSS_SELL_REQUIRES_CARD.value
+
+
+@pytest.mark.asyncio
+async def test_proven_unsent_loss_and_handoff_use_one_sleeve_locked_transaction(
+    monkeypatch,
+):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from app.services.execution_intent_gateway import upbit_store
+
+    intent = sell_intent()
+    steps = []
+    failure = False
+
+    class Session:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return None
+
+        async def scalar(self, _statement):
+            return intent
+
+        async def execute(self, statement):
+            assert statement.compile().params["state"] == "not_sent"
+            steps.append("child")
+            return SimpleNamespace(rowcount=1)
+
+        async def commit(self):
+            steps.append("commit")
+
+    async def lock(session, *, sleeve_id, mandate_id):
+        assert (sleeve_id, mandate_id) == (intent.sleeve_id, intent.mandate_id)
+        steps.append("lock")
+
+    async def handoff(session, **kwargs):
+        assert kwargs["reason"] == "loss_sell_requires_card"
+        assert kwargs["symbol"] == intent.symbol
+        steps.append("handoff")
+        if failure:
+            raise RuntimeError("handoff unavailable")
+
+    store = upbit_store.UpbitGatewayStore(Session)
+    monkeypatch.setattr(store, "_lock_scope", AsyncMock(side_effect=lock))
+    monkeypatch.setattr(
+        upbit_store, "open_exit_handoff", AsyncMock(side_effect=handoff)
+    )
+    kwargs = {
+        "state": ChildState.NOT_SENT,
+        "broker_order_id": None,
+        "result": {},
+        "now": NOW,
+        "refusal_reason": Refusal.LOSS_SELL_REQUIRES_CARD.value,
+    }
+    assert await store.finish(1, **kwargs)
+    assert steps == ["lock", "child", "handoff", "commit"]
+    steps.clear()
+    failure = True
+    with pytest.raises(RuntimeError, match="handoff unavailable"):
+        await store.finish(2, **kwargs)
+    assert steps == ["lock", "child", "handoff"]

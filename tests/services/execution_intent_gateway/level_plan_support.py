@@ -233,6 +233,9 @@ class FakeEvidence:
         else:
             self.filled.pop((order_no, DAY_TEXT), None)
 
+    async def account_sales_clear(self, intent, *, since, accounted_sales):
+        return True
+
     async def read(
         self, intent: IntentSnapshot, children: Sequence[ChildSnapshot]
     ) -> LedgerEvidence:

@@ -14,17 +14,18 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
 from typing import Any, Final, Protocol
 from uuid import UUID
 
-from sqlalchemy import func, select, text
+from sqlalchemy import and_, func, not_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 
-from app.core.timezone import trade_day_kst
+from app.core.timezone import KST, trade_day_kst
+from app.models.execution_intent import ExecutionChildRequest, ExecutionIntent
 from app.models.execution_ledger import ExecutionLedger, execution_ledger_in_effect
 from app.models.review import KISMockOrderLedger
 from app.services.execution_intent_gateway.attributed_exits import CostFill
@@ -539,6 +540,117 @@ class SqlLedgerEvidenceReader:
     def __init__(self, session_factory: Callable[[], AsyncSession]) -> None:
         self._session_factory = session_factory
 
+    async def account_sales_clear(
+        self,
+        intent: IntentSnapshot,
+        *,
+        since: datetime,
+        accounted_sales: frozenset[OrderDay],
+    ) -> bool:
+        """Prove account-wide coverage, including orders outside the V3 journal."""
+        from app.services.execution_intent_gateway.level_plan_issuer import (
+            kis_mock_account_ref,
+        )
+        from app.services.execution_ledger.kis_mock_rest import (
+            is_proven_zero_close,
+            mock_order_key,
+            read_mock_kr_orders,
+        )
+
+        start = since.astimezone(KST).replace(hour=0, minute=0, second=0, microsecond=0)
+        now = datetime.now(UTC)
+        if (
+            start > now
+            or intent.account != "kis_mock"
+            or intent.venue != "krx"
+            or intent.plan_account_ref is None
+            or intent.plan_account_ref != kis_mock_account_ref()
+        ):
+            return False
+        broker_rows = await read_mock_kr_orders(
+            start_at=start, end_at=now, symbol=intent.symbol, side="01"
+        )
+        broker_zero: set[OrderDay] = set()
+        for row in broker_rows:
+            key = mock_order_key(row)
+            if (
+                key is None
+                or row.get("pdno") != intent.symbol
+                or row.get("sll_buy_dvsn_cd") != "01"
+                or key[1] < trade_day_kst(start)
+                or key[1] > trade_day_kst(now)
+            ):
+                return False
+            if key in accounted_sales:
+                continue
+            if not is_proven_zero_close(row):
+                return False
+            broker_zero.add(key)
+
+        async with self._session_factory() as session:
+            await session.execute(text("SET TRANSACTION READ ONLY"))
+            # Unbound V1 claims can exist before the transport or order ledger has an ACK.
+            pending = await session.scalar(
+                select(ExecutionChildRequest.id)
+                .join(
+                    ExecutionIntent,
+                    ExecutionIntent.id == ExecutionChildRequest.intent_id,
+                )
+                .where(
+                    ExecutionIntent.schema_version == 1,
+                    ExecutionIntent.account == "kis_mock",
+                    ExecutionIntent.symbol == intent.symbol,
+                    ExecutionIntent.side == "sell",
+                    ExecutionChildRequest.action.in_(("submit", "amend")),
+                    ExecutionChildRequest.state.in_(("sending", "uncertain")),
+                    ExecutionChildRequest.created_at >= start,
+                )
+                .limit(1)
+            )
+            if pending is not None:
+                return False
+            order_rows = await session.execute(
+                select(
+                    KISMockOrderLedger.order_no, KISMockOrderLedger.trade_date
+                ).where(
+                    KISMockOrderLedger.broker == "kis",
+                    KISMockOrderLedger.account_mode == "kis_mock",
+                    KISMockOrderLedger.symbol == intent.symbol,
+                    KISMockOrderLedger.instrument_type == "equity_kr",
+                    KISMockOrderLedger.side == "sell",
+                    KISMockOrderLedger.trade_date >= start,
+                    not_(
+                        and_(
+                            KISMockOrderLedger.status == "rejected",
+                            KISMockOrderLedger.order_no.is_(None),
+                        )
+                    ),
+                )
+            )
+            if any(
+                (_order_number(number), trade_day_kst(day))
+                not in accounted_sales | broker_zero
+                for number, day in order_rows
+            ):
+                return False
+            fill_rows = await session.execute(
+                select(
+                    ExecutionLedger.broker_order_id, ExecutionLedger.filled_at
+                ).where(
+                    execution_ledger_in_effect(),
+                    ExecutionLedger.broker == "kis",
+                    ExecutionLedger.account_mode == "mock",
+                    ExecutionLedger.instrument_type == "equity_kr",
+                    ExecutionLedger.symbol == intent.symbol,
+                    ExecutionLedger.side == "sell",
+                    ExecutionLedger.filled_at >= start,
+                )
+            )
+            return all(
+                (_order_number(number), trade_day_kst(filled_at)) in accounted_sales
+                for number, filled_at in fill_rows
+            )
+
     async def read_cost_fills(
         self, intent: IntentSnapshot, children: Sequence[ChildSnapshot]
     ) -> tuple[CostFill, ...] | None:
@@ -627,6 +739,7 @@ class SqlLedgerEvidenceReader:
                         row.filled_price,
                         fee,
                         execution_time_proven=row.filled_at_basis == "broker_fill_time",
+                        order_key=key,
                     )
                 )
             # The KIS mock lifecycle supplies no authoritative final cumulative

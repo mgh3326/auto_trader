@@ -14,7 +14,7 @@ import re
 from collections.abc import Iterable
 from typing import Any, Final
 
-from sqlalchemy import ColumnElement, or_
+from sqlalchemy import ColumnElement, and_, or_
 
 KIS_MARKETS: Final[tuple[str, ...]] = ("kr", "us")
 SCOPE_PREFIX: Final = "markets="
@@ -53,7 +53,7 @@ def parse_scope(notes: str | None) -> frozenset[str]:
 
 
 def run_covers_market(notes: str | None, market: str) -> bool:
-    return market in parse_scope(notes)
+    return "account_mode=mock" not in (notes or "") and market in parse_scope(notes)
 
 
 def covers_market_clause(notes_column: Any, market: str) -> ColumnElement[bool]:
@@ -66,9 +66,14 @@ def covers_market_clause(notes_column: Any, market: str) -> ColumnElement[bool]:
         raise ValueError(f"unsupported KIS market: {market}")
     legacy = or_(notes_column.is_(None), notes_column.not_like(f"%{SCOPE_PREFIX}%"))
     if market == "kr":
-        return or_(legacy, notes_column.like(f"%{SCOPE_PREFIX}kr%"))
-    return or_(
-        legacy,
-        notes_column.like(f"%{SCOPE_PREFIX}us%"),
-        notes_column.like(f"%{SCOPE_PREFIX}kr,us%"),
+        covered = or_(legacy, notes_column.like(f"%{SCOPE_PREFIX}kr%"))
+    else:
+        covered = or_(
+            legacy,
+            notes_column.like(f"%{SCOPE_PREFIX}us%"),
+            notes_column.like(f"%{SCOPE_PREFIX}kr,us%"),
+        )
+    return and_(
+        or_(notes_column.is_(None), notes_column.not_like("%account_mode=mock%")),
+        covered,
     )

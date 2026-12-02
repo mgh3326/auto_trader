@@ -17,6 +17,7 @@ revision = "20261202_hk8078_attributed_exit"
 down_revision = "20261202_hk8063_reduce_intent"
 branch_labels = None
 depends_on = None
+UPBIT_LOT_NOT_SENT_REASON = "loss_sell_requires_card"
 _SCOPE = (
     "acquisition_intent_ids IS NULL OR (schema_version = 3 AND side = 'sell' "
     "AND level_plan_side IS NOT DISTINCT FROM 'reduce' "
@@ -69,7 +70,7 @@ def _attributed_guard(previous: str) -> str:
     )
     if previous.count(old) != 1:
         raise RuntimeError("v3 child guard no longer has its original refusal clause")
-    return previous.replace(
+    guard = previous.replace(
         old,
         """OR (intent_version = 3 AND NEW.refusal_reason NOT IN
                     ('plan_version_stale', 'prior_intent_unsettled')
@@ -85,6 +86,25 @@ def _attributed_guard(previous: str) -> str:
                         )
                     )) THEN""",
     )
+    v2_start = "intent_version = 2 AND NEW.refusal_reason NOT IN "
+    v2_end = "))\n               OR (intent_version = 3"
+    if guard.count(v2_start) != 1 or guard.count(v2_end) != 1:
+        raise RuntimeError("v2 child guard no longer has its original refusal clause")
+    return guard.replace(
+        v2_end,
+        f""")
+               AND NOT (
+                    NEW.action = 'submit'
+                    AND NEW.refusal_reason = '{UPBIT_LOT_NOT_SENT_REASON}'
+                    AND EXISTS (
+                        SELECT 1 FROM review.execution_intents i
+                         WHERE i.id = NEW.intent_id AND i.account = 'upbit_live'
+                           AND i.execution_mode = 'live' AND i.side = 'sell'
+                           AND i.origin <> 'operator_exit'
+                    )
+               ))
+               OR (intent_version = 3""",
+    )
 
 
 GUARD_DDL = (_attributed_guard(_previous_guard()),)
@@ -95,8 +115,11 @@ DOWNGRADE_GUARD = """
         IF EXISTS (
             SELECT 1 FROM review.execution_intents
              WHERE acquisition_intent_ids IS NOT NULL
+        ) OR EXISTS (
+            SELECT 1 FROM review.execution_child_requests
+             WHERE state = 'not_sent' AND refusal_reason = 'loss_sell_requires_card'
         ) THEN
-            RAISE EXCEPTION 'attributed exit intents exist; downgrade would discard their acquisition references'
+            RAISE EXCEPTION 'attributed exit intents or loss-sell outcomes exist; downgrade would discard their contract'
                 USING ERRCODE = 'restrict_violation';
         END IF;
     END $$;

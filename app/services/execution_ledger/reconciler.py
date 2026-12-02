@@ -16,6 +16,10 @@ from app.schemas.execution_ledger import (
     ReconcileDiff,
     ReconcileRunRecord,
 )
+from app.services.execution_ledger.kis_mock_rest import (
+    full_mock_fills,
+    read_mock_kr_orders,
+)
 from app.services.execution_ledger.normalizers import to_execution_ledger_upsert
 from app.services.execution_ledger.repository import ExecutionLedgerRepository
 from app.services.execution_ledger.run_scope import (
@@ -91,8 +95,11 @@ class ExecutionLedgerReconciler:
         max_pages: int = 100,
         dry_run: bool = True,
         markets: tuple[str, ...] | list[str] | None = None,
+        kis_mock: bool = False,
     ) -> ReconcileDiff:
-        run_markets = _resolve_run_markets(broker, markets)
+        if kis_mock and (broker != "kis" or markets not in (None, ("kr",), ["kr"])):
+            raise ValueError("mock reconciliation is KIS domestic only")
+        run_markets = ("kr",) if kis_mock else _resolve_run_markets(broker, markets)
         if not dry_run and not settings.EXECUTION_LEDGER_COMMIT_ENABLED:
             raise ExecutionLedgerCommitDisabledError(
                 "EXECUTION_LEDGER_COMMIT_ENABLED is false; commit mode is disabled"
@@ -107,15 +114,21 @@ class ExecutionLedgerReconciler:
         diff = ReconcileDiff(source_run_id=run_id)
         error_summary: str | None = None
         try:
-            fills = await self._fetch_normalized(
-                broker,
-                window_hours=window_hours,
-                start_at=window_start,
-                end_at=window_end,
-                max_pages=max_pages,
-                source_run_id=run_id,
-                markets=run_markets,
-            )
+            if kis_mock:
+                rows = await read_mock_kr_orders(
+                    start_at=window_start, end_at=window_end, max_pages=max_pages
+                )
+                fills = full_mock_fills(rows, run_id=run_id)
+            else:
+                fills = await self._fetch_normalized(
+                    broker,
+                    window_hours=window_hours,
+                    start_at=window_start,
+                    end_at=window_end,
+                    max_pages=max_pages,
+                    source_run_id=run_id,
+                    markets=run_markets,
+                )
             for fill in fills:
                 status = await self.repo.classify_fill(fill)
                 sample = ExecutionLedgerRead(
@@ -155,7 +168,8 @@ class ExecutionLedgerReconciler:
                     committed_insert=diff.committed_insert,
                     committed_update=diff.committed_update,
                     error_summary=error_summary,
-                    notes=build_notes(run_markets, dry_run=dry_run),
+                    notes=build_notes(run_markets, dry_run=dry_run)
+                    + ("; account_mode=mock" if kis_mock else ""),
                 )
             )
         return diff

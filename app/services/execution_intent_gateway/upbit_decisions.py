@@ -88,6 +88,7 @@ NOT_SENT_REASONS: Final[frozenset[str]] = frozenset(
         Refusal.OPEN_SELL_INTENT_EXISTS.value,
         Refusal.INVENTORY_CONSTRAINT_EXCEEDED.value,
         Refusal.LOWER_GUARD_REFUSED.value,
+        Refusal.LOSS_SELL_REQUIRES_CARD.value,
     }
 )
 
