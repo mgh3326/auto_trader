@@ -3310,3 +3310,29 @@ KR 종목 하나를 세션별로 저장된 데이터만으로 추적해 단계�
 `REPEATABLE READ READ ONLY` 트랜잭션 하나의 SELECT뿐이며(`tests/scripts/test_kr_case_retro.py`가 질의 집합·트랜잭션 순서·
 주문/브로커 import 부재를 고정), 쓰기·스케줄러·MCP 연결이 없다. 저장된 데이터가 답하지 못하는 값은 0이 아니라 `unknown`과 그 출처로
 표시한다. 첫 보고서: `docs/research/kr-case-retro-2026-12-01.md`.
+
+### Scored add-on sizing (hk 8080)
+
+The scoring run records sizing under `add_on_comparison.accounts[account_ref].add_ons[symbol]`.
+The KR-only `daily_plan.no_add_floor_pct` verdict and the ranking against new buys and
+cash take precedence. A rejected row retains its closed reason and zero amount.
+Only the winning add-on gets a sizing record.
+
+The cap is the minimum of settled cash less outstanding buy reservations, remaining
+symbol notional, remaining sector notional, and the loss limit, all in the plan's
+quote currency. Live cash comes from the same account's latest eligible account-value
+snapshot. Other accounts and projected sell proceeds contribute nothing. The
+hk 8027/8061 reservation book applies to KIS mock. A live scoring account without
+authoritative reservations records `reservation_unknown`. The symbol cap uses the
+market's policy band maximum less marked symbol exposure. The sizing-only sector
+cap uses `portfolio.sector_cluster_cap_pct` of account value less marked exposure to
+the market's sector. Missing sector or valuation is `sector_cap_unknown`. The
+loss limit currently has no approved policy value and is recorded as
+`loss_cap_undefined`. A missing term gives zero and leaves the total cap unknown.
+
+The eligible v2 buy zone supplies the first price (upper bound), second-entry
+support (lower bound), and invalidation (stop). The close must be above both the
+stop and the plan's separate close-invalidation price. The first quantity rounds
+down to the market quantity step. The second condition requires the first fill and
+an unchanged thesis, with sizing subject to the remaining cap at that point.
+Sizing is scoring evidence. The level-plan buy-row work is tracked in hk 8088.

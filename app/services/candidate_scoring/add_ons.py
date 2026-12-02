@@ -1,23 +1,37 @@
 """Read-only add-on evidence and account-level research comparison."""
 
+from __future__ import annotations
+
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_FLOOR, Decimal, InvalidOperation, localcontext
 from fractions import Fraction
-from typing import Any, Literal
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, Literal
 
 from sqlalchemy import bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.account_value.report import account_total
+from app.services.candidate_scoring.add_on_budget import (
+    AccountCash,
+    EntryLevels,
+    RiskCaps,
+    size_add_on,
+)
 from app.services.candidate_scoring.policy import Market
 from app.services.candidate_scoring.price_factors import Bar
 from app.services.kr_decision_close import AUCTION_PROVISIONAL
+from app.services.level_plans.trigger_rules import BUY_PRICE_METHOD
 from app.services.level_plans.vocabulary import (
     CRYPTO_STALE_AFTER_DAYS,
     EQUITY_STALE_AFTER_DAYS,
     live_batch_predicate,
 )
+
+if TYPE_CHECKING:
+    from app.schemas.trading_policy import TradingPolicyDocument
 
 AddOnReason = Literal[
     "holdings_incomplete",
@@ -43,6 +57,7 @@ class AccountHoldings:
     observed_at: datetime
     complete: bool
     holdings: Mapping[str, Mapping[str, Any]]
+    identity: str | None = None
 
 
 @dataclass
@@ -51,6 +66,10 @@ class AddOnInputs:
     evidence: dict[str, dict[str, Any]] = field(default_factory=dict)
     no_add_floor_pct: Decimal | None = None
     discovered_buys: set[str] = field(default_factory=set)
+    market: Market | None = None
+    cash: dict[str, AccountCash] = field(default_factory=dict)
+    caps: dict[tuple[str, str], RiskCaps] = field(default_factory=dict)
+    levels: dict[str, EntryLevels] = field(default_factory=dict)
 
 
 _PLAN = text(f"""
@@ -65,6 +84,30 @@ _PLAN = text(f"""
                THEN pg_xact_commit_timestamp(p.xmin) < :cutoff ELSE false END
     ORDER BY p.symbol, b.observed_at DESC, p.plan_version DESC
 """).bindparams(bindparam("symbols", expanding=True))
+
+_BUY_ZONE = text(f"""
+    SELECT DISTINCT ON (p.symbol) p.symbol, p.price_lower, p.price_upper,
+           p.stop_price, p.invalidation_price, p.valid_until, p.state, p.price_method
+    FROM public.level_plans p
+    JOIN public.level_plan_batches b ON b.id = p.batch_id AND b.market = p.market
+    WHERE p.market = :market AND p.symbol IN :symbols AND p.side = 'buy'
+      AND p.account_type = 'live'
+      AND b.cutoff_at < :cutoff AND p.data_cutoff < :cutoff
+      AND b.observed_at < :cutoff AND {live_batch_predicate("b")}
+      AND CASE WHEN current_setting('track_commit_timestamp') = 'on'
+               THEN pg_xact_commit_timestamp(p.xmin) < :cutoff ELSE false END
+    ORDER BY p.symbol, b.observed_at DESC, p.plan_version DESC
+""").bindparams(bindparam("symbols", expanding=True))
+
+_ACCOUNT_VALUES = text("""
+    SELECT DISTINCT ON (account) account, observed_at, cash, holdings, reasons, fx
+    FROM review.account_value_snapshots
+    WHERE account IN :accounts AND market = 'account'
+      AND observed_at < :cutoff AND created_at < :cutoff
+      AND CASE WHEN current_setting('track_commit_timestamp') = 'on'
+               THEN pg_xact_commit_timestamp(xmin) < :cutoff ELSE false END
+    ORDER BY account, observed_at DESC, id DESC
+""").bindparams(bindparam("accounts", expanding=True))
 
 _SECTOR = {
     market: text(f"""
@@ -92,12 +135,12 @@ async def load_add_on_evidence(
             .tuples()
             .all()
         )
-    if market == "kr":
-        from app.services.trading_policy_service import load_trading_policy
+    from app.services.trading_policy_service import load_trading_policy
 
-        inputs.no_add_floor_pct = Decimal(
-            str(load_trading_policy().daily_plan.no_add_floor_pct)
-        )
+    policy = load_trading_policy()
+    inputs.market = market
+    if market == "kr":
+        inputs.no_add_floor_pct = Decimal(str(policy.daily_plan.no_add_floor_pct))
     latest = {symbol: series[-1] for symbol, series in bars.items() if series}
     prices = fresh_prices(latest, market, cutoff)
     for symbol in sorted(held):
@@ -137,13 +180,133 @@ async def load_add_on_evidence(
             },
         }
 
+    for zone in (await db.execute(_BUY_ZONE, params)).mappings():
+        if (
+            zone["state"] != "active"
+            or zone["price_method"] not in {BUY_PRICE_METHOD, "limit_zone"}
+            or not zone["valid_until"]
+            or zone["valid_until"] <= cutoff
+        ):
+            continue
+        first = positive(zone["price_upper"])
+        support = positive(zone["price_lower"])
+        stop = positive(zone["stop_price"])
+        invalidation = positive(zone["invalidation_price"])
+        if stop is None or invalidation is None:
+            continue
+        boundary = max(stop, invalidation)
+        symbol = zone["symbol"]
+        price = prices.get(symbol)
+        if price is None:
+            continue
+        if price.close <= boundary:
+            evidence = inputs.evidence[symbol]
+            evidence["reason"] = evidence["reason"] or "below_invalidation"
+        elif first is not None and support is not None and boundary < support <= first:
+            inputs.levels[symbol] = EntryLevels(first, support, stop)
 
-def positive(value: object) -> Decimal | None:
+    await _load_sizing_limits(db, market, cutoff, held, inputs, policy)
+
+
+async def _load_sizing_limits(
+    db: AsyncSession,
+    market: Market,
+    cutoff: datetime,
+    held: set[str],
+    inputs: AddOnInputs,
+    policy: TradingPolicyDocument,
+) -> None:
+    identities = {
+        account.identity: ref
+        for ref, account in inputs.accounts.items()
+        if account.identity is not None
+        and account.complete
+        and held.intersection(account.holdings)
+    }
+    if not identities:
+        return
+    snapshots = (
+        await db.execute(
+            _ACCOUNT_VALUES, {"accounts": sorted(identities), "cutoff": cutoff}
+        )
+    ).mappings()
+    currency = "USD" if market == "us" else "KRW"
+    band = policy.thresholds.get(
+        {
+            "kr": "buy.per_symbol_notional_krw_range",
+            "us": "buy.per_symbol_notional_usd_range",
+        }.get(market, "")
+    )
+    band_max = (
+        positive(band.value[1])
+        if band and isinstance(band.value, list) and len(band.value) == 2
+        else None
+    )
+    sector_limit = policy.thresholds.get("portfolio.sector_cluster_cap_pct")
+    percent = positive(sector_limit.value) if sector_limit else None
+    values = {}
+    for snapshot in snapshots:
+        ref = identities[snapshot["account"]]
+        age = CRYPTO_STALE_AFTER_DAYS if market == "upbit" else EQUITY_STALE_AFTER_DAYS
+        if cutoff - snapshot["observed_at"] > timedelta(days=age):
+            continue
+        if not {
+            "invalid_broker_balance",
+            "duplicate_cash",
+            "cash_duplicate_currency",
+        }.intersection(snapshot["reasons"]):
+            amount = snapshot["cash"].get(currency)
+            cash = finite_decimal(amount)
+            if cash is not None and cash < 0:
+                cash = None
+            # hk 8027/8061 proves reservations for kis_mock only. Scoring
+            # accounts here are live and cannot borrow that reservation book.
+            inputs.cash[ref] = AccountCash(settled=cash)
+        value_krw = account_total(SimpleNamespace(**snapshot))
+        rate = (
+            Decimal(1)
+            if currency == "KRW"
+            else positive(snapshot["fx"].get("USD/KRW", {}).get("rate"))
+        )
+        if value_krw is not None and value_krw >= 0 and rate is not None:
+            values[ref] = Fraction(value_krw) / Fraction(rate)
+
+    for symbol, evidence in inputs.evidence.items():
+        for ref, exposure in evidence["post_add_concentration"].items():
+            symbol_value = exposure["symbol_notional"]
+            sector_value = exposure["sector_notional"]
+            with localcontext(rounding=ROUND_FLOOR):
+                inputs.caps[ref, symbol] = RiskCaps(
+                    symbol_remaining=_remaining(Fraction(band_max), symbol_value)
+                    if band_max is not None and symbol_value is not None
+                    else None,
+                    sector_remaining=_remaining(
+                        values[ref] * Fraction(percent) / 100, sector_value
+                    )
+                    if ref in values
+                    and percent is not None
+                    and sector_value is not None
+                    else None,
+                    # The loss-limit cap has no approved policy value.
+                )
+
+
+def _remaining(limit: Fraction, exposure: str) -> Decimal:
+    remaining = max(Fraction(), limit - Fraction(exposure))
+    return Decimal(remaining.numerator) / Decimal(remaining.denominator)
+
+
+def finite_decimal(value: object) -> Decimal | None:
     try:
         number = Decimal(str(value))
     except InvalidOperation:
         return None
-    return number if number.is_finite() and number > 0 else None
+    return number if number.is_finite() else None
+
+
+def positive(value: object) -> Decimal | None:
+    number = finite_decimal(value)
+    return number if number is not None and number > 0 else None
 
 
 def fresh_prices(
@@ -276,34 +439,41 @@ def compare_accounts(
             CASH_SCORE, new_score or CASH_SCORE
         ):
             winner = "add_on"
+        outcomes = {}
+        for symbol, score, rejected, floor_reason in options:
+            outcome = {
+                "score": str(score) if score is not None else None,
+                "no_add_floor_state": floor_reason or "not_applicable",
+            }
+            if winner == "add_on" and best_add is not None and symbol == best_add[0]:
+                if inputs.market is not None:
+                    sizing = size_add_on(
+                        inputs.market,
+                        inputs.cash.get(ref, AccountCash()),
+                        inputs.caps.get((ref, symbol), RiskCaps()),
+                        inputs.levels.get(symbol),
+                    )
+                    outcome["sizing"] = sizing
+                    if sizing["blockers"]:
+                        outcome.update(add_on=0, reason=sizing["blockers"][0])
+            else:
+                outcome.update(
+                    add_on=0,
+                    reason=rejected
+                    or {
+                        "cash": "cash_higher_or_tied",
+                        "new_buy": "new_buy_higher_or_tied",
+                        "add_on": "another_add_on_higher",
+                    }[winner],
+                )
+            outcomes[symbol] = outcome
         comparison[ref] = {
             "winner": winner if reason is None else None,
             "reason": reason,
             "holdings_observed_at": account.observed_at.isoformat(),
             "new_buy_symbol": new["symbol"] if new is not None else None,
             "new_buy_score": str(new_score) if new_score is not None else None,
-            "add_ons": {
-                symbol: {
-                    "score": str(score) if score is not None else None,
-                    "no_add_floor_state": floor_reason or "not_applicable",
-                    **(
-                        {}
-                        if winner == "add_on"
-                        and best_add is not None
-                        and symbol == best_add[0]
-                        else {
-                            "add_on": 0,
-                            "reason": rejected
-                            or {
-                                "cash": "cash_higher_or_tied",
-                                "new_buy": "new_buy_higher_or_tied",
-                                "add_on": "another_add_on_higher",
-                            }[winner],
-                        }
-                    ),
-                }
-                for symbol, score, rejected, floor_reason in options
-            },
+            "add_ons": outcomes,
         }
     return {
         "cash_score": str(CASH_SCORE),
