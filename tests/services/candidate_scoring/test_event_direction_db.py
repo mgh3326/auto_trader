@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
@@ -261,3 +261,36 @@ async def test_absent_toss_store_is_skipped(db_session):
     async with _isolated(db_session):
         result = await ed.event_direction(db_session, ["005930"], "kr", KR_CUTOFF)
         assert result["005930"].missing
+
+
+async def test_toss_store_filters_late_receipt_and_ingestion_before_ranking(db_session):
+    from app.models.toss_ai_signals import TossAISignal
+
+    symbol = "HK7909"
+    async with _isolated(db_session):
+        for label, direction, observed_minutes, received_minutes, ingested_minutes in (
+            ("available", "BUY", -30, -25, -20),
+            ("late-receipt", "SELL", -10, 1, 3),
+            ("late-ingestion", "SELL", -5, -2, 2),
+        ):
+            db_session.add(
+                TossAISignal(
+                    trace_id=f"hk7909-{label}",
+                    symbol=symbol,
+                    product_code=symbol,
+                    base_date=KR_CUTOFF.date(),
+                    signal_direction=direction,
+                    observed_at=KR_CUTOFF + timedelta(minutes=observed_minutes),
+                    first_received_at=KR_CUTOFF + timedelta(minutes=received_minutes),
+                    ingested_at=KR_CUTOFF + timedelta(minutes=ingested_minutes),
+                    source="toss_ai_capture",
+                    keywords=[],
+                    issue_payload={},
+                    related_payload={},
+                )
+            )
+        await db_session.flush()
+        result = await ed.event_direction(db_session, [symbol], "kr", KR_CUTOFF)
+        signal = result[symbol]
+        assert (signal.direction, signal.source) == (1, ed.SOURCE_TOSS_AI)
+        assert signal.event_ref == f"toss-ai:2026-11-30:{symbol}"

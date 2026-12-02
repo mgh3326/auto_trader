@@ -3216,7 +3216,7 @@ hk 7856 provisional factor) reads `symbol`, `base_date`, `signal_direction`,
 |---|---|
 |`observed_at`|provider `createdAt` (UTC); raw kept in `observed_at_raw`|
 |`base_date`|provider `baseDate` as a SQL `DATE`; raw kept in `base_date_raw`|
-|`first_received_at`|receipt of the **detail line that supplied the row's values** — every value the row exposes was captured by this instant|
+|`first_received_at`|receipt of the **detail line that supplied the signal**; later feed metadata can join before insertion|
 |`ingested_at`|when the loader committed the row (server `now()`)|
 
 `tests/services/toss_ai_signals/test_migration_shape.py` pins the names and the
@@ -3235,8 +3235,9 @@ inserts zero rows). Rules:
   `DETAIL_FEED_GRACE` (60 min), so a feed line captured in a later tick can
   still join it before the insert-only row is frozen.
 - The preceding KST day is read as join context, so a feed at 23:50 on D and
-  its detail at 00:05 on D+1 (or the reverse) still join. Context absence or
-  read error is reported in `summary.context` and never fails the run.
+  its detail at 00:05 on D+1 (or the reverse) still join. An absent context
+  file is allowed. Context read errors are reported in `summary.context` and
+  prevent the whole run from committing.
 - A run whose file read failed partway commits nothing
   (`commit_skipped="read_failed"`); the next run retries the whole window.
 
