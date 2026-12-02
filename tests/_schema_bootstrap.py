@@ -229,7 +229,7 @@ from app.models.rung_reason_vocabulary import RUNG_VOID_REASON_GROUPS, sql_in_li
 # It must run after the hk 6991 v3 CHECKs it replaces.
 # v88 (hk 8063): review.execution_intents gains the level plan reduce columns
 # (leg, delivery) and the two v3 CHECKs are replaced again, loaded from the
-# production migration 20261202_hk8063_level_reduce_intent. It must run after the
+# production migration 20261202_hk8063_reduce_intent. It must run after the
 # hk 8004 CHECKs it replaces.
 SCHEMA_BOOTSTRAP_VERSION = 88
 

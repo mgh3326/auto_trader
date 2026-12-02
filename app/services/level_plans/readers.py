@@ -787,6 +787,30 @@ _REMAINING = (
     "ELSE greatest(quantity - coalesce(filled_qty, 0), 0) END"
 )
 
+#: The mock account's open sell orders, less the ones the E1 issuer itself placed for a
+#: level plan *reduce* intent (hk 8063): a resting take-profit (``pre_submit``) or a
+#: stop order. A plan must not count them as reserved. Counted, the next build would
+#: see the whole position on that order, plan ``held_fully_reserved`` (a watch row,
+#: so a new version) and strand the protective stop: the old version's stop request is
+#: ``plan_version_stale`` and the new row is not active. The issuer replaces its own
+#: order (it reads it, cancels it, waits for the ledger, then issues the next leg), so
+#: the shares on it are the plan's to plan, while the broker's own sellable quantity
+#: (which the caller reads) still bounds what a new order may sell. A gateway order of
+#: any other binding, and every order of another origin, still counts.
+#: A gateway order carries ``correlation_id = 'intent-gateway:' || <submit key>`` and
+#: a level plan intent's submit key is ``lps:<intent id>``. The LEFT JOIN with
+#: ``i.id IS NULL`` is the anti-join (an intent id is unique, so no order doubles).
+_KIS_MOCK_OPEN_SELLS = f"""
+        SELECT l.symbol AS symbol, l.quantity AS remaining
+          FROM review.kis_mock_order_ledger l
+          LEFT JOIN review.execution_intents i
+            ON i.level_plan_side = 'reduce'
+           AND l.correlation_id = 'intent-gateway:lps:' || CAST(i.id AS TEXT)
+         WHERE l.side = 'sell' AND l.currency = 'KRW' AND l.created_at >= :since
+           AND l.lifecycle_state IN {_OPEN_ORDER_STATES}
+           AND i.id IS NULL
+"""
+
 #: Per plan market: one SELECT of ``symbol, remaining`` over every order ledger an
 #: order for that market can sit in (live and mock, any account), open SELL orders
 #: only. ``remaining`` is quantity less the filled quantity where the ledger keeps
@@ -803,10 +827,7 @@ _RESERVATION_SQL: dict[str, str] = {
          WHERE side = 'sell' AND market = 'kr' AND operation_kind = 'place'
            AND created_at >= :since AND status IN {_OPEN_ORDER_STATES}
         UNION ALL
-        SELECT symbol, quantity
-          FROM review.kis_mock_order_ledger
-         WHERE side = 'sell' AND currency = 'KRW' AND created_at >= :since
-           AND lifecycle_state IN {_OPEN_ORDER_STATES}
+        {_KIS_MOCK_OPEN_SELLS}
         UNION ALL
         SELECT symbol, {_REMAINING}
           FROM review.kiwoom_mock_order_ledger
@@ -846,12 +867,7 @@ _RESERVATION_SQL: dict[str, str] = {
 
 #: The kis_mock plan set (hk 8051) reserves against the mock account's own open sell
 #: orders only: a live order on the same symbol belongs to another account.
-_KIS_MOCK_RESERVATION_SQL = f"""
-    SELECT symbol, quantity AS remaining
-      FROM review.kis_mock_order_ledger
-     WHERE side = 'sell' AND currency = 'KRW' AND created_at >= :since
-       AND lifecycle_state IN {_OPEN_ORDER_STATES}
-"""
+_KIS_MOCK_RESERVATION_SQL = _KIS_MOCK_OPEN_SELLS
 
 
 @dataclass(frozen=True, slots=True)

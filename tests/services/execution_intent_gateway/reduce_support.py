@@ -46,14 +46,25 @@ OPEN = datetime(2026, 12, 2, 0, 0, tzinfo=UTC)
 
 def reduce_row(**overrides: Any) -> LevelPlanRow:
     """An active kis_mock/KRX/krx_regular reduce row: target 10,900, stop 9,700."""
+    # The rule's depth is the row's own quantity when it is a plain count; a row whose
+    # quantity is absent or not a count keeps the default rule (it is refused elsewhere).
+    given = overrides.get("quantity", PLANNED)
+    planned = (
+        Decimal(given)
+        if isinstance(given, int | Decimal)
+        and not isinstance(given, bool)
+        and Decimal(given) == Decimal(given).to_integral_value()
+        and Decimal(given) > 0
+        else Decimal(PLANNED)
+    )
     rule = trigger_rules.reduce_rule(
         market="kr",
         session="krx_regular",
         venue="KRX",
         target=Decimal(TARGET),
         stop=Decimal(STOP),
-        quantity=Decimal(PLANNED),
-        held_quantity=Decimal(HELD),
+        quantity=planned,
+        held_quantity=max(Decimal(HELD), planned),
     )
     values: dict[str, Any] = {
         "plan_id": 90020,

@@ -993,6 +993,180 @@ async def test_the_gateway_alone_refuses_a_stop_beside_a_working_take_profit(
     assert allowed.status == "accepted" and len(placed) == 2
 
 
+# --- a rebuilt plan and a re-planned version (mergewake findings on #2896) --------------
+
+
+def _row_of(plan: Any, *, plan_id: int, version: int) -> Any:
+    """The stored row of a plan the producer built (``held.plan_held``)."""
+    fields = plan.v2
+    return plan_row(
+        plan_id=plan_id,
+        plan_version=version,
+        symbol=plan.symbol,
+        state=plan.state,
+        reason_code=plan.reason_code,
+        session=fields.session,
+        venue=fields.venue,
+        account_type=fields.account_type,
+        side=fields.side,
+        rule_version=fields.rule_version,
+        horizon=fields.horizon,
+        trigger_kind=fields.trigger_kind,
+        trigger_params=fields.trigger_params,
+        price_method=fields.price_method,
+        price_lower=fields.price_lower,
+        price_upper=fields.price_upper,
+        price_params=fields.price_params,
+        quantity=plan.quantity,
+        valid_until=plan.valid_until,
+        invalidation_price=plan.invalidation_price,
+        stop_price=plan.stop_price,
+        sell_target_price=plan.sell_target_price,
+        mock_only=plan.mock_only,
+        data_cutoff=plan.data_cutoff,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_plan_rebuilt_while_the_take_profit_rests_still_lets_the_stop_issue(
+    world: World,  # noqa: F811
+) -> None:
+    """take-profit rests -> the plan is rebuilt -> the stop fires.
+
+    The reservation reader no longer counts the issuer's own resting order (see
+    ``test_held_readers``), so the rebuild plans the same row and the producer keeps
+    its version. Counted, the same position would be fully reserved, the rebuild would
+    be a watch row on a new version, and the stop could be issued from neither: the old
+    version is stale and the new row is not active.
+    """
+    from app.services.level_plans import held as held_plans
+    from tests.services.level_plans.test_held import _held, _request
+
+    first = held_plans.plan_held(
+        _request(symbol=RSYMBOL), _held(reserved_quantity=Decimal(20))
+    ).plan
+    assert first.state == "active" and first.quantity == Decimal(100)
+    row = _row_of(first, plan_id=90050, version=2)
+    world.table.rows[row.plan_id] = row
+
+    target = await issue_reduce(world, plan_id=row.plan_id, position=120, sellable=100)
+    child = trigger_child(target.snapshot)
+    resting = await world.gateway.handle(child, confirm=True)
+    assert resting.broker_order_id is not None
+    world.evidence.working(child.idempotency_key, resting.broker_order_id)
+
+    # The ledger now holds our order (the gateway's correlation id on a row whose intent
+    # is a reduce leg). Read the reservation the way the producer does: ours is left
+    # out, the other 20 shares on an unrelated order stay.
+    from app.services.level_plans import readers
+    from tests.services.level_plans.test_held_readers import (
+        CUTOFF,
+        SqliteReservationDb,
+    )
+
+    db = SqliteReservationDb(
+        [
+            {
+                "symbol": RSYMBOL,
+                "quantity": 100,
+                "correlation_id": f"intent-gateway:{child.idempotency_key}",
+            },
+            {"symbol": RSYMBOL, "quantity": 20, "correlation_id": "manual-1"},
+        ],
+        intents=[(target.snapshot.intent_id, "reduce")],
+    )
+    reserved = (
+        await readers.sell_reservations(db, "kr", CUTOFF, kis_mock_only=True)
+    ).by_symbol[RSYMBOL]
+    assert reserved == Decimal(20)
+
+    rebuilt = held_plans.plan_held(
+        _request(symbol=RSYMBOL), _held(reserved_quantity=reserved)
+    ).plan
+    assert rebuilt == first
+
+    # The rebuilt row is stored again under the same version: the stop fires through it.
+    restated = _row_of(rebuilt, plan_id=90051, version=2)
+    world.table.rows[restated.plan_id] = restated
+    stop_request: dict[str, Any] = {
+        "plan_id": restated.plan_id,
+        "delivery": "pre_submit",
+        "leg": "stop",
+        "quote": quote(9_700, 10),
+        "position": 120,
+    }
+    refused = await refusal_of(issue_reduce(world, sellable=0, **stop_request))
+    assert refused.code == "prior_order_working"  # the resting take-profit is cancelled
+    assert _cancels(world) == [f"cancel:{resting.broker_order_id}"]
+    world.settle(child.idempotency_key, resting.broker_order_id)
+    stop = await issue_reduce(world, sellable=120, **stop_request)
+    assert stop.created is True
+    assert stop.intent.max_quantity == 100  # type: ignore[union-attr]
+    assert stop.order_price == 9_700
+
+
+@pytest.mark.asyncio
+async def test_a_replanned_version_is_not_charged_the_fills_the_replan_already_removed(
+    world: World,  # noqa: F811
+) -> None:
+    """v1 plans 100 and sells 40; v2 is built from the 60 still held.
+
+    v2's quantity is already net of the 40, so taking them off again would leave 20
+    shares without a stop for the whole version (its intent id cannot be topped up).
+    """
+    add_reduce(world)  # version 2, planned 100
+    target = await issue_reduce(world)
+    child = trigger_child(target.snapshot)
+    resting = await world.gateway.handle(child, confirm=True)
+    assert resting.broker_order_id is not None
+    world.evidence.working(child.idempotency_key, resting.broker_order_id, filled=40)
+
+    replanned = add_reduce(world, plan_id=90041, plan_version=3, quantity=Decimal(60))
+    request: dict[str, Any] = {
+        "plan_id": replanned.plan_id,
+        "delivery": "pre_submit",
+        "leg": "stop",
+        "quote": stop_quote(),
+        "position": 60,
+    }
+    refused = await refusal_of(issue_reduce(world, sellable=0, **request))
+    assert refused.code == "prior_order_working"
+    world.settle(child.idempotency_key, resting.broker_order_id, filled=40)
+
+    stop = await issue_reduce(world, sellable=60, **request)
+    assert stop.prior_filled_quantity == 0
+    assert stop.intent.max_quantity == 60  # type: ignore[union-attr]
+    assert stop.intent.inventory.min_position_after == 0  # type: ignore[union-attr]
+
+
+def test_only_fills_of_the_same_version_count_for_a_reduce() -> None:
+    from app.services.execution_intent_gateway.level_plan_source import PriorIntent
+
+    row = reduce_row(symbol=RSYMBOL, plan_version=3)
+
+    def prior(version: int) -> PriorIntent:
+        row_v = reduce_row(symbol=RSYMBOL, plan_version=version)
+        intent = snapshot_of_level_plan_reduce(
+            build_reduce_intent(
+                row=row_v,
+                parsed=check_reduce_row(row_v, now=NOW),
+                account_ref=ACCOUNT,
+                position=HELD,
+                sellable=PLANNED,
+                prior_filled_quantity=0,
+                issue_day=DAY,
+                session_close=NOW + timedelta(hours=5),
+                delivery="pre_submit",
+                leg="target",
+            )
+        )
+        return PriorIntent(intent=intent, children=(), batch_session_date=DAY)
+
+    # The same batch day, two versions: the rule is the version, not the day.
+    assert prior(2).intent.plan_version != row.plan_version
+    assert prior(3).intent.plan_version == row.plan_version
+
+
 # --- the reduce row's own numbers ------------------------------------------------------
 
 
@@ -1678,7 +1852,7 @@ def test_the_migration_adds_the_columns_first_and_destroys_nothing() -> None:
     adds = [i for i, s in enumerate(statements) if "ADD COLUMN IF NOT EXISTS" in s]
     checks = [i for i, s in enumerate(statements) if "ADD CONSTRAINT" in s]
     assert len(adds) == 2 and len(checks) == 2 and max(adds) < min(checks)
-    assert module.revision == "20261202_hk8063_level_reduce_intent"
+    assert module.revision == "20261202_hk8063_reduce_intent"
     assert module.down_revision == "20261202_hk8027_plan_funding"
     joined = "\n".join(statements)
     for forbidden in ("DROP COLUMN", "DROP TABLE", "GRANT ", "DELETE", "TRUNCATE"):

@@ -1,6 +1,6 @@
 """v3 execution intents may bind a level plan *reduce* version (hk 8063).
 
-Revision ID: 20261202_hk8063_level_reduce_intent
+Revision ID: 20261202_hk8063_reduce_intent
 Revises: 20261202_hk8027_plan_funding
 
 hk 8004 admitted a level plan binding for buys only. A held symbol's reduce row
@@ -46,7 +46,7 @@ from typing import Any
 
 from alembic import op
 
-revision: str = "20261202_hk8063_level_reduce_intent"
+revision: str = "20261202_hk8063_reduce_intent"
 down_revision: str | Sequence[str] | None = "20261202_hk8027_plan_funding"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None

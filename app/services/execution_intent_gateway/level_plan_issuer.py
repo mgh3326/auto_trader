@@ -759,7 +759,8 @@ class PriorStatus:
 
     intent_id: UUID
     reconciliation: Reconciliation
-    #: The same plan lineage: a level plan intent of the same batch session date.
+    #: The same plan lineage: a level plan intent of the same batch session date (a
+    #: buy), or of the same plan version (a reduce, hk 8063).
     same_lineage: bool
     #: The gateway's own ``prior_intent_unsettled`` rule for this intent: a send
     #: in flight, or an order without terminal ledger evidence. A journal "cancel
@@ -1220,7 +1221,19 @@ async def _prepare(
             PriorStatus(
                 intent_id=other.intent.intent_id,
                 reconciliation=reconciliation,
-                same_lineage=(ours and other.batch_session_date == row.session_date),
+                same_lineage=(
+                    ours
+                    and (
+                        # A reduce row's quantity is held less reserved at its own
+                        # build, so a re-plan after a fill already starts from the
+                        # smaller holding: only fills under the *same version* are
+                        # still to be taken off. A buy re-plan restores its budget,
+                        # so its remainder is counted per batch day.
+                        other.intent.plan_version == row.plan_version
+                        if reduce
+                        else other.batch_session_date == row.session_date
+                    )
+                ),
                 unsettled=intent_unsettled(children, terminal_roots(children, reading)),
                 ours=ours,
                 cancel_blocker=blocker,
