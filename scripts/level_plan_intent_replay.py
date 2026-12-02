@@ -17,6 +17,14 @@ the symbol and a trigger for the old one. ``--events`` is a YAML/JSON list of
 ``{do: trigger|trigger_batch|reconnect|restate|publish|settle|cash, ...}`` steps (see
 ``app/services/execution_intent_gateway/level_plan_replay.py``).
 
+A ``reduce`` plan (hk 8063) is replayed the same way. A ``trigger`` event for it names
+``delivery`` (``pre_submit`` or ``trigger``) and ``leg`` (``target`` or ``stop``); a
+triggered leg carries the ``quote`` that fired it (``best_bid``, ``bid_depth``), and
+``position``/``sellable`` default to the plan's own ``held`` record. A ``settle`` event
+may name a ``leg``. Without ``--events`` a reduce plan is replayed as: the resting
+take-profit delivered twice and after a reconnect (one order), then the same version
+delivered the other way (refused). ``--expect-sends 1`` holds for that default.
+
 ``--cash-krw`` is the mock account's orderable cash (default 100,000,000): plans that
 trigger together are funded from it in scoring-rank order, an earlier intent holds
 its notional until the ledger finishes its order, and the first plan that does not

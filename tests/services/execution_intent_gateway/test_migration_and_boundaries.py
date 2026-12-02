@@ -81,6 +81,18 @@ def _hk8004_alters(table: str) -> str:
     )
 
 
+def _hk8063_alters(table: str) -> str:
+    """What hk 8063 adds to or replaces on one table (the level plan reduce binding)."""
+    path = MIGRATION.with_name("20261202_hk8063_level_reduce_intent.py")
+    spec = importlib.util.spec_from_file_location("hk8063_migration", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return "\n".join(
+        statement for statement in module.ALTER_DDL if f"review.{table} " in statement
+    )
+
+
 def _render_upgrade() -> str:
     module = _load_migration()
     buffer = io.StringIO()
@@ -180,12 +192,14 @@ def test_intent_expiry_guard_matches_the_store_window() -> None:
 @pytest.mark.parametrize("model", [ExecutionIntent, ExecutionChildRequest])
 def test_migration_columns_and_checks_match_the_model(model: type) -> None:
     table: sa.Table = model.__table__  # type: ignore[attr-defined]
-    # The table as created (20261101) plus what hk 5441, hk 6991 and hk 8004 altered.
+    # The table as created (20261101) plus what hk 5441, hk 6991, hk 8004 and hk 8063
+    # altered.
     block = (
         _table_block(_render_upgrade(), table.name)
         + _hk5441_alters(table.name)
         + _hk6991_alters(table.name)
         + _hk8004_alters(table.name)
+        + _hk8063_alters(table.name)
     )
     for column in table.columns:
         assert f"{column.name} " in block, column.name

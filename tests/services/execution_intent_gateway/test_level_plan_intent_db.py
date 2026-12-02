@@ -47,8 +47,9 @@ from app.services.execution_intent_gateway.level_plan_source import SqlLevelPlan
 from app.services.execution_intent_gateway.plan_binding import SqlPlanGuard
 from app.services.execution_intent_gateway.query import SqlLedgerEvidenceReader
 from app.services.execution_intent_gateway.store import SqlAlchemyGatewayStore
-from app.services.level_plans import rules
+from app.services.level_plans import rules, trigger_rules
 from app.services.level_plans import store as level_store
+from app.services.level_plans import v2 as level_v2
 from app.services.level_plans.producer import MarketPlans
 from tests._run_owned_database import validate_run_owned_database_url
 from tests.services.execution_intent_gateway.support import (
@@ -216,7 +217,10 @@ async def _intent_row(intent_id: UUID) -> Any:
                         "scoring_run_id, level_plan_side, plan_version, "
                         "plan_account_ref, plan_venue, plan_session, "
                         "plan_head_id, plan_row_key, plan_action, "
-                        "invalidation_price_krw, max_quantity "
+                        "invalidation_price_krw, max_quantity, side, "
+                        "limit_price_krw, max_notional_krw, max_slippage_bps, "
+                        "position_at_authorization, min_position_after, "
+                        "max_position_after, level_plan_leg, level_plan_delivery "
                         "FROM review.execution_intents WHERE id = :id"
                     ),
                     {"id": intent_id},
@@ -500,3 +504,208 @@ async def test_a_v1_row_cannot_carry_a_level_plan_column() -> None:
     await _insert(v1)
     with pytest.raises(DBAPIError):
         await _insert({**v1, "id": uuid4(), "level_plan_id": 7})
+
+
+# --- a reduce version (hk 8063) ------------------------------------------------------------
+
+
+def _reduce_plan(symbol: str, now: datetime, *, quantity: str = "100") -> rules.Plan:
+    """A held symbol's reduce row as the producer writes it (hk 8024): target 10,900,
+    stop 9,700, 100 of the 120 held planned."""
+    fields = level_v2.derive_reduce(
+        market="kr",
+        target=Decimal("10900"),
+        stop=Decimal("9700"),
+        quantity=Decimal(quantity),
+        held_quantity=Decimal("120"),
+        mock_only=True,
+        cutoff_at=now - timedelta(minutes=5),
+    )
+    return rules.Plan(
+        market="kr",
+        symbol=symbol,
+        state="active",
+        reason_code=None,
+        rationale_codes=("held_reduce",),
+        quote_currency="KRW",
+        buy_limit_price=None,
+        buy_max_price=None,
+        quantity=Decimal(quantity),
+        notional=Decimal(quantity) * Decimal("10900"),
+        sell_target_price=Decimal("10900"),
+        stop_price=Decimal("9700"),
+        invalidation_price=Decimal("9600"),
+        valid_until=now + timedelta(days=3),
+        budget=Decimal("1500000"),
+        budget_source="default",
+        data_cutoff=now - timedelta(hours=1),
+        last_bar_at=now - timedelta(days=1),
+        mock_only=True,
+        atr=Decimal("200"),
+        support_price=Decimal("9800"),
+        resistance_price=Decimal("10900"),
+        v2=fields,
+    )
+
+
+async def _publish_reduce(symbol: str, *, now: datetime) -> int:
+    batch = MarketPlans(
+        market="kr",
+        observed_at=now,
+        cutoff_at=now - timedelta(minutes=5),
+        session_date=now.date(),
+        rules_version="level-plan-v1",
+        params={"top_n": 20, "scoring_run_id": str(RUN_ID)},
+        watchlist_state="absent",
+        warnings=(),
+        plans=(_reduce_plan(symbol, now),),
+        inputs={symbol: {"bars": {"count": 40}}},
+    )
+    async with AsyncSessionLocal() as session:
+        await level_store.insert_batch(session, batch)
+        await session.commit()
+        return int(
+            (
+                await session.execute(
+                    text(
+                        "SELECT id FROM public.level_plans WHERE symbol = :symbol "
+                        "ORDER BY plan_version DESC, id DESC LIMIT 1"
+                    ),
+                    {"symbol": symbol},
+                )
+            ).scalar_one()
+        )
+
+
+async def _issue_reduce(
+    rig: Rig,
+    plan_id: int,
+    *,
+    delivery: str = "pre_submit",
+    leg: str = "target",
+    quote: Any = None,
+    sellable: int = 100,
+) -> Any:
+    async def cancel(child: CancelChild) -> Any:
+        return await rig.gateway.handle(child, confirm=True)
+
+    now = _now()
+    return await issue_level_plan_intent(
+        rig.source,
+        rig.evidence,
+        rig.store,
+        request=IssueRequest(
+            plan_id=plan_id,
+            position=120,
+            account_ref=ACCOUNT,
+            delivery=delivery,
+            leg=leg,
+            sellable=sellable,
+            quote=quote,
+        ),
+        now=now,
+        funding=rig.funding,
+        cancel=cancel,
+        session_close=_close,
+        session_open=lambda _day: now - timedelta(hours=1),
+    )
+
+
+async def test_the_sql_source_reads_the_reduce_row_and_its_binding_round_trips() -> (
+    None
+):
+    rig = Rig()
+    symbol = _symbol()
+    plan_id = await _publish_reduce(symbol, now=_now())
+
+    row = await rig.source.plan(plan_id)
+    assert row is not None and row.side == "reduce"
+    assert (row.stop_price, row.sell_target_price) == (
+        Decimal("9700"),
+        Decimal("10900"),
+    )
+    assert row.price_params == {"stop_price": "9700", "max_slippage_bps": "100"}
+    assert row.price_lower == Decimal("9610") and row.price_upper == Decimal("10900")
+
+    issued = await _issue_reduce(rig, plan_id)
+    assert issued.created is True and issued.order_price == 10_900
+    stored = await _intent_row(issued.intent_id)
+    assert stored["schema_version"] == 3 and stored["side"] == "sell"
+    assert stored["level_plan_id"] == plan_id and stored["scoring_run_id"] == RUN_ID
+    assert stored["level_plan_side"] == "reduce"
+    assert (stored["level_plan_leg"], stored["level_plan_delivery"]) == (
+        "target",
+        "pre_submit",
+    )
+    assert stored["invalidation_price_krw"] is None and stored["max_slippage_bps"] == 0
+    assert (stored["limit_price_krw"], stored["max_quantity"]) == (10_900, 100)
+    assert stored["max_notional_krw"] == 1_090_000
+    assert (
+        stored["position_at_authorization"],
+        stored["min_position_after"],
+        stored["max_position_after"],
+    ) == (120, 20, 120)
+    assert stored["plan_head_id"] is None and stored["plan_action"] is None
+
+    # A duplicate trigger is the same intent, and the gateway sends once.
+    again = await _issue_reduce(rig, plan_id)
+    assert again.created is False and again.intent_id == issued.intent_id
+    child = trigger_child(again.snapshot)
+    sent = await rig.gateway.handle(child, confirm=True)
+    replay = await rig.gateway.handle(child, confirm=True)
+    assert sent.status == "accepted" and replay.replayed is True
+    assert rig.places() == 1
+
+
+async def test_a_version_delivered_one_way_refuses_the_other_in_sql() -> None:
+    rig = Rig()
+    symbol = _symbol()
+    plan_id = await _publish_reduce(symbol, now=_now())
+    await _issue_reduce(rig, plan_id, delivery="pre_submit", leg="target")
+    quote = trigger_rules.Quote(
+        session="krx_regular",
+        venue="KRX",
+        observed_at=_now(),
+        best_bid=Decimal("10900"),
+        bid_depth=Decimal("100"),
+    )
+    with pytest.raises(LevelPlanRefused) as refused:
+        await _issue_reduce(rig, plan_id, delivery="trigger", leg="target", quote=quote)
+    assert refused.value.code == "delivery_mode_conflict"
+    assert rig.places() == 0
+
+
+async def test_the_check_admits_a_reduce_binding_and_refuses_a_malformed_one() -> None:
+    reduce_row: dict[str, Any] = {
+        "side": "sell",
+        "max_quantity": 100,
+        "max_notional_krw": 1_090_000,
+        "limit_price_krw": 10_900,
+        "position_at_authorization": 120,
+        "min_position_after": 20,
+        "max_position_after": 120,
+        "invalidation_price_krw": None,
+        "level_plan_side": "reduce",
+        "level_plan_leg": "target",
+        "level_plan_delivery": "pre_submit",
+    }
+    await _insert(_values(uuid4(), **reduce_row))
+    await _insert(_values(uuid4(), **{**reduce_row, "level_plan_leg": "stop"}))
+
+    for override in (
+        {"side": "buy"},
+        {"level_plan_leg": None},
+        {"level_plan_leg": "both"},
+        {"level_plan_delivery": None},
+        {"level_plan_delivery": "now"},
+        {"invalidation_price_krw": 9_000},
+        {"max_slippage_bps": 1},
+        {"min_position_after": 19},
+        {"max_position_after": 121},
+    ):
+        with pytest.raises(DBAPIError):
+            await _insert(_values(uuid4(), **{**reduce_row, **override}))
+    # A buy binding cannot carry either reduce column.
+    for override in ({"level_plan_leg": "target"}, {"level_plan_delivery": "trigger"}):
+        with pytest.raises(DBAPIError):
+            await _insert(_values(uuid4(), **override))

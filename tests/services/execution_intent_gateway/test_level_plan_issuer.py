@@ -70,6 +70,7 @@ from tests.services.execution_intent_gateway.level_plan_support import (
     make_funding,
     plan_row,
 )
+from tests.services.execution_intent_gateway.reduce_support import REDUCE_REFUSALS
 from tests.services.execution_intent_gateway.support import (
     MemoryGatewayStore,
     intent_snapshot,
@@ -302,7 +303,10 @@ ROW_CASES: list[tuple[str, dict[str, Any], str]] = [
     ("nxt_market", {"market": "kr_nxt"}, "market_not_supported"),
     ("nxt_venue", {"venue": "NXT"}, "venue_not_supported"),
     ("nxt_session", {"session": "nxt_pre"}, "session_not_supported"),
-    ("reduce", {"side": "reduce"}, "side_not_supported"),
+    ("unknown_side", {"side": "hold"}, "side_not_supported"),
+    # A ``reduce`` row takes the reduce path (hk 8063); this one carries the buy
+    # trigger, which is not the reduce rule.
+    ("reduce_with_the_buy_trigger", {"side": "reduce"}, "trigger_not_supported"),
     ("long_horizon", {"horizon": "long"}, "horizon_not_supported"),
     ("above_trigger", {"trigger_kind": "price_at_or_above"}, "trigger_not_supported"),
     ("price_method", {"price_method": "market"}, "price_method_not_supported"),
@@ -496,6 +500,8 @@ def test_the_refusal_vocabulary_is_closed_and_every_code_is_exercised() -> None:
         "not_funded",
         "cash_unknown",
         "account_busy",
+        # hk 8063: exercised in test_level_plan_reduce.py
+        *REDUCE_REFUSALS,
     }
     assert seen == REFUSAL_CODES
     with pytest.raises(ValueError):

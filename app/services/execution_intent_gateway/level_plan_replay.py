@@ -18,6 +18,13 @@ anywhere and prints what a delivery sequence would do:
 * ``cash`` — the broker's orderable cash changes (``krw``: a fill debited it, a
   cancel credited it).
 
+A ``reduce`` row (hk 8063) is replayed the same way: a ``trigger`` event names the
+``delivery`` mode (``pre_submit`` or ``trigger``), the ``leg`` (``target`` or ``stop``)
+and, for a triggered leg, the book ``quote`` that fired it; ``position`` and
+``sellable`` default to the plan's held quantity and the held quantity less what is
+already on open sell orders. The replay stands in for Fillwire: it prices the order
+with the plan's own trigger rule and sends it through the same gateway.
+
 The gateway, the issuer, the v3 plan guard and the journal rule (a key is never
 sent twice) are the production code; only the stores and the forwarder are
 stand-ins. ``tests/.../test_level_plan_trigger.py`` proves the same properties
@@ -39,6 +46,7 @@ from app.schemas.execution_intent import (
     AmendChild,
     CancelChild,
     LevelPlanIntentV3,
+    LevelPlanReduceIntentV3,
     SubmitChild,
     contract_digest,
 )
@@ -56,9 +64,13 @@ from app.services.execution_intent_gateway.level_plan_funding import (
     Funding,
 )
 from app.services.execution_intent_gateway.level_plan_issuer import (
+    REDUCE_SIDE,
     IssueRequest,
     IssueResult,
+    LevelPlanRefused,
     cancel_key,
+    check_reduce_row,
+    decide_order_price,
     issue_level_plan_intents,
     krx_session_close,
     trigger_child,
@@ -72,6 +84,7 @@ from app.services.execution_intent_gateway.plan_binding import (
     intent_unsettled,
     order_roots,
     snapshot_of_level_plan,
+    snapshot_of_level_plan_reduce,
 )
 from app.services.execution_intent_gateway.query import LedgerEvidence, LedgerOrder
 from app.services.execution_intent_gateway.store import (
@@ -81,6 +94,7 @@ from app.services.execution_intent_gateway.store import (
     Reservation,
 )
 from app.services.kis_mock_runner.control import KillMode, KillSwitchState
+from app.services.level_plans import trigger_rules
 
 GATEWAY_ENV: Final = {"EXECUTION_INTENT_GATEWAY_ENABLED": "true"}
 EVENT_KINDS: Final = frozenset(
@@ -152,6 +166,9 @@ def plan_from_api(plan: Mapping[str, Any], response: Mapping[str, Any]) -> Level
                 if plan.get("scoring_score") is None
                 else str(plan["scoring_score"])
             ),
+            price_params=order_price.get("params"),
+            stop_price=_decimal(plan.get("stop_price")),
+            sell_target_price=_decimal(plan.get("sell_target_price")),
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise ReplayInputError(f"unreadable plan row: {exc!r}") from exc
@@ -259,13 +276,20 @@ class DryStore:
     def of(self, intent_id: UUID) -> list[ChildSnapshot]:
         return [c for c in self.children if self._owner[c.child_id] == intent_id]
 
-    async def store_intent(self, intent: LevelPlanIntentV3, *, now: datetime) -> None:
+    async def store_intent(
+        self, intent: LevelPlanIntentV3 | LevelPlanReduceIntentV3, *, now: datetime
+    ) -> None:
         digest = contract_digest(intent)
         known = self.digests.get(intent.intent_id)
         if known is not None and known != digest:
             raise IntentConflict("intent id is stored with different contents")
         self.digests[intent.intent_id] = digest
-        self.intents.setdefault(intent.intent_id, snapshot_of_level_plan(intent))
+        snapshot = (
+            snapshot_of_level_plan_reduce(intent)
+            if isinstance(intent, LevelPlanReduceIntentV3)
+            else snapshot_of_level_plan(intent)
+        )
+        self.intents.setdefault(intent.intent_id, snapshot)
 
     async def reserve(
         self, request: Child, *, request_digest: str, decide: Decide, now: datetime
@@ -408,6 +432,9 @@ class DryWorld:
         self.now = now
         self.cash_krw = cash_krw
         self.rows: dict[int, LevelPlanRow] = {row.plan_id: row for row in rows}
+        #: A reduce plan's ``(held, sellable)`` as its ``held`` record states them
+        #: (held, and held less what the sell orders already hold).
+        self.held: dict[int, tuple[int, int]] = {}
         self.ledger = _Ledger()
         self.forwarder = DryForwarder()
         self.guard = DryPlanGuard(self)
@@ -512,6 +539,96 @@ def _all_open(day: date) -> tuple[str, datetime | None]:
     return "open", datetime.combine(day, time(15, 30), _kst()).astimezone(UTC)
 
 
+def _opens_at_nine(day: date) -> datetime | None:
+    """... and opens at 09:00 KST, the open a resting take-profit waits for."""
+    from datetime import time
+
+    return datetime.combine(day, time(9, 0), _kst()).astimezone(UTC)
+
+
+# --- a reduce trigger (the Fillwire stand-in) -------------------------------------------
+
+
+def _request(
+    world: DryWorld, event: Mapping[str, Any], plan_id: int, account_ref: str
+) -> IssueRequest:
+    """The issue request of one trigger event.
+
+    A buy takes only its ``position``. A reduce names its delivery mode and leg, and
+    carries the broker's holding and sellable quantity (defaulting to the plan's own
+    ``held`` record) and the book quote that fired a triggered leg.
+    """
+    row = world.rows.get(plan_id)
+    if row is None or row.side != REDUCE_SIDE:
+        return IssueRequest(
+            plan_id=plan_id,
+            position=int(event.get("position", 0)),
+            account_ref=account_ref,
+        )
+    held, available = world.held.get(plan_id, (0, 0))
+    if not held and row.quantity is not None:
+        held = available = int(row.quantity)
+    position = int(event.get("position", held))
+    sellable = event.get("sellable", available if "position" not in event else position)
+    return IssueRequest(
+        plan_id=plan_id,
+        position=position,
+        account_ref=account_ref,
+        delivery=event.get("delivery"),
+        leg=event.get("leg"),
+        sellable=None if sellable is None else int(sellable),
+        quote=_quote(event.get("quote"), row, world.now),
+    )
+
+
+def _quote(raw: Any, row: LevelPlanRow, now: datetime) -> trigger_rules.Quote | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, Mapping):
+        raise ReplayInputError("quote must be a mapping")
+    params = row.trigger_params or {}
+    try:
+        return trigger_rules.Quote(
+            session=str(raw.get("session", params.get("session"))),
+            venue=str(raw.get("venue", params.get("venue"))),
+            observed_at=_time(raw["observed_at"]) if "observed_at" in raw else now,
+            best_bid=_decimal(raw.get("best_bid")),
+            best_ask=_decimal(raw.get("best_ask")),
+            bid_depth=_decimal(raw.get("bid_depth")),
+        )
+    except (TypeError, ValueError) as exc:
+        raise ReplayInputError(f"unreadable quote: {exc!r}") from exc
+
+
+def _child(
+    world: DryWorld, issued: IssueResult, request: IssueRequest, now: datetime
+) -> SubmitChild | None:
+    """The order Fillwire would send for an issued intent, or ``None`` if none fires.
+
+    A buy goes at the intent's limit. A reduce goes at the price the plan's own
+    trigger rule gives (a resting take-profit at the target): the price the issuer
+    computed, or, for an intent that already existed, the same rule applied again.
+    """
+    if issued.snapshot.level_plan_side != REDUCE_SIDE:
+        return trigger_child(issued.snapshot)
+    price = issued.order_price
+    if price is None:
+        row = world.rows[request.plan_id]
+        try:
+            parsed = check_reduce_row(row, now=now)
+            price = decide_order_price(
+                row,
+                parsed,
+                delivery=request.delivery or "",
+                leg=request.leg or "",
+                quote=request.quote,
+                now=now,
+            )
+        except LevelPlanRefused:
+            return None
+    return trigger_child(issued.snapshot, price=price)
+
+
 # --- the replay ---------------------------------------------------------------------
 
 
@@ -540,6 +657,12 @@ async def replay(
     world = DryWorld(
         [plan_from_api(p, response) for p in plans], now=now, cash_krw=cash_krw
     )
+    for plan in plans:
+        record = ((plan.get("held") or {}).get("quantity")) or {}
+        if record.get("held") is not None:
+            held = int(Decimal(str(record["held"])))
+            reserved = int(Decimal(str(record.get("reserved_sell") or 0)))
+            world.held[int(plan["plan_id"])] = (held, max(held - reserved, 0))
     funding = Funding(cash=_DryCash(world), lock=_DryLock())
     close = krx_session_close if use_real_calendar else _all_open
     steps: list[dict[str, Any]] = []
@@ -578,8 +701,11 @@ async def replay(
             step.update(plan_id=row.plan_id, plan_version=row.plan_version)
         elif kind == "settle":
             plan_id = int(event.get("plan_id", -1))
+            leg = event.get("leg")
             for key, intent in list(world.store.intents.items()):
                 if intent.level_plan_id != plan_id:
+                    continue
+                if leg is not None and intent.level_plan_leg != leg:
                     continue
                 for child in world.store.of(key):
                     if child.action == "submit" and child.broker_order_id:
@@ -608,17 +734,13 @@ async def replay(
                 world,
                 world.store,
                 requests=[
-                    IssueRequest(
-                        plan_id=plan_id,
-                        position=int(event.get("position", 0)),
-                        account_ref=account_ref,
-                    )
-                    for plan_id in plan_ids
+                    _request(world, event, plan_id, account_ref) for plan_id in plan_ids
                 ],
                 now=now,
                 funding=funding,
                 cancel=cancel,
                 session_close=close,
+                session_open=_opens_at_nine,
             )
             results = []
             for plan_id, entry in zip(plan_ids, entries, strict=True):
@@ -631,15 +753,22 @@ async def replay(
                 else:
                     issued = entry.result
                     assert isinstance(issued, IssueResult)
-                    child = trigger_child(issued.snapshot)
                     item["issue"] = {
                         "intent_id": str(issued.intent_id),
                         "created": issued.created,
                     }
-                    item["child_key"] = child.idempotency_key
-                    item["gateway"] = _outcome(
-                        await world.gateway.handle(child, confirm=True)
-                    )
+                    child = _child(world, issued, entry.request, now)
+                    if child is None:
+                        item["issue"]["child"] = "not_fired"
+                    else:
+                        item["child_key"] = child.idempotency_key
+                        item["child"] = {
+                            "quantity": child.quantity,
+                            "limit_price_krw": child.limit_price_krw,
+                        }
+                        item["gateway"] = _outcome(
+                            await world.gateway.handle(child, confirm=True)
+                        )
                 results.append(item)
             if kind == "trigger":
                 step.update({k: v for k, v in results[0].items() if k != "plan_id"})
@@ -683,6 +812,8 @@ def default_events(response: Mapping[str, Any]) -> list[dict[str, Any]]:
     if not plans:
         raise ReplayInputError("the response has no active plan to replay")
     plan_id = int(plans[0]["plan_id"])
+    if plans[0].get("side") == REDUCE_SIDE:
+        return _default_reduce_events(plans[0])
     restated_id = max(int(p["plan_id"]) for p in response["plans"]) + 1
     return [
         {"do": "trigger", "plan_id": plan_id, "event_id": "evt-1"},
@@ -693,6 +824,51 @@ def default_events(response: Mapping[str, Any]) -> list[dict[str, Any]]:
         {"do": "trigger", "plan_id": restated_id, "event_id": "evt-1"},
         {"do": "publish", "from_plan_id": plan_id},
         {"do": "trigger", "plan_id": plan_id, "event_id": "evt-2"},
+    ]
+
+
+def _default_reduce_events(plan: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """A reduce row: the resting take-profit delivered twice and again after a reconnect
+    (one order), then the same version delivered the other way (refused), then the
+    take-profit as a trigger (refused for the same reason). The stop leg is not in the
+    default sequence: it cancels the resting order first, which needs ``settle``.
+    """
+    plan_id = int(plan["plan_id"])
+    params = (plan.get("trigger") or {}).get("params") or {}
+    target = params.get("target_price")
+    depth = params.get("min_bid_depth")
+    fired = {"best_bid": target, "bid_depth": depth}
+    return [
+        {
+            "do": "trigger",
+            "plan_id": plan_id,
+            "delivery": "pre_submit",
+            "leg": "target",
+            "event_id": "evt-1",
+        },
+        {
+            "do": "trigger",
+            "plan_id": plan_id,
+            "delivery": "pre_submit",
+            "leg": "target",
+            "event_id": "evt-1",
+        },
+        {"do": "reconnect"},
+        {
+            "do": "trigger",
+            "plan_id": plan_id,
+            "delivery": "pre_submit",
+            "leg": "target",
+            "event_id": "evt-1",
+        },
+        {
+            "do": "trigger",
+            "plan_id": plan_id,
+            "delivery": "trigger",
+            "leg": "target",
+            "quote": fired,
+            "event_id": "evt-2",
+        },
     ]
 
 

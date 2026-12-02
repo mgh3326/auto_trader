@@ -10,6 +10,7 @@ the caller.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -40,7 +41,8 @@ _PLAN = text(
            p.session, p.venue, p.account_type, p.side, p.rule_version, p.horizon,
            p.trigger_kind, p.trigger_params, p.price_method, p.price_lower,
            p.price_upper, p.quantity, p.valid_until, p.invalidation_price,
-           p.mock_only, p.data_cutoff,
+           p.mock_only, p.data_cutoff, p.price_params, p.stop_price,
+           p.sell_target_price,
            CAST(p.inputs ->> 'scoring_rank' AS integer) AS scoring_rank,
            p.inputs ->> 'scoring_score' AS scoring_score
       FROM public.level_plans p
@@ -97,6 +99,12 @@ class LevelPlanRow:
     #: after every ranked plan (hk 8027).
     scoring_rank: int | None = None
     scoring_score: str | None = None
+    #: hk 8063, a reduce row's own record of its price legs: the order price method's
+    #: parameters (``stop_price``, ``max_slippage_bps``), the stop and the take-profit
+    #: target. ``None`` on a buy row, which has none of them.
+    price_params: dict[str, Any] | None = None
+    stop_price: Decimal | None = None
+    sell_target_price: Decimal | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,6 +126,16 @@ def _uuid(value: Any) -> UUID | None:
 
 def _decimal(value: Any) -> Decimal | None:
     return None if value is None else Decimal(str(value))
+
+
+def _json_object(value: Any) -> dict[str, Any] | None:
+    """A JSONB column as a dict, whether the driver decoded it or left it as text."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return None
+    return value if isinstance(value, dict) else None
 
 
 async def latest_level_plan_version(
@@ -163,7 +181,7 @@ class SqlLevelPlanSource:
             rule_version=row["rule_version"],
             horizon=row["horizon"],
             trigger_kind=row["trigger_kind"],
-            trigger_params=row["trigger_params"],
+            trigger_params=_json_object(row["trigger_params"]),
             price_method=row["price_method"],
             price_lower=_decimal(row["price_lower"]),
             price_upper=_decimal(row["price_upper"]),
@@ -178,6 +196,9 @@ class SqlLevelPlanSource:
             scoring_score=(
                 None if row["scoring_score"] is None else str(row["scoring_score"])
             ),
+            price_params=_json_object(row["price_params"]),
+            stop_price=_decimal(row["stop_price"]),
+            sell_target_price=_decimal(row["sell_target_price"]),
         )
 
     async def latest_version(self, *, market: str, symbol: str) -> int | None:

@@ -245,6 +245,70 @@ class LevelPlanIntentV3(ExecutionIntentV1):
         return self
 
 
+class LevelPlanReduceBinding(_Contract):
+    """hk 8063: the level plan *reduce* version a v3 sell intent was issued from.
+
+    A separate class from :class:`LevelPlanBinding`: a field added there would change
+    the canonical digest of every stored buy intent. A reduce row has two price legs
+    that cannot be sent together, so each leg is its own intent (``leg``), and the
+    version is delivered one way only (``delivery``):
+
+    * ``pre_submit``: the take-profit limit rests at the broker from the session open;
+    * ``trigger``: Fillwire submits when the best bid reaches the target with depth.
+
+    The stop leg is always a trigger (the best bid falls to the stop), whichever
+    delivery the version uses; its ``delivery`` records the version's mode so a
+    version can never be delivered both ways.
+    """
+
+    scoring_run_id: UUID
+    batch_id: Annotated[StrictInt, Field(ge=1)]
+    plan_id: Annotated[StrictInt, Field(ge=1)]
+    plan_version: Annotated[StrictInt, Field(ge=1)]
+    market: Literal["kr"]
+    side: Literal["reduce"]
+    leg: Literal["target", "stop"]
+    delivery: Literal["pre_submit", "trigger"]
+    account_ref: _PlanAccountRef
+    venue: Literal["KRX"]
+    session: Literal["krx_regular"]
+
+
+class LevelPlanReduceIntentV3(ExecutionIntentV1):
+    """A v1-shaped kis_mock KRX *sell* intent bound to one level plan reduce version.
+
+    Same ``schema_version`` 3 and gateway path as the buy binding. ``limit_price_krw``
+    is the leg's price floor (the take-profit target, or the stop leg's bounded floor)
+    with no slippage allowance, so a child below it is refused by the gateway; the
+    notional ceiling is the leg's highest price times the quantity, so a child above
+    it is refused as well. The inventory range is exactly ``[held - quantity, held]``:
+    the intent can never sell more than the position it was issued against.
+    """
+
+    schema_version: Literal[3]  # type: ignore[assignment]
+    level_plan: LevelPlanReduceBinding
+
+    @model_validator(mode="after")
+    def _reduce_is_consistent(self) -> LevelPlanReduceIntentV3:
+        inventory = self.inventory
+        if self.side != "sell":
+            raise ValueError("a level plan reduce binding issues a sell intent")
+        if self.max_slippage_bps != 0:
+            raise ValueError("a reduce intent allows no slippage below its floor")
+        if self.max_notional_krw < self.max_quantity * self.limit_price_krw:
+            raise ValueError("notional ceiling is below quantity times the floor")
+        if inventory.max_position_after != inventory.position_at_authorization:
+            raise ValueError("a sell cannot raise the position")
+        if (
+            inventory.position_at_authorization - self.max_quantity
+            != inventory.min_position_after
+        ):
+            raise ValueError(
+                "a reduce sells at most the quantity, never more than held"
+            )
+        return self
+
+
 class SubmitChild(_Contract):
     action: Literal["submit"]
     intent_id: UUID

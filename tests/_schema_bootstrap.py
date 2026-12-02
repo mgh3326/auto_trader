@@ -227,7 +227,11 @@ from app.models.rung_reason_vocabulary import RUNG_VOID_REASON_GROUPS, sql_in_li
 # (ADD COLUMN IF NOT EXISTS for a persistent test DB) and the two replaced v3
 # CHECKs, loaded from the production migration 20261202_hk8004_level_intent.
 # It must run after the hk 6991 v3 CHECKs it replaces.
-SCHEMA_BOOTSTRAP_VERSION = 87
+# v88 (hk 8063): review.execution_intents gains the level plan reduce columns
+# (leg, delivery) and the two v3 CHECKs are replaced again, loaded from the
+# production migration 20261202_hk8063_level_reduce_intent. It must run after the
+# hk 8004 CHECKs it replaces.
+SCHEMA_BOOTSTRAP_VERSION = 88
 
 # ---- constraints + enums (moved verbatim from conftest.py) ----
 MARKET_VALUATION_SOURCE_CHECK_NAME = "ck_market_valuation_snapshots_source"
@@ -2809,6 +2813,27 @@ def _hk8004_level_plan_intent_ddl() -> tuple[str, ...]:
 _DDL_STATEMENTS = _DDL_STATEMENTS + _hk8004_level_plan_intent_ddl()
 
 
+def _hk8063_level_reduce_intent_ddl() -> tuple[str, ...]:
+    """hk 8063 DDL, read from the production migration (one source)."""
+    import importlib.util
+    from pathlib import Path
+
+    path = (
+        Path(__file__).resolve().parents[1]
+        / "alembic/versions/20261202_hk8063_level_reduce_intent.py"
+    )
+    spec = importlib.util.spec_from_file_location(
+        "hk8063_level_reduce_intent_migration", path
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.ALTER_DDL
+
+
+_DDL_STATEMENTS = _DDL_STATEMENTS + _hk8063_level_reduce_intent_ddl()
+
+
 # --------------------------------------------------------------------------- #
 # ROB-534 — Toss symbol master columns. Conditional ALTER (per-column probe)  #
 # so persistent local DBs don't take unconditional AccessExclusive locks on   #
@@ -3256,12 +3281,14 @@ _INTENT_CHECK_STATEMENT = re.compile(
 def _each_intent_check_once(statements: tuple[str, ...]) -> tuple[str, ...]:
     """Keep only the last ``DROP``/``ADD`` of every ``review.execution_intents`` CHECK.
 
-    hk 5441, hk 6991 and hk 8004 each redefine the same intent CHECKs, and
+    hk 5441, hk 6991, hk 8004 and hk 8063 each redefine the same intent CHECKs, and
     ``ADD CONSTRAINT ... CHECK`` validates the rows already stored. Replaying the
-    three generations in order would put an older, narrower definition in front of
+    generations in order would put an older, narrower definition in front of
     the final one: a database that already holds a v3 intent fails
-    ``schema_version IN (1, 2)`` before hk 6991 widens it, and one that holds a
-    level plan intent fails the daily-plan-only v3 shape before hk 8004 replaces it.
+    ``schema_version IN (1, 2)`` before hk 6991 widens it, one that holds a
+    level plan intent fails the daily-plan-only v3 shape before hk 8004 replaces it,
+    and one that holds a reduce intent fails the buy-only level plan shape before
+    hk 8063 replaces it.
     The final definition is the only one that has to run. Every other statement,
     the CHECKs only one migration defines and the order, is unchanged.
     """
