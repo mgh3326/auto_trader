@@ -482,3 +482,28 @@ async def test_the_holdings_read_runs_in_a_savepoint() -> None:
     (account,) = await readers.held_accounts(db, "kr", CUTOFF)
     assert entered == ["savepoint"]
     assert account.quantities == {"234567": Decimal(120)}
+
+
+async def test_report_age_partition_checks_older_open_sells() -> None:
+    cutoff = CUTOFF - timedelta(days=14)
+    ledger = [
+        {"symbol": "123456", "quantity": 1, "created_at": cutoff.isoformat()},
+        {
+            "symbol": "234567",
+            "quantity": 2,
+            "created_at": (cutoff - timedelta(seconds=1)).isoformat(),
+        },
+        {
+            "symbol": "345678",
+            "quantity": 3,
+            "lifecycle_state": "cancelled",
+            "created_at": (cutoff - timedelta(seconds=1)).isoformat(),
+        },
+    ]
+    db = SqliteReservationDb(ledger)
+    recent = await readers.sell_reservations(db, "kr", CUTOFF, kis_mock_only=True)
+    older = await readers.sell_reservations(
+        db, "kr", CUTOFF, kis_mock_only=True, older_open_orders=True
+    )
+    assert recent.by_symbol == {"123456": Decimal(1)}
+    assert older.by_symbol == {"234567": Decimal(2)}

@@ -155,6 +155,7 @@ tests/scripts/test_diagnose_investment_reports.py
 tests/scripts/test_dockerfile_api_ships_websocket_monitor.py
 tests/scripts/test_execution_intent_upbit_resolve.py
 tests/scripts/test_forecast_legacy_rule_migration.py
+tests/scripts/test_held_sell_plan_table.py
 tests/scripts/test_kiwoom_mock_smoke_contract.py
 tests/scripts/test_kr_case_retro.py
 tests/scripts/test_list_recent_fill_events_cli.py
