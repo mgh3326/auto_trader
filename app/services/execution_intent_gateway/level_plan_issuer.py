@@ -661,23 +661,22 @@ async def issue_level_plan_intent(
             intent_id=intent_id, created=False, intent=None, snapshot=existing
         )
 
-    # Everything that needs no status read is decided before any order can be
-    # cancelled: an intent that cannot be issued must not cost a working order.
-    # The notional cap is the one exception, since a partial fill of the earlier
-    # order shrinks the remainder; it is decided by the final build.
-    try:
-        build_level_plan_intent(
-            row=row,
-            parsed=parsed,
-            account_ref=account_ref,
-            position=request.position,
-            prior_filled_quantity=0,
-            issue_day=issue_day,
-            session_close=close,
-        )
-    except LevelPlanRefused as refusal:
-        if refusal.code != "notional_cap_exceeded":
-            raise
+    # Everything that does not depend on the remainder is decided before any order
+    # can be cancelled: an intent that cannot be issued must not cost a working
+    # order. Fills of the earlier order can only shrink the quantity, never below
+    # one share, so a build at one share proves the rest of the intent (the schema,
+    # the rule version, the price) and leaves out only the notional cap of the real
+    # remainder, which the final build decides. A limit price above the cap fails
+    # here: not even one share fits, so no remainder can cure it.
+    build_level_plan_intent(
+        row=row,
+        parsed=parsed,
+        account_ref=account_ref,
+        position=request.position,
+        prior_filled_quantity=parsed.approved - 1,
+        issue_day=issue_day,
+        session_close=close,
+    )
 
     others = await source.other_intents(
         account_ref=account_ref,

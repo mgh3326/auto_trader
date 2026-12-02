@@ -3247,6 +3247,60 @@ def _hk7095_daily_receipt_ddl() -> tuple[str, ...]:
 _DDL_STATEMENTS = _DDL_STATEMENTS + _hk7095_daily_receipt_ddl()
 
 
+_INTENT_CHECK_STATEMENT = re.compile(
+    r"ALTER TABLE review\.execution_intents "
+    r"(DROP CONSTRAINT IF EXISTS|ADD CONSTRAINT) (ck_\w+)\b"
+)
+
+
+def _each_intent_check_once(statements: tuple[str, ...]) -> tuple[str, ...]:
+    """Keep only the last ``DROP``/``ADD`` of every ``review.execution_intents`` CHECK.
+
+    hk 5441, hk 6991 and hk 8004 each redefine the same intent CHECKs, and
+    ``ADD CONSTRAINT ... CHECK`` validates the rows already stored. Replaying the
+    three generations in order would put an older, narrower definition in front of
+    the final one: a database that already holds a v3 intent fails
+    ``schema_version IN (1, 2)`` before hk 6991 widens it, and one that holds a
+    level plan intent fails the daily-plan-only v3 shape before hk 8004 replaces it.
+    The final definition is the only one that has to run. Every other statement,
+    the CHECKs only one migration defines and the order, is unchanged.
+    """
+    last_add: dict[str, int] = {}
+    for index, statement in enumerate(statements):
+        match = _INTENT_CHECK_STATEMENT.match(statement)
+        if match and match.group(1) == "ADD CONSTRAINT":
+            last_add[match.group(2)] = index
+    first_kept: dict[str, int] = {}
+    for name, add_index in last_add.items():
+        # ``_swap_check`` drops the name right before it adds it: keep that pair.
+        first_kept[name] = add_index
+        for index in range(add_index - 1, -1, -1):
+            match = _INTENT_CHECK_STATEMENT.match(statements[index])
+            if match and match.group(2) == name:
+                if match.group(1) == "DROP CONSTRAINT IF EXISTS":
+                    first_kept[name] = index
+                break
+    return tuple(
+        statement
+        for index, statement in enumerate(statements)
+        if not (
+            (match := _INTENT_CHECK_STATEMENT.match(statement))
+            and match.group(2) in last_add
+            and index < first_kept[match.group(2)]
+        )
+    )
+
+
+def installable_ddl() -> tuple[str, ...]:
+    """What ``apply_test_schema`` runs and ``schema_content_hash`` hashes.
+
+    ``_DDL_STATEMENTS`` is the raw accumulation (statements are appended after this
+    function is defined); the superseded intent CHECK replays are left out here, at
+    the one place both readers share.
+    """
+    return _each_intent_check_once(_DDL_STATEMENTS)
+
+
 def schema_content_hash() -> str:
     """SHA256 hex of the bootstrap version + the DDL tuple.
 
@@ -3254,7 +3308,7 @@ def schema_content_hash() -> str:
     changes the sentinel hash so a persistent local DB re-bootstraps exactly
     once.
     """
-    payload = f"{SCHEMA_BOOTSTRAP_VERSION}\n" + "\n".join(_DDL_STATEMENTS)
+    payload = f"{SCHEMA_BOOTSTRAP_VERSION}\n" + "\n".join(installable_ddl())
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
@@ -3392,7 +3446,7 @@ async def apply_test_schema(conn) -> None:
     await _ensure_alpaca_paper_ledger_account_mode_constraint(conn)
     await _ensure_order_proposals_account_mode_constraint(conn)
 
-    for stmt in _DDL_STATEMENTS:
+    for stmt in installable_ddl():
         await conn.execute(text(stmt))
     await _assert_approval_dispatch_schema_contract(conn)
 

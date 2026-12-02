@@ -215,7 +215,11 @@ class _Ledger:
                         filled_qty=0,
                     ),
                 )
-        return LedgerEvidence(orders_by_root=orders, filled_by_order_day=filled)
+        return LedgerEvidence(
+            orders_by_root=orders,
+            filled_by_order_day=filled,
+            fill_floor_by_order_day=dict(filled),
+        )
 
 
 class DryStore:

@@ -200,7 +200,9 @@ class FakeEvidence:
         self.reads.append(intent.intent_id)
         self.events.append(f"read:{intent.intent_id}")
         return LedgerEvidence(
-            orders_by_root=dict(self.ledger), filled_by_order_day=dict(self.filled)
+            orders_by_root=dict(self.ledger),
+            filled_by_order_day=dict(self.filled),
+            fill_floor_by_order_day=dict(self.filled),
         )
 
 

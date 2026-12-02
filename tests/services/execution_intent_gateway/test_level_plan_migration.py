@@ -9,7 +9,9 @@ must be refused. The PostgreSQL round trip is ``test_level_plan_intent_db.py`` (
 from __future__ import annotations
 
 import importlib.util
+import re
 import sqlite3
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +23,7 @@ from app.models.execution_intent import (
     ExecutionIntent,
 )
 from app.services.execution_intent_gateway.plan_binding import V3_NOT_SENT_REASONS
+from tests import _schema_bootstrap as bootstrap
 
 pytestmark = pytest.mark.unit
 
@@ -277,3 +280,144 @@ def test_the_hk6991_constraints_would_have_refused_a_level_plan_row() -> None:
     assert _accepts(
         DAILY, HK6991.INTENT_V3_SHAPE_SQL, HK6991.INTENT_PLAN_COLUMNS_V3_ONLY_SQL
     )
+
+
+# --- the test bootstrap replays the intent CHECKs (mergewake #2885) -------------------
+#
+# ``apply_test_schema`` replays every migration's DDL on a persistent database, and
+# ``ADD CONSTRAINT ... CHECK`` validates the rows already stored. hk 5441, hk 6991 and
+# hk 8004 each redefine the same intent CHECKs, so replaying all three in order puts
+# an older, narrower definition in front of the final one: a stored v3 intent fails
+# ``schema_version IN (1, 2)`` before hk 6991 widens it, and a stored level plan
+# intent fails the daily-plan-only v3 shape before hk 8004 replaces it.
+
+_INTENT_ADD = re.compile(
+    r"ALTER TABLE review\.execution_intents ADD CONSTRAINT (ck_\w+) CHECK \((.*)\)\s*$",
+    re.S,
+)
+_INTENT_COLUMNS = [column.name for column in ExecutionIntent.__table__.columns]
+#: The CHECKs a later migration installs again, so only its last copy may run.
+_REDEFINED = {
+    "ck_execution_intents_schema_version",
+    "ck_execution_intents_account_by_version",
+    "ck_execution_intents_v3_shape",
+    "ck_execution_intents_plan_columns_v3_only",
+}
+
+
+def _intent_checks(statements: Any) -> list[tuple[str, str]]:
+    """``(name, expression)`` of every ``review.execution_intents`` CHECK added."""
+    found = (_INTENT_ADD.match(statement) for statement in statements)
+    return [(m.group(1), m.group(2)) for m in found if m]
+
+
+def _regexp(pattern: Any, value: Any) -> Any:
+    """PostgreSQL ``~``: NULL in, NULL out."""
+    if pattern is None or value is None:
+        return None
+    return int(re.search(pattern, value) is not None)
+
+
+def _first_rejection(statements: Any, row: dict[str, Any]) -> str | None:
+    """Replay the CHECK adds in order against one stored row.
+
+    Like PostgreSQL, each ``ADD CONSTRAINT`` validates the stored row when it runs;
+    the name of the first CHECK that rejects it is the one that would abort the
+    bootstrap. SQLite evaluates the expressions (``~`` becomes ``REGEXP``).
+    """
+    connection = sqlite3.connect(":memory:")
+    try:
+        connection.create_function("REGEXP", 2, _regexp)
+        connection.create_function(
+            "char_length", 1, lambda value: None if value is None else len(value)
+        )
+        connection.execute(f"CREATE TABLE intents ({', '.join(_INTENT_COLUMNS)})")
+        values = [row.get(column) for column in _INTENT_COLUMNS]
+        connection.execute(
+            f"INSERT INTO intents VALUES ({', '.join('?' * len(_INTENT_COLUMNS))})",
+            values,
+        )
+        for name, expression in _intent_checks(statements):
+            expression = re.sub(
+                r"(\w+) ~ ('(?:[^']|'')*')", r"\1 REGEXP \2", expression
+            )
+            rejected = connection.execute(
+                f"SELECT count(*) FROM intents WHERE NOT ({expression})"
+            ).fetchone()[0]
+            if rejected:
+                return name
+        return None
+    finally:
+        connection.close()
+
+
+STORED_LEVEL = {**LEVEL, "account": "kis_mock", "venue": "krx"}
+STORED_DAILY = {**DAILY, "account": "kis_mock", "venue": "krx"}
+
+
+def test_the_unfiltered_replay_would_reject_a_stored_v3_intent() -> None:
+    """Why the bootstrap must not replay the superseded definitions."""
+    for row in (STORED_LEVEL, STORED_DAILY):
+        assert (
+            _first_rejection(bootstrap._DDL_STATEMENTS, row)
+            == "ck_execution_intents_schema_version"
+        )
+    # ... and the final definitions alone accept both bindings.
+    final = dict(_intent_checks(bootstrap._DDL_STATEMENTS))
+    only_final = [
+        f"ALTER TABLE review.execution_intents ADD CONSTRAINT {name} CHECK ({sql})"
+        for name, sql in final.items()
+    ]
+    for row in (STORED_LEVEL, STORED_DAILY):
+        assert _first_rejection(only_final, row) is None
+
+
+def test_the_applied_replay_accepts_a_stored_level_plan_and_daily_plan_intent() -> None:
+    applied = bootstrap.installable_ddl()
+    assert _first_rejection(applied, STORED_LEVEL) is None
+    assert _first_rejection(applied, STORED_DAILY) is None
+
+
+def test_each_intent_check_is_installed_once_with_its_final_definition() -> None:
+    raw = _intent_checks(bootstrap._DDL_STATEMENTS)
+    applied = _intent_checks(bootstrap.installable_ddl())
+    names = [name for name, _ in applied]
+    assert len(names) == len(set(names)), "a CHECK is added more than once"
+    assert dict(applied) == dict(raw), "the surviving definition is not the last one"
+    # The four the three migrations redefine end on the newest text.
+    final = dict(applied)
+    assert final["ck_execution_intents_schema_version"] == "schema_version IN (1, 2, 3)"
+    assert final["ck_execution_intents_v3_shape"] == MODULE.INTENT_V3_SHAPE_SQL
+    assert (
+        final["ck_execution_intents_plan_columns_v3_only"]
+        == MODULE.INTENT_PLAN_COLUMNS_V3_ONLY_SQL
+    )
+    assert (
+        final["ck_execution_intents_account_by_version"]
+        == dict(_intent_checks(HK6991.ALTER_DDL))[
+            "ck_execution_intents_account_by_version"
+        ]
+    )
+
+
+def test_only_the_superseded_replays_are_removed() -> None:
+    raw = bootstrap._DDL_STATEMENTS
+    applied = bootstrap.installable_ddl()
+    removed = Counter(raw) - Counter(applied)
+    # Each redefined CHECK loses its earlier DROP and ADD, and nothing else goes.
+    assert sum(removed.values()) == 2 * len(_REDEFINED)
+    for statement in removed.elements():
+        assert "ALTER TABLE review.execution_intents" in statement
+        assert any(
+            f"CONSTRAINT IF EXISTS {n}" in statement
+            or f"CONSTRAINT {n} CHECK" in statement
+            for n in _REDEFINED
+        )
+    kept = iter(raw)
+    assert all(statement in kept for statement in applied), "order must be preserved"
+    # The CHECKs only one migration defines, and the guards, are untouched.
+    for name in ("ck_execution_intents_v1_shape", "ck_execution_intents_v2_shape"):
+        assert name in dict(_intent_checks(applied))
+    assert [s for s in raw if "CREATE OR REPLACE FUNCTION" in s] == [
+        s for s in applied if "CREATE OR REPLACE FUNCTION" in s
+    ]

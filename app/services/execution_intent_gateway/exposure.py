@@ -24,14 +24,19 @@ decide anything and never feed back into :func:`decisions.decide` or
   served only for a single order the broker's fill notices fill in full.
 * ``ledger_filled_qty_lower_bound`` (hk 8004, design decision r869191semr) is what
   Fillwire may size a dependent sell from while the final quantity is unknown. It is
-  the quantity the in-effect execution-ledger fill notices of the order's own lineage
-  add up to, **explicitly a lower bound** (``..._basis``): a notice not ingested yet
-  is simply absent, so the broker may have filled more but never less, and a sell
-  sized from it can under-sell, never over-sell. It is a separate field so that
-  ``broker_final_filled_qty`` stays ``null`` unless the broker's total is proven. It
+  what the execution ledger *proves* was filled for the order's own lineage,
+  **explicitly a lower bound** (``..._basis``): a fill not ingested yet is simply
+  absent, so the broker may have filled more but never less, and a sell sized from it
+  can under-sell, never over-sell. It is a separate field so that
+  ``broker_final_filled_qty`` stays ``null`` unless the broker's total is proven.
+  kis_mock: per order, the broker's cumulative row once the ledger has one, else the
+  largest *single* fill notice, never the sum of notices (two producers can write one
+  fill twice before a reconcile). upbit_live: the ledger fills of the order's uuid,
+  capped by the broker's executed volume wherever the broker has read the order. It
   is ``null`` with ``..._reason`` only when the fills cannot be attributed to the
   order with certainty (an ambiguous ledger row or order identity, an unseen
-  replacement, more fills than the order, or no order); ``"0"`` is a real lower bound.
+  replacement, more fills than the order, no order, a shadow, no evidence read);
+  ``"0"`` is a real lower bound.
 """
 
 from __future__ import annotations
@@ -152,15 +157,21 @@ def _kis_final_filled(
         return _unknown("replacement_unseen")
     if _fills_conflict(orders, ledger_order, evidence.filled_by_order_day):
         return _unknown("fill_evidence_conflict")
+    floor = evidence.fill_floor_by_order_day
+    if floor is None:
+        return _unknown("no_ledger_evidence")
     current = orders.current
-    executed = sum(evidence.filled_by_order_day.get(o.key, 0) for o in orders.placed)
+    # "Filled in full" is a claim about the broker's total, so it rests on what the
+    # ledger proves (``floor``), not on the sum of notices: half an order recorded
+    # twice adds up to all of it and would be served as final.
+    proven = sum(floor.get(o.key, 0) for o in orders.placed)
     filled_in_full = (
         current is not None
         and current.quantity > 0
-        and evidence.filled_by_order_day.get(current.key, 0) >= current.quantity
+        and floor.get(current.key, 0) >= current.quantity
     )
     if filled_in_full and len(orders.placed) == 1:
-        return str(executed), None
+        return str(proven), None
     if filled_in_full:
         # An amend placed a replacement: the order before it may have filled in
         # part, and its notices are as open as any other.
@@ -183,15 +194,19 @@ def _kis_ledger_lower_bound(
     ledger_rows: int,
     key_is_shared: bool,
 ) -> tuple[str | None, str | None]:
-    """What the in-effect execution-ledger fill notices of this lineage add up to.
+    """The fills the ledger proves for this lineage, as a lower bound.
 
-    Each notice is a fill the broker really reported for one of the lineage's own
-    placed orders (the evidence reader matches by order number and trading day), so
-    the sum never exceeds what the broker filled: a notice that is not ingested yet
-    only makes it smaller. It is therefore valid whatever the order's state, and
-    ``"0"`` is a real lower bound. It is refused when the fills cannot be tied to
-    this lineage: an ambiguous ledger row or order identity, a replacement the
-    journal cannot name, or more fills than an order has (a reused number's fills).
+    Per placed order this is :func:`query.fill_floor_by_order_day`: the broker's own
+    cumulative row once the ledger has one, otherwise the largest single fill notice.
+    Notices are *not* added up: fillwire and the in-app monitor derive their own
+    ``fill_seq`` for one execution (ROB-1379), so one fill can be two rows until a
+    reconcile books the order, and a sum would then be too high. A figure a sell is
+    sized from must never be too high. A notice that is not ingested yet only makes
+    the bound smaller, so it is valid whatever the order's state, and ``"0"`` is a
+    real lower bound. It is refused when the fills cannot be tied to this lineage: an
+    ambiguous ledger row or order identity, a replacement the journal cannot name, or
+    a proven fill larger than its order (a reused number's fills); and when the
+    evidence carries no floor at all, which is an unknown, never a zero.
     """
     if ledger_rows > 1:
         return _unknown("ledger_row_ambiguous")
@@ -200,14 +215,12 @@ def _kis_ledger_lower_bound(
         return _unknown("order_identity_ambiguous")
     if orders.replacement_unseen:
         return _unknown("replacement_unseen")
-    if any(
-        evidence.filled_by_order_day.get(order.key, 0) > order.quantity
-        for order in orders.placed
-    ):
+    floor = evidence.fill_floor_by_order_day
+    if floor is None:
+        return _unknown("no_ledger_evidence")
+    if any(floor.get(order.key, 0) > order.quantity for order in orders.placed):
         return _unknown("fill_evidence_conflict")
-    return str(
-        sum(evidence.filled_by_order_day.get(o.key, 0) for o in orders.placed)
-    ), None
+    return str(sum(floor.get(o.key, 0) for o in orders.placed)), None
 
 
 def _kis_cancel_evidence(
@@ -407,20 +420,27 @@ def _upbit_ledger_lower_bound(
     """The in-effect execution-ledger fills of this order's own uuid, as a lower bound.
 
     The ledger rows are matched to the order by its broker uuid, so they are its own
-    fills. When the broker has read the order in a final state, a ledger that shows
-    more than the broker's executed volume cannot be this order's alone: refused.
+    fills (already de-duplicated against a reconcile row by ROB-1379). Two websocket
+    producers could still write one trade twice before a reconcile, so wherever the
+    broker has read the order its own executed volume caps the figure: the broker's
+    volume at the read can only be lower than what it has filled since, never higher.
+    A final read that shows *less* than the ledger is a conflict and proves nothing.
+    With no read of the order the figure is the ledger's alone.
     """
-    if order is None or order.order_uuid is None:
+    if order is None:
         return _unknown("no_order_evidence")
+    # A shadow child never carries a broker uuid or an evidence row, so it is named
+    # before the uuid is asked for (as ``_upbit_final_filled`` does).
     if order.is_shadow:
         return _unknown("shadow_order")
-    if (
-        order.resolved
-        and order.evidence is not None
-        and ledger_filled > order.evidence.executed_volume
-    ):
+    if order.order_uuid is None:
+        return _unknown("no_order_evidence")
+    if order.evidence is None:
+        return exact(ledger_filled), None
+    broker = order.evidence.executed_volume
+    if order.resolved and ledger_filled > broker:
         return _unknown("fill_evidence_conflict")
-    return exact(ledger_filled), None
+    return exact(min(ledger_filled, broker)), None
 
 
 def _upbit_cancel_evidence(

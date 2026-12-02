@@ -1075,6 +1075,63 @@ async def test_an_unissuable_row_cancels_nothing_and_reads_no_order() -> None:
 
 
 @pytest.mark.asyncio
+async def test_an_unissuable_row_over_the_cap_still_cancels_nothing() -> None:
+    """mergewake #2885: the cap waits for the remainder, but nothing else may.
+
+    600 x 10,000 is over the cap, which a partial fill could still cure, so the cap
+    is the one refusal left to the final build. A row that is invalid for another
+    reason must not slip past the early check behind it: it can never be issued, and
+    the working order it would replace must not be cancelled for it.
+    """
+    harness = Harness(
+        plan_row(
+            plan_id=90001,
+            plan_version=3,
+            quantity=Decimal("600"),
+            rule_version="level plan v1",
+        )
+    )
+    old = await _prior_intent(harness, plan_id=80001, version=1)
+    harness.sent(old, "lps:old-order-key", "5001", quantity=200)
+    harness.evidence.working("lps:old-order-key", "5001")
+    harness.events.clear()
+
+    with pytest.raises(LevelPlanRefused) as refused:
+        await harness.issue(plan_id=90001)
+
+    assert refused.value.code == "intent_invalid"
+    assert harness.cancelled == []
+    assert not any(e.startswith(("read:", "cancel:")) for e in harness.events)
+
+
+@pytest.mark.asyncio
+async def test_a_limit_price_over_the_cap_is_refused_before_any_cancel() -> None:
+    """One share already exceeds the cap: no remainder can cure it."""
+    harness = Harness(
+        plan_row(
+            plan_id=90001,
+            plan_version=3,
+            quantity=Decimal("3"),
+            price_lower=Decimal("6000000"),
+            price_upper=Decimal("6000000"),
+            trigger_params={"price": "6000000"},
+            invalidation_price=Decimal("5500000"),
+        )
+    )
+    old = await _prior_intent(harness, plan_id=80001, version=1)
+    harness.sent(old, "lps:old-order-key", "5001", quantity=200)
+    harness.evidence.working("lps:old-order-key", "5001")
+    harness.events.clear()
+
+    with pytest.raises(LevelPlanRefused) as refused:
+        await harness.issue(plan_id=90001)
+
+    assert refused.value.code == "notional_cap_exceeded"
+    assert harness.cancelled == []
+    assert not any(e.startswith(("read:", "cancel:")) for e in harness.events)
+
+
+@pytest.mark.asyncio
 async def test_the_notional_cap_is_decided_after_the_remainder_is_known() -> None:
     """600 x 10,000 is over the cap; a settled partial fill of 200 brings it under."""
     harness = Harness(plan_row(plan_id=90001, plan_version=3, quantity=Decimal("600")))

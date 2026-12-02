@@ -37,6 +37,8 @@ from app.services.execution_intent_gateway.query import (
     LedgerEvidence,
     LedgerOrder,
     build_reconciliation,
+    executed_by_order_day,
+    fill_floor_by_order_day,
     reconciliation_json,
 )
 from app.services.execution_intent_gateway.upbit_decisions import sent_exposure
@@ -80,6 +82,7 @@ def _evidence(
     return LedgerEvidence(
         orders_by_root={} if ledger is None else {root: (ledger,)},
         filled_by_order_day={("1001", SENT_DAY): filled} if filled else {},
+        fill_floor_by_order_day={("1001", SENT_DAY): filled} if filled else {},
     )
 
 
@@ -609,6 +612,7 @@ def test_a_filled_replacement_does_not_prove_the_order_before_it() -> None:
     evidence = LedgerEvidence(
         orders_by_root={"key-00001": (ledger,)},
         filled_by_order_day={("1002", SENT_DAY): 4},
+        fill_floor_by_order_day={("1002", SENT_DAY): 4},
     )
     block = build_kis_exposure(intent_snapshot(), children, evidence)
     values = {
@@ -924,6 +928,95 @@ def test_the_lower_bound_never_changes_the_counted_exposure() -> None:
     assert block["remaining"]["quantity"] == 0 and block["release"] == "none"
 
 
+# mergewake #2885: fillwire and the in-app monitor derive their own fill_seq for one
+# execution (ROB-1379), so one fill can be two websocket rows until a reconcile books
+# the order. The bound is checked at the row level, through the real functions.
+
+DAY_ORDERS = {("1001", SENT_DAY)}
+AUTHORITY = "reconciler"
+
+
+def _rows_evidence(ledger: LedgerOrder, rows: list[tuple[str, Any, str, Any]]):
+    return LedgerEvidence(
+        orders_by_root={"key-00001": (ledger,)},
+        filled_by_order_day=executed_by_order_day(rows, DAY_ORDERS),
+        fill_floor_by_order_day=fill_floor_by_order_day(rows, DAY_ORDERS),
+    )
+
+
+def _row(quantity: int, source: str = "websocket") -> tuple[str, Any, str, Any]:
+    return ("1001", quantity, source, SENT_AT)
+
+
+def test_the_floor_is_not_the_sum_of_notices_that_two_producers_may_repeat() -> None:
+    rows = [_row(5), _row(5)]  # one fill of 5, written by two producers
+    assert executed_by_order_day(rows, DAY_ORDERS) == {("1001", SENT_DAY): 10}
+    assert fill_floor_by_order_day(rows, DAY_ORDERS) == {("1001", SENT_DAY): 5}
+
+
+def test_a_half_filled_order_recorded_twice_is_not_served_as_final_or_over_bounded() -> (
+    None
+):
+    """The over-claim: 2 x 5 adds up to the whole order of 10."""
+    ledger = _ledger(lifecycle="fill", status="accepted", filled=10)
+    block = build_kis_exposure(
+        intent_snapshot(), [SUBMIT], _rows_evidence(ledger, [_row(5), _row(5)])
+    )
+    assert _lower(block) == ("5", "execution_ledger_fill_notices", None)
+    assert _final(block) == (None, "broker_terminal_unproven")
+
+
+def test_a_single_notice_for_the_whole_order_is_still_final() -> None:
+    ledger = _ledger(lifecycle="fill", status="accepted", filled=10)
+    block = build_kis_exposure(
+        intent_snapshot(), [SUBMIT], _rows_evidence(ledger, [_row(10)])
+    )
+    assert _lower(block) == ("10", "execution_ledger_fill_notices", None)
+    assert _final(block) == ("10", None)
+
+
+def test_the_brokers_cumulative_row_is_the_floor_once_the_ledger_has_one() -> None:
+    """The reconciler's row is the authority; the websocket rows it covers repeat it."""
+    rows = [_row(4), _row(4), _row(7, AUTHORITY)]
+    assert fill_floor_by_order_day(rows, DAY_ORDERS) == {("1001", SENT_DAY): 7}
+    ledger = _ledger(lifecycle="pending", filled=7)
+    block = build_kis_exposure(
+        intent_snapshot(), [SUBMIT], _rows_evidence(ledger, rows)
+    )
+    assert _lower(block)[0] == "7"
+
+
+def test_a_websocket_notice_after_the_reconcile_can_raise_the_floor() -> None:
+    rows = [_row(7, AUTHORITY), _row(9)]  # a later notice of a real, larger fill
+    assert fill_floor_by_order_day(rows, DAY_ORDERS) == {("1001", SENT_DAY): 9}
+
+
+def test_the_floor_ignores_another_orders_rows_and_never_exceeds_the_sum() -> None:
+    other = ("2002", 8, "websocket", SENT_AT)
+    rows = [_row(3), _row(6), other]
+    floor = fill_floor_by_order_day(rows, DAY_ORDERS)
+    assert floor == {("1001", SENT_DAY): 6}
+    executed = executed_by_order_day(rows, DAY_ORDERS)
+    assert all(floor[order] <= executed[order] for order in floor)
+
+
+def test_a_floor_larger_than_its_order_is_a_conflict_not_a_bound() -> None:
+    ledger = _ledger(lifecycle="pending")
+    block = build_kis_exposure(
+        intent_snapshot(), [SUBMIT], _rows_evidence(ledger, [_row(11)])
+    )
+    assert _lower(block) == (None, None, "fill_evidence_conflict")
+
+
+def test_evidence_without_a_floor_is_an_unknown_never_a_zero() -> None:
+    ledger = _ledger(lifecycle="cancelled", status="cancelled", confirmed=True)
+    evidence = LedgerEvidence(orders_by_root={"key-00001": (ledger,)})
+    assert evidence.fill_floor_by_order_day is None
+    block = build_kis_exposure(intent_snapshot(), _cancel_of_submit(), evidence)
+    assert _lower(block) == (None, None, "no_ledger_evidence")
+    assert _final(block)[0] is None
+
+
 @pytest.mark.parametrize(
     ("state", "executed", "ledger", "expected"),
     [
@@ -953,6 +1046,8 @@ def test_upbit_lower_bound_is_the_ledger_fills_of_its_own_uuid(
     [
         (_order("k1", evidence=None), None),  # a uuid and ledger fills, no broker read
         (_order("k1", mode="shadow"), "shadow_order"),
+        # A real shadow child carries no broker uuid and no evidence row.
+        (_order("k1", mode="shadow", uuid=None), "shadow_order"),
     ],
 )
 def test_upbit_lower_bound_without_a_broker_read_or_for_a_shadow(
@@ -964,6 +1059,43 @@ def test_upbit_lower_bound_without_a_broker_read_or_for_a_shadow(
     value, _, got = _lower(block)
     assert got == reason
     assert (value is None) == (reason is not None)
+
+
+def test_a_shadow_order_names_the_same_reason_in_every_field() -> None:
+    """The lower bound agrees with the final quantity and the cancel verdict."""
+    block = build_upbit_exposure(
+        upbit_intent(),
+        [child_row("k1")],
+        [_order("k1", mode="shadow", uuid=None)],
+        {},
+    )
+    evidence = block["orders"][0]["cancel_evidence"]
+    assert evidence["reason"] == "shadow_order"
+    assert evidence["broker_final_filled_qty_reason"] == "shadow_order"
+    assert evidence["ledger_filled_qty_lower_bound_reason"] == "shadow_order"
+
+
+@pytest.mark.parametrize(
+    ("state", "executed", "ledger", "expected"),
+    [
+        # A read that is not final: the ledger may repeat one trade a producer wrote
+        # twice, and the broker's own volume at the read caps it.
+        ("wait", "2", "5", ("2", None)),
+        ("wait", "5", "2", ("2", None)),  # a late ledger stays the smaller figure
+        ("cancel", "5", "5", ("5", None)),
+    ],
+)
+def test_upbit_lower_bound_is_capped_by_the_brokers_own_volume(
+    state: str, executed: str, ledger: str, expected: tuple[Any, Any]
+) -> None:
+    block = build_upbit_exposure(
+        upbit_intent(),
+        [child_row("k1")],
+        [_order("k1", evidence=(state, executed))],
+        {"uuid-1": Decimal(ledger)},
+    )
+    value, _, reason = _lower(block)
+    assert (value, reason) == expected
 
 
 def test_upbit_lower_bound_with_no_matching_order_is_null_with_a_reason() -> None:

@@ -264,13 +264,24 @@ in `docs/agent-contracts/broker-and-ledger-contracts.md` (the hk 8004 section).
     means 0, and a missing fill notice is not "nothing traded". For `upbit_live` it is
     the broker's executed volume once the order is read in a final state. For
     `kis_mock` the database holds no order-level broker total (that source is follow-up
-    hk 8029), so a number is served only for a single order whose fill notices add up
-    to its whole quantity; a confirmed cancel, an expiry or a partial fill answer `null`.
-  - `ledger_filled_qty_lower_bound` is what the order's in-effect execution-ledger fill
-    notices add up to, with `ledger_filled_qty_lower_bound_basis`
-    (`execution_ledger_fill_notices`). It is **a lower bound**: a notice not ingested
-    yet is absent, so the broker may have filled more, never less. **Size a dependent
-    sell from this value only**: it can under-sell, never over-sell. `"0"` is a real
-    lower bound, not a final zero. It is `null` (with
+    hk 8029), so a number is served only for a single order that the ledger *proves*
+    filled in full (see the lower bound below); a confirmed cancel, an expiry or a
+    partial fill answer `null`.
+  - `ledger_filled_qty_lower_bound` is what the execution ledger *proves* the order
+    filled, with `ledger_filled_qty_lower_bound_basis` (`execution_ledger_fill_notices`).
+    It is **a lower bound**: a fill not ingested yet is absent, so the broker may have
+    filled more, never less. **Size a dependent sell from this value only**: it can
+    under-sell, never over-sell. `"0"` is a real lower bound, not a final zero. For
+    `kis_mock` it is the broker's cumulative row once the ledger has one, otherwise the
+    **largest single** fill notice, never their sum: fillwire and the in-app monitor
+    can each write one execution (ROB-1379), so adding notices could count a fill twice
+    until a reconcile books the order; two equal partial fills cannot be told from one
+    fill written twice, so the bound may be smaller than what was filled. For
+    `upbit_live` it is the ledger fills of the order's uuid, capped by the broker's
+    executed volume wherever the broker has read the order. **Limit:** an Upbit order
+    the broker has never read is the ledger's figure alone, and two websocket producers
+    writing one trade twice before a reconcile are not excluded there (the Upbit
+    producers' `fill_seq` derivation was not verified). It is `null` (with
     `ledger_filled_qty_lower_bound_reason`) only when the fills cannot be tied to the
-    order for certain; treat `null` as "do not size from it yet".
+    order for certain or the evidence carries none (`no_ledger_evidence`); treat `null`
+    as "do not size from it yet".
