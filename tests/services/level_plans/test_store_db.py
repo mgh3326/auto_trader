@@ -188,6 +188,26 @@ async def test_as_of_plan_excludes_writer_transaction_straddling_cutoff(
         assert plan is None
 
 
+async def test_a_newer_mock_account_batch_does_not_become_the_current_batch(
+    db_session,
+) -> None:
+    """hk 8051: market-level live reads keep returning the newest live batch."""
+    symbol = _symbol()
+    now = await _newest_now(db_session)
+    live_id = await store.insert_batch(db_session, _batch(symbol, now=now))
+    mock = replace(
+        _batch(symbol, now=now + timedelta(minutes=5)),
+        params={"top_n": 20, "account": "kis_mock"},
+    )
+    mock_id = await store.insert_batch(db_session, mock)
+    await db_session.commit()
+
+    assert mock_id > live_id
+    current = await service.read_current(db_session, "kr", symbol=symbol)
+    assert current is not None
+    assert current["params"] == {"top_n": 20}  # the live batch, not the mock one
+
+
 async def test_rows_are_served_with_exact_decimal_strings(db_session) -> None:
     symbol = _symbol()
     now = await _newest_now(db_session)

@@ -844,6 +844,16 @@ _RESERVATION_SQL: dict[str, str] = {
 }
 
 
+#: The kis_mock plan set (hk 8051) reserves against the mock account's own open sell
+#: orders only: a live order on the same symbol belongs to another account.
+_KIS_MOCK_RESERVATION_SQL = f"""
+    SELECT symbol, quantity AS remaining
+      FROM review.kis_mock_order_ledger
+     WHERE side = 'sell' AND currency = 'KRW' AND created_at >= :since
+       AND lifecycle_state IN {_OPEN_ORDER_STATES}
+"""
+
+
 @dataclass(frozen=True, slots=True)
 class SellReservations:
     """Open sell-order quantity per symbol, or why it could not be read.
@@ -858,7 +868,7 @@ class SellReservations:
 
 
 async def sell_reservations(
-    db: AsyncSession, market: str, cutoff: datetime
+    db: AsyncSession, market: str, cutoff: datetime, *, kis_mock_only: bool = False
 ) -> SellReservations:
     """Open sell orders for ``market`` as the order ledgers show them at ``cutoff``.
 
@@ -866,7 +876,10 @@ async def sell_reservations(
     empty. A read error is reported, never turned into "no reservations".
     """
     plan_market = "kr" if market in ("kr", "kr_nxt") else market
-    sql = _RESERVATION_SQL.get(plan_market)
+    if kis_mock_only:
+        sql = _KIS_MOCK_RESERVATION_SQL if plan_market == "kr" else None
+    else:
+        sql = _RESERVATION_SQL.get(plan_market)
     if sql is None:
         return SellReservations(False, "sell_reservation_market_unsupported")
     try:

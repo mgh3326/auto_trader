@@ -13,13 +13,14 @@ import json
 import logging
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.level_plans import held as held_rules
+from app.services.level_plans import mock_account as mock_rules
 from app.services.level_plans import readers, scoring
 from app.services.level_plans.rules import (
     Bar,
@@ -159,6 +160,7 @@ async def build_market(
     configured_symbols: Sequence[str] = (),
     scoring_run: scoring.ScoringRun | None = None,
     long_term_theses: Mapping[str, str] | None = None,
+    mock_account: mock_rules.MockAccount | None = None,
 ) -> MarketPlans:
     """Build one market's batch. Raises ``CalendarUnavailable`` on a calendar gap.
 
@@ -170,6 +172,17 @@ async def build_market(
     operator declared long-term to their thesis state.
     """
     theses = _checked_theses(long_term_theses)
+    if mock_account is not None:
+        # hk 8051: the kis_mock plan set. Everything below is the live path.
+        return await _build_mock_market(
+            db,
+            market,
+            top_n=top_n,
+            now=now,
+            scoring_run=scoring_run,
+            theses=theses,
+            mock_account=mock_account,
+        )
     observed_now = now or datetime.now(UTC)
     cutoff_at = observed_now
     session = await readers.session_date_for(market, cutoff_at)
@@ -268,6 +281,122 @@ async def build_market(
     )
 
 
+async def _build_mock_market(
+    db: AsyncSession,
+    market: str,
+    *,
+    top_n: int,
+    now: datetime | None,
+    scoring_run: scoring.ScoringRun | None,
+    theses: Mapping[str, str],
+    mock_account: mock_rules.MockAccount,
+) -> MarketPlans:
+    """The kis_mock plan set (hk 8051): buy rows and held rows for the mock account.
+
+    Candidates are the run's ranked buys plus every symbol the mock account holds;
+    the run's own sell board (the live accounts' holdings) is not used. Every row is
+    ``account_type`` mock under the unchanged buy (hk 8003) and held (hk 8024)
+    rules, bound to the same scoring run id. A failed or unproven mock holdings read
+    leaves the held symbols out with its reason, never as "no holdings". Symbols the
+    operator watchlist lists for live are left out and named in the params: a mock
+    row for one of them would advance the live plan's version.
+    """
+    if market not in mock_rules.SUPPORTED_MARKETS:
+        raise ValueError("mock_account_market_unsupported")
+    if scoring_run is None:
+        raise ValueError("mock_account_requires_scoring_run")
+    observed_now = now or datetime.now(UTC)
+    cutoff_at = observed_now
+    session = await readers.session_date_for(market, cutoff_at)
+    try:
+        expires_at: datetime | None = await readers.valid_until_for(
+            market, session, cutoff_at
+        )
+    except readers.CalendarUnavailable:
+        expires_at = None
+
+    live_listed = set(await readers.watchlist_bounds(db, market) or {})
+    warnings: list[str] = ["mock_account_watchlist_not_applicable"]
+
+    positions = mock_account.positions
+    held_symbols = (
+        frozenset(s for s, qty in positions.quantities.items() if qty > 0)
+        if positions.usable
+        else frozenset()
+    )
+    # The run's sell board is the live accounts' holdings: only its buy board feeds
+    # a mock build.
+    buy_only = replace(scoring_run, boards={**scoring_run.boards, "sell": ()})
+    selection = scoring.select(buy_only, limit=top_n)
+    picks = dict(selection.picks)
+    candidates = list(selection.symbols)
+    unranked = {
+        pick.symbol: pick.unranked_reason
+        for pick in scoring_run.boards.get("buy", ())
+        if pick.rank is None
+    }
+    for symbol in sorted(held_symbols):
+        if symbol not in candidates:
+            candidates.append(symbol)
+        if symbol not in picks:
+            for board in scoring.BOARDS:
+                found = next(
+                    (
+                        p
+                        for p in scoring_run.boards.get(board, ())
+                        if p.symbol == symbol
+                    ),
+                    None,
+                )
+                if found is not None:
+                    picks[symbol] = found
+                    break
+    skipped_live = sorted(s for s in candidates if s in live_listed)
+    if skipped_live:
+        candidates = [s for s in candidates if s not in live_listed]
+        held_symbols = held_symbols - live_listed
+        warnings.append("mock_account_live_listed_skipped")
+    if not positions.usable:
+        warnings.append("mock_holdings_unavailable")
+        warnings.append("held_reduce_skipped")
+    if not candidates:
+        warnings.append("scoring_run_no_candidates")
+    symbols = [s for s in candidates if re.fullmatch(SYMBOL_PATTERN[market], s)]
+    if len(symbols) != len(candidates):
+        warnings.append("invalid_symbols_skipped")
+
+    reservations = (
+        await readers.sell_reservations(db, market, cutoff_at, kis_mock_only=True)
+        if held_symbols
+        else readers.SellReservations(False, "not_read")
+    )
+    held = HeldInputs(positions, reservations, theses, frozenset(held_symbols))
+    record = {
+        **mock_account.record,
+        "scoring_run_id": scoring_run.run_id,
+        "live_listed_skipped": skipped_live,
+    }
+    return await _assemble(
+        db,
+        market=market,
+        symbols=symbols,
+        session=session,
+        cutoff_at=cutoff_at,
+        observed_at=observed_now,
+        expires_at=expires_at,
+        watchlist=None,
+        warnings=warnings,
+        top_n=top_n,
+        configured=(),
+        scoring_run=scoring_run,
+        picks=picks,
+        excluded={},
+        held_excluded={s: unranked[s] for s in held_symbols if s in unranked},
+        held=held,
+        mock_record=record,
+    )
+
+
 def _checked_theses(theses: Mapping[str, str] | None) -> dict[str, str]:
     """Operator-declared long-term thesis states, refused unless closed words."""
     checked: dict[str, str] = {}
@@ -335,6 +464,7 @@ async def _assemble(
     excluded: dict[str, str] | None = None,
     held_excluded: dict[str, str] | None = None,
     held: HeldInputs | None = None,
+    mock_record: dict | None = None,
 ) -> MarketPlans:
     extra_warnings = list(warnings)
     picks = picks or {}
@@ -435,6 +565,7 @@ async def _assemble(
             buy_exclusion=excluded.get(symbol) or held_excluded.get(symbol),
             buy_excluded=symbol in excluded,
             held_record=held_record,
+            mock_record=mock_record,
         )
 
     return MarketPlans(
@@ -450,10 +581,25 @@ async def _assemble(
             **(
                 {
                     "scoring_run_id": scoring_run.run_id,
-                    "holdings_state": scoring.holdings_state(scoring_run),
-                    "held": _held_params(held, plans, symbols),
+                    "holdings_state": (
+                        mock_record["holdings_state"]
+                        if mock_record is not None
+                        else scoring.holdings_state(scoring_run)
+                    ),
+                    "held": (
+                        _mock_unread_params(held)
+                        if mock_record is not None
+                        and held is not None
+                        and not held.positions.usable
+                        else _held_params(held, plans, symbols)
+                    ),
                 }
                 if scoring_run is not None
+                else {}
+            ),
+            **(
+                {"account": "kis_mock", "mock_account": mock_record}
+                if mock_record
                 else {}
             ),
         },
@@ -481,6 +627,16 @@ def _held_context(
         thesis_state=held.theses.get(symbol),
         session_date=session,
     )
+
+
+def _mock_unread_params(held: HeldInputs) -> dict:
+    """A mock build whose holdings were not read: no rows, and the reason why."""
+    return {
+        "sell_symbols": 0,
+        "rows": 0,
+        "skipped_reason": held.positions.reason,
+        "skipped_symbols": [],
+    }
 
 
 def _held_params(
@@ -540,6 +696,7 @@ def _input_record(
     buy_exclusion: str | None = None,
     buy_excluded: bool = False,
     held_record: dict | None = None,
+    mock_record: dict | None = None,
 ) -> dict:
     def dec(value: Decimal | None) -> str | None:
         return None if value is None else str(value)
@@ -597,6 +754,17 @@ def _input_record(
         "market": market,
         # hk 8024: a held symbol's basis, quantity and thesis (reduce/hold/watch).
         **({"held": held_record} if held_record is not None else {}),
+        # hk 8051: the mock account's plan set. Every row names the account and
+        # the run it is bound to, ranked or not.
+        **(
+            {
+                "account": "kis_mock",
+                "scoring_run_id": mock_record["scoring_run_id"],
+                "mock_holdings_basis": mock_record["holdings_basis"],
+            }
+            if mock_record is not None
+            else {}
+        ),
         # The scoring board row this plan was built from, when the build named
         # a run. The read API finds derived plans by ``scoring_run_id``.
         **(
