@@ -26,14 +26,14 @@ _COLLECTIONS: dict[str, dict[str, str | None]] = {
     "research.kr_candles_1m": {
         "day": "session_date_kst",
         "symbol": "symbol",
-        "late": "CASE WHEN batch_id NOT ILIKE '%backfill%' AND batch_id NOT ILIKE 'promote-%' THEN retrieved_at > time_utc + interval '1 minute' END",
+        "late": "CASE WHEN batch_id NOT ILIKE '%backfill%' AND batch_id NOT ILIKE 'promote-%' THEN retrieved_at > time_utc + interval '70 seconds' END",
         "bar_time": "time_utc",
         "partition": "venue",
     },
     "research.us_candles_1m": {
         "day": "session_date",
         "symbol": "symbol",
-        "late": "CASE WHEN batch_id NOT ILIKE '%backfill%' AND batch_id NOT ILIKE 'promote-%' THEN retrieved_at > time_utc + interval '1 minute' END",
+        "late": "CASE WHEN batch_id NOT ILIKE '%backfill%' AND batch_id NOT ILIKE 'promote-%' THEN retrieved_at > time_utc + interval '70 seconds' END",
         "bar_time": "time_utc",
         "partition": "venue",
     },
@@ -44,7 +44,7 @@ _COLLECTIONS: dict[str, dict[str, str | None]] = {
         "bar_time": "bucket_start",
         "partition": "venue",
         "gap_interval": "5 minutes",
-        "where": "bucket_start >= (:start_day::timestamp AT TIME ZONE 'Asia/Seoul') AND bucket_start < (:end_day::timestamp AT TIME ZONE 'Asia/Seoul')",
+        "where": "bucket_start >= (CAST(:start_day AS timestamp) AT TIME ZONE 'Asia/Seoul') AND bucket_start < (CAST(:end_day AS timestamp) AT TIME ZONE 'Asia/Seoul')",
     },
     "research.kr_candles_1m_toss": {
         "day": "session_date_kst",
@@ -56,7 +56,7 @@ _COLLECTIONS: dict[str, dict[str, str | None]] = {
     "research.toss_investor_ranking_snapshots": {
         "day": "(ranked_at AT TIME ZONE 'Asia/Seoul')::date",
         "symbol": None,
-        "late": "first_received_at > ranked_at",
+        "late": "CASE WHEN ranked_at IS NOT NULL AND first_received_at IS NOT NULL THEN first_received_at > ranked_at END",
     },
     "research.toss_investor_ranking_rows": {
         "day": "(s.ranked_at AT TIME ZONE 'Asia/Seoul')::date",
@@ -84,7 +84,7 @@ _COLLECTIONS: dict[str, dict[str, str | None]] = {
     "research.toss_sector_ranking_snapshots": {
         "day": "(first_received_at AT TIME ZONE 'Asia/Seoul')::date",
         "symbol": None,
-        "late": "provider_time IS NOT NULL AND first_received_at > provider_time",
+        "late": "CASE WHEN provider_time IS NOT NULL AND first_received_at IS NOT NULL THEN first_received_at > provider_time END",
     },
     "research.toss_sector_ranking_rows": {
         "day": "(s.first_received_at AT TIME ZONE 'Asia/Seoul')::date",
@@ -95,7 +95,7 @@ _COLLECTIONS: dict[str, dict[str, str | None]] = {
     "public.market_events": {
         "day": "event_date",
         "symbol": "symbol",
-        "late": "release_time_utc IS NOT NULL AND first_received_at > release_time_utc",
+        "late": "CASE WHEN release_time_utc IS NOT NULL AND first_received_at IS NOT NULL THEN first_received_at > release_time_utc END",
     },
     "public.invest_screener_snapshots": {
         "day": "snapshot_date",
@@ -108,16 +108,16 @@ _COLLECTIONS: dict[str, dict[str, str | None]] = {
         "late": None,
     },
     "public.crypto_candles_1m": {
-        "day": "c.time::date",
+        "day": "(c.time AT TIME ZONE 'UTC')::date",
         "symbol": "ci.venue_symbol",
         "late": None,
         "from": "public.crypto_candles_1m c JOIN public.crypto_instruments ci ON ci.id = c.instrument_id",
-        "where": "c.time >= (:start_day::timestamp AT TIME ZONE 'UTC') AND c.time < (:end_day::timestamp AT TIME ZONE 'UTC')",
+        "where": "c.time >= (CAST(:start_day AS timestamp) AT TIME ZONE 'UTC') AND c.time < (CAST(:end_day AS timestamp) AT TIME ZONE 'UTC')",
     },
     "research.kr_auction_observations": {
         "day": "session_date",
         "symbol": "symbol",
-        "late": "provider_time_utc IS NOT NULL AND first_received_at > provider_time_utc",
+        "late": "CASE WHEN provider_time_utc IS NOT NULL AND first_received_at IS NOT NULL THEN first_received_at > provider_time_utc END",
     },
 }
 

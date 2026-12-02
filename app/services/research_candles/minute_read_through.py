@@ -18,6 +18,7 @@ from app.core.db import AsyncSessionLocal
 from app.schemas.research_minute_read import MinuteReadKey, MinuteReadStatus
 from app.services import kis_p2_active
 from app.services.brokers.kis.client import KISClient
+from app.services.collection_usage import record_collection_reader_hits
 from app.services.market_events.session_calendar import previous_trading_session
 from app.services.research_candles import minute_requests as requests
 from app.services.research_candles import session_minutes_collector as collector
@@ -79,6 +80,9 @@ async def _rows(
             "start": start,
             "end": end,
         },
+    )
+    await record_collection_reader_hits(
+        "kr_candles_1m" if key.market == "kr" else "us_candles_1m"
     )
     return [dict(row) for row in result.mappings()]
 

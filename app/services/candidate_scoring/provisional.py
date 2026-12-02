@@ -197,6 +197,12 @@ _UPBIT_MINUTES = text("""
        AND c.time >= :lo AND c.time < :hi
 """).bindparams(bindparam("symbols", expanding=True))
 
+_MINUTE_COLLECTIONS = {
+    "kr": "kr_candles_1m",
+    "us": "us_candles_1m",
+    "upbit": "crypto_candles_1m",
+}
+
 # A trade bar (volume > 0) of the cutoff's own session that was already received
 # proves the symbol is collected; without one the factor is `not_collected`, not
 # `stale`. Like the Upbit probe, the receipt must precede the cutoff: a row
@@ -417,13 +423,6 @@ async def _add_sector_strength(
 ) -> dict[str, Any]:
     from app.services.invest_sector_strength import sector_strength_at
 
-    await record_collection_reader_hits(
-        "toss_sector_ranking_snapshots",
-        "toss_sector_ranking_rows",
-        "toss_sector_tree_versions",
-        "toss_sectors",
-        "toss_sector_members",
-    )
     snapshot = await sector_strength_at(db, market, known_at=cutoff)
     applied: dict[str, str | None] = {}
     reasons: dict[str, UnusedReason] = {}
@@ -887,10 +886,9 @@ async def _read_intraday(
     window: MinuteWindow,
     bars: Mapping[str, Sequence[Bar]],
 ) -> tuple[dict[str, Observation], dict[str, UnusedReason], date | None]:
-    if market == "kr":
-        await record_collection_reader_hits("kr_candles_1m")
-    elif market == "us":
-        await record_collection_reader_hits("us_candles_1m")
+    collection = _MINUTE_COLLECTIONS.get(market)
+    if collection is not None:
+        await record_collection_reader_hits(collection)
     first = await _first_minute_session(db, market, cutoff)
     denominators = (
         await _kr_references(db, cutoff, symbols, bars)
