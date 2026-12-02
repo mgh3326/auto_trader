@@ -13,7 +13,7 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.services.level_plans import v2
+from app.services.level_plans import v2, versioning
 from app.services.level_plans.producer import MarketPlans, input_sha256
 
 __all__ = ["insert_batch"]
@@ -40,6 +40,17 @@ _NEXT_VERSION = text(
     """
 )
 
+#: The newest stored plan of a symbol: its version and execution fields.
+_LATEST = text(
+    f"""
+    SELECT plan_version, {", ".join(versioning.EXECUTION_FIELDS)}
+      FROM public.level_plans
+     WHERE market = :market AND symbol = :symbol
+     ORDER BY plan_version DESC, id DESC
+     LIMIT 1
+    """
+)
+
 _INSERT_PLAN = text(
     """
     INSERT INTO public.level_plans
@@ -50,7 +61,7 @@ _INSERT_PLAN = text(
        atr, support_price, resistance_price, reason_detail, input_sha256, inputs,
        scoring_run_id, session, venue, account_type, side, rule_version, horizon,
        trigger_kind, trigger_params, price_method, price_lower, price_upper,
-       judgement, thesis_state, next_review_date)
+       price_params, judgement, thesis_state, next_review_date)
     VALUES
       (:batch_id, :market, :symbol, :plan_version, :state, :reason_code,
        :rationale_codes, :quote_currency, :buy_limit_price, :buy_max_price,
@@ -61,7 +72,7 @@ _INSERT_PLAN = text(
        CAST(:scoring_run_id AS uuid), :session, :venue, :account_type, :side,
        :rule_version, :horizon, :trigger_kind,
        CAST(:trigger_params AS jsonb), :price_method, :price_lower, :price_upper,
-       :judgement, :thesis_state, :next_review_date)
+       CAST(:price_params AS jsonb), :judgement, :thesis_state, :next_review_date)
     """
 )
 
@@ -89,21 +100,19 @@ async def insert_batch(db: AsyncSession, batch: MarketPlans) -> int:
     for plan in batch.plans:
         key = f"level-plan:{plan.market}:{plan.symbol}"
         await db.execute(_LOCK_SYMBOL, {"key": key})
-        plan_version = (
-            await db.execute(
-                _NEXT_VERSION, {"market": plan.market, "symbol": plan.symbol}
-            )
-        ).scalar_one()
         inputs = batch.inputs.get(plan.symbol, {})
-        fields = v2.derive(
+        fields = v2.derive_for_store(
+            scoring_board=inputs.get("scoring_board"),
             market=plan.market,
             state=plan.state,
             buy_limit_price=plan.buy_limit_price,
             buy_max_price=plan.buy_max_price,
+            quantity=plan.quantity,
             mock_only=plan.mock_only,
             cutoff_at=batch.cutoff_at,
             rules_version=batch.rules_version,
         )
+        plan_version = await _plan_version(db, plan.market, plan.symbol, plan, fields)
         await db.execute(
             _INSERT_PLAN,
             {
@@ -150,12 +159,62 @@ async def insert_batch(db: AsyncSession, batch: MarketPlans) -> int:
                 "price_method": fields.price_method,
                 "price_lower": fields.price_lower,
                 "price_upper": fields.price_upper,
+                "price_params": (
+                    None if fields.price_params is None else _json(fields.price_params)
+                ),
                 "judgement": fields.judgement,
                 "thesis_state": fields.thesis_state,
                 "next_review_date": fields.next_review_date,
             },
         )
     return batch_id
+
+
+async def _plan_version(
+    db: AsyncSession, market: str, symbol: str, plan, fields
+) -> int:
+    """Keep the newest version when the plan's execution is unchanged, else advance.
+
+    Runs under the per-symbol advisory lock, so two producers cannot disagree.
+    """
+    latest = (
+        (await db.execute(_LATEST, {"market": market, "symbol": symbol}))
+        .mappings()
+        .first()
+    )
+    if latest is None:
+        return 1
+    candidate = {
+        "state": plan.state,
+        "side": fields.side,
+        "horizon": fields.horizon,
+        "rule_version": fields.rule_version,
+        "venue": fields.venue,
+        "session": fields.session,
+        "account_type": fields.account_type,
+        "trigger_kind": fields.trigger_kind,
+        "trigger_params": fields.trigger_params,
+        "price_method": fields.price_method,
+        "price_lower": fields.price_lower,
+        "price_upper": fields.price_upper,
+        "price_params": fields.price_params,
+        "quantity": plan.quantity,
+        "valid_until": plan.valid_until,
+        "invalidation_price": plan.invalidation_price,
+        "stop_price": plan.stop_price,
+        "sell_target_price": plan.sell_target_price,
+        "judgement": fields.judgement,
+        "thesis_state": fields.thesis_state,
+        "next_review_date": fields.next_review_date,
+    }
+    # next_review_date is ISO text on the candidate and a date on the stored row.
+    if versioning.execution_key(candidate) == versioning.execution_key(latest):
+        return int(latest["plan_version"])
+    return int(
+        (
+            await db.execute(_NEXT_VERSION, {"market": market, "symbol": symbol})
+        ).scalar_one()
+    )
 
 
 def _scoring_run_id(params: dict) -> str | None:

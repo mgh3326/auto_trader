@@ -107,6 +107,8 @@ RATIONALE_CODES: Final[tuple[str, ...]] = (
     "expiry_passed",
     # hk 8005: the scoring run excluded the symbol from its buy board
     "scoring_run_excluded",
+    # hk 8003: a long-horizon hold has no order, so it is a watch row with this reason
+    "long_horizon_hold",
 )
 
 WATCH_REASONS: Final[frozenset[str]] = frozenset(
@@ -129,6 +131,7 @@ WATCH_REASONS: Final[frozenset[str]] = frozenset(
         "symbol_not_nxt_eligible",
         "expiry_passed",
         "scoring_run_excluded",
+        "long_horizon_hold",
     }
 )
 
@@ -189,11 +192,9 @@ DEFAULT_BUDGET: Final[dict[str, Decimal]] = {
 }
 
 # ---------------------------------------------------------------------------
-# Plan v2 plumbing (hk 8002). Closed vocabularies for the stored v2 fields. They
-# carry no rule: ``level-plan-v1`` numbers map into them unchanged, and the
-# reduce side, the long horizon and further trigger/price methods are filled in
-# by the rule work (hk 8003). The migration repeats these literals and a test
-# compares the two.
+# Plan v2 (hk 8002 plumbing, hk 8003 rule). Closed vocabularies for the stored v2
+# fields. The rule that fills them is ``trigger_rules``; the migrations repeat these
+# literals and tests compare the two.
 # ---------------------------------------------------------------------------
 
 #: Trading session a plan row is meant to trade in. ``us_day`` is the Toss/KIS
@@ -227,13 +228,23 @@ HORIZONS: Final[tuple[str, ...]] = ("short", "long")
 #: Long-horizon judgement of a held position (``None`` when not yet judged).
 JUDGEMENTS: Final[tuple[str, ...]] = ("hold", "reduce", "exit")
 THESIS_STATES: Final[tuple[str, ...]] = ("intact", "weakened", "broken", "unreviewed")
-#: What starts the order. ``price_at_or_below`` is the level the buy plan waits
-#: for; the reference price (ask, bid, last) is not part of the v1 numbers and is
-#: added by the rule work as new kinds.
-TRIGGER_KINDS: Final[tuple[str, ...]] = ("price_at_or_below", "price_at_or_above")
-#: How the order price is chosen once triggered. ``limit_zone`` is a limit order
-#: priced between ``lower_bound`` and ``upper_bound``.
-PRICE_METHODS: Final[tuple[str, ...]] = ("limit_zone",)
+#: What starts the order. ``price_at_or_below``/``price_at_or_above`` are the hk 8002
+#: kinds (no reference price named); rows stored then keep them. hk 8003 adds the
+#: two kinds of the v2 rule (``trigger_rules``): ``ask_at_or_below`` (buy, best ask
+#: against the buy limit) and ``bid_target_or_stop`` (reduce, best bid against the
+#: target with depth, or the stop).
+TRIGGER_KINDS: Final[tuple[str, ...]] = (
+    "price_at_or_below",
+    "price_at_or_above",
+    "ask_at_or_below",
+    "bid_target_or_stop",
+)
+#: How the order price is chosen once triggered. ``limit_zone`` (hk 8002) is a
+#: limit priced between ``lower_bound`` and ``upper_bound``. hk 8003: ``limit_at_plan``
+#: is a limit at ``lower_bound`` (the buy limit) that never exceeds ``upper_bound``;
+#: ``limit_at_bid`` is a limit at the best bid clamped into
+#: ``[lower_bound, upper_bound]`` (= ``[stop, target]``).
+PRICE_METHODS: Final[tuple[str, ...]] = ("limit_zone", "limit_at_plan", "limit_at_bid")
 
 #: The (market, venue, session) combinations a row may carry.
 MARKET_VENUE_SESSIONS: Final[tuple[tuple[str, str, str], ...]] = (

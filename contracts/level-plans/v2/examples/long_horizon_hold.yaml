@@ -1,0 +1,62 @@
+# hk 8003: a long-horizon hold. It starts no order, so the row is state watch with
+# reason long_horizon_hold; judgement and next_review_date are the output. Reaching a
+# short-term target does not change it (that is the short reduce row's target leg).
+# Synthetic values.
+success: true
+schema_version: level-plans/v2
+market: kr
+batch_id: 4104
+scoring_run_id: 11111111-1111-4111-8111-111111111111
+generated_at: '2026-12-02T07:52:00+00:00'
+cutoff_at: '2026-12-02T07:52:00+00:00'
+session_date: '2026-12-02'
+rules_version: level-plan-v1
+params:
+  top_n: 20
+  scoring_run_id: 11111111-1111-4111-8111-111111111111
+watchlist_state: present
+warnings: []
+plan_count: 1
+plans:
+- plan_id: 90030
+  batch_id: 4104
+  plan_version: 1
+  scoring_run_id: 11111111-1111-4111-8111-111111111111
+  scoring_board: sell
+  scoring_rank: 2
+  scoring_score: '0.2100'
+  symbol: '234567'
+  state: watch
+  reason_code: long_horizon_hold
+  rationale_codes:
+  - long_horizon_hold
+  quote_currency: KRW
+  session: krx_regular
+  venue: KRX
+  account_type: mock
+  side: reduce
+  rule_version: level-plan-v2-rule-1
+  horizon: long
+  v2_source: stored
+  trigger: null
+  order_price: null
+  quantity: null
+  notional: null
+  expiry: null
+  invalidation_price: null
+  stop_price: null
+  sell_target_price: null
+  long_horizon:
+    judgement: hold
+    thesis_state: intact
+    next_review_date: '2026-12-16'
+  mock_only: true
+  budget: '1500000'
+  budget_source: default
+  data_cutoff: '2026-12-02T07:52:00+00:00'
+  last_bar_at: null
+  atr: null
+  support_price: null
+  resistance_price: null
+  reason_detail: null
+  input_sha256: '5555555555555555555555555555555555555555555555555555555555555555'

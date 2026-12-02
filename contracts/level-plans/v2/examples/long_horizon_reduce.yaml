@@ -1,5 +1,5 @@
-# Shape example for the rule work (hk 8003): a reduce row on the long horizon.
-# level-plan-v1 never produces it; the closed vocabularies already accept it.
+# A reduce row on the long horizon (thesis weakened -> judgement reduce): the
+# order uses the same reduce method as the short row. Synthetic; no producer writes it yet.
 success: true
 schema_version: level-plans/v2
 market: us
@@ -8,7 +8,7 @@ scoring_run_id: null
 generated_at: '2026-12-02T13:00:00+00:00'
 cutoff_at: '2026-12-02T13:00:00+00:00'
 session_date: '2026-12-02'
-rules_version: synthetic-reduce-v0
+rules_version: level-plan-v1
 params: {}
 watchlist_state: absent
 warnings: []
@@ -18,6 +18,9 @@ plans:
   batch_id: 4102
   plan_version: 5
   scoring_run_id: null
+  scoring_board: null
+  scoring_rank: null
+  scoring_score: null
   symbol: SYNTH
   state: active
   reason_code: null
@@ -28,23 +31,32 @@ plans:
   venue: US
   account_type: live
   side: reduce
-  rule_version: synthetic-reduce-v0
+  rule_version: level-plan-v2-rule-1
   horizon: long
   v2_source: stored
   trigger:
-    kind: price_at_or_above
+    kind: bid_target_or_stop
     params:
-      price: '52.5'
+      quote_field: best_bid
+      target_price: '53'
+      stop_price: '48'
+      min_bid_depth: '10'
+      session: us_regular
+      venue: US
+      max_quote_age_seconds: '5'
   order_price:
-    method: limit_zone
-    lower_bound: '52.5'
+    method: limit_at_bid
+    lower_bound: '47.52'
     upper_bound: '53'
+    params:
+      stop_price: '48'
+      max_slippage_bps: '100'
   quantity: '10'
-  notional: '525'
+  notional: '530'
   expiry: '2026-12-09T23:59:00-05:00'
   invalidation_price: '47'
   stop_price: '48'
-  sell_target_price: '56'
+  sell_target_price: '53'
   long_horizon:
     judgement: reduce
     thesis_state: weakened

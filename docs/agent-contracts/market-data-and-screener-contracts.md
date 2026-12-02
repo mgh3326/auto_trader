@@ -2161,7 +2161,7 @@ KR 단축코드만(hk 6970): `validator.KR_SHORT_CODE`와 같은 `[0-9A-Z]{6}`�
 
 ### 레벨 플랜 v2 저장 필드와 읽기 계약 (hk 8002)
 
-배관만이다 — `level-plan-v1` 규칙·숫자·후보 선정은 바뀌지 않고, 기존 값이 새 필드로 사상된다. 매수/감축 방법(hk 8003),
+배관이다 — `level-plan-v1` 규칙·숫자·후보 선정은 바뀌지 않고, 기존 값이 새 필드로 사상된다(hk 8003이 이 위에 매수/감축 규칙을 얹었다: 아래 "레벨 플랜 v2 규칙" 절). 이 절의 낱말·사상 중 hk 8003 이 바꾼 것은 그 절이 우선한다. 매수/감축 방법(hk 8003),
 E1 의도 발급(hk 8004), Fillwire 감시(hk 7465), 회고(hk 7963/7995)가 이 필드로 조인한다. 방향 정본은
 `decision/2026-12-02/score-plan-trigger-retro-loop` §2b.
 
@@ -2176,36 +2176,78 @@ E1 의도 발급(hk 8004), Fillwire 감시(hk 7465), 회고(hk 7963/7995)가 이
   `session` = `krx_regular|nxt_pre|nxt_after|us_pre|us_regular|us_post|us_day|crypto_24h`(`us_day` 는 토스/KIS 미국 데이마켓 시장 때문에
   더한 값) · `venue` = `KRX|NXT|US|US_DAY|UPBIT|BINANCE`(점수 회차의 venue 와 같고 `US_DAY` 만 더했다) ·
   `account_type` = `live|mock|demo|shadow` · `side` = `buy|reduce` · `horizon` = `short|long` · `judgement` = `hold|reduce|exit`(NULL 가능) ·
-  `thesis_state` = `intact|weakened|broken|unreviewed` · `trigger_kind` = `price_at_or_below|price_at_or_above` · `price_method` = `limit_zone`.
-  (시장, venue, 세션) 조합은 닫혀 있다(`MARKET_VENUE_SESSIONS`). 🔴 이 어휘를 늘리는 것은 새 마이그레이션이다 — hk 8003 이
-  ask/bid 기준 트리거와 가격 방법을 더할 때 그렇게 한다.
+  `thesis_state` = `intact|weakened|broken|unreviewed` · `trigger_kind` = `price_at_or_below|price_at_or_above`(hk 8002; hk 8003 이 `ask_at_or_below|bid_target_or_stop` 을 더했다) · `price_method` = `limit_zone`(hk 8002; hk 8003 이 `limit_at_plan|limit_at_bid` 를 더했다).
+  (시장, venue, 세션) 조합은 닫혀 있다(`MARKET_VENUE_SESSIONS`). 🔴 이 어휘를 늘리는 것은 새 마이그레이션이다(hk 8003 이 `20261202_hk8003_plan_v2_rule` 로 그렇게 했다).
 - **불변식(DB CHECK)**: 그룹 6열은 모두 NULL(v2 이전 행) 이거나 모두 값. `active` v2 행은 트리거·가격 5열이 전부 값이고
   `watch` v2 행은 전부 NULL. `account_type='live'` 는 `mock_only=false` 와 정확히 같다. `price_lower > 0`, `price_upper >= price_lower`.
   `horizon='long'` 은 `thesis_state`·`next_review_date` 필수, `horizon='short'` 는 `judgement`·`thesis_state`·`next_review_date` 가 NULL.
-- **사상(순수 `app/services/level_plans/v2.py::derive`, 저장 경로와 v2 이전 행 읽기 경로가 같은 함수)**: `side='buy'`, `horizon='short'`,
+- **사상(순수 `app/services/level_plans/v2.py::derive` — hk 8003 이후에는 v2 이전 행을 읽을 때와 매도 보드 종목 행을 저장할 때만 쓴다; 매수 행 저장은 `derive_buy`)**: `side='buy'`, `horizon='short'`,
   `rule_version=배치 rules_version`; `session`: `kr→krx_regular`, `us→us_regular`, `us_day→us_day`, `upbit/binance→crypto_24h`,
   `kr_nxt→` 컷오프 KST 08:50 이전 `nxt_pre`·그 뒤 `nxt_after`; `venue` 는 시장별 하나; `account_type`: `mock_only=false→live`,
   `binance→demo`, 그 밖 `mock`(`shadow` 는 기록 전용 예약값이라 이 생산자가 만들지 않는다); `active` 면 트리거 `price_at_or_below`
   `{"price": 매수 지정가}` 와 주문 가격 `limit_zone` 하한=`buy_limit_price`·상한=`buy_max_price`, `watch` 면 둘 다 NULL.
-  트리거의 기준 가격(호가 ask/bid/체결가)은 v1 숫자에 없으므로 말하지 않는다 — hk 8003 이 새 종류로 더한다.
-  감축(`reduce`)·장기 행은 어휘와 스키마만 있고 v1 생산자는 만들지 않는다(기존 `state_fields` CHECK 는 그대로라 감축 행의 활성 형태는
-  hk 8003 이 정한다). 점수 회차의 sell 보드 보유 종목도 지금은 매수 구간 숫자를 가진 `buy` 행이다.
+  이 사상의 트리거(`price_at_or_below`)는 기준 호가를 말하지 않으므로 **어떤 시세로도 주문을 일으키지 않는다** — 그런 행(hk 8002 행, 매도 보드 종목 행)을
+  Fillwire·E1 이 실행 대상으로 읽으면 안 된다. 감축(`reduce`)·장기 행은 hk 8003 의 규칙·어휘만 있고 생산자는 아직 쓰지 않는다. 점수 회차의
+  sell 보드 보유 종목은 지금도 매수 구간 숫자를 가진 `buy` 행이지만 hk 8003 부터 이 hk 8002 사상으로 저장해 실행 대상이 아니다.
 - **`scoring_run_id`**: 배치 `params.scoring_run_id` 를 정규 UUID 로 행마다 저장한다(점수 회차 없이 만든 배치는 NULL, UUID 가 아니면
   어떤 쓰기 전에 `ValueError`). v2 이전 행은 읽을 때 `inputs->>'scoring_run_id'` 로 채운다.
 - **읽기 API v2**: `GET /trading/api/level-plans/v2?market=…[&state=…][&symbol=…]` — v1 과 같은 게이트·토큰(접두 `/trading/api/level-plans`)이고
   같은 최신 배치를 낸다. 응답 `schema_version="level-plans/v2"`, 배치 `batch_id`·`scoring_run_id`, 행마다 `plan_id`·`batch_id`·`plan_version`·
   `scoring_run_id`(조인 키)·`session`/`venue`/`account_type`/`side`/`rule_version`/`horizon`·`trigger{kind,params}`·
-  `order_price{method,lower_bound,upper_bound}`·`quantity`·`expiry`·`invalidation_price`·`stop_price`·`sell_target_price`·
+  `order_price{method,lower_bound,upper_bound,params}`·`scoring_board`/`scoring_rank`/`scoring_score`·`quantity`·`expiry`·`invalidation_price`·`stop_price`·`sell_target_price`·
   `long_horizon{judgement,thesis_state,next_review_date}`(장기일 때만)·`v2_source`(`stored`|`derived`: 저장된 v2 열을 쓰면 `stored`,
   v2 이전 행을 같은 사상으로 만들면 `derived`)와 v1 의 나머지 정보 필드. 수치는 지수·패딩 없는 정확한 십진 문자열(`plain`)이고
   v1 은 DB 가 주는 문자열 그대로라 둘의 자릿수 표기가 다를 수 있다. 🔴 v1 경로·응답은 바이트 동일하다
   (`tests/fixtures/level_plans/v1_read_golden.json` 은 변경 전 origin/main 에서 캡처했고 `test_v2.py::test_the_v1_read_is_unchanged_byte_for_byte` 가 고정).
 - **계약 파일**: `contracts/level-plans/v2/openapi.yaml`(스키마) + `examples/active_kr.yaml`(저장 행과 v2 이전 watch 행)·
-  `examples/long_horizon_reduce.yaml`(hk 8003 용 형태 예시). `tests/contracts/test_level_plans_v2_contract.py` 가 예시·실제 라우트 응답을
+  `examples/long_horizon_reduce.yaml`·`reduce_short_kr.yaml`·`long_horizon_hold.yaml`(hk 8003 규칙 예시). `tests/contracts/test_level_plans_v2_contract.py` 가 예시·실제 라우트 응답을
   스키마로 검증하고 Pydantic 모델과 파일의 필드 집합이 같음을 고정한다. 소비자 핀(`consumers.lock`)은 이 계약에 아직 없다.
 - **테스트**: `tests/services/level_plans/test_v2.py`(사상·읽기 모양·v1 골든), `test_migration_v2_shape.py`(오프라인 렌더, 어휘·CHECK 대조),
 - **E1 소비 (hk 8004)**: level plan 버전 행 하나가 `kis_mock`/KRX 의 불변 E1 v3 의도가 된다 — `scoring_run_id`·batch·plan row·plan 버전을 의도에 결속하고, 같은 (market, symbol)에 더 높은 `plan_version` 이 있으면 아무것도 발급하지 않는다. 규칙·거부 코드·결정성·기존 주문 상태 읽기는 브로커·레저 계약의 「v3 의도 — level plan 버전 결속 (hk 8004)」 절이다. 이 읽기 계약의 필드·어휘는 바뀌지 않았다.
   `test_store_db.py`(CI DB: 쓰기 왕복·v2 이전 행 파생·CHECK 거부), `tests/contracts/test_level_plans_v2_contract.py`.
+
+### 레벨 플랜 v2 규칙 — 매수 방법 하나, 감축 방법 하나 (hk 8003)
+
+방향 정본은 `decision/2026-12-02/score-plan-trigger-retro-loop` §2c다. 순수 규칙은 `app/services/level_plans/trigger_rules.py`(DB·시계·네트워크·브로커 없음)이고
+저장 매핑은 `v2.py`의 `derive_buy`·`derive_reduce`·`derive_long_hold`다. 🔴 hk 8002의 `derive`는 v2 이전 행을 읽을 때 쓰므로 **그대로**다 — 규칙이 없던 때의 행이
+새 규칙을 주장하지 않는다. 행 단위 `rule_version`은 `level-plan-v2-rule-1`(새 규칙으로 저장한 행)이고 배치 `rules_version`은 `level-plan-v1` 그대로다(수준 숫자는 안 바뀌었다).
+마이그레이션 `20261202_hk8003_plan_v2_rule`(추가형, 운영자 적용): 트리거 종류·가격 방법·근거 코드 어휘 CHECK를 넓히고 `price_params`(nullable jsonb) 열과 CHECK를 더한다.
+기존 낱말(`price_at_or_below`·`price_at_or_above`·`limit_zone`)은 hk 8002 행이 쓰므로 남는다. downgrade는 새 낱말·`price_params`를 쓴 행이 있으면 거부한다.
+
+**결정표**
+
+| | 매수 (side buy, short) | 감축 (side reduce, 보유 종목) |
+|---|---|---|
+| 트리거 | `ask_at_or_below`: 최우선 매도호가 ≤ 매수 지정가(`params.price`) | `bid_target_or_stop`: 목표 다리 = 최우선 매수호가 ≥ `params.target_price` **그리고** 최우선 매수호가 가격에 쌓인 잔량(하위 호가 누적 아님) ≥ `params.min_bid_depth`(= 수량); 손절 다리 = 최우선 매수호가 ≤ `params.stop_price`(잔량 불필요, 먼저 판정) |
+| 주문 가격 | `limit_at_plan`: 매수 지정가(`lower_bound`)에 지정가, `upper_bound`(= `buy_max_price`)를 넘지 않는다(추격 금지) | `limit_at_bid`: 최우선 매수호가를 `[lower_bound, upper_bound]`로 자른 지정가. `upper_bound`=목표, `lower_bound`=보호 하한 |
+| 보호 하한 | — | `lower_bound = ceil_tick(stop_price × (1 − max_slippage_bps / 10000))`, `max_slippage_bps = 100`(초기값, 행마다 `order_price.params`에 `stop_price`와 함께 저장). 틱 올림은 주문 가격이 호가 단위여야 해서이며 하한은 손절가를 넘지 않는다 |
+| 수량 | 계획 수량 | 계획 수량 ≤ 증명된 보유 수량(미상·초과는 `RuleRefused`) |
+| 만기·무효화 | 계획의 `expiry`·`invalidation_price` | 같음 |
+
+손절 다리 틈 사례(표의 한 줄): 매수호가가 하한과 손절가 사이면 그 호가에 판다. 하한 아래로 갭이 나면 하한으로 올려 지정가를 두므로 **체결되지 않고 걸려 있을 수 있다** — 규칙은 하한 아래 체결가를 만들지 않는다.
+목표 다리에서 매수호가가 목표보다 높으면 목표로 자른다(시장성 지정가). 목표에 닿았으나 잔량이 부족하면 `wait`(부분 청산을 내지 않는다); 잔량을 모르면 거부한다.
+
+**시세 유효성 (고정 규칙)** — 시세는 계획의 `session`·`venue`와 같고 관측 시각이 `params.max_quote_age_seconds`(`5`) 이내일 때만 트리거를 일으킨다. 이 규칙은 모든 행의 `trigger.params`
+(`session`, `venue`, `max_quote_age_seconds`, 모두 문자열)에 적혀 있고 소비자는 모듈 기본값이 아니라 그 값을 읽는다. 거부 코드: `quote_other_session`·`quote_other_venue`·`quote_time_unknown`
+(시각 없음·시간대 없음)·`quote_from_future`·`quote_stale`·`max_quote_age_unknown`. 5초는 새로 정한 값이 아니라 E1 게이트의 호가 신선도(`autonomous_decisions.BOOK_MAX_AGE`)와 mandate 매도호가 검사(`ASK_MAX_AGE`)가
+이미 쓰는 값이고 `test_trigger_rules.py`가 E1 값과 같음을 고정한다. 평가 함수 `evaluate`는 순수 참조 구현이다 — Fillwire가 같은 판정을 하는지 비교하는 기준이다.
+
+**행별 순위 필드** — 읽기 API v2 행은 `scoring_board`·`scoring_rank`·`scoring_score`(점수 회차가 준 값, 계획 `inputs`에 이미 저장됨; 회차 없이 만든 계획은 null)를 싣는다. 동시에 트리거된 계획을 정책·가격·계좌 한도를 통과한 것만 점수로 순위 매기는 데(Fillwire hk 7465)
+쓴다. `scoring_score`는 회차가 저장한 정확한 문자열이고 순위 없는 행은 `scoring_rank=null`이다. `order_price.params`는 `limit_at_bid`에만 있다(`stop_price`, `max_slippage_bps`); 다른 방법은 null.
+
+**`plan_version` 규칙** — 버전은 행의 **실행 필드**가 바뀔 때만 오른다: `state`·`side`·`horizon`·`rule_version`·`venue`·`session`·`account_type`·트리거(종류·params)·주문 가격(방법·하한·상한·params)·`quantity`·`expiry`·`invalidation_price`·`stop_price`·`sell_target_price`·장기 판단 열(`app/services/level_plans/versioning.py::EXECUTION_FIELDS`). 설명용 필드(사유·근거·예산·ATR·지지/저항·`data_cutoff`·입력 해시·점수 id)는 배치마다 움직여도 버전을 올리지 않는다. 같은 실행 필드의 새 배치는 **같은 `plan_version` 의 새 행**이라 실행 중인 Fillwire 계획이 매 배치 폐기되지 않는다. 같은 시각의 다른 오프셋은 같은 값이고 v2 이전 행(v2 열 NULL)은 v2 행과 같지 않다. 그래서 `uq_level_plans_version (market, symbol, plan_version)` 은 일반 인덱스가 되고 배치당 종목당 한 행(`uq_level_plans_batch_symbol`)이 유일성을 맡는다. 🔴 `stop_price`·`sell_target_price` 는 요청 목록(side·트리거·주문 가격·수량·만기·무효화·venue/session/account)에 없었지만 매수 계획의 출구 다리가 쓰므로 실행 필드에 넣었다 — 바꾸려면 `EXECUTION_FIELDS` 한 곳이다.
+
+**장기 판단** — 단기 목표 도달은 단기 감축 행의 `target` 다리 기록일 뿐 장기 판단에 들어가지 않는다. `judge_long_horizon(thesis_state, as_of)`만 장기 `judgement`를 정한다:
+`intact`·`unreviewed` → `hold`, `weakened` → `reduce`, `broken` → `exit`; `next_review_date`는 14·7·7·1일 뒤. `hold`는 주문이 없으므로 `state=watch`, `reason_code=long_horizon_hold`로 저장한다(`v2_order_fields`).
+
+🔴 **감축 행은 아직 생산자가 쓰지 않는다**: 보유 수량을 증명할 입력이 점수 회차의 매도 보드 행에 없고(`candidate_scoring_holdings` 계좌별 스냅샷만 있다), 활성 감축 행은 매수 구간 열을 요구하는 `state_fields` CHECK와
+v1 읽기(매수 지정가가 null인 활성 행)와 맞지 않아 별도 결정이 필요하다. 규칙·사상·계약·예시(`examples/reduce_short_kr.yaml`, `long_horizon_reduce.yaml`, `long_horizon_hold.yaml`)만 이 PR에 있다.
+🔴 **매도 보드 종목 행은 매수 규칙을 받지 않는다**: 점수 회차의 sell 보드에서 온 계획(`inputs.scoring_board == "sell"`)은 `v2.derive_for_store` 가 hk 8002 사상으로 저장한다(`price_at_or_below`, `rule_version=level-plan-v1`). 보유 종목이 `ask_at_or_below` 매수 트리거를 갖게 되지 않도록 하는 장치이고(hk 7906/8005, 결정 §2a) `test_v2.py` 가 고정한다.
+후속: 보유 수량 reader(계좌 귀속·신선도 포함)와 `state_fields` 완화. 매도 보드 종목은 지금도 hk 7906대로 매수 구간 행을 받는다.
+비교(눌림목 대 돌파)는 첫 루프 뒤다.
+
+테스트: `tests/services/level_plans/test_trigger_rules.py`(트리거·가격 표, 오래됨·다른 세션·다른 거래소 거부, 보호 하한, 장기 hold), `test_v2.py`(저장 사상·읽기 모양·v1 골든·매도 보드 사상), `test_versioning.py`(버전 규칙, 가짜 세션), `test_migration_v2_rule_shape.py`.
+마이그레이션은 코드보다 **먼저** 적용해야 한다(새 낱말·열·유일 제약). 로컬에서는 DB 테스트(`test_store_db.py`)를 돌리지 않았고 CI 가 증거다.
 
 ### 레벨 플랜 결과 회고 (hk 7963)
 

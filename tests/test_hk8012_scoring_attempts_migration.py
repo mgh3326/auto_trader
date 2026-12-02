@@ -12,13 +12,12 @@ REVISION = "20261202_hk8012_attempts"
 MIGRATION = ROOT / "alembic/versions/20261202_hk8012_scoring_attempts.py"
 
 
-def test_revision_chains_after_the_previous_head_and_stays_on_the_single_head() -> None:
+def test_revision_chains_after_the_previous_head_and_stays_on_one_line() -> None:
     directory = ScriptDirectory(str(ROOT / "alembic"))
     migration = directory.get_revision(REVISION)
     assert migration.down_revision == "20261202_hk8002_plan_v2"
+    # Later migrations may extend the chain; it must stay one line through this one.
     heads = directory.get_heads()
-    # Later migrations may extend the chain (hk 8004 does); it must stay a single
-    # line that still contains this revision.
     assert len(heads) == 1
     assert REVISION in {r.revision for r in directory.iterate_revisions(heads[0], None)}
 
