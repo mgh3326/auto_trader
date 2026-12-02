@@ -207,6 +207,7 @@ async def scan_receipts(
             # Epoch values make the digest independent of session timezone.
             statement = text(f"""
                 SELECT symbol,
+                       max(received_at) AS last_received_at,
                        bool_or(received_at >= :since) AS new_receipt,
                        md5(string_agg(extract(epoch FROM received_at)::text, ','
                            ORDER BY received_at) FILTER (WHERE received_at < :since)) AS prior_digest
@@ -228,14 +229,31 @@ async def tracked_symbols(
 async def receipt_digests(
     db: AsyncSession, market: Market, symbols: set[str], cutoff: datetime
 ) -> dict:
+    """Per-source digests of the receipts before ``cutoff`` (the change baseline).
+
+    ``last_received_at`` is the newest receipt seen in that same window across
+    every source and tracked symbol (ISO text), or ``None`` when nothing arrived
+    in it. It is the run's input-freshness evidence, not a change signal.
+    """
     symbols = await tracked_symbols(db, market, symbols, cutoff)
-    sources = {
-        name: {row["symbol"]: row["prior_digest"] for row in rows}
-        async for name, _, rows in scan_receipts(
-            db, market, symbols, cutoff - RECEIPT_OVERLAP, cutoff, cutoff
-        )
+    sources: dict[str, dict] = {}
+    last_received: datetime | None = None
+    async for name, _, rows in scan_receipts(
+        db, market, symbols, cutoff - RECEIPT_OVERLAP, cutoff, cutoff
+    ):
+        sources[name] = {}
+        for row in rows:
+            sources[name][row["symbol"]] = row["prior_digest"]
+            newest = row.get("last_received_at")
+            if newest is not None and (last_received is None or newest > last_received):
+                last_received = newest
+    return {
+        "tracked": sorted(symbols),
+        "sources": sources,
+        "last_received_at": last_received.isoformat()
+        if last_received is not None
+        else None,
     }
-    return {"tracked": sorted(symbols), "sources": sources}
 
 
 async def detect_changes(

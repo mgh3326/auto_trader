@@ -1,7 +1,7 @@
 """hk 8003: level plan v2 rule — new trigger kinds, price methods and one reason.
 
 Revision ID: 20261202_hk8003_plan_v2_rule
-Revises: 20261202_hk8002_plan_v2
+Revises: 20261202_hk8012_attempts
 
 The v2 buy and reduce rules (``app/services/level_plans/trigger_rules.py``) name
 the book quote a trigger reads and how the order is priced, so three closed
@@ -50,7 +50,7 @@ from sqlalchemy.dialects import postgresql
 from alembic import op
 
 revision: str = "20261202_hk8003_plan_v2_rule"
-down_revision: str | Sequence[str] | None = "20261202_hk8002_plan_v2"
+down_revision: str | Sequence[str] | None = "20261202_hk8012_attempts"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

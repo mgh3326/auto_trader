@@ -1,6 +1,7 @@
 """Database-free acceptance checks for the long-running scoring follower."""
 
 import asyncio
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -9,6 +10,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from app.services.candidate_scoring import attempts
 from app.services.candidate_scoring.changes import detect_changes
 from app.services.candidate_scoring.policy import load_policy
 from scripts import candidate_scoring_follower as follower
@@ -16,6 +18,11 @@ from scripts import candidate_scoring_follower as follower
 BASE_ID = "11111111-1111-1111-1111-111111111111"
 RUN_ID = UUID("22222222-2222-2222-2222-222222222222")
 START = datetime(2026, 11, 30, 14, 30, tzinfo=UTC)
+
+
+@asynccontextmanager
+async def _savepoint():
+    yield
 
 
 @pytest.mark.asyncio
@@ -52,8 +59,10 @@ async def test_debounce_coalesces_changes_against_latest_run(
     writer = AsyncMock(side_effect=build)
     monkeypatch.setattr(follower, "read_run", reader)
     monkeypatch.setattr(follower, "detect_changes", detect)
-    monkeypatch.setattr(follower, "build_run", writer)
-    db = SimpleNamespace(commit=AsyncMock(), execute=AsyncMock())
+    monkeypatch.setattr(attempts, "build_run", writer)
+    db = SimpleNamespace(
+        commit=AsyncMock(), execute=AsyncMock(), begin_nested=_savepoint
+    )
     redis = SimpleNamespace(xadd=AsyncMock())
     policy = load_policy()
     stop = asyncio.Event()
@@ -131,13 +140,13 @@ async def test_redis_failure_preserves_committed_run_and_next_tick(monkeypatch, 
         raise ConnectionError("fixture")
 
     redis = SimpleNamespace(xadd=AsyncMock(side_effect=xadd))
-    db = SimpleNamespace(commit=commit, execute=AsyncMock())
+    db = SimpleNamespace(commit=commit, execute=AsyncMock(), begin_nested=_savepoint)
     read = AsyncMock(side_effect=lambda *_, **__: stored or base)
     detect = AsyncMock(side_effect=[{"kind": "change"}, None])
     writer = AsyncMock(side_effect=build)
     monkeypatch.setattr(follower, "read_run", read)
     monkeypatch.setattr(follower, "detect_changes", detect)
-    monkeypatch.setattr(follower, "build_run", writer)
+    monkeypatch.setattr(attempts, "build_run", writer)
 
     for offset in (5, 10):
         await follower._tick(
@@ -246,7 +255,11 @@ async def test_schedule_cli_stores_trigger_and_publishes_after_commit(monkeypatc
     from scripts import candidate_scoring
 
     async def append(*args, trigger, receipt_state):
-        assert receipt_state == {"tracked": [], "sources": {}}
+        assert receipt_state == {
+            "tracked": [],
+            "sources": {},
+            "last_received_at": None,
+        }
         assert trigger == {"kind": "schedule"}
         return RUN_ID
 

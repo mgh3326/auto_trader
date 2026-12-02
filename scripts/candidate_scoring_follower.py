@@ -15,8 +15,8 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
 
+from app.services.candidate_scoring.attempts import build_and_commit
 from app.services.candidate_scoring.build import (
-    build_run,
     pin_build_snapshot,
     publish_run,
     run_stream,
@@ -71,8 +71,7 @@ async def _tick(
     trigger = await detect_changes(db, market, base, cutoff)
     if trigger is None or stop.is_set():
         return
-    run_id = await build_run(db, market, cutoff, policy, trigger)
-    await db.commit()
+    run_id = await build_and_commit(db, market, cutoff, policy, trigger)
     await publish_run(redis, run_id, market, cutoff, "change")
 
 

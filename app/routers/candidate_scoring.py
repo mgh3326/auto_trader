@@ -23,6 +23,10 @@ from app.schemas.candidate_scoring import (
     RunPage,
     SymbolDetail,
 )
+from app.services.candidate_scoring.attempts import (
+    candidates_with_status,
+    read_scoring_status,
+)
 from app.services.candidate_scoring.policy import LEVEL_PLAN_UNSUPPORTED_MARKETS, Market
 from app.services.candidate_scoring.ranking import BOARDS
 from app.services.candidate_scoring.runs import (
@@ -31,7 +35,6 @@ from app.services.candidate_scoring.runs import (
     read_names,
     read_run,
     read_run_page,
-    top_candidates,
 )
 from app.services.level_plans.outcomes import (
     DEFAULT_PAGE_SIZE,
@@ -69,7 +72,7 @@ async def get_candidate_scoring(
 ) -> dict:
     async with _snapshot(db, response):
         run = await _load_run(db, market, run_id)
-    return top_candidates(run, limit)
+        return await candidates_with_status(db, market, run, limit)
 
 
 @router.get(f"{PATH}/plan-outcomes", operation_id="get_level_plan_outcomes")
@@ -130,7 +133,10 @@ async def get_run_page(
     offset: Annotated[int, Query(ge=0, le=2_147_483_647)] = 0,
 ) -> RunPage:
     async with _snapshot(db, response):
-        return RunPage.model_validate(await read_run_page(db, market, limit, offset))
+        page = await read_run_page(db, market, limit, offset)
+        return RunPage.model_validate(
+            {**page, "scoring_status": await read_scoring_status(db, market)}
+        )
 
 
 def _exact_score(value: str | None) -> str | None:
