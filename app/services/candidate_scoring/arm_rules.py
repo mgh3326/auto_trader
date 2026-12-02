@@ -473,6 +473,7 @@ class Decision:
     eligibility_reason: str | None  # None when eligible for every arm
     events: EventSummary
     stored_score: str | None = None
+    row_kind: str | None = None
 
 
 @dataclass(frozen=True)
@@ -771,7 +772,13 @@ def summarize(trades: Iterable[Trade]) -> list[dict[str, object]]:
     strata: set[tuple] = set()
     for trade in trades:
         d = trade.decision
-        stratum = (d.source, d.market, d.session, d.side, trade.horizon.horizon)
+        stratum = (
+            d.source,
+            d.market,
+            d.session,
+            d.row_kind or d.side,
+            trade.horizon.horizon,
+        )
         strata.add(stratum)
         key = (*stratum, trade.arm)
         metrics = groups.setdefault(key, GroupMetrics())
@@ -821,7 +828,8 @@ def summarize(trades: Iterable[Trade]) -> list[dict[str, object]]:
                 "source": source,
                 "market": market,
                 "session": session,
-                "side": side,
+                "side": "buy" if side == "add_on" else side,
+                **({"row_kind": side} if side == "add_on" else {}),
                 "horizon": horizon,
                 "arm": arm,
                 "currency": CURRENCY[market],

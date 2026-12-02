@@ -11,6 +11,7 @@ from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.candidate_scoring.add_ons import AddOnInputs, compare_accounts
 from app.services.candidate_scoring.changes import RECEIPT_FIELD
 from app.services.candidate_scoring.policy import Market, Policy
 from app.services.candidate_scoring.price_factors import PRICE_FACTOR_NAMES
@@ -418,6 +419,8 @@ def build_payload(
     policy: Policy,
     coverage: Mapping[str, Any] | None = None,
     factor_sources: Mapping[str, Mapping[str, Any]] | None = None,
+    *,
+    add_ons: AddOnInputs | None = None,
 ) -> dict[str, Any]:
     inapplicable = {
         "kr": set(),
@@ -539,11 +542,35 @@ def build_payload(
         return stored
 
     boards: dict[Board, list[dict[str, Any]]] = {}
+    fresh_accounts = (
+        {
+            ref
+            for ref, account in add_ons.accounts.items()
+            if account.complete
+            and cutoff - account.observed_at
+            <= timedelta(days=policy.holdings_stale_after_days)
+        }
+        if add_ons is not None
+        else set()
+    )
     for board, rules in board_rules.items():
+        candidates = universe.get(board, ())
+        if board == "buy" and add_ons is not None:
+            candidates = [
+                candidate
+                for candidate in candidates
+                if candidate.symbol not in add_ons.evidence
+                or (
+                    not add_ons.evidence[candidate.symbol]["reason"]
+                    and fresh_accounts.intersection(
+                        add_ons.evidence[candidate.symbol]["post_add_concentration"]
+                    )
+                )
+            ]
         boards[board] = rows(
             board,
             rank_candidates(
-                universe.get(board, ()),
+                candidates,
                 cutoff,
                 rules,
                 applicable=rules.keys() - inapplicable - provisional,
@@ -554,7 +581,34 @@ def build_payload(
                 held_reason=holds[board],
             ),
         )
-    ranked_buys = sum(row["rank"] is not None for row in boards["buy"])
+    add_on_comparison = None
+    if add_ons is not None:
+        boards["buy"] = [
+            row
+            for row in boards["buy"]
+            if row["symbol"] not in add_ons.evidence or row["rank"] is not None
+        ]
+        for row in boards["buy"]:
+            if (evidence := add_ons.evidence.get(row["symbol"])) is not None:
+                row["row_kind"] = "add_on"
+                row["add_on_evidence"] = {
+                    key: value for key, value in evidence.items() if key != "reason"
+                }
+                row["add_on_evidence"]["post_add_concentration"] = {
+                    ref: values
+                    for ref, values in evidence["post_add_concentration"].items()
+                    if ref in fresh_accounts
+                }
+        add_on_comparison = compare_accounts(
+            boards["buy"],
+            add_ons,
+            cutoff,
+            policy.holdings_stale_after_days,
+        )
+    ranked_buys = sum(
+        row["rank"] is not None and row.get("row_kind") != "add_on"
+        for row in boards["buy"]
+    )
     holds["cash_raising"] = held or (None if ranked_buys else "no_ranked_buy_to_fund")
     boards["cash_raising"] = rows(
         "cash_raising",
@@ -646,6 +700,11 @@ def build_payload(
             for board, rules in board_rules.items()
         },
         "board_states": states,
+        **(
+            {"add_on_comparison": add_on_comparison}
+            if add_on_comparison is not None
+            else {}
+        ),
         **{board: boards[board] for board in BOARDS},
     }
 
@@ -661,6 +720,7 @@ async def append_run(
     *,
     trigger: Mapping[str, Any] | None = None,
     receipt_state: Mapping[str, Any] | None = None,
+    add_ons: AddOnInputs | None = None,
 ) -> UUID:
     """Insert one scoring snapshot. The caller owns the transaction."""
     run_id = uuid4()
@@ -673,7 +733,13 @@ async def append_run(
             "cutoff_at": cutoff,
             "payload": {
                 **build_payload(
-                    universe, cutoff, market, policy, coverage, factor_sources
+                    universe,
+                    cutoff,
+                    market,
+                    policy,
+                    coverage,
+                    factor_sources,
+                    add_ons=add_ons,
                 ),
                 "coverage": dict(coverage),
                 **({"trigger": dict(trigger)} if trigger is not None else {}),

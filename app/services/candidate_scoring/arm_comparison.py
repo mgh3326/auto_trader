@@ -488,11 +488,14 @@ def decisions_from_run(run: Mapping[str, Any]) -> list[StoredDecision]:
     for side, score_field in (("buy", "buy_strength"), ("sell", "reduce_basis")):
         weights = (payload.get("rules") or {}).get(side) or {}
         for row in payload.get(side) or []:
+            stratum = (
+                "add_on" if side == "buy" and row.get("row_kind") == "add_on" else side
+            )
             out.append(
                 StoredDecision(
                     r.SOURCE_RUN,
-                    f"run:{run['id']}:{side}",
-                    f"run:{run['id']}:{side}:{row['symbol']}",
+                    f"run:{run['id']}:{stratum}",
+                    f"run:{run['id']}:{stratum}:{row['symbol']}",
                     run["market"],
                     run["session"],
                     side,
@@ -978,6 +981,9 @@ def to_decision(
         eligibility_reason=eligibility,
         events=events,
         stored_score=None if stored.stored_score is None else str(stored.stored_score),
+        row_kind="add_on"
+        if stored.side == "buy" and stored.row.get("row_kind") == "add_on"
+        else None,
     )
 
 
@@ -1135,6 +1141,7 @@ def report(
                 "key": d.decision_key,
                 "source": d.source,
                 "side": d.side,
+                **({"row_kind": d.row_kind} if d.row_kind else {}),
                 "symbol": d.symbol,
                 "decision_at": d.decision_at.isoformat(),
                 "session": d.session,

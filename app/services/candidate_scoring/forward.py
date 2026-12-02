@@ -86,10 +86,21 @@ async def evaluate_run(
     # Directional boards only. Funding order is not a forward-return bet, and
     # a futures short earns the price fall, so it is scored like a reduction.
     boards = {"buy": "buy", "sell": "sell", "futures_short": "sell"}
+    rows_by_board = {
+        board: run[board] for board in boards if isinstance(run.get(board), list)
+    }
+    add_ons = [
+        row for row in rows_by_board.get("buy", []) if row.get("row_kind") == "add_on"
+    ]
+    if add_ons:
+        rows_by_board["add_on"] = add_ons
+        rows_by_board["buy"] = [
+            row for row in rows_by_board["buy"] if row.get("row_kind") != "add_on"
+        ]
+        boards["add_on"] = "buy"
     ranked = {
-        board: [row for row in run[board] if row["rank"] is not None]
-        for board in boards
-        if isinstance(run.get(board), list)
+        board: [row for row in rows if row["rank"] is not None]
+        for board, rows in rows_by_board.items()
     }
     symbols = {row["symbol"] for rows in ranked.values() for row in rows}
     bars = await daily_bars(
@@ -130,7 +141,7 @@ async def evaluate_run(
                     symbol: str(value) for symbol, value in returns.items()
                 },
                 "missing_symbols": sorted(side_symbols - returns.keys()),
-                "metrics": _metrics(run[board], returns),
+                "metrics": _metrics(rows_by_board[board], returns),
             }
         evaluation[str(horizon)] = results
     return {"run_id": run["run_id"], "as_of": as_of.isoformat(), "horizons": evaluation}
