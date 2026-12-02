@@ -90,6 +90,33 @@ def _normalize_kis_exchange_code(code: str) -> str:
     return normalized
 
 
+class KISOverseasHistoryIncompleteError(RuntimeError):
+    """The overseas daily-order history could not be read completely.
+
+    Raised (hk 8026) only when continuation-page SYDB0050 outlasted every full
+    inquiry restart. The message is unchanged from the previous plain
+    ``RuntimeError``; the subclass lets a caller narrow the window and retry
+    without parsing text. ``reason`` is a closed code.
+    """
+
+    reason = "continuation_sydb0050_restarts_exhausted"
+
+
+class KISOverseasHistoryUnprovableError(RuntimeError):
+    """Completeness of the overseas history could not be proven (hk 8026).
+
+    Raised by the narrowing strategy when a partition of the window still fails
+    with ``KISOverseasHistoryIncompleteError``, or when the window is too wide
+    to partition. ``reason`` is a closed code; no partial rows are returned.
+    """
+
+    def __init__(self, reason: str, detail: str):
+        self.reason = reason
+        super().__init__(
+            f"KIS overseas daily order history unprovable: reason={reason} {detail}"
+        )
+
+
 class OverseasOrderClient:
     """Client for KIS overseas stock order operations.
 
@@ -848,7 +875,7 @@ class OverseasOrderClient:
                             f"msg_cd={js.get('msg_cd')}) for {start_date}~{end_date}"
                         )
                         logging.error(incomplete_msg)
-                        raise RuntimeError(incomplete_msg)
+                        raise KISOverseasHistoryIncompleteError(incomplete_msg)
 
                     transient_retry_count += 1
                     error_msg = f"{js.get('msg_cd')} {js.get('msg1')}"

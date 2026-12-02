@@ -10,6 +10,10 @@ from typing import Any
 import app.services.brokers.upbit.client as upbit_service
 from app.core.timezone import KST, now_kst
 from app.services.brokers.kis.client import KISClient
+from app.services.brokers.kis.overseas_orders import (
+    KISOverseasHistoryIncompleteError,
+    KISOverseasHistoryUnprovableError,
+)
 from app.services.execution_ledger.normalizers import (
     _normalize_kis_domestic_filled,
     _normalize_kis_overseas_filled,
@@ -189,6 +193,95 @@ async def _fetch_kis_domestic_filled(
         return [], [{"market": "kr", "error": str(exc)}]
 
 
+# hk 8026: the US history window is partitioned only along enumerable axes
+# (KST calendar day, then sell/buy side) so that "every partition read
+# completely" proves the whole window was read. A per-symbol or per-order split
+# cannot prove completeness (the symbol set is not enumerable from our ledgers),
+# so it is deliberately not used here.
+_OVERSEAS_NARROW_MAX_DAYS = 14
+_OVERSEAS_SIDE_PARTITIONS = ("01", "02")  # 01=sell, 02=buy
+
+
+async def _read_overseas_history(
+    kis: KISClient, start_date: str, end_date: str, side: str, max_pages: int
+) -> list[dict]:
+    return (
+        await kis.inquire_daily_order_overseas(
+            start_date=start_date,
+            end_date=end_date,
+            symbol="%",
+            exchange_code="NASD",
+            side=side,
+            max_pages=max_pages,
+        )
+        or []
+    )
+
+
+async def _collect_overseas_history(
+    kis: KISClient,
+    start_kst: datetime,
+    end_kst: datetime,
+    max_pages: int,
+) -> list[dict]:
+    """Read the whole US window, narrowing only when the wide read is incomplete.
+
+    Order of attempts: the whole window (unchanged behaviour); on the typed
+    continuation-SYDB0050 failure, one query per KST day; for a day that still
+    fails, one query per side (sell, buy). Every partition must be read
+    completely or the whole fetch fails closed with
+    ``KISOverseasHistoryUnprovableError`` — a partial read is never returned.
+    """
+    start_date = start_kst.strftime("%Y%m%d")
+    end_date = end_kst.strftime("%Y%m%d")
+    try:
+        return await _read_overseas_history(kis, start_date, end_date, "00", max_pages)
+    except KISOverseasHistoryIncompleteError as exc:
+        wide_error = exc
+
+    window = f"{start_date}~{end_date}"
+    day_span = (end_kst.date() - start_kst.date()).days + 1
+    if day_span > _OVERSEAS_NARROW_MAX_DAYS:
+        raise KISOverseasHistoryUnprovableError(
+            "window_too_wide_to_partition",
+            f"window={window} days={day_span} max={_OVERSEAS_NARROW_MAX_DAYS}",
+        ) from wide_error
+
+    days = [
+        (start_kst.date() + timedelta(days=offset)).strftime("%Y%m%d")
+        for offset in range(day_span)
+    ]
+    logger.warning(
+        "KIS US history wide read incomplete (%s); narrowing to %d day partition(s)",
+        window,
+        len(days),
+    )
+    rows: list[dict] = []
+    for day in days:
+        if len(days) > 1:
+            try:
+                rows.extend(
+                    await _read_overseas_history(kis, day, day, "00", max_pages)
+                )
+                continue
+            except KISOverseasHistoryIncompleteError:
+                logger.warning(
+                    "KIS US history day %s incomplete; narrowing to side partitions",
+                    day,
+                )
+        for side in _OVERSEAS_SIDE_PARTITIONS:
+            try:
+                rows.extend(
+                    await _read_overseas_history(kis, day, day, side, max_pages)
+                )
+            except KISOverseasHistoryIncompleteError as exc:
+                raise KISOverseasHistoryUnprovableError(
+                    "narrowed_partition_incomplete",
+                    f"window={window} day={day} side={side}",
+                ) from exc
+    return rows
+
+
 async def _fetch_kis_overseas_filled(
     days: int,
     start_at: datetime | None = None,
@@ -204,15 +297,8 @@ async def _fetch_kis_overseas_filled(
         all_orders: list[dict] = []
         seen_fill_keys: set[tuple[str, int]] = set()
 
-        raw_orders = await kis.inquire_daily_order_overseas(
-            start_date=start_kst.strftime("%Y%m%d"),
-            end_date=end_kst.strftime("%Y%m%d"),
-            symbol="%",
-            exchange_code="NASD",
-            side="00",
-            max_pages=max_pages,
-        )
-        for raw in raw_orders or []:
+        raw_orders = await _collect_overseas_history(kis, start_kst, end_kst, max_pages)
+        for raw in raw_orders:
             normalized = _normalize_kis_overseas_filled(raw)
             if normalized:
                 fill_key = (normalized["order_id"], normalized["fill_seq"])
