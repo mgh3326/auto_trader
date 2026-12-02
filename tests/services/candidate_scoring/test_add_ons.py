@@ -18,7 +18,7 @@ from app.services.candidate_scoring.arm_comparison import decisions_from_run
 from app.services.candidate_scoring.build import build_run
 from app.services.candidate_scoring.policy import load_policy
 from app.services.candidate_scoring.price_factors import Bar
-from app.services.candidate_scoring.runs import read_run
+from app.services.candidate_scoring.runs import build_payload, read_run
 
 CUTOFF = datetime(2026, 11, 30, 12, tzinfo=UTC)
 ACCOUNT = "kis:kis_live:" + "a" * 64
@@ -26,6 +26,7 @@ ACCOUNT = "kis:kis_live:" + "a" * 64
 pytestmark = pytest.mark.asyncio
 
 
+@pytest.mark.parametrize("also_discovered", [False, True])
 @pytest.mark.parametrize(
     ("market", "currency", "price_age", "holdings_age", "reason"),
     [
@@ -36,7 +37,7 @@ pytestmark = pytest.mark.asyncio
     ],
 )
 async def test_build_stores_account_add_on_evidence(
-    monkeypatch, market, currency, price_age, holdings_age, reason
+    monkeypatch, market, currency, price_age, holdings_age, reason, also_discovered
 ):
     held, new = ("005930", "000660") if market == "kr" else ("AAPL", "MSFT")
     ref = inputs._account_ref(ACCOUNT)
@@ -66,7 +67,9 @@ async def test_build_stores_account_add_on_evidence(
                 mappings=lambda: SimpleNamespace(all=lambda: [snapshot])
             )
         if "invest_momentum_event_snapshots" in sql:
-            return SimpleNamespace(scalars=lambda: [new])
+            return SimpleNamespace(
+                scalars=lambda: [new, held] if also_discovered else [new]
+            )
         if "FROM public.level_plans" in sql:
             return SimpleNamespace(
                 mappings=lambda: [
@@ -123,18 +126,26 @@ async def test_build_stores_account_add_on_evidence(
     monkeypatch.setattr(early_store, "session_bounds", lambda *_: None)
     monkeypatch.setattr(build, "receipt_digests", AsyncMock(return_value={}))
     db = SimpleNamespace(execute=execute)
-    run_id = await build_run(db, market, CUTOFF, load_policy(), {"kind": "schedule"})
+    policy = load_policy()
+    legacy_universe, coverage, sources = await inputs.load_candidates(
+        db, market, CUTOFF
+    )
+    legacy = build_payload(legacy_universe, CUTOFF, market, policy, coverage, sources)
+    run_id = await build_run(db, market, CUTOFF, policy, {"kind": "schedule"})
     run = await read_run(db, market, run_id)
+    assert [row for row in run["buy"] if row.get("row_kind") != "add_on"] == legacy[
+        "buy"
+    ]
     comparison = AddOnComparison.model_validate(run["add_on_comparison"])
     outcome = comparison.accounts[ref].add_ons[held]
     assert [row["symbol"] for row in run["sell"]] == [held]
 
     if reason in ("price_stale", "holdings_stale"):
-        assert [row["symbol"] for row in run["buy"]] == [new]
+        assert all(row.get("row_kind") != "add_on" for row in run["buy"])
         assert (outcome.add_on, outcome.reason) == (0, reason)
         return
 
-    add_on = next(row for row in run["buy"] if row["symbol"] == held)
+    add_on = next(row for row in run["buy"] if row.get("row_kind") == "add_on")
     assert add_on["row_kind"] == "add_on"
     evidence = AddOnEvidence.model_validate(add_on["add_on_evidence"])
     assert evidence.thesis_state == "intact"
@@ -161,7 +172,9 @@ async def test_build_stores_account_add_on_evidence(
     monkeypatch.setattr(forward, "daily_bars", AsyncMock(return_value={}))
     result = await forward.evaluate_run(db, market, run, CUTOFF + timedelta(days=1))
     assert result["horizons"]["1"]["add_on"]["missing_symbols"] == [held]
-    assert result["horizons"]["1"]["buy"]["missing_symbols"] == [new]
+    assert result["horizons"]["1"]["buy"]["missing_symbols"] == sorted(
+        row["symbol"] for row in legacy["buy"] if row["rank"] is not None
+    )
 
 
 async def test_read_old_run_preserves_payload():

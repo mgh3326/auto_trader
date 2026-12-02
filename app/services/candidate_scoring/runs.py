@@ -541,33 +541,11 @@ def build_payload(
             stored.append(candidate)
         return stored
 
-    boards: dict[Board, list[dict[str, Any]]] = {}
-    fresh_accounts = (
-        {
-            ref
-            for ref, account in add_ons.accounts.items()
-            if account.complete
-            and cutoff - account.observed_at
-            <= timedelta(days=policy.holdings_stale_after_days)
-        }
-        if add_ons is not None
-        else set()
-    )
-    for board, rules in board_rules.items():
-        candidates = universe.get(board, ())
-        if board == "buy" and add_ons is not None:
-            candidates = [
-                candidate
-                for candidate in candidates
-                if candidate.symbol not in add_ons.evidence
-                or (
-                    not add_ons.evidence[candidate.symbol]["reason"]
-                    and fresh_accounts.intersection(
-                        add_ons.evidence[candidate.symbol]["post_add_concentration"]
-                    )
-                )
-            ]
-        boards[board] = rows(
+    def ranked_rows(
+        board: Board, candidates: Sequence[Candidate]
+    ) -> list[dict[str, Any]]:
+        rules = board_rules[board]
+        return rows(
             board,
             rank_candidates(
                 candidates,
@@ -581,34 +559,82 @@ def build_payload(
                 held_reason=holds[board],
             ),
         )
+
+    discovered = universe.get("buy", ())
+    if add_ons is not None:
+        discovered = [
+            candidate
+            for candidate in discovered
+            if candidate.symbol in add_ons.discovered_buys
+        ]
+    boards = {
+        board: ranked_rows(
+            board, discovered if board == "buy" else universe.get(board, ())
+        )
+        for board in board_rules
+    }
+    ranked_buys = sum(row["rank"] is not None for row in boards["buy"])
     add_on_comparison = None
     if add_ons is not None:
-        boards["buy"] = [
-            row
-            for row in boards["buy"]
-            if row["symbol"] not in add_ons.evidence or row["rank"] is not None
-        ]
-        for row in boards["buy"]:
-            if (evidence := add_ons.evidence.get(row["symbol"])) is not None:
-                row["row_kind"] = "add_on"
-                row["add_on_evidence"] = {
-                    key: value for key, value in evidence.items() if key != "reason"
+        fresh_accounts = {
+            ref
+            for ref, account in add_ons.accounts.items()
+            if account.complete
+            and cutoff - account.observed_at
+            <= timedelta(days=policy.holdings_stale_after_days)
+        }
+        eligible_adds = {
+            symbol
+            for symbol, evidence in add_ons.evidence.items()
+            if not evidence["reason"]
+            and fresh_accounts.intersection(evidence["post_add_concentration"])
+        }
+        # Keep discovery rows and ranks intact for existing consumers. The
+        # account comparison uses a joint research pool so scores share a basis.
+        research = (
+            ranked_rows(
+                "buy",
+                [
+                    candidate
+                    for candidate in universe.get("buy", ())
+                    if candidate.symbol in add_ons.discovered_buys
+                    or candidate.symbol in eligible_adds
+                ],
+            )
+            if eligible_adds
+            else boards["buy"]
+        )
+        for row in research:
+            symbol = row["symbol"]
+            if symbol not in eligible_adds or row["rank"] is None:
+                continue
+            evidence = add_ons.evidence[symbol]
+            boards["buy"].append(
+                {
+                    **row,
+                    "row_kind": "add_on",
+                    "add_on_evidence": {
+                        **{
+                            key: value
+                            for key, value in evidence.items()
+                            if key != "reason"
+                        },
+                        "post_add_concentration": {
+                            ref: values
+                            for ref, values in evidence[
+                                "post_add_concentration"
+                            ].items()
+                            if ref in fresh_accounts
+                        },
+                    },
                 }
-                row["add_on_evidence"]["post_add_concentration"] = {
-                    ref: values
-                    for ref, values in evidence["post_add_concentration"].items()
-                    if ref in fresh_accounts
-                }
+            )
         add_on_comparison = compare_accounts(
-            boards["buy"],
+            research,
             add_ons,
             cutoff,
             policy.holdings_stale_after_days,
         )
-    ranked_buys = sum(
-        row["rank"] is not None and row.get("row_kind") != "add_on"
-        for row in boards["buy"]
-    )
     holds["cash_raising"] = held or (None if ranked_buys else "no_ranked_buy_to_fund")
     boards["cash_raising"] = rows(
         "cash_raising",

@@ -140,6 +140,7 @@ QUERIES: dict[str, str] = {
                  ELSE '[]'::jsonb END) AS e
         WHERE r.market = 'kr' AND r.cutoff_at >= :start_at
           AND r.cutoff_at < :end_at AND e ->> 'symbol' IN :symbols
+          AND (e ->> 'row_kind') IS DISTINCT FROM 'add_on'
         ORDER BY r.cutoff_at, e ->> 'symbol', b.board
     """,
     "collection_runs": """
@@ -165,7 +166,10 @@ QUERIES: dict[str, str] = {
         SELECT r.cutoff_at, r.venue, r.session,
                r.payload ->> 'policy_version' AS policy,
                r.payload ->> 'minimum_rank_readiness' AS min_readiness,
-               jsonb_array_length(r.payload -> 'buy') AS buy_rows,
+               jsonb_array_length(r.payload -> 'buy')
+                   - jsonb_array_length(jsonb_path_query_array(
+                       r.payload -> 'buy', '$[*] ? (@.row_kind == "add_on")'
+                     )) AS buy_rows,
                jsonb_array_length(r.payload -> 'sell') AS sell_rows
         FROM review.candidate_scoring_runs r
         WHERE r.market = 'kr' AND r.cutoff_at >= :start_at

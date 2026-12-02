@@ -234,7 +234,11 @@ def compare_accounts(
             if symbol not in inputs.evidence:
                 continue
             info = inputs.evidence[symbol]
-            row = ranked.get(symbol)
+            row = (
+                ranked.get(symbol)
+                if reason is None and not info.get("reason")
+                else None
+            )
             close = info.get("close")
             cost = positive(holding.get("average_cost"))
             floor_reason: AddOnReason | None = None

@@ -237,12 +237,10 @@ class BrokerReader:
                     if quantity > 0:
                         symbol = to_db_symbol(item.symbol).upper()
                         holdings.append((symbol, quantity))
-                        if (
-                            scoring
-                            and self.market == "kr"
-                            and item.average_purchase_price > 0
-                        ):
-                            average_costs[symbol] = item.average_purchase_price
+                        if scoring and self.market == "kr":
+                            cost = _decimal(item.average_purchase_price)
+                            if cost is not None and cost > 0:
+                                average_costs[symbol] = cost
             finally:
                 await view.aclose()
             # Buying power is not evidence of allocated cash.
