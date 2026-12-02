@@ -1,0 +1,106 @@
+{
+ "content": [
+  {
+   "bizdate": "20261201",
+   "time": "",
+   "netAmounts": [
+    {
+     "investorGubun": "9001",
+     "diffValue": "-8244000000",
+     "sellQuant": "402008",
+     "sellPrice": "18744000000",
+     "buyQuant": "456051",
+     "buyPrice": "11151000000"
+    },
+    {
+     "investorGubun": "9000",
+     "diffValue": "965326000000",
+     "sellQuant": "68904841",
+     "sellPrice": "5543727000000",
+     "buyQuant": "70564898",
+     "buyPrice": "6253020000000"
+    },
+    {
+     "investorGubun": "8000",
+     "diffValue": "-1392067000000",
+     "sellQuant": "107203676",
+     "sellPrice": "5476358000000",
+     "buyQuant": "105733425",
+     "buyPrice": "4324429000000"
+    },
+    {
+     "investorGubun": "7100",
+     "diffValue": "871589000000",
+     "sellQuant": "2402159",
+     "sellPrice": "149748000000",
+     "buyQuant": "3534705",
+     "buyPrice": "1027546000000"
+    },
+    {
+     "investorGubun": "7000",
+     "diffValue": "0",
+     "sellQuant": "0",
+     "sellPrice": "0",
+     "buyQuant": "0",
+     "buyPrice": "0"
+    },
+    {
+     "investorGubun": "6000",
+     "diffValue": "474765000000",
+     "sellQuant": "18732383",
+     "sellPrice": "3671458000000",
+     "buyQuant": "20772760",
+     "buyPrice": "4095707000000"
+    },
+    {
+     "investorGubun": "5000",
+     "diffValue": "4897000000",
+     "sellQuant": "96481",
+     "sellPrice": "10008000000",
+     "buyQuant": "213190",
+     "buyPrice": "15350000000"
+    },
+    {
+     "investorGubun": "4000",
+     "diffValue": "311000000",
+     "sellQuant": "19140",
+     "sellPrice": "2054000000",
+     "buyQuant": "94572",
+     "buyPrice": "3327000000"
+    },
+    {
+     "investorGubun": "3100",
+     "diffValue": "-160890000000",
+     "sellQuant": "3488022",
+     "sellPrice": "393782000000",
+     "buyQuant": "3484857",
+     "buyPrice": "229302000000"
+    },
+    {
+     "investorGubun": "3000",
+     "diffValue": "-3208000000",
+     "sellQuant": "4096856",
+     "sellPrice": "370599000000",
+     "buyQuant": "4009218",
+     "buyPrice": "403639000000"
+    },
+    {
+     "investorGubun": "2000",
+     "diffValue": "-27795000000",
+     "sellQuant": "1286138",
+     "sellPrice": "124987000000",
+     "buyQuant": "742317",
+     "buyPrice": "97006000000"
+    },
+    {
+     "investorGubun": "1000",
+     "diffValue": "-724687000000",
+     "sellQuant": "12127256",
+     "sellPrice": "1246135000000",
+     "buyQuant": "9152967",
+     "buyPrice": "547122000000"
+    }
+   ]
+  }
+ ]
+}
