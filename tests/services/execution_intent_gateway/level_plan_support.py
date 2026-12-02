@@ -183,7 +183,7 @@ class FakeEvidence:
         self.ledger[root] = (
             LedgerOrder(
                 order_no=order_no,
-                status="cancelled",
+                status="accepted",  # the column allows accepted/rejected/unknown
                 lifecycle_state="cancelled",
                 filled_qty=filled,
                 broker_cancel_confirmed=True,
