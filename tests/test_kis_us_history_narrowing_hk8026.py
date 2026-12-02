@@ -86,6 +86,14 @@ def _install(monkeypatch, rows: list[dict]):
     monkeypatch.setattr(
         "app.services.brokers.kis.overseas_orders.asyncio.sleep", AsyncMock()
     )
+    # hk 8059: symbol/order hints come from the DB in production; these tests
+    # exercise the day/side stages only, so no ledger or holdings are known.
+    from app.services.kis_us_history_narrowing import PartitionHints
+
+    async def no_hints(day: str, side: str) -> PartitionHints:
+        return PartitionHints()
+
+    monkeypatch.setattr(svc, "ledger_hints_provider", lambda *a, **k: no_hints)
     return svc, broker
 
 
@@ -143,6 +151,8 @@ async def test_unprovable_window_fails_closed_without_partial_rows(monkeypatch):
     assert len(errors) == 1 and errors[0]["market"] == "us"
     assert "reason=narrowed_partition_incomplete" in errors[0]["error"]
     assert "day=20261202 side=02" in errors[0]["error"]
+    # hk 8059: the symbol stage is tried next but the ledger knows no order
+    assert "symbol=SMH orders=none" in errors[0]["error"]
 
 
 @pytest.mark.unit

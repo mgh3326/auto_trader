@@ -101,6 +101,15 @@ class KISOverseasHistoryIncompleteError(RuntimeError):
 
     reason = "continuation_sydb0050_restarts_exhausted"
 
+    def __init__(
+        self, message: str = "", *, first_page_rows: list[dict] | None = None
+    ) -> None:
+        super().__init__(message)
+        # hk 8059: page-one rows of the last restart. They are evidence of what
+        # exists in the partition (e.g. which symbols), never proof that the
+        # partition is complete.
+        self.first_page_rows: list[dict] = list(first_page_rows or [])
+
 
 class KISOverseasHistoryUnprovableError(RuntimeError):
     """Completeness of the overseas history could not be proven (hk 8026).
@@ -783,6 +792,7 @@ class OverseasOrderClient:
         transient_retry_count = 0
         token_refresh_resubmits = 0
         inquiry_restart_count = 0
+        first_page_rows: list[dict] = []
 
         logging.info(f"해외주식 체결조회 시작 - {start_date} ~ {end_date}")
 
@@ -875,7 +885,9 @@ class OverseasOrderClient:
                             f"msg_cd={js.get('msg_cd')}) for {start_date}~{end_date}"
                         )
                         logging.error(incomplete_msg)
-                        raise KISOverseasHistoryIncompleteError(incomplete_msg)
+                        raise KISOverseasHistoryIncompleteError(
+                            incomplete_msg, first_page_rows=first_page_rows
+                        )
 
                     transient_retry_count += 1
                     error_msg = f"{js.get('msg_cd')} {js.get('msg1')}"
@@ -921,6 +933,9 @@ class OverseasOrderClient:
             if not orders:
                 logging.info(f"페이지 {page}에서 더 이상 주문이 없음")
                 break
+
+            if page == 1:
+                first_page_rows = list(orders)
 
             # ROB-903: on the display path, halt once a page contributes no new
             # order rows (KIS re-emits duplicate rows across continuation pages
