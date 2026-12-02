@@ -884,12 +884,19 @@ class SellReservations:
 
 
 async def sell_reservations(
-    db: AsyncSession, market: str, cutoff: datetime, *, kis_mock_only: bool = False
+    db: AsyncSession,
+    market: str,
+    cutoff: datetime,
+    *,
+    kis_mock_only: bool = False,
+    older_open_orders: bool = False,
 ) -> SellReservations:
     """Open sell orders for ``market`` as the order ledgers show them at ``cutoff``.
 
     A market with no reservation query (``binance``, ``us_day``) is unknown, not
     empty. A read error is reported, never turned into "no reservations".
+    The report can read the complementary age range to flag still-open orders
+    excluded by the producer's reservation window.
     """
     plan_market = "kr" if market in ("kr", "kr_nxt") else market
     if kis_mock_only:
@@ -898,6 +905,8 @@ async def sell_reservations(
         sql = _RESERVATION_SQL.get(plan_market)
     if sql is None:
         return SellReservations(False, "sell_reservation_market_unsupported")
+    if older_open_orders:
+        sql = sql.replace("created_at >= :since", "created_at < :since")
     try:
         async with db.begin_nested():
             rows = await _rows(db, text(sql), {"since": cutoff - _RESERVATION_WINDOW})
