@@ -21,6 +21,7 @@ pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
 _INGEST_PATH = "/trading/api/research-minutes/ingest"
 _TARGETS_PATH = "/trading/api/research-minutes/targets?market=kr"
+_REQUESTS_PATH = "/trading/api/research-minutes/requests"
 _HEADER = "X-Research-Minutes-Ingest-Token"
 _TOKEN = "minutes-secret"
 
@@ -85,7 +86,13 @@ def armed(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.parametrize(
-    "method,path", [("POST", _INGEST_PATH), ("GET", _TARGETS_PATH)]
+    "method,path",
+    [
+        ("POST", _INGEST_PATH),
+        ("GET", _TARGETS_PATH),
+        ("POST", _REQUESTS_PATH),
+        ("GET", _REQUESTS_PATH),
+    ],
 )
 async def test_gate_off_answers_404_before_any_db_access(
     monkeypatch: pytest.MonkeyPatch, method: str, path: str
@@ -233,3 +240,32 @@ async def test_gate_opens_only_on_exactly_true(
     from app.core.config import Settings
 
     assert Settings(_env_file=None).RESEARCH_MINUTES_INGEST_ENABLED is expected
+
+
+async def test_request_routes_use_closed_keys_and_the_ingest_token(armed, monkeypatch):
+    from fakeredis import FakeAsyncRedis
+
+    from app.services.research_candles import minute_requests
+
+    key = {"market": "kr", "symbol": "207940", "venue": "KRX", "session": "NXT_OVERLAP"}
+    headers = {_HEADER: _TOKEN}
+    async with FakeAsyncRedis(decode_responses=True) as redis:
+        monkeypatch.setattr(minute_requests, "redis_client", lambda: redis)
+        assert (await _reply("POST", _REQUESTS_PATH, body=key)).status_code == 401
+        invalid = await _reply(
+            "POST",
+            _REQUESTS_PATH,
+            body={**key, "extra": True},
+            db=object(),
+            headers=headers,
+        )
+        assert invalid.status_code == 422
+        reply = await _reply(
+            "POST", _REQUESTS_PATH, body=key, db=object(), headers=headers
+        )
+        assert reply.status_code == 200
+        assert reply.json()["state"] == "unsupported"
+        query = "&".join(f"{field}={value}" for field, value in key.items())
+        reply = await _reply("GET", f"{_REQUESTS_PATH}?{query}", headers=headers)
+        assert reply.status_code == 200
+        assert reply.json()["state"] == "unsupported"

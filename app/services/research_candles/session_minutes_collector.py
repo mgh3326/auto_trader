@@ -16,7 +16,7 @@ Rules (design hk:doc design/2026-11-24/at-session-timeline §4):
   stays.
 * ``session_segment`` comes from ``session_segment_of`` (bar start, venue).
   An unknown segment is stored as ``UNKNOWN``, never guessed.
-* No backfill, no scheduler: this module registers nothing.
+* Backfill uses bounded earlier-page reads. This module registers no scheduler.
 
 US day market (hk 6322): when a Toss US market calendar is passed, US runs also
 read Toss ``GET /api/v1/candles`` 1m bars (source ``TOSS``, venue
@@ -37,7 +37,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
@@ -45,6 +45,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol
 from zoneinfo import ZoneInfo
 
 import pandas as pd
+from redis.exceptions import RedisError
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -55,6 +56,7 @@ from app.services.brokers.kis.live_order_expiry import (
     KR_REGULAR_OPEN_KST,
 )
 from app.services.market_events.session_calendar import is_trading_session
+from app.services.research_candles.minute_requests import RequestRecord, RequestStore
 from app.services.research_candles.session_segment import (
     TOSS_US_VENUE,
     session_segment_of,
@@ -99,6 +101,7 @@ KIS_DAY_MARKET_GRACE = timedelta(minutes=15)
 #: to this ET minute (hk 6510), and a page loop stops there.
 US_SESSION_START_ET = time(4, 0)
 US_BACKFILL_MAX_PAGES = 8
+KR_REQUEST_MAX_PAGES = 26
 TOSS_VENUE_ERROR = TOSS_US_VENUE
 
 _KST = ZoneInfo("Asia/Seoul")
@@ -800,6 +803,10 @@ class TargetSet:
     #: US only (hk 6554): the per-symbol decision record of this run. None for KR,
     #: so the KR report has no such key and its bytes are unchanged.
     decisions: dict[str, Any] | None = None
+    requests: list[RequestRecord] = field(default_factory=list)
+    #: Symbols with no independent regular collection slot this cycle.
+    on_demand_only: set[str] = field(default_factory=set)
+    on_demand_cuts: list[str] = field(default_factory=list)
 
 
 def targets_report(targets: TargetSet) -> dict[str, Any]:
@@ -822,6 +829,21 @@ def targets_report(targets: TargetSet) -> dict[str, Any]:
             for t in targets.tiers
         ],
         "targets_cuts": [dict(c) for c in targets.cuts],
+        **(
+            {
+                "on_demand_requests": [
+                    record.key.model_dump(mode="json") for record in targets.requests
+                ],
+                "on_demand_only": sorted(targets.on_demand_only),
+            }
+            if targets.requests
+            else {}
+        ),
+        **(
+            {"on_demand_cuts": list(targets.on_demand_cuts)}
+            if targets.on_demand_cuts
+            else {}
+        ),
         **(
             {"targets_decisions": targets.decisions}
             if targets.decisions is not None
@@ -922,12 +944,15 @@ async def build_targets(
     screener_budget: int = DEFAULT_SCREENER_BUDGET,
     scoring_top_n: int = DEFAULT_SCORING_TOP_N,
     scoring_budget: int = DEFAULT_SCORING_BUDGET,
+    on_demand_budget: int = 5,
+    request_store: RequestStore | None = None,
     us_mover_dollar_volume_floor: Decimal = DEFAULT_US_MOVER_DOLLAR_VOLUME_FLOOR,
 ) -> TargetSet:
     """Tiered selection under ``max_symbols`` (hk 6299).
 
     1. ``fixed``: KIS + manual holdings and the fixed list. Never cut; its unused
        part of ``fixed_budget`` spills to the next tier.
+    When configured, ``on_demand`` slots follow fixed and precede scoring.
     2. ``candidate_scoring``: fresh stored buy-board top N, all sell/cash-raising
        rows and the current operator watchlist; ``scoring_budget``.
     3. ``intraday_movers``: today's first captures — hk 6154 for KR, ordered by
@@ -1098,21 +1123,38 @@ async def build_targets(
         *found.get("manual_holdings", []),
         *found.get("fixed_list", []),
     ]
+    requests: list[RequestRecord] = []
+    if request_store is not None and on_demand_budget > 0:
+        try:
+            requests = await request_store.pending(market, now)
+        except RedisError as exc:
+            errors.append({"origin": "on_demand", "error_class": type(exc).__name__})
+    demand_symbols = list(dict.fromkeys(record.key.symbol for record in requests))
+    if demand_symbols:
+        found["on_demand"] = demand_symbols
     specs = [
         TierSpec(TIER_FIXED, fixed_tier, budget=fixed_budget, exempt=True),
-        TierSpec(
-            "candidate_scoring",
-            found.get("candidate_scoring", []),
-            budget=scoring_budget,
-            spill=False,
-        ),
-        TierSpec(
-            "intraday_movers",
-            mover_candidates,
-            budget=intraday_budget,
-            protected=frozenset(protected),
-        ),
     ]
+    if request_store is not None:
+        specs.append(
+            TierSpec("on_demand", demand_symbols, budget=on_demand_budget, spill=False)
+        )
+    specs.extend(
+        [
+            TierSpec(
+                "candidate_scoring",
+                found.get("candidate_scoring", []),
+                budget=scoring_budget,
+                spill=False,
+            ),
+            TierSpec(
+                "intraday_movers",
+                mover_candidates,
+                budget=intraday_budget,
+                protected=frozenset(protected),
+            ),
+        ]
+    )
     specs.append(
         TierSpec(
             "screener_snapshot",
@@ -1164,6 +1206,22 @@ async def build_targets(
             backfill = sorted(
                 s for s in mover_order if s in kept and s not in have_today
             )
+    demand_tier = {
+        symbol for symbol, tier in selection.taken_by.items() if tier == "on_demand"
+    }
+    independently_selected: set[str] = set()
+    if demand_tier:
+        baseline = select_tiered(
+            [spec for spec in specs if spec.tier != "on_demand"], max_symbols
+        )
+        independently_selected.update(baseline.selected)
+    fixed_symbols = set(fixed_tier)
+    # Fixed symbols already have a normal collection slot. Their extra paging
+    # can use the part of the on-demand budget left by this cycle's new targets.
+    fixed_requests = [symbol for symbol in demand_symbols if symbol in fixed_symbols]
+    demand_selected = demand_tier | set(
+        fixed_requests[: max(0, on_demand_budget - len(demand_tier))]
+    )
     return TargetSet(
         symbols=sorted(selection.selected),
         by_origin={origin: len(values) for origin, values in found.items() if values},
@@ -1173,6 +1231,13 @@ async def build_targets(
         tiers=tier_reports,
         cuts=cuts,
         decisions=decisions,
+        requests=[
+            record for record in requests if record.key.symbol in demand_selected
+        ],
+        on_demand_only=demand_tier - independently_selected,
+        on_demand_cuts=[
+            symbol for symbol in demand_symbols if symbol not in demand_selected
+        ],
     )
 
 
@@ -1424,9 +1489,15 @@ def new_batch_id(market: Market, now: datetime) -> str:
 
 
 async def _with_earlier_page(
-    kis: KisMinuteReader, frame: pd.DataFrame, *, symbol: str, venue: str
+    kis: KisMinuteReader,
+    frame: pd.DataFrame,
+    *,
+    symbol: str,
+    venue: str,
+    session_start: datetime | None = None,
+    max_pages: int = 1,
 ) -> tuple[pd.DataFrame, int]:
-    """Append ONE earlier KIS page to ``frame`` for a newly seen mover (hk 6154).
+    """Append bounded earlier KIS pages (one by default for a new mover).
 
     KIS returns about 30 bars per call whatever ``n`` is, so a symbol first seen
     mid-session would only get the last ~30 minutes. The earlier page is read
@@ -1438,27 +1509,38 @@ async def _with_earlier_page(
 
     Returns ``(combined_frame, pages_read)``.
     """
-    if frame is None or frame.empty:
-        return frame, 0
-    stamps = pd.to_datetime(frame["datetime"], errors="coerce").dropna()
-    if stamps.empty:
-        return frame, 0
-    earliest = stamps.min()
-    first_minute = _KR_DAY_FIRST_MINUTE.get(venue)
-    if first_minute is not None and earliest.time() <= first_minute:
-        return frame, 0
-    older = await kis.inquire_minute_chart(
-        symbol,
-        market=KR_VENUE_MARKET_CODE[venue],
-        time_unit=1,
-        n=200,
-        end_time=earliest.strftime("%H%M%S"),
+    floor = session_start or datetime.combine(
+        datetime.min.date(), _KR_DAY_FIRST_MINUTE[venue]
     )
-    if older is None or older.empty:
-        return frame, 1
-    combined = pd.concat([older, frame], ignore_index=True)
-    combined = combined.drop_duplicates(subset=["datetime"], keep="last")
-    return combined.sort_values("datetime").reset_index(drop=True), 1
+    pages = 0
+    while frame is not None and not frame.empty and pages < max_pages:
+        stamps = pd.to_datetime(frame["datetime"], errors="coerce").dropna()
+        if stamps.empty:
+            break
+        earliest = stamps.min()
+        if (
+            earliest <= floor
+            if session_start is not None
+            else earliest.time() <= floor.time()
+        ):
+            break
+        older = await kis.inquire_minute_chart(
+            symbol,
+            market=KR_VENUE_MARKET_CODE[venue],
+            time_unit=1,
+            n=200,
+            end_time=earliest.strftime("%H%M%S"),
+        )
+        pages += 1
+        if older is None or older.empty:
+            break
+        stamps = pd.to_datetime(older["datetime"], errors="coerce").dropna()
+        if stamps.empty or stamps.min() >= earliest:
+            break
+        frame = pd.concat([older, frame], ignore_index=True)
+        frame = frame.drop_duplicates(subset=["datetime"], keep="last")
+        frame = frame.sort_values("datetime").reset_index(drop=True)
+    return frame, pages
 
 
 async def _with_earlier_us_pages(
@@ -1486,6 +1568,10 @@ async def _with_earlier_us_pages(
     has_more = bool(getattr(page, "has_more", False))
     pages = 0
     while has_more and keyb and pages < max_pages:
+        if frame is not None and not frame.empty:
+            stamps = pd.to_datetime(frame["datetime"], errors="coerce").dropna()
+            if not stamps.empty and stamps.min() <= session_start_et:
+                break
         older = await kis.inquire_overseas_minute_chart(
             symbol, exchange_code=venue, n=120, keyb=keyb
         )
@@ -1508,6 +1594,73 @@ async def _with_earlier_us_pages(
     return frame, pages
 
 
+async def _collect_request(
+    kis: KisMinuteReader,
+    writer: MinuteWriter | None,
+    record: RequestRecord,
+    *,
+    clock: Callable[[], datetime],
+    batch: str,
+) -> tuple[int, int, int, int, tuple[datetime, datetime] | None]:
+    key = record.key
+    day = key.trading_date(record.requested_at)
+    window = key.window(day)
+    assert window is not None
+    start, end = window
+    observed = clock()
+    if key.market == "kr":
+        code = KR_VENUE_MARKET_CODE[key.venue]
+        frame = await kis.inquire_minute_chart(
+            key.symbol,
+            market=code,
+            time_unit=1,
+            n=200,
+            end_time=min(observed, end - BAR).astimezone(_KST).strftime("%H%M%S"),
+        )
+        frame, pages = await _with_earlier_page(
+            kis,
+            frame,
+            symbol=key.symbol,
+            venue=key.venue,
+            session_start=start.astimezone(_KST).replace(tzinfo=None),
+            max_pages=KR_REQUEST_MAX_PAGES,
+        )
+    else:
+        page = await kis.inquire_overseas_minute_chart(
+            key.symbol, exchange_code=key.venue, n=120
+        )
+        frame, pages = await _with_earlier_us_pages(
+            kis,
+            page,
+            symbol=key.symbol,
+            venue=key.venue,
+            session_start_et=start.astimezone(_ET).replace(tzinfo=None),
+        )
+    parsed = bars_from_frame(
+        frame,
+        market=key.market,
+        symbol=key.symbol,
+        venue=key.venue,
+        observed_before=observed,
+    )
+    bars = [
+        bar
+        for bar in parsed.bars
+        if bar.session_date == day and bar.session_segment == key.session
+    ]
+    if not bars or writer is None:
+        return 0, 0, pages, len(bars), None
+    inserted, present = await writer.insert(bars, batch_id=batch, retrieved_at=clock())
+    # Require evidence that paging reached the requested boundary. Keep
+    # successful partial inserts and retry on a later collector cycle.
+    coverage = (
+        (bars[0].time_utc, bars[-1].time_utc)
+        if parsed.bars[0].time_utc <= start and not parsed.skipped_invalid
+        else None
+    )
+    return inserted, present, pages, len(bars), coverage
+
+
 async def collect(
     *,
     market: Market,
@@ -1522,6 +1675,9 @@ async def collect(
     dry_run: bool = False,
     prior_errors: Sequence[Mapping[str, str]] = (),
     backfill_symbols: Iterable[str] = (),
+    requests: Sequence[RequestRecord] = (),
+    request_store: RequestStore | None = None,
+    on_demand_only: Collection[str] = (),
     toss: TossMinuteReader | None = None,
     us_calendar: TossMarketCalendar | None = None,
     toss_lookback: timedelta = TOSS_US_LOOKBACK,
@@ -1562,8 +1718,53 @@ async def collect(
     for symbol in unresolved_symbols:
         errors.append({"symbol": symbol, "error_class": "UnresolvedSymbol"})
 
+    if request_store is not None:
+        for record in requests:
+            key = record.key
+            if (
+                key.market != market
+                or (key.venue == "NTX" and key.symbol not in nxt)
+                or (market == "us" and exchanges.get(key.symbol) != key.venue)
+            ):
+                continue
+            try:
+                claimed = (
+                    record if dry_run else await request_store.claim(record, clock())
+                )
+                if claimed is None:
+                    continue
+                coverage = None
+                try:
+                    new, present, pages, count, coverage = await _collect_request(
+                        kis,
+                        writer if not dry_run else None,
+                        claimed,
+                        clock=clock,
+                        batch=batch,
+                    )
+                    inserted += new
+                    already_present += present
+                    backfill_pages += pages
+                    reads += 1 + pages
+                    if dry_run:
+                        would_write += count
+                finally:
+                    if not dry_run:
+                        first, last = coverage or (None, None)
+                        await request_store.finish(claimed, first=first, last=last)
+            except Exception as exc:  # noqa: BLE001 - isolate one on-demand key
+                errors.append(
+                    {
+                        "symbol": key.symbol,
+                        "venue": key.venue,
+                        "origin": "on_demand",
+                        "error_class": type(exc).__name__,
+                    }
+                )
+
+    regular_symbols = [symbol for symbol in symbols if symbol not in on_demand_only]
     plan: list[tuple[str, str]] = []  # (symbol, venue)
-    for symbol in symbols:
+    for symbol in regular_symbols:
         if market == "kr":
             plan.append((symbol, "KRX"))
             if symbol in nxt:
@@ -1675,7 +1876,7 @@ async def collect(
             now = clock()
             if calendar_overlaps(us_calendar, now - toss_lookback, now):
                 toss_status = "ran"
-                for symbol in symbols:
+                for symbol in regular_symbols:
                     observed_before = clock()
                     try:
                         candles = await toss.collect_minute_candles(
