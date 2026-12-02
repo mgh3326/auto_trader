@@ -169,7 +169,12 @@ class RequestStore:
         return RequestRecord.model_validate_json(raw).status()
 
     async def submit(
-        self, key: RequestKey, now: datetime, *, eligible: bool
+        self,
+        key: RequestKey,
+        now: datetime,
+        *,
+        eligible: bool,
+        newest_missing: datetime | None = None,
     ) -> RequestStatus:
         record = RequestRecord(
             key=key, requested_at=now, state="queued" if eligible else "unsupported"
@@ -179,9 +184,21 @@ class RequestStore:
                 key.storage_key, record.model_dump_json(), nx=True, ex=TTL_SECONDS
             ):
                 return record.status()
-            existing = await self.get(key)
-            if existing.state != "expired":
-                return existing
+            raw = await self.redis.get(key.storage_key)
+            if raw is None:
+                continue
+            existing = RequestRecord.model_validate_json(raw)
+            if (
+                eligible
+                and existing.state == "filled"
+                and existing.last_bar_time is not None
+                and newest_missing is not None
+                and newest_missing > existing.last_bar_time
+            ):
+                if await self._replace(existing, record):
+                    return record.status()
+                continue
+            return existing.status()
 
     async def pending(self, market: Market, now: datetime) -> list[RequestRecord]:
         pending: dict[str, RequestRecord] = {}

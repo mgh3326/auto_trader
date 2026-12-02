@@ -14,6 +14,7 @@ from app.schemas.invest_home import (
     CurrencyLiteral,
     PriceStateLiteral,
 )
+from app.schemas.research_minute_read import MinuteReadStatus
 
 type StockDetailMarket = NewsMarket
 OrderbookUnsupportedReason = Literal[
@@ -603,6 +604,7 @@ class StockDetailCandlesResponse(BaseModel):
     source: str
     candles: list[StockDetailCandle] = Field(default_factory=list)
     capabilities: CandleCapability = Field(default_factory=CandleCapability)
+    minute_read: MinuteReadStatus | None = None
 
 
 type StockDetailNewsResponse = FeedNewsResponse

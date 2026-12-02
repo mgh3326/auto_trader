@@ -21,6 +21,8 @@ import app.services.brokers.upbit.client as upbit_service
 import app.services.brokers.yahoo.client as yahoo_service
 from app.core.config import settings
 from app.mcp_server.tooling import market_data_quotes
+from app.schemas.research_minute_read import MinuteReadStatus
+from app.services.research_candles import minute_read_through
 from app.services.us_symbol_universe_service import USSymbolNotRegisteredError
 from tests._mcp_tooling_support import (
     _KR_SYNC_HINT,
@@ -190,6 +192,13 @@ async def test_get_ohlcv_crypto_period_1h(monkeypatch):
     )
     assert result["period"] == "1h"
     assert result["instrument_type"] == "crypto"
+
+
+def _patch_minute_read(monkeypatch, frame):
+    result = minute_read_through.MinuteRead(frame, MinuteReadStatus(state="complete"))
+    read = AsyncMock(return_value=result)
+    monkeypatch.setattr(minute_read_through, "read_minute_chart", read)
+    return read
 
 
 @pytest.mark.asyncio
@@ -400,14 +409,17 @@ async def test_get_ohlcv_crypto_period_4h_preserves_datetime(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("period", ["1m", "5m", "15m", "30m", "1h"])
-async def test_get_ohlcv_us_intraday_periods_use_kis_reader(monkeypatch, period):
+async def test_get_ohlcv_us_intraday_periods_keep_count_cap(monkeypatch, period):
     from app.mcp_server.tooling import market_data_quotes as mdq
 
     tools = build_tools()
     df = _single_row_df()
     df["session"] = "REGULAR"
-    mock_fetch = AsyncMock(return_value=df)
-    monkeypatch.setattr(mdq, "read_us_intraday_candles", mock_fetch)
+    if period == "1h":
+        mock_fetch = AsyncMock(return_value=df)
+        monkeypatch.setattr(mdq, "read_us_intraday_candles", mock_fetch)
+    else:
+        mock_fetch = _patch_minute_read(monkeypatch, df)
 
     result = await tools["get_ohlcv"]("AAPL", count=150, period=period)
 
@@ -416,24 +428,25 @@ async def test_get_ohlcv_us_intraday_periods_use_kis_reader(monkeypatch, period)
     assert call_kwargs["symbol"] == "AAPL"
     assert call_kwargs["period"] == period
     assert call_kwargs["count"] == 100  # capped at 100 for MCP
-    assert call_kwargs["end_date"] is None
-    assert call_kwargs["end_date_is_date_only"] is False
+    if period == "1h":
+        assert call_kwargs["end_date"] is None
+        assert call_kwargs["end_date_is_date_only"] is False
+    else:
+        assert call_kwargs["cutoff"] is None
+        assert result["minute_read"]["state"] == "complete"
     assert result["period"] == period
     assert result["instrument_type"] == "equity_us"
-    assert result["source"] == "kis"
+    assert result["source"] == ("kis" if period == "1h" else "research")
 
 
 @pytest.mark.asyncio
-async def test_get_ohlcv_us_intraday_date_only_end_date_uses_post_market_cursor(
+async def test_get_ohlcv_us_intraday_date_only_end_date_uses_market_local_day(
     monkeypatch,
 ):
-    from app.mcp_server.tooling import market_data_quotes as mdq
-
     tools = build_tools()
     df = _single_row_df()
     df["session"] = "REGULAR"
-    mock_fetch = AsyncMock(return_value=df)
-    monkeypatch.setattr(mdq, "read_us_intraday_candles", mock_fetch)
+    mock_fetch = _patch_minute_read(monkeypatch, df)
 
     result = await tools["get_ohlcv"](
         "AAPL",
@@ -445,22 +458,18 @@ async def test_get_ohlcv_us_intraday_date_only_end_date_uses_post_market_cursor(
 
     mock_fetch.assert_awaited_once()
     call_kwargs = mock_fetch.call_args.kwargs
-    assert call_kwargs["end_date"] == datetime.datetime(2024, 6, 30, 20, 0, 0)
-    assert call_kwargs["end_date_is_date_only"] is True
-    assert result["source"] == "kis"
+    assert call_kwargs["cutoff"] == datetime.datetime(2024, 6, 30, 23, 59, 59, 999999)
+    assert result["source"] == "research"
 
 
 @pytest.mark.asyncio
 async def test_get_ohlcv_us_intraday_timestamp_end_date_preserves_exact_instant(
     monkeypatch,
 ):
-    from app.mcp_server.tooling import market_data_quotes as mdq
-
     tools = build_tools()
     df = _single_row_df()
     df["session"] = "REGULAR"
-    mock_fetch = AsyncMock(return_value=df)
-    monkeypatch.setattr(mdq, "read_us_intraday_candles", mock_fetch)
+    mock_fetch = _patch_minute_read(monkeypatch, df)
 
     result = await tools["get_ohlcv"](
         "AAPL",
@@ -472,9 +481,8 @@ async def test_get_ohlcv_us_intraday_timestamp_end_date_preserves_exact_instant(
 
     mock_fetch.assert_awaited_once()
     call_kwargs = mock_fetch.call_args.kwargs
-    assert call_kwargs["end_date"] == datetime.datetime(2024, 6, 30, 14, 30, 0)
-    assert call_kwargs["end_date_is_date_only"] is False
-    assert result["source"] == "kis"
+    assert call_kwargs["cutoff"] == datetime.datetime(2024, 6, 30, 14, 30, 0)
+    assert result["source"] == "research"
 
 
 @pytest.mark.asyncio
@@ -504,13 +512,11 @@ async def test_get_ohlcv_us_day_date_only_end_date_does_not_use_intraday_cursor(
 async def test_get_ohlcv_us_intraday_lookup_failure_returns_kis_error_payload(
     monkeypatch,
 ):
-    from app.mcp_server.tooling import market_data_quotes as mdq
-
     tools = build_tools()
     read_mock = AsyncMock(
         side_effect=USSymbolNotRegisteredError("US symbol 'AAPL' is not registered")
     )
-    monkeypatch.setattr(mdq, "read_us_intraday_candles", read_mock)
+    monkeypatch.setattr(minute_read_through, "read_minute_chart", read_mock)
 
     result = await tools["get_ohlcv"]("AAPL", market="us", count=5, period="5m")
 
@@ -740,27 +746,23 @@ async def test_get_ohlcv_kr_intraday_periods_use_shared_reader(monkeypatch, peri
                 "volume": 1000.0,
                 "value": 105000.0,
                 "session": "REGULAR",
-                "venues": ["KRX", "NTX"],
+                "venues": ["KRX"],
             }
         ]
     )
-    read_mock = AsyncMock(return_value=df)
-    monkeypatch.setattr(market_data_quotes, "read_kr_intraday_candles", read_mock)
+    read_mock = _patch_minute_read(monkeypatch, df)
 
     result = await tools["get_ohlcv"]("005930", market="kr", count=50, period=period)
 
     read_mock.assert_awaited_once_with(
-        symbol="005930",
-        period=period,
-        count=50,
-        end_date=None,
+        market="kr", symbol="005930", period=period, count=50, cutoff=None, venue=None
     )
     assert result["instrument_type"] == "equity_kr"
     assert result["period"] == period
-    assert result["source"] == "kis"
+    assert result["source"] == "research"
     row = result["rows"][0]
     assert row["session"] == "REGULAR"
-    assert row["venues"] == ["KRX", "NTX"]
+    assert row["venues"] == ["KRX"]
 
 
 @pytest.mark.asyncio
@@ -780,7 +782,7 @@ async def test_get_ohlcv_kr_intraday_include_indicators_preserves_fields(monkeyp
                 "volume": 1000.0 + (index * 10.0),
                 "value": (1000.0 + (index * 10.0)) * close,
                 "session": "REGULAR",
-                "venues": ["KRX", "NTX"],
+                "venues": ["KRX"],
             }
             for index in range(25)
             for current, close in [
@@ -794,8 +796,7 @@ async def test_get_ohlcv_kr_intraday_include_indicators_preserves_fields(monkeyp
             ]
         ]
     )
-    read_mock = AsyncMock(return_value=df)
-    monkeypatch.setattr(market_data_quotes, "read_kr_intraday_candles", read_mock)
+    _patch_minute_read(monkeypatch, df)
 
     result = await tools["get_ohlcv"](
         "005930",
@@ -809,7 +810,7 @@ async def test_get_ohlcv_kr_intraday_include_indicators_preserves_fields(monkeyp
     first_row = result["rows"][0]
     last_row = result["rows"][-1]
     assert first_row["session"] == "REGULAR"
-    assert first_row["venues"] == ["KRX", "NTX"]
+    assert first_row["venues"] == ["KRX"]
     assert first_row["rsi_14"] is None
     assert first_row["ema_20"] is None
     assert first_row["bb_upper"] is None
@@ -847,11 +848,7 @@ async def test_get_ohlcv_kr_intraday_tz_aware_datetime_serializes_as_naive_kst(
             }
         ]
     )
-    monkeypatch.setattr(
-        market_data_quotes,
-        "read_kr_intraday_candles",
-        AsyncMock(return_value=df),
-    )
+    _patch_minute_read(monkeypatch, df)
 
     result = await tools["get_ohlcv"]("005930", market="kr", count=1, period="1m")
 
@@ -927,11 +924,7 @@ async def test_get_ohlcv_kr_5m_does_not_use_kis_ohlcv_cache(monkeypatch):
             side_effect=AssertionError("KR intraday must not use kis_ohlcv_cache")
         ),
     )
-    monkeypatch.setattr(
-        market_data_quotes,
-        "read_kr_intraday_candles",
-        AsyncMock(return_value=df),
-    )
+    _patch_minute_read(monkeypatch, df)
 
     result = await tools["get_ohlcv"]("005930", market="kr", count=1, period="5m")
 
@@ -1185,31 +1178,6 @@ async def test_get_ohlcv_market_us_rejects_crypto_prefix():
         ValueError, match="us equity symbols must not include KRW-/USDT- prefix"
     ):
         await tools["get_ohlcv"]("KRW-BTC", market="us")
-
-
-@pytest.mark.asyncio
-async def test_get_ohlcv_kr_intraday_uses_toss_first_in_mcp(monkeypatch):
-    tools = build_tools()
-    df = pd.DataFrame(
-        [
-            {
-                "datetime": pd.Timestamp("2026-06-12 09:00:00"),
-                "open": 100.0,
-                "high": 110.0,
-                "low": 90.0,
-                "close": 105.0,
-                "volume": 1000.0,
-                "value": 105000.0,
-            }
-        ]
-    )
-    toss_mock = AsyncMock(return_value=df)
-    monkeypatch.setattr(market_data_quotes, "fetch_kr_intraday_toss_frame", toss_mock)
-
-    result = await tools["get_ohlcv"]("005930", market="kr", period="1m", count=5)
-
-    assert result["source"] == "toss"
-    assert result["rows"][0]["close"] == 105.0
 
 
 @pytest.mark.asyncio
