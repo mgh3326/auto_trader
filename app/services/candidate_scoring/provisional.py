@@ -51,6 +51,7 @@ from app.services.candidate_scoring.investor_flow import SOURCE as INVESTOR_FLOW
 from app.services.candidate_scoring.investor_flow import read_investor_flow
 from app.services.candidate_scoring.price_factors import Bar
 from app.services.candidate_scoring.ranking import Observation
+from app.services.collection_usage import record_collection_reader_hits
 from app.services.market_events.session_calendar import (
     previous_trading_session,
     regular_session_bounds,
@@ -387,6 +388,7 @@ async def _read_rsi_5m(
 ) -> tuple[dict[str, Observation], dict[str, UnusedReason], date | None, int]:
     from app.services.research_candles.rsi_5m import POLICY_VERSION
 
+    await record_collection_reader_hits("kr_rsi_5m")
     params = {
         "policy_version": POLICY_VERSION,
         "symbols": sorted(symbols),
@@ -415,6 +417,13 @@ async def _add_sector_strength(
 ) -> dict[str, Any]:
     from app.services.invest_sector_strength import sector_strength_at
 
+    await record_collection_reader_hits(
+        "toss_sector_ranking_snapshots",
+        "toss_sector_ranking_rows",
+        "toss_sector_tree_versions",
+        "toss_sectors",
+        "toss_sector_members",
+    )
     snapshot = await sector_strength_at(db, market, known_at=cutoff)
     applied: dict[str, str | None] = {}
     reasons: dict[str, UnusedReason] = {}
@@ -878,6 +887,10 @@ async def _read_intraday(
     window: MinuteWindow,
     bars: Mapping[str, Sequence[Bar]],
 ) -> tuple[dict[str, Observation], dict[str, UnusedReason], date | None]:
+    if market == "kr":
+        await record_collection_reader_hits("kr_candles_1m")
+    elif market == "us":
+        await record_collection_reader_hits("us_candles_1m")
     first = await _first_minute_session(db, market, cutoff)
     denominators = (
         await _kr_references(db, cutoff, symbols, bars)

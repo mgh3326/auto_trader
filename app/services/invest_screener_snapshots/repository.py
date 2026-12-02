@@ -12,6 +12,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.invest_screener_snapshot import InvestScreenerSnapshot
+from app.services.collection_usage import record_collection_reader_hits
 
 
 class SnapshotUpsert(BaseModel):
@@ -89,6 +90,7 @@ class InvestScreenerSnapshotsRepository:
         symbols_list = list(symbols)
         if not symbols_list:
             return []
+        await record_collection_reader_hits("invest_screener_snapshots")
         result = await self._session.execute(
             select(InvestScreenerSnapshot).where(
                 InvestScreenerSnapshot.market == market,
@@ -101,6 +103,7 @@ class InvestScreenerSnapshotsRepository:
     async def coverage(
         self, *, market: str, today_trading_date: dt.date
     ) -> CoverageCounts:
+        await record_collection_reader_hits("invest_screener_snapshots")
         result = await self._session.execute(
             select(
                 func.count()
