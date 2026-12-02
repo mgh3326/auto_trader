@@ -1,5 +1,9 @@
 """Add confirmed investor-flow revisions and provisional intraday rows (hk 8034)."""
 
+# expand-contract: contract-step 8048
+# hk 8048 only reparents this already-merged, not-yet-applied revision (down_revision);
+# the module-level TABLES tuple trips the shape check when the file is touched.
+
 # expand-contract: contract-step 8034
 
 from __future__ import annotations
