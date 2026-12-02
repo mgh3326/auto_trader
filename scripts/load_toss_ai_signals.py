@@ -29,6 +29,7 @@ import gzip
 import json
 import logging
 import sys
+import zlib
 from pathlib import Path
 from typing import Any
 
@@ -162,11 +163,11 @@ def _scan_day(capture_dir: Path, day: dt.date) -> tuple[dict[str, Any], list[Any
     day_dir = capture_dir / day.isoformat()
     day_summary: dict[str, Any] = {"lines": 0, "parsed": 0, "skipped": 0, "files": []}
     parts: list[Any] = []
-    paths = [day_dir / name for name in FILE_NAMES if (day_dir / name).is_file()]
-    if not paths:
-        day_summary["error"] = "no_capture_file"
-        return day_summary, parts
     try:
+        paths = [day_dir / name for name in FILE_NAMES if (day_dir / name).is_file()]
+        if not paths:
+            day_summary["error"] = "no_capture_file"
+            return day_summary, parts
         for path in paths:
             day_summary["files"].append(path.name)
             for raw in _iter_lines(path):
@@ -188,7 +189,7 @@ def _scan_day(capture_dir: Path, day: dt.date) -> tuple[dict[str, Any], list[Any
                     continue
                 day_summary["parsed"] += len(parsed["signals"])
                 parts.extend(parsed["signals"])
-    except OSError as exc:
+    except (OSError, EOFError, UnicodeError, zlib.error) as exc:
         day_summary["error"] = type(exc).__name__
     return day_summary, parts
 
@@ -204,13 +205,14 @@ def load_dates(
     """Merge the requested KST dates (plus the preceding day as join context).
 
     The preceding day is read so a capture file pair split across midnight
-    (feed at 23:50 on D, detail at 00:05 on D+1) still joins; its absence or
-    failure never fails the run. A trace is committed only from a complete,
-    provable shape: feed-only traces are deferred, and a detail-only trace is
+    (feed at 23:50 on D, detail at 00:05 on D+1) still joins. A missing
+    context file is allowed. An unreadable file blocks the write. Only a complete,
+    provable trace can be committed: feed-only traces are deferred, and a
+    detail-only trace is
     held for ``detail_grace`` after its receipt so a feed line captured in the
     next tick can still join it before the insert-only row is frozen. The
     row's ``first_received_at`` is the receipt of the detail line that supplied
-    its values, so no value the row exposes was captured after that instant.
+    its values. A late feed can enrich that row before insertion.
     """
     if now is None:
         now = dt.datetime.now(dt.UTC)
@@ -219,15 +221,16 @@ def load_dates(
     summary: dict[str, Any] = {"dates": {}, "source": SOURCE}
     failed = False
     context_day = from_date - dt.timedelta(days=1)
-    if (capture_dir / context_day.isoformat()).is_dir():
-        context_summary, context_parts = _scan_day(capture_dir, context_day)
+    context_summary, context_parts = _scan_day(capture_dir, context_day)
+    context_error = context_summary.get("error")
+    if context_error != "no_capture_file":
+        failed = context_error is not None
         for part in context_parts:
             _merge_parts(merged, pending, part)
         summary["context"] = {
             **context_summary,
             "date": context_day.isoformat(),
-            # Context is join input only; its absence or read error is reported
-            # but never fails the requested range.
+            # Context may be absent, but a partial read blocks the whole write.
             "required": False,
         }
     day = from_date
