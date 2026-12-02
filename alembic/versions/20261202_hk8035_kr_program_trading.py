@@ -34,6 +34,23 @@ AMOUNT_COLUMNS = (
 )
 
 
+# Insert-only guard DDL. Shared with the pytest schema bootstrap (tests/_schema_bootstrap.py),
+# which builds tables with create_all and never runs this migration.
+GUARD_DDL: tuple[str, ...] = (
+    f"""CREATE OR REPLACE FUNCTION public.{GUARD_FUNCTION}()
+    RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+        RAISE EXCEPTION '% is insert-only', TG_TABLE_NAME
+            USING ERRCODE = 'restrict_violation';
+    END
+    $$""",
+    f"CREATE TRIGGER trg_{TABLE}_insert_only BEFORE UPDATE OR DELETE ON {TABLE} "
+    f"FOR EACH ROW EXECUTE FUNCTION public.{GUARD_FUNCTION}()",
+    f"CREATE TRIGGER trg_{TABLE}_no_truncate BEFORE TRUNCATE ON {TABLE} "
+    f"FOR EACH STATEMENT EXECUTE FUNCTION public.{GUARD_FUNCTION}()",
+)
+
+
 def upgrade() -> None:
     op.create_table(
         TABLE,
@@ -87,24 +104,9 @@ def upgrade() -> None:
             name="total_net_consistent",
         ),
     )
-    op.execute(
-        f"""CREATE OR REPLACE FUNCTION public.{GUARD_FUNCTION}()
-        RETURNS trigger LANGUAGE plpgsql AS $$
-        BEGIN
-            RAISE EXCEPTION '% is insert-only', TG_TABLE_NAME
-                USING ERRCODE = 'restrict_violation';
-        END
-        $$"""
-    )
     # expand-contract: contract-step 8035
-    op.execute(
-        f"CREATE TRIGGER trg_{TABLE}_insert_only BEFORE UPDATE OR DELETE ON {TABLE} "
-        f"FOR EACH ROW EXECUTE FUNCTION public.{GUARD_FUNCTION}()"
-    )
-    op.execute(
-        f"CREATE TRIGGER trg_{TABLE}_no_truncate BEFORE TRUNCATE ON {TABLE} "
-        f"FOR EACH STATEMENT EXECUTE FUNCTION public.{GUARD_FUNCTION}()"
-    )
+    for statement in GUARD_DDL:
+        op.execute(statement)
     # Stage-4 role may not exist in development or CI databases.
     op.execute(
         f"""DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'at_app') THEN
