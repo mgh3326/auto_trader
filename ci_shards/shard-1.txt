@@ -597,6 +597,7 @@ tests/test_mcp_tool_registration_boot.py
 tests/test_mcp_trade_journal.py
 tests/test_mcp_trading_scoreboard.py
 tests/test_merge_test_durations.py
+tests/test_mock_buy_ask_ceiling.py
 tests/test_mock_lane_registry.py
 tests/test_mock_roundtrip_journal_task.py
 tests/test_n8n_crypto_scan_service.py
