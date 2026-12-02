@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 
@@ -179,6 +179,7 @@ async def test_a_stored_v2_row_is_served_as_stored() -> None:
         "method": "limit_zone",
         "lower_bound": "10000",
         "upper_bound": "10200",
+        "params": None,
     }
     assert plan["quantity"] == "150"
     assert plan["expiry"] == "2026-12-08T14:59:00+00:00"
@@ -257,3 +258,270 @@ async def test_the_v1_read_is_unchanged_byte_for_byte() -> None:
         golden["payload"], sort_keys=True, indent=2
     )
     assert LevelPlansResponse(**payload).model_dump_json() == golden["body"]
+
+
+# --- hk 8003: the rule-bearing mappings -------------------------------------
+
+
+def _buy(market: str, *, state="active", mock_only=True, cutoff=fake.CUTOFF):
+    return v2.derive_buy(
+        market=market,
+        state=state,
+        buy_limit_price=LIMIT if state == "active" else None,
+        buy_max_price=MAX if state == "active" else None,
+        quantity=Decimal("150") if state == "active" else None,
+        mock_only=mock_only,
+        cutoff_at=cutoff,
+    )
+
+
+@pytest.mark.parametrize("market", vocabulary.MARKETS)
+def test_the_buy_mapping_names_the_v2_rule_on_every_market(market: str) -> None:
+    fields = _buy(market)
+    assert (market, fields.venue, fields.session) in vocabulary.MARKET_VENUE_SESSIONS
+    assert fields.rule_version == "level-plan-v2-rule-1"
+    assert fields.trigger_kind == "ask_at_or_below"
+    assert fields.price_method == "limit_at_plan"
+    assert fields.trigger_params["session"] == fields.session
+    assert fields.trigger_params["venue"] == fields.venue
+    assert fields.trigger_params["max_quote_age_seconds"] == "5"
+    assert (fields.price_lower, fields.price_upper) == (LIMIT, MAX)
+
+
+def test_a_watch_buy_has_no_trigger_and_no_order_price() -> None:
+    fields = _buy("kr", state="watch")
+    assert fields.rule_version == "level-plan-v2-rule-1"
+    assert (fields.trigger_kind, fields.price_method) == (None, None)
+    assert (fields.price_lower, fields.price_upper) == (None, None)
+
+
+def test_the_hk_8002_mapping_is_kept_for_rows_stored_before_v2() -> None:
+    legacy = _derive("kr")
+    assert legacy.rule_version == "level-plan-v1"
+    assert legacy.trigger_kind == "price_at_or_below"
+    assert legacy.price_method == "limit_zone"
+
+
+def test_the_reduce_mapping_carries_both_legs_and_needs_the_held_quantity() -> None:
+    from app.services.level_plans.trigger_rules import RuleRefused
+
+    kwargs = {
+        "market": "kr",
+        "target": Decimal("10900"),
+        "stop": Decimal("9500"),
+        "quantity": Decimal("100"),
+        "mock_only": True,
+        "cutoff_at": fake.CUTOFF,
+    }
+    fields = v2.derive_reduce(held_quantity=Decimal("100"), **kwargs)
+    assert fields.side == "reduce"
+    assert fields.horizon == "short"
+    assert fields.trigger_kind == "bid_target_or_stop"
+    assert fields.trigger_params["target_price"] == "10900"
+    assert fields.trigger_params["stop_price"] == "9500"
+    assert fields.trigger_params["min_bid_depth"] == "100"
+    assert (fields.price_method, fields.price_lower, fields.price_upper) == (
+        "limit_at_bid",
+        Decimal("9410"),  # stop 9500 less 100 bp, on the KRX tick grid
+        Decimal("10900"),
+    )
+    assert fields.price_params == {"stop_price": "9500", "max_slippage_bps": "100"}
+    with pytest.raises(RuleRefused):
+        v2.derive_reduce(held_quantity=None, **kwargs)
+    with pytest.raises(RuleRefused):
+        v2.derive_reduce(held_quantity=Decimal("99"), **kwargs)
+
+
+def test_a_long_horizon_hold_has_no_order_and_a_review_date() -> None:
+    fields = v2.derive_long_hold(
+        market="kr",
+        thesis_state="intact",
+        cutoff_at=fake.CUTOFF,
+        session_date=date(2026, 12, 2),
+        mock_only=True,
+    )
+    assert (fields.side, fields.horizon) == ("reduce", "long")
+    assert (fields.judgement, fields.thesis_state) == ("hold", "intact")
+    assert fields.next_review_date == "2026-12-16"
+    assert fields.trigger_kind is None
+    assert fields.price_method is None
+
+
+@pytest.mark.asyncio
+async def test_a_stored_long_hold_is_served_as_a_watch_row_with_its_judgement() -> None:
+    fields = v2.derive_long_hold(
+        market="kr",
+        thesis_state="intact",
+        cutoff_at=fake.CUTOFF,
+        session_date=date(2026, 12, 2),
+        mock_only=True,
+    )
+    stored = fake.watch_row(
+        **{
+            **fake.V2_NULLS,
+            "scoring_run_id": fake.RUN_ID,
+            "session": fields.session,
+            "venue": fields.venue,
+            "account_type": fields.account_type,
+            "side": fields.side,
+            "rule_version": fields.rule_version,
+            "horizon": fields.horizon,
+            "judgement": fields.judgement,
+            "thesis_state": fields.thesis_state,
+            "next_review_date": datetime(2026, 12, 16).date(),
+        }
+    )
+    stored.reason_code = "long_horizon_hold"
+    stored.rationale_codes = ["long_horizon_hold"]
+    payload = await service.read_current_v2(fake.FakeDb([stored]), "kr")
+    LevelPlansResponseV2(**payload)
+    (plan,) = payload["plans"]
+    assert plan["state"] == "watch"
+    assert plan["trigger"] is None
+    assert plan["order_price"] is None
+    assert plan["long_horizon"] == {
+        "judgement": "hold",
+        "thesis_state": "intact",
+        "next_review_date": "2026-12-16",
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_stored_v2_rule_row_is_served_in_the_contract_shape() -> None:
+    fields = _buy("kr")
+    stored = _stored(
+        rule_version=fields.rule_version,
+        trigger_kind=fields.trigger_kind,
+        trigger_params=fields.trigger_params,
+        price_method=fields.price_method,
+    )
+    payload = await service.read_current_v2(fake.FakeDb([stored]), "kr")
+    LevelPlansResponseV2(**payload)
+    (plan,) = payload["plans"]
+    assert plan["trigger"]["kind"] == "ask_at_or_below"
+    assert plan["trigger"]["params"]["session"] == "krx_regular"
+    assert plan["order_price"]["method"] == "limit_at_plan"
+    assert plan["rule_version"] == "level-plan-v2-rule-1"
+
+
+@pytest.mark.asyncio
+async def test_a_row_serves_its_scoring_rank_and_the_reduce_price_params() -> None:
+    fields = v2.derive_reduce(
+        market="kr",
+        target=Decimal("10900"),
+        stop=Decimal("9500"),
+        quantity=Decimal("100"),
+        held_quantity=Decimal("100"),
+        mock_only=True,
+        cutoff_at=fake.CUTOFF,
+    )
+    stored = _stored(
+        side="reduce",
+        rule_version=fields.rule_version,
+        trigger_kind=fields.trigger_kind,
+        trigger_params=fields.trigger_params,
+        price_method=fields.price_method,
+        price_lower=fields.price_lower,
+        price_upper=fields.price_upper,
+        price_params=fields.price_params,
+        scoring_board="sell",
+        scoring_rank=2,
+        scoring_score="0.8400",
+    )
+    payload = await service.read_current_v2(fake.FakeDb([stored]), "kr")
+    LevelPlansResponseV2(**payload)
+    (plan,) = payload["plans"]
+    assert (plan["scoring_board"], plan["scoring_rank"], plan["scoring_score"]) == (
+        "sell",
+        2,
+        "0.8400",
+    )
+    assert plan["order_price"] == {
+        "method": "limit_at_bid",
+        "lower_bound": "9410",
+        "upper_bound": "10900",
+        "params": {"stop_price": "9500", "max_slippage_bps": "100"},
+    }
+    # a plan that did not come from a run has no rank
+    legacy = await service.read_current_v2(fake.FakeDb([_stored()]), "kr")
+    assert legacy["plans"][0]["scoring_rank"] is None
+
+
+def test_the_review_date_counts_from_the_session_date_not_the_utc_date() -> None:
+    # 07:52 KST on 2026-12-03 is still 2026-12-02 in UTC
+    cutoff = datetime(2026, 12, 3, 7, 52, tzinfo=v2._KST).astimezone(UTC)
+    fields = v2.derive_long_hold(
+        market="kr",
+        thesis_state="intact",
+        cutoff_at=cutoff,
+        session_date=date(2026, 12, 3),
+        mock_only=True,
+    )
+    assert fields.next_review_date == "2026-12-17"
+
+
+@pytest.mark.parametrize("thesis", ["weakened", "broken"])
+def test_a_long_row_without_an_order_is_hold_only(thesis) -> None:
+    from app.services.level_plans.trigger_rules import RuleRefused
+
+    with pytest.raises(RuleRefused):
+        v2.derive_long_hold(
+            market="kr",
+            thesis_state=thesis,
+            cutoff_at=fake.CUTOFF,
+            session_date=date(2026, 12, 2),
+            mock_only=True,
+        )
+
+
+def _store_fields(scoring_board):
+    return v2.derive_for_store(
+        scoring_board=scoring_board,
+        market="kr",
+        state="active",
+        buy_limit_price=LIMIT,
+        buy_max_price=MAX,
+        quantity=Decimal("150"),
+        mock_only=True,
+        cutoff_at=fake.CUTOFF,
+        rules_version="level-plan-v1",
+    )
+
+
+@pytest.mark.parametrize("board", [None, "buy"])
+def test_a_buy_board_or_screener_plan_gets_the_buy_rule(board) -> None:
+    fields = _store_fields(board)
+    assert fields.trigger_kind == "ask_at_or_below"
+    assert fields.rule_version == "level-plan-v2-rule-1"
+
+
+def test_a_sell_board_plan_keeps_the_trigger_that_names_no_quote() -> None:
+    """A held symbol's buy-zone row must not become a buy to act on (hk 7906/8005)."""
+    fields = _store_fields("sell")
+    assert fields.trigger_kind == "price_at_or_below"
+    assert fields.price_method == "limit_zone"
+    assert fields.rule_version == "level-plan-v1"
+    assert fields.trigger_params == {"price": "10000"}
+
+
+def test_the_writer_chooses_the_mapping_through_the_helper() -> None:
+    import inspect
+
+    from app.services.level_plans import store
+
+    source = inspect.getsource(store.insert_batch)
+    assert "derive_for_store" in source
+    assert 'inputs.get("scoring_board")' in source
+
+
+def test_an_active_buy_missing_a_number_is_left_for_the_table_to_reject() -> None:
+    fields = v2.derive_buy(
+        market="kr",
+        state="active",
+        buy_limit_price=None,
+        buy_max_price=MAX,
+        quantity=Decimal("1"),
+        mock_only=True,
+        cutoff_at=fake.CUTOFF,
+    )
+    assert (fields.trigger_kind, fields.price_method) == (None, None)

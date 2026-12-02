@@ -169,12 +169,37 @@ components:
         plan_version:
           type: integer
           minimum: 1
-          description: Per (market, symbol) version, assigned at insert.
+          description: >-
+            Per (market, symbol) version. It advances only when the row's execution
+            fields change (state, side, venue/session/account_type, trigger, order
+            price method/bounds/params, quantity, expiry, invalidation, stop, target,
+            long-horizon judgement); a later batch that restates the same plan keeps
+            the version (a new row, the same plan_version), so a followed plan is not
+            retired every batch.
         scoring_run_id:
           type:
           - string
           - 'null'
           format: uuid
+        scoring_board:
+          enum:
+          - buy
+          - sell
+          - null
+          description: Board of the scoring run the row was built from; null for a
+            plan that did not come from a run.
+        scoring_rank:
+          type:
+          - integer
+          - 'null'
+          description: Rank the run gave the symbol on that board (1 = best); null
+            when the run gave none. Fillwire ranks competing triggers by it.
+        scoring_score:
+          type:
+          - string
+          - 'null'
+          description: The run's exact score for that board row (buy_strength or
+            reduce_basis), as stored; null when none.
         symbol:
           type: string
         state:
@@ -307,15 +332,26 @@ components:
       required:
       - kind
       - params
-      description: What starts the order, stored apart from the order price. For
-        level-plan-v1 an active row has kind price_at_or_below with params.price =
-        the buy limit; the reference price (ask, bid, last) is not part of v1 and is
-        added by the rule work as new kinds.
+      description: >-
+        What starts the order, stored apart from the order price. All params are
+        strings. Rows of rule level-plan-v2-rule-1 use two kinds. ask_at_or_below
+        (buy): fire when best ask <= params.price (the buy limit). bid_target_or_stop
+        (reduce): fire the target leg when best bid >= params.target_price and the
+        quantity resting at the best bid price (top of book, not the cumulative size
+        of lower levels) >= params.min_bid_depth, or the stop leg when best bid <=
+        params.stop_price (no depth needed). Both carry params.session and
+        params.venue (a quote from another session or venue never triggers) and
+        params.max_quote_age_seconds (a quote older than this at evaluation time
+        never triggers; the E1 book freshness, 5). price_at_or_below and
+        price_at_or_above are the hk 8002 kinds, kept for rows stored then; they
+        name no quote and carry only params.price.
       properties:
         kind:
           enum:
           - price_at_or_below
           - price_at_or_above
+          - ask_at_or_below
+          - bid_target_or_stop
         params:
           type: object
           additionalProperties:
@@ -327,24 +363,47 @@ components:
       - method
       - lower_bound
       - upper_bound
-      description: How the order is priced once triggered. limit_zone is a limit order
-        priced within [lower_bound, upper_bound]; for level-plan-v1 lower_bound is
-        the buy limit and upper_bound the buy maximum (never pay above it).
+      description: >-
+        How the order is priced once triggered. limit_at_plan (buy): a limit at
+        lower_bound (the buy limit), never above upper_bound (the buy maximum;
+        never chase). limit_at_bid (reduce): a limit at the best bid clamped into
+        [lower_bound, upper_bound]; upper_bound is the target and lower_bound the
+        protective floor = ceil_tick(stop_price x (1 - max_slippage_bps / 10000)),
+        so a stop order never sells more than that below the stop (a bid below the
+        floor is not chased; the limit rests at the floor). limit_zone is the hk
+        8002 method (a limit within [lower_bound, upper_bound]), kept for rows
+        stored then.
       properties:
         method:
           enum:
           - limit_zone
+          - limit_at_plan
+          - limit_at_bid
         lower_bound:
           type: string
         upper_bound:
           type: string
+        params:
+          type:
+          - object
+          - 'null'
+          additionalProperties:
+            type: string
+          description: Parameters of the method, strings. limit_at_bid carries
+            stop_price and max_slippage_bps (basis points of the stop, 100 in
+            level-plan-v2-rule-1); null for the other methods.
     LongHorizon:
       type: object
       additionalProperties: false
       required:
       - thesis_state
       - next_review_date
-      description: Present only when horizon is long. judgement is null until judged.
+      description: >-
+        Present only when horizon is long. judgement hold starts no order: the row
+        is state watch with reason_code long_horizon_hold. Reaching the short-term
+        target is recorded on the short reduce row (target leg) and never changes
+        the long-horizon judgement; only thesis_state does (intact/unreviewed ->
+        hold, weakened -> reduce, broken -> exit).
       properties:
         judgement:
           enum:

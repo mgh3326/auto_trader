@@ -300,6 +300,7 @@ tests/services/kr_trading_flags/test_wiring_import.py
 tests/services/kr_trading_flags/test_wrapper_offline.py
 tests/services/level_plans/test_fixture_golden.py
 tests/services/level_plans/test_migration_shape.py
+tests/services/level_plans/test_migration_v2_rule_shape.py
 tests/services/level_plans/test_migration_v2_shape.py
 tests/services/level_plans/test_outcomes.py
 tests/services/level_plans/test_producer.py
@@ -308,7 +309,9 @@ tests/services/level_plans/test_rules.py
 tests/services/level_plans/test_scoring.py
 tests/services/level_plans/test_static_guard.py
 tests/services/level_plans/test_store_db.py
+tests/services/level_plans/test_trigger_rules.py
 tests/services/level_plans/test_v2.py
+tests/services/level_plans/test_versioning.py
 tests/services/market_close_digest/test_service.py
 tests/services/market_events/test_backfill_db.py
 tests/services/market_events/test_dart_capital.py

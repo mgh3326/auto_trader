@@ -31,14 +31,20 @@ class _Strict(BaseModel):
 
 
 class Trigger(_Strict):
-    kind: Literal["price_at_or_below", "price_at_or_above"]
+    kind: Literal[
+        "price_at_or_below",
+        "price_at_or_above",
+        "ask_at_or_below",
+        "bid_target_or_stop",
+    ]
     params: dict[str, str]
 
 
 class OrderPrice(_Strict):
-    method: Literal["limit_zone"]
+    method: Literal["limit_zone", "limit_at_plan", "limit_at_bid"]
     lower_bound: str
     upper_bound: str
+    params: dict[str, str] | None = None
 
 
 class LongHorizon(_Strict):
@@ -52,6 +58,9 @@ class LevelPlanRowV2(_Strict):
     batch_id: int
     plan_version: int
     scoring_run_id: str | None = None
+    scoring_board: Literal["buy", "sell"] | None = None
+    scoring_rank: int | None = None
+    scoring_score: str | None = None
     symbol: str
     state: Literal["active", "watch"]
     reason_code: str | None = None

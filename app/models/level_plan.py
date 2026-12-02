@@ -128,6 +128,14 @@ V2_CHECKS: dict[str, str] = {
     "v2_trigger_params": (
         "trigger_params IS NULL OR jsonb_typeof(trigger_params) = 'object'"
     ),
+    # hk 8003: parameters of the order price method. The reduce method must carry
+    # the stop and the slippage bound its lower bound was built from.
+    "v2_price_params": (
+        "(price_params IS NULL OR (jsonb_typeof(price_params) = 'object' AND "
+        "state = 'active')) AND (price_method IS DISTINCT FROM 'limit_at_bid' OR "
+        "(price_params ->> 'max_slippage_bps' IS NOT NULL AND "
+        "price_params ->> 'stop_price' IS NOT NULL))"
+    ),
     "v2_long_horizon": (
         "horizon IS NULL OR (horizon = 'long' AND thesis_state IS NOT NULL AND "
         "next_review_date IS NOT NULL) OR (horizon = 'short' AND "
@@ -217,6 +225,7 @@ plans = Table(
     Column("price_method", String(16)),
     Column("price_lower", Numeric(38, 12)),
     Column("price_upper", Numeric(38, 12)),
+    Column("price_params", JSONB),
     Column("judgement", String(8)),
     Column("thesis_state", String(12)),
     Column("next_review_date", Date),
@@ -268,10 +277,18 @@ plans = Table(
         "valid_until IS NULL OR valid_until > data_cutoff", name="valid_until"
     ),
     *(CheckConstraint(expression, name=name) for name, expression in V2_CHECKS.items()),
-    UniqueConstraint("market", "symbol", "plan_version", name="uq_level_plans_version"),
+    # hk 8003: a batch that restates a plan keeps its version, so a version is no
+    # longer unique per symbol; a batch holds one row per symbol.
+    UniqueConstraint("batch_id", "symbol", name="uq_level_plans_batch_symbol"),
 )
 
 Index("ix_level_plans_batch", plans.c.batch_id, plans.c.symbol)
+Index(
+    "ix_level_plans_market_symbol_version",
+    plans.c.market,
+    plans.c.symbol,
+    plans.c.plan_version,
+)
 Index(
     "ix_level_plans_scoring_run",
     plans.c.scoring_run_id,

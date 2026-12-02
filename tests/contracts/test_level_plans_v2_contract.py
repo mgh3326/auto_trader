@@ -50,7 +50,10 @@ def _example(name: str) -> dict:
     return yaml.safe_load((CONTRACT / "examples" / f"{name}.yaml").read_text())
 
 
-@pytest.mark.parametrize("name", ["active_kr", "long_horizon_reduce"])
+@pytest.mark.parametrize(
+    "name",
+    ["active_kr", "long_horizon_reduce", "reduce_short_kr", "long_horizon_hold"],
+)
 def test_the_examples_validate_against_the_contract(name: str) -> None:
     body = _example(name)
     _validator("LevelPlansResponseV2").validate(body)
@@ -140,11 +143,18 @@ def _stored_row():
             "venue": "KRX",
             "account_type": "mock",
             "side": "buy",
-            "rule_version": "level-plan-v1",
+            "rule_version": "level-plan-v2-rule-1",
             "horizon": "short",
-            "trigger_kind": "price_at_or_below",
-            "trigger_params": {"price": "10000"},
-            "price_method": "limit_zone",
+            "trigger_kind": "ask_at_or_below",
+            "trigger_params": {
+                "quote_field": "best_ask",
+                "comparison": "lte",
+                "price": "10000",
+                "session": "krx_regular",
+                "venue": "KRX",
+                "max_quote_age_seconds": "5",
+            },
+            "price_method": "limit_at_plan",
             "price_lower": Decimal("10000.000000000000"),
             "price_upper": Decimal("10200.000000000000"),
         }
