@@ -739,7 +739,9 @@ class AccountClient:
             "raw": raw,
         }
 
-    async def inquire_domestic_orderable_cash(self, symbol: str, price: str) -> object:
+    async def inquire_domestic_orderable_cash(
+        self, symbol: str, price: str
+    ) -> Decimal | None:
         """Read cash-only buying power from the live buy-possible GET."""
         await self._parent._ensure_token()
         cano, product = self._resolve_account_parts()
@@ -768,7 +770,16 @@ class AccountClient:
         output = response.get("output")
         if response.get("rt_cd") != "0" or not isinstance(output, dict):
             raise RuntimeError("KIS domestic orderable cash read failed")
-        return output.get("ord_psbl_cash")
+        try:
+            orderable = Decimal(str(output.get("ord_psbl_cash")))
+            no_credit = Decimal(str(output.get("nrcvb_buy_amt")))
+        except InvalidOperation:
+            return None
+        if not all(
+            value.is_finite() and value >= 0 for value in (orderable, no_credit)
+        ):
+            return None
+        return min(orderable, no_credit)
 
     async def inquire_overseas_margin(
         self, is_mock: bool = False, include_field_presence: bool = False
@@ -874,15 +885,9 @@ class AccountClient:
                     deposit = deposit_amount(item.get("frcr_dncl_amt_2"))
                 result["frcr_dncl_amt1"] = deposit
                 result["frcr_dncl_amt1_present"] = deposit is not None
-                for key in (
-                    "frcr_gnrl_ord_psbl_amt",
-                    "frcr_ord_psbl_amt1",
-                    "frcr_ord_psbl_amt",
-                ):
-                    amount = deposit_amount(item.get(key))
-                    if amount is not None:
-                        result["foreign_orderable_cash_exact"] = amount
-                        break
+                result["foreign_orderable_cash_exact"] = deposit_amount(
+                    item.get("frcr_gnrl_ord_psbl_amt")
+                )
             results.append(result)
 
         usd_rows = [

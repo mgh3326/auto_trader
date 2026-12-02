@@ -3334,15 +3334,19 @@ assumes an exit at the modeled price and can be exceeded by a price gap.
 
 The scoring holdings capture records the same broker account's open orders
 and confirmed orderable cash in a versioned JSON field of the existing
-observation. It reads the open-order list before and after broker holdings and
-cash. A missing, incomplete, or changed listing makes funding and combined
-exposure unknown. The two reads detect changes to visible orders during the
-capture window. The scoring builder remains database-only and uses eligible
-evidence at most 15 minutes old. KIS uses the domestic buy-possible cash field
-or the exact US general orderable amount, each capped by the current deposit.
-Only explicit terminal continuation headers complete KIS pending listings.
-Upbit uses the unlocked KRW balance and preserves the venue market key. The Toss DTO does not establish settled orderable
-cash, so the builder records unknown there. A later capture after a sell fill
+observation. The capture brackets cash with two position observations and
+takes open-order lists before and after that interval. A missing, incomplete,
+or changed listing or changed balances make funding and combined exposure
+unknown. These checks detect observed changes across separate broker
+responses. The scoring builder remains database-only and uses eligible
+evidence at most 15 minutes old. KIS domestic funding takes the least of
+deposit, orderable cash, and no-credit buying power. US funding requires the
+exact general orderable field and caps it at the current deposit. Strict KIS
+pending reads require an explicit terminal header and collapse matching
+duplicates by order number. Upbit uses unlocked KRW and counts executed
+volume for partial fills, while preserving the venue market key. Toss uses
+currency and the KRX code rule for order exposure. Its DTO does not establish
+settled orderable cash, so the builder records unknown there. A later capture after a sell fill
 provides the next orderable balance. Open sells, projected proceeds and
 valuation-snapshot cash provide no buying power.
 

@@ -165,11 +165,15 @@ class BrokerReader:
                 elif quantity > 0:
                     holdings.append((to_upbit_symbol(code), quantity))
             if capture:
+                positions_match = await capture.positions_unchanged(
+                    rows, view.fetch_my_coins, capture.upbit_positions
+                )
                 funding = capture.funding_payload(
                     available_krw if not reasons else None,
                     before,
                     await capture.upbit_orders(),
                     "crypto",
+                    positions_match=positions_match,
                 )
         elif self.broker == "kis" and self.market in {"kr", "us"}:
             from app.services.invest_home_readers import SafeKISClient
@@ -215,11 +219,19 @@ class BrokerReader:
                     reasons.append("cash_unknown")
                     if capture:
                         orderable = await capture.kis_cash(view, market, rows)
+                        positions_match = await capture.positions_unchanged(
+                            evidence,
+                            lambda: view.fetch_my_stocks_with_completion(
+                                is_overseas=market == "us"
+                            ),
+                            lambda balances: capture.kis_positions(balances, market),
+                        )
                         funding = capture.funding_payload(
                             orderable,
                             before,
                             await capture.kis_orders(client, market),
                             market,
+                            positions_match=positions_match,
                         )
                 elif self.market == "kr":
                     margin = await view.inquire_integrated_margin()
@@ -278,9 +290,18 @@ class BrokerReader:
                             if cost is not None and cost > 0:
                                 average_costs[symbol] = cost
                 if capture:
+                    positions_match = await capture.positions_unchanged(
+                        response,
+                        view.holdings,
+                        lambda balances: capture.toss_positions(balances, self.market),
+                    )
                     # The current Toss DTO has no settled orderable cash.
                     funding = capture.funding_payload(
-                        None, before, await capture.toss_orders(view), self.market
+                        None,
+                        before,
+                        await capture.toss_orders(view),
+                        self.market,
+                        positions_match=positions_match,
                     )
             finally:
                 await view.aclose()

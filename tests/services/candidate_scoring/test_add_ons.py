@@ -450,37 +450,49 @@ def _scoring_kis_client(monkeypatch, settings, holdings, market):
 
 
 @pytest.mark.parametrize(
-    ("settled", "orderable", "expected"),
+    ("settled", "orderable", "no_credit", "symbol", "expected"),
     [
-        ("120", "220", "120"),
-        ("220", "220", "220"),
-        ("220", "90", "90"),
-        ("220", None, None),
-        (None, "220", None),
-        ("0", "220", "0"),
+        ("120", "220", "999", "005930", "120"),
+        ("220", "220", "999", "005930", "220"),
+        ("220", "90", "999", "005930", "90"),
+        ("220", None, "999", "005930", None),
+        (None, "220", "999", "005930", None),
+        ("0", "220", "999", "005930", "0"),
+        pytest.param("300", "250", "90", "005930", "90", id="no-credit-binding"),
+        pytest.param("300", "250", None, "005930", None, id="no-credit-missing"),
+        pytest.param("300", "250", "999", "0256C0", "250", id="alphanumeric-kr"),
     ],
 )
 async def test_kis_domestic_funding_reads_cash_only_endpoint_and_partial_order(
     settled,
     orderable,
+    no_credit,
+    symbol,
     expected,
     monkeypatch,
 ):
     from app.services.brokers.kis.domestic_orders import DomesticOrderClient
 
     settings = SimpleNamespace(kis_account_no="1234567890", kis_access_token="test")
-    holding = {"pdno": "005930", "hldg_qty": "3", "prpr": "100"}
+    holding = {"pdno": symbol, "hldg_qty": "3", "prpr": "100"}
     reader, request, _ = _scoring_kis_client(monkeypatch, settings, [holding], "kr")
     request.side_effect = [
         {"rt_cd": "0", "output2": [{"dnca_tot_amt": settled}]},
-        {"rt_cd": "0", "output": {"ord_psbl_cash": orderable, "max_buy_amt": "9999"}},
+        {
+            "rt_cd": "0",
+            "output": {
+                "ord_psbl_cash": orderable,
+                "nrcvb_buy_amt": no_credit,
+                "max_buy_amt": "9999",
+            },
+        },
     ]
     read_orders = AsyncMock(
         return_value=[
             {
                 "ord_no": "1",
                 "sll_buy_dvsn_cd": "02",
-                "pdno": "005930",
+                "pdno": symbol,
                 "ord_qty": "3",
                 "psbl_qty": "2",
                 "tot_ccld_qty": "1",
@@ -495,7 +507,7 @@ async def test_kis_domestic_funding_reads_cash_only_endpoint_and_partial_order(
         "orderable_cash": expected,
         "open_orders": [
             {
-                "symbol": "005930",
+                "symbol": symbol,
                 "side": "buy",
                 "price": "100",
                 "remaining": "2",
@@ -510,7 +522,7 @@ async def test_kis_domestic_funding_reads_cash_only_endpoint_and_partial_order(
     assert inquiry.kwargs["params"] == {
         "CANO": "12345678",
         "ACNT_PRDT_CD": "90",
-        "PDNO": "005930",
+        "PDNO": symbol,
         "ORD_UNPR": "100",
         "ORD_DVSN": "01",
         "CMA_EVLU_AMT_ICLD_YN": "N",
@@ -519,11 +531,18 @@ async def test_kis_domestic_funding_reads_cash_only_endpoint_and_partial_order(
 
 
 @pytest.mark.parametrize(
-    "deposit,expected", [("3080.12", "3080.12"), ("4000", "3080.62")]
+    "deposit,general,expected",
+    [
+        ("3080.12", "3080.62", "3080.12"),
+        ("4000", "3080.62", "3080.62"),
+        pytest.param("1000", None, None, id="missing-general"),
+        pytest.param("1000", "invalid", None, id="malformed-general"),
+    ],
 )
 async def test_kis_us_funding_prefers_exact_general_cash_of_us_country(
     monkeypatch,
     deposit,
+    general,
     expected,
 ):
     from app.services.brokers.kis.overseas_orders import OverseasOrderClient
@@ -543,8 +562,8 @@ async def test_kis_us_funding_prefers_exact_general_cash_of_us_country(
                 "crcy_cd": "USD",
                 "natn_name": "미국",
                 "frcr_dncl_amt1": deposit,
-                "frcr_ord_psbl_amt1": "0",
-                "frcr_gnrl_ord_psbl_amt": "3080.62",
+                "frcr_ord_psbl_amt1": "0" if expected is not None else "500",
+                "frcr_gnrl_ord_psbl_amt": general,
             },
         ],
     }
@@ -615,8 +634,11 @@ async def test_strict_kis_pending_orders_follow_explicit_header(
 
 
 @pytest.mark.parametrize("broker", ["kis", "toss", "upbit"])
+@pytest.mark.parametrize(
+    "visible", [True, False], ids=["visible-order", "matching-empty-lists"]
+)
 async def test_funding_is_unknown_if_order_fills_during_holdings_read(
-    monkeypatch, broker
+    monkeypatch, broker, visible
 ):
     from app.services.account_value import readers
     from app.services.brokers.kis.overseas_orders import OverseasOrderClient
@@ -631,10 +653,12 @@ async def test_funding_is_unknown_if_order_fills_during_holdings_read(
 
     events = []
 
-    def recording(name, result):
+    def recording(name, *results):
+        responses = iter(results)
+
         async def read(*args, **kwargs):
             events.append(name)
-            return result
+            return next(responses)
 
         return read
 
@@ -644,12 +668,24 @@ async def test_funding_is_unknown_if_order_fills_during_holdings_read(
         account = SimpleNamespace(
             fetch_my_stocks_with_completion=recording(
                 "holdings",
-                {
-                    "rows": [{"ovrs_pdno": "AAPL", "ovrs_cblc_qty": "3"}],
-                    "complete": True,
-                },
+                *(
+                    {
+                        "rows": [{"ovrs_pdno": "AAPL", "ovrs_cblc_qty": str(qty)}],
+                        "complete": True,
+                    }
+                    for qty in (3, 3 if visible else 5)
+                ),
             ),
-            inquire_overseas_margin=AsyncMock(return_value=[]),
+            inquire_overseas_margin=AsyncMock(
+                return_value=[
+                    {
+                        "crcy_cd": "USD",
+                        "natn_name": "US",
+                        "frcr_dncl_amt1": "500",
+                        "foreign_orderable_cash_exact": "500",
+                    }
+                ]
+            ),
         )
         monkeypatch.setattr(
             home_readers,
@@ -668,7 +704,7 @@ async def test_funding_is_unknown_if_order_fills_during_holdings_read(
                 "ft_ord_unpr3": "100",
             }
         ]
-        order_rows = iter([raw, []])
+        order_rows = iter([raw if visible else [], []])
 
         async def read_orders(*args, **kwargs):
             events.append("orders")
@@ -694,7 +730,10 @@ async def test_funding_is_unknown_if_order_fills_during_holdings_read(
             {},
         )
         pages = iter(
-            [TossOrdersPage([order], None, False), TossOrdersPage([], None, False)]
+            [
+                TossOrdersPage([order] if visible else [], None, False),
+                TossOrdersPage([], None, False),
+            ]
         )
 
         async def list_orders(**kwargs):
@@ -702,7 +741,19 @@ async def test_funding_is_unknown_if_order_fills_during_holdings_read(
             return next(pages)
 
         client = SimpleNamespace(
-            holdings=recording("holdings", SimpleNamespace(items=[])),
+            holdings=recording(
+                "holdings",
+                *(
+                    SimpleNamespace(
+                        items=[
+                            SimpleNamespace(
+                                market_country="US", symbol="AAPL", quantity=str(qty)
+                            )
+                        ]
+                    )
+                    for qty in (3, 3 if visible else 5)
+                ),
+            ),
             list_orders=list_orders,
             aclose=AsyncMock(),
         )
@@ -722,7 +773,13 @@ async def test_funding_is_unknown_if_order_fills_during_holdings_read(
             "fetch_my_coins",
             recording(
                 "holdings",
-                [{"currency": "KRW", "balance": "1000", "locked": "0"}],
+                *(
+                    [
+                        {"currency": "KRW", "balance": "1000", "locked": "0"},
+                        {"currency": "BTC", "balance": str(qty), "locked": "0"},
+                    ]
+                    for qty in (3, 3 if visible else 5)
+                ),
             ),
         )
         raw = [
@@ -736,7 +793,7 @@ async def test_funding_is_unknown_if_order_fills_during_holdings_read(
                 "executed_volume": "0",
             }
         ]
-        order_rows = iter([raw, []])
+        order_rows = iter([raw if visible else [], []])
 
         async def fetch_open_orders(*args, **kwargs):
             events.append("orders")
@@ -746,11 +803,12 @@ async def test_funding_is_unknown_if_order_fills_during_holdings_read(
     [observation] = await readers.BrokerReader(None, broker, market).read(
         scoring=True, capture_funding=True
     )
-    assert events == ["orders", "holdings", "orders"]
     assert observation.scoring_funding == {"orderable_cash": None, "open_orders": None}
+    assert events == ["orders", "holdings", "holdings", "orders"]
 
 
-async def test_held_upbit_coin_and_open_buy_share_market_key(monkeypatch):
+@pytest.mark.parametrize("prevented", ["0", "2"], ids=["vanilla", "smp-reduced"])
+async def test_held_upbit_coin_and_open_buy_share_market_key(monkeypatch, prevented):
     from app.services.account_value import readers
     from app.services.brokers.upbit import (
         client as upbit_client,
@@ -782,9 +840,10 @@ async def test_held_upbit_coin_and_open_buy_share_market_key(monkeypatch):
                     "market": "KRW-BTC",
                     "side": "bid",
                     "price": "100",
-                    "volume": "1",
+                    "volume": str(1 + int(prevented)),
                     "remaining_volume": "1",
                     "executed_volume": "0",
+                    "prevented_volume": prevented,
                 },
             ]
         ),
@@ -874,3 +933,122 @@ async def test_scoring_capture_publishes_funding_with_same_account_observation(
     stored = published.await_args.args[1]
     assert stored["account"] == ACCOUNT
     assert stored["cash"] == {"KRW": None, "add_on_funding_v1": evidence}
+
+
+@pytest.mark.parametrize(
+    "conflict", [False, True], ids=["dedupe-copy", "ambiguous-copy"]
+)
+async def test_kis_funding_deduplicates_only_matching_normalized_order_rows(
+    monkeypatch, conflict
+):
+    from app.services.brokers.kis.domestic_orders import DomesticOrderClient
+
+    settings = SimpleNamespace(kis_account_no="1234567890", kis_access_token="test")
+    reader, request, _ = _scoring_kis_client(
+        monkeypatch,
+        settings,
+        [{"pdno": "005930", "hldg_qty": "3", "prpr": "100"}],
+        "kr",
+    )
+    request.side_effect = [
+        {"rt_cd": "0", "output2": [{"dnca_tot_amt": "220"}]},
+        {"rt_cd": "0", "output": {"ord_psbl_cash": "220", "nrcvb_buy_amt": "220"}},
+    ]
+    order = {
+        "ord_no": "1",
+        "sll_buy_dvsn_cd": "02",
+        "pdno": "005930",
+        "ord_qty": "3",
+        "psbl_qty": "2",
+        "tot_ccld_qty": "1",
+        "ord_unpr": "100",
+        "excg_id_dvsn_cd": "KRX",
+    }
+    copy = {
+        **order,
+        "excg_id_dvsn_cd": "NXT",
+        "ord_unpr": "101" if conflict else "100.0",
+    }
+    monkeypatch.setattr(
+        DomesticOrderClient,
+        "inquire_korea_orders",
+        AsyncMock(side_effect=[[order, copy], [copy, order]]),
+    )
+    [observation] = await reader.read(scoring=True, capture_funding=True)
+    funding = observation.scoring_funding
+    assert funding["orderable_cash"] == (None if conflict else "220")
+    if conflict:
+        assert funding["open_orders"] is None
+    else:
+        assert [
+            {**row, "price": Decimal(row["price"])} for row in funding["open_orders"]
+        ] == [
+            {
+                "symbol": "005930",
+                "side": "buy",
+                "price": Decimal(100),
+                "remaining": "2",
+                "filled": "1",
+            }
+        ]
+
+
+@pytest.mark.parametrize("market", ["kr", "us"])
+async def test_toss_routes_alphanumeric_etf_order_by_currency(monkeypatch, market):
+    from app.services.account_value import readers
+    from app.services.brokers.toss import client as toss_client
+    from app.services.brokers.toss.dto import TossOrder, TossOrdersPage
+
+    order = TossOrder(
+        "1",
+        "0256C0",
+        "BUY",
+        "LIMIT",
+        "DAY",
+        "OPEN",
+        Decimal(100),
+        Decimal(2),
+        None,
+        "KRW",
+        "2026-11-30T11:00:00Z",
+        None,
+        {},
+    )
+    latest = SimpleNamespace(
+        items=[
+            SimpleNamespace(
+                market_country="KR",
+                symbol="0256C0",
+                quantity="3",
+                average_purchase_price="90",
+            )
+        ],
+    )
+    client = SimpleNamespace(
+        holdings=AsyncMock(return_value=latest),
+        list_orders=AsyncMock(return_value=TossOrdersPage([order], None, False)),
+        aclose=AsyncMock(),
+    )
+    monkeypatch.setattr(toss_client.TossReadClient, "from_settings", lambda: client)
+    monkeypatch.setattr(
+        readers,
+        "toss_live_identity",
+        AsyncMock(return_value="toss:toss_live:" + "a" * 64),
+    )
+    [observation] = await readers.BrokerReader(None, "toss", market).read(
+        scoring=True,
+        capture_funding=True,
+    )
+    assert observation.scoring_funding["open_orders"] == (
+        [
+            {
+                "symbol": "0256C0",
+                "side": "buy",
+                "price": "100",
+                "remaining": "2",
+                "filled": "0",
+            }
+        ]
+        if market == "kr"
+        else []
+    )
