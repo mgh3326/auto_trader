@@ -52,8 +52,10 @@ from app.services.execution_intent_gateway.decisions import (
 from app.services.execution_intent_gateway.forward_result import ForwardResult
 from app.services.execution_intent_gateway.gateway import GatewayOutcome, IntentGateway
 from app.services.execution_intent_gateway.level_plan_funding import (
+    ALWAYS_HELD,
     CashRead,
     Funding,
+    HeldLock,
 )
 from app.services.execution_intent_gateway.level_plan_issuer import (
     IssueRequest,
@@ -495,8 +497,8 @@ class _DryLock:
     """There is one process: the account lock has nothing to serialize."""
 
     @contextlib.asynccontextmanager
-    async def hold(self, account_ref: str) -> AsyncIterator[None]:
-        yield
+    async def hold(self, account_ref: str) -> AsyncIterator[HeldLock]:
+        yield ALWAYS_HELD
 
 
 def _kst() -> Any:

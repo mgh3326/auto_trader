@@ -69,10 +69,12 @@ from app.services.execution_intent_gateway.kis_mock_forwarder import (
 from app.services.execution_intent_gateway.level_plan_funding import (
     RESERVATION_LOOKBACK,
     AccountLockBusy,
+    AccountLockLost,
     CashRead,
     CashUnknown,
     Funding,
     FundingEntry,
+    HeldLock,
     ReservedBook,
     check_fresh,
     fit,
@@ -82,6 +84,7 @@ from app.services.execution_intent_gateway.level_plan_funding import (
     terminal_roots,
 )
 from app.services.execution_intent_gateway.level_plan_source import (
+    MARKET_OF_VENUE,
     LevelPlanRow,
     PriorIntent,
 )
@@ -827,14 +830,47 @@ async def reserved_for_account(
     Each intent's hold is derived from its journal and the ledger evidence
     (:func:`held_notional`), so a cancel the ledger confirms releases it and a fill
     consumes it, and an intent whose order the evidence cannot place stays held.
+
+    An intent bound to a level plan version that a newer version has replaced can
+    never send again (the gateway refuses it as ``plan_version_stale`` at
+    reservation and before every send), so its *unsent* hold is released (hk 8061).
+    Only that part: an order it already sent keeps its hold until the ledger
+    settles it. "Replaced" is the gateway's own predicate (the newest stored version
+    of the intent's market and symbol is greater than the intent's), and anything
+    that cannot be placed under it (no market for the venue, no stored version, a
+    daily_plan binding) stays held.
     """
+    latest: dict[tuple[str, str], int | None] = {}
+
+    async def superseded(intent: IntentSnapshot) -> bool:
+        if intent.level_plan_id is None or intent.plan_version is None:
+            return False
+        market = MARKET_OF_VENUE.get(intent.plan_venue or "")
+        if market is None:
+            return False
+        slot = (market, intent.symbol)
+        if slot not in latest:
+            latest[slot] = await source.latest_version(
+                market=market, symbol=intent.symbol
+            )
+        newest = latest[slot]
+        return newest is not None and newest > intent.plan_version
+
     held = []
     for prior in await source.account_buy_intents(since=now - RESERVATION_LOOKBACK):
         # The same children the other readers pass: a child proven never sent is
         # not an order and has nothing to read.
         sent = tuple(c for c in prior.children if c.state not in NEVER_SENT_STATES)
         reading = await evidence.read(prior.intent, sent) if sent else LedgerEvidence()
-        held.append(held_notional(prior.intent, prior.children, reading, now=now))
+        held.append(
+            held_notional(
+                prior.intent,
+                prior.children,
+                reading,
+                now=now,
+                superseded=await superseded(prior.intent),
+            )
+        )
     return reserved_book(held)
 
 
@@ -877,16 +913,21 @@ async def _fund_round(
     evidence: EvidenceReader,
     writer: IntentWriter,
     funding: Funding,
+    lease: HeldLock,
     pending: Sequence[tuple[int, Prepared]],
     *,
     now: datetime,
 ) -> tuple[dict[int, BatchEntry], list[FundingEntry]]:
     """Fund the prepared plans of one account from its orderable cash, in rank order.
 
-    The caller holds the account lock. The cash is read once; the earlier intents'
-    holds come out of the journal and ledger evidence after the lock was taken, so
-    two rounds never fund from the same cash. The first plan that does not fit stops
-    the round (strict priority), and an unknown cash funds nobody.
+    The caller holds the account lock (``lease``). The cash is read once; the earlier
+    intents' holds come out of the journal and ledger evidence after the lock was
+    taken, so two rounds never fund from the same cash. The first plan that does not
+    fit stops the round (strict priority), and an unknown cash funds nobody. Before
+    each intent is stored the lease is asked whether the lock is still the round's
+    own: if it is not, nothing more is stored (``account_busy``, ``lock_lost``) and
+    nothing is recorded as a decision, because the figures the rest of the round
+    would rest on may already be another round's.
     """
     results: dict[int, BatchEntry] = {}
     records: list[FundingEntry] = []
@@ -910,6 +951,7 @@ async def _fund_round(
     )
     decided: dict[UUID, BatchEntry] = {}
     stopped = False
+    lost = False
     for index, prepared in ordered:
         intent_id = prepared.intent.intent_id
         first = decided.get(intent_id)
@@ -928,6 +970,16 @@ async def _fund_round(
                 ),
                 refusal=first.refusal,
             )
+            continue
+        if lost:
+            # The lock went away under an earlier plan of this round: what is left of
+            # it was priced from figures that may already be another round's.
+            entry = BatchEntry(
+                prepared.request,
+                refusal=LevelPlanRefused("account_busy", {"reason": "lock_lost"}),
+            )
+            decided[intent_id] = entry
+            results[index] = entry
             continue
         need = prepared.intent.max_notional_krw
         if cash_error is not None or cash is None or available is None:
@@ -982,7 +1034,16 @@ async def _fund_round(
                 )
             else:
                 try:
+                    await lease.check()
                     await writer.store_intent(prepared.intent, now=now)
+                except AccountLockLost:
+                    lost = True
+                    entry = BatchEntry(
+                        prepared.request,
+                        refusal=LevelPlanRefused(
+                            "account_busy", {"reason": "lock_lost"}
+                        ),
+                    )
                 except IntentConflict:
                     entry = BatchEntry(
                         prepared.request, refusal=LevelPlanRefused("intent_conflict")
@@ -1075,7 +1136,7 @@ async def issue_level_plan_intents(
             continue
         async with AsyncExitStack() as stack:
             try:
-                await stack.enter_async_context(funding.lock.hold(account_ref))
+                lease = await stack.enter_async_context(funding.lock.hold(account_ref))
             except AccountLockBusy:
                 # Another round holds the account. Nothing was read or issued: the
                 # caller's trigger is simply not served yet.
@@ -1088,7 +1149,7 @@ async def issue_level_plan_intents(
             if not pending:
                 continue
             results, records = await _fund_round(
-                source, evidence, writer, funding, pending, now=now
+                source, evidence, writer, funding, lease, pending, now=now
             )
             entries.update(results)
             if funding.recorder is not None:
