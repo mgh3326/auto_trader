@@ -10,6 +10,7 @@ ALLOWED_METHODS = {
             "fetch_my_stocks_with_completion",
             "inquire_integrated_margin",
             "inquire_domestic_cash_balance",
+            "inquire_domestic_orderable_cash",
             "inquire_overseas_margin",
         }
     ),

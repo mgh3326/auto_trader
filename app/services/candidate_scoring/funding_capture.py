@@ -1,10 +1,10 @@
 """Collect broker-origin funding evidence only in the scoring snapshot writer."""
 
-from collections.abc import Iterable
+from collections.abc import Sequence
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
 
-from app.core.symbol import to_db_symbol
+from app.core.symbol import to_db_symbol, to_upbit_symbol
 from app.schemas.open_orders import OpenOrderRow
 from app.services.account_value.broker_views import read_only_view
 from app.services.current_orders_service import (
@@ -33,89 +33,144 @@ def confirmed_orderable(settled: object, orderable: object) -> Decimal | None:
 
 
 def funding_payload(
-    cash: Decimal | None, orders: Iterable[OpenOrderRow] | None, market: str
+    cash: Decimal | None,
+    before: list[OpenOrderRow] | None,
+    after: list[OpenOrderRow] | None,
+    market: str,
 ) -> dict[str, Any]:
-    rows: list[dict[str, str]] | None = None
-    if orders is not None:
-        rows = []
-        seen = set()
-        currency = "USD" if market == "us" else "KRW"
-        for order in orders:
-            if order.market != market:
-                continue
-            if market == "crypto" and order.currency != currency:
-                continue
-            quantity, price = nonnegative(order.remaining_qty), nonnegative(order.price)
-            if quantity == 0:
-                continue
-            if (
-                order.currency != currency
-                or order.symbol in {"", "unknown"}
-                or order.order_no in {"", "unknown"}
-                or order.order_no in seen
-                or order.side not in {"buy", "sell"}
-                or quantity is None
-                or price is None
-                or price == 0
-            ):
-                rows = None
-                break
-            total = nonnegative(order.quantity)
-            filled = nonnegative(order.filled_qty)
-            if total is not None and filled is not None:
-                if filled > total:
-                    rows = None
-                    break
-                quantity = min(quantity, total - filled)
-                if quantity == 0:
-                    continue
-            # If the broker proves both the original and open quantities, the
-            # difference is the greatest plausible incurred quantity, including
-            # for brokers that omit a partial-fill breakdown.
-            incurred = max(
-                filled or Decimal(0),
-                total - quantity if total is not None else Decimal(0),
-            )
-            seen.add(order.order_no)
-            rows.append(
-                {
-                    "symbol": to_db_symbol(order.symbol).upper(),
-                    "side": order.side,
-                    "remaining": str(quantity),
-                    "price": str(price),
-                    "filled": str(incurred),
-                }
-            )
+    """An order change across the holdings/cash read makes funding unproven."""
+    if before is None or after is None or _order_state(before) != _order_state(after):
+        return {"orderable_cash": None, "open_orders": None}
+    rows = _funding_rows(after, market)
     return {
-        "orderable_cash": str(cash) if cash is not None else None,
+        "orderable_cash": str(cash) if cash is not None and rows is not None else None,
         "open_orders": rows,
     }
 
 
-async def kis_funding(
-    account: Any, client: Any, market: Literal["kr", "us"]
-) -> dict[str, Any]:
-    from app.services.brokers.kis.domestic_orders import DomesticOrderClient
-    from app.services.brokers.kis.overseas_orders import OverseasOrderClient
+def _order_state(orders: list[OpenOrderRow]) -> list[tuple]:
+    return [
+        (
+            order.order_no,
+            order.symbol,
+            order.side,
+            order.price,
+            order.quantity,
+            order.remaining_qty,
+            order.filled_qty,
+            order.raw_status,
+            order.currency,
+        )
+        for order in sorted(orders, key=lambda order: order.order_no)
+    ]
 
-    cash = None
+
+def _funding_rows(
+    orders: list[OpenOrderRow], market: str
+) -> list[dict[str, str]] | None:
+    rows = []
+    seen = set()
+    currency = "USD" if market == "us" else "KRW"
+    for order in orders:
+        if order.market != market:
+            continue
+        if market == "crypto" and order.currency != currency:
+            continue
+        quantity, price = nonnegative(order.remaining_qty), nonnegative(order.price)
+        if quantity == 0:
+            continue
+        if (
+            order.currency != currency
+            or order.symbol in {"", "unknown"}
+            or order.order_no in {"", "unknown"}
+            or order.order_no in seen
+            or order.side not in {"buy", "sell"}
+            or quantity is None
+            or price is None
+            or price == 0
+        ):
+            return None
+        total = nonnegative(order.quantity)
+        filled = nonnegative(order.filled_qty)
+        if total is not None and filled is not None:
+            if filled > total:
+                return None
+            quantity = min(quantity, total - filled)
+            if quantity == 0:
+                continue
+        # If the broker proves both the original and open quantities, the
+        # difference is the greatest plausible incurred quantity, including
+        # for brokers that omit a partial-fill breakdown.
+        incurred = max(
+            filled or Decimal(0),
+            total - quantity if total is not None else Decimal(0),
+        )
+        seen.add(order.order_no)
+        rows.append(
+            {
+                "symbol": (
+                    to_upbit_symbol(order.symbol)
+                    if market == "crypto"
+                    else to_db_symbol(order.symbol).upper()
+                ),
+                "side": order.side,
+                "remaining": str(quantity),
+                "price": str(price),
+                "filled": str(incurred),
+            }
+        )
+    return rows
+
+
+async def kis_cash(
+    account: Any, market: Literal["kr", "us"], holdings: Sequence[dict[str, Any]]
+) -> Decimal | None:
     try:
         if market == "kr":
-            raw = (await account.inquire_domestic_cash_balance())["raw"]
-            orderable = raw.get("stck_cash_ord_psbl_amt")
-            if orderable in (None, ""):
-                orderable = raw.get("ord_psbl_cash")
-            cash = confirmed_orderable(raw.get("dnca_tot_amt"), orderable)
+            for row in holdings:
+                symbol = row.get("pdno")
+                quantity, price = (
+                    nonnegative(row.get("hldg_qty")),
+                    nonnegative(row.get("prpr")),
+                )
+                if (
+                    isinstance(symbol, str)
+                    and len(symbol) == 6
+                    and symbol.isascii()
+                    and symbol.isdigit()
+                    and quantity
+                    and price
+                ):
+                    raw = (await account.inquire_domestic_cash_balance())["raw"]
+                    orderable = await account.inquire_domestic_orderable_cash(
+                        symbol, format(price, "f")
+                    )
+                    return confirmed_orderable(raw.get("dnca_tot_amt"), orderable)
         else:
             rows = await account.inquire_overseas_margin(include_field_presence=True)
             usd = [row for row in rows if row.get("crcy_cd") == "USD"]
-            if len(usd) == 1:
-                cash = confirmed_orderable(
-                    usd[0].get("frcr_dncl_amt1"),
-                    usd[0].get("foreign_orderable_cash_exact"),
+            us_rows = [
+                row
+                for row in usd
+                if str(row.get("natn_name") or "").strip().upper()
+                in {"미국", "US", "USA"}
+            ]
+            selected = us_rows or usd
+            if len(selected) == 1:
+                return confirmed_orderable(
+                    selected[0].get("frcr_dncl_amt1"),
+                    selected[0].get("foreign_orderable_cash_exact"),
                 )
     except Exception:
-        pass  # Unknown cash is recorded independently of the holdings/order reads.
+        pass  # Cash stays unknown when the broker read fails.
+    return None
+
+
+async def kis_orders(
+    client: Any, market: Literal["kr", "us"]
+) -> list[OpenOrderRow] | None:
+    from app.services.brokers.kis.domestic_orders import DomesticOrderClient
+    from app.services.brokers.kis.overseas_orders import OverseasOrderClient
 
     try:
         if market == "kr":
@@ -125,17 +180,25 @@ async def kis_funding(
             order_view = read_only_view("kis_orders", OverseasOrderClient(client))
             # NASD is the account-wide US view on this KIS inquiry.
             raw_orders = await order_view.inquire_overseas_orders(require_complete=True)
-        orders = [
-            normalize_kis_order(row, market=market, exchange="KIS")
-            for row in raw_orders
-        ]
+        orders = []
+        for row in raw_orders:
+            order = normalize_kis_order(row, market=market, exchange="KIS")
+            if market == "kr":
+                # These are the remaining and filled fields of TTTC8036R.
+                remaining = nonnegative(row.get("psbl_qty"))
+                filled = nonnegative(row.get("tot_ccld_qty"))
+                if remaining is None or filled is None:
+                    return None
+                order = order.model_copy(
+                    update={"remaining_qty": remaining, "filled_qty": filled}
+                )
+            orders.append(order)
+        return orders
     except Exception:
-        orders = None
-    return funding_payload(cash, orders, market)
+        return None
 
 
-async def toss_funding(view: Any, market: str) -> dict[str, Any]:
-    # The current Toss cash-buying-power DTO has no settled-cash evidence.
+async def toss_orders(view: Any) -> list[OpenOrderRow] | None:
     orders = []
     cursor = None
     seen = set()
@@ -146,24 +209,23 @@ async def toss_funding(view: Any, market: str) -> dict[str, Any]:
             )
             orders.extend(normalize_toss_order(row) for row in page.orders)
             if not page.has_next and not page.next_cursor:
-                return funding_payload(None, orders, market)
+                return orders
             cursor = page.next_cursor
             if not page.has_next or not cursor or cursor in seen:
                 break
             seen.add(cursor)
     except Exception:
         pass
-    return funding_payload(None, None, market)
+    return None
 
 
-async def upbit_funding(cash: Decimal | None) -> dict[str, Any]:
+async def upbit_orders() -> list[OpenOrderRow] | None:
     from app.services.brokers.upbit import orders as order_client
 
     view = read_only_view("upbit_orders", order_client)
     try:
-        orders = [
+        return [
             normalize_upbit_order(row) for row in await view.fetch_all_open_orders()
         ]
     except Exception:
-        orders = None
-    return funding_payload(cash, orders, "crypto")
+        return None

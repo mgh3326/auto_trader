@@ -84,6 +84,8 @@ INVESTOR_TREND_ESTIMATE_URL = (
 INVESTOR_TREND_ESTIMATE_TR = "HHPTJ04160200"
 
 # Domestic Stock - Balance & Orders
+DOMESTIC_ORDERABLE_CASH_URL = "/uapi/domestic-stock/v1/trading/inquire-psbl-order"
+DOMESTIC_ORDERABLE_CASH_TR = "TTTC8908R"
 DOMESTIC_BALANCE_URL = "/uapi/domestic-stock/v1/trading/inquire-balance"
 DOMESTIC_BALANCE_TR = "TTTC8434R"  # 실전투자 주식잔고조회
 DOMESTIC_BALANCE_TR_MOCK = "VTTC8434R"  # 모의투자 주식잔고조회

@@ -121,12 +121,19 @@ class BrokerReader:
         currency = "USD" if self.market == "us" else "KRW"
         cash = {currency: None}
         funding = None
+        collector = None
+        if scoring and capture_funding:
+            from app.services.candidate_scoring import funding_capture
+
+            collector = funding_capture
         if self.broker == "upbit" and self.market == "crypto":
             from app.services.brokers.upbit import client
 
             identity = upbit_live_identity()
             self.account = identity or self.unknown_account
             view = read_only_view("upbit", client)
+            capture = collector if identity is not None else None
+            before = await capture.upbit_orders() if capture else None
             rows = await view.fetch_my_coins()
             if not isinstance(rows, list):
                 raise ValueError("invalid broker balance response")
@@ -157,10 +164,13 @@ class BrokerReader:
                     available_krw = balance
                 elif quantity > 0:
                     holdings.append((to_upbit_symbol(code), quantity))
-            if capture_funding and identity is not None:
-                from app.services.candidate_scoring.funding_capture import upbit_funding
-
-                funding = await upbit_funding(available_krw if not reasons else None)
+            if capture:
+                funding = capture.funding_payload(
+                    available_krw if not reasons else None,
+                    before,
+                    await capture.upbit_orders(),
+                    "crypto",
+                )
         elif self.broker == "kis" and self.market in {"kr", "us"}:
             from app.services.invest_home_readers import SafeKISClient
 
@@ -169,7 +179,10 @@ class BrokerReader:
             client = SafeKISClient()
             view = read_only_view("kis", client.account)
             closer = read_only_view("kis_close", client)
+            market = "kr" if self.market == "kr" else "us"
+            capture = collector if identity is not None else None
             try:
+                before = await capture.kis_orders(client, market) if capture else None
                 evidence = await view.fetch_my_stocks_with_completion(
                     is_overseas=self.market == "us"
                 )
@@ -200,13 +213,13 @@ class BrokerReader:
                 reasons.append("cash_allocation_unknown")
                 if scoring:
                     reasons.append("cash_unknown")
-                    if capture_funding and identity is not None:
-                        from app.services.candidate_scoring.funding_capture import (
-                            kis_funding,
-                        )
-
-                        funding = await kis_funding(
-                            view, client, "kr" if self.market == "kr" else "us"
+                    if capture:
+                        orderable = await capture.kis_cash(view, market, rows)
+                        funding = capture.funding_payload(
+                            orderable,
+                            before,
+                            await capture.kis_orders(client, market),
+                            market,
                         )
                 elif self.market == "kr":
                     margin = await view.inquire_integrated_margin()
@@ -247,6 +260,8 @@ class BrokerReader:
             try:
                 identity = await toss_live_identity(view)
                 self.account = identity or self.unknown_account
+                capture = collector if identity is not None else None
+                before = await capture.toss_orders(view) if capture else None
                 response = await view.holdings()
                 for item in response.items:
                     if item.market_country.lower() != self.market:
@@ -262,12 +277,11 @@ class BrokerReader:
                             cost = _decimal(item.average_purchase_price)
                             if cost is not None and cost > 0:
                                 average_costs[symbol] = cost
-                if capture_funding and identity is not None:
-                    from app.services.candidate_scoring.funding_capture import (
-                        toss_funding,
+                if capture:
+                    # The current Toss DTO has no settled orderable cash.
+                    funding = capture.funding_payload(
+                        None, before, await capture.toss_orders(view), self.market
                     )
-
-                    funding = await toss_funding(view, self.market)
             finally:
                 await view.aclose()
             # Buying power is not evidence of allocated cash.

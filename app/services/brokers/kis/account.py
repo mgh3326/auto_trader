@@ -739,6 +739,37 @@ class AccountClient:
             "raw": raw,
         }
 
+    async def inquire_domestic_orderable_cash(self, symbol: str, price: str) -> object:
+        """Read cash-only buying power from the live buy-possible GET."""
+        await self._parent._ensure_token()
+        cano, product = self._resolve_account_parts()
+        tr_id = constants.DOMESTIC_ORDERABLE_CASH_TR
+        response = await self._parent._request_with_rate_limit(
+            "GET",
+            self._parent._kis_url(constants.DOMESTIC_ORDERABLE_CASH_URL),
+            headers=self._parent._hdr_base
+            | {
+                "authorization": f"Bearer {self._settings.kis_access_token}",
+                "tr_id": tr_id,
+            },
+            params={
+                "CANO": cano,
+                "ACNT_PRDT_CD": product,
+                "PDNO": symbol,
+                "ORD_UNPR": price,
+                "ORD_DVSN": "01",
+                "CMA_EVLU_AMT_ICLD_YN": "N",
+                "OVRS_ICLD_YN": "N",
+            },
+            api_name="inquire_domestic_orderable_cash",
+            tr_id=tr_id,
+            timeout=5,
+        )
+        output = response.get("output")
+        if response.get("rt_cd") != "0" or not isinstance(output, dict):
+            raise RuntimeError("KIS domestic orderable cash read failed")
+        return output.get("ord_psbl_cash")
+
     async def inquire_overseas_margin(
         self, is_mock: bool = False, include_field_presence: bool = False
     ) -> list[dict]:
@@ -843,13 +874,15 @@ class AccountClient:
                     deposit = deposit_amount(item.get("frcr_dncl_amt_2"))
                 result["frcr_dncl_amt1"] = deposit
                 result["frcr_dncl_amt1_present"] = deposit is not None
-                result["foreign_orderable_cash_exact"] = deposit_amount(
-                    item.get("frcr_ord_psbl_amt1")
-                )
-                if result["foreign_orderable_cash_exact"] is None:
-                    result["foreign_orderable_cash_exact"] = deposit_amount(
-                        item.get("frcr_ord_psbl_amt")
-                    )
+                for key in (
+                    "frcr_gnrl_ord_psbl_amt",
+                    "frcr_ord_psbl_amt1",
+                    "frcr_ord_psbl_amt",
+                ):
+                    amount = deposit_amount(item.get(key))
+                    if amount is not None:
+                        result["foreign_orderable_cash_exact"] = amount
+                        break
             results.append(result)
 
         usd_rows = [

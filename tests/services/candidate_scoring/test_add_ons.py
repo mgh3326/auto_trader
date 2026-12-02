@@ -426,23 +426,55 @@ async def test_sizing_reads_same_account_cash_and_v2_levels(
     )
 
 
+def _scoring_kis_client(monkeypatch, settings, holdings, market):
+    from app.services import invest_home_readers
+    from app.services.account_value import readers
+    from app.services.brokers.kis.account import AccountClient
+
+    request = AsyncMock()
+    client = SimpleNamespace(
+        _settings=settings,
+        _hdr_base={},
+        _ensure_token=AsyncMock(),
+        _kis_url=lambda path: path,
+        _request_with_rate_limit=request,
+        close=AsyncMock(),
+    )
+    client.account = AccountClient(client)
+    client.account.fetch_my_stocks_with_completion = AsyncMock(
+        return_value={"rows": holdings, "complete": True}
+    )
+    monkeypatch.setattr(invest_home_readers, "SafeKISClient", lambda: client)
+    monkeypatch.setattr(readers, "kis_live_identity", lambda: ACCOUNT)
+    return readers.BrokerReader(None, "kis", market), request, client.account
+
+
 @pytest.mark.parametrize(
     ("settled", "orderable", "expected"),
     [
-        ("120", "220", "120"),  # Buying power includes unsettled sale proceeds.
-        ("220", "220", "220"),  # The later cash read confirms the proceeds.
+        ("120", "220", "120"),
+        ("220", "220", "220"),
         ("220", "90", "90"),
         ("220", None, None),
         (None, "220", None),
         ("0", "220", "0"),
     ],
 )
-async def test_orderable_capture_requires_broker_cash_and_settlement(
-    settled, orderable, expected, monkeypatch
+async def test_kis_domestic_funding_reads_cash_only_endpoint_and_partial_order(
+    settled,
+    orderable,
+    expected,
+    monkeypatch,
 ):
     from app.services.brokers.kis.domestic_orders import DomesticOrderClient
-    from app.services.candidate_scoring.funding_capture import kis_funding
 
+    settings = SimpleNamespace(kis_account_no="1234567890", kis_access_token="test")
+    holding = {"pdno": "005930", "hldg_qty": "3", "prpr": "100"}
+    reader, request, _ = _scoring_kis_client(monkeypatch, settings, [holding], "kr")
+    request.side_effect = [
+        {"rt_cd": "0", "output2": [{"dnca_tot_amt": settled}]},
+        {"rt_cd": "0", "output": {"ord_psbl_cash": orderable, "max_buy_amt": "9999"}},
+    ]
     read_orders = AsyncMock(
         return_value=[
             {
@@ -450,22 +482,16 @@ async def test_orderable_capture_requires_broker_cash_and_settlement(
                 "sll_buy_dvsn_cd": "02",
                 "pdno": "005930",
                 "ord_qty": "3",
-                "ccld_qty": "1",
+                "psbl_qty": "2",
+                "tot_ccld_qty": "1",
                 "ord_unpr": "100",
             }
         ]
     )
     monkeypatch.setattr(DomesticOrderClient, "inquire_korea_orders", read_orders)
-    account = SimpleNamespace(
-        inquire_domestic_cash_balance=AsyncMock(
-            return_value={
-                "raw": {"dnca_tot_amt": settled, "stck_cash_ord_psbl_amt": orderable}
-            }
-        )
-    )
-    result = await kis_funding(account, object(), "kr")
-    read_orders.assert_awaited_once_with(require_complete=True)
-    assert result == {
+
+    [observation] = await reader.read(scoring=True, capture_funding=True)
+    assert observation.scoring_funding == {
         "orderable_cash": expected,
         "open_orders": [
             {
@@ -477,6 +503,349 @@ async def test_orderable_capture_requires_broker_cash_and_settlement(
             }
         ],
     }
+    assert read_orders.await_count == 2
+    _, inquiry = request.await_args_list
+    assert inquiry.args == ("GET", "/uapi/domestic-stock/v1/trading/inquire-psbl-order")
+    assert inquiry.kwargs["tr_id"] == "TTTC8908R"
+    assert inquiry.kwargs["params"] == {
+        "CANO": "12345678",
+        "ACNT_PRDT_CD": "90",
+        "PDNO": "005930",
+        "ORD_UNPR": "100",
+        "ORD_DVSN": "01",
+        "CMA_EVLU_AMT_ICLD_YN": "N",
+        "OVRS_ICLD_YN": "N",
+    }
+
+
+@pytest.mark.parametrize(
+    "deposit,expected", [("3080.12", "3080.12"), ("4000", "3080.62")]
+)
+async def test_kis_us_funding_prefers_exact_general_cash_of_us_country(
+    monkeypatch,
+    deposit,
+    expected,
+):
+    from app.services.brokers.kis.overseas_orders import OverseasOrderClient
+
+    settings = SimpleNamespace(kis_account_no="1234567890", kis_access_token="test")
+    reader, request, _ = _scoring_kis_client(monkeypatch, settings, [], "us")
+    request.return_value = {
+        "rt_cd": "0",
+        "output": [
+            {
+                "crcy_cd": "USD",
+                "natn_name": "기타",
+                "frcr_dncl_amt1": "100",
+                "frcr_ord_psbl_amt1": "100",
+            },
+            {
+                "crcy_cd": "USD",
+                "natn_name": "미국",
+                "frcr_dncl_amt1": deposit,
+                "frcr_ord_psbl_amt1": "0",
+                "frcr_gnrl_ord_psbl_amt": "3080.62",
+            },
+        ],
+    }
+    monkeypatch.setattr(
+        OverseasOrderClient, "inquire_overseas_orders", AsyncMock(return_value=[])
+    )
+    [observation] = await reader.read(scoring=True, capture_funding=True)
+    assert observation.scoring_funding == {
+        "orderable_cash": expected,
+        "open_orders": [],
+    }
+
+
+@pytest.mark.parametrize("market", ["kr", "us"])
+@pytest.mark.parametrize(
+    "state",
+    ["terminal", "missing_header", "missing_key", "missing_fk", "advancing", "repeat"],
+)
+async def test_strict_kis_pending_orders_follow_explicit_header(
+    monkeypatch, market, state
+):
+    from app.services.brokers.kis.domestic_orders import DomesticOrderClient
+    from app.services.brokers.kis.overseas_orders import OverseasOrderClient
+
+    width = "100" if market == "kr" else "200"
+    fk, nk = f"ctx_area_fk{width}", f"ctx_area_nk{width}"
+    continued = {"rt_cd": "0", "output": [{"pdno": "COMPLETE"}], fk: "F1", nk: "N1"}
+    terminal = {**continued, "output": [{"pdno": "LAST"}]}
+    pages = {
+        "terminal": [(terminal, {"tr_cont": "E"})],
+        "missing_header": [(terminal, {})],
+        "missing_key": [({**continued, nk: " "}, {"tr_cont": "M"})],
+        "missing_fk": [({**continued, fk: " "}, {"tr_cont": "F"})],
+        "advancing": [(continued, {"tr_cont": "F"}), (terminal, {"tr_cont": "D"})],
+        "repeat": [(continued, {"tr_cont": "F"}), (continued, {"tr_cont": "M"})],
+    }[state]
+    transport = AsyncMock(side_effect=pages)
+    legacy = AsyncMock(return_value={"rt_cd": "0", "output": []})
+    parent = SimpleNamespace(
+        _settings=SimpleNamespace(kis_account_no="1234567890", kis_access_token="test"),
+        _hdr_base={},
+        _ensure_token=AsyncMock(),
+        _kis_url=lambda path: path,
+        _request_with_rate_limit=legacy,
+        _request_with_rate_limit_with_headers=transport,
+    )
+    inquiry = (
+        DomesticOrderClient(parent).inquire_korea_orders
+        if market == "kr"
+        else OverseasOrderClient(parent).inquire_overseas_orders
+    )
+    if state == "terminal":
+        assert await inquiry(require_complete=True) == terminal["output"]
+    elif state == "advancing":
+        assert (
+            await inquiry(require_complete=True)
+            == continued["output"] + terminal["output"]
+        )
+        second = transport.await_args.kwargs
+        assert second["headers"]["tr_cont"] == "N"
+        assert second["params"][fk.upper()] == "F1"
+        assert second["params"][nk.upper()] == "N1"
+    else:
+        with pytest.raises(RuntimeError, match="KIS pending order"):
+            await inquiry(require_complete=True)
+    assert transport.await_count == len(pages)
+    legacy.assert_not_awaited()
+
+
+@pytest.mark.parametrize("broker", ["kis", "toss", "upbit"])
+async def test_funding_is_unknown_if_order_fills_during_holdings_read(
+    monkeypatch, broker
+):
+    from app.services.account_value import readers
+    from app.services.brokers.kis.overseas_orders import OverseasOrderClient
+    from app.services.brokers.toss import client as toss_client
+    from app.services.brokers.toss.dto import TossOrder, TossOrdersPage
+    from app.services.brokers.upbit import (
+        client as upbit_client,
+    )
+    from app.services.brokers.upbit import (
+        orders as upbit_orders,
+    )
+
+    events = []
+
+    def recording(name, result):
+        async def read(*args, **kwargs):
+            events.append(name)
+            return result
+
+        return read
+
+    if broker == "kis":
+        import app.services.invest_home_readers as home_readers
+
+        account = SimpleNamespace(
+            fetch_my_stocks_with_completion=recording(
+                "holdings",
+                {
+                    "rows": [{"ovrs_pdno": "AAPL", "ovrs_cblc_qty": "3"}],
+                    "complete": True,
+                },
+            ),
+            inquire_overseas_margin=AsyncMock(return_value=[]),
+        )
+        monkeypatch.setattr(
+            home_readers,
+            "SafeKISClient",
+            lambda: SimpleNamespace(account=account, close=AsyncMock()),
+        )
+        monkeypatch.setattr(readers, "kis_live_identity", lambda: ACCOUNT)
+        raw = [
+            {
+                "odno": "1",
+                "sll_buy_dvsn_cd": "02",
+                "pdno": "AAPL",
+                "ft_ord_qty": "2",
+                "nccs_qty": "2",
+                "ft_ccld_qty": "0",
+                "ft_ord_unpr3": "100",
+            }
+        ]
+        order_rows = iter([raw, []])
+
+        async def read_orders(*args, **kwargs):
+            events.append("orders")
+            return next(order_rows)
+
+        monkeypatch.setattr(OverseasOrderClient, "inquire_overseas_orders", read_orders)
+        market = "us"
+    elif broker == "toss":
+        market = "us"
+        order = TossOrder(
+            "1",
+            "AAPL",
+            "BUY",
+            "LIMIT",
+            "DAY",
+            "OPEN",
+            Decimal(100),
+            Decimal(2),
+            None,
+            "USD",
+            "2026-11-30T11:00:00Z",
+            None,
+            {},
+        )
+        pages = iter(
+            [TossOrdersPage([order], None, False), TossOrdersPage([], None, False)]
+        )
+
+        async def list_orders(**kwargs):
+            events.append("orders")
+            return next(pages)
+
+        client = SimpleNamespace(
+            holdings=recording("holdings", SimpleNamespace(items=[])),
+            list_orders=list_orders,
+            aclose=AsyncMock(),
+        )
+        monkeypatch.setattr(toss_client.TossReadClient, "from_settings", lambda: client)
+        monkeypatch.setattr(
+            readers,
+            "toss_live_identity",
+            AsyncMock(return_value="toss:toss_live:" + "a" * 64),
+        )
+    else:
+        market = "crypto"
+        monkeypatch.setattr(
+            readers, "upbit_live_identity", lambda: "upbit:upbit:" + "a" * 64
+        )
+        monkeypatch.setattr(
+            upbit_client,
+            "fetch_my_coins",
+            recording(
+                "holdings",
+                [{"currency": "KRW", "balance": "1000", "locked": "0"}],
+            ),
+        )
+        raw = [
+            {
+                "uuid": "1",
+                "market": "KRW-BTC",
+                "side": "bid",
+                "price": "100",
+                "volume": "2",
+                "remaining_volume": "2",
+                "executed_volume": "0",
+            }
+        ]
+        order_rows = iter([raw, []])
+
+        async def fetch_open_orders(*args, **kwargs):
+            events.append("orders")
+            return next(order_rows)
+
+        monkeypatch.setattr(upbit_orders, "fetch_all_open_orders", fetch_open_orders)
+    [observation] = await readers.BrokerReader(None, broker, market).read(
+        scoring=True, capture_funding=True
+    )
+    assert events == ["orders", "holdings", "orders"]
+    assert observation.scoring_funding == {"orderable_cash": None, "open_orders": None}
+
+
+async def test_held_upbit_coin_and_open_buy_share_market_key(monkeypatch):
+    from app.services.account_value import readers
+    from app.services.brokers.upbit import (
+        client as upbit_client,
+    )
+    from app.services.brokers.upbit import (
+        orders as upbit_orders,
+    )
+    from app.services.candidate_scoring.add_ons import load_add_on_evidence
+
+    account = "upbit:upbit:" + "a" * 64
+    monkeypatch.setattr(readers, "upbit_live_identity", lambda: account)
+    monkeypatch.setattr(
+        upbit_client,
+        "fetch_my_coins",
+        AsyncMock(
+            return_value=[
+                {"currency": "BTC", "balance": "3", "locked": "0"},
+                {"currency": "KRW", "balance": "900", "locked": "100"},
+            ]
+        ),
+    )
+    monkeypatch.setattr(
+        upbit_orders,
+        "fetch_all_open_orders",
+        AsyncMock(
+            return_value=[
+                {
+                    "uuid": "1",
+                    "market": "KRW-BTC",
+                    "side": "bid",
+                    "price": "100",
+                    "volume": "1",
+                    "remaining_volume": "1",
+                    "executed_volume": "0",
+                },
+            ]
+        ),
+    )
+    observed = CUTOFF - timedelta(minutes=1)
+    [observation] = await readers.BrokerReader(None, "upbit", "crypto").read(
+        scoring=True,
+        capture_funding=True,
+        observed_at=observed,
+    )
+    holds = {item.symbol: {"quantity": item.quantity} for item in observation.holdings}
+    inputs = AddOnInputs(
+        accounts={
+            "account": AccountHoldings(
+                observed, True, holds, account, observation.scoring_funding
+            ),
+        }
+    )
+
+    async def execute(statement, params):
+        if "p.side = 'reduce'" in str(statement):
+            return SimpleNamespace(
+                mappings=lambda: [
+                    {
+                        "symbol": "KRW-BTC",
+                        "stop_price": "90",
+                        "thesis_state": "intact",
+                        "valid_until": CUTOFF + timedelta(hours=1),
+                    }
+                ]
+            )
+        return SimpleNamespace(mappings=lambda: [])
+
+    await load_add_on_evidence(
+        SimpleNamespace(execute=execute),
+        "upbit",
+        CUTOFF,
+        {"KRW-BTC"},
+        {
+            "KRW-BTC": [
+                Bar(
+                    Decimal(100),
+                    Decimal(95),
+                    Decimal(500),
+                    observed,
+                    observed,
+                    "fixture",
+                )
+            ]
+        },
+        inputs,
+    )
+    portfolio = (
+        AddOnComparison.model_validate(compare_accounts([], inputs, CUTOFF, 7))
+        .accounts["account"]
+        .portfolio
+    )
+    assert portfolio is not None
+    assert set(portfolio.symbol_exposure) == {"KRW-BTC"}
+    assert portfolio.symbol_exposure["KRW-BTC"].total_notional == "400"
+    assert portfolio.open_add_on_estimated_loss == {"KRW-BTC": "11.05"}
 
 
 async def test_scoring_capture_publishes_funding_with_same_account_observation(
