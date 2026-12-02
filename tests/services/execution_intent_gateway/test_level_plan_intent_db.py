@@ -28,6 +28,14 @@ from app.services.execution_intent_gateway.gateway import IntentGateway
 from app.services.execution_intent_gateway.kis_mock_forwarder import (
     order_correlation_id,
 )
+from app.services.execution_intent_gateway.level_plan_funding import (
+    CashRead,
+    Funding,
+)
+from app.services.execution_intent_gateway.level_plan_funding_io import (
+    SqlAccountLock,
+    SqlFundingRecorder,
+)
 from app.services.execution_intent_gateway.level_plan_issuer import (
     IssueRequest,
     LevelPlanRefused,
@@ -78,6 +86,15 @@ def _symbol() -> str:
 
 def _now() -> datetime:
     return datetime.now(UTC)
+
+
+class FreshCash:
+    """A broker with plenty of orderable cash, read at the moment it is asked."""
+
+    krw = 10_000_000_000
+
+    async def read(self) -> CashRead:
+        return CashRead(orderable_krw=self.krw, read_at=datetime.now(UTC))
 
 
 def _close(_day: Any) -> tuple[str, datetime]:
@@ -153,6 +170,12 @@ class Rig:
         self.source = SqlLevelPlanSource(AsyncSessionLocal)
         self.evidence = SqlLedgerEvidenceReader(AsyncSessionLocal)
         self.broker = FakeBroker()
+        self.cash = FreshCash()
+        self.funding = Funding(
+            cash=self.cash,
+            lock=SqlAccountLock(AsyncSessionLocal),
+            recorder=SqlFundingRecorder(AsyncSessionLocal),
+        )
         self.gateway = IntentGateway(
             store=self.store,
             forwarders={"kis_mock": self.broker},  # type: ignore[dict-item]
@@ -171,6 +194,7 @@ class Rig:
             self.store,
             request=IssueRequest(plan_id=plan_id, position=0, account_ref=ACCOUNT),
             now=_now(),
+            funding=self.funding,
             cancel=cancel,
             session_close=_close,
         )

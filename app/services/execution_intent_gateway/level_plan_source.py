@@ -10,7 +10,7 @@ the caller.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
@@ -40,7 +40,9 @@ _PLAN = text(
            p.session, p.venue, p.account_type, p.side, p.rule_version, p.horizon,
            p.trigger_kind, p.trigger_params, p.price_method, p.price_lower,
            p.price_upper, p.quantity, p.valid_until, p.invalidation_price,
-           p.mock_only, p.data_cutoff
+           p.mock_only, p.data_cutoff,
+           CAST(p.inputs ->> 'scoring_rank' AS integer) AS scoring_rank,
+           p.inputs ->> 'scoring_score' AS scoring_score
       FROM public.level_plans p
       JOIN public.level_plan_batches b ON b.id = p.batch_id
      WHERE p.id = :plan_id
@@ -90,6 +92,11 @@ class LevelPlanRow:
     invalidation_price: Decimal | None
     mock_only: bool
     data_cutoff: datetime
+    #: The scoring run's rank and score for this symbol (hk 7906 writes both into the
+    #: plan's inputs). ``None`` for a plan made without a scoring run: it is funded
+    #: after every ranked plan (hk 8027).
+    scoring_rank: int | None = None
+    scoring_score: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -165,6 +172,12 @@ class SqlLevelPlanSource:
             invalidation_price=_decimal(row["invalidation_price"]),
             mock_only=bool(row["mock_only"]),
             data_cutoff=row["data_cutoff"],
+            scoring_rank=(
+                None if row["scoring_rank"] is None else int(row["scoring_rank"])
+            ),
+            scoring_score=(
+                None if row["scoring_score"] is None else str(row["scoring_score"])
+            ),
         )
 
     async def latest_version(self, *, market: str, symbol: str) -> int | None:
@@ -209,41 +222,72 @@ class SqlLevelPlanSource:
                     .order_by(ExecutionIntent.created_at, ExecutionIntent.id)
                 )
             )
-            batch_ids = {
-                row.level_plan_batch_id
-                for row in rows
-                if row.level_plan_batch_id is not None
-            }
-            dates: dict[int, date] = {}
-            if batch_ids:
-                found = await session.execute(
-                    text(
-                        "SELECT id, session_date FROM public.level_plan_batches "
-                        "WHERE id = ANY(:ids)"
-                    ),
-                    {"ids": sorted(batch_ids)},
-                )
-                dates = {int(i): d for i, d in found.all()}
-            prior: list[PriorIntent] = []
-            for row in rows:
-                children = tuple(
-                    _child_snapshot(child)
-                    for child in await session.scalars(
-                        select(ExecutionChildRequest)
-                        .where(ExecutionChildRequest.intent_id == row.id)
-                        .order_by(ExecutionChildRequest.id)
-                    )
-                )
-                prior.append(
-                    PriorIntent(
-                        intent=_intent_snapshot(row),
-                        children=children,
-                        batch_session_date=(
-                            None
-                            if row.level_plan_batch_id is None
-                            else dates.get(int(row.level_plan_batch_id))
-                        ),
-                    )
-                )
+            prior = await _prior_intents(session, rows)
             await session.rollback()
         return prior
+
+    async def account_buy_intents(self, *, since: datetime) -> list[PriorIntent]:
+        """Every kis_mock buy intent, any symbol and any schema, still alive at ``since``.
+
+        These are the intents that can still hold the mock account's cash (hk 8027).
+        The mock account is one account, so the filter is the account, not a
+        reference: an older intent without a plan binding holds cash like any other,
+        and counting it can only reserve more.
+        """
+        async with self._session_factory() as session:
+            await session.execute(text("SET TRANSACTION READ ONLY"))
+            rows = list(
+                await session.scalars(
+                    select(ExecutionIntent)
+                    .where(
+                        ExecutionIntent.account == "kis_mock",
+                        ExecutionIntent.side == "buy",
+                        ExecutionIntent.expires_at >= since,
+                    )
+                    .order_by(ExecutionIntent.created_at, ExecutionIntent.id)
+                )
+            )
+            prior = await _prior_intents(session, rows)
+            await session.rollback()
+        return prior
+
+
+async def _prior_intents(
+    session: AsyncSession, rows: Sequence[ExecutionIntent]
+) -> list[PriorIntent]:
+    """The journal of each intent row, and the session date of its level plan batch."""
+    batch_ids = {
+        row.level_plan_batch_id for row in rows if row.level_plan_batch_id is not None
+    }
+    dates: dict[int, date] = {}
+    if batch_ids:
+        found = await session.execute(
+            text(
+                "SELECT id, session_date FROM public.level_plan_batches "
+                "WHERE id = ANY(:ids)"
+            ),
+            {"ids": sorted(batch_ids)},
+        )
+        dates = {int(i): d for i, d in found.all()}
+    prior: list[PriorIntent] = []
+    for row in rows:
+        children = tuple(
+            _child_snapshot(child)
+            for child in await session.scalars(
+                select(ExecutionChildRequest)
+                .where(ExecutionChildRequest.intent_id == row.id)
+                .order_by(ExecutionChildRequest.id)
+            )
+        )
+        prior.append(
+            PriorIntent(
+                intent=_intent_snapshot(row),
+                children=children,
+                batch_session_date=(
+                    None
+                    if row.level_plan_batch_id is None
+                    else dates.get(int(row.level_plan_batch_id))
+                ),
+            )
+        )
+    return prior
