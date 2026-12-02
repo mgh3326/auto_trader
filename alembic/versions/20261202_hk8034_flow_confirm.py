@@ -11,7 +11,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "20261202_hk8034_flow_confirm"
-down_revision: str | None = "20261202_hk8024_reduce_rows"
+down_revision: str | None = "20261202_hk8004_level_intent"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
