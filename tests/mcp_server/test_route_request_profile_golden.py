@@ -275,7 +275,8 @@ def test_regenerate_golden(monkeypatch: pytest.MonkeyPatch) -> None:
         key = "gates_enabled" if gates_enabled else "gates_disabled"
         responses = collect_route_responses(monkeypatch, gates_enabled=gates_enabled)
         undone, _moved = _undo_1040(responses)
-        golden[key] = _digests(_undo_3717(undone))
+        # Same transforms the byte-identity test applies (hk 1040, 3717, 6664).
+        golden[key] = _digests(_undo_6664(_undo_3717(undone)))
     GOLDEN_PATH.write_text(
         json.dumps(golden, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
