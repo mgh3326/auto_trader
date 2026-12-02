@@ -82,6 +82,7 @@ QUERIES: dict[str, str] = {
         JOIN public.level_plan_batches b ON b.id = p.batch_id
         WHERE p.symbol IN :symbols AND p.market IN ('kr', 'kr_nxt')
           AND p.side IS DISTINCT FROM 'reduce'
+          AND b.params ->> 'account' IS DISTINCT FROM 'kis_mock'
           AND b.observed_at < :end_at AND b.observed_at >= :since
         ORDER BY b.observed_at, p.id
     """,
@@ -89,6 +90,7 @@ QUERIES: dict[str, str] = {
         SELECT market, observed_at
         FROM public.level_plan_batches
         WHERE market IN ('kr', 'kr_nxt')
+          AND params ->> 'account' IS DISTINCT FROM 'kis_mock'
           AND observed_at < :end_at AND observed_at >= :since
     """,
     "orders": """

@@ -569,3 +569,27 @@ async def test_a_mock_row_replays_into_one_intent(
         response, default_events(response), account_ref=MOCK_REF, now=NOW
     )
     assert report["intents"] == 1 and report["sends"] == {"place": 1}
+
+
+# ---- review finding: a mock batch must not become the live "current" batch --------
+
+
+def test_every_live_batch_reader_leaves_the_mock_batches_out() -> None:
+    """The mock batch shares the live batch's market, so each live read excludes it."""
+    from app.services.kr_symbol_funnel import reader as funnel
+    from app.services.level_plans import outcomes, service
+
+    predicate = "params ->> 'account' IS DISTINCT FROM 'kis_mock'"
+    statements = {
+        "service._BATCH": str(service._BATCH),
+        "service._DERIVED": str(service._DERIVED),
+        "service._AS_OF": str(service._AS_OF),
+        "outcomes._COHORT": str(outcomes._COHORT),
+        "funnel.plans": funnel.QUERIES["plans"],
+        "funnel.plan_batches": funnel.QUERIES["plan_batches"],
+    }
+    for name, sql in statements.items():
+        assert predicate in sql, name
+    # the cohort's "newest batch" subquery is a second reader of the same table
+    assert str(outcomes._COHORT).count(predicate) == 2
+    assert mock_rules.live_batch_predicate("b") == f"b.{predicate}"

@@ -20,11 +20,18 @@ from datetime import datetime
 from typing import Final
 
 from app.services.level_plans import scoring
+from app.services.level_plans.vocabulary import MOCK_ACCOUNT, live_batch_predicate
 
-__all__ = ["ACCOUNT", "SUPPORTED_MARKETS", "STATES", "MockAccount"]
+__all__ = [
+    "ACCOUNT",
+    "SUPPORTED_MARKETS",
+    "STATES",
+    "MockAccount",
+    "live_batch_predicate",
+]
 
 #: The one mock account this build serves.
-ACCOUNT: Final = "kis_mock"
+ACCOUNT: Final = MOCK_ACCOUNT
 #: KIS mock trades KRX regular-session cash equities only.
 SUPPORTED_MARKETS: Final = frozenset({"kr"})
 #: ``ok`` and ``confirmed_empty`` are facts; the other two are a read that did not

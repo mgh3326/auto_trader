@@ -14,6 +14,7 @@ from pydantic import BaseModel, PlainSerializer, WithJsonSchema
 from sqlalchemy import RowMapping, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.level_plans.vocabulary import live_batch_predicate
 from app.services.market_events.session_calendar import (
     regular_session_bounds,
     trading_session_status,
@@ -452,12 +453,13 @@ _UNRECONCILED = "o.close_price <> CAST(p.inputs #>> '{bars,last_close}' AS numer
 # batch for the market. A
 # continuation names that batch (and the cutoff it was read at), so a batch stored
 # since then cannot change what the next page reads.
-_COHORT = text("""
+_COHORT = text(f"""
     SELECT p.id
       FROM public.level_plan_batches b
       JOIN public.level_plans p ON p.batch_id = b.id AND p.market = b.market
      WHERE b.market = :market AND b.cutoff_at <= :evaluated_at
        AND b.observed_at <= :evaluated_at AND p.created_at <= :evaluated_at
+       AND {live_batch_predicate("b")}
        AND p.side IS DISTINCT FROM 'reduce'
        AND (CAST(:start_date AS date) IS NULL OR b.session_date >= :start_date)
        AND (CAST(:end_date AS date) IS NULL OR b.session_date <= :end_date)
@@ -467,6 +469,7 @@ _COHORT = text("""
            SELECT recent.id FROM public.level_plan_batches recent
             WHERE recent.market = :market AND recent.cutoff_at <= :evaluated_at
               AND recent.observed_at <= :evaluated_at
+              AND {live_batch_predicate("recent")}
             ORDER BY recent.observed_at DESC, recent.id DESC LIMIT 1
        ))
      ORDER BY p.id

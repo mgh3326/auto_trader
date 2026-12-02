@@ -274,3 +274,19 @@ MARKET_VENUE_SESSIONS: Final[tuple[tuple[str, str, str], ...]] = (
     ("upbit", "UPBIT", "crypto_24h"),
     ("binance", "BINANCE", "crypto_24h"),
 )
+
+
+#: The mock account whose plan set is built apart from the live one (hk 8051).
+MOCK_ACCOUNT: Final = "kis_mock"
+
+
+def live_batch_predicate(alias: str = "") -> str:
+    """SQL that keeps a batch read on the live plan set (hk 8051).
+
+    A mock-account batch (``params.account = kis_mock``) is stored under the same
+    market as the live batch, so a market-level "newest batch" read would return
+    it and hide the live plans. Every live reader of ``public.level_plan_batches``
+    adds this predicate; the mock set is read by plan id (the E1 issuer) only.
+    """
+    prefix = f"{alias}." if alias else ""
+    return f"{prefix}params ->> 'account' IS DISTINCT FROM '{MOCK_ACCOUNT}'"

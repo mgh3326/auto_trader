@@ -10,15 +10,16 @@ from sqlalchemy import bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.level_plans import v2
+from app.services.level_plans.vocabulary import live_batch_predicate
 
 __all__ = ["read_as_of", "read_current", "read_current_v2", "read_derived_for_run"]
 
 _BATCH = text(
-    """
+    f"""
     SELECT id, market, observed_at, cutoff_at, session_date, rules_version,
            params, watchlist_state, warnings, plan_count
       FROM public.level_plan_batches
-     WHERE market = :market
+     WHERE market = :market AND {live_batch_predicate()}
      ORDER BY observed_at DESC, id DESC
      LIMIT 1
     """
@@ -127,6 +128,7 @@ _DERIVED = text(
         ON b.id = level_plans.batch_id AND b.market = level_plans.market
      WHERE level_plans.market = :market
        AND level_plans.inputs->>'scoring_run_id' = :run_id
+       AND {live_batch_predicate("b")}
        AND level_plans.side IS DISTINCT FROM 'reduce'
        AND level_plans.symbol IN :symbols
      ORDER BY level_plans.symbol, b.observed_at DESC, level_plans.plan_version DESC
@@ -168,6 +170,7 @@ _AS_OF = text(
        AND level_plans.side IS DISTINCT FROM 'reduce'
        AND b.cutoff_at <= :cutoff AND data_cutoff <= :cutoff
        AND b.observed_at <= :cutoff
+       AND {live_batch_predicate("b")}
        AND CASE WHEN current_setting('track_commit_timestamp') = 'on'
                 THEN pg_xact_commit_timestamp(level_plans.xmin) <= :cutoff
                 ELSE false END
