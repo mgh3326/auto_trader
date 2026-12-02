@@ -147,6 +147,9 @@ class ProvisionalFactor(Projection):
     weight: DecimalString | None
     source: str | None
     label: Literal["점수 반영 · 미검증"] | None
+    provisional: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class PostAddConcentration(Projection):

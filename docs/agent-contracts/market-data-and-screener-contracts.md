@@ -2681,12 +2681,26 @@ Upbit 시장 경보 제외의 `detail`은 관측 상태(`upbit:warning`·`upbit:
     세션이다 — **시장 전체** 기준이고 같은 최초 수신 규칙을 쓴다. 보드 후보가
     바뀌어도 움직이지 않으며 `backfill`·`promote-` 행은 시작이 아니다(hk 7858의
     검증 기준).
-- **선언만 된 슬롯**: `intraday_investor_flow`(hk 7826/7827, KR)는 소스 표가 아직
-  없어 아무것도 읽지 않는다. KR `factor_validation`에서
-  `source_state="not_collected"`이고 요인 값은 `missing`이며, KR 밖에서는
-  `not_applicable`이다. 0으로 채우지 않고 준비도 분모에도 넣지 않는다. 시장 적용
-  범위가 아닌 요인은 `not_applicable`다(예: KR 밖의 `rsi_5m`, 암호화폐의
-  `sector_strength`·`event_direction`).
+- **장중 투자자 수급 (hk 8116)**: KR의 `intraday_investor_flow`는
+  `research.toss_investor_ranking_snapshots`와 순위 행을 읽는다. 컷오프 KST
+  날짜에 속하며 `ranked_at`과 `first_received_at`이 둘 다 컷오프보다 이른
+  최신 스냅샷을 외국인·기관의 매수·매도별로 각각 고른다. 네 목록이 모두 있고
+  각 투자자의 한 방향에만 종목이 한 번 나온 경우, 매수는 양수, 매도는 음수로
+  두 순거래대금을 합한다. Toss 금액은 총거래대금이 아닌 방향별 순액이다.
+  한 투자자가 양쪽 목록에 없거나 중복·상충하면 그 순액은 미상이다. 컷오프에
+  늦은 결정 후보는 `time_unproven`, 당일 목록이 불완전하고 과거 적격 목록에만
+  근거가 있으면 `stale`, 그 밖의 누락은 `not_collected`다. KR 밖은
+  `not_applicable`이다. 사용 행의 `provisional`은 기여한 순위 행의 스냅샷
+  플래그 중 하나라도 참이면 참이다. 요인 자체는 정책 가중치 0.5를 적용하며
+  준비도 분모는 검증된 요인으로 계산한다. 첫 저장 세션은 후보와 무관하게
+  두 시각이 컷오프보다 이른 외국인·기관 스냅샷 중 가장 이른 KST 날짜다.
+- **원천별 회차 개수 (hk 8116)**: `factor_source_counts`는 `rsi_5m`,
+  `sector_strength`, `event_direction`(Toss AI만), `intraday_investor_flow`별
+  고유 후보 종목 수를 저장한다. `loaded`는 읽기 범위에 입력 행이 있는 후보,
+  `usable_before_cutoff`는 원천 판정 후 값을 제공한 후보, `used`는 하나 이상의
+  저장 보드 행에서 해당 값을 점수에 반영한 종목이다. 섹터는 기존 일봉 정착·저장
+  필터가 적용된 읽기 범위로 센다. 수급은 선택된 당일 적격·시각 미증명 및 이전
+  세션 목록으로 센다. 기존 회차는 다시 쓰지 않는다.
 - **행별 판정 `provisional_factors` (hk 7900)**: 새 회차의 모든 보드 행은 정책의
   잠정 요인마다 하나의 판정을 저장한다 — `used`(값이 순위 검사를 통과해 잠정
   가중치로 들어감: `value`, `weight`(예: `"0.5"`), `source`, 라벨

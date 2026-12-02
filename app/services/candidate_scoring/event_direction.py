@@ -317,12 +317,12 @@ async def _has_relation(db: AsyncSession, name: str) -> bool:
 
 _TOSS_AI = f"""
     SELECT DISTINCT ON (symbol)
-           symbol, base_date, signal_direction, observed_at, first_received_at
+           symbol, base_date, signal_direction, observed_at, first_received_at,
+           coalesce(observed_at < :cutoff AND first_received_at < :cutoff
+                    AND ingested_at < :cutoff, false) AS before_cutoff
     FROM {TOSS_AI_SIGNALS_TABLE}
     WHERE symbol IN :symbols AND base_date = :day
-      AND observed_at < :cutoff AND first_received_at < :cutoff
-      AND ingested_at < :cutoff
-    ORDER BY symbol, observed_at DESC, first_received_at DESC
+    ORDER BY symbol, before_cutoff DESC, observed_at DESC, first_received_at DESC
 """
 
 _US_ANALYST = """
@@ -404,6 +404,7 @@ async def _apply_toss(
     result: dict[str, EventDirection],
     cutoff: datetime,
     day: date,
+    counts: dict[str, int] | None,
 ) -> None:
     try:
         rows = await _toss_rows(
@@ -420,7 +421,12 @@ async def _apply_toss(
         return
     if rows is None:
         return
+    if counts is not None:
+        counts["loaded"] = len(rows)
+        counts["usable_before_cutoff"] = 0
     for row in rows:
+        if not row["before_cutoff"]:
+            continue
         direction = toss_direction(row["signal_direction"])
         if direction is None or not result[row["symbol"]].missing:
             continue
@@ -430,6 +436,8 @@ async def _apply_toss(
             observed_at=observed_at, received_at=received_at, cutoff=cutoff
         ):
             continue
+        if counts is not None:
+            counts["usable_before_cutoff"] += 1
         result[row["symbol"]] = EventDirection(
             direction,
             SOURCE_TOSS_AI,
@@ -660,6 +668,8 @@ async def event_direction(
     symbols: Iterable[str],
     market: Market,
     cutoff: datetime,
+    *,
+    toss_counts: dict[str, int] | None = None,
 ) -> dict[str, EventDirection]:
     """Direction input for ``symbols`` as provable at ``cutoff``.
 
@@ -674,7 +684,7 @@ async def event_direction(
     zone = _LOCAL_ZONE[market]
     day = cutoff.astimezone(zone).date()
     if market == "kr":
-        await _apply_toss(db, requested, result, cutoff, day)
+        await _apply_toss(db, requested, result, cutoff, day, toss_counts)
         await _apply_kr_analyst(db, requested, result, cutoff, day, zone)
     else:
         await _apply_us_analyst(db, requested, result, cutoff, day)

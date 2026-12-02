@@ -110,7 +110,7 @@ async def test_run_stores_provisional_validation_and_source(db_session):
             "first_stored_session_reason": "no_stored_session",
             "source_reason": "not_enough_mapped_sectors",
         }
-        assert validation["intraday_investor_flow"]["source_state"] == "not_collected"
+        assert validation["intraday_investor_flow"]["source_state"] == "unavailable"
         # No event_direction evidence was supplied for this run.
         assert validation["event_direction"]["source_state"] == "unavailable"
         assert validation["momentum"]["validation_state"] == "validated"
@@ -151,3 +151,83 @@ async def test_absent_rsi_5m_table_reads_as_not_collected(db_session):
             "000660": {"reason": "not_collected", "source": None}
         }
         await db_session.rollback()
+
+
+async def test_toss_rank_sql_selects_latest_known_same_session(db_session):
+    # The test session rolls back the fixture snapshots and any fixture DDL.
+    cutoff = datetime(2042, 12, 2, 3, tzinfo=UTC)
+    current = cutoff - timedelta(minutes=30)
+    prior = current - timedelta(days=1)
+
+    def install_toss(conn):
+        if conn.execute(
+            text("SELECT to_regclass('research.toss_investor_ranking_snapshots')")
+        ).scalar():
+            return
+        path = _MIGRATION.with_name("20261201_hk7826_toss_flow_tables.py")
+        spec = importlib.util.spec_from_file_location(path.stem, path)
+        assert spec and spec.loader
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with Operations.context(MigrationContext.configure(conn)):
+            module.upgrade()
+
+    async def snapshot(investor, side, ranked, received, rows=()):
+        snapshot_id = await db_session.scalar(
+            text("""
+                INSERT INTO research.toss_investor_ranking_snapshots
+                    (investor, side, ranked_at, first_received_at, provisional, row_count)
+                VALUES (:investor, :side, :ranked, :received, true, :size)
+                RETURNING id
+            """),
+            {
+                "investor": investor,
+                "side": side,
+                "ranked": ranked,
+                "received": received,
+                "size": len(rows),
+            },
+        )
+        for rank, (symbol, amount) in enumerate(rows, 1):
+            await db_session.execute(
+                text("""
+                    INSERT INTO research.toss_investor_ranking_rows
+                        (snapshot_id, rank, symbol, amount_krw, currency)
+                    VALUES (:id, :rank, :symbol, :amount, 'KRW')
+                """),
+                {
+                    "id": snapshot_id,
+                    "rank": rank,
+                    "symbol": symbol,
+                    "amount": Decimal(amount),
+                },
+            )
+
+    conn = await db_session.connection()
+    await conn.run_sync(install_toss)
+    await snapshot("foreign", "buy", prior, prior, [("HK8116OLD", 100)])
+    await snapshot("foreign", "buy", current, current, [("HK8116A", 700)])
+    await snapshot("foreign", "sell", current, current)
+    await snapshot("institution", "buy", current, current)
+    await snapshot("institution", "sell", current, current, [("HK8116A", 200)])
+    await snapshot(
+        "foreign",
+        "buy",
+        current + timedelta(minutes=1),
+        cutoff,
+        [("HK8116A", 9999), ("HK8116LATE", 800)],
+    )
+    await snapshot("institution", "buy", cutoff, current, [("HK8116LATE", 300)])
+    values = {"HK8116A": {}, "HK8116LATE": {}, "HK8116OLD": {}}
+    evidence = await provisional._add_investor_flow(db_session, cutoff, values)
+    assert values["HK8116A"]["intraday_investor_flow"].value == Decimal(500)
+    assert evidence["symbols"]["HK8116LATE"]["reason"] == "time_unproven"
+    assert evidence["symbols"]["HK8116OLD"]["reason"] == "not_collected"
+    assert evidence["loaded"] == 3
+    assert evidence["usable_before_cutoff"] == 1
+
+    next_session = {"HK8116A": {}}
+    evidence = await provisional._add_investor_flow(
+        db_session, cutoff + timedelta(days=1), next_session
+    )
+    assert evidence["symbols"]["HK8116A"]["reason"] == "stale"

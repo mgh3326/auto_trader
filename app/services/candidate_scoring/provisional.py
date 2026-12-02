@@ -21,8 +21,7 @@ half weight until hk 7858 validates them over 20 stored sessions:
   day-market venues answer), Upbit the 24-hour market. The USD-M futures market
   has no minute table here, so it stays ``not_applicable``.
 
-``intraday_investor_flow`` (hk 7826/7827) is a declared slot with no reader
-yet: it always reports ``not_collected`` and never a zero.
+Intraday investor flow uses point-in-time Toss rankings (hk 8116).
 
 Every read is point in time: the cutoff must be strictly after both the
 observation instant and its storage instant. Each reader also reports, per
@@ -48,6 +47,8 @@ from app.services.candidate_scoring.event_direction import (
     SOURCE_TOSS_AI,
     event_direction,
 )
+from app.services.candidate_scoring.investor_flow import SOURCE as INVESTOR_FLOW_SOURCE
+from app.services.candidate_scoring.investor_flow import read_investor_flow
 from app.services.candidate_scoring.price_factors import Bar
 from app.services.candidate_scoring.ranking import Observation
 from app.services.market_events.session_calendar import (
@@ -74,13 +75,8 @@ FACTOR_SOURCES: dict[str, str] = {
     "sector_strength": SECTOR_SOURCE,
     "event_direction": EVENT_DIRECTION_SOURCE,
     "intraday_move": INTRADAY_MOVE_SOURCE,
+    "intraday_investor_flow": INVESTOR_FLOW_SOURCE,
 }
-# Declared factor slots whose source tables do not exist yet.
-PENDING_FACTORS: dict[str, str] = {
-    "intraday_investor_flow": "intraday_investor_flow",
-}
-# Markets where a factor's source can answer for a symbol (pending slots
-# included: they would answer there once their reader lands).
 FACTOR_MARKETS: dict[str, frozenset[str]] = {
     "rsi_5m": frozenset({"kr"}),
     "sector_strength": frozenset({"kr", "us"}),
@@ -270,16 +266,8 @@ _US_LISTING = text("""
 
 
 def inapplicable_factors(market: str) -> set[str]:
-    """Factor names that cannot answer for ``market``.
-
-    Declared slots without a source are inapplicable everywhere, so they never
-    inflate the readiness denominator with evidence that does not exist yet.
-    """
-    names = set(PENDING_FACTORS)
-    names.update(
-        name for name, markets in FACTOR_MARKETS.items() if market not in markets
-    )
-    return names
+    """Factor names that cannot answer for ``market``."""
+    return {name for name, markets in FACTOR_MARKETS.items() if market not in markets}
 
 
 def _undefined_table(exc: DBAPIError) -> bool:
@@ -396,7 +384,7 @@ def _symbol_states(
 
 async def _read_rsi_5m(
     db: AsyncSession, cutoff: datetime, symbols: Sequence[str]
-) -> tuple[dict[str, Observation], dict[str, UnusedReason], date | None]:
+) -> tuple[dict[str, Observation], dict[str, UnusedReason], date | None, int]:
     from app.services.research_candles.rsi_5m import POLICY_VERSION
 
     params = {
@@ -408,7 +396,7 @@ async def _read_rsi_5m(
     rows = (await db.execute(_RSI_5M, params)).mappings().all()
     first = (await db.execute(_RSI_5M_FIRST, {"cutoff": cutoff})).scalar()
     observations, reasons = rsi_5m_decisions(rows, cutoff)
-    return observations, reasons, first
+    return observations, reasons, first, len({row["symbol"] for row in rows})
 
 
 def _sector_unused_reason(state: str, reason: str | None) -> UnusedReason:
@@ -456,6 +444,8 @@ async def _add_sector_strength(
         if first is not None
         else "no_stored_session",
         "covered_symbols": len(applied),
+        "loaded": len(values.keys() & snapshot.loaded_symbols),
+        "usable_before_cutoff": len(applied),
         "source_reason": snapshot.reason,
         "symbols": _symbol_states(sorted(values), applied, reasons),
     }
@@ -468,7 +458,7 @@ async def _add_rsi_5m(
 ) -> dict[str, Any]:
     try:
         async with db.begin_nested():
-            observations, reasons, first = await _read_rsi_5m(
+            observations, reasons, first, loaded = await _read_rsi_5m(
                 db, cutoff, sorted(values)
             )
     except ProgrammingError as exc:
@@ -497,6 +487,8 @@ async def _add_rsi_5m(
         if first is not None
         else "no_stored_session",
         "covered_symbols": len(applied),
+        "loaded": loaded,
+        "usable_before_cutoff": len(applied),
         "source_reason": None if observations else "no_stored_session",
         "symbols": _symbol_states(sorted(values), applied, reasons),
     }
@@ -943,7 +935,10 @@ async def _add_event_direction(
 
     An explicit neutral is a used value ``0``, never a missing one.
     """
-    directions = await event_direction(db, sorted(values), market, cutoff)  # type: ignore[arg-type]
+    counts: dict[str, int] = {}
+    directions = await event_direction(
+        db, sorted(values), market, cutoff, toss_counts=counts
+    )  # type: ignore[arg-type]
     applied: dict[str, str | None] = {}
     for symbol, item in directions.items():
         label = event_direction_label(item.source)
@@ -963,6 +958,7 @@ async def _add_event_direction(
         )
         applied[symbol] = label
     return {
+        **counts,
         "source": EVENT_DIRECTION_SOURCE,
         "source_state": "wired",
         "first_stored_session": None,
@@ -1044,6 +1040,51 @@ async def _add_intraday_move(
     }
 
 
+async def _add_investor_flow(
+    db: AsyncSession, cutoff: datetime, values: dict[str, dict[str, Observation]]
+) -> dict[str, Any]:
+    symbols = sorted(values)
+    try:
+        async with db.begin_nested():
+            (
+                observations,
+                reasons,
+                provisional,
+                loaded,
+                first,
+            ) = await read_investor_flow(db, cutoff, symbols)
+    except ProgrammingError as exc:
+        if not _undefined_table(exc):
+            raise
+        return {
+            "source": INVESTOR_FLOW_SOURCE,
+            "source_state": "not_collected",
+            "first_stored_session": None,
+            "first_stored_session_reason": "source_not_collected",
+            "source_reason": "source_table_absent",
+            "covered_symbols": 0,
+            "symbols": _symbol_states(symbols, {}, {}),
+        }
+    for symbol, observation in observations.items():
+        values[symbol]["intraday_investor_flow"] = observation
+    states = _symbol_states(
+        symbols, {symbol: obs.source for symbol, obs in observations.items()}, reasons
+    )
+    for symbol, flag in provisional.items():
+        states[symbol]["provisional"] = flag
+    return {
+        "source": INVESTOR_FLOW_SOURCE,
+        "source_state": "wired",
+        "first_stored_session": first,
+        "first_stored_session_reason": None if first else "no_stored_session",
+        "source_reason": None,
+        "covered_symbols": len(observations),
+        "loaded": loaded,
+        "usable_before_cutoff": len(observations),
+        "symbols": states,
+    }
+
+
 async def add_provisional_factors(
     db: AsyncSession,
     market: str,
@@ -1079,4 +1120,6 @@ async def add_provisional_factors(
         sources["intraday_move"] = await _add_intraday_move(
             db, market, cutoff, values, bars
         )
+    if market in FACTOR_MARKETS["intraday_investor_flow"]:
+        sources["intraday_investor_flow"] = await _add_investor_flow(db, cutoff, values)
     return sources
