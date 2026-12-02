@@ -198,8 +198,6 @@ async def ops_engine(nhplug_engine: AsyncEngine) -> AsyncEngine:
 @pytest.fixture(autouse=True)
 def stage2_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("NHPLUG_MOCK_ENABLED", "true")
-    for name in ("KEY", "TIME", "DB", "HOST", "VENDOR"):
-        monkeypatch.setenv(f"NHPLUG_STAGE2_{name}_CONFIRMED", "true")
     monkeypatch.setenv("NHPLUG_STAGE2_ROOT_SECRET_V1", ROOT_SECRET)
     monkeypatch.setenv("NHPLUG_APP_KEY", "unit-test-app-key")
     monkeypatch.setenv("NHPLUG_APP_SECRET", "unit-test-app-secret")
@@ -595,25 +593,27 @@ async def test_missing_identity_or_credential_is_refused_with_zero_network(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "gate",
-    (
-        "NHPLUG_MOCK_ENABLED",
-        "NHPLUG_STAGE2_KEY_CONFIRMED",
-        "NHPLUG_STAGE2_TIME_CONFIRMED",
-        "NHPLUG_STAGE2_DB_CONFIRMED",
-        "NHPLUG_STAGE2_HOST_CONFIRMED",
-        "NHPLUG_STAGE2_VENDOR_CONFIRMED",
-    ),
-)
-async def test_every_gate_off_refuses_with_zero_network(
-    ops_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch, gate: str
+@pytest.mark.parametrize("value", ("True", "TRUE", "false", ""))
+async def test_mock_gate_off_refuses_with_zero_network(
+    ops_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch, value: str
 ) -> None:
     fake = install(monkeypatch, ops_engine, "gate")
-    monkeypatch.setenv(gate, "True")  # only the exact "true" arms a gate
+    monkeypatch.setenv("NHPLUG_MOCK_ENABLED", value)  # only the exact "true" arms it
     result = await place(fake, "gate")
-    assert result["error"] in {"mock_gate_disabled", "stage2_not_ready"}
+    assert result["error"] == "mock_gate_disabled"
     assert fake.network_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_premise_env_vars_have_no_effect_on_a_send(
+    ops_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = install(monkeypatch, ops_engine, "premise")
+    for name in ("KEY", "TIME", "DB", "HOST", "VENDOR"):
+        monkeypatch.setenv(f"NHPLUG_STAGE2_{name}_CONFIRMED", "false")
+    result = await place(fake, "premise")
+    assert result.get("error") not in {"mock_gate_disabled", "stage2_not_ready"}
+    assert len(fake.orders) == 1
 
 
 @pytest.mark.asyncio

@@ -109,6 +109,19 @@ async def native_place(
     return {}
 
 
+def nh_mock_route_enabled(mcp_enabled: bool) -> bool:
+    """NH mock route gate: the MCP surface flag plus the shared Stage 2 readiness."""
+    from app.services.nhplug_mock.readiness import Stage2Disabled, Stage2Readiness
+
+    if not mcp_enabled:
+        return False
+    try:
+        Stage2Readiness.from_env().assert_ready()
+    except Stage2Disabled:
+        return False
+    return True
+
+
 def native_lookup_keys(
     route: str, signal: Signal, quantity: int, price: Decimal, moment: datetime
 ) -> list[str]:
@@ -226,7 +239,7 @@ async def fan_out(sessions, signal: Signal, args: argparse.Namespace) -> dict:
         "kiwoom_mock_kr": settings.kiwoom_mock_enabled,
         "kiwoom_mock_us": settings.kiwoom_mock_us_enabled,
         "kis_mock": settings.kis_mock_enabled,
-        "nh_mock": settings.nh_mock_mcp_enabled,
+        "nh_mock": nh_mock_route_enabled(settings.nh_mock_mcp_enabled),
     }
     configured_accounts = {
         "kiwoom_mock_kr": ("kiwoom", settings.kiwoom_mock_account_no),

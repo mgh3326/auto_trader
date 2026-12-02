@@ -282,14 +282,14 @@ staleness 비교가 영원히 거짓이라 복구 스캔에서 보이지 않는�
 14. **NHPLUG 모의 Stage 2 (#711)**: 데이터·주문은 moapi.nhplug.com:8443의 고정 경로만,
     계좌는 /n2/acctinfo의 acct_type=03 검증을 거친 같은 클라이언트의 모의 계좌만 사용한다.
     build 후 scheme·host·port·path·act_no·본문을 send 직전에 재검증하고 redirect·자동 재시도는 금지한다.
-    운영 OAuth 호스트는 nhplug/auth.py의 token/revoke 2 path 예외뿐이다. NHPLUG_MOCK_ENABLED와
-    Stage 2의 KEY/TIME/DB/HOST/VENDOR 확인 플래그는 모두 기본 false이며 하나라도 빠지면 주문 의도와 송신을 막는다.
+    운영 OAuth 호스트는 nhplug/auth.py의 token/revoke 2 path 예외뿐이다. 송신 게이트는 NHPLUG_MOCK_ENABLED(정확히 "true", 기본 false)
+    하나이며(운영자 결정 `decision/2026-12-02/at-nh-mock-gates-simplified`로 KEY/TIME/DB/HOST/VENDOR 확인 플래그는 폐지, 설정해도 효과 없음) 꺼져 있으면 주문 의도와 송신을 막는다.
     지정가·KRX·비SOR 모의 주문만 허용하고 시장가·실계좌·vendor SDK·호스트 override·스케줄러 추가는 금지한다.
     같은 키는 기존 행만 반환하며, claim·fence 뒤 결과가 불명확하면 uncertain으로 남겨 날짜와 무관한 예약을 유지한다.
     성공·무주문 증명 코드 표는 기본 비어 있고, 번호만 있는 응답으로 accepted/rejected 하지 않는다.
     uncertain 해소와 T14 운영자 위험 인수는 docs/design/711-nhplug-dispatch-state-machine.md의 양성 증거와
-    승인 행 조건을 따른다. 모의 주문 스모크는 머지 후 운영자 또는 AT 설계 세션이 수행한다(운영자 결정 2026-11-29, `decision/2026-11-29/at-nh-mock-smoke-design-session`); 스폰된 워커는 주문하지 않는다.
-    MCP 표면(#849)은 DEFAULT 프로필의 `nh_mock_*` 뿐이고 `NH_MOCK_MCP_ENABLED` 기본 false다.
+    승인 행 조건을 따른다. 모의 주문 스모크는 운영자 또는 AT 설계 세션이 수행한다(운영자 결정 2026-11-29, `decision/2026-11-29/at-nh-mock-smoke-design-session`); 스폰된 워커는 주문하지 않는다.
+    MCP 표면(#849)은 DEFAULT 프로필의 `nh_mock_*` 뿐이고 `NH_MOCK_MCP_ENABLED` 기본 false이며 호출별 `dry_run=False`와 `confirm=True`가 필요하다.
     operations 계층은 #711 dispatcher 호출 한 곳으로만 보내며, `order_type` 은 정확히 "limit" 외 전부
     네트워크 전에 거부하고, 정정·취소는 이 레저가 보내 번호가 결속된 주문만 허용한다. live 프로필·레인 등록 금지.
 15. **Kiwoom ACCEPTANCE authority cessation (ROB-1340)**: confirmed BUY·cancel·reconcile은
