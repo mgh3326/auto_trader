@@ -294,6 +294,7 @@ def _active_holdings(
                     and isinstance(holding.get("symbol"), str)
                     and _positive_quantity(holding.get("quantity"))
                 },
+                identity=row["account"],
             )
         accounts[ref] = {
             "state": state,

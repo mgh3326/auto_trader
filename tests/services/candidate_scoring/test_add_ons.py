@@ -70,6 +70,8 @@ async def test_build_stores_account_add_on_evidence(
             return SimpleNamespace(
                 scalars=lambda: [new, held] if also_discovered else [new]
             )
+        if "p.side = 'buy'" in sql or "WHERE account IN" in sql:
+            return SimpleNamespace(mappings=lambda: [])
         if "FROM public.level_plans" in sql:
             return SimpleNamespace(
                 mappings=lambda: [
@@ -235,3 +237,110 @@ async def test_compare_uses_scores_without_assuming_cash_amount(
         assert "add_on" not in outcome
     else:
         assert (outcome["add_on"], outcome["reason"]) == (0, reason)
+
+
+@pytest.mark.parametrize("sector_known", [True, False])
+async def test_sizing_reads_same_account_cash_and_v2_levels(sector_known):
+    from app.services.candidate_scoring.add_ons import load_add_on_evidence
+
+    ref = inputs._account_ref(ACCOUNT)
+    observed = CUTOFF - timedelta(hours=1)
+    symbol = "AAPL"
+    other = "toss:toss_live:" + "b" * 64
+    holder = {"symbol": symbol, "quantity": "2", "currency": "USD"}
+
+    async def execute(statement, params):
+        sql = str(statement)
+        if "WHERE account IN" in sql:
+            assert params["accounts"] == [ACCOUNT]
+            assert other not in params["accounts"]
+            assert params["cutoff"] == CUTOFF
+            return SimpleNamespace(
+                mappings=lambda: [
+                    {
+                        "account": ACCOUNT,
+                        "observed_at": observed,
+                        "cash": {"USD": "9800", "KRW": "10000"},
+                        "holdings": [
+                            {
+                                **holder,
+                                "mark": "100",
+                                "mark_asof": observed.isoformat(),
+                                "mark_source": "fixture",
+                            }
+                        ],
+                        "reasons": [],
+                        "fx": {
+                            "USD/KRW": {
+                                "rate": "1000",
+                                "source": "fixture",
+                                "asof": observed.isoformat(),
+                            }
+                        },
+                    }
+                ]
+            )
+        if "p.side = 'buy'" in sql:
+            return SimpleNamespace(
+                mappings=lambda: [
+                    {
+                        "symbol": symbol,
+                        "state": "active",
+                        "price_method": "limit_zone",
+                        "price_upper": "99",
+                        "price_lower": "95",
+                        "stop_price": "92",
+                        "valid_until": CUTOFF + timedelta(hours=1),
+                    }
+                ]
+            )
+        if "p.side = 'reduce'" in sql:
+            return SimpleNamespace(mappings=lambda: [])
+        if "sector_updated_at" in sql:
+            rows = [(symbol, 5)] if sector_known else []
+            return SimpleNamespace(tuples=lambda: SimpleNamespace(all=lambda: rows))
+        raise AssertionError(sql)
+
+    evidence = AddOnInputs(
+        accounts={ref: AccountHoldings(observed, True, {symbol: holder}, ACCOUNT)}
+    )
+    bar = Bar(Decimal(100), Decimal(95), Decimal(500), observed, observed, "fixture")
+    await load_add_on_evidence(
+        SimpleNamespace(execute=execute),
+        "us",
+        CUTOFF,
+        {symbol},
+        {symbol: [bar]},
+        evidence,
+    )
+    comparison = AddOnComparison.model_validate(
+        compare_accounts(
+            [{"symbol": symbol, "rank": 1, "buy_strength": "3/4"}],
+            evidence,
+            CUTOFF,
+            7,
+        )
+    )
+    outcome = comparison.accounts[ref].add_ons[symbol]
+    assert (outcome.add_on, outcome.reason) == (0, "reservation_unknown")
+    sizing = outcome.sizing
+    assert sizing is not None
+    assert sizing.amount == "0"
+    assert sizing.settled_cash == "9800"
+    assert sizing.reserved_notional is None
+    assert sizing.limits == {
+        "account_available_cash": None,
+        "symbol_remaining_cap": "250",
+        "sector_remaining_cap": "801" if sector_known else None,
+        "loss_limit_cap": None,
+    }
+    assert sizing.blockers == [
+        "reservation_unknown",
+        *([] if sector_known else ["sector_cap_unknown"]),
+        "loss_cap_undefined",
+    ]
+    assert sizing.first_price == "99"
+    assert sizing.first_quantity == "0"
+    assert sizing.second_condition is not None
+    assert sizing.second_condition.price_at_or_below == "95"
+    assert sizing.invalidation == "92"

@@ -7,6 +7,10 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.schemas.level_plans import LevelPlanRow
+from app.services.candidate_scoring.add_on_budget import (
+    BindingConstraint,
+    BudgetBlocker,
+)
 from app.services.candidate_scoring.add_ons import AddOnReason
 from app.services.candidate_scoring.policy import Market
 
@@ -162,6 +166,26 @@ class AddOnEvidence(Projection):
     post_add_concentration: dict[str, PostAddConcentration]
 
 
+class AddOnSecondCondition(Projection):
+    price_at_or_below: DecimalString
+    requires_first_fill: Literal[True]
+    requires_unchanged_thesis: Literal[True]
+
+
+class AddOnSizing(Projection):
+    amount: DecimalString
+    total_cap: DecimalString | None
+    binding_constraints: list[BindingConstraint]
+    blockers: list[BudgetBlocker]
+    settled_cash: DecimalString | None
+    reserved_notional: DecimalString | None
+    limits: dict[BindingConstraint, DecimalString | None]
+    first_price: DecimalString | None
+    first_quantity: DecimalString
+    second_condition: AddOnSecondCondition | None
+    invalidation: DecimalString | None
+
+
 class AddOnOutcome(Projection):
     score: ExactScore | None
     no_add_floor_state: Literal[
@@ -170,7 +194,10 @@ class AddOnOutcome(Projection):
     add_on: Literal[0] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
-    reason: AddOnReason | None = Field(
+    reason: AddOnReason | BudgetBlocker | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    sizing: AddOnSizing | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
 
