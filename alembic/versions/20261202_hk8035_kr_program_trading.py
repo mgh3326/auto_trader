@@ -15,10 +15,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "20261202_hk8035_kr_program"
-down_revision: str | Sequence[str] | None = (
-    "20261202_hk8004_level_intent",
-    "20261202_hk8034_flow_confirm",
-)
+down_revision: str | None = "20261202_hk8034_flow_confirm"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
