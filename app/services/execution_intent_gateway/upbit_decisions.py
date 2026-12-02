@@ -586,19 +586,14 @@ def _caps_refusal(
     return None
 
 
-def live_sell_unit_cost(
-    intent: IntentSnapshot, *, quantity: Decimal, facts: UpbitFacts
-) -> Decimal | None:
-    book = facts.sleeve.book
-    if (
-        intent.side != "sell"
-        or intent.execution_mode != "live"
-        or intent.origin == "operator_exit"
-        or intent.sleeve_id is None
-        or book is None
-    ):
-        return None
-    return book.sell_unit_cost(intent.symbol, quantity)
+def account_sell_floor_refusal(
+    limit_price_krw: int, avg_buy_price: Decimal | None
+) -> Refusal | None:
+    if avg_buy_price is None or not avg_buy_price.is_finite() or avg_buy_price <= 0:
+        return Refusal.AVG_PRICE_UNPROVEN
+    if Decimal(limit_price_krw) < loss_sell_floor(avg_buy_price):
+        return Refusal.LOSS_SELL_REQUIRES_CARD
+    return None
 
 
 def _loss_sell_decision(
@@ -606,7 +601,6 @@ def _loss_sell_decision(
     *,
     limit_price_krw: int,
     reads: AccountReads,
-    attributed_unit_cost: Decimal | None,
 ) -> UpbitDecision | None:
     """I10, B9: a sell the loss-sell guard would refuse is never forwarded.
 
@@ -614,19 +608,16 @@ def _loss_sell_decision(
     refusal is only recorded (B21): nothing in shadow may lead to a card that
     would sell the account's real coins.
     """
-    avg = (
-        attributed_unit_cost
-        if attributed_unit_cost is not None
-        else reads.avg_buy_price
+    refusal = account_sell_floor_refusal(limit_price_krw, reads.avg_buy_price)
+    if refusal is None:
+        return None
+    return UpbitDecision(
+        refusal=refusal,
+        open_handoff=(
+            refusal is Refusal.LOSS_SELL_REQUIRES_CARD
+            and intent.execution_mode == "live"
+        ),
     )
-    if avg is None or not avg.is_finite() or avg <= 0:
-        return UpbitDecision(refusal=Refusal.AVG_PRICE_UNPROVEN)
-    if Decimal(limit_price_krw) < loss_sell_floor(avg):
-        return UpbitDecision(
-            refusal=Refusal.LOSS_SELL_REQUIRES_CARD,
-            open_handoff=intent.execution_mode == "live",
-        )
-    return None
 
 
 def decide_upbit_child(
@@ -704,14 +695,7 @@ def decide_upbit_child(
         refusal = _sell_position_refusal(intent, quantity=total_quantity, facts=facts)
         if refusal is not None:
             return UpbitDecision(refusal=refusal)
-    loss_sell = _loss_sell_decision(
-        intent,
-        limit_price_krw=price,
-        reads=reads,
-        attributed_unit_cost=live_sell_unit_cost(
-            intent, quantity=quantity, facts=facts
-        ),
-    )
+    loss_sell = _loss_sell_decision(intent, limit_price_krw=price, reads=reads)
     return loss_sell if loss_sell is not None else UpbitDecision()
 
 

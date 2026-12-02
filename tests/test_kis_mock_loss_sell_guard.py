@@ -424,33 +424,3 @@ def test_rob_912_sell_marketable_band_guards() -> None:
         allow_loss_sell=False,
     )
     assert err_g is None
-
-
-@pytest.mark.unit
-@pytest.mark.asyncio
-@pytest.mark.parametrize("is_mock", [False, True])
-async def test_kis_preview_keeps_existing_guard_when_given_sleeve_cost(
-    monkeypatch, is_mock
-):
-    from decimal import Decimal
-
-    monkeypatch.setattr(
-        order_validation,
-        "_get_holdings_for_order",
-        AsyncMock(return_value={"avg_price": 90400.0, "quantity": 10}),
-    )
-    result = await order_validation._preview_sell(
-        symbol="375500",
-        order_type="limit",
-        quantity=1,
-        price=68000.0,
-        current_price=68500.0,
-        market_type="equity_kr",
-        is_mock=is_mock,
-        attributed_unit_cost=Decimal("60000"),
-    )
-    assert "attributed_sell_unit_cost" not in result
-    if is_mock:
-        assert result["price"] == 68000.0
-    else:
-        assert "avg_buy_price * 1.01" in result["error"]

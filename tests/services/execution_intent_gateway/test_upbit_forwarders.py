@@ -739,34 +739,27 @@ async def test_a_live_cancel_stopped_below_the_hook_is_a_proven_non_send(
 
 
 @pytest.mark.asyncio
-async def test_sell_hook_checks_fifo_cost_that_became_proven_after_account_check(
+async def test_sell_hook_checks_fresh_account_floor_after_order_validation(
     place: _RecordingPlace,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from unittest.mock import AsyncMock
 
-    from tests.services.execution_intent_gateway.upbit_support import held_book
+    from app.mcp_server.tooling import order_validation
 
     intent = sell_intent()
-    early = facts(
-        sleeve=SleeveView(version=version(), book=held_book(price="3500")),
-        symbol=symbol_view(holdings=Decimal("100")),
+    store = MemoryUpbitStore(
+        intent, facts=facts(symbol=symbol_view(holdings=Decimal("100")))
     )
-    latest = facts(
-        sleeve=SleeveView(
-            version=version(), book=held_book(price="3500", authoritative=True)
-        ),
-        symbol=early.symbol,
-    )
-    store = MemoryUpbitStore(intent, facts=early)
     monkeypatch.setattr(
-        store,
-        "facts_before_send",
-        AsyncMock(side_effect=[(intent, early), (intent, latest)]),
+        order_validation,
+        "_get_holdings_for_order",
+        AsyncMock(side_effect=[{"avg_price": "2500"}, {"avg_price": "3500"}]),
     )
+
     result = await _forwarder(store).submit(intent, submit(intent), child_id=1)
-    [call] = place.calls
-    assert "attributed_unit_cost" not in call
+
+    assert len(place.calls) == 1
     assert not place.posted
     assert result.not_sent_reason == Refusal.LOSS_SELL_REQUIRES_CARD.value
 
@@ -835,31 +828,107 @@ async def test_proven_unsent_loss_and_handoff_use_one_sleeve_locked_transaction(
 
 
 @pytest.mark.asyncio
-async def test_sell_proven_below_fifo_on_first_read_requests_card_without_order_call(
+async def test_sell_below_account_floor_on_first_read_requests_card_without_order_call(
     place: _RecordingPlace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from unittest.mock import AsyncMock
 
-    from tests.services.execution_intent_gateway.upbit_support import held_book
+    from app.mcp_server.tooling import order_validation
 
     intent = sell_intent()
-    early = facts(
-        sleeve=SleeveView(version=version(), book=held_book(price="3500")),
-        symbol=symbol_view(holdings=Decimal("100")),
+    store = MemoryUpbitStore(
+        intent, facts=facts(symbol=symbol_view(holdings=Decimal("100")))
     )
-    latest = facts(
-        sleeve=SleeveView(
-            version=version(), book=held_book(price="3500", authoritative=True)
-        ),
-        symbol=early.symbol,
-    )
-    store = MemoryUpbitStore(intent, facts=early)
     monkeypatch.setattr(
-        store,
-        "facts_before_send",
-        AsyncMock(return_value=(intent, latest)),
+        order_validation,
+        "_get_holdings_for_order",
+        AsyncMock(return_value={"avg_price": "3500"}),
     )
     place.reach_post = False
+
     result = await _forwarder(store).submit(intent, submit(intent), child_id=1)
+
     assert result.not_sent_reason == Refusal.LOSS_SELL_REQUIRES_CARD.value
     assert place.calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("account_averages", "expected_order_calls"),
+    [
+        ([None], 0),
+        ([Decimal("0")], 0),
+        ([Decimal("NaN")], 0),
+        ([Decimal("2500"), None], 1),
+    ],
+)
+async def test_sell_requires_positive_account_average_at_each_read(
+    place: _RecordingPlace,
+    monkeypatch: pytest.MonkeyPatch,
+    account_averages: list[Decimal | None],
+    expected_order_calls: int,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from app.mcp_server.tooling import order_validation
+
+    intent = sell_intent()
+    store = MemoryUpbitStore(
+        intent, facts=facts(sleeve=SleeveView(version=version(), book=None))
+    )
+    read_holdings = AsyncMock(
+        side_effect=[
+            {"avg_price": value, "quantity": 4, "available_quantity": 4}
+            for value in account_averages
+        ]
+    )
+    monkeypatch.setattr(order_validation, "_get_holdings_for_order", read_holdings)
+
+    result = await _forwarder(store).submit(intent, submit(intent), child_id=1)
+
+    assert not place.posted
+    assert result.not_sent_reason == Refusal.LOWER_GUARD_REFUSED.value
+    assert len(place.calls) == expected_order_calls
+    assert read_holdings.await_count == len(account_averages)
+
+
+@pytest.mark.asyncio
+async def test_replacement_inventory_cannot_sell_using_the_old_sleeve_floor(
+    place: _RecordingPlace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from app.mcp_server.tooling import order_validation
+    from tests.services.execution_intent_gateway.upbit_support import held_book
+
+    # The sleeve still reports its original four units. The account sold those
+    # and bought back the same quantity outside the sleeve at a higher cost.
+    intent = sell_intent()
+    store = MemoryUpbitStore(
+        intent,
+        facts=facts(
+            sleeve=SleeveView(
+                version=version(),
+                book=held_book(quantity="4", price="2800", authoritative=True),
+            ),
+            symbol=symbol_view(holdings=Decimal("4")),
+        ),
+    )
+    monkeypatch.setattr(
+        order_validation,
+        "_get_holdings_for_order",
+        AsyncMock(
+            return_value={
+                "quantity": 4,
+                "available_quantity": 4,
+                "avg_price": Decimal("3500"),
+            }
+        ),
+    )
+
+    result = await _forwarder(store).submit(
+        intent, submit(intent, quantity_decimal="4"), child_id=1
+    )
+
+    assert not place.posted
+    assert result.not_sent_reason == Refusal.LOSS_SELL_REQUIRES_CARD.value

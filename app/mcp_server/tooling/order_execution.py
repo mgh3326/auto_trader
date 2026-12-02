@@ -633,7 +633,6 @@ async def _build_preview(
     cash_funding_ctx: ov.CashFundingContext | None = None,
     parking_sell_ctx: ParkingSellContext | None = None,
     allow_marketable_parking_buy: bool = False,
-    attributed_unit_cost: Decimal | None = None,
 ) -> dict[str, Any]:
     """Run preview and enrich result with defaults."""
     dry_run_result = await _preview_order(
@@ -651,7 +650,6 @@ async def _build_preview(
         cash_funding_ctx=cash_funding_ctx,
         parking_sell_ctx=parking_sell_ctx,
         allow_marketable_parking_buy=allow_marketable_parking_buy,
-        attributed_unit_cost=attributed_unit_cost,
     )
     if not isinstance(dry_run_result, dict):
         raise ValueError("Order preview returned invalid result")
@@ -2132,7 +2130,6 @@ async def _place_order_impl(
     send_outcome: OrderSendOutcomeTracker | None = None,
     reserve_mock_derived_idempotency: bool = False,
     prevalidated_wire: PrevalidatedCryptoWire | None = None,
-    attributed_unit_cost: Decimal | None = None,
 ) -> dict[str, Any]:
     received_at = time.perf_counter()
     symbol, side_lower, order_type_lower = _validate_inputs(
@@ -2366,7 +2363,6 @@ async def _place_order_impl(
                 loss_cut_ctx=loss_cut_ctx,
                 cash_funding_ctx=cash_funding_ctx,
                 parking_sell_ctx=parking_sell_ctx,
-                attributed_unit_cost=attributed_unit_cost,
             )
             if sell_error is not None:
                 return sell_error
@@ -2388,7 +2384,6 @@ async def _place_order_impl(
                 cash_funding_ctx=cash_funding_ctx,
                 parking_sell_ctx=parking_sell_ctx,
                 allow_marketable_parking_buy=allow_marketable_parking_buy,
-                attributed_unit_cost=attributed_unit_cost,
             )
         except ValueError as preview_exc:
             preview_error = str(preview_exc) or preview_exc.__class__.__name__

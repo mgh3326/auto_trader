@@ -445,9 +445,10 @@ can use the requested quantity's fee-inclusive FIFO cost from authoritative
 fills. Revalidation recalculates it before dispatch and retains the broker's
 account average in the preview. The auto-approval profit check uses the lot
 cost when the order preview proved it. Its profit band, cost policy and
-order caps still apply. Unproven or oversized sleeve sells, ordinary
-holdings reductions, and all KIS sells use their existing account rule. See the broker and ledger
-contract for attribution and order identity requirements.
+order caps still apply. This applies to supported Toss and Kiwoom proposal
+sleeves. Upbit, KIS, ordinary holdings reductions and sells without complete
+proof for the requested quantity use their account guard. See the broker and
+ledger contract for attribution and order identity requirements.
 
 ## 유지 규약
 

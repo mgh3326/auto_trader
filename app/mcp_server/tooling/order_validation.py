@@ -6,7 +6,6 @@ import datetime
 import json
 import math
 from dataclasses import dataclass
-from decimal import Decimal
 from typing import Any, Final
 
 import app.services.brokers.upbit.client as upbit_service
@@ -145,7 +144,6 @@ def evaluate_sell_price_guards(
     loss_cut_ctx: LossCutContext | None = None,
     cash_funding_ctx: CashFundingContext | None = None,
     parking_sell_ctx: ParkingSellContext | None = None,
-    attributed_unit_cost: Decimal | None = None,
 ) -> str | None:
     """Single source of truth for limit-sell price guards.
 
@@ -200,27 +198,12 @@ def evaluate_sell_price_guards(
             )
         return None
     min_sell_price = avg_price * 1.01
-    lot_floor = (
-        attributed_unit_cost * Decimal("1.01")
-        if attributed_unit_cost is not None
-        else None
-    )
-    below_floor = (
-        Decimal(str(price)) < lot_floor
-        if lot_floor is not None and math.isfinite(price)
-        else price < min_sell_price
-    )
     if (
-        below_floor
+        price < min_sell_price
         and defensive_trim_ctx is None
         and cash_funding_ctx is None
         and parking_sell_ctx is None
     ):
-        if lot_floor is not None:
-            return (
-                f"Sell price {price} below minimum "
-                f"(strategy FIFO cost with fees * 1.01 = {lot_floor:f})"
-            )
         return (
             f"Sell price {price} below minimum "
             f"(avg_buy_price * 1.01 = {min_sell_price:.0f})"
@@ -242,7 +225,6 @@ def evaluate_market_sell_loss_guard(
     avg_price: float,
     allow_loss_sell: bool = False,
     cash_funding_ctx: CashFundingContext | None = None,
-    attributed_unit_cost: Decimal | None = None,
 ) -> str | None:
     """ROB-518: live market sells must not realize a loss by mistake.
 
@@ -256,14 +238,6 @@ def evaluate_market_sell_loss_guard(
     """
     _ = cash_funding_ctx
     if allow_loss_sell:
-        return None
-    if attributed_unit_cost is not None and math.isfinite(current_price):
-        floor = attributed_unit_cost * Decimal("1.01")
-        if Decimal(str(current_price)) < floor:
-            return (
-                f"Live market sell blocked: current price {current_price} below "
-                f"strategy FIFO cost with fees * 1.01 = {floor:f}."
-            )
         return None
     if avg_price <= 0:
         return None
@@ -1262,11 +1236,8 @@ async def _preview_sell(
     loss_cut_ctx: LossCutContext | None = None,
     cash_funding_ctx: CashFundingContext | None = None,
     parking_sell_ctx: ParkingSellContext | None = None,
-    attributed_unit_cost: Decimal | None = None,
 ) -> dict[str, Any]:
     """Build a dry-run preview dict for a sell order."""
-    if market_type != "crypto":
-        attributed_unit_cost = None
     result: dict[str, Any] = {
         "symbol": symbol,
         "side": "sell",
@@ -1306,7 +1277,6 @@ async def _preview_sell(
         guard_error = evaluate_market_sell_loss_guard(
             current_price=current_price,
             avg_price=avg_price,
-            attributed_unit_cost=attributed_unit_cost,
             allow_loss_sell=allow_loss_sell,
             cash_funding_ctx=cash_funding_ctx,
         )
@@ -1322,11 +1292,7 @@ async def _preview_sell(
                 avg_price=avg_price,
                 phase="preview",
             )
-        order_quantity = (
-            quantity
-            if attributed_unit_cost is not None and quantity is not None
-            else sellable_quantity
-        )
+        order_quantity = sellable_quantity
         execution_price = current_price
         result["price"] = execution_price
     else:
@@ -1342,7 +1308,6 @@ async def _preview_sell(
             price=price,
             current_price=current_price,
             avg_price=avg_price,
-            attributed_unit_cost=attributed_unit_cost,
             defensive_trim_ctx=defensive_trim_ctx,
             scalping_exit_ctx=scalping_exit_ctx,
             allow_loss_sell=allow_loss_sell,
@@ -1423,8 +1388,6 @@ async def _preview_sell(
     result["fee"] = estimated_value * 0.0005
     result["realized_pnl"] = realized_pnl
     result["avg_buy_price"] = avg_price
-    if attributed_unit_cost is not None:
-        result["attributed_sell_unit_cost"] = format(attributed_unit_cost, "f")
     return result
 
 
@@ -1442,7 +1405,6 @@ async def _preview_order(
     loss_cut_ctx: LossCutContext | None = None,
     cash_funding_ctx: CashFundingContext | None = None,
     parking_sell_ctx: ParkingSellContext | None = None,
-    attributed_unit_cost: Decimal | None = None,
     allow_marketable_parking_buy: bool = False,
 ) -> dict[str, Any]:
     """Validate order and return a dry-run simulation dict.
@@ -1473,7 +1435,6 @@ async def _preview_order(
         loss_cut_ctx=loss_cut_ctx,
         cash_funding_ctx=cash_funding_ctx,
         parking_sell_ctx=parking_sell_ctx,
-        attributed_unit_cost=attributed_unit_cost,
     )
 
 
@@ -1543,14 +1504,11 @@ async def _validate_sell_side(
     loss_cut_ctx: LossCutContext | None = None,
     cash_funding_ctx: CashFundingContext | None = None,
     parking_sell_ctx: ParkingSellContext | None = None,
-    attributed_unit_cost: Decimal | None = None,
 ) -> tuple[float, float, dict[str, Any] | None]:
     """Validate sell-side: check holdings, locked, price constraints.
 
     Returns (order_quantity, avg_price, error_dict_or_None).
     """
-    if market_type != "crypto":
-        attributed_unit_cost = None
     holdings = await _get_holdings_for_order(
         normalized_symbol,
         market_type,
@@ -1602,6 +1560,7 @@ async def _validate_sell_side(
 
     order_quantity = available_quantity if quantity is None else quantity
     avg_price = _to_float(holdings.get("avg_price"), default=0.0)
+
     if order_type == "market":
         # ROB-518 — mirror the preview-side market loss guard on the execution
         # path (single behavior regardless of entry point).
@@ -1609,7 +1568,6 @@ async def _validate_sell_side(
         guard_error = evaluate_market_sell_loss_guard(
             current_price=current_price,
             avg_price=avg_price,
-            attributed_unit_cost=attributed_unit_cost,
             allow_loss_sell=allow_loss_sell,
             cash_funding_ctx=cash_funding_ctx,
         )
@@ -1635,7 +1593,6 @@ async def _validate_sell_side(
             price=price,
             current_price=current_price,
             avg_price=avg_price,
-            attributed_unit_cost=attributed_unit_cost,
             defensive_trim_ctx=defensive_trim_ctx,
             scalping_exit_ctx=scalping_exit_ctx,
             allow_loss_sell=allow_loss_sell,

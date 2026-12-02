@@ -674,7 +674,7 @@ def _adapt_live_submit_response(
 _KIWOOM_MOCK_ACCOUNT_MODE = "kiwoom_mock"
 _KIWOOM_MOCK_US_ACCOUNT_MODE = "kiwoom_mock_us"
 _SLEEVE_LOT_ACCOUNTS = frozenset(
-    {"upbit", "toss_live", _KIWOOM_MOCK_ACCOUNT_MODE, _KIWOOM_MOCK_US_ACCOUNT_MODE}
+    {"toss_live", _KIWOOM_MOCK_ACCOUNT_MODE, _KIWOOM_MOCK_US_ACCOUNT_MODE}
 )
 
 
@@ -1115,7 +1115,6 @@ async def _default_place_order_fn(**kwargs: Any) -> dict[str, Any]:
 
     submit = await _place_order_impl(
         **kwargs,
-        **lot_kwargs,
         proposal_flow=True,
         proposal_account_mode=account_mode,
     )
@@ -1139,28 +1138,16 @@ async def _sleeve_lot_kwargs(
     ):
         return {}
     quantity = Decimal(str(rung.quantity))
-    if group.account_mode != "toss_live":
-        if group.market == "crypto":
-            # The order adapter sends eight decimal places. An adjusted
-            # quantity could use a different FIFO slice.
-            if Decimal(f"{float(quantity):.8f}") != quantity:
-                return {}
-            if rung.limit_price is not None:
-                from app.services.brokers.upbit.orders import adjust_price_to_upbit_unit
-
-                price = Decimal(str(rung.limit_price))
-                if Decimal(str(adjust_price_to_upbit_unit(float(price)))) != price:
-                    return {}
-        elif (
-            quantity != quantity.to_integral_value()
-            or Decimal(str(float(quantity))) != quantity
-            or (
-                group.market == "equity_kr"
-                and rung.limit_price is not None
-                and Decimal(str(rung.limit_price)) % 1 != 0
-            )
-        ):
-            return {}
+    if group.account_mode != "toss_live" and (
+        quantity != quantity.to_integral_value()
+        or Decimal(str(float(quantity))) != quantity
+        or (
+            group.market == "equity_kr"
+            and rung.limit_price is not None
+            and Decimal(str(rung.limit_price)) % 1 != 0
+        )
+    ):
+        return {}
     cost = await service.sleeve_sell_unit_cost(group, rung)
     return {} if cost is None else {"attributed_unit_cost": cost}
 

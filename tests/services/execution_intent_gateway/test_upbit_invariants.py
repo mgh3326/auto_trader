@@ -1208,29 +1208,29 @@ async def test_i7_the_kill_row_is_read_as_what_it_says_through_a_real_session(
 
 
 @pytest.mark.parametrize(
-    ("quantity", "authoritative", "expected"),
+    ("account_average", "expected"),
     [
-        ("10", True, None),
-        ("11", True, Refusal.LOSS_SELL_REQUIRES_CARD),
-        ("10", False, Refusal.LOSS_SELL_REQUIRES_CARD),
+        (Decimal("2900"), None),
+        (Decimal("3300"), Refusal.LOSS_SELL_REQUIRES_CARD),
+        (None, Refusal.AVG_PRICE_UNPROVEN),
     ],
 )
-def test_live_sell_floor_uses_only_proven_fifo_quantity(
-    quantity, authoritative, expected
+def test_live_sell_reservation_uses_the_account_floor_even_with_a_proven_lot(
+    account_average, expected
 ):
     intent = sell_intent()
     observed = facts(
         sleeve=SleeveView(
             version=version(),
-            book=held_book(quantity="10", price="2800", authoritative=authoritative),
+            book=held_book(quantity="10", price="2800", authoritative=True),
         ),
-        symbol=symbol_view(holdings=Decimal("100")),
+        symbol=symbol_view(holdings=Decimal("10")),
     )
     decision = _decide(
         intent,
-        submit(intent, quantity_decimal=quantity),
+        submit(intent),
         facts=observed,
-        reads=reads(avg_buy_price=Decimal("3300")),
+        reads=reads(avg_buy_price=account_average),
     )
     assert decision.refusal is expected
 
@@ -1298,7 +1298,7 @@ async def test_strategy_round_trip_leaves_the_preexisting_broker_holding():
             return await super().submit(intent, request, child_id=child_id)
 
     broker = Broker()
-    path, _, _ = _path(store, live=broker, avg_price=Decimal("3300"))
+    path, _, _ = _path(store, live=broker, avg_price=Decimal("2900"))
     buy_order = submit(
         entry, key="strategy-buy", quantity_decimal="4", limit_price_krw=2800
     )

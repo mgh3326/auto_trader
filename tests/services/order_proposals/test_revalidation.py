@@ -106,6 +106,41 @@ async def test_default_kis_preview_forwards_pinned_proposal_account_mode(monkeyp
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("dry_run", [True, False], ids=["preview", "submit"])
+async def test_upbit_proposal_uses_the_account_guard_with_a_sleeve_cost(
+    monkeypatch, dry_run
+):
+    from app.mcp_server.tooling import order_execution, order_validation
+
+    async def check_sell_price(**kwargs):
+        error = order_validation.evaluate_sell_price_guards(
+            price=kwargs["price"],
+            current_price=3000,
+            avg_price=float(kwargs.get("attributed_unit_cost", 3500)),
+            defensive_trim_ctx=None,
+            scalping_exit_ctx=None,
+        )
+        return {"success": error is None, "error": error}
+
+    monkeypatch.setattr(order_execution, "_place_order_impl", check_sell_price)
+
+    result = await _default_place_order_fn(
+        dry_run=dry_run,
+        account_mode="upbit",
+        symbol="KRW-ETH",
+        side="sell",
+        market="crypto",
+        order_type="limit",
+        quantity=Decimal("4"),
+        price=Decimal("3000"),
+        attributed_unit_cost=Decimal("2800"),
+    )
+
+    assert result["success"] is False
+    assert "avg_buy_price * 1.01" in result["error"]
+
+
+@pytest.mark.asyncio
 async def test_manual_revalidation_chain_applies_parking_buy_band_before_submit(
     db_session, monkeypatch
 ):
