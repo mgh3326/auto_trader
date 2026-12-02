@@ -92,7 +92,7 @@ def test_both_tables_are_insert_only_and_grants_are_conditional() -> None:
 def test_migration_is_additive_chained_and_downgrade_refuses_rows() -> None:
     text = MIGRATION.read_text()
     assert "# expand-contract: contract-step 8034" in text
-    assert 'down_revision: str | None = "20261202_hk8024_reduce_rows"' in text
+    assert 'down_revision: str | None = "20261202_hk8004_level_intent"' in text
     assert "refusing to downgrade" in text
     assert "DROP FUNCTION" not in text  # the shared guard function stays
     module = _load()
