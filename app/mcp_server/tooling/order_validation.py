@@ -32,6 +32,7 @@ from app.mcp_server.tooling.shared import to_float as _to_float
 from app.services.brokers.kis import (
     KISClient,
 )
+from app.services.brokers.kis.domestic_orders import _domestic_exchange_route
 from app.services.brokers.kis.overseas_cash import (
     KIS_OVERSEAS_USD_BALANCE_ORDERABLE_MISMATCH,
     KISOverseasUsdCashUnavailable,
@@ -40,6 +41,7 @@ from app.services.brokers.upbit.client import (
     parse_upbit_account_row as _parse_upbit_account_row,
 )
 from app.services.order_proposals.cash_funding_exemption import CashFundingVerdict
+from app.services.order_proposals.mandate_quote import parse_kis_book, resolve_book_at
 from app.services.order_proposals.parking_sell_exemption import ParkingSellContext
 from app.services.protected_quantity_service import apply_holdings_protection
 
@@ -62,11 +64,11 @@ _TRADER_AGENT_ID_DEFAULT = "6b2192cc-14fa-4335-b572-2fe1e0cb54a7"
 SELL_MARKETABLE_MAX_DISCOUNT: Final[float] = 0.02
 # Marketable parking buys mirror the sell-side fat-finger band on the upside.
 BUY_MARKETABLE_MAX_PREMIUM: Final[float] = 0.02
-# hk 8070 — mock-only: a kis_mock limit buy above the last trade may reach the
+# hk 8071 — a limit buy above the last trade may reach the
 # fresh best ask, never above last * (1 + BUY_MARKETABLE_MAX_PREMIUM). The ask
 # must be at most this old when read (same 5s bound as the proposal gate).
-MOCK_BUY_ASK_MAX_AGE_SECONDS: Final[float] = 5.0
-MOCK_BUY_ASK_MAX_FUTURE_SKEW_SECONDS: Final[float] = 2.0
+BUY_ASK_MAX_AGE_SECONDS: Final[float] = 5.0
+BUY_ASK_MAX_FUTURE_SKEW_SECONDS: Final[float] = 2.0
 
 
 @dataclass(frozen=True)
@@ -698,35 +700,46 @@ async def _premarket_nxt_price_for_kr(symbol: str) -> float | None:
     return float(single) if single else None
 
 
-async def _fresh_best_ask_for_mock_buy(symbol: str, market_type: str) -> float | None:
-    """hk 8070 — one read of the fresh KR best ask for a kis_mock limit buy above last.
-
-    Returns None whenever the ask cannot be proven fresh: non-KR market, read
-    error, empty or missing book, no broker timestamp, or a timestamp older
-    than MOCK_BUY_ASK_MAX_AGE_SECONDS (or further in the future than the skew
-    bound). None means the caller keeps the last-trade rule. Never raises.
-    """
-    if market_type != "equity_kr":
-        return None
+async def _fresh_best_ask_for_buy(
+    symbol: str, market_type: str, *, is_mock: bool
+) -> float | None:
+    """Read the execution venue's ask when its freshness can be established."""
     try:
-        book = await market_data_service.get_orderbook(symbol, "kr")
-    except Exception as exc:  # best-effort; a failed read keeps the last-trade rule
-        logger.warning("mock buy ask read failed for %s: %s", symbol, exc)
+        if market_type == "equity_kr":
+            route = await _domestic_exchange_route(symbol, is_mock=is_mock)
+            market_code = "UN" if route == "SOR" else "J"
+            output1, output2 = await KISClient().inquire_orderbook_snapshot(
+                symbol, market_code
+            )
+            received_at = now_kst()
+            book = parse_kis_book(output1, output2=output2)
+            best_ask = book.best_ask
+            as_of = resolve_book_at(
+                book.broker_book_time, book.broker_book_date, received_at
+            )
+        elif market_type == "crypto":
+            snapshot = await market_data_service.get_orderbook(symbol, "crypto")
+            if snapshot is None or snapshot.is_empty_book or not snapshot.asks:
+                return None
+            best_ask = snapshot.asks[0].price
+            as_of = snapshot.as_of
+        else:
+            # KIS's US day-market book does not cover ordinary US orders.
+            return None
+    except Exception as exc:
+        logger.warning("Buy ask read failed for %s: %s", symbol, type(exc).__name__)
         return None
-    if book is None or book.is_empty_book or not book.asks:
+    if best_ask is None or not math.isfinite(best_ask) or best_ask <= 0:
         return None
-    best_ask = float(book.asks[0].price)
-    if not math.isfinite(best_ask) or best_ask <= 0:
+    if as_of is None or as_of.utcoffset() is None:
         return None
-    if book.as_of is None or book.as_of.tzinfo is None:
-        return None
-    age_seconds = (now_kst() - book.as_of).total_seconds()
+    age_seconds = (now_kst() - as_of).total_seconds()
     if (
-        age_seconds > MOCK_BUY_ASK_MAX_AGE_SECONDS
-        or age_seconds < -MOCK_BUY_ASK_MAX_FUTURE_SKEW_SECONDS
+        age_seconds > BUY_ASK_MAX_AGE_SECONDS
+        or age_seconds < -BUY_ASK_MAX_FUTURE_SKEW_SECONDS
     ):
         return None
-    return best_ask
+    return float(best_ask)
 
 
 async def _get_current_price_for_order(symbol: str, market_type: str) -> float | None:
@@ -1156,16 +1169,18 @@ async def _preview_buy(
     if price is None:
         result["error"] = "price is required for limit buy orders"
         return result
-    if is_mock and price > current_price and not allow_marketable_parking_buy:
-        # hk 8070 — mock-only: a limit buy above the last trade may reach the
-        # fresh best ask, never above last * (1 + BUY_MARKETABLE_MAX_PREMIUM).
-        # One ask read; any doubt about the ask keeps the last-trade refusal.
-        ask = await _fresh_best_ask_for_mock_buy(symbol, market_type)
+    if price > current_price and not allow_marketable_parking_buy:
+        ask = await _fresh_best_ask_for_buy(symbol, market_type, is_mock=is_mock)
         band_ceiling = current_price * (1.0 + BUY_MARKETABLE_MAX_PREMIUM)
         if ask is None:
+            reason = (
+                "KIS US order path has no proven ask source"
+                if market_type == "equity_us"
+                else "fresh best ask unavailable"
+            )
             result["error"] = (
                 f"Buy price {price} exceeds current price {current_price} "
-                "(reference=last; fresh best ask unavailable)"
+                f"(reference=last; {reason})"
             )
             return result
         if ask <= band_ceiling:
@@ -1187,9 +1202,6 @@ async def _preview_buy(
             return result
         result["price_reference"] = "ask"
         result["ask_price"] = ask
-    elif price > current_price and not allow_marketable_parking_buy:
-        result["error"] = f"Buy price {price} exceeds current price {current_price}"
-        return result
     if allow_marketable_parking_buy:
         band_ceiling = current_price * (1.0 + BUY_MARKETABLE_MAX_PREMIUM)
         if price > band_ceiling:

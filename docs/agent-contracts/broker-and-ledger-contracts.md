@@ -4,6 +4,7 @@
 
 ## 목차
 
+- 지정가 매수 가격 검증 (hk 8071)
 - Alpaca Paper 실행 레저 (ROB-84)
 - Binance Demo Order Ledger (ROB-298)
 - Binance Spot Demo 읽기 전용 스트림 수집기 (hk 6067, 6033 K4)
@@ -38,6 +39,17 @@
 - 토스증권 Open API (ROB-529)
 
 ## 기준 원문 계약
+
+### 지정가 매수 가격 검증 (hk 8071)
+
+운영자 결정 `decision/2026-12-02/at-buy-limit-up-to-best-ask`에 따라
+`order_validation._preview_buy`의 지정가 매수 검사는 계좌 모드와 무관하게 기존 기준가를
+초과하는 주문을 신선한 최우선 매도호가와 기준가 × (1 + `BUY_MARKETABLE_MAX_PREMIUM`)
+중 낮은 값까지 허용한다. KIS 국내는 주문 라우팅에 맞춰 KRX 또는 SOR 통합 호가를 읽고,
+Upbit는 자체 호가를 읽는다. 호가가 누락되거나 신선도를 증명할 수 없으면 기존 기준가를
+상한으로 쓴다. KIS 미국 일반 주문은 확인된 호가 소스가 없어 기존 기준가를 적용한다.
+거부 메시지에 적용 기준을 표시한다. Toss와 Alpaca의 별도 주문 경로에는 이 검사가 없다.
+파킹 매수의 별도 밴드, 매도 검증, 주문 상한과 실행·승인 게이트는 그대로다.
 
 ### KIS OAuth expiry and issuance cooldown (hk 6583)
 
