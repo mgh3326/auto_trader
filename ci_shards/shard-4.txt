@@ -178,6 +178,7 @@ tests/services/brokers/test_credential_firewall.py
 tests/services/brokers/test_kis_token_expiry_and_rate_limit.py
 tests/services/brokers/toss/test_config.py
 tests/services/buy_gate_ab_shadow/test_scoring_symmetry.py
+tests/services/candidate_scoring/test_add_on_budget.py
 tests/services/candidate_scoring/test_add_ons.py
 tests/services/candidate_scoring/test_intraday_move.py
 tests/services/candidate_scoring/test_intraday_move_db.py

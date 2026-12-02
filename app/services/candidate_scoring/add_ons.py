@@ -23,6 +23,7 @@ from app.services.candidate_scoring.add_on_budget import (
 from app.services.candidate_scoring.policy import Market
 from app.services.candidate_scoring.price_factors import Bar
 from app.services.kr_decision_close import AUCTION_PROVISIONAL
+from app.services.level_plans.trigger_rules import BUY_PRICE_METHOD
 from app.services.level_plans.vocabulary import (
     CRYPTO_STALE_AFTER_DAYS,
     EQUITY_STALE_AFTER_DAYS,
@@ -86,7 +87,7 @@ _PLAN = text(f"""
 
 _BUY_ZONE = text(f"""
     SELECT DISTINCT ON (p.symbol) p.symbol, p.price_lower, p.price_upper,
-           p.stop_price, p.valid_until, p.state, p.price_method
+           p.stop_price, p.invalidation_price, p.valid_until, p.state, p.price_method
     FROM public.level_plans p
     JOIN public.level_plan_batches b ON b.id = p.batch_id AND b.market = p.market
     WHERE p.market = :market AND p.symbol IN :symbols AND p.side = 'buy'
@@ -182,7 +183,7 @@ async def load_add_on_evidence(
     for zone in (await db.execute(_BUY_ZONE, params)).mappings():
         if (
             zone["state"] != "active"
-            or zone["price_method"] != "limit_zone"
+            or zone["price_method"] not in {BUY_PRICE_METHOD, "limit_zone"}
             or not zone["valid_until"]
             or zone["valid_until"] <= cutoff
         ):
@@ -190,16 +191,19 @@ async def load_add_on_evidence(
         first = positive(zone["price_upper"])
         support = positive(zone["price_lower"])
         stop = positive(zone["stop_price"])
-        if (
-            first is not None
-            and support is not None
-            and stop is not None
-            and stop < support < first
-        ):
-            symbol = zone["symbol"]
-            price = prices.get(symbol)
-            if price is not None and price.close > stop:
-                inputs.levels[symbol] = EntryLevels(first, support, stop)
+        invalidation = positive(zone["invalidation_price"])
+        if stop is None or invalidation is None:
+            continue
+        boundary = max(stop, invalidation)
+        symbol = zone["symbol"]
+        price = prices.get(symbol)
+        if price is None:
+            continue
+        if price.close <= boundary:
+            evidence = inputs.evidence[symbol]
+            evidence["reason"] = evidence["reason"] or "below_invalidation"
+        elif first is not None and support is not None and boundary < support <= first:
+            inputs.levels[symbol] = EntryLevels(first, support, stop)
 
     await _load_sizing_limits(db, market, cutoff, held, inputs, policy)
 

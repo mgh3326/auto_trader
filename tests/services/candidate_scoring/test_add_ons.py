@@ -239,8 +239,19 @@ async def test_compare_uses_scores_without_assuming_cash_amount(
         assert (outcome["add_on"], outcome["reason"]) == (0, reason)
 
 
-@pytest.mark.parametrize("sector_known", [True, False])
-async def test_sizing_reads_same_account_cash_and_v2_levels(sector_known):
+@pytest.mark.parametrize(
+    ("sector_known", "price_method", "invalidation", "close"),
+    [
+        pytest.param(True, "limit_at_plan", "93", "100", id="current_writer"),
+        pytest.param(False, "limit_at_plan", "93", "100", id="unknown_sector"),
+        pytest.param(True, "limit_zone", "94", "93", id="close_below_invalidation"),
+        pytest.param(True, "limit_zone", "94", "94", id="close_at_invalidation"),
+        pytest.param(True, "limit_zone", "93", "100", id="legacy_writer"),
+    ],
+)
+async def test_sizing_reads_same_account_cash_and_v2_levels(
+    sector_known, price_method, invalidation, close
+):
     from app.services.candidate_scoring.add_ons import load_add_on_evidence
 
     ref = inputs._account_ref(ACCOUNT)
@@ -286,10 +297,11 @@ async def test_sizing_reads_same_account_cash_and_v2_levels(sector_known):
                     {
                         "symbol": symbol,
                         "state": "active",
-                        "price_method": "limit_zone",
+                        "price_method": price_method,
                         "price_upper": "99",
                         "price_lower": "95",
                         "stop_price": "92",
+                        "invalidation_price": invalidation,
                         "valid_until": CUTOFF + timedelta(hours=1),
                     }
                 ]
@@ -304,7 +316,7 @@ async def test_sizing_reads_same_account_cash_and_v2_levels(sector_known):
     evidence = AddOnInputs(
         accounts={ref: AccountHoldings(observed, True, {symbol: holder}, ACCOUNT)}
     )
-    bar = Bar(Decimal(100), Decimal(95), Decimal(500), observed, observed, "fixture")
+    bar = Bar(Decimal(close), Decimal(95), Decimal(500), observed, observed, "fixture")
     await load_add_on_evidence(
         SimpleNamespace(execute=execute),
         "us",
@@ -322,6 +334,10 @@ async def test_sizing_reads_same_account_cash_and_v2_levels(sector_known):
         )
     )
     outcome = comparison.accounts[ref].add_ons[symbol]
+    if Decimal(close) <= Decimal(invalidation):
+        assert (outcome.add_on, outcome.reason) == (0, "below_invalidation")
+        assert outcome.sizing is None
+        return
     assert (outcome.add_on, outcome.reason) == (0, "reservation_unknown")
     sizing = outcome.sizing
     assert sizing is not None

@@ -3331,7 +3331,8 @@ loss limit currently has no approved policy value and is recorded as
 `loss_cap_undefined`. A missing term gives zero and leaves the total cap unknown.
 
 The eligible v2 buy zone supplies the first price (upper bound), second-entry
-support (lower bound), and invalidation (stop). The first quantity rounds down
-to the market quantity step. The second condition requires the first fill and
+support (lower bound), and invalidation (stop). The close must be above both the
+stop and the plan's separate close-invalidation price. The first quantity rounds
+down to the market quantity step. The second condition requires the first fill and
 an unchanged thesis, with sizing subject to the remaining cap at that point.
 Sizing is scoring evidence. The level-plan buy-row work is tracked in hk 8088.
