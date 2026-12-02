@@ -227,9 +227,7 @@ from app.models.rung_reason_vocabulary import RUNG_VOID_REASON_GROUPS, sql_in_li
 # (ADD COLUMN IF NOT EXISTS for a persistent test DB) and the two replaced v3
 # CHECKs, loaded from the production migration 20261202_hk8004_level_intent.
 # It must run after the hk 6991 v3 CHECKs it replaces.
-# v88 (hk 8035): insert-only guard for public.kr_program_trading_observations, loaded
-# from the production migration 20261202_hk8035_kr_program_trading.
-SCHEMA_BOOTSTRAP_VERSION = 88
+SCHEMA_BOOTSTRAP_VERSION = 87
 
 # ---- constraints + enums (moved verbatim from conftest.py) ----
 MARKET_VALUATION_SOURCE_CHECK_NAME = "ck_market_valuation_snapshots_source"
