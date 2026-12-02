@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import sqlite3
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
@@ -291,6 +292,166 @@ async def test_an_open_order_without_a_readable_size_makes_the_read_unknown() ->
     db = _ReservationDb([_row("234567", Decimal(5)), _row("111111", None)])
     result = await readers.sell_reservations(db, "kr", CUTOFF)
     assert (result.known, result.reason) == (False, "sell_reservation_unreadable")
+
+
+# ---- the issuer's own resting reduce order is not a reservation (hk 8063) ---------
+
+
+class SqliteReservationDb(_Db):
+    """The reader's real SQL text, run on sqlite3 with a ``review`` schema attached.
+
+    Only the two tables the kis_mock reservation reads exist. ``str(statement)`` is the
+    exact text the reader sends to PostgreSQL; ``||``, ``CAST`` and the LEFT JOIN mean
+    the same thing in both.
+    """
+
+    def __init__(self, ledger=(), intents=()):
+        super().__init__()
+        self.conn = sqlite3.connect(":memory:")
+        self.conn.execute("ATTACH DATABASE ':memory:' AS review")
+        self.conn.execute(
+            "CREATE TABLE review.kis_mock_order_ledger (symbol TEXT, side TEXT, "
+            "currency TEXT, created_at TEXT, lifecycle_state TEXT, quantity INTEGER, "
+            "correlation_id TEXT)"
+        )
+        self.conn.execute(
+            "CREATE TABLE review.execution_intents (id TEXT, level_plan_side TEXT)"
+        )
+        for row in ledger:
+            self.conn.execute(
+                "INSERT INTO review.kis_mock_order_ledger VALUES (?, 'sell', 'KRW', "
+                "?, ?, ?, ?)",
+                (
+                    row["symbol"],
+                    row.get("created_at", CUTOFF.isoformat()),
+                    row.get("lifecycle_state", "accepted"),
+                    row["quantity"],
+                    row.get("correlation_id"),
+                ),
+            )
+        for intent_id, side in intents:
+            self.conn.execute(
+                "INSERT INTO review.execution_intents VALUES (?, ?)",
+                (str(intent_id), side),
+            )
+
+    async def execute(self, statement, params=None):
+        bound = {
+            key: value.isoformat() if isinstance(value, datetime) else value
+            for key, value in (params or {}).items()
+        }
+        cursor = self.conn.execute(str(statement), bound)
+        names = [column[0] for column in cursor.description]
+        return _Rows(
+            [
+                SimpleNamespace(**dict(zip(names, row, strict=True)))
+                for row in cursor.fetchall()
+            ]
+        )
+
+
+#: The query this reader ran before hk 8063: every open mock sell counts.
+_BEFORE_HK8063 = """
+    SELECT symbol, quantity AS remaining
+      FROM review.kis_mock_order_ledger
+     WHERE side = 'sell' AND currency = 'KRW' AND created_at >= :since
+       AND lifecycle_state IN ('accepted', 'pending', 'partial')
+"""
+
+REDUCE_INTENT = "11111111-2222-3333-4444-555555555555"
+BUY_INTENT = "66666666-7777-8888-9999-000000000000"
+OURS = f"intent-gateway:lps:{REDUCE_INTENT}"
+
+
+def _ledger():
+    return [
+        # the issuer's resting take-profit for a reduce intent
+        {"symbol": "234567", "quantity": 100, "correlation_id": OURS},
+        # an order from another origin on the same symbol: still a reservation
+        {"symbol": "234567", "quantity": 20, "correlation_id": "manual-1"},
+        # a gateway order of a *buy* level plan intent: not ours to ignore
+        {
+            "symbol": "234567",
+            "quantity": 7,
+            "correlation_id": f"intent-gateway:lps:{BUY_INTENT}",
+        },
+        # an order with no correlation at all
+        {"symbol": "345678", "quantity": 3, "correlation_id": None},
+        # ours but terminal: not open either way
+        {
+            "symbol": "234567",
+            "quantity": 50,
+            "correlation_id": OURS,
+            "lifecycle_state": "cancelled",
+        },
+    ]
+
+
+async def test_the_issuers_own_resting_reduce_order_is_not_a_reservation() -> None:
+    db = SqliteReservationDb(
+        _ledger(), intents=[(REDUCE_INTENT, "reduce"), (BUY_INTENT, "buy")]
+    )
+    result = await readers.sell_reservations(db, "kr", CUTOFF, kis_mock_only=True)
+    assert result.known and result.reason is None
+    # 20 from another origin and 7 from a buy intent's order; the 100 is ours
+    assert result.by_symbol == {"234567": Decimal(27), "345678": Decimal(3)}
+
+
+async def test_the_reader_before_hk8063_counted_the_whole_position_on_our_order() -> (
+    None
+):
+    """The control: the old text, same data. Its answer is what stranded the stop."""
+    db = SqliteReservationDb(
+        _ledger(), intents=[(REDUCE_INTENT, "reduce"), (BUY_INTENT, "buy")]
+    )
+    rows = (await db.execute(_BEFORE_HK8063, {"since": CUTOFF})).all()
+    assert sum(r.remaining for r in rows if r.symbol == "234567") == 100 + 20 + 7
+
+
+async def test_a_gateway_order_whose_intent_is_not_stored_still_counts() -> None:
+    """Without an intent row there is nothing to prove the order is a reduce leg."""
+    db = SqliteReservationDb(_ledger(), intents=[])
+    result = await readers.sell_reservations(db, "kr", CUTOFF, kis_mock_only=True)
+    assert result.by_symbol["234567"] == Decimal(100 + 20 + 7)
+
+
+def test_the_live_kr_union_uses_the_same_exclusion() -> None:
+    assert readers._KIS_MOCK_OPEN_SELLS in readers._RESERVATION_SQL["kr"]
+    assert readers._KIS_MOCK_RESERVATION_SQL == readers._KIS_MOCK_OPEN_SELLS
+    assert "level_plan_side = 'reduce'" in readers._KIS_MOCK_OPEN_SELLS
+
+
+async def test_a_plan_rebuilt_beside_our_resting_order_keeps_its_row_and_version() -> (
+    None
+):
+    """The chain the finding names: take-profit rests -> the plan is rebuilt.
+
+    With the reader of this PR the rebuild still plans a reduce row, so the producer
+    keeps the version and the stop leg stays issuable. With the old text the whole
+    position sits on our own order and the rebuild is a watch row, a new version.
+    """
+    from app.services.level_plans import held as held_plans
+    from tests.services.level_plans.test_held import _held, _request
+
+    other_origin = [{"symbol": "234567", "quantity": 20, "correlation_id": "manual-1"}]
+    resting = {"symbol": "234567", "quantity": 100, "correlation_id": OURS}
+    db = SqliteReservationDb(
+        other_origin + [resting], intents=[(REDUCE_INTENT, "reduce")]
+    )
+
+    reserved = (
+        await readers.sell_reservations(db, "kr", CUTOFF, kis_mock_only=True)
+    ).by_symbol["234567"]
+    before = (await db.execute(_BEFORE_HK8063, {"since": CUTOFF})).all()
+    reserved_before = sum(Decimal(r.remaining) for r in before)
+    assert (reserved, reserved_before) == (Decimal(20), Decimal(120))
+
+    planned = held_plans.plan_held(_request(), _held(reserved_quantity=reserved)).plan
+    assert planned.state == "active" and planned.quantity == Decimal(100)
+    stranded = held_plans.plan_held(
+        _request(), _held(reserved_quantity=reserved_before)
+    ).plan
+    assert (stranded.state, stranded.reason_code) == ("watch", "held_fully_reserved")
 
 
 def test_the_reservation_queries_only_read_open_sell_orders() -> None:

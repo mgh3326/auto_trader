@@ -84,7 +84,10 @@ INTENT_V2_SHAPE_SQL = (
 #: its head, row key and action; an entry (new/add) buys and carries its
 #: invalidation price below the limit, a trim sells and carries none. A level plan
 #: binding (hk 8004) carries its plan row, batch and scoring run and no daily_plan
-#: column; it buys and carries its invalidation price below the limit.
+#: column; it buys and carries its invalidation price below the limit. A level plan
+#: *reduce* binding (hk 8063) sells instead: it names its price leg and its delivery,
+#: carries no invalidation price and no slippage, and its inventory range is exactly
+#: ``[held - quantity, held]``, so it can never authorize more than the position.
 INTENT_V3_SHAPE_SQL = (
     "schema_version <> 3 OR ("
     "max_quantity IS NOT NULL AND max_quantity BETWEEN 1 AND 1000000 "
@@ -108,6 +111,7 @@ INTENT_V3_SHAPE_SQL = (
     "AND plan_action IS NOT NULL AND plan_action IN ('new', 'add', 'trim') "
     "AND level_plan_id IS NULL AND level_plan_batch_id IS NULL "
     "AND scoring_run_id IS NULL AND level_plan_side IS NULL "
+    "AND level_plan_leg IS NULL AND level_plan_delivery IS NULL "
     "AND (plan_action = 'trim') = (side = 'sell') "
     "AND (plan_action = 'trim') = (invalidation_price_krw IS NULL) "
     "AND (invalidation_price_krw IS NULL "
@@ -115,10 +119,19 @@ INTENT_V3_SHAPE_SQL = (
     "OR (plan_head_id IS NULL AND plan_row_key IS NULL AND plan_action IS NULL "
     "AND level_plan_id IS NOT NULL AND level_plan_id > 0 "
     "AND level_plan_batch_id IS NOT NULL AND level_plan_batch_id > 0 "
-    "AND scoring_run_id IS NOT NULL "
-    "AND level_plan_side IS NOT NULL AND level_plan_side = 'buy' "
-    "AND side = 'buy' AND invalidation_price_krw IS NOT NULL "
-    "AND invalidation_price_krw BETWEEN 1 AND limit_price_krw - 1)))"
+    "AND scoring_run_id IS NOT NULL AND level_plan_side IS NOT NULL "
+    "AND ("
+    "(level_plan_side = 'buy' AND side = 'buy' "
+    "AND level_plan_leg IS NULL AND level_plan_delivery IS NULL "
+    "AND invalidation_price_krw IS NOT NULL "
+    "AND invalidation_price_krw BETWEEN 1 AND limit_price_krw - 1) "
+    "OR (level_plan_side = 'reduce' AND side = 'sell' "
+    "AND level_plan_leg IS NOT NULL AND level_plan_leg IN ('target', 'stop') "
+    "AND level_plan_delivery IS NOT NULL "
+    "AND level_plan_delivery IN ('pre_submit', 'trigger') "
+    "AND invalidation_price_krw IS NULL AND max_slippage_bps = 0 "
+    "AND min_position_after = position_at_authorization - max_quantity "
+    "AND max_position_after = position_at_authorization)))))"
 )
 INTENT_PLAN_COLUMNS_V3_ONLY_SQL = (
     "schema_version = 3 OR (plan_head_id IS NULL AND plan_version IS NULL "
@@ -126,7 +139,8 @@ INTENT_PLAN_COLUMNS_V3_ONLY_SQL = (
     "AND plan_venue IS NULL AND plan_session IS NULL AND plan_action IS NULL "
     "AND invalidation_price_krw IS NULL AND level_plan_id IS NULL "
     "AND level_plan_batch_id IS NULL AND scoring_run_id IS NULL "
-    "AND level_plan_side IS NULL)"
+    "AND level_plan_side IS NULL AND level_plan_leg IS NULL "
+    "AND level_plan_delivery IS NULL)"
 )
 CHILD_ORDER_VALUES_SQL = (
     "(action = 'cancel' AND quantity IS NULL AND quantity_decimal IS NULL "
@@ -218,6 +232,11 @@ class ExecutionIntent(Base):
     level_plan_batch_id: Mapped[int | None] = mapped_column(BigInteger)
     scoring_run_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     level_plan_side: Mapped[str | None] = mapped_column(Text)
+    # v3 only, level plan *reduce* binding (hk 8063): which price leg this sell
+    # intent is (``target`` or ``stop``) and how its plan version is delivered
+    # (``pre_submit`` or ``trigger``); NULL on every other row.
+    level_plan_leg: Mapped[str | None] = mapped_column(Text)
+    level_plan_delivery: Mapped[str | None] = mapped_column(Text)
     policy_version: Mapped[str] = mapped_column(Text, nullable=False)
     model_version: Mapped[str | None] = mapped_column(Text)
     authorization_ref: Mapped[str] = mapped_column(Text, nullable=False)

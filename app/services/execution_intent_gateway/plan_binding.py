@@ -34,7 +34,11 @@ from typing import Any, Final, Protocol
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.schemas.execution_intent import ExecutionIntentV3, LevelPlanIntentV3
+from app.schemas.execution_intent import (
+    ExecutionIntentV3,
+    LevelPlanIntentV3,
+    LevelPlanReduceIntentV3,
+)
 from app.services.daily_plan.row_lock import lock_plan_row
 from app.services.execution_intent_gateway.decisions import (
     NEVER_SENT_STATES,
@@ -373,4 +377,41 @@ def snapshot_of_level_plan(intent: LevelPlanIntentV3) -> IntentSnapshot:
         level_plan_batch_id=binding.batch_id,
         scoring_run_id=binding.scoring_run_id,
         level_plan_side=binding.side,
+    )
+
+
+def snapshot_of_level_plan_reduce(intent: LevelPlanReduceIntentV3) -> IntentSnapshot:
+    """The stored form of a level plan *reduce* v3 intent (hk 8063).
+
+    Same shape as :func:`snapshot_of_level_plan`, a sell with no invalidation price and
+    the leg and delivery the binding names.
+    """
+    binding = intent.level_plan
+    inventory = intent.inventory
+    return IntentSnapshot(
+        intent_id=intent.intent_id,
+        strategy=intent.strategy,
+        account=intent.account,
+        venue=intent.venue,
+        symbol=intent.symbol,
+        side=intent.side,
+        max_quantity=intent.max_quantity,
+        max_notional_krw=intent.max_notional_krw,
+        limit_price_krw=intent.limit_price_krw,
+        max_slippage_bps=intent.max_slippage_bps,
+        position_at_authorization=inventory.position_at_authorization,
+        min_position_after=inventory.min_position_after,
+        max_position_after=inventory.max_position_after,
+        expires_at=intent.expires_at,
+        schema_version=3,
+        plan_version=binding.plan_version,
+        plan_account_ref=binding.account_ref,
+        plan_venue=binding.venue,
+        plan_session=binding.session,
+        level_plan_id=binding.plan_id,
+        level_plan_batch_id=binding.batch_id,
+        scoring_run_id=binding.scoring_run_id,
+        level_plan_side=binding.side,
+        level_plan_leg=binding.leg,
+        level_plan_delivery=binding.delivery,
     )

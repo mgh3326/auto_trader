@@ -21,6 +21,11 @@ pytestmark = pytest.mark.unit
 
 ROOT = Path(__file__).resolve().parents[3]
 EXAMPLE = ROOT / "contracts/level-plans/v2/examples/active_kr.yaml"
+REDUCE_EXAMPLE = ROOT / "contracts/level-plans/v2/examples/reduce_short_kr.yaml"
+HOLD_EXAMPLES = (
+    ROOT / "contracts/level-plans/v2/examples/long_horizon_hold.yaml",
+    ROOT / "contracts/level-plans/v2/examples/hold_weak_basis_kr.yaml",
+)
 ACCOUNT = "acct_0123456789abcdef0123456789abcdef"
 NOW = "2026-12-02T01:00:00+00:00"
 
@@ -30,10 +35,11 @@ def _run(
     *extra: str,
     events: Any = None,
     tmp: Path | None = None,
+    plans: Path = EXAMPLE,
 ) -> tuple[int, dict[str, Any], str]:
     args = [
         "--plans",
-        str(EXAMPLE),
+        str(plans),
         "--account-ref",
         ACCOUNT,
         "--now",
@@ -250,3 +256,188 @@ def test_plans_triggering_together_are_funded_in_rank_order_from_the_cash(
 def test_a_negative_cash_is_refused(capsys: pytest.CaptureFixture[str]) -> None:
     code, _, err = _run(capsys, "--cash-krw", "-1")
     assert code == 2 and "--cash-krw" in err
+
+
+# --- a reduce row (hk 8063) ----------------------------------------------------------------
+
+_STOP_QUOTE = {"best_bid": 9650, "bid_depth": 10}
+
+
+def _reduce(**fields: Any) -> dict[str, Any]:
+    return {"do": "trigger", "plan_id": 90020, **fields}
+
+
+def test_a_reduce_row_replays_to_one_send_in_pre_submit_mode_and_refuses_trigger_mode(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    code, report, _ = _run(capsys, "--expect-sends", "1", plans=REDUCE_EXAMPLE)
+    assert code == 0 and report["sends"] == {"place": 1}
+    first, duplicate, reconnect, after, other_way = report["steps"]
+    # The resting take-profit: one intent, one key, one order of the sellable quantity
+    # at the target, whatever the duplicate or the reconnect.
+    assert (_gateway(first), _gateway(duplicate), _gateway(after)) == (
+        ("accepted", False),
+        ("accepted", True),
+        ("accepted", True),
+    )
+    assert reconnect["do"] == "reconnect"
+    assert {s["child_key"] for s in (first, duplicate, after)} == {first["child_key"]}
+    assert first["child"] == {"quantity": 100, "limit_price_krw": 10_900}
+    assert [row["state"] for row in report["journal"]] == ["accepted"]
+    assert report["intents"] == 1
+    # The same version delivered the other way is refused, and nothing was sent for it.
+    assert other_way["issue"]["refused"] == "delivery_mode_conflict"
+    assert other_way["issue"]["detail"]["version_delivery"] == "pre_submit"
+    assert "gateway" not in other_way
+
+
+def test_expecting_a_different_number_of_reduce_sends_fails(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    code, report, err = _run(capsys, "--expect-sends", "2", plans=REDUCE_EXAMPLE)
+    assert code == 1 and report["sends"] == {"place": 1}
+    assert "expected 2 order(s)" in err
+
+
+def test_a_trigger_delivered_version_sends_once_and_refuses_the_resting_take_profit(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    fired = {"best_bid": 10_900, "bid_depth": 100}
+    events = [
+        _reduce(delivery="trigger", leg="target", quote=fired),
+        _reduce(delivery="trigger", leg="target", quote=fired),
+        {"do": "reconnect"},
+        _reduce(delivery="trigger", leg="target", quote=fired),
+        _reduce(delivery="pre_submit", leg="target"),
+    ]
+    code, report, _ = _run(
+        capsys,
+        "--expect-sends",
+        "1",
+        events=events,
+        tmp=tmp_path,
+        plans=REDUCE_EXAMPLE,
+    )
+    assert code == 0 and report["sends"] == {"place": 1}
+    first, duplicate, _, after, other_way = report["steps"]
+    assert (_gateway(first), _gateway(duplicate), _gateway(after)) == (
+        ("accepted", False),
+        ("accepted", True),
+        ("accepted", True),
+    )
+    assert other_way["issue"]["refused"] == "delivery_mode_conflict"
+    assert other_way["issue"]["detail"]["version_delivery"] == "trigger"
+
+
+@pytest.mark.parametrize("example", HOLD_EXAMPLES, ids=lambda p: p.stem)
+def test_a_hold_row_replays_to_no_issue_and_no_send(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, example: Path
+) -> None:
+    plan_id = yaml.safe_load(example.read_text())["plans"][0]["plan_id"]
+    events = [
+        {
+            "do": "trigger",
+            "plan_id": plan_id,
+            "delivery": "pre_submit",
+            "leg": "target",
+        },
+        {
+            "do": "trigger",
+            "plan_id": plan_id,
+            "delivery": "trigger",
+            "leg": "stop",
+            "quote": _STOP_QUOTE,
+        },
+    ]
+    code, report, _ = _run(
+        capsys, "--expect-sends", "0", events=events, tmp=tmp_path, plans=example
+    )
+    assert code == 0
+    assert [s["issue"]["refused"] for s in report["steps"]] == ["row_not_active"] * 2
+    assert report["sends"] == {} and report["journal"] == [] and report["intents"] == 0
+
+
+def test_the_stop_replaces_the_resting_take_profit_only_after_the_cancel_is_settled(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    stop = _reduce(
+        delivery="pre_submit",
+        leg="stop",
+        position=80,
+        sellable=80,
+        quote=_STOP_QUOTE,
+    )
+    events = [
+        _reduce(delivery="pre_submit", leg="target"),
+        {
+            **stop,
+            "sellable": 0,
+        },  # the broker still holds the shares on the working order
+        {**stop, "sellable": 0},
+        {"do": "settle", "plan_id": 90020, "leg": "target", "filled": 40},
+        stop,
+        stop,
+    ]
+    code, report, _ = _run(
+        capsys,
+        "--expect-sends",
+        "2",
+        events=events,
+        tmp=tmp_path,
+        plans=REDUCE_EXAMPLE,
+    )
+    assert code == 0 and report["sends"] == {"place": 2, "cancel": 1}
+    placed, cancelled, waiting, settled, replaced, replayed = report["steps"]
+    assert _gateway(placed) == ("accepted", False)
+    assert cancelled["issue"]["refused"] == "prior_order_working"
+    assert len(cancelled["issue"]["detail"]["cancels"]) == 1
+    assert "gateway" not in cancelled
+    assert waiting["issue"]["refused"] == "prior_intent_unsettled"
+    assert settled["do"] == "settle"
+    # 100 planned, 40 already sold: the stop sells the remaining 60, at the bid.
+    assert _gateway(replaced) == ("accepted", False)
+    assert replaced["child"] == {"quantity": 60, "limit_price_krw": 9650}
+    assert replaced["child_key"] != placed["child_key"]
+    assert _gateway(replayed) == ("accepted", True)
+    assert [row["action"] for row in report["journal"]] == [
+        "submit",
+        "cancel",
+        "submit",
+    ]
+
+
+def test_a_stop_below_the_bounded_floor_is_priced_at_the_floor(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    events = [
+        _reduce(
+            delivery="trigger",
+            leg="stop",
+            quote={"best_bid": 9_000, "bid_depth": 10},
+        )
+    ]
+    code, report, _ = _run(capsys, events=events, tmp=tmp_path, plans=REDUCE_EXAMPLE)
+    assert code == 0 and report["sends"] == {"place": 1}
+    assert report["steps"][0]["child"]["limit_price_krw"] == 9_610  # the floor
+
+
+def test_a_stale_or_unfired_quote_sends_nothing(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    events = [
+        _reduce(
+            delivery="trigger",
+            leg="stop",
+            quote={**_STOP_QUOTE, "observed_at": "2026-12-02T00:59:50+00:00"},
+        ),
+        _reduce(delivery="trigger", leg="stop", quote={"best_bid": 10_000}),
+        _reduce(delivery="trigger", leg="stop"),
+    ]
+    code, report, _ = _run(capsys, events=events, tmp=tmp_path, plans=REDUCE_EXAMPLE)
+    assert code == 0
+    assert [s["issue"]["refused"] for s in report["steps"]] == [
+        "trigger_not_fired",
+        "trigger_not_fired",
+        "trigger_required",
+    ]
+    assert report["sends"] == {} and report["intents"] == 0

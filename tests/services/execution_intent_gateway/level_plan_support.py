@@ -17,7 +17,11 @@ from typing import Any
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from app.schemas.execution_intent import LevelPlanIntentV3, contract_digest
+from app.schemas.execution_intent import (
+    LevelPlanIntentV3,
+    LevelPlanReduceIntentV3,
+    contract_digest,
+)
 from app.services.execution_intent_gateway.decisions import (
     ChildSnapshot,
     IntentSnapshot,
@@ -35,7 +39,10 @@ from app.services.execution_intent_gateway.level_plan_source import (
     LevelPlanRow,
     PriorIntent,
 )
-from app.services.execution_intent_gateway.plan_binding import snapshot_of_level_plan
+from app.services.execution_intent_gateway.plan_binding import (
+    snapshot_of_level_plan,
+    snapshot_of_level_plan_reduce,
+)
 from app.services.execution_intent_gateway.query import LedgerEvidence, LedgerOrder
 from app.services.execution_intent_gateway.store import IntentConflict
 from tests.services.execution_intent_gateway.support import MemoryGatewayStore
@@ -245,11 +252,13 @@ class MemoryWriter:
         self, store: MemoryGatewayStore, *, events: list[str] | None = None
     ) -> None:
         self.store = store
-        self.stored: list[LevelPlanIntentV3] = []
+        self.stored: list[LevelPlanIntentV3 | LevelPlanReduceIntentV3] = []
         self.digests: dict[UUID, str] = {}
         self.events = events if events is not None else []
 
-    async def store_intent(self, intent: LevelPlanIntentV3, *, now: datetime) -> None:
+    async def store_intent(
+        self, intent: LevelPlanIntentV3 | LevelPlanReduceIntentV3, *, now: datetime
+    ) -> None:
         digest = contract_digest(intent)
         known = self.digests.get(intent.intent_id)
         if known is not None and known != digest:
@@ -257,7 +266,11 @@ class MemoryWriter:
         if known is None:
             self.digests[intent.intent_id] = digest
             self.stored.append(intent)
-            self.store.intents[intent.intent_id] = snapshot_of_level_plan(intent)
+            self.store.intents[intent.intent_id] = (
+                snapshot_of_level_plan_reduce(intent)
+                if isinstance(intent, LevelPlanReduceIntentV3)
+                else snapshot_of_level_plan(intent)
+            )
             self.events.append(f"store:{intent.intent_id}")
 
 

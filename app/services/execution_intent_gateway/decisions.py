@@ -142,6 +142,10 @@ class IntentSnapshot:
     level_plan_batch_id: int | None = None
     scoring_run_id: UUID | None = None
     level_plan_side: str | None = None
+    # hk 8063 — set only on a level plan *reduce* intent: which price leg it is
+    # (``target`` or ``stop``) and how its plan version is delivered.
+    level_plan_leg: str | None = None
+    level_plan_delivery: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

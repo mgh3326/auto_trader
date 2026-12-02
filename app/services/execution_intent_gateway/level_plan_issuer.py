@@ -31,6 +31,32 @@ copy of the plan row; the row stays the source.
 The issuer never sends an order. Its only broker-facing act is the optional
 cancel it passes to the gateway, after the status read, and only for an order the
 journal and ledger show as working.
+
+**Reduce rows (hk 8063).** A held symbol's ``reduce`` row (hk 8003/8024: a limit sell
+with a take-profit target leg and a protective stop leg) is issued as a *sell* intent
+under the same rules, in the same kis_mock/KRX/krx_regular scope:
+
+* the two price legs cannot be sent together, so each leg is its own intent, bound to
+  the same scoring run, batch, plan row and version. The take-profit intent's floor is
+  the target; the stop intent's floor is the row's bounded floor
+  (``ceil_tick(stop * (1 - slippage))``), and its notional ceiling the stop. A child
+  below the floor or above the ceiling is refused by the gateway (price bound,
+  notional cap). The second leg cannot be sent while the first is working: the issuer
+  cancels a working order first and refuses (``prior_order_working``) until the
+  ledger shows the cancel confirmed, and the gateway's own ``prior_intent_unsettled``
+  rule refuses a submit beside any order without terminal ledger evidence;
+* the quantity is the broker-proven sellable quantity (the caller supplies it: held
+  less every open sell order), never above the quantity the plan row planned less
+  what the same lineage already sold, and never above the position;
+* a version is delivered one way only. ``pre_submit`` rests the take-profit limit at
+  the broker once the regular session is open; ``trigger`` has Fillwire send when the
+  best bid reaches the target with depth. The stop leg is a trigger in both modes
+  (the issuer re-checks the book quote with the plan's own trigger rule). The mode is
+  stored on the intent, and the other mode is refused for that version;
+* a ``hold`` or ``watch`` row issues nothing, a superseded version never issues, an
+  existing order is read before it is cancelled, and a duplicate or reconnect trigger
+  returns the stored intent and reuses its journal key. A sell needs no cash, so it is
+  not part of the funding round.
 """
 
 from __future__ import annotations
@@ -55,6 +81,7 @@ from app.schemas.execution_intent import (
     MAX_SLIPPAGE_BPS,
     CancelChild,
     LevelPlanIntentV3,
+    LevelPlanReduceIntentV3,
     SubmitChild,
 )
 from app.services.execution_intent_gateway.decisions import (
@@ -91,6 +118,7 @@ from app.services.execution_intent_gateway.level_plan_source import (
 from app.services.execution_intent_gateway.plan_binding import (
     intent_unsettled,
     snapshot_of_level_plan,
+    snapshot_of_level_plan_reduce,
 )
 from app.services.execution_intent_gateway.plan_issuer import IssueRefused
 from app.services.execution_intent_gateway.query import (
@@ -101,6 +129,7 @@ from app.services.execution_intent_gateway.query import (
     build_reconciliation,
 )
 from app.services.execution_intent_gateway.store import IntentConflict
+from app.services.level_plans import trigger_rules
 
 logger = logging.getLogger(__name__)
 
@@ -126,6 +155,17 @@ HORIZON: Final = "short"
 TRIGGER_KIND: Final = "ask_at_or_below"
 PRICE_METHOD: Final = "limit_at_plan"
 RULE_PREFIX: Final = "level_plan."
+
+#: hk 8063: the reduce rule this issuer acts on (``trigger_rules``): the trigger
+#: compares the best bid with the target (with depth) and the stop, and the order is a
+#: limit at the best bid clamped into ``[floor, target]``. A test pins both literals.
+REDUCE_SIDE: Final = "reduce"
+REDUCE_TRIGGER_KIND: Final = "bid_target_or_stop"
+REDUCE_PRICE_METHOD: Final = "limit_at_bid"
+#: How a reduce plan version reaches the broker, exactly one per version.
+DELIVERY_MODES: Final[frozenset[str]] = frozenset({"pre_submit", "trigger"})
+#: The two price legs of a reduce row, one intent each.
+LEGS: Final[frozenset[str]] = frozenset({"target", "stop"})
 
 #: The closed refusal vocabulary. A test pins it, with one case per code.
 REFUSAL_CODES: Final[frozenset[str]] = frozenset(
@@ -169,6 +209,18 @@ REFUSAL_CODES: Final[frozenset[str]] = frozenset(
         # hk 8027: another round holds the account's lock for the whole wait; nothing
         # was read or issued, and the trigger can be served again.
         "account_busy",
+        # hk 8063 (reduce rows): the version is not delivered one way, the request
+        # does not name a leg, the leg did not fire, or the sell quantity is not
+        # proven. ``delivery_not_applicable``: a buy row takes none of these.
+        "delivery_mode_required",
+        "delivery_mode_conflict",
+        "delivery_not_applicable",
+        "leg_required",
+        "trigger_required",
+        "trigger_not_fired",
+        "session_not_open",
+        "sellable_unproven",
+        "reduce_bounds_invalid",
     }
 )
 
@@ -222,14 +274,50 @@ def cancel_key(intent_id: UUID, target_key: str) -> str:
     return f"lpx:{intent_id}:{digest}"
 
 
-def trigger_child(intent: IntentSnapshot) -> SubmitChild:
-    """The entry order of a level plan intent: all of it, at the plan's limit."""
+def reduce_intent_id(
+    market: str, symbol: str, plan_version: int, issue_day: date, leg: str
+) -> UUID:
+    """One intent per reduce *leg* per plan version per KST issue day (hk 8063).
+
+    The take-profit and the stop are separate intents because their orders cannot
+    both be live: a second order under one intent would count against the same cap,
+    and a cancelled order never frees it. The leg is part of the identity, the
+    delivery mode is not: a version delivered both ways must find the same intent
+    and be refused, not mint a second one.
+    """
+    return uuid5(
+        _NAMESPACE,
+        f"level-plan:{market}:{symbol}:{plan_version}:{issue_day.isoformat()}:{leg}",
+    )
+
+
+def trigger_child(intent: IntentSnapshot, *, price: int | None = None) -> SubmitChild:
+    """The order of a level plan intent: all of it.
+
+    A buy goes at the plan's limit. A reduce goes at ``price``: the take-profit
+    target for a resting take-profit (the default, which is the intent's own limit),
+    and for a stop leg the clamped best bid, which only the trigger knows.
+    """
+    if intent.level_plan_side == REDUCE_SIDE:
+        if price is None:
+            if intent.level_plan_leg != "target":
+                raise ValueError("a stop leg is sent at the triggered price")
+            price = intent.limit_price_krw
+        elif price < intent.limit_price_krw:
+            raise ValueError("a reduce order is never priced below its floor")
+        return SubmitChild(
+            action="submit",
+            intent_id=intent.intent_id,
+            idempotency_key=submit_key(intent.intent_id),
+            quantity=intent.max_quantity,
+            limit_price_krw=price,
+        )
     return SubmitChild(
         action="submit",
         intent_id=intent.intent_id,
         idempotency_key=submit_key(intent.intent_id),
         quantity=intent.max_quantity,
-        limit_price_krw=intent.limit_price_krw,
+        limit_price_krw=intent.limit_price_krw if price is None else price,
     )
 
 
@@ -395,6 +483,276 @@ def build_level_plan_intent(
         raise LevelPlanRefused("intent_invalid") from exc
 
 
+# --- the reduce row (hk 8063) ------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class ParsedReduce:
+    """A checked reduce row: its two price legs, all whole won."""
+
+    #: The bounded protective floor: no order of the row is ever priced below it.
+    floor: int
+    stop: int
+    target: int
+    approved: int
+    valid_until: datetime
+    scoring_run_id: UUID
+
+
+_TRIGGER_KEYS: Final = (
+    "quote_field",
+    "target_price",
+    "stop_price",
+    "min_bid_depth",
+    "session",
+    "venue",
+    "max_quote_age_seconds",
+)
+
+
+def _decimal_param(params: Mapping[str, Any], key: str) -> Decimal:
+    try:
+        value = Decimal(str(params[key]))
+    except (KeyError, InvalidOperation, ValueError) as exc:
+        raise LevelPlanRefused("reduce_bounds_invalid", {"field": key}) from exc
+    if not value.is_finite():
+        raise LevelPlanRefused("reduce_bounds_invalid", {"field": key})
+    return value
+
+
+def check_reduce_row(row: LevelPlanRow, *, now: datetime) -> ParsedReduce:
+    """Pure: refuse a reduce row the issuer must not trade, in a fixed order.
+
+    The same order as :func:`check_row`: what the row is, what it asks for, its
+    numbers. A ``hold`` or ``watch`` row is not active, so it stops at the first check
+    and issues nothing.
+    """
+    if row.state != "active":
+        raise LevelPlanRefused("row_not_active", {"reason_code": row.reason_code})
+    v2 = (
+        row.session,
+        row.venue,
+        row.account_type,
+        row.side,
+        row.rule_version,
+        row.horizon,
+        row.trigger_kind,
+        row.price_method,
+        row.price_lower,
+        row.price_upper,
+    )
+    if any(value is None for value in v2):
+        raise LevelPlanRefused("row_not_v2")
+    if row.scoring_run_id is None:
+        raise LevelPlanRefused("scoring_run_missing")
+    if row.account_type != ACCOUNT_TYPE or not row.mock_only:
+        raise LevelPlanRefused("account_type_not_mock")
+    if row.market != MARKET:
+        raise LevelPlanRefused("market_not_supported")
+    if row.venue != VENUE:
+        raise LevelPlanRefused("venue_not_supported")
+    if row.session != SESSION:
+        raise LevelPlanRefused("session_not_supported")
+    if row.side != REDUCE_SIDE:
+        raise LevelPlanRefused("side_not_supported")
+    if row.horizon != HORIZON:
+        raise LevelPlanRefused("horizon_not_supported")
+    if row.trigger_kind != REDUCE_TRIGGER_KIND:
+        raise LevelPlanRefused("trigger_not_supported")
+    if row.price_method != REDUCE_PRICE_METHOD:
+        raise LevelPlanRefused("price_method_not_supported")
+    if not _KRX_SYMBOL.fullmatch(row.symbol):
+        raise LevelPlanRefused("symbol_invalid")
+
+    floor = _whole(row.price_lower, "price_not_whole_krw")
+    target = _whole(row.price_upper, "price_not_whole_krw")
+    stop = _whole(row.stop_price, "price_not_whole_krw")
+    if not floor <= stop < target:
+        raise LevelPlanRefused("price_zone_invalid")
+
+    # The row's own record of its legs must agree: the trigger's target and stop, the
+    # stored target, and the stop and slippage the floor was built from. A floor looser
+    # than the declared slippage would let a protective order go below the bound.
+    params = row.trigger_params or {}
+    if any(key not in params for key in _TRIGGER_KEYS):
+        raise LevelPlanRefused("reduce_bounds_invalid", {"field": "trigger_params"})
+    if _decimal_param(params, "target_price") != target:
+        raise LevelPlanRefused("reduce_bounds_invalid", {"field": "target_price"})
+    if _decimal_param(params, "stop_price") != stop:
+        raise LevelPlanRefused("reduce_bounds_invalid", {"field": "stop_price"})
+    _decimal_param(params, "min_bid_depth")
+    if row.sell_target_price is None or row.sell_target_price != target:
+        raise LevelPlanRefused("reduce_bounds_invalid", {"field": "sell_target_price"})
+    method = row.price_params or {}
+    if _decimal_param(method, "stop_price") != stop:
+        raise LevelPlanRefused("reduce_bounds_invalid", {"field": "price_params"})
+    slippage = _decimal_param(method, "max_slippage_bps")
+    if not 0 <= slippage < 10_000 or slippage != slippage.to_integral_value():
+        raise LevelPlanRefused("reduce_bounds_invalid", {"field": "max_slippage_bps"})
+    if floor * 10_000 < stop * (10_000 - int(slippage)):
+        raise LevelPlanRefused("reduce_bounds_invalid", {"field": "floor"})
+
+    approved = _whole(row.quantity, "quantity_not_whole")
+    if row.valid_until is None or row.valid_until.utcoffset() is None:
+        raise LevelPlanRefused("row_expired")
+    if row.valid_until <= now:
+        raise LevelPlanRefused("row_expired")
+    return ParsedReduce(
+        floor=floor,
+        stop=stop,
+        target=target,
+        approved=approved,
+        valid_until=row.valid_until,
+        scoring_run_id=row.scoring_run_id,
+    )
+
+
+def check_delivery(request: IssueRequest) -> tuple[str, str]:
+    """The request's delivery mode and leg, or the refusal that names what is missing."""
+    delivery, leg = request.delivery, request.leg
+    if delivery is None or delivery not in DELIVERY_MODES:
+        raise LevelPlanRefused("delivery_mode_required", {"delivery": delivery})
+    if leg is None or leg not in LEGS:
+        raise LevelPlanRefused("leg_required", {"leg": leg})
+    return delivery, leg
+
+
+def check_sellable(position: int, sellable: int | None) -> int:
+    """The broker-proven sellable quantity: a whole number between 0 and the position."""
+    if (
+        isinstance(sellable, bool)
+        or not isinstance(sellable, int)
+        or sellable < 0
+        or sellable > position
+    ):
+        raise LevelPlanRefused(
+            "sellable_unproven", {"sellable": sellable, "position": position}
+        )
+    return sellable
+
+
+def decide_order_price(
+    row: LevelPlanRow,
+    parsed: ParsedReduce,
+    *,
+    delivery: str,
+    leg: str,
+    quote: trigger_rules.Quote | None,
+    now: datetime,
+) -> int:
+    """The price a leg's order is sent at; refuses a leg that did not fire.
+
+    A resting take-profit (``pre_submit``) needs no quote: it waits at the target.
+    Every other leg is a trigger, and the issuer re-reads the book quote with the
+    plan's own trigger rule (``trigger_rules.evaluate``): the quote must be from the
+    plan's session and venue and fresh, and it must fire *this* leg. The order price
+    is the best bid clamped into ``[floor, target]``, so a protective order is never
+    priced below the bounded floor.
+    """
+    if delivery == "pre_submit" and leg == "target":
+        return parsed.target
+    if quote is None:
+        raise LevelPlanRefused("trigger_required", {"delivery": delivery, "leg": leg})
+    decision = trigger_rules.evaluate(
+        trigger_kind=REDUCE_TRIGGER_KIND,
+        trigger_params={k: str(v) for k, v in (row.trigger_params or {}).items()},
+        price_lower=Decimal(parsed.floor),
+        price_upper=Decimal(parsed.target),
+        quote=quote,
+        now=now,
+    )
+    if decision.action != "fire":
+        raise LevelPlanRefused(
+            "trigger_not_fired", {"action": decision.action, "reason": decision.reason}
+        )
+    if decision.leg != leg or decision.order_price is None:
+        raise LevelPlanRefused(
+            "trigger_not_fired", {"reason": "leg_mismatch", "fired": decision.leg}
+        )
+    return _whole(decision.order_price, "price_not_whole_krw")
+
+
+def build_reduce_intent(
+    *,
+    row: LevelPlanRow,
+    parsed: ParsedReduce,
+    account_ref: str,
+    position: int,
+    sellable: int,
+    prior_filled_quantity: int,
+    issue_day: date,
+    session_close: datetime,
+    delivery: str,
+    leg: str,
+) -> LevelPlanReduceIntentV3:
+    """Pure: the sell intent of one leg of a checked reduce row. Reads no clock.
+
+    The quantity is the plan's planned quantity less what the same lineage already
+    sold, and no more than the broker-proven sellable quantity, which is itself no
+    more than the position.
+    """
+    if prior_filled_quantity < 0:
+        raise LevelPlanRefused("prior_fills_invalid")
+    if position < 1 or not 0 <= sellable <= position:
+        raise LevelPlanRefused("position_invalid")
+    quantity = min(parsed.approved - prior_filled_quantity, sellable)
+    if quantity < 1:
+        raise LevelPlanRefused("no_remaining_quantity")
+    floor_price, ceiling = (
+        (parsed.target, parsed.target)
+        if leg == "target"
+        else (parsed.floor, parsed.stop)
+    )
+    if quantity * ceiling > MAX_INTENT_NOTIONAL_KRW:
+        raise LevelPlanRefused("notional_cap_exceeded")
+    expires_at = min(parsed.valid_until, session_close)
+    rule_version = row.rule_version or ""
+    try:
+        return LevelPlanReduceIntentV3.model_validate(
+            {
+                "schema_version": 3,
+                "intent_id": reduce_intent_id(
+                    row.market, row.symbol, row.plan_version, issue_day, leg
+                ),
+                "strategy": f"{RULE_PREFIX}{rule_version}",
+                "account": "kis_mock",
+                "venue": "krx",
+                "symbol": row.symbol,
+                "side": "sell",
+                "max_quantity": quantity,
+                "max_notional_krw": quantity * ceiling,
+                "limit_price_krw": floor_price,
+                "max_slippage_bps": 0,
+                "expires_at": expires_at,
+                "inventory": {
+                    "position_at_authorization": position,
+                    "min_position_after": position - quantity,
+                    "max_position_after": position,
+                },
+                "policy_version": rule_version,
+                "authorization_ref": (
+                    f"level-plan-reduce:{parsed.scoring_run_id}:{row.batch_id}:"
+                    f"{row.plan_id}:{leg}"
+                ),
+                "level_plan": {
+                    "scoring_run_id": parsed.scoring_run_id,
+                    "batch_id": row.batch_id,
+                    "plan_id": row.plan_id,
+                    "plan_version": row.plan_version,
+                    "market": row.market,
+                    "side": row.side,
+                    "leg": leg,
+                    "delivery": delivery,
+                    "account_ref": account_ref,
+                    "venue": row.venue,
+                    "session": row.session,
+                },
+            }
+        )
+    except ValidationError as exc:
+        raise LevelPlanRefused("intent_invalid") from exc
+
+
 # --- earlier orders -----------------------------------------------------------
 
 
@@ -404,7 +762,8 @@ class PriorStatus:
 
     intent_id: UUID
     reconciliation: Reconciliation
-    #: The same plan lineage: a level plan intent of the same batch session date.
+    #: The same plan lineage: a level plan intent of the same batch session date (a
+    #: buy), or of the same plan version (a reduce, hk 8063).
     same_lineage: bool
     #: The gateway's own ``prior_intent_unsettled`` rule for this intent: a send
     #: in flight, or an order without terminal ledger evidence. A journal "cancel
@@ -416,6 +775,10 @@ class PriorStatus:
     #: Why a follow-up cancel of its working order would be refused, ``None`` when
     #: it would be accepted (see :func:`cancel_blocker`).
     cancel_blocker: str | None = None
+    #: hk 8063: the earlier intent's side. Only fills of the same side reduce the
+    #: remainder of a new intent: a buy that filled is already in the position a sell
+    #: is issued against, and a sell that filled is already out of it.
+    side: str = "buy"
 
 
 @dataclass(frozen=True, slots=True)
@@ -472,8 +835,14 @@ def cancel_blocker(
     return None
 
 
-def assess_prior(statuses: list[PriorStatus]) -> PriorAssessment:
-    """Pure: sort earlier intents into unknown, working, blocked, unsettled, fills."""
+def assess_prior(
+    statuses: list[PriorStatus], *, side: str | None = None
+) -> PriorAssessment:
+    """Pure: sort earlier intents into unknown, working, blocked, unsettled, fills.
+
+    ``side`` names the side of the intent being issued: only earlier intents of that
+    side count toward its remainder (``None`` counts every side).
+    """
     unknown = tuple(s for s in statuses if not s.reconciliation.reconciled)
     working: list[tuple[PriorStatus, str]] = []
     blocked: list[tuple[PriorStatus, str, str]] = []
@@ -502,7 +871,11 @@ def assess_prior(statuses: list[PriorStatus]) -> PriorAssessment:
             unsettled=unsettled,
             filled_quantity=None,
         )
-    filled = sum(s.reconciliation.filled_qty or 0 for s in statuses if s.same_lineage)
+    filled = sum(
+        s.reconciliation.filled_qty or 0
+        for s in statuses
+        if s.same_lineage and (side is None or s.side == side)
+    )
     return PriorAssessment(
         working=tuple(working),
         blocked=tuple(blocked),
@@ -556,7 +929,7 @@ class EvidenceReader(Protocol):
 
 class IntentWriter(Protocol):
     async def store_intent(
-        self, intent: LevelPlanIntentV3, *, now: datetime
+        self, intent: LevelPlanIntentV3 | LevelPlanReduceIntentV3, *, now: datetime
     ) -> None: ...
 
 
@@ -575,6 +948,15 @@ class IssueRequest:
     position: int
     #: ``derive_account_ref("kis_mock", ...)``; ``None`` is refused, never guessed.
     account_ref: str | None
+    #: A reduce row only (hk 8063); a buy row takes none of these four.
+    #: How the plan version is delivered, ``pre_submit`` or ``trigger``.
+    delivery: str | None = None
+    #: Which price leg this request is for, ``target`` or ``stop``.
+    leg: str | None = None
+    #: The broker-proven sellable quantity: the position less every open sell order.
+    sellable: int | None = None
+    #: The book quote that fired the leg (every leg but a resting take-profit).
+    quote: trigger_rules.Quote | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -583,13 +965,17 @@ class IssueResult:
     #: ``False`` when an intent for this plan and day already existed.
     created: bool
     #: What was built (``None`` when an existing intent was returned as stored).
-    intent: LevelPlanIntentV3 | None
+    intent: LevelPlanIntentV3 | LevelPlanReduceIntentV3 | None
     #: The intent as the journal reads it; the entry order is built from this.
     snapshot: IntentSnapshot
     prior_filled_quantity: int = 0
     #: How the account funded it (``None`` when an existing intent was returned: it
     #: was funded when it was issued, and holds its reservation already).
     funding: FundingEntry | None = None
+    #: A reduce intent built now: the price its order is sent at (the target for a
+    #: resting take-profit, the clamped best bid for a triggered leg). ``None`` for a
+    #: buy and for an existing intent, whose order was priced when it first fired.
+    order_price: int | None = None
 
 
 def kis_mock_account_ref() -> str | None:
@@ -622,6 +1008,19 @@ def krx_session_close(day: date) -> tuple[str, datetime | None]:
     return ("open", None) if bounds is None else ("open", bounds[1])
 
 
+def krx_session_open(day: date) -> datetime | None:
+    """The regular session's open on ``day``; ``None`` when it is not a session day."""
+    from app.services.market_events.session_calendar import (
+        regular_session_bounds,
+        trading_session_status,
+    )
+
+    if trading_session_status("kr", day) != "open":
+        return None
+    bounds = regular_session_bounds("kr", day)
+    return None if bounds is None else bounds[0]
+
+
 @dataclass(frozen=True, slots=True)
 class Prepared:
     """A plan version that passed every check except the account's cash."""
@@ -629,8 +1028,10 @@ class Prepared:
     request: IssueRequest
     row: LevelPlanRow
     account_ref: str
-    intent: LevelPlanIntentV3
+    intent: LevelPlanIntentV3 | LevelPlanReduceIntentV3
     prior_filled_quantity: int
+    #: A reduce only: the price its order is sent at.
+    order_price: int | None = None
 
 
 async def _prepare(
@@ -641,19 +1042,34 @@ async def _prepare(
     now: datetime,
     cancel: CancelSender | None,
     session_close: Callable[[date], tuple[str, datetime | None]],
+    session_open: Callable[[date], datetime | None] = krx_session_open,
 ) -> Prepared | IssueResult:
     """Everything an issue checks before it needs the account's cash.
 
     The plan row, its version, the account, the session, an existing intent for the
     plan and day (returned as it is: one trigger, one intent), and the earlier orders
     on the symbol (read before any is cancelled). Raises :class:`LevelPlanRefused`.
+    A reduce row (hk 8063) takes the same path with a sell's own checks.
     """
     if request.position < 0:
         raise LevelPlanRefused("position_invalid")
     row = await source.plan(request.plan_id)
     if row is None:
         raise LevelPlanRefused("plan_not_found")
-    parsed = check_row(row, now=now)
+    reduce = row.side == REDUCE_SIDE
+    parsed_buy: ParsedRow | None = None
+    parsed_reduce: ParsedReduce | None = None
+    if reduce:
+        parsed_reduce = check_reduce_row(row, now=now)
+    else:
+        parsed_buy = check_row(row, now=now)
+        if (
+            request.delivery is not None
+            or request.leg is not None
+            or request.sellable is not None
+            or request.quote is not None
+        ):
+            raise LevelPlanRefused("delivery_not_applicable")
 
     latest = await source.latest_version(market=row.market, symbol=row.symbol)
     if latest is None or latest > row.plan_version:
@@ -666,24 +1082,69 @@ async def _prepare(
     if not account_ref or not _ACCOUNT_REF.fullmatch(account_ref):
         raise LevelPlanRefused("account_unassigned")
 
+    delivery: str | None = None
+    leg: str | None = None
+    sellable = 0
+    if reduce:
+        if request.position < 1:
+            raise LevelPlanRefused("position_invalid")
+        delivery, leg = check_delivery(request)
+        sellable = check_sellable(request.position, request.sellable)
+
     issue_day = now.astimezone(_KST).date()
     status, close = session_close(issue_day)
     if status == "unknown":
         raise LevelPlanRefused("calendar_unknown")
     if close is None or now >= close:
         raise LevelPlanRefused("session_closed")
+    if reduce and delivery == "pre_submit" and leg == "target":
+        # A resting take-profit is placed only when the regular session is open.
+        opened = session_open(issue_day)
+        if opened is None:
+            raise LevelPlanRefused("calendar_unknown")
+        if now < opened:
+            raise LevelPlanRefused("session_not_open", {"opens_at": opened.isoformat()})
 
-    intent_id = level_plan_intent_id(
-        row.market, row.symbol, row.plan_version, issue_day
-    )
+    if reduce:
+        assert leg is not None and delivery is not None and parsed_reduce is not None
+        intent_id = reduce_intent_id(
+            row.market, row.symbol, row.plan_version, issue_day, leg
+        )
+    else:
+        intent_id = level_plan_intent_id(
+            row.market, row.symbol, row.plan_version, issue_day
+        )
     existing = await source.intent(intent_id)
     if existing is not None:
         # The intent binds the first row of this version that was issued; a row
         # that restates the same version is the same plan and the same intent.
         if existing.plan_version != row.plan_version or existing.symbol != row.symbol:
             raise LevelPlanRefused("intent_conflict")
+        if reduce and existing.level_plan_delivery != delivery:
+            # The version was delivered the other way first: not this way too.
+            raise LevelPlanRefused(
+                "delivery_mode_conflict",
+                {
+                    "delivery": delivery,
+                    "version_delivery": existing.level_plan_delivery,
+                },
+            )
         return IssueResult(
             intent_id=intent_id, created=False, intent=None, snapshot=existing
+        )
+
+    order_price: int | None = None
+    if reduce:
+        assert leg is not None and delivery is not None and parsed_reduce is not None
+        # The leg must fire (the resting take-profit needs no quote) before anything
+        # else is touched: a leg that did not fire must not cost a working order.
+        order_price = decide_order_price(
+            row,
+            parsed_reduce,
+            delivery=delivery,
+            leg=leg,
+            quote=request.quote,
+            now=now,
         )
 
     # Everything that does not depend on the remainder is decided before any order
@@ -693,15 +1154,31 @@ async def _prepare(
     # the rule version, the price) and leaves out only the notional cap of the real
     # remainder, which the final build decides. A limit price above the cap fails
     # here: not even one share fits, so no remainder can cure it.
-    build_level_plan_intent(
-        row=row,
-        parsed=parsed,
-        account_ref=account_ref,
-        position=request.position,
-        prior_filled_quantity=parsed.approved - 1,
-        issue_day=issue_day,
-        session_close=close,
-    )
+    if reduce:
+        assert leg is not None and delivery is not None and parsed_reduce is not None
+        build_reduce_intent(
+            row=row,
+            parsed=parsed_reduce,
+            account_ref=account_ref,
+            position=request.position,
+            sellable=1,
+            prior_filled_quantity=parsed_reduce.approved - 1,
+            issue_day=issue_day,
+            session_close=close,
+            delivery=delivery,
+            leg=leg,
+        )
+    else:
+        assert parsed_buy is not None
+        build_level_plan_intent(
+            row=row,
+            parsed=parsed_buy,
+            account_ref=account_ref,
+            position=request.position,
+            prior_filled_quantity=parsed_buy.approved - 1,
+            issue_day=issue_day,
+            session_close=close,
+        )
 
     others = await source.other_intents(
         account_ref=account_ref,
@@ -709,6 +1186,22 @@ async def _prepare(
         venue=row.venue or VENUE,
         exclude=intent_id,
     )
+    if reduce:
+        for other in others:
+            # A version is delivered one way, whatever the day or the leg.
+            if (
+                other.intent.level_plan_side == REDUCE_SIDE
+                and other.intent.plan_version == row.plan_version
+                and other.intent.level_plan_delivery != delivery
+            ):
+                raise LevelPlanRefused(
+                    "delivery_mode_conflict",
+                    {
+                        "delivery": delivery,
+                        "version_delivery": other.intent.level_plan_delivery,
+                        "intent_id": str(other.intent.intent_id),
+                    },
+                )
     statuses: list[PriorStatus] = []
     for other in others:
         # A child proven never sent (refused, or ended ``not_sent`` by the pre-send
@@ -731,13 +1224,26 @@ async def _prepare(
             PriorStatus(
                 intent_id=other.intent.intent_id,
                 reconciliation=reconciliation,
-                same_lineage=(ours and other.batch_session_date == row.session_date),
+                same_lineage=(
+                    ours
+                    and (
+                        # A reduce row's quantity is held less reserved at its own
+                        # build, so a re-plan after a fill already starts from the
+                        # smaller holding: only fills under the *same version* are
+                        # still to be taken off. A buy re-plan restores its budget,
+                        # so its remainder is counted per batch day.
+                        other.intent.plan_version == row.plan_version
+                        if reduce
+                        else other.batch_session_date == row.session_date
+                    )
+                ),
                 unsettled=intent_unsettled(children, terminal_roots(children, reading)),
                 ours=ours,
                 cancel_blocker=blocker,
+                side=other.intent.side,
             )
         )
-    assessment = assess_prior(statuses)
+    assessment = assess_prior(statuses, side="sell" if reduce else "buy")
     if assessment.unknown:
         # The status of an earlier order is not known: send nothing, cancel
         # nothing, issue nothing (a cancel of an order that may not exist, or a
@@ -795,9 +1301,32 @@ async def _prepare(
         )
 
     prior_filled = assessment.filled_quantity or 0
+    if reduce:
+        assert leg is not None and delivery is not None and parsed_reduce is not None
+        reduce_intent = build_reduce_intent(
+            row=row,
+            parsed=parsed_reduce,
+            account_ref=account_ref,
+            position=request.position,
+            sellable=sellable,
+            prior_filled_quantity=prior_filled,
+            issue_day=issue_day,
+            session_close=close,
+            delivery=delivery,
+            leg=leg,
+        )
+        return Prepared(
+            request=request,
+            row=row,
+            account_ref=account_ref,
+            intent=reduce_intent,
+            prior_filled_quantity=prior_filled,
+            order_price=order_price,
+        )
+    assert parsed_buy is not None
     intent = build_level_plan_intent(
         row=row,
-        parsed=parsed,
+        parsed=parsed_buy,
         account_ref=account_ref,
         position=request.position,
         prior_filled_quantity=prior_filled,
@@ -1078,6 +1607,64 @@ async def _fund_round(
     return results, records
 
 
+async def _store_reduces(
+    writer: IntentWriter,
+    pending: Sequence[tuple[int, Prepared]],
+    *,
+    now: datetime,
+) -> dict[int, BatchEntry]:
+    """Store the prepared sell intents of one account (hk 8063). No cash, no funding.
+
+    The caller holds the account lock. One trigger delivered twice in one round is one
+    leg and one intent, exactly as in the funding round.
+    """
+    results: dict[int, BatchEntry] = {}
+    decided: dict[UUID, BatchEntry] = {}
+    for index, prepared in pending:
+        intent = prepared.intent
+        intent_id = intent.intent_id
+        first = decided.get(intent_id)
+        if first is not None:
+            results[index] = BatchEntry(
+                prepared.request,
+                result=(
+                    None
+                    if first.result is None
+                    else IssueResult(
+                        intent_id=intent_id,
+                        created=False,
+                        intent=None,
+                        snapshot=first.result.snapshot,
+                    )
+                ),
+                refusal=first.refusal,
+            )
+            continue
+        try:
+            await writer.store_intent(intent, now=now)
+        except IntentConflict:
+            entry = BatchEntry(
+                prepared.request, refusal=LevelPlanRefused("intent_conflict")
+            )
+        else:
+            if not isinstance(intent, LevelPlanReduceIntentV3):  # pragma: no cover
+                raise RuntimeError("a reduce row prepared a buy intent")
+            entry = BatchEntry(
+                prepared.request,
+                result=IssueResult(
+                    intent_id=intent_id,
+                    created=True,
+                    intent=intent,
+                    snapshot=snapshot_of_level_plan_reduce(intent),
+                    prior_filled_quantity=prepared.prior_filled_quantity,
+                    order_price=prepared.order_price,
+                ),
+            )
+        decided[intent_id] = entry
+        results[index] = entry
+    return results
+
+
 async def issue_level_plan_intents(
     source: PlanSource,
     evidence: EvidenceReader,
@@ -1088,6 +1675,7 @@ async def issue_level_plan_intents(
     funding: Funding,
     cancel: CancelSender | None = None,
     session_close: Callable[[date], tuple[str, datetime | None]] = krx_session_close,
+    session_open: Callable[[date], datetime | None] = krx_session_open,
 ) -> list[BatchEntry]:
     """Issue the intents of plans that triggered together, funded in rank order.
 
@@ -1120,6 +1708,7 @@ async def issue_level_plan_intents(
                     now=now,
                     cancel=cancel,
                     session_close=session_close,
+                    session_open=session_open,
                 )
             except LevelPlanRefused as refused:
                 entries[index] = BatchEntry(request, refusal=refused)
@@ -1145,7 +1734,22 @@ async def issue_level_plan_intents(
                         requests[index], refusal=LevelPlanRefused("account_busy")
                     )
                 continue
-            pending = await prepare(indexes)
+            prepared_all = await prepare(indexes)
+            # A sell needs no cash: it is stored under the account lock (so a duplicate
+            # trigger still serializes) but never enters the funding round, which
+            # reads the cash and holds a buy's notional.
+            reduces = [
+                (index, item)
+                for index, item in prepared_all
+                if item.row.side == REDUCE_SIDE
+            ]
+            pending = [
+                (index, item)
+                for index, item in prepared_all
+                if item.row.side != REDUCE_SIDE
+            ]
+            if reduces:
+                entries.update(await _store_reduces(writer, reduces, now=now))
             if not pending:
                 continue
             results, records = await _fund_round(
@@ -1176,6 +1780,7 @@ async def issue_level_plan_intent(
     funding: Funding,
     cancel: CancelSender | None = None,
     session_close: Callable[[date], tuple[str, datetime | None]] = krx_session_close,
+    session_open: Callable[[date], datetime | None] = krx_session_open,
 ) -> IssueResult:
     """Read the plan version, check the orders it would replace, fund and store it.
 
@@ -1192,6 +1797,7 @@ async def issue_level_plan_intent(
         funding=funding,
         cancel=cancel,
         session_close=session_close,
+        session_open=session_open,
     )
     if entry.refusal is not None:
         raise entry.refusal
@@ -1202,24 +1808,35 @@ async def issue_level_plan_intent(
 
 __all__ = [
     "ACCOUNT_TYPE",
+    "DELIVERY_MODES",
+    "LEGS",
+    "REDUCE_SIDE",
     "REFUSAL_CODES",
     "BatchEntry",
     "IssueRequest",
     "IssueResult",
     "LevelPlanRefused",
     "OTHER_BINDING",
+    "ParsedReduce",
     "PriorAssessment",
     "PriorStatus",
     "assess_prior",
     "build_level_plan_intent",
+    "build_reduce_intent",
     "cancel_blocker",
     "cancel_key",
+    "check_delivery",
+    "check_reduce_row",
     "check_row",
+    "check_sellable",
+    "decide_order_price",
     "issue_level_plan_intent",
     "issue_level_plan_intents",
     "kis_mock_account_ref",
     "krx_session_close",
+    "krx_session_open",
     "level_plan_intent_id",
+    "reduce_intent_id",
     "reserved_for_account",
     "submit_key",
     "trigger_child",
