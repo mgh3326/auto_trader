@@ -35,6 +35,7 @@ from app.services.brokers.toss.warnings_guard import (
     WarningsGuardResult,
     check_warnings_guard,
 )
+from app.services.mock_send_fields import attach_missing_send_fields
 
 if TYPE_CHECKING:
     from fastmcp import FastMCP
@@ -831,7 +832,10 @@ def register_kis_mock_order_tools(mcp: FastMCP) -> None:
             "is_mock is hard-pinned to True. Fails closed if KIS mock config "
             "(KIS_MOCK_ENABLED, KIS_MOCK_APP_KEY, KIS_MOCK_APP_SECRET, "
             "KIS_MOCK_ACCOUNT_NO) is missing. "
-            "A send requires dry_run=False and confirm=True; dry_run previews only. "
+            "A send requires dry_run=False, confirm=True and a non-blank strategy "
+            "(kis_mock attribution; blank or placeholder values are refused). "
+            "dry_run previews only and lists the fields a send still needs in "
+            "missing_send_fields as {field, reason}. "
             "Use distinct rung values for separate orders with identical terms. "
             "account_mode='kis_mock' is accepted but redundant; "
             "any other account_mode value is rejected."
@@ -865,7 +869,7 @@ def register_kis_mock_order_tools(mcp: FastMCP) -> None:
         confirmation_error = _mock_mutation_confirmation_error(dry_run, confirm)
         if confirmation_error:
             return confirmation_error
-        return await _place_order_variant(
+        response = await _place_order_variant(
             tool_name="kis_mock_place_order",
             pinned_mode=_PINNED,
             symbol=symbol,
@@ -891,6 +895,11 @@ def register_kis_mock_order_tools(mcp: FastMCP) -> None:
             report_item_uuid=report_item_uuid,
             rung=rung,
         )
+        if dry_run is True and isinstance(response, dict):
+            # hk 7514: a preview names the fields a send still needs (strategy,
+            # confirm). It changes nothing on the send path.
+            attach_missing_send_fields(response, strategy=strategy, confirm=confirm)
+        return response
 
     @mcp.tool(
         name="kis_mock_cancel_order",

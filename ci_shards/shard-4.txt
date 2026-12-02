@@ -32,6 +32,7 @@ tests/mcp_server/test_investment_snapshots_tools.py
 tests/mcp_server/test_kis_live_expired_docs.py
 tests/mcp_server/test_kis_live_status_lifecycle.py
 tests/mcp_server/test_lazy_imports.py
+tests/mcp_server/test_mock_send_fields_preview.py
 tests/mcp_server/test_operating_briefing_krx_after_health.py
 tests/mcp_server/test_operating_briefing_negative_class.py
 tests/mcp_server/test_operating_briefing_phase_spans.py
@@ -393,6 +394,7 @@ tests/services/test_market_events_freshness_sessions.py
 tests/services/test_market_events_normalizers.py
 tests/services/test_market_events_wisefn_ingestion.py
 tests/services/test_mock_auto_read_model.py
+tests/services/test_mock_send_fields.py
 tests/services/test_n8n_response_builder.py
 tests/services/test_news_relevance_judgment_client.py
 tests/services/test_nxt_classifier_service_safety.py
