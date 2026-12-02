@@ -6,8 +6,11 @@ the ``binance`` market, public Binance daily klines) and prints the plans it
 would store. ``--commit`` runs the same build and stores one append-only batch
 per market. ``--from-scoring-run`` names a stored candidate-scoring run
 (``latest`` by default) and takes the candidates from its boards; when no
-recent run exists the screener candidates are used unchanged. It never sends an
-order, never touches a ledger, and registers no schedule.
+recent run exists the screener candidates are used unchanged. ``--account
+kis_mock`` (hk 8051) builds the KIS mock account's plan set instead: its held
+positions come from the mock balance (else the in-effect mock ledger rows), every
+row is a mock row bound to the scoring run, and live output is unchanged without
+the flag. It never sends an order, never writes a ledger, and registers no schedule.
 
 Exit 0 = every requested market built, 1 = at least one market failed,
 2 = refused (bad arguments).
@@ -24,6 +27,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
+from app.services.level_plans import mock_account as mock_rules
 from app.services.level_plans import producer, readers, scoring, store
 from app.services.level_plans.vocabulary import MARKETS, THESIS_STATES
 
@@ -36,8 +40,19 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--markets",
-        default=",".join(MARKETS),
-        help=f"Comma-separated markets (default: {','.join(MARKETS)}).",
+        default=None,
+        help=f"Comma-separated markets (default: {','.join(MARKETS)}; "
+        "kr with --account kis_mock).",
+    )
+    parser.add_argument(
+        "--account",
+        choices=[mock_rules.ACCOUNT],
+        default=None,
+        help="Build the plan set of one mock account instead of the live one: its "
+        "held positions are read from that account (the KIS mock balance, else the "
+        "in-effect kis_mock ledger rows) and every row is a mock row bound to the "
+        "scoring run. Needs --from-scoring-run and market kr. Live output is "
+        "unchanged without this flag.",
     )
     parser.add_argument(
         "--top-n",
@@ -89,8 +104,8 @@ def _theses(values: list[str]) -> dict[str, str]:
     return theses
 
 
-def _markets(value: str) -> list[str]:
-    requested = [part.strip() for part in value.split(",") if part.strip()]
+def _markets(value: str | None) -> list[str]:
+    requested = [part.strip() for part in (value or "").split(",") if part.strip()]
     unknown = [market for market in requested if market not in MARKETS]
     if unknown:
         raise ValueError(f"unknown market(s): {','.join(unknown)}")
@@ -137,14 +152,32 @@ def _plan_payload(batch: producer.MarketPlans) -> dict[str, Any]:
     }
 
 
+async def _read_mock_account(
+    session_factory: Callable[[], Any], now: datetime
+) -> mock_rules.MockAccount:
+    from app.services.kis_mock_level_plan_holdings import read_kis_mock_holdings
+
+    async with session_factory() as db:
+        return await read_kis_mock_holdings(db, now=now)
+
+
 async def run(
     args: argparse.Namespace,
     *,
     session_factory: Callable[[], Any],
     now: datetime | None = None,
     top_n: int = 20,
+    mock_account_reader: Callable[..., Any] | None = None,
 ) -> tuple[int, dict[str, Any]]:
+    account = getattr(args, "account", None)
     markets = _markets(args.markets)
+    if account is not None:
+        if getattr(args, "from_scoring_run", None) is None:
+            return 2, {"status": "refused", "reason": "account_requires_scoring_run"}
+        if getattr(args, "markets", None) is None:
+            markets = sorted(mock_rules.SUPPORTED_MARKETS)
+        elif not set(markets) <= mock_rules.SUPPORTED_MARKETS:
+            return 2, {"status": "refused", "reason": "account_market_unsupported"}
     limit = args.top_n if args.top_n is not None else top_n
     if not 1 <= limit <= 200:
         return 2, {"status": "refused", "reason": "invalid_top_n"}
@@ -188,6 +221,25 @@ async def run(
             else:
                 run = resolution.run
                 runs[market] = run.run_id if run is not None else ""
+        mock_account: mock_rules.MockAccount | None = None
+        if account is not None:
+            if run is None:
+                # The run could not be used (no recent run, wrong market): a mock
+                # build has no screener fallback, so it builds nothing.
+                skipped[market] = fallbacks.pop(market, "no_scoring_run")
+                continue
+            try:
+                mock_account = await (mock_account_reader or _read_mock_account)(
+                    session_factory, observed
+                )
+            except Exception as exc:  # noqa: BLE001 - one market, never hidden
+                logger.warning(
+                    "level plans mock account read %s failed: %s",
+                    market,
+                    type(exc).__name__,
+                )
+                failures[market] = type(exc).__name__
+                continue
         try:
             async with session_factory() as db:
                 batches.append(
@@ -199,6 +251,7 @@ async def run(
                         configured_symbols=configured,
                         scoring_run=run,
                         long_term_theses=theses,
+                        mock_account=mock_account,
                     )
                 )
         except readers.CalendarUnavailable as exc:
@@ -216,6 +269,8 @@ async def run(
         "markets": {batch.market: _plan_payload(batch) for batch in batches},
         "failures": failures,
     }
+    if account is not None:
+        report["account"] = account
     if selection is not None:
         report["from_scoring_run"] = {
             "selection": selection,
