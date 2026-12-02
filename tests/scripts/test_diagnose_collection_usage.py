@@ -85,7 +85,9 @@ async def test_minute_chart_reads_record_collection_usage(
         execute=AsyncMock(return_value=SimpleNamespace(mappings=lambda: []))
     )
     record_hits = AsyncMock()
-    monkeypatch.setattr(minute_read_through, "record_collection_reader_hits", record_hits)
+    monkeypatch.setattr(
+        minute_read_through, "record_collection_reader_hits", record_hits
+    )
     key = RequestKey(
         market=market,
         symbol="005930" if market == "kr" else "AAPL",
@@ -93,9 +95,15 @@ async def test_minute_chart_reads_record_collection_usage(
         session=session,
     )
 
-    assert await minute_read_through._rows(
-        db, key, datetime(2026, 12, 2, tzinfo=UTC), datetime(2026, 12, 2, 0, 1, tzinfo=UTC)
-    ) == []
+    assert (
+        await minute_read_through._rows(
+            db,
+            key,
+            datetime(2026, 12, 2, tzinfo=UTC),
+            datetime(2026, 12, 2, 0, 1, tzinfo=UTC),
+        )
+        == []
+    )
     record_hits.assert_awaited_once_with(collection)
 
 
