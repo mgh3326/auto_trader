@@ -340,6 +340,9 @@ async def test_real_postgresql_upgrade_downgrade_upgrade_single_head() -> None:
                 "kr_market_breadth",
                 "kr_market_investor_net",
                 "kr_market_deposit_credit",
+                # hk 8034: migration-owned, newer than the stamped boundary.
+                "kr_market_investor_net_revisions",
+                "kr_market_investor_intraday",
                 "krx_official_daily",
                 "krx_short_daily",
                 # hk 7356: rows reference snapshots, so rows drop first.

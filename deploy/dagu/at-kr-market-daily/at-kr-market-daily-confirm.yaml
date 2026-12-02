@@ -1,0 +1,20 @@
+# KR 시장 투자자별 순매수의 전 거래일 확정 재수집 Dagu 복사본이며 저장소가 등록하지 않는다.
+description: "Naver KR market investor flow: confirmed T-1 recollect (revision append)"
+schedule:
+  - "CRON_TZ=Asia/Seoul 5 10 * * 1-5"
+max_active_runs: 1
+hist_retention_days: 30
+worker_selector:
+  host: pi
+steps:
+  - name: confirm
+    script: |
+      rc=0
+      docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.collect_kr_market_daily --mode confirm --commit || rc=$?
+      exit "$rc"
+    timeout_sec: 300
+handler_on:
+  success:
+    command: 'logger -t at-dagu-kr-market-daily "dag=at-kr-market-daily-confirm status=success"'
+  failure:
+    command: 'logger -t at-dagu-kr-market-daily "dag=at-kr-market-daily-confirm status=failure"'

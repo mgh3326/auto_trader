@@ -5,10 +5,11 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Mapping
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
 
 import httpx
 
@@ -28,6 +29,8 @@ INVESTOR_NAMES = {
 }
 ALLOWED_HOSTS = {"m.stock.naver.com", "stock.naver.com"}
 SOURCE = "naver"
+KST = ZoneInfo("Asia/Seoul")
+TRADE_TYPES = ("KRX", "NXT")
 AMOUNT_UNIT = "KRW"
 DEPOSIT_UNIT = "억원"
 QUANTITY_UNIT = "주"
@@ -144,47 +147,104 @@ def count_breadth(rows: list[Mapping[str, Any]]) -> tuple[int, int, int]:
     return up, down, flat
 
 
+def _parse_bizdate(raw: object, *, label: str) -> date:
+    if not isinstance(raw, str) or len(raw) != 8 or not raw.isdigit():
+        raise ValueError(f"{label} bizdate must be YYYYMMDD")
+    try:
+        return date(int(raw[:4]), int(raw[4:6]), int(raw[6:]))
+    except ValueError as exc:
+        raise ValueError(f"{label} bizdate is invalid") from exc
+
+
+def _parse_net_amounts(row: Mapping[str, Any]) -> list[dict[str, Any]]:
+    amounts = row.get("netAmounts")
+    if not isinstance(amounts, list) or any(
+        not isinstance(item, Mapping) for item in amounts
+    ):
+        raise ValueError("investor netAmounts must be a list of objects")
+    output: list[dict[str, Any]] = []
+    for item in amounts:
+        code = item.get("investorGubun")
+        if not isinstance(code, str) or not code:
+            raise ValueError("investorGubun must be a nonempty string")
+        output.append(
+            {
+                "investor_code": code,
+                "investor_name": INVESTOR_NAMES.get(code),
+                "net_amount": _decimal(item.get("diffValue"), field="diffValue"),
+                "buy_amount": _decimal(item.get("buyPrice"), field="buyPrice"),
+                "sell_amount": _decimal(item.get("sellPrice"), field="sellPrice"),
+                "buy_quantity": _decimal(item.get("buyQuant"), field="buyQuant"),
+                "sell_quantity": _decimal(item.get("sellQuant"), field="sellQuant"),
+                "amount_unit": AMOUNT_UNIT,
+                "quantity_unit": QUANTITY_UNIT,
+            }
+        )
+    return output
+
+
 def parse_investor_rows(payload: object, expected_date: date) -> list[dict[str, Any]]:
     rows = _items(payload, "content")
     output: list[dict[str, Any]] = []
     for row in rows:
-        raw_bizdate = row.get("bizdate")
-        if (
-            not isinstance(raw_bizdate, str)
-            or len(raw_bizdate) != 8
-            or not raw_bizdate.isdigit()
-        ):
-            raise ValueError("investor bizdate must be YYYYMMDD")
-        try:
-            bizdate = date(
-                int(raw_bizdate[:4]), int(raw_bizdate[4:6]), int(raw_bizdate[6:])
-            )
-        except ValueError as exc:
-            raise ValueError("investor bizdate is invalid") from exc
+        bizdate = _parse_bizdate(row.get("bizdate"), label="investor")
         if bizdate != expected_date:
             continue
-        amounts = row.get("netAmounts")
-        if not isinstance(amounts, list) or any(
-            not isinstance(item, Mapping) for item in amounts
+        output.extend(_parse_net_amounts(row))
+    return output
+
+
+def parse_investor_intraday_rows(payload: object) -> list[dict[str, Any]]:
+    """Parse ``trend/time`` into per-group rows; each carries its own provider time.
+
+    The response is a series of cumulative snapshots (one per provider time).
+    ``[unverified]`` the top-level shape: recorded captures are a bare list of
+    snapshot objects; a Spring-page object with ``content`` is accepted too.
+    Order is not relied on. A time stamp that repeats with different values is
+    an error, an identical repeat is dropped.
+    """
+    if isinstance(payload, Mapping):
+        rows = _items(payload, "content")
+    elif isinstance(payload, list) and all(isinstance(r, Mapping) for r in payload):
+        rows = payload
+    else:
+        raise ValueError("intraday payload must be a list or an object with content")
+    output: list[dict[str, Any]] = []
+    seen: dict[tuple[date, str], list[dict[str, Any]]] = {}
+    for row in rows:
+        bizdate = _parse_bizdate(row.get("bizdate"), label="intraday")
+        raw_time = row.get("time")
+        if (
+            not isinstance(raw_time, str)
+            or len(raw_time) != 6
+            or not raw_time.isdigit()
         ):
-            raise ValueError("investor netAmounts must be a list of objects")
-        for item in amounts:
-            code = item.get("investorGubun")
-            if not isinstance(code, str) or not code:
-                raise ValueError("investorGubun must be a nonempty string")
-            output.append(
-                {
-                    "investor_code": code,
-                    "investor_name": INVESTOR_NAMES.get(code),
-                    "net_amount": _decimal(item.get("diffValue"), field="diffValue"),
-                    "buy_amount": _decimal(item.get("buyPrice"), field="buyPrice"),
-                    "sell_amount": _decimal(item.get("sellPrice"), field="sellPrice"),
-                    "buy_quantity": _decimal(item.get("buyQuant"), field="buyQuant"),
-                    "sell_quantity": _decimal(item.get("sellQuant"), field="sellQuant"),
-                    "amount_unit": AMOUNT_UNIT,
-                    "quantity_unit": QUANTITY_UNIT,
-                }
-            )
+            raise ValueError("intraday time must be HHMMSS")
+        hour, minute, second = (int(raw_time[i : i + 2]) for i in (0, 2, 4))
+        if hour > 23 or minute > 59 or second > 59:
+            raise ValueError("intraday time is invalid")
+        groups = _parse_net_amounts(row)
+        codes = [group["investor_code"] for group in groups]
+        if len(set(codes)) != len(codes):
+            raise ValueError("intraday snapshot repeats an investor group")
+        key = (bizdate, raw_time)
+        if key in seen:
+            if seen[key] != groups:
+                raise ValueError("intraday time repeats with different values")
+            continue
+        seen[key] = groups
+        provider_at = datetime(
+            bizdate.year, bizdate.month, bizdate.day, hour, minute, second, tzinfo=KST
+        )
+        output.extend(
+            {
+                **group,
+                "trade_date": bizdate,
+                "provider_time_raw": raw_time,
+                "provider_at": provider_at,
+            }
+            for group in groups
+        )
     return output
 
 
@@ -285,6 +345,27 @@ class NaverMarketDailyClient(_Client):
         except Exception as exc:
             raise InvestorFetchError(
                 f"investor payload invalid: {type(exc).__name__}"
+            ) from exc
+
+    async def fetch_investor_intraday(
+        self, trade_type: str, market: str
+    ) -> list[dict[str, Any]]:
+        """Today's cumulative 12-group series (``bizdate`` params are ignored)."""
+        if trade_type not in TRADE_TYPES or market not in {"KOSPI", "KOSDAQ"}:
+            raise InvestorFetchError("unsupported intraday venue or market")
+        url = "https://stock.naver.com/api/domestic/market/trend/time"
+        params = {
+            "tradeType": trade_type,
+            "marketType": market,
+            "startIdx": "0",
+            "pageSize": "100",
+        }
+        try:
+            payload = await self.get_json(url, params, InvestorFetchError)
+            return parse_investor_intraday_rows(payload)
+        except Exception as exc:
+            raise InvestorFetchError(
+                f"intraday payload invalid: {type(exc).__name__}"
             ) from exc
 
     async def fetch_deposits(self) -> list[dict[str, Any]]:
