@@ -52,7 +52,7 @@ from app.services.nhplug_mock.transport import Stage2Timing
 from tests._run_owned_database import validate_run_owned_database_url
 
 pytestmark = pytest.mark.integration
-READY = Stage2Readiness(True, True, True, True, True)
+READY = Stage2Readiness()
 IDENTITY = LeaseIdentity("test-machine", "test-boot", "test-ns", 1234, 5678)
 KEY = KeyMaterial(1, "unit-test-key-id", b"unit-test-key-only")
 MIGRATION = (
@@ -238,8 +238,6 @@ async def uncertain_row(
 @pytest.fixture(autouse=True)
 def mock_gate(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("NHPLUG_MOCK_ENABLED", "true")
-    for name in ("KEY", "TIME", "DB", "HOST", "VENDOR"):
-        monkeypatch.setenv(f"NHPLUG_STAGE2_{name}_CONFIRMED", "true")
 
 
 @pytest.mark.asyncio
@@ -1358,33 +1356,6 @@ async def test_wrong_key_check_mutant_is_assertion_red(
         ).scalar_one()
     with pytest.raises(AssertionError):
         assert after == before
-
-
-@pytest.mark.asyncio
-async def test_stage2_confirmation_blocks_t1_and_dispatch_before_claim(
-    seeded_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    ref = await account(seeded_engine, "gate")
-    ledger = NHPlugMockLedger(seeded_engine)
-    intent = OrderIntent("place", "buy", "005930", 1, 67400, None, None, ref)
-    monkeypatch.delenv("NHPLUG_STAGE2_VENDOR_CONFIRMED")
-    with pytest.raises(Stage2Disabled, match="vendor_unconfirmed"):
-        await ledger.create_intent(
-            intent,
-            readiness=READY,
-            idempotency_key="gate_123456789012345",
-            order_date=date.today(),
-        )
-    async with seeded_engine.connect() as conn:
-        count = (
-            await conn.execute(
-                text(
-                    "SELECT count(*) FROM review.nhplug_mock_order_ledger WHERE account_ref=:ref"
-                ),
-                {"ref": ref},
-            )
-        ).scalar_one()
-    assert count == 0
 
 
 @pytest.mark.asyncio

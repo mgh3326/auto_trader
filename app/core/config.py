@@ -334,7 +334,7 @@ class Settings(BaseSettings):
 
     # #849 NHPLUG Stage 2: registers the nh_mock_* MCP tools in the DEFAULT
     # profile only. Registration is all this flag does; every call still needs
-    # NHPLUG_MOCK_ENABLED, the five NHPLUG_STAGE2_*_CONFIRMED gates, a retained
+    # NHPLUG_MOCK_ENABLED=true, a retained
     # key registry, and a fresh acct_type=03 verification before any order.
     nh_mock_mcp_enabled: bool = False
 

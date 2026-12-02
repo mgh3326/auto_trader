@@ -87,7 +87,7 @@ async def main() -> None:
             payload["digest"],
             UUID(payload["account_ref"]),
             keys={1: key},
-            readiness=Stage2Readiness(True, True, True, True, True),
+            readiness=Stage2Readiness(),
             timing=Stage2Timing(lease_seconds=payload.get("lease_seconds", 120)),
             dry_run=False,
             confirm=True,
