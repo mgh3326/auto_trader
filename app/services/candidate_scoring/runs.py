@@ -18,7 +18,6 @@ from app.services.candidate_scoring.price_factors import PRICE_FACTOR_NAMES
 from app.services.candidate_scoring.provisional import (
     FACTOR_MARKETS,
     FACTOR_SOURCES,
-    PENDING_FACTORS,
     USED_LABEL,
     UnusedReason,
     inapplicable_factors,
@@ -281,22 +280,13 @@ def _factor_validation(
     of what a read happened to return: a factor outside its declared markets is
     ``not_applicable``, a tracked factor whose evidence is missing is
     ``unavailable``/``evidence_missing``, and ``not_tracked`` is reserved for
-    factors with no source at all. A declared slot without a reader reports
-    ``not_collected``.
+    factors with no source at all.
     """
     entries: dict[str, dict[str, Any]] = {}
     runtime = sources or {}
     for name in policy.factors["buy"]:
         state = policy.factor_validation.get(name, "validated")
-        if name in PENDING_FACTORS and market in FACTOR_MARKETS.get(name, frozenset()):
-            entries[name] = _validation_entry(
-                state,
-                source=PENDING_FACTORS[name],
-                source_state="not_collected",
-                first_reason="source_not_collected",
-            )
-            continue
-        declared = FACTOR_SOURCES.get(name, PENDING_FACTORS.get(name))
+        declared = FACTOR_SOURCES.get(name)
         if declared is None:
             entries[name] = _validation_entry(
                 state,
@@ -367,6 +357,11 @@ def _provisional_entry(
             "weight": str(weight),
             "source": (reader or {}).get("source") or observation["source"],
             "label": USED_LABEL,
+            **(
+                {"provisional": reader["provisional"]}
+                if reader and "provisional" in reader
+                else {}
+            ),
         }
     reason: UnusedReason | None = (reader or {}).get("reason")
     if reason is None:
@@ -410,6 +405,38 @@ def _provisional_block(
             row["factors"].get(name), rules[name].weight, reader
         )
     return block
+
+
+def _factor_source_counts(
+    boards: Mapping[Board, Sequence[Mapping[str, Any]]],
+    sources: Mapping[str, Mapping[str, Any]],
+) -> dict[str, dict[str, int]]:
+    counts = {}
+    for name in (
+        "rsi_5m",
+        "sector_strength",
+        "event_direction",
+        "intraday_investor_flow",
+    ):
+        evidence = sources.get(name, {})
+        used = set()
+        for rows in boards.values():
+            for row in rows:
+                if row["rank"] is None:
+                    continue
+                factor = row["provisional_factors"].get(name)
+                if (
+                    factor
+                    and factor["state"] == "used"
+                    and (name != "event_direction" or factor["source"] == "toss_ai")
+                ):
+                    used.add(row["symbol"])
+        counts[name] = {
+            "loaded": evidence.get("loaded", 0),
+            "usable_before_cutoff": evidence.get("usable_before_cutoff", 0),
+            "used": len(used),
+        }
+    return counts
 
 
 def build_payload(
@@ -718,6 +745,7 @@ def build_payload(
         "holdings_stale_after_days": policy.holdings_stale_after_days,
         "cash_raising_order_factor": policy.cash_raising_order_factor,
         "factor_validation": _factor_validation(policy, market, factor_sources),
+        "factor_source_counts": _factor_source_counts(boards, factor_sources or {}),
         "rules": {
             board: {
                 name: {"direction": rule.direction, "weight": str(rule.weight)}

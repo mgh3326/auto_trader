@@ -142,6 +142,7 @@ def _toss_row(
     return {
         "symbol": symbol,
         "base_date": base_date,
+        "before_cutoff": received < CUTOFF_KR,
         "signal_direction": signal_direction,
         "observed_at": received,
         "first_received_at": received,
@@ -643,3 +644,20 @@ async def test_reader_sql_only_selects():
     )
     for word in ("INSERT ", "UPDATE ", "DELETE ", "TRUNCATE ", "COMMIT"):
         assert word not in source, word
+
+
+async def test_toss_counts_distinguish_loaded_from_usable(monkeypatch):
+    _patch(
+        monkeypatch,
+        toss=[
+            _toss_row(signal_direction="HOLD"),
+            _toss_row(symbol="000660", received_at=CUTOFF_KR),
+        ],
+    )
+    counts = {}
+    result = await ed.event_direction(
+        _FakeDB(), ["005930", "000660"], "kr", CUTOFF_KR, toss_counts=counts
+    )
+    assert result["005930"].direction == 0
+    assert result["000660"].missing
+    assert counts == {"loaded": 2, "usable_before_cutoff": 1}

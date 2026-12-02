@@ -911,6 +911,9 @@ components:
             or earnings_result.'
         label:
           enum: [점수 반영 · 미검증, null]
+        provisional:
+          type: boolean
+          description: Toss intraday flag for the contributing investor ranks.
       additionalProperties: false
       type: object
       required: [state, reason, value, weight, source, label]

@@ -67,8 +67,7 @@ event_direction = { weight = "1", buy = 1, sell = -1, validation_state = "provis
 # session. A rising move favors buy and disfavors sell. KR, US and Upbit only:
 # Binance records no minute bars here.
 intraday_move = { weight = "1", buy = 1, sell = -1, validation_state = "provisional" }
-# Declared slot: no reader until its table lands (hk 7826/7827). It reports
-# source_state "not_collected", never a zero value.
+# hk 8116: signed foreign + institution net KRW from point-in-time Toss rankings.
 intraday_investor_flow = { weight = "1", buy = 1, sell = -1, validation_state = "provisional" }
 
 # Optional intraday factors for a separately versioned research policy.
