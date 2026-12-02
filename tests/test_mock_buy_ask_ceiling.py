@@ -1,10 +1,4 @@
-"""hk 8070 — mock-only limit buy may reach the fresh best ask.
-
-A kis_mock limit buy above the last trade is allowed up to the fresh KR best ask,
-never above last * (1 + BUY_MARKETABLE_MAX_PREMIUM). Any doubt about the ask
-(unavailable, empty, stale, read error, non-KR market) keeps the last-trade
-refusal. Live account modes take the unchanged branch and keep the old message.
-"""
+"""Limit-buy price validation using the order venue's fresh best ask."""
 
 from __future__ import annotations
 
@@ -59,7 +53,7 @@ async def _preview(price: float, *, is_mock: bool, market_type: str = "equity_kr
 async def test_kis_mock_buy_at_ask_above_last_is_allowed(monkeypatch):
     monkeypatch.setattr(
         order_validation,
-        "_fresh_best_ask_for_mock_buy",
+        "_fresh_best_ask_for_buy",
         AsyncMock(return_value=ASK),
     )
 
@@ -75,7 +69,7 @@ async def test_kis_mock_buy_at_ask_above_last_is_allowed(monkeypatch):
 async def test_kis_mock_buy_above_ask_is_refused_naming_ask(monkeypatch):
     monkeypatch.setattr(
         order_validation,
-        "_fresh_best_ask_for_mock_buy",
+        "_fresh_best_ask_for_buy",
         AsyncMock(return_value=ASK),
     )
 
@@ -90,7 +84,7 @@ async def test_kis_mock_buy_above_ask_is_refused_naming_ask(monkeypatch):
 async def test_kis_mock_buy_ask_unavailable_keeps_last_trade_rule(monkeypatch):
     monkeypatch.setattr(
         order_validation,
-        "_fresh_best_ask_for_mock_buy",
+        "_fresh_best_ask_for_buy",
         AsyncMock(return_value=None),
     )
 
@@ -109,7 +103,7 @@ async def test_kis_mock_buy_ask_above_band_is_capped_at_last_band(monkeypatch):
     high_ask = LAST * 1.10
     monkeypatch.setattr(
         order_validation,
-        "_fresh_best_ask_for_mock_buy",
+        "_fresh_best_ask_for_buy",
         AsyncMock(return_value=high_ask),
     )
 
@@ -126,7 +120,7 @@ async def test_kis_mock_buy_ask_above_band_is_capped_at_last_band(monkeypatch):
 @pytest.mark.asyncio
 async def test_kis_mock_buy_at_or_below_last_never_reads_ask(monkeypatch):
     spy = AsyncMock(return_value=ASK)
-    monkeypatch.setattr(order_validation, "_fresh_best_ask_for_mock_buy", spy)
+    monkeypatch.setattr(order_validation, "_fresh_best_ask_for_buy", spy)
 
     result = await _preview(LAST, is_mock=True)
 
@@ -136,57 +130,101 @@ async def test_kis_mock_buy_at_or_below_last_never_reads_ask(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("market_type", ["equity_us", "crypto"])
-async def test_mock_buy_above_last_outside_kr_keeps_last_rule(monkeypatch, market_type):
-    spy = AsyncMock(return_value=_book())
-    monkeypatch.setattr(order_validation.market_data_service, "get_orderbook", spy)
+@pytest.mark.parametrize("is_mock", [False, True])
+async def test_kis_us_keeps_last_rule_without_a_matching_orderbook(
+    monkeypatch, is_mock
+):
+    read = AsyncMock()
+    monkeypatch.setattr(order_validation.market_data_service, "get_orderbook", read)
 
-    result = await _preview(ASK, is_mock=True, market_type=market_type)
+    result = await _preview(ASK, is_mock=is_mock, market_type="equity_us")
 
     assert "reference=last" in result["error"]
-    spy.assert_not_awaited()
+    assert "no proven ask source" in result["error"]
+    read.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_live_buy_above_last_is_byte_identical_and_never_reads_ask(monkeypatch):
-    """Live account modes (is_mock=False) keep the exact old refusal text and
-    never call the ask reader, even when a fresh ask is available."""
-    spy = AsyncMock(return_value=ASK)
-    monkeypatch.setattr(order_validation, "_fresh_best_ask_for_mock_buy", spy)
+@pytest.mark.parametrize(
+    ("market_type", "symbol", "is_mock", "is_nxt_eligible", "book_market"),
+    [
+        ("equity_kr", "005930", True, False, "J"),
+        ("equity_kr", "005930", False, False, "J"),
+        ("equity_kr", "005930", False, True, "UN"),
+        ("crypto", "KRW-BTC", False, False, "crypto"),
+    ],
+)
+async def test_buy_preview_uses_the_right_book_and_falls_back(
+    monkeypatch, market_type, symbol, is_mock, is_nxt_eligible, book_market
+):
+    from app.services.brokers.kis import domestic_orders
 
-    result = await _preview(ASK, is_mock=False)
-
-    assert result == {
-        "symbol": "005930",
-        "side": "buy",
-        "order_type": "limit",
-        "current_price": LAST,
-        "price": ASK,
-        "error": f"Buy price {ASK} exceeds current price {LAST}",
-    }
-    spy.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_default_is_mock_is_live_path(monkeypatch):
-    """The default (no is_mock argument) is the live path; the mock branch is off."""
-    spy = AsyncMock(return_value=ASK)
-    monkeypatch.setattr(order_validation, "_fresh_best_ask_for_mock_buy", spy)
-
-    result = await order_validation._preview_buy(
-        symbol="005930",
-        order_type="limit",
-        quantity=1,
-        price=ASK,
-        current_price=LAST,
-        market_type="equity_kr",
+    monkeypatch.setattr(
+        domestic_orders, "is_nxt_eligible", AsyncMock(return_value=is_nxt_eligible)
     )
+    now = dt.datetime(2026, 12, 2, 12, 0, tzinfo=now_kst().tzinfo)
+    monkeypatch.setattr(order_validation, "now_kst", lambda: now)
+    read = AsyncMock()
+    if market_type == "equity_kr":
+        client = AsyncMock(inquire_orderbook_snapshot=read)
+        monkeypatch.setattr(order_validation, "KISClient", lambda: client)
+    else:
+        monkeypatch.setattr(order_validation.market_data_service, "get_orderbook", read)
 
-    assert result["error"] == f"Buy price {ASK} exceeds current price {LAST}"
-    spy.assert_not_awaited()
+    def set_book(ask=ASK, *, at=now):
+        if market_type == "equity_kr":
+            read.return_value = (
+                {
+                    "aspr_acpt_hour": at.strftime("%H%M%S"),
+                    "askp1": "" if ask is None else str(ask),
+                    "askp_rsqn1": "" if ask is None else "1",
+                },
+                {},
+            )
+        else:
+            read.return_value = _book(ask=ask, as_of=at)
+
+    set_book()
+
+    async def preview(price, *, side="buy"):
+        return await order_validation._preview_order(
+            symbol=symbol,
+            side=side,
+            order_type="limit",
+            quantity=1,
+            price=price,
+            current_price=LAST,
+            market_type=market_type,
+            is_mock=is_mock,
+        )
+
+    assert "error" not in await preview(ASK)
+    read.assert_awaited_once_with(symbol, book_market)
+    assert "reference=ask" in (await preview(ASK + 1))["error"]
+
+    set_book(BAND_CEILING + 100)
+    refusal = (await preview(BAND_CEILING + 1))["error"]
+    assert "reference=last" in refusal
+    assert "band ceiling" in refusal
+    assert "error" not in await preview(BAND_CEILING)
+
+    set_book(at=now - dt.timedelta(seconds=60))
+    assert "fresh best ask unavailable" in (await preview(ASK))["error"]
+
+    set_book(None)
+    assert "fresh best ask unavailable" in (await preview(ASK))["error"]
+    assert "error" not in await preview(LAST)
+
+    # The sell branch bypasses the buy ask reader, including on the live routes.
+    read.reset_mock()
+    sell = AsyncMock(return_value={"side": "sell"})
+    monkeypatch.setattr(order_validation, "_preview_sell", sell)
+    assert await preview(ASK, side="sell") == {"side": "sell"}
+    sell.assert_awaited_once()
+    read.assert_not_awaited()
 
 
-# --- helper: _fresh_best_ask_for_mock_buy -----------------------------------
+# --- helper: _fresh_best_ask_for_buy -----------------------------------
 
 
 @pytest.mark.asyncio
@@ -197,8 +235,8 @@ async def test_helper_returns_fresh_best_ask(monkeypatch):
         AsyncMock(return_value=_book(as_of=now_kst() - dt.timedelta(seconds=1))),
     )
 
-    assert await order_validation._fresh_best_ask_for_mock_buy(
-        "005930", "equity_kr"
+    assert await order_validation._fresh_best_ask_for_buy(
+        "KRW-BTC", "crypto", is_mock=False
     ) == pytest.approx(ASK)
 
 
@@ -211,7 +249,9 @@ async def test_helper_stale_ask_returns_none(monkeypatch):
     )
 
     assert (
-        await order_validation._fresh_best_ask_for_mock_buy("005930", "equity_kr")
+        await order_validation._fresh_best_ask_for_buy(
+            "KRW-BTC", "crypto", is_mock=False
+        )
         is None
     )
 
@@ -225,7 +265,9 @@ async def test_helper_future_timestamp_beyond_skew_returns_none(monkeypatch):
     )
 
     assert (
-        await order_validation._fresh_best_ask_for_mock_buy("005930", "equity_kr")
+        await order_validation._fresh_best_ask_for_buy(
+            "KRW-BTC", "crypto", is_mock=False
+        )
         is None
     )
 
@@ -241,7 +283,9 @@ async def test_helper_missing_timestamp_returns_none(monkeypatch):
     )
 
     assert (
-        await order_validation._fresh_best_ask_for_mock_buy("005930", "equity_kr")
+        await order_validation._fresh_best_ask_for_buy(
+            "KRW-BTC", "crypto", is_mock=False
+        )
         is None
     )
 
@@ -257,7 +301,9 @@ async def test_helper_naive_timestamp_returns_none(monkeypatch):
     )
 
     assert (
-        await order_validation._fresh_best_ask_for_mock_buy("005930", "equity_kr")
+        await order_validation._fresh_best_ask_for_buy(
+            "KRW-BTC", "crypto", is_mock=False
+        )
         is None
     )
 
@@ -271,7 +317,9 @@ async def test_helper_empty_book_returns_none(monkeypatch):
     )
 
     assert (
-        await order_validation._fresh_best_ask_for_mock_buy("005930", "equity_kr")
+        await order_validation._fresh_best_ask_for_buy(
+            "KRW-BTC", "crypto", is_mock=False
+        )
         is None
     )
 
@@ -285,7 +333,9 @@ async def test_helper_read_error_returns_none(monkeypatch):
     )
 
     assert (
-        await order_validation._fresh_best_ask_for_mock_buy("005930", "equity_kr")
+        await order_validation._fresh_best_ask_for_buy(
+            "KRW-BTC", "crypto", is_mock=False
+        )
         is None
     )
 
@@ -296,6 +346,9 @@ async def test_helper_non_kr_never_reads_book(monkeypatch):
     monkeypatch.setattr(order_validation.market_data_service, "get_orderbook", spy)
 
     assert (
-        await order_validation._fresh_best_ask_for_mock_buy("AAPL", "equity_us") is None
+        await order_validation._fresh_best_ask_for_buy(
+            "AAPL", "equity_us", is_mock=False
+        )
+        is None
     )
     spy.assert_not_awaited()
