@@ -168,6 +168,68 @@ def native_lookup_keys(
     ]
 
 
+# Reasons a fan-out records for a route that provably did not send. A handler's
+# error_code outside this set is not trusted as a reason: it collapses to
+# ``native_not_submitted``, so free text never becomes a closed reason.
+NOT_SUBMITTED_REASONS = frozenset(
+    {
+        "native_not_submitted",
+        "preview_failed",
+        "price_guard",
+        "attribution_required",
+        "signal_record_unavailable",
+    }
+)
+# KIS reports its pre-reservation failures as free text only. The preview stage
+# runs before any intent reservation or POST, so its refusal is provably unsent
+# when the result also carries no ledger or send-intent evidence.
+KIS_PREVIEW_FAILED_PREFIX = "Order preview failed: "
+KIS_PRICE_GUARD_TEXT = "exceeds current price"
+SEND_EVIDENCE_KEYS = (
+    "ledger_id",
+    "ledger_row_id",
+    "ledger_status",
+    "status",
+    "idempotency_key",
+    "broker_order_id",
+    "order_id",
+    "intent_row_id",
+    "send_intent_id",
+)
+
+
+def _kis_preview_refusal(route: str, result: dict) -> str | None:
+    if route != "kis_mock" or result.get("success") is not False:
+        return None
+    if any(result.get(key) not in (None, "") for key in SEND_EVIDENCE_KEYS):
+        return None
+    error = result.get("error")
+    if not isinstance(error, str) or not error.startswith(KIS_PREVIEW_FAILED_PREFIX):
+        return None
+    if KIS_PRICE_GUARD_TEXT in error:
+        return "price_guard"
+    return "preview_failed"
+
+
+def _handler_proves_not_sent(result: dict) -> bool:
+    # Kiwoom (KR/US) sets these together on a pre-POST refusal for an identity
+    # the call created. A replayed identity that an earlier attempt may have
+    # sent omits ``status`` or reports ``reconcile_required``, so it stays
+    # ambiguous.
+    return (
+        result.get("success") is False
+        and result.get("status") == "not_submitted"
+        and result.get("reconcile_required") is False
+    )
+
+
+def _handler_not_submitted_reason(result: dict) -> str:
+    code = result.get("error_code")
+    if isinstance(code, str) and code in NOT_SUBMITTED_REASONS:
+        return code
+    return "native_not_submitted"
+
+
 def dispatch_outcome(route: str, result: dict) -> tuple[str, str | None, str | None]:
     ledger_id = result.get("ledger_id", result.get("ledger_row_id"))
     key = str(ledger_id) if type(ledger_id) is int and ledger_id > 0 else None
@@ -192,10 +254,16 @@ def dispatch_outcome(route: str, result: dict) -> tuple[str, str | None, str | N
         ):
             reason = "native_not_submitted"
         return "not_submitted", key, reason
+    kis_reason = _kis_preview_refusal(route, result)
+    if kis_reason is not None:
+        return "not_submitted", key, kis_reason
+    if status == "not_submitted":
+        if _handler_proves_not_sent(result):
+            return "not_submitted", key, _handler_not_submitted_reason(result)
+        return "uncertain", key, None
     if status in {
         "accepted",
         "rejected",
-        "not_submitted",
         "canceled",
         "filled",
         "partially_filled",
@@ -299,6 +367,9 @@ async def fan_out(sessions, signal: Signal, args: argparse.Namespace) -> dict:
             try:
                 result = await native_place(route, signal, args.quantity, args.price)
             except Exception:
+                # An exception never proves absence: a handler's pre-send proof
+                # is a returned result, which an exception cannot carry. It stays
+                # uncertain (empty result), never not_submitted.
                 result = {}
             status, ledger_key, reason = dispatch_outcome(route, result)
             await append_event(

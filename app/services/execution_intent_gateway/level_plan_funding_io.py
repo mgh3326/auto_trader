@@ -1,9 +1,17 @@
-"""hk 8027 — the I/O behind :mod:`level_plan_funding`: lock, cash read, record.
+"""hk 8027 / hk 8061 — the I/O behind :mod:`level_plan_funding`: lock, cash read, record.
 
 * :class:`SqlAccountLock` — one funding round per account at a time, across
-  processes: a transaction-scoped advisory lock held on a session that does nothing
-  else, released by its rollback (so a crash can never leave it held). It is tried,
-  not waited for, so a waiting round holds no pooled connection.
+  processes: a PostgreSQL **session-level** advisory lock on a **dedicated**
+  connection, committed right after it is taken. The earlier transaction-scoped
+  form kept a backend ``idle in transaction`` for the whole round, so a server
+  ``idle_in_transaction_session_timeout`` shorter than the round would kill it and
+  release the lock silently while the round went on (hk 8061; the same hazard the
+  Telegram callback inbox documents as R30). Taking, committing, releasing and
+  invalidating a possibly-locked backend are that inbox's hardened
+  ``PostgresJobAdvisoryLock``; this module adds the one thing the funding round
+  needs on top: :meth:`HeldLock.check`, which proves the lock is still the round's
+  own by asking the same backend for its pid. The lock is *tried*, not waited for,
+  so a waiting round holds no pooled connection.
 * :class:`KisMockCashReader` — the configured kis_mock account's orderable cash,
   read from ``inquire-balance`` (``is_mock=True`` fixed). It reads the broker row
   itself rather than ``KISClient.inquire_domestic_cash_balance``'s summary, whose
@@ -21,27 +29,33 @@ this module reaches no broker.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from typing import Any, Final
+from typing import Any, Final, Protocol
 
-from sqlalchemy import func, select, text
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.execution_intent_gateway.level_plan_funding import (
     AccountLockBusy,
+    AccountLockLost,
     CashRead,
     CashUnknown,
     FundingEntry,
+    HeldLock,
     parse_orderable_cash,
 )
+from app.services.order_proposals.callback_inbox.locks import PostgresJobAdvisoryLock
 
 logger = logging.getLogger(__name__)
 
 LOCK_PREFIX: Final = "review.level_plan_funding:"
+
+_BACKEND_PID = text("SELECT pg_backend_pid()")
 
 _INSERT = text(
     """
@@ -57,21 +71,100 @@ _INSERT = text(
 )
 
 
+def account_lock_key(account_ref: str) -> int:
+    """The signed 64-bit advisory key of an account: a pure function of its reference."""
+    digest = hashlib.sha256(f"{LOCK_PREFIX}{account_ref}".encode()).digest()
+    return int.from_bytes(digest[:8], "big", signed=True)
+
+
+class LockBackend(Protocol):
+    """One attempt at the account lock. ``PostgresJobAdvisoryLock`` plus a liveness read."""
+
+    async def try_acquire(self, key: int) -> bool: ...
+
+    async def release(self, key: int) -> None: ...
+
+    async def holds(self) -> bool:
+        """``True`` only if the backend that took the lock is still this one."""
+        ...
+
+
+class AccountLockBackend(PostgresJobAdvisoryLock):
+    """A session-level advisory lock that remembers which backend took it.
+
+    A SQLAlchemy connection whose backend was killed may transparently reconnect on
+    its next use, to a *new* backend that holds no lock, so "the query worked" proves
+    nothing. The backend pid, read right after the lock was taken (and committed, so
+    the backend is not idle in a transaction), is what a later read is compared to:
+    a session-level lock lives exactly as long as the backend that took it.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._pid: int | None = None
+
+    async def _read_pid(self) -> int:
+        connection = self._connection
+        if connection is None:
+            raise RuntimeError("the lock is not held")
+        pid = int((await connection.execute(_BACKEND_PID)).scalar_one())
+        # Close the transaction the read opened: the backend must not sit idle in one.
+        await connection.commit()
+        return pid
+
+    async def try_acquire(self, key: int) -> bool:
+        if not await super().try_acquire(key):
+            return False
+        try:
+            self._pid = await self._read_pid()
+        except BaseException:
+            # The lock is taken but its owner is unknown: give it back, never keep it.
+            try:
+                await self.release(key)
+            finally:
+                self._pid = None
+            raise
+        return True
+
+    async def holds(self) -> bool:
+        if self._connection is None or self._pid is None:
+            return False
+        try:
+            return await self._read_pid() == self._pid
+        except Exception:  # noqa: BLE001 - a backend that cannot answer does not hold
+            return False
+
+
+class _Lease:
+    """What a round holds while it holds the account."""
+
+    def __init__(self, backend: LockBackend, account_ref: str) -> None:
+        self._backend = backend
+        self._account_ref = account_ref
+
+    async def check(self) -> None:
+        if not await self._backend.holds():
+            raise AccountLockLost(self._account_ref)
+
+
 class SqlAccountLock:
     """The per-account lock, taken without waiting on a pooled connection.
 
-    A transaction-scoped advisory lock is *tried* on a short session; a loser gives
-    its connection back and sleeps before trying again, so a round that waits holds
-    no connection. (A blocking ``pg_advisory_xact_lock`` would make every waiter hold
-    one, and the round that holds the lock needs more connections to finish.) The
-    winner keeps its session, and with it the lock, until its body ends and the
-    rollback releases it. After ``timeout`` seconds the wait ends in
-    :class:`AccountLockBusy`.
+    The lock is *tried* on a dedicated connection; a loser gives that connection
+    back before it sleeps and tries again, so a round that waits holds none. (A
+    blocking ``pg_advisory_lock`` would make every waiter hold one, and the round
+    that holds the lock needs more connections to finish.) The winner keeps its
+    connection, and with it the lock, until the body ends; release unlocks, or
+    terminates the backend when it cannot prove the unlock. After ``timeout``
+    seconds the wait ends in :class:`AccountLockBusy`.
+
+    ``backend`` makes one attempt's lock object; the default is
+    :class:`AccountLockBackend`.
     """
 
     def __init__(
         self,
-        session_factory: Callable[[], AsyncSession],
+        backend: Callable[[], LockBackend] = AccountLockBackend,
         *,
         timeout: float = 20.0,
         first_backoff: float = 0.05,
@@ -79,7 +172,7 @@ class SqlAccountLock:
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
-        self._session_factory = session_factory
+        self._backend = backend
         self._timeout = timeout
         self._first = first_backoff
         self._max = max_backoff
@@ -87,25 +180,18 @@ class SqlAccountLock:
         self._sleep = sleep
 
     @asynccontextmanager
-    async def hold(self, account_ref: str) -> AsyncIterator[None]:
-        key = func.hashtextextended(f"{LOCK_PREFIX}{account_ref}", 0)
+    async def hold(self, account_ref: str) -> AsyncIterator[HeldLock]:
+        key = account_lock_key(account_ref)
         deadline = self._clock() + self._timeout
         backoff = self._first
         while True:
-            session = self._session_factory()
-            try:
-                got = (
-                    await session.execute(select(func.pg_try_advisory_xact_lock(key)))
-                ).scalar()
-                if got:
-                    try:
-                        yield
-                    finally:
-                        await session.rollback()
-                    return
-                await session.rollback()
-            finally:
-                await session.close()
+            backend = self._backend()
+            if await backend.try_acquire(key):
+                try:
+                    yield _Lease(backend, account_ref)
+                finally:
+                    await backend.release(key)
+                return
             if self._clock() + backoff > deadline:
                 raise AccountLockBusy(account_ref)
             await self._sleep(backoff)

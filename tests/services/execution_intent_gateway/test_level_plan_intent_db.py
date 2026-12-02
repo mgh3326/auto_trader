@@ -174,7 +174,7 @@ class Rig:
         self.cash = FreshCash()
         self.funding = Funding(
             cash=self.cash,
-            lock=SqlAccountLock(AsyncSessionLocal),
+            lock=SqlAccountLock(),
             recorder=SqlFundingRecorder(AsyncSessionLocal),
         )
         self.gateway = IntentGateway(

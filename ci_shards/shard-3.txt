@@ -268,6 +268,7 @@ tests/services/execution_intent_gateway/test_kis_us_day_shadow.py
 tests/services/execution_intent_gateway/test_kis_us_day_shadow_db.py
 tests/services/execution_intent_gateway/test_level_plan_funding.py
 tests/services/execution_intent_gateway/test_level_plan_funding_db.py
+tests/services/execution_intent_gateway/test_level_plan_reservation_check.py
 tests/services/execution_ledger/test_fill_intent_alert.py
 tests/services/execution_ledger/test_kis_lots.py
 tests/services/execution_ledger/test_kis_lots_sell_evidence.py
