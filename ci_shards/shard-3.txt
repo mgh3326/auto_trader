@@ -266,6 +266,8 @@ tests/services/execution_intent_gateway/test_intent_fills_db.py
 tests/services/execution_intent_gateway/test_kis_mock_forwarder.py
 tests/services/execution_intent_gateway/test_kis_us_day_shadow.py
 tests/services/execution_intent_gateway/test_kis_us_day_shadow_db.py
+tests/services/execution_intent_gateway/test_level_plan_funding.py
+tests/services/execution_intent_gateway/test_level_plan_funding_db.py
 tests/services/execution_ledger/test_fill_intent_alert.py
 tests/services/execution_ledger/test_kis_lots.py
 tests/services/execution_ledger/test_kis_lots_sell_evidence.py
@@ -541,6 +543,7 @@ tests/test_hk6758_kr_mover_source_migration.py
 tests/test_hk6968_news_timing_responses.py
 tests/test_hk7205_tv_dead_fields.py
 tests/test_hk7347_krx_short_balance_migration.py
+tests/test_hk8027_level_plan_funding_migration.py
 tests/test_hk8034_flow_confirm_migration.py
 tests/test_hk8035_kr_program_trading_migration.py
 tests/test_invest_action_readiness.py

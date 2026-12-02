@@ -2235,6 +2235,7 @@ E1 의도 발급(hk 8004), Fillwire 감시(hk 7465), 회고(hk 7963/7995)가 이
   스키마로 검증하고 Pydantic 모델과 파일의 필드 집합이 같음을 고정한다. 소비자 핀(`consumers.lock`)은 이 계약에 아직 없다.
 - **테스트**: `tests/services/level_plans/test_v2.py`(사상·읽기 모양·v1 골든), `test_migration_v2_shape.py`(오프라인 렌더, 어휘·CHECK 대조),
 - **E1 소비 (hk 8004)**: level plan 버전 행 하나가 `kis_mock`/KRX 의 불변 E1 v3 의도가 된다 — `scoring_run_id`·batch·plan row·plan 버전을 의도에 결속하고, 같은 (market, symbol)에 더 높은 `plan_version` 이 있으면 아무것도 발급하지 않는다. 규칙·거부 코드·결정성·기존 주문 상태 읽기는 브로커·레저 계약의 「v3 의도 — level plan 버전 결속 (hk 8004)」 절이다. 이 읽기 계약의 필드·어휘는 바뀌지 않았다.
+- **매수 현금 예약 (hk 8027)**: 같은 시점에 트리거된 매수 계획은 `inputs.scoring_rank`/`scoring_score`(읽기 API 의 `scoring_rank`/`scoring_score`와 같은 값) 순으로 모의 계좌의 주문가능현금에서 차례로 예약된다. 읽기 계약의 필드·어휘는 바뀌지 않았고, 규칙은 브로커·레저 계약의 「v3 의도 — level plan 매수의 현금 예약과 예산 우선순위 (hk 8027)」 절이다.
   `test_store_db.py`(CI DB: 쓰기 왕복·v2 이전 행 파생·CHECK 거부), `tests/contracts/test_level_plans_v2_contract.py`.
 
 ### 레벨 플랜 v2 규칙 — 매수 방법 하나, 감축 방법 하나 (hk 8003)

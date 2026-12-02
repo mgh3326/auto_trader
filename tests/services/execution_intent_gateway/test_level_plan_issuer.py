@@ -60,11 +60,14 @@ from tests.services.execution_intent_gateway.level_plan_support import (
     NOW,
     SCORING_RUN,
     SYMBOL,
+    FakeCash,
     FakeEvidence,
     FakeSource,
     LevelTable,
+    MemoryRecorder,
     MemoryWriter,
     fake_close,
+    make_funding,
     plan_row,
 )
 from tests.services.execution_intent_gateway.support import (
@@ -89,6 +92,9 @@ class Harness:
         self.evidence = FakeEvidence(events=self.events)
         self.writer = MemoryWriter(self.store, events=self.events)
         self.cancelled: list[str] = []
+        self.cash = FakeCash()
+        self.recorder = MemoryRecorder()
+        self.funding = make_funding(self.cash, recorder=self.recorder)
 
     async def cancel(self, child: Any) -> Any:
         self.events.append(f"cancel:{child.idempotency_key}")
@@ -105,6 +111,7 @@ class Harness:
         cancel: bool = True,
         close: Any = fake_close,
     ) -> Any:
+        self.cash.read_at = now  # the broker answers at the scenario's clock
         return await issue_level_plan_intent(
             self.source,
             self.evidence,
@@ -113,6 +120,7 @@ class Harness:
                 plan_id=plan_id, position=position, account_ref=account_ref
             ),
             now=now,
+            funding=self.funding,
             cancel=self.cancel if cancel else None,
             session_close=close,
         )
@@ -484,6 +492,10 @@ def test_the_refusal_vocabulary_is_closed_and_every_code_is_exercised() -> None:
         "prior_fills_invalid",
         "no_remaining_quantity",
         "intent_conflict",
+        # hk 8027: exercised in test_level_plan_funding.py
+        "not_funded",
+        "cash_unknown",
+        "account_busy",
     }
     assert seen == REFUSAL_CODES
     with pytest.raises(ValueError):

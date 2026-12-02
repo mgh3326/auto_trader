@@ -8,7 +8,8 @@ No database, no broker. ``FakeSource`` answers the issuer's reads from a
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import contextlib
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime, time
 from decimal import Decimal
@@ -20,6 +21,13 @@ from app.schemas.execution_intent import LevelPlanIntentV3, contract_digest
 from app.services.execution_intent_gateway.decisions import (
     ChildSnapshot,
     IntentSnapshot,
+)
+from app.services.execution_intent_gateway.level_plan_funding import (
+    AccountLockBusy,
+    CashRead,
+    CashUnknown,
+    Funding,
+    FundingEntry,
 )
 from app.services.execution_intent_gateway.level_plan_source import (
     LevelPlanRow,
@@ -156,6 +164,28 @@ class FakeSource:
             )
         return found
 
+    async def account_buy_intents(self, *, since: datetime) -> list[PriorIntent]:
+        found = []
+        for intent in self.store.intents.values():
+            if (
+                intent.account != "kis_mock"
+                or intent.side != "buy"
+                or intent.expires_at < since
+            ):
+                continue
+            session = None
+            if intent.level_plan_id is not None:
+                row = self.table.rows.get(intent.level_plan_id)
+                session = None if row is None else row.session_date
+            found.append(
+                PriorIntent(
+                    intent=intent,
+                    children=tuple(self.store._of(intent.intent_id)),
+                    batch_session_date=session,
+                )
+            )
+        return found
+
 
 class FakeEvidence:
     """The kis_mock ledger evidence: set ``ledger`` (by order root) and ``filled``."""
@@ -231,3 +261,72 @@ class MemoryWriter:
 
 def with_plan(snapshot: IntentSnapshot, **overrides: Any) -> IntentSnapshot:
     return replace(snapshot, **overrides)
+
+
+# --- funding (hk 8027) -------------------------------------------------------------
+
+
+class FakeCash:
+    """The account's orderable cash. ``krw`` can be changed between rounds (the
+    broker debits a fill and credits a cancel); ``error`` makes the read unknown.
+    """
+
+    def __init__(
+        self,
+        krw: int = 1_000_000_000,
+        *,
+        error: str | None = None,
+        read_at: datetime = NOW,
+    ) -> None:
+        self.krw = krw
+        self.error = error
+        self.read_at = read_at
+        self.reads = 0
+
+    async def read(self) -> CashRead:
+        self.reads += 1
+        if self.error is not None:
+            raise CashUnknown(self.error)
+        return CashRead(orderable_krw=self.krw, read_at=self.read_at)
+
+
+class FakeLock:
+    """Records that a round held the account lock around its work."""
+
+    def __init__(self, events: list[str] | None = None) -> None:
+        self.events = events if events is not None else []
+        self.held: list[str] = []
+        #: Another round holds the account for the whole wait.
+        self.busy = False
+
+    @contextlib.asynccontextmanager
+    async def hold(self, account_ref: str) -> AsyncIterator[None]:
+        if self.busy:
+            raise AccountLockBusy(account_ref)
+        self.held.append(account_ref)
+        self.events.append(f"lock:{account_ref}")
+        try:
+            yield
+        finally:
+            self.events.append(f"unlock:{account_ref}")
+
+
+class MemoryRecorder:
+    def __init__(self) -> None:
+        self.entries: list[FundingEntry] = []
+
+    async def record(self, entries: Sequence[FundingEntry]) -> None:
+        self.entries.extend(entries)
+
+
+def make_funding(
+    cash: FakeCash | None = None,
+    *,
+    lock: FakeLock | None = None,
+    recorder: MemoryRecorder | None = None,
+) -> Funding:
+    return Funding(
+        cash=cash or FakeCash(),
+        lock=lock or FakeLock(),
+        recorder=recorder,
+    )
