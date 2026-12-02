@@ -53,6 +53,7 @@
 - 레벨 플랜 — fillwire 대기 주문 (hk 7464)
 - KR 세션 재생 — 정규장 종가·15:40 창·NXT 애프터와 호가 기준 체결 판정 (hk 7589, NXT 호가 테이프 hk 7639)
 - 후보 이벤트 방향 입력 `event_direction` (hk 7859)
+- KR 종목 퍼널 추적 `get_kr_symbol_funnel` (hk 8013)
 
 ## 기준 원문 계약
 
@@ -2860,6 +2861,42 @@ JSON 보고서를 표준 출력에만 쓰고, `--out` 은 새 파일 하나만 �
   (문서화된 테이프 형식으로 만든 합성 줄: 체결 가능·가격 부족·잔량 부족·행 없음·재연결 공백·결정 뒤 수신 행). 실데이터 값은
   운영 리더로 CLI 를 돌려 확인한다.
 
+### 후보 점수 빌드 시도 기록과 신선도 블록 (hk 8012)
+
+2026-12-02 07:52 KST KR 점수 빌드가 실패했지만(hk 8010) 보드는 12-01 회차를 그대로 보였다. 실패한 빌드는
+롤백되어 아무 흔적도 남기지 않았기 때문이다. 이제 모든 빌드 시도가 추가 전용 행을 남기고, 읽기가 그것을
+회차 옆에 보여 준다. 🔴 기록은 증거이지 권한이 아니다: 기록 쓰기가 실패하거나 표가 없어도 빌드·커밋은 막히지 않고
+막히면 안 된다(경고 로그만).
+
+- **표** `review.candidate_scoring_attempts`(마이그레이션 `20261202_hk8012_attempts`, 추가형): `id`, `market`,
+  `trigger_kind`(`schedule`|`change`), `cutoff_at`, `started_at`, `finished_at`, `outcome`(`stored`|`failed`),
+  `failure_reason`(닫힌 `database_error`|`timeout`|`build_error`), `exception_class`(예외 클래스 이름만, 메시지 없음, 100자 이하),
+  `run_id`(저장된 회차 FK). CHECK 가 `stored` ⇒ `run_id` 있음·실패 열 없음, `failed` ⇒ `run_id` 없음·사유와 클래스 있음을 강제한다.
+  UPDATE·DELETE·TRUNCATE 는 모든 역할에 거부, `at_app` 은 조건부 SELECT·INSERT 만(하드룰 18), downgrade 는 행이 있으면 거부한다.
+  어휘의 두 사본(코드 `attempts.py` 와 마이그레이션)은 테스트가 같은 값임을 고정한다.
+- **쓰기** `app/services/candidate_scoring/attempts.py::build_and_commit`: `scripts.candidate_scoring build`(`schedule`)와
+  팔로워(`change`)가 `build_run`+`commit` 대신 이것을 부른다. `stored` 행은 회차와 같은 트랜잭션(savepoint)에서 커밋되고,
+  실패하면 롤백 뒤 새 트랜잭션에서 `failed` 행을 쓰고 원래 예외를 그대로 다시 올린다(팔로워 종료 동작 불변).
+  🔴 한계: SIGKILL·OOM·프로세스 시간 초과로 죽은 빌드는 아무것도 남기지 않는다(시작 행을 먼저 쓰면 UPDATE 가 필요한데
+  추가 전용이다). 스냅샷 고정·`detect_changes` 의 실패는 빌드 시도가 아니라서 기록하지 않는다.
+- **입력 수신 시각** 회차 payload 의 `_receipt_digests.last_received_at`(`receipt_digests` 가 쓴다): 기존 30분 수신 창
+  (`RECEIPT_OVERLAP`) 안에서 추적 종목 전체·모든 수신 소스의 가장 늦은 수신 시각이다. 창 안에 수신이 없으면 null 이고
+  이 필드가 없던 시절 회차는 키 자체가 없다. 읽을 때 사유는 `no_receipt_in_window`(기록됨, 창 안에 없음) /
+  `not_recorded`(옛 회차)다. 변경 감지 로직은 이 값을 읽지 않는다.
+- **읽기 블록** `scoring_status`(`read_scoring_status(db, market)` 하나): `latest_run`(`run_id`·`session`·`cutoff_at`·`stored_at`·
+  `price_basis_at`·`price_basis_reason`·`last_input_received_at`·`last_input_received_reason`), `latest_attempt`(결과 불문 최신),
+  `latest_failed_attempt`, `attempts_reason`. 🔴 `latest_failed_attempt` 는 **미해소 실패**일 때만 값이다: 최신 실패 시도가
+  최신 회차의 `stored_at` 뒤에 끝났거나 회차가 없을 때. 실패 뒤 회차가 저장됐으면 이력일 뿐이라 null 이다.
+  `attempts_reason` 은 `latest_attempt` 가 null 인 이유(`source_unavailable`: 표 없음, `none_recorded`: 기록 없음).
+  같은 블록이 `GET /trading/api/candidate-scoring`(`scoring_status` 키), MCP `get_candidate_scoring`(같은 키),
+  v1 `GET .../runs`(`RunPage.scoring_status`, 선택 필드)에 실린다. 요청한 `run_id` 가 옛 회차여도 블록은 시장의 최신 상태다.
+  기존 v1 필드·의미는 그대로다(추가만). 회차가 하나도 없으면 기존대로 404 / `candidate_scoring_run_not_found` 이며
+  그 경우 실패 시도는 보이지 않는다(첫 회차 이전의 한계).
+- **후속(이 PR 밖)** Factortrail 보드 머리말은 이 블록을 읽어 "마지막 성공 회차 시각 + 그 뒤 실패" 를 보여야 한다.
+  보드가 PostgreSQL 을 직접 읽는 경로를 쓰려면 위 hk 7788 의 명시 표 목록에 이 표를 넣는 별도 추가형 마이그레이션이 필요하다.
+- **테스트** `tests/services/candidate_scoring/test_attempts.py`(실패 행·사유·회차 없음, HTTP 와 MCP 동일 블록, 수신 시각),
+  `test_attempts_db.py`(CI), `tests/test_hk8012_scoring_attempts_migration.py`, v1 계약 `test_candidate_scoring_v1_contract.py`.
+
 ### Factortrail live board PostgreSQL reader (hk 7788)
 
 Factortrail's live board may read AT PostgreSQL through the dedicated
@@ -3092,3 +3129,40 @@ same predicate in its SQL. Rows without a parsable provider time never qualify
 AI summary. It is reference evidence for scoring, never a verified fact and
 never an order basis: the MCP response carries `provisional=true`, and no
 policy, gate, approval or order path reads these tables.
+
+### KR 종목 퍼널 추적 — "왜 안 샀나"를 저장 데이터로 (hk 8013)
+
+KR 종목 하나를 세션별로 저장된 데이터만으로 추적해 단계마다 닫힌 사유 하나를 낸다. 🔴 읽기 전용이다: 모든 문장이 SELECT 이고
+`REPEATABLE READ READ ONLY` 스냅샷 하나(`retro_v1.envelope.read_snapshot`) 안에서만 돈다. 브로커·주문·승인·원장 쓰기·스케줄러·라이브 조회는 없다
+(`tests/services/kr_symbol_funnel/test_static_guard.py` 가 import 폐쇄와 SELECT 전용을 고정). 마이그레이션 없음.
+
+- **표면**: `app/services/kr_symbol_funnel/`(`vocabulary`·`rules`(순수)·`reader`(SELECT 전용)·`service.trace`·`render`), CLI
+  `scripts/kr_symbol_funnel.py`, DEFAULT 프로필 MCP 도구 `get_kr_symbol_funnel(symbols, date=None, sessions=None)`(무게이트, KR 레인 allowlist
+  `spec:kr-symbol-funnel`). CLI 와 MCP 는 같은 `service.trace` 의 같은 행을 낸다(`render.payload`: `rows`·`summary`).
+- **세션**: `nxt_pre`(NTX 08:00–08:50), `regular`(KRX 09:00–15:30), `nxt_after`(NTX 15:40–20:00), KST. 한 호출 최대 30종목.
+- **단계(순서)와 행**: `nxt_eligibility`, `collection_target`, `first_minute`, `candidate_scoring`, `level_plan`, `trigger_order`, 그리고 `verdict`.
+  행 키는 `symbol, date, session, stage, state, reason, known_at, missing_source, detail`. `state` ∈ `passed`·`blocked`·`unknown`·`not_reached`.
+  `blocked` 의 `reason` 은 닫힌 다섯 — `not_targeted | delayed | condition_not_met | policy_hold | order_unfilled`. `unknown` 은 `reason="unknown"` 이고
+  `missing_source` 가 답을 줄 소스를 이름으로 댄다(비면 거부). `verdict` 는 `passed` 가 아닌 첫 단계(`detail.blocking_stage`)이고 전부 통과하면 `passed`(= 샀다).
+- **단계 규칙**: ① `nxt_eligibility` — NXT 세션만 `kr_symbol_universe.nxt_eligible`(false=`not_targeted`, NULL·행 없음=`unknown`). ② `collection_target` — 저장된
+  분봉 행(`research.kr_candles_1m`, backfill·promote 배치 제외)이 있으면 통과, 같은 venue·세그먼트에 다른 종목 행이 있는데 이 종목에 행도 저장된 출처
+  (pick log·최초 포착·보유 스냅샷·고정 목록)도 없으면 `not_targeted`, 출처는 있는데 행이 없으면 `unknown`(수집기 `targets_report` 는 저장되지 않는다), 그 구간에 어떤 종목 행도 없으면 `unknown`.
+  ③ `first_minute` — 첫 닫힌 분의 수신 지연(`first_receipt − (first_bar+1분)`) > 600초면 `delayed`, 행 없음은 `unknown`; 첫 호가 시각은 `--book-tape-dir`(CLI, NXT 세션만)를 줄 때만 `detail` 에 붙는다.
+  ④ `candidate_scoring` — 세션 종료 전에 저장된 KR 점수 회차: 당일 회차에서 순위가 있으면 통과, 최신 회차 매수판에 없으면 `not_targeted`, 제외·시장위험이면 `policy_hold`,
+  `below_minimum_readiness` + 대기 뉴스면 `delayed`(hk 8014), 필수 요인 결측 등은 `unknown`(요인 이름을 소스에 적는다), 회차가 없으면 `unknown`(실패한 시도는 저장되지 않는다, hk 8012).
+  ⑤ `level_plan` — 세션 종료 전에 관측된 해당 시장(`kr`/`kr_nxt`)의 유효 계획: `active` 통과, `watch` 는 `vocabulary.PLAN_WATCH_REASON` 로 정책성(`policy_hold`)·지연(`delayed`)·데이터 결측(`unknown`)으로 접고,
+  배치는 있는데 계획이 없으면 `not_targeted`, 배치가 없으면 `unknown`. ⑥ `trigger_order` — `active` 계획만: hk 7974 `evaluate_plan_ids`(수집 연속성 규칙 그대로, 평가 시각 = min(지금, 세션 종료 + 30분))의 결과로
+  미접촉·연속 증명 → `condition_not_met`, 연속 미증명 → `delayed`, 접촉은 체결이 아니다(`touch, not a fill`). 세션 구간의 매수 주문 기록(kis/kiwoom 모의·kis/toss 실계좌 원장의 `filled_qty`·상태, E1 child)이 있으면 — `review.execution_ledger` 는 읽지 않는다(원장 raw SQL 금지 가드, #1175; 체결 증거는 주문 원장의 `filled_qty` 뿐이라 원장 부킹 전의 체결은 보이지 않는다):
+  체결 → 통과, 열림·부분·거절(브로커)·취소 → `order_unfilled`, E1 거부 → `policy_hold`; 접촉했는데 주문 기록이 없으면 `unknown`.
+- **원칙**: 저장된 근거로 증명되지 않는 것은 `unknown` + 소스 이름이며 0·미체결·미접촉으로 채우지 않는다. `known_at` 은 우리가 처음 받은 시각(수신·저장)이다.
+- **실행(운영 데이터)**: `DATABASE_URL=<reader> uv run python -m scripts.kr_symbol_funnel --date YYYY-MM-DD --symbols 005930,000660 [--sessions nxt_pre,regular] [--format md|json] [--out NEW_FILE] [--book-tape-dir DIR]`.
+  로컬·CI 테스트는 DB 에 닿지 않고(`tests/services/kr_symbol_funnel/`, `tests/scripts/test_kr_symbol_funnel_cli.py`, `tests/mcp_server/test_kr_symbol_funnel_tool.py`), 실데이터 표는 배포된 이미지로 설계 세션이 pi 에서 돌린다.
+- `level_plans.outcomes.evaluate_plan_ids` 는 `read_outcomes` 에서 꺼낸 함수다(동작 불변, 호출자가 스냅샷을 소유).
+
+### KR 사례 회고 스크립트 (hk 7995)
+
+`scripts/kr_case_retro.py`는 종목·거래일별 KR 사례 회고 표(각 입력이 우리에게 알려진 시각, 후보 점수 회차 행, 분봉 수집 범위,
+일봉, 레벨 플랜 존재 여부, hk 7589 세션 재생 요약)를 저장된 데이터에서 다시 만드는 읽기 전용 도구다. 모든 질의는
+`REPEATABLE READ READ ONLY` 트랜잭션 하나의 SELECT뿐이며(`tests/scripts/test_kr_case_retro.py`가 질의 집합·트랜잭션 순서·
+주문/브로커 import 부재를 고정), 쓰기·스케줄러·MCP 연결이 없다. 저장된 데이터가 답하지 못하는 값은 0이 아니라 `unknown`과 그 출처로
+표시한다. 첫 보고서: `docs/research/kr-case-retro-2026-12-01.md`.

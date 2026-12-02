@@ -42,9 +42,9 @@ MODULE = _load(MIGRATION, "hk8004_migration")
 HK6991 = _load(PREVIOUS, "hk6991_for_hk8004_test")
 
 
-def test_the_revision_follows_the_level_plan_v2_head() -> None:
+def test_the_revision_follows_the_candidate_scoring_attempts_head() -> None:
     assert MODULE.revision == "20261202_hk8004_level_plan_intent"
-    assert MODULE.down_revision == "20261202_hk8002_plan_v2"
+    assert MODULE.down_revision == "20261202_hk8012_attempts"
     assert "# expand-contract: contract-step 8004" in MIGRATION.read_text()
 
 

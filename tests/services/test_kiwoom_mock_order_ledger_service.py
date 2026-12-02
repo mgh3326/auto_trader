@@ -313,6 +313,10 @@ _ALLOWED_REFERENCES = {
     # writes the ledger (the INSERT check below still pins the only writer).
     # The companion test pins that use to one SELECT.
     "app/services/mock_signal_fanout.py",
+    # hk 8013 — the KR symbol funnel reads this ledger in one plain SELECT of a
+    # UNION (reader.QUERIES["orders"]); tests/services/kr_symbol_funnel/
+    # test_static_guard.py pins every funnel statement to SELECT-only.
+    "app/services/kr_symbol_funnel/reader.py",
 }
 
 

@@ -51,11 +51,13 @@ def test_the_revision_chains_onto_hk8005_and_stays_on_the_single_head_chain() ->
     config = Config(str(ROOT / "alembic.ini"))
     config.set_main_option("script_location", str(ROOT / "alembic"))
     directory = ScriptDirectory.from_config(config)
-    (head,) = directory.get_heads()
-    # Later revisions (hk 8004 stores level plan bindings on intents) extend the
-    # chain; this one must stay on it, and the chain must have one head.
-    chain = {r.revision for r in directory.iterate_revisions(head, "base")}
-    assert module.revision in chain
+    heads = directory.get_heads()
+    # Later migrations may extend the chain; it must stay a single line that
+    # still contains this revision.
+    assert len(heads) == 1
+    assert module.revision in {
+        revision.revision for revision in directory.iterate_revisions(heads[0], None)
+    }
 
 
 def test_every_new_orm_column_is_added_by_the_migration() -> None:

@@ -7,8 +7,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID
 
+from app.services.candidate_scoring.attempts import build_and_commit
 from app.services.candidate_scoring.build import (
-    build_run,
     pin_build_snapshot,
     publish_run,
     run_stream,
@@ -30,10 +30,9 @@ async def _run(args: argparse.Namespace) -> dict:
         if args.action == "build":
             cutoff = args.cutoff or datetime.now(UTC)
             await pin_build_snapshot(db)
-            run_id = await build_run(
+            run_id = await build_and_commit(
                 db, args.market, cutoff, load_policy(args.config), {"kind": "schedule"}
             )
-            await db.commit()
             async with run_stream(settings.get_redis_url()) as redis:
                 await publish_run(redis, run_id, args.market, cutoff, "schedule")
             return {
