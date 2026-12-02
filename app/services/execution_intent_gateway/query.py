@@ -554,7 +554,7 @@ class SqlLedgerEvidenceReader:
         reconciliation = build_reconciliation(children, evidence)
         if not reconciliation.reconciled or reconciliation.order is not None:
             return None
-        correlations: dict[OrderDay, str] = {}
+        orders: dict[OrderDay, tuple[str, int]] = {}
         for root, lineage in _lineages(children).items():
             order = _single(evidence.orders_by_root.get(root, ()))
             if order is None:
@@ -562,16 +562,16 @@ class SqlLedgerEvidenceReader:
             placed = lineage_orders(lineage, order).placed
             if order.status == "rejected" and not placed and not order.order_no:
                 continue
-            if not ledger_row_settled(
+            if not placed or not ledger_row_settled(
                 order.lifecycle_state,
                 {"broker_cancel_confirmed": order.broker_cancel_confirmed},
             ):
                 return None
             for item in placed:
-                if item.key in correlations:
+                if item.key in orders:
                     return None
-                correlations[item.key] = order_correlation_id(root)
-        if not correlations:
+                orders[item.key] = (order_correlation_id(root), item.quantity)
+        if not orders:
             return () if reconciliation.filled_qty == 0 else None
 
         async with self._session_factory() as session:
@@ -589,7 +589,7 @@ class SqlLedgerEvidenceReader:
                         ExecutionLedger.currency == "KRW",
                         ExecutionLedger.source.in_(AUTHORITATIVE_SOURCES),
                         func.ltrim(ExecutionLedger.broker_order_id, "0").in_(
-                            {number.lstrip("0") for number, _ in correlations}
+                            {number.lstrip("0") for number, _ in orders}
                         ),
                     )
                 )
@@ -598,9 +598,9 @@ class SqlLedgerEvidenceReader:
             totals: Counter[OrderDay] = Counter()
             for row in rows:
                 key = (_order_number(row.broker_order_id), trade_day_kst(row.filled_at))
-                if key not in correlations:
+                if key not in orders:
                     continue
-                if row.correlation_id and row.correlation_id != correlations[key]:
+                if row.correlation_id and row.correlation_id != orders[key][0]:
                     return None
                 quantity = _whole_shares(row.filled_qty)
                 if (
@@ -620,11 +620,21 @@ class SqlLedgerEvidenceReader:
                     fee = None
                 totals[key] += quantity
                 fills.append(
-                    CostFill(row.id, row.filled_at, quantity, row.filled_price, fee)
+                    CostFill(
+                        row.id,
+                        row.filled_at,
+                        quantity,
+                        row.filled_price,
+                        fee,
+                        execution_time_proven=row.filled_at_basis == "broker_fill_time",
+                    )
                 )
+            # The KIS mock lifecycle supplies no authoritative final cumulative
+            # count on a partial close. Only a fully booked order proves its total.
             if any(
-                totals[key] != evidence.filled_by_order_day.get(key, 0)
-                for key in correlations
+                totals[key] != ordered
+                or totals[key] != evidence.filled_by_order_day.get(key, 0)
+                for key, (_, ordered) in orders.items()
             ):
                 return None
             await session.rollback()

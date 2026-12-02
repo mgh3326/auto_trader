@@ -252,7 +252,7 @@ async def test_cost_reader_requires_effective_authoritative_fill(
         SqlLedgerEvidenceReader,
     )
 
-    sender = children()[0]
+    sender = replace(children()[0], quantity=2)
     evidence = LedgerEvidence(
         orders_by_root={
             sender.idempotency_key: (
@@ -302,3 +302,111 @@ async def test_cost_reader_requires_effective_authoritative_fill(
         assert (cost_fill.quantity, cost_fill.fee) == (2, Decimal("5"))
     else:
         assert measured is None
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lifecycle", ["cancelled", "expired"])
+async def test_terminal_ack_with_no_booked_fills_is_not_final_quantity_proof(
+    monkeypatch, lifecycle
+):
+    from unittest.mock import AsyncMock
+
+    from app.services.execution_intent_gateway.query import (
+        LedgerEvidence,
+        LedgerOrder,
+        SqlLedgerEvidenceReader,
+    )
+
+    sender = children()[0]
+    evidence = LedgerEvidence(
+        orders_by_root={
+            sender.idempotency_key: (
+                LedgerOrder("000123", "accepted", lifecycle, 0, True),
+            )
+        }
+    )
+
+    class EmptySession:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return None
+
+        async def execute(self, _):
+            pass
+
+        async def scalars(self, _):
+            return self
+
+        def all(self):
+            return []
+
+        async def rollback(self):
+            pass
+
+    reader = SqlLedgerEvidenceReader(EmptySession)
+    monkeypatch.setattr(reader, "read", AsyncMock(return_value=evidence))
+    assert await reader.read_cost_fills(intent_snapshot(side="sell"), [sender]) is None
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_intervening_unbound_sale_invalidates_original_acquisition():
+    from uuid import UUID
+
+    from app.services.execution_intent_gateway.attributed_exits import (
+        CostFill,
+        read_exit_lot_proof,
+    )
+    from app.services.execution_intent_gateway.level_plan_source import PriorIntent
+
+    scope = intent_snapshot(schema_version=3, plan_account_ref="acct-test")
+    buy = replace(scope, intent_id=UUID(int=1), side="buy")
+    unbound = replace(scope, intent_id=UUID(int=2), side="sell")
+    replacement = replace(scope, intent_id=UUID(int=3), side="buy")
+    exit_intent = replace(
+        scope,
+        intent_id=UUID(int=4),
+        side="sell",
+        acquisition_intent_ids=(buy.intent_id,),
+    )
+    history = [
+        PriorIntent(intent, tuple(children()), None)
+        for intent in (buy, unbound, replacement)
+    ]
+    fills = {
+        buy.intent_id: (CostFill(1, NOW, 4, Decimal("100"), Decimal("0")),),
+        unbound.intent_id: (
+            CostFill(2, NOW + timedelta(minutes=1), 4, Decimal("101"), None),
+        ),
+        replacement.intent_id: (
+            CostFill(3, NOW + timedelta(minutes=2), 4, Decimal("200"), Decimal("0")),
+        ),
+    }
+
+    class Reader:
+        async def read_cost_fills(self, intent, children):
+            return fills[intent.intent_id]
+
+    assert (
+        await read_exit_lot_proof(
+            Reader(), intent=exit_intent, history=history, quantity=4
+        )
+        is None
+    )
+    fills[buy.intent_id] = (
+        replace(fills[buy.intent_id][0], execution_time_proven=True),
+    )
+    fills[unbound.intent_id] = (
+        replace(
+            fills[unbound.intent_id][0],
+            filled_at=NOW - timedelta(minutes=1),
+            execution_time_proven=True,
+        ),
+    )
+    proof = await read_exit_lot_proof(
+        Reader(), intent=exit_intent, history=history, quantity=4
+    )
+    assert proof is not None and proof.unit_cost == Decimal("100")

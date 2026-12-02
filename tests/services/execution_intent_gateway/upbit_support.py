@@ -162,6 +162,7 @@ def held_book(
         filled_at=NOW,
         attribution_proven=authoritative,
         fee_proven=authoritative,
+        execution_time_proven=authoritative,
     )
     return book(orders=[order], fills=[fill], marks={symbol: Decimal(price)})
 

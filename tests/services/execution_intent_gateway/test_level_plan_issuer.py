@@ -502,6 +502,9 @@ def test_the_refusal_vocabulary_is_closed_and_every_code_is_exercised() -> None:
         "account_busy",
         # hk 8063: exercised in test_level_plan_reduce.py
         *REDUCE_REFUSALS,
+        # hk 8078: exercised by test_mock_only_exits_the_acquired_quantity
+        "attributed_exit_unproven",
+        "attributed_exit_below_cost",
     }
     assert seen == REFUSAL_CODES
     with pytest.raises(ValueError):

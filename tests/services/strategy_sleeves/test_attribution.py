@@ -240,3 +240,34 @@ def test_us_symbols_compare_in_the_db_dot_form() -> None:
     assert store.sleeve_symbol("btc", "crypto") == "KRW-BTC"
     assert store.sleeve_symbol("KRW-BTC", "crypto") == "KRW-BTC"
     assert store.sleeve_symbol(" 005930 ", "equity_kr") == "005930"
+
+
+def test_order_timestamp_aggregate_does_not_prove_sleeve_fifo_cost():
+    from app.services.strategy_sleeves.book import compute_sleeve_book
+
+    crypto = sleeve(account_mode="upbit", market="crypto", currency="KRW")
+    own = order(10, symbol="KRW-BTC", quantity="3", rung_filled_qty="3")
+    ref = store._RungRef(own, T0, None)
+    row = _row(
+        1,
+        broker="upbit",
+        instrument_type=InstrumentType.crypto,
+        symbol="BTC",
+        raw_symbol="KRW-BTC",
+        broker_order_id="uuid-1",
+        fee_amount=D("5"),
+        fee_currency="KRW",
+        filled_at_basis="broker_order_time",
+    )
+    fills, _, _ = store.attribute_fills(
+        rows=[row], by_order_id={"uuid-1": [ref]}, sleeve=crypto
+    )
+    book = compute_sleeve_book(orders=[own], fills=fills, marks={})
+    assert book.positions[0].quantity == D("3")
+    assert book.sell_unit_cost("KRW-BTC", D("1")) is None
+    row.filled_at_basis = "broker_fill_time"
+    fills, _, _ = store.attribute_fills(
+        rows=[row], by_order_id={"uuid-1": [ref]}, sleeve=crypto
+    )
+    book = compute_sleeve_book(orders=[own], fills=fills, marks={})
+    assert book.sell_unit_cost("KRW-BTC", D("1")) == D("70000") + D("5") / 3

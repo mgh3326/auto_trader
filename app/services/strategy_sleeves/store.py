@@ -1096,6 +1096,8 @@ def attribute_fills(
                 fee=fee,
                 filled_at=row.filled_at,
                 attribution_proven=len(matches) == 1,
+                execution_time_proven=getattr(row, "filled_at_basis", None)
+                == "broker_fill_time",
                 fee_proven=(
                     recorded_fee is not None
                     and recorded_fee >= ZERO

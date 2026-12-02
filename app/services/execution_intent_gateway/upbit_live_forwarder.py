@@ -96,6 +96,7 @@ class _PreSendGate:
         intent_id: UUID,
         child_id: int,
         quantity: Decimal,
+        limit_price: int,
         facts: SendFacts,
         kill_switch: KillSwitchStore,
         environment: Mapping[str, str],
@@ -105,6 +106,7 @@ class _PreSendGate:
         self._intent_id = intent_id
         self._child_id = child_id
         self._quantity = quantity
+        self._limit_price = limit_price
         self._facts = facts
         self._kill_switch = kill_switch
         self._environment = environment
@@ -113,7 +115,6 @@ class _PreSendGate:
         self.passed = False
         self.refusal: Refusal | None = None
         self.attributed_unit_cost: Decimal | None = None
-        self.limit_price: int | None = None
 
     async def _refusal(self) -> Refusal | None:
         if not live_enabled(self._environment):
@@ -136,13 +137,16 @@ class _PreSendGate:
             reads=AccountReads(kill_mode=kill_mode, live_enabled=True),
             configured_account_ref=self._account_ref(),
         )
-        if refusal is not None or self.attributed_unit_cost is None:
+        if refusal is not None:
             return refusal
         unit_cost = live_sell_unit_cost(intent, quantity=self._quantity, facts=facts)
         if unit_cost is None:
-            return Refusal.SLEEVE_HOLDINGS_UNMEASURED
-        assert self.limit_price is not None
-        if Decimal(self.limit_price) < loss_sell_floor(unit_cost):
+            return (
+                Refusal.SLEEVE_HOLDINGS_UNMEASURED
+                if self.attributed_unit_cost is not None
+                else None
+            )
+        if Decimal(self._limit_price) < loss_sell_floor(unit_cost):
             return Refusal.LOWER_GUARD_REFUSED
         return None
 
@@ -228,6 +232,7 @@ class UpbitLiveForwarder:
             intent_id=intent.intent_id,
             child_id=child_id,
             quantity=quantity,
+            limit_price=request.limit_price_krw,
             facts=self._facts,
             kill_switch=self._kill_switch,
             environment=self._environment,
@@ -253,7 +258,6 @@ class UpbitLiveForwarder:
                     gate.attributed_unit_cost = live_sell_unit_cost(
                         fresh_intent, quantity=quantity, facts=facts
                     )
-                    gate.limit_price = request.limit_price_krw
                     if gate.attributed_unit_cost is not None:
                         guard_kwargs["attributed_unit_cost"] = gate.attributed_unit_cost
             result = await _place_order_impl(

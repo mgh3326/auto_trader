@@ -158,6 +158,7 @@ class IntentChildOrder:
             signal_at=self.intent_created_at,
             fill_unproven=filled is None and self.order_uuid is None,
             broker_order_bound=self.order_uuid is not None,
+            final_cumulative_proven=filled is not None and not self.is_shadow,
         )
 
 

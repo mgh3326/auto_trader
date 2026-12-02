@@ -153,7 +153,13 @@ def test_sell_unit_cost_uses_remaining_fifo_and_prorates_buy_fees() -> None:
     book = compute_sleeve_book(
         orders=orders,
         fills=[
-            replace(fill, attribution_proven=True, fee_proven=True) for fill in fills
+            replace(
+                fill,
+                attribution_proven=True,
+                fee_proven=True,
+                execution_time_proven=True,
+            )
+            for fill in fills
         ],
         marks={},
     )
@@ -171,8 +177,37 @@ def test_sell_unit_cost_is_unproven_with_an_unaccounted_sell(sell_state: str) ->
     book = compute_sleeve_book(
         orders=[buy, sell],
         fills=[
-            replace(fill(1, 1, quantity="10"), attribution_proven=True, fee_proven=True)
+            replace(
+                fill(1, 1, quantity="10"),
+                attribution_proven=True,
+                fee_proven=True,
+                execution_time_proven=True,
+            )
         ],
         marks={},
     )
     assert book.sell_unit_cost("AAA", D("1")) is None
+
+
+@pytest.mark.parametrize("side", ["buy", "sell"])
+@pytest.mark.parametrize("cached_quantity", [None, "0"])
+def test_terminal_sleeve_order_needs_final_cumulative_proof(side, cached_quantity):
+    bought = order(1, quantity="10", rung_filled_qty="10")
+    closed = replace(
+        order(2, side=side, state="cancelled", rung_filled_qty=cached_quantity),
+        broker_order_bound=True,
+    )
+    bought_fill = replace(
+        fill(1, 1, quantity="10"),
+        attribution_proven=True,
+        fee_proven=True,
+        execution_time_proven=True,
+    )
+    book = compute_sleeve_book(orders=[bought, closed], fills=[bought_fill], marks={})
+    assert book.sell_unit_cost("AAA", D("1")) is None
+    if cached_quantity == "0":
+        proven_closed = replace(closed, final_cumulative_proven=True)
+        book = compute_sleeve_book(
+            orders=[bought, proven_closed], fills=[bought_fill], marks={}
+        )
+        assert book.sell_unit_cost("AAA", D("1")) == D("100")

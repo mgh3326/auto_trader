@@ -736,3 +736,36 @@ async def test_a_live_cancel_stopped_below_the_hook_is_a_proven_non_send(
     assert wire.deletes == []
     assert outcome.accepted is False
     assert outcome.not_sent_reason == Refusal.LOWER_GUARD_REFUSED.value
+
+
+@pytest.mark.asyncio
+async def test_sell_hook_checks_fifo_cost_that_became_proven_after_account_check(
+    place: _RecordingPlace,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from tests.services.execution_intent_gateway.upbit_support import held_book
+
+    intent = sell_intent()
+    early = facts(
+        sleeve=SleeveView(version=version(), book=held_book(price="3500")),
+        symbol=symbol_view(holdings=Decimal("100")),
+    )
+    latest = facts(
+        sleeve=SleeveView(
+            version=version(), book=held_book(price="3500", authoritative=True)
+        ),
+        symbol=early.symbol,
+    )
+    store = MemoryUpbitStore(intent, facts=early)
+    monkeypatch.setattr(
+        store,
+        "facts_before_send",
+        AsyncMock(side_effect=[(intent, early), (intent, latest)]),
+    )
+    result = await _forwarder(store).submit(intent, submit(intent), child_id=1)
+    [call] = place.calls
+    assert "attributed_unit_cost" not in call
+    assert not place.posted
+    assert result.not_sent_reason == Refusal.LOWER_GUARD_REFUSED.value

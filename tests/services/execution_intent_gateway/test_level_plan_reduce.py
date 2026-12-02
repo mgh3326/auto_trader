@@ -1884,11 +1884,18 @@ async def test_a_buy_row_still_issues_a_buy_beside_a_reduce_row_of_another_symbo
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("acquisition_count", "sell_quantity", "proof_valid_at_send", "expected"),
+    (
+        "acquisition_count",
+        "sell_quantity",
+        "buy_fee",
+        "proof_valid_at_send",
+        "expected",
+    ),
     [
-        (4, 4, True, "accepted"),
-        (4, 5, True, "attributed_exit_unproven"),
-        (4, 4, False, "attributed_exit_unproven"),
+        (4, 4, 10, True, "accepted"),
+        (4, 5, 10, True, "attributed_exit_unproven"),
+        (4, 4, 10, False, "attributed_exit_unproven"),
+        (4, 4, 4000, True, "attributed_exit_below_cost"),
     ],
 )
 async def test_mock_only_exits_the_acquired_quantity(
@@ -1896,6 +1903,7 @@ async def test_mock_only_exits_the_acquired_quantity(
     monkeypatch: pytest.MonkeyPatch,
     acquisition_count: int,
     sell_quantity: int,
+    buy_fee: int,
     proof_valid_at_send: bool,
     expected: str,
 ) -> None:
@@ -1933,7 +1941,7 @@ async def test_mock_only_exits_the_acquired_quantity(
     )
     fills = {
         buy.intent_id: (
-            CostFill(1, NOW, acquisition_count, Decimal("10000"), Decimal("10")),
+            CostFill(1, NOW, acquisition_count, Decimal("10000"), Decimal(buy_fee)),
         ),
     }
 
@@ -1952,7 +1960,7 @@ async def test_mock_only_exits_the_acquired_quantity(
         sellable=broker_quantity,
         acquisition_intent_ids=(buy.intent_id,),
     )
-    if sell_quantity > acquisition_count:
+    if sell_quantity > acquisition_count or expected == "attributed_exit_below_cost":
         assert (await refusal_of(requested)).code == expected
         assert broker_quantity == original_quantity + acquisition_count
         return

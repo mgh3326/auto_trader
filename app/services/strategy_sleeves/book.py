@@ -77,6 +77,8 @@ class SleeveOrder:
     fill_unproven: bool = False
     #: A terminal order with a broker id may have traded before it closed.
     broker_order_bound: bool = False
+    #: The broker supplied a final cumulative quantity for this terminal order.
+    final_cumulative_proven: bool = False
 
 
 @dataclass(frozen=True)
@@ -99,6 +101,7 @@ class SleeveFill:
     fifo_rank: int | None = None
     attribution_proven: bool = False
     fee_proven: bool = False
+    execution_time_proven: bool = False
 
 
 def _fifo_key(fill: SleeveFill) -> tuple[bool, int, datetime, int]:
@@ -218,7 +221,11 @@ def compute_sleeve_book(
         traded_rungs.add(fill.rung_id)
         fees += fill.fee
         queue = queues[fill.symbol]
-        if not fill.attribution_proven or fill.fifo_rank is not None:
+        if (
+            not fill.attribution_proven
+            or not fill.execution_time_proven
+            or fill.fifo_rank is not None
+        ):
             unproven_symbols.add(fill.symbol)
         if fill.side == "buy":
             queue.append(_OpenLot(fill, fill.quantity))
@@ -276,10 +283,10 @@ def compute_sleeve_book(
                 and (booked_qty <= 0 or booked_qty != order.quantity)
             )
             or (
-                order.side == "sell"
-                and order.state in {"cancelled", "expired"}
+                order.state in {"cancelled", "expired"}
                 and order.broker_order_bound
-                and reported is None
+                and booked_qty < order.quantity
+                and (not order.final_cumulative_proven or reported is None)
             )
         ):
             unproven_symbols.add(order.symbol)

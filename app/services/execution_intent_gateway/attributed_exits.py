@@ -30,6 +30,7 @@ class CostFill:
     quantity: int
     price: Decimal
     fee: Decimal | None
+    execution_time_proven: bool = False
 
 
 @runtime_checkable
@@ -186,6 +187,37 @@ async def read_exit_lot_proof(
                 return None
             seen_fills.add(fill.ledger_id)
             events.append((prior, fill))
+
+    acquisition_fills = [fill for prior, fill in events if prior.intent.side == "buy"]
+    earliest_acquisition = (
+        min(fill.filled_at for fill in acquisition_fills)
+        if all(fill.execution_time_proven for fill in acquisition_fills)
+        else None
+    )
+    for prior in history:
+        bound = prior.intent
+        if (
+            bound.side != "sell"
+            or bound.acquisition_intent_ids
+            or bound.account != intent.account
+            or bound.plan_account_ref != intent.plan_account_ref
+            or bound.symbol != intent.symbol
+            or bound.venue != intent.venue
+        ):
+            continue
+        children = tuple(
+            child for child in prior.children if child.state not in NEVER_SENT_STATES
+        )
+        if not children:
+            continue
+        fills = await reader.read_cost_fills(bound, children)
+        if fills is None or any(
+            earliest_acquisition is None
+            or not sale.execution_time_proven
+            or sale.filled_at >= earliest_acquisition
+            for sale in fills
+        ):
+            return None
 
     lots: list[_Lot] = []
     for prior, fill in sorted(

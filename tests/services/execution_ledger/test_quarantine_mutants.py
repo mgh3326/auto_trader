@@ -336,6 +336,11 @@ EXEMPT_READERS: dict[tuple[str, str], str] = {
         "mock-only journal fill reader still ANDs execution_ledger_in_effect; "
         "test_intent_fills_db tests committed quarantined/superseded exclusion"
     ),
+    ("app/services/execution_intent_gateway/query.py", "read_cost_fills"): (
+        "reads only KIS mock AUTHORITATIVE_SOURCES, which cannot be quarantined. "
+        "test_cost_reader_requires_effective_authoritative_fill pins the in-effect "
+        "predicate and source filter."
+    ),
     ("app/services/execution_intent_gateway/query.py", "_executions"): (
         "reads only account_mode='mock' rows, which the quarantine tool refuses "
         "(not_live), so no phantom can seed the filter-dropped mutant; the filter "
