@@ -47,8 +47,10 @@ GUARD_DDL: tuple[str, ...] = (
             USING ERRCODE = 'restrict_violation';
     END
     $$""",
+    f"DROP TRIGGER IF EXISTS trg_{TABLE}_insert_only ON {TABLE}",
     f"CREATE TRIGGER trg_{TABLE}_insert_only BEFORE UPDATE OR DELETE ON {TABLE} "
     f"FOR EACH ROW EXECUTE FUNCTION public.{GUARD_FUNCTION}()",
+    f"DROP TRIGGER IF EXISTS trg_{TABLE}_no_truncate ON {TABLE}",
     f"CREATE TRIGGER trg_{TABLE}_no_truncate BEFORE TRUNCATE ON {TABLE} "
     f"FOR EACH STATEMENT EXECUTE FUNCTION public.{GUARD_FUNCTION}()",
 )

@@ -108,9 +108,18 @@ async def test_update_delete_and_truncate_are_refused(db_session) -> None:
             {"d": day},
         )
     await db_session.rollback()
+    # The rollback also removed the row, so insert it again before the DELETE probe.
+    await insert_observations(
+        db_session, [(_observation(day, "8"), RECEIVED)], batch_id="t-y"
+    )
     with pytest.raises(DBAPIError, match="insert-only"):
         await db_session.execute(
             text("DELETE FROM public.kr_program_trading_observations WHERE bizdate=:d"),
             {"d": day},
+        )
+    await db_session.rollback()
+    with pytest.raises(DBAPIError, match="insert-only"):
+        await db_session.execute(
+            text("TRUNCATE public.kr_program_trading_observations")
         )
     await db_session.rollback()
