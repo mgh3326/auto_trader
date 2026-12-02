@@ -574,6 +574,53 @@ def _outcome_row(
     )
 
 
+async def evaluate_plan_ids(
+    db: AsyncSession,
+    market: OutcomeMarket,
+    plan_ids: Iterable[int],
+    now: datetime,
+) -> tuple[list[OutcomeRow], set[int]]:
+    """Evaluate the given plans against stored minutes at ``now``.
+
+    The caller owns the (read-only) snapshot. Returns the rows in plan-id order
+    and the ids of the batches they came from.
+    """
+    params = {
+        "plan_ids": list(plan_ids),
+        "evaluated_at": now,
+        "venue": "NTX" if market == "kr_nxt" else "KRX",
+        "segments": ["NXT_PRE", "NXT_POST"] if market == "kr_nxt" else ["KRX_REGULAR"],
+    }
+    rows: list[OutcomeRow] = []
+    batches: set[int] = set()
+    records = await db.stream(_statement(market), params)
+    try:
+        first = None
+        bars: list[Minute] = []
+        async for record in records.mappings().yield_per(256):
+            if first is None or record.id != first.id:
+                if first is not None:
+                    rows.append(_outcome_row(first, bars, market, now))
+                first, bars = record, []
+                batches.add(record.batch_id)
+            if record.start is not None:
+                bars.append(
+                    Minute(
+                        record.start,
+                        record.received_at,
+                        record.low,
+                        record.high,
+                        record.close,
+                        0 if record.volume is None else record.volume,
+                    )
+                )
+        if first is not None:
+            rows.append(_outcome_row(first, bars, market, now))
+    finally:
+        await records.close()
+    return rows, batches
+
+
 async def read_outcomes(
     db: AsyncSession,
     market: OutcomeMarket,
@@ -596,7 +643,7 @@ async def read_outcomes(
 
     now = evaluated_at if evaluated_at is not None else datetime.now(UTC)
     run = str(run_id) if run_id is not None else None
-    rows = []
+    rows: list[OutcomeRow] = []
     batches: set[int] = set()
     async with read_snapshot(db):
         plan_ids = (
@@ -622,39 +669,7 @@ async def read_outcomes(
                 "At most 300 plans per report. Narrow the date or run filters."
             )
         if plan_ids:
-            params = {
-                "plan_ids": list(plan_ids),
-                "evaluated_at": now,
-                "venue": "NTX" if market == "kr_nxt" else "KRX",
-                "segments": ["NXT_PRE", "NXT_POST"]
-                if market == "kr_nxt"
-                else ["KRX_REGULAR"],
-            }
-            records = await db.stream(_statement(market), params)
-            try:
-                first = None
-                bars: list[Minute] = []
-                async for record in records.mappings().yield_per(256):
-                    if first is None or record.id != first.id:
-                        if first is not None:
-                            rows.append(_outcome_row(first, bars, market, now))
-                        first, bars = record, []
-                        batches.add(record.batch_id)
-                    if record.start is not None:
-                        bars.append(
-                            Minute(
-                                record.start,
-                                record.received_at,
-                                record.low,
-                                record.high,
-                                record.close,
-                                0 if record.volume is None else record.volume,
-                            )
-                        )
-                if first is not None:
-                    rows.append(_outcome_row(first, bars, market, now))
-            finally:
-                await records.close()
+            rows, batches = await evaluate_plan_ids(db, market, plan_ids, now)
     return OutcomeReport(
         evaluated_at=now,
         batch_id=batches.pop() if len(batches) == 1 else None,

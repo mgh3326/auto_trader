@@ -53,6 +53,7 @@
 - 레벨 플랜 — fillwire 대기 주문 (hk 7464)
 - KR 세션 재생 — 정규장 종가·15:40 창·NXT 애프터와 호가 기준 체결 판정 (hk 7589, NXT 호가 테이프 hk 7639)
 - 후보 이벤트 방향 입력 `event_direction` (hk 7859)
+- KR 종목 퍼널 추적 `get_kr_symbol_funnel` (hk 8013)
 
 ## 기준 원문 계약
 
@@ -3169,6 +3170,35 @@ same predicate in its SQL. Rows without a parsable provider time never qualify
 AI summary. It is reference evidence for scoring, never a verified fact and
 never an order basis: the MCP response carries `provisional=true`, and no
 policy, gate, approval or order path reads these tables.
+
+### KR 종목 퍼널 추적 — "왜 안 샀나"를 저장 데이터로 (hk 8013)
+
+KR 종목 하나를 세션별로 저장된 데이터만으로 추적해 단계마다 닫힌 사유 하나를 낸다. 🔴 읽기 전용이다: 모든 문장이 SELECT 이고
+`REPEATABLE READ READ ONLY` 스냅샷 하나(`retro_v1.envelope.read_snapshot`) 안에서만 돈다. 브로커·주문·승인·원장 쓰기·스케줄러·라이브 조회는 없다
+(`tests/services/kr_symbol_funnel/test_static_guard.py` 가 import 폐쇄와 SELECT 전용을 고정). 마이그레이션 없음.
+
+- **표면**: `app/services/kr_symbol_funnel/`(`vocabulary`·`rules`(순수)·`reader`(SELECT 전용)·`service.trace`·`render`), CLI
+  `scripts/kr_symbol_funnel.py`, DEFAULT 프로필 MCP 도구 `get_kr_symbol_funnel(symbols, date=None, sessions=None)`(무게이트, KR 레인 allowlist
+  `spec:kr-symbol-funnel`). CLI 와 MCP 는 같은 `service.trace` 의 같은 행을 낸다(`render.payload`: `rows`·`summary`).
+- **세션**: `nxt_pre`(NTX 08:00–08:50), `regular`(KRX 09:00–15:30), `nxt_after`(NTX 15:40–20:00), KST. 한 호출 최대 30종목.
+- **단계(순서)와 행**: `nxt_eligibility`, `collection_target`, `first_minute`, `candidate_scoring`, `level_plan`, `trigger_order`, 그리고 `verdict`.
+  행 키는 `symbol, date, session, stage, state, reason, known_at, missing_source, detail`. `state` ∈ `passed`·`blocked`·`unknown`·`not_reached`.
+  `blocked` 의 `reason` 은 닫힌 다섯 — `not_targeted | delayed | condition_not_met | policy_hold | order_unfilled`. `unknown` 은 `reason="unknown"` 이고
+  `missing_source` 가 답을 줄 소스를 이름으로 댄다(비면 거부). `verdict` 는 `passed` 가 아닌 첫 단계(`detail.blocking_stage`)이고 전부 통과하면 `passed`(= 샀다).
+- **단계 규칙**: ① `nxt_eligibility` — NXT 세션만 `kr_symbol_universe.nxt_eligible`(false=`not_targeted`, NULL·행 없음=`unknown`). ② `collection_target` — 저장된
+  분봉 행(`research.kr_candles_1m`, backfill·promote 배치 제외)이 있으면 통과, 같은 venue·세그먼트에 다른 종목 행이 있는데 이 종목에 행도 저장된 출처
+  (pick log·최초 포착·보유 스냅샷·고정 목록)도 없으면 `not_targeted`, 출처는 있는데 행이 없으면 `unknown`(수집기 `targets_report` 는 저장되지 않는다), 그 구간에 어떤 종목 행도 없으면 `unknown`.
+  ③ `first_minute` — 첫 닫힌 분의 수신 지연(`first_receipt − (first_bar+1분)`) > 600초면 `delayed`, 행 없음은 `unknown`; 첫 호가 시각은 `--book-tape-dir`(CLI, NXT 세션만)를 줄 때만 `detail` 에 붙는다.
+  ④ `candidate_scoring` — 세션 종료 전에 저장된 KR 점수 회차: 당일 회차에서 순위가 있으면 통과, 최신 회차 매수판에 없으면 `not_targeted`, 제외·시장위험이면 `policy_hold`,
+  `below_minimum_readiness` + 대기 뉴스면 `delayed`(hk 8014), 필수 요인 결측 등은 `unknown`(요인 이름을 소스에 적는다), 회차가 없으면 `unknown`(실패한 시도는 저장되지 않는다, hk 8012).
+  ⑤ `level_plan` — 세션 종료 전에 관측된 해당 시장(`kr`/`kr_nxt`)의 유효 계획: `active` 통과, `watch` 는 `vocabulary.PLAN_WATCH_REASON` 로 정책성(`policy_hold`)·지연(`delayed`)·데이터 결측(`unknown`)으로 접고,
+  배치는 있는데 계획이 없으면 `not_targeted`, 배치가 없으면 `unknown`. ⑥ `trigger_order` — `active` 계획만: hk 7974 `evaluate_plan_ids`(수집 연속성 규칙 그대로, 평가 시각 = min(지금, 세션 종료 + 30분))의 결과로
+  미접촉·연속 증명 → `condition_not_met`, 연속 미증명 → `delayed`, 접촉은 체결이 아니다(`touch, not a fill`). 세션 구간의 매수 주문 기록(kis/kiwoom 모의·kis/toss 실계좌 원장의 `filled_qty`·상태, E1 child)이 있으면 — `review.execution_ledger` 는 읽지 않는다(원장 raw SQL 금지 가드, #1175; 체결 증거는 주문 원장의 `filled_qty` 뿐이라 원장 부킹 전의 체결은 보이지 않는다):
+  체결 → 통과, 열림·부분·거절(브로커)·취소 → `order_unfilled`, E1 거부 → `policy_hold`; 접촉했는데 주문 기록이 없으면 `unknown`.
+- **원칙**: 저장된 근거로 증명되지 않는 것은 `unknown` + 소스 이름이며 0·미체결·미접촉으로 채우지 않는다. `known_at` 은 우리가 처음 받은 시각(수신·저장)이다.
+- **실행(운영 데이터)**: `DATABASE_URL=<reader> uv run python -m scripts.kr_symbol_funnel --date YYYY-MM-DD --symbols 005930,000660 [--sessions nxt_pre,regular] [--format md|json] [--out NEW_FILE] [--book-tape-dir DIR]`.
+  로컬·CI 테스트는 DB 에 닿지 않고(`tests/services/kr_symbol_funnel/`, `tests/scripts/test_kr_symbol_funnel_cli.py`, `tests/mcp_server/test_kr_symbol_funnel_tool.py`), 실데이터 표는 배포된 이미지로 설계 세션이 pi 에서 돌린다.
+- `level_plans.outcomes.evaluate_plan_ids` 는 `read_outcomes` 에서 꺼낸 함수다(동작 불변, 호출자가 스냅샷을 소유).
 
 ### KR 사례 회고 스크립트 (hk 7995)
 
