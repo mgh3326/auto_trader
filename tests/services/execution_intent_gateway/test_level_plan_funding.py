@@ -850,25 +850,25 @@ def test_a_plan_without_a_scoring_run_reads_as_unranked() -> None:
     assert plan_row().scoring_rank is None and plan_row().scoring_score is None
 
 
-# --- the SQL account lock's wait (no database: a fake session) ----------------------------
+# --- the SQL account lock's wait (no database: a fake backend) ----------------------------
 
 
-class _Session:
-    """An ``AsyncSession`` that answers ``pg_try_advisory_xact_lock`` from a script."""
+class _Backend:
+    """One attempt at the lock, answering ``try_acquire`` from a script."""
 
     def __init__(self, got: bool, log: list[str]) -> None:
         self._got = got
         self._log = log
 
-    async def execute(self, _statement: Any) -> Any:
+    async def try_acquire(self, key: int) -> bool:
         self._log.append("try")
-        return SimpleNamespace(scalar=lambda: self._got)
+        return self._got
 
-    async def rollback(self) -> None:
-        self._log.append("rollback")
+    async def release(self, key: int) -> None:
+        self._log.append("release")
 
-    async def close(self) -> None:
-        self._log.append("close")
+    async def holds(self) -> bool:
+        return self._got
 
 
 def _lock(answers: list[bool], log: list[str], *, timeout: float = 10.0) -> Any:
@@ -885,7 +885,7 @@ def _lock(answers: list[bool], log: list[str], *, timeout: float = 10.0) -> Any:
         clock["now"] += seconds
 
     lock = SqlAccountLock(
-        lambda: _Session(next(script), log),  # type: ignore[arg-type, return-value]
+        lambda: _Backend(next(script), log),
         timeout=timeout,
         first_backoff=0.1,
         max_backoff=0.4,
@@ -900,18 +900,14 @@ def _lock(answers: list[bool], log: list[str], *, timeout: float = 10.0) -> Any:
 async def test_the_lock_is_tried_with_backoff_and_held_by_the_winner() -> None:
     log: list[str] = []
     lock = _lock([False, False, False, True], log)
-    async with lock.hold(ACCOUNT):
-        # The winner still holds its session: the rollback that frees the lock comes
-        # only after the body.
-        assert log[-1] == "try"
+    async with lock.hold(ACCOUNT) as lease:
+        # The winner keeps its backend: the release comes only after the body.
+        assert log == ["try"] * 4
+        await lease.check()
     assert lock.sleeps == [0.1, 0.2, 0.4]  # doubling, capped
-    # Each loser gave its connection back before sleeping.
-    assert log == [
-        "try", "rollback", "close",
-        "try", "rollback", "close",
-        "try", "rollback", "close",
-        "try", "rollback", "close",
-    ]  # fmt: skip
+    assert log == ["try"] * 4 + [
+        "release"
+    ]  # a loser releases nothing: it holds nothing
 
 
 @pytest.mark.asyncio
@@ -928,7 +924,7 @@ async def test_the_lock_gives_up_as_busy_and_never_starts_the_body() -> None:
             started = True
     assert started is False
     assert sum(lock.sleeps) <= 1.0
-    assert log.count("close") == log.count("try")  # no session was left open
+    assert "release" not in log
 
 
 @pytest.mark.asyncio
@@ -938,4 +934,352 @@ async def test_the_lock_is_released_when_the_body_fails() -> None:
     with pytest.raises(RuntimeError):
         async with lock.hold(ACCOUNT):
             raise RuntimeError("boom")
-    assert log == ["try", "rollback", "close"]
+    assert log == ["try", "release"]
+
+
+@pytest.mark.asyncio
+async def test_a_lease_whose_backend_no_longer_holds_the_lock_is_lost() -> None:
+    from app.services.execution_intent_gateway.level_plan_funding import (
+        AccountLockLost,
+    )
+    from app.services.execution_intent_gateway.level_plan_funding_io import (
+        SqlAccountLock,
+    )
+
+    class Dying(_Backend):
+        alive = True
+
+        async def holds(self) -> bool:
+            return self.alive
+
+    backend = Dying(True, [])
+    lock = SqlAccountLock(lambda: backend)
+    async with lock.hold(ACCOUNT) as lease:
+        await lease.check()
+        backend.alive = False
+        with pytest.raises(AccountLockLost):
+            await lease.check()
+
+
+def test_the_account_key_is_a_stable_signed_64_bit_function_of_the_account() -> None:
+    from app.services.execution_intent_gateway.level_plan_funding_io import (
+        account_lock_key,
+    )
+
+    key = account_lock_key(ACCOUNT)
+    assert key == account_lock_key(ACCOUNT)
+    assert -(2**63) <= key < 2**63
+    assert key != account_lock_key(ACCOUNT[:-1] + "b")
+
+
+# --- the real backend over a fake engine: committed, pid-checked -------------------------
+
+
+class _Scalar:
+    def __init__(self, value: Any) -> None:
+        self._value = value
+
+    def scalar_one(self) -> Any:
+        return self._value
+
+
+class _Connection:
+    """The statements and transaction boundaries of one dedicated connection."""
+
+    def __init__(self, log: list[str], pids: list[int], *, got: bool = True) -> None:
+        self.log = log
+        self.pids = pids
+        self.got = got
+
+    async def execute(self, statement: Any, params: Any = None) -> _Scalar:
+        sql = str(statement)
+        if "pg_try_advisory_lock" in sql:
+            self.log.append("acquire")
+            return _Scalar(self.got)
+        if "pg_backend_pid" in sql:
+            self.log.append("pid")
+            return _Scalar(self.pids.pop(0))
+        if "pg_advisory_unlock" in sql:
+            self.log.append("unlock")
+            return _Scalar(True)
+        raise AssertionError(sql)
+
+    async def commit(self) -> None:
+        self.log.append("commit")
+
+    async def close(self) -> None:
+        self.log.append("close")
+
+
+def _engine(monkeypatch: pytest.MonkeyPatch, connection: _Connection) -> None:
+    from app.core import db
+
+    class Engine:
+        async def connect(self) -> _Connection:
+            return connection
+
+    monkeypatch.setattr(db, "engine", Engine(), raising=False)
+
+
+@pytest.mark.asyncio
+async def test_the_lock_commits_right_after_taking_it_so_no_backend_idles_in_a_transaction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services.execution_intent_gateway.level_plan_funding_io import (
+        AccountLockBackend,
+    )
+
+    log: list[str] = []
+    _engine(monkeypatch, _Connection(log, [4242, 4242]))
+    backend = AccountLockBackend()
+    assert await backend.try_acquire(7) is True
+    # Taken, committed (the session-level lock survives it), then the pid, committed.
+    assert log == ["acquire", "commit", "pid", "commit"]
+    assert await backend.holds() is True
+    assert log[-2:] == ["pid", "commit"]  # the check leaves no transaction open
+    await backend.release(7)
+    assert log[-2:] == ["unlock", "commit"] or log[-1] == "close"
+
+
+@pytest.mark.asyncio
+async def test_a_backend_that_changed_under_the_lock_does_not_hold_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services.execution_intent_gateway.level_plan_funding_io import (
+        AccountLockBackend,
+    )
+
+    # A killed backend can be replaced on the connection's next use; the new one has
+    # no lock, and its pid says so.
+    _engine(monkeypatch, _Connection([], [4242, 9999]))
+    backend = AccountLockBackend()
+    assert await backend.try_acquire(7) is True
+    assert await backend.holds() is False
+
+
+@pytest.mark.asyncio
+async def test_a_backend_that_cannot_answer_does_not_hold_the_lock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services.execution_intent_gateway.level_plan_funding_io import (
+        AccountLockBackend,
+    )
+
+    _engine(monkeypatch, _Connection([], [4242]))  # no second pid: the read fails
+    backend = AccountLockBackend()
+    assert await backend.try_acquire(7) is True
+    assert await backend.holds() is False
+
+
+@pytest.mark.asyncio
+async def test_a_refused_attempt_holds_no_connection_and_no_lock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services.execution_intent_gateway.level_plan_funding_io import (
+        AccountLockBackend,
+    )
+
+    log: list[str] = []
+    _engine(monkeypatch, _Connection(log, [], got=False))
+    backend = AccountLockBackend()
+    assert await backend.try_acquire(7) is False
+    assert "close" in log and "pid" not in log
+    assert await backend.holds() is False
+
+
+# --- hk 8061: the lock is the round's for the whole round --------------------------------
+
+
+@pytest.mark.asyncio
+async def test_the_lock_is_checked_before_every_intent_is_stored() -> None:
+    a = plan(90001, "111111", scoring_rank=1)
+    b = plan(90002, "222222", scoring_rank=2)
+    r = Round(a, b, cash=5_000_000)
+    first, second = await r.run(90001, 90002)
+    assert first.result is not None and second.result is not None
+    checks = [e for e in r.events if e.startswith(("check:", "store:"))]
+    assert [c.split(":")[0] for c in checks] == ["check", "store", "check", "store"]
+    # And the whole round sits inside the lock: unlock is the last thing.
+    assert r.events[-1] == f"unlock:{ACCOUNT}"
+
+
+@pytest.mark.asyncio
+async def test_a_lock_lost_mid_round_stores_nothing_more_and_records_nothing_new() -> (
+    None
+):
+    a = plan(90001, "111111", scoring_rank=1)
+    b = plan(90002, "222222", scoring_rank=2)
+    c = plan(90003, "333333", scoring_rank=3)
+    r = Round(a, b, c, cash=5_000_000)
+    r.lock.lost_after = 1  # the first check passes, the second finds the lock gone
+    first, second, third = await r.run(90001, 90002, 90003)
+    assert first.result is not None and first.result.created
+    for entry in (second, third):
+        assert refusal(entry).code == "account_busy"
+        assert refusal(entry).detail == {"reason": "lock_lost"}
+    assert r.funded() == ["111111"]  # only what was stored under the lock
+    # The decision record has the one funded plan and no row for the lost ones: the
+    # closed outcome/reason vocabulary has nothing true to say about them.
+    assert [e.symbol for e in r.recorder.entries] == ["111111"]
+
+
+@pytest.mark.asyncio
+async def test_a_lock_lost_before_the_first_intent_funds_nobody() -> None:
+    a = plan(90001, "111111", scoring_rank=1)
+    r = Round(a, cash=5_000_000)
+    r.lock.lost_after = 0
+    (entry,) = await r.run(90001)
+    assert refusal(entry).code == "account_busy"
+    assert r.funded() == [] and r.recorder.entries == []
+    (retry,) = await Round(a, cash=5_000_000).run(90001)  # a fresh round can serve it
+    assert retry.result is not None and retry.result.created
+
+
+# --- hk 8061: a superseded plan version releases its unsent hold --------------------------
+
+
+def _republish(r: Round, symbol: str, **overrides: Any) -> Any:
+    """A newer version of the symbol's plan, as the producer would publish it."""
+    return r.table.add(
+        symbol=symbol,
+        quantity=Decimal("100"),
+        price_lower=Decimal("10000"),
+        price_upper=Decimal("10200"),
+        invalidation_price=Decimal("9400"),
+        **overrides,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_superseded_version_that_never_sent_releases_its_hold() -> None:
+    # The reviewer's case: cash 2,000,000, v1 issued for 1,000,000 but never triggered,
+    # then v2 published. v1 can never send (plan_version_stale), so it holds nothing.
+    v1 = plan(90001, "111111", scoring_rank=1, plan_version=1)
+    r = Round(v1, cash=2_000_000)
+    (issued,) = await r.run(90001)
+    assert issued.result is not None
+    assert (await reserved_for_account(r.source, r.evidence, now=NOW)).total_krw == COST
+
+    v2 = _republish(r, "111111", scoring_rank=1)
+    assert v2.plan_version == 2
+    book = await reserved_for_account(r.source, r.evidence, now=NOW)
+    assert book.total_krw == 0
+    assert [(h.basis, h.amount_krw) for h in book.held] == [("released", 0)]
+
+    (second,) = await r.run(v2.plan_id)
+    assert second.result is not None and second.result.created
+    record = r.record_of("111111")
+    assert (record.reserved_krw, record.available_krw) == (0, 2_000_000 - 0)
+
+
+@pytest.mark.asyncio
+async def test_repeated_republishing_does_not_pile_up_dead_holds() -> None:
+    v1 = plan(90001, "111111", scoring_rank=1, plan_version=1)
+    other = plan(90009, "999999", scoring_rank=2)
+    r = Round(v1, other, cash=2_000_000)
+    await r.run(90001)
+    v2 = _republish(r, "111111", scoring_rank=1)
+    await r.run(v2.plan_id)
+    v3 = _republish(r, "111111", scoring_rank=1)
+    # Two dead versions would hold 2,000,000 and leave nothing for anyone else.
+    assert (await reserved_for_account(r.source, r.evidence, now=NOW)).total_krw == 0
+    (third, queued) = await r.run(v3.plan_id, 90009)
+    assert third.result is not None and queued.result is not None  # both fit: 2 x COST
+    assert (await reserved_for_account(r.source, r.evidence, now=NOW)).total_krw == (
+        2 * COST
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_current_version_keeps_its_hold() -> None:
+    v1 = plan(90001, "111111", scoring_rank=1, plan_version=1)
+    r = Round(v1, cash=2_000_000)
+    await r.run(90001)
+    _republish(r, "222222")  # another symbol's version is not this one's successor
+    assert (await reserved_for_account(r.source, r.evidence, now=NOW)).total_krw == COST
+
+
+@pytest.mark.asyncio
+async def test_a_superseded_version_keeps_the_hold_of_an_order_it_sent() -> None:
+    v1 = plan(90001, "111111", scoring_rank=1, plan_version=1)
+    r = Round(v1, cash=2_000_000)
+    (issued,) = await r.run(90001)
+    root = r.send(issued, "7001")
+    r.evidence.working(root, "7001")
+    _republish(r, "111111")
+    book = await reserved_for_account(r.source, r.evidence, now=NOW)
+    # Nothing is left to send, but the order is the broker's until the ledger says so.
+    assert [(h.basis, h.amount_krw) for h in book.held] == [("open", COST)]
+
+    r.evidence.settled(root, "7001")
+    assert (await reserved_for_account(r.source, r.evidence, now=NOW)).total_krw == 0
+
+
+@pytest.mark.asyncio
+async def test_a_superseded_version_with_an_unplaceable_order_stays_fully_held() -> (
+    None
+):
+    v1 = plan(90001, "111111", scoring_rank=1, plan_version=1)
+    r = Round(v1, cash=2_000_000)
+    (issued,) = await r.run(90001)
+    r.send(issued, "7001")  # accepted in the journal, nothing in the ledger
+    _republish(r, "111111")
+    book = await reserved_for_account(r.source, r.evidence, now=NOW)
+    assert book.total_krw == COST  # unknown never frees cash
+
+
+@pytest.mark.asyncio
+async def test_a_partly_filled_superseded_order_is_consumed_not_released_twice() -> (
+    None
+):
+    v1 = plan(90001, "111111", scoring_rank=1, plan_version=1)
+    r = Round(v1, cash=2_000_000)
+    (issued,) = await r.run(90001)
+    root = r.send(issued, "7001")
+    r.evidence.working(root, "7001", filled=40)
+    _republish(r, "111111")
+    book = await reserved_for_account(r.source, r.evidence, now=NOW)
+    assert [(h.basis, h.amount_krw) for h in book.held] == [("open", 600_000)]
+
+
+@pytest.mark.asyncio
+async def test_a_version_the_store_cannot_place_stays_held() -> None:
+    v1 = plan(90001, "111111", scoring_rank=1, plan_version=1)
+    r = Round(v1, cash=2_000_000)
+    await r.run(90001)
+    _republish(r, "111111")
+
+    async def unknown(*, market: str, symbol: str) -> None:
+        return None
+
+    r.source.latest_version = unknown  # type: ignore[method-assign]
+    assert (await reserved_for_account(r.source, r.evidence, now=NOW)).total_krw == COST
+
+
+def test_held_notional_releases_only_the_unsent_part_when_superseded() -> None:
+    intent = _intent()
+    assert held_notional(intent, (), LedgerEvidence(), now=NOW).amount_krw == COST
+    gone = held_notional(intent, (), LedgerEvidence(), now=NOW, superseded=True)
+    assert (gone.amount_krw, gone.basis) == (0, "released")
+    sent = _child("k", ChildState.ACCEPTED)
+    kept = held_notional(intent, (sent,), LedgerEvidence(), now=NOW, superseded=True)
+    assert (kept.amount_krw, kept.basis) == (COST, "open")
+
+
+@pytest.mark.asyncio
+async def test_the_latest_version_is_read_once_per_symbol_in_a_round() -> None:
+    v1 = plan(90001, "111111", scoring_rank=1, plan_version=1)
+    r = Round(v1, cash=5_000_000)
+    await r.run(90001)
+    v2 = _republish(r, "111111", scoring_rank=1)
+    await r.run(v2.plan_id)
+    reads = {"n": 0}
+    original = r.source.latest_version
+
+    async def counting(*, market: str, symbol: str) -> int | None:
+        reads["n"] += 1
+        return await original(market=market, symbol=symbol)
+
+    r.source.latest_version = counting  # type: ignore[method-assign]
+    await reserved_for_account(r.source, r.evidence, now=NOW)
+    assert reads["n"] == 1  # two intents of one symbol, one read

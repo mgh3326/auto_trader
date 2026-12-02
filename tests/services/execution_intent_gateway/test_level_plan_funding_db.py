@@ -171,7 +171,7 @@ async def _decisions(*plan_ids: int) -> list[Any]:
 def _funding(rig: Rig, krw: int) -> Funding:
     return Funding(
         cash=_Cash(krw),
-        lock=SqlAccountLock(AsyncSessionLocal),
+        lock=SqlAccountLock(),
         recorder=SqlFundingRecorder(AsyncSessionLocal),
     )
 
@@ -261,7 +261,7 @@ async def test_the_account_lock_serializes_two_rounds_without_holding_a_connecti
     None
 ):
     account = f"acct_{uuid4().hex}"
-    holder_lock = SqlAccountLock(AsyncSessionLocal)
+    holder_lock = SqlAccountLock()
     entered = asyncio.Event()
     release = asyncio.Event()
 
@@ -274,7 +274,7 @@ async def test_the_account_lock_serializes_two_rounds_without_holding_a_connecti
     await entered.wait()
 
     # A second round cannot get the lock inside its wait: it gives up as busy.
-    impatient = SqlAccountLock(AsyncSessionLocal, timeout=0.3, first_backoff=0.05)
+    impatient = SqlAccountLock(timeout=0.3, first_backoff=0.05)
     with pytest.raises(AccountLockBusy):
         async with impatient.hold(account):
             raise AssertionError("the body must not start while the lock is held")
@@ -283,7 +283,7 @@ async def test_the_account_lock_serializes_two_rounds_without_holding_a_connecti
         pass
 
     # A patient waiter gets it as soon as the holder is done.
-    patient = SqlAccountLock(AsyncSessionLocal, timeout=10, first_backoff=0.05)
+    patient = SqlAccountLock(timeout=10, first_backoff=0.05)
 
     async def waiter() -> bool:
         async with patient.hold(account):
@@ -295,6 +295,52 @@ async def test_the_account_lock_serializes_two_rounds_without_holding_a_connecti
     release.set()
     assert await asyncio.wait_for(second, timeout=10) is True
     await task
+
+
+async def _backend_state(account: str) -> list[tuple[int, str | None]]:
+    """(pid, state) of every backend holding the account's advisory lock."""
+    from app.services.execution_intent_gateway.level_plan_funding_io import (
+        account_lock_key,
+    )
+
+    key = account_lock_key(account)
+    async with engine.connect() as conn:
+        rows = await conn.execute(
+            text(
+                "SELECT l.pid, a.state FROM pg_locks l "
+                "LEFT JOIN pg_stat_activity a ON a.pid = l.pid "
+                "WHERE l.locktype = 'advisory' AND l.objsubid = 1 AND l.granted "
+                "AND l.classid = :classid AND l.objid = :objid"
+            ),
+            {"classid": (key >> 32) & 0xFFFFFFFF, "objid": key & 0xFFFFFFFF},
+        )
+        found = [(int(pid), state) for pid, state in rows.all()]
+        await conn.commit()
+        return found
+
+
+async def test_the_lock_holder_is_not_idle_in_a_transaction_and_a_killed_backend_is_lost() -> (
+    None
+):
+    from app.services.execution_intent_gateway.level_plan_funding import (
+        AccountLockLost,
+    )
+
+    account = f"acct_{uuid4().hex}"
+    async with SqlAccountLock().hold(account) as lease:
+        await lease.check()
+        ((pid, state),) = await _backend_state(account)
+        # The lock must not pin the backend in a transaction, or a server idle
+        # timeout would release it silently (hk 8061).
+        assert state != "idle in transaction"
+
+        # The server kills the holder: the round must find out before it writes.
+        async with engine.connect() as admin:
+            await admin.execute(text("SELECT pg_terminate_backend(:pid)"), {"pid": pid})
+        await asyncio.sleep(0.2)
+        assert await _backend_state(account) == []
+        with pytest.raises(AccountLockLost):
+            await lease.check()
 
 
 async def test_the_table_refuses_an_impossible_row_and_any_rewrite() -> None:

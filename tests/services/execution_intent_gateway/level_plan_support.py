@@ -24,10 +24,12 @@ from app.services.execution_intent_gateway.decisions import (
 )
 from app.services.execution_intent_gateway.level_plan_funding import (
     AccountLockBusy,
+    AccountLockLost,
     CashRead,
     CashUnknown,
     Funding,
     FundingEntry,
+    HeldLock,
 )
 from app.services.execution_intent_gateway.level_plan_source import (
     LevelPlanRow,
@@ -290,6 +292,22 @@ class FakeCash:
         return CashRead(orderable_krw=self.krw, read_at=self.read_at)
 
 
+class FakeLease:
+    """What a round holds: ``check`` fails once the lock was lost."""
+
+    def __init__(self, lock: FakeLock, account_ref: str) -> None:
+        self._lock = lock
+        self._account_ref = account_ref
+
+    async def check(self) -> None:
+        self._lock.checks += 1
+        self._lock.events.append(f"check:{self._account_ref}")
+        if self._lock.lost_after is not None and (
+            self._lock.checks > self._lock.lost_after
+        ):
+            raise AccountLockLost(self._account_ref)
+
+
 class FakeLock:
     """Records that a round held the account lock around its work."""
 
@@ -298,15 +316,18 @@ class FakeLock:
         self.held: list[str] = []
         #: Another round holds the account for the whole wait.
         self.busy = False
+        #: ``check`` passes this many times, then the lock is lost (``None``: never).
+        self.lost_after: int | None = None
+        self.checks = 0
 
     @contextlib.asynccontextmanager
-    async def hold(self, account_ref: str) -> AsyncIterator[None]:
+    async def hold(self, account_ref: str) -> AsyncIterator[HeldLock]:
         if self.busy:
             raise AccountLockBusy(account_ref)
         self.held.append(account_ref)
         self.events.append(f"lock:{account_ref}")
         try:
-            yield
+            yield FakeLease(self, account_ref)
         finally:
             self.events.append(f"unlock:{account_ref}")
 

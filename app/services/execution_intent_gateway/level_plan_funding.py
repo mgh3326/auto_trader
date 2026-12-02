@@ -13,6 +13,16 @@ the dry replay and the unit tests.
   finished: a confirmed cancel or an expiry releases it, a fill consumes it (the
   filled quantity leaves the hold, the broker's orderable cash has already paid for
   it). Anything not proven stays held, so an unknown status never frees cash.
+  Two parts, never both for one order: the *unsent* remainder (what the intent may
+  still send) and the *open* orders (sent, not proven finished). A **superseded**
+  plan version (hk 8061) can never send again — the gateway refuses it as
+  ``plan_version_stale`` at reservation and before every send — so its unsent
+  remainder is released; an order it already sent keeps its hold until the ledger
+  settles it.
+* **The lock is held for the whole round.** :class:`AccountLock` yields a
+  :class:`HeldLock`; the issuer asks it (:meth:`HeldLock.check`) before each intent
+  is stored, and a lock that is no longer provably the round's own ends the round
+  with nothing further stored (:class:`AccountLockLost`).
 * **Cash is read, never assumed.** :func:`parse_orderable_cash` reads the broker
   row field by field. A missing, blank, negative or unparseable field is *unknown*
   (:class:`CashUnknown`), never 0, and an unknown read issues nothing.
@@ -151,8 +161,35 @@ class AccountLockBusy(Exception):  # noqa: N818 - a refusal, not an error
     """
 
 
+class AccountLockLost(Exception):  # noqa: N818 - a refusal, not an error
+    """The round's lock is no longer provably held: the backend that took it is gone
+    (the server killed it, or the connection was replaced). Another round may be
+    funding from the same cash, so nothing more is stored by this one.
+    """
+
+
+class HeldLock(Protocol):
+    async def check(self) -> None:
+        """Return only if the lock is still this round's own.
+
+        Raises :class:`AccountLockLost` when it is not, and when that cannot be
+        proven: an unknown lock is a lost lock.
+        """
+        ...
+
+
+class _AlwaysHeld:
+    """For a lock with nothing to lose (one process, no database)."""
+
+    async def check(self) -> None:
+        return None
+
+
+ALWAYS_HELD: Final[HeldLock] = _AlwaysHeld()
+
+
 class AccountLock(Protocol):
-    def hold(self, account_ref: str) -> AbstractAsyncContextManager[None]:
+    def hold(self, account_ref: str) -> AbstractAsyncContextManager[HeldLock]:
         """Serialize one funding round per account across processes.
 
         Raises :class:`AccountLockBusy` from ``__aenter__`` when the lock cannot be
@@ -231,6 +268,13 @@ class Held:
     #: ``unsent`` (nothing sent yet), ``open`` (an order not proven finished),
     #: ``released`` (finished or expired).
     basis: str
+    symbol: str = ""
+    #: ``amount_krw`` is exactly ``unsent_krw + open_krw``: what the intent may still
+    #: send, and what it sent that the ledger has not finished. Never the same cash twice.
+    unsent_krw: int = 0
+    open_krw: int = 0
+    #: A newer plan version exists (hk 8061), so ``unsent_krw`` was released.
+    superseded: bool = False
 
 
 def held_notional(
@@ -239,6 +283,7 @@ def held_notional(
     evidence: LedgerEvidence,
     *,
     now: datetime,
+    superseded: bool = False,
 ) -> Held:
     """The cash an earlier buy intent still holds. Pure; unknown stays held.
 
@@ -250,21 +295,36 @@ def held_notional(
     execution ledger proves was filled. A fill is consumed, a confirmed cancel or an
     expiry releases, and an order the evidence cannot place stays fully held. With more
     than one order the fills are not shared out between them: nothing is subtracted.
+
+    ``superseded`` (hk 8061): a newer plan version exists, so this intent can never
+    send another child. Only the unsent part is released; an order it already sent
+    is still the broker's and holds until the ledger finishes it.
     """
     if intent.side != "buy":
-        return Held(intent.intent_id, 0, "released")
+        return Held(intent.intent_id, 0, "released", intent.symbol)
     exposure = _exposure_by_order(children)
     exposed_quantity = sum(quantity for quantity, _ in exposure.values())
     exposed_notional = sum(notional for _, notional in exposure.values())
     unsent = 0
-    if intent.expires_at > now and exposed_quantity < intent.max_quantity:
+    if (
+        not superseded
+        and intent.expires_at > now
+        and exposed_quantity < intent.max_quantity
+    ):
         # What the gateway's two caps still allow: never more than the notional cap
         # leaves, whatever price a later child is sent at within the slippage bound.
         unsent = max(0, intent.max_notional_krw - exposed_notional)
 
     roots = order_roots(children)
     if not roots:
-        return Held(intent.intent_id, unsent, "unsent" if unsent else "released")
+        return Held(
+            intent.intent_id,
+            unsent,
+            "unsent" if unsent else "released",
+            intent.symbol,
+            unsent_krw=unsent,
+            superseded=superseded,
+        )
 
     terminal = terminal_roots(children, evidence)
     open_roots = [root for root in roots if terminal.get(root) is not True]
@@ -284,7 +344,15 @@ def held_notional(
                 )
     open_hold = max(0, open_notional - filled)
     basis = "open" if open_hold else ("unsent" if unsent else "released")
-    return Held(intent.intent_id, unsent + open_hold, basis)
+    return Held(
+        intent.intent_id,
+        unsent + open_hold,
+        basis,
+        intent.symbol,
+        unsent_krw=unsent,
+        open_krw=open_hold,
+        superseded=superseded,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -361,6 +429,7 @@ def fit(*, requested_krw: int, available_krw: int, stopped: bool) -> Fit:
 
 
 __all__ = [
+    "ALWAYS_HELD",
     "CASH_FIELDS",
     "CASH_MAX_AGE",
     "CASH_REASONS",
@@ -370,6 +439,7 @@ __all__ = [
     "RESERVATION_LOOKBACK",
     "AccountLock",
     "AccountLockBusy",
+    "AccountLockLost",
     "CashRead",
     "CashReader",
     "CashUnknown",
@@ -378,6 +448,7 @@ __all__ = [
     "FundingEntry",
     "FundingRecorder",
     "Held",
+    "HeldLock",
     "ReservedBook",
     "check_fresh",
     "fit",
