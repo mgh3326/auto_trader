@@ -1,7 +1,7 @@
 """hk 8027: record every level plan buy funding decision.
 
 Revision ID: 20261202_hk8027_plan_funding
-Revises: 20261202_hk8004_level_intent, 20261202_hk8034_flow_confirm
+Revises: 20261202_hk8035_kr_program
 
 A level plan buy intent reserves its notional against the mock account's orderable
 cash, and plans that trigger together are funded in scoring-rank order until the
@@ -14,9 +14,6 @@ was issued).
 Additive only: one new table, one trigger function, a conditional ``at_app`` grant
 (SELECT, INSERT). UPDATE, DELETE and TRUNCATE are rejected for every role.
 Downgrade refuses while any decision row exists.
-
-The two parents are the heads ``main`` carried when this was written (hk 8004 and
-hk 8034 both extend hk 8024); revising both leaves one head.
 """
 
 # expand-contract: expand-step 8027
@@ -30,10 +27,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "20261202_hk8027_plan_funding"
-down_revision: str | Sequence[str] | None = (
-    "20261202_hk8004_level_intent",
-    "20261202_hk8034_flow_confirm",
-)
+down_revision: str | Sequence[str] | None = "20261202_hk8035_kr_program"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

@@ -64,11 +64,10 @@ def _upgrade() -> tuple[_Recorder, Any]:
     return recorder, module
 
 
-def test_one_head_remains_and_both_current_heads_are_merged() -> None:
+def test_the_revision_follows_the_single_head_and_one_head_remains() -> None:
     directory = ScriptDirectory(str(ROOT / "alembic"))
-    assert directory.get_revision(REVISION).down_revision == (
-        "20261202_hk8004_level_intent",
-        "20261202_hk8034_flow_confirm",
+    assert (
+        directory.get_revision(REVISION).down_revision == "20261202_hk8035_kr_program"
     )
     heads = directory.get_heads()
     assert len(heads) == 1
@@ -87,7 +86,7 @@ def test_the_table_is_append_only_additive_and_granted_conditionally() -> None:
     for forbidden in ("DROP ", "ALTER TABLE", "DELETE FROM"):
         assert forbidden not in joined
     assert "cannot downgrade with stored level plan funding decisions" in text
-    assert module.down_revision  # a merge of two heads
+    assert isinstance(module.down_revision, str)  # a plain revision, not a merge
 
 
 def _outcome_check() -> str:
