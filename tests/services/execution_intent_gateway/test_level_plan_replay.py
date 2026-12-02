@@ -62,7 +62,9 @@ def test_the_default_replay_sends_one_order_for_a_duplicate_and_a_reconnect(
     assert code == 0
     assert report["dry_run"] is True
     assert report["sends"] == {"place": 1}
-    first, duplicate, reconnect, after, publish, old = report["steps"]
+    first, duplicate, reconnect, after, restate, restated, publish, old = report[
+        "steps"
+    ]
     assert (_gateway(first), _gateway(duplicate), _gateway(after)) == (
         ("accepted", False),
         ("accepted", True),
@@ -74,6 +76,11 @@ def test_the_default_replay_sends_one_order_for_a_duplicate_and_a_reconnect(
     assert first["issue"]["created"] is True and duplicate["issue"]["created"] is False
     assert [row["state"] for row in report["journal"]] == ["accepted"]
     assert report["intents"] == 1
+    # A later batch restated the plan: a new row, the same version, the same intent.
+    assert restate["do"] == "restate" and restate["plan_version"] == 3
+    assert _gateway(restated) == ("accepted", True)
+    assert restated["issue"]["created"] is False
+    assert restated["child_key"] == first["child_key"]
     # A newer version was published; the old one issues nothing.
     assert publish["do"] == "publish" and publish["plan_version"] == 4
     assert old["issue"]["refused"] == "plan_version_stale"

@@ -94,8 +94,14 @@ SESSION: Final = "krx_regular"
 ACCOUNT_TYPE: Final = "mock"
 SIDE: Final = "buy"
 HORIZON: Final = "short"
-TRIGGER_KIND: Final = "price_at_or_below"
-PRICE_METHOD: Final = "limit_zone"
+#: The one buy rule this issuer acts on (hk 8003, ``trigger_rules``): the trigger
+#: compares the best ask with the buy limit, and the order is a limit at the plan buy
+#: limit, never above the buy maximum. A row that still carries the hk 8002 trigger
+#: ``price_at_or_below`` "names no quote and so never starts an order" (its
+#: producer says so, and keeps it for a held symbol's sell-board plan), so it is not
+#: a buy to act on and is refused. A test pins both literals to ``trigger_rules``.
+TRIGGER_KIND: Final = "ask_at_or_below"
+PRICE_METHOD: Final = "limit_at_plan"
 RULE_PREFIX: Final = "level_plan."
 
 #: The closed refusal vocabulary. A test pins it, with one case per code.
@@ -151,9 +157,22 @@ class LevelPlanRefused(IssueRefused):
 # --- ids and keys -----------------------------------------------------------
 
 
-def level_plan_intent_id(plan_id: int, issue_day: date) -> UUID:
-    """One intent per plan row per KST issue day."""
-    return uuid5(_NAMESPACE, f"level-plan:{plan_id}:{issue_day.isoformat()}")
+def level_plan_intent_id(
+    market: str, symbol: str, plan_version: int, issue_day: date
+) -> UUID:
+    """One intent per plan *execution* per KST issue day.
+
+    The identity is (market, symbol, plan version), not the plan row: a batch that
+    restates the same plan keeps its version (hk 8003) and stores a new row, and a
+    trigger that arrives through either row is the same trigger. Keyed by the row
+    id it would mint a second intent, find the first intent's live order as a
+    "working prior order" and cancel it. The version advances only when what the
+    order does changes, which is when a new intent is wanted.
+    """
+    return uuid5(
+        _NAMESPACE,
+        f"level-plan:{market}:{symbol}:{plan_version}:{issue_day.isoformat()}",
+    )
 
 
 def submit_key(intent_id: UUID) -> str:
@@ -305,7 +324,9 @@ def build_level_plan_intent(
         return LevelPlanIntentV3.model_validate(
             {
                 "schema_version": 3,
-                "intent_id": level_plan_intent_id(row.plan_id, issue_day),
+                "intent_id": level_plan_intent_id(
+                    row.market, row.symbol, row.plan_version, issue_day
+                ),
                 "strategy": f"{RULE_PREFIX}{rule_version}",
                 "account": "kis_mock",
                 "venue": "krx",
@@ -626,10 +647,14 @@ async def issue_level_plan_intent(
     if close is None or now >= close:
         raise LevelPlanRefused("session_closed")
 
-    intent_id = level_plan_intent_id(row.plan_id, issue_day)
+    intent_id = level_plan_intent_id(
+        row.market, row.symbol, row.plan_version, issue_day
+    )
     existing = await source.intent(intent_id)
     if existing is not None:
-        if existing.level_plan_id != row.plan_id or existing.symbol != row.symbol:
+        # The intent binds the first row of this version that was issued; a row
+        # that restates the same version is the same plan and the same intent.
+        if existing.plan_version != row.plan_version or existing.symbol != row.symbol:
             raise LevelPlanRefused("intent_conflict")
         return IssueResult(
             intent_id=intent_id, created=False, intent=None, snapshot=existing

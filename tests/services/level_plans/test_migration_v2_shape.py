@@ -43,7 +43,7 @@ def _upgrade_sql() -> str:
     return buffer.getvalue()
 
 
-def test_the_revision_chains_onto_hk8005_and_stays_on_the_single_head_chain() -> None:
+def test_the_revision_chains_onto_the_current_head() -> None:
     module = _load()
     assert module.down_revision == "20261202_hk8005_plan_excluded"
     from alembic.config import Config

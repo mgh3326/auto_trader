@@ -112,8 +112,12 @@ def _plan(symbol: str, now: datetime, *, quantity: str = "150") -> rules.Plan:
     )
 
 
-async def _publish(symbol: str, *, now: datetime) -> int:
-    """The producer stores one more version of the symbol; its plan row id."""
+async def _publish(symbol: str, *, now: datetime, quantity: str = "150") -> int:
+    """The producer stores one more batch of the symbol; the newest row's id.
+
+    The same ``now`` and ``quantity`` restate the plan (the version is kept, hk
+    8003); a different quantity changes what the order does, so the version advances.
+    """
     batch = MarketPlans(
         market="kr",
         observed_at=now,
@@ -123,7 +127,7 @@ async def _publish(symbol: str, *, now: datetime) -> int:
         params={"top_n": 20, "scoring_run_id": str(RUN_ID)},
         watchlist_state="absent",
         warnings=(),
-        plans=(_plan(symbol, now),),
+        plans=(_plan(symbol, now, quantity=quantity),),
         inputs={symbol: {"bars": {"count": 40}}},
     )
     async with AsyncSessionLocal() as session:
@@ -134,7 +138,7 @@ async def _publish(symbol: str, *, now: datetime) -> int:
                 await session.execute(
                     text(
                         "SELECT id FROM public.level_plans WHERE symbol = :symbol "
-                        "ORDER BY plan_version DESC LIMIT 1"
+                        "ORDER BY plan_version DESC, id DESC LIMIT 1"
                     ),
                     {"symbol": symbol},
                 )
@@ -231,12 +235,35 @@ async def test_a_stored_plan_version_is_issued_and_its_binding_round_trips() -> 
     assert again.created is False and again.intent_id == issued.intent_id
 
 
+async def test_a_restated_plan_keeps_its_version_and_is_the_same_intent() -> None:
+    """hk 8003: a batch that restates the plan stores a new row with the same
+    version. A trigger through either row is one intent, one order."""
+    rig = Rig()
+    symbol = _symbol()
+    now = _now()
+    first = await _publish(symbol, now=now)
+    issued = await rig.issue(first)
+    sent = await rig.gateway.handle(trigger_child(issued.snapshot), confirm=True)
+    assert sent.status == "accepted"
+
+    second = await _publish(symbol, now=now)  # the same plan again
+    assert second != first
+    again = await rig.issue(second)
+
+    assert again.created is False and again.intent_id == issued.intent_id
+    row = await _intent_row(issued.intent_id)
+    assert row["level_plan_id"] == first and row["plan_version"] == 1
+    replay = await rig.gateway.handle(trigger_child(again.snapshot), confirm=True)
+    assert replay.replayed is True
+    assert rig.places() == 1 and rig.cancels() == 0
+
+
 async def test_a_superseded_version_issues_nothing_and_cannot_send() -> None:
     rig = Rig()
     symbol = _symbol()
     first = await _publish(symbol, now=_now())
     old = await rig.issue(first)
-    second = await _publish(symbol, now=_now())
+    second = await _publish(symbol, now=_now(), quantity="160")
 
     with pytest.raises(LevelPlanRefused) as refused:
         await rig.issue(first)
@@ -286,7 +313,7 @@ async def test_an_order_the_ledger_has_not_recorded_is_not_cancelled() -> None:
     old = await rig.issue(first)
     old_child = trigger_child(old.snapshot)
     assert (await rig.gateway.handle(old_child, confirm=True)).status == "accepted"
-    second = await _publish(symbol, now=_now())
+    second = await _publish(symbol, now=_now(), quantity="160")
 
     with pytest.raises(LevelPlanRefused) as refused:
         await rig.issue(second)
@@ -312,7 +339,7 @@ async def test_a_working_order_is_read_cancelled_once_and_blocks_the_next_versio
         session.add(row)
         await session.commit()
         ledger_id = row.id
-    second = await _publish(symbol, now=_now())
+    second = await _publish(symbol, now=_now(), quantity="160")
 
     try:
         with pytest.raises(LevelPlanRefused) as working:

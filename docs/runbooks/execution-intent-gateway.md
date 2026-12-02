@@ -246,14 +246,16 @@ in `docs/agent-contracts/broker-and-ledger-contracts.md` (the hk 8004 section).
     --now 2026-12-02T01:00:00+00:00 --expect-sends 1
   ```
 
-  The default replay is a trigger delivered twice, a reconnect replay, a newer
-  version of the symbol and a trigger for the old one; it must print one order
-  sent, the duplicate and the reconnect as `replayed: true`, and the old version
-  refused as `plan_version_stale`. Exit 1 means `--expect-sends` was not met.
-  `--events FILE` takes `trigger`, `reconnect`, `publish` and `settle` steps.
+  The default replay is a trigger delivered twice, a reconnect replay, a restated
+  row (a later batch that keeps the plan version, so the same plan), a newer version
+  of the symbol and a trigger for the old one; it must print one order sent, the
+  duplicate, the reconnect and the restated row as `replayed: true`, and the old
+  version refused as `plan_version_stale`. Exit 1 means `--expect-sends` was not met.
+  `--events FILE` takes `trigger`, `reconnect`, `restate`, `publish` and `settle` steps.
 - **The entry order's key is `lps:<intent_id>`**: derived from the intent only, so a
-  duplicate or reconnect delivery of the same trigger reuses it and E1 replays the
-  first answer. Fillwire must use that key for the intent's entry order.
+  duplicate, reconnect or restated-row delivery of the same trigger reuses it and E1
+  replays the first answer (the intent is keyed by market, symbol, plan version and
+  KST day, not by the plan row). Fillwire must use that key for the intent's entry order.
 - **`broker_final_filled_qty`**: `GET /execution-intents/intents/<id>` serves it in
   `exposure.orders[].cancel_evidence` only from broker evidence, and `null` with
   `broker_final_filled_qty_reason` otherwise. Size dependent sells from the value only;

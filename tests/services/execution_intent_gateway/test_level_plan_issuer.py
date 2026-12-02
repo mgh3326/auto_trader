@@ -298,6 +298,21 @@ ROW_CASES: list[tuple[str, dict[str, Any], str]] = [
     ("long_horizon", {"horizon": "long"}, "horizon_not_supported"),
     ("above_trigger", {"trigger_kind": "price_at_or_above"}, "trigger_not_supported"),
     ("price_method", {"price_method": "market"}, "price_method_not_supported"),
+    (
+        "reduce_trigger",
+        {"trigger_kind": "bid_target_or_stop"},
+        "trigger_not_supported",
+    ),
+    (
+        "legacy_trigger_never_starts_an_order",
+        {"trigger_kind": "price_at_or_below", "price_method": "limit_zone"},
+        "trigger_not_supported",
+    ),
+    (
+        "ask_trigger_with_the_old_method",
+        {"price_method": "limit_zone"},
+        "price_method_not_supported",
+    ),
     ("short_symbol", {"symbol": "12345"}, "symbol_invalid"),
     ("lower_symbol", {"symbol": "12345a"}, "symbol_invalid"),
     ("fractional_limit", {"price_lower": Decimal("10000.5")}, "price_not_whole_krw"),
@@ -439,13 +454,16 @@ async def test_the_store_refusing_a_different_intent_under_the_id_is_a_conflict(
 
 
 @pytest.mark.asyncio
-async def test_an_existing_intent_of_another_plan_under_the_id_is_a_conflict() -> None:
+async def test_an_existing_intent_of_another_version_under_the_id_is_a_conflict() -> (
+    None
+):
     harness = Harness(plan_row())
-    intent_id = level_plan_intent_id(90001, DAY)
+    intent_id = level_plan_intent_id("kr", SYMBOL, 3, DAY)
     harness.store.intents[intent_id] = replace(
         intent_snapshot(intent_id=intent_id, symbol=SYMBOL),
         schema_version=3,
-        level_plan_id=77,
+        level_plan_id=90001,
+        plan_version=2,
     )
     with pytest.raises(LevelPlanRefused) as refused:
         await harness.issue()
@@ -536,11 +554,146 @@ async def test_the_same_plan_on_the_same_day_is_the_same_intent_whatever_the_clo
 
 
 @pytest.mark.asyncio
-async def test_another_day_is_another_intent() -> None:
-    assert level_plan_intent_id(90001, DAY) != level_plan_intent_id(
-        90001, DAY + timedelta(days=1)
+async def test_another_day_or_another_version_is_another_intent() -> None:
+    base = level_plan_intent_id("kr", SYMBOL, 3, DAY)
+    assert base != level_plan_intent_id("kr", SYMBOL, 3, DAY + timedelta(days=1))
+    assert base != level_plan_intent_id("kr", SYMBOL, 4, DAY)
+    assert base != level_plan_intent_id("kr", "654321", 3, DAY)
+    assert base == level_plan_intent_id("kr", SYMBOL, 3, DAY)
+
+
+def test_a_row_the_producer_stores_for_a_buy_is_issuable() -> None:
+    """The producer's own mapping (``v2.derive_for_store``) is what the issuer reads."""
+    from app.services.level_plans import v2
+
+    fields = v2.derive_for_store(
+        scoring_board=None,
+        market="kr",
+        state="active",
+        buy_limit_price=Decimal("10000"),
+        buy_max_price=Decimal("10200"),
+        quantity=Decimal("150"),
+        mock_only=True,
+        cutoff_at=NOW - timedelta(minutes=8),
+        rules_version="level-plan-v1",
     )
-    assert level_plan_intent_id(90001, DAY) != level_plan_intent_id(90002, DAY)
+    row = plan_row(
+        trigger_kind=fields.trigger_kind,
+        price_method=fields.price_method,
+        side=fields.side,
+        horizon=fields.horizon,
+        session=fields.session,
+        venue=fields.venue,
+        account_type=fields.account_type,
+        rule_version=fields.rule_version,
+        price_lower=fields.price_lower,
+        price_upper=fields.price_upper,
+    )
+    parsed = check_row(row, now=NOW)
+    intent = build_level_plan_intent(
+        row=row,
+        parsed=parsed,
+        account_ref=ACCOUNT,
+        position=0,
+        prior_filled_quantity=0,
+        issue_day=DAY,
+        session_close=CLOSE,
+    )
+    assert intent.limit_price_krw == 10_000 and intent.max_quantity == 150
+
+
+def test_a_held_symbols_sell_board_plan_is_not_a_buy_to_act_on() -> None:
+    """The producer keeps the hk 8002 trigger for a sell-board plan: no quote, so it
+    never starts an order. The issuer refuses it too."""
+    from app.services.level_plans import v2
+
+    fields = v2.derive_for_store(
+        scoring_board="sell",
+        market="kr",
+        state="active",
+        buy_limit_price=Decimal("10000"),
+        buy_max_price=Decimal("10200"),
+        quantity=Decimal("150"),
+        mock_only=True,
+        cutoff_at=NOW - timedelta(minutes=8),
+        rules_version="level-plan-v1",
+    )
+    row = plan_row(
+        trigger_kind=fields.trigger_kind,
+        price_method=fields.price_method,
+        price_lower=fields.price_lower,
+        price_upper=fields.price_upper,
+    )
+    with pytest.raises(LevelPlanRefused) as refused:
+        check_row(row, now=NOW)
+    assert refused.value.code == "trigger_not_supported"
+
+
+def test_the_accepted_buy_form_is_the_hk8003_rule() -> None:
+    from app.services.execution_intent_gateway.level_plan_issuer import (
+        PRICE_METHOD,
+        TRIGGER_KIND,
+    )
+    from app.services.level_plans import trigger_rules
+
+    assert TRIGGER_KIND == trigger_rules.BUY_TRIGGER_KIND
+    assert PRICE_METHOD == trigger_rules.BUY_PRICE_METHOD
+    from app.services.level_plans import vocabulary
+
+    assert TRIGGER_KIND in vocabulary.TRIGGER_KINDS
+    assert PRICE_METHOD in vocabulary.PRICE_METHODS
+
+
+@pytest.mark.asyncio
+async def test_a_batch_that_restates_the_plan_is_the_same_intent() -> None:
+    """hk 8003: a restating batch stores a new row and keeps the version.
+
+    A trigger arriving through either row is the same trigger. Keyed by the row it
+    would mint a second intent (and so a second order).
+    """
+    harness = Harness(plan_row(plan_id=90001, plan_version=3))
+    first = await harness.issue(plan_id=90001)
+    restated = harness.table.add(plan_id=90007, plan_version=3, batch_id=4207)
+    assert restated.plan_version == 3
+    again = await harness.issue(plan_id=90007)
+
+    assert again.created is False and again.intent_id == first.intent_id
+    assert again.snapshot.level_plan_id == 90001  # bound to the first row issued
+    assert len(harness.writer.stored) == 1
+    assert harness.cancelled == []
+
+
+@pytest.mark.asyncio
+async def test_a_trigger_through_a_restated_row_never_cancels_the_live_order() -> None:
+    harness = Harness(plan_row(plan_id=90001, plan_version=3))
+    first = await harness.issue(plan_id=90001)
+    harness.sent(first.intent_id, submit_key(first.intent_id), "5001")
+    harness.evidence.working(submit_key(first.intent_id), "5001")
+    harness.table.add(plan_id=90007, plan_version=3, batch_id=4207)
+
+    result = await harness.issue(plan_id=90007)  # the same plan, restated
+
+    assert result.created is False and result.intent_id == first.intent_id
+    assert harness.cancelled == []
+
+
+@pytest.mark.asyncio
+async def test_a_changed_plan_is_a_new_version_and_replaces_the_working_order() -> None:
+    harness = Harness(plan_row(plan_id=90001, plan_version=3))
+    first = await harness.issue(plan_id=90001)
+    harness.sent(first.intent_id, submit_key(first.intent_id), "5001")
+    harness.evidence.working(submit_key(first.intent_id), "5001")
+    harness.table.add(plan_id=90008, plan_version=4)  # what the order does changed
+
+    with pytest.raises(LevelPlanRefused) as stale:
+        await harness.issue(plan_id=90001)
+    assert stale.value.code == "plan_version_stale"
+    with pytest.raises(LevelPlanRefused) as working:
+        await harness.issue(plan_id=90008)
+    assert working.value.code == "prior_order_working"
+    assert harness.cancelled == [
+        cancel_key(first.intent_id, submit_key(first.intent_id))
+    ]
 
 
 @pytest.mark.asyncio

@@ -8,6 +8,8 @@ anywhere and prints what a delivery sequence would do:
 * ``trigger`` — a trigger event for a plan: the issuer runs, then the intent's
   one entry order goes to the gateway under its plan-derived key;
 * ``reconnect`` — the watcher reconnects: a new gateway over the same journal;
+* ``restate`` — a later batch restates a plan: a new row that keeps the version
+  (hk 8003), so a trigger through it is the same trigger;
 * ``publish`` — the producer stores a newer version of a plan;
 * ``settle`` — the broker confirmed the cancel of a plan's order and the ledger
   reconciled it (optionally with a filled quantity).
@@ -72,7 +74,7 @@ from app.services.execution_intent_gateway.store import (
 from app.services.kis_mock_runner.control import KillMode, KillSwitchState
 
 GATEWAY_ENV: Final = {"EXECUTION_INTENT_GATEWAY_ENABLED": "true"}
-EVENT_KINDS: Final = frozenset({"trigger", "reconnect", "publish", "settle"})
+EVENT_KINDS: Final = frozenset({"trigger", "reconnect", "restate", "publish", "settle"})
 
 
 class ReplayInputError(ValueError):
@@ -485,6 +487,15 @@ async def replay(
         step: dict[str, Any] = {"index": index, "do": kind}
         if kind == "reconnect":
             world.gateway = world.new_gateway()
+        elif kind == "restate":
+            source = world.rows.get(int(event.get("from_plan_id", -1)))
+            if source is None:
+                raise ReplayInputError(f"event {index}: restate needs from_plan_id")
+            row = replace(
+                source, plan_id=max(world.rows) + 1, batch_id=source.batch_id + 1
+            )
+            world.rows[row.plan_id] = row
+            step.update(plan_id=row.plan_id, plan_version=row.plan_version)
         elif kind == "publish":
             source = world.rows.get(int(event.get("from_plan_id", -1)))
             if source is None:
@@ -570,7 +581,7 @@ def _jsonable(value: Any) -> Any:
 
 
 def default_events(response: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """A trigger delivered twice, a reconnect replay, then a newer version.
+    """A trigger delivered twice, a reconnect replay, a restated row, a newer version.
 
     The first plan of the response that can trade is the subject.
     """
@@ -578,11 +589,14 @@ def default_events(response: Mapping[str, Any]) -> list[dict[str, Any]]:
     if not plans:
         raise ReplayInputError("the response has no active plan to replay")
     plan_id = int(plans[0]["plan_id"])
+    restated_id = max(int(p["plan_id"]) for p in response["plans"]) + 1
     return [
         {"do": "trigger", "plan_id": plan_id, "event_id": "evt-1"},
         {"do": "trigger", "plan_id": plan_id, "event_id": "evt-1"},
         {"do": "reconnect"},
         {"do": "trigger", "plan_id": plan_id, "event_id": "evt-1"},
+        {"do": "restate", "from_plan_id": plan_id},
+        {"do": "trigger", "plan_id": restated_id, "event_id": "evt-1"},
         {"do": "publish", "from_plan_id": plan_id},
         {"do": "trigger", "plan_id": plan_id, "event_id": "evt-2"},
     ]
