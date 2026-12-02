@@ -18,6 +18,7 @@ from app.schemas.market_events import (
     MarketEventsRangeResponse,
     MarketEventValueResponse,
 )
+from app.services.collection_usage import record_collection_reader_hits
 from app.services.disclosures.timing import StoredDisclosureRow
 from app.services.market_events.taxonomy import (
     OPT_IN_CATEGORIES,
@@ -259,6 +260,7 @@ class MarketEventsQueryService:
         source: str | None,
         symbol: str | None,
     ) -> list[MarketEventResponse]:
+        await record_collection_reader_hits("market_events")
         if category is not None:
             validate_category(category)
         if market is not None:

@@ -8,6 +8,7 @@ from typing import Literal
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.collection_usage import record_collection_reader_hits
 from app.services.market_events.session_calendar import regular_session_bounds
 
 AuctionPhase = Literal["open_auction", "close_auction", "other"]
@@ -46,6 +47,7 @@ async def read_auction_observations(
     session: AsyncSession, symbol: str, session_date: date, phase: AuctionPhase
 ) -> AuctionObservationSeries:
     """Return receipt-ordered observations and the last KRX-attributed one in the window."""
+    await record_collection_reader_hits("kr_auction_observations")
     result = await session.execute(
         text("""
             SELECT symbol, session_date, phase, venue, source, tr_id, frame_sha256,

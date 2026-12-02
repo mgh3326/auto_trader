@@ -10,6 +10,7 @@ from sqlalchemy import bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.candidate_scoring.ranking import Observation
+from app.services.collection_usage import record_collection_reader_hits
 
 SOURCE = "research.toss_investor_ranking_snapshots"
 _SNAPSHOTS = text(f"""
@@ -108,6 +109,9 @@ async def read_investor_flow(
 ) -> tuple[
     dict[str, Observation], dict[str, _Reason], dict[str, bool], int, date | None
 ]:
+    await record_collection_reader_hits(
+        "toss_investor_ranking_snapshots", "toss_investor_ranking_rows"
+    )
     start = cutoff.astimezone(_KST).replace(hour=0, minute=0, second=0, microsecond=0)
     rows = (
         (

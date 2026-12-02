@@ -51,6 +51,7 @@ from app.services.candidate_scoring.investor_flow import SOURCE as INVESTOR_FLOW
 from app.services.candidate_scoring.investor_flow import read_investor_flow
 from app.services.candidate_scoring.price_factors import Bar
 from app.services.candidate_scoring.ranking import Observation
+from app.services.collection_usage import record_collection_reader_hits
 from app.services.market_events.session_calendar import (
     previous_trading_session,
     regular_session_bounds,
@@ -195,6 +196,12 @@ _UPBIT_MINUTES = text("""
        AND i.venue_symbol IN :symbols AND c.is_closed
        AND c.time >= :lo AND c.time < :hi
 """).bindparams(bindparam("symbols", expanding=True))
+
+_MINUTE_COLLECTIONS = {
+    "kr": "kr_candles_1m",
+    "us": "us_candles_1m",
+    "upbit": "crypto_candles_1m",
+}
 
 # A trade bar (volume > 0) of the cutoff's own session that was already received
 # proves the symbol is collected; without one the factor is `not_collected`, not
@@ -387,6 +394,7 @@ async def _read_rsi_5m(
 ) -> tuple[dict[str, Observation], dict[str, UnusedReason], date | None, int]:
     from app.services.research_candles.rsi_5m import POLICY_VERSION
 
+    await record_collection_reader_hits("kr_rsi_5m")
     params = {
         "policy_version": POLICY_VERSION,
         "symbols": sorted(symbols),
@@ -878,6 +886,9 @@ async def _read_intraday(
     window: MinuteWindow,
     bars: Mapping[str, Sequence[Bar]],
 ) -> tuple[dict[str, Observation], dict[str, UnusedReason], date | None]:
+    collection = _MINUTE_COLLECTIONS.get(market)
+    if collection is not None:
+        await record_collection_reader_hits(collection)
     first = await _first_minute_session(db, market, cutoff)
     denominators = (
         await _kr_references(db, cutoff, symbols, bars)

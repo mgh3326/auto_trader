@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.symbol import to_kis_symbol, to_yahoo_symbol
 from app.services.candidate_scoring.policy import Market
 from app.services.candidate_scoring.ranking import BOARDS
+from app.services.collection_usage import record_collection_reader_hits
 
 
 @dataclass(frozen=True)
@@ -142,6 +143,18 @@ _MARKET_SOURCES = {
     "upbit": (_CRYPTO,),
     "binance": (_CRYPTO,),
 }
+_READER_COLLECTIONS = {
+    "research.toss_investor_ranking_snapshots": (
+        "toss_investor_ranking_snapshots",
+        "toss_investor_ranking_rows",
+    ),
+    "research.toss_sector_ranking_snapshots": (
+        "toss_sector_ranking_snapshots",
+        "toss_sector_ranking_rows",
+        "toss_sector_members",
+        "toss_sector_tree_versions",
+    ),
+}
 _CRYPTO_ALIASES = text("""
     SELECT venue_symbol, base_asset FROM public.crypto_instruments
     WHERE venue_symbol IN :symbols AND venue = :market AND product = :product
@@ -214,7 +227,10 @@ async def scan_receipts(
                 FROM ({source.query}) receipts
                 GROUP BY symbol
             """).bindparams(bindparam("symbols", expanding=True))
+            collections = _READER_COLLECTIONS.get(source.name, ())
             rows = (await db.execute(statement, query_params)).mappings()
+            if collections:
+                await record_collection_reader_hits(*collections)
             yield source.name, source_aliases, rows
 
 

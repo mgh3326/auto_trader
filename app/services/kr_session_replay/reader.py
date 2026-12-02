@@ -21,6 +21,7 @@ from typing import Any
 from sqlalchemy import bindparam, text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
+from app.services.collection_usage import record_collection_reader_hits
 from app.services.kr_decision_close import (
     AUCTION_AVAILABLE,
     DecisionClose,
@@ -284,6 +285,7 @@ async def nxt_quote_tape(
     present = (await conn.execute(_AUCTION_TABLE)).scalar_one()
     counts: dict[str, dict[str, int]] = {symbol: {} for symbol in symbols}
     if present:
+        await record_collection_reader_hits("kr_auction_observations")
         rows = (
             await conn.execute(_AUCTION_NXT, {"symbols": list(symbols), "day": day})
         ).mappings()

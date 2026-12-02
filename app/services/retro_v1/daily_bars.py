@@ -18,6 +18,7 @@ from sqlalchemy import bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.market_data_receipt import is_first_receipt_batch
+from app.services.collection_usage import record_collection_reader_hits
 from app.services.retro_v1.market import MarketInfo
 
 _KR_DAILY: Final = """
@@ -162,6 +163,13 @@ async def load_bars(
     """Bars in ``[lo, hi)`` for ``symbols``; at most ``cap`` rows (one SELECT)."""
     if not symbols:
         return []
+    collection = {
+        ("kr", "1m"): "kr_candles_1m",
+        ("us", "1m"): "us_candles_1m",
+        ("crypto", "1m"): "crypto_candles_1m",
+    }.get((market.key, tf))
+    if collection:
+        await record_collection_reader_hits(collection)
     statement = text(_SQL[(market.key, tf)]).bindparams(
         bindparam("symbols", expanding=True)
     )
