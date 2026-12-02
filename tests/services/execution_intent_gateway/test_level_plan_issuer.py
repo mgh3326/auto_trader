@@ -563,11 +563,10 @@ async def test_another_day_or_another_version_is_another_intent() -> None:
 
 
 def test_a_row_the_producer_stores_for_a_buy_is_issuable() -> None:
-    """The producer's own mapping (``v2.derive_for_store``) is what the issuer reads."""
+    """The producer's own buy mapping (``v2.derive_buy``) is what the issuer reads."""
     from app.services.level_plans import v2
 
-    fields = v2.derive_for_store(
-        scoring_board=None,
+    fields = v2.derive_buy(
         market="kr",
         state="active",
         buy_limit_price=Decimal("10000"),
@@ -575,10 +574,10 @@ def test_a_row_the_producer_stores_for_a_buy_is_issuable() -> None:
         quantity=Decimal("150"),
         mock_only=True,
         cutoff_at=NOW - timedelta(minutes=8),
-        rules_version="level-plan-v1",
     )
     row = plan_row(
         trigger_kind=fields.trigger_kind,
+        trigger_params=fields.trigger_params,
         price_method=fields.price_method,
         side=fields.side,
         horizon=fields.horizon,
@@ -602,31 +601,54 @@ def test_a_row_the_producer_stores_for_a_buy_is_issuable() -> None:
     assert intent.limit_price_krw == 10_000 and intent.max_quantity == 150
 
 
-def test_a_held_symbols_sell_board_plan_is_not_a_buy_to_act_on() -> None:
-    """The producer keeps the hk 8002 trigger for a sell-board plan: no quote, so it
-    never starts an order. The issuer refuses it too."""
+def test_a_held_symbols_reduce_row_is_not_a_buy_to_act_on() -> None:
+    """Since hk 8024 a held symbol gets a ``reduce`` row (the hk 8003 reduce rule).
+
+    It starts a sell, never a buy: the issuer is buy-only and refuses it on its side,
+    before it would look at the trigger. A held symbol the rule can say nothing about
+    gets a reduce-side watch row, which is not active at all.
+    """
     from app.services.level_plans import v2
 
-    fields = v2.derive_for_store(
-        scoring_board="sell",
+    reduce = v2.derive_reduce(
         market="kr",
-        state="active",
-        buy_limit_price=Decimal("10000"),
-        buy_max_price=Decimal("10200"),
+        target=Decimal("11000"),
+        stop=Decimal("9500"),
         quantity=Decimal("150"),
+        held_quantity=Decimal("150"),
         mock_only=True,
         cutoff_at=NOW - timedelta(minutes=8),
-        rules_version="level-plan-v1",
     )
+    assert reduce.side == "reduce"
     row = plan_row(
-        trigger_kind=fields.trigger_kind,
-        price_method=fields.price_method,
-        price_lower=fields.price_lower,
-        price_upper=fields.price_upper,
+        side=reduce.side,
+        trigger_kind=reduce.trigger_kind,
+        trigger_params=reduce.trigger_params,
+        price_method=reduce.price_method,
+        price_lower=reduce.price_lower,
+        price_upper=reduce.price_upper,
+        rule_version=reduce.rule_version,
     )
     with pytest.raises(LevelPlanRefused) as refused:
         check_row(row, now=NOW)
-    assert refused.value.code == "trigger_not_supported"
+    assert refused.value.code == "side_not_supported"
+
+    watch = v2.derive_reduce_watch(
+        market="kr", mock_only=True, cutoff_at=NOW - timedelta(minutes=8)
+    )
+    row = plan_row(
+        state="watch",
+        reason_code="held_quantity_unknown",
+        side=watch.side,
+        trigger_kind=None,
+        trigger_params=None,
+        price_method=None,
+        price_lower=None,
+        price_upper=None,
+    )
+    with pytest.raises(LevelPlanRefused) as refused:
+        check_row(row, now=NOW)
+    assert refused.value.code == "row_not_active"
 
 
 def test_the_accepted_buy_form_is_the_hk8003_rule() -> None:

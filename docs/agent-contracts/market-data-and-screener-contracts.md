@@ -2126,8 +2126,8 @@ KR 단축코드만(hk 6970): `validator.KR_SHORT_CODE`와 같은 `[0-9A-Z]{6}`�
   건너뛰며(배치 행 없음), `us_day` 는 대응 점수 회차가 없어 `scoring_market_unmapped` 다.
   `latest` 는 매핑된 점수 시장의 **컷오프가 6시간 이내**인 최신 회차만 쓰고, 없으면 기존
   워치리스트·스크리너 후보로 그대로 폴백한다(사유 `no_recent_scoring_run`; 명시 RUN_ID 는
-  `scoring_run_not_found`/`scoring_run_market_mismatch`). 규칙(`level-plan-v1`)은 바뀌지 않는다 —
-  매도 보드 종목도 같은 규칙의 목표(매도 상단)와 손절(매도 하단)을 받는다. 계획 행의 `inputs` 에
+  `scoring_run_not_found`/`scoring_run_market_mismatch`). 매수 규칙(`level-plan-v1`)은 바뀌지 않는다. 매도 보드(보유) 종목은
+  hk 8024 부터 매수 구간을 받지 않고 보유 종목 전용 규칙(아래 「보유 종목의 감축·보류 행」)을 받는다. 계획 행의 `inputs` 에
   `scoring_run_id`·`scoring_board`·`scoring_rank`·`scoring_score` 가 실리고(회차에서 온 종목만),
   배치 `params.scoring_run_id` 가 그 회차를 가리킨다. 이 키들은 읽기 API 의 `derived_level_plan`
   연결의 정본이다.
@@ -2181,14 +2181,14 @@ E1 의도 발급(hk 8004), Fillwire 감시(hk 7465), 회고(hk 7963/7995)가 이
 - **불변식(DB CHECK)**: 그룹 6열은 모두 NULL(v2 이전 행) 이거나 모두 값. `active` v2 행은 트리거·가격 5열이 전부 값이고
   `watch` v2 행은 전부 NULL. `account_type='live'` 는 `mock_only=false` 와 정확히 같다. `price_lower > 0`, `price_upper >= price_lower`.
   `horizon='long'` 은 `thesis_state`·`next_review_date` 필수, `horizon='short'` 는 `judgement`·`thesis_state`·`next_review_date` 가 NULL.
-- **사상(순수 `app/services/level_plans/v2.py::derive` — hk 8003 이후에는 v2 이전 행을 읽을 때와 매도 보드 종목 행을 저장할 때만 쓴다; 매수 행 저장은 `derive_buy`)**: `side='buy'`, `horizon='short'`,
+- **사상(순수 `app/services/level_plans/v2.py::derive` — hk 8003 이후에는 v2 이전 행을 읽을 때만 쓴다; 매수 행 저장은 `derive_buy`, 보유 종목은 hk 8024 의 `held.plan_held`)**: `side='buy'`, `horizon='short'`,
   `rule_version=배치 rules_version`; `session`: `kr→krx_regular`, `us→us_regular`, `us_day→us_day`, `upbit/binance→crypto_24h`,
   `kr_nxt→` 컷오프 KST 08:50 이전 `nxt_pre`·그 뒤 `nxt_after`; `venue` 는 시장별 하나; `account_type`: `mock_only=false→live`,
   `binance→demo`, 그 밖 `mock`(`shadow` 는 기록 전용 예약값이라 이 생산자가 만들지 않는다); `active` 면 트리거 `price_at_or_below`
   `{"price": 매수 지정가}` 와 주문 가격 `limit_zone` 하한=`buy_limit_price`·상한=`buy_max_price`, `watch` 면 둘 다 NULL.
-  이 사상의 트리거(`price_at_or_below`)는 기준 호가를 말하지 않으므로 **어떤 시세로도 주문을 일으키지 않는다** — 그런 행(hk 8002 행, 매도 보드 종목 행)을
-  Fillwire·E1 이 실행 대상으로 읽으면 안 된다. 감축(`reduce`)·장기 행은 hk 8003 의 규칙·어휘만 있고 생산자는 아직 쓰지 않는다. 점수 회차의
-  sell 보드 보유 종목은 지금도 매수 구간 숫자를 가진 `buy` 행이지만 hk 8003 부터 이 hk 8002 사상으로 저장해 실행 대상이 아니다.
+  이 사상의 트리거(`price_at_or_below`)는 기준 호가를 말하지 않으므로 **어떤 시세로도 주문을 일으키지 않는다** — hk 8002 시절에 저장된 행을
+  Fillwire·E1 이 실행 대상으로 읽으면 안 된다. 감축(`reduce`)·장기 행은 hk 8024 가 보유 종목에 대해 쓴다(아래). 매도 보드 종목이 이 사상을 받던
+  hk 8003 의 임시 분기(`derive_for_store`)는 사라졌다: 보유 종목의 v2 필드는 `held.plan_held` 가 정하고 `Plan.v2` 로 실려 `store` 가 그대로 쓴다.
 - **`scoring_run_id`**: 배치 `params.scoring_run_id` 를 정규 UUID 로 행마다 저장한다(점수 회차 없이 만든 배치는 NULL, UUID 가 아니면
   어떤 쓰기 전에 `ValueError`). v2 이전 행은 읽을 때 `inputs->>'scoring_run_id'` 로 채운다.
 - **읽기 API v2**: `GET /trading/api/level-plans/v2?market=…[&state=…][&symbol=…]` — v1 과 같은 게이트·토큰(접두 `/trading/api/level-plans`)이고
@@ -2240,14 +2240,73 @@ E1 의도 발급(hk 8004), Fillwire 감시(hk 7465), 회고(hk 7963/7995)가 이
 **장기 판단** — 단기 목표 도달은 단기 감축 행의 `target` 다리 기록일 뿐 장기 판단에 들어가지 않는다. `judge_long_horizon(thesis_state, as_of)`만 장기 `judgement`를 정한다:
 `intact`·`unreviewed` → `hold`, `weakened` → `reduce`, `broken` → `exit`; `next_review_date`는 14·7·7·1일 뒤. `hold`는 주문이 없으므로 `state=watch`, `reason_code=long_horizon_hold`로 저장한다(`v2_order_fields`).
 
-🔴 **감축 행은 아직 생산자가 쓰지 않는다**: 보유 수량을 증명할 입력이 점수 회차의 매도 보드 행에 없고(`candidate_scoring_holdings` 계좌별 스냅샷만 있다), 활성 감축 행은 매수 구간 열을 요구하는 `state_fields` CHECK와
-v1 읽기(매수 지정가가 null인 활성 행)와 맞지 않아 별도 결정이 필요하다. 규칙·사상·계약·예시(`examples/reduce_short_kr.yaml`, `long_horizon_reduce.yaml`, `long_horizon_hold.yaml`)만 이 PR에 있다.
-🔴 **매도 보드 종목 행은 매수 규칙을 받지 않는다**: 점수 회차의 sell 보드에서 온 계획(`inputs.scoring_board == "sell"`)은 `v2.derive_for_store` 가 hk 8002 사상으로 저장한다(`price_at_or_below`, `rule_version=level-plan-v1`). 보유 종목이 `ask_at_or_below` 매수 트리거를 갖게 되지 않도록 하는 장치이고(hk 7906/8005, 결정 §2a) `test_v2.py` 가 고정한다.
-후속: 보유 수량 reader(계좌 귀속·신선도 포함)와 `state_fields` 완화. 매도 보드 종목은 지금도 hk 7906대로 매수 구간 행을 받는다.
+🔴 **보유 종목의 감축·보류 행은 hk 8024 가 쓴다** — 아래 「보유 종목의 감축·보류 행」. 매도 보드 종목이 매수 구간 숫자를 가진 `buy` 행을 받던 hk 7906 동작은 끝났다.
 비교(눌림목 대 돌파)는 첫 루프 뒤다.
 
 테스트: `tests/services/level_plans/test_trigger_rules.py`(트리거·가격 표, 오래됨·다른 세션·다른 거래소 거부, 보호 하한, 장기 hold), `test_v2.py`(저장 사상·읽기 모양·v1 골든·매도 보드 사상), `test_versioning.py`(버전 규칙, 가짜 세션), `test_migration_v2_rule_shape.py`.
 마이그레이션은 코드보다 **먼저** 적용해야 한다(새 낱말·열·유일 제약). 로컬에서는 DB 테스트(`test_store_db.py`)를 돌리지 않았고 CI 가 증거다.
+
+### 보유 종목의 감축·보류 행 (hk 8024)
+
+방향: `decision/2026-12-02/sell-target-first` §2, `decision/2026-12-02/score-plan-trigger-retro-loop`. 점수 회차의 **매도 보드**(보유 종목,
+주차 종목 제외)에 오른 종목은 매수 후보가 아니라 보유 포지션이다. 생산자(`producer._assemble`)는 이 종목을 `build_plan`(매수 구간) 대신 순수 규칙
+`app/services/level_plans/held.py::plan_held` 에 넘기고, 종목마다 배치당 정확히 한 행을 얻는다 — 감축 행과 보류 행을 **함께** 내지 않는다.
+같은 종목이 매수 보드에도 순위가 있으면 매수 행이 이긴다(기존 규칙, `scoring.select`). 🔴 매도 보드 행은 순위가 없는 경우가 보통이라 순위로 걸러지지 않는다.
+
+**세 가지 행**
+
+| 행 | 저장 | 언제 |
+|---|---|---|
+| 감축 행 | `state=active`, `side=reduce`, `horizon=short`, hk 8003 감축 방법(`bid_target_or_stop` + `limit_at_bid`) | 가격 근거가 강하고 비용 후 목표 수익률이 최소 이상, 장기 보유 선언이 없거나 논지가 약화·붕괴 |
+| 보류 행 | `state=watch`, `reason_code=long_horizon_hold`, `side=reduce`, `horizon=long`, `judgement=hold`, `thesis_state`, `next_review_date` | 가격 근거가 약하거나(`held_weak_price_basis`) 비용 후 수익률이 최소 미만(`held_net_return_below_minimum`)이거나, 장기 보유로 선언된 종목의 논지가 intact·unreviewed(`thesis_intact`). `reason_detail` 에 사유 |
+| 감시 행 | `state=watch`, `side=reduce`, `horizon=short`, 트리거·주문 가격 없음, 닫힌 `reason_code` | 쓸 수 있는 봉이 없음(`insufficient_history`·`stale_bars`·`price_missing`·`halted_suspect`·`calendar_unknown`·`expiry_passed`·`symbol_not_nxt_eligible`), 보유 수량 미상(`held_quantity_unknown`), 미체결 매도가 전량 예약(`held_fully_reserved`), 정수 단위·최소 주문액 미만, 워치리스트가 매수 전용(`watchlist_side_buy_only`), 논지가 약화·붕괴인데 가격 근거가 약함 |
+
+감축 행은 매수 구간 열(`buy_limit_price`·`buy_max_price`)을 **갖지 않는다**. `quantity`·`notional`(= 수량 × 목표)·`sell_target_price`·`stop_price`·`invalidation_price`·`valid_until`
+이 채워진다. 마이그레이션 `20261202_hk8024_reduce_rows`(추가형, 운영자 적용)가 `state_fields` 를 "active 행은 감축 행이 아니면 매수 구간 필수"로 완화하고
+`v2_reduce_buy_zone`(감축 행은 매수 구간 NULL)을 더한다. 🔴 완화 식은 `side IS NOT DISTINCT FROM 'reduce'` 다 — `side = 'reduce'` 로 쓰면 v2 이전 행(side NULL)에서 CHECK 가 NULL 이 되어
+통과한다. 구 CHECK 는 이름이 아니라 정의로 찾아 교체한다. 근거 코드 7개(`held_reduce`·`held_sell_reservation_unread`·`held_weak_price_basis`·
+`held_net_return_below_minimum`·`held_fully_reserved`·`held_quantity_unknown`·`watchlist_side_buy_only`)가 더해졌다. 🔴 마이그레이션을 코드보다 **먼저** 적용해야 한다
+(감축 행은 옛 `state_fields` 에서 거부된다). downgrade 는 활성 감축 행이나 새 코드가 있으면 거부한다.
+
+**결정표** (`held.decision_table`, 모든 행의 `held.table` 에 기록)
+
+- 가격 근거: 컷오프까지의 마지막 종가 위에 **이미 관측된** 가격. ① 종가 위 가장 가까운 스윙 고점(`swing_resistance`), 없으면 ② 최근 20봉(`prior_high_bars`)의 최고가가
+  종가보다 높을 때 그 값(`recent_range_target`, 직전 고점). 둘 다 없으면 종가 + 3 ATR 만 남는데 이것은 관측된 가격이 아니므로 **약한 근거**(`atr_target_fallback`)다.
+- 목표 = 근거 가격의 호가 단위 올림. 워치리스트·일일 계획의 `min_sell_price` 가 더 높으면 올린다(근거 종류는 그대로).
+- 비용 후 수익률 = `(목표 − 마지막 종가) / 마지막 종가 − 비용`. 비용 = 후보 점수 정책의 시장별 왕복 bp(`COST_BPS`: KR 25, US 10, Upbit 15, Binance 25; `kr_nxt`→KR, `us_day`→US)를
+  **전액** 뺀다(목표 매도를 왕복 완료로 본다). 최소 수익률 = 레벨 플랜 최소(주식 2%, 크립토 1.5%). 최소 미만이면 보류.
+- 손절 = `floor_tick(지지 − ATR/2)`, 무효화 = `floor_tick(지지 − ATR)`, 지지 = 종가 아래 최근 스윙 저점(없으면 종가 − 2 ATR). 보호 하한 = `ceil_tick(손절 × (1 − 100bp))`(hk 8003).
+- 수량 = 보유 수량 − 열린 매도 주문 수량. 주식은 정수 주 내림, 크립토는 8자리 내림이며 Upbit 5,000 KRW·Binance 5 USDT 최소 주문액 미만은 감시 행이다. 가격은 호가 단위를 지킨다.
+- 익절(`take_profit`)과 손절(`stop`)은 행 안의 **분리된 조건**이다(`held.take_profit`·`held.stop`, 트리거는 `target_price`·`stop_price`). 논지 이탈(thesis break)은 가격 다리가
+  아니다: `held.thesis`(상태·판단·다음 검토일·`source`)에 따로 기록한다. 감축 방법은 가격 다리뿐이므로 `broken` 논지가 무조건 청산 주문이 되지는 않는다.
+
+**장기 논지** — 논지 저장소는 없다. 운영자가 `scripts/build_level_plans.py --long-term-thesis 종목=상태`(반복 가능, `intact|weakened|broken|unreviewed`, 중복·잘못된 값은 거부)로 선언한
+종목만 장기 보유로 본다(`held.thesis.source=operator_declared`). 선언이 없으면 모든 포지션은 단기이고 논지는 `unreviewed`(`none_recorded`)다. 선언된 intact·unreviewed 는 가격과 무관하게 보류,
+weakened·broken 은 가격 다리를 그대로 두고 `judgement`(reduce·exit)와 검토일(7일·1일)만 기록한다. 선언 없이 약한 근거·낮은 수익률로 보류된 행의 논지는 `unreviewed`(검토일 7일 뒤)다.
+
+**보유 수량** — 점수 회차가 매도 보드를 만든 바로 그 보유 스냅샷에서만 온다. `candidate_scoring.inputs.held_quantities` 가 회차와 같은 SQL·같은 컷오프·같은 활성 계좌 규칙으로
+계좌별 수량을 읽고, `scoring.resolve_held` 가 회차에 저장된 계좌 상태(`board_states.sell.holdings_accounts`: 계좌 참조·`ok`·`last_good_snapshot_at`)와 맞춘다. 상태가 `ok`
+이고 관측 시각이 정확히 같고 읽기가 완전할 때만 수량을 쓴다. 한 종목이 여러 계좌에 있으면 합산하고 `held.quantity.accounts` 에 계좌 참조별로 남긴다(행은 종목당 하나이므로 계좌 분배는 E1 발급기 몫).
+열린 매도 주문(`readers.sell_reservations`)은 KIS·Toss·Upbit 실계좌와 KIS·키움 모의 원장의 `accepted|pending|partial` 매도 주문의 남은 수량(원장이 체결량을 가지면 주문 수량 − 체결량)을
+시장별로 합산한다(14일 이내). 체결이 아직 대사되지 않은 주문도 열린 것으로 세므로 수량이 작아지는 쪽(안전)으로만 틀린다. **읽기에 실패하거나 크기를 읽을 수 없는 열린 주문이 있으면**
+예약을 모르는 것으로 두고 수량은 보유 수량 전부, 근거 코드 `held_sell_reservation_unread` 와 `held.quantity.reservation_reason` 을 남긴다.
+
+**보유 읽기 실패 (🔴 빈 목록이 아니다)** — 회차의 보유 상태(`scoring.holdings_state`)가 `ok`·`confirmed_empty` 가 아니면(`read_failed`·`unavailable`·`unconfirmed`(stale·부분)·`not_recorded`),
+계좌 스냅샷을 다시 읽지 못하거나 저장된 상태와 맞지 않으면(`holdings_snapshot_mismatch`·`holdings_snapshot_unread`·`holdings_accounts_unverified`) 매도 보드 종목에는 **행을 만들지 않는다**. 배치는
+이유를 남긴다: 경고 `held_reduce_skipped`(그리고 기존 `holdings_read_failed`·`holdings_unavailable`·`holdings_unconfirmed`), `params.held = {sell_symbols, rows: 0, skipped_reason,
+skipped_symbols}`, `params.holdings_state`. 확인된 빈 보유(`confirmed_empty`)는 `params.held = {sell_symbols: 0}` 다 — 읽기 실패와 다른 사실이다. 정상일 때 `params.held` 는
+`{sell_symbols, reduce_rows, hold_rows, watch_rows, reservation_state, reservation_reason}` 를 센다.
+
+**읽기·소비자** — 읽기 API v2 행에 `held`(계약 `HeldBasis`: `decision`·`reason`·`table`·`quantity`·`take_profit`·`stop`·`thesis`)가 더해졌다(매수 행은 null, 추가형이라 기존 v2 필드는 그대로). 🔴 v1 읽기(`read_current`·점수 회차 `derived_level_plan` 용 `read_derived_for_run`·시점 `read_as_of`)는 매수 구간 모양이고 `side` 가 없으므로 감축 행을 **모두 제외**한다(`side IS DISTINCT FROM 'reduce'`) — v1 소비자가 매수 지정가 null 인 active 행을 보면 안 된다. 감축 행은 v2 읽기로만 나간다(v1 `plan_count` 는 배치 값 그대로라 행 수보다 클 수 있다).
+재료는 `inputs.held`(입력 해시에 들어가므로 근거가 바뀌면 해시가 바뀐다)다. `plan_version` 은 hk 8003 규칙 그대로 실행 필드(수량·트리거·가격·만기·손절·목표·논지)가 바뀔 때만
+오른다 — 같은 보유가 다음 배치에서 다시 계산돼도 설명 필드(ATR·지지·근거 코드·`held` 블록)만 움직이면 같은 버전이다. 매수 구간을 읽는 두 소비자는 감축 행을 제외한다:
+결과 회고(`outcomes._COHORT`)와 KR 종목 퍼널(`kr_symbol_funnel` 의 `plans` 읽기)에 `p.side IS DISTINCT FROM 'reduce'` 가 걸린다.
+감축 행의 체결 회고·가상 체결은 이 PR 에 없다(후속: hk 7963/7995 계열).
+
+테스트: `tests/services/level_plans/test_held.py`(결정표: 강한 근거→감축·약한 근거→보류·장기 논지→보류·수량·예약·거부 사유·크립토), `test_held_readers.py`(회차 보유 상태와 수량 대조,
+읽기 실패·불일치·불완전 → 사용 불가, 예약 SQL), `test_producer.py`(회차 단위: 감축 행·읽기 실패/stale/불일치 → 행 없음+사유), `test_versioning.py`(버전 안정),
+`test_migration_reduce_rows_shape.py`, `test_v2.py`·`tests/contracts/test_level_plans_v2_contract.py`(`held` 읽기·계약 예시: `reduce_short_kr`, `long_horizon_hold`,
+`hold_weak_basis_kr`), CI 전용 `test_store_db.py`(CHECK 왕복).
 
 ### 레벨 플랜 결과 회고 (hk 7963)
 

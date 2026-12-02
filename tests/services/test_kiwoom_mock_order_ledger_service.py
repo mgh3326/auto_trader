@@ -317,6 +317,11 @@ _ALLOWED_REFERENCES = {
     # UNION (reader.QUERIES["orders"]); tests/services/kr_symbol_funnel/
     # test_static_guard.py pins every funnel statement to SELECT-only.
     "app/services/kr_symbol_funnel/reader.py",
+    # hk 8024 — the held-position reduce rows net the open sell orders out of the
+    # held quantity: one plain SELECT in a UNION of order ledgers
+    # (readers._RESERVATION_SQL); tests/services/level_plans/test_held_readers.py
+    # pins every statement to SELECT-only.
+    "app/services/level_plans/readers.py",
 }
 
 

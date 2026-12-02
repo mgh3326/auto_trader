@@ -98,9 +98,10 @@ HORIZON: Final = "short"
 #: The one buy rule this issuer acts on (hk 8003, ``trigger_rules``): the trigger
 #: compares the best ask with the buy limit, and the order is a limit at the plan buy
 #: limit, never above the buy maximum. A row that still carries the hk 8002 trigger
-#: ``price_at_or_below`` "names no quote and so never starts an order" (its
-#: producer says so, and keeps it for a held symbol's sell-board plan), so it is not
-#: a buy to act on and is refused. A test pins both literals to ``trigger_rules``.
+#: ``price_at_or_below`` "names no quote and so never starts an order", so it is not
+#: a buy to act on and is refused (the producer wrote it before hk 8003; since hk 8024
+#: a held symbol gets a ``reduce`` row instead, which the side check refuses). A test
+#: pins both literals to ``trigger_rules``.
 TRIGGER_KIND: Final = "ask_at_or_below"
 PRICE_METHOD: Final = "limit_at_plan"
 RULE_PREFIX: Final = "level_plan."

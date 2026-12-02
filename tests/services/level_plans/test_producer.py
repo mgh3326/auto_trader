@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from app.services.candidate_scoring.inputs import HeldAccount
 from app.services.kr_session_replay import reader
 from app.services.kr_session_replay.segments import at_kst
 from app.services.level_plans import producer, readers, scoring, store
@@ -21,10 +22,24 @@ from tests.services.kr_session_replay.fixtures import (
     daily_history,
     minutes_000660,
 )
+from tests.services.level_plans.test_held import _peak_bars
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
 NOW = datetime(2026, 11, 27, 0, 30, tzinfo=UTC)
+HELD_REF = "kis:0123456789abcdef"
+HELD_AT = NOW - timedelta(hours=2)
+#: The run's own holdings state for one good account (hk 8024): the stored account
+#: state carries the snapshot instant the quantities must match.
+GOOD_STATES = {
+    "sell": {
+        "state": "ranked",
+        "reason": None,
+        "holdings_accounts": {
+            HELD_REF: {"state": "ok", "last_good_snapshot_at": HELD_AT.isoformat()}
+        },
+    }
+}
 SESSION = date(2026, 11, 27)
 EXPIRY = datetime(2026, 12, 4, 14, 59, tzinfo=UTC)
 
@@ -73,6 +88,19 @@ def _patch(monkeypatch: pytest.MonkeyPatch, **overrides) -> None:
     async def exchange_rate(now):
         return Decimal("1500"), "toss", now
 
+    async def held_accounts(db, market, cutoff):
+        return [
+            HeldAccount(
+                ref=HELD_REF,
+                observed_at=HELD_AT,
+                complete=True,
+                quantities={"068270": Decimal("120")},
+            )
+        ]
+
+    async def sell_reservations(db, market, cutoff):
+        return readers.SellReservations(True, None, {"068270": Decimal("20")})
+
     for name, function in {
         "session_date_for": session_date_for,
         "valid_until_for": valid_until_for,
@@ -83,6 +111,8 @@ def _patch(monkeypatch: pytest.MonkeyPatch, **overrides) -> None:
         "non_price_inputs": non_price_inputs,
         "daily_plan_bounds": daily_plan_bounds,
         "exchange_rate": exchange_rate,
+        "held_accounts": held_accounts,
+        "sell_reservations": sell_reservations,
     }.items():
         monkeypatch.setattr(
             producer.readers, name, overrides.get(name, function), raising=True
@@ -515,7 +545,9 @@ async def test_kr_plan_input_snapshot_survives_official_close_receipt(monkeypatc
 RUN_ID = "11111111-1111-4111-8111-111111111111"
 
 
-def _scoring_run(*, sell: tuple[str, ...] = ("068270",)) -> scoring.ScoringRun:
+def _scoring_run(
+    *, sell: tuple[str, ...] = ("068270",), board_states: dict | None = None
+) -> scoring.ScoringRun:
     return scoring.parse_run(
         {
             "id": RUN_ID,
@@ -533,6 +565,7 @@ def _scoring_run(*, sell: tuple[str, ...] = ("068270",)) -> scoring.ScoringRun:
                     {"symbol": symbol, "rank": None, "reduce_basis": "-0.5"}
                     for symbol in sell
                 ],
+                "board_states": GOOD_STATES if board_states is None else board_states,
             },
         }
     )
@@ -699,21 +732,28 @@ async def test_a_watchlisted_symbol_the_run_excluded_gets_no_buy_plan(
     assert next(p for p in batch.plans if p.symbol == "005930").state == "active"
 
 
-async def test_a_held_excluded_symbol_may_still_get_a_reduce_plan(
+async def test_a_held_excluded_symbol_is_judged_as_a_held_position(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _listed(monkeypatch, "068270")
     batch = await producer.build_market(
-        None, "kr", top_n=20, now=NOW, scoring_run=_excluding_run(sell=("068270",))
+        None,
+        "kr",
+        top_n=20,
+        now=NOW,
+        scoring_run=_excluding_run(sell=("068270",), board_states=GOOD_STATES),
     )
 
     plan = next(plan for plan in batch.plans if plan.symbol == "068270")
-    assert plan.state == "active"
-    assert plan.reason_code is None
+    # the symbol the run kept off its buy board is never a buy plan; it is a held
+    # position, here a hold because the flat test bars give no price above the close
+    assert plan.buy_limit_price is None
+    assert plan.reason_code == "long_horizon_hold"
     record = batch.inputs["068270"]
     assert record["scoring_board"] == "sell"
     assert record["scoring_buy_exclusion"]["outcome"] == "reduce"
     assert record["scoring_buy_exclusion"]["reason"] == "market_risk"
+    assert record["held"]["decision"] == "hold"
 
 
 async def test_a_holdings_read_failure_is_not_confirmed_zero_holdings(
@@ -764,3 +804,232 @@ async def test_screener_builds_carry_no_scoring_exclusion_keys(
     batch = await producer.build_market(None, "kr", top_n=3, now=NOW)
     assert "holdings_state" not in batch.params
     assert "scoring_buy_exclusion" not in batch.inputs["005930"]
+
+
+# ---- hk 8024: held positions of the sell board ------------------------------
+
+
+def _held_run(board_states: dict | None = None) -> scoring.ScoringRun:
+    return _excluding_run(
+        sell=("068270",),
+        board_states=GOOD_STATES if board_states is None else board_states,
+        buy=[{"symbol": "005930", "rank": 1, "buy_strength": "1"}],
+    )
+
+
+def _peak_patch(monkeypatch: pytest.MonkeyPatch, **overrides) -> None:
+    async def bars_for(db, market: str, symbols, *, cutoff):
+        return {symbol: _peak_bars(NOW) for symbol in symbols}
+
+    _patch(monkeypatch, bars_for=bars_for, **overrides)
+
+
+async def test_a_held_symbol_with_a_confirmed_read_gets_a_reduce_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _peak_patch(monkeypatch)
+    batch = await producer.build_market(
+        None, "kr", top_n=20, now=NOW, scoring_run=_held_run()
+    )
+
+    plan = next(plan for plan in batch.plans if plan.symbol == "068270")
+    assert plan.state == "active" and plan.v2.side == "reduce"
+    assert plan.quantity == Decimal(100)  # 120 held less 20 on open sell orders
+    assert (plan.buy_limit_price, plan.buy_max_price) == (None, None)
+    held = batch.inputs["068270"]["held"]
+    assert held["decision"] == "reduce"
+    assert held["quantity"]["accounts"] == [
+        {"account_ref": HELD_REF, "quantity": "120"}
+    ]
+    assert held["take_profit"]["price_basis"] == "swing_resistance"
+    # the batch counts what it made; the ranked buy row is an ordinary buy plan
+    assert batch.params["held"] == {
+        "sell_symbols": 1,
+        "reduce_rows": 1,
+        "hold_rows": 0,
+        "watch_rows": 0,
+        "reservation_state": "known",
+        "reservation_reason": None,
+    }
+    assert next(p for p in batch.plans if p.symbol == "005930").v2 is None
+    assert "held_reduce_skipped" not in batch.warnings
+
+
+@pytest.mark.parametrize(
+    ("states", "reason", "holdings_state"),
+    [
+        (
+            {
+                "sell": {
+                    "state": "unavailable",
+                    "reason": "holdings_read_failed",
+                    "holdings_accounts": {HELD_REF: {"state": "read_failed"}},
+                }
+            },
+            "holdings_read_failed",
+            "read_failed",
+        ),
+        (
+            {
+                "sell": {
+                    "state": "held",
+                    "reason": "holdings_snapshot_stale",
+                    "holdings_accounts": {HELD_REF: {"state": "stale"}},
+                }
+            },
+            "holdings_unconfirmed",
+            "unconfirmed",
+        ),
+        (
+            {
+                "sell": {
+                    "state": "unavailable",
+                    "reason": "holdings_snapshot_unavailable",
+                }
+            },
+            "holdings_unavailable",
+            "unavailable",
+        ),
+        ({}, "holdings_not_recorded", "not_recorded"),
+    ],
+    ids=["read_failed", "stale", "unavailable", "not_recorded"],
+)
+async def test_an_unconfirmed_holdings_read_yields_no_reduce_rows_and_says_why(
+    monkeypatch: pytest.MonkeyPatch, states: dict, reason: str, holdings_state: str
+) -> None:
+    async def never(*args, **kwargs):
+        raise AssertionError("holdings must not be read for an unusable run")
+
+    _peak_patch(monkeypatch, held_accounts=never, sell_reservations=never)
+    batch = await producer.build_market(
+        None, "kr", top_n=20, now=NOW, scoring_run=_held_run(states)
+    )
+
+    # no row for the held symbol, not even an empty "no holdings" one
+    assert [plan.symbol for plan in batch.plans] == ["005930"]
+    assert "068270" not in batch.inputs
+    assert batch.params["holdings_state"] == holdings_state
+    assert batch.params["held"] == {
+        "sell_symbols": 1,
+        "rows": 0,
+        "skipped_reason": reason,
+        "skipped_symbols": ["068270"],
+    }
+    assert "held_reduce_skipped" in batch.warnings
+
+
+async def test_quantities_that_are_not_the_runs_snapshot_are_not_used(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def other_snapshot(db, market, cutoff):
+        return [
+            HeldAccount(
+                ref=HELD_REF,
+                observed_at=HELD_AT + timedelta(minutes=5),  # not the run's read
+                complete=True,
+                quantities={"068270": Decimal("999")},
+            )
+        ]
+
+    _peak_patch(monkeypatch, held_accounts=other_snapshot)
+    batch = await producer.build_market(
+        None, "kr", top_n=20, now=NOW, scoring_run=_held_run()
+    )
+
+    assert "068270" not in batch.inputs
+    assert batch.params["held"]["skipped_reason"] == "holdings_snapshot_mismatch"
+
+
+async def test_a_failed_holdings_query_is_reported_not_an_empty_list(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def boom(db, market, cutoff):
+        raise RuntimeError("db down")
+
+    _peak_patch(monkeypatch, held_accounts=boom)
+    batch = await producer.build_market(
+        None, "kr", top_n=20, now=NOW, scoring_run=_held_run()
+    )
+
+    assert batch.params["held"]["skipped_reason"] == "holdings_snapshot_unread"
+    assert "068270" not in batch.inputs
+
+
+async def test_unreadable_sell_reservations_keep_the_held_quantity_with_a_reason(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def unread(db, market, cutoff):
+        return readers.SellReservations(False, "sell_reservation_read_failed")
+
+    _peak_patch(monkeypatch, sell_reservations=unread)
+    batch = await producer.build_market(
+        None, "kr", top_n=20, now=NOW, scoring_run=_held_run()
+    )
+
+    plan = next(plan for plan in batch.plans if plan.symbol == "068270")
+    assert plan.quantity == Decimal(120)
+    assert "held_sell_reservation_unread" in plan.rationale_codes
+    assert batch.params["held"]["reservation_state"] == "unknown"
+    assert batch.params["held"]["reservation_reason"] == "sell_reservation_read_failed"
+    quantity = batch.inputs["068270"]["held"]["quantity"]
+    assert (
+        quantity["reservation_state"] == "unknown" and quantity["reserved_sell"] is None
+    )
+
+
+async def test_a_declared_long_term_thesis_turns_the_row_into_a_hold(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _peak_patch(monkeypatch)
+    batch = await producer.build_market(
+        None,
+        "kr",
+        top_n=20,
+        now=NOW,
+        scoring_run=_held_run(),
+        long_term_theses={"068270": "intact"},
+    )
+
+    plan = next(plan for plan in batch.plans if plan.symbol == "068270")
+    assert plan.state == "watch" and plan.reason_code == "long_horizon_hold"
+    assert (plan.v2.judgement, plan.v2.thesis_state) == ("hold", "intact")
+    assert plan.v2.next_review_date == "2026-12-11"  # session 2026-11-27 + 14 days
+    assert batch.params["held"]["hold_rows"] == 1
+
+
+async def test_a_thesis_state_outside_the_vocabulary_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _peak_patch(monkeypatch)
+    with pytest.raises(ValueError, match="invalid_thesis_state"):
+        await producer.build_market(
+            None,
+            "kr",
+            top_n=20,
+            now=NOW,
+            scoring_run=_held_run(),
+            long_term_theses={"068270": "great"},
+        )
+
+
+async def test_a_run_without_held_symbols_reads_no_holdings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def never(*args, **kwargs):
+        raise AssertionError("no sell-board symbol, nothing to read")
+
+    _peak_patch(monkeypatch, held_accounts=never, sell_reservations=never)
+    run = _excluding_run(
+        sell=(),
+        board_states={
+            "sell": {
+                "state": "empty",
+                "reason": "confirmed_empty",
+                "holdings_accounts": {HELD_REF: {"state": "confirmed_empty"}},
+            }
+        },
+        buy=[{"symbol": "005930", "rank": 1, "buy_strength": "1"}],
+    )
+    batch = await producer.build_market(None, "kr", top_n=20, now=NOW, scoring_run=run)
+    assert batch.params["held"] == {"sell_symbols": 0}
+    assert batch.params["holdings_state"] == "confirmed_empty"

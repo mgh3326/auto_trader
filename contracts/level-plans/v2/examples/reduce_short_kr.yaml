@@ -1,8 +1,10 @@
-# hk 8003: the reduce method on the short horizon. A held symbol of the sell board;
-# fire the target leg when best bid >= target with bid depth >= quantity, or the stop
-# leg when best bid <= stop. The order is a limit at the best bid inside
-# [lower_bound, upper_bound]; lower_bound = ceil_tick(stop x (1 - 100 / 10000)).
-# Synthetic values. The producer does not write reduce rows yet (contract text).
+# hk 8003/8024: the reduce method on the short horizon, as the producer writes it for
+# a held symbol of the sell board. Fire the target leg when best bid >= target with
+# bid depth >= quantity, or the stop leg when best bid <= stop. The order is a limit at
+# the best bid inside [lower_bound, upper_bound]; lower_bound =
+# ceil_tick(stop x (1 - 100 / 10000)). The take-profit basis is the swing high 10,900
+# above the last close 10,000: gross 9.00%, after the 25 bp KR cost 8.75% >= the 2%
+# minimum. Quantity = held 120 less 20 already on open sell orders. Synthetic values.
 success: true
 schema_version: level-plans/v2
 market: kr
@@ -30,8 +32,11 @@ plans:
   state: active
   reason_code: null
   rationale_codes:
-  - swing_resistance
+  - swing_support
   - atr_stop
+  - support_invalidation
+  - swing_resistance
+  - held_reduce
   quote_currency: KRW
   session: krx_regular
   venue: KRX
@@ -45,23 +50,23 @@ plans:
     params:
       quote_field: best_bid
       target_price: '10900'
-      stop_price: '9500'
+      stop_price: '9700'
       min_bid_depth: '100'
       session: krx_regular
       venue: KRX
       max_quote_age_seconds: '5'
   order_price:
     method: limit_at_bid
-    lower_bound: '9410'
+    lower_bound: '9610'
     upper_bound: '10900'
     params:
-      stop_price: '9500'
+      stop_price: '9700'
       max_slippage_bps: '100'
   quantity: '100'
   notional: '1090000'
   expiry: '2026-12-08T23:59:00+09:00'
-  invalidation_price: '9400'
-  stop_price: '9500'
+  invalidation_price: '9600'
+  stop_price: '9700'
   sell_target_price: '10900'
   long_horizon: null
   mock_only: true
@@ -71,6 +76,46 @@ plans:
   last_bar_at: '2026-12-01T06:30:00+00:00'
   atr: '200'
   support_price: '9800'
-  resistance_price: '10800'
+  resistance_price: '10900'
   reason_detail: null
+  held:
+    decision: reduce
+    reason: null
+    table:
+      cost_bps: '25'
+      min_net_return: '0.02'
+      max_slippage_bps: '100'
+      prior_high_bars: '20'
+    quantity:
+      held: '120'
+      accounts:
+      - account_ref: kis:0123456789abcdef
+        quantity: '120'
+      reserved_sell: '20'
+      reservation_state: known
+      reservation_reason: null
+      planned: '100'
+    take_profit:
+      price_basis: swing_resistance
+      basis_price: '10900'
+      basis_known_at: '2026-12-01T06:30:00+00:00'
+      reference_close: '10000'
+      target_price: '10900'
+      gross_return: '0.09'
+      cost_bps: '25'
+      net_return: '0.0875'
+      min_net_return: '0.02'
+      weak_basis: false
+      net_below_minimum: false
+    stop:
+      stop_price: '9700'
+      support_price: '9800'
+      price_basis: swing_support
+      max_slippage_bps: '100'
+    thesis:
+      state: unreviewed
+      judgement: hold
+      next_review_date: '2026-12-09'
+      source: none_recorded
+      note: a thesis break is not a price leg; the order legs are take_profit and stop only
   input_sha256: '4444444444444444444444444444444444444444444444444444444444444444'
