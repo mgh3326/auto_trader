@@ -26,7 +26,7 @@ pytestmark = pytest.mark.unit
 
 ROOT = Path(__file__).resolve().parents[3]
 VERSIONS = ROOT / "alembic/versions"
-MIGRATION = VERSIONS / "20261202_hk8004_level_plan_intent.py"
+MIGRATION = VERSIONS / "20261202_hk8004_level_intent.py"
 PREVIOUS = VERSIONS / "20261127_hk6991_intent_v3.py"
 
 
@@ -43,7 +43,7 @@ HK6991 = _load(PREVIOUS, "hk6991_for_hk8004_test")
 
 
 def test_the_revision_follows_the_candidate_scoring_attempts_head() -> None:
-    assert MODULE.revision == "20261202_hk8004_level_plan_intent"
+    assert MODULE.revision == "20261202_hk8004_level_intent"
     assert MODULE.down_revision == "20261202_hk8012_attempts"
     assert "# expand-contract: contract-step 8004" in MIGRATION.read_text()
 

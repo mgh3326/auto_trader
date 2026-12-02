@@ -225,7 +225,7 @@ from app.models.rung_reason_vocabulary import RUNG_VOID_REASON_GROUPS, sql_in_li
 # v86 (hk 7456): v4 KIS US day shadow journal guards and frozen account seed.
 # v87 (hk 8004): review.execution_intents gains the level plan binding columns
 # (ADD COLUMN IF NOT EXISTS for a persistent test DB) and the two replaced v3
-# CHECKs, loaded from the production migration 20261202_hk8004_level_plan_intent.
+# CHECKs, loaded from the production migration 20261202_hk8004_level_intent.
 # It must run after the hk 6991 v3 CHECKs it replaces.
 SCHEMA_BOOTSTRAP_VERSION = 87
 
@@ -2795,7 +2795,7 @@ def _hk8004_level_plan_intent_ddl() -> tuple[str, ...]:
 
     path = (
         Path(__file__).resolve().parents[1]
-        / "alembic/versions/20261202_hk8004_level_plan_intent.py"
+        / "alembic/versions/20261202_hk8004_level_intent.py"
     )
     spec = importlib.util.spec_from_file_location(
         "hk8004_level_plan_intent_migration", path

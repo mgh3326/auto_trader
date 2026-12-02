@@ -18,6 +18,7 @@ The SQL guard, readers and CHECKs run in CI (``test_level_plan_intent_db.py``).
 from __future__ import annotations
 
 from collections import defaultdict
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -25,8 +26,12 @@ import pytest
 from app.schemas.execution_intent import CancelChild, SubmitChild
 from app.services.execution_intent_gateway import kis_mock_forwarder as forwarder_module
 from app.services.execution_intent_gateway.decisions import IntentSnapshot
-from app.services.execution_intent_gateway.gateway import IntentGateway
-from app.services.execution_intent_gateway.kis_mock_forwarder import KisMockForwarder
+from app.services.execution_intent_gateway.gateway import ForwardResult, IntentGateway
+from app.services.execution_intent_gateway.kis_mock_forwarder import (
+    KisMockForwarder,
+    followup_refusal,
+    order_correlation_id,
+)
 from app.services.execution_intent_gateway.level_plan_issuer import (
     IssueRequest,
     LevelPlanRefused,
@@ -126,11 +131,6 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(order_execution, "_place_order_impl", spy.place)
     monkeypatch.setattr(modify_cancel, "cancel_order_impl", spy.cancel)
 
-    async def direct(self: Any, intent: Any, *, send: Any, **_: Any) -> Any:
-        return await send()
-
-    monkeypatch.setattr(forwarder_module.KisMockForwarder, "_with_capability", direct)
-
     w = World()
     w.events = []
     w.spy = spy
@@ -145,7 +145,85 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     w.evidence = FakeEvidence(events=w.events)
     w.writer = MemoryWriter(w.store, events=w.events)
     w.source = FakeSource(w.table, w.store, events=w.events)
+
+    async def with_precondition(
+        self: Any,
+        intent: Any,
+        *,
+        target_key: str,
+        broker_order_id: str,
+        send: Any,
+        **_: Any,
+    ) -> Any:
+        """``KisMockForwarder._with_capability`` without the writer lease.
+
+        The capability itself needs the mock runner singleton, but its first gate
+        is the real ``followup_refusal`` over the journal and the ledger row, so
+        that part runs for real: a cancel it refuses sends nothing and is
+        journaled uncertain, exactly as in production.
+        """
+        journal = await self._journal.read_intent_journal(intent.intent_id)
+        ledger_order = _forwarder_ledger_order(w, intent, journal, broker_order_id)
+        refusal = followup_refusal(
+            intent,
+            journal=journal,
+            target_key=target_key,
+            broker_order_id=broker_order_id,
+            ledger_order=ledger_order,
+        )
+        if refusal is not None:
+            return ForwardResult(
+                accepted=False,
+                broker_order_id=None,
+                result={"success": False, "reason_code": refusal.value},
+            )
+        return await send()
+
+    monkeypatch.setattr(
+        forwarder_module.KisMockForwarder, "_with_capability", with_precondition
+    )
     return w
+
+
+def _forwarder_ledger_order(
+    w: World, intent: Any, journal: Any, broker_order_id: str
+) -> dict[str, Any] | None:
+    """What ``resolve_mock_order_for_cancel`` would return for this order."""
+    from app.mcp_server.tooling.kis_mock_ledger import _derive_shadow_fill
+
+    number = broker_order_id.lstrip("0")
+    for root, rows in w.evidence.ledger.items():
+        for row in rows:
+            if (row.order_no or "").lstrip("0") != number:
+                continue
+            ordered = next(
+                (
+                    child.quantity
+                    for child in (journal.children if journal else ())
+                    if child.idempotency_key == root and child.quantity
+                ),
+                0,
+            )
+            detail = (
+                {}
+                if row.filled_qty is None
+                else {"attributed_fill_qty": row.filled_qty}
+            )
+            _, remaining, _ = _derive_shadow_fill(
+                SimpleNamespace(
+                    lifecycle_state=row.lifecycle_state, last_reconcile_detail=detail
+                ),
+                float(ordered),
+            )
+            return {
+                "symbol": intent.symbol,
+                "side": intent.side,
+                "instrument_type": "equity_kr",
+                "lifecycle_state": row.lifecycle_state,
+                "correlation_id": order_correlation_id(root),
+                "remaining_quantity": remaining,
+            }
+    return None
 
 
 def _places(world: World) -> list[str]:
@@ -372,6 +450,38 @@ async def test_a_working_order_is_status_read_then_cancelled_then_replaced(
     sent = await world.gateway.handle(trigger_child(new.snapshot), confirm=True)
     assert sent.status == "accepted"
     assert len(_places(world)) == 2 and len(_cancels(world)) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_order_the_ledger_has_not_recorded_is_never_cancelled(
+    world: World,
+) -> None:
+    """The forwarder refuses a cancel with no ledger row, and the gateway would
+    journal that refusal as uncertain under the deterministic key for good. The
+    issuer therefore sends nothing, and no cancel child is ever journaled."""
+    old = await world.issue(plan_id=90001)
+    root = trigger_child(old.snapshot).idempotency_key
+    placed = await world.gateway.handle(trigger_child(old.snapshot), confirm=True)
+    assert placed.status == "accepted"  # journal accepted; no ledger evidence yet
+    order_no = placed.broker_order_id or ""
+    world.table.add(plan_id=90002)
+
+    with pytest.raises(LevelPlanRefused) as refused:
+        await world.issue(plan_id=90002)
+    assert refused.value.code == "prior_order_status_unknown"
+    assert [item["reason"] for item in refused.value.detail["blocked"]] == [
+        "ledger_row_missing"
+    ]
+    assert _cancels(world) == []
+    assert [c.action for c in world.store.children] == ["submit"]
+
+    # Once the ledger records the order, the same issue cancels it, once.
+    world.evidence.working(root, order_no)
+    with pytest.raises(LevelPlanRefused) as working:
+        await world.issue(plan_id=90002)
+    assert working.value.code == "prior_order_working"
+    assert [c.action for c in world.store.children] == ["submit", "cancel"]
+    assert _cancels(world) == [f"cancel:{order_no}"]
 
 
 @pytest.mark.asyncio

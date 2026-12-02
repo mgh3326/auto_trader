@@ -338,15 +338,18 @@ async def test_a_working_order_is_read_cancelled_once_and_blocks_the_next_versio
         assert replay.replayed is True and rig.cancels() == 1
 
         # The broker confirmed the cancel and the ledger says so: now it is settled.
+        # (The same ORM delete and insert ``test_query_db.py`` uses to seed rows.)
         async with AsyncSessionLocal() as session:
             await session.execute(
-                text(
-                    "UPDATE review.kis_mock_order_ledger SET status = 'cancelled', "
-                    "lifecycle_state = 'cancelled', last_reconcile_detail = "
-                    "'{\"broker_cancel_confirmed\": true}'::jsonb WHERE id = :id"
-                ),
-                {"id": ledger_id},
+                delete(KISMockOrderLedger).where(KISMockOrderLedger.id == ledger_id)
             )
+            settled = _ledger_row(
+                symbol, sent.broker_order_id, old_child.idempotency_key
+            )
+            settled.status = "cancelled"
+            settled.lifecycle_state = "cancelled"
+            settled.last_reconcile_detail = {"broker_cancel_confirmed": True}
+            session.add(settled)
             await session.commit()
         issued = await rig.issue(second)
         assert issued.created is True and issued.prior_filled_quantity == 0

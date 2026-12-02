@@ -1,6 +1,6 @@
 """v3 execution intents may bind a level plan version (hk 8004).
 
-Revision ID: 20261202_hk8004_level_plan_intent
+Revision ID: 20261202_hk8004_level_intent
 Revises: 20261202_hk8012_attempts
 
 ``review.execution_intents`` keeps ``schema_version`` 3 (a v1-shaped kis_mock KRX
@@ -44,7 +44,7 @@ from typing import Any
 
 from alembic import op
 
-revision: str = "20261202_hk8004_level_plan_intent"
+revision: str = "20261202_hk8004_level_intent"
 down_revision: str | Sequence[str] | None = "20261202_hk8012_attempts"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None

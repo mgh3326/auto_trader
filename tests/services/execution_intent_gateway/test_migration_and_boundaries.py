@@ -71,7 +71,7 @@ def _hk6991_alters(table: str) -> str:
 
 def _hk8004_alters(table: str) -> str:
     """What hk 8004 adds to or replaces on one table (the level plan binding)."""
-    path = MIGRATION.with_name("20261202_hk8004_level_plan_intent.py")
+    path = MIGRATION.with_name("20261202_hk8004_level_intent.py")
     spec = importlib.util.spec_from_file_location("hk8004_migration", path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)

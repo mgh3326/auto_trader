@@ -235,7 +235,7 @@ in `docs/agent-contracts/broker-and-ledger-contracts.md` (the hk 8004 section).
 - **Not wired to a route or a scheduler.** `issue_level_plan_intent` is a library
   function, like the daily_plan issuer. Nothing calls it from the loopback route;
   a caller (Fillwire hk 7465 through a later route) must be decided and reviewed
-  separately. Applying `20261202_hk8004_level_plan_intent` is an operator step and
+  separately. Applying `20261202_hk8004_level_intent` is an operator step and
   changes no behaviour by itself.
 - **Dry replay** (no database, no broker, no environment change):
 
