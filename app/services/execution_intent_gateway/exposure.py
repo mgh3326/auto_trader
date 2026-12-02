@@ -16,12 +16,22 @@ decide anything and never feed back into :func:`decisions.decide` or
   a guess.
 * ``broker_final_filled_qty`` (hk 8004) is the quantity the broker finally
   filled for one order, served only from broker evidence and only once the order
-  is proven finished. Fillwire sizes dependent sells from it, so an unknown is
+  is proven finished. It must never be a guess, so an unknown is
   ``null`` with ``broker_final_filled_qty_reason``, **never 0**: a ``"0"`` is
   served only when the broker itself ended the order with nothing traded, which
   today means an Upbit order read in a final state with executed volume 0. A
   kis_mock order has no order-level broker total in the database, so a number is
   served only for a single order the broker's fill notices fill in full.
+* ``ledger_filled_qty_lower_bound`` (hk 8004, design decision r869191semr) is what
+  Fillwire may size a dependent sell from while the final quantity is unknown. It is
+  the quantity the in-effect execution-ledger fill notices of the order's own lineage
+  add up to, **explicitly a lower bound** (``..._basis``): a notice not ingested yet
+  is simply absent, so the broker may have filled more but never less, and a sell
+  sized from it can under-sell, never over-sell. It is a separate field so that
+  ``broker_final_filled_qty`` stays ``null`` unless the broker's total is proven. It
+  is ``null`` with ``..._reason`` only when the fills cannot be attributed to the
+  order with certainty (an ambiguous ledger row or order identity, an unseen
+  replacement, more fills than the order, or no order); ``"0"`` is a real lower bound.
 """
 
 from __future__ import annotations
@@ -56,6 +66,8 @@ from app.services.strategy_sleeves.intent_orders import IntentChildOrder
 RELEASE: Final = "none"
 BASIS: Final = "journal_high_water"
 ZERO: Final = Decimal("0")
+#: What ``ledger_filled_qty_lower_bound`` counts. Not a broker order total.
+LOWER_BOUND_BASIS: Final = "execution_ledger_fill_notices"
 
 
 def _evidence(
@@ -84,6 +96,24 @@ def _evidence(
 
 def _unknown(reason: str) -> tuple[str | None, str | None]:
     return None, reason
+
+
+def _lower_bound_keys(bound: tuple[str | None, str | None]) -> dict[str, Any]:
+    """The three ``ledger_filled_qty_lower_bound*`` keys of one order.
+
+    ``bound`` is ``(quantity, reason)``: a quantity (the basis names what it counts)
+    or a reason, never both and never neither.
+    """
+    quantity, reason = bound
+    if (quantity is None) == (reason is None):
+        raise ValueError("a lower bound has a value or a reason, never both/neither")
+    return {
+        "ledger_filled_qty_lower_bound": quantity,
+        "ledger_filled_qty_lower_bound_basis": (
+            LOWER_BOUND_BASIS if quantity is not None else None
+        ),
+        "ledger_filled_qty_lower_bound_reason": reason,
+    }
 
 
 def _kis_final_filled(
@@ -145,7 +175,64 @@ def _kis_final_filled(
     return _unknown("broker_terminal_unproven")
 
 
+def _kis_ledger_lower_bound(
+    rows: Sequence[ChildSnapshot],
+    ledger_order: LedgerOrder | None,
+    evidence: LedgerEvidence,
+    *,
+    ledger_rows: int,
+    key_is_shared: bool,
+) -> tuple[str | None, str | None]:
+    """What the in-effect execution-ledger fill notices of this lineage add up to.
+
+    Each notice is a fill the broker really reported for one of the lineage's own
+    placed orders (the evidence reader matches by order number and trading day), so
+    the sum never exceeds what the broker filled: a notice that is not ingested yet
+    only makes it smaller. It is therefore valid whatever the order's state, and
+    ``"0"`` is a real lower bound. It is refused when the fills cannot be tied to
+    this lineage: an ambiguous ledger row or order identity, a replacement the
+    journal cannot name, or more fills than an order has (a reused number's fills).
+    """
+    if ledger_rows > 1:
+        return _unknown("ledger_row_ambiguous")
+    orders = lineage_orders(rows, ledger_order)
+    if not orders.identity_known or key_is_shared:
+        return _unknown("order_identity_ambiguous")
+    if orders.replacement_unseen:
+        return _unknown("replacement_unseen")
+    if any(
+        evidence.filled_by_order_day.get(order.key, 0) > order.quantity
+        for order in orders.placed
+    ):
+        return _unknown("fill_evidence_conflict")
+    return str(
+        sum(evidence.filled_by_order_day.get(o.key, 0) for o in orders.placed)
+    ), None
+
+
 def _kis_cancel_evidence(
+    rows: Sequence[ChildSnapshot],
+    ledger_rows: Sequence[LedgerOrder],
+    evidence: LedgerEvidence,
+    *,
+    key_is_shared: bool,
+) -> dict[str, Any]:
+    result = _kis_cancel_core(rows, ledger_rows, evidence, key_is_shared=key_is_shared)
+    result.update(
+        _lower_bound_keys(
+            _kis_ledger_lower_bound(
+                rows,
+                _single(ledger_rows),
+                evidence,
+                ledger_rows=len(ledger_rows),
+                key_is_shared=key_is_shared,
+            )
+        )
+    )
+    return result
+
+
+def _kis_cancel_core(
     rows: Sequence[ChildSnapshot],
     ledger_rows: Sequence[LedgerOrder],
     evidence: LedgerEvidence,
@@ -314,7 +401,37 @@ def _upbit_final_filled(
     return exact(order.evidence.executed_volume), None
 
 
+def _upbit_ledger_lower_bound(
+    order: IntentChildOrder | None, ledger_filled: Decimal
+) -> tuple[str | None, str | None]:
+    """The in-effect execution-ledger fills of this order's own uuid, as a lower bound.
+
+    The ledger rows are matched to the order by its broker uuid, so they are its own
+    fills. When the broker has read the order in a final state, a ledger that shows
+    more than the broker's executed volume cannot be this order's alone: refused.
+    """
+    if order is None or order.order_uuid is None:
+        return _unknown("no_order_evidence")
+    if order.is_shadow:
+        return _unknown("shadow_order")
+    if (
+        order.resolved
+        and order.evidence is not None
+        and ledger_filled > order.evidence.executed_volume
+    ):
+        return _unknown("fill_evidence_conflict")
+    return exact(ledger_filled), None
+
+
 def _upbit_cancel_evidence(
+    order: IntentChildOrder | None, ledger_filled: Decimal
+) -> dict[str, Any]:
+    result = _upbit_cancel_core(order, ledger_filled)
+    result.update(_lower_bound_keys(_upbit_ledger_lower_bound(order, ledger_filled)))
+    return result
+
+
+def _upbit_cancel_core(
     order: IntentChildOrder | None, ledger_filled: Decimal
 ) -> dict[str, Any]:
     final = _upbit_final_filled(order, ledger_filled)

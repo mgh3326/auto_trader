@@ -256,12 +256,21 @@ in `docs/agent-contracts/broker-and-ledger-contracts.md` (the hk 8004 section).
   duplicate, reconnect or restated-row delivery of the same trigger reuses it and E1
   replays the first answer (the intent is keyed by market, symbol, plan version and
   KST day, not by the plan row). Fillwire must use that key for the intent's entry order.
-- **`broker_final_filled_qty`**: `GET /execution-intents/intents/<id>` serves it in
-  `exposure.orders[].cancel_evidence` only from broker evidence, and `null` with
-  `broker_final_filled_qty_reason` otherwise. Size dependent sells from the value only;
-  `null` means wait, it never means 0, and a missing fill notice is not "nothing
-  traded". For `upbit_live` it is the broker's own executed volume once the order is
-  read in a final state. For `kis_mock` the database holds no order-level broker total
-  (fill notices are a lower bound, kept in `ledger_fill_qty`), so a number is served
-  only for a single order whose fill notices add up to its whole quantity; a confirmed
-  cancel, an expiry or a partial fill answer `null`.
+- **`broker_final_filled_qty` and `ledger_filled_qty_lower_bound`**:
+  `GET /execution-intents/intents/<id>` serves two different things in
+  `exposure.orders[].cancel_evidence`.
+  - `broker_final_filled_qty` is the broker's own total and is `null` (with
+    `broker_final_filled_qty_reason`) unless it is proven; `null` means wait, it never
+    means 0, and a missing fill notice is not "nothing traded". For `upbit_live` it is
+    the broker's executed volume once the order is read in a final state. For
+    `kis_mock` the database holds no order-level broker total (that source is follow-up
+    hk 8029), so a number is served only for a single order whose fill notices add up
+    to its whole quantity; a confirmed cancel, an expiry or a partial fill answer `null`.
+  - `ledger_filled_qty_lower_bound` is what the order's in-effect execution-ledger fill
+    notices add up to, with `ledger_filled_qty_lower_bound_basis`
+    (`execution_ledger_fill_notices`). It is **a lower bound**: a notice not ingested
+    yet is absent, so the broker may have filled more, never less. **Size a dependent
+    sell from this value only**: it can under-sell, never over-sell. `"0"` is a real
+    lower bound, not a final zero. It is `null` (with
+    `ledger_filled_qty_lower_bound_reason`) only when the fills cannot be tied to the
+    order for certain; treat `null` as "do not size from it yet".
