@@ -319,6 +319,7 @@ tests/services/level_plans/test_rules.py
 tests/services/level_plans/test_scoring.py
 tests/services/level_plans/test_static_guard.py
 tests/services/level_plans/test_store_db.py
+tests/services/level_plans/test_store_review_date.py
 tests/services/level_plans/test_trigger_rules.py
 tests/services/level_plans/test_v2.py
 tests/services/level_plans/test_versioning.py
