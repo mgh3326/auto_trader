@@ -572,3 +572,12 @@ async def test_a_buy_side_row_has_no_held_block() -> None:
     db = fake.FakeDb([_stored()])
     body = await service.read_current_v2(db, "kr")
     assert body["plans"][0]["held"] is None
+
+
+def test_every_v1_read_leaves_a_reduce_row_out() -> None:
+    """hk 8024: v1 is a buy-zone shape without ``side``; a reduce row has no buy zone."""
+    for name in ("_ROWS", "_DERIVED", "_AS_OF"):
+        sql = " ".join(str(getattr(service, name)).split())
+        assert "side IS DISTINCT FROM 'reduce'" in sql, name
+    # the v2 read is the one that serves it
+    assert "side IS DISTINCT FROM" not in " ".join(str(service._ROWS_V2).split())

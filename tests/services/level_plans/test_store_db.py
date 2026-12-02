@@ -871,9 +871,15 @@ async def test_a_held_symbols_reduce_row_round_trips_and_keeps_its_version(
     assert row["side"] == "reduce" and row["held"]["decision"] == "reduce"
     assert row["held"]["quantity"]["planned"] == "100"
     assert row["order_price"]["params"]["max_slippage_bps"] == "100"
-    # the v1 read serves the same row with no buy zone
+    # every v1 read (a buy-zone shape with no side) leaves the reduce row out
     legacy = await service.read_current(db_session, "kr", symbol=symbol)
-    assert legacy["plans"][0]["buy_limit_price"] is None
+    assert legacy["plans"] == []
+    run = str(uuid4())
+    assert await service.read_derived_for_run(db_session, "kr", run, [symbol]) == {}
+    assert (
+        await service.read_as_of(db_session, "kr", symbol, now + timedelta(days=1))
+        is None
+    )
 
 
 async def test_the_v2_columns_are_append_only_too(db_session) -> None:

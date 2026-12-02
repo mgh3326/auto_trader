@@ -2296,7 +2296,7 @@ weakened·broken 은 가격 다리를 그대로 두고 `judgement`(reduce·exit)
 skipped_symbols}`, `params.holdings_state`. 확인된 빈 보유(`confirmed_empty`)는 `params.held = {sell_symbols: 0}` 다 — 읽기 실패와 다른 사실이다. 정상일 때 `params.held` 는
 `{sell_symbols, reduce_rows, hold_rows, watch_rows, reservation_state, reservation_reason}` 를 센다.
 
-**읽기·소비자** — 읽기 API v2 행에 `held`(계약 `HeldBasis`: `decision`·`reason`·`table`·`quantity`·`take_profit`·`stop`·`thesis`)가 더해졌다(매수 행은 null, 추가형이라 기존 필드·v1 응답은 그대로).
+**읽기·소비자** — 읽기 API v2 행에 `held`(계약 `HeldBasis`: `decision`·`reason`·`table`·`quantity`·`take_profit`·`stop`·`thesis`)가 더해졌다(매수 행은 null, 추가형이라 기존 v2 필드는 그대로). 🔴 v1 읽기(`read_current`·점수 회차 `derived_level_plan` 용 `read_derived_for_run`·시점 `read_as_of`)는 매수 구간 모양이고 `side` 가 없으므로 감축 행을 **모두 제외**한다(`side IS DISTINCT FROM 'reduce'`) — v1 소비자가 매수 지정가 null 인 active 행을 보면 안 된다. 감축 행은 v2 읽기로만 나간다(v1 `plan_count` 는 배치 값 그대로라 행 수보다 클 수 있다).
 재료는 `inputs.held`(입력 해시에 들어가므로 근거가 바뀌면 해시가 바뀐다)다. `plan_version` 은 hk 8003 규칙 그대로 실행 필드(수량·트리거·가격·만기·손절·목표·논지)가 바뀔 때만
 오른다 — 같은 보유가 다음 배치에서 다시 계산돼도 설명 필드(ATR·지지·근거 코드·`held` 블록)만 움직이면 같은 버전이다. 매수 구간을 읽는 두 소비자는 감축 행을 제외한다:
 결과 회고(`outcomes._COHORT`)와 KR 종목 퍼널(`kr_symbol_funnel` 의 `plans` 읽기)에 `p.side IS DISTINCT FROM 'reduce'` 가 걸린다.

@@ -30,11 +30,16 @@ _PLAN_COLUMNS = """symbol, plan_version, state, reason_code, rationale_codes,
            budget, budget_source, data_cutoff, last_bar_at, mock_only, atr,
            support_price, resistance_price, reason_detail, input_sha256"""
 
+# hk 8024: the v1 shape is a buy-zone shape with no ``side``. A held position's
+# reduce row has no buy zone, so every v1 read (the batch rows, the plans derived
+# from a scoring run, the point-in-time plan) leaves it out: a v1 consumer must not
+# see an active row with a null buy limit. The v2 read serves it.
 _ROWS = text(
     f"""
     SELECT {_PLAN_COLUMNS}
       FROM public.level_plans
      WHERE batch_id = :batch_id
+       AND side IS DISTINCT FROM 'reduce'
        AND (CAST(:state AS text) IS NULL OR state = CAST(:state AS text))
        AND (CAST(:symbol AS text) IS NULL OR symbol = CAST(:symbol AS text))
      ORDER BY symbol
@@ -122,6 +127,7 @@ _DERIVED = text(
         ON b.id = level_plans.batch_id AND b.market = level_plans.market
      WHERE level_plans.market = :market
        AND level_plans.inputs->>'scoring_run_id' = :run_id
+       AND level_plans.side IS DISTINCT FROM 'reduce'
        AND level_plans.symbol IN :symbols
      ORDER BY level_plans.symbol, b.observed_at DESC, level_plans.plan_version DESC
     """
@@ -159,6 +165,7 @@ _AS_OF = text(
       JOIN public.level_plan_batches b
         ON b.id = level_plans.batch_id AND b.market = level_plans.market
      WHERE level_plans.market = :market AND level_plans.symbol = :symbol
+       AND level_plans.side IS DISTINCT FROM 'reduce'
        AND b.cutoff_at <= :cutoff AND data_cutoff <= :cutoff
        AND b.observed_at <= :cutoff
        AND CASE WHEN current_setting('track_commit_timestamp') = 'on'
