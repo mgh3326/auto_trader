@@ -224,3 +224,64 @@ The account control row starts at `GLOBAL_FREEZE`. Changing it or setting an
 environment variable cannot arm the account. Live promotion requires a
 separate decision covering the P6 caps, USD-to-KRW budget authority, cancellation
 ownership before market close, and expiry.
+
+## Level plan intents and the dry replay (hk 8004)
+
+A `public.level_plans` version row (account type `mock`, KRX, `krx_regular`, a buy)
+becomes one immutable v3 intent bound to its scoring run, batch, plan row and plan
+version. The rules, refusal codes and the order-status read before any cancel are
+in `docs/agent-contracts/broker-and-ledger-contracts.md` (the hk 8004 section).
+
+- **Not wired to a route or a scheduler.** `issue_level_plan_intent` is a library
+  function, like the daily_plan issuer. Nothing calls it from the loopback route;
+  a caller (Fillwire hk 7465 through a later route) must be decided and reviewed
+  separately. Applying `20261202_hk8004_level_intent` is an operator step and
+  changes no behaviour by itself.
+- **Dry replay** (no database, no broker, no environment change):
+
+  ```bash
+  uv run python -m scripts.level_plan_intent_replay \
+    --plans contracts/level-plans/v2/examples/active_kr.yaml \
+    --account-ref acct_0123456789abcdef0123456789abcdef \
+    --now 2026-12-02T01:00:00+00:00 --expect-sends 1
+  ```
+
+  The default replay is a trigger delivered twice, a reconnect replay, a restated
+  row (a later batch that keeps the plan version, so the same plan), a newer version
+  of the symbol and a trigger for the old one; it must print one order sent, the
+  duplicate, the reconnect and the restated row as `replayed: true`, and the old
+  version refused as `plan_version_stale`. Exit 1 means `--expect-sends` was not met.
+  `--events FILE` takes `trigger`, `reconnect`, `restate`, `publish` and `settle` steps.
+- **The entry order's key is `lps:<intent_id>`**: derived from the intent only, so a
+  duplicate, reconnect or restated-row delivery of the same trigger reuses it and E1
+  replays the first answer (the intent is keyed by market, symbol, plan version and
+  KST day, not by the plan row). Fillwire must use that key for the intent's entry order.
+- **`broker_final_filled_qty` and `ledger_filled_qty_lower_bound`**:
+  `GET /execution-intents/intents/<id>` serves two different things in
+  `exposure.orders[].cancel_evidence`.
+  - `broker_final_filled_qty` is the broker's own total and is `null` (with
+    `broker_final_filled_qty_reason`) unless it is proven; `null` means wait, it never
+    means 0, and a missing fill notice is not "nothing traded". For `upbit_live` it is
+    the broker's executed volume once the order is read in a final state. For
+    `kis_mock` the database holds no order-level broker total (that source is follow-up
+    hk 8029), so a number is served only for a single order that the ledger *proves*
+    filled in full (see the lower bound below); a confirmed cancel, an expiry or a
+    partial fill answer `null`.
+  - `ledger_filled_qty_lower_bound` is what the execution ledger *proves* the order
+    filled, with `ledger_filled_qty_lower_bound_basis` (`execution_ledger_fill_notices`).
+    It is **a lower bound**: a fill not ingested yet is absent, so the broker may have
+    filled more, never less. **Size a dependent sell from this value only**: it can
+    under-sell, never over-sell. `"0"` is a real lower bound, not a final zero. For
+    `kis_mock` it is the broker's cumulative row once the ledger has one, otherwise the
+    **largest single** fill notice, never their sum: fillwire and the in-app monitor
+    can each write one execution (ROB-1379), so adding notices could count a fill twice
+    until a reconcile books the order; two equal partial fills cannot be told from one
+    fill written twice, so the bound may be smaller than what was filled. For
+    `upbit_live` it is the ledger fills of the order's uuid, capped by the broker's
+    executed volume wherever the broker has read the order. **Limit:** an Upbit order
+    the broker has never read is the ledger's figure alone, and two websocket producers
+    writing one trade twice before a reconcile are not excluded there (the Upbit
+    producers' `fill_seq` derivation was not verified). It is `null` (with
+    `ledger_filled_qty_lower_bound_reason`) only when the fills cannot be tied to the
+    order for certain or the evidence carries none (`no_ledger_evidence`); treat `null`
+    as "do not size from it yet".

@@ -81,6 +81,10 @@ class LedgerOrder:
 class LedgerEvidence:
     orders_by_root: Mapping[str, tuple[LedgerOrder, ...]] = field(default_factory=dict)
     filled_by_order_day: Mapping[OrderDay, int] = field(default_factory=dict)
+    #: What the ledger proves was filled per order, never more than the broker filled
+    #: (:func:`fill_floor_by_order_day`). ``None`` means it was not read: that is an
+    #: unknown, not a zero, so a reader that needs it must answer ``null``.
+    fill_floor_by_order_day: Mapping[OrderDay, int] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -422,6 +426,40 @@ def executed_by_order_day(
     }
 
 
+def fill_floor_by_order_day(
+    rows: Iterable[tuple[str, Any, str, datetime]],
+    order_days: Collection[OrderDay],
+) -> dict[OrderDay, int]:
+    """The fills the ledger *proves* per order, from ``(id, qty, source, filled_at)``.
+
+    :func:`executed_by_order_day` adds up every websocket row. That is the right
+    question for a cap or a terminal judgement, but fillwire and the in-app monitor
+    each derive their own ``fill_seq`` for one execution (ROB-1379), so one fill can
+    be two websocket rows until a reconciler row books the order, and the sum would
+    count it twice. A figure someone sizes a sell from must never be too high, so
+    this takes only what no duplicate can inflate: the largest *single* websocket
+    notice (a repeated fill repeats a real one, it is never bigger) and the broker's
+    own cumulative row once there is one (``reconciler`` / ``manual_import``, which
+    ROB-1379 treats as the authority over the websocket rows). Two equal partial
+    fills cannot be told from one fill written twice, so they are not added.
+    """
+    booked: dict[OrderDay, Decimal] = {}
+    largest: dict[OrderDay, Decimal] = {}
+    for order_id, quantity, source, filled_at in rows:
+        order = (_order_number(order_id), trade_day_kst(filled_at))
+        if order not in order_days:
+            continue
+        amount = Decimal(str(quantity))
+        target = largest if source == "websocket" else booked
+        target[order] = max(target.get(order, Decimal(0)), amount)
+    return {
+        order: _whole_shares(
+            max(booked.get(order, Decimal(0)), largest.get(order, Decimal(0)))
+        )
+        for order in booked.keys() | largest.keys()
+    }
+
+
 def _estimated_fill(lifecycle_state: str, detail: Any) -> int | None:
     """The reconciler's estimate. A row in ``fill`` without one is unknown, not zero."""
     raw = detail.get("attributed_fill_qty") if isinstance(detail, Mapping) else None
@@ -530,7 +568,7 @@ class SqlLedgerEvidenceReader:
                         broker_cancel_confirmed=_detail_flag(row.last_reconcile_detail),
                     )
                 )
-            filled_by_order_day = await self._executions(
+            filled_by_order_day, fill_floor = await self._executions(
                 session,
                 symbol=intent.symbol,
                 order_days=order_days_of(lineages, orders_by_root),
@@ -539,6 +577,7 @@ class SqlLedgerEvidenceReader:
         return LedgerEvidence(
             orders_by_root={key: tuple(value) for key, value in orders_by_root.items()},
             filled_by_order_day=filled_by_order_day,
+            fill_floor_by_order_day=fill_floor,
         )
 
     async def read_fills(
@@ -676,9 +715,10 @@ class SqlLedgerEvidenceReader:
     @staticmethod
     async def _executions(
         session: AsyncSession, *, symbol: str, order_days: Collection[OrderDay]
-    ) -> dict[OrderDay, int]:
+    ) -> tuple[dict[OrderDay, int], dict[OrderDay, int]]:
+        """``(executed, floor)`` per order, from one read of the in-effect rows."""
         if not order_days:
-            return {}
+            return {}, {}
         rows = await session.execute(
             select(
                 ExecutionLedger.broker_order_id,
@@ -695,7 +735,11 @@ class SqlLedgerEvidenceReader:
                 execution_ledger_in_effect(),
             )
         )
-        return executed_by_order_day(rows.tuples().all(), order_days)
+        fills = rows.tuples().all()
+        return (
+            executed_by_order_day(fills, order_days),
+            fill_floor_by_order_day(fills, order_days),
+        )
 
 
 def child_json(child: ChildSnapshot) -> dict[str, Any]:
