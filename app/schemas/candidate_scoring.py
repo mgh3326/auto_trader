@@ -177,12 +177,21 @@ class AddOnSizing(Projection):
     total_cap: DecimalString | None
     binding_constraints: list[BindingConstraint]
     blockers: list[BudgetBlocker]
-    settled_cash: DecimalString | None
+    # Legacy runs stored the valuation-snapshot cash under this key.
+    settled_cash: DecimalString | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    orderable_cash: DecimalString | None = None
     reserved_notional: DecimalString | None
     limits: dict[BindingConstraint, DecimalString | None]
     first_price: DecimalString | None
     first_quantity: DecimalString
     second_condition: AddOnSecondCondition | None
+    second_quantity: DecimalString | None = None
+    estimated_loss_budget: DecimalString | None = None
+    reserved_estimated_loss: DecimalString | None = None
+    estimated_loss_per_unit: DecimalString | None = None
+    estimated_loss: DecimalString | None = None
     invalidation: DecimalString | None
 
 
@@ -202,6 +211,21 @@ class AddOnOutcome(Projection):
     )
 
 
+class AddOnSymbolExposure(Projection):
+    holdings_notional: DecimalString | None
+    open_buy_notional: DecimalString | None
+    open_sell_notional: DecimalString | None
+    total_notional: DecimalString | None
+
+
+class AddOnPortfolio(Projection):
+    quote_currency: Literal["KRW", "USD"]
+    symbol_exposure: dict[str, AddOnSymbolExposure]
+    open_add_on_estimated_loss: dict[str, DecimalString | None] | None
+    aggregate_known_estimated_loss: DecimalString
+    aggregate_estimated_loss: DecimalString | None
+
+
 class AddOnAccountComparison(Projection):
     winner: Literal["add_on", "new_buy", "cash"] | None
     reason: AddOnReason | None
@@ -209,6 +233,9 @@ class AddOnAccountComparison(Projection):
     new_buy_symbol: str | None
     new_buy_score: ExactScore | None
     add_ons: dict[str, AddOnOutcome]
+    portfolio: AddOnPortfolio | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class AddOnComparison(Projection):

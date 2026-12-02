@@ -343,20 +343,27 @@ async def test_sizing_reads_same_account_cash_and_v2_levels(
     assert sizing is not None
     assert sizing.amount == "0"
     assert sizing.settled_cash == "9800"
+    assert sizing.orderable_cash is None
+    assert sizing.estimated_loss_budget == "50.05"
     assert sizing.reserved_notional is None
     assert sizing.limits == {
         "account_available_cash": None,
         "symbol_remaining_cap": "250",
         "sector_remaining_cap": "801" if sector_known else None,
-        "loss_limit_cap": None,
+        "estimated_loss_budget": None,
     }
     assert sizing.blockers == [
         "reservation_unknown",
+        "cash_unknown",
         *([] if sector_known else ["sector_cap_unknown"]),
-        "loss_cap_undefined",
     ]
     assert sizing.first_price == "99"
     assert sizing.first_quantity == "0"
     assert sizing.second_condition is not None
     assert sizing.second_condition.price_at_or_below == "95"
-    assert sizing.invalidation == "92"
+    assert sizing.invalidation == invalidation
+    portfolio = comparison.accounts[ref].portfolio
+    assert portfolio is not None
+    assert portfolio.symbol_exposure[symbol].holdings_notional == "200"
+    assert portfolio.symbol_exposure[symbol].total_notional is None
+    assert portfolio.aggregate_estimated_loss is None

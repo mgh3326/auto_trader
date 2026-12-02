@@ -2359,6 +2359,7 @@ class DailyPlanPolicy(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    add_on_estimated_loss_budget_pct: float = Field(gt=0, le=100, strict=True)
     no_add_floor_pct: float = Field(lt=0, gt=-100)
     max_adopt: int = Field(ge=1, le=100)
     judged_top_n: int = Field(ge=1, le=200)

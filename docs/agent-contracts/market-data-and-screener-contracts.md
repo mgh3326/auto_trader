@@ -3318,21 +3318,22 @@ The KR-only `daily_plan.no_add_floor_pct` verdict and the ranking against new bu
 cash take precedence. A rejected row retains its closed reason and zero amount.
 Only the winning add-on gets a sizing record.
 
-The cap is the minimum of settled cash less outstanding buy reservations, remaining
-symbol notional, remaining sector notional, and the loss limit, all in the plan's
-quote currency. Live cash comes from the same account's latest eligible account-value
-snapshot. Other accounts and projected sell proceeds contribute nothing. The
-hk 8027/8061 reservation book applies to KIS mock. A live scoring account without
-authoritative reservations records `reservation_unknown`. The symbol cap uses the
-market's policy band maximum less marked symbol exposure. The sizing-only sector
-cap uses `portfolio.sector_cluster_cap_pct` of account value less marked exposure to
-the market's sector. Missing sector or valuation is `sector_cap_unknown`. The
-loss limit currently has no approved policy value and is recorded as
-`loss_cap_undefined`. A missing term gives zero and leaves the total cap unknown.
+The scoring rule budgets estimated loss at `daily_plan.add_on_estimated_loss_budget_pct`
+of the account's net assets in the plan's quote currency (0.5% under
+`decision/2026-12-02/at-addon-loss-budget-0p5`). It deducts reserved loss for the
+same plan, then divides the remainder by the loss per unit at the first entry
+ceiling. The estimate uses the higher of the plan's stop and close invalidation,
+the existing level-plan slippage bound, and the scoring round-trip cost. Both
+tranches share the resulting quantity ceiling, which also respects confirmed
+orderable cash and the existing remaining symbol and sector notional caps. The
+quantity rounds down to the market step. The second condition requires the first
+fill and an unchanged thesis.
 
-The eligible v2 buy zone supplies the first price (upper bound), second-entry
-support (lower bound), and invalidation (stop). The close must be above both the
-stop and the plan's separate close-invalidation price. The first quantity rounds
-down to the market quantity step. The second condition requires the first fill and
-an unchanged thesis, with sizing subject to the remaining cap at that point.
-Sizing is scoring evidence. The level-plan buy-row work is tracked in hk 8088.
+The account comparison reports marked holdings, open buy and sell notional, and
+aggregate estimated loss where supported by the scoring inputs. A pending sell
+leaves current exposure intact. Cash from a fill enters sizing when the next run
+has confirmed orderable cash. Aggregate risk is informational. Under the rule-only
+scope, the
+existing live valuation snapshot supplies net assets and valuation cash, but
+does not prove orderable cash or open orders. Unknown inputs remain null and
+size the add-on at zero with a reason. Sizing is scoring evidence.
