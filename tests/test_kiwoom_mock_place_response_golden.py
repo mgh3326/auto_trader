@@ -33,6 +33,8 @@ REJECT = {"return_code": 20, "return_msg": "주문가능금액 부족"}
 NO_ORDER = {"return_code": 0, "return_msg": "정상"}
 
 # Captured from 0bca498a1 (pre-extraction; minus this ticket) — see the module docstring.
+# hk 7514: every dry-run case (the default) deliberately gained
+# ``missing_send_fields``. Every confirmed-send case is unchanged.
 GOLDEN: dict[str, dict[str, Any]] = {
     "preview": {
         "events": [],
@@ -41,6 +43,10 @@ GOLDEN: dict[str, dict[str, Any]] = {
             "dry_run": True,
             "estimated_evidence": {"type": "estimated"},
             "exchange": "KRX",
+            "missing_send_fields": [
+                {"field": "strategy", "reason": "attribution_required"},
+                {"field": "confirm", "reason": "confirm_required"},
+            ],
             "preflight_checks": [],
             "preflight_warnings": [],
             "preview": True,
@@ -205,6 +211,10 @@ GOLDEN: dict[str, dict[str, Any]] = {
         "response": {
             "account_mode": "kiwoom_mock",
             "error": "kiwoom_mock requires quantity > 0; got 0",
+            "missing_send_fields": [
+                {"field": "strategy", "reason": "attribution_required"},
+                {"field": "confirm", "reason": "confirm_required"},
+            ],
             "source": "kiwoom",
             "success": False,
         },
