@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from datetime import UTC, date, datetime
 from types import SimpleNamespace
@@ -54,6 +55,11 @@ class _Connection:
     async def execute(self, statement, params=None):
         sql = str(statement).strip()
         self.statements.append(statement)
+        if sql in {
+            "SET TRANSACTION READ ONLY",
+            "SET LOCAL statement_timeout = '8s'",
+        }:
+            return _Result()
         if sql.startswith(("SELECT ", "WITH ")):
             return _Result(
                 [
@@ -67,7 +73,7 @@ class _Connection:
                     }
                 ]
             )
-        return _Result()
+        raise AssertionError(f"unexpected diagnostic statement: {sql}")
 
 
 @pytest.mark.asyncio
@@ -212,26 +218,28 @@ async def test_report_has_seven_day_collection_and_reader_shape():
     }
     assert sample["reader"]["hits_by_day"]["2026-12-02"] == 3
     assert sample["reader"]["last_hit"] == "2026-12-02T09:00:00+09:00"
-    select_statements = [
-        s
-        for s in connection.statements
-        if str(s).strip().startswith(("SELECT ", "WITH "))
-    ]
+    strings = [str(statement).strip() for statement in connection.statements]
+    setup_statements = {
+        "SET TRANSACTION READ ONLY",
+        "SET LOCAL statement_timeout = '8s'",
+    }
+    assert strings.count("SET TRANSACTION READ ONLY") == 1
+    assert strings.count("SET LOCAL statement_timeout = '8s'") == 1
+    select_statements = [s for s in strings if s.startswith(("SELECT ", "WITH "))]
     assert len(select_statements) == len(diagnostic._COLLECTIONS)
     assert all(
-        "WHERE " in str(sql) and ":start_day" in str(sql) and ":end_day" in str(sql)
+        "WHERE " in sql and ":start_day" in sql and ":end_day" in sql
         for sql in select_statements
     )
     assert all(
-        not any(
-            token in str(sql).upper().split()
-            for token in ("INSERT", "UPDATE", "DELETE", "TRUNCATE")
-        )
-        for sql in select_statements
+        statement in setup_statements or statement.startswith(("SELECT ", "WITH "))
+        for statement in strings
     )
-    strings = [str(statement).strip() for statement in connection.statements]
-    assert "SET TRANSACTION READ ONLY" in strings
-    assert "SET LOCAL statement_timeout = '8s'" in strings
+    assert all(
+        re.search(r"\b(?:INSERT|UPDATE|DELETE|TRUNCATE)\b", statement, re.IGNORECASE)
+        is None
+        for statement in strings
+    )
 
 
 @pytest.mark.asyncio
