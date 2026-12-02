@@ -55,6 +55,7 @@ from app.schemas.execution_intent import (
     SubmitChild,
 )
 from app.services.execution_intent_gateway.decisions import (
+    NEVER_SENT_STATES,
     ChildSnapshot,
     IntentSnapshot,
     _root_of,
@@ -686,22 +687,28 @@ async def issue_level_plan_intent(
     )
     statuses: list[PriorStatus] = []
     for other in others:
-        if not other.children:
-            continue  # nothing was ever journaled: nothing to read or cancel
-        reading = await evidence.read(other.intent, other.children)
-        reconciliation = build_reconciliation(other.children, reading)
+        # A child proven never sent (refused, or ended ``not_sent`` by the pre-send
+        # guard when a newer version arrived between reservation and send) is not an
+        # order: nothing to read, cancel or wait for. The gateway's own ``order_roots``
+        # skips it, and read here it would look like a working order that can never be
+        # cancelled and block every later version of the symbol for good.
+        children = tuple(
+            child for child in other.children if child.state not in NEVER_SENT_STATES
+        )
+        if not children:
+            continue  # nothing was ever sent: nothing to read or cancel
+        reading = await evidence.read(other.intent, children)
+        reconciliation = build_reconciliation(children, reading)
         ours = other.intent.level_plan_id is not None
         blocker: str | None = None
         if reconciliation.reconciled and reconciliation.order is not None and ours:
-            blocker = cancel_blocker(other.children, reading, reconciliation.order)
+            blocker = cancel_blocker(children, reading, reconciliation.order)
         statuses.append(
             PriorStatus(
                 intent_id=other.intent.intent_id,
                 reconciliation=reconciliation,
                 same_lineage=(ours and other.batch_session_date == row.session_date),
-                unsettled=intent_unsettled(
-                    other.children, terminal_roots(other.children, reading)
-                ),
+                unsettled=intent_unsettled(children, terminal_roots(children, reading)),
                 ours=ours,
                 cancel_blocker=blocker,
             )

@@ -942,6 +942,41 @@ async def test_a_prior_intent_that_never_sent_is_not_read() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_prior_intent_whose_submit_was_never_sent_is_not_an_order() -> None:
+    """A ``not_sent`` submit is proven unsent (the gateway's ``order_roots`` skips it):
+    nothing to read, cancel or wait for. It must not block the next version."""
+    harness = Harness(plan_row(plan_id=90001, plan_version=3))
+    old = await _prior_intent(harness, plan_id=80001, version=1)
+    harness.sent(
+        old, "lps:old-order-key", "5001", state=ChildState.NOT_SENT, numbered=False
+    )
+    harness.events.clear()
+
+    result = await harness.issue(plan_id=90001)
+
+    assert result.created is True and result.prior_filled_quantity == 0
+    assert harness.cancelled == []
+    # nothing left of that intent to read: its evidence is not even requested
+    assert not any(e.startswith("read:") for e in harness.events)
+
+
+@pytest.mark.asyncio
+async def test_a_never_sent_child_is_dropped_but_a_sent_one_beside_it_still_counts() -> (
+    None
+):
+    harness = Harness(plan_row(plan_id=90001, plan_version=3))
+    old = await _prior_intent(harness, plan_id=80001, version=1)
+    harness.sent(old, "lps:never", "5001", state=ChildState.NOT_SENT, numbered=False)
+    harness.sent(old, "lps:old-order-key", "5002")
+    harness.evidence.working("lps:old-order-key", "5002")
+
+    with pytest.raises(LevelPlanRefused) as refused:
+        await harness.issue(plan_id=90001)
+    assert refused.value.code == "prior_order_working"
+    assert harness.cancelled == [cancel_key(old, "lps:old-order-key")]
+
+
+@pytest.mark.asyncio
 async def test_a_daily_plan_intent_on_the_same_identity_blocks_too() -> None:
     harness = Harness(plan_row(plan_id=90001, plan_version=3))
     daily = intent_snapshot(intent_id=uuid4(), symbol=SYMBOL)

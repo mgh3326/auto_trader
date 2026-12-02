@@ -378,6 +378,35 @@ async def test_a_version_stored_between_reservation_and_send_is_not_sent(
 
 
 @pytest.mark.asyncio
+async def test_the_next_version_issues_after_a_submit_the_pre_send_guard_never_sent(
+    world: World,
+) -> None:
+    """mergewake #2885: a submit proven never sent is not an order.
+
+    The version-4 plan arrives between reservation and send, so the pre-send guard
+    ends the submit ``not_sent``. The gateway's own rule ignores a never-sent child;
+    the issuer must too, or every later version of the symbol is refused for good.
+    """
+    old = await world.issue(plan_id=90001)
+
+    async def newer_version() -> None:
+        world.guard.before_pre_send = None
+        world.table.add(plan_id=90002)
+
+    world.guard.before_pre_send = newer_version
+    refused = await world.gateway.handle(trigger_child(old.snapshot), confirm=True)
+    assert refused.reason == "plan_version_stale"
+    [stale_child] = world.store.children
+    assert stale_child.state.value == "not_sent"
+
+    new = await world.issue(plan_id=90002)  # must not raise prior_order_status_unknown
+    assert new.created is True and new.intent_id != old.intent_id
+    sent = await world.gateway.handle(trigger_child(new.snapshot), confirm=True)
+    assert sent.status == "accepted"
+    assert len(_places(world)) == 1 and _cancels(world) == []
+
+
+@pytest.mark.asyncio
 async def test_the_next_version_issues_and_sends_once_after_a_stale_one(
     world: World,
 ) -> None:
