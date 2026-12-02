@@ -546,6 +546,7 @@ tests/test_kis_throttle_protocol_evidence.py
 tests/test_kis_token_issuance_gatewayd.py
 tests/test_kis_toss_notification.py
 tests/test_kis_trading_service_exception_handling.py
+tests/test_kis_us_history_narrowing_hk8026.py
 tests/test_kis_websocket_monitor.py
 tests/test_kiwoom_constants.py
 tests/test_kiwoom_domestic_account.py
