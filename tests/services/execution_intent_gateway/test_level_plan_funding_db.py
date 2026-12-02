@@ -12,12 +12,16 @@ fresh symbols and reads its rows back by plan id.
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
 import pytest
 import pytest_asyncio
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
@@ -52,9 +56,41 @@ validate_run_owned_database_url(engine.url)
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 
+_MIGRATION = (
+    Path(__file__).resolve().parents[3]
+    / "alembic/versions/20261202_hk8027_level_plan_funding.py"
+)
+
+
+def _upgrade(conn: Any) -> None:
+    """Run the migration's ``upgrade`` on this connection."""
+    spec = importlib.util.spec_from_file_location(_MIGRATION.stem, _MIGRATION)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    with Operations.context(MigrationContext.configure(conn)):
+        module.upgrade()
+
+
+async def _ensure_decision_table() -> None:
+    """The test schema is built from the ORM metadata, and this table has no ORM
+    model (it is migration-owned, like the scoring attempts table): create it from
+    the migration itself, once, so the CHECKs and triggers under test are the real ones.
+    """
+    async with engine.begin() as conn:
+        exists = (
+            await conn.execute(
+                text("SELECT to_regclass('review.level_plan_funding_decisions')")
+            )
+        ).scalar()
+        if exists is None:
+            await conn.run_sync(_upgrade)
+
+
 @pytest_asyncio.fixture(autouse=True)
 async def _cleanup() -> Any:
     async with journal_tables_lock():
+        await _ensure_decision_table()
         yield
         async with AsyncSessionLocal() as session:
             await session.execute(
