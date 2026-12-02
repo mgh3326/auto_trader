@@ -310,6 +310,7 @@ tests/services/level_plans/test_migration_reduce_rows_shape.py
 tests/services/level_plans/test_migration_shape.py
 tests/services/level_plans/test_migration_v2_rule_shape.py
 tests/services/level_plans/test_migration_v2_shape.py
+tests/services/level_plans/test_mock_account.py
 tests/services/level_plans/test_outcomes.py
 tests/services/level_plans/test_producer.py
 tests/services/level_plans/test_readers.py
