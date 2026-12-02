@@ -27,8 +27,6 @@ FIXTURES = json.loads(
 @pytest.fixture(autouse=True)
 def enable_disposable_stage2(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("NHPLUG_MOCK_ENABLED", "true")
-    for name in ("KEY", "TIME", "DB", "HOST", "VENDOR"):
-        monkeypatch.setenv(f"NHPLUG_STAGE2_{name}_CONFIRMED", "true")
 
     async def account_ref(engine: AsyncEngine, act_no: str, keys: object) -> UUID:
         assert act_no == "MOCK-1"

@@ -670,8 +670,6 @@ async def test_r2_digest_drift_in_either_encoder_sends_nothing(
     )
     monkeypatch.undo()
     monkeypatch.setenv("NHPLUG_MOCK_ENABLED", "true")
-    for name in ("KEY", "TIME", "DB", "HOST", "VENDOR"):
-        monkeypatch.setenv(f"NHPLUG_STAGE2_{name}_CONFIRMED", "true")
     monkeypatch.setattr(client_module, "GatedTransport", broker.transport)
     ledger2, row2, ref2 = await _row(seeded_engine, "r2-drift-ledger")
     client2 = await client_for("r2-drift-ledger")
@@ -1402,15 +1400,6 @@ async def test_r2_gate1_mock_enabled_requires_exact_lowercase_true(
     except Exception:
         pass
     assert broker.requests == [], (repr(value), (await ledger.get(row["id"]))["state"])
-
-
-@pytest.mark.parametrize("value", ["TRUE", "True", " true"])
-def test_r2_stage2_flags_are_exact(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
-    from app.services.nhplug_mock.readiness import Stage2Disabled, Stage2Readiness
-
-    monkeypatch.setenv("NHPLUG_STAGE2_VENDOR_CONFIRMED", value)
-    with pytest.raises(Stage2Disabled, match="vendor_unconfirmed"):
-        Stage2Readiness.from_env().assert_ready()
 
 
 @pytest.mark.asyncio

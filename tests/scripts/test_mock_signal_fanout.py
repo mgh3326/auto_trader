@@ -430,3 +430,17 @@ def test_claim_lookup_uses_native_kiwoom_order_terms():
         Decimal("12000.00"),
         REGULAR_KR,
     ) == [native]
+
+
+def test_nh_mock_route_uses_the_shared_stage2_readiness(monkeypatch):
+    from scripts.mock_signal_fanout import nh_mock_route_enabled
+
+    monkeypatch.setenv("NHPLUG_MOCK_ENABLED", "true")
+    assert nh_mock_route_enabled(True) is True
+    assert nh_mock_route_enabled(False) is False
+    # premise flags from the retired gate list have no effect
+    for name in ("KEY", "TIME", "DB", "HOST", "VENDOR"):
+        monkeypatch.setenv(f"NHPLUG_STAGE2_{name}_CONFIRMED", "false")
+    assert nh_mock_route_enabled(True) is True
+    monkeypatch.setenv("NHPLUG_MOCK_ENABLED", "TRUE")
+    assert nh_mock_route_enabled(True) is False
