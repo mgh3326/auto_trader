@@ -436,7 +436,7 @@ async def test_get_ohlcv_us_intraday_periods_keep_count_cap(monkeypatch, period)
         assert result["minute_read"]["state"] == "complete"
     assert result["period"] == period
     assert result["instrument_type"] == "equity_us"
-    assert result["source"] == "kis"
+    assert result["source"] == ("kis" if period == "1h" else "research")
 
 
 @pytest.mark.asyncio
@@ -459,7 +459,7 @@ async def test_get_ohlcv_us_intraday_date_only_end_date_uses_market_local_day(
     mock_fetch.assert_awaited_once()
     call_kwargs = mock_fetch.call_args.kwargs
     assert call_kwargs["cutoff"] == datetime.datetime(2024, 6, 30, 23, 59, 59, 999999)
-    assert result["source"] == "kis"
+    assert result["source"] == "research"
 
 
 @pytest.mark.asyncio
@@ -482,7 +482,7 @@ async def test_get_ohlcv_us_intraday_timestamp_end_date_preserves_exact_instant(
     mock_fetch.assert_awaited_once()
     call_kwargs = mock_fetch.call_args.kwargs
     assert call_kwargs["cutoff"] == datetime.datetime(2024, 6, 30, 14, 30, 0)
-    assert result["source"] == "kis"
+    assert result["source"] == "research"
 
 
 @pytest.mark.asyncio
@@ -759,7 +759,7 @@ async def test_get_ohlcv_kr_intraday_periods_use_shared_reader(monkeypatch, peri
     )
     assert result["instrument_type"] == "equity_kr"
     assert result["period"] == period
-    assert result["source"] == "kis"
+    assert result["source"] == "research"
     row = result["rows"][0]
     assert row["session"] == "REGULAR"
     assert row["venues"] == ["KRX"]

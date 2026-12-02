@@ -64,10 +64,12 @@ async def build_stock_detail_candles(
         raise UnsupportedPeriod(market, period)
 
     canonical = _canonical_symbol(market, symbol)
+    from app.schemas.research_minute_read import MinuteReadStatus
     from app.services.research_candles.minute_read_through import (
         PERIOD_MINUTES,
         read_minute_chart,
     )
+    from app.services.us_symbol_universe_service import USSymbolUniverseLookupError
 
     minute_read = None
     normalized_period = period.strip().lower()
@@ -76,15 +78,22 @@ async def build_stock_detail_candles(
     ):
         raise UnsupportedPeriod(market, period)
     if market != "crypto" and normalized_period in PERIOD_MINUTES:
-        result = await read_minute_chart(
-            market=market,
-            symbol=canonical,
-            period=normalized_period,
-            count=200,
-            venue=venue,
-        )
-        minute_read = result.status
-        rows = result.frame.rename(columns={"datetime": "ts"}).to_dict("records")
+        try:
+            result = await read_minute_chart(
+                market=market,
+                symbol=canonical,
+                period=normalized_period,
+                count=200,
+                venue=venue,
+            )
+        except USSymbolUniverseLookupError:
+            minute_read = MinuteReadStatus(state="failed")
+            rows = []
+        else:
+            minute_read = result.status
+            if minute_read.key is not None:
+                canonical = minute_read.key["symbol"]
+            rows = result.frame.rename(columns={"datetime": "ts"}).to_dict("records")
     else:
         rows = await provider(market, canonical, period)
     candles = [
@@ -105,7 +114,7 @@ async def build_stock_detail_candles(
         symbol=canonical,
         market=market,
         period=period,
-        source="kis" if minute_read is not None else _source_for(market, period),
+        source="research" if minute_read is not None else _source_for(market, period),
         minute_read=minute_read,
         candles=candles,
         capabilities=CandleCapability(

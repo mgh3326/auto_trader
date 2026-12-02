@@ -145,7 +145,6 @@ class KisMinuteReader(Protocol):
         time_unit: int = 1,
         n: int = 200,
         end_time: str | None = None,
-        end_date: date | None = None,
     ) -> pd.DataFrame: ...
 
     async def inquire_overseas_minute_chart(
@@ -1604,17 +1603,12 @@ async def fetch_kr_request_page(
     key: RequestKey,
     *,
     latest_start: datetime,
-    historical_date: date | None = None,
 ) -> pd.DataFrame:
     """Read one KR page with the venue-specific collector cursor."""
-    date_arg = {"end_date": historical_date} if historical_date is not None else {}
+    market = KR_VENUE_MARKET_CODE[key.venue]
+    end_time = latest_start.astimezone(_KST).strftime("%H%M%S")
     return await kis.inquire_minute_chart(
-        key.symbol,
-        market=KR_VENUE_MARKET_CODE[key.venue],
-        time_unit=1,
-        n=200,
-        end_time=latest_start.astimezone(_KST).strftime("%H%M%S"),
-        **date_arg,
+        key.symbol, market=market, time_unit=1, n=200, end_time=end_time
     )
 
 

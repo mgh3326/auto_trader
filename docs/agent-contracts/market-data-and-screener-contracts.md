@@ -1559,8 +1559,8 @@ hk 6343 HTTP 경로의 수집기는 닫힌 1분봉을 토큰 인증 표면으로
 
 - MCP `get_ohlcv`와 웹 `/stock-detail/{market}/{symbol}/candles`의 KR/US `1m|5m|15m|30m`은 같은 research 분봉 reader를 사용한다. KR의 선택 인자 `venue` 기본값은 `KRX`이며 `NTX`로 NXT를 읽는다. US 거래소는 활성 종목 마스터에서 해석한다. 조회 시각(또는 MCP의 시장 현지 `end_date` cutoff) 기준 해당 거래소의 마지막 시작 세션에서 요청 개수만큼 역산한다. 다른 거래소·세션으로 범위를 채우지 않는다.
 - 닫힌 원본 1분봉을 `(symbol, venue, session_segment, time_utc 범위)`로 읽는다. 전 범위가 저장되어 있으면 provider 호출은 0회다. 누락 범위가 최대 200분이고 활성 종목·거래소 조합이면 KIS 수집기와 같은 거래소·분봉 API로 최대 한 페이지를 읽는다. 실제 페이지는 더 짧을 수 있다(KR 약 30봉, US 최대 120봉). 수집기와 같은 닫힘 판정과 파서를 사용하고 `SqlMinuteWriter`로 수신 시각과 함께 삽입한다. 충돌 키 `(time_utc, symbol, venue)`는 기존 행과 최초 수신 시각을 보존한다. 집계는 같은 세션의 저장분에만 적용한다.
-- 200분을 넘는 당일 누락이나 한 페이지 이후 남은 누락은 hk 8113의 거래소·세션 키로 합쳐 요청한다. 두 응답의 선택 필드 `minute_read`는 `state`, `key`(기존 요청 API의 네 필드), 등록된 경우 안정적인 `request_id`, `missing_minutes`를 담는다. `queued → accepted`, `collecting → running`이며, 요청 범위가 저장되면 `complete`다. 지원되지 않거나 수집기가 끝내도 범위에 빈 분이 남으면 `failed`다. 빈 분의 무거래 여부를 추정하지 않는다. 응답의 기존 봉 배열에는 그 시점의 부분 저장분을 돌려준다. 같은 조회를 반복하면 저장 범위와 요청 상태를 다시 읽는다.
-- hk 8113 비동기 보충은 KIS 거래소의 당일 세션에 한정한다. 지난 세션은 저장 범위를 읽고 짧은 누락에만 날짜 지정 페이지를 요청한다. Toss 통합 `US_DAY`와 KR 통합 Toss 이력은 보충 범위 밖이다. 시간봉, 일봉 이상, 암호화폐는 기존 reader를 사용한다.
+- 200분을 넘는 당일 누락이나 한 페이지 이후 남은 누락은 hk 8113의 거래소·세션 키로 합쳐 요청한다. 두 응답의 선택 필드 `minute_read`는 `state`, `key`(기존 요청 API의 네 필드), 등록된 경우 안정적인 `request_id`, `missing_minutes`를 담는다. `queued → accepted`, `collecting → running`이며, 요청 범위가 저장되면 `complete`다. 지원되지 않거나 수집기가 끝내도 범위에 빈 분이 남으면 `failed`다. 빈 분의 무거래 여부를 추정하지 않는다. 응답의 기존 봉 배열에는 그 시점의 부분 저장분을 돌려준다. 같은 조회를 반복하면 저장 범위와 요청 상태를 다시 읽는다. 완료 기록의 마지막 봉보다 새 누락이 있으면 TTL을 갱신하지 않고 같은 키를 재등록한다. 수집 게이트나 요청 예산이 꺼지면 부분 저장분과 `failed`를 반환한다.
+- hk 8113 비동기 보충은 KIS 거래소의 당일 세션에 한정한다. 지난 날짜는 짧은 누락에만 날짜 지정 페이지를 요청하고 `backfill-` 배치로 분류한다. KIS P2가 활성화된 동안에는 동기 조회를 건너뛴다. 응답 `source=research`와 `minute_read.providers`는 저장분과 실제 공급자를 나타낸다. 이전 NTX 수집의 15:40–15:59 KIS `UNKNOWN` 행은 읽을 때만 `NXT_POST` 범위에 포함한다. 집계에 포함된 원본 봉의 거래대금이 하나라도 NULL이면 집계 거래대금도 NULL이다. Toss 통합 `US_DAY`와 KR 통합 Toss 이력은 보충 범위 밖이다. 시간봉, 일봉 이상, 암호화폐는 기존 reader를 사용한다.
 
 ### TradingView alert record-only ingest (hk 7406)
 

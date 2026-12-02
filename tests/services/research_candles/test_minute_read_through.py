@@ -35,6 +35,7 @@ class MemorySession:
             "close": price,
             "volume": 1,
             "value": price,
+            "source": "KIS",
             "retrieved_at": OPEN + timedelta(hours=10),
         }
 
@@ -49,13 +50,21 @@ class MemorySession:
             self.rows[key] = params
             return SimpleNamespace(rowcount=1)
 
-        assert "venue = :venue AND session_segment = :segment" in sql
+        assert "venue = :venue" in sql and "session_segment = :segment" in sql
         selected = [
             row
             for _, row in sorted(self.rows.items())
             if row["symbol"] == params["symbol"]
             and row["venue"] == params["venue"]
-            and row["session_segment"] == params["segment"]
+            and (
+                row["session_segment"] == params["segment"]
+                or (
+                    params.get("legacy_nxt")
+                    and row["session_segment"] == "UNKNOWN"
+                    and row["source"] == "KIS"
+                    and params["legacy_start"] <= row["time_utc"] < params["legacy_end"]
+                )
+            )
             and params["start"] <= row["time_utc"] < params["end"]
         ]
         return SimpleNamespace(mappings=lambda: selected)
@@ -87,6 +96,11 @@ class MemoryRedis:
 
 @pytest.fixture
 def dependencies(monkeypatch):
+    from app.core.config import settings
+    from app.services import kis_p2_active
+
+    monkeypatch.setattr(settings, "RESEARCH_MINUTES_INGEST_ENABLED", True)
+    monkeypatch.setattr(kis_p2_active, "pilot_active", AsyncMock(return_value=False))
     db, redis = MemorySession(), MemoryRedis()
 
     @asynccontextmanager
@@ -257,3 +271,173 @@ async def test_us_historical_small_gap_uses_one_exchange_page_and_persists(
         (datetime(2026, 12, 1, 14, 30, tzinfo=UTC), "AAPL", "NASD")
     ]
     assert not redis.records
+
+
+@pytest.mark.asyncio
+async def test_dated_kr_page_uses_history_and_marks_backfill(dependencies):
+    from app.core.market_data_receipt import is_first_receipt_batch
+
+    db, _, kis = dependencies
+    kis.inquire_time_dailychartprice.return_value = frame_for(0)
+    result = await reader.read_minute_chart(
+        market="kr",
+        symbol="005930",
+        period="1m",
+        count=1,
+        now=OPEN + timedelta(days=1),
+        cutoff=OPEN,
+    )
+    kis.inquire_time_dailychartprice.assert_awaited_once_with(
+        "005930",
+        market="J",
+        n=200,
+        end_date=pd.Timestamp("2026-12-02"),
+        end_time="090000",
+    )
+    kis.inquire_minute_chart.assert_not_awaited()
+    assert result.status.state == "complete"
+    assert not is_first_receipt_batch(db.rows[OPEN, "005930", "KRX"]["batch_id"])
+
+
+@pytest.mark.asyncio
+async def test_opening_minute_selects_new_session(dependencies):
+    _, _, kis = dependencies
+    result = await reader.read_minute_chart(
+        market="kr",
+        symbol="005930",
+        period="5m",
+        count=200,
+        now=OPEN + timedelta(seconds=30),
+    )
+    assert result.status.key["session"] == "KRX_REGULAR"
+    assert result.status.state == "complete"
+    assert result.frame.empty
+    kis.inquire_minute_chart.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_disabled_collection_returns_partial_without_request(
+    dependencies, monkeypatch
+):
+    from app.core.config import settings
+
+    db, redis, kis = dependencies
+    monkeypatch.setattr(settings, "RESEARCH_MINUTES_INGEST_ENABLED", False)
+    db.seed(0)
+    result = await reader.read_minute_chart(
+        market="kr",
+        symbol="005930",
+        period="5m",
+        count=200,
+        now=OPEN + timedelta(hours=4, seconds=11),
+    )
+    assert result.status.state == "failed"
+    assert result.frame["close"].tolist() == [10]
+    assert not redis.records
+    kis.inquire_minute_chart.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_short_kr_symbol_reads_canonical_rows(dependencies):
+    db, _, _ = dependencies
+    db.seed(0)
+    result = await reader.read_minute_chart(
+        market="kr",
+        symbol="5930",
+        period="1m",
+        count=1,
+        now=OPEN + timedelta(minutes=1, seconds=11),
+    )
+    assert result.status.state == "complete"
+    assert result.status.key["symbol"] == "005930"
+
+
+@pytest.mark.asyncio
+async def test_web_unregistered_us_returns_failed_status(dependencies, monkeypatch):
+    from app.services.us_symbol_universe_service import USSymbolNotRegisteredError
+
+    monkeypatch.setattr(
+        reader,
+        "get_us_exchange_by_symbol",
+        AsyncMock(side_effect=USSymbolNotRegisteredError("unregistered")),
+    )
+    web = await get_stock_detail_candles(
+        "us", "AAPL", object(), period="1m", venue=None
+    )
+    assert web.minute_read.state == "failed"
+    assert web.candles == []
+
+
+@pytest.mark.asyncio
+async def test_bucket_turnover_is_unknown_if_any_minute_value_is_unknown(dependencies):
+    db, _, _ = dependencies
+    for minute in range(5):
+        db.seed(minute)
+    db.rows[OPEN, "005930", "KRX"]["value"] = None
+    result = await reader.read_minute_chart(
+        market="kr",
+        symbol="005930",
+        period="5m",
+        count=1,
+        now=OPEN + timedelta(minutes=5, seconds=11),
+    )
+    assert pd.isna(result.frame["value"].iloc[0])
+
+
+@pytest.mark.asyncio
+async def test_chart_identifies_research_store_with_mixed_providers(
+    dependencies, monkeypatch
+):
+    db, _, _ = dependencies
+    db.seed(0)
+    db.seed(1)
+    db.rows[OPEN, "005930", "KRX"]["source"] = "KIWOOM"
+    db.rows[OPEN + MINUTE, "005930", "KRX"]["source"] = "KIS"
+    real_read = reader.read_minute_chart
+
+    async def read_at_fixed_time(**kwargs):
+        kwargs["count"] = 2
+        return await real_read(**kwargs, now=OPEN + 2 * MINUTE + timedelta(seconds=11))
+
+    monkeypatch.setattr(reader, "read_minute_chart", read_at_fixed_time)
+    mcp = await _get_ohlcv_impl("005930", market="kr", period="1m", count=2)
+    web = await get_stock_detail_candles(
+        "kr", "005930", object(), period="1m", venue=None
+    )
+    assert mcp["source"] == web.source == "research"
+    assert mcp["minute_read"]["providers"] == ["KIS", "KIWOOM"]
+    assert web.minute_read.providers == ["KIS", "KIWOOM"]
+
+
+@pytest.mark.asyncio
+async def test_legacy_kis_nxt_row_is_visible_in_post_session(dependencies):
+    db, _, kis = dependencies
+    db.seed(400, venue="NTX", session="UNKNOWN")
+    db.rows[OPEN + 400 * MINUTE, "005930", "NTX"]["source"] = "KIS"
+    result = await reader.read_minute_chart(
+        market="kr",
+        symbol="005930",
+        period="1m",
+        count=1,
+        venue="NTX",
+        now=OPEN + 401 * MINUTE + timedelta(seconds=11),
+    )
+    assert result.status.state == "complete"
+    kis.inquire_minute_chart.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_active_pilot_yields_sync_page_to_collector(dependencies, monkeypatch):
+    from app.services import kis_p2_active
+
+    _, _, kis = dependencies
+    monkeypatch.setattr(kis_p2_active, "pilot_active", AsyncMock(return_value=True))
+    result = await reader.read_minute_chart(
+        market="kr",
+        symbol="005930",
+        period="1m",
+        count=1,
+        now=OPEN + MINUTE + timedelta(seconds=11),
+    )
+    kis.inquire_minute_chart.assert_not_awaited()
+    assert result.status.missing_minutes == 1

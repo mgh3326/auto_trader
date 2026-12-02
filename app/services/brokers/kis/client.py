@@ -458,7 +458,7 @@ class KISClient(BaseKISClient):
         market: str = "J",
         time_unit: int = 1,
         n: int = 200,
-        end_date: datetime.date | None = None,
+        end_date: pd.Timestamp | None = None,
         end_time: str | None = None,
     ) -> pd.DataFrame:
         return await self._market_data.inquire_minute_chart(

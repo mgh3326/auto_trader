@@ -2789,7 +2789,7 @@ async def _get_ohlcv_core(
             payload = _build_ohlcv_payload(
                 symbol=symbol,
                 instrument_type=market_type,
-                source="kis",
+                source="research",
                 period=period,
                 count=capped_count,
                 df=result.frame,

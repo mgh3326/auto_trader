@@ -111,3 +111,24 @@ async def test_collector_pages_and_writes_only_the_requested_venue_and_session(
         assert status.state == "filled"
         assert status.first_bar_time == datetime(2026, 12, 2, 0, tzinfo=UTC)
         assert status.last_bar_time == datetime(2026, 12, 2, 1, 59, tzinfo=UTC)
+
+
+async def test_filled_request_requeues_only_for_newer_missing_minutes():
+    async with FakeAsyncRedis(decode_responses=True) as redis:
+        store = requests.RequestStore(redis)
+        await store.submit(KEY, NOW, eligible=True)
+        [record] = await store.pending("kr", NOW)
+        claimed = await store.claim(record, NOW)
+        assert claimed is not None
+        await store.finish(claimed, first=NOW - timedelta(hours=1), last=NOW)
+        await redis.expire(KEY.storage_key, 30)
+        later = NOW + timedelta(minutes=45)
+        assert (
+            await store.submit(KEY, later, eligible=True, newest_missing=NOW)
+        ).state == "filled"
+        assert (
+            await store.submit(KEY, later, eligible=True, newest_missing=later)
+        ).state == "queued"
+        [requeued] = await store.pending("kr", later)
+        assert requeued.key.storage_key == KEY.storage_key
+        assert 0 < await redis.ttl(KEY.storage_key) <= 30

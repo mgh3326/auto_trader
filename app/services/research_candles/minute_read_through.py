@@ -13,12 +13,15 @@ from redis.exceptions import RedisError
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.db import AsyncSessionLocal
 from app.schemas.research_minute_read import MinuteReadKey, MinuteReadStatus
+from app.services import kis_p2_active
 from app.services.brokers.kis.client import KISClient
 from app.services.market_events.session_calendar import previous_trading_session
 from app.services.research_candles import minute_requests as requests
 from app.services.research_candles import session_minutes_collector as collector
+from app.services.research_candles.session_segment import NXT_AFTER_OPEN_KST
 from app.services.us_symbol_universe_service import get_us_exchange_by_symbol
 
 logger = logging.getLogger(__name__)
@@ -50,11 +53,19 @@ async def _rows(
     db: AsyncSession, key: requests.RequestKey, start: datetime, end: datetime
 ) -> list[dict]:
     table = collector.KR_TABLE if key.market == "kr" else collector.US_TABLE
+    # Before hk 7625, the KIS NX bars at 15:40–15:59 were labeled UNKNOWN.
+    legacy_nxt = key.market == "kr" and key.venue == "NTX" and key.session == "NXT_POST"
+    legacy_start = datetime.combine(
+        start.astimezone(_ZONES["kr"]).date(), NXT_AFTER_OPEN_KST, _ZONES["kr"]
+    )
     result = await db.execute(
         text(f"""
-            SELECT time_utc, open, high, low, close, volume, value
+            SELECT time_utc, open, high, low, close, volume, value, source
             FROM {table}
-            WHERE symbol = :symbol AND venue = :venue AND session_segment = :segment
+            WHERE symbol = :symbol AND venue = :venue
+              AND (session_segment = :segment
+                   OR (:legacy_nxt AND session_segment = 'UNKNOWN' AND source = 'KIS'
+                       AND time_utc >= :legacy_start AND time_utc < :legacy_end))
               AND time_utc >= :start AND time_utc < :end
             ORDER BY time_utc
         """),
@@ -62,6 +73,9 @@ async def _rows(
             "symbol": key.symbol,
             "venue": key.venue,
             "segment": key.session,
+            "legacy_nxt": legacy_nxt,
+            "legacy_start": legacy_start,
+            "legacy_end": legacy_start + timedelta(minutes=20),
             "start": start,
             "end": end,
         },
@@ -86,7 +100,10 @@ def _frame(rows: list[dict], key: requests.RequestKey, minutes: int) -> pd.DataF
         close=("close", "last"),
         volume=("volume", "sum"),
     )
-    result["value"] = grouped["value"].sum(min_count=1)["value"]
+    value = grouped["value"].sum(min_count=1)["value"]
+    result["value"] = value.where(
+        grouped["value"].count()["value"] == grouped.size()["size"]
+    )
     result["date"] = result["datetime"].dt.date
     result["time"] = result["datetime"].dt.time
     if key.market == "kr":
@@ -112,8 +129,16 @@ async def _fetch_page(
 ) -> pd.DataFrame:
     kis = KISClient()
     if key.market == "kr":
+        if historical_date is not None:
+            return await kis.inquire_time_dailychartprice(
+                key.symbol,
+                market=collector.KR_VENUE_MARKET_CODE[key.venue],
+                n=200,
+                end_date=pd.Timestamp(historical_date),
+                end_time=latest_start.astimezone(_ZONES["kr"]).strftime("%H%M%S"),
+            )
         return await collector.fetch_kr_request_page(
-            kis, key, latest_start=latest_start, historical_date=historical_date
+            kis, key, latest_start=latest_start
         )
     page = await kis.inquire_overseas_minute_chart(
         key.symbol,
@@ -143,15 +168,15 @@ async def _read_range(
         for offset in range((end - start) // collector.BAR)
     }
     missing = expected.difference(row["time_utc"] for row in rows)
-    if not missing:
-        return MinuteRead(
-            _frame(rows, key, minutes), MinuteReadStatus(state="complete", key=wire_key)
-        )
-
     current_day = day == key.trading_date(observed)
-    eligible = await requests.supported(db, key)
-    if eligible and (max(missing) - min(missing)) // collector.BAR < 200:
-        await db.rollback()  # Release the read transaction before the network call.
+    eligible = bool(missing) and await requests.supported(db, key)
+    if eligible:
+        await db.rollback()  # Release the read transaction before network calls.
+    if (
+        eligible
+        and (max(missing) - min(missing)) // collector.BAR < 200
+        and not await kis_p2_active.pilot_active()
+    ):
         try:
             frame = await _fetch_page(key, max(missing), None if current_day else day)
         except Exception as exc:
@@ -178,24 +203,35 @@ async def _read_range(
             and start <= bar.time_utc < end
         ]
         if bars:
+            batch_id = collector.new_batch_id(key.market, received)
+            if not current_day:
+                batch_id = f"backfill-{batch_id}"
             await collector.SqlMinuteWriter(db, key.market).insert(
                 bars,
-                batch_id=collector.new_batch_id(key.market, received),
+                batch_id=batch_id,
                 retrieved_at=received,
             )
             rows = await _rows(db, key, start, end)
             missing = expected.difference(row["time_utc"] for row in rows)
 
+    providers = sorted({row["source"] for row in rows})
     status = MinuteReadStatus(
         state="complete" if not missing else "failed",
         key=wire_key,
         missing_minutes=len(missing),
+        providers=providers,
     )
-    if current_day and eligible and missing:
+    if (
+        current_day
+        and eligible
+        and missing
+        and settings.RESEARCH_MINUTES_INGEST_ENABLED
+        and settings.SESSION_MINUTES_BUDGET_ON_DEMAND > 0
+    ):
         try:
             async with requests.redis_client() as redis:
                 queued = await requests.RequestStore(redis).submit(
-                    key, observed, eligible=True
+                    key, observed, eligible=True, newest_missing=max(missing)
                 )
         except RedisError:
             pass  # Preserve the partial stored range even when queueing fails.
@@ -205,6 +241,7 @@ async def _read_range(
                 key=wire_key,
                 request_id=key.storage_key,
                 missing_minutes=len(missing),
+                providers=providers,
             )
     return MinuteRead(_frame(rows, key, minutes), status)
 
@@ -234,6 +271,9 @@ async def read_minute_chart(
 
     async with AsyncSessionLocal() as db:
         if market == "kr":
+            symbol = symbol.strip().upper()
+            if symbol.isdigit():
+                symbol = symbol.zfill(6)
             selected = venue or "KRX"
             sessions = _SESSIONS[selected]
         else:
@@ -261,10 +301,10 @@ async def read_minute_chart(
                 continue
             for key in keys:
                 window = key.window(session_day)
-                if window is None or window[0] > last_start:
+                if window is None or window[0] > as_of:
                     continue
                 opens, closes = window
-                end = min(closes, last_start + collector.BAR)
+                end = max(opens, min(closes, last_start + collector.BAR))
                 last_bucket = (
                     pd.Timestamp(end - collector.BAR)
                     .tz_convert(zone)
