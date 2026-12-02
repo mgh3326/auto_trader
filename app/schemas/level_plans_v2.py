@@ -53,6 +53,76 @@ class LongHorizon(_Strict):
     next_review_date: str
 
 
+class HeldAccountQuantity(_Strict):
+    account_ref: str
+    quantity: str | None = None
+
+
+class HeldQuantity(_Strict):
+    held: str | None = None
+    accounts: list[HeldAccountQuantity]
+    reserved_sell: str | None = None
+    reservation_state: Literal["known", "unknown"]
+    reservation_reason: str | None = None
+    planned: str | None = None
+
+
+class HeldTable(_Strict):
+    cost_bps: str
+    min_net_return: str
+    max_slippage_bps: str
+    prior_high_bars: str
+
+
+class HeldTakeProfit(_Strict):
+    price_basis: Literal[
+        "swing_resistance", "recent_range_target", "atr_target_fallback"
+    ]
+    basis_price: str
+    basis_known_at: str
+    reference_close: str
+    target_price: str
+    gross_return: str
+    cost_bps: str
+    net_return: str
+    min_net_return: str
+    weak_basis: bool
+    net_below_minimum: bool
+
+
+class HeldStop(_Strict):
+    stop_price: str
+    support_price: str
+    price_basis: Literal["swing_support", "atr_support_fallback"]
+    max_slippage_bps: str
+
+
+class HeldThesis(_Strict):
+    state: Literal["intact", "weakened", "broken", "unreviewed"]
+    judgement: Literal["hold", "reduce", "exit"]
+    next_review_date: str
+    source: Literal["operator_declared", "none_recorded"]
+    note: str
+
+
+class HeldBasis(_Strict):
+    """What a held symbol's row rests on (hk 8024); null on a buy-side row.
+
+    ``take_profit`` and ``stop`` are the two price legs of a reduce row; a thesis
+    break is not a price leg, it sits beside them in ``thesis``. ``take_profit`` and
+    ``stop`` are present whenever the bars allowed them, also on a hold row, so the
+    reason for the hold is visible.
+    """
+
+    decision: Literal["reduce", "hold", "watch"]
+    reason: str | None = None
+    table: HeldTable
+    quantity: HeldQuantity
+    take_profit: HeldTakeProfit | None = None
+    stop: HeldStop | None = None
+    thesis: HeldThesis | None = None
+
+
 class LevelPlanRowV2(_Strict):
     plan_id: int
     batch_id: int
@@ -91,6 +161,7 @@ class LevelPlanRowV2(_Strict):
     support_price: str | None = None
     resistance_price: str | None = None
     reason_detail: str | None = None
+    held: HeldBasis | None = None
     input_sha256: str
 
 

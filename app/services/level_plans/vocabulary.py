@@ -109,6 +109,17 @@ RATIONALE_CODES: Final[tuple[str, ...]] = (
     "scoring_run_excluded",
     # hk 8003: a long-horizon hold has no order, so it is a watch row with this reason
     "long_horizon_hold",
+    # hk 8024: held positions (the sell board). ``held_reduce`` marks the active
+    # reduce row and ``held_sell_reservation_unread`` that its quantity is the held
+    # quantity because the open sell orders could not be read; the others are the
+    # reasons a held symbol has no order.
+    "held_reduce",
+    "held_sell_reservation_unread",
+    "held_weak_price_basis",
+    "held_net_return_below_minimum",
+    "held_fully_reserved",
+    "held_quantity_unknown",
+    "watchlist_side_buy_only",
 )
 
 WATCH_REASONS: Final[frozenset[str]] = frozenset(
@@ -132,6 +143,11 @@ WATCH_REASONS: Final[frozenset[str]] = frozenset(
         "expiry_passed",
         "scoring_run_excluded",
         "long_horizon_hold",
+        "held_weak_price_basis",
+        "held_net_return_below_minimum",
+        "held_fully_reserved",
+        "held_quantity_unknown",
+        "watchlist_side_buy_only",
     }
 )
 

@@ -128,10 +128,12 @@ def test_vocabulary_matches_the_migration_literals() -> None:
     # hk 7464 created the CHECK; hk 8005 widened it by one code (hk 8003 adds a
     # later one, pinned in test_migration_v2_rule_shape).
     previous = tuple(module.RATIONALE_VALUES)
-    assert previous == vocabulary.RATIONALE_CODES[:-2]
-    assert vocabulary.RATIONALE_CODES[-2] == "scoring_run_excluded"
+    cut = vocabulary.RATIONALE_CODES.index("scoring_run_excluded")
+    assert previous == vocabulary.RATIONALE_CODES[:cut]
     assert "scoring_run_excluded" in vocabulary.WATCH_REASONS
-    assert _array_codes(_exclusion_sql("upgrade")) == vocabulary.RATIONALE_CODES[:-1]
+    assert (
+        _array_codes(_exclusion_sql("upgrade")) == vocabulary.RATIONALE_CODES[: cut + 1]
+    )
     assert _array_codes(_exclusion_sql("downgrade")) == previous
 
 

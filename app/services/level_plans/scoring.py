@@ -13,22 +13,28 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Any, Final, Literal
+from decimal import Decimal
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.level_plans import readers
 
+if TYPE_CHECKING:
+    from app.services.candidate_scoring.inputs import HeldAccount
+
 __all__ = [
     "MAX_RUN_AGE",
     "SCORING_MARKET",
     "SKIP_REASON",
+    "HeldPositions",
     "Resolution",
     "ScoringPick",
     "ScoringRun",
     "Selection",
     "parse_run",
     "holdings_state",
+    "resolve_held",
     "resolve",
     "select",
 ]
@@ -196,6 +202,73 @@ def holdings_state(run: ScoringRun) -> str:
     if reason == "confirmed_empty" or account_states == {"confirmed_empty"}:
         return "confirmed_empty"
     return "ok"
+
+
+@dataclass(frozen=True, slots=True)
+class HeldPositions:
+    """Held quantities a reduce row may rely on, or why none may (hk 8024).
+
+    ``usable`` is true only when the run's own holdings state is ``ok`` (or a
+    confirmed-empty read) and the quantities re-read here are the very snapshots
+    the run ranked its sell board from. A failed, stale, partial or unverifiable
+    read is never turned into an empty position list: ``reason`` says which.
+    """
+
+    usable: bool
+    reason: str | None
+    #: Total held per symbol across the run's active accounts.
+    quantities: dict[str, Decimal] = field(default_factory=dict)
+    #: Per symbol, ``(account_ref, quantity)`` of each account that holds it.
+    by_account: dict[str, tuple[tuple[str, Decimal], ...]] = field(default_factory=dict)
+
+
+def resolve_held(run: ScoringRun, accounts: Sequence[HeldAccount]) -> HeldPositions:
+    """Match a run's stored holdings state to the quantities re-read at its cutoff."""
+    state = holdings_state(run)
+    if state == "confirmed_empty" or state == "not_applicable":
+        return HeldPositions(True, None)
+    if state != "ok":
+        return HeldPositions(False, f"holdings_{state}")
+    stored = run.board_states.get("sell", {}).get("holdings_accounts")
+    if not isinstance(stored, Mapping) or not stored:
+        return HeldPositions(False, "holdings_accounts_unverified")
+    by_ref = {account.ref: account for account in accounts}
+    quantities: dict[str, Decimal] = {}
+    by_account: dict[str, list[tuple[str, Decimal]]] = {}
+    for ref, detail in sorted(stored.items()):
+        if not isinstance(detail, Mapping):
+            return HeldPositions(False, "holdings_accounts_unverified")
+        if detail.get("state") == "confirmed_empty":
+            continue
+        account = by_ref.get(ref)
+        good = _instant(detail.get("last_good_snapshot_at"))
+        if (
+            detail.get("state") != "ok"
+            or account is None
+            or not account.complete
+            or good is None
+            or good != account.observed_at
+        ):
+            return HeldPositions(False, "holdings_snapshot_mismatch")
+        for symbol, quantity in account.quantities.items():
+            quantities[symbol] = quantities.get(symbol, Decimal(0)) + quantity
+            by_account.setdefault(symbol, []).append((ref, quantity))
+    return HeldPositions(
+        True,
+        None,
+        quantities,
+        {symbol: tuple(items) for symbol, items in by_account.items()},
+    )
+
+
+def _instant(value: object) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.utcoffset() is not None else None
 
 
 def select(

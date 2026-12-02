@@ -12,13 +12,14 @@ import hashlib
 import json
 import logging
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from decimal import Decimal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.level_plans import held as held_rules
 from app.services.level_plans import readers, scoring
 from app.services.level_plans.rules import (
     Bar,
@@ -33,6 +34,7 @@ from app.services.level_plans.vocabulary import (
     QUOTE_CURRENCY,
     RULES_VERSION,
     SYMBOL_PATTERN,
+    THESIS_STATES,
 )
 
 logger = logging.getLogger(__name__)
@@ -51,6 +53,7 @@ BINANCE_UNIVERSE: tuple[str, ...] = ("BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT")
 
 __all__ = [
     "BINANCE_UNIVERSE",
+    "HeldInputs",
     "MarketPlans",
     "build_all",
     "build_market",
@@ -65,6 +68,21 @@ def canonical_inputs(payload: dict) -> str:
 
 def _sha256(payload: dict) -> str:
     return hashlib.sha256(canonical_inputs(payload).encode("utf-8")).hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class HeldInputs:
+    """What a build knows about the symbols of a run's sell board (hk 8024).
+
+    ``positions`` is unusable when the run's holdings state is not a confirmed
+    read; the sell-board symbols are then skipped with its ``reason`` and never
+    planned. ``reservations`` and ``theses`` only matter once positions are usable.
+    """
+
+    positions: scoring.HeldPositions
+    reservations: readers.SellReservations
+    theses: Mapping[str, str]
+    sell_symbols: frozenset[str]
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,12 +158,18 @@ async def build_market(
     now: datetime | None = None,
     configured_symbols: Sequence[str] = (),
     scoring_run: scoring.ScoringRun | None = None,
+    long_term_theses: Mapping[str, str] | None = None,
 ) -> MarketPlans:
     """Build one market's batch. Raises ``CalendarUnavailable`` on a calendar gap.
 
     With ``scoring_run`` the candidates come from that run's boards (hk 7906);
-    without it they come from the watchlist and the screener, unchanged.
+    without it they come from the watchlist and the screener, unchanged. A symbol
+    of the run's sell board is a held position: it gets a reduce, hold or watch row
+    from :mod:`app.services.level_plans.held`, or none when the run's holdings read
+    is not a confirmed one (hk 8024). ``long_term_theses`` maps symbols the
+    operator declared long-term to their thesis state.
     """
+    theses = _checked_theses(long_term_theses)
     observed_now = now or datetime.now(UTC)
     cutoff_at = observed_now
     session = await readers.session_date_for(market, cutoff_at)
@@ -165,6 +189,7 @@ async def build_market(
         BINANCE_UNIVERSE if market == "binance" else ()
     )
     selection: scoring.Selection | None = None
+    held_inputs: HeldInputs | None = None
     if scoring_run is None:
         candidates = await readers.candidates_for(
             db,
@@ -205,6 +230,19 @@ async def build_market(
         holdings = scoring.holdings_state(scoring_run)
         if holdings in HOLDINGS_WARNINGS:
             warnings.append(HOLDINGS_WARNINGS[holdings])
+        held_inputs = await _held_inputs(
+            db,
+            market,
+            scoring_run,
+            selection,
+            cutoff_at,
+            theses,
+        )
+        if held_inputs.sell_symbols and not held_inputs.positions.usable:
+            # No reduce row without a confirmed holdings read, and no empty list
+            # either: the sell-board symbols are left out and the batch says why.
+            candidates = [s for s in candidates if s not in held_inputs.sell_symbols]
+            warnings.append("held_reduce_skipped")
     # A candidate whose symbol cannot be stored is skipped and counted, so one
     # malformed screener row never fails the whole market batch.
     symbols = [s for s in candidates if re.fullmatch(SYMBOL_PATTERN[market], s)]
@@ -226,7 +264,57 @@ async def build_market(
         picks=selection.picks if selection is not None else {},
         excluded=selection.excluded if selection is not None else {},
         held_excluded=selection.held_excluded if selection is not None else {},
+        held=held_inputs,
     )
+
+
+def _checked_theses(theses: Mapping[str, str] | None) -> dict[str, str]:
+    """Operator-declared long-term thesis states, refused unless closed words."""
+    checked: dict[str, str] = {}
+    for symbol, state in (theses or {}).items():
+        if state not in THESIS_STATES:
+            raise ValueError(f"invalid_thesis_state:{symbol}")
+        checked[symbol] = state
+    return checked
+
+
+async def _held_inputs(
+    db: AsyncSession,
+    market: str,
+    run: scoring.ScoringRun,
+    selection: scoring.Selection,
+    cutoff: datetime,
+    theses: Mapping[str, str],
+) -> HeldInputs:
+    sell_symbols = frozenset(
+        symbol for symbol, pick in selection.picks.items() if pick.board == "sell"
+    )
+    if not sell_symbols:
+        return HeldInputs(
+            scoring.HeldPositions(False, "no_sell_board_symbols"),
+            readers.SellReservations(False, "not_read"),
+            theses,
+            sell_symbols,
+        )
+    state = scoring.holdings_state(run)
+    if state not in ("ok", "confirmed_empty"):
+        return HeldInputs(
+            scoring.HeldPositions(False, f"holdings_{state}"),
+            readers.SellReservations(False, "not_read"),
+            theses,
+            sell_symbols,
+        )
+    try:
+        accounts = await readers.held_accounts(db, run.market, run.cutoff_at)
+        positions = scoring.resolve_held(run, accounts)
+    except Exception as exc:  # noqa: BLE001 - a failed read is reported, never "none"
+        logger.warning("level_plans held positions failed: %s", type(exc).__name__)
+        positions = scoring.HeldPositions(False, "holdings_snapshot_unread")
+    if not positions.usable:
+        reservations = readers.SellReservations(False, "not_read")
+    else:
+        reservations = await readers.sell_reservations(db, market, cutoff)
+    return HeldInputs(positions, reservations, theses, sell_symbols)
 
 
 async def _assemble(
@@ -246,6 +334,7 @@ async def _assemble(
     picks: dict[str, scoring.ScoringPick] | None = None,
     excluded: dict[str, str] | None = None,
     held_excluded: dict[str, str] | None = None,
+    held: HeldInputs | None = None,
 ) -> MarketPlans:
     extra_warnings = list(warnings)
     picks = picks or {}
@@ -323,7 +412,14 @@ async def _assemble(
             nxt_eligible=symbol in nxt_eligible,
             scoring_excluded=excluded.get(symbol),
         )
-        plan = build_plan(request)
+        held_record: dict | None = None
+        if held is not None and symbol in held.sell_symbols:
+            held_plan = held_rules.plan_held(
+                request, _held_context(held, symbol, session)
+            )
+            plan, held_record = held_plan.plan, held_plan.record
+        else:
+            plan = build_plan(request)
         plans.append(plan)
         inputs[symbol] = _input_record(
             market=market,
@@ -338,6 +434,7 @@ async def _assemble(
             pick=picks.get(symbol),
             buy_exclusion=excluded.get(symbol) or held_excluded.get(symbol),
             buy_excluded=symbol in excluded,
+            held_record=held_record,
         )
 
     return MarketPlans(
@@ -354,6 +451,7 @@ async def _assemble(
                 {
                     "scoring_run_id": scoring_run.run_id,
                     "holdings_state": scoring.holdings_state(scoring_run),
+                    "held": _held_params(held, plans, symbols),
                 }
                 if scoring_run is not None
                 else {}
@@ -364,6 +462,59 @@ async def _assemble(
         plans=tuple(plans),
         inputs=inputs,
     )
+
+
+def _held_context(
+    held: HeldInputs, symbol: str, session: date
+) -> held_rules.HeldContext:
+    quantity = held.positions.quantities.get(symbol) if held.positions.usable else None
+    reserved = (
+        held.reservations.by_symbol.get(symbol, Decimal(0))
+        if held.reservations.known
+        else None
+    )
+    return held_rules.HeldContext(
+        held_quantity=quantity,
+        account_quantities=held.positions.by_account.get(symbol, ()),
+        reserved_quantity=reserved,
+        reservation_reason=held.reservations.reason,
+        thesis_state=held.theses.get(symbol),
+        session_date=session,
+    )
+
+
+def _held_params(
+    held: HeldInputs | None, plans: Sequence[Plan], symbols: Sequence[str]
+) -> dict:
+    """The batch's account of its held positions: rows made, or why none were."""
+    if held is None or not held.sell_symbols:
+        return {"sell_symbols": 0}
+    if not held.positions.usable:
+        return {
+            "sell_symbols": len(held.sell_symbols),
+            "rows": 0,
+            "skipped_reason": held.positions.reason,
+            "skipped_symbols": sorted(held.sell_symbols),
+        }
+    made = [plan for plan in plans if plan.symbol in held.sell_symbols]
+    return {
+        "sell_symbols": len(held.sell_symbols),
+        "reduce_rows": sum(
+            1
+            for plan in made
+            if plan.v2 is not None
+            and plan.v2.side == "reduce"
+            and plan.state == "active"
+        ),
+        "hold_rows": sum(1 for plan in made if plan.reason_code == "long_horizon_hold"),
+        "watch_rows": sum(
+            1
+            for plan in made
+            if plan.state == "watch" and plan.reason_code != "long_horizon_hold"
+        ),
+        "reservation_state": "known" if held.reservations.known else "unknown",
+        "reservation_reason": held.reservations.reason,
+    }
 
 
 async def _nxt_eligibility(
@@ -388,6 +539,7 @@ def _input_record(
     pick: scoring.ScoringPick | None = None,
     buy_exclusion: str | None = None,
     buy_excluded: bool = False,
+    held_record: dict | None = None,
 ) -> dict:
     def dec(value: Decimal | None) -> str | None:
         return None if value is None else str(value)
@@ -443,6 +595,8 @@ def _input_record(
         if fx is None
         else {"usd_krw": str(fx[0]), "source": fx[1], "observed_at": at(fx[2])},
         "market": market,
+        # hk 8024: a held symbol's basis, quantity and thesis (reduce/hold/watch).
+        **({"held": held_record} if held_record is not None else {}),
         # The scoring board row this plan was built from, when the build named
         # a run. The read API finds derived plans by ``scoring_run_id``.
         **(

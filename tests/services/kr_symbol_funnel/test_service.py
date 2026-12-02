@@ -278,3 +278,9 @@ def test_unknown_sessions_are_refused() -> None:
 )
 def test_classify_order(source, state, filled, quantity, word) -> None:
     assert service.classify_order(source, state, filled, quantity) == word
+
+
+def test_the_funnel_reads_buy_plans_only_never_a_held_positions_reduce_row() -> None:
+    """hk 8024: a reduce row has no buy zone; it is not 'why was it not bought'."""
+    sql = " ".join(reader.QUERIES["plans"].split())
+    assert "p.side IS DISTINCT FROM 'reduce'" in sql

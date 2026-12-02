@@ -52,7 +52,13 @@ def _example(name: str) -> dict:
 
 @pytest.mark.parametrize(
     "name",
-    ["active_kr", "long_horizon_reduce", "reduce_short_kr", "long_horizon_hold"],
+    [
+        "active_kr",
+        "long_horizon_reduce",
+        "reduce_short_kr",
+        "long_horizon_hold",
+        "hold_weak_basis_kr",
+    ],
 )
 def test_the_examples_validate_against_the_contract(name: str) -> None:
     body = _example(name)

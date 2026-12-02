@@ -25,7 +25,7 @@ from typing import Any
 from uuid import UUID
 
 from app.services.level_plans import producer, readers, scoring, store
-from app.services.level_plans.vocabulary import MARKETS
+from app.services.level_plans.vocabulary import MARKETS, THESIS_STATES
 
 logger = logging.getLogger(__name__)
 
@@ -60,10 +60,33 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "latest: the newest run of the mapped market within 6 hours). Without "
         "a recent run the screener candidates are used unchanged.",
     )
+    parser.add_argument(
+        "--long-term-thesis",
+        action="append",
+        default=[],
+        metavar="SYMBOL=STATE",
+        help="Declare a held symbol long-term with its thesis state (intact, "
+        "weakened, broken or unreviewed); repeatable. No thesis store exists, so "
+        "without a declaration every held position is judged short-horizon. An "
+        "intact or unreviewed long-term thesis makes the row a hold.",
+    )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="Build and print only.")
     mode.add_argument("--commit", action="store_true", help="Store the batches.")
     return parser.parse_args(argv)
+
+
+def _theses(values: list[str]) -> dict[str, str]:
+    """``SYMBOL=STATE`` declarations; a repeated symbol or a state outside the closed
+    vocabulary is an error, never a guess."""
+    theses: dict[str, str] = {}
+    for value in values:
+        symbol, _, state = value.partition("=")
+        symbol, state = symbol.strip(), state.strip()
+        if not symbol or state not in THESIS_STATES or symbol in theses:
+            raise ValueError(f"invalid --long-term-thesis {value!r}")
+        theses[symbol] = state
+    return theses
 
 
 def _markets(value: str) -> list[str]:
@@ -86,9 +109,11 @@ def _plan_payload(batch: producer.MarketPlans) -> dict[str, Any]:
         "rules_version": batch.rules_version,
         "watchlist_state": batch.watchlist_state,
         "warnings": list(batch.warnings),
+        "params": batch.params,
         "plans": [
             {
                 "symbol": plan.symbol,
+                "side": "buy" if plan.v2 is None else plan.v2.side,
                 "state": plan.state,
                 "reason_code": plan.reason_code,
                 "rationale_codes": list(plan.rationale_codes),
@@ -123,6 +148,10 @@ async def run(
     limit = args.top_n if args.top_n is not None else top_n
     if not 1 <= limit <= 200:
         return 2, {"status": "refused", "reason": "invalid_top_n"}
+    try:
+        theses = _theses(list(getattr(args, "long_term_thesis", None) or []))
+    except ValueError:
+        return 2, {"status": "refused", "reason": "invalid_long_term_thesis"}
     selection = getattr(args, "from_scoring_run", None)
     if selection is not None and selection != "latest":
         try:
@@ -169,6 +198,7 @@ async def run(
                         now=observed,
                         configured_symbols=configured,
                         scoring_run=run,
+                        long_term_theses=theses,
                     )
                 )
         except readers.CalendarUnavailable as exc:

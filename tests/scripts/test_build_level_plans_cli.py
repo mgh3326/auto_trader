@@ -234,3 +234,63 @@ async def test_no_recent_run_falls_back_to_the_screener(
     assert seen == {"kr": None}
     assert "kr" in report["markets"]
     assert report["from_scoring_run"]["fallback"] == {"kr": "no_recent_scoring_run"}
+
+
+async def test_long_term_theses_are_declared_per_symbol_and_checked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: dict[str, object] = {}
+
+    async def build_market(db, market, **kwargs):
+        seen[market] = kwargs.get("long_term_theses")
+        return _batch(market)
+
+    monkeypatch.setattr(producer, "build_market", build_market)
+    args = build_level_plans.parse_args(
+        [
+            "--markets",
+            "kr",
+            "--long-term-thesis",
+            "005930=intact",
+            "--long-term-thesis",
+            "000660=weakened",
+        ]
+    )
+    code, report = await build_level_plans.run(
+        args, session_factory=_Factory(), now=NOW
+    )
+    assert code == 0
+    assert seen["kr"] == {"005930": "intact", "000660": "weakened"}
+    # the report names the side of every plan and carries the batch params
+    assert report["markets"]["kr"]["plans"][0]["side"] == "buy"
+    assert report["markets"]["kr"]["params"] == {"top_n": 20}
+
+
+@pytest.mark.parametrize(
+    "value", ["005930", "005930=great", "=intact", "005930=intact,000660=intact"]
+)
+async def test_a_malformed_thesis_declaration_is_a_refusal(value: str) -> None:
+    args = build_level_plans.parse_args(
+        ["--markets", "kr", "--long-term-thesis", value]
+    )
+    code, report = await build_level_plans.run(
+        args, session_factory=_Factory(), now=NOW
+    )
+    assert (code, report["reason"]) == (2, "invalid_long_term_thesis")
+
+
+async def test_a_symbol_declared_twice_is_a_refusal() -> None:
+    args = build_level_plans.parse_args(
+        [
+            "--markets",
+            "kr",
+            "--long-term-thesis",
+            "005930=intact",
+            "--long-term-thesis",
+            "005930=weakened",
+        ]
+    )
+    code, report = await build_level_plans.run(
+        args, session_factory=_Factory(), now=NOW
+    )
+    assert (code, report["reason"]) == (2, "invalid_long_term_thesis")

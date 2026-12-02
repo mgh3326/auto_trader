@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
@@ -428,6 +429,91 @@ def _holding_market(account: str, holding: dict[str, Any]) -> str | None:
     if currency == "KRW":
         return "kr"
     return None
+
+
+@dataclass(frozen=True, slots=True)
+class HeldAccount:
+    """One active account's holdings as the scoring run read them (hk 8024)."""
+
+    ref: str
+    observed_at: datetime
+    #: ``True`` when the stored read carries none of the incomplete/failed reasons.
+    complete: bool
+    quantities: dict[str, Decimal]
+
+
+async def held_quantities(
+    db: AsyncSession, market: Market, cutoff: datetime
+) -> list[HeldAccount]:
+    """Held quantities per active account, read exactly as ``symbols_at`` reads them.
+
+    Same query, same cutoff and same active-account rule as the holdings the
+    scoring run ranked its sell board from, so a run's board and these quantities
+    describe one snapshot. Crypto futures positions are not holdings here
+    (``binance`` returns nothing). A symbol is kept only with a positive finite
+    quantity; a symbol the snapshot lists with no quantity is absent, not zero.
+    """
+    if market == "binance":
+        return []
+    rows = (
+        (
+            await db.execute(
+                _HOLDINGS, {"cutoff": cutoff, "bad_reasons": _BAD_HOLDINGS_REASONS}
+            )
+        )
+        .mappings()
+        .all()
+    )
+    snapshot_market = "crypto" if market == "upbit" else market
+    accounts: list[HeldAccount] = []
+    for prefix in _HOLDINGS_PREFIXES[market]:
+        series = sorted(
+            (row for row in rows if row["account"].startswith(prefix)),
+            key=lambda row: (row["observed_at"], row["account"]),
+            reverse=True,
+        )
+        identified = [
+            row
+            for row in series
+            if valid_account(row["account"])
+            and not row["account"].endswith(":identity_unknown")
+            and "account_identity_unknown" not in row["reasons"]
+        ]
+        if not identified:
+            continue
+        active_account = identified[0]["account"]
+        active = next(
+            (
+                row
+                for row in identified
+                if row["account"] == active_account and row["market"] == snapshot_market
+            ),
+            None,
+        )
+        if active is None:
+            continue
+        quantities: dict[str, Decimal] = {}
+        for holding in active["holdings"]:
+            if (
+                isinstance(holding, dict)
+                and _holding_market(active["account"], holding) == market
+                and isinstance(holding.get("symbol"), str)
+                and _positive_quantity(holding.get("quantity"))
+            ):
+                symbol = holding["symbol"]
+                quantities[symbol] = quantities.get(symbol, Decimal(0)) + Decimal(
+                    str(holding["quantity"])
+                )
+        accounts.append(
+            HeldAccount(
+                ref=_account_ref(active["account"]),
+                observed_at=active["observed_at"],
+                complete=not _HOLDINGS_INCOMPLETE.intersection(active["reasons"])
+                and _READ_FAILED not in active["reasons"],
+                quantities=quantities,
+            )
+        )
+    return accounts
 
 
 def _positive_quantity(value: Any) -> bool:
