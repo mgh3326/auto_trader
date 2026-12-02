@@ -631,3 +631,39 @@ def test_collector_cli_module_imports_and_keeps_its_arguments() -> None:
 
     args = cli._parse_args(["--market", "kr", "--dry-run"])
     assert args.market == "kr" and args.dry_run is True and args.symbols is None
+
+
+@pytest.mark.asyncio
+async def test_on_demand_has_its_own_budget_between_fixed_and_scoring():
+    from unittest.mock import AsyncMock
+
+    from app.services.research_candles.minute_requests import RequestKey, RequestRecord
+
+    queued = [
+        RequestRecord(
+            key=RequestKey(market="kr", symbol=s, venue="KRX", session="KRX_REGULAR"),
+            state="queued",
+            requested_at=NOW,
+        )
+        for s in ("200002", "200001")
+    ]
+    store = AsyncMock()
+    store.pending.return_value = queued
+    targets = await _targets(
+        session=_Session(),
+        kis=_Kis(),
+        fixed="069500",
+        request_store=store,
+        on_demand_budget=1,
+    )
+    assert [tier.tier for tier in targets.tiers[:3]] == [
+        "fixed",
+        "on_demand",
+        "candidate_scoring",
+    ]
+    assert targets.requests == queued[:1]
+    assert targets.on_demand_only == {"200002"}
+    assert targets.cuts == [
+        {"symbol": "200001", "tier": "on_demand", "reason": "budget_cut"}
+    ]
+    assert _tier(targets, "on_demand").allowance == 1

@@ -13,11 +13,14 @@ is written to ``public.*_candles_1m``. Not scheduled by this repository.
 Targets (default), in tier order (hk 6299): (1) fixed — KIS + manual holdings and
 the fixed list (``SESSION_MINUTES_FIXED_SYMBOLS_{KR,US}``, default benchmarks 069500,
 229200 / SPY,QQQ,SMH), never cut, budget ``SESSION_MINUTES_BUDGET_FIXED`` (50);
-(2) KR only — today's first-capture intraday movers (hk 6154), ordered by earliest
-capture then best rank, budget ``SESSION_MINUTES_BUDGET_INTRADAY`` (40); (3) the
+(2) on-demand requests (hk 8113, when research minute ingest is enabled), budget
+``SESSION_MINUTES_BUDGET_ON_DEMAND`` (5); (3) candidate scoring, budget
+``SESSION_MINUTES_BUDGET_SCORING`` (60); (4) today's first-capture intraday movers,
+ordered by earliest
+capture then best rank, budget ``SESSION_MINUTES_BUDGET_INTRADAY`` (40); (5) the
 top ``SESSION_MINUTES_SCREENER_TOP_N`` (default 20) of every available screener
 preset (DB-only, no pick-log write), budget ``SESSION_MINUTES_BUDGET_SCREENER`` (60);
-(4) today's admitted ``review.screener_pick_log`` symbols, the remainder. Unused budget
+(6) today's admitted ``review.screener_pick_log`` symbols, the remainder. Unused budget
 spills to the next tier. The union is capped at ``SESSION_MINUTES_MAX_SYMBOLS_{KR,US}``
 (default 150). ``--symbols`` replaces the union for a targeted run. KR movers with no
 minute row yet today get one extra, earlier KIS page (hour cursor).
@@ -44,6 +47,7 @@ import asyncio
 import json
 import logging
 import sys
+from contextlib import AsyncExitStack
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, cast
@@ -56,6 +60,7 @@ from app.services.brokers.kis.client import KISClient
 from app.services.brokers.toss.client import TossReadClient
 from app.services.brokers.toss.market_calendar import get_toss_market_calendar
 from app.services.research_candles import session_minutes_collector as collector
+from app.services.research_candles.minute_requests import RequestStore, redis_client
 from app.services.research_candles.session_segment import TOSS_US_VENUE
 
 if TYPE_CHECKING:
@@ -151,7 +156,12 @@ async def run(args: argparse.Namespace) -> dict[str, object]:
             settings.SESSION_MINUTES_US_MOVER_MIN_DOLLAR_VOLUME
         ),
     }
-    async with AsyncSessionLocal() as session:
+    async with AsyncSessionLocal() as session, AsyncExitStack() as stack:
+        request_store = (
+            RequestStore(await stack.enter_async_context(redis_client()))
+            if settings.RESEARCH_MINUTES_INGEST_ENABLED and not args.symbols
+            else None
+        )
         if args.symbols:
             symbols = collector.parse_symbol_list(market, ",".join(args.symbols))
             targets = collector.TargetSet(
@@ -167,6 +177,8 @@ async def run(args: argparse.Namespace) -> dict[str, object]:
                 now=now,
                 screener_top_n=settings.SESSION_MINUTES_SCREENER_TOP_N,
                 max_symbols=max_symbols,
+                on_demand_budget=settings.SESSION_MINUTES_BUDGET_ON_DEMAND,
+                request_store=request_store,
                 **budgets,
             )
         nxt: set[str] = set()
@@ -192,6 +204,9 @@ async def run(args: argparse.Namespace) -> dict[str, object]:
                 dry_run=args.dry_run,
                 prior_errors=[*targets.errors, *_toss_input_errors(toss_input_status)],
                 backfill_symbols=targets.backfill,
+                requests=targets.requests,
+                request_store=request_store,
+                on_demand_only=targets.on_demand_only,
                 toss=toss,
                 us_calendar=us_calendar,
             )

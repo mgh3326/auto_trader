@@ -391,6 +391,7 @@ tests/services/research_candles/test_kis_day_venue.py
 tests/services/research_candles/test_kis_day_venue_db.py
 tests/services/research_candles/test_minute_ingest.py
 tests/services/research_candles/test_minute_ingest_futures.py
+tests/services/research_candles/test_minute_requests.py
 tests/services/research_candles/test_rsi_5m.py
 tests/services/research_candles/test_session_coverage.py
 tests/services/research_candles/test_session_minutes_collector.py
