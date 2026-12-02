@@ -31,7 +31,7 @@ def _observation(bizdate: date, total_net: str) -> ProgramObservation:
         "nonarb_buy_amount": Decimal("3"),
         "nonarb_sell_amount": Decimal("1"),
         "nonarb_net_amount": Decimal("2"),
-        "total_buy_amount": Decimal("13"),
+        "total_buy_amount": Decimal(total_net) + Decimal("5"),
         "total_sell_amount": Decimal("5"),
         "total_net_amount": Decimal(total_net),
     }
