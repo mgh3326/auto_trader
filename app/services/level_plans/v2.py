@@ -24,7 +24,7 @@ __all__ = [
     "PlanV2",
     "derive",
     "derive_buy",
-    "derive_for_store",
+    "derive_reduce_watch",
     "derive_long_hold",
     "derive_reduce",
     "plain",
@@ -129,47 +129,6 @@ def _account_type(market: str, mock_only: bool) -> str:
     return "demo" if market == "binance" else "mock"
 
 
-def derive_for_store(
-    *,
-    scoring_board: str | None,
-    market: str,
-    state: str,
-    buy_limit_price: Decimal | None,
-    buy_max_price: Decimal | None,
-    quantity: Decimal | None,
-    mock_only: bool,
-    cutoff_at: datetime,
-    rules_version: str,
-) -> PlanV2:
-    """The mapping the writer stores for one plan.
-
-    A plan built from a **sell-board** row (a held symbol, hk 7906/8005) still
-    carries buy-zone numbers, but it is not a buy to act on: it keeps the hk 8002
-    mapping, whose trigger (``price_at_or_below``) names no quote and so never
-    starts an order. Every other plan, from the buy board or the screener, gets the
-    buy rule. Reduce rows are not written yet.
-    """
-    if scoring_board == "sell":
-        return derive(
-            market=market,
-            state=state,
-            buy_limit_price=buy_limit_price,
-            buy_max_price=buy_max_price,
-            mock_only=mock_only,
-            cutoff_at=cutoff_at,
-            rules_version=rules_version,
-        )
-    return derive_buy(
-        market=market,
-        state=state,
-        buy_limit_price=buy_limit_price,
-        buy_max_price=buy_max_price,
-        quantity=quantity,
-        mock_only=mock_only,
-        cutoff_at=cutoff_at,
-    )
-
-
 def _scope(market: str, cutoff_at: datetime) -> tuple[str, str]:
     session = _session(market, cutoff_at)
     venue = _VENUE[market]
@@ -246,8 +205,8 @@ def derive_reduce(
     """The reduce method (hk 8003) for a held symbol of the sell board.
 
     Raises :class:`trigger_rules.RuleRefused` when the held quantity is unknown or
-    smaller than ``quantity``. The producer does not write reduce rows yet (see the
-    contract); this is the mapping it will use once held quantity is provable.
+    smaller than ``quantity``. The producer writes a reduce row only for a held
+    symbol whose quantity the scoring run's holdings snapshot proves (hk 8024).
     """
     session, venue = _scope(market, cutoff_at)
     rule = trigger_rules.reduce_rule(
@@ -272,6 +231,28 @@ def derive_reduce(
         price_lower=rule.price_lower,
         price_upper=rule.price_upper,
         price_params=rule.price_params,
+    )
+
+
+def derive_reduce_watch(*, market: str, mock_only: bool, cutoff_at: datetime) -> PlanV2:
+    """A held symbol the rule can say nothing about: a reduce-side watch row.
+
+    Short horizon, no trigger and no order price, so no order can start from it;
+    the row's reason code says why (no usable bars, quantity unknown or reserved).
+    """
+    session, venue = _scope(market, cutoff_at)
+    return PlanV2(
+        session=session,
+        venue=venue,
+        account_type=_account_type(market, mock_only),
+        side="reduce",
+        rule_version=trigger_rules.RULE_VERSION,
+        horizon="short",
+        trigger_kind=None,
+        trigger_params=None,
+        price_method=None,
+        price_lower=None,
+        price_upper=None,
     )
 
 

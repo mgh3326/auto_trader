@@ -1,7 +1,9 @@
-# hk 8003: a long-horizon hold. It starts no order, so the row is state watch with
-# reason long_horizon_hold; judgement and next_review_date are the output. Reaching a
-# short-term target does not change it (that is the short reduce row's target leg).
-# Synthetic values.
+# hk 8003/8024: a long-horizon hold of a held symbol the operator declared long-term
+# with an intact thesis. It starts no order, so the row is state watch with reason
+# long_horizon_hold; judgement and next_review_date are the output. Reaching a
+# short-term target does not change it (that is a short reduce row's take-profit
+# leg), and a strong take-profit basis does not turn it into an order. Synthetic
+# values.
 success: true
 schema_version: level-plans/v2
 market: kr
@@ -58,5 +60,45 @@ plans:
   atr: null
   support_price: null
   resistance_price: null
-  reason_detail: null
+  reason_detail: thesis_intact
+  held:
+    decision: hold
+    reason: thesis_intact
+    table:
+      cost_bps: '25'
+      min_net_return: '0.02'
+      max_slippage_bps: '100'
+      prior_high_bars: '20'
+    quantity:
+      held: '120'
+      accounts:
+      - account_ref: kis:0123456789abcdef
+        quantity: '120'
+      reserved_sell: '0'
+      reservation_state: known
+      reservation_reason: null
+      planned: null
+    take_profit:
+      price_basis: swing_resistance
+      basis_price: '10900'
+      basis_known_at: '2026-12-01T06:30:00+00:00'
+      reference_close: '10000'
+      target_price: '10900'
+      gross_return: '0.09'
+      cost_bps: '25'
+      net_return: '0.0875'
+      min_net_return: '0.02'
+      weak_basis: false
+      net_below_minimum: false
+    stop:
+      stop_price: '9700'
+      support_price: '9800'
+      price_basis: swing_support
+      max_slippage_bps: '100'
+    thesis:
+      state: intact
+      judgement: hold
+      next_review_date: '2026-12-16'
+      source: operator_declared
+      note: a thesis break is not a price leg; the order legs are take_profit and stop only
   input_sha256: '5555555555555555555555555555555555555555555555555555555555555555'

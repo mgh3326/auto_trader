@@ -12,6 +12,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
+from typing import Any
 
 from app.core.upbit_tick import upbit_krw_tick
 from app.services.level_plans.vocabulary import (
@@ -144,6 +145,9 @@ class Plan:
     support_price: Decimal | None
     resistance_price: Decimal | None
     reason_detail: str | None = None
+    #: The v2 fields a writer stores for this plan, when the producer already fixed
+    #: them (a held symbol's reduce or hold row, hk 8024). ``None``: the buy mapping.
+    v2: Any | None = None
 
 
 def _tick(market: str, price: Decimal) -> Decimal:

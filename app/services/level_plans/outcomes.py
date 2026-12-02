@@ -447,7 +447,9 @@ _UPBIT_COVERAGE_JOIN = f"""
 _UNRECONCILED = "o.close_price <> CAST(p.inputs #>> '{bars,last_close}' AS numeric)"
 
 
-# With no explicit filters, use the newest observed batch for the market. A
+# A reduce row (a held position, hk 8024) has no buy zone to touch; it is not a
+# plan this evaluation judges. With no explicit filters, use the newest observed
+# batch for the market. A
 # continuation names that batch (and the cutoff it was read at), so a batch stored
 # since then cannot change what the next page reads.
 _COHORT = text("""
@@ -456,6 +458,7 @@ _COHORT = text("""
       JOIN public.level_plans p ON p.batch_id = b.id AND p.market = b.market
      WHERE b.market = :market AND b.cutoff_at <= :evaluated_at
        AND b.observed_at <= :evaluated_at AND p.created_at <= :evaluated_at
+       AND p.side IS DISTINCT FROM 'reduce'
        AND (CAST(:start_date AS date) IS NULL OR b.session_date >= :start_date)
        AND (CAST(:end_date AS date) IS NULL OR b.session_date <= :end_date)
        AND (CAST(:run_id AS text) IS NULL OR p.inputs ->> 'scoring_run_id' = :run_id)

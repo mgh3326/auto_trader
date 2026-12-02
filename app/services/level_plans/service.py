@@ -204,7 +204,8 @@ _V2_PLAN_COLUMNS = """id, batch_id, symbol, plan_version, state, reason_code,
            price_params, judgement, thesis_state, next_review_date,
            inputs->>'scoring_board' AS scoring_board,
            CAST(inputs->>'scoring_rank' AS integer) AS scoring_rank,
-           inputs->>'scoring_score' AS scoring_score"""
+           inputs->>'scoring_score' AS scoring_score,
+           inputs->'held' AS held"""
 
 _ROWS_V2 = text(
     f"""
@@ -351,5 +352,7 @@ def _plan_v2(row, batch) -> dict[str, Any]:
         "support_price": v2.plain(row.support_price),
         "resistance_price": v2.plain(row.resistance_price),
         "reason_detail": row.reason_detail,
+        # hk 8024: the basis, quantity and thesis of a held symbol's row.
+        "held": row.held,
         "input_sha256": row.input_sha256,
     }
