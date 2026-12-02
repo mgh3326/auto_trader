@@ -3338,23 +3338,22 @@ observation. The capture brackets cash with two position observations and
 takes open-order lists before and after that interval. A missing, incomplete,
 or changed listing or changed balances make funding and combined exposure
 unknown. These checks detect observed changes across separate broker
-responses. Each scoring broker read has a 30-second deadline, including
-KIS deposit and buy-possible inquiries. Strict KIS holdings and the scoring
-deposit and USD margin reads each allow one token refresh. A supporting read
-timeout retains the initial holdings and withholds the missing funding evidence.
-The scoring builder remains database-only and uses eligible
-evidence at most 15 minutes old. KIS domestic funding takes the least of
+responses. The funding boundary sets a 20-second deadline for each supporting
+read, with one shared deadline for the KIS deposit and buy-possible inquiries.
+A supporting read timeout retains the initial holdings and withholds the
+unproven evidence. The scoring builder remains database-only and uses
+eligible evidence at most 15 minutes old. KIS domestic funding takes the least of
 deposit, orderable cash, and no-credit buying power. US funding requires the
 exact general orderable field and caps it at the current deposit. Strict KIS
 pending reads require an explicit terminal header and collapse matching
-duplicates by order number, numbering branch and broker order date when
-available. Upbit uses unlocked KRW and counts executed volume for partial
-fills, while preserving the venue market key. Non-KRW open orders leave
+duplicates by order number and numbering branch. US order identity also
+requires the broker order date. Upbit uses unlocked KRW, counts executed
+volume for partial fills, and preserves the venue market key. Non-KRW open orders leave
 combined exposure unknown when a KRW valuation is unavailable. Toss uses
 currency and the KRX code rule for order exposure. Its DTO does not establish
 settled orderable cash, so the builder records unknown there. A later capture
-after a sell fill provides the next orderable balance. Open sells, projected proceeds and
-valuation-snapshot cash provide no buying power.
+after a sell fill provides the next orderable balance. Open sells, projected
+proceeds and valuation-snapshot cash provide no buying power.
 
 The account portfolio projection records marked holdings and outstanding
 buy/sell notionals by symbol. For concentration, open buys add to current
