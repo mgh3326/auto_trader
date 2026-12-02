@@ -55,6 +55,7 @@
 - KR 세션 재생 — 정규장 종가·15:40 창·NXT 애프터와 호가 기준 체결 판정 (hk 7589, NXT 호가 테이프 hk 7639)
 - 후보 이벤트 방향 입력 `event_direction` (hk 7859)
 - KR 종목 퍼널 추적 `get_kr_symbol_funnel` (hk 8013)
+- KR 프로그램 매매 수급 — Naver trendProgram 차익·비차익·전체 (hk 8035)
 
 ## 기준 원문 계약
 
@@ -1401,6 +1402,20 @@ ROB-888 주석도 같은 근거를 설명한다: 장후 KRX 종가는 overlay �
 - **한계**: 1분봉은 수집기가 받은 시각만큼 늦다(`retrieved_at`). 10분 이내 완결 봉이 없으면 진입은 없다. 후보 풀은
   운영 관측에 있는 종목뿐이다. 사건의 정정은 정정 시각이 판단 이후면 쓰지 않는다. 이 기록은 전향 증거이며 정책·
   주문·게이트를 바꾸지 않는다.
+
+### KR 프로그램 매매 수급 — Naver trendProgram 차익·비차익·전체 (hk 8035)
+
+`scripts/collect_kr_program_trading.py`는 Naver 공개 JSON `trendProgram`을 시장(`KOSPI`·`KOSDAQ`)·거래 경로(`KRX`·`NXT`)·기간(`DATE`·`TIME`)별로 읽어 `public.kr_program_trading_observations`에 추가 전용으로 저장하는 수동 수집기다. 기본은 드라이런이고 `--commit`만 쓴다. 주문·계좌·원장·승인·MCP·스케줄 경로와 로그인 세션을 쓰지 않는다. 정적 테스트 `tests/services/test_kr_program_trading_static_guard.py`가 이를 고정한다.
+
+- **출처와 요청**: 호스트는 `stock.naver.com` 하나이고 경로는 `/api/domestic/market/trendProgram`이다(2026-12-02 익명 탐침에서 같은 경로의 `m.stock.naver.com`은 HTTP 404, `stock.naver.com`은 200 `application/json`). 쿼리는 `tradeType`(`KRX`|`NXT`), `krxMarketType`(`KOSPI`|`KOSDAQ`), `bizdate`(YYYYMMDD), `startIdx`(30의 배수), `pageSize=30`, `periodType`(`DATE`|`TIME`)이다. 리다이렉트를 따르지 않고 응답 `Content-Type`이 `application/json`이어야 하며, 요청 사이 최소 1초를 둔다. 404·비 JSON·전송 오류는 실패이며 빈 데이터로 바꾸지 않는다. 이 엔드포인트는 공식 API가 아니므로 형식이 바뀌면 파서가 실패한다.
+- **값과 단위**: 차익(`diff*`), 비차익(`biDi*`), 전체(`totalDiff*`) 각각에 매수 금액·매도 금액·순매수 금액(`PureBuyAmt`)이 있다. 금액은 KRW이며 원문 문자열을 `Decimal`로 그대로 저장한다(float 금지). 모든 행은 `매수 − 매도 = 순매수`가 정확히 성립해야 하고, 성립하지 않거나 필드가 없거나 숫자가 아니면 그 행만 거부하고 사유를 센다(0으로 채우지 않는다). 2026-12-01 KOSPI DATE 30행은 전부 성립한다(픽스처 `tests/fixtures/kr_program_trading/`).
+- **DATE와 TIME**: `DATE`는 거래일별 행이다. 같은 거래일의 값이 공개 후에도 바뀐다. 증거 저장소는 투자자별 일별 수급이 다음 날 09:42 재조회에서 5~6개 코드가 수정되었다고 기록했고, 2026-12-02 탐침에서 KOSPI 프로그램 DATE 2026-12-01의 전체 순매수는 증거 캡처의 143,197,970,488에서 188,391,549,014로 바뀌었다. 그래서 DATE 행은 재조회마다 다시 쓰고 바뀐 값만 새 개정으로 추가한다. `TIME`은 장중 시각별 행이며 `time`(HHMMSS)이 있고 `basis=provisional`이다. 🔴 **`TIME`은 `bizdate` 인자를 무시하고 현재 세션의 행을 돌려준다**(2026-12-02 탐침: `bizdate=20261201` 요청이 `20261202` 행 30개를 돌려줌). 그래서 과거 거래일의 `TIME` 조회는 어떤 행도 저장하지 않고 `not_found`로 끝난다.
+- **페이지**: `totalElements`가 크므로 페이지를 `startIdx`로 넘긴다. 현재 페이지의 가장 오래된 `bizdate`가 목표보다 오래되면 멈춘다(DATE 결과는 최신순). 목록 끝(`last`=true 또는 빈 페이지)에서도 멈춘다. `--max-pages`(기본 20)에 닿고도 끝나지 않으면 `truncated`이며 그 대상은 아무것도 쓰지 않는다. 같은 키가 두 페이지에 나오면 페이지 조작으로 보고 실패한다.
+- **저장과 개정**: `kr_program_trading_observations`는 키 `(market, venue, bizdate, period_type, time_bucket, revision_seq)`로 추가 전용이다. `time_bucket`은 DATE에서 빈 문자열, TIME에서 HHMMSS다. 쓰기 전 같은 키의 최신 개정과 내용 해시(`payload_sha256`)를 비교하여 같으면 아무것도 쓰지 않고, 다르면 `revision_seq`를 하나 올려 새 행을 쓴다(A→B→A는 세 개정). 키별 트랜잭션 advisory lock으로 같은 키의 동시 쓰기를 직렬화한다. `first_received_at`은 우리가 그 페이지를 받은 시각이며 재조회가 바꾸지 않는다. `basis`는 DB CHECK가 `TIME→provisional`, `DATE→daily`로 강제한다. DB CHECK는 세 쌍의 순매수 항등식도 강제한다.
+- **쓰기 규칙**: 완전히 읽은 대상(`ok`·`not_found`)만 쓰며, 하나라도 `truncated`·`error`·`failed_rows`이면 그 실행 종료 코드는 1이다. 모든 대상을 읽은 뒤 한 트랜잭션으로 쓴다. 쓰기 권한은 `at_app`의 조건부 SELECT·INSERT뿐이며 UPDATE·DELETE·TRUNCATE는 트리거가 모든 역할에 거부한다. downgrade는 행이 있으면 거부한다(마이그레이션 `20261202_hk8035_kr_program_trading`).
+- **시각·정체성**: 수신 시각은 우리 시계이고 제공자 발표 시각은 원문에 없다(공급자 시각 열을 만들지 않았다). `source`는 `naver`다. 2026-12-02 익명 탐침에서 KOSPI·KOSDAQ의 KRX와 KOSPI의 NXT 응답(DATE·TIME)이 모두 같은 모양으로 파싱되었고 거부된 행은 없었다. 과거 거래일의 TIME 이력과 NXT·KOSDAQ 페이지 수는 확인하지 않았다.
+- **의미**: `diff`는 차익, `biDiff`는 비차익, `totalDiff`는 둘의 합이다. 이 수집기는 해석이나 판단 입력을 만들지 않는다. 점수·정책·주문 입력으로 연결하려면 별도 계약 변경이 필요하다. MCP 도구는 없다.
+- **스케줄**: `deploy/dagu/at-kr-program-trading/`는 평일 08–20시 15분 간격의 미등록 Dagu 복사본이다. 등록은 설계 세션의 결정이다.
 
 ## 유지 규약
 
