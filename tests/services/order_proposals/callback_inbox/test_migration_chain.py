@@ -140,6 +140,8 @@ _POST_PARENT_TABLES: tuple[str, ...] = (
     # hk 7464 level plans (rows reference batches, so rows first).
     "public.level_plans",
     "public.level_plan_batches",
+    # hk 8035 KR program-trading observations are migration-owned and later than the parent.
+    "public.kr_program_trading_observations",
     # hk 5421 sleeve send records are migration-owned and later than the parent.
     "review.kiwoom_mock_sleeve_sends",
     # hk 6409 official-event backfill requests are later than the parent.

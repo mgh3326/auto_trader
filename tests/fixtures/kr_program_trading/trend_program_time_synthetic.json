@@ -1,0 +1,75 @@
+{
+ "_source": {
+  "synthetic": true,
+  "note": "The TIME periodType response shape is unverified; this page is synthetic and only exercises the parser."
+ },
+ "content": [
+  {
+   "bizdate": "20261201",
+   "time": "090000",
+   "diffBuyAmt": "1000000000",
+   "diffSellAmt": "900000000",
+   "diffPureBuyAmt": "100000000",
+   "biDiffBuyAmt": "2000000000",
+   "biDiffSellAmt": "1500000000",
+   "biDiffPureBuyAmt": "500000000",
+   "totalDiffBuyAmt": "3000000000",
+   "totalDiffSellAmt": "2400000000",
+   "totalDiffPureBuyAmt": "600000000"
+  },
+  {
+   "bizdate": "20261201",
+   "time": "093000",
+   "diffBuyAmt": "1200000000",
+   "diffSellAmt": "1000000000",
+   "diffPureBuyAmt": "200000000",
+   "biDiffBuyAmt": "2100000000",
+   "biDiffSellAmt": "1900000000",
+   "biDiffPureBuyAmt": "200000000",
+   "totalDiffBuyAmt": "3300000000",
+   "totalDiffSellAmt": "2900000000",
+   "totalDiffPureBuyAmt": "400000000"
+  },
+  {
+   "bizdate": "20261201",
+   "time": "100000",
+   "diffBuyAmt": "1",
+   "diffSellAmt": "1",
+   "diffPureBuyAmt": "5",
+   "biDiffBuyAmt": "1",
+   "biDiffSellAmt": "1",
+   "biDiffPureBuyAmt": "0",
+   "totalDiffBuyAmt": "2",
+   "totalDiffSellAmt": "2",
+   "totalDiffPureBuyAmt": "0"
+  },
+  {
+   "bizdate": "20261130",
+   "time": "093000",
+   "diffBuyAmt": "1000000000",
+   "diffSellAmt": "900000000",
+   "diffPureBuyAmt": "100000000",
+   "biDiffBuyAmt": "2000000000",
+   "biDiffSellAmt": "1500000000",
+   "biDiffPureBuyAmt": "500000000",
+   "totalDiffBuyAmt": "3000000000",
+   "totalDiffSellAmt": "2400000000",
+   "totalDiffPureBuyAmt": "600000000"
+  },
+  {
+   "bizdate": "20261201",
+   "time": "",
+   "diffBuyAmt": "1",
+   "diffSellAmt": "0",
+   "diffPureBuyAmt": "1",
+   "biDiffBuyAmt": "1",
+   "biDiffSellAmt": "0",
+   "biDiffPureBuyAmt": "1",
+   "totalDiffBuyAmt": "2",
+   "totalDiffSellAmt": "0",
+   "totalDiffPureBuyAmt": "2"
+  }
+ ],
+ "last": false,
+ "totalElements": "4"
+}

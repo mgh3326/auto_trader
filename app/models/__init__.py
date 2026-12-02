@@ -92,6 +92,9 @@ from .kr_market_daily import KRMarketInvestorNet as KRMarketInvestorNet
 from .kr_market_daily import (
     KRMarketInvestorNetRevision as KRMarketInvestorNetRevision,
 )
+from .kr_program_trading import (
+    KRProgramTradingObservation as KRProgramTradingObservation,
+)
 from .kr_short_credit import KRCreditTradesDaily as KRCreditTradesDaily
 from .kr_short_credit import KRSecuritiesLendingDaily as KRSecuritiesLendingDaily
 from .kr_short_credit import KRShortSellingDaily as KRShortSellingDaily
