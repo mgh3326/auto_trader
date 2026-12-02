@@ -10,7 +10,8 @@ PATH = Path("alembic/versions/20261202_hk8035_kr_program_trading.py")
 def test_migration_is_additive_and_chained_after_the_current_head() -> None:
     source = PATH.read_text()
     assert 'revision: str = "20261202_hk8035_kr_program"' in source
-    assert 'down_revision: str | None = "20261202_hk8024_reduce_rows"' in source
+    assert "20261202_hk8004_level_intent" in source
+    assert "20261202_hk8034_flow_confirm" in source
     assert "op.create_table(" in source
     assert "op.drop_table(TABLE)" in source
 

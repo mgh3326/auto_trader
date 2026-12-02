@@ -438,6 +438,7 @@ tests/services/test_kis_mock_inference_expiry_mutants.py
 tests/services/test_kis_mock_lifecycle_service.py
 tests/services/test_kiwoom_mock_attribution.py
 tests/services/test_kr_market_daily.py
+tests/services/test_kr_market_daily_flow_confirm.py
 tests/services/test_kr_program_trading_collector.py
 tests/services/test_kr_program_trading_db.py
 tests/services/test_kr_program_trading_rows.py
@@ -540,6 +541,7 @@ tests/test_hk6758_kr_mover_source_migration.py
 tests/test_hk6968_news_timing_responses.py
 tests/test_hk7205_tv_dead_fields.py
 tests/test_hk7347_krx_short_balance_migration.py
+tests/test_hk8034_flow_confirm_migration.py
 tests/test_hk8035_kr_program_trading_migration.py
 tests/test_invest_action_readiness.py
 tests/test_invest_benchmark_gap.py

@@ -1,0 +1,194 @@
+"""hk 8004 — the dry CLI replay (``scripts/level_plan_intent_replay.py``).
+
+The replay is the operator-facing form of the proofs in
+``test_level_plan_trigger.py``: the same issuer and gateway over in-memory stores.
+These tests run it on the checked-in ``level-plans/v2`` example response.
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+from scripts import level_plan_intent_replay as cli
+
+pytestmark = pytest.mark.unit
+
+ROOT = Path(__file__).resolve().parents[3]
+EXAMPLE = ROOT / "contracts/level-plans/v2/examples/active_kr.yaml"
+ACCOUNT = "acct_0123456789abcdef0123456789abcdef"
+NOW = "2026-12-02T01:00:00+00:00"
+
+
+def _run(
+    capsys: pytest.CaptureFixture[str],
+    *extra: str,
+    events: Any = None,
+    tmp: Path | None = None,
+) -> tuple[int, dict[str, Any], str]:
+    args = [
+        "--plans",
+        str(EXAMPLE),
+        "--account-ref",
+        ACCOUNT,
+        "--now",
+        NOW,
+        *extra,
+    ]
+    if events is not None:
+        assert tmp is not None
+        path = tmp / "events.yaml"
+        path.write_text(yaml.safe_dump(events), encoding="utf-8")
+        args += ["--events", str(path)]
+    code = cli.main(args)
+    captured = capsys.readouterr()
+    report = json.loads(captured.out) if captured.out else {}
+    return code, report, captured.err
+
+
+def _gateway(step: dict[str, Any]) -> tuple[str, bool]:
+    return step["gateway"]["status"], step["gateway"]["replayed"]
+
+
+def test_the_default_replay_sends_one_order_for_a_duplicate_and_a_reconnect(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    code, report, _ = _run(capsys, "--expect-sends", "1")
+    assert code == 0
+    assert report["dry_run"] is True
+    assert report["sends"] == {"place": 1}
+    first, duplicate, reconnect, after, restate, restated, publish, old = report[
+        "steps"
+    ]
+    assert (_gateway(first), _gateway(duplicate), _gateway(after)) == (
+        ("accepted", False),
+        ("accepted", True),
+        ("accepted", True),
+    )
+    assert reconnect["do"] == "reconnect"
+    # One intent, one journal key, whatever the event or the redelivery.
+    assert {s["child_key"] for s in (first, duplicate, after)} == {first["child_key"]}
+    assert first["issue"]["created"] is True and duplicate["issue"]["created"] is False
+    assert [row["state"] for row in report["journal"]] == ["accepted"]
+    assert report["intents"] == 1
+    # A later batch restated the plan: a new row, the same version, the same intent.
+    assert restate["do"] == "restate" and restate["plan_version"] == 3
+    assert _gateway(restated) == ("accepted", True)
+    assert restated["issue"]["created"] is False
+    assert restated["child_key"] == first["child_key"]
+    # A newer version was published; the old one issues nothing.
+    assert publish["do"] == "publish" and publish["plan_version"] == 4
+    assert old["issue"]["refused"] == "plan_version_stale"
+    assert "gateway" not in old
+
+
+def test_expecting_a_different_number_of_sends_fails(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    code, report, err = _run(capsys, "--expect-sends", "2")
+    assert code == 1 and report["sends"] == {"place": 1}
+    assert "expected 2 order(s)" in err
+
+
+def test_a_watch_row_and_an_unknown_plan_issue_nothing(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    events = [
+        {"do": "trigger", "plan_id": 90002, "event_id": "e"},
+        {"do": "trigger", "plan_id": 12345, "event_id": "e"},
+    ]
+    code, report, _ = _run(capsys, events=events, tmp=tmp_path)
+    assert code == 0
+    assert [s["issue"]["refused"] for s in report["steps"]] == [
+        "row_not_active",
+        "plan_not_found",
+    ]
+    assert report["sends"] == {} and report["journal"] == []
+
+
+def test_a_working_order_is_cancelled_once_and_replaced_after_the_ledger_settles(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    events = [
+        {"do": "trigger", "plan_id": 90001, "event_id": "e1"},
+        {"do": "publish", "from_plan_id": 90001},
+        {"do": "trigger", "plan_id": 90003, "event_id": "e2"},
+        {"do": "trigger", "plan_id": 90003, "event_id": "e2"},
+        {"do": "settle", "plan_id": 90001, "filled": 50},
+        {"do": "trigger", "plan_id": 90003, "event_id": "e2"},
+        {"do": "trigger", "plan_id": 90003, "event_id": "e2"},
+    ]
+    code, report, _ = _run(capsys, events=events, tmp=tmp_path)
+    assert code == 0
+    steps = report["steps"]
+    # The old order is working: it is cancelled, nothing new is issued.
+    assert steps[2]["issue"]["refused"] == "prior_order_working"
+    assert len(steps[2]["issue"]["detail"]["cancels"]) == 1
+    # The journal's accepted cancel does not settle it; the ledger does.
+    assert steps[3]["issue"]["refused"] == "prior_intent_unsettled"
+    # Settled with 50 filled: the replacement is the remainder, and sends once.
+    assert steps[5]["issue"]["created"] is True
+    assert _gateway(steps[5]) == ("accepted", False)
+    assert _gateway(steps[6]) == ("accepted", True)
+    assert report["sends"] == {"place": 2, "cancel": 1}
+    assert report["intents"] == 2
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [["--now", "2026-12-02T10:00:00"], ["--now", "not-a-time"]],
+)
+def test_a_clock_without_an_offset_is_refused(
+    capsys: pytest.CaptureFixture[str], extra: list[str]
+) -> None:
+    code = cli.main(
+        ["--plans", str(EXAMPLE), "--account-ref", ACCOUNT, "--now", extra[1]]
+    )
+    assert code == 2
+    assert "refused:" in capsys.readouterr().err
+
+
+def test_unusable_inputs_exit_two(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    missing = tmp_path / "none.yaml"
+    assert (
+        cli.main(["--plans", str(missing), "--account-ref", ACCOUNT, "--now", NOW]) == 2
+    )
+    empty = tmp_path / "empty.yaml"
+    empty.write_text("success: true\nmarket: kr\nplans: []\n", encoding="utf-8")
+    assert (
+        cli.main(["--plans", str(empty), "--account-ref", ACCOUNT, "--now", NOW]) == 2
+    )
+    bad_event = [{"do": "explode"}]
+    assert _run(capsys, events=bad_event, tmp=tmp_path)[0] == 2
+
+
+def test_the_replay_modules_reach_no_database_or_broker() -> None:
+    forbidden = (
+        "sqlalchemy",
+        "app.core.db",
+        "app.services.brokers",
+        "app.mcp_server",
+        "app.services.execution_ledger",
+        "httpx",
+        "redis",
+    )
+    for path in (
+        ROOT / "app/services/execution_intent_gateway/level_plan_replay.py",
+        ROOT / "scripts/level_plan_intent_replay.py",
+    ):
+        tree = ast.parse(path.read_text())
+        for node in ast.walk(tree):
+            names: list[str] = []
+            if isinstance(node, ast.ImportFrom) and node.module:
+                names = [node.module]
+            elif isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            for name in names:
+                assert not name.startswith(forbidden), f"{path.name}: {name}"

@@ -7,6 +7,7 @@
 - KR 공매도·대차·신용 일별 수집 (hk 7288)
 - KRX 공매도 잔고 운영자 추출 이관 (hk 7347)
 - get_orderbook 암호화폐 시각·시장 추론 (hk 6371)
+- KR 시장 투자자 순매수 — 전 거래일 확정 재수집·장중 잠정 (hk 8034)
 - KRX 일별 공매도 횡단면 — 거래일별 공매도·업틱 규칙 분할 (hk 7302)
 - KRX Open API 일별 매매 — 공식 종가·거래 없음 사실 (hk 6586)
 - KR/US Category Normalization & Lazy Fill (ROB-512)
@@ -90,8 +91,23 @@
 - 투자자 자료는 `/api/domestic/market/trend/daily`의 `diffValue`, `buyPrice`, `sellPrice`, `buyQuant`, `sellQuant`를 소수점 손실 없이 저장한다. 단위는 KRW와 주다. 시장·거래일·원시 `investorGubun`이 키다. 알려진 코드만 이름에 연결하고 미등록 코드는 원시 코드와 `null` 이름으로 저장한다.
 - 예수금/신용 자료는 `/api/domestic/market/trendDeposit`의 사업일자별 `customerDeposit`, `creditLoan`, `creditLoanDiff`, 제공 시 `beneficiaryCertificate`를 저장한다. 금액 단위는 페이지가 표시하는 억원이며 DB에도 `amount_unit="억원"`을 명시한다. 시장 공통 사업일자가 키다.
 - 세 테이블은 추가형 마이그레이션으로 만들고 `Numeric`에 십진 값을 저장한다. `(market, trade_date, observed_at)`, `(market, trade_date, investor_code)`, `bizdate` 키를 insert-only로 유지한다. breadth의 `session_label`은 관측 시각과 함께 보존한다. `first_received_at`은 최초 관측이며 재수집이 덮어쓰지 않는다. 다운그레이드는 어느 테이블이든 행이 남아 있으면 거부한다. `at_app`이 있을 때 `SELECT, INSERT`만 조건부 부여한다.
-- `read_market_daily_context(session, today)`는 최신 breadth, 지정한 오늘의 KOSPI/KOSDAQ 투자자 그룹, 독립 business date가 붙은 최신 예수금/신용 자료를 제공한다. 소스가 없으면 값은 `null`이고 각 블록에 닫힌 `reason`을 넣는다. 이 저장소는 기존 closing summary나 intraday alert에 배선하지 않는다.
-- `deploy/dagu/at-kr-market-daily/`는 평일 15:40·18:30 KST 수집을 적은 정적 복사본일 뿐 등록하지 않는다. 주문·계좌 경로, 장중 반복 폴링, KRX/KOFIA 대체 원천은 범위 밖이다.
+- `read_market_daily_context(session, today)`는 최신 breadth, 지정한 날짜의 KOSPI/KOSDAQ 투자자 그룹, 독립 business date가 붙은 최신 예수금/신용 자료를 제공한다. 투자자 그룹은 확정 우선이고 각 행·시장에 `basis`를 싣는다(hk 8034, 아래). 소스가 없으면 값은 `null`이고 각 블록에 닫힌 `reason`을 넣는다. 이 저장소는 기존 closing summary나 intraday alert에 배선하지 않는다.
+- `deploy/dagu/at-kr-market-daily/at-kr-market-daily.yaml`은 평일 15:40·18:30 KST 수집을 적은 정적 복사본일 뿐 등록하지 않는다(확정 재수집·장중 복사본은 아래 hk 8034). 주문·계좌 경로, KRX/KOFIA 대체 원천은 범위 밖이다.
+
+### KR 시장 투자자 순매수 — 전 거래일 확정 재수집·장중 잠정 (hk 8034)
+
+hk 6786은 투자자 행을 `(market, trade_date, investor_code)` 첫 관측으로 남기므로 18:30 잠정값이 영구히 남는다. 실측(2026-12-01 → 12-02, finance-ref-analysis@de61e9f)에서 Naver `trend/daily`의 T-1 행은 08:00 전에는 없고(`daily=None`), 이후 약 09:42까지 수정되며(KRX KOSPI 12개 그룹 중 6개 코드: 1000·5000·7100·8000·9000·9001) 18:30의 장중 마지막 행은 daily와 같다(잠정). 그래서 값을 덮지 않고 **개정 행을 추가**한다.
+
+- **확정 재수집**: `python -m scripts.collect_kr_market_daily --mode confirm [--date YYYY-MM-DD] [--dry-run|--commit]`. `--date`가 없으면 오늘 직전 XKRX 세션 T를 재수집하며 오늘이 세션이 아니면 아무것도 읽지 않는 성공(`not_a_session`)이다. 명시한 `--date`는 이 검사를 건너뛴다. KRX KOSPI/KOSDAQ `trend/daily`만 읽는다(NXT daily는 저장하지 않는다 — 기존 표에 venue 키가 없다).
+- **basis**: `tentative|confirmed`. 응답 수신 시각이 **T 다음 XKRX 세션 10:00 KST 이상**일 때만 `confirmed`이고(`revisions.basis_for`), 달력이 그 세션을 답하지 못하거나 그 전이면 `tentative`다. 최초 관측(`kr_market_investor_net`)은 항상 tentative로 읽힌다(개정 번호 0). 확정값은 tentative 관측으로 대체되지 않는다.
+- **개정 표** `kr_market_investor_net_revisions`(키 `(market, trade_date, investor_code, revision_seq)`, `revision_seq >= 1`, 마이그레이션 `20261202_hk8034_flow_confirm`, 추가형): 값 열은 기존 표와 같고 `basis`, `first_received_at`(그 값을 처음 받은 시각)이 더해진다. 그룹마다 직전 저장값(마지막 개정, 없으면 최초 관측)과 순매수·매수/매도 금액·수량 중 하나라도 다르면 추가한다. 또 `basis=confirmed`인데 그 그룹에 확정 행이 아직 없으면 값이 같아도 추가한다(확정이라는 사실의 기록). 확정 뒤의 같은 값 재실행은 0행이다. `(market, trade_date)`별 `pg_advisory_xact_lock` 아래에서 읽고 쓰므로 `revision_seq`에 공백이 없다. 읽은 응답에 없는 그룹은 지우지 않는다.
+- **종료 코드**: `--mode confirm`은 두 시장의 daily 행이 모두 있고 `confirmed=true`일 때만 0이다. 행이 없거나(`daily_row_absent`, 빈 목록을 "변화 없음"으로 읽지 않는다) 10:00 전이어서 `tentative`면 1이다(그때 얻은 tentative 개정은 이미 커밋된다).
+- **장중 잠정** `python -m scripts.collect_kr_market_daily --mode intraday [--dry-run|--commit]`: `GET https://stock.naver.com/api/domestic/market/trend/time?tradeType=KRX|NXT&marketType=KOSPI|KOSDAQ&startIdx=0&pageSize=100`(공개, 무인증, 요청 간 1초 이상, 호스트·redirect 규칙은 6786과 같다)로 4개 계열의 당일 누적 12그룹 스냅샷 목록을 읽는다. `pageSize`는 100 이하이고 `bizdate`/`date` 파라미터는 무시된다(항상 당일). `startIdx`로 더 과거를 읽지 않는다(불규칙) — 2분 주기 폴링이 100개 스냅샷(60~120초 간격이므로 100분 이상)을 덮는다. 최상위 형태는 기록된 캡처의 스냅샷 객체 목록이며(`[unverified]` 실제 응답의 최상위 형태) `content` 목록을 가진 객체도 받는다. 순서에 의존하지 않고 같은 시각이 다른 값으로 반복되면 응답 전체가 오류다.
+- **장중 표** `kr_market_investor_intraday`(키 `(venue, market, provider_at, investor_code)`, venue `KRX|NXT`, 삽입 전용): `provider_at`은 스냅샷 `bizdate`+`time`(HHMMSS, KST)이고 원문은 `provider_time_raw`, `trade_date`는 `bizdate`다. `first_received_at`은 그 시각을 처음 받은 실행의 수신 시각이다(재수신은 `ON CONFLICT DO NOTHING`). 값은 그 시각까지의 **누적**이며 확정값이 아니다. 시계열 저장은 늦게 시작한 실행이 이미 지나간 스냅샷을 나중에 받을 수 있으므로 `first_received_at − provider_at`이 폴링 주기보다 크면 실시간 관측이 아니다. 한 번의 INSERT는 1,000행 단위로 나눈다(asyncpg 바인드 상한). 한 계열의 실패는 `errors`에 기록하고 다른 계열은 계속 저장한다(종료 코드 1). 오늘이 XKRX 세션이 아니면 읽지 않는다.
+- **읽기** `read_market_daily_context(session, today)`: `investor_groups`는 그룹마다 **최신 확정값, 없으면 최신값**을 고르고 행마다 `basis`·`revision_seq`·`first_received_at`을, 블록에 시장별 `basis`(`confirmed`는 그 시장의 모든 그룹이 확정일 때만, 그 밖은 `tentative`, 값 없음은 `null`)를 싣는다. 새 키 `investor_intraday`는 계열별 최신 스냅샷(`basis="provisional"`, `provider_at`, `first_received_at`, 12그룹)이며 `investor_groups`를 채우는 데 쓰지 않는다. 없으면 `null`과 닫힌 `reason`(`intraday_missing`·`intraday_series_missing`)이다. 기존 키와 값은 그대로다.
+- **복사본**: `deploy/dagu/at-kr-market-daily/at-kr-market-daily-confirm.yaml`(평일 10:05 KST, `--mode confirm --commit`)과 `at-kr-market-daily-intraday.yaml`(평일 08:00–19:58 KST 2분 간격 + 20:00, `--mode intraday --commit`, 타임아웃 100초)는 등록하지 않는 정적 복사본이다. 스케줄 등록은 설계 세션이 한다.
+- **경계**: 두 표는 UPDATE·DELETE·TRUNCATE를 모든 역할에 거부하고(6786의 `kr_market_daily_reject_mutation` 재사용) `at_app`이 있을 때만 조건부 `SELECT, INSERT`를 받으며, 행이 있으면 downgrade를 거부한다. 공개 무인증 Naver 읽기뿐이다 — 로그인·브로커·주문·시크릿·스케줄러 등록은 없다. 투자자 그룹 점수화나 매수 판단 입력으로 연결하지 않았다.
+- **테스트**: `tests/services/test_kr_market_daily_flow_confirm.py`(기록된 캡처 픽스처 `tests/fixtures/kr_market_daily/`: basis 경계·개정 계획·저장 쿼리·수집기·읽기), `tests/scripts/test_collect_kr_market_daily.py`, `tests/scripts/test_dagu_kr_market_daily.py`, `tests/test_hk8034_flow_confirm_migration.py`. DB 왕복은 CI다.
 
 ### KRX 일별 공매도 횡단면 — 거래일별 공매도·업틱 규칙 분할 (hk 7302)
 
@@ -2218,6 +2234,7 @@ E1 의도 발급(hk 8004), Fillwire 감시(hk 7465), 회고(hk 7963/7995)가 이
   `examples/long_horizon_reduce.yaml`·`reduce_short_kr.yaml`·`long_horizon_hold.yaml`(hk 8003 규칙 예시). `tests/contracts/test_level_plans_v2_contract.py` 가 예시·실제 라우트 응답을
   스키마로 검증하고 Pydantic 모델과 파일의 필드 집합이 같음을 고정한다. 소비자 핀(`consumers.lock`)은 이 계약에 아직 없다.
 - **테스트**: `tests/services/level_plans/test_v2.py`(사상·읽기 모양·v1 골든), `test_migration_v2_shape.py`(오프라인 렌더, 어휘·CHECK 대조),
+- **E1 소비 (hk 8004)**: level plan 버전 행 하나가 `kis_mock`/KRX 의 불변 E1 v3 의도가 된다 — `scoring_run_id`·batch·plan row·plan 버전을 의도에 결속하고, 같은 (market, symbol)에 더 높은 `plan_version` 이 있으면 아무것도 발급하지 않는다. 규칙·거부 코드·결정성·기존 주문 상태 읽기는 브로커·레저 계약의 「v3 의도 — level plan 버전 결속 (hk 8004)」 절이다. 이 읽기 계약의 필드·어휘는 바뀌지 않았다.
   `test_store_db.py`(CI DB: 쓰기 왕복·v2 이전 행 파생·CHECK 거부), `tests/contracts/test_level_plans_v2_contract.py`.
 
 ### 레벨 플랜 v2 규칙 — 매수 방법 하나, 감축 방법 하나 (hk 8003)

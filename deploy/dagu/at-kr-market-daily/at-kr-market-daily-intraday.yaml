@@ -1,0 +1,19 @@
+# KR 시장 투자자별 장중 잠정 누적(KRX/NXT x KOSPI/KOSDAQ)의 Dagu 복사본이며 저장소가 등록하지 않는다.
+description: "Naver KR market investor flow: provisional intraday cumulative series"
+schedule:
+  - "CRON_TZ=Asia/Seoul */2 8-19 * * 1-5"
+  - "CRON_TZ=Asia/Seoul 0 20 * * 1-5"
+max_active_runs: 1
+hist_retention_days: 7
+worker_selector:
+  host: pi
+steps:
+  - name: intraday
+    script: |
+      rc=0
+      docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.collect_kr_market_daily --mode intraday --commit || rc=$?
+      exit "$rc"
+    timeout_sec: 100
+handler_on:
+  failure:
+    command: 'logger -t at-dagu-kr-market-daily "dag=at-kr-market-daily-intraday status=failure"'

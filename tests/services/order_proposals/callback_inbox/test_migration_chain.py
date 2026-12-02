@@ -122,6 +122,9 @@ _POST_PARENT_TABLES: tuple[str, ...] = (
     "public.kr_market_breadth",
     "public.kr_market_investor_net",
     "public.kr_market_deposit_credit",
+    # hk 8034 investor-flow revision/intraday tables are migration-owned and later.
+    "public.kr_market_investor_net_revisions",
+    "public.kr_market_investor_intraday",
     # hk 7288 KR short/lending/credit tables are migration-owned and later than the parent.
     "public.kr_short_selling_daily",
     "public.kr_securities_lending_daily",
@@ -361,6 +364,8 @@ async def scratch_database() -> AsyncIterator[str]:
                     "kr_market_breadth",
                     "kr_market_investor_net",
                     "kr_market_deposit_credit",
+                    "kr_market_investor_net_revisions",
+                    "kr_market_investor_intraday",
                     "krx_official_daily",
                     "krx_short_daily",
                 ):
