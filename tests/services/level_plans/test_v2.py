@@ -474,44 +474,30 @@ def test_a_long_row_without_an_order_is_hold_only(thesis) -> None:
         )
 
 
-def _store_fields(scoring_board):
-    return v2.derive_for_store(
-        scoring_board=scoring_board,
-        market="kr",
-        state="active",
-        buy_limit_price=LIMIT,
-        buy_max_price=MAX,
-        quantity=Decimal("150"),
-        mock_only=True,
-        cutoff_at=fake.CUTOFF,
-        rules_version="level-plan-v1",
+def test_a_held_symbol_that_cannot_be_planned_is_a_reduce_side_watch_row() -> None:
+    fields = v2.derive_reduce_watch(market="kr", mock_only=True, cutoff_at=fake.CUTOFF)
+    assert (fields.side, fields.horizon) == ("reduce", "short")
+    assert fields.rule_version == "level-plan-v2-rule-1"
+    # no trigger and no order price: nothing can start an order from this row
+    assert (fields.trigger_kind, fields.price_method) == (None, None)
+    assert (fields.judgement, fields.thesis_state, fields.next_review_date) == (
+        None,
+        None,
+        None,
     )
 
 
-@pytest.mark.parametrize("board", [None, "buy"])
-def test_a_buy_board_or_screener_plan_gets_the_buy_rule(board) -> None:
-    fields = _store_fields(board)
-    assert fields.trigger_kind == "ask_at_or_below"
-    assert fields.rule_version == "level-plan-v2-rule-1"
-
-
-def test_a_sell_board_plan_keeps_the_trigger_that_names_no_quote() -> None:
-    """A held symbol's buy-zone row must not become a buy to act on (hk 7906/8005)."""
-    fields = _store_fields("sell")
-    assert fields.trigger_kind == "price_at_or_below"
-    assert fields.price_method == "limit_zone"
-    assert fields.rule_version == "level-plan-v1"
-    assert fields.trigger_params == {"price": "10000"}
-
-
-def test_the_writer_chooses_the_mapping_through_the_helper() -> None:
+def test_the_writer_takes_the_v2_fields_a_plan_carries_else_the_buy_rule() -> None:
     import inspect
 
     from app.services.level_plans import store
 
     source = inspect.getsource(store.insert_batch)
-    assert "derive_for_store" in source
-    assert 'inputs.get("scoring_board")' in source
+    # a held symbol's reduce/hold/watch row arrives with its fields fixed; every
+    # other plan gets the buy rule (the hk 8002 sell-board mapping is gone)
+    assert "plan.v2 or v2.derive_buy(" in source
+    assert "derive_for_store" not in source
+    assert "scoring_board" not in source
 
 
 def test_an_active_buy_missing_a_number_is_left_for_the_table_to_reject() -> None:
@@ -525,3 +511,73 @@ def test_an_active_buy_missing_a_number_is_left_for_the_table_to_reject() -> Non
         cutoff_at=fake.CUTOFF,
     )
     assert (fields.trigger_kind, fields.price_method) == (None, None)
+
+
+# ---- hk 8024: the held block is served and typed ----------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_held_symbols_basis_is_served_with_its_row() -> None:
+    from app.schemas.level_plans_v2 import LevelPlanRowV2
+
+    held = {
+        "decision": "reduce",
+        "reason": None,
+        "table": {
+            "cost_bps": "25",
+            "min_net_return": "0.02",
+            "max_slippage_bps": "100",
+            "prior_high_bars": "20",
+        },
+        "quantity": {
+            "held": "120",
+            "accounts": [{"account_ref": "kis:aaaaaaaaaaaaaaaa", "quantity": "120"}],
+            "reserved_sell": "20",
+            "reservation_state": "known",
+            "reservation_reason": None,
+            "planned": "100",
+        },
+    }
+    db = fake.FakeDb(
+        [
+            _stored(
+                side="reduce",
+                horizon="short",
+                session="krx_regular",
+                venue="KRX",
+                account_type="mock",
+                rule_version="level-plan-v2-rule-1",
+                trigger_kind="bid_target_or_stop",
+                trigger_params={"target_price": "10900"},
+                price_method="limit_at_bid",
+                price_lower=Decimal("9650"),
+                price_upper=Decimal("10900"),
+                price_params={"stop_price": "9740", "max_slippage_bps": "100"},
+                buy_limit_price=None,
+                buy_max_price=None,
+                held=held,
+            )
+        ]
+    )
+    body = await service.read_current_v2(db, "kr")
+    row = body["plans"][0]
+    assert row["held"] == held
+    assert row["side"] == "reduce" and row["order_price"]["method"] == "limit_at_bid"
+    # the server model accepts what the reader serves
+    LevelPlanRowV2(**row)
+
+
+@pytest.mark.asyncio
+async def test_a_buy_side_row_has_no_held_block() -> None:
+    db = fake.FakeDb([_stored()])
+    body = await service.read_current_v2(db, "kr")
+    assert body["plans"][0]["held"] is None
+
+
+def test_every_v1_read_leaves_a_reduce_row_out() -> None:
+    """hk 8024: v1 is a buy-zone shape without ``side``; a reduce row has no buy zone."""
+    for name in ("_ROWS", "_DERIVED", "_AS_OF"):
+        sql = " ".join(str(getattr(service, name)).split())
+        assert "side IS DISTINCT FROM 'reduce'" in sql, name
+    # the v2 read is the one that serves it
+    assert "side IS DISTINCT FROM" not in " ".join(str(service._ROWS_V2).split())

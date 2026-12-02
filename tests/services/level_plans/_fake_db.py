@@ -42,6 +42,7 @@ V2_NULLS = {
     "scoring_board": None,
     "scoring_rank": None,
     "scoring_score": None,
+    "held": None,
     "judgement": None,
     "thesis_state": None,
     "next_review_date": None,

@@ -7,9 +7,9 @@ info:
     batch per market, with the fields downstream consumers join and trade on. Prices,
     quantities and money are exact decimal strings (no exponent, no padding); null
     means the value is not part of the plan, never zero. A plan row is a buy-zone
-    plan from level-plan-v1; the reduce side, the long horizon and further trigger
-    and price methods are produced by later rule work and are already part of the
-    closed vocabularies. A row stored before v2 has no stored v2 columns: its v2
+    plan from level-plan-v1, except a held symbol of the scoring run's sell board
+    (hk 8024), which has one reduce row, one hold row or one watch row and no buy
+    zone (see HeldBasis). A row stored before v2 has no stored v2 columns: its v2
     fields are derived from the values it does store and v2_source says "derived".
 paths:
   /trading/api/level-plans/v2:
@@ -323,9 +323,228 @@ components:
           type:
           - string
           - 'null'
+        held:
+          description: >-
+            What a held symbol's row rests on (hk 8024): the held quantity and the
+            open sell orders netted from it, the take-profit price basis with its
+            after-cost return, the stop, and the thesis. null on a buy-side row.
+          oneOf:
+          - type: 'null'
+          - $ref: '#/components/schemas/HeldBasis'
         input_sha256:
           type: string
           pattern: ^[0-9a-f]{64}$
+    HeldBasis:
+      type: object
+      additionalProperties: false
+      required:
+      - decision
+      - table
+      - quantity
+      description: >-
+        decision reduce = an active reduce row (side reduce, horizon short);
+        hold = a long-horizon hold row (no order; judgement, thesis state and
+        next review date are the row's long_horizon block); watch = a short reduce
+        watch row with a closed reason_code (no usable bars, quantity unknown or
+        fully reserved, buy-only watchlist). A row is exactly one of the three.
+        take_profit and stop are the two price legs of a reduce row; a thesis break
+        is not a price leg and is recorded in thesis. take_profit and stop are also
+        present on a hold row (the reason for the hold) when the bars allowed them.
+      properties:
+        decision:
+          enum:
+          - reduce
+          - hold
+          - watch
+        reason:
+          type:
+          - string
+          - 'null'
+          description: Why the row is a hold or a watch (a closed code or a hold
+            reason such as thesis_intact); null on a reduce row.
+        table:
+          type: object
+          additionalProperties: false
+          required:
+          - cost_bps
+          - min_net_return
+          - max_slippage_bps
+          - prior_high_bars
+          description: >-
+            The decision table the take-profit is judged by. cost_bps is the
+            market's round-trip cost in basis points (candidate-scoring COST_BPS:
+            KR 25, US 10, Upbit 15, Binance 25), charged in full against the gain
+            from the last close; min_net_return is the minimum net target return
+            after that cost (2% equities, 1.5% crypto); max_slippage_bps bounds the
+            protective order below the stop; prior_high_bars is the number of
+            latest bars the prior-high basis reads.
+          properties:
+            cost_bps:
+              type: string
+            min_net_return:
+              type: string
+            max_slippage_bps:
+              type: string
+            prior_high_bars:
+              type: string
+        quantity:
+          type: object
+          additionalProperties: false
+          required:
+          - accounts
+          - reservation_state
+          description: >-
+            held is the total across the run's active accounts (accounts lists each
+            account by a hashed reference). reserved_sell is the open sell-order
+            quantity read from the order ledgers; planned = held - reserved_sell
+            floored to the venue unit. When reservation_state is unknown the
+            ledger read failed (reservation_reason says which) and planned is the
+            held quantity (rationale code held_sell_reservation_unread).
+          properties:
+            held:
+              type:
+              - string
+              - 'null'
+            accounts:
+              type: array
+              items:
+                type: object
+                additionalProperties: false
+                required:
+                - account_ref
+                properties:
+                  account_ref:
+                    type: string
+                  quantity:
+                    type:
+                    - string
+                    - 'null'
+            reserved_sell:
+              type:
+              - string
+              - 'null'
+            reservation_state:
+              enum:
+              - known
+              - unknown
+            reservation_reason:
+              type:
+              - string
+              - 'null'
+            planned:
+              type:
+              - string
+              - 'null'
+        take_profit:
+          oneOf:
+          - type: 'null'
+          - type: object
+            additionalProperties: false
+            required:
+            - price_basis
+            - basis_price
+            - basis_known_at
+            - reference_close
+            - target_price
+            - gross_return
+            - cost_bps
+            - net_return
+            - min_net_return
+            - weak_basis
+            - net_below_minimum
+            description: >-
+              The target comes from a price already seen at the cutoff: the nearest
+              swing high above the last close (swing_resistance), else the highest
+              high of the latest prior_high_bars bars when above the close
+              (recent_range_target). With neither, an ATR multiple of the close
+              (atr_target_fallback) is no observed price: a weak basis, and the row
+              is a hold. net_return = (target - reference_close) / reference_close
+              - cost_bps / 10000; below min_net_return the row is a hold.
+            properties:
+              price_basis:
+                enum:
+                - swing_resistance
+                - recent_range_target
+                - atr_target_fallback
+              basis_price:
+                type: string
+              basis_known_at:
+                type: string
+                format: date-time
+                description: End time of the last bar the basis was read from.
+              reference_close:
+                type: string
+              target_price:
+                type: string
+              gross_return:
+                type: string
+              cost_bps:
+                type: string
+              net_return:
+                type: string
+              min_net_return:
+                type: string
+              weak_basis:
+                type: boolean
+              net_below_minimum:
+                type: boolean
+        stop:
+          oneOf:
+          - type: 'null'
+          - type: object
+            additionalProperties: false
+            required:
+            - stop_price
+            - support_price
+            - price_basis
+            - max_slippage_bps
+            properties:
+              stop_price:
+                type: string
+              support_price:
+                type: string
+              price_basis:
+                enum:
+                - swing_support
+                - atr_support_fallback
+              max_slippage_bps:
+                type: string
+        thesis:
+          oneOf:
+          - type: 'null'
+          - type: object
+            additionalProperties: false
+            required:
+            - state
+            - judgement
+            - next_review_date
+            - source
+            - note
+            description: >-
+              source operator_declared = the operator declared the position
+              long-term with this thesis state; none_recorded = no thesis store
+              exists, the state is unreviewed and the position is short-horizon.
+            properties:
+              state:
+                enum:
+                - intact
+                - weakened
+                - broken
+                - unreviewed
+              judgement:
+                enum:
+                - hold
+                - reduce
+                - exit
+              next_review_date:
+                type: string
+                format: date
+              source:
+                enum:
+                - operator_declared
+                - none_recorded
+              note:
+                type: string
     Trigger:
       type: object
       additionalProperties: false

@@ -255,6 +255,7 @@ ALLOWED_LEGACY_FILES: frozenset[str] = frozenset(
         # credential or endpoint; the only network read goes through the
         # allow-listed public adapter.
         "app/routers/level_plans.py",
+        "app/services/level_plans/held.py",
         "app/services/level_plans/producer.py",
         "app/services/level_plans/readers.py",
         "app/services/level_plans/rules.py",

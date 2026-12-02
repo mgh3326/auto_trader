@@ -396,3 +396,9 @@ def test_provisional_open_plan_stays_out_of_the_touch_rate():
     )
     assert group.counts == {"pending": 2}
     assert group.touch_rate == Decimal(0)
+
+
+def test_the_outcome_cohort_leaves_reduce_rows_alone() -> None:
+    """hk 8024: a held position's reduce row has no buy zone to touch."""
+    cohort = " ".join(str(outcomes._COHORT).split())
+    assert "p.side IS DISTINCT FROM 'reduce'" in cohort

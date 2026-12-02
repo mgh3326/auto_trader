@@ -86,6 +86,20 @@ def _nullable_vocabulary(column: str, words: tuple[str, ...]) -> str:
     return f"{column} IS NULL OR {_vocabulary(column, words)}"
 
 
+#: An active row carries its levels and a quantity; a buy-side (or pre-v2) row
+#: also its buy zone, a reduce row (hk 8024) none. ``IS NOT DISTINCT FROM`` keeps a
+#: NULL side from turning the whole CHECK into NULL, which would pass.
+STATE_FIELDS_CHECK = (
+    "(state = 'active') = ("
+    "quantity IS NOT NULL AND notional IS NOT NULL AND "
+    "sell_target_price IS NOT NULL AND stop_price IS NOT NULL AND "
+    "invalidation_price IS NOT NULL AND valid_until IS NOT NULL AND "
+    "reason_code IS NULL AND "
+    "(side IS NOT DISTINCT FROM 'reduce' OR "
+    "(buy_limit_price IS NOT NULL AND buy_max_price IS NOT NULL))) AND "
+    "(state = 'watch') = (reason_code IS NOT NULL)"
+)
+
 V2_CHECKS: dict[str, str] = {
     "v2_session": _nullable_vocabulary("session", PLAN_SESSIONS),
     "v2_venue": _nullable_vocabulary("venue", PLAN_VENUES),
@@ -135,6 +149,11 @@ V2_CHECKS: dict[str, str] = {
         "state = 'active')) AND (price_method IS DISTINCT FROM 'limit_at_bid' OR "
         "(price_params ->> 'max_slippage_bps' IS NOT NULL AND "
         "price_params ->> 'stop_price' IS NOT NULL))"
+    ),
+    # hk 8024: a reduce row never carries a buy zone.
+    "v2_reduce_buy_zone": (
+        "side IS DISTINCT FROM 'reduce' OR "
+        "(buy_limit_price IS NULL AND buy_max_price IS NULL)"
     ),
     "v2_long_horizon": (
         "horizon IS NULL OR (horizon = 'long' AND thesis_state IS NOT NULL AND "
@@ -231,16 +250,7 @@ plans = Table(
     Column("next_review_date", Date),
     CheckConstraint(MARKET_SYMBOL_CHECK, name="market_symbol"),
     CheckConstraint(_vocabulary("state", PLAN_STATES), name="state"),
-    CheckConstraint(
-        "(state = 'active') = ("
-        "buy_limit_price IS NOT NULL AND buy_max_price IS NOT NULL AND "
-        "quantity IS NOT NULL AND notional IS NOT NULL AND "
-        "sell_target_price IS NOT NULL AND stop_price IS NOT NULL AND "
-        "invalidation_price IS NOT NULL AND valid_until IS NOT NULL AND "
-        "reason_code IS NULL) AND "
-        "(state = 'watch') = (reason_code IS NOT NULL)",
-        name="state_fields",
-    ),
+    CheckConstraint(STATE_FIELDS_CHECK, name="state_fields"),
     CheckConstraint(
         "cardinality(rationale_codes) > 0 AND rationale_codes <@ ARRAY["
         + ", ".join(repr(code) for code in RATIONALE_CODES)

@@ -101,8 +101,9 @@ async def insert_batch(db: AsyncSession, batch: MarketPlans) -> int:
         key = f"level-plan:{plan.market}:{plan.symbol}"
         await db.execute(_LOCK_SYMBOL, {"key": key})
         inputs = batch.inputs.get(plan.symbol, {})
-        fields = v2.derive_for_store(
-            scoring_board=inputs.get("scoring_board"),
+        # A held symbol's reduce, hold or watch row arrives with its v2 fields fixed
+        # (hk 8024); every other plan gets the buy rule.
+        fields = plan.v2 or v2.derive_buy(
             market=plan.market,
             state=plan.state,
             buy_limit_price=plan.buy_limit_price,
@@ -110,7 +111,6 @@ async def insert_batch(db: AsyncSession, batch: MarketPlans) -> int:
             quantity=plan.quantity,
             mock_only=plan.mock_only,
             cutoff_at=batch.cutoff_at,
-            rules_version=batch.rules_version,
         )
         plan_version = await _plan_version(db, plan.market, plan.symbol, plan, fields)
         await db.execute(

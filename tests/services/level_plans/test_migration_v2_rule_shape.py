@@ -61,8 +61,10 @@ def test_the_new_words_are_the_vocabulary() -> None:
     module = _load()
     assert tuple(module.NEW_TRIGGER_KINDS) == vocabulary.TRIGGER_KINDS
     assert tuple(module.NEW_PRICE_METHODS) == vocabulary.PRICE_METHODS
-    assert tuple(module.NEW_RATIONALE_CODES) == vocabulary.RATIONALE_CODES
-    assert vocabulary.RATIONALE_CODES[-1] == "long_horizon_hold"
+    # later migrations (hk 8024) append codes; this one ends at long_horizon_hold
+    upto = tuple(module.NEW_RATIONALE_CODES)
+    assert upto == vocabulary.RATIONALE_CODES[: len(upto)]
+    assert upto[-1] == "long_horizon_hold"
     assert "long_horizon_hold" in vocabulary.WATCH_REASONS
     # the widening is additive: the hk 8002 words stay
     assert module.OLD_TRIGGER_KINDS == vocabulary.TRIGGER_KINDS[:2]
@@ -87,7 +89,11 @@ def test_the_upgrade_checks_equal_the_model_checks() -> None:
     up = re.search(r"rationale_codes <@ ARRAY\[(.*?)\]::text\[\]", sql)
     assert found and up
     strip = lambda text: tuple(t.strip().strip("'") for t in text.split(","))  # noqa: E731
-    assert strip(up.group(1)) == strip(found.group(1)) == vocabulary.RATIONALE_CODES
+    # the model carries the latest text (hk 8024 appended codes); this revision's
+    # list is its prefix
+    assert strip(found.group(1)) == vocabulary.RATIONALE_CODES
+    assert strip(up.group(1)) == vocabulary.RATIONALE_CODES[: len(strip(up.group(1)))]
+    assert strip(up.group(1))[-1] == "long_horizon_hold"
 
 
 def test_the_migration_adds_one_nullable_column_and_no_table_grant_or_trigger() -> None:

@@ -581,7 +581,8 @@ async def _raw_plan(
     names = list(columns)
     if state == "active":
         values.update(_ACTIVE_NUMBERS, valid_until=now + timedelta(days=1))
-        names += list(_ACTIVE_NUMBERS)
+        # a caller may null a number the row must not carry (a reduce row's buy zone)
+        names += [name for name in _ACTIVE_NUMBERS if name not in columns]
     values.update(columns)
     # A JSON column gets an explicit cast, as the writer does.
     placeholders = [
@@ -763,8 +764,122 @@ async def test_a_reduce_long_horizon_row_is_accepted(db_session) -> None:
         judgement="reduce",
         thesis_state="weakened",
         next_review_date=_date(2095, 1, 8),
+        buy_limit_price=None,
+        buy_max_price=None,
     )
     await db_session.rollback()
+
+
+# --- hk 8024: reduce rows carry no buy zone ------------------------------------
+
+_REDUCE = {**_V2_GROUP, "side": "reduce"}
+_NO_BUY_ZONE = {"buy_limit_price": None, "buy_max_price": None}
+
+
+async def test_an_active_reduce_row_needs_no_buy_zone_and_may_not_carry_one(
+    db_session,
+) -> None:
+    await _raw_plan(
+        db_session, _symbol(), state="active", **_REDUCE, **_V2_ORDER, **_NO_BUY_ZONE
+    )
+    await db_session.rollback()
+    # a reduce row never carries a buy zone (v2_reduce_buy_zone)
+    with pytest.raises(IntegrityError):
+        await _raw_plan(db_session, _symbol(), state="active", **_REDUCE, **_V2_ORDER)
+    await db_session.rollback()
+
+
+async def test_a_buy_row_and_a_pre_v2_row_still_need_their_buy_zone(db_session) -> None:
+    with pytest.raises(IntegrityError):
+        await _raw_plan(
+            db_session,
+            _symbol(),
+            state="active",
+            **_V2_GROUP,
+            **_V2_ORDER,
+            **_NO_BUY_ZONE,
+        )
+    await db_session.rollback()
+    # a row stored before v2 has side NULL: the relaxed CHECK must not pass it
+    with pytest.raises(IntegrityError):
+        await _raw_plan(db_session, _symbol(), state="active", **_NO_BUY_ZONE)
+    await db_session.rollback()
+
+
+async def test_a_held_symbols_reduce_row_round_trips_and_keeps_its_version(
+    db_session,
+) -> None:
+    from app.services.level_plans import held
+    from tests.services.level_plans.test_held import _peak_bars
+
+    symbol = _symbol()
+    now = await _newest_now(db_session)
+    context = held.HeldContext(
+        held_quantity=Decimal(120),
+        account_quantities=(("kis:aaaaaaaaaaaaaaaa", Decimal(120)),),
+        reserved_quantity=Decimal(20),
+        session_date=now.date(),
+    )
+
+    def build(at: datetime) -> MarketPlans:
+        result = held.plan_held(
+            rules.PlanRequest(
+                market="kr",
+                symbol=symbol,
+                bars=_peak_bars(at),
+                cutoff=at,
+                observed_at=at,
+                expires_at=now + timedelta(days=6),
+            ),
+            context,
+        )
+        assert result.plan.state == "active"
+        return replace(
+            _batch(symbol, now=at, plan=result.plan),
+            inputs={symbol: {"held": result.record, "scoring_board": "sell"}},
+        )
+
+    first = await store.insert_batch(db_session, build(now))
+    second = await store.insert_batch(db_session, build(now + timedelta(minutes=30)))
+    await db_session.commit()
+
+    versions = (
+        (
+            await db_session.execute(
+                text(
+                    "SELECT plan_version, side, buy_limit_price, trigger_kind, "
+                    "price_method, quantity FROM public.level_plans "
+                    "WHERE symbol = :s ORDER BY id"
+                ),
+                {"s": symbol},
+            )
+        )
+        .mappings()
+        .all()
+    )
+    assert second > first
+    # the restated plan keeps its version: only explanation moved
+    assert [row["plan_version"] for row in versions] == [1, 1]
+    assert {row["side"] for row in versions} == {"reduce"}
+    assert versions[0]["buy_limit_price"] is None
+    assert versions[0]["trigger_kind"] == "bid_target_or_stop"
+    assert versions[0]["price_method"] == "limit_at_bid"
+    assert versions[0]["quantity"] == Decimal(100)
+
+    current = await service.read_current_v2(db_session, "kr", symbol=symbol)
+    (row,) = current["plans"]
+    assert row["side"] == "reduce" and row["held"]["decision"] == "reduce"
+    assert row["held"]["quantity"]["planned"] == "100"
+    assert row["order_price"]["params"]["max_slippage_bps"] == "100"
+    # every v1 read (a buy-zone shape with no side) leaves the reduce row out
+    legacy = await service.read_current(db_session, "kr", symbol=symbol)
+    assert legacy["plans"] == []
+    run = str(uuid4())
+    assert await service.read_derived_for_run(db_session, "kr", run, [symbol]) == {}
+    assert (
+        await service.read_as_of(db_session, "kr", symbol, now + timedelta(days=1))
+        is None
+    )
 
 
 async def test_the_v2_columns_are_append_only_too(db_session) -> None:

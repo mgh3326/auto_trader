@@ -87,7 +87,7 @@ def test_the_migration_checks_equal_the_model_checks() -> None:
     # hk 8003 widened exactly these two vocabulary CHECKs; the model carries the
     # latest text, the hk 8002 migration the original (pinned in the 8003 test).
     widened = {"v2_trigger_kind", "v2_price_method"}
-    added_later = {"v2_price_params"}  # hk 8003
+    added_later = {"v2_price_params", "v2_reduce_buy_zone"}  # hk 8003, hk 8024
     assert {k: v for k, v in module.CHECKS.items() if k not in widened} == {
         k: v for k, v in V2_CHECKS.items() if k not in widened | added_later
     }
@@ -100,7 +100,8 @@ def test_the_migration_checks_equal_the_model_checks() -> None:
     }
     assert set(model) == {
         f"ck_level_plans_{name}"
-        for name in module.CHECKS | {"v2_price_params": 0}.keys()
+        for name in module.CHECKS
+        | {"v2_price_params": 0, "v2_reduce_buy_zone": 0}.keys()
     }
     for name, expression in module.CHECKS.items():
         if name in widened:
