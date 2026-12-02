@@ -715,6 +715,7 @@ async def get_stock_detail_candles(
     symbol: str,
     user: Annotated[Any, Depends(get_authenticated_user)],
     period: str = Query("1d"),
+    venue: Literal["KRX", "NTX"] | None = Query(None),
 ) -> StockDetailCandlesResponse:
     _ = user
     try:
@@ -723,6 +724,7 @@ async def get_stock_detail_candles(
             symbol=symbol,
             period=period,
             provider=stock_detail_candle_provider,
+            venue=venue,
         )
     except UnsupportedPeriod as exc:
         raise HTTPException(status_code=400, detail=exc.code) from exc

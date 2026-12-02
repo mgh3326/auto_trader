@@ -56,7 +56,11 @@ from app.services.brokers.kis.live_order_expiry import (
     KR_REGULAR_OPEN_KST,
 )
 from app.services.market_events.session_calendar import is_trading_session
-from app.services.research_candles.minute_requests import RequestRecord, RequestStore
+from app.services.research_candles.minute_requests import (
+    RequestKey,
+    RequestRecord,
+    RequestStore,
+)
 from app.services.research_candles.session_segment import (
     TOSS_US_VENUE,
     session_segment_of,
@@ -141,6 +145,7 @@ class KisMinuteReader(Protocol):
         time_unit: int = 1,
         n: int = 200,
         end_time: str | None = None,
+        end_date: date | None = None,
     ) -> pd.DataFrame: ...
 
     async def inquire_overseas_minute_chart(
@@ -1594,6 +1599,25 @@ async def _with_earlier_us_pages(
     return frame, pages
 
 
+async def fetch_kr_request_page(
+    kis: KisMinuteReader,
+    key: RequestKey,
+    *,
+    latest_start: datetime,
+    historical_date: date | None = None,
+) -> pd.DataFrame:
+    """Read one KR page with the venue-specific collector cursor."""
+    date_arg = {"end_date": historical_date} if historical_date is not None else {}
+    return await kis.inquire_minute_chart(
+        key.symbol,
+        market=KR_VENUE_MARKET_CODE[key.venue],
+        time_unit=1,
+        n=200,
+        end_time=latest_start.astimezone(_KST).strftime("%H%M%S"),
+        **date_arg,
+    )
+
+
 async def _collect_request(
     kis: KisMinuteReader,
     writer: MinuteWriter | None,
@@ -1609,13 +1633,8 @@ async def _collect_request(
     start, end = window
     observed = clock()
     if key.market == "kr":
-        code = KR_VENUE_MARKET_CODE[key.venue]
-        frame = await kis.inquire_minute_chart(
-            key.symbol,
-            market=code,
-            time_unit=1,
-            n=200,
-            end_time=min(observed, end - BAR).astimezone(_KST).strftime("%H%M%S"),
+        frame = await fetch_kr_request_page(
+            kis, key, latest_start=min(observed, end - BAR)
         )
         frame, pages = await _with_earlier_page(
             kis,
