@@ -38,7 +38,7 @@ import asyncio
 import logging
 import uuid
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Any, Literal, Protocol
@@ -615,6 +615,7 @@ TARGET_ORIGIN_ORDER = (
     "kis_holdings",
     "manual_holdings",
     "fixed_list",
+    "candidate_scoring",
     "intraday_movers",
     "screener_snapshot",
     "screener_pick_log",
@@ -624,13 +625,21 @@ TARGET_ORIGIN_ORDER = (
 #: (today's 6154 first captures). ``screener_snapshot`` = pre-open screen top N.
 #: ``screener_pick_log`` = the remainder.
 TIER_FIXED = "fixed"
-TIER_ORDER = (TIER_FIXED, "intraday_movers", "screener_snapshot", "screener_pick_log")
+TIER_ORDER = (
+    TIER_FIXED,
+    "candidate_scoring",
+    "intraday_movers",
+    "screener_snapshot",
+    "screener_pick_log",
+)
 CUT_REASON_BUDGET = "budget_cut"
 DEFAULT_SCREENER_TOP_N = 20
 DEFAULT_MAX_SYMBOLS = 150
 DEFAULT_FIXED_BUDGET = 50
 DEFAULT_INTRADAY_BUDGET = 40
 DEFAULT_SCREENER_BUDGET = 60
+DEFAULT_SCORING_TOP_N = 30
+DEFAULT_SCORING_BUDGET = 60
 #: hk 6554: US movers below this dollar volume rank after the ones at or above it
 #: (a bucket, not an exclusion). A default, to be re-checked on real dry-run data.
 DEFAULT_US_MOVER_DOLLAR_VOLUME_FLOOR = Decimal("100000")
@@ -653,6 +662,7 @@ class TierSpec:
     budget: int | None
     exempt: bool = False
     protected: frozenset[str] = frozenset()
+    spill: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -665,6 +675,7 @@ class TierReport:
     candidates: int  # not already taken by a higher tier
     selected: int
     cut: int
+    reason: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -703,7 +714,9 @@ def select_tiered(tiers: Sequence[TierSpec], max_symbols: int) -> TieredSelectio
             s for s in open_symbols if s not in spec.protected
         ]
         kept_count = sum(1 for s in candidates if s in spec.protected)
-        pool = None if spec.budget is None else spec.budget + carry
+        pool = (
+            None if spec.budget is None else spec.budget + (carry if spec.spill else 0)
+        )
         if spec.exempt:
             take = candidates
         else:
@@ -718,7 +731,16 @@ def select_tiered(tiers: Sequence[TierSpec], max_symbols: int) -> TieredSelectio
         chosen.extend(take)
         chosen_set.update(take)
         remaining = max(remaining - len(take), 0)
-        carry = 0 if pool is None else max(pool - len(take), 0)
+        if pool is None:
+            carry = 0
+        elif spec.spill:
+            carry = max(pool - len(take), 0)
+        elif candidates:
+            carry = 0
+        else:
+            # An empty isolated tier is transparent to earlier tiers' unused
+            # budget, preserving the established lower-tier selection.
+            pass
         reports.append((spec, candidates, take, pool))
 
     cuts = [
@@ -795,6 +817,7 @@ def targets_report(targets: TargetSet) -> dict[str, Any]:
                 "candidates": t.candidates,
                 "selected": t.selected,
                 "cut": t.cut,
+                **({"reason": t.reason} if t.reason is not None else {}),
             }
             for t in targets.tiers
         ],
@@ -897,21 +920,25 @@ async def build_targets(
     fixed_budget: int = DEFAULT_FIXED_BUDGET,
     intraday_budget: int = DEFAULT_INTRADAY_BUDGET,
     screener_budget: int = DEFAULT_SCREENER_BUDGET,
+    scoring_top_n: int = DEFAULT_SCORING_TOP_N,
+    scoring_budget: int = DEFAULT_SCORING_BUDGET,
     us_mover_dollar_volume_floor: Decimal = DEFAULT_US_MOVER_DOLLAR_VOLUME_FLOOR,
 ) -> TargetSet:
     """Tiered selection under ``max_symbols`` (hk 6299).
 
     1. ``fixed``: KIS + manual holdings and the fixed list. Never cut; its unused
        part of ``fixed_budget`` spills to the next tier.
-    2. ``intraday_movers``: today's first captures — hk 6154 for KR, ordered by
+    2. ``candidate_scoring``: fresh stored buy-board top N, all sell/cash-raising
+       rows and the current operator watchlist; ``scoring_budget``.
+    3. ``intraday_movers``: today's first captures — hk 6154 for KR, ordered by
        earliest capture then best rank. For US (hk 6510 rows, ET trading day, hk
        6554) every run of today is scored by ``us_mover_score.score_us_movers``:
        assets ``unknown`` last, a dollar-volume floor bucket, best rank, then
        dollar volume; warrants excluded. ``intraday_budget``. A symbol that already has minute rows
        today is protected from the budget (never demoted the same day).
-    3. ``screener_snapshot``: top ``screener_top_n`` of every active preset, by best
+    4. ``screener_snapshot``: top ``screener_top_n`` of every active preset, by best
        rank; ``screener_budget``.
-    4. ``screener_pick_log``: today's admitted symbols, the remainder of the cap.
+    5. ``screener_pick_log``: today's admitted symbols, the remainder of the cap.
 
     Symbols a tier does not take remain eligible for the lower tiers; the ones
     nobody takes are reported in ``cuts`` with their tier and reason. ``truncated``
@@ -947,6 +974,20 @@ async def build_targets(
         errors.append({"origin": "manual_holdings", "error_class": type(exc).__name__})
 
     found["fixed_list"] = parse_symbol_list(market, fixed_symbols_raw)
+
+    scoring_symbols: list[str] = []
+    scoring_reason: str | None = None
+    try:
+        scoring_symbols, scoring_reason = await candidate_scoring_symbols(
+            session=session, market=market, now=now, top_n=scoring_top_n
+        )
+        found["candidate_scoring"] = scoring_symbols
+    except Exception as exc:  # noqa: BLE001 - other origins still count
+        await session.rollback()
+        scoring_reason = "source_unavailable"
+        errors.append(
+            {"origin": "candidate_scoring", "error_class": type(exc).__name__}
+        )
 
     try:
         ranked, snapshot_errors = await snapshot_top_symbols(
@@ -1060,6 +1101,12 @@ async def build_targets(
     specs = [
         TierSpec(TIER_FIXED, fixed_tier, budget=fixed_budget, exempt=True),
         TierSpec(
+            "candidate_scoring",
+            found.get("candidate_scoring", []),
+            budget=scoring_budget,
+            spill=False,
+        ),
+        TierSpec(
             "intraday_movers",
             mover_candidates,
             budget=intraday_budget,
@@ -1077,6 +1124,13 @@ async def build_targets(
         TierSpec("screener_pick_log", found.get("screener_pick_log", []), budget=None)
     )
     selection = select_tiered(specs, max_symbols)
+
+    tier_reports = [
+        replace(tier, reason=scoring_reason)
+        if tier.tier == "candidate_scoring"
+        else tier
+        for tier in selection.tiers
+    ]
 
     cuts = selection.cuts
     decisions: dict[str, Any] | None = None
@@ -1116,10 +1170,80 @@ async def build_targets(
         errors=errors,
         truncated=selection.truncated,
         backfill=backfill,
-        tiers=selection.tiers,
+        tiers=tier_reports,
         cuts=cuts,
         decisions=decisions,
     )
+
+
+async def candidate_scoring_symbols(
+    *, session: AsyncSession, market: Market, now: datetime, top_n: int
+) -> tuple[list[str], str | None]:
+    """Read the latest fresh scoring boards and operator watchlist (SELECT only)."""
+    run_result = await session.execute(
+        text("""
+            SELECT stored_at, payload
+            FROM review.candidate_scoring_runs
+            WHERE market = :market
+            ORDER BY cutoff_at DESC, stored_at DESC, id DESC
+            LIMIT 1
+        """),
+        {"market": market},
+    )
+    run = run_result.mappings().one_or_none()
+    reason: str | None = None
+    ordered: list[str] = []
+    if run is None:
+        reason = "no_scoring_run"
+    elif run["stored_at"] < now - timedelta(days=1):
+        reason = "scoring_run_stale"
+    else:
+        payload = run["payload"]
+        if isinstance(payload, Mapping):
+            buy = payload.get("buy")
+            if isinstance(buy, list):
+                ranked = [
+                    (row.get("rank"), index, row.get("symbol"))
+                    for index, row in enumerate(buy)
+                    if isinstance(row, Mapping)
+                    and isinstance(row.get("rank"), int)
+                    and not isinstance(row.get("rank"), bool)
+                    and row["rank"] >= 1
+                ]
+                ranked.sort(key=lambda item: (item[0], item[1]))
+                ordered.extend(
+                    symbol
+                    for _, _, symbol in ranked[: max(int(top_n), 0)]
+                    if isinstance(symbol, str)
+                )
+            for board in ("sell", "cash_raising"):
+                rows = payload.get(board)
+                if isinstance(rows, list):
+                    ordered.extend(
+                        row.get("symbol")
+                        for row in rows
+                        if isinstance(row, Mapping)
+                        and isinstance(row.get("symbol"), str)
+                    )
+
+    watchlist_market = "us_day" if market == "us" else market
+    watch_result = await session.execute(
+        text("""
+            SELECT symbol
+            FROM public.operator_watchlist_current
+            WHERE market = :market
+            ORDER BY symbol
+        """),
+        {"market": watchlist_market},
+    )
+    ordered.extend(
+        value for value in watch_result.scalars().all() if isinstance(value, str)
+    )
+    return list(
+        dict.fromkeys(
+            symbol for raw in ordered if (symbol := normalize_symbol(market, raw))
+        )
+    ), reason
 
 
 def _us_decisions(
