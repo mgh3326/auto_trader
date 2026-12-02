@@ -15,7 +15,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "20261202_hk8035_kr_program"
-down_revision: str | None = "20261202_hk8003_plan_v2_rule"
+down_revision: str | None = "20261202_hk8024_reduce_rows"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
