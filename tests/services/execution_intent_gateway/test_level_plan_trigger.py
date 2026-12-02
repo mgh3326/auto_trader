@@ -32,6 +32,7 @@ from app.services.execution_intent_gateway.kis_mock_forwarder import (
     followup_refusal,
     order_correlation_id,
 )
+from app.services.execution_intent_gateway.level_plan_funding import Funding
 from app.services.execution_intent_gateway.level_plan_issuer import (
     IssueRequest,
     LevelPlanRefused,
@@ -48,6 +49,7 @@ from tests.services.execution_intent_gateway.level_plan_support import (
     LevelTable,
     MemoryWriter,
     fake_close,
+    make_funding,
     plan_row,
 )
 from tests.services.execution_intent_gateway.support import ENABLED, FakeKillSwitch
@@ -88,6 +90,7 @@ class World:
     writer: MemoryWriter
     source: FakeSource
     events: list[str]
+    funding: Funding
 
     def new_gateway(self) -> IntentGateway:
         """A gateway of a process that started after a reconnect: the same
@@ -112,6 +115,7 @@ class World:
             self.writer,
             request=IssueRequest(plan_id=plan_id, position=0, account_ref=ACCOUNT),
             now=NOW,
+            funding=self.funding,
             cancel=send_cancel if cancel else None,
             session_close=fake_close,
         )
@@ -145,6 +149,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     w.evidence = FakeEvidence(events=w.events)
     w.writer = MemoryWriter(w.store, events=w.events)
     w.source = FakeSource(w.table, w.store, events=w.events)
+    w.funding = make_funding()
 
     async def with_precondition(
         self: Any,

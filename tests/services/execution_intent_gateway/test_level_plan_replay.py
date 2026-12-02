@@ -192,3 +192,61 @@ def test_the_replay_modules_reach_no_database_or_broker() -> None:
                 names = [alias.name for alias in node.names]
             for name in names:
                 assert not name.startswith(forbidden), f"{path.name}: {name}"
+
+
+def _two_ranked_plans(tmp: Path) -> Path:
+    """The example response with a second active plan that outranks the first."""
+    response = yaml.safe_load(EXAMPLE.read_text(encoding="utf-8"))
+    first = next(p for p in response["plans"] if p["plan_id"] == 90001)
+    better = {**first, "plan_id": 90010, "symbol": "654321", "scoring_rank": 1}
+    response["plans"].append(better)
+    path = tmp / "plans.yaml"
+    path.write_text(yaml.safe_dump(response), encoding="utf-8")
+    return path
+
+
+def test_plans_triggering_together_are_funded_in_rank_order_from_the_cash(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    plans = _two_ranked_plans(tmp_path)
+    events = [
+        {"do": "trigger_batch", "plan_ids": [90001, 90010]},
+        {"do": "trigger_batch", "plan_ids": [90001, 90010]},
+        {"do": "cash", "krw": 5_000_000},
+        {"do": "trigger_batch", "plan_ids": [90001, 90010]},
+    ]
+    events_path = tmp_path / "events.yaml"
+    events_path.write_text(yaml.safe_dump(events), encoding="utf-8")
+    code = cli.main(
+        [
+            "--plans",
+            str(plans),
+            "--account-ref",
+            ACCOUNT,
+            "--now",
+            NOW,
+            "--events",
+            str(events_path),
+            "--cash-krw",
+            "2000000",
+        ]
+    )
+    report = json.loads(capsys.readouterr().out)
+    assert code == 0
+    first, again, _, later = report["steps"]
+    funded, short = first["plans"]  # request order: 90001 (rank 3), 90010 (rank 1)
+    assert short["plan_id"] == 90010 and short["issue"]["created"] is True
+    assert funded["issue"]["refused"] == "not_funded"
+    assert funded["issue"]["detail"]["reason"] == "insufficient_cash"
+    # The same trigger again: the funded plan's intent is returned, the other still
+    # does not fit (the first holds 1,500,000 of the 2,000,000).
+    assert again["plans"][1]["issue"]["created"] is False
+    assert again["plans"][0]["issue"]["refused"] == "not_funded"
+    # More cash arrives: the plan that waited is funded.
+    assert later["plans"][0]["issue"]["created"] is True
+    assert report["intents"] == 2 and report["sends"] == {"place": 2}
+
+
+def test_a_negative_cash_is_refused(capsys: pytest.CaptureFixture[str]) -> None:
+    code, _, err = _run(capsys, "--cash-krw", "-1")
+    assert code == 2 and "--cash-krw" in err

@@ -36,13 +36,16 @@ journal and ledger show as working.
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
+from collections import defaultdict
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any, Final, Protocol
-from uuid import UUID, uuid5
+from uuid import UUID, uuid4, uuid5
 from zoneinfo import ZoneInfo
 
 from pydantic import ValidationError
@@ -63,14 +66,27 @@ from app.services.execution_intent_gateway.decisions import (
 from app.services.execution_intent_gateway.kis_mock_forwarder import (
     OPEN_LEDGER_STATES,
 )
+from app.services.execution_intent_gateway.level_plan_funding import (
+    RESERVATION_LOOKBACK,
+    AccountLockBusy,
+    CashRead,
+    CashUnknown,
+    Funding,
+    FundingEntry,
+    ReservedBook,
+    check_fresh,
+    fit,
+    held_notional,
+    order_candidates,
+    reserved_book,
+    terminal_roots,
+)
 from app.services.execution_intent_gateway.level_plan_source import (
     LevelPlanRow,
     PriorIntent,
 )
 from app.services.execution_intent_gateway.plan_binding import (
     intent_unsettled,
-    ledger_row_settled,
-    order_roots,
     snapshot_of_level_plan,
 )
 from app.services.execution_intent_gateway.plan_issuer import IssueRefused
@@ -82,6 +98,8 @@ from app.services.execution_intent_gateway.query import (
     build_reconciliation,
 )
 from app.services.execution_intent_gateway.store import IntentConflict
+
+logger = logging.getLogger(__name__)
 
 _NAMESPACE: Final = UUID("8004c0de-0000-5000-8000-000000006939")
 _KST = ZoneInfo("Asia/Seoul")
@@ -140,6 +158,14 @@ REFUSAL_CODES: Final[frozenset[str]] = frozenset(
         "no_remaining_quantity",
         "intent_invalid",
         "intent_conflict",
+        # hk 8027: the account cannot pay for the buy (``not_funded``: the round ran
+        # and this plan did not fit, or sits behind one that did not) or the cash is
+        # not known (``cash_unknown``: nothing is issued, never read as 0).
+        "not_funded",
+        "cash_unknown",
+        # hk 8027: another round holds the account's lock for the whole wait; nothing
+        # was read or issued, and the trigger can be served again.
+        "account_busy",
     }
 )
 
@@ -406,28 +432,6 @@ class PriorAssessment:
 OTHER_BINDING: Final = "other_binding"
 
 
-def terminal_roots(
-    children: Sequence[ChildSnapshot], evidence: LedgerEvidence
-) -> dict[str, bool]:
-    """Which order roots the kis_mock ledger proves finished.
-
-    The same rule as ``plan_binding.KisMockLedgerSettlement`` (every ledger row
-    of the root settled, and at least one), read from the evidence already in
-    hand. A root with no ledger row is not proven.
-    """
-    terminal: dict[str, bool] = {}
-    for root in order_roots(children):
-        rows = evidence.orders_by_root.get(root, ())
-        terminal[root] = bool(rows) and all(
-            ledger_row_settled(
-                row.lifecycle_state,
-                {"broker_cancel_confirmed": row.broker_cancel_confirmed},
-            )
-            for row in rows
-        )
-    return terminal
-
-
 def cancel_blocker(
     children: Sequence[ChildSnapshot],
     evidence: LedgerEvidence,
@@ -536,6 +540,10 @@ class PlanSource(Protocol):
         self, *, account_ref: str, symbol: str, venue: str, exclude: UUID
     ) -> list[PriorIntent]: ...
 
+    async def account_buy_intents(self, *, since: datetime) -> list[PriorIntent]:
+        """Every kis_mock buy intent, any symbol, that can still hold cash at ``since``."""
+        ...
+
 
 class EvidenceReader(Protocol):
     async def read(
@@ -576,6 +584,9 @@ class IssueResult:
     #: The intent as the journal reads it; the entry order is built from this.
     snapshot: IntentSnapshot
     prior_filled_quantity: int = 0
+    #: How the account funded it (``None`` when an existing intent was returned: it
+    #: was funded when it was issued, and holds its reservation already).
+    funding: FundingEntry | None = None
 
 
 def kis_mock_account_ref() -> str | None:
@@ -608,22 +619,32 @@ def krx_session_close(day: date) -> tuple[str, datetime | None]:
     return ("open", None) if bounds is None else ("open", bounds[1])
 
 
-async def issue_level_plan_intent(
+@dataclass(frozen=True, slots=True)
+class Prepared:
+    """A plan version that passed every check except the account's cash."""
+
+    request: IssueRequest
+    row: LevelPlanRow
+    account_ref: str
+    intent: LevelPlanIntentV3
+    prior_filled_quantity: int
+
+
+async def _prepare(
     source: PlanSource,
     evidence: EvidenceReader,
-    writer: IntentWriter,
     *,
     request: IssueRequest,
     now: datetime,
-    cancel: CancelSender | None = None,
-    session_close: Callable[[date], tuple[str, datetime | None]] = krx_session_close,
-) -> IssueResult:
-    """Read the plan version, check the orders it would replace, store its intent.
+    cancel: CancelSender | None,
+    session_close: Callable[[date], tuple[str, datetime | None]],
+) -> Prepared | IssueResult:
+    """Everything an issue checks before it needs the account's cash.
 
-    Raises :class:`LevelPlanRefused` (nothing stored) for anything not issuable.
+    The plan row, its version, the account, the session, an existing intent for the
+    plan and day (returned as it is: one trigger, one intent), and the earlier orders
+    on the symbol (read before any is cancelled). Raises :class:`LevelPlanRefused`.
     """
-    if now.utcoffset() is None:
-        raise ValueError("now must be timezone-aware")
     if request.position < 0:
         raise LevelPlanRefused("position_invalid")
     row = await source.plan(request.plan_id)
@@ -770,31 +791,358 @@ async def issue_level_plan_intent(
             {"intents": [str(s.intent_id) for s in assessment.unsettled]},
         )
 
+    prior_filled = assessment.filled_quantity or 0
     intent = build_level_plan_intent(
         row=row,
         parsed=parsed,
         account_ref=account_ref,
         position=request.position,
-        prior_filled_quantity=assessment.filled_quantity or 0,
+        prior_filled_quantity=prior_filled,
         issue_day=issue_day,
         session_close=close,
     )
-    try:
-        await writer.store_intent(intent, now=now)
-    except IntentConflict as exc:
-        raise LevelPlanRefused("intent_conflict") from exc
-    return IssueResult(
-        intent_id=intent.intent_id,
-        created=True,
+    return Prepared(
+        request=request,
+        row=row,
+        account_ref=account_ref,
         intent=intent,
-        snapshot=snapshot_of_level_plan(intent),
-        prior_filled_quantity=assessment.filled_quantity or 0,
+        prior_filled_quantity=prior_filled,
     )
+
+
+@dataclass(frozen=True, slots=True)
+class BatchEntry:
+    """The outcome of one request of a round: an issue, or the refusal."""
+
+    request: IssueRequest
+    result: IssueResult | None = None
+    refusal: LevelPlanRefused | None = None
+
+
+async def reserved_for_account(
+    source: PlanSource, evidence: EvidenceReader, *, now: datetime
+) -> ReservedBook:
+    """What every earlier buy intent of the mock account still holds.
+
+    Each intent's hold is derived from its journal and the ledger evidence
+    (:func:`held_notional`), so a cancel the ledger confirms releases it and a fill
+    consumes it, and an intent whose order the evidence cannot place stays held.
+    """
+    held = []
+    for prior in await source.account_buy_intents(since=now - RESERVATION_LOOKBACK):
+        # The same children the other readers pass: a child proven never sent is
+        # not an order and has nothing to read.
+        sent = tuple(c for c in prior.children if c.state not in NEVER_SENT_STATES)
+        reading = await evidence.read(prior.intent, sent) if sent else LedgerEvidence()
+        held.append(held_notional(prior.intent, prior.children, reading, now=now))
+    return reserved_book(held)
+
+
+def _funding_entry(
+    prepared: Prepared,
+    *,
+    round_id: UUID,
+    now: datetime,
+    outcome: str,
+    reason: str,
+    cash: CashRead | None,
+    reserved: int | None,
+    available: int | None,
+    funded: bool,
+) -> FundingEntry:
+    row = prepared.row
+    return FundingEntry(
+        round_id=round_id,
+        account_ref=prepared.account_ref,
+        plan_id=row.plan_id,
+        plan_version=row.plan_version,
+        symbol=row.symbol,
+        scoring_run_id=row.scoring_run_id,
+        scoring_rank=row.scoring_rank,
+        scoring_score=row.scoring_score,
+        requested_krw=prepared.intent.max_notional_krw,
+        outcome=outcome,
+        reason=reason,
+        cash_krw=None if cash is None else cash.orderable_krw,
+        cash_read_at=None if cash is None else cash.read_at,
+        reserved_krw=reserved,
+        available_krw=available,
+        intent_id=prepared.intent.intent_id if funded else None,
+        decided_at=now,
+    )
+
+
+async def _fund_round(
+    source: PlanSource,
+    evidence: EvidenceReader,
+    writer: IntentWriter,
+    funding: Funding,
+    pending: Sequence[tuple[int, Prepared]],
+    *,
+    now: datetime,
+) -> tuple[dict[int, BatchEntry], list[FundingEntry]]:
+    """Fund the prepared plans of one account from its orderable cash, in rank order.
+
+    The caller holds the account lock. The cash is read once; the earlier intents'
+    holds come out of the journal and ledger evidence after the lock was taken, so
+    two rounds never fund from the same cash. The first plan that does not fit stops
+    the round (strict priority), and an unknown cash funds nobody.
+    """
+    results: dict[int, BatchEntry] = {}
+    records: list[FundingEntry] = []
+    round_id = uuid4()
+    cash: CashRead | None = None
+    cash_error: CashUnknown | None = None
+    try:
+        cash = check_fresh(await funding.cash.read(), now=now)
+    except CashUnknown as unknown:
+        cash_error = unknown
+    reserved = 0
+    if cash is not None:
+        reserved = (await reserved_for_account(source, evidence, now=now)).total_krw
+    available = None if cash is None else cash.orderable_krw - reserved
+    # One trigger delivered twice in one round is one plan and one intent.
+    ordered = order_candidates(
+        list(pending),
+        rank=lambda item: item[1].row.scoring_rank,
+        score=lambda item: item[1].row.scoring_score,
+        plan_id=lambda item: item[1].row.plan_id,
+    )
+    decided: dict[UUID, BatchEntry] = {}
+    stopped = False
+    for index, prepared in ordered:
+        intent_id = prepared.intent.intent_id
+        first = decided.get(intent_id)
+        if first is not None:
+            results[index] = BatchEntry(
+                prepared.request,
+                result=(
+                    None
+                    if first.result is None
+                    else IssueResult(
+                        intent_id=intent_id,
+                        created=False,
+                        intent=None,
+                        snapshot=first.result.snapshot,
+                    )
+                ),
+                refusal=first.refusal,
+            )
+            continue
+        need = prepared.intent.max_notional_krw
+        if cash_error is not None or cash is None or available is None:
+            reason = "cash_read_failed" if cash_error is None else cash_error.reason
+            records.append(
+                _funding_entry(
+                    prepared,
+                    round_id=round_id,
+                    now=now,
+                    outcome="cash_unknown",
+                    reason=reason,
+                    cash=None,
+                    reserved=None,
+                    available=None,
+                    funded=False,
+                )
+            )
+            entry = BatchEntry(
+                prepared.request,
+                refusal=LevelPlanRefused("cash_unknown", {"reason": reason}),
+            )
+        else:
+            step = fit(requested_krw=need, available_krw=available, stopped=stopped)
+            stopped = step.stopped
+            if not step.funded:
+                records.append(
+                    _funding_entry(
+                        prepared,
+                        round_id=round_id,
+                        now=now,
+                        outcome="not_funded",
+                        reason=step.reason,
+                        cash=cash,
+                        reserved=reserved,
+                        available=available,
+                        funded=False,
+                    )
+                )
+                entry = BatchEntry(
+                    prepared.request,
+                    refusal=LevelPlanRefused(
+                        "not_funded",
+                        {
+                            "reason": step.reason,
+                            "requested_krw": need,
+                            "available_krw": available,
+                            "cash_krw": cash.orderable_krw,
+                            "reserved_krw": reserved,
+                            "scoring_rank": prepared.row.scoring_rank,
+                        },
+                    ),
+                )
+            else:
+                try:
+                    await writer.store_intent(prepared.intent, now=now)
+                except IntentConflict:
+                    entry = BatchEntry(
+                        prepared.request, refusal=LevelPlanRefused("intent_conflict")
+                    )
+                else:
+                    available = step.available_krw
+                    record = _funding_entry(
+                        prepared,
+                        round_id=round_id,
+                        now=now,
+                        outcome="funded",
+                        reason=step.reason,
+                        cash=cash,
+                        reserved=reserved,
+                        available=available + need,
+                        funded=True,
+                    )
+                    records.append(record)
+                    entry = BatchEntry(
+                        prepared.request,
+                        result=IssueResult(
+                            intent_id=intent_id,
+                            created=True,
+                            intent=prepared.intent,
+                            snapshot=snapshot_of_level_plan(prepared.intent),
+                            prior_filled_quantity=prepared.prior_filled_quantity,
+                            funding=record,
+                        ),
+                    )
+        decided[intent_id] = entry
+        results[index] = entry
+    return results, records
+
+
+async def issue_level_plan_intents(
+    source: PlanSource,
+    evidence: EvidenceReader,
+    writer: IntentWriter,
+    *,
+    requests: Sequence[IssueRequest],
+    now: datetime,
+    funding: Funding,
+    cancel: CancelSender | None = None,
+    session_close: Callable[[date], tuple[str, datetime | None]] = krx_session_close,
+) -> list[BatchEntry]:
+    """Issue the intents of plans that triggered together, funded in rank order.
+
+    Every request first passes the checks of :func:`_prepare` (policy, price and
+    limits: nothing here is funded that could not be issued). The survivors of one
+    account then share a funding round under that account's lock: ordered by scoring
+    rank, each reserves its notional from the account's orderable cash less what the
+    earlier intents still hold, and the first that does not fit ends the round. The
+    result is in request order; a refusal never raises here.
+    """
+    if now.utcoffset() is None:
+        raise ValueError("now must be timezone-aware")
+    entries: dict[int, BatchEntry] = {}
+    groups: dict[str, list[int]] = defaultdict(list)
+    for index, request in enumerate(requests):
+        ref = request.account_ref
+        # An unusable account reference never reaches funding: ``_prepare`` refuses
+        # it in its usual place, with no lock taken.
+        groups[ref if ref and _ACCOUNT_REF.fullmatch(ref) else ""].append(index)
+
+    async def prepare(indexes: Sequence[int]) -> list[tuple[int, Prepared]]:
+        pending: list[tuple[int, Prepared]] = []
+        for index in indexes:
+            request = requests[index]
+            try:
+                prepared = await _prepare(
+                    source,
+                    evidence,
+                    request=request,
+                    now=now,
+                    cancel=cancel,
+                    session_close=session_close,
+                )
+            except LevelPlanRefused as refused:
+                entries[index] = BatchEntry(request, refusal=refused)
+                continue
+            if isinstance(prepared, IssueResult):
+                entries[index] = BatchEntry(request, result=prepared)
+            else:
+                pending.append((index, prepared))
+        return pending
+
+    for account_ref, indexes in groups.items():
+        if not account_ref:
+            await prepare(indexes)  # every one of these is refused
+            continue
+        async with AsyncExitStack() as stack:
+            try:
+                await stack.enter_async_context(funding.lock.hold(account_ref))
+            except AccountLockBusy:
+                # Another round holds the account. Nothing was read or issued: the
+                # caller's trigger is simply not served yet.
+                for index in indexes:
+                    entries[index] = BatchEntry(
+                        requests[index], refusal=LevelPlanRefused("account_busy")
+                    )
+                continue
+            pending = await prepare(indexes)
+            if not pending:
+                continue
+            results, records = await _fund_round(
+                source, evidence, writer, funding, pending, now=now
+            )
+            entries.update(results)
+            if funding.recorder is not None:
+                try:
+                    await funding.recorder.record(records)
+                except Exception as exc:  # noqa: BLE001 - evidence, not authority
+                    # The intents are stored: a record that cannot be written must
+                    # not turn a funded round into an error, and must not be retried
+                    # into a second reservation.
+                    logger.warning(
+                        "level plan funding decisions not recorded: error_class=%s",
+                        type(exc).__name__,
+                    )
+    return [entries[index] for index in range(len(requests))]
+
+
+async def issue_level_plan_intent(
+    source: PlanSource,
+    evidence: EvidenceReader,
+    writer: IntentWriter,
+    *,
+    request: IssueRequest,
+    now: datetime,
+    funding: Funding,
+    cancel: CancelSender | None = None,
+    session_close: Callable[[date], tuple[str, datetime | None]] = krx_session_close,
+) -> IssueResult:
+    """Read the plan version, check the orders it would replace, fund and store it.
+
+    One request of :func:`issue_level_plan_intents`. Raises :class:`LevelPlanRefused`
+    (nothing stored) for anything not issuable, including ``not_funded`` and
+    ``cash_unknown``.
+    """
+    (entry,) = await issue_level_plan_intents(
+        source,
+        evidence,
+        writer,
+        requests=[request],
+        now=now,
+        funding=funding,
+        cancel=cancel,
+        session_close=session_close,
+    )
+    if entry.refusal is not None:
+        raise entry.refusal
+    if entry.result is None:  # pragma: no cover - a BatchEntry has one of the two
+        raise RuntimeError("batch entry has neither a result nor a refusal")
+    return entry.result
 
 
 __all__ = [
     "ACCOUNT_TYPE",
     "REFUSAL_CODES",
+    "BatchEntry",
     "IssueRequest",
     "IssueResult",
     "LevelPlanRefused",
@@ -807,9 +1155,11 @@ __all__ = [
     "cancel_key",
     "check_row",
     "issue_level_plan_intent",
+    "issue_level_plan_intents",
     "kis_mock_account_ref",
     "krx_session_close",
     "level_plan_intent_id",
+    "reserved_for_account",
     "submit_key",
     "trigger_child",
 ]

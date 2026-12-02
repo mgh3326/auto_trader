@@ -12,7 +12,11 @@ anywhere and prints what a delivery sequence would do:
   (hk 8003), so a trigger through it is the same trigger;
 * ``publish`` — the producer stores a newer version of a plan;
 * ``settle`` — the broker confirmed the cancel of a plan's order and the ledger
-  reconciled it (optionally with a filled quantity).
+  reconciled it (optionally with a filled quantity);
+* ``trigger_batch`` — several plans triggered together (``plan_ids``): the issuer
+  funds them in scoring-rank order from the account's cash (hk 8027);
+* ``cash`` — the broker's orderable cash changes (``krw``: a fill debited it, a
+  cancel credited it).
 
 The gateway, the issuer, the v3 plan guard and the journal rule (a key is never
 sent twice) are the production code; only the stores and the forwarder are
@@ -22,8 +26,9 @@ against the test harness the other E1 replays use.
 
 from __future__ import annotations
 
+import contextlib
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -46,11 +51,15 @@ from app.services.execution_intent_gateway.decisions import (
 )
 from app.services.execution_intent_gateway.forward_result import ForwardResult
 from app.services.execution_intent_gateway.gateway import GatewayOutcome, IntentGateway
+from app.services.execution_intent_gateway.level_plan_funding import (
+    CashRead,
+    Funding,
+)
 from app.services.execution_intent_gateway.level_plan_issuer import (
     IssueRequest,
-    LevelPlanRefused,
+    IssueResult,
     cancel_key,
-    issue_level_plan_intent,
+    issue_level_plan_intents,
     krx_session_close,
     trigger_child,
 )
@@ -74,7 +83,11 @@ from app.services.execution_intent_gateway.store import (
 from app.services.kis_mock_runner.control import KillMode, KillSwitchState
 
 GATEWAY_ENV: Final = {"EXECUTION_INTENT_GATEWAY_ENABLED": "true"}
-EVENT_KINDS: Final = frozenset({"trigger", "reconnect", "restate", "publish", "settle"})
+EVENT_KINDS: Final = frozenset(
+    {"trigger", "trigger_batch", "reconnect", "restate", "publish", "settle", "cash"}
+)
+#: The dry run's default orderable cash: a mock account with room for everything.
+DEFAULT_CASH_KRW: Final = 100_000_000
 
 
 class ReplayInputError(ValueError):
@@ -131,6 +144,14 @@ def plan_from_api(plan: Mapping[str, Any], response: Mapping[str, Any]) -> Level
             invalidation_price=_decimal(plan.get("invalidation_price")),
             mock_only=bool(plan.get("mock_only")),
             data_cutoff=_time(plan["data_cutoff"]),
+            scoring_rank=(
+                None if plan.get("scoring_rank") is None else int(plan["scoring_rank"])
+            ),
+            scoring_score=(
+                None
+                if plan.get("scoring_score") is None
+                else str(plan["scoring_score"])
+            ),
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise ReplayInputError(f"unreadable plan row: {exc!r}") from exc
@@ -377,8 +398,15 @@ class DryPlanGuard:
 class DryWorld:
     """The plan table, journal, ledger and gateway of one replay."""
 
-    def __init__(self, rows: Sequence[LevelPlanRow], *, now: datetime) -> None:
+    def __init__(
+        self,
+        rows: Sequence[LevelPlanRow],
+        *,
+        now: datetime,
+        cash_krw: int = DEFAULT_CASH_KRW,
+    ) -> None:
         self.now = now
+        self.cash_krw = cash_krw
         self.rows: dict[int, LevelPlanRow] = {row.plan_id: row for row in rows}
         self.ledger = _Ledger()
         self.forwarder = DryForwarder()
@@ -433,11 +461,42 @@ class DryWorld:
             )
         return found
 
+    async def account_buy_intents(self, *, since: datetime) -> list[PriorIntent]:
+        return [
+            PriorIntent(
+                intent=intent,
+                children=tuple(self.store.of(intent.intent_id)),
+                batch_session_date=None,
+            )
+            for intent in self.store.intents.values()
+            if intent.account == "kis_mock"
+            and intent.side == "buy"
+            and intent.expires_at >= since
+        ]
+
     # EvidenceReader
     async def read(
         self, intent: IntentSnapshot, children: Sequence[ChildSnapshot]
     ) -> LedgerEvidence:
         return self.ledger.evidence(children, self.day_text)
+
+
+class _DryCash:
+    """The broker's orderable cash: whatever the scenario last set."""
+
+    def __init__(self, world: DryWorld) -> None:
+        self._world = world
+
+    async def read(self) -> CashRead:
+        return CashRead(orderable_krw=self._world.cash_krw, read_at=self._world.now)
+
+
+class _DryLock:
+    """There is one process: the account lock has nothing to serialize."""
+
+    @contextlib.asynccontextmanager
+    async def hold(self, account_ref: str) -> AsyncIterator[None]:
+        yield
 
 
 def _kst() -> Any:
@@ -472,12 +531,16 @@ async def replay(
     account_ref: str,
     now: datetime,
     use_real_calendar: bool = False,
+    cash_krw: int = DEFAULT_CASH_KRW,
 ) -> dict[str, Any]:
     """Run ``events`` against the plans of a ``level-plans/v2`` response."""
     plans = response.get("plans")
     if not isinstance(plans, list) or not plans:
         raise ReplayInputError("the response has no plans[]")
-    world = DryWorld([plan_from_api(p, response) for p in plans], now=now)
+    world = DryWorld(
+        [plan_from_api(p, response) for p in plans], now=now, cash_krw=cash_krw
+    )
+    funding = Funding(cash=_DryCash(world), lock=_DryLock())
     close = krx_session_close if use_real_calendar else _all_open
     steps: list[dict[str, Any]] = []
 
@@ -524,37 +587,64 @@ async def replay(
                             event.get("filled", 0)
                         )
             step["plan_id"] = plan_id
-        else:  # trigger
-            plan_id = int(event.get("plan_id", -1))
-            step.update(plan_id=plan_id, event_id=event.get("event_id"))
-            try:
-                issued = await issue_level_plan_intent(
-                    world,
-                    world,
-                    world.store,
-                    request=IssueRequest(
+        elif kind == "cash":
+            world.cash_krw = int(event.get("krw", -1))
+            if world.cash_krw < 0:
+                raise ReplayInputError(f"event {index}: cash needs krw >= 0")
+            step["krw"] = world.cash_krw
+        else:  # trigger or trigger_batch
+            if kind == "trigger":
+                plan_ids = [int(event.get("plan_id", -1))]
+                step.update(plan_id=plan_ids[0], event_id=event.get("event_id"))
+            else:
+                plan_ids = [int(p) for p in event.get("plan_ids") or []]
+                if not plan_ids:
+                    raise ReplayInputError(
+                        f"event {index}: trigger_batch needs plan_ids"
+                    )
+                step.update(plan_ids=plan_ids, event_id=event.get("event_id"))
+            entries = await issue_level_plan_intents(
+                world,
+                world,
+                world.store,
+                requests=[
+                    IssueRequest(
                         plan_id=plan_id,
                         position=int(event.get("position", 0)),
                         account_ref=account_ref,
-                    ),
-                    now=now,
-                    cancel=cancel,
-                    session_close=close,
-                )
-            except LevelPlanRefused as refused:
-                step["issue"] = {
-                    "refused": refused.code,
-                    "detail": _jsonable(refused.detail),
-                }
-                steps.append(step)
-                continue
-            child = trigger_child(issued.snapshot)
-            step["issue"] = {
-                "intent_id": str(issued.intent_id),
-                "created": issued.created,
-            }
-            step["child_key"] = child.idempotency_key
-            step["gateway"] = _outcome(await world.gateway.handle(child, confirm=True))
+                    )
+                    for plan_id in plan_ids
+                ],
+                now=now,
+                funding=funding,
+                cancel=cancel,
+                session_close=close,
+            )
+            results = []
+            for plan_id, entry in zip(plan_ids, entries, strict=True):
+                item: dict[str, Any] = {"plan_id": plan_id}
+                if entry.refusal is not None:
+                    item["issue"] = {
+                        "refused": entry.refusal.code,
+                        "detail": _jsonable(entry.refusal.detail),
+                    }
+                else:
+                    issued = entry.result
+                    assert isinstance(issued, IssueResult)
+                    child = trigger_child(issued.snapshot)
+                    item["issue"] = {
+                        "intent_id": str(issued.intent_id),
+                        "created": issued.created,
+                    }
+                    item["child_key"] = child.idempotency_key
+                    item["gateway"] = _outcome(
+                        await world.gateway.handle(child, confirm=True)
+                    )
+                results.append(item)
+            if kind == "trigger":
+                step.update({k: v for k, v in results[0].items() if k != "plan_id"})
+            else:
+                step["plans"] = results
         steps.append(step)
 
     return {

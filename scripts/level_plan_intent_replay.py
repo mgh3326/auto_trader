@@ -14,8 +14,13 @@ the gateway sent or replayed, and how many orders would have reached the broker.
 ``--plans`` is a ``level-plans/v2`` read API response. Without ``--events`` the
 replay is: a trigger delivered twice, a reconnect replay, then a newer version of
 the symbol and a trigger for the old one. ``--events`` is a YAML/JSON list of
-``{do: trigger|reconnect|publish|settle, ...}`` steps (see
+``{do: trigger|trigger_batch|reconnect|restate|publish|settle|cash, ...}`` steps (see
 ``app/services/execution_intent_gateway/level_plan_replay.py``).
+
+``--cash-krw`` is the mock account's orderable cash (default 100,000,000): plans that
+trigger together are funded from it in scoring-rank order, an earlier intent holds
+its notional until the ledger finishes its order, and the first plan that does not
+fit is ``not_funded`` along with everything behind it.
 
 Exit codes: 0 done, 1 ``--expect-sends`` was not met, 2 the input is unusable.
 The issuer's session calendar is replaced by "every day closes at 15:30 KST"
@@ -35,6 +40,7 @@ from typing import Any
 import yaml
 
 from app.services.execution_intent_gateway.level_plan_replay import (
+    DEFAULT_CASH_KRW,
     ReplayInputError,
     default_events,
     replay,
@@ -53,6 +59,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--expect-sends", type=int)
     parser.add_argument("--real-calendar", action="store_true")
+    parser.add_argument(
+        "--cash-krw",
+        type=int,
+        default=DEFAULT_CASH_KRW,
+        help="the account's orderable cash (whole KRW, >= 0)",
+    )
     return parser
 
 
@@ -76,6 +88,8 @@ def _now(text: str) -> datetime:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
+        if args.cash_krw < 0:
+            raise ReplayInputError("--cash-krw must be >= 0")
         response = _load(args.plans)
         if not isinstance(response, dict):
             raise ReplayInputError("--plans is not a level-plans/v2 response")
@@ -89,6 +103,7 @@ def main(argv: list[str] | None = None) -> int:
                 account_ref=args.account_ref,
                 now=_now(args.now),
                 use_real_calendar=args.real_calendar,
+                cash_krw=args.cash_krw,
             )
         )
     except ReplayInputError as exc:
