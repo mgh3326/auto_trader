@@ -336,12 +336,14 @@ def test_coverage_counts_judged_candidates_and_exclusions_consistently():
     coverage = result["coverage"]
     assert coverage["judged_candidates"] == 3
     assert coverage["scored_candidates"] == 1
-    assert coverage["excluded_unknown_or_uncollected"] == 2
+    assert coverage["excluded_unknown_or_uncollected"] == 1
     assert coverage["non_signal_excluded"] == 1
     assert coverage["pending_outcome_excluded"] == 1
     assert coverage["preseen_spike_excluded"] == 1
     assert (
-        coverage["scored_candidates"] + coverage["excluded_unknown_or_uncollected"]
+        coverage["scored_candidates"]
+        + coverage["excluded_unknown_or_uncollected"]
+        + coverage["pending_outcome_excluded"]
         == coverage["judged_candidates"]
     )
 

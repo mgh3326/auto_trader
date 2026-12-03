@@ -238,7 +238,9 @@ def test_non_finite_or_invalid_return_is_reported_as_input_error(
     snapshot = _snapshot(net_return=value)
     snapshot_path = _registered_cli_fixture(tmp_path, monkeypatch, snapshot)
     assert cli.main(["--input-json", str(snapshot_path), "--look", "1"]) == 2
-    assert '"mode": "registered_study_read_only"' in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert '"mode": "registered_study_read_only"' in output
+    assert '"message": "net_return must be a finite decimal string"' in output
 
 
 def test_insufficient_evidence_uses_exit_code_three(monkeypatch, capsys):

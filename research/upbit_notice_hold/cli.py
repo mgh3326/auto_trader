@@ -106,12 +106,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         payload = _evaluate_registered_input(args.input_json, args.look)
     except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
-        print(
-            json.dumps(
-                {"mode": "registered_study_read_only", "error": type(exc).__name__},
-                sort_keys=True,
-            )
-        )
+        error = {"mode": "registered_study_read_only", "error": type(exc).__name__}
+        if str(exc) == "net_return must be a finite decimal string":
+            error["message"] = str(exc)
+        print(json.dumps(error, sort_keys=True))
         return 2
     print(json.dumps(payload, sort_keys=True))
     result = payload.get("result")
@@ -268,9 +266,9 @@ def _decimal(value: object) -> Decimal:
     try:
         parsed = Decimal(value)
     except InvalidOperation as exc:
-        raise ValueError("net_return must be a decimal string") from exc
+        raise ValueError("net_return must be a finite decimal string") from exc
     if not parsed.is_finite():
-        raise ValueError("net_return must be finite")
+        raise ValueError("net_return must be a finite decimal string")
     return parsed
 
 

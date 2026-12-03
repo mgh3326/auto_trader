@@ -264,21 +264,26 @@ def evaluate(
         "candidate_counts_by_state": dict(sorted(counts.items())),
         "judged_candidates": len(judged),
         "scored_candidates": len(scored),
-        "excluded_unknown_or_uncollected": len(judged) - len(scored),
+        "excluded_unknown_or_uncollected": sum(
+            not row.eligible_for_comparison for row in judged
+        ),
         "non_signal_excluded": len(classified) - len(signal_rows),
         "pending_outcome_excluded": sum(
-            row.candidate.net_return is None for row in judged
+            row.eligible_for_comparison and row.candidate.net_return is None
+            for row in judged
         ),
         "preseen_spike_excluded": sum(
             row.candidate.preseen_spike for row in signal_rows
         ),
     }
     if (
-        coverage["scored_candidates"] + coverage["excluded_unknown_or_uncollected"]
+        coverage["scored_candidates"]
+        + coverage["excluded_unknown_or_uncollected"]
+        + coverage["pending_outcome_excluded"]
         != coverage["judged_candidates"]
     ):
         raise AssertionError(
-            "scored and excluded candidate counts must equal judged count"
+            "scored, uncollected, and pending-outcome counts must equal judged count"
         )
 
     if not scored:
