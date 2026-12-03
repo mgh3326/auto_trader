@@ -1,7 +1,7 @@
 # app/services/brokers/kis/live_order_expiry.py
 """ROB-476/ROB-487 — pure day-order expiry classifier for KIS live KR orders.
 
-Decides whether a still-unfilled (PENDING-verdict) day order should be resolved
+Decides whether the unfilled remainder of a day order should be resolved
 to ``expired`` / ``cancelled`` or kept ``pending``. stdlib-only: no broker / DB /
 network / clock import — the caller injects ``nxt_closed`` (and ``now`` for
 :func:`nxt_session_closed`) plus the broker rows, so the logic is unit-tested in
@@ -17,9 +17,10 @@ evidence-first on the real keys, fail-closed to ``pending``:
 
 - cancel evidence → ``cancelled``: ``cncl_yn`` truthy on a matched row, or a
   cancel-confirm row (``orgn_odno`` matches the order, '취소' in
-  ``sll_buy_dvsn_cd_name`` e.g. '매수취소'/'매도취소'). Valid at any time.
-- broker expiry evidence → ``expired``: ``rjct_qty == ord_qty > 0`` (KIS
-  expresses end-of-day day-order expiry as a full reject — live-verified on
+  ``sll_buy_dvsn_cd_name`` e.g. '매수취소'/'매도취소') confirming all unfilled
+  shares via ``cncl_cfrm_qty`` and reporting ``rmn_qty == 0``. Valid at any time.
+- broker expiry evidence → ``expired``: ``rjct_qty == ord_qty - filled_qty > 0``
+  (KIS expresses unfilled end-of-day expiry as a full reject, live-verified on
   all 15 expired/cancelled 6/8-6/9 orders), gated on ``nxt_closed`` because
   whether ``rjct_qty`` is populated intraday is unconfirmed.
 - otherwise → ``pending`` (incl. live evidence ``rmn_qty > 0``). A bare
@@ -310,17 +311,17 @@ def classify_day_order_expiry(
     # 1) Cancel evidence — broker-confirmed, valid at any time of day.
     if any(_is_truthy_flag(_first(r, _CANCEL_FLAG_KEYS)) for r in direct):
         return "cancelled"
-    confirmed_cancels = [
-        r for r in cancel_confirms if _CANCEL_TOKEN in _first(r, _SIDE_NAME_KEYS)
-    ]
-    if confirmed_cancels and filled_qty == 0:
-        return "cancelled"
-    if confirmed_cancels:
-        # A linked cancellation can cover only part of the remaining order.
-        # Compare against the original snapshot that supplied the booked qty.
-        cancelled_quantities = {
-            _to_decimal(_first(r, _ORD_QTY_KEYS)) for r in confirmed_cancels
-        }
+    # A linked cancel's order quantity is the requested quantity. Only a
+    # broker-confirmed quantity with no remainder can prove a full cancel.
+    cancelled_quantities = {
+        qty
+        for r in cancel_confirms
+        if _CANCEL_TOKEN in _first(r, _SIDE_NAME_KEYS)
+        and _to_decimal(_first(r, ("rmn_qty",))) == 0
+        and (qty := _to_decimal(_first(r, ("cncl_cfrm_qty",)))) is not None
+        and qty.is_finite()
+    }
+    if cancelled_quantities:
         for r in direct:
             ord_qty = _to_decimal(_first(r, _ORD_QTY_KEYS))
             snapshot_qty = _to_decimal(_first(r, ("tot_ccld_qty", "ccld_qty")))

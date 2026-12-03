@@ -286,25 +286,31 @@ class SqlAlchemyDigestSources:
         self, window_start: datetime, window_end: datetime
     ) -> list[LedgerFill]:
         terminal_remainders = ("cancelled", "expired")
+        order_session = _in_window(
+            KISLiveOrderLedger.trade_date, window_start, window_end
+        )
         stmt = (
             select(KISLiveOrderLedger)
             .where(
                 or_(
-                    KISLiveOrderLedger.status.in_(_FILLED_STATUSES),
+                    and_(
+                        KISLiveOrderLedger.status.in_(_FILLED_STATUSES),
+                        or_(
+                            _in_window(
+                                KISLiveOrderLedger.reconciled_at,
+                                window_start,
+                                window_end,
+                            ),
+                            order_session,
+                        ),
+                    ),
                     and_(
                         KISLiveOrderLedger.status.in_(terminal_remainders),
                         KISLiveOrderLedger.filled_qty > 0,
+                        order_session,
                     ),
                 ),
                 KISLiveOrderLedger.instrument_type == InstrumentType.equity_kr.value,
-                or_(
-                    _in_window(
-                        KISLiveOrderLedger.reconciled_at,
-                        window_start,
-                        window_end,
-                    ),
-                    _in_window(KISLiveOrderLedger.trade_date, window_start, window_end),
-                ),
             )
             .order_by(KISLiveOrderLedger.trade_date.asc())
         )
@@ -314,10 +320,12 @@ class SqlAlchemyDigestSources:
             qty = _as_decimal(row.filled_qty)
             price = _as_decimal(row.avg_fill_price)
             notional = None
+            filled_at = row.trade_date
             if row.status not in terminal_remainders:
                 qty = qty or _as_decimal(row.quantity)
                 price = price or _as_decimal(row.price)
                 notional = _as_decimal(row.amount)
+                filled_at = row.reconciled_at or row.trade_date
             if notional is None and qty is not None and price is not None:
                 notional = qty * price
             fills.append(
@@ -332,7 +340,7 @@ class SqlAlchemyDigestSources:
                     pnl=None,
                     pnl_pct=None,
                     pnl_currency=row.currency,
-                    filled_at=row.reconciled_at or row.trade_date,
+                    filled_at=filled_at,
                     correlation_id=row.correlation_id,
                 )
             )

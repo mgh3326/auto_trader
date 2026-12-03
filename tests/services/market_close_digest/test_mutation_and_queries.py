@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
@@ -100,6 +100,7 @@ async def test_kis_digest_counts_only_the_booked_portion_of_terminal_orders(stat
         quantity=Decimal("10"),
         amount=Decimal("100"),
         trade_date=filled_at,
+        reconciled_at=filled_at + timedelta(days=1),
     )
     session = AsyncMock()
     session.scalars.return_value = Mock()
@@ -114,3 +115,8 @@ async def test_kis_digest_counts_only_the_booked_portion_of_terminal_orders(stat
     assert "filled_qty > 0" in sql
     assert fills[0].qty == Decimal("4")
     assert fills[0].notional == Decimal("40")
+    assert fills[0].filled_at == filled_at
+    # The terminal arm uses the original session, independent of reconciled_at.
+    terminal = sql.split("status IN ('cancelled', 'expired')", 1)[1]
+    assert "trade_date >=" in terminal
+    assert "reconciled_at >=" not in terminal

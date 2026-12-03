@@ -256,25 +256,36 @@ async def test_sell_retry_cannot_consume_buy_lots_created_after_order(
 
 
 @pytest.mark.parametrize(
-    "cancelled_qty, status", [("5", "partial"), ("6", "cancelled")]
+    "filled, confirmed, cancel_remaining, action",
+    [
+        (0, None, 0, "noop_pending"),
+        (0, 6, 0, "noop_pending"),
+        (0, 10, 0, "marked_cancelled"),
+        (4, None, 0, "booked_partial"),
+        (4, 5, 0, "booked_partial"),
+        (4, 6, 1, "booked_partial"),
+        (4, 6, 0, "booked_cancelled"),
+    ],
 )
 async def test_linked_cancel_must_account_for_entire_remainder(
-    booking, cancelled_qty, status
+    booking, filled, confirmed, cancel_remaining, action
 ):
     row, fetch, _, _ = booking
     fetch.return_value = [
-        snapshot(ord_qty="10", tot_ccld_qty="4", rmn_qty="6"),
+        snapshot(ord_qty="10", tot_ccld_qty=str(filled), rmn_qty=str(10 - filled)),
         snapshot(
             odno="30",
             orgn_odno="00029",
             sll_buy_dvsn_cd_name="매수취소",
-            ord_qty=cancelled_qty,
+            ord_qty=str(10 - filled),
             tot_ccld_qty="0",
+            cncl_cfrm_qty=None if confirmed is None else str(confirmed),
+            rmn_qty=str(cancel_remaining),
         ),
     ]
     result = await kl._reconcile_one_ledger_row(row, dry_run=False)
-    assert result["action"] == f"booked_{status}"
-    assert row.filled_qty == Decimal("4")
+    assert result["action"] == action
+    assert (row.filled_qty or Decimal("0")) == Decimal(filled)
 
 
 @pytest.mark.parametrize(
