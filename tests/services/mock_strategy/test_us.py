@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 from dataclasses import asdict, replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -1163,3 +1164,65 @@ async def test_close_due_recovers_entry_without_sending_that_episode_until_next_
 
     await strategy.close_due(asof=due, confirm=True)
     assert [side for side, _ in broker.posts] == ["buy", "short", "cover", "sell"]
+
+
+async def test_refresh_ignores_other_executors_rows_on_the_shared_account():
+    """hk 8212: the level-plan mock executor journals limit orders on the same
+    ``alpaca_paper`` venue; ROB-1474 refresh must neither read nor abort on them."""
+    recorder, broker = MemoryRecorder(), PaperBroker()
+    own = await recorder.record(
+        plan_orders(
+            selection(), broker.asset_map, account_ref=broker.account_ref
+        ).orders[0]
+    )
+    own.status = "accepted"
+    own.broker_order_id = "alpaca-order-1"
+    foreign = SimpleNamespace(
+        strategy_id="level_plan.level-plan-v2-rule-1",
+        venue=own.venue,
+        account_ref=own.account_ref,
+        episode_id="lp-AAPL-v4-p11",
+        symbol="AAPL",
+        side="buy",
+        qty=Decimal("2"),
+        notional=None,
+        client_order_id="lpm-e0-abcdefabcdefabcdefabcd",
+        broker_order_id="alpaca-order-9",
+        status="accepted",
+        exit_due_at=None,
+        meta={"executor": "level_plan_mock", "leg": "entry"},
+    )
+    recorder.rows[foreign.client_order_id] = foreign
+    # a resting limit order: ROB-1474 evidence rules (type == market) would raise
+    broker.orders[foreign.client_order_id] = Order(
+        id="alpaca-order-9",
+        client_order_id=foreign.client_order_id,
+        symbol="AAPL",
+        qty=Decimal("2"),
+        filled_qty=Decimal("0"),
+        side="buy",
+        type="limit",
+        time_in_force="day",
+        status="new",
+        limit_price=Decimal("100"),
+    )
+    broker.orders[own.client_order_id] = Order(
+        id="alpaca-order-1",
+        client_order_id=own.client_order_id,
+        symbol="AAPL",
+        qty=own.qty,
+        notional=own.notional,
+        filled_qty=Decimal(0),
+        side="buy",
+        type="market",
+        time_in_force="day",
+        status="accepted",
+    )
+
+    result = await UsPaperStrategy(recorder, broker).refresh()
+
+    assert [o["client_order_id"] for o in result["orders"]] == [own.client_order_id]
+    assert foreign.status == "accepted" and foreign.meta == {
+        "executor": "level_plan_mock",
+        "leg": "entry",
+    }
