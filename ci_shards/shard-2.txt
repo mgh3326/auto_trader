@@ -28,6 +28,7 @@ tests/mcp_server/test_investment_report_create_handler.py
 tests/mcp_server/test_kis_live_tool_descriptions.py
 tests/mcp_server/test_kis_mock_terminal_registration.py
 tests/mcp_server/test_kr_flow_signals.py
+tests/mcp_server/test_kr_quote_regular_trade_time.py
 tests/mcp_server/test_kr_symbol_funnel_tool.py
 tests/mcp_server/test_live_prompt_profile_contract.py
 tests/mcp_server/test_market_normalization.py
