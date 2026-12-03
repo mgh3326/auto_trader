@@ -38,12 +38,12 @@ from app.services.execution_intent_gateway.level_plan_issuer import (
     issue_level_plan_intents,
     reserved_for_account,
 )
+from app.services.execution_intent_gateway.plan_binding import (
+    KisLiveLedgerSettlement,
+)
 from app.services.execution_intent_gateway.store import (
     IntentNotStorable,
     SqlAlchemyGatewayStore,
-)
-from app.services.execution_intent_gateway.plan_binding import (
-    KisLiveLedgerSettlement,
 )
 from tests.services.execution_intent_gateway.level_plan_support import (
     ACCOUNT,
