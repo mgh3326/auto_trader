@@ -1,8 +1,9 @@
 import hashlib
 import json
+import subprocess
 from datetime import datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import Mock
 
 import pytest
 
@@ -141,6 +142,7 @@ async def test_reader_keeps_disclosure_receipts_without_assuming_partition_compl
             history_unavailable=True,
             observed=None,
             ingested=None,
+            association_unverified=True,
         )
     ]
     statements = []
@@ -151,7 +153,10 @@ async def test_reader_keeps_disclosure_receipts_without_assuming_partition_compl
         if "public.market_event_ingestion_partitions" in sql:
             pytest.fail("generic partition status cannot prove symbol coverage")
         if "public.market_events" in sql:
-            assert "e.updated_at >= s.capture_time AS history_unavailable" in sql
+            assert (
+                "(e.source = 'dart' OR e.updated_at >= s.capture_time) AS association_unverified"
+                in sql
+            )
             assert "AND e.updated_at < s.capture_time" not in sql
             return SimpleNamespace(all=lambda: events)
         if "FROM research.kr_swing_signals" in sql and "WITH cohort" not in sql:
@@ -160,21 +165,73 @@ async def test_reader_keeps_disclosure_receipts_without_assuming_partition_compl
 
     read = getattr(nonprice, "_read_report", None) or nonprice.read_report
     result = await read(
-        SimpleNamespace(execute=execute), CAPTURE.date(), CAPTURE.date()
+        SimpleNamespace(execute=execute),
+        CAPTURE.date(),
+        CAPTURE.date(),
+        data_cutoff=AFTER,
     )
     assert statements[0].endswith("READ ONLY")
     coverage = result["groups"]["A"]["coverage"]["dart"]
-    assert coverage["present"] == coverage["history_unavailable_signals"] == 1
-    assert coverage["not_collected"] == 1
+    assert coverage["present"] == 0
+    assert coverage["history_unavailable_signals"] == 1
+    assert coverage["not_collected"] == 2
     assert coverage["confirmed_none"] == 0
 
 
-def test_cli_refuses_current_draft_before_opening_database(monkeypatch, capsys):
+def commit_fixture(root):
+    def git(*args):
+        subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True)
+
+    git("init", "-q")
+    git("add", "--", "research")
+    git(
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "core.hooksPath=/dev/null",
+        "commit",
+        "-qm",
+        "Register fixture",
+    )
+
+
+def test_cli_refuses_current_draft_before_opening_database(
+    monkeypatch, capsys, tmp_path
+):
     import sys
 
     from app.core import db
 
-    db_session = AsyncMock(side_effect=AssertionError("DB session opened"))
+    folder = tmp_path / "research/experiments"
+    folder.mkdir(parents=True)
+    manifest = {
+        "hypothesis_id": nonprice.HYPOTHESIS,
+        "status": "draft",
+        "splits": {
+            "test": {"kind": "prospective_seal", "period": {"pending": "end date"}}
+        },
+    }
+    (folder / "manifest.json").write_text(json.dumps(manifest))
+    hypothesis = {
+        "id": nonprice.HYPOTHESIS,
+        "status": "draft",
+        "manifest": "research/experiments/manifest.json",
+        "manifest_sha256": canonical_sha256(manifest),
+    }
+    (folder / "registry.json").write_text(json.dumps({"hypotheses": [hypothesis]}))
+    commit_fixture(tmp_path)
+    manifest["status"] = "sealed"
+    manifest["splits"]["test"]["period"] = ["2026-12-04", "2099-01-01"]
+    hypothesis.update(status="sealed", manifest_sha256=canonical_sha256(manifest))
+    (folder / "manifest.json").write_text(json.dumps(manifest))
+    (folder / "registry.json").write_text(json.dumps({"hypotheses": [hypothesis]}))
+    monkeypatch.setattr(nonprice, "ROOT", tmp_path)
+
+    db_session = Mock(side_effect=AssertionError("DB session opened"))
     monkeypatch.setattr(db, "AsyncSessionLocal", db_session)
     monkeypatch.setattr(
         sys,
@@ -188,7 +245,8 @@ def test_cli_refuses_current_draft_before_opening_database(monkeypatch, capsys):
     db_session.assert_not_called()
 
 
-def test_seal_requires_closed_window_exact_range_and_registered_manifest(tmp_path):
+@pytest.fixture
+def registered_look(tmp_path):
     folder = tmp_path / "research/experiments"
     folder.mkdir(parents=True)
     manifest = {
@@ -225,19 +283,38 @@ def test_seal_requires_closed_window_exact_range_and_registered_manifest(tmp_pat
     def save_registry():
         (folder / "registry.json").write_text(json.dumps({"hypotheses": [hypothesis]}))
 
+    save_registry()
+    commit_fixture(tmp_path)
+    return hypothesis, look, save_registry
+
+
+def test_seal_requires_closed_window_exact_range_and_registered_manifest(
+    tmp_path, registered_look
+):
+    _, look, save_registry = registered_look
     start = nonprice.date.fromisoformat("2026-12-04")
     end = nonprice.date.fromisoformat("2027-01-05")
-    save_registry()
     with pytest.raises(ValueError, match="forward_window_open_or_range_outside"):
         nonprice._require_forward_look(start, end, today=end, root=tmp_path)
     today = end + timedelta(days=1)
-    nonprice._require_forward_look(start, end, today=today, root=tmp_path)
+    result = nonprice._require_forward_look(start, end, today=today, root=tmp_path)
+    assert result == (1, datetime(2027, 1, 6, tzinfo=KST))
+    assert (
+        nonprice._require_forward_look(
+            start, end, today=today + timedelta(days=20), root=tmp_path
+        )
+        == result
+    )
     with pytest.raises(ValueError, match="forward_look_not_registered"):
         nonprice._require_forward_look(
             start + timedelta(days=1), end, today=today, root=tmp_path
         )
     look["manifest_sha256"] = "0" * 64
     save_registry()
+    assert (
+        nonprice._require_forward_look(start, end, today=today, root=tmp_path) == result
+    )
+    commit_fixture(tmp_path)
     with pytest.raises(ValueError, match="forward_look_not_registered"):
         nonprice._require_forward_look(start, end, today=today, root=tmp_path)
 
@@ -248,3 +325,70 @@ def test_toss_query_projects_receipt_instead_of_ingestion():
     assert "t.first_received_at >= s.day_start" in projection
     assert "t.ingested_at < s.capture_time" in projection
     assert "t.observed_at < s.capture_time" in projection
+
+
+def test_toss_receipt_after_session_midnight_is_excluded_even_before_delayed_capture():
+    delayed = CAPTURE + timedelta(days=3)
+    receipt = delayed - timedelta(hours=1)
+    signal = Signal(1, CAPTURE.date(), "A", delayed)
+    assert (
+        attach(signal, [toss(receipt, BEFORE, receipt)], {})["toss_ai"].state
+        == "not_collected"
+    )
+
+
+def test_queries_freeze_forward_signals_and_outcomes_at_registered_data_cutoff():
+    assert "recorded_at < :data_cutoff" in str(nonprice._SIGNALS)
+    sql = str(nonprice._OUTCOMES)
+    assert "o.recorded_at < :data_cutoff" in sql
+    assert "o.evidence_at < :data_cutoff" in sql
+
+
+def test_news_query_does_not_invalidate_saved_judgments_for_article_edits():
+    news_query = str(nonprice._EVENTS).split("UNION ALL")[1]
+    assert "a.revised_at" not in news_query
+    assert "n.updated_at AT TIME ZONE 'UTC' >= s.capture_time" in news_query
+    assert "sentiment.history_unavailable" in news_query
+
+
+def test_toss_query_flags_direction_without_detail_provenance():
+    projection = str(nonprice._EVENTS).split("UNION ALL")[-1]
+    assert "t.signal_direction IS NOT NULL, t.observed_at, t.ingested_at" in projection
+    signal = Signal(1, CAPTURE.date(), "A", CAPTURE)
+    evidence = SimpleNamespace(
+        **(vars(toss(BEFORE, BEFORE, BEFORE)) | {"history_unavailable": True})
+    )
+    inputs = attach(signal, [evidence], {})
+    assert inputs["toss_ai"].state == "present"
+    assert not direct_positive(inputs)
+
+
+def test_uncommitted_forward_look_does_not_unlock_later_cutoff(
+    tmp_path, registered_look
+):
+    hypothesis, look, save_registry = registered_look
+    hypothesis.update(k=0, test_looks=[])
+    save_registry()
+    commit_fixture(tmp_path)
+    hypothesis.update(k=1, test_looks=[look])
+    save_registry()
+    start = nonprice.date.fromisoformat("2026-12-04")
+    end = nonprice.date.fromisoformat("2027-01-05")
+    today = end + timedelta(days=1)
+    with pytest.raises(ValueError, match="forward_look_not_registered"):
+        nonprice._require_forward_look(start, end, today=today, root=tmp_path)
+    commit_fixture(tmp_path)
+    assert nonprice._require_forward_look(start, end, today=today, root=tmp_path) == (
+        1,
+        datetime(2027, 1, 6, tzinfo=KST),
+    )
+
+
+def test_unverified_disclosure_association_does_not_count_as_present():
+    signal = Signal(1, CAPTURE.date(), "A", CAPTURE)
+    values = vars(Evidence("dart", BEFORE, None, history_unavailable=True))
+    inputs = attach(
+        signal, [SimpleNamespace(**(values | {"association_unverified": True}))], {}
+    )
+    assert inputs["dart"].state == "not_collected"
+    assert inputs["dart"].evidence[0].history_unavailable
