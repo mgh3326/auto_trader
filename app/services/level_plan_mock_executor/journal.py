@@ -167,6 +167,11 @@ def _leg_view(row: Any) -> LegView:
         price=Decimal(meta["limit_price"]),
         filled_qty=Decimal(meta.get("filled_qty", "0")),
         net_qty=None if net is None else Decimal(net),
+        no_order=(
+            row.status == "rejected"
+            and meta.get("broker_status") == "pre_dispatch_refused"
+            and Decimal(meta.get("filled_qty", "0")) == 0
+        ),
     )
 
 

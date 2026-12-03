@@ -24,6 +24,7 @@ from app.services.level_plan_mock_executor.constants import (
     LOCKED_LIMITS,
     PLAN_MARKET_BINANCE,
     PLAN_MARKET_US,
+    STRATEGY_PREFIX,
     VENUE_ALPACA_PAPER,
     VENUE_BINANCE_SPOT_DEMO,
     assert_limits_locked,
@@ -44,6 +45,11 @@ OPEN_STATES = frozenset(
 )
 
 PlanReader = Callable[[], Awaitable["dict | None"]]
+
+#: Journal states of another executor's short that still hold unclosed quantity.
+SHORT_EXPOSURE_STATES = frozenset(
+    {"sending", "uncertain", "accepted", "partially_filled", "filled"}
+)
 
 #: Per venue, the lookup error that means "the venue has no such client order id".
 NOT_FOUND_ERRORS: dict[str, tuple[type[Exception], ...]] = {
@@ -588,6 +594,25 @@ class Executor:
         self._note(plan, action.leg, "placed", status=_leg_status(evidence), **note)
         return True
 
+    async def _opposite_exposure(self, symbol: str) -> str | None:
+        """Another executor's open opposite exposure in the shared journal.
+
+        The account is shared and netted: a buy would cover a ROB-1474 short that is
+        still open in the journal (and the later cover would then be refused because
+        the account is flat). Read from the shared journal under the account lock,
+        never from account positions (ESC 742990 B). This executor's own sells are
+        its legs, not exposure.
+        """
+        rows = await self._journal_rows()
+        for row in rows:
+            if row.symbol != symbol or str(row.strategy_id).startswith(STRATEGY_PREFIX):
+                continue
+            if row.side == "short" and row.status in SHORT_EXPOSURE_STATES:
+                return "opposite_journal_exposure"
+            if row.side in {"sell", "short"} and row.status in {"sending", "uncertain"}:
+                return "opposite_journal_unresolved"
+        return None
+
     async def _preflight(
         self,
         plan: core.PlanView,
@@ -597,6 +622,10 @@ class Executor:
         cid: str = "",
     ) -> str | None:
         """Typed no-POST refusal reason, checked before the send fence is claimed."""
+        if side == "buy" and getattr(self.adapter, "shared_netted_account", False):
+            held = await self._opposite_exposure(plan.symbol)
+            if held is not None:
+                return held
         hook = getattr(self.adapter, "send_preflight", None)
         if hook is not None:
             try:

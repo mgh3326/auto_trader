@@ -531,3 +531,107 @@ async def test_a_planned_stop_does_not_resume_on_a_stale_quote():
     assert len(env.fake.submitted) == sent  # no stop POST on a 30 s old quote
     assert env.recorder.rows[env.cid("stop")].status == "planned"
     assert env.recorder.rows[target].status in {"canceled", "accepted"}
+
+
+def other_executor_row(**over):
+    from types import SimpleNamespace
+
+    base = {
+        "strategy_id": "rob1474.us.relative_volatility_20.h5.v1",
+        "venue": VENUE,
+        "account_ref": "alpaca_paper:test",
+        "episode_id": "ep-1",
+        "symbol": "AAPL",
+        "side": "short",
+        "qty": D("2"),
+        "client_order_id": "r1474-short-1",
+        "broker_order_id": "ord-x",
+        "status": "filled",
+        "meta": {},
+    }
+    return SimpleNamespace(**{**base, **over})
+
+
+@pytest.mark.asyncio
+async def test_a_buy_never_covers_a_filled_rob1474_short_in_the_shared_journal():
+    # sequential runs under the account lock: the short is filled and journaled, no
+    # order is resting, and the account position is never read (ESC 742990 B)
+    env = Env(us_payload(us_plan()))
+    short = other_executor_row()
+    env.recorder.rows[short.client_order_id] = short
+    report = await env.run()
+    assert env.fake.submitted == []
+    assert decisions(report, "preflight_refused")[0]["reason"] == (
+        "opposite_journal_exposure"
+    )
+    assert env.recorder.rows[env.cid("entry")].status == "planned"
+    assert env.fake.position_reads == 0
+
+    short.status = "closed"  # the cover finished: the entry resumes under the same id
+    await env.run()
+    assert [r.client_order_id for r in env.fake.submitted][0] == env.cid("entry")
+
+
+@pytest.mark.asyncio
+async def test_an_unresolved_foreign_sell_blocks_a_buy_but_our_own_sells_do_not():
+    env = Env(us_payload(us_plan()))
+    env.recorder.rows["r1474-x"] = other_executor_row(
+        side="sell", status="uncertain", client_order_id="r1474-x"
+    )
+    report = await env.run()
+    assert env.fake.submitted == []
+    assert decisions(report, "preflight_refused")[0]["reason"] == (
+        "opposite_journal_unresolved"
+    )
+    env.recorder.rows["r1474-x"].status = "closed"
+    await env.run()  # entry fills, our own target/stop rows (side sell) never block
+    assert env.recorder.rows[env.cid("entry")].status == "filled"
+    assert env.recorder.rows[env.cid("target")].side == "sell"
+
+
+@pytest.mark.asyncio
+async def test_proven_no_post_stop_refusals_do_not_spend_the_stop_budget():
+    from app.services.mock_strategy.us_broker import PreDispatchRefusal
+
+    env = Env(us_payload(us_plan()))
+    await env.run()  # entry filled, target resting
+    env.fake.bid, env.fake.ask = D("94"), D("94.5")
+    real = env.adapter.place_limit
+    refusals = {"left": 4}  # more than the budget of three sends
+
+    async def refuse(**kwargs):
+        if kwargs["side"] == "sell" and refusals["left"] > 0:
+            refusals["left"] -= 1
+            raise PreDispatchRefusal("outside the IEX quote window")
+        return await real(**kwargs)
+
+    env.adapter.place_limit = refuse
+    for _ in range(3):  # a few runs: the stop keeps being refused before the POST
+        await env.run()
+    stops = [r for k, r in env.recorder.rows.items() if r.meta.get("leg") == "stop"]
+    assert stops and all(r.meta.get("no_order_proven") for r in stops[:4])
+    # zero POSTs happened, yet the budget is intact: the next pass sends the stop
+    sells = [r for r in env.fake.submitted if r.side == "sell"]
+    assert len(sells) == 2  # the target and, finally, the stop
+    assert [r.status for r in stops][-1] == "filled"
+
+
+@pytest.mark.asyncio
+async def test_a_stop_at_the_iex_cutoff_stays_planned_instead_of_burning_an_attempt():
+    from datetime import UTC, datetime
+
+    env = Env(
+        us_payload(us_plan("us_post", expiry=POST + timedelta(hours=3))), now=POST
+    )
+    await env.run()  # entry fills at 16:30 ET, target rests
+    env.fake.bid, env.fake.ask = D("94"), D("94.5")
+    # 17:00:00 ET: a quote stamped 16:59:59 is still fresh, but the IEX window closed
+    env.fake.now = datetime(2026, 12, 3, 22, 0, 0, tzinfo=UTC)
+    env.fake.quote_time = env.fake.now - timedelta(seconds=1)
+    sent = len(env.fake.submitted)
+    report = await env.run()
+    assert len(env.fake.submitted) == sent
+    stops = [r for r in env.recorder.rows.values() if r.meta.get("leg") == "stop"]
+    assert [r.status for r in stops] == ["planned"]  # never claimed: no attempt spent
+    reasons = {d.get("reason") for d in decisions(report, "preflight_refused")}
+    assert "outside_iex_quote_window" in reasons

@@ -49,6 +49,9 @@ UNRESOLVED: Final = frozenset({"sending", "uncertain"})
 TERMINAL: Final = frozenset({"filled", "canceled", "rejected", "closed"})
 
 _ZERO: Final = Decimal(0)
+#: Proven pre-POST refusals do not spend the stop budget, but are bounded so a
+#: persistent refusal cannot journal rows forever.
+MAX_NO_ORDER_STOP_ROWS: Final = 10
 
 
 def _dec(value: object) -> Decimal | None:
@@ -164,6 +167,9 @@ class LegView:
     filled_qty: Decimal = _ZERO
     #: Quantity actually received (buy fills net of a base-asset commission).
     net_qty: Decimal | None = None
+    #: Positively proven to have stopped before the POST (zero fill, no order). Such
+    #: a leg consumed no send, so it does not spend the stop attempt budget.
+    no_order: bool = False
 
     @property
     def working(self) -> bool:
@@ -462,7 +468,11 @@ def _decide_stop(episode: Episode, bid: Decimal | None, stop_hit: bool) -> Decis
     position = episode.position
     if position <= 0:
         return _hold("flat")
-    if len(stops) >= LOCKED_LIMITS["max_stop_attempts"]:
+    sent = [leg for leg in stops if not leg.no_order]
+    if (
+        len(sent) >= LOCKED_LIMITS["max_stop_attempts"]
+        or len(stops) >= LOCKED_LIMITS["max_stop_attempts"] + MAX_NO_ORDER_STOP_ROWS
+    ):
         return _hold("stop_attempts_exhausted")
     if bid is None:
         return _hold("stop_waiting_for_fresh_quote")

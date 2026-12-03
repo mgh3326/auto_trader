@@ -146,6 +146,10 @@ def _timestamp(value: object) -> datetime:
     return parsed
 
 
+def _in_quote_window(at: datetime) -> bool:
+    return QUOTE_WINDOW_START <= at.astimezone(ET).time() < QUOTE_WINDOW_END
+
+
 def time_in_force_for(client_order_id: str) -> str:
     """Targets rest ``gtc`` (a DAY target would be cancelled at the close and the
     one-target-per-episode rule could never re-arm it); entries and stops are
@@ -210,6 +214,9 @@ class AlpacaPaperLimitAdapter:
     #: Alpaca client ids carry the account identity (journal rows of another paper
     #: account can never be reused, claimed or sent under this account).
     bind_account_to_client_id = True
+    #: Other executors write the same netted account; the runner checks the shared
+    #: journal for their open opposite exposure before an opening buy.
+    shared_netted_account = True
     #: Raised only before the POST boundary; the runner records it as a proven
     #: no-order outcome (never as an ambiguous send).
     pre_dispatch_refusal_types = (PreDispatchRefusal,)
@@ -309,6 +316,10 @@ class AlpacaPaperLimitAdapter:
         if quote_driven:
             if session is None:
                 return "us_session_closed"
+            if not _in_quote_window(self._clock()):
+                # the same wall-clock cutoff place_limit enforces: refuse before the
+                # claim so the leg stays planned instead of burning an attempt
+                return "outside_iex_quote_window"
             if session == SESSION_REGULAR:
                 clock = await self.service.get_clock()
                 if (
@@ -365,7 +376,7 @@ class AlpacaPaperLimitAdapter:
             session = us_session(now)
             if session is None:
                 raise PreDispatchRefusal("us session closed")
-            if not QUOTE_WINDOW_START <= now.astimezone(ET).time() < QUOTE_WINDOW_END:
+            if not _in_quote_window(now):
                 raise PreDispatchRefusal("outside the IEX quote window")
             problem = self._authorization_problem(symbol, check_age=False)
             if problem is not None:
