@@ -1017,3 +1017,62 @@ async def test_once_wakes_for_fill_evidence_before_expiry(tmp_path, monkeypatch)
             journal.execute("SELECT status FROM evidence").fetchall()
             == [("fillable",)] * 2
         )
+
+
+@pytest.mark.parametrize(
+    "envelope",
+    [
+        "missing_venue",
+        "wrong_tr",
+        "wrong_venue",
+        "no_identifiers",
+        "unknown_identifiers",
+        "wrong_market",
+        "wrong_kind",
+        "krx",
+    ],
+)
+def test_nxt_identity_uncertainty_does_not_supply_coverage(tmp_path, envelope):
+    start = at_kst(DAY, time(16))
+    end = start + timedelta(minutes=5)
+    payload = json.loads(book_line(time(16, 2), [(99, 1)], [(98, 1)]))
+    if envelope == "missing_venue":
+        del payload["venue"]
+        payload["raw"] = "0|H0NXASP0|001|truncated"
+    elif envelope == "wrong_tr":
+        payload["tr"] = "H0STASP0"
+    elif envelope == "wrong_venue":
+        payload["venue"] = "KRX"
+    elif envelope == "no_identifiers":
+        for key in ("venue", "tr", "raw"):
+            del payload[key]
+    elif envelope == "unknown_identifiers":
+        payload.update(venue="broken", tr="broken", raw="broken")
+    elif envelope == "wrong_market":
+        payload["market"] = "us"
+    elif envelope == "wrong_kind":
+        payload["kind"] = "trade"
+    else:
+        payload = json.loads(krx_line(time(16, 2)))
+    write_tape(
+        tmp_path,
+        [
+            book_line(time(16), [(103, 1)], [(99, 1)]),
+            json.dumps(payload),
+            krx_line(time(16, 4, 30)),
+        ],
+    )
+    tape = read_book_tape(tmp_path, DAY, [SYMBOL])[SYMBOL]
+    _, ((_, passive), (_, marketable)) = replay(
+        Entry(1, SYMBOL, D(100), D(105), start, end),
+        tape,
+        opens_at=start,
+        closes_at=end,
+        observed_at=end,
+    )
+    assert marketable.status == "fillable"
+    assert passive.status == ("not_fillable" if envelope == "krx" else "undeterminable")
+    group = aggregate(
+        [{"venue": "nxt_after", "arm": "passive", "status": passive.status}]
+    )[0]
+    assert group["unfilled"] == int(envelope == "krx")
