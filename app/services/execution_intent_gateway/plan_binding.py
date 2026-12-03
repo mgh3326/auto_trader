@@ -205,9 +205,38 @@ class KisMockLedgerSettlement:
         return terminal
 
 
+class KisLiveLedgerSettlement:
+    """Only a terminal KIS live ledger row can settle a live order root."""
+
+    async def terminal(
+        self, session: AsyncSession, roots: Iterable[str]
+    ) -> dict[str, bool]:
+        from app.models.review import KISLiveOrderLedger
+
+        keys = list(roots)
+        if not keys:
+            return {}
+        rows = await session.execute(
+            select(
+                KISLiveOrderLedger.idempotency_key,
+                KISLiveOrderLedger.status,
+                KISLiveOrderLedger.order_no,
+            ).where(
+                KISLiveOrderLedger.account_mode == "kis_live",
+                KISLiveOrderLedger.idempotency_key.in_(keys),
+            )
+        )
+        result: dict[str, bool] = {}
+        for key, status, order_no in rows:
+            settled = bool(order_no) and status in {"filled", "cancelled", "expired"}
+            result[key] = result.get(key, True) and settled
+        return result
+
+
 class SqlPlanFacts:
     def __init__(self, settlement: SettlementReader) -> None:
         self._settlement = settlement
+        self._live_settlement = KisLiveLedgerSettlement()
 
     async def latest_change_seq(
         self, session: AsyncSession, intent: IntentSnapshot
@@ -263,7 +292,12 @@ class SqlPlanFacts:
                 )
             ]
             roots = order_roots(children)
-            terminal = await self._settlement.terminal(session, roots)
+            settlement = (
+                self._live_settlement
+                if intent.account == "kis_live"
+                else self._settlement
+            )
+            terminal = await settlement.terminal(session, roots)
             if intent_unsettled(children, terminal):
                 return True
         return False
