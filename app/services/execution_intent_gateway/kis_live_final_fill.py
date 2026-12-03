@@ -83,6 +83,10 @@ class OrderKey:
     symbol: str
     side: str
     ordered_qty: int
+    #: hk 8352: the account reference the intent was issued for. When set, the broker
+    #: inquiry is bound to it (``p2_account_ref``): a client configured for another
+    #: account raises, which reads as an incomplete inquiry and records nothing.
+    account_ref: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -203,11 +207,15 @@ async def record_final_fill(
     inquiry: InquiryReader,
     now: datetime,
     ledger: LedgerReader = ledger_filled_qty,
+    dry_run: bool = False,
 ) -> FinalFill:
     """Read the broker once, compare with the ledger, and append the fact.
 
     Raises :class:`NoFinalFill` (nothing written) unless the inquiry proves the final
     cumulative fill and the ledger books exactly that. The caller owns the commit.
+    ``dry_run`` (hk 8352) runs every step up to the write and returns the proven
+    :class:`FinalFill` without issuing the INSERT: what a preview prints is exactly
+    what the same call would record.
     """
     rows, complete = await inquiry(key)
     final = final_fill_from_inquiry(key, rows, complete=complete)
@@ -220,6 +228,8 @@ async def record_final_fill(
         raise NoFinalFill("ledger_unreadable") from exc
     if booked != final.final_filled_qty:
         raise NoFinalFill("ledger_disagrees")
+    if dry_run:
+        return final
     await session.execute(
         _INSERT,
         {
@@ -243,6 +253,9 @@ def kis_inquiry_reader(client: Any) -> InquiryReader:
 
     async def read(key: OrderKey) -> tuple[Sequence[Mapping[str, Any]], bool]:
         day = key.order_day.strftime("%Y%m%d")
+        bound: dict[str, Any] = (
+            {} if key.account_ref is None else {"p2_account_ref": key.account_ref}
+        )
         try:
             rows = await client.inquire_daily_order_domestic(
                 day,
@@ -251,6 +264,7 @@ def kis_inquiry_reader(client: Any) -> InquiryReader:
                 order_number=key.order_no,
                 is_mock=False,
                 require_complete=True,
+                **bound,
             )
         except Exception as exc:  # noqa: BLE001 - not complete, not a fact
             logger.warning(

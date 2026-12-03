@@ -1050,6 +1050,27 @@ def kis_mock_account_ref() -> str | None:
     return derive_account_ref("kis_mock", str(identifier), secret=settings.SECRET_KEY)
 
 
+def kis_live_account_ref() -> str | None:
+    """The reference the live forwarder compares an intent's account with (hk 8352).
+
+    ``kis_live_p2_adapter.configured_account_reference`` is the function
+    ``KisLiveForwarder`` calls at reservation and again at the send edge, so an
+    intent issued with this reference is the only kind that forwarder accepts. An
+    account that cannot be resolved is ``None`` (refused as ``account_unassigned``),
+    never a guess.
+    """
+    from app.services.kis_live_p2_adapter import configured_account_reference
+
+    try:
+        return configured_account_reference()
+    except Exception as exc:  # noqa: BLE001 - an unreadable account is unassigned
+        logger.warning(
+            "kis_live account reference unavailable: error_class=%s",
+            type(exc).__name__,
+        )
+        return None
+
+
 def krx_session_close(day: date) -> tuple[str, datetime | None]:
     """``("open", close)`` for an XKRX session, else ``("closed"|"unknown", None)``."""
     from app.services.market_events.session_calendar import (
@@ -2069,6 +2090,7 @@ __all__ = [
     "decide_order_price",
     "issue_level_plan_intent",
     "issue_level_plan_intents",
+    "kis_live_account_ref",
     "kis_mock_account_ref",
     "krx_session_close",
     "krx_session_open",

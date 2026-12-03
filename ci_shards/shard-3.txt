@@ -152,6 +152,7 @@ tests/scripts/test_futures_demo_confirm_reconcile.py
 tests/scripts/test_import_krx_short_balance_cli.py
 tests/scripts/test_invest_perf_report.py
 tests/scripts/test_kis_live_auto_reconcile_cli.py
+tests/scripts/test_kis_live_final_fill_cli.py
 tests/scripts/test_mock_session_mcp.py
 tests/scripts/test_native_retirement.py
 tests/scripts/test_nhplug_mock_smoke.py

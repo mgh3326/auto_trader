@@ -20,9 +20,15 @@ version check, the call into :func:`issue_level_plan_intents` and the answer.
   active the caller asks again on the next session day and gets a new intent (a new
   id, that day's close). A holiday or an already closed session is
   ``refused / session_closed`` or ``calendar_unknown``: nothing is issued.
-* **The account is the server's.** The account reference is derived from the
-  configured kis_mock account; the body cannot name one, and an unconfigured
-  account is ``refused / account_unassigned``.
+* **The account is the server's.** The body cannot name one. The account is chosen
+  from the stored plan row: a row whose ``account_type`` is ``live`` is issued for
+  ``kis_live`` (hk 8352, when the route carries live dependencies), every other row
+  for ``kis_mock`` exactly as before. The reference is derived from the configured
+  account of that kind, and an unconfigured account is
+  ``refused / account_unassigned``. The ``kis_live`` path is the hk 8274 issuer
+  unchanged: it issues only for a strategy the registry shows ``live`` for ``kr``,
+  funds from the live account's orderable cash, never cancels a live order, and
+  refuses with the same closed codes.
 
 Nothing here sends an order. The issuer's one broker-facing act is the cancel it
 hands to the gateway for an order of its own that is still working.
@@ -41,12 +47,14 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.services.execution_intent_gateway.level_plan_funding import Funding
 from app.services.execution_intent_gateway.level_plan_issuer import (
+    LIVE_ACCOUNT,
     REDUCE_SIDE,
     BatchEntry,
     CancelSender,
     EvidenceReader,
     IntentWriter,
     IssueRequest,
+    LiveFacts,
     PlanSource,
     issue_level_plan_intents,
     krx_session_close,
@@ -121,6 +129,20 @@ class IssueBody(BaseModel):
 
 
 @dataclass(frozen=True, slots=True)
+class LiveIssueDeps:
+    """hk 8352: what a ``kis_live`` issuance needs besides the shared stores.
+
+    The live account has its own cash, its own lock identity (the lock is keyed by
+    the account reference) and its own reference, and reads the registry stage and
+    the rule-A settlement through ``facts``.
+    """
+
+    funding: Funding
+    account_ref: Callable[[], str | None]
+    facts: LiveFacts
+
+
+@dataclass(frozen=True, slots=True)
 class IssueDeps:
     """Everything the issuance needs; the route builds it, a test replaces it."""
 
@@ -133,6 +155,8 @@ class IssueDeps:
     clock: Callable[[], datetime] = lambda: datetime.now(UTC)
     session_close: Callable[[date], tuple[str, datetime | None]] = krx_session_close
     session_open: Callable[[date], datetime | None] = krx_session_open
+    #: ``None``: the route issues for ``kis_mock`` only, as it did before hk 8352.
+    live: LiveIssueDeps | None = None
 
 
 class VersionNotFound(Exception):
@@ -162,7 +186,12 @@ def _jsonable(value: Any) -> Any:
 
 
 def _requests(
-    body: IssueBody, *, plan_id: int, side: str | None, account_ref: str | None
+    body: IssueBody,
+    *,
+    plan_id: int,
+    side: str | None,
+    account_ref: str | None,
+    account: str,
 ) -> list[IssueRequest]:
     if side != REDUCE_SIDE:
         # A buy takes no leg, delivery, sellable or quote; the issuer refuses a
@@ -176,11 +205,15 @@ def _requests(
                     account_ref=account_ref,
                     delivery=body.delivery,
                     leg=legs[0].leg if legs else None,
+                    account=account,
                 )
             ]
         return [
             IssueRequest(
-                plan_id=plan_id, position=body.position, account_ref=account_ref
+                plan_id=plan_id,
+                position=body.position,
+                account_ref=account_ref,
+                account=account,
             )
         ]
     legs = body.legs or [LegBody(leg="target"), LegBody(leg="stop")]
@@ -199,6 +232,7 @@ def _requests(
                 leg=item.leg,
                 sellable=item.sellable,
                 quote=item.quote.to_quote() if item.quote is not None else None,
+                account=account,
             )
         )
     return requests
@@ -242,8 +276,16 @@ async def issue_version(
         raise VersionNotFound("plan_not_found")
     if row.plan_version != version:
         raise VersionNotFound("plan_version_not_found")
+    # The account is the stored row's, never the caller's: a ``live`` row is a
+    # ``kis_live`` issuance when this route carries the live dependencies, every
+    # other row is a ``kis_mock`` one exactly as before.
+    live = deps.live if row.account_type == "live" else None
     requests = _requests(
-        body, plan_id=plan_id, side=row.side, account_ref=deps.account_ref()
+        body,
+        plan_id=plan_id,
+        side=row.side,
+        account_ref=(live.account_ref if live is not None else deps.account_ref)(),
+        account=LIVE_ACCOUNT if live is not None else "kis_mock",
     )
     entries: Sequence[BatchEntry] = await issue_level_plan_intents(
         deps.source,
@@ -251,10 +293,11 @@ async def issue_version(
         deps.writer,
         requests=requests,
         now=deps.clock(),
-        funding=deps.funding,
+        funding=live.funding if live is not None else deps.funding,
         cancel=deps.cancel,
         session_close=deps.session_close,
         session_open=deps.session_open,
+        live=live.facts if live is not None else None,
     )
     return {
         "plan_id": plan_id,
@@ -275,6 +318,7 @@ __all__ = [
     "InvalidIssueRequest",
     "IssueDeps",
     "LegBody",
+    "LiveIssueDeps",
     "QuoteBody",
     "VersionNotFound",
     "confirm_text",
