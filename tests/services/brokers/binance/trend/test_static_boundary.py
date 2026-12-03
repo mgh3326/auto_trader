@@ -216,7 +216,7 @@ def test_only_approved_operator_scripts_import_the_package() -> None:
 
 
 def test_the_state_service_is_the_only_writer_of_the_trend_tables() -> None:
-    """Only model metadata, bootstrap, the writer and read-only reports name tables."""
+    """Only the models, the migration, bootstrap and ``state.py`` name the tables."""
     markers = (
         "BinanceTrendSignal",
         "BinanceTrendIntent",
@@ -227,9 +227,6 @@ def test_the_state_service_is_the_only_writer_of_the_trend_tables() -> None:
         PACKAGE / "state.py",
         ROOT / "app/models/binance_trend.py",
         ROOT / "app/models/__init__.py",
-        # hk 7270 reads these models inside SET TRANSACTION READ ONLY; its
-        # test_module_is_read_only_by_static_inspection test guards this surface.
-        ROOT / "scripts/trend_round_report.py",
     }
     offenders = [
         str(path.relative_to(ROOT))
