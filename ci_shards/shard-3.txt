@@ -174,6 +174,7 @@ tests/services/action_report/snapshot_backed/test_intraday_floor.py
 tests/services/action_report/test_candidate_universe_collector_evidence.py
 tests/services/analysis_snapshot_bundle/test_capture.py
 tests/services/benzinga_calendars/test_benzinga_calendars.py
+tests/services/benzinga_calendars/test_call_summary.py
 tests/services/benzinga_calendars/test_ingestion_db.py
 tests/services/benzinga_calendars/test_short_interest_collector.py
 tests/services/benzinga_news_quantified/test_ingestion_db.py

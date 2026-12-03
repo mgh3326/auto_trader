@@ -475,6 +475,7 @@ tests/test_hk7095_daily_receipts_migration_db.py
 tests/test_hk7288_short_credit_migration.py
 tests/test_hk7406_tradingview_migration.py
 tests/test_hk7561_p6_entry_block_migration.py
+tests/test_ingest_benzinga_call_summaries_cli.py
 tests/test_ingest_validated_run_card_cli.py
 tests/test_invest_api_scalping_router.py
 tests/test_invest_app_spa_router_safety.py
