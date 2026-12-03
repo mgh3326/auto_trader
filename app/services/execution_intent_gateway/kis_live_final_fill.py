@@ -203,11 +203,15 @@ async def record_final_fill(
     inquiry: InquiryReader,
     now: datetime,
     ledger: LedgerReader = ledger_filled_qty,
+    dry_run: bool = False,
 ) -> FinalFill:
     """Read the broker once, compare with the ledger, and append the fact.
 
     Raises :class:`NoFinalFill` (nothing written) unless the inquiry proves the final
     cumulative fill and the ledger books exactly that. The caller owns the commit.
+    ``dry_run`` (hk 8352) runs every step up to the write and returns the proven
+    :class:`FinalFill` without issuing the INSERT: what a preview prints is exactly
+    what the same call would record.
     """
     rows, complete = await inquiry(key)
     final = final_fill_from_inquiry(key, rows, complete=complete)
@@ -220,6 +224,8 @@ async def record_final_fill(
         raise NoFinalFill("ledger_unreadable") from exc
     if booked != final.final_filled_qty:
         raise NoFinalFill("ledger_disagrees")
+    if dry_run:
+        return final
     await session.execute(
         _INSERT,
         {
