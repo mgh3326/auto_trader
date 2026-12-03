@@ -17,13 +17,10 @@ from app.services.execution_intent_gateway import live_limits
         ("kis_live", 2, "1000001", False),
         ("kis_live", 1, "1500001", False),
         ("kis_live", 1, "100000.1", False),
-        ("toss_live", 3, "500", True),
-        ("toss_live", 3, "500.01", False),
-        ("toss_live", 1, "1500", True),
-        ("toss_live", 1, "1500.01", False),
-        ("toss_live", 1, "NaN", False),
-        ("toss_live", 1, "Infinity", False),
-        ("toss_live", 0, "10", False),
+        ("kis_live", 1, "NaN", False),
+        ("kis_live", 1, "Infinity", False),
+        ("kis_live", 0, "10", False),
+        ("toss_live", 1, "10", False),
         ("other", 1, "10", False),
     ],
 )
@@ -33,17 +30,18 @@ def test_stage_one_order_boundaries(account, quantity, price, allowed):
     ) is allowed
 
 
-def test_stage_one_constants_are_locked(monkeypatch):
+@pytest.mark.parametrize("constant", ["P2_ORDER_NOTIONAL_KRW", "P2_PRICE_CAP"])
+def test_stage_one_constants_are_locked(monkeypatch, constant):
     live_limits.assert_stage_one_limits_locked()
-    monkeypatch.setattr(live_limits.p6, "ORDER_NOTIONAL_USD", Decimal("1501"))
+    monkeypatch.setattr(live_limits.p2, constant, 9_999_999)
     with pytest.raises(RuntimeError, match="unexpected approved-strategy"):
         live_limits.within_stage_one_limit(
-            "toss_live", quantity=1, price=Decimal("1")
+            "kis_live", quantity=1, price=Decimal("1")
         )
 
 
 @pytest.mark.parametrize("quantity", [True, 1.0, -1])
 def test_quantity_must_be_a_positive_integer(quantity):
     assert not live_limits.within_stage_one_limit(
-        "toss_live", quantity=quantity, price=Decimal("1")
+        "kis_live", quantity=quantity, price=Decimal("1")
     )

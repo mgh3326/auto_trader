@@ -68,7 +68,7 @@ async def check_live_strategy(
     reader: StrategyReader, *, strategy: str, market: str
 ) -> bool:
     """Read afresh; a missing or mismatched row is never approval."""
-    if not strategy or market not in {"kr", "us_day"}:
+    if not strategy or market != "kr":
         return False
     return strategy_is_live(
         await reader.current(strategy), strategy=strategy, market=market
