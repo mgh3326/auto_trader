@@ -9,13 +9,16 @@ full two-market collection stays under asyncpg's 32,767 bound-parameter limit.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.krx_official_daily import KRXOfficialDaily
+from app.models.krx_official_daily import (
+    KRXOfficialDaily,
+    KRXOfficialDailyMarketCompletion,
+)
 
 # 16 bound columns per row (including first_received_at): 1000 rows = 16,000 parameters.
 CHUNK_ROWS = 1000
@@ -42,3 +45,33 @@ async def insert_official_daily(
         inserted += int(result.rowcount or 0)
     await session.flush()
     return inserted
+
+
+async def insert_market_completions(
+    session: AsyncSession,
+    *,
+    session_date: date,
+    markets: Sequence[tuple[str, int]],
+    first_received_at: datetime,
+) -> int:
+    """Append proof only for market responses with no rejected membership rows."""
+    if not markets:
+        return 0
+    rows = [
+        {
+            "session_date": session_date,
+            "market": market,
+            "first_received_at": first_received_at,
+            "row_count": row_count,
+        }
+        for market, row_count in markets
+    ]
+    result = await session.execute(
+        insert(KRXOfficialDailyMarketCompletion)
+        .values(rows)
+        .on_conflict_do_nothing(
+            index_elements=["session_date", "market", "first_received_at"]
+        )
+    )
+    await session.flush()
+    return int(result.rowcount or 0)

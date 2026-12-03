@@ -51,3 +51,24 @@ class KRXOfficialDaily(Base):
     first_received_at: Mapped[datetime] = mapped_column(
         TIMESTAMP(timezone=True), nullable=False
     )
+
+
+class KRXOfficialDailyMarketCompletion(Base):
+    """Durable proof that one market response had no rejected membership rows."""
+
+    __tablename__ = "krx_official_daily_market_completions"
+    __table_args__ = (
+        CheckConstraint("market IN ('kospi','kosdaq')", name="market"),
+        CheckConstraint("row_count > 0", name="row_count_positive"),
+        CheckConstraint(
+            "(first_received_at AT TIME ZONE 'Asia/Seoul')::date > session_date",
+            name="received_after_session",
+        ),
+    )
+
+    session_date: Mapped[date] = mapped_column(Date, primary_key=True)
+    market: Mapped[str] = mapped_column(String(10), primary_key=True)
+    first_received_at: Mapped[datetime] = mapped_column(
+        TIMESTAMP(timezone=True), primary_key=True
+    )
+    row_count: Mapped[int] = mapped_column(nullable=False)

@@ -59,11 +59,14 @@ class _Rows:
 class _FakeSession:
     """Answers the planning queries by the table each one names."""
 
-    def __init__(self, universe, bars, official, markets=None) -> None:
+    def __init__(
+        self, universe, bars, official, markets=None, complete_markets=()
+    ) -> None:
         self._universe = universe
         self._bars = bars
         self._official = official
         self._markets = markets or {}
+        self._complete_markets = complete_markets
 
     async def execute(self, statement, params=None):
         text = str(statement)
@@ -78,6 +81,10 @@ class _FakeSession:
                     )
                     for s in self._universe
                 ]
+            )
+        if "krx_official_daily_market_completions" in text:
+            return _Rows(
+                [SimpleNamespace(market=market) for market in self._complete_markets]
             )
         if "krx_official_daily" in text:
             return _Rows(self._official)
@@ -359,6 +366,7 @@ async def test_complete_official_lists_document_symbol_absent_from_daily_rows() 
             _official_row("900001", "kosdaq"),
         ],
         markets={"0231Y0": "KOSPI"},
+        complete_markets=("kospi", "kosdaq"),
     )
 
     plan = await pipeline.plan_session(session, DAY, run_day=DAY + timedelta(days=1))
@@ -380,6 +388,7 @@ async def test_complete_official_lists_document_full_day_zero_volume_row() -> No
             _official_row("474930", "kosdaq", zero_volume=True),
         ],
         markets={"474930": "KOSDAQ"},
+        complete_markets=("kospi", "kosdaq"),
     )
 
     plan = await pipeline.plan_session(session, DAY, run_day=DAY + timedelta(days=1))
@@ -396,6 +405,28 @@ async def test_official_list_missing_for_either_market_still_refuses_gap() -> No
         bars=_bars_for({"000001": True}),
         official=[_official_row("000001", "kospi")],
         markets={"0231Y0": "KOSPI"},
+    )
+
+    with pytest.raises(pipeline.SwingRefused) as refused:
+        await pipeline.plan_session(session, DAY, run_day=DAY + timedelta(days=1))
+
+    assert refused.value.code == "collection_incomplete"
+
+
+@pytest.mark.asyncio
+async def test_rows_from_partial_collection_do_not_prove_list_completeness() -> None:
+    """Stored rows alone cannot prove a partially rejected market was complete."""
+    session = _FakeSession(
+        universe=["000001", "0231Y0"],
+        bars=_bars_for({"000001": True}),
+        official=[
+            _official_row("000001", "kospi"),
+            _official_row("900001", "kosdaq"),
+        ],
+        markets={"0231Y0": "KOSPI"},
+        # The row counts look nonzero, but the collector did not record clean
+        # completion evidence for either market in the prior head's schema.
+        complete_markets=(),
     )
 
     with pytest.raises(pipeline.SwingRefused) as refused:
