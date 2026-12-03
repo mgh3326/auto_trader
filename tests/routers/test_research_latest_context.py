@@ -312,7 +312,9 @@ async def test_flows_market_rankings_do_not_become_symbol_evidence(monkeypatch):
                     "toss_investor_rankings": {
                         "status": "ok",
                         "as_of": STAMP.isoformat(),
-                        "data": {"foreign": {"buy": [{"symbol": "000660"}], "sell": []}},
+                        "data": {
+                            "foreign": {"buy": [{"symbol": "000660"}], "sell": []}
+                        },
                         "provider_attempts": 1,
                     }
                 }

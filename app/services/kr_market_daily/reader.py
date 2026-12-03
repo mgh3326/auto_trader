@@ -311,7 +311,9 @@ async def read_latest_investor_context(
     groups: dict[str, list[dict[str, Any]]] = {}
     for (market, _), options in sorted(candidates.items()):
         confirmed = [item for item in options if item[2] == CONFIRMED]
-        trade_date, sequence, basis, row = max(confirmed or options, key=lambda x: (x[0], x[1]))
+        trade_date, sequence, basis, row = max(
+            confirmed or options, key=lambda x: (x[0], x[1])
+        )
         groups.setdefault(market, []).append(
             {
                 **_investor_payload(row),
@@ -367,7 +369,11 @@ async def read_latest_investor_context(
                 "groups": [],
             }
         series[key]["groups"].append(_investor_payload(row))
-    keys = [f"{venue}_{market}" for venue in ("KRX", "NXT") for market in ("KOSPI", "KOSDAQ")]
+    keys = [
+        f"{venue}_{market}"
+        for venue in ("KRX", "NXT")
+        for market in ("KOSPI", "KOSDAQ")
+    ]
     return {
         "investor_groups": {
             "value": {key: groups.get(key) for key in ("KOSPI", "KOSDAQ")},

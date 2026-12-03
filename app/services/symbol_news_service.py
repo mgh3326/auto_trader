@@ -463,9 +463,7 @@ async def _fetch_finnhub(
     *,
     on_attempt: Any | None = None,
 ) -> _ProviderNewsFetch:
-    payload = await fetch_news_finnhub(
-        symbol, market, limit, on_attempt=on_attempt
-    )
+    payload = await fetch_news_finnhub(symbol, market, limit, on_attempt=on_attempt)
     # Finnhub owns its retry loop; stamp only after its successful final return.
     fetched_at = _utcnow()
     out: list[SymbolNewsArticle] = []
@@ -830,7 +828,7 @@ async def fetch_symbol_news(
                 status="error",
                 error_code=finnhub_error or "finnhub_fetch_failed",
             ),
-                provider_attempts=provider_attempts,
+            provider_attempts=provider_attempts,
         )
     articles = [_uncached_article(a, symbol, market) for a in finnhub_fetched]
     status = "ok" if articles else "empty"
@@ -852,5 +850,5 @@ async def fetch_symbol_news(
         ),
         parser_skips=finnhub_skips,
         provider_unreadable=unreadable,
-            provider_attempts=provider_attempts,
+        provider_attempts=provider_attempts,
     )

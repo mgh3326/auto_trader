@@ -5,9 +5,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-ContextStatus = Literal[
-    "ok", "confirmed_none", "not_confirmed", "stale", "unsupported"
-]
+ContextStatus = Literal["ok", "confirmed_none", "not_confirmed", "stale", "unsupported"]
 
 
 class LatestContextPart(BaseModel):
