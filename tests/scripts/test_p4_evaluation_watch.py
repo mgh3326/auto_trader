@@ -50,7 +50,7 @@ def fake_reader(
     async def reader(**_: Any) -> ReadResult:
         if fail:
             raise OSError("journal unavailable")
-        return ReadResult(assessment_times=times, incomplete=incomplete)
+        return ReadResult(evidence_times=times, incomplete=incomplete)
 
     return reader
 
@@ -155,7 +155,7 @@ def test_p4_evaluation_watch_gate_off_sends_nothing_and_reads_nothing(
 
     async def reader(**_: Any) -> ReadResult:
         calls.append(1)
-        return ReadResult(assessment_times=(), incomplete=())
+        return ReadResult(evidence_times=(), incomplete=())
 
     env = {} if value is None else {watch.GATE_ENV: value}
     assert run(tmp_path, at(4, 13), channel=channel, reader=reader, environ=env) == 0
@@ -266,7 +266,7 @@ def test_p4_evaluation_watch_static_select_only_and_no_broker_imports() -> None:
     )
     assert not [name for name in imported if any(word in name for word in forbidden)]
 
-    sql = [watch.ASSESSMENT_SQL.text, watch.INCOMPLETE_SQL.text]
+    sql = [watch.EVIDENCE_SQL.text, watch.INCOMPLETE_SQL.text]
     for statement in sql:
         assert statement.lstrip().upper().startswith("SELECT")
         for word in ("INSERT", "UPDATE", "DELETE", "TRUNCATE", "ALTER", "DROP"):
@@ -287,3 +287,66 @@ def test_p4_evaluation_watch_missing_database_url_is_unreadable(tmp_path: Path) 
     assert code == 1
     assert kinds(channel) == ["unreadable"]
     assert channel.sent[0]["fields"][1]["value"] == "RuntimeError"
+
+
+def test_p4_evaluation_watch_exit_send_run_with_claim_row_is_not_a_miss(
+    tmp_path: Path,
+) -> None:
+    # A run that sends an exit returns before the income snapshot, but it journals
+    # a claim first. That run processed the slot, so no 4h-close alert.
+    assert "'claim'" in watch.EVIDENCE_SQL.text
+    assert "'kill'" not in watch.EVIDENCE_SQL.text
+    channel = FakeChannel()
+    reader = fake_reader(times=(at(4, 3),))
+
+    assert run(tmp_path, at(4, 13), channel=channel, reader=reader) == 0
+    assert "missed_4h_close" not in kinds(channel)
+
+
+def test_p4_evaluation_watch_backlog_is_worked_oldest_first_without_skipping(
+    tmp_path: Path,
+) -> None:
+    # Progress stopped at Dec 3 00:00 UTC; the watch resumes at Dec 4 04:13 UTC.
+    # More than MAX_SLOTS_PER_RUN slots are pending. The oldest must be processed
+    # first, so the Dec 3 04:00 close is alerted and progress stops at the last
+    # slot actually processed.
+    state = {
+        "checked_through": at(0, 0).replace(day=3).isoformat(),
+        "last_check_at": None,
+    }
+    (tmp_path / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    channel = FakeChannel()
+
+    assert run(tmp_path, at(4, 13), channel=channel, reader=fake_reader()) == 0
+    saved = json.loads((tmp_path / "state.json").read_text())
+    processed_last = dt.datetime.fromisoformat(saved["checked_through"])
+    assert processed_last < at(4, 0)
+    assert (
+        processed_last
+        == dt.datetime(2026, 12, 3, 0, 15, tzinfo=dt.UTC)
+        + (watch.MAX_SLOTS_PER_RUN - 1) * watch.SLOT
+    )
+    slots_alerted = [embed["fields"][1]["value"] for embed in channel.sent]
+    assert "2026-12-03 04:00" in slots_alerted
+
+
+def test_p4_evaluation_watch_incomplete_row_during_failed_first_read_is_alerted(
+    tmp_path: Path,
+) -> None:
+    # The first read fails at 04:13. The row is written at 04:20. Recovery at
+    # 05:13 must still find it: the boundary fixed by the first attempt holds.
+    row = IncompleteRow(
+        event_key="assessment:late:SOLUSDT", created_at=at(4, 20), symbol="SOLUSDT"
+    )
+
+    async def reader(
+        *, assess_start: Any, assess_end: Any, incomplete_since: dt.datetime
+    ) -> ReadResult:
+        rows = tuple(r for r in (row,) if r.created_at >= incomplete_since)
+        return ReadResult(evidence_times=(at(5, 2),), incomplete=rows)
+
+    failing = fake_reader(fail=True)
+    channel = FakeChannel()
+    assert run(tmp_path, at(4, 13), channel=channel, reader=failing) == 1
+    assert run(tmp_path, at(5, 13), channel=channel, reader=reader) == 0
+    assert "exit_assessment_incomplete" in kinds(channel)

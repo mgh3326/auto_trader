@@ -59,9 +59,15 @@ OPERATOR_ACTION = (
     "hk 8229(Dagu 드롭) 와 P4 러너 창을 확인한다. 러너가 살아 있는지 먼저 본다."
 )
 
-ASSESSMENT_SQL = text(
+# A slot counts as evaluated when the runner journaled any row for it. Income
+# snapshots (``assessment``) are written at the end of a full run; a run that
+# sends an exit returns before that snapshot but always journals a ``claim``
+# (and ``outcome``/``dispatch``/``exit_due``) first. ``kill`` is excluded: an
+# operator kill is not evidence that the runner processed the slot.
+EVIDENCE_SQL = text(
     "SELECT created_at FROM review.binance_usdm_pilot_events "
-    "WHERE kind = 'assessment' AND created_at >= :start AND created_at < :end "
+    "WHERE kind IN ('assessment', 'claim', 'dispatch', 'outcome', 'exit_due') "
+    "AND created_at >= :start AND created_at < :end "
     "ORDER BY created_at"
 )
 INCOMPLETE_SQL = text(
@@ -108,7 +114,12 @@ def is_four_hour_close(slot: dt.datetime) -> bool:
 def slots_to_evaluate(
     checked_through: str | None, last: dt.datetime
 ) -> list[dt.datetime]:
-    """Slots not yet evaluated, up to ``last``; the first run checks only ``last``."""
+    """Oldest unevaluated slots, at most MAX_SLOTS_PER_RUN, up to ``last``.
+
+    The first run (no progress recorded) checks only ``last``. Later runs take
+    the oldest pending slots first, so a backlog is worked off in order and no
+    slot is skipped.
+    """
     if checked_through is None:
         return [last]
     first = _parse(checked_through) + SLOT
@@ -116,14 +127,14 @@ def slots_to_evaluate(
         return []
     slots: list[dt.datetime] = []
     cursor = first
-    while cursor <= last:
+    while cursor <= last and len(slots) < MAX_SLOTS_PER_RUN:
         slots.append(cursor)
         cursor += SLOT
-    return slots[-MAX_SLOTS_PER_RUN:]
+    return slots
 
 
-def slot_is_missed(slot: dt.datetime, assessment_times: Sequence[dt.datetime]) -> bool:
-    return not any(slot <= moment < slot + WINDOW for moment in assessment_times)
+def slot_is_missed(slot: dt.datetime, evidence_times: Sequence[dt.datetime]) -> bool:
+    return not any(slot <= moment < slot + WINDOW for moment in evidence_times)
 
 
 @dataclass(frozen=True)
@@ -135,7 +146,7 @@ class IncompleteRow:
 
 @dataclass(frozen=True)
 class ReadResult:
-    assessment_times: tuple[dt.datetime, ...]
+    evidence_times: tuple[dt.datetime, ...]
     incomplete: tuple[IncompleteRow, ...]
 
 
@@ -160,7 +171,7 @@ async def read_journal(
                 if assess_start is not None and assess_end is not None:
                     rows = (
                         await conn.execute(
-                            ASSESSMENT_SQL, {"start": assess_start, "end": assess_end}
+                            EVIDENCE_SQL, {"start": assess_start, "end": assess_end}
                         )
                     ).scalars()
                     times = tuple(_utc(value) for value in rows)
@@ -175,7 +186,7 @@ async def read_journal(
                     )
                     for row in incomplete_rows
                 )
-        return ReadResult(assessment_times=times, incomplete=incomplete)
+        return ReadResult(evidence_times=times, incomplete=incomplete)
     finally:
         await engine.dispose()
 
@@ -185,6 +196,7 @@ class WatchState:
     checked_through: str | None = None
     last_check_at: str | None = None
     unreadable_since: str | None = None
+    watch_started_at: str | None = None
     pending_misses: int = 0
     misses_reported_at: str | None = None
     outbox: list[dict[str, Any]] = field(default_factory=list)
@@ -195,6 +207,7 @@ class WatchState:
             "checked_through": self.checked_through,
             "last_check_at": self.last_check_at,
             "unreadable_since": self.unreadable_since,
+            "watch_started_at": self.watch_started_at,
             "pending_misses": self.pending_misses,
             "misses_reported_at": self.misses_reported_at,
             "outbox": self.outbox,
@@ -210,6 +223,7 @@ class WatchState:
             "last_check_at",
             "unreadable_since",
             "misses_reported_at",
+            "watch_started_at",
         ):
             if data.get(key) is not None and not isinstance(data[key], str):
                 raise ValueError(f"{key} is not a string")
@@ -228,6 +242,7 @@ class WatchState:
             checked_through=data.get("checked_through"),
             last_check_at=data.get("last_check_at"),
             unreadable_since=data.get("unreadable_since"),
+            watch_started_at=data.get("watch_started_at"),
             pending_misses=pending,
             misses_reported_at=data.get("misses_reported_at"),
             outbox=outbox,
@@ -351,12 +366,17 @@ async def watch_once(
     now = _utc(now)
     last = last_complete_slot(now)
     slots = slots_to_evaluate(state.checked_through, last)
-    if state.last_check_at is None:
-        incomplete_since = now - FIRST_RUN_LOOKBACK
-    else:
+    if state.last_check_at is not None:
         incomplete_since = _parse(state.last_check_at) - INCOMPLETE_LOOKBACK
+    elif state.watch_started_at is not None:
+        incomplete_since = _parse(state.watch_started_at) - FIRST_RUN_LOOKBACK
+    else:
+        # The first attempt fixes the boundary, even if its read fails, so rows
+        # written during an outage are still found once the journal is readable.
+        state.watch_started_at = now.isoformat()
+        incomplete_since = now - FIRST_RUN_LOOKBACK
     assess_start = slots[0] if slots else None
-    assess_end = last + WINDOW if slots else None
+    assess_end = slots[-1] + WINDOW if slots else None
 
     try:
         result = await reader(
@@ -391,7 +411,7 @@ async def watch_once(
     missed_4h: list[str] = []
     missed_other = 0
     for slot in slots:
-        if not slot_is_missed(slot, result.assessment_times):
+        if not slot_is_missed(slot, result.evidence_times):
             continue
         if is_four_hour_close(slot):
             enqueue(
@@ -406,7 +426,7 @@ async def watch_once(
             state.pending_misses += 1
             missed_other += 1
     if slots:
-        state.checked_through = last.isoformat()
+        state.checked_through = slots[-1].isoformat()
 
     if state.pending_misses and (
         state.misses_reported_at is None
