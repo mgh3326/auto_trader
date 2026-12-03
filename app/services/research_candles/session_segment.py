@@ -14,7 +14,8 @@ fail-closed: a day the calendar cannot confirm is ``UNKNOWN``.
 Windows are start-inclusive / end-exclusive on the bar START time:
 
 KR (KST), only on a confirmed XKRX trading day:
-  KRX  09:00-15:30 KRX_REGULAR; 16:00-20:00 KRX_AFTER
+  KRX  calendar regular bounds (usually 09:00-15:30); 16:00-20:00 KRX_AFTER
+       outside regular trading only
   NTX  08:00-08:50 NXT_PRE; 09:00-15:20 NXT_OVERLAP; 15:40-20:00 NXT_POST
        (hk 7625: KIS NX frames carry NXT trades only.)
   everything else (incl. the 08:50-09:00 gap, KRX 15:30-16:00 and the NTX
@@ -71,7 +72,10 @@ from app.services.kis_futures_mock.session_calendar import (
 from app.services.kis_futures_mock.session_calendar import (
     REGULAR_OPEN as FUTURES_DAY_OPEN_KST,
 )
-from app.services.market_events.session_calendar import is_trading_session
+from app.services.market_events.session_calendar import (
+    is_trading_session,
+    regular_session_bounds,
+)
 
 if TYPE_CHECKING:  # type only: this module never imports the Toss client at runtime
     from app.services.brokers.toss.market_calendar import TossMarketCalendar
@@ -139,18 +143,43 @@ def _in(clock: time, start: time, end: time) -> bool:
     return start <= clock < end
 
 
+# XKRX in exchange_calendars omits these CSAT adjustments. Keep the known
+# dates aligned with research/data_plane/calendars.py.
+_KRX_CSAT_DAYS = frozenset({date(2024, 11, 14), date(2025, 11, 13), date(2026, 11, 19)})
+
+
+@lru_cache(maxsize=512)
+def krx_equity_window(day: date, session: str) -> tuple[datetime, datetime] | None:
+    bounds = regular_session_bounds("kr", day)
+    if bounds is None:
+        return None
+    opens, closes = bounds
+    if day in _KRX_CSAT_DAYS:
+        # Use the known adjusted hours when XKRX supplies the normal schedule.
+        if opens.astimezone(_KST).time() == KR_REGULAR_OPEN_KST:
+            opens += timedelta(hours=1)
+        if closes.astimezone(_KST).time() == KR_REGULAR_CLOSE_KST:
+            closes += timedelta(hours=1)
+    if session == KRX_REGULAR:
+        return opens, closes
+    if session == KRX_AFTER:
+        start = max(closes, datetime.combine(day, KRX_AFTER_OPEN_KST, _KST))
+        end = datetime.combine(day, KRX_AFTER_CLOSE_KST, _KST)
+        if start < end:
+            return start.astimezone(UTC), end.astimezone(UTC)
+    return None
+
+
 def _kr_segment(venue: str, bar_start_utc: datetime) -> str:
     local = bar_start_utc.astimezone(_KST)
-    if not _kr_session_day(local.date()):
+    if venue == "KRX":
+        for session in (KRX_REGULAR, KRX_AFTER):
+            window = krx_equity_window(local.date(), session)
+            if window is not None and window[0] <= bar_start_utc < window[1]:
+                return session
         return UNKNOWN
     clock = local.time()
-    if venue == "KRX":
-        if _in(clock, KR_REGULAR_OPEN_KST, KR_REGULAR_CLOSE_KST):
-            return KRX_REGULAR
-        if _in(clock, KRX_AFTER_OPEN_KST, KRX_AFTER_CLOSE_KST):
-            return KRX_AFTER
-        return UNKNOWN
-    if venue == "NTX":
+    if venue == "NTX" and _kr_session_day(local.date()):
         if _in(clock, KR_PREMARKET_OPEN_KST, KR_PREMARKET_CLOSE_KST):
             return NXT_PRE
         if _in(clock, NXT_MAIN_OPEN_KST, NXT_MAIN_CLOSE_KST):

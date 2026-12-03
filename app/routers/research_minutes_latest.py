@@ -9,6 +9,7 @@ from pydantic import ValidationError
 
 from app.core.db import AsyncSessionLocal
 from app.mcp_server.tooling.market_data_quotes import (
+    _fetch_us_minute_last_trade,
     _fetch_us_quote_from_kis,
     _fetch_venue_last_trade,
     _parse_price_as_of,
@@ -20,6 +21,7 @@ from app.schemas.research_minute_read import (
     LatestStatus,
     MinuteReadKey,
 )
+from app.services import kis_p2_active
 from app.services.research_candles import minute_requests
 from app.services.research_candles.minute_read_through import read_latest_minutes
 from app.services.research_candles.session_minutes_collector import KR_VENUE_MARKET_CODE
@@ -42,6 +44,9 @@ def _closed(
 async def _quote(
     key: minute_requests.RequestKey, opens: datetime, closes: datetime
 ) -> LatestQuote:
+    if await kis_p2_active.pilot_active():
+        return LatestQuote(status="partial")
+    calls = 1
     try:
         if key.market == "kr":
             trade = await _fetch_venue_last_trade(
@@ -52,20 +57,32 @@ async def _quote(
             )
             received = datetime.now(UTC)
             if trade is None:
-                return LatestQuote(status="partial", provider_calls=1)
+                return LatestQuote(status="partial", provider_calls=calls)
             price, at, source = trade.price, trade.traded_at, "kis_minute_last_trade"
         else:
             quote = await _fetch_us_quote_from_kis(key.symbol, exchange_code=key.venue)
             received = datetime.now(UTC)
             if quote is None:
-                return LatestQuote(status="confirmed_no_data", provider_calls=1)
+                return LatestQuote(status="confirmed_no_data", provider_calls=calls)
             price, at, source = (
                 quote["price"],
                 _parse_price_as_of(quote.get("quote_asof")),
                 quote["source"],
             )
+            if at is None and not await kis_p2_active.pilot_active():
+                calls += 1
+                trade = await _fetch_us_minute_last_trade(
+                    key.symbol, key.venue, (opens, closes)
+                )
+                received = datetime.now(UTC)
+                if trade is not None:
+                    price, at, source = (
+                        trade.price,
+                        trade.traded_at,
+                        "kis_overseas_minute_last_trade",
+                    )
         if at is None or not opens <= at < closes or at > received:
-            return LatestQuote(status="partial", provider_calls=1)
+            return LatestQuote(status="partial", provider_calls=calls)
         if not Decimal(str(price)).is_finite():
             raise ValueError("non-finite quote price")
         return LatestQuote(
@@ -74,11 +91,13 @@ async def _quote(
             market_time=at.astimezone(UTC),
             source=source,
             first_received_at=received,
-            provider_calls=1,
+            provider_calls=calls,
         )
     except Exception as exc:
         return LatestQuote(
-            status="provider_error", error_class=type(exc).__name__, provider_calls=1
+            status="provider_error",
+            error_class=type(exc).__name__,
+            provider_calls=calls,
         )
 
 

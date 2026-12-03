@@ -961,6 +961,16 @@ async def _fetch_venue_last_trade(
             raise
         logger.info("KR last trade unavailable for %s (%s): %s", symbol, venue, exc)
         return None
+    return _last_trade_from_minute_frame(frame, venue=venue, zone=_KST, window=window)
+
+
+def _last_trade_from_minute_frame(
+    frame: pd.DataFrame,
+    *,
+    venue: str,
+    zone: ZoneInfo,
+    window: tuple[datetime.datetime, datetime.datetime] | None,
+) -> kr_quote_price.LastTrade | None:
     if frame is None or frame.empty:
         return None
     for _, row in frame.iloc[::-1].iterrows():
@@ -969,7 +979,9 @@ async def _fetch_venue_last_trade(
         bar_start = row.get("datetime")
         if volume is None or price is None or pd.isna(bar_start):
             continue
-        traded_at = pd.Timestamp(bar_start).to_pydatetime().replace(tzinfo=_KST)
+        traded_at = pd.Timestamp(bar_start).to_pydatetime()
+        if traded_at.tzinfo is None or window is None:
+            traded_at = traded_at.replace(tzinfo=zone)
         if window is None or window[0] <= traded_at < window[1]:
             return kr_quote_price.LastTrade(
                 venue=venue, price=price, traded_at=traded_at
@@ -1881,6 +1893,23 @@ async def _fetch_us_quote_from_kis(
     if quote_asof is not None:
         quote["quote_asof"] = quote_asof
     return quote
+
+
+async def _fetch_us_minute_last_trade(
+    symbol: str,
+    exchange_code: str,
+    window: tuple[datetime.datetime, datetime.datetime],
+) -> kr_quote_price.LastTrade | None:
+    """Read timestamped trade evidence from the same KIS listing exchange."""
+    page = await KISClient().inquire_overseas_minute_chart(
+        symbol, exchange_code=exchange_code, n=30
+    )
+    return _last_trade_from_minute_frame(
+        page.frame,
+        venue=exchange_code,
+        zone=_OHLCV_MARKET_TZ["equity_us"],
+        window=window,
+    )
 
 
 def _is_yahoo_symbol_not_found_error(exc: BaseException) -> bool:

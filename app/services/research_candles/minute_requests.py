@@ -88,6 +88,8 @@ class RequestKey(BaseModel):
     def window(self, day: date) -> tuple[datetime, datetime] | None:
         zone = _ZONES[self.market]
         if self.market == "kr":
+            if self.venue == "KRX":
+                return segments.krx_equity_window(day, self.session)
             hours = _KR_WINDOWS.get((self.venue, self.session))
             if hours is None or not is_trading_session("kr", day):
                 return None

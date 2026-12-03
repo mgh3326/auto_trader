@@ -198,3 +198,76 @@ async def test_us_quote_requires_exact_exchange_and_session(
     assert body["quote"]["price"] == ("100.0" if status == "ok" else None)
     quote.inquire_overseas_price.assert_awaited_once_with("AAPL", "NASD")
     assert body["minute_read"]["status"] == "partial"
+
+
+async def test_timestamp_less_us_price_uses_timestamped_trade(http_read, monkeypatch):
+    read, db, _, candles, quote = http_read
+    db.market = "us"
+    observed = datetime(2026, 12, 2, 13, 3, tzinfo=UTC)
+    monkeypatch.setattr(latest, "datetime", Mock(now=Mock(return_value=observed)))
+    candles.inquire_overseas_minute_chart.return_value = Mock(frame=pd.DataFrame())
+    quote.inquire_overseas_price.return_value = pd.DataFrame(
+        [{"close": 333.0035, "previous_close": 333.26, "quote_asof": None}]
+    )
+    frame = pd.DataFrame(
+        [
+            {"datetime": "2026-12-01 19:59", "close": 300, "volume": 1},
+            {"datetime": "2026-12-02 08:02", "close": 333, "volume": 1},
+            {"datetime": "2026-12-02 08:03", "close": 334, "volume": 0},
+        ]
+    )
+    quote.inquire_overseas_minute_chart.return_value = Mock(frame=frame)
+    body = (
+        await read(market="us", symbol="AAPL", venue="NASD", session="US_PRE")
+    ).json()
+    assert body["quote"]["status"] == "ok"
+    assert body["quote"]["price"] == "333.0"
+    assert body["quote"]["source"] == "kis_overseas_minute_last_trade"
+    assert body["quote"]["market_time"] == "2026-12-02T13:02:00Z"
+    assert body["quote"]["provider_calls"] == 2
+    assert body["provider_calls"] == 3
+    quote.inquire_overseas_minute_chart.assert_awaited_once_with(
+        "AAPL", exchange_code="NASD", n=30
+    )
+
+
+async def test_csat_regular_session_uses_adjusted_bounds(http_read, monkeypatch):
+    read, db, redis, candles, quote = http_read
+    clock = Mock(return_value=datetime(2026, 11, 19, 0, 30, tzinfo=UTC))
+    monkeypatch.setattr(latest, "datetime", Mock(now=clock))
+    before = (await read()).json()
+    assert before["minute_read"]["status"] == "session_closed"
+    assert before["provider_calls"] == 0
+    assert not redis.records
+    clock.return_value = datetime(2026, 11, 19, 7, 10, 11, tzinfo=UTC)
+    frame = frame_for(0)
+    frame["datetime"] = pd.Timestamp("2026-11-19 16:09")
+    candles.inquire_minute_chart.return_value = frame
+    quote.inquire_minute_chart.return_value = frame
+    after = (await read(minutes=1)).json()
+    assert after["quote"]["status"] == "ok"
+    assert after["minute_read"]["status"] == "ok"
+    assert after["minute_read"]["bars"][0]["market_time"] == "2026-11-19T07:09:00Z"
+    assert next(iter(db.rows.values()))["session_segment"] == "KRX_REGULAR"
+    still_regular = (await read(minutes=1, session="KRX_AFTER")).json()
+    assert still_regular["minute_read"]["status"] == "session_closed"
+    assert still_regular["provider_calls"] == 0
+    assert not redis.records
+
+
+@pytest.mark.parametrize("stored_count", [1, 3])
+async def test_p2_active_suppresses_quotes_and_minute_pages(
+    http_read, monkeypatch, stored_count
+):
+    read, db, _, candles, quote = http_read
+    for offset in range(stored_count):
+        db.seed(offset)
+    monkeypatch.setattr(
+        minute_read_through.kis_p2_active, "pilot_active", AsyncMock(return_value=True)
+    )
+    body = (await read()).json()
+    assert body["provider_calls"] == 0
+    assert body["quote"]["status"] == "partial"
+    assert len(body["minute_read"]["bars"]) == stored_count
+    candles.inquire_minute_chart.assert_not_awaited()
+    quote.inquire_minute_chart.assert_not_awaited()
