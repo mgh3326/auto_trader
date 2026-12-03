@@ -29,6 +29,7 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime, time
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from app.services.benzinga_calendars.spec import CalendarEndpoint, endpoint_for
 from app.services.benzinga_http import (
@@ -38,6 +39,27 @@ from app.services.benzinga_http import (
     BenzingaPaginationCapExceeded,
     fetch_json,
 )
+
+_EASTERN = ZoneInfo("America/New_York")
+
+
+def _et_day_start_utc(day: date) -> str:
+    """ET midnight starting ``day``, as a UTC ``Z`` instant (hk 7920)."""
+    return (
+        datetime.combine(day, time.min, tzinfo=_EASTERN)
+        .astimezone(UTC)
+        .strftime("%Y-%m-%dT%H:%M:%SZ")
+    )
+
+
+def _et_day_end_utc(day: date) -> str:
+    """ET 23:59:59 ending ``day``, as a UTC ``Z`` instant (hk 7920)."""
+    return (
+        datetime.combine(day, time(23, 59, 59), tzinfo=_EASTERN)
+        .astimezone(UTC)
+        .strftime("%Y-%m-%dT%H:%M:%SZ")
+    )
+
 
 DEFAULT_MAX_PAGES = 20
 
@@ -96,6 +118,31 @@ def build_params(
         tickers = _csv(symbols)
         if tickers:
             params["symbols"] = tickers
+    elif endpoint.paging_style == "delivery":
+        # Transcript summaries (hk 7920): the delivery API pages from 1 with
+        # ``page``/``page_size`` and filters call-start time with RFC 3339
+        # ``from``/``to``; ``symbol`` takes one ticker, ``sort_by`` keeps
+        # pages deterministic. Our pager counts from 0, so shift by one.
+        # Rows partition by the ET date of ``created_at``, so the window is
+        # built from ET day boundaries converted to UTC (DST-aware): a UTC-
+        # midnight window would miss ET-evening calls of the last date while
+        # its partition is still marked succeeded.
+        params["page"] = page + 1
+        params["page_size"] = endpoint.page_size
+        params["from"] = _et_day_start_utc(from_date)
+        params["to"] = _et_day_end_utc(to_date)
+        params["sort_by"] = "created_at"
+        tickers = _csv(symbols)
+        if tickers:
+            if "," in tickers:
+                # The delivery API takes one ticker: a comma-joined list
+                # matches nothing and would end the read with zero rows and
+                # no error, so refuse it loudly (hk 7920).
+                raise BenzingaContractError(
+                    "benzinga call_summary takes a single --symbols ticker, "
+                    f"got {len(tickers.split(','))} (path {endpoint.path})"
+                )
+            params["symbol"] = tickers
     elif endpoint.requires_symbols:
         params["symbols"] = _csv(symbols) or ""
         params["from"] = from_date.isoformat()
