@@ -16,6 +16,7 @@ suffixes) plus per-call ``confirm``. No live module is imported.
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from collections.abc import Callable
 from datetime import UTC, datetime, time, timedelta
@@ -193,7 +194,8 @@ class AlpacaPaperLimitAdapter:
             f"/v2/stocks/{symbol}/quotes/latest", params={"feed": QUOTE_FEED}
         )
         response.raise_for_status()
-        body = response.json()
+        # Exact decimals: the JSON floats are never turned into binary floats.
+        body = json.loads(response.text, parse_float=Decimal)
         if body.get("symbol") != symbol:
             raise ValueError("quote symbol mismatch")
         raw = body["quote"]
@@ -376,8 +378,11 @@ async def build_alpaca_paper_adapter(
 ) -> AlpacaPaperLimitAdapter:
     """Gated adapter: paper URL, expected suffixes and the US paper env gates apply.
 
-    The gates run in the ``UsPaperBroker`` constructor, before any network.
+    The env gates are required for a dry run too (like the Binance venue) and
+    run, with the exact paper URL and expected account suffixes, before any
+    network access.
     """
+    require_enabled()
     broker = UsPaperBroker(read_only=read_only)
     account = await broker.service.get_account()
     if account.status != "ACTIVE" or (

@@ -18,6 +18,10 @@ import asyncio
 import json
 import sys
 
+from app.services.brokers.alpaca.exceptions import (
+    AlpacaPaperConfigurationError,
+    AlpacaPaperEndpointError,
+)
 from app.services.level_plan_mock_executor.adapter import build_binance_spot_adapter
 from app.services.level_plan_mock_executor.alpaca_adapter import (
     build_alpaca_paper_adapter,
@@ -98,7 +102,12 @@ def main(argv: list[str] | None = None) -> int:
         report = asyncio.run(
             run(confirm=args.confirm, venue=args.venue, arm=args.arm)
         )
-    except (ValueError, RunAborted) as exc:
+    except (
+        ValueError,
+        RunAborted,
+        AlpacaPaperConfigurationError,
+        AlpacaPaperEndpointError,
+    ) as exc:
         print(json.dumps({"error": type(exc).__name__, "detail": str(exc)}))
         return 2
     print(json.dumps(report, indent=2, sort_keys=True))

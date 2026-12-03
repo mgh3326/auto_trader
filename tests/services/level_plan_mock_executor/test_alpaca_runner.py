@@ -1,0 +1,332 @@
+"""The executor over the Alpaca paper adapter and a fake paper account (hk 8212)."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+
+import pytest
+
+from app.core.config import settings
+from app.services.brokers.alpaca.exceptions import AlpacaPaperRequestError
+from app.services.level_plan_mock_executor import runner as runner_module
+from app.services.level_plan_mock_executor.constants import GATE_ENV
+from app.services.level_plan_mock_executor.journal import client_order_id
+from app.services.level_plan_mock_executor.runner import Executor, RunAborted
+
+from .alpaca_helpers import (
+    NIGHT,
+    POST,
+    PRE,
+    REGULAR,
+    AlpacaFake,
+    AlpacaRecorder,
+    D,
+    make_adapter,
+    us_payload,
+    us_plan,
+)
+
+pytestmark = pytest.mark.unit
+
+VENUE = "alpaca_paper"
+
+
+class Env:
+    def __init__(self, *payloads, now=PRE, arm=None, **fake):
+        self.fake = AlpacaFake(now=now, **fake)
+        self.recorder = AlpacaRecorder()
+        self.payloads = list(payloads)
+        self.adapter = make_adapter(self.fake, lambda: self.fake.now)
+        self.arm = arm
+
+    async def read_plans(self):
+        return self.payloads[-1] if self.payloads else None
+
+    def executor(self, *, confirm=True, arm="env") -> Executor:
+        return Executor(
+            adapter=self.adapter,
+            recorder=self.recorder,
+            read_plans=self.read_plans,
+            confirm=confirm,
+            dry_run=not confirm,
+            clock=lambda: self.fake.now,
+            arm=self.arm if arm == "env" else arm,
+        )
+
+    async def run(self, **kwargs) -> dict:
+        return await self.executor(**kwargs).run()
+
+    def cid(self, leg, seq=0, *, plan_id=11, version=4, arm=None):
+        return client_order_id(VENUE, plan_id, version, leg, seq, arm)
+
+
+@pytest.fixture(autouse=True)
+def _gates(monkeypatch):
+    monkeypatch.setenv(GATE_ENV, "true")
+    monkeypatch.setattr(settings, "mock_strategy_us_enabled", True)
+    monkeypatch.setattr(settings, "alpaca_paper_automated_submit_enabled", True)
+
+
+def decisions(report, kind):
+    return [d for d in report["decisions"] if d["decision"] == kind]
+
+
+@pytest.mark.asyncio
+async def test_premarket_entry_is_an_extended_hours_limit_then_target_after_fill():
+    env = Env(us_payload(us_plan()))
+    report = await env.run()
+
+    entry, target = env.cid("entry"), env.cid("target")
+    assert [r.client_order_id for r in env.fake.submitted] == [entry, target]
+    assert report["errors"] == [] and report["entries_started"] == 1
+
+    buy, sell = env.fake.submitted
+    assert (buy.side, buy.type, buy.time_in_force) == ("buy", "limit", "day")
+    assert buy.extended_hours is True and buy.limit_price == D("100")
+    assert buy.qty == D("2")  # whole shares
+    assert (sell.side, sell.extended_hours) == ("sell", True)
+    # the target sells exactly what the venue proved filled, at the plan target
+    assert (sell.qty, sell.limit_price) == (D("2"), D("110.00"))
+
+    e, t = env.recorder.rows[entry], env.recorder.rows[target]
+    assert (e.status, e.meta["filled_qty"], e.venue) == ("filled", "2", VENUE)
+    assert e.strategy_id == "level_plan.level-plan-v2-rule-1"
+    assert (t.status, t.side) == ("accepted", "sell")
+    assert e.account_ref == "alpaca_paper:test"
+
+
+@pytest.mark.asyncio
+async def test_regular_session_orders_carry_no_extended_hours_flag():
+    env = Env(us_payload(us_plan("us_regular")), now=REGULAR)
+    await env.run()
+    assert env.fake.submitted and all(
+        r.extended_hours is None for r in env.fake.submitted
+    )
+
+
+@pytest.mark.asyncio
+async def test_after_hours_plan_sends_extended_hours_limits():
+    env = Env(us_payload(us_plan("us_post", expiry=POST + timedelta(hours=2))), now=POST)
+    await env.run()
+    assert env.fake.submitted[0].extended_hours is True
+
+
+@pytest.mark.asyncio
+async def test_plan_quantity_is_floored_to_whole_shares():
+    env = Env(us_payload(us_plan(quantity=D("2.9"))))
+    await env.run()
+    assert env.fake.submitted[0].qty == D("2")
+
+
+@pytest.mark.asyncio
+async def test_plan_below_one_whole_share_is_skipped_not_rounded_up():
+    env = Env(us_payload(us_plan(quantity=D("0.6"))))
+    report = await env.run()
+    assert env.fake.submitted == []
+    assert decisions(report, "skip")[0]["reason"] == "below_venue_minimum"
+
+
+@pytest.mark.asyncio
+async def test_entry_notional_cap_is_the_shared_locked_limit():
+    env = Env(us_payload(us_plan(quantity=D("11"))))  # 100 * 11 > 1000
+    report = await env.run()
+    assert env.fake.submitted == []
+    assert decisions(report, "hold")[0]["reason"] == "notional_cap"
+
+
+@pytest.mark.asyncio
+async def test_replay_never_sends_twice():
+    env = Env(us_payload(us_plan()))
+    await env.run()
+    sent = [r.client_order_id for r in env.fake.submitted]
+    again = await env.run()
+    assert [r.client_order_id for r in env.fake.submitted] == sent
+    assert again["entries_started"] == 0 and again["errors"] == []
+
+
+@pytest.mark.asyncio
+async def test_planned_leg_replays_under_the_same_id_after_a_gate_refusal(monkeypatch):
+    env = Env(us_payload(us_plan()))
+    monkeypatch.setattr(settings, "alpaca_paper_automated_submit_enabled", False)
+    refused = await env.run()
+    assert env.fake.submitted == []  # refused before any POST
+    assert decisions(refused, "preflight_refused")[0]["reason"] == (
+        "alpaca_paper_gates_off"
+    )
+    assert env.recorder.rows[env.cid("entry")].status == "planned"
+
+    monkeypatch.setattr(settings, "alpaca_paper_automated_submit_enabled", True)
+    await env.run()
+    assert [r.client_order_id for r in env.fake.submitted][0] == env.cid("entry")
+    assert len(env.recorder.rows) == 2  # entry + target; no second entry row
+
+
+@pytest.mark.asyncio
+async def test_uncertain_send_is_not_resent_and_404_closes_it_once():
+    env = Env(us_payload(us_plan()))
+    env.fake.fail_submit = ValueError("timeout after write")
+    report = await env.run()
+    assert env.fake.submitted == []
+    assert decisions(report, "uncertain")
+
+    # the next pass finds no such client order id (HTTP 404): rejected, zero fill
+    again = await env.run()
+    row = env.recorder.rows[env.cid("entry")]
+    assert env.fake.submitted == [] and again["entries_started"] == 0
+    assert (row.status, row.meta["no_order_proven"]) == ("rejected", True)
+
+
+@pytest.mark.asyncio
+async def test_uncertain_send_that_landed_is_bound_by_evidence_not_resent():
+    env = Env(us_payload(us_plan()))
+    env.fake.auto_fill = False  # the order rests
+    original = env.fake.submit_order
+
+    async def landed_then_failed(request):
+        await original(request)
+        raise ValueError("response lost")
+
+    env.fake.submit_order = landed_then_failed
+    await env.run()
+    assert len(env.fake.submitted) == 1
+    row = env.recorder.rows[env.cid("entry")]
+    assert (row.status, row.broker_order_id) == ("accepted", "ord-1")
+
+
+@pytest.mark.asyncio
+async def test_rate_limit_aborts_the_run_and_leaves_the_leg_uncertain():
+    env = Env(us_payload(us_plan()))
+    env.fake.fail_submit = AlpacaPaperRequestError("HTTP 429", status_code=429)
+    with pytest.raises(RunAborted, match="place_http_429"):
+        await env.run()
+    assert env.recorder.rows[env.cid("entry")].status == "uncertain"
+
+
+@pytest.mark.asyncio
+async def test_quote_outside_the_plan_session_never_starts_an_order():
+    env = Env(us_payload(us_plan("us_pre")), now=REGULAR)  # plan is pre, quote regular
+    report = await env.run()
+    assert env.fake.submitted == []
+    assert decisions(report, "hold")[0]["reason"] == "quote_other_session"
+
+
+@pytest.mark.asyncio
+async def test_closed_market_quote_never_starts_an_order():
+    env = Env(us_payload(us_plan(expiry=NIGHT + timedelta(hours=9))), now=NIGHT)
+    report = await env.run()
+    assert env.fake.submitted == []
+    assert decisions(report, "hold")[0]["reason"] == "quote_other_session"
+
+
+@pytest.mark.asyncio
+async def test_stale_quote_never_starts_an_order():
+    env = Env(us_payload(us_plan()))
+    env.fake.quote_time = PRE - timedelta(seconds=30)
+    report = await env.run()
+    assert env.fake.submitted == []
+    assert decisions(report, "hold")[0]["reason"] == "quote_stale"
+
+
+@pytest.mark.asyncio
+async def test_ask_above_the_buy_limit_waits():
+    env = Env(us_payload(us_plan()), ask="100.5")
+    report = await env.run()
+    assert env.fake.submitted == []
+    assert decisions(report, "hold")[0]["reason"] == "ask_above_buy_limit"
+
+
+@pytest.mark.asyncio
+async def test_stop_cancels_the_target_then_sells_the_proven_position():
+    env = Env(us_payload(us_plan()))
+    await env.run()
+    target = env.cid("target")
+    assert env.recorder.rows[target].status == "accepted"
+
+    env.fake.bid, env.fake.ask = D("94"), D("94.5")
+    await env.run()
+    assert env.fake.cancels == [target]
+    assert env.recorder.rows[target].status == "canceled"
+    stop = env.fake.submitted[-1]
+    assert (stop.side, stop.limit_price, stop.qty) == ("sell", D("94.00"), D("2"))
+    assert stop.extended_hours is True
+    assert env.recorder.rows[env.cid("stop")].status == "filled"
+
+
+@pytest.mark.asyncio
+async def test_expiry_cancels_a_working_entry_only():
+    env = Env(us_payload(us_plan("us_regular")), now=REGULAR)
+    env.fake.auto_fill = False  # the entry rests
+    await env.run()
+    entry = env.cid("entry")
+    assert env.recorder.rows[entry].status == "accepted"
+    env.fake.now = REGULAR + timedelta(hours=7)  # past the plan expiry, 18:00 ET
+    await env.run()
+    assert env.fake.cancels == [entry]
+    assert env.recorder.rows[entry].status == "canceled"
+    assert len(env.fake.submitted) == 1  # nothing new
+
+
+@pytest.mark.asyncio
+async def test_superseded_version_never_starts_and_cancels_a_working_entry():
+    old = us_plan()
+    env = Env(us_payload(old))
+    env.fake.auto_fill = False  # the entry rests
+    await env.run()
+    entry = env.cid("entry")
+    assert env.recorder.rows[entry].status == "accepted"
+
+    newer = us_plan(plan_id=12, version=5)
+    env.payloads.append(us_payload(old, newer, batch_id=4))
+    # a symbol carries one plan per batch: only the newer one is listed
+    env.payloads[-1]["plans"] = us_payload(newer, batch_id=4)["plans"]
+    await env.run()
+    assert entry in env.fake.cancels
+    assert env.recorder.rows[entry].status == "canceled"
+    # the old version starts nothing new; the newer version starts its own entry
+    assert [r.client_order_id for r in env.fake.submitted] == [
+        entry,
+        env.cid("entry", plan_id=12, version=5),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_dry_run_reads_decides_and_writes_nothing():
+    env = Env(us_payload(us_plan()))
+    report = await env.run(confirm=False)
+    assert env.fake.submitted == [] and env.recorder.rows == {}
+    assert report["mode"] == "dry_run"
+    assert decisions(report, "would_place")[0]["price"] == "100"
+
+
+@pytest.mark.asyncio
+async def test_arm_scopes_the_strategy_id_the_client_ids_and_the_journal_view():
+    env = Env(us_payload(us_plan()), arm="price_only")
+    await env.run()
+    entry = env.cid("entry", arm="price_only")
+    row = env.recorder.rows[entry]
+    assert row.strategy_id == "level_plan.level-plan-v2-rule-1.price_only"
+    assert row.meta["arm"] == "price_only"
+    assert entry != env.cid("entry")
+
+    # the default arm does not see (or reuse) the other arm's legs
+    default = Env(us_payload(us_plan()))
+    default.recorder = env.recorder
+    default.fake = env.fake
+    default.adapter = env.adapter
+    await default.run(arm=None)
+    assert env.cid("entry") in env.recorder.rows
+    assert env.recorder.rows[env.cid("entry")].strategy_id == (
+        "level_plan.level-plan-v2-rule-1"
+    )
+
+
+@pytest.mark.asyncio
+async def test_only_the_us_market_is_read_never_us_day(monkeypatch):
+    seen = []
+
+    async def fake_read(market):
+        seen.append(market)
+
+    monkeypatch.setattr(runner_module, "_read_plans", fake_read)
+    await runner_module.read_us_plans()
+    assert seen == ["us"]
