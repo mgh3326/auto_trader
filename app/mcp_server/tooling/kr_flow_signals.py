@@ -5,12 +5,46 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
 from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from app.core.timezone import today_kst
 from app.mcp_server.caller_input_errors import CallerInputError
+
+_ACTIVE_PROVIDER_ATTEMPTS: ContextVar[list[int] | None] = ContextVar(
+    "kr_flow_provider_attempts", default=None
+)
+
+
+def _record_provider_attempt() -> None:
+    attempts = _ACTIVE_PROVIDER_ATTEMPTS.get()
+    if attempts is not None:
+        attempts[0] += 1
+
+
+def _install_provider_attempt_observers(kis: Any, toss: Any) -> None:
+    """Count actual broker HTTP sends, including retries, within a source task."""
+    if toss is not None:
+        client = getattr(toss, "_client", None)
+        request = getattr(client, "request", None)
+        if callable(request):
+
+            async def observed_toss_request(*args: Any, **kwargs: Any) -> Any:
+                _record_provider_attempt()
+                return await request(*args, **kwargs)
+
+            client.request = observed_toss_request
+    if kis is not None:
+        execute = getattr(kis, "_execute_http_request", None)
+        if callable(execute):
+
+            async def observed_kis_request(*args: Any, **kwargs: Any) -> Any:
+                _record_provider_attempt()
+                return await execute(*args, **kwargs)
+
+            kis._execute_http_request = observed_kis_request
 
 
 def _wire(value: Any) -> Any:
@@ -128,6 +162,8 @@ def _source_result(
     provider_attempt: bool = True,
 ) -> Awaitable[dict[str, Any]]:
     async def run() -> dict[str, Any]:
+        attempts = [0]
+        token = _ACTIVE_PROVIDER_ATTEMPTS.set(attempts)
         try:
             normalized = normalize(await awaitable)
             records = normalized if isinstance(normalized, list) else []
@@ -145,7 +181,7 @@ def _source_result(
                 "as_of": _wire(as_of),
                 "fetched_at": dt.datetime.now(dt.UTC).isoformat(),
                 "data": _wire(data),
-                "provider_attempts": int(provider_attempt),
+                "provider_attempts": attempts[0] if provider_attempt else 0,
             }
         except Exception as exc:  # source failures are isolated by contract
             return {
@@ -153,8 +189,10 @@ def _source_result(
                 "as_of": None,
                 "fetched_at": dt.datetime.now(dt.UTC).isoformat(),
                 "error_class": type(exc).__name__,
-                "provider_attempts": int(provider_attempt),
+                "provider_attempts": attempts[0] if provider_attempt else 0,
             }
+        finally:
+            _ACTIVE_PROVIDER_ATTEMPTS.reset(token)
 
     return run()
 
@@ -204,6 +242,7 @@ async def handle_get_kr_flow_signals(symbol: str, days: int = 20) -> dict[str, A
         kis = KISClient()
     except Exception as exc:
         kis_error = exc
+    _install_provider_attempt_observers(kis, toss)
     session_date = today_kst()
     risk_sources = {
         "kis_vi_status": _guarded_source(

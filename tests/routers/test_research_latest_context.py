@@ -8,7 +8,9 @@ from httpx import ASGITransport, AsyncClient
 
 from app.core.config import settings
 from app.main import app
+from app.mcp_server.tooling import kr_flow_signals as flow_signals
 from app.routers import research_latest_context as context
+from app.schemas.market_events import MarketEventResponse
 from app.services.market_events.expected_sources import expected_sources_for_date
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
@@ -50,6 +52,9 @@ def _complete_coverage(start: date, end: date):
     partitions = []
     day = start
     while day <= end:
+        if day >= date(2026, 12, 3):  # KR DART collection stops before the current day.
+            day += timedelta(days=1)
+            continue
         for source, category, market in expected_sources_for_date(day):
             partitions.append(
                 SimpleNamespace(
@@ -159,6 +164,42 @@ async def test_disclosures_status_basis_and_provider_attempts(monkeypatch):
         "Unavailable",
         0,
     )
+
+    cached = MarketEventResponse(
+        category="disclosure",
+        market="kr",
+        symbol="005930",
+        event_date=date(2026, 12, 2),
+        source="dart",
+        first_received_at=STAMP,
+        updated_at=STAMP,
+    )
+
+    class StoredDisclosures:
+        def __init__(self, _db):
+            pass
+
+        async def list_for_range(self, *_args, **_kwargs):
+            return SimpleNamespace(events=[cached])
+
+    monkeypatch.setattr(context, "AsyncSessionLocal", _Session)
+    monkeypatch.setattr(context, "MarketEventsQueryService", StoredDisclosures)
+    monkeypatch.setattr(
+        context,
+        "get_disclosures_impl",
+        AsyncMock(
+            return_value={
+                "success": False,
+                "error": "provider unavailable",
+                "provider_attempts": 1,
+            }
+        ),
+    )
+    stale, calls = await context._disclosures("005930", "kr")
+    assert stale.status == "stale" and calls == 1
+    assert stale.error_class == "ProviderError"
+    assert stale.basis_time == STAMP and len(stale.items) == 1
+
     unsupported, calls = await context._disclosures("AAPL", "us")
     assert (unsupported.status, unsupported.source, calls) == (
         "unsupported",
@@ -210,16 +251,14 @@ async def test_calendar_requires_successful_coverage_to_confirm_none(monkeypatch
 
 
 async def test_calendar_scope_and_basis_time_are_retained(monkeypatch):
-    event = SimpleNamespace(
+    event = MarketEventResponse(
         category="earnings",
+        market="kr",
+        event_date=date(2026, 12, 2),
+        symbol="005930",
         source="finnhub",
         first_received_at=STAMP,
-        model_dump=lambda **_kwargs: {
-            "category": "earnings",
-            "symbol": "005930",
-            "source": "finnhub",
-            "first_received_at": STAMP.isoformat(),
-        },
+        updated_at=STAMP,
     )
 
     class EventQuery:
@@ -247,6 +286,43 @@ async def test_calendar_scope_and_basis_time_are_retained(monkeypatch):
         "market_events",
         STAMP,
     )
+
+
+async def test_calendar_preserves_events_when_coverage_read_fails(monkeypatch):
+    event = MarketEventResponse(
+        category="earnings",
+        market="kr",
+        event_date=date(2026, 12, 2),
+        symbol="005930",
+        source="finnhub",
+        first_received_at=STAMP,
+        updated_at=STAMP,
+    )
+
+    class EventQuery:
+        def __init__(self, _db):
+            pass
+
+        async def list_for_range(self, *_args, **_kwargs):
+            return SimpleNamespace(events=[event])
+
+    class BrokenCoverage:
+        def __init__(self, _db):
+            pass
+
+        async def get_coverage_matrix(self, *_args, **_kwargs):
+            raise OSError("coverage unavailable")
+
+    monkeypatch.setattr(context, "AsyncSessionLocal", _Session)
+    monkeypatch.setattr(context, "MarketEventsQueryService", EventQuery)
+    monkeypatch.setattr(context, "MarketEventsFreshnessService", BrokenCoverage)
+    result, _ = await context._calendar(
+        "005930", "kr", datetime(2026, 12, 3, tzinfo=UTC)
+    )
+    assert result.status == "stale"
+    assert result.error_class == "OSError"
+    assert result.basis_time == STAMP
+    assert len(result.items) == 1
 
 
 async def test_flows_require_rows_and_use_missing_reasons(monkeypatch):
@@ -322,10 +398,84 @@ async def test_flows_market_rankings_do_not_become_symbol_evidence(monkeypatch):
         ),
     )
     result, calls = await context._investor_flows("005930", "kr")
-    assert result.status == "ok" and calls == 1
+    assert result.status == "confirmed_none" and calls == 1
     assert len(result.items) == 1
     assert result.items[0]["scope"] == "market"
     assert result.items[0]["source"] == "toss_investor_rankings"
+
+
+async def test_market_ranking_does_not_mask_symbol_flow_failure(monkeypatch):
+    monkeypatch.setattr(context, "today_kst", lambda: date(2026, 12, 3))
+    monkeypatch.setattr(context, "AsyncSessionLocal", _Session)
+    monkeypatch.setattr(
+        context, "read_latest_investor_context", AsyncMock(return_value=_empty_daily())
+    )
+    monkeypatch.setattr(
+        context,
+        "handle_get_kr_flow_signals",
+        AsyncMock(
+            return_value=_signals(
+                reference={
+                    "toss_short_selling": {
+                        "status": "error",
+                        "error_class": "TimeoutError",
+                        "provider_attempts": 1,
+                    },
+                    "toss_investor_rankings": {
+                        "status": "ok",
+                        "as_of": STAMP.isoformat(),
+                        "data": {
+                            "foreign": {"buy": [{"symbol": "000660"}], "sell": []}
+                        },
+                        "provider_attempts": 1,
+                    },
+                }
+            )
+        ),
+    )
+    result, calls = await context._investor_flows("005930", "kr")
+    assert result.status == "not_confirmed" and calls == 2
+    assert result.error_class == "TimeoutError"
+    assert len(result.items) == 1 and result.items[0]["scope"] == "market"
+
+
+async def test_flow_attempts_count_each_send_and_not_presend_failures():
+    class SendSurface:
+        def __init__(self):
+            self.calls = 0
+
+        async def request(self, *_args, **_kwargs):
+            self.calls += 1
+            return None
+
+    class KISSurface:
+        def __init__(self):
+            self.calls = 0
+
+        async def _execute_http_request(self, *_args, **_kwargs):
+            self.calls += 1
+            return None
+
+    toss = SimpleNamespace(_client=SendSurface())
+    kis = KISSurface()
+    flow_signals._install_provider_attempt_observers(kis, toss)
+
+    async def retried_reads():
+        await toss._client.request("GET", "/retry-1")
+        await toss._client.request("GET", "/retry-2")
+        await kis._execute_http_request("GET", "/kis-read")
+        return {"data": []}
+
+    retried = await flow_signals._source_result(retried_reads(), lambda value: value)
+    assert retried["provider_attempts"] == 3
+    assert (toss._client.calls, kis.calls) == (2, 1)
+
+    async def pre_send_failure():
+        raise ValueError("credential rejected before send")
+
+    failed = await flow_signals._source_result(pre_send_failure(), lambda value: value)
+    assert failed["status"] == "error"
+    assert failed["provider_attempts"] == 0
 
 
 async def test_flows_keep_stored_rows_when_symbol_lookup_fails(monkeypatch):

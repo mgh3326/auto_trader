@@ -114,16 +114,8 @@ async def _disclosures(symbol: str, market: str) -> tuple[LatestContextPart, int
         items = result.get("filings") or []
         attempts = int(result.get("provider_attempts") or 0)
         if not result.get("success"):
-            return (
-                _part(
-                    "not_confirmed",
-                    source=source,
-                    error_class="ProviderError"
-                    if result.get("error")
-                    else "Unavailable",
-                ),
-                attempts,
-            )
+            error_class = "ProviderError" if result.get("error") else "Unavailable"
+            return await _stored_disclosures(symbol, attempts, error_class)
         return (
             _part(
                 "ok" if items else "confirmed_none",
@@ -136,10 +128,43 @@ async def _disclosures(symbol: str, market: str) -> tuple[LatestContextPart, int
             attempts,
         )
     except Exception as exc:
+        return await _stored_disclosures(symbol, 0, type(exc).__name__)
+
+
+async def _stored_disclosures(
+    symbol: str, attempts: int, error_class: str
+) -> tuple[LatestContextPart, int]:
+    try:
+        async with AsyncSessionLocal() as db:
+            result = await MarketEventsQueryService(db).list_for_range(
+                today_kst() - timedelta(days=30),
+                today_kst(),
+                market="kr",
+                source="dart",
+                symbol=symbol,
+            )
+        events = [
+            event
+            for event in result.events
+            if event.category in {"disclosure", "earnings"}
+            and event.source == "dart"
+            and event.symbol == symbol
+        ]
+        items = [event.model_dump(mode="json") for event in events]
         return (
-            _part("not_confirmed", source=source, error_class=type(exc).__name__),
-            0,
+            _part(
+                "stale" if items else "not_confirmed",
+                source="dart",
+                basis_time=_latest_time(
+                    [event.first_received_at or event.updated_at for event in events]
+                ),
+                items=items,
+                error_class=error_class,
+            ),
+            attempts,
         )
+    except Exception:
+        return _part("not_confirmed", source="dart", error_class=error_class), attempts
 
 
 def _coverage_is_complete(partitions: list[Any], market: str, start: date, end: date):
@@ -149,7 +174,9 @@ def _coverage_is_complete(partitions: list[Any], market: str, start: date, end: 
             start + timedelta(days=n) for n in range((end - start).days + 1)
         )
         for source, category, source_market in expected_sources_for_date(target_date)
-        if source_market == market and category in _CALENDAR_COVERAGE_CATEGORIES
+        if source_market == market
+        and category in _CALENDAR_COVERAGE_CATEGORIES
+        and not (source == "dart" and target_date >= today_kst())
     }
     observed = {
         (part.source, part.category, part.partitionDate): part
@@ -177,24 +204,26 @@ async def _calendar(
     try:
         async with AsyncSessionLocal() as db:
             result = await MarketEventsQueryService(db).list_for_range(
-                start,
-                end,
-                market=market,
-                symbol=symbol,
+                start, end, market=market, symbol=symbol
             )
+        event_rows = [
+            item for item in result.events if item.category in _CALENDAR_CATEGORIES
+        ]
+        events = [item.model_dump(mode="json") for item in event_rows]
+        event_time = _latest_time(
+            [item.first_received_at or item.updated_at for item in event_rows]
+        )
+    except Exception as exc:
+        return _part(
+            "not_confirmed", source="market_events", error_class=type(exc).__name__
+        ), 0
+    try:
+        async with AsyncSessionLocal() as db:
             coverage = await MarketEventsFreshnessService(db).get_coverage_matrix(
                 start, end, now=now, include_opt_in=True
             )
-        events = [
-            item.model_dump(mode="json")
-            for item in result.events
-            if item.category in _CALENDAR_CATEGORIES
-        ]
         complete, coverage_time, coverage_error = _coverage_is_complete(
             coverage.partitions, market, start, end
-        )
-        event_time = _latest_time(
-            [item.get("first_received_at") or item.get("updated_at") for item in events]
         )
         basis_time = event_time or coverage_time
         if events and not complete:
@@ -224,7 +253,11 @@ async def _calendar(
     except Exception as exc:
         return (
             _part(
-                "not_confirmed", source="market_events", error_class=type(exc).__name__
+                "stale" if events else "not_confirmed",
+                source="market_events",
+                basis_time=event_time,
+                items=events,
+                error_class=type(exc).__name__,
             ),
             0,
         )
@@ -243,7 +276,8 @@ def _flow_error(symbol_signals: dict[str, Any]) -> str | None:
         (
             str(block.get("error_class"))
             for group in ("reference", "risk")
-            for block in symbol_signals.get(group, {}).values()
+            for source, block in symbol_signals.get(group, {}).items()
+            if source not in {"toss_investor_rankings", "trading_flags"}
             if block.get("status") == "error" and block.get("error_class")
         ),
         None,
@@ -350,8 +384,10 @@ async def _investor_flows(symbol: str, market: str) -> tuple[LatestContextPart, 
     has_stored = any(item.get("source") == "kr_market_daily" for item in items)
     if error_class and has_stored:
         status = "stale"
-    elif items:
+    elif any(item.get("scope") == "symbol" for item in items):
         status = "ok"
+    elif error_class:
+        status = "not_confirmed"
     elif (
         error_class
         or daily.get("investor_groups", {}).get("reason")
