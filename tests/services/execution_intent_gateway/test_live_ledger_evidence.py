@@ -131,3 +131,36 @@ async def test_live_fill_query_pins_instrument_currency_venue_and_side():
     sql = str(statements[0])
     for column in ("instrument_type", "currency", "venue", "side", "account_mode"):
         assert f"execution_ledger.{column}" in sql
+
+
+@pytest.mark.asyncio
+async def test_duplicate_notices_cannot_close_a_partly_filled_live_order(monkeypatch):
+    from app.services.execution_intent_gateway.query import build_reconciliation
+
+    child = ChildSnapshot(
+        child_id=1,
+        idempotency_key="submit-key-1",
+        request_digest="digest",
+        action="submit",
+        target_idempotency_key=None,
+        quantity=2,
+        limit_price_krw=70000,
+        state=ChildState.ACCEPTED,
+        refusal_reason=None,
+        broker_order_id="123",
+        result=None,
+        created_at=NOW,
+    )
+    intent = intent_snapshot(account="kis_live", symbol="005930")
+    row = SimpleNamespace(
+        idempotency_key="submit-key-1", order_no="123", status="partial", filled_qty=1
+    )
+    reader = SqlLedgerEvidenceReader(lambda: Session([row]))
+    key = ("123", "20261102")
+    monkeypatch.setattr(
+        reader, "_executions", AsyncMock(return_value=({key: 2}, {key: 1}))
+    )
+    evidence = await reader.read(intent, [child])
+    result = build_reconciliation([child], evidence)
+    assert result.reconciled and result.order is not None
+    assert result.filled_qty == 1

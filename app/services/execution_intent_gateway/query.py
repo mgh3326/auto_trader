@@ -626,7 +626,7 @@ class SqlLedgerEvidenceReader:
                         broker_cancel_confirmed=row.status == "cancelled",
                     )
                 )
-            fills, floor = await self._executions(
+            _, floor = await self._executions(
                 session,
                 symbol=intent.symbol,
                 order_days=order_days_of(lineages, orders),
@@ -636,7 +636,9 @@ class SqlLedgerEvidenceReader:
             await session.rollback()
         return LedgerEvidence(
             orders_by_root={key: tuple(value) for key, value in orders.items()},
-            filled_by_order_day=fills,
+            # Distinct websocket producers can report the same fill twice.
+            # A live order cannot be closed from that potentially inflated sum.
+            filled_by_order_day=floor,
             fill_floor_by_order_day=floor,
         )
 
