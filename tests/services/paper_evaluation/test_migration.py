@@ -539,6 +539,13 @@ async def test_real_postgresql_upgrade_downgrade_upgrade_single_head() -> None:
             await connection.execute(
                 text("DROP TABLE public.kr_krx_short_balance_daily")
             )
+            # hk 8200 KOFIA FreeSIS tables are migration-owned and newer than this boundary.
+            for table in (
+                "kofia_market_funds_daily",
+                "kofia_credit_balance_daily",
+                "kofia_securities_lending_daily",
+            ):
+                await connection.execute(text(f"DROP TABLE public.{table}"))
             # hk 4702 trend state tables are later too (intents reference signals).
             await connection.execute(text("DROP TABLE review.binance_trend_intents"))
             await connection.execute(text("DROP TABLE review.binance_trend_signals"))

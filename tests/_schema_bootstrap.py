@@ -3590,3 +3590,24 @@ def _hk7857_toss_ai_signals_ddl() -> tuple[str, ...]:
 
 
 _DDL_STATEMENTS = _DDL_STATEMENTS + _hk7857_toss_ai_signals_ddl()
+
+
+def _hk8200_kofia_freesis_ddl() -> tuple[str, ...]:
+    """hk 8200 insert-only guard DDL, read from the production migration (one source)."""
+    import importlib.util
+    from pathlib import Path
+
+    path = (
+        Path(__file__).resolve().parents[1]
+        / "alembic/versions/20261203_hk8200_kofia_freesis.py"
+    )
+    spec = importlib.util.spec_from_file_location(
+        "hk8200_kofia_freesis_migration", path
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.GUARD_DDL
+
+
+_DDL_STATEMENTS = _DDL_STATEMENTS + _hk8200_kofia_freesis_ddl()
