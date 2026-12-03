@@ -150,7 +150,8 @@ async def test_unprovisioned_role_is_503(configured):
 
 
 @pytest.mark.parametrize(
-    "change", [{"request_id": ""}, {"code_sha": "abc"}, {"market": "mars"}, {"extra": 1}]
+    "change",
+    [{"request_id": ""}, {"code_sha": "abc"}, {"market": "mars"}, {"extra": 1}],
 )
 async def test_invalid_body_reaches_no_database_write(configured, change):
     db = FakeDb(APPROVED)
@@ -200,7 +201,9 @@ async def test_list_returns_history_and_budget(configured):
     assert db.params == [{"market": "upbit"}]
 
 
-async def test_activity_read_uses_registry_gate_and_returns_projection(configured, monkeypatch):
+async def test_activity_read_uses_registry_gate_and_returns_projection(
+    configured, monkeypatch
+):
     from app.routers import strategy_registry
 
     row = {

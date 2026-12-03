@@ -418,13 +418,23 @@ class AuthMiddleware:
         # hk 8221 — approve/pause. The read token never opens these paths and
         # every refusal happens before a database session exists.
         registry_path = get_route_path(scope).rstrip("/")
-        activity_read = request.method == "GET" and re.fullmatch(
-            rf"{re.escape(self.STRATEGY_LIST_PATH)}/[^/]+/activity", registry_path
-        ) is not None
-        if registry_path.startswith(f"{self.STRATEGY_LIST_PATH}/") and not activity_read:
+        activity_read = (
+            request.method == "GET"
+            and re.fullmatch(
+                rf"{re.escape(self.STRATEGY_LIST_PATH)}/[^/]+/activity", registry_path
+            )
+            is not None
+        )
+        if (
+            registry_path.startswith(f"{self.STRATEGY_LIST_PATH}/")
+            and not activity_read
+        ):
             return self._refuse_strategy_approval(request)
 
-        if registry_path in (self.STRATEGY_REGISTRY_READ_PATH, self.STRATEGY_LIST_PATH) or activity_read:
+        if (
+            registry_path in (self.STRATEGY_REGISTRY_READ_PATH, self.STRATEGY_LIST_PATH)
+            or activity_read
+        ):
             if not settings.STRATEGY_REGISTRY_READ_ENABLED:
                 return JSONResponse(status_code=404, content={"detail": "Not Found"})
             expected = settings.STRATEGY_REGISTRY_READ_TOKEN

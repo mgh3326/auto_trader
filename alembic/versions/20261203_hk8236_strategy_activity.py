@@ -1,20 +1,24 @@
 """Add regular US market to the strategy registry vocabulary (hk 8236)."""
 
+# expand-contract: expand-step 8236
+
 from alembic import op
 
-revision = "20261203_hk8236_strategy_activity"
+revision = "20261203_hk8236_activity"
 down_revision = "20261203_hk8221_approval"
 branch_labels = None
 depends_on = None
 
 
 def upgrade() -> None:
+    # expand-contract: contract-step 8236
     op.execute("""
         ALTER TABLE public.operator_watchlist_history
             DROP CONSTRAINT operator_watchlist_history_market_check,
             ADD CONSTRAINT operator_watchlist_history_market_check
                 CHECK (market = ANY (ARRAY['kr','us','upbit','binance','us_day']::text[]))
     """)
+    # expand-contract: contract-step 8236
     op.execute("""
         ALTER TABLE public.strategy_stage_events
             DROP CONSTRAINT strategy_stage_events_markets_check,
@@ -22,6 +26,7 @@ def upgrade() -> None:
                 CHECK (cardinality(markets) > 0 AND
                        markets <@ ARRAY['kr','us','upbit','binance','us_day']::text[])
     """)
+    # expand-contract: contract-step 8236
     op.execute("""
         ALTER TABLE review.strategy_approvals
             DROP CONSTRAINT strategy_approvals_market_check,
@@ -31,6 +36,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # expand-contract: contract-step 8236
     op.execute("""
         DO $$
         BEGIN
@@ -46,12 +52,14 @@ def downgrade() -> None:
         END;
         $$
     """)
+    # expand-contract: contract-step 8236
     op.execute("""
         ALTER TABLE public.operator_watchlist_history
             DROP CONSTRAINT operator_watchlist_history_market_check,
             ADD CONSTRAINT operator_watchlist_history_market_check
                 CHECK (market = ANY (ARRAY['kr','upbit','binance','us_day']::text[]))
     """)
+    # expand-contract: contract-step 8236
     op.execute("""
         ALTER TABLE public.strategy_stage_events
             DROP CONSTRAINT strategy_stage_events_markets_check,

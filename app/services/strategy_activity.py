@@ -8,11 +8,13 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.level_plans.vocabulary import MARKETS, live_batch_predicate
+
 _MARKET_PLAN_MARKETS = {
     "kr": ("kr", "kr_nxt"),
-    "us": ("us", "us_day"),
+    "us": ("us",),
+    "us_day": ("us_day",),
     "upbit": ("upbit",),
-    "binance": ("binance",),
 }
 
 
@@ -20,7 +22,9 @@ def _plain(row: Any) -> dict[str, Any]:
     return dict(row._mapping if hasattr(row, "_mapping") else row)
 
 
-async def _read(db: AsyncSession, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+async def _read(
+    db: AsyncSession, sql: str, params: dict[str, Any]
+) -> list[dict[str, Any]]:
     # A savepoint lets a missing optional source be reported without poisoning
     # the request transaction and hiding data from the remaining readers.
     async with db.begin_nested():
@@ -49,7 +53,13 @@ async def strategy_activity(
     history: list[dict[str, Any]],
 ) -> dict[str, Any]:
     plan_markets = sorted(
-        {plan_market for market in markets for plan_market in _MARKET_PLAN_MARKETS.get(market, ())}
+        {
+            plan_market
+            for market in markets
+            for plan_market in _MARKET_PLAN_MARKETS.get(
+                market, (market,) if market in MARKETS else ()
+            )
+        }
     )
     params = {"strategy_id": strategy_id}
     sources: dict[str, dict[str, Any]] = {}
@@ -59,10 +69,20 @@ async def strategy_activity(
         "mock_strategy_orders",
         """
         SELECT id, strategy_id, venue, symbol, side, status, opened_at, closed_at,
+               COALESCE(
+                   closed_at,
+                   opened_at,
+                   NULLIF(meta->>'recorded_at', '')::timestamptz
+               ) AS activity_at,
                entry_price, exit_price, realized_pnl, meta
           FROM review.mock_strategy_orders
          WHERE strategy_id = :strategy_id
-         ORDER BY COALESCE(opened_at, closed_at) DESC NULLS LAST, id DESC
+         ORDER BY COALESCE(
+                      closed_at,
+                      opened_at,
+                      NULLIF(meta->>'recorded_at', '')::timestamptz
+                  ) DESC NULLS LAST,
+                  id DESC
          LIMIT 100
         """,
         params,
@@ -127,14 +147,16 @@ async def strategy_activity(
         watch_reasons, sources["level_plan_watch_reasons"] = await _source(
             db,
             "level_plan_watch_reasons",
-            """
+            f"""
             SELECT DISTINCT ON (p.market, p.symbol) p.id AS plan_id, p.market, p.symbol,
                    p.reason_code, p.reason_detail, p.rationale_codes, p.created_at
               FROM public.level_plan_batches b
               JOIN public.level_plans p ON p.batch_id = b.id AND p.market = b.market
-             WHERE b.market = ANY(CAST(:markets AS text[])) AND p.state = 'watch'
+             WHERE b.market = ANY(CAST(:markets AS text[]))
+               AND {live_batch_predicate("b")} AND p.state = 'watch'
                AND b.id = (SELECT latest.id FROM public.level_plan_batches latest
                             WHERE latest.market = b.market
+                              AND {live_batch_predicate("latest")}
                             ORDER BY latest.observed_at DESC, latest.id DESC LIMIT 1)
              ORDER BY p.market, p.symbol, p.created_at DESC, p.id DESC
              LIMIT 20
@@ -164,13 +186,32 @@ async def strategy_activity(
             db,
             name,
             f"""
+            WITH plan_entries AS (
+                SELECT c.signal_id
+                  FROM {table} c
+                  JOIN public.level_plans p
+                    ON c.payload->>'level_plan_id' ~ '^[0-9]+$'
+                   AND p.id = CASE
+                       WHEN c.payload->>'level_plan_id' ~ '^[0-9]+$'
+                       THEN (c.payload->>'level_plan_id')::bigint
+                       ELSE NULL
+                   END
+                 WHERE c.kind = 'claim' AND c.payload->>'side' = 'buy'
+                   AND p.market = ANY(CAST(:markets AS text[]))
+                   AND p.rule_version = :rule_version
+            ), tracked_signals AS (
+                SELECT signal_id FROM plan_entries
+                UNION
+                SELECT exit_claim.signal_id
+                  FROM {table} exit_claim
+                  JOIN plan_entries entry
+                    ON exit_claim.payload->>'entry_signal_id' = entry.signal_id
+                 WHERE exit_claim.kind = 'claim'
+                   AND exit_claim.payload->>'side' = 'sell'
+            )
             SELECT e.signal_id, e.kind, e.at, e.payload
               FROM {table} e
-              JOIN public.level_plans p
-                ON e.payload->>'level_plan_id' ~ '^[0-9]+$'
-               AND p.id = (e.payload->>'level_plan_id')::bigint
-             WHERE p.market = ANY(CAST(:markets AS text[]))
-               AND p.rule_version = :rule_version
+             WHERE e.signal_id IN (SELECT signal_id FROM tracked_signals)
              ORDER BY e.at DESC, e.signal_id DESC
              LIMIT 100
             """,
@@ -183,7 +224,7 @@ async def strategy_activity(
         thesis_dates, sources["long_horizon_theses"] = await _source(
             db,
             "long_horizon_theses",
-            """
+            f"""
             SELECT MIN(latest.next_review_date) AS next_review_date
               FROM (
                     SELECT DISTINCT ON (p.market, p.symbol)
@@ -192,6 +233,7 @@ async def strategy_activity(
                       JOIN public.level_plans p
                         ON p.batch_id = b.id AND p.market = b.market
                      WHERE b.market = ANY(CAST(:markets AS text[]))
+                       AND {live_batch_predicate("b")}
                      ORDER BY p.market, p.symbol, b.observed_at DESC, b.id DESC, p.id DESC
               ) latest
              WHERE latest.horizon = 'long' AND latest.next_review_date IS NOT NULL
@@ -201,13 +243,10 @@ async def strategy_activity(
     else:
         sources["long_horizon_theses"] = {"available": True}
 
-    signals = [
-        {"source": "kis_mock_signal_ledger", **row} for row in kis_signals
-    ] + [{"source": "kiwoom_mock_signal_ledger", **row} for row in kiwoom_signals]
-    signals.extend(
-        {"source": "mock_strategy_orders", **row}
-        for row in orders
-    )
+    signals = [{"source": "kis_mock_signal_ledger", **row} for row in kis_signals] + [
+        {"source": "kiwoom_mock_signal_ledger", **row} for row in kiwoom_signals
+    ]
+    signals.extend({"source": "mock_strategy_orders", **row} for row in orders)
     signals.extend(
         {"source": row["source"], **row}
         for row in live_events
@@ -247,8 +286,8 @@ async def strategy_activity(
         "stage": stage,
         "history": history,
         "status": status,
-        "signals": sorted(signals, key=lambda row: str(row.get("created_at") or row.get("at") or ""), reverse=True)[:20],
-        "fills": sorted(fills, key=lambda row: str(row.get("created_at") or row.get("at") or ""), reverse=True)[:20],
+        "signals": sorted(signals, key=_activity_time, reverse=True)[:20],
+        "fills": sorted(fills, key=_activity_time, reverse=True)[:20],
         "why_not_bought": {
             "level_plan_watch_reasons": watch_reasons,
             "executor_refusals": executor_refusals,
@@ -256,3 +295,7 @@ async def strategy_activity(
         "next_review_date": next_review_date,
         "sources": sources,
     }
+
+
+def _activity_time(row: dict[str, Any]) -> str:
+    return str(row.get("created_at") or row.get("at") or row.get("activity_at") or "")
