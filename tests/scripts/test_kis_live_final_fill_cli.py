@@ -30,13 +30,15 @@ from scripts.kis_live_final_fill import (
     JournalState,
     Report,
     run,
-    select_orders,
 )
+from scripts.kis_live_final_fill import select_orders as _select_orders
 from tests.services.execution_intent_gateway.support import NOW, intent_snapshot
 
 pytestmark = pytest.mark.unit
 
 SYMBOL = "005930"
+REF = "a" * 64  # the live account this process is configured for
+OTHER_REF = "b" * 64  # another account
 SENT_AT = datetime(2026, 12, 2, 1, 0, tzinfo=UTC)  # 10:00 KST, 2026-12-02
 INSERT = "INSERT INTO review.kis_live_final_fill_evidence"
 
@@ -60,10 +62,29 @@ def child(key: str = "lps:a", **overrides: Any) -> ChildSnapshot:
     return ChildSnapshot(**values)
 
 
-def live_intent(*children: ChildSnapshot, side: str = "buy") -> Any:
+def select_orders(
+    intents: Sequence[Any],
+    *,
+    settled: Any,
+    evidenced: Any,
+    account_ref: str | None = REF,
+) -> Any:
+    return _select_orders(
+        intents, settled=settled, evidenced=evidenced, account_ref=account_ref
+    )
+
+
+def live_intent(
+    *children: ChildSnapshot, side: str = "buy", plan_account_ref: str | None = REF
+) -> Any:
     return (
         intent_snapshot(
-            account="kis_live", schema_version=3, symbol=SYMBOL, side=side, venue="krx"
+            account="kis_live",
+            schema_version=3,
+            symbol=SYMBOL,
+            side=side,
+            venue="krx",
+            plan_account_ref=plan_account_ref,
         ),
         tuple(children or (child(),)),
     )
@@ -177,6 +198,7 @@ async def go(
     settled: Sequence[str] = (),
     evidenced: Sequence[str] = (),
     log: Log | None = None,
+    account_ref: str | None = REF,
 ) -> tuple[Report, Log]:
     log = log if log is not None else Log()
     report = await run(
@@ -185,6 +207,7 @@ async def go(
         inquiry=inquiry or inquiry_of([inquiry_row()]),
         now=NOW,
         ledger=ledger or ledger_of(4),
+        account_ref=lambda: account_ref,
         load=loader(
             [live_intent()] if intents is None else intents,
             settled=settled,
@@ -208,6 +231,7 @@ def test_an_accepted_live_order_is_asked_for_with_its_exact_identity() -> None:
         symbol=SYMBOL,
         side="buy",
         ordered_qty=10,
+        account_ref=REF,
     )
 
 
@@ -481,6 +505,7 @@ async def test_nothing_to_do_is_a_clean_run_that_never_opens_a_broker_client() -
         session_factory=factory(Log()),
         inquiry=None,
         now=NOW,
+        account_ref=lambda: REF,
         load=loader([live_intent()], settled={"lps:a"}),
     )
     assert report.results == () and report.exit_code == 0
@@ -498,11 +523,76 @@ async def test_a_journal_that_cannot_be_read_fails_the_run_and_asks_nothing() ->
         session_factory=factory(log),
         inquiry=inquiry,
         now=NOW,
+        account_ref=lambda: REF,
         load=broken,
     )
     assert report.failure == "journal_read_failed:RuntimeError"
     assert report.exit_code == 1 and report.results == ()
     assert inquiry.calls == [] and log.inserts == []
+
+
+# --- the account the order was issued for (r4790467201) ---------------------------
+
+
+def test_an_intent_of_another_account_is_skipped_never_asked() -> None:
+    other = live_intent(plan_account_ref=OTHER_REF)
+    candidates, skipped = select_orders([other], settled=set(), evidenced=set())
+    assert candidates == []
+    assert [(s.root_key, s.reason) for s in skipped] == [("lps:a", "account_mismatch")]
+    # An intent that records no account cannot be bound to this one either.
+    none = live_intent(plan_account_ref=None)
+    assert select_orders([none], settled=set(), evidenced=set())[1][0].reason == (
+        "account_mismatch"
+    )
+
+
+def test_a_configured_account_that_cannot_be_resolved_asks_for_nothing() -> None:
+    candidates, skipped = select_orders(
+        [live_intent()], settled=set(), evidenced=set(), account_ref=None
+    )
+    assert candidates == []
+    assert skipped[0].reason == "account_unassigned"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("commit", [True, False])
+async def test_an_order_of_another_account_is_never_recorded(commit: bool) -> None:
+    inquiry = inquiry_of([inquiry_row()])
+    report, log = await go(
+        commit=commit,
+        intents=[live_intent(plan_account_ref=OTHER_REF)],
+        inquiry=inquiry,
+    )
+    (result,) = report.results
+    assert (result.status, result.reason) == ("skipped", "account_mismatch")
+    assert report.exit_code == 1
+    assert inquiry.calls == [] and log.inserts == [] and log.commits == 0
+
+
+@pytest.mark.asyncio
+async def test_a_client_configured_for_another_account_records_nothing() -> None:
+    """The inquiry itself is bound to the intent's account: a client that now points
+    at another account raises, which is an incomplete inquiry, not a fact."""
+
+    class Rebound:
+        """KISClient: it checks a bound reference against its configured account and
+        reads an unbound inquiry from whatever account it is configured for now."""
+
+        configured = OTHER_REF
+
+        async def inquire_daily_order_domestic(self, *args: Any, **kwargs: Any) -> Any:
+            bound = kwargs.get("p2_account_ref")
+            if bound is not None and bound != self.configured:
+                raise PermissionError("P2 daily order account binding changed")
+            return [inquiry_row()]  # the other account's order of the same number
+
+    report, log = await go(
+        commit=True, inquiry=kis_inquiry_reader(InquiryOnlyClient(Rebound()))
+    )
+    (result,) = report.results
+    assert (result.status, result.reason) == ("unproven", "inquiry_incomplete")
+    assert report.exit_code == 1
+    assert log.inserts == [] and log.commits == 0
 
 
 # --- the broker surface -----------------------------------------------------------
@@ -543,6 +633,7 @@ async def test_the_inquiry_view_exposes_the_daily_order_inquiry_and_nothing_else
         "order_number": "0000777",
         "is_mock": False,
         "require_complete": True,
+        "p2_account_ref": REF,
     }
 
 

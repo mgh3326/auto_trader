@@ -83,6 +83,10 @@ class OrderKey:
     symbol: str
     side: str
     ordered_qty: int
+    #: hk 8352: the account reference the intent was issued for. When set, the broker
+    #: inquiry is bound to it (``p2_account_ref``): a client configured for another
+    #: account raises, which reads as an incomplete inquiry and records nothing.
+    account_ref: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -249,6 +253,9 @@ def kis_inquiry_reader(client: Any) -> InquiryReader:
 
     async def read(key: OrderKey) -> tuple[Sequence[Mapping[str, Any]], bool]:
         day = key.order_day.strftime("%Y%m%d")
+        bound: dict[str, Any] = (
+            {} if key.account_ref is None else {"p2_account_ref": key.account_ref}
+        )
         try:
             rows = await client.inquire_daily_order_domestic(
                 day,
@@ -257,6 +264,7 @@ def kis_inquiry_reader(client: Any) -> InquiryReader:
                 order_number=key.order_no,
                 is_mock=False,
                 require_complete=True,
+                **bound,
             )
         except Exception as exc:  # noqa: BLE001 - not complete, not a fact
             logger.warning(

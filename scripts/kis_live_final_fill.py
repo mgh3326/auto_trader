@@ -17,6 +17,9 @@ What it never does:
   order inquiry, through a view that exposes that one method.
 * It never treats a failed, partial or ambiguous inquiry as a fact. Such an order is
   listed with its closed reason and nothing is written for it.
+* It never asks for an order of another account. An intent whose ``plan_account_ref``
+  is not the configured live account is skipped (``account_mismatch``), and the
+  inquiry itself is bound to the intent's account (``p2_account_ref``).
 * It changes no journal row, no ledger row and no gate. It reads no E1 gate.
 
 Exit codes:
@@ -35,6 +38,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hmac
 import json
 import logging
 import sys
@@ -154,11 +158,16 @@ def _order_day(child: ChildSnapshot) -> date:
     return datetime.strptime(trade_day_kst(child.created_at), "%Y%m%d").date()
 
 
+def _same_account(expected: str | None, actual: str | None) -> bool:
+    return bool(expected and actual and hmac.compare_digest(expected, actual))
+
+
 def select_orders(
     intents: Sequence[LiveIntent],
     *,
     settled: Collection[str],
     evidenced: Collection[str],
+    account_ref: str | None,
 ) -> tuple[list[Candidate], list[Skipped]]:
     """Pure: which live orders need a final fill, and which cannot be asked for.
 
@@ -166,6 +175,11 @@ def select_orders(
     alone. A root that has an evidence row but is not settled has a fact the ledger
     no longer agrees with; the table is append-only, so a second row cannot replace
     it and the recorder would silently write nothing: it is reported, not retried.
+
+    ``account_ref`` is the reference of the account this process reads from (the one
+    ``KisLiveForwarder`` compares at reservation and at the send edge). An intent
+    issued for another account is never asked for: a broker order number means
+    something only inside its own account, and the fact written here is permanent.
     """
     candidates: list[Candidate] = []
     skipped: list[Skipped] = []
@@ -177,6 +191,12 @@ def select_orders(
                 continue
             if root in evidenced:
                 skipped.append(Skipped(root, intent_id, "evidence_exists_unsettled"))
+                continue
+            if account_ref is None:
+                skipped.append(Skipped(root, intent_id, "account_unassigned"))
+                continue
+            if not _same_account(intent.plan_account_ref, account_ref):
+                skipped.append(Skipped(root, intent_id, "account_mismatch"))
                 continue
             senders = [
                 child
@@ -205,6 +225,7 @@ def select_orders(
                         symbol=intent.symbol,
                         side=intent.side,
                         ordered_qty=first.quantity,
+                        account_ref=intent.plan_account_ref,
                     ),
                     intent_id=intent_id,
                 )
@@ -393,6 +414,7 @@ async def run(
     now: datetime | None = None,
     ledger: Any = None,
     load: StateLoader = load_state,
+    account_ref: Callable[[], str | None] | None = None,
 ) -> Report:
     """One pass over the open live orders. Never raises for an unproven order."""
     if session_factory is None:
@@ -414,9 +436,18 @@ async def run(
         return Report(
             mode, since, 0, (), failure=f"journal_read_failed:{type(exc).__name__}"
         )
+    if account_ref is None:
+        from app.services.execution_intent_gateway.level_plan_issuer import (
+            kis_live_account_ref,
+        )
+
+        account_ref = kis_live_account_ref
     intents = state.intents
     candidates, skipped = select_orders(
-        intents, settled=state.settled, evidenced=state.evidenced
+        intents,
+        settled=state.settled,
+        evidenced=state.evidenced,
+        account_ref=account_ref(),
     )
     results: list[OrderResult] = [
         OrderResult(
