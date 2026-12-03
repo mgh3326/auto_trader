@@ -54,7 +54,8 @@ async def swing_tables(db_session):
             module._CREATE_SESSIONS,
             *module.GUARD_DDL,
         ):
-            await db_session.exec_driver_sql(statement)
+            connection = await db_session.connection()
+            await connection.exec_driver_sql(statement)
     await db_session.commit()
     return module
 

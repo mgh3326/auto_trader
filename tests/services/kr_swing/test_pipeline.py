@@ -129,16 +129,19 @@ async def test_first_enterable_is_next_regular_open_in_kst() -> None:
 
 @pytest.mark.asyncio
 async def test_same_day_ingested_bar_is_never_used() -> None:
-    """A row written on its own session day (hk 7647 after-hours) is missing."""
+    """A row written on its own session day (hk 7647 after-hours) is never settled.
+
+    With the signal day unsettled, no settled bars cover the session, so the
+    session is refused as incomplete rather than planned from provisional data.
+    """
     rows = _bars_for({"000001": True})
-    # Re-stamp the signal-day bar as written during the session itself.
     for row in rows:
         if row.time == _kst(DAY):
             row.ingested_at = _kst(DAY, 20)
     session = _FakeSession(universe=["000001"], bars=rows, official=[])
-    plan = await pipeline.plan_session(session, DAY, run_day=DAY + timedelta(days=1))
-    assert plan.records == ()
-    assert plan.counts["unsettled_bar"] == 1
+    with pytest.raises(pipeline.SwingRefused) as refused:
+        await pipeline.plan_session(session, DAY, run_day=DAY + timedelta(days=1))
+    assert refused.value.code == "collection_incomplete"
 
 
 @pytest.mark.asyncio
@@ -225,3 +228,32 @@ async def test_candle_capture_is_the_later_of_first_receipt_and_last_write() -> 
     assert record.capture_time == datetime.combine(
         DAY + timedelta(days=2), time(9), tzinfo=KST
     )
+
+
+@pytest.mark.asyncio
+async def test_missing_session_in_the_window_skips_the_symbol() -> None:
+    """A gap inside the 200-session window is incomplete history, not a breakout."""
+    previous = pipeline._trailing_sessions(DAY, 2)
+    gap_day = sorted(previous)[0]
+    rows = [
+        row
+        for row in _weekday_series("000001", rising=True)
+        if row.time != _kst(gap_day)
+    ]
+    session = _FakeSession(universe=["000001"], bars=rows, official=[])
+    plan = await pipeline.plan_session(session, DAY, run_day=DAY + timedelta(days=1))
+    assert plan.records == ()
+    assert plan.counts["incomplete_history"] == 1
+
+
+@pytest.mark.asyncio
+async def test_incomplete_collection_refuses_the_session() -> None:
+    """Commit must not freeze a cohort while the session's bars are still arriving."""
+    session = _FakeSession(
+        universe=["000001", "000002"],
+        bars=_bars_for({"000001": True}),
+        official=[],
+    )
+    with pytest.raises(pipeline.SwingRefused) as refused:
+        await pipeline.plan_session(session, DAY, run_day=DAY + timedelta(days=1))
+    assert refused.value.code == "collection_incomplete"

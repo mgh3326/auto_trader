@@ -27,6 +27,7 @@ from app.services.kr_swing.store import SignalRecord
 from app.services.market_events.session_calendar import (
     is_trading_session,
     next_trading_session,
+    previous_trading_session,
 )
 
 MARKET = "kr"
@@ -34,6 +35,9 @@ UNIVERSE_BASIS = "kr_symbol_universe:current_row_at_record"
 #: Calendar days of history loaded before the signal session. 200 sessions plus
 #: the 120-session SMA fit comfortably inside 500 calendar days.
 LOOKBACK_DAYS = 500
+#: Collection is complete for a session when settled bars cover at least this
+#: share of the universe (rounded up). Delisted or halted names are the slack.
+COVERAGE_MIN_PERCENT = 95
 #: First session of the forward window (decision/2026-12-03). Nothing earlier
 #: is recorded: the sealed sample must never be written as signal rows.
 FORWARD_START = date(2026, 12, 4)
@@ -107,6 +111,19 @@ def _kst_midnight(day: date) -> datetime:
 
 def _kst_date(moment: datetime) -> date:
     return kr_daily_bar_kst_date(moment)
+
+
+def _trailing_sessions(day: date, count: int) -> frozenset[date]:
+    """The ``count`` KRX sessions ending at ``day`` (inclusive), from the calendar."""
+    sessions = [day]
+    cursor = day
+    while len(sessions) < count:
+        prior = previous_trading_session(MARKET, cursor)
+        if prior is None:
+            raise SwingRefused("calendar_unknown")
+        sessions.append(prior)
+        cursor = prior
+    return frozenset(sessions)
 
 
 @dataclass(frozen=True)
@@ -189,8 +206,22 @@ async def plan_session(
         if row.first_received_at is not None and _kst_date(row.first_received_at) > day
     }
 
+    # The trailing window the rule reads: the 200-session high, the SMAs and
+    # the relative-strength base all sit inside these sessions.
+    required = _trailing_sessions(day, rules.BREAKOUT_LOOKBACK + 1)
+    settled_today = sum(
+        1
+        for symbol in symbols
+        if any(item.session == day and item.settled for item in series.get(symbol, []))
+    )
+    needed = (len(symbols) * COVERAGE_MIN_PERCENT + 99) // 100
+    if settled_today < needed:
+        raise SwingRefused("collection_incomplete")
+
     counts = {
         "universe": len(symbols),
+        "settled_today": settled_today,
+        "incomplete_history": 0,
         "bar_missing": 0,
         "unsettled_bar": 0,
         "confirmation_missing": 0,
@@ -203,6 +234,11 @@ async def plan_session(
         upto = [item for item in rows if item.session <= day]
         if not upto or upto[-1].session != day:
             counts["bar_missing"] += 1
+            continue
+        if not required <= {item.session for item in upto}:
+            # A missing session inside the window makes the 200-session high
+            # and the averages wrong; skip the symbol rather than guess.
+            counts["incomplete_history"] += 1
             continue
         if not all(item.settled for item in upto):
             # Any provisional bar in the window makes the history unreliable.
