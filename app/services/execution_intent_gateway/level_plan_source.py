@@ -151,8 +151,13 @@ async def latest_level_plan_version(
 class SqlLevelPlanSource:
     """Reads plan rows and the earlier intents of a lock identity."""
 
-    def __init__(self, session_factory: Callable[[], AsyncSession]) -> None:
+    def __init__(
+        self, session_factory: Callable[[], AsyncSession], *, account: str = "kis_mock"
+    ) -> None:
+        if account not in {"kis_mock", "kis_live"}:
+            raise ValueError("unsupported level plan account")
         self._session_factory = session_factory
+        self._account = account
 
     async def plan(self, plan_id: int) -> LevelPlanRow | None:
         async with self._session_factory() as session:
@@ -261,7 +266,7 @@ class SqlLevelPlanSource:
                 await session.scalars(
                     select(ExecutionIntent)
                     .where(
-                        ExecutionIntent.account == "kis_mock",
+                        ExecutionIntent.account == self._account,
                         ExecutionIntent.side == "buy",
                         ExecutionIntent.expires_at >= since,
                     )

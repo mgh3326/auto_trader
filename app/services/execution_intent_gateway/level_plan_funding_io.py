@@ -228,6 +228,24 @@ class KisMockCashReader:
         return CashRead(orderable_krw=parse_orderable_cash(raw), read_at=self._clock())
 
 
+class KisLiveCashReader(KisMockCashReader):
+    """Read the live account's orderable cash; missing data never becomes zero."""
+
+    async def read(self) -> CashRead:
+        try:
+            client = self._client
+            if client is None:
+                from app.services.brokers.kis.client import KISClient
+
+                client = KISClient(is_mock=False)
+            summary = await client.inquire_domestic_cash_balance(is_mock=False)
+        except Exception as exc:  # noqa: BLE001 - any failed read is unknown
+            logger.warning("kis_live orderable cash read failed: error_class=%s", type(exc).__name__)
+            raise CashUnknown("cash_read_failed") from exc
+        raw = summary.get("raw") if isinstance(summary, dict) else None
+        return CashRead(orderable_krw=parse_orderable_cash(raw), read_at=self._clock())
+
+
 def _params(entry: FundingEntry) -> dict[str, Any]:
     return {
         "round_id": entry.round_id,
