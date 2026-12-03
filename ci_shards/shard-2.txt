@@ -181,6 +181,7 @@ tests/scripts/test_reconcile_execution_ledger_cli.py
 tests/scripts/test_record_strategy_learning_event.py
 tests/scripts/test_run_research_run_refresh_script.py
 tests/scripts/test_seed_execution_ledger_opening_lots_cli.py
+tests/scripts/test_session_handover_check.py
 tests/scripts/test_spot_smoke_report.py
 tests/scripts/test_strategy_registry_cli.py
 tests/scripts/test_toss_fill_reconcile_poller.py
