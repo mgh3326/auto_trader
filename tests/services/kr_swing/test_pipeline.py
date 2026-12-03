@@ -353,3 +353,12 @@ async def test_same_day_row_outside_the_window_does_not_drop_the_symbol() -> Non
     plan = await pipeline.plan_session(session, DAY, run_day=DAY + timedelta(days=1))
     assert any(r.symbol == "000001" and r.grp == "A" for r in plan.records)
     assert plan.counts["unsettled_bar"] == 0
+
+
+def test_capture_after_the_entry_open_is_not_enterable() -> None:
+    """A close learned after the next open cannot price a next-open entry."""
+    entry = date(2026, 4, 15)
+    before = datetime(2026, 4, 15, 8, 30, tzinfo=KST)
+    after = datetime(2026, 4, 15, 9, 30, tzinfo=KST)
+    assert pipeline.next_open_is_enterable(before, entry) is True
+    assert pipeline.next_open_is_enterable(after, entry) is False

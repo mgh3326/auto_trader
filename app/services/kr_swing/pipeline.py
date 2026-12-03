@@ -128,7 +128,7 @@ _OFFICIAL_SQL = text(
 
 _SIGNALS_SQL = text(
     """
-    SELECT id, session_date, symbol, close FROM research.kr_swing_signals
+    SELECT id, session_date, symbol, close, capture_time FROM research.kr_swing_signals
     WHERE session_date < :run_day
     ORDER BY id
     """
@@ -139,6 +139,17 @@ _ENTRIES_SQL = text(
 )
 
 _WRITTEN_SQL = text("SELECT signal_id, kind, horizon FROM research.kr_swing_outcomes")
+
+
+def next_open_is_enterable(capture_time: datetime, entry_session: date) -> bool:
+    """True when the close was known before the entry session's regular open.
+
+    A next-open entry is only honest when the signal's evidence arrived before
+    that open. A later capture would price the entry from an open that had
+    already happened, so such a signal gets no outcome rows (it stays observing).
+    """
+    opened = datetime.combine(entry_session, rules.REGULAR_OPEN, tzinfo=KST)
+    return capture_time <= opened
 
 
 def _kst_midnight(day: date) -> datetime:
@@ -414,6 +425,8 @@ async def plan_labels(
         if signal_item is None or not signal_item.settled:
             continue
         forward = _forward_items(history, row.session_date, current)
+        if forward and not next_open_is_enterable(row.capture_time, forward[0].session):
+            continue  # evidence arrived after the entry open: not enterable
         close = Decimal(str(row.close))
         already = stored.get(row.id)
         planned = None
