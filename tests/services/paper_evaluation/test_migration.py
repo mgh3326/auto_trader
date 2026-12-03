@@ -633,18 +633,26 @@ async def test_real_postgresql_upgrade_downgrade_upgrade_single_head() -> None:
                 check=False,
             )
 
+        # Round-trip the reversible chain before the append-only thesis revision.
+        reversible_tip = "20261203_hk8221_approval"
         commands = (
             ("stamp", "20260714_rob850_paper_evaluation"),
             ("downgrade", "20260714_rob878_shadow"),
-            ("upgrade", "head"),
+            ("upgrade", reversible_tip),
             ("downgrade", "20260714_rob878_shadow"),
             ("upgrade", "head"),
         )
         for command in commands:
             completed = await asyncio.to_thread(alembic, *command)
             assert completed.returncode == 0, completed.stdout + completed.stderr
-            if command == ("upgrade", "head"):
+            if command[0] == "upgrade":
                 await _assert_rung_reason_schema(engine)
+        refused = await asyncio.to_thread(alembic, "downgrade", reversible_tip)
+        assert refused.returncode != 0, refused.stdout + refused.stderr
+        assert (
+            "long_horizon_theses is append-only and cannot be downgraded"
+            in refused.stderr
+        )
         current = await asyncio.to_thread(alembic, "current")
         assert current.returncode == 0, current.stdout + current.stderr
         config = Config(str(REPO / "alembic.ini"))

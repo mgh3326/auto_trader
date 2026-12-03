@@ -1513,6 +1513,45 @@ async def apply3(
     }
 
 
+async def rollback_thesis_operator_grants(
+    conn: asyncpg.Connection, journal: dict
+) -> None:
+    """Remove the exact hk 8235 grants that landed after the Stage 3 snapshot."""
+    if not await conn.fetchval("""
+        SELECT to_regclass('review.long_horizon_theses') IS NOT NULL
+            AND EXISTS (SELECT FROM pg_roles WHERE rolname = 'at_desk_login')
+    """):
+        return
+    for entry in journal["before"]:
+        item = entry["item"]
+        if item["kind"] != "schema" or item["name"] != "review":
+            continue
+        obj = await catalog_object(conn, item)
+        added = ("at_desk_login", obj["owner"], "USAGE", False)
+        current = acl_key(await acl_rows(conn, item))
+        expected = [acl_key(entry[side]) for side in ("old", "new")]
+        if current not in expected and added in current:
+            current.remove(added)
+            if current in expected:
+                await conn.execute("REVOKE USAGE ON SCHEMA review FROM at_desk_login")
+        break
+
+    # A pre-existing table in the signed inventory has its ACL restored by the
+    # journal. A post-cutover table keeps its rows and loses only our desk grants.
+    if not any(
+        entry["item"]["kind"] == "relation"
+        and entry["item"].get("schema") == "review"
+        and entry["item"]["name"] == "long_horizon_theses"
+        for entry in journal["before"]
+    ):
+        await conn.execute("""
+            REVOKE SELECT ON review.long_horizon_theses FROM at_desk_login;
+            REVOKE INSERT (account_ref, market, symbol, thesis, invalidate_at_or_below,
+                invalidate_at_or_above, non_price_invalidation, non_price_invalidated,
+                next_review_date, recorded_by) ON review.long_horizon_theses FROM at_desk_login
+        """)
+
+
 async def rollback3(conn: asyncpg.Connection, journal: dict) -> None:
     active_app_sessions = await conn.fetchval("""
         SELECT count(*) FROM pg_stat_activity a
@@ -1524,6 +1563,7 @@ async def rollback3(conn: asyncpg.Connection, journal: dict) -> None:
     """)
     if active_app_sessions:
         raise Stop("active app sessions must drain before Stage 3 grant rollback")
+    await rollback_thesis_operator_grants(conn, journal)
     await rollback_function_defaults(conn, journal.get("defaults", []))
     if journal.get("database_acl"):
         await rollback_database_connect(conn, journal["database_acl"])

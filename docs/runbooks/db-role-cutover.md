@@ -291,6 +291,12 @@ function as the runner after SET ROLE and checks these denied defaults.
     psql -X -v ON_ERROR_STOP=1 -d auto_trader -f scripts/db_roles/stage3_verify.sql
     uv run python scripts/db_roles/stage3_rollback.py --database auto_trader --journal "$CUTOVER_DIR/stage3.journal.json"
 
+Stage 3 rollback removes the hk 8235 desk grants on
+`review.long_horizon_theses` when that table was added after the Stage 3
+inventory. It also removes the direct desk `review` USAGE grant when that is
+the only difference from the recorded schema ACL. The rollback preserves
+thesis rows and still rejects unrelated ACL drift.
+
 Paste every protected-table privilege row, sequence row, function row,
 database CONNECT row, and default-ACL row. The owner CONNECT field must be
 true and both function EXECUTE matrix fields must be true on every function.

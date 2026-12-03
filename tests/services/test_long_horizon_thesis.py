@@ -363,3 +363,64 @@ def test_malformed_coverage_file_returns_structured_error(
     )
     assert cli.main() == 2
     assert json.loads(capsys.readouterr().out)["error"] == "invalid_thesis"
+
+
+@pytest.mark.asyncio
+async def test_stage3_rollback_removes_post_cutover_thesis_grants_before_acl_check(
+    monkeypatch,
+):
+    from scripts.db_roles import core
+
+    item = {
+        "kind": "schema",
+        "schema": "review",
+        "name": "review",
+        "expected_owner": "owner",
+    }
+    before = []
+    after = [
+        {
+            "grantee": "at_app",
+            "grantor": "owner",
+            "privilege_type": "USAGE",
+            "is_grantable": False,
+        }
+    ]
+    added = {
+        "grantee": "at_desk_login",
+        "grantor": "owner",
+        "privilege_type": "USAGE",
+        "is_grantable": False,
+    }
+    acl = after + [added]
+    commands = []
+
+    async def catalog(conn, target):
+        return {"owner": "owner"}
+
+    async def rows(conn, target):
+        return acl.copy()
+
+    async def inverse(conn, target, current, previous):
+        assert current == after
+        acl[:] = previous
+
+    async def execute(sql):
+        commands.append(sql)
+        if sql == "REVOKE USAGE ON SCHEMA review FROM at_desk_login":
+            acl.remove(added)
+
+    monkeypatch.setattr(core, "catalog_object", catalog)
+    monkeypatch.setattr(core, "acl_rows", rows)
+    monkeypatch.setattr(core, "set_acl", inverse)
+    conn = SimpleNamespace(fetchval=AsyncMock(side_effect=[0, True]), execute=execute)
+    await core.rollback3(
+        conn, {"before": [{"item": item, "old": before, "new": after}]}
+    )
+    assert acl == []
+    assert commands[0] == "REVOKE USAGE ON SCHEMA review FROM at_desk_login"
+    assert (
+        "REVOKE SELECT ON review.long_horizon_theses FROM at_desk_login" in commands[1]
+    )
+    assert "REVOKE INSERT (account_ref" in commands[1]
+    assert "DROP" not in " ".join(commands) and "DELETE" not in " ".join(commands)
