@@ -326,6 +326,7 @@ def decide(
     now: datetime,
     kill_mode: KillMode | None,
     forwarder_accounts: frozenset[str],
+    allow_live_kis: bool = False,
 ) -> Decision:
     """Refuse or allow one new child request.
 
@@ -333,7 +334,13 @@ def decide(
     exposure, and a stuck working order is the worse failure. ``kill_mode`` is
     None only for a cancel, which never reads it.
     """
-    if intent.account not in MOCK_ACCOUNTS:
+    live_kis = (
+        allow_live_kis
+        and intent.account == "kis_live"
+        and intent.schema_version == 3
+        and intent.level_plan_id is not None
+    )
+    if intent.account not in MOCK_ACCOUNTS and not live_kis:
         return Decision(refusal=Refusal.ACCOUNT_NOT_MOCK)
     if intent.account not in forwarder_accounts:
         return Decision(refusal=Refusal.FORWARDER_UNAVAILABLE)
@@ -341,6 +348,20 @@ def decide(
     by_key = {child.idempotency_key: child for child in children}
     if isinstance(request, CancelChild):
         return _decide_cancel(request, by_key)
+
+    if live_kis:
+        from app.services.execution_intent_gateway.live_limits import (
+            within_stage_one_limit,
+        )
+
+        if isinstance(request, AmendChild):
+            return Decision(refusal=Refusal.AMEND_UNSUPPORTED_FOR_ACCOUNT)
+        if not within_stage_one_limit(
+            intent.account,
+            quantity=request.quantity,
+            price=Decimal(request.limit_price_krw),
+        ):
+            return Decision(refusal=Refusal.STAGE_ONE_CAP_EXCEEDED)
 
     if now >= intent.expires_at:
         return Decision(refusal=Refusal.AUTHORIZATION_EXPIRED)
