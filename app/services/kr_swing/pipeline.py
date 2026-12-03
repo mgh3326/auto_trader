@@ -9,9 +9,8 @@ Evidence rules (consult 8231-e2d10657):
   KRX trading halt or a delisting). A pending or unexplained gap refuses the
   session, so nothing permanent is written.
 * A stored bar is settled when its latest write falls on a KST date later than
-  its session and its first receipt is either unknown (a legacy row) or also
-  falls after the session. Same-day rows (hk 7647 after-hours values) are
-  ambiguous and are treated as missing.
+  its session. Same-day rows (hk 7647 after-hours values) are ambiguous and
+  are treated as missing.
 * The next-open entry decision is taken once per signal and stored; outcome
   rows are published incrementally, each horizon as soon as it settles, all
   computed from that stored decision.
@@ -75,17 +74,15 @@ class _Loaded:
 
     @property
     def settled(self) -> bool:
-        """The latest write and any known first receipt fall after the session."""
-        return (
-            self.ingested is not None
-            and _kst_date(self.ingested) > self.session
-            and (self.received is None or _kst_date(self.received) > self.session)
-        )
+        """Whether the latest write falls on a KST date after the session."""
+        return self.ingested is not None and _kst_date(self.ingested) > self.session
 
     @property
-    def legacy_settled(self) -> bool:
-        """Whether this settled bar relies on an unknown legacy first receipt."""
-        return self.received is None and self.settled
+    def settled_by_later_write(self) -> bool:
+        """Whether a later write settles a legacy or same-day-first receipt."""
+        return self.settled and (
+            self.received is None or _kst_date(self.received) == self.session
+        )
 
 
 @dataclass(frozen=True)
@@ -320,7 +317,7 @@ async def plan_session(
         "official_kosdaq_complete": int("kosdaq" in complete_markets),
         "incomplete_history": 0,
         "unsettled_bar": 0,
-        "legacy_settled_bars": 0,
+        "settled_by_later_write": 0,
         "insufficient_history": 0,
         "evaluable": 0,
     }
@@ -336,7 +333,9 @@ async def plan_session(
             # and the averages wrong; skip the symbol rather than guess.
             counts["incomplete_history"] += 1
             continue
-        counts["legacy_settled_bars"] += sum(item.legacy_settled for item in window)
+        counts["settled_by_later_write"] += sum(
+            item.settled_by_later_write for item in window
+        )
         if not all(item.settled for item in window):
             counts["unsettled_bar"] += 1
             continue
