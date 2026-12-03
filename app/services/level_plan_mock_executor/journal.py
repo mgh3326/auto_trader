@@ -105,6 +105,7 @@ def leg_intent(
     recorded_at: datetime,
     arm: str | None = None,
     bind_account: bool = False,
+    order_style: str | None = None,
 ) -> OrderIntent:
     """The immutable journal intent of one leg of an episode.
 
@@ -142,6 +143,7 @@ def leg_intent(
             "plan": plan.snapshot(),
             "recorded_at": recorded_at.isoformat(),
             **({} if arm is None else {"arm": arm}),
+            **({} if order_style is None else {"order_style": order_style}),
         },
     )
 
