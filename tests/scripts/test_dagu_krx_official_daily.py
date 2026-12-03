@@ -24,6 +24,8 @@ def test_dag_runs_the_previous_day_after_each_weekday_and_is_not_registered() ->
     assert "--commit" in script
     assert '[ "$rc" -eq 4 ]' in script
     assert 'date +%H%M)" -lt 1030' in script
+    defer = script.index('[ "$rc" -eq 4 ]')
+    assert defer < script.index("exit 0", defer) < script.index('exit "$rc"', defer)
     header = path.read_text().splitlines()[0]
     assert "Dagu 복사본" in header
     assert "저장소가 등록하지 않는다" in header
