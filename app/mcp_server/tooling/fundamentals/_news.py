@@ -248,6 +248,7 @@ async def handle_get_news(
         payload["error_code"] = "news_lookup_failed"
         payload["error_class"] = result.error_code
         payload["symbol_state"] = SYMBOL_STATE_FETCH_FAILED
+        payload["provider_attempts"] = result.provider_attempts
         return payload
 
     news = _news_items(result, symbol=symbol, market=normalized_market)
@@ -260,6 +261,7 @@ async def handle_get_news(
         "excluded_count": result.excluded_count,
         "news": news,
         **_news_freshness_fields(result),
+        "provider_attempts": result.provider_attempts,
     }
     if result.degraded:
         payload["degraded"] = True

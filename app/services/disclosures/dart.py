@@ -96,7 +96,7 @@ def _redact(message: str) -> str:
 
 async def _empty_list_failure(
     client: Any, corp: str, start: dt.date, end: dt.date, kind: str
-) -> str | None:
+) -> tuple[str | None, int]:
     """Why an empty filing list is not proof of "no filings", else None.
 
     OpenDartReader prints DART error statuses (quota, key, maintenance) and
@@ -111,7 +111,7 @@ async def _empty_list_failure(
     try:
         corp_code = await asyncio.to_thread(client.find_corp_code, corp)
         if not corp_code:
-            return f"{failed}: unknown company"
+            return f"{failed}: unknown company", 0
         params = {
             "corp_code": str(corp_code),
             "bgn_de": start.strftime("%Y%m%d"),
@@ -122,13 +122,14 @@ async def _empty_list_failure(
         }
         if kind:
             params["pblntf_ty"] = kind
-        if await filing_list_is_empty(**params):
-            return None
+        is_empty = await filing_list_is_empty(**params)
+        if is_empty:
+            return None, 1
     except DartDetailError as exc:
-        return f"{failed}: {_redact(str(exc))}"
+        return f"{failed}: {_redact(str(exc))}", 1
     except Exception as exc:
-        return f"{failed}: {type(exc).__name__}"
-    return f"{failed}: DART reports filings the list read did not return"
+        return f"{failed}: {type(exc).__name__}", 1
+    return f"{failed}: DART reports filings the list read did not return", 1
 
 
 def _today(today: dt.date | None = None) -> dt.date:
@@ -333,16 +334,25 @@ async def list_filings(
     try:
         df = await asyncio.to_thread(fetch_sync)
     except Exception as exc:
-        return _error_payload(normalized_symbol, _redact(str(exc)))
+        return {
+            **_error_payload(normalized_symbol, _redact(str(exc))),
+            "provider_attempts": 1,
+        }
 
+    provider_attempts = 1
     if df.empty:
-        failure = await _empty_list_failure(
+        failure, empty_check_attempts = await _empty_list_failure(
             client, normalized_symbol, start_date, end_date, kind
         )
+        provider_attempts += empty_check_attempts
         if failure is not None:
-            return _error_payload(normalized_symbol, failure)
+            return {
+                **_error_payload(normalized_symbol, failure),
+                "provider_attempts": provider_attempts,
+            }
 
     return {
         "success": True,
         "filings": _normalize_filings(df, limit),
+        "provider_attempts": provider_attempts,
     }

@@ -5,13 +5,17 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-ContextStatus = Literal["ok", "confirmed_none", "not_confirmed", "unsupported"]
+ContextStatus = Literal[
+    "ok", "confirmed_none", "not_confirmed", "stale", "unsupported"
+]
 
 
 class LatestContextPart(BaseModel):
     status: ContextStatus
     items: list[dict[str, Any]] = Field(default_factory=list)
     error_class: str | None = None
+    source: str | list[str] | None = None
+    basis_time: datetime | None = None
 
 
 class LatestResearchContext(BaseModel):

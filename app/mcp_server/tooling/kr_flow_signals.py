@@ -122,7 +122,10 @@ def _has_data(value: Any) -> bool:
 
 
 def _source_result(
-    awaitable: Awaitable[Any], normalize: Callable[[Any], Any]
+    awaitable: Awaitable[Any],
+    normalize: Callable[[Any], Any],
+    *,
+    provider_attempt: bool = True,
 ) -> Awaitable[dict[str, Any]]:
     async def run() -> dict[str, Any]:
         try:
@@ -142,6 +145,7 @@ def _source_result(
                 "as_of": _wire(as_of),
                 "fetched_at": dt.datetime.now(dt.UTC).isoformat(),
                 "data": _wire(data),
+                "provider_attempts": int(provider_attempt),
             }
         except Exception as exc:  # source failures are isolated by contract
             return {
@@ -149,6 +153,7 @@ def _source_result(
                 "as_of": None,
                 "fetched_at": dt.datetime.now(dt.UTC).isoformat(),
                 "error_class": type(exc).__name__,
+                "provider_attempts": int(provider_attempt),
             }
 
     return run()
@@ -161,6 +166,7 @@ def _error_source(error: Exception) -> Awaitable[dict[str, Any]]:
             "as_of": None,
             "fetched_at": dt.datetime.now(dt.UTC).isoformat(),
             "error_class": type(error).__name__,
+            "provider_attempts": 0,
         }
 
     return run()
@@ -209,7 +215,7 @@ async def handle_get_kr_flow_signals(symbol: str, days: int = 20) -> dict[str, A
             kis_error,
         ),
         "trading_flags": _source_result(
-            _trading_flags_snapshot(symbol), lambda value: value
+            _trading_flags_snapshot(symbol), lambda value: value, provider_attempt=False
         ),
     }
     reference_sources = {

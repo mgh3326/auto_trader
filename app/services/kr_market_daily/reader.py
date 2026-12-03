@@ -262,3 +262,119 @@ async def read_market_daily_context(
             "reason": "deposit_credit_missing" if deposit_value is None else None,
         },
     }
+
+
+async def read_latest_investor_context(
+    session: AsyncSession, on_or_before: date
+) -> dict[str, Any]:
+    """Read the latest stored investor groups and intraday series up to a date.
+
+    Confirmed daily values are selected independently per investor group, so a
+    pre-confirmation read can still use an older confirmed row. Intraday series
+    are selected by their provider timestamp across dates, keeping the last
+    stored snapshot available on weekends and exchange holidays.
+    """
+    daily_rows = list(
+        (
+            await session.execute(
+                select(KRMarketInvestorNet)
+                .where(KRMarketInvestorNet.trade_date <= on_or_before)
+                .order_by(KRMarketInvestorNet.trade_date)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    revision_rows = list(
+        (
+            await session.execute(
+                select(KRMarketInvestorNetRevision)
+                .where(KRMarketInvestorNetRevision.trade_date <= on_or_before)
+                .order_by(
+                    KRMarketInvestorNetRevision.trade_date,
+                    KRMarketInvestorNetRevision.revision_seq,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    candidates: dict[tuple[str, str], list[tuple[date, int, str, Any]]] = {}
+    for row in daily_rows:
+        candidates.setdefault((row.market, row.investor_code), []).append(
+            (row.trade_date, 0, TENTATIVE, row)
+        )
+    for row in revision_rows:
+        candidates.setdefault((row.market, row.investor_code), []).append(
+            (row.trade_date, row.revision_seq, row.basis, row)
+        )
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for (market, _), options in sorted(candidates.items()):
+        confirmed = [item for item in options if item[2] == CONFIRMED]
+        trade_date, sequence, basis, row = max(confirmed or options, key=lambda x: (x[0], x[1]))
+        groups.setdefault(market, []).append(
+            {
+                **_investor_payload(row),
+                "basis": basis,
+                "revision_seq": sequence,
+                "trade_date": trade_date.isoformat(),
+                "first_received_at": row.first_received_at.isoformat(),
+            }
+        )
+
+    latest_intraday = (
+        select(
+            KRMarketInvestorIntraday.venue,
+            KRMarketInvestorIntraday.market,
+            func.max(KRMarketInvestorIntraday.provider_at).label("provider_at"),
+        )
+        .where(KRMarketInvestorIntraday.trade_date <= on_or_before)
+        .group_by(KRMarketInvestorIntraday.venue, KRMarketInvestorIntraday.market)
+        .subquery()
+    )
+    intraday_rows = list(
+        (
+            await session.execute(
+                select(KRMarketInvestorIntraday)
+                .join(
+                    latest_intraday,
+                    and_(
+                        KRMarketInvestorIntraday.venue == latest_intraday.c.venue,
+                        KRMarketInvestorIntraday.market == latest_intraday.c.market,
+                        KRMarketInvestorIntraday.provider_at
+                        == latest_intraday.c.provider_at,
+                    ),
+                )
+                .order_by(
+                    KRMarketInvestorIntraday.venue,
+                    KRMarketInvestorIntraday.market,
+                    KRMarketInvestorIntraday.investor_code,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    series: dict[str, dict[str, Any]] = {}
+    for row in intraday_rows:
+        key = f"{row.venue}_{row.market}"
+        if key not in series:
+            series[key] = {
+                "basis": PROVISIONAL,
+                "provider_at": row.provider_at.isoformat(),
+                "first_received_at": row.first_received_at.isoformat(),
+                "trade_date": row.trade_date.isoformat(),
+                "groups": [],
+            }
+        series[key]["groups"].append(_investor_payload(row))
+    keys = [f"{venue}_{market}" for venue in ("KRX", "NXT") for market in ("KOSPI", "KOSDAQ")]
+    return {
+        "investor_groups": {
+            "value": {key: groups.get(key) for key in ("KOSPI", "KOSDAQ")},
+            "reason": "investor_groups_missing" if not groups else None,
+        },
+        "investor_intraday": {
+            "value": {key: series.get(key) for key in keys},
+            "reason": "intraday_missing" if not series else None,
+        },
+    }
