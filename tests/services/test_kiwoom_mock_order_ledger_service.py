@@ -322,6 +322,9 @@ _ALLOWED_REFERENCES = {
     # (readers._RESERVATION_SQL); tests/services/level_plans/test_held_readers.py
     # pins every statement to SELECT-only.
     "app/services/level_plans/readers.py",
+    # hk 8236 — the strategy activity projection reads this ledger in one
+    # SELECT; test_strategy_activity_only_reads_the_kiwoom_ledger pins it.
+    "app/services/strategy_activity.py",
 }
 
 
@@ -341,6 +344,17 @@ def test_mock_signal_fanout_only_reads_the_kiwoom_ledger() -> None:
     source = (REPO / "app/services/mock_signal_fanout.py").read_text(encoding="utf-8")
     assert "KiwoomMockOrderLedger" not in source
     sql_literals = re.findall(r'text\(\s*"""(.*?)"""\s*\)', source, re.DOTALL)
+    ledger_sql = [
+        sql for sql in sql_literals if "review.kiwoom_mock_order_ledger" in sql
+    ]
+    assert len(ledger_sql) == 1
+    assert re.match(r"\s*SELECT\b", ledger_sql[0], re.IGNORECASE)
+
+
+def test_strategy_activity_only_reads_the_kiwoom_ledger() -> None:
+    source = (REPO / "app/services/strategy_activity.py").read_text(encoding="utf-8")
+    assert "KiwoomMockOrderLedger" not in source
+    sql_literals = re.findall(r'"""(.*?)"""', source, re.DOTALL)
     ledger_sql = [
         sql for sql in sql_literals if "review.kiwoom_mock_order_ledger" in sql
     ]
