@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+from collections.abc import Callable
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -12,6 +13,7 @@ from pathlib import Path
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
+from app.services.account_value.identity import valid_account_market
 from app.services.brokers.binance.trend.constants import SEAL_LOOKBACK_DAYS
 from app.services.brokers.binance.trend.strategy import (
     DAY_MS,
@@ -25,7 +27,10 @@ from app.services.brokers.binance.usdm_demo_live_pair.p4_journal import (
     read_p4_events,
 )
 from app.services.brokers.binance.usdm_live_pilot.config import PilotSettings
-from app.services.brokers.binance.usdm_live_pilot.readiness import ReadinessClient
+from app.services.brokers.binance.usdm_live_pilot.readiness import (
+    ReadinessClient,
+    ReadinessError,
+)
 
 SYMBOL = "BTCUSDT"
 ENTRY_KEY = "p4-18413d528b799c9055c515e4eb9169"
@@ -34,10 +39,10 @@ TAKER = Decimal("0.0005")
 ZERO = Decimal(0)
 DEFAULT_DROP = datetime(2026, 12, 3, 23, 59, 59, 999000, tzinfo=UTC)
 UPBIT = text("""
-    SELECT s.holdings, s.observed_at, s.reasons
+    SELECT s.holdings, s.observed_at, s.reasons, s.account
     FROM review.candidate_scoring_holdings AS s
     JOIN review.candidate_scoring_holdings_publications AS p ON p.snapshot_id = s.id
-    WHERE s.broker = 'upbit' AND s.market = 'crypto'
+    WHERE s.broker = 'upbit' AND s.market = 'crypto' AND s.account = :account
       AND s.observed_at <= :now AND p.published_at <= :now
     ORDER BY s.observed_at DESC, s.id DESC
     LIMIT 1
@@ -213,35 +218,59 @@ async def close_bars(client: ReadinessClient, signal: int, end: int) -> tuple:
     return tuple(sorted(bars, key=lambda bar: bar.close_ts))
 
 
+def evaluation_end(entry, actions: list, cutoff: int) -> int:
+    remaining = entry.live_qty
+    for action in sorted(actions, key=lambda item: item.live_update_time):
+        when = action.live_update_time
+        if not (
+            action.is_exit
+            and action.entry_key == entry.claim_key
+            and action.side == "BUY"
+            and action.symbol == entry.symbol
+            and entry.live_update_time <= when <= cutoff
+        ):
+            continue
+        remaining -= action.live_qty
+        if remaining == 0:
+            return when
+        if remaining < 0:
+            raise ValueError("linked_exit_quantity_exceeds_entry")
+    return cutoff
+
+
 def assessment_gaps(events: dict, start: int, end: int) -> dict:
-    assessed = set()
+    incomplete_slots = set()
     incomplete = []
     for key, event in events.items():
-        if key.startswith("assessment:") and event.get("symbol") == SYMBOL:
-            stamp = event["time"]
-        elif key.startswith("income:"):
-            stamp = event["through"]
-        else:
+        if not (
+            key.startswith("assessment:")
+            and event.get("symbol") == SYMBOL
+            and event.get("reason") == "exit_assessment_incomplete"
+        ):
             continue
-        when = ms(datetime.fromisoformat(stamp))
+        when = ms(datetime.fromisoformat(event["time"]))
         if not start <= when <= end:
             continue
-        assessed.add(when // SLOT_MS * SLOT_MS)
-        if event.get("reason") == "exit_assessment_incomplete":
-            incomplete.append(
-                {
-                    "time": utc(when),
-                    "missing_input": event.get("missing_input")
-                    or "reason_not_recorded",
-                }
-            )
+        incomplete_slots.add(when // SLOT_MS * SLOT_MS)
+        incomplete.append(
+            {
+                "time": utc(when),
+                "missing_input": event.get("missing_input") or "reason_not_recorded",
+            }
+        )
     first = (start + SLOT_MS - 1) // SLOT_MS * SLOT_MS
     return {
         "source": "review.binance_usdm_pilot_events",
+        "through": utc(end),
+        "coverage_note": "BTCUSDT completion is unverified unless the journal establishes "
+        "the decision outcome. Account-level income records cashflows only.",
         "missing": [
-            {"time": utc(slot), "four_hour_close": slot % FOUR_HOUR_MS == 0}
+            {
+                "time": utc(slot),
+                "four_hour_close": slot % FOUR_HOUR_MS == 0,
+                "coverage": "incomplete" if slot in incomplete_slots else "unverified",
+            }
             for slot in range(first, end // SLOT_MS * SLOT_MS, SLOT_MS)
-            if slot not in assessed
         ],
         "incomplete_exits": sorted(incomplete, key=lambda row: row["time"]),
     }
@@ -337,9 +366,12 @@ def replay(
     return result
 
 
-def exposure(upbit, broker_qty: Decimal, mark: Decimal, upbit_mark=None) -> dict:
+def exposure(
+    upbit, broker_qty: Decimal, mark: Decimal, upbit_mark=None, *, account=None
+) -> dict:
     result = {
         "upbit_source": "review.candidate_scoring_holdings",
+        "upbit_account": account,
         "upbit_observed_at": None,
         "upbit_btc": None,
         "upbit_btc_krw_mark": None,
@@ -350,9 +382,9 @@ def exposure(upbit, broker_qty: Decimal, mark: Decimal, upbit_mark=None) -> dict
         "net_usdt_at_p4_mark": None,
         "excluded": ["Binance spot", "Binance demo"],
     }
-    if upbit is None:
+    if account is None or upbit is None or upbit[3] != account:
         return result
-    holdings, observed_at, reasons = upbit
+    holdings, observed_at, reasons, _ = upbit
     result.update(upbit_observed_at=observed_at.isoformat(), upbit_reasons=reasons)
     if any(not reason.startswith("mark_unknown:") for reason in reasons):
         return result
@@ -380,6 +412,31 @@ def exposure(upbit, broker_qty: Decimal, mark: Decimal, upbit_mark=None) -> dict
     return result
 
 
+async def position_window_status(client: ReadinessClient, start: int, end: int) -> str:
+    if not start <= end < start + 7 * DAY_MS:
+        return "fill_window_unverified"
+    try:
+        trades = rows(
+            await client.request(
+                "/fapi/v1/userTrades",
+                fields={
+                    "symbol": SYMBOL,
+                    "startTime": str(start),
+                    "endTime": str(end),
+                    "limit": "1000",
+                },
+            ),
+            1000,
+        )
+        if any(
+            row["symbol"] != SYMBOL or not start <= row["time"] <= end for row in trades
+        ):
+            return "fill_window_unverified"
+    except (ReadinessError, ValueError, KeyError, TypeError):
+        return "fill_window_unverified"
+    return "fill_during_collection" if trades else "no_fills_during_collection"
+
+
 async def build_report(
     client: ReadinessClient,
     events: dict,
@@ -387,6 +444,9 @@ async def build_report(
     now: datetime,
     drop: datetime,
     upbit_mark=None,
+    *,
+    upbit_account: str | None = None,
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> dict:
     claim = events[f"claim:{ENTRY_KEY}"]
     outcome = events[f"outcome:{ENTRY_KEY}"]
@@ -434,6 +494,7 @@ async def build_report(
         mark = number(quote["markPrice"])
         mark_source = "/fapi/v1/premiumIndex"
 
+    observed = clock()
     if mark <= 0 or (qty and entry_price <= 0):
         raise ValueError("position_price_invalid")
 
@@ -442,6 +503,8 @@ async def build_report(
         (a.live_qty if a.side == "BUY" else -a.live_qty for a in btc_actions), ZERO
     )
     pnl = await income(client, start, end)
+    alignment = await position_window_status(client, end, ms(observed))
+    aligned = alignment == "no_fills_during_collection"
     cashflows = pnl["cashflows_usdt"]
     fee_cost = -cashflows["COMMISSION"]
     funding_cost = -cashflows["FUNDING_FEE"]
@@ -475,7 +538,8 @@ async def build_report(
             "mark_source": mark_source,
             "broker_qty_btc": qty,
             "journal_proven_qty_btc": journal_qty,
-            "quantity_mismatch": qty != journal_qty,
+            "observed_at": observed.isoformat(),
+            "quantity_mismatch": qty != journal_qty if aligned else None,
             "entry_price_usdt": entry_price,
             "mark_usdt": mark,
         },
@@ -485,11 +549,14 @@ async def build_report(
             "unrealized_usdt": unrealized,
             "commission_cost_usdt": fee_cost,
             "funding_cost_usdt": funding_cost,
-            "net_usdt": net if not pnl["other_asset_rows"] else None,
+            "net_usdt": net if aligned and not pnl["other_asset_rows"] else None,
+            "position_income_alignment": alignment,
             "sign_convention": "net = realized + unrealized − commission_cost − funding_cost; "
             "costs are negative broker cashflows, so a funding credit reduces cost",
         },
-        "evaluations": assessment_gaps(events, start, end),
+        "evaluations": assessment_gaps(
+            events, start, evaluation_end(action, btc_actions, end)
+        ),
         "hypothetical": {
             "drop_cutoff": drop.isoformat(),
             "source": "closed Binance 4h klines, current mark and actual income funding cashflows",
@@ -505,7 +572,8 @@ async def build_report(
                 drop=ms(drop),
                 funding=pnl["funding"],
                 funding_verified=(
-                    qty == journal_qty == -trades["qty"]
+                    aligned
+                    and qty == journal_qty == -trades["qty"]
                     and len(btc_actions) == 1
                     and not any(
                         r["kind"] == "FUNDING_FEE" for r in pnl["other_asset_rows"]
@@ -513,7 +581,7 @@ async def build_report(
                 ),
             ),
         },
-        "exposure": exposure(upbit, qty, mark, upbit_mark),
+        "exposure": exposure(upbit, qty, mark, upbit_mark, account=upbit_account),
     }
 
 
@@ -528,7 +596,9 @@ def markdown(report: dict) -> str:
     }
     sections = [f"# P4 BTCUSDT 대사\n\n기준 시각 {report['asof']}"]
     position, pnl, combined = (report[key] for key in ("position", "pnl", "exposure"))
-    status = "불일치" if position["quantity_mismatch"] else "일치"
+    status = {True: "불일치", False: "일치", None: "확인 불가"}[
+        position["quantity_mismatch"]
+    ]
     sections.append(
         "| 항목 | 값 |\n| --- | --- |\n"
         f"| 브로커 포지션 | {position['broker_qty_btc']} BTC |\n"
@@ -542,7 +612,7 @@ def markdown(report: dict) -> str:
     return "\n\n".join(sections) + "\n"
 
 
-async def collect(drop: datetime) -> dict:
+async def collect(drop: datetime, upbit_account: str | None) -> dict:
     settings = PilotSettings()
     if settings.database_url is None:
         raise ValueError("DATABASE_URL_missing")
@@ -557,7 +627,11 @@ async def collect(drop: datetime) -> dict:
     try:
         async with AsyncSession(engine) as session:
             events = await read_p4_events(session, settings.fingerprint)
-            upbit = (await session.execute(UPBIT, {"now": now})).one_or_none()
+            upbit = None
+            if upbit_account is not None:
+                upbit = (
+                    await session.execute(UPBIT, {"now": now, "account": upbit_account})
+                ).one_or_none()
             upbit_mark = (
                 await session.execute(UPBIT_MARKS, {"now": now})
             ).one_or_none()
@@ -570,7 +644,9 @@ async def collect(drop: datetime) -> dict:
         await client.check(
             expected_fingerprint=settings.fingerprint, require_available=False
         )
-        return await build_report(client, events, upbit, now, drop, upbit_mark)
+        return await build_report(
+            client, events, upbit, now, drop, upbit_mark, upbit_account=upbit_account
+        )
     finally:
         await client.aclose()
 
@@ -586,11 +662,20 @@ def main() -> None:
         default=DEFAULT_DROP,
         help="Observed drop timestamp with UTC offset; default ends Dec 3 UTC",
     )
+    parser.add_argument(
+        "--upbit-account",
+        help="Opaque upbit:upbit:<fingerprint> account series to combine",
+    )
     args = parser.parse_args()
+    if args.upbit_account is not None and (
+        not valid_account_market(args.upbit_account, "crypto")
+        or args.upbit_account.endswith(":identity_unknown")
+    ):
+        parser.error("--upbit-account requires an opaque Upbit account fingerprint")
     if args.drop_at.utcoffset() is None:
         parser.error("--drop-at requires a UTC offset")
     try:
-        report = asyncio.run(collect(args.drop_at))
+        report = asyncio.run(collect(args.drop_at, args.upbit_account))
     except Exception as exc:
         # Configuration/transport errors can carry credentials or signed query strings.
         raise SystemExit(f"P4 report unavailable ({type(exc).__name__})") from None
