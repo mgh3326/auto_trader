@@ -14,6 +14,7 @@ from app.services.level_plan_mock_executor.constants import (
     ARMS,
     ARMS_NOT_APPLICABLE,
     FULL_SCORE,
+    MARKETABLE_ARMS,
     MOCK_VENUES,
     ORDER_STYLES,
     PLAN_MARKET_US,
@@ -66,7 +67,7 @@ def summarize_styles(groups, *, start: datetime, end: datetime, rate: Decimal) -
     }
     slippage: dict = {style: [] for style in ORDER_STYLES}
     plans: dict = defaultdict(dict)
-    for (account, episode, arm, style), legs in groups.items():
+    for (account, _, arm, style), legs in groups.items():
         entry = next((row for row in legs if row.meta["leg"] == "entry"), None)
         if entry is None or entry.meta.get("order_style") not in ORDER_STYLES:
             continue
@@ -102,13 +103,17 @@ def summarize_styles(groups, *, start: datetime, end: datetime, rate: Decimal) -
             metrics["closed_round_trips"] += 1
             metrics["net_pnl"] += pnl
         if eligible or pnl is not None:
-            plans[account, episode, arm, entry.meta["plan_id"]][style] = {
-                "entry_sent": sent,
-                "broker_fill": filled,
-                "entry_vs_plan_bps": bps,
-                "closed_round_trips": int(pnl is not None),
-                "net_pnl": pnl,
-            }
+            key = (account, entry.symbol, entry.meta["plan_version"], arm)
+            plans[key][style] = (
+                entry.meta["plan_id"],
+                {
+                    "entry_sent": sent,
+                    "broker_fill": filled,
+                    "entry_vs_plan_bps": bps,
+                    "closed_round_trips": int(pnl is not None),
+                    "net_pnl": pnl,
+                },
+            )
     for style, metrics in totals.items():
         sent = metrics["entries_sent"]
         metrics["fill_rate"] = (
@@ -121,14 +126,16 @@ def summarize_styles(groups, *, start: datetime, end: datetime, rate: Decimal) -
         metrics["net_pnl"] = str(metrics["net_pnl"])
 
     paired = []
-    for (account, episode, arm, plan_id), styles in sorted(plans.items()):
+    for (account, symbol, version, arm), styles in sorted(plans.items()):
         if len(styles) == 2:
-            passive, marketable = styles["passive"], styles["marketable"]
+            passive_id, passive = styles["passive"]
+            marketable_id, marketable = styles["marketable"]
             paired.append(
                 {
                     "account_ref": account,
-                    "episode_id": episode,
-                    "plan_id": plan_id,
+                    "symbol": symbol,
+                    "plan_version": version,
+                    "plan_ids": {"passive": passive_id, "marketable": marketable_id},
                     "arm": arm,
                     "marketable_minus_passive": differences(marketable, passive),
                 }
@@ -154,14 +161,12 @@ def summarize(rows, *, venue: str, start: datetime, end: datetime) -> dict:
     rate = leg_cost(market)
     groups = defaultdict(list)
     for row in rows:
-        arm = row.meta.get("arm")
-        if arm in ARMS and is_executor_leg(row):
-            groups[
-                row.account_ref,
-                row.episode_id,
-                arm,
-                row.meta.get("order_style", "passive"),
-            ].append(row)
+        if is_executor_leg(row):
+            label = row.meta.get("arm")
+            arm = MARKETABLE_ARMS.get(label, label)
+            if arm in ARMS:
+                style = "marketable" if label in MARKETABLE_ARMS else "passive"
+                groups[row.account_ref, row.episode_id, arm, style].append(row)
 
     arms = {}
     for arm in ARMS:

@@ -26,6 +26,7 @@ from app.services.level_plan_mock_executor.constants import (
     ARMS,
     FULL_SCORE,
     LOCKED_LIMITS,
+    MARKETABLE_ARMS,
     ORDER_STYLES,
     PLAN_MARKET_BINANCE,
     PLAN_MARKET_US,
@@ -40,13 +41,13 @@ from app.services.level_plan_mock_executor.journal import (
     build_episodes,
     client_order_id,
     is_executor_leg,
+    journal_arm,
     leg_intent,
     validate_arm,
 )
 from app.services.level_plan_mock_executor.ranking import price_only_ranks
 from app.services.mock_strategy.crypto_orders import BelowVenueMinimum
 
-PAIRED_TARGET_HOLD = "target_held_for_paired_entry"
 MAX_PASSES = 3
 ABORT_STATUS_CODES = frozenset({401, 403, 418, 429})
 OPEN_STATES = frozenset(
@@ -205,6 +206,7 @@ class Executor:
         ):
             raise ValueError("order style requires Alpaca paper")
         self.order_style = order_style
+        self.journal_arm = journal_arm(self.arm, order_style)
         self._bind_account = bool(getattr(adapter, "bind_account_to_client_id", False))
         self.adapter, self.recorder, self.read_plans = adapter, recorder, read_plans
         self.confirm, self.dry_run = confirm, dry_run
@@ -223,9 +225,8 @@ class Executor:
             plan.version,
             leg,
             seq,
-            self.arm,
+            self.journal_arm,
             self.adapter.account_ref if self._bind_account else None,
-            self.order_style,
         )
 
     async def _venue_rules(self, symbol: str) -> VenueRules:
@@ -252,7 +253,7 @@ class Executor:
         )
 
     async def _episodes(self) -> dict[tuple[str, int], core.Episode]:
-        return build_episodes(await self._journal_rows(), self.arm, self.order_style)
+        return build_episodes(await self._journal_rows(), self.journal_arm)
 
     async def _quote(self, symbol: str) -> Any:
         try:
@@ -288,7 +289,7 @@ class Executor:
         binance = self.adapter.venue == VENUE_BINANCE_SPOT_DEMO and self.arm is None
         if not binance and self.arm != FULL_SCORE:
             return []
-        current_labels = {None} if binance else set(ARMS)
+        current_labels = {None} if binance else {*ARMS, *MARKETABLE_ARMS}
         labels = {
             row.meta.get("arm")
             for row in rows
@@ -397,7 +398,6 @@ class Executor:
         *,
         passes: int = MAX_PASSES,
         defer_target: bool = False,
-        passive_peer: Executor | None = None,
         entry_refusal: str | None = None,
     ) -> bool:
         key = (origin.symbol, origin.version)
@@ -431,17 +431,8 @@ class Executor:
             changed = False
             for action in decision.actions:
                 if isinstance(action, core.Place):
-                    if action.leg == "target":
-                        if defer_target:
-                            return True
-                        if (
-                            passive_peer is not None
-                            and await passive_peer._entry_pending(
-                                episode.plan, now, superseded
-                            )
-                        ):
-                            await self._record_paired_target_hold(episode)
-                            return False
+                    if action.leg == "target" and defer_target:
+                        return True
                     if action.leg == "entry" and (entry_refusal or entries_left <= 0):
                         self._note(
                             episode.plan,
@@ -454,27 +445,6 @@ class Executor:
             if self.dry_run or not changed:
                 return False
         return False
-
-    async def _entry_pending(
-        self, plan: core.PlanView, now: datetime, superseded: bool
-    ) -> bool:
-        peer = (await self._episodes()).get((plan.symbol, plan.version))
-        entry = None if peer is None else peer.entry
-        if entry is not None and entry.status != "planned":
-            return entry.status not in core.TERMINAL
-        return core.entry_precheck(plan, now, superseded) is None
-
-    async def _record_paired_target_hold(self, episode: core.Episode) -> None:
-        self._note(episode.plan, "target", "hold", reason=PAIRED_TARGET_HOLD)
-        if self.dry_run:
-            return
-        assert episode.entry is not None
-        cid = episode.entry.client_order_id
-        row = await self.recorder.get(cid)
-        if row is not None and row.meta.get("target_hold_reason") != PAIRED_TARGET_HOLD:
-            await self.recorder.update(
-                cid, status=row.status, meta={"target_hold_reason": PAIRED_TARGET_HOLD}
-            )
 
     # ----- reconcile ----------------------------------------------------
     async def _reconcile(self, episode: core.Episode) -> None:
@@ -820,6 +790,15 @@ class Executor:
         hook = getattr(self.adapter, "send_preflight", None)
         if hook is not None:
             try:
+                if self.adapter.venue == VENUE_ALPACA_PAPER and side == "buy":
+                    return await hook(
+                        plan.symbol,
+                        side,
+                        qty,
+                        price,
+                        cid,
+                        journal_get=self.recorder.get,
+                    )
                 return await hook(plan.symbol, side, qty, price, cid)
             except Exception as exc:
                 code = abort_status(exc)
@@ -911,8 +890,7 @@ async def _run_book(
                     continue
                 if not any(
                     is_executor_leg(row)
-                    and row.meta.get("arm") == arm
-                    and row.meta.get("order_style", "passive") == style
+                    and row.meta.get("arm") == journal_arm(arm, style)
                     for row in rows
                 ):
                     continue
@@ -929,7 +907,7 @@ async def _run_book(
                 book.report = next(peer.report for peer in arms if peer.arm == arm)
                 inactive.append(book)
     books = [
-        (book, build_episodes(rows, book.arm, book.order_style))
+        (book, build_episodes(rows, book.journal_arm))
         for book in (*retired, *inactive, *arms)
     ]
     owned = {
@@ -998,7 +976,6 @@ async def _run_book(
         (plan.symbol, plan.version) for _, plan, ready in eligible if ready
     )
     held: dict[tuple[str, int], list[tuple[Executor, core.PlanView]]] = {}
-    passive_books = {book.arm: book for book in arms if book.order_style == "passive"}
 
     async def step(book: Executor, plan: core.PlanView, refusal: str | None) -> None:
         key = (plan.symbol, plan.version)
@@ -1008,9 +985,6 @@ async def _run_book(
                 latest,
                 entry_refusal=refusal,
                 defer_target=pending[key] > 0,
-                passive_peer=passive_books.get(book.arm)
-                if book in arms and book.order_style == "marketable"
-                else None,
             ),
             plan,
         ):

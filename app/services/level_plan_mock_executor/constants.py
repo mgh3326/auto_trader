@@ -17,6 +17,7 @@ ARMS_NOT_APPLICABLE: Final = "arms not applicable (no scoring run)"
 OrderStyle = Literal["passive", "marketable"]
 ORDER_STYLES: Final[tuple[OrderStyle, ...]] = ("passive", "marketable")
 ARMS: Final = (FULL_SCORE, PRICE_ONLY)
+MARKETABLE_ARMS: Final = {f"{arm}_marketable": arm for arm in ARMS}
 MOCK_VENUES: Final = (VENUE_BINANCE_SPOT_DEMO, VENUE_ALPACA_PAPER)
 
 #: Plan market a Binance spot demo run executes (always ``mock_only``).

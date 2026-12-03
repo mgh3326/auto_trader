@@ -124,7 +124,7 @@ class AlpacaFake:
             for o in self.orders.values()
             if o.symbol == symbol
             and o.side == side
-            and o.status in {"new", "partially_filled", "accepted"}
+            and o.status in {"new", "partially_filled", "accepted", "pending_replace"}
         ]
 
     async def get_asset(self, symbol):
@@ -168,6 +168,18 @@ class AlpacaFake:
         if self.fail_submit is not None:
             exc, self.fail_submit = self.fail_submit, None
             raise exc
+        for order in self.orders.values():
+            if (
+                order.symbol == request.symbol
+                and order.side != request.side
+                and order.status in {"new", "partially_filled", "accepted"}
+                and order.type == request.type == "limit"
+            ):
+                buy, sell = (
+                    (request, order) if request.side == "buy" else (order, request)
+                )
+                if buy.limit_price >= sell.limit_price:
+                    raise AlpacaPaperRequestError("crossing limits", status_code=403)
         self.submitted.append(request)
         self.counter += 1
         order = Order(

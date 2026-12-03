@@ -115,7 +115,7 @@ async def test_both_styles_replay_and_report_expiry_using_broker_evidence(monkey
     assert styles["marketable"]["closed_round_trips"] == 1
     assert Decimal(styles["marketable"]["net_pnl"]) == Decimal("19.9901")
     (paired,) = result["marketable_minus_passive_by_plan"]
-    assert paired["plan_id"] == plan.plan_id
+    assert paired["plan_ids"] == {"passive": plan.plan_id, "marketable": plan.plan_id}
     assert paired["marketable_minus_passive"]["broker_fill"] == 1
 
 
@@ -183,46 +183,6 @@ async def test_late_partial_fill_does_not_rewrite_window_entry_price(monkeypatch
     assert Decimal(entry_bps()) == -10
 
 
-async def test_both_holds_marketable_target_until_passive_fills(monkeypatch):
-    env, plan = setup(monkeypatch, ask="100.50")
-    await execute("both")
-
-    (marketable,) = env.fake.submitted
-    assert marketable.side == "buy"
-    entry = env.recorder.rows[marketable.client_order_id]
-    assert entry.meta["target_hold_reason"] == "target_held_for_paired_entry"
-    await execute("both")
-    assert env.fake.submitted == [marketable]
-
-    env.fake.ask = plan.price_lower
-    await execute("both")
-    marketable, passive, *targets = env.fake.submitted
-    assert passive.side == "buy" and passive.limit_price == plan.price_lower
-    assert len(targets) == 2
-    assert all(
-        order.side == "sell" and order.limit_price == plan.target_price
-        for order in targets
-    )
-
-
-async def test_both_keeps_marketable_stop_active_while_target_is_held(monkeypatch):
-    env, plan = setup(monkeypatch, ask="100.50")
-    await execute("both")
-    (marketable,) = env.fake.submitted
-    entry = env.recorder.rows[marketable.client_order_id]
-    assert entry.meta["target_hold_reason"] == "target_held_for_paired_entry"
-
-    env.fake.bid = plan.stop_price
-    await execute("both")
-    _, stop = env.fake.submitted
-    assert stop.side == "sell" and stop.limit_price == plan.stop_price
-    assert stop.qty == marketable.qty
-    assert not env.fake.cancels
-    assert all(
-        row.meta["order_style"] == "marketable" for row in env.recorder.rows.values()
-    )
-
-
 @pytest.mark.parametrize("style", ["passive", "marketable"])
 async def test_single_style_places_target_without_waiting_for_peer(monkeypatch, style):
     env, plan = setup(monkeypatch)
@@ -230,4 +190,153 @@ async def test_single_style_places_target_without_waiting_for_peer(monkeypatch, 
     buy, sell = env.fake.submitted
     assert buy.side == "buy" and sell.side == "sell"
     assert sell.limit_price == plan.target_price
-    assert "target_hold_reason" not in env.recorder.rows[buy.client_order_id].meta
+
+
+async def test_rollback_reader_can_partition_passive_and_marketable_by_arm(monkeypatch):
+    from app.services.level_plan_mock_executor.journal import (
+        build_episodes,
+        client_order_id,
+    )
+
+    env, plan = setup(monkeypatch)
+    await execute("both")
+    rows = env.recorder.rows.values()
+    key = (plan.symbol, plan.version)
+    for arm in ("full_score", "full_score_marketable"):
+        episode = build_episodes(rows, arm)[key]
+        assert episode.entry.client_order_id == client_order_id(
+            VENUE, plan.plan_id, plan.version, "entry", 0, arm, env.adapter.account_ref
+        )
+        assert episode.position == plan.quantity
+
+
+async def test_report_pairs_restated_plan_rows_by_symbol_and_version(monkeypatch):
+    from dataclasses import replace
+
+    env, plan = setup(monkeypatch, ask="100.50")
+    start = env.fake.now
+    await execute("both")
+    restatement = replace(plan, plan_id=plan.plan_id + 1)
+    batch = us_payload(restatement)
+    batch["scoring_run_id"] = restatement.scoring_run_id
+    env.payloads.append(batch)
+    env.fake.ask = plan.price_lower
+    await execute("both")
+
+    result = level_plan_arm_report.summarize(
+        env.recorder.rows.values(),
+        venue=VENUE,
+        start=start,
+        end=start + timedelta(days=1),
+    )
+    (pair,) = result["marketable_minus_passive_by_plan"]
+    assert (pair["symbol"], pair["plan_version"], pair["arm"]) == (
+        plan.symbol,
+        plan.version,
+        "full_score",
+    )
+    assert pair["plan_ids"] == {
+        "passive": restatement.plan_id,
+        "marketable": plan.plan_id,
+    }
+
+
+async def test_own_marketable_target_does_not_block_passive_after_style_switch(
+    monkeypatch,
+):
+    env, plan = setup(monkeypatch, ask="100.50")
+    await execute("both")
+    marketable = env.fake.submitted[0]
+    await execute("marketable")
+    assert len(env.fake.submitted) == 2
+    assert env.fake.submitted[0] == marketable
+    assert env.fake.submitted[1].limit_price == plan.target_price
+
+    env.fake.ask = plan.price_lower
+    await execute("both")
+    buys = [order for order in env.fake.submitted if order.side == "buy"]
+    assert len(buys) == 2 and buys[-1].limit_price == plan.price_lower
+
+
+async def test_marketable_target_protects_position_while_passive_waits(monkeypatch):
+    env, plan = setup(monkeypatch, ask="100.50")
+    await execute("both")
+    _, target = env.fake.submitted
+    env.fake.bid = plan.target_price
+    env.fake.ask = plan.target_price + Decimal("0.01")
+    env.fake.fill(target.client_order_id)
+    await execute("both")
+    assert env.recorder.rows[target.client_order_id].status == "filled"
+
+
+async def test_price_only_passive_can_enter_under_full_score_marketable_target(
+    monkeypatch,
+):
+    from app.services.level_plan_mock_executor import runner
+
+    env, plan = setup(monkeypatch)
+
+    async def ranks(_):
+        return {plan.symbol: 1}
+
+    monkeypatch.setattr(runner, "read_price_ranks", ranks)
+    env.fake.auto_fill = False
+    await execute("passive")
+    (passive,) = env.fake.submitted
+    await env.fake.cancel_order(env.fake.orders[passive.client_order_id].id)
+    env.fake.auto_fill = True
+    env.fake.ask = Decimal("100.50")
+
+    async def both():
+        return await level_plan_mock_executor.run(
+            venue=VENUE, confirm=True, arm="both", order_style="both"
+        )
+
+    await both()
+    env.fake.ask = plan.price_lower
+    await both()
+    assert any(
+        row.strategy_id == "level_plan.v1.price_only.passive" and row.status == "filled"
+        for row in env.recorder.rows.values()
+    )
+
+
+@pytest.mark.parametrize(
+    ("order_change", "journal_change"),
+    [
+        ({"client_order_id": None}, {}),
+        ({"limit_price": None}, {}),
+        ({"limit_price": Decimal("100")}, {"limit_price": "100"}),
+        ({"limit_price": Decimal("99.99")}, {"limit_price": "99.99"}),
+        ({"client_order_id": "lpm-s0-" + "a" * 22}, {}),
+        ({}, {"broker_order_id": "other-broker-id"}),
+        ({"status": "pending_replace"}, {}),
+        ({}, {"status": "uncertain"}),
+        ({}, {"account_ref": "alpaca_paper:foreign"}),
+    ],
+)
+async def test_buy_guard_refuses_unconfirmed_stop_and_crossing_sells(
+    monkeypatch, order_change, journal_change
+):
+    env, plan = setup(monkeypatch, ask="100.50")
+    await execute("marketable")
+    _, target = env.fake.submitted
+    cid = target.client_order_id
+    row = env.recorder.rows[cid]
+    if "limit_price" in journal_change:
+        row.meta["limit_price"] = journal_change["limit_price"]
+    for field in ("broker_order_id", "status", "account_ref"):
+        if field in journal_change:
+            setattr(row, field, journal_change[field])
+    env.fake.orders[cid] = env.fake.orders[cid].model_copy(update=order_change)
+    env.fake.ask = plan.price_lower
+    await env.adapter.quote(plan.symbol)
+    refusal = await env.adapter.send_preflight(
+        plan.symbol,
+        "buy",
+        plan.quantity,
+        plan.price_lower,
+        env.cid("entry"),
+        journal_get=env.recorder.get,
+    )
+    assert refusal == "opposite_open_order"

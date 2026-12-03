@@ -18,7 +18,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, time, timedelta
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from typing import Any
@@ -34,7 +34,11 @@ from app.services.brokers.alpaca.exceptions import (
 from app.services.brokers.alpaca.schemas import Order, OrderRequest
 from app.services.level_plan_mock_executor.adapter import VenueRules
 from app.services.level_plan_mock_executor.constants import VENUE_ALPACA_PAPER
-from app.services.level_plan_mock_executor.journal import leg_of_client_order_id
+from app.services.level_plan_mock_executor.core import WORKING
+from app.services.level_plan_mock_executor.journal import (
+    is_executor_leg,
+    leg_of_client_order_id,
+)
 from app.services.level_plans import trigger_rules
 from app.services.market_events.session_calendar import regular_session_bounds
 from app.services.mock_strategy.crypto_brokers import FillEvidence
@@ -287,6 +291,48 @@ class AlpacaPaperLimitAdapter:
         opposite = "sell" if side == "buy" else "buy"
         return await self.service.list_open_orders(symbol=symbol, side=opposite)
 
+    async def _confirmed_non_crossing_target(
+        self,
+        order: Order,
+        symbol: str,
+        buy_price: Decimal,
+        journal_get: Callable[[str], Awaitable[Any]] | None,
+    ) -> bool:
+        cid = order.client_order_id
+        if (
+            journal_get is None
+            or not cid
+            or not order.id
+            or order.symbol != symbol
+            or order.side != "sell"
+            or order.type != "limit"
+            or order.time_in_force != "gtc"
+            or order.status not in {"new", "accepted", "partially_filled"}
+            or order.limit_price is None
+            or order.limit_price <= buy_price
+        ):
+            return False
+        try:
+            if leg_of_client_order_id(cid) != "target":
+                return False
+        except ValueError:
+            return False
+        row = await journal_get(cid)
+        return (
+            row is not None
+            and row.venue == self.venue
+            and row.account_ref == self.account_ref
+            and row.symbol == symbol
+            and row.side == "sell"
+            and row.status in WORKING
+            and row.client_order_id == cid
+            and row.broker_order_id == order.id
+            and row.qty == order.qty
+            and is_executor_leg(row)
+            and row.meta.get("leg") == "target"
+            and Decimal(row.meta["limit_price"]) == order.limit_price
+        )
+
     def _authorization_problem(
         self, symbol: str, *, check_age: bool = True
     ) -> str | None:
@@ -303,7 +349,14 @@ class AlpacaPaperLimitAdapter:
         return None
 
     async def send_preflight(
-        self, symbol: str, side: str, qty: Decimal, price: Decimal, client_order_id: str
+        self,
+        symbol: str,
+        side: str,
+        qty: Decimal,
+        price: Decimal,
+        client_order_id: str,
+        *,
+        journal_get: Callable[[str], Awaitable[Any]] | None = None,
     ) -> str | None:
         """Typed no-POST refusal reason; ``None`` when the order may be sent.
 
@@ -346,10 +399,11 @@ class AlpacaPaperLimitAdapter:
         if asset.status != "active" or not asset.tradable:
             return "asset_not_tradable"
         if side == "buy":
-            # Netting guard: a resting opposite-side order (another executor's short)
-            # would be covered by this buy. Shares are never read from the account.
-            if await self._opposite_open_orders(symbol, side):
-                return "opposite_open_order"
+            for order in await self._opposite_open_orders(symbol, side):
+                if not await self._confirmed_non_crossing_target(
+                    order, symbol, price, journal_get
+                ):
+                    return "opposite_open_order"
             if await self.free_balance(CASH_USD) < qty * price:
                 return "insufficient_buying_power"
         if quote_driven:

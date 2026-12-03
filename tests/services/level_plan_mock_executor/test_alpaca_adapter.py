@@ -487,12 +487,12 @@ async def test_entries_and_stops_stay_day_orders():
     fake, adapter = adapter_at(PRE, ask="150")
     fake.positions["AAPL"] = D("2")
     await adapter.quote("AAPL")
-    for cid, side in ((CID, "buy"), (STOP, "sell")):
+    for cid, side, price in ((CID, "buy", D("100")), (STOP, "sell", D("101"))):
         await adapter.place_limit(
             symbol="AAPL",
             side=side,
             qty=D("2"),
-            price=D("100"),
+            price=price,
             client_order_id=cid,
             confirm=True,
         )

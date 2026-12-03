@@ -603,12 +603,12 @@ async def test_a_target_retired_on_a_stop_keeps_the_stop_latched_across_a_restar
     env = Env(us_payload(us_plan()))
     real = env.adapter.send_preflight
 
-    async def refuse_target(symbol, side, qty, price, client_order_id):
+    async def refuse_target(symbol, side, qty, price, client_order_id, **kwargs):
         if client_order_id == env.cid("target"):
             return (
                 "account_check_failed"  # a pre-claim refusal: the target stays planned
             )
-        return await real(symbol, side, qty, price, client_order_id)
+        return await real(symbol, side, qty, price, client_order_id, **kwargs)
 
     env.adapter.send_preflight = refuse_target
     await env.run()  # entry fills, the target stays planned
