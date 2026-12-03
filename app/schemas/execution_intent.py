@@ -309,6 +309,91 @@ class LevelPlanReduceIntentV3(ExecutionIntentV1):
         return self
 
 
+class LiveKisLevelPlanBinding(_Contract):
+    """The exact KR or NXT level-plan version of a live KIS intent."""
+
+    scoring_run_id: UUID
+    batch_id: Annotated[StrictInt, Field(ge=1)]
+    plan_id: Annotated[StrictInt, Field(ge=1)]
+    plan_version: Annotated[StrictInt, Field(ge=1)]
+    market: Literal["kr", "kr_nxt"]
+    side: Literal["buy", "reduce"]
+    account_ref: _PlanAccountRef
+    venue: Literal["KRX", "NXT"]
+    session: Literal["krx_regular", "nxt_pre", "nxt_after"]
+    invalidation_price_krw: _PriceKrw | None = None
+    leg: Literal["target", "stop"] | None = None
+    delivery: Literal["pre_submit", "trigger"] | None = None
+
+    @model_validator(mode="after")
+    def _venue_and_session_match_market(self) -> LiveKisLevelPlanBinding:
+        if (self.market, self.venue, self.session) not in {
+            ("kr", "KRX", "krx_regular"),
+            ("kr_nxt", "NXT", "nxt_pre"),
+            ("kr_nxt", "NXT", "nxt_after"),
+        }:
+            raise ValueError("level plan market, venue and session disagree")
+        return self
+
+
+class LiveKisLevelPlanIntentV3(ExecutionIntentV1):
+    """A live KIS v3 intent; existing mock v3 wire shapes stay unchanged."""
+
+    schema_version: Literal[3]  # type: ignore[assignment]
+    account: Literal["kis_live"]  # type: ignore[assignment]
+    venue: Literal["krx", "nxt"]  # type: ignore[assignment]
+    level_plan: LiveKisLevelPlanBinding
+
+    @model_validator(mode="after")
+    def _live_binding_and_caps_are_consistent(self) -> LiveKisLevelPlanIntentV3:
+        from decimal import Decimal
+
+        from app.services.execution_intent_gateway.live_limits import (
+            within_stage_one_limit,
+        )
+
+        plan = self.level_plan
+        if self.venue != plan.venue.lower():
+            raise ValueError("intent venue differs from level plan venue")
+        if not within_stage_one_limit(
+            self.account, quantity=self.max_quantity, price=Decimal(self.limit_price_krw)
+        ):
+            raise ValueError("intent exceeds the stage-one order limit")
+        max_notional = 1_500_000 if self.max_quantity == 1 else 1_000_000
+        if not (
+            self.max_quantity * self.limit_price_krw
+            <= self.max_notional_krw
+            <= max_notional
+        ):
+            raise ValueError("intent notional is outside the stage-one limit")
+
+        inventory = self.inventory
+        if plan.side == "buy":
+            if (
+                self.side != "buy"
+                or plan.invalidation_price_krw is None
+                or plan.invalidation_price_krw >= self.limit_price_krw
+                or plan.leg is not None
+                or plan.delivery is not None
+                or inventory.min_position_after != inventory.position_at_authorization
+                or inventory.max_position_after
+                != inventory.position_at_authorization + self.max_quantity
+            ):
+                raise ValueError("invalid live level-plan buy binding")
+        elif (
+            self.side != "sell"
+            or plan.invalidation_price_krw is not None
+            or plan.leg is None
+            or plan.delivery is None
+            or self.max_slippage_bps != 0
+            or inventory.max_position_after != inventory.position_at_authorization
+            or inventory.min_position_after
+            != inventory.position_at_authorization - self.max_quantity
+        ):
+            raise ValueError("invalid live level-plan reduce binding")
+        return self
+
+
 class SubmitChild(_Contract):
     action: Literal["submit"]
     intent_id: UUID
