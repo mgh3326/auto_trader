@@ -376,6 +376,81 @@ async def test_blank_symbol_is_rejected_before_reads(monkeypatch):
     reads.assert_not_awaited()
 
 
+async def test_route_keeps_existing_fields_and_serializes_provenance(monkeypatch):
+    monkeypatch.setattr(settings, "RESEARCH_MINUTES_INGEST_ENABLED", True)
+    monkeypatch.setattr(settings, "RESEARCH_MINUTES_INGEST_TOKEN", TOKEN)
+    monkeypatch.setattr(settings, "RESEARCH_MINUTES_INGEST_TOKEN_HEADER", HEADER)
+    stale = context.LatestContextPart(
+        status="stale",
+        items=[{"title": "stored"}],
+        source="naver",
+        basis_time=STAMP,
+        error_class="TimeoutError",
+    )
+    monkeypatch.setattr(context, "_news", AsyncMock(return_value=(stale, 2)))
+    monkeypatch.setattr(
+        context,
+        "_disclosures",
+        AsyncMock(
+            return_value=(
+                context.LatestContextPart(status="unsupported", source="dart"),
+                0,
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        context,
+        "_calendar",
+        AsyncMock(
+            return_value=(
+                context.LatestContextPart(
+                    status="confirmed_none", source="market_events", basis_time=STAMP
+                ),
+                0,
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        context,
+        "_investor_flows",
+        AsyncMock(
+            return_value=(
+                context.LatestContextPart(
+                    status="not_confirmed",
+                    source=["kr_market_daily"],
+                    error_class="TimeoutError",
+                ),
+                0,
+            )
+        ),
+    )
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="https://test"
+    ) as client:
+        response = await client.get(
+            PATH,
+            params={"market": "kr", "symbol": "005930"},
+            headers={HEADER: TOKEN},
+        )
+    assert response.status_code == 200
+    payload = response.json()
+    assert {
+        "market",
+        "symbol",
+        "read_at",
+        "news",
+        "disclosures",
+        "calendar_events",
+        "investor_flows",
+        "provider_calls",
+    } <= payload.keys()
+    assert payload["provider_calls"] == 2
+    assert payload["news"]["status"] == "stale"
+    assert payload["news"]["source"] == "naver"
+    assert payload["news"]["basis_time"] == STAMP.isoformat()
+    assert payload["investor_flows"]["status"] == "not_confirmed"
+
+
 async def test_us_market_unsupported_parts_are_closed():
     disclosures, disclosure_calls = await context._disclosures("AAPL", "us")
     flows, flow_calls = await context._investor_flows("AAPL", "us")
