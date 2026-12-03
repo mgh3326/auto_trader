@@ -619,7 +619,7 @@ class KiwoomMockOrderLedgerService:
         limit: int,
         account_mode: str = ACCOUNT_MODE_KIWOOM_MOCK,
         include_journal_recovery: bool = False,
-        client_order_id: str | None = None,
+        client_order_ids: set[str] | None = None,
     ) -> tuple[list[KiwoomMockOrderLedger], int]:
         """Open + uncertain place rows, oldest first, plus the open total.
 
@@ -641,8 +641,10 @@ class KiwoomMockOrderLedgerService:
             KiwoomMockOrderLedger.market == profile.market,
             KiwoomMockOrderLedger.operation_kind == "place",
         ]
-        if client_order_id is not None:
-            where.append(KiwoomMockOrderLedger.client_order_id == client_order_id)
+        if client_order_ids is not None:
+            where.append(
+                KiwoomMockOrderLedger.client_order_id.in_(sorted(client_order_ids))
+            )
         source = KiwoomMockOrderLedger.status.in_(_RECONCILE_SOURCE_STATUSES)
         order: list[Any] = [KiwoomMockOrderLedger.id.asc()]
         if include_journal_recovery:

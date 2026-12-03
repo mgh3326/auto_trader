@@ -7,7 +7,8 @@ import asyncio
 import json
 import sqlite3
 from contextlib import closing
-from datetime import UTC, datetime, time
+from dataclasses import dataclass
+from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -240,258 +241,296 @@ async def send_pair(journal, plan, ask, stamped, closes, place) -> None:
         )
 
 
-async def finish_order(
-    journal, row, order, cancel, reconcile, record_cancel_ack, *, expiry=None
-) -> bool:
-    from app.services.kiwoom_mock_place import broker_order_id_from
-
-    correlation = row["correlation"]
-    receipt = journal.execute(
-        "SELECT child_order_id FROM cancel_attempts WHERE correlation = ?",
-        (correlation,),
-    ).fetchone()
-    if receipt and receipt[0]:
-        await record_cancel_ack(
-            original_client_order_id=order.client_order_id, child_order_id=receipt[0]
-        )
-
-    async def inspect() -> dict:
-        result = await reconcile(
-            dry_run=True,
-            limit=1,
-            preview_client_order_id=order.client_order_id,
-        )
-        if result.get("success") is not True:
-            return {}
-        return next(
-            (
-                item
-                for item in result["reconciled"]
-                if item["client_order_id"] == order.client_order_id
-                and item["broker_order_id"] == order.broker_order_id
-            ),
-            {},
-        )
-
-    def record(evidence: dict) -> bool:
-        verdict = evidence.get("verdict")
-        qty = evidence.get("filled_qty")
-        price = evidence.get("avg_price")
-        if verdict == "filled" and qty == 1 and price is not None:
-            status = (
-                "fillable"
-                if expiry is not None and now() < expiry
-                else "undeterminable"
-            )
-        elif verdict in {"cancelled", "expired"} and qty in (None, 0):
-            status = "not_fillable"
-        else:
-            return False
-        with journal:
-            journal.execute(
-                "INSERT OR IGNORE INTO evidence VALUES (?, ?, ?)",
-                (correlation, status, str(price) if price is not None else None),
-            )
-        return True
-
-    evidence = await inspect()
-    if record(evidence):
-        return True
-    if (
-        cancel is None
-        or evidence.get("verdict") != "pending"
-        or order.trading_day != kst(now()).strftime("%Y%m%d")
-    ):
-        return False
-    with journal:
-        claim = journal.execute(
-            "INSERT OR IGNORE INTO cancel_attempts (correlation) VALUES (?)",
-            (correlation,),
-        ).rowcount
-    if claim:
-        response = await cancel(
-            order_id=order.broker_order_id, symbol=row["symbol"], cancel_quantity=1
-        )
-        child_id = broker_order_id_from(response.get("broker_response") or {})
-        acknowledged = response.get("success") is True and child_id not in (
-            None,
-            order.broker_order_id,
-        )
-        if acknowledged:
-            with journal:
-                journal.execute(
-                    "UPDATE cancel_attempts SET child_order_id = ? WHERE correlation = ?",
-                    (child_id, correlation),
-                )
-            await record_cancel_ack(
-                original_client_order_id=order.client_order_id, child_order_id=child_id
-            )
-        emit({**row, "cancel_acknowledged": acknowledged})
-        return record(await inspect())
-    return False
+def journal_rows(journal):
+    for (payload,) in journal.execute("SELECT payload FROM pairs ORDER BY key"):
+        yield from json.loads(payload)
 
 
-async def observed_rows(
-    db, journal, *, cancel=None, reconcile=None, record_cancel_ack=None
-) -> list[dict]:
-    from sqlalchemy import select
-
-    from app.models.execution_ledger import ExecutionLedger, execution_ledger_in_effect
-    from app.services.kiwoom_execution_ledger import KIWOOM_ACCOUNT_MODE, KIWOOM_VENUE
+async def matching_order(db, row):
     from app.services.kiwoom_mock_order_ledger_service import (
         KiwoomMockOrderLedgerService,
         build_client_order_id,
         kr_trading_day,
     )
+
+    day = kr_trading_day(datetime.fromisoformat(row["decided_at"]))
+    key = build_client_order_id(
+        symbol=row["symbol"],
+        side="buy",
+        quantity=1,
+        price=int(Decimal(row["limit"])),
+        exchange="KRX",
+        trading_day=day,
+        rung=row["correlation"],
+    )
+    order = await KiwoomMockOrderLedgerService(db).get_order(key)
+    if (
+        order is not None
+        and order.account_mode == "kiwoom_mock"
+        and order.operation_kind == "place"
+        and order.trading_day == day
+        and order.symbol == row["symbol"]
+    ):
+        return order
+    return None
+
+
+@dataclass
+class TrackedArm:
+    row: dict
+    expiry: datetime
+    order: Any
+    settled: bool = False
+
+    @property
+    def correlation(self) -> str:
+        return self.row["correlation"]
+
+
+async def cancel_arm(journal, arm, cancel, record_cancel_ack) -> bool:
+    from app.services.kiwoom_mock_place import broker_order_id_from
+
+    order = arm.order
+    if order.trading_day != kst(now()).strftime("%Y%m%d"):
+        return False
+    with journal:
+        claim = journal.execute(
+            "INSERT OR IGNORE INTO cancel_attempts (correlation) VALUES (?)",
+            (arm.correlation,),
+        ).rowcount
+    if not claim:
+        return False
+    response = await cancel(
+        order_id=order.broker_order_id, symbol=arm.row["symbol"], cancel_quantity=1
+    )
+    child_id = broker_order_id_from(response.get("broker_response") or {})
+    acknowledged = response.get("success") is True and child_id not in (
+        None,
+        order.broker_order_id,
+    )
+    if acknowledged:
+        with journal:
+            journal.execute(
+                "UPDATE cancel_attempts SET child_order_id = ? WHERE correlation = ?",
+                (child_id, arm.correlation),
+            )
+        await record_cancel_ack(
+            original_client_order_id=order.client_order_id,
+            child_order_id=child_id,
+        )
+    emit({**arm.row, "cancel_acknowledged": acknowledged})
+    return True
+
+
+async def preview_batch(journal, arms, reconcile, deadline=None) -> list[TrackedArm]:
+    bound = {
+        arm.order.client_order_id: arm
+        for arm in arms
+        if not arm.settled and arm.order is not None and arm.order.broker_order_id
+    }
+    if not bound:
+        return []
+    timeout = None if deadline is None else (deadline - now()).total_seconds()
+    if timeout is not None and timeout <= 0:
+        return []
+    try:
+        async with asyncio.timeout(timeout):
+            result = await reconcile(
+                dry_run=True,
+                limit=len(bound),
+                preview_client_order_ids=set(bound),
+            )
+    except TimeoutError:
+        return []
+    received = now()
+    if result.get("success") is not True or (
+        deadline is not None and received >= deadline
+    ):
+        return []
+    pending = []
+    for evidence in result["reconciled"]:
+        arm = bound.get(evidence["client_order_id"])
+        if arm is None or evidence["broker_order_id"] != arm.order.broker_order_id:
+            continue
+        verdict = evidence.get("verdict")
+        qty = evidence.get("filled_qty")
+        price = evidence.get("avg_price")
+        if verdict == "filled" and qty == 1 and price is not None:
+            status = "fillable" if received < arm.expiry else "undeterminable"
+        elif verdict in {"cancelled", "expired"} and qty in (None, 0):
+            status = "not_fillable"
+        else:
+            if verdict == "pending":
+                pending.append(arm)
+            continue
+        with journal:
+            journal.execute(
+                "INSERT OR IGNORE INTO evidence VALUES (?, ?, ?)",
+                (arm.correlation, status, str(price) if price is not None else None),
+            )
+        arm.settled = True
+    return pending
+
+
+async def restore_cancel_acks(journal, arms, record_cancel_ack) -> None:
+    for arm in arms:
+        if arm.order is None:
+            continue
+        receipt = journal.execute(
+            "SELECT child_order_id FROM cancel_attempts WHERE correlation = ?",
+            (arm.correlation,),
+        ).fetchone()
+        if receipt and receipt[0]:
+            await record_cancel_ack(
+                original_client_order_id=arm.order.client_order_id,
+                child_order_id=receipt[0],
+            )
+
+
+async def tick(db, journal, *, cancel, reconcile, record_cancel_ack) -> list[dict]:
+    moment = now()
+    day = kst(moment).date()
+    arms = []
+    for row in journal_rows(journal):
+        if journal.execute(
+            "SELECT 1 FROM evidence WHERE correlation = ?", (row["correlation"],)
+        ).fetchone():
+            continue
+        order = await matching_order(db, row)
+        if order is not None and order.status in {
+            "filled",
+            "cancelled",
+            "expired",
+            "rejected",
+        }:
+            continue
+        arms.append(TrackedArm(row, datetime.fromisoformat(row["expires_at"]), order))
+
+    today = [arm for arm in arms if kst(arm.expiry).date() == day]
+    past = [arm for arm in arms if kst(arm.expiry).date() < day]
+    expiry = min((arm.expiry for arm in arms if arm.expiry > moment), default=None)
+    due_today = any(arm.expiry <= moment for arm in today)
+
+    # Today's scan supplies all pending verdicts, then expired arms are
+    # cancelled in deadline order before any historical account reads.
+    await restore_cancel_acks(journal, today, record_cancel_ack)
+    pending = await preview_batch(
+        journal, today, reconcile, None if due_today else expiry
+    )
+    sent = []
+    for arm in sorted(pending, key=lambda item: item.expiry):
+        if arm.expiry <= moment and await cancel_arm(
+            journal, arm, cancel, record_cancel_ack
+        ):
+            sent.append(arm)
+    if sent:
+        await preview_batch(journal, sent, reconcile, expiry)
+    if expiry is None or now() < expiry:
+        await restore_cancel_acks(journal, past, record_cancel_ack)
+    await preview_batch(journal, past, reconcile, expiry)
+
+    return [
+        {"deadline": arm.expiry}
+        if arm.expiry > moment
+        else {"unresolved": arm.correlation}
+        for arm in arms
+        if not arm.settled
+    ]
+
+
+def next_wake(moment: datetime, deadline: datetime) -> datetime:
+    lead = deadline - timedelta(seconds=10)
+    return min(moment + timedelta(seconds=30), lead if lead > moment else deadline)
+
+
+async def observed_rows(db, journal) -> list[dict]:
+    from sqlalchemy import select
+
+    from app.models.execution_ledger import ExecutionLedger, execution_ledger_in_effect
+    from app.services.kiwoom_execution_ledger import KIWOOM_ACCOUNT_MODE, KIWOOM_VENUE
     from app.services.kr_session_replay.reader import minute_bars, official_closes
     from app.services.market_events.session_calendar import next_trading_session
 
     result = []
-    moment = now()
-    for (payload,) in journal.execute("SELECT payload FROM pairs ORDER BY key"):
-        for row in json.loads(payload):
-            status = "undeterminable"
-            fill_at = fill_price = None
-            decision = datetime.fromisoformat(row["decided_at"])
-            expiry = datetime.fromisoformat(row["expires_at"])
-            closes = datetime.fromisoformat(row["closes_at"])
-            day = kst(decision).date()
-            trading_day = kr_trading_day(decision)
-            order_key = build_client_order_id(
-                symbol=row["symbol"],
-                side="buy",
-                quantity=1,
-                price=int(Decimal(row["limit"])),
-                exchange="KRX",
-                trading_day=trading_day,
-                rung=row["correlation"],
-            )
-            order = await KiwoomMockOrderLedgerService(db).get_order(order_key)
-            broker_id = None
-            if (
-                order is not None
-                and order.account_mode == "kiwoom_mock"
-                and order.operation_kind == "place"
-                and order.trading_day == trading_day
-                and order.symbol == row["symbol"]
-            ):
-                broker_id = order.broker_order_id
-            if reconcile is not None:
-                if order is not None and order.status in {
-                    "filled",
-                    "cancelled",
-                    "expired",
-                    "rejected",
-                }:
-                    continue
-                settled = journal.execute(
-                    "SELECT 1 FROM evidence WHERE correlation = ?",
-                    (row["correlation"],),
-                ).fetchone()
-                if settled:
-                    continue
-                if moment < expiry:
-                    if (
-                        broker_id
-                        and order.status == "accepted"
-                        and await finish_order(
-                            journal,
-                            row,
-                            order,
-                            None,
-                            reconcile,
-                            record_cancel_ack,
-                            expiry=expiry,
-                        )
-                    ):
-                        continue
-                    result.append({"deadline": expiry})
-                    continue
-                if broker_id and await finish_order(
-                    journal,
-                    row,
-                    order,
-                    cancel if day == kst(moment).date() else None,
-                    reconcile,
-                    record_cancel_ack,
-                ):
-                    continue
-                result.append({"unresolved": row["correlation"]})
-                continue
-            if broker_id:
-                fill = await db.scalar(
-                    select(ExecutionLedger)
-                    .where(
-                        ExecutionLedger.broker == "kiwoom",
-                        ExecutionLedger.account_mode == KIWOOM_ACCOUNT_MODE,
-                        ExecutionLedger.venue == KIWOOM_VENUE,
-                        ExecutionLedger.broker_order_id == broker_id,
-                        ExecutionLedger.correlation_id == row["correlation"],
-                        ExecutionLedger.symbol == row["symbol"],
-                        ExecutionLedger.side == "buy",
-                        ExecutionLedger.filled_at >= decision,
-                        ExecutionLedger.filled_at < at_kst(day, time.max),
-                        execution_ledger_in_effect(),
-                    )
-                    .order_by(
-                        (ExecutionLedger.filled_at_basis == "broker_fill_time")
-                        .desc()
-                        .nulls_last(),
-                        ExecutionLedger.filled_at,
-                    )
-                    .limit(1)
+    for row in journal_rows(journal):
+        status = "undeterminable"
+        fill_at = fill_price = None
+        decision = datetime.fromisoformat(row["decided_at"])
+        expiry = datetime.fromisoformat(row["expires_at"])
+        closes = datetime.fromisoformat(row["closes_at"])
+        day = kst(decision).date()
+        order = await matching_order(db, row)
+        broker_id = order.broker_order_id if order is not None else None
+        if broker_id:
+            fill = await db.scalar(
+                select(ExecutionLedger)
+                .where(
+                    ExecutionLedger.broker == "kiwoom",
+                    ExecutionLedger.account_mode == KIWOOM_ACCOUNT_MODE,
+                    ExecutionLedger.venue == KIWOOM_VENUE,
+                    ExecutionLedger.broker_order_id == broker_id,
+                    ExecutionLedger.correlation_id == row["correlation"],
+                    ExecutionLedger.symbol == row["symbol"],
+                    ExecutionLedger.side == "buy",
+                    ExecutionLedger.filled_at >= decision,
+                    ExecutionLedger.filled_at < at_kst(day, time.max),
+                    execution_ledger_in_effect(),
                 )
-                if fill is not None and fill.filled_qty == 1:
-                    fill_price = fill.filled_price
-                    if fill.filled_at_basis == "broker_fill_time":
-                        fill_at = fill.filled_at
-                        status = (
-                            "fillable"
-                            if decision <= fill_at < expiry
-                            else "not_fillable"
-                        )
-                elif order.status == "filled" and order.filled_qty == 1:
-                    fill_price = order.avg_fill_price
-                elif order.status in {"cancelled", "expired"} and not order.filled_qty:
-                    status = "not_fillable"
-            if status == "undeterminable":
-                saved = journal.execute(
-                    "SELECT status, fill_price FROM evidence WHERE correlation = ?",
-                    (row["correlation"],),
-                ).fetchone()
-                if saved is not None:
-                    status, price = saved
-                    if fill_price is None and price is not None:
-                        fill_price = Decimal(price)
-            bars = (await minute_bars(db, [row["symbol"]], day))[row["symbol"]]
-            official = (await official_closes(db, [row["symbol"]], day)).get(
-                row["symbol"]
+                .order_by(
+                    (ExecutionLedger.filled_at_basis == "broker_fill_time")
+                    .desc()
+                    .nulls_last(),
+                    ExecutionLedger.filled_at,
+                )
+                .limit(1)
             )
-            d1 = next_trading_session("kr", day)
-            references = await official_closes(db, [row["symbol"]], d1) if d1 else {}
-            d1_close = references.get(row["symbol"])
-            result.append(
-                {
-                    **row,
-                    "status": status,
-                    "fill_at": fill_at,
-                    "fill_price": fill_price,
-                    "eventual_execution": fill_price is not None,
-                    "fill_timing_unknown": status == "undeterminable"
-                    and fill_price is not None,
-                    **outcome(
-                        status=status,
-                        decision_price=Decimal(row["decision_price"]),
-                        fill_at=fill_at,
-                        fill_price=fill_price,
-                        bars=bars,
-                        venue="KRX",
-                        closes_at=closes,
-                        next_close=d1_close.close if d1_close else None,
-                        official_close=official,
-                    ),
-                }
-            )
+            if fill is not None and fill.filled_qty == 1:
+                fill_price = fill.filled_price
+                if fill.filled_at_basis == "broker_fill_time":
+                    fill_at = fill.filled_at
+                    status = (
+                        "fillable" if decision <= fill_at < expiry else "not_fillable"
+                    )
+            elif order.status == "filled" and order.filled_qty == 1:
+                fill_price = order.avg_fill_price
+            elif order.status in {"cancelled", "expired"} and not order.filled_qty:
+                status = "not_fillable"
+        if status == "undeterminable":
+            saved = journal.execute(
+                "SELECT status, fill_price FROM evidence WHERE correlation = ?",
+                (row["correlation"],),
+            ).fetchone()
+            if saved is not None:
+                status, price = saved
+                if fill_price is None and price is not None:
+                    fill_price = Decimal(price)
+        bars = (await minute_bars(db, [row["symbol"]], day))[row["symbol"]]
+        official = (await official_closes(db, [row["symbol"]], day)).get(row["symbol"])
+        d1 = next_trading_session("kr", day)
+        references = await official_closes(db, [row["symbol"]], d1) if d1 else {}
+        d1_close = references.get(row["symbol"])
+        result.append(
+            {
+                **row,
+                "status": status,
+                "fill_at": fill_at,
+                "fill_price": fill_price,
+                "eventual_execution": fill_price is not None,
+                "fill_timing_unknown": status == "undeterminable"
+                and fill_price is not None,
+                **outcome(
+                    status=status,
+                    decision_price=Decimal(row["decision_price"]),
+                    fill_at=fill_at,
+                    fill_price=fill_price,
+                    bars=bars,
+                    venue="KRX",
+                    closes_at=closes,
+                    next_close=d1_close.close if d1_close else None,
+                    official_close=official,
+                ),
+            }
+        )
     return result
 
 
@@ -545,50 +584,67 @@ async def once(args: argparse.Namespace) -> int:
     moment = now()
     bounds = regular_session_bounds("kr", kst(moment).date())
     with closing(journal_at(args.journal)) as journal:
-        async with AsyncSessionLocal() as db:
-            await observed_rows(
-                db,
-                journal,
-                cancel=_kiwoom_mock_cancel_confirmed_impl,
-                reconcile=kiwoom_mock_reconcile_orders_impl,
-                record_cancel_ack=record_cancel_ack,
-            )
-            if bounds and bounds[0] <= moment < bounds[1]:
-                for plan in await active_plans(db, moment, args.limit):
-                    if now() >= bounds[1]:
-                        break
-                    try:
-                        quote = await fresh_ask(plan.symbol)
-                    except Exception as exc:  # noqa: BLE001 — a failed read skips this pair
-                        emit({"plan_id": plan.id, "quote_error": type(exc).__name__})
-                        continue
-                    if quote is not None:
-                        await send_pair(
-                            journal, plan, *quote, bounds[1], place_kiwoom_mock_order
-                        )
-        retries = 0
-        while True:
+
+        async def run_tick():
             async with AsyncSessionLocal() as db:
-                waiting = await observed_rows(
+                return await tick(
                     db,
                     journal,
                     cancel=_kiwoom_mock_cancel_confirmed_impl,
                     reconcile=kiwoom_mock_reconcile_orders_impl,
                     record_cancel_ack=record_cancel_ack,
                 )
+
+        waiting = await run_tick()
+        if bounds and bounds[0] <= moment < bounds[1]:
+            async with AsyncSessionLocal() as db:
+                plans = await active_plans(db, moment, args.limit)
+            next_expiry = min(
+                (row["deadline"] for row in waiting if "deadline" in row),
+                default=bounds[1],
+            )
+            for plan in plans:
+                if now() >= next_expiry:
+                    waiting = await run_tick()
+                    next_expiry = min(
+                        (row["deadline"] for row in waiting if "deadline" in row),
+                        default=bounds[1],
+                    )
+                if now() >= bounds[1]:
+                    break
+                try:
+                    quote = await fresh_ask(plan.symbol)
+                except Exception as exc:  # noqa: BLE001 — skip this pair on quote failure
+                    emit({"plan_id": plan.id, "quote_error": type(exc).__name__})
+                    continue
+                if quote is not None:
+                    await send_pair(
+                        journal, plan, *quote, bounds[1], place_kiwoom_mock_order
+                    )
+                    next_expiry = min(next_expiry, plan.valid_until)
+
+        retries = 0
+        while True:
+            waiting = await run_tick()
             if not waiting:
                 break
             unresolved = [row["unresolved"] for row in waiting if "unresolved" in row]
-            deadlines = [row["deadline"] for row in waiting if "deadline" in row]
+            deadline = min(
+                (row["deadline"] for row in waiting if "deadline" in row), default=None
+            )
+            moment = now()
             if unresolved and retries < 3:
                 retries += 1
-                await asyncio.sleep(2)
-            elif deadlines:
-                await asyncio.sleep(max(0, (min(deadlines) - now()).total_seconds()))
-                retries = 0
+                retry_at = moment + timedelta(seconds=2)
+                wake_at = min(retry_at, deadline) if deadline else retry_at
+            elif deadline:
+                wake_at = next_wake(moment, deadline)
+                if wake_at == deadline:
+                    retries = 0
             else:
                 emit({"error": "expired_orders_unresolved", "orders": unresolved})
                 return 3
+            await asyncio.sleep(max(0, (wake_at - moment).total_seconds()))
     return 0
 
 

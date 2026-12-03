@@ -145,7 +145,8 @@ def _levels(prices: Sequence[str], sizes: Sequence[str]) -> tuple[BookLevel, ...
     return tuple(out)
 
 
-def _nxt_fields(raw: str) -> tuple[list[str], int]:
+def parse_nxt_records(raw: str) -> list[tuple[str, str, str, tuple, tuple]]:
+    """Split an H0NXASP0 frame into ``(symbol, hour, hour_class, bids, asks)``."""
     parts = raw.split("|", 3)
     if len(parts) != 4:
         raise RowRejected("raw_malformed")
@@ -161,12 +162,6 @@ def _nxt_fields(raw: str) -> tuple[list[str], int]:
     width = next((w for w in RECORD_WIDTHS if len(fields) == count * w), None)
     if width is None:
         raise RowRejected("field_count")
-    return fields, width
-
-
-def parse_nxt_records(raw: str) -> list[tuple[str, str, str, tuple, tuple]]:
-    """Split an H0NXASP0 frame into ``(symbol, hour, hour_class, bids, asks)``."""
-    fields, width = _nxt_fields(raw)
     records = []
     for start in range(0, len(fields), width):
         rec = fields[start : start + width]
@@ -253,7 +248,7 @@ class _Accumulator:
     symbols: frozenset[str]
     books: dict[str, list[Quote]] = field(default_factory=dict)
     resyncs: list[ResyncRow] = field(default_factory=list)
-    rejected_books: list[tuple[datetime, str | None]] = field(default_factory=list)
+    rejected_books: list[datetime] = field(default_factory=list)
     rejected: dict[str, int] = field(default_factory=dict)
     rows_read: int = 0
     rows_in_day: int = 0
@@ -272,38 +267,30 @@ def _received_of(row: ParsedRow) -> datetime:
     return row.quote.received_at if isinstance(row, BookRow) else row.received_at
 
 
-def _rejected_book(line: str) -> tuple[datetime, tuple[str | None, ...]] | None:
-    """Recover only the envelope of an unreadable NXT book."""
+def _rejected_book_at(
+    line: str, fallback: datetime
+) -> tuple[datetime | None, datetime | None]:
+    """Trust only the envelope for receipt and positive exclusion of non-NXT data."""
     try:
         obj = json.loads(line)
-        if (
-            not isinstance(obj, dict)
-            or obj.get("kind") not in ("book", "frame_error")
-            or obj.get("venue") != NXT_VENUE
-            or obj.get("tr") != NXT_TR
-            or obj.get("market") not in (None, "kr")
-        ):
-            return None
-        received = _received_at(obj.get("received_at"))
     except ValueError:
-        return None
-    symbol = obj.get("symbol")
-    owner = symbol if isinstance(symbol, str) and symbol else None
-    raw = obj.get("raw")
-    if not isinstance(raw, str):
-        return received, (None,)
+        return fallback, None
+    if not isinstance(obj, dict):
+        return fallback, None
     try:
-        fields, width = _nxt_fields(raw)
+        received = _received_at(obj.get("received_at"))
     except RowRejected:
-        # The envelope can bind an unreadable singleton. An unreadable batch
-        # has no trustworthy record boundaries or complete symbol list.
-        parts = raw.split("|", 3)
-        singleton = len(parts) == 4 and parts[2] in {"1", "01", "001"}
-        return received, (owner if singleton else None,)
-    owners = {fields[index].strip() for index in range(0, len(fields), width)}
-    if "" in owners or (owner is not None and owner not in owners):
-        return received, (None,)
-    return received, tuple(sorted(owners))
+        received = None
+    for key, expected in (
+        ("venue", {"NXT"}),
+        ("tr", {"H0NXASP0"}),
+        ("market", {"kr"}),
+        ("kind", {"book", "frame_error"}),
+    ):
+        value = obj.get(key)
+        if isinstance(value, str) and value and value not in expected:
+            return None, received
+    return received or fallback, received
 
 
 def collect_rows(
@@ -311,6 +298,8 @@ def collect_rows(
 ) -> _Accumulator:
     acc = _Accumulator(symbols=frozenset(symbols))
     acc.books = {symbol: [] for symbol in symbols}
+    day_start = datetime(day.year, day.month, day.day, tzinfo=KST)
+    previous = None
     for line in lines:
         if not line.strip():
             continue
@@ -319,14 +308,18 @@ def collect_rows(
             rows = parse_line(line)
         except RowRejected as exc:
             acc.rejected[exc.reason] = acc.rejected.get(exc.reason, 0) + 1
-            marker = _rejected_book(line)
-            if marker is not None and marker[0].astimezone(KST).date() == day:
-                received, owners = marker
-                acc.rejected_books.extend((received, owner) for owner in owners)
+            # Preserve file order when a readable book was the last line:
+            # the rejected line cannot invalidate that book at its own receipt.
+            fallback = previous + timedelta(microseconds=1) if previous else day_start
+            marker, received = _rejected_book_at(line, fallback)
+            if marker is not None and marker.astimezone(KST).date() == day:
+                acc.rejected_books.append(marker)
+            previous = received or previous
             continue
-        if _received_of(rows[0]).astimezone(KST).date() != day:
+        previous = _received_of(rows[0])
+        if previous.astimezone(KST).date() != day:
             continue
-        acc.note(_received_of(rows[0]))
+        acc.note(previous)
         for row in rows:
             if isinstance(row, ResyncRow):
                 acc.resyncs.append(row)
@@ -365,6 +358,7 @@ def tapes_from_rows(
             for symbol in symbols
         }
     out: dict[str, QuoteTape] = {}
+    rejected_books = tuple(sorted(set(acc.rejected_books)))
     for symbol in symbols:
         quotes = tuple(sorted(acc.books.get(symbol, ()), key=lambda q: q.received_at))
         resyncs = tuple(
@@ -372,13 +366,6 @@ def tapes_from_rows(
                 row.received_at
                 for row in acc.resyncs
                 if row.symbol is None or row.symbol == symbol
-            )
-        )
-        rejected_books = tuple(
-            sorted(
-                received
-                for received, owner in acc.rejected_books
-                if owner in (None, symbol)
             )
         )
         out[symbol] = QuoteTape(

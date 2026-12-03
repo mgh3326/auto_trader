@@ -1,3 +1,4 @@
+import json
 from datetime import time, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
@@ -150,7 +151,6 @@ def test_replay_cli_cannot_confirm_and_tape_is_offline(tmp_path, capsys):
         [book_line(time(16), [(103, 1)], [(99, 1)]), krx_line(time(16, 4, 30))],
     )
     plan = tmp_path / "plan.json"
-    import json
 
     plan.write_text(
         json.dumps(
@@ -220,11 +220,15 @@ async def test_only_proven_pending_order_is_cancelled_once(tmp_path, monkeypatch
         result("cancelled"),
     ]
     with closing(cli.journal_at(tmp_path / "journal")) as journal:
-        await cli.finish_order(journal, row, order, cancel, reconcile, ack)
+        arm = cli.TrackedArm(row, cli.now(), order)
+        assert await cli.preview_batch(journal, [arm], reconcile) == []
         cancel.assert_not_called()
-        await cli.finish_order(journal, row, order, cancel, reconcile, ack)
+        pending = await cli.preview_batch(journal, [arm], reconcile)
+        assert await cli.cancel_arm(journal, pending[0], cancel, ack)
+        assert await cli.preview_batch(journal, [arm], reconcile) == [arm]
         assert journal.execute("SELECT status FROM evidence").fetchall() == []
-        await cli.finish_order(journal, row, order, cancel, reconcile, ack)
+        assert not await cli.cancel_arm(journal, arm, cancel, ack)
+        await cli.preview_batch(journal, [arm], reconcile)
         assert journal.execute("SELECT status FROM evidence").fetchall() == [
             ("not_fillable",)
         ]
@@ -243,7 +247,7 @@ async def test_preview_cancel_receipt_cannot_authorize_a_ledger_write():
 
     with pytest.raises(ValueError, match="KR dry-run only"):
         await kiwoom_mock_reconcile_orders_impl(
-            dry_run=False, preview_client_order_id="client-1"
+            dry_run=False, preview_client_order_ids={"client-1"}
         )
 
 
@@ -343,62 +347,36 @@ def test_invalid_config_is_rejected_before_journal_or_book(tmp_path, monkeypatch
 async def test_expiry_snapshot_and_historical_read_only_cleanup(tmp_path, monkeypatch):
     from contextlib import closing
 
-    from app.services.kiwoom_mock_order_ledger_service import (
-        KiwoomMockOrderLedgerService,
-    )
-
     start = at_kst(DAY, time(10))
     expiry = start + timedelta(seconds=2)
-    tomorrow = expiry + timedelta(days=1)
-    plan = SimpleNamespace(
-        id=1,
-        symbol=SYMBOL,
-        price_lower=D(100),
-        price_upper=D(105),
-        valid_until=expiry,
-        plan_version=1,
-    )
-    order = SimpleNamespace(
-        account_mode="kiwoom_mock",
-        operation_kind="place",
-        trading_day=DAY.strftime("%Y%m%d"),
-        symbol=SYMBOL,
-        broker_order_id="1234567",
-        status="accepted",
-    )
-    monkeypatch.setattr(
-        KiwoomMockOrderLedgerService, "get_order", AsyncMock(return_value=order)
-    )
-    finish = AsyncMock(return_value=False)
-    monkeypatch.setattr(cli, "finish_order", finish)
-    db = SimpleNamespace(scalar=AsyncMock(return_value=None))
+    await make_tick_pairs(tmp_path, monkeypatch, start, [(SYMBOL, expiry)])
     cancel = AsyncMock()
-    reconcile = AsyncMock()
-    monkeypatch.setattr(cli, "now", lambda: start)
+    reconcile = AsyncMock(
+        side_effect=lambda **kw: pending_result(kw["preview_client_order_ids"])
+    )
     with closing(cli.journal_at(tmp_path / "journal")) as journal:
-        await cli.send_pair(
-            journal, plan, D(103), start, expiry, AsyncMock(return_value={})
+        snapshots = iter([expiry - timedelta(microseconds=1), expiry])
+        monkeypatch.setattr(cli, "now", lambda: next(snapshots, expiry))
+        waiting = await cli.tick(
+            None,
+            journal,
+            cancel=cancel,
+            reconcile=reconcile,
+            record_cancel_ack=AsyncMock(),
         )
-        snapshots = iter(
-            [expiry - timedelta(microseconds=1), expiry, expiry, expiry, expiry]
+        assert waiting == [{"deadline": expiry}, {"deadline": expiry}]
+        reconcile.assert_not_awaited()
+        monkeypatch.setattr(cli, "now", lambda: expiry + timedelta(days=1))
+        waiting = await cli.tick(
+            None,
+            journal,
+            cancel=cancel,
+            reconcile=reconcile,
+            record_cancel_ack=AsyncMock(),
         )
-        monkeypatch.setattr(cli, "now", lambda: next(snapshots))
-        result = await cli.observed_rows(
-            db, journal, cancel=cancel, reconcile=reconcile
-        )
-        assert result == [{"deadline": expiry}, {"deadline": expiry}]
-        assert finish.await_count == 2
-        assert all(
-            call.args[3] is None and call.kwargs["expiry"] == expiry
-            for call in finish.await_args_list
-        )
-        finish.reset_mock()
-        monkeypatch.setattr(cli, "now", lambda: tomorrow)
-        result = await cli.observed_rows(
-            db, journal, cancel=cancel, reconcile=reconcile
-        )
-        assert len(result) == 2 and all("unresolved" in row for row in result)
-        assert all(call.args[3] is None for call in finish.await_args_list)
+        assert len(waiting) == 2 and all("unresolved" in row for row in waiting)
+        assert reconcile.await_count == 1
+        cancel.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -557,7 +535,7 @@ async def test_unresolved_expiry_retries_reads_then_returns_failure(
     monkeypatch.setattr(session_calendar, "regular_session_bounds", lambda *_: None)
     scan = AsyncMock(return_value=[{"unresolved": "plan:passive"}])
     sleep = AsyncMock()
-    monkeypatch.setattr(cli, "observed_rows", scan)
+    monkeypatch.setattr(cli, "tick", scan)
     monkeypatch.setattr(cli.asyncio, "sleep", sleep)
     args = SimpleNamespace(confirm=True, journal=tmp_path / "journal", limit=1)
     assert await cli.once(args) == 3
@@ -592,9 +570,8 @@ def test_rejected_nxt_frame_cannot_prove_a_missed_fill(tmp_path, affected):
         observed_at=end,
     )
     assert marketable.status == "fillable"
-    assert passive.status == ("undeterminable" if affected else "not_fillable")
-    if affected:
-        assert passive.reason == "rejected_book_in_window"
+    assert passive.status == "undeterminable"
+    assert passive.reason == "rejected_book_in_window"
 
 
 @pytest.mark.parametrize("truncated", [False, True])
@@ -673,7 +650,13 @@ async def test_cleanup_remembers_proven_no_dispatch_but_keeps_ambiguous_arm(
         )
     monkeypatch.setattr(cli, "now", lambda: expiry)
     with closing(cli.journal_at(path)) as journal:
-        result = await cli.observed_rows(None, journal, reconcile=AsyncMock())
+        result = await cli.tick(
+            None,
+            journal,
+            cancel=AsyncMock(),
+            reconcile=AsyncMock(),
+            record_cancel_ack=AsyncMock(),
+        )
     assert len(result) == 1
     assert result[0]["unresolved"].endswith(":marketable")
 
@@ -706,9 +689,331 @@ async def test_fill_preview_requires_receipt_before_expiry(
         }
 
     with closing(cli.journal_at(tmp_path / "journal")) as journal:
-        assert await cli.finish_order(
-            journal, row, order, None, reconcile, AsyncMock(), expiry=expiry
-        )
+        arm = cli.TrackedArm(row, expiry, order)
+        assert await cli.preview_batch(journal, [arm], reconcile) == []
+        assert arm.settled
         assert journal.execute(
             "SELECT status, fill_price FROM evidence"
         ).fetchall() == [("fillable" if before_deadline else "undeterminable", "103")]
+
+
+@pytest.mark.parametrize(
+    "malformation", ["width_alias", "singleton_count", "torn", "bad_clock"]
+)
+def test_unreadable_nxt_line_preserves_market_wide_gap(tmp_path, malformation):
+    start = at_kst(DAY, time(16))
+    end = start + timedelta(minutes=5)
+    first = record("005930", "160200", [(103, 1)], [(99, 1)])
+    second = record(SYMBOL, "160200", [(103, 1)], [(99, 1)])
+    first[3] = "bad"
+    if malformation == "width_alias":
+        damaged = book_line(
+            time(16, 2),
+            (),
+            (),
+            symbol="005930",
+            raw="0|H0NXASP0|002|" + "^".join((first + second)[:-6]),
+        )
+    elif malformation == "singleton_count":
+        damaged = book_line(
+            time(16, 2),
+            (),
+            (),
+            symbol="005930",
+            raw="0|H0NXASP0|001|" + "^".join(first + second),
+        )
+    elif malformation == "torn":
+        damaged = '{"kind":"book",'
+    else:
+        payload = json.loads(
+            book_line(time(16, 2), [(103, 1)], [(99, 1)], symbol="005930")
+        )
+        payload["received_at"] = "bad clock"
+        damaged = json.dumps(payload)
+    directory = tmp_path / start.date().isoformat()
+    directory.mkdir()
+    (directory / "kr.jsonl").write_text(
+        "\n".join(
+            [
+                book_line(time(16), [(103, 1)], [(99, 1)]),
+                damaged,
+                krx_line(time(16, 4, 30)),
+                "",
+            ]
+        )
+    )
+    tape = read_book_tape(tmp_path, DAY, [SYMBOL])[SYMBOL]
+    _, ((_, passive), (_, marketable)) = replay(
+        Entry(1, SYMBOL, D(100), D(105), start, end),
+        tape,
+        opens_at=start,
+        closes_at=end,
+        observed_at=end,
+    )
+    assert (passive.status, marketable.status) == ("undeterminable", "fillable")
+
+
+def pending_result(ids, verdict="pending"):
+    return {
+        "success": True,
+        "reconciled": [
+            {
+                "client_order_id": key,
+                "broker_order_id": f"broker-{key}",
+                "verdict": verdict,
+                **({"filled_qty": 1, "avg_price": 103} if verdict == "filled" else {}),
+            }
+            for key in ids
+        ],
+    }
+
+
+async def make_tick_pairs(tmp_path, monkeypatch, start, plans):
+    from contextlib import closing
+
+    from app.services.kiwoom_mock_order_ledger_service import (
+        KiwoomMockOrderLedgerService,
+    )
+
+    def get_order(key):
+        return SimpleNamespace(
+            client_order_id=key,
+            broker_order_id=f"broker-{key}",
+            status="accepted",
+            trading_day=DAY.strftime("%Y%m%d"),
+            account_mode="kiwoom_mock",
+            operation_kind="place",
+            symbol=symbol_by_key[key],
+        )
+
+    from app.services.kiwoom_mock_order_ledger_service import build_client_order_id
+
+    symbol_by_key = {}
+    monkeypatch.setattr(cli, "now", lambda: start)
+    monkeypatch.setattr(
+        KiwoomMockOrderLedgerService, "get_order", AsyncMock(side_effect=get_order)
+    )
+    with closing(cli.journal_at(tmp_path / "journal")) as journal:
+        for index, (symbol, expiry) in enumerate(plans, start=1):
+            plan = SimpleNamespace(
+                id=index,
+                symbol=symbol,
+                price_lower=D(100),
+                price_upper=D(105),
+                valid_until=expiry,
+                plan_version=1,
+            )
+            await cli.send_pair(
+                journal, plan, D(103), start, expiry, AsyncMock(return_value={})
+            )
+        rows = [
+            row
+            for (payload,) in journal.execute("SELECT payload FROM pairs")
+            for row in json.loads(payload)
+        ]
+        for row in rows:
+            key = build_client_order_id(
+                symbol=row["symbol"],
+                side="buy",
+                quantity=1,
+                price=int(Decimal(row["limit"])),
+                exchange="KRX",
+                trading_day=DAY.strftime("%Y%m%d"),
+                rung=row["correlation"],
+            )
+            symbol_by_key[key] = row["symbol"]
+    return symbol_by_key
+
+
+@pytest.mark.asyncio
+async def test_tick_batches_and_cancels_expired_arms_before_second_scan(
+    tmp_path, monkeypatch
+):
+    from contextlib import closing
+
+    start = at_kst(DAY, time(9, 59))
+    expired = at_kst(DAY, time(10))
+    future = at_kst(DAY, time(10, 5))
+    symbols = await make_tick_pairs(
+        tmp_path, monkeypatch, start, [("000660", future), ("005930", expired)]
+    )
+    monkeypatch.setattr(cli, "now", lambda: expired)
+    calls = []
+
+    async def reconcile(**kwargs):
+        ids = kwargs.get("preview_client_order_ids")
+        if ids is None:
+            ids = {kwargs["preview_client_order_id"]}
+        calls.append(("scan", len(ids)))
+        confirmations = sum(kind == "cancel" for kind, _ in calls)
+        return pending_result(ids, "cancelled" if confirmations >= 2 else "pending")
+
+    async def cancel(**kwargs):
+        calls.append(("cancel", symbols[kwargs["order_id"].removeprefix("broker-")]))
+        return {"success": True, "broker_response": {"ord_no": str(len(calls))}}
+
+    with closing(cli.journal_at(tmp_path / "journal")) as journal:
+        runner = getattr(cli, "tick", cli.observed_rows)
+        waiting = await runner(
+            None,
+            journal,
+            cancel=cancel,
+            reconcile=reconcile,
+            record_cancel_ack=AsyncMock(),
+        )
+    assert calls == [
+        ("scan", 4),
+        ("cancel", "005930"),
+        ("cancel", "005930"),
+        ("scan", 2),
+    ]
+    assert waiting == [{"deadline": future}, {"deadline": future}]
+
+
+@pytest.mark.asyncio
+async def test_periodic_tick_records_fill_after_first_look_and_before_expiry(
+    tmp_path, monkeypatch
+):
+    from contextlib import closing
+
+    start = at_kst(DAY, time(10))
+    expiry = start + timedelta(minutes=5)
+    await make_tick_pairs(tmp_path, monkeypatch, start, [(SYMBOL, expiry)])
+    sequence = iter(["pending", "filled"])
+    reconcile = AsyncMock(
+        side_effect=lambda **kw: pending_result(
+            kw["preview_client_order_ids"], next(sequence)
+        )
+    )
+    cancel = AsyncMock()
+    with closing(cli.journal_at(tmp_path / "journal")) as journal:
+        waiting = await cli.tick(
+            None,
+            journal,
+            cancel=cancel,
+            reconcile=reconcile,
+            record_cancel_ack=AsyncMock(),
+        )
+        assert waiting == [{"deadline": expiry}, {"deadline": expiry}]
+        assert cli.next_wake(start, expiry) == start + timedelta(seconds=30)
+        assert cli.next_wake(
+            expiry - timedelta(seconds=15), expiry
+        ) == expiry - timedelta(seconds=10)
+        assert cli.next_wake(expiry - timedelta(seconds=10), expiry) == expiry
+        monkeypatch.setattr(cli, "now", lambda: start + timedelta(minutes=1))
+        waiting = await cli.tick(
+            None,
+            journal,
+            cancel=cancel,
+            reconcile=reconcile,
+            record_cancel_ack=AsyncMock(),
+        )
+        assert waiting == []
+        assert (
+            journal.execute("SELECT status, fill_price FROM evidence").fetchall()
+            == [("fillable", "103")] * 2
+        )
+    cancel.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_timed_out_preview_leaves_no_evidence_and_expiry_tick_cancels(
+    tmp_path, monkeypatch
+):
+    from asyncio import sleep
+    from contextlib import closing
+
+    start = at_kst(DAY, time(10))
+    expiry = start + timedelta(minutes=1)
+    await make_tick_pairs(tmp_path, monkeypatch, start, [(SYMBOL, expiry)])
+    monkeypatch.setattr(cli, "now", lambda: expiry - timedelta(milliseconds=10))
+    calls = []
+
+    async def reconcile(**kwargs):
+        calls.append("scan")
+        ids = kwargs.get("preview_client_order_ids") or {
+            kwargs["preview_client_order_id"]
+        }
+        if len(calls) == 1:
+            await sleep(0.05)
+            return pending_result(ids, "filled")
+        return pending_result(ids, "cancelled" if "cancel" in calls else "pending")
+
+    async def cancel(**_kwargs):
+        calls.append("cancel")
+        return {}
+
+    with closing(cli.journal_at(tmp_path / "journal")) as journal:
+        runner = getattr(cli, "tick", cli.observed_rows)
+        waiting = await runner(
+            None,
+            journal,
+            cancel=cancel,
+            reconcile=reconcile,
+            record_cancel_ack=AsyncMock(),
+        )
+        assert waiting == [{"deadline": expiry}, {"deadline": expiry}]
+        assert journal.execute("SELECT status FROM evidence").fetchall() == []
+        monkeypatch.setattr(cli, "now", lambda: expiry)
+        assert (
+            await cli.tick(
+                None,
+                journal,
+                cancel=cancel,
+                reconcile=reconcile,
+                record_cancel_ack=AsyncMock(),
+            )
+            == []
+        )
+    assert calls == ["scan", "scan", "cancel", "cancel", "scan"]
+
+
+@pytest.mark.asyncio
+async def test_once_wakes_for_fill_evidence_before_expiry(tmp_path, monkeypatch):
+    from contextlib import asynccontextmanager, closing
+
+    from app.core import db as db_module
+    from app.services import kiwoom_mock_place, kiwoom_mock_reconcile
+    from app.services.market_events import session_calendar
+
+    start = at_kst(DAY, time(10))
+    expiry = start + timedelta(minutes=5)
+    await make_tick_pairs(tmp_path, monkeypatch, start, [(SYMBOL, expiry)])
+    moment = start
+    sleeps = []
+
+    @asynccontextmanager
+    async def db_session():
+        yield None
+
+    async def sleep(seconds):
+        nonlocal moment
+        sleeps.append(seconds)
+        moment += timedelta(seconds=seconds)
+
+    async def reconcile(**kwargs):
+        ids = kwargs.get("preview_client_order_ids") or {
+            kwargs["preview_client_order_id"]
+        }
+        verdict = "filled" if moment >= start + timedelta(minutes=1) else "pending"
+        return pending_result(ids, verdict)
+
+    monkeypatch.setattr(cli, "now", lambda: moment)
+    monkeypatch.setattr(cli.asyncio, "sleep", sleep)
+    monkeypatch.setattr(db_module, "AsyncSessionLocal", db_session)
+    monkeypatch.setattr(kiwoom_mock_place, "mock_config_error", lambda: None)
+    monkeypatch.setattr(kiwoom_mock_place, "new_kiwoom_mock_client", lambda: None)
+    monkeypatch.setattr(session_calendar, "regular_session_bounds", lambda *_: None)
+    monkeypatch.setattr(
+        kiwoom_mock_reconcile, "kiwoom_mock_reconcile_orders_impl", reconcile
+    )
+    journal_path = tmp_path / "journal"
+    args = SimpleNamespace(confirm=True, journal=journal_path, limit=1)
+    result = await cli.once(args)
+    assert result == 0
+    assert sleeps == [30, 30]
+    with closing(cli.journal_at(journal_path)) as journal:
+        assert (
+            journal.execute("SELECT status FROM evidence").fetchall()
+            == [("fillable",)] * 2
+        )
