@@ -104,6 +104,8 @@ def _event(event_id: int) -> SimpleNamespace:
         source_url=None,
         fiscal_year=None,
         fiscal_quarter=None,
+        first_received_at=None,
+        updated_at=None,
     )
 
 

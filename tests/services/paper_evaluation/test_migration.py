@@ -171,6 +171,16 @@ async def test_real_postgresql_upgrade_downgrade_upgrade_single_head() -> None:
                     text(f'CREATE SCHEMA IF NOT EXISTS "{schema}"')
                 )
             await connection.run_sync(Base.metadata.create_all)
+            # hk 7406 tables are migration-owned but current metadata creates
+            # them here; drop them so the upgrade chain exercises their DDL.
+            await connection.execute(
+                text("DROP TABLE research.tradingview_alert_duplicates")
+            )
+            await connection.execute(text("DROP TABLE research.tradingview_alerts"))
+            # hk 7857 tables are migration-owned but current metadata creates
+            # them here; drop them so the upgrade chain exercises their DDL.
+            await connection.execute(text("DROP TABLE public.toss_ai_signal_news"))
+            await connection.execute(text("DROP TABLE public.toss_ai_signals"))
             # hk 6784 fee fields are post-boundary columns materialized by
             # current metadata; let the migration add them during replay.
             await connection.execute(
@@ -459,6 +469,14 @@ async def test_real_postgresql_upgrade_downgrade_upgrade_single_head() -> None:
             await connection.execute(
                 text("DROP TABLE review.mandate_approval_requests")
             )
+            # hk 7456 shadow tables are newer than the stamped boundary.
+            # Drop their FK chain before the sleeve table.
+            for table in (
+                "kis_us_day_shadow_children",
+                "kis_us_day_shadow_intents",
+                "kis_us_day_shadow_mandates",
+            ):
+                await connection.execute(text(f"DROP TABLE review.{table}"))
             # ROB-1470 sleeves are later too: the tag column (its FK goes with
             # it) before the tables it references.
             await connection.execute(
@@ -484,11 +502,20 @@ async def test_real_postgresql_upgrade_downgrade_upgrade_single_head() -> None:
                 "kr_market_breadth",
                 "kr_market_investor_net",
                 "kr_market_deposit_credit",
+                # hk 8034: migration-owned, newer than the stamped boundary.
+                "kr_market_investor_net_revisions",
+                "kr_market_investor_intraday",
                 "krx_official_daily",
+                "krx_official_daily_market_completions",
                 "krx_short_daily",
+                # hk 8035: insert-only KR program-trading observations (create_all builds it).
+                "kr_program_trading_observations",
                 # hk 7356: rows reference snapshots, so rows drop first.
                 "upbit_exec_candidate_rows",
                 "upbit_exec_candidate_snapshots",
+                # hk 7464 level plans (rows reference batches, so rows drop first).
+                "level_plans",
+                "level_plan_batches",
             )
             for table in kr_market_daily_tables:
                 for suffix in ("insert_only", "no_truncate"):
@@ -513,6 +540,13 @@ async def test_real_postgresql_upgrade_downgrade_upgrade_single_head() -> None:
             await connection.execute(
                 text("DROP TABLE public.kr_krx_short_balance_daily")
             )
+            # hk 8200 KOFIA FreeSIS tables are migration-owned and newer than this boundary.
+            for table in (
+                "kofia_market_funds_daily",
+                "kofia_credit_balance_daily",
+                "kofia_securities_lending_daily",
+            ):
+                await connection.execute(text(f"DROP TABLE public.{table}"))
             # hk 4702 trend state tables are later too (intents reference signals).
             await connection.execute(text("DROP TABLE review.binance_trend_intents"))
             await connection.execute(text("DROP TABLE review.binance_trend_signals"))

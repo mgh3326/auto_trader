@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from app.core.symbol import to_kis_symbol
@@ -87,6 +88,42 @@ def _normalize_kis_exchange_code(code: str) -> str:
     if normalized not in _VALID_KIS_EXCHANGE_CODES:
         raise ValueError(f"Unsupported KIS exchange_code: {code!r}")
     return normalized
+
+
+class KISOverseasHistoryIncompleteError(RuntimeError):
+    """The overseas daily-order history could not be read completely.
+
+    Raised (hk 8026) only when continuation-page SYDB0050 outlasted every full
+    inquiry restart. The message is unchanged from the previous plain
+    ``RuntimeError``; the subclass lets a caller narrow the window and retry
+    without parsing text. ``reason`` is a closed code.
+    """
+
+    reason = "continuation_sydb0050_restarts_exhausted"
+
+    def __init__(
+        self, message: str = "", *, first_page_rows: list[dict] | None = None
+    ) -> None:
+        super().__init__(message)
+        # hk 8059: page-one rows of the last restart. They are evidence of what
+        # exists in the partition (e.g. which symbols), never proof that the
+        # partition is complete.
+        self.first_page_rows: list[dict] = list(first_page_rows or [])
+
+
+class KISOverseasHistoryUnprovableError(RuntimeError):
+    """Completeness of the overseas history could not be proven (hk 8026).
+
+    Raised by the narrowing strategy when a partition of the window still fails
+    with ``KISOverseasHistoryIncompleteError``, or when the window is too wide
+    to partition. ``reason`` is a closed code; no partial rows are returned.
+    """
+
+    def __init__(self, reason: str, detail: str):
+        self.reason = reason
+        super().__init__(
+            f"KIS overseas daily order history unprovable: reason={reason} {detail}"
+        )
 
 
 class OverseasOrderClient:
@@ -690,6 +727,7 @@ class OverseasOrderClient:
         stop_when_no_new_rows: bool = False,
         *,
         allow_partial_on_transient_exhausted: bool = False,
+        first_page_terminal_match: Callable[[list[dict]], dict | None] | None = None,
     ) -> list[dict]:
         """
         해외주식 일별 체결조회 (주문 히스토리)
@@ -716,8 +754,15 @@ class OverseasOrderClient:
                 RETRYABLE_MAX_ATTEMPTS를 소진했더라도 이미 누적된 행을 반환한다. 기본
                 False — 누적 행이 있어도 RuntimeError로 실패한다(부분 목록을 완전한
                 목록처럼 돌려주지 않는다). 이 키워드는 표시(display) 전용 호출자만
-                넘긴다. reconcile/fill-evidence·정정취소 주문 조회는 부분 목록을
-                증거로 쓰면 주문 부재를 잘못 단정하므로 기본값을 유지한다.
+                넘긴다. 단 continuation SYDB0050은 전체 조회 재시작을 우선하며,
+                재시작 예산 소진 시 이 옵션과 무관하게 RuntimeError로 실패한다.
+                reconcile/fill-evidence·정정취소 주문 조회는 부분 목록을 증거로 쓰면
+                주문 부재를 잘못 단정하므로 기본값을 유지한다.
+
+            first_page_terminal_match: P6 single-order evidence only. On a page-two
+                SYDB0050, return just the validated terminal row from page one
+                when the callback can establish it. Otherwise use normal restart
+                behavior. This never returns a partial order history.
 
         Returns:
             체결 주문 목록 (list of dict)
@@ -746,6 +791,8 @@ class OverseasOrderClient:
         truncated = False
         transient_retry_count = 0
         token_refresh_resubmits = 0
+        inquiry_restart_count = 0
+        first_page_rows: list[dict] = []
 
         logging.info(f"해외주식 체결조회 시작 - {start_date} ~ {end_date}")
 
@@ -801,6 +848,47 @@ class OverseasOrderClient:
                     continue
 
                 if js.get("msg_cd") in constants.RETRYABLE_MSG_CODES:
+                    if page > 1 and js.get("msg_cd") == "SYDB0050":
+                        if page == 2 and first_page_terminal_match is not None:
+                            matched = first_page_terminal_match(all_orders)
+                            if matched is not None:
+                                logging.info(
+                                    "P6 terminal order evidence retained after continuation SYDB0050"
+                                )
+                                return [matched]
+                        if inquiry_restart_count < constants.RETRYABLE_MAX_ATTEMPTS:
+                            inquiry_restart_count += 1
+                            logging.warning(
+                                "해외주식 체결조회 continuation SYDB0050 — 전체 조회를 다시 시작합니다 "
+                                "(재시작 %d/%d, page=%d, accumulated=%d)",
+                                inquiry_restart_count,
+                                constants.RETRYABLE_MAX_ATTEMPTS,
+                                page,
+                                len(all_orders),
+                            )
+                            await asyncio.sleep(
+                                constants.RETRYABLE_BASE_DELAY * inquiry_restart_count
+                            )
+                            all_orders.clear()
+                            seen_order_keys.clear()
+                            ctx_area_fk200 = ""
+                            ctx_area_nk200 = ""
+                            tr_cont = ""
+                            page = 1
+                            transient_retry_count = 0
+                            continue
+
+                        incomplete_msg = (
+                            "KIS overseas daily order history incomplete: full inquiry "
+                            f"restarts exhausted at page={page} "
+                            f"(accumulated={len(all_orders)}, "
+                            f"msg_cd={js.get('msg_cd')}) for {start_date}~{end_date}"
+                        )
+                        logging.error(incomplete_msg)
+                        raise KISOverseasHistoryIncompleteError(
+                            incomplete_msg, first_page_rows=first_page_rows
+                        )
+
                     transient_retry_count += 1
                     error_msg = f"{js.get('msg_cd')} {js.get('msg1')}"
                     if transient_retry_count < constants.RETRYABLE_MAX_ATTEMPTS:
@@ -845,6 +933,9 @@ class OverseasOrderClient:
             if not orders:
                 logging.info(f"페이지 {page}에서 더 이상 주문이 없음")
                 break
+
+            if page == 1:
+                first_page_rows = list(orders)
 
             # ROB-903: on the display path, halt once a page contributes no new
             # order rows (KIS re-emits duplicate rows across continuation pages

@@ -22,11 +22,78 @@ from app.services.kr_market_daily.client import (
     parse_investor_rows,
 )
 from app.services.kr_market_daily.collector import collect_market_daily
-from app.services.kr_market_daily.reader import read_market_daily_context
+from app.services.kr_market_daily.reader import (
+    read_latest_investor_context,
+    read_market_daily_context,
+)
 from app.services.kr_market_daily.store import insert_market_daily
 
 pytestmark = pytest.mark.unit
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "kr_market_daily"
+
+
+@pytest.mark.asyncio
+async def test_latest_investor_context_keeps_confirmed_daily_and_prior_intraday():
+    def row(**values):
+        base = {
+            "market": "KOSPI",
+            "investor_code": "8000",
+            "investor_name": "외국인",
+            "net_amount": Decimal("100"),
+            "buy_amount": Decimal("120"),
+            "sell_amount": Decimal("20"),
+            "buy_quantity": Decimal("10"),
+            "sell_quantity": Decimal("2"),
+            "amount_unit": "KRW",
+            "quantity_unit": "shares",
+            "first_received_at": datetime(2026, 12, 2, 1, tzinfo=UTC),
+        }
+        return SimpleNamespace(**(base | values))
+
+    tentative_today = row(trade_date=date(2026, 11, 27))
+    confirmed_yesterday = row(
+        trade_date=date(2026, 11, 26),
+        revision_seq=1,
+        basis="confirmed",
+        net_amount=Decimal("90"),
+    )
+    friday_snapshot = row(
+        venue="KRX",
+        market="KOSPI",
+        trade_date=date(2026, 11, 27),
+        provider_at=datetime(2026, 11, 27, 7, tzinfo=UTC),
+        first_received_at=datetime(2026, 11, 27, 7, 1, tzinfo=UTC),
+    )
+
+    class Result:
+        def __init__(self, rows):
+            self.rows = rows
+
+        def scalars(self):
+            return self
+
+        def all(self):
+            return self.rows
+
+    class Session:
+        def __init__(self):
+            self.results = [
+                Result([tentative_today]),
+                Result([confirmed_yesterday]),
+                Result([friday_snapshot]),
+            ]
+
+        async def execute(self, _statement):
+            return self.results.pop(0)
+
+    result = await read_latest_investor_context(Session(), date(2026, 11, 30))
+    (daily,) = result["investor_groups"]["value"]["KOSPI"]
+    assert daily["basis"] == "confirmed"
+    assert daily["trade_date"] == "2026-11-26"
+    assert daily["net_amount"] == "90"
+    snapshot = result["investor_intraday"]["value"]["KRX_KOSPI"]
+    assert snapshot["trade_date"] == "2026-11-27"
+    assert snapshot["provider_at"] == "2026-11-27T07:00:00+00:00"
 
 
 def fixture(name: str) -> Any:

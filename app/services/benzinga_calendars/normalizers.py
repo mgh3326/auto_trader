@@ -24,7 +24,7 @@ import json
 import math
 import re
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -112,6 +112,27 @@ def _parse_iso_date(value: Any) -> date | None:
             return None
 
 
+def _parse_iso_instant(value: Any) -> datetime | None:
+    """Parse an ISO 8601 instant (delivery API ``created_at``) to aware UTC.
+
+    A value without an offset is read as UTC, matching the delivery API
+    contract (``from``/``to`` without an offset are UTC). Naive, empty or
+    malformed values return ``None`` instead of raising.
+    """
+    if not isinstance(value, str):
+        return None
+    raw = value.strip()
+    if not raw:
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
+
+
 def _json_safe(value: Any) -> Any:
     """Bound and JSONB-sanitize a provider payload (pure, recursive)."""
     if isinstance(value, str):
@@ -187,8 +208,9 @@ def _base_event(
     first_received_at: datetime,
     fetched_at: datetime,
     unix_updated: bool = True,
+    symbols: list[str] | None = None,
 ) -> dict[str, Any]:
-    return {
+    event: dict[str, Any] = {
         "category": category,
         "market": MARKET,
         "country": country,
@@ -213,6 +235,12 @@ def _base_event(
         "first_received_at": first_received_at,
         **_provider_times(row, unix_updated=unix_updated),
     }
+    if symbols is not None:
+        # Only WIIM sets this today: other categories must not send an
+        # explicit None that would clear a stored union (e.g. SEC tickers)
+        # through the repository's update_columns.
+        event["symbols"] = symbols
+    return event
 
 
 def _event_id(category: str, row: dict[str, Any], fallback: str) -> str:
@@ -663,6 +691,31 @@ def _first_stock(row: dict[str, Any]) -> str | None:
     return None
 
 
+def _all_stocks(row: dict[str, Any]) -> list[str]:
+    """Every tagged US symbol, sorted and deduped (hk 7919).
+
+    A WIIM item tags every mover in the story (sector-wide items tag dozens
+    of symbols). The legacy ``symbol`` column keeps the first tag for old
+    readers; this list goes into the ``symbols`` array per the v2 common
+    format so the event is found by every tagged symbol.
+    """
+    stocks = row.get("stocks")
+    if not isinstance(stocks, list):
+        return []
+    seen: list[str] = []
+    for stock in stocks:
+        if isinstance(stock, dict):
+            name = _text(stock.get("name"))
+        else:
+            name = _text(stock)
+        if not name:
+            continue
+        symbol = to_db_symbol(name).upper()
+        if symbol and symbol not in seen:
+            seen.append(symbol)
+    return sorted(seen)
+
+
 def _normalize_wiim(
     row: dict[str, Any], *, first_received_at: datetime, fetched_at: datetime
 ) -> NormalizedRow | None:
@@ -679,12 +732,14 @@ def _normalize_wiim(
     if title is None:
         raise ValueError("benzinga wiim row missing title")
 
+    tagged = _all_stocks(row)
     event = _base_event(
         category="wiim",
         row=row,
         source_event_id=_event_id("wiim", row, f"{title[:40]}:{event_date}"),
         event_date=event_date,
-        symbol=_first_stock(row),
+        symbol=tagged[0] if tagged else None,
+        symbols=tagged or None,
         company_name=None,
         title=title,
         status="released",
@@ -1003,6 +1058,26 @@ def _normalize_insider_trade(
                         "period": period,
                     }
                 )
+            code = _text(transaction.get("transaction_code"))
+            acquired = _text(transaction.get("acquired_or_disposed"))
+            if code is not None:
+                values.append(
+                    {
+                        "metric_name": f"transaction_{index + 1}_code",
+                        "actual": None,
+                        "period": period,
+                        "value_details": {"value": code},
+                    }
+                )
+            if acquired is not None:
+                values.append(
+                    {
+                        "metric_name": f"transaction_{index + 1}_acquired_or_disposed",
+                        "actual": None,
+                        "period": period,
+                        "value_details": {"value": acquired},
+                    }
+                )
     return NormalizedRow(event=event, values=values)
 
 
@@ -1076,15 +1151,112 @@ def _normalize_analyst_insight(
         currency="USD",
     )
     values: list[dict[str, Any]] = []
+    action = _text(row.get("action"))
+    if action is not None:
+        values.append(
+            {
+                "metric_name": "action",
+                "actual": None,
+                "value_details": {"value": action},
+            }
+        )
+    rating = _text(row.get("rating"))
+    if rating is not None:
+        values.append(
+            {
+                "metric_name": "rating",
+                "actual": None,
+                "value_details": {"value": rating},
+            }
+        )
+    rating_prior = _text(row.get("rating_prior"))
+    if rating_prior is not None:
+        values.append(
+            {
+                "metric_name": "rating_prior",
+                "actual": None,
+                "value_details": {"value": rating_prior},
+            }
+        )
     target = _decimal(row.get("pt"))
     if target is not None:
         values.append(
             {"metric_name": "price_target", "actual": target, "unit": "USD/share"}
         )
+    target_prior = _decimal(row.get("pt_prior"))
+    if target_prior is not None:
+        values.append(
+            {
+                "metric_name": "price_target_prior",
+                "actual": target_prior,
+                "unit": "USD/share",
+            }
+        )
     # Keep the provider's insight text in raw_payload_json; duplicating the
     # unbounded narrative into a numeric value is neither useful nor safe.
     if insight is None:
         raise ValueError("benzinga analyst insight row missing analyst_insights")
+    return NormalizedRow(event=event, values=values)
+
+
+def _normalize_call_summary(
+    row: dict[str, Any], *, first_received_at: datetime, fetched_at: datetime
+) -> NormalizedRow:
+    """One transcript summary (hk 7920, delivery API ``data`` row).
+
+    Identity is the provider ``summary_id`` (one row per summary revision);
+    without it the call or transcript id proves the call, and only then a
+    ``symbol:date`` fallback. The narrative stays in the bounded raw payload;
+    only the numeric ``sentiment`` becomes a value row.
+    """
+    created_at = _parse_iso_instant(row.get("created_at"))
+    if created_at is None:
+        raise ValueError("benzinga call summary row missing created_at")
+    updated_at = _parse_iso_instant(row.get("updated_at"))
+    symbol = _row_symbol(row, key="symbol")
+    # Partition by the ET calendar date of the summary instant, like WIIM:
+    # a post-20:00 ET summary belongs to the same ET day, not the next UTC day.
+    event_date = created_at.astimezone(_EASTERN).date()
+    summary_id = _text(row.get("summary_id"))
+    call_id = _text(row.get("call_id"))
+    transcript_id = _text(row.get("transcript_id"))
+    provider_id = summary_id or call_id or transcript_id
+    source_event_id = (
+        f"benzinga:call_summary:{provider_id}"
+        if provider_id
+        else f"benzinga:call_summary:{symbol}:{event_date.isoformat()}"
+    )
+    title = f"{symbol} earnings call summary" if symbol else "Earnings call summary"
+    event = _base_event(
+        category="call_summary",
+        row=row,
+        source_event_id=source_event_id,
+        event_date=event_date,
+        symbol=symbol,
+        company_name=None,
+        title=title,
+        status="released",
+        first_received_at=first_received_at,
+        fetched_at=fetched_at,
+        currency="USD",
+        unix_updated=False,
+    )
+    # created_at/updated_at are ISO instants, not the RFC 2822 ``created`` the
+    # shared helper reads: record them explicitly instead of leaving nulls.
+    event["provider_created_at"] = created_at
+    event["provider_created_raw"] = _text(row.get("created_at"))
+    event["provider_updated_at"] = updated_at
+    event["provider_updated_raw"] = _text(row.get("updated_at"))
+    values: list[dict[str, Any]] = []
+    if "sentiment" in row and row.get("sentiment") is not None:
+        sentiment = _decimal(row.get("sentiment"))
+        if sentiment is None:
+            raise ValueError("benzinga call summary row has non-numeric sentiment")
+        values.append(
+            {"metric_name": "sentiment", "actual": sentiment, "unit": "score"}
+        )
+    # A missing sentiment keeps the summary as evidence (values stay empty);
+    # only a present-but-unparseable sentiment fails the row.
     return NormalizedRow(event=event, values=values)
 
 
@@ -1106,6 +1278,7 @@ _NORMALIZERS = {
     "insider_trade": _normalize_insider_trade,
     "congress_trade": _normalize_congress_trade,
     "analyst_insight": _normalize_analyst_insight,
+    "call_summary": _normalize_call_summary,
 }
 
 

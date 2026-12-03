@@ -224,7 +224,7 @@ async def test_kr_price_enrichment_db_hit_matches_legacy_result_and_skips_kis(
         {},
         {},
     )
-    db_read.assert_awaited_once_with("005930", 2)
+    db_read.assert_awaited_once_with("005930", 2, require_latest_closed=True)
     kis_quote.assert_not_awaited()
 
 

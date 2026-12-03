@@ -324,6 +324,8 @@ class Settings(BaseSettings):
     kiwoom_mock_access_token: str | None = None
 
     # hk 6751 KR plan-only publication and read tools.
+    candidate_scoring_enabled: bool = False
+    candidate_scoring_read_token: str = ""
     daily_plan_enabled: bool = False
 
     # hk 7356: registers the read-only Upbit watch-vs-executable candidate
@@ -332,7 +334,7 @@ class Settings(BaseSettings):
 
     # #849 NHPLUG Stage 2: registers the nh_mock_* MCP tools in the DEFAULT
     # profile only. Registration is all this flag does; every call still needs
-    # NHPLUG_MOCK_ENABLED, the five NHPLUG_STAGE2_*_CONFIRMED gates, a retained
+    # NHPLUG_MOCK_ENABLED=true, a retained
     # key registry, and a fresh acct_type=03 verification before any order.
     nh_mock_mcp_enabled: bool = False
 
@@ -705,6 +707,10 @@ class Settings(BaseSettings):
     DATABASE_URL: str
     upbit_access_key: str
     upbit_secret_key: str
+
+    # Bithumb research collectors use optional read-only credentials.
+    bithumb_api_key: SecretStr = SecretStr("")
+    bithumb_api_secret: SecretStr = SecretStr("")
 
     # Finnhub API (optional - for news and fundamentals)
     finnhub_api_key: str | None = None
@@ -1114,6 +1120,9 @@ class Settings(BaseSettings):
     SESSION_MINUTES_BUDGET_FIXED: int = 50
     SESSION_MINUTES_BUDGET_INTRADAY: int = 40
     SESSION_MINUTES_BUDGET_SCREENER: int = 60
+    SESSION_MINUTES_SCORING_TOP_N: int = 30
+    SESSION_MINUTES_BUDGET_SCORING: int = 60
+    SESSION_MINUTES_BUDGET_ON_DEMAND: int = Field(default=5, ge=0, le=20)
     # hk 6554 — US 장중 승격 순서: 거래대금(USD) 하한 이상이 먼저 온다(제외가 아니라 버킷).
     # 기본값은 임시 값이며 11-25 실측 dry-run 으로 다시 확인한다.
     SESSION_MINUTES_US_MOVER_MIN_DOLLAR_VOLUME: int = 100000
@@ -1125,15 +1134,53 @@ class Settings(BaseSettings):
     RESEARCH_MINUTES_INGEST_TOKEN: str = ""
     RESEARCH_MINUTES_INGEST_TOKEN_HEADER: str = "X-Research-Minutes-Ingest-Token"
 
+    # hk 7464 — level-plan read API for fillwire. Default off; the surface
+    # answers 404 before any DB access when the gate is not exactly "true", 403
+    # when the token is unset and 401 when it is wrong. A session cookie is
+    # never a substitute. ``LEVEL_PLANS_TOP_N`` is the per-market candidate cap
+    # the producer uses (1..200).
+    LEVEL_PLANS_ENABLED: bool = False
+    LEVEL_PLANS_TOKEN: str = ""
+    LEVEL_PLANS_TOKEN_HEADER: str = "X-Level-Plans-Token"
+    LEVEL_PLANS_TOP_N: int = 20
+
+    STRATEGY_REGISTRY_READ_ENABLED: bool = False
+    STRATEGY_REGISTRY_READ_TOKEN: str = ""
+
+    # hk 8221 — operator approve/pause from the board. Default off; a missing
+    # gate, token or allowlist refuses with 403 before any database access.
+    # The allowlist is a comma-separated list of exact emails.
+    STRATEGY_APPROVAL_ENABLED: bool = False
+    STRATEGY_APPROVAL_TOKEN: str = ""
+    STRATEGY_APPROVAL_OPERATOR_EMAILS: str = ""
+
+    # TradingView webhook ingest uses an in-body token because TradingView
+    # alert webhooks cannot configure arbitrary authentication headers.
+    TRADINGVIEW_ALERT_INGEST_ENABLED: str = "false"
+    TRADINGVIEW_ALERT_INGEST_TOKEN: str = ""
+
     BENZINGA_PRO_INGEST_ENABLED: bool = False
     BENZINGA_PRO_INGEST_TOKEN: str = ""
     BENZINGA_PRO_INGEST_TOKEN_HEADER: str = "X-Benzinga-Pro-Ingest-Token"
     SESSION_MINUTES_BENZINGA_PRO_MOVERS_ENABLED: bool = False
 
+    # hk 7491 — chart readers (get_ohlcv canonical read, retro get_bars) ask the
+    # fillwire chart API first and fall back to the DB on any error or timeout.
+    # Default off; exactly "true" opens it. The base URL and bearer token are
+    # operator-set and never logged or echoed.
+    FILLWIRE_CHART_API_ENABLED: bool = False
+    FILLWIRE_CHART_API_BASE_URL: str = ""
+    FILLWIRE_CHART_API_TOKEN: str = ""
+    FILLWIRE_CHART_API_TIMEOUT_SECONDS: Annotated[float, Field(gt=0, le=10)] = 2.0
+
     @field_validator(
         "RESEARCH_MINUTES_INGEST_ENABLED",
+        "STRATEGY_REGISTRY_READ_ENABLED",
+        "STRATEGY_APPROVAL_ENABLED",
         "BENZINGA_PRO_INGEST_ENABLED",
         "SESSION_MINUTES_BENZINGA_PRO_MOVERS_ENABLED",
+        "LEVEL_PLANS_ENABLED",
+        "FILLWIRE_CHART_API_ENABLED",
         mode="before",
     )
     @classmethod
@@ -1522,6 +1569,10 @@ class Settings(BaseSettings):
     # default bar, and explicit tool args override these defaults.
     us_top_stocks_min_market_cap: float = 2_000_000_000
     us_top_stocks_min_turnover: float = 1_000_000
+
+    BITHUMB_API_KEY: SecretStr | None = None
+    BITHUMB_API_SECRET: SecretStr | None = None
+    BITHUMB_LIVE_PILOT_ENABLED: str = "false"
 
     # Naver Remote-Debug Audit (ROB-323)
     remote_debug_audit_enabled: bool = False

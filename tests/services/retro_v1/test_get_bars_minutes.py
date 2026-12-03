@@ -181,7 +181,9 @@ async def test_symbol_absent_from_the_research_table_is_missing_data() -> None:
 
 
 @pytest.mark.asyncio
-async def test_crypto_minute_and_kr_daily_rows_have_no_research_fields() -> None:
+async def test_crypto_minute_has_only_the_receipt_and_kr_daily_no_research_fields() -> (
+    None
+):
     crypto = FakeSession(
         {
             "FROM public.crypto_candles_1m": [
@@ -196,13 +198,10 @@ async def test_crypto_minute_and_kr_daily_rows_have_no_research_fields() -> None
     )
     validate(response, "GetBarsResponse")
     row = response["data"][0]
-    assert not {
-        "session_segment",
-        "value",
-        "value_reason",
-        "first_received_at",
-        "first_received_reason",
-    } & set(row)
+    # no source_event_at stored: the receipt key is absent and says why (hk 6701)
+    assert "first_received_at" not in row
+    assert row["first_received_reason"] == "unavailable"
+    assert not {"session_segment", "value", "value_reason"} & set(row)
     assert not [u for u in response["unknowns"] if u["field"] == "data"]
     daily = FakeSession(
         {"FROM public.kr_candles_1d": [bar_row("005930", OPEN_AT, "1")]}

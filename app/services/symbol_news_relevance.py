@@ -14,6 +14,7 @@ from app.services.news_entity_alias_data import (
     KR_BROAD_MARKET_TERMS,
     KR_INVEST_KEYWORDS,
 )
+from app.services.news_entity_matcher import _term_matches
 
 _KR_SYMBOL_ALIASES: dict[str, tuple[str, ...]] = {
     entry.symbol: entry.aliases for entry in KR_ALIASES
@@ -29,8 +30,9 @@ _KR_EXTRA_INVEST_HINT_TERMS: tuple[str, ...] = (
 
 
 def _matched_terms(text: str, terms: tuple[str, ...]) -> list[str]:
+    """ASCII terms match whole words only ('ETH' is not inside 'Tether')."""
     lowered = text.lower()
-    return [term for term in terms if term.lower() in lowered]
+    return [term for term in terms if _term_matches(lowered, term)]
 
 
 def _target_terms(symbol: str, market: str) -> tuple[str, ...]:

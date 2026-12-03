@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from datetime import date
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.market_events import MarketEvent, MarketEventValue
@@ -18,6 +18,7 @@ from app.schemas.market_events import (
     MarketEventsRangeResponse,
     MarketEventValueResponse,
 )
+from app.services.collection_usage import record_collection_reader_hits
 from app.services.disclosures.timing import StoredDisclosureRow
 from app.services.market_events.taxonomy import (
     OPT_IN_CATEGORIES,
@@ -259,6 +260,7 @@ class MarketEventsQueryService:
         source: str | None,
         symbol: str | None,
     ) -> list[MarketEventResponse]:
+        await record_collection_reader_hits("market_events")
         if category is not None:
             validate_category(category)
         if market is not None:
@@ -287,7 +289,15 @@ class MarketEventsQueryService:
         if source is not None:
             stmt = stmt.where(MarketEvent.source == source)
         if normalized_symbol is not None:
-            stmt = stmt.where(MarketEvent.symbol == normalized_symbol)
+            # WIIM (hk 7919) and SEC store every tagged symbol in the
+            # ``symbols`` array while ``symbol`` keeps the first tag for old
+            # readers: match either, so the event is found by every tag.
+            stmt = stmt.where(
+                or_(
+                    MarketEvent.symbol == normalized_symbol,
+                    MarketEvent.symbols.overlap([normalized_symbol]),
+                )
+            )
 
         rows = (await self.db.execute(stmt)).scalars().all()
 
@@ -329,6 +339,8 @@ class MarketEventsQueryService:
                     source_url=row.source_url,
                     fiscal_year=row.fiscal_year,
                     fiscal_quarter=row.fiscal_quarter,
+                    first_received_at=row.first_received_at,
+                    updated_at=row.updated_at,
                     held=None,
                     watched=None,
                     values=[_value_response(v) for v in value_rows],

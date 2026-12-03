@@ -57,6 +57,8 @@ def test_kr_windows_equal_the_stored_labels_for_every_minute(venue: str) -> None
         for session, _start, _end in windows.KR_SESSIONS[venue]
     }
     start = datetime(2026, 11, 25, 0, 0, tzinfo=support.KST).astimezone(UTC)
+    if venue == "NTX":
+        assert found["NXT_POST"].start == start + timedelta(hours=15, minutes=40)
     for minute in _minutes(start, 24):
         assert _containing(found, minute) == session_segment_of("kr", venue, minute)
 

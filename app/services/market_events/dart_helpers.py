@@ -5,11 +5,13 @@ day, page by page, through the same closed-error client that the capital detail
 path uses (``dart_capital``). The official list is the source of rows and of the
 receipt-number identity. Its ``rcept_dt`` is a date only (``YYYYMMDD``).
 
-The receipt time (HH:MM) still comes from the same day's ``list_date_ex`` read,
-used as an enrichment only: ``fetch_dart_receipt_times_for_date`` returns the
-scraped times by exact ``rcept_no``, and ``join_receipt_times`` applies them to
-official rows. A failed scrape or a missing match leaves the official row
-date-only (fail-open).
+The receipt time (HH:MM) still comes from the same day's public ``search.ax``
+scrape, used as an enrichment only: ``fetch_dart_receipt_times_for_date``
+returns the scraped times by exact ``rcept_no``, and ``join_receipt_times``
+applies them to official rows. A failed scrape or a missing match leaves the
+official row date-only (fail-open). The scrape is read by our own paged
+reader (hk 7434); the key-less ``dsab007/detailSearch.ax`` list was checked
+and carries no time column, so it is not a receipt-time source.
 
 The corp-code registry (``corpCode.xml``) is still used, but only for rows whose
 list entry has no ``stock_code`` (unlisted issuers).
@@ -34,7 +36,6 @@ from pathlib import Path
 from typing import Any
 
 from app.core.config import settings
-from app.services.disclosures.dart import _get_client
 from app.services.market_events.dart_symbol_resolution import normalize_dart_corp_name
 
 logger = logging.getLogger(__name__)
@@ -45,8 +46,27 @@ DART_CORP_REGISTRY_CACHE_PATH = Path(
 )
 DART_CORP_REGISTRY_LOCK_PATH = DART_CORP_REGISTRY_CACHE_PATH.with_suffix(".lock")
 
-# Columns the receipt-time enrichment needs from ``list_date_ex``.
-DART_LIST_DATE_EX_REQUIRED_COLUMNS = frozenset({"rcept_no", "rcept_dt"})
+# The public 기간별 공시 list is the only key-less page that carries the HH:MM
+# receipt column. ``dsab007/detailSearch.ax`` (the other key-less list the
+# operator's extraction project uses) was checked on 2026-11-30: its result
+# table has 접수일자 only, so it cannot replace this source (hk 7434).
+DART_RECEIPT_SEARCH_URL = "https://dart.fss.or.kr/dsac001/search.ax"
+DART_SCRAPE_USER_AGENT = (
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/105.0.3904.108 Safari/537.36"
+)
+DART_SCRAPE_TIMEOUT_SECONDS = 15.0
+DART_SCRAPE_PAGE_SLEEP_SECONDS = 0.5
+# A page that comes back empty or unreadable before the declared row count is
+# reached is retried this many times before the whole read fails. DART is
+# known to throttle rapid sequential calls (runbook §pacing), so a transient
+# fragment must never be read as the end of the list.
+DART_SCRAPE_PAGE_ATTEMPTS = 3
+
+_DART_EMPTY_PAGE = "검색된 자료가 없습니다"
+_RECEIPT_LINK_RE = re.compile(r"rcpNo=([0-9]{8,})")
+_HHMM_RE = re.compile(r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
+_TOTAL_COUNT_RE = re.compile(r"[0-9][0-9,]*")
 # A scraped receipt value that carries a time of day: a date, then HH:MM.
 _TIMED_RECEIPT_RE = re.compile(
     r"^([0-9]{4}-[0-9]{2}-[0-9]{2})[T ][0-9]{2}:[0-9]{2}(?::[0-9]{2})?$"
@@ -287,12 +307,130 @@ async def fetch_dart_filings_for_date(
     return unique
 
 
-# OpenDartReader's list_date_ex loops ``for page in range(1, 100)`` and makes one
-# request per page; the page size is decided by the server and is not observable
-# here. So a scrape's page count is never inferred. The budget charges the whole
-# worst case (SCRAPE_CEILING_PAGES) for every scrape, and completeness is judged
-# by coverage: every official receipt number must appear in the scrape.
+# The scrape pages until it has collected the row count the server declared on
+# page 1; SCRAPE_CEILING_PAGES is only a defensive hard cap, never the expected
+# page count. Completeness is judged by coverage: every official receipt
+# number must appear in the scrape.
 SCRAPE_CEILING_PAGES = 99
+
+
+@dataclass(frozen=True)
+class _ScrapePage:
+    """One parsed ``search.ax`` page.
+
+    ``declared_total`` is the row count the server reports in the page header
+    (``txtCB``); ``empty`` marks the explicit "no results" fragment.
+    """
+
+    declared_total: int | None
+    rows: tuple[tuple[str, str | None], ...]
+    empty: bool
+
+
+def _parse_receipt_page(html: str) -> _ScrapePage:
+    """Parse one search.ax page into ``(rcept_no, HH:MM|None)`` rows.
+
+    Any structural surprise (no result table on a non-empty page, a page with
+    neither rows nor the declared count) raises so the caller retries or
+    fails the read instead of accepting a truncated list (hk 7434).
+    """
+    from bs4 import BeautifulSoup
+
+    if _DART_EMPTY_PAGE in html:
+        return _ScrapePage(declared_total=None, rows=(), empty=True)
+    soup = BeautifulSoup(html, features="lxml")
+    declared = None
+    tag = soup.find(id="txtCB")
+    if tag is not None:
+        text = tag.get_text(strip=True)
+        if _TOTAL_COUNT_RE.fullmatch(text):
+            declared = int(text.replace(",", ""))
+    table = soup.table
+    tbody = table.tbody if table is not None else None
+    if tbody is None:
+        raise ValueError("DART receipt page has no result table")
+    rows: list[tuple[str, str | None]] = []
+    for tr in tbody.find_all("tr"):
+        link = tr.find("a", href=_RECEIPT_LINK_RE)
+        if link is None:
+            continue
+        match = _RECEIPT_LINK_RE.search(link["href"])
+        if match is None:
+            continue
+        tds = tr.find_all("td")
+        hhmm = tds[0].get_text(strip=True) if tds else ""
+        rows.append((match.group(1), hhmm if _HHMM_RE.fullmatch(hhmm) else None))
+    if not rows and declared is None:
+        raise ValueError("DART receipt page has neither rows nor a row count")
+    return _ScrapePage(declared_total=declared, rows=tuple(rows), empty=False)
+
+
+def _fetch_receipt_page(select_date: str, page: int) -> _ScrapePage:
+    import httpx
+
+    response = httpx.get(
+        DART_RECEIPT_SEARCH_URL,
+        params={
+            "selectDate": select_date,
+            "pageGrouping": "A",
+            "currentPage": str(page),
+        },
+        headers={"User-Agent": DART_SCRAPE_USER_AGENT},
+        timeout=DART_SCRAPE_TIMEOUT_SECONDS,
+    )
+    response.raise_for_status()
+    return _parse_receipt_page(response.text)
+
+
+def scrape_dart_receipts_for_date(target_date: date) -> list[tuple[str, str | None]]:
+    """Scrape the day's receipt list: ``[(rcept_no, HH:MM|None), ...]``.
+
+    Synchronous; run inside ``asyncio.to_thread``. Pages are fetched until the
+    server-declared row count is reached or a page returns the explicit empty
+    fragment after that count is satisfied. A page that errors, returns the
+    empty fragment early, or comes back unreadable is retried
+    ``DART_SCRAPE_PAGE_ATTEMPTS`` times; the read then raises so the day stays
+    retryable rather than silently truncated (hk 7434). No API key and no
+    on-disk cache.
+    """
+    select_date = target_date.strftime("%Y.%m.%d")
+    collected: list[tuple[str, str | None]] = []
+    declared: int | None = None
+    page = 1
+    while page <= SCRAPE_CEILING_PAGES:
+        parsed: _ScrapePage | None = None
+        for _attempt in range(DART_SCRAPE_PAGE_ATTEMPTS):
+            try:
+                parsed = _fetch_receipt_page(select_date, page)
+            except Exception:
+                parsed = None
+            if parsed is not None and (
+                declared is None or not parsed.empty or len(collected) >= declared
+            ):
+                break
+            parsed = None
+            time.sleep(DART_SCRAPE_PAGE_SLEEP_SECONDS)
+        if parsed is None:
+            raise RuntimeError("DART receipt page never answered")
+        if page == 1:
+            if parsed.empty:
+                return []
+            declared = parsed.declared_total
+            if declared is None:
+                raise RuntimeError("DART receipt page did not declare a row count")
+        if parsed.empty:
+            # Clean end only once the declared count is already collected; an
+            # early empty page was retried above and never reaches here unless
+            # every attempt failed (handled by the ``parsed is None`` branch).
+            break
+        collected.extend(parsed.rows)
+        if declared is not None and len(collected) >= declared:
+            break
+        page += 1
+        time.sleep(DART_SCRAPE_PAGE_SLEEP_SECONDS)
+    if declared is not None and len(collected) < declared:
+        raise RuntimeError("DART receipt list ended before its declared count")
+    return collected
 
 
 @dataclass(frozen=True)
@@ -310,40 +448,28 @@ class ReceiptTimeRead:
 
 
 async def read_dart_receipt_times_for_date(target_date: date) -> ReceiptTimeRead | None:
-    """Read the day's list_date_ex scrape once. ``None`` when the read failed.
+    """Read the day's receipt-list scrape once. ``None`` when the read failed.
 
-    Every attempt reads fresh pages (``cache=False``), so a retry never re-serves a
-    cached failing page (hk 6408 review). The exception class name is logged; the
-    message is not, because an OpenDartReader error can carry the request URL and
-    its key.
+    Every attempt reads fresh pages; there is no on-disk cache. The exception
+    class name is logged; the message is not, because a scrape error can carry
+    the request URL.
     """
-    client = await _get_client()
-    if client is None:
-        logger.warning("DART receipt-time enrichment skipped: client unavailable")
-        return None
     iso = target_date.isoformat()
 
     def read_sync() -> ReceiptTimeRead:
-        frame = client.list_date_ex(iso, cache=False)
-        columns = getattr(frame, "columns", None)
-        if columns is None or not DART_LIST_DATE_EX_REQUIRED_COLUMNS.issubset(columns):
-            raise ValueError("list_date_ex response has an unexpected schema")
+        scraped = scrape_dart_receipts_for_date(target_date)
         # Occurrences of one receipt number that agree on the usable time are the
         # same filing seen on two pages (the list shifts while paged). Only
         # conflicting usable times make a receipt ambiguous.
         usable_by_receipt: dict[str, set[str]] = {}
-        for record in frame.to_dict(orient="records"):
-            receipt = str(record.get("rcept_no") or "").strip()
+        for receipt, hhmm in scraped:
             if not receipt:
                 continue
             usable_by_receipt.setdefault(receipt, set())
-            value = record.get("rcept_dt")
-            text = (
-                value.isoformat() if hasattr(value, "isoformat") else str(value or "")
-            ).strip()
-            match = _TIMED_RECEIPT_RE.match(text)
-            if match and match.group(1) == iso:
-                usable_by_receipt[receipt].add(text.replace("T", " "))
+            if hhmm is not None:
+                # Stored text keeps the seconds form the earlier list_date_ex
+                # scrape produced ("YYYY-MM-DD HH:MM:SS").
+                usable_by_receipt[receipt].add(f"{iso} {hhmm}:00")
         times = {
             receipt: next(iter(usable))
             for receipt, usable in usable_by_receipt.items()
@@ -352,7 +478,7 @@ async def read_dart_receipt_times_for_date(target_date: date) -> ReceiptTimeRead
         return ReceiptTimeRead(
             times=times,
             receipts=frozenset(usable_by_receipt),
-            scrape_rows=len(frame),
+            scrape_rows=len(scraped),
         )
 
     try:

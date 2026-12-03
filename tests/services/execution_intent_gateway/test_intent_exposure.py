@@ -37,6 +37,8 @@ from app.services.execution_intent_gateway.query import (
     LedgerEvidence,
     LedgerOrder,
     build_reconciliation,
+    executed_by_order_day,
+    fill_floor_by_order_day,
     reconciliation_json,
 )
 from app.services.execution_intent_gateway.upbit_decisions import sent_exposure
@@ -80,6 +82,7 @@ def _evidence(
     return LedgerEvidence(
         orders_by_root={} if ledger is None else {root: (ledger,)},
         filled_by_order_day={("1001", SENT_DAY): filled} if filled else {},
+        fill_floor_by_order_day={("1001", SENT_DAY): filled} if filled else {},
     )
 
 
@@ -174,6 +177,14 @@ def test_a_confirmed_cancel_with_no_fill_is_reported_and_frees_nothing() -> None
         "ledger_fill_qty": "0",
         "confirmed_cancel_no_fill": True,
         "reason": None,
+        # The cancel confirmation does not say how much had filled, and no fill
+        # notice is not "nothing traded": the total stays open.
+        "broker_final_filled_qty": None,
+        "broker_final_filled_qty_reason": "cancel_fill_total_unrecorded",
+        # What the fill notices add up to is a lower bound, labelled as one.
+        "ledger_filled_qty_lower_bound": "0",
+        "ledger_filled_qty_lower_bound_basis": "execution_ledger_fill_notices",
+        "ledger_filled_qty_lower_bound_reason": None,
     }
     # D-4: the cancelled order still counts in full, and the remaining is unchanged.
     assert block["counted"]["quantity"] == 10
@@ -400,6 +411,11 @@ def test_an_upbit_cancelled_order_with_no_fill_is_evidence_and_frees_nothing() -
         "ledger_fill_qty": "0",
         "confirmed_cancel_no_fill": True,
         "reason": None,
+        "broker_final_filled_qty": "0",
+        "broker_final_filled_qty_reason": None,
+        "ledger_filled_qty_lower_bound": "0",
+        "ledger_filled_qty_lower_bound_basis": "execution_ledger_fill_notices",
+        "ledger_filled_qty_lower_bound_reason": None,
     }
     assert block["counted"]["quantity"] == "10"
     assert block["remaining"]["quantity"] == "150"
@@ -525,3 +541,588 @@ def _client(
 def _route_on(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "EXECUTION_INTENT_GATEWAY_ROUTE_ENABLED", True)
     monkeypatch.setattr(settings, "EXECUTION_INTENT_GATEWAY_TOKEN", TOKEN)
+
+
+# hk 8004: broker_final_filled_qty -- served from broker evidence, null (never 0)
+# with a reason while it is unknown. Fillwire sizes dependent sells from it.
+
+
+def _final(block: dict[str, Any]) -> tuple[Any, Any]:
+    evidence = block["orders"][0]["cancel_evidence"]
+    return (
+        evidence["broker_final_filled_qty"],
+        evidence["broker_final_filled_qty_reason"],
+    )
+
+
+def _kis_final(
+    ledger: LedgerOrder | None, *, filled: int = 0, children=None
+) -> tuple[Any, Any]:
+    block = build_kis_exposure(
+        intent_snapshot(),
+        _cancel_of_submit() if children is None else children,
+        _evidence(ledger, filled=filled),
+    )
+    return _final(block)
+
+
+def test_a_partial_fill_before_a_confirmed_cancel_is_not_a_final_quantity() -> None:
+    # The notices seen are a lower bound: one still in flight would be missing.
+    ledger = _ledger(
+        lifecycle="cancelled", status="cancelled", confirmed=True, filled=4
+    )
+    assert _kis_final(ledger, filled=4) == (None, "cancel_fill_total_unrecorded")
+
+
+def test_a_fully_filled_single_order_is_final_without_any_cancel() -> None:
+    ledger = _ledger(lifecycle="fill", status="accepted", filled=10)
+    assert _kis_final(ledger, filled=10, children=[SUBMIT]) == ("10", None)
+
+
+def test_a_fully_filled_order_is_final_even_if_a_cancel_followed() -> None:
+    ledger = _ledger(
+        lifecycle="cancelled", status="cancelled", confirmed=True, filled=10
+    )
+    assert _kis_final(ledger, filled=10) == ("10", None)
+
+
+def test_a_confirmed_cancel_with_no_ledger_rows_and_no_estimate_is_never_zero() -> None:
+    """The trap: the row has no estimate (it defaults to 0) and no notice was seen.
+
+    That is an absence of evidence, not a broker statement that nothing traded.
+    """
+    ledger = _ledger(lifecycle="cancelled", status="cancelled", confirmed=True)
+    assert _kis_final(ledger) == (None, "cancel_fill_total_unrecorded")
+
+
+def test_a_filled_replacement_does_not_prove_the_order_before_it() -> None:
+    children = [
+        SUBMIT,
+        _child(
+            2,
+            "key-00002",
+            ChildState.ACCEPTED,
+            action="amend",
+            target="key-00001",
+            quantity=4,
+            order_id="1002",
+        ),
+    ]
+    ledger = LedgerOrder("1002", "accepted", "fill", 4, None)
+    evidence = LedgerEvidence(
+        orders_by_root={"key-00001": (ledger,)},
+        filled_by_order_day={("1002", SENT_DAY): 4},
+        fill_floor_by_order_day={("1002", SENT_DAY): 4},
+    )
+    block = build_kis_exposure(intent_snapshot(), children, evidence)
+    values = {
+        (
+            o["cancel_evidence"]["broker_final_filled_qty"],
+            o["cancel_evidence"]["broker_final_filled_qty_reason"],
+        )
+        for o in block["orders"]
+    }
+    # The replacement is filled, but the order before it may have filled in part
+    # and its notices are as open as any other: nothing is served as final.
+    assert values == {(None, "replacement_fills_unproven")}
+
+
+@pytest.mark.parametrize(
+    ("ledger", "filled", "reason"),
+    [
+        # open or soft-cancelled orders are not finished at the broker
+        (_ledger(lifecycle="accepted"), 0, "broker_terminal_unproven"),
+        (_ledger(lifecycle="pending", filled=3), 3, "broker_terminal_unproven"),
+        (
+            _ledger(lifecycle="cancelled", status="cancelled", confirmed=False),
+            2,
+            "broker_terminal_unproven",
+        ),
+        (
+            _ledger(lifecycle="cancelled", status="cancelled", confirmed=None),
+            2,
+            "broker_terminal_unproven",
+        ),
+        # a partial fill short of the order is not final either
+        (_ledger(lifecycle="fill", filled=4), 4, "broker_terminal_unproven"),
+        # a local expiry classification is not broker evidence
+        (
+            _ledger(lifecycle="expired", status="accepted"),
+            0,
+            "expiry_not_broker_evidence",
+        ),
+        # the estimate knows of more than the execution ledger shows
+        (
+            _ledger(
+                lifecycle="cancelled", status="cancelled", confirmed=True, filled=5
+            ),
+            3,
+            "fill_evidence_conflict",
+        ),
+        # a fill claimed without a readable quantity
+        (
+            LedgerOrder("1001", "accepted", "cancelled", None, True),
+            0,
+            "fill_evidence_conflict",
+        ),
+    ],
+)
+def test_an_unproven_final_quantity_is_null_with_a_reason_never_zero(
+    ledger: LedgerOrder, filled: int, reason: str
+) -> None:
+    assert _kis_final(ledger, filled=filled) == (None, reason)
+
+
+def test_no_ledger_row_has_no_final_quantity() -> None:
+    block = build_kis_exposure(intent_snapshot(), _cancel_of_submit(), LedgerEvidence())
+    assert _final(block) == (None, "no_ledger_evidence")
+
+
+def test_two_ledger_rows_or_a_shared_order_have_no_final_quantity() -> None:
+    ledger = _ledger(lifecycle="cancelled", status="cancelled", confirmed=True)
+    two = LedgerEvidence(orders_by_root={"key-00001": (ledger, ledger)})
+    block = build_kis_exposure(intent_snapshot(), _cancel_of_submit(), two)
+    assert _final(block) == (None, "ledger_row_ambiguous")
+    twin = [
+        SUBMIT,
+        _child(2, "key-00002", ChildState.ACCEPTED, order_id="1001"),
+    ]
+    both = LedgerEvidence(
+        orders_by_root={
+            "key-00001": (ledger,),
+            "key-00002": (_ledger(lifecycle="cancelled", confirmed=True),),
+        }
+    )
+    block = build_kis_exposure(intent_snapshot(), twin, both)
+    assert all(
+        o["cancel_evidence"]["broker_final_filled_qty"] is None
+        and o["cancel_evidence"]["broker_final_filled_qty_reason"]
+        == "order_identity_ambiguous"
+        for o in block["orders"]
+    )
+
+
+def test_an_amend_with_an_unknown_outcome_may_have_replaced_the_order() -> None:
+    children = [
+        SUBMIT,
+        _child(
+            2,
+            "key-00002",
+            ChildState.UNCERTAIN,
+            action="amend",
+            target="key-00001",
+            quantity=4,
+        ),
+        _child(
+            3,
+            "key-00003",
+            ChildState.ACCEPTED,
+            action="cancel",
+            target="key-00001",
+            order_id="1001",
+        ),
+    ]
+    ledger = _ledger(lifecycle="cancelled", status="cancelled", confirmed=True)
+    assert _kis_final(ledger, children=children) == (None, "replacement_unseen")
+
+
+def test_the_final_quantity_never_changes_the_counted_exposure() -> None:
+    ledger = _ledger(
+        lifecycle="cancelled", status="cancelled", confirmed=True, filled=4
+    )
+    block = build_kis_exposure(
+        intent_snapshot(), _cancel_of_submit(), _evidence(ledger, filled=4)
+    )
+    assert block["counted"]["quantity"] == 10
+    assert block["release"] == "none"
+
+
+@pytest.mark.parametrize(
+    ("state", "executed", "ledger", "expected"),
+    [
+        ("cancel", "3", "3", ("3", None)),
+        ("cancel", "3", "0", ("3", None)),  # a late ledger is not a conflict
+        ("done", "10", "10", ("10", None)),
+        ("cancel", "0", "0", ("0", None)),  # the broker itself said nothing traded
+        ("cancel", "3", "5", (None, "fill_evidence_conflict")),
+        ("wait", "2", "2", (None, "broker_terminal_unproven")),
+        ("watch", "0", "0", (None, "broker_terminal_unproven")),
+    ],
+)
+def test_upbit_final_quantity_is_the_brokers_executed_volume(
+    state: str, executed: str, ledger: str, expected: tuple[Any, Any]
+) -> None:
+    block = build_upbit_exposure(
+        upbit_intent(),
+        [child_row("k1")],
+        [_order("k1", evidence=(state, executed))],
+        {"uuid-1": Decimal(ledger)},
+    )
+    assert _final(block) == expected
+
+
+@pytest.mark.parametrize(
+    ("order", "reason"),
+    [
+        (_order("k1", evidence=None), "no_order_evidence"),
+        (_order("k1", mode="shadow"), "shadow_order"),
+    ],
+)
+def test_upbit_without_broker_evidence_the_final_quantity_is_null(
+    order: IntentChildOrder, reason: str
+) -> None:
+    block = build_upbit_exposure(
+        upbit_intent(), [child_row("k1")], [order], {"uuid-1": Decimal(0)}
+    )
+    assert _final(block) == (None, reason)
+
+
+def test_upbit_with_no_matching_order_row_is_null_too() -> None:
+    block = build_upbit_exposure(upbit_intent(), [child_row("k1")], [], {})
+    assert _final(block) == (None, "no_order_evidence")
+
+
+# hk 8004 (design decision r869191semr): ledger_filled_qty_lower_bound -- what
+# Fillwire may size a dependent sell from while the final quantity is unknown. A
+# separate, explicitly labelled lower bound; broker_final_filled_qty stays null.
+
+
+def _lower(block: dict[str, Any], index: int = 0) -> tuple[Any, Any, Any]:
+    evidence = block["orders"][index]["cancel_evidence"]
+    return (
+        evidence["ledger_filled_qty_lower_bound"],
+        evidence["ledger_filled_qty_lower_bound_basis"],
+        evidence["ledger_filled_qty_lower_bound_reason"],
+    )
+
+
+def _kis_block(ledger: LedgerOrder | None, *, filled: int = 0, children=None) -> Any:
+    return build_kis_exposure(
+        intent_snapshot(),
+        _cancel_of_submit() if children is None else children,
+        _evidence(ledger, filled=filled),
+    )
+
+
+def test_a_partial_fill_before_a_confirmed_cancel_gives_a_lower_bound_not_a_final() -> (
+    None
+):
+    """The Fillwire case: the entry was cancelled after 4 of 10 filled."""
+    ledger = _ledger(
+        lifecycle="cancelled", status="cancelled", confirmed=True, filled=4
+    )
+    block = _kis_block(ledger, filled=4)
+    assert _lower(block) == ("4", "execution_ledger_fill_notices", None)
+    # The broker's total stays unknown: a notice still in flight would be missing.
+    assert _final(block) == (None, "cancel_fill_total_unrecorded")
+
+
+def test_no_fill_notice_is_a_lower_bound_of_zero_never_a_final_zero() -> None:
+    ledger = _ledger(lifecycle="cancelled", status="cancelled", confirmed=True)
+    block = _kis_block(ledger)
+    assert _lower(block) == ("0", "execution_ledger_fill_notices", None)
+    assert _final(block) == (None, "cancel_fill_total_unrecorded")
+
+
+def test_a_fully_filled_order_has_a_lower_bound_equal_to_its_final() -> None:
+    ledger = _ledger(lifecycle="fill", status="accepted", filled=10)
+    block = _kis_block(ledger, filled=10, children=[SUBMIT])
+    assert _lower(block) == ("10", "execution_ledger_fill_notices", None)
+    assert _final(block) == ("10", None)
+
+
+def test_an_open_order_has_a_lower_bound_too() -> None:
+    ledger = _ledger(lifecycle="pending", filled=3)
+    block = _kis_block(ledger, filled=3, children=[SUBMIT])
+    assert _lower(block) == ("3", "execution_ledger_fill_notices", None)
+    assert _final(block)[0] is None
+
+
+def test_the_ledger_rows_estimate_never_raises_the_lower_bound() -> None:
+    """The row's ``filled_qty`` is a holdings estimate shared out from a whole
+    symbol's change: it can exceed the notices, and the bound ignores it (it counts
+    notices only), so it can only be too low, never too high."""
+    ledger = _ledger(
+        lifecycle="cancelled", status="cancelled", confirmed=True, filled=9
+    )
+    assert _lower(_kis_block(ledger, filled=3))[0] == "3"
+
+
+def test_the_lower_bound_is_refused_when_the_fills_cannot_be_tied_to_the_order() -> (
+    None
+):
+    ledger = _ledger(lifecycle="cancelled", status="cancelled", confirmed=True)
+    # more fills than the order has: a reused number's fills, not this order's
+    over = _kis_block(ledger, filled=11)
+    assert _lower(over) == (None, None, "fill_evidence_conflict")
+    # two ledger rows for one lineage
+    two = LedgerEvidence(orders_by_root={"key-00001": (ledger, ledger)})
+    assert _lower(build_kis_exposure(intent_snapshot(), _cancel_of_submit(), two)) == (
+        None,
+        None,
+        "ledger_row_ambiguous",
+    )
+    # a replacement the journal cannot name
+    children = [
+        SUBMIT,
+        _child(
+            2,
+            "key-00002",
+            ChildState.UNCERTAIN,
+            action="amend",
+            target="key-00001",
+            quantity=4,
+        ),
+    ]
+    assert _lower(_kis_block(ledger, children=children)) == (
+        None,
+        None,
+        "replacement_unseen",
+    )
+    # one order shared by two lineages
+    twin = [SUBMIT, _child(2, "key-00002", ChildState.ACCEPTED, order_id="1001")]
+    both = LedgerEvidence(
+        orders_by_root={
+            "key-00001": (ledger,),
+            "key-00002": (_ledger(lifecycle="cancelled", confirmed=True),),
+        }
+    )
+    shared = build_kis_exposure(intent_snapshot(), twin, both)
+    assert all(
+        _lower(shared, i) == (None, None, "order_identity_ambiguous")
+        for i in range(len(shared["orders"]))
+    )
+
+
+def test_an_amend_that_kept_the_order_number_is_not_counted_twice() -> None:
+    """The same order listed twice would double its fills and over-state the bound."""
+    children = [
+        SUBMIT,
+        _child(
+            2,
+            "key-00002",
+            ChildState.ACCEPTED,
+            action="amend",
+            target="key-00001",
+            quantity=4,
+            order_id="1001",
+        ),
+    ]
+    ledger = _ledger(lifecycle="fill", status="accepted", filled=4)
+    block = _kis_block(ledger, filled=4, children=children)
+    assert all(_lower(block, i)[0] is None for i in range(len(block["orders"]))), [
+        _lower(block, i) for i in range(len(block["orders"]))
+    ]
+    assert all(
+        _lower(block, i)[2] == "order_identity_ambiguous"
+        for i in range(len(block["orders"]))
+    )
+
+
+def test_the_lower_bound_never_changes_the_counted_exposure() -> None:
+    ledger = _ledger(
+        lifecycle="cancelled", status="cancelled", confirmed=True, filled=4
+    )
+    block = _kis_block(ledger, filled=4)
+    assert block["counted"]["quantity"] == 10
+    assert block["remaining"]["quantity"] == 0 and block["release"] == "none"
+
+
+# mergewake #2885: fillwire and the in-app monitor derive their own fill_seq for one
+# execution (ROB-1379), so one fill can be two websocket rows until a reconcile books
+# the order. The bound is checked at the row level, through the real functions.
+
+DAY_ORDERS = {("1001", SENT_DAY)}
+AUTHORITY = "reconciler"
+
+
+def _rows_evidence(ledger: LedgerOrder, rows: list[tuple[str, Any, str, Any]]):
+    return LedgerEvidence(
+        orders_by_root={"key-00001": (ledger,)},
+        filled_by_order_day=executed_by_order_day(rows, DAY_ORDERS),
+        fill_floor_by_order_day=fill_floor_by_order_day(rows, DAY_ORDERS),
+    )
+
+
+def _row(quantity: int, source: str = "websocket") -> tuple[str, Any, str, Any]:
+    return ("1001", quantity, source, SENT_AT)
+
+
+def test_the_floor_is_not_the_sum_of_notices_that_two_producers_may_repeat() -> None:
+    rows = [_row(5), _row(5)]  # one fill of 5, written by two producers
+    assert executed_by_order_day(rows, DAY_ORDERS) == {("1001", SENT_DAY): 10}
+    assert fill_floor_by_order_day(rows, DAY_ORDERS) == {("1001", SENT_DAY): 5}
+
+
+def test_a_half_filled_order_recorded_twice_is_not_served_as_final_or_over_bounded() -> (
+    None
+):
+    """The over-claim: 2 x 5 adds up to the whole order of 10."""
+    ledger = _ledger(lifecycle="fill", status="accepted", filled=10)
+    block = build_kis_exposure(
+        intent_snapshot(), [SUBMIT], _rows_evidence(ledger, [_row(5), _row(5)])
+    )
+    assert _lower(block) == ("5", "execution_ledger_fill_notices", None)
+    assert _final(block) == (None, "broker_terminal_unproven")
+
+
+def test_a_single_notice_for_the_whole_order_is_still_final() -> None:
+    ledger = _ledger(lifecycle="fill", status="accepted", filled=10)
+    block = build_kis_exposure(
+        intent_snapshot(), [SUBMIT], _rows_evidence(ledger, [_row(10)])
+    )
+    assert _lower(block) == ("10", "execution_ledger_fill_notices", None)
+    assert _final(block) == ("10", None)
+
+
+def test_the_brokers_cumulative_row_is_the_floor_once_the_ledger_has_one() -> None:
+    """The reconciler's row is the authority; the websocket rows it covers repeat it."""
+    rows = [_row(4), _row(4), _row(7, AUTHORITY)]
+    assert fill_floor_by_order_day(rows, DAY_ORDERS) == {("1001", SENT_DAY): 7}
+    ledger = _ledger(lifecycle="pending", filled=7)
+    block = build_kis_exposure(
+        intent_snapshot(), [SUBMIT], _rows_evidence(ledger, rows)
+    )
+    assert _lower(block)[0] == "7"
+
+
+def test_a_websocket_notice_after_the_reconcile_can_raise_the_floor() -> None:
+    rows = [_row(7, AUTHORITY), _row(9)]  # a later notice of a real, larger fill
+    assert fill_floor_by_order_day(rows, DAY_ORDERS) == {("1001", SENT_DAY): 9}
+
+
+def test_the_floor_ignores_another_orders_rows_and_never_exceeds_the_sum() -> None:
+    other = ("2002", 8, "websocket", SENT_AT)
+    rows = [_row(3), _row(6), other]
+    floor = fill_floor_by_order_day(rows, DAY_ORDERS)
+    assert floor == {("1001", SENT_DAY): 6}
+    executed = executed_by_order_day(rows, DAY_ORDERS)
+    assert all(floor[order] <= executed[order] for order in floor)
+
+
+def test_a_floor_larger_than_its_order_is_a_conflict_not_a_bound() -> None:
+    ledger = _ledger(lifecycle="pending")
+    block = build_kis_exposure(
+        intent_snapshot(), [SUBMIT], _rows_evidence(ledger, [_row(11)])
+    )
+    assert _lower(block) == (None, None, "fill_evidence_conflict")
+
+
+def test_evidence_without_a_floor_is_an_unknown_never_a_zero() -> None:
+    ledger = _ledger(lifecycle="cancelled", status="cancelled", confirmed=True)
+    evidence = LedgerEvidence(orders_by_root={"key-00001": (ledger,)})
+    assert evidence.fill_floor_by_order_day is None
+    block = build_kis_exposure(intent_snapshot(), _cancel_of_submit(), evidence)
+    assert _lower(block) == (None, None, "no_ledger_evidence")
+    assert _final(block)[0] is None
+
+
+@pytest.mark.parametrize(
+    ("state", "executed", "ledger", "expected"),
+    [
+        ("cancel", "3", "3", ("3", None)),
+        ("cancel", "3", "0", ("0", None)),  # a late ledger: still a valid lower bound
+        ("wait", "2", "2", ("2", None)),  # not final, but the notices are real fills
+        ("cancel", "0", "0", ("0", None)),
+        ("cancel", "3", "5", (None, "fill_evidence_conflict")),  # more than the broker
+    ],
+)
+def test_upbit_lower_bound_is_the_ledger_fills_of_its_own_uuid(
+    state: str, executed: str, ledger: str, expected: tuple[Any, Any]
+) -> None:
+    block = build_upbit_exposure(
+        upbit_intent(),
+        [child_row("k1")],
+        [_order("k1", evidence=(state, executed))],
+        {"uuid-1": Decimal(ledger)},
+    )
+    value, basis, reason = _lower(block)
+    assert (value, reason) == expected
+    assert basis == ("execution_ledger_fill_notices" if value is not None else None)
+
+
+@pytest.mark.parametrize(
+    ("order", "reason"),
+    [
+        (_order("k1", evidence=None), None),  # a uuid and ledger fills, no broker read
+        (_order("k1", mode="shadow"), "shadow_order"),
+        # A real shadow child carries no broker uuid and no evidence row.
+        (_order("k1", mode="shadow", uuid=None), "shadow_order"),
+    ],
+)
+def test_upbit_lower_bound_without_a_broker_read_or_for_a_shadow(
+    order: IntentChildOrder, reason: str | None
+) -> None:
+    block = build_upbit_exposure(
+        upbit_intent(), [child_row("k1")], [order], {"uuid-1": Decimal(2)}
+    )
+    value, _, got = _lower(block)
+    assert got == reason
+    assert (value is None) == (reason is not None)
+
+
+def test_a_shadow_order_names_the_same_reason_in_every_field() -> None:
+    """The lower bound agrees with the final quantity and the cancel verdict."""
+    block = build_upbit_exposure(
+        upbit_intent(),
+        [child_row("k1")],
+        [_order("k1", mode="shadow", uuid=None)],
+        {},
+    )
+    evidence = block["orders"][0]["cancel_evidence"]
+    assert evidence["reason"] == "shadow_order"
+    assert evidence["broker_final_filled_qty_reason"] == "shadow_order"
+    assert evidence["ledger_filled_qty_lower_bound_reason"] == "shadow_order"
+
+
+@pytest.mark.parametrize(
+    ("state", "executed", "ledger", "expected"),
+    [
+        # A read that is not final: the ledger may repeat one trade a producer wrote
+        # twice, and the broker's own volume at the read caps it.
+        ("wait", "2", "5", ("2", None)),
+        ("wait", "5", "2", ("2", None)),  # a late ledger stays the smaller figure
+        ("cancel", "5", "5", ("5", None)),
+    ],
+)
+def test_upbit_lower_bound_is_capped_by_the_brokers_own_volume(
+    state: str, executed: str, ledger: str, expected: tuple[Any, Any]
+) -> None:
+    block = build_upbit_exposure(
+        upbit_intent(),
+        [child_row("k1")],
+        [_order("k1", evidence=(state, executed))],
+        {"uuid-1": Decimal(ledger)},
+    )
+    value, _, reason = _lower(block)
+    assert (value, reason) == expected
+
+
+def test_upbit_lower_bound_with_no_matching_order_is_null_with_a_reason() -> None:
+    block = build_upbit_exposure(upbit_intent(), [child_row("k1")], [], {})
+    assert _lower(block) == (None, None, "no_order_evidence")
+
+
+def test_every_order_states_a_lower_bound_or_a_reason_never_both_and_a_basis() -> None:
+    blocks = [
+        build_kis_exposure(intent_snapshot(), _cancel_of_submit(), LedgerEvidence()),
+        _kis_block(_ledger(lifecycle="cancelled", status="cancelled", confirmed=True)),
+        build_upbit_exposure(upbit_intent(), [child_row("k1")], [], {}),
+    ]
+    for block in blocks:
+        for order in block["orders"]:
+            evidence = order["cancel_evidence"]
+            value = evidence["ledger_filled_qty_lower_bound"]
+            reason = evidence["ledger_filled_qty_lower_bound_reason"]
+            basis = evidence["ledger_filled_qty_lower_bound_basis"]
+            assert (value is None) != (reason is None)
+            assert (basis is not None) == (value is not None)
+
+
+def test_every_listed_order_states_a_value_or_a_reason_never_both() -> None:
+    block = build_kis_exposure(intent_snapshot(), _cancel_of_submit(), LedgerEvidence())
+    for order in block["orders"]:
+        evidence = order["cancel_evidence"]
+        assert (evidence["broker_final_filled_qty"] is None) != (
+            evidence["broker_final_filled_qty_reason"] is None
+        )

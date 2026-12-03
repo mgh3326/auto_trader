@@ -45,6 +45,7 @@ from app.services.brokers.nhplug.live_quotes import (
     NHPlugLiveQuotesClient,
     NHPlugLiveQuotesSecurityBlocked,
 )
+from app.services.daily_candles.kr_daily_bars import drop_same_day_kr_rows
 
 logger = logging.getLogger(__name__)
 
@@ -1032,6 +1033,16 @@ class NHPlugPeriodRepository:
         self._session = session
 
     async def insert_missing_kr(self, rows: Sequence[PeriodCandle]) -> int:
+        if not rows:
+            return 0
+        # hk 7647: a same-day KR bar is an intraday/after-hours print, not the
+        # settled close. Only a later run may store it.
+        rows, same_day_dropped = drop_same_day_kr_rows(rows)
+        if same_day_dropped:
+            logger.info(
+                "NHPLUG live periods: dropped %d same-day KR bar(s)",
+                same_day_dropped,
+            )
         if not rows:
             return 0
         payload = [

@@ -127,7 +127,7 @@ def test_the_gateway_cannot_be_built_with_a_live_forwarder() -> None:
         )
 
 
-def test_no_route_creates_an_intent() -> None:
+def test_only_the_level_plan_issuance_route_creates_an_intent() -> None:
     methods = {
         (method, path.path)
         for path in create_app().routes
@@ -136,10 +136,14 @@ def test_no_route_creates_an_intent() -> None:
     assert methods == {
         ("POST", "/execution-intents/children"),
         ("GET", "/execution-intents/children/{idempotency_key}"),
+        ("GET", "/execution-intents/shadow/kis-us-day/children/{idempotency_key}"),
         # hk 5441: a read-only list of open intents for the executor's poll.
         ("GET", "/execution-intents/intents"),
         ("GET", "/execution-intents/intents/{intent_id}"),
         ("GET", "/execution-intents/intents/{intent_id}/fills"),
+        # hk 8214: the one route that issues an intent, by running the level plan
+        # issuer over a stored version (test_level_plan_http_route.py).
+        ("POST", "/execution-intents/level-plans/{plan_id}/versions/{version}/intents"),
     }
 
 

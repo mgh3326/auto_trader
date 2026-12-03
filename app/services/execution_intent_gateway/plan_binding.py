@@ -1,12 +1,17 @@
 """hk 6991 — v3 intents: supersession at reservation and pre-send (design 6939 §5).
 
 A v3 intent is bound to one published daily_plan row ``(plan_head_id,
-plan_version, row_key)``. Two refusals follow from that binding:
+plan_version, row_key)``, or (hk 8004) to one level plan version ``(level_plan_id,
+level_plan_batch_id, scoring_run_id, plan_version)``. Two refusals follow from
+either binding:
 
 * ``plan_version_stale`` — the latest published seq in which the bound row's
   execution fields changed is greater than the intent's ``plan_version``.
   Staleness is per row: a publish that changes other rows, or a ``fill``-kind
-  version, leaves the intent sendable.
+  version, leaves the intent sendable. For a level plan intent the latest version
+  is ``max(plan_version)`` of ``public.level_plans`` for the intent's market and
+  symbol: every batch mints a newer version per symbol (even with unchanged
+  numbers) and the newest one, active or watch, is the only one that may trade.
 * ``prior_intent_unsettled`` — a new submit while another v3 intent on the same
   (account, symbol, venue) has a send in flight (``sending``/``uncertain``) or an
   order without terminal ledger evidence. Uncertain is never resent.
@@ -29,7 +34,11 @@ from typing import Any, Final, Protocol
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.schemas.execution_intent import ExecutionIntentV3
+from app.schemas.execution_intent import (
+    ExecutionIntentV3,
+    LevelPlanIntentV3,
+    LevelPlanReduceIntentV3,
+)
 from app.services.daily_plan.row_lock import lock_plan_row
 from app.services.execution_intent_gateway.decisions import (
     NEVER_SENT_STATES,
@@ -202,6 +211,18 @@ class SqlPlanFacts:
     async def latest_change_seq(
         self, session: AsyncSession, intent: IntentSnapshot
     ) -> int | None:
+        if intent.level_plan_id is not None:
+            from app.services.execution_intent_gateway.level_plan_source import (
+                MARKET_OF_VENUE,
+                latest_level_plan_version,
+            )
+
+            market = MARKET_OF_VENUE.get(intent.plan_venue or "")
+            if market is None:
+                return None
+            return await latest_level_plan_version(
+                session, market=market, symbol=intent.symbol
+            )
         from app.services.daily_plan.store import row_change_seq
 
         if intent.plan_head_id is None:
@@ -322,4 +343,75 @@ def snapshot_of_v3(intent: ExecutionIntentV3) -> IntentSnapshot:
         plan_session=plan.session,
         plan_action=plan.action,
         invalidation_price_krw=plan.invalidation_price_krw,
+    )
+
+
+def snapshot_of_level_plan(intent: LevelPlanIntentV3) -> IntentSnapshot:
+    """The stored form of a level plan v3 intent, as :func:`store._intent_snapshot`
+    reads it (``plan_head_id``, ``plan_row_key`` and ``plan_action`` stay ``None``).
+    """
+    binding = intent.level_plan
+    inventory = intent.inventory
+    return IntentSnapshot(
+        intent_id=intent.intent_id,
+        strategy=intent.strategy,
+        account=intent.account,
+        venue=intent.venue,
+        symbol=intent.symbol,
+        side=intent.side,
+        max_quantity=intent.max_quantity,
+        max_notional_krw=intent.max_notional_krw,
+        limit_price_krw=intent.limit_price_krw,
+        max_slippage_bps=intent.max_slippage_bps,
+        position_at_authorization=inventory.position_at_authorization,
+        min_position_after=inventory.min_position_after,
+        max_position_after=inventory.max_position_after,
+        expires_at=intent.expires_at,
+        schema_version=3,
+        plan_version=binding.plan_version,
+        plan_account_ref=binding.account_ref,
+        plan_venue=binding.venue,
+        plan_session=binding.session,
+        invalidation_price_krw=binding.invalidation_price_krw,
+        level_plan_id=binding.plan_id,
+        level_plan_batch_id=binding.batch_id,
+        scoring_run_id=binding.scoring_run_id,
+        level_plan_side=binding.side,
+    )
+
+
+def snapshot_of_level_plan_reduce(intent: LevelPlanReduceIntentV3) -> IntentSnapshot:
+    """The stored form of a level plan *reduce* v3 intent (hk 8063).
+
+    Same shape as :func:`snapshot_of_level_plan`, a sell with no invalidation price and
+    the leg and delivery the binding names.
+    """
+    binding = intent.level_plan
+    inventory = intent.inventory
+    return IntentSnapshot(
+        intent_id=intent.intent_id,
+        strategy=intent.strategy,
+        account=intent.account,
+        venue=intent.venue,
+        symbol=intent.symbol,
+        side=intent.side,
+        max_quantity=intent.max_quantity,
+        max_notional_krw=intent.max_notional_krw,
+        limit_price_krw=intent.limit_price_krw,
+        max_slippage_bps=intent.max_slippage_bps,
+        position_at_authorization=inventory.position_at_authorization,
+        min_position_after=inventory.min_position_after,
+        max_position_after=inventory.max_position_after,
+        expires_at=intent.expires_at,
+        schema_version=3,
+        plan_version=binding.plan_version,
+        plan_account_ref=binding.account_ref,
+        plan_venue=binding.venue,
+        plan_session=binding.session,
+        level_plan_id=binding.plan_id,
+        level_plan_batch_id=binding.batch_id,
+        scoring_run_id=binding.scoring_run_id,
+        level_plan_side=binding.side,
+        level_plan_leg=binding.leg,
+        level_plan_delivery=binding.delivery,
     )

@@ -12,6 +12,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.invest_crypto_screener_snapshot import InvestCryptoScreenerSnapshot
+from app.services.collection_usage import record_collection_reader_hits
 
 
 class CryptoSnapshotUpsert(BaseModel):
@@ -68,6 +69,7 @@ class InvestCryptoScreenerSnapshotsRepository:
         await self._session.execute(stmt)
 
     async def latest_partition(self) -> dt.date | None:
+        await record_collection_reader_hits("invest_crypto_screener_snapshots")
         result = await self._session.execute(
             select(func.max(InvestCryptoScreenerSnapshot.snapshot_date))
         )
@@ -80,6 +82,7 @@ class InvestCryptoScreenerSnapshotsRepository:
         limit: int = 20,
         snapshot_date: dt.date | None = None,
     ) -> list[InvestCryptoScreenerSnapshot]:
+        await record_collection_reader_hits("invest_crypto_screener_snapshots")
         latest_date = snapshot_date or await self.latest_partition()
         if latest_date is None:
             return []

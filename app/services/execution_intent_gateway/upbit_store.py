@@ -61,6 +61,7 @@ from app.services.execution_intent_gateway.store import (
     _child_snapshot,
     _intent_snapshot,
     lock_child_key,
+    shadow_child_key_exists,
 )
 from app.services.execution_intent_gateway.upbit_decisions import (
     UPBIT_ACCOUNTS,
@@ -287,8 +288,9 @@ class UpbitGatewayStore:
                     ExecutionChildRequest.idempotency_key == idempotency_key
                 )
             )
-            await session.rollback()
-            return found is not None
+            return found is not None or await shadow_child_key_exists(
+                session, idempotency_key
+            )
 
     async def mandate_account_ref(self, intent_id: UUID) -> str | None:
         """The account fingerprint the intent's mandate was approved for (B12)."""
@@ -728,6 +730,8 @@ class UpbitGatewayStore:
             # refusal of the same key waits here instead of reading past a row
             # that is inserted and not committed (``key_is_journaled``).
             await lock_child_key(session, key)
+            if await shadow_child_key_exists(session, key):
+                return UpbitReservation(conflict=True)
             scope = (
                 await session.execute(
                     select(ExecutionIntent.sleeve_id, ExecutionIntent.mandate_id).where(

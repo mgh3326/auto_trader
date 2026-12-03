@@ -29,6 +29,10 @@ The pagination names differ between the two families: calendar endpoints take
 interest takes ``page``/``pageSize`` with ``symbols``/``from``/``to``, and the
 news/WIIM endpoint takes ``page``/``pageSize`` (maximum 100) with
 ``dateFrom``/``dateTo``.
+* call summaries — https://docs.benzinga.com/api-reference/delivery-api/summaries/fetch-summaries
+  ``GET /api/v1/transcripts/summaries`` → ``{"data": [...]}`` (hk 7920,
+  checked 2026-12-01; ``page`` starts at 1, ``page_size``/``symbol``/
+  ``from``/``to``/``sort_by`` filters).
 """
 
 from __future__ import annotations
@@ -188,6 +192,17 @@ CALENDAR_ENDPOINTS: dict[str, CalendarEndpoint] = {
             ),
             page_size=100,
             paging_style="analyst",
+        ),
+        CalendarEndpoint(
+            category="call_summary",
+            path="/api/v1/transcripts/summaries",
+            row_key="data",
+            docs_url=(
+                "https://docs.benzinga.com/api-reference/delivery-api/"
+                "summaries/fetch-summaries"
+            ),
+            page_size=100,
+            paging_style="delivery",
         ),
     )
 }

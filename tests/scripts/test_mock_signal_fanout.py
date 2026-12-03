@@ -195,6 +195,155 @@ def test_nh_proven_no_send_retains_reason():
     )
 
 
+def test_kis_preview_refusal_is_proven_not_sent():
+    from scripts.mock_signal_fanout import dispatch_outcome
+
+    # 2026-12-02 shape: preview refused before any reservation, no ledger row.
+    refusal = {
+        "success": False,
+        "error": (
+            "Order preview failed: Buy price 197000.0 exceeds current price 195600.0"
+        ),
+        "source": "kis",
+        "symbol": "005930",
+        "instrument_type": "equity_kr",
+    }
+    assert dispatch_outcome("kis_mock", refusal) == (
+        "not_submitted",
+        None,
+        "price_guard",
+    )
+    other = {**refusal, "error": "Order preview failed: quantity below minimum"}
+    assert dispatch_outcome("kis_mock", other) == (
+        "not_submitted",
+        None,
+        "preview_failed",
+    )
+
+
+def test_kis_preview_refusal_with_send_evidence_stays_uncertain():
+    from scripts.mock_signal_fanout import dispatch_outcome
+
+    refusal = {
+        "success": False,
+        "error": "Order preview failed: Buy price 1.0 exceeds current price 0.5",
+        "ledger_id": 9,
+    }
+    assert dispatch_outcome("kis_mock", refusal) == ("uncertain", "9", None)
+    # Free text outside the preview stage never becomes a proven refusal.
+    broker = {"success": False, "error": "KIS rejected the order: 주문 불가"}
+    assert dispatch_outcome("kis_mock", broker) == ("uncertain", None, None)
+
+
+def test_kiwoom_handler_not_submitted_needs_its_proof():
+    from scripts.mock_signal_fanout import dispatch_outcome
+
+    proven = {
+        "success": False,
+        "status": "not_submitted",
+        "reconcile_required": False,
+        "error_code": "attribution_required",
+    }
+    assert dispatch_outcome("kiwoom_mock_kr", proven) == (
+        "not_submitted",
+        None,
+        "attribution_required",
+    )
+    # An unknown error_code is not trusted as a reason.
+    unknown = {**proven, "error_code": "sleeve budget exploded: 123"}
+    assert dispatch_outcome("kiwoom_mock_kr", unknown) == (
+        "not_submitted",
+        None,
+        "native_not_submitted",
+    )
+    # A replayed identity may have been sent earlier: reconcile stays required.
+    replay = {**proven, "reconcile_required": True}
+    assert dispatch_outcome("kiwoom_mock_kr", replay) == ("uncertain", None, None)
+    no_status = {"success": False, "error_code": "attribution_required"}
+    assert dispatch_outcome("kiwoom_mock_kr", no_status) == ("uncertain", None, None)
+
+
+def test_accepted_and_rejected_outcomes_are_unchanged():
+    from scripts.mock_signal_fanout import dispatch_outcome
+
+    assert dispatch_outcome("kis_mock", {"status": "accepted", "ledger_id": 5}) == (
+        "accepted",
+        "5",
+        None,
+    )
+    assert dispatch_outcome("kis_mock", {"status": "rejected", "ledger_id": 6}) == (
+        "rejected",
+        "6",
+        None,
+    )
+    assert dispatch_outcome("kiwoom_mock_kr", {"status": "rejected"}) == (
+        "rejected",
+        None,
+        None,
+    )
+    assert dispatch_outcome("kis_mock", {}) == ("uncertain", None, None)
+
+
+def test_native_exception_before_send_is_recorded_uncertain(monkeypatch):
+    from contextlib import asynccontextmanager
+
+    from app.core.config import settings
+    from scripts import mock_signal_fanout as cli
+
+    class Sessions:
+        @asynccontextmanager
+        async def begin(self):
+            yield self
+
+        __call__ = begin
+
+        async def execute(self, statement, params):
+            return None
+
+    results = []
+
+    async def bind_confirmation(session, signal_id, quantity, price):
+        return None
+
+    def route_plan(signal, route, now):
+        if route != "kiwoom_mock_kr":
+            return "unsupported_product"
+        return "eligible_for_native_checks"
+
+    async def append_event(
+        session,
+        signal_id,
+        route,
+        account_ref,
+        phase,
+        state,
+        native_key=None,
+        *,
+        lookup_keys=None,
+        reason_code=None,
+    ):
+        if phase == "result":
+            results.append((state, native_key, reason_code))
+        return True
+
+    async def place(route, signal, quantity, price):
+        raise RuntimeError("connection reset after reservation")
+
+    async def project(session, signal_id):
+        return {"signal_id": signal_id}
+
+    monkeypatch.setattr(settings, "kiwoom_mock_enabled", True)
+    monkeypatch.setattr(settings, "kiwoom_mock_account_no", "synthetic")
+    monkeypatch.setattr(cli, "route_plan", route_plan)
+    monkeypatch.setattr(cli, "bind_confirmation", bind_confirmation)
+    monkeypatch.setattr(cli, "append_event", append_event)
+    monkeypatch.setattr(cli, "native_place", place)
+    monkeypatch.setattr(cli, "project_signal", project)
+    args = Namespace(confirm=True, quantity=2, price=Decimal("12000"))
+    asyncio.run(cli.fan_out(Sessions(), SIGNAL, args))
+    assert results == [("uncertain", None, None)]
+
+
 def test_projection_preserves_quote_currencies(monkeypatch):
     from dataclasses import replace
 
@@ -281,3 +430,17 @@ def test_claim_lookup_uses_native_kiwoom_order_terms():
         Decimal("12000.00"),
         REGULAR_KR,
     ) == [native]
+
+
+def test_nh_mock_route_uses_the_shared_stage2_readiness(monkeypatch):
+    from scripts.mock_signal_fanout import nh_mock_route_enabled
+
+    monkeypatch.setenv("NHPLUG_MOCK_ENABLED", "true")
+    assert nh_mock_route_enabled(True) is True
+    assert nh_mock_route_enabled(False) is False
+    # premise flags from the retired gate list have no effect
+    for name in ("KEY", "TIME", "DB", "HOST", "VENDOR"):
+        monkeypatch.setenv(f"NHPLUG_STAGE2_{name}_CONFIRMED", "false")
+    assert nh_mock_route_enabled(True) is True
+    monkeypatch.setenv("NHPLUG_MOCK_ENABLED", "TRUE")
+    assert nh_mock_route_enabled(True) is False

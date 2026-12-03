@@ -270,18 +270,54 @@ def test_mark_premarket_date_only_quote_is_never_fresh():
 
 @pytest.mark.asyncio
 async def test_regular_session_kr_quote_is_unchanged(monkeypatch):
+    """hk 8192: fresh needs a provider trade time, not the daily-chart midnight.
+
+    The fake minute chart supplies the 10:30 KST last trade, so the quote stays
+    fresh with a time-bearing price_as_of. Price, volume and the absence of the
+    pre-open keys are unchanged.
+    """
     _setup(monkeypatch, tradability=None, state="fresh")
+
+    class RegularKIS:
+        async def inquire_daily_itemchartprice(self, code, market, n):
+            return _carried_daily_frame()
+
+        async def inquire_minute_chart(self, code, market, time_unit, n):
+            return pd.DataFrame(
+                [
+                    {
+                        "datetime": pd.Timestamp("2026-11-25 10:30"),
+                        "date": dt.date(2026, 11, 25),
+                        "time": dt.time(10, 30),
+                        "open": 99.0,
+                        "high": 99.0,
+                        "low": 99.0,
+                        "close": 99.0,
+                        "volume": 500,
+                        "value": 49500.0,
+                    }
+                ]
+            )
+
+    monkeypatch.setattr(market_data_quotes, "KISClient", RegularKIS)
+    monkeypatch.setattr(
+        market_data_quotes,
+        "now_kst",
+        lambda: dt.datetime(2026, 11, 25, 10, 31, tzinfo=KST),
+    )
 
     result = await build_tools()["get_quote"]("005930")
 
     assert result["data_state"] == "fresh"
     assert result["price"] == pytest.approx(99.0)
     assert result["volume"] == 0
+    assert result["price_as_of"] == "2026-11-25T10:30:00+09:00"
+    assert result["last_trade_at"] == "2026-11-25T10:30:00+09:00"
+    assert result["price_as_of_kind"] == "time"
     assert result["price_freshness"] == "fresh"
     assert result["price_usable"] is True
     for key in (
         "krx_ohlcv_basis",
-        "price_as_of_kind",
         "nxt_trade_state",
         "price_unavailable_reason",
     ):

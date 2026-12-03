@@ -16,6 +16,58 @@ async def _cluster_semis(*, symbol, market):
     return "semis_memory"
 
 
+class _FakeResult:
+    def __init__(self, rows):
+        self._rows = rows
+
+    def mappings(self):
+        return self
+
+    def all(self):
+        return self._rows
+
+    def __iter__(self):
+        return iter(self._rows)
+
+
+class _FakeSession:
+    def __init__(self, snapshot_rows, close_rows, calls):
+        self.snapshot_rows = snapshot_rows
+        self.close_rows = close_rows
+        self.calls = calls
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        return False
+
+    async def execute(self, statement, params):
+        sql = str(statement)
+        self.calls.append(sql)
+        return _FakeResult(
+            self.snapshot_rows if "WITH snapshots AS" in sql else self.close_rows
+        )
+
+
+def _stored_db(monkeypatch, snapshot_rows, close_rows):
+    calls = []
+    monkeypatch.setattr(
+        "app.core.db.AsyncSessionLocal",
+        lambda: _FakeSession(snapshot_rows, close_rows, calls),
+    )
+
+    async def lookup(db, *, symbol, market):
+        return _sector_label(symbol)
+
+    monkeypatch.setattr(ov, "_lookup_symbol_sector_label", lookup)
+    return calls
+
+
+def _sector_label(symbol):
+    return "Semiconductors"
+
+
 @pytest.mark.asyncio
 async def test_within_cap():
     out = await ov.evaluate_sector_concentration(
@@ -131,34 +183,45 @@ async def test_missing_order_value_uses_current_only():
 
 
 @pytest.mark.asyncio
-async def test_compute_weights_aggregates_whole_portfolio(monkeypatch):
-    async def _fake_alloc(**kwargs):
-        return {
-            "currency": {"usd_krw": 1300.0},
-            "positions": [
-                {
-                    "symbol": "005930",
-                    "effective_asset_class": "kr_equity",
-                    "value_krw": 800_000.0,
-                    "sector": "반도체",
-                },
-                {
-                    "symbol": "AAPL",
-                    "effective_asset_class": "us_equity",
-                    "value_krw": 1_200_000.0,
-                    "sector": "Semiconductors",
-                },
-                {
-                    "symbol": "KRW-BTC",
-                    "effective_asset_class": "crypto",
-                    "value_krw": 2_000_000.0,
-                },
-            ],
-        }
+async def test_compute_weights_aggregates_stored_whole_portfolio(monkeypatch):
+    monkeypatch.setattr(ov, "_SECTOR_WEIGHTS_CACHE", {})
+    _stored_db(
+        monkeypatch,
+        [
+            {
+                "account": "kis",
+                "market": "kr",
+                "reasons": [],
+                "holdings": [{"symbol": "005930", "quantity": "1"}],
+            },
+            {
+                "account": "kis",
+                "market": "us",
+                "reasons": [],
+                "holdings": [{"symbol": "AAPL", "quantity": "1"}],
+                "account_fx": {"USD/KRW": {"rate": "1300"}},
+                "account_reasons": [],
+            },
+            {
+                "account": "upbit",
+                "market": "crypto",
+                "reasons": [],
+                "holdings": [{"symbol": "KRW-BTC", "quantity": "1"}],
+            },
+        ],
+        [
+            {"symbol": "005930", "close": 800000},
+            {"symbol": "AAPL", "close": 1200 / 1.3},
+            {"symbol": "KRW-BTC", "close": 2000000},
+        ],
+    )
+
+    async def _no_broker_prices(**kwargs):
+        raise AssertionError("sector preview must not request live portfolio prices")
 
     monkeypatch.setattr(
         "app.mcp_server.tooling.portfolio_allocation.get_portfolio_allocation_impl",
-        _fake_alloc,
+        _no_broker_prices,
     )
     out = await ov.compute_sector_cluster_weights(
         market="kr", account_ctx={"is_mock": False}
@@ -174,21 +237,20 @@ async def test_compute_weights_aggregates_whole_portfolio(monkeypatch):
 async def test_compute_weights_resolves_per_position_market(monkeypatch):
     # A US holding with no inline sector label must be looked up in the US
     # universe even though the *buy's* market is "kr" (whole-portfolio view).
-    async def _fake_alloc(**kwargs):
-        return {
-            "currency": {"usd_krw": 1300.0},
-            "positions": [
-                {
-                    "symbol": "AAPL",
-                    "effective_asset_class": "us_equity",
-                    "value_krw": 1_000_000.0,
-                },
-            ],
-        }
-
-    monkeypatch.setattr(
-        "app.mcp_server.tooling.portfolio_allocation.get_portfolio_allocation_impl",
-        _fake_alloc,
+    monkeypatch.setattr(ov, "_SECTOR_WEIGHTS_CACHE", {})
+    _stored_db(
+        monkeypatch,
+        [
+            {
+                "account": "kis",
+                "market": "us",
+                "reasons": [],
+                "holdings": [{"symbol": "AAPL", "quantity": "1"}],
+                "account_fx": {"USD/KRW": {"rate": "1000"}},
+                "account_reasons": [],
+            }
+        ],
+        [{"symbol": "AAPL", "close": 1000}],
     )
     seen: dict[str, str] = {}
 
@@ -199,18 +261,159 @@ async def test_compute_weights_resolves_per_position_market(monkeypatch):
 
     monkeypatch.setattr(ov, "_lookup_symbol_sector_label", _fake_lookup)
 
-    class _FakeCM:
-        async def __aenter__(self):
-            return object()
-
-        async def __aexit__(self, *a):
-            return False
-
-    monkeypatch.setattr("app.core.db.AsyncSessionLocal", lambda: _FakeCM())
-
     out = await ov.compute_sector_cluster_weights(
         market="kr", account_ctx={"is_mock": False}
     )
     assert seen["market"] == "us"
     assert seen["symbol"] == "AAPL"
     assert out["clusters"]["semis_memory"] == 1_000_000.0
+
+
+@pytest.mark.asyncio
+async def test_30_holding_weights_use_no_broker_price_calls_and_cache(monkeypatch):
+    monkeypatch.setattr(ov, "_SECTOR_WEIGHTS_CACHE", {})
+    positions = [
+        {
+            "account": "kis",
+            "market": "kr",
+            "reasons": [],
+            "holdings": [{"symbol": f"{i:06}", "quantity": "1"} for i in range(30)],
+        }
+    ]
+    db_calls = _stored_db(
+        monkeypatch,
+        positions,
+        [{"symbol": f"{i:06}", "close": 1000} for i in range(30)],
+    )
+    broker_price_calls = 0
+
+    async def _counting_broker_prices(**kwargs):
+        nonlocal broker_price_calls
+        broker_price_calls += 1
+        raise AssertionError("unexpected broker price call")
+
+    from app.mcp_server.tooling import portfolio_holdings
+
+    monkeypatch.setattr(
+        portfolio_holdings,
+        "_fetch_price_map_for_positions",
+        _counting_broker_prices,
+    )
+    monkeypatch.setattr(
+        "app.mcp_server.tooling.portfolio_allocation.get_portfolio_allocation_impl",
+        _counting_broker_prices,
+    )
+    from unittest.mock import AsyncMock
+
+    from app.mcp_server.tooling import order_execution
+
+    async def evaluate_with_test_cluster(**kwargs):
+        return await ov.evaluate_sector_concentration(
+            **kwargs, _cluster_resolver=_cluster_semis
+        )
+
+    monkeypatch.setattr(
+        order_execution,
+        "evaluate_sector_concentration",
+        evaluate_with_test_cluster,
+    )
+    monkeypatch.setattr(
+        order_execution, "_fetch_current_price", AsyncMock(return_value=1000.0)
+    )
+    monkeypatch.setattr(
+        order_execution,
+        "_build_preview",
+        AsyncMock(
+            return_value={
+                "price": 1000,
+                "quantity": 1,
+                "estimated_value": 1000.0,
+                "fee": 0,
+            }
+        ),
+    )
+    monkeypatch.setattr(
+        order_execution,
+        "_check_balance_and_warn",
+        AsyncMock(return_value=(None, None)),
+    )
+    monkeypatch.setattr(order_execution, "_record_order_history", AsyncMock())
+    preview = await order_execution._place_order_impl(
+        symbol="005930",
+        side="buy",
+        order_type="limit",
+        quantity=1,
+        price=1000.0,
+        dry_run=True,
+        is_mock=False,
+    )
+    assert preview["success"] is True
+    assert preview["sector_concentration"]["verdict"] in {"over", "within"}
+    assert broker_price_calls == 0
+    reads_after_preview = len(db_calls)
+    await ov.compute_sector_cluster_weights(market="kr", account_ctx={"is_mock": False})
+    assert len(db_calls) == reads_after_preview
+
+
+@pytest.mark.asyncio
+async def test_missing_stored_snapshot_is_unknown_and_fail_open(monkeypatch):
+    monkeypatch.setattr(ov, "_SECTOR_WEIGHTS_CACHE", {})
+    _stored_db(monkeypatch, [], [])
+    out = await ov.evaluate_sector_concentration(
+        symbol="005930",
+        market="kr",
+        order_estimated_value=100_000.0,
+        order_currency="KRW",
+        account_ctx={},
+        _cluster_resolver=_cluster_semis,
+    )
+    assert out["verdict"] == "unknown"
+    assert out["fail_open"] is True
+    assert "snapshot missing" in out["reason"]
+
+    from unittest.mock import AsyncMock
+
+    from app.mcp_server.tooling import order_execution
+
+    async def evaluate_with_test_cluster(**kwargs):
+        return await ov.evaluate_sector_concentration(
+            **kwargs, _cluster_resolver=_cluster_semis
+        )
+
+    monkeypatch.setattr(
+        order_execution,
+        "evaluate_sector_concentration",
+        evaluate_with_test_cluster,
+    )
+    monkeypatch.setattr(
+        order_execution, "_fetch_current_price", AsyncMock(return_value=55000.0)
+    )
+    monkeypatch.setattr(
+        order_execution,
+        "_build_preview",
+        AsyncMock(
+            return_value={
+                "price": 55000,
+                "quantity": 1,
+                "estimated_value": 55000.0,
+                "fee": 0,
+            }
+        ),
+    )
+    monkeypatch.setattr(
+        order_execution,
+        "_check_balance_and_warn",
+        AsyncMock(return_value=(None, None)),
+    )
+    monkeypatch.setattr(order_execution, "_record_order_history", AsyncMock())
+    preview = await order_execution._place_order_impl(
+        symbol="005930",
+        side="buy",
+        order_type="limit",
+        quantity=1,
+        price=55000.0,
+        dry_run=True,
+        is_mock=False,
+    )
+    assert preview["success"] is True
+    assert preview["sector_concentration"]["verdict"] == "unknown"

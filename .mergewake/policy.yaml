@@ -2,6 +2,11 @@ version: 1
 # Merge review and deployment approval are separate controls. Deployment holds
 # depend on changed paths below; blocking merge paths retain two review passes.
 enabled: true
+# hk 8228: a migration PR whose base moved is updated to the base and re-checked
+# before it lands, so the single-alembic-head check runs on the composed head.
+merge:
+  fresh_paths:
+    - "alembic/versions/**"
 # Operator 2026-11-02 (ROB-1454): a PR needs lint + PR gate (classifier-selected tests);
 # the full suite runs on main, where the watch reverts a culprit, and on the deploy SHA.
 required_checks:
@@ -95,6 +100,9 @@ review_gate:
 # The operator explicitly requires the complete Kiwoom client/order tree below.
 deploy_approval:
   - paths:
+      - 'app/services/brokers/binance/usdm_live_pilot/**'
+      - 'scripts/binance_usdm_live_pilot.py'
+      - 'deploy/dagu/binance-usdm-live-pilot.yaml'
       # Desk requires the Kiwoom client/order tree, including future live support.
       # No Kiwoom modules are excluded from this approval boundary.
       - 'app/services/brokers/kiwoom/**'

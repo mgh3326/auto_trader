@@ -30,9 +30,10 @@ from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
 from app.core.async_rate_limiter import AsyncSlidingWindowRateLimiter
 from app.core.symbol import to_db_symbol, to_upbit_symbol
-from app.core.timezone import KST, today_kst
+from app.core.timezone import today_kst
 from app.services.daily_candles.converters import frame_to_rows
 from app.services.daily_candles.crypto_identity import upbit_daily_candle_partition
+from app.services.daily_candles.kr_daily_bars import drop_same_day_kr_rows
 from app.services.daily_candles.repository import (
     DailyCandleRow,
     DailyCandlesRepository,
@@ -60,27 +61,6 @@ def _is_job_wide_database_failure(exc: BaseException) -> bool:
     if isinstance(exc, InterfaceError | OperationalError | PoolTimeoutError):
         return True
     return isinstance(exc, DBAPIError) and exc.connection_invalidated
-
-
-def _drop_bars_not_yet_final(
-    rows: list[DailyCandleRow], *, run_date: date
-) -> tuple[list[DailyCandleRow], int]:
-    """Drop KR rows whose KST bar date is not earlier than the run's KST date.
-
-    A KST trading day is still trading on its own date. A bar reported for that
-    date is the price at the moment of the run (after-market 16:00-20:00 KST
-    included), not the settled close. Day D is final only from the next KST
-    calendar day, so a run on D keeps only bars dated before D.
-    """
-    kept: list[DailyCandleRow] = []
-    for row in rows:
-        bar_time = row.time_utc
-        if bar_time.tzinfo is None:
-            bar_time = bar_time.replace(tzinfo=UTC)
-        if bar_time.astimezone(KST).date() >= run_date:
-            continue
-        kept.append(row)
-    return kept, len(rows) - len(kept)
 
 
 @dataclass(frozen=True, slots=True)
@@ -233,7 +213,7 @@ class DailyCandleSyncService:
                 fetch_started_at=started,
             )
             fallback_used = True
-        rows, in_progress_dropped = _drop_bars_not_yet_final(
+        rows, in_progress_dropped = drop_same_day_kr_rows(
             rows, run_date=self._run_date()
         )
         try:

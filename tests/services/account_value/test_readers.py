@@ -1,5 +1,6 @@
 from decimal import Decimal
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -335,3 +336,63 @@ async def test_toss_fingerprint_rejects_configured_account_absent_from_response(
 
     assert observation.account.endswith(":identity_unknown")
     assert "account_identity_unknown" in observation.reasons
+
+
+@pytest.mark.asyncio
+async def test_scoring_holdings_do_not_depend_on_margin_or_marks(monkeypatch):
+    from app.services import invest_home_readers
+
+    client = _fake_kis_client(rows=[{"pdno": "005930", "hldg_qty": "2"}], complete=True)
+
+    async def unavailable(*args, **kwargs):
+        raise RuntimeError("valuation unavailable")
+
+    monkeypatch.setattr(invest_home_readers, "SafeKISClient", client)
+    monkeypatch.setattr(client.account, "inquire_integrated_margin", unavailable)
+    reader = BrokerReader(None, "kis", "kr")
+    monkeypatch.setattr(reader, "_marks", unavailable)
+    (observation,) = await reader.read(scoring=True)
+    assert [item.symbol for item in observation.holdings] == ["005930"]
+    assert observation.cash["KRW"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("invalid_cost", ["NaN", "Infinity"])
+async def test_toss_scoring_keeps_quantity_when_optional_cost_is_non_finite(
+    monkeypatch, invalid_cost
+):
+    from app.services.account_value.snapshot import serialize
+    from app.services.brokers.toss.client import TossReadClient
+
+    class Client:
+        async def holdings(self):
+            return SimpleNamespace(
+                items=[
+                    SimpleNamespace(
+                        symbol="005930",
+                        market_country="KR",
+                        quantity=Decimal("2"),
+                        average_purchase_price=Decimal(invalid_cost),
+                    ),
+                    SimpleNamespace(
+                        symbol="000660",
+                        market_country="KR",
+                        quantity=Decimal("1"),
+                        average_purchase_price=Decimal("100"),
+                    ),
+                ]
+            )
+
+        async def aclose(self):
+            pass
+
+    monkeypatch.setattr(TossReadClient, "from_settings", lambda: Client())
+    monkeypatch.setattr(
+        "app.services.account_value.readers.toss_live_identity",
+        AsyncMock(return_value="toss:toss_live:" + "a" * 64),
+    )
+    [observation] = await BrokerReader(None, "toss", "kr").read(scoring=True)
+    holdings = serialize(observation)["holdings"]
+    assert holdings[0]["quantity"] == "2"
+    assert "average_cost" not in holdings[0]
+    assert holdings[1]["average_cost"] == "100"

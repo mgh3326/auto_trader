@@ -460,3 +460,29 @@ async def test_repository_uses_returning_as_the_exact_insert_witness() -> None:
     assert inserted == 1
     assert "ON CONFLICT (time, symbol, venue) DO NOTHING" in compiled
     assert "RETURNING public.kr_candles_1d.time" in compiled
+
+
+@pytest.mark.asyncio
+async def test_repository_drops_a_same_day_kr_bar() -> None:
+    """hk 7647: an intraday/after-hours print is not the settled close."""
+    from app.core.timezone import today_kst
+
+    session = AsyncMock()
+    repository = NHPlugPeriodRepository(session=session)
+    today = today_kst()
+    row = PeriodCandle(
+        symbol="005930",
+        session_date=today.strftime("%Y%m%d"),
+        time_utc=datetime(today.year, today.month, today.day, tzinfo=UTC),
+        open=Decimal("69800"),
+        high=Decimal("70500"),
+        low=Decimal("69600"),
+        close=Decimal("70100"),
+        volume=Decimal("9263135"),
+        value=Decimal("648525000000"),
+    )
+
+    inserted = await repository.insert_missing_kr([row])
+
+    assert inserted == 0
+    session.execute.assert_not_awaited()

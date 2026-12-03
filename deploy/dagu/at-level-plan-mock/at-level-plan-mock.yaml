@@ -1,0 +1,25 @@
+# Level-plan mock executor, Binance spot demo (hk 8211). This file is a Dagu
+# copy; the repository does not register it. Every minute, 24/7 (crypto has no
+# session). One pass reads the latest binance level-plan batch, reconciles the
+# mock journal with the venue and acts: entry limit buys, target and stop limit
+# sells, cancels at expiry. It only reaches the Binance spot DEMO host and the
+# mock journal. The process needs LEVEL_PLAN_MOCK_EXECUTOR_ENABLED=true and the
+# existing demo gates in its env file; without them it refuses before any DB or
+# network access. Registration and the env switch are operator work.
+# Omit --arm so any deployed image keeps the unlabelled spot namespace.
+description: "Level plan mock executor: Binance spot demo entries, targets and stops"
+schedule:
+  - "CRON_TZ=UTC * * * * *"
+max_active_runs: 1
+hist_retention_days: 30
+worker_selector:
+  host: pi
+steps:
+  - name: execute
+    command: docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.level_plan_mock_executor --venue binance_spot_demo --once --confirm
+    timeout_sec: 55
+handler_on:
+  success:
+    command: 'logger -t at-dagu-level-plan-mock "dag=at-level-plan-mock status=success"'
+  failure:
+    command: 'logger -t at-dagu-level-plan-mock "dag=at-level-plan-mock status=failure"'

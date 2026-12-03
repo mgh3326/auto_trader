@@ -26,11 +26,12 @@ from datetime import UTC, date, datetime
 from typing import Annotated, Any, Literal, cast
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, Query
+from redis.exceptions import RedisError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.core.db import get_db
+from app.core.db import AsyncSessionLocal, get_db
 from app.mcp_server.env_utils import _env_int
 from app.schemas.research_minutes_ingest import (
     ResearchMinuteBarItem,
@@ -41,6 +42,8 @@ from app.schemas.research_minutes_ingest import (
 from app.services.research_candles import (
     futures_listing,
     minute_ingest,
+    minute_requests,
+    targets_cache,
     us_day_calendar,
 )
 from app.services.research_candles import session_minutes_collector as collector
@@ -63,6 +66,10 @@ _KST = ZoneInfo("Asia/Seoul")
 #: Read here instead of importing ``app.mcp_server.tooling.shared``, which drags
 #: the whole tool graph (including order tools) into this surface.
 MCP_USER_ID = _env_int("MCP_USER_ID", 1)
+
+#: hk 8216: the targets read answers from the last computed payload per market
+#: (60 s TTL, single-flight, stale-while-revalidate). One per process.
+_TARGETS_CACHE = targets_cache.TargetsCache()
 
 #: A write failure is reported by class name only — a driver message can carry
 #: payload fragments and is never echoed. Bounded to the same shape either way.
@@ -274,14 +281,50 @@ async def ingest_research_minutes(
     )
 
 
+_REQUESTS_PATH = "/api/research-minutes/requests"
+
+
+@router.post(_REQUESTS_PATH)
+async def request_research_minutes(
+    key: minute_requests.RequestKey,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> minute_requests.RequestStatus:
+    try:
+        async with minute_requests.redis_client() as redis:
+            store = minute_requests.RequestStore(redis)
+            existing = await store.get(key)
+            if existing.state != "expired":
+                return existing
+            eligible = await minute_requests.supported(db, key)
+            return await store.submit(key, datetime.now(UTC), eligible=eligible)
+    except RedisError as exc:
+        raise HTTPException(503, "research minute request store unavailable") from exc
+
+
+@router.get(_REQUESTS_PATH)
+async def get_research_minute_request(
+    key: Annotated[minute_requests.RequestKey, Query()],
+) -> minute_requests.RequestStatus:
+    try:
+        async with minute_requests.redis_client() as redis:
+            return await minute_requests.RequestStore(redis).get(key)
+    except RedisError as exc:
+        raise HTTPException(503, "research minute request store unavailable") from exc
+
+
 @router.get(_TARGETS_PATH)
 async def get_research_minute_targets(
     market: Literal["kr", "us"],
-    db: Annotated[AsyncSession, Depends(get_db)],
 ) -> dict[str, Any]:
     # Auth/gate: validated upstream by AuthMiddleware (same token as the ingest).
     # Read-only: build_targets selects symbols; this handler never reads a quote
-    # and never writes.
+    # and never writes. The payload is served from the per-market cache; a
+    # recompute opens its own session, because a background refresh outlives
+    # the request that started it.
+    return await _TARGETS_CACHE.get(market, lambda: _compute_targets(market))
+
+
+async def _compute_targets(market: Literal["kr", "us"]) -> dict[str, Any]:
     try:
         from app.services.brokers.kis.client import KISClient
 
@@ -306,19 +349,24 @@ async def get_research_minute_targets(
         if market == "kr"
         else settings.SESSION_MINUTES_MAX_SYMBOLS_US
     )
-    return await minute_ingest.build_targets_payload(
-        market=market,
-        session=db,
-        kis=kis,
-        user_id=MCP_USER_ID,
-        fixed_symbols_raw=fixed_raw,
-        now=now,
-        screener_top_n=settings.SESSION_MINUTES_SCREENER_TOP_N,
-        max_symbols=max_symbols,
-        fixed_budget=settings.SESSION_MINUTES_BUDGET_FIXED,
-        intraday_budget=settings.SESSION_MINUTES_BUDGET_INTRADAY,
-        screener_budget=settings.SESSION_MINUTES_BUDGET_SCREENER,
-    )
+    async with AsyncSessionLocal() as session, minute_requests.redis_client() as redis:
+        return await minute_ingest.build_targets_payload(
+            market=market,
+            session=session,
+            kis=kis,
+            user_id=MCP_USER_ID,
+            fixed_symbols_raw=fixed_raw,
+            now=now,
+            screener_top_n=settings.SESSION_MINUTES_SCREENER_TOP_N,
+            max_symbols=max_symbols,
+            fixed_budget=settings.SESSION_MINUTES_BUDGET_FIXED,
+            intraday_budget=settings.SESSION_MINUTES_BUDGET_INTRADAY,
+            screener_budget=settings.SESSION_MINUTES_BUDGET_SCREENER,
+            scoring_top_n=settings.SESSION_MINUTES_SCORING_TOP_N,
+            scoring_budget=settings.SESSION_MINUTES_BUDGET_SCORING,
+            on_demand_budget=settings.SESSION_MINUTES_BUDGET_ON_DEMAND,
+            request_store=minute_requests.RequestStore(redis),
+        )
 
 
 __all__ = ["router"]

@@ -1,0 +1,1339 @@
+{
+  "public.crypto_candles_1d": {
+    "columns": {
+      "base_volume": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "close": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "first_received_at": {
+        "nullable": true,
+        "type": "timestamp with time zone"
+      },
+      "high": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "ingested_at": {
+        "nullable": false,
+        "type": "timestamp with time zone"
+      },
+      "instrument_id": {
+        "nullable": false,
+        "type": "bigint"
+      },
+      "is_closed": {
+        "nullable": false,
+        "type": "boolean"
+      },
+      "low": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "open": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "quote_volume": {
+        "nullable": true,
+        "type": "numeric"
+      },
+      "source": {
+        "nullable": false,
+        "type": "text"
+      },
+      "source_event_at": {
+        "nullable": true,
+        "type": "timestamp with time zone"
+      },
+      "time": {
+        "nullable": false,
+        "type": "timestamp with time zone"
+      }
+    },
+    "keys": [
+      {
+        "columns": [
+          "instrument_id"
+        ],
+        "kind": "foreign_key",
+        "references": {
+          "columns": [
+            "id"
+          ],
+          "table": "public.crypto_instruments"
+        }
+      },
+      {
+        "columns": [
+          "instrument_id",
+          "time"
+        ],
+        "kind": "primary_key"
+      }
+    ]
+  },
+  "public.crypto_candles_1d_revisions": {
+    "columns": {
+      "batch_id": {
+        "nullable": false,
+        "type": "text"
+      },
+      "id": {
+        "nullable": false,
+        "type": "bigint"
+      },
+      "instrument_id": {
+        "nullable": false,
+        "type": "bigint"
+      },
+      "kind": {
+        "nullable": false,
+        "type": "text"
+      },
+      "new_base_volume": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "new_close": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "new_high": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "new_is_closed": {
+        "nullable": false,
+        "type": "boolean"
+      },
+      "new_low": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "new_open": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "new_quote_volume": {
+        "nullable": true,
+        "type": "numeric"
+      },
+      "new_source": {
+        "nullable": false,
+        "type": "text"
+      },
+      "observed_at": {
+        "nullable": false,
+        "type": "timestamp with time zone"
+      },
+      "prev_base_volume": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "prev_close": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "prev_high": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "prev_ingested_at": {
+        "nullable": false,
+        "type": "timestamp with time zone"
+      },
+      "prev_is_closed": {
+        "nullable": false,
+        "type": "boolean"
+      },
+      "prev_low": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "prev_open": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "prev_quote_volume": {
+        "nullable": true,
+        "type": "numeric"
+      },
+      "prev_source": {
+        "nullable": false,
+        "type": "text"
+      },
+      "time": {
+        "nullable": false,
+        "type": "timestamp with time zone"
+      }
+    },
+    "keys": [
+      {
+        "columns": [
+          "id"
+        ],
+        "kind": "primary_key"
+      }
+    ]
+  },
+  "public.crypto_candles_1m": {
+    "columns": {
+      "base_volume": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "close": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "high": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "ingested_at": {
+        "nullable": false,
+        "type": "timestamp with time zone"
+      },
+      "instrument_id": {
+        "nullable": false,
+        "type": "bigint"
+      },
+      "is_closed": {
+        "nullable": false,
+        "type": "boolean"
+      },
+      "low": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "open": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "quote_volume": {
+        "nullable": true,
+        "type": "numeric"
+      },
+      "source": {
+        "nullable": false,
+        "type": "text"
+      },
+      "source_event_at": {
+        "nullable": true,
+        "type": "timestamp with time zone"
+      },
+      "taker_buy_base_volume": {
+        "nullable": true,
+        "type": "numeric"
+      },
+      "taker_buy_quote_volume": {
+        "nullable": true,
+        "type": "numeric"
+      },
+      "time": {
+        "nullable": false,
+        "type": "timestamp with time zone"
+      },
+      "trade_count": {
+        "nullable": true,
+        "type": "integer"
+      },
+      "vwap": {
+        "nullable": true,
+        "type": "numeric"
+      }
+    },
+    "keys": [
+      {
+        "columns": [
+          "instrument_id"
+        ],
+        "kind": "foreign_key",
+        "references": {
+          "columns": [
+            "id"
+          ],
+          "table": "public.crypto_instruments"
+        }
+      },
+      {
+        "columns": [
+          "instrument_id",
+          "time"
+        ],
+        "kind": "primary_key"
+      }
+    ]
+  },
+  "public.kr_candles_1d": {
+    "columns": {
+      "close": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "first_received_at": {
+        "nullable": true,
+        "type": "timestamp with time zone"
+      },
+      "high": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "ingested_at": {
+        "nullable": false,
+        "type": "timestamp with time zone"
+      },
+      "low": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "open": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "source": {
+        "nullable": false,
+        "type": "text"
+      },
+      "symbol": {
+        "nullable": false,
+        "type": "text"
+      },
+      "time": {
+        "nullable": false,
+        "type": "timestamp with time zone"
+      },
+      "value": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "venue": {
+        "nullable": false,
+        "type": "text"
+      },
+      "volume": {
+        "nullable": false,
+        "type": "numeric"
+      }
+    },
+    "keys": [
+      {
+        "columns": [
+          "time",
+          "symbol",
+          "venue"
+        ],
+        "kind": "unique"
+      }
+    ]
+  },
+  "public.kr_candles_1d_revisions": {
+    "columns": {
+      "batch_id": {
+        "nullable": false,
+        "type": "text"
+      },
+      "id": {
+        "nullable": false,
+        "type": "bigint"
+      },
+      "kind": {
+        "nullable": false,
+        "type": "text"
+      },
+      "new_close": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "new_high": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "new_low": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "new_open": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "new_source": {
+        "nullable": false,
+        "type": "text"
+      },
+      "new_value": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "new_volume": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "observed_at": {
+        "nullable": false,
+        "type": "timestamp with time zone"
+      },
+      "prev_close": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "prev_high": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "prev_ingested_at": {
+        "nullable": false,
+        "type": "timestamp with time zone"
+      },
+      "prev_low": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "prev_open": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "prev_source": {
+        "nullable": false,
+        "type": "text"
+      },
+      "prev_value": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "prev_volume": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "symbol": {
+        "nullable": false,
+        "type": "text"
+      },
+      "time": {
+        "nullable": false,
+        "type": "timestamp with time zone"
+      },
+      "venue": {
+        "nullable": false,
+        "type": "text"
+      }
+    },
+    "keys": [
+      {
+        "columns": [
+          "id"
+        ],
+        "kind": "primary_key"
+      }
+    ]
+  },
+  "public.kr_candles_1m": {
+    "columns": {
+      "close": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "high": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "low": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "open": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "symbol": {
+        "nullable": false,
+        "type": "text"
+      },
+      "time": {
+        "nullable": false,
+        "type": "timestamp with time zone"
+      },
+      "value": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "venue": {
+        "nullable": false,
+        "type": "text"
+      },
+      "volume": {
+        "nullable": false,
+        "type": "numeric"
+      }
+    },
+    "keys": [
+      {
+        "columns": [
+          "time",
+          "symbol",
+          "venue"
+        ],
+        "kind": "unique"
+      }
+    ]
+  },
+  "public.market_events": {
+    "columns": {
+      "backfilled": {
+        "nullable": true,
+        "type": "boolean"
+      },
+      "category": {
+        "nullable": false,
+        "type": "text"
+      },
+      "company_name": {
+        "nullable": true,
+        "type": "text"
+      },
+      "country": {
+        "nullable": true,
+        "type": "text"
+      },
+      "created_at": {
+        "nullable": false,
+        "type": "timestamp with time zone"
+      },
+      "currency": {
+        "nullable": true,
+        "type": "text"
+      },
+      "effective_at": {
+        "nullable": true,
+        "type": "timestamp with time zone"
+      },
+      "event_date": {
+        "nullable": false,
+        "type": "date"
+      },
+      "event_uuid": {
+        "nullable": false,
+        "type": "uuid"
+      },
+      "fetched_at": {
+        "nullable": true,
+        "type": "timestamp with time zone"
+      },
+      "first_received_at": {
+        "nullable": true,
+        "type": "timestamp with time zone"
+      },
+      "fiscal_quarter": {
+        "nullable": true,
+        "type": "integer"
+      },
+      "fiscal_year": {
+        "nullable": true,
+        "type": "integer"
+      },
+      "group_key": {
+        "nullable": true,
+        "type": "text"
+      },
+      "id": {
+        "nullable": false,
+        "type": "bigint"
+      },
+      "importance": {
+        "nullable": true,
+        "type": "integer"
+      },
+      "instrument_type": {
+        "nullable": true,
+        "type": "text"
+      },
+      "market": {
+        "nullable": false,
+        "type": "text"
+      },
+      "provider_created_at": {
+        "nullable": true,
+        "type": "timestamp with time zone"
+      },
+      "provider_created_raw": {
+        "nullable": true,
+        "type": "text"
+      },
+      "provider_updated_at": {
+        "nullable": true,
+        "type": "timestamp with time zone"
+      },
+      "provider_updated_raw": {
+        "nullable": true,
+        "type": "text"
+      },
+      "published_at": {
+        "nullable": true,
+        "type": "timestamp with time zone"
+      },
+      "published_date": {
+        "nullable": true,
+        "type": "date"
+      },
+      "published_offset": {
+        "nullable": true,
+        "type": "text"
+      },
+      "published_precision": {
+        "nullable": true,
+        "type": "text"
+      },
+      "raw_payload_json": {
+        "nullable": true,
+        "type": "jsonb"
+      },
+      "redistributable": {
+        "nullable": true,
+        "type": "boolean"
+      },
+      "release_time_local": {
+        "nullable": true,
+        "type": "timestamp without time zone"
+      },
+      "release_time_utc": {
+        "nullable": true,
+        "type": "timestamp with time zone"
+      },
+      "relevance": {
+        "nullable": true,
+        "type": "text"
+      },
+      "relevance_basis": {
+        "nullable": true,
+        "type": "text"
+      },
+      "relevance_state": {
+        "nullable": true,
+        "type": "text"
+      },
+      "revised_at": {
+        "nullable": true,
+        "type": "timestamp with time zone"
+      },
+      "source": {
+        "nullable": false,
+        "type": "text"
+      },
+      "source_event_id": {
+        "nullable": true,
+        "type": "text"
+      },
+      "source_timezone": {
+        "nullable": true,
+        "type": "text"
+      },
+      "source_url": {
+        "nullable": true,
+        "type": "text"
+      },
+      "status": {
+        "nullable": false,
+        "type": "text"
+      },
+      "symbol": {
+        "nullable": true,
+        "type": "text"
+      },
+      "symbols": {
+        "nullable": true,
+        "type": "text[]"
+      },
+      "time_hint": {
+        "nullable": true,
+        "type": "text"
+      },
+      "title": {
+        "nullable": true,
+        "type": "text"
+      },
+      "updated_at": {
+        "nullable": false,
+        "type": "timestamp with time zone"
+      }
+    },
+    "keys": [
+      {
+        "columns": [
+          "id"
+        ],
+        "kind": "primary_key"
+      },
+      {
+        "columns": [
+          "event_uuid"
+        ],
+        "kind": "unique"
+      }
+    ]
+  },
+  "public.us_candles_1d": {
+    "columns": {
+      "adj_close": {
+        "nullable": true,
+        "type": "numeric"
+      },
+      "close": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "exchange": {
+        "nullable": false,
+        "type": "text"
+      },
+      "first_received_at": {
+        "nullable": true,
+        "type": "timestamp with time zone"
+      },
+      "high": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "ingested_at": {
+        "nullable": false,
+        "type": "timestamp with time zone"
+      },
+      "low": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "open": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "source": {
+        "nullable": false,
+        "type": "text"
+      },
+      "symbol": {
+        "nullable": false,
+        "type": "text"
+      },
+      "time": {
+        "nullable": false,
+        "type": "timestamp with time zone"
+      },
+      "value": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "volume": {
+        "nullable": false,
+        "type": "numeric"
+      }
+    },
+    "keys": [
+      {
+        "columns": [
+          "time",
+          "symbol",
+          "exchange"
+        ],
+        "kind": "unique"
+      }
+    ]
+  },
+  "public.us_candles_1d_revisions": {
+    "columns": {
+      "batch_id": {
+        "nullable": false,
+        "type": "text"
+      },
+      "exchange": {
+        "nullable": false,
+        "type": "text"
+      },
+      "id": {
+        "nullable": false,
+        "type": "bigint"
+      },
+      "kind": {
+        "nullable": false,
+        "type": "text"
+      },
+      "new_adj_close": {
+        "nullable": true,
+        "type": "numeric"
+      },
+      "new_close": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "new_high": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "new_low": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "new_open": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "new_source": {
+        "nullable": false,
+        "type": "text"
+      },
+      "new_value": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "new_volume": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "observed_at": {
+        "nullable": false,
+        "type": "timestamp with time zone"
+      },
+      "prev_adj_close": {
+        "nullable": true,
+        "type": "numeric"
+      },
+      "prev_close": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "prev_high": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "prev_ingested_at": {
+        "nullable": false,
+        "type": "timestamp with time zone"
+      },
+      "prev_low": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "prev_open": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "prev_source": {
+        "nullable": false,
+        "type": "text"
+      },
+      "prev_value": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "prev_volume": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "symbol": {
+        "nullable": false,
+        "type": "text"
+      },
+      "time": {
+        "nullable": false,
+        "type": "timestamp with time zone"
+      }
+    },
+    "keys": [
+      {
+        "columns": [
+          "id"
+        ],
+        "kind": "primary_key"
+      }
+    ]
+  },
+  "public.us_candles_1m": {
+    "columns": {
+      "close": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "exchange": {
+        "nullable": false,
+        "type": "text"
+      },
+      "high": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "low": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "open": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "symbol": {
+        "nullable": false,
+        "type": "text"
+      },
+      "time": {
+        "nullable": false,
+        "type": "timestamp with time zone"
+      },
+      "value": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "volume": {
+        "nullable": false,
+        "type": "numeric"
+      }
+    },
+    "keys": [
+      {
+        "columns": [
+          "time",
+          "symbol",
+          "exchange"
+        ],
+        "kind": "unique"
+      }
+    ]
+  },
+  "research.kr_auction_minute_revisions": {
+    "columns": {
+      "close": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "high": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "low": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "open": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "revised_at": {
+        "nullable": false,
+        "type": "timestamp with time zone"
+      },
+      "symbol": {
+        "nullable": false,
+        "type": "text"
+      },
+      "time_utc": {
+        "nullable": false,
+        "type": "timestamp with time zone"
+      },
+      "value": {
+        "nullable": true,
+        "type": "numeric"
+      },
+      "venue": {
+        "nullable": false,
+        "type": "text"
+      },
+      "volume": {
+        "nullable": false,
+        "type": "numeric"
+      }
+    },
+    "keys": [
+      {
+        "columns": [
+          "time_utc",
+          "symbol",
+          "venue"
+        ],
+        "kind": "primary_key"
+      }
+    ]
+  },
+  "research.kr_auction_observations": {
+    "columns": {
+      "batch_id": {
+        "nullable": false,
+        "type": "text"
+      },
+      "best_ask_price": {
+        "nullable": true,
+        "type": "numeric"
+      },
+      "best_ask_qty": {
+        "nullable": true,
+        "type": "numeric"
+      },
+      "best_bid_price": {
+        "nullable": true,
+        "type": "numeric"
+      },
+      "best_bid_qty": {
+        "nullable": true,
+        "type": "numeric"
+      },
+      "expected_change_pct": {
+        "nullable": true,
+        "type": "numeric"
+      },
+      "expected_price": {
+        "nullable": true,
+        "type": "numeric"
+      },
+      "expected_qty": {
+        "nullable": true,
+        "type": "numeric"
+      },
+      "field_reasons": {
+        "nullable": false,
+        "type": "jsonb"
+      },
+      "first_received_at": {
+        "nullable": false,
+        "type": "timestamp with time zone"
+      },
+      "frame_sha256": {
+        "nullable": false,
+        "type": "text"
+      },
+      "phase": {
+        "nullable": false,
+        "type": "text"
+      },
+      "provider_time_raw": {
+        "nullable": true,
+        "type": "text"
+      },
+      "provider_time_utc": {
+        "nullable": true,
+        "type": "timestamp with time zone"
+      },
+      "session_date": {
+        "nullable": false,
+        "type": "date"
+      },
+      "source": {
+        "nullable": false,
+        "type": "text"
+      },
+      "symbol": {
+        "nullable": false,
+        "type": "text"
+      },
+      "tr_id": {
+        "nullable": false,
+        "type": "text"
+      },
+      "venue": {
+        "nullable": false,
+        "type": "text"
+      }
+    },
+    "keys": [
+      {
+        "columns": [
+          "symbol",
+          "session_date",
+          "phase",
+          "venue",
+          "tr_id",
+          "frame_sha256"
+        ],
+        "kind": "primary_key"
+      }
+    ]
+  },
+  "research.kr_candles_1m": {
+    "columns": {
+      "batch_id": {
+        "nullable": false,
+        "type": "text"
+      },
+      "close": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "high": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "low": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "open": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "retrieved_at": {
+        "nullable": false,
+        "type": "timestamp with time zone"
+      },
+      "session_date_kst": {
+        "nullable": false,
+        "type": "date"
+      },
+      "session_segment": {
+        "nullable": false,
+        "type": "text"
+      },
+      "source": {
+        "nullable": false,
+        "type": "text"
+      },
+      "symbol": {
+        "nullable": false,
+        "type": "text"
+      },
+      "time_utc": {
+        "nullable": false,
+        "type": "timestamp with time zone"
+      },
+      "value": {
+        "nullable": true,
+        "type": "numeric"
+      },
+      "venue": {
+        "nullable": false,
+        "type": "text"
+      },
+      "volume": {
+        "nullable": false,
+        "type": "numeric"
+      }
+    },
+    "keys": [
+      {
+        "columns": [
+          "time_utc",
+          "symbol",
+          "venue"
+        ],
+        "kind": "unique"
+      }
+    ]
+  },
+  "research.kr_candles_1m_toss": {
+    "columns": {
+      "batch_id": {
+        "nullable": false,
+        "type": "text"
+      },
+      "close": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "high": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "is_padding": {
+        "nullable": false,
+        "type": "boolean"
+      },
+      "low": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "open": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "pre_nxt": {
+        "nullable": true,
+        "type": "boolean"
+      },
+      "retrieved_at": {
+        "nullable": false,
+        "type": "timestamp with time zone"
+      },
+      "session_date_kst": {
+        "nullable": false,
+        "type": "date"
+      },
+      "session_segment": {
+        "nullable": false,
+        "type": "text"
+      },
+      "source": {
+        "nullable": false,
+        "type": "text"
+      },
+      "symbol": {
+        "nullable": false,
+        "type": "text"
+      },
+      "time_utc": {
+        "nullable": false,
+        "type": "timestamp with time zone"
+      },
+      "value": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "value_semantics": {
+        "nullable": false,
+        "type": "text"
+      },
+      "volume": {
+        "nullable": false,
+        "type": "numeric"
+      }
+    },
+    "keys": [
+      {
+        "columns": [
+          "time_utc",
+          "symbol"
+        ],
+        "kind": "unique"
+      }
+    ]
+  },
+  "research.kr_futures_candles_1m": {
+    "columns": {
+      "batch_id": {
+        "nullable": false,
+        "type": "text"
+      },
+      "close": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "contract_month": {
+        "nullable": false,
+        "type": "text"
+      },
+      "high": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "low": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "open": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "product": {
+        "nullable": false,
+        "type": "text"
+      },
+      "retrieved_at": {
+        "nullable": false,
+        "type": "timestamp with time zone"
+      },
+      "roll_state": {
+        "nullable": false,
+        "type": "text"
+      },
+      "session_date": {
+        "nullable": true,
+        "type": "date"
+      },
+      "session_segment": {
+        "nullable": false,
+        "type": "text"
+      },
+      "source": {
+        "nullable": false,
+        "type": "text"
+      },
+      "symbol": {
+        "nullable": false,
+        "type": "text"
+      },
+      "time_utc": {
+        "nullable": false,
+        "type": "timestamp with time zone"
+      },
+      "volume": {
+        "nullable": false,
+        "type": "numeric"
+      }
+    },
+    "keys": [
+      {
+        "columns": [
+          "time_utc",
+          "symbol"
+        ],
+        "kind": "primary_key"
+      }
+    ]
+  },
+  "research.us_candles_1m": {
+    "columns": {
+      "batch_id": {
+        "nullable": false,
+        "type": "text"
+      },
+      "close": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "high": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "low": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "open": {
+        "nullable": false,
+        "type": "numeric"
+      },
+      "retrieved_at": {
+        "nullable": false,
+        "type": "timestamp with time zone"
+      },
+      "session_date": {
+        "nullable": false,
+        "type": "date"
+      },
+      "session_segment": {
+        "nullable": false,
+        "type": "text"
+      },
+      "source": {
+        "nullable": false,
+        "type": "text"
+      },
+      "symbol": {
+        "nullable": false,
+        "type": "text"
+      },
+      "time_utc": {
+        "nullable": false,
+        "type": "timestamp with time zone"
+      },
+      "value": {
+        "nullable": true,
+        "type": "numeric"
+      },
+      "venue": {
+        "nullable": false,
+        "type": "text"
+      },
+      "volume": {
+        "nullable": false,
+        "type": "numeric"
+      }
+    },
+    "keys": [
+      {
+        "columns": [
+          "time_utc",
+          "symbol",
+          "venue"
+        ],
+        "kind": "primary_key"
+      }
+    ]
+  }
+}

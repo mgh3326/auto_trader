@@ -18,6 +18,11 @@ from app.schemas.execution_ledger import (
 )
 from app.services.execution_ledger.normalizers import to_execution_ledger_upsert
 from app.services.execution_ledger.repository import ExecutionLedgerRepository
+from app.services.execution_ledger.run_scope import (
+    KIS_MARKETS,
+    build_notes,
+    normalize_markets,
+)
 from app.services.filled_orders_service import fetch_filled_orders
 
 logger = logging.getLogger(__name__)
@@ -36,6 +41,17 @@ def _format_fetch_errors(errors: list[Any]) -> str:
         else:
             parts.append(str(error))
     return "; ".join(parts)
+
+
+def _resolve_run_markets(
+    broker: Broker, markets: tuple[str, ...] | list[str] | None
+) -> tuple[str, ...]:
+    """Markets one run reads: KIS defaults to both, Upbit is always crypto."""
+    if broker == "upbit":
+        if markets is not None:
+            raise ValueError("markets is only selectable for broker=kis")
+        return ("crypto",)
+    return normalize_markets(KIS_MARKETS if markets is None else markets)
 
 
 def _resolve_run_window(
@@ -74,7 +90,9 @@ class ExecutionLedgerReconciler:
         end_at: datetime | None = None,
         max_pages: int = 100,
         dry_run: bool = True,
+        markets: tuple[str, ...] | list[str] | None = None,
     ) -> ReconcileDiff:
+        run_markets = _resolve_run_markets(broker, markets)
         if not dry_run and not settings.EXECUTION_LEDGER_COMMIT_ENABLED:
             raise ExecutionLedgerCommitDisabledError(
                 "EXECUTION_LEDGER_COMMIT_ENABLED is false; commit mode is disabled"
@@ -96,6 +114,7 @@ class ExecutionLedgerReconciler:
                 end_at=window_end,
                 max_pages=max_pages,
                 source_run_id=run_id,
+                markets=run_markets,
             )
             for fill in fills:
                 status = await self.repo.classify_fill(fill)
@@ -136,7 +155,7 @@ class ExecutionLedgerReconciler:
                     committed_insert=diff.committed_insert,
                     committed_update=diff.committed_update,
                     error_summary=error_summary,
-                    notes="commit disabled" if dry_run else None,
+                    notes=build_notes(run_markets, dry_run=dry_run),
                 )
             )
         return diff
@@ -150,12 +169,13 @@ class ExecutionLedgerReconciler:
         end_at: datetime,
         max_pages: int,
         source_run_id: uuid.UUID,
+        markets: tuple[str, ...] = KIS_MARKETS,
     ) -> list[ExecutionLedgerUpsert]:
         days = max(1, int(((end_at - start_at).total_seconds() + 86399) / 86400))
-        markets = "crypto" if broker == "upbit" else "kr,us"
+        markets_arg = "crypto" if broker == "upbit" else ",".join(markets)
         result = await self.fetcher(
             days=days,
-            markets=markets,
+            markets=markets_arg,
             min_amount=0,
             include_indicators=False,
             start_at=start_at,
@@ -166,7 +186,7 @@ class ExecutionLedgerReconciler:
         if errors:
             raise RuntimeError(
                 "Filled-orders fetch returned errors "
-                f"broker={broker} markets={markets} "
+                f"broker={broker} markets={markets_arg} "
                 f"start_at={start_at.isoformat()} end_at={end_at.isoformat()}: "
                 f"{_format_fetch_errors(errors)}"
             )

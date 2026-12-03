@@ -277,3 +277,25 @@ to confirm only the requested symbols gained `manual_import` rows.
 ## Phase 7: UI Verification
 
 Open `/invest/my?tab=sellHistory` and confirm matched rows show 판매수익/수익률 and currency summary cards render.
+
+## KIS US 이력 재조회 (hk 8059, 2026-11-30 ~ 2026-12-02)
+
+KIS 해외 일별 주문 이력의 연속 페이지(page 2)가 SYDB0050 으로 막혀 US 대사가 실패한 구간을
+다시 읽는다. 읽기는 (일 → 방향 → 종목 → 주문번호) 순으로 좁혀지며 닫힌 실패는
+`reason=narrowed_partition_incomplete` 와 가장 깊은 분할(`day= side= symbol= order=`)을 이름으로 댄다.
+윈도우 날짜는 UTC 이며 US 읽기는 그 KST 일수만큼 나눈다(최대 14일).
+
+실행은 설계 세션만 한다. 먼저 dry-run 이다(원장에 쓰지 않는다):
+
+```bash
+uv run python -m scripts.reconcile_execution_ledger \
+  --broker kis --markets us \
+  --start-date 2026-11-30 --end-date 2026-12-02 \
+  --max-pages 100 --dry-run
+```
+
+확인할 것: JSON 에 에러가 없고(`error_summary` NULL), SMH 448.85 와 NVDA 151.30 브로커 체결이
+`would_insert`(또는 이미 있으면 `unchanged`)에 있으며, SMH 453.42 는 별도 주문으로 따로 보여야 한다.
+`narrowed_partition_incomplete` 로 실패하면 상세의 분할(예: `symbol=SMH order=…`)을 보고하고 commit 하지 않는다.
+dry-run 이 깨끗할 때만 `EXECUTION_LEDGER_COMMIT_ENABLED=true` 환경에서 `--dry-run` 대신 `--commit` 으로
+같은 명령을 한 번 실행하고, 뒤이어 위 Phase 3 SQL(해당 일자)로 SMH·NVDA 행과 run audit 을 확인한다.

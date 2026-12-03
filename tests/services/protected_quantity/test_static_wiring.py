@@ -26,6 +26,8 @@ _SEND_TARGETS = frozenset(
         "cancel_and_reorder",
         "place_order",
         "modify_order",
+        # hk 7422: the KIS US day-market transport (buy and sell legs).
+        "place_limit",
     }
 )
 _SEND_TREES = ("app", "scripts")
@@ -259,6 +261,18 @@ _CALLER_CLASSIFICATION = {
         "mock_only",
         1,
     ),
+    # hk 7422: the P6 day-market pilot sends one share per leg; its sell leg
+    # takes the protected-quantity lease and evaluates it before the POST.
+    "app/services/kis_us_daymarket_pilot/broker.py:KisDaymarketBroker.submit:place_limit": (
+        "p6_g1_lease",
+        1,
+    ),
+    # hk 8211: the level-plan mock executor sends Binance spot DEMO limit orders
+    # only, through the mock journal CAS; no live account or protected quantity.
+    "app/services/level_plan_mock_executor/runner.py:Executor._place:place_limit": (
+        "mock_only",
+        1,
+    ),
 }
 
 
@@ -369,6 +383,17 @@ def _imports_target_module(relative_path: Path, target: str) -> bool:
             if any(alias.name == target for alias in node.names):
                 return True
     return False
+
+
+def test_p6_day_market_sell_holds_the_protected_lease_before_its_send() -> None:
+    source = (ROOT / "app/services/kis_us_daymarket_pilot/broker.py").read_text(
+        encoding="utf-8"
+    )
+    broker = source[source.index("class KisDaymarketBroker") :]
+    submit = broker[broker.index("async def submit") : broker.index("async def cancel")]
+    assert submit.index("prepare_live_sell_lease") < submit.index("place_limit")
+    assert submit.index("lease.evaluate") < submit.index("place_limit")
+    assert "release_live_sell_lease_preserving_outcome" in submit
 
 
 def test_c9_c10_dormant_us_surfaces_have_no_runtime_wiring() -> None:

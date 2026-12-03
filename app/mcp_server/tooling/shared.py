@@ -14,7 +14,7 @@ from app.core.price_rounding import (
     to_float,
     to_optional_float,
 )
-from app.core.symbol import to_db_symbol
+from app.core.symbol import to_db_symbol, to_upbit_symbol
 from app.mcp_server.caller_input_errors import CallerInputError
 from app.mcp_server.env_utils import _env_int
 from app.mcp_server.tick_size import adjust_tick_size_kr
@@ -160,7 +160,15 @@ def resolve_market_type(symbol: str, market: str | None) -> tuple[str, str]:
     if market_type == "crypto":
         symbol = symbol.upper()
         if not is_crypto_market(symbol):
-            raise CallerInputError("crypto symbols must include KRW-/USDT- prefix")
+            # hk 7418: a bare base symbol (SAHARA, BTC) resolves to the KRW-*
+            # Upbit market via to_upbit_symbol — the same contract get_bars
+            # already applies for market=crypto. Symbols that already carry a
+            # non-Upbit dash shape still fail prefix validation.
+            resolved = to_upbit_symbol(symbol)
+            if is_crypto_market(resolved):
+                symbol = resolved
+            else:
+                raise CallerInputError("crypto symbols must include KRW-/USDT- prefix")
         return "crypto", symbol
 
     if market_type == "equity_kr":

@@ -386,8 +386,9 @@ async def test_krx_auction_read_failure_keeps_base_quote(monkeypatch):
 async def test_regular_session_output_is_golden_plus_price_kind_keys(monkeypatch):
     """Acceptance 3: the KRX regular-session quote is the pre-change output.
 
-    The golden below was captured from f20fad433 before this change. Only the
-    two new keys (price_kind, price_session) are added.
+    The golden below was captured from f20fad433 before this change. The two
+    price_kind keys were added then; hk 8192 adds the trade-time fields
+    (last_trade_at, received_at, session_date, price_as_of_kind).
     """
 
     class DailyOnly:
@@ -427,14 +428,18 @@ async def test_regular_session_output_is_golden_plus_price_kind_keys(monkeypatch
         "krx_after_tradable_reason": "lookup_failed",
         "krx_after_tradable_source": "krx_after_market_eligibility",
         "krx_after_tradable_stale": True,
+        "last_trade_at": None,
         "low": 99.0,
         "open": 100.0,
         "previous_close": 100.0,
         "price": 105.0,
         "price_as_of": "2024-01-02T00:00:00+09:00",
+        "price_as_of_kind": "date_only",
         "price_freshness": "stale",
         "price_unavailable_reason": "stale_price_asof",
         "price_usable": False,
+        "received_at": REGULAR_NOW.isoformat(),
+        "session_date": "2024-01-02",
         "source": "kis",
         "symbol": "005930",
         "value": 105000.0,

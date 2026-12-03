@@ -247,13 +247,34 @@ async def test_untrusted_stored_market_cap_source_cannot_pass_quality_gate(db_se
 
 
 @pytest.mark.asyncio
-async def test_returns_none_when_no_persisted_support_artifact():
+async def test_absent_support_partition_reports_closed_reason_not_none():
+    """hk 7418: a successful partition lookup with zero support rows is a
+    determinate 'partition absent' state (producer never committed), not an
+    undetermined None — the caller must be able to say which closed reason."""
     from unittest.mock import AsyncMock, MagicMock
 
     no_partition = MagicMock()
     no_partition.scalar_one_or_none.return_value = None
     session = MagicMock()
     session.execute = AsyncMock(return_value=no_partition)
+
+    result = await load_support_proximity_from_snapshots(session, market="kr")
+
+    assert result is not None
+    assert result.rows == []
+    assert result.partition_date is None
+    assert result.degradation_reason == "snapshot_partition_absent"
+
+
+@pytest.mark.asyncio
+async def test_partition_lookup_failure_still_returns_none():
+    """hk 7418: an unreadable partition lookup stays undetermined (None) so the
+    tool keeps the generic snapshot_missing closed reason, never a fabricated
+    absent verdict."""
+    from unittest.mock import AsyncMock, MagicMock
+
+    session = MagicMock()
+    session.execute = AsyncMock(side_effect=RuntimeError("db down"))
 
     result = await load_support_proximity_from_snapshots(session, market="kr")
     assert result is None

@@ -85,8 +85,13 @@ def momentum_upsert_from_row(
     order_type: str,
     source: str = "naver_stock",
     surface: str = "domestic_market_stock_default",
+    first_received_at: dt.datetime | None = None,
 ) -> MomentumEventUpsert:
-    """One parsed Naver stock row -> snapshot payload (shared with hk 6154)."""
+    """One parsed Naver stock row -> snapshot payload (shared with hk 6154).
+
+    ``first_received_at`` is our receipt time of the surface (hk 8203). Callers
+    that leave it ``None`` keep the previous payload shape.
+    """
     return MomentumEventUpsert(
         snapshot_at=snapshot_at,
         trading_date=trading_date,
@@ -104,6 +109,7 @@ def momentum_upsert_from_row(
         volume=row.volume,
         trade_value=row.trade_value,
         market_cap=row.market_cap,
+        first_received_at=first_received_at,
         raw_payload=row.raw_payload,
     )
 

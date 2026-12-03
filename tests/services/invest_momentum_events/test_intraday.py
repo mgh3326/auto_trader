@@ -589,3 +589,33 @@ def test_nothing_new_writes_the_screener_pick_log_or_registers_a_schedule() -> N
         text = (REPO / relative).read_text(encoding="utf-8")
         for token in ("screener_pick_log", "broker.task", "app.core.scheduler"):
             assert token not in text, (relative, token)
+
+
+@pytest.mark.asyncio
+async def test_kr_rows_are_stamped_with_their_surface_receipt_time() -> None:
+    """hk 8203: each KR surface's rows carry the receipt time read after its fetch."""
+    received_up = dt.datetime(2026, 11, 24, 1, 6, 12, tzinfo=dt.UTC)
+    received_price_top = dt.datetime(2026, 11, 24, 1, 9, 30, tzinfo=dt.UTC)
+    ticks = iter(
+        [
+            received_up,
+            dt.datetime(2026, 11, 24, 1, 7, 0, tzinfo=dt.UTC),
+            received_price_top,
+        ]
+    )
+    fetcher = FakeFetcher({"up": [ROW], "down": [], "priceTop": [ROW]})
+    report = await intraday.run_intraday_movers(
+        fetcher=fetcher,
+        session=FakeSession(),  # type: ignore[arg-type]
+        now=NOW,
+        commit=True,
+        is_session_day=lambda day: True,
+        clock=lambda: next(ticks),
+    )
+    assert all(s.written or s.row_count == 0 for s in report.surfaces)
+    stamped = {
+        order: payload.first_received_at
+        for (_, order, _), payload in MemoryRepo.rows.items()
+    }
+    assert stamped == {"up": received_up, "priceTop": received_price_top}
+    assert all(p.first_received_at is not None for p in MemoryRepo.rows.values())

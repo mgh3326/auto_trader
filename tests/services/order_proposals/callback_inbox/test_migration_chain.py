@@ -122,18 +122,31 @@ _POST_PARENT_TABLES: tuple[str, ...] = (
     "public.kr_market_breadth",
     "public.kr_market_investor_net",
     "public.kr_market_deposit_credit",
+    # hk 8034 investor-flow revision/intraday tables are migration-owned and later.
+    "public.kr_market_investor_net_revisions",
+    "public.kr_market_investor_intraday",
     # hk 7288 KR short/lending/credit tables are migration-owned and later than the parent.
     "public.kr_short_selling_daily",
     "public.kr_securities_lending_daily",
     "public.kr_credit_trades_daily",
+    # hk 8200 KOFIA FreeSIS tables are migration-owned and later than the parent.
+    "public.kofia_market_funds_daily",
+    "public.kofia_credit_balance_daily",
+    "public.kofia_securities_lending_daily",
     # hk 7347 KRX short-balance research table is migration-owned and later than the parent.
     "public.kr_krx_short_balance_daily",
     # hk 6586 KRX official daily table is migration-owned and also later than the parent.
     "public.krx_official_daily",
+    "public.krx_official_daily_market_completions",
     "public.krx_short_daily",
     # hk 7356 Upbit candidate snapshots (rows reference snapshots, so first).
     "public.upbit_exec_candidate_rows",
     "public.upbit_exec_candidate_snapshots",
+    # hk 7464 level plans (rows reference batches, so rows first).
+    "public.level_plans",
+    "public.level_plan_batches",
+    # hk 8035 KR program-trading observations are migration-owned and later than the parent.
+    "public.kr_program_trading_observations",
     # hk 5421 sleeve send records are migration-owned and later than the parent.
     "review.kiwoom_mock_sleeve_sends",
     # hk 6409 official-event backfill requests are later than the parent.
@@ -206,6 +219,10 @@ _POST_PARENT_TABLES: tuple[str, ...] = (
     "review.mandate_terms",
     "review.mandate_approvals",
     "review.mandate_approval_requests",
+    # hk 7456 shadow tables reference the sleeve and each other.
+    "review.kis_us_day_shadow_children",
+    "review.kis_us_day_shadow_intents",
+    "review.kis_us_day_shadow_mandates",
     # ROB-1470 sleeve tables are later than this boundary (versions first; the
     # order_proposals.sleeve_id column referencing them is dropped before).
     "review.strategy_sleeve_versions",
@@ -263,6 +280,15 @@ async def scratch_database() -> AsyncIterator[str]:
                         text(f'CREATE SCHEMA IF NOT EXISTS "{schema}"')
                     )
                 await connection.run_sync(Base.metadata.create_all)
+                # The new alert ORM tables belong to a later migration boundary.
+                await connection.execute(
+                    text("DROP TABLE research.tradingview_alert_duplicates")
+                )
+                await connection.execute(text("DROP TABLE research.tradingview_alerts"))
+                # hk 7857 tables are migration-owned but current metadata creates
+                # them here; drop them so the upgrade chain exercises their DDL.
+                await connection.execute(text("DROP TABLE public.toss_ai_signal_news"))
+                await connection.execute(text("DROP TABLE public.toss_ai_signals"))
                 # hk 6784 fee fields are post-parent columns materialized by
                 # current metadata; let the migration add them during replay.
                 await connection.execute(
@@ -343,7 +369,11 @@ async def scratch_database() -> AsyncIterator[str]:
                     "kr_market_breadth",
                     "kr_market_investor_net",
                     "kr_market_deposit_credit",
+                    "kr_market_investor_net_revisions",
+                    "kr_market_investor_intraday",
                     "krx_official_daily",
+                    # hk 8270: completion evidence has its own insert-only triggers.
+                    "krx_official_daily_market_completions",
                     "krx_short_daily",
                 ):
                     for suffix in ("insert_only", "no_truncate"):

@@ -13,14 +13,13 @@ import asyncio
 import fcntl
 import hashlib
 import json
-import math
 import os
 import re
 import sqlite3
 import time
 from collections.abc import Iterator, Sequence
 from dataclasses import asdict, dataclass
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -30,45 +29,26 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from dotenv import dotenv_values
 
+from research.toss_phase2.contract import (  # noqa: F401  (re-exported contract)
+    KST,
+    NULLABLE_COLUMNS,
+    REQUIRED_COLUMNS,
+    SOURCE,
+    STAGING_CONTRACT,
+    VALID_SESSION_SEGMENTS,
+    VALUE_SEMANTICS,
+    StagingContractError,
+)
+from research.toss_phase2.contract import (
+    validate_batch as _contract_validate_batch,
+)
+
 TARGET_TABLE = "research.kr_candles_1m_toss"
 EXPECTED_DB_ROLE = "auto_trader_kr_backfill"
-SOURCE = "TOSS"
-VALUE_SEMANTICS = "CLOSE_X_VOLUME_SYNTHETIC"
-STAGING_CONTRACT = "STAGING_ONLY_NOT_BACKTEST_INPUT"
-VALID_SESSION_SEGMENTS = frozenset({"NXT_PRE", "KRX_REGULAR", "NXT_POST"})
-
-# This order is deliberately shared by Parquet reads, COPY records, the temp
-# table, and the target INSERT.  It is the entire physical target schema: no
-# public relation or KRX-only research table appears in this loader.
-REQUIRED_COLUMNS = (
-    "time_utc",
-    "session_date_kst",
-    "symbol",
-    "session_segment",
-    "source",
-    "open",
-    "high",
-    "low",
-    "close",
-    "volume",
-    "value",
-    "value_semantics",
-    "is_padding",
-    "pre_nxt",
-    "retrieved_at",
-    "batch_id",
-)
-NULLABLE_COLUMNS = frozenset({"pre_nxt"})
 DEFAULT_MIN_FRAGMENT_AGE_SECONDS = 120
 DEFAULT_COMMIT_ROWS = 20_000
 PREFLIGHT_FRAGMENT_CHUNK = 500
 STATE_VERSION = 1
-KST = timezone(timedelta(hours=9))
-# Staging values are emitted as IEEE-754 doubles.  This admits only the
-# round-off expected from serialising ``close * volume``, not a materially
-# different synthetic value.
-VALUE_RELATIVE_TOLERANCE = 1e-12
-VALUE_ABSOLUTE_TOLERANCE = 1e-6
 
 
 class LoadStopped(RuntimeError):
@@ -356,99 +336,15 @@ def _validate_batch(
     batch_id: str,
     path: Path,
 ) -> None:
-    for name in REQUIRED_COLUMNS:
-        if name not in NULLABLE_COLUMNS and _column(batch, name).null_count:
-            raise StagingValidationError(f"null_required_value:{name}:{path.name}")
-
-    segments = set(_column(batch, "session_segment").to_pylist())
-    invalid_segments = segments - VALID_SESSION_SEGMENTS
-    if invalid_segments:
-        raise StagingValidationError(
-            "session_segment_unclassifiable:"
-            + ",".join(sorted(str(value) for value in invalid_segments))
-            + f":{path.name}"
+    try:
+        _contract_validate_batch(
+            batch,
+            symbol=symbol,
+            batch_id=batch_id,
+            path_name=path.name,
         )
-    if any(value != symbol for value in _column(batch, "symbol").to_pylist()):
-        raise StagingValidationError(f"fragment_symbol_row_mismatch:{path.name}")
-    if any(value != SOURCE for value in _column(batch, "source").to_pylist()):
-        raise StagingValidationError(f"unexpected_row_source:{path.name}")
-    if any(
-        value != VALUE_SEMANTICS
-        for value in _column(batch, "value_semantics").to_pylist()
-    ):
-        raise StagingValidationError(f"unexpected_row_value_semantics:{path.name}")
-    if any(value != batch_id for value in _column(batch, "batch_id").to_pylist()):
-        raise StagingValidationError(f"fragment_batch_id_row_mismatch:{path.name}")
-
-    times = _column(batch, "time_utc").to_pylist()
-    dates = _column(batch, "session_date_kst").to_pylist()
-    for timestamp, session_date in zip(times, dates, strict=True):
-        if timestamp.tzinfo is None or timestamp.astimezone(KST).date() != session_date:
-            raise StagingValidationError(f"session_date_timestamp_mismatch:{path.name}")
-        if timestamp.second or timestamp.microsecond:
-            raise StagingValidationError(f"non_minute_timestamp:{path.name}")
-
-    opens = _column(batch, "open").to_pylist()
-    highs = _column(batch, "high").to_pylist()
-    lows = _column(batch, "low").to_pylist()
-    closes = _column(batch, "close").to_pylist()
-    volumes = _column(batch, "volume").to_pylist()
-    values = _column(batch, "value").to_pylist()
-    for open_, high, low, close, volume, value in zip(
-        opens,
-        highs,
-        lows,
-        closes,
-        volumes,
-        values,
-        strict=True,
-    ):
-        try:
-            open_float = float(open_)
-            high_float = float(high)
-            low_float = float(low)
-            close_float = float(close)
-            volume_float = float(volume)
-            value_float = float(value)
-        except (TypeError, ValueError) as exc:
-            raise StagingValidationError(
-                f"non_numeric_candle_value:{path.name}"
-            ) from exc
-        numeric_values = (
-            open_float,
-            high_float,
-            low_float,
-            close_float,
-            volume_float,
-            value_float,
-        )
-        if not all(math.isfinite(number) for number in numeric_values):
-            raise StagingValidationError(f"non_finite_candle_value:{path.name}")
-        if volume_float < 0:
-            raise StagingValidationError(f"negative_volume:{path.name}")
-        if min(open_float, high_float, low_float, close_float) < 0:
-            raise StagingValidationError(f"negative_ohlc_value:{path.name}")
-        if high_float < max(open_float, close_float) or low_float > min(
-            open_float, close_float
-        ):
-            raise StagingValidationError(f"incoherent_ohlc_values:{path.name}")
-        expected_value = close_float * volume_float
-        if not math.isclose(
-            value_float,
-            expected_value,
-            rel_tol=VALUE_RELATIVE_TOLERANCE,
-            abs_tol=VALUE_ABSOLUTE_TOLERANCE,
-        ):
-            raise StagingValidationError(f"synthetic_value_mismatch:{path.name}")
-
-    paddings = _column(batch, "is_padding").to_pylist()
-    if any(not isinstance(padding, bool) for padding in paddings):
-        raise StagingValidationError(f"invalid_padding_type:{path.name}")
-    if any(
-        padding is not (float(volume) == 0.0)
-        for volume, padding in zip(volumes, paddings, strict=True)
-    ):
-        raise StagingValidationError(f"invalid_padding_semantics:{path.name}")
+    except StagingContractError as exc:
+        raise StagingValidationError(str(exc)) from None
 
 
 def iter_validated_batches(

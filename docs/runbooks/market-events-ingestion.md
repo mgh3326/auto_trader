@@ -15,7 +15,8 @@ Drives the future "오늘의 이벤트" surface on `/invest/app`.
 * `market_event_ingestion_partitions` — per source/category/market/day state, so failed
   days are visible and retryable rather than silently skipped.
 
-All writes go through `app/services/market_events/repository.py::MarketEventsRepository`.
+Python collector writes go through `app/services/market_events/repository.py::MarketEventsRepository`.
+Fillwire's intraday DART inserts follow the [market-data writer contract](../contracts/market-data-writer.md#kr-dart-intraday).
 
 ## Idempotency
 

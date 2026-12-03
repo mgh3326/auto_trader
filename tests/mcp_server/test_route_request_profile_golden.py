@@ -153,7 +153,13 @@ _7203_TOOLS = {"get_us_option_iv", "get_us_peers"}
 # hk 7356: default-off Upbit candidate snapshot, advisory on the DEFAULT route
 # (registered only when its gate is on).
 _7356_TOOLS = {"get_upbit_exec_candidates"}
-_DEFAULT_ONLY_READ_TOOLS = _6664_TOOLS | _7203_TOOLS | _7356_TOOLS
+# hk 7857: stored Toss AI signal read, advisory on the DEFAULT route (ungated).
+_7857_TOOLS = {"get_toss_ai_signals"}
+# hk 8013: read-only KR symbol funnel trace, advisory on the DEFAULT route (ungated).
+_8013_TOOLS = {"get_kr_symbol_funnel"}
+_DEFAULT_ONLY_READ_TOOLS = (
+    _6664_TOOLS | _7203_TOOLS | _7356_TOOLS | _7857_TOOLS | _8013_TOOLS
+)
 
 
 def _undo_3717(
@@ -269,7 +275,8 @@ def test_regenerate_golden(monkeypatch: pytest.MonkeyPatch) -> None:
         key = "gates_enabled" if gates_enabled else "gates_disabled"
         responses = collect_route_responses(monkeypatch, gates_enabled=gates_enabled)
         undone, _moved = _undo_1040(responses)
-        golden[key] = _digests(_undo_3717(undone))
+        # Same transforms the byte-identity test applies (hk 1040, 3717, 6664).
+        golden[key] = _digests(_undo_6664(_undo_3717(undone)))
     GOLDEN_PATH.write_text(
         json.dumps(golden, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )

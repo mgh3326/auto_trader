@@ -8,9 +8,10 @@ from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
+from typing import Any
 
-from sqlalchemy import select, text, update
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy import literal, select, text, update
+from sqlalchemy.dialects.postgresql import JSONB, insert
 
 from app.models.mock_strategy import OPEN_STATUSES, STATUSES, VENUES, MockStrategyOrder
 
@@ -219,8 +220,20 @@ class MockStrategyRecorder:
                 )
             ).one_or_none()
 
-    async def claim(self, client_order_id: str) -> bool:
-        """The committed planned→sending CAS is the sole permission to POST."""
+    async def claim(
+        self,
+        client_order_id: str,
+        *,
+        comparison_adopted: bool = False,
+        entry_dispatch: dict[str, str] | None = None,
+    ) -> bool:
+        """Fence the POST and commit the dispatch price before the broker sees it."""
+        values: dict[str, Any] = {"status": "sending"}
+        meta: dict[str, str | bool] = dict(entry_dispatch or {})
+        if comparison_adopted:
+            meta["comparison_adopted"] = True
+        if meta:
+            values["meta"] = MockStrategyOrder.meta.op("||")(literal(meta, type_=JSONB))
         async with self._sessions() as session, session.begin():
             result = await session.execute(
                 update(MockStrategyOrder)
@@ -228,7 +241,7 @@ class MockStrategyRecorder:
                     MockStrategyOrder.client_order_id == client_order_id,
                     MockStrategyOrder.status == "planned",
                 )
-                .values(status="sending")
+                .values(**values)
                 .returning(MockStrategyOrder.id)
             )
             return result.scalar_one_or_none() is not None

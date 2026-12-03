@@ -203,7 +203,10 @@ async def test_preview_buy_keeps_generic_above_quote_rejection_without_release()
         allow_marketable_parking_buy=True,
     )
 
-    assert blocked["error"] == "Buy price 100.5 exceeds current price 100.405"
+    assert blocked["error"] == (
+        "Buy price 100.5 exceeds current price 100.405 "
+        "(reference=last; KIS US order path has no proven ask source)"
+    )
     assert "error" not in released
     assert released["estimated_value"] == pytest.approx(3919.5)
 

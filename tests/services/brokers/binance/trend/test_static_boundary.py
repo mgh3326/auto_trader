@@ -23,6 +23,9 @@ _ROB974 = "research.nautilus_scalping.rob974_features"
 EXTRA_ALLOWED = {
     "strategy.py": (f"{_BARS}.strategy", _ROB974),
     "history.py": (f"{_BARS}.bars", _ROB974),
+    # The TradingView comparison is a pure projection over complete 1m bars;
+    # it uses the shared aggregator and never reaches broker/order surfaces.
+    "tradingview_comparison.py": (_ROB974,),
     "exposure.py": (f"{_FUTURES}.dto",),
     # CT-5a: alerting is the one module allowed to reach the ops webhook. It
     # sends a Discord embed and nothing else; no broker, account or order code.
@@ -163,17 +166,50 @@ def test_only_the_executor_names_an_order_submission() -> None:
     assert len(calls) == 2
 
 
-def test_only_the_trend_scripts_import_the_package() -> None:
+def test_only_approved_operator_scripts_import_the_package() -> None:
     """No app module, task or scheduler reaches the trend package; only the
-    operator CLI, watcher and truth-gate scripts do (CT-5a)."""
+    named operator CLIs, watcher and truth-gate scripts do (CT-5a). The P4 live
+    pilot may share only pure strategy, sizing and constants; the demo live-pair
+    CLI may import only the state service, to read TREND's symbols (hk 7643).
+    The read-only TradingView comparison (hk 7914) may share only those same
+    pure leaves — it never reaches the executor, client or state service."""
     offenders: list[str] = []
+    allowed_operator_scripts = {"compare_tradingview_signals.py"}
     for base in ("app", "scripts", "research"):
         for path in (ROOT / base).rglob("*.py"):
             if PACKAGE in path.parents:
                 continue
-            if base == "scripts" and path.name.startswith("binance_trend"):
+            if base == "scripts" and (
+                path.name.startswith("binance_trend")
+                or path.name in allowed_operator_scripts
+            ):
                 continue
             for module, _ in _imports(path):
+                if path == ROOT / "scripts/binance_usdm_live_pilot.py" and any(
+                    module == f"{PACKAGE_MODULE}.{leaf}"
+                    or module.startswith(f"{PACKAGE_MODULE}.{leaf}.")
+                    for leaf in ("constants", "sizing", "strategy")
+                ):
+                    continue
+                # hk 7643: the demo live-pair CLI reads which symbols TREND owns
+                # through the state service's SELECT-only list/get methods.
+                if path == ROOT / "scripts/binance_usdm_demo_live_pair.py" and (
+                    module == f"{PACKAGE_MODULE}.state"
+                    or module == f"{PACKAGE_MODULE}.state.TrendStateService"
+                ):
+                    continue
+                if path.parent == ROOT / "research/tradingview" and (
+                    module == PACKAGE_MODULE
+                    or any(
+                        module == f"{PACKAGE_MODULE}.{leaf}"
+                        or module.startswith(f"{PACKAGE_MODULE}.{leaf}.")
+                        for leaf in ("constants", "sizing", "strategy")
+                    )
+                ):
+                    # The bare package entry is safe here because _imports also
+                    # emits each ``from ... import name`` alias, so a non-pure
+                    # leaf (executor, state, client) is still an offender.
+                    continue
                 if module.startswith(PACKAGE_MODULE):
                     offenders.append(f"{path.relative_to(ROOT)} imports {module}")
     assert not offenders
@@ -191,6 +227,8 @@ def test_the_state_service_is_the_only_writer_of_the_trend_tables() -> None:
         PACKAGE / "state.py",
         ROOT / "app/models/binance_trend.py",
         ROOT / "app/models/__init__.py",
+        # hk 7270: read-only round report; its no-write rule is checked below.
+        ROOT / "scripts/trend_round_report.py",
     }
     offenders = [
         str(path.relative_to(ROOT))
@@ -273,3 +311,18 @@ def test_a_relative_import_of_the_execution_client_outside_the_executor_is_rejec
         if m.startswith(EXECUTION_CLIENT_MODULES)
     ]
     assert offenders == ["app.services.brokers.binance.futures_demo.execution_client"]
+
+
+def test_the_round_report_only_reads_the_trend_tables() -> None:
+    """hk 7270: the report names the trend models to SELECT them and never writes."""
+    text = (ROOT / "scripts/trend_round_report.py").read_text()
+    for call in (
+        "insert(Binance",
+        "update(Binance",
+        "delete(Binance",
+        ".add(",
+        ".commit(",
+        ".merge(",
+        ".flush(",
+    ):
+        assert call not in text, call

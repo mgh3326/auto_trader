@@ -1,0 +1,72 @@
+{
+  "alerts": [
+    {
+      "signal_id": "tv-00-buy",
+      "strategy": "TREND-TSMOM",
+      "strategy_version": "v1",
+      "symbol": "BINANCE:BTCUSDT.P",
+      "timeframe": "240",
+      "bar_close": "2026-11-01T00:00:00Z",
+      "side": "BUY",
+      "price": "100000.25",
+      "alert_fired_at": "2026-11-01T00:00:03Z",
+      "received_at": "2026-11-01T00:00:04Z"
+    },
+    {
+      "signal_id": "tv-04-sell",
+      "strategy": "TREND-TSMOM",
+      "strategy_version": "v1",
+      "symbol": "BINANCE:BTCUSDT.P",
+      "timeframe": "4h",
+      "bar_close": "2026-11-01T04:00:00Z",
+      "side": "SELL",
+      "price": "99999.75",
+      "alert_fired_at": "2026-11-01T04:00:02Z",
+      "received_at": "2026-11-01T04:00:05Z"
+    },
+    {
+      "signal_id": "tv-08-buy-a",
+      "strategy": "TREND-TSMOM",
+      "strategy_version": "v1",
+      "symbol": "BINANCE:BTCUSDT.P",
+      "timeframe": "4h",
+      "bar_close": "2026-11-01T08:00:00Z",
+      "side": "BUY",
+      "price": "100001",
+      "alert_fired_at": "2026-11-01T08:00:01Z",
+      "received_at": "2026-11-01T08:00:02Z"
+    },
+    {
+      "signal_id": "tv-08-buy-b",
+      "strategy": "TREND-TSMOM",
+      "strategy_version": "v1",
+      "symbol": "BINANCE:BTCUSDT.P",
+      "timeframe": "4h",
+      "bar_close": "2026-11-01T08:00:00Z",
+      "side": "BUY",
+      "price": "100001",
+      "alert_fired_at": "2026-11-01T08:00:01Z",
+      "received_at": "2026-11-01T08:00:03Z"
+    }
+  ],
+  "at_signals": [
+    {
+      "symbol": "BTCUSDT",
+      "side": "BUY",
+      "decision_ts": 1793491200000,
+      "signal_price_text": "100000.00"
+    },
+    {
+      "symbol": "BTCUSDT",
+      "side": "BUY",
+      "decision_ts": 1793505600000,
+      "signal_price_text": "100002.00"
+    },
+    {
+      "symbol": "BTCUSDT",
+      "side": "SELL",
+      "decision_ts": 1793534400000,
+      "signal_price_text": "99000"
+    }
+  ]
+}

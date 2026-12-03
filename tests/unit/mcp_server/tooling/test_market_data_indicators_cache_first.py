@@ -204,3 +204,135 @@ class TestCacheFirstReadPath:
         mock_kis.assert_awaited_once()
         mock_upsert.assert_awaited_once()
         assert len(df) >= 200
+
+
+class TestCacheFirstKrSettlement:
+    """hk 7647: the indicator read-through must not store a same-day KR bar."""
+
+    @staticmethod
+    def _frame(days: list[datetime]) -> pd.DataFrame:
+        return pd.DataFrame(
+            {
+                "date": days,
+                "open": [70000.0] * len(days),
+                "high": [71000.0] * len(days),
+                "low": [69500.0] * len(days),
+                "close": [70500.0] * len(days),
+                "volume": [1000] * len(days),
+                "value": [70500000.0] * len(days),
+            }
+        )
+
+    @pytest.mark.asyncio
+    async def test_same_day_bar_is_not_written_but_is_returned(self):
+        from app.core.timezone import KST, today_kst
+        from app.mcp_server.tooling.market_data_indicators import _cache_first_kr
+
+        today = today_kst()
+        prev = today - timedelta(days=1)
+        after_hours = datetime.combine(today, datetime.min.time(), tzinfo=KST).replace(
+            hour=20, minute=28
+        )
+        kis_frame = self._frame([prev, today])
+        upsert_mock = AsyncMock(return_value=1)
+
+        with (
+            patch(
+                "app.services.daily_candles.repository.DailyCandlesRepository.fetch_recent",
+                new=AsyncMock(return_value=[]),
+            ),
+            patch(
+                "app.services.daily_candles.kis_daily_fetcher.fetch_kr_daily_unclamped",
+                new=AsyncMock(return_value=kis_frame),
+            ),
+            patch(
+                "app.services.daily_candles.repository.DailyCandlesRepository.upsert_rows",
+                new=upsert_mock,
+            ),
+        ):
+            df = await _cache_first_kr(symbol="005930", count=2, now=after_hours)
+
+        # Only the settled bar reaches the repository — the sole writer of
+        # kr_candles_1d and of its revision log, so no revision row exists.
+        upsert_mock.assert_awaited_once()
+        persisted = upsert_mock.call_args.kwargs["rows"]
+        assert [r.time_utc.astimezone(KST).date() for r in persisted] == [prev]
+        # The caller still sees the live frame, today's bar included.
+        assert len(df) == 2
+
+    @pytest.mark.asyncio
+    async def test_next_day_run_writes_the_settled_bar(self):
+        from app.core.timezone import KST, today_kst
+        from app.mcp_server.tooling.market_data_indicators import _cache_first_kr
+
+        today = today_kst()
+        yesterday = today - timedelta(days=1)
+        next_morning = datetime.combine(today, datetime.min.time(), tzinfo=KST).replace(
+            hour=7, minute=10
+        )
+        kis_frame = self._frame([yesterday - timedelta(days=1), yesterday])
+        upsert_mock = AsyncMock(return_value=2)
+
+        with (
+            patch(
+                "app.services.daily_candles.repository.DailyCandlesRepository.fetch_recent",
+                new=AsyncMock(return_value=[]),
+            ),
+            patch(
+                "app.services.daily_candles.kis_daily_fetcher.fetch_kr_daily_unclamped",
+                new=AsyncMock(return_value=kis_frame),
+            ),
+            patch(
+                "app.services.daily_candles.repository.DailyCandlesRepository.upsert_rows",
+                new=upsert_mock,
+            ),
+        ):
+            await _cache_first_kr(symbol="005930", count=2, now=next_morning)
+
+        persisted = upsert_mock.call_args.kwargs["rows"]
+        assert sorted(r.time_utc.astimezone(KST).date() for r in persisted) == [
+            yesterday - timedelta(days=1),
+            yesterday,
+        ]
+
+    @pytest.mark.asyncio
+    async def test_after_close_cached_previous_session_skips_the_live_fetch(self):
+        """hk 7647: after the KRX close the newest storable bar is the previous
+        session, so a DB covering it is served and KIS is never called — the
+        write rule must not turn every read into an uncacheable live fetch."""
+        import exchange_calendars as xcals
+
+        from app.core.timezone import KST
+        from app.mcp_server.tooling.market_data_indicators import _cache_first_kr
+
+        cal = xcals.get_calendar("XKRX")
+        today = datetime.now(KST).date()
+        latest = pd.Timestamp(
+            cal.date_to_session(pd.Timestamp(today), direction="previous")
+        ).date()
+        prev = pd.Timestamp(cal.previous_session(pd.Timestamp(latest))).date()
+        after_close = datetime.combine(latest, datetime.min.time(), tzinfo=KST).replace(
+            hour=16, minute=5
+        )
+        newest = datetime.combine(prev, datetime.min.time(), tzinfo=UTC).replace(
+            hour=6, minute=31
+        )
+        cached_rows = [
+            _make_row("005930", "KRX", newest - timedelta(days=i), 70000.0 + i)
+            for i in range(5)
+        ]
+
+        with (
+            patch(
+                "app.services.daily_candles.repository.DailyCandlesRepository.fetch_recent",
+                new=AsyncMock(return_value=list(reversed(cached_rows))),
+            ),
+            patch(
+                "app.services.daily_candles.kis_daily_fetcher.fetch_kr_daily_unclamped",
+                new=AsyncMock(),
+            ) as mock_kis,
+        ):
+            df = await _cache_first_kr(symbol="005930", count=5, now=after_close)
+
+        mock_kis.assert_not_awaited()
+        assert len(df) == 5

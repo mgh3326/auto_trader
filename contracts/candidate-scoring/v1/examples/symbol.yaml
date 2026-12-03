@@ -1,0 +1,254 @@
+run_id: 11111111-1111-4111-8111-111111111111
+market: kr
+venue: KRX
+session: regular
+cutoff_at: '2026-11-30T05:00:00Z'
+stored_at: '2026-11-30T05:01:00Z'
+policy_version: synthetic-v1
+price_basis_at: null
+price_basis: null
+price_basis_reason: not_recorded
+boards:
+  buy:
+  - symbol: '123456'
+    name: 가상전자
+    name_reason: null
+    rank: 1
+    buy_strength: '0.5'
+    reduce_basis: null
+    funding_priority: null
+    short_strength: null
+    reduce_basis_unknown_reason: null
+    score_unavailable_reason: null
+    data_readiness: '0.8'
+    data_readiness_unknown_reason: null
+    pending_news: 1
+    pending_news_unknown_reason: null
+    exclusion: null
+    exclusion_reason: null
+    market_risk: null
+    market_risk_state: unknown
+    factors:
+      momentum:
+        observation:
+          value: '0.010000000000000001'
+          source: synthetic
+          event_at: '2026-11-30T05:00:00Z'
+          first_observed_at: '2026-11-30T05:00:00Z'
+        percentile: 1/3
+        reason: null
+        usage: null
+        usage_reason: not_recorded
+        validation_state: null
+      flow:
+        observation: null
+        percentile: null
+        reason: missing_data
+        usage: null
+        usage_reason: not_recorded
+        validation_state: null
+    holdings_snapshot_state: null
+    holdings_oldest_observed_at: null
+    holdings_snapshot_stale: null
+    derived_level_plan:
+      symbol: '123456'
+      plan_version: 2
+      state: watch
+      reason_code: missing_bars
+      rationale_codes: []
+      quote_currency: KRW
+      buy_limit_price: null
+      buy_max_price: null
+      quantity: null
+      notional: null
+      sell_target_price: null
+      stop_price: null
+      invalidation_price: null
+      valid_until: null
+      budget: '10000.010000000000'
+      budget_source: default
+      data_cutoff: '2026-11-30T05:00:00+00:00'
+      last_bar_at: null
+      mock_only: true
+      atr: null
+      support_price: null
+      resistance_price: null
+      reason_detail: null
+      input_sha256: '1111111111111111111111111111111111111111111111111111111111111111'
+      market: kr
+      rules_version: synthetic-level-v1
+      observed_at: '2026-11-30T05:00:00Z'
+      scoring_run_id: 11111111-1111-4111-8111-111111111111
+      derived_after_cutoff: true
+    derived_level_plan_reason: null
+    provisional_factors:
+      event_direction:
+        state: used
+        reason: null
+        value: '1'
+        weight: '0.5'
+        source: analyst_action
+        label: 점수 반영 · 미검증
+      rsi_5m:
+        state: unused
+        reason: time_unproven
+        value: null
+        weight: null
+        source: null
+        label: null
+  sell:
+  - symbol: '123456'
+    name: 가상전자
+    name_reason: null
+    rank: null
+    buy_strength: null
+    reduce_basis: null
+    funding_priority: null
+    short_strength: null
+    reduce_basis_unknown_reason: not_recorded
+    score_unavailable_reason: not_recorded
+    data_readiness: null
+    data_readiness_unknown_reason: not_recorded
+    pending_news: null
+    pending_news_unknown_reason: not_recorded
+    exclusion: null
+    exclusion_reason: null
+    market_risk: null
+    market_risk_state: unknown
+    factors:
+      momentum:
+        observation:
+          value: '0.010000000000000001'
+          source: synthetic
+          event_at: '2026-11-30T05:00:00Z'
+          first_observed_at: '2026-11-30T05:00:00Z'
+        percentile: 1/3
+        reason: null
+        usage: null
+        usage_reason: not_recorded
+        validation_state: null
+      flow:
+        observation: null
+        percentile: null
+        reason: missing_data
+        usage: null
+        usage_reason: not_recorded
+        validation_state: null
+    holdings_snapshot_state: snapshot_available
+    holdings_oldest_observed_at: '2026-11-27T22:15:00Z'
+    holdings_snapshot_stale: false
+    derived_level_plan:
+      symbol: '123456'
+      plan_version: 2
+      state: watch
+      reason_code: missing_bars
+      rationale_codes: []
+      quote_currency: KRW
+      buy_limit_price: null
+      buy_max_price: null
+      quantity: null
+      notional: null
+      sell_target_price: null
+      stop_price: null
+      invalidation_price: null
+      valid_until: null
+      budget: '10000.010000000000'
+      budget_source: default
+      data_cutoff: '2026-11-30T05:00:00+00:00'
+      last_bar_at: null
+      mock_only: true
+      atr: null
+      support_price: null
+      resistance_price: null
+      reason_detail: null
+      input_sha256: '1111111111111111111111111111111111111111111111111111111111111111'
+      market: kr
+      rules_version: synthetic-level-v1
+      observed_at: '2026-11-30T05:00:00Z'
+      scoring_run_id: 11111111-1111-4111-8111-111111111111
+      derived_after_cutoff: true
+    derived_level_plan_reason: null
+    provisional_factors: null
+  cash_raising: []
+  futures_close: []
+  futures_short: []
+board_states:
+  buy:
+    state: ranked
+    reason: null
+    ranked_buy_candidates: null
+    holdings_accounts: null
+    excluded_holdings_accounts: null
+    missing_holdings_accounts: null
+  sell:
+    state: empty
+    reason: no_ranked_candidates
+    ranked_buy_candidates: null
+    missing_holdings_accounts: []
+    holdings_accounts:
+      'kis:0123456789abcdef':
+        state: ok
+        last_good_snapshot_at: '2026-11-27T22:15:00Z'
+      'toss:fedcba9876543210':
+        state: confirmed_empty
+        last_good_snapshot_at: '2026-11-27T22:15:02Z'
+    excluded_holdings_accounts: {'kis:0000000000000000': retired}
+  cash_raising:
+    state: empty
+    reason: no_cash_raising_candidates
+    ranked_buy_candidates: 2
+    missing_holdings_accounts: []
+    holdings_accounts:
+      'kis:0123456789abcdef':
+        state: ok
+        last_good_snapshot_at: '2026-11-27T22:15:00Z'
+      'toss:fedcba9876543210':
+        state: confirmed_empty
+        last_good_snapshot_at: '2026-11-27T22:15:02Z'
+    excluded_holdings_accounts: {'kis:0000000000000000': retired}
+  futures_close:
+    state: not_applicable
+    reason: null
+    ranked_buy_candidates: null
+    holdings_accounts: null
+    excluded_holdings_accounts: null
+    missing_holdings_accounts: null
+  futures_short:
+    state: not_applicable
+    reason: null
+    ranked_buy_candidates: null
+    holdings_accounts: null
+    excluded_holdings_accounts: null
+    missing_holdings_accounts: null
+symbol: '123456'
+name: 가상전자
+name_reason: null
+level_plan:
+  symbol: '123456'
+  plan_version: 2
+  state: watch
+  reason_code: missing_bars
+  rationale_codes: []
+  quote_currency: KRW
+  buy_limit_price: null
+  buy_max_price: null
+  quantity: null
+  notional: null
+  sell_target_price: null
+  stop_price: null
+  invalidation_price: null
+  valid_until: null
+  budget: '10000.010000000000'
+  budget_source: default
+  data_cutoff: '2026-11-30T05:00:00+00:00'
+  last_bar_at: null
+  mock_only: true
+  atr: null
+  support_price: null
+  resistance_price: null
+  reason_detail: null
+  input_sha256: '1111111111111111111111111111111111111111111111111111111111111111'
+  market: kr
+  rules_version: synthetic-level-v1
+  observed_at: '2026-11-30T05:00:00Z'
+level_plan_reason: null

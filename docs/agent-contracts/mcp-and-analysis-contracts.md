@@ -218,6 +218,7 @@ set-difference upsert하고 DB 상태로 응답한다 (excluded만 제외, pendi
 - **라우터**: `app/routers/news_relevance.py` — GET `pending` / POST `ingest/bulk`
   (`NEWS_RELEVANCE_INGEST_TOKEN`, default-off, GET도 토큰 필요)
 - **런북**: `docs/runbooks/news-relevance-judgment.md`
+- **단어 경계 매칭 (hk 7423)**: 힌트의 ASCII 별칭(`alias_match`)과 크립토 브리핑 점수 용어(`score_crypto_news_article`)는 `news_entity_matcher._term_matches` 로 단어 경계 매칭한다. `Tether` 는 `ETH`·`ether` 가 아니고 `second` 는 `sec` 가 아니다. 한국어 용어는 부분 문자열 그대로다. 복수형·굴절형은 자동으로 잡히지 않으므로 용어 목록에 명시한다(예: `etfs`·`inflows`). 기존 저장 힌트는 소급하지 않는다.
 - **스케줄러 연결 없음**: 판정 Job은 레포 밖(Hermes류 세션/operator)
 - **enqueue 없음 (hk 5753)**: `get_news` 는 판정 task 를 TaskIQ 로 enqueue 하지 않는다. 대기 행은 응답의 `pending` 으로 남고, 판정은 외부 루프(GET `pending` → 판정 → ingest)가 한다. task 정의와 `run_news_relevance_judgment` 본문은 운영자 수동 호출용으로 남는다.
 - **주의**: 공유 `KR_INVEST_KEYWORDS`(ROB-169 브리핑 스코어러 공용)에 hint용
@@ -305,6 +306,10 @@ set-difference upsert하고 DB 상태로 응답한다 (excluded만 제외, pendi
   `https://m.stock.naver.com/api/news/stock/{code}?page=1&pageSize=20` 피드를 수집한다.
   mainnews 기사 ID는 `oid+aid`, canonical URL은
   `https://n.news.naver.com/mnews/article/{oid}/{aid}`이며 Naver의 `dt`는 KST 초 단위다.
+  종목 endpoint 응답은 2026-11-30부터 단일 `{total, items}` 객체가 아니라
+  `{total, items}` 그룹의 JSON list(`[{total, items}, ...]`)이며 파서는 모든 그룹의
+  `items`를 평탄화한다 — 이전 단일 객체 형태도 계속 받는다(hk 7432). 종목 기사 ID는
+  `officeId`+`articleId` 연결이고 `provider_article_id`는 `{officeId}:{articleId}`다.
   종목별 `datetime`은 KST 분 단위이고 제목 HTML entity를 unescape한다. 기존
   `http_naver_stock_aggregate` 행은 읽기 호환만 유지하며 새 행에는 사용하지 않는다.
   종목 endpoint 행의 `feed_source`는 `naver_item_news`, 보고서의 source label은
@@ -464,7 +469,7 @@ retro/v1에서 `total: null`은 `unknowns`에 `field=total`, `reason=count_unava
 - **작은 약속**: 응답 `timezone`은 `KST`다(계약 패턴이 IANA 이름의 `/`를 허용하지 않는다). 요청 날짜는 KST 달력일, 시각은 UTC RFC 3339다. 계약 쿼리 이름 `from`은 파이썬 예약어라 `from_=` 또는 `**{"from": ...}`로 받는다. 커서는 쿼리 파라미터에 묶인 불투명 오프셋이다.
 - **`get_bars`**: 일봉(kr/us/crypto)과 1분봉(kr/us/crypto) 테이블만 읽는다. 5m·60m은 `unsupported` unknown이다(빈 성공이 아니다). 🔴 kr/us 1분봉은 공개 서빙 표(`public.*_candles_1m`, writer 은퇴)가 아니라 hk 6145 research 표(`research.kr_candles_1m`·`research.us_candles_1m`)만 읽는다(hk 6244). 행은 (time_utc, symbol, venue) 하나이고 `time`은 봉 시작이며 KRX와 NTX 봉은 합치지 않는다. 행의 `source`는 저장된 값(KIS|TOSS|YAHOO|UNKNOWN)이다(crypto 분봉도 저장된 source). 선택 필드(호환 확장, 일봉·crypto 분봉에는 없다): `session_segment`(저장된 세션 라벨), `value`(정확한 decimal 문자열 — 저장값이 NULL이면 키를 내지 않고 `value_reason=unavailable`이며 0으로 채우지 않는다), `first_received_at`(`retrieved_at`, `batch_id`가 `%backfill%`·`promote-%`가 아닌 첫 수신 행만 — 그 밖에는 키 없이 `first_received_reason=unavailable`). 🔴 요청 창이 그 심볼의 research 표 첫 봉(any venue)보다 앞서거나 그 심볼의 행이 표에 없으면 빈 성공이 아니라 `unknowns`에 `data`/`missing_data` 항목을 내고(`total`은 기존 규칙대로 읽은 행 수), 첫 봉 조회가 실패하면 `upstream_error`/`unavailable`이다. research 표는 수집기 시작 이후·제한된 대상 집합만 담으므로 결손은 장 휴장과 구별되지 않는다 — 추측하지 않는다. KR 일봉은 조정 여부를 저장하지 않아 `adjusted=null`+`unavailable`이다. 한 행 안에서 소스를 섞지 않는다. (hk 6264) crypto 일봉·1분봉 창에 행이 하나도 없으면 빈 성공이 아니라 `unknowns`의 `data`/`missing_data`이며 `total`은 0이다(crypto는 coverage 표가 없어 이 규칙이 빈 창 전체에 적용되고, KR/US 1d의 빈 창은 바뀌지 않았다). `market=crypto`에서 `SAHARA`·`sahara` 같은 기본 심볼은 `app/core/symbol.py::to_upbit_symbol`로 `KRW-SAHARA`가 되어 그 키로 조회하고 응답 `symbol`도 같은 값이다. `market`이 없으면 추론은 바뀌지 않는다.
 - **KRX 단일가 정정 (hk 6757)**: KR 1분봉에 정정 행이 있으면 그 OHLCV·거래대금·출처(KIS)를 제공하고 `first_received_at`과 `revised_at`을 함께 낸다. 정정된 15:30 KRX 행에만 `krx_official_close`(정확한 원화 decimal 문자열)를 추가한다.
-- **`data_gaps`**: 새 probe 없이 기존 점검만 쓴다 — KRX 애프터마켓 적격 목록 신선도(`load_krx_after_market_health`), KIS reconcile 신선도(`compute_freshness` 90분 규칙), 시장별 음성 클래스 기록 건강(`load_negative_class_health`). fresh이면 행이 없고, 점검 자체가 실패하면 `unknowns`와 `total: null`이다.
+- **`data_gaps`**: 새 probe 없이 기존 점검만 쓴다 — KRX 애프터마켓 적격 목록 신선도(`load_krx_after_market_health`), KIS reconcile 신선도(`compute_freshness` 90분 규칙, kr·us 를 둘 다 덮은 run 중 오래된 쪽 — hk 7902), 시장별 음성 클래스 기록 건강(`load_negative_class_health`). fresh이면 행이 없고, 점검 자체가 실패하면 `unknowns`와 `total: null`이다.
   ROB-3873 데이터셋: 각 소스는 자기 guarded 하위 읽기로 돈다. 실패는 그 데이터셋의 `unknowns` 항목과 `total: null`이 되고 다른 행은 유지된다. `crypto_insight.fear_greed`·`.stablecoin_supply`·`.defi_tvl`은 레짐 뷰 신선도 규칙(`_crypto_regime.py`에서 복사, 테스트로 고정)을 쓴다. `.breadth`는 최신 스냅샷의 값이 null이면 `unsupported` 행이며, 값이 있으면 같은 레짐 뷰 신선도 규칙을 쓴다. `crypto_insight.aggregate_oi`는 레짐 뷰가 disabled로 보고하므로 항상 `unsupported` 행이다. `candles_1m.kr|us`·`candles_1d.kr|us|crypto`는 최신 봉 날짜를 마지막으로 확정된 세션과 비교한다(crypto는 마지막으로 닫힌 UTC 일봉). 🔴 `candles_1m.kr|us`의 최신 봉은 research 분봉 표(`research.kr_candles_1m`·`research.us_candles_1m`)의 `MAX(time_utc)`다(hk 6244, 공개 `public.*_candles_1m`은 읽지 않는다). `market_events.<source>.<category>.<market>`는 신선도 서비스 행과, 7일 창에 파티션이 없는 기대 소스를 포함한다. `latest_failed_error` 텍스트는 내보내지 않는다. `research_reports`, `valuation_snapshots.kr|us`도 포함한다. 사유는 닫힌 어휘만 쓰며 헬퍼의 오류·예외 문자열은 행에 들어가지 않는다.
 - **테스트**: `tests/services/retro_v1/`(가짜 세션 + 계약 응답 스키마 검증). DB 왕복은 CI 몫이며 로컬에서는 돌리지 않았다.
 
@@ -477,6 +482,8 @@ DB 접근 전에 순서대로 비활성 404, `RETRO_API_READ_TOKEN` 미설정 40
 고정 헤더 `X-Retro-Read-Token` 누락·불일치 401, 허용된 9개 GET 외 403을 적용한다.
 세션 쿠키나 다른 머신 토큰은 대체하지 못한다. 각 라우트는 대응 reader 하나만 호출하며
 스케줄러·MCP 연결은 없다.
+
+**retro/v1 `get_bars` fillwire 우선 읽기 (hk 7491)**: `FILLWIRE_CHART_API_ENABLED`가 정확히 `"true"`일 때만 `read_get_bars`가 같은 시장·구간을 fillwire 차트 API에 먼저 묻는다(`daily_bars.supports`를 통과한 timeframe만). 응답이 있으면 그 봉으로 DB를 읽지 않는다. 오류·시간 초과면 DB를 그대로 읽고 `unknowns`에 `chart`/`unavailable`을 남긴다. retro/v1의 닫힌 unknown 어휘에는 `not_collected`가 없어 저장 봉이 없는 구간은 기존 `missing_data`로 표시한다. 어휘를 넓히는 것은 계약 변경이라 소비자 핀 절차를 따른다. 게이트가 꺼져 있으면 출력은 바이트 동일하다.
 
 ### retro/v1 소비자 핀과 검증 게이트 (hk 3819)
 

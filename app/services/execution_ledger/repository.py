@@ -18,6 +18,7 @@ from app.models.execution_ledger import (
     execution_ledger_in_effect,
 )
 from app.schemas.execution_ledger import ExecutionLedgerUpsert, ReconcileRunRecord
+from app.services.execution_ledger.run_scope import KIS_MARKETS, covers_market_clause
 from app.services.execution_ledger.supersede import (
     AUTHORITATIVE_SOURCES,
     PROVISIONAL_SOURCE,
@@ -305,35 +306,75 @@ class ExecutionLedgerRepository:
     def record_run(self, run: ReconcileRunRecord) -> None:
         self.db.add(ExecutionLedgerReconcileRun(**run.model_dump()))
 
-    async def latest_run_per_broker(self) -> dict[str, ReconcileRunRecord]:
-        # Dry-run audit rows are persisted for observability but commit no
-        # fills, so they must not make ledger freshness look "fresh".
-        latest_started = (
+    async def latest_run_per_broker(
+        self, markets: tuple[str, ...] = KIS_MARKETS
+    ) -> dict[str, ReconcileRunRecord]:
+        """Latest successful commit-mode run per broker.
+
+        Dry-run audit rows are persisted for observability but commit no
+        fills, so they must not make ledger freshness look "fresh".
+
+        hk 7902: a KIS run may read one market only (scope marker in ``notes``,
+        see ``run_scope``).  The ``kis`` entry is the latest successful run
+        covering *each* market in ``markets`` (default both), and when several
+        markets are asked the older of those runs, so a KR-only success never
+        makes US fresh.  Callers needing one market pass ``("kr",)`` or
+        ``("us",)``.  A market with no covering run leaves ``kis`` out.
+        """
+        others = (
             select(
                 ExecutionLedgerReconcileRun.broker,
                 func.max(ExecutionLedgerReconcileRun.started_at).label("started_at"),
             )
             .where(ExecutionLedgerReconcileRun.error_summary.is_(None))
             .where(ExecutionLedgerReconcileRun.dry_run.is_(False))
+            .where(ExecutionLedgerReconcileRun.broker != "kis")
             .group_by(ExecutionLedgerReconcileRun.broker)
             .subquery()
         )
         rows = await self.db.execute(
             select(ExecutionLedgerReconcileRun)
             .join(
-                latest_started,
-                (ExecutionLedgerReconcileRun.broker == latest_started.c.broker)
-                & (
-                    ExecutionLedgerReconcileRun.started_at
-                    == latest_started.c.started_at
-                ),
+                others,
+                (ExecutionLedgerReconcileRun.broker == others.c.broker)
+                & (ExecutionLedgerReconcileRun.started_at == others.c.started_at),
             )
             .where(ExecutionLedgerReconcileRun.dry_run.is_(False))
         )
-        return {
+        latest = {
             row.broker: ReconcileRunRecord.model_validate(row)
             for row in rows.scalars().all()
         }
+        per_market: list[ReconcileRunRecord] = []
+        for market in markets:
+            kis_rows = await self.db.execute(
+                select(ExecutionLedgerReconcileRun)
+                .where(ExecutionLedgerReconcileRun.broker == "kis")
+                .where(ExecutionLedgerReconcileRun.dry_run.is_(False))
+                .where(ExecutionLedgerReconcileRun.error_summary.is_(None))
+                .where(covers_market_clause(ExecutionLedgerReconcileRun.notes, market))
+                .order_by(
+                    ExecutionLedgerReconcileRun.started_at.desc(),
+                    ExecutionLedgerReconcileRun.run_id,
+                )
+                .limit(1)
+            )
+            found = kis_rows.scalars().all()
+            if not found:
+                per_market = []
+                break
+            per_market.append(ReconcileRunRecord.model_validate(found[0]))
+        if per_market:
+            latest["kis"] = min(
+                per_market,
+                key=lambda run: (
+                    run.finished_at or datetime.min.replace(tzinfo=UTC),
+                    run.started_at or datetime.min.replace(tzinfo=UTC),
+                ),
+            )
+        else:
+            latest.pop("kis", None)
+        return latest
 
     @staticmethod
     def apply_market_filter(stmt: Select, market: str | None) -> Select:

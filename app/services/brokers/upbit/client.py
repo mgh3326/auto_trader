@@ -110,6 +110,7 @@ async def _retry_with_backoff(
     max_retries: int | None = None,
     base_delay: float | None = None,
     retry_request_errors: bool = True,
+    preserve_rate_limit_response: bool = False,
     pre_send_hook: PreSendHook | None = None,
 ) -> Any:
     """Common retry-with-backoff loop for Upbit API requests.
@@ -152,6 +153,8 @@ async def _retry_with_backoff(
             response = await send_fn()
 
             if response.status_code == 429:
+                if preserve_rate_limit_response:
+                    response.raise_for_status()
                 retry_after = _safe_parse_retry_after(
                     response.headers.get("Retry-After")
                 )
@@ -966,6 +969,11 @@ async def _request_with_auth(
         url=url,
         max_retries=0 if is_order_mutation else None,
         retry_request_errors=not is_order_mutation,
+        preserve_rate_limit_response=(
+            method.upper() == "DELETE"
+            and normalized_path == "/v1/order"
+            and pre_send_hook is not None
+        ),
         pre_send_hook=pre_send_hook,
     )
 

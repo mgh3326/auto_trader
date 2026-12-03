@@ -165,6 +165,8 @@ function mockAllOk() {
       return Promise.resolve(jsonResponse(fillsResponse));
     if (url.startsWith("/trading/api/trader/watches"))
       return Promise.resolve(jsonResponse(watchesResponse));
+    if (url.startsWith("/trading/api/trader/candidate-scoring"))
+      return Promise.resolve(jsonResponse({ markets: [] }));
     return Promise.resolve(jsonResponse({}, 404));
   });
 }

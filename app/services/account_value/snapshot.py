@@ -24,6 +24,7 @@ class Holding:
     mark: Decimal | None
     mark_source: str | None
     mark_asof: datetime | None
+    average_cost: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -77,6 +78,11 @@ def serialize(observation: Observation) -> dict:
                 "symbol": holding.symbol,
                 "quantity": _number(holding.quantity),
                 "currency": holding.currency,
+                **(
+                    {"average_cost": _number(holding.average_cost)}
+                    if holding.average_cost is not None
+                    else {}
+                ),
                 "mark": _number(holding.mark),
                 "mark_source": holding.mark_source,
                 "mark_asof": holding.mark_asof.isoformat()

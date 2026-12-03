@@ -103,6 +103,40 @@ export interface TraderWatchesResponse {
   items: TraderWatchRow[];
 }
 
+export type TraderScoringMarket = "kr" | "us" | "upbit" | "binance";
+
+export interface TraderScoringRunSummary {
+  run_id: string;
+  market: string;
+  venue: string | null;
+  session: string | null;
+  cutoff_at: string | null;
+  stored_at: string | null;
+  policy_version: string | null;
+}
+
+export interface TraderScoringRun extends Record<string, unknown> {
+  run_id?: string;
+  market?: string;
+  venue?: string;
+  session?: string;
+  cutoff_at?: string;
+  policy_version?: string;
+  coverage?: Record<string, unknown>;
+  buy?: unknown[];
+  sell?: unknown[];
+}
+
+export interface TraderScoringMarketResponse {
+  market: TraderScoringMarket;
+  runs: TraderScoringRunSummary[];
+  run: TraderScoringRun | null;
+}
+
+export interface TraderScoringOverviewResponse {
+  markets: TraderScoringMarketResponse[];
+}
+
 // --- task 890 PR A: approval inbox (mirrors app/schemas/trader_approvals.py) ---
 
 export interface TraderApprovalRung {

@@ -129,6 +129,12 @@ class _Result:
     def all(self):
         return list(self._values)
 
+    def mappings(self):
+        return self
+
+    def one_or_none(self):
+        return self._values[0] if self._values else None
+
 
 class _RecordingSession:
     """Dispatches by statement text: pick log, intraday movers, minute rows today."""
@@ -150,6 +156,10 @@ class _RecordingSession:
     async def execute(self, statement, params=None):
         text = str(statement)
         self.statements.append(text)
+        if "review.candidate_scoring_runs" in text:
+            return _Result([])
+        if "operator_watchlist_current" in text:
+            return _Result([])
         if "invest_momentum_event_snapshots" in text:
             if self.mover_fail:
                 raise RuntimeError("detail that must not leak")

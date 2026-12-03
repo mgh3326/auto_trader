@@ -74,15 +74,30 @@ from .investment_snapshots import (
 from .investor_flow_snapshot import InvestorFlowSnapshot
 from .kis_futures_mock import KISFuturesMockOrderLedger, KISFuturesMockSignalLedger
 from .kis_mock_dispatch_evidence import KISMockDispatchEvidence, KISMockDispatchLineage
+from .kis_us_day_shadow import (
+    KisUsDayShadowChild,
+    KisUsDayShadowIntent,
+    KisUsDayShadowMandate,
+)
 from .kiwoom_authority_cessation import (
     KiwoomAuthorityAttempt,
     KiwoomAuthorityCessationReceipt,
 )
 from .kiwoom_coordination_lifecycle import KiwoomCoordinationLifecycle
+from .kofia_freesis import KofiaCreditBalanceDaily as KofiaCreditBalanceDaily
+from .kofia_freesis import KofiaMarketFundsDaily as KofiaMarketFundsDaily
+from .kofia_freesis import KofiaSecuritiesLendingDaily as KofiaSecuritiesLendingDaily
 from .kr_market_close_summary import KRMarketCloseSummary as KRMarketCloseSummary
 from .kr_market_daily import KRMarketBreadth as KRMarketBreadth
 from .kr_market_daily import KRMarketDepositCredit as KRMarketDepositCredit
+from .kr_market_daily import KRMarketInvestorIntraday as KRMarketInvestorIntraday
 from .kr_market_daily import KRMarketInvestorNet as KRMarketInvestorNet
+from .kr_market_daily import (
+    KRMarketInvestorNetRevision as KRMarketInvestorNetRevision,
+)
+from .kr_program_trading import (
+    KRProgramTradingObservation as KRProgramTradingObservation,
+)
 from .kr_short_credit import KRCreditTradesDaily as KRCreditTradesDaily
 from .kr_short_credit import KRSecuritiesLendingDaily as KRSecuritiesLendingDaily
 from .kr_short_credit import KRShortSellingDaily as KRShortSellingDaily
@@ -91,8 +106,13 @@ from .kr_symbol_universe import KRSymbolUniverse
 from .kr_trading_flags import KRSymbolTradingFlag
 from .krx_after_market_eligibility import KrxAfterMarketEligibility
 from .krx_official_daily import KRXOfficialDaily as KRXOfficialDaily
+from .krx_official_daily import (
+    KRXOfficialDailyMarketCompletion as KRXOfficialDailyMarketCompletion,
+)
 from .krx_short_balance import KrxShortBalanceDaily as KrxShortBalanceDaily
 from .krx_short_daily import KRXShortDaily as KRXShortDaily
+from .level_plan import batches as level_plan_batches
+from .level_plan import plans as level_plan_rows
 from .mandate import (
     MandateActivationProfile,
     MandateApproval,
@@ -208,6 +228,7 @@ from .telegram_callback_inbox import (
     TelegramCallbackInboxJob,
     TelegramCallbackRecoveryCursor,
 )
+from .toss_ai_signals import TossAISignal, TossAISignalNews
 from .trade_journal import JournalStatus, TradeJournal
 from .trade_profile import (
     AssetProfile,
@@ -228,6 +249,12 @@ from .trading_decision import (
     TradingDecisionProposal,
     TradingDecisionSession,
     UserResponse,
+)
+from .tradingview_alert import (
+    TradingViewAlert as TradingViewAlert,
+)
+from .tradingview_alert import (
+    TradingViewAlertDuplicate as TradingViewAlertDuplicate,
 )
 from .upbit_exec_candidates import UpbitExecCandidateRow, UpbitExecCandidateSnapshot
 from .upbit_symbol_universe import UpbitSymbolUniverse
@@ -268,6 +295,9 @@ __all__ = [
     "ExecutionChildRequest",
     "ExecutionExitHandoff",
     "ExecutionIntent",
+    "KisUsDayShadowChild",
+    "KisUsDayShadowIntent",
+    "KisUsDayShadowMandate",
     "ExecutionMandate",
     "ExecutionMandateRevocation",
     "ExecutionOperatorExit",
@@ -295,6 +325,8 @@ __all__ = [
     "CryptoInsightSnapshot",
     "CryptoInstrument",
     "daily_plan_heads",
+    "level_plan_batches",
+    "level_plan_rows",
     "CryptoInstrumentHealth",
     "Exchange",
     "Instrument",
@@ -391,6 +423,8 @@ __all__ = [
     "FundingAdvisoryRevision",
     "Trade",
     "TossLiveOrderLedger",
+    "TossAISignal",
+    "TossAISignalNews",
     "TradeSnapshot",
     "TradeReview",
     "TradeRetrospectiveAction",

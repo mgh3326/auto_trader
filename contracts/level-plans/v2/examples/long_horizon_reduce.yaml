@@ -1,0 +1,73 @@
+# A reduce row on the long horizon (thesis weakened -> judgement reduce): the
+# order uses the same reduce method as the short row. Synthetic; no producer writes it yet.
+success: true
+schema_version: level-plans/v2
+market: us
+batch_id: 4102
+scoring_run_id: null
+generated_at: '2026-12-02T13:00:00+00:00'
+cutoff_at: '2026-12-02T13:00:00+00:00'
+session_date: '2026-12-02'
+rules_version: level-plan-v1
+params: {}
+watchlist_state: absent
+warnings: []
+plan_count: 1
+plans:
+- plan_id: 90010
+  batch_id: 4102
+  plan_version: 5
+  scoring_run_id: null
+  scoring_board: null
+  scoring_rank: null
+  scoring_score: null
+  symbol: SYNTH
+  state: active
+  reason_code: null
+  rationale_codes:
+  - swing_resistance
+  quote_currency: USD
+  session: us_regular
+  venue: US
+  account_type: live
+  side: reduce
+  rule_version: level-plan-v2-rule-1
+  horizon: long
+  v2_source: stored
+  trigger:
+    kind: bid_target_or_stop
+    params:
+      quote_field: best_bid
+      target_price: '53'
+      stop_price: '48'
+      min_bid_depth: '10'
+      session: us_regular
+      venue: US
+      max_quote_age_seconds: '5'
+  order_price:
+    method: limit_at_bid
+    lower_bound: '47.52'
+    upper_bound: '53'
+    params:
+      stop_price: '48'
+      max_slippage_bps: '100'
+  quantity: '10'
+  notional: '530'
+  expiry: '2026-12-09T23:59:00-05:00'
+  invalidation_price: '47'
+  stop_price: '48'
+  sell_target_price: '53'
+  long_horizon:
+    judgement: reduce
+    thesis_state: weakened
+    next_review_date: '2026-12-16'
+  mock_only: false
+  budget: '1000'
+  budget_source: watchlist
+  data_cutoff: '2026-12-02T13:00:00+00:00'
+  last_bar_at: '2026-12-01T21:00:00+00:00'
+  atr: '1.2'
+  support_price: '49'
+  resistance_price: '55'
+  reason_detail: null
+  input_sha256: '3333333333333333333333333333333333333333333333333333333333333333'

@@ -165,6 +165,11 @@ def test_remaining_surface_matches_audit_and_reviewed_exceptions(monkeypatch):
     expected["default"].update({"get_us_option_iv", "get_us_peers"})
     # hk 7356: default-off Upbit watch-vs-executable candidate snapshot.
     expected["default"].add("get_upbit_exec_candidates")
+    # hk 7857: stored Toss AI signal read (append-only capture store, DEFAULT only).
+    expected["default"].add("get_toss_ai_signals")
+    # hk 8013: read-only KR symbol funnel trace over stored data (DEFAULT only).
+    expected["default"].add("get_kr_symbol_funnel")
+    expected["default"].add("get_candidate_scoring")
     # hk 6751: default-off KR daily plan storage and publication.
     expected["default"].update(
         {

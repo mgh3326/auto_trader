@@ -49,6 +49,15 @@
         "tier": "fixed"
       },
       {
+        "allowance": 60,
+        "budget": 60,
+        "candidates": 0,
+        "cut": 0,
+        "reason": "no_scoring_run",
+        "selected": 0,
+        "tier": "candidate_scoring"
+      },
+      {
         "allowance": 48,
         "budget": 2,
         "candidates": 3,

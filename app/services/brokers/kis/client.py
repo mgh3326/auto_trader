@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, cast
 
 import pandas as pd
@@ -674,10 +675,13 @@ class KISClient(BaseKISClient):
         stock_code: str = "",
         side: str = "00",
         order_number: str = "",
-        is_mock: bool = False,
+        is_mock: bool | None = None,
         max_pages: int = 100,
         inter_page_delay: float = 0.1,
         stop_when_no_new_rows: bool = False,
+        *,
+        require_complete: bool = False,
+        p2_account_ref: str | None = None,
     ) -> list[dict[str, Any]]:
         return await self._domestic_orders.inquire_daily_order_domestic(
             start_date,
@@ -685,10 +689,14 @@ class KISClient(BaseKISClient):
             stock_code,
             side,
             order_number,
-            is_mock,
+            self._is_mock_client if is_mock is None else is_mock,
             max_pages,
             inter_page_delay=inter_page_delay,
             stop_when_no_new_rows=stop_when_no_new_rows,
+            **({"require_complete": True} if require_complete else {}),
+            **(
+                {"p2_account_ref": p2_account_ref} if p2_account_ref is not None else {}
+            ),
         )
 
     async def modify_korea_order(
@@ -800,6 +808,7 @@ class KISClient(BaseKISClient):
         stop_when_no_new_rows: bool = False,
         *,
         allow_partial_on_transient_exhausted: bool = False,
+        first_page_terminal_match: Callable[[list[dict]], dict | None] | None = None,
     ) -> list[dict[str, Any]]:
         return await self._overseas_orders.inquire_daily_order_overseas(
             start_date,
@@ -813,6 +822,7 @@ class KISClient(BaseKISClient):
             inter_page_delay=inter_page_delay,
             stop_when_no_new_rows=stop_when_no_new_rows,
             allow_partial_on_transient_exhausted=(allow_partial_on_transient_exhausted),
+            first_page_terminal_match=first_page_terminal_match,
         )
 
     async def modify_overseas_order(

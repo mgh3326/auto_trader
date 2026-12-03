@@ -548,3 +548,30 @@ def test_new_collector_has_no_order_or_account_import_or_reference() -> None:
     )
     assert all(fragment not in source for fragment in forbidden[6:])
     assert all(fragment not in rendered_imports for fragment in forbidden[:6])
+
+
+@pytest.mark.asyncio
+async def test_repository_drops_a_same_day_kr_bar() -> None:
+    """hk 7647: the collector must not store the trading day's live price."""
+    from app.core.timezone import today_kst
+
+    session = MagicMock()
+    session.execute = AsyncMock()
+    repo = KiwoomDailyCandleRepository(session=session)
+    today = today_kst()
+    candle = KiwoomDailyCandle(
+        symbol="005930",
+        session_date=today.strftime("%Y%m%d"),
+        time_utc=datetime(today.year, today.month, today.day, tzinfo=UTC),
+        open=Decimal("69800"),
+        high=Decimal("70500"),
+        low=Decimal("69600"),
+        close=Decimal("70100"),
+        volume=Decimal("9263135"),
+        value=Decimal("648525000000"),
+    )
+
+    inserted = await repo.insert_missing([candle])
+
+    assert inserted == 0
+    session.execute.assert_not_awaited()

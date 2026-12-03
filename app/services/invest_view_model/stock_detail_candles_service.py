@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 from app.core.symbol import to_db_symbol
 from app.schemas.invest_feed_news import NewsMarket
@@ -56,6 +56,7 @@ async def build_stock_detail_candles(
     symbol: str,
     period: str = "1d",
     provider: CandleProvider = _empty_provider,
+    venue: Literal["KRX", "NTX"] | None = None,
 ) -> StockDetailCandlesResponse:
     if market == "crypto" and period in _INTRADAY_PERIODS:
         raise UnsupportedPeriod(market, period)
@@ -63,7 +64,38 @@ async def build_stock_detail_candles(
         raise UnsupportedPeriod(market, period)
 
     canonical = _canonical_symbol(market, symbol)
-    rows = await provider(market, canonical, period)
+    from app.schemas.research_minute_read import MinuteReadStatus
+    from app.services.research_candles.minute_read_through import (
+        PERIOD_MINUTES,
+        read_minute_chart,
+    )
+    from app.services.us_symbol_universe_service import USSymbolUniverseLookupError
+
+    minute_read = None
+    normalized_period = period.strip().lower()
+    if venue is not None and (
+        market != "kr" or normalized_period not in PERIOD_MINUTES
+    ):
+        raise UnsupportedPeriod(market, period)
+    if market != "crypto" and normalized_period in PERIOD_MINUTES:
+        try:
+            result = await read_minute_chart(
+                market=market,
+                symbol=canonical,
+                period=normalized_period,
+                count=200,
+                venue=venue,
+            )
+        except USSymbolUniverseLookupError:
+            minute_read = MinuteReadStatus(state="failed")
+            rows = []
+        else:
+            minute_read = result.status
+            if minute_read.key is not None:
+                canonical = minute_read.key["symbol"]
+            rows = result.frame.rename(columns={"datetime": "ts"}).to_dict("records")
+    else:
+        rows = await provider(market, canonical, period)
     candles = [
         StockDetailCandle(
             ts=row.get("ts")
@@ -82,7 +114,8 @@ async def build_stock_detail_candles(
         symbol=canonical,
         market=market,
         period=period,
-        source=_source_for(market, period),
+        source="research" if minute_read is not None else _source_for(market, period),
+        minute_read=minute_read,
         candles=candles,
         capabilities=CandleCapability(
             supported=True, intradaySupported=market != "crypto"

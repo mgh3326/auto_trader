@@ -271,6 +271,15 @@ SAMPLE_NEWS_JSON_PAYLOAD: dict[str, Any] = json.loads(
     ).read_text(encoding="utf-8")
 )
 
+# Real captured response after the 2026-11-30 envelope change (hk 7432):
+# a JSON list of {total, items} groups instead of one envelope object.
+SAMPLE_NEWS_JSON_PAYLOAD_LIST: list[dict[str, Any]] = json.loads(
+    (
+        Path(__file__).parent
+        / "fixtures/kr_news/mstock_stock_news_response_2026-11-30.json"
+    ).read_text(encoding="utf-8")
+)
+
 
 def _normalized_news_item() -> dict[str, Any]:
     """The normalized dict shape ``fetch_stock_news`` emits for one article."""
@@ -702,6 +711,55 @@ class TestFetchNews:
         result = await naver_finance.fetch_stock_news("005930")
         assert result.items == []
         assert result.skipped == {}
+
+    async def test_list_envelope_is_flattened(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self._patch_json(monkeypatch, SAMPLE_NEWS_JSON_PAYLOAD_LIST)
+
+        result = await naver_finance.fetch_stock_news("005930", limit=20)
+
+        assert result.skipped == {}
+        assert len(result.items) == 20
+        first = result.items[0]
+        assert first["title"].startswith("‘삼전 평단 4만원대’")
+        assert first["source"] == "서울신문"
+        assert first["datetime"] == "2026-11-30T08:20:00+09:00"
+        assert first["url"] == "https://n.news.naver.com/mnews/article/081/0003704322"
+        assert first["id"] == "0810003704322"
+        assert first["officeId"] == "081"
+        assert first["articleId"] == "0003704322"
+        assert first["provider_article_id"] == "081:0003704322"
+        assert len({item["id"] for item in result.items}) == 20
+
+    async def test_list_envelope_groups_flattened(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        payload = [
+            {"total": 1, "items": [SAMPLE_NEWS_JSON_PAYLOAD["items"][0]]},
+            {"total": 1, "items": [SAMPLE_NEWS_JSON_PAYLOAD["items"][1]]},
+        ]
+        self._patch_json(monkeypatch, payload)
+
+        result = await naver_finance.fetch_stock_news("005930")
+
+        assert [item["id"] for item in result.items] == ["0010001234", "0090005678"]
+
+    async def test_empty_list_payload(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._patch_json(monkeypatch, [])
+        result = await naver_finance.fetch_stock_news("005930")
+        assert result.items == []
+        assert result.skipped == {}
+
+    async def test_list_envelope_malformed_group_raises_contract_error(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self._patch_json(
+            monkeypatch,
+            [{"total": 1, "items": []}, {"error": "blocked"}],
+        )
+        with pytest.raises(naver_finance.NaverNewsContractError):
+            await naver_finance.fetch_stock_news("005930")
 
     async def test_malformed_items_are_skipped_with_counted_reasons(
         self, monkeypatch: pytest.MonkeyPatch

@@ -18,6 +18,7 @@ explicit justification in the PR description, or roll back the change.
 
 from __future__ import annotations
 
+import ast
 import pathlib
 import re
 import subprocess
@@ -42,9 +43,25 @@ ALLOWED_PACKAGE_PATHS: frozenset[str] = frozenset(
 # must live inside ``ALLOWED_PACKAGE_PATHS`` and must not be added here.
 ALLOWED_LEGACY_FILES: frozenset[str] = frozenset(
     {
+        # hk 7906 — the plan candidate module names "binance" only as the
+        # scoring-market label it skips (USD-M scoring vs the spot plan). It
+        # has no HTTP/WS client or signed endpoint; the level-plan package's
+        # one broker import is the public daily-kline reader in producer.py.
+        "app/services/level_plans/scoring.py",
+        # hk 8002 — the plan v2 venue/market vocabulary names ``BINANCE`` and
+        # ``binance`` as closed labels (plan market, venue, demo account type).
+        # Neither file has an HTTP/WS client, a signed endpoint or a broker import.
+        "app/schemas/level_plans_v2.py",
+        "app/services/level_plans/v2.py",
+        # hk 7545 — market label for assigning UTC daily candle settlement
+        # to its session date. The scorer uses its existing input readers.
+        "app/services/candidate_scoring/early_detection.py",
         # hk 6729 — execution-stage metrics use "binance" only as a closed venue
         # label value; the module has no HTTP/WS client or signed endpoint.
         "app/monitoring/execution_metrics.py",
+        # hk 7454 — the strategy registry stores "binance" as a market label.
+        # It has no HTTP/WS client or signed endpoint.
+        "app/services/strategy_registry.py",
         # hk 7314 — the mock signal fan-out record uses "binance_spot_demo" /
         # "binance_futures_demo" only as route labels; it has no HTTP/WS client.
         "app/services/mock_signal_fanout.py",
@@ -112,6 +129,22 @@ ALLOWED_LEGACY_FILES: frozenset[str] = frozenset(
         # closure (decision/2026-11-21/at-binance-demo-not-found). Pure ledger
         # state transition; no HTTP/WS, signing, credential or endpoint behavior.
         "app/services/mock_strategy/recorder.py",
+        # hk 7442 — the TradingView alert -> mock order bridge names the
+        # "binance_spot_demo"/"binance_futures_demo" venue literals only; every
+        # Binance call goes through the existing app/services/mock_strategy/
+        # adapters above. No HTTP/WS, signing, credential or endpoint behavior.
+        "app/services/tv_mock_bridge.py",
+        # hk 8211 — the level-plan mock executor names the "binance_spot_demo"
+        # venue and the "binance" plan market as closed labels; every Binance
+        # call goes through the existing spot demo execution client and the
+        # app/services/mock_strategy/ adapters (adapter.py wraps that client's
+        # public methods and builds nothing itself). No HTTP/WS, signing,
+        # credential or endpoint behavior of its own.
+        "app/services/level_plan_mock_executor/__init__.py",
+        "app/services/level_plan_mock_executor/adapter.py",
+        "app/services/level_plan_mock_executor/constants.py",
+        "app/services/level_plan_mock_executor/core.py",
+        "app/services/level_plan_mock_executor/runner.py",
         # hk 4702 — the TREND-TSMOM-v1 durable-state ORM model (same precedent as
         # the retired H5 model, hk 6457): persistence only, review.binance_trend_* tables, no
         # HTTP/WS, signing, credential, or endpoint behavior.
@@ -226,6 +259,48 @@ ALLOWED_LEGACY_FILES: frozenset[str] = frozenset(
         # naming which upstream the reading came from. String reference only —
         # same class as the other entries here.
         "app/services/invest_view_model/buy_plan/gate_inputs.py",
+        # hk 7464 — level plans: "binance" is a closed market key (one of six
+        # plan markets) and the producer imports the public reader
+        # ``app/services/brokers/binance/public_daily`` (the one adapter
+        # package). None of these modules defines an HTTP/WS client, signing,
+        # credential or endpoint; the only network read goes through the
+        # allow-listed public adapter.
+        "app/routers/level_plans.py",
+        "app/services/level_plans/held.py",
+        "app/services/level_plans/producer.py",
+        "app/services/level_plans/readers.py",
+        "app/services/level_plans/rules.py",
+        "app/services/level_plans/vocabulary.py",
+        # hk 7464 — the level-plan table's market CHECK names "binance" as one
+        # of six closed market keys. Persistence only: no HTTP/WS client,
+        # signing, credential or endpoint.
+        "app/models/level_plan.py",
+        # hk 7457: DB-only scoring uses Binance as a market, product,
+        # or venue label. These files contain no broker transport or signing.
+        "app/services/candidate_scoring/changes.py",  # Stored market/venue keys only.
+        "app/services/candidate_scoring/inputs.py",
+        "app/services/candidate_scoring/non_price.py",
+        "app/services/candidate_scoring/policy.py",
+        "app/services/candidate_scoring/runs.py",
+        # hk 7584 — the Binance USD-M daily store only names the venue label and
+        # writes through the daily-candle repository. Its HTTP fetch and parse
+        # live in app/services/brokers/binance/usdm_daily_klines.py (unsigned
+        # GETs on the Futures Demo data host only).
+        "app/services/candidate_scoring/usdm_daily.py",
+        # hk 7850 — the USD-M position capture writer names the "binance-usdm"
+        # broker and "binance" market labels and imports the in-package reader
+        # (app/services/brokers/binance/usdm_position_snapshot.py). All signed
+        # reads go through the existing P4 readiness client; this file defines
+        # no HTTP/WS client, signing, credential, or endpoint behavior.
+        "app/services/candidate_scoring/holdings_capture.py",
+        # hk 7850 — the opaque account-series regex admits the
+        # "binance-usdm:binance_usdm:<sha256>" series key. Stdlib `re` only;
+        # no HTTP/WS client, signing, credential, or endpoint behavior.
+        "app/services/account_value/identity.py",
+        # hk 7590 — arm comparison and arm rules name the venue label "binance" in
+        # their closed venue tables only. They have no HTTP or WS client.
+        "app/services/candidate_scoring/arm_comparison.py",
+        "app/services/candidate_scoring/arm_rules.py",
     }
 )
 
@@ -243,6 +318,53 @@ def _repo_root() -> pathlib.Path:
     # tests/services/brokers/binance/test_audit_no_signed_endpoints.py
     # parents[0]=binance, [1]=brokers, [2]=services, [3]=tests, [4]=repo root
     return pathlib.Path(__file__).resolve().parents[4]
+
+
+# Shared safety may consume these broker-owned names without defining an adapter.
+_P4_PUBLIC_IMPORTS = {
+    "app.services.brokers.binance.usdm_live_pilot.config": {
+        "INCOME_START",
+        "P4_ACCOUNT_FINGERPRINT_ENV",
+        "P4_EVENTS_TABLE",
+        "P4_VENUE",
+    },
+    "app.services.brokers.binance.usdm_live_pilot.funding": {"p4_funding_covered"},
+}
+
+
+def _has_broker_reference_beyond_p4_imports(source: str) -> bool:
+    lines = source.splitlines(keepends=True)
+    for node in ast.parse(source).body:
+        if not isinstance(node, ast.ImportFrom) or node.level:
+            continue
+        allowed = _P4_PUBLIC_IMPORTS.get(node.module or "", set())
+        if not all(
+            alias.name in allowed and alias.asname is None for alias in node.names
+        ):
+            continue
+        segment = ast.get_source_segment(source, node)
+        if segment is None or node.end_lineno is None:
+            continue
+        whole_lines = "".join(lines[node.lineno - 1 : node.end_lineno])
+        if whole_lines.strip() == segment:
+            lines[node.lineno - 1 : node.end_lineno] = [""] * (
+                node.end_lineno - node.lineno + 1
+            )
+    return "binance" in "".join(lines).lower()
+
+
+def test_p4_import_does_not_hide_other_broker_references() -> None:
+    public_import = (
+        "from app.services.brokers.binance.usdm_live_pilot.funding "
+        "import p4_funding_covered\n"
+    )
+    assert not _has_broker_reference_beyond_p4_imports(public_import)
+    assert _has_broker_reference_beyond_p4_imports(
+        public_import + 'URL = "https://fapi.binance.com/fapi/v1/fundingRate"\n'
+    )
+    assert _has_broker_reference_beyond_p4_imports(
+        "from app.services.brokers.binance.usdm_live_pilot.readiness import ReadyAccount\n"
+    )
 
 
 def test_only_one_binance_package_path_exists() -> None:
@@ -266,7 +388,8 @@ def test_only_one_binance_package_path_exists() -> None:
             continue
         if path in ALLOWED_LEGACY_FILES:
             continue
-        unexpected.add(path)
+        if _has_broker_reference_beyond_p4_imports((repo_root / path).read_text()):
+            unexpected.add(path)
     assert not unexpected, (
         f"Unexpected Binance code locations: {sorted(unexpected)}. "
         "ROB-285 invariant: new Binance HTTP/WS code lives in "
@@ -340,6 +463,7 @@ def test_no_api_key_header_constants_in_binance_public_package() -> None:
       * ``app/services/brokers/binance/testnet/`` (ROB-286 — Spot Testnet, deleted in ROB-298)
       * ``app/services/brokers/binance/spot_demo/`` (ROB-296 — Spot Demo)
       * ``app/services/brokers/binance/futures_demo/`` (ROB-298 PR 2 — Futures Demo)
+      * ``usdm_live_pilot/readiness.py`` (hk 7393 — P4 signed transport)
     Anywhere else under ``app/services/brokers/binance/`` is the
     read-only public adapter and must not reference this header.
     """
@@ -350,7 +474,10 @@ def test_no_api_key_header_constants_in_binance_public_package() -> None:
     isolated_signed_pkgs = (pkg / "testnet", pkg / "spot_demo", pkg / "futures_demo")
     forbidden = "X-MBX-APIKEY"
     offenders: list[str] = []
+    pilot_transport = pkg / "usdm_live_pilot" / "readiness.py"
     for py_file in pkg.rglob("*.py"):
+        if py_file == pilot_transport:
+            continue
         # ROB-286 + ROB-296 + ROB-298 PR 2: signed transports may legitimately
         # reference the header.
         skip = False
@@ -370,7 +497,7 @@ def test_no_api_key_header_constants_in_binance_public_package() -> None:
         "Public adapter must never construct API-key headers. The header "
         "is permitted only inside app/services/brokers/binance/testnet/, "
         "app/services/brokers/binance/spot_demo/, or "
-        "app/services/brokers/binance/futures_demo/. The transport event hook "
+        "app/services/brokers/binance/futures_demo/, or the hk 7393 P4 signed transport. The transport event hook "
         "checks for this header at request time as defense in depth; the "
         "source itself must not reference it."
     )

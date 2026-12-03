@@ -103,22 +103,30 @@ class BrokerReader:
             "toss": "toss:toss_live:identity_unknown",
         }[account]
         self.market = market
+        self.account = self.unknown_account
 
-    async def read(self):
-        now = datetime.now(UTC)
+    async def read(self, *, scoring: bool = False, observed_at: datetime | None = None):
+        now = observed_at or datetime.now(UTC)
         reasons = []
         identity = None
         self.account = self.unknown_account
         holdings = []
+        average_costs: dict[str, Decimal] = {}
         currency = "USD" if self.market == "us" else "KRW"
         cash = {currency: None}
         if self.broker == "upbit" and self.market == "crypto":
             from app.services.brokers.upbit import client
 
             identity = upbit_live_identity()
+            self.account = identity or self.unknown_account
             view = read_only_view("upbit", client)
             rows = await view.fetch_my_coins()
+            if not isinstance(rows, list):
+                raise ValueError("invalid broker balance response")
             for row in rows:
+                if not isinstance(row, dict):
+                    reasons.append("invalid_broker_balance")
+                    continue
                 code = row.get("currency")
                 balance, locked = (
                     _decimal(row.get("balance")),
@@ -144,6 +152,7 @@ class BrokerReader:
             from app.services.invest_home_readers import SafeKISClient
 
             identity = kis_live_identity()
+            self.account = identity or self.unknown_account
             client = SafeKISClient()
             view = read_only_view("kis", client.account)
             closer = read_only_view("kis_close", client)
@@ -163,7 +172,12 @@ class BrokerReader:
                         invalid_rows += 1
                         continue
                     if quantity > 0:
-                        holdings.append((to_db_symbol(str(code)).upper(), quantity))
+                        symbol = to_db_symbol(str(code)).upper()
+                        holdings.append((symbol, quantity))
+                        if scoring and self.market == "kr":
+                            cost = _decimal(row.get("pchs_avg_pric"))
+                            if cost is not None and cost > 0:
+                                average_costs[symbol] = cost
                 # Completeness is only proven when the paginated fetch ended
                 # normally (no page-cap truncation, no exception) and every
                 # returned row parsed.
@@ -171,7 +185,9 @@ class BrokerReader:
                     reasons.append("holdings_completeness_unknown")
                 # This account's cash is not evidence of market allocation.
                 reasons.append("cash_allocation_unknown")
-                if self.market == "kr":
+                if scoring:
+                    reasons.append("cash_unknown")
+                elif self.market == "kr":
                     margin = await view.inquire_integrated_margin()
                     raw = (
                         margin.get("raw")
@@ -209,6 +225,7 @@ class BrokerReader:
             view = read_only_view("toss", TossReadClient.from_settings())
             try:
                 identity = await toss_live_identity(view)
+                self.account = identity or self.unknown_account
                 response = await view.holdings()
                 for item in response.items:
                     if item.market_country.lower() != self.market:
@@ -218,7 +235,12 @@ class BrokerReader:
                         reasons.append("invalid_broker_holding")
                         continue
                     if quantity > 0:
-                        holdings.append((to_db_symbol(item.symbol).upper(), quantity))
+                        symbol = to_db_symbol(item.symbol).upper()
+                        holdings.append((symbol, quantity))
+                        if scoring and self.market == "kr":
+                            cost = _decimal(item.average_purchase_price)
+                            if cost is not None and cost > 0:
+                                average_costs[symbol] = cost
             finally:
                 await view.aclose()
             # Buying power is not evidence of allocated cash.
@@ -232,9 +254,15 @@ class BrokerReader:
         symbols = [symbol for symbol, _ in holdings]
         if len(symbols) != len(set(symbols)):
             reasons.append("duplicate_holding_symbol")
-        marks = await self._marks(symbols, now)
+        marks = {} if scoring else await self._marks(symbols, now)
         positions = tuple(
-            Holding(symbol, qty, currency, *marks.get(symbol, (None, None, None)))
+            Holding(
+                symbol,
+                qty,
+                currency,
+                *marks.get(symbol, (None, None, None)),
+                average_cost=average_costs.get(symbol),
+            )
             for symbol, qty in holdings
         )
         return [

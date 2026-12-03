@@ -185,6 +185,7 @@ class TestDARTService:
                     "corp_name": "삼성전자",
                 }
             ],
+            "provider_attempts": 1,
         }
         assert capture == [
             {
@@ -225,6 +226,7 @@ class TestDARTService:
                     "corp_name": "삼성전자",
                 }
             ],
+            "provider_attempts": 1,
         }
         assert capture[0]["corp"] == "삼성전자"
 
@@ -260,7 +262,11 @@ class TestDARTService:
             report_type="지분",
         )
 
-        assert result == {"success": True, "filings": []}
+        assert result == {
+            "success": True,
+            "filings": [],
+            "provider_attempts": 2,
+        }
         assert capture[0]["kind"] == "D"
 
     @pytest.mark.asyncio
@@ -359,7 +365,11 @@ class TestDARTService:
 
         result = await dart_service.list_filings("005930", days=1, limit=1)
 
-        assert result == {"success": True, "filings": []}
+        assert result == {
+            "success": True,
+            "filings": [],
+            "provider_attempts": 2,
+        }
 
     @pytest.mark.asyncio
     async def test_list_filings_wraps_unexpected_exception(
@@ -400,8 +410,16 @@ class TestDARTService:
         first = await dart_service.list_filings("005930", days=1, limit=1)
         second = await dart_service.list_filings("005930", days=1, limit=1)
 
-        assert first == {"success": True, "filings": []}
-        assert second == {"success": True, "filings": []}
+        assert first == {
+            "success": True,
+            "filings": [],
+            "provider_attempts": 2,
+        }
+        assert second == {
+            "success": True,
+            "filings": [],
+            "provider_attempts": 2,
+        }
         assert len(init_calls) == 1
         assert init_calls[0]["cwd"] == original_cwd
         assert Path.cwd() == original_cwd
@@ -601,7 +619,11 @@ class TestEmptyListIsProven:
             "005930", days=2, limit=5, report_type="지분"
         )
 
-        assert result == {"success": True, "filings": []}
+        assert result == {
+            "success": True,
+            "filings": [],
+            "provider_attempts": 2,
+        }
         [(endpoint, params)] = sent
         assert endpoint == "list.json"
         assert params["corp_code"] == "00126380"

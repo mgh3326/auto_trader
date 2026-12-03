@@ -1,0 +1,16 @@
+# Unregistered copy only; this repository does not install or schedule it.
+# Capture the P4 live pilot USD-M position snapshot for candidate scoring
+# futures_close (hk 7850). Manual execution on a migrated DB only.
+description: "Capture Binance USD-M positions for candidate scoring (binance-usdm, DB write)"
+max_active_runs: 1
+hist_retention_days: 30
+worker_selector:
+  host: pi
+dotenv: /root/at-secrets/.env.api
+steps:
+  - name: capture
+    command: docker run --rm --network host --workdir /app --env-file /root/at-secrets/.env.api --env-file /root/at-secrets/.env.binance-live "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.account_value_snapshot --account binance-usdm --scoring-market binance --commit
+    timeout_sec: 300
+    retry_policy:
+      limit: 1
+      interval_sec: 60

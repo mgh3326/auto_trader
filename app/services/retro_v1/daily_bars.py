@@ -17,6 +17,8 @@ from typing import Any, Final
 from sqlalchemy import bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.market_data_receipt import is_first_receipt_batch
+from app.services.collection_usage import record_collection_reader_hits
 from app.services.retro_v1.market import MarketInfo
 
 _KR_DAILY: Final = """
@@ -75,7 +77,8 @@ _US_MINUTE: Final = """
 """
 _CRYPTO_MINUTE: Final = """
     SELECT c.time, ci.venue_symbol AS symbol, ci.venue AS venue,
-           c.open, c.high, c.low, c.close, c.base_volume AS volume, c.source
+           c.open, c.high, c.low, c.close, c.base_volume AS volume, c.source,
+           c.source_event_at
     FROM public.crypto_candles_1m AS c
     JOIN public.crypto_instruments AS ci ON ci.id = c.instrument_id
     WHERE ci.venue_symbol IN :symbols AND c.time >= :lo AND c.time < :hi
@@ -106,26 +109,15 @@ _EARLIEST_MINUTE: Final = {
     ),
 }
 
-#: Copy of ``research_candles.session_coverage.is_backfill_batch`` (retro readers
-#: may not import that package); ``test_other_readers`` pins the two together.
-_BACKFILL_MARKERS: Final = ("backfill",)
-_PROMOTE_PREFIX: Final = "promote-"
-
-
-def is_first_receipt_batch(batch_id: str | None) -> bool:
-    """A row's ``retrieved_at`` is a first receipt unless its batch is a backfill."""
-    if batch_id is None:
-        return False
-    lowered = batch_id.lower()
-    return not (
-        any(marker in lowered for marker in _BACKFILL_MARKERS)
-        or lowered.startswith(_PROMOTE_PREFIX)
-    )
-
 
 def has_minute_extras(market: MarketInfo, tf: str) -> bool:
     """kr/us 1m bars come from the research tables and carry the extra fields."""
     return tf == "1m" and market.key in _EARLIEST_MINUTE
+
+
+def has_crypto_receipt(market: MarketInfo, tf: str) -> bool:
+    """Crypto 1m bars carry only the page receipt (``source_event_at``, hk 6701)."""
+    return tf == "1m" and market.key == "crypto"
 
 
 @dataclass(frozen=True, slots=True)
@@ -141,6 +133,13 @@ class MinuteExtras:
 
 
 @dataclass(frozen=True, slots=True)
+class CryptoMinuteReceipt:
+    """First receipt of a crypto 1m bar: ``source_event_at``, None when unknown."""
+
+    source_event_at: datetime | None
+
+
+@dataclass(frozen=True, slots=True)
 class Bar:
     symbol: str
     time: datetime
@@ -152,6 +151,7 @@ class Bar:
     venue: str | None
     source: str | None
     minute: MinuteExtras | None = None
+    crypto_minute: CryptoMinuteReceipt | None = None
 
 
 def supports(market: MarketInfo, tf: str) -> bool:
@@ -177,6 +177,13 @@ async def load_bars(
     """Bars in ``[lo, hi)`` for ``symbols``; at most ``cap`` rows (one SELECT)."""
     if not symbols:
         return []
+    collection = {
+        ("kr", "1m"): "kr_candles_1m",
+        ("us", "1m"): "us_candles_1m",
+        ("crypto", "1m"): "crypto_candles_1m",
+    }.get((market.key, tf))
+    if collection:
+        await record_collection_reader_hits(collection)
     statement = text(_SQL[(market.key, tf)]).bindparams(
         bindparam("symbols", expanding=True)
     )
@@ -184,6 +191,7 @@ async def load_bars(
         statement, {"symbols": list(symbols), "lo": lo, "hi": hi, "cap": cap}
     )
     extras = has_minute_extras(market, tf)
+    receipt = has_crypto_receipt(market, tf)
     return [
         Bar(
             symbol=str(row["symbol"]),
@@ -196,6 +204,11 @@ async def load_bars(
             venue=row["venue"],
             source=row["source"],
             minute=_minute_extras(row) if extras else None,
+            crypto_minute=(
+                CryptoMinuteReceipt(source_event_at=row.get("source_event_at"))
+                if receipt
+                else None
+            ),
         )
         for row in result.mappings().all()
     ]

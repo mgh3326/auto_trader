@@ -136,6 +136,16 @@ class IntentSnapshot:
     plan_session: str | None = None
     plan_action: str | None = None
     invalidation_price_krw: int | None = None
+    # hk 8004 — set only on a schema_version 3 row bound to a level plan version
+    # instead of a daily_plan row (``plan_head_id`` is then ``None``).
+    level_plan_id: int | None = None
+    level_plan_batch_id: int | None = None
+    scoring_run_id: UUID | None = None
+    level_plan_side: str | None = None
+    # hk 8063 — set only on a level plan *reduce* intent: which price leg it is
+    # (``target`` or ``stop``) and how its plan version is delivered.
+    level_plan_leg: str | None = None
+    level_plan_delivery: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

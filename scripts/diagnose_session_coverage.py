@@ -24,6 +24,20 @@ segment of one ET session date, the first and the last stored bar START (UTC and
 It is the one-command check for the US day market: Toss rows (``TOSS_INTEGRATED``,
 segment ``US_DAY``) sit next to the KIS rows, never merged. Same READ ONLY rules.
 
+hk 8200: the run timeline. Every scheduled run of the market's collector leaves a
+``batch_id`` ``session-minutes-<market>-<UTC start>-<8 hex>`` on the rows it stores.
+The day's distinct batch ids (read for the whole date, not only the ``--symbols``
+filter) give the observed run starts; a gap of more than one 5-minute cadence slot
+between two observed runs is reported as ``run_timeline.run_gaps`` with the missing
+window. Each stored bar is classified against it (``lag_classes``, and ``bar_lag``
+for every bar that is not ``on_time``): ``on_time``, ``late_in_run`` or
+``after_missed_run``. Other writers' batch ids are not runs and never gaps.
+A requested symbol with no stored minute gets ``offered_unread`` when a mover row or
+an admitted screener pick offered it that day (read-only check of
+``invest_momentum_event_snapshots`` and ``review.screener_pick_log``), and
+``not_selected`` only when nothing offered it. ``zero_row_basis`` says which evidence
+was available (``runs_and_db``, ``runs_only`` or ``db_only``).
+
 Exit 0 = report printed, 1 = the read failed, 2 = usage or an unreadable run report.
 """
 
@@ -45,16 +59,20 @@ from app.services.research_candles.session_coverage import (
     BACKFILL_BATCH_LIKE,
     EdgeRow,
     StoredMinute,
+    build_run_timeline,
     coverage_report,
     first_last_report,
     run_evidence_from_report,
+)
+from app.services.research_candles.session_coverage_sources import (
+    read_offered_symbols,
 )
 from app.services.research_candles.session_minutes_collector import (
     normalize_symbol,
 )
 
 _SELECT_KR = text(
-    "SELECT b.symbol, b.venue, b.session_segment, b.time_utc, b.retrieved_at, "
+    "SELECT b.symbol, b.venue, b.session_segment, b.time_utc, b.retrieved_at, b.batch_id, "
     "(CASE WHEN r.revised_at IS NULL THEN b.value ELSE r.value END IS NULL) AS value_is_null, "
     "r.revised_at "
     "FROM research.kr_candles_1m AS b "
@@ -64,13 +82,34 @@ _SELECT_KR = text(
     "AND b.batch_id NOT LIKE :backfill_a AND b.batch_id NOT LIKE :backfill_b"
 )
 _SELECT_FUTURES = text(
-    "SELECT symbol, 'KRX' AS venue, session_segment, time_utc, retrieved_at, "
+    "SELECT symbol, 'KRX' AS venue, session_segment, time_utc, retrieved_at, batch_id, "
     "FALSE AS value_is_null "
     "FROM research.kr_futures_candles_1m "
     "WHERE session_date = :session_date "
     "AND (CAST(:symbols AS text[]) IS NULL OR symbol = ANY(CAST(:symbols AS text[]))) "
     "AND batch_id NOT LIKE :backfill_a AND batch_id NOT LIKE :backfill_b"
 )
+#: hk 8200: every batch id of the date, unfiltered by symbol (the run timeline).
+_SELECT_RUN_IDS_KR = text(
+    "SELECT DISTINCT batch_id FROM research.kr_candles_1m "
+    "WHERE session_date_kst = :session_date "
+    "AND batch_id NOT LIKE :backfill_a AND batch_id NOT LIKE :backfill_b"
+)
+_SELECT_RUN_IDS_US = text(
+    "SELECT DISTINCT batch_id FROM research.us_candles_1m "
+    "WHERE session_date = :session_date "
+    "AND batch_id NOT LIKE :backfill_a AND batch_id NOT LIKE :backfill_b"
+)
+_SELECT_RUN_IDS_FUTURES = text(
+    "SELECT DISTINCT batch_id FROM research.kr_futures_candles_1m "
+    "WHERE session_date = :session_date "
+    "AND batch_id NOT LIKE :backfill_a AND batch_id NOT LIKE :backfill_b"
+)
+_RUN_IDS = {
+    "kr": _SELECT_RUN_IDS_KR,
+    "us": _SELECT_RUN_IDS_US,
+    "futures": _SELECT_RUN_IDS_FUTURES,
+}
 _SELECT_US_EDGE = text(
     "SELECT symbol, source, venue, session_segment, time_utc "
     "FROM research.us_candles_1m "
@@ -78,7 +117,7 @@ _SELECT_US_EDGE = text(
     "AND (CAST(:symbols AS text[]) IS NULL OR symbol = ANY(CAST(:symbols AS text[])))"
 )
 _SELECT_US = text(
-    "SELECT symbol, venue, session_segment, time_utc, retrieved_at, "
+    "SELECT symbol, venue, session_segment, time_utc, retrieved_at, batch_id, "
     "(value IS NULL) AS value_is_null "
     "FROM research.us_candles_1m "
     "WHERE session_date = :session_date "
@@ -196,9 +235,29 @@ async def run(
                     retrieved_at=row.retrieved_at,
                     value_is_null=bool(row.value_is_null),
                     revised_at=getattr(row, "revised_at", None),
+                    batch_id=row.batch_id,
                 )
                 for row in result
             ]
+            run_ids = await conn.execute(
+                _RUN_IDS[args.market],
+                {
+                    "session_date": args.date,
+                    "backfill_a": BACKFILL_BATCH_LIKE[0],
+                    "backfill_b": BACKFILL_BATCH_LIKE[1],
+                },
+            )
+            timeline = build_run_timeline((row[0] for row in run_ids), args.market)
+            offered = (
+                await read_offered_symbols(
+                    conn,
+                    market=args.market,
+                    session_date=args.date,
+                    symbols=symbols or (),
+                )
+                if args.market != "futures"
+                else None
+            )
     evidence = [run_evidence_from_report(r) for r in reports] if reports else None
     report = coverage_report(
         stored,
@@ -207,6 +266,8 @@ async def run(
         as_of=now,
         requested_symbols=symbols or (),
         run_evidence=evidence,
+        run_timeline=timeline,
+        offered_symbols=offered,
     )
     if reports:
         report["runs"] = [_run_summary(r) for r in reports]

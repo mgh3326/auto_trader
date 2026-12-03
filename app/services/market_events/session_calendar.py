@@ -25,6 +25,10 @@ SessionStatus = Literal["open", "closed", "unknown"]
 
 _CALENDAR_NAME: dict[str, str] = {"us": "XNYS", "kr": "XKRX"}
 
+# KRX notice: 2026-06-03 closed for the nationwide local elections (https://kind.krx.co.kr/external/2026/05/20/000110/20260520000197/32154.htm).
+# KRX notice: 2026-07-17 closed for Constitution Day, restored as a public holiday (https://kind.krx.co.kr/external/2026/05/20/000110/20260520000197/32154.htm).
+_KR_CLOSED_DATE_OVERRIDES = frozenset({date(2026, 6, 3), date(2026, 7, 17)})
+
 # Bounded search horizon for next/previous session lookups. The worst-case
 # Korean lunar-holiday cluster (Seollal / Chuseok overlapping weekends and an
 # adjacent public holiday) can span ~10 calendar days; the XNYS worst case is
@@ -50,6 +54,9 @@ def trading_session_status(market: Market, day: date) -> SessionStatus:
     classify the date instead of silently treating an infrastructure error as a
     holiday.
     """
+    if market == "kr" and day in _KR_CLOSED_DATE_OVERRIDES:
+        return "closed"
+
     import pandas as pd
 
     try:
@@ -90,13 +97,14 @@ def regular_session_bounds(
     half-days are honored — the bounds come straight from the library, which
     models them (e.g. the day after US Thanksgiving closes at 13:00 ET).
     """
+    if trading_session_status(market, day) != "open":
+        return None
+
     import pandas as pd
 
     try:
         cal = _calendar(market)
         session = pd.Timestamp(day)
-        if not cal.is_session(session):
-            return None
         open_ts = cal.session_open(session)
         close_ts = cal.session_close(session)
     except (ValueError, KeyError):
@@ -160,4 +168,8 @@ def trading_sessions_in_range(market: Market, start: date, end: date) -> list[da
             exc_info=True,
         )
         return []
-    return [ts.date() for ts in sessions]
+    return [
+        ts.date()
+        for ts in sessions
+        if trading_session_status(market, ts.date()) == "open"
+    ]

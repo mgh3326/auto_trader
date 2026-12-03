@@ -10,9 +10,10 @@ from __future__ import annotations
 import asyncio
 import datetime
 import logging
+from contextvars import ContextVar
 from dataclasses import dataclass
 from statistics import median
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -72,12 +73,12 @@ from app.mcp_server.tooling.shared import (
 from app.services import kis_ohlcv_cache, kr_quote_price, krx_after_market
 from app.services.brokers.kis.client import KISClient
 from app.services.brokers.toss.market_calendar import get_kr_nxt_session_from_toss
-from app.services.daily_candles.read_service import rows_to_frame
+from app.services.daily_candles.read_service import OHLCV_COLUMNS, rows_to_frame
 from app.services.daily_candles.repository import DailyCandlesRepository, MarketKey
 from app.services.execution_strength.query_service import compute_execution_strength
+from app.services.fillwire_chart import client as fillwire_chart
 from app.services.kr_hourly_candles_read_service import (
     read_kr_hourly_candles_1h,
-    read_kr_intraday_candles,
 )
 from app.services.kr_symbol_universe_service import (
     get_kr_krx_after_tradability,
@@ -95,7 +96,6 @@ from app.services.market_data.constants import (
 )
 from app.services.market_data.toss_ohlcv import (
     fetch_daily_toss_frame,
-    fetch_kr_intraday_toss_frame,
 )
 from app.services.symbol_analysis.freshness import compute_is_stale
 from app.services.upbit_symbol_universe_service import search_upbit_symbols
@@ -253,9 +253,21 @@ def _apply_end_date_cutoff(
 # ---------------------------------------------------------------------------
 
 _CANONICAL_DAILY_SOURCE = "daily_candles_db"
+_FILLWIRE_CANONICAL_SOURCE = "fillwire_chart"
+_FILLWIRE_MARKET_BY_TYPE = {"equity_kr": "kr", "equity_us": "us", "crypto": "crypto"}
+# RSI-14 needs 15 closes (14 changes) before it is defined.
+_FILLWIRE_MIN_HISTORY = 15
 # Pinned to analysis_quick.QUICK_CANDLE_COUNT — a test asserts parity so the
 # two windows can never drift apart again.
 _CANONICAL_DAILY_COUNT = 250
+
+# hk 7491 — chart-read status for one ``get_ohlcv`` call. Set only when the
+# fillwire chart gate is on, so a disabled call carries no status and its
+# output stays byte-identical. ``source`` ends as the leg that served the
+# canonical bars, or stays None (bars not collected from either leg).
+_CHART_STATUS: ContextVar[dict[str, Any] | None] = ContextVar(
+    "fillwire_chart_status", default=None
+)
 _CANONICAL_MARKET_KEY = {
     "equity_kr": MarketKey.KR,
     "equity_us": MarketKey.US,
@@ -276,6 +288,12 @@ async def _canonical_daily_frame(symbol: str, market_type: str) -> pd.DataFrame 
     market_key = _CANONICAL_MARKET_KEY.get(market_type)
     if market_key is None:
         return None
+    status = _CHART_STATUS.get()
+    if status is not None:
+        status["attempted"] = True
+        served = await _fillwire_canonical_frame(symbol, market_type, status)
+        if served is not None:
+            return served
     try:
         async with AsyncSessionLocal() as session:
             repo = DailyCandlesRepository(session=session)
@@ -288,7 +306,10 @@ async def _canonical_daily_frame(symbol: str, market_type: str) -> pd.DataFrame 
         rows = frames.get(str(symbol).strip().upper(), [])
         if not rows:
             return None
-        return rows_to_frame(rows)
+        frame = rows_to_frame(rows)
+        if status is not None:
+            status["source"] = _CANONICAL_DAILY_SOURCE
+        return frame
     except Exception:
         logger.warning(
             "canonical daily_candles read failed symbol=%s market_type=%s; "
@@ -298,6 +319,66 @@ async def _canonical_daily_frame(symbol: str, market_type: str) -> pd.DataFrame 
             exc_info=True,
         )
         return None
+
+
+async def _fillwire_canonical_frame(
+    symbol: str, market_type: str, status: dict[str, Any]
+) -> pd.DataFrame | None:
+    """Ask fillwire for the canonical daily window (hk 7491), fail-open.
+
+    Any error or timeout records a closed reason in ``status`` and returns
+    ``None`` so the caller reads the DB exactly as it does without fillwire.
+    """
+    market = _FILLWIRE_MARKET_BY_TYPE.get(market_type)
+    if market is None:
+        return None
+    try:
+        bars = await fillwire_chart.fetch_bars(
+            market=market,
+            symbol=str(symbol).strip().upper(),
+            timeframe="1d",
+            limit=_CANONICAL_DAILY_COUNT,
+        )
+    except fillwire_chart.FillwireChartError as exc:
+        status["fillwire_reason"] = exc.reason
+        return None
+    if not bars:
+        status["fillwire_reason"] = "no_bars"
+        return None
+    # Fillwire is selected only when it can stand in for the canonical store:
+    # the same partition, one bar per session, usable closes and enough bars
+    # for the RSI warm-up. Anything else keeps the DB series.
+    partition = _CANONICAL_PARTITION.get(market_type)
+    if partition is not None and any(bar.venue != partition for bar in bars):
+        status["fillwire_reason"] = "partition_mismatch"
+        return None
+    dates = [bar.time.date() for bar in bars]
+    if len(set(dates)) != len(dates):
+        status["fillwire_reason"] = "duplicate_session"
+        return None
+    if any(bar.close is None or bar.close <= 0 for bar in bars):
+        status["fillwire_reason"] = "unusable_closes"
+        return None
+    if len(bars) < _FILLWIRE_MIN_HISTORY:
+        status["fillwire_reason"] = "insufficient_history"
+        return None
+    records = [
+        {
+            "date": bar.time.date(),
+            "open": _to_float_or_none(bar.open),
+            "high": _to_float_or_none(bar.high),
+            "low": _to_float_or_none(bar.low),
+            "close": _to_float_or_none(bar.close),
+            "volume": _to_float_or_none(bar.volume),
+            "value": None,
+        }
+        for bar in bars
+    ]
+    frame = pd.DataFrame(records, columns=OHLCV_COLUMNS)
+    frame = frame.sort_values("date").reset_index(drop=True)
+    frame.attrs["canonical_source"] = _FILLWIRE_CANONICAL_SOURCE
+    status["source"] = _FILLWIRE_CANONICAL_SOURCE
+    return frame
 
 
 def _canonical_daily_usable(
@@ -341,7 +422,11 @@ def _rsi_provenance(
 ) -> tuple[str, int]:
     """``(rsi_source, bars_used)`` describing the series that fed rsi_14."""
     if _canonical_daily_usable(canonical_daily, df):
-        return _CANONICAL_DAILY_SOURCE, len(canonical_daily)
+        assert canonical_daily is not None
+        served_by = canonical_daily.attrs.get(
+            "canonical_source", _CANONICAL_DAILY_SOURCE
+        )
+        return str(served_by), len(canonical_daily)
     return source, len(df)
 
 
@@ -852,7 +937,11 @@ _NXT_PRICE_SOURCE_BY_KIND = {
 
 
 async def _fetch_venue_last_trade(
-    symbol: str, *, venue: str, kis_market_code: str
+    symbol: str,
+    *,
+    venue: str,
+    kis_market_code: str,
+    window: tuple[datetime.datetime, datetime.datetime] | None = None,
 ) -> kr_quote_price.LastTrade | None:
     """hk 6498: the venue's latest trade from the KIS minute chart, else None.
 
@@ -868,8 +957,20 @@ async def _fetch_venue_last_trade(
             code=symbol, market=kis_market_code, time_unit=1, n=30
         )
     except Exception as exc:  # noqa: BLE001 - last trade is optional evidence
+        if window is not None:
+            raise
         logger.info("KR last trade unavailable for %s (%s): %s", symbol, venue, exc)
         return None
+    return _last_trade_from_minute_frame(frame, venue=venue, zone=_KST, window=window)
+
+
+def _last_trade_from_minute_frame(
+    frame: pd.DataFrame,
+    *,
+    venue: str,
+    zone: ZoneInfo,
+    window: tuple[datetime.datetime, datetime.datetime] | None,
+) -> kr_quote_price.LastTrade | None:
     if frame is None or frame.empty:
         return None
     for _, row in frame.iloc[::-1].iterrows():
@@ -878,8 +979,13 @@ async def _fetch_venue_last_trade(
         bar_start = row.get("datetime")
         if volume is None or price is None or pd.isna(bar_start):
             continue
-        traded_at = pd.Timestamp(bar_start).to_pydatetime().replace(tzinfo=_KST)
-        return kr_quote_price.LastTrade(venue=venue, price=price, traded_at=traded_at)
+        traded_at = pd.Timestamp(bar_start).to_pydatetime()
+        if traded_at.tzinfo is None or window is None:
+            traded_at = traded_at.replace(tzinfo=zone)
+        if window is None or window[0] <= traded_at < window[1]:
+            return kr_quote_price.LastTrade(
+                venue=venue, price=price, traded_at=traded_at
+            )
     return None
 
 
@@ -1224,6 +1330,77 @@ def _mark_premarket_price_unusable(quote: dict[str, Any]) -> None:
     )
 
 
+def _regular_kr_trade_time(
+    trade: kr_quote_price.LastTrade | None,
+    *,
+    session_date: datetime.date | None,
+    now: datetime.datetime,
+) -> datetime.datetime | None:
+    """hk 8192: the KRX regular-session trade time, or None when not provable.
+
+    The provider minute chart gives the minute a trade printed in. It is taken
+    only when it falls on this session's KST date and is not after the receipt
+    clock. A trade time from another day or in the future is not this quote's.
+    """
+    if trade is None or session_date is None:
+        return None
+    traded_at = trade.traded_at
+    if traded_at is None or traded_at.tzinfo is None or traded_at.utcoffset() is None:
+        return None
+    traded_at = traded_at.astimezone(_KST)
+    if traded_at.date() != session_date or traded_at > now:
+        return None
+    return traded_at
+
+
+def _mark_regular_date_only_unusable(quote: dict[str, Any]) -> None:
+    """hk 8192: a regular-session KR price with only a date is never fresh.
+
+    The KIS daily chart carries the session date at KST midnight, which is not a
+    trade time. A value already stale for another reason keeps that reason.
+    """
+    as_of_kind = _price_as_of_kind(quote.get("price_as_of"))
+    quote["price_as_of_kind"] = as_of_kind
+    if as_of_kind != PRICE_AS_OF_KIND_DATE_ONLY:
+        return
+    if quote.get("price_freshness") == "stale":
+        return
+    quote.update(
+        {
+            "is_stale_price": True,
+            "price_freshness": "stale",
+            "price_usable": False,
+            "price_unavailable_reason": PRICE_UNAVAILABLE_DATE_ONLY,
+        }
+    )
+
+
+async def _annotate_kr_regular_trade_time(symbol: str, quote: dict[str, Any]) -> None:
+    """hk 8192: separate the trade time, receipt time and session date.
+
+    ``price_as_of`` becomes the provider minute of the last trade when that is
+    provable; otherwise the daily-chart date stays a date-only value and is not
+    fresh. ``last_trade_at`` is the trade time or null, ``received_at`` is our
+    receipt time, ``session_date`` is the KST date of the daily row. The price
+    value and every other key stay as they were.
+    """
+    daily_as_of = _parse_price_as_of(quote.get("price_as_of"))
+    session_date = daily_as_of.date() if daily_as_of is not None else None
+    trade = await _fetch_venue_last_trade(symbol, venue="krx", kis_market_code="J")
+    received_at = _current_kst_datetime()
+    quote["received_at"] = received_at.isoformat()
+    quote["session_date"] = session_date.isoformat() if session_date else None
+    traded_at = _regular_kr_trade_time(
+        trade, session_date=session_date, now=received_at
+    )
+    quote["last_trade_at"] = traded_at.isoformat() if traded_at is not None else None
+    if traded_at is None:
+        _mark_regular_date_only_unusable(quote)
+        return
+    _annotate_kr_price_freshness(quote, traded_at, trading_date=session_date)
+    quote["price_as_of_kind"] = PRICE_AS_OF_KIND_TIME
+
+
 async def _kr_premarket_quote(
     symbol: str, quote: dict[str, Any], *, nxt_tradable: bool
 ) -> dict[str, Any]:
@@ -1564,7 +1741,16 @@ async def _fetch_quote_crypto(symbol: str) -> dict[str, Any]:
     prices = await upbit_service.fetch_multiple_current_prices([symbol])
     price = prices.get(symbol)
     if price is None:
-        raise CallerInputError(f"Symbol '{symbol}' not found")
+        # hk 7418: a well-formed Upbit market the venue does not list is a
+        # closed venue_market_unverified — not caller-input INVALID_ARGUMENT
+        # and never a fabricated price.
+        return _error_payload(
+            source="upbit",
+            message=f"Symbol '{symbol}' not found",
+            symbol=symbol,
+            instrument_type="crypto",
+            error_type="venue_market_unverified",
+        )
     return {
         "symbol": symbol,
         "instrument_type": "crypto",
@@ -1662,20 +1848,25 @@ async def _fetch_kr_live_quote(symbol: str) -> dict[str, Any] | None:
     }
 
 
-async def _fetch_us_quote_from_kis(normalized_symbol: str) -> dict[str, Any] | None:
+async def _fetch_us_quote_from_kis(
+    normalized_symbol: str, *, exchange_code: str | None = None
+) -> dict[str, Any] | None:
     """KIS 해외 현재가(HHDFS00000300) primary arm.
 
     dict → 성공. None → Yahoo fallback 신호(KIS가 응답했으나 무가격, 또는
     거래소 미해석). KIS HTTP/transport 에러는 호출자가 infra로 처리하도록 전파.
     """
-    try:
-        exchange_code = await get_us_exchange_by_symbol(to_db_symbol(normalized_symbol))
-    except (
-        USSymbolNotRegisteredError,
-        USSymbolInactiveError,
-        USSymbolUniverseEmptyError,
-    ):
-        return None
+    if exchange_code is None:
+        try:
+            exchange_code = await get_us_exchange_by_symbol(
+                to_db_symbol(normalized_symbol)
+            )
+        except (
+            USSymbolNotRegisteredError,
+            USSymbolInactiveError,
+            USSymbolUniverseEmptyError,
+        ):
+            return None
 
     df = await KISClient().inquire_overseas_price(normalized_symbol, exchange_code)
     if df.empty:
@@ -1702,6 +1893,23 @@ async def _fetch_us_quote_from_kis(normalized_symbol: str) -> dict[str, Any] | N
     if quote_asof is not None:
         quote["quote_asof"] = quote_asof
     return quote
+
+
+async def _fetch_us_minute_last_trade(
+    symbol: str,
+    exchange_code: str,
+    window: tuple[datetime.datetime, datetime.datetime],
+) -> kr_quote_price.LastTrade | None:
+    """Read timestamped trade evidence from the same KIS listing exchange."""
+    page = await KISClient().inquire_overseas_minute_chart(
+        symbol, exchange_code=exchange_code, n=30
+    )
+    return _last_trade_from_minute_frame(
+        page.frame,
+        venue=exchange_code,
+        zone=_OHLCV_MARKET_TZ["equity_us"],
+        window=window,
+    )
 
 
 def _is_yahoo_symbol_not_found_error(exc: BaseException) -> bool:
@@ -2184,39 +2392,6 @@ async def _fetch_ohlcv_equity_kr(
             count=capped_count,
             end_date=end_date,
         )
-    elif period in KR_INTRADAY_OHLCV_PERIODS:
-        try:
-            df = await fetch_kr_intraday_toss_frame(
-                symbol=symbol,
-                period=period,
-                count=capped_count,
-                end_date=end_date,
-            )
-            df = _apply_end_date_cutoff(
-                df, cutoff, market_type="equity_kr", count=capped_count
-            )
-            return _build_ohlcv_payload(
-                symbol=symbol,
-                instrument_type="equity_kr",
-                source="toss",
-                period=period,
-                count=capped_count,
-                df=df,
-                include_indicators=include_indicators,
-            )
-        except Exception as toss_exc:
-            logger.info(
-                "Toss KR intraday OHLCV fallback to KIS (MCP) symbol=%s period=%s error=%s",
-                symbol,
-                period,
-                toss_exc,
-            )
-            df = await read_kr_intraday_candles(
-                symbol=symbol,
-                period=period,
-                count=capped_count,
-                end_date=end_date,
-            )
     else:
         kis_period_map = {"week": "W", "month": "M"}
         df = await kis.inquire_daily_itemchartprice(
@@ -2255,7 +2430,7 @@ async def _fetch_ohlcv_equity_us(
 ) -> dict[str, Any]:
     """Fetch US equity OHLCV - intraday from KIS, daily from Yahoo Finance."""
     # Intraday periods use KIS via DB-first reader
-    if period in US_INTRADAY_OHLCV_PERIODS:
+    if period == "1h":
         capped_count = min(count, 100)
         df = await read_us_intraday_candles(
             symbol=symbol,
@@ -2530,6 +2705,9 @@ async def _get_quote_impl(
         ):
             return quote
 
+        # hk 8192: the KRX base price carries the daily-chart date only; take the
+        # trade time from the minute chart or mark the price date-only, not fresh.
+        await _annotate_kr_regular_trade_time(symbol, quote)
         quote["data_state"] = data_state
         return _with_base_price_kind(quote, data_state)
     except Exception as exc:
@@ -2602,8 +2780,64 @@ async def _get_ohlcv_impl(
     end_date: str | None = None,
     market: str | None = None,
     include_indicators: bool = False,
+    venue: Literal["KRX", "NTX"] | None = None,
 ) -> dict[str, Any]:
-    """Implementation for get_ohlcv tool."""
+    """Implementation for get_ohlcv tool.
+
+    With the fillwire chart gate off this is exactly the DB/provider path. With
+    it on, the canonical daily read asks fillwire first and the result gains a
+    ``chart_source`` block naming the leg that served the bars (hk 7491).
+    """
+    if not fillwire_chart.fillwire_chart_enabled():
+        return await _get_ohlcv_core(
+            symbol,
+            count,
+            period,
+            end_date,
+            market,
+            include_indicators,
+            venue,
+        )
+    status: dict[str, Any] = {
+        "attempted": False,
+        "source": None,
+        "fillwire_reason": None,
+    }
+    token = _CHART_STATUS.set(status)
+    try:
+        result = await _get_ohlcv_core(
+            symbol,
+            count,
+            period,
+            end_date,
+            market,
+            include_indicators,
+            venue,
+        )
+    finally:
+        _CHART_STATUS.reset(token)
+    if status["attempted"] and isinstance(result, dict):
+        result = {
+            **result,
+            "chart_source": {
+                "source": status["source"],
+                "fallback_reason": status["fillwire_reason"],
+                "missing_bars": "not_collected" if status["source"] is None else None,
+            },
+        }
+    return result
+
+
+async def _get_ohlcv_core(
+    symbol: str,
+    count: int,
+    period: str,
+    end_date: str | None,
+    market: str | None,
+    include_indicators: bool,
+    venue: Literal["KRX", "NTX"] | None = None,
+) -> dict[str, Any]:
+    """Route validated chart requests to their market and period readers."""
     symbol = (symbol or "").strip()
     if not symbol:
         raise CallerInputError("symbol is required")
@@ -2649,7 +2883,37 @@ async def _get_ohlcv_impl(
     else:
         source_map = {"crypto": "upbit", "equity_kr": "kis", "equity_us": "yahoo"}
         source = source_map[market_type]
+    from app.services.research_candles.minute_read_through import (
+        PERIOD_MINUTES,
+        read_minute_chart,
+    )
+
+    if venue is not None and (
+        market_type != "equity_kr" or period not in PERIOD_MINUTES
+    ):
+        raise CallerInputError("venue is supported only for KR minute candles")
     try:
+        if market_type != "crypto" and period in PERIOD_MINUTES:
+            capped_count = min(count, 200 if market_type == "equity_kr" else 100)
+            result = await read_minute_chart(
+                market="kr" if market_type == "equity_kr" else "us",
+                symbol=symbol,
+                period=period,
+                count=capped_count,
+                cutoff=cutoff.local_datetime if cutoff is not None else None,
+                venue=venue,
+            )
+            payload = _build_ohlcv_payload(
+                symbol=symbol,
+                instrument_type=market_type,
+                source="research",
+                period=period,
+                count=capped_count,
+                df=result.frame,
+                include_indicators=include_indicators,
+            )
+            payload["minute_read"] = result.status.model_dump(mode="json")
+            return payload
         if market_type == "crypto":
             return await _fetch_ohlcv_crypto(
                 symbol,
@@ -2850,7 +3114,9 @@ def _register_market_data_tools_impl(mcp: FastMCP) -> None:
             "plus 1m/5m/15m/30m for KR/US equity and crypto, 4h for crypto, 1h for KR/US equity/crypto, "
             "and date-based pagination. end_date is an inclusive cutoff: a date (YYYY-MM-DD) covers that "
             "whole market-local day (KST for crypto/KR, America/New_York for US), a timestamp cuts at that "
-            "instant; count fills backwards from the cutoff and no row after it is returned."
+            "instant. Equity minute reads count backwards within one venue/session and "
+            "may return a partial range with a minute_read status and request id. "
+            "KR minute venue defaults to KRX; pass NTX for NXT."
         ),
     )
     async def get_ohlcv(
@@ -2860,6 +3126,7 @@ def _register_market_data_tools_impl(mcp: FastMCP) -> None:
         end_date: str | None = None,
         market: str | None = None,
         include_indicators: bool = False,
+        venue: Literal["KRX", "NTX"] | None = None,
     ) -> dict[str, Any]:
         return await _get_ohlcv_impl(
             symbol=symbol,
@@ -2868,6 +3135,7 @@ def _register_market_data_tools_impl(mcp: FastMCP) -> None:
             end_date=end_date,
             market=market,
             include_indicators=include_indicators,
+            venue=venue,
         )
 
     @mcp.tool(

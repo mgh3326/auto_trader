@@ -1,0 +1,21 @@
+# KOFIA FreeSIS 일별 통계(증시자금추이·신용공여 잔고·대차거래추이)의 Dagu 복사본이며 저장소가 등록하지 않는다.
+# 평일 19:40 KST에 최근 14일을 다시 읽는다(이미 저장된 날짜는 건너뛰고, 신용공여는 결제일 기준이라 하루 늦게 채워진다). 등록은 설계 세션이 한다.
+description: "KOFIA FreeSIS market funds, credit balance and securities lending daily (manual collection implementation)"
+schedule:
+  - "CRON_TZ=Asia/Seoul 40 19 * * 1-5"
+max_active_runs: 1
+hist_retention_days: 30
+worker_selector:
+  host: pi
+steps:
+  - name: collect
+    script: |
+      rc=0
+      docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.collect_kofia_freesis --series all --commit || rc=$?
+      exit "$rc"
+    timeout_sec: 1800
+handler_on:
+  success:
+    command: 'logger -t at-dagu-kofia-freesis "dag=at-kofia-freesis status=success"'
+  failure:
+    command: 'logger -t at-dagu-kofia-freesis "dag=at-kofia-freesis status=failure"'
