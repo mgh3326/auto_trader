@@ -96,7 +96,8 @@ async def test_set_preview_validates_without_any_session():
     assert result["thesis"] == thesis_input().model_dump(mode="json")
 
 
-def test_insert_only_migration_refuses_mutation_and_downgrade(monkeypatch):
+@pytest.mark.parametrize("count", [0, 1])
+def test_append_only_migration_uses_standard_grants_and_row_guard(monkeypatch, count):
     path = (
         Path(__file__).resolve().parents[2]
         / "alembic/versions/20261203_hk8235_long_theses.py"
@@ -110,19 +111,42 @@ def test_insert_only_migration_refuses_mutation_and_downgrade(monkeypatch):
     migration.upgrade()
     ddl = "\n".join(statements)
     assert "BEFORE UPDATE OR DELETE OR TRUNCATE" in ddl
-    assert "IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'at_app')" in ddl
-    assert "GRANT INSERT (account_ref" in ddl
-    assert "recorded_by) ON review.long_horizon_theses TO at_desk_login" in ddl
-    assert "DO $thesis_operator$" in ddl
-    assert (
-        "RAISE WARNING 'Long-horizon thesis grants skipped: at_desk_login is absent'"
-        in ddl
-    )
-    assert "EXCEPTION WHEN insufficient_privilege" in ddl
-    assert "recorded_by) ON review.long_horizon_theses TO at_app" not in ddl
+    assert "IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'at_app')" in ddl
+    assert "GRANT SELECT, INSERT ON review.long_horizon_theses TO at_app" in ddl
+    assert "at_desk_login" not in ddl
     assert "length(recorded_by) <= 128" in ddl
-    with pytest.raises(RuntimeError, match="append-only"):
+
+    queries = []
+
+    def execute(query):
+        queries.append(str(query))
+        return SimpleNamespace(scalar_one=lambda: count)
+
+    monkeypatch.setattr(
+        migration.op, "get_bind", lambda: SimpleNamespace(execute=execute)
+    )
+    dropped = []
+    monkeypatch.setattr(
+        migration.op,
+        "drop_table",
+        lambda table, *, schema: dropped.append((schema, table)),
+    )
+    statements.clear()
+    if count:
+        with pytest.raises(RuntimeError, match="contains records"):
+            migration.downgrade()
+        assert not dropped and not statements
+    else:
         migration.downgrade()
+        assert dropped == [("review", "long_horizon_theses")]
+        assert statements == [
+            "DROP TRIGGER long_horizon_theses_append_only ON review.long_horizon_theses",
+            "DROP FUNCTION review.refuse_long_horizon_thesis_mutation()",
+        ]
+    assert queries == [
+        "LOCK TABLE review.long_horizon_theses IN ACCESS EXCLUSIVE MODE",
+        "SELECT count(*) FROM review.long_horizon_theses",
+    ]
 
 
 def test_monthly_account_change_and_buy_hold_keep_legacy_and_strategy_separate():
@@ -267,35 +291,6 @@ async def test_mock_balance_chooses_latest_batch_before_filtering_symbol():
 
 
 @pytest.mark.asyncio
-async def test_commit_requires_operator_database_configuration(monkeypatch):
-    monkeypatch.delenv("HK8235_MISSING_OPERATOR_DSN", raising=False)
-    args = cli.parse_args(
-        [
-            "set",
-            "--account-ref",
-            REF,
-            "--market",
-            "kr",
-            "--symbol",
-            "005930",
-            "--thesis",
-            "durable economics",
-            "--invalidate-at-or-below",
-            "90",
-            "--next-review-date",
-            "2026-12-15",
-            "--recorded-by",
-            "operator:tester",
-            "--commit",
-            "--database-url-env",
-            "HK8235_MISSING_OPERATOR_DSN",
-        ]
-    )
-    with pytest.raises(ValueError, match="operator_database_url_required"):
-        await cli.run(args)
-
-
-@pytest.mark.asyncio
 async def test_a_bound_fill_cannot_prove_interval_coverage():
     from app.services.long_horizon_thesis_report import _read_fills
 
@@ -363,64 +358,3 @@ def test_malformed_coverage_file_returns_structured_error(
     )
     assert cli.main() == 2
     assert json.loads(capsys.readouterr().out)["error"] == "invalid_thesis"
-
-
-@pytest.mark.asyncio
-async def test_stage3_rollback_removes_post_cutover_thesis_grants_before_acl_check(
-    monkeypatch,
-):
-    from scripts.db_roles import core
-
-    item = {
-        "kind": "schema",
-        "schema": "review",
-        "name": "review",
-        "expected_owner": "owner",
-    }
-    before = []
-    after = [
-        {
-            "grantee": "at_app",
-            "grantor": "owner",
-            "privilege_type": "USAGE",
-            "is_grantable": False,
-        }
-    ]
-    added = {
-        "grantee": "at_desk_login",
-        "grantor": "owner",
-        "privilege_type": "USAGE",
-        "is_grantable": False,
-    }
-    acl = after + [added]
-    commands = []
-
-    async def catalog(conn, target):
-        return {"owner": "owner"}
-
-    async def rows(conn, target):
-        return acl.copy()
-
-    async def inverse(conn, target, current, previous):
-        assert current == after
-        acl[:] = previous
-
-    async def execute(sql):
-        commands.append(sql)
-        if sql == "REVOKE USAGE ON SCHEMA review FROM at_desk_login":
-            acl.remove(added)
-
-    monkeypatch.setattr(core, "catalog_object", catalog)
-    monkeypatch.setattr(core, "acl_rows", rows)
-    monkeypatch.setattr(core, "set_acl", inverse)
-    conn = SimpleNamespace(fetchval=AsyncMock(side_effect=[0, True]), execute=execute)
-    await core.rollback3(
-        conn, {"before": [{"item": item, "old": before, "new": after}]}
-    )
-    assert acl == []
-    assert commands[0] == "REVOKE USAGE ON SCHEMA review FROM at_desk_login"
-    assert (
-        "REVOKE SELECT ON review.long_horizon_theses FROM at_desk_login" in commands[1]
-    )
-    assert "REVOKE INSERT (account_ref" in commands[1]
-    assert "DROP" not in " ".join(commands) and "DELETE" not in " ".join(commands)

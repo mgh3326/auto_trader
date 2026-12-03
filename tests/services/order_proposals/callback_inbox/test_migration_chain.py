@@ -1461,7 +1461,7 @@ async def test_the_real_chain_upgrades_downgrades_and_upgrades_again(
         "the chain is not additive"
     )
 
-    async def _check_upgraded_state(expected_revision: str) -> None:
+    async def _check_head_state() -> None:
         await _assert_rung_reason_schema(scratch_database)
         assert await _table_exists(scratch_database) is True
         assert await _cursor_table_exists(scratch_database) is True
@@ -1480,7 +1480,7 @@ async def test_the_real_chain_upgrades_downgrades_and_upgrades_again(
         await _assert_outcome_constraint_matrix(scratch_database)
         await _assert_attempt_budget_matrix(scratch_database)
         await _assert_error_class_constraint_matrix(scratch_database)
-        assert await _stamped_revision(scratch_database) == expected_revision
+        assert await _stamped_revision(scratch_database) == HEAD_REVISION
         objects = await _live_objects(scratch_database)
         live = {
             name
@@ -1522,11 +1522,9 @@ async def test_the_real_chain_upgrades_downgrades_and_upgrades_again(
             is True
         )
 
-    # Round-trip the reversible chain before the append-only thesis revision.
-    # The final forward pass below still exercises the full graph head.
-    reversible_tip = "20261203_hk8221_approval"
-    _alembic("upgrade", reversible_tip, database_url=scratch_database)
-    await _check_upgraded_state(reversible_tip)
+    # -- upgrade -------------------------------------------------------------
+    _alembic("upgrade", "head", database_url=scratch_database)
+    await _check_head_state()
     await _assert_hk6302_legacy_writer_compatibility(scratch_database)
     handoff_entry = await _insert_fill_handoff_context(scratch_database)
     assert (
@@ -1547,5 +1545,5 @@ async def test_the_real_chain_upgrades_downgrades_and_upgrades_again(
 
     # -- and up again --------------------------------------------------------
     _alembic("upgrade", "head", database_url=scratch_database)
-    await _check_upgraded_state(HEAD_REVISION)
+    await _check_head_state()
     assert await _context_created_by(scratch_database, handoff_entry) == "system"

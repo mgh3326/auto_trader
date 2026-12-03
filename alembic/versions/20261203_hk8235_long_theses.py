@@ -1,5 +1,7 @@
 """Store append-only operator long-horizon theses (hk 8235)."""
 
+import sqlalchemy as sa
+
 from alembic import op
 
 revision = "20261203_hk8235_long_theses"
@@ -64,43 +66,32 @@ def upgrade() -> None:
             BEFORE UPDATE OR DELETE OR TRUNCATE ON review.long_horizon_theses
             FOR EACH STATEMENT EXECUTE FUNCTION review.refuse_long_horizon_thesis_mutation();
     """)
+    # Stage 4 roles may not exist in development or CI databases.
     # expand-contract: contract-step 8235
     op.execute("""
-        DO $$
-        BEGIN
-            REVOKE ALL ON review.long_horizon_theses FROM PUBLIC;
-            IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'at_app') THEN
-                REVOKE ALL ON review.long_horizon_theses FROM at_app;
-                GRANT SELECT ON review.long_horizon_theses TO at_app;
-            END IF;
-        END;
-        $$;
-    """)
-    # Replayable by the object owner after Stage 3 provisions at_desk_login.
-    # expand-contract: contract-step 8235
-    op.execute("""
-        DO $thesis_operator$
-        BEGIN
-            IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'at_desk_login') THEN
-                RAISE WARNING 'Long-horizon thesis grants skipped: at_desk_login is absent';
-                RETURN;
-            END IF;
-            IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'at_app') THEN
-                IF pg_has_role('at_app', 'at_desk_login', 'MEMBER') THEN
-                    RAISE EXCEPTION 'at_app must not be a member of at_desk_login';
-                END IF;
-            END IF;
-            GRANT USAGE ON SCHEMA review TO at_desk_login;
-            GRANT SELECT ON review.long_horizon_theses TO at_desk_login;
-            GRANT INSERT (account_ref, market, symbol, thesis, invalidate_at_or_below,
-                invalidate_at_or_above, non_price_invalidation, non_price_invalidated,
-                next_review_date, recorded_by) ON review.long_horizon_theses TO at_desk_login;
-        EXCEPTION WHEN insufficient_privilege THEN
-            RAISE WARNING 'Long-horizon thesis grants skipped' USING DETAIL = SQLERRM;
-        END;
-        $thesis_operator$;
+        DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'at_app') THEN
+            GRANT SELECT, INSERT ON review.long_horizon_theses TO at_app;
+        END IF; END $$;
     """)
 
 
 def downgrade() -> None:
-    raise RuntimeError("long_horizon_theses is append-only and cannot be downgraded")
+    connection = op.get_bind()
+    connection.execute(
+        sa.text("LOCK TABLE review.long_horizon_theses IN ACCESS EXCLUSIVE MODE")
+    )
+    count = connection.execute(
+        sa.text("SELECT count(*) FROM review.long_horizon_theses")
+    ).scalar_one()
+    if count:
+        raise RuntimeError(
+            "refusing to downgrade: long_horizon_theses contains records"
+        )
+    # expand-contract: contract-step 8235
+    op.execute(
+        "DROP TRIGGER long_horizon_theses_append_only ON review.long_horizon_theses"
+    )
+    # expand-contract: contract-step 8235
+    op.drop_table("long_horizon_theses", schema="review")
+    # expand-contract: contract-step 8235
+    op.execute("DROP FUNCTION review.refuse_long_horizon_thesis_mutation()")

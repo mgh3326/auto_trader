@@ -4,7 +4,6 @@
 import argparse
 import asyncio
 import json
-import os
 import sys
 from collections.abc import Callable
 from datetime import UTC, date, datetime
@@ -14,7 +13,6 @@ from typing import Any
 
 from pydantic import TypeAdapter, ValidationError
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -38,7 +36,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     write.add_argument("--non-price-invalidated", action="store_true")
     write.add_argument("--next-review-date", type=date.fromisoformat, required=True)
     write.add_argument("--commit", action="store_true")
-    write.add_argument("--database-url-env", help="운영자 DB URL 환경 변수 이름")
     listing = commands.add_parser("list", help="현재 논지 조회")
     report = commands.add_parser("report", help="월말 기준 손익 및 귀속 보고서")
     for command in (listing, report):
@@ -73,15 +70,6 @@ async def run(
             if args.fill_coverage is not None
             else []
         )
-    if thesis is not None and session_factory is None:
-        url = os.environ.get(args.database_url_env or "")
-        if not url:
-            raise ValueError("operator_database_url_required")
-        engine = create_async_engine(url)
-        try:
-            return await run(args, async_sessionmaker(engine), now=now)
-        finally:
-            await engine.dispose()
     if session_factory is None:
         from app.core.db import AsyncSessionLocal
 

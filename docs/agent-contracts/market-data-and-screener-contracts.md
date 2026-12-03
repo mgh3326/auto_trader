@@ -2378,15 +2378,10 @@ E1 의도 발급(hk 8004), Fillwire 감시(hk 7465), 회고(hk 7963/7995)가 이
 `review.long_horizon_theses`다. 운영자는 `scripts/long_horizon_thesis.py set`으로 계좌 참조·시장·종목,
 논지 본문, 가격 조건(`--invalidate-at-or-below`, `--invalidate-at-or-above`)이나 비가격 조건
 (`--non-price-invalidation`), 다음 검토일과 `operator:<이름>`을 지정한다. 기본 실행은 미리보기다.
-`--commit --database-url-env NAME`은 `at_desk_login` 운영자 DB 연결로 한 버전을 추가한다.
-공유 런타임 `at_app`의 권한은 조회에 한정한다. 운영자 쓰기 전에
-[DB 역할 전환 런북](../runbooks/db-role-cutover.md)의 Stage 3에서 `at_desk_login`이 준비됐는지 확인한다.
-마이그레이션에서 역할 부재나 권한 부족 경고가 발생하면
-`uv run alembic upgrade 20261203_hk8221_approval:20261203_hk8235_long_theses --sql`로 SQL을 렌더링하고,
-권한 있는 객체 소유자가 `DO $thesis_operator$` 블록만 적용한다. 운영자 쓰기 전에 해당 역할의 INSERT 권한과
-`at_app`의 SELECT 전용 권한을 확인한다. 비가격 조건이 성립했음을 확인한 운영자는
+`--commit`으로 논지 버전을 추가한다. 마이그레이션은 `at_app` 역할이 있을 때 이 테이블에
+SELECT와 INSERT 권한을 부여한다. 비가격 조건이 성립했음을 확인한 운영자는
 `--non-price-invalidated`를 붙여 새 버전을 기록한다. `list`는 계좌·시장·종목별 최신 버전을 읽는다.
-동일 키의 최신 버전은 생성 시각과 ID로 결정한다. Binance는 보고서 증거 경로가 없어 등록을 거부한다. UPDATE·DELETE·TRUNCATE와 다운그레이드는 거부한다.
+동일 키의 최신 버전은 생성 시각과 ID로 결정한다. Binance는 보고서 증거 경로가 없어 등록을 거부한다. UPDATE·DELETE·TRUNCATE는 거부하며, 기록이 있는 테이블은 다운그레이드할 수 없다.
 
 생산자는 확인된 보유 계좌에 정확히 결속되고 컷오프까지 등록된 최신 논지만 읽는다. 동일 종목의 계좌 중
 저장 논지가 하나라도 있으면 매수에 순위가 있어도 합산된 종목 행은 검토용 `watch`다.
