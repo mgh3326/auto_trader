@@ -1,9 +1,10 @@
-"""The only writer of ``research.kr_swing_signals`` and ``research.kr_swing_outcomes``.
+"""The only writer of the KR swing tables (hk 8231).
 
-Both tables are insert-only: UPDATE, DELETE and TRUNCATE are refused by
-triggers for every role (migration ``20261204_hk8231_kr_swing``). Every insert
-is ``ON CONFLICT DO NOTHING`` on the table's natural key, so a re-run writes
-zero rows and never overwrites the first captured value.
+``research.kr_swing_signals``, ``research.kr_swing_sessions``,
+``research.kr_swing_entries`` and ``research.kr_swing_outcomes`` are insert-only:
+UPDATE, DELETE and TRUNCATE are refused by triggers for every role. Every insert
+is ``ON CONFLICT DO NOTHING`` on the natural key, so a re-run writes zero rows and
+the first stored value is never overwritten.
 """
 
 from __future__ import annotations
@@ -34,6 +35,33 @@ _INSERT_SIGNAL = text(
     """
 )
 
+_CLAIM_SESSION = text(
+    """
+    INSERT INTO research.kr_swing_sessions (rule_version, session_date, group_counts)
+    VALUES (:rule_version, :session_date, CAST(:group_counts AS jsonb))
+    ON CONFLICT (rule_version, session_date) DO NOTHING
+    RETURNING session_date
+    """
+)
+
+_INSERT_ENTRY = text(
+    """
+    INSERT INTO research.kr_swing_entries (
+        signal_id, fill_status, entry_session, entry_price, evidence_at
+    ) VALUES (
+        :signal_id, :fill_status, :entry_session, :entry_price, :evidence_at
+    )
+    ON CONFLICT (signal_id) DO NOTHING
+    """
+)
+
+_LOAD_ENTRY = text(
+    """
+    SELECT fill_status, entry_price FROM research.kr_swing_entries
+    WHERE signal_id = :signal_id
+    """
+)
+
 _INSERT_OUTCOME = text(
     """
     INSERT INTO research.kr_swing_outcomes (
@@ -46,15 +74,6 @@ _INSERT_OUTCOME = text(
         :evidence_at
     )
     ON CONFLICT (signal_id, kind, horizon) DO NOTHING
-    """
-)
-
-_CLAIM_SESSION = text(
-    """
-    INSERT INTO research.kr_swing_sessions (rule_version, session_date, group_counts)
-    VALUES (:rule_version, :session_date, CAST(:group_counts AS jsonb))
-    ON CONFLICT (rule_version, session_date) DO NOTHING
-    RETURNING session_date
     """
 )
 
@@ -121,15 +140,43 @@ async def claim_session(
     return result.first() is not None
 
 
+async def store_entry(
+    session: AsyncSession,
+    signal_id: int,
+    decision: tuple[str, Decimal | None],
+    *,
+    entry_session: date,
+    evidence_at: datetime,
+) -> tuple[str, Decimal | None]:
+    """Store the next-open decision once and return the stored (winning) decision.
+
+    A concurrent writer that stored first wins; this call then reads and returns
+    that decision, so every horizon of the signal uses the same entry.
+    """
+    fill_status, entry_price = decision
+    await session.execute(
+        _INSERT_ENTRY,
+        {
+            "signal_id": signal_id,
+            "fill_status": fill_status,
+            "entry_session": entry_session if entry_price is not None else None,
+            "entry_price": entry_price,
+            "evidence_at": evidence_at,
+        },
+    )
+    row = (await session.execute(_LOAD_ENTRY, {"signal_id": signal_id})).one()
+    price = None if row.entry_price is None else Decimal(str(row.entry_price))
+    return (row.fill_status, price)
+
+
 async def insert_outcomes(
     session: AsyncSession,
     signal_id: int,
-    rows: Sequence[OutcomeRow],
-    evidence_at: datetime,
+    items: Sequence[tuple[OutcomeRow, datetime]],
 ) -> int:
-    """Insert one signal's outcome set. Returns the number inserted."""
+    """Insert outcome rows for one signal, each with its evidence timestamp."""
     inserted = 0
-    for row in rows:
+    for row, evidence_at in items:
         result = await session.execute(
             _INSERT_OUTCOME,
             {

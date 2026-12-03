@@ -1,11 +1,19 @@
 """Plan KR swing signal rows and outcome rows from settled bars (hk 8231).
 
-Reads only. The CLI writes the returned plans through ``store``. A bar is used
-only when its stored version is provably settled: its ``ingested_at`` (the last
-write of that row) falls on a KST date later than the bar's own session. Rows
-written on the session day itself, including after-hours values stored as the
-regular close (hk 7647), are therefore treated as missing. Missing data is
-counted, never filled.
+Reads only. The CLI writes the returned plans through ``store``.
+
+Evidence rules (consult 8231-e2d10657):
+
+* A session is claimed only when it is ready: every active universe symbol has
+  either a settled bar for the session or a documented no-bar disposition (a
+  KRX trading halt or a delisting). A pending or unexplained gap refuses the
+  session, so nothing permanent is written.
+* A stored bar is settled only when both its first receipt and its latest write
+  fall on a KST date later than its session. Same-day rows (hk 7647
+  after-hours values, legacy writes) are ambiguous and are treated as missing.
+* The next-open entry decision is taken once per signal and stored; outcome
+  rows are published incrementally, each horizon as soon as it settles, all
+  computed from that stored decision.
 """
 
 from __future__ import annotations
@@ -35,12 +43,11 @@ UNIVERSE_BASIS = "kr_symbol_universe:current_row_at_record"
 #: Calendar days of history loaded before the signal session. 200 sessions plus
 #: the 120-session SMA fit comfortably inside 500 calendar days.
 LOOKBACK_DAYS = 500
-#: Collection is complete for a session when settled bars cover at least this
-#: share of the universe (rounded up). Delisted or halted names are the slack.
-COVERAGE_MIN_PERCENT = 95
 #: First session of the forward window (decision/2026-12-03). Nothing earlier
 #: is recorded: the sealed sample must never be written as signal rows.
 FORWARD_START = date(2026, 12, 4)
+
+Decision = tuple[str, Decimal | None]
 
 
 class SwingRefused(RuntimeError):
@@ -59,15 +66,40 @@ class SessionPlan:
 
 
 @dataclass(frozen=True)
+class _Loaded:
+    session: date
+    bar: Bar
+    received: datetime | None
+    ingested: datetime | None
+
+    @property
+    def settled(self) -> bool:
+        """First receipt and latest write both fall after the session day."""
+        return (
+            self.received is not None
+            and self.ingested is not None
+            and _kst_date(self.received) > self.session
+            and _kst_date(self.ingested) > self.session
+        )
+
+
+@dataclass(frozen=True)
 class LabelPlan:
+    """What is needed to publish one signal's outcome rows once the entry is known."""
+
     signal_id: int
-    rows: tuple[OutcomeRow, ...]
-    evidence_at: datetime
+    close: Decimal
+    signal_item: _Loaded
+    forward: tuple[_Loaded, ...]
+    stored: Decision | None
+    planned: Decision | None
+    written: frozenset[tuple[str, int]]
 
 
 _UNIVERSE_SQL = text(
     """
-    SELECT symbol FROM public.kr_symbol_universe
+    SELECT symbol, krx_trading_suspended, delist_date
+    FROM public.kr_symbol_universe
     WHERE is_active AND security_type = 'STOCK'
       AND exchange IN ('KOSPI', 'KOSDAQ')
     ORDER BY symbol
@@ -102,7 +134,11 @@ _SIGNALS_SQL = text(
     """
 )
 
-_LABELLED_SQL = text("SELECT DISTINCT signal_id FROM research.kr_swing_outcomes")
+_ENTRIES_SQL = text(
+    "SELECT signal_id, fill_status, entry_price FROM research.kr_swing_entries"
+)
+
+_WRITTEN_SQL = text("SELECT signal_id, kind, horizon FROM research.kr_swing_outcomes")
 
 
 def _kst_midnight(day: date) -> datetime:
@@ -124,19 +160,6 @@ def _trailing_sessions(day: date, count: int) -> frozenset[date]:
         sessions.append(prior)
         cursor = prior
     return frozenset(sessions)
-
-
-@dataclass(frozen=True)
-class _Loaded:
-    session: date
-    bar: Bar
-    received: datetime | None
-    ingested: datetime | None
-
-    @property
-    def settled(self) -> bool:
-        """Stored version provably written after its own session day."""
-        return self.ingested is not None and _kst_date(self.ingested) > self.session
 
 
 async def _load_bars(
@@ -187,13 +210,34 @@ async def plan_session(
         raise SwingRefused("calendar_unknown")
     opened = datetime.combine(nxt, rules.REGULAR_OPEN, tzinfo=KST)
 
-    symbols = [row.symbol for row in (await session.execute(_UNIVERSE_SQL)).all()]
+    universe = (await session.execute(_UNIVERSE_SQL)).all()
+    symbols = [row.symbol for row in universe]
     series = await _load_bars(
         session,
         symbols,
         day - timedelta(days=LOOKBACK_DAYS),
         day + timedelta(days=1),
     )
+
+    # Readiness comes before any permanent write. Every active symbol must have
+    # a settled bar for the session or a documented no-bar disposition.
+    documented = 0
+    unexplained: list[str] = []
+    for row in universe:
+        has_settled = any(
+            item.session == day and item.settled for item in series.get(row.symbol, [])
+        )
+        if has_settled:
+            continue
+        halted = row.krx_trading_suspended is True
+        delisted = row.delist_date is not None and row.delist_date <= day
+        if halted or delisted:
+            documented += 1
+        else:
+            unexplained.append(row.symbol)
+    if unexplained:
+        raise SwingRefused("collection_incomplete")
+
     official_rows = (
         await session.execute(
             _OFFICIAL_SQL, {"session_date": day, "symbols": list(symbols)}
@@ -206,42 +250,26 @@ async def plan_session(
         if row.first_received_at is not None and _kst_date(row.first_received_at) > day
     }
 
-    # The trailing window the rule reads: the 200-session high, the SMAs and
-    # the relative-strength base all sit inside these sessions.
     required = _trailing_sessions(day, rules.BREAKOUT_LOOKBACK + 1)
-    settled_today = sum(
-        1
-        for symbol in symbols
-        if any(item.session == day and item.settled for item in series.get(symbol, []))
-    )
-    needed = (len(symbols) * COVERAGE_MIN_PERCENT + 99) // 100
-    if settled_today < needed:
-        raise SwingRefused("collection_incomplete")
-
     counts = {
         "universe": len(symbols),
-        "settled_today": settled_today,
+        "documented_no_bar": documented,
         "incomplete_history": 0,
-        "bar_missing": 0,
         "unsettled_bar": 0,
-        "confirmation_missing": 0,
         "insufficient_history": 0,
         "evaluable": 0,
     }
     evaluations: dict[str, tuple[rules.Evaluation, datetime, str]] = {}
     for symbol in symbols:
-        rows = series.get(symbol, [])
-        upto = [item for item in rows if item.session <= day]
+        upto = [item for item in series.get(symbol, []) if item.session <= day]
         if not upto or upto[-1].session != day:
-            counts["bar_missing"] += 1
-            continue
+            continue  # documented no-bar disposition: counted above, not evaluated
         if not required <= {item.session for item in upto}:
             # A missing session inside the window makes the 200-session high
             # and the averages wrong; skip the symbol rather than guess.
             counts["incomplete_history"] += 1
             continue
         if not all(item.settled for item in upto):
-            # Any provisional bar in the window makes the history unreliable.
             counts["unsettled_bar"] += 1
             continue
         bars = [item.bar for item in upto]
@@ -251,14 +279,9 @@ async def plan_session(
             bars[-1] = replace(bars[-1], close=close_price)
         else:
             # The stored close is the version written at ``ingested``; a later
-            # revision keeps the first received time, so take the later of the two.
-            received = upto[-1].received
-            ingested = upto[-1].ingested
-            capture_time = max(received, ingested) if received and ingested else None
+            # revision keeps the first receipt, so take the later of the two.
+            capture_time = max(upto[-1].received, upto[-1].ingested)
             source = "kr_candles_1d"
-        if capture_time is None:
-            counts["confirmation_missing"] += 1
-            continue
         evaluation = rules.evaluate(bars)
         if evaluation is None:
             counts["insufficient_history"] += 1
@@ -336,27 +359,51 @@ def _forward_items(
     return forward
 
 
+def publish_items(
+    plan: LabelPlan, decision: Decision
+) -> list[tuple[OutcomeRow, datetime]]:
+    """Outcome rows not yet written, each with its evidence timestamp.
+
+    ``decision`` is the stored next-open decision. Every row is computed from it,
+    so the same signal publishes the same entry however often it runs.
+    """
+    forward = [item.bar for item in plan.forward]
+    items: list[tuple[OutcomeRow, datetime]] = []
+    for row in rules.label(plan.close, forward, decision=decision):
+        if (row.kind, row.horizon) in plan.written:
+            continue
+        used_count = row.horizon if row.kind == "horizon" else rules.TOUCH_WINDOW
+        used = [plan.signal_item, *plan.forward[:used_count]]
+        evidence = max(item.ingested for item in used if item.ingested is not None)
+        items.append((row, evidence))
+    return items
+
+
 async def plan_labels(
     session: AsyncSession, *, run_day: date | None = None
 ) -> list[LabelPlan]:
-    """Outcome sets for recorded signals whose horizon 20 is fully settled.
+    """Label plans for recorded signals with at least one new horizon settled.
 
-    A signal's rows are written as one set, once, after its last horizon
-    settles. Until then nothing is stored, so no horizon is ever computed from
-    a later, revised version of the same bars.
+    Nothing is written here. The CLI stores each signal's entry decision once
+    and publishes its eligible horizon rows from that decision.
     """
     current = run_day if run_day is not None else today_kst()
     signals = (await session.execute(_SIGNALS_SQL, {"run_day": current})).all()
     if not signals:
         return []
-    labelled = {row[0] for row in (await session.execute(_LABELLED_SQL)).all()}
+    stored: dict[int, Decision] = {}
+    for row in (await session.execute(_ENTRIES_SQL)).all():
+        price = None if row.entry_price is None else Decimal(str(row.entry_price))
+        stored[row.signal_id] = (row.fill_status, price)
+    written: dict[int, set[tuple[str, int]]] = defaultdict(set)
+    for row in (await session.execute(_WRITTEN_SQL)).all():
+        written[row.signal_id].add((row.kind, row.horizon))
     symbols = sorted({row.symbol for row in signals})
     earliest = min(row.session_date for row in signals)
     series = await _load_bars(session, symbols, earliest, current)
+
     plans: list[LabelPlan] = []
     for row in signals:
-        if row.id in labelled:
-            continue
         history = series.get(row.symbol, [])
         signal_item = next(
             (item for item in history if item.session == row.session_date), None
@@ -364,13 +411,23 @@ async def plan_labels(
         if signal_item is None or not signal_item.settled:
             continue
         forward = _forward_items(history, row.session_date, current)
-        if len(forward) < rules.TOUCH_WINDOW:
-            continue
-        rows = rules.label(Decimal(str(row.close)), [item.bar for item in forward])
-        evidence = max(
-            item.ingested for item in [signal_item, *forward] if item.ingested
+        close = Decimal(str(row.close))
+        already = stored.get(row.id)
+        planned = None
+        if already is None and forward:
+            planned = rules.decide_entry(close, forward[0].bar)
+        decision = already if already is not None else planned
+        if decision is None:
+            continue  # entry pending: no evidence yet
+        plan = LabelPlan(
+            signal_id=row.id,
+            close=close,
+            signal_item=signal_item,
+            forward=tuple(forward),
+            stored=already,
+            planned=planned,
+            written=frozenset(written.get(row.id, set())),
         )
-        plans.append(
-            LabelPlan(signal_id=row.id, rows=tuple(rows), evidence_at=evidence)
-        )
+        if publish_items(plan, decision):
+            plans.append(plan)
     return plans

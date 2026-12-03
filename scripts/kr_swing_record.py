@@ -5,10 +5,12 @@
 
 ``record`` defaults to the previous KRX session before today (KST). A commit is
 accepted only for the current forward session (the most recent settled session,
-on or after FORWARD_START); a dry run may inspect any settled session. Each
-rule and session is claimed once, so a re-run writes zero rows. ``label``
-writes a signal's outcome set once, after its horizon 20 settles, and refuses
-a run date later than today. Exit codes: 0 done, 2 refused with a closed reason.
+on or after FORWARD_START); a dry run may inspect any settled session. A session
+is refused as ``collection_incomplete`` until every active symbol has a settled
+bar or a documented no-bar disposition. Each rule and session is claimed once,
+so a re-run writes zero rows. ``label`` stores each signal's next-open decision
+once and publishes its horizon rows as they settle; it refuses a run date later
+than today. Exit codes: 0 done, 2 refused with a closed reason.
 
 The schedule is not registered here; see deploy/dagu/at-kr-swing/.
 """
@@ -27,9 +29,15 @@ from app.services.kr_swing.pipeline import (
     SwingRefused,
     plan_labels,
     plan_session,
+    publish_items,
 )
 from app.services.kr_swing.rules import RULE_VERSION
-from app.services.kr_swing.store import claim_session, insert_outcomes, insert_signals
+from app.services.kr_swing.store import (
+    claim_session,
+    insert_outcomes,
+    insert_signals,
+    store_entry,
+)
 from app.services.market_events.session_calendar import previous_trading_session
 
 
@@ -128,11 +136,23 @@ async def _label(run_day: date | None, *, commit: bool) -> int:
     async with AsyncSessionLocal() as session:
         plans = await plan_labels(session, run_day=current)
         inserted = 0
-        if commit:
-            for plan in plans:
-                inserted += await insert_outcomes(
-                    session, plan.signal_id, plan.rows, plan.evidence_at
+        planned_rows = 0
+        for plan in plans:
+            decision = plan.stored if plan.stored is not None else plan.planned
+            if plan.stored is None and commit:
+                first = plan.forward[0]
+                decision = await store_entry(
+                    session,
+                    plan.signal_id,
+                    plan.planned,
+                    entry_session=first.session,
+                    evidence_at=max(plan.signal_item.ingested, first.ingested),
                 )
+            items = publish_items(plan, decision)
+            planned_rows += len(items)
+            if commit:
+                inserted += await insert_outcomes(session, plan.signal_id, items)
+        if commit:
             await session.commit()
         print(
             json.dumps(
@@ -140,7 +160,7 @@ async def _label(run_day: date | None, *, commit: bool) -> int:
                     "status": "committed" if commit else "dry_run",
                     "run_date": current.isoformat(),
                     "signals_labelled": len(plans),
-                    "planned_rows": sum(len(plan.rows) for plan in plans),
+                    "planned_rows": planned_rows,
                     "inserted": inserted,
                 },
                 sort_keys=True,
@@ -154,7 +174,7 @@ def _parse(argv: list[str] | None) -> argparse.Namespace:
     sub = parser.add_subparsers(dest="command", required=True)
     record = sub.add_parser("record", help="record signal rows for one session")
     record.add_argument("--date", type=date.fromisoformat, default=None)
-    label = sub.add_parser("label", help="write settled outcome sets")
+    label = sub.add_parser("label", help="publish settled outcome rows")
     label.add_argument("--run-date", type=date.fromisoformat, default=None)
     for command in (record, label):
         group = command.add_mutually_exclusive_group()

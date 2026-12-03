@@ -173,3 +173,23 @@ def test_first_touch_none_in_window_when_nothing_touches() -> None:
     flat = [_bar(300 + i, "100") for i in range(20)]
     (first,) = [r for r in rules.label(Decimal("100"), flat) if r.kind == "first_touch"]
     assert first.touch_result == "none_in_window"
+
+
+def test_non_positive_open_is_pending_not_a_return() -> None:
+    assert rules.decide_entry(Decimal("100"), _bar(300, "100", open_="0")) is None
+
+
+def test_stored_entry_is_not_changed_by_a_later_revision_of_the_entry_bar() -> None:
+    """A revised open across the +3% cap cannot alter the decision stored once."""
+    stored = ("filled", Decimal("101"))
+    forward = [
+        _bar(300, "101", open_="104", high="105", low="100"),
+        _bar(301, "102"),
+    ]
+    (row,) = [
+        r
+        for r in rules.label(Decimal("100"), forward, decision=stored)
+        if r.horizon == 1
+    ]
+    assert row.fill_status == "filled"
+    assert row.entry_price == Decimal("101")

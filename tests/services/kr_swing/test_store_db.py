@@ -25,6 +25,7 @@ from app.services.kr_swing.store import (
     claim_session,
     insert_outcomes,
     insert_signals,
+    store_entry,
 )
 
 _MIGRATION = (
@@ -52,6 +53,7 @@ async def swing_tables(db_session):
             module._CREATE_SIGNALS,
             module._CREATE_OUTCOMES,
             module._CREATE_SESSIONS,
+            module._CREATE_ENTRIES,
             *module.GUARD_DDL,
         ):
             connection = await db_session.connection()
@@ -102,8 +104,8 @@ async def test_claim_is_first_wins_and_a_rerun_inserts_zero_rows(
         "horizon", 1, "unfilled_gap", None, None, None, None, None, None, None, None
     )
     evidence = datetime(2090, 1, 6, 8, 30, tzinfo=UTC)
-    assert await insert_outcomes(db_session, signal_id, [row], evidence) == 1
-    assert await insert_outcomes(db_session, signal_id, [row], evidence) == 0
+    assert await insert_outcomes(db_session, signal_id, [(row, evidence)]) == 1
+    assert await insert_outcomes(db_session, signal_id, [(row, evidence)]) == 0
 
 
 @pytest.mark.asyncio
@@ -117,9 +119,10 @@ async def test_update_and_delete_are_refused_and_the_seed_survives(
         "UPDATE research.kr_swing_signals SET universe_basis = 'x' WHERE rule_version = :rv",
         "DELETE FROM research.kr_swing_signals WHERE rule_version = :rv",
     ):
-        with pytest.raises(DBAPIError, match="insert-only"):
+        with pytest.raises(DBAPIError, match="insert-only") as refused:
             async with db_session.begin_nested():
                 await db_session.execute(text(statement), {"rv": rule_version})
+        assert refused.value.orig.sqlstate == "23001"
     remaining = (
         await db_session.execute(
             text(
@@ -129,3 +132,34 @@ async def test_update_and_delete_are_refused_and_the_seed_survives(
         )
     ).scalar_one()
     assert remaining == 1
+
+
+@pytest.mark.asyncio
+async def test_entry_is_stored_once_and_the_first_decision_wins(
+    db_session, swing_tables
+) -> None:
+    rule_version = f"kr-swing-test-{uuid4().hex}"
+    await insert_signals(db_session, [_record(rule_version)])
+    signal_id = (
+        await db_session.execute(
+            text("SELECT id FROM research.kr_swing_signals WHERE rule_version = :rv"),
+            {"rv": rule_version},
+        )
+    ).scalar_one()
+    evidence = datetime(2090, 1, 6, 8, 30, tzinfo=UTC)
+    first = await store_entry(
+        db_session,
+        signal_id,
+        ("filled", Decimal("101")),
+        entry_session=date(2090, 1, 6),
+        evidence_at=evidence,
+    )
+    second = await store_entry(
+        db_session,
+        signal_id,
+        ("unfilled_gap", None),
+        entry_session=date(2090, 1, 6),
+        evidence_at=evidence,
+    )
+    assert first == ("filled", Decimal("101"))
+    assert second == first

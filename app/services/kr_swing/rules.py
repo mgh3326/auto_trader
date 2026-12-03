@@ -174,26 +174,42 @@ class OutcomeRow:
     touch_session: date | None
 
 
-def _entry(signal_close: Decimal, first_forward: Bar) -> Decimal | None:
-    """Next-open entry price, or ``None`` when the open gaps past the cap."""
-    if first_forward.open > signal_close * (Decimal(1) + GAP_CAP):
+def decide_entry(
+    signal_close: Decimal, first_forward: Bar
+) -> tuple[str, Decimal | None] | None:
+    """Next-open decision: ``(fill_status, entry_price)``, or ``None`` while pending.
+
+    A zero or negative open is not evidence of a price, so the decision stays
+    pending and carries no return (the caller records a diagnostic). An open
+    more than GAP_CAP above the signal close is unfilled.
+    """
+    if first_forward.open <= 0:
         return None
-    return first_forward.open
+    if first_forward.open > signal_close * (Decimal(1) + GAP_CAP):
+        return ("unfilled_gap", None)
+    return ("filled", first_forward.open)
 
 
-def label(signal_close: Decimal, forward: Sequence[Bar]) -> list[OutcomeRow]:
+def label(
+    signal_close: Decimal,
+    forward: Sequence[Bar],
+    decision: tuple[str, Decimal | None] | None = None,
+) -> list[OutcomeRow]:
     """Outcome rows for every horizon whose settled bars are all present.
 
-    ``forward`` holds the settled sessions after the signal session, in order.
-    A horizon is written only when its last session is in ``forward``; a
-    shorter list therefore yields only the completed horizons. The first-touch
-    row needs the full TOUCH_WINDOW.
+    ``decision`` is the stored next-open entry decision. When it is given, the
+    entry is taken from it and the bars are not re-read for the entry, so a later
+    revision of the entry bar cannot change a recorded entry. Without a stored
+    decision the entry is decided from ``forward[0]``; a pending entry yields no rows.
     """
     rows: list[OutcomeRow] = []
     if not forward:
         return rows
-    entry = _entry(signal_close, forward[0])
-    fill_status = "filled" if entry is not None else "unfilled_gap"
+    if decision is None:
+        decision = decide_entry(signal_close, forward[0])
+        if decision is None:
+            return rows
+    fill_status, entry = decision
     for horizon in HORIZONS:
         if len(forward) < horizon:
             continue

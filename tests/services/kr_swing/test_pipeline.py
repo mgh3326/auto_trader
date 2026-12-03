@@ -67,7 +67,14 @@ class _FakeSession:
     async def execute(self, statement, params=None):
         text = str(statement)
         if "kr_symbol_universe" in text:
-            return _Rows([SimpleNamespace(symbol=s) for s in self._universe])
+            return _Rows(
+                [
+                    SimpleNamespace(
+                        symbol=s, krx_trading_suspended=None, delist_date=None
+                    )
+                    for s in self._universe
+                ]
+            )
         if "krx_official_daily" in text:
             return _Rows(self._official)
         if "kr_candles_1d" in text:
@@ -175,7 +182,8 @@ def _item(day: date, *, settled: bool = True) -> pipeline._Loaded:
         value=Decimal("5000000000"),
     )
     ingested = _kst(day + timedelta(days=1), 8) if settled else _kst(day, 20)
-    return pipeline._Loaded(day, bar, RECEIVED, ingested)
+    received = _kst(day + timedelta(days=1), 8)
+    return pipeline._Loaded(day, bar, received, ingested)
 
 
 def test_forward_items_stop_at_run_date_and_at_a_gap_or_provisional_bar() -> None:
@@ -257,3 +265,79 @@ async def test_incomplete_collection_refuses_the_session() -> None:
     with pytest.raises(pipeline.SwingRefused) as refused:
         await pipeline.plan_session(session, DAY, run_day=DAY + timedelta(days=1))
     assert refused.value.code == "collection_incomplete"
+
+
+class _MetaSession(_FakeSession):
+    """Same as _FakeSession, with a per-symbol halt flag or delisting date."""
+
+    def __init__(self, universe, bars, official, meta) -> None:
+        super().__init__(universe, bars, official)
+        self._meta = meta
+
+    async def execute(self, statement, params=None):
+        text = str(statement)
+        if "kr_symbol_universe" in text:
+            return _Rows(
+                [
+                    SimpleNamespace(
+                        symbol=s,
+                        krx_trading_suspended=self._meta.get(s, (None, None))[0],
+                        delist_date=self._meta.get(s, (None, None))[1],
+                    )
+                    for s in self._universe
+                ]
+            )
+        return await super().execute(statement, params)
+
+
+@pytest.mark.asyncio
+async def test_pre_collection_refusal_then_success_on_retry() -> None:
+    """A session refused before collection finishes records normally once it does."""
+    early = _FakeSession(
+        universe=["000001", "000002"], bars=_bars_for({"000001": True}), official=[]
+    )
+    with pytest.raises(pipeline.SwingRefused) as refused:
+        await pipeline.plan_session(early, DAY, run_day=DAY + timedelta(days=1))
+    assert refused.value.code == "collection_incomplete"
+    complete = _FakeSession(
+        universe=["000001", "000002"],
+        bars=_bars_for({"000001": True, "000002": False}),
+        official=[],
+    )
+    plan = await pipeline.plan_session(complete, DAY, run_day=DAY + timedelta(days=1))
+    assert any(r.symbol == "000001" and r.grp == "A" for r in plan.records)
+
+
+@pytest.mark.asyncio
+async def test_genuine_empty_cohort_is_a_complete_session() -> None:
+    """Every symbol settled and nothing breaks out: a valid empty cohort, not a refusal."""
+    session = _FakeSession(
+        universe=["000001", "000002"],
+        bars=_bars_for({"000001": False, "000002": False}),
+        official=[],
+    )
+    plan = await pipeline.plan_session(session, DAY, run_day=DAY + timedelta(days=1))
+    assert plan.records == ()
+    assert plan.counts["documented_no_bar"] == 0
+
+
+@pytest.mark.asyncio
+async def test_halted_or_delisted_symbol_without_a_bar_is_documented() -> None:
+    session = _MetaSession(
+        universe=["000001", "000002"],
+        bars=_bars_for({"000001": True}),
+        official=[],
+        meta={"000002": (True, None)},
+    )
+    plan = await pipeline.plan_session(session, DAY, run_day=DAY + timedelta(days=1))
+    assert plan.counts["documented_no_bar"] == 1
+    assert any(r.symbol == "000001" for r in plan.records)
+
+
+def test_cli_refuses_future_dates_before_any_database_access(capsys) -> None:
+    from scripts.kr_swing_record import main
+
+    assert main(["label", "--run-date", "2099-01-01", "--commit"]) == 2
+    assert "run_date_in_future" in capsys.readouterr().out
+    assert main(["record", "--date", "2099-01-01", "--commit"]) == 2
+    assert "not_current_forward_session" in capsys.readouterr().out
