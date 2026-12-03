@@ -150,7 +150,7 @@ staleness 비교가 영원히 거짓이라 복구 스캔에서 보이지 않는�
    | TradingView 알림 → 모의 주문(Binance 데모, Alpaca Paper) | 자동. 실계좌 경로로는 연결하지 않는다 | `decision/2026-11-30/at-unattended-pilots` 3항 |
    | 실전 pilot(아래 P2·P4·P5·P6 예외, 병합되면 P1) | 설계 세션: 게이트 설정, 실행 시작(`--confirm`, 예약 실행 포함), 정지. 운영자에게 묻지 않는다 | `decision/2026-11-30/at-design-session-runs-live-pilots` 1항 |
    | 새 실전 pilot: 기존 실계좌, 현금 또는 1배, 지정가만, 주문당 300,000 KRW 이하, 잠금 상수, 기본 off 게이트와 실행별 `--confirm`, kill, append-only 저널, 종료일 | 설계 세션이 결정 문서를 쓰고 시작한다. 그 PR 이 아래에 예외 문장을 더한다 | 같은 결정 2항 |
-   | 전략 자동 실주문(Fillwire → E1 게이트웨이) | 승인 단위는 전략이다. 운영자가 전략 레지스트리 항목을 `live`로 승격하면(보드 승인 포함, hk 8221) Fillwire가 주문별 승인 없이 실행한다 | `decision/2026-12-03/at-live-orders-by-approved-strategy`, `decision/2026-12-03/at-strategy-approval-on-board`. 운영자가 승격한 전략에 한해 `decision/2026-11-28/at-operator-list-recommended` 5항의 보류를 푼다 |
+   | 전략 자동 실주문(Fillwire → E1 게이트웨이) | 승인 단위는 전략이다. 운영자가 전략 레지스트리 항목을 `live`로 승격하면(보드 승인 포함, hk 8221) Fillwire가 주문별 승인 없이 실행한다. KIS KR은 기본 off `EXECUTION_INTENT_GATEWAY_KIS_LIVE_ENABLED`와 계좌 kill·계좌 지문·호출별 confirm이 필요하고, NXT는 `KIS_LIVE_P2_NXT_ENABLED`도 필요하다 | `decision/2026-12-03/at-live-orders-by-approved-strategy`, `decision/2026-12-03/at-strategy-approval-on-board`, `decision/2026-12-03/at-live-pilot-caps-stage1`. 운영자가 승격한 전략에 한해 `decision/2026-11-28/at-operator-list-recommended` 5항의 보류를 푼다 |
    | 실계좌 세션의 판단 주문 | 기존 제안·자동승인·승인 카드 경로 | `docs/agent-contracts/approval-and-shadow-contracts.md` |
    | 선물·신용·공매도·1배 초과 pilot(P3 포함), Upbit funding buy(hk 7378)의 매수 정책 작성과 시작, 계좌·키·입출금 | 운영자 | `decision/2026-11-30/at-design-session-runs-live-pilots` |
 
@@ -172,7 +172,7 @@ staleness 비교가 영원히 거짓이라 복구 스캔에서 보이지 않는�
    각각 `KIS_US_TERMINAL_AUTO_RECONCILE_ENABLED`와 `TOSS_TERMINAL_AUTO_RECONCILE_ENABLED`
    하나로 허용한다. 체결·저널·실현손익은 기존 게이트 뒤에 남는다.
    hk 5946의 명시 운영자 결정(2026-11-21, `decision-request/2026-11-21/at-futures-expansion` Q1–Q12 및 `decision-request/2026-11-21/at-futures-t3-values`)은 KIS 국내 선물 **모의(주간)** 주문의 place/cancel 경로만 예외로 허용한다 — 미니 KOSPI200 선물 한정, 지정가·1계약·동시 1포지션, 기본 off `KIS_FUTURES_MOCK_ENABLED`(정확히 `"true"`) AND 호출별 confirm 이중 게이트, 어떤 CLI·env 로도 올릴 수 없는 잠금 상수(계약 명목 50,000,000 KRW·일일 손실 한도 1,000,000 KRW·방향 인식 가드 0.02)다. 기존 상한과 기존 손실매도 가드는 바뀌지 않고, 옵션·야간 세션·실계좌·일반 KOSPI200 선물·자동 롤오버·스케줄러는 허용되지 않는다(실계좌는 새 결정이 필요하다).
-   hk 5441의 명시 운영자 결정(2026-11-20, `decision/2026-11-20/at-5438-d1-d19` D3)은 의도 게이트웨이의 `upbit_live` forwarder만 예외다 — `EXECUTION_INTENT_GATEWAY_UPBIT_LIVE_ENABLED`(기본 false) AND 위임장 AND 계좌 kill 행 `ACTIVE` AND 호출별 confirm 헤더가 모두 필요하고, 기존 게이트·`LOCKED_ENVELOPE`·손실매도 가드·쿨다운·loss_cut 상수는 바뀌지 않는다.
+   hk 5441의 명시 운영자 결정(2026-11-20, `decision/2026-11-20/at-5438-d1-d19` D3)은 의도 게이트웨이의 `upbit_live` forwarder를 허용한다 — `EXECUTION_INTENT_GATEWAY_UPBIT_LIVE_ENABLED`(기본 false) AND 위임장 AND 계좌 kill 행 `ACTIVE` AND 호출별 confirm 헤더가 모두 필요하고, 기존 게이트·`LOCKED_ENVELOPE`·손실매도 가드·쿨다운·loss_cut 상수는 바뀌지 않는다.
    hk 7373 운영자 결정(`decision/2026-11-29/at-live-pilots-approved`)은 KIS live P2의
    NXT 프리·애프터 지정가 pilot runner만 허용한다. `KIS_LIVE_P2_NXT_ENABLED="true"`와
    호출별 `--confirm`, 기존 승인 해시·send intent·손실매도 가드를 모두 적용한다.
