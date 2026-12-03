@@ -65,31 +65,24 @@ def replay(
                 for quote in tape.quotes
                 if quote.venue == NTX
                 and opens_at <= quote.received_at < closes_at
-                and quote.received_at <= observed_at
+                and quote.received_at <= observed_end
             ),
             key=lambda quote: quote.received_at,
         )
     )
     receipts = [quote.received_at for quote in quotes]
     end_index = bisect_left(receipts, end)
-    seal = receipts[end_index] if end_index < len(receipts) else None
+    exact_expiry = end_index < len(receipts) and receipts[end_index] == end
     rejected = tuple(
         marker
         for marker in evidence.get("comparison_rejected_at", ())
-        if opens_at <= marker < closes_at and marker <= observed_at
+        if opens_at <= marker < closes_at and marker <= observed_end
     )
     resyncs = tuple(
         marker
         for marker in tape.resyncs
-        if opens_at <= marker < closes_at and marker <= observed_at
+        if opens_at <= marker < closes_at and marker <= observed_end
     )
-    if seal is not None and seal > end:
-        last_before_expiry = receipts[end_index - 1] if end_index else opens_at
-        if any(
-            last_before_expiry <= marker <= seal for marker in (*rejected, *resyncs)
-        ):
-            seal = None
-
     standing_index = bisect_right(receipts, start)
     standing_at = receipts[standing_index - 1] if standing_index else opens_at
     reconnect_overlap = False
@@ -110,10 +103,8 @@ def replay(
     ):
         unknown = FillCheck(UNDETERMINABLE, "unverified_tape_coverage")
         return None, ((None, unknown), (None, unknown))
-    # The seal can establish coverage without contributing a price.
-    coverage = (
-        seal if seal is not None else (receipts[end_index - 1] if end_index else None)
-    )
+    # An exact expiry book establishes coverage without contributing a price.
+    coverage = receipts[-1] if receipts else None
     tape = replace(tape, quotes=quotes[:end_index], covered_until=coverage, resyncs=())
     line = timeline(tape, after=start, before=observed_end, standing_from=opens_at)
     ask = None
@@ -139,7 +130,7 @@ def replay(
             standing_from=opens_at,
             session_complete=observed_at >= end,
         )
-        if check.status == NOT_FILLABLE and seal is None:
+        if check.status == NOT_FILLABLE and not exact_expiry:
             check = FillCheck(UNDETERMINABLE, "no_book_at_expiry")
         checks.append((price, check))
     return ask, tuple(checks)

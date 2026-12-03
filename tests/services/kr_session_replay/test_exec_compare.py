@@ -510,8 +510,7 @@ def test_comparison_only_certifies_the_observed_expiry(tmp_path, tail):
     )
     assert passive.status == (
         "not_fillable"
-        if tail
-        in ("at_expiry", "after_expiry", "rejected_other_symbol", "other_session_gap")
+        if tail in ("at_expiry", "rejected_other_symbol", "other_session_gap")
         else "undeterminable"
     )
     assert marketable.status == (
@@ -801,8 +800,8 @@ def test_reconnect_and_book_at_expiry_share_a_receipt(tmp_path):
 
 
 @pytest.mark.parametrize("tail", ["clean", "rejected", "reconnect", "unobserved"])
-def test_post_expiry_book_seals_only_across_a_clean_observed_interval(tmp_path, tail):
-    seal = book_line(time(16, 5, 2), [(99, 1)], [(98, 1)])
+def test_post_expiry_book_never_certifies_a_miss(tmp_path, tail):
+    late_book = book_line(time(16, 5, 2), [(99, 1)], [(98, 1)])
     rows = []
     if tail == "rejected":
         row = json.loads(book_line(time(16, 5, 1), [(99, 1)], [(98, 1)]))
@@ -811,15 +810,9 @@ def test_post_expiry_book_seals_only_across_a_clean_observed_interval(tmp_path, 
     elif tail == "reconnect":
         rows.append(resync_line(time(16, 5, 1)))
     observed = at_kst(DAY, time(16, 5, 1 if tail == "unobserved" else 3))
-    assert (
-        frame_verdict(tmp_path, [*rows, seal], expiry_row=False, observed_at=observed)
-        == {
-            "clean": OK,
-            "rejected": ("undeterminable", "fillable"),
-            "reconnect": UNKNOWN,
-            "unobserved": ("undeterminable", "fillable"),
-        }[tail]
-    )
+    assert frame_verdict(
+        tmp_path, [*rows, late_book], expiry_row=False, observed_at=observed
+    ) == ("undeterminable", "fillable")
 
 
 @pytest.mark.parametrize(
@@ -857,7 +850,7 @@ def test_replay_clips_and_labels_arm_expiry(
     )
     rows = cli.replay_file(plan, tmp_path, session_name)
     assert [(row["status"], row["expiry_clipped"]) for row in rows] == [
-        ("not_fillable", True),
+        ("undeterminable", True),
         ("fillable", True),
     ]
     assert {row["expires_at"] for row in rows} == {clipped.isoformat()}
