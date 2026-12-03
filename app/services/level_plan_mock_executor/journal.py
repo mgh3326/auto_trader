@@ -45,16 +45,22 @@ def client_order_id(
     leg: str,
     seq: int,
     arm: str | None = None,
+    account_ref: str | None = None,
 ) -> str:
     """Deterministic id from (plan, version, leg, seq); within the venue's 36 chars.
 
-    The default arm hashes exactly the pre-arm text, so existing ids are unchanged.
+    The default arm and no ``account_ref`` hash exactly the original text, so
+    existing (Binance) ids are unchanged. A venue that binds ids to the account
+    (Alpaca paper) passes its ``account_ref``: another account never derives, and
+    so never reuses or claims, this account's journal rows.
     """
     if leg not in LEGS:
         raise ValueError("unknown leg")
     text = f"level-plan-mock|{venue}|{plan_id}|{version}|{leg}|{seq}"
     if validate_arm(arm) is not None:
         text += f"|arm={arm}"
+    if account_ref is not None:
+        text += f"|account={account_ref}"
     digest = hashlib.sha256(text.encode()).hexdigest()[:22]
     return f"{CLIENT_ID_PREFIX}-{leg[0]}{seq}-{digest}"
 
@@ -84,6 +90,7 @@ def leg_intent(
     price: Decimal,
     recorded_at: datetime,
     arm: str | None = None,
+    bind_account: bool = False,
 ) -> OrderIntent:
     """The immutable journal intent of one leg of an episode.
 
@@ -100,7 +107,13 @@ def leg_intent(
         qty=qty,
         notional=None,
         client_order_id=client_order_id(
-            venue, plan.plan_id, plan.version, leg, seq, arm
+            venue,
+            plan.plan_id,
+            plan.version,
+            leg,
+            seq,
+            arm,
+            account_ref if bind_account else None,
         ),
         exit_due_at=None,
         meta={

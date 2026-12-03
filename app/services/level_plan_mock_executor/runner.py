@@ -174,6 +174,7 @@ class Executor:
         if dry_run == bool(confirm):
             raise ValueError("exactly one of dry-run and confirm")
         self.arm = validate_arm(arm)
+        self._bind_account = bool(getattr(adapter, "bind_account_to_client_id", False))
         self.adapter, self.recorder, self.read_plans = adapter, recorder, read_plans
         self.confirm, self.dry_run = confirm, dry_run
         self._clock = clock or (lambda: datetime.now(UTC))
@@ -186,7 +187,13 @@ class Executor:
 
     def _cid(self, plan: core.PlanView, leg: str, seq: int) -> str:
         return client_order_id(
-            self.adapter.venue, plan.plan_id, plan.version, leg, seq, self.arm
+            self.adapter.venue,
+            plan.plan_id,
+            plan.version,
+            leg,
+            seq,
+            self.arm,
+            self.adapter.account_ref if self._bind_account else None,
         )
 
     async def _venue_rules(self, symbol: str) -> VenueRules:
@@ -273,6 +280,10 @@ class Executor:
         except RunAborted:
             raise
         except Exception as exc:
+            code = abort_status(exc)
+            if code is not None:
+                # control-level status in any phase (reconcile, rules, ...): stop
+                raise RunAborted(f"http_{code}") from exc
             self.report.errors.append(
                 {
                     "symbol": plan.symbol,
@@ -429,10 +440,12 @@ class Executor:
             await self.adapter.cancel(
                 symbol=plan.symbol, client_order_id=cid, confirm=self.confirm
             )
-        except httpx.HTTPStatusError as exc:
+        except Exception as exc:
             code = abort_status(exc)
             if code is not None:
                 raise RunAborted(f"cancel_http_{code}") from exc
+            if not isinstance(exc, httpx.HTTPStatusError):
+                raise
             # An already-finished order answers an error; the query below decides.
         evidence = await self.adapter.evidence(
             symbol=plan.symbol,
@@ -466,6 +479,11 @@ class Executor:
         cid = self._cid(plan, action.leg, action.seq)
         row = None if self.dry_run else await self.recorder.get(cid)
         try:
+            if row is not None and (
+                row.account_ref != self.adapter.account_ref
+                or row.venue != self.adapter.venue
+            ):
+                raise ValueError("journal_row_other_account")
             if row is None:
                 price, qty = await self._order_shape(plan, action)
             else:
@@ -500,6 +518,7 @@ class Executor:
                     price=price,
                     recorded_at=self._now(),
                     arm=self.arm,
+                    bind_account=self._bind_account,
                 )
             )
         if row.status != "planned":
@@ -560,6 +579,9 @@ class Executor:
             try:
                 return await hook(plan.symbol, side, qty, price)
             except Exception as exc:
+                code = abort_status(exc)
+                if code is not None:
+                    raise RunAborted(f"preflight_http_{code}") from exc
                 return f"preflight_unreadable:{type(exc).__name__}"
         try:
             if side == "buy":

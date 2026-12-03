@@ -29,10 +29,12 @@ from .helpers import FakeRecorder, batch_payload, plan
 D = Decimal
 
 # 2026-12-03 is a Thursday (EST, UTC-5): pre 09:00-14:30Z, regular 14:30-21:00Z,
-# post 21:00-01:00Z.
-PRE = datetime(2026, 12, 3, 12, 0, 0, tzinfo=UTC)  # 07:00 ET
+# post 21:00-01:00Z. The IEX feed (the only quote source) covers 08:00-17:00 ET.
+EARLY = datetime(2026, 12, 3, 12, 0, 0, tzinfo=UTC)  # 07:00 ET: session, no IEX quote
+PRE = datetime(2026, 12, 3, 13, 30, 0, tzinfo=UTC)  # 08:30 ET
 REGULAR = datetime(2026, 12, 3, 16, 0, 0, tzinfo=UTC)  # 11:00 ET
-POST = datetime(2026, 12, 3, 22, 0, 0, tzinfo=UTC)  # 17:00 ET
+POST = datetime(2026, 12, 3, 21, 30, 0, tzinfo=UTC)  # 16:30 ET
+LATE = datetime(2026, 12, 3, 23, 0, 0, tzinfo=UTC)  # 18:00 ET: session, no IEX quote
 NIGHT = datetime(2026, 12, 4, 2, 0, 0, tzinfo=UTC)  # 21:00 ET
 SATURDAY = datetime(2026, 12, 5, 16, 0, 0, tzinfo=UTC)
 
@@ -266,6 +268,8 @@ def make_adapter(fake: AlpacaFake, clock) -> AlpacaPaperLimitAdapter:
 
 __all__ = [
     "D",
+    "EARLY",
+    "LATE",
     "NIGHT",
     "POST",
     "PRE",

@@ -50,6 +50,16 @@ POST_CLOSE = time(20, 0)
 SESSION_PRE, SESSION_REGULAR, SESSION_POST = "us_pre", "us_regular", "us_post"
 CLOCK_MAX_AGE = timedelta(seconds=60)
 QUOTE_FEED = "iex"
+#: IEX is the only feed this adapter reads and it trades 08:00-17:00 ET, so no
+#: quote exists (and no quote-driven order may start) outside that window even
+#: though Alpaca paper accepts extended-hours orders from 04:00 to 20:00 ET.
+QUOTE_WINDOW_START = time(8, 0)
+QUOTE_WINDOW_END = time(17, 0)
+#: How long a read quote may authorize a send (covers the preflight round trips).
+AUTHORIZATION_MAX_AGE = timedelta(seconds=10)
+#: Sentinel for ``free_balance``: the account's buying power (a ticker named USD
+#: is a valid equity symbol and must never be read as cash).
+CASH_USD = "cash:USD"
 
 #: Alpaca order statuses this adapter reads. Anything else is refused, never guessed.
 NONTERMINAL = frozenset(
@@ -75,7 +85,12 @@ _FRACTION = re.compile(r"(\.\d{6})\d+")
 
 
 def us_session(at: datetime) -> str | None:
-    """The Alpaca-tradable session ``at`` falls in, or ``None`` (closed/holiday)."""
+    """The Alpaca-tradable session ``at`` falls in, or ``None`` (closed/holiday).
+
+    An early-close day (regular close before 16:00 ET, e.g. the Friday after
+    Thanksgiving) has no after-hours session at Alpaca, so ``us_post`` is not
+    offered there.
+    """
     if at.utcoffset() is None:
         raise ValueError("timezone-aware time required")
     local = at.astimezone(ET)
@@ -90,7 +105,8 @@ def us_session(at: datetime) -> str | None:
     post_end = datetime.combine(local.date(), POST_CLOSE, tzinfo=ET)
     if pre_start <= local < open_utc.astimezone(ET):
         return SESSION_PRE
-    if close_utc.astimezone(ET) <= local < post_end:
+    close_local = close_utc.astimezone(ET)
+    if close_local.time() >= time(16, 0) and close_local <= local < post_end:
         return SESSION_POST
     return None
 
@@ -174,6 +190,12 @@ class AlpacaPaperLimitAdapter:
         self.data = data_client
         self.account_ref = account_ref
         self._clock = clock or (lambda: datetime.now(UTC))
+        #: symbol -> (session, fetched_at) of the last quote read for it.
+        self._authorized: dict[str, tuple[str, datetime]] = {}
+
+    #: Alpaca client ids carry the account identity (journal rows of another paper
+    #: account can never be reused, claimed or sent under this account).
+    bind_account_to_client_id = True
 
     # ----- reads --------------------------------------------------------
     async def rules(self, symbol: str) -> VenueRules:
@@ -199,7 +221,12 @@ class AlpacaPaperLimitAdapter:
             raise ValueError("quote symbol mismatch")
         raw = body["quote"]
         observed = _timestamp(raw["t"])
+        local = observed.astimezone(ET).time()
+        if not QUOTE_WINDOW_START <= local < QUOTE_WINDOW_END:
+            raise ValueError("quote outside the IEX feed hours")
         session = us_session(observed)
+        if session is not None:
+            self._authorized[symbol] = (session, self._clock())
         # Bid depth is left unknown: the data API reports sizes in round lots.
         return trigger_rules.Quote(
             session=session or "us_closed",
@@ -211,13 +238,34 @@ class AlpacaPaperLimitAdapter:
         )
 
     async def free_balance(self, asset: str) -> Decimal:
-        """Buying power for ``USD``; the available share count for a symbol."""
-        if asset == "USD":
+        """Buying power for ``CASH_USD``; otherwise the available long shares."""
+        if asset == CASH_USD:
             return (await self.service.get_cash()).buying_power
-        position = await self.service.get_position(asset)
-        if position is None or position.qty_available is None:
+        return await self._available_long(asset)
+
+    async def _available_long(self, symbol: str) -> Decimal:
+        position = await self.service.get_position(symbol)
+        if (
+            position is None
+            or position.qty <= 0
+            or position.side != "long"
+            or position.qty_available is None
+        ):
             return Decimal(0)
-        return position.qty_available
+        return min(position.qty, position.qty_available)
+
+    def _authorization_problem(self, symbol: str) -> str | None:
+        """Why the last quote of ``symbol`` no longer authorizes a send now."""
+        read = self._authorized.get(symbol)
+        if read is None:
+            return "no_authorizing_quote"
+        session, fetched_at = read
+        now = self._clock()
+        if us_session(now) != session:
+            return "session_changed_since_quote"
+        if not timedelta(0) <= now - fetched_at <= AUTHORIZATION_MAX_AGE:
+            return "quote_authorization_expired"
+        return None
 
     async def send_preflight(
         self, symbol: str, side: str, qty: Decimal, price: Decimal
@@ -230,6 +278,9 @@ class AlpacaPaperLimitAdapter:
         session = us_session(self._clock())
         if session is None:
             return "us_session_closed"
+        problem = self._authorization_problem(symbol)
+        if problem is not None:
+            return problem
         if session == SESSION_REGULAR:
             clock = await self.service.get_clock()
             if (
@@ -249,11 +300,16 @@ class AlpacaPaperLimitAdapter:
         asset = await self.service.get_asset(symbol)
         if asset.status != "active" or not asset.tradable:
             return "asset_not_tradable"
+        position = await self.service.get_position(symbol)
+        held = Decimal(0) if position is None else position.qty
         if side == "buy":
-            if await self.free_balance("USD") < qty * price:
+            if held < 0:
+                # the shared netted account: a buy would cover another episode's short
+                return "opposite_account_position"
+            if await self.free_balance(CASH_USD) < qty * price:
                 return "insufficient_buying_power"
-        elif await self.free_balance(symbol) < qty:
-            return "insufficient_available_quantity"
+        elif await self._available_long(symbol) < qty:
+            return "insufficient_available_long_quantity"
         return None
 
     # ----- orders -------------------------------------------------------
@@ -273,6 +329,9 @@ class AlpacaPaperLimitAdapter:
         session = us_session(self._clock())
         if session is None:
             raise PreDispatchRefusal("us session closed")
+        problem = self._authorization_problem(symbol)
+        if problem is not None:
+            raise PreDispatchRefusal(problem)
         if qty != qty.to_integral_value():
             raise PreDispatchRefusal("whole shares required")
         request = OrderRequest(

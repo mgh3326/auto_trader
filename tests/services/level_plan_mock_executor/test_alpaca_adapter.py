@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from datetime import timedelta
 
 import pytest
@@ -20,6 +21,8 @@ from app.services.level_plan_mock_executor.alpaca_adapter import (
 from app.services.mock_strategy.us_broker import PreDispatchRefusal
 
 from .alpaca_helpers import (
+    EARLY,
+    LATE,
     NIGHT,
     POST,
     PRE,
@@ -47,6 +50,9 @@ def adapter_at(now, **kwargs):
 
 
 async def place(adapter, **over):
+    # an order is only ever sent on the authority of a quote read just before it
+    with contextlib.suppress(ValueError):
+        await adapter.quote(over.get("symbol", "AAPL"))
     args = {
         "symbol": "AAPL",
         "side": "buy",
@@ -80,12 +86,15 @@ def test_session_labels_follow_the_xnys_calendar(at, expected):
     assert us_session(at) == expected
 
 
-def test_early_close_day_moves_the_post_session_start():
+def test_early_close_day_has_no_after_hours_session():
     from datetime import UTC, datetime
 
-    # 2026-11-27 closes at 13:00 ET (18:00Z)
+    # 2026-11-27 closes at 13:00 ET (18:00Z); Alpaca offers no after-hours that day
     assert us_session(datetime(2026, 11, 27, 17, 59, tzinfo=UTC)) == "us_regular"
-    assert us_session(datetime(2026, 11, 27, 18, 0, tzinfo=UTC)) == "us_post"
+    assert us_session(datetime(2026, 11, 27, 18, 0, tzinfo=UTC)) is None
+    assert us_session(datetime(2026, 11, 27, 22, 0, tzinfo=UTC)) is None
+    # pre-market on that day is unchanged
+    assert us_session(datetime(2026, 11, 27, 13, 0, tzinfo=UTC)) == "us_pre"
 
 
 def test_naive_times_are_refused():
@@ -124,7 +133,7 @@ def test_account_ref_matches_the_rob1474_journal_reference():
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("now", "session"),
-    [(PRE, "us_pre"), (REGULAR, "us_regular"), (POST, "us_post"), (NIGHT, "us_closed")],
+    [(PRE, "us_pre"), (REGULAR, "us_regular"), (POST, "us_post")],
 )
 async def test_quote_session_comes_from_the_quote_time(now, session):
     fake, adapter = adapter_at(now)
@@ -133,6 +142,15 @@ async def test_quote_session_comes_from_the_quote_time(now, session):
     assert (quote.best_bid, quote.best_ask) == (D("99.5"), D("99.9"))
     assert quote.observed_at == now - timedelta(seconds=1, microseconds=-123456)
     assert quote.bid_depth is None  # round-lot sizes are not share depth
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("now", [EARLY, LATE, NIGHT])
+async def test_no_quote_is_produced_outside_the_iex_feed_hours(now):
+    # 04:00-08:00 and 17:00-20:00 ET are tradable sessions but have no IEX quote
+    _, adapter = adapter_at(now)
+    with pytest.raises(ValueError, match="IEX feed hours"):
+        await adapter.quote("AAPL")
 
 
 @pytest.mark.asyncio
@@ -283,9 +301,10 @@ async def test_cancel_looks_the_order_up_and_tolerates_a_finished_order():
 
 
 @pytest.mark.asyncio
-async def test_preflight_passes_in_each_tradable_session():
+async def test_preflight_passes_in_each_quoted_session():
     for now in (PRE, REGULAR, POST):
         _, adapter = adapter_at(now)
+        await adapter.quote("AAPL")
         assert await adapter.send_preflight("AAPL", "buy", D("2"), D("100")) is None
 
 
@@ -296,17 +315,18 @@ async def test_preflight_refusal_reasons():
         "us_session_closed"
     )
     fake, adapter = adapter_at(PRE)
+    await adapter.quote("AAPL")
     fake.buying_power = D("10")
     assert await adapter.send_preflight("AAPL", "buy", D("2"), D("100")) == (
         "insufficient_buying_power"
     )
     assert await adapter.send_preflight("AAPL", "sell", D("2"), D("100")) == (
-        "insufficient_available_quantity"
+        "insufficient_available_long_quantity"
     )
     fake.positions["AAPL"] = D("2")
     assert await adapter.send_preflight("AAPL", "sell", D("2"), D("100")) is None
     assert await adapter.send_preflight("AAPL", "sell", D("3"), D("100")) == (
-        "insufficient_available_quantity"
+        "insufficient_available_long_quantity"
     )
     fake.account_status = "ACCOUNT_UPDATED"
     assert await adapter.send_preflight("AAPL", "sell", D("2"), D("100")) == (
@@ -315,9 +335,90 @@ async def test_preflight_refusal_reasons():
 
 
 @pytest.mark.asyncio
+async def test_a_buy_never_covers_another_episodes_short():
+    fake, adapter = adapter_at(PRE)
+    await adapter.quote("AAPL")
+    fake.positions["AAPL"] = D("-2")  # a short held by another strategy
+    assert await adapter.send_preflight("AAPL", "buy", D("2"), D("100")) == (
+        "opposite_account_position"
+    )
+    # and a sell never trades against a short: it needs a real long position
+    assert await adapter.send_preflight("AAPL", "sell", D("2"), D("100")) == (
+        "insufficient_available_long_quantity"
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_ticker_named_usd_is_not_read_as_cash():
+    fake, adapter = adapter_at(PRE)
+    await adapter.quote("USD")
+    # plenty of buying power, no USD shares held: the sell must still be refused
+    assert fake.buying_power > D("1000")
+    assert await adapter.send_preflight("USD", "sell", D("2"), D("100")) == (
+        "insufficient_available_long_quantity"
+    )
+    assert await adapter.free_balance("USD") == D("0")
+
+
+@pytest.mark.asyncio
+async def test_a_send_needs_the_authorizing_quote():
+    fake, adapter = adapter_at(PRE)
+    # no quote read yet
+    assert await adapter.send_preflight("AAPL", "buy", D("2"), D("100")) == (
+        "no_authorizing_quote"
+    )
+    with pytest.raises(PreDispatchRefusal, match="no_authorizing_quote"):
+        await adapter.place_limit(
+            symbol="AAPL",
+            side="buy",
+            qty=D("2"),
+            price=D("100"),
+            client_order_id=CID,
+            confirm=True,
+        )
+    assert fake.submitted == []
+
+
+@pytest.mark.asyncio
+async def test_a_session_change_after_the_quote_refuses_the_post():
+    from datetime import UTC, datetime
+
+    fake, adapter = adapter_at(
+        datetime(2026, 12, 3, 20, 59, 58, tzinfo=UTC)
+    )  # 15:59:58
+    await adapter.quote("AAPL")
+    assert await adapter.send_preflight("AAPL", "buy", D("2"), D("100")) is None
+    fake.now = datetime(2026, 12, 3, 21, 0, 2, tzinfo=UTC)  # 16:00:02: now after-hours
+    assert await adapter.send_preflight("AAPL", "buy", D("2"), D("100")) == (
+        "session_changed_since_quote"
+    )
+    with pytest.raises(PreDispatchRefusal, match="session_changed_since_quote"):
+        await adapter.place_limit(  # no fresh quote: the old one authorizes nothing
+            symbol="AAPL",
+            side="buy",
+            qty=D("2"),
+            price=D("100"),
+            client_order_id=CID,
+            confirm=True,
+        )
+    assert fake.submitted == []  # never sent as an extended-hours order
+
+
+@pytest.mark.asyncio
+async def test_an_old_quote_stops_authorizing():
+    fake, adapter = adapter_at(PRE)
+    await adapter.quote("AAPL")
+    fake.now = fake.now + timedelta(seconds=11)
+    assert await adapter.send_preflight("AAPL", "buy", D("2"), D("100")) == (
+        "quote_authorization_expired"
+    )
+
+
+@pytest.mark.asyncio
 async def test_preflight_regular_session_needs_a_fresh_open_paper_clock():
     fake, adapter = adapter_at(REGULAR)
     clock_now = fake.now
+    await adapter.quote("AAPL")
     fake.now = clock_now - timedelta(minutes=5)  # broker clock lags our clock
     adapter._clock = lambda: clock_now
     assert await adapter.send_preflight("AAPL", "buy", D("2"), D("100")) == (

@@ -1,7 +1,9 @@
 # Level-plan mock executor, Alpaca paper, US sessions (hk 8212). This file is a
 # Dagu copy; the repository does not register it. Every minute from 04:00 to
 # 19:59 ET on weekdays (US pre-market, regular and after-hours; the executor
-# itself refuses a closed or holiday session). One pass reads the latest `us`
+# itself refuses a closed or holiday session; quote-driven entries and stops only
+# start 08:00-17:00 ET, the IEX feed hours, while expiry cancels and journal
+# reconciliation run for the whole schedule). One pass reads the latest `us`
 # level-plan batch (never `us_day`), reconciles the mock journal with the Alpaca
 # paper account and acts: whole-share DAY limit entries, target and stop limit
 # sells (extended_hours outside the regular session), cancels at expiry. It only

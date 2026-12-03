@@ -14,6 +14,8 @@ from app.services.level_plan_mock_executor.journal import client_order_id
 from app.services.level_plan_mock_executor.runner import Executor, RunAborted
 
 from .alpaca_helpers import (
+    EARLY,
+    LATE,
     NIGHT,
     POST,
     PRE,
@@ -56,8 +58,10 @@ class Env:
     async def run(self, **kwargs) -> dict:
         return await self.executor(**kwargs).run()
 
-    def cid(self, leg, seq=0, *, plan_id=11, version=4, arm=None):
-        return client_order_id(VENUE, plan_id, version, leg, seq, arm)
+    def cid(self, leg, seq=0, *, plan_id=11, version=4, arm=None, account=None):
+        # Alpaca client ids are bound to the paper account's journal reference
+        ref = self.adapter.account_ref if account is None else account
+        return client_order_id(VENUE, plan_id, version, leg, seq, arm, ref)
 
 
 @pytest.fixture(autouse=True)
@@ -213,11 +217,113 @@ async def test_quote_outside_the_plan_session_never_starts_an_order():
 
 
 @pytest.mark.asyncio
-async def test_closed_market_quote_never_starts_an_order():
+async def test_closed_market_never_starts_an_order():
     env = Env(us_payload(us_plan(expiry=NIGHT + timedelta(hours=9))), now=NIGHT)
     report = await env.run()
     assert env.fake.submitted == []
-    assert decisions(report, "hold")[0]["reason"] == "quote_other_session"
+    assert decisions(report, "hold")[0]["reason"] == "quote_unavailable"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("now", [EARLY, LATE])
+async def test_outside_iex_feed_hours_no_entry_or_stop_can_start(now):
+    # 07:00 ET (pre-market) and 18:00 ET (after-hours) are open sessions with no
+    # IEX quote: nothing quote-driven may start, whatever the book "would" say.
+    session = "us_pre" if now == EARLY else "us_post"
+    env = Env(us_payload(us_plan(session, expiry=now + timedelta(hours=1))), now=now)
+    report = await env.run()
+    assert env.fake.submitted == []
+    assert decisions(report, "hold")[0]["reason"] == "quote_unavailable"
+
+
+@pytest.mark.asyncio
+async def test_a_rate_limit_in_preflight_aborts_before_the_next_candidate():
+    msft = us_plan(symbol="MSFT", plan_id=12, version=2, scoring_rank=2)
+    env = Env(us_payload(us_plan(), msft))
+
+    async def limited():
+        env.fake.account_calls += 1
+        raise AlpacaPaperRequestError("HTTP 429", status_code=429)
+
+    env.fake.account_calls = 0
+    env.fake.get_account = limited
+    with pytest.raises(RunAborted, match="preflight_http_429"):
+        await env.run()
+    assert env.fake.account_calls == 1  # the second candidate was never tried
+    assert env.fake.submitted == []
+    # the pre-claim row stays planned and resumes under the same id later
+    assert env.recorder.rows[env.cid("entry")].status == "planned"
+
+
+@pytest.mark.asyncio
+async def test_a_rate_limit_in_reconcile_or_cancel_aborts_the_run():
+    env = Env(us_payload(us_plan()))
+    env.fake.auto_fill = False
+    await env.run()  # entry rests
+    entry = env.cid("entry")
+
+    async def limited(*args, **kwargs):
+        raise AlpacaPaperRequestError("HTTP 429", status_code=429)
+
+    env.fake.get_order_by_client_order_id = limited
+    with pytest.raises(RunAborted, match="http_429"):
+        await env.run()
+    assert env.recorder.rows[entry].status == "accepted"  # journal untouched
+
+    env2 = Env(us_payload(us_plan("us_regular")), now=REGULAR)
+    env2.fake.auto_fill = False
+    await env2.run()
+    env2.fake.now = REGULAR + timedelta(hours=7)  # expired: the entry is cancelled
+    env2.fake.cancel_error = AlpacaPaperRequestError("HTTP 429", status_code=429)
+    with pytest.raises(RunAborted, match="cancel_http_429"):
+        await env2.run()
+
+
+@pytest.mark.asyncio
+async def test_a_rotated_account_never_reuses_the_old_accounts_planned_leg(monkeypatch):
+    env = Env(us_payload(us_plan()))
+    monkeypatch.setattr(settings, "alpaca_paper_automated_submit_enabled", False)
+    await env.run()  # account A: refused pre-claim, the entry row stays planned
+    old = env.cid("entry")
+    assert env.recorder.rows[old].status == "planned"
+    monkeypatch.setattr(settings, "alpaca_paper_automated_submit_enabled", True)
+
+    env.adapter.account_ref = "alpaca_paper:other-account"  # the paper account rotated
+    await env.run()
+    new = env.cid("entry")
+    assert new != old
+    # B sends its own order under its own id; A's row is untouched
+    assert [r.client_order_id for r in env.fake.submitted][0] == new
+    assert env.recorder.rows[old].status == "planned"
+    assert env.recorder.rows[old].account_ref == "alpaca_paper:test"
+    assert env.recorder.rows[new].account_ref == "alpaca_paper:other-account"
+
+
+@pytest.mark.asyncio
+async def test_a_foreign_row_under_our_id_is_refused_not_claimed():
+    env = Env(us_payload(us_plan()))
+    other = Env(us_payload(us_plan()))
+    other.recorder = env.recorder
+    # craft a collision: a row journaled for another account under OUR client id
+    from app.services.level_plan_mock_executor.journal import leg_intent
+
+    intent = leg_intent(
+        venue=VENUE,
+        account_ref="alpaca_paper:other-account",
+        plan=us_plan(),
+        leg="entry",
+        seq=0,
+        side="buy",
+        qty=D("2"),
+        price=D("100"),
+        recorded_at=PRE,
+    )
+    object.__setattr__(intent, "client_order_id", env.cid("entry"))
+    await env.recorder.record(intent)
+    report = await env.run()
+    assert env.fake.submitted == []
+    assert decisions(report, "skip")[0]["reason"] == "journal_row_other_account"
+    assert env.recorder.rows[env.cid("entry")].status == "planned"
 
 
 @pytest.mark.asyncio
