@@ -221,21 +221,38 @@ class MockStrategyRecorder:
             ).one_or_none()
 
     async def claim(
-        self, client_order_id: str, *, comparison_adopted: bool = False
+        self,
+        client_order_id: str,
+        *,
+        comparison_adopted: bool = False,
+        marketable_limit_price: Decimal | None = None,
     ) -> bool:
-        """Fence the POST and, when adopting an old entry, mark it in that commit."""
+        """Commit the send fence and any final marketable limit together."""
         values: dict[str, Any] = {"status": "sending"}
+        conditions = [
+            MockStrategyOrder.client_order_id == client_order_id,
+            MockStrategyOrder.status == "planned",
+        ]
+        meta: dict[str, Any] = {}
         if comparison_adopted:
-            values["meta"] = MockStrategyOrder.meta.op("||")(
-                literal({"comparison_adopted": True}, type_=JSONB)
+            meta["comparison_adopted"] = True
+        if marketable_limit_price is not None:
+            conditions.extend(
+                (
+                    MockStrategyOrder.venue == "alpaca_paper",
+                    MockStrategyOrder.side == "buy",
+                    MockStrategyOrder.meta["executor"].astext == "level_plan_mock",
+                    MockStrategyOrder.meta["order_style"].astext == "marketable",
+                    MockStrategyOrder.meta["leg"].astext == "entry",
+                )
             )
+            meta["limit_price"] = str(marketable_limit_price)
+        if meta:
+            values["meta"] = MockStrategyOrder.meta.op("||")(literal(meta, type_=JSONB))
         async with self._sessions() as session, session.begin():
             result = await session.execute(
                 update(MockStrategyOrder)
-                .where(
-                    MockStrategyOrder.client_order_id == client_order_id,
-                    MockStrategyOrder.status == "planned",
-                )
+                .where(*conditions)
                 .values(**values)
                 .returning(MockStrategyOrder.id)
             )

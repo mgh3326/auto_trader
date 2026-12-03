@@ -181,6 +181,9 @@ def _leg_view(row: Any) -> LegView:
         stop_cancel=bool(meta.get("stop_cancel"))
         or meta.get("retired_reason") == "stop",
         broker_observed_at=meta.get("broker_observed_at"),
+        entry_fill_prices=tuple(
+            tuple(item) for item in meta.get("entry_fill_prices", ())
+        ),
         no_order=(
             row.status == "rejected"
             and meta.get("broker_status") == "pre_dispatch_refused"

@@ -503,6 +503,7 @@ class Executor:
             return  # unchanged evidence: no journal write
         buy = leg.side == "buy"
         observed_at = self._now()
+        fill_advanced = evidence.filled_qty > leg.filled_qty
         await self.recorder.update(
             cid,
             status=status,
@@ -530,7 +531,20 @@ class Executor:
                 ),
                 **(
                     {"fill_observed_at": observed_at.isoformat()}
-                    if evidence.filled_qty > leg.filled_qty
+                    if fill_advanced
+                    else {}
+                ),
+                **(
+                    {
+                        "entry_fill_prices": [
+                            *leg.entry_fill_prices,
+                            (observed_at.isoformat(), str(evidence.price)),
+                        ]
+                    }
+                    if self.order_style
+                    and leg.leg == "entry"
+                    and fill_advanced
+                    and evidence.price is not None
                     else {}
                 ),
             },
@@ -635,13 +649,14 @@ class Executor:
             self._cid(plan, action.leg, action.seq),
         )
         row = None if self.dry_run else await self.recorder.get(cid)
+        refresh_price = self.order_style == "marketable" and action.leg == "entry"
         try:
             if row is not None and (
                 row.account_ref != self.adapter.account_ref
                 or row.venue != self.adapter.venue
             ):
                 raise ValueError("journal_row_other_account")
-            if row is None:
+            if row is None or refresh_price:
                 price, qty = await self._order_shape(plan, action)
             else:
                 price, qty = Decimal(row.meta["limit_price"]), row.qty
@@ -695,11 +710,12 @@ class Executor:
             and row.strategy_id != f"level_plan.v1.{self.arm}"
             and not row.meta.get("order_style")
         )
-        claimed = (
-            await self.recorder.claim(cid, comparison_adopted=True)
-            if adopt
-            else await self.recorder.claim(cid)
-        )
+        claim_options = {}
+        if adopt:
+            claim_options["comparison_adopted"] = True
+        if refresh_price:
+            claim_options["marketable_limit_price"] = price
+        claimed = await self.recorder.claim(cid, **claim_options)
         if not claimed:
             self._note(plan, action.leg, "replayed", **note)
             return False

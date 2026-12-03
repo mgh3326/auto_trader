@@ -13,8 +13,10 @@
 # credentials and the expected account suffixes) in its env file; without them
 # it refuses before any DB or network access. Registration and the env switches
 # are operator work.
-# The deployed image selects its default arm mode. After paired orders have
-# been sent, follow the broker/ledger rollback contract before changing digests.
+# Pair this revision with a deployed digest that supports --order-style. Pause
+# the DAG while switching the digest and its matching DAG revision together.
+# Before restoring an older pair, verify both styles are drained as required by
+# the broker/ledger rollback contract.
 description: "Level plan mock executor: Alpaca paper entries, targets and stops for US sessions"
 schedule:
   - "CRON_TZ=America/New_York * 4-19 * * 1-5"

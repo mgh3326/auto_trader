@@ -172,6 +172,7 @@ class LegView:
     #: stop stays latched even if the quote that fired it is gone by the next pass.
     stop_cancel: bool = False
     broker_observed_at: str | None = None
+    entry_fill_prices: tuple[tuple[str, str], ...] = ()
 
     @property
     def working(self) -> bool:
@@ -408,10 +409,17 @@ def decide(
         price, reason = _entry_gate(plan, quote, now, superseded, order_style)
         if price is None:
             return _hold(f"entry_planned_waiting:{reason}")
-        if order_style == "marketable" and price != entry.price:
-            return _hold("entry_planned_waiting:ask_changed")
         return Decision(
-            (Place("entry", 0, "buy", entry.price, entry.qty, "entry_resume"),),
+            (
+                Place(
+                    "entry",
+                    0,
+                    "buy",
+                    price if order_style == "marketable" else entry.price,
+                    entry.qty,
+                    "entry_resume",
+                ),
+            ),
             "entry_resume",
         )
     if entry.working:

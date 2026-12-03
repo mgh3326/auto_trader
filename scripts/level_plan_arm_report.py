@@ -42,6 +42,17 @@ def round_trip(entry, legs, rate) -> tuple[datetime, Decimal] | None:
     return closed_at, proceeds * (1 - rate) - entry_cash * (1 + rate)
 
 
+def entry_price_before(entry, end: datetime) -> Decimal | None:
+    for observed_at, price in reversed(entry.meta.get("entry_fill_prices", ())):
+        if datetime.fromisoformat(observed_at) < end:
+            return Decimal(price)
+    # Rows written before price snapshots may have only a cumulative average.
+    observed_at = entry.meta.get("fill_observed_at")
+    if observed_at and datetime.fromisoformat(observed_at) < end:
+        return entry.entry_price
+    return None
+
+
 def summarize_styles(groups, *, start: datetime, end: datetime, rate: Decimal) -> dict:
     totals = {
         style: {
@@ -74,9 +85,10 @@ def summarize_styles(groups, *, start: datetime, end: datetime, rate: Decimal) -
             and Decimal(entry.meta.get("filled_qty", "0")) > 0
         )
         bps = None
-        if filled:
+        entry_price = entry_price_before(entry, end) if filled else None
+        if entry_price is not None:
             plan_price = Decimal(entry.meta["plan"]["price_lower"])
-            bps = (entry.entry_price / plan_price - 1) * 10_000
+            bps = (entry_price / plan_price - 1) * 10_000
         closed = round_trip(entry, legs, rate) if filled else None
         pnl = closed[1] if closed is not None and start <= closed[0] < end else None
         metrics = totals[style]

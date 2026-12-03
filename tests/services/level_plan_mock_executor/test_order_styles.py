@@ -126,3 +126,58 @@ async def test_passive_adopts_existing_identity_without_sending_again(monkeypatc
     assert initial
     await execute("passive")
     assert env.fake.submitted == initial
+
+
+async def test_planned_marketable_entry_refreshes_limit_on_claim(monkeypatch):
+    env, _ = setup(monkeypatch)
+    env.fake.buying_power = Decimal(0)
+    report = await execute("marketable")
+    assert decisions(report, "preflight_refused")
+    (entry,) = env.recorder.rows.values()
+    assert (
+        entry.status == "planned" and Decimal(entry.meta["limit_price"]) == env.fake.ask
+    )
+
+    env.fake.ask = Decimal("99.91")
+    env.fake.buying_power = Decimal("1000")
+    await execute("marketable")
+    buy = env.fake.submitted[0]
+    assert buy.client_order_id == entry.client_order_id
+    assert buy.limit_price == Decimal(entry.meta["limit_price"]) == env.fake.ask
+    assert entry.status == "filled"
+
+    env.fake.ask = Decimal("99.92")
+    await execute("marketable")
+    assert [order for order in env.fake.submitted if order.side == "buy"] == [buy]
+    assert Decimal(entry.meta["limit_price"]) == buy.limit_price
+
+
+async def test_late_partial_fill_does_not_rewrite_window_entry_price(monkeypatch):
+    env, _ = setup(monkeypatch)
+    env.fake.auto_fill = False
+    start = env.fake.now
+    end = start + timedelta(minutes=1)
+    await execute("marketable")
+    (order,) = env.fake.submitted
+    cid = order.client_order_id
+    env.fake.fill(cid, Decimal(1))
+    await execute("marketable")
+
+    def entry_bps():
+        return level_plan_arm_report.summarize(
+            env.recorder.rows.values(), venue=VENUE, start=start, end=end
+        )["order_styles"]["marketable"]["entry_vs_plan_bps"]
+
+    assert Decimal(entry_bps()) == -10
+    env.fake.now = end
+    env.fake.fill(cid)
+    second_fill = env.fake.fills[env.fake.orders[cid].id][-1]
+    env.fake.fills[env.fake.orders[cid].id][-1] = second_fill.model_copy(
+        update={"price": Decimal("99.70")}
+    )
+    env.fake.orders[cid] = env.fake.orders[cid].model_copy(
+        update={"filled_avg_price": Decimal("99.80")}
+    )
+    await execute("marketable")
+    assert env.recorder.rows[cid].entry_price == Decimal("99.80")
+    assert Decimal(entry_bps()) == -10

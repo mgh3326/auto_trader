@@ -259,12 +259,17 @@ class FakeRecorder:
     async def get(self, cid):
         return self.rows.get(cid)
 
-    async def claim(self, cid, *, comparison_adopted=False):
+    async def claim(
+        self, cid, *, comparison_adopted=False, marketable_limit_price=None
+    ):
         row = self.rows[cid]
         if row.status != "planned":
             return False
         self.writes += 1
         row.status = "sending"
+        if marketable_limit_price is not None:
+            assert row.meta["order_style"] == "marketable"
+            row.meta["limit_price"] = str(marketable_limit_price)
         if comparison_adopted:
             row.meta["comparison_adopted"] = True
         return True
