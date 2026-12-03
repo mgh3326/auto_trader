@@ -2374,9 +2374,34 @@ E1 의도 발급(hk 8004), Fillwire 감시(hk 7465), 회고(hk 7963/7995)가 이
 - 익절(`take_profit`)과 손절(`stop`)은 행 안의 **분리된 조건**이다(`held.take_profit`·`held.stop`, 트리거는 `target_price`·`stop_price`). 논지 이탈(thesis break)은 가격 다리가
   아니다: `held.thesis`(상태·판단·다음 검토일·`source`)에 따로 기록한다. 감축 방법은 가격 다리뿐이므로 `broken` 논지가 무조건 청산 주문이 되지는 않는다.
 
-**장기 논지** — 논지 저장소는 없다. 운영자가 `scripts/build_level_plans.py --long-term-thesis 종목=상태`(반복 가능, `intact|weakened|broken|unreviewed`, 중복·잘못된 값은 거부)로 선언한
-종목만 장기 보유로 본다(`held.thesis.source=operator_declared`). 선언이 없으면 모든 포지션은 단기이고 논지는 `unreviewed`(`none_recorded`)다. 선언된 intact·unreviewed 는 가격과 무관하게 보류,
-weakened·broken 은 가격 다리를 그대로 두고 `judgement`(reduce·exit)와 검토일(7일·1일)만 기록한다. 선언 없이 약한 근거·낮은 수익률로 보류된 행의 논지는 `unreviewed`(검토일 7일 뒤)다.
+**장기 논지 (hk 8235)** — `long_horizon.thesis.v1`의 정본은 추가 전용
+`review.long_horizon_theses`다. 운영자는 `scripts/long_horizon_thesis.py set`으로 계좌 참조·시장·종목,
+논지 본문, 가격 조건(`--invalidate-at-or-below`, `--invalidate-at-or-above`)이나 비가격 조건
+(`--non-price-invalidation`), 다음 검토일과 `operator:<이름>`을 지정한다. 기본 실행은 미리보기다.
+`--commit`이 한 버전을 추가한다. 비가격 조건이 성립했음을 확인한 운영자는
+`--non-price-invalidated`를 붙여 새 버전을 기록한다. `list`는 계좌·시장·종목별 최신 버전을 읽는다.
+동일 키의 최신 버전은 생성 시각과 ID로 결정한다. UPDATE·DELETE·TRUNCATE와 다운그레이드는 거부한다.
+
+생산자는 확인된 보유 계좌에 정확히 결속되고 컷오프까지 등록된 최신 논지만 읽는다. 동일 종목의 계좌 중
+저장 논지가 하나라도 있으면 합산된 종목 행은 검토용 `watch`다. `held.thesis.account_reviews`에
+계좌별 논지 ID, 상태, 이유, 검토일을 남긴다. 가격 판정에는 컷오프까지 확인된 최근 일봉 종가를 쓴다.
+단기 점수와 계좌 평단은 발동 조건이 아니다. 무효화와 검토 기한 도래는 주문 조건 없는 검토 행으로 기록한다.
+`--long-term-thesis 종목=상태`는 표시할 논지 상태를 덮어쓴다. 저장된 논지가 있는 경우 덮어쓰기 후에도
+검토 행이며, 저장된 논지가 없는 경우 기존 플래그 동작과 출력이 유지된다.
+
+`scripts/long_horizon_thesis.py report --month YYYY-MM`은 KST 기준 종료된 월의 최신 논지 버전을 읽어
+해당 버전 생성 시점부터 월말까지의 누적 변화를 종목 통화로 표시한다. 논지 등록 때의 확인된 수량을
+최근 완료 종가로 평가해 기준을 잡고, 그 수량을 유지했을 때의 단순 가격 변화를 비교 기준으로 삼는다.
+실제 변화는 체결 수수료를 반영한 FIFO 실현·미실현 변화다. 등록 당시 보유분, 이후 이 전략에 귀속된
+매수분, 그 밖의 매수분을 구분한다. 배당·환율은 가격 비교에 포함하지 않는다. 보유 증거는 3일 이내의
+완전한 스냅샷 또는 계좌 참조가 확인된 KIS 모의 잔고 기반 플랜 기록이며, 종가는 5일 이내여야 한다.
+
+후보 점수 스냅샷의 계좌 참조를 슬리브나 계좌 모드에 결속하는 공통 정본은 없다. 체결 기록의 정확한
+계좌 참조 또는 hk 8051의 설정 계좌 번호에 대한 `derive_account_ref`처럼 기존 결속 증거가 있어야 한다.
+연결된 체결의 저널 전략 태그 또는 고유하게 일치하는 슬리브 체결 증거만 전략 귀속에 쓴다.
+결속 증거가 없으면 계좌별 귀속과 실현손익은 `unmeasured/account_binding_unproven`이며 값을
+`null`로 표시한다. 보유·종가 누락과 체결 불일치도 각각 `holdings_unavailable`,
+`close_unavailable`, `fills_do_not_reconcile`, `sleeve_fills_unreconciled`로 표시한다.
 
 **보유 수량** — 점수 회차가 매도 보드를 만든 바로 그 보유 스냅샷에서만 온다. `candidate_scoring.inputs.held_quantities` 가 회차와 같은 SQL·같은 컷오프·같은 활성 계좌 규칙으로
 계좌별 수량을 읽고, `scoring.resolve_held` 가 회차에 저장된 계좌 상태(`board_states.sell.holdings_accounts`: 계좌 참조·`ok`·`last_good_snapshot_at`)와 맞춘다. 상태가 `ok`

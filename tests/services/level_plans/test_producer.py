@@ -1095,6 +1095,7 @@ async def test_a_symbol_with_both_buy_rows_yields_one_plan_from_the_new_entry_ro
 
 @pytest.mark.parametrize("override", [None, "intact", "broken"])
 async def test_stored_thesis_invalidates_to_review_only(monkeypatch, override):
+    from app.schemas.level_plans_v2 import HeldBasis
     from app.services.long_horizon_thesis import Thesis
 
     row = Thesis(
@@ -1131,7 +1132,9 @@ async def test_stored_thesis_invalidates_to_review_only(monkeypatch, override):
     plan = next(item for item in batch.plans if item.symbol == "068270")
     assert plan.state == "watch" and plan.v2.trigger_kind is None
     assert plan.quantity is None
-    thesis = batch.inputs["068270"]["held"]["thesis"]
+    record = batch.inputs["068270"]["held"]
+    HeldBasis.model_validate(record)
+    thesis = record["thesis"]
     assert thesis["state"] == (override or "broken")
     assert thesis["reason"] == (
         "non_price_invalidated" if override is None else "operator_override"

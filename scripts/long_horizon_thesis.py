@@ -53,16 +53,15 @@ async def run(
 ) -> dict[str, Any]:
     now = now or datetime.now(UTC)
     out: dict[str, Any] = {"strategy_id": STRATEGY_ID}
-    if args.command == "set":
-        thesis = ThesisInput.model_validate(vars(args))
-        if not args.commit:
-            return {**out, "persisted": False, "thesis": thesis.model_dump(mode="json")}
+    thesis = ThesisInput.model_validate(vars(args)) if args.command == "set" else None
+    if thesis is not None and not args.commit:
+        return {**out, "persisted": False, "thesis": thesis.model_dump(mode="json")}
     if session_factory is None:
         from app.core.db import AsyncSessionLocal
 
         session_factory = AsyncSessionLocal
     async with session_factory() as db:
-        if args.command == "set":
+        if thesis is not None:
             async with db.begin():
                 saved = await append_thesis(db, thesis)
             return {**out, "persisted": True, "thesis": saved.model_dump(mode="json")}

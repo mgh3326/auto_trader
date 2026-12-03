@@ -501,6 +501,7 @@ def _stored_thesis_watch(
         "judgement": "hold" if selected["state"] == "intact" else "review",
         "source": "stored_thesis" if held.thesis_state is None else "operator_declared",
         "account_reviews": reviews,
+        "note": "stored thesis review has no order trigger",
     }
     hold_state = "intact" if selected["state"] == "intact" else "unreviewed"
     return _hold(

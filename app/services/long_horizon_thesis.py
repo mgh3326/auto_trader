@@ -39,7 +39,10 @@ THESES = sa.Table(
 
 
 class ThesisInput(BaseModel, str_strip_whitespace=True):
-    account_ref: str = Field(min_length=1, max_length=128)
+    account_ref: str = Field(
+        pattern=r"^(?:[a-z][a-z0-9_-]*:[0-9a-f]{16}|acct_[0-9a-f]{32})$",
+        max_length=128,
+    )
     market: str
     symbol: str
     thesis: str = Field(min_length=1)

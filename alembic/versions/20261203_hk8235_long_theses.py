@@ -1,5 +1,7 @@
 """Store append-only operator long-horizon theses (hk 8235)."""
 
+# expand-contract: contract-step 8235
+
 from alembic import op
 
 revision = "20261203_hk8235_long_theses"
@@ -12,7 +14,10 @@ def upgrade() -> None:
     op.execute("""
         CREATE TABLE review.long_horizon_theses (
             id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-            account_ref text NOT NULL CHECK (length(btrim(account_ref)) BETWEEN 1 AND 128),
+            account_ref text NOT NULL CHECK (
+                length(account_ref) <= 128 AND
+                account_ref ~ '^([a-z][a-z0-9_-]*:[0-9a-f]{16}|acct_[0-9a-f]{32})$'
+            ),
             market text NOT NULL CHECK (market IN ('kr','kr_nxt','us','us_day','upbit','binance')),
             symbol text NOT NULL CHECK (length(btrim(symbol)) > 0),
             thesis text NOT NULL CHECK (length(btrim(thesis)) > 0),
