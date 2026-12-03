@@ -346,17 +346,19 @@ class LiveKisLevelPlanIntentV3(ExecutionIntentV1):
 
     @model_validator(mode="after")
     def _live_binding_and_caps_are_consistent(self) -> LiveKisLevelPlanIntentV3:
-        from decimal import Decimal
-
-        from app.services.execution_intent_gateway.live_limits import (
-            within_stage_one_limit,
+        from app.services.kis_live_p2_limits import (
+            P2_ORDER_NOTIONAL_KRW,
+            P2_PRICE_CAP,
+            p2_order_quantity,
         )
 
         plan = self.level_plan
         if self.venue != plan.venue.lower():
             raise ValueError("intent venue differs from level plan venue")
-        if not within_stage_one_limit(
-            self.account, quantity=self.max_quantity, price=Decimal(self.limit_price_krw)
+        if (
+            (P2_ORDER_NOTIONAL_KRW, P2_PRICE_CAP) != (1_000_000, 1_500_000)
+            or self.limit_price_krw > P2_PRICE_CAP
+            or self.max_quantity > p2_order_quantity(self.limit_price_krw)
         ):
             raise ValueError("intent exceeds the stage-one order limit")
         max_notional = 1_500_000 if self.max_quantity == 1 else 1_000_000

@@ -1,0 +1,155 @@
+"""Evaluate the live-KIS v3 CHECKs without a database server."""
+
+import importlib.util
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+from app.models.execution_intent import (
+    INTENT_ACCOUNT_BY_VERSION_SQL,
+    INTENT_V3_WITH_LIVE_KIS_SQL,
+)
+
+PATH = (
+    Path(__file__).resolve().parents[3]
+    / "alembic/versions/20261203_hk8219_kis_live_intent.py"
+)
+SPEC = importlib.util.spec_from_file_location("hk8219_for_test", PATH)
+assert SPEC is not None and SPEC.loader is not None
+MIGRATION = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(MIGRATION)
+
+COLUMNS = (
+    "schema_version",
+    "account",
+    "venue",
+    "side",
+    "max_quantity",
+    "max_notional_krw",
+    "limit_price_krw",
+    "max_slippage_bps",
+    "position_at_authorization",
+    "min_position_after",
+    "max_position_after",
+    "mandate_id",
+    "sleeve_id",
+    "execution_mode",
+    "strategy_code_sha",
+    "decision_ref",
+    "origin",
+    "operator_exit_id",
+    "max_quantity_decimal",
+    "position_at_authorization_decimal",
+    "min_position_after_decimal",
+    "max_position_after_decimal",
+    "plan_head_id",
+    "plan_version",
+    "plan_row_key",
+    "plan_account_ref",
+    "plan_venue",
+    "plan_session",
+    "plan_action",
+    "invalidation_price_krw",
+    "level_plan_id",
+    "level_plan_batch_id",
+    "scoring_run_id",
+    "level_plan_side",
+    "level_plan_leg",
+    "level_plan_delivery",
+)
+
+
+def live_row(**changes):
+    return {
+        "schema_version": 3,
+        "account": "kis_live",
+        "venue": "krx",
+        "side": "buy",
+        "max_quantity": 10,
+        "max_notional_krw": 1_000_000,
+        "limit_price_krw": 100_000,
+        "max_slippage_bps": 0,
+        "position_at_authorization": 0,
+        "min_position_after": 0,
+        "max_position_after": 10,
+        "plan_version": 1,
+        "plan_account_ref": "acct_" + "a" * 32,
+        "plan_venue": "KRX",
+        "plan_session": "krx_regular",
+        "invalidation_price_krw": 90_000,
+        "level_plan_id": 1,
+        "level_plan_batch_id": 1,
+        "scoring_run_id": "run",
+        "level_plan_side": "buy",
+        **changes,
+    }
+
+
+def accepts(row):
+    with sqlite3.connect(":memory:") as db:
+        db.execute(
+            f"CREATE TABLE intents ({', '.join(COLUMNS)}, "
+            f"CHECK ({INTENT_ACCOUNT_BY_VERSION_SQL}), "
+            f"CHECK ({INTENT_V3_WITH_LIVE_KIS_SQL}))"
+        )
+        try:
+            db.execute(
+                f"INSERT INTO intents VALUES ({', '.join('?' for _ in COLUMNS)})",
+                [row.get(name) for name in COLUMNS],
+            )
+        except sqlite3.IntegrityError:
+            return False
+    return True
+
+
+def test_model_and_migration_use_the_same_checks():
+    assert MIGRATION.INTENT_ACCOUNT_BY_VERSION_SQL == INTENT_ACCOUNT_BY_VERSION_SQL
+    assert MIGRATION.INTENT_V3_WITH_LIVE_KIS_SQL == INTENT_V3_WITH_LIVE_KIS_SQL
+
+
+def test_mock_and_live_kr_and_nxt_shapes_remain_supported():
+    assert accepts(live_row())
+    assert accepts(live_row(account="kis_mock"))
+    assert accepts(live_row(venue="nxt", plan_venue="NXT", plan_session="nxt_pre"))
+    assert accepts(live_row(venue="nxt", plan_venue="NXT", plan_session="nxt_after"))
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"account": "toss_live"},
+        {"venue": "nxt", "plan_venue": "KRX"},
+        {"plan_session": "nxt_pre"},
+        {"level_plan_id": None},
+        {"scoring_run_id": None},
+        {"max_notional_krw": 1_000_001},
+        {"max_quantity": 11, "max_position_after": 11},
+        {"limit_price_krw": None},
+        {"min_position_after": 1},
+    ],
+)
+def test_invalid_live_shapes_are_refused(changes):
+    assert not accepts(live_row(**changes))
+
+
+def test_one_share_exception_has_a_hard_per_share_ceiling():
+    one = live_row(
+        max_quantity=1,
+        max_notional_krw=1_500_000,
+        limit_price_krw=1_500_000,
+        max_position_after=1,
+    )
+    assert accepts(one)
+    assert not accepts({**one, "max_notional_krw": 1_500_001})
+    assert not accepts({**one, "limit_price_krw": 1_500_001})
+
+
+def test_child_guard_keeps_new_not_sent_reasons_account_scoped():
+    guard = MIGRATION.GUARD_DDL[0]
+    assert "intent_account = 'kis_live'" in guard
+    assert "intent_account IS DISTINCT FROM 'kis_live'" in guard
+    assert "strategy_not_live" in guard
+    assert "request fields are immutable" in guard
+    assert "only a shadow intent can be shadowed" in guard
+    assert "refusing downgrade with KIS live intents" in MIGRATION.DOWNGRADE_GUARD

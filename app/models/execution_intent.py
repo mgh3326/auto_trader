@@ -37,7 +37,8 @@ from app.models.base import Base
 INTENT_ACCOUNT_BY_VERSION_SQL = (
     "(schema_version = 1 AND account = 'kis_mock' AND venue = 'krx') "
     "OR (schema_version = 2 AND account = 'upbit_live' AND venue = 'upbit') "
-    "OR (schema_version = 3 AND account = 'kis_mock' AND venue = 'krx')"
+    "OR (schema_version = 3 AND account = 'kis_mock' AND venue = 'krx') "
+    "OR (schema_version = 3 AND account = 'kis_live' AND venue IN ('krx', 'nxt'))"
 )
 INTENT_V1_SHAPE_SQL = (
     "schema_version <> 1 OR ("
@@ -133,6 +134,30 @@ INTENT_V3_SHAPE_SQL = (
     "AND min_position_after = position_at_authorization - max_quantity "
     "AND max_position_after = position_at_authorization)))))"
 )
+# Keep the legacy expression above unchanged: existing daily-plan and mock
+# level-plan records retain their exact shape. The live branch can only bind a
+# level plan and cannot exceed the approved stage-one order limits.
+_V3_LIVE_BASE_SQL = INTENT_V3_SHAPE_SQL.replace(
+    "AND plan_venue = 'KRX' AND plan_session IS NOT NULL ",
+    "AND plan_venue IN ('KRX', 'NXT') AND plan_session IS NOT NULL ",
+)
+INTENT_V3_WITH_LIVE_KIS_SQL = (
+    "(account <> 'kis_live' AND (" + INTENT_V3_SHAPE_SQL + ")) OR ("
+    "account = 'kis_live' AND schema_version = 3 AND (" + _V3_LIVE_BASE_SQL + ") "
+    "AND level_plan_id IS NOT NULL "
+    "AND ((venue = 'krx' AND plan_venue = 'KRX' AND plan_session = 'krx_regular') "
+    "OR (venue = 'nxt' AND plan_venue = 'NXT' "
+    "AND plan_session IN ('nxt_pre', 'nxt_after'))) "
+    "AND limit_price_krw IS NOT NULL AND max_notional_krw IS NOT NULL "
+    "AND limit_price_krw <= 1500000 "
+    "AND max_notional_krw >= max_quantity * limit_price_krw "
+    "AND (max_quantity * limit_price_krw <= 1000000 OR max_quantity = 1) "
+    "AND (max_notional_krw <= 1000000 "
+    "OR (max_quantity = 1 AND max_notional_krw <= 1500000)) "
+    "AND (level_plan_side <> 'buy' OR "
+    "(min_position_after = position_at_authorization "
+    "AND max_position_after = position_at_authorization + max_quantity)))"
+)
 INTENT_PLAN_COLUMNS_V3_ONLY_SQL = (
     "schema_version = 3 OR (plan_head_id IS NULL AND plan_version IS NULL "
     "AND plan_row_key IS NULL AND plan_account_ref IS NULL "
@@ -167,7 +192,7 @@ class ExecutionIntent(Base):
         ),
         CheckConstraint(INTENT_V1_SHAPE_SQL, name="v1_shape"),
         CheckConstraint(INTENT_V2_SHAPE_SQL, name="v2_shape"),
-        CheckConstraint(INTENT_V3_SHAPE_SQL, name="v3_shape"),
+        CheckConstraint(INTENT_V3_WITH_LIVE_KIS_SQL, name="v3_shape"),
         CheckConstraint(INTENT_PLAN_COLUMNS_V3_ONLY_SQL, name="plan_columns_v3_only"),
         Index(
             "ix_execution_intents_plan_lock", "plan_account_ref", "symbol", "plan_venue"
