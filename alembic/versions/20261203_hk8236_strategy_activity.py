@@ -5,7 +5,7 @@
 from alembic import op
 
 revision = "20261203_hk8236_activity"
-down_revision = "20261203_hk8221_approval"
+down_revision = "20261203_hk8235_long_theses"
 branch_labels = None
 depends_on = None
 
