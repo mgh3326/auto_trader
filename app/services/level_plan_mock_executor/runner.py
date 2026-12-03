@@ -46,6 +46,7 @@ from app.services.level_plan_mock_executor.journal import (
 from app.services.level_plan_mock_executor.ranking import price_only_ranks
 from app.services.mock_strategy.crypto_orders import BelowVenueMinimum
 
+PAIRED_TARGET_HOLD = "target_held_for_paired_entry"
 MAX_PASSES = 3
 ABORT_STATUS_CODES = frozenset({401, 403, 418, 429})
 OPEN_STATES = frozenset(
@@ -396,6 +397,7 @@ class Executor:
         *,
         passes: int = MAX_PASSES,
         defer_target: bool = False,
+        passive_peer: Executor | None = None,
         entry_refusal: str | None = None,
     ) -> bool:
         key = (origin.symbol, origin.version)
@@ -429,8 +431,17 @@ class Executor:
             changed = False
             for action in decision.actions:
                 if isinstance(action, core.Place):
-                    if action.leg == "target" and defer_target:
-                        return True
+                    if action.leg == "target":
+                        if defer_target:
+                            return True
+                        if (
+                            passive_peer is not None
+                            and await passive_peer._entry_pending(
+                                episode.plan, now, superseded
+                            )
+                        ):
+                            await self._record_paired_target_hold(episode)
+                            return False
                     if action.leg == "entry" and (entry_refusal or entries_left <= 0):
                         self._note(
                             episode.plan,
@@ -443,6 +454,27 @@ class Executor:
             if self.dry_run or not changed:
                 return False
         return False
+
+    async def _entry_pending(
+        self, plan: core.PlanView, now: datetime, superseded: bool
+    ) -> bool:
+        peer = (await self._episodes()).get((plan.symbol, plan.version))
+        entry = None if peer is None else peer.entry
+        if entry is not None and entry.status != "planned":
+            return entry.status not in core.TERMINAL
+        return core.entry_precheck(plan, now, superseded) is None
+
+    async def _record_paired_target_hold(self, episode: core.Episode) -> None:
+        self._note(episode.plan, "target", "hold", reason=PAIRED_TARGET_HOLD)
+        if self.dry_run:
+            return
+        assert episode.entry is not None
+        cid = episode.entry.client_order_id
+        row = await self.recorder.get(cid)
+        if row is not None and row.meta.get("target_hold_reason") != PAIRED_TARGET_HOLD:
+            await self.recorder.update(
+                cid, status=row.status, meta={"target_hold_reason": PAIRED_TARGET_HOLD}
+            )
 
     # ----- reconcile ----------------------------------------------------
     async def _reconcile(self, episode: core.Episode) -> None:
@@ -966,12 +998,19 @@ async def _run_book(
         (plan.symbol, plan.version) for _, plan, ready in eligible if ready
     )
     held: dict[tuple[str, int], list[tuple[Executor, core.PlanView]]] = {}
+    passive_books = {book.arm: book for book in arms if book.order_style == "passive"}
 
     async def step(book: Executor, plan: core.PlanView, refusal: str | None) -> None:
         key = (plan.symbol, plan.version)
         if await book._guarded(
             book._work(
-                plan, latest, entry_refusal=refusal, defer_target=pending[key] > 0
+                plan,
+                latest,
+                entry_refusal=refusal,
+                defer_target=pending[key] > 0,
+                passive_peer=passive_books.get(book.arm)
+                if book in arms and book.order_style == "marketable"
+                else None,
             ),
             plan,
         ):

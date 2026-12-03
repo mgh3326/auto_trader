@@ -81,7 +81,7 @@ async def test_both_styles_replay_and_report_expiry_using_broker_evidence(monkey
     assert env.fake.submitted == [passive, marketable]
 
     env.fake.fill(marketable.client_order_id)
-    await execute("both")
+    await execute("marketable")
     target = env.fake.submitted[-1]
     assert (target.side, target.qty, target.limit_price) == (
         "sell",
@@ -181,3 +181,53 @@ async def test_late_partial_fill_does_not_rewrite_window_entry_price(monkeypatch
     await execute("marketable")
     assert env.recorder.rows[cid].entry_price == Decimal("99.80")
     assert Decimal(entry_bps()) == -10
+
+
+async def test_both_holds_marketable_target_until_passive_fills(monkeypatch):
+    env, plan = setup(monkeypatch, ask="100.50")
+    await execute("both")
+
+    (marketable,) = env.fake.submitted
+    assert marketable.side == "buy"
+    entry = env.recorder.rows[marketable.client_order_id]
+    assert entry.meta["target_hold_reason"] == "target_held_for_paired_entry"
+    await execute("both")
+    assert env.fake.submitted == [marketable]
+
+    env.fake.ask = plan.price_lower
+    await execute("both")
+    marketable, passive, *targets = env.fake.submitted
+    assert passive.side == "buy" and passive.limit_price == plan.price_lower
+    assert len(targets) == 2
+    assert all(
+        order.side == "sell" and order.limit_price == plan.target_price
+        for order in targets
+    )
+
+
+async def test_both_keeps_marketable_stop_active_while_target_is_held(monkeypatch):
+    env, plan = setup(monkeypatch, ask="100.50")
+    await execute("both")
+    (marketable,) = env.fake.submitted
+    entry = env.recorder.rows[marketable.client_order_id]
+    assert entry.meta["target_hold_reason"] == "target_held_for_paired_entry"
+
+    env.fake.bid = plan.stop_price
+    await execute("both")
+    _, stop = env.fake.submitted
+    assert stop.side == "sell" and stop.limit_price == plan.stop_price
+    assert stop.qty == marketable.qty
+    assert not env.fake.cancels
+    assert all(
+        row.meta["order_style"] == "marketable" for row in env.recorder.rows.values()
+    )
+
+
+@pytest.mark.parametrize("style", ["passive", "marketable"])
+async def test_single_style_places_target_without_waiting_for_peer(monkeypatch, style):
+    env, plan = setup(monkeypatch)
+    await execute(style)
+    buy, sell = env.fake.submitted
+    assert buy.side == "buy" and sell.side == "sell"
+    assert sell.limit_price == plan.target_price
+    assert "target_hold_reason" not in env.recorder.rows[buy.client_order_id].meta
