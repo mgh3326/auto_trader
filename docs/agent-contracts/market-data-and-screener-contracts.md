@@ -359,8 +359,10 @@ KR Naver 업종과 US Yahoo Finance Industry/Sector를 `symbol_sectors` 테이�
   merger_acquisition=`date`(deal_size, 통화), offering=`date`(주식 수와 금액은 각각 shares/통화), fda=`date`,
   ipo=`date`(`pricing_date`는 date가 유효하지 않을 때만 대체; 둘 다 날짜 정밀도가 없으면 해당 row를 건너뜀),
   option_activity=`date`(가격·계약 수·비용 basis는 USD/contract·contracts·USD), insider_trade=`filing_date`
-  (중첩 transaction shares와 price_per_share는 shares·USD/share), congress_trade=`report_date`
-  (amount 구간의 최소/최대는 USD, 값 period에는 `transaction_date`), analyst_insight=`date`(pt는 USD/share).
+  (중첩 transaction shares·price_per_share는 shares·USD/share, transaction_code·acquired_or_disposed는
+  거래별 텍스트 값), congress_trade=`report_date`
+  (amount 구간의 최소/최대는 USD, 값 period에는 `transaction_date`), analyst_insight=`date`(pt는 USD/share,
+  action·rating·rating_prior는 텍스트 값, pt_prior는 USD/share; prior 둘은 있을 때만 저장).
   IPO status는 `deal_status`를 따라 Priced→released, Withdrawn→cancelled, Postponed→tentative, 기타→scheduled다.
   `date`가 연도뿐이고 유효한 `pricing_date`도 없으면 정밀도를 꾸며내지 않고 행을 건너뛴다. `ipo_doc_example.json`은
   이 비정밀 실제 응답을 그대로 보존하고, 유효한 정규화 예제는 docs의 schema field examples를 표시한
@@ -451,10 +453,13 @@ KR Naver 업종과 US Yahoo Finance Industry/Sector를 `symbol_sectors` 테이�
   대체 판정용 읽기이며 어떤 정책·게이트도 바꾸지 않는다.
 - **DAG 사본**: `deploy/dagu/at-benzinga-calendars/`(장전 1회, 장중 30분). 둘 다 스케줄이
   `America/New_York` 이므로 **날짜도 `TZ=America/New_York date +%F`** 로 계산한다(KST 날짜는 10:00 ET 이후
-  하루 앞서고, Benzinga 캘린더의 `date` 도 미국 날짜다). 개정을 잡기 위해 두 DAG 모두 `--force` 를 준다 —
+  하루 앞서고, Benzinga 캘린더의 `date` 도 미국 날짜다). 장전은 `--from-date` 에 ET 3일 전을 주어
+  장후 실적 실제값·가이던스·개정 행을 다음 날 다시 읽는다(hk 7917; 등록본은 2026-12-01 설계 세션이 바꿨다).
+  개정을 잡기 위해 두 DAG 모두 `--force` 를 준다 —
   없으면 장전이 오늘 파티션을 `succeeded` 로 만들어 장중 틱이 fetch 전에 건너뛴다. **등록되지 않았다** —
-  등록은 설계 세션 몫이고, `short_interest` 는 symbols 필수라 DAG 에 넣지 않는다(수동 CLI). 그래서
-  `market_events/expected_sources` 의 `EXPECTED_SOURCES` 에도 넣지 않았다 — 스케줄이 없는데 기대 소스로 두면
+  등록은 설계 세션 몫이다. `short_interest` DAG 사본(`deploy/dagu/at-benzinga-short-interest/`)은
+  2026-12-01 설계 세션이 등록했다(hk 7917). 그래서 캘린더 쪽은
+  `market_events/expected_sources` 의 `EXPECTED_SOURCES` 에 넣지 않았다 — 스케줄이 없는데 기대 소스로 두면
   신선도·`data_gaps` 가 매일 누락을 보고한다. DAG 를 등록할 때 같은 PR 에서 함께 정한다.
 - **마이그레이션** `20261125_hk6513_benzinga`: 추가형. `market_events` 에 5개 nullable 열과
   `market_event_revisions` 표를 더하고 `at_app` 에 조건부 GRANT(SELECT·INSERT, 시퀀스 USAGE·SELECT)를 준다.
@@ -475,7 +480,8 @@ KR Naver 업종과 US Yahoo Finance Industry/Sector를 `symbol_sectors` 테이�
 키 `BENZINGA_API_KEY`)를 hk 6513 캘린더 ingestion의 writer로 적재하는 수동 수집기다. 🔴 기본은 드라이런이며
 드라이런은 네트워크·DB 세션·키 읽기를 하지 않는다(게이트만 본다). `--commit`만 쓴다. 게이트
 `BENZINGA_CALENDARS_ENABLED`가 정확히 `"true"`가 아니면 어떤 모드도 exit 2다. 주문·브로커·원장·승인·MCP
-모듈을 import하지 않는다(정적 테스트). 스케줄은 `deploy/dagu/at-benzinga-short-interest/`의 미등록 사본뿐이다.
+  모듈을 import하지 않는다(정적 테스트). 스케줄 사본은 `deploy/dagu/at-benzinga-short-interest/`이며
+  2026-12-01 설계 세션이 등록했다(hk 7917).
 
 - **키와 행 정체성**: `source_event_id` = `benzinga:short_interest:<심볼>:<settlementDate>`. 같은 결제일의 다른
   payload는 `market_event_revisions`에 판본을 더하고 현재 행을 갱신한다(삭제·덮어쓰기 없음). 같은 payload 재수집은

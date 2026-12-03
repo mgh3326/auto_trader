@@ -1,4 +1,4 @@
-"""hk 7289: static checks of the short-interest Dagu copy (not registered)."""
+"""hk 7289/hk 7917: static checks of the short-interest Dagu copy (registered 2026-12-01)."""
 
 from __future__ import annotations
 
@@ -26,9 +26,10 @@ def test_the_directory_holds_exactly_this_copy() -> None:
     assert {p.name for p in ROOT.glob("*.yaml")} == {NAME}
 
 
-def test_header_says_not_registered() -> None:
+def test_header_says_registered_2026_12_01() -> None:
     header = (ROOT / NAME).read_text(encoding="utf-8").splitlines()[0]
-    assert "저장소가 등록하지 않는다" in header
+    assert "2026-12-01" in header
+    assert "등록" in header
 
 
 def test_schedule_is_weekday_new_york_and_single_run() -> None:

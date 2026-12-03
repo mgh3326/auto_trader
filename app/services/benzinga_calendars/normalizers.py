@@ -1037,6 +1037,26 @@ def _normalize_insider_trade(
                         "period": period,
                     }
                 )
+            code = _text(transaction.get("transaction_code"))
+            acquired = _text(transaction.get("acquired_or_disposed"))
+            if code is not None:
+                values.append(
+                    {
+                        "metric_name": f"transaction_{index + 1}_code",
+                        "actual": None,
+                        "period": period,
+                        "value_details": {"value": code},
+                    }
+                )
+            if acquired is not None:
+                values.append(
+                    {
+                        "metric_name": f"transaction_{index + 1}_acquired_or_disposed",
+                        "actual": None,
+                        "period": period,
+                        "value_details": {"value": acquired},
+                    }
+                )
     return NormalizedRow(event=event, values=values)
 
 
@@ -1110,10 +1130,46 @@ def _normalize_analyst_insight(
         currency="USD",
     )
     values: list[dict[str, Any]] = []
+    action = _text(row.get("action"))
+    if action is not None:
+        values.append(
+            {
+                "metric_name": "action",
+                "actual": None,
+                "value_details": {"value": action},
+            }
+        )
+    rating = _text(row.get("rating"))
+    if rating is not None:
+        values.append(
+            {
+                "metric_name": "rating",
+                "actual": None,
+                "value_details": {"value": rating},
+            }
+        )
+    rating_prior = _text(row.get("rating_prior"))
+    if rating_prior is not None:
+        values.append(
+            {
+                "metric_name": "rating_prior",
+                "actual": None,
+                "value_details": {"value": rating_prior},
+            }
+        )
     target = _decimal(row.get("pt"))
     if target is not None:
         values.append(
             {"metric_name": "price_target", "actual": target, "unit": "USD/share"}
+        )
+    target_prior = _decimal(row.get("pt_prior"))
+    if target_prior is not None:
+        values.append(
+            {
+                "metric_name": "price_target_prior",
+                "actual": target_prior,
+                "unit": "USD/share",
+            }
         )
     # Keep the provider's insight text in raw_payload_json; duplicating the
     # unbounded narrative into a numeric value is neither useful nor safe.
