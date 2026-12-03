@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import json
+import os
+import stat
 from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from zoneinfo import ZoneInfo
 
 from research.upbit_book_replay.records import (
@@ -49,26 +52,41 @@ RULE = (
 )
 
 
+def scoring_facts(row: dict) -> list[dict]:
+    payload = row["payload"]
+    run = {key: row[key] for key in ("id", "cutoff_at", "stored_at")}
+    facts = []
+    for board, state in payload.get("board_states", {}).items():
+        candidates = [
+            item for item in payload.get(board, []) if item.get("symbol") == "KRW-BTC"
+        ]
+        board_fact = {**run, "board": board, "state": state.get("state")}
+        if not candidates and board in ("buy", "sell", "cash_raising"):
+            facts.append(
+                {**board_fact, "scope": "board", "reason": state.get("reason")}
+            )
+        for item in candidates:
+            facts.append(
+                {
+                    **item,
+                    **board_fact,
+                    "scope": "candidate",
+                    "reason": item.get("exclusion_reason")
+                    or item.get("score_unavailable_reason")
+                    or state.get("reason"),
+                }
+            )
+    return facts
+
+
 def observations(sources: dict[str, list[dict] | None]) -> list[dict]:
     facts = []
     for source, rows in sources.items():
         for row in rows or []:
+            if row.get("market_unattributed"):
+                continue
             if source == "review.candidate_scoring_runs":
-                payload = row["payload"]
-                items = [
-                    {
-                        **{key: row[key] for key in ("id", "cutoff_at", "stored_at")},
-                        **item,
-                        "board": board,
-                        "state": state.get("state"),
-                        "reason": item.get("exclusion_reason")
-                        or item.get("score_unavailable_reason")
-                        or state.get("reason"),
-                    }
-                    for board, state in payload.get("board_states", {}).items()
-                    for item in payload.get(board, [])
-                    if item.get("symbol") == "KRW-BTC"
-                ]
+                items = scoring_facts(row)
                 at = row["stored_at"]
             elif source == "review.candidate_scoring_holdings":
                 items = [
@@ -101,8 +119,10 @@ def observations(sources: dict[str, list[dict] | None]) -> list[dict]:
             for item in items:
                 event = item.get("event", {})
                 reason = (
-                    item.get("reason")
+                    item.get("rung_void_reason")
+                    or item.get("reason")
                     or item.get("reason_code")
+                    or item.get("rationale_codes")
                     or item.get("reasons")
                     or item.get("void_reason")
                     or item.get("exit_reason")
@@ -111,7 +131,8 @@ def observations(sources: dict[str, list[dict] | None]) -> list[dict]:
                     or "reason_not_recorded"
                 )
                 judgement = (
-                    item.get("lifecycle_state")
+                    item.get("rung_state")
+                    or item.get("lifecycle_state")
                     or item.get("state")
                     or event.get("kind")
                 )
@@ -120,10 +141,12 @@ def observations(sources: dict[str, list[dict] | None]) -> list[dict]:
                 order = (
                     item.get("order_no")
                     or item.get("broker_order_id")
+                    or event.get("uuid")
                     or event.get("order_id")
                 )
                 if not order and event.get("kind") in ("submitted", "uncertain"):
-                    order = event.get("key")
+                    key = event.get("key")
+                    order = f"client_key:{key}" if key else None
                 facts.append(
                     {
                         "source": source,
@@ -149,7 +172,13 @@ def observations(sources: dict[str, list[dict] | None]) -> list[dict]:
             fact["source"].startswith("review.order_proposals")
             and fact["order"] == "no order"
         ):
-            fact["order"] = orders.get(fact["stored"].get("correlation_id"), "no order")
+            stored = fact["stored"]
+            correlation = (
+                stored.get("rung_correlation_id")
+                if stored.get("rung_index") is not None
+                else stored.get("correlation_id")
+            )
+            fact["order"] = orders.get(correlation, "no order")
     return sorted(facts, key=lambda item: item["time"])
 
 
@@ -234,10 +263,10 @@ def counterfactual(
             REDUCES, (Decimal("0.5"), Decimal("0.25")), strict=True
         )
     ]
-    reenter = (
-        [(confirmation, confirmation, "buy", Decimal("0.75"))] if confirmation else []
-    )
-    add = [(confirmation, confirmation, "buy", Decimal("0.5"))] if confirmation else []
+    reenter, add = [], []
+    if confirmation is not None and confirmation < END:
+        reenter.append((confirmation, confirmation, "buy", Decimal("0.75")))
+        add.append((confirmation, confirmation, "buy", Decimal("0.5")))
     strategies = {
         "hold": [],
         "reduce_then_reenter": reductions + reenter,
@@ -367,6 +396,7 @@ def counterfactual(
     ]
     return {
         "confirmation_at": confirmation,
+        "confirmation_at_window_end": confirmation == END,
         "btc_checks": checks,
         "strategies": result,
         "start_bar": first,
@@ -399,6 +429,25 @@ def build_case(
                     if any(row["reason"] == "reason_not_recorded" for row in rows)
                     else []
                 ),
+            }
+        )
+    pilot_source = "public.upbit_execution_pilot_events"
+    unattributed = [
+        {
+            "id": row["id"],
+            "occurred_at": row["occurred_at"],
+            "reason": row["event"].get("reason") or "reason_not_recorded",
+        }
+        for row in sources.get(pilot_source) or []
+        if row.get("market_unattributed")
+    ]
+    if unattributed:
+        gaps.append(
+            {
+                "input": pilot_source,
+                "state": "stored",
+                "blocked": ["legacy_decision_market_unattributed"],
+                "decisions": unattributed,
             }
         )
     simulations = {}
@@ -451,7 +500,29 @@ def write_case(report: dict, output: Path) -> None:
         lines += [f"### {market}", "", "```json", _json(result, indent=2), "```", ""]
     lines += ["## 3. 입력과 판단 공백", ""]
     lines.extend(f"- {_json(gap)}" for gap in gaps)
-    output.with_suffix(".md").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    output.with_suffix(".json").write_text(
-        _json(report, indent=2) + "\n", encoding="utf-8"
+    directory = output.parent
+    directory.mkdir(mode=0o700, exist_ok=True)
+    info = directory.lstat()
+    if (
+        not stat.S_ISDIR(info.st_mode)
+        or info.st_uid != os.getuid()
+        or stat.S_IMODE(info.st_mode) & 0o077
+    ):
+        raise PermissionError(
+            "output directory must be owned by the caller and private"
+        )
+    publish_private(output.with_suffix(".md"), "\n".join(lines) + "\n")
+    publish_private(output.with_suffix(".json"), _json(report, indent=2) + "\n")
+
+
+def publish_private(path: Path, content: str) -> None:
+    stream = NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=path.parent, delete=False
     )
+    staged = Path(stream.name)
+    try:
+        with stream:
+            stream.write(content)
+        staged.replace(path)
+    finally:
+        staged.unlink(missing_ok=True)

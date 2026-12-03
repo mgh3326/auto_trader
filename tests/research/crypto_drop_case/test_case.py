@@ -1,9 +1,12 @@
 import ast
 import gzip
 import json
+import stat
 from datetime import timedelta
 from decimal import Decimal
 from pathlib import Path
+
+import pytest
 
 from research.crypto_drop_case.case import (
     END,
@@ -210,3 +213,126 @@ def test_cli_sql_and_import_boundary():
         for transaction in transactions
         for kw in transaction.keywords
     )
+
+
+def test_private_report_replaces_symlinks_without_touching_targets(tmp_path):
+    directory = tmp_path / "private"
+    directory.mkdir(mode=0o700)
+    target = tmp_path / "original"
+    target.write_text("original")
+    destination = directory / "case.md"
+    destination.symlink_to(target)
+    write_case(build_case({}, [], tmp_path), directory / "case")
+    assert target.read_text() == "original"
+    assert not destination.is_symlink()
+    for path in (destination, directory / "case.json"):
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    directory.chmod(0o755)
+    with pytest.raises(PermissionError):
+        write_case(build_case({}, [], tmp_path), directory / "case")
+
+
+@pytest.mark.parametrize(
+    "evidence", ["board", "rationale", "rung", "pilot_uuid", "pilot_key", "legacy"]
+)
+def test_stored_decision_evidence(tmp_path, evidence):
+    pilot = "public.upbit_execution_pilot_events"
+    rows = {
+        "review.candidate_scoring_runs": [
+            {
+                "id": 1,
+                "cutoff_at": START,
+                "stored_at": START,
+                "payload": {
+                    "board_states": {
+                        "sell": {"state": "held", "reason": "unavailable"}
+                    },
+                    "sell": [],
+                },
+            }
+        ],
+        "public.level_plan_batches / public.level_plans": [
+            {
+                "id": 2,
+                "observed_at": START,
+                "state": "active",
+                "reason_code": None,
+                "rationale_codes": ["support"],
+            }
+        ],
+        "review.live_order_ledger": [
+            {
+                "id": 3,
+                "created_at": START,
+                "correlation_id": "rung",
+                "order_no": "order-3",
+            }
+        ],
+        "review.order_proposals / review.order_proposal_rungs": [
+            {
+                "id": 4,
+                "created_at": START,
+                "correlation_id": "group",
+                "rung_correlation_id": "rung",
+                "rung_index": 0,
+                "rung_state": "unverified",
+                "rung_void_reason": "receipt_unknown",
+                "lifecycle_state": "approved",
+            }
+        ],
+        pilot: [
+            {
+                "id": 5,
+                "occurred_at": START,
+                "event": {"kind": "terminal", "uuid": "order-5"},
+            },
+            {
+                "id": 6,
+                "occurred_at": START,
+                "event": {"kind": "uncertain", "key": "p1-6"},
+            },
+            {
+                "id": 7,
+                "occurred_at": START,
+                "market_unattributed": True,
+                "event": {"kind": "decision", "reason": "order_notional"},
+            },
+        ],
+    }
+    report = build_case(rows, [], tmp_path)
+    facts = {fact["stored"]["id"]: fact for fact in report["part_1"]["facts"]}
+    if evidence == "board":
+        assert facts[1]["stored"]["scope"] == "board"
+        assert facts[1]["reason"] == "unavailable"
+    elif evidence == "rationale":
+        assert facts[2]["reason"] == ["support"]
+    elif evidence == "rung":
+        assert facts[4]["judgement"] == "unverified"
+        assert facts[4]["reason"] == "receipt_unknown"
+        assert facts[4]["order"] == "order-3"
+    elif evidence == "pilot_uuid":
+        assert facts[5]["order"] == "order-5"
+    elif evidence == "pilot_key":
+        assert facts[6]["order"] == "client_key:p1-6"
+    else:
+        assert 7 not in facts
+        assert {
+            "input": pilot,
+            "state": "stored",
+            "blocked": ["legacy_decision_market_unattributed"],
+            "decisions": [{"id": 7, "occurred_at": START, "reason": "order_notional"}],
+        } in report["part_3"]
+
+
+def test_confirmation_at_window_close_has_no_trade(tmp_path):
+    rows = [bar(START), bar(LOW), bar(RETEST)]
+    stamp = RETEST + MINUTE
+    while stamp < END:
+        rows.append(bar(stamp, close=106 if stamp == END - MINUTE else 105))
+        stamp += MINUTE
+    report = build_case({}, rows, tmp_path)
+    btc = report["part_2"]["markets"]["KRW-BTC"]
+    assert btc["confirmation_at"] == END
+    assert btc["strategies"]["retest_add"]["trades"] == []
+    assert btc["strategies"]["retest_add"]["pnl"] == btc["strategies"]["hold"]["pnl"]
+    assert btc["confirmation_at_window_end"]

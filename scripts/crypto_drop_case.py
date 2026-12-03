@@ -71,24 +71,32 @@ QUERIES = {
         SELECT p.id, p.proposal_id, p.created_at, p.updated_at, p.approved_at, p.validated_at,
                p.side, p.lifecycle_state, p.void_reason, p.exit_reason, p.thesis,
                p.correlation_id, p.decision_id, r.broker_order_id, r.rung_index,
-               r.quantity, r.limit_price
+               r.quantity, r.limit_price, r.state AS rung_state,
+               r.void_reason AS rung_void_reason, r.correlation_id AS rung_correlation_id,
+               r.updated_at AS rung_updated_at
         FROM review.order_proposals p LEFT JOIN review.order_proposal_rungs r ON r.proposal_pk = p.id
         WHERE p.market = 'crypto' AND p.account_mode = 'upbit' AND p.symbol IN ('BTC', 'KRW-BTC')
           AND (p.created_at BETWEEN $1 AND $2 OR p.updated_at BETWEEN $1 AND $2
                OR p.approved_at BETWEEN $1 AND $2) ORDER BY p.created_at, p.id, r.rung_index
     """,
     "public.upbit_execution_pilot_events": """
-        SELECT e.id, e.occurred_at, e.event - 'account_ref' AS event
+        SELECT e.id, e.occurred_at, e.event - 'account_ref' AS event,
+               e.event->>'market' IS NULL AND NOT COALESCE(link.btc, false)
+                   AS market_unattributed
         FROM public.upbit_execution_pilot_events e
+        LEFT JOIN LATERAL (
+            SELECT bool_or(related.event->>'market' = 'KRW-BTC') AS btc
+            FROM public.upbit_execution_pilot_events related
+            WHERE related.event->>'market' IS NOT NULL AND (
+                 related.event->>'key' = e.event->>'key'
+                 OR related.event->>'signal_id' = e.event->>'signal_id'
+            )
+        ) link ON e.event->>'market' IS NULL
         WHERE e.occurred_at BETWEEN $1 AND $2 AND (
-             e.event->>'market' = 'KRW-BTC'
-             OR EXISTS (
-                 SELECT 1 FROM public.upbit_execution_pilot_events related
-                 WHERE related.event->>'market' = 'KRW-BTC' AND (
-                    related.event->>'key' = e.event->>'key'
-                    OR related.event->>'signal_id' = e.event->>'signal_id'
-                 )
-             )
+            e.event->>'market' = 'KRW-BTC' OR link.btc OR (
+                e.event->>'market' IS NULL AND link.btc IS NULL
+                AND e.event->>'kind' = 'decision'
+            )
         ) ORDER BY e.occurred_at, e.id
     """,
 }
@@ -146,9 +154,9 @@ def main() -> None:
         parser.error(f"환경 변수 미설정: {args.database_url_env}")
     try:
         report = asyncio.run(read_case(dsn, args.recording_root))
+        write_case(report, args.output)
     except (asyncpg.PostgresError, OSError, ValueError, TimeoutError) as exc:
-        parser.exit(1, f"사례 입력 조회 실패 ({type(exc).__name__})\n")
-    write_case(report, args.output)
+        parser.exit(1, f"사례 생성 실패 ({type(exc).__name__})\n")
 
 
 if __name__ == "__main__":
