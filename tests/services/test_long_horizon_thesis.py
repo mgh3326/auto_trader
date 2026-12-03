@@ -206,3 +206,52 @@ async def test_fills_never_fall_back_from_an_unbound_ref_to_account_mode(monkeyp
     query = db.execute.call_args.args[0].compile(dialect=postgresql.dialect())
     assert REF in query.params.values()
     assert "kis_mock" not in query.params.values()
+
+
+def test_upbit_symbol_is_preserved_on_registration_and_reload():
+    data = thesis_input(market="upbit", symbol="krw-btc")
+    assert data.symbol == "KRW-BTC"
+    assert Thesis(**data.model_dump(), id=1, created_at=NOW).symbol == "KRW-BTC"
+
+
+def test_binance_registration_refuses_unsupported_report_market():
+    with pytest.raises(ValidationError, match="unsupported_thesis_market"):
+        thesis_input(market="binance", symbol="BTCUSDT")
+
+
+@pytest.mark.asyncio
+async def test_configured_kis_mock_ref_without_exact_fill_evidence_remains_unmeasured(
+    monkeypatch,
+):
+    from app.services import kis_mock_level_plan_holdings
+    from app.services.long_horizon_thesis_report import _read_fills
+
+    ref = "acct_" + "ab" * 16
+    monkeypatch.setattr(kis_mock_level_plan_holdings, "_account_ref", lambda: ref)
+    thesis = Thesis(**thesis_input(account_ref=ref).model_dump(), id=1, created_at=NOW)
+    db = SimpleNamespace(
+        execute=AsyncMock(return_value=SimpleNamespace(all=lambda: [])),
+        scalars=AsyncMock(return_value=SimpleNamespace(all=lambda: [])),
+    )
+    fills, reason = await _read_fills(db, thesis, NOW + timedelta(days=1))
+    assert fills is None and reason == "account_binding_unproven"
+    db.scalars.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_mock_balance_chooses_latest_batch_before_filtering_symbol():
+    from app.services.long_horizon_thesis_report import _quantity
+
+    thesis = Thesis(
+        **thesis_input(account_ref="acct_" + "ab" * 16).model_dump(),
+        id=1,
+        created_at=NOW,
+    )
+
+    async def scalar(query, params):
+        # Simulate a later complete balance that has no plan row for the symbol.
+        # Filtering first would instead find the prior day's ten-share row.
+        sql = str(query)
+        return None if sql.index("LIMIT 1") < sql.index("p.symbol =") else "10"
+
+    assert await _quantity(SimpleNamespace(scalar=scalar), thesis, NOW) is None

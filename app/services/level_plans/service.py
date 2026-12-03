@@ -304,8 +304,16 @@ def _plan_v2(row, batch) -> dict[str, Any]:
         )
     long_horizon = None
     if fields.horizon == "long":
+        thesis = (row.held or {}).get("thesis") or {}
+        judgement = fields.judgement
+        if (
+            judgement is None
+            and thesis.get("account_reviews")
+            and thesis.get("judgement") == "review"
+        ):
+            judgement = "review"
         long_horizon = {
-            "judgement": fields.judgement,
+            "judgement": judgement,
             "thesis_state": fields.thesis_state,
             "next_review_date": fields.next_review_date,
         }

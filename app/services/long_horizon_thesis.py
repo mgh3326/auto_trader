@@ -10,9 +10,10 @@ from pydantic import BaseModel, Field, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.symbol import to_db_symbol
-from app.services.level_plans.vocabulary import SYMBOL_PATTERN
+from app.services.level_plans.vocabulary import EQUITY_MARKETS, SYMBOL_PATTERN
 
 STRATEGY_ID = "long_horizon.thesis.v1"
+THESIS_MARKETS = (*sorted(EQUITY_MARKETS), "upbit")
 
 THESES = sa.Table(
     "long_horizon_theses",
@@ -55,9 +56,12 @@ class ThesisInput(BaseModel, str_strip_whitespace=True):
 
     @model_validator(mode="after")
     def check_scope_and_conditions(self):
-        pattern = SYMBOL_PATTERN.get(self.market)
-        self.symbol = to_db_symbol(self.symbol.upper())
-        if pattern is None or not re.fullmatch(pattern, self.symbol):
+        if self.market not in THESIS_MARKETS:
+            raise ValueError("unsupported_thesis_market")
+        self.symbol = self.symbol.upper()
+        if self.market in EQUITY_MARKETS:
+            self.symbol = to_db_symbol(self.symbol)
+        if not re.fullmatch(SYMBOL_PATTERN[self.market], self.symbol):
             raise ValueError("invalid_market_symbol")
         low, high = self.invalidate_at_or_below, self.invalidate_at_or_above
         if low is not None and high is not None and low >= high:

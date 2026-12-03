@@ -17,7 +17,7 @@ def upgrade() -> None:
                 length(account_ref) <= 128 AND
                 account_ref ~ '^([a-z][a-z0-9_-]*:[0-9a-f]{16}|acct_[0-9a-f]{32})$'
             ),
-            market text NOT NULL CHECK (market IN ('kr','kr_nxt','us','us_day','upbit','binance')),
+            market text NOT NULL CHECK (market IN ('kr','kr_nxt','us','us_day','upbit')),
             symbol text NOT NULL CHECK (length(btrim(symbol)) > 0),
             thesis text NOT NULL CHECK (length(btrim(thesis)) > 0),
             invalidate_at_or_below numeric,

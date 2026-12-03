@@ -421,7 +421,7 @@ async def _held_inputs(
     sell_symbols = frozenset(
         symbol for symbol, pick in selection.picks.items() if pick.board == "sell"
     )
-    if not sell_symbols:
+    if not selection.symbols:
         return HeldInputs(
             scoring.HeldPositions(False, "no_sell_board_symbols"),
             readers.SellReservations(False, "not_read"),
@@ -442,12 +442,17 @@ async def _held_inputs(
     except Exception as exc:  # noqa: BLE001 - a failed read is reported, never "none"
         logger.warning("level_plans held positions failed: %s", type(exc).__name__)
         positions = scoring.HeldPositions(False, "holdings_snapshot_unread")
-    if not positions.usable:
-        reservations = readers.SellReservations(False, "not_read")
-    else:
-        reservations = await readers.sell_reservations(db, market, cutoff)
-    stored = await _stored_theses(db, market, cutoff, positions, sell_symbols)
-    return HeldInputs(positions, reservations, theses, sell_symbols, stored)
+    stored = await _stored_theses(
+        db, market, cutoff, positions, frozenset(selection.symbols)
+    )
+    reservations = (
+        await readers.sell_reservations(db, market, cutoff)
+        if positions.usable and sell_symbols
+        else readers.SellReservations(False, "not_read")
+    )
+    return HeldInputs(
+        positions, reservations, theses, sell_symbols.union(stored), stored
+    )
 
 
 async def _stored_theses(
@@ -472,7 +477,7 @@ async def _stored_theses(
         cutoff,
         market=market,
         account_refs={ref for _, ref in keys},
-        symbols=symbols,
+        symbols={symbol for symbol, _ in keys},
     )
     grouped: dict[str, list[Thesis]] = {}
     for row in rows:
@@ -698,11 +703,16 @@ def _held_params(
             and plan.v2.side == "reduce"
             and plan.state == "active"
         ),
-        "hold_rows": sum(1 for plan in made if plan.reason_code == "long_horizon_hold"),
+        "hold_rows": sum(
+            1
+            for plan in made
+            if plan.reason_code == "long_horizon_hold" and plan.v2.judgement == "hold"
+        ),
         "watch_rows": sum(
             1
             for plan in made
-            if plan.state == "watch" and plan.reason_code != "long_horizon_hold"
+            if plan.state == "watch"
+            and (plan.reason_code != "long_horizon_hold" or plan.v2.judgement is None)
         ),
         "reservation_state": "known" if held.reservations.known else "unknown",
         "reservation_reason": held.reservations.reason,

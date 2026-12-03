@@ -1096,7 +1096,9 @@ async def test_a_symbol_with_both_buy_rows_yields_one_plan_from_the_new_entry_ro
 @pytest.mark.parametrize("override", [None, "intact", "broken"])
 async def test_stored_thesis_invalidates_to_review_only(monkeypatch, override):
     from app.schemas.level_plans_v2 import HeldBasis
+    from app.services.level_plans.service import _plan_v2
     from app.services.long_horizon_thesis import Thesis
+    from tests.services.level_plans import _fake_db as fake
 
     row = Thesis(
         id=7,
@@ -1141,3 +1143,65 @@ async def test_stored_thesis_invalidates_to_review_only(monkeypatch, override):
     )
     assert len(thesis["account_reviews"]) == 1
     assert thesis["next_review_date"] == SESSION.isoformat()
+    public = _plan_v2(
+        fake.row(
+            **{
+                **fake.V2_NULLS,
+                "side": plan.v2.side,
+                "horizon": plan.v2.horizon,
+                "session": plan.v2.session,
+                "venue": plan.v2.venue,
+                "judgement": plan.v2.judgement,
+                "thesis_state": plan.v2.thesis_state,
+                "next_review_date": SESSION,
+                "held": record,
+            }
+        ),
+        fake.BATCH,
+    )
+    assert public["long_horizon"]["thesis_state"] == thesis["state"]
+    assert public["long_horizon"]["judgement"] == thesis["judgement"]
+
+
+async def test_thesis_watch_wins_even_when_holding_is_buy_ranked(monkeypatch):
+    from app.services.long_horizon_thesis import Thesis
+
+    run = _held_run()
+    run = replace(
+        run,
+        boards={
+            **run.boards,
+            "buy": (scoring.ScoringPick("068270", "buy", 1, "1"),),
+        },
+    )
+
+    async def latest(db, cutoff, **scope):
+        return [
+            Thesis(
+                id=7,
+                account_ref=HELD_REF,
+                market="kr",
+                symbol="068270",
+                thesis="durable demand",
+                non_price_invalidation="customer loss",
+                non_price_invalidated=True,
+                recorded_by="operator:tester",
+                next_review_date=SESSION,
+                created_at=HELD_AT,
+            )
+        ]
+
+    _peak_patch(monkeypatch, latest_theses=latest)
+    batch = await producer.build_market(None, "kr", top_n=20, now=NOW, scoring_run=run)
+    plan = next(item for item in batch.plans if item.symbol == "068270")
+    assert plan.state == "watch" and plan.v2.trigger_kind is None
+    assert batch.inputs["068270"]["held"]["thesis"]["state"] == "broken"
+    assert plan.v2.thesis_state == "broken" and plan.v2.judgement is None
+    assert batch.params["held"]["watch_rows"] == 1
+    assert batch.params["held"]["hold_rows"] == 0
+
+    _peak_patch(monkeypatch)
+    control = await producer.build_market(
+        None, "kr", top_n=20, now=NOW, scoring_run=run
+    )
+    assert "held" not in control.inputs["068270"]

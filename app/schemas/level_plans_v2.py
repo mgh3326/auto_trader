@@ -48,7 +48,7 @@ class OrderPrice(_Strict):
 
 
 class LongHorizon(_Strict):
-    judgement: Literal["hold", "reduce", "exit"] | None = None
+    judgement: Literal["hold", "reduce", "exit", "review"] | None = None
     thesis_state: Literal["intact", "weakened", "broken", "unreviewed"]
     next_review_date: str
 

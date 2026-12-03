@@ -1,6 +1,6 @@
 """Read-only thesis performance and attribution from held snapshots and fills."""
 
-from collections import Counter, deque
+from collections import deque
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -11,7 +11,6 @@ from sqlalchemy import exists, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.review import Trade
-from app.models.strategy_sleeves import StrategySleeve
 from app.models.trade_journal import TradeJournal
 from app.services.level_plans import readers
 from app.services.level_plans.rules import Bar
@@ -25,28 +24,32 @@ MARKET_INSTRUMENT = {
     "us": "equity_us",
     "us_day": "equity_us",
     "upbit": "crypto",
-    "binance": "crypto",
 }
 HOLDINGS_MARKET = {"kr_nxt": "kr", "us_day": "us"}
 BUCKETS = ("legacy", "strategy", "other")
 
 
 _MOCK_QUANTITY = text("""
+    WITH latest_balance AS (
+        SELECT b.id
+        FROM public.level_plan_batches AS b
+        WHERE b.market = 'kr' AND b.params ->> 'account' = 'kis_mock'
+          AND b.params #>> '{mock_account,holdings_basis}' = 'kis_mock_balance'
+          AND b.params #>> '{mock_account,holdings_state}' IN ('ok', 'confirmed_empty')
+          AND b.observed_at <= :cutoff
+          AND CAST(b.params #>> '{mock_account,holdings_observed_at}' AS timestamptz)
+              BETWEEN :earliest AND :cutoff
+        ORDER BY b.observed_at DESC, b.id DESC
+        LIMIT 1
+    )
     SELECT held.value ->> 'quantity'
-    FROM public.level_plans AS p
-    JOIN public.level_plan_batches AS b ON b.id = p.batch_id
+    FROM latest_balance AS b
+    JOIN public.level_plans AS p ON p.batch_id = b.id
     CROSS JOIN LATERAL jsonb_array_elements(
         p.inputs #> '{held,quantity,accounts}'
     ) AS held(value)
-    WHERE p.market = 'kr' AND p.symbol = :symbol
-      AND p.account_type = 'mock' AND p.inputs ->> 'account' = 'kis_mock'
-      AND p.inputs ->> 'mock_holdings_basis' = 'kis_mock_balance'
+    WHERE p.symbol = :symbol AND p.account_type = 'mock'
       AND held.value ->> 'account_ref' = :account_ref
-      AND b.observed_at <= :cutoff
-      AND CAST(b.params #>> '{mock_account,holdings_observed_at}' AS timestamptz)
-          BETWEEN :earliest AND :cutoff
-    ORDER BY b.observed_at DESC, p.id DESC
-    LIMIT 1
 """)
 
 
@@ -57,11 +60,6 @@ class Fill:
     price: Decimal
     fee: Decimal
     strategy: bool
-    filled_at: datetime | None = None
-
-    @property
-    def match_key(self) -> tuple[datetime | None, str, Decimal, Decimal, Decimal]:
-        return self.filled_at, self.side, self.quantity, self.price, self.fee
 
 
 def performance(
@@ -198,13 +196,8 @@ def _mark(bars: tuple[Bar, ...], at: datetime) -> Decimal | None:
 async def _read_fills(
     db: AsyncSession, thesis: Thesis, cutoff: datetime
 ) -> tuple[tuple[Fill, ...] | None, str]:
-    # KIS mock's HMAC reference is already used by the held level-plan producer.
-    # Comparing only the broker prefix or account_mode would join different accounts.
-    from app.services.kis_mock_level_plan_holdings import _account_ref
-
-    mock_ref = _account_ref() if thesis.market == "kr" else None
-    mock_bound = mock_ref is not None and mock_ref == thesis.account_ref
-    account = "kis_mock" if mock_bound else thesis.account_ref
+    # A configured account reference does not bind historical mode-only fills.
+    account = thesis.account_ref
     instrument = MARKET_INSTRUMENT[thesis.market]
     journal_tag = exists().where(
         TradeJournal.trade_id == Trade.id,
@@ -226,7 +219,7 @@ async def _read_fills(
             .order_by(Trade.trade_date, Trade.id)
         )
     ).all()
-    if not mock_bound and not records:
+    if not records:
         return None, "account_binding_unproven"
     fills = [
         Fill(
@@ -235,70 +228,10 @@ async def _read_fills(
             Decimal(str(trade.price)),
             Decimal(str(trade.fee)),
             tagged,
-            trade.trade_date,
         )
         for trade, tagged in records
     ]
-    if not mock_bound:
-        return tuple(fills), "account_binding_unproven"
-    return (
-        await _add_sleeve_attribution(db, thesis, cutoff, fills, instrument),
-        "sleeve_fills_unreconciled",
-    )
-
-
-async def _add_sleeve_attribution(
-    db: AsyncSession,
-    thesis: Thesis,
-    cutoff: datetime,
-    fills: list[Fill],
-    instrument: str,
-) -> tuple[Fill, ...] | None:
-    from app.services.strategy_sleeves.store import load_sleeve_inputs
-
-    sleeves = (
-        await db.scalars(
-            select(StrategySleeve).where(
-                StrategySleeve.rule_id == STRATEGY_ID,
-                StrategySleeve.account_mode == "kis_mock",
-                StrategySleeve.market == instrument,
-            )
-        )
-    ).all()
-    if not sleeves:
-        return tuple(fills)
-    # Aggregated or ambiguous trade records cannot safely attach a sleeve tag.
-    matched = Counter()
-    ledger_ids = set()
-    for sleeve in sleeves:
-        inputs = await load_sleeve_inputs(db, sleeve)
-        if inputs.unattributed_rungs:
-            return None
-        for item in inputs.fills:
-            if (
-                item.ledger_id not in ledger_ids
-                and item.symbol == thesis.symbol
-                and thesis.created_at < item.filled_at <= cutoff
-                and item.fifo_rank is None
-            ):
-                ledger_ids.add(item.ledger_id)
-                matched[
-                    (item.filled_at, item.side, item.quantity, item.price, item.fee)
-                ] += 1
-    available = Counter(fill.match_key for fill in fills)
-    if any(available[key] != count for key, count in matched.items()):
-        return None
-    return tuple(
-        Fill(
-            fill.side,
-            fill.quantity,
-            fill.price,
-            fill.fee,
-            fill.strategy or fill.match_key in matched,
-            fill.filled_at,
-        )
-        for fill in fills
-    )
+    return tuple(fills), "account_binding_unproven"
 
 
 def _month_end(month: str) -> datetime:

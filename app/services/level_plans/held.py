@@ -503,20 +503,28 @@ def _stored_thesis_watch(
         "account_reviews": reviews,
         "note": "stored thesis review has no order trigger",
     }
-    hold_state = "intact" if selected["state"] == "intact" else "unreviewed"
-    return _hold(
+    result = _hold(
         request,
-        hold_state,
+        "unreviewed",
         held,
         selected["reason"],
         (),
-        {
-            **record,
-            "thesis": metadata,
-        },
+        {**record, "thesis": metadata},
         {},
+    )
+    assert result.plan.v2 is not None
+    fields = replace(
+        result.plan.v2,
+        thesis_state=selected["state"],
+        judgement="hold" if metadata["judgement"] == "hold" else None,
         next_review_date=selected["next_review_date"],
     )
+    held_record = (
+        result.record
+        if fields.judgement == "hold"
+        else {**result.record, "decision": "watch"}
+    )
+    return replace(result, plan=replace(result.plan, v2=fields), record=held_record)
 
 
 def _hold(
@@ -527,8 +535,6 @@ def _hold(
     rationale: tuple[str, ...],
     record: dict[str, Any],
     levels: dict[str, Decimal],
-    *,
-    next_review_date: str | None = None,
 ) -> HeldPlan:
     budget, source = _budget(request)
     plan = _watch(
@@ -547,8 +553,6 @@ def _hold(
         session_date=held.session_date,
         mock_only=plan.mock_only,
     )
-    if next_review_date is not None:
-        fields = replace(fields, next_review_date=next_review_date)
     plan = replace(plan, v2=fields)
     return HeldPlan(plan, {**record, "decision": "hold", "reason": detail})
 

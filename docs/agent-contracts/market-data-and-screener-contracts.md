@@ -2380,10 +2380,10 @@ E1 의도 발급(hk 8004), Fillwire 감시(hk 7465), 회고(hk 7963/7995)가 이
 (`--non-price-invalidation`), 다음 검토일과 `operator:<이름>`을 지정한다. 기본 실행은 미리보기다.
 `--commit`이 한 버전을 추가한다. 비가격 조건이 성립했음을 확인한 운영자는
 `--non-price-invalidated`를 붙여 새 버전을 기록한다. `list`는 계좌·시장·종목별 최신 버전을 읽는다.
-동일 키의 최신 버전은 생성 시각과 ID로 결정한다. UPDATE·DELETE·TRUNCATE와 다운그레이드는 거부한다.
+동일 키의 최신 버전은 생성 시각과 ID로 결정한다. Binance는 보고서 증거 경로가 없어 등록을 거부한다. UPDATE·DELETE·TRUNCATE와 다운그레이드는 거부한다.
 
 생산자는 확인된 보유 계좌에 정확히 결속되고 컷오프까지 등록된 최신 논지만 읽는다. 동일 종목의 계좌 중
-저장 논지가 하나라도 있으면 합산된 종목 행은 검토용 `watch`다. `held.thesis.account_reviews`에
+저장 논지가 하나라도 있으면 매수에 순위가 있어도 합산된 종목 행은 검토용 `watch`다. `held.thesis.account_reviews`에
 계좌별 논지 ID, 상태, 이유, 검토일을 남긴다. 가격 판정에는 컷오프까지 확인된 최근 일봉 종가를 쓴다.
 단기 점수와 계좌 평단은 발동 조건이 아니다. 무효화와 검토 기한 도래는 주문 조건 없는 검토 행으로 기록한다.
 `--long-term-thesis 종목=상태`는 표시할 논지 상태를 덮어쓴다. 저장된 논지가 있는 경우 덮어쓰기 후에도
@@ -2397,11 +2397,13 @@ E1 의도 발급(hk 8004), Fillwire 감시(hk 7465), 회고(hk 7963/7995)가 이
 완전한 스냅샷 또는 계좌 참조가 확인된 KIS 모의 잔고 기반 플랜 기록이며, 종가는 5일 이내여야 한다.
 
 후보 점수 스냅샷의 계좌 참조를 슬리브나 계좌 모드에 결속하는 공통 정본은 없다. 체결 기록의 정확한
-계좌 참조 또는 hk 8051의 설정 계좌 번호에 대한 `derive_account_ref`처럼 기존 결속 증거가 있어야 한다.
-연결된 체결의 저널 전략 태그 또는 고유하게 일치하는 슬리브 체결 증거만 전략 귀속에 쓴다.
+계좌 참조가 있어야 한다. 현재 설정에서 계산한 `derive_account_ref`는 이전에 같은 계좌 모드로 기록된
+체결의 계좌나 전체 기간의 체결 커버리지를 증명하지 않는다. 전략 귀속은 계좌에 결속된 체결의
+연결 저널 전략 태그를 쓴다. KIS 모의 잔고는 최신 완전 조회 플랜만 확인한다. 그 플랜에서 계좌와
+종목 수량을 읽을 수 없으면 보유 수량을 미측정으로 둔다.
 결속 증거가 없으면 계좌별 귀속과 실현손익은 `unmeasured/account_binding_unproven`이며 값을
 `null`로 표시한다. 보유·종가 누락과 체결 불일치도 각각 `holdings_unavailable`,
-`close_unavailable`, `fills_do_not_reconcile`, `sleeve_fills_unreconciled`로 표시한다.
+`close_unavailable`, `fills_do_not_reconcile`로 표시한다.
 
 **보유 수량** — 점수 회차가 매도 보드를 만든 바로 그 보유 스냅샷에서만 온다. `candidate_scoring.inputs.held_quantities` 가 회차와 같은 SQL·같은 컷오프·같은 활성 계좌 규칙으로
 계좌별 수량을 읽고, `scoring.resolve_held` 가 회차에 저장된 계좌 상태(`board_states.sell.holdings_accounts`: 계좌 참조·`ok`·`last_good_snapshot_at`)와 맞춘다. 상태가 `ok`

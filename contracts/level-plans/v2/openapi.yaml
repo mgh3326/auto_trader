@@ -344,7 +344,7 @@ components:
       description: >-
         decision reduce = an active reduce row (side reduce, horizon short);
         hold = a long-horizon hold row (no order; judgement, thesis state and
-        next review date are the row's long_horizon block); watch = a short reduce
+        next review date are the row's long_horizon block); watch = a stored thesis review or a short reduce
         watch row with a closed reason_code (no usable bars, quantity unknown or
         fully reserved, buy-only watchlist). A row is exactly one of the three.
         take_profit and stop are the two price legs of a reduce row; a thesis break
@@ -649,13 +649,15 @@ components:
         is state watch with reason_code long_horizon_hold. Reaching the short-term
         target is recorded on the short reduce row (target leg) and never changes
         the long-horizon judgement; only thesis_state does (intact/unreviewed ->
-        hold, weakened -> reduce, broken -> exit).
+        hold, weakened -> reduce, broken -> exit). A stored thesis requiring
+        review has judgement review and leaves all order fields empty.
       properties:
         judgement:
           enum:
           - hold
           - reduce
           - exit
+          - review
           - null
         thesis_state:
           enum:
