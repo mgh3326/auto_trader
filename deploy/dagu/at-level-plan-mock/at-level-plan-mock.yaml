@@ -6,6 +6,7 @@
 # mock journal. The process needs LEVEL_PLAN_MOCK_EXECUTOR_ENABLED=true and the
 # existing demo gates in its env file; without them it refuses before any DB or
 # network access. Registration and the env switch are operator work.
+# Omit --arm so any deployed image keeps the unlabelled spot namespace.
 description: "Level plan mock executor: Binance spot demo entries, targets and stops"
 schedule:
   - "CRON_TZ=UTC * * * * *"

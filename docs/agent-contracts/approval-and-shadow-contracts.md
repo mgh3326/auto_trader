@@ -446,7 +446,7 @@ without blocking a commit; `blocking_data_gaps` records the required missing bar
 ### 운영자 워치리스트와 전략 레지스트리 (hk 7454)
 
 결정 정본은 `decision/2026-11-30/at-all-markets-strategy-stack` 이다. 시장 키는
-`kr`(정규장·NXT 공유), `upbit`, `binance`, `us_day` 다.
+`kr`(정규장·NXT 공유), `upbit`, `binance`, `us_day` 이며 hk 8236부터 정규 US는 `us`다.
 
 - `scripts/watchlist.py add|remove|list|history <market> [symbol]` 에서 add/remove는
   `--actor operator:<name>` 과 `--reason` 이 필요하다. 기본 미리보기이며 `--commit` 에서만
@@ -519,3 +519,28 @@ without blocking a commit; `blocking_data_gaps` records the required missing bar
   경고하며 `at_app` 은 EXECUTE를 받지 못한다(503). DB 관리자가
   `alembic upgrade 20261203_hk8209_merge_heads:20261203_hk8221_approval --sql` 출력의
   `DO $strategy_approver$` 블록만 다시 실행한다. downgrade 는 승인 행이나 `paused` 이벤트가 있으면 거부한다.
+
+### 전략별 활동 읽기 API (hk 8236)
+
+`GET /trading/api/strategy-registry/strategies/{strategy_id}/activity` 는
+전략 레지스트리 읽기와 같은 `STRATEGY_REGISTRY_READ_ENABLED` 및
+`X-Strategy-Registry-Token` 게이트를 쓴다. 레지스트리 단계·전체 이력과 함께
+`status`는 `research`·`mock_running`·`live_running` 중 하나다. 최근 신호와 체결은
+전략 ID가 저장되는 소스에서 최대 20개씩 읽는다. 응답의 `sources`는 읽은 원천마다
+`available`을 표시하며, 읽을 수 없거나 아직 제공되지 않는 원천을 빈 결과로 위장하지
+않는다. 각 원천은 독립 savepoint 안에서 SELECT만 실행한다.
+
+활동 원천은 `review.mock_strategy_orders`(전략 ID와 메타데이터),
+`review.kis_mock_signal_ledger`, `review.kiwoom_mock_signal_ledger`,
+`review.kis_mock_order_ledger`, `review.kiwoom_mock_order_ledger`,
+레벨 플랜 모의 실행기 저널, 그리고 레벨 플랜 ID를 기록한 KIS P2 NXT·US day-market
+파일럿 저널이다. `why_not_bought`는 해당 시장의 최신 레벨 플랜 watch 사유와
+레벨 플랜 실행기 거부를 담는다. 실행기 거부는 현재 영속화되지 않으므로 해당
+원천은 `sources.level_plan_executor_refusals.available=false`와
+`reason=not_persisted`로 보고하고 빈 성공 결과로 위장하지 않는다. 저장되지 않은
+실행기 콘솔 메시지는 거부 근거로 만들지 않는다. `next_review_date`는 레벨 플랜의 long horizon 행이
+있을 때 가장 가까운 검토일이며, 없으면 `null`이다.
+
+레지스트리 시장 어휘에 정규 US 시장 `us`를 추가한다. 마이그레이션은 watchlist,
+전략 단계 이력, 승인 이력의 CHECK를 함께 넓히며, downgrade는 `us` 행이 남아 있으면
+거부한다. 읽기 API는 레지스트리나 저널을 수정하지 않는다.

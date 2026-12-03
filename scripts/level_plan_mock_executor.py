@@ -27,21 +27,26 @@ from app.services.level_plan_mock_executor.alpaca_adapter import (
     build_alpaca_paper_adapter,
 )
 from app.services.level_plan_mock_executor.constants import (
+    ARMS,
+    ARMS_NOT_APPLICABLE,
+    FULL_SCORE,
+    MOCK_VENUES,
+    PRICE_ONLY,
     VENUE_ALPACA_PAPER,
     VENUE_BINANCE_SPOT_DEMO,
     assert_limits_locked,
     require_executor_enabled,
 )
-from app.services.level_plan_mock_executor.journal import validate_arm
 from app.services.level_plan_mock_executor.runner import (
     Executor,
     RunAborted,
     read_binance_plans,
     read_us_plans,
+    run_paired,
 )
 from app.services.mock_strategy.recorder import MockStrategyRecorder
 
-VENUES = (VENUE_BINANCE_SPOT_DEMO, VENUE_ALPACA_PAPER)
+VENUES = MOCK_VENUES
 
 
 async def run(
@@ -49,13 +54,17 @@ async def run(
 ) -> dict:
     require_executor_enabled()
     assert_limits_locked()
-    validate_arm(arm)  # before any network
+    arm = FULL_SCORE if arm is None else arm
+    if arm not in (*ARMS, "both"):
+        raise ValueError("unsupported arm")
     if venue == VENUE_ALPACA_PAPER:
         adapter = await build_alpaca_paper_adapter(
             confirm=confirm, read_only=not confirm
         )
         read_plans = read_us_plans
     elif venue == VENUE_BINANCE_SPOT_DEMO:
+        if arm == PRICE_ONLY:
+            raise ValueError(ARMS_NOT_APPLICABLE)
         adapter = await build_binance_spot_adapter(
             confirm=confirm, read_only=not confirm
         )
@@ -63,15 +72,23 @@ async def run(
     else:
         raise ValueError(f"unsupported venue {venue!r}")
     try:
-        executor = Executor(
-            adapter=adapter,
-            recorder=MockStrategyRecorder(),
-            read_plans=read_plans,
-            confirm=confirm,
-            dry_run=not confirm,
-            arm=arm,
-        )
-        return await executor.run()
+        recorder = MockStrategyRecorder()
+
+        def executor(selected: str | None) -> Executor:
+            return Executor(
+                adapter=adapter,
+                recorder=recorder,
+                read_plans=read_plans,
+                confirm=confirm,
+                dry_run=not confirm,
+                arm=selected,
+            )
+
+        if venue == VENUE_BINANCE_SPOT_DEMO:
+            return {"arm_status": ARMS_NOT_APPLICABLE, **await executor(None).run()}
+        if arm != "both":
+            return await executor(arm).run()
+        return await run_paired(executor(FULL_SCORE), executor(PRICE_ONLY))
     finally:
         await adapter.aclose()
 
@@ -81,9 +98,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--venue", required=True, choices=list(VENUES))
     parser.add_argument(
         "--arm",
-        default=None,
-        help="optional comparison-arm label ([a-z0-9_]{1,24}); an arm only sees "
-        "its own journal legs and its strategy id gains the label",
+        choices=(*ARMS, "both"),
+        default="both",
+        help="comparison arm (default: both)",
     )
     parser.add_argument(
         "--once",
