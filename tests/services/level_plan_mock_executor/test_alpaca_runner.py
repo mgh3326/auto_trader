@@ -587,3 +587,39 @@ async def test_the_stop_trigger_is_journaled_before_the_target_is_cancelled():
     await env.run()
     assert seen["marker"] is True
     assert env.recorder.rows[target].status == "canceled"
+
+
+@pytest.mark.asyncio
+async def test_a_target_retired_on_a_stop_keeps_the_stop_latched_across_a_restart():
+    env = Env(us_payload(us_plan()))
+    real = env.adapter.send_preflight
+
+    async def refuse_target(symbol, side, qty, price, client_order_id):
+        if client_order_id == env.cid("target"):
+            return (
+                "account_check_failed"  # a pre-claim refusal: the target stays planned
+            )
+        return await real(symbol, side, qty, price, client_order_id)
+
+    env.adapter.send_preflight = refuse_target
+    await env.run()  # entry fills, the target stays planned
+    target = env.cid("target")
+    assert env.recorder.rows[target].status == "planned"
+
+    # a below-stop bid retires the planned target, and the process dies before any
+    # stop row is written (the stop itself is refused too)
+    env.fake.bid, env.fake.ask = D("94"), D("94.5")
+    await env.run()
+    assert env.recorder.rows[target].status == "rejected"
+    assert env.recorder.rows[target].meta["retired_reason"] == "stop"
+    for key in [k for k, r in env.recorder.rows.items() if r.meta.get("leg") == "stop"]:
+        del env.recorder.rows[key]
+
+    # restart with the bid recovered above the stop: still latched, the proven
+    # position is sold instead of being left without any exit
+    env.adapter.send_preflight = real
+    env.fake.bid, env.fake.ask = D("101"), D("101.5")
+    await env.run()
+    sells = [r for r in env.fake.submitted if r.side == "sell"]
+    assert sells and sells[-1].qty == D("2")
+    assert env.recorder.rows[env.cid("stop")].status == "filled"

@@ -167,7 +167,10 @@ def _leg_view(row: Any) -> LegView:
         price=Decimal(meta["limit_price"]),
         filled_qty=Decimal(meta.get("filled_qty", "0")),
         net_qty=None if net is None else Decimal(net),
-        stop_cancel=bool(meta.get("stop_cancel")),
+        # a stop trigger journaled before a cancel, or the planned target the stop
+        # retired (the recorder commits that as retired_reason="stop")
+        stop_cancel=bool(meta.get("stop_cancel"))
+        or meta.get("retired_reason") == "stop",
         no_order=(
             row.status == "rejected"
             and meta.get("broker_status") == "pre_dispatch_refused"
