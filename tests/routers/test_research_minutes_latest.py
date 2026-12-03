@@ -44,7 +44,7 @@ def http_read(dependencies, monkeypatch):
         market_data_quotes, "KISClient", Mock(return_value=quote_client)
     )
 
-    async def read(*, authorized=True, **params):
+    async def read(*, authorized=True, root_path="", **params):
         query = {
             "market": "kr",
             "symbol": "005930",
@@ -54,11 +54,14 @@ def http_read(dependencies, monkeypatch):
         }
         query.update(params)
         async with AsyncClient(
-            transport=ASGITransport(app=app), base_url="https://test"
+            transport=ASGITransport(app=app, root_path=root_path),
+            base_url="https://test",
         ) as client:
             client.cookies.set("session", "session-cookie")
             return await client.get(
-                PATH, params=query, headers={HEADER: TOKEN} if authorized else {}
+                root_path + PATH,
+                params=query,
+                headers={HEADER: TOKEN} if authorized else {},
             )
 
     return read, db, redis, candle_client, quote_client
@@ -271,3 +274,29 @@ async def test_p2_active_suppresses_quotes_and_minute_pages(
     assert len(body["minute_read"]["bars"]) == stored_count
     candles.inquire_minute_chart.assert_not_awaited()
     quote.inquire_minute_chart.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "enabled,token,authorized,expected",
+    [(False, TOKEN, True, 404), (True, "", False, 403), (True, TOKEN, False, 401)],
+)
+async def test_mounted_latest_retains_machine_gate(
+    http_read, monkeypatch, enabled, token, authorized, expected
+):
+    read, _, _, candles, quote = http_read
+    monkeypatch.setattr(settings, "RESEARCH_MINUTES_INGEST_ENABLED", enabled)
+    monkeypatch.setattr(settings, "RESEARCH_MINUTES_INGEST_TOKEN", token)
+    # Closed session needs no DB reads even if authorization runs incorrectly.
+    response = await read(
+        authorized=authorized, root_path="/portfolio", session="KRX_AFTER"
+    )
+    assert response.status_code == expected
+    candles.inquire_minute_chart.assert_not_awaited()
+    quote.inquire_minute_chart.assert_not_awaited()
+
+
+async def test_mounted_latest_accepts_the_machine_token(http_read):
+    read, _, _, _, _ = http_read
+    response = await read(root_path="/prefix", session="KRX_AFTER")
+    assert response.status_code == 200
+    assert response.json()["quote"]["status"] == "session_closed"
