@@ -160,7 +160,8 @@ def comparison_book_line(line: str, day: date, symbol: str) -> ComparisonLine:
     header = raw.split("|", 3) if isinstance(raw, str) else []
     raw_tr = header[1] if len(header) >= 2 else None
     nxt = venue == "NXT" or NXT_TR in (tr, raw_tr)
-    krx = not nxt and (venue == "KRX" or "H0STASP0" in (tr, raw_tr))
+    krx_trs = ("H0STASP0", "H0STCNT0")
+    krx = not nxt and (venue == "KRX" or tr in krx_trs or raw_tr in krx_trs)
     reconnect = kind == "resync" or row.get("reason") == "reconnect"
     if not reconnect and (krx or (not nxt and kind not in ("book", "frame_error"))):
         return ComparisonLine()
@@ -227,7 +228,12 @@ def comparison_book_line(line: str, day: date, symbol: str) -> ComparisonLine:
     legacy = (
         kind == "frame_error"
         and width == LIVE_FIELDS_PER_RECORD
-        and row.get("reason") == "H0NXASP0: 62 fields per record, want 65"
+        # Fillwire a71644c persisted the wrapped Go error verbatim.
+        and row.get("reason")
+        in (
+            "book: malformed frame: NXT book has 62 fields per record, want 65",
+            "H0NXASP0: 62 fields per record, want 65",
+        )
     )
     if (
         (kind != "book" and not legacy)
