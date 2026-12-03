@@ -111,6 +111,7 @@ tests/scripts/b0x/kr/test_submission_ast_guard.py
 tests/scripts/b0x/test_contract_stamp.py
 tests/scripts/b0x/us/test_run_b0x_us_cycle_cli.py
 tests/scripts/test_backfill_kr_candles_1m_toss.py
+tests/scripts/test_binance_p4_reconcile_report.py
 tests/scripts/test_compare_go_py_minutes.py
 tests/scripts/test_dagu_binance_usdm_quote_compare.py
 tests/scripts/test_dagu_fnguide_consensus_dag.py
