@@ -134,6 +134,17 @@ ALLOWED_LEGACY_FILES: frozenset[str] = frozenset(
         # Binance call goes through the existing app/services/mock_strategy/
         # adapters above. No HTTP/WS, signing, credential or endpoint behavior.
         "app/services/tv_mock_bridge.py",
+        # hk 8211 — the level-plan mock executor names the "binance_spot_demo"
+        # venue and the "binance" plan market as closed labels; every Binance
+        # call goes through the existing spot demo execution client and the
+        # app/services/mock_strategy/ adapters (adapter.py wraps that client's
+        # public methods and builds nothing itself). No HTTP/WS, signing,
+        # credential or endpoint behavior of its own.
+        "app/services/level_plan_mock_executor/__init__.py",
+        "app/services/level_plan_mock_executor/adapter.py",
+        "app/services/level_plan_mock_executor/constants.py",
+        "app/services/level_plan_mock_executor/core.py",
+        "app/services/level_plan_mock_executor/runner.py",
         # hk 4702 — the TREND-TSMOM-v1 durable-state ORM model (same precedent as
         # the retired H5 model, hk 6457): persistence only, review.binance_trend_* tables, no
         # HTTP/WS, signing, credential, or endpoint behavior.
