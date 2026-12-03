@@ -403,7 +403,8 @@ KR Naver 업종과 US Yahoo Finance Industry/Sector를 `symbol_sectors` 테이�
   꺼져 있으면 어떤 모드도 네트워크·DB 세션·키 읽기 없이 exit 2 다(비교 모드도 예외가 아니다).
 - **taxonomy 확장(추가형)**: `CATEGORIES` 에 `analyst_rating`·`guidance`·`dividend`·`short_interest`·`wiim`·
   `split`·`merger_acquisition`·`offering`·`fda`·`ipo`·`option_activity`·`insider_trade`·`congress_trade`·
-  `analyst_insight`·`call_summary`(hk 7920), `SOURCES` 에 `benzinga`. 컨퍼런스콜은 기존 `conference`, 경제지표는 기존 `economic`(미국 행만)을 쓴다.
+  `analyst_insight`, `SOURCES` 에 `benzinga`. 컨퍼런스콜은 기존 `conference`, 경제지표는 기존 `economic`(미국 행만)을 쓴다.
+  hk 7920 추가분: `CATEGORIES` 에 `call_summary`.
   기존 값은 그대로이고 `market_events` 에 category/source CHECK 는 없다(코드가 정본).
 - **시각 계약**: `first_received_at` 은 **우리 시계의 최초 관측**이며 재수집이 덮어쓰지 않는다(리포지토리
   갱신 열에서 제외). 제공자 시각은 `provider_created_at`/`provider_updated_at`(aware UTC)과
@@ -480,8 +481,8 @@ KR Naver 업종과 US Yahoo Finance Industry/Sector를 `symbol_sectors` 테이�
   hk 7919: WIIM 전 태그 저장·`symbols` 중복 제거·news 짧은 페이지 종료·상한 초과 행 수),
   `tests/mcp_server/test_benzinga_earnings_union.py`(union·게이트 off golden), `tests/test_benzinga_calendars_cli.py`,
   `tests/services/benzinga_calendars/test_call_summary.py`(hk 7920: docs형 픽스처·ET 날짜·sentiment·delivery 페이징),
-  `tests/test_ingest_benzinga_call_summaries_cli.py`(게이트·드라이런·키 실패), DB 왕복
-  `tests/services/benzinga_calendars/test_ingestion_db.py`(CI),
+  `tests/test_ingest_benzinga_call_summaries_cli.py`(게이트·드라이런·키 실패),
+  DB 왕복 `tests/services/benzinga_calendars/test_ingestion_db.py`(CI),
   `tests/services/test_market_events_query_service.py`(CI, hk 7919: WIIM 비첫 태그 조회).
   뉴스 그림자 페이징·잘림 기록은 `tests/services/test_benzinga_news.py`·
   `tests/scripts/test_benzinga_news_shadow.py`(합성 픽스처, 네트워크 없음).
