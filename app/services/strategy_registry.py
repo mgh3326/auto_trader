@@ -44,6 +44,11 @@ class WatchEntry(BaseModel):
     min_sell_price: Decimal | None = Field(None, gt=0)
 
 
+class StrategyBudget(BaseModel):
+    currency: Literal["KRW", "USDT"]
+    amount: Decimal = Field(gt=0)
+
+
 class StrategyMetrics(BaseModel):
     profit_factor_after_cost: Decimal | None = Field(None, ge=0)
     trades: int | None = Field(None, ge=0)
@@ -53,6 +58,11 @@ class StrategyMetrics(BaseModel):
     backtest_bundles: int = Field(0, ge=0)
     passed_backtest_bundles: int = Field(0, ge=0)
     mock_round_trip_succeeded: bool = False
+    # Provenance and cost-after net for the 8223 CLI. Stored in metrics jsonb only;
+    # enforce_strategy_promotion does not read these keys.
+    net_after_costs: Decimal | None = None
+    evidence_source: Literal["tradingview", "at_replay"] | None = None
+    budget: StrategyBudget | None = None
 
 
 def backtest_passed(metrics: StrategyMetrics) -> bool:

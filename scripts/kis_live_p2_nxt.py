@@ -23,7 +23,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("run-once", help="preview or run one foreground cycle")
     run.add_argument("--session", choices=("nxt_pre", "nxt_after"), required=True)
-    run.add_argument("--symbol", choices=SYMBOLS, required=True)
+    target = run.add_mutually_exclusive_group(required=True)
+    target.add_argument("--symbol", choices=SYMBOLS)
+    target.add_argument(
+        "--level-plan-id",
+        type=int,
+        metavar="ID",
+        help="select the entry symbol from this stored kr_nxt level plan (active, buy, "
+        "unexpired, in the locked set); it only tags the buy claim",
+    )
     run.add_argument("--confirm", action="store_true")
     run.add_argument(
         "--broker",
@@ -59,6 +67,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 async def execute(args: argparse.Namespace) -> dict[str, Any]:
     journal = PilotJournal()
     if args.command == "run-once":
+        plan = (
+            {} if args.level_plan_id is None else {"level_plan_id": args.level_plan_id}
+        )
         if args.broker == "toss":
             return await run_once(
                 journal,
@@ -66,9 +77,14 @@ async def execute(args: argparse.Namespace) -> dict[str, Any]:
                 symbol=args.symbol,
                 confirm=args.confirm,
                 broker_name="toss",
+                **plan,
             )
         return await run_once(
-            journal, session=args.session, symbol=args.symbol, confirm=args.confirm
+            journal,
+            session=args.session,
+            symbol=args.symbol,
+            confirm=args.confirm,
+            **plan,
         )
     now = datetime.now(KST)
     if args.command == "resolve":

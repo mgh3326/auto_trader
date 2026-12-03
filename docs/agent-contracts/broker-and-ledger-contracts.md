@@ -1805,6 +1805,8 @@ alert(hk 7406의 record-only ingest)가 mock 등록 전략이면 기존 mock 실
   `--commit`이 명시 확인이다. 이것은 일반 부재 규칙이 아니며 recovery·재송신·dispatch는
   바뀌지 않는다.
 
+- **레벨 플랜 선택 (hk 8213)**: `run-once --level-plan-id <id>`(`--symbol`과 둘 중 하나)는 `kr_nxt` 레벨 플랜의 가장 최근 버전에서 진입 종목만 고른다. 플랜은 활성·매수·라이브 계정·미만료이고 고정 종목 안에 있어야 하며, 아니면 어떤 네트워크·Redis·저널 쓰기보다 먼저 닫힌 사유(`plan_not_active` 등)로 거부한다. 가격·목표·손절·상한·세션·저널·게이트·손실매도 가드는 그대로다. 매수 claim payload에만 `level_plan_*` 출처 키(요청 id, 플랜 id·버전·배치·점수 회차)가 더해지고, 매도 claim에는 없다.
+
 ### P2 NXT 파일럿 Toss 주문 경로 (hk 7435)
 
 `python -m scripts.kis_live_p2_nxt run-once --broker toss --session nxt_pre --symbol 005930`은
@@ -1975,6 +1977,8 @@ runner·저널·CLI는 위 KIS 절과 공유한다.
   기록되고, 체결·저널·실현손익은 기존 evidence-first `live_reconcile_orders`만 부킹한다.
   [unverified] 주간거래 주문이 TTTS3035R에 나타나는 형태와 호가 `dhms`의 시간대는 첫 운영자
   실행에서 확인한다.
+
+- **레벨 플랜 선택 (hk 8213)**: `run-once --level-plan-id <id>`(`--symbol`과 둘 중 하나)는 `us_day` 레벨 플랜의 가장 최근 버전에서 진입 종목만 고른다. 플랜은 활성·매수·라이브 계정·미만료이고 고정 종목 안에 있어야 하며, 아니면 창 조회(네트워크)와 저널 쓰기보다 먼저 닫힌 사유로 거부한다. 플랜의 가격·목표·손절은 쓰지 않으며 주문 상한·창·저널·가드는 그대로다. 매수 claim에만 `level_plan_*` 출처 키가 더해지고 매도 claim에는 없다.
 
 ## Upbit P1 실거래 실행 품질 파일럿 (hk 7372)
 
