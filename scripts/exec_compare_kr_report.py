@@ -16,6 +16,7 @@ from app.services.kr_session_replay.exec_compare import (
     ARMS,
     STRATEGY,
     Entry,
+    arm_expiry,
     outcome,
     replay,
 )
@@ -72,6 +73,7 @@ def replay_file(plan_path: Path, tape_root: Path, session: str) -> list[dict]:
         raise ValueError("시간대가 포함된 시각이 필요합니다")
     day = kst(entry.decided_at).date()
     opens, closes = (at_kst(day, t) for t in NXT_WINDOWS[session])
+    expiry = arm_expiry(entry, closes)
     tape = comparison_tape(tape_root, day, entry.symbol)
     ask, checks = replay(
         entry, tape, opens_at=opens, closes_at=closes, observed_at=datetime.now(UTC)
@@ -86,7 +88,8 @@ def replay_file(plan_path: Path, tape_root: Path, session: str) -> list[dict]:
             "limit": price,
             "decision_price": ask,
             "decided_at": entry.decided_at.isoformat(),
-            "expires_at": entry.expires_at.isoformat(),
+            "expires_at": expiry.isoformat(),
+            "expiry_clipped": expiry < entry.expires_at,
             "closes_at": closes.isoformat(),
             "status": check.status,
             "reason": check.reason,

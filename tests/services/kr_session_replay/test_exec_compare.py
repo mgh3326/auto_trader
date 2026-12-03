@@ -12,7 +12,7 @@ from app.services.kr_session_replay.exec_compare import (
     outcome,
     replay,
 )
-from app.services.kr_session_replay.segments import at_kst
+from app.services.kr_session_replay.segments import at_kst, kst
 from scripts import exec_compare_kr_report as cli
 from scripts.exec_compare_kr_report import aggregate
 from tests.services.kr_session_replay.test_book_tape import (
@@ -55,7 +55,7 @@ def test_nxt_tape_replays_arms_and_preserves_unknown(tmp_path, gap):
         Entry(1, SYMBOL, D(100), D(105), start, end),
         cli.comparison_tape(tmp_path, DAY, SYMBOL),
         opens_at=start,
-        closes_at=end + timedelta(minutes=1),
+        closes_at=end + timedelta(minutes=10),
         observed_at=end,
     )
     if gap:
@@ -214,7 +214,7 @@ def test_unreadable_nxt_line_preserves_market_wide_gap(tmp_path, malformation):
         Entry(1, SYMBOL, D(100), D(105), start, end),
         tape,
         opens_at=start,
-        closes_at=end,
+        closes_at=end + timedelta(minutes=10),
         observed_at=end,
     )
     assert (passive.status, marketable.status) == ("undeterminable", "undeterminable")
@@ -276,7 +276,7 @@ def test_nxt_identity_uncertainty_does_not_supply_coverage(tmp_path, envelope):
         Entry(1, SYMBOL, D(100), D(105), start + timedelta(microseconds=1), end),
         tape,
         opens_at=start,
-        closes_at=end + timedelta(minutes=1),
+        closes_at=end + timedelta(minutes=10),
         observed_at=end,
     )
     unaffected = envelope in ("krx", "late_resync_with_book_header")
@@ -329,7 +329,7 @@ def test_unverified_krx_tail_cannot_certify_nxt_window(tmp_path, missing):
         Entry(1, SYMBOL, D(100), D(105), start, end),
         cli.comparison_tape(tmp_path, DAY, SYMBOL),
         opens_at=start,
-        closes_at=end,
+        closes_at=end + timedelta(minutes=10),
         observed_at=end,
     )
     assert passive.status == "undeterminable"
@@ -356,7 +356,7 @@ def test_cleared_nxt_book_replaces_the_standing_liquidity(tmp_path, restored):
         ),
         cli.comparison_tape(tmp_path, DAY, SYMBOL),
         opens_at=start,
-        closes_at=end,
+        closes_at=end + timedelta(minutes=10),
         observed_at=end,
     )
     assert ask == (D(104) if restored else None)
@@ -375,7 +375,7 @@ def test_krx_frame_does_not_extend_comparison_end_coverage(tmp_path, truncated):
         Entry(1, SYMBOL, D(100), D(105), start + timedelta(microseconds=1), end),
         cli.comparison_tape(tmp_path, DAY, SYMBOL),
         opens_at=start,
-        closes_at=end,
+        closes_at=end + timedelta(minutes=10),
         observed_at=end,
     )
     assert passive.status == "undeterminable"
@@ -407,7 +407,7 @@ def test_comparison_keeps_nanoseconds_around_decision_and_expiry(tmp_path):
     tape = cli.comparison_tape(tmp_path, DAY, SYMBOL)
     options = {
         "opens_at": start - timedelta(minutes=20),
-        "closes_at": end,
+        "closes_at": end + timedelta(minutes=10),
         "observed_at": end,
     }
     ask, ((_, passive), (_, marketable)) = replay(
@@ -476,8 +476,8 @@ def test_comparison_only_certifies_the_observed_expiry(tmp_path, tail):
         tail_at += Timedelta(nanoseconds=1)
     tail_line = book_line(
         time(8, 5),
-        [(103, 1)],
-        [(99, 1)],
+        [(99 if tail == "after_expiry" else 103, 1)],
+        [(98, 1)],
         symbol="005930" if tail == "other_symbol" else SYMBOL,
     )
     rows = [book_line(time(8), [(103, 1)], [(99, 1)])]
@@ -510,7 +510,8 @@ def test_comparison_only_certifies_the_observed_expiry(tmp_path, tail):
     )
     assert passive.status == (
         "not_fillable"
-        if tail in ("at_expiry", "rejected_other_symbol", "other_session_gap")
+        if tail
+        in ("at_expiry", "after_expiry", "rejected_other_symbol", "other_session_gap")
         else "undeterminable"
     )
     assert marketable.status == (
@@ -554,11 +555,8 @@ def test_comparison_reconnects_only_invalidate_affected_windows(tmp_path, marker
         )
 
 
-@pytest.mark.parametrize("reason_format", ["persisted", "historic_fixture"])
 @pytest.mark.parametrize("malformed", [False, True])
-def test_comparison_accepts_complete_legacy_frame_error_book(
-    tmp_path, malformed, reason_format
-):
+def test_comparison_accepts_complete_legacy_frame_error_book(tmp_path, malformed):
     from tests.services.kr_session_replay.test_book_tape import (
         frame_error_line,
         live_fields,
@@ -571,10 +569,7 @@ def test_comparison_accepts_complete_legacy_frame_error_book(
     opening = json.loads(
         frame_error_line(time(16), fields[:-1] if malformed else fields)
     )
-    if reason_format == "persisted":
-        opening["reason"] = (
-            "book: malformed frame: NXT book has 62 fields per record, want 65"
-        )
+    opening["reason"] = LEGACY_REASON
     write_tape(
         tmp_path,
         [
@@ -683,3 +678,186 @@ def test_comparison_ignores_krx_trade_errors_without_nxt_evidence(tmp_path, nxt_
         if nxt_hint == "none"
         else ("undeterminable", "undeterminable")
     )
+
+
+LEGACY_REASON = "book: malformed frame: NXT book has 62 fields per record, want 65"
+OK = ("not_fillable", "fillable")
+UNKNOWN = ("undeterminable", "undeterminable")
+
+
+def frame_row(fields, *, clock=time(16, 2), count=1, legacy=False):
+    row = json.loads(book_line(clock, [(103, 1)], [(99, 1)], symbol=fields[0]))
+    row["received_at"] = at_kst(DAY, clock).isoformat()
+    row["raw"] = f"0|H0NXASP0|{count:03}|" + "^".join(fields)
+    if legacy:
+        row.update(kind="frame_error", reason=LEGACY_REASON)
+        del row["symbol"]
+    return row
+
+
+def frame_verdict(tmp_path, rows, *, expiry_row=True, observed_at=None):
+    start = at_kst(DAY, time(16))
+    expiry = start + timedelta(minutes=5)
+    opening = book_line(time(16), [(103, 1)], [(99, 1)])
+    terminal = at_receipt(book_line(time(16, 5), [(103, 1)], [(99, 1)]), expiry)
+    write_tape(tmp_path, [opening, *rows, *([terminal] if expiry_row else [])])
+    _, checks = replay(
+        Entry(1, SYMBOL, D(100), D(105), start + timedelta(seconds=1), expiry),
+        cli.comparison_tape(tmp_path, DAY, SYMBOL),
+        opens_at=at_kst(DAY, time(15, 40)),
+        closes_at=at_kst(DAY, time(20)),
+        observed_at=observed_at or expiry,
+    )
+    return tuple(check.status for _, check in checks)
+
+
+@pytest.mark.parametrize("legacy", [False, True], ids=["book", "legacy"])
+@pytest.mark.parametrize(
+    ("case", "expected"),
+    [
+        ("cut_batch_stale_alias", UNKNOWN),
+        ("cut_batch_current_alias", UNKNOWN),
+        ("cut_single", OK),
+        ("target_second", OK),
+        ("target_crosses", ("fillable", "fillable")),
+        ("other_numeric_asks", OK),
+        ("other_ambiguous_asks", UNKNOWN),
+        ("skew_60s", OK),
+        ("skew_60s_plus_ns", UNKNOWN),
+    ],
+)
+def test_raw_frame_record_boundaries(tmp_path, case, expected, legacy):
+    from pandas import Timedelta, Timestamp
+
+    first = record("005930", "160200", [(103, 1)], [(99, 1)])
+    second = record(SYMBOL, "160200", [(103, 1)], [(99, 1)])
+    if case.startswith("cut_batch"):
+        first[62:65] = [
+            "125900",
+            "160200" if case.endswith("current_alias") else "100000",
+            "0",
+        ]
+        second = record(SYMBOL, "160200", [(99, 1)], [(98, 1)])
+        second[2] = "0"
+        fields = (first + second)[:-6]
+    elif case == "cut_single":
+        fields = first[:62]
+    else:
+        if case.startswith("other"):
+            ask = 160200 if case == "other_ambiguous_asks" else 183000
+            second = record("000270", "160200", [(182900, 1), (ask, 1)], [(99, 1)])
+        if case == "target_crosses":
+            second = record(SYMBOL, "160200", [(99, 1)], [(98, 1)])
+        fields = first[:62] + second[:62]
+    row = frame_row(fields, count=1 if case == "cut_single" else 2, legacy=legacy)
+    if case.startswith("skew"):
+        received = Timestamp(at_kst(DAY, time(16, 3)))
+        if case.endswith("plus_ns"):
+            received += Timedelta(nanoseconds=1)
+        row["received_at"] = received.isoformat()
+    assert frame_verdict(tmp_path, [json.dumps(row)]) == expected
+
+
+@pytest.mark.parametrize("legacy", [False, True], ids=["book", "legacy"])
+@pytest.mark.parametrize(
+    ("index", "value"),
+    [
+        (1, "160500 "),
+        (1, " 160500"),
+        (0, "000660 "),
+        (1, "246000"),
+        (1, "１６０５００"),
+        (3, "103 "),
+        (3, "-1"),
+        (43, "x"),
+        (44, str(2**63)),
+    ],
+)
+def test_raw_frame_fields_are_verified_before_normalization(
+    tmp_path, index, value, legacy
+):
+    fields = record(SYMBOL, "160500", [(103, 1)], [(99, 1)])[:62]
+    fields[index] = value
+    row = frame_row(fields, clock=time(16, 5), legacy=legacy)
+    assert frame_verdict(tmp_path, [json.dumps(row)], expiry_row=False) == UNKNOWN
+
+
+@pytest.mark.parametrize("issue", [None, "symbol", "reason"])
+def test_only_recorded_legacy_envelope_can_seal_expiry(tmp_path, issue):
+    fields = record(SYMBOL, "160500", [(103, 1)], [(99, 1)])[:62]
+    row = frame_row(fields, clock=time(16, 5), legacy=True)
+    if issue == "symbol":
+        row["symbol"] = SYMBOL
+    elif issue == "reason":
+        row["reason"] = "H0NXASP0: 62 fields per record, want 65"
+    assert frame_verdict(tmp_path, [json.dumps(row)], expiry_row=False) == (
+        OK if issue is None else UNKNOWN
+    )
+
+
+def test_reconnect_and_book_at_expiry_share_a_receipt(tmp_path):
+    marker = at_receipt(resync_line(time(16, 5)), at_kst(DAY, time(16, 5)))
+    assert frame_verdict(tmp_path, [marker]) == UNKNOWN
+
+
+@pytest.mark.parametrize("tail", ["clean", "rejected", "reconnect", "unobserved"])
+def test_post_expiry_book_seals_only_across_a_clean_observed_interval(tmp_path, tail):
+    seal = book_line(time(16, 5, 2), [(99, 1)], [(98, 1)])
+    rows = []
+    if tail == "rejected":
+        row = json.loads(book_line(time(16, 5, 1), [(99, 1)], [(98, 1)]))
+        row["raw"] = "0|H0NXASP0|001|truncated"
+        rows.append(json.dumps(row))
+    elif tail == "reconnect":
+        rows.append(resync_line(time(16, 5, 1)))
+    observed = at_kst(DAY, time(16, 5, 1 if tail == "unobserved" else 3))
+    assert (
+        frame_verdict(tmp_path, [*rows, seal], expiry_row=False, observed_at=observed)
+        == {
+            "clean": OK,
+            "rejected": ("undeterminable", "fillable"),
+            "reconnect": UNKNOWN,
+            "unobserved": ("undeterminable", "fillable"),
+        }[tail]
+    )
+
+
+@pytest.mark.parametrize(
+    ("session_name", "decision_clock", "clip_clock", "close_clock"),
+    [
+        ("nxt_pre", time(8, 44), time(8, 45), time(8, 50)),
+        ("nxt_after", time(19, 54), time(19, 55), time(20)),
+    ],
+)
+def test_replay_clips_and_labels_arm_expiry(
+    tmp_path, session_name, decision_clock, clip_clock, close_clock
+):
+    decision = at_kst(DAY, decision_clock)
+    clipped = at_kst(DAY, clip_clock)
+    plan = tmp_path / "plan.json"
+    plan.write_text(
+        json.dumps(
+            {
+                "plan_id": 1,
+                "symbol": SYMBOL,
+                "price": "100",
+                "upper": "105",
+                "decided_at": decision.isoformat(),
+                "expires_at": at_kst(DAY, close_clock).isoformat(),
+            }
+        )
+    )
+    after_expiry = kst(clipped + timedelta(seconds=1)).time()
+    write_tape(
+        tmp_path,
+        [
+            at_receipt(book_line(decision_clock, [(103, 1)], [(99, 1)]), decision),
+            book_line(after_expiry, [(99, 1)], [(98, 1)]),
+        ],
+    )
+    rows = cli.replay_file(plan, tmp_path, session_name)
+    assert [(row["status"], row["expiry_clipped"]) for row in rows] == [
+        ("not_fillable", True),
+        ("fillable", True),
+    ]
+    assert {row["expires_at"] for row in rows} == {clipped.isoformat()}

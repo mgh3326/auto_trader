@@ -1,5 +1,6 @@
 """Paired one-share limit execution experiment (hk 8234)."""
 
+from bisect import bisect_left, bisect_right
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
@@ -39,6 +40,10 @@ def arm_prices(entry: Entry, ask: Decimal) -> tuple[Decimal, Decimal]:
     return entry.price, min(ask, entry.upper)
 
 
+def arm_expiry(entry: Entry, closes_at: datetime) -> datetime:
+    return min(entry.expires_at, closes_at - timedelta(minutes=5))
+
+
 def replay(
     entry: Entry,
     tape: QuoteTape,
@@ -47,47 +52,70 @@ def replay(
     closes_at: datetime,
     observed_at: datetime,
 ) -> tuple[Decimal | None, tuple[tuple[Decimal | None, FillCheck], ...]]:
-    end = min(entry.expires_at, closes_at)
+    end = arm_expiry(entry, closes_at)
     start = entry.decided_at
     if not opens_at <= start < end or observed_at <= start:
         raise ValueError("decision outside the replay window")
     observed_end = min(end, observed_at)
     evidence = tape.evidence or {}
     quotes = tuple(
-        quote
-        for quote in tape.quotes
-        if quote.venue == NTX
-        and opens_at <= quote.received_at < closes_at
-        and quote.received_at <= observed_end
+        sorted(
+            (
+                quote
+                for quote in tape.quotes
+                if quote.venue == NTX
+                and opens_at <= quote.received_at < closes_at
+                and quote.received_at <= observed_at
+            ),
+            key=lambda quote: quote.received_at,
+        )
     )
-    coverage = max((quote.received_at for quote in quotes), default=None)
+    receipts = [quote.received_at for quote in quotes]
+    end_index = bisect_left(receipts, end)
+    seal = receipts[end_index] if end_index < len(receipts) else None
+    rejected = tuple(
+        marker
+        for marker in evidence.get("comparison_rejected_at", ())
+        if opens_at <= marker < closes_at and marker <= observed_at
+    )
     resyncs = tuple(
         marker
         for marker in tape.resyncs
-        if opens_at <= marker < closes_at and marker <= observed_end
+        if opens_at <= marker < closes_at and marker <= observed_at
     )
-    tape = replace(tape, quotes=quotes, covered_until=coverage, resyncs=resyncs)
-    line = timeline(tape, after=start, before=observed_end, standing_from=opens_at)
-    standing_at = max(
-        (quote.received_at for quote in quotes if quote.received_at <= start),
-        default=opens_at,
-    )
+    if seal is not None and seal > end:
+        last_before_expiry = receipts[end_index - 1] if end_index else opens_at
+        if any(
+            last_before_expiry <= marker <= seal for marker in (*rejected, *resyncs)
+        ):
+            seal = None
+
+    standing_index = bisect_right(receipts, start)
+    standing_at = receipts[standing_index - 1] if standing_index else opens_at
+    reconnect_overlap = False
+    for marker in resyncs:
+        before = bisect_left(receipts, marker)
+        after = bisect_right(receipts, marker)
+        gap_start = receipts[before - 1] if before else opens_at
+        gap_end = receipts[after] if after < len(receipts) else None
+        if gap_start < observed_end and (gap_end is None or gap_end > start):
+            reconnect_overlap = True
+            break
+
     if (
         evidence.get("rejected")
         or evidence.get("untimed_comparison_gap")
-        or any(
-            standing_at <= marker < closes_at and marker <= observed_end
-            for marker in evidence.get("comparison_rejected_at", ())
-        )
-        or any(
-            gap.reason == "resync_gap_in_window"
-            and gap.start < observed_end
-            and (gap.end is None or gap.end > start)
-            for gap in line.unknown
-        )
+        or any(standing_at <= marker <= observed_end for marker in rejected)
+        or reconnect_overlap
     ):
         unknown = FillCheck(UNDETERMINABLE, "unverified_tape_coverage")
         return None, ((None, unknown), (None, unknown))
+    # The seal can establish coverage without contributing a price.
+    coverage = (
+        seal if seal is not None else (receipts[end_index - 1] if end_index else None)
+    )
+    tape = replace(tape, quotes=quotes[:end_index], covered_until=coverage, resyncs=())
+    line = timeline(tape, after=start, before=observed_end, standing_from=opens_at)
     ask = None
     if tape.status == "available" and line.events and line.events[0].at == start:
         quote = line.events[0].quote
@@ -111,9 +139,7 @@ def replay(
             standing_from=opens_at,
             session_complete=observed_at >= end,
         )
-        # A book before the deadline cannot answer for the remaining interval.
-        # An exact expiry snapshot seals the window but cannot itself fill it.
-        if check.status == NOT_FILLABLE and coverage != end:
+        if check.status == NOT_FILLABLE and seal is None:
             check = FillCheck(UNDETERMINABLE, "no_book_at_expiry")
         checks.append((price, check))
     return ask, tuple(checks)

@@ -27,6 +27,7 @@ three closed outcomes:
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -38,7 +39,6 @@ from pandas import Timestamp
 from app.services.kr_session_replay.book_tape import (
     LIVE_FIELDS_PER_RECORD,
     NXT_TR,
-    parse_nxt_records,
 )
 from app.services.kr_session_replay.model import NTX, BookLevel, Quote, QuoteTape
 from app.services.kr_session_replay.segments import KST, dec, iso_kst
@@ -137,13 +137,84 @@ def _recorder_book_number(value: str) -> bool:
     """Recorder price and quantity fields are nonnegative int64s or empty."""
     if not value:
         return True
-    digits = value.removeprefix("+")
-    if not digits.isascii() or not digits.isdecimal():
+    if not value.isascii() or not value.isdecimal():
         return False
-    significant = digits.lstrip("0")
+    significant = value.lstrip("0")
     limit = "9223372036854775807"
     return len(significant) < len(limit) or (
         len(significant) == len(limit) and significant <= limit
+    )
+
+
+def _valid_raw_book_hour(hour: str) -> bool:
+    return (
+        len(hour) == 6
+        and hour.isascii()
+        and hour.isdecimal()
+        and hour[:2] <= "23"
+        and hour[2:4] <= "59"
+        and hour[4:] <= "59"
+    )
+
+
+def _valid_record(fields: list[str]) -> bool:
+    return (
+        len(fields) >= 45
+        and re.fullmatch(r"[A-Za-z0-9]{6}", fields[0]) is not None
+        and _valid_raw_book_hour(fields[1])
+        and all(_recorder_book_number(value) for value in fields[3:45])
+    )
+
+
+def _proven_records(
+    header: list[str], received: Timestamp
+) -> tuple[int, list[list[str]]]:
+    if (
+        len(header) != 4
+        or header[:2] != ["0", NXT_TR]
+        or re.fullmatch(r"[0-9]{1,3}", header[2]) is None
+        or int(header[2]) == 0
+    ):
+        return 0, []
+    count = int(header[2])
+    fields = header[3].split("^")
+    width, remainder = divmod(len(fields), count)
+    if remainder or width not in (LIVE_FIELDS_PER_RECORD, 65):
+        return 0, []
+    records = [fields[i : i + width] for i in range(0, len(fields), width)]
+    if not all(_valid_record(record) for record in records):
+        return 0, []
+    if width == LIVE_FIELDS_PER_RECORD and count > 1:
+        receipt_kst = received.tz_convert(KST)
+
+        def current_hour(record: list[str]) -> bool:
+            hour = record[1]
+            exchange_time = receipt_kst.replace(
+                hour=int(hour[:2]),
+                minute=int(hour[2:4]),
+                second=int(hour[4:]),
+                microsecond=0,
+                nanosecond=0,
+            )
+            return abs(receipt_kst - exchange_time) <= timedelta(seconds=60)
+
+        # Tail loss can make a 65-column batch look 62 columns wide while
+        # leaving the second 65-column record's required fields intact.
+        alternate = fields[65:110]
+        if not all(current_hour(record) for record in records) or (
+            _valid_record(alternate) and current_hour(alternate)
+        ):
+            return 0, []
+    return width, records
+
+
+def _proven_levels(record: list[str], prices: int, sizes: int) -> tuple[BookLevel, ...]:
+    return tuple(
+        BookLevel(price=price, quantity=Decimal(size.lstrip("0") or "0"))
+        for price_text, size in zip(
+            record[prices : prices + 10], record[sizes : sizes + 10], strict=True
+        )
+        if (price := Decimal(price_text.lstrip("0") or "0")) > 0
     )
 
 
@@ -191,63 +262,24 @@ def comparison_book_line(line: str, day: date, symbol: str) -> ComparisonLine:
             resync_at=None if clean_scope and owner != symbol else received
         )
 
-    try:
-        records = (
-            parse_nxt_records(raw) if isinstance(raw, str) and raw_tr == NXT_TR else []
-        )
-    except (ValueError, OverflowError):
-        records = []
-    if any(
-        len(owner) != 6
-        or not owner.isascii()
-        or not owner.isalnum()
-        or len(hour) != 6
-        or not hour.isascii()
-        or not hour.isdecimal()
-        or hour[:2] > "23"
-        or hour[2:4] > "59"
-        or hour[4:] > "59"
-        for owner, hour, *_ in records
-    ):
-        records = []
-    width = 0
-    if records:
-        fields = header[3].split("^")
-        width = len(fields) // len(records)
-        # Fields 43 and 44 are the recorder's totals. The shared parser
-        # stops at the ten price/size levels and does not validate them.
-        if any(
-            not _recorder_book_number(value)
-            for start in range(0, len(fields), width)
-            for value in fields[start + 3 : start + 45]
-        ):
-            records = []
+    width, records = _proven_records(header, received)
     owners = {record[0] for record in records}
     envelope_symbol = row.get("symbol")
     symbol_matches = isinstance(envelope_symbol, str) and envelope_symbol in owners
     legacy = (
         kind == "frame_error"
+        and envelope_symbol is None
         and width == LIVE_FIELDS_PER_RECORD
-        # Fillwire a71644c persisted the wrapped Go error verbatim.
         and row.get("reason")
-        in (
-            "book: malformed frame: NXT book has 62 fields per record, want 65",
-            "H0NXASP0: 62 fields per record, want 65",
-        )
+        == "book: malformed frame: NXT book has 62 fields per record, want 65"
     )
     if (
-        (kind != "book" and not legacy)
-        or not records
-        or (venue, tr, raw_tr) != ("NXT", NXT_TR, NXT_TR)
+        not records
+        or (venue, tr) != ("NXT", NXT_TR)
         or row.get("market") not in (None, "kr")
-        or not (symbol_matches or (legacy and envelope_symbol is None))
+        or not (legacy or (kind == "book" and symbol_matches))
     ):
-        if (
-            owners
-            and symbol not in owners
-            and isinstance(envelope_symbol, str)
-            and envelope_symbol in owners
-        ):
+        if symbol_matches and symbol not in owners:
             return ComparisonLine()
         return ComparisonLine(rejected_at=received)
     return ComparisonLine(
@@ -255,12 +287,12 @@ def comparison_book_line(line: str, day: date, symbol: str) -> ComparisonLine:
             Quote(
                 received_at=received,
                 venue=NTX,
-                bids=bids,
-                asks=asks,
-                provider_time=hour,
+                bids=_proven_levels(record, 13, 33),
+                asks=_proven_levels(record, 3, 23),
+                provider_time=record[1],
             )
-            for owner, hour, _, bids, asks in records
-            if owner == symbol
+            for record in records
+            if record[0] == symbol
         )
     )
 
