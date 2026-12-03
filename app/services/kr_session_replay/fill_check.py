@@ -123,47 +123,63 @@ class FillCheck:
 
 @dataclass(frozen=True, slots=True)
 class ComparisonLine:
-    uncertain: bool = False
+    untimed_gap: bool = False
     quotes: tuple[Quote, ...] = ()
-    resync: datetime | None = None
+    gap_at: datetime | None = None
 
 
 def comparison_book_line(line: str, day: date, symbol: str) -> ComparisonLine:
-    """Read comparison snapshots and reconnect times without truncating receipt clocks."""
+    """Return only target books and gaps, using the full receipt timestamp."""
     try:
         row = json.loads(line)
     except ValueError:
-        return ComparisonLine(uncertain=True)
+        return ComparisonLine(untimed_gap=True)
     if not isinstance(row, dict):
-        return ComparisonLine(uncertain=True)
+        return ComparisonLine(untimed_gap=True)
     kind, venue, tr = row.get("kind"), row.get("venue"), row.get("tr")
     raw = row.get("raw")
     header = raw.split("|", 3) if isinstance(raw, str) else []
     raw_tr = header[1] if len(header) >= 2 else None
-    is_book = kind in ("book", "frame_error")
     nxt = venue == "NXT" or NXT_TR in (tr, raw_tr)
-    if nxt and (not is_book or (venue, tr, raw_tr) != ("NXT", NXT_TR, NXT_TR)):
-        return ComparisonLine(uncertain=True)
-    if not nxt and kind != "resync":
-        # A KRX frame may be ignored, but it can never certify an NXT tail.
-        krx_identity = (venue, tr, raw_tr) == ("KRX", "H0STASP0", "H0STASP0")
-        return ComparisonLine(uncertain=is_book and not krx_identity)
+    krx = not nxt and (venue == "KRX" or "H0STASP0" in (tr, raw_tr))
+    if kind != "resync" and (krx or (not nxt and kind not in ("book", "frame_error"))):
+        return ComparisonLine()
+
     try:
         received_text = row["received_at"]
-        if not isinstance(received_text, str):
-            return ComparisonLine(uncertain=True)
-        received = Timestamp(received_text)
-        if received.tzinfo is None:
-            return ComparisonLine(uncertain=True)
-        if received.astimezone(KST).date() != day:
+        received = Timestamp(received_text) if isinstance(received_text, str) else None
+    except (KeyError, ValueError, TypeError, OverflowError):
+        received = None
+    if received is None or received.tzinfo is None:
+        return ComparisonLine(untimed_gap=True)
+    if received.astimezone(KST).date() != day:
+        return ComparisonLine()
+    if kind == "resync":
+        return ComparisonLine(gap_at=received)
+
+    try:
+        records = (
+            parse_nxt_records(raw) if isinstance(raw, str) and raw_tr == NXT_TR else []
+        )
+    except (ValueError, OverflowError):
+        records = []
+    owners = {record[0] for record in records}
+    envelope_symbol = row.get("symbol")
+    if (
+        kind != "book"
+        or (venue, tr, raw_tr) != ("NXT", NXT_TR, NXT_TR)
+        or row.get("market") not in (None, "kr")
+        or not isinstance(envelope_symbol, str)
+        or envelope_symbol not in owners
+    ):
+        if (
+            owners
+            and symbol not in owners
+            and isinstance(envelope_symbol, str)
+            and envelope_symbol in owners
+        ):
             return ComparisonLine()
-        if kind == "resync":
-            owner = row.get("symbol")
-            applies = not isinstance(owner, str) or not owner or owner == symbol
-            return ComparisonLine(resync=received if applies else None)
-        records = parse_nxt_records(raw)
-    except (KeyError, TypeError, ValueError):
-        return ComparisonLine(uncertain=True)
+        return ComparisonLine(gap_at=received)
     return ComparisonLine(
         quotes=tuple(
             Quote(

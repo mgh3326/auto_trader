@@ -5,18 +5,13 @@ import asyncio
 import gzip
 import json
 from collections import Counter, defaultdict
-from dataclasses import replace
 from datetime import UTC, date, datetime, time
 from decimal import Decimal
 from pathlib import Path
 
 from pandas import Timestamp
 
-from app.services.kr_session_replay.book_tape import (
-    collect_rows,
-    tape_files,
-    tapes_from_rows,
-)
+from app.services.kr_session_replay.book_tape import tape_files
 from app.services.kr_session_replay.exec_compare import (
     ARMS,
     STRATEGY,
@@ -36,29 +31,24 @@ def comparison_tape(root: Path, day: date, symbol: str) -> QuoteTape:
     files = tape_files(root, day)
     uncertain = False
     snapshots = []
-    resyncs = []
-
-    def lines():
-        nonlocal uncertain
-        for path in files:
-            opener = gzip.open if path.suffix == ".gz" else open
-            with opener(path, "rt", encoding="utf-8") as handle:
-                for line in handle:
-                    if line.strip():
-                        checked = comparison_book_line(line, day, symbol)
-                        uncertain |= checked.uncertain
-                        snapshots.extend(checked.quotes)
-                        if checked.resync is not None:
-                            resyncs.append(checked.resync)
-                    yield line
-
-    rows = collect_rows(lines(), day, [symbol])
-    tape = tapes_from_rows(rows, [symbol], [str(path) for path in files])[symbol]
-    return replace(
-        tape,
+    gaps = []
+    for path in files:
+        opener = gzip.open if path.suffix == ".gz" else open
+        with opener(path, "rt", encoding="utf-8") as handle:
+            for line in handle:
+                if not line.strip():
+                    continue
+                checked = comparison_book_line(line, day, symbol)
+                uncertain |= checked.untimed_gap
+                snapshots.extend(checked.quotes)
+                if checked.gap_at is not None:
+                    gaps.append(checked.gap_at)
+    return QuoteTape(
+        status="available" if files else "none",
+        reason=None if files else "no_book_tape_file",
         quotes=tuple(snapshots),
-        resyncs=tuple(sorted(resyncs)),
-        evidence={**(tape.evidence or {}), "comparison_envelope_uncertain": uncertain},
+        resyncs=tuple(sorted(gaps)),
+        evidence={"untimed_comparison_gap": uncertain},
     )
 
 

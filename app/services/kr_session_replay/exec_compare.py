@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 
 from app.services.kr_session_replay.fill_check import (
+    NOT_FILLABLE,
     UNDETERMINABLE,
     FillCheck,
     limit_check,
@@ -50,18 +51,27 @@ def replay(
     start = entry.decided_at
     if not opens_at <= start < end or observed_at <= start:
         raise ValueError("decision outside the replay window")
+    observed_end = min(end, observed_at)
     evidence = tape.evidence or {}
-    if evidence.get("rejected") or evidence.get("comparison_envelope_uncertain"):
+    if (
+        evidence.get("rejected")
+        or evidence.get("untimed_comparison_gap")
+        or any(
+            opens_at <= marker < closes_at and marker <= observed_end
+            for marker in tape.resyncs
+        )
+    ):
         unknown = FillCheck(UNDETERMINABLE, "unverified_tape_coverage")
         return None, ((None, unknown), (None, unknown))
-    tape = replace(
-        tape,
-        covered_until=max(
-            (quote.received_at for quote in tape.quotes if quote.venue == NTX),
-            default=None,
-        ),
+    quotes = tuple(
+        quote
+        for quote in tape.quotes
+        if quote.venue == NTX
+        and opens_at <= quote.received_at < closes_at
+        and quote.received_at <= observed_end
     )
-    observed_end = min(end, observed_at)
+    coverage = max((quote.received_at for quote in quotes), default=None)
+    tape = replace(tape, quotes=quotes, covered_until=coverage, resyncs=())
     line = timeline(tape, after=start, before=observed_end, standing_from=opens_at)
     ask = None
     if tape.status == "available" and line.events and line.events[0].at == start:
@@ -74,22 +84,24 @@ def replay(
     if ask is None:
         unknown = FillCheck(UNDETERMINABLE, "missing_fresh_decision_ask")
         return None, ((None, unknown), (None, unknown))
-    return ask, tuple(
-        (
-            price,
-            limit_check(
-                tape,
-                side="buy",
-                limit=price,
-                quantity=Decimal(1),
-                after=start,
-                before=observed_end,
-                standing_from=opens_at,
-                session_complete=observed_at >= end,
-            ),
+    checks = []
+    for price in arm_prices(entry, ask):
+        check = limit_check(
+            tape,
+            side="buy",
+            limit=price,
+            quantity=Decimal(1),
+            after=start,
+            before=observed_end,
+            standing_from=opens_at,
+            session_complete=observed_at >= end,
         )
-        for price in arm_prices(entry, ask)
-    )
+        # A book before the deadline cannot answer for the remaining interval.
+        # An exact expiry snapshot seals the window but cannot itself fill it.
+        if check.status == NOT_FILLABLE and coverage != end:
+            check = FillCheck(UNDETERMINABLE, "no_book_at_expiry")
+        checks.append((price, check))
+    return ask, tuple(checks)
 
 
 def outcome(

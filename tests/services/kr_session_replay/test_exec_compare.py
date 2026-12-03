@@ -1,12 +1,11 @@
 import json
-from datetime import time, timedelta
+from datetime import datetime, time, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
-from app.services.kr_session_replay.book_tape import read_book_tape
 from app.services.kr_session_replay.exec_compare import (
     Entry,
     arm_prices,
@@ -37,27 +36,36 @@ def test_pair_prices_share_one_plan_and_respect_cap():
     assert arm_prices(entry, D(106)) == (D(100), D(105))
 
 
+def at_receipt(line: str, stamp: datetime) -> str:
+    row = json.loads(line)
+    row["received_at"] = stamp.isoformat()
+    return json.dumps(row)
+
+
 @pytest.mark.parametrize("gap", [False, True])
 def test_nxt_tape_replays_arms_and_preserves_unknown(tmp_path, gap):
     start = at_kst(DAY, time(16))
     end = at_kst(DAY, time(16, 5))
-    lines = [book_line(time(16), [(103, 1)], [(99, 1)])]
+    lines = [at_receipt(book_line(time(16), [(103, 1)], [(99, 1)]), start)]
     if gap:
         lines.append(resync_line(time(16, 2)))
-    lines.append(book_line(time(16, 4, 30), [(103, 1)], [(99, 1)]))
+    lines.append(at_receipt(book_line(time(16, 5), [(103, 1)], [(99, 1)]), end))
     write_tape(tmp_path, lines)
-    tape = read_book_tape(tmp_path, DAY, [SYMBOL])[SYMBOL]
     ask, ((p_price, p), (m_price, m)) = replay(
         Entry(1, SYMBOL, D(100), D(105), start, end),
-        tape,
+        cli.comparison_tape(tmp_path, DAY, SYMBOL),
         opens_at=start,
-        closes_at=end,
+        closes_at=end + timedelta(minutes=1),
         observed_at=end,
     )
-    assert (ask, p_price, m_price) == (D(103), D(100), D(103))
-    assert m.status == "fillable"
-    assert m.fill.at == start
-    assert m.fill.price == D(103)
+    if gap:
+        assert (ask, p_price, m_price) == (None, None, None)
+        assert m.status == "undeterminable"
+    else:
+        assert (ask, p_price, m_price) == (D(103), D(100), D(103))
+        assert m.status == "fillable"
+        assert m.fill.at == start
+        assert m.fill.price == D(103)
     assert p.status == ("undeterminable" if gap else "not_fillable")
     groups = aggregate([{"venue": "nxt_after", "arm": "passive", "status": p.status}])
     assert groups[0]["unfilled"] == int(not gap)
@@ -71,7 +79,7 @@ def test_replay_cli_cannot_confirm_and_tape_is_offline(tmp_path, capsys):
         tmp_path,
         [
             book_line(time(16), [(103, 1)], [(99, 1)]),
-            book_line(time(16, 4, 30), [(103, 1)], [(99, 1)]),
+            at_receipt(book_line(time(16, 5), [(103, 1)], [(99, 1)]), end),
         ],
     )
     plan = tmp_path / "plan.json"
@@ -260,7 +268,7 @@ def test_nxt_identity_uncertainty_does_not_supply_coverage(tmp_path, envelope):
         [
             book_line(time(16), [(103, 1)], [(99, 1)]),
             json.dumps(payload),
-            book_line(time(16, 4, 30), [(103, 1)], [(99, 1)]),
+            at_receipt(book_line(time(16, 5), [(103, 1)], [(99, 1)]), end),
         ],
     )
     tape = cli.comparison_tape(tmp_path, DAY, SYMBOL)
@@ -268,15 +276,16 @@ def test_nxt_identity_uncertainty_does_not_supply_coverage(tmp_path, envelope):
         Entry(1, SYMBOL, D(100), D(105), start + timedelta(microseconds=1), end),
         tape,
         opens_at=start,
-        closes_at=end,
+        closes_at=end + timedelta(minutes=1),
         observed_at=end,
     )
-    assert marketable.status == ("fillable" if envelope == "krx" else "undeterminable")
-    assert passive.status == ("not_fillable" if envelope == "krx" else "undeterminable")
+    unaffected = envelope in ("krx", "late_resync_with_book_header")
+    assert marketable.status == ("fillable" if unaffected else "undeterminable")
+    assert passive.status == ("not_fillable" if unaffected else "undeterminable")
     group = aggregate(
         [{"venue": "nxt_after", "arm": "passive", "status": passive.status}]
     )[0]
-    assert group["unfilled"] == int(envelope == "krx")
+    assert group["unfilled"] == int(unaffected)
 
 
 def test_nxt_metrics_use_matching_minutes_and_leave_unknown_cost_empty():
@@ -413,3 +422,94 @@ def test_comparison_keeps_nanoseconds_around_decision_and_expiry(tmp_path):
     )
     assert later.status == "fillable"
     assert later.fill.at.isoformat().endswith("04:59.999999999+00:00")
+
+
+@pytest.mark.parametrize(
+    ("quote_clock", "expires_clock"),
+    [(time(8), time(8, 5)), (time(8, 40), time(8, 50))],
+)
+def test_afternoon_book_cannot_certify_morning_coverage(
+    tmp_path, quote_clock, expires_clock
+):
+    morning = at_kst(DAY, quote_clock)
+    expiry = at_kst(DAY, expires_clock)
+    close = at_kst(DAY, time(8, 50))
+    decision = morning + timedelta(seconds=1)
+    write_tape(
+        tmp_path,
+        [
+            book_line(quote_clock, [(103, 1)], [(99, 1)]),
+            book_line(time(15, 40), [(103, 1)], [(99, 1)]),
+        ],
+    )
+    ask, ((_, passive), (_, marketable)) = replay(
+        Entry(1, SYMBOL, D(100), D(105), decision, expiry),
+        cli.comparison_tape(tmp_path, DAY, SYMBOL),
+        opens_at=at_kst(DAY, time(8)),
+        closes_at=close,
+        observed_at=close,
+    )
+    assert ask == D(103)
+    assert (passive.status, marketable.status) == ("undeterminable", "fillable")
+    assert (
+        aggregate([{"venue": "nxt_pre", "arm": "passive", "status": passive.status}])[
+            0
+        ]["unfilled"]
+        == 0
+    )
+
+
+@pytest.mark.parametrize(
+    "tail", ["early", "at_expiry", "after_expiry", "other_symbol", "rejected", "resync"]
+)
+def test_comparison_only_certifies_the_observed_expiry(tmp_path, tail):
+    from pandas import Timedelta, Timestamp
+
+    start = at_kst(DAY, time(8))
+    decision = start + timedelta(seconds=1)
+    expiry = at_kst(DAY, time(8, 5))
+    close = at_kst(DAY, time(8, 50))
+    tail_at = Timestamp(expiry)
+    if tail == "early":
+        tail_at -= Timedelta(nanoseconds=1)
+    elif tail == "after_expiry":
+        tail_at += Timedelta(nanoseconds=1)
+    tail_line = book_line(
+        time(8, 5),
+        [(103, 1)],
+        [(99, 1)],
+        symbol="005930" if tail == "other_symbol" else SYMBOL,
+    )
+    rows = [book_line(time(8), [(103, 1)], [(99, 1)])]
+    if tail in ("rejected", "rejected_other_symbol"):
+        raw_line = json.loads(
+            book_line(
+                time(8, 3),
+                [(103, 1)],
+                [(99, 1)],
+                symbol="005930" if tail == "rejected_other_symbol" else SYMBOL,
+            )
+        )
+        raw_line["kind"] = "frame_error"
+        rows.append(json.dumps(raw_line))
+    elif tail == "resync":
+        rows.append(resync_line(time(8, 3)))
+    elif tail == "other_session_gap":
+        rows.append(resync_line(time(15, 40)))
+    rows.append(at_receipt(tail_line, tail_at))
+    write_tape(tmp_path, rows)
+    _, ((_, passive), (_, marketable)) = replay(
+        Entry(1, SYMBOL, D(100), D(105), decision, expiry),
+        cli.comparison_tape(tmp_path, DAY, SYMBOL),
+        opens_at=start,
+        closes_at=close,
+        observed_at=close,
+    )
+    assert passive.status == (
+        "not_fillable"
+        if tail in ("at_expiry", "rejected_other_symbol", "other_session_gap")
+        else "undeterminable"
+    )
+    assert marketable.status == (
+        "undeterminable" if tail in ("rejected", "resync") else "fillable"
+    )

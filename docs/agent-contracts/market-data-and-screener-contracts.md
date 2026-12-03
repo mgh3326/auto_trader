@@ -3493,12 +3493,15 @@ size the add-on at zero with a reason. Sizing is scoring evidence.
 는 로컬 KIS 테이프로 arm별 JSONL을 출력한다. `--session`은 `nxt_pre` 또는
 `nxt_after`다. 플랜 JSON은 `plan_id`, `symbol`, 문자열 `price`·`upper`, 시간대가
 포함된 ISO `decided_at`·`expires_at`을 받는다. 유효 창은 플랜 만료와 세션 마감 중
-이른 시각까지다. 테이프에서 기존 판정기의 `fillable`, `not_fillable`,
-`undeterminable`을 사용한다. 선택한 파일의 거부 기록이나 모호한 NXT 식별자로
-커버리지를 입증할 수 없으면 두 arm을 판정 불가로 남긴다. 끝 커버리지는
-같은 종목의 검증된 마지막 NXT 호가를 기준으로 하며 KRX 행으로 연장하지 않는다.
-같은 종목의 빈 NXT 호가는 직전 호가를 대체하며, 다음 정상 매도호가 전에는
-판단가를 산출하지 않는다. 수신·판단·만료 시각은 나노초 정밀도로 비교한다.
+이른 시각까지다. 같은 종목과 세션에서 만료 시각까지 받은 검증된 NXT
+호가만 커버리지를 입증한다. 세션 구간은 사전 08:00–08:50 KST와 사후
+15:40–20:00 KST이며 끝 시각은 구간에서 제외한다. 검증된 체결이 없을 때
+세션 내 만료 시각에 호가가 없으면 `undeterminable`이다. 만료 시각의
+호가는 커버리지만 입증하고 체결에는 쓰지 않는다. KRX, 다른 종목·세션,
+파싱에 실패한 줄은 커버리지를 연장하지 않는다. 만료까지의 구간에 대상
+NXT 호가 거부나 재연결이 있거나 공백 시각을 특정할 수 없으면 두 arm을
+판정 불가로 남긴다. 빈 NXT 호가는 직전 호가를 대체한다. 수신·판단·만료
+시각은 나노초 정밀도로 비교한다.
 
 `uv run python -m scripts.exec_compare_kr_report --replay-jsonl <path>`는
 세션과 arm별 결과를 집계한다. `--with-minutes`를 추가하면 저장 분봉으로
