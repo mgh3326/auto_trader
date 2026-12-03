@@ -24,6 +24,7 @@ _CALENDAR_CATEGORIES = {
     "split",
     "merger_acquisition",
 }
+_CALENDAR_COVERAGE_CATEGORIES = {"earnings", "disclosure"}
 
 
 def _as_datetime(value: Any) -> datetime | None:
@@ -117,7 +118,9 @@ async def _disclosures(symbol: str, market: str) -> tuple[LatestContextPart, int
                 _part(
                     "not_confirmed",
                     source=source,
-                    error_class="ProviderError" if result.get("error") else "Unavailable",
+                    error_class="ProviderError"
+                    if result.get("error")
+                    else "Unavailable",
                 ),
                 attempts,
             )
@@ -125,7 +128,9 @@ async def _disclosures(symbol: str, market: str) -> tuple[LatestContextPart, int
             _part(
                 "ok" if items else "confirmed_none",
                 source=source,
-                basis_time=_latest_time([item.get("first_received_at") for item in items]),
+                basis_time=_latest_time(
+                    [item.get("first_received_at") for item in items]
+                ),
                 items=items,
             ),
             attempts,
@@ -140,14 +145,16 @@ async def _disclosures(symbol: str, market: str) -> tuple[LatestContextPart, int
 def _coverage_is_complete(partitions: list[Any], market: str, start: date, end: date):
     expected = {
         (source, category, target_date)
-        for target_date in (start + timedelta(days=n) for n in range((end - start).days + 1))
+        for target_date in (
+            start + timedelta(days=n) for n in range((end - start).days + 1)
+        )
         for source, category, source_market in expected_sources_for_date(target_date)
-        if source_market == market and category in _CALENDAR_CATEGORIES
+        if source_market == market and category in _CALENDAR_COVERAGE_CATEGORIES
     }
     observed = {
         (part.source, part.category, part.partitionDate): part
         for part in partitions
-        if part.market == market and part.category in _CALENDAR_CATEGORIES
+        if part.market == market and part.category in _CALENDAR_COVERAGE_CATEGORIES
     }
     if not expected:
         return False, None, "CoverageUnavailable"
@@ -206,12 +213,19 @@ async def _calendar(
                 error_class=coverage_error,
             ), 0
         return (
-            _part("ok" if events else "confirmed_none", source="market_events", basis_time=basis_time, items=events),
+            _part(
+                "ok" if events else "confirmed_none",
+                source="market_events",
+                basis_time=basis_time,
+                items=events,
+            ),
             0,
         )
     except Exception as exc:
         return (
-            _part("not_confirmed", source="market_events", error_class=type(exc).__name__),
+            _part(
+                "not_confirmed", source="market_events", error_class=type(exc).__name__
+            ),
             0,
         )
 
@@ -246,7 +260,11 @@ async def _investor_flows(symbol: str, market: str) -> tuple[LatestContextPart, 
             daily = await read_latest_investor_context(db, observed_date)
     except Exception as exc:
         return (
-            _part("not_confirmed", source="kr_market_daily", error_class=type(exc).__name__),
+            _part(
+                "not_confirmed",
+                source="kr_market_daily",
+                error_class=type(exc).__name__,
+            ),
             0,
         )
 
@@ -263,7 +281,10 @@ async def _investor_flows(symbol: str, market: str) -> tuple[LatestContextPart, 
                     "basis_time": row.get("first_received_at"),
                     "trade_date": row.get("trade_date"),
                     "basis": row.get("basis"),
-                    "unit": {"amount": row.get("amount_unit"), "quantity": row.get("quantity_unit")},
+                    "unit": {
+                        "amount": row.get("amount_unit"),
+                        "quantity": row.get("quantity_unit"),
+                    },
                     "provisional": row.get("basis") != "confirmed",
                     **row,
                 }
@@ -281,7 +302,10 @@ async def _investor_flows(symbol: str, market: str) -> tuple[LatestContextPart, 
                     "market_group": series,
                     "basis_time": snapshot.get("provider_at"),
                     "trade_date": snapshot.get("trade_date"),
-                    "unit": {"amount": row.get("amount_unit"), "quantity": row.get("quantity_unit")},
+                    "unit": {
+                        "amount": row.get("amount_unit"),
+                        "quantity": row.get("quantity_unit"),
+                    },
                     "provisional": True,
                     **row,
                 }
@@ -301,7 +325,9 @@ async def _investor_flows(symbol: str, market: str) -> tuple[LatestContextPart, 
         for source, value in symbol_signals.get("risk", {}).items()
         if source != "trading_flags"
     ]
-    provider_calls = sum(int(block.get("provider_attempts") or 0) for _, _, block in source_blocks)
+    provider_calls = sum(
+        int(block.get("provider_attempts") or 0) for _, _, block in source_blocks
+    )
     for group, source, block in source_blocks:
         if not _has_rows(block.get("data")):
             continue
@@ -326,13 +352,23 @@ async def _investor_flows(symbol: str, market: str) -> tuple[LatestContextPart, 
         status = "stale"
     elif items:
         status = "ok"
-    elif error_class or daily.get("investor_groups", {}).get("reason") or daily.get("investor_intraday", {}).get("reason"):
+    elif (
+        error_class
+        or daily.get("investor_groups", {}).get("reason")
+        or daily.get("investor_intraday", {}).get("reason")
+    ):
         status = "not_confirmed"
         error_class = error_class or "StoredDataUnavailable"
     else:
         status = "confirmed_none"
     basis_time = _latest_time([item.get("basis_time") for item in items])
-    return _part(status, source=sorted(sources), basis_time=basis_time, items=items, error_class=error_class), provider_calls
+    return _part(
+        status,
+        source=sorted(sources),
+        basis_time=basis_time,
+        items=items,
+        error_class=error_class,
+    ), provider_calls
 
 
 @router.get("/api/research-minutes/latest-context")

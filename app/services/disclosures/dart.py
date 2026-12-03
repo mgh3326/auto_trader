@@ -108,6 +108,7 @@ async def _empty_list_failure(
     )
 
     failed = "DART filing list check failed"
+    provider_attempts = 0
     try:
         corp_code = await asyncio.to_thread(client.find_corp_code, corp)
         if not corp_code:
@@ -122,14 +123,18 @@ async def _empty_list_failure(
         }
         if kind:
             params["pblntf_ty"] = kind
+        provider_attempts = 1
         is_empty = await filing_list_is_empty(**params)
         if is_empty:
             return None, 1
     except DartDetailError as exc:
-        return f"{failed}: {_redact(str(exc))}", 1
+        return f"{failed}: {_redact(str(exc))}", provider_attempts
     except Exception as exc:
-        return f"{failed}: {type(exc).__name__}", 1
-    return f"{failed}: DART reports filings the list read did not return", 1
+        return f"{failed}: {type(exc).__name__}", provider_attempts
+    return (
+        f"{failed}: DART reports filings the list read did not return",
+        provider_attempts,
+    )
 
 
 def _today(today: dt.date | None = None) -> dt.date:

@@ -50,9 +50,9 @@ async def test_latest_investor_context_keeps_confirmed_daily_and_prior_intraday(
         }
         return SimpleNamespace(**(base | values))
 
-    tentative_today = row(trade_date=date(2026, 12, 2))
+    tentative_today = row(trade_date=date(2026, 11, 27))
     confirmed_yesterday = row(
-        trade_date=date(2026, 12, 1),
+        trade_date=date(2026, 11, 26),
         revision_seq=1,
         basis="confirmed",
         net_amount=Decimal("90"),
@@ -86,10 +86,10 @@ async def test_latest_investor_context_keeps_confirmed_daily_and_prior_intraday(
         async def execute(self, _statement):
             return self.results.pop(0)
 
-    result = await read_latest_investor_context(Session(), date(2026, 12, 3))
+    result = await read_latest_investor_context(Session(), date(2026, 11, 30))
     (daily,) = result["investor_groups"]["value"]["KOSPI"]
     assert daily["basis"] == "confirmed"
-    assert daily["trade_date"] == "2026-12-01"
+    assert daily["trade_date"] == "2026-11-26"
     assert daily["net_amount"] == "90"
     snapshot = result["investor_intraday"]["value"]["KRX_KOSPI"]
     assert snapshot["trade_date"] == "2026-11-27"

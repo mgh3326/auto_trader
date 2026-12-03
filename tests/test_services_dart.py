@@ -260,7 +260,11 @@ class TestDARTService:
             report_type="지분",
         )
 
-        assert result == {"success": True, "filings": []}
+        assert result == {
+            "success": True,
+            "filings": [],
+            "provider_attempts": 2,
+        }
         assert capture[0]["kind"] == "D"
 
     @pytest.mark.asyncio
@@ -359,7 +363,11 @@ class TestDARTService:
 
         result = await dart_service.list_filings("005930", days=1, limit=1)
 
-        assert result == {"success": True, "filings": []}
+        assert result == {
+            "success": True,
+            "filings": [],
+            "provider_attempts": 2,
+        }
 
     @pytest.mark.asyncio
     async def test_list_filings_wraps_unexpected_exception(
