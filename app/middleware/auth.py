@@ -272,7 +272,44 @@ class AuthMiddleware:
         # Routed path, not the Host-derived ``request.url.path`` — see __call__.
         path = scope.get("path") or request.url.path
 
-        scoring_path = get_route_path(scope).rstrip("/")
+        route_path = get_route_path(scope)
+        # These routes use machine auth even when a deployment's root path
+        # overlaps a public or deprecated web prefix.
+        if route_path.startswith(self.RESEARCH_MINUTES_INGEST_PATH_PREFIX):
+            if settings.RESEARCH_MINUTES_INGEST_ENABLED is not True:
+                return JSONResponse(
+                    status_code=404,
+                    content={"detail": "Not Found"},
+                )
+            expected_token = settings.RESEARCH_MINUTES_INGEST_TOKEN
+            if not expected_token:
+                return JSONResponse(
+                    status_code=403,
+                    content={"detail": "Research minutes ingest token not configured"},
+                )
+            header_name = settings.RESEARCH_MINUTES_INGEST_TOKEN_HEADER.strip()
+            if not header_name:
+                return JSONResponse(
+                    status_code=403,
+                    content={
+                        "detail": "Research minutes ingest token header not configured"
+                    },
+                )
+            supplied_token = request.headers.get(header_name, "")
+            # Bytes, not str: Starlette decodes header values as latin-1, and
+            # ``compare_digest`` on str raises TypeError for non-ASCII input —
+            # a wrong token must be 401, never a 500.
+            if not hmac.compare_digest(
+                supplied_token.encode("utf-8", "surrogateescape"),
+                expected_token.encode("utf-8", "surrogateescape"),
+            ):
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "Invalid research minutes ingest token"},
+                )
+            return None
+
+        scoring_path = route_path.rstrip("/")
         scoring_base = "/trading/api/candidate-scoring"
         scoring_runs = f"{scoring_base}/runs"
         is_scoring_run = scoring_path == scoring_runs or scoring_path.startswith(
@@ -477,40 +514,6 @@ class AuthMiddleware:
                 return JSONResponse(
                     status_code=401,
                     content={"detail": "Invalid level plans token"},
-                )
-            return None
-
-        if path.startswith(self.RESEARCH_MINUTES_INGEST_PATH_PREFIX):
-            if settings.RESEARCH_MINUTES_INGEST_ENABLED is not True:
-                return JSONResponse(
-                    status_code=404,
-                    content={"detail": "Not Found"},
-                )
-            expected_token = settings.RESEARCH_MINUTES_INGEST_TOKEN
-            if not expected_token:
-                return JSONResponse(
-                    status_code=403,
-                    content={"detail": "Research minutes ingest token not configured"},
-                )
-            header_name = settings.RESEARCH_MINUTES_INGEST_TOKEN_HEADER.strip()
-            if not header_name:
-                return JSONResponse(
-                    status_code=403,
-                    content={
-                        "detail": "Research minutes ingest token header not configured"
-                    },
-                )
-            supplied_token = request.headers.get(header_name, "")
-            # Bytes, not str: Starlette decodes header values as latin-1, and
-            # ``compare_digest`` on str raises TypeError for non-ASCII input —
-            # a wrong token must be 401, never a 500.
-            if not hmac.compare_digest(
-                supplied_token.encode("utf-8", "surrogateescape"),
-                expected_token.encode("utf-8", "surrogateescape"),
-            ):
-                return JSONResponse(
-                    status_code=401,
-                    content={"detail": "Invalid research minutes ingest token"},
                 )
             return None
 
