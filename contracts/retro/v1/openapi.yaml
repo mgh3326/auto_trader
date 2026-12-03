@@ -1934,13 +1934,15 @@ components:
           description: Present only when value is absent on a kr/us 1m bar.
           $ref: '#/components/schemas/UnknownReason'
         first_received_at:
-          description: First receipt time (research retrieved_at) of a kr/us 1m bar.
-            Absent when the row came from a backfill/promotion batch.
+          description: First receipt time of a 1m bar. For kr/us it is the research
+            retrieved_at and is absent when the row came from a backfill/promotion
+            batch. For crypto it is the stored page receipt (source_event_at, hk
+            6701) and is absent when none is stored.
           type: string
           format: date-time
         first_received_reason:
-          description: Present only when first_received_at is absent on a kr/us 1m
-            bar.
+          description: Present only when first_received_at is absent on a kr/us/crypto
+            1m bar.
           $ref: '#/components/schemas/UnknownReason'
         revised_at:
           description: Receipt time of the selected KIS KRX auction revision, if present.
