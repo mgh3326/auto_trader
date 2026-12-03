@@ -78,6 +78,12 @@ async def call(db, method="POST", path="/s1/approve", **kwargs):
         (("STRATEGY_APPROVAL_ENABLED", False), HEADERS, 403),
         (("STRATEGY_APPROVAL_TOKEN", ""), HEADERS, 403),
         (("STRATEGY_APPROVAL_OPERATOR_EMAILS", " , "), HEADERS, 403),
+        (("STRATEGY_REGISTRY_READ_TOKEN", "secret"), HEADERS, 403),
+        (
+            ("STRATEGY_APPROVAL_OPERATOR_EMAILS", "ops"),
+            {**HEADERS, "X-Operator-Email": "ops"},
+            403,
+        ),
         (None, {"X-Operator-Email": EMAIL}, 401),
         (None, {**HEADERS, "X-Strategy-Approval-Token": "wrong"}, 401),
         (None, {"X-Strategy-Registry-Token": "read", "X-Operator-Email": EMAIL}, 401),

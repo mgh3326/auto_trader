@@ -2,6 +2,7 @@
 
 import hmac
 import json
+import re
 from contextlib import AbstractAsyncContextManager
 from typing import ClassVar, cast
 
@@ -236,11 +237,14 @@ class AuthMiddleware:
         allowed = {
             email.strip()
             for email in settings.STRATEGY_APPROVAL_OPERATOR_EMAILS.split(",")
-            if email.strip()
+            # The same shape review.strategy_approvals accepts.
+            if re.fullmatch(r"[^\s@]+@[^\s@]+", email.strip())
         }
         if (
             settings.STRATEGY_APPROVAL_ENABLED is not True
             or not expected.strip()
+            # A shared value would let a read-only credential approve.
+            or expected == settings.STRATEGY_REGISTRY_READ_TOKEN
             or not allowed
         ):
             return JSONResponse(

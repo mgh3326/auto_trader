@@ -67,6 +67,11 @@ def test_approvals_are_append_only_and_downgrade_refuses_recorded_rows(monkeypat
     assert "EXISTS (SELECT FROM review.strategy_approvals)" in downgrade[:guard]
     assert "stage = 'paused'" in downgrade[:guard]
     assert "DROP" not in downgrade[:guard]
+    # Same order as the approval function, so the two cannot deadlock.
+    assert re.search(
+        r"LOCK TABLE review\.strategy_approvals, public\.strategy_stage_events",
+        downgrade[:guard],
+    )
 
 
 def test_downgrade_restores_the_hk7454_function_bodies(monkeypatch):

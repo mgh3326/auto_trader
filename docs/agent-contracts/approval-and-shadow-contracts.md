@@ -498,7 +498,7 @@ without blocking a commit; `blocking_data_gaps` records the required missing bar
 - **쓰기**: `POST /trading/api/strategy-registry/strategies/{strategy_id}/approve|pause`,
   본문은 `request_id`·`code_sha`·`market` 뿐이다. 게이트 순서는 설정(`STRATEGY_APPROVAL_ENABLED`
   정확히 `true`, `STRATEGY_APPROVAL_TOKEN`, `STRATEGY_APPROVAL_OPERATOR_EMAILS` 쉼표 구분; 하나라도
-  없으면 403) → `X-Strategy-Approval-Token`(401) → `X-Operator-Email` 정확 일치(대소문자 구분,
+  없거나 승인 토큰이 읽기 토큰과 같거나 유효한 이메일이 하나도 없으면 403) → `X-Strategy-Approval-Token`(401) → `X-Operator-Email` 정확 일치(대소문자 구분,
   헤더 하나만, 아니면 403)이며 모두 DB 세션 전이다. 읽기 토큰과 세션 쿠키는 대체가 아니다.
   이메일 헤더는 승인 토큰을 가진 보드가 Cloudflare Access 로 검증한 값이다.
 - **전이는 둘뿐이다**: `live_candidate → live`(approve), `live → paused`(pause). 최신 이벤트의

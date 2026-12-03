@@ -301,7 +301,7 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.execute("""
-        LOCK TABLE public.strategy_stage_events, review.strategy_approvals
+        LOCK TABLE review.strategy_approvals, public.strategy_stage_events
             IN ACCESS EXCLUSIVE MODE
     """)
     op.execute("""
