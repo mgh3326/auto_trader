@@ -214,7 +214,11 @@ async def plan_session(
             source = "krx_official_daily"
             bars[-1] = replace(bars[-1], close=close_price)
         else:
-            capture_time = upto[-1].received
+            # The stored close is the version written at ``ingested``; a later
+            # revision keeps the first received time, so take the later of the two.
+            received = upto[-1].received
+            ingested = upto[-1].ingested
+            capture_time = max(received, ingested) if received and ingested else None
             source = "kr_candles_1d"
         if capture_time is None:
             counts["confirmation_missing"] += 1

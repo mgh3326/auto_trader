@@ -15,6 +15,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
+import pytest_asyncio
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
@@ -34,7 +35,7 @@ _MIGRATION = (
 )
 
 
-@pytest.fixture
+@pytest_asyncio.fixture
 async def swing_tables(db_session):
     spec = importlib.util.spec_from_file_location("hk8231_kr_swing_db", _MIGRATION)
     assert spec is not None and spec.loader is not None

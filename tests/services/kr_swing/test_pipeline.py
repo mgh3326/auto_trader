@@ -210,3 +210,18 @@ def test_commit_refuses_anything_but_the_current_forward_session() -> None:
     )
     assert label_refusal(date(2026, 12, 8), run) == "run_date_in_future"
     assert label_refusal(run, run) is None
+
+
+@pytest.mark.asyncio
+async def test_candle_capture_is_the_later_of_first_receipt_and_last_write() -> None:
+    """A revised candle keeps its first receipt; the close used is the later write."""
+    rows = _bars_for({"000001": True})
+    for row in rows:
+        if row.time == _kst(DAY):
+            row.ingested_at = _kst(DAY + timedelta(days=2), 9)
+    session = _FakeSession(universe=["000001"], bars=rows, official=[])
+    plan = await pipeline.plan_session(session, DAY, run_day=DAY + timedelta(days=3))
+    (record,) = [r for r in plan.records if r.grp == "A"]
+    assert record.capture_time == datetime.combine(
+        DAY + timedelta(days=2), time(9), tzinfo=KST
+    )
