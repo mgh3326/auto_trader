@@ -1451,9 +1451,7 @@ def test_poll_status_records_truncation_with_count(
             poll_id=kwargs["poll_id"],
             first_received_at=kwargs["now"],
         )
-        return bz.BenzingaNewsPage(
-            records=[record], truncated=True, pages_fetched=4
-        )
+        return bz.BenzingaNewsPage(records=[record], truncated=True, pages_fetched=4)
 
     monkeypatch.setattr(bz, "fetch_benzinga_news_all", _fake_all)
     out_dir = tmp_path / "shadow"

@@ -1518,7 +1518,9 @@ def test_wiim_dedupes_and_sorts_tagged_symbols():
 async def test_wiim_client_stops_on_short_news_page():
     """hk 7919: a news-shaped page shorter than 25 ends the read (no +1 request)."""
     client, http = _client([_FakeResponse(ROWS_BY_CATEGORY["wiim"])])
-    got = await client.fetch("wiim", from_date=date(2024, 1, 1), to_date=date(2024, 1, 2))
+    got = await client.fetch(
+        "wiim", from_date=date(2024, 1, 1), to_date=date(2024, 1, 2)
+    )
     assert got == ROWS_BY_CATEGORY["wiim"]
     assert len(http.requests) == 1
 

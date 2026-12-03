@@ -685,7 +685,9 @@ async def test_fetch_all_reports_truncated_on_page_cap() -> None:
 @pytest.mark.asyncio
 async def test_fetch_single_page_sends_page_param() -> None:
     """hk 7919: one page is one request; the page number goes on the wire."""
-    factory, seen = _paged_factory([[_paged_item(0)], [_paged_item(1)], [_paged_item(2)]])
+    factory, seen = _paged_factory(
+        [[_paged_item(0)], [_paged_item(1)], [_paged_item(2)]]
+    )
     records = await bz.fetch_benzinga_news(
         "NVDA",
         api_key="KEY-123",
