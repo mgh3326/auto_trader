@@ -631,6 +631,7 @@ class SqlLedgerEvidenceReader:
                 symbol=intent.symbol,
                 order_days=order_days_of(lineages, orders),
                 account_mode="live",
+                side=intent.side,
             )
             await session.rollback()
         return LedgerEvidence(
@@ -783,26 +784,35 @@ class SqlLedgerEvidenceReader:
         symbol: str,
         order_days: Collection[OrderDay],
         account_mode: str = "mock",
+        side: str | None = None,
     ) -> tuple[dict[OrderDay, int], dict[OrderDay, int]]:
         """``(executed, floor)`` per order, from one read of the in-effect rows."""
         if not order_days:
             return {}, {}
-        rows = await session.execute(
-            select(
-                ExecutionLedger.broker_order_id,
-                ExecutionLedger.filled_qty,
-                ExecutionLedger.source,
-                ExecutionLedger.filled_at,
-            ).where(
-                ExecutionLedger.broker == "kis",
-                ExecutionLedger.account_mode == account_mode,
-                ExecutionLedger.symbol == symbol,
-                func.ltrim(ExecutionLedger.broker_order_id, "0").in_(
-                    list({number.lstrip("0") for number, _ in order_days})
-                ),
-                execution_ledger_in_effect(),
-            )
+        statement = select(
+            ExecutionLedger.broker_order_id,
+            ExecutionLedger.filled_qty,
+            ExecutionLedger.source,
+            ExecutionLedger.filled_at,
+        ).where(
+            ExecutionLedger.broker == "kis",
+            ExecutionLedger.account_mode == account_mode,
+            ExecutionLedger.symbol == symbol,
+            func.ltrim(ExecutionLedger.broker_order_id, "0").in_(
+                list({number.lstrip("0") for number, _ in order_days})
+            ),
+            execution_ledger_in_effect(),
         )
+        if account_mode == "live":
+            if side not in {"buy", "sell"}:
+                raise ValueError("live execution evidence requires its side")
+            statement = statement.where(
+                ExecutionLedger.instrument_type == "equity_kr",
+                ExecutionLedger.side == side,
+                ExecutionLedger.currency == "KRW",
+                ExecutionLedger.venue.in_(("krx", "nxt")),
+            )
+        rows = await session.execute(statement)
         fills = rows.tuples().all()
         return (
             executed_by_order_day(fills, order_days),

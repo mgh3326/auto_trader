@@ -80,6 +80,7 @@ async def test_live_evidence_uses_the_live_ledger_and_live_fill_scope(monkeypatc
     assert evidence.lifecycle_state == "fill" and evidence.filled_qty == 1
     assert "kis_live_order_ledger" in session.statements[1]
     assert executions.await_args.kwargs["account_mode"] == "live"
+    assert executions.await_args.kwargs["side"] == "buy"
 
 
 @pytest.mark.asyncio
@@ -109,3 +110,24 @@ async def test_cancel_with_unknown_fill_does_not_invent_zero(monkeypatch):
     monkeypatch.setattr(reader, "_executions", AsyncMock(return_value=({}, {})))
     result = await reader.read(intent, [child])
     assert result.orders_by_root["submit-key-1"][0].filled_qty is None
+
+
+@pytest.mark.asyncio
+async def test_live_fill_query_pins_instrument_currency_venue_and_side():
+    statements = []
+
+    async def execute(statement):
+        statements.append(statement)
+        return SimpleNamespace(tuples=lambda: SimpleNamespace(all=lambda: []))
+
+    session = SimpleNamespace(execute=execute)
+    await SqlLedgerEvidenceReader._executions(
+        session,
+        symbol="005930",
+        order_days={("123", "2026-12-02")},
+        account_mode="live",
+        side="buy",
+    )
+    sql = str(statements[0])
+    for column in ("instrument_type", "currency", "venue", "side", "account_mode"):
+        assert f"execution_ledger.{column}" in sql
