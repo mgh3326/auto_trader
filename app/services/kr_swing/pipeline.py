@@ -1,9 +1,11 @@
 """Plan KR swing signal rows and outcome rows from settled bars (hk 8231).
 
-Reads only. The CLI writes the returned plans through ``store``. Every input
-is settled: a session is recorded only once it is strictly before the run's
-KST date, and outcomes are labelled only from sessions strictly before the run
-date. Missing data is counted, never filled.
+Reads only. The CLI writes the returned plans through ``store``. A bar is used
+only when its stored version is provably settled: its ``ingested_at`` (the last
+write of that row) falls on a KST date later than the bar's own session. Rows
+written on the session day itself, including after-hours values stored as the
+regular close (hk 7647), are therefore treated as missing. Missing data is
+counted, never filled.
 """
 
 from __future__ import annotations
@@ -32,6 +34,9 @@ UNIVERSE_BASIS = "kr_symbol_universe:current_row_at_record"
 #: Calendar days of history loaded before the signal session. 200 sessions plus
 #: the 120-session SMA fit comfortably inside 500 calendar days.
 LOOKBACK_DAYS = 500
+#: First session of the forward window (decision/2026-12-03). Nothing earlier
+#: is recorded: the sealed sample must never be written as signal rows.
+FORWARD_START = date(2026, 12, 4)
 
 
 class SwingRefused(RuntimeError):
@@ -53,6 +58,7 @@ class SessionPlan:
 class LabelPlan:
     signal_id: int
     rows: tuple[OutcomeRow, ...]
+    evidence_at: datetime
 
 
 _UNIVERSE_SQL = text(
@@ -66,7 +72,8 @@ _UNIVERSE_SQL = text(
 
 _BARS_SQL = text(
     """
-    SELECT symbol, time, open, high, low, close, value, first_received_at
+    SELECT symbol, time, open, high, low, close, value,
+           first_received_at, ingested_at
     FROM public.kr_candles_1d
     WHERE venue = 'KRX' AND symbol = ANY(:symbols)
       AND time >= :start AND time < :end
@@ -91,15 +98,28 @@ _SIGNALS_SQL = text(
     """
 )
 
+_LABELLED_SQL = text("SELECT DISTINCT signal_id FROM research.kr_swing_outcomes")
+
 
 def _kst_midnight(day: date) -> datetime:
     return datetime.combine(day, time(0), tzinfo=KST)
 
 
+def _kst_date(moment: datetime) -> date:
+    return kr_daily_bar_kst_date(moment)
+
+
 @dataclass(frozen=True)
 class _Loaded:
+    session: date
     bar: Bar
     received: datetime | None
+    ingested: datetime | None
+
+    @property
+    def settled(self) -> bool:
+        """Stored version provably written after its own session day."""
+        return self.ingested is not None and _kst_date(self.ingested) > self.session
 
 
 async def _load_bars(
@@ -107,7 +127,7 @@ async def _load_bars(
     symbols: Sequence[str],
     start_day: date,
     end_day: date,
-) -> dict[str, list[tuple[date, _Loaded]]]:
+) -> dict[str, list[_Loaded]]:
     """KRX daily bars whose KST session date lies in [start_day, end_day)."""
     if not symbols:
         return {}
@@ -119,9 +139,9 @@ async def _load_bars(
             "end": _kst_midnight(end_day),
         },
     )
-    series: dict[str, list[tuple[date, _Loaded]]] = defaultdict(list)
+    series: dict[str, list[_Loaded]] = defaultdict(list)
     for row in result.all():
-        session_day = kr_daily_bar_kst_date(row.time)
+        session_day = _kst_date(row.time)
         bar = Bar(
             session=session_day,
             open=Decimal(str(row.open)),
@@ -130,7 +150,9 @@ async def _load_bars(
             close=Decimal(str(row.close)),
             value=Decimal(str(row.value)),
         )
-        series[row.symbol].append((session_day, _Loaded(bar, row.first_received_at)))
+        series[row.symbol].append(
+            _Loaded(session_day, bar, row.first_received_at, row.ingested_at)
+        )
     return dict(series)
 
 
@@ -160,14 +182,17 @@ async def plan_session(
             _OFFICIAL_SQL, {"session_date": day, "symbols": list(symbols)}
         )
     ).all()
+    # A confirmed close is only usable once it was received after the session.
     official = {
         row.symbol: (Decimal(str(row.close_price)), row.first_received_at)
         for row in official_rows
+        if row.first_received_at is not None and _kst_date(row.first_received_at) > day
     }
 
     counts = {
         "universe": len(symbols),
         "bar_missing": 0,
+        "unsettled_bar": 0,
         "confirmation_missing": 0,
         "insufficient_history": 0,
         "evaluable": 0,
@@ -175,17 +200,21 @@ async def plan_session(
     evaluations: dict[str, tuple[rules.Evaluation, datetime, str]] = {}
     for symbol in symbols:
         rows = series.get(symbol, [])
-        upto = [(sess, loaded) for sess, loaded in rows if sess <= day]
-        if not upto or upto[-1][0] != day:
+        upto = [item for item in rows if item.session <= day]
+        if not upto or upto[-1].session != day:
             counts["bar_missing"] += 1
             continue
-        bars = [loaded.bar for _, loaded in upto]
+        if not all(item.settled for item in upto):
+            # Any provisional bar in the window makes the history unreliable.
+            counts["unsettled_bar"] += 1
+            continue
+        bars = [item.bar for item in upto]
         if symbol in official:
             close_price, capture_time = official[symbol]
             source = "krx_official_daily"
             bars[-1] = replace(bars[-1], close=close_price)
         else:
-            capture_time = upto[-1][1].received
+            capture_time = upto[-1].received
             source = "kr_candles_1d"
         if capture_time is None:
             counts["confirmation_missing"] += 1
@@ -211,11 +240,7 @@ async def plan_session(
         pool, count=len(performance_a), exclude=frozenset(performance_a)
     )
     counts.update(
-        {
-            "group_a": len(group_a),
-            "group_b": len(group_b),
-            "group_c": len(group_c),
-        }
+        {"group_a": len(group_a), "group_b": len(group_b), "group_c": len(group_c)}
     )
 
     records: list[SignalRecord] = []
@@ -252,21 +277,21 @@ async def plan_session(
     return SessionPlan(session_date=day, records=tuple(records), counts=counts)
 
 
-def _forward_bars(
-    series: Sequence[tuple[date, _Loaded]], signal_day: date, run_day: date
-) -> list[Bar]:
+def _forward_items(
+    series: Sequence[_Loaded], signal_day: date, run_day: date
+) -> list[_Loaded]:
     """Settled, contiguous sessions after the signal, up to the touch window."""
-    by_session = {sess: loaded.bar for sess, loaded in series}
-    forward: list[Bar] = []
+    by_session = {item.session: item for item in series}
+    forward: list[_Loaded] = []
     cursor = signal_day
     for _ in range(rules.TOUCH_WINDOW):
         nxt = next_trading_session(MARKET, cursor)
         if nxt is None or nxt >= run_day:
             break
-        bar = by_session.get(nxt)
-        if bar is None:
+        item = by_session.get(nxt)
+        if item is None or not item.settled:
             break
-        forward.append(bar)
+        forward.append(item)
         cursor = nxt
     return forward
 
@@ -274,18 +299,38 @@ def _forward_bars(
 async def plan_labels(
     session: AsyncSession, *, run_day: date | None = None
 ) -> list[LabelPlan]:
-    """Outcome rows for every recorded signal whose horizons are settled."""
+    """Outcome sets for recorded signals whose horizon 20 is fully settled.
+
+    A signal's rows are written as one set, once, after its last horizon
+    settles. Until then nothing is stored, so no horizon is ever computed from
+    a later, revised version of the same bars.
+    """
     current = run_day if run_day is not None else today_kst()
     signals = (await session.execute(_SIGNALS_SQL, {"run_day": current})).all()
     if not signals:
         return []
+    labelled = {row[0] for row in (await session.execute(_LABELLED_SQL)).all()}
     symbols = sorted({row.symbol for row in signals})
     earliest = min(row.session_date for row in signals)
     series = await _load_bars(session, symbols, earliest, current)
     plans: list[LabelPlan] = []
     for row in signals:
-        forward = _forward_bars(series.get(row.symbol, []), row.session_date, current)
-        rows = rules.label(Decimal(str(row.close)), forward)
-        if rows:
-            plans.append(LabelPlan(signal_id=row.id, rows=tuple(rows)))
+        if row.id in labelled:
+            continue
+        history = series.get(row.symbol, [])
+        signal_item = next(
+            (item for item in history if item.session == row.session_date), None
+        )
+        if signal_item is None or not signal_item.settled:
+            continue
+        forward = _forward_items(history, row.session_date, current)
+        if len(forward) < rules.TOUCH_WINDOW:
+            continue
+        rows = rules.label(Decimal(str(row.close)), [item.bar for item in forward])
+        evidence = max(
+            item.ingested for item in [signal_item, *forward] if item.ingested
+        )
+        plans.append(
+            LabelPlan(signal_id=row.id, rows=tuple(rows), evidence_at=evidence)
+        )
     return plans

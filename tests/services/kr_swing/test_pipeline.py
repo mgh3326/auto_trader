@@ -16,13 +16,14 @@ DAY = date(2026, 4, 14)  # a KRX session with no holiday in the calendar
 RECEIVED = datetime(2026, 4, 15, 8, 30, tzinfo=KST).astimezone(UTC)
 
 
-def _kst_midnight(day: date) -> datetime:
-    return datetime.combine(day, time(0), tzinfo=KST)
+def _kst(day: date, hour: int = 0) -> datetime:
+    return datetime.combine(day, time(hour), tzinfo=KST)
 
 
 def _weekday_series(
     symbol: str, *, rising: bool, value: str = "5000000000"
 ) -> list[SimpleNamespace]:
+    """Weekday bars. Each is ingested the next morning, so it is settled."""
     rows: list[SimpleNamespace] = []
     day = date(2025, 1, 1)
     index = 0
@@ -32,13 +33,14 @@ def _weekday_series(
             rows.append(
                 SimpleNamespace(
                     symbol=symbol,
-                    time=_kst_midnight(day),
+                    time=_kst(day),
                     open=close,
                     high=close,
                     low=close,
                     close=close,
                     value=value,
                     first_received_at=RECEIVED,
+                    ingested_at=_kst(day + timedelta(days=1), 8),
                 )
             )
             index += 1
@@ -55,7 +57,7 @@ class _Rows:
 
 
 class _FakeSession:
-    """Answers the three planning queries by the table each one names."""
+    """Answers the planning queries by the table each one names."""
 
     def __init__(self, universe, bars, official) -> None:
         self._universe = universe
@@ -104,7 +106,6 @@ async def test_plan_records_groups_control_and_display_flag() -> None:
     # the display-only name never enters the pool.
     controls = [r.symbol for r in plan.records if r.grp == "C"]
     assert controls == ["000002"]
-    # Official close wins and carries its own capture time.
     official_row = by_key[("000001", "A")]
     assert official_row.capture_source == "krx_official_daily"
     assert official_row.close == Decimal("999")
@@ -127,6 +128,20 @@ async def test_first_enterable_is_next_regular_open_in_kst() -> None:
 
 
 @pytest.mark.asyncio
+async def test_same_day_ingested_bar_is_never_used() -> None:
+    """A row written on its own session day (hk 7647 after-hours) is missing."""
+    rows = _bars_for({"000001": True})
+    # Re-stamp the signal-day bar as written during the session itself.
+    for row in rows:
+        if row.time == _kst(DAY):
+            row.ingested_at = _kst(DAY, 20)
+    session = _FakeSession(universe=["000001"], bars=rows, official=[])
+    plan = await pipeline.plan_session(session, DAY, run_day=DAY + timedelta(days=1))
+    assert plan.records == ()
+    assert plan.counts["unsettled_bar"] == 1
+
+
+@pytest.mark.asyncio
 async def test_unsettled_session_is_refused_and_writes_nothing() -> None:
     session = _FakeSession(
         universe=["000001"], bars=_bars_for({"000001": True}), official=[]
@@ -146,25 +161,9 @@ async def test_non_session_date_is_refused() -> None:
     assert refused.value.code == "not_a_session"
 
 
-def test_forward_bars_stop_at_run_date_and_at_a_gap() -> None:
-    series = []
-    day = DAY
-    for _ in range(40):
-        day = next_trading_session("kr", day)
-        assert day is not None
-        series.append((day, pipeline._Loaded(_bar(day), RECEIVED)))
-    run_day = series[9][0]
-    forward = pipeline._forward_bars(series, DAY, run_day)
-    assert len(forward) == 9  # sessions strictly before the run date
-
-    gapped = [item for item in series if item[0] != series[2][0]]
-    forward_gap = pipeline._forward_bars(gapped, DAY, date(2026, 12, 31))
-    assert len(forward_gap) == 2  # stops before the missing third session
-
-
-def _bar(day: date) -> rules.Bar:
+def _item(day: date, *, settled: bool = True) -> pipeline._Loaded:
     value = Decimal("100")
-    return rules.Bar(
+    bar = rules.Bar(
         session=day,
         open=value,
         high=value,
@@ -172,3 +171,42 @@ def _bar(day: date) -> rules.Bar:
         close=value,
         value=Decimal("5000000000"),
     )
+    ingested = _kst(day + timedelta(days=1), 8) if settled else _kst(day, 20)
+    return pipeline._Loaded(day, bar, RECEIVED, ingested)
+
+
+def test_forward_items_stop_at_run_date_and_at_a_gap_or_provisional_bar() -> None:
+    series = []
+    day = DAY
+    for _ in range(40):
+        day = next_trading_session("kr", day)
+        assert day is not None
+        series.append(_item(day))
+    run_day = series[9].session
+    assert len(pipeline._forward_items(series, DAY, run_day)) == 9
+
+    gapped = [item for item in series if item.session != series[2].session]
+    assert len(pipeline._forward_items(gapped, DAY, date(2026, 12, 31))) == 2
+
+    provisional = list(series)
+    provisional[2] = _item(series[2].session, settled=False)
+    assert len(pipeline._forward_items(provisional, DAY, date(2026, 12, 31))) == 2
+
+
+def test_commit_refuses_anything_but_the_current_forward_session() -> None:
+    from scripts.kr_swing_record import commit_refusal, label_refusal
+
+    run = date(2026, 12, 7)
+    previous = date(2026, 12, 4)
+    assert commit_refusal(previous, run, previous) is None
+    assert (
+        commit_refusal(date(2026, 12, 3), run, previous)
+        == "not_current_forward_session"
+    )
+    assert commit_refusal(previous, run, None) == "calendar_unknown"
+    assert (
+        commit_refusal(date(2026, 12, 3), date(2026, 12, 4), date(2026, 12, 3))
+        == "before_forward_start"
+    )
+    assert label_refusal(date(2026, 12, 8), run) == "run_date_in_future"
+    assert label_refusal(run, run) is None

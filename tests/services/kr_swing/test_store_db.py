@@ -1,13 +1,17 @@
 """CI-only PostgreSQL contracts for the KR swing tables (hk 8231).
 
-Each test uses a fresh rule_version so earlier runs cannot collide with it; the
-tables are insert-only, so nothing is cleaned up.
+The tables come from the migration's own DDL, installed once per database
+when they are missing. Each test uses a fresh rule_version, so earlier runs
+cannot collide with it. Refusals run in their own savepoint, so the seeded row
+survives each one and every trigger is exercised against a real target.
 """
 
 from __future__ import annotations
 
+import importlib.util
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -15,7 +19,43 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
 from app.services.kr_swing.rules import OutcomeRow
-from app.services.kr_swing.store import SignalRecord, insert_outcomes, insert_signals
+from app.services.kr_swing.store import (
+    SignalRecord,
+    claim_session,
+    insert_outcomes,
+    insert_signals,
+)
+
+_MIGRATION = (
+    Path(__file__).resolve().parents[3]
+    / "alembic"
+    / "versions"
+    / "20261204_hk8231_kr_swing.py"
+)
+
+
+@pytest.fixture
+async def swing_tables(db_session):
+    spec = importlib.util.spec_from_file_location("hk8231_kr_swing_db", _MIGRATION)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    await db_session.execute(text("CREATE SCHEMA IF NOT EXISTS research"))
+    present = (
+        await db_session.execute(
+            text("SELECT to_regclass('research.kr_swing_signals') IS NOT NULL")
+        )
+    ).scalar_one()
+    if not present:
+        for statement in (
+            module._CREATE_SIGNALS,
+            module._CREATE_OUTCOMES,
+            module._CREATE_SESSIONS,
+            *module.GUARD_DDL,
+        ):
+            await db_session.exec_driver_sql(statement)
+    await db_session.commit()
+    return module
 
 
 def _record(rule_version: str) -> SignalRecord:
@@ -35,8 +75,18 @@ def _record(rule_version: str) -> SignalRecord:
 
 
 @pytest.mark.asyncio
-async def test_rerun_inserts_zero_rows(db_session) -> None:
+async def test_claim_is_first_wins_and_a_rerun_inserts_zero_rows(
+    db_session, swing_tables
+) -> None:
     rule_version = f"kr-swing-test-{uuid4().hex}"
+    counts = {"group_a": 1}
+    assert (
+        await claim_session(db_session, rule_version, date(2090, 1, 5), counts) is True
+    )
+    assert (
+        await claim_session(db_session, rule_version, date(2090, 1, 5), counts) is False
+    )
+
     assert await insert_signals(db_session, [_record(rule_version)]) == 1
     assert await insert_signals(db_session, [_record(rule_version)]) == 0
 
@@ -49,18 +99,31 @@ async def test_rerun_inserts_zero_rows(db_session) -> None:
     row = OutcomeRow(
         "horizon", 1, "unfilled_gap", None, None, None, None, None, None, None, None
     )
-    assert await insert_outcomes(db_session, signal_id, [row]) == 1
-    assert await insert_outcomes(db_session, signal_id, [row]) == 0
+    evidence = datetime(2090, 1, 6, 8, 30, tzinfo=UTC)
+    assert await insert_outcomes(db_session, signal_id, [row], evidence) == 1
+    assert await insert_outcomes(db_session, signal_id, [row], evidence) == 0
 
 
 @pytest.mark.asyncio
-async def test_update_and_delete_are_refused_for_the_writer(db_session) -> None:
+async def test_update_and_delete_are_refused_and_the_seed_survives(
+    db_session, swing_tables
+) -> None:
     rule_version = f"kr-swing-test-{uuid4().hex}"
     await insert_signals(db_session, [_record(rule_version)])
+    await db_session.commit()
     for statement in (
         "UPDATE research.kr_swing_signals SET universe_basis = 'x' WHERE rule_version = :rv",
         "DELETE FROM research.kr_swing_signals WHERE rule_version = :rv",
     ):
-        with pytest.raises(DBAPIError):
-            await db_session.execute(text(statement), {"rv": rule_version})
-        await db_session.rollback()
+        with pytest.raises(DBAPIError, match="insert-only"):
+            async with db_session.begin_nested():
+                await db_session.execute(text(statement), {"rv": rule_version})
+    remaining = (
+        await db_session.execute(
+            text(
+                "SELECT count(*) FROM research.kr_swing_signals WHERE rule_version = :rv"
+            ),
+            {"rv": rule_version},
+        )
+    ).scalar_one()
+    assert remaining == 1

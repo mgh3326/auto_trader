@@ -3,10 +3,12 @@
     python -m scripts.kr_swing_record record [--date YYYY-MM-DD] [--commit]
     python -m scripts.kr_swing_record label [--run-date YYYY-MM-DD] [--commit]
 
-``record`` defaults to the previous KRX session before today (KST). A session
-is recorded only once it is settled (strictly before today). ``label`` writes an
-outcome row only when its horizon is settled. Both are dry-run unless
-``--commit`` is passed. Exit codes: 0 done, 2 refused with a closed reason.
+``record`` defaults to the previous KRX session before today (KST). A commit is
+accepted only for the current forward session (the most recent settled session,
+on or after FORWARD_START); a dry run may inspect any settled session. Each
+rule and session is claimed once, so a re-run writes zero rows. ``label``
+writes a signal's outcome set once, after its horizon 20 settles, and refuses
+a run date later than today. Exit codes: 0 done, 2 refused with a closed reason.
 
 The schedule is not registered here; see deploy/dagu/at-kr-swing/.
 """
@@ -21,22 +23,56 @@ from datetime import date
 
 from app.core.timezone import today_kst
 from app.services.kr_swing.pipeline import (
+    FORWARD_START,
     SwingRefused,
     plan_labels,
     plan_session,
 )
-from app.services.kr_swing.store import insert_outcomes, insert_signals
+from app.services.kr_swing.rules import RULE_VERSION
+from app.services.kr_swing.store import claim_session, insert_outcomes, insert_signals
 from app.services.market_events.session_calendar import previous_trading_session
+
+
+def commit_refusal(target: date, run_day: date, previous: date | None) -> str | None:
+    """Closed reason a commit must be refused, or None when it may write."""
+    if previous is None:
+        return "calendar_unknown"
+    if target != previous:
+        return "not_current_forward_session"
+    if target < FORWARD_START:
+        return "before_forward_start"
+    if target >= run_day:
+        return "session_not_settled"
+    return None
+
+
+def label_refusal(run_day: date, today: date) -> str | None:
+    """Closed reason a label run must be refused, or None."""
+    return "run_date_in_future" if run_day > today else None
 
 
 async def _record(day: date | None, *, commit: bool) -> int:
     from app.core.db import AsyncSessionLocal
 
     run_day = today_kst()
-    target = day or previous_trading_session("kr", run_day)
+    previous = previous_trading_session("kr", run_day)
+    target = day or previous
     if target is None:
         print(json.dumps({"status": "refused", "reason": "calendar_unknown"}))
         return 2
+    if commit:
+        reason = commit_refusal(target, run_day, previous)
+        if reason is not None:
+            print(
+                json.dumps(
+                    {
+                        "status": "refused",
+                        "reason": reason,
+                        "session_date": target.isoformat(),
+                    }
+                )
+            )
+            return 2
     async with AsyncSessionLocal() as session:
         try:
             plan = await plan_session(session, target, run_day=run_day)
@@ -52,13 +88,19 @@ async def _record(day: date | None, *, commit: bool) -> int:
             )
             return 2
         inserted = 0
+        status = "dry_run"
         if commit:
-            inserted = await insert_signals(session, plan.records)
+            claimed = await claim_session(session, RULE_VERSION, target, plan.counts)
+            if claimed:
+                inserted = await insert_signals(session, plan.records)
+                status = "committed"
+            else:
+                status = "already_recorded"
             await session.commit()
         print(
             json.dumps(
                 {
-                    "status": "committed" if commit else "dry_run",
+                    "status": status,
                     "session_date": target.isoformat(),
                     "planned": len(plan.records),
                     "inserted": inserted,
@@ -73,20 +115,31 @@ async def _record(day: date | None, *, commit: bool) -> int:
 async def _label(run_day: date | None, *, commit: bool) -> int:
     from app.core.db import AsyncSessionLocal
 
-    current = run_day or today_kst()
+    today = today_kst()
+    current = run_day or today
+    reason = label_refusal(current, today)
+    if reason is not None:
+        print(
+            json.dumps(
+                {"status": "refused", "reason": reason, "run_date": current.isoformat()}
+            )
+        )
+        return 2
     async with AsyncSessionLocal() as session:
         plans = await plan_labels(session, run_day=current)
         inserted = 0
         if commit:
             for plan in plans:
-                inserted += await insert_outcomes(session, plan.signal_id, plan.rows)
+                inserted += await insert_outcomes(
+                    session, plan.signal_id, plan.rows, plan.evidence_at
+                )
             await session.commit()
         print(
             json.dumps(
                 {
                     "status": "committed" if commit else "dry_run",
                     "run_date": current.isoformat(),
-                    "signals_with_rows": len(plans),
+                    "signals_labelled": len(plans),
                     "planned_rows": sum(len(plan.rows) for plan in plans),
                     "inserted": inserted,
                 },
@@ -101,7 +154,7 @@ def _parse(argv: list[str] | None) -> argparse.Namespace:
     sub = parser.add_subparsers(dest="command", required=True)
     record = sub.add_parser("record", help="record signal rows for one session")
     record.add_argument("--date", type=date.fromisoformat, default=None)
-    label = sub.add_parser("label", help="write settled outcome rows")
+    label = sub.add_parser("label", help="write settled outcome sets")
     label.add_argument("--run-date", type=date.fromisoformat, default=None)
     for command in (record, label):
         group = command.add_mutually_exclusive_group()

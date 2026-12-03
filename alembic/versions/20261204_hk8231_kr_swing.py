@@ -17,7 +17,8 @@ depends_on: str | Sequence[str] | None = None
 
 _SIGNALS = "research.kr_swing_signals"
 _OUTCOMES = "research.kr_swing_outcomes"
-_TABLES = (_SIGNALS, _OUTCOMES)
+_SESSIONS = "research.kr_swing_sessions"
+_TABLES = (_SIGNALS, _OUTCOMES, _SESSIONS)
 
 _CREATE_SIGNALS = f"""
 CREATE TABLE {_SIGNALS} (
@@ -56,6 +57,7 @@ CREATE TABLE {_OUTCOMES} (
         touch_result IN ('target', 'stop', 'none_in_window', 'unresolved', 'unfilled')
     ),
     touch_session DATE,
+    evidence_at TIMESTAMPTZ NOT NULL,
     recorded_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     CONSTRAINT uq_kr_swing_outcomes UNIQUE (signal_id, kind, horizon),
     CONSTRAINT ck_kr_swing_outcomes_kind CHECK (
@@ -65,6 +67,17 @@ CREATE TABLE {_OUTCOMES} (
     CONSTRAINT ck_kr_swing_outcomes_fill CHECK (
         (fill_status = 'filled') = (entry_price IS NOT NULL)
     )
+)
+"""
+
+
+_CREATE_SESSIONS = f"""
+CREATE TABLE {_SESSIONS} (
+    rule_version TEXT NOT NULL CHECK (btrim(rule_version) <> ''),
+    session_date DATE NOT NULL,
+    group_counts JSONB NOT NULL,
+    recorded_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (rule_version, session_date)
 )
 """
 
@@ -104,6 +117,8 @@ def upgrade() -> None:
     # expand-contract: contract-step 8231
     op.execute(_CREATE_OUTCOMES)
     # expand-contract: contract-step 8231
+    op.execute(_CREATE_SESSIONS)
+    # expand-contract: contract-step 8231
     for statement in GUARD_DDL:
         op.execute(statement)
     # Stage-4 roles may not exist in development or CI databases, so each grant
@@ -112,7 +127,7 @@ def upgrade() -> None:
     op.execute(
         """DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'at_app') THEN
         GRANT SELECT, INSERT ON research.kr_swing_signals,
-            research.kr_swing_outcomes TO at_app;
+            research.kr_swing_outcomes, research.kr_swing_sessions TO at_app;
         GRANT USAGE, SELECT ON SEQUENCE research.kr_swing_signals_id_seq,
             research.kr_swing_outcomes_id_seq TO at_app;
         END IF; END $$"""
@@ -139,5 +154,7 @@ def downgrade() -> None:
     op.execute(f"DROP TABLE {_OUTCOMES}")
     # expand-contract: contract-step 8231
     op.execute(f"DROP TABLE {_SIGNALS}")
+    # expand-contract: contract-step 8231
+    op.execute(f"DROP TABLE {_SESSIONS}")
     # expand-contract: contract-step 8231
     op.execute("DROP FUNCTION research.kr_swing_reject_mutation()")

@@ -38,12 +38,23 @@ _INSERT_OUTCOME = text(
     """
     INSERT INTO research.kr_swing_outcomes (
         signal_id, kind, horizon, fill_status, entry_session, entry_price,
-        exit_session, net_return, mfe, mae, touch_result, touch_session
+        exit_session, net_return, mfe, mae, touch_result, touch_session,
+        evidence_at
     ) VALUES (
         :signal_id, :kind, :horizon, :fill_status, :entry_session, :entry_price,
-        :exit_session, :net_return, :mfe, :mae, :touch_result, :touch_session
+        :exit_session, :net_return, :mfe, :mae, :touch_result, :touch_session,
+        :evidence_at
     )
     ON CONFLICT (signal_id, kind, horizon) DO NOTHING
+    """
+)
+
+_CLAIM_SESSION = text(
+    """
+    INSERT INTO research.kr_swing_sessions (rule_version, session_date, group_counts)
+    VALUES (:rule_version, :session_date, CAST(:group_counts AS jsonb))
+    ON CONFLICT (rule_version, session_date) DO NOTHING
+    RETURNING session_date
     """
 )
 
@@ -87,10 +98,36 @@ async def insert_signals(session: AsyncSession, records: Sequence[SignalRecord])
     return inserted
 
 
+async def claim_session(
+    session: AsyncSession,
+    rule_version: str,
+    session_date: date,
+    counts: dict[str, int],
+) -> bool:
+    """Claim one rule and session. True only for the first claim, which then owns the cohort.
+
+    The claim row is written in the same transaction as the cohort, so a
+    completed run (including an empty cohort) and any concurrent retry cannot
+    both add signal rows for the same session.
+    """
+    result = await session.execute(
+        _CLAIM_SESSION,
+        {
+            "rule_version": rule_version,
+            "session_date": session_date,
+            "group_counts": json.dumps(counts, sort_keys=True),
+        },
+    )
+    return result.first() is not None
+
+
 async def insert_outcomes(
-    session: AsyncSession, signal_id: int, rows: Sequence[OutcomeRow]
+    session: AsyncSession,
+    signal_id: int,
+    rows: Sequence[OutcomeRow],
+    evidence_at: datetime,
 ) -> int:
-    """Insert outcome rows for one signal. Returns the number inserted."""
+    """Insert one signal's outcome set. Returns the number inserted."""
     inserted = 0
     for row in rows:
         result = await session.execute(
@@ -108,6 +145,7 @@ async def insert_outcomes(
                 "mae": row.mae,
                 "touch_result": row.touch_result,
                 "touch_session": row.touch_session,
+                "evidence_at": evidence_at,
             },
         )
         inserted += int(result.rowcount or 0)
