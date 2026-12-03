@@ -224,19 +224,16 @@ async def strategy_activity(
         thesis_dates, sources["long_horizon_theses"] = await _source(
             db,
             "long_horizon_theses",
-            f"""
+            """
             SELECT MIN(latest.next_review_date) AS next_review_date
               FROM (
-                    SELECT DISTINCT ON (p.market, p.symbol)
-                           p.market, p.symbol, p.horizon, p.next_review_date
-                      FROM public.level_plan_batches b
-                      JOIN public.level_plans p
-                        ON p.batch_id = b.id AND p.market = b.market
-                     WHERE b.market = ANY(CAST(:markets AS text[]))
-                       AND {live_batch_predicate("b")}
-                     ORDER BY p.market, p.symbol, b.observed_at DESC, b.id DESC, p.id DESC
+                    SELECT DISTINCT ON (t.account_ref, t.market, t.symbol)
+                           t.account_ref, t.market, t.symbol, t.next_review_date
+                      FROM review.long_horizon_theses t
+                     WHERE t.market = ANY(CAST(:markets AS text[]))
+                     ORDER BY t.account_ref, t.market, t.symbol,
+                              t.created_at DESC, t.id DESC
               ) latest
-             WHERE latest.horizon = 'long' AND latest.next_review_date IS NOT NULL
             """,
             {"markets": plan_markets},
         )

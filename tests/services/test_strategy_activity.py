@@ -143,8 +143,12 @@ async def test_activity_is_bounded_read_only_and_keeps_watch_and_fill_sources_se
     thesis_sql = next(
         sql for sql in db.statements if "SELECT MIN(latest.next_review_date)" in sql
     )
+    assert "FROM review.long_horizon_theses t" in thesis_sql
+    assert "DISTINCT ON (t.account_ref, t.market, t.symbol)" in thesis_sql
+    assert "t.created_at DESC, t.id DESC" in thesis_sql
+    assert "public.level_plan_batches" not in thesis_sql
     assert "params ->> 'account' IS DISTINCT FROM 'kis_mock'" in watch_sql
-    assert "params ->> 'account' IS DISTINCT FROM 'kis_mock'" in thesis_sql
+    assert db.parameters[db.statements.index(thesis_sql)] == {"markets": ["us"]}
     assert all(
         statement.lstrip().upper().startswith(("SELECT", "WITH"))
         for statement in db.statements
