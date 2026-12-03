@@ -21,9 +21,14 @@ Priority, first match wins:
 2. ``benzinga:analyst_rating`` / ``naver_research:goal_price`` — US: Benzinga ``analyst_rating`` rows (rating action and
    price target current vs prior); KR: ``research_reports`` Naver goal price vs
    the same broker's previous goal price for the symbol. Last 3 sessions.
-3. ``<source>:earnings`` — US: ``eps``/``revenue`` actual vs estimate of a
+3. ``benzinga:analyst_insight`` — US, only for symbols the step above left
+   missing: the newest in-window Benzinga ``analyst_insight`` row, mapped by the
+   closed ``action`` / ``rating`` table of ``insight_direction`` (the calendar
+   above covers ~29 large caps; insights cover every US symbol). Last 3
+   sessions. Insight narrative text is never read.
+4. ``<source>:earnings`` — US: ``eps``/``revenue`` actual vs estimate of a
    released earnings event, within 2 sessions after the release.
-4. Otherwise missing.
+5. Otherwise missing.
 
 Point-in-time, in the shape of ``non_price.py``: the provider time and our own
 first receipt must both fall before the cutoff, and the row (and its value row)
@@ -58,6 +63,7 @@ from app.services.us_premarket_forward.rules import benzinga_release_instant
 SOURCE_TOSS_AI = "toss_ai"
 SOURCE_BENZINGA_ANALYST = "benzinga:analyst_rating"
 SOURCE_NAVER_ANALYST = "naver_research:goal_price"
+SOURCE_BENZINGA_INSIGHT = "benzinga:analyst_insight"
 
 # The hk 7857 store's relation. Its column contract (symbol, base_date DATE,
 # signal_direction, observed_at, first_received_at, ingested_at) is pinned by
@@ -169,6 +175,88 @@ def analyst_direction(
     )
     if any(value not in (None, "") for value in evidence):
         return 0
+    return None
+
+
+_INSIGHT_BY_RATING_ACTIONS = frozenset({"assumes", "resumes", "reinstates"})
+_INSIGHT_NEUTRAL_ACTIONS = frozenset({"maintains", "reiterates"})
+_INSIGHT_RATING_UP = frozenset(
+    {
+        "buy",
+        "strong buy",
+        "overweight",
+        "outperform",
+        "market outperform",
+        "sector outperform",
+        "accumulate",
+        "positive",
+        "top pick",
+        "conviction buy",
+    }
+)
+_INSIGHT_RATING_DOWN = frozenset(
+    {
+        "sell",
+        "strong sell",
+        "underweight",
+        "underperform",
+        "market underperform",
+        "sector underperform",
+        "reduce",
+        "negative",
+    }
+)
+_INSIGHT_RATING_NEUTRAL = frozenset(
+    {
+        "hold",
+        "neutral",
+        "equal-weight",
+        "equal weight",
+        "market perform",
+        "sector perform",
+        "sector weight",
+        "peer perform",
+        "in-line",
+        "perform",
+        "market weight",
+    }
+)
+
+
+def _insight_rating_direction(rating: object) -> int | None:
+    if not isinstance(rating, str):
+        return None
+    token = rating.strip().lower()
+    if token in _INSIGHT_RATING_UP:
+        return 1
+    if token in _INSIGHT_RATING_DOWN:
+        return -1
+    if token in _INSIGHT_RATING_NEUTRAL:
+        return 0
+    return None
+
+
+def insight_direction(action: object, rating: object) -> int | None:
+    """Direction of one Benzinga ``analyst_insight`` row, ``None`` unanswered.
+
+    Closed tables over the provider's ``action`` and ``rating`` strings
+    (case-insensitive, trimmed). An upgrade / downgrade states its own
+    direction; ``maintains`` / ``reiterates`` is explicit neutral; initiations
+    and (re)assumptions take the direction of the rating. Anything outside the
+    tables — including an empty action — does not answer. The insight narrative
+    is never read (hard rule 1).
+    """
+    if not isinstance(action, str):
+        return None
+    token = action.strip().lower()
+    if token.startswith("upgrade"):
+        return 1
+    if token.startswith("downgrade"):
+        return -1
+    if token in _INSIGHT_NEUTRAL_ACTIONS:
+        return 0
+    if token.startswith("initiate") or token in _INSIGHT_BY_RATING_ACTIONS:
+        return _insight_rating_direction(rating)
     return None
 
 
@@ -335,6 +423,28 @@ _US_ANALYST = """
     LEFT JOIN public.market_event_values v
       ON v.event_id = e.id AND v.metric_name = 'price_target'
     WHERE e.market = 'us' AND e.category = 'analyst_rating'
+      AND e.source = 'benzinga' AND e.symbol IN :symbols
+      AND e.event_date BETWEEN :floor_day AND :day
+      AND e.first_received_at IS NOT NULL AND e.first_received_at < :cutoff
+      AND e.created_at < :cutoff AND e.updated_at < :cutoff
+      AND (e.revised_at IS NULL OR e.revised_at < :cutoff)
+    ORDER BY e.symbol, e.event_date DESC, e.first_received_at DESC, e.id DESC
+"""
+
+_US_INSIGHT = """
+    SELECT e.id, e.event_uuid, e.symbol, e.event_date,
+           e.provider_updated_at, e.provider_created_at, e.first_received_at,
+           e.created_at, e.updated_at, e.revised_at, e.raw_payload_json,
+           va.value_details->>'value' AS action_value,
+           va.created_at AS action_created_at, va.updated_at AS action_updated_at,
+           vr.value_details->>'value' AS rating_value,
+           vr.created_at AS rating_created_at, vr.updated_at AS rating_updated_at
+    FROM public.market_events e
+    LEFT JOIN public.market_event_values va
+      ON va.event_id = e.id AND va.metric_name = 'action'
+    LEFT JOIN public.market_event_values vr
+      ON vr.event_id = e.id AND vr.metric_name = 'rating'
+    WHERE e.market = 'us' AND e.category = 'analyst_insight'
       AND e.source = 'benzinga' AND e.symbol IN :symbols
       AND e.event_date BETWEEN :floor_day AND :day
       AND e.first_received_at IS NOT NULL AND e.first_received_at < :cutoff
@@ -521,6 +631,89 @@ async def _apply_us_analyst(
         )
 
 
+def _insight_field(
+    row: Any, name: str, payload: Mapping[str, Any], cutoff: datetime
+) -> object:
+    """A stored value row when it was written before the cutoff, else raw."""
+    value = row[f"{name}_value"]
+    created = _aware(row[f"{name}_created_at"])
+    updated = _aware(row[f"{name}_updated_at"])
+    if (
+        value is not None
+        and created is not None
+        and updated is not None
+        and created < cutoff
+        and updated < cutoff
+    ):
+        return value
+    return payload.get(name)
+
+
+def _insight_provider_time(row: Any, payload: Mapping[str, Any]) -> datetime | None:
+    stamped = _aware(row["provider_updated_at"]) or _aware(row["provider_created_at"])
+    if stamped is not None:
+        return stamped
+    raw = payload.get("updated")
+    if isinstance(raw, bool) or not isinstance(raw, int | float | str):
+        return None
+    try:
+        return datetime.fromtimestamp(float(raw), tz=UTC)
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+async def _apply_us_insight(
+    db: AsyncSession,
+    symbols: Sequence[str],
+    result: dict[str, EventDirection],
+    cutoff: datetime,
+    day: date,
+) -> None:
+    pending = [symbol for symbol in symbols if result[symbol].missing]
+    if not pending:
+        return
+    rows = await _fetch(
+        db,
+        _US_INSIGHT,
+        {
+            "symbols": pending,
+            "day": day,
+            "floor_day": day - timedelta(days=_LOOKBACK_DAYS),
+            "cutoff": cutoff,
+        },
+    )
+    for row in rows:
+        symbol = row["symbol"]
+        if not result[symbol].missing:
+            continue
+        if not within_last_sessions(
+            "us", day, row["event_date"], ANALYST_WINDOW_SESSIONS
+        ):
+            continue
+        payload = row["raw_payload_json"]
+        payload = payload if isinstance(payload, Mapping) else {}
+        received_at = _aware(row["first_received_at"])
+        provider_time = _insight_provider_time(row, payload)
+        observed_at = provider_time or received_at
+        if not _missibility(
+            observed_at=observed_at, received_at=received_at, cutoff=cutoff
+        ):
+            continue
+        direction = insight_direction(
+            _insight_field(row, "action", payload, cutoff),
+            _insight_field(row, "rating", payload, cutoff),
+        )
+        if direction is None:
+            continue
+        result[symbol] = EventDirection(
+            direction,
+            SOURCE_BENZINGA_INSIGHT,
+            _event_ref(row["event_uuid"]) or _digest_ref("me", str(row["id"])),
+            observed_at,
+            received_at,
+        )
+
+
 def _kr_candidates(row: Any, symbol: str) -> dict[str, Any] | None:
     candidates = row["symbol_candidates"]
     if not isinstance(candidates, list):
@@ -688,5 +881,6 @@ async def event_direction(
         await _apply_kr_analyst(db, requested, result, cutoff, day, zone)
     else:
         await _apply_us_analyst(db, requested, result, cutoff, day)
+        await _apply_us_insight(db, requested, result, cutoff, day)
         await _apply_earnings(db, requested, result, cutoff, day)
     return result

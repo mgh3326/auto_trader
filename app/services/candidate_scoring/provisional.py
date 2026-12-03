@@ -43,6 +43,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.candidate_scoring.event_direction import (
     SOURCE_BENZINGA_ANALYST,
+    SOURCE_BENZINGA_INSIGHT,
     SOURCE_NAVER_ANALYST,
     SOURCE_TOSS_AI,
     event_direction,
@@ -101,6 +102,7 @@ USED_LABEL = "점수 반영 · 미검증"
 EVENT_DIRECTION_LABELS: dict[str, str] = {
     SOURCE_TOSS_AI: "toss_ai",
     SOURCE_BENZINGA_ANALYST: "analyst_action",
+    SOURCE_BENZINGA_INSIGHT: "analyst_action",
     SOURCE_NAVER_ANALYST: "analyst_action",
 }
 
