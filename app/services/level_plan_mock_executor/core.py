@@ -164,6 +164,12 @@ class LegView:
     filled_qty: Decimal = _ZERO
     #: Quantity actually received (buy fills net of a base-asset commission).
     net_qty: Decimal | None = None
+    #: Positively proven to have stopped before the POST (zero fill, no order). Such
+    #: a leg consumed no send, so it does not spend the stop attempt budget.
+    no_order: bool = False
+    #: A stop trigger was journaled before this leg was cancelled for it, so the
+    #: stop stays latched even if the quote that fired it is gone by the next pass.
+    stop_cancel: bool = False
 
     @property
     def working(self) -> bool:
@@ -380,7 +386,7 @@ def decide(
     problem = _quote_problem(quote, plan, now)
     bid = quote.best_bid if (quote is not None and problem is None) else None
     stop_hit = bid is not None and stop is not None and bid <= stop
-    latched = bool(stops)
+    latched = bool(stops) or any(leg.stop_cancel for leg in episode.legs)
 
     if latched or stop_hit:
         return _decide_stop(episode, bid, stop_hit)
@@ -462,7 +468,8 @@ def _decide_stop(episode: Episode, bid: Decimal | None, stop_hit: bool) -> Decis
     position = episode.position
     if position <= 0:
         return _hold("flat")
-    if len(stops) >= LOCKED_LIMITS["max_stop_attempts"]:
+    sent = [leg for leg in stops if not leg.no_order]
+    if len(sent) >= LOCKED_LIMITS["max_stop_attempts"]:
         return _hold("stop_attempts_exhausted")
     if bid is None:
         return _hold("stop_waiting_for_fresh_quote")

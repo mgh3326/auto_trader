@@ -358,3 +358,27 @@ def test_position_is_proven_net_less_sell_fills():
     )
     assert episode.position == Decimal("1.000")
     assert core.Episode(plan()).position == 0
+
+
+def test_a_journaled_stop_cancel_keeps_the_stop_latched_without_a_quote_or_stop_row():
+    # the target was cancelled for the stop, then the fresh bid was lost; no stop row
+    # exists yet. The stop is still latched: it waits for a fresh quote, and sells the
+    # proven position even if that quote has recovered above the stop.
+    episode = core.Episode(
+        plan(),
+        entry=leg("entry", "filled", filled="2"),
+        target=leg("target", "canceled", side="sell", stop_cancel=True),
+    )
+    assert decide(episode, None).reason == "stop_waiting_for_fresh_quote"
+    (action,) = decide(episode, quote(bid="101", ask="101.5")).actions
+    assert (action.leg, action.side, action.qty) == ("stop", "sell", D("2"))
+    assert action.reason == "stop_latched_remainder"
+
+
+def test_a_target_cancelled_without_a_stop_trigger_does_not_latch_the_stop():
+    episode = core.Episode(
+        plan(),
+        entry=leg("entry", "filled", filled="2"),
+        target=leg("target", "canceled", side="sell"),
+    )
+    assert decide(episode, quote(bid="101", ask="101.5")).actions == ()

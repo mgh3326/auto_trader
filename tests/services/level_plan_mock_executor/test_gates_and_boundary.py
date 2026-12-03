@@ -133,7 +133,7 @@ def test_cli_modes_are_exclusive_and_venue_is_required(capsys):
     with pytest.raises(SystemExit):
         script.main(["--once"])
     with pytest.raises(SystemExit):
-        script.main(["--venue", "alpaca_paper", "--once"])
+        script.main(["--venue", "ftx", "--once"])
 
 
 def test_locked_limits_are_constants_and_asserted(monkeypatch):
@@ -152,13 +152,19 @@ def test_locked_limits_are_constants_and_asserted(monkeypatch):
 #: reader; no live broker, order or approval module is on this list.
 ALLOWED_MODULES = {
     "app.core.db",
+    "app.services.brokers.alpaca.config",
+    "app.services.brokers.alpaca.endpoints",
+    "app.services.brokers.alpaca.exceptions",
+    "app.services.brokers.alpaca.schemas",
     "app.services.brokers.binance.demo.errors",
     "app.services.brokers.binance.demo.quantity",
     "app.services.level_plans",
     "app.services.level_plans.service",
+    "app.services.market_events.session_calendar",
     "app.services.mock_strategy.crypto_brokers",
     "app.services.mock_strategy.crypto_orders",
     "app.services.mock_strategy.recorder",
+    "app.services.mock_strategy.us_broker",
 }
 OWN_PREFIX = "app.services.level_plan_mock_executor"
 GUARDED = (*sorted(PACKAGE.glob("*.py")), SCRIPT)
