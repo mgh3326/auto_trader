@@ -10,8 +10,11 @@ no session middleware. The confirm header is the per-action confirmation: it mus
 equal the body's idempotency key, and anything else makes E1 answer
 ``confirm_required``.
 
-There is no way to create an intent here. A body with any field outside E1's child
-request is refused, so a caller cannot name an account.
+A child request cannot create an intent: a body with any field outside E1's child
+request is refused, so a caller cannot name an account. The one way to create an
+intent is ``POST /level-plans/{plan_id}/versions/{version}/intents`` (hk 8214), which
+runs the level plan issuer over a stored plan version: the body names no account,
+price or quantity, only the holding and, for a reduce row, the legs.
 """
 
 from __future__ import annotations
@@ -44,9 +47,34 @@ from app.services.execution_intent_gateway.exposure import (
     build_kis_exposure,
     build_upbit_exposure,
 )
-from app.services.execution_intent_gateway.gateway import IntentGateway
+from app.services.execution_intent_gateway.gateway import (
+    GATEWAY_ENABLED_ENV,
+    GatewayOutcome,
+    IntentGateway,
+)
 from app.services.execution_intent_gateway.kis_mock_forwarder import KisMockForwarder
 from app.services.execution_intent_gateway.kis_us_day_shadow import KisUsDayShadowPath
+from app.services.execution_intent_gateway.level_plan_funding import Funding
+from app.services.execution_intent_gateway.level_plan_funding_io import (
+    KisMockCashReader,
+    SqlAccountLock,
+    SqlFundingRecorder,
+)
+from app.services.execution_intent_gateway.level_plan_issue_http import (
+    InvalidIssueRequest,
+    IssueBody,
+    IssueDeps,
+    VersionNotFound,
+    confirm_text,
+    issue_version,
+)
+from app.services.execution_intent_gateway.level_plan_issuer import (
+    kis_mock_account_ref,
+)
+from app.services.execution_intent_gateway.level_plan_source import (
+    SqlLevelPlanSource,
+)
+from app.services.execution_intent_gateway.plan_binding import SqlPlanGuard
 from app.services.execution_intent_gateway.query import (
     IntentFillsReader,
     LedgerEvidenceReader,
@@ -144,13 +172,47 @@ def get_kis_us_day_shadow() -> KisUsDayShadowPath:
 
 
 def get_intent_gateway() -> IntentGateway:
-    store = SqlAlchemyGatewayStore(AsyncSessionLocal)
+    """The served gateway, with the v3 plan guard at both of its places.
+
+    A v3 child (a daily_plan row or a level plan version) is decided under the plan
+    row lock: at reservation inside the store's transaction, and again just before
+    the send inside the gateway. Without the guard every v3 submit or amend is
+    refused ``plan_guard_unavailable`` (hk 8214).
+    """
+    guard = SqlPlanGuard(AsyncSessionLocal)
+    store = SqlAlchemyGatewayStore(AsyncSessionLocal, plan_guard=guard)
     return IntentGateway(
         store=store,
         forwarders={"kis_mock": KisMockForwarder(journal=store)},
         kill_switch=PostgresKillSwitchStore(),
         upbit=get_upbit_path(),
+        plan_guard=guard,
         kis_us_day_shadow=get_kis_us_day_shadow(),
+    )
+
+
+def get_level_plan_issue_deps(
+    gateway: Annotated[IntentGateway, Depends(get_intent_gateway)],
+) -> IssueDeps:
+    """The issuer's stores, the account's cash and lock, and the gateway's cancel."""
+    store = SqlAlchemyGatewayStore(AsyncSessionLocal)
+
+    async def cancel(child: Any) -> GatewayOutcome:
+        # The issuer asks for the cancel of an order of its own that is still
+        # working; the request is its own, so the confirmation is too.
+        return await gateway.handle(child, confirm=True)
+
+    return IssueDeps(
+        source=SqlLevelPlanSource(AsyncSessionLocal),
+        evidence=SqlLedgerEvidenceReader(AsyncSessionLocal),
+        writer=store,
+        funding=Funding(
+            cash=KisMockCashReader(),
+            lock=SqlAccountLock(),
+            recorder=SqlFundingRecorder(AsyncSessionLocal),
+        ),
+        cancel=cancel,
+        account_ref=kis_mock_account_ref,
     )
 
 
@@ -239,6 +301,45 @@ async def post_child(
         # submit under a new key. The request is not valid for the account.
         raise HTTPException(status_code=422, detail=outcome.reason)
     return JSONResponse(dataclasses.asdict(outcome))
+
+
+@router.post("/level-plans/{plan_id}/versions/{version}/intents")
+async def post_level_plan_intents(
+    plan_id: int,
+    version: int,
+    request: Request,
+    deps: Annotated[IssueDeps, Depends(get_level_plan_issue_deps)],
+) -> JSONResponse:
+    """Issue the v3 intents of one level plan version (hk 8214).
+
+    Gates, in order and before any read: the E1 setting, then the per-call
+    confirmation (``lp:<plan_id>:<version>`` in the confirm header). The route
+    setting and the token are the router's own. A refusal of the issuer is an
+    answer (HTTP 200, ``status: refused`` with its closed code); only a missing
+    plan or version, a bad body or an unavailable store is not.
+    """
+    if os.environ.get(GATEWAY_ENABLED_ENV) != "true":
+        raise HTTPException(status_code=403, detail="gateway_disabled")
+    supplied = request.headers.get(CONFIRM_HEADER, "")
+    if not hmac.compare_digest(
+        supplied.encode(), confirm_text(plan_id, version).encode()
+    ):
+        raise HTTPException(status_code=403, detail="confirm_required")
+    payload = await _read_bounded_json(request)
+    try:
+        body = IssueBody.model_validate(payload)
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail="invalid_issue_request") from exc
+    try:
+        answer = await issue_version(deps, plan_id=plan_id, version=version, body=body)
+    except VersionNotFound as exc:
+        raise HTTPException(status_code=404, detail=exc.code) from exc
+    except InvalidIssueRequest as exc:
+        raise HTTPException(status_code=422, detail=exc.code) from exc
+    except Exception as exc:  # noqa: BLE001 - nothing is guessed about what was stored
+        logger.error("level plan issuance raised: error_class=%s", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="gateway_unavailable") from exc
+    return JSONResponse(answer)
 
 
 @router.get("/shadow/kis-us-day/children/{idempotency_key}")

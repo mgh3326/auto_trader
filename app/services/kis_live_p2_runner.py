@@ -28,8 +28,15 @@ from app.services.kis_live_p2_limits import (
 )
 from app.services.kis_live_p2_recovery import recover_leg
 from app.services.kis_live_p2_toss_recovery import recover_toss_leg
+from app.services.pilot_safety.level_plan_pick import (
+    PlanLoader,
+    load_newest_live_plan,
+    select_level_plan,
+)
 
 Broker = Literal["kis", "toss"]
+# The level plan market P2 selects its entry symbol from (hk 8213).
+P2_PLAN_MARKET = "kr_nxt"
 
 SYMBOLS = (
     "005930",
@@ -153,18 +160,37 @@ async def run_once(
     journal: PilotJournal,
     *,
     session: Session,
-    symbol: str,
+    symbol: str | None = None,
+    level_plan_id: int | None = None,
     confirm: bool = False,
     clock: Callable[[], datetime] = _now,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     broker_name: Broker = "kis",
+    plan_loader: PlanLoader = load_newest_live_plan,
 ) -> dict[str, Any]:
-    if symbol not in SYMBOLS:
+    if (symbol is None) == (level_plan_id is None):
+        raise ValueError("pass exactly one of symbol or level_plan_id")
+    if symbol is not None and symbol not in SYMBOLS:
         raise ValueError("symbol is outside the registered P2 schedule")
     if broker_name not in ("kis", "toss"):
         raise ValueError("P2 broker must be kis or toss")
     run_start = clock().astimezone(KST)
     deadlines = session_deadlines(session, run_start)
+    # hk 8213: a plan id only selects the entry symbol and tags the buy claim.
+    # It is checked here, before any broker, Redis or journal write.
+    plan_report: dict[str, Any] = {}
+    plan_tag: dict[str, Any] = {}
+    if symbol is None:
+        pick = await select_level_plan(
+            level_plan_id,
+            market=P2_PLAN_MARKET,
+            pilot_symbols=SYMBOLS,
+            now=run_start,
+            loader=plan_loader,
+        )
+        symbol = pick.symbol
+        plan_report = pick.report()
+        plan_tag = pick.claim_tag()
     marketable = (run_start.date().toordinal() + SYMBOLS.index(symbol)) % 2 == 0
     if broker_name == "toss" and session not in TOSS_SESSIONS:
         # Toss's integrated afterMarket spans KRX and NXT, and its order request
@@ -188,7 +214,7 @@ async def run_once(
             "new_order_cutoff": deadlines.new_order_cutoff.isoformat(),
             "cancel_cutoff": deadlines.cancel_cutoff.isoformat(),
             "krx_after_market": "unsupported_by_documented_api",
-        }
+        } | plan_report
     if not confirm:
         return {
             "mode": "dry_run",
@@ -200,7 +226,7 @@ async def run_once(
             "new_order_cutoff": deadlines.new_order_cutoff.isoformat(),
             "cancel_cutoff": deadlines.cancel_cutoff.isoformat(),
             "krx_after_market": "unsupported_by_documented_api",
-        }
+        } | plan_report
     if os.environ.get(GATE) != "true":
         raise PermissionError("P2 live gate must be exactly true")
     if broker_name == "toss" and os.environ.get(toss_broker.TOSS_GATE) != "true":
@@ -317,6 +343,9 @@ async def run_once(
             entry_quantity if entry_quantity is not None else p2_order_quantity(price)
         )
         claimed = False
+        # Only the entry the plan authorized carries its provenance; a sell of an
+        # open position never does, even when a plan id was given.
+        claim_tag = plan_tag if side == "buy" else {}
         route: dict[str, Any] = (
             {
                 "broker": "toss",
@@ -342,6 +371,7 @@ async def run_once(
             entry_id: str | None = entry_id,
             entry_price: int | None = entry_price,
             route: dict[str, Any] = route,
+            claim_tag: dict[str, Any] = claim_tag,
             quantity: int = quantity,
         ) -> None:
             nonlocal claimed
@@ -371,6 +401,7 @@ async def run_once(
                     "entry_signal_id": entry_id,
                     "entry_price": entry_price,
                 }
+                | claim_tag
                 | route,
             )
             claimed = True

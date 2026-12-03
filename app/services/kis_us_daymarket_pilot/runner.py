@@ -55,6 +55,11 @@ from app.services.kis_us_daymarket_pilot.session import (
     current_window,
 )
 from app.services.pilot_safety.alerts import alert
+from app.services.pilot_safety.level_plan_pick import (
+    PlanLoader,
+    load_newest_live_plan,
+    select_level_plan,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -64,6 +69,8 @@ _WAITABLE_EXIT_BLOCKS = frozenset(
     {"blocked_by_loss_sell_guard", "exit_below_entry", "exit_book_unusable"}
 )
 WindowLoader = Callable[[datetime], Awaitable[DayMarketWindow | None]]
+# The level plan market P6 selects its entry symbol from (hk 8213).
+P6_PLAN_MARKET = "us_day"
 _FILL_TERMINAL = frozenset({"filled"})
 _TERMINAL_KINDS = frozenset({"filled", "cancelled", "rejected"})
 _NO_FILL_TERMINAL = frozenset({"cancelled", "expired", "rejected"})
@@ -192,6 +199,7 @@ class _Round:
         sleep: Callable[[float], Awaitable[None]],
         window: DayMarketWindow,
         account_ref: str,
+        plan_tag: dict[str, Any] | None = None,
     ) -> None:
         self.journal = journal
         self.broker = broker
@@ -199,6 +207,8 @@ class _Round:
         self.sleep = sleep
         self.window = window
         self.account_ref = account_ref
+        # hk 8213: provenance of a level plan id; merged into buy claims only.
+        self.plan_tag: dict[str, Any] = dict(plan_tag or {})
         self.reported_positions: set[str] = set()
         # Symbols other than the requested one with an open pilot position.
         self.other_open_positions: list[str] = []
@@ -393,7 +403,6 @@ class _Round:
         price: Decimal,
         book: DaytimeBook,
         position: OpenPosition | None = None,
-        held_before: Decimal | None = None,
     ) -> str:
         if (side == "sell") != (position is not None):
             raise ValueError("a sell names its open position; a buy names none")
@@ -416,10 +425,7 @@ class _Round:
             "entry_signal_id": position.signal_id if position else None,
             "entry_price": str(position.entry_price) if position else None,
             "window_closes": self.window.closes.isoformat(),
-        }
-        if held_before is not None:
-            # Evidence only: an add-on buy lands on shares the pilot does not own.
-            payload["account_held_before"] = str(held_before)
+        } | (self.plan_tag if side == "buy" else {})
         claimed = False
         self.refusal = None
 
@@ -509,17 +515,36 @@ class _Round:
 async def run_once(
     journal: PilotJournal,
     *,
-    symbol: str,
+    symbol: str | None = None,
+    level_plan_id: int | None = None,
     confirm: bool = False,
     broker: PilotBroker | None = None,
     clock: Callable[[], datetime] = _now,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     window_loader: WindowLoader = current_window,
+    plan_loader: PlanLoader = load_newest_live_plan,
 ) -> dict[str, Any]:
     assert_limits_locked()
-    if symbol not in SYMBOLS:
+    if (symbol is None) == (level_plan_id is None):
+        raise ValueError("pass exactly one of symbol or level_plan_id")
+    if symbol is not None and symbol not in SYMBOLS:
         raise ValueError("symbol is outside the locked P6 set")
     now = clock()
+    # hk 8213: a plan id only selects the entry symbol and tags the buy claim.
+    # It is checked before the window (network) or any journal write.
+    plan_report: dict[str, Any] = {}
+    plan_tag: dict[str, Any] = {}
+    if symbol is None:
+        pick = await select_level_plan(
+            level_plan_id,
+            market=P6_PLAN_MARKET,
+            pilot_symbols=SYMBOLS,
+            now=now,
+            loader=plan_loader,
+        )
+        symbol = pick.symbol
+        plan_report = pick.report()
+        plan_tag = pick.claim_tag()
     window = await window_loader(now)
     if not confirm:
         return {
@@ -531,7 +556,7 @@ async def run_once(
             "exit": "limit_at_best_ask",
             "window": _window_payload(window),
             "accepts_entry": window is not None and window.accepts_entry(now),
-        }
+        } | plan_report
     if os.environ.get(GATE) != "true":
         raise PermissionError("P6 live gate must be exactly true")
     if window is None:
@@ -558,7 +583,9 @@ async def run_once(
         return {"status": "no_day_market_window", "reason": "no_day_market_window"}
     broker = broker or KisDaymarketBroker()
     account_ref = broker.account_reference()
-    state = _Round(journal, broker, clock, sleep, window, account_ref)
+    state = _Round(
+        journal, broker, clock, sleep, window, account_ref, plan_tag=plan_tag
+    )
     result = await _drive(state, symbol)
     if state.other_open_positions:
         result.setdefault("other_open_positions", list(state.other_open_positions))
@@ -798,7 +825,9 @@ async def _evaluate_entry(
     if not window.accepts_entry(now):
         return await state.block_entry(symbol, blocked, "entry_window_closed")
     try:
-        held = await broker.held_quantity(symbol)
+        # The holding no longer limits the entry (hk 8217), but an unreadable
+        # account still refuses it: the exit guard needs the same read.
+        await broker.held_quantity(symbol)
     except Exception as exc:  # noqa: BLE001 - unknown holdings refuse entry
         return await state.block_entry(
             symbol,
@@ -850,9 +879,7 @@ async def _evaluate_entry(
             quantity=quantity,
         )
     try:
-        result = await state.place(
-            snapshot, "buy", symbol, exchange, bid, book, held_before=held
-        )
+        result = await state.place(snapshot, "buy", symbol, exchange, bid, book)
     except PilotJournalBlocked as exc:
         return await state.block_entry(symbol, blocked, exc.code)
     if result == "buy_not_sent":
