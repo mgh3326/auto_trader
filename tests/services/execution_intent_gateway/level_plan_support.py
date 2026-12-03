@@ -173,11 +173,13 @@ class FakeSource:
             )
         return found
 
-    async def account_buy_intents(self, *, since: datetime) -> list[PriorIntent]:
+    async def account_buy_intents(
+        self, *, since: datetime, account: str = "kis_mock"
+    ) -> list[PriorIntent]:
         found = []
         for intent in self.store.intents.values():
             if (
-                intent.account != "kis_mock"
+                intent.account != account
                 or intent.side != "buy"
                 or intent.expires_at < since
             ):

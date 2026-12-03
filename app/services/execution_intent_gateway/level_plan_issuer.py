@@ -82,14 +82,17 @@ from app.schemas.execution_intent import (
     CancelChild,
     LevelPlanIntentV3,
     LevelPlanReduceIntentV3,
+    LiveKisLevelPlanIntentV3,
     SubmitChild,
 )
 from app.services.execution_intent_gateway.decisions import (
     NEVER_SENT_STATES,
     ChildSnapshot,
     IntentSnapshot,
+    _exposure_by_order,
     _root_of,
 )
+from app.services.execution_intent_gateway.kis_live_final_fill import LiveSettled
 from app.services.execution_intent_gateway.kis_mock_forwarder import (
     OPEN_LEDGER_STATES,
 )
@@ -101,6 +104,7 @@ from app.services.execution_intent_gateway.level_plan_funding import (
     CashUnknown,
     Funding,
     FundingEntry,
+    Held,
     HeldLock,
     ReservedBook,
     check_fresh,
@@ -143,6 +147,11 @@ MARKET: Final = "kr"
 VENUE: Final = "KRX"
 SESSION: Final = "krx_regular"
 ACCOUNT_TYPE: Final = "mock"
+#: hk 8274: the accounts an intent can be issued for, and the plan row
+#: ``account_type`` each binds. ``kis_live`` is KRX regular session only (NXT is
+#: hk 8288); its strategy must be ``live`` for market ``kr`` in the registry.
+ACCOUNTS: Final[Mapping[str, str]] = {"kis_mock": "mock", "kis_live": "live"}
+LIVE_ACCOUNT: Final = "kis_live"
 SIDE: Final = "buy"
 HORIZON: Final = "short"
 #: The one buy rule this issuer acts on (hk 8003, ``trigger_rules``): the trigger
@@ -221,6 +230,13 @@ REFUSAL_CODES: Final[frozenset[str]] = frozenset(
         "session_not_open",
         "sellable_unproven",
         "reduce_bounds_invalid",
+        # hk 8274 (kis_live): the request names no supported account, the row is not
+        # a live row, or the registry does not show the strategy ``live`` for ``kr``
+        # (``strategy_unavailable``: the registry could not be read).
+        "account_not_supported",
+        "account_type_not_live",
+        "strategy_not_live",
+        "strategy_unavailable",
     }
 )
 
@@ -346,7 +362,18 @@ def _whole(value: Decimal | None, code: str) -> int:
     return int(number)
 
 
-def check_row(row: LevelPlanRow, *, now: datetime) -> ParsedRow:
+def _check_account_type(row: LevelPlanRow, account: str) -> None:
+    if account == LIVE_ACCOUNT:
+        if row.account_type != ACCOUNTS[LIVE_ACCOUNT] or row.mock_only:
+            raise LevelPlanRefused("account_type_not_live")
+        return
+    if row.account_type != ACCOUNT_TYPE or not row.mock_only:
+        raise LevelPlanRefused("account_type_not_mock")
+
+
+def check_row(
+    row: LevelPlanRow, *, now: datetime, account: str = "kis_mock"
+) -> ParsedRow:
     """Pure: refuse a row the issuer must not trade, in a fixed order.
 
     The order is the order of :data:`REFUSAL_CODES`' meaning: what the row is,
@@ -370,8 +397,7 @@ def check_row(row: LevelPlanRow, *, now: datetime) -> ParsedRow:
         raise LevelPlanRefused("row_not_v2")
     if row.scoring_run_id is None:
         raise LevelPlanRefused("scoring_run_missing")
-    if row.account_type != ACCOUNT_TYPE or not row.mock_only:
-        raise LevelPlanRefused("account_type_not_mock")
+    _check_account_type(row, account)
     if row.market != MARKET:
         raise LevelPlanRefused("market_not_supported")
     if row.venue != VENUE:
@@ -420,7 +446,8 @@ def build_level_plan_intent(
     prior_filled_quantity: int,
     issue_day: date,
     session_close: datetime,
-) -> LevelPlanIntentV3:
+    account: str = "kis_mock",
+) -> LevelPlanIntentV3 | LiveKisLevelPlanIntentV3:
     """Pure: the intent for a checked row. Nothing here reads a clock."""
     if prior_filled_quantity < 0:
         raise LevelPlanRefused("prior_fills_invalid")
@@ -439,15 +466,16 @@ def build_level_plan_intent(
     # store refuses more than 24 hours.
     expires_at = min(parsed.valid_until, session_close)
     rule_version = row.rule_version or ""
+    model = LiveKisLevelPlanIntentV3 if account == LIVE_ACCOUNT else LevelPlanIntentV3
     try:
-        return LevelPlanIntentV3.model_validate(
+        return model.model_validate(
             {
                 "schema_version": 3,
                 "intent_id": level_plan_intent_id(
                     row.market, row.symbol, row.plan_version, issue_day
                 ),
                 "strategy": f"{RULE_PREFIX}{rule_version}",
-                "account": "kis_mock",
+                "account": account,
                 "venue": "krx",
                 "symbol": row.symbol,
                 "side": "buy",
@@ -520,7 +548,9 @@ def _decimal_param(params: Mapping[str, Any], key: str) -> Decimal:
     return value
 
 
-def check_reduce_row(row: LevelPlanRow, *, now: datetime) -> ParsedReduce:
+def check_reduce_row(
+    row: LevelPlanRow, *, now: datetime, account: str = "kis_mock"
+) -> ParsedReduce:
     """Pure: refuse a reduce row the issuer must not trade, in a fixed order.
 
     The same order as :func:`check_row`: what the row is, what it asks for, its
@@ -545,8 +575,7 @@ def check_reduce_row(row: LevelPlanRow, *, now: datetime) -> ParsedReduce:
         raise LevelPlanRefused("row_not_v2")
     if row.scoring_run_id is None:
         raise LevelPlanRefused("scoring_run_missing")
-    if row.account_type != ACCOUNT_TYPE or not row.mock_only:
-        raise LevelPlanRefused("account_type_not_mock")
+    _check_account_type(row, account)
     if row.market != MARKET:
         raise LevelPlanRefused("market_not_supported")
     if row.venue != VENUE:
@@ -684,7 +713,8 @@ def build_reduce_intent(
     session_close: datetime,
     delivery: str,
     leg: str,
-) -> LevelPlanReduceIntentV3:
+    account: str = "kis_mock",
+) -> LevelPlanReduceIntentV3 | LiveKisLevelPlanIntentV3:
     """Pure: the sell intent of one leg of a checked reduce row. Reads no clock.
 
     The quantity is the plan's planned quantity less what the same lineage already
@@ -707,15 +737,18 @@ def build_reduce_intent(
         raise LevelPlanRefused("notional_cap_exceeded")
     expires_at = min(parsed.valid_until, session_close)
     rule_version = row.rule_version or ""
+    model = (
+        LiveKisLevelPlanIntentV3 if account == LIVE_ACCOUNT else LevelPlanReduceIntentV3
+    )
     try:
-        return LevelPlanReduceIntentV3.model_validate(
+        return model.model_validate(
             {
                 "schema_version": 3,
                 "intent_id": reduce_intent_id(
                     row.market, row.symbol, row.plan_version, issue_day, leg
                 ),
                 "strategy": f"{RULE_PREFIX}{rule_version}",
-                "account": "kis_mock",
+                "account": account,
                 "venue": "krx",
                 "symbol": row.symbol,
                 "side": "sell",
@@ -916,8 +949,23 @@ class PlanSource(Protocol):
         self, *, account_ref: str, symbol: str, venue: str, exclude: UUID
     ) -> list[PriorIntent]: ...
 
-    async def account_buy_intents(self, *, since: datetime) -> list[PriorIntent]:
-        """Every kis_mock buy intent, any symbol, that can still hold cash at ``since``."""
+    async def account_buy_intents(
+        self, *, since: datetime, account: str = "kis_mock"
+    ) -> list[PriorIntent]:
+        """Every buy intent of ``account``, any symbol, that can still hold cash."""
+        ...
+
+
+class LiveFacts(Protocol):
+    """hk 8274: what a ``kis_live`` issue reads besides the plan and the journal."""
+
+    async def strategy_live(self, strategy: str, *, market: str) -> bool:
+        """Whether the registry shows ``strategy`` at stage ``live`` for ``market``."""
+        ...
+
+    async def settled(self, roots: Sequence[str]) -> Mapping[str, LiveSettled]:
+        """The order roots settled by a recorded final fill that still equals the
+        ledger (:func:`kis_live_final_fill.read_live_settlement`)."""
         ...
 
 
@@ -929,7 +977,10 @@ class EvidenceReader(Protocol):
 
 class IntentWriter(Protocol):
     async def store_intent(
-        self, intent: LevelPlanIntentV3 | LevelPlanReduceIntentV3, *, now: datetime
+        self,
+        intent: LevelPlanIntentV3 | LevelPlanReduceIntentV3 | LiveKisLevelPlanIntentV3,
+        *,
+        now: datetime,
     ) -> None: ...
 
 
@@ -957,6 +1008,9 @@ class IssueRequest:
     sellable: int | None = None
     #: The book quote that fired the leg (every leg but a resting take-profit).
     quote: trigger_rules.Quote | None = None
+    #: hk 8274: ``kis_mock`` (default) or ``kis_live``. ``account_ref`` must be the
+    #: reference of this account (``derive_account_ref(account, ...)``).
+    account: str = "kis_mock"
 
 
 @dataclass(frozen=True, slots=True)
@@ -965,7 +1019,9 @@ class IssueResult:
     #: ``False`` when an intent for this plan and day already existed.
     created: bool
     #: What was built (``None`` when an existing intent was returned as stored).
-    intent: LevelPlanIntentV3 | LevelPlanReduceIntentV3 | None
+    intent: (
+        LevelPlanIntentV3 | LevelPlanReduceIntentV3 | LiveKisLevelPlanIntentV3 | None
+    )
     #: The intent as the journal reads it; the entry order is built from this.
     snapshot: IntentSnapshot
     prior_filled_quantity: int = 0
@@ -1028,7 +1084,7 @@ class Prepared:
     request: IssueRequest
     row: LevelPlanRow
     account_ref: str
-    intent: LevelPlanIntentV3 | LevelPlanReduceIntentV3
+    intent: LevelPlanIntentV3 | LevelPlanReduceIntentV3 | LiveKisLevelPlanIntentV3
     prior_filled_quantity: int
     #: A reduce only: the price its order is sent at.
     order_price: int | None = None
@@ -1043,6 +1099,7 @@ async def _prepare(
     cancel: CancelSender | None,
     session_close: Callable[[date], tuple[str, datetime | None]],
     session_open: Callable[[date], datetime | None] = krx_session_open,
+    live: LiveFacts | None = None,
 ) -> Prepared | IssueResult:
     """Everything an issue checks before it needs the account's cash.
 
@@ -1051,6 +1108,9 @@ async def _prepare(
     on the symbol (read before any is cancelled). Raises :class:`LevelPlanRefused`.
     A reduce row (hk 8063) takes the same path with a sell's own checks.
     """
+    if request.account not in ACCOUNTS:
+        raise LevelPlanRefused("account_not_supported", {"account": request.account})
+    account = request.account
     if request.position < 0:
         raise LevelPlanRefused("position_invalid")
     row = await source.plan(request.plan_id)
@@ -1060,9 +1120,9 @@ async def _prepare(
     parsed_buy: ParsedRow | None = None
     parsed_reduce: ParsedReduce | None = None
     if reduce:
-        parsed_reduce = check_reduce_row(row, now=now)
+        parsed_reduce = check_reduce_row(row, now=now, account=account)
     else:
-        parsed_buy = check_row(row, now=now)
+        parsed_buy = check_row(row, now=now, account=account)
         if (
             request.delivery is not None
             or request.leg is not None
@@ -1081,6 +1141,21 @@ async def _prepare(
     account_ref = request.account_ref
     if not account_ref or not _ACCOUNT_REF.fullmatch(account_ref):
         raise LevelPlanRefused("account_unassigned")
+
+    if account == LIVE_ACCOUNT:
+        # hk 8274: only a strategy the registry shows ``live`` for ``kr``. Read
+        # here, under the account lock, before anything is read or cancelled; the
+        # gateway reads it again at reservation and holds it through the send.
+        if live is None:
+            raise LevelPlanRefused("strategy_unavailable")
+        strategy = f"{RULE_PREFIX}{row.rule_version or ''}"
+        try:
+            is_live = await live.strategy_live(strategy, market=MARKET)
+        except Exception as exc:  # noqa: BLE001 - unreadable authority fails closed
+            logger.warning("strategy read failed: error_class=%s", type(exc).__name__)
+            raise LevelPlanRefused("strategy_unavailable") from exc
+        if not is_live:
+            raise LevelPlanRefused("strategy_not_live", {"strategy": strategy})
 
     delivery: str | None = None
     leg: str | None = None
@@ -1167,6 +1242,7 @@ async def _prepare(
             session_close=close,
             delivery=delivery,
             leg=leg,
+            account=account,
         )
     else:
         assert parsed_buy is not None
@@ -1178,6 +1254,7 @@ async def _prepare(
             prior_filled_quantity=parsed_buy.approved - 1,
             issue_day=issue_day,
             session_close=close,
+            account=account,
         )
 
     others = await source.other_intents(
@@ -1202,6 +1279,64 @@ async def _prepare(
                         "intent_id": str(other.intent.intent_id),
                     },
                 )
+    if request.account == LIVE_ACCOUNT:
+        prior_filled = await _live_prior_filled(live, others, row=row, reduce=reduce)
+    else:
+        prior_filled = await _mock_prior_filled(
+            evidence, others, row=row, reduce=reduce, cancel=cancel
+        )
+    if reduce:
+        assert leg is not None and delivery is not None and parsed_reduce is not None
+        reduce_intent = build_reduce_intent(
+            row=row,
+            parsed=parsed_reduce,
+            account_ref=account_ref,
+            position=request.position,
+            sellable=sellable,
+            prior_filled_quantity=prior_filled,
+            issue_day=issue_day,
+            session_close=close,
+            delivery=delivery,
+            leg=leg,
+            account=account,
+        )
+        return Prepared(
+            request=request,
+            row=row,
+            account_ref=account_ref,
+            intent=reduce_intent,
+            prior_filled_quantity=prior_filled,
+            order_price=order_price,
+        )
+    assert parsed_buy is not None
+    intent = build_level_plan_intent(
+        row=row,
+        parsed=parsed_buy,
+        account_ref=account_ref,
+        position=request.position,
+        prior_filled_quantity=prior_filled,
+        issue_day=issue_day,
+        session_close=close,
+        account=account,
+    )
+    return Prepared(
+        request=request,
+        row=row,
+        account_ref=account_ref,
+        intent=intent,
+        prior_filled_quantity=prior_filled,
+    )
+
+
+async def _mock_prior_filled(
+    evidence: EvidenceReader,
+    others: Sequence[PriorIntent],
+    *,
+    row: LevelPlanRow,
+    reduce: bool,
+    cancel: CancelSender | None,
+) -> int:
+    """The earlier kis_mock orders on the symbol: refuse, cancel, or their fills."""
     statuses: list[PriorStatus] = []
     for other in others:
         # A child proven never sent (refused, or ended ``not_sent`` by the pre-send
@@ -1301,45 +1436,63 @@ async def _prepare(
         )
 
     prior_filled = assessment.filled_quantity or 0
-    if reduce:
-        assert leg is not None and delivery is not None and parsed_reduce is not None
-        reduce_intent = build_reduce_intent(
-            row=row,
-            parsed=parsed_reduce,
-            account_ref=account_ref,
-            position=request.position,
-            sellable=sellable,
-            prior_filled_quantity=prior_filled,
-            issue_day=issue_day,
-            session_close=close,
-            delivery=delivery,
-            leg=leg,
-        )
-        return Prepared(
-            request=request,
-            row=row,
-            account_ref=account_ref,
-            intent=reduce_intent,
-            prior_filled_quantity=prior_filled,
-            order_price=order_price,
-        )
-    assert parsed_buy is not None
-    intent = build_level_plan_intent(
-        row=row,
-        parsed=parsed_buy,
-        account_ref=account_ref,
-        position=request.position,
-        prior_filled_quantity=prior_filled,
-        issue_day=issue_day,
-        session_close=close,
+    return prior_filled
+
+
+async def _live_prior_filled(
+    live: LiveFacts | None,
+    others: Sequence[PriorIntent],
+    *,
+    row: LevelPlanRow,
+    reduce: bool,
+) -> int:
+    """hk 8274: the earlier kis_live orders on the symbol, by rule A only.
+
+    Every order root of every earlier live intent must be settled by a recorded
+    final fill that still equals the ledger; a ``sending``/``uncertain`` child is
+    resolved only through its root's fact. Anything else refuses the issue
+    (``prior_intent_unsettled``). This issuer never cancels a live order. The fills
+    of the same lineage and side, as the facts give them, reduce the new quantity.
+    """
+    from app.services.execution_intent_gateway.kis_live_final_fill import (
+        live_intent_unsettled,
+        live_order_roots,
     )
-    return Prepared(
-        request=request,
-        row=row,
-        account_ref=account_ref,
-        intent=intent,
-        prior_filled_quantity=prior_filled,
-    )
+
+    side = "sell" if reduce else "buy"
+    unsettled: list[str] = []
+    filled = 0
+    for other in others:
+        children = tuple(
+            child for child in other.children if child.state not in NEVER_SENT_STATES
+        )
+        if not children:
+            continue
+        roots = sorted(live_order_roots(children))
+        if live is None:
+            raise LevelPlanRefused(
+                "prior_order_status_unknown", {"reason": "live_facts_unavailable"}
+            )
+        try:
+            settled = await live.settled(roots)
+        except Exception as exc:  # noqa: BLE001 - unreadable is not settled
+            logger.warning("live settlement read failed: %s", type(exc).__name__)
+            raise LevelPlanRefused(
+                "prior_order_status_unknown", {"reason": "settlement_unreadable"}
+            ) from exc
+        if live_intent_unsettled(children, settled):
+            unsettled.append(str(other.intent.intent_id))
+            continue
+        same_lineage = other.intent.level_plan_id is not None and (
+            other.intent.plan_version == row.plan_version
+            if reduce
+            else other.batch_session_date == row.session_date
+        )
+        if same_lineage and other.intent.side == side:
+            filled += sum(settled[root].final_filled_qty for root in roots)
+    if unsettled:
+        raise LevelPlanRefused("prior_intent_unsettled", {"intents": unsettled})
+    return filled
 
 
 @dataclass(frozen=True, slots=True)
@@ -1352,7 +1505,12 @@ class BatchEntry:
 
 
 async def reserved_for_account(
-    source: PlanSource, evidence: EvidenceReader, *, now: datetime
+    source: PlanSource,
+    evidence: EvidenceReader,
+    *,
+    now: datetime,
+    account: str = "kis_mock",
+    live: LiveFacts | None = None,
 ) -> ReservedBook:
     """What every earlier buy intent of the mock account still holds.
 
@@ -1386,6 +1544,16 @@ async def reserved_for_account(
         return newest is not None and newest > intent.plan_version
 
     held = []
+    if account == LIVE_ACCOUNT:
+        for prior in await source.account_buy_intents(
+            since=now - RESERVATION_LOOKBACK, account=account
+        ):
+            held.append(
+                await _held_live(
+                    live, prior, now=now, superseded=await superseded(prior.intent)
+                )
+            )
+        return reserved_book(held)
     for prior in await source.account_buy_intents(since=now - RESERVATION_LOOKBACK):
         # The same children the other readers pass: a child proven never sent is
         # not an order and has nothing to read.
@@ -1401,6 +1569,56 @@ async def reserved_for_account(
             )
         )
     return reserved_book(held)
+
+
+async def _held_live(
+    live: LiveFacts | None, prior: PriorIntent, *, now: datetime, superseded: bool
+) -> Held:
+    """What an earlier live buy intent still holds (hk 8274). Unknown stays held.
+
+    The unsent remainder is the mock rule's (``held_notional`` with no orders). An
+    order counts at its full notional until its root is settled by rule A; a fill
+    is not consumed (the broker's orderable cash may already net it, so this can
+    only hold more, never less).
+    """
+    from app.services.execution_intent_gateway.kis_live_final_fill import (
+        live_order_roots,
+    )
+
+    base = held_notional(
+        prior.intent,
+        prior.children,
+        LedgerEvidence(),
+        now=now,
+        superseded=superseded,
+    )
+    if prior.intent.side != "buy":
+        return base
+    sent = tuple(c for c in prior.children if c.state not in NEVER_SENT_STATES)
+    roots = sorted(live_order_roots(sent))
+    if not roots:
+        return base
+    if live is None:
+        raise LevelPlanRefused(
+            "prior_order_status_unknown", {"reason": "live_facts_unavailable"}
+        )
+    try:
+        settled = await live.settled(roots)
+    except Exception as exc:  # noqa: BLE001 - unreadable is not zero
+        raise LevelPlanRefused(
+            "prior_order_status_unknown", {"reason": "settlement_unreadable"}
+        ) from exc
+    exposure = _exposure_by_order(prior.children)
+    open_krw = sum(exposure.get(r, (0, 0))[1] for r in roots if r not in settled)
+    return Held(
+        prior.intent.intent_id,
+        base.unsent_krw + open_krw,
+        "open" if open_krw else ("unsent" if base.unsent_krw else "released"),
+        prior.intent.symbol,
+        unsent_krw=base.unsent_krw,
+        open_krw=open_krw,
+        superseded=superseded,
+    )
 
 
 def _funding_entry(
@@ -1446,6 +1664,7 @@ async def _fund_round(
     pending: Sequence[tuple[int, Prepared]],
     *,
     now: datetime,
+    live: LiveFacts | None = None,
 ) -> tuple[dict[int, BatchEntry], list[FundingEntry]]:
     """Fund the prepared plans of one account from its orderable cash, in rank order.
 
@@ -1469,7 +1688,17 @@ async def _fund_round(
         cash_error = unknown
     reserved = 0
     if cash is not None:
-        reserved = (await reserved_for_account(source, evidence, now=now)).total_krw
+        # One account per round: the account references are account-specific.
+        account = pending[0][1].request.account
+        try:
+            reserved = (
+                await reserved_for_account(
+                    source, evidence, now=now, account=account, live=live
+                )
+            ).total_krw
+        except LevelPlanRefused:
+            # A live hold that cannot be read is not zero: fund nobody.
+            cash, cash_error = None, CashUnknown("cash_read_failed")
     available = None if cash is None else cash.orderable_krw - reserved
     # One trigger delivered twice in one round is one plan and one intent.
     ordered = order_candidates(
@@ -1647,7 +1876,11 @@ async def _store_reduces(
                 prepared.request, refusal=LevelPlanRefused("intent_conflict")
             )
         else:
-            if not isinstance(intent, LevelPlanReduceIntentV3):  # pragma: no cover
+            if isinstance(intent, LiveKisLevelPlanIntentV3):
+                snapshot = snapshot_of_level_plan(intent)
+            elif isinstance(intent, LevelPlanReduceIntentV3):
+                snapshot = snapshot_of_level_plan_reduce(intent)
+            else:  # pragma: no cover
                 raise RuntimeError("a reduce row prepared a buy intent")
             entry = BatchEntry(
                 prepared.request,
@@ -1655,7 +1888,7 @@ async def _store_reduces(
                     intent_id=intent_id,
                     created=True,
                     intent=intent,
-                    snapshot=snapshot_of_level_plan_reduce(intent),
+                    snapshot=snapshot,
                     prior_filled_quantity=prepared.prior_filled_quantity,
                     order_price=prepared.order_price,
                 ),
@@ -1676,6 +1909,7 @@ async def issue_level_plan_intents(
     cancel: CancelSender | None = None,
     session_close: Callable[[date], tuple[str, datetime | None]] = krx_session_close,
     session_open: Callable[[date], datetime | None] = krx_session_open,
+    live: LiveFacts | None = None,
 ) -> list[BatchEntry]:
     """Issue the intents of plans that triggered together, funded in rank order.
 
@@ -1709,6 +1943,7 @@ async def issue_level_plan_intents(
                     cancel=cancel,
                     session_close=session_close,
                     session_open=session_open,
+                    live=live,
                 )
             except LevelPlanRefused as refused:
                 entries[index] = BatchEntry(request, refusal=refused)
@@ -1753,7 +1988,7 @@ async def issue_level_plan_intents(
             if not pending:
                 continue
             results, records = await _fund_round(
-                source, evidence, writer, funding, lease, pending, now=now
+                source, evidence, writer, funding, lease, pending, now=now, live=live
             )
             entries.update(results)
             if funding.recorder is not None:
@@ -1781,6 +2016,7 @@ async def issue_level_plan_intent(
     cancel: CancelSender | None = None,
     session_close: Callable[[date], tuple[str, datetime | None]] = krx_session_close,
     session_open: Callable[[date], datetime | None] = krx_session_open,
+    live: LiveFacts | None = None,
 ) -> IssueResult:
     """Read the plan version, check the orders it would replace, fund and store it.
 
@@ -1798,6 +2034,7 @@ async def issue_level_plan_intent(
         cancel=cancel,
         session_close=session_close,
         session_open=session_open,
+        live=live,
     )
     if entry.refusal is not None:
         raise entry.refusal

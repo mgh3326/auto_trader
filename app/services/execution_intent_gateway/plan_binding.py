@@ -208,16 +208,29 @@ class KisMockLedgerSettlement:
 
 
 class KisLiveLedgerSettlement:
-    """Live order status cannot prove final fill until hk 8274 records it."""
+    """hk 8274 rule A: a live order root is settled only by a recorded final fill.
+
+    The fact comes from a complete exact-order/day broker inquiry and must still
+    equal ``execution_ledger_in_effect`` when it is read
+    (:func:`kis_live_final_fill.read_live_settlement`). A cancel ACK, an empty
+    ledger, a ``filled``/``cancelled`` ledger status alone prove nothing.
+    """
+
+    async def settled(
+        self, session: AsyncSession, roots: Iterable[str]
+    ) -> Mapping[str, object]:
+        from app.services.execution_intent_gateway.kis_live_final_fill import (
+            read_live_settlement,
+        )
+
+        return await read_live_settlement(session, roots)
 
     async def terminal(
         self, session: AsyncSession, roots: Iterable[str]
     ) -> dict[str, bool]:
-        # The current reconciler can mistake multiple cumulative snapshots for
-        # separate fills, so even a matching ``filled`` row does not prove that
-        # the broker order is terminal. Keep every prior root blocked until
-        # the authoritative recorder is available.
-        return dict.fromkeys(roots, False)
+        wanted = list(roots)
+        settled = await self.settled(session, wanted)
+        return {root: root in settled for root in wanted}
 
 
 class SqlPlanFacts:
@@ -278,13 +291,20 @@ class SqlPlanFacts:
                     .order_by(ExecutionChildRequest.id)
                 )
             ]
+            if intent.account == "kis_live":
+                from app.services.execution_intent_gateway.kis_live_final_fill import (
+                    live_intent_unsettled,
+                    live_order_roots,
+                )
+
+                settled = await self._live_settlement.settled(
+                    session, live_order_roots(children)
+                )
+                if live_intent_unsettled(children, settled):
+                    return True
+                continue
             roots = order_roots(children)
-            settlement = (
-                self._live_settlement
-                if intent.account == "kis_live"
-                else self._settlement
-            )
-            terminal = await settlement.terminal(session, roots)
+            terminal = await self._settlement.terminal(session, roots)
             if intent_unsettled(children, terminal):
                 return True
         return False
