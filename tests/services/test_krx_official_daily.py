@@ -5,7 +5,6 @@ Provider inputs are spec-derived fixtures or inline payloads; no network is used
 
 from __future__ import annotations
 
-import importlib.util
 import json
 from collections import Counter
 from datetime import UTC, date, datetime
@@ -39,10 +38,7 @@ from app.services.krx_official_daily.errors import (
 )
 from app.services.krx_official_daily.parse import parse_daily_payload, parse_decimal
 from app.services.krx_official_daily.reader import read_zero_volume_fact
-from app.services.krx_official_daily.store import (
-    insert_market_completions,
-    insert_official_daily,
-)
+from app.services.krx_official_daily.store import insert_official_daily
 
 pytestmark = pytest.mark.unit
 
@@ -53,33 +49,6 @@ SENTINEL = "SENTINEL-KEY-do-not-leak-0001"
 
 def fixture(name: str) -> dict[str, Any]:
     return json.loads((FIXTURES / name).read_text())
-
-
-def _load_completeness_migration():
-    path = (
-        Path(__file__).resolve().parents[2]
-        / "alembic"
-        / "versions"
-        / "20261203_hk8270_krx_official_completeness.py"
-    )
-    spec = importlib.util.spec_from_file_location("hk8270_krx_completeness", path)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-def test_completeness_migration_is_append_only_and_grants_conditionally() -> None:
-    migration = _load_completeness_migration()
-    ddl = "\n".join(migration.GUARD_DDL)
-    grants = "\n".join(migration.GRANT_DDL)
-
-    assert migration.down_revision == "20261203_hk8236_activity"
-    assert "BEFORE UPDATE OR DELETE" in ddl
-    assert "BEFORE TRUNCATE" in ddl
-    assert "restrict_violation" in ddl
-    assert "rolname = 'at_app'" in grants
-    assert "GRANT SELECT, INSERT" in grants
 
 
 class RecordingHttp:
@@ -595,18 +564,7 @@ async def test_commit_inserts_once_with_our_clock_and_commits(monkeypatch) -> No
         captured["first_received_at"] = first_received_at
         return len(rows)
 
-    async def fake_insert_completions(
-        session, *, session_date, markets, first_received_at
-    ):
-        captured["session_date"] = session_date
-        captured["complete_markets"] = markets
-        captured["completions_received_at"] = first_received_at
-        return len(markets)
-
     monkeypatch.setattr(collector_module, "insert_official_daily", fake_insert)
-    monkeypatch.setattr(
-        collector_module, "insert_market_completions", fake_insert_completions
-    )
     session = FakeSession()
     received = datetime(2026, 11, 27, 8, 30, tzinfo=UTC)
     api = FakeApi(
@@ -621,97 +579,9 @@ async def test_commit_inserts_once_with_our_clock_and_commits(monkeypatch) -> No
     assert api.calls == ["kospi", "kosdaq"]
     assert captured["first_received_at"] == received
     assert len(captured["rows"]) == 6
-    assert captured["complete_markets"] == [("kospi", 3), ("kosdaq", 3)]
-    assert captured["completions_received_at"] == received
     assert result["inserted"] == 6
     assert session.commits == 1
     assert result["first_received_at"] == received.isoformat()
-
-
-@pytest.mark.asyncio
-async def test_partial_market_parse_does_not_publish_completeness(monkeypatch) -> None:
-    captured: dict[str, Any] = {}
-
-    async def fake_insert(*args, **kwargs):
-        return 1
-
-    async def fake_insert_completions(
-        _session, *, session_date, markets, first_received_at
-    ):
-        captured["session_date"] = session_date
-        captured["markets"] = markets
-        captured["first_received_at"] = first_received_at
-        return len(markets)
-
-    monkeypatch.setattr(collector_module, "insert_official_daily", fake_insert)
-    monkeypatch.setattr(
-        collector_module, "insert_market_completions", fake_insert_completions
-    )
-    partial = {
-        "OutBlock_1": [
-            {
-                "BAS_DD": "20261125",
-                "ISU_CD": "005930",
-                "ACC_TRDVOL": "1",
-            },
-            {"BAS_DD": "", "ISU_CD": "000660", "ACC_TRDVOL": "2"},
-        ]
-    }
-    api = FakeApi(
-        {
-            "kospi": partial,
-            "kosdaq": fixture("ksq_bydd_trd_captured_20261125.json"),
-        }
-    )
-    session = FakeSession()
-
-    result = await collect_official_daily(
-        session_date=SESSION,
-        client=api,
-        session=session,
-        now=datetime(2026, 11, 27, 8, 30, tzinfo=UTC),
-    )
-
-    assert result["status"] == "ok"
-    assert result["markets"]["kospi"]["rejected"] == {"bas_dd_missing": 1}
-    assert captured["markets"] == [("kosdaq", 3)]
-    assert session.commits == 1
-
-
-@pytest.mark.asyncio
-async def test_same_day_collection_does_not_publish_market_completeness(
-    monkeypatch,
-) -> None:
-    captured: dict[str, Any] = {}
-
-    async def fake_insert(*args, **kwargs):
-        return 6
-
-    async def fake_insert_completions(
-        _session, *, session_date, markets, first_received_at
-    ):
-        captured["markets"] = markets
-        return len(markets)
-
-    monkeypatch.setattr(collector_module, "insert_official_daily", fake_insert)
-    monkeypatch.setattr(
-        collector_module, "insert_market_completions", fake_insert_completions
-    )
-    api = FakeApi(
-        {
-            "kospi": fixture("stk_bydd_trd_captured_20261125.json"),
-            "kosdaq": fixture("ksq_bydd_trd_captured_20261125.json"),
-        }
-    )
-
-    await collect_official_daily(
-        session_date=SESSION,
-        client=api,
-        session=FakeSession(),
-        now=datetime(2026, 11, 25, 11, 30, tzinfo=UTC),
-    )
-
-    assert captured["markets"] == []
 
 
 @pytest.mark.asyncio
@@ -759,22 +629,6 @@ async def test_store_is_insert_only_on_the_natural_key() -> None:
     (statement,) = session.executed
     sql = str(statement.compile(dialect=postgresql.dialect()))
     assert "ON CONFLICT (symbol, session_date) DO NOTHING" in sql
-    assert "DO UPDATE" not in sql
-
-
-@pytest.mark.asyncio
-async def test_market_completions_are_insert_only_on_the_evidence_key() -> None:
-    session = FakeSession()
-    inserted = await insert_market_completions(
-        session,
-        session_date=SESSION,
-        markets=[("kospi", 935)],
-        first_received_at=datetime(2026, 11, 27, 8, 30, tzinfo=UTC),
-    )
-    assert inserted == 0
-    (statement,) = session.executed
-    sql = str(statement.compile(dialect=postgresql.dialect()))
-    assert "ON CONFLICT (session_date, market, first_received_at) DO NOTHING" in sql
     assert "DO UPDATE" not in sql
 
 

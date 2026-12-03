@@ -125,15 +125,6 @@ _OFFICIAL_SQL = text(
     """
 )
 
-_OFFICIAL_COMPLETENESS_SQL = text(
-    """
-    SELECT market
-    FROM public.krx_official_daily_market_completions
-    WHERE session_date = :session_date
-      AND row_count > 0
-    """
-)
-
 _SIGNALS_SQL = text(
     """
     SELECT id, session_date, symbol, close, capture_time FROM research.kr_swing_signals
@@ -244,13 +235,7 @@ async def plan_session(
         market: sum(row.market == market for row in official_rows)
         for market in ("kospi", "kosdaq")
     }
-    complete_markets = {
-        row.market
-        for row in (
-            await session.execute(_OFFICIAL_COMPLETENESS_SQL, {"session_date": day})
-        ).all()
-    }
-    official_complete = {"kospi", "kosdaq"} <= complete_markets
+    official_complete = all(count > 0 for count in official_market_counts.values())
 
     # Readiness comes before any permanent write. Every active symbol must have
     # a settled bar or one documented no-bar disposition. An absent symbol is
@@ -310,8 +295,6 @@ async def plan_session(
         "documented_no_bar_official_zero_volume": documented["official_zero_volume"],
         "official_kospi_rows": official_market_counts["kospi"],
         "official_kosdaq_rows": official_market_counts["kosdaq"],
-        "official_kospi_complete": int("kospi" in complete_markets),
-        "official_kosdaq_complete": int("kosdaq" in complete_markets),
         "incomplete_history": 0,
         "unsettled_bar": 0,
         "insufficient_history": 0,

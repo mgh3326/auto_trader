@@ -13,17 +13,13 @@ from collections.abc import Sequence
 from datetime import UTC, date, datetime
 from typing import Any
 
-from app.core.timezone import KST
 from app.services.krx_official_daily.errors import (
     KrxOpenApiError,
     KrxServiceNotApprovedError,
     KrxUnauthorizedKeyError,
 )
 from app.services.krx_official_daily.parse import ParsedDaily, parse_daily_payload
-from app.services.krx_official_daily.store import (
-    insert_market_completions,
-    insert_official_daily,
-)
+from app.services.krx_official_daily.store import insert_official_daily
 
 MARKETS = ("kospi", "kosdaq")
 NOT_PUBLISHED_EXIT = 4
@@ -114,19 +110,6 @@ async def collect_official_daily(
     if session is not None:
         inserted = await insert_official_daily(
             session, rows=rows, first_received_at=received_at
-        )
-        complete_markets = [
-            (market, len(parsed[market].rows))
-            for market in markets
-            if received_at.astimezone(KST).date() > session_date
-            and parsed[market].rows
-            and not parsed[market].rejected
-        ]
-        await insert_market_completions(
-            session,
-            session_date=session_date,
-            markets=complete_markets,
-            first_received_at=received_at,
         )
         await session.commit()
     return {
