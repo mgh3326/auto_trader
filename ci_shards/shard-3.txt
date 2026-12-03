@@ -163,6 +163,7 @@ tests/scripts/test_request_market_event_backfill.py
 tests/scripts/test_spot_demo_confirm_lifecycle.py
 tests/scripts/test_sync_kr_symbol_sectors.py
 tests/scripts/test_terminal_auto_reconcile_cli.py
+tests/scripts/test_trend_round_report.py
 tests/services/account_value/test_flows.py
 tests/services/account_value/test_report.py
 tests/services/account_value/test_snapshot.py
