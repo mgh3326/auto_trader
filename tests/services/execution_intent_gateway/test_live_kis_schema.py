@@ -1,11 +1,17 @@
 """Live KIS level-plan intent shapes and stage-one limits."""
 
+from datetime import datetime
 from uuid import uuid4
 
 import pytest
 from pydantic import ValidationError
 
-from app.schemas.execution_intent import LiveKisLevelPlanIntentV3
+from app.schemas.execution_intent import LiveKisLevelPlanIntentV3, contract_digest
+from app.services.execution_intent_gateway.live_authority import KIS_LIVE_ENABLED_ENV
+from app.services.execution_intent_gateway.store import (
+    IntentNotStorable,
+    SqlAlchemyGatewayStore,
+)
 
 
 def payload():
@@ -110,3 +116,81 @@ def test_live_kis_reduce_cannot_authorize_a_short_position():
     )
     with pytest.raises(ValidationError):
         LiveKisLevelPlanIntentV3.model_validate(data)
+
+
+class FakeResult:
+    def __init__(self, row):
+        self.row = row
+
+    def first(self):
+        return self.row
+
+
+class FakeStoreSession:
+    def __init__(self, intent, stage):
+        self.intent = intent
+        self.stage = stage
+        self.inserted = False
+        self.committed = False
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        return None
+
+    async def scalar(self, statement):
+        if str(statement) == "SHOW transaction_isolation":
+            return "read committed"
+        return contract_digest(self.intent)
+
+    async def execute(self, statement, params=None):
+        if str(statement).startswith("INSERT INTO review.execution_intents"):
+            self.inserted = True
+        return FakeResult((self.intent.strategy, self.stage, ["kr"]))
+
+    async def commit(self):
+        self.committed = True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("flag", [None, "false", "TRUE", "1"])
+async def test_issue_gate_is_exact_and_refuses_before_database(flag):
+    intent = LiveKisLevelPlanIntentV3.model_validate(payload())
+
+    def no_database():
+        raise AssertionError("disabled gate reached the database")
+
+    env = {} if flag is None else {KIS_LIVE_ENABLED_ENV: flag}
+    store = SqlAlchemyGatewayStore(no_database, environment=env)
+    with pytest.raises(IntentNotStorable, match="kis_live_disabled"):
+        await store.store_intent(
+            intent, now=datetime.fromisoformat("2026-12-03T00:00:00+00:00")
+        )
+
+
+@pytest.mark.asyncio
+async def test_issue_checks_current_strategy_before_writing():
+    intent = LiveKisLevelPlanIntentV3.model_validate(payload())
+    fake_db = FakeStoreSession(intent, "paused")
+    store = SqlAlchemyGatewayStore(
+        lambda: fake_db, environment={KIS_LIVE_ENABLED_ENV: "true"}
+    )
+    with pytest.raises(IntentNotStorable, match="strategy_not_live"):
+        await store.store_intent(
+            intent, now=datetime.fromisoformat("2026-12-03T00:00:00+00:00")
+        )
+    assert not fake_db.inserted and not fake_db.committed
+
+
+@pytest.mark.asyncio
+async def test_issue_writes_only_after_live_strategy_check():
+    intent = LiveKisLevelPlanIntentV3.model_validate(payload())
+    fake_db = FakeStoreSession(intent, "live")
+    store = SqlAlchemyGatewayStore(
+        lambda: fake_db, environment={KIS_LIVE_ENABLED_ENV: "true"}
+    )
+    await store.store_intent(
+        intent, now=datetime.fromisoformat("2026-12-03T00:00:00+00:00")
+    )
+    assert fake_db.inserted and fake_db.committed

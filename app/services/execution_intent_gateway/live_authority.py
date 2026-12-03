@@ -1,11 +1,18 @@
 """Read the current operator-approved strategy while holding its registry lock."""
 
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from typing import Protocol
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
+
+KIS_LIVE_ENABLED_ENV = "EXECUTION_INTENT_GATEWAY_KIS_LIVE_ENABLED"
+
+
+def kis_live_enabled(environment: Mapping[str, str]) -> bool:
+    """The account switch is off unless its value is exactly ``true``."""
+    return environment.get(KIS_LIVE_ENABLED_ENV) == "true"
 
 
 @dataclass(frozen=True, slots=True)
@@ -15,9 +22,7 @@ class StrategyStage:
     markets: Collection[str]
 
 
-def strategy_is_live(
-    row: StrategyStage | None, *, strategy: str, market: str
-) -> bool:
+def strategy_is_live(row: StrategyStage | None, *, strategy: str, market: str) -> bool:
     """An exact identity, live stage and matching market are all required."""
     return (
         row is not None

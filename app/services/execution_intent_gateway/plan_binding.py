@@ -38,6 +38,7 @@ from app.schemas.execution_intent import (
     ExecutionIntentV3,
     LevelPlanIntentV3,
     LevelPlanReduceIntentV3,
+    LiveKisLevelPlanIntentV3,
 )
 from app.services.daily_plan.row_lock import lock_plan_row
 from app.services.execution_intent_gateway.decisions import (
@@ -367,7 +368,9 @@ def snapshot_of_v3(intent: ExecutionIntentV3) -> IntentSnapshot:
     )
 
 
-def snapshot_of_level_plan(intent: LevelPlanIntentV3) -> IntentSnapshot:
+def snapshot_of_level_plan(
+    intent: LevelPlanIntentV3 | LiveKisLevelPlanIntentV3,
+) -> IntentSnapshot:
     """The stored form of a level plan v3 intent, as :func:`store._intent_snapshot`
     reads it (``plan_head_id``, ``plan_row_key`` and ``plan_action`` stay ``None``).
     """
@@ -398,6 +401,12 @@ def snapshot_of_level_plan(intent: LevelPlanIntentV3) -> IntentSnapshot:
         level_plan_batch_id=binding.batch_id,
         scoring_run_id=binding.scoring_run_id,
         level_plan_side=binding.side,
+        level_plan_leg=binding.leg
+        if isinstance(intent, LiveKisLevelPlanIntentV3)
+        else None,
+        level_plan_delivery=(
+            binding.delivery if isinstance(intent, LiveKisLevelPlanIntentV3) else None
+        ),
     )
 
 
