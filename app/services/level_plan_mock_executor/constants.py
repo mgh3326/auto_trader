@@ -11,6 +11,11 @@ VENUE_BINANCE_SPOT_DEMO: Final = "binance_spot_demo"
 VENUE_ALPACA_PAPER: Final = "alpaca_paper"
 STRATEGY_PREFIX: Final = "level_plan."
 CLIENT_ID_PREFIX: Final = "lpm"
+FULL_SCORE: Final = "full_score"
+PRICE_ONLY: Final = "price_only"
+ARMS_NOT_APPLICABLE: Final = "arms not applicable (no scoring run)"
+ARMS: Final = (FULL_SCORE, PRICE_ONLY)
+MOCK_VENUES: Final = (VENUE_BINANCE_SPOT_DEMO, VENUE_ALPACA_PAPER)
 
 #: Plan market a Binance spot demo run executes (always ``mock_only``).
 PLAN_MARKET_BINANCE: Final = "binance"

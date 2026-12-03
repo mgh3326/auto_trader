@@ -39,6 +39,7 @@ def test_the_command_matches_the_real_cli() -> None:
     args = command.split("scripts.level_plan_mock_executor", 1)[1].split()
     parsed = build_parser().parse_args(args)
     assert parsed.confirm is True and parsed.once is True
+    assert parsed.arm == "full_score"
     assert parsed.venue == "binance_spot_demo"
 
 

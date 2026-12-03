@@ -409,12 +409,21 @@ async def test_dry_run_reads_decides_and_writes_nothing():
 
 
 @pytest.mark.asyncio
-async def test_arm_scopes_the_strategy_id_the_client_ids_and_the_journal_view():
-    env = Env(us_payload(us_plan()), arm="price_only")
+async def test_arm_scopes_the_strategy_id_the_client_ids_and_the_journal_view(
+    monkeypatch,
+):
+    batch = us_payload(us_plan())
+    batch["scoring_run_id"] = us_plan().scoring_run_id
+
+    async def ranks(payload):
+        return {us_plan().symbol: 1}
+
+    monkeypatch.setattr(runner_module, "read_price_ranks", ranks)
+    env = Env(batch, arm="price_only")
     await env.run()
     entry = env.cid("entry", arm="price_only")
     row = env.recorder.rows[entry]
-    assert row.strategy_id == "level_plan.level-plan-v2-rule-1.price_only"
+    assert row.strategy_id == "level_plan.v1.price_only"
     assert row.meta["arm"] == "price_only"
     assert entry != env.cid("entry")
 
@@ -623,3 +632,80 @@ async def test_a_target_retired_on_a_stop_keeps_the_stop_latched_across_a_restar
     sells = [r for r in env.fake.submitted if r.side == "sell"]
     assert sells and sells[-1].qty == D("2")
     assert env.recorder.rows[env.cid("stop")].status == "filled"
+
+
+@pytest.mark.asyncio
+async def test_cli_both_reads_once_and_sends_one_entry_per_arm_then_replays(
+    monkeypatch,
+):
+    from scripts import level_plan_mock_executor as cli
+
+    common = us_plan()
+    batch = us_payload(common)
+    batch["scoring_run_id"] = common.scoring_run_id
+    env = Env(batch)
+    reads = []
+
+    async def read_plans():
+        reads.append(batch)
+        return batch
+
+    async def read_ranks(payload):
+        assert payload is batch
+        return {common.symbol: 1}
+
+    async def build(**kwargs):
+        return env.adapter
+
+    monkeypatch.setattr(
+        cli, "Executor", lambda **kwargs: Executor(clock=lambda: env.fake.now, **kwargs)
+    )
+    monkeypatch.setattr(cli, "build_alpaca_paper_adapter", build)
+    monkeypatch.setattr(cli, "read_us_plans", read_plans)
+    monkeypatch.setattr(cli, "MockStrategyRecorder", lambda: env.recorder)
+    monkeypatch.setattr(runner_module, "read_price_ranks", read_ranks)
+
+    report = await cli.run(venue=VENUE, confirm=True, arm="both")
+    assert reads == [batch]
+    assert report["errors"] == []
+    assert [
+        report["arms"][arm]["entries_started"] for arm in ("full_score", "price_only")
+    ] == [1, 1]
+    entries = [row for row in env.recorder.rows.values() if row.meta["leg"] == "entry"]
+    assert len({row.client_order_id for row in entries}) == 2
+    assert {row.strategy_id for row in entries} == {
+        "level_plan.v1.full_score",
+        "level_plan.v1.price_only",
+    }
+    assert {row.symbol for row in entries} == {common.symbol}
+    assert len(env.fake.submitted) == 4  # both buys and their targets
+    assert all(order.side == "buy" for order in env.fake.submitted[:2])
+
+    replay = await cli.run(venue=VENUE, confirm=True, arm="both")
+    assert replay["errors"] == []
+    assert len(env.fake.submitted) == 4
+
+
+@pytest.mark.asyncio
+async def test_paired_dry_run_uses_each_arms_top_five_from_one_scoring_run(monkeypatch):
+    plans = [us_plan(symbol=f"T{i}", scoring_rank=i, plan_id=i) for i in range(1, 7)]
+    batch = us_payload(*plans)
+    batch["scoring_run_id"] = plans[0].scoring_run_id
+    env = Env(batch)
+
+    async def read_ranks(payload):
+        return {plan.symbol: 7 - plan.scoring_rank for plan in plans}
+
+    monkeypatch.setattr(runner_module, "read_price_ranks", read_ranks)
+    result = await runner_module.run_paired(
+        env.executor(confirm=False, arm="full_score"),
+        env.executor(confirm=False, arm="price_only"),
+    )
+    assert result["errors"] == []
+    assert [
+        decision["symbol"] for decision in result["arms"]["full_score"]["decisions"]
+    ] == ["T1", "T2", "T3", "T4", "T5"]
+    assert [
+        decision["symbol"] for decision in result["arms"]["price_only"]["decisions"]
+    ] == ["T6", "T5", "T4", "T3", "T2"]
+    assert not env.recorder.rows and not env.fake.submitted

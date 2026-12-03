@@ -179,4 +179,4 @@ def test_parser_takes_the_alpaca_venue_and_an_optional_arm():
         "full_score",
         True,
     )
-    assert script.build_parser().parse_args(["--venue", "alpaca_paper"]).arm is None
+    assert script.build_parser().parse_args(["--venue", "alpaca_paper"]).arm == "both"

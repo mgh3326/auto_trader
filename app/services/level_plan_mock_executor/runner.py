@@ -9,6 +9,7 @@ Every order goes through ``MockStrategyRecorder`` (the only writer of
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -21,9 +22,11 @@ from app.services.brokers.binance.demo.errors import BinanceDemoOrderNotFound
 from app.services.level_plan_mock_executor import core
 from app.services.level_plan_mock_executor.adapter import VenueAdapter, VenueRules
 from app.services.level_plan_mock_executor.constants import (
+    ARMS,
     LOCKED_LIMITS,
     PLAN_MARKET_BINANCE,
     PLAN_MARKET_US,
+    PRICE_ONLY,
     VENUE_ALPACA_PAPER,
     VENUE_BINANCE_SPOT_DEMO,
     assert_limits_locked,
@@ -35,6 +38,7 @@ from app.services.level_plan_mock_executor.journal import (
     leg_intent,
     validate_arm,
 )
+from app.services.level_plan_mock_executor.ranking import price_only_ranks
 from app.services.mock_strategy.crypto_orders import BelowVenueMinimum
 
 MAX_PASSES = 3
@@ -120,6 +124,20 @@ async def _read_plans(market: str) -> dict | None:
 
     async with AsyncSessionLocal() as session:
         return await read_current_v2(session, market)
+
+
+async def read_price_ranks(payload: dict | None) -> dict[str, int] | None:
+    """Read the exact scoring run referenced by the batch."""
+    if payload is None or payload.get("scoring_run_id") is None:
+        return None
+    from app.core.db import AsyncSessionLocal
+    from app.services.level_plans.readers import scoring_run
+
+    async with AsyncSessionLocal() as session:
+        run = await scoring_run(
+            session, market=payload["market"], run_id=payload["scoring_run_id"]
+        )
+    return None if run is None else price_only_ranks(run["payload"] or {})
 
 
 async def read_binance_plans() -> dict | None:
@@ -235,39 +253,89 @@ class Executor:
     async def run(self) -> dict:
         require_executor_enabled()
         assert_limits_locked()
-        payload = await self.read_plans()
+        async with self._account_scope():
+            batch = await self.read_plans()
+            ranks = await read_price_ranks(batch) if self.arm == PRICE_ONLY else None
+            await self._run_batch(batch, price_ranks=ranks)
+        return self.report.as_dict()
+
+    def _account_scope(self):
+        if self.dry_run:
+            return nullcontext()
+        return self.recorder.account_lock(
+            venue=self.adapter.venue, account_ref=self.adapter.account_ref
+        )
+
+    async def _run_batch(
+        self,
+        payload: dict | None,
+        *,
+        price_ranks: dict[str, int] | None = None,
+        defer_new_exits: bool = False,
+        reconcile_only: bool = False,
+    ) -> list[core.PlanView]:
         plans = plan_views(payload)
+        fresh = [] if reconcile_only else self._select(plans, payload, price_ranks)
         self.report.plans_read = len(plans)
         self.report.batch_id = None if payload is None else payload.get("batch_id")
         latest = {plan.symbol: plan.version for plan in plans}
-        if self.dry_run:
-            await self._run_locked(plans, latest)
-        else:
-            async with self.recorder.account_lock(
-                venue=self.adapter.venue, account_ref=self.adapter.account_ref
-            ):
-                await self._run_locked(plans, latest)
-        return self.report.as_dict()
+        return await self._run_locked(fresh, latest, defer_new_exits)
+
+    def _select(
+        self,
+        plans: list[core.PlanView],
+        payload: dict | None,
+        price_ranks: dict[str, int] | None,
+    ) -> list[core.PlanView]:
+        active = [plan for plan in plans if plan.state == "active"]
+        if self.arm not in ARMS:
+            return sorted(
+                active,
+                key=lambda p: (p.scoring_rank is None, p.scoring_rank or 0, p.plan_id),
+            )
+        run_id = (payload or {}).get("scoring_run_id")
+        if run_id is None:
+            return []
+        ranks = price_ranks or {}
+        ranked = [
+            (
+                ranks.get(plan.symbol) if self.arm == PRICE_ONLY else plan.scoring_rank,
+                plan,
+            )
+            for plan in active
+            if plan.side == "buy" and plan.scoring_run_id == run_id
+        ]
+        ordered = sorted(
+            ((rank, plan) for rank, plan in ranked if rank is not None),
+            key=lambda pair: (pair[0], pair[1].plan_id),
+        )
+        return [plan for _, plan in ordered[: LOCKED_LIMITS["max_new_entries_per_run"]]]
 
     async def _run_locked(
-        self, plans: list[core.PlanView], latest: dict[str, int]
-    ) -> None:
+        self, plans: list[core.PlanView], latest: dict[str, int], defer_new_exits: bool
+    ) -> list[core.PlanView]:
         episodes = await self._episodes()
         for key in sorted(episodes):
             episode = episodes[key]
             if not self._needs_attention(episode):
                 continue
             await self._guarded(self._work(episode.plan, latest), episode.plan)
-        fresh = [
-            plan
-            for plan in plans
-            if plan.state == "active" and (plan.symbol, plan.version) not in episodes
-        ]
-        fresh.sort(
-            key=lambda p: (p.scoring_rank is None, p.scoring_rank or 0, p.plan_id)
-        )
+        fresh = [plan for plan in plans if (plan.symbol, plan.version) not in episodes]
         for plan in fresh:
-            await self._guarded(self._work(plan, latest), plan)
+            await self._guarded(
+                self._work(plan, latest, passes=1 if defer_new_exits else MAX_PASSES),
+                plan,
+            )
+        return fresh
+
+    async def _finish_new_exits(self, fresh: list[core.PlanView]) -> None:
+        episodes = await self._episodes()
+        for plan in fresh:
+            episode = episodes.get((plan.symbol, plan.version))
+            if episode is not None and episode.position > 0:
+                await self._guarded(
+                    self._work(episode.plan, {}, passes=MAX_PASSES - 1), episode.plan
+                )
 
     @staticmethod
     def _needs_attention(episode: core.Episode) -> bool:
@@ -294,10 +362,12 @@ class Executor:
             )
 
     # ----- one episode --------------------------------------------------
-    async def _work(self, origin: core.PlanView, latest: dict[str, int]) -> None:
+    async def _work(
+        self, origin: core.PlanView, latest: dict[str, int], *, passes: int = MAX_PASSES
+    ) -> None:
         key = (origin.symbol, origin.version)
         superseded = latest.get(origin.symbol, origin.version) > origin.version
-        for _ in range(MAX_PASSES):
+        for _ in range(passes):
             episode = (await self._episodes()).get(key) or core.Episode(origin)
             if not self.dry_run:
                 await self._reconcile(episode)
@@ -402,6 +472,11 @@ class Executor:
                 ),
                 "broker_status": evidence.status,
                 "terminal": evidence.terminal,
+                **(
+                    {"fill_observed_at": self._now().isoformat()}
+                    if evidence.filled_qty > leg.filled_qty
+                    else {}
+                ),
             },
         )
 
@@ -426,17 +501,23 @@ class Executor:
         )
         if self.dry_run:
             return False
-        cid = self._cid(plan, action.leg, action.seq)
-        return await self.recorder.retire_planned_exit(cid, reason=action.reason)
-
-    async def _cancel(self, episode: core.Episode, action: core.Cancel) -> bool:
-        plan = episode.plan
-        cid = self._cid(plan, action.leg, action.seq)
         leg = next(
             leg
             for leg in episode.legs
             if leg.leg == action.leg and leg.seq == action.seq
         )
+        return await self.recorder.retire_planned_exit(
+            leg.client_order_id, reason=action.reason
+        )
+
+    async def _cancel(self, episode: core.Episode, action: core.Cancel) -> bool:
+        plan = episode.plan
+        leg = next(
+            leg
+            for leg in episode.legs
+            if leg.leg == action.leg and leg.seq == action.seq
+        )
+        cid = leg.client_order_id
         if action.reason == "stop" and leg.status != "planned":
             # Persist the stop trigger first: if the cancel or the quote is lost
             # before a stop row exists, the next pass still sees a latched stop.
@@ -483,7 +564,14 @@ class Executor:
 
     async def _place(self, episode: core.Episode, action: core.Place) -> bool:
         plan = episode.plan
-        cid = self._cid(plan, action.leg, action.seq)
+        cid = next(
+            (
+                leg.client_order_id
+                for leg in episode.legs
+                if leg.leg == action.leg and leg.seq == action.seq
+            ),
+            self._cid(plan, action.leg, action.seq),
+        )
         row = None if self.dry_run else await self.recorder.get(cid)
         try:
             if row is not None and (
@@ -627,3 +715,33 @@ class Executor:
         except Exception as exc:
             return f"balance_unreadable:{type(exc).__name__}"
         return None
+
+
+async def run_paired(full: Executor, price: Executor) -> dict:
+    """Run both arms from one batch under the shared account lock."""
+    require_executor_enabled()
+    assert_limits_locked()
+    defer = full.adapter.venue == VENUE_ALPACA_PAPER and not full.dry_run
+    async with full._account_scope():
+        batch = await full.read_plans()
+        ranks = await read_price_ranks(batch)
+        fresh_full = await full._run_batch(
+            batch, defer_new_exits=defer, reconcile_only=ranks is None
+        )
+        fresh_price = await price._run_batch(
+            batch, price_ranks=ranks, defer_new_exits=defer
+        )
+        if defer:
+            await full._finish_new_exits(fresh_full)
+            await price._finish_new_exits(fresh_price)
+    reports = {instance.arm: instance.report.as_dict() for instance in (full, price)}
+    return {
+        "batch_id": full.report.batch_id,
+        "arm_status": "scoring_run_unavailable" if ranks is None else "paired",
+        "arms": reports,
+        "errors": [
+            {"arm": arm, **error}
+            for arm, report in reports.items()
+            for error in report["errors"]
+        ],
+    }

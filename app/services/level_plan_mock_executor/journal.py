@@ -15,7 +15,9 @@ from decimal import Decimal
 from typing import Any
 
 from app.services.level_plan_mock_executor.constants import (
+    ARMS,
     CLIENT_ID_PREFIX,
+    FULL_SCORE,
     STRATEGY_PREFIX,
 )
 from app.services.level_plan_mock_executor.core import (
@@ -49,7 +51,7 @@ def client_order_id(
 ) -> str:
     """Deterministic id from (plan, version, leg, seq); within the venue's 36 chars.
 
-    The default arm and no ``account_ref`` hash exactly the original text, so
+    Full-score and the unlabelled arm hash the same text, so
     ids of a venue that does not bind the account are unchanged. A venue that binds ids to the account
     (Alpaca paper) passes its ``account_ref``: another account never derives, and
     so never reuses or claims, this account's journal rows.
@@ -57,7 +59,7 @@ def client_order_id(
     if leg not in LEGS:
         raise ValueError("unknown leg")
     text = f"level-plan-mock|{venue}|{plan_id}|{version}|{leg}|{seq}"
-    if validate_arm(arm) is not None:
+    if validate_arm(arm) not in (None, FULL_SCORE):
         text += f"|arm={arm}"
     if account_ref is not None:
         text += f"|account={account_ref}"
@@ -79,6 +81,8 @@ def leg_of_client_order_id(client_order_id: str) -> str:
 
 def strategy_id(plan: PlanView, arm: str | None = None) -> str:
     base = f"{STRATEGY_PREFIX}{plan.rule_version}"
+    if arm in ARMS:
+        return f"{STRATEGY_PREFIX}v1.{arm}"
     return base if validate_arm(arm) is None else f"{base}.{arm}"
 
 
@@ -150,7 +154,7 @@ def _is_ours(row: Any, arm: str | None = None) -> bool:
         str(row.strategy_id).startswith(STRATEGY_PREFIX)
         and meta.get("executor") == "level_plan_mock"
         and meta.get("leg") in LEGS
-        and meta.get("arm") == arm
+        and (meta.get("arm") == arm or (arm == FULL_SCORE and meta.get("arm") is None))
     )
 
 
@@ -184,7 +188,7 @@ def build_episodes(
 ) -> dict[tuple[str, int], Episode]:
     """Group the executor's journal rows by (symbol, plan version).
 
-    Only rows of ``arm`` count: an arm never sees another arm's legs.
+    Full-score also manages the original unlabelled journal rows.
 
     The plan snapshot frozen into the journal at entry time is the episode's
     plan: exits never depend on a later batch still carrying the symbol.
