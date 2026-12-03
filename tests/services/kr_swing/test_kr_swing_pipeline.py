@@ -59,10 +59,11 @@ class _Rows:
 class _FakeSession:
     """Answers the planning queries by the table each one names."""
 
-    def __init__(self, universe, bars, official) -> None:
+    def __init__(self, universe, bars, official, markets=None) -> None:
         self._universe = universe
         self._bars = bars
         self._official = official
+        self._markets = markets or {}
 
     async def execute(self, statement, params=None):
         text = str(statement)
@@ -70,7 +71,10 @@ class _FakeSession:
             return _Rows(
                 [
                     SimpleNamespace(
-                        symbol=s, krx_trading_suspended=None, delist_date=None
+                        symbol=s,
+                        exchange=self._markets.get(s, "KOSPI"),
+                        krx_trading_suspended=None,
+                        delist_date=None,
                     )
                     for s in self._universe
                 ]
@@ -94,13 +98,7 @@ async def test_plan_records_groups_control_and_display_flag() -> None:
     session = _FakeSession(
         universe=["000001", "000002", "267260"],
         bars=_bars_for({"000001": True, "000002": False, "267260": True}),
-        official=[
-            SimpleNamespace(
-                symbol="000001",
-                close_price="999",
-                first_received_at=RECEIVED,
-            )
-        ],
+        official=[_official_row("000001", "kospi", close_price="999")],
     )
     plan = await pipeline.plan_session(session, DAY, run_day=DAY + timedelta(days=1))
 
@@ -270,8 +268,8 @@ async def test_incomplete_collection_refuses_the_session() -> None:
 class _MetaSession(_FakeSession):
     """Same as _FakeSession, with a per-symbol halt flag or delisting date."""
 
-    def __init__(self, universe, bars, official, meta) -> None:
-        super().__init__(universe, bars, official)
+    def __init__(self, universe, bars, official, meta, markets=None) -> None:
+        super().__init__(universe, bars, official, markets=markets)
         self._meta = meta
 
     async def execute(self, statement, params=None):
@@ -281,6 +279,7 @@ class _MetaSession(_FakeSession):
                 [
                     SimpleNamespace(
                         symbol=s,
+                        exchange=self._markets.get(s, "KOSPI"),
                         krx_trading_suspended=self._meta.get(s, (None, None))[0],
                         delist_date=self._meta.get(s, (None, None))[1],
                     )
@@ -332,6 +331,77 @@ async def test_halted_or_delisted_symbol_without_a_bar_is_documented() -> None:
     plan = await pipeline.plan_session(session, DAY, run_day=DAY + timedelta(days=1))
     assert plan.counts["documented_no_bar"] == 1
     assert any(r.symbol == "000001" for r in plan.records)
+
+
+def _official_row(
+    symbol: str,
+    market: str,
+    *,
+    zero_volume: bool = False,
+    close_price: str = "100",
+):
+    return SimpleNamespace(
+        symbol=symbol,
+        market=market,
+        close_price=close_price if not zero_volume else None,
+        first_received_at=RECEIVED,
+        full_day_zero_volume=zero_volume,
+    )
+
+
+@pytest.mark.asyncio
+async def test_complete_official_lists_document_symbol_absent_from_daily_rows() -> None:
+    session = _FakeSession(
+        universe=["000001", "0231Y0"],
+        bars=_bars_for({"000001": True}),
+        official=[
+            _official_row("000001", "kospi", close_price="999"),
+            _official_row("900001", "kosdaq"),
+        ],
+        markets={"0231Y0": "KOSPI"},
+    )
+
+    plan = await pipeline.plan_session(session, DAY, run_day=DAY + timedelta(days=1))
+
+    assert plan.counts["documented_no_bar_official_absent"] == 1
+    assert plan.counts["documented_no_bar_official_zero_volume"] == 0
+    assert plan.counts["official_kospi_rows"] == 1
+    assert plan.counts["official_kosdaq_rows"] == 1
+    assert any(record.symbol == "000001" for record in plan.records)
+
+
+@pytest.mark.asyncio
+async def test_complete_official_lists_document_full_day_zero_volume_row() -> None:
+    session = _FakeSession(
+        universe=["000001", "474930"],
+        bars=_bars_for({"000001": True}),
+        official=[
+            _official_row("000001", "kospi"),
+            _official_row("474930", "kosdaq", zero_volume=True),
+        ],
+        markets={"474930": "KOSDAQ"},
+    )
+
+    plan = await pipeline.plan_session(session, DAY, run_day=DAY + timedelta(days=1))
+
+    assert plan.counts["documented_no_bar_official_absent"] == 0
+    assert plan.counts["documented_no_bar_official_zero_volume"] == 1
+    assert plan.counts["documented_no_bar"] == 1
+
+
+@pytest.mark.asyncio
+async def test_official_list_missing_for_either_market_still_refuses_gap() -> None:
+    session = _FakeSession(
+        universe=["000001", "0231Y0"],
+        bars=_bars_for({"000001": True}),
+        official=[_official_row("000001", "kospi")],
+        markets={"0231Y0": "KOSPI"},
+    )
+
+    with pytest.raises(pipeline.SwingRefused) as refused:
+        await pipeline.plan_session(session, DAY, run_day=DAY + timedelta(days=1))
+
+    assert refused.value.code == "collection_incomplete"
 
 
 def test_cli_refuses_future_dates_before_any_database_access(capsys) -> None:

@@ -98,7 +98,7 @@ class LabelPlan:
 
 _UNIVERSE_SQL = text(
     """
-    SELECT symbol, krx_trading_suspended, delist_date
+    SELECT symbol, exchange, krx_trading_suspended, delist_date
     FROM public.kr_symbol_universe
     WHERE is_active AND security_type = 'STOCK'
       AND exchange IN ('KOSPI', 'KOSDAQ')
@@ -119,10 +119,9 @@ _BARS_SQL = text(
 
 _OFFICIAL_SQL = text(
     """
-    SELECT symbol, close_price, first_received_at
+    SELECT symbol, market, close_price, first_received_at, full_day_zero_volume
     FROM public.krx_official_daily
-    WHERE session_date = :session_date AND symbol = ANY(:symbols)
-      AND close_price IS NOT NULL
+    WHERE session_date = :session_date
     """
 )
 
@@ -230,9 +229,20 @@ async def plan_session(
         day + timedelta(days=1),
     )
 
+    official_rows = (
+        await session.execute(_OFFICIAL_SQL, {"session_date": day})
+    ).all()
+    official_by_symbol = {row.symbol: row for row in official_rows}
+    official_market_counts = {
+        market: sum(row.market == market for row in official_rows)
+        for market in ("kospi", "kosdaq")
+    }
+    official_complete = all(count > 0 for count in official_market_counts.values())
+
     # Readiness comes before any permanent write. Every active symbol must have
-    # a settled bar for the session or a documented no-bar disposition.
-    documented = 0
+    # a settled bar or one documented no-bar disposition. An absent symbol is
+    # evidence only when both official market lists are present for the session.
+    documented = defaultdict(int)
     unexplained: list[str] = []
     for row in universe:
         has_settled = any(
@@ -242,29 +252,52 @@ async def plan_session(
             continue
         halted = row.krx_trading_suspended is True
         delisted = row.delist_date is not None and row.delist_date <= day
-        if halted or delisted:
-            documented += 1
-        else:
-            unexplained.append(row.symbol)
+        if halted:
+            documented["suspended"] += 1
+            continue
+        if delisted:
+            documented["delisted"] += 1
+            continue
+        official_row = official_by_symbol.get(row.symbol)
+        if (
+            official_complete
+            and official_row is None
+            and row.exchange.lower() in official_market_counts
+        ):
+            documented["official_absent"] += 1
+            continue
+        if (
+            official_complete
+            and official_row is not None
+            and official_row.full_day_zero_volume is True
+        ):
+            documented["official_zero_volume"] += 1
+            continue
+        unexplained.append(row.symbol)
     if unexplained:
         raise SwingRefused("collection_incomplete")
 
-    official_rows = (
-        await session.execute(
-            _OFFICIAL_SQL, {"session_date": day, "symbols": list(symbols)}
-        )
-    ).all()
     # A confirmed close is only usable once it was received after the session.
     official = {
         row.symbol: (Decimal(str(row.close_price)), row.first_received_at)
         for row in official_rows
-        if row.first_received_at is not None and _kst_date(row.first_received_at) > day
+        if row.close_price is not None
+        and row.first_received_at is not None
+        and _kst_date(row.first_received_at) > day
     }
 
     required = _trailing_sessions(day, rules.BREAKOUT_LOOKBACK + 1)
     counts = {
         "universe": len(symbols),
-        "documented_no_bar": documented,
+        "documented_no_bar": sum(documented.values()),
+        "documented_no_bar_suspended": documented["suspended"],
+        "documented_no_bar_delisted": documented["delisted"],
+        "documented_no_bar_official_absent": documented["official_absent"],
+        "documented_no_bar_official_zero_volume": documented[
+            "official_zero_volume"
+        ],
+        "official_kospi_rows": official_market_counts["kospi"],
+        "official_kosdaq_rows": official_market_counts["kosdaq"],
         "incomplete_history": 0,
         "unsettled_bar": 0,
         "insufficient_history": 0,
