@@ -1099,12 +1099,20 @@ def _normalize_analyst_insight(
     action = _text(row.get("action"))
     if action is not None:
         values.append(
-            {"metric_name": "action", "actual": None, "value_details": {"value": action}}
+            {
+                "metric_name": "action",
+                "actual": None,
+                "value_details": {"value": action},
+            }
         )
     rating = _text(row.get("rating"))
     if rating is not None:
         values.append(
-            {"metric_name": "rating", "actual": None, "value_details": {"value": rating}}
+            {
+                "metric_name": "rating",
+                "actual": None,
+                "value_details": {"value": rating},
+            }
         )
     rating_prior = _text(row.get("rating_prior"))
     if rating_prior is not None:
