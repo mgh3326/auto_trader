@@ -20,6 +20,7 @@ from tests.services.kr_session_replay.test_book_tape import (
     SYMBOL,
     book_line,
     krx_line,
+    record,
     resync_line,
     write_tape,
 )
@@ -386,7 +387,12 @@ async def test_expiry_snapshot_and_historical_read_only_cleanup(tmp_path, monkey
             db, journal, cancel=cancel, reconcile=reconcile
         )
         assert result == [{"deadline": expiry}, {"deadline": expiry}]
-        finish.assert_not_called()
+        assert finish.await_count == 2
+        assert all(
+            call.args[3] is None and call.kwargs["expiry"] == expiry
+            for call in finish.await_args_list
+        )
+        finish.reset_mock()
         monkeypatch.setattr(cli, "now", lambda: tomorrow)
         result = await cli.observed_rows(
             db, journal, cancel=cancel, reconcile=reconcile
@@ -401,6 +407,9 @@ async def test_report_binds_mock_fill_and_excludes_late_or_untimed_fills(
 ):
     from contextlib import closing
 
+    from app.services.kiwoom_execution_ledger import (
+        build_kiwoom_execution_ledger_upsert,
+    )
     from app.services.kiwoom_mock_order_ledger_service import (
         KiwoomMockOrderLedgerService,
     )
@@ -449,15 +458,28 @@ async def test_report_binds_mock_fill_and_excludes_late_or_untimed_fills(
             filled_qty=D(1), filled_price=D(103), filled_at=at, filled_at_basis=basis
         )
 
+    observed = build_kiwoom_execution_ledger_upsert(
+        ledger_id=1,
+        broker_order_id="1234567",
+        symbol=SYMBOL,
+        side="buy",
+        trading_day=order.trading_day,
+        previous_filled_qty=D(0),
+        filled_quantity=1,
+        average_price=103,
+        observed_at=start,
+    )
     with closing(cli.journal_at(tmp_path / "journal")) as journal:
         await cli.send_pair(
             journal, plan, D(103), start, expiry, AsyncMock(return_value={})
         )
         rows = await cli.observed_rows(
-            db_for(fill(expiry, "broker_fill_time"), fill(start, "observed_at")),
-            journal,
+            db_for(fill(expiry, "broker_fill_time"), observed), journal
         )
         assert [r["status"] for r in rows] == ["not_fillable", "undeterminable"]
+        group = aggregate([rows[1], {**rows[0], "arm": rows[1]["arm"]}])[0]
+        assert group["fill_rate"] is None
+        assert rows[1]["fill_timing_unknown"] is True
         assert all(r["eventual_execution"] for r in rows)
         rows = await cli.observed_rows(
             db_for(fill(start, "broker_fill_time"), fill(start, "broker_fill_time")),
@@ -573,3 +595,120 @@ def test_rejected_nxt_frame_cannot_prove_a_missed_fill(tmp_path, affected):
     assert passive.status == ("undeterminable" if affected else "not_fillable")
     if affected:
         assert passive.reason == "rejected_book_in_window"
+
+
+@pytest.mark.parametrize("truncated", [False, True])
+def test_rejected_batch_marks_non_envelope_symbol(tmp_path, truncated):
+    start = at_kst(DAY, time(16))
+    end = start + timedelta(minutes=5)
+    first = record("005930", "160200", [(103, 1)], [(99, 1)])
+    second = record(SYMBOL, "160200", [(103, 1)], [(99, 1)])
+    second[3] = "bad"
+    payload = first + (second[:-1] if truncated else second)
+    write_tape(
+        tmp_path,
+        [
+            book_line(time(16), [(103, 1)], [(99, 1)]),
+            book_line(
+                time(16, 2),
+                (),
+                (),
+                symbol="005930",
+                raw="0|H0NXASP0|002|" + "^".join(payload),
+            ),
+            krx_line(time(16, 4, 30)),
+        ],
+    )
+    tape = read_book_tape(tmp_path, DAY, [SYMBOL])[SYMBOL]
+    _, ((_, passive), (_, marketable)) = replay(
+        Entry(1, SYMBOL, D(100), D(105), start, end),
+        tape,
+        opens_at=start,
+        closes_at=end,
+        observed_at=end,
+    )
+    assert (passive.status, marketable.status) == ("undeterminable", "fillable")
+
+
+@pytest.mark.asyncio
+async def test_cleanup_remembers_proven_no_dispatch_but_keeps_ambiguous_arm(
+    tmp_path, monkeypatch
+):
+    from contextlib import closing
+
+    from app.services.kiwoom_mock_order_ledger_service import (
+        KiwoomMockOrderLedgerService,
+    )
+
+    start = at_kst(DAY, time(10))
+    expiry = start + timedelta(minutes=1)
+    plan = SimpleNamespace(
+        id=1,
+        symbol=SYMBOL,
+        price_lower=D(100),
+        price_upper=D(105),
+        valid_until=expiry,
+        plan_version=1,
+    )
+    monkeypatch.setattr(
+        KiwoomMockOrderLedgerService, "get_order", AsyncMock(return_value=None)
+    )
+    monkeypatch.setattr(cli, "now", lambda: start)
+    no_send = {
+        "status": "not_submitted",
+        "success": False,
+        "dispatch_started": False,
+        "reconcile_required": False,
+    }
+    ambiguous = {**no_send, "reconcile_required": True, "existing_ledger_status": None}
+    path = tmp_path / "journal"
+    with closing(cli.journal_at(path)) as journal:
+        await cli.send_pair(
+            journal,
+            plan,
+            D(103),
+            start,
+            expiry,
+            AsyncMock(side_effect=[no_send, ambiguous]),
+        )
+    monkeypatch.setattr(cli, "now", lambda: expiry)
+    with closing(cli.journal_at(path)) as journal:
+        result = await cli.observed_rows(None, journal, reconcile=AsyncMock())
+    assert len(result) == 1
+    assert result[0]["unresolved"].endswith(":marketable")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("before_deadline", [True, False])
+async def test_fill_preview_requires_receipt_before_expiry(
+    tmp_path, monkeypatch, before_deadline
+):
+    from contextlib import closing
+
+    expiry = at_kst(DAY, time(10))
+    order = SimpleNamespace(client_order_id="client-1", broker_order_id="order-1")
+    row = {"correlation": "plan:passive", "symbol": SYMBOL}
+
+    async def reconcile(**_kwargs):
+        received = expiry - timedelta(seconds=1) if before_deadline else expiry
+        monkeypatch.setattr(cli, "now", lambda: received)
+        return {
+            "success": True,
+            "reconciled": [
+                {
+                    "client_order_id": order.client_order_id,
+                    "broker_order_id": order.broker_order_id,
+                    "verdict": "filled",
+                    "filled_qty": 1,
+                    "avg_price": 103,
+                }
+            ],
+        }
+
+    with closing(cli.journal_at(tmp_path / "journal")) as journal:
+        assert await cli.finish_order(
+            journal, row, order, None, reconcile, AsyncMock(), expiry=expiry
+        )
+        assert journal.execute(
+            "SELECT status, fill_price FROM evidence"
+        ).fetchall() == [("fillable" if before_deadline else "undeterminable", "103")]

@@ -198,6 +198,15 @@ async def send_pair(journal, plan, ask, stamped, closes, place) -> None:
     for row, price in zip(rows, prices, strict=True):
         try:
             await still_valid()
+        except ValueError:
+            result = {
+                "success": False,
+                "status": "not_submitted",
+                "dispatch_started": False,
+                "reconcile_required": False,
+                "reason": "decision_expired",
+            }
+        else:
             result = await place(
                 symbol=entry.symbol,
                 side="buy",
@@ -210,13 +219,29 @@ async def send_pair(journal, plan, ask, stamped, closes, place) -> None:
                 correlation_id=row["correlation"],
                 pre_send_hook=still_valid,
             )
-            emit({**row, "dispatch_success": result.get("success") is True})
-        except ValueError:
-            emit({**row, "dispatch_success": False, "reason": "decision_expired"})
+        no_dispatch = (
+            result.get("status") == "not_submitted"
+            and result.get("dispatch_started") is False
+            and result.get("reconcile_required") is False
+            and "existing_ledger_status" not in result
+        )
+        if no_dispatch:
+            with journal:
+                journal.execute(
+                    "INSERT OR IGNORE INTO evidence VALUES (?, 'not_dispatched', NULL)",
+                    (row["correlation"],),
+                )
+        emit(
+            {
+                **row,
+                "dispatch_success": result.get("success") is True,
+                "not_dispatched": no_dispatch,
+            }
+        )
 
 
 async def finish_order(
-    journal, row, order, cancel, reconcile, record_cancel_ack
+    journal, row, order, cancel, reconcile, record_cancel_ack, *, expiry=None
 ) -> bool:
     from app.services.kiwoom_mock_place import broker_order_id_from
 
@@ -253,7 +278,11 @@ async def finish_order(
         qty = evidence.get("filled_qty")
         price = evidence.get("avg_price")
         if verdict == "filled" and qty == 1 and price is not None:
-            status = "undeterminable"
+            status = (
+                "fillable"
+                if expiry is not None and now() < expiry
+                else "undeterminable"
+            )
         elif verdict in {"cancelled", "expired"} and qty in (None, 0):
             status = "not_fillable"
         else:
@@ -362,6 +391,20 @@ async def observed_rows(
                 if settled:
                     continue
                 if moment < expiry:
+                    if (
+                        broker_id
+                        and order.status == "accepted"
+                        and await finish_order(
+                            journal,
+                            row,
+                            order,
+                            None,
+                            reconcile,
+                            record_cancel_ack,
+                            expiry=expiry,
+                        )
+                    ):
+                        continue
                     result.append({"deadline": expiry})
                     continue
                 if broker_id and await finish_order(
@@ -434,6 +477,8 @@ async def observed_rows(
                     "fill_at": fill_at,
                     "fill_price": fill_price,
                     "eventual_execution": fill_price is not None,
+                    "fill_timing_unknown": status == "undeterminable"
+                    and fill_price is not None,
                     **outcome(
                         status=status,
                         decision_price=Decimal(row["decision_price"]),

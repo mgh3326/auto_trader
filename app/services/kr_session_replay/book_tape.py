@@ -145,8 +145,7 @@ def _levels(prices: Sequence[str], sizes: Sequence[str]) -> tuple[BookLevel, ...
     return tuple(out)
 
 
-def parse_nxt_records(raw: str) -> list[tuple[str, str, str, tuple, tuple]]:
-    """Split an H0NXASP0 frame into ``(symbol, hour, hour_class, bids, asks)``."""
+def _nxt_fields(raw: str) -> tuple[list[str], int]:
     parts = raw.split("|", 3)
     if len(parts) != 4:
         raise RowRejected("raw_malformed")
@@ -162,9 +161,15 @@ def parse_nxt_records(raw: str) -> list[tuple[str, str, str, tuple, tuple]]:
     width = next((w for w in RECORD_WIDTHS if len(fields) == count * w), None)
     if width is None:
         raise RowRejected("field_count")
+    return fields, width
+
+
+def parse_nxt_records(raw: str) -> list[tuple[str, str, str, tuple, tuple]]:
+    """Split an H0NXASP0 frame into ``(symbol, hour, hour_class, bids, asks)``."""
+    fields, width = _nxt_fields(raw)
     records = []
-    for index in range(count):
-        rec = fields[index * width : (index + 1) * width]
+    for start in range(0, len(fields), width):
+        rec = fields[start : start + width]
         asks = _levels(
             rec[_ASK_PRICE : _ASK_PRICE + LEVELS], rec[_ASK_SIZE : _ASK_SIZE + LEVELS]
         )
@@ -267,7 +272,7 @@ def _received_of(row: ParsedRow) -> datetime:
     return row.quote.received_at if isinstance(row, BookRow) else row.received_at
 
 
-def _rejected_book(line: str) -> tuple[datetime, str | None] | None:
+def _rejected_book(line: str) -> tuple[datetime, tuple[str | None, ...]] | None:
     """Recover only the envelope of an unreadable NXT book."""
     try:
         obj = json.loads(line)
@@ -283,7 +288,22 @@ def _rejected_book(line: str) -> tuple[datetime, str | None] | None:
     except ValueError:
         return None
     symbol = obj.get("symbol")
-    return received, symbol if isinstance(symbol, str) and symbol else None
+    owner = symbol if isinstance(symbol, str) and symbol else None
+    raw = obj.get("raw")
+    if not isinstance(raw, str):
+        return received, (None,)
+    try:
+        fields, width = _nxt_fields(raw)
+    except RowRejected:
+        # The envelope can bind an unreadable singleton. An unreadable batch
+        # has no trustworthy record boundaries or complete symbol list.
+        parts = raw.split("|", 3)
+        singleton = len(parts) == 4 and parts[2] in {"1", "01", "001"}
+        return received, (owner if singleton else None,)
+    owners = {fields[index].strip() for index in range(0, len(fields), width)}
+    if "" in owners or (owner is not None and owner not in owners):
+        return received, (None,)
+    return received, tuple(sorted(owners))
 
 
 def collect_rows(
@@ -301,10 +321,8 @@ def collect_rows(
             acc.rejected[exc.reason] = acc.rejected.get(exc.reason, 0) + 1
             marker = _rejected_book(line)
             if marker is not None and marker[0].astimezone(KST).date() == day:
-                received, symbol = marker
-                acc.rejected_books.append(
-                    (received, None if exc.reason == "symbol_mismatch" else symbol)
-                )
+                received, owners = marker
+                acc.rejected_books.extend((received, owner) for owner in owners)
             continue
         if _received_of(rows[0]).astimezone(KST).date() != day:
             continue

@@ -26,6 +26,7 @@ def aggregate(rows: list[dict]) -> list[dict]:
         counts = Counter(row["status"] for row in group)
         filled, unfilled = counts["fillable"], counts["not_fillable"]
         known = filled + unfilled
+        timing_unknown = sum(row.get("fill_timing_unknown") is True for row in group)
         metrics = {}
         for metric in METRICS:
             values = [
@@ -42,7 +43,11 @@ def aggregate(rows: list[dict]) -> list[dict]:
                 "filled": filled,
                 "unfilled": unfilled,
                 "undeterminable": counts["undeterminable"],
-                "fill_rate": Decimal(filled) / known if known else None,
+                "not_dispatched": counts["not_dispatched"],
+                "fill_timing_unknown": timing_unknown,
+                "fill_rate": Decimal(filled) / known
+                if known and not timing_unknown
+                else None,
                 "metrics": metrics,
             }
         )
