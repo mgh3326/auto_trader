@@ -33,6 +33,8 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
+from pandas import Timestamp
+
 from app.services.kr_session_replay.book_tape import NXT_TR, parse_nxt_records
 from app.services.kr_session_replay.model import NTX, BookLevel, Quote, QuoteTape
 from app.services.kr_session_replay.segments import KST, dec, iso_kst
@@ -119,34 +121,51 @@ class FillCheck:
         }
 
 
-def comparison_book_line(
-    line: str, day: date, symbol: str
-) -> tuple[bool, tuple[Quote, ...]]:
-    """Check frame identity and retain the target's snapshots, including empty books."""
+@dataclass(frozen=True, slots=True)
+class ComparisonLine:
+    uncertain: bool = False
+    quotes: tuple[Quote, ...] = ()
+    resync: datetime | None = None
+
+
+def comparison_book_line(line: str, day: date, symbol: str) -> ComparisonLine:
+    """Read comparison snapshots and reconnect times without truncating receipt clocks."""
     try:
         row = json.loads(line)
     except ValueError:
-        return True, ()
+        return ComparisonLine(uncertain=True)
     if not isinstance(row, dict):
-        return True, ()
+        return ComparisonLine(uncertain=True)
     kind, venue, tr = row.get("kind"), row.get("venue"), row.get("tr")
     raw = row.get("raw")
     header = raw.split("|", 3) if isinstance(raw, str) else []
     raw_tr = header[1] if len(header) >= 2 else None
     is_book = kind in ("book", "frame_error")
-    if venue == "NXT" or NXT_TR in (tr, raw_tr):
-        if not is_book or (venue, tr, raw_tr) != ("NXT", NXT_TR, NXT_TR):
-            return True, ()
-        try:
-            received = datetime.fromisoformat(row["received_at"])
-            records = parse_nxt_records(raw)
-        except (KeyError, TypeError, ValueError):
-            return True, ()
-        if received.utcoffset() is None:
-            return True, ()
+    nxt = venue == "NXT" or NXT_TR in (tr, raw_tr)
+    if nxt and (not is_book or (venue, tr, raw_tr) != ("NXT", NXT_TR, NXT_TR)):
+        return ComparisonLine(uncertain=True)
+    if not nxt and kind != "resync":
+        # A KRX frame may be ignored, but it can never certify an NXT tail.
+        krx_identity = (venue, tr, raw_tr) == ("KRX", "H0STASP0", "H0STASP0")
+        return ComparisonLine(uncertain=is_book and not krx_identity)
+    try:
+        received_text = row["received_at"]
+        if not isinstance(received_text, str):
+            return ComparisonLine(uncertain=True)
+        received = Timestamp(received_text)
+        if received.tzinfo is None:
+            return ComparisonLine(uncertain=True)
         if received.astimezone(KST).date() != day:
-            return False, ()
-        return False, tuple(
+            return ComparisonLine()
+        if kind == "resync":
+            owner = row.get("symbol")
+            applies = not isinstance(owner, str) or not owner or owner == symbol
+            return ComparisonLine(resync=received if applies else None)
+        records = parse_nxt_records(raw)
+    except (KeyError, TypeError, ValueError):
+        return ComparisonLine(uncertain=True)
+    return ComparisonLine(
+        quotes=tuple(
             Quote(
                 received_at=received,
                 venue=NTX,
@@ -157,18 +176,7 @@ def comparison_book_line(
             for owner, hour, _, bids, asks in records
             if owner == symbol
         )
-    if not is_book:
-        return False, ()
-    krx_frame = (
-        (venue, tr, raw_tr) == ("KRX", "H0STASP0", "H0STASP0")
-        and len(header) == 4
-        and header[0] == "0"
-        and header[2].isascii()
-        and header[2].isdecimal()
-        and bool(header[2].lstrip("0"))
-        and bool(header[3].strip())
     )
-    return not krx_frame, ()
 
 
 def nxt_books(tape: QuoteTape) -> list[Quote]:

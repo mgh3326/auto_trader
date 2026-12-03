@@ -3495,9 +3495,10 @@ size the add-on at zero with a reason. Sizing is scoring evidence.
 포함된 ISO `decided_at`·`expires_at`을 받는다. 유효 창은 플랜 만료와 세션 마감 중
 이른 시각까지다. 테이프에서 기존 판정기의 `fillable`, `not_fillable`,
 `undeterminable`을 사용한다. 선택한 파일의 거부 기록이나 모호한 NXT 식별자로
-커버리지를 입증할 수 없으면 두 arm을 판정 불가로 남긴다. KRX 호가 줄은
-venue·TR과 원본 헤더가 일치할 때만 커버리지 근거가 된다. 같은 종목의 빈
-NXT 호가는 직전 호가를 대체하며, 다음 정상 매도호가 전에는 판단가를 산출하지 않는다.
+커버리지를 입증할 수 없으면 두 arm을 판정 불가로 남긴다. 끝 커버리지는
+같은 종목의 검증된 마지막 NXT 호가를 기준으로 하며 KRX 행으로 연장하지 않는다.
+같은 종목의 빈 NXT 호가는 직전 호가를 대체하며, 다음 정상 매도호가 전에는
+판단가를 산출하지 않는다. 수신·판단·만료 시각은 나노초 정밀도로 비교한다.
 
 `uv run python -m scripts.exec_compare_kr_report --replay-jsonl <path>`는
 세션과 arm별 결과를 집계한다. `--with-minutes`를 추가하면 저장 분봉으로

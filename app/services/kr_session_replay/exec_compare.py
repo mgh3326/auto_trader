@@ -1,7 +1,7 @@
 """Paired one-share limit execution experiment (hk 8234)."""
 
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 
@@ -54,6 +54,13 @@ def replay(
     if evidence.get("rejected") or evidence.get("comparison_envelope_uncertain"):
         unknown = FillCheck(UNDETERMINABLE, "unverified_tape_coverage")
         return None, ((None, unknown), (None, unknown))
+    tape = replace(
+        tape,
+        covered_until=max(
+            (quote.received_at for quote in tape.quotes if quote.venue == NTX),
+            default=None,
+        ),
+    )
     observed_end = min(end, observed_at)
     line = timeline(tape, after=start, before=observed_end, standing_from=opens_at)
     ask = None
@@ -103,20 +110,30 @@ def outcome(
     def move(price: Decimal | None, reference: Decimal | None) -> Decimal | None:
         return None if price is None or reference is None else price - reference
 
+    # Minute buckets use the wall-clock minute, including for nanosecond receipts.
+    fill_minute = (
+        datetime(
+            fill_at.year,
+            fill_at.month,
+            fill_at.day,
+            fill_at.hour,
+            fill_at.minute,
+            tzinfo=fill_at.tzinfo,
+        )
+        if fill_at is not None
+        else None
+    )
     drift = (
         tuple(
             move(
-                prices.get(
-                    fill_at.replace(second=0, microsecond=0)
-                    + timedelta(minutes=minutes)
-                ),
+                prices.get(fill_minute + timedelta(minutes=minutes)),
                 fill_price,
             )
             if fill_at + timedelta(minutes=minutes) < closes_at
             else None
             for minutes in (5, 30)
         )
-        if status == "fillable" and fill_at is not None
+        if status == "fillable" and fill_at is not None and fill_minute is not None
         else (None, None)
     )
     return {

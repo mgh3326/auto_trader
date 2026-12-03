@@ -44,7 +44,7 @@ def test_nxt_tape_replays_arms_and_preserves_unknown(tmp_path, gap):
     lines = [book_line(time(16), [(103, 1)], [(99, 1)])]
     if gap:
         lines.append(resync_line(time(16, 2)))
-    lines.append(krx_line(time(16, 4, 30)))
+    lines.append(book_line(time(16, 4, 30), [(103, 1)], [(99, 1)]))
     write_tape(tmp_path, lines)
     tape = read_book_tape(tmp_path, DAY, [SYMBOL])[SYMBOL]
     ask, ((p_price, p), (m_price, m)) = replay(
@@ -69,7 +69,10 @@ def test_replay_cli_cannot_confirm_and_tape_is_offline(tmp_path, capsys):
     end = at_kst(DAY, time(16, 5))
     write_tape(
         tmp_path,
-        [book_line(time(16), [(103, 1)], [(99, 1)]), krx_line(time(16, 4, 30))],
+        [
+            book_line(time(16), [(103, 1)], [(99, 1)]),
+            book_line(time(16, 4, 30), [(103, 1)], [(99, 1)]),
+        ],
     )
     plan = tmp_path / "plan.json"
 
@@ -80,7 +83,7 @@ def test_replay_cli_cannot_confirm_and_tape_is_offline(tmp_path, capsys):
                 "symbol": SYMBOL,
                 "price": "100",
                 "upper": "105",
-                "decided_at": start.isoformat(),
+                "decided_at": (start + timedelta(microseconds=1)).isoformat(),
                 "expires_at": end.isoformat(),
             }
         )
@@ -193,7 +196,7 @@ def test_unreadable_nxt_line_preserves_market_wide_gap(tmp_path, malformation):
             [
                 book_line(time(16), [(103, 1)], [(99, 1)]),
                 damaged,
-                krx_line(time(16, 4, 30)),
+                book_line(time(16, 4, 30), [(103, 1)], [(99, 1)]),
                 "",
             ]
         )
@@ -257,12 +260,12 @@ def test_nxt_identity_uncertainty_does_not_supply_coverage(tmp_path, envelope):
         [
             book_line(time(16), [(103, 1)], [(99, 1)]),
             json.dumps(payload),
-            krx_line(time(16, 4, 30)),
+            book_line(time(16, 4, 30), [(103, 1)], [(99, 1)]),
         ],
     )
     tape = cli.comparison_tape(tmp_path, DAY, SYMBOL)
     _, ((_, passive), (_, marketable)) = replay(
-        Entry(1, SYMBOL, D(100), D(105), start, end),
+        Entry(1, SYMBOL, D(100), D(105), start + timedelta(microseconds=1), end),
         tape,
         opens_at=start,
         closes_at=end,
@@ -339,7 +342,9 @@ def test_cleared_nxt_book_replaces_the_standing_liquidity(tmp_path, restored):
         lines.append(book_line(time(16, 0, 6), [(104, 1)], [(99, 1)]))
     write_tape(tmp_path, [*lines, krx_line(time(16, 4, 30))])
     ask, (_, (_, marketable)) = replay(
-        Entry(1, SYMBOL, D(100), D(105), start + timedelta(seconds=6), end),
+        Entry(
+            1, SYMBOL, D(100), D(105), start + timedelta(seconds=6, microseconds=1), end
+        ),
         cli.comparison_tape(tmp_path, DAY, SYMBOL),
         opens_at=start,
         closes_at=end,
@@ -347,3 +352,64 @@ def test_cleared_nxt_book_replaces_the_standing_liquidity(tmp_path, restored):
     )
     assert ask == (D(104) if restored else None)
     assert marketable.status == ("fillable" if restored else "undeterminable")
+
+
+@pytest.mark.parametrize("truncated", [True, False], ids=["truncated", "complete"])
+def test_krx_frame_does_not_extend_comparison_end_coverage(tmp_path, truncated):
+    start = at_kst(DAY, time(16))
+    end = start + timedelta(minutes=5)
+    tail = json.loads(krx_line(time(16, 4, 30)))
+    if truncated:
+        tail.update(kind="frame_error", raw="0|H0STASP0|001|000660")
+    write_tape(tmp_path, [book_line(time(16), [(103, 1)], [(99, 1)]), json.dumps(tail)])
+    _, ((_, passive), _) = replay(
+        Entry(1, SYMBOL, D(100), D(105), start + timedelta(microseconds=1), end),
+        cli.comparison_tape(tmp_path, DAY, SYMBOL),
+        opens_at=start,
+        closes_at=end,
+        observed_at=end,
+    )
+    assert passive.status == "undeterminable"
+    assert (
+        aggregate([{"venue": "nxt_after", "arm": "passive", "status": passive.status}])[
+            0
+        ]["unfilled"]
+        == 0
+    )
+
+
+def test_comparison_keeps_nanoseconds_around_decision_and_expiry(tmp_path):
+    start = at_kst(DAY, time(16))
+    end = start + timedelta(minutes=5)
+
+    def nanos(clock, stamp, ask):
+        row = json.loads(book_line(clock, [(ask, 1)], [(98, 1)]))
+        row["received_at"] = f"{start.date().isoformat()}T{stamp}+00:00"
+        return json.dumps(row)
+
+    write_tape(
+        tmp_path,
+        [
+            nanos(time(15, 59, 59), "06:59:59.999999123", 99),
+            nanos(time(16), "07:00:00.000000123", 103),
+            nanos(time(16, 4, 59), "07:04:59.999999999", 99),
+        ],
+    )
+    tape = cli.comparison_tape(tmp_path, DAY, SYMBOL)
+    options = {
+        "opens_at": start - timedelta(minutes=20),
+        "closes_at": end,
+        "observed_at": end,
+    }
+    ask, ((_, passive), (_, marketable)) = replay(
+        Entry(1, SYMBOL, D(100), D(105), start, end), tape, **options
+    )
+    assert (ask, passive.status, marketable.status) == (D(99), "fillable", "fillable")
+    assert passive.fill.at == start
+    _, ((_, later), _) = replay(
+        Entry(2, SYMBOL, D(100), D(105), start + timedelta(seconds=1), end),
+        tape,
+        **options,
+    )
+    assert later.status == "fillable"
+    assert later.fill.at.isoformat().endswith("04:59.999999999+00:00")

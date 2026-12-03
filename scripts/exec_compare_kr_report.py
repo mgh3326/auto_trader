@@ -10,6 +10,8 @@ from datetime import UTC, date, datetime, time
 from decimal import Decimal
 from pathlib import Path
 
+from pandas import Timestamp
+
 from app.services.kr_session_replay.book_tape import (
     collect_rows,
     tape_files,
@@ -34,6 +36,7 @@ def comparison_tape(root: Path, day: date, symbol: str) -> QuoteTape:
     files = tape_files(root, day)
     uncertain = False
     snapshots = []
+    resyncs = []
 
     def lines():
         nonlocal uncertain
@@ -42,9 +45,11 @@ def comparison_tape(root: Path, day: date, symbol: str) -> QuoteTape:
             with opener(path, "rt", encoding="utf-8") as handle:
                 for line in handle:
                     if line.strip():
-                        ambiguous, quotes = comparison_book_line(line, day, symbol)
-                        uncertain |= ambiguous
-                        snapshots.extend(quotes)
+                        checked = comparison_book_line(line, day, symbol)
+                        uncertain |= checked.uncertain
+                        snapshots.extend(checked.quotes)
+                        if checked.resync is not None:
+                            resyncs.append(checked.resync)
                     yield line
 
     rows = collect_rows(lines(), day, [symbol])
@@ -52,6 +57,7 @@ def comparison_tape(root: Path, day: date, symbol: str) -> QuoteTape:
     return replace(
         tape,
         quotes=tuple(snapshots),
+        resyncs=tuple(sorted(resyncs)),
         evidence={**(tape.evidence or {}), "comparison_envelope_uncertain": uncertain},
     )
 
@@ -63,8 +69,8 @@ def replay_file(plan_path: Path, tape_root: Path, session: str) -> list[dict]:
         plan["symbol"],
         Decimal(plan["price"]),
         Decimal(plan["upper"]),
-        datetime.fromisoformat(plan["decided_at"]),
-        datetime.fromisoformat(plan["expires_at"]),
+        Timestamp(plan["decided_at"]),
+        Timestamp(plan["expires_at"]),
     )
     if any(t.utcoffset() is None for t in (entry.decided_at, entry.expires_at)):
         raise ValueError("시간대가 포함된 시각이 필요합니다")
@@ -154,7 +160,7 @@ async def read_rows(replay_rows: list[dict]) -> list[dict]:
                         decision_price=Decimal(row["decision_price"])
                         if row["decision_price"] is not None
                         else None,
-                        fill_at=datetime.fromisoformat(fill_at) if fill_at else None,
+                        fill_at=Timestamp(fill_at) if fill_at else None,
                         fill_price=Decimal(fill_price)
                         if fill_price is not None
                         else None,
