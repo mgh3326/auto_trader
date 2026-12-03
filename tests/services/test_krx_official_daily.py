@@ -74,7 +74,7 @@ def test_completeness_migration_is_append_only_and_grants_conditionally() -> Non
     ddl = "\n".join(migration.GUARD_DDL)
     grants = "\n".join(migration.GRANT_DDL)
 
-    assert migration.down_revision == "20261203_hk8235_long_theses"
+    assert migration.down_revision == "20261203_hk8236_activity"
     assert "BEFORE UPDATE OR DELETE" in ddl
     assert "BEFORE TRUNCATE" in ddl
     assert "restrict_violation" in ddl

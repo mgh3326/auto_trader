@@ -11,7 +11,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "20261203_hk8270_krx_completeness"
-down_revision: str | Sequence[str] | None = "20261203_hk8235_long_theses"
+down_revision: str | Sequence[str] | None = "20261203_hk8236_activity"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
