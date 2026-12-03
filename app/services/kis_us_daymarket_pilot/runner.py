@@ -403,7 +403,6 @@ class _Round:
         price: Decimal,
         book: DaytimeBook,
         position: OpenPosition | None = None,
-        held_before: Decimal | None = None,
     ) -> str:
         if (side == "sell") != (position is not None):
             raise ValueError("a sell names its open position; a buy names none")
@@ -426,10 +425,6 @@ class _Round:
             "entry_signal_id": position.signal_id if position else None,
             "entry_price": str(position.entry_price) if position else None,
             "window_closes": self.window.closes.isoformat(),
-        }
-        if held_before is not None:
-            # Evidence only: an add-on buy lands on shares the pilot does not own.
-            payload["account_held_before"] = str(held_before)
         } | (self.plan_tag if side == "buy" else {})
         claimed = False
         self.refusal = None
@@ -830,7 +825,9 @@ async def _evaluate_entry(
     if not window.accepts_entry(now):
         return await state.block_entry(symbol, blocked, "entry_window_closed")
     try:
-        held = await broker.held_quantity(symbol)
+        # The holding no longer limits the entry (hk 8217), but an unreadable
+        # account still refuses it: the exit guard needs the same read.
+        await broker.held_quantity(symbol)
     except Exception as exc:  # noqa: BLE001 - unknown holdings refuse entry
         return await state.block_entry(
             symbol,
@@ -882,9 +879,7 @@ async def _evaluate_entry(
             quantity=quantity,
         )
     try:
-        result = await state.place(
-            snapshot, "buy", symbol, exchange, bid, book, held_before=held
-        )
+        result = await state.place(snapshot, "buy", symbol, exchange, bid, book)
     except PilotJournalBlocked as exc:
         return await state.block_entry(symbol, blocked, exc.code)
     if result == "buy_not_sent":

@@ -371,8 +371,8 @@ async def run_once(
             entry_id: str | None = entry_id,
             entry_price: int | None = entry_price,
             route: dict[str, Any] = route,
-            quantity: int = quantity,
             claim_tag: dict[str, Any] = claim_tag,
+            quantity: int = quantity,
         ) -> None:
             nonlocal claimed
             if await adapter.active_session(clock()) != expected_session:

@@ -349,7 +349,7 @@ async def test_held_symbol_still_allows_an_add_on_entry(gate_on):
         ("sell", 8),
     ]
     claim = next(e for e in storage.rows if e.kind == "claim")
-    assert claim.payload["account_held_before"] == "3"
+    assert claim.payload["quantity"] == 8
     assert (await journal.snapshot(START)).open_positions == ()
 
 
