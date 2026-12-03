@@ -773,6 +773,9 @@ def _input_record(
                 "scoring_board": pick.board,
                 "scoring_rank": pick.rank,
                 "scoring_score": pick.score,
+                # hk 8079: which buy row the plan took. Absent for a row a run
+                # stored before the key existed.
+                **({"scoring_row_kind": pick.row_kind} if pick.row_kind else {}),
             }
             if scoring_run is not None and pick is not None
             else {}

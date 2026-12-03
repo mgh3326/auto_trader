@@ -1033,3 +1033,55 @@ async def test_a_run_without_held_symbols_reads_no_holdings(
     batch = await producer.build_market(None, "kr", top_n=20, now=NOW, scoring_run=run)
     assert batch.params["held"] == {"sell_symbols": 0}
     assert batch.params["holdings_state"] == "confirmed_empty"
+
+
+def _buy_run(buy: list[dict]) -> scoring.ScoringRun:
+    return scoring.parse_run(
+        {
+            "id": RUN_ID,
+            "market": "kr",
+            "cutoff_at": NOW,
+            "stored_at": NOW,
+            "payload": {
+                "buy": buy,
+                "sell": [],
+                "board_states": GOOD_STATES,
+            },
+        }
+    )
+
+
+async def test_a_symbol_with_both_buy_rows_yields_one_plan_from_the_new_entry_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch(monkeypatch)
+    run = _buy_run(
+        [
+            {
+                "symbol": "005930",
+                "rank": 2,
+                "buy_strength": "0.25",
+                "row_kind": "new_entry",
+            },
+            {
+                "symbol": "005930",
+                "rank": 3,
+                "buy_strength": "0.2",
+                "row_kind": "add_on",
+            },
+            {
+                "symbol": "000270",
+                "rank": 1,
+                "buy_strength": "0.75",
+                "row_kind": "new_entry",
+            },
+        ]
+    )
+    batch = await producer.build_market(None, "kr", top_n=5, now=NOW, scoring_run=run)
+
+    symbols = [plan.symbol for plan in batch.plans]
+    assert symbols.count("005930") == 1
+    assert batch.inputs["005930"]["scoring_row_kind"] == "new_entry"
+    assert batch.inputs["005930"]["scoring_rank"] == 2
+    assert batch.inputs["005930"]["scoring_score"] == "0.25"
+    assert batch.inputs["000270"]["scoring_row_kind"] == "new_entry"

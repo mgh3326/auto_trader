@@ -1030,3 +1030,30 @@ async def test_plan_outcome_evaluated_at_alone_pins_a_date_filtered_page(scoring
     validate(OUTCOMES, 200, page.json())
     assert page.json()["evaluated_at"] == "2026-12-01T04:00:00Z"
     assert db.outcome_params[-1]["batch_id"] is None
+
+
+@pytest.mark.asyncio
+async def test_buy_rows_serve_row_kind_and_null_for_pre_hk8079_rows(scoring_http):
+    client, db = scoring_http
+    payload = _v4_payload()
+    new_entry, legacy = payload["buy"][0], payload["buy"][1]
+    # A run built by this revision stores new-entry rows with the key set.
+    assert new_entry["row_kind"] == "new_entry"
+    # An add_on row for the same symbol sits next to the new-entry row (hk 8079).
+    add_on = {**new_entry, "row_kind": "add_on"}
+    # A row stored before the key existed carries none.
+    legacy = {key: value for key, value in legacy.items() if key != "row_kind"}
+    payload["buy"] = [new_entry, add_on, legacy]
+    db.payload = payload
+
+    response = await client.get("/mount" + RUN, headers=TOKEN)
+    assert response.status_code == 200
+    body = response.json()
+    validate(ROUTES[1][1], 200, body)
+    # A null row_kind is absent from the JSON (the same convention as add_on_evidence).
+    assert [(row["symbol"], row.get("row_kind")) for row in body["boards"]["buy"]] == [
+        (new_entry["symbol"], "new_entry"),
+        (add_on["symbol"], "add_on"),
+        (legacy["symbol"], None),
+    ]
+    assert all("row_kind" not in row for row in body["boards"]["sell"])
