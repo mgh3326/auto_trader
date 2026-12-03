@@ -12,7 +12,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -62,6 +62,17 @@ async def run(
     thesis = ThesisInput.model_validate(vars(args)) if args.command == "set" else None
     if thesis is not None and not args.commit:
         return {**out, "persisted": False, "thesis": thesis.model_dump(mode="json")}
+    coverage = []
+    if args.command == "report":
+        from app.services.long_horizon_thesis_report import FillCoverage
+
+        coverage = (
+            TypeAdapter(list[FillCoverage]).validate_json(
+                args.fill_coverage.read_text()
+            )
+            if args.fill_coverage is not None
+            else []
+        )
     if thesis is not None and session_factory is None:
         url = os.environ.get(args.database_url_env or "")
         if not url:
@@ -86,16 +97,8 @@ async def run(
                 db, now, market=args.market, account_refs=account_refs
             )
             return {**out, "theses": [row.model_dump(mode="json") for row in rows]}
-        from app.services.long_horizon_thesis_report import FillCoverage, monthly_report
 
-        coverage = (
-            [
-                FillCoverage.model_validate(item)
-                for item in json.loads(args.fill_coverage.read_text())
-            ]
-            if args.fill_coverage is not None
-            else []
-        )
+        from app.services.long_horizon_thesis_report import monthly_report
 
         return {
             **out,

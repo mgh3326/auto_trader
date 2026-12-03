@@ -112,7 +112,13 @@ def test_insert_only_migration_refuses_mutation_and_downgrade(monkeypatch):
     assert "BEFORE UPDATE OR DELETE OR TRUNCATE" in ddl
     assert "IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'at_app')" in ddl
     assert "GRANT INSERT (account_ref" in ddl
-    assert "recorded_by) ON review.long_horizon_theses TO at_thesis_operator" in ddl
+    assert "recorded_by) ON review.long_horizon_theses TO at_desk_login" in ddl
+    assert "DO $thesis_operator$" in ddl
+    assert (
+        "RAISE WARNING 'Long-horizon thesis grants skipped: at_desk_login is absent'"
+        in ddl
+    )
+    assert "EXCEPTION WHEN insufficient_privilege" in ddl
     assert "recorded_by) ON review.long_horizon_theses TO at_app" not in ddl
     assert "length(recorded_by) <= 128" in ddl
     with pytest.raises(RuntimeError, match="append-only"):
@@ -326,3 +332,34 @@ def test_report_accepts_explicit_coverage_file():
         ["report", "--month", "2026-11", "--fill-coverage", "fills.json"]
     )
     assert args.fill_coverage == Path("fills.json")
+
+
+@pytest.mark.parametrize("malformed", ["null", "{}"])
+def test_malformed_coverage_file_returns_structured_error(
+    monkeypatch, tmp_path, capsys, malformed
+):
+    import json
+    import sys
+
+    from app.core import db
+
+    def never_connect():
+        pytest.fail("malformed coverage reached the session boundary")
+
+    monkeypatch.setattr(db, "AsyncSessionLocal", never_connect)
+    path = tmp_path / "fills.json"
+    path.write_text(malformed)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "long_horizon_thesis",
+            "report",
+            "--month",
+            "2026-11",
+            "--fill-coverage",
+            str(path),
+        ],
+    )
+    assert cli.main() == 2
+    assert json.loads(capsys.readouterr().out)["error"] == "invalid_thesis"

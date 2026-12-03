@@ -507,3 +507,20 @@ async def test_report_age_partition_checks_older_open_sells() -> None:
     )
     assert recent.by_symbol == {"123456": Decimal(1)}
     assert older.by_symbol == {"234567": Decimal(2)}
+
+
+async def test_newer_unidentified_failure_invalidates_prior_flat_snapshot():
+    failed_at = OBSERVED + timedelta(minutes=5)
+    rows = [
+        _snapshot(KIS, []),
+        _snapshot(
+            "kis:identity_unknown",
+            [],
+            reasons=("holdings_read_failed",),
+            observed=failed_at,
+        ),
+    ]
+    (account,) = await scoring_inputs.held_quantities(_Db(rows), "kr", CUTOFF)
+    assert account == HeldAccount(
+        scoring_inputs._account_ref(KIS), failed_at, False, {}
+    )

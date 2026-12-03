@@ -20,6 +20,7 @@ from decimal import Decimal
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.candidate_scoring.arm_rules import HOLDINGS_STALE_AFTER
+from app.services.candidate_scoring.inputs import HOLDINGS_PREFIXES
 from app.services.level_plans import held as held_rules
 from app.services.level_plans import mock_account as mock_rules
 from app.services.level_plans import readers, scoring
@@ -256,14 +257,10 @@ async def build_market(
             theses,
         )
         if held_inputs.sell_symbols and not held_inputs.positions.usable:
-            # No reduce row without a confirmed holdings read, and no empty list
-            # either: the sell-board symbols are left out and the batch says why.
-            candidates = [
-                s
-                for s in candidates
-                if s not in held_inputs.sell_symbols or s in held_inputs.stored_theses
-            ]
-            warnings.append("held_reduce_skipped")
+            skipped = held_inputs.sell_symbols.difference(held_inputs.stored_theses)
+            if skipped.intersection(candidates):
+                candidates = [symbol for symbol in candidates if symbol not in skipped]
+                warnings.append("held_reduce_skipped")
     # A candidate whose symbol cannot be stored is skipped and counted, so one
     # malformed screener row never fails the whole market batch.
     symbols = [s for s in candidates if re.fullmatch(SYMBOL_PATTERN[market], s)]
@@ -378,8 +375,12 @@ async def _build_mock_market(
         if held_symbols
         else readers.SellReservations(False, "not_read")
     )
-    stored = await _stored_theses(db, market, cutoff_at, positions, held_symbols)
-    held = HeldInputs(positions, reservations, theses, held_symbols, stored)
+    stored = await _stored_theses(
+        db, market, cutoff_at, positions, frozenset(symbols), mock_account=mock_account
+    )
+    held = HeldInputs(
+        positions, reservations, theses, held_symbols.union(stored), stored
+    )
     record = {
         **mock_account.record,
         "scoring_run_id": scoring_run.run_id,
@@ -492,32 +493,35 @@ async def _screener_theses(
         if account.complete
         and timedelta(0) <= cutoff - account.observed_at <= HOLDINGS_STALE_AFTER
     }
-    quantities: dict[str, Decimal] = {}
-    by_account: dict[str, list[tuple[str, Decimal]]] = {}
-    applicable = []
-    for thesis in theses:
-        account = complete.get(thesis.account_ref)
-        if account is None:
-            applicable.append(thesis)
-            continue
-        quantity = account.quantities.get(thesis.symbol)
-        if quantity is not None and quantity > 0:
-            applicable.append(thesis)
-            quantities[thesis.symbol] = (
-                quantities.get(thesis.symbol, Decimal(0)) + quantity
-            )
-            by_account.setdefault(thesis.symbol, []).append(
-                (thesis.account_ref, quantity)
-            )
-    stored = _group_theses(applicable)
+    stored = _group_theses(
+        thesis
+        for thesis in theses
+        if thesis.account_ref not in complete
+        or complete[thesis.account_ref].quantities.get(thesis.symbol, Decimal(0)) > 0
+    )
     if not stored:
         return None
-    positions = scoring.HeldPositions(
-        True,
-        None,
-        quantities,
-        {key: tuple(values) for key, values in by_account.items()},
-    )
+    complete_prefixes = {ref.partition(":")[0] + ":" for ref in complete}
+    if set(HOLDINGS_PREFIXES[holdings_market]) <= complete_prefixes and all(
+        thesis.account_ref in complete
+        for theses in stored.values()
+        for thesis in theses
+    ):
+        quantities: dict[str, Decimal] = {}
+        by_account: dict[str, list[tuple[str, Decimal]]] = {}
+        for account in complete.values():
+            for symbol, quantity in account.quantities.items():
+                if symbol in stored:
+                    quantities[symbol] = quantities.get(symbol, Decimal(0)) + quantity
+                    by_account.setdefault(symbol, []).append((account.ref, quantity))
+        positions = scoring.HeldPositions(
+            True,
+            None,
+            quantities,
+            {key: tuple(values) for key, values in by_account.items()},
+        )
+    else:
+        positions = scoring.HeldPositions(False, "holdings_unconfirmed")
     return HeldInputs(
         positions,
         readers.SellReservations(False, "not_read"),
@@ -533,19 +537,30 @@ async def _stored_theses(
     cutoff: datetime,
     positions: scoring.HeldPositions,
     symbols: frozenset[str],
+    *,
+    mock_account: mock_rules.MockAccount | None = None,
 ) -> dict[str, tuple[Thesis, ...]]:
     if market == "binance" or not symbols:
         return {}
     if not positions.usable:
-        return _group_theses(
-            [
-                row
-                for row in await latest_theses(
-                    db, cutoff, market=market, symbols=symbols
-                )
-                if not row.account_ref.startswith("acct_")
-            ]
+        rows = await latest_theses(
+            db,
+            cutoff,
+            market=market,
+            symbols=symbols,
+            account_refs={mock_account.account_ref}
+            if mock_account and mock_account.account_ref
+            else None,
         )
+        if mock_account is None:
+            return _group_theses(
+                row for row in rows if not row.account_ref.startswith("acct_")
+            )
+        if mock_account.account_ref is not None:
+            return _group_theses(
+                row for row in rows if row.account_ref == mock_account.account_ref
+            )
+        return _group_theses(row for row in rows if row.account_ref.startswith("acct_"))
     keys = {
         (symbol, ref)
         for symbol in symbols
@@ -711,13 +726,7 @@ async def _assemble(
                         if mock_record is not None
                         else scoring.holdings_state(scoring_run)
                     ),
-                    "held": (
-                        _mock_unread_params(held)
-                        if mock_record is not None
-                        and held is not None
-                        and not held.positions.usable
-                        else _held_params(held, plans, symbols)
-                    ),
+                    "held": (_held_params(held, plans, mock=mock_record is not None)),
                 }
                 if scoring_run is not None
                 else {}
@@ -755,30 +764,24 @@ def _held_context(
     )
 
 
-def _mock_unread_params(held: HeldInputs) -> dict:
-    """A mock build whose holdings were not read: no rows, and the reason why."""
-    return {
-        "sell_symbols": 0,
-        "rows": 0,
-        "skipped_reason": held.positions.reason,
-        "skipped_symbols": [],
-    }
-
-
 def _held_params(
-    held: HeldInputs | None, plans: Sequence[Plan], symbols: Sequence[str]
+    held: HeldInputs | None, plans: Sequence[Plan], *, mock: bool = False
 ) -> dict:
     """The batch's account of its held positions: rows made, or why none were."""
-    if held is None or not held.sell_symbols:
+    if held is None or (
+        not held.sell_symbols and not (mock and not held.positions.usable)
+    ):
         return {"sell_symbols": 0}
+    made = [plan for plan in plans if plan.symbol in held.sell_symbols]
     if not held.positions.usable:
         return {
             "sell_symbols": len(held.sell_symbols),
-            "rows": 0,
+            "rows": len(made),
             "skipped_reason": held.positions.reason,
-            "skipped_symbols": sorted(held.sell_symbols),
+            "skipped_symbols": sorted(
+                held.sell_symbols.difference(plan.symbol for plan in made)
+            ),
         }
-    made = [plan for plan in plans if plan.symbol in held.sell_symbols]
     return {
         "sell_symbols": len(held.sell_symbols),
         "reduce_rows": sum(

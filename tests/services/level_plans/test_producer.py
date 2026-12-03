@@ -1242,6 +1242,9 @@ async def test_unusable_holdings_cannot_reactivate_buy_ranked_thesis(monkeypatch
     (plan,) = batch.plans
     assert plan.state == "watch" and plan.v2.trigger_kind is None
     assert batch.inputs["068270"]["held"]["quantity"]["held"] is None
+    assert batch.params["held"]["rows"] == 1
+    assert batch.params["held"]["skipped_symbols"] == []
+    assert "held_reduce_skipped" not in batch.warnings
 
 
 async def test_us_day_screener_uses_us_holdings_for_stored_thesis(monkeypatch):
@@ -1291,3 +1294,68 @@ async def test_derived_query_allows_thesis_watch_to_supersede_older_buy():
     assert sql.index("ORDER BY level_plans.symbol") < sql.index(
         "WHERE side IS DISTINCT"
     )
+
+
+@pytest.mark.parametrize(
+    "case, expected", [("both", "30"), ("missing", None), ("failed", None)]
+)
+async def test_screener_thesis_uses_complete_market_holdings(
+    monkeypatch, case, expected
+):
+    from app.services.candidate_scoring import inputs
+    from app.services.long_horizon_thesis import Thesis
+    from tests.services.level_plans.test_held_readers import (
+        KIS,
+        TOSS,
+        _Db,
+        _holding,
+        _snapshot,
+    )
+
+    thesis = Thesis(
+        id=8,
+        account_ref=inputs._account_ref(KIS),
+        market="kr",
+        symbol="005930",
+        thesis="durable demand",
+        non_price_invalidation="customer loss",
+        non_price_invalidated=True,
+        recorded_by="operator:tester",
+        next_review_date=SESSION,
+        created_at=HELD_AT,
+    )
+    rows = [
+        _snapshot(
+            KIS,
+            [] if case == "failed" else [_holding("005930", "10")],
+            observed=HELD_AT,
+        )
+    ]
+    if case != "missing":
+        rows.append(_snapshot(TOSS, [_holding("005930", "20")], observed=HELD_AT))
+    if case == "failed":
+        rows.append(
+            _snapshot(
+                "kis:identity_unknown",
+                [],
+                reasons=("holdings_read_failed",),
+                observed=NOW,
+            )
+        )
+
+    async def latest(*args, **kwargs):
+        return [thesis]
+
+    async def held_accounts(db, market, cutoff):
+        return await inputs.held_quantities(_Db(rows), market, cutoff)
+
+    _patch(monkeypatch, latest_theses=latest, held_accounts=held_accounts)
+    batch = await producer.build_market(None, "kr", top_n=20, now=NOW)
+    (plan,) = batch.plans
+    assert plan.state == "watch" and plan.v2.trigger_kind is None
+    held = batch.inputs["005930"]["held"]["quantity"]
+    assert held["held"] == expected
+    if case == "both":
+        assert {item["quantity"] for item in held["accounts"]} == {"10", "20"}
+    else:
+        assert held["accounts"] == []

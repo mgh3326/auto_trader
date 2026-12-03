@@ -593,3 +593,34 @@ def test_every_live_batch_reader_leaves_the_mock_batches_out() -> None:
     # the cohort's "newest batch" subquery is a second reader of the same table
     assert str(outcomes._COHORT).count(predicate) == 2
     assert mock_rules.live_batch_predicate("b") == f"b.{predicate}"
+
+
+@pytest.mark.asyncio
+async def test_failed_mock_read_keeps_buy_ranked_stored_thesis_watch(monkeypatch):
+    from app.services.long_horizon_thesis import Thesis
+
+    thesis = Thesis(
+        id=7,
+        account_ref=MOCK_REF,
+        market="kr",
+        symbol="005930",
+        thesis="durable demand",
+        non_price_invalidation="customer loss",
+        non_price_invalidated=True,
+        recorded_by="operator:tester",
+        next_review_date=NOW.date(),
+        created_at=NOW,
+    )
+
+    async def latest(*args, **scope):
+        return [thesis]
+
+    batch = await _build(
+        monkeypatch,
+        _unread("read_failed", "mock_holdings_read_failed"),
+        latest_theses=latest,
+    )
+    (plan,) = batch.plans
+    assert plan.state == "watch" and plan.v2.trigger_kind is None
+    assert batch.params["held"]["rows"] == 1
+    assert batch.params["held"]["skipped_symbols"] == []

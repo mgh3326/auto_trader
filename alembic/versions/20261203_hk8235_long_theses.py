@@ -73,20 +73,32 @@ def upgrade() -> None:
                 REVOKE ALL ON review.long_horizon_theses FROM at_app;
                 GRANT SELECT ON review.long_horizon_theses TO at_app;
             END IF;
-            IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'at_thesis_operator') THEN
-                IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'at_app') THEN
-                    IF pg_has_role('at_app', 'at_thesis_operator', 'MEMBER') THEN
-                        RAISE EXCEPTION 'at_app must not be a member of at_thesis_operator';
-                    END IF;
-                END IF;
-                GRANT USAGE ON SCHEMA review TO at_thesis_operator;
-                GRANT SELECT ON review.long_horizon_theses TO at_thesis_operator;
-                GRANT INSERT (account_ref, market, symbol, thesis, invalidate_at_or_below,
-                    invalidate_at_or_above, non_price_invalidation, non_price_invalidated,
-                    next_review_date, recorded_by) ON review.long_horizon_theses TO at_thesis_operator;
-            END IF;
         END;
         $$;
+    """)
+    # Replayable by the object owner after Stage 3 provisions at_desk_login.
+    # expand-contract: contract-step 8235
+    op.execute("""
+        DO $thesis_operator$
+        BEGIN
+            IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'at_desk_login') THEN
+                RAISE WARNING 'Long-horizon thesis grants skipped: at_desk_login is absent';
+                RETURN;
+            END IF;
+            IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'at_app') THEN
+                IF pg_has_role('at_app', 'at_desk_login', 'MEMBER') THEN
+                    RAISE EXCEPTION 'at_app must not be a member of at_desk_login';
+                END IF;
+            END IF;
+            GRANT USAGE ON SCHEMA review TO at_desk_login;
+            GRANT SELECT ON review.long_horizon_theses TO at_desk_login;
+            GRANT INSERT (account_ref, market, symbol, thesis, invalidate_at_or_below,
+                invalidate_at_or_above, non_price_invalidation, non_price_invalidated,
+                next_review_date, recorded_by) ON review.long_horizon_theses TO at_desk_login;
+        EXCEPTION WHEN insufficient_privilege THEN
+            RAISE WARNING 'Long-horizon thesis grants skipped' USING DETAIL = SQLERRM;
+        END;
+        $thesis_operator$;
     """)
 
 

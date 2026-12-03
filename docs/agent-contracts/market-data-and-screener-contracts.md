@@ -2378,14 +2378,20 @@ E1 의도 발급(hk 8004), Fillwire 감시(hk 7465), 회고(hk 7963/7995)가 이
 `review.long_horizon_theses`다. 운영자는 `scripts/long_horizon_thesis.py set`으로 계좌 참조·시장·종목,
 논지 본문, 가격 조건(`--invalidate-at-or-below`, `--invalidate-at-or-above`)이나 비가격 조건
 (`--non-price-invalidation`), 다음 검토일과 `operator:<이름>`을 지정한다. 기본 실행은 미리보기다.
-`--commit --database-url-env NAME`은 `at_thesis_operator` 권한이 있는 운영자 DB 연결로 한 버전을 추가한다.
-공유 런타임 `at_app`의 권한은 조회에 한정한다. 비가격 조건이 성립했음을 확인한 운영자는
+`--commit --database-url-env NAME`은 `at_desk_login` 운영자 DB 연결로 한 버전을 추가한다.
+공유 런타임 `at_app`의 권한은 조회에 한정한다. 운영자 쓰기 전에
+[DB 역할 전환 런북](../runbooks/db-role-cutover.md)의 Stage 3에서 `at_desk_login`이 준비됐는지 확인한다.
+마이그레이션에서 역할 부재나 권한 부족 경고가 발생하면
+`uv run alembic upgrade 20261203_hk8221_approval:20261203_hk8235_long_theses --sql`로 SQL을 렌더링하고,
+권한 있는 객체 소유자가 `DO $thesis_operator$` 블록만 적용한다. 운영자 쓰기 전에 해당 역할의 INSERT 권한과
+`at_app`의 SELECT 전용 권한을 확인한다. 비가격 조건이 성립했음을 확인한 운영자는
 `--non-price-invalidated`를 붙여 새 버전을 기록한다. `list`는 계좌·시장·종목별 최신 버전을 읽는다.
 동일 키의 최신 버전은 생성 시각과 ID로 결정한다. Binance는 보고서 증거 경로가 없어 등록을 거부한다. UPDATE·DELETE·TRUNCATE와 다운그레이드는 거부한다.
 
 생산자는 확인된 보유 계좌에 정확히 결속되고 컷오프까지 등록된 최신 논지만 읽는다. 동일 종목의 계좌 중
 저장 논지가 하나라도 있으면 매수에 순위가 있어도 합산된 종목 행은 검토용 `watch`다.
-보유 재조회가 실패해도 논지 대상은 검토 상태를 유지한다. 점수 회차가 없는 생산자는 동일한 확인을 수행하고
+보유 재조회가 실패해도 논지 대상은 검토 상태를 유지한다. 더 최근의 미식별 계좌 조회 실패는 이전 잔고를
+대체한다. 합계는 해당 시장에서 필요한 계좌가 모두 확인됐을 때 모든 보유 계좌의 수량을 더해 표시한다. 점수 회차가 없는 생산자는 동일한 확인을 수행하고
 `us_day`에서는 미국 주식 보유 스냅샷을 사용한다. 동일 점수 회차의 새 논지 검토 행은 이전 파생 매수 행의 노출을 중단한다. `held.thesis.account_reviews`에
 계좌별 논지 ID, 상태, 이유, 검토일을 남긴다. 가격 판정에는 컷오프까지 확인된 최근 일봉 종가를 쓴다.
 단기 점수와 계좌 평단은 발동 조건이 아니다. 무효화와 검토 기한 도래는 주문 조건 없는 검토 행으로 기록한다.
@@ -2422,8 +2428,8 @@ E1 의도 발급(hk 8004), Fillwire 감시(hk 7465), 회고(hk 7963/7995)가 이
 
 **보유 읽기 실패 (🔴 빈 목록이 아니다)** — 회차의 보유 상태(`scoring.holdings_state`)가 `ok`·`confirmed_empty` 가 아니면(`read_failed`·`unavailable`·`unconfirmed`(stale·부분)·`not_recorded`),
 계좌 스냅샷을 다시 읽지 못하거나 저장된 상태와 맞지 않으면(`holdings_snapshot_mismatch`·`holdings_snapshot_unread`·`holdings_accounts_unverified`) 매도 보드 종목에는 **행을 만들지 않는다**. 배치는
-이유를 남긴다: 경고 `held_reduce_skipped`(그리고 기존 `holdings_read_failed`·`holdings_unavailable`·`holdings_unconfirmed`), `params.held = {sell_symbols, rows: 0, skipped_reason,
-skipped_symbols}`, `params.holdings_state`. 확인된 빈 보유(`confirmed_empty`)는 `params.held = {sell_symbols: 0}` 다 — 읽기 실패와 다른 사실이다. 정상일 때 `params.held` 는
+이유를 남긴다: 경고 `held_reduce_skipped`(그리고 기존 `holdings_read_failed`·`holdings_unavailable`·`holdings_unconfirmed`), `params.held = {sell_symbols, rows, skipped_reason,
+skipped_symbols}` (보유 실패에도 출력한 논지 검토 행은 `rows`에 세고 `skipped_symbols`에서 뺀다), `params.holdings_state`. 확인된 빈 보유(`confirmed_empty`)는 `params.held = {sell_symbols: 0}` 다 — 읽기 실패와 다른 사실이다. 정상일 때 `params.held` 는
 `{sell_symbols, reduce_rows, hold_rows, watch_rows, reservation_state, reservation_reason}` 를 센다.
 
 **읽기·소비자** — 읽기 API v2 행에 `held`(계약 `HeldBasis`: `decision`·`reason`·`table`·`quantity`·`take_profit`·`stop`·`thesis`)가 더해졌다(매수 행은 null, 추가형이라 기존 v2 필드는 그대로). 🔴 v1 읽기(`read_current`·점수 회차 `derived_level_plan` 용 `read_derived_for_run`·시점 `read_as_of`)는 매수 구간 모양이고 `side` 가 없으므로 감축 행을 **모두 제외**한다(`side IS DISTINCT FROM 'reduce'`) — v1 소비자가 매수 지정가 null 인 active 행을 보면 안 된다. 감축 행은 v2 읽기로만 나간다(v1 `plan_count` 는 배치 값 그대로라 행 수보다 클 수 있다).
