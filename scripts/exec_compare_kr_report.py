@@ -22,7 +22,7 @@ from app.services.kr_session_replay.exec_compare import (
     outcome,
     replay,
 )
-from app.services.kr_session_replay.fill_check import comparison_envelope_uncertain
+from app.services.kr_session_replay.fill_check import comparison_book_line
 from app.services.kr_session_replay.model import QuoteTape
 from app.services.kr_session_replay.segments import at_kst, kst
 
@@ -33,6 +33,7 @@ NXT_WINDOWS = {"nxt_pre": (time(8), time(8, 50)), "nxt_after": (time(15, 40), ti
 def comparison_tape(root: Path, day: date, symbol: str) -> QuoteTape:
     files = tape_files(root, day)
     uncertain = False
+    snapshots = []
 
     def lines():
         nonlocal uncertain
@@ -40,14 +41,17 @@ def comparison_tape(root: Path, day: date, symbol: str) -> QuoteTape:
             opener = gzip.open if path.suffix == ".gz" else open
             with opener(path, "rt", encoding="utf-8") as handle:
                 for line in handle:
-                    if line.strip() and comparison_envelope_uncertain(line):
-                        uncertain = True
+                    if line.strip():
+                        ambiguous, quotes = comparison_book_line(line, day, symbol)
+                        uncertain |= ambiguous
+                        snapshots.extend(quotes)
                     yield line
 
     rows = collect_rows(lines(), day, [symbol])
     tape = tapes_from_rows(rows, [symbol], [str(path) for path in files])[symbol]
     return replace(
         tape,
+        quotes=tuple(snapshots),
         evidence={**(tape.evidence or {}), "comparison_envelope_uncertain": uncertain},
     )
 

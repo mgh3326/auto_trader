@@ -300,3 +300,50 @@ def test_nxt_metrics_use_matching_minutes_and_leave_unknown_cost_empty():
     assert (missed["missed_close"], missed["missed_d1"]) == (7, 10)
     unknown = outcome(status="undeterminable", fill_at=None, fill_price=None, **values)
     assert all(value is None for value in unknown.values())
+
+
+@pytest.mark.parametrize("missing", [True, False], ids=["missing", "broken"])
+def test_unverified_krx_tail_cannot_certify_nxt_window(tmp_path, missing):
+    start = at_kst(DAY, time(16))
+    end = start + timedelta(minutes=5)
+    tail = json.loads(krx_line(time(16, 4, 30)))
+    if missing:
+        del tail["tr"]
+        del tail["raw"]
+    else:
+        tail.update(tr="broken", raw="broken")
+    write_tape(tmp_path, [book_line(time(16), [(103, 1)], [(99, 1)]), json.dumps(tail)])
+    _, ((_, passive), _) = replay(
+        Entry(1, SYMBOL, D(100), D(105), start, end),
+        cli.comparison_tape(tmp_path, DAY, SYMBOL),
+        opens_at=start,
+        closes_at=end,
+        observed_at=end,
+    )
+    assert passive.status == "undeterminable"
+    groups = aggregate(
+        [{"venue": "nxt_after", "arm": "passive", "status": passive.status}]
+    )
+    assert groups[0]["unfilled"] == 0
+
+
+@pytest.mark.parametrize("restored", [False, True])
+def test_cleared_nxt_book_replaces_the_standing_liquidity(tmp_path, restored):
+    start = at_kst(DAY, time(16))
+    end = start + timedelta(minutes=5)
+    lines = [
+        book_line(time(16), [(103, 1)], [(99, 1)]),
+        book_line(time(16, 0, 5), (), ()),
+    ]
+    if restored:
+        lines.append(book_line(time(16, 0, 6), [(104, 1)], [(99, 1)]))
+    write_tape(tmp_path, [*lines, krx_line(time(16, 4, 30))])
+    ask, (_, (_, marketable)) = replay(
+        Entry(1, SYMBOL, D(100), D(105), start + timedelta(seconds=6), end),
+        cli.comparison_tape(tmp_path, DAY, SYMBOL),
+        opens_at=start,
+        closes_at=end,
+        observed_at=end,
+    )
+    assert ask == (D(104) if restored else None)
+    assert marketable.status == ("fillable" if restored else "undeterminable")
