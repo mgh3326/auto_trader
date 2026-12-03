@@ -1,0 +1,74 @@
+//@version=6
+// AT-SOURCE: research/kr_swing/config.py (kr-swing-200d-v1 frozen literals)
+// AT-SOURCE: research/kr_swing/signals.py (compute_features: breakout, alignment, traded-value floor)
+// AT-SOURCE: research/kr_swing/outcomes.py (next-open entry, unfilled cap, D+20 exit, +10% / -7% first touch)
+// AT-RULE: kr-swing-200d-v1 (hk 8230)
+// AT-CONSTANTS: BREAKOUT_LOOKBACK=200 SMA_SHORT=20 SMA_MID=60 SMA_LONG=120 TV_WINDOW=20 TV_FLOOR_KRW=3000000000 ENTRY_CAP=1.03 TARGET=0.10 STOP=0.07 WINDOW=20 ROUND_TRIP_COST=0.0025
+// FILLS: strategy.* orders below are TradingView backtester simulation only —
+// virtual fills. They are not broker fills and never reach an AT ledger. The
+// verdict is the AT replay and the forward record (hk 8231), not this script.
+// TIMEFRAME: daily KRX bars (e.g. KRX:005930, 1D). Quick screening only.
+// SIGNAL: at the close of session t, close > the highest high of the prior 200
+// sessions (high[1] window), SMA20 > SMA60 > SMA120 on closes, and the
+// 20-session median of close x volume >= 3,000,000,000 KRW.
+// ENTRY: the next session's open. AT counts the signal as unfilled when that
+// open is above the signal close x 1.03; here a limit at close x 1.03 is placed
+// on the signal bar and cancelled after the entry session, which is only an
+// approximation (a limit can still fill later in the session after a higher
+// open; AT does not).
+// EXIT: first touch of +10% (limit) or -7% (stop) of the entry price from the
+// entry session on (calc_on_order_fills=true re-runs the script right after the
+// entry fill so the bracket is live for the rest of the entry session); the intrabar order of a same-bar touch is TradingView's
+// assumption, where AT reports it as unresolved. Otherwise the position is
+// closed at the close of session t+20 (D+20). 25 bp round trip = 0.125% a side.
+// NOT MIRRORED: the corpus's delisting settlement, the no-trade / invalid_ohlc
+// bars, the missing-bar tolerances (180 of 200 highs, 90% of SMA closes, 18 of
+// 20 traded values) and groups B and C. Exchange data has no missing bars, so
+// the OHLC-triggered caveat of the AT corpus does not apply here the same way.
+strategy("AT KR swing 200d mirror", overlay=true, commission_type=strategy.commission.percent, commission_value=0.125, slippage=0, calc_on_order_fills=true, initial_capital=100000000, default_qty_type=strategy.percent_of_equity, default_qty_value=10)
+
+breakoutLookback = input.int(200, "Breakout lookback (BREAKOUT_LOOKBACK)", minval=2)
+smaShort = input.int(20, "SMA short (SMA_SHORT)", minval=2)
+smaMid = input.int(60, "SMA mid (SMA_MID)", minval=2)
+smaLong = input.int(120, "SMA long (SMA_LONG)", minval=2)
+tvWindow = input.int(20, "Traded-value window (TV_WINDOW)", minval=2)
+tvFloor = input.float(3000000000.0, "Traded-value floor KRW (TV_FLOOR_KRW)")
+entryCap = input.float(1.03, "Entry cap (ENTRY_CAP)", step=0.01)
+targetFraction = input.float(0.10, "Target (TARGET)", step=0.01)
+stopFraction = input.float(0.07, "Stop (STOP)", step=0.01)
+windowBars = input.int(20, "Window sessions (WINDOW)", minval=1)
+
+float priorHigh = ta.highest(high, breakoutLookback)[1]
+bool breakout = not na(priorHigh) and close > priorHigh
+bool aligned = ta.sma(close, smaShort) > ta.sma(close, smaMid) and ta.sma(close, smaMid) > ta.sma(close, smaLong)
+bool floorOk = ta.median(close * volume, tvWindow) >= tvFloor
+bool signal = breakout and aligned and floorOk and barstate.isconfirmed
+
+var int signalBar = na
+// One session to fill: a limit placed at the close of t lives through session
+// t+1 only. It is cancelled at the close of t+1 (before a new signal can place
+// the next one), so a limit untouched on t+1 cannot fill on t+2.
+if not na(signalBar) and bar_index >= signalBar + 1 and strategy.position_size == 0
+    strategy.cancel("Long")
+    signalBar := na
+
+if signal and strategy.position_size == 0
+    signalBar := bar_index
+    strategy.entry("Long", strategy.long, limit=close * entryCap)
+
+var int entryBar = na
+if strategy.position_size > 0 and na(entryBar)
+    entryBar := bar_index
+if strategy.position_size == 0
+    entryBar := na
+
+if strategy.position_size > 0
+    float entryPrice = strategy.position_avg_price
+    strategy.exit("Exit", from_entry="Long", limit=entryPrice * (1.0 + targetFraction), stop=entryPrice * (1.0 - stopFraction))
+    // D+20 is the close of session t+20 = the 20th session from the entry session.
+    if not na(entryBar) and bar_index - entryBar >= windowBars - 1
+        strategy.close("Long", comment="d20_close", immediately=true)
+
+plot(strategy.position_size > 0 ? strategy.position_avg_price * (1.0 + targetFraction) : na, "Target", color=color.new(color.green, 0))
+plot(strategy.position_size > 0 ? strategy.position_avg_price * (1.0 - stopFraction) : na, "Stop", color=color.new(color.red, 0))
+bgcolor(signal ? color.new(color.teal, 85) : na)
