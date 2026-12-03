@@ -1,0 +1,75 @@
+"""Read the current operator-approved strategy while holding its registry lock."""
+
+from collections.abc import Collection
+from dataclasses import dataclass
+from typing import Protocol
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+
+@dataclass(frozen=True, slots=True)
+class StrategyStage:
+    strategy_id: str
+    stage: str
+    markets: Collection[str]
+
+
+def strategy_is_live(
+    row: StrategyStage | None, *, strategy: str, market: str
+) -> bool:
+    """An exact identity, live stage and matching market are all required."""
+    return (
+        row is not None
+        and row.strategy_id == strategy
+        and row.stage == "live"
+        and market in row.markets
+    )
+
+
+class StrategyReader(Protocol):
+    async def current(self, strategy: str) -> StrategyStage | None: ...
+
+
+class SqlStrategyReader:
+    """One READ COMMITTED transaction, held by its caller through its boundary.
+
+    Registry promotions and pauses take the same transaction-scoped advisory
+    lock. A fresh reader is used for each issue, reservation and pre-send check.
+    """
+
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def current(self, strategy: str) -> StrategyStage | None:
+        isolation = await self._session.scalar(text("SHOW transaction_isolation"))
+        if isolation != "read committed":
+            return None
+        await self._session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 7454))"),
+            {"key": f"strategy:{strategy}"},
+        )
+        row = (
+            await self._session.execute(
+                text(
+                    "SELECT strategy_id, stage, markets "
+                    "FROM public.strategy_registry_current "
+                    "WHERE strategy_id = :strategy"
+                ),
+                {"strategy": strategy},
+            )
+        ).first()
+        if row is None:
+            return None
+        return StrategyStage(strategy_id=row[0], stage=row[1], markets=row[2])
+
+
+async def check_live_strategy(
+    reader: StrategyReader, *, strategy: str, market: str
+) -> bool:
+    """Read afresh; a missing or mismatched row is never approval."""
+    if not strategy or market not in {"kr", "us_day"}:
+        return False
+    return strategy_is_live(
+        await reader.current(strategy), strategy=strategy, market=market
+    )
