@@ -17,6 +17,7 @@ import argparse
 import asyncio
 import json
 import sys
+from typing import Literal
 
 from app.services.brokers.alpaca.exceptions import (
     AlpacaPaperConfigurationError,
@@ -31,9 +32,11 @@ from app.services.level_plan_mock_executor.constants import (
     ARMS_NOT_APPLICABLE,
     FULL_SCORE,
     MOCK_VENUES,
+    ORDER_STYLES,
     PRICE_ONLY,
     VENUE_ALPACA_PAPER,
     VENUE_BINANCE_SPOT_DEMO,
+    OrderStyle,
     assert_limits_locked,
     require_executor_enabled,
 )
@@ -43,6 +46,7 @@ from app.services.level_plan_mock_executor.runner import (
     read_binance_plans,
     read_us_plans,
     run_paired,
+    run_styles,
 )
 from app.services.mock_strategy.recorder import MockStrategyRecorder
 
@@ -50,13 +54,21 @@ VENUES = MOCK_VENUES
 
 
 async def run(
-    *, confirm: bool, venue: str = VENUE_BINANCE_SPOT_DEMO, arm: str | None = None
+    *,
+    confirm: bool,
+    venue: str = VENUE_BINANCE_SPOT_DEMO,
+    arm: str | None = None,
+    order_style: OrderStyle | Literal["both"] = "passive",
 ) -> dict:
     require_executor_enabled()
     assert_limits_locked()
     arm = FULL_SCORE if arm is None else arm
     if arm not in (*ARMS, "both"):
         raise ValueError("unsupported arm")
+    if order_style not in (*ORDER_STYLES, "both"):
+        raise ValueError("unsupported order style")
+    if venue != VENUE_ALPACA_PAPER and order_style != "passive":
+        raise ValueError("order style requires Alpaca paper")
     if venue == VENUE_ALPACA_PAPER:
         adapter = await build_alpaca_paper_adapter(
             confirm=confirm, read_only=not confirm
@@ -74,7 +86,7 @@ async def run(
     try:
         recorder = MockStrategyRecorder()
 
-        def executor(selected: str | None) -> Executor:
+        def executor(selected: str | None, style: OrderStyle | None = None) -> Executor:
             return Executor(
                 adapter=adapter,
                 recorder=recorder,
@@ -82,13 +94,21 @@ async def run(
                 confirm=confirm,
                 dry_run=not confirm,
                 arm=selected,
+                order_style=style,
             )
 
         if venue == VENUE_BINANCE_SPOT_DEMO:
             return {"arm_status": ARMS_NOT_APPLICABLE, **await executor(None).run()}
+        if order_style == "both":
+            arms = ARMS if arm == "both" else (arm,)
+            return await run_styles(
+                [executor(label, style) for style in ORDER_STYLES for label in arms]
+            )
         if arm != "both":
-            return await executor(arm).run()
-        return await run_paired(executor(FULL_SCORE), executor(PRICE_ONLY))
+            return await executor(arm, order_style).run()
+        return await run_paired(
+            executor(FULL_SCORE, order_style), executor(PRICE_ONLY, order_style)
+        )
     finally:
         await adapter.aclose()
 
@@ -101,6 +121,12 @@ def build_parser() -> argparse.ArgumentParser:
         choices=(*ARMS, "both"),
         default="both",
         help="comparison arm (default: both)",
+    )
+    parser.add_argument(
+        "--order-style",
+        choices=(*ORDER_STYLES, "both"),
+        default="passive",
+        help="Alpaca paper entry style (default: passive)",
     )
     parser.add_argument(
         "--once",
@@ -116,7 +142,14 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        report = asyncio.run(run(confirm=args.confirm, venue=args.venue, arm=args.arm))
+        report = asyncio.run(
+            run(
+                confirm=args.confirm,
+                venue=args.venue,
+                arm=args.arm,
+                order_style=args.order_style,
+            )
+        )
     except (
         ValueError,
         RunAborted,

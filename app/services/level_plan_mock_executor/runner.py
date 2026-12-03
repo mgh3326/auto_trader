@@ -26,11 +26,13 @@ from app.services.level_plan_mock_executor.constants import (
     ARMS,
     FULL_SCORE,
     LOCKED_LIMITS,
+    ORDER_STYLES,
     PLAN_MARKET_BINANCE,
     PLAN_MARKET_US,
     PRICE_ONLY,
     VENUE_ALPACA_PAPER,
     VENUE_BINANCE_SPOT_DEMO,
+    OrderStyle,
     assert_limits_locked,
     require_executor_enabled,
 )
@@ -192,10 +194,16 @@ class Executor:
         dry_run: bool,
         clock: Callable[[], datetime] | None = None,
         arm: str | None = None,
+        order_style: OrderStyle | None = None,
     ):
         if dry_run == bool(confirm):
             raise ValueError("exactly one of dry-run and confirm")
         self.arm = validate_arm(arm)
+        if order_style is not None and (
+            order_style not in ORDER_STYLES or adapter.venue != VENUE_ALPACA_PAPER
+        ):
+            raise ValueError("order style requires Alpaca paper")
+        self.order_style = order_style
         self._bind_account = bool(getattr(adapter, "bind_account_to_client_id", False))
         self.adapter, self.recorder, self.read_plans = adapter, recorder, read_plans
         self.confirm, self.dry_run = confirm, dry_run
@@ -216,6 +224,7 @@ class Executor:
             seq,
             self.arm,
             self.adapter.account_ref if self._bind_account else None,
+            self.order_style,
         )
 
     async def _venue_rules(self, symbol: str) -> VenueRules:
@@ -230,6 +239,7 @@ class Executor:
             "plan_id": plan.plan_id,
             "leg": leg,
             "decision": kind,
+            **({"order_style": self.order_style} if self.order_style else {}),
             **{k: (str(v) if isinstance(v, Decimal) else v) for k, v in fields.items()},
         }
         self.report.decisions.append(record)
@@ -241,7 +251,7 @@ class Executor:
         )
 
     async def _episodes(self) -> dict[tuple[str, int], core.Episode]:
-        return build_episodes(await self._journal_rows(), self.arm)
+        return build_episodes(await self._journal_rows(), self.arm, self.order_style)
 
     async def _quote(self, symbol: str) -> Any:
         try:
@@ -411,6 +421,7 @@ class Executor:
                 now=now,
                 superseded=superseded,
                 entries_left=entries_left,
+                order_style=self.order_style,
             )
             if not decision.actions:
                 self._note(episode.plan, "-", "hold", reason=decision.reason)
@@ -491,11 +502,12 @@ class Executor:
         ):
             return  # unchanged evidence: no journal write
         buy = leg.side == "buy"
+        observed_at = self._now()
         await self.recorder.update(
             cid,
             status=status,
             broker_order_id=evidence.broker_order_id,
-            opened_at=self._now()
+            opened_at=observed_at
             if evidence.filled_qty and leg.leg == "entry"
             else None,
             entry_price=evidence.price if buy else None,
@@ -510,7 +522,14 @@ class Executor:
                 "broker_status": evidence.status,
                 "terminal": evidence.terminal,
                 **(
-                    {"fill_observed_at": self._now().isoformat()}
+                    {"broker_observed_at": observed_at.isoformat()}
+                    if self.order_style
+                    and leg.leg == "entry"
+                    and not leg.broker_observed_at
+                    else {}
+                ),
+                **(
+                    {"fill_observed_at": observed_at.isoformat()}
                     if evidence.filled_qty > leg.filled_qty
                     else {}
                 ),
@@ -591,6 +610,12 @@ class Executor:
             price = rules.price_up(action.price)
         else:
             price = rules.price_down(action.price)
+        if (
+            action.leg == "entry"
+            and self.order_style == "marketable"
+            and price != action.price
+        ):
+            raise ValueError("ask_off_venue_tick")
         qty = rules.market.floor(action.qty, price)
         if (
             action.leg == "entry"
@@ -651,6 +676,7 @@ class Executor:
                     recorded_at=self._now(),
                     arm=self.arm,
                     bind_account=self._bind_account,
+                    order_style=self.order_style,
                 )
             )
         if row.status != "planned":
@@ -667,6 +693,7 @@ class Executor:
             and self.arm in ARMS
             and action.leg == "entry"
             and row.strategy_id != f"level_plan.v1.{self.arm}"
+            and not row.meta.get("order_style")
         )
         claimed = (
             await self.recorder.claim(cid, comparison_adopted=True)
@@ -788,6 +815,35 @@ async def run_paired(full: Executor, price: Executor) -> dict:
     }
 
 
+async def run_styles(books: list[Executor]) -> dict:
+    """Run the selected ranking/style combinations from the same batch."""
+    require_executor_enabled()
+    assert_limits_locked()
+    first = books[0]
+    async with first._account_scope():
+        batch = await first.read_plans()
+        ranks = (
+            await read_price_ranks(batch)
+            if any(book.arm == PRICE_ONLY for book in books)
+            else None
+        )
+        await _run_book(books, batch, ranks)
+    reports: dict = {}
+    errors = []
+    for book in books:
+        report = book.report.as_dict()
+        reports.setdefault(book.order_style, {})[book.arm] = report
+        errors.extend(
+            {"arm": book.arm, "order_style": book.order_style, **error}
+            for error in report["errors"]
+        )
+    return {
+        "batch_id": first.report.batch_id,
+        "order_styles": reports,
+        "errors": errors,
+    }
+
+
 async def _run_book(
     arms: list[Executor], batch: dict | None, ranks: dict[str, int] | None
 ) -> None:
@@ -795,8 +851,39 @@ async def _run_book(
     plans = plan_views(batch)
     latest = {plan.symbol: plan.version for plan in plans}
     rows = await arms[0]._journal_rows()
-    retired = arms[0]._legacy_books(rows)
-    books = [(book, build_episodes(rows, book.arm)) for book in (*retired, *arms)]
+    legacy = next((book for book in arms if book.arm == FULL_SCORE), arms[0])
+    retired = legacy._legacy_books(rows)
+    current_labels = {(book.arm, book.order_style or "passive") for book in arms}
+    # A style omitted on this invocation still owns its existing exits.
+    inactive = []
+    if legacy.adapter.venue == VENUE_ALPACA_PAPER:
+        for arm in dict.fromkeys(book.arm for book in arms):
+            for style in ORDER_STYLES:
+                if (arm, style) in current_labels:
+                    continue
+                if not any(
+                    is_executor_leg(row)
+                    and row.meta.get("arm") == arm
+                    and row.meta.get("order_style", "passive") == style
+                    for row in rows
+                ):
+                    continue
+                book = Executor(
+                    adapter=legacy.adapter,
+                    recorder=legacy.recorder,
+                    read_plans=legacy.read_plans,
+                    confirm=legacy.confirm,
+                    dry_run=legacy.dry_run,
+                    clock=legacy._clock,
+                    arm=arm,
+                    order_style=style,
+                )
+                book.report = next(peer.report for peer in arms if peer.arm == arm)
+                inactive.append(book)
+    books = [
+        (book, build_episodes(rows, book.arm, book.order_style))
+        for book in (*retired, *inactive, *arms)
+    ]
     owned = {
         key
         for book, episodes in books
@@ -825,7 +912,11 @@ async def _run_book(
             resumable = episode.entry is not None and episode.entry.status == "planned"
             reason = "entry_not_queued"
             if not current:
-                reason = "legacy_entry_disabled"
+                reason = (
+                    "order_style_not_selected"
+                    if book in inactive
+                    else "legacy_entry_disabled"
+                )
             elif key in blocked:
                 reason = "legacy_episode_owns_plan"
             elif not scoring_available or (book.arm in ARMS and key not in ranked):

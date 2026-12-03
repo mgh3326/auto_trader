@@ -44,6 +44,7 @@ def test_the_command_matches_the_real_cli() -> None:
     parsed = build_parser().parse_args(args)
     assert (parsed.venue, parsed.confirm, parsed.once) == ("alpaca_paper", True, True)
     assert "--arm" not in args
+    assert parsed.order_style == "both"
 
 
 def test_the_command_reads_only_the_us_market_never_the_day_market() -> None:

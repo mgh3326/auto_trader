@@ -272,6 +272,7 @@ tests/services/level_plan_mock_executor/test_alpaca_runner.py
 tests/services/level_plan_mock_executor/test_arms.py
 tests/services/level_plan_mock_executor/test_core.py
 tests/services/level_plan_mock_executor/test_gates_and_boundary.py
+tests/services/level_plan_mock_executor/test_order_styles.py
 tests/services/level_plan_mock_executor/test_runner.py
 tests/services/mandate/test_batches_db.py
 tests/services/mandate/test_cli_db.py

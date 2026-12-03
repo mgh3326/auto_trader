@@ -24,7 +24,7 @@ worker_selector:
   host: pi
 steps:
   - name: execute
-    command: docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.level_plan_mock_executor --venue alpaca_paper --once --confirm
+    command: docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.level_plan_mock_executor --venue alpaca_paper --once --confirm --order-style both
     timeout_sec: 55
 handler_on:
   success:

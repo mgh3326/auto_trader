@@ -9,7 +9,8 @@ Rules (hk 8211 brief):
 
 * **entry** — a fresh best ask at or below the plan trigger and above the
   invalidation price starts one limit buy at the plan order price, never above
-  the plan upper bound; one entry per plan version.
+  the plan upper bound. Alpaca marketable entries use the ask up to that bound.
+  Each ranking/style combination gets one entry per plan version.
 * **target** — only after the entry has a proven fill: one limit sell at the
   plan target for the proven position.
 * **stop** — a fresh best bid at or below the stop price cancels the working
@@ -29,7 +30,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Final
 
-from app.services.level_plan_mock_executor.constants import LOCKED_LIMITS
+from app.services.level_plan_mock_executor.constants import LOCKED_LIMITS, OrderStyle
 from app.services.level_plans import trigger_rules
 
 __all__ = [
@@ -170,6 +171,7 @@ class LegView:
     #: A stop trigger was journaled before this leg was cancelled for it, so the
     #: stop stays latched even if the quote that fired it is gone by the next pass.
     stop_cancel: bool = False
+    broker_observed_at: str | None = None
 
     @property
     def working(self) -> bool:
@@ -320,6 +322,7 @@ def _entry_gate(
     quote: trigger_rules.Quote | None,
     now: datetime,
     superseded: bool,
+    order_style: OrderStyle | None,
 ) -> tuple[Decimal | None, str]:
     """(limit price, reason). A ``None`` price means the entry must not start."""
     blocked = entry_precheck(plan, now, superseded)
@@ -333,26 +336,33 @@ def _entry_gate(
     if problem is not None:
         return None, problem
     assert quote is not None
-    verdict = trigger_rules.evaluate(
-        trigger_kind=plan.trigger_kind or "",
-        trigger_params=plan.trigger_params,
-        price_lower=plan.price_lower,
-        price_upper=plan.price_upper,
-        quote=quote,
-        now=now,
-    )
-    if verdict.action != "fire" or verdict.order_price is None:
-        return None, verdict.reason
     ask = quote.best_ask
-    assert ask is not None
+    if order_style == "marketable":
+        if ask is None or ask <= 0:
+            return None, "best_ask_missing"
+        if ask > plan.price_upper:
+            return None, "ask_above_cap"
+        price, reason = ask, "ask_at_or_below_cap"
+    else:
+        verdict = trigger_rules.evaluate(
+            trigger_kind=plan.trigger_kind or "",
+            trigger_params=plan.trigger_params,
+            price_lower=plan.price_lower,
+            price_upper=plan.price_upper,
+            quote=quote,
+            now=now,
+        )
+        if verdict.action != "fire" or verdict.order_price is None:
+            return None, verdict.reason
+        assert ask is not None
+        price, reason = min(verdict.order_price, plan.price_upper), verdict.reason
     if ask <= plan.invalidation_price:
         return None, "invalidated"
     if quote.best_bid is not None and quote.best_bid <= plan.stop_price:
         return None, "bid_at_or_below_stop"
-    price = min(verdict.order_price, plan.price_upper)
     if price * plan.quantity > LOCKED_LIMITS["max_order_notional_usdt"]:
         return None, "notional_cap"
-    return price, verdict.reason
+    return price, reason
 
 
 def decide(
@@ -362,6 +372,7 @@ def decide(
     now: datetime,
     superseded: bool,
     entries_left: int,
+    order_style: OrderStyle | None = None,
 ) -> Decision:
     """The next actions of one episode; empty means hold (reason says why)."""
     plan = episode.plan
@@ -374,7 +385,7 @@ def decide(
     if entry is None:
         if entries_left <= 0:
             return _hold("entry_budget_exhausted")
-        price, reason = _entry_gate(plan, quote, now, superseded)
+        price, reason = _entry_gate(plan, quote, now, superseded, order_style)
         if price is None:
             return _hold(reason)
         assert plan.quantity is not None
@@ -394,9 +405,11 @@ def decide(
     actions: list[Action] = []
     # A planned (never-sent) leg resumes with the journal's own price and size.
     if entry.status == "planned":
-        price, reason = _entry_gate(plan, quote, now, superseded)
+        price, reason = _entry_gate(plan, quote, now, superseded, order_style)
         if price is None:
             return _hold(f"entry_planned_waiting:{reason}")
+        if order_style == "marketable" and price != entry.price:
+            return _hold("entry_planned_waiting:ask_changed")
         return Decision(
             (Place("entry", 0, "buy", entry.price, entry.qty, "entry_resume"),),
             "entry_resume",

@@ -674,8 +674,8 @@ async def test_cli_both_reads_once_and_sends_one_entry_per_arm_then_replays(
     entries = [row for row in env.recorder.rows.values() if row.meta["leg"] == "entry"]
     assert len({row.client_order_id for row in entries}) == 2
     assert {row.strategy_id for row in entries} == {
-        "level_plan.v1.full_score",
-        "level_plan.v1.price_only",
+        "level_plan.v1.full_score.passive",
+        "level_plan.v1.price_only.passive",
     }
     assert {row.symbol for row in entries} == {common.symbol}
     assert len(env.fake.submitted) == 4  # both buys and their targets

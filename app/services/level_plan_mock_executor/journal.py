@@ -19,6 +19,7 @@ from app.services.level_plan_mock_executor.constants import (
     CLIENT_ID_PREFIX,
     STRATEGY_PREFIX,
     VENUE_ALPACA_PAPER,
+    OrderStyle,
 )
 from app.services.level_plan_mock_executor.core import (
     Episode,
@@ -48,6 +49,7 @@ def client_order_id(
     seq: int,
     arm: str | None = None,
     account_ref: str | None = None,
+    order_style: OrderStyle | None = None,
 ) -> str:
     """Deterministic id from (plan, version, leg, seq); within the venue's 36 chars.
 
@@ -61,6 +63,8 @@ def client_order_id(
         text += f"|arm={arm}"
     if account_ref is not None:
         text += f"|account={account_ref}"
+    if order_style == "marketable":
+        text += "|order_style=marketable"
     digest = hashlib.sha256(text.encode()).hexdigest()[:22]
     return f"{CLIENT_ID_PREFIX}-{leg[0]}{seq}-{digest}"
 
@@ -105,6 +109,7 @@ def leg_intent(
     recorded_at: datetime,
     arm: str | None = None,
     bind_account: bool = False,
+    order_style: OrderStyle | None = None,
 ) -> OrderIntent:
     """The immutable journal intent of one leg of an episode.
 
@@ -112,7 +117,8 @@ def leg_intent(
     every leg of one episode derives its id from the same plan id.
     """
     return OrderIntent(
-        strategy_id=strategy_id(plan, arm, paired=venue == VENUE_ALPACA_PAPER),
+        strategy_id=strategy_id(plan, arm, paired=venue == VENUE_ALPACA_PAPER)
+        + (f".{order_style}" if order_style else ""),
         venue=venue,
         account_ref=account_ref,
         episode_id=episode_id(plan),
@@ -128,6 +134,7 @@ def leg_intent(
             seq,
             arm,
             account_ref if bind_account else None,
+            order_style,
         ),
         exit_due_at=None,
         meta={
@@ -142,6 +149,7 @@ def leg_intent(
             "plan": plan.snapshot(),
             "recorded_at": recorded_at.isoformat(),
             **({} if arm is None else {"arm": arm}),
+            **({} if order_style is None else {"order_style": order_style}),
         },
     )
 
@@ -172,6 +180,7 @@ def _leg_view(row: Any) -> LegView:
         # retired (the recorder commits that as retired_reason="stop")
         stop_cancel=bool(meta.get("stop_cancel"))
         or meta.get("retired_reason") == "stop",
+        broker_observed_at=meta.get("broker_observed_at"),
         no_order=(
             row.status == "rejected"
             and meta.get("broker_status") == "pre_dispatch_refused"
@@ -181,18 +190,22 @@ def _leg_view(row: Any) -> LegView:
 
 
 def build_episodes(
-    rows: Iterable[Any], arm: str | None = None
+    rows: Iterable[Any], arm: str | None = None, order_style: OrderStyle | None = None
 ) -> dict[tuple[str, int], Episode]:
     """Group the executor's journal rows by (symbol, plan version).
 
-    Each arm label owns its original orders and fill quantities.
+    Each arm and style owns its orders. Untagged rows belong to passive.
 
     The plan snapshot frozen into the journal at entry time is the episode's
     plan: exits never depend on a later batch still carrying the symbol.
     """
     grouped: dict[tuple[str, int], list[Any]] = {}
     for row in rows:
-        if is_executor_leg(row) and row.meta.get("arm") == arm:
+        if (
+            is_executor_leg(row)
+            and row.meta.get("arm") == arm
+            and row.meta.get("order_style", "passive") == (order_style or "passive")
+        ):
             key = episode_key(row.symbol, row.meta["plan_version"])
             grouped.setdefault(key, []).append(row)
     episodes: dict[tuple[str, int], Episode] = {}
