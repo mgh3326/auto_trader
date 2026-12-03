@@ -565,6 +565,10 @@ def build_payload(
                 board_rules.get(board),
                 runtime_sources,
             )
+            if board == "buy":
+                # hk 8079 separates a buy row from the add_on row a held symbol
+                # gets. Rows stored before that carry no key (served as null).
+                candidate["row_kind"] = "new_entry"
             stored.append(candidate)
         return stored
 

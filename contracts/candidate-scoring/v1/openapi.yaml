@@ -639,6 +639,15 @@ components:
           description: Current catalog display name.
         name_reason:
           enum: [name_unknown, null]
+        row_kind:
+          anyOf:
+          - enum: [new_entry, add_on]
+          - type: 'null'
+          title: Row Kind
+          description: 'Buy board only (hk 8079). new_entry is the ranked new-entry
+            row; add_on is the row a held symbol gets for adding to its position.
+            Absent (null) for a row a run stored before the key existed, and on the
+            sell board.'
         symbol:
           type: string
           title: Symbol

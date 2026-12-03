@@ -85,6 +85,9 @@ class ScoringPick:
     #: The run's own reason for leaving the row unranked, kept as stored.
     exclusion_reason: str | None = None
     score_unavailable_reason: str | None = None
+    #: ``new_entry`` or ``add_on`` on the buy board (hk 8079); ``None`` for a row
+    #: a run stored before the key existed.
+    row_kind: str | None = None
 
     @property
     def unranked_reason(self) -> str:
@@ -136,7 +139,7 @@ def parse_run(row: Mapping[str, Any]) -> ScoringRun:
     for board in BOARDS:
         picks: list[ScoringPick] = []
         for item in payload.get(board) or ():
-            if not isinstance(item, Mapping) or item.get("row_kind") == "add_on":
+            if not isinstance(item, Mapping):
                 continue
             symbol = item.get("symbol")
             if not isinstance(symbol, str) or not symbol:
@@ -155,6 +158,7 @@ def parse_run(row: Mapping[str, Any]) -> ScoringRun:
                     score_unavailable_reason=_text(
                         item.get("score_unavailable_reason")
                     ),
+                    row_kind=_text(item.get("row_kind")),
                 )
             )
         # Ranked rows first in rank order; a row without a rank keeps the end.
@@ -289,13 +293,30 @@ def select(
     position and may still yield a reduce plan (``held_excluded`` only records
     the buy exclusion). ``eligible`` filters a market that can only trade some
     symbols (``kr_nxt``).
+
+    A symbol with both a ranked new-entry buy row and a ranked add_on row
+    yields one candidate, taken from the new-entry row (hk 8079); the add_on row
+    is used only when no ranked new-entry row exists. The picked row's kind is
+    kept on :class:`ScoringPick` for the plan inputs (``scoring_row_kind``).
     """
     symbols: list[str] = []
     picks: dict[str, ScoringPick] = {}
     seen: set[str] = set()
     sell_symbols = {pick.symbol for pick in run.boards.get("sell", ())}
+    buy = run.boards.get("buy", ())
+    # One symbol can hold two ranked buy rows: its new-entry row and the add_on
+    # row a held symbol gets (hk 8079). The new-entry row wins; the add_on row
+    # is the candidate only when no ranked new-entry row exists for the symbol.
+    ranked_buy = {pick.symbol for pick in buy if pick.rank is not None}
+    new_entry_ranked = {
+        pick.symbol
+        for pick in buy
+        if pick.rank is not None and pick.row_kind != "add_on"
+    }
     unranked = {
-        pick.symbol: pick for pick in run.boards.get("buy", ()) if pick.rank is None
+        pick.symbol: pick
+        for pick in buy
+        if pick.rank is None and pick.symbol not in ranked_buy
     }
     excluded: dict[str, str] = {}
     held_excluded: dict[str, str] = {}
@@ -312,13 +333,16 @@ def select(
                 excluded[symbol] = unranked[symbol].unranked_reason
 
     added = 0
-    for pick in run.boards.get("buy", ()):
+    for pick in buy:
         if added >= limit:
             break
         if pick.rank is None:
             # The run stored this row without a rank: it was excluded (market
             # risk, asset class) or not scored (missing required factor, below
             # minimum readiness). Such a row is not a buy candidate.
+            continue
+        if pick.row_kind == "add_on" and pick.symbol in new_entry_ranked:
+            # The symbol's new-entry row is the buy candidate (hk 8079 rule).
             continue
         if eligible is not None and pick.symbol not in eligible:
             continue

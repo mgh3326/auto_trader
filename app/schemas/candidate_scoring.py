@@ -249,8 +249,11 @@ class AddOnComparison(Projection):
 
 
 class BoardRow(NameFields):
-    row_kind: Literal["add_on"] | None = Field(
-        default=None, exclude_if=lambda value: value is None
+    row_kind: Literal["new_entry", "add_on"] | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="Buy board only (hk 8079): new_entry or add_on. Absent (null) "
+        "for a row the run stored before the key existed, and on the sell board.",
     )
     add_on_evidence: AddOnEvidence | None = Field(
         default=None, exclude_if=lambda value: value is None

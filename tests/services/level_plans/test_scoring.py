@@ -358,3 +358,81 @@ def test_holdings_state_keeps_a_failed_read_apart_from_zero_holdings(
     states: dict[str, Any], expected: str
 ) -> None:
     assert scoring.holdings_state(_excluding_run(board_states=states)) == expected
+
+
+def _buy_run(buy: list[dict[str, Any]]) -> scoring.ScoringRun:
+    return scoring.parse_run(
+        {
+            "id": RUN_ID,
+            "market": "kr",
+            "cutoff_at": NOW,
+            "stored_at": NOW,
+            "payload": {"buy": buy, "sell": [], "cash_raising": []},
+        }
+    )
+
+
+def test_a_pre_hk8079_buy_row_carries_no_row_kind() -> None:
+    assert _run().boards["buy"][0].row_kind is None
+
+
+def test_a_new_entry_row_and_an_add_on_row_for_one_symbol_yield_one_candidate() -> None:
+    run = _buy_run(
+        [
+            {
+                "symbol": "005930",
+                "rank": 3,
+                "buy_strength": "0.5",
+                "row_kind": "add_on",
+            },
+            {
+                "symbol": "005930",
+                "rank": 2,
+                "buy_strength": "0.25",
+                "row_kind": "new_entry",
+            },
+            {
+                "symbol": "000270",
+                "rank": 1,
+                "buy_strength": "0.75",
+                "row_kind": "new_entry",
+            },
+        ]
+    )
+    selection = scoring.select(run, watchlist=(), limit=20)
+    assert selection.symbols == ("000270", "005930")
+    assert selection.picks["005930"].row_kind == "new_entry"
+    assert selection.picks["005930"].score == "0.25"
+
+
+def test_an_add_on_row_is_the_candidate_when_no_new_entry_row_is_ranked() -> None:
+    run = _buy_run(
+        [{"symbol": "005930", "rank": 1, "buy_strength": "0.5", "row_kind": "add_on"}]
+    )
+    selection = scoring.select(run, watchlist=(), limit=20)
+    assert selection.symbols == ("005930",)
+    assert selection.picks["005930"].row_kind == "add_on"
+
+
+def test_an_unranked_new_entry_row_does_not_exclude_a_ranked_add_on_symbol() -> None:
+    run = _buy_run(
+        [
+            {
+                "symbol": "005930",
+                "rank": None,
+                "buy_strength": None,
+                "row_kind": "new_entry",
+                "exclusion_reason": "market_risk",
+            },
+            {
+                "symbol": "005930",
+                "rank": 1,
+                "buy_strength": "0.5",
+                "row_kind": "add_on",
+            },
+        ]
+    )
+    selection = scoring.select(run, watchlist=("005930",), limit=20)
+    assert selection.symbols == ("005930",)
+    assert "005930" not in selection.excluded
+    assert selection.picks["005930"].row_kind == "add_on"
