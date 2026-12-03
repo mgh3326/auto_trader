@@ -11,7 +11,7 @@ import datetime
 from contextlib import asynccontextmanager
 from decimal import Decimal
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
@@ -52,6 +52,12 @@ def _ledger_row(created_at=_CREATED_0609):
 def fake_order_session(monkeypatch):
     db = AsyncMock()
     db.get.return_value = _ledger_row()
+
+    @asynccontextmanager
+    async def savepoint():
+        yield AsyncMock()
+
+    db.begin_nested = Mock(side_effect=savepoint)
 
     @asynccontextmanager
     async def session():

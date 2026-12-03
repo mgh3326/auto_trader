@@ -310,8 +310,28 @@ def classify_day_order_expiry(
     # 1) Cancel evidence — broker-confirmed, valid at any time of day.
     if any(_is_truthy_flag(_first(r, _CANCEL_FLAG_KEYS)) for r in direct):
         return "cancelled"
-    if any(_CANCEL_TOKEN in _first(r, _SIDE_NAME_KEYS) for r in cancel_confirms):
+    confirmed_cancels = [
+        r for r in cancel_confirms if _CANCEL_TOKEN in _first(r, _SIDE_NAME_KEYS)
+    ]
+    if confirmed_cancels and filled_qty == 0:
         return "cancelled"
+    if confirmed_cancels:
+        # A linked cancellation can cover only part of the remaining order.
+        # Compare against the original snapshot that supplied the booked qty.
+        cancelled_quantities = {
+            _to_decimal(_first(r, _ORD_QTY_KEYS)) for r in confirmed_cancels
+        }
+        for r in direct:
+            ord_qty = _to_decimal(_first(r, _ORD_QTY_KEYS))
+            snapshot_qty = _to_decimal(_first(r, ("tot_ccld_qty", "ccld_qty")))
+            if (
+                ord_qty is not None
+                and ord_qty.is_finite()
+                and ord_qty > filled_qty
+                and snapshot_qty == filled_qty
+                and ord_qty - filled_qty in cancelled_quantities
+            ):
+                return "cancelled"
 
     # 2) Broker end-of-day expiry evidence, gated on NXT close (20:00 KST).
     if nxt_closed:

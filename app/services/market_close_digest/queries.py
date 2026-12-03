@@ -285,10 +285,17 @@ class SqlAlchemyDigestSources:
     async def _kis_fills(
         self, window_start: datetime, window_end: datetime
     ) -> list[LedgerFill]:
+        terminal_remainders = ("cancelled", "expired")
         stmt = (
             select(KISLiveOrderLedger)
             .where(
-                KISLiveOrderLedger.status.in_(_FILLED_STATUSES),
+                or_(
+                    KISLiveOrderLedger.status.in_(_FILLED_STATUSES),
+                    and_(
+                        KISLiveOrderLedger.status.in_(terminal_remainders),
+                        KISLiveOrderLedger.filled_qty > 0,
+                    ),
+                ),
                 KISLiveOrderLedger.instrument_type == InstrumentType.equity_kr.value,
                 or_(
                     _in_window(
@@ -304,9 +311,13 @@ class SqlAlchemyDigestSources:
         result = await self._session.scalars(stmt)
         fills: list[LedgerFill] = []
         for row in result.all():
-            qty = _as_decimal(row.filled_qty) or _as_decimal(row.quantity)
-            price = _as_decimal(row.avg_fill_price) or _as_decimal(row.price)
-            notional = _as_decimal(row.amount)
+            qty = _as_decimal(row.filled_qty)
+            price = _as_decimal(row.avg_fill_price)
+            notional = None
+            if row.status not in terminal_remainders:
+                qty = qty or _as_decimal(row.quantity)
+                price = price or _as_decimal(row.price)
+                notional = _as_decimal(row.amount)
             if notional is None and qty is not None and price is not None:
                 notional = qty * price
             fills.append(

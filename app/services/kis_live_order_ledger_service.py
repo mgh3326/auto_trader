@@ -7,6 +7,7 @@ from typing import Any
 from sqlalchemy import and_, literal, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.timezone import now_kst
 from app.models.order_proposals import OrderProposal, OrderProposalRung
 from app.models.review import KISLiveOrderLedger
 
@@ -47,6 +48,19 @@ class KISLiveOrderLedgerService:
             .where(KISLiveOrderLedger.id == ledger_id)
             .values(**values)
         )
+
+    def record_unmatched_sell(self, row: KISLiveOrderLedger) -> None:
+        """Stamp the first miss on the locked row without a schema change."""
+        response = row.raw_response or {}
+        detail = response.get("last_reconcile_detail") or {}
+        if "unmatched_sell_since" not in detail:
+            row.raw_response = {
+                **response,
+                "last_reconcile_detail": {
+                    **detail,
+                    "unmatched_sell_since": now_kst().isoformat(),
+                },
+            }
 
     async def _terminal_candidate_page(
         self,

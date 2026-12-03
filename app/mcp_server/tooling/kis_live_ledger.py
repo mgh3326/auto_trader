@@ -956,7 +956,8 @@ async def _reconcile_one_ledger_row(
         return base
 
     async with _order_session_factory()() as db:
-        current = await KISLiveOrderLedgerService(db).lock_reconcile_row(row.id)
+        service = KISLiveOrderLedgerService(db)
+        current = await service.lock_reconcile_row(row.id)
         if (
             current is None
             or current.status not in ("accepted", "pending", "partial")
@@ -975,15 +976,23 @@ async def _reconcile_one_ledger_row(
         if not _reconcile_fill_action(base, delta_qty, status, scope):
             return base
         if delta_qty > 0:
-            if not await _book_reconcile_fill(
-                current,
-                base,
-                db=db,
-                broker_cum=broker_cum,
-                delta_qty=delta_qty,
-                avg_price=avg_price,
-            ):
-                await db.rollback()
+            # Preserve the outer row lock when rolling back a failed FIFO
+            # attempt so the first-miss stamp cannot race another reconcile.
+            async with db.begin_nested() as booking:
+                booked = await _book_reconcile_fill(
+                    current,
+                    base,
+                    db=db,
+                    broker_cum=broker_cum,
+                    delta_qty=delta_qty,
+                    avg_price=avg_price,
+                )
+                if not booked:
+                    await booking.rollback()
+            if not booked:
+                if base["reason"] == "unmatched_sell_quantity":
+                    service.record_unmatched_sell(current)
+                    await db.commit()
                 return base
         await _update_ledger_outcome(
             ledger_id=current.id,
@@ -1081,7 +1090,6 @@ async def _book_reconcile_fill(
             db,
             trade_id=row.trade_id,
             account="kis",
-            order_id=row.order_no,
             symbol=row.symbol,
             side=row.side,
             previous_qty=previous_qty,
@@ -1157,6 +1165,7 @@ async def _book_reconcile_fill(
             exit_reason=row.exit_reason or row.reason,
             account_type="live",
             account="kis",
+            journal_created_before=_sell_journal_cutoff(row),
             db=db,
         )
         unmatched = close_result["unmatched_quantity"]
@@ -1184,6 +1193,24 @@ async def _book_reconcile_fill(
     base["trade_id"] = trade_id
     base["journal_id"] = journal_id
     return True
+
+
+def _sell_journal_cutoff(row: KISLiveOrderLedger) -> datetime.datetime:
+    """Use the earlier of the broker order time and the ledger creation time."""
+    created_at = row.created_at
+    if created_at.tzinfo is None:
+        created_at = created_at.replace(tzinfo=KST)
+    order_date = _order_date_kst(row)
+    if row.order_time and order_date:
+        try:
+            order_time = datetime.time.fromisoformat(row.order_time)
+        except ValueError:
+            pass
+        else:
+            broker_time = datetime.datetime.combine(order_date, order_time, KST)
+            created_at = min(created_at, broker_time)
+    # The FIFO helper applies an inclusive bound.
+    return created_at - datetime.timedelta(microseconds=1)
 
 
 async def kis_live_reconcile_orders_impl(
