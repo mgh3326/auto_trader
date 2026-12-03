@@ -246,6 +246,11 @@ def shape_refusal(order: TossUsOrder) -> str | None:
     return None
 
 
+def _plain(value: Decimal) -> str:
+    """The Toss tool's decimal text (``_stringify_decimal``): 150.50 -> "150.5"."""
+    return f"{value.normalize():f}"
+
+
 def _digest(order: TossUsOrder) -> str:
     raw = "|".join(
         [
@@ -253,7 +258,7 @@ def _digest(order: TossUsOrder) -> str:
             order.symbol,
             order.side,
             str(_int_quantity(order.quantity)),
-            str(_price(order.limit_price)),
+            _plain(_price(order.limit_price) or Decimal(0)),
         ]
     )
     return hashlib.sha256(raw.encode()).hexdigest()
@@ -306,7 +311,7 @@ def _client_order_id(order: TossUsOrder, quantity: int, price: Decimal) -> str:
         order_type="limit",
         time_in_force="DAY",
         quantity=str(quantity),
-        price=str(price),
+        price=_plain(price),
         order_amount=None,
     )
     return derive_client_order_id(
@@ -401,6 +406,20 @@ class TossLiveUsForwarder:
         state, order_id, reason = classify_submit(
             result, hook_attempts=hook.attempts, hook_passed=hook.passed, cid=cid
         )
+        if state == "accepted" and (
+            result.get("success") is not True or result.get("ledger_id") is None
+        ):
+            # The order exists but the tool did not prove its accepted-only
+            # ledger row; write it through the service, else leave it for resolve.
+            try:
+                ledgered = await self.broker.ensure_ledger(record, order_id)
+            except Exception as exc:  # noqa: BLE001 - resolve repairs it later
+                logger.error(
+                    "toss_live US ledger repair failed: %s", type(exc).__name__
+                )
+                ledgered = False
+            if not ledgered:
+                return await self._finish(record, "uncertain", None, None)
         return await self._finish(record, state, order_id, reason)
 
     async def _finish(
@@ -550,7 +569,7 @@ class ToolTossBroker:
             "side": order.side,
             "order_type": "limit",
             "quantity": str(quantity),
-            "price": str(price),
+            "price": _plain(price),
             "market": "us",
             "time_in_force": "DAY",
         }

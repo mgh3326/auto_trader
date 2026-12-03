@@ -65,6 +65,7 @@ class FakeBroker:
                 "mutation_sent": True,
                 "order_id": "ORD-1",
                 "client_order_id": client_order_id,
+                "ledger_id": 7,
             }
         return self.result
 
@@ -424,4 +425,63 @@ def test_classify_accepts_only_with_matching_echo():
     assert (
         mod.classify_submit(ok, hook_attempts=2, hook_passed=True, cid="c")[0]
         == "uncertain"
+    )
+
+
+@pytest.mark.asyncio
+async def test_accepted_without_ledger_row_is_repaired_or_uncertain():
+    result = {
+        "success": False,
+        "mutation_sent": True,
+        "order_id": "ORD-1",
+        "client_order_id": "cid-key-1",
+    }
+    broker = FakeBroker(result)
+    fwd, journal = _fwd(broker)
+    answer = await fwd.submit(_order(), confirm=True)
+    assert (answer.status, broker.ledger) == ("accepted", ["ORD-1"])
+
+    class NoLedger(FakeBroker):
+        async def ensure_ledger(self, record, order_id):
+            raise RuntimeError("db down")
+
+    broker2 = NoLedger(result)
+    fwd2, _ = _fwd(broker2)
+    assert (await fwd2.submit(_order(), confirm=True)).status == "uncertain"
+    assert len(broker2.places) == 1
+
+
+@pytest.mark.parametrize("price", ["150.50", "150.00", "150.5", "150"])
+def test_client_order_id_matches_the_toss_preview_derivation(price):
+    from app.mcp_server.tooling.orders_toss_variants import _stringify_decimal
+    from app.mcp_server.tooling.toss_approval import (
+        build_canonical_payload,
+        derive_client_order_id,
+    )
+
+    order = _order(limit_price=price)
+    at = datetime(2026, 12, 3, 16, 0, tzinfo=UTC)
+    tool = derive_client_order_id(
+        build_canonical_payload(
+            market="us",
+            symbol="AAPL",
+            side="buy",
+            order_type="limit",
+            time_in_force="DAY",
+            quantity=_stringify_decimal(Decimal("2")),
+            price=_stringify_decimal(Decimal(price)),
+            order_amount=None,
+        ),
+        market="us",
+        now=at,
+        rung="key-1",
+    )
+    import unittest.mock as um
+
+    with um.patch.object(mod, "datetime") as dt:
+        dt.now.return_value = at
+        ours = mod._client_order_id(order, 2, Decimal(price))
+    assert ours == tool
+    assert mod._digest(order) == mod._digest(
+        _order(limit_price=Decimal(price).normalize())
     )
