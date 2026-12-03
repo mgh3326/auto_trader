@@ -585,7 +585,7 @@ async def once(args: argparse.Namespace) -> int:
     bounds = regular_session_bounds("kr", kst(moment).date())
     with closing(journal_at(args.journal)) as journal:
 
-        async def run_tick():
+        async def reconcile_pending_arms():
             async with AsyncSessionLocal() as db:
                 return await tick(
                     db,
@@ -595,7 +595,7 @@ async def once(args: argparse.Namespace) -> int:
                     record_cancel_ack=record_cancel_ack,
                 )
 
-        waiting = await run_tick()
+        waiting = await reconcile_pending_arms()
         if bounds and bounds[0] <= moment < bounds[1]:
             async with AsyncSessionLocal() as db:
                 plans = await active_plans(db, moment, args.limit)
@@ -605,7 +605,7 @@ async def once(args: argparse.Namespace) -> int:
             )
             for plan in plans:
                 if now() >= next_expiry:
-                    waiting = await run_tick()
+                    waiting = await reconcile_pending_arms()
                     next_expiry = min(
                         (row["deadline"] for row in waiting if "deadline" in row),
                         default=bounds[1],
@@ -625,7 +625,7 @@ async def once(args: argparse.Namespace) -> int:
 
         retries = 0
         while True:
-            waiting = await run_tick()
+            waiting = await reconcile_pending_arms()
             if not waiting:
                 break
             unresolved = [row["unresolved"] for row in waiting if "unresolved" in row]
