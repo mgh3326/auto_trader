@@ -84,6 +84,9 @@ from .kiwoom_authority_cessation import (
     KiwoomAuthorityCessationReceipt,
 )
 from .kiwoom_coordination_lifecycle import KiwoomCoordinationLifecycle
+from .kofia_freesis import KofiaCreditBalanceDaily as KofiaCreditBalanceDaily
+from .kofia_freesis import KofiaMarketFundsDaily as KofiaMarketFundsDaily
+from .kofia_freesis import KofiaSecuritiesLendingDaily as KofiaSecuritiesLendingDaily
 from .kr_market_close_summary import KRMarketCloseSummary as KRMarketCloseSummary
 from .kr_market_daily import KRMarketBreadth as KRMarketBreadth
 from .kr_market_daily import KRMarketDepositCredit as KRMarketDepositCredit
