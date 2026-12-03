@@ -30,17 +30,25 @@ def upgrade() -> None:
             CHECK (num_nonnulls(invalidate_at_or_below, invalidate_at_or_above,
                                 non_price_invalidation) > 0)
         );
+    """)
+    op.execute("""
         CREATE INDEX ix_long_horizon_theses_latest ON review.long_horizon_theses
             (account_ref, market, symbol, created_at DESC, id DESC);
+    """)
+    op.execute("""
         CREATE FUNCTION review.refuse_long_horizon_thesis_mutation()
         RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
         BEGIN
             RAISE EXCEPTION 'long_horizon_theses is append-only';
         END;
         $$;
+    """)
+    op.execute("""
         CREATE TRIGGER long_horizon_theses_append_only
             BEFORE UPDATE OR DELETE OR TRUNCATE ON review.long_horizon_theses
             FOR EACH STATEMENT EXECUTE FUNCTION review.refuse_long_horizon_thesis_mutation();
+    """)
+    op.execute("""
         DO $$
         BEGIN
             IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'at_app') THEN

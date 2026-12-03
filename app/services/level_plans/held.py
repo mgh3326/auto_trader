@@ -29,8 +29,7 @@ Long horizon. A position the operator declared long-term (``thesis_state`` given
 whose thesis is intact or unreviewed is a hold whatever the price says. A weakened
 or broken thesis does not turn into an unconditional exit here (the reduce method
 has price legs only); the thesis judgement and review date are recorded and the
-price legs stay the only order condition. No thesis store exists: without a
-declaration every position is short-horizon and its thesis is ``unreviewed``.
+price legs stay the only order condition. Stored theses always produce watch rows.
 """
 
 from __future__ import annotations
@@ -39,7 +38,7 @@ import re
 from dataclasses import dataclass, field, replace
 from datetime import date
 from decimal import ROUND_FLOOR, Decimal
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from app.services.candidate_scoring.arm_rules import COST_BPS
 from app.services.level_plans import trigger_rules, v2
@@ -81,6 +80,9 @@ __all__ = [
     "plan_held",
 ]
 
+if TYPE_CHECKING:
+    from app.services.long_horizon_thesis import Thesis
+
 #: Plan market -> the candidate-scoring market whose cost figure applies.
 COST_PLAN_MARKET: Final[dict[str, str]] = {
     "kr": "kr",
@@ -117,6 +119,7 @@ class HeldContext:
     #: The operator-declared long-term thesis state; ``None`` = not declared.
     thesis_state: str | None = None
     session_date: date = date(1970, 1, 1)
+    stored_theses: tuple[Thesis, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -205,6 +208,8 @@ def plan_held(request: PlanRequest, held: HeldContext) -> HeldPlan:
 
     if held.held_quantity is None or held.held_quantity <= 0:
         return _short_watch(request, "held_quantity_unknown", record=base)
+    if held.stored_theses:
+        return _stored_thesis_watch(request, held, base)
     if request.watchlist is not None and request.watchlist.allowed_side == "buy":
         # The operator allowed buys only for this symbol: no sell order is planned.
         return _short_watch(request, "watchlist_side_buy_only", record=base)
@@ -448,6 +453,71 @@ def plan_held(request: PlanRequest, held: HeldContext) -> HeldPlan:
     return HeldPlan(plan, record)
 
 
+def _stored_thesis_watch(
+    request: PlanRequest, held: HeldContext, record: dict[str, Any]
+) -> HeldPlan:
+    last = next(
+        (bar for bar in reversed(request.bars) if bar.time <= request.cutoff), None
+    )
+    stale_days = (
+        EQUITY_STALE_AFTER_DAYS
+        if request.market in EQUITY_MARKETS
+        else CRYPTO_STALE_AFTER_DAYS
+    )
+    close = (
+        last.close
+        if last and last.close > 0 and (request.cutoff - last.time).days <= stale_days
+        else None
+    )
+    reviews = []
+    for thesis in held.stored_theses:
+        reason = thesis.review_reason(close, held.session_date)
+        state = {
+            "price_invalidated": "broken",
+            "non_price_invalidated": "broken",
+            "thesis_intact": "intact",
+        }.get(reason, "unreviewed")
+        if held.thesis_state is not None:
+            state = held.thesis_state
+            reason = "operator_override"
+        reviews.append(
+            {
+                "thesis_id": thesis.id,
+                "account_ref": thesis.account_ref,
+                "state": state,
+                "reason": reason,
+                "next_review_date": thesis.next_review_date.isoformat(),
+            }
+        )
+    selected = min(
+        reviews,
+        key=lambda review: (
+            ("broken", "weakened", "unreviewed", "intact").index(review["state"]),
+            review["next_review_date"],
+        ),
+    )
+    metadata = {
+        **selected,
+        "judgement": "hold" if selected["state"] == "intact" else "review",
+        "source": "stored_thesis" if held.thesis_state is None else "operator_declared",
+        "account_reviews": reviews,
+    }
+    hold_state = "intact" if selected["state"] == "intact" else "unreviewed"
+    return _hold(
+        request,
+        hold_state,
+        held,
+        selected["reason"],
+        (),
+        {
+            **record,
+            "thesis": metadata,
+        },
+        {},
+        next_review_date=selected["next_review_date"],
+    )
+
+
 def _hold(
     request: PlanRequest,
     thesis_state: str,
@@ -456,6 +526,8 @@ def _hold(
     rationale: tuple[str, ...],
     record: dict[str, Any],
     levels: dict[str, Decimal],
+    *,
+    next_review_date: str | None = None,
 ) -> HeldPlan:
     budget, source = _budget(request)
     plan = _watch(
@@ -467,16 +539,16 @@ def _hold(
         detail=detail,
         **levels,
     )
-    plan = replace(
-        plan,
-        v2=v2.derive_long_hold(
-            market=request.market,
-            thesis_state=thesis_state,
-            cutoff_at=request.cutoff,
-            session_date=held.session_date,
-            mock_only=plan.mock_only,
-        ),
+    fields = v2.derive_long_hold(
+        market=request.market,
+        thesis_state=thesis_state,
+        cutoff_at=request.cutoff,
+        session_date=held.session_date,
+        mock_only=plan.mock_only,
     )
+    if next_review_date is not None:
+        fields = replace(fields, next_review_date=next_review_date)
+    plan = replace(plan, v2=fields)
     return HeldPlan(plan, {**record, "decision": "hold", "reason": detail})
 
 

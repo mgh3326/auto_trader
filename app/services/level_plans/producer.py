@@ -37,6 +37,7 @@ from app.services.level_plans.vocabulary import (
     SYMBOL_PATTERN,
     THESIS_STATES,
 )
+from app.services.long_horizon_thesis import Thesis, latest_theses
 
 logger = logging.getLogger(__name__)
 
@@ -84,6 +85,7 @@ class HeldInputs:
     reservations: readers.SellReservations
     theses: Mapping[str, str]
     sell_symbols: frozenset[str]
+    stored_theses: Mapping[str, tuple[Thesis, ...]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -370,7 +372,8 @@ async def _build_mock_market(
         if held_symbols
         else readers.SellReservations(False, "not_read")
     )
-    held = HeldInputs(positions, reservations, theses, frozenset(held_symbols))
+    stored = await _stored_theses(db, market, cutoff_at, positions, held_symbols)
+    held = HeldInputs(positions, reservations, theses, held_symbols, stored)
     record = {
         **mock_account.record,
         "scoring_run_id": scoring_run.run_id,
@@ -443,7 +446,39 @@ async def _held_inputs(
         reservations = readers.SellReservations(False, "not_read")
     else:
         reservations = await readers.sell_reservations(db, market, cutoff)
-    return HeldInputs(positions, reservations, theses, sell_symbols)
+    stored = await _stored_theses(db, market, cutoff, positions, sell_symbols)
+    return HeldInputs(positions, reservations, theses, sell_symbols, stored)
+
+
+async def _stored_theses(
+    db: AsyncSession,
+    market: str,
+    cutoff: datetime,
+    positions: scoring.HeldPositions,
+    symbols: frozenset[str],
+) -> dict[str, tuple[Thesis, ...]]:
+    if not positions.usable:
+        return {}
+    keys = {
+        (symbol, ref)
+        for symbol in symbols
+        for ref, quantity in positions.by_account.get(symbol, ())
+        if quantity > 0
+    }
+    if not keys:
+        return {}
+    rows = await latest_theses(
+        db,
+        cutoff,
+        market=market,
+        account_refs={ref for _, ref in keys},
+        symbols=symbols,
+    )
+    grouped: dict[str, list[Thesis]] = {}
+    for row in rows:
+        if (row.symbol, row.account_ref) in keys:
+            grouped.setdefault(row.symbol, []).append(row)
+    return {symbol: tuple(items) for symbol, items in grouped.items()}
 
 
 async def _assemble(
@@ -625,6 +660,7 @@ def _held_context(
         reserved_quantity=reserved,
         reservation_reason=held.reservations.reason,
         thesis_state=held.theses.get(symbol),
+        stored_theses=held.stored_theses.get(symbol, ()),
         session_date=session,
     )
 

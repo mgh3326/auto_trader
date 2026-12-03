@@ -101,6 +101,12 @@ def _patch(monkeypatch: pytest.MonkeyPatch, **overrides) -> None:
     async def sell_reservations(db, market, cutoff):
         return readers.SellReservations(True, None, {"068270": Decimal("20")})
 
+    async def latest_theses(db, cutoff, **kwargs):
+        return []
+
+    monkeypatch.setattr(
+        producer, "latest_theses", overrides.get("latest_theses", latest_theses)
+    )
     for name, function in {
         "session_date_for": session_date_for,
         "valid_until_for": valid_until_for,
@@ -1085,3 +1091,50 @@ async def test_a_symbol_with_both_buy_rows_yields_one_plan_from_the_new_entry_ro
     assert batch.inputs["005930"]["scoring_rank"] == 2
     assert batch.inputs["005930"]["scoring_score"] == "0.25"
     assert batch.inputs["000270"]["scoring_row_kind"] == "new_entry"
+
+
+@pytest.mark.parametrize("override", [None, "intact", "broken"])
+async def test_stored_thesis_invalidates_to_review_only(monkeypatch, override):
+    from app.services.long_horizon_thesis import Thesis
+
+    row = Thesis(
+        id=7,
+        account_ref=HELD_REF,
+        market="kr",
+        symbol="068270",
+        thesis="durable demand",
+        non_price_invalidation="customer loss",
+        non_price_invalidated=True,
+        recorded_by="operator:tester",
+        next_review_date=SESSION,
+        created_at=HELD_AT,
+    )
+
+    async def latest(db, cutoff, **scope):
+        assert cutoff == NOW
+        assert scope == {
+            "market": "kr",
+            "account_refs": {HELD_REF},
+            "symbols": {"068270"},
+        }
+        return [row, row.model_copy(update={"account_ref": "other:account"})]
+
+    _peak_patch(monkeypatch, latest_theses=latest)
+    batch = await producer.build_market(
+        None,
+        "kr",
+        top_n=20,
+        now=NOW,
+        scoring_run=_held_run(),
+        long_term_theses=None if override is None else {"068270": override},
+    )
+    plan = next(item for item in batch.plans if item.symbol == "068270")
+    assert plan.state == "watch" and plan.v2.trigger_kind is None
+    assert plan.quantity is None
+    thesis = batch.inputs["068270"]["held"]["thesis"]
+    assert thesis["state"] == (override or "broken")
+    assert thesis["reason"] == (
+        "non_price_invalidated" if override is None else "operator_override"
+    )
+    assert len(thesis["account_reviews"]) == 1
+    assert thesis["next_review_date"] == SESSION.isoformat()
