@@ -37,10 +37,23 @@ DIRECTION_DOWN = frozenset(
 
 
 def direction_sign(raw: Any) -> int | None:
-    """Map a stored Toss direction to +1/-1; unknown values stay missing."""
+    """Map a stored Toss direction to +1/-1; unknown values stay missing.
+
+    The real payload encodes direction as integer ``1``/``-1`` (stored as the
+    text ``"1"``/``"-1"``); text tokens such as ``BUY`` keep working. ``0`` and
+    anything else is missing.
+    """
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        return raw if raw in (1, -1) else None
     if not isinstance(raw, str):
         return None
     token = raw.strip().casefold()
+    if token in ("1", "+1"):
+        return 1
+    if token == "-1":
+        return -1
     if token in DIRECTION_UP:
         return 1
     if token in DIRECTION_DOWN:

@@ -85,6 +85,18 @@ def test_direction_sign_mapping() -> None:
     assert reader.direction_sign(None) is None
 
 
+def test_direction_sign_maps_integer_and_numeric_text() -> None:
+    assert reader.direction_sign(1) == 1
+    assert reader.direction_sign(-1) == -1
+    assert reader.direction_sign("1") == 1
+    assert reader.direction_sign("-1") == -1
+    assert reader.direction_sign(0) is None
+    assert reader.direction_sign("0") is None
+    assert reader.direction_sign(2) is None
+    assert reader.direction_sign(True) is None
+    assert reader.direction_sign("x") is None
+
+
 @pytest.mark.asyncio
 async def test_read_signals_shapes_rows_with_news() -> None:
     session = _Session([_Result([_row()]), _Result([_news_row()])])

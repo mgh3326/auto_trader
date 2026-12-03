@@ -424,6 +424,7 @@ tests/services/test_us_symbol_universe_names.py
 tests/services/toss_ai_signals/test_migration_shape.py
 tests/services/toss_ai_signals/test_parsing.py
 tests/services/toss_ai_signals/test_reader.py
+tests/services/toss_ai_signals/test_repair_migration_shape.py
 tests/services/toss_ai_signals/test_static_guard.py
 tests/services/tv_mock_bridge/test_tv_mock_bridge.py
 tests/services/tv_mock_bridge/test_tv_mock_bridge_static_guard.py
