@@ -21,16 +21,6 @@ KST = datetime.timezone(datetime.timedelta(hours=9))
 _CREATED_0609 = datetime.datetime(2026, 6, 9, 15, 31, 25, tzinfo=KST)
 
 
-@pytest.fixture(autouse=True)
-def proven_non_e1_origin(monkeypatch):
-    monkeypatch.setattr(
-        mod, "_ledger_requires_manual_review", AsyncMock(return_value=False)
-    )
-    monkeypatch.setattr(
-        mod, "_count_manual_review_ledger_rows", AsyncMock(return_value=(0, 0))
-    )
-
-
 def _ledger_row(created_at=_CREATED_0609):
     return SimpleNamespace(
         id=19,

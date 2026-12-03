@@ -9,7 +9,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.order_proposals import OrderProposal, OrderProposalRung
 from app.models.review import KISLiveOrderLedger
-from app.services.brokers.kis.reconcile_origin import manual_review_expression
 
 _PROPOSAL_EVIDENCE_ACCEPTING_STATES = (
     "acked",
@@ -69,7 +68,6 @@ class KISLiveOrderLedgerService:
                 KISLiveOrderLedger.status.in_(
                     ("filled", "cancelled", "expired", "rejected")
                 ),
-                ~manual_review_expression(),
                 OrderProposal.account_mode == "kis_live",
                 OrderProposal.symbol == KISLiveOrderLedger.symbol,
                 OrderProposal.market == KISLiveOrderLedger.instrument_type,

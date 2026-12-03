@@ -1706,9 +1706,7 @@ async def test_shutdown_logs_an_ack_that_could_not_be_persisted(
 @pytest.mark.parametrize(
     "ordering", ["cancel_first", "ledger_first", "cancel_journal_retry"]
 )
-async def test_cancel_ack_keeps_late_submit_ledger_open_for_fill_reconciliation(
-    setup, monkeypatch, ordering
-):
+async def test_cancel_ack_keeps_late_submit_ledger_open(setup, monkeypatch, ordering):
     import httpx
 
     from app.core.timezone import KST
@@ -1728,8 +1726,7 @@ async def test_cancel_ack_keeps_late_submit_ledger_open_for_fill_reconciliation(
         asyncio.Event(),
     )
     ledger_state = {"status": None}
-    saved_row = {}
-    posts, cancel_calls = [], []
+    posts, cancel_calls, mark_calls = [], [], []
 
     async def reply(request):
         posts.append(request.url.path)
@@ -1741,7 +1738,6 @@ async def test_cancel_ack_keeps_late_submit_ledger_open_for_fill_reconciliation(
     async def save(**kwargs):
         ledger_entered.set()
         await release_ledger.wait()
-        saved_row.update(kwargs)
         ledger_state["status"] = "accepted"
         ledger_written.set()
         return 1
@@ -1750,6 +1746,7 @@ async def test_cancel_ack_keeps_late_submit_ledger_open_for_fill_reconciliation(
         await release_forecast.wait()
 
     async def mark(order_no, **scope):
+        mark_calls.append(order_no)
         assert order_no == "123"
         if scope:
             assert scope == {
@@ -1763,10 +1760,11 @@ async def test_cancel_ack_keeps_late_submit_ledger_open_for_fill_reconciliation(
             return 1
         return 0
 
-    async def cancel(**kwargs):
-        await kwargs["pre_send_hook"]()
+    async def cancel(order_id, _symbol, *, is_mock, pre_send_hook):
+        assert is_mock is False
+        await pre_send_hook()
         _accepted_wire()
-        cancel_calls.append(kwargs["order_id"])
+        cancel_calls.append(order_id)
         if ordering == "ledger_first":
             release_ledger.set()
             await ledger_written.wait()
@@ -1781,7 +1779,7 @@ async def test_cancel_ack_keeps_late_submit_ledger_open_for_fill_reconciliation(
         monkeypatch.setattr(
             live, "_regular_order_is_open", AsyncMock(return_value="10")
         )
-        monkeypatch.setattr(orders_modify_cancel, "cancel_order_impl", cancel)
+        monkeypatch.setattr(orders_modify_cancel, "_cancel_kis_domestic", cancel)
         original_finish = store.finish
 
         async def flaky_finish(child_id, **kwargs):
@@ -1826,36 +1824,8 @@ async def test_cancel_ack_keeps_late_submit_ledger_open_for_fill_reconciliation(
             pass
         assert ledger_state["status"] == "accepted"
         assert not marked.is_set()
+        assert mark_calls == []
         assert len(posts) == 1 and cancel_calls == ["123"]
-        broker_history = AsyncMock(
-            return_value=[
-                {
-                    "odno": "123",
-                    "ord_qty": "10",
-                    "tot_ccld_qty": "4",
-                    "avg_prvs": "70000",
-                    "cncl_yn": "Y",
-                }
-            ]
-        )
-        monkeypatch.setattr(kis_live_ledger, "_fetch_live_daily_rows", broker_history)
-        recorded = SimpleNamespace(
-            id=1,
-            order_no="123",
-            symbol=saved_row["symbol"],
-            side=saved_row["side"],
-            reason=saved_row["reason"],
-            idempotency_key=saved_row["idempotency_key"],
-            correlation_id=saved_row["correlation_id"],
-            created_at=NOW,
-            trade_date=NOW,
-        )
-        reconciled = await kis_live_ledger._reconcile_one_ledger_row(
-            recorded, dry_run=False
-        )
-        assert reconciled["action"] == "requires_manual_review"
-        assert reconciled["requires_manual_review"] is True
-        broker_history.assert_not_awaited()
 
 
 @pytest.mark.asyncio

@@ -212,7 +212,7 @@ async def test_reconcile_repairs_terminal_filled_proposal_projection(db_session)
         response_code="0",
         response_message=None,
         raw_response={},
-        reason="manual test",
+        reason=None,
         thesis="test",
         strategy="test",
         target_price=None,
@@ -309,7 +309,7 @@ async def test_terminal_repair_skips_terminal_and_resting_key_conflict(db_sessio
         response_code="0",
         response_message=None,
         raw_response={},
-        reason="manual test",
+        reason=None,
         thesis="test",
         strategy="test",
         target_price=None,
@@ -399,7 +399,7 @@ async def test_reconcile_new_filled_row_converges_proposal_in_same_pass(db_sessi
         response_code="0",
         response_message=None,
         raw_response={},
-        reason="manual test",
+        reason=None,
         thesis="test",
         strategy="test",
         target_price=None,
@@ -511,7 +511,7 @@ async def test_update_ledger_outcome(db_session):
         response_code="0",
         response_message=None,
         raw_response=None,
-        reason="manual test",
+        reason=None,
         thesis="t",
         strategy="s",
         target_price=None,
@@ -572,7 +572,7 @@ async def test_update_ledger_outcome_preserves_existing_fill_fields_when_omitted
         response_code="0",
         response_message=None,
         raw_response=None,
-        reason="manual test",
+        reason=None,
         thesis="t",
         strategy="s",
         target_price=None,
@@ -635,7 +635,7 @@ async def test_reconcile_filled_buy_books_fill_and_journal(db_session):
         response_code="0",
         response_message=None,
         raw_response=None,
-        reason="manual test",
+        reason=None,
         thesis="t",
         strategy="s",
         target_price=None,
@@ -718,7 +718,7 @@ async def test_reconcile_filled_sell_surfaces_journal_entry_basis(db_session):
         response_code="0",
         response_message=None,
         raw_response=None,
-        reason="manual test",
+        reason=None,
         thesis="t",
         strategy="s",
         target_price=None,
@@ -794,7 +794,7 @@ async def test_reconcile_pending_is_noop(db_session):
         response_code="0",
         response_message=None,
         raw_response=None,
-        reason="manual test",
+        reason=None,
         thesis="t",
         strategy="s",
         target_price=None,
@@ -846,7 +846,7 @@ async def test_reconcile_no_evidence_is_fail_closed_not_cancelled(db_session):
         response_code="0",
         response_message=None,
         raw_response=None,
-        reason="manual test",
+        reason=None,
         thesis="t",
         strategy="s",
         target_price=None,
@@ -929,7 +929,7 @@ async def test_mark_ledger_cancelled_only_touches_open_rows(db_session):
         response_code="0",
         response_message=None,
         raw_response=None,
-        reason="manual test",
+        reason=None,
         thesis="t",
         strategy="s",
         target_price=None,
@@ -955,185 +955,6 @@ async def test_mark_ledger_cancelled_only_touches_open_rows(db_session):
     # unknown order_no is a no-op
     assert await _mark_ledger_cancelled("NOPE") == 0
     assert await _mark_ledger_cancelled(None) == 0
-
-
-@pytest.mark.asyncio
-async def test_reconcile_origin_and_scan_limit_against_postgres(
-    db_session, monkeypatch
-):
-    """E1/unknown are held; older, distinct manual orders remain reachable."""
-    from decimal import Decimal
-    from unittest.mock import AsyncMock
-
-    from sqlalchemy import text
-
-    from app.mcp_server.tooling import kis_live_ledger as kl
-    from app.services.brokers.kis.reconcile_origin import (
-        requires_manual_review,
-        rung_has_manual_kis_evidence,
-    )
-    from app.services.execution_intent_gateway.decisions import ChildState
-    from app.services.order_proposals import OrderProposalsService
-    from app.services.order_proposals.service import RungInput
-    from tests.services.execution_intent_gateway.support import journal_tables_lock
-    from tests.services.execution_intent_gateway.test_plan_version_db import (
-        _live_sending_child,
-        _now,
-    )
-
-    async def insert(order_no, *, reason, key, correlation=None):
-        return await kl._save_kis_live_order_ledger(
-            symbol="005930",
-            instrument_type="equity_kr",
-            side="buy",
-            order_type="limit",
-            quantity=1,
-            price=70000,
-            amount=70000,
-            currency="KRW",
-            order_no=order_no,
-            order_time="090000",
-            krx_fwdg_ord_orgno=None,
-            status="accepted",
-            response_code="0",
-            response_message=None,
-            raw_response={},
-            reason=reason,
-            thesis=None,
-            strategy=None,
-            target_price=None,
-            stop_loss=None,
-            min_hold_days=None,
-            notes=None,
-            exit_reason=None,
-            indicators_snapshot=None,
-            idempotency_key=key,
-            correlation_id=correlation,
-        )
-
-    async with journal_tables_lock():
-        try:
-            # Same normalized order number, but this row predates reservation.
-            older_id = await insert("0123456789", reason="manual", key="old-key")
-            store, intent, child, request = await _live_sending_child()
-            assert await store.finish(
-                child.child_id,
-                state=ChildState.ACCEPTED,
-                broker_order_id="123456789",
-                result={},
-                now=_now(),
-            )
-            correlation = "live:kis_live:shared-content"
-            e1_id = await insert(
-                "123456789",
-                reason=f"intent_gateway:{intent.intent_id}",
-                key=request.idempotency_key,
-                correlation=correlation,
-            )
-            unknown_id = await insert("333333333", reason=None, key=None)
-            collision_id = await insert(
-                "000123456789", reason="manual", key="ambiguous-key"
-            )
-            manual_id = await insert(
-                "222222222", reason="manual", key="manual-key", correlation=correlation
-            )
-            assert all((older_id, e1_id, unknown_id, collision_id, manual_id))
-
-            async with kl._order_session_factory()() as db:
-                rows = {
-                    ledger_id: await db.get(KISLiveOrderLedger, ledger_id)
-                    for ledger_id in (
-                        older_id,
-                        e1_id,
-                        unknown_id,
-                        collision_id,
-                        manual_id,
-                    )
-                }
-                for ledger_id in (e1_id, unknown_id, collision_id):
-                    assert await requires_manual_review(db, rows[ledger_id]) is True
-                for ledger_id in (older_id, manual_id):
-                    assert await requires_manual_review(db, rows[ledger_id]) is False
-
-            selected = await kl._list_open_ledger_rows(
-                symbol="005930", order_no=None, limit=1
-            )
-            assert selected[0].id == older_id
-            assert selected[0]._auto_reconcile_held is False
-            assert await kl._count_manual_review_ledger_rows(
-                symbol="005930", order_no=None
-            ) == (3, 3)
-
-            fetch = AsyncMock()
-            monkeypatch.setattr(kl, "_fetch_live_daily_rows", fetch)
-            for ledger_id in (e1_id, unknown_id, collision_id):
-                outcome = await kl._reconcile_one_ledger_row(
-                    rows[ledger_id], dry_run=False, scope="full"
-                )
-                assert outcome["action"] == "requires_manual_review"
-            fetch.assert_not_awaited()
-
-            service = OrderProposalsService(db_session)
-            group = await service.create_proposal(
-                symbol="005930",
-                market="equity_kr",
-                account_mode="kis_live",
-                side="buy",
-                order_type="limit",
-                proposer="origin-test",
-                rungs=[RungInput(0, "buy", Decimal("1"), Decimal("70000"), None)],
-            )
-            for state in ("revalidating", "approved", "submitting"):
-                await service.transition_rung(group.proposal_id, 0, new_state=state)
-            await service.record_resting(
-                group.proposal_id,
-                0,
-                broker_order_id="222222222",
-                correlation_id=correlation,
-                idempotency_key="manual-key",
-                approval_hash_digest="digest",
-                now=_now(),
-            )
-            await db_session.commit()
-            _, rungs = await service.get_proposal(group.proposal_id)
-            assert not await rung_has_manual_kis_evidence(db_session, rungs[0].id)
-
-            # Different all-zero spellings still identify an ambiguous KIS
-            # source and cannot authorize terminal projection from another row.
-            assert await insert("0000", reason="intent_gateway:unknown", key="e1-zero")
-            zero_group = await service.create_proposal(
-                symbol="005930",
-                market="equity_kr",
-                account_mode="kis_live",
-                side="buy",
-                order_type="limit",
-                proposer="origin-zero-test",
-                rungs=[RungInput(0, "buy", Decimal("1"), Decimal("70000"), None)],
-            )
-            for state in ("revalidating", "approved", "submitting"):
-                await service.transition_rung(
-                    zero_group.proposal_id, 0, new_state=state
-                )
-            await service.record_resting(
-                zero_group.proposal_id,
-                0,
-                broker_order_id="0",
-                correlation_id="zero-correlation",
-                idempotency_key="other-zero-key",
-                approval_hash_digest="digest-zero",
-                now=_now(),
-            )
-            await db_session.commit()
-            _, zero_rungs = await service.get_proposal(zero_group.proposal_id)
-            assert await rung_has_manual_kis_evidence(db_session, zero_rungs[0].id)
-        finally:
-            async with kl._order_session_factory()() as db:
-                await db.execute(
-                    text(
-                        "TRUNCATE review.execution_child_requests, review.execution_intents"
-                    )
-                )
-                await db.commit()
 
 
 @pytest.mark.unit
@@ -1163,7 +984,7 @@ async def test_repoint_ledger_after_modify(db_session):
         response_code="0",
         response_message=None,
         raw_response=None,
-        reason="manual test",
+        reason=None,
         thesis="t",
         strategy="s",
         target_price=None,
@@ -1238,7 +1059,7 @@ async def test_reconcile_partial_rerun_is_delta_idempotent(db_session):
         response_code="0",
         response_message=None,
         raw_response=None,
-        reason="manual test",
+        reason=None,
         thesis="t",
         strategy="s",
         target_price=None,
@@ -1342,7 +1163,7 @@ async def test_reconcile_buy_journal_backfills_correlation_id(db_session):
         response_code="0",
         response_message=None,
         raw_response=None,
-        reason="manual test",
+        reason=None,
         thesis="t",
         strategy="s",
         target_price=None,
@@ -1484,7 +1305,7 @@ async def test_expire_evidence_converges_proposal_in_same_pass(db_session):
         response_code="0",
         response_message=None,
         raw_response={},
-        reason="manual test",
+        reason=None,
         thesis="test",
         strategy="test",
         target_price=None,
@@ -1568,7 +1389,7 @@ async def test_cancelled_row_with_booked_partial_preserves_qty_on_rung(
         response_code="0",
         response_message=None,
         raw_response={},
-        reason="manual test",
+        reason=None,
         thesis="test",
         strategy="test",
         target_price=None,
@@ -1714,7 +1535,7 @@ async def test_terminal_repair_prefilter_skips_ineligible_join_rows(db_session):
         response_code="0",
         response_message=None,
         raw_response={},
-        reason="manual test",
+        reason=None,
         thesis="test",
         strategy="test",
         target_price=None,
@@ -1749,7 +1570,7 @@ async def test_terminal_repair_prefilter_skips_ineligible_join_rows(db_session):
         response_code="0",
         response_message=None,
         raw_response={},
-        reason="manual test",
+        reason=None,
         thesis="test",
         strategy="test",
         target_price=None,
@@ -1830,7 +1651,7 @@ async def test_partial_projection_never_lands_on_unrelated_rung_sharing_order_no
         response_code="0",
         response_message=None,
         raw_response={},
-        reason="manual test",
+        reason=None,
         thesis="test",
         strategy="test",
         target_price=None,
@@ -1921,7 +1742,7 @@ async def test_terminal_repair_pages_past_ineligible_prefix(db_session, limit):
             response_code="0",
             response_message=None,
             raw_response={},
-            reason="manual test",
+            reason=None,
             thesis="test",
             strategy="test",
             target_price=None,
@@ -1957,7 +1778,7 @@ async def test_terminal_repair_pages_past_ineligible_prefix(db_session, limit):
         response_code="0",
         response_message=None,
         raw_response={},
-        reason="manual test",
+        reason=None,
         thesis="test",
         strategy="test",
         target_price=None,
@@ -2136,7 +1957,7 @@ async def test_terminal_repair_updates_booked_partial_on_already_partial_rung(
         response_code="0",
         response_message=None,
         raw_response={},
-        reason="manual test",
+        reason=None,
         thesis="test",
         strategy="test",
         target_price=None,
@@ -2216,7 +2037,7 @@ async def test_terminal_repair_reports_cap_when_prefix_exceeds_scan_cap(
             response_code="0",
             response_message=None,
             raw_response={},
-            reason="manual test",
+            reason=None,
             thesis="test",
             strategy="test",
             target_price=None,
@@ -2252,7 +2073,7 @@ async def test_terminal_repair_reports_cap_when_prefix_exceeds_scan_cap(
         response_code="0",
         response_message=None,
         raw_response={},
-        reason="manual test",
+        reason=None,
         thesis="test",
         strategy="test",
         target_price=None,

@@ -50,8 +50,6 @@ def _failure_conditions(result: dict) -> list[str]:
 
 
 def _needs_attention(result: dict, *, dry_run: bool, terminal_only: bool) -> bool:
-    if (result.get("counts") or {}).get("requires_manual_review", 0):
-        return True
     for row in result.get("reconciled", []):
         action = row.get("action", "")
         if row.get("requires_manual_review") or row.get("reason_code") == "not_found":
