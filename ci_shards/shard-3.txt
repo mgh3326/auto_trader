@@ -49,6 +49,7 @@ tests/mcp_server/tooling/test_decision_table_validate.py
 tests/mcp_server/tooling/test_execute_and_record_routing.py
 tests/mcp_server/tooling/test_fx_pnl.py
 tests/mcp_server/tooling/test_get_holdings_news.py
+tests/mcp_server/tooling/test_kis_live_reconcile_booking.py
 tests/mcp_server/tooling/test_kis_live_reconcile_tool.py
 tests/mcp_server/tooling/test_live_ledger_correlation_id.py
 tests/mcp_server/tooling/test_live_order_evidence_upbit.py

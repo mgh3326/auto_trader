@@ -178,12 +178,43 @@ async def _save_order_fill(
         return None
 
 
+async def _advance_order_fill(
+    db: AsyncSession,
+    *,
+    trade_id: int,
+    account: str,
+    symbol: str,
+    side: str,
+    previous_qty: Decimal,
+    cumulative_qty: Decimal,
+    avg_price: Decimal,
+) -> int | None:
+    """Advance the ledger-linked trade, including pre-upgrade partials."""
+    trade = await db.get(Trade, trade_id, with_for_update=True)
+    if trade is None or (trade.account, trade.symbol, trade.side) != (
+        account,
+        symbol,
+        side,
+    ):
+        return None
+    # A pre-upgrade unique conflict could leave this quantity behind the
+    # ledger progress. A modify can also replace the ledger's order number.
+    if not 0 < Decimal(str(trade.quantity)) <= previous_qty:
+        return None
+    trade.quantity = float(cumulative_qty)
+    trade.price = float(avg_price)
+    trade.total_amount = float(cumulative_qty * avg_price)
+    return trade.id
+
+
 async def _link_journal_to_fill(
     symbol: str,
     trade_id: int,
     account_type: str = "live",
     account: str | None = None,
     db: AsyncSession | None = None,
+    *,
+    journal_id: int | None = None,
 ) -> None:
     """Link a draft journal to a fill: draft -> active, set trade_id, recalculate hold_until.
 
@@ -199,6 +230,8 @@ async def _link_journal_to_fill(
             )
             if account:
                 stmt = stmt.where(TradeJournal.account == account)
+            if journal_id is not None:
+                stmt = stmt.where(TradeJournal.id == journal_id)
 
             stmt = stmt.order_by(desc(TradeJournal.created_at)).limit(1)
             result = await session.execute(stmt)

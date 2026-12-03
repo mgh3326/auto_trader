@@ -27,7 +27,7 @@ def no_live_ledger_database(monkeypatch):
     from app.mcp_server.tooling import kis_live_ledger
 
     monkeypatch.setattr(
-        kis_live_ledger, "_mark_ledger_cancelled", AsyncMock(return_value=0)
+        kis_live_ledger, "_record_kis_live_cancel_ack", AsyncMock(return_value=0)
     )
 
 
