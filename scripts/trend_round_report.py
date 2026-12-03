@@ -45,6 +45,10 @@ from app.models.binance_trend import (  # noqa: E402
     BinanceTrendSignal,
 )
 from app.models.binance_usdm_income import BinanceUsdmIncome  # noqa: E402
+from app.services.brokers.binance.usdm_income import (  # noqa: E402
+    HoldingWindow,
+    attribute_stored,
+)
 
 EXIT_OK = 0
 EXIT_NOT_FOUND = 1
@@ -105,14 +109,17 @@ class FundingSettlement:
 
 @dataclass(frozen=True)
 class MarkBar:
+    """One 1h mark-price kline; ``open_price`` is the mark at ``open_time``."""
+
     open_time: dt.datetime
-    close: Decimal
+    open_price: Decimal
 
 
 @dataclass(frozen=True)
 class ArchiveEvidence:
     funding: tuple[FundingSettlement, ...]
     marks: tuple[MarkBar, ...]
+    requested_end: dt.datetime | None = None
 
 
 class RoundNotFound(LookupError):
@@ -142,19 +149,26 @@ def round_status(signal: SignalRow) -> str:
     return "not_entered"
 
 
-def mark_close_at(
+def mark_at(
     marks: dict[dt.datetime, Decimal] | None, when: dt.datetime | None
 ) -> tuple[Decimal | None, str | None]:
-    """Mark close of the 1h bar that contains ``when``; reasons say why not."""
+    """Mark price at ``when``: the open of the 1h bar starting at its hour.
+
+    Funding settles exactly on the hour (00/08/16 UTC), so the open of the
+    bar starting at the settlement time is the mark at that instant. Using
+    the bar's close would read the mark one hour late. Non-hour times (fills)
+    use the open of the containing hour, an approximation flagged in the
+    report. A reason says why no value was found; no zero is ever filled.
+    """
     if marks is None:
         return None, "archive_not_given"
     if when is None:
         return None, "time_unknown"
     bar_open = when.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
-    close = marks.get(bar_open)
-    if close is None:
+    price = marks.get(bar_open)
+    if price is None:
         return None, "mark_bar_missing"
-    return close, None
+    return price, None
 
 
 def _sum_by_asset(rows: Iterable[IncomeRow]) -> dict[str, str]:
@@ -181,7 +195,7 @@ def _leg(
     when: dt.datetime | None,
     marks: dict[dt.datetime, Decimal] | None,
 ) -> dict[str, Any]:
-    mark, mark_reason = mark_close_at(marks, when)
+    mark, mark_reason = mark_at(marks, when)
     trade_reason = None
     if intent.executed_qty == 0:
         trade_reason = "no_fill"
@@ -204,6 +218,9 @@ def _leg(
         if role == ENTRY_ROLE
         else "exit_decision",
     }
+
+
+FUNDING_INTERVAL = dt.timedelta(hours=8)
 
 
 def funding_check(
@@ -232,6 +249,18 @@ def funding_check(
         )
     income_times = set(income_by_time)
 
+    # Coverage: a window of at least one funding interval must hold settlements.
+    # Zero archive settlements (or broker rows the archive lacks) means the
+    # archive does not cover the window, not that nothing was owed.
+    effective_end = window_end or archive.requested_end
+    if not settlements and income_times:
+        return {"status": "pending", "reason": "archive_coverage_missing"}
+    if not settlements and effective_end is not None:
+        if effective_end - window_start >= FUNDING_INTERVAL:
+            return {"status": "pending", "reason": "archive_coverage_missing"}
+    if not settlements:
+        return {"status": "no_settlements_in_window"}
+
     qty_reason: str | None = None
     if signal.closed_qty not in (Decimal(0), signal.entry_qty):
         qty_reason = "partial_exit_timing_unknown"
@@ -242,7 +271,7 @@ def funding_check(
     expected_matched = Decimal(0)
     income_matched = Decimal(0)
     for settlement in settlements:
-        mark, mark_reason = mark_close_at(marks, settlement.calc_time)
+        mark, mark_reason = mark_at(marks, settlement.calc_time)
         expected: Decimal | None = None
         reason = qty_reason or mark_reason
         if reason is None and mark is not None:
@@ -266,9 +295,7 @@ def funding_check(
                 "reason": reason,
             }
         )
-    if not settlements:
-        status = "no_settlements_in_window"
-    elif expected_count == len(settlements) and not (archive_times ^ income_times):
+    if expected_count == len(settlements) and not (archive_times ^ income_times):
         status = "ok"
     else:
         status = "partial"
@@ -288,11 +315,12 @@ def funding_check(
 
 
 def pending_fields(
-    signal: SignalRow,
     status: str,
     intents: Sequence[IntentRow],
     income: Sequence[IncomeRow],
     archive: ArchiveEvidence | None,
+    cross_check: dict[str, Any],
+    legs: Sequence[dict[str, Any]],
 ) -> list[dict[str, str]]:
     pending: list[dict[str, str]] = [
         {
@@ -311,8 +339,21 @@ def pending_fields(
         )
     if archive is None:
         pending.append({"field": "mark_price", "reason": "--archive-root 없음"})
+    else:
+        mark_missing = any(leg["mark_price_reason"] for leg in legs) or any(
+            row.get("reason") == "mark_bar_missing"
+            for row in cross_check.get("per_settlement", [])
+        )
+        if mark_missing:
+            pending.append(
+                {"field": "mark_price", "reason": "마크 봉 결측: 해당 값은 보류"}
+            )
+    if cross_check.get("status") not in {"ok", "not_entered", None}:
         pending.append(
-            {"field": "funding_cross_check", "reason": "--archive-root 없음"}
+            {
+                "field": "funding_cross_check",
+                "reason": str(cross_check.get("reason") or cross_check.get("status")),
+            }
         )
     types = {row.income_type for row in income}
     if status != "not_entered" and COMMISSION_TYPE not in types:
@@ -333,7 +374,9 @@ def build_report(
     archive: ArchiveEvidence | None = None,
 ) -> dict[str, Any]:
     marks = (
-        {m.open_time: m.close for m in archive.marks} if archive is not None else None
+        {m.open_time: m.open_price for m in archive.marks}
+        if archive is not None
+        else None
     )
     status = round_status(signal)
     entry_legs = [i for i in intents if not i.reduce_only]
@@ -345,8 +388,9 @@ def build_report(
     commission_rows = [r for r in income if r.income_type == COMMISSION_TYPE]
     realized_rows = [r for r in income if r.income_type == REALIZED_TYPE]
     exit_avg = _weighted_avg(exit_legs)
+    cross_check = funding_check(signal, funding_rows, archive, marks)
     return {
-        "schema": "trend-round-report/v1",
+        "schema": "trend-round-report/v2",
         "signal_key": signal.signal_key,
         "symbol": signal.symbol,
         "side": signal.side,
@@ -382,10 +426,10 @@ def build_report(
         },
         "funding": {
             "broker_by_asset": _sum_by_asset(funding_rows) if funding_rows else None,
-            "cross_check": funding_check(signal, funding_rows, archive, marks),
+            "cross_check": cross_check,
         },
         "legs": legs,
-        "pending": pending_fields(signal, status, intents, income, archive),
+        "pending": pending_fields(status, intents, income, archive, cross_check, legs),
     }
 
 
@@ -469,9 +513,39 @@ async def latest_signal_key(session: Any) -> str | None:
     return (await session.execute(stmt)).scalar_one_or_none()
 
 
+def _claims_for_round(
+    signal: SignalRow,
+    windows: Sequence[HoldingWindow],
+    rows: Sequence[tuple[str, str | None, Decimal, str, dt.datetime, str]],
+) -> list[IncomeRow]:
+    """Keep stored income rows that the windows proven *now* attribute to ``signal``.
+
+    ``rows`` are ``(income_type, symbol, income, asset, income_time, tran_id)``.
+    The stored ``signal_key``/``attribution`` columns are first-observation
+    evidence only: a row collected before its window was proven is stored as
+    ``no_window`` and never rewritten (append-only). Attribution is therefore
+    re-derived with the collector's own rule (``attribute_stored``, latest
+    ``entered_at`` wins on overlap) against every window of the same symbol.
+    """
+    claimed: list[IncomeRow] = []
+    for income_type, symbol, income, asset, income_time, tran_id in rows:
+        key, attribution = attribute_stored(symbol, income_time, windows)
+        if attribution == "matched" and key == signal.signal_key:
+            claimed.append(
+                IncomeRow(
+                    income_type=income_type,
+                    income=income,
+                    asset=asset,
+                    income_time=income_time,
+                    tran_id=tran_id,
+                )
+            )
+    return claimed
+
+
 async def fetch_round(
     session: Any, signal_key: str
-) -> tuple[SignalRow, list[IntentRow], list[IncomeRow]]:
+) -> tuple[SignalRow, list[IntentRow]]:
     row = (
         await session.execute(
             select(BinanceTrendSignal).where(
@@ -516,27 +590,50 @@ async def fetch_round(
         )
         for i in intent_rows
     ]
+    return signal, intents
+
+
+async def fetch_income(session: Any, signal: SignalRow) -> list[IncomeRow]:
+    """Income rows attributed to ``signal`` by the windows proven now (SELECT only)."""
+    if signal.entered_at is None:
+        return []
+    window_rows = (
+        await session.execute(
+            select(BinanceTrendSignal).where(
+                BinanceTrendSignal.symbol == signal.symbol,
+                BinanceTrendSignal.entered_at.is_not(None),
+            )
+        )
+    ).scalars()
+    windows = [
+        HoldingWindow(
+            signal_key=w.signal_key,
+            symbol=w.symbol,
+            side=w.side,
+            entered_at=w.entered_at,
+            exit_at=w.exit_at,
+        )
+        for w in window_rows
+        if w.entered_at is not None
+    ]
     income_rows = (
         await session.execute(
             select(BinanceUsdmIncome)
             .where(
-                BinanceUsdmIncome.signal_key == signal_key,
-                BinanceUsdmIncome.attribution == "matched",
+                BinanceUsdmIncome.symbol == signal.symbol,
+                BinanceUsdmIncome.income_type.in_(
+                    (FUNDING_TYPE, COMMISSION_TYPE, REALIZED_TYPE)
+                ),
+                BinanceUsdmIncome.income_time >= signal.entered_at,
             )
             .order_by(BinanceUsdmIncome.income_time, BinanceUsdmIncome.id)
         )
     ).scalars()
-    income = [
-        IncomeRow(
-            income_type=r.income_type,
-            income=r.income,
-            asset=r.asset,
-            income_time=r.income_time,
-            tran_id=r.tran_id,
-        )
+    rows = [
+        (r.income_type, r.symbol, r.income, r.asset, r.income_time, r.tran_id)
         for r in income_rows
     ]
-    return signal, intents, income
+    return _claims_for_round(signal, windows, rows)
 
 
 def load_archive_evidence(
@@ -548,7 +645,10 @@ def load_archive_evidence(
     marks_frame = read_um_mark_klines_1h(root, symbol, start - MARK_BAR, end + MARK_BAR)
     funding_frame = read_um_funding(root, symbol, start, end)
     marks = tuple(
-        MarkBar(open_time=row.open_time.to_pydatetime(), close=Decimal(str(row.close)))
+        MarkBar(
+            open_time=row.open_time.to_pydatetime(),
+            open_price=Decimal(str(row.open)),
+        )
         for row in marks_frame.itertuples()
     )
     funding = tuple(
@@ -558,7 +658,7 @@ def load_archive_evidence(
         )
         for row in funding_frame.itertuples()
     )
-    return ArchiveEvidence(funding=funding, marks=marks)
+    return ArchiveEvidence(funding=funding, marks=marks, requested_end=end)
 
 
 async def _collect(args: argparse.Namespace, url: Any) -> dict[str, Any]:
@@ -570,7 +670,8 @@ async def _collect(args: argparse.Namespace, url: Any) -> dict[str, Any]:
             key = args.signal_key or await latest_signal_key(session)
             if key is None:
                 raise RoundNotFound("no signal with entered_at")
-            signal, intents, income = await fetch_round(session, key)
+            signal, intents = await fetch_round(session, key)
+            income = await fetch_income(session, signal)
             await session.rollback()
     finally:
         await engine.dispose()

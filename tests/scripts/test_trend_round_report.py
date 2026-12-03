@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from app.services.brokers.binance.usdm_income import HoldingWindow
 from scripts import trend_round_report as report_mod
 from scripts.trend_round_report import (
     ArchiveEvidence,
@@ -22,10 +23,11 @@ from scripts.trend_round_report import (
     IntentRow,
     MarkBar,
     SignalRow,
+    _claims_for_round,
     build_report,
     fmt,
     main,
-    mark_close_at,
+    mark_at,
     render_markdown,
     round_status,
 )
@@ -89,12 +91,22 @@ def _at(hour: int, day: int = 20) -> dt.datetime:
     return dt.datetime(2026, 11, day, hour, 0, tzinfo=dt.UTC)
 
 
+# Settlement rate per calc time; the mark used is the OPEN of the bar that
+# starts at the settlement hour (the mark at that instant), not its close.
 SETTLEMENTS = [
     (_at(8, 20), "0.0001"),
     (_at(16, 20), "-0.0002"),
     (_at(0, 21), "0.0003"),
     (_at(8, 21), "0.0001"),
 ]
+MARK_OPENS = {
+    dt.datetime(2026, 11, 20, 6, tzinfo=dt.UTC): "60000",
+    _at(8, 20): "60400",
+    _at(16, 20): "61000",
+    _at(0, 21): "60800",
+    _at(8, 21): "61200",
+    dt.datetime(2026, 11, 21, 10, tzinfo=dt.UTC): "61100",
+}
 
 
 def _archive(
@@ -102,27 +114,23 @@ def _archive(
     skip_mark: dt.datetime | None = None,
     settlements: list[tuple[dt.datetime, str]] | None = None,
 ) -> ArchiveEvidence:
-    marks = {
-        dt.datetime(2026, 11, 20, 6, tzinfo=dt.UTC): "60000",
-        _at(8, 20): "60500",
-        _at(16, 20): "61000",
-        _at(0, 21): "60800",
-        _at(8, 21): "61200",
-        dt.datetime(2026, 11, 21, 10, tzinfo=dt.UTC): "61100",
-    }
+    marks = dict(MARK_OPENS)
     if skip_mark is not None:
         marks.pop(skip_mark.replace(minute=0, second=0, microsecond=0), None)
     rows = SETTLEMENTS if settlements is None else settlements
     return ArchiveEvidence(
         funding=tuple(FundingSettlement(calc_time=t, rate=Decimal(r)) for t, r in rows),
-        marks=tuple(MarkBar(open_time=k, close=Decimal(v)) for k, v in marks.items()),
+        marks=tuple(
+            MarkBar(open_time=k, open_price=Decimal(v)) for k, v in marks.items()
+        ),
+        requested_end=EXITED,
     )
 
 
 def _income(*, drop: dt.datetime | None = None) -> list[IncomeRow]:
     funding = {
-        _at(8, 20): Decimal("-0.0605"),
-        _at(16, 20): Decimal("0.1200"),
+        _at(8, 20): Decimal("-0.0604"),
+        _at(16, 20): Decimal("0.1200"),  # expected 0.1220 -> diff -0.0020
         _at(0, 21): Decimal("-0.1824"),
         _at(8, 21): Decimal("-0.0612"),
     }
@@ -151,7 +159,7 @@ def test_closed_round_keeps_price_mark_funding_and_fees_as_separate_fields() -> 
         "BNB": "-0.00002",
         "USDT": "-0.61",
     }
-    assert report["funding"]["broker_by_asset"] == {"USDT": "-0.1841"}
+    assert Decimal(report["funding"]["broker_by_asset"]["USDT"]) == Decimal("-0.1840")
 
 
 def test_legs_carry_trade_price_and_mark_separately() -> None:
@@ -177,15 +185,48 @@ def test_funding_cross_check_is_exact_against_expected_formula() -> None:
     assert check["broker_funding_events"] == 4
     assert check["missing_in_broker"] == []
     assert check["extra_in_broker"] == []
-    # expected = -sign * qty * mark * rate; the 16:00 broker row is 0.002 off.
-    assert Decimal(check["expected_matched_total"]) == Decimal("-0.1821")
-    assert Decimal(check["broker_matched_total"]) == Decimal("-0.1841")
+    # expected = -sign * qty * mark_open * rate; the 16:00 broker row is 0.002 off.
+    assert Decimal(check["expected_matched_total"]) == Decimal("-0.1820")
+    assert Decimal(check["broker_matched_total"]) == Decimal("-0.1840")
     assert Decimal(check["diff_total"]) == Decimal("-0.0020")
     by_time = {row["calc_time"]: row for row in check["per_settlement"]}
     assert Decimal(by_time[_at(16, 20).isoformat()]["expected_income"]) == Decimal(
         "0.1220"
     )
     assert Decimal(by_time[_at(16, 20).isoformat()]["diff"]) == Decimal("-0.0020")
+
+
+def test_funding_mark_is_the_open_at_the_settlement_hour_not_the_next_bar() -> None:
+    """Regression: the mark at 16:00 UTC must be the 16:00 bar's open.
+
+    Adjacent bars are set far apart so a close- or next-bar read would change
+    the expected funding by an order of magnitude.
+    """
+    marks = {
+        dt.datetime(2026, 11, 20, 15, tzinfo=dt.UTC): Decimal("99999"),
+        _at(16, 20): Decimal("61000"),
+        dt.datetime(2026, 11, 20, 17, tzinfo=dt.UTC): Decimal("62000"),
+    }
+    assert mark_at(marks, _at(16, 20)) == (Decimal("61000"), None)
+    assert mark_at(marks, _at(16, 20) + dt.timedelta(seconds=1)) == (
+        Decimal("61000"),
+        None,
+    )
+    archive = ArchiveEvidence(
+        funding=(FundingSettlement(calc_time=_at(16, 20), rate=Decimal("-0.0002")),),
+        marks=tuple(MarkBar(open_time=k, open_price=v) for k, v in marks.items()),
+        requested_end=EXITED,
+    )
+    report = build_report(
+        _closed_signal(),
+        _intents(),
+        [IncomeRow("FUNDING_FEE", Decimal("0.122"), "USDT", _at(16, 20), "x")],
+        archive,
+    )
+    row = report["funding"]["cross_check"]["per_settlement"][0]
+    assert row["mark_price"] == "61000"
+    assert Decimal(row["expected_income"]) == Decimal("0.122")
+    assert Decimal(row["diff"]) == Decimal("0")
 
 
 def test_short_side_flips_the_funding_sign() -> None:
@@ -195,7 +236,7 @@ def test_short_side_flips_the_funding_sign() -> None:
 
     # Short position: income = +qty * mark * rate for the same settlement.
     assert Decimal(row["expected_income"]) == Decimal("0.010") * Decimal(
-        "60500"
+        "60400"
     ) * Decimal("0.0001")
 
 
@@ -242,15 +283,16 @@ def test_missing_mark_bar_is_pending_for_that_settlement_only() -> None:
     report = build_report(
         _closed_signal(), _intents(), _income(), _archive(skip_mark=_at(16, 20))
     )
-    by_time = {
-        row["calc_time"]: row
-        for row in report["funding"]["cross_check"]["per_settlement"]
-    }
+    check = report["funding"]["cross_check"]
+    by_time = {row["calc_time"]: row for row in check["per_settlement"]}
 
     assert by_time[_at(16, 20).isoformat()]["reason"] == "mark_bar_missing"
     assert by_time[_at(16, 20).isoformat()]["expected_income"] is None
     assert by_time[_at(8, 20).isoformat()]["expected_income"] is not None
-    assert report["funding"]["cross_check"]["status"] == "partial"
+    assert check["status"] == "partial"
+    pending = {item["field"] for item in report["pending"]}
+    assert "mark_price" in pending
+    assert "funding_cross_check" in pending
 
 
 def test_settlement_absent_from_broker_is_reported_not_zeroed() -> None:
@@ -262,6 +304,85 @@ def test_settlement_absent_from_broker_is_reported_not_zeroed() -> None:
     assert check["missing_in_broker"] == [_at(0, 21).isoformat()]
     assert check["broker_funding_events"] == 3
     assert check["status"] == "partial"
+    assert "funding_cross_check" in {item["field"] for item in report["pending"]}
+
+
+def test_zero_archive_settlements_over_a_full_interval_is_pending_not_zero() -> None:
+    """A round spanning >= one funding interval with no archive rows is a
+    coverage gap, never 'no funding was owed'."""
+    report = build_report(_closed_signal(), _intents(), [], _archive(settlements=[]))
+    check = report["funding"]["cross_check"]
+
+    assert check == {"status": "pending", "reason": "archive_coverage_missing"}
+    assert "funding_cross_check" in {item["field"] for item in report["pending"]}
+
+
+def test_broker_funding_without_archive_settlements_is_coverage_pending() -> None:
+    report = build_report(
+        _closed_signal(), _intents(), _income(), _archive(settlements=[])
+    )
+
+    assert report["funding"]["cross_check"]["status"] == "pending"
+    assert report["funding"]["cross_check"]["reason"] == "archive_coverage_missing"
+
+
+def test_short_window_without_settlements_is_not_a_coverage_gap() -> None:
+    short = _closed_signal(exit_at=dt.datetime(2026, 11, 20, 7, 30, tzinfo=dt.UTC))
+    report = build_report(short, _intents(), [], _archive(settlements=[]))
+
+    assert report["funding"]["cross_check"] == {"status": "no_settlements_in_window"}
+
+
+def test_claims_keep_rows_that_the_proven_window_attributes_to_this_round() -> None:
+    """A row first stored as no_window (before its window was proven) must
+    still be counted by the windows that exist now."""
+    signal = _closed_signal()
+    windows = [
+        HoldingWindow(
+            signal_key=SIGNAL_KEY,
+            symbol="BTCUSDT",
+            side="BUY",
+            entered_at=ENTERED,
+            exit_at=EXITED,
+        )
+    ]
+    inside = dt.datetime(2026, 11, 20, 16, 0, tzinfo=dt.UTC)
+    outside = dt.datetime(2026, 11, 22, 0, 0, tzinfo=dt.UTC)
+    rows = [
+        ("FUNDING_FEE", "BTCUSDT", Decimal("-0.1"), "USDT", inside, "a"),
+        ("FUNDING_FEE", "BTCUSDT", Decimal("-0.2"), "USDT", outside, "b"),
+        ("COMMISSION", "ETHUSDT", Decimal("-0.3"), "USDT", inside, "c"),
+    ]
+
+    claimed = _claims_for_round(signal, windows, rows)
+
+    assert [row.tran_id for row in claimed] == ["a"]
+    assert claimed[0].income == Decimal("-0.1")
+
+
+def test_overlap_goes_to_the_later_entry_not_this_round() -> None:
+    signal = _closed_signal()
+    later = dt.datetime(2026, 11, 20, 12, 0, tzinfo=dt.UTC)
+    windows = [
+        HoldingWindow(
+            signal_key=SIGNAL_KEY,
+            symbol="BTCUSDT",
+            side="BUY",
+            entered_at=ENTERED,
+            exit_at=EXITED,
+        ),
+        HoldingWindow(
+            signal_key="BTCUSDT|later|BUY|1",
+            symbol="BTCUSDT",
+            side="BUY",
+            entered_at=later,
+            exit_at=None,
+        ),
+    ]
+    inside_both = dt.datetime(2026, 11, 20, 16, 0, tzinfo=dt.UTC)
+    rows = [("FUNDING_FEE", "BTCUSDT", Decimal("-0.1"), "USDT", inside_both, "x")]
+
+    assert _claims_for_round(signal, windows, rows) == []
 
 
 def test_not_entered_round_has_no_legs_and_no_funding_check() -> None:
@@ -307,10 +428,10 @@ def test_mark_lookup_floors_to_the_containing_hour_and_says_why_not() -> None:
     marks = {dt.datetime(2026, 11, 21, 10, tzinfo=dt.UTC): Decimal("61100")}
     inside = dt.datetime(2026, 11, 21, 10, 59, 59, tzinfo=dt.UTC)
 
-    assert mark_close_at(marks, inside) == (Decimal("61100"), None)
-    assert mark_close_at(None, inside) == (None, "archive_not_given")
-    assert mark_close_at(marks, None) == (None, "time_unknown")
-    assert mark_close_at(marks, ENTERED) == (None, "mark_bar_missing")
+    assert mark_at(marks, inside) == (Decimal("61100"), None)
+    assert mark_at(None, inside) == (None, "archive_not_given")
+    assert mark_at(marks, None) == (None, "time_unknown")
+    assert mark_at(marks, ENTERED) == (None, "mark_bar_missing")
 
 
 def test_markdown_shows_separate_columns_and_pending_fields() -> None:
@@ -327,9 +448,7 @@ def test_markdown_shows_separate_columns_and_pending_fields() -> None:
     assert "| 수수료 — 상태 추정(테이커) |" in text
     assert "| 거래 가격 — 청산 평균 | pending |" in text
     assert "`exit_fill`" in text
-    assert (
-        "`funding_broker`" in text
-    )  # no FUNDING_FEE rows yet, so the field is pending
+    assert "`funding_broker`" in text  # no FUNDING_FEE rows yet, so pending
     assert "`fill_timestamps`" in text
 
 
@@ -338,6 +457,8 @@ def test_module_is_read_only_by_static_inspection() -> None:
     tree = ast.parse(source)
     forbidden_calls = {"add", "add_all", "commit", "flush", "delete", "merge"}
     forbidden_sqlalchemy = {"insert", "update", "delete"}
+    # Only the pure attribution package may be imported from app.services.
+    allowed_prefix = "app.services.brokers.binance.usdm_income"
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
             func = node.func
@@ -355,16 +476,16 @@ def test_module_is_read_only_by_static_inspection() -> None:
                 f"write-like call {name} in read-only report"
             )
         if isinstance(node, ast.ImportFrom) and node.module:
-            assert not node.module.startswith("app.services"), node.module
+            if node.module.startswith("app.services"):
+                assert node.module.startswith(allowed_prefix), node.module
+                assert "store" not in node.module, node.module
             assert not node.module.startswith("app.core.broker"), node.module
             if node.module == "sqlalchemy":
                 assert not {a.name for a in node.names} & forbidden_sqlalchemy
     assert "SET TRANSACTION READ ONLY" in source
 
 
-def test_cli_requires_exactly_one_round_selector(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
+def test_cli_requires_exactly_one_round_selector() -> None:
     with pytest.raises(SystemExit) as neither:
         main([])
     with pytest.raises(SystemExit) as both:
