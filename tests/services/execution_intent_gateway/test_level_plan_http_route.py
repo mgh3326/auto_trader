@@ -411,8 +411,8 @@ def test_the_next_session_re_issues_with_that_days_close(world: World) -> None: 
 
 
 def test_live_issue_route_requires_confirmation_and_current_strategy(
-    world: World,
-) -> None:  # noqa: F811
+    world: World,  # noqa: F811
+) -> None:
     from dataclasses import replace
 
     from app.services.execution_intent_gateway.level_plan_issue_http import (

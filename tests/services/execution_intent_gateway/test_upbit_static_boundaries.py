@@ -141,9 +141,9 @@ def test_the_served_gateway_keeps_upbit_out_of_the_mock_forwarders() -> None:
     from app.routers import execution_intent_gateway as route
 
     gateway = route.get_intent_gateway()
-    assert set(gateway._forwarders) == set(MOCK_ACCOUNTS)
+    assert set(gateway._forwarders) == set(MOCK_ACCOUNTS) | {"kis_live"}
     assert gateway._upbit is not None
-    assert UPBIT_ACCOUNTS.isdisjoint(MOCK_ACCOUNTS)
+    assert UPBIT_ACCOUNTS.isdisjoint(gateway._forwarders)
 
 
 # ------------------------------------------------------------ §1.3 one account, three names

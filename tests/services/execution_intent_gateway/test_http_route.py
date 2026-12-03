@@ -112,16 +112,17 @@ def test_a_body_cannot_name_an_account(extra: dict[str, Any]) -> None:
     assert h.broker.calls == []
 
 
-def test_the_served_gateway_holds_only_mock_forwarders() -> None:
+def test_the_served_gateway_holds_only_mock_and_kis_live_forwarders() -> None:
     gateway = route.get_intent_gateway()
-    assert set(gateway._forwarders) == {"kis_mock"} == set(MOCK_ACCOUNTS)
+    assert set(gateway._forwarders) == set(MOCK_ACCOUNTS) | {"kis_live"}
 
 
-def test_the_gateway_cannot_be_built_with_a_live_forwarder() -> None:
+@pytest.mark.parametrize("account", ["upbit_live", "toss_live", "kis_us_live"])
+def test_the_gateway_cannot_be_built_with_an_unapproved_live_forwarder(account: str) -> None:
     with pytest.raises(ValueError):
         IntentGateway(
             store=MemoryGatewayStore(),
-            forwarders={"kis_live": FakeBroker()},
+            forwarders={account: FakeBroker()},
             kill_switch=FakeKillSwitch(),
             environment=ENABLED,
         )
