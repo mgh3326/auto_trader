@@ -71,6 +71,25 @@ def abort_status(exc: BaseException) -> int | None:
     return code if code in ABORT_STATUS_CODES else None
 
 
+def _symbol_aliases(rows: Any, symbol: str) -> set[str]:
+    """``symbol`` plus the other ticker of any broker-verified ticker change.
+
+    ROB-1474 keeps the original ticker on a short entry and records the verified
+    replacement as ``symbol_change`` on its cover leg; both name one position.
+    """
+    aliases = {symbol}
+    for row in rows:
+        change = (row.meta or {}).get("symbol_change")
+        if (
+            isinstance(change, dict)
+            and isinstance(change.get("from"), str)
+            and isinstance(change.get("to"), str)
+            and symbol in (change["from"], change["to"])
+        ):
+            aliases |= {change["from"], change["to"]}
+    return aliases
+
+
 class RunAborted(RuntimeError):
     """A control-level venue failure; the run stops and journaled state stands."""
 
@@ -571,7 +590,9 @@ class Executor:
                     },
                 )
                 self._note(plan, action.leg, "pre_dispatch_refused", **note)
-                return True
+                # Cooldown: no second attempt in this run; the next scheduled run
+                # retries under a fresh indexed id (recoverable, one row per run).
+                return False
             # The committed sending fence survives; nothing grants a resend.
             try:
                 await self.recorder.update(cid, status="uncertain")
@@ -604,8 +625,11 @@ class Executor:
         its legs, not exposure.
         """
         rows = await self._journal_rows()
+        aliases = _symbol_aliases(rows, symbol)
         for row in rows:
-            if row.symbol != symbol or str(row.strategy_id).startswith(STRATEGY_PREFIX):
+            if row.symbol not in aliases or str(row.strategy_id).startswith(
+                STRATEGY_PREFIX
+            ):
                 continue
             if row.side == "short" and row.status in SHORT_EXPOSURE_STATES:
                 return "opposite_journal_exposure"

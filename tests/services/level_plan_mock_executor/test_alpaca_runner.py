@@ -501,7 +501,8 @@ async def test_a_proven_pre_post_refusal_is_recorded_not_ambiguous_and_a_stop_re
     # recorded durably as a zero-fill no-order leg, never left sending/uncertain
     assert (row.status, row.meta["no_order_proven"]) == ("rejected", True)
     assert decisions(report, "pre_dispatch_refused")
-    # the latched stop goes out again under a fresh indexed id
+    assert second not in env.recorder.rows  # cooldown: one attempt per run
+    await env.run()  # the next run retries the latched stop under a fresh indexed id
     assert env.recorder.rows[second].status == "filled"
     assert [r.client_order_id for r in env.fake.submitted if r.side == "sell"][
         -1
@@ -590,14 +591,14 @@ async def test_an_unresolved_foreign_sell_blocks_a_buy_but_our_own_sells_do_not(
 
 
 @pytest.mark.asyncio
-async def test_proven_no_post_stop_refusals_do_not_spend_the_stop_budget():
+async def test_proven_no_post_stop_refusals_never_exhaust_the_stop_budget():
     from app.services.mock_strategy.us_broker import PreDispatchRefusal
 
     env = Env(us_payload(us_plan()))
     await env.run()  # entry filled, target resting
     env.fake.bid, env.fake.ask = D("94"), D("94.5")
     real = env.adapter.place_limit
-    refusals = {"left": 4}  # more than the budget of three sends
+    refusals = {"left": 15}  # far past any row cap, and past the three-send budget
 
     async def refuse(**kwargs):
         if kwargs["side"] == "sell" and refusals["left"] > 0:
@@ -606,14 +607,44 @@ async def test_proven_no_post_stop_refusals_do_not_spend_the_stop_budget():
         return await real(**kwargs)
 
     env.adapter.place_limit = refuse
-    for _ in range(3):  # a few runs: the stop keeps being refused before the POST
+    for _ in range(15):  # one refused attempt per run, none ever POSTed
         await env.run()
-    stops = [r for k, r in env.recorder.rows.items() if r.meta.get("leg") == "stop"]
-    assert stops and all(r.meta.get("no_order_proven") for r in stops[:4])
-    # zero POSTs happened, yet the budget is intact: the next pass sends the stop
-    sells = [r for r in env.fake.submitted if r.side == "sell"]
-    assert len(sells) == 2  # the target and, finally, the stop
-    assert [r.status for r in stops][-1] == "filled"
+    stops = [r for r in env.recorder.rows.values() if r.meta.get("leg") == "stop"]
+    assert len(stops) == 15 and all(r.meta["no_order_proven"] for r in stops)
+    assert [r for r in env.fake.submitted if r.side == "sell"] == [
+        r for r in env.fake.submitted if r.side == "sell" and r.time_in_force == "gtc"
+    ]  # only the target was ever POSTed
+    await env.run()  # a fresh authorized quote: the stop is still recoverable
+    last = max(
+        stops + [r for r in env.recorder.rows.values() if r.meta.get("leg") == "stop"],
+        key=lambda r: r.meta["seq"],
+    )
+    assert last.status == "filled" and last.meta["seq"] == 15
+
+
+@pytest.mark.asyncio
+async def test_a_buy_never_covers_a_short_that_survives_a_ticker_change():
+    # ROB-1474 keeps the OLD ticker on the short entry and journals the verified
+    # replacement on its cover leg; the buy of the NEW ticker must still see the short
+    env = Env(us_payload(us_plan(symbol="AAPL")))
+    short = other_executor_row(symbol="FB", client_order_id="r1474-short-fb")
+    cover = other_executor_row(
+        symbol="FB",
+        side="cover",
+        status="planned",
+        client_order_id="r1474-cover-fb",
+        meta={"symbol_change": {"from": "FB", "to": "AAPL"}},
+    )
+    env.recorder.rows[short.client_order_id] = short
+    env.recorder.rows[cover.client_order_id] = cover
+    report = await env.run()
+    assert env.fake.submitted == []
+    assert decisions(report, "preflight_refused")[0]["reason"] == (
+        "opposite_journal_exposure"
+    )
+    short.status = "closed"
+    await env.run()
+    assert env.fake.submitted  # once the short is closed the entry goes out
 
 
 @pytest.mark.asyncio

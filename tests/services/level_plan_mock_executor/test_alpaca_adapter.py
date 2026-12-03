@@ -592,3 +592,24 @@ async def test_a_buy_waits_for_another_executors_open_sell_order():
     assert await adapter.send_preflight("AAPL", "buy", D("2"), D("100"), CID) == (
         "opposite_open_order"
     )
+
+
+@pytest.mark.asyncio
+async def test_the_iex_window_is_judged_after_the_preflight_reads():
+    from datetime import UTC, datetime
+
+    fake, adapter = adapter_at(
+        datetime(2026, 12, 3, 21, 59, 59, tzinfo=UTC)
+    )  # 16:59:59 ET
+    await adapter.quote("AAPL")
+    original = fake.get_account
+
+    async def slow_account():
+        fake.now = datetime(2026, 12, 3, 22, 0, 1, tzinfo=UTC)  # 17:00:01 ET
+        adapter._authorized["AAPL"] = ("us_post", fake.now)  # keep authorization fresh
+        return await original()
+
+    fake.get_account = slow_account
+    assert await adapter.send_preflight("AAPL", "buy", D("2"), D("100"), CID) == (
+        "outside_iex_quote_window"
+    )

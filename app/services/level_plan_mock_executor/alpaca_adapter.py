@@ -348,7 +348,10 @@ class AlpacaPaperLimitAdapter:
             if await self.free_balance(CASH_USD) < qty * price:
                 return "insufficient_buying_power"
         if quote_driven:
-            # last: the reads above may have taken seconds
+            # last: the reads above may have taken seconds, so the wall-clock window
+            # and the authorization are both judged after them
+            if not _in_quote_window(self._clock()):
+                return "outside_iex_quote_window"
             return self._authorization_problem(symbol)
         return None
 
