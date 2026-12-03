@@ -395,9 +395,11 @@ async def run(
     load: StateLoader = load_state,
 ) -> Report:
     """One pass over the open live orders. Never raises for an unproven order."""
-    from app.core.db import AsyncSessionLocal
+    if session_factory is None:
+        from app.core.db import AsyncSessionLocal
 
-    factory = session_factory or AsyncSessionLocal
+        session_factory = AsyncSessionLocal
+    factory = session_factory
     moment = now or datetime.now(UTC)
     since = moment - timedelta(days=lookback_days)
     mode = "commit" if commit else "dry-run"
