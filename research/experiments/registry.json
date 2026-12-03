@@ -440,6 +440,21 @@
       ],
       "k": 0,
       "test_looks": []
+    },
+    {
+      "id": "HK-8230-kr-swing-200d",
+      "title": "KR swing: 200-session breakout with bullish alignment and a traded-value floor",
+      "tracker": "hk-8230",
+      "markets": [
+        "kr"
+      ],
+      "status": "draft",
+      "registered_at": "2026-12-03",
+      "manifest": "research/experiments/manifests/hk-8230-kr-swing-200d.json",
+      "manifest_sha256": "25f84e67b5e3ccf872d4545003d4b031c02337103c3f3274469a9013b2030e68",
+      "previous_manifest_sha256": [],
+      "k": 0,
+      "test_looks": []
     }
   ]
 }
