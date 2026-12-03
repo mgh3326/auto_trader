@@ -122,6 +122,7 @@ async def test_get_news_kr_envelope_adds_freshness_contract(
         "cache_hit",
         "fallback_source",
         "provider_provenance",
+        "provider_attempts",
     }
     assert out["data_state"] == "stale"
     assert out["stale"] is True
@@ -129,6 +130,7 @@ async def test_get_news_kr_envelope_adds_freshness_contract(
     assert out["data_age_seconds"] > _news.NEWS_FRESHNESS_MAX_AGE_SECONDS
     assert out["cache_hit"] is False
     assert out["fallback_source"] is None
+    assert out["provider_attempts"] == 0
     assert out["provider_provenance"] == [
         {
             "provider": "naver",
