@@ -255,25 +255,25 @@ def test_legacy_bar_written_on_session_day_is_unsettled() -> None:
     assert item.settled is False
 
 
-def test_bar_with_same_day_receipt_is_unsettled() -> None:
+def test_bar_with_same_day_receipt_and_later_write_is_settled() -> None:
     item = _item(DAY)
     item = pipeline._Loaded(
         item.session, item.bar, _kst(DAY, 20), _kst(DAY + timedelta(days=1), 8)
     )
 
-    assert item.settled is False
+    assert item.settled is True
 
 
 @pytest.mark.asyncio
-async def test_legacy_settled_bars_are_counted_in_evaluation_window() -> None:
+async def test_bars_settled_by_later_write_are_counted_in_evaluation_window() -> None:
     rows = _bars_for({"000001": True})
     for row in rows:
-        row.first_received_at = None
+        row.first_received_at = row.time
     session = _FakeSession(universe=["000001"], bars=rows, official=[])
 
     plan = await pipeline.plan_session(session, DAY, run_day=DAY + timedelta(days=1))
 
-    assert plan.counts["legacy_settled_bars"] == rules.BREAKOUT_LOOKBACK + 1
+    assert plan.counts["settled_by_later_write"] == rules.BREAKOUT_LOOKBACK + 1
     assert any(row.symbol == "000001" and row.grp == "A" for row in plan.records)
 
 
