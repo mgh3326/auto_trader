@@ -134,6 +134,14 @@ def build_params(
         params["sort_by"] = "created_at"
         tickers = _csv(symbols)
         if tickers:
+            if "," in tickers:
+                # The delivery API takes one ticker: a comma-joined list
+                # matches nothing and would end the read with zero rows and
+                # no error, so refuse it loudly (hk 7920).
+                raise BenzingaContractError(
+                    "benzinga call_summary takes a single --symbols ticker, "
+                    f"got {len(tickers.split(','))} (path {endpoint.path})"
+                )
             params["symbol"] = tickers
     elif endpoint.requires_symbols:
         params["symbols"] = _csv(symbols) or ""

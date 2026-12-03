@@ -200,6 +200,23 @@ def test_delivery_window_follows_dst():
     assert params["to"] == "2026-07-11T03:59:59Z"
 
 
+def test_delivery_rejects_a_multi_ticker_filter():
+    """`symbol=NVDA,AAPL` matches no ticker: refuse it instead of reading zero rows."""
+    from app.services.benzinga_calendars.client import build_params
+    from app.services.benzinga_calendars.spec import endpoint_for
+    from app.services.benzinga_http import BenzingaContractError
+
+    endpoint = endpoint_for("call_summary")
+    with pytest.raises(BenzingaContractError):
+        build_params(
+            endpoint,
+            page=0,
+            from_date=date(2026, 11, 20),
+            to_date=date(2026, 11, 25),
+            symbols="NVDA,AAPL",
+        )
+
+
 def test_extract_rows_reads_the_data_list_and_rejects_envelopes():
     from app.services.benzinga_calendars.client import extract_rows
     from app.services.benzinga_calendars.spec import endpoint_for

@@ -66,7 +66,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--symbols",
         default=None,
-        help="Optional comma-separated tickers as a provider-side filter.",
+        help="Optional single ticker as a provider-side filter "
+        "(the delivery API takes one symbol; several are rejected).",
     )
     parser.add_argument(
         "--commit",

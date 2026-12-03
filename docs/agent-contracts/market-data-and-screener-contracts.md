@@ -358,7 +358,7 @@ KR Naver 업종과 US Yahoo Finance Industry/Sector를 `symbol_sectors` 테이�
   `date_from`/`date_to`(선택 `symbols`)를 쓴다.
   Transcript summaries(hk 7920)는 delivery API라 `page`(1부터)+`page_size`와 ET 날짜 경계를 UTC 로 바꾼 RFC 3339
   `from`/`to`(ET 자정~23:59:59, DST 반영 — UTC 자정 경계는 ET 저녁 콜을 빠뜨린다), `sort_by=created_at`을 쓰고,
-  선택 `--symbols`는 `symbol` 하나로 보낸다.
+  선택 `--symbols`는 `symbol` 하나로 보낸다(여러 티커는 계약 오류로 거부 — 콤마 결합값은 어느 티커와도 맞지 않아 빈 읽기가 된다).
   `call_summary`=`created_at`(ISO instant, 오프셋 없음은 UTC)의 ET 날짜(`event_date`), `symbol`, `released` 상태이며,
   정체성은 `summary_id`→`call_id`→`transcript_id`→`symbol:date` 순이다. 서사는 bounded raw payload에만 두고
   수치 `sentiment`만 `score` 단위 값 행으로 저장한다(없으면 값 없이 보관, 있으나 숫자가 아니면 행 실패).
