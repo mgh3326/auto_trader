@@ -277,6 +277,15 @@ class AlpacaPaperLimitAdapter:
             raise ValueError("only the account cash is read from the broker")
         return (await self.service.get_cash()).buying_power
 
+    async def resolve_asset(self, symbol: str) -> tuple[str, bool]:
+        """(stable broker asset id, active and tradable) of a ticker.
+
+        Lets the runner tell that a ticker found in another executor's journal and
+        the ticker being bought are one asset after a rename (the asset id survives).
+        """
+        asset = await self.service.get_asset(symbol)
+        return asset.id, asset.status == "active" and bool(asset.tradable)
+
     async def _opposite_open_orders(self, symbol: str, side: str) -> list[Order]:
         """Open orders of the opposite side of ``side`` for ``symbol``, API-filtered."""
         opposite = "sell" if side == "buy" else "buy"

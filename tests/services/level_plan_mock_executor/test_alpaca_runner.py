@@ -666,3 +666,61 @@ async def test_a_stop_at_the_iex_cutoff_stays_planned_instead_of_burning_an_atte
     assert [r.status for r in stops] == ["planned"]  # never claimed: no attempt spent
     reasons = {d.get("reason") for d in decisions(report, "preflight_refused")}
     assert "outside_iex_quote_window" in reasons
+
+
+@pytest.mark.asyncio
+async def test_a_renamed_short_is_found_by_asset_identity_before_any_exit_row_exists():
+    # ROB-1474 verifies a ticker change only when an episode is due, so for sessions
+    # the journal holds just the OLD-ticker short; the broker's stable asset id ties
+    # it to the NEW ticker being bought
+    env = Env(us_payload(us_plan(symbol="AAPL")))
+    env.fake.asset_ids["FB"] = "a-AAPL"  # FB was renamed to AAPL: one asset
+    short = other_executor_row(symbol="FB", client_order_id="r1474-short-fb")
+    env.recorder.rows[short.client_order_id] = short
+    report = await env.run()
+    assert env.fake.submitted == []
+    assert decisions(report, "preflight_refused")[0]["reason"] == (
+        "opposite_journal_exposure"
+    )
+    short.status = "closed"
+    await env.run()
+    assert env.fake.submitted
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["404", "retired"])
+async def test_an_unresolvable_open_short_ticker_holds_the_buy(failure):
+    env = Env(us_payload(us_plan(symbol="AAPL")))
+    if failure == "404":
+        env.fake.asset_errors["FB"] = AlpacaPaperRequestError(
+            "HTTP 404", status_code=404
+        )
+    else:
+        env.fake.inactive.add("FB")
+    short = other_executor_row(symbol="FB", client_order_id="r1474-short-fb")
+    env.recorder.rows[short.client_order_id] = short
+    report = await env.run()
+    assert env.fake.submitted == []
+    assert decisions(report, "preflight_refused")[0]["reason"] == (
+        "opposite_journal_unresolved_ticker"
+    )
+
+
+@pytest.mark.asyncio
+async def test_an_unrelated_open_short_does_not_block_a_buy():
+    env = Env(us_payload(us_plan(symbol="AAPL")))
+    short = other_executor_row(symbol="NVDA", client_order_id="r1474-short-nvda")
+    env.recorder.rows[short.client_order_id] = short  # a different asset, active
+    await env.run()
+    assert [r.client_order_id for r in env.fake.submitted][0] == env.cid("entry")
+
+
+@pytest.mark.asyncio
+async def test_a_rate_limit_resolving_the_short_ticker_aborts_the_run():
+    env = Env(us_payload(us_plan(symbol="AAPL")))
+    env.fake.asset_errors["FB"] = AlpacaPaperRequestError("HTTP 429", status_code=429)
+    short = other_executor_row(symbol="FB", client_order_id="r1474-short-fb")
+    env.recorder.rows[short.client_order_id] = short
+    with pytest.raises(RunAborted, match="429"):
+        await env.run()
+    assert env.fake.submitted == []

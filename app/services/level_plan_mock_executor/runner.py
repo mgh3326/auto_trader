@@ -626,15 +626,39 @@ class Executor:
         """
         rows = await self._journal_rows()
         aliases = _symbol_aliases(rows, symbol)
+        unnamed: list[str] = []  # open foreign shorts under another ticker
         for row in rows:
-            if row.symbol not in aliases or str(row.strategy_id).startswith(
-                STRATEGY_PREFIX
-            ):
+            if str(row.strategy_id).startswith(STRATEGY_PREFIX):
                 continue
-            if row.side == "short" and row.status in SHORT_EXPOSURE_STATES:
-                return "opposite_journal_exposure"
-            if row.side in {"sell", "short"} and row.status in {"sending", "uncertain"}:
-                return "opposite_journal_unresolved"
+            exposed = row.side == "short" and row.status in SHORT_EXPOSURE_STATES
+            if row.symbol in aliases:
+                if exposed:
+                    return "opposite_journal_exposure"
+                if row.side in {"sell", "short"} and row.status in {
+                    "sending",
+                    "uncertain",
+                }:
+                    return "opposite_journal_unresolved"
+            elif exposed and row.symbol not in unnamed:
+                unnamed.append(row.symbol)
+        resolve = getattr(self.adapter, "resolve_asset", None)
+        if unnamed and resolve is not None:
+            # A short journaled under another ticker may be this very asset renamed
+            # before any exit row recorded the change: compare stable asset ids and
+            # hold while a retired or unknown ticker cannot be resolved.
+            try:
+                target_id, _ = await resolve(symbol)
+                for other in unnamed:
+                    other_id, tradable = await resolve(other)
+                    if other_id == target_id:
+                        return "opposite_journal_exposure"
+                    if not tradable:
+                        return "opposite_journal_unresolved_ticker"
+            except Exception as exc:
+                code = abort_status(exc)
+                if code is not None and code != 404:
+                    raise RunAborted(f"preflight_http_{code}") from exc
+                return "opposite_journal_unresolved_ticker"
         return None
 
     async def _preflight(

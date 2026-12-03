@@ -96,6 +96,9 @@ class AlpacaFake:
         self.open_order_queries: list[tuple[str, str]] = []
         self.open_orders_malformed = False
         self.position_reads = 0
+        self.asset_ids: dict[str, str] = {}
+        self.asset_errors: dict[str, Exception] = {}
+        self.inactive: set[str] = set()
 
     # ----- trading service ---------------------------------------------
     async def get_account(self):
@@ -128,10 +131,12 @@ class AlpacaFake:
         ]
 
     async def get_asset(self, symbol):
+        if symbol in self.asset_errors:
+            raise self.asset_errors[symbol]
         return Asset(
-            id="a-" + symbol,
+            id=self.asset_ids.get(symbol, "a-" + symbol),
             symbol=symbol,
-            status="active",
+            status="inactive" if symbol in self.inactive else "active",
             tradable=True,
             asset_class="us_equity",
         )
