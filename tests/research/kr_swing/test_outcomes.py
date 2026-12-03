@@ -194,3 +194,23 @@ def test_a_horizon_before_the_ending_is_knowable_is_not_settled_from_it():
     row = _score(e_end=39, terminal_at=14, **_series(close={14: 96.0}))
     assert row["d5_state"] == "terminal_settled"
     assert row["d1_state"] == "complete"
+
+
+def test_touch_table_counts_open_windows_and_ended_listings_separately():
+    import pandas as pd
+
+    from research.kr_swing.summary import touch_table
+
+    rows = pd.DataFrame(
+        {
+            "status": ["entered"] * 3,
+            "window_state": ["in_window", "ended", "ended"],
+            "touch": ["target", "target", "ended_no_touch"],
+            "mfe": [float("nan")] * 3,
+            "mae": [float("nan")] * 3,
+        }
+    )
+    table = touch_table(rows)
+    assert table["in_window"]["entries"] == 1 and table["in_window"]["target"] == 1
+    assert table["ended"]["entries"] == 2
+    assert table["ended"]["target"] == 1 and table["ended"]["ended_no_touch"] == 1
