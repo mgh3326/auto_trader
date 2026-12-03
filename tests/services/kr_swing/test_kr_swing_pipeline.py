@@ -330,6 +330,25 @@ async def test_candle_capture_is_the_later_of_first_receipt_and_last_write() -> 
 
 
 @pytest.mark.asyncio
+async def test_lookback_revision_after_entry_open_delays_signal_capture() -> None:
+    rows = _bars_for({"000001": True})
+    required = pipeline._trailing_sessions(DAY, rules.BREAKOUT_LOOKBACK + 1)
+    lookback = min(
+        (row for row in rows if row.time.date() in required), key=lambda row: row.time
+    )
+    lookback.ingested_at = _kst(DAY + timedelta(days=1), 9).replace(minute=15)
+    session = _FakeSession(universe=["000001"], bars=rows, official=[])
+
+    plan = await pipeline.plan_session(session, DAY, run_day=DAY + timedelta(days=2))
+
+    (record,) = [row for row in plan.records if row.grp == "A"]
+    entry_session = next_trading_session("kr", DAY)
+    assert entry_session is not None
+    assert record.capture_time == _kst(DAY + timedelta(days=1), 9).replace(minute=15)
+    assert pipeline.next_open_is_enterable(record.capture_time, entry_session) is False
+
+
+@pytest.mark.asyncio
 async def test_missing_session_in_the_window_skips_the_symbol() -> None:
     """A gap inside the 200-session window is incomplete history, not a breakout."""
     previous = pipeline._trailing_sessions(DAY, 2)

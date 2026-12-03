@@ -341,19 +341,19 @@ async def plan_session(
             counts["unsettled_bar"] += 1
             continue
         window.sort(key=lambda item: item.session)
+        capture_time = max(
+            moment
+            for item in window
+            for moment in (item.received, item.ingested)
+            if moment is not None
+        )
         bars = [item.bar for item in window]
         if symbol in official:
-            close_price, capture_time = official[symbol]
+            close_price, official_capture_time = official[symbol]
+            capture_time = max(capture_time, official_capture_time)
             source = "krx_official_daily"
             bars[-1] = replace(bars[-1], close=close_price)
         else:
-            # Legacy rows have no first receipt, so their last write is the
-            # only available capture evidence.
-            capture_time = max(
-                moment
-                for moment in (window[-1].received, window[-1].ingested)
-                if moment is not None
-            )
             source = "kr_candles_1d"
         evaluation = rules.evaluate(bars)
         if evaluation is None:
