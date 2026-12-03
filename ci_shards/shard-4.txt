@@ -111,6 +111,7 @@ tests/scripts/test_backfill_kr_candles_1m_toss.py
 tests/scripts/test_compare_go_py_minutes.py
 tests/scripts/test_dagu_binance_usdm_quote_compare.py
 tests/scripts/test_dagu_fnguide_consensus_dag.py
+tests/scripts/test_dagu_kofia_freesis.py
 tests/scripts/test_dagu_kr_short_credit.py
 tests/scripts/test_dagu_upbit_1m_dag.py
 tests/scripts/test_dagu_upbit_intraday_shadow_dag.py
@@ -381,6 +382,9 @@ tests/services/test_kiwoom_mock_shared_account.py
 tests/services/test_kiwoom_mock_us_order_ledger_service_db.py
 tests/services/test_kiwoom_mock_us_place.py
 tests/services/test_kiwoom_mock_us_reconcile.py
+tests/services/test_kofia_freesis_client.py
+tests/services/test_kofia_freesis_db.py
+tests/services/test_kofia_freesis_parse.py
 tests/services/test_kr_short_credit_collect.py
 tests/services/test_kr_short_credit_db.py
 tests/services/test_kr_short_credit_static_guard.py
@@ -491,6 +495,7 @@ tests/test_hk7095_daily_receipts_migration_db.py
 tests/test_hk7288_short_credit_migration.py
 tests/test_hk7406_tradingview_migration.py
 tests/test_hk7561_p6_entry_block_migration.py
+tests/test_hk8200_kofia_freesis_migration.py
 tests/test_ingest_benzinga_call_summaries_cli.py
 tests/test_ingest_validated_run_card_cli.py
 tests/test_invest_api_scalping_router.py
@@ -551,6 +556,7 @@ tests/test_kiwoom_dual_surface.py
 tests/test_kiwoom_g1_canonical_wiring.py
 tests/test_kiwoom_mock_place_ledger_wiring.py
 tests/test_kiwoom_token_refresh.py
+tests/test_kofia_freesis_cli.py
 tests/test_kr_fundamentals_dart_hybrid.py
 tests/test_kr_fundamentals_tv_screener.py
 tests/test_kr_news_relevance_service.py

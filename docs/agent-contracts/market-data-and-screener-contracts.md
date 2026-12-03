@@ -56,6 +56,7 @@
 - 후보 이벤트 방향 입력 `event_direction` (hk 7859)
 - KR 종목 퍼널 추적 `get_kr_symbol_funnel` (hk 8013)
 - KR 프로그램 매매 수급 — Naver trendProgram 차익·비차익·전체 (hk 8035)
+- KOFIA FreeSIS 일별 통계 — 증시자금·신용공여·대차거래 (hk 8200)
 
 ## 기준 원문 계약
 
@@ -3416,3 +3417,18 @@ scope, the
 existing live valuation snapshot supplies net assets and valuation cash, but
 does not prove orderable cash or open orders. Unknown inputs remain null and
 size the add-on at zero with a reason. Sizing is scoring evidence.
+
+### KOFIA FreeSIS 일별 통계 — 증시자금·신용공여·대차거래 (hk 8200)
+
+`scripts/collect_kofia_freesis.py`는 금융투자협회 FreeSIS(`https://freesis.kofia.or.kr`)의 공개 JSON 서비스에서 세 시계열을 읽어 추가형 표에 쌓는 수동 수집기다. 요청·응답 형태와 serviceId 별 실측은 `docs/research/7290-kofia-freesis-services.md` 가 정본이다. 기본은 드라이런이며 드라이런은 DB 세션도 애플리케이션 설정도 열지 않는다(`--series`, `--from/--to`, `--backfill`, `--sample`, `--commit`). 종료 코드 0 모두 성공, 1 어느 시리즈든 실패, 2 입력 오류. 스케줄 등록·점수 입력·주문 경로 연결은 없다.
+
+- **HTTP 클라이언트 규칙**: `httpx` + 일반 데스크톱 Chrome `User-Agent` + 사이트 앱이 보내는 `Referer`, 쿠키·JavaScript 없음, 리다이렉트를 따르지 않음, 요청 사이 1.1초 이상. 닫힌 URL 하나(`POST /meta/getMetaDataList.do`)만 부른다. 리다이렉트·`X-BotManager-Location`·빈 본문·비 JSON 은 닫힌 실패 종류(`redirect_refused`·`bot_denied`·`empty_body`·`not_json`·`bad_shape`·`http_status`·`transport`·`timeout`)로 보고하고 다른 방식으로 다시 시도하지 않는다. 🔴 BotManager 도전 해결, 봇 탐지 스크립트 실행, 브라우저 쿠키 수집, TLS 핑거프린트 위장, 로그인은 하지 않는다. 이 규칙은 `tests/services/test_kofia_freesis_client.py` 가 고정한다.
+- **시리즈(닫힌 목록 `series.ALL_SERIES`)**: `market_funds` = 증시자금추이 `STATSCU0100000060`(1998-06-18부터), `credit_balance` = 신용공여 잔고 추이 `STATSCU0100000070`(1998-07-01부터, 유가증권/코스닥 구분 있음, 결제일 기준), `securities_lending` = 대차거래추이 `STATSCU0100000140`(2008-10-20부터, 시장 전체 `전체` 행만). 공매도 통계는 FreeSIS 메뉴에 없다. 증분 실행의 기본 창은 최근 14일이고 `--backfill` 은 시리즈마다 문서화된 시작일부터 366일 창으로 나눠 읽는다.
+- **단위**: 금액 열은 요청에 `tmpV40=1`(단위 나눗수)을 보내 원 단위 정수로 받는다. 이 값을 빼면 공급자가 금액 열을 `null` 로 준다. 주수는 `tmpV41=1`. 비율 열은 퍼센트이며 공급자가 소수 첫째 자리로 반올림한다. 모든 숫자는 `Decimal` 로 읽는다(JSON 부동소수 경유 없음).
+- **저장(`kofia_market_funds_daily`·`kofia_credit_balance_daily`·`kofia_securities_lending_daily`, 마이그레이션 `20261203_hk8200_kofia_freesis`, 추가형)**: 키 `trade_date` = 공급자 날짜 그대로, 값 열은 nullable `Numeric`, `null_reasons` JSONB, `source='kofia_freesis'`, `first_received_at`. 유일한 writer 는 `app/services/kofia_freesis/store.py` 이고 `ON CONFLICT DO NOTHING` 이라 재실행은 0행이며 최초 `first_received_at` 을 바꾸지 않는다. 한 시리즈는 모든 창을 읽은 뒤 한 번에 쓴다(어느 창이 실패하면 그 시리즈는 아무것도 쓰지 않고 다른 시리즈는 계속한다).
+- **NULL 은 사유가 있다, 0 으로 채우지 않는다**: `provider_null`(공급자가 null), `not_provided`(키 없음), `unparsable`(숫자가 아님), `before_provider_coverage`(화면 각주가 집계 시작일을 밝힌 열 — 실제 반대매매금액·비중은 2006-04-14, 신용융자 코스닥은 2002-05-02 — 의 시작 전에 공급자가 보낸 0). 그 밖에 공급자가 보고한 0 은 0 이다(예: 청약자금 대출). 요약 행(`합계`·`평균`), 문서화된 시작일 이전 행, 날짜가 아닌 행, 같은 응답의 중복 날짜, 시장 전체가 아닌 대차 행은 저장하지 않고 보고서에 센다.
+- 🔴 **빈 응답은 조용한 시장이 아니다**: 요청 창 하나가 10일 이상인데 그 창이 0행이면(다른 창에 행이 있어도) 그 시리즈는 `no_rows` 실패(종료 코드 1)이고 아무것도 쓰지 않는다. 요청 형태가 깨졌을 때 정상 빈 날로 읽히지 않게 한다.
+- **PIT**: `trade_date` 는 공급자 날짜이고 우리 수신 시각이 아니다. 공급자 발표 시각은 응답에 없다. 신용공여는 결제일 기준이라 같은 실행에서 증시자금보다 하루 늦은 날짜까지만 온다. 🔴 한계: 이미 저장된 날짜를 공급자가 나중에 고쳐도 이 표는 최초 값을 유지한다(개정 이력 없음). 증시자금 6열·신용공여 8열·대차 4열의 열 번호(`TMPV<n>` = 헤더 `H00<n>`)는 화면 헤더 순서로 정했고 신용공여는 합계 일치(전체 = 유가증권 + 코스닥)로도 확인했다.
+- **경계**: 패키지는 브로커·주문·원장·승인·MCP·라우터·태스크 모듈을 import 하지 않는다(`tests/services/test_kofia_freesis_parse.py` 의 import 폐쇄 검사). 마이그레이션은 UPDATE·DELETE·TRUNCATE 를 모든 역할에 거부하는 트리거를 두고 `at_app` 에 조건부 `SELECT, INSERT` 만 준다(하드룰 18, 역할이 없는 개발·CI DB 는 건너뜀). downgrade 는 행이 있으면 거부한다. hk 6786 의 네이버 예탁금·신용잔고 표(`kr_market_deposit_credit`, 단위 억원)는 건드리지 않았다. 두 소스의 정의가 같은지는 확인하지 않았다.
+- **DAG 사본**: `deploy/dagu/at-kofia-freesis/`(평일 19:40 KST, 최근 14일 `--commit`)는 등록하지 않는 복사본이다. 등록은 설계 세션이 한다.
+- **테스트**: `tests/services/test_kofia_freesis_parse.py`·`test_kofia_freesis_client.py`·`test_kofia_freesis_db.py`(CI), `tests/test_kofia_freesis_cli.py`·`test_hk8200_kofia_freesis_migration.py`, `tests/scripts/test_dagu_kofia_freesis.py`. 픽스처 `tests/fixtures/kofia_freesis/` 의 값은 모두 지어낸 것이다.
