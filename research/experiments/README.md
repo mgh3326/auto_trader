@@ -120,3 +120,8 @@ leaves `path` null and the operator passes `--path` (or a private copy of the
 config with `--config`). The command only reads files: no lock, no database,
 no network, no app or broker import (asserted by a test). It is not scheduled;
 wiring it to a timer or alert is a separate operator decision.
+
+## HK-8230 전향 기록의 비가격 비교 (hk 8233)
+
+[보고서 양식](reports/hk-8233-kr-swing-nonprice-template.md)을 사용한다.
+전향 관찰 창이 닫힐 때까지 신규 look을 등록하거나 결과를 열람하지 않는다.
