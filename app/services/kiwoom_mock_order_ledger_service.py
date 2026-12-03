@@ -594,6 +594,10 @@ class KiwoomMockOrderLedgerService:
             order_type=order_type,
         )
 
+    async def get_order(self, client_order_id: str) -> KiwoomMockOrderLedger | None:
+        """Read an order by its reserved client key."""
+        return await self._find(client_order_id)
+
     async def get_status(self, client_order_id: str) -> str | None:
         """Read-only: the recorded status for a key, or ``None`` if no row."""
         existing = await self._find(client_order_id)
@@ -614,6 +618,7 @@ class KiwoomMockOrderLedgerService:
         limit: int,
         account_mode: str = ACCOUNT_MODE_KIWOOM_MOCK,
         include_journal_recovery: bool = False,
+        client_order_id: str | None = None,
     ) -> tuple[list[KiwoomMockOrderLedger], int]:
         """Open + uncertain place rows, oldest first, plus the open total.
 
@@ -635,6 +640,8 @@ class KiwoomMockOrderLedgerService:
             KiwoomMockOrderLedger.market == profile.market,
             KiwoomMockOrderLedger.operation_kind == "place",
         ]
+        if client_order_id is not None:
+            where.append(KiwoomMockOrderLedger.client_order_id == client_order_id)
         source = KiwoomMockOrderLedger.status.in_(_RECONCILE_SOURCE_STATUSES)
         order: list[Any] = [KiwoomMockOrderLedger.id.asc()]
         if include_journal_recovery:

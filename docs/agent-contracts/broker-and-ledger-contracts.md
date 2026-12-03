@@ -2120,3 +2120,33 @@ when it is unset or empty do the P4 journal's distinct fingerprints
 decide: exactly one is used, two or more are unknown (`p4_account_ambiguous`).
 An empty P4 journal is zero realized either way. Unknown still latches the
 shared kill; thresholds and exits are unchanged.
+
+### KR 지정가 실행 비교 (hk 8234)
+
+`exec.passive_vs_marketable.v1`은 같은 활성 매수 레벨 플랜과 판단 시각에서
+두 arm을 비교한다. passive는 플랜 주문가, marketable은 판단 시점의 신선한
+최우선 매도호가와 플랜 상한 중 낮은 가격의 지정가다. 각 1주이고 arm별
+전략과 예약 식별자로 Kiwoom KRX 모의 place 경로를 사용한다.
+`uv run python -m scripts.exec_compare_kr_mock --once --dry-run`은 실행 형식을
+미리 보여준다. 실제 모의 주문은 `--confirm`, 기존 Kiwoom mock 설정 게이트,
+정규장과 호가 신선도 검증을 모두 통과해야 한다. `--limit` 기본 5, 최대 20.
+동일 호스트의 모든 실행에 같은 영속 `--journal` 파일을 사용한다.
+판단을 송신 전에 저장하고, 재실행에서 같은 거래일·종목·플랜 버전의 arm을
+재송신하지 않는다. 플랜 만료와 장 마감 중 이른 시각까지 실행을 유지하고,
+대사에서 미결을 입증한 당일 주문만 기존 취소 경로로 요청한다.
+취소 접수 응답만으로 미체결을 집계하지 않는다. 중단 후 같은 저널로
+다시 실행하면 만료 주문의 증거를 확인한다. Dagu 사본에는 예약이 없으며 영속 저널 경로를 지정해 수동으로 사용한다.
+
+NXT 사전·사후는 `--replay --session nxt_pre|nxt_after --tape-root <path> --plan <path>`
+로 KIS 호가 테이프를 읽고 arm별 JSONL을 출력한다. 플랜 JSON은 `plan_id`,
+`symbol`, 문자열 `price`·`upper`, 시간대가 포함된 ISO `decided_at`·`expires_at`을 받는다.
+NXT 책의 세 결과 `fillable`, `not_fillable`, `undeterminable`을 보존한다.
+
+`uv run python -m scripts.exec_compare_kr_report`에 `--journal <path>` 또는
+`--replay-jsonl <path>`를 지정한다. NXT 결과의 저장 분봉 지표를 더하려면
+`--with-minutes`를 지정한다. 지표는 1주당 KRW 차이다. 미체결 기회비용의
+기준은 판단 시점 최우선 매도호가이고 D+1은 다음 거래일 KRX 공식 종가다.
+체결 후 가격 변화는 같은 거래소의 +5분·+30분·마감 기준이다. 증거가 없는
+가격 및 브로커 체결 시각은 null이며, `undeterminable`은 미체결 집계 및
+체결률 분모에서 제외한다. 동일 신호의 두 arm은 실행 비교이며 독립 수익률
+표본이 아니다.

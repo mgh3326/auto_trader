@@ -586,6 +586,8 @@ async def kiwoom_mock_reconcile_orders_impl(
     reader: Any | None = None,
     sleep: Callable[[float], Awaitable[None]] | None = None,
     now: datetime | None = None,
+    preview_cancel_ack: tuple[str, str] | None = None,
+    preview_client_order_id: str | None = None,
 ) -> dict[str, Any]:
     """Classify and apply Kiwoom mock order verdicts for one market.
 
@@ -600,8 +602,14 @@ async def kiwoom_mock_reconcile_orders_impl(
     both full-mode switches for full mode.
 
     ``market`` selects the ledger account mode, the trading-day clock, the
-    listings and the gate. KR and US never share a scan.
+    listings and the gate. KR and US never share a scan. A caller's own
+    `preview_cancel_ack` (client order id, original broker order id) can supply
+    the request-ACK half of the cancellation rule in a KR preview only.
     """
+    if (preview_cancel_ack is not None or preview_client_order_id is not None) and (
+        not dry_run or market != "kr"
+    ):
+        raise ValueError("scoped order preview is KR dry-run only")
     if market not in _MARKET_ACCOUNT_MODE:
         raise ValueError(f"market must be 'kr' or 'us'; got {market!r}")
     account_mode = _MARKET_ACCOUNT_MODE[market]
@@ -670,6 +678,8 @@ async def kiwoom_mock_reconcile_orders_impl(
             reader=reader,
             sleep=sleep,
             now=now,
+            preview_cancel_ack=preview_cancel_ack,
+            preview_client_order_id=preview_client_order_id,
         )
 
     if full_mode:
@@ -692,6 +702,8 @@ async def _reconcile_orders(
     reader: Any,
     sleep: Callable[[float], Awaitable[None]],
     now: datetime | None,
+    preview_cancel_ack: tuple[str, str] | None = None,
+    preview_client_order_id: str | None = None,
 ) -> dict[str, Any]:
     """One reconcile run: read, classify, apply (the caller owns the gate)."""
     full_mode = not dry_run and not terminal_only
@@ -700,10 +712,16 @@ async def _reconcile_orders(
     try:
         async with session_factory() as db:
             service = KiwoomMockOrderLedgerService(db)
+            candidate_filter = (
+                {"client_order_id": preview_client_order_id}
+                if preview_client_order_id is not None
+                else {}
+            )
             rows, open_total = await service.list_reconcile_candidates(
                 limit=limit,
                 account_mode=account_mode,
                 include_journal_recovery=full_mode,
+                **candidate_filter,
             )
             candidates = [
                 _Candidate(
@@ -1085,7 +1103,11 @@ async def _reconcile_orders(
                 recorded_filled_quantity=candidate.recorded_filled_quantity,
             ),
             evidence=evidence,
-            own_cancel_acknowledged=(candidate.broker_order_id in acknowledged_cancels),
+            own_cancel_acknowledged=(
+                candidate.broker_order_id in acknowledged_cancels
+                or preview_cancel_ack
+                == (candidate.client_order_id, candidate.broker_order_id)
+            ),
             # Full mode books the fill, so its price is required for KR. A US
             # fill is never booked here, so the missing average price there must
             # not turn a real fill into an unclassified row.
