@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.symbol import KR_SHORT_CODE, to_db_symbol, to_upbit_symbol
 
-Market = Literal["kr", "upbit", "binance", "us_day"]
+Market = Literal["kr", "us", "upbit", "binance", "us_day"]
 Side = Literal["buy", "sell", "both"]
 Stage = Literal[
     "backtest_passed", "mock_running", "live_candidate", "live", "paused", "retired"
@@ -25,7 +25,7 @@ def watchlist_symbol(market: Market, value: str) -> str:
     if market == "upbit":
         symbol = to_upbit_symbol(symbol)
         pattern = r"(KRW|BTC|USDT)-[A-Z0-9]+"
-    elif market == "us_day":
+    elif market in {"us", "us_day"}:
         symbol = to_db_symbol(symbol)
         pattern = r"[A-Z0-9]+(\.[A-Z0-9]+)*"
     elif market == "kr":
@@ -88,7 +88,7 @@ def qualifies_for_live_candidate(metrics: StrategyMetrics) -> bool:
 class StrategyEvent(BaseModel):
     strategy_id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]*$", max_length=128)
     code_sha: str = Field(pattern=r"^([0-9a-f]{40}|[0-9a-f]{64})$")
-    markets: list[Market] = Field(min_length=1, max_length=4)
+    markets: list[Market] = Field(min_length=1, max_length=5)
     price_inputs: list[str]
     non_price_inputs: list[str]
     stage: Stage

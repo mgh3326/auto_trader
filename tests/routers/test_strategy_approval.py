@@ -150,7 +150,7 @@ async def test_unprovisioned_role_is_503(configured):
 
 
 @pytest.mark.parametrize(
-    "change", [{"request_id": ""}, {"code_sha": "abc"}, {"market": "us"}, {"extra": 1}]
+    "change", [{"request_id": ""}, {"code_sha": "abc"}, {"market": "mars"}, {"extra": 1}]
 )
 async def test_invalid_body_reaches_no_database_write(configured, change):
     db = FakeDb(APPROVED)
@@ -198,3 +198,41 @@ async def test_list_returns_history_and_budget(configured):
         ],
     }
     assert db.params == [{"market": "upbit"}]
+
+
+async def test_activity_read_uses_registry_gate_and_returns_projection(configured, monkeypatch):
+    from app.routers import strategy_registry
+
+    row = {
+        "strategy_id": "s1",
+        "stage": "mock_running",
+        "markets": ["us"],
+        "history": [{"stage": "mock_running"}],
+    }
+
+    async def project(db, **kwargs):
+        return {"strategy_id": "s1", "stage": kwargs["stage"], "status": "mock_running"}
+
+    monkeypatch.setattr(strategy_registry, "strategy_activity", project)
+    db = FakeDb(rows=[row])
+    denied, opened = await call(
+        db,
+        "GET",
+        "/s1/activity",
+        headers={"X-Strategy-Registry-Token": "wrong"},
+    )
+    assert denied.status_code == 401
+    assert opened == db.params == []
+
+    response, _ = await call(
+        db,
+        "GET",
+        "/s1/activity",
+        headers={"X-Strategy-Registry-Token": "read"},
+    )
+    assert response.status_code == 200
+    assert response.json() == {
+        "strategy_id": "s1",
+        "stage": "mock_running",
+        "status": "mock_running",
+    }
