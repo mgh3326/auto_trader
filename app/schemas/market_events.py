@@ -44,6 +44,9 @@ class MarketEventResponse(BaseModel):
     source_url: str | None = None
     fiscal_year: int | None = None
     fiscal_quarter: int | None = None
+    # Internal receipt basis for evidence projections; excluded from API JSON.
+    first_received_at: datetime | None = Field(default=None, exclude=True)
+    updated_at: datetime | None = Field(default=None, exclude=True)
 
     held: bool | None = None
     watched: bool | None = None

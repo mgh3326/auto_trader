@@ -70,6 +70,7 @@ class SymbolNewsFetchResult:
     # The provider answered but every row it sent was dropped as unreadable:
     # a collection failure, not an empty news window (hk 6968).
     provider_unreadable: bool = False
+    provider_attempts: int = 0
 
 
 @dataclass(frozen=True)
@@ -455,8 +456,14 @@ async def _persist_and_load(
     )
 
 
-async def _fetch_finnhub(symbol: str, market: str, limit: int) -> _ProviderNewsFetch:
-    payload = await fetch_news_finnhub(symbol, market, limit)
+async def _fetch_finnhub(
+    symbol: str,
+    market: str,
+    limit: int,
+    *,
+    on_attempt: Any | None = None,
+) -> _ProviderNewsFetch:
+    payload = await fetch_news_finnhub(symbol, market, limit, on_attempt=on_attempt)
     # Finnhub owns its retry loop; stamp only after its successful final return.
     fetched_at = _utcnow()
     out: list[SymbolNewsArticle] = []
@@ -511,7 +518,9 @@ async def fetch_symbol_news(
         fetch_error: str | None = None
         parser_skips: dict[str, int] | None = None
         unreadable = False
+        provider_attempts = 0
         try:
+            provider_attempts = 1
             provider_fetch = await asyncio.wait_for(
                 _fetch_naver(symbol, limit), timeout=timeout_s
             )
@@ -564,6 +573,7 @@ async def fetch_symbol_news(
                         status="error",
                         error_code=fetch_error or "naver_fetch_failed",
                     ),
+                    provider_attempts=provider_attempts,
                 )
             status = "ok" if articles else "empty"
             if fetched is None:
@@ -614,6 +624,7 @@ async def fetch_symbol_news(
                 ),
                 parser_skips=parser_skips,
                 provider_unreadable=unreadable,
+                provider_attempts=provider_attempts,
             )
         # DB 불가 — 기존 on-demand 동작으로 degrade (전부 pending 표시)
         if fetched is None:
@@ -634,6 +645,7 @@ async def fetch_symbol_news(
                     status="error",
                     error_code=fetch_error or "naver_fetch_failed",
                 ),
+                provider_attempts=provider_attempts,
             )
         articles = [_uncached_article(a, symbol, "kr") for a in fetched]
         status = "ok" if articles else "empty"
@@ -655,6 +667,7 @@ async def fetch_symbol_news(
             ),
             parser_skips=parser_skips,
             provider_unreadable=unreadable,
+            provider_attempts=provider_attempts,
         )
 
     if market not in ("us", "crypto"):
@@ -682,10 +695,18 @@ async def fetch_symbol_news(
     finnhub_error: str | None = None
     finnhub_skips: dict[str, int] | None = None
     unreadable = False
+    provider_attempts = 0
+
+    def increment_attempts() -> None:
+        nonlocal provider_attempts
+        provider_attempts += 1
+
     try:
         # ROB-510: 재시도/시도당 타임아웃은 fetch_news_finnhub가 소유 —
         # 외곽 wait_for를 두면 재시도가 무력화된다.
-        provider_fetch = await _fetch_finnhub(symbol, market, limit)
+        provider_fetch = await _fetch_finnhub(
+            symbol, market, limit, on_attempt=lambda: increment_attempts()
+        )
         finnhub_fetched = provider_fetch.articles
         fetched_at = provider_fetch.fetched_at
         finnhub_skips = provider_fetch.skipped or None
@@ -735,6 +756,7 @@ async def fetch_symbol_news(
                     status="error",
                     error_code=finnhub_error or "finnhub_fetch_failed",
                 ),
+                provider_attempts=provider_attempts,
             )
         status = "ok" if articles else "empty"
         if finnhub_fetched is None:
@@ -785,6 +807,7 @@ async def fetch_symbol_news(
             ),
             parser_skips=finnhub_skips,
             provider_unreadable=unreadable,
+            provider_attempts=provider_attempts,
         )
     # DB 불가 — 기존 on-demand 동작으로 degrade (전부 pending 표시)
     if finnhub_fetched is None:
@@ -805,6 +828,7 @@ async def fetch_symbol_news(
                 status="error",
                 error_code=finnhub_error or "finnhub_fetch_failed",
             ),
+            provider_attempts=provider_attempts,
         )
     articles = [_uncached_article(a, symbol, market) for a in finnhub_fetched]
     status = "ok" if articles else "empty"
@@ -826,4 +850,5 @@ async def fetch_symbol_news(
         ),
         parser_skips=finnhub_skips,
         provider_unreadable=unreadable,
+        provider_attempts=provider_attempts,
     )
