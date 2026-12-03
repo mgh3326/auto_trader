@@ -135,13 +135,13 @@ def test_account_ref_matches_the_rob1474_journal_reference():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("now", "session"),
+    ("now", "expected_session"),
     [(PRE, "us_pre"), (REGULAR, "us_regular"), (POST, "us_post")],
 )
-async def test_quote_session_comes_from_the_quote_time(now, session):
+async def test_quote_session_comes_from_the_quote_time(now, expected_session):
     fake, adapter = adapter_at(now)
     quote = await adapter.quote("AAPL")
-    assert (quote.session, quote.venue) == (session, "US")
+    assert (quote.session, quote.venue) == (expected_session, "US")
     assert (quote.best_bid, quote.best_ask) == (D("99.5"), D("99.9"))
     assert quote.observed_at == now - timedelta(seconds=1, microseconds=-123456)
     assert quote.bid_depth is None  # round-lot sizes are not share depth
