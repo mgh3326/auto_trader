@@ -38,6 +38,7 @@ from app.schemas.execution_intent import (
     ExecutionIntentV3,
     LevelPlanIntentV3,
     LevelPlanReduceIntentV3,
+    LiveKisLevelPlanIntentV3,
 )
 from app.services.daily_plan.row_lock import lock_plan_row
 from app.services.execution_intent_gateway.decisions import (
@@ -50,6 +51,8 @@ from app.services.execution_intent_gateway.decisions import (
 )
 
 logger = logging.getLogger(__name__)
+LIVE_PLAN_GUARD_BUDGET_SECONDS = 60.0
+LIVE_PLAN_DB_IDLE_TIMEOUT_MS = 75_000
 
 #: Why a reserved v3 child was proven never to have reached the broker. The
 #: journal trigger accepts ``sending -> not_sent`` on a v3 intent only with one
@@ -204,9 +207,23 @@ class KisMockLedgerSettlement:
         return terminal
 
 
+class KisLiveLedgerSettlement:
+    """Live order status cannot prove final fill until hk 8274 records it."""
+
+    async def terminal(
+        self, session: AsyncSession, roots: Iterable[str]
+    ) -> dict[str, bool]:
+        # The current reconciler can mistake multiple cumulative snapshots for
+        # separate fills, so even a matching ``filled`` row does not prove that
+        # the broker order is terminal. Keep every prior root blocked until
+        # the authoritative recorder is available.
+        return dict.fromkeys(roots, False)
+
+
 class SqlPlanFacts:
     def __init__(self, settlement: SettlementReader) -> None:
         self._settlement = settlement
+        self._live_settlement = KisLiveLedgerSettlement()
 
     async def latest_change_seq(
         self, session: AsyncSession, intent: IntentSnapshot
@@ -217,7 +234,11 @@ class SqlPlanFacts:
                 latest_level_plan_version,
             )
 
-            market = MARKET_OF_VENUE.get(intent.plan_venue or "")
+            market = (
+                "kr_nxt"
+                if intent.account == "kis_live" and intent.plan_venue == "NXT"
+                else MARKET_OF_VENUE.get(intent.plan_venue or "")
+            )
             if market is None:
                 return None
             return await latest_level_plan_version(
@@ -258,7 +279,12 @@ class SqlPlanFacts:
                 )
             ]
             roots = order_roots(children)
-            terminal = await self._settlement.terminal(session, roots)
+            settlement = (
+                self._live_settlement
+                if intent.account == "kis_live"
+                else self._settlement
+            )
+            terminal = await settlement.terminal(session, roots)
             if intent_unsettled(children, terminal):
                 return True
         return False
@@ -299,13 +325,42 @@ class SqlPlanGuard:
     async def at_reservation(
         self, session: AsyncSession, intent: IntentSnapshot, action: str
     ) -> Refusal | None:
-        return await decide_under_lock(session, self._facts, intent, action)
+        refusal = await decide_under_lock(session, self._facts, intent, action)
+        if refusal is not None or action == "cancel" or intent.account != "kis_live":
+            return refusal
+        if intent.level_plan_id is None:
+            return Refusal.STRATEGY_UNAVAILABLE
+        from app.services.execution_intent_gateway.live_authority import (
+            SqlStrategyReader,
+            check_live_strategy,
+        )
+
+        try:
+            live = await check_live_strategy(
+                SqlStrategyReader(session), strategy=intent.strategy, market="kr"
+            )
+        except Exception as exc:  # noqa: BLE001 - unreadable authority fails closed
+            logger.error("strategy check failed: error_class=%s", type(exc).__name__)
+            return Refusal.STRATEGY_UNAVAILABLE
+        return None if live else Refusal.STRATEGY_NOT_LIVE
 
     @asynccontextmanager
     async def pre_send(
         self, intent: IntentSnapshot, action: str
     ) -> AsyncIterator[Refusal | None]:
         async with self._session_factory() as session:
+            if intent.account == "kis_live" and action == "submit":
+                from app.services.execution_intent_gateway.live_authority import (
+                    arm_transaction_timeouts,
+                )
+
+                if not await arm_transaction_timeouts(
+                    session,
+                    statement_limit_ms=15_000,
+                    idle_limit_ms=LIVE_PLAN_DB_IDLE_TIMEOUT_MS,
+                    minimum_idle_ms=int(LIVE_PLAN_GUARD_BUDGET_SECONDS * 1000) + 2_000,
+                ):
+                    raise RuntimeError("plan guard timeout is too short for live send")
             # The lock and the read share this transaction; it ends (and the
             # lock is released) only after the caller's first send returned.
             refusal = await decide_under_lock(session, self._facts, intent, action)
@@ -346,7 +401,9 @@ def snapshot_of_v3(intent: ExecutionIntentV3) -> IntentSnapshot:
     )
 
 
-def snapshot_of_level_plan(intent: LevelPlanIntentV3) -> IntentSnapshot:
+def snapshot_of_level_plan(
+    intent: LevelPlanIntentV3 | LiveKisLevelPlanIntentV3,
+) -> IntentSnapshot:
     """The stored form of a level plan v3 intent, as :func:`store._intent_snapshot`
     reads it (``plan_head_id``, ``plan_row_key`` and ``plan_action`` stay ``None``).
     """
@@ -377,6 +434,12 @@ def snapshot_of_level_plan(intent: LevelPlanIntentV3) -> IntentSnapshot:
         level_plan_batch_id=binding.batch_id,
         scoring_run_id=binding.scoring_run_id,
         level_plan_side=binding.side,
+        level_plan_leg=binding.leg
+        if isinstance(intent, LiveKisLevelPlanIntentV3)
+        else None,
+        level_plan_delivery=(
+            binding.delivery if isinstance(intent, LiveKisLevelPlanIntentV3) else None
+        ),
     )
 
 
