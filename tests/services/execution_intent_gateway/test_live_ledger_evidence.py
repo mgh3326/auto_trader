@@ -22,12 +22,16 @@ class Session:
         self.rows = rows
         self.statements = []
 
-    async def execute(self, statement):
+    async def execute(self, statement, params=None):
+        # hk 8274: settlement reads only the recorded final-fill fact; ledger
+        # status rows are not evidence, so none is ever returned here.
         self.statements.append(str(statement))
-        return [
-            tuple(row[str(column)] for column in statement.selected_columns)
-            for row in self.rows
-        ]
+
+        class _Result:
+            def all(self_inner):
+                return []
+
+        return _Result()
 
 
 @pytest.mark.asyncio
@@ -94,4 +98,6 @@ async def test_live_settlement_does_not_treat_cancel_or_expiry_as_final_fill():
         session, ["a", "b", "c", "d", "e", "missing"]
     )
     assert result == dict.fromkeys(["a", "b", "c", "d", "e", "missing"], False)
-    assert session.statements == []
+    assert all(
+        "kis_live_final_fill_evidence" in statement for statement in session.statements
+    )

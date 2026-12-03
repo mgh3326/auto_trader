@@ -75,6 +75,9 @@ from tests.services.execution_intent_gateway.support import (
     MemoryGatewayStore,
     intent_snapshot,
 )
+from tests.services.execution_intent_gateway.test_level_plan_live_issuance import (
+    LIVE_REFUSALS,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -502,6 +505,8 @@ def test_the_refusal_vocabulary_is_closed_and_every_code_is_exercised() -> None:
         "account_busy",
         # hk 8063: exercised in test_level_plan_reduce.py
         *REDUCE_REFUSALS,
+        # hk 8274: exercised in test_level_plan_live_issuance.py
+        *LIVE_REFUSALS,
     }
     assert seen == REFUSAL_CODES
     with pytest.raises(ValueError):

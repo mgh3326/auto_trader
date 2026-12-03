@@ -287,6 +287,7 @@ tests/services/daily_plan/test_validator.py
 tests/services/dots_history_export/test_leak_check.py
 tests/services/execution_intent_gateway/test_gateway.py
 tests/services/execution_intent_gateway/test_http_route.py
+tests/services/execution_intent_gateway/test_level_plan_live_issuance.py
 tests/services/execution_intent_gateway/test_upbit_invariants.py
 tests/services/execution_ledger/test_fill_event_sanitizer.py
 tests/services/execution_ledger/test_kis_lots_db.py
@@ -520,6 +521,7 @@ tests/test_get_ohlcv_end_date_cutoff.py
 tests/test_hk4902_drop_unused_tables_migration.py
 tests/test_hk6968_news_findings.py
 tests/test_hk8012_scoring_attempts_migration.py
+tests/test_hk8274_live_final_fill_migration.py
 tests/test_intraday_order_review_jobs.py
 tests/test_invest_account_panel_router.py
 tests/test_invest_api_crypto_router.py

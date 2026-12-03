@@ -228,6 +228,40 @@ class KisMockCashReader:
         return CashRead(orderable_krw=parse_orderable_cash(raw), read_at=self._clock())
 
 
+class KisLiveCashReader:
+    """hk 8274: the live KIS account's orderable cash, by the hk 8027 rules.
+
+    The raw balance row is parsed by :func:`parse_orderable_cash` (the first present
+    field decides; malformed is unknown, never 0). Any failed read is unknown.
+    """
+
+    def __init__(
+        self,
+        *,
+        client: Any | None = None,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
+        self._client = client
+        self._clock = clock
+
+    async def read(self) -> CashRead:
+        try:
+            client = self._client
+            if client is None:
+                from app.services.brokers.kis.client import KISClient
+
+                client = KISClient(is_mock=False)
+            summary = await client.inquire_domestic_cash_balance(is_mock=False)
+        except Exception as exc:  # noqa: BLE001 - any failed read is "unknown"
+            logger.warning(
+                "kis_live orderable cash read failed: error_class=%s",
+                type(exc).__name__,
+            )
+            raise CashUnknown("cash_read_failed") from exc
+        raw = summary.get("raw") if isinstance(summary, dict) else None
+        return CashRead(orderable_krw=parse_orderable_cash(raw), read_at=self._clock())
+
+
 def _params(entry: FundingEntry) -> dict[str, Any]:
     return {
         "round_id": entry.round_id,

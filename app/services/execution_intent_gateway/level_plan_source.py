@@ -11,7 +11,7 @@ the caller.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
@@ -247,7 +247,9 @@ class SqlLevelPlanSource:
             await session.rollback()
         return prior
 
-    async def account_buy_intents(self, *, since: datetime) -> list[PriorIntent]:
+    async def account_buy_intents(
+        self, *, since: datetime, account: str = "kis_mock"
+    ) -> list[PriorIntent]:
         """Every kis_mock buy intent, any symbol and any schema, still alive at ``since``.
 
         These are the intents that can still hold the mock account's cash (hk 8027).
@@ -261,7 +263,7 @@ class SqlLevelPlanSource:
                 await session.scalars(
                     select(ExecutionIntent)
                     .where(
-                        ExecutionIntent.account == "kis_mock",
+                        ExecutionIntent.account == account,
                         ExecutionIntent.side == "buy",
                         ExecutionIntent.expires_at >= since,
                     )
@@ -271,6 +273,43 @@ class SqlLevelPlanSource:
             prior = await _prior_intents(session, rows)
             await session.rollback()
         return prior
+
+
+class SqlLiveFacts:
+    """hk 8274: the registry stage and the rule-A settlement, read from the DB.
+
+    Each read is its own READ COMMITTED transaction; the registry read takes the
+    registry's own advisory lock (``live_authority.SqlStrategyReader``).
+    """
+
+    def __init__(self, session_factory: Callable[[], AsyncSession]) -> None:
+        self._session_factory = session_factory
+
+    async def strategy_live(self, strategy: str, *, market: str) -> bool:
+        from app.services.execution_intent_gateway.live_authority import (
+            SqlStrategyReader,
+            check_live_strategy,
+        )
+
+        async with self._session_factory() as session:
+            try:
+                return await check_live_strategy(
+                    SqlStrategyReader(session), strategy=strategy, market=market
+                )
+            finally:
+                await session.rollback()
+
+    async def settled(self, roots: Sequence[str]) -> Mapping[str, Any]:
+        from app.services.execution_intent_gateway.kis_live_final_fill import (
+            read_live_settlement,
+        )
+
+        async with self._session_factory() as session:
+            await session.execute(text("SET TRANSACTION READ ONLY"))
+            try:
+                return await read_live_settlement(session, roots)
+            finally:
+                await session.rollback()
 
 
 async def _prior_intents(
