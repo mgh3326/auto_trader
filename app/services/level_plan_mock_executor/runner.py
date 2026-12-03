@@ -323,10 +323,17 @@ class Executor:
     async def _save(self, cid: str, leg: core.LegView, evidence: Any) -> None:
         if evidence.filled_qty < leg.filled_qty:
             raise ValueError("broker cumulative fill quantity regressed")
+        status = _leg_status(evidence)
+        if (
+            leg.status == status
+            and leg.filled_qty == evidence.filled_qty
+            and leg.net_qty is not None
+        ):
+            return  # unchanged evidence: no journal write
         buy = leg.side == "buy"
         await self.recorder.update(
             cid,
-            status=_leg_status(evidence),
+            status=status,
             broker_order_id=evidence.broker_order_id,
             opened_at=self._now()
             if evidence.filled_qty and leg.leg == "entry"

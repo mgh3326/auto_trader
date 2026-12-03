@@ -1,0 +1,417 @@
+"""Executor runs against a fake venue and an in-memory journal (hk 8211)."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+
+import httpx
+import pytest
+
+from app.services.level_plan_mock_executor import runner as runner_module
+from app.services.level_plan_mock_executor.constants import GATE_ENV, LOCKED_LIMITS
+from app.services.level_plan_mock_executor.journal import client_order_id
+from app.services.level_plan_mock_executor.runner import Executor, RunAborted
+
+from .helpers import (
+    NOW,
+    D,
+    FakeAdapter,
+    FakeRecorder,
+    FakeVenue,
+    batch_payload,
+    plan,
+)
+
+pytestmark = pytest.mark.unit
+
+
+class Env:
+    def __init__(self, *payloads, venue=None, recorder=None):
+        self.now = NOW
+        self.venue = venue or FakeVenue()
+        self.recorder = recorder or FakeRecorder()
+        self.payloads = list(payloads)
+        self.adapter = FakeAdapter(self.venue, lambda: self.now)
+        self.reads = 0
+
+    async def read_plans(self):
+        self.reads += 1
+        return self.payloads[-1] if self.payloads else None
+
+    def executor(self, *, confirm=True) -> Executor:
+        return Executor(
+            adapter=self.adapter,
+            recorder=self.recorder,
+            read_plans=self.read_plans,
+            confirm=confirm,
+            dry_run=not confirm,
+            clock=lambda: self.now,
+        )
+
+    async def run(self, *, confirm=True) -> dict:
+        return await self.executor(confirm=confirm).run()
+
+    def cid(self, leg, seq=0, *, plan_id=11, version=4):
+        return client_order_id("binance_spot_demo", plan_id, version, leg, seq)
+
+
+@pytest.fixture(autouse=True)
+def _gate(monkeypatch):
+    monkeypatch.setenv(GATE_ENV, "true")
+
+
+def decisions(report, kind):
+    return [d for d in report["decisions"] if d["decision"] == kind]
+
+
+@pytest.mark.asyncio
+async def test_entry_then_target_after_proven_fill():
+    env = Env(batch_payload(plan()))
+    report = await env.run()
+
+    entry, target = env.cid("entry"), env.cid("target")
+    assert env.venue.sent == [entry, target]
+    assert report["errors"] == []
+    assert report["entries_started"] == 1
+
+    e, t = env.recorder.rows[entry], env.recorder.rows[target]
+    assert (e.side, e.status, e.meta["filled_qty"]) == ("buy", "filled", "2")
+    assert (t.side, t.status) == ("sell", "accepted")
+    # the target sells what the venue proved received (fee-net), at the plan target
+    assert t.qty == D("1.998")
+    assert env.venue.orders[target]["price"] == D("110")
+    # every leg is journaled with its plan lineage
+    for row in (e, t):
+        assert row.strategy_id == "level_plan.level-plan-v2-rule-1"
+        assert row.meta["plan_id"] == 11
+        assert row.meta["plan_version"] == 4
+        assert row.meta["batch_id"] == 3
+        assert row.meta["scoring_run_id"] == "run-1"
+        assert row.account_ref == "fp-test"
+    assert env.recorder.lock_depth == 0
+
+
+@pytest.mark.asyncio
+async def test_entry_never_priced_above_plan_upper_bound():
+    env = Env(batch_payload(plan(price_lower=D("100.004"), price_upper=D("100.006"))))
+    await env.run()
+    # tick 0.01 rounds the limit down, never above the plan's own bounds
+    assert env.venue.orders[env.cid("entry")]["price"] == D("100")
+
+
+@pytest.mark.asyncio
+async def test_replayed_run_and_restart_never_send_twice():
+    env = Env(batch_payload(plan()))
+    await env.run()
+    first = list(env.venue.sent)
+    writes = env.recorder.writes
+
+    await env.run()  # replay
+    assert env.venue.sent == first
+
+    # restart: a brand-new adapter and executor over the same journal and venue
+    env.adapter = FakeAdapter(env.venue, lambda: env.now)
+    await env.run()
+    assert env.venue.sent == first
+    assert env.recorder.writes == writes
+
+
+@pytest.mark.asyncio
+async def test_restated_plan_with_new_plan_id_never_enters_twice():
+    env = Env(batch_payload(plan(plan_id=11)))
+    await env.run()
+    sent = list(env.venue.sent)
+    # the next batch restates the same execution fields: new row, same version
+    env.payloads.append(batch_payload(plan(plan_id=99, batch_id=4), batch_id=4))
+    await env.run()
+    assert env.venue.sent == sent
+    assert not [
+        c for c in env.recorder.rows if c != env.cid("entry") and c != env.cid("target")
+    ]
+
+
+@pytest.mark.asyncio
+async def test_crash_between_record_and_claim_resumes_with_the_same_id():
+    env = Env(batch_payload(plan()))
+    original = env.recorder.claim
+    calls = 0
+
+    async def crash_once(cid):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("process died before the CAS")
+        return await original(cid)
+
+    env.recorder.claim = crash_once
+    report = await env.run()
+    assert env.venue.sent == []
+    assert report["errors"][0]["error_class"] == "RuntimeError"
+    assert env.recorder.rows[env.cid("entry")].status == "planned"
+
+    report = await env.run()
+    assert env.venue.sent[0] == env.cid("entry")
+    assert env.venue.sent.count(env.cid("entry")) == 1
+    assert report["errors"] == []
+
+
+@pytest.mark.asyncio
+async def test_uncertain_send_is_not_resent():
+    env = Env(batch_payload(plan()))
+    env.venue.fail_next_place = httpx.ConnectError("reset after the POST")
+    report = await env.run()
+    entry = env.cid("entry")
+    assert env.venue.sent == []
+    assert env.recorder.rows[entry].status == "uncertain"
+    assert decisions(report, "uncertain")
+
+    env.venue.hide_orders = True  # venue answers -2013, absence is unproven
+    for _ in range(3):
+        await env.run()
+    assert env.venue.sent == []
+    assert env.recorder.rows[entry].status == "uncertain"
+    assert not env.recorder.rows[entry].meta.get("no_order_proven")
+
+
+@pytest.mark.asyncio
+async def test_uncertain_send_that_landed_is_bound_by_evidence_not_resent():
+    env = Env(batch_payload(plan()))
+    entry = env.cid("entry")
+    original = env.adapter.place_limit
+
+    async def lands_then_errors(**kw):
+        await original(**kw)
+        raise httpx.ReadTimeout("response lost")
+
+    env.adapter.place_limit = lands_then_errors
+    report = await env.run()
+    # the leg went uncertain, then the same run's evidence lookup bound it
+    assert decisions(report, "uncertain")
+    row = env.recorder.rows[entry]
+    assert row.status == "filled" and row.broker_order_id == "1001"
+    assert env.venue.sent == [entry, env.cid("target")]
+    assert env.venue.sent.count(entry) == 1
+
+
+@pytest.mark.asyncio
+async def test_confirmed_absence_closes_the_leg_without_a_resend():
+    env = Env(batch_payload(plan()))
+    entry = env.cid("entry")
+    env.venue.fail_next_place = httpx.ConnectError("never reached the venue")
+    await env.run()
+    env.venue.hide_orders = True
+    env.adapter.absent = True
+    await env.run()
+    assert env.recorder.rows[entry].status == "rejected"
+    env.adapter.absent = False
+    await env.run()
+    # one entry per plan version: the rejected leg is not replaced
+    assert env.venue.sent == []
+
+
+@pytest.mark.asyncio
+async def test_stop_cancels_target_then_sells_remaining_position():
+    env = Env(batch_payload(plan()))
+    env.venue.auto_fill = True
+    await env.run()
+    target = env.cid("target")
+    assert env.recorder.rows[target].status == "accepted"
+
+    env.venue.ask, env.venue.bid = D("94.5"), D("94")
+    report = await env.run()
+    stop = env.cid("stop", 0)
+    assert env.venue.cancels == [target]
+    assert env.venue.sent[-1] == stop
+    assert env.recorder.rows[target].status == "canceled"
+    order = env.venue.orders[stop]
+    assert (order["side"], order["price"], order["qty"]) == (
+        "sell",
+        D("94"),
+        D("1.998"),
+    )
+    assert env.recorder.rows[stop].status == "filled"
+    assert report["errors"] == []
+
+    # the episode is flat and latched: further runs do nothing
+    sent = list(env.venue.sent)
+    env.venue.bid = D("120")
+    await env.run()
+    assert env.venue.sent == sent
+
+
+@pytest.mark.asyncio
+async def test_stop_cancels_a_working_entry_and_sells_the_partial_fill():
+    env = Env(batch_payload(plan()))
+    env.venue.auto_fill = False
+    await env.run()
+    entry = env.cid("entry")
+    env.venue.fill(entry, D("0.5"))
+    env.venue.ask, env.venue.bid = D("94.5"), D("94")
+    await env.run()
+    assert env.venue.cancels == [entry]
+    assert env.recorder.rows[entry].status == "filled"
+    stop = env.venue.orders[env.cid("stop", 0)]
+    assert stop["qty"] == D("0.499")  # 0.5 less commission, floored to the step
+    assert env.cid("target") not in env.venue.orders
+
+
+@pytest.mark.asyncio
+async def test_expiry_cancels_a_working_entry():
+    env = Env(batch_payload(plan()))
+    env.venue.auto_fill = False
+    await env.run()
+    entry = env.cid("entry")
+    assert env.recorder.rows[entry].status == "accepted"
+    env.now = NOW + timedelta(hours=7)
+    await env.run()
+    assert env.venue.cancels == [entry]
+    assert env.recorder.rows[entry].status == "canceled"
+    assert env.cid("target") not in env.venue.orders
+
+
+@pytest.mark.asyncio
+async def test_newer_plan_version_supersedes_entry_but_exits_continue():
+    env = Env(batch_payload(plan()))
+    await env.run()  # v4: filled entry, resting target
+    target = env.cid("target")
+    assert env.recorder.rows[target].status == "accepted"
+
+    env.venue.ask, env.venue.bid = D("99"), D("98.8")
+    env.payloads.append(
+        batch_payload(plan(plan_id=21, version=5, batch_id=4), batch_id=4)
+    )
+    await env.run()
+    # v5 enters; v4's target keeps resting and is not cancelled
+    assert env.cid("entry", plan_id=21, version=5) in env.venue.sent
+    assert env.venue.cancels == []
+    assert env.recorder.rows[target].status == "accepted"
+
+
+@pytest.mark.asyncio
+async def test_superseded_version_gets_no_new_entry():
+    env = Env(batch_payload(plan(plan_id=21, version=5)))
+    env.recorder = FakeRecorder()
+    await env.run()
+    sent = list(env.venue.sent)
+    assert env.cid("entry", plan_id=21, version=5) in sent
+    # a journal-less v4 would have been the older version; it is not in the batch
+    assert env.cid("entry") not in sent
+
+
+@pytest.mark.asyncio
+async def test_new_version_cancels_a_working_old_entry_and_blocks_its_target():
+    env = Env(batch_payload(plan()))
+    env.venue.auto_fill = False
+    await env.run()
+    old_entry = env.cid("entry")
+    env.payloads.append(
+        batch_payload(plan(plan_id=21, version=5, batch_id=4), batch_id=4)
+    )
+    await env.run()
+    assert old_entry in env.venue.cancels
+    assert env.recorder.rows[old_entry].status == "canceled"
+
+
+@pytest.mark.asyncio
+async def test_per_run_new_entry_cap():
+    plans = [
+        plan(plan_id=100 + i, symbol=f"C{i}USDT", scoring_rank=i) for i in range(8)
+    ]
+    env = Env(batch_payload(*plans))
+    report = await env.run()
+    entries = [c for c in env.venue.sent if "-e0-" in c]
+    assert len(entries) == LOCKED_LIMITS["max_new_entries_per_run"] == 5
+    assert report["entries_started"] == 5
+    # ranked first: C0..C4 won the budget
+    assert {env.venue.orders[c]["symbol"] for c in entries} == {
+        f"C{i}USDT" for i in range(5)
+    }
+    assert any(
+        d["reason"] == "entry_budget_exhausted" for d in decisions(report, "hold")
+    )
+
+
+@pytest.mark.asyncio
+async def test_preflight_refusal_leaves_the_leg_planned_then_resumes():
+    env = Env(batch_payload(plan()))
+    env.venue.balances["USDT"] = D("1")
+    report = await env.run()
+    entry = env.cid("entry")
+    assert env.venue.sent == []
+    assert env.recorder.rows[entry].status == "planned"
+    assert (
+        decisions(report, "preflight_refused")[0]["reason"]
+        == "insufficient_quote_balance"
+    )
+
+    env.venue.balances["USDT"] = D("100000")
+    await env.run()
+    assert env.venue.sent[0] == entry and env.venue.sent.count(entry) == 1
+
+
+@pytest.mark.asyncio
+async def test_dry_run_writes_nothing_and_prints_decisions():
+    env = Env(batch_payload(plan()))
+    report = await env.run(confirm=False)
+    assert env.recorder.writes == 0 and env.recorder.rows == {}
+    assert env.venue.sent == [] and env.venue.cancels == []
+    assert env.recorder.lock_depth == 0
+    (placed,) = decisions(report, "would_place")
+    assert (
+        placed["leg"] == "entry" and placed["price"] == "100" and placed["qty"] == "2"
+    )
+    assert report["mode"] == "dry_run"
+
+
+@pytest.mark.asyncio
+async def test_dry_run_on_an_open_episode_does_not_cancel_or_send():
+    env = Env(batch_payload(plan()))
+    await env.run()
+    sent, writes = list(env.venue.sent), env.recorder.writes
+    env.venue.ask, env.venue.bid = D("94.5"), D("94")
+    report = await env.run(confirm=False)
+    assert env.venue.sent == sent and env.venue.cancels == []
+    assert env.recorder.writes == writes
+    assert [d["decision"] for d in report["decisions"]] == ["cancel"]
+    assert report["decisions"][0]["executed"] is False
+
+
+@pytest.mark.asyncio
+async def test_gate_off_refuses_before_any_read(monkeypatch):
+    monkeypatch.delenv(GATE_ENV)
+    env = Env(batch_payload(plan()))
+    with pytest.raises(ValueError, match=GATE_ENV):
+        await env.run()
+    assert env.reads == 0 and env.adapter.quote_calls == 0
+
+
+def test_executor_needs_exactly_one_mode():
+    env = Env()
+    for confirm, dry in ((True, True), (False, False)):
+        with pytest.raises(ValueError):
+            Executor(
+                adapter=env.adapter,
+                recorder=env.recorder,
+                read_plans=env.read_plans,
+                confirm=confirm,
+                dry_run=dry,
+            )
+
+
+@pytest.mark.asyncio
+async def test_rate_limit_aborts_the_run_after_marking_the_leg_uncertain():
+    env = Env(batch_payload(plan()))
+    response = httpx.Response(429, request=httpx.Request("POST", "https://x"))
+    env.venue.fail_next_place = httpx.HTTPStatusError(
+        "limited", request=response.request, response=response
+    )
+    with pytest.raises(RunAborted):
+        await env.run()
+    assert env.recorder.rows[env.cid("entry")].status == "uncertain"
+
+
+def test_plan_views_reads_a_v2_payload():
+    (view,) = runner_module.plan_views(batch_payload(plan()))
+    assert (view.plan_id, view.version, view.symbol) == (11, 4, "ETHUSDT")
+    assert view.price_lower == D("100") and view.target_price == D("110")
+    assert runner_module.plan_views(None) == []

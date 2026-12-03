@@ -109,12 +109,21 @@ class FakeVenue:
         self.fail_next_place: Exception | None = None
         self.hide_orders = False  # -2013 for everything (an order that never landed)
         self.counter = 0
+        self.auto_fill = True  # a marketable limit fills at once
 
     def fill(self, cid: str, qty: Decimal | None = None) -> None:
         order = self.orders[cid]
         want = order["qty"] if qty is None else qty
+        delta = want - order["filled"]
         order["filled"] = want
         order["status"] = "FILLED" if want == order["qty"] else "PARTIALLY_FILLED"
+        base = order["symbol"].removesuffix("USDT")
+        if order["side"] == "buy":
+            self.balances["USDT"] -= delta * order["price"]
+            self.balances[base] = self.balances.get(base, D("0")) + delta * D("0.999")
+        else:
+            self.balances[base] -= delta
+            self.balances["USDT"] += delta * order["price"]
 
 
 class FakeAdapter:
@@ -179,9 +188,9 @@ class FakeAdapter:
         }
         self.v.orders[client_order_id] = order
         # a marketable limit fills at once
-        if side == "buy" and self.v.ask <= price:
+        if self.v.auto_fill and side == "buy" and self.v.ask <= price:
             self.v.fill(client_order_id)
-        if side == "sell" and self.v.bid >= price:
+        if self.v.auto_fill and side == "sell" and self.v.bid >= price:
             self.v.fill(client_order_id)
         return self._evidence(order)
 
