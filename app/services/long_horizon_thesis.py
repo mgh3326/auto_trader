@@ -4,9 +4,16 @@ import re
 from collections.abc import Collection
 from datetime import date, datetime
 from decimal import Decimal
+from typing import Annotated
 
 import sqlalchemy as sa
-from pydantic import BaseModel, Field, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    Field,
+    StringConstraints,
+    model_validator,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.symbol import to_db_symbol
@@ -14,6 +21,31 @@ from app.services.level_plans.vocabulary import EQUITY_MARKETS, SYMBOL_PATTERN
 
 STRATEGY_ID = "long_horizon.thesis.v1"
 THESIS_MARKETS = (*sorted(EQUITY_MARKETS), "upbit")
+
+
+def _supported_market(market: str) -> str:
+    if market not in THESIS_MARKETS:
+        raise ValueError("unsupported_thesis_market")
+    return market
+
+
+AccountRef = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True,
+        pattern=r"^(?:[a-z][a-z0-9_-]*:[0-9a-f]{16}|acct_[0-9a-f]{32})$",
+        max_length=128,
+    ),
+]
+ThesisMarket = Annotated[
+    str, StringConstraints(strip_whitespace=True), AfterValidator(_supported_market)
+]
+
+
+class ThesisFilters(BaseModel):
+    account_ref: AccountRef | None = None
+    market: ThesisMarket | None = None
+
 
 THESES = sa.Table(
     "long_horizon_theses",
@@ -40,11 +72,8 @@ THESES = sa.Table(
 
 
 class ThesisInput(BaseModel, str_strip_whitespace=True):
-    account_ref: str = Field(
-        pattern=r"^(?:[a-z][a-z0-9_-]*:[0-9a-f]{16}|acct_[0-9a-f]{32})$",
-        max_length=128,
-    )
-    market: str
+    account_ref: AccountRef
+    market: ThesisMarket
     symbol: str
     thesis: str = Field(min_length=1)
     invalidate_at_or_below: Decimal | None = Field(default=None, gt=0)
@@ -56,8 +85,6 @@ class ThesisInput(BaseModel, str_strip_whitespace=True):
 
     @model_validator(mode="after")
     def check_scope_and_conditions(self):
-        if self.market not in THESIS_MARKETS:
-            raise ValueError("unsupported_thesis_market")
         self.symbol = self.symbol.upper()
         if self.market in EQUITY_MARKETS:
             self.symbol = to_db_symbol(self.symbol)
@@ -87,7 +114,7 @@ async def append_thesis(db: AsyncSession, thesis: ThesisInput) -> Thesis:
 
 async def latest_theses(
     db: AsyncSession,
-    cutoff: datetime,
+    cutoff: datetime | None = None,
     *,
     market: str | None = None,
     account_refs: Collection[str] | None = None,
@@ -95,7 +122,10 @@ async def latest_theses(
     scope = (THESES.c.account_ref, THESES.c.market, THESES.c.symbol)
     query = (
         sa.select(THESES)
-        .where(THESES.c.created_at <= cutoff)
+        .where(
+            THESES.c.created_at
+            <= (cutoff if cutoff is not None else sa.func.statement_timestamp())
+        )
         .distinct(*scope)
         .order_by(*scope, THESES.c.created_at.desc(), THESES.c.id.desc())
     )

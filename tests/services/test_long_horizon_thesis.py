@@ -160,6 +160,12 @@ async def test_upbit_symbol_is_preserved_on_registration_and_reload():
             stored.update(inputs, id=1, created_at=NOW)
             return SimpleNamespace(mappings=lambda: SimpleNamespace(one=lambda: stored))
         assert query.is_select and stored
+        compiled = query.compile(
+            dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}
+        )
+        assert "created_at <= statement_timestamp()" in str(compiled)
+        assert "= 'upbit'" in str(compiled)
+        assert "IN ('upbit:0123456789abcdef')" in str(compiled)
         return SimpleNamespace(mappings=lambda: [stored])
 
     @asynccontextmanager
@@ -190,10 +196,13 @@ async def test_upbit_symbol_is_preserved_on_registration_and_reload():
             "--commit",
         ]
     )
-    result = await cli.run(register, session, now=NOW)
+    result = await cli.run(register, session)
     assert result["persisted"] and result["thesis"]["symbol"] == "KRW-BTC"
     loaded = await cli.run(
-        cli.parse_args(["list", "--market", "upbit"]), session, now=NOW
+        cli.parse_args(
+            ["list", "--market", " upbit ", "--account-ref", " upbit:0123456789abcdef "]
+        ),
+        session,
     )
     assert loaded["theses"] == [result["thesis"]]
 
@@ -201,3 +210,15 @@ async def test_upbit_symbol_is_preserved_on_registration_and_reload():
 def test_binance_registration_refuses_unsupported_market():
     with pytest.raises(ValidationError, match="unsupported_thesis_market"):
         thesis_input(market="binance", symbol="BTCUSDT")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("flag", "value"), [("--market", "unsupported"), ("--account-ref", "broken")]
+)
+async def test_list_rejects_invalid_filters_before_opening_a_session(flag, value):
+    def never():
+        pytest.fail("invalid filter attempted a DB session")
+
+    with pytest.raises(ValidationError):
+        await cli.run(cli.parse_args(["list", flag, value]), never)

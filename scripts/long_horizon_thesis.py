@@ -6,7 +6,7 @@ import asyncio
 import json
 import sys
 from collections.abc import Callable
-from datetime import UTC, date, datetime
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.services.long_horizon_thesis import (  # noqa: E402
     STRATEGY_ID,
+    ThesisFilters,
     ThesisInput,
     append_thesis,
     latest_theses,
@@ -45,14 +46,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 async def run(
     args: argparse.Namespace,
     session_factory: Callable[[], Any] | None = None,
-    *,
-    now: datetime | None = None,
 ) -> dict[str, Any]:
-    now = now or datetime.now(UTC)
     out: dict[str, Any] = {"strategy_id": STRATEGY_ID}
     thesis = ThesisInput.model_validate(vars(args)) if args.command == "set" else None
     if thesis is not None and not args.commit:
         return {**out, "persisted": False, "thesis": thesis.model_dump(mode="json")}
+    filters = ThesisFilters.model_validate(vars(args)) if thesis is None else None
     if session_factory is None:
         from app.core.db import AsyncSessionLocal
 
@@ -62,10 +61,9 @@ async def run(
             async with db.begin():
                 saved = await append_thesis(db, thesis)
             return {**out, "persisted": True, "thesis": saved.model_dump(mode="json")}
-        account_refs = None if args.account_ref is None else {args.account_ref}
-        rows = await latest_theses(
-            db, now, market=args.market, account_refs=account_refs
-        )
+        assert filters is not None
+        account_refs = None if filters.account_ref is None else {filters.account_ref}
+        rows = await latest_theses(db, market=filters.market, account_refs=account_refs)
         return {**out, "theses": [row.model_dump(mode="json") for row in rows]}
 
 
