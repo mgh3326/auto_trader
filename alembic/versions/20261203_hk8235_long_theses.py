@@ -70,7 +70,10 @@ def upgrade() -> None:
     # expand-contract: contract-step 8235
     op.execute("""
         DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'at_app') THEN
-            GRANT SELECT, INSERT ON review.long_horizon_theses TO at_app;
+            GRANT SELECT ON review.long_horizon_theses TO at_app;
+            GRANT INSERT (account_ref, market, symbol, thesis, invalidate_at_or_below,
+                invalidate_at_or_above, non_price_invalidation, non_price_invalidated,
+                next_review_date, recorded_by) ON review.long_horizon_theses TO at_app;
         END IF; END $$;
     """)
 

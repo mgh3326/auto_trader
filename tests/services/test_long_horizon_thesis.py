@@ -1,5 +1,6 @@
-"""Operator thesis storage, review decisions, and performance evidence."""
+"""Append-only thesis storage and its operator CLI."""
 
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
@@ -105,7 +106,12 @@ def test_append_only_migration_uses_standard_grants_and_row_guard(monkeypatch, c
     ddl = "\n".join(statements)
     assert "BEFORE UPDATE OR DELETE OR TRUNCATE" in ddl
     assert "IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'at_app')" in ddl
-    assert "GRANT SELECT, INSERT ON review.long_horizon_theses TO at_app" in ddl
+    assert "GRANT SELECT ON review.long_horizon_theses TO at_app" in ddl
+    insert_columns = ddl.split("GRANT INSERT (", 1)[1].split(") ON review", 1)[0]
+    assert {column.strip() for column in insert_columns.split(",")} == set(
+        ThesisInput.model_fields
+    )
+    assert "GRANT SELECT, INSERT ON" not in ddl
     assert "at_desk_login" not in ddl
     assert "length(recorded_by) <= 128" in ddl
 
@@ -142,12 +148,56 @@ def test_append_only_migration_uses_standard_grants_and_row_guard(monkeypatch, c
     ]
 
 
-def test_upbit_symbol_is_preserved_on_registration_and_reload():
-    data = thesis_input(market="upbit", symbol="krw-btc")
-    assert data.symbol == "KRW-BTC"
-    assert Thesis(**data.model_dump(), id=1, created_at=NOW).symbol == "KRW-BTC"
+@pytest.mark.asyncio
+async def test_upbit_symbol_is_preserved_on_registration_and_reload():
+    stored = {}
+
+    async def execute(query):
+        if query.is_insert:
+            inputs = query.compile(dialect=postgresql.dialect()).params
+            assert inputs["symbol"] == "KRW-BTC"
+            assert "created_at" not in inputs and "id" not in inputs
+            stored.update(inputs, id=1, created_at=NOW)
+            return SimpleNamespace(mappings=lambda: SimpleNamespace(one=lambda: stored))
+        assert query.is_select and stored
+        return SimpleNamespace(mappings=lambda: [stored])
+
+    @asynccontextmanager
+    async def begin():
+        yield
+
+    @asynccontextmanager
+    async def session():
+        yield SimpleNamespace(execute=execute, begin=begin)
+
+    register = cli.parse_args(
+        [
+            "set",
+            "--account-ref",
+            "upbit:0123456789abcdef",
+            "--market",
+            "upbit",
+            "--symbol",
+            "krw-btc",
+            "--thesis",
+            "durable economics",
+            "--invalidate-at-or-below",
+            "90",
+            "--next-review-date",
+            "2026-12-15",
+            "--recorded-by",
+            "operator:tester",
+            "--commit",
+        ]
+    )
+    result = await cli.run(register, session, now=NOW)
+    assert result["persisted"] and result["thesis"]["symbol"] == "KRW-BTC"
+    loaded = await cli.run(
+        cli.parse_args(["list", "--market", "upbit"]), session, now=NOW
+    )
+    assert loaded["theses"] == [result["thesis"]]
 
 
-def test_binance_registration_refuses_unsupported_report_market():
+def test_binance_registration_refuses_unsupported_market():
     with pytest.raises(ValidationError, match="unsupported_thesis_market"):
         thesis_input(market="binance", symbol="BTCUSDT")
