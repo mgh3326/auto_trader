@@ -257,6 +257,7 @@ tests/services/execution_intent_gateway/test_plan_version.py
 tests/services/execution_intent_gateway/test_plan_version_db.py
 tests/services/execution_intent_gateway/test_query_db.py
 tests/services/execution_intent_gateway/test_store_db.py
+tests/services/execution_intent_gateway/test_toss_live_us_forwarder.py
 tests/services/execution_intent_gateway/test_upbit_db.py
 tests/services/execution_intent_gateway/test_upbit_http_route.py
 tests/services/execution_intent_gateway/test_upbit_static_boundaries.py
