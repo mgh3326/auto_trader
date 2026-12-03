@@ -83,12 +83,15 @@ class _FakeSession:
                 ]
             )
         if "krx_official_daily_market_completions" in text:
-            return _Rows(
-                [
-                    SimpleNamespace(market=market)
-                    for market, rejected_count in self._market_completions
+            market_completions = self._market_completions
+            if "rejected_count = 0" in text:
+                market_completions = [
+                    (market, rejected_count)
+                    for market, rejected_count in market_completions
                     if rejected_count == 0
                 ]
+            return _Rows(
+                [SimpleNamespace(market=market) for market, _ in market_completions]
             )
         if "krx_official_daily" in text:
             return _Rows(self._official)
