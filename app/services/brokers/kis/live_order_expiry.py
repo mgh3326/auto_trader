@@ -313,14 +313,16 @@ def classify_day_order_expiry(
         return "cancelled"
     # A linked cancel's order quantity is the requested quantity. Only a
     # broker-confirmed quantity with no remainder can prove a full cancel.
-    cancelled_quantities = {
-        qty
-        for r in cancel_confirms
-        if _CANCEL_TOKEN in _first(r, _SIDE_NAME_KEYS)
-        and _to_decimal(_first(r, ("rmn_qty",))) == 0
-        and (qty := _to_decimal(_first(r, ("cncl_cfrm_qty",)))) is not None
-        and qty.is_finite()
-    }
+    cancelled_quantities = set()
+    for r in cancel_confirms:
+        if (
+            _CANCEL_TOKEN not in _first(r, _SIDE_NAME_KEYS)
+            or _to_decimal(_first(r, ("rmn_qty",))) != 0
+        ):
+            continue
+        qty = _to_decimal(_first(r, ("cncl_cfrm_qty",)))
+        if qty is not None and qty.is_finite():
+            cancelled_quantities.add(qty)
     if cancelled_quantities:
         for r in direct:
             ord_qty = _to_decimal(_first(r, _ORD_QTY_KEYS))
