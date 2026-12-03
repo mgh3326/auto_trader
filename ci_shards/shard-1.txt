@@ -431,6 +431,7 @@ tests/services/test_kr_preopen_news_brief_service.py
 tests/services/test_kr_quote_price.py
 tests/services/test_live_place_provenance.py
 tests/services/test_live_reconcile_metrics.py
+tests/services/test_long_horizon_thesis.py
 tests/services/test_manual_holdings_leftover.py
 tests/services/test_market_events_prioritization.py
 tests/services/test_market_events_schemas.py
