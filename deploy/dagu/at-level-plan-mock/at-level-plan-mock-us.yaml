@@ -13,6 +13,8 @@
 # credentials and the expected account suffixes) in its env file; without them
 # it refuses before any DB or network access. Registration and the env switches
 # are operator work.
+# The deployed image selects its default arm mode. After paired orders have
+# been sent, follow the broker/ledger rollback contract before changing digests.
 description: "Level plan mock executor: Alpaca paper entries, targets and stops for US sessions"
 schedule:
   - "CRON_TZ=America/New_York * 4-19 * * 1-5"

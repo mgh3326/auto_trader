@@ -409,12 +409,21 @@ async def test_dry_run_reads_decides_and_writes_nothing():
 
 
 @pytest.mark.asyncio
-async def test_arm_scopes_the_strategy_id_the_client_ids_and_the_journal_view():
-    env = Env(us_payload(us_plan()), arm="price_only")
+async def test_arm_scopes_the_strategy_id_the_client_ids_and_the_journal_view(
+    monkeypatch,
+):
+    batch = us_payload(us_plan())
+    batch["scoring_run_id"] = us_plan().scoring_run_id
+
+    async def ranks(payload):
+        return {us_plan().symbol: 1}
+
+    monkeypatch.setattr(runner_module, "read_price_ranks", ranks)
+    env = Env(batch, arm="price_only")
     await env.run()
     entry = env.cid("entry", arm="price_only")
     row = env.recorder.rows[entry]
-    assert row.strategy_id == "level_plan.level-plan-v2-rule-1.price_only"
+    assert row.strategy_id == "level_plan.v1.price_only"
     assert row.meta["arm"] == "price_only"
     assert entry != env.cid("entry")
 
@@ -623,3 +632,345 @@ async def test_a_target_retired_on_a_stop_keeps_the_stop_latched_across_a_restar
     sells = [r for r in env.fake.submitted if r.side == "sell"]
     assert sells and sells[-1].qty == D("2")
     assert env.recorder.rows[env.cid("stop")].status == "filled"
+
+
+@pytest.mark.asyncio
+async def test_cli_both_reads_once_and_sends_one_entry_per_arm_then_replays(
+    monkeypatch,
+):
+    from scripts import level_plan_mock_executor as cli
+
+    common = us_plan()
+    batch = us_payload(common)
+    batch["scoring_run_id"] = common.scoring_run_id
+    env = Env(batch)
+    reads = []
+
+    async def read_plans():
+        reads.append(batch)
+        return batch
+
+    async def read_ranks(payload):
+        assert payload is batch
+        return {common.symbol: 1}
+
+    async def build(**kwargs):
+        return env.adapter
+
+    monkeypatch.setattr(
+        cli, "Executor", lambda **kwargs: Executor(clock=lambda: env.fake.now, **kwargs)
+    )
+    monkeypatch.setattr(cli, "build_alpaca_paper_adapter", build)
+    monkeypatch.setattr(cli, "read_us_plans", read_plans)
+    monkeypatch.setattr(cli, "MockStrategyRecorder", lambda: env.recorder)
+    monkeypatch.setattr(runner_module, "read_price_ranks", read_ranks)
+
+    report = await cli.run(venue=VENUE, confirm=True, arm="both")
+    assert reads == [batch]
+    assert report["errors"] == []
+    assert [
+        report["arms"][arm]["entries_started"] for arm in ("full_score", "price_only")
+    ] == [1, 1]
+    entries = [row for row in env.recorder.rows.values() if row.meta["leg"] == "entry"]
+    assert len({row.client_order_id for row in entries}) == 2
+    assert {row.strategy_id for row in entries} == {
+        "level_plan.v1.full_score",
+        "level_plan.v1.price_only",
+    }
+    assert {row.symbol for row in entries} == {common.symbol}
+    assert len(env.fake.submitted) == 4  # both buys and their targets
+    assert all(order.side == "buy" for order in env.fake.submitted[:2])
+
+    replay = await cli.run(venue=VENUE, confirm=True, arm="both")
+    assert replay["errors"] == []
+    assert len(env.fake.submitted) == 4
+
+
+@pytest.mark.asyncio
+async def test_paired_dry_run_uses_each_arms_top_five_from_one_scoring_run(monkeypatch):
+    plans = [us_plan(symbol=f"T{i}", scoring_rank=i, plan_id=i) for i in range(1, 7)]
+    batch = us_payload(*plans)
+    batch["scoring_run_id"] = plans[0].scoring_run_id
+    env = Env(batch)
+
+    async def read_ranks(payload):
+        return {plan.symbol: 7 - plan.scoring_rank for plan in plans}
+
+    monkeypatch.setattr(runner_module, "read_price_ranks", read_ranks)
+    result = await runner_module.run_paired(
+        env.executor(confirm=False, arm="full_score"),
+        env.executor(confirm=False, arm="price_only"),
+    )
+    assert result["errors"] == []
+    assert [
+        decision["symbol"] for decision in result["arms"]["full_score"]["decisions"]
+    ] == ["T1", "T2", "T3", "T4", "T5"]
+    assert [
+        decision["symbol"] for decision in result["arms"]["price_only"]["decisions"]
+    ] == ["T6", "T5", "T4", "T3", "T2"]
+    assert not env.recorder.rows and not env.fake.submitted
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "recovery",
+    [
+        "both_planned",
+        "one_filled",
+        "reranked_planned",
+        "canceled_legacy",
+        "filled_legacy",
+        "missing_run",
+        "missing_price_rank",
+    ],
+)
+async def test_paired_recovery_runs_both_entries_before_a_new_target(
+    monkeypatch, recovery
+):
+    common = us_plan()
+    batch = us_payload(common)
+    batch["scoring_run_id"] = common.scoring_run_id
+    env = Env(batch)
+
+    rank_by_symbol = {common.symbol: 1}
+    scoring_available = True
+
+    async def ranks(payload):
+        return None if not scoring_available else rank_by_symbol
+
+    monkeypatch.setattr(runner_module, "read_price_ranks", ranks)
+    full_id = env.cid("entry", arm="full_score")
+    price_id = env.cid("entry", arm="price_only")
+    if recovery in {
+        "both_planned",
+        "reranked_planned",
+        "missing_run",
+        "missing_price_rank",
+    }:
+        env.fake.buying_power = D(0)
+        await runner_module.run_paired(
+            env.executor(arm="full_score"), env.executor(arm="price_only")
+        )
+        assert [env.recorder.rows[cid].status for cid in (full_id, price_id)] == [
+            "planned",
+            "planned",
+        ]
+        env.fake.buying_power = D(100000)
+        if recovery == "reranked_planned":
+            refreshed = us_plan(scoring_run_id="run-2")
+            env.payloads.append({**us_payload(refreshed), "scoring_run_id": "run-2"})
+            others = [
+                us_plan(symbol=f"T{i}", plan_id=100 + i, scoring_run_id="run-2")
+                for i in range(5)
+            ]
+            env.payloads[-1]["plans"].extend(us_payload(*others)["plans"])
+            rank_by_symbol.update({plan.symbol: i + 1 for i, plan in enumerate(others)})
+            rank_by_symbol[common.symbol] = 6
+        if recovery == "missing_run":
+            scoring_available = False
+        if recovery == "missing_price_rank":
+            rank_by_symbol.clear()
+    else:
+        # Persist the state of an interrupted pass immediately after one entry.
+        await env.executor(arm="full_score")._work(common, {}, passes=1)
+        assert env.recorder.rows[full_id].status == "filled"
+        if recovery in {"canceled_legacy", "filled_legacy"}:
+            from app.services.level_plan_mock_executor.journal import leg_intent
+
+            legacy = await env.recorder.record(
+                leg_intent(
+                    venue=VENUE,
+                    account_ref=env.adapter.account_ref,
+                    plan=common,
+                    leg="entry",
+                    seq=0,
+                    side="buy",
+                    qty=D(2),
+                    price=D(100),
+                    recorded_at=env.fake.now,
+                    bind_account=True,
+                    arm="trial" if recovery == "filled_legacy" else None,
+                )
+            )
+            await env.recorder.claim(legacy.client_order_id)
+            if recovery == "filled_legacy":
+                await env.recorder.update(
+                    legacy.client_order_id,
+                    status="filled",
+                    entry_price=D(100),
+                    opened_at=env.fake.now,
+                    meta={"filled_qty": "2", "net_qty": "2"},
+                )
+                env.fake.positions[common.symbol] += D(2)
+            else:
+                await env.recorder.update(legacy.client_order_id, status="canceled")
+
+    report = await runner_module.run_paired(
+        env.executor(arm="full_score"), env.executor(arm="price_only")
+    )
+    if recovery in {"missing_run", "missing_price_rank"}:
+        assert env.recorder.rows[price_id].status == "planned"
+        assert any(
+            decision.get("reason") == "scoring_rank_unavailable"
+            for decision in report["arms"]["price_only"]["decisions"]
+        )
+        if recovery == "missing_run":
+            assert env.recorder.rows[full_id].status == "planned"
+            assert not env.fake.submitted
+        return
+    common_orders = [
+        order for order in env.fake.submitted if order.symbol == common.symbol
+    ]
+    assert [order.client_order_id for order in common_orders[:2]] == [full_id, price_id]
+    assert len(common_orders) == (5 if recovery == "filled_legacy" else 4)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("legacy_arm", [None, "trial"])
+async def test_full_score_keeps_both_historical_positions_separate(legacy_arm):
+    import hashlib
+
+    from app.services.level_plan_mock_executor.journal import leg_intent
+
+    common = us_plan()
+    batch = us_payload(common)
+    batch["scoring_run_id"] = common.scoring_run_id
+    env = Env(batch)
+    text = f"level-plan-mock|{VENUE}|11|4|entry|0|arm=full_score|account={env.adapter.account_ref}"
+    labelled_id = "lpm-e0-" + hashlib.sha256(text.encode()).hexdigest()[:22]
+    from dataclasses import replace
+
+    for arm, cid in [
+        (legacy_arm, env.cid("entry", arm=legacy_arm)),
+        ("full_score", labelled_id),
+    ]:
+        intent = leg_intent(
+            venue=VENUE,
+            account_ref=env.adapter.account_ref,
+            plan=common,
+            leg="entry",
+            seq=0,
+            side="buy",
+            qty=D(2),
+            price=D(100),
+            recorded_at=env.fake.now,
+            arm=arm,
+            bind_account=True,
+        )
+        await env.recorder.record(replace(intent, client_order_id=cid))
+        await env.recorder.claim(cid)
+        await env.recorder.update(
+            cid,
+            status="filled",
+            entry_price=D(100),
+            opened_at=env.fake.now,
+            meta={"filled_qty": "2", "net_qty": "2"},
+        )
+    env.fake.positions[common.symbol] = D(4)
+    result = await env.run(arm="full_score")
+    assert result["errors"] == []
+    assert result["entries_started"] == 0
+    assert len(env.fake.submitted) == 2
+    assert all(order.side == "sell" for order in env.fake.submitted)
+    assert len({order.client_order_id for order in env.fake.submitted}) == 2
+
+
+@pytest.mark.asyncio
+async def test_terminal_peer_does_not_delay_target_past_unrelated_abort(monkeypatch):
+    from app.services.level_plan_mock_executor.journal import leg_intent
+
+    common = us_plan()
+    other = us_plan(symbol="OTHER", plan_id=15, scoring_rank=None)
+    batch = {**us_payload(common, other), "scoring_run_id": common.scoring_run_id}
+    env = Env(batch)
+
+    async def ranks(payload):
+        return {common.symbol: 1, other.symbol: 2}
+
+    monkeypatch.setattr(runner_module, "read_price_ranks", ranks)
+    await env.executor(arm="full_score")._work(common, {}, passes=1)
+    peer = await env.recorder.record(
+        leg_intent(
+            venue=VENUE,
+            account_ref=env.adapter.account_ref,
+            plan=common,
+            leg="entry",
+            seq=0,
+            side="buy",
+            qty=D(2),
+            price=D(100),
+            recorded_at=env.fake.now,
+            bind_account=True,
+            arm="price_only",
+        )
+    )
+    await env.recorder.claim(peer.client_order_id)
+    await env.recorder.update(peer.client_order_id, status="rejected")
+    original_quote = env.adapter.quote
+
+    async def quote(symbol):
+        if symbol == other.symbol:
+            raise AlpacaPaperRequestError("HTTP 429", status_code=429)
+        return await original_quote(symbol)
+
+    monkeypatch.setattr(env.adapter, "quote", quote)
+    with pytest.raises(RunAborted):
+        await runner_module.run_paired(
+            env.executor(arm="full_score"), env.executor(arm="price_only")
+        )
+    assert [order.side for order in env.fake.submitted] == ["buy", "sell"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("arm", ["full_score", "price_only"])
+async def test_rollout_adopts_legacy_planned_entry_for_the_entire_report(
+    monkeypatch, arm
+):
+    from dataclasses import replace
+
+    from app.services.level_plan_mock_executor.journal import leg_intent
+    from scripts.level_plan_arm_report import summarize
+
+    common = us_plan()
+    batch = {**us_payload(common), "scoring_run_id": common.scoring_run_id}
+    env = Env(batch)
+    legacy_strategy = f"level_plan.{common.rule_version}.{arm}"
+    intent = leg_intent(
+        venue=VENUE,
+        account_ref=env.adapter.account_ref,
+        plan=common,
+        leg="entry",
+        seq=0,
+        side="buy",
+        qty=D(2),
+        price=D(100),
+        recorded_at=env.fake.now,
+        arm=arm,
+        bind_account=True,
+    )
+    await env.recorder.record(replace(intent, strategy_id=legacy_strategy))
+
+    async def ranks(payload):
+        return {common.symbol: 1}
+
+    monkeypatch.setattr(runner_module, "read_price_ranks", ranks)
+    env.fake.buying_power = D(0)
+    await env.run(arm=arm)
+    assert not env.recorder.rows[intent.client_order_id].meta.get("comparison_adopted")
+    env.fake.buying_power = D(100000)
+    await env.run(arm=arm)
+    start, end = env.fake.now, env.fake.now + timedelta(hours=1)
+
+    def metrics():
+        return summarize(env.recorder.rows.values(), venue=VENUE, start=start, end=end)[
+            "arms"
+        ][arm]
+
+    assert env.recorder.rows[intent.client_order_id].strategy_id == legacy_strategy
+    assert metrics()["entries"] == 1
+    assert metrics()["open_positions"] == 1
+    env.fake.fill(env.cid("target", arm=arm))
+    await env.run(arm=arm)
+    assert metrics()["closed_round_trips"] == 1
+    assert metrics()["open_positions"] == 0
+    assert D(metrics()["net_pnl"]) == D("19.79")

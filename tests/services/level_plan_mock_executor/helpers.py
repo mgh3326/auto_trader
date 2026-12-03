@@ -259,12 +259,14 @@ class FakeRecorder:
     async def get(self, cid):
         return self.rows.get(cid)
 
-    async def claim(self, cid):
+    async def claim(self, cid, *, comparison_adopted=False):
         row = self.rows[cid]
         if row.status != "planned":
             return False
         self.writes += 1
         row.status = "sending"
+        if comparison_adopted:
+            row.meta["comparison_adopted"] = True
         return True
 
     async def update(
@@ -296,7 +298,13 @@ class FakeRecorder:
         return row
 
     async def list_orders(self, *, venue, account_ref=None, strategy_id=None):
-        return [r for r in self.rows.values() if r.venue == venue]
+        return [
+            row
+            for row in self.rows.values()
+            if row.venue == venue
+            and (account_ref is None or row.account_ref == account_ref)
+            and (strategy_id is None or row.strategy_id == strategy_id)
+        ]
 
     async def retire_planned_exit(self, cid, *, reason):
         row = self.rows[cid]
