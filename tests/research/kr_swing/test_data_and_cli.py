@@ -96,8 +96,15 @@ def test_report_run_writes_aggregates_only_and_the_diagnostic_needs_the_flag(
 
     assert (
         run_module.main(
-            ["report", "--export-dir", str(root), "--private-dir", str(private),
-             "--out-dir", str(out)]
+            [
+                "report",
+                "--export-dir",
+                str(root),
+                "--private-dir",
+                str(private),
+                "--out-dir",
+                str(out),
+            ]
         )
         == 0
     )
@@ -111,8 +118,16 @@ def test_report_run_writes_aggregates_only_and_the_diagnostic_needs_the_flag(
 
     assert (
         run_module.main(
-            ["report", "--export-dir", str(root), "--private-dir", str(tmp_path / "p2"),
-             "--out-dir", str(tmp_path / "r2"), "--confirm-diagnostic-look"]
+            [
+                "report",
+                "--export-dir",
+                str(root),
+                "--private-dir",
+                str(tmp_path / "p2"),
+                "--out-dir",
+                str(tmp_path / "r2"),
+                "--confirm-diagnostic-look",
+            ]
         )
         == 0
     )
@@ -127,7 +142,10 @@ def test_the_report_keeps_the_two_sections_apart_and_carries_the_disclosure(tmp_
     result = evaluate_split(panel, "exploration", date(2015, 1, 1), date(2022, 12, 31))
     text = exploration_report(
         result,
-        {"parquet_sha256": ident.parquet_sha256, "manifest_sha256": ident.manifest_sha256},
+        {
+            "parquet_sha256": ident.parquet_sha256,
+            "manifest_sha256": ident.manifest_sha256,
+        },
         "0" * 64,
         "test",
     )
@@ -143,6 +161,11 @@ def test_the_report_keeps_the_two_sections_apart_and_carries_the_disclosure(tmp_
 def test_the_disclosure_is_verbatim_from_the_corpus_readme():
     readme = (REPO_ROOT / "research/kr_corpus/README.md").read_text()
     start = readme.index("OHLC 트리거 로직")
-    end = readme.index("it must still treat the result as conditional on this limitation.")
-    expected = readme[start : end + len("it must still treat the result as conditional on this limitation.")]
+    end = readme.index(
+        "it must still treat the result as conditional on this limitation."
+    )
+    expected = readme[
+        start : end
+        + len("it must still treat the result as conditional on this limitation.")
+    ]
     assert CORPUS_DISCLOSURE.replace("\n\n", "\n\n") == expected

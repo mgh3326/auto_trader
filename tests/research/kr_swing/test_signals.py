@@ -33,7 +33,9 @@ def test_breakout_high_of_the_signal_session_itself_is_excluded():
     close = _flat_then_jump(101.0)
     high = list(close)
     high[250] = 500.0  # today's high must not raise the bar to beat
-    feats = compute_features(panel_of(listing_rows("AAA", DAYS, close=close, high=high)))
+    feats = compute_features(
+        panel_of(listing_rows("AAA", DAYS, close=close, high=high))
+    )
     assert feats.breakout[0, 250]
 
 

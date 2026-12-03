@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 
 import pandas as pd
 
@@ -62,7 +62,7 @@ def listing_rows(
                 "close": None if st == "invalid_ohlc" else c,
                 "volume": float(at(volume, k, 1_000_000.0)) if known else None,
                 "available_at": datetime(
-                    days[k].year, days[k].month, days[k].day, 7, tzinfo=timezone.utc
+                    days[k].year, days[k].month, days[k].day, 7, tzinfo=UTC
                 ),
                 "is_terminal_session": terminal_at is not None and k == terminal_at,
                 "terminal_outcome": "statutory_cause"

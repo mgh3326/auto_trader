@@ -139,12 +139,16 @@ def score_signal(panel: Panel, i: int, j: int, e_end: int) -> dict[str, Any]:
     for k in HORIZONS:
         row[f"d{k}"] = NAN
         row[f"d{k}_state"] = "no_entry"
-    row.update(touch="no_entry", window_state="no_entry", unknown_bars=0, mfe=NAN, mae=NAN)
+    row.update(
+        touch="no_entry", window_state="no_entry", unknown_bars=0, mfe=NAN, mae=NAN
+    )
     if status != "entered":
         return row
     n = j + 1
     ended = int(panel.last_idx[i]) <= e_end and int(panel.terminal_idx[i]) >= 0
     for k in HORIZONS:
-        row[f"d{k}"], row[f"d{k}_state"] = _horizon(panel, i, n, j, k, entry, e_end, ended)
+        row[f"d{k}"], row[f"d{k}_state"] = _horizon(
+            panel, i, n, j, k, entry, e_end, ended
+        )
     row.update(_touch(panel, i, n, j, entry, e_end, ended))
     return row

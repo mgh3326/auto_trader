@@ -75,9 +75,7 @@ def compute_features(panel: Panel) -> Features:
         panel.close,
         np.nan,
     )
-    prior_high = _shift1(
-        _roll(panel.high, BREAKOUT_LOOKBACK, MIN_PRIOR_HIGHS, "max")
-    )
+    prior_high = _shift1(_roll(panel.high, BREAKOUT_LOOKBACK, MIN_PRIOR_HIGHS, "max"))
     prior_known = _shift1(
         _roll(
             np.isfinite(panel.high).astype(np.float64),

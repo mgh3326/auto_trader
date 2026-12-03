@@ -43,16 +43,17 @@ def pct(value: float, digits: int = 2) -> str:
 
 
 def _table(header: list[str], body: list[list[str]]) -> str:
-    lines = ["| " + " | ".join(header) + " |", "|" + "|".join(["---"] * len(header)) + "|"]
+    lines = [
+        "| " + " | ".join(header) + " |",
+        "|" + "|".join(["---"] * len(header)) + "|",
+    ]
     lines += ["| " + " | ".join(row) + " |" for row in body]
     return "\n".join(lines)
 
 
 def _slices(result: SplitResult) -> dict[str, pd.DataFrame]:
     rows = result.rows
-    return {
-        g: rows[rows["group"] == g] if len(rows) else rows for g in C.GROUPS
-    }
+    return {g: rows[rows["group"] == g] if len(rows) else rows for g in C.GROUPS}
 
 
 def section_close_to_close(result: SplitResult) -> str:
@@ -65,8 +66,18 @@ def section_close_to_close(result: SplitResult) -> str:
         f"{result.n_sessions} sessions)",
         "",
         _table(
-            ["group", "signals", "entries", "unfilled", "unfilled rate", "no entry bar",
-             "before-entry in-window", "listings", "dates", "mean missing of prior 200"],
+            [
+                "group",
+                "signals",
+                "entries",
+                "unfilled",
+                "unfilled rate",
+                "no entry bar",
+                "before-entry in-window",
+                "listings",
+                "dates",
+                "mean missing of prior 200",
+            ],
             [
                 [
                     g,
@@ -78,7 +89,9 @@ def section_close_to_close(result: SplitResult) -> str:
                     str(e["in_window_before_entry"]),
                     str(e["distinct_listings"]),
                     str(e["distinct_sessions"]),
-                    "n/a" if math.isnan(e["prior_missing_mean"]) else f"{e['prior_missing_mean']:.1f}",
+                    "n/a"
+                    if math.isnan(e["prior_missing_mean"])
+                    else f"{e['prior_missing_mean']:.1f}",
                 ]
                 for g, e in entry.items()
             ],
@@ -111,8 +124,17 @@ def section_close_to_close(result: SplitResult) -> str:
             )
     out.append(
         _table(
-            ["group", "horizon", "completed n", "mean", "median", "share > 0",
-             "of which delist-settled", "in-window (apart)", "unknown close"],
+            [
+                "group",
+                "horizon",
+                "completed n",
+                "mean",
+                "median",
+                "share > 0",
+                "of which delist-settled",
+                "in-window (apart)",
+                "unknown close",
+            ],
             body,
         )
     )
@@ -142,9 +164,20 @@ def section_ohlc(result: SplitResult) -> str:
         "before a touch could be ruled out.",
         "",
         _table(
-            ["group", "complete windows", "target first", "stop first",
-             "unresolved same-bar", "no touch", "unknown", "MFE mean", "MFE median",
-             "MAE mean", "MAE median", "MFE/MAE n"],
+            [
+                "group",
+                "complete windows",
+                "target first",
+                "stop first",
+                "unresolved same-bar",
+                "no touch",
+                "unknown",
+                "MFE mean",
+                "MFE median",
+                "MAE mean",
+                "MAE median",
+                "MFE/MAE n",
+            ],
             [
                 [
                     g,
@@ -167,14 +200,31 @@ def section_ohlc(result: SplitResult) -> str:
         "In-window entries (window not complete by the split end; touches so far, apart):",
         "",
         _table(
-            ["group", "entries", "target", "stop", "unresolved", "unknown", "pending",
-             "ended (delisted) no touch"],
+            [
+                "group",
+                "entries",
+                "target",
+                "stop",
+                "unresolved",
+                "unknown",
+                "pending",
+                "ended (delisted) no touch",
+            ],
             [
                 [
                     g,
                     str(t["in_window_entries"]),
-                    *(str(t["in_window_touch"][k]) for k in
-                      ("target", "stop", "unresolved", "unknown", "pending", "ended_no_touch")),
+                    *(
+                        str(t["in_window_touch"][k])
+                        for k in (
+                            "target",
+                            "stop",
+                            "unresolved",
+                            "unknown",
+                            "pending",
+                            "ended_no_touch",
+                        )
+                    ),
                 ]
                 for g, t in touch.items()
             ],
@@ -256,7 +306,9 @@ def _disclosure() -> str:
 def exploration_report(
     result: SplitResult, identity: dict[str, Any], digest: str, code: str
 ) -> str:
-    parts = _header("KR swing 200d breakout replay (hk 8230): exploration 2015-2022", digest, "no")
+    parts = _header(
+        "KR swing 200d breakout replay (hk 8230): exploration 2015-2022", digest, "no"
+    )
     parts += [
         "## 요약 (한국어)",
         "",

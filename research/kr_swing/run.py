@@ -26,9 +26,26 @@ EXPLORATION_REPORT = "hk-8230-kr-swing-200d.md"
 DIAGNOSTIC_REPORT = "hk-8230-kr-swing-200d-diagnostic.md"
 
 _PRIVATE_COLUMNS = (
-    "split", "group", "symbol", "session", "status", "reason", "entry",
-    "close_signal", "d1", "d1_state", "d5", "d5_state", "d20", "d20_state",
-    "touch", "window_state", "unknown_bars", "mfe", "mae", "prior_missing",
+    "split",
+    "group",
+    "symbol",
+    "session",
+    "status",
+    "reason",
+    "entry",
+    "close_signal",
+    "d1",
+    "d1_state",
+    "d5",
+    "d5_state",
+    "d20",
+    "d20_state",
+    "touch",
+    "window_state",
+    "unknown_bars",
+    "mfe",
+    "mae",
+    "prior_missing",
 )
 
 
@@ -48,11 +65,15 @@ def _code_sha() -> str:
     try:
         sha = subprocess.run(
             ["git", "-C", str(REPO_ROOT), "rev-parse", "HEAD"],
-            capture_output=True, text=True, check=True,
+            capture_output=True,
+            text=True,
+            check=True,
         ).stdout.strip()
         dirty = subprocess.run(
             ["git", "-C", str(REPO_ROOT), "status", "--porcelain"],
-            capture_output=True, text=True, check=True,
+            capture_output=True,
+            text=True,
+            check=True,
         ).stdout.strip()
     except (OSError, subprocess.CalledProcessError):
         return "unknown"
@@ -83,10 +104,15 @@ def report(args: argparse.Namespace) -> int:
 
     start, end = C.SPLITS["exploration"]
     panel, identity = load_panel(args.export_dir, last_session=end, pins=pins)
-    ident = {"parquet_sha256": identity.parquet_sha256, "manifest_sha256": identity.manifest_sha256}
+    ident = {
+        "parquet_sha256": identity.parquet_sha256,
+        "manifest_sha256": identity.manifest_sha256,
+    }
     result = evaluate_split(panel, "exploration", start, end)
     _write_private(private, result)
-    _write_new(out_dir / EXPLORATION_REPORT, exploration_report(result, ident, digest, code))
+    _write_new(
+        out_dir / EXPLORATION_REPORT, exploration_report(result, ident, digest, code)
+    )
 
     if args.confirm_diagnostic_look:
         d_start, d_end = C.SPLITS["diagnostic"]
@@ -95,7 +121,10 @@ def report(args: argparse.Namespace) -> int:
         )
         d_result = evaluate_split(panel, "diagnostic", d_start, d_end)
         _write_private(private, d_result)
-        _write_new(out_dir / DIAGNOSTIC_REPORT, diagnostic_report(d_result, ident, digest, code))
+        _write_new(
+            out_dir / DIAGNOSTIC_REPORT,
+            diagnostic_report(d_result, ident, digest, code),
+        )
     return 0
 
 

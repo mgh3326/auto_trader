@@ -36,7 +36,9 @@ def entry_table(rows: pd.DataFrame) -> dict[str, Any]:
         "in_window_before_entry": int(status.get("in_window_before_entry", 0)),
         "distinct_listings": int(rows["listing_id"].nunique()),
         "distinct_sessions": int(rows["session"].nunique()),
-        "prior_missing_mean": float(rows.loc[rows["prior_missing"] >= 0, "prior_missing"].mean())
+        "prior_missing_mean": float(
+            rows.loc[rows["prior_missing"] >= 0, "prior_missing"].mean()
+        )
         if n
         else math.nan,
     }
@@ -90,6 +92,13 @@ def touch_table(rows: pd.DataFrame) -> dict[str, Any]:
         "in_window_entries": int(len(pending)),
         "in_window_touch": {
             key: int((pending["touch"] == key).sum())
-            for key in ("target", "stop", "unresolved", "unknown", "pending", "ended_no_touch")
+            for key in (
+                "target",
+                "stop",
+                "unresolved",
+                "unknown",
+                "pending",
+                "ended_no_touch",
+            )
         },
     }
