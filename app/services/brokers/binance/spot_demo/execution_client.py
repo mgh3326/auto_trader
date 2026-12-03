@@ -238,6 +238,21 @@ class BinanceSpotDemoExecutionClient:
             raise ValueError("demo ticker symbol mismatch")
         return Decimal(body["price"])
 
+    async def get_book_ticker(self, *, symbol: str) -> dict[str, Any]:
+        """Unsigned ``GET /api/v3/ticker/bookTicker``: best bid/ask and sizes.
+
+        The REST reply carries no exchange timestamp; callers that need a
+        freshness bound must use their own receipt time of this response.
+        """
+        response = await self._client.get(
+            "/api/v3/ticker/bookTicker", params={"symbol": symbol}
+        )
+        response.raise_for_status()
+        body = response.json()
+        if not isinstance(body, dict) or body.get("symbol") != symbol:
+            raise ValueError("demo bookTicker symbol mismatch")
+        return body
+
     async def get_order_trades(
         self, *, symbol: str, order_id: str
     ) -> list[dict[str, Any]]:
