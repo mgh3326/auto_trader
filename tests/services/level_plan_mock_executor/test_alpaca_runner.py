@@ -106,7 +106,9 @@ async def test_regular_session_orders_carry_no_extended_hours_flag():
 
 @pytest.mark.asyncio
 async def test_after_hours_plan_sends_extended_hours_limits():
-    env = Env(us_payload(us_plan("us_post", expiry=POST + timedelta(hours=2))), now=POST)
+    env = Env(
+        us_payload(us_plan("us_post", expiry=POST + timedelta(hours=2))), now=POST
+    )
     await env.run()
     assert env.fake.submitted[0].extended_hours is True
 

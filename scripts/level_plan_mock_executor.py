@@ -32,13 +32,13 @@ from app.services.level_plan_mock_executor.constants import (
     assert_limits_locked,
     require_executor_enabled,
 )
+from app.services.level_plan_mock_executor.journal import validate_arm
 from app.services.level_plan_mock_executor.runner import (
     Executor,
     RunAborted,
     read_binance_plans,
     read_us_plans,
 )
-from app.services.level_plan_mock_executor.journal import validate_arm
 from app.services.mock_strategy.recorder import MockStrategyRecorder
 
 VENUES = (VENUE_BINANCE_SPOT_DEMO, VENUE_ALPACA_PAPER)
@@ -99,9 +99,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        report = asyncio.run(
-            run(confirm=args.confirm, venue=args.venue, arm=args.arm)
-        )
+        report = asyncio.run(run(confirm=args.confirm, venue=args.venue, arm=args.arm))
     except (
         ValueError,
         RunAborted,

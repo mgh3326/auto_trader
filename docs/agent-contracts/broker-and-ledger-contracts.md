@@ -9,6 +9,7 @@
 - Binance Demo Order Ledger (ROB-298)
 - Binance Spot Demo 읽기 전용 스트림 수집기 (hk 6067, 6033 K4)
 - 레벨 플랜 모의 실행기 — Binance spot demo (hk 8211)
+- 레벨 플랜 모의 실행기 — Alpaca paper, 미국 세션 (hk 8212)
 - Binance Demo 라이브 실행 루프 — 전략 플러그형 (ROB-993)
 - H5-LS-ENV-v1 Futures Demo 수동 어댑터 (847)
 - TREND-TSMOM-v1 Futures Demo 추세추종 패키지 — 상태 코어·실행기·CLI (hk 4702 CT-3, hk 4719 CT-4, hk 4753 CT-5a)
@@ -390,7 +391,7 @@ leg를 새 심볼로 보내고(echo 검증 포함) 저널 `meta.symbol_change`�
 
 운영자 방향 `decision/2026-12-03/at-intraday-validation-direction`(저장 데이터로 실제 사고판다, 모의 베뉴가 세션을 맡으면 모의 먼저). 저장된 레벨 플랜(hk 7464/8002/8003)의 최신 `binance` 배치(USDT 현물, 항상 `mock_only`)의 `active` 매수 플랜을 Binance spot demo(`demo-api.binance.com`)에서 실행하는 수동 CLI다. 🔴 모의 전용이다: 실계좌 브로커·주문·승인·MCP·라우터 모듈을 import하지 않고(정적 AST 테스트 + 새 인터프리터 `sys.modules` 검사), E1 게이트웨이·Fillwire를 쓰지 않는다. 스케줄러 등록 없음(`deploy/dagu/at-level-plan-mock/`은 미등록 사본이며 매분 24/7).
 
-- **표면**: `app/services/level_plan_mock_executor/`(`core` 순수 결정 · `journal` 식별자·episode 읽기 · `adapter` 베뉴 어댑터 · `runner` 한 번의 실행 · `constants` 잠금 상수·게이트) + `scripts/level_plan_mock_executor.py --venue binance_spot_demo [--once] [--dry-run|--confirm]`. 베뉴별 코드는 `VenueAdapter` 프로토콜 뒤에만 있다 — hk 8212(US Alpaca paper)가 같은 코어를 재사용한다. 플랜은 읽기 전용 `read_current_v2`로만 읽는다.
+- **표면**: `app/services/level_plan_mock_executor/`(`core` 순수 결정 · `journal` 식별자·episode 읽기 · `adapter` 베뉴 어댑터 · `runner` 한 번의 실행 · `constants` 잠금 상수·게이트) + `scripts/level_plan_mock_executor.py --venue binance_spot_demo [--once] [--dry-run|--confirm]`. 베뉴별 코드는 `VenueAdapter` 프로토콜 뒤에만 있다 — hk 8212(US Alpaca paper, 아래 절)가 같은 코어를 재사용한다. 플랜은 읽기 전용 `read_current_v2`로만 읽는다.
 - **게이트(전부 DB·네트워크 전에 거부)**: `LEVEL_PLAN_MOCK_EXECUTOR_ENABLED` 정확히 `"true"`(기본 off) AND 기존 Binance spot demo 게이트(`BINANCE_SPOT_DEMO_ENABLED`, 그리고 `build_broker`가 요구하는 기존 `MOCK_STRATEGY_ENABLED`, 호스트 allowlist, `BINANCE_SPOT_DEMO_EXPECTED_FINGERPRINT`) AND 호출별 `--confirm`. `--dry-run`(기본)은 같은 env 게이트가 필요하지만 `--confirm`은 없어도 되고, 플랜·저널·시세·거래소 필터를 읽기만 하며 어떤 행도 쓰지 않고 주문·취소를 보내지 않는다(결정은 `would_place`/`cancel`/`hold`로 출력). dry-run은 브로커 증거 갱신을 하지 않으므로 저널의 마지막 상태 기준이다.
 - **잠금 상수**(`constants.LOCKED_LIMITS`, env·CLI로 바꿀 수 없고 `assert_limits_locked`가 시작 시 독립 리터럴과 대조): **진입 주문당 명목 1,000 USDT**(수량×지정가, 청산 주문은 포지션을 막지 않도록 이 상한을 받지 않는다), **실행당 새 진입 5건**(플랜의 `scoring_rank` 순), 손절 시도 3회. 올리려면 새 운영자 결정이다.
 - **episode와 식별**: episode = (심볼, `plan_version`). hk 8003 규칙상 같은 실행 필드를 다시 말하는 새 배치는 새 `plan_id`·같은 버전의 행이므로, 진입은 journal에서 (심볼, 버전)으로 찾아 **버전당 한 번**만 낸다. `client_order_id = lpm-<leg 머리글자><seq>-<sha256 22자>`(입력 (venue, 시작 plan_id, version, leg, seq), 36자 이내)이고 한 episode의 모든 leg는 시작 plan_id를 쓴다. strategy id는 `level_plan.<rule_version>`, leg meta에 `plan_id`·`plan_version`·`batch_id`·`scoring_run_id`·`leg`·`seq`·`limit_price`·플랜 스냅샷(목표·손절·무효화·만기·트리거 — 청산은 이후 배치에 의존하지 않는다)을 둔다.
@@ -402,6 +403,23 @@ leg를 새 심볼로 보내고(echo 검증 포함) 저널 `meta.symbol_change`�
 - **journal과 한 번 송신**: 모든 주문은 `MockStrategyRecorder`(유일한 writer)로 `planned` 기록 → 커밋된 `planned→sending` CAS 승자만 POST → 증거를 `update`로 기록한다. 송신 직전 거래소 잔고 확인(typed no-POST 거부)은 CAS 전에 하며, 거부된 leg는 `planned`로 남아 같은 id로 재개된다. CAS 뒤의 모든 예외는 `uncertain`이고 **재송신하지 않는다**: 다음 실행이 `client_order_id` 조회로만 풀고, 주문이 없으면(`-2013`) 같은 심볼 `myTrades`가 완전하고 이 주문으로 볼 체결이 없을 때만 recorder의 Binance 부재 규칙(`confirm_binance_spot_absence`)이 `rejected`(0 체결)로 종결한다. 401·403·418·429는 leg를 `uncertain`으로 남기고 실행 전체를 중단한다. 재생·재시작은 결정적 id·recorder CAS 때문에 두 번 보내지 않으며 실행 전체는 계좌별 advisory lock 아래 직렬화된다.
 - **범위 밖**: 실계좌, Upbit live, 점수·플랜 규칙 변경, 스케줄러 등록, 감축(`reduce`) 플랜 실행, 실현 손익 기록(체결 증거는 leg meta에 있다).
 - **테스트**: `tests/services/level_plan_mock_executor/`(`test_core.py` 결정표 · `test_runner.py` 가짜 베뉴·저널 · `test_adapter.py` · `test_gates_and_boundary.py`), `tests/scripts/test_dagu_level_plan_mock_dag.py`.
+
+### 레벨 플랜 모의 실행기 — Alpaca paper, 미국 세션 (hk 8212)
+
+hk 8211 실행기에 두 번째 베뉴를 더한다: `scripts/level_plan_mock_executor.py --venue alpaca_paper [--arm NAME] [--once] [--dry-run|--confirm]`. 같은 결정 코어(`core`)·journal·runner를 쓰고 베뉴 코드는 `VenueAdapter` 뒤에만 있다(`app/services/level_plan_mock_executor/alpaca_adapter.py`). 🔴 코어 규칙은 바뀌지 않았다. 모의 전용이다: Alpaca **paper** 엔드포인트와 모의 journal만 닿고 실계좌 브로커·주문·승인·MCP·라우터 모듈은 import하지 않는다(정적 AST 테스트와 새 인터프리터 `sys.modules` 검사가 hk 8211 것을 그대로 쓰며 허용 목록에는 Alpaca paper 모듈만 더했다). 스케줄러 등록 없음(`deploy/dagu/at-level-plan-mock/at-level-plan-mock-us.yaml`은 미등록 사본: 평일 04:00–19:59 ET 매분).
+
+- **플랜 시장**: 최신 `us` 배치(세션 `us_pre`·`us_regular`·`us_post`, venue `US`)만 읽는다(`read_us_plans`). `us_day`는 Alpaca 세션이 없어 범위 밖이며 읽지 않는다. 플랜은 읽기 전용 `read_current_v2`로만 읽는다.
+- **게이트(전부 DB·네트워크 전에 거부)**: `LEVEL_PLAN_MOCK_EXECUTOR_ENABLED` 정확히 `"true"` AND 기존 Alpaca paper 게이트(`MOCK_STRATEGY_US_ENABLED` AND `ALPACA_PAPER_AUTOMATED_SUBMIT_ENABLED`, 정확한 paper URL `https://paper-api.alpaca.markets`, 예상 계좌 suffix 둘 — 전부 `UsPaperBroker` 생성자의 기존 검사) AND 호출별 `--confirm`. `--dry-run`(기본)도 같은 env 게이트가 필요하고 `--confirm`만 없어도 된다. dry-run은 플랜·저널·시세를 읽기만 하고 아무것도 쓰거나 보내지 않는다. 계좌 조회(`ACTIVE` 확인과 journal 계좌 참조 계산)는 dry-run에도 필요한 읽기이고, `trading_blocked`/`account_blocked` 거부는 `--confirm` 실행에서 한다.
+- **잠금 상수**: hk 8211의 `LOCKED_LIMITS`(진입 명목 상한 1,000 — 이 베뉴에서는 플랜 통화인 USD, 실행당 새 진입 5건, 손절 시도 3회)를 그대로 쓴다. 올리려면 새 운영자 결정이다.
+- **주문 형태**: 정수 주 수량(플랜 수량을 내림하고 1주 미만이면 `below_venue_minimum`으로 보내지 않는다, 올림 금지), 지정가 `day`. 정규장 밖(`us_pre`·`us_post`)은 hk 6497 계약대로 `extended_hours=true`를 싣고 정규장은 싣지 않는다. 호가 단위는 1달러 이상 0.01, 미만 0.0001이며 목표는 올림·진입(플랜 가격)과 손절은 내림이다. 세션은 송신 시각의 XNYS 달력(조기 폐장일 반영, 04:00 ET–개장 / 개장–폐장 / 폐장–20:00 ET)에서 정하고 닫혀 있으면 `us_session_closed`로 송신하지 않는다.
+- **시세**: Alpaca 데이터 API의 최신 IEX 호가(`/v2/stocks/{symbol}/quotes/latest?feed=iex`, 읽기 전용 GET, 숫자는 JSON 부동소수가 아니라 `Decimal`로 읽는다). 관측 시각은 호가의 거래소 타임스탬프이고 세션 라벨은 그 시각에서 정한다 — 그래서 플랜 세션과 다른 세션의 호가, 5초(플랜 `max_quote_age_seconds`)보다 오래된 호가, 한쪽 호가가 0인 호가는 주문을 시작하지 못한다(`quote_other_session`/`quote_stale`). IEX는 얇은 종목에서 호가 갱신이 드물어 `quote_stale`이 흔할 수 있다(추측으로 채우지 않는다). 매수호가 잔량은 라운드 랏 단위라 `bid_depth`는 비워 둔다(진입·목표·손절 규칙은 잔량을 쓰지 않는다).
+- **송신 전 확인(typed no-POST, claim 전)**: env 게이트·세션이 열려 있음·정규장이면 신선한 paper 시계가 열림·계좌 `ACTIVE`/비차단·자산 거래 가능, 매수는 buying power ≥ 수량×가격, 매도는 `qty_available` ≥ 수량이다. 거부된 leg는 `planned`로 남아 같은 id로 재개된다.
+- **한 번 송신**: 모든 주문은 `MockStrategyRecorder`로 `planned` 기록 → 커밋된 `planned→sending` CAS 승자만 POST → 증거를 `update`로 기록하며 `client_order_id`는 결정적이다(hk 8211과 같은 형식, 입력에 venue·arm이 든다). CAS 뒤의 모든 예외는 `uncertain`이고 재송신하지 않는다. 다음 실행이 같은 `client_order_id`로 조회해 **HTTP 404일 때만**(`AlpacaPaperOrderNotFound`) recorder의 `confirm_alpaca_absence`가 `rejected`(0 체결)로 종결한다. 빈 응답·다른 오류는 상태를 유지한다. 401·403·418·429(`AlpacaPaperRequestError.status_code` 포함)는 leg를 `uncertain`으로 남기고 실행 전체를 중단한다.
+- **증명된 체결**: 응답 본문의 체결 주장은 근거가 아니다. 주문 조회(`client_order_id`)의 신원(심볼·방향·`limit`·`day`·id·수량·지정가)이 의도와 일치하고, 체결이 있으면 해당 주문의 FILL activity 수량 합이 `filled_qty`와 정확히 같아야 한다. 아니면 leg를 갱신하지 않고 오류로 보고한다. 알 수 없는 주문 상태(`replaced` 포함)는 거부한다. 미국 주식은 수수료가 기초자산으로 빠지지 않으므로 순수신 = 체결 수량이다. 이후 목표·손절·만기·대체 규칙은 hk 8211 코어 그대로다(목표는 진입 종결 후 증명된 포지션, 손절은 목표·진입 취소 후 `min(bid, stop)` 내림 지정가, 만기는 working 진입만 취소, 더 높은 `plan_version`은 새 진입 금지·working 진입 취소). 취소는 `client_order_id`로 주문을 조회한 뒤 broker id로 `DELETE`하며 이미 끝난 주문의 404/422는 삼키고 뒤의 조회가 결정한다.
+- **계좌 잠금과 journal 공유**: journal 계좌 참조는 ROB-1474 미국 paper 전략과 같다(`alpaca_paper:` + 계좌 id sha256 24자). 실행은 같은 `(venue, account_ref)` advisory lock 아래 직렬화되어 ROB-1474 US 실행과 동시에 돌 수 없다(`paper strategy account already in use`로 거부). journal 읽기는 이 실행기의 leg(`meta.executor="level_plan_mock"`)만 본다.
+- **비교 arm(hk 8225)**: 선택 `--arm NAME`(`[a-z0-9_]{1,24}`)은 strategy id를 `level_plan.<rule_version>.<arm>`으로 하고 leg meta에 `arm`을 싣고 `client_order_id` 입력에 arm을 더한다. arm이 없는 실행의 id·strategy id는 바이트 동일하며 한 arm은 다른 arm(과 arm 없는 실행)의 leg를 episode로 읽지 않는다. 잘못된 arm은 네트워크 전에 거부한다. arm별로 어떤 플랜 배치를 읽을지는 이 PR 범위 밖이다(hk 8225).
+- **범위 밖**: 실계좌, `us_day`, 코어 규칙 변경, 스케줄러 등록, 실현 손익 기록.
+- **테스트**: `tests/services/level_plan_mock_executor/`(`test_alpaca_adapter.py` 세션·호가 단위·호가·주문 형태·증거·취소·송신 전 확인 · `test_alpaca_runner.py` 가짜 paper 계좌 위의 실행기: extended-hours 진입·목표·손절·만기·대체·재생·uncertain→404·429 중단·arm · `test_alpaca_gates.py` 게이트 거부가 DB·네트워크 전), `tests/scripts/test_dagu_level_plan_mock_us_dag.py`.
 
 ### ROB-1474 crypto paper 수동 에피소드
 

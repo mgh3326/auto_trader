@@ -235,17 +235,17 @@ class AlpacaFake:
                 "as": 1,
             },
         }
-        return SimpleNamespace(
-            raise_for_status=lambda: None, text=json.dumps(payload)
-        )
+        return SimpleNamespace(raise_for_status=lambda: None, text=json.dumps(payload))
 
     async def aclose(self):
         return None
 
 
 def REGULAR_OPEN(now: datetime) -> bool:
-    return datetime(2026, 12, 3, 14, 30, tzinfo=UTC) <= now < datetime(
-        2026, 12, 3, 21, 0, tzinfo=UTC
+    return (
+        datetime(2026, 12, 3, 14, 30, tzinfo=UTC)
+        <= now
+        < datetime(2026, 12, 3, 21, 0, tzinfo=UTC)
     )
 
 
@@ -259,7 +259,9 @@ class AlpacaRecorder(FakeRecorder):
 
 
 def make_adapter(fake: AlpacaFake, clock) -> AlpacaPaperLimitAdapter:
-    return AlpacaPaperLimitAdapter(fake, fake, account_ref="alpaca_paper:test", clock=clock)
+    return AlpacaPaperLimitAdapter(
+        fake, fake, account_ref="alpaca_paper:test", clock=clock
+    )
 
 
 __all__ = [

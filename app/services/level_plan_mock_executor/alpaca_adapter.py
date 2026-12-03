@@ -29,7 +29,6 @@ import httpx
 from app.services.brokers.alpaca.config import AlpacaPaperSettings
 from app.services.brokers.alpaca.endpoints import DATA_BASE_URL
 from app.services.brokers.alpaca.exceptions import (
-    AlpacaPaperOrderNotFound,
     AlpacaPaperRequestError,
 )
 from app.services.brokers.alpaca.schemas import Order, OrderRequest
@@ -399,9 +398,7 @@ async def build_alpaca_paper_adapter(
         timeout=10.0,
         follow_redirects=False,
     )
-    return AlpacaPaperLimitAdapter(
-        broker, data, account_ref=account_ref_of(account.id)
-    )
+    return AlpacaPaperLimitAdapter(broker, data, account_ref=account_ref_of(account.id))
 
 
 __all__ = [

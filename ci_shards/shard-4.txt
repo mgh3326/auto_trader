@@ -115,6 +115,7 @@ tests/scripts/test_dagu_fnguide_consensus_dag.py
 tests/scripts/test_dagu_kofia_freesis.py
 tests/scripts/test_dagu_kr_short_credit.py
 tests/scripts/test_dagu_level_plan_mock_dag.py
+tests/scripts/test_dagu_level_plan_mock_us_dag.py
 tests/scripts/test_dagu_upbit_1m_dag.py
 tests/scripts/test_dagu_upbit_intraday_shadow_dag.py
 tests/scripts/test_diagnose_collection_usage.py
@@ -258,6 +259,9 @@ tests/services/kr_symbol_funnel/test_rules.py
 tests/services/kr_symbol_funnel/test_service.py
 tests/services/kr_symbol_funnel/test_static_guard.py
 tests/services/level_plan_mock_executor/test_adapter.py
+tests/services/level_plan_mock_executor/test_alpaca_adapter.py
+tests/services/level_plan_mock_executor/test_alpaca_gates.py
+tests/services/level_plan_mock_executor/test_alpaca_runner.py
 tests/services/level_plan_mock_executor/test_core.py
 tests/services/level_plan_mock_executor/test_gates_and_boundary.py
 tests/services/level_plan_mock_executor/test_runner.py

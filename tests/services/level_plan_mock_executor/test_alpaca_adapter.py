@@ -192,7 +192,9 @@ async def test_confirm_is_required_before_the_post():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("flag", ["mock_strategy_us_enabled", "alpaca_paper_automated_submit_enabled"])
+@pytest.mark.parametrize(
+    "flag", ["mock_strategy_us_enabled", "alpaca_paper_automated_submit_enabled"]
+)
 async def test_both_existing_alpaca_gates_are_required(monkeypatch, flag):
     monkeypatch.setattr(settings, flag, False)
     fake, adapter = adapter_at(PRE)
