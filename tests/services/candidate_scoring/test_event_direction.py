@@ -64,6 +64,46 @@ def _us_analyst_row(
     }
 
 
+def _insight_row(
+    *,
+    row_id: int = 10,
+    symbol: str = "AAPL",
+    event_date: date = date(2026, 11, 27),
+    action: str | None = "Upgrades",
+    rating: str | None = "Buy",
+    value_action: str | None = None,
+    value_rating: str | None = None,
+    received_at: datetime | None = None,
+    value_created_at: datetime | None = None,
+    provider_updated_at: datetime | None = None,
+    raw_updated: int | None = None,
+) -> dict:
+    received = received_at or datetime(2026, 11, 27, 20, 0, tzinfo=KR)
+    payload: dict = {"action": action, "rating": rating}
+    if raw_updated is not None:
+        payload["updated"] = raw_updated
+    stored = value_created_at or received
+    return {
+        "id": row_id,
+        "event_uuid": UUID_FIXTURE,
+        "symbol": symbol,
+        "event_date": event_date,
+        "provider_updated_at": provider_updated_at,
+        "provider_created_at": None,
+        "first_received_at": received,
+        "created_at": received,
+        "updated_at": received,
+        "revised_at": None,
+        "raw_payload_json": payload,
+        "action_value": value_action,
+        "action_created_at": stored,
+        "action_updated_at": stored,
+        "rating_value": value_rating,
+        "rating_created_at": stored,
+        "rating_updated_at": stored,
+    }
+
+
 def _kr_report_row(
     *,
     symbol: str = "005930",
@@ -177,6 +217,7 @@ def _patch(
     *,
     toss=(),
     us_analyst=(),
+    us_insight=(),
     kr_analyst=(),
     earnings=(),
     has_toss=True,
@@ -193,6 +234,9 @@ def _patch(
         if "analyst_rating" in query:
             seen.append("us_analyst")
             return list(us_analyst)
+        if "analyst_insight" in query:
+            seen.append("us_insight")
+            return list(us_insight)
         if "research_reports" in query:
             seen.append("kr_analyst")
             return list(kr_analyst)
@@ -588,6 +632,246 @@ async def test_us_analyst_outranks_earnings(monkeypatch):
     )
     value = (await _run("us", CUTOFF_US, ["AAPL"]))["AAPL"]
     assert (value.direction, value.source) == (-1, ed.SOURCE_BENZINGA_ANALYST)
+
+
+# ---- US analyst insight: Benzinga analyst_insight action/rating ------------
+
+
+@pytest.mark.parametrize(
+    ("action", "rating", "expected"),
+    [
+        ("Upgrades", None, 1),
+        ("upgrades ", "Sell", 1),
+        ("Downgrades", None, -1),
+        ("DOWNGRADES", "Buy", -1),
+        ("Maintains", "Buy", 0),
+        ("Reiterates", "Sell", 0),
+        ("maintains", None, 0),
+        ("Initiates Coverage On", "Buy", 1),
+        ("Initiates Coverage On", "Underperform", -1),
+        ("Initiates Coverage On", "Neutral", 0),
+        ("Assumes", "Overweight", 1),
+        ("Resumes", "Sector Perform", 0),
+        ("Reinstates", "Underweight", -1),
+        ("Initiates Coverage On", "Market Outperform", 1),
+        ("Initiates Coverage On", "Equal-Weight", 0),
+        ("Initiates Coverage On", "  STRONG SELL ", -1),
+        # unknown action
+        ("Raises Target", "Buy", None),
+        ("", "Buy", None),
+        (None, "Buy", None),
+        # unknown rating on a by-rating action
+        ("Initiates Coverage On", "Speculative Buy", None),
+        ("Assumes", None, None),
+        ("Assumes", "", None),
+    ],
+)
+async def test_insight_direction_decision_table(action, rating, expected):
+    assert ed.insight_direction(action, rating) == expected
+
+
+_UP_RATINGS = [
+    "buy",
+    "strong buy",
+    "overweight",
+    "outperform",
+    "market outperform",
+    "sector outperform",
+    "accumulate",
+    "positive",
+    "top pick",
+    "conviction buy",
+]
+_DOWN_RATINGS = [
+    "sell",
+    "strong sell",
+    "underweight",
+    "underperform",
+    "market underperform",
+    "sector underperform",
+    "reduce",
+    "negative",
+]
+_NEUTRAL_RATINGS = [
+    "hold",
+    "neutral",
+    "equal-weight",
+    "equal weight",
+    "market perform",
+    "sector perform",
+    "sector weight",
+    "peer perform",
+    "in-line",
+    "perform",
+    "market weight",
+]
+
+
+@pytest.mark.parametrize(
+    ("ratings", "expected"),
+    [(_UP_RATINGS, 1), (_DOWN_RATINGS, -1), (_NEUTRAL_RATINGS, 0)],
+)
+async def test_insight_rating_table_rows(ratings, expected):
+    for rating in ratings:
+        assert ed.insight_direction("Initiates Coverage On", rating) == expected
+        assert ed.insight_direction("Assumes", rating.upper()) == expected
+
+
+async def test_insight_fills_a_symbol_without_analyst_rating(monkeypatch):
+    seen = _patch(monkeypatch, us_insight=[_insight_row()])
+    value = (await _run("us", CUTOFF_US, ["AAPL"]))["AAPL"]
+    assert (value.direction, value.source) == (1, ed.SOURCE_BENZINGA_INSIGHT)
+    assert value.event_ref == ed._event_ref(UUID_FIXTURE)
+    assert seen[:2] == ["us_analyst", "us_insight"]
+
+
+async def test_analyst_rating_wins_over_insight_for_the_same_symbol(monkeypatch):
+    seen = _patch(
+        monkeypatch,
+        us_analyst=[_us_analyst_row(action_company="Downgrades")],
+        us_insight=[_insight_row(action="Upgrades")],
+    )
+    value = (await _run("us", CUTOFF_US, ["AAPL"]))["AAPL"]
+    assert (value.direction, value.source) == (-1, ed.SOURCE_BENZINGA_ANALYST)
+    # Nothing is left to answer, so the insight read is skipped.
+    assert "us_insight" not in seen
+
+
+async def test_insight_only_asked_for_symbols_still_missing(monkeypatch):
+    _patch(
+        monkeypatch,
+        us_analyst=[_us_analyst_row(symbol="AAPL", action_company="Upgrades")],
+        us_insight=[
+            _insight_row(row_id=11, symbol="MSFT", action="Downgrades"),
+        ],
+    )
+    result = await _run("us", CUTOFF_US, ["AAPL", "MSFT"])
+    assert result["AAPL"].source == ed.SOURCE_BENZINGA_ANALYST
+    assert (result["MSFT"].direction, result["MSFT"].source) == (
+        -1,
+        ed.SOURCE_BENZINGA_INSIGHT,
+    )
+
+
+async def test_insight_outranks_earnings(monkeypatch):
+    _patch(
+        monkeypatch,
+        us_insight=[_insight_row(action="Downgrades")],
+        earnings=[_earnings_row()],
+    )
+    value = (await _run("us", CUTOFF_US, ["AAPL"]))["AAPL"]
+    assert (value.direction, value.source) == (-1, ed.SOURCE_BENZINGA_INSIGHT)
+
+
+async def test_insight_received_at_or_after_cutoff_is_skipped(monkeypatch):
+    for received in (CUTOFF_US, CUTOFF_US + timedelta(minutes=1)):
+        _patch(monkeypatch, us_insight=[_insight_row(received_at=received)])
+        assert (await _run("us", CUTOFF_US, ["AAPL"]))["AAPL"].missing
+
+
+async def test_insight_provider_time_after_cutoff_is_skipped(monkeypatch):
+    _patch(
+        monkeypatch,
+        us_insight=[_insight_row(provider_updated_at=CUTOFF_US + timedelta(minutes=5))],
+    )
+    assert (await _run("us", CUTOFF_US, ["AAPL"]))["AAPL"].missing
+
+
+async def test_insight_raw_updated_is_the_provider_time_fallback(monkeypatch):
+    late = int((CUTOFF_US + timedelta(hours=1)).timestamp())
+    _patch(monkeypatch, us_insight=[_insight_row(raw_updated=late)])
+    assert (await _run("us", CUTOFF_US, ["AAPL"]))["AAPL"].missing
+
+    early = datetime(2026, 11, 27, 15, 0, tzinfo=ET)
+    _patch(monkeypatch, us_insight=[_insight_row(raw_updated=int(early.timestamp()))])
+    value = (await _run("us", CUTOFF_US, ["AAPL"]))["AAPL"]
+    assert value.direction == 1
+    assert value.observed_at == early.astimezone(ed.UTC)
+
+
+async def test_insight_value_rows_preferred_over_raw_payload(monkeypatch):
+    _patch(
+        monkeypatch,
+        us_insight=[
+            _insight_row(action="Maintains", value_action="Downgrades", rating="Buy")
+        ],
+    )
+    value = (await _run("us", CUTOFF_US, ["AAPL"]))["AAPL"]
+    assert value.direction == -1
+
+
+async def test_insight_value_row_written_after_cutoff_falls_back_to_raw(monkeypatch):
+    _patch(
+        monkeypatch,
+        us_insight=[
+            _insight_row(
+                action="Upgrades",
+                value_action="Downgrades",
+                value_created_at=CUTOFF_US + timedelta(hours=1),
+            )
+        ],
+    )
+    value = (await _run("us", CUTOFF_US, ["AAPL"]))["AAPL"]
+    assert value.direction == 1
+
+
+async def test_insight_rating_value_row_used_for_initiation(monkeypatch):
+    _patch(
+        monkeypatch,
+        us_insight=[
+            _insight_row(
+                action="Initiates Coverage On",
+                rating=None,
+                value_rating="Underperform",
+            )
+        ],
+    )
+    assert (await _run("us", CUTOFF_US, ["AAPL"]))["AAPL"].direction == -1
+
+
+async def test_insight_unknown_action_falls_through_to_the_next_older_row(
+    monkeypatch,
+):
+    _patch(
+        monkeypatch,
+        us_insight=[
+            _insight_row(
+                row_id=21, action="Raises Target", event_date=date(2026, 11, 30)
+            ),
+            _insight_row(row_id=20, action="Downgrades", event_date=date(2026, 11, 27)),
+        ],
+    )
+    value = (await _run("us", CUTOFF_US, ["AAPL"]))["AAPL"]
+    assert value.direction == -1
+
+
+async def test_insight_newest_answering_row_wins(monkeypatch):
+    _patch(
+        monkeypatch,
+        us_insight=[
+            _insight_row(row_id=31, action="Maintains", event_date=date(2026, 11, 30)),
+            _insight_row(row_id=30, action="Downgrades", event_date=date(2026, 11, 27)),
+        ],
+    )
+    assert (await _run("us", CUTOFF_US, ["AAPL"]))["AAPL"].direction == 0
+
+
+async def test_insight_outside_three_sessions_is_ignored(monkeypatch):
+    _patch(monkeypatch, us_insight=[_insight_row(event_date=date(2026, 11, 24))])
+    assert (await _run("us", CUTOFF_US, ["AAPL"]))["AAPL"].missing
+
+
+async def test_insight_source_row_label_is_analyst_action():
+    from app.services.candidate_scoring.provisional import event_direction_label
+
+    assert event_direction_label(ed.SOURCE_BENZINGA_INSIGHT) == "analyst_action"
+    assert event_direction_label(ed.SOURCE_BENZINGA_ANALYST) == "analyst_action"
+
+
+async def test_insight_is_not_read_for_kr(monkeypatch):
+    seen = _patch(monkeypatch, us_insight=[_insight_row()])
+    assert (await _run("kr", CUTOFF_KR, ["005930"]))["005930"].missing
+    assert "us_insight" not in seen
 
 
 # ---- contract edges --------------------------------------------------------

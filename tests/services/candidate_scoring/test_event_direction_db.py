@@ -9,6 +9,7 @@ transaction that is rolled back, so the rows never leak into other tests.
 
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
@@ -138,6 +139,47 @@ async def test_us_analyst_rating_and_price_target(db_session):
         assert value.event_ref and value.event_ref.startswith("evt-")
         # The provider clock ("14:52:07" New York) is the observed time.
         assert value.observed_at == datetime(2026, 11, 25, 19, 52, 7, tzinfo=UTC)
+        assert value.received_at == created
+
+
+async def test_us_analyst_insight_reads_value_rows_for_an_uncovered_symbol(db_session):
+    created = datetime(2026, 11, 27, 21, 0, tzinfo=UTC)
+    async with _isolated(db_session):
+        event_id = await _event(
+            db_session,
+            category="analyst_insight",
+            market="us",
+            event_date=date(2026, 11, 27),
+            symbol="HK7918A",
+            source_event_id="hk7918:insight:Hk7918A",
+            status="released",
+            created=created,
+            # Raw says "Maintains"; the stored value row (hk 7917) wins.
+            raw='{"action": "Maintains", "rating": "Buy", '
+            '"analyst_insights": "narrative is never read"}',
+        )
+        for metric, text_value in (("action", "Downgrades"), ("rating", "Sell")):
+            await db_session.execute(
+                text(
+                    """
+                    INSERT INTO public.market_event_values
+                        (event_id, metric_name, period, actual, unit, value_details,
+                         created_at, updated_at)
+                    VALUES (:event_id, :metric, NULL, NULL, NULL,
+                            CAST(:details AS jsonb), :created, :created)
+                    """
+                ),
+                {
+                    "event_id": event_id,
+                    "metric": metric,
+                    "details": json.dumps({"value": text_value}),
+                    "created": created,
+                },
+            )
+        result = await ed.event_direction(db_session, ["HK7918A"], "us", US_CUTOFF)
+        value = result["HK7918A"]
+        assert (value.direction, value.source) == (-1, ed.SOURCE_BENZINGA_INSIGHT)
+        assert value.event_ref and value.event_ref.startswith("evt-")
         assert value.received_at == created
 
 
