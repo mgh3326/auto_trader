@@ -8,11 +8,15 @@ from typing import Final
 
 GATE_ENV: Final = "LEVEL_PLAN_MOCK_EXECUTOR_ENABLED"
 VENUE_BINANCE_SPOT_DEMO: Final = "binance_spot_demo"
+VENUE_ALPACA_PAPER: Final = "alpaca_paper"
 STRATEGY_PREFIX: Final = "level_plan."
 CLIENT_ID_PREFIX: Final = "lpm"
 
 #: Plan market a Binance spot demo run executes (always ``mock_only``).
 PLAN_MARKET_BINANCE: Final = "binance"
+#: Plan market an Alpaca paper run executes (US regular, pre and post sessions;
+#: ``us_day`` has no Alpaca session and is never read).
+PLAN_MARKET_US: Final = "us"
 
 # 🔴 Not tunable by env or CLI; ``assert_limits_locked`` refuses to run if changed.
 LOCKED_LIMITS: Final = {
