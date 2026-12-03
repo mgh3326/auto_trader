@@ -427,3 +427,66 @@ async def test_dry_run_parses_a_capture_without_committing(
     summary = json.loads(capsys.readouterr().out)
     assert summary["signals"] == 1
     assert "inserted" not in summary
+
+
+def _real_detail(trace_id: str) -> dict[str, Any]:
+    """Real shape (hk 8202): no line ``trace_id``, payload under ``body.result``."""
+    return {
+        "kind": "detail",
+        "url": "https://x/detail?productCode=EFNSQQQQM",
+        "status": 200,
+        "received_at": "2026-12-01T14:57:10Z",
+        "body": {
+            "result": {
+                "signalId": "EQUITY_ETF:EFNSQQQQM:20261201",
+                "traceId": trace_id,
+                "createdAt": "2026-12-01T14:56:42Z",
+                "servingType": "REALTIME",
+                "baseDate": "2026-12-01",
+                "signalDirection": 1,
+                "reasoning": {
+                    "description": "AI 반도체주 반등",
+                    "issue": {
+                        "assetName": "테스트 ETF",
+                        "assetType": "ETF",
+                        "assetCode": "SQQQ",
+                        "profitLossRate": 0.0119,
+                        "investmentType": "HOLD",
+                    },
+                    "news": {"data": []},
+                    "keywords": ["반등"],
+                },
+                "hasRelatedReasoning": False,
+            }
+        },
+    }
+
+
+def test_real_shaped_lines_load_populated_rows_and_403_feed_is_skipped(
+    tmp_path: Path,
+) -> None:
+    day = tmp_path / "2026-12-01"
+    feed_403 = {
+        "kind": "feed",
+        "url": "https://x/feed",
+        "status": 403,
+        "body": {"error": {"code": "FORBIDDEN"}},
+        "received_at": "2026-12-01T14:57:00Z",
+    }
+    _write_lines(day / "signals.jsonl", [_real_detail("trace-real"), feed_403])
+    loaded = load_dates(
+        tmp_path,
+        dt.date(2026, 12, 1),
+        dt.date(2026, 12, 1),
+        now=dt.datetime(2026, 12, 3, tzinfo=dt.UTC),
+    )
+    assert loaded["summary"]["failed"] is False
+    assert loaded["summary"]["signals"] == 1
+    assert loaded["summary"]["dates"]["2026-12-01"]["skipped"] == 1
+    signal = loaded["signals"][0]
+    assert signal["trace_id"] == "trace-real"
+    assert signal["signal_id"] == "EQUITY_ETF:EFNSQQQQM:20261201"
+    assert signal["base_date"] == dt.date(2026, 12, 1)
+    assert signal["signal_direction"] == "1"
+    assert signal["observed_at"] == dt.datetime(2026, 12, 1, 14, 56, 42, tzinfo=dt.UTC)
+    assert signal["product_code"] == "SQQQ"

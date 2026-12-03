@@ -953,3 +953,29 @@ async def test_toss_counts_distinguish_loaded_from_usable(monkeypatch):
     assert result["005930"].direction == 0
     assert result["000660"].missing
     assert counts == {"loaded": 2, "usable_before_cutoff": 1}
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (1, 1),
+        (-1, -1),
+        ("1", 1),
+        ("-1", -1),
+        ("BUY", 1),
+        ("HOLD", 0),
+        (0, None),
+        ("0", None),
+        (None, None),
+        ("x", None),
+        (True, None),
+    ],
+)
+async def test_toss_direction_integer_encoding(raw, expected):
+    assert ed.toss_direction(raw) == expected
+
+
+async def test_toss_integer_direction_from_store_text(monkeypatch):
+    _patch(monkeypatch, toss=[_toss_row(signal_direction="-1")])
+    value = (await _run("kr", CUTOFF_KR, ["005930"]))["005930"]
+    assert (value.direction, value.source) == (-1, ed.SOURCE_TOSS_AI)

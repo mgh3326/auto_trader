@@ -18,13 +18,20 @@ pytestmark = pytest.mark.unit
 
 
 def _detail_body(trace_id: str = "trace-1", code: str = "A005930") -> dict[str, Any]:
+    """Real shape: payload wrapped in ``result``, direction an integer (hk 8202)."""
+    return {"result": _detail_result(trace_id, code)}
+
+
+def _detail_result(trace_id: str, code: str) -> dict[str, Any]:
     return {
+        "terms": {"agreed": True},
         "signalId": "sig-1",
         "traceId": trace_id,
-        "createdAt": "2026-12-01T08:15:00+09:00",
+        "createdAt": "2026-12-01T14:56:42Z",
         "baseDate": "2026-12-01",
-        "servingType": "MORNING",
-        "signalDirection": "BUY",
+        "servingType": "REALTIME",
+        "signalDirection": 1,
+        "hasRelatedReasoning": True,
         "reasoning": {
             "description": "반도체 업황 개선",
             "issue": {
@@ -74,7 +81,7 @@ def _feed_body(code: str = "A005930") -> dict[str, Any]:
             "assetType": "STOCK",
             "assetInfo": {"code": code},
             "profitLossRate": "2.5%",
-            "signalDirection": "BUY",
+            "signalDirection": -1,
             "investmentType": "단기",
         },
     }
@@ -174,15 +181,10 @@ def test_build_signal_materializes_row_and_dedupes_news() -> None:
     signal, news = _materialize(parsed["signals"][0])
     assert signal["symbol"] == "005930"
     assert signal["symbol_reason"] is None
-    assert signal["signal_direction"] == "BUY"
-    assert signal["observed_at"] == dt.datetime(
-        2026,
-        12,
-        1,
-        8,
-        15,
-        tzinfo=dt.timezone(dt.timedelta(hours=9)),
-    )
+    assert signal["signal_id"] == "sig-1"
+    assert signal["signal_direction"] == "1"
+    assert signal["observed_at"] == dt.datetime(2026, 12, 1, 14, 56, 42, tzinfo=dt.UTC)
+    assert signal["observed_at_raw"] == "2026-12-01T14:56:42Z"
     assert signal["base_date"] == dt.date(2026, 12, 1)
     assert signal["base_date_raw"] == "2026-12-01"
     assert signal["profit_loss_rate"] == Decimal("0.025")
@@ -194,8 +196,8 @@ def test_build_signal_materializes_row_and_dedupes_news() -> None:
 
 def test_non_text_provider_values_are_dropped_not_stored() -> None:
     body = _detail_body()
-    body["signalId"] = 12345
-    body["servingType"] = {"oops": True}
+    body["result"]["signalId"] = 12345
+    body["result"]["servingType"] = {"oops": True}
     parsed = p.parse_capture_line(_line("detail", body, trace_id="trace-types"))
     signal, _ = _materialize(parsed["signals"][0])
     assert signal["signal_id"] is None
@@ -217,7 +219,7 @@ def test_non_text_provider_values_are_dropped_not_stored() -> None:
 
 def test_zero_profit_survives_detail_and_feed_merge() -> None:
     body = _detail_body()
-    body["reasoning"]["issue"]["profitLossRate"] = 0
+    body["result"]["reasoning"]["issue"]["profitLossRate"] = 0
     parsed = p.parse_capture_line(_line("detail", body, trace_id="trace-1"))
     signal, _ = _materialize(parsed["signals"][0])
     assert signal["profit_loss_rate"] == Decimal(0)
@@ -225,7 +227,7 @@ def test_zero_profit_survives_detail_and_feed_merge() -> None:
 
 def test_detail_without_product_code_falls_back_to_url() -> None:
     body = _detail_body()
-    del body["reasoning"]["issue"]["assetCode"]
+    del body["result"]["reasoning"]["issue"]["assetCode"]
     parsed = p.parse_capture_line(_line("detail", body, trace_id="trace-url"))
     signal, _ = _materialize(parsed["signals"][0])
     assert signal["symbol"] == "005930"
@@ -279,4 +281,67 @@ def test_unparseable_body_and_time_are_skipped() -> None:
     }
     line = _line("detail", _detail_body(), trace_id="t")
     line["received_at"] = "yesterday"
+    assert p.parse_capture_line(line)["signals"] == []
+
+
+def test_real_shaped_detail_line_is_unwrapped_without_line_trace_id() -> None:
+    """Real lines carry no top-level ``trace_id``; it lives in ``body.result``."""
+    line = _line("detail", _detail_body("trace-real"))
+    assert "trace_id" not in line
+    part = p.parse_capture_line(line)["signals"][0]
+    assert part["trace_id"] == "trace-real"
+    assert part["signal_id"] == "sig-1"
+    signal, news = _materialize(part)
+    assert signal["trace_id"] == "trace-real"
+    assert signal["base_date"] == dt.date(2026, 12, 1)
+    assert signal["signal_direction"] == "1"
+    assert signal["observed_at"] == dt.datetime(2026, 12, 1, 14, 56, 42, tzinfo=dt.UTC)
+    assert signal["product_code"] == "A005930"
+    assert signal["symbol"] == "005930"
+    assert [item["news_id"] for item in news] == ["n1"]
+
+
+def test_negative_integer_direction_is_stored_as_text() -> None:
+    body = _detail_body("trace-neg")
+    body["result"]["signalDirection"] = -1
+    part = p.parse_capture_line(_line("detail", body))["signals"][0]
+    signal, _ = _materialize(part)
+    assert signal["signal_direction"] == "-1"
+
+
+def test_boolean_direction_is_not_a_direction() -> None:
+    body = _detail_body("trace-bool")
+    body["result"]["signalDirection"] = True
+    part = p.parse_capture_line(_line("detail", body))["signals"][0]
+    signal, _ = _materialize(part)
+    assert signal["signal_direction"] is None
+
+
+def test_feed_200_with_result_wrapper_parses_entries() -> None:
+    entry = dict(_feed_body())
+    entry["traceId"] = "trace-feed"
+    entry["signalId"] = "sig-feed"
+    for body in (
+        {"result": entry},
+        {"result": [entry]},
+        {"result": {"items": [entry]}},
+    ):
+        part = p.parse_capture_line(_line("feed", body))["signals"][0]
+        assert part["trace_id"] == "trace-feed"
+        assert part["signal_id"] == "sig-feed"
+        assert part["feed"]["signal_direction"] == -1
+        assert part["feed"]["category_type"] == "급등주"
+        built = p.build_signal(
+            "trace-feed", part["received_at"], None, part["feed"], None
+        )
+        assert built is not None
+        assert built[0]["signal_direction"] == "-1"
+        assert built[0]["category_type"] == "급등주"
+
+
+def test_feed_403_error_body_yields_no_signals() -> None:
+    line = _line("feed", None, status=403, error="forbidden")
+    line.pop("body")
+    assert p.parse_capture_line(line)["signals"] == []
+    line = _line("feed", {"error": {"code": "FORBIDDEN"}}, status=403)
     assert p.parse_capture_line(line)["signals"] == []

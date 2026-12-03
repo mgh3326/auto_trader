@@ -134,8 +134,41 @@ def _as_dict(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
+def _unwrap_result(body: Any) -> Any:
+    """Real Toss bodies wrap the payload as ``{"result": {...}}`` (hk 8202).
+
+    A wrapper is a dict whose only key is ``result`` and whose value is a dict
+    or list; anything else is already the payload. Error bodies
+    (``{"error": ...}``) carry no ``result`` and pass through unchanged.
+    """
+    if (
+        isinstance(body, dict)
+        and set(body) == {"result"}
+        and isinstance(body["result"], (dict, list))
+    ):
+        return body["result"]
+    return body
+
+
+def _direction_text(value: Any) -> str | None:
+    """Stored form of ``signalDirection``: text tokens, or integers as text.
+
+    The real payload carries integer ``1``/``-1``; the column is text, so an
+    integer is stored as its decimal string (``"1"``/``"-1"``). Booleans and
+    non-integral numbers are not directions.
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return _text_or_none(value)
+
+
 def _nested_entries(body: Any) -> list[dict[str, Any]]:
     """Find candidate per-signal entries inside a feed body."""
+    body = _unwrap_result(body)
     if isinstance(body, list):
         return [item for item in body if isinstance(item, dict)]
     if not isinstance(body, dict):
@@ -176,6 +209,7 @@ def _feed_entry(entry: dict[str, Any]) -> dict[str, Any]:
 
 
 def _detail_entry(body: dict[str, Any]) -> dict[str, Any]:
+    body = _as_dict(_unwrap_result(body))
     reasoning = _as_dict(body.get("reasoning"))
     issue = _as_dict(reasoning.get("issue"))
     description = _as_dict(reasoning.get("description"))
@@ -300,8 +334,8 @@ def build_signal(
     symbol, symbol_reason = map_product_code(product_code)
     created_raw = (detail or {}).get("observed_at_raw")
     base_date_raw = _text_or_none((detail or {}).get("base_date"))
-    direction = _text_or_none((detail or {}).get("signal_direction")) or (
-        _text_or_none((feed or {}).get("signal_direction"))
+    direction = _direction_text((detail or {}).get("signal_direction")) or (
+        _direction_text((feed or {}).get("signal_direction"))
     )
     profit = parse_decimal(
         _first_present(
@@ -373,7 +407,7 @@ def _iter_parts(
     body: Any,
 ) -> Any:
     """Yield one ParsedSignal per detail row or feed candidate (pure)."""
-    if kind == "detail" and isinstance(body, dict):
+    if kind == "detail" and isinstance(_unwrap_result(body), dict):
         entry = _detail_entry(body)
         trace_id = line_trace or entry["trace_id"]
         if isinstance(trace_id, str) and trace_id:

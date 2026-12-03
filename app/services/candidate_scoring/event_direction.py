@@ -111,10 +111,23 @@ MISSING = EventDirection(None, None, None, None, None)
 
 
 def toss_direction(value: object) -> int | None:
-    """Closed mapping of a Toss ``signalDirection`` token, ``None`` if unknown."""
+    """Closed mapping of a Toss ``signalDirection``, ``None`` if unknown.
+
+    The real payload encodes direction as integer ``1``/``-1`` (stored as the
+    text ``"1"``/``"-1"``); ``0`` and other numbers are missing. Text tokens
+    (``BUY``, ``NEUTRAL``...) keep their existing mapping.
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value in (1, -1) else None
     if not isinstance(value, str):
         return None
     token = value.strip().upper().replace(" ", "_")
+    if token in ("1", "+1"):
+        return 1
+    if token == "-1":
+        return -1
     if token in _TOSS_UP:
         return 1
     if token in _TOSS_DOWN:
