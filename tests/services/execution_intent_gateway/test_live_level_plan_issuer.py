@@ -136,3 +136,151 @@ async def test_failed_authority_at_store_refuses_issuance(reason):
     with pytest.raises(LevelPlanRefused, match=reason):
         await issue(harness)
     assert harness.store.intents == {}
+
+
+def _http_deps(harness, *, environment, refusal):
+    from app.services.execution_intent_gateway.level_plan_issue_http import (
+        IssueDeps,
+        LiveIssueDeps,
+    )
+
+    return IssueDeps(
+        source=harness.source,
+        evidence=harness.evidence,
+        writer=harness.writer,
+        funding=harness.funding,
+        cancel=None,
+        account_ref=lambda: ACCOUNT,
+        clock=lambda: NOW,
+        session_close=fake_close,
+        live=LiveIssueDeps(
+            source=harness.source,
+            evidence=harness.evidence,
+            funding=harness.funding,
+            account_ref=lambda: ACCOUNT,
+            environment=environment,
+            refusal=refusal,
+        ),
+    )
+
+
+@pytest.mark.asyncio
+async def test_http_issue_requires_live_switch_before_reading_plan():
+    from unittest.mock import AsyncMock
+
+    from app.services.execution_intent_gateway.level_plan_issue_http import (
+        IssueBody,
+        LiveIssueRefused,
+        issue_version,
+    )
+
+    harness = Harness(plan_row(account_type="live", mock_only=False))
+    harness.source.plan = AsyncMock(side_effect=AssertionError("must not read"))
+    check = AsyncMock(return_value=None)
+    deps = _http_deps(harness, environment={}, refusal=check)
+    with pytest.raises(LiveIssueRefused, match="kis_live_disabled"):
+        await issue_version(
+            deps, plan_id=90001, version=3, body=IssueBody(account="kis_live")
+        )
+    harness.source.plan.assert_not_awaited()
+    check.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_http_issue_checks_exact_strategy_even_for_existing_intent():
+    from unittest.mock import AsyncMock
+
+    from app.services.execution_intent_gateway.level_plan_issue_http import (
+        IssueBody,
+        LiveIssueRefused,
+        issue_version,
+    )
+    from app.services.execution_intent_gateway.live_authority import (
+        KIS_LIVE_ENABLED_ENV,
+    )
+
+    harness = Harness(plan_row(account_type="live", mock_only=False))
+    check = AsyncMock(return_value=None)
+    deps = _http_deps(
+        harness, environment={KIS_LIVE_ENABLED_ENV: "true"}, refusal=check
+    )
+    body = IssueBody(account="kis_live")
+    first = await issue_version(deps, plan_id=90001, version=3, body=body)
+    assert first["intents"][0]["status"] == "issued"
+    check.assert_awaited_with("level_plan.level-plan-v1")
+    check.return_value = "strategy_not_live"
+    with pytest.raises(LiveIssueRefused, match="strategy_not_live"):
+        await issue_version(deps, plan_id=90001, version=3, body=body)
+    assert len(harness.writer.stored) == 1
+
+
+@pytest.mark.asyncio
+async def test_nxt_issue_requires_p2_gate_before_funding():
+    from unittest.mock import AsyncMock
+
+    from app.services.execution_intent_gateway.level_plan_issue_http import (
+        IssueBody,
+        LiveIssueRefused,
+        issue_version,
+    )
+    from app.services.execution_intent_gateway.live_authority import (
+        KIS_LIVE_ENABLED_ENV,
+    )
+
+    row = plan_row(
+        account_type="live",
+        mock_only=False,
+        market="kr_nxt",
+        venue="NXT",
+        session="nxt_pre",
+        symbol="005930",
+    )
+    harness = Harness(row)
+    deps = _http_deps(
+        harness, environment={KIS_LIVE_ENABLED_ENV: "true"}, refusal=AsyncMock()
+    )
+    with pytest.raises(LiveIssueRefused, match="venue_unavailable"):
+        await issue_version(
+            deps, plan_id=90001, version=3, body=IssueBody(account="kis_live")
+        )
+    assert harness.writer.stored == [] and harness.cash.reads == 0
+
+
+@pytest.mark.asyncio
+async def test_nxt_issue_uses_p2_cutoff_for_intent_expiry():
+    from datetime import UTC, datetime
+    from unittest.mock import AsyncMock
+
+    from app.services.execution_intent_gateway.level_plan_issue_http import (
+        IssueBody,
+        issue_version,
+    )
+    from app.services.execution_intent_gateway.live_authority import (
+        KIS_LIVE_ENABLED_ENV,
+    )
+    from app.services.kis_live_p2_dispatch import GATE
+
+    row = plan_row(
+        account_type="live",
+        mock_only=False,
+        market="kr_nxt",
+        venue="NXT",
+        session="nxt_pre",
+        symbol="005930",
+    )
+    harness = Harness(row)
+    now = datetime(2026, 12, 1, 23, 15, tzinfo=UTC)
+    harness.cash.read_at = now
+    deps = replace(
+        _http_deps(
+            harness,
+            environment={KIS_LIVE_ENABLED_ENV: "true", GATE: "true"},
+            refusal=AsyncMock(return_value=None),
+        ),
+        clock=lambda: now,
+    )
+    result = await issue_version(
+        deps, plan_id=90001, version=3, body=IssueBody(account="kis_live")
+    )
+    assert result["intents"][0]["status"] == "issued"
+    assert result["intents"][0]["expires_at"].startswith("2026-12-01T23:35:00")

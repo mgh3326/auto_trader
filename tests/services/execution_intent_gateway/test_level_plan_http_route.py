@@ -229,7 +229,10 @@ def test_a_version_that_is_not_the_rows_is_not_found(world: World) -> None:  # n
 
 def test_the_account_comes_from_the_server_not_the_body(world: World) -> None:  # noqa: F811
     client = Client(world)
-    for extra in ({"account": "kis_live"}, {"account_ref": ACCOUNT}, {"quantity": 5}):
+    # A caller may select the live mode, but the server supplies its account
+    # fingerprint and the mode is unavailable without the live switch.
+    assert client.issue(body={"account": "kis_live"}).status_code == 403
+    for extra in ({"account_ref": ACCOUNT}, {"quantity": 5}):
         assert client.issue(body=extra).status_code == 422
     assert world.store.intents == {}
 
@@ -405,3 +408,43 @@ def test_the_next_session_re_issues_with_that_days_close(world: World) -> None: 
     assert _expiry(first) == _kst("2026-12-02", "15:30:00")
     assert _expiry(second) == _kst("2026-12-03", "15:30:00")
     assert _expiry(second) - today["now"] <= timedelta(hours=24)
+
+
+def test_live_issue_route_requires_confirmation_and_current_strategy(
+    world: World,
+) -> None:  # noqa: F811
+    from dataclasses import replace
+
+    from app.services.execution_intent_gateway.level_plan_issue_http import (
+        LiveIssueDeps,
+    )
+    from app.services.execution_intent_gateway.live_authority import (
+        KIS_LIVE_ENABLED_ENV,
+    )
+
+    world.table.rows[PLAN_ID] = plan_row(account_type="live", mock_only=False)
+    client = Client(world)
+    deps = client.deps()
+    checks = []
+
+    async def refusal(strategy):
+        checks.append(strategy)
+        return None
+
+    live = LiveIssueDeps(
+        source=deps.source,
+        evidence=deps.evidence,
+        funding=deps.funding,
+        account_ref=lambda: ACCOUNT,
+        environment={KIS_LIVE_ENABLED_ENV: "true"},
+        refusal=refusal,
+    )
+    client.app.dependency_overrides[route.get_level_plan_issue_deps] = lambda: replace(
+        deps, live=live
+    )
+    assert client.issue(body={"account": "kis_live"}, confirm=None).status_code == 403
+    assert checks == []
+    response = client.issue(body={"account": "kis_live"})
+    assert response.status_code == 200
+    assert response.json()["intents"][0]["status"] == "issued"
+    assert checks == ["level_plan.level-plan-v1"]

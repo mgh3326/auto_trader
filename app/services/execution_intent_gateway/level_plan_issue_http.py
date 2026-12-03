@@ -30,11 +30,11 @@ hands to the gateway for an order of its own that is still working.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from decimal import Decimal
-from typing import Any, Final
+from typing import Any, Final, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -112,12 +112,24 @@ class IssueBody(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
+    account: Literal["kis_mock", "kis_live"] = "kis_mock"
+
     #: The broker-confirmed holding the intent assumes.
     position: int = Field(default=0, ge=0, le=10_000_000)
     #: A reduce row only: ``pre_submit`` or ``trigger``.
     delivery: str | None = None
     #: A reduce row only: the legs to issue. A buy row takes none.
     legs: list[LegBody] | None = Field(default=None, max_length=2)
+
+
+@dataclass(frozen=True, slots=True)
+class LiveIssueDeps:
+    source: PlanSource
+    evidence: EvidenceReader
+    funding: Funding
+    account_ref: Callable[[], str | None]
+    environment: Mapping[str, str]
+    refusal: Callable[[str], Awaitable[str | None]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,6 +145,7 @@ class IssueDeps:
     clock: Callable[[], datetime] = lambda: datetime.now(UTC)
     session_close: Callable[[date], tuple[str, datetime | None]] = krx_session_close
     session_open: Callable[[date], datetime | None] = krx_session_open
+    live: LiveIssueDeps | None = None
 
 
 class VersionNotFound(Exception):
@@ -146,6 +159,12 @@ class VersionNotFound(Exception):
 class InvalidIssueRequest(Exception):
     """The body is well formed but names a leg twice."""
 
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+class LiveIssueRefused(Exception):
     def __init__(self, code: str) -> None:
         super().__init__(code)
         self.code = code
@@ -174,13 +193,17 @@ def _requests(
                     plan_id=plan_id,
                     position=body.position,
                     account_ref=account_ref,
+                    account=body.account,
                     delivery=body.delivery,
                     leg=legs[0].leg if legs else None,
                 )
             ]
         return [
             IssueRequest(
-                plan_id=plan_id, position=body.position, account_ref=account_ref
+                plan_id=plan_id,
+                position=body.position,
+                account_ref=account_ref,
+                account=body.account,
             )
         ]
     legs = body.legs or [LegBody(leg="target"), LegBody(leg="stop")]
@@ -195,6 +218,7 @@ def _requests(
                 plan_id=plan_id,
                 position=body.position,
                 account_ref=account_ref,
+                account=body.account,
                 delivery=body.delivery,
                 leg=item.leg,
                 sellable=item.sellable,
@@ -237,24 +261,62 @@ async def issue_version(
     :class:`InvalidIssueRequest` for a leg named twice. Anything the
     issuer refuses is an entry with ``status: refused`` and its closed code.
     """
+    live = deps.live if body.account == "kis_live" else None
+    if body.account == "kis_live":
+        from app.services.execution_intent_gateway.live_authority import (
+            kis_live_enabled,
+        )
+
+        if live is None or not kis_live_enabled(live.environment):
+            raise LiveIssueRefused("kis_live_disabled")
     row = await deps.source.plan(plan_id)
     if row is None:
         raise VersionNotFound("plan_not_found")
     if row.plan_version != version:
         raise VersionNotFound("plan_version_not_found")
-    requests = _requests(
-        body, plan_id=plan_id, side=row.side, account_ref=deps.account_ref()
-    )
+    source, evidence, funding = deps.source, deps.evidence, deps.funding
+    session_close, session_open = deps.session_close, deps.session_open
+    if live is not None:
+        if row.venue == "NXT":
+            from app.services.kis_live_p2_dispatch import GATE
+            from app.services.kis_live_p2_evidence import KST, session_deadlines
+            from app.services.kis_live_p2_runner import ENDS
+
+            if live.environment.get(GATE) != "true":
+                raise LiveIssueRefused("venue_unavailable")
+            if row.session not in {"nxt_pre", "nxt_after"}:
+                raise LiveIssueRefused("venue_unavailable")
+
+            def nxt_close(day: date) -> tuple[str, datetime | None]:
+                status, _ = deps.session_close(day)
+                if status != "open" or day > ENDS:
+                    return status if status != "open" else "closed", None
+                moment = datetime(day.year, day.month, day.day, tzinfo=KST)
+                return "open", session_deadlines(row.session, moment).new_order_cutoff
+
+            def nxt_open(day: date) -> datetime | None:
+                if deps.session_close(day)[0] != "open" or day > ENDS:
+                    return None
+                moment = datetime(day.year, day.month, day.day, tzinfo=KST)
+                return session_deadlines(row.session, moment).opens
+
+            session_close, session_open = nxt_close, nxt_open
+        refusal = await live.refusal(f"level_plan.{row.rule_version or ''}")
+        if refusal is not None:
+            raise LiveIssueRefused(refusal)
+        source, evidence, funding = live.source, live.evidence, live.funding
+    account_ref = live.account_ref() if live is not None else deps.account_ref()
+    requests = _requests(body, plan_id=plan_id, side=row.side, account_ref=account_ref)
     entries: Sequence[BatchEntry] = await issue_level_plan_intents(
-        deps.source,
-        deps.evidence,
+        source,
+        evidence,
         deps.writer,
         requests=requests,
         now=deps.clock(),
-        funding=deps.funding,
+        funding=funding,
         cancel=deps.cancel,
-        session_close=deps.session_close,
-        session_open=deps.session_open,
+        session_close=session_close,
+        session_open=session_open,
     )
     return {
         "plan_id": plan_id,
@@ -274,6 +336,8 @@ __all__ = [
     "IssueBody",
     "InvalidIssueRequest",
     "IssueDeps",
+    "LiveIssueDeps",
+    "LiveIssueRefused",
     "LegBody",
     "QuoteBody",
     "VersionNotFound",
