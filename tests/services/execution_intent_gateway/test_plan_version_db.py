@@ -228,3 +228,26 @@ async def test_a_v3_row_needs_every_plan_column() -> None:
                 {"id": uuid4()},
             )
         await session.rollback()
+
+
+async def test_strategy_send_lock_probe_requires_a_held_postgres_lock() -> None:
+    """The real pg_locks projection identifies the exact signed-bigint key."""
+    from app.services.execution_intent_gateway.live_authority import SqlStrategyReader
+
+    strategy = f"test-strategy-{uuid4().hex}"
+    async with AsyncSessionLocal() as session:
+        acquired = (
+            await session.execute(
+                text(
+                    "SELECT pg_advisory_xact_lock(hashtextextended(:key, 7454)), "
+                    "pg_backend_pid()"
+                ),
+                {"key": f"strategy:{strategy}"},
+            )
+        ).first()
+        reader = SqlStrategyReader(session, prove_send_lock=True)
+        reader._lock_pid = acquired[1]
+        assert await reader.send_lock_still_owned(strategy)
+        await session.rollback()
+        assert not await reader.send_lock_still_owned(strategy)
+        await session.rollback()

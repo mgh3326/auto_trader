@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.schemas.execution_intent import CancelChild, SubmitChild
+from app.schemas.execution_intent import AmendChild, CancelChild, SubmitChild
 from app.services.brokers.kis.domestic_attempt import current_attempt
 from app.services.execution_intent_gateway import kis_live_forwarder as live
 from app.services.execution_intent_gateway.live_authority import KIS_LIVE_ENABLED_ENV
@@ -28,6 +28,8 @@ class Registry:
         self.stage = "live"
         self.reads = 0
         self.open = 0
+        self.backend_pid = 101
+        self.lock_held = True
 
     def session(self):
         return Session(self)
@@ -51,6 +53,14 @@ class Session:
         return "read committed"
 
     async def execute(self, statement, params):
+        if "pg_locks" in str(statement):
+            return SimpleNamespace(
+                first=lambda: (self.registry.backend_pid, self.registry.lock_held)
+            )
+        if "pg_advisory_xact_lock" in str(statement) and "pg_backend_pid" in str(
+            statement
+        ):
+            return SimpleNamespace(first=lambda: (None, self.registry.backend_pid))
         if "SELECT strategy_id" in str(statement):
             self.registry.reads += 1
             return SimpleNamespace(
@@ -123,6 +133,140 @@ def setup(monkeypatch):
         owner=owner,
         account=account,
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["submit", "cancel", "amend"])
+@pytest.mark.parametrize(
+    "venue,plan_venue", [("nxt", "NXT"), ("nxt", "KRX"), ("krx", "NXT")]
+)
+async def test_nxt_mutation_is_refused_without_any_broker_call(
+    setup, monkeypatch, action, venue, plan_venue
+):
+    from app.core.config import settings
+    from app.mcp_server.tooling import order_execution
+    from app.services import kis_live_p2_adapter
+    from app.services.execution_intent_gateway.decisions import ChildState
+    from app.services.kis_live_p2_dispatch import (
+        GATE,
+        current_pilot_dispatch,
+        pilot_send_hook,
+    )
+
+    intent = replace(
+        setup.intent, venue=venue, plan_venue=plan_venue, plan_session="nxt_pre"
+    )
+    setup.request = setup.request.model_copy(update={"quantity": 14})
+    setup.owner.clock = lambda: NOW - timedelta(hours=1, minutes=40)
+    setup.env[GATE] = "true"
+    monkeypatch.setenv(GATE, "true")
+    monkeypatch.setattr(settings, "order_approval_hash_mode", "required")
+    monkeypatch.setattr(live, "_wire_account_ref", lambda: (setup.account, "NXT"))
+    monkeypatch.setattr(live, "_wire_terms", lambda: (14, 70000))
+    target = SimpleNamespace(
+        idempotency_key="submit-key-1",
+        action="submit",
+        state=ChildState.ACCEPTED,
+        broker_order_id="123",
+        quantity=14,
+        limit_price_krw=70000,
+        result={"krx_fwdg_ord_orgno": "10"},
+        created_at=NOW,
+    )
+    setup.owner.journal = SimpleNamespace(
+        read_intent_journal=AsyncMock(return_value=SimpleNamespace(children=[target]))
+    )
+    calls = []
+
+    async def place(**kwargs):
+        calls.append("preview" if kwargs["dry_run"] else "submit")
+        if kwargs["dry_run"]:
+            return {"success": True, "approval_hash": "approved"}
+        dispatch = current_pilot_dispatch(
+            symbol="005930",
+            side="buy",
+            quantity=14,
+            price=70000,
+            is_mock=False,
+            account_ref=setup.account,
+        )
+        await pilot_send_hook(dispatch, None)()
+        _accepted_wire()
+        return {"success": True, "broker_status": "accepted", "order_id": "123"}
+
+    async def cancel(**kwargs):
+        calls.append("cancel")
+        await kwargs["before_send"]()
+        _accepted_wire()
+        return {"odno": "cancel-123"}
+
+    monkeypatch.setattr(order_execution, "_place_order_impl", place)
+    monkeypatch.setattr(kis_live_p2_adapter, "cancel", cancel)
+    if action == "submit":
+        result = await setup.owner.submit(intent, setup.request)
+    elif action == "cancel":
+        request = CancelChild(
+            action="cancel",
+            intent_id=intent.intent_id,
+            idempotency_key="cancel-key-1",
+            target_idempotency_key="submit-key-1",
+        )
+        result = await setup.owner.cancel(intent, request, broker_order_id="123")
+    else:
+        request = AmendChild(
+            action="amend",
+            intent_id=intent.intent_id,
+            idempotency_key="amend-key-1",
+            target_idempotency_key="submit-key-1",
+            quantity=14,
+            limit_price_krw=70000,
+        )
+        result = await setup.owner.amend(intent, request, broker_order_id="123")
+    assert calls == []
+    assert result.not_sent_reason == "venue_unavailable"
+
+
+@pytest.mark.asyncio
+async def test_nxt_refusal_is_journaled_and_same_key_replays(setup, monkeypatch):
+    from app.mcp_server.tooling import order_execution
+    from app.services.execution_intent_gateway.decisions import ChildState
+    from app.services.execution_intent_gateway.gateway import IntentGateway
+    from tests.services.execution_intent_gateway.support import (
+        ENABLED,
+        MemoryGatewayStore,
+    )
+    from tests.services.execution_intent_gateway.test_live_kis_gateway import (
+        PassingPlanGuard,
+    )
+
+    intent = replace(
+        setup.intent,
+        venue="nxt",
+        plan_venue="NXT",
+        plan_session="nxt_pre",
+        max_quantity=14,
+        max_notional_krw=980000,
+        max_position_after=14,
+    )
+    request = setup.request.model_copy(update={"quantity": 14})
+    broker = AsyncMock()
+    monkeypatch.setattr(order_execution, "_place_order_impl", broker)
+    store = MemoryGatewayStore(intent)
+    gateway = IntentGateway(
+        store=store,
+        forwarders={"kis_live": setup.owner},
+        kill_switch=FakeKillSwitch(),
+        live_kill_switch=setup.kill,
+        environment=ENABLED | setup.env,
+        clock=lambda: NOW,
+        plan_guard=PassingPlanGuard(),
+    )
+    first = await gateway.handle(request, confirm=True)
+    replay = await gateway.handle(request, confirm=True)
+    assert first.status == replay.status == "refused"
+    assert first.reason == replay.reason == "venue_unavailable" and replay.replayed
+    assert store.child(request.idempotency_key).state is ChildState.NOT_SENT
+    broker.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -311,7 +455,6 @@ async def test_forwarder_never_sends_a_tick_adjusted_price(setup, monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("venue", ["KRX", "NXT"])
 @pytest.mark.parametrize("action", ["submit", "cancel"])
 @pytest.mark.parametrize(
     "status,payload,expected",
@@ -337,9 +480,9 @@ async def test_forwarder_never_sends_a_tick_adjusted_price(setup, monkeypatch):
     ],
 )
 async def test_forwarder_classifies_real_domestic_transport_response(
-    setup, monkeypatch, venue, action, status, payload, expected
+    setup, monkeypatch, action, status, payload, expected
 ):
-    """Exercise the real P2/domestic HTTP boundary without a network connection."""
+    """Exercise the real domestic HTTP boundary without a network connection."""
 
     import httpx
 
@@ -430,14 +573,6 @@ async def test_forwarder_classifies_real_domestic_transport_response(
         }
 
     monkeypatch.setattr(order_execution, "_place_order_impl", place)
-    if venue == "NXT":
-        setup.intent = replace(
-            setup.intent, venue="nxt", plan_venue="NXT", plan_session="nxt_pre"
-        )
-        setup.request = setup.request.model_copy(update={"quantity": 14})
-        if action == "cancel":
-            setup.owner.clock = lambda: NOW - timedelta(hours=1, minutes=40)
-
     if action == "submit":
         result = await setup.owner.submit(setup.intent, setup.request)
     else:
@@ -496,16 +631,13 @@ async def test_forwarder_classifies_real_domestic_transport_response(
         "broker_rejected" if expected == "broker_rejected" else None
     )
     send.assert_awaited_once()
-    assert send.await_args.kwargs["json_body"]["EXCG_ID_DVSN_CD"] == (
-        "NXT" if venue == "NXT" else "SOR"
-    )
+    assert send.await_args.kwargs["json_body"]["EXCG_ID_DVSN_CD"] == "SOR"
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("venue", ["KRX", "NXT"])
 @pytest.mark.parametrize("status,reason", [(200, "broker_rejected"), (500, None)])
 async def test_real_place_order_keeps_reservation_after_token_response(
-    setup, monkeypatch, venue, status, reason
+    setup, monkeypatch, status, reason
 ):
     """The real place-order stack never re-POSTs or releases its live claim."""
     from contextlib import asynccontextmanager
@@ -632,11 +764,6 @@ async def test_real_place_order_keeps_reservation_after_token_response(
 
     monkeypatch.setattr(order_execution, "_order_session_factory", lambda: fake_session)
     monkeypatch.setattr(order_execution, "OrderSendIntentService", Intents)
-    if venue == "NXT":
-        setup.intent = replace(
-            setup.intent, venue="nxt", plan_venue="NXT", plan_session="nxt_pre"
-        )
-        setup.request = setup.request.model_copy(update={"quantity": 14})
     result = await setup.owner.submit(setup.intent, setup.request)
     assert result.not_sent_reason == reason and not result.accepted
     assert reservations == {("kis_live", setup.request.idempotency_key)}
@@ -724,6 +851,39 @@ async def test_live_order_keeps_registry_lock_through_send_and_records_actual_ro
     assert result.result["requested_venue"] == "SOR"
     assert setup.registry.reads == 2
     assert setup.registry.open == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replacement_still_holds", [False, True])
+async def test_registry_lock_loss_before_send_refuses_even_after_reconnect(
+    setup, monkeypatch, replacement_still_holds
+):
+    from app.mcp_server.tooling import order_execution
+
+    posted = []
+    read_kill = setup.kill.read
+
+    async def read_kill_after_lock_loss():
+        state = await read_kill()
+        if setup.kill.reads == 2:
+            setup.registry.backend_pid = 202
+            setup.registry.lock_held = replacement_still_holds
+            setup.registry.stage = "paused"
+        return state
+
+    async def order(**kwargs):
+        if kwargs["dry_run"]:
+            return {"success": True, "approval_hash": "approved"}
+        await kwargs["pre_send_hook"]()
+        posted.append(True)
+        _accepted_wire()
+        return {"success": True, "broker_status": "accepted", "order_id": "123"}
+
+    monkeypatch.setattr(setup.kill, "read", read_kill_after_lock_loss)
+    monkeypatch.setattr(order_execution, "_place_order_impl", order)
+    result = await setup.owner.submit(setup.intent, setup.request)
+    assert posted == []
+    assert result.not_sent_reason == "strategy_unavailable"
 
 
 @pytest.mark.asyncio
@@ -863,177 +1023,6 @@ async def test_failure_after_edge_is_uncertain_not_proven_unsent(setup, monkeypa
     result = await setup.owner.submit(setup.intent, setup.request)
     assert not result.accepted and result.not_sent_reason is None
     assert setup.registry.open == 0
-
-
-@pytest.mark.asyncio
-async def test_nxt_uses_existing_p2_dispatch_and_exact_entry_quantity(
-    setup, monkeypatch
-):
-    from app.core.config import settings
-    from app.mcp_server.tooling import order_execution, orders_kis_variants
-    from app.services.kis_live_p2_dispatch import (
-        GATE,
-        current_pilot_dispatch,
-        pilot_send_hook,
-    )
-
-    monkeypatch.setattr(settings, "order_approval_hash_mode", "required")
-    monkeypatch.setattr(
-        orders_kis_variants,
-        "_check_toss_warnings_for_kis_buy",
-        AsyncMock(return_value=SimpleNamespace(ok=True)),
-    )
-    monkeypatch.setenv(GATE, "true")
-    setup.env[GATE] = "true"
-    setup.intent = replace(
-        setup.intent, venue="nxt", plan_venue="NXT", plan_session="nxt_pre"
-    )
-    setup.request = setup.request.model_copy(update={"quantity": 14})
-    monkeypatch.setattr(live, "_wire_account_ref", lambda: (setup.account, "NXT"))
-    monkeypatch.setattr(live, "_wire_terms", lambda: (14, 70000))
-    calls = []
-
-    async def order(**kwargs):
-        calls.append(kwargs["dry_run"])
-        if kwargs["dry_run"]:
-            return {"success": True, "approval_hash": "approved"}
-        dispatch = current_pilot_dispatch(
-            symbol="005930",
-            side="buy",
-            quantity=14,
-            price=70000,
-            is_mock=False,
-            account_ref=setup.account,
-        )
-        assert dispatch is not None
-        await pilot_send_hook(dispatch, None)()
-        _accepted_wire()
-        return {
-            "success": True,
-            "broker_status": "accepted",
-            "order_id": "123",
-            "krx_fwdg_ord_orgno": "10",
-        }
-
-    monkeypatch.setattr(order_execution, "_place_order_impl", order)
-    result = await setup.owner.submit(setup.intent, setup.request)
-    assert result.accepted and result.result["requested_venue"] == "NXT"
-    assert calls == [True, False]
-    calls.clear()
-    short = setup.request.model_copy(update={"quantity": 13})
-    result = await setup.owner.submit(setup.intent, short)
-    assert result.not_sent_reason == "stage_one_cap_exceeded" and calls == []
-
-
-@pytest.mark.asyncio
-async def test_nxt_cancel_keeps_original_p2_order_terms_even_after_pause(
-    setup, monkeypatch
-):
-    from app.services import kis_live_p2_adapter
-    from app.services.execution_intent_gateway.decisions import ChildState
-
-    intent = replace(
-        setup.intent, venue="nxt", plan_venue="NXT", plan_session="nxt_pre"
-    )
-    setup.owner.clock = lambda: NOW - timedelta(hours=1, minutes=40)
-    setup.registry.stage = "paused"
-    setup.kill.mode = KillMode.GLOBAL_FREEZE
-    monkeypatch.setattr(live, "_wire_account_ref", lambda: (setup.account, "NXT"))
-    target = SimpleNamespace(
-        idempotency_key="submit-key-1",
-        action="submit",
-        state=ChildState.ACCEPTED,
-        broker_order_id="123",
-        quantity=14,
-        limit_price_krw=70000,
-        result={"krx_fwdg_ord_orgno": "10"},
-        created_at=NOW,
-    )
-    setup.owner.journal = SimpleNamespace(
-        read_intent_journal=AsyncMock(return_value=SimpleNamespace(children=[target]))
-    )
-    seen = []
-
-    async def cancel(**kwargs):
-        seen.append((kwargs["quantity"], kwargs["price"], kwargs["identity"].branch_no))
-        await kwargs["before_send"]()
-        _accepted_wire()
-        return {"odno": "cancel-123"}
-
-    monkeypatch.setattr(kis_live_p2_adapter, "cancel", cancel)
-    request = CancelChild(
-        action="cancel",
-        intent_id=intent.intent_id,
-        idempotency_key="cancel-key-1",
-        target_idempotency_key="submit-key-1",
-    )
-    result = await setup.owner.cancel(intent, request, broker_order_id="123")
-    assert result.accepted and seen == [(14, 70000, "10")]
-    assert setup.registry.reads == 0 and setup.kill.reads == 0
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "plan_session,hour,minute,allowed",
-    [
-        ("nxt_pre", 8, 20, True),
-        ("nxt_pre", 8, 45, False),
-        ("nxt_pre", 9, 0, False),
-        ("nxt_after", 19, 54, True),
-        ("nxt_after", 19, 55, False),
-    ],
-)
-async def test_nxt_cancel_checks_p2_cancel_cutoff_at_the_send_edge(
-    setup, monkeypatch, plan_session, hour, minute, allowed
-):
-    from datetime import datetime
-    from zoneinfo import ZoneInfo
-
-    from app.services import kis_live_p2_adapter
-    from app.services.execution_intent_gateway.decisions import ChildState
-
-    intent = replace(
-        setup.intent, venue="nxt", plan_venue="NXT", plan_session=plan_session
-    )
-    setup.owner.clock = lambda: datetime(
-        2026, 11, 2, hour, minute, tzinfo=ZoneInfo("Asia/Seoul")
-    )
-    setup.registry.stage = "paused"
-    setup.kill.mode = KillMode.GLOBAL_FREEZE
-    monkeypatch.setattr(live, "_wire_account_ref", lambda: (setup.account, "NXT"))
-    target = SimpleNamespace(
-        idempotency_key="submit-key-1",
-        action="submit",
-        state=ChildState.ACCEPTED,
-        broker_order_id="123",
-        quantity=10,
-        limit_price_krw=70000,
-        result={"krx_fwdg_ord_orgno": "10"},
-        created_at=NOW,
-    )
-    setup.owner.journal = SimpleNamespace(
-        read_intent_journal=AsyncMock(return_value=SimpleNamespace(children=[target]))
-    )
-    sent = []
-
-    async def cancel(**kwargs):
-        await kwargs["before_send"]()
-        sent.append(True)
-        _accepted_wire()
-        return {"odno": "cancel-123"}
-
-    monkeypatch.setattr(kis_live_p2_adapter, "cancel", cancel)
-    request = CancelChild(
-        action="cancel",
-        intent_id=intent.intent_id,
-        idempotency_key="cancel-key-1",
-        target_idempotency_key="submit-key-1",
-    )
-    result = await setup.owner.cancel(intent, request, broker_order_id="123")
-    assert bool(sent) is allowed
-    assert result.accepted is allowed
-    if not allowed:
-        assert result.not_sent_reason == "session_closed"
 
 
 @pytest.mark.asyncio

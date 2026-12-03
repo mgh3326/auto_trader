@@ -1,7 +1,7 @@
 """Admit KIS live KR level-plan intents without changing legacy shapes.
 
 Revision ID: 20261203_hk8219_kis_live_intent
-Revises: 20261203_hk8236_activity
+Revises: 20261203_hk8270_krx_completeness
 """
 
 # The two CHECK replacements and the child guard are additive for the new
@@ -16,7 +16,7 @@ from typing import Any
 from alembic import op
 
 revision = "20261203_hk8219_kis_live_intent"
-down_revision = "20261203_hk8236_activity"
+down_revision = "20261203_hk8270_krx_completeness"
 branch_labels = None
 depends_on = None
 

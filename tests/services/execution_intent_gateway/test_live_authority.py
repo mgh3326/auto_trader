@@ -96,6 +96,37 @@ async def test_sql_reader_serializes_with_the_strategy_writer():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "new_pid,held,expected",
+    [(101, True, True), (102, True, False), (101, False, False)],
+)
+async def test_sql_send_lock_proof_requires_original_backend_and_exact_lock(
+    new_pid, held, expected
+):
+    class ProofSession(FakeSession):
+        async def execute(self, statement, params):
+            sql = str(statement)
+            self.statements.append((sql, params))
+            if "pg_locks" in sql:
+                return FakeResult((new_pid, held))
+            if "pg_advisory_xact_lock" in sql:
+                return FakeResult((None, 101))
+            return FakeResult(self.row)
+
+    fake_db = ProofSession("read committed", ("level_plan.v1", "live", ["kr"]))
+    reader = SqlStrategyReader(fake_db, prove_send_lock=True)
+    assert await check_live_strategy(reader, strategy="level_plan.v1", market="kr")
+    assert await reader.send_lock_still_owned("level_plan.v1") is expected
+    statement, params = fake_db.statements[-1]
+    assert (
+        "l.objsubid = 1" in statement
+        and "l.classid" in statement
+        and "l.objid" in statement
+    )
+    assert params == {"key": "strategy:level_plan.v1"}
+
+
+@pytest.mark.asyncio
 async def test_sql_reader_refuses_an_isolation_level_that_can_hide_a_pause():
     session = FakeSession("repeatable read", ("level_plan.v1", "live", ["kr"]))
     assert not await check_live_strategy(

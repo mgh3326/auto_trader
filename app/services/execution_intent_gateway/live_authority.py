@@ -58,17 +58,28 @@ class SqlStrategyReader:
     lock. A fresh reader is used for each issue, reservation and pre-send check.
     """
 
-    def __init__(self, session: AsyncSession) -> None:
+    def __init__(self, session: AsyncSession, *, prove_send_lock: bool = False) -> None:
         self._session = session
+        self._prove_send_lock = prove_send_lock
+        self._lock_pid: int | None = None
 
     async def current(self, strategy: str) -> StrategyStage | None:
+        self._lock_pid = None
         isolation = await self._session.scalar(text("SHOW transaction_isolation"))
         if isolation != "read committed":
             return None
-        await self._session.execute(
-            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 7454))"),
+        lock = await self._session.execute(
+            text(
+                "SELECT pg_advisory_xact_lock(hashtextextended(:key, 7454))"
+                + (", pg_backend_pid()" if self._prove_send_lock else "")
+            ),
             {"key": f"strategy:{strategy}"},
         )
+        if self._prove_send_lock:
+            lock_row = lock.first()
+            if lock_row is None or type(lock_row[1]) is not int or lock_row[1] <= 0:
+                return None
+            self._lock_pid = lock_row[1]
         row = (
             await self._session.execute(
                 text(
@@ -82,6 +93,28 @@ class SqlStrategyReader:
         if row is None:
             return None
         return StrategyStage(strategy_id=row[0], stage=row[1], markets=row[2])
+
+    async def send_lock_still_owned(self, strategy: str) -> bool:
+        """Check the same backend still holds the exact lock acquired for send."""
+        if self._lock_pid is None:
+            return False
+        row = (
+            await self._session.execute(
+                text(
+                    "WITH wanted AS (SELECT hashtextextended(:key, 7454) AS value) "
+                    "SELECT pg_backend_pid(), EXISTS ("
+                    "SELECT 1 FROM pg_locks AS l, wanted AS w "
+                    "WHERE l.locktype = 'advisory' AND l.pid = pg_backend_pid() "
+                    "AND l.mode = 'ExclusiveLock' AND l.granted AND l.objsubid = 1 "
+                    "AND CAST(l.classid AS bigint) = "
+                    "((w.value >> 32) & CAST(4294967295 AS bigint)) "
+                    "AND CAST(l.objid AS bigint) = "
+                    "(w.value & CAST(4294967295 AS bigint)))"
+                ),
+                {"key": f"strategy:{strategy}"},
+            )
+        ).first()
+        return bool(row is not None and row[0] == self._lock_pid and row[1] is True)
 
 
 async def check_live_strategy(
