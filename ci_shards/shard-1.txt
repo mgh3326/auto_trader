@@ -123,7 +123,6 @@ tests/routers/test_research_pipeline_router.py
 tests/routers/test_telegram_callback_durable_route.py
 tests/routers/test_trader_approval_routes.py
 tests/routers/test_trader_page_router.py
-tests/scripts/test_pilot_level_plan_cli.py
 tests/scripts/b0x/kr/kiwoom/test_kiwoom_cli.py
 tests/scripts/b0x/kr/kiwoom/test_kiwoom_durable_ports.py
 tests/scripts/b0x/kr/kiwoom/test_kiwoom_envelope_session_and_semantics.py
@@ -171,6 +170,7 @@ tests/scripts/test_pi_follow.py
 tests/scripts/test_pi_shiftgate_deploy.py
 tests/scripts/test_pi_shiftgate_image_prune.py
 tests/scripts/test_pi_trend_pair_swap.py
+tests/scripts/test_pilot_level_plan_cli.py
 tests/scripts/test_post_watch_triage_reply.py
 tests/scripts/test_retro_candidates_day.py
 tests/scripts/test_rob837_reconcile_upbit_proposal.py
