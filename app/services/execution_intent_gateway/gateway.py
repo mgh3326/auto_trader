@@ -406,9 +406,14 @@ class IntentGateway:
 
         attempt = DomesticSendAttempt(ack_commit_required=True)
         stop = asyncio.Event()
+
+        def stop_unsent() -> None:
+            attempt.revoke()
+            stop.set()
+
         owner = track_live_task(
             self._own_live_submit(request, intent, child, decision, attempt, stop),
-            before_shutdown=attempt.revoke,
+            before_shutdown=stop_unsent,
         )
         try:
             done, _ = await asyncio.wait({owner}, timeout=_LIVE_OWNER_OBSERVE_SECONDS)
@@ -459,16 +464,19 @@ class IntentGateway:
 
         assert self._plan_guard is not None
         work: asyncio.Future[ForwardResult] | None = None
+        guard_enter: asyncio.Future[Refusal | None] | None = None
         hook: Any = None
         guard_open = False
+        guard_closing = False
         ack_wait: asyncio.Task[bool] | None = None
         stop_wait: asyncio.Task[bool] | None = None
 
         async def close_guard() -> None:
-            nonlocal guard_open
+            nonlocal guard_open, guard_closing
             if not guard_open:
                 return
             guard_open = False
+            guard_closing = True
             try:
                 await settle_within(
                     hook.__aexit__(None, None, None),
@@ -480,6 +488,20 @@ class IntentGateway:
                     "kis live plan guard close failed: error_class=%s",
                     type(exc).__name__,
                 )
+            finally:
+                guard_closing = False
+
+        def cancel_guard_entry() -> None:
+            if (
+                guard_enter is not None
+                and not guard_enter.done()
+                and not guard_closing
+                and (
+                    not isinstance(guard_enter, asyncio.Task)
+                    or not guard_enter.cancelling()
+                )
+            ):
+                guard_enter.cancel()
 
         async def persist_not_sent(
             reason: Refusal, *, error_class: str | None = None
@@ -503,23 +525,48 @@ class IntentGateway:
             )
             attempt.plan_deadline = deadline
 
-            async def ledger_saved() -> None:
-                ack = attempt.acknowledgment
-                if ack is not None:
-                    await self._repair_late_live_cancel(
-                        intent, request.idempotency_key, ack.order_id
-                    )
-
-            attempt.on_ledger_saved = ledger_saved
             try:
                 if stop.is_set():
                     attempt.revoke()
                     return await persist_not_sent(Refusal.LOWER_GUARD_REFUSED)
+
                 try:
-                    async with asyncio.timeout_at(deadline):
-                        hook = self._plan_guard.pre_send(intent, request.action)
-                        refusal = await hook.__aenter__()
+                    hook = self._plan_guard.pre_send(intent, request.action)
+                except Exception as exc:  # noqa: BLE001 - no work exists yet
+                    return await persist_not_sent(
+                        Refusal.STRATEGY_UNAVAILABLE, error_class=type(exc).__name__
+                    )
+                stop_wait = asyncio.create_task(stop.wait())
+
+                async def enter_guard() -> Refusal | None:
+                    nonlocal guard_open
+                    refusal = await hook.__aenter__()
                     guard_open = True
+                    # A cancellation-resistant __aenter__ can return after the
+                    # owner has already recorded proven-unsent shutdown.
+                    if attempt.revoked:
+                        await close_guard()
+                    return refusal
+
+                guard_enter = track_live_task(enter_guard())
+                try:
+                    done, _ = await asyncio.wait(
+                        {guard_enter, stop_wait},
+                        timeout=max(0, deadline - asyncio.get_running_loop().time()),
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    if stop.is_set() and attempt.revoke():
+                        cancel_guard_entry()
+                        await close_guard()
+                        return await persist_not_sent(Refusal.LOWER_GUARD_REFUSED)
+                    if not done:
+                        attempt.revoke()
+                        cancel_guard_entry()
+                        await close_guard()
+                        return await persist_not_sent(
+                            Refusal.STRATEGY_UNAVAILABLE, error_class="TimeoutError"
+                        )
+                    refusal = guard_enter.result()
                 except Exception as exc:  # noqa: BLE001 - no work exists yet
                     return await persist_not_sent(
                         Refusal.STRATEGY_UNAVAILABLE, error_class=type(exc).__name__
@@ -535,7 +582,6 @@ class IntentGateway:
                     self._forward_live_observed(request, intent, decision)
                 )
                 ack_wait = asyncio.create_task(attempt.ack_ready.wait())
-                stop_wait = asyncio.create_task(stop.wait())
                 stop_handled = False
                 active_deadline: float | None = deadline
                 forwarded: ForwardResult | None = None
@@ -638,6 +684,7 @@ class IntentGateway:
             except asyncio.CancelledError:
                 unsent = attempt.revoke()
                 if unsent:
+                    cancel_guard_entry()
                     if work is not None and not work.done():
                         if not isinstance(work, asyncio.Task) or work.cancelling() == 0:
                             work.cancel()
@@ -682,64 +729,6 @@ class IntentGateway:
             logger.error("kis live forward raised: error_class=%s", type(exc).__name__)
             return ForwardResult(False, None, {"error_class": type(exc).__name__})
 
-    async def _mark_live_cancelled(
-        self, intent: IntentSnapshot, target: ChildSnapshot, order_id: str
-    ) -> None:
-        """Reapply the existing idempotent cancel writer without blocking forever."""
-        from app.core.timezone import KST
-        from app.mcp_server.tooling.kis_live_ledger import _mark_ledger_cancelled
-        from app.services.brokers.kis.live_tasks import settle_within
-
-        await settle_within(
-            _mark_ledger_cancelled(
-                order_id,
-                submit_key=target.idempotency_key,
-                symbol=intent.symbol,
-                trade_day=target.created_at.astimezone(KST).date(),
-            ),
-            seconds=2,
-            grace=0.2,
-        )
-
-    async def _repair_late_live_cancel(
-        self, intent: IntentSnapshot, submit_key: str, order_id: str
-    ) -> None:
-        """Converge a ledger insert that followed an already-journaled cancel."""
-        from app.services.brokers.kis.live_tasks import settle_within
-
-        try:
-            journal = await settle_within(
-                self._store.read_intent_journal(intent.intent_id),
-                seconds=2,
-                grace=0.2,
-            )
-            if journal is None:
-                return
-            target = next(
-                (
-                    row
-                    for row in journal.children
-                    if row.action == "submit"
-                    and row.idempotency_key == submit_key
-                    and row.state is ChildState.ACCEPTED
-                    and row.broker_order_id == order_id
-                ),
-                None,
-            )
-            if target is not None and any(
-                row.action == "cancel"
-                and row.target_idempotency_key == submit_key
-                and row.state is ChildState.ACCEPTED
-                and row.broker_order_id == order_id
-                for row in journal.children
-            ):
-                await self._mark_live_cancelled(intent, target, order_id)
-        except Exception as exc:  # noqa: BLE001 - the broker outcome is unchanged
-            logger.error(
-                "kis live cancel ledger check failed: error_class=%s",
-                type(exc).__name__,
-            )
-
     async def _own_live_cancel_outcome(
         self,
         request: CancelChild,
@@ -748,9 +737,9 @@ class IntentGateway:
         order_id: str,
         result: dict[str, Any],
     ) -> GatewayOutcome:
-        """Persist a received cancel ACK before repairing a late submit ledger."""
+        """Persist a cancel ACK; the live ledger remains open for fill evidence."""
         try:
-            outcome = await self._persist_live_outcome(
+            return await self._persist_live_outcome(
                 request,
                 intent,
                 child,
@@ -758,16 +747,6 @@ class IntentGateway:
                 broker_order_id=order_id,
                 result=result,
             )
-            if (
-                outcome.status == "accepted"
-                and outcome.broker_order_id == order_id
-                and not outcome.outcome_not_recorded
-                and request.target_idempotency_key is not None
-            ):
-                await self._repair_late_live_cancel(
-                    intent, request.target_idempotency_key, order_id
-                )
-            return outcome
         except asyncio.CancelledError:
             logger.critical(
                 "kis live cancel ACK owner stopped: child_id=%s order_id=%s",
@@ -835,7 +814,11 @@ class IntentGateway:
                 finally:
                     stop_wait.cancel()
 
-        owner = track_live_task(own(), before_shutdown=attempt.revoke)
+        def stop_unsent() -> None:
+            if attempt.revoke():
+                stop.set()
+
+        owner = track_live_task(own(), before_shutdown=stop_unsent)
         try:
             done, _ = await asyncio.wait({owner}, timeout=_LIVE_CANCEL_OBSERVE_SECONDS)
         except asyncio.CancelledError:

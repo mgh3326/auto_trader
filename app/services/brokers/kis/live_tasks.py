@@ -10,6 +10,15 @@ from typing import Any
 logger = logging.getLogger(__name__)
 _LIVE_TASKS: set[asyncio.Future[Any]] = set()
 _SHUTDOWN_CALLBACKS: dict[asyncio.Future[Any], Callable[[], object]] = {}
+_STOPPING = False
+
+
+def begin_live_shutdown() -> None:
+    """Revoke unsent work synchronously, including before request draining."""
+    global _STOPPING
+    _STOPPING = True
+    for callback in tuple(_SHUTDOWN_CALLBACKS.values()):
+        callback()
 
 
 def track_live_task[T](
@@ -19,6 +28,8 @@ def track_live_task[T](
     _LIVE_TASKS.add(task)
     if before_shutdown is not None:
         _SHUTDOWN_CALLBACKS[task] = before_shutdown
+        if _STOPPING:
+            before_shutdown()
 
     def finished(done: asyncio.Future[Any]) -> None:
         _LIVE_TASKS.discard(done)
@@ -54,6 +65,7 @@ async def settle_within[T](
 
 async def drain_live_tasks(*, timeout: float = 8.0) -> None:
     """Give current live work a bounded shutdown interval."""
+    begin_live_shutdown()
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
     while True:

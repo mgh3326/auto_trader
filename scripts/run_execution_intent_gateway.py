@@ -9,11 +9,31 @@ from __future__ import annotations
 
 import argparse
 import ipaddress
+import socket
 import sys
 from pathlib import Path
+from types import FrameType
+
+import uvicorn
 
 DEFAULT_PORT = 8782
 REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+class GatewayServer(uvicorn.Server):
+    """Revoke live mutations when Uvicorn first starts shutting down."""
+
+    def handle_exit(self, sig: int, frame: FrameType | None) -> None:
+        from app.services.brokers.kis.live_tasks import begin_live_shutdown
+
+        begin_live_shutdown()
+        super().handle_exit(sig, frame)
+
+    async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
+        from app.services.brokers.kis.live_tasks import begin_live_shutdown
+
+        begin_live_shutdown()
+        await super().shutdown(sockets=sockets)
 
 
 def is_loopback(host: str) -> bool:
@@ -44,18 +64,19 @@ def main(argv: list[str] | None = None) -> int:
         print(f"refused: {args.host} is not a loopback address", file=sys.stderr)
         return 2
 
-    import uvicorn
-
-    uvicorn.run(
-        "app.execution_intent_gateway_server:create_app",
-        factory=True,
-        # Run as a script, sys.path holds scripts/ and not the repository root.
-        app_dir=str(REPO_ROOT),
-        host=args.host,
-        port=args.port,
-        workers=1,
-        access_log=False,
+    # Run as a script, sys.path holds scripts/ and not the repository root.
+    sys.path.insert(0, str(REPO_ROOT))
+    server = GatewayServer(
+        uvicorn.Config(
+            "app.execution_intent_gateway_server:create_app",
+            factory=True,
+            host=args.host,
+            port=args.port,
+            workers=1,
+            access_log=False,
+        )
     )
+    server.run()
     return 0
 
 

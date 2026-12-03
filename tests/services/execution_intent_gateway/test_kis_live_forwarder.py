@@ -708,6 +708,29 @@ async def test_pre_send_plan_guard_failure_records_proven_not_sent(
 
 
 @pytest.mark.asyncio
+async def test_plan_guard_construction_failure_is_recorded_as_not_sent(
+    setup, monkeypatch
+):
+    import httpx
+
+    from app.services.execution_intent_gateway.decisions import ChildState
+
+    class BrokenGuard:
+        def pre_send(self, _intent, _action):
+            raise RuntimeError("no guard")
+
+    async def reply(_request):
+        pytest.fail("a failed plan guard must not send")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as client:
+        gateway, store, _ = _gateway_with_real_kis_transport(setup, monkeypatch, client)
+        gateway._plan_guard = BrokenGuard()
+        result = await gateway.handle(setup.request, confirm=True)
+        assert (result.status, result.reason) == ("refused", "strategy_unavailable")
+        assert store.child(setup.request.idempotency_key).state is ChildState.NOT_SENT
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("stop", ["timeout", "caller_cancel", "shutdown"])
 async def test_presend_cancel_stall_is_closed_as_not_sent(setup, monkeypatch, stop):
     import httpx
@@ -776,6 +799,13 @@ async def test_presend_cancel_stall_is_closed_as_not_sent(setup, monkeypatch, st
             await drain_live_tasks(timeout=0.01)
         if stop == "timeout":
             assert (await cancellation).status == "sending"
+        elif stop == "shutdown":
+            try:
+                result = await asyncio.wait_for(cancellation, timeout=2)
+            except asyncio.CancelledError:
+                pass
+            else:
+                assert result.status == "refused"
         else:
             with pytest.raises(asyncio.CancelledError):
                 await asyncio.wait_for(cancellation, timeout=2)
@@ -1079,7 +1109,7 @@ async def test_ack_persists_after_journal_recovers_without_resending(
     from app.services.execution_intent_gateway import gateway as gateway_module
     from app.services.execution_intent_gateway.decisions import ChildState
 
-    monkeypatch.setattr(gateway_module, "_LIVE_OWNER_OBSERVE_SECONDS", 0.1)
+    monkeypatch.setattr(gateway_module, "_LIVE_OWNER_OBSERVE_SECONDS", 0.75)
     available, committed = asyncio.Event(), asyncio.Event()
     posts = []
 
@@ -1273,8 +1303,12 @@ async def test_shutdown_revokes_before_cancellation_resistant_work_can_send(
         submission = asyncio.create_task(gateway.handle(setup.request, confirm=True))
         await asyncio.wait_for(entered.wait(), timeout=2)
         await drain_live_tasks(timeout=0.01)
-        with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(submission, timeout=2)
+        try:
+            result = await asyncio.wait_for(submission, timeout=2)
+        except asyncio.CancelledError:
+            pass
+        else:
+            assert result.status == "refused"
         assert posts == []
         assert store.child(setup.request.idempotency_key).state is ChildState.NOT_SENT
 
@@ -1328,6 +1362,230 @@ async def test_ack_is_recorded_when_edge_rollback_stalls(setup, monkeypatch):
         assert done, "a stuck edge rollback prevented ACK persistence"
         assert state_during_cleanup == (ChildState.ACCEPTED, "123")
         assert outcome.status == "accepted" and len(posts) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shutdown_when", ["before_request", "during_warning"])
+async def test_served_shutdown_refuses_unsent_live_submit(
+    setup, monkeypatch, shutdown_when
+):
+    import signal
+
+    import httpx
+    import uvicorn
+
+    from app.mcp_server.tooling import orders_kis_variants
+    from app.services.execution_intent_gateway.decisions import ChildState
+    from scripts.run_execution_intent_gateway import main
+
+    captured = []
+
+    def capture_server(server, **_kwargs):
+        server.started = True
+        captured.append(server)
+
+    monkeypatch.setattr(uvicorn.Server, "run", capture_server)
+    assert main([]) == 0
+    server = captured[0]
+    entered, release = asyncio.Event(), asyncio.Event()
+    posts = []
+
+    async def warning(_symbol):
+        entered.set()
+        await release.wait()
+        return SimpleNamespace(ok=True)
+
+    async def reply(request):
+        posts.append(request.url.path)
+        return httpx.Response(200, json={"rt_cd": "0", "output": {"ODNO": "123"}})
+
+    monkeypatch.setattr(
+        orders_kis_variants, "_check_toss_warnings_for_kis_buy", warning
+    )
+    async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as client:
+        gateway, store, _ = _gateway_with_real_kis_transport(setup, monkeypatch, client)
+        if shutdown_when == "before_request":
+            server.handle_exit(signal.SIGTERM, None)
+        submission = asyncio.create_task(gateway.handle(setup.request, confirm=True))
+        if shutdown_when == "during_warning":
+            await asyncio.wait_for(entered.wait(), timeout=2)
+            server.handle_exit(signal.SIGTERM, None)
+        release.set()
+        outcome = await asyncio.wait_for(submission, timeout=2)
+        child = store.child(setup.request.idempotency_key)
+        assert (outcome.status, child.state, child.broker_order_id) == (
+            "refused",
+            ChildState.NOT_SENT,
+            None,
+        )
+        assert posts == []
+
+
+@pytest.mark.asyncio
+async def test_served_shutdown_allows_already_dispatched_submit(setup, monkeypatch):
+    import signal
+
+    import httpx
+    import uvicorn
+
+    from scripts.run_execution_intent_gateway import main
+
+    captured = []
+
+    def capture_server(server, **_kwargs):
+        server.started = True
+        captured.append(server)
+
+    monkeypatch.setattr(uvicorn.Server, "run", capture_server)
+    assert main([]) == 0
+    entered, release = asyncio.Event(), asyncio.Event()
+    posts = []
+
+    async def reply(request):
+        posts.append(request.url.path)
+        entered.set()
+        await release.wait()
+        return httpx.Response(200, json={"rt_cd": "0", "output": {"ODNO": "123"}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as client:
+        gateway, _, _ = _gateway_with_real_kis_transport(setup, monkeypatch, client)
+        submission = asyncio.create_task(gateway.handle(setup.request, confirm=True))
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        captured[0].handle_exit(signal.SIGTERM, None)
+        release.set()
+        assert (await asyncio.wait_for(submission, timeout=2)).status == "accepted"
+        assert len(posts) == 1
+
+
+@pytest.mark.asyncio
+async def test_shutdown_closes_unsent_child_while_plan_guard_stalls(setup, monkeypatch):
+    import signal
+    from contextlib import asynccontextmanager
+
+    import httpx
+    import uvicorn
+
+    from app.services.execution_intent_gateway.decisions import ChildState
+    from scripts.run_execution_intent_gateway import main
+
+    captured = []
+
+    def capture_server(server, **_kwargs):
+        server.started = True
+        captured.append(server)
+
+    monkeypatch.setattr(uvicorn.Server, "run", capture_server)
+    assert main([]) == 0
+    entered, release, closed = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    posts = []
+
+    class StalledGuard:
+        @asynccontextmanager
+        async def pre_send(self, _intent, _action):
+            try:
+                entered.set()
+                try:
+                    await release.wait()
+                except asyncio.CancelledError:
+                    await release.wait()
+                yield None
+            finally:
+                closed.set()
+
+    async def reply(request):
+        posts.append(request.url.path)
+        return httpx.Response(200, json={"rt_cd": "0", "output": {"ODNO": "123"}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as client:
+        gateway, store, _ = _gateway_with_real_kis_transport(setup, monkeypatch, client)
+        gateway._plan_guard = StalledGuard()
+        submission = asyncio.create_task(gateway.handle(setup.request, confirm=True))
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=2)
+            captured[0].handle_exit(signal.SIGTERM, None)
+            done, _ = await asyncio.wait({submission}, timeout=0.4)
+            state_during_guard = store.child(setup.request.idempotency_key).state
+        finally:
+            release.set()
+        result = await asyncio.wait_for(submission, timeout=2)
+        await asyncio.wait_for(closed.wait(), timeout=2)
+        assert done, "shutdown did not finish the proven-unsent child"
+        assert state_during_guard is ChildState.NOT_SENT
+        assert result.status == "refused" and posts == []
+
+
+@pytest.mark.asyncio
+async def test_shutdown_does_not_cancel_an_already_started_plan_guard_cleanup(
+    setup, monkeypatch
+):
+    from contextlib import asynccontextmanager
+
+    import httpx
+
+    from app.services.brokers.kis.live_tasks import begin_live_shutdown
+
+    started, release, cancelled, closed = (
+        asyncio.Event(),
+        asyncio.Event(),
+        asyncio.Event(),
+        asyncio.Event(),
+    )
+
+    class Guard:
+        @asynccontextmanager
+        async def pre_send(self, _intent, _action):
+            try:
+                begin_live_shutdown()
+                yield None
+            finally:
+                started.set()
+                try:
+                    await release.wait()
+                except asyncio.CancelledError:
+                    cancelled.set()
+                    raise
+                closed.set()
+
+    async def reply(_request):
+        pytest.fail("shutdown before the fence must not send")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as client:
+        gateway, _, _ = _gateway_with_real_kis_transport(setup, monkeypatch, client)
+        gateway._plan_guard = Guard()
+        submission = asyncio.create_task(gateway.handle(setup.request, confirm=True))
+        await asyncio.wait_for(started.wait(), timeout=2)
+        result = await asyncio.wait_for(submission, timeout=1)
+        assert result.status == "refused" and not cancelled.is_set()
+        release.set()
+        await asyncio.wait_for(closed.wait(), timeout=1)
+        assert not cancelled.is_set()
+
+
+@pytest.mark.asyncio
+async def test_shutdown_during_send_fence_prevents_dispatch():
+    from app.services.brokers.kis.domestic_attempt import (
+        AttemptState,
+        DomesticSendAttempt,
+        LiveSendDeadlineExceeded,
+    )
+    from app.services.brokers.kis.live_tasks import begin_live_shutdown, track_live_task
+
+    class SignalDuringFence(DomesticSendAttempt):
+        def __setattr__(self, name, value):
+            if name == "state" and value is AttemptState.UNKNOWN:
+                begin_live_shutdown()
+            super().__setattr__(name, value)
+
+    attempt = SignalDuringFence()
+    task = track_live_task(asyncio.Event().wait(), before_shutdown=attempt.revoke)
+    try:
+        with pytest.raises(LiveSendDeadlineExceeded):
+            attempt.dispatched()
+        assert attempt.state is AttemptState.NOT_DISPATCHED
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
 
 
 @pytest.mark.asyncio
@@ -1448,7 +1706,7 @@ async def test_shutdown_logs_an_ack_that_could_not_be_persisted(
 @pytest.mark.parametrize(
     "ordering", ["cancel_first", "ledger_first", "cancel_journal_retry"]
 )
-async def test_late_submit_ledger_converges_an_accepted_cancel(
+async def test_cancel_ack_keeps_late_submit_ledger_open_for_fill_reconciliation(
     setup, monkeypatch, ordering
 ):
     import httpx
@@ -1463,12 +1721,14 @@ async def test_late_submit_ledger_converges_an_accepted_cancel(
         asyncio.Event(),
         asyncio.Event(),
     )
-    release_forecast, cancel_record_available, marked = (
+    release_forecast, cancel_record_available, marked, cancel_committed = (
+        asyncio.Event(),
         asyncio.Event(),
         asyncio.Event(),
         asyncio.Event(),
     )
     ledger_state = {"status": None}
+    saved_row = {}
     posts, cancel_calls = [], []
 
     async def reply(request):
@@ -1481,6 +1741,7 @@ async def test_late_submit_ledger_converges_an_accepted_cancel(
     async def save(**kwargs):
         ledger_entered.set()
         await release_ledger.wait()
+        saved_row.update(kwargs)
         ledger_state["status"] = "accepted"
         ledger_written.set()
         return 1
@@ -1530,7 +1791,10 @@ async def test_late_submit_ledger_converges_an_accepted_cancel(
                 and not cancel_record_available.is_set()
             ):
                 raise ConnectionError("cancel journal temporarily unavailable")
-            return await original_finish(child_id, **kwargs)
+            result = await original_finish(child_id, **kwargs)
+            if child_id != 1 and kwargs["state"].value == "accepted":
+                cancel_committed.set()
+            return result
 
         monkeypatch.setattr(store, "finish", flaky_finish)
         submission = asyncio.create_task(gateway.handle(setup.request, confirm=True))
@@ -1552,11 +1816,46 @@ async def test_late_submit_ledger_converges_an_accepted_cancel(
         else:
             assert cancellation.status == "accepted"
             release_ledger.set()
-        await asyncio.wait_for(marked.wait(), timeout=2)
-        assert ledger_state["status"] == "cancelled"
+        await asyncio.wait_for(ledger_written.wait(), timeout=2)
+        await asyncio.wait_for(cancel_committed.wait(), timeout=2)
         release_forecast.set()
         assert (await asyncio.wait_for(submission, timeout=2)).status == "accepted"
+        try:
+            await asyncio.wait_for(marked.wait(), timeout=0.1)
+        except TimeoutError:
+            pass
+        assert ledger_state["status"] == "accepted"
+        assert not marked.is_set()
         assert len(posts) == 1 and cancel_calls == ["123"]
+        broker_history = AsyncMock(
+            return_value=[
+                {
+                    "odno": "123",
+                    "ord_qty": "10",
+                    "tot_ccld_qty": "4",
+                    "avg_prvs": "70000",
+                    "cncl_yn": "Y",
+                }
+            ]
+        )
+        monkeypatch.setattr(kis_live_ledger, "_fetch_live_daily_rows", broker_history)
+        recorded = SimpleNamespace(
+            id=1,
+            order_no="123",
+            symbol=saved_row["symbol"],
+            side=saved_row["side"],
+            reason=saved_row["reason"],
+            idempotency_key=saved_row["idempotency_key"],
+            correlation_id=saved_row["correlation_id"],
+            created_at=NOW,
+            trade_date=NOW,
+        )
+        reconciled = await kis_live_ledger._reconcile_one_ledger_row(
+            recorded, dry_run=False
+        )
+        assert reconciled["action"] == "requires_manual_review"
+        assert reconciled["requires_manual_review"] is True
+        broker_history.assert_not_awaited()
 
 
 @pytest.mark.asyncio

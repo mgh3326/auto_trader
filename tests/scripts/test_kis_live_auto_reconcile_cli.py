@@ -125,6 +125,16 @@ def test_terminal_only_gate_allows_without_safety_review(monkeypatch):
         (
             False,
             False,
+            {
+                "success": True,
+                "counts": {"requires_manual_review": 1},
+                "reconciled": [],
+            },
+            3,
+        ),
+        (
+            False,
+            False,
             {"success": True, "reconciled": [{"action": "noop_already_booked"}]},
             0,
         ),

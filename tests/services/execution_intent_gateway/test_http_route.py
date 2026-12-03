@@ -234,22 +234,29 @@ def test_the_server_refuses_a_non_loopback_host(
     def must_not_run(*args: Any, **kwargs: Any) -> None:
         raise AssertionError("a non-loopback bind must not start")
 
-    monkeypatch.setattr(uvicorn, "run", must_not_run)
+    monkeypatch.setattr(uvicorn.Server, "run", must_not_run)
     assert main(["--host", host]) == 2
 
 
 def test_the_server_serves_the_factory_from_the_repository_root(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Run as a script, sys.path holds scripts/, so the app needs ``app_dir``."""
+    """Run as a script, sys.path holds scripts/, so add the repository root."""
+    import sys
+
     import uvicorn
 
     captured: dict[str, Any] = {}
 
-    def run(target: str, **kwargs: Any) -> None:
-        captured.update(kwargs, target=target)
+    def run(server: uvicorn.Server) -> None:
+        captured.update(
+            target=server.config.app,
+            factory=server.config.factory,
+            host=server.config.host,
+            app_dir=sys.path[0],
+        )
 
-    monkeypatch.setattr(uvicorn, "run", run)
+    monkeypatch.setattr(uvicorn.Server, "run", run)
     assert main([]) == 0
     assert captured["target"] == "app.execution_intent_gateway_server:create_app"
     assert captured["factory"] is True

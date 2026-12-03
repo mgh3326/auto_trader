@@ -45,6 +45,12 @@ from app.services.brokers.kis.mock_scalping_exec.fill_evidence import (
     FillVerdict,
     classify_fill_evidence,
 )
+from app.services.brokers.kis.reconcile_origin import (
+    manual_review_expression,
+    obvious_manual_review,
+    requires_manual_review,
+    rung_has_manual_kis_evidence,
+)
 from app.services.kis_live_order_ledger_service import KISLiveOrderLedgerService
 from app.services.live_correlation import live_correlation_id
 from app.services.live_place_provenance import publish_place_time_forecast
@@ -327,16 +333,6 @@ async def _record_kis_live_order(
         correlation_id=correlation_id,
     )
 
-    # E1 can cancel while this insert is pending. Check immediately after the
-    # ledger write, before optional forecast work can stall.
-    from app.services.brokers.kis.domestic_attempt import current_attempt
-
-    attempt = current_attempt()
-    if attempt is not None and attempt.on_ledger_saved is not None:
-        from app.services.brokers.kis.live_tasks import track_live_task
-
-        track_live_task(attempt.on_ledger_saved())
-
     if status == "accepted":
         await publish_place_time_forecast(
             correlation_id=correlation_id,
@@ -537,13 +533,7 @@ async def _update_ledger_outcome(
         )
 
 
-async def _mark_ledger_cancelled(
-    order_no: str | None,
-    *,
-    submit_key: str | None = None,
-    symbol: str | None = None,
-    trade_day: datetime.date | None = None,
-) -> int:
+async def _mark_ledger_cancelled(order_no: str | None) -> int:
     """Mark a non-terminal live ledger row as cancelled (proactive on cancel).
 
     Idempotent: only touches accepted/pending/partial rows for ``order_no`` so a
@@ -551,27 +541,12 @@ async def _mark_ledger_cancelled(
     """
     if not order_no:
         return 0
-    scoped = any(value is not None for value in (submit_key, symbol, trade_day))
-    if scoped and (not submit_key or not symbol or trade_day is None):
-        raise ValueError("cancel ledger scope must include key, symbol, and trade day")
     try:
         async with _order_session_factory()() as db:
             statement = update(KISLiveOrderLedger).where(
                 KISLiveOrderLedger.order_no == order_no,
                 KISLiveOrderLedger.status.in_(("accepted", "pending", "partial")),
             )
-            if scoped and trade_day is not None:
-                start = datetime.datetime.combine(
-                    trade_day, datetime.time.min, tzinfo=KST
-                )
-                statement = statement.where(
-                    KISLiveOrderLedger.idempotency_key == submit_key,
-                    KISLiveOrderLedger.symbol == symbol,
-                    KISLiveOrderLedger.account_mode == "kis_live",
-                    KISLiveOrderLedger.broker == "kis",
-                    KISLiveOrderLedger.trade_date >= start,
-                    KISLiveOrderLedger.trade_date < start + datetime.timedelta(days=1),
-                )
             result = await db.execute(
                 statement.values(
                     status="cancelled",
@@ -653,6 +628,11 @@ _KR_OPEN_SCAN_ORDER = (
     "90-day TTTC8001R lookback), then created_at ASC, id ASC; beyond-reach "
     "rows fill only leftover slots"
 )
+_KR_OPEN_SCAN_ORDER_WITH_HELD = (
+    "automatic candidates first, then "
+    + _KR_OPEN_SCAN_ORDER
+    + "; manual-review rows fill only leftover slots"
+)
 
 
 def _kr_evidence_reach_cutoff() -> datetime.datetime:
@@ -701,7 +681,8 @@ async def _list_open_ledger_rows(
     scan (ROB-719 gap D).
     """
     async with _order_session_factory()() as db:
-        stmt = select(KISLiveOrderLedger).where(
+        held = manual_review_expression().label("manual_review")
+        stmt = select(KISLiveOrderLedger, held).where(
             KISLiveOrderLedger.status.in_(("accepted", "pending", "partial"))
         )
         if symbol:
@@ -709,13 +690,17 @@ async def _list_open_ledger_rows(
         if order_no:
             stmt = stmt.where(KISLiveOrderLedger.order_no == order_no)
         stmt = stmt.order_by(
+            manual_review_expression().asc(),
             _kr_beyond_reach_clause().asc(),
             KISLiveOrderLedger.created_at.asc(),
             KISLiveOrderLedger.id.asc(),
         ).limit(limit)
-        rows = list((await db.execute(stmt)).scalars().all())
-        for r in rows:
-            db.expunge(r)
+        pairs = list((await db.execute(stmt)).all())
+        rows = []
+        for row, manual_review in pairs:
+            row._auto_reconcile_held = bool(manual_review)
+            db.expunge(row)
+            rows.append(row)
         return rows
 
 
@@ -744,12 +729,61 @@ async def _count_beyond_reach_ledger_rows(
             .select_from(KISLiveOrderLedger)
             .where(KISLiveOrderLedger.status.in_(("accepted", "pending", "partial")))
             .where(_kr_beyond_reach_clause())
+            .where(~manual_review_expression())
         )
         if symbol:
             stmt = stmt.where(KISLiveOrderLedger.symbol == symbol)
         if order_no:
             stmt = stmt.where(KISLiveOrderLedger.order_no == order_no)
         return int((await db.execute(stmt)).scalar_one())
+
+
+async def _count_manual_review_ledger_rows(
+    *, symbol: str | None, order_no: str | None
+) -> tuple[int, int]:
+    async with _order_session_factory()() as db:
+        stmt = (
+            select(
+                func.count(),
+                func.count().filter(
+                    KISLiveOrderLedger.status.in_(("accepted", "pending", "partial"))
+                ),
+            )
+            .select_from(KISLiveOrderLedger)
+            .where(
+                KISLiveOrderLedger.status.in_(
+                    (
+                        "accepted",
+                        "pending",
+                        "partial",
+                        "filled",
+                        "cancelled",
+                        "expired",
+                        "rejected",
+                    )
+                )
+            )
+            .where(manual_review_expression())
+        )
+        if symbol:
+            stmt = stmt.where(KISLiveOrderLedger.symbol == symbol)
+        if order_no:
+            stmt = stmt.where(KISLiveOrderLedger.order_no == order_no)
+        total, open_count = (await db.execute(stmt)).one()
+        return int(total), int(open_count)
+
+
+async def _ledger_requires_manual_review(row: KISLiveOrderLedger) -> bool:
+    if obvious_manual_review(row):
+        return True
+    try:
+        async with _order_session_factory()() as db:
+            return await requires_manual_review(db, row)
+    except Exception as exc:  # noqa: BLE001 - unknown origin must not book
+        logger.error(
+            "KIS reconcile origin unavailable: error_class=%s", type(exc).__name__
+        )
+        return True
 
 
 async def _converge_kis_proposal_rung(
@@ -790,6 +824,12 @@ async def _converge_kis_proposal_rung(
             )
             if rung_id is None:
                 return None
+            if await rung_has_manual_kis_evidence(db, rung_id):
+                return {
+                    "converged": False,
+                    "requires_manual_review": True,
+                    "reason": "e1_or_unproven_order_origin",
+                }
             # A broker-confirmed cancel or DAY-expiry sweep may carry a final
             # booked partial fill (e.g. _mark_ledger_cancelled preserves
             # filled_qty).  Project that quantity onto the SAME validated rung
@@ -905,6 +945,18 @@ async def _reconcile_one_ledger_row(
     Filled/partial -> delta-idempotent booking from BROKER-confirmed qty/price.
     """
     order_no = row.order_no
+    if await _ledger_requires_manual_review(row):
+        return {
+            "ledger_id": row.id,
+            "order_id": order_no,
+            "symbol": row.symbol,
+            "side": row.side,
+            "verdict": "manual_review",
+            "action": "requires_manual_review",
+            "requires_manual_review": True,
+            "reason": "requires_manual_review",
+            "reason_code": "e1_or_unproven_order_origin",
+        }
     order_date = _order_date_kst(row)
     rows = await _fetch_live_daily_rows(
         symbol=row.symbol,
@@ -1110,9 +1162,22 @@ async def kis_live_reconcile_orders_impl(
         "scan": {"skipped": "dry_run"},
     }
     if not dry_run:
-        projection_repair = await _repair_terminal_kis_proposal_projections(
-            symbol=symbol, order_id=order_id, limit=limit
-        )
+        try:
+            projection_repair = await _repair_terminal_kis_proposal_projections(
+                symbol=symbol, order_id=order_id, limit=limit
+            )
+        except Exception as exc:  # noqa: BLE001 - unknown origin cannot authorize a write
+            logger.error(
+                "KIS terminal projection unavailable: error_class=%s",
+                type(exc).__name__,
+            )
+            return {
+                "success": False,
+                "account_mode": "kis_live",
+                "scope": scope,
+                "requires_manual_review": True,
+                "error": type(exc).__name__,
+            }
     # ROB-1284: the ledger-driven repair above can only reach rungs whose ledger
     # row is a listed projection candidate. This rung-driven sweep closes the
     # remainder — untruncated, evidence-first, no broker call.
@@ -1122,10 +1187,17 @@ async def kis_live_reconcile_orders_impl(
         beyond_reach = await _count_beyond_reach_ledger_rows(
             symbol=symbol, order_no=order_id
         )
+        (
+            manual_review_total,
+            manual_review_open,
+        ) = await _count_manual_review_ledger_rows(symbol=symbol, order_no=order_id)
         rows = await _list_open_ledger_rows(
             symbol=symbol, order_no=order_id, limit=limit
         )
-        _scanned_oldest, _scanned_newest = scanned_row_bounds(rows)
+        automatic_rows = [
+            r for r in rows if not getattr(r, "_auto_reconcile_held", False)
+        ]
+        _scanned_oldest, _scanned_newest = scanned_row_bounds(automatic_rows)
     except Exception as exc:
         logger.exception("Failed to list open kis_live ledger rows: %s", exc)
         return {
@@ -1133,6 +1205,7 @@ async def kis_live_reconcile_orders_impl(
             "error": str(exc) or exc.__class__.__name__,
             "account_mode": "kis_live",
             "scope": scope,
+            "requires_manual_review": True,
         }
 
     reconciled: list[dict[str, Any]] = []
@@ -1154,6 +1227,9 @@ async def kis_live_reconcile_orders_impl(
         if outcome.get("action") == "deferred_fill_booking":
             counts["deferred_fill_booking"] = counts.get("deferred_fill_booking", 0) + 1
 
+    if manual_review_total:
+        counts["requires_manual_review"] = manual_review_total
+
     if rows:
         message = (
             f"Reconciled {len(reconciled)} live order(s) (dry_run={dry_run}): {counts}"
@@ -1164,6 +1240,25 @@ async def kis_live_reconcile_orders_impl(
             "No open candidates (all ledger rows terminal) — nothing to reconcile "
             f"(dry_run={dry_run})"
         )
+    automatic_open = max(0, open_total - manual_review_open)
+    coverage = candidate_scan_coverage(
+        scanned=len(automatic_rows),
+        open_total=automatic_open,
+        limit=limit,
+        oldest_scanned_at=_scanned_oldest,
+        newest_scanned_at=_scanned_newest,
+        now=datetime.datetime.now(datetime.UTC),
+        scan_order=(
+            _KR_OPEN_SCAN_ORDER_WITH_HELD
+            if manual_review_total
+            else _KR_OPEN_SCAN_ORDER
+        ),
+        probeable_open=max(0, automatic_open - beyond_reach),
+    )
+    if manual_review_total:
+        coverage["manual_review_open"] = manual_review_open
+        coverage["manual_review_total"] = manual_review_total
+        coverage["total_open_including_manual_review"] = open_total
     return {
         "success": True,
         "account_mode": "kis_live",
@@ -1173,16 +1268,7 @@ async def kis_live_reconcile_orders_impl(
         "reconciled": reconciled,
         "proposal_projection_repair": projection_repair,
         "proposal_rung_sweep": rung_sweep,
-        "candidate_scan": candidate_scan_coverage(
-            scanned=len(rows),
-            open_total=open_total,
-            limit=limit,
-            oldest_scanned_at=_scanned_oldest,
-            newest_scanned_at=_scanned_newest,
-            now=datetime.datetime.now(datetime.UTC),
-            scan_order=_KR_OPEN_SCAN_ORDER,
-            probeable_open=open_total - beyond_reach,
-        ),
+        "candidate_scan": coverage,
         "message": message,
     }
 

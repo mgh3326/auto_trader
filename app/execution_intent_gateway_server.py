@@ -18,11 +18,15 @@ from app.routers import execution_intent_gateway
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    from app.services.brokers.kis.live_tasks import drain_live_tasks
+    from app.services.brokers.kis.live_tasks import (
+        begin_live_shutdown,
+        drain_live_tasks,
+    )
 
     try:
         yield
     finally:
+        begin_live_shutdown()
         await drain_live_tasks()
 
 

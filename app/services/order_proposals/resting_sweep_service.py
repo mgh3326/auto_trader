@@ -28,6 +28,13 @@ from app.models.review import (
     LiveOrderLedger,
     TossLiveOrderLedger,
 )
+from app.services.brokers.kis.reconcile_origin import (
+    correlation_identifiers_conflict,
+    normalized_kis_order_expression,
+    normalized_kis_order_id,
+    obvious_manual_review,
+    requires_manual_review,
+)
 from app.services.order_proposals.resting_sweep import (
     LedgerEvidence,
     RungCandidate,
@@ -44,6 +51,10 @@ __all__ = ["RestingRungSweepService", "SweepNotConfirmed"]
 
 class SweepNotConfirmed(RuntimeError):
     """Raised when a write was requested without the explicit operator confirm."""
+
+
+class KisOriginRequiresManualReview(RuntimeError):
+    """A matching KIS ledger row cannot authorize an automatic transition."""
 
 
 # (model, table label, broker-order-id column, client-key column or None)
@@ -114,10 +125,36 @@ class RestingRungSweepService:
         operator must see, and a first-match-wins read would hide it.
         """
         found: list[LedgerEvidence] = []
+        if (
+            candidate.account_mode == "kis_live"
+            and candidate.market == "equity_kr"
+            and candidate.broker_order_id
+            and not normalized_kis_order_id(candidate.broker_order_id)
+        ):
+            raise KisOriginRequiresManualReview()
         for model, label, order_col, client_col in _LEDGER_SOURCES:
             keys: list[tuple[Any, str, str]] = []
             if candidate.broker_order_id:
-                keys.append((order_col, candidate.broker_order_id, "broker_order_id"))
+                if model is KISLiveOrderLedger:
+                    number = normalized_kis_order_id(candidate.broker_order_id)
+                    if number:
+                        keys.append(
+                            (
+                                normalized_kis_order_expression(order_col),
+                                number,
+                                "broker_order_id",
+                            )
+                        )
+                    else:
+                        # Malformed IDs are still looked up exactly so a held
+                        # KIS row prevents another ledger from closing the rung.
+                        keys.append(
+                            (order_col, candidate.broker_order_id, "broker_order_id")
+                        )
+                else:
+                    keys.append(
+                        (order_col, candidate.broker_order_id, "broker_order_id")
+                    )
             if candidate.idempotency_key and client_col is not None:
                 keys.append((client_col, candidate.idempotency_key, "idempotency_key"))
             if candidate.correlation_id:
@@ -139,6 +176,41 @@ class RestingRungSweepService:
                         e.ledger_table == label and e.ledger_id == row.id for e in found
                     ):
                         continue
+                    if model is KISLiveOrderLedger:
+                        if (
+                            match_key == "correlation_id"
+                            and correlation_identifiers_conflict(row, candidate)
+                        ):
+                            continue
+                        own_kis_rung = (
+                            candidate.account_mode == "kis_live"
+                            and candidate.market == "equity_kr"
+                        )
+                        held = obvious_manual_review(row)
+                        if not held:
+                            try:
+                                async with self._session.begin_nested():
+                                    held = await requires_manual_review(
+                                        self._session, row
+                                    )
+                            except Exception as exc:  # noqa: BLE001 - unknown origin blocks rung
+                                if not own_kis_rung:
+                                    continue
+                                raise KisOriginRequiresManualReview() from exc
+                        if held:
+                            if own_kis_rung:
+                                raise KisOriginRequiresManualReview()
+                            # Another broker's rung must not consume this KIS
+                            # order as evidence merely because a key collides.
+                            continue
+                        if (
+                            match_key == "broker_order_id"
+                            and row.order_no != candidate.broker_order_id
+                        ):
+                            # The normalized lookup above finds potentially
+                            # held E1 evidence. For other rows preserve the
+                            # existing exact-ID ownership rule.
+                            continue
                     found.append(
                         LedgerEvidence(
                             ledger_table=label,
@@ -230,7 +302,9 @@ class RestingRungSweepService:
                     SweepDecision(
                         candidate=candidate,
                         verdict=RungVerdict.CONFLICT,
-                        reason_code="evidence_read_failed",
+                        reason_code="kis_live_requires_manual_review"
+                        if isinstance(exc, KisOriginRequiresManualReview)
+                        else "evidence_read_failed",
                         observed_at=now,
                     )
                 )

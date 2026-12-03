@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import ast
 import pathlib
+from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
@@ -56,6 +57,12 @@ class _LedgerRow:
         self.order_no = "0023769000"
         self.idempotency_key = "idem-1"
         self.correlation_id = "corr-1"
+        self.reason = "manual order"
+        self.symbol = "257720"
+        self.side = "sell"
+        self.instrument_type = "equity_kr"
+        self.account_mode = "kis_live"
+        self.broker = "kis"
         self.filled_qty = None
         self.reconciled_at = None
         self.updated_at = None
@@ -114,15 +121,24 @@ class _LedgerReadSession:
     ) -> None:
         self._rows_by_model = rows_by_model
         self._fail_on = frozenset(fail_on)
+        self.fail_origin = False
         self.entities: list[str] = []
         self.mutating: list[str] = []
 
     async def execute(self, statement: Any, *args: Any, **kwargs: Any) -> _Rows:
+        if "execution_child_requests" in str(statement):
+            if self.fail_origin:
+                raise TimeoutError("origin lookup timed out")
+            return _Rows((False,))
         entity = _statement_entity(statement)
         self.entities.append(entity)
         if entity in self._fail_on:
             raise TimeoutError(f"ledger read timed out: {entity}")
         return _Rows(self._rows_by_model.get(entity, ()))
+
+    @asynccontextmanager
+    async def begin_nested(self):
+        yield self
 
     async def commit(self) -> None:
         self.mutating.append("commit")
@@ -191,6 +207,235 @@ async def test_production_fetch_evidence_loop_is_the_one_under_test():
         "review.kis_live_order_ledger"
     ]
     assert svc.session.mutating == []
+
+
+@pytest.mark.asyncio
+async def test_e1_kis_evidence_blocks_the_whole_rung_transition():
+    svc = _RealFetchEvidence()
+    row = _LedgerRow()
+    row.reason = "intent_gateway:42fa2d83-cff8-4b25-9b77-bdb6c8e65465"
+    svc.session._rows_by_model["KISLiveOrderLedger"] = (row,)
+    decisions = await svc.plan(now=NOW)
+    assert decisions[0].verdict is RungVerdict.CONFLICT
+    assert decisions[0].reason_code == "kis_live_requires_manual_review"
+    assert decisions[0].target_state is None
+    assert svc.session.mutating == []
+
+
+@pytest.mark.asyncio
+async def test_e1_kis_collision_does_not_block_another_broker_candidate():
+    from unittest.mock import AsyncMock
+
+    svc = _RealFetchEvidence()
+    row = _LedgerRow()
+    row.reason = "intent_gateway:42fa2d83-cff8-4b25-9b77-bdb6c8e65465"
+    svc.session._rows_by_model["KISLiveOrderLedger"] = (row,)
+    toss = _LedgerRow()
+    toss.id = 151
+    toss.broker_order_id = row.order_no
+    toss.client_order_id = row.idempotency_key
+    svc.session._rows_by_model["TossLiveOrderLedger"] = (toss,)
+    svc.collect_candidates = AsyncMock(
+        return_value=[_candidate(account_mode="toss_live")]
+    )
+    decisions = await svc.plan(now=NOW)
+    assert decisions[0].verdict is RungVerdict.TRANSITION
+    assert decisions[0].target_state == "expired"
+    assert [e.ledger_table for e in decisions[0].evidence] == [
+        "review.toss_live_order_ledger"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_e1_kis_evidence_cannot_transition_another_broker_rung():
+    from unittest.mock import AsyncMock
+
+    svc = _RealFetchEvidence()
+    row = _LedgerRow()
+    row.reason = "intent_gateway:42fa2d83-cff8-4b25-9b77-bdb6c8e65465"
+    svc.session._rows_by_model["KISLiveOrderLedger"] = (row,)
+    svc.collect_candidates = AsyncMock(
+        return_value=[_candidate(account_mode="toss_live")]
+    )
+    decisions = await svc.plan(now=NOW)
+    assert decisions[0].verdict is RungVerdict.NO_EVIDENCE
+    assert decisions[0].target_state is None
+    assert decisions[0].evidence == ()
+
+
+@pytest.mark.asyncio
+async def test_unavailable_kis_origin_does_not_block_other_broker_evidence():
+    from unittest.mock import AsyncMock
+
+    svc = _RealFetchEvidence()
+    svc.session.fail_origin = True
+    toss = _LedgerRow()
+    toss.id = 151
+    toss.broker_order_id = toss.order_no
+    toss.client_order_id = toss.idempotency_key
+    svc.session._rows_by_model["TossLiveOrderLedger"] = (toss,)
+    svc.collect_candidates = AsyncMock(
+        return_value=[_candidate(account_mode="toss_live")]
+    )
+    decisions = await svc.plan(now=NOW)
+    assert decisions[0].verdict is RungVerdict.TRANSITION
+    assert [e.ledger_table for e in decisions[0].evidence] == [
+        "review.toss_live_order_ledger"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_unavailable_kis_origin_blocks_kis_rung_transition():
+    svc = _RealFetchEvidence()
+    svc.session.fail_origin = True
+    decisions = await svc.plan(now=NOW)
+    assert decisions[0].verdict is RungVerdict.CONFLICT
+    assert decisions[0].reason_code == "kis_live_requires_manual_review"
+
+
+@pytest.mark.asyncio
+async def test_distinct_e1_order_with_shared_correlation_does_not_block_manual_rung():
+    svc = _RealFetchEvidence()
+    manual = _LedgerRow()
+    e1 = _LedgerRow()
+    e1.id = 151
+    e1.order_no = "different-order"
+    e1.idempotency_key = "different-key"
+    e1.reason = "intent_gateway:42fa2d83-cff8-4b25-9b77-bdb6c8e65465"
+
+    class MatchingSession(_LedgerReadSession):
+        async def execute(self, statement, *args, **kwargs):
+            result = await super().execute(statement, *args, **kwargs)
+            if _statement_entity(
+                statement
+            ) == "KISLiveOrderLedger" and "execution_child_requests" not in str(
+                statement
+            ):
+                criterion = statement._where_criteria[0]
+                column, value = criterion.left.key, criterion.right.value
+                if column is None:
+                    from app.services.brokers.kis.reconcile_origin import (
+                        normalized_kis_order_id,
+                    )
+
+                    return _Rows(
+                        tuple(
+                            row
+                            for row in (manual, e1)
+                            if normalized_kis_order_id(row.order_no) == value
+                        )
+                    )
+                return _Rows(
+                    tuple(row for row in (manual, e1) if getattr(row, column) == value)
+                )
+            return result
+
+    svc.session = MatchingSession(rows_by_model={})
+    svc._session = svc.session
+    decisions = await svc.plan(now=NOW)
+    assert decisions[0].verdict is RungVerdict.TRANSITION
+    assert [e.ledger_id for e in decisions[0].evidence] == [manual.id]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("correlation", [None, "different-correlation"])
+async def test_padded_e1_order_number_blocks_automatic_rung_transition(correlation):
+    from unittest.mock import AsyncMock
+
+    from app.services.brokers.kis.reconcile_origin import normalized_kis_order_id
+
+    svc = _RealFetchEvidence()
+    manual = _LedgerRow()
+    manual.order_no = "other-order"
+    manual.correlation_id = None
+    e1 = _LedgerRow()
+    e1.id = 151
+    e1.order_no = "23769000"
+    e1.idempotency_key = "e1-key"
+    e1.correlation_id = correlation
+    e1.reason = "intent_gateway:42fa2d83-cff8-4b25-9b77-bdb6c8e65465"
+
+    class MatchingSession(_LedgerReadSession):
+        async def execute(self, statement, *args, **kwargs):
+            result = await super().execute(statement, *args, **kwargs)
+            if _statement_entity(
+                statement
+            ) == "KISLiveOrderLedger" and "execution_child_requests" not in str(
+                statement
+            ):
+                criterion = statement._where_criteria[0]
+                column, value = criterion.left.key, criterion.right.value
+                if column is None:
+                    return _Rows(
+                        tuple(
+                            row
+                            for row in (manual, e1)
+                            if normalized_kis_order_id(row.order_no) == value
+                        )
+                    )
+                return _Rows(
+                    tuple(row for row in (manual, e1) if getattr(row, column) == value)
+                )
+            return result
+
+    svc.session = MatchingSession(rows_by_model={})
+    svc._session = svc.session
+    svc.collect_candidates = AsyncMock(
+        return_value=[_candidate(broker_order_id="0023769000", correlation_id=None)]
+    )
+    decisions = await svc.plan(now=NOW)
+    assert decisions[0].verdict is RungVerdict.CONFLICT
+    assert decisions[0].reason_code == "kis_live_requires_manual_review"
+    assert decisions[0].target_state is None
+
+
+@pytest.mark.asyncio
+async def test_padded_non_e1_order_does_not_gain_new_rung_ownership():
+    from unittest.mock import AsyncMock
+
+    svc = _RealFetchEvidence()
+    manual = _LedgerRow()
+    manual.order_no = "23769000"
+    svc.session._rows_by_model["KISLiveOrderLedger"] = (manual,)
+    svc.collect_candidates = AsyncMock(
+        return_value=[
+            _candidate(
+                broker_order_id="0023769000",
+                idempotency_key=None,
+                correlation_id=None,
+            )
+        ]
+    )
+    decisions = await svc.plan(now=NOW)
+    assert decisions[0].verdict is RungVerdict.NO_EVIDENCE
+    assert decisions[0].evidence == ()
+
+
+@pytest.mark.asyncio
+async def test_all_zero_e1_order_blocks_rung_with_other_terminal_evidence():
+    from unittest.mock import AsyncMock
+
+    svc = _RealFetchEvidence()
+    e1 = _LedgerRow()
+    e1.order_no = "0000"
+    e1.reason = "intent_gateway:42fa2d83-cff8-4b25-9b77-bdb6c8e65465"
+    toss = _LedgerRow()
+    toss.id = 151
+    toss.broker_order_id = "0000"
+    toss.client_order_id = None
+    svc.session._rows_by_model["KISLiveOrderLedger"] = (e1,)
+    svc.session._rows_by_model["TossLiveOrderLedger"] = (toss,)
+    svc.collect_candidates = AsyncMock(
+        return_value=[
+            _candidate(
+                broker_order_id="0000", idempotency_key=None, correlation_id=None
+            )
+        ]
+    )
+    decisions = await svc.plan(now=NOW)
+    assert decisions[0].verdict is RungVerdict.CONFLICT
+    assert decisions[0].reason_code == "kis_live_requires_manual_review"
+    assert decisions[0].target_state is None
 
 
 @pytest.mark.asyncio

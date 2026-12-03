@@ -129,7 +129,6 @@ class DomesticSendAttempt:
     state: AttemptState = AttemptState.NOT_DISPATCHED
     accepted_response: bool = False
     on_http_completion: Callable[[], Awaitable[None]] | None = None
-    on_ledger_saved: Callable[[], Awaitable[None]] | None = None
     authority_timeout_seconds: float | None = None
     plan_deadline: float | None = None
     expects_order_ack: bool = False
@@ -156,6 +155,11 @@ class DomesticSendAttempt:
         if self.revoked:
             raise LiveSendDeadlineExceeded("KIS live send authority revoked")
         self.state = AttemptState.UNKNOWN
+        # A Python signal handler may revoke between the first check and the
+        # fence assignment. Do not cross the wire in that interleaving.
+        if self.revoked:
+            self.state = AttemptState.NOT_DISPATCHED
+            raise LiveSendDeadlineExceeded("KIS live send authority revoked")
         self.accepted_response = False
 
     async def http_finished(self) -> None:
