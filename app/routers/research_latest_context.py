@@ -15,8 +15,8 @@ from app.schemas.research_latest_context import (
     LatestResearchContext,
 )
 from app.services.kr_market_daily import read_market_daily_context
-from app.services.market_events.session_calendar import previous_trading_session
 from app.services.market_events.query_service import MarketEventsQueryService
+from app.services.market_events.session_calendar import previous_trading_session
 
 router = APIRouter(prefix="/trading", tags=["research-minutes-latest"])
 _CALENDAR_CATEGORIES = {
