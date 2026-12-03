@@ -1,0 +1,13 @@
+# at-p4-evaluation-watch (unregistered copy)
+
+Runs `scripts/p4_evaluation_watch.py` every 5 minutes on pi (hk 8361). The
+state file lives in `/root/at-run/p4_evaluation_watch` (mounted at `/app/tmp`) so
+the episode de-dup survives the disposable container.
+
+This directory is a copy. It is not registered in the Dagu coordinator, and
+nothing in this repository schedules it. Registration is a design-session step
+after this change is merged.
+
+The gate `P4_EVALUATION_WATCH_ALERT_ENABLED=true` is set on the `docker run`
+line. Without it the script exits 0 without reading the database or sending
+anything. Remove the `-e` flag to keep the watch silent.
