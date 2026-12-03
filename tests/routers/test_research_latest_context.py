@@ -447,7 +447,10 @@ async def test_route_keeps_existing_fields_and_serializes_provenance(monkeypatch
     assert payload["provider_calls"] == 2
     assert payload["news"]["status"] == "stale"
     assert payload["news"]["source"] == "naver"
-    assert payload["news"]["basis_time"] == STAMP.isoformat()
+    assert (
+        datetime.fromisoformat(payload["news"]["basis_time"].replace("Z", "+00:00"))
+        == STAMP
+    )
     assert payload["investor_flows"]["status"] == "not_confirmed"
 
 
