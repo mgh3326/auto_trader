@@ -488,7 +488,7 @@ def test_cost_reservation_and_projection_scale_with_quantity():
 async def test_exit_sells_exactly_the_journaled_entry_quantity():
     """hk 8217: an add-on entry owns only its proven quantity."""
     journal, _ = memory_journal()
-    await journal.claim("b1", NOW, BUY | {"price": "100", "account_held_before": "50"})
+    await journal.claim("b1", NOW, BUY | {"price": "100"})
     await journal.append("b1", "ack", NOW, {"order_no": "1"})
     await journal.append("b1", "filled", NOW, {"fill_price": "100", "filled_qty": 15})
     position = (await journal.snapshot(NOW)).position_for("NVDA")
