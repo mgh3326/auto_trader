@@ -426,6 +426,7 @@ async def test_report_binds_mock_fill_and_excludes_late_or_untimed_fills(
             assert "execution_ledger.correlation_id" in str(stmt)
             assert "mock" in checked.params.values()
             assert "kiwoom_mock" not in checked.params.values()
+            assert "execution_ledger.quarantined_at IS NULL" in str(stmt)
             return next(fills)
 
         fills = iter((first, second))

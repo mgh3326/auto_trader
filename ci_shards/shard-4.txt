@@ -256,6 +256,7 @@ tests/services/kis_mock_runner/test_migration.py
 tests/services/kis_mock_runner/test_singleton.py
 tests/services/kis_websocket/test_approval_keys.py
 tests/services/kis_websocket/test_approval_keys_gatewayd.py
+tests/services/kr_session_replay/test_exec_compare.py
 tests/services/kr_swing/test_kr_swing_migration_and_store.py
 tests/services/kr_swing/test_kr_swing_pipeline.py
 tests/services/kr_swing/test_kr_swing_reader_and_gate.py
