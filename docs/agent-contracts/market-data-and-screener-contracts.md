@@ -3149,6 +3149,24 @@ Adding a table to the board's PostgreSQL reads requires an explicit table-list
 change in a new additive migration; do not broaden the role to schema-wide or
 future-table grants. Redis access for the board is governed separately by the
 Factortrail direct-read decision.
+
+**hk 8203 — movers and daily closes.** The additive migration
+`20261202_hk8203_mover_grants` adds table `SELECT` only (no write, sequence,
+schema or future-table grant) to the same role, applied only when both the
+group and `factortrail_board_login` exist (otherwise a warning and no grant).
+Its explicit list is:
+
+- `public.invest_momentum_event_snapshots` and `public.invest_momentum_event_runs`
+  (intraday movers, hk 6154 / 6510 / 6758)
+- `public.kr_candles_1d`, `public.krx_official_daily`, `public.us_candles_1d`
+  (daily reference closes)
+- `public.symbol_sectors` (sector map)
+
+It inherits schema `USAGE` from hk 7788. The KR mover rows now store the
+receipt time in `first_received_at` (the time the surface was read, stamped
+right after the fetch); rows written before this change stay NULL and are not
+backfilled. `first_captures` does not expose the receipt, so its output is
+unchanged.
 ### Toss investor flow and sector snapshots (hk 7826)
 
 `research.toss_investor_ranking_snapshots` and `research.toss_investor_ranking_rows`

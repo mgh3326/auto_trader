@@ -95,6 +95,10 @@ def extended_surface_key(source: str, venue: str, session: str, order_type: str)
     return f"stock:{source}:{venue}:{session}:{MARKET_TYPE}:{order_type}"
 
 
+def _utc_now() -> dt.datetime:
+    return dt.datetime.now(dt.UTC)
+
+
 def run_id_for(snapshot_at: dt.datetime) -> uuid.UUID:
     return uuid.uuid5(_RUN_NAMESPACE, snapshot_at.astimezone(dt.UTC).isoformat())
 
@@ -383,8 +387,14 @@ async def run_intraday_movers(
     order_types: Sequence[str] = ORDER_TYPES,
     is_session_day: Callable[[dt.date], bool] | None = None,
     kis_fetcher: KisRankingFetcher | None = None,
+    clock: Callable[[], dt.datetime] | None = None,
 ) -> RunReport:
-    """One observation run. ``session`` is unused unless ``commit``."""
+    """One observation run. ``session`` is unused unless ``commit``.
+
+    ``clock`` supplies the receipt time stamped on every row of a surface: it is
+    read right after that surface's fetch returns (hk 8203). Tests inject a fake
+    clock; the default is the real UTC time.
+    """
     snapshot_at = now.astimezone(dt.UTC).replace(microsecond=0)
     trading_date = snapshot_at.astimezone(_KST).date()
     report = RunReport(
@@ -420,6 +430,7 @@ async def run_intraday_movers(
                 order_type=order_type,
             )
         )
+        received = (clock or _utc_now)()
         surface = (
             surface_key(order_type)
             if window == "regular"
@@ -465,6 +476,7 @@ async def run_intraday_movers(
                             if window == "regular"
                             else surface
                         ),
+                        first_received_at=received,
                     )
                 )
                 line.inserted_rows += 1 if inserted else 0
