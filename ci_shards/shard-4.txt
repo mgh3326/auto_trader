@@ -86,6 +86,7 @@ tests/routers/test_invest_retrospectives_router.py
 tests/routers/test_investment_reports_snapshot_backed.py
 tests/routers/test_market_calendar_router.py
 tests/routers/test_order_previews.py
+tests/routers/test_research_latest_context.py
 tests/routers/test_research_minutes_ingest.py
 tests/routers/test_research_minutes_ingest_auth.py
 tests/routers/test_research_minutes_ingest_db.py
