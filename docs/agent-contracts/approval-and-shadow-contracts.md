@@ -477,3 +477,8 @@ without blocking a commit; `blocking_data_gaps` records the required missing bar
   최신 `mock_running`·`live` 만 반환한다. 금액과 가격은 JSON 십진 문자열이다.
   `STRATEGY_REGISTRY_READ_ENABLED=true` 와 `X-Strategy-Registry-Token` 헤더에
   `STRATEGY_REGISTRY_READ_TOKEN` 이 필요하다. 기본 off(404), 토큰 미설정 403, 토큰 오류 401이다.
+- 전략 레지스트리 CLI(hk 8223): `scripts/strategy_registry.py` 의 `record-backtest`·`record-mock` 은
+  비실전 단계(`backtest_passed`·`mock_running`)만 `append_strategy_event`(at_app) 로 쓴다.
+  미리보기가 기본이고 `--commit` 만 쓴다. `--stage` 옵션과 `live` 기록은 없다. 백테스트가 규칙을 통과하지
+  못하면 아무것도 쓰지 않는다. `register --commit` 은 대기 단계·예산 열이 없어 아무 행도 쓰지 않는다(결정 A).
+  런북 `docs/runbooks/strategy-registry.md`.

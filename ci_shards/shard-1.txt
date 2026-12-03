@@ -170,6 +170,7 @@ tests/scripts/test_pi_follow.py
 tests/scripts/test_pi_shiftgate_deploy.py
 tests/scripts/test_pi_shiftgate_image_prune.py
 tests/scripts/test_pi_trend_pair_swap.py
+tests/scripts/test_pilot_level_plan_cli.py
 tests/scripts/test_post_watch_triage_reply.py
 tests/scripts/test_retro_candidates_day.py
 tests/scripts/test_rob837_reconcile_upbit_proposal.py
@@ -242,6 +243,7 @@ tests/services/decision_evidence/test_migration_db.py
 tests/services/decision_evidence/test_order_attempt_db.py
 tests/services/dots_history_export/test_export_db.py
 tests/services/dots_history_export/test_export_v2.py
+tests/services/execution_intent_gateway/test_level_plan_http_route.py
 tests/services/execution_intent_gateway/test_level_plan_intent_db.py
 tests/services/execution_intent_gateway/test_level_plan_issuer.py
 tests/services/execution_intent_gateway/test_level_plan_migration.py

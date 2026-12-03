@@ -21,8 +21,9 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.services.brokers.binance.trend.constants import (
     SEAL_HARD_STOP_FRACTION,
     SEAL_LOOKBACK_DAYS,
+    SIGMA_STAR,
 )
-from app.services.brokers.binance.trend.sizing import floor_to_step, target_notional
+from app.services.brokers.binance.trend.sizing import floor_to_step
 from app.services.brokers.binance.trend.strategy import (
     FOUR_HOUR_MS,
     TrendBar4h,
@@ -47,10 +48,10 @@ from app.services.brokers.binance.usdm_live_pilot.receipts import Receipts, clai
 from app.services.pilot_safety.alerts import alert, finish_alerts
 from app.services.pilot_safety.check import check_global_kill
 
-ENTRY_CAP = Decimal("60")
+ENTRY_CAP = Decimal("120")
 BUFFER = Decimal("1.02")
-FILL_HALT = Decimal("63")
-DAILY_LOSS = Decimal("50")
+FILL_HALT = Decimal("126")
+DAILY_LOSS = Decimal("100")
 PRICE_BOUND = Decimal("0.002")
 MAX_POSITIONS = 4
 EXPIRY = dt.datetime(2027, 1, 1, tzinfo=dt.UTC)
@@ -60,7 +61,7 @@ ORDER = "/fapi/v1/order"
 def assert_limits_locked() -> None:
     if (
         (ENTRY_CAP, BUFFER, FILL_HALT, DAILY_LOSS, MAX_POSITIONS, LEVERAGE)
-        != (60, Decimal("1.02"), 63, 50, 4, 1)
+        != (120, Decimal("1.02"), 126, 100, 4, 1)
         or UNIVERSE != {"BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT"}
         or EXPIRY != dt.datetime(2027, 1, 1, tzinfo=dt.UTC)
     ):
@@ -74,6 +75,13 @@ def decimal(value: object) -> Decimal:
     if not result.is_finite():
         raise ReadinessError("invalid_decimal")
     return result
+
+
+def entry_target(sigma: Decimal) -> Decimal:
+    # P4 sizes against its own locked cap; the TREND leg cap stays at 60.
+    if not sigma.is_finite() or sigma <= 0:
+        raise ReadinessError("invalid_volatility")
+    return ENTRY_CAP * min(Decimal(1), SIGMA_STAR / sigma)
 
 
 def size_entry(target: Decimal, price: Decimal, step: Decimal) -> Decimal:
@@ -960,7 +968,7 @@ async def run_pilot_once(
         or bool(incomplete)
         or state["killed"]
         or recovered_overrun
-        or len(positions) >= getattr(settings, "position_limit", 1)
+        or len(positions) >= getattr(settings, "position_limit", 2)
         or now >= EXPIRY
     ):
         return
@@ -983,7 +991,7 @@ async def run_pilot_once(
         limit_price = ioc_limit(
             trend, price, decimal(filters["PRICE_FILTER"]["tickSize"]), exchange_bound
         )
-        qty = size_entry(target_notional(sigma), price, step)
+        qty = size_entry(entry_target(sigma), price, step)
         if not decimal(lot["minQty"]) <= qty <= decimal(lot["maxQty"]) or not decimal(
             filters["MIN_NOTIONAL"]["notional"]
         ) <= qty * limit_price <= min(account.available_usdt, ENTRY_CAP):
