@@ -174,13 +174,17 @@ staleness 비교가 영원히 거짓이라 복구 스캔에서 보이지 않는�
    hk 5946의 명시 운영자 결정(2026-11-21, `decision-request/2026-11-21/at-futures-expansion` Q1–Q12 및 `decision-request/2026-11-21/at-futures-t3-values`)은 KIS 국내 선물 **모의(주간)** 주문의 place/cancel 경로만 예외로 허용한다 — 미니 KOSPI200 선물 한정, 지정가·1계약·동시 1포지션, 기본 off `KIS_FUTURES_MOCK_ENABLED`(정확히 `"true"`) AND 호출별 confirm 이중 게이트, 어떤 CLI·env 로도 올릴 수 없는 잠금 상수(계약 명목 50,000,000 KRW·일일 손실 한도 1,000,000 KRW·방향 인식 가드 0.02)다. 기존 상한과 기존 손실매도 가드는 바뀌지 않고, 옵션·야간 세션·실계좌·일반 KOSPI200 선물·자동 롤오버·스케줄러는 허용되지 않는다(실계좌는 새 결정이 필요하다).
    hk 5441의 명시 운영자 결정(2026-11-20, `decision/2026-11-20/at-5438-d1-d19` D3)은 의도 게이트웨이의 `upbit_live` forwarder만 예외다 — `EXECUTION_INTENT_GATEWAY_UPBIT_LIVE_ENABLED`(기본 false) AND 위임장 AND 계좌 kill 행 `ACTIVE` AND 호출별 confirm 헤더가 모두 필요하고, 기존 게이트·`LOCKED_ENVELOPE`·손실매도 가드·쿨다운·loss_cut 상수는 바뀌지 않는다.
    hk 7373 운영자 결정(`decision/2026-11-29/at-live-pilots-approved`)은 KIS live P2의
-   NXT 프리·애프터 지정가 1주 pilot runner만 허용한다. `KIS_LIVE_P2_NXT_ENABLED="true"`와
+   NXT 프리·애프터 지정가 pilot runner만 허용한다. `KIS_LIVE_P2_NXT_ENABLED="true"`와
    호출별 `--confirm`, 기존 승인 해시·send intent·손실매도 가드를 모두 적용한다.
    hk 7466 운영자 결정(`decision/2026-11-30/at-p2-symbols-and-cap`)에 따라 고정 종목은
    005930·000270·000660·005380·012450·035420·042700·068270·105560·373220, 주당
    1,500,000원이다. 실행 시점 `nxt_eligible` 검사에서 부적격 종목은 계속 거부한다.
-   1주·KST 일 10주문·일 손실 100,000원·2026-12-31 종료를
-   공유 append-only 저널로 통제한다. 미확정 주문은 재송신하지 않고 새 주문을 막는다.
+   운영자 결정 `decision/2026-12-03/at-live-pilot-caps-stage1`(hk 8217)에 따라 주문 수량은
+   floor(1,000,000원 / 지정가) 정수 주이고 주당 1,500,000원 이하이면 최소 1주다(000660도 매수 가능).
+   KST 일 20주문·일 실현손실 200,000원·2026-12-31 종료를
+   공유 append-only 저널로 통제한다. 비용 예약과 손실 투영은 체결 수량에 비례한다.
+   매도 청산은 매수 체결이 입증한 수량 그대로이다.
+   미확정 주문은 재송신하지 않고 새 주문을 막는다.
    hk 7435의 Toss 경로(`--broker toss`)는 같은 pilot·같은 저널·같은 상한이며 추가로
    기본 off `KIS_LIVE_P2_NXT_TOSS_ENABLED="true"`가 필요하고 `nxt_pre`만 허용한다
    (Toss 통합 애프터마켓은 KRX·NXT 합집합이라 NXT 체결을 보장할 수 없다).
@@ -207,10 +211,16 @@ staleness 비교가 영원히 거짓이라 복구 스캔에서 보이지 않는�
    hk 7422의 운영자 결정(`decision/2026-11-30/at-p6-us-daymarket`)은 수동 KIS US 주간거래
    P6 러너(`scripts/kis_us_daymarket_pilot.py`)만 2026-12-31 KST까지 허용한다.
    `KIS_US_DAYMARKET_PILOT_ENABLED`의 정확한 `"true"`와 실행별 `--confirm`이 필요하다.
-   운영자 결정 `decision/2026-11-30/at-p6-symbols-and-cap`에 따라 NVDA·SPLG·QQQ·SMH·AMD·AAPL·MSFT·TSLA·META·AVGO 매수 지정가 1주(주당 1,000 USD 이하; 기존 300 USD에서 확대), KST 일 10주문, 수수료 포함 일 실현손실 100 USD를
-   잠금 상수로 둔다. Toss dayMarket 창과 KST 10:00–17:30의 교집합 안에서만 주문하고 미체결은
+   운영자 결정 `decision/2026-11-30/at-p6-symbols-and-cap`에 따른 종목 NVDA·SPLG·QQQ·SMH·AMD·AAPL·MSFT·TSLA·META·AVGO에
+   대해, 운영자 결정 `decision/2026-12-03/at-live-pilot-caps-stage1`(hk 8217)은 매수 지정가 수량을
+   floor(1,500 USD / 지정가) 정수 주(주당 1,500 USD 이하이면 최소 1주), KST 일 20주문,
+   수수료 포함 일 실현손실 200 USD로 잠금 상수를 정한다. Toss dayMarket 창과 KST 10:00–17:30의 교집합 안에서만 주문하고 미체결은
    창 종료 전 취소한다. 송신 전 append-only claim을 커밋하며 결과 불명 주문은 재송신하지 않는다.
    매도 청산은 진입 가격 상한보다 높은 지정가도 허용하되 기존 손실매도 가드를 그대로 통과한다.
+   계좌가 이미 해당 종목을 보유해도 추가 매수 진입은 허용한다(보유 조회 실패는 계속 거부). 파일럿은
+   자기 저널이 입증한 수량만 청산하고 계좌의 기존 보유분은 팔지 않으며, 진입가 아래로 팔지 않는 규칙과
+   계좌 평단 기준 기존 손실매도 가드는 그대로 적용한다. 가드가 청산을 막으면 강행하지 않고
+   `position_report`에 사유·청산가·계좌 평단·수량을 남긴다.
    실행은 요청 종목의 주문·포지션만 관리하고 다른 종목의 이월 포지션은 요청 종목의 진입 평가를
    막지 않는다(hk 7561, 종목당 포지션 하나, 열린 포지션마다 청산 슬롯과 비용을 예약, 다른 종목의
    미결 주문은 취소하지 않고 그 종목 실행에 넘긴다). 둘째 종목의 포지션은 기본 off

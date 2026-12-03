@@ -1760,10 +1760,21 @@ alert(hk 7406의 record-only ingest)가 mock 등록 전략이면 기존 mock 실
   005930·000270·000660·005380·012450·035420·042700·068270·105560·373220이다.
   유효한 NXT 호가와 실행 시점의 적격 증거가 필요하며, `nxt_eligible`이 아닌 종목은
   거부한다.
-  KST 날짜와 종목 순서 홀짝으로 매수 최우선 bid/ask를 교대한다. 매도는 매수 체결 증거
-  1주에 대응하는 최우선 bid 지정가다. 1주, 1,500,000원/주, KST 일 10주문,
-  비용 반영 손실 100,000원, 2026-12-31 종료를 적용한다. 종목·가격 상한 변경은
+  KST 날짜와 종목 순서 홀짝으로 매수 최우선 bid/ask를 교대한다. 매도는 매수 체결 증거가
+  입증한 수량 전부에 대응하는 최우선 bid 지정가다. 1,500,000원/주, KST 일 20주문,
+  비용 반영 손실 200,000원, 2026-12-31 종료를 적용한다. 종목·가격 상한 변경은
   운영자 결정 `decision/2026-11-30/at-p2-symbols-and-cap`에 따른다.
+- **주문 수량 (hk 8217, `decision/2026-12-03/at-live-pilot-caps-stage1`)**: 매수 수량은
+  `kis_live_p2_limits.p2_order_quantity` = max(1, floor(1,000,000원 / 지정가)) 정수 주이다.
+  주당 1,500,000원 이하의 종목은 그 한도 안에서 최소 1주라서 1,158,000원인 종목은 1주,
+  50,000원인 종목은 20주다. 수량은 claim 페이로드(`quantity`)에 기록되고 저널 admission이
+  규칙과 대조하며(`ValueError`), 매도 claim은 그 매수 체결의 수량과 정확히 같아야 한다.
+  수량 필드가 없는 옛 이벤트는 1주로 읽는다. 같은 수량이 전 경로 — KIS 주문·취소 본문과 디스패치 검사,
+  `ord_qty`·`tot_ccld_qty`·`cnc_cfrm_qty`·`rjct_qty`·`tot_ccld_amt`(체결가×수량) 증거 대조, Toss 주문
+  수량·`filledQuantity`·`filledAmount`, 원장 귀속(`quantity`) — 가 같은 수량을 쓴다. 증거가
+  청구 수량과 어긋나면(부분 체결 포함) 종결로 읽지 않고 미확정으로 남아 새 주문을 막는다.
+  체결 비용 예약은 체결 금액 × (0.015% + 매도 0.20%) 올림에 틱 × 수량을 더하고, `gross_realized_pnl`은
+  (매도가 − 매수가) × 수량이다. 일일 손실 한도(200,000원)와 전역 킬 손익(`pilot_safety.journal_pnl`)은 이 값을 쓴다.
 - 신규 주문 종료는 프리 08:35, 애프터 19:45 KST다. 확인된 주문번호의 잔량 취소는
   프리 08:45, 애프터 19:55 KST 전에 보낸다. claim당 주문·취소는 각각 한 번이다.
   일별 조회는 명시 종료 헤더까지 읽고, 응답을 잃은 주문은 종목·방향·수량·가격·NXT·
@@ -1815,11 +1826,11 @@ runner·저널·CLI는 위 KIS 절과 공유한다.
   dry-run·confirm 모두 네트워크·DB 전에 `session_unsupported_for_broker`로 거부하며, 저널도
   Toss claim의 `nxt_pre` 외 세션을 거부한다. 체결 시각(`execution.filledAt`)이 프리마켓
   종료(08:50) 전이면 `venue="NXT"`, 아니면 `integrated_unverified`로 기록한다.
-- **동일하게 유지**: 1주, 위 P2 고정 종목, 세션 창·신규/취소 컷오프, 일 손실·일 주문 상한,
+- **동일하게 유지**: 위 P2 주문 수량 규칙(`p2_order_quantity`), 위 P2 고정 종목, 세션 창·신규/취소 컷오프, 일 손실·일 주문 상한,
   kill, 저널 선기록 claim과 송신 직전 재확인, 한 실행 한 왕복, 불명확 시 재송신 없음. 호가·세션·
   적격 읽기는 KIS 경로와 같다(KIS `NX` 호가가 유일한 NXT 전용 호가다).
-- **주문**: `toss_preview_order`의 `approval_hash`로 `_toss_place_order_impl`에 지정가 1주를
-  보낸다. clientOrderId는 ROB-651 `derive_client_order_id`(rung = signal id)로 결정적이며
+- **주문**: `toss_preview_order`의 `approval_hash`로 `_toss_place_order_impl`에 claim 수량의 정수 주
+  지정가를 보낸다. clientOrderId는 ROB-651 `derive_client_order_id`(rung = signal id)로 결정적이며
   claim에 먼저 기록되고 미리보기의 id와 같아야 한다(다르거나 호가 단위 보정이 있으면 미송신).
   손실매도 가드·반대방향 대기 검사·경고 가드·`toss_live_order_ledger` accepted-only 기록은
   기존 Toss 도구 그대로이며 체결 부기는 `toss_reconcile`이 한다. pre-send hook은 한 번만
@@ -1829,7 +1840,7 @@ runner·저널·CLI는 위 KIS 절과 공유한다.
 - **증거**: ACK는 Toss `orderId`와 claim의 clientOrderId를 함께 기록한다. 응답을 잃으면 그 날의
   OPEN 전체와 CLOSED 전 페이지에서 claim의 clientOrderId를 가진 주문이 정확히 하나이고
   종목·방향·지정가·수량·접수 시각이 claim과 맞을 때만 묶는다. 종결은 주문 상세의 FILLED(체결
-  1주, 평균가 정수·지정가 이내)·CANCELED·REJECTED(체결 0)만 인정하고 그 밖은 unresolved다.
+  claim 수량 전부, 평균가 정수·지정가 이내, `filledAmount` = 평균가 × 수량)·CANCELED·REJECTED(체결 0)만 인정하고 그 밖은 unresolved다.
   미체결은 신규 컷오프 뒤·취소 컷오프 전에 한 번만 취소한다. 수수료·세금은 주문 상세의
   `commission`·`tax`를 broker_reported로 쓴다. 판독으로 묶은 주문은 ledger에 accepted-only로
   기록한다. 체결은 그 주문의 `toss_live_order_ledger` 행이 확인되거나 기록된 뒤에만 저널에
@@ -1885,15 +1896,18 @@ runner·저널·CLI는 위 KIS 절과 공유한다.
 스케줄 연결은 없고 `deploy/dagu/at-kis-us-daymarket-pilot/`는 미등록 미리보기 사본이다.
 
 - **잠금 상수** (`app/services/kis_us_daymarket_pilot/limits.py`, CLI·env로 바꿀 수 없음):
-  NVDA·SPLG·QQQ·SMH·AMD·AAPL·MSFT·TSLA·META·AVGO, 매수 주문당 1주 지정가, 주당 1,000 USD 이하(운영자 결정 `decision/2026-11-30/at-p6-symbols-and-cap`; 기존 300 USD에서 확대), KST 일 10주문, 수수료 포함 일 실현손실
-  100 USD, 2026-12-31 종료. `assert_limits_locked`가 네트워크·DB 전에 독립 리터럴과 대조한다.
-  매도 청산은 매수 상한에 막히지 않으며 주문당 1주와 기존 손실매도 가드를 그대로 적용한다.
+  NVDA·SPLG·QQQ·SMH·AMD·AAPL·MSFT·TSLA·META·AVGO(운영자 결정 `decision/2026-11-30/at-p6-symbols-and-cap`),
+  매수 지정가 주문당 floor(1,500 USD / 지정가) 정수 주, 주당 1,500 USD 이하이면 최소 1주
+  (운영자 결정 `decision/2026-12-03/at-live-pilot-caps-stage1`, hk 8217), KST 일 20주문, 수수료 포함 일 실현손실
+  200 USD, 2026-12-31 종료. `assert_limits_locked`가 네트워크·DB 전에 독립 리터럴과 대조한다.
+  매도 청산은 매수 상한에 막히지 않으며 그 진입이 입증한 수량과 기존 손실매도 가드를 그대로 적용한다.
   매수 claim은 청산 슬롯이 남아 있고 두 다리 예약 비용을 더해도 손실 한도에 닿지 않을 때만
   허용한다. hk 7561부터 열린 포지션마다 자기 청산 슬롯 하나와 진입가 기준 매도 다리 예약
-  비용을 따로 잡는다(오늘 주문 수 + 새 매수 + 그 청산 + 열린 포지션 수 ≤ 10). 매도 claim(첫
+  비용을 따로 잡는다(오늘 주문 수 + 새 매수 + 그 청산 + 열린 포지션 수 ≤ 20). 매도 claim(첫
   시도와 재시도 모두)은 이 KST 날짜에 아직 청산을 시도하지 않은 다른 열린 포지션마다 슬롯 하나를
-  남길 때만 허용한다(`exit_slot_reserved`). 비용은 다리당 0.25 %, 매도 규제 수수료 0.01 %(최소 0.02 USD), 1틱 0.01 USD를
-  센트 단위 올림으로 예약하고 브로커가 보고한 수수료와 큰 값을 쓴다.
+  남길 때만 허용한다(`exit_slot_reserved`). 비용은 다리당 체결 금액(가격 × 수량)의 0.25 %, 매도 규제 수수료 0.01 %(최소 0.02 USD),
+  1틱 0.01 USD × 수량을 센트 단위 올림으로 예약하고 브로커가 보고한 수수료(체결 전체 합계)와 큰 값을 쓴다.
+  매수 admission의 손실 투영도 새 매수의 두 다리와 열린 포지션 청산 다리의 수량을 반영한다.
 - **세션 창**: Toss US 달력의 `dayMarket` 창과 같은 KST 날짜의 10:00–17:30의 교집합이다.
   달력을 읽지 못하거나 교집합이 없으면 주문하지 않는다. 진입 매수는 창 종료 30분 전까지만
   보내고 미체결 진입은 종료 20분 전에 취소해, 체결된 진입이 청산을 보낼 시간을 남긴다.
@@ -1912,9 +1926,14 @@ runner·저널·CLI는 위 KIS 절과 공유한다.
 - **심볼 정규화와 거래소**: DB 기준 점 구분 심볼을 유지하고 표기 변환은
   `app/core/symbol.py`만 쓴다. 거래소는 기존 `get_us_exchange_by_symbol` 조회를 그대로 쓰며,
   지원 거래소를 확인할 수 없는 종목은 거부한다.
-- **한 라운드**: 계좌에 그 종목 보유가 0일 때만(조회 실패는 거부) 최우선 매수호가로 1주
-  지정가 매수하고, 체결되면 최우선 매도호가로 1주 지정가 매도한다. 그래서 손실매도 가드가
-  읽는 계좌 평단이 파일럿 진입가와 같다. USD 주문가능금액은 정규화된 미국 증거금 행의
+- **한 라운드**: 계좌 보유 조회가 성공하면(실패는 거부) 보유량과 무관하게 최우선 매수호가로
+  floor(1,500 USD / 지정가) 주 지정가 매수하고(보유분이 있어도 추가 매수 가능, 조회한 기존 보유량은
+  claim의 `account_held_before`에 증거로만 남는다), 체결되면 그 저널 수량 전부를 최우선 매도호가
+  지정가로 매도한다. 계좌의 기존 보유분은 팔지 않으며 파일럿 진입가 아래로도 팔지 않는다.
+  기존 손실매도 가드는 계좌 평단(기존 보유 포함)으로 판정하므로 평단이 높으면 청산이 막힐 수 있고,
+  그때는 청산을 강행하지 않고 `position_report`에 `blocked_by_loss_sell_guard`와 청산가·계좌 평단·진입가·
+  수량을 남긴다. 부분 체결 뒤의 취소 등 수량이 청구와 맞지 않는 증거는 종결로 읽지 않고
+  미확정으로 둔다. USD 주문가능금액은 정규화된 미국 증거금 행의
   `frcr_gnrl_ord_psbl_amt`이며 0·누락·모호한 행은 미확인으로 주문하지 않는다. 매도는 기존
   `evaluate_sell_price_guards`(평단×1.01 하한·시장성 띠)를 그대로 통과하고 파일럿 진입가 미만으로는
   보내지 않으며(라운드 손실을 두 다리 비용으로 묶는다), 가드·진입가·호가 불가로 막히면 청산
@@ -1943,7 +1962,7 @@ runner·저널·CLI는 위 KIS 절과 공유한다.
   닫힌 코드로 `review.kis_us_daymarket_pilot_entry_blocks` 행(이벤트 저널 밖이라 주문 수·미결에 들지
   않고 hk 7561 이전 러너도 읽지 않는다)과 출력 `reason`에 남긴다:
   `no_day_market_window`·`entry_window_closed`·`killed`·`daily_loss_limit`·`pilot_period_ended`·
-  `symbol_already_held`·`holdings_unreadable`·`book_unreadable`·`book_crossed_or_empty`·
+  `holdings_unreadable`·`book_unreadable`·`book_crossed_or_empty`·
   `price_above_cap`·`usd_orderable_unknown`·`usd_orderable_unreadable`·`insufficient_usd`·
   `pending_order`·`unresolved_order`, 그리고 claim 거부 코드(`exit_slot_reserved`·`loss_projection`·
   `daily_order_limit`·`open_position_in_symbol`·`other_symbol_position_open`·
