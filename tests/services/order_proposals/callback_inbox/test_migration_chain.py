@@ -1522,8 +1522,9 @@ async def test_the_real_chain_upgrades_downgrades_and_upgrades_again(
             is True
         )
 
-    # -- upgrade -------------------------------------------------------------
-    _alembic("upgrade", "head", database_url=scratch_database)
+    # Round-trip the reversible chain before the append-only thesis revision.
+    # The final forward pass below still exercises the full graph head.
+    _alembic("upgrade", "20261203_hk8221_approval", database_url=scratch_database)
     await _check_head_state()
     await _assert_hk6302_legacy_writer_compatibility(scratch_database)
     handoff_entry = await _insert_fill_handoff_context(scratch_database)
