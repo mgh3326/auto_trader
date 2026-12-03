@@ -238,3 +238,19 @@ async def test_empty_downgrade_restores_the_previous_schema(approval_db):
     assert (
         await db.scalar(text("SELECT to_regclass('review.strategy_approvals')")) is None
     )
+
+
+async def test_caller_temp_types_do_not_run_as_the_approver(approval_db):
+    db, sid = approval_db, uuid4().hex
+    await _append(db, sid, "live_candidate")
+    await db.execute(text("RESET ROLE"))
+    await db.execute(
+        text("""
+        CREATE FUNCTION pg_temp.hijack() RETURNS boolean LANGUAGE plpgsql AS $$
+        BEGIN RAISE EXCEPTION 'hijacked as %', current_user; END $$
+    """)
+    )
+    await db.execute(
+        text("CREATE DOMAIN pg_temp.text AS pg_catalog.text CHECK (pg_temp.hijack())")
+    )
+    assert (await _decide(db, sid, "approve", uuid4().hex))["stage"] == "live"

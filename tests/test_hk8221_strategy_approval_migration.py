@@ -91,3 +91,10 @@ def test_downgrade_restores_the_hk7454_function_bodies(monkeypatch):
         restored.split("END IF;", 1)[1]
         == (body(original, "append_non_live_strategy_event").split("END IF;", 1)[1])
     )
+
+
+def test_functions_search_the_callers_temp_schema_last(monkeypatch):
+    # Without an explicit entry PostgreSQL resolves types in pg_temp first.
+    for sql in _render(monkeypatch):
+        paths = re.findall(r"SET search_path = (.+?) AS ", sql)
+        assert paths and set(paths) == {"pg_catalog, pg_temp"}

@@ -60,7 +60,7 @@ LIVE_BRANCH_8221 = """
 def _promotion_trigger_function(live_branch: str) -> str:
     return f"""
         CREATE OR REPLACE FUNCTION public.enforce_strategy_promotion()
-        RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+        RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
         DECLARE
             backtest_ok boolean;
             mock_ok boolean;
@@ -105,7 +105,7 @@ def _non_live_writer(refused: str) -> str:
     # CREATE OR REPLACE keeps the hk 7454 owner and EXECUTE grants.
     return f"""
         CREATE OR REPLACE FUNCTION public.append_non_live_strategy_event(payload jsonb)
-        RETURNS bigint LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+        RETURNS bigint LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
         DECLARE
             event public.strategy_stage_events;
             event_version bigint;
@@ -176,7 +176,7 @@ def upgrade() -> None:
             p_request_id text, p_strategy_id text, p_action text,
             p_code_sha text, p_market text, p_operator_email text
         )
-        RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+        RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
         DECLARE
             approval review.strategy_approvals;
             latest public.strategy_stage_events;
