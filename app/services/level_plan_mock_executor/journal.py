@@ -65,6 +65,18 @@ def client_order_id(
     return f"{CLIENT_ID_PREFIX}-{leg[0]}{seq}-{digest}"
 
 
+_LEG_BY_INITIAL = {leg[0]: leg for leg in LEGS}
+_CLIENT_ID = re.compile(rf"{CLIENT_ID_PREFIX}-([a-z])\d+-[0-9a-f]{{22}}")
+
+
+def leg_of_client_order_id(client_order_id: str) -> str:
+    """The leg (entry/target/stop) a client order id of this executor was derived for."""
+    match = _CLIENT_ID.fullmatch(client_order_id)
+    if match is None or match.group(1) not in _LEG_BY_INITIAL:
+        raise ValueError("not a level-plan mock executor client order id")
+    return _LEG_BY_INITIAL[match.group(1)]
+
+
 def strategy_id(plan: PlanView, arm: str | None = None) -> str:
     base = f"{STRATEGY_PREFIX}{plan.rule_version}"
     return base if validate_arm(arm) is None else f"{base}.{arm}"

@@ -12,6 +12,7 @@ from app.services.brokers.alpaca.exceptions import (
     AlpacaPaperOrderNotFound,
     AlpacaPaperRequestError,
 )
+from app.services.brokers.alpaca.schemas import OrderRequest
 from app.services.level_plan_mock_executor.alpaca_adapter import (
     UsVenueRules,
     account_ref_of,
@@ -36,6 +37,8 @@ from .alpaca_helpers import (
 pytestmark = pytest.mark.unit
 
 CID = "lpm-e0-abcdefabcdefabcdefabcd"
+STOP = "lpm-s0-abcdefabcdefabcdefabcd"
+TARGET = "lpm-t0-abcdefabcdefabcdefabcd"
 
 
 @pytest.fixture(autouse=True)
@@ -220,7 +223,7 @@ async def test_both_existing_alpaca_gates_are_required(monkeypatch, flag):
         await place(adapter)
     with pytest.raises(PreDispatchRefusal):
         await adapter.cancel(symbol="AAPL", client_order_id=CID, confirm=True)
-    assert await adapter.send_preflight("AAPL", "buy", D("2"), D("100")) == (
+    assert await adapter.send_preflight("AAPL", "buy", D("2"), D("100"), CID) == (
         "alpaca_paper_gates_off"
     )
     assert fake.submitted == []
@@ -305,31 +308,33 @@ async def test_preflight_passes_in_each_quoted_session():
     for now in (PRE, REGULAR, POST):
         _, adapter = adapter_at(now)
         await adapter.quote("AAPL")
-        assert await adapter.send_preflight("AAPL", "buy", D("2"), D("100")) is None
+        assert (
+            await adapter.send_preflight("AAPL", "buy", D("2"), D("100"), CID) is None
+        )
 
 
 @pytest.mark.asyncio
 async def test_preflight_refusal_reasons():
     fake, adapter = adapter_at(NIGHT)
-    assert await adapter.send_preflight("AAPL", "buy", D("2"), D("100")) == (
+    assert await adapter.send_preflight("AAPL", "buy", D("2"), D("100"), CID) == (
         "us_session_closed"
     )
     fake, adapter = adapter_at(PRE)
     await adapter.quote("AAPL")
     fake.buying_power = D("10")
-    assert await adapter.send_preflight("AAPL", "buy", D("2"), D("100")) == (
+    assert await adapter.send_preflight("AAPL", "buy", D("2"), D("100"), CID) == (
         "insufficient_buying_power"
     )
-    assert await adapter.send_preflight("AAPL", "sell", D("2"), D("100")) == (
+    assert await adapter.send_preflight("AAPL", "sell", D("2"), D("100"), STOP) == (
         "insufficient_available_long_quantity"
     )
     fake.positions["AAPL"] = D("2")
-    assert await adapter.send_preflight("AAPL", "sell", D("2"), D("100")) is None
-    assert await adapter.send_preflight("AAPL", "sell", D("3"), D("100")) == (
+    assert await adapter.send_preflight("AAPL", "sell", D("2"), D("100"), STOP) is None
+    assert await adapter.send_preflight("AAPL", "sell", D("3"), D("100"), STOP) == (
         "insufficient_available_long_quantity"
     )
     fake.account_status = "ACCOUNT_UPDATED"
-    assert await adapter.send_preflight("AAPL", "sell", D("2"), D("100")) == (
+    assert await adapter.send_preflight("AAPL", "sell", D("2"), D("100"), STOP) == (
         "paper_account_not_active"
     )
 
@@ -339,11 +344,11 @@ async def test_a_buy_never_covers_another_episodes_short():
     fake, adapter = adapter_at(PRE)
     await adapter.quote("AAPL")
     fake.positions["AAPL"] = D("-2")  # a short held by another strategy
-    assert await adapter.send_preflight("AAPL", "buy", D("2"), D("100")) == (
+    assert await adapter.send_preflight("AAPL", "buy", D("2"), D("100"), CID) == (
         "opposite_account_position"
     )
     # and a sell never trades against a short: it needs a real long position
-    assert await adapter.send_preflight("AAPL", "sell", D("2"), D("100")) == (
+    assert await adapter.send_preflight("AAPL", "sell", D("2"), D("100"), STOP) == (
         "insufficient_available_long_quantity"
     )
 
@@ -354,7 +359,7 @@ async def test_a_ticker_named_usd_is_not_read_as_cash():
     await adapter.quote("USD")
     # plenty of buying power, no USD shares held: the sell must still be refused
     assert fake.buying_power > D("1000")
-    assert await adapter.send_preflight("USD", "sell", D("2"), D("100")) == (
+    assert await adapter.send_preflight("USD", "sell", D("2"), D("100"), STOP) == (
         "insufficient_available_long_quantity"
     )
     assert await adapter.free_balance("USD") == D("0")
@@ -364,7 +369,7 @@ async def test_a_ticker_named_usd_is_not_read_as_cash():
 async def test_a_send_needs_the_authorizing_quote():
     fake, adapter = adapter_at(PRE)
     # no quote read yet
-    assert await adapter.send_preflight("AAPL", "buy", D("2"), D("100")) == (
+    assert await adapter.send_preflight("AAPL", "buy", D("2"), D("100"), CID) == (
         "no_authorizing_quote"
     )
     with pytest.raises(PreDispatchRefusal, match="no_authorizing_quote"):
@@ -387,9 +392,9 @@ async def test_a_session_change_after_the_quote_refuses_the_post():
         datetime(2026, 12, 3, 20, 59, 58, tzinfo=UTC)
     )  # 15:59:58
     await adapter.quote("AAPL")
-    assert await adapter.send_preflight("AAPL", "buy", D("2"), D("100")) is None
+    assert await adapter.send_preflight("AAPL", "buy", D("2"), D("100"), CID) is None
     fake.now = datetime(2026, 12, 3, 21, 0, 2, tzinfo=UTC)  # 16:00:02: now after-hours
-    assert await adapter.send_preflight("AAPL", "buy", D("2"), D("100")) == (
+    assert await adapter.send_preflight("AAPL", "buy", D("2"), D("100"), CID) == (
         "session_changed_since_quote"
     )
     with pytest.raises(PreDispatchRefusal, match="session_changed_since_quote"):
@@ -409,7 +414,7 @@ async def test_an_old_quote_stops_authorizing():
     fake, adapter = adapter_at(PRE)
     await adapter.quote("AAPL")
     fake.now = fake.now + timedelta(seconds=11)
-    assert await adapter.send_preflight("AAPL", "buy", D("2"), D("100")) == (
+    assert await adapter.send_preflight("AAPL", "buy", D("2"), D("100"), CID) == (
         "quote_authorization_expired"
     )
 
@@ -421,6 +426,148 @@ async def test_preflight_regular_session_needs_a_fresh_open_paper_clock():
     await adapter.quote("AAPL")
     fake.now = clock_now - timedelta(minutes=5)  # broker clock lags our clock
     adapter._clock = lambda: clock_now
-    assert await adapter.send_preflight("AAPL", "buy", D("2"), D("100")) == (
+    assert await adapter.send_preflight("AAPL", "buy", D("2"), D("100"), CID) == (
         "paper_clock_stale"
+    )
+
+
+# ----- review round 2 (hk 8212) ------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("now", [PRE, REGULAR, POST, EARLY, NIGHT])
+async def test_a_target_rests_gtc_in_any_session_without_a_quote(now):
+    # A DAY target would be cancelled at the close and never re-armed (one target
+    # per episode): targets follow a proven fill, are not quote-driven and rest GTC.
+    fake, adapter = adapter_at(now, ask="150")  # not marketable: stays resting
+    fake.positions["AAPL"] = D("2")
+    assert (
+        await adapter.send_preflight("AAPL", "sell", D("2"), D("110"), TARGET) is None
+    )
+    await adapter.place_limit(
+        symbol="AAPL",
+        side="sell",
+        qty=D("2"),
+        price=D("110.00"),
+        client_order_id=TARGET,
+        confirm=True,
+    )
+    (request,) = fake.submitted
+    assert (request.time_in_force, request.extended_hours) == ("gtc", None)
+    evidence = await adapter.evidence(
+        symbol="AAPL",
+        side="sell",
+        qty=D("2"),
+        price=D("110.00"),
+        client_order_id=TARGET,
+    )
+    assert not evidence.terminal and evidence.status == "NEW"
+
+
+@pytest.mark.asyncio
+async def test_entries_and_stops_stay_day_orders():
+    fake, adapter = adapter_at(PRE, ask="150")
+    fake.positions["AAPL"] = D("2")
+    await adapter.quote("AAPL")
+    for cid, side in ((CID, "buy"), (STOP, "sell")):
+        await adapter.place_limit(
+            symbol="AAPL",
+            side=side,
+            qty=D("2"),
+            price=D("100"),
+            client_order_id=cid,
+            confirm=True,
+        )
+    assert [r.time_in_force for r in fake.submitted] == ["day", "day"]
+
+
+@pytest.mark.asyncio
+async def test_a_stale_quote_never_authorizes_and_clears_an_earlier_authorization():
+    fake, adapter = adapter_at(PRE)
+    await adapter.quote("AAPL")
+    assert await adapter.send_preflight("AAPL", "buy", D("2"), D("100"), CID) is None
+    fake.quote_time = PRE - timedelta(seconds=30)  # the latest IEX quote is 30 s old
+    await adapter.quote("AAPL")  # a readable quote, but not a fresh one
+    assert await adapter.send_preflight("AAPL", "buy", D("2"), D("100"), CID) == (
+        "no_authorizing_quote"
+    )
+    with pytest.raises(PreDispatchRefusal, match="no_authorizing_quote"):
+        await adapter.place_limit(
+            symbol="AAPL",
+            side="buy",
+            qty=D("2"),
+            price=D("100"),
+            client_order_id=CID,
+            confirm=True,
+        )
+    assert fake.submitted == []
+
+
+@pytest.mark.asyncio
+async def test_a_one_sided_quote_never_authorizes():
+    fake, adapter = adapter_at(PRE, bid="0")
+    with pytest.raises(ValueError):
+        await adapter.quote("AAPL")
+    assert await adapter.send_preflight("AAPL", "buy", D("2"), D("100"), CID) == (
+        "no_authorizing_quote"
+    )
+
+
+@pytest.mark.asyncio
+async def test_authorization_is_rechecked_after_the_preflight_round_trips():
+    fake, adapter = adapter_at(PRE)
+    await adapter.quote("AAPL")
+    original = fake.get_account
+
+    async def slow_account():
+        fake.now = fake.now + timedelta(seconds=11)  # the reads take a while
+        return await original()
+
+    fake.get_account = slow_account
+    assert await adapter.send_preflight("AAPL", "buy", D("2"), D("100"), CID) == (
+        "quote_authorization_expired"
+    )
+
+
+@pytest.mark.asyncio
+async def test_an_account_without_explicit_permission_fields_is_not_tradable():
+    from app.services.brokers.alpaca.schemas import AccountSnapshot
+
+    fake, adapter = adapter_at(PRE)
+    await adapter.quote("AAPL")
+
+    async def incomplete():  # ACTIVE, but the block flags were never reported
+        return AccountSnapshot(
+            id="acct-1",
+            buying_power=D("1000"),
+            cash=D("1000"),
+            portfolio_value=D("1000"),
+            status="ACTIVE",
+        )
+
+    fake.get_account = incomplete
+    assert await adapter.send_preflight("AAPL", "buy", D("2"), D("100"), CID) == (
+        "paper_account_not_active"
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_buy_waits_for_another_executors_open_sell_order():
+    fake, adapter = adapter_at(PRE, ask="150")
+    await adapter.quote("AAPL")
+    fake.fail_submit = None
+    # a resting sell (e.g. a ROB-1474 short) from another executor on the shared account
+    await fake.submit_order(
+        OrderRequest(
+            symbol="AAPL",
+            qty=D("1"),
+            side="sell",
+            type="limit",
+            time_in_force="day",
+            limit_price=D("200"),
+            client_order_id="rob1474-other",
+        )
+    )
+    assert await adapter.send_preflight("AAPL", "buy", D("2"), D("100"), CID) == (
+        "opposite_open_order"
     )

@@ -524,7 +524,7 @@ class Executor:
         if row.status != "planned":
             self._note(plan, action.leg, "replayed", **note)
             return False
-        refusal = await self._preflight(plan, action.side, qty, price)
+        refusal = await self._preflight(plan, action.side, qty, price, cid)
         if refusal is not None:
             self._note(
                 plan, action.leg, "preflight_refused", **{**note, "reason": refusal}
@@ -548,6 +548,24 @@ class Executor:
             )
             await self._save(cid, leg, evidence)
         except BaseException as exc:
+            no_post = getattr(self.adapter, "pre_dispatch_refusal_types", ())
+            if no_post and isinstance(exc, no_post):
+                # Positively proven to have stopped before the POST: closed as a
+                # zero-fill no-order leg, never left ambiguous. A later stop attempt
+                # gets a fresh indexed id; the committed fence is never reset.
+                await self.recorder.update(
+                    cid,
+                    status="rejected",
+                    meta={
+                        "no_order_proven": True,
+                        "broker_terminal": True,
+                        "filled_qty": "0",
+                        "broker_status": "pre_dispatch_refused",
+                        "refusal": str(exc)[:60],
+                    },
+                )
+                self._note(plan, action.leg, "pre_dispatch_refused", **note)
+                return True
             # The committed sending fence survives; nothing grants a resend.
             try:
                 await self.recorder.update(cid, status="uncertain")
@@ -571,13 +589,18 @@ class Executor:
         return True
 
     async def _preflight(
-        self, plan: core.PlanView, side: str, qty: Decimal, price: Decimal
+        self,
+        plan: core.PlanView,
+        side: str,
+        qty: Decimal,
+        price: Decimal,
+        cid: str = "",
     ) -> str | None:
         """Typed no-POST refusal reason, checked before the send fence is claimed."""
         hook = getattr(self.adapter, "send_preflight", None)
         if hook is not None:
             try:
-                return await hook(plan.symbol, side, qty, price)
+                return await hook(plan.symbol, side, qty, price, cid)
             except Exception as exc:
                 code = abort_status(exc)
                 if code is not None:

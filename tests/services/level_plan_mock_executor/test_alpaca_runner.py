@@ -88,7 +88,9 @@ async def test_premarket_entry_is_an_extended_hours_limit_then_target_after_fill
     assert (buy.side, buy.type, buy.time_in_force) == ("buy", "limit", "day")
     assert buy.extended_hours is True and buy.limit_price == D("100")
     assert buy.qty == D("2")  # whole shares
-    assert (sell.side, sell.extended_hours) == ("sell", True)
+    # the target rests GTC and is not an extended-hours order: a DAY target would be
+    # cancelled at the close and the one-target-per-episode rule never re-arms it
+    assert (sell.side, sell.time_in_force, sell.extended_hours) == ("sell", "gtc", None)
     # the target sells exactly what the venue proved filled, at the plan target
     assert (sell.qty, sell.limit_price) == (D("2"), D("110.00"))
 
@@ -438,3 +440,94 @@ async def test_only_the_us_market_is_read_never_us_day(monkeypatch):
     monkeypatch.setattr(runner_module, "_read_plans", fake_read)
     await runner_module.read_us_plans()
     assert seen == ["us"]
+
+
+@pytest.mark.asyncio
+async def test_a_gtc_target_survives_the_session_rollover_without_a_resend():
+    env = Env(us_payload(us_plan(expiry=PRE + timedelta(days=3))))
+    await env.run()
+    target = env.cid("target")
+    assert env.recorder.rows[target].status == "accepted"
+    sent = len(env.fake.submitted)
+
+    env.fake.now = PRE + timedelta(days=1)  # next trading session; the order rests
+    env.fake.bid, env.fake.ask = D("105"), D("105.5")
+    report = await env.run()
+    assert len(env.fake.submitted) == sent  # nothing re-sent, nothing cancelled
+    assert env.fake.cancels == []
+    assert env.recorder.rows[target].status == "accepted"
+    assert decisions(report, "hold")[0]["reason"] == "target_working"
+
+
+@pytest.mark.asyncio
+async def test_a_target_is_sent_after_a_fill_even_when_the_session_just_closed():
+    env = Env(us_payload(us_plan("us_regular")), now=REGULAR)
+    env.fake.auto_fill = True
+    original = env.fake.submit_order
+
+    async def clock_moves_after_the_entry(request):
+        order = await original(request)
+        if request.side == "buy":
+            env.fake.now = NIGHT  # 21:00 ET, market closed, before the target goes out
+        return order
+
+    env.fake.submit_order = clock_moves_after_the_entry
+    await env.run()
+    # the target is not quote-driven: it is sent (GTC, queued for the open)
+    sells = [r for r in env.fake.submitted if r.side == "sell"]
+    assert [(r.time_in_force, r.extended_hours) for r in sells] == [("gtc", None)]
+
+
+@pytest.mark.asyncio
+async def test_a_proven_pre_post_refusal_is_recorded_not_ambiguous_and_a_stop_retries():
+    from app.services.mock_strategy.us_broker import PreDispatchRefusal
+
+    env = Env(us_payload(us_plan()))
+    await env.run()  # entry filled, target resting
+    env.fake.bid, env.fake.ask = D("94"), D("94.5")
+    real = env.adapter.place_limit
+    calls = {"n": 0}
+
+    async def refuse_the_first_stop(**kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise PreDispatchRefusal("session_changed_since_quote")
+        return await real(**kwargs)
+
+    env.adapter.place_limit = refuse_the_first_stop
+    report = await env.run()
+    first, second = env.cid("stop", 0), env.cid("stop", 1)
+    row = env.recorder.rows[first]
+    # recorded durably as a zero-fill no-order leg, never left sending/uncertain
+    assert (row.status, row.meta["no_order_proven"]) == ("rejected", True)
+    assert decisions(report, "pre_dispatch_refused")
+    # the latched stop goes out again under a fresh indexed id
+    assert env.recorder.rows[second].status == "filled"
+    assert [r.client_order_id for r in env.fake.submitted if r.side == "sell"][
+        -1
+    ] == second
+
+
+@pytest.mark.asyncio
+async def test_a_planned_stop_does_not_resume_on_a_stale_quote():
+    env = Env(us_payload(us_plan()))
+    await env.run()
+    target = env.cid("target")
+    env.fake.bid, env.fake.ask = D("94"), D("94.5")
+    # the stop is journaled but its preflight is refused (account read fails)
+    original = env.fake.get_account
+
+    async def limited():
+        raise AlpacaPaperRequestError("HTTP 429", status_code=429)
+
+    env.fake.get_account = limited
+    with pytest.raises(RunAborted):
+        await env.run()
+    assert env.recorder.rows[env.cid("stop")].status == "planned"
+    env.fake.get_account = original
+    env.fake.quote_time = env.fake.now - timedelta(seconds=30)  # only a stale quote now
+    sent = len(env.fake.submitted)
+    await env.run()
+    assert len(env.fake.submitted) == sent  # no stop POST on a 30 s old quote
+    assert env.recorder.rows[env.cid("stop")].status == "planned"
+    assert env.recorder.rows[target].status in {"canceled", "accepted"}

@@ -34,6 +34,7 @@ from app.services.brokers.alpaca.exceptions import (
 from app.services.brokers.alpaca.schemas import Order, OrderRequest
 from app.services.level_plan_mock_executor.adapter import VenueRules
 from app.services.level_plan_mock_executor.constants import VENUE_ALPACA_PAPER
+from app.services.level_plan_mock_executor.journal import leg_of_client_order_id
 from app.services.level_plans import trigger_rules
 from app.services.market_events.session_calendar import regular_session_bounds
 from app.services.mock_strategy.crypto_brokers import FillEvidence
@@ -57,6 +58,11 @@ QUOTE_WINDOW_START = time(8, 0)
 QUOTE_WINDOW_END = time(17, 0)
 #: How long a read quote may authorize a send (covers the preflight round trips).
 AUTHORIZATION_MAX_AGE = timedelta(seconds=10)
+#: A quote authorizes a send only if its exchange timestamp was this fresh when it
+#: was read (the same 5 s every level-plan trigger carries as max_quote_age_seconds).
+QUOTE_MAX_AGE = timedelta(seconds=5)
+#: Needed to trust an ACTIVE account as allowed to trade (like UsPaperBroker).
+PERMISSION_FIELDS = frozenset({"trading_blocked", "account_blocked"})
 #: Sentinel for ``free_balance``: the account's buying power (a ticker named USD
 #: is a valid equity symbol and must never be read as cash).
 CASH_USD = "cash:USD"
@@ -140,6 +146,14 @@ def _timestamp(value: object) -> datetime:
     return parsed
 
 
+def time_in_force_for(client_order_id: str) -> str:
+    """Targets rest ``gtc`` (a DAY target would be cancelled at the close and the
+    one-target-per-episode rule could never re-arm it); entries and stops are
+    quote-driven session orders and stay ``day`` (the only form ``extended_hours``
+    allows)."""
+    return "gtc" if leg_of_client_order_id(client_order_id) == "target" else "day"
+
+
 def _order_evidence(
     order: Order, *, symbol: str, side: str, qty: Decimal, price: Decimal, cid: str
 ) -> FillEvidence:
@@ -150,7 +164,7 @@ def _order_evidence(
         order.symbol != symbol
         or order.side != side
         or order.type != "limit"
-        or order.time_in_force != "day"
+        or order.time_in_force != time_in_force_for(cid)
         or order.client_order_id != cid
         or not order.id
     ):
@@ -196,6 +210,9 @@ class AlpacaPaperLimitAdapter:
     #: Alpaca client ids carry the account identity (journal rows of another paper
     #: account can never be reused, claimed or sent under this account).
     bind_account_to_client_id = True
+    #: Raised only before the POST boundary; the runner records it as a proven
+    #: no-order outcome (never as an ambiguous send).
+    pre_dispatch_refusal_types = (PreDispatchRefusal,)
 
     # ----- reads --------------------------------------------------------
     async def rules(self, symbol: str) -> VenueRules:
@@ -225,10 +242,8 @@ class AlpacaPaperLimitAdapter:
         if not QUOTE_WINDOW_START <= local < QUOTE_WINDOW_END:
             raise ValueError("quote outside the IEX feed hours")
         session = us_session(observed)
-        if session is not None:
-            self._authorized[symbol] = (session, self._clock())
         # Bid depth is left unknown: the data API reports sizes in round lots.
-        return trigger_rules.Quote(
+        quote = trigger_rules.Quote(
             session=session or "us_closed",
             venue=self.quote_venue,
             observed_at=observed,
@@ -236,6 +251,15 @@ class AlpacaPaperLimitAdapter:
             best_ask=positive(raw["ap"]),
             bid_depth=None,
         )
+        # Only an accepted, fresh quote (by its exchange timestamp) authorizes a
+        # send; any later read of this symbol replaces or clears the authorization.
+        fetched_at = self._clock()
+        age = fetched_at - observed
+        if session is not None and timedelta(0) <= age <= QUOTE_MAX_AGE:
+            self._authorized[symbol] = (session, fetched_at)
+        else:
+            self._authorized.pop(symbol, None)
+        return quote
 
     async def free_balance(self, asset: str) -> Decimal:
         """Buying power for ``CASH_USD``; otherwise the available long shares."""
@@ -254,7 +278,9 @@ class AlpacaPaperLimitAdapter:
             return Decimal(0)
         return min(position.qty, position.qty_available)
 
-    def _authorization_problem(self, symbol: str) -> str | None:
+    def _authorization_problem(
+        self, symbol: str, *, check_age: bool = True
+    ) -> str | None:
         """Why the last quote of ``symbol`` no longer authorizes a send now."""
         read = self._authorized.get(symbol)
         if read is None:
@@ -263,36 +289,46 @@ class AlpacaPaperLimitAdapter:
         now = self._clock()
         if us_session(now) != session:
             return "session_changed_since_quote"
-        if not timedelta(0) <= now - fetched_at <= AUTHORIZATION_MAX_AGE:
+        if check_age and not timedelta(0) <= now - fetched_at <= AUTHORIZATION_MAX_AGE:
             return "quote_authorization_expired"
         return None
 
+    async def _open_orders(self, symbol: str) -> list[Order]:
+        orders = await self.service.list_orders(status="open", limit=500)
+        return [o for o in orders if o.symbol == symbol]
+
     async def send_preflight(
-        self, symbol: str, side: str, qty: Decimal, price: Decimal
+        self, symbol: str, side: str, qty: Decimal, price: Decimal, client_order_id: str
     ) -> str | None:
-        """Typed no-POST refusal reason; ``None`` when the order may be sent."""
+        """Typed no-POST refusal reason; ``None`` when the order may be sent.
+
+        Targets are not quote-driven (they follow a proven fill), rest ``gtc`` and
+        may be sent in any session; entries and stops need the authorizing quote,
+        which is re-checked last, after every round trip below.
+        """
         try:
             require_enabled()
         except PreDispatchRefusal:
             return "alpaca_paper_gates_off"
+        leg = leg_of_client_order_id(client_order_id)
+        quote_driven = leg != "target"
         session = us_session(self._clock())
-        if session is None:
-            return "us_session_closed"
-        problem = self._authorization_problem(symbol)
-        if problem is not None:
-            return problem
-        if session == SESSION_REGULAR:
-            clock = await self.service.get_clock()
-            if (
-                clock.timestamp.utcoffset() is None
-                or abs(self._clock() - clock.timestamp) > CLOCK_MAX_AGE
-            ):
-                return "paper_clock_stale"
-            if not clock.is_open:
-                return "paper_market_closed"
+        if quote_driven:
+            if session is None:
+                return "us_session_closed"
+            if session == SESSION_REGULAR:
+                clock = await self.service.get_clock()
+                if (
+                    clock.timestamp.utcoffset() is None
+                    or abs(self._clock() - clock.timestamp) > CLOCK_MAX_AGE
+                ):
+                    return "paper_clock_stale"
+                if not clock.is_open:
+                    return "paper_market_closed"
         account = await self.service.get_account()
         if (
             account.status != "ACTIVE"
+            or not PERMISSION_FIELDS <= account.model_fields_set
             or account.trading_blocked
             or account.account_blocked
         ):
@@ -306,10 +342,15 @@ class AlpacaPaperLimitAdapter:
             if held < 0:
                 # the shared netted account: a buy would cover another episode's short
                 return "opposite_account_position"
+            if any(o.side != "buy" for o in await self._open_orders(symbol)):
+                return "opposite_open_order"
             if await self.free_balance(CASH_USD) < qty * price:
                 return "insufficient_buying_power"
         elif await self._available_long(symbol) < qty:
             return "insufficient_available_long_quantity"
+        if quote_driven:
+            # last: the reads above may have taken seconds
+            return self._authorization_problem(symbol)
         return None
 
     # ----- orders -------------------------------------------------------
@@ -326,23 +367,28 @@ class AlpacaPaperLimitAdapter:
         require_enabled()
         if confirm is not True:
             raise PreDispatchRefusal("confirm=True required")
-        session = us_session(self._clock())
-        if session is None:
-            raise PreDispatchRefusal("us session closed")
-        problem = self._authorization_problem(symbol)
-        if problem is not None:
-            raise PreDispatchRefusal(problem)
         if qty != qty.to_integral_value():
             raise PreDispatchRefusal("whole shares required")
+        tif = time_in_force_for(client_order_id)
+        extended: bool | None = None
+        if tif == "day":
+            # quote-driven (entry, stop): the session must still be the quote's own
+            session = us_session(self._clock())
+            if session is None:
+                raise PreDispatchRefusal("us session closed")
+            problem = self._authorization_problem(symbol, check_age=False)
+            if problem is not None:
+                raise PreDispatchRefusal(problem)
+            extended = True if session != SESSION_REGULAR else None
         request = OrderRequest(
             symbol=symbol,
             qty=qty,
             side=side,
             type="limit",
-            time_in_force="day",
+            time_in_force=tif,
             limit_price=price,
             client_order_id=client_order_id,
-            extended_hours=True if session != SESSION_REGULAR else None,
+            extended_hours=extended,
         )
         order = await self.service.submit_order(request)
         return await self._with_fills(
@@ -444,7 +490,12 @@ async def build_alpaca_paper_adapter(
     broker = UsPaperBroker(read_only=read_only)
     account = await broker.service.get_account()
     if account.status != "ACTIVE" or (
-        confirm and (account.trading_blocked or account.account_blocked)
+        confirm
+        and (
+            not PERMISSION_FIELDS <= account.model_fields_set
+            or account.trading_blocked
+            or account.account_blocked
+        )
     ):
         raise PreDispatchRefusal("paper account is not active for trading")
     settings = AlpacaPaperSettings.from_app_settings(profile="default")

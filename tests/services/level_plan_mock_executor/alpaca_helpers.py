@@ -99,6 +99,8 @@ class AlpacaFake:
             cash=self.buying_power,
             portfolio_value=self.buying_power,
             status=self.account_status,
+            trading_blocked=False,
+            account_blocked=False,
         )
 
     async def get_cash(self):
@@ -106,6 +108,14 @@ class AlpacaFake:
 
     async def get_clock(self):
         return MarketClock(timestamp=self.now, is_open=REGULAR_OPEN(self.now))
+
+    async def list_orders(self, *, status=None, limit=None):
+        assert status == "open"
+        return [
+            o
+            for o in self.orders.values()
+            if o.status in {"new", "partially_filled", "accepted"}
+        ]
 
     async def get_asset(self, symbol):
         return Asset(
