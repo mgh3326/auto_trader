@@ -147,6 +147,8 @@ class _EdgeGate:
             await read_effective_kill_switch(self.owner.kill_switch)
         ).mode is not KillMode.ACTIVE:
             return Refusal.SUBMISSIONS_KILLED.value
+        if not self.owner._clock_in_session(self.intent):
+            return Refusal.SESSION_CLOSED.value
         if self.owner.clock() >= self.intent.expires_at:
             return Refusal.AUTHORIZATION_EXPIRED.value
         actual, route = _wire_account_ref()
@@ -177,12 +179,11 @@ class KisLiveForwarder:
         self.clock = clock
         self.account_ref = account_ref or configured_account_reference
 
-    async def session_allowed(self, intent: IntentSnapshot) -> bool:
+    def _clock_in_session(self, intent: IntentSnapshot) -> bool:
         from app.services.execution_intent_gateway.level_plan_issuer import (
             krx_session_close,
             krx_session_open,
         )
-        from app.services.kis_live_p2_adapter import active_session, nxt_eligible
         from app.services.kis_live_p2_dispatch import GATE
         from app.services.kis_live_p2_evidence import session_deadlines
         from app.services.kis_live_p2_runner import ENDS, SYMBOLS
@@ -209,11 +210,21 @@ class KisLiveForwarder:
         ):
             return False
         deadlines = session_deadlines(intent.plan_session, now)
+        return deadlines.opens <= now < deadlines.new_order_cutoff
+
+    async def session_allowed(self, intent: IntentSnapshot) -> bool:
+        from app.services.kis_live_p2_adapter import active_session, nxt_eligible
+
+        if not self._clock_in_session(intent):
+            return False
+        if intent.plan_venue == "KRX":
+            return True
+        now = self.clock().astimezone(KST)
         expected = "nxt_premarket" if intent.plan_session == "nxt_pre" else "nxt_after"
         return (
-            deadlines.opens <= now < deadlines.new_order_cutoff
-            and await active_session(now) == expected
+            await active_session(now) == expected
             and await nxt_eligible(intent.symbol, now)
+            and self._clock_in_session(intent)
         )
 
     async def _initial_refusal(
@@ -270,9 +281,8 @@ class KisLiveForwarder:
         from app.services.kis_live_p2_dispatch import PilotDispatch, pilot_dispatch
         from app.services.kis_live_p2_limits import p2_order_quantity
 
-        refusal = await self._initial_refusal(intent, cancel=False)
-        if refusal:
-            return _not_sent(refusal)
+        if not kis_live_enabled(self.environment):
+            return _not_sent(Refusal.KIS_LIVE_DISABLED.value)
         if not within_stage_one_limit(
             "kis_live",
             quantity=request.quantity,
@@ -285,6 +295,9 @@ class KisLiveForwarder:
             and request.quantity != p2_order_quantity(request.limit_price_krw)
         ):
             return _not_sent(Refusal.STAGE_ONE_CAP_EXCEEDED.value)
+        refusal = await self._initial_refusal(intent, cancel=False)
+        if refusal:
+            return _not_sent(refusal)
         if intent.plan_venue == "NXT":
             if settings.order_approval_hash_mode == "off":
                 return _not_sent(Refusal.LOWER_GUARD_REFUSED.value)

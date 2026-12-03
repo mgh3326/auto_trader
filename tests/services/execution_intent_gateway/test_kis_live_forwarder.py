@@ -87,6 +87,7 @@ def setup(monkeypatch):
         account_ref=lambda: account,
     )
     monkeypatch.setattr(owner, "session_allowed", AsyncMock(return_value=True))
+    monkeypatch.setattr(owner, "_clock_in_session", lambda _: True)
     monkeypatch.setattr(live, "_wire_account_ref", lambda: (account, "SOR"))
     return SimpleNamespace(
         registry=registry,
@@ -177,6 +178,24 @@ async def test_preflight_refusals_never_enter_order_service(
     result = await setup.owner.submit(setup.intent, setup.request)
     assert result.not_sent_reason == reason
     called.assert_not_awaited()
+    if condition in {"disabled", "paused", "account", "kill", "cap"}:
+        setup.owner.session_allowed.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_session_closing_during_kill_read_refuses_before_send(setup, monkeypatch):
+    from app.mcp_server.tooling import order_execution
+
+    async def order(**kwargs):
+        if kwargs["dry_run"]:
+            return {"success": True, "approval_hash": "approved"}
+        await kwargs["pre_send_hook"]()
+        raise AssertionError("a closed session cannot send")
+
+    monkeypatch.setattr(order_execution, "_place_order_impl", order)
+    monkeypatch.setattr(setup.owner, "_clock_in_session", lambda _: False)
+    result = await setup.owner.submit(setup.intent, setup.request)
+    assert result.not_sent_reason == "session_closed"
 
 
 @pytest.mark.asyncio
@@ -378,3 +397,45 @@ def test_served_gateway_wires_kis_live_to_the_kr_kill_row():
     assert isinstance(forwarder, live.KisLiveForwarder)
     assert forwarder.kill_switch is gateway._live_kill_switch
     assert forwarder.kill_switch._account == "kis_live_kr"
+
+
+@pytest.mark.asyncio
+async def test_pause_after_reservation_refuses_once_without_sending(setup, monkeypatch):
+    from app.mcp_server.tooling import order_execution
+    from app.services.execution_intent_gateway.decisions import ChildState
+    from app.services.execution_intent_gateway.gateway import IntentGateway
+    from tests.services.execution_intent_gateway.support import (
+        ENABLED,
+        MemoryGatewayStore,
+    )
+    from tests.services.execution_intent_gateway.test_live_kis_gateway import (
+        PassingPlanGuard,
+    )
+
+    sent = []
+
+    async def order(**kwargs):
+        if kwargs["dry_run"]:
+            setup.registry.stage = "paused"
+            return {"success": True, "approval_hash": "approved"}
+        await kwargs["pre_send_hook"]()
+        sent.append(True)
+        return {"success": True, "broker_status": "accepted", "order_id": "123"}
+
+    monkeypatch.setattr(order_execution, "_place_order_impl", order)
+    store = MemoryGatewayStore(setup.intent)
+    gateway = IntentGateway(
+        store=store,
+        forwarders={"kis_live": setup.owner},
+        kill_switch=FakeKillSwitch(),
+        live_kill_switch=setup.kill,
+        environment=ENABLED | setup.env,
+        clock=lambda: NOW,
+        plan_guard=PassingPlanGuard(),
+    )
+    first = await gateway.handle(setup.request, confirm=True)
+    second = await gateway.handle(setup.request, confirm=True)
+    assert first.status == second.status == "refused"
+    assert first.reason == second.reason == "strategy_not_live"
+    assert second.replayed and sent == []
+    assert store.child(setup.request.idempotency_key).state is ChildState.NOT_SENT
