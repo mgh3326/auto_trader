@@ -227,6 +227,8 @@ def test_the_state_service_is_the_only_writer_of_the_trend_tables() -> None:
         PACKAGE / "state.py",
         ROOT / "app/models/binance_trend.py",
         ROOT / "app/models/__init__.py",
+        # hk 7270: read-only round report; its no-write rule is checked below.
+        ROOT / "scripts/trend_round_report.py",
     }
     offenders = [
         str(path.relative_to(ROOT))
@@ -309,3 +311,18 @@ def test_a_relative_import_of_the_execution_client_outside_the_executor_is_rejec
         if m.startswith(EXECUTION_CLIENT_MODULES)
     ]
     assert offenders == ["app.services.brokers.binance.futures_demo.execution_client"]
+
+
+def test_the_round_report_only_reads_the_trend_tables() -> None:
+    """hk 7270: the report names the trend models to SELECT them and never writes."""
+    text = (ROOT / "scripts/trend_round_report.py").read_text()
+    for call in (
+        "insert(Binance",
+        "update(Binance",
+        "delete(Binance",
+        ".add(",
+        ".commit(",
+        ".merge(",
+        ".flush(",
+    ):
+        assert call not in text, call
