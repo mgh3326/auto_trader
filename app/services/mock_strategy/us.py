@@ -51,6 +51,17 @@ class Plan:
     skipped: tuple[dict, ...]
 
 
+#: The ROB-1474 US strategy ids all start with this prefix. The ``alpaca_paper``
+#: journal venue is shared with other executors (the level-plan mock executor,
+#: hk 8212), whose limit-order rows this strategy must never read or finalize.
+OWN_STRATEGY_PREFIX = "rob1474."
+
+
+def own_rows(rows):
+    """Only the rows ROB-1474 US owns, out of a venue-wide journal read."""
+    return [r for r in rows if str(r.strategy_id).startswith(OWN_STRATEGY_PREFIX)]
+
+
 def strategy_id(horizon: int) -> str:
     if horizon not in BASELINES:
         raise ValueError("horizon must be one of 1,3,5,10")
@@ -397,7 +408,9 @@ class UsPaperStrategy:
         """Refresh accepted Alpaca paper legs using GET-only broker evidence."""
         account = await self.broker.refresh_account_ref()
         async with self.recorder.account_lock(venue=VENUE, account_ref=account):
-            rows = await self.recorder.list_open(venue=VENUE, account_ref=account)
+            rows = own_rows(
+                await self.recorder.list_open(venue=VENUE, account_ref=account)
+            )
             results = []
             candidate_episode_ids = {
                 row.episode_id
@@ -453,8 +466,8 @@ class UsPaperStrategy:
                     }
                 )
             if not dry_run:
-                all_rows = await self.recorder.list_orders(
-                    venue=VENUE, account_ref=account
+                all_rows = own_rows(
+                    await self.recorder.list_orders(venue=VENUE, account_ref=account)
                 )
                 for episode_id in candidate_episode_ids:
                     episode_rows = [
@@ -700,7 +713,9 @@ class UsPaperStrategy:
         self, account: str, due: list[MockStrategyOrder], changes: dict[str, str]
     ) -> dict[str, dict]:
         """Per declared OLD=NEW with a due episode: broker proof or a refusal."""
-        rows = await self.recorder.list_orders(venue=VENUE, account_ref=account)
+        rows = own_rows(
+            await self.recorder.list_orders(venue=VENUE, account_ref=account)
+        )
         verdicts = {}
         for old, new in changes.items():
             verdict = {"from": old, "to": new, "applied": False}
@@ -769,8 +784,10 @@ class UsPaperStrategy:
         start, _, _ = session_times(asof)
         outcomes = []
         async with self.recorder.account_lock(venue=VENUE, account_ref=account):
-            due = await self.recorder.list_due(
-                venue=VENUE, account_ref=account, asof=start
+            due = own_rows(
+                await self.recorder.list_due(
+                    venue=VENUE, account_ref=account, asof=start
+                )
             )
             verdicts = (
                 await self._verify_symbol_changes(account, due, symbol_changes)

@@ -80,6 +80,7 @@ def leg(
     price="100",
     filled="0",
     net=None,
+    stop_cancel=False,
 ) -> core.LegView:
     return core.LegView(
         leg=kind,
@@ -91,6 +92,7 @@ def leg(
         price=D(price),
         filled_qty=D(filled),
         net_qty=None if net is None else D(net),
+        stop_cancel=stop_cancel,
     )
 
 
