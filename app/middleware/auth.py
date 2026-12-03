@@ -70,6 +70,7 @@ class AuthMiddleware:
     )
     LEVEL_PLANS_PATH_PREFIX: ClassVar[str] = "/trading/api/level-plans"
     STRATEGY_REGISTRY_READ_PATH: ClassVar[str] = "/trading/api/strategy-registry/config"
+    STRATEGY_LIST_PATH: ClassVar[str] = "/trading/api/strategy-registry/strategies"
     TRADINGVIEW_ALERT_INGEST_PATH: ClassVar[str] = "/trading/api/tradingview/alerts"
     TRADINGVIEW_ALERT_MAX_BODY_BYTES: ClassVar[int] = 4096
     TELEGRAM_CALLBACK_PATH_PREFIX: ClassVar[str] = "/trading/api/telegram/"
@@ -229,6 +230,34 @@ class AuthMiddleware:
         """Treat both '/api/*' and '*/api/*' paths as API requests."""
         return path.startswith("/api/") or "/api/" in path or path.endswith("/api")
 
+    @staticmethod
+    def _refuse_strategy_approval(request: Request) -> JSONResponse | None:
+        expected = settings.STRATEGY_APPROVAL_TOKEN
+        allowed = {
+            email.strip()
+            for email in settings.STRATEGY_APPROVAL_OPERATOR_EMAILS.split(",")
+            if email.strip()
+        }
+        if (
+            settings.STRATEGY_APPROVAL_ENABLED is not True
+            or not expected.strip()
+            or not allowed
+        ):
+            return JSONResponse(
+                status_code=403, content={"detail": "Strategy approval not configured"}
+            )
+        supplied = request.headers.get("X-Strategy-Approval-Token", "")
+        if not hmac.compare_digest(supplied.encode("latin-1"), expected.encode()):
+            return JSONResponse(
+                status_code=401, content={"detail": "Invalid strategy approval token"}
+            )
+        emails = request.headers.getlist("X-Operator-Email")
+        if len(emails) != 1 or emails[0] not in allowed:
+            return JSONResponse(
+                status_code=403, content={"detail": "Operator not allowed"}
+            )
+        return None
+
     async def _maybe_authenticate(
         self, request: Request, scope: Scope, is_api_request: bool
     ) -> JSONResponse | RedirectResponse | None:
@@ -382,7 +411,13 @@ class AuthMiddleware:
                 )
             return None
 
-        if get_route_path(scope).rstrip("/") == self.STRATEGY_REGISTRY_READ_PATH:
+        # hk 8221 — approve/pause. The read token never opens these paths and
+        # every refusal happens before a database session exists.
+        registry_path = get_route_path(scope).rstrip("/")
+        if registry_path.startswith(f"{self.STRATEGY_LIST_PATH}/"):
+            return self._refuse_strategy_approval(request)
+
+        if registry_path in (self.STRATEGY_REGISTRY_READ_PATH, self.STRATEGY_LIST_PATH):
             if not settings.STRATEGY_REGISTRY_READ_ENABLED:
                 return JSONResponse(status_code=404, content={"detail": "Not Found"})
             expected = settings.STRATEGY_REGISTRY_READ_TOKEN

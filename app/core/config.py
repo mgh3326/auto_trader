@@ -1147,6 +1147,13 @@ class Settings(BaseSettings):
     STRATEGY_REGISTRY_READ_ENABLED: bool = False
     STRATEGY_REGISTRY_READ_TOKEN: str = ""
 
+    # hk 8221 — operator approve/pause from the board. Default off; a missing
+    # gate, token or allowlist refuses with 403 before any database access.
+    # The allowlist is a comma-separated list of exact emails.
+    STRATEGY_APPROVAL_ENABLED: bool = False
+    STRATEGY_APPROVAL_TOKEN: str = ""
+    STRATEGY_APPROVAL_OPERATOR_EMAILS: str = ""
+
     # TradingView webhook ingest uses an in-body token because TradingView
     # alert webhooks cannot configure arbitrary authentication headers.
     TRADINGVIEW_ALERT_INGEST_ENABLED: str = "false"
@@ -1169,6 +1176,7 @@ class Settings(BaseSettings):
     @field_validator(
         "RESEARCH_MINUTES_INGEST_ENABLED",
         "STRATEGY_REGISTRY_READ_ENABLED",
+        "STRATEGY_APPROVAL_ENABLED",
         "BENZINGA_PRO_INGEST_ENABLED",
         "SESSION_MINUTES_BENZINGA_PRO_MOVERS_ENABLED",
         "LEVEL_PLANS_ENABLED",

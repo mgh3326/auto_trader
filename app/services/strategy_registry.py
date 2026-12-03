@@ -12,7 +12,9 @@ from app.core.symbol import KR_SHORT_CODE, to_db_symbol, to_upbit_symbol
 
 Market = Literal["kr", "upbit", "binance", "us_day"]
 Side = Literal["buy", "sell", "both"]
-Stage = Literal["backtest_passed", "mock_running", "live_candidate", "live", "retired"]
+Stage = Literal[
+    "backtest_passed", "mock_running", "live_candidate", "live", "paused", "retired"
+]
 
 DEFAULT_SYMBOL_BUDGET_KRW = Decimal("1500000")
 MARKET_BUDGET_KRW = Decimal("3000000")
@@ -125,6 +127,57 @@ async def append_strategy_event(
             {**event.model_dump(), "metrics": event.metrics.model_dump_json()},
         )
     ).scalar_one()
+
+
+async def record_strategy_approval(
+    db: AsyncSession,
+    *,
+    request_id: str,
+    strategy_id: str,
+    action: Literal["approve", "pause"],
+    code_sha: str,
+    market: Market,
+    operator_email: str,
+) -> dict:
+    """Append the approval row and its registry event in one transaction.
+
+    The database function returns ``{"refused": code}`` before any write, or the
+    approval. The caller owns commit and rollback.
+    """
+    return (
+        await db.execute(
+            text("""
+                SELECT review.record_strategy_approval(
+                    :request_id, :strategy_id, :action, :code_sha, :market, :operator_email)
+            """),
+            {
+                "request_id": request_id,
+                "strategy_id": strategy_id,
+                "action": action,
+                "code_sha": code_sha,
+                "market": market,
+                "operator_email": operator_email,
+            },
+        )
+    ).scalar_one()
+
+
+async def strategy_rows(db: AsyncSession, market: Market | None) -> list[dict]:
+    """Every strategy's latest event with its full history, newest first."""
+    rows = await db.execute(
+        text("""
+            SELECT c.strategy_id, c.stage, c.code_sha, c.markets, c.price_inputs,
+                   c.non_price_inputs, c.version,
+                   (SELECT jsonb_agg(to_jsonb(e) - 'strategy_id' ORDER BY e.version DESC)
+                    FROM public.strategy_stage_events e
+                    WHERE e.strategy_id = c.strategy_id) AS history
+            FROM public.strategy_registry_current c
+            WHERE CAST(:market AS text) IS NULL OR CAST(:market AS text) = ANY (c.markets)
+            ORDER BY c.strategy_id
+        """),
+        {"market": market},
+    )
+    return [dict(row) for row in rows.mappings()]
 
 
 async def watchlist_rows(

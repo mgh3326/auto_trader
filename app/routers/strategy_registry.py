@@ -1,15 +1,24 @@
-"""Read-only configuration for the external strategy runner."""
+"""Strategy registry reads and the board's operator approve/pause (hk 7454, 8221)."""
 
-from typing import Annotated
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Header, HTTPException
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_db
-from app.services.strategy_registry import MARKET_BUDGET_KRW, Market
+from app.services.strategy_registry import (
+    DEFAULT_SYMBOL_BUDGET_KRW,
+    MARKET_BUDGET_KRW,
+    Market,
+    record_strategy_approval,
+    strategy_rows,
+)
 
 PATH = "/trading/api/strategy-registry/config"
+STRATEGIES_PATH = "/trading/api/strategy-registry/strategies"
 router = APIRouter(tags=["strategy-registry"])
 
 
@@ -47,3 +56,56 @@ async def get_runner_config(
         .one()
     )
     return {"market": market, "market_budget_krw": str(MARKET_BUDGET_KRW), **row}
+
+
+@router.get(STRATEGIES_PATH)
+async def list_strategies(
+    db: Annotated[AsyncSession, Depends(get_db)], market: Market | None = None
+) -> dict:
+    # The registry stores no per-strategy amount; these limits apply to all.
+    budget = {
+        "market_budget_krw": str(MARKET_BUDGET_KRW),
+        "default_symbol_budget_krw": str(DEFAULT_SYMBOL_BUDGET_KRW),
+    }
+    rows = await strategy_rows(db, market)
+    return {"market": market, "strategies": [{**row, "budget": budget} for row in rows]}
+
+
+class ApprovalRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    request_id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]*$", max_length=128)
+    code_sha: str = Field(pattern=r"^([0-9a-f]{40}|[0-9a-f]{64})$")
+    market: Market
+
+
+@router.post(STRATEGIES_PATH + "/{strategy_id}/{action}")
+async def decide_strategy(
+    strategy_id: str,
+    action: Literal["approve", "pause"],
+    body: ApprovalRequest,
+    operator_email: Annotated[str, Header(alias="X-Operator-Email")],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> dict:
+    """AuthMiddleware has already checked the gate, token and operator email."""
+    try:
+        result = await record_strategy_approval(
+            db,
+            strategy_id=strategy_id,
+            action=action,
+            operator_email=operator_email,
+            **body.model_dump(),
+        )
+        if refused := result.get("refused"):
+            await db.rollback()
+            raise HTTPException(
+                404 if refused == "strategy_not_found" else 409, detail=refused
+            )
+        await db.commit()
+    except DBAPIError as exc:
+        await db.rollback()
+        # at_app holds EXECUTE only after the at_strategy_approver handover.
+        if getattr(exc.orig, "sqlstate", None) == "42501":
+            raise HTTPException(503, detail="approval_role_not_provisioned") from None
+        raise
+    return {"strategy_id": strategy_id, "action": action, **result}
