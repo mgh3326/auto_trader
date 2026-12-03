@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from datetime import UTC, date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 
 from research.kr_boosting.panel import Panel, build_panel
 
 START = date(2020, 1, 1)
+KST = ZoneInfo("Asia/Seoul")
 
 
 def calendar(n: int, start: date = START) -> list[date]:
@@ -69,7 +71,13 @@ def listing_rows(
                 if terminal_at is not None and k == terminal_at
                 else None,
                 "payout_semantics": None,
-                "terminal_available_at": None,
+                # The export's rule: delist_date 00:00 KST, i.e. the next
+                # session's day start (15:00 UTC of the previous calendar day).
+                "terminal_available_at": datetime(
+                    days[k + 1].year, days[k + 1].month, days[k + 1].day, tzinfo=KST
+                )
+                if terminal_at is not None and k == terminal_at and k + 1 < len(days)
+                else None,
             }
         )
     return rows

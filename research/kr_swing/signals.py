@@ -128,7 +128,8 @@ def build_groups(
 ) -> tuple[dict[str, np.ndarray], dict[str, int]]:
     """Signal pairs per group for signal sessions ``first_j..last_j``.
 
-    A = breakout & aligned & floor; B = breakout; B_floor = breakout & floor;
+    A = breakout & aligned & floor; B = breakout and B_floor = breakout & floor,
+    both only on sessions where A has a signal (same dates as A);
     C = per session, as many names as A has, chosen by the product of the
     percentile ranks of the 60-session return and the 20-session median traded
     value among floor-passing confirmed bars (ties: lower listing index).
@@ -136,8 +137,11 @@ def build_groups(
     window = np.zeros(feats.valid.shape, dtype=bool)
     window[:, first_j : last_j + 1] = True
     a_mask = feats.breakout & feats.aligned & feats.floor & window
-    b_mask = feats.breakout & window
-    bf_mask = feats.breakout & feats.floor & window
+    # B and B_floor are compared with A on the same dates: only sessions on
+    # which A has at least one signal.
+    a_dates = a_mask.any(axis=0)[None, :]
+    b_mask = feats.breakout & window & a_dates
+    bf_mask = feats.breakout & feats.floor & window & a_dates
 
     c_pairs: list[tuple[int, int]] = []
     shortfall = 0

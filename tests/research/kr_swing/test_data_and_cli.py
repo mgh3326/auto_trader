@@ -6,7 +6,11 @@ from pathlib import Path
 
 import pytest
 
-from research.kr_corpus.backtest.holdout_guard import HoldoutDateBlocked
+from research.kr_corpus.backtest.holdout_guard import (
+    HoldoutDateBlocked,
+    HoldoutPathBlocked,
+    HoldoutPolicy,
+)
 from research.kr_swing import run as run_module
 from research.kr_swing.data import (
     DiagnosticNotConfirmed,
@@ -23,6 +27,8 @@ from research.kr_swing.run import PrivateDirInsideRepo, check_private_dir
 from tests.research.kr_swing.helpers import calendar, listing_rows, write_export
 
 pytestmark = pytest.mark.unit
+
+import research.kr_swing.data as data_module  # noqa: E402
 
 DAYS = calendar(700, date(2021, 1, 1))  # runs into 2023
 
@@ -169,3 +175,79 @@ def test_the_disclosure_is_verbatim_from_the_corpus_readme():
         + len("it must still treat the result as conditional on this limitation.")
     ]
     assert CORPUS_DISCLOSURE.replace("\n\n", "\n\n") == expected
+
+
+def test_an_export_file_resolving_into_the_holdout_is_refused_before_it_is_opened(
+    tmp_path, monkeypatch
+):
+    root, pins = _export(tmp_path)
+    holdout = tmp_path / "holdout"
+    holdout.mkdir()
+    (holdout / "elsewhere.parquet").write_bytes(
+        (root / "kr_daily_causal.v1.parquet").read_bytes()
+    )
+    (root / "kr_daily_causal.v1.parquet").unlink()
+    (root / "kr_daily_causal.v1.parquet").symlink_to(holdout / "elsewhere.parquet")
+    policy = HoldoutPolicy(holdout, date(2025, 1, 1), date(2026, 7, 31))
+    real = data_module.assert_path_not_holdout
+    monkeypatch.setattr(
+        data_module, "assert_path_not_holdout", lambda p: real(p, policy=policy)
+    )
+    opened: list[object] = []
+    monkeypatch.setattr(data_module, "verify_export", lambda d: opened.append(d))
+    with pytest.raises(HoldoutPathBlocked):
+        load_panel(root, last_session=date(2022, 12, 31), pins=pins)
+    assert opened == []  # the hash/read step was never reached
+
+
+def test_a_split_without_signals_gives_empty_tables_not_a_key_error(
+    tmp_path, monkeypatch
+):
+    flat = [listing_rows("FLAT", DAYS, close=100.0, volume=1_000.0)]
+    root = tmp_path / "flat"
+    pins = write_export(root, flat)
+    monkeypatch.setattr(run_module, "read_manifest_pins", lambda _p: pins)
+    out = tmp_path / "out"
+    assert (
+        run_module.main(
+            [
+                "report",
+                "--export-dir",
+                str(root),
+                "--private-dir",
+                str(tmp_path / "p"),
+                "--out-dir",
+                str(out),
+            ]
+        )
+        == 0
+    )
+    csv = (tmp_path / "p" / "kr_swing_signals_exploration.csv").read_text().splitlines()
+    assert len(csv) == 1 and csv[0].startswith("split,group")
+    assert "| A | 0 | 0 |" in (out / run_module.EXPLORATION_REPORT).read_text()
+
+
+def test_a_colliding_destination_fails_before_anything_is_written(
+    tmp_path, monkeypatch
+):
+    root, pins = _export(tmp_path)
+    monkeypatch.setattr(run_module, "read_manifest_pins", lambda _p: pins)
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / run_module.DIAGNOSTIC_REPORT).write_text("taken")
+    private = tmp_path / "private"
+    with pytest.raises(FileExistsError):
+        run_module.main(
+            [
+                "report",
+                "--export-dir",
+                str(root),
+                "--private-dir",
+                str(private),
+                "--out-dir",
+                str(out),
+                "--confirm-diagnostic-look",
+            ]
+        )
+    assert not private.exists()
+    assert [p.name for p in out.iterdir()] == [run_module.DIAGNOSTIC_REPORT]

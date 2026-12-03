@@ -35,6 +35,7 @@ SPLITS: dict[str, tuple[date, date]] = {
     "diagnostic": (DIAGNOSTIC_START, DIAGNOSTIC_END),
 }
 
+SPLITS_ORDER = ("exploration", "diagnostic")
 GROUPS = ("A", "B", "B_floor", "C")
 GROUP_LABELS = {
     "A": "A rule (200d breakout + SMA20>60>120 + traded-value floor)",

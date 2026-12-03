@@ -183,3 +183,22 @@ def test_groups_nest_a_inside_b_floor_inside_b():
     bf = {tuple(p) for p in groups["B_floor"]}
     b = {tuple(p) for p in groups["B"]}
     assert a <= bf <= b
+
+
+def test_b_and_b_floor_use_exactly_the_dates_on_which_a_has_a_signal():
+    # RISE trends up for 230 sessions, then stays flat: A signals stop there.
+    close = [100.0 + 0.1 * min(k, 230) for k in range(N)]
+    plain = [100.0] * N
+    plain[280] = 160.0  # breakout of a thin name: B only, never A
+    panel = panel_of(
+        listing_rows("RISE", DAYS, close=close, volume=BIG),
+        listing_rows("JUMP", DAYS, close=plain, volume=1_000.0),
+    )
+    feats = compute_features(panel)
+    groups, _ = build_groups(feats, 0, N - 1)
+    a_dates = set(groups["A"][:, 1].tolist())
+    assert a_dates
+    for name in ("B", "B_floor"):
+        assert set(groups[name][:, 1].tolist()) <= a_dates
+    # the unrestricted breakout set does reach other dates
+    assert set(np.nonzero(feats.breakout.any(axis=0))[0].tolist()) - a_dates

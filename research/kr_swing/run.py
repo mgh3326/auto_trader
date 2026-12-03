@@ -15,15 +15,14 @@ from research.kr_swing import config as C
 from research.kr_swing.data import load_panel, read_manifest_pins
 from research.kr_swing.replay import SplitResult, evaluate_split
 from research.kr_swing.report import (
+    DIAGNOSTIC_REPORT,
+    EXPLORATION_REPORT,
     MANIFEST_PATH,
     REPO_ROOT,
     diagnostic_report,
     exploration_report,
     manifest_hash,
 )
-
-EXPLORATION_REPORT = "hk-8230-kr-swing-200d.md"
-DIAGNOSTIC_REPORT = "hk-8230-kr-swing-200d-diagnostic.md"
 
 _PRIVATE_COLUMNS = (
     "split",
@@ -100,6 +99,20 @@ def report(args: argparse.Namespace) -> int:
     digest = manifest_hash()
     code = _code_sha()
     out_dir: Path = args.out_dir
+    # Every destination is checked before anything is written, so a collision
+    # (the default out-dir already holds the committed reports) fails early.
+    targets = [
+        private / f"kr_swing_signals_{C.SPLITS_ORDER[0]}.csv",
+        out_dir / EXPLORATION_REPORT,
+    ]
+    if args.confirm_diagnostic_look:
+        targets += [
+            private / f"kr_swing_signals_{C.SPLITS_ORDER[1]}.csv",
+            out_dir / DIAGNOSTIC_REPORT,
+        ]
+    taken = [str(t) for t in targets if t.exists()]
+    if taken:
+        raise FileExistsError(f"refusing to overwrite: {', '.join(taken)}")
     out_dir.mkdir(parents=True, exist_ok=True)
 
     start, end = C.SPLITS["exploration"]

@@ -26,6 +26,7 @@ from research.kr_boosting.panel import (
 )
 from research.kr_corpus.backtest.holdout_guard import (
     HoldoutAccessError,
+    assert_path_not_holdout,
     assert_range_not_holdout,
 )
 from research.kr_swing.config import EXPLORATION_END, EXPLORATION_START
@@ -87,7 +88,7 @@ def load_panel(
 ) -> tuple[Panel, ExportIdentity]:
     """Load sessions ``<= last_session`` as a dense panel.
 
-    The holdout guard runs before the file is opened, so a refusal never
+    The holdout date and path guards run before any file is opened, so a refusal never
     depends on the data. ``pins`` (registered hashes) are checked when given.
     """
     assert_range_not_holdout(EXPLORATION_START, last_session)
@@ -95,6 +96,11 @@ def load_panel(
         raise DiagnosticNotConfirmed(
             f"reading through {last_session} needs the diagnostic flag"
         )
+    # Path gate before any file is opened: the directory and both files are
+    # resolved (symlinks followed) and must not sit under the sealed holdout.
+    export_dir = assert_path_not_holdout(export_dir)
+    for name in (MANIFEST_NAME, PARQUET_NAME):
+        assert_path_not_holdout(export_dir / name)
     identity = verify_export(export_dir)
     if pins is not None:
         check_pins(identity, pins)

@@ -76,7 +76,15 @@ def touch_table(rows: pd.DataFrame) -> dict[str, Any]:
 
     mfe_mean, mfe_median = _stat(complete["mfe"])
     mae_mean, mae_median = _stat(complete["mae"])
-    pending = entered[entered["window_state"] != "complete"]
+    keys = ("target", "stop", "unresolved", "unknown", "pending", "ended_no_touch")
+
+    def split_touch(state: str) -> dict[str, int]:
+        part = entered[entered["window_state"] == state]
+        return {
+            "entries": int(len(part)),
+            **{k: int((part["touch"] == k).sum()) for k in keys},
+        }
+
     return {
         "complete_windows": n,
         "target_first": rate("target"),
@@ -89,16 +97,6 @@ def touch_table(rows: pd.DataFrame) -> dict[str, Any]:
         "mfe_median": mfe_median,
         "mae_mean": mae_mean,
         "mae_median": mae_median,
-        "in_window_entries": int(len(pending)),
-        "in_window_touch": {
-            key: int((pending["touch"] == key).sum())
-            for key in (
-                "target",
-                "stop",
-                "unresolved",
-                "unknown",
-                "pending",
-                "ended_no_touch",
-            )
-        },
+        "in_window": split_touch("in_window"),
+        "ended": split_touch("ended"),
     }

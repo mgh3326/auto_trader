@@ -12,6 +12,12 @@ from research.kr_boosting.panel import Panel
 from research.kr_swing.outcomes import score_signal
 from research.kr_swing.signals import build_groups, compute_features
 
+ROW_COLUMNS = (
+    "status", "reason", "entry", "close_signal", "d1", "d1_state", "d5", "d5_state",
+    "d20", "d20_state", "touch", "window_state", "unknown_bars", "mfe", "mae",
+    "group", "split", "symbol", "listing_id", "session", "prior_missing",
+)  # fmt: skip
+
 
 @dataclass(frozen=True, slots=True)
 class SplitResult:
@@ -52,7 +58,7 @@ def evaluate_split(panel: Panel, name: str, start: date, end: date) -> SplitResu
                 else -1,
             )
             records.append(row)
-    rows = pd.DataFrame.from_records(records)
+    rows = pd.DataFrame.from_records(records, columns=ROW_COLUMNS)
     return SplitResult(
         name=name,
         start=start,

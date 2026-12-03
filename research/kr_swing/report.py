@@ -16,6 +16,10 @@ from research.kr_swing.summary import entry_table, horizon_table, touch_table
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 MANIFEST_PATH = REPO_ROOT / "research/experiments/manifests/hk-8230-kr-swing-200d.json"
+EXPLORATION_REPORT = "hk-8230-kr-swing-200d.md"
+# r1 (the first diagnostic report, look seq 1) is frozen and superseded.
+DIAGNOSTIC_REPORT = "hk-8230-kr-swing-200d-diagnostic-r2.md"
+SUPERSEDED_DIAGNOSTIC = "hk-8230-kr-swing-200d-diagnostic.md"
 
 # Verbatim from research/kr_corpus/README.md "Critical consumer warning".
 CORPUS_DISCLOSURE = """\
@@ -197,31 +201,45 @@ def section_ohlc(result: SplitResult) -> str:
             ],
         ),
         "",
-        "In-window entries (window not complete by the split end; touches so far, apart):",
+        "In-window entries (window still open at the split end; touches so far, apart):",
         "",
         _table(
-            [
-                "group",
-                "entries",
-                "target",
-                "stop",
-                "unresolved",
-                "unknown",
-                "pending",
-                "ended (delisted) no touch",
-            ],
+            ["group", "entries", "target", "stop", "unresolved", "unknown", "pending"],
             [
                 [
                     g,
-                    str(t["in_window_entries"]),
                     *(
-                        str(t["in_window_touch"][k])
+                        str(t["in_window"][k])
                         for k in (
+                            "entries",
                             "target",
                             "stop",
                             "unresolved",
                             "unknown",
                             "pending",
+                        )
+                    ),
+                ]
+                for g, t in touch.items()
+            ],
+        ),
+        "",
+        "Ended entries (the listing was delisted inside the window and the end was "
+        "knowable by the window's end or the split cutoff; apart):",
+        "",
+        _table(
+            ["group", "entries", "target", "stop", "unresolved", "unknown", "no touch"],
+            [
+                [
+                    g,
+                    *(
+                        str(t["ended"][k])
+                        for k in (
+                            "entries",
+                            "target",
+                            "stop",
+                            "unresolved",
+                            "unknown",
                             "ended_no_touch",
                         )
                     ),
@@ -339,8 +357,10 @@ def exploration_report(
         "- Signals cluster in time (a breakout day lifts many names); n is not an "
         "independent-sample count and no significance test is claimed.",
         "- Group C can overlap A; the overlap is not removed.",
-        "- 2023-2024 diagnostic counts are in "
-        "`hk-8230-kr-swing-200d-diagnostic.md` (it spent a look, k=1).",
+        f"- 2023-2024 diagnostic counts are in `{DIAGNOSTIC_REPORT}` (two looks spent, "
+        f"k=2). The first diagnostic report `{SUPERSEDED_DIAGNOSTIC}` is frozen by "
+        "its registered look and is superseded: it computed group B on every "
+        "breakout date instead of A's dates, so its B and B_floor rows are wrong.",
         "",
     ]
     return "\n".join(parts)
@@ -356,11 +376,14 @@ def diagnostic_report(
         "## 요약 (한국어)",
         "",
         "2023-2024 진단 읽기(이미 ROB-1441 감사에서 노출된 구간, 봉인 시험이 아님)다. "
-        "탐색 보고서와 같은 규칙·표를 그대로 적용했고 판정이 아니다. 이 읽기는 look 1회로 센다.",
+        "탐색 보고서와 같은 규칙·표를 그대로 적용했고 판정이 아니다. 이 읽기는 look 2회째(k=2)이며 "
+        "동결된 첫 진단 보고서를 대체한다(첫 보고서는 B를 A와 같은 날짜로 제한하지 않았다).",
         "",
         "INTERIM — no verdict. 2023-2024 was already exposed (ROB-1441 audit); "
         "this is a diagnostic read, not a sealed test. Method, handling and "
-        "disclosure are those of `hk-8230-kr-swing-200d.md`.",
+        "disclosure are those of `hk-8230-kr-swing-200d.md`. It is the second "
+        f"diagnostic read (look seq 2) and supersedes `{SUPERSEDED_DIAGNOSTIC}`, whose "
+        "B and B_floor rows used every breakout date rather than A's dates.",
         "",
         f"- code at the run: `{code}`",
         f"- data: parquet sha256 `{identity['parquet_sha256']}`, export manifest "

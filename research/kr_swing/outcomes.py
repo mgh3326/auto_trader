@@ -17,7 +17,14 @@ from typing import Any
 
 import numpy as np
 
-from research.kr_boosting.panel import STATE_INVALID, STATE_NO_TRADE, STATE_VALID, Panel
+from research.kr_boosting.panel import (
+    NAT,
+    STATE_INVALID,
+    STATE_NO_TRADE,
+    STATE_VALID,
+    Panel,
+    kst_us,
+)
 from research.kr_swing.config import (
     ENTRY_CAP,
     HORIZONS,
@@ -52,6 +59,22 @@ def _entry(panel: Panel, i: int, j: int, e_end: int) -> tuple[str, str, float]:
     return "entered", "", price
 
 
+def _ended_by(panel: Panel, i: int, e_end: int, upto: int) -> bool:
+    """The listing's end is observable at session ``min(upto, e_end)``.
+
+    The export puts the terminal flag on the last membership row, but it is only
+    knowable once ``terminal_available_at`` has passed; compare it with the
+    publish time (16:00 KST) of the earlier of the metric horizon and the split
+    cutoff, so nothing after the cutoff is used.
+    """
+    if int(panel.last_idx[i]) > e_end or int(panel.terminal_idx[i]) < 0:
+        return False
+    at = int(panel.terminal_available_at[i])
+    if at == NAT:
+        return False
+    return at <= kst_us(panel.calendar[min(upto, e_end)], 16, 0)
+
+
 def _settle_close(panel: Panel, i: int, first: int, last: int) -> float:
     """Last known close at or before ``last`` (>= ``first``): a delisting settles
     at the last close. The payout is an assumption, not a recorded amount."""
@@ -63,7 +86,7 @@ def _settle_close(panel: Panel, i: int, first: int, last: int) -> float:
 
 
 def _horizon(
-    panel: Panel, i: int, n: int, j: int, k: int, entry: float, e_end: int, ended: bool
+    panel: Panel, i: int, n: int, j: int, k: int, entry: float, e_end: int
 ) -> tuple[float, str]:
     idx = j + k
     last_avail = min(e_end, int(panel.last_idx[i]))
@@ -72,7 +95,7 @@ def _horizon(
         if not math.isfinite(c):
             return NAN, "unknown_close"
         return c / entry - 1 - ROUND_TRIP_COST, "complete"
-    if ended:
+    if _ended_by(panel, i, e_end, idx):
         c = _settle_close(panel, i, n, int(panel.last_idx[i]))
         if not math.isfinite(c):
             return NAN, "unknown_close"
@@ -81,7 +104,7 @@ def _horizon(
 
 
 def _touch(
-    panel: Panel, i: int, n: int, j: int, entry: float, e_end: int, ended: bool
+    panel: Panel, i: int, n: int, j: int, entry: float, e_end: int
 ) -> dict[str, Any]:
     last_avail = min(e_end, int(panel.last_idx[i]))
     end = min(j + WINDOW, last_avail)
@@ -97,7 +120,7 @@ def _touch(
     hit = hit_t | hit_s
     if j + WINDOW <= last_avail:
         window_state = "complete"
-    elif ended:
+    elif _ended_by(panel, i, e_end, j + WINDOW):
         window_state = "ended"
     else:
         window_state = "in_window"
@@ -145,10 +168,7 @@ def score_signal(panel: Panel, i: int, j: int, e_end: int) -> dict[str, Any]:
     if status != "entered":
         return row
     n = j + 1
-    ended = int(panel.last_idx[i]) <= e_end and int(panel.terminal_idx[i]) >= 0
     for k in HORIZONS:
-        row[f"d{k}"], row[f"d{k}_state"] = _horizon(
-            panel, i, n, j, k, entry, e_end, ended
-        )
-    row.update(_touch(panel, i, n, j, entry, e_end, ended))
+        row[f"d{k}"], row[f"d{k}_state"] = _horizon(panel, i, n, j, k, entry, e_end)
+    row.update(_touch(panel, i, n, j, entry, e_end))
     return row

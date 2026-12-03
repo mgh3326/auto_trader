@@ -19,8 +19,10 @@ def _score(*, e_end: int = N - 1, terminal_at: int | None = None, **series):
     close = series.pop("close", [100.0] * N)
     if "open" in series:
         series["open_"] = series.pop("open")
+    # A second, long-lived listing keeps the market calendar at N sessions.
     panel = panel_of(
-        listing_rows("AAA", DAYS, close=close, terminal_at=terminal_at, **series)
+        listing_rows("AAA", DAYS, close=close, terminal_at=terminal_at, **series),
+        listing_rows("ZZZ", DAYS, close=100.0),
     )
     return score_signal(panel, 0, J, e_end)
 
@@ -169,3 +171,26 @@ def test_no_entry_when_the_listing_ended_at_the_signal_session():
 def test_signal_on_the_last_session_of_the_split_has_no_next_session_to_read():
     row = _score(e_end=J)
     assert row["status"] == "in_window_before_entry"
+
+
+def test_a_terminal_flag_on_the_split_final_session_is_not_yet_knowable():
+    # The listing's last row is the split's last session; the export only
+    # publishes the ending with the next session, after the cutoff.
+    row = _score(e_end=14, terminal_at=14, **_series(close={13: 97.0, 14: 96.0}))
+    assert row["d20_state"] == "in_window"
+    assert math.isnan(row["d20"])
+    assert row["window_state"] == "in_window"
+    assert row["touch"] == "pending"
+
+
+def test_the_same_terminal_flag_settles_once_the_split_covers_its_publication():
+    row = _score(e_end=15, terminal_at=14, **_series(close={13: 97.0, 14: 96.0}))
+    assert row["d20_state"] == "terminal_settled"
+    assert row["window_state"] == "ended"
+
+
+def test_a_horizon_before_the_ending_is_knowable_is_not_settled_from_it():
+    # last row 14, published for session 15; D+5 is session 15 (j=10): known.
+    row = _score(e_end=39, terminal_at=14, **_series(close={14: 96.0}))
+    assert row["d5_state"] == "terminal_settled"
+    assert row["d1_state"] == "complete"
