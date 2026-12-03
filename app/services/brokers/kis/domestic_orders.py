@@ -30,7 +30,7 @@ from .order_throttle import (
     is_provider_throttle_reject,
     throttle_backoff_seconds,
 )
-from .pre_send import PreSendHook
+from .pre_send import DOMESTIC_SEND_CONTEXT, PreSendHook
 from .send_outcome import (
     OrderSendDisposition,
     OrderSendOutcomeTracker,
@@ -45,6 +45,22 @@ if TYPE_CHECKING:
 # fail-closed(RuntimeError). KR live mutation 경로(order/cancel/modify)의 무한 재-POST
 # 및 실 주문 다중 제출 리스크를 차단한다.
 _MAX_TOKEN_REFRESH_RESUBMITS = 1
+
+
+def _domestic_send_context(
+    hook: PreSendHook | None, *, cano: str, product: str, venue: str
+) -> PreSendHook | None:
+    if hook is None:
+        return None
+
+    async def run() -> None:
+        token = DOMESTIC_SEND_CONTEXT.set((cano, product, venue))
+        try:
+            await hook()
+        finally:
+            DOMESTIC_SEND_CONTEXT.reset(token)
+
+    return run
 
 
 def _capture_witness_echo(
@@ -451,7 +467,9 @@ class DomesticOrderClient:
             max_retries_override=0,
             # ROB-843 P1: mock-only freshness re-check fired at the actual HTTP
             # send boundary (None for live → identical behavior).
-            pre_send_hook=pre_send_hook,
+            pre_send_hook=_domestic_send_context(
+                pre_send_hook, cano=cano, product=acnt_prdt_cd, venue=excg_id_dvsn_cd
+            ),
             send_outcome=outcome,
         )
 
@@ -755,7 +773,9 @@ class DomesticOrderClient:
             # but keep the no-double-submit policy uniform across order mutations.
             retry_request_errors=False,
             max_retries_override=0,
-            pre_send_hook=pre_send_hook,
+            pre_send_hook=_domestic_send_context(
+                pre_send_hook, cano=cano, product=acnt_prdt_cd, venue=excg_id_dvsn_cd
+            ),
         )
 
         if js.get("rt_cd") != "0":
