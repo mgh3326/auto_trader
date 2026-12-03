@@ -228,7 +228,12 @@ def rules() -> dict[str, object]:
 # ---- price score -----------------------------------------------------------
 
 
-def price_score(row: Mapping, weights: Mapping) -> tuple[Fraction | None, str | None]:
+def price_score(
+    row: Mapping,
+    weights: Mapping,
+    *,
+    optional_factors: Sequence[str] = INTRADAY_PRICE_FACTORS,
+) -> tuple[Fraction | None, str | None]:
     """Weighted mean of the stored price-factor percentiles of one stored row.
 
     ``row`` is a stored candidate (``payload.buy[i]`` of a scoring run or
@@ -239,7 +244,7 @@ def price_score(row: Mapping, weights: Mapping) -> tuple[Fraction | None, str | 
     factors = row.get("factors") or {}
     weighted = Fraction(0)
     total = Fraction(0)
-    for name in (*CORE_PRICE_FACTORS, *INTRADAY_PRICE_FACTORS):
+    for name in (*CORE_PRICE_FACTORS, *optional_factors):
         factor = factors.get(name)
         percentile = factor.get("percentile") if isinstance(factor, Mapping) else None
         if percentile is None:

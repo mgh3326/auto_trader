@@ -44,9 +44,17 @@ async def test_recorder_round_trip_and_real_two_session_claim(
     )
     first = await recorder.record(order)
     assert (await recorder.record(order)).id == first.id
-    won = await asyncio.gather(recorder.claim(coid), recorder.claim(coid))
+    adopt = venue == "alpaca_paper"
+    won = await asyncio.gather(
+        recorder.claim(coid, comparison_adopted=adopt), recorder.claim(coid)
+    )
     assert sorted(won) == [False, True]
-    assert (await recorder.get(coid)).status == "sending"
+    claimed = await recorder.get(coid)
+    assert claimed.status == "sending"
+    assert claimed.meta.get("comparison_adopted") == (
+        True if adopt and won[0] else None
+    )
+    assert all(claimed.meta[key] == value for key, value in order.meta.items())
     await recorder.update(coid, status="uncertain", meta={"reason": "synthetic"})
     assert not await recorder.claim(coid)
     assert (await recorder.record(order)).status == "uncertain"

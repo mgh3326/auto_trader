@@ -9,6 +9,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_db
+from app.services.strategy_activity import strategy_activity
 from app.services.strategy_registry import (
     DEFAULT_SYMBOL_BUDGET_KRW,
     MARKET_BUDGET_KRW,
@@ -19,6 +20,7 @@ from app.services.strategy_registry import (
 
 PATH = "/trading/api/strategy-registry/config"
 STRATEGIES_PATH = "/trading/api/strategy-registry/strategies"
+ACTIVITY_PATH = STRATEGIES_PATH + "/{strategy_id}/activity"
 router = APIRouter(tags=["strategy-registry"])
 
 
@@ -69,6 +71,24 @@ async def list_strategies(
     }
     rows = await strategy_rows(db, market)
     return {"market": market, "strategies": [{**row, "budget": budget} for row in rows]}
+
+
+@router.get(ACTIVITY_PATH)
+async def get_strategy_activity(
+    strategy_id: str,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> dict:
+    rows = await strategy_rows(db, None)
+    registry = next((row for row in rows if row["strategy_id"] == strategy_id), None)
+    if registry is None:
+        raise HTTPException(404, detail="strategy_not_found")
+    return await strategy_activity(
+        db,
+        strategy_id=strategy_id,
+        stage=registry["stage"],
+        markets=registry["markets"],
+        history=registry["history"],
+    )
 
 
 class ApprovalRequest(BaseModel):
