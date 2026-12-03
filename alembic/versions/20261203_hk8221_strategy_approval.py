@@ -112,7 +112,7 @@ def _non_live_writer(refused: str) -> str:
         BEGIN
             event := jsonb_populate_record(NULL::public.strategy_stage_events, payload);
             IF event.stage IN ({refused}) THEN
-                RAISE EXCEPTION '% stage requires an operator writer', event.stage;
+                RAISE EXCEPTION USING MESSAGE = event.stage || ' stage requires an operator writer';
             END IF;
             PERFORM pg_advisory_xact_lock(hashtextextended('strategy:' || event.strategy_id, 7454));
             IF EXISTS (
@@ -292,7 +292,8 @@ def upgrade() -> None:
             ALTER FUNCTION {FUNCTION} OWNER TO at_strategy_approver;
             REVOKE CREATE ON SCHEMA review FROM at_strategy_approver;
         EXCEPTION WHEN insufficient_privilege THEN
-            RAISE WARNING 'Strategy approval grants skipped: %', SQLERRM;
+            -- No format placeholder: offline rendering doubles percent signs.
+            RAISE WARNING 'Strategy approval grants skipped' USING DETAIL = SQLERRM;
         END;
         $strategy_approver$
     """)
