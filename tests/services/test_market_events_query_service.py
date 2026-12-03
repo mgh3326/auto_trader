@@ -272,3 +272,49 @@ async def test_list_events_filters_by_symbol(db_session):
         market="kr",
     )
     assert unfiltered.count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.integration
+async def test_wiim_found_by_every_tagged_symbol(db_session):
+    """hk 7919: a WIIM event is found by its non-first tags via symbols []."""
+    from app.services.market_events.query_service import MarketEventsQueryService
+    from app.services.market_events.repository import MarketEventsRepository
+
+    repo = MarketEventsRepository(db_session)
+    await repo.upsert_event_with_values(
+        {
+            "category": "wiim",
+            "market": "us",
+            "symbol": "AAPL",
+            "symbols": ["AAPL", "CLSK", "NVDA"],
+            "title": "10 Information Technology Stocks With Whale Alerts",
+            "event_date": date(2024, 1, 1),
+            "status": "released",
+            "source": "benzinga",
+            "source_event_id": "benzinga:wiim:36444586",
+        },
+        [],
+    )
+    await db_session.flush()
+
+    svc = MarketEventsQueryService(db_session)
+    for tag in ("AAPL", "CLSK", "NVDA"):
+        response = await svc.list_for_range(
+            date(2024, 1, 1),
+            date(2024, 1, 1),
+            category="wiim",
+            market="us",
+            symbol=tag,
+        )
+        assert response.count == 1, f"WIIM not found by tag {tag}"
+        assert response.events[0].symbol == "AAPL"
+
+    missing = await svc.list_for_range(
+        date(2024, 1, 1),
+        date(2024, 1, 1),
+        category="wiim",
+        market="us",
+        symbol="MSFT",
+    )
+    assert missing.count == 0

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from datetime import date
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.market_events import MarketEvent, MarketEventValue
@@ -289,7 +289,15 @@ class MarketEventsQueryService:
         if source is not None:
             stmt = stmt.where(MarketEvent.source == source)
         if normalized_symbol is not None:
-            stmt = stmt.where(MarketEvent.symbol == normalized_symbol)
+            # WIIM (hk 7919) and SEC store every tagged symbol in the
+            # ``symbols`` array while ``symbol`` keeps the first tag for old
+            # readers: match either, so the event is found by every tag.
+            stmt = stmt.where(
+                or_(
+                    MarketEvent.symbol == normalized_symbol,
+                    MarketEvent.symbols.overlap([normalized_symbol]),
+                )
+            )
 
         rows = (await self.db.execute(stmt)).scalars().all()
 
