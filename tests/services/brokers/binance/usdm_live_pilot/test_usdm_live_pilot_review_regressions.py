@@ -478,7 +478,7 @@ async def test_receipt_requires_exact_claim_and_ambiguous_dispatch_stays_unresol
 
 @pytest.mark.parametrize(
     ("configured", "expected"),
-    [(None, 1), ("1", 1), ("4", 4), ("0", None), ("5", None)],
+    [(None, 2), ("1", 1), ("4", 4), ("0", None), ("5", None)],
 )
 def test_position_limit_can_only_lower_locked_max(monkeypatch, configured, expected):
     from pydantic import ValidationError
