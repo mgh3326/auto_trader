@@ -232,6 +232,10 @@ class Funding:
     cash: CashReader
     lock: AccountLock
     recorder: FundingRecorder | None = None
+    #: hk 8353: the account whose orderable cash ``cash`` reads and whose reference
+    #: ``lock`` is keyed by. A request for another account is refused, never funded
+    #: from this cash (``account_not_supported``).
+    account: str = "kis_mock"
 
 
 # --- what an earlier intent still holds ---------------------------------------------

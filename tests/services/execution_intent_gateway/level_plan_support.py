@@ -360,9 +360,11 @@ def make_funding(
     *,
     lock: FakeLock | None = None,
     recorder: MemoryRecorder | None = None,
+    account: str = "kis_mock",
 ) -> Funding:
     return Funding(
         cash=cash or FakeCash(),
         lock=lock or FakeLock(),
         recorder=recorder,
+        account=account,
     )

@@ -240,6 +240,7 @@ def get_level_plan_issue_deps(
                 cash=KisLiveCashReader(),
                 lock=SqlAccountLock(),
                 recorder=SqlFundingRecorder(AsyncSessionLocal),
+                account="kis_live",
             ),
             account_ref=kis_live_account_ref,
             facts=SqlLiveFacts(AsyncSessionLocal),

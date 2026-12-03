@@ -166,10 +166,11 @@ def final_fill_from_inquiry(
 async def ledger_filled_qty(session: AsyncSession, key: OrderKey) -> int:
     """What ``execution_ledger_in_effect`` books for the exact live KIS order."""
     from app.services.execution_ledger.recorded_fills import (
-        recorded_fill_qty_for_order,
+        recorded_fill_rows_for_order,
     )
+    from app.services.execution_ledger.supersede import supersede_provisional
 
-    total = await recorded_fill_qty_for_order(
+    rows = await recorded_fill_rows_for_order(
         session,
         broker="kis",
         instrument_type="equity_kr",
@@ -181,6 +182,12 @@ async def ledger_filled_qty(session: AsyncSession, key: OrderKey) -> int:
             key.order_day.year, key.order_day.month, key.order_day.day, 12, tzinfo=_KST
         ),
     )
+    # hk 8351 (r4789722445, r4789725829): a fill normally lands twice, as a websocket
+    # row and as the reconciler's row (ROB-1379). A websocket row an authoritative row
+    # of the same order covers is a duplicate and is not counted, so the total is the
+    # broker's cumulative quantity and not twice it.
+    kept, _ = supersede_provisional(rows)
+    total = sum((row.filled_qty for row in kept), Decimal("0"))
     if total != total.to_integral_value() or total < 0:
         raise NoFinalFill("ledger_unreadable")
     return int(total)

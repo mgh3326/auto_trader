@@ -32,6 +32,7 @@ from app.services.execution_intent_gateway.level_plan_issuer import (
     kis_mock_account_ref,
 )
 from app.services.execution_intent_gateway.level_plan_source import SqlLiveFacts
+from app.services.execution_intent_gateway.store import SqlAlchemyGatewayStore
 from tests.services.execution_intent_gateway.level_plan_support import (
     ACCOUNT,
     NOW,
@@ -272,3 +273,20 @@ def test_the_live_account_reference_is_the_one_the_forwarder_compares(
 
     monkeypatch.setattr(adapter, "configured_account_reference", unresolvable)
     assert kis_live_account_ref() is None
+
+
+def test_r4790496095_the_live_gate_off_is_a_closed_refusal_not_a_503() -> None:
+    harness = Harness()
+    # The real gateway store with ``EXECUTION_INTENT_GATEWAY_KIS_LIVE_ENABLED`` unset.
+    harness.writer.store_intent = SqlAlchemyGatewayStore(  # type: ignore[method-assign]
+        lambda: None,  # type: ignore[arg-type,return-value]
+        environment={},
+    ).store_intent
+    answer = Client(harness).issue()
+    (entry,) = answer.json()["intents"]
+    assert (answer.status_code, entry["status"], entry["reason"]) == (
+        200,
+        "refused",
+        "kis_live_disabled",
+    )
+    assert harness.writer.stored == []

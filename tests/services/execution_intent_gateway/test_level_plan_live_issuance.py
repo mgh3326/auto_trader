@@ -35,7 +35,12 @@ from app.services.execution_intent_gateway.level_plan_issuer import (
     build_level_plan_intent,
     check_row,
     issue_level_plan_intent,
+    issue_level_plan_intents,
     reserved_for_account,
+)
+from app.services.execution_intent_gateway.store import (
+    IntentNotStorable,
+    SqlAlchemyGatewayStore,
 )
 from app.services.execution_intent_gateway.plan_binding import (
     KisLiveLedgerSettlement,
@@ -66,6 +71,7 @@ LIVE_REFUSALS = frozenset(
         "account_type_not_live",
         "strategy_not_live",
         "strategy_unavailable",
+        "kis_live_disabled",
     }
 )
 
@@ -113,7 +119,7 @@ class Harness:
         self.evidence = FakeEvidence()
         self.writer = MemoryWriter(self.store)
         self.cash = FakeCash()
-        self.funding = make_funding(self.cash)
+        self.funding = make_funding(self.cash, account="kis_live")
         self.live = live if live is not None else FakeLive()
         self.cancels: list[Any] = []
 
@@ -301,6 +307,7 @@ async def test_a_superseded_live_version_is_refused() -> None:
 @pytest.mark.asyncio
 async def test_existing_kis_mock_issuance_is_unchanged() -> None:
     harness = Harness(plan_row())
+    harness.funding = make_funding(harness.cash)  # the mock account's own funding
     result = await harness.issue(account_ref=ACCOUNT, account="kis_mock")
     assert isinstance(result.intent, LevelPlanIntentV3)
     assert result.intent.account == "kis_mock"
@@ -638,3 +645,154 @@ async def test_the_live_cash_reader_is_strict() -> None:
     ):
         with pytest.raises(CashUnknown):
             await KisLiveCashReader(client=bad, clock=lambda: NOW).read()
+
+
+# --- hk 8353: one call funds one account (#2966 r4789722452) ------------------------
+
+
+def _live_and_mock_requests(harness: Harness) -> list[IssueRequest]:
+    mock_row = harness.table.add(symbol="000660", plan_id=90002)
+    return [
+        IssueRequest(
+            plan_id=90001,
+            position=0,
+            account_ref=LIVE_ACCOUNT_REF,
+            account="kis_live",
+        ),
+        IssueRequest(
+            plan_id=mock_row.plan_id,
+            position=0,
+            account_ref=ACCOUNT,
+            account="kis_mock",
+        ),
+    ]
+
+
+async def _issue_batch(harness: Harness, requests: list[IssueRequest]) -> Any:
+    return await issue_level_plan_intents(
+        harness.source,
+        harness.evidence,
+        harness.writer,
+        requests=requests,
+        now=NOW,
+        funding=harness.funding,
+        cancel=harness.cancel,
+        session_close=fake_close,
+        live=harness.live,
+    )
+
+
+@pytest.mark.asyncio
+async def test_r4789722452_a_batch_never_funds_another_accounts_request() -> None:
+    harness = Harness()
+    live_entry, mock_entry = await _issue_batch(
+        harness, _live_and_mock_requests(harness)
+    )
+    # The live request is funded from the live cash; the mock request is refused
+    # whole (it would have been funded from, and reserved under, the live account).
+    assert live_entry.result is not None and live_entry.refusal is None
+    assert mock_entry.result is None and mock_entry.refusal is not None
+    assert mock_entry.refusal.code == "account_not_supported"
+    assert mock_entry.refusal.detail == {
+        "account": "kis_mock",
+        "funded_account": "kis_live",
+    }
+    assert [i.account for i in harness.writer.stored] == ["kis_live"]
+    assert harness.cash.reads == 1
+
+
+@pytest.mark.asyncio
+async def test_r4789722452_a_live_request_is_never_funded_from_mock_funding() -> None:
+    harness = Harness()
+    harness.funding = make_funding(harness.cash)  # the mock account's funding
+    live_entry, mock_entry = await _issue_batch(
+        harness, _live_and_mock_requests(harness)
+    )
+    assert live_entry.refusal is not None
+    assert live_entry.refusal.code == "account_not_supported"
+    assert mock_entry.result is not None
+    assert [i.account for i in harness.writer.stored] == ["kis_mock"]
+    assert harness.live.strategy_reads == []
+
+
+@pytest.mark.asyncio
+async def test_r4789722452_two_account_references_in_one_call_refuse_every_request() -> (
+    None
+):
+    harness = Harness()
+    other = harness.table.add(symbol="000660", plan_id=90002, account_type="live")
+    requests = [
+        IssueRequest(
+            plan_id=90001,
+            position=0,
+            account_ref=LIVE_ACCOUNT_REF,
+            account="kis_live",
+        ),
+        IssueRequest(
+            plan_id=other.plan_id,
+            position=0,
+            account_ref="acct_" + "c" * 32,
+            account="kis_live",
+        ),
+    ]
+    entries = await _issue_batch(harness, requests)
+    assert [e.refusal.code for e in entries if e.refusal] == [
+        "account_unassigned",
+        "account_unassigned",
+    ]
+    assert harness.writer.stored == [] and harness.cash.reads == 0
+    assert harness.live.strategy_reads == []
+
+
+# --- hk 8353: the E1 live gate off is a closed answer (#2967 r4790496095) -----------
+
+
+@pytest.mark.asyncio
+async def test_r4790496095_a_live_intent_the_store_will_not_hold_is_refused_closed() -> (
+    None
+):
+    harness = Harness()
+
+    async def gate_off(intent: Any, *, now: Any) -> None:
+        raise IntentNotStorable("kis_live_disabled")
+
+    harness.writer.store_intent = gate_off  # type: ignore[method-assign]
+    with pytest.raises(LevelPlanRefused) as refused:
+        await harness.issue()
+    assert refused.value.code == "kis_live_disabled"
+
+
+@pytest.mark.asyncio
+async def test_r4790496095_the_real_store_with_the_gate_off_gives_that_answer() -> None:
+    harness = Harness()
+    on = await harness.issue()  # an intent built for kis_live
+    assert isinstance(on.intent, LiveKisLevelPlanIntentV3)
+    # The real store refuses before it opens a session while the gate is not "true".
+    store = SqlAlchemyGatewayStore(lambda: None, environment={})  # type: ignore[arg-type,return-value]
+    harness2 = Harness()
+    harness2.writer.store_intent = store.store_intent  # type: ignore[method-assign]
+    with pytest.raises(LevelPlanRefused) as refused:
+        await harness2.issue()
+    assert refused.value.code == "kis_live_disabled"
+    assert harness2.writer.stored == []
+
+
+@pytest.mark.asyncio
+async def test_r4790496095_other_store_refusals_stay_closed_too() -> None:
+    harness = Harness()
+
+    async def not_live(intent: Any, *, now: Any) -> None:
+        raise IntentNotStorable("strategy_not_live")
+
+    harness.writer.store_intent = not_live  # type: ignore[method-assign]
+    with pytest.raises(LevelPlanRefused) as refused:
+        await harness.issue()
+    assert refused.value.code == "strategy_not_live"
+
+    async def window(intent: Any, *, now: Any) -> None:
+        raise IntentNotStorable("intent expiry is outside the allowed window")
+
+    harness.writer.store_intent = window  # type: ignore[method-assign]
+    with pytest.raises(LevelPlanRefused) as refused:
+        await harness.issue()
+    assert refused.value.code == "intent_invalid"
