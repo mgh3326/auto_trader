@@ -740,3 +740,137 @@ def test_the_exit_code_and_the_printed_report_follow_the_results(
     ok = replace(bad, status="recorded", reason=None, final_filled_qty=4)
     _stub_run(monkeypatch, _report("commit", ok))
     assert cli.main(["--commit"]) == 0
+
+
+# --- hk 8353: recovery of an order outside the window (#2967 r4790467214) ----------
+
+
+def window_loader(
+    intents: Sequence[Any],
+    *,
+    outside: Sequence[tuple[str, str]] = (),
+    asked: list[Any] | None = None,
+) -> Any:
+    async def load(
+        session: Any, *, since: datetime, root_keys: Any = None
+    ) -> JournalState:
+        if asked is not None:
+            asked.append(None if root_keys is None else set(root_keys))
+        return JournalState(intents, set(), set(), tuple(outside))
+
+    return load
+
+
+@pytest.mark.asyncio
+async def test_r4790467214_an_unsettled_order_outside_the_window_is_listed_not_forgotten() -> (
+    None
+):
+    log = Log()
+    inquiry = inquiry_of([inquiry_row()])
+    report = await run(
+        commit=True,
+        session_factory=factory(log),
+        inquiry=inquiry,
+        now=NOW,
+        ledger=ledger_of(4),
+        account_ref=lambda: REF,
+        load=window_loader([], outside=[("lps:old", "intent-old")]),
+    )
+    (result,) = report.results
+    assert (result.root_key, result.status, result.reason) == (
+        "lps:old",
+        "skipped",
+        "outside_lookback_window",
+    )
+    assert report.exit_code == 1
+    assert inquiry.calls == [] and log.inserts == []
+
+
+@pytest.mark.asyncio
+async def test_r4790467214_a_root_key_asks_for_exactly_that_order_whatever_its_age() -> (
+    None
+):
+    log = Log()
+    asked: list[Any] = []
+    old = live_intent(child("lps:old", broker_order_id="0000777"))
+    other = live_intent(child("lps:other", child_id=2, broker_order_id="0000888"))
+    inquiry = inquiry_of([inquiry_row()])
+    report = await run(
+        commit=True,
+        session_factory=factory(log),
+        inquiry=inquiry,
+        now=NOW,
+        ledger=ledger_of(4),
+        account_ref=lambda: REF,
+        root_keys=["lps:old"],
+        load=window_loader([old, other], asked=asked),
+    )
+    assert asked == [{"lps:old"}]
+    assert [(r.root_key, r.status) for r in report.results] == [("lps:old", "recorded")]
+    assert [k.root_key for k in inquiry.calls] == ["lps:old"]
+    assert len(log.inserts) == 1 and report.exit_code == 0
+
+
+@pytest.mark.asyncio
+async def test_r4790467214_a_named_root_gets_the_same_proof_as_any_other() -> None:
+    log = Log()
+    inquiry = inquiry_of([inquiry_row()], complete=False)
+    report = await run(
+        commit=True,
+        session_factory=factory(log),
+        inquiry=inquiry,
+        now=NOW,
+        ledger=ledger_of(4),
+        account_ref=lambda: REF,
+        root_keys=["lps:a"],
+        load=window_loader([live_intent()]),
+    )
+    (result,) = report.results
+    assert (result.status, result.reason) == ("unproven", "inquiry_incomplete")
+    assert log.inserts == [] and report.exit_code == 1
+
+
+@pytest.mark.asyncio
+async def test_r4790467214_a_root_that_is_not_a_live_order_of_the_journal_is_said_so() -> (
+    None
+):
+    log = Log()
+    report = await run(
+        commit=True,
+        session_factory=factory(log),
+        inquiry=inquiry_of([inquiry_row()]),
+        now=NOW,
+        ledger=ledger_of(4),
+        account_ref=lambda: REF,
+        root_keys=["lps:nope"],
+        load=window_loader([]),
+    )
+    (result,) = report.results
+    assert (result.root_key, result.status, result.reason) == (
+        "lps:nope",
+        "skipped",
+        "root_not_found",
+    )
+    assert report.exit_code == 1 and log.inserts == []
+
+
+def test_r4790467214_select_orders_only_considers_the_named_roots() -> None:
+    first = live_intent(child("lps:a"))
+    second = live_intent(child("lps:b", child_id=2, broker_order_id="0000888"))
+    candidates, skipped = _select_orders(
+        [first, second],
+        settled=set(),
+        evidenced=set(),
+        account_ref=REF,
+        only_roots={"lps:b"},
+    )
+    assert [c.key.root_key for c in candidates] == ["lps:b"] and skipped == []
+
+
+def test_r4790467214_the_command_line_names_roots(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _stub_run(monkeypatch, _report("dry-run"))
+    assert cli.main(["--root-key", "lps:a", "--root-key", "lps:b"]) == 0
+    assert cli.main([]) == 0
+    assert [c["root_keys"] for c in calls] == [["lps:a", "lps:b"], []]

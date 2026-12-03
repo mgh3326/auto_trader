@@ -132,7 +132,10 @@ from app.services.execution_intent_gateway.query import (
     _order_number,
     build_reconciliation,
 )
-from app.services.execution_intent_gateway.store import IntentConflict
+from app.services.execution_intent_gateway.store import (
+    IntentConflict,
+    IntentNotStorable,
+)
 from app.services.level_plans import trigger_rules
 
 logger = logging.getLogger(__name__)
@@ -237,8 +240,25 @@ REFUSAL_CODES: Final[frozenset[str]] = frozenset(
         "account_type_not_live",
         "strategy_not_live",
         "strategy_unavailable",
+        # hk 8353: the gateway store will not hold a live intent while the E1 KIS
+        # live gate is off (``kis_live_disabled``). A closed answer, nothing stored.
+        "kis_live_disabled",
     }
 )
+
+
+def _not_storable(exc: IntentNotStorable) -> LevelPlanRefused:
+    """The store's closed refusal of an intent, as the issuer's own closed answer.
+
+    The store speaks in the gateway's refusal words; the two it can say for a live
+    intent (the E1 live gate is off, the registry does not show the strategy live)
+    are issuer codes already. Anything else (an expiry outside the window) is an
+    invalid intent. Nothing was stored in any case.
+    """
+    reason = str(exc)
+    if reason in ("kis_live_disabled", "strategy_not_live"):
+        return LevelPlanRefused(reason)
+    return LevelPlanRefused("intent_invalid", {"reason": reason})
 
 
 class LevelPlanRefused(IssueRefused):
@@ -1827,6 +1847,8 @@ async def _fund_round(
                     entry = BatchEntry(
                         prepared.request, refusal=LevelPlanRefused("intent_conflict")
                     )
+                except IntentNotStorable as exc:
+                    entry = BatchEntry(prepared.request, refusal=_not_storable(exc))
                 else:
                     available = step.available_krw
                     record = _funding_entry(
@@ -1896,6 +1918,8 @@ async def _store_reduces(
             entry = BatchEntry(
                 prepared.request, refusal=LevelPlanRefused("intent_conflict")
             )
+        except IntentNotStorable as exc:
+            entry = BatchEntry(prepared.request, refusal=_not_storable(exc))
         else:
             if isinstance(intent, LiveKisLevelPlanIntentV3):
                 snapshot = snapshot_of_level_plan(intent)
@@ -1945,7 +1969,37 @@ async def issue_level_plan_intents(
         raise ValueError("now must be timezone-aware")
     entries: dict[int, BatchEntry] = {}
     groups: dict[str, list[int]] = defaultdict(list)
+    # hk 8353 (r4789722452): one call funds one account. The cash reader and the
+    # lock identity belong to ``funding.account``; a request for another account is
+    # never funded from them, and a call that names more than one usable account
+    # reference is refused whole (which reference is the account's is not ours to
+    # pick), so a live intent cannot be funded from another account's cash.
+    usable_refs = {
+        request.account_ref
+        for request in requests
+        if request.account == funding.account
+        and request.account_ref
+        and _ACCOUNT_REF.fullmatch(request.account_ref)
+    }
+    mixed_refs = len(usable_refs) > 1
     for index, request in enumerate(requests):
+        if request.account != funding.account:
+            entries[index] = BatchEntry(
+                request,
+                refusal=LevelPlanRefused(
+                    "account_not_supported",
+                    {"account": request.account, "funded_account": funding.account},
+                ),
+            )
+            continue
+        if mixed_refs:
+            entries[index] = BatchEntry(
+                request,
+                refusal=LevelPlanRefused(
+                    "account_unassigned", {"reason": "multiple_account_refs"}
+                ),
+            )
+            continue
         ref = request.account_ref
         # An unusable account reference never reaches funding: ``_prepare`` refuses
         # it in its usual place, with no lock taken.

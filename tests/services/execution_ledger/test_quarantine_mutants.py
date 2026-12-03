@@ -319,7 +319,7 @@ IN_EFFECT_READERS: dict[tuple[str, str], str] = {
     ),
     (
         "app/services/execution_ledger/recorded_fills.py",
-        "recorded_fill_qty_for_order",
+        "recorded_fill_rows_for_order",
     ): (
         "test_quarantine_readers_db::READERS[recorded_fills.recorded_fill_qty_for_order]"
     ),

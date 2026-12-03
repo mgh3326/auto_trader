@@ -22,16 +22,27 @@ What it never does:
   inquiry itself is bound to the intent's account (``p2_account_ref``).
 * It changes no journal row, no ledger row and no gate. It reads no E1 gate.
 
+Recovery (hk 8353): a run looks at the intents of the last ``--lookback-days`` days.
+An order older than that which is still unsettled is not forgotten: the run lists it
+(``skipped``, ``outside_lookback_window``, exit 1), and ``--root-key ROOT`` (repeatable)
+asks for exactly those roots whatever their age, with the same proof and the same
+writes. A root that is not a live order of this journal is listed as
+``root_not_found``. An order whose evidence row exists but no longer agrees with the
+ledger (``evidence_exists_unsettled``) is only reported: the evidence table is
+append-only, so nothing here can replace that row.
+
 Exit codes:
     0  every open order was recorded (or would be), is still open at the broker, or
        there was nothing to do
     1  at least one order could not be proven (incomplete or failed inquiry, a
-       disagreeing ledger, no order number, ...) or the run itself failed
+       disagreeing ledger, no order number, an unsettled order outside the window,
+       ...) or the run itself failed
     2  bad arguments
 
 Usage:
     uv run python -m scripts.kis_live_final_fill              # preview
     uv run python -m scripts.kis_live_final_fill --commit     # record
+    uv run python -m scripts.kis_live_final_fill --root-key lps:<intent id> --commit
 """
 
 from __future__ import annotations
@@ -168,6 +179,7 @@ def select_orders(
     settled: Collection[str],
     evidenced: Collection[str],
     account_ref: str | None,
+    only_roots: Collection[str] | None = None,
 ) -> tuple[list[Candidate], list[Skipped]]:
     """Pure: which live orders need a final fill, and which cannot be asked for.
 
@@ -180,6 +192,9 @@ def select_orders(
     ``KisLiveForwarder`` compares at reservation and at the send edge). An intent
     issued for another account is never asked for: a broker order number means
     something only inside its own account, and the fact written here is permanent.
+
+    ``only_roots`` (hk 8353) narrows the pass to the named roots; every other rule
+    applies to them unchanged.
     """
     candidates: list[Candidate] = []
     skipped: list[Skipped] = []
@@ -187,6 +202,8 @@ def select_orders(
         intent_id = str(intent.intent_id)
         by_key = {child.idempotency_key: child for child in children}
         for root in sorted(live_order_roots(children)):
+            if only_roots is not None and root not in only_roots:
+                continue
             if root in settled:
                 continue
             if root in evidenced:
@@ -233,23 +250,43 @@ def select_orders(
     return candidates, skipped
 
 
-async def read_live_intents(session: Any, *, since: datetime) -> list[LiveIntent]:
-    """The live KRX intents sent since ``since``, each with its journal children."""
+async def read_live_intents(
+    session: Any,
+    *,
+    since: datetime | None = None,
+    until: datetime | None = None,
+    root_keys: Collection[str] | None = None,
+) -> list[LiveIntent]:
+    """The live KRX intents of the journal, each with its children.
+
+    ``since`` (inclusive) and ``until`` (exclusive) bound the intent's creation time;
+    ``root_keys`` (hk 8353) selects the intents that hold a child of one of those
+    keys, whatever their age.
+    """
     from app.models.execution_intent import ExecutionChildRequest, ExecutionIntent
     from app.services.execution_intent_gateway.store import (
         _child_snapshot,
         _intent_snapshot,
     )
 
+    query = select(ExecutionIntent).where(
+        ExecutionIntent.account == "kis_live", ExecutionIntent.venue == "krx"
+    )
+    if since is not None:
+        query = query.where(ExecutionIntent.created_at >= since)
+    if until is not None:
+        query = query.where(ExecutionIntent.created_at < until)
+    if root_keys is not None:
+        query = query.where(
+            ExecutionIntent.id.in_(
+                select(ExecutionChildRequest.intent_id).where(
+                    ExecutionChildRequest.idempotency_key.in_(sorted(root_keys))
+                )
+            )
+        )
     rows = list(
         await session.scalars(
-            select(ExecutionIntent)
-            .where(
-                ExecutionIntent.account == "kis_live",
-                ExecutionIntent.venue == "krx",
-                ExecutionIntent.created_at >= since,
-            )
-            .order_by(ExecutionIntent.created_at, ExecutionIntent.id)
+            query.order_by(ExecutionIntent.created_at, ExecutionIntent.id)
         )
     )
     intents: list[LiveIntent] = []
@@ -288,18 +325,42 @@ class JournalState:
     intents: Sequence[LiveIntent]
     settled: Collection[str]
     evidenced: Collection[str]
+    #: hk 8353: ``(root_key, intent_id)`` of unsettled live orders of intents older
+    #: than the lookback window, which the pass does not ask the broker about.
+    outside_window: Sequence[tuple[str, str]] = ()
 
 
-async def load_state(session: Any, *, since: datetime) -> JournalState:
-    """The live intents since ``since`` and which of their roots already have a fact."""
-    intents = await read_live_intents(session, since=since)
+async def load_state(
+    session: Any, *, since: datetime, root_keys: Collection[str] | None = None
+) -> JournalState:
+    """The live intents since ``since`` and which of their roots already have a fact.
+
+    With ``root_keys`` the intents are those holding the named roots, whatever their
+    age, and nothing outside the window is listed (the caller named what it wants).
+    Otherwise the intents older than ``since`` are read too, to list their unsettled
+    roots.
+    """
+    older: list[LiveIntent] = []
+    if root_keys:
+        intents = await read_live_intents(session, root_keys=root_keys)
+    else:
+        intents = await read_live_intents(session, since=since)
+        older = await read_live_intents(session, until=since)
     roots: set[str] = set()
-    for _, children in intents:
+    for _, children in [*intents, *older]:
         roots |= live_order_roots(children)
+    settled = set(await read_live_settlement(session, roots))
+    outside = tuple(
+        (root, str(intent.intent_id))
+        for intent, children in older
+        for root in sorted(live_order_roots(children))
+        if root not in settled
+    )
     return JournalState(
         intents=intents,
-        settled=set(await read_live_settlement(session, roots)),
+        settled=settled,
         evidenced=await read_evidenced_roots(session, roots),
+        outside_window=outside,
     )
 
 
@@ -415,8 +476,13 @@ async def run(
     ledger: Any = None,
     load: StateLoader = load_state,
     account_ref: Callable[[], str | None] | None = None,
+    root_keys: Collection[str] = (),
 ) -> Report:
-    """One pass over the open live orders. Never raises for an unproven order."""
+    """One pass over the open live orders. Never raises for an unproven order.
+
+    ``root_keys`` (hk 8353) asks for exactly those order roots whatever their age.
+    """
+    wanted = frozenset(root_keys)
     if session_factory is None:
         from app.core.db import AsyncSessionLocal
 
@@ -429,7 +495,11 @@ async def run(
         async with factory() as session:
             try:
                 await session.execute(text("SET TRANSACTION READ ONLY"))
-                state = await load(session, since=since)
+                state = (
+                    await load(session, since=since, root_keys=wanted)
+                    if wanted
+                    else await load(session, since=since)
+                )
             finally:
                 await session.rollback()
     except Exception as exc:  # noqa: BLE001 - nothing was proven, nothing is written
@@ -448,6 +518,7 @@ async def run(
         settled=state.settled,
         evidenced=state.evidenced,
         account_ref=account_ref(),
+        only_roots=wanted or None,
     )
     results: list[OrderResult] = [
         OrderResult(
@@ -455,6 +526,27 @@ async def run(
         )
         for s in skipped
     ]
+    # An unsettled order older than the window is never a silent gap, and a root that
+    # was asked for by name but is not a live order of this journal is said so.
+    results.extend(
+        OrderResult(
+            root,
+            intent_id,
+            None,
+            None,
+            None,
+            None,
+            "skipped",
+            "outside_lookback_window",
+        )
+        for root, intent_id in state.outside_window
+    )
+    if wanted:
+        known = {root for _, children in intents for root in live_order_roots(children)}
+        results.extend(
+            OrderResult(root, "", None, None, None, None, "skipped", "root_not_found")
+            for root in sorted(wanted - known)
+        )
     if candidates:
         try:
             reader = inquiry or live_inquiry_reader()
@@ -511,11 +603,23 @@ def main(argv: Sequence[str] | None = None) -> int:
         help=f"intents sent in the last N days (1..{MAX_LOOKBACK_DAYS}, "
         f"default {DEFAULT_LOOKBACK_DAYS})",
     )
+    parser.add_argument(
+        "--root-key",
+        action="append",
+        default=[],
+        metavar="ROOT",
+        help="ask for exactly this order root whatever its age (repeatable); the "
+        "lookback window is not used",
+    )
     args = parser.parse_args(argv)
     if not 1 <= args.lookback_days <= MAX_LOOKBACK_DAYS:
         parser.error(f"--lookback-days must be 1..{MAX_LOOKBACK_DAYS}")
     report = asyncio.run(
-        run(commit=bool(args.commit), lookback_days=args.lookback_days)
+        run(
+            commit=bool(args.commit),
+            lookback_days=args.lookback_days,
+            root_keys=args.root_key,
+        )
     )
     print(json.dumps(report.as_json(), ensure_ascii=False, default=str, indent=2))
     print(_summary(report))
