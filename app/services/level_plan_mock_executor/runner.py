@@ -8,6 +8,7 @@ Every order goes through ``MockStrategyRecorder`` (the only writer of
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Awaitable, Callable
 from contextlib import nullcontext
 from dataclasses import dataclass, field
@@ -258,8 +259,7 @@ class Executor:
         async with self._account_scope():
             batch = await self.read_plans()
             ranks = await read_price_ranks(batch) if self.arm == PRICE_ONLY else None
-            legacy_keys = await self._manage_legacy(batch)
-            await self._run_batch(batch, price_ranks=ranks, excluded=legacy_keys)
+            await _run_book([self], batch, ranks)
         return self.report.as_dict()
 
     def _account_scope(self):
@@ -269,19 +269,21 @@ class Executor:
             venue=self.adapter.venue, account_ref=self.adapter.account_ref
         )
 
-    async def _manage_legacy(self, payload: dict | None) -> set[tuple[str, int]]:
-        """Reconcile each old namespace independently before selecting new entries."""
+    def _legacy_books(
+        self,
+        rows: list,
+    ) -> list[Executor]:
+        """Discover historical namespaces before scheduling any order actions."""
         binance = self.adapter.venue == VENUE_BINANCE_SPOT_DEMO and self.arm is None
         if not binance and self.arm != FULL_SCORE:
-            return set()
+            return []
         current_labels = {None} if binance else set(ARMS)
         labels = {
             row.meta.get("arm")
-            for row in await self._journal_rows()
+            for row in rows
             if is_executor_leg(row) and row.meta.get("arm") not in current_labels
         }
-        latest = {plan.symbol: plan.version for plan in plan_views(payload)}
-        owned = set()
+        books = []
         for label in sorted(labels, key=lambda label: label or ""):
             legacy = Executor(
                 adapter=self.adapter,
@@ -293,36 +295,32 @@ class Executor:
                 arm=label,
             )
             legacy.report = self.report
-            episodes = await legacy._episodes()
-            owned.update(episodes)
-            for key in sorted(episodes):
-                episode = episodes[key]
-                if self._needs_attention(episode):
-                    await legacy._guarded(
-                        legacy._work(episode.plan, latest, allow_entry=binance),
-                        episode.plan,
-                    )
-        return owned
+            books.append(legacy)
+        return books
 
-    async def _run_batch(
+    def _ranked_keys(
         self,
+        plans: list[core.PlanView],
         payload: dict | None,
-        *,
-        price_ranks: dict[str, int] | None = None,
-        defer_targets: frozenset[tuple[str, int]] = frozenset(),
-        reconcile_only: bool = False,
-        excluded: set[tuple[str, int]] | None = None,
-    ) -> list[core.PlanView]:
-        plans = plan_views(payload)
-        fresh = [] if reconcile_only else self._select(plans, payload, price_ranks)
-        if excluded:
-            fresh = [
-                plan for plan in fresh if (plan.symbol, plan.version) not in excluded
-            ]
-        self.report.plans_read = len(plans)
-        self.report.batch_id = None if payload is None else payload.get("batch_id")
-        latest = {plan.symbol: plan.version for plan in plans}
-        return await self._run_locked(fresh, latest, defer_targets)
+        ranks: dict[str, int] | None,
+    ) -> set[tuple[str, int]]:
+        run_id = (payload or {}).get("scoring_run_id")
+        if run_id is None or (self.arm == PRICE_ONLY and ranks is None):
+            return set()
+        price_ranks = ranks or {}
+        return {
+            (plan.symbol, plan.version)
+            for plan in plans
+            if plan.scoring_run_id == run_id
+            and plan.state == "active"
+            and plan.side == "buy"
+            and (
+                price_ranks.get(plan.symbol)
+                if self.arm == PRICE_ONLY
+                else plan.scoring_rank
+            )
+            is not None
+        }
 
     def _select(
         self,
@@ -353,39 +351,6 @@ class Executor:
             key=lambda pair: (pair[0], pair[1].plan_id),
         )
         return [plan for _, plan in ordered[: LOCKED_LIMITS["max_new_entries_per_run"]]]
-
-    async def _run_locked(
-        self,
-        plans: list[core.PlanView],
-        latest: dict[str, int],
-        defer_targets: frozenset[tuple[str, int]],
-    ) -> list[core.PlanView]:
-        episodes = await self._episodes()
-        deferred = []
-        work = [
-            episode.plan
-            for _, episode in sorted(episodes.items())
-            if self._needs_attention(episode)
-        ]
-        work.extend(
-            plan for plan in plans if (plan.symbol, plan.version) not in episodes
-        )
-        for plan in work:
-            held = await self._guarded(
-                self._work(
-                    plan,
-                    latest,
-                    defer_target=(plan.symbol, plan.version) in defer_targets,
-                ),
-                plan,
-            )
-            if held:
-                deferred.append(plan)
-        return deferred
-
-    async def _finish_targets(self, deferred: list[core.PlanView]) -> None:
-        for plan in deferred:
-            await self._guarded(self._work(plan, {}), plan)
 
     @staticmethod
     def _needs_attention(episode: core.Episode) -> bool:
@@ -421,7 +386,7 @@ class Executor:
         *,
         passes: int = MAX_PASSES,
         defer_target: bool = False,
-        allow_entry: bool = True,
+        entry_refusal: str | None = None,
     ) -> bool:
         key = (origin.symbol, origin.version)
         superseded = latest.get(origin.symbol, origin.version) > origin.version
@@ -455,7 +420,13 @@ class Executor:
                 if isinstance(action, core.Place):
                     if action.leg == "target" and defer_target:
                         return True
-                    if action.leg == "entry" and (not allow_entry or entries_left <= 0):
+                    if action.leg == "entry" and (entry_refusal or entries_left <= 0):
+                        self._note(
+                            episode.plan,
+                            "entry",
+                            "hold",
+                            reason=entry_refusal or "entry_budget_exhausted",
+                        )
                         continue
                 changed |= await self._act(episode, action, decision.reason)
             if self.dry_run or not changed:
@@ -790,40 +761,13 @@ async def run_paired(full: Executor, price: Executor) -> dict:
     async with full._account_scope():
         batch = await full.read_plans()
         ranks = await read_price_ranks(batch)
-        legacy_keys = await full._manage_legacy(batch)
-        defer_targets = frozenset()
-        if not full.dry_run:
-            full_keys = (await full._episodes()).keys()
-            price_keys = (await price._episodes()).keys()
-            if ranks is not None:
-                plans = plan_views(batch)
-                full_keys = full_keys | (
-                    {
-                        (plan.symbol, plan.version)
-                        for plan in full._select(plans, batch, None)
-                    }
-                    - legacy_keys
-                )
-                price_keys = price_keys | {
-                    (plan.symbol, plan.version)
-                    for plan in price._select(plans, batch, ranks)
-                }
-            defer_targets = frozenset(full_keys & price_keys)
-        full_targets = await full._run_batch(
-            batch,
-            defer_targets=defer_targets,
-            reconcile_only=ranks is None,
-            excluded=legacy_keys,
-        )
-        price_targets = await price._run_batch(
-            batch, price_ranks=ranks, defer_targets=defer_targets
-        )
-        await full._finish_targets(full_targets)
-        await price._finish_targets(price_targets)
+        await _run_book([full, price], batch, ranks)
     reports = {instance.arm: instance.report.as_dict() for instance in (full, price)}
     return {
         "batch_id": full.report.batch_id,
-        "arm_status": "scoring_run_unavailable" if ranks is None else "paired",
+        "arm_status": "paired"
+        if ranks is not None and (batch or {}).get("scoring_run_id")
+        else "scoring_run_unavailable",
         "arms": reports,
         "errors": [
             {"arm": arm, **error}
@@ -831,3 +775,97 @@ async def run_paired(full: Executor, price: Executor) -> dict:
             for error in report["errors"]
         ],
     }
+
+
+async def _run_book(
+    arms: list[Executor], batch: dict | None, ranks: dict[str, int] | None
+) -> None:
+    """Evaluate account-wide entry candidates before releasing same-plan targets."""
+    plans = plan_views(batch)
+    latest = {plan.symbol: plan.version for plan in plans}
+    rows = await arms[0]._journal_rows()
+    retired = arms[0]._legacy_books(rows)
+    books = [(book, build_episodes(rows, book.arm)) for book in (*retired, *arms)]
+    owned = {
+        key
+        for book, episodes in books
+        if book in retired
+        for key, episode in episodes.items()
+        if any(leg.status != "planned" for leg in episode.legs)
+    }
+    scoring_available = all(
+        book.arm not in ARMS
+        or (
+            (batch or {}).get("scoring_run_id") is not None
+            and (book.arm != PRICE_ONLY or ranks is not None)
+        )
+        for book in arms
+    )
+
+    queue: list[tuple[Executor, core.PlanView]] = []
+    manage: list[tuple[Executor, core.PlanView, str]] = []
+    for book, episodes in books:
+        current = book in arms
+        blocked = set() if book.arm == PRICE_ONLY else owned
+        ranked = book._ranked_keys(plans, batch, ranks)
+        for key, episode in sorted(episodes.items()):
+            if not book._needs_attention(episode):
+                continue
+            resumable = episode.entry is not None and episode.entry.status == "planned"
+            reason = "entry_not_queued"
+            if not current:
+                reason = "legacy_entry_disabled"
+            elif key in blocked:
+                reason = "legacy_episode_owns_plan"
+            elif not scoring_available or (book.arm in ARMS and key not in ranked):
+                reason = "scoring_rank_unavailable"
+            elif resumable:
+                queue.append((book, episode.plan))
+                continue
+            manage.append((book, episode.plan, reason))
+        if current:
+            book.report.plans_read = len(plans)
+            book.report.batch_id = None if batch is None else batch.get("batch_id")
+        if current and scoring_available:
+            queue.extend(
+                (book, plan)
+                for plan in book._select(plans, batch, ranks)
+                if (plan.symbol, plan.version) not in blocked | episodes.keys()
+            )
+
+    eligible = [
+        (
+            book,
+            plan,
+            core.entry_precheck(
+                plan, book._now(), latest.get(plan.symbol, plan.version) > plan.version
+            )
+            is None,
+        )
+        for book, plan in queue
+    ]
+    pending = Counter(
+        (plan.symbol, plan.version) for _, plan, ready in eligible if ready
+    )
+    held: dict[tuple[str, int], list[tuple[Executor, core.PlanView]]] = {}
+
+    async def step(book: Executor, plan: core.PlanView, refusal: str | None) -> None:
+        key = (plan.symbol, plan.version)
+        if await book._guarded(
+            book._work(
+                plan, latest, entry_refusal=refusal, defer_target=pending[key] > 0
+            ),
+            plan,
+        ):
+            held.setdefault(key, []).append((book, plan))
+
+    for book, plan, reason in manage:
+        await step(book, plan, reason)
+    for book, plan, ready in eligible:
+        key = (plan.symbol, plan.version)
+        if ready:
+            pending[key] -= 1
+        await step(book, plan, None)
+        if not pending[key]:
+            for owner, origin in held.pop(key, ()):
+                await step(owner, origin, "entry_not_queued")

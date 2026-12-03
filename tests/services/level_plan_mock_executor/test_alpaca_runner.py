@@ -713,7 +713,16 @@ async def test_paired_dry_run_uses_each_arms_top_five_from_one_scoring_run(monke
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "recovery", ["both_planned", "one_filled", "reranked_planned", "canceled_legacy"]
+    "recovery",
+    [
+        "both_planned",
+        "one_filled",
+        "reranked_planned",
+        "canceled_legacy",
+        "filled_legacy",
+        "missing_run",
+        "missing_price_rank",
+    ],
 )
 async def test_paired_recovery_runs_both_entries_before_a_new_target(
     monkeypatch, recovery
@@ -724,14 +733,20 @@ async def test_paired_recovery_runs_both_entries_before_a_new_target(
     env = Env(batch)
 
     rank_by_symbol = {common.symbol: 1}
+    scoring_available = True
 
     async def ranks(payload):
-        return rank_by_symbol
+        return None if not scoring_available else rank_by_symbol
 
     monkeypatch.setattr(runner_module, "read_price_ranks", ranks)
     full_id = env.cid("entry", arm="full_score")
     price_id = env.cid("entry", arm="price_only")
-    if recovery in {"both_planned", "reranked_planned"}:
+    if recovery in {
+        "both_planned",
+        "reranked_planned",
+        "missing_run",
+        "missing_price_rank",
+    }:
         env.fake.buying_power = D(0)
         await runner_module.run_paired(
             env.executor(arm="full_score"), env.executor(arm="price_only")
@@ -744,12 +759,22 @@ async def test_paired_recovery_runs_both_entries_before_a_new_target(
         if recovery == "reranked_planned":
             refreshed = us_plan(scoring_run_id="run-2")
             env.payloads.append({**us_payload(refreshed), "scoring_run_id": "run-2"})
+            others = [
+                us_plan(symbol=f"T{i}", plan_id=100 + i, scoring_run_id="run-2")
+                for i in range(5)
+            ]
+            env.payloads[-1]["plans"].extend(us_payload(*others)["plans"])
+            rank_by_symbol.update({plan.symbol: i + 1 for i, plan in enumerate(others)})
+            rank_by_symbol[common.symbol] = 6
+        if recovery == "missing_run":
+            scoring_available = False
+        if recovery == "missing_price_rank":
             rank_by_symbol.clear()
     else:
         # Persist the state of an interrupted pass immediately after one entry.
         await env.executor(arm="full_score")._work(common, {}, passes=1)
         assert env.recorder.rows[full_id].status == "filled"
-        if recovery == "canceled_legacy":
+        if recovery in {"canceled_legacy", "filled_legacy"}:
             from app.services.level_plan_mock_executor.journal import leg_intent
 
             legacy = await env.recorder.record(
@@ -764,19 +789,40 @@ async def test_paired_recovery_runs_both_entries_before_a_new_target(
                     price=D(100),
                     recorded_at=env.fake.now,
                     bind_account=True,
+                    arm="trial" if recovery == "filled_legacy" else None,
                 )
             )
             await env.recorder.claim(legacy.client_order_id)
-            await env.recorder.update(legacy.client_order_id, status="canceled")
+            if recovery == "filled_legacy":
+                await env.recorder.update(
+                    legacy.client_order_id,
+                    status="filled",
+                    entry_price=D(100),
+                    opened_at=env.fake.now,
+                    meta={"filled_qty": "2", "net_qty": "2"},
+                )
+                env.fake.positions[common.symbol] += D(2)
+            else:
+                await env.recorder.update(legacy.client_order_id, status="canceled")
 
-    await runner_module.run_paired(
+    report = await runner_module.run_paired(
         env.executor(arm="full_score"), env.executor(arm="price_only")
     )
-    assert [order.client_order_id for order in env.fake.submitted[:2]] == [
-        full_id,
-        price_id,
+    if recovery in {"missing_run", "missing_price_rank"}:
+        assert env.recorder.rows[price_id].status == "planned"
+        assert any(
+            decision.get("reason") == "scoring_rank_unavailable"
+            for decision in report["arms"]["price_only"]["decisions"]
+        )
+        if recovery == "missing_run":
+            assert env.recorder.rows[full_id].status == "planned"
+            assert not env.fake.submitted
+        return
+    common_orders = [
+        order for order in env.fake.submitted if order.symbol == common.symbol
     ]
-    assert len(env.fake.submitted) == 4
+    assert [order.client_order_id for order in common_orders[:2]] == [full_id, price_id]
+    assert len(common_orders) == (5 if recovery == "filled_legacy" else 4)
 
 
 @pytest.mark.asyncio
@@ -827,3 +873,49 @@ async def test_full_score_keeps_both_historical_positions_separate(legacy_arm):
     assert len(env.fake.submitted) == 2
     assert all(order.side == "sell" for order in env.fake.submitted)
     assert len({order.client_order_id for order in env.fake.submitted}) == 2
+
+
+@pytest.mark.asyncio
+async def test_terminal_peer_does_not_delay_target_past_unrelated_abort(monkeypatch):
+    from app.services.level_plan_mock_executor.journal import leg_intent
+
+    common = us_plan()
+    other = us_plan(symbol="OTHER", plan_id=15, scoring_rank=None)
+    batch = {**us_payload(common, other), "scoring_run_id": common.scoring_run_id}
+    env = Env(batch)
+
+    async def ranks(payload):
+        return {common.symbol: 1, other.symbol: 2}
+
+    monkeypatch.setattr(runner_module, "read_price_ranks", ranks)
+    await env.executor(arm="full_score")._work(common, {}, passes=1)
+    peer = await env.recorder.record(
+        leg_intent(
+            venue=VENUE,
+            account_ref=env.adapter.account_ref,
+            plan=common,
+            leg="entry",
+            seq=0,
+            side="buy",
+            qty=D(2),
+            price=D(100),
+            recorded_at=env.fake.now,
+            bind_account=True,
+            arm="price_only",
+        )
+    )
+    await env.recorder.claim(peer.client_order_id)
+    await env.recorder.update(peer.client_order_id, status="rejected")
+    original_quote = env.adapter.quote
+
+    async def quote(symbol):
+        if symbol == other.symbol:
+            raise AlpacaPaperRequestError("HTTP 429", status_code=429)
+        return await original_quote(symbol)
+
+    monkeypatch.setattr(env.adapter, "quote", quote)
+    with pytest.raises(RunAborted):
+        await runner_module.run_paired(
+            env.executor(arm="full_score"), env.executor(arm="price_only")
+        )
+    assert [order.side for order in env.fake.submitted] == ["buy", "sell"]

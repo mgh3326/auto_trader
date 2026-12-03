@@ -18,7 +18,7 @@ from app.services.level_plan_mock_executor.constants import (
     ARMS,
     CLIENT_ID_PREFIX,
     STRATEGY_PREFIX,
-    VENUE_BINANCE_SPOT_DEMO,
+    VENUE_ALPACA_PAPER,
 )
 from app.services.level_plan_mock_executor.core import (
     Episode,
@@ -77,9 +77,9 @@ def leg_of_client_order_id(client_order_id: str) -> str:
     return _LEG_BY_INITIAL[match.group(1)]
 
 
-def strategy_id(plan: PlanView, arm: str | None = None) -> str:
+def strategy_id(plan: PlanView, arm: str | None = None, *, paired: bool = True) -> str:
     base = f"{STRATEGY_PREFIX}{plan.rule_version}"
-    if arm in ARMS:
+    if paired and arm in ARMS:
         return f"{STRATEGY_PREFIX}v1.{arm}"
     return base if validate_arm(arm) is None else f"{base}.{arm}"
 
@@ -112,11 +112,7 @@ def leg_intent(
     every leg of one episode derives its id from the same plan id.
     """
     return OrderIntent(
-        strategy_id=(
-            f"{STRATEGY_PREFIX}{plan.rule_version}.{arm}"
-            if venue == VENUE_BINANCE_SPOT_DEMO and arm is not None
-            else strategy_id(plan, arm)
-        ),
+        strategy_id=strategy_id(plan, arm, paired=venue == VENUE_ALPACA_PAPER),
         venue=venue,
         account_ref=account_ref,
         episode_id=episode_id(plan),

@@ -418,7 +418,9 @@ def test_plan_views_reads_a_v2_payload():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("initial_status", ["filled", "planned"])
+@pytest.mark.parametrize(
+    "initial_status", ["filled", "planned", "planned_with_untagged_fill"]
+)
 async def test_binance_cli_manages_legacy_tagged_position_without_reentering(
     monkeypatch,
     initial_status,
@@ -452,6 +454,26 @@ async def test_binance_cli_manages_legacy_tagged_position_without_reentering(
         )
         env.venue.balances["ETH"] = D(2)
 
+    if initial_status == "planned_with_untagged_fill":
+        from dataclasses import replace
+
+        await env.recorder.record(
+            replace(
+                intent,
+                client_order_id=env.cid("entry"),
+                meta={k: v for k, v in intent.meta.items() if k != "arm"},
+            )
+        )
+        await env.recorder.claim(env.cid("entry"))
+        await env.recorder.update(
+            env.cid("entry"),
+            status="filled",
+            opened_at=NOW,
+            entry_price=D(100),
+            meta={"filled_qty": "2", "net_qty": "2"},
+        )
+        env.venue.balances["ETH"] = D(2)
+
     async def build(**kwargs):
         return env.adapter
 
@@ -467,7 +489,11 @@ async def test_binance_cli_manages_legacy_tagged_position_without_reentering(
     )
     if initial_status == "planned":
         assert result["entries_started"] == 1
-        assert env.venue.sent == [intent.client_order_id, expected_target]
+        assert env.venue.sent == [env.cid("entry"), env.cid("target")]
+    elif initial_status == "planned_with_untagged_fill":
+        assert result["entries_started"] == 0
+        assert env.venue.sent == [env.cid("target")]
+        assert env.recorder.rows[intent.client_order_id].status == "planned"
     else:
         assert result["entries_started"] == 0
         assert env.venue.sent == [expected_target]
