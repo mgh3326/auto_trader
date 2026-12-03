@@ -11,3 +11,10 @@ after this change is merged.
 The gate `P4_EVALUATION_WATCH_ALERT_ENABLED=true` is set on the `docker run`
 line. Without it the script exits 0 without reading the database or sending
 anything. Remove the `-e` flag to keep the watch silent.
+
+## Known limitation
+
+A manual `manage-only` pilot run writes the same income snapshot as a full run,
+so the watch counts that slot as evaluated even though entry decisions were
+skipped (operator decision, ESC 746511 answer B). Scheduled runs are `run-once`.
+A fix needs a pilot-side marker, which this watch does not add (no P4 change).

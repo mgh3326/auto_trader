@@ -14,6 +14,12 @@ alerts stay in a bounded outbox in the state file and are retried on later runs
 until they are older than ``OUTBOX_MAX_AGE``. The only exit code 1 is a failed
 read of the journal (one ``unreadable`` alert per outage).
 
+Known limitation (operator decision, ESC 746511 answer B): a manual
+``manage-only`` run writes the same income snapshot as a full run, so it counts
+as evaluating its slot even though entry decisions were skipped. Scheduled runs
+are ``run-once``; manage-only is manual and rare. Fixing this needs a pilot-side
+marker, which this watch does not do (no P4 change).
+
 Nothing here touches the broker, an order or any trading state. The state file
 is passed on the command line; there is no database table of its own. The
 emitter runs only when ``P4_EVALUATION_WATCH_ALERT_ENABLED`` is exactly
