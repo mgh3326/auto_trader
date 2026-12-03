@@ -310,6 +310,32 @@ class AlpacaPaperBrokerService:
             return []
         return [Order.model_validate(item) for item in data]
 
+    async def list_open_orders(self, *, symbol: str, side: str) -> list[Order]:
+        """Open orders of one symbol and side, filtered by the API (hk 8212).
+
+        ``status=open``, ``symbols`` and ``side`` are sent so a single matching
+        order is enough to see it, however many other orders the account has. The
+        reply must be a JSON list: a null or malformed body is an error, never an
+        empty-book proof.
+        """
+        data = await self._request(
+            "GET",
+            "/v2/orders",
+            params={
+                "status": "open",
+                "symbols": symbol,
+                "side": side,
+                "limit": 500,
+            },
+        )
+        if not isinstance(data, list):
+            raise AlpacaPaperRequestError("malformed open-orders response")
+        return [
+            order
+            for order in (Order.model_validate(item) for item in data)
+            if order.symbol == symbol and order.side == side
+        ]
+
     async def cancel_order(self, order_id: str) -> None:
         await self._request("DELETE", f"/v2/orders/{order_id}")
 

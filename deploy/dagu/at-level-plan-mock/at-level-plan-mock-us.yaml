@@ -1,0 +1,31 @@
+# Level-plan mock executor, Alpaca paper, US sessions (hk 8212). This file is a
+# Dagu copy; the repository does not register it. Every minute from 04:00 to
+# 19:59 ET on weekdays (US pre-market, regular and after-hours; the executor
+# itself refuses a closed or holiday session; quote-driven entries and stops only
+# start 08:00-17:00 ET, the IEX feed hours, while expiry cancels and journal
+# reconciliation run for the whole schedule). One pass reads the latest `us`
+# level-plan batch (never `us_day`), reconciles the mock journal with the Alpaca
+# paper account and acts: whole-share DAY limit entries, target and stop limit
+# sells (extended_hours outside the regular session), cancels at expiry. It only
+# reaches the Alpaca PAPER endpoint and the mock journal. The process needs
+# LEVEL_PLAN_MOCK_EXECUTOR_ENABLED=true plus the existing Alpaca paper gates
+# (MOCK_STRATEGY_US_ENABLED, ALPACA_PAPER_AUTOMATED_SUBMIT_ENABLED, the paper
+# credentials and the expected account suffixes) in its env file; without them
+# it refuses before any DB or network access. Registration and the env switches
+# are operator work.
+description: "Level plan mock executor: Alpaca paper entries, targets and stops for US sessions"
+schedule:
+  - "CRON_TZ=America/New_York * 4-19 * * 1-5"
+max_active_runs: 1
+hist_retention_days: 30
+worker_selector:
+  host: pi
+steps:
+  - name: execute
+    command: docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.level_plan_mock_executor --venue alpaca_paper --once --confirm
+    timeout_sec: 55
+handler_on:
+  success:
+    command: 'logger -t at-dagu-level-plan-mock-us "dag=at-level-plan-mock-us status=success"'
+  failure:
+    command: 'logger -t at-dagu-level-plan-mock-us "dag=at-level-plan-mock-us status=failure"'

@@ -43,6 +43,7 @@ class Transport:
         self.position = None
         self.clock = NOW
         self.active = True
+        self.open_orders = []
 
     async def request(self, method, path, **kwargs):
         self.calls.append((method, path, kwargs))
@@ -75,6 +76,8 @@ class Transport:
             if self.position is None:
                 return httpx.Response(404, json={})
             data = self.position
+        elif path == "/v2/orders" and method == "GET":
+            data = self.open_orders
         elif path == "/v2/orders" and method == "POST":
             body = kwargs["json"]
             data = body | {
@@ -889,3 +892,49 @@ async def test_refresh_lookup_404_is_absence_and_fill_activities_are_paginated()
         if call[1] == "/v2/account/activities/FILL"
     ]
     assert [page.get("page_token") for page in pages] == [None, "other-99"]
+
+
+async def test_a_short_waits_for_another_executors_resting_buy(enabled):
+    """hk 8212: a level-plan buy can rest on the shared netted paper account; a
+    ROB-1474 short in the same symbol would be covered when it fills."""
+    transport = Transport()
+    transport.open_orders = [
+        {
+            "id": "resting-buy",
+            "symbol": "AAPL",
+            "side": "buy",
+            "type": "limit",
+            "time_in_force": "day",
+            "status": "new",
+            "qty": "2",
+            "limit_price": "100",
+        }
+    ]
+    broker = UsPaperBroker(settings=config(), transport=transport)
+    await broker.preflight(DAY)
+    with pytest.raises(us_broker.PreDispatchRefusal, match="open buy order"):
+        await broker.eligible("AAPL", "short", Decimal(2))
+    # the query is filtered by the API (status, symbol, side), not paged locally
+    (call,) = [c for c in transport.calls if c[:2] == ("GET", "/v2/orders")]
+    assert call[2]["params"] == {
+        "status": "open",
+        "symbols": "AAPL",
+        "side": "buy",
+        "limit": 500,
+    }
+    transport.open_orders = []
+    transport.calls.clear()
+    await broker.eligible("AAPL", "short", Decimal(2))  # nothing resting: allowed
+    # the orders are read before the position (an order that fills in between the
+    # two reads then shows up as the position instead of slipping through)
+    paths = [c[1] for c in transport.calls]
+    assert paths.index("/v2/orders") < paths.index("/v2/positions/AAPL")
+
+
+async def test_a_malformed_open_orders_reply_is_not_an_empty_book(enabled):
+    transport = Transport()
+    transport.open_orders = None  # a null body must not read as "no open orders"
+    broker = UsPaperBroker(settings=config(), transport=transport)
+    await broker.preflight(DAY)
+    with pytest.raises(AlpacaPaperRequestError, match="malformed"):
+        await broker.eligible("AAPL", "short", Decimal(2))
