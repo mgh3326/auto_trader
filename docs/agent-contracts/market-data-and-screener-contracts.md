@@ -1373,6 +1373,17 @@ NXT 애프터 중 `venues`는 NXT와 KRX 각각의 best bid/ask, 관측 시각, 
 
 ROB-888 주석도 같은 근거를 설명한다: 장후 KRX 종가는 overlay 전 `price`를 보존해 얻지 않고 15:30 J 분봉에서 얻는다.
 
+### KR get_quote 기본 경로 시각 (hk 8192)
+
+KR `get_quote`의 KRX 기본 경로(장전·NXT 오버레이·KRX 동시호가 경로를 제외한 나머지)에서 기준 가격 `price`는 KIS 일봉 행의 종가다. 일봉 행은 날짜만 주므로 그 날짜의 KST 자정은 체결 시각이 아니다. 이 시각을 `price_as_of`로 두고 `fresh`라고 보고하지 않는다.
+
+- 체결 시각은 KIS 분봉(`inquire_minute_chart`, `J`)에서 **거래량이 있는 가장 최근 봉**의 시작 시각(분 단위)으로 얻는다. 같은 세션 날짜이고 현재 수신 시각 이하일 때만 쓴다. 다른 날짜나 미래 시각은 쓰지 않는다. 읽기 실패도 체결 시각 없음이다.
+- 체결 시각이 있으면 `price_as_of`와 `last_trade_at`에 그 시각을 쓰고 `price_as_of_kind: time`, 신선도는 기존 날짜 규칙으로 판정한다.
+- 체결 시각이 없으면 `price_as_of`는 일봉 날짜의 자정으로 남고 `price_as_of_kind: date_only`, `price_freshness: stale`, `price_usable: false`, `price_unavailable_reason: date_only_price_asof`다. 이미 다른 이유로 stale이면 그 이유를 유지한다. `data_state`와 `price` 값은 바꾸지 않는다.
+- 세 시각은 분리해서 보고한다. `last_trade_at`(거래소 체결 분, 없으면 null), `received_at`(우리 수신 시각, KST ISO), `session_date`(일봉 행의 KST 날짜).
+- 장전(`premarket_unavailable`), NXT·KRX 장후 오버레이, KRX 동시호가 경로는 이 규칙을 적용하지 않는다(기존 동작 그대로).
+
+
 ### get_orderbook 암호화폐 시각·시장 추론 (hk 6371)
 
 `get_orderbook(symbol, market=None, venue=None)`의 `market`을 생략하면, KRW-·BTC-·USDT-로 시작하는 심볼은 암호화폐로 해석한다(`app/core/symbol.py::is_upbit_market_symbol`). 그 밖의 심볼은 기존처럼 KR 주식이다. 명시한 `market`은 항상 우선한다. 따라서 `market`을 생략한 `KRW-BTC`가 KR 주식 검증으로 가지 않는다. BTC-·USDT- 심볼은 암호화폐로 해석된 뒤 기존 KRW-only 검증으로 거부된다(`crypto orderbook only supports KRW-* symbols`).

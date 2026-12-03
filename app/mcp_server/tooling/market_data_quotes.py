@@ -1309,6 +1309,77 @@ def _mark_premarket_price_unusable(quote: dict[str, Any]) -> None:
     )
 
 
+def _regular_kr_trade_time(
+    trade: kr_quote_price.LastTrade | None,
+    *,
+    session_date: datetime.date | None,
+    now: datetime.datetime,
+) -> datetime.datetime | None:
+    """hk 8192: the KRX regular-session trade time, or None when not provable.
+
+    The provider minute chart gives the minute a trade printed in. It is taken
+    only when it falls on this session's KST date and is not after the receipt
+    clock. A trade time from another day or in the future is not this quote's.
+    """
+    if trade is None or session_date is None:
+        return None
+    traded_at = trade.traded_at
+    if traded_at is None or traded_at.tzinfo is None or traded_at.utcoffset() is None:
+        return None
+    traded_at = traded_at.astimezone(_KST)
+    if traded_at.date() != session_date or traded_at > now:
+        return None
+    return traded_at
+
+
+def _mark_regular_date_only_unusable(quote: dict[str, Any]) -> None:
+    """hk 8192: a regular-session KR price with only a date is never fresh.
+
+    The KIS daily chart carries the session date at KST midnight, which is not a
+    trade time. A value already stale for another reason keeps that reason.
+    """
+    as_of_kind = _price_as_of_kind(quote.get("price_as_of"))
+    quote["price_as_of_kind"] = as_of_kind
+    if as_of_kind != PRICE_AS_OF_KIND_DATE_ONLY:
+        return
+    if quote.get("price_freshness") == "stale":
+        return
+    quote.update(
+        {
+            "is_stale_price": True,
+            "price_freshness": "stale",
+            "price_usable": False,
+            "price_unavailable_reason": PRICE_UNAVAILABLE_DATE_ONLY,
+        }
+    )
+
+
+async def _annotate_kr_regular_trade_time(symbol: str, quote: dict[str, Any]) -> None:
+    """hk 8192: separate the trade time, receipt time and session date.
+
+    ``price_as_of`` becomes the provider minute of the last trade when that is
+    provable; otherwise the daily-chart date stays a date-only value and is not
+    fresh. ``last_trade_at`` is the trade time or null, ``received_at`` is our
+    receipt time, ``session_date`` is the KST date of the daily row. The price
+    value and every other key stay as they were.
+    """
+    daily_as_of = _parse_price_as_of(quote.get("price_as_of"))
+    session_date = daily_as_of.date() if daily_as_of is not None else None
+    trade = await _fetch_venue_last_trade(symbol, venue="krx", kis_market_code="J")
+    received_at = _current_kst_datetime()
+    quote["received_at"] = received_at.isoformat()
+    quote["session_date"] = session_date.isoformat() if session_date else None
+    traded_at = _regular_kr_trade_time(
+        trade, session_date=session_date, now=received_at
+    )
+    quote["last_trade_at"] = traded_at.isoformat() if traded_at is not None else None
+    if traded_at is None:
+        _mark_regular_date_only_unusable(quote)
+        return
+    _annotate_kr_price_freshness(quote, traded_at, trading_date=session_date)
+    quote["price_as_of_kind"] = PRICE_AS_OF_KIND_TIME
+
+
 async def _kr_premarket_quote(
     symbol: str, quote: dict[str, Any], *, nxt_tradable: bool
 ) -> dict[str, Any]:
@@ -2591,6 +2662,9 @@ async def _get_quote_impl(
         ):
             return quote
 
+        # hk 8192: the KRX base price carries the daily-chart date only; take the
+        # trade time from the minute chart or mark the price date-only, not fresh.
+        await _annotate_kr_regular_trade_time(symbol, quote)
         quote["data_state"] = data_state
         return _with_base_price_kind(quote, data_state)
     except Exception as exc:
