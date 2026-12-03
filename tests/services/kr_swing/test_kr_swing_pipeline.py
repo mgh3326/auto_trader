@@ -239,6 +239,27 @@ def _item(day: date, *, settled: bool = True) -> pipeline._Loaded:
     return pipeline._Loaded(day, bar, received, ingested)
 
 
+def test_legacy_bar_written_after_session_is_settled() -> None:
+    item = _item(DAY)
+    item = pipeline._Loaded(item.session, item.bar, None, _kst(DAY + timedelta(days=1), 8))
+
+    assert item.settled is True
+
+
+def test_legacy_bar_written_on_session_day_is_unsettled() -> None:
+    item = _item(DAY)
+    item = pipeline._Loaded(item.session, item.bar, None, _kst(DAY, 20))
+
+    assert item.settled is False
+
+
+def test_bar_with_same_day_receipt_is_unsettled() -> None:
+    item = _item(DAY)
+    item = pipeline._Loaded(item.session, item.bar, _kst(DAY, 20), _kst(DAY + timedelta(days=1), 8))
+
+    assert item.settled is False
+
+
 def test_forward_items_stop_at_run_date_and_at_a_gap_or_provisional_bar() -> None:
     series = []
     day = DAY
