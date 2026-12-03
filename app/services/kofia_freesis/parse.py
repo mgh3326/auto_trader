@@ -20,7 +20,15 @@ from app.services.kofia_freesis.series import SOURCE, SeriesSpec
 REASON_PROVIDER_NULL = "provider_null"
 REASON_NOT_PROVIDED = "not_provided"
 REASON_UNPARSABLE = "unparsable"
-NULL_REASONS = frozenset({REASON_PROVIDER_NULL, REASON_NOT_PROVIDED, REASON_UNPARSABLE})
+REASON_BEFORE_COVERAGE = "before_provider_coverage"
+NULL_REASONS = frozenset(
+    {
+        REASON_PROVIDER_NULL,
+        REASON_NOT_PROVIDED,
+        REASON_UNPARSABLE,
+        REASON_BEFORE_COVERAGE,
+    }
+)
 
 SUMMARY_LABELS = frozenset({"합계", "평균"})
 REJECT_BAD_DATE = "bad_date"
@@ -128,6 +136,13 @@ def parse_rows(
                 value, reason = None, REASON_NOT_PROVIDED
             else:
                 value, reason = parse_number(raw[column.key])
+                if (
+                    column.known_from is not None
+                    and trade_date < column.known_from
+                    and value == 0
+                ):
+                    # The provider answers 0 for a column it did not yet collect.
+                    value, reason = None, REASON_BEFORE_COVERAGE
             row[column.field] = value
             if reason is not None:
                 reasons[column.field] = reason
