@@ -278,9 +278,13 @@ def row_has_cancel_evidence(row: dict[str, Any]) -> bool:
 
 
 def classify_day_order_expiry(
-    *, rows: list[dict[str, Any]], order_no: str | None, nxt_closed: bool
+    *,
+    rows: list[dict[str, Any]],
+    order_no: str | None,
+    nxt_closed: bool,
+    filled_qty: Decimal = Decimal("0"),
 ) -> str:
-    """Return ``"cancelled"`` / ``"expired"`` / ``"pending"`` for an unfilled day order.
+    """Classify the terminal evidence for the unfilled remainder of a day order.
 
     Fail-closed: without broker cancel/expiry evidence the order stays
     ``pending`` — even after NXT close. Evidence-first booking makes a late
@@ -317,8 +321,15 @@ def classify_day_order_expiry(
             if (
                 ord_qty is not None
                 and rjct_qty is not None
-                and ord_qty > 0
-                and rjct_qty == ord_qty
+                and ord_qty.is_finite()
+                and rjct_qty.is_finite()
+                and ord_qty > filled_qty
+                and rjct_qty == ord_qty - filled_qty
+                and (
+                    filled_qty == 0
+                    or _to_decimal(_first(r, ("tot_ccld_qty", "ccld_qty")))
+                    == filled_qty
+                )
             ):
                 return "expired"
 

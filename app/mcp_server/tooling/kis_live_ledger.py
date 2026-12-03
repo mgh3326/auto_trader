@@ -20,7 +20,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.config import settings
 from app.core.db import AsyncSessionLocal
 from app.core.timezone import KST, now_kst
+from app.mcp_server.tooling.kis_live_daily_orders import _field, _side_of
 from app.mcp_server.tooling.order_journal import (
+    _advance_order_fill,
     _close_journals_on_sell,
     _create_trade_journal_for_buy,
     _link_journal_to_fill,
@@ -487,6 +489,9 @@ async def _fetch_live_daily_rows(
         order_number=order_no or "",
         is_mock=False,
     )
+    date = _coerce_order_date(order_trade_date)
+    if date is not None and date.strftime("%Y%m%d") != start_date:
+        return [row for row in rows or [] if _field(row, "ord_dt")]
     return rows or []
 
 
@@ -498,33 +503,30 @@ async def _update_ledger_outcome(
     avg_fill_price: Decimal | None = None,
     trade_id: int | None = None,
     journal_id: int | None = None,
+    db: AsyncSession | None = None,
 ) -> None:
-    """Update a ledger row's reconcile outcome (status + fill + linkage)."""
-    try:
-        async with _order_session_factory()() as db:
-            values: dict[str, Any] = {
-                "status": status,
-                "lifecycle_state": _status_to_lifecycle(status),
-                "reconciled_at": now_kst(),
-            }
-            if filled_qty is not None:
-                values["filled_qty"] = filled_qty
-            if avg_fill_price is not None:
-                values["avg_fill_price"] = avg_fill_price
-            if trade_id is not None:
-                values["trade_id"] = trade_id
-            if journal_id is not None:
-                values["journal_id"] = journal_id
-            await db.execute(
-                update(KISLiveOrderLedger)
-                .where(KISLiveOrderLedger.id == ledger_id)
-                .values(**values)
+    """Stage the outcome in the booking transaction."""
+    values: dict[str, Any] = {
+        "status": status,
+        "lifecycle_state": _status_to_lifecycle(status),
+        "reconciled_at": now_kst(),
+    }
+    for field, value in (
+        ("filled_qty", filled_qty),
+        ("avg_fill_price", avg_fill_price),
+        ("trade_id", trade_id),
+        ("journal_id", journal_id),
+    ):
+        if value is not None:
+            values[field] = value
+    if db is not None:
+        await KISLiveOrderLedgerService(db).update_reconcile_outcome(ledger_id, values)
+    else:
+        async with _order_session_factory()() as session:
+            await KISLiveOrderLedgerService(session).update_reconcile_outcome(
+                ledger_id, values
             )
-            await db.commit()
-    except Exception as exc:
-        logger.warning(
-            "Failed to update kis_live ledger outcome id=%s: %s", ledger_id, exc
-        )
+            await session.commit()
 
 
 async def _mark_ledger_cancelled(order_no: str | None) -> int:
@@ -730,9 +732,8 @@ async def _converge_kis_proposal_rung(
 ) -> dict[str, Any] | None:
     """Project broker-verified KIS terminal evidence in an independent session.
 
-    Runs on broker evidence even if the ledger outcome write above was
-    swallowed — the rung projection is idempotent, so a later rerun repairs
-    the ledger row without double-converging.
+    Runs after the ledger outcome commits. A later scan can retry a failed
+    projection without booking the fill again.
     """
     from app.models.order_proposals import OrderProposalRung
     from app.services.order_proposals import OrderProposalsService
@@ -881,7 +882,19 @@ async def _reconcile_one_ledger_row(
         order_no=order_no,
         order_trade_date=order_date or getattr(row, "trade_date", None),
     )
-    evidence = classify_fill_evidence(order_no=order_no, rows=rows)
+    # Date and symbol are also scoped by the inquiry. Honor explicit identity
+    # fields on both original and cancellation confirmation rows.
+    rows = [
+        reply
+        for reply in rows
+        if (
+            not (reply_date := _field(reply, "ord_dt"))
+            or _coerce_order_date(str(reply_date)) == order_date
+        )
+        and (not (symbol := _field(reply, "pdno")) or str(symbol).strip() == row.symbol)
+        and _side_of(reply) in (None, row.side)
+    ]
+    evidence = classify_fill_evidence(order_no=order_no, rows=rows, cumulative=True)
 
     base = {
         "ledger_id": row.id,
@@ -897,43 +910,9 @@ async def _reconcile_one_ledger_row(
         else None,
     }
 
-    if evidence.verdict == FillVerdict.PENDING:
-        # ROB-487: SOR day order는 NXT 마감(20:00 KST)까지 살아있다. KRX 전용
-        # 주문도 20:00까지 보수적으로 대기 — evidence-first booking이라 늦은
-        # terminal 마킹은 무해하고, 조기 마킹(6/9 19:02 사례)은 유해하다.
-        nxt_closed = order_date is not None and nxt_session_closed(
-            order_date=order_date, now=now_kst()
-        )
-        expiry = classify_day_order_expiry(
-            rows=rows, order_no=order_no, nxt_closed=nxt_closed
-        )
-        if expiry in ("expired", "cancelled"):
-            base["verdict"] = expiry
-            base["action"] = (
-                f"marked_{expiry}" if not dry_run else f"would_mark_{expiry}"
-            )
-            if not dry_run:
-                await _update_ledger_outcome(ledger_id=row.id, status=expiry)
-                # ROB-719 gap C: converge the proposal rung in the same pass —
-                # previously expiry evidence needed a second non-dry pass (the
-                # terminal repair pre-pass) or the rung sweep to reach the
-                # rung, because this branch returned before any projection.
-                converged = await _converge_kis_proposal_rung(
-                    row,
-                    ledger_status=expiry,
-                    filled_qty=getattr(row, "filled_qty", None),
-                )
-                if converged is not None:
-                    base["proposal_rung"] = converged
-            return base
-        base["action"] = "noop_pending"
-        return base
-
     if evidence.verdict == FillVerdict.NONE:
-        # Missing evidence is not cancellation evidence (absence-as-evidence
-        # 금지). True cancels leave positive broker rows and resolve in the
-        # PENDING branch via classify_day_order_expiry. Leave the ledger open
-        # so tomorrow's reconcile or operator review can still recover fills.
+        # A cancel confirmation without usable cumulative fill evidence
+        # cannot prove that every fill has been booked.
         base["action"] = "noop_no_evidence"
         base["requires_manual_review"] = True
         base["reason"] = (
@@ -942,57 +921,203 @@ async def _reconcile_one_ledger_row(
         )
         return base
 
-    # FILLED or PARTIAL — broker-confirmed values only. Booking is
-    # delta-idempotent (ROB-407 커널 패턴): the broker reports *cumulative*
-    # filled qty, so repeated reconciles of the same partial row must not
-    # re-create journals or double-close sells.
     broker_cum = evidence.filled_qty or Decimal("0")
-    already_booked = getattr(row, "filled_qty", None) or Decimal("0")
-    delta_qty = broker_cum - already_booked
     avg_price = evidence.avg_price or Decimal("0")
-    new_status = "filled" if evidence.verdict == FillVerdict.FILLED else "partial"
-    base["delta_qty"] = float(delta_qty)
+    terminal = None
+    if evidence.verdict in (FillVerdict.PENDING, FillVerdict.PARTIAL) and order_date:
+        # A DAY order can still trade until NXT close. Cancel confirmation
+        # carries its own authority and does not require the time guard.
+        expiry = classify_day_order_expiry(
+            rows=rows,
+            order_no=order_no,
+            nxt_closed=nxt_session_closed(order_date=order_date, now=now_kst()),
+            filled_qty=broker_cum,
+        )
+        if expiry in ("expired", "cancelled"):
+            terminal = expiry
 
-    if scope == "terminal_only":
-        base["action"] = "deferred_fill_booking"
-        base["requires_session_reconcile"] = True
-        base["new_status"] = new_status
+    pending = evidence.verdict == FillVerdict.PENDING
+    if pending and terminal is None:
+        base["action"] = "noop_pending"
         return base
 
-    if delta_qty <= 0:
-        base["action"] = "noop_already_booked"
-        if not dry_run:
-            await _update_ledger_outcome(
-                ledger_id=row.id,
-                status=new_status,
-                filled_qty=broker_cum,
-                avg_fill_price=avg_price,
-            )
-        return base
-
-    if dry_run:
-        base["action"] = f"would_book_{new_status}"
-        return base
-
-    trade_id = await _save_order_fill(
-        symbol=row.symbol,
-        instrument_type=row.instrument_type,
-        side=row.side,
-        price=float(avg_price),
-        quantity=float(delta_qty),
-        total_amount=float(avg_price) * float(delta_qty),
-        fee=float(row.fee or 0.0),
-        currency=row.currency or "KRW",
-        account="kis",
-        order_id=order_no,
+    status = terminal or (
+        "filled" if evidence.verdict == FillVerdict.FILLED else "partial"
     )
+    already_booked = getattr(row, "filled_qty", None) or Decimal("0")
+    if dry_run:
+        _reconcile_fill_action(
+            base, broker_cum - already_booked, status, scope, dry_run=True
+        )
+        return base
+    # Terminal-only runs never enter a booking transaction for unbooked fills.
+    if scope == "terminal_only" and (terminal is None or broker_cum > already_booked):
+        _reconcile_fill_action(base, broker_cum - already_booked, status, scope)
+        return base
 
-    journal_id: int | None = getattr(row, "journal_id", None)
-    if row.side == "buy" and journal_id is None:
+    async with _order_session_factory()() as db:
+        current = await KISLiveOrderLedgerService(db).lock_reconcile_row(row.id)
+        if (
+            current is None
+            or current.status not in ("accepted", "pending", "partial")
+            or (
+                current.order_no,
+                _order_date_kst(current),
+                current.symbol,
+                current.side,
+            )
+            != (order_no, order_date, row.symbol, row.side)
+        ):
+            base["action"] = "noop_ledger_changed"
+            return base
+        already_booked = current.filled_qty or Decimal("0")
+        delta_qty = broker_cum - already_booked
+        if not _reconcile_fill_action(base, delta_qty, status, scope):
+            return base
+        if delta_qty > 0:
+            if not await _book_reconcile_fill(
+                current,
+                base,
+                db=db,
+                broker_cum=broker_cum,
+                delta_qty=delta_qty,
+                avg_price=avg_price,
+            ):
+                await db.rollback()
+                return base
+        await _update_ledger_outcome(
+            ledger_id=current.id,
+            status=status,
+            filled_qty=broker_cum if not pending else None,
+            avg_fill_price=avg_price if delta_qty > 0 else None,
+            trade_id=base.get("trade_id"),
+            journal_id=base.get("journal_id"),
+            db=db,
+        )
+        await db.commit()
+
+    if terminal:
+        base["verdict"] = terminal
+    action = base.pop("action")
+    trade_id = base.pop("trade_id", None)
+    journal_id = base.pop("journal_id", None)
+    if status != "partial" and (terminal or delta_qty > 0):
+        converged = await _converge_kis_proposal_rung(
+            row, ledger_status=status, filled_qty=broker_cum if broker_cum else None
+        )
+        if converged is not None:
+            base["proposal_rung"] = converged
+    base["action"] = action
+    if delta_qty > 0:
+        base["trade_id"] = trade_id
+        base["journal_id"] = journal_id
+    return base
+
+
+def _reconcile_fill_action(
+    base: dict[str, Any],
+    delta_qty: Decimal,
+    status: str,
+    scope: Literal["full", "terminal_only"],
+    *,
+    dry_run: bool = False,
+) -> bool:
+    """Set the observable action and return whether to write an outcome."""
+    terminal = status in ("cancelled", "expired")
+    if base["filled_qty"]:
+        base["delta_qty"] = float(max(delta_qty, Decimal("0")))
+    if delta_qty < 0:
+        base.update(
+            action="noop_stale_fill_evidence",
+            requires_manual_review=True,
+            reason="broker_cumulative_below_booked",
+        )
+        return False
+    if scope == "terminal_only" and (not terminal or delta_qty > 0):
+        base.update(
+            action="deferred_fill_booking",
+            requires_session_reconcile=True,
+            new_status=status,
+        )
+        return False
+    if terminal and (dry_run or delta_qty == 0):
+        base["verdict"] = status
+    if delta_qty > 0:
+        base["action"] = f"would_book_{status}" if dry_run else f"booked_{status}"
+    elif terminal:
+        base["action"] = f"would_mark_{status}" if dry_run else f"marked_{status}"
+    else:
+        base["action"] = "noop_already_booked"
+    return not dry_run
+
+
+async def _book_reconcile_fill(
+    row: KISLiveOrderLedger,
+    base: dict[str, Any],
+    *,
+    db: AsyncSession,
+    broker_cum: Decimal,
+    delta_qty: Decimal,
+    avg_price: Decimal,
+) -> bool:
+    previous_qty = broker_cum - delta_qty
+    trade_id = None
+    if previous_qty == 0:
+        trade_id = await _save_order_fill(
+            symbol=row.symbol,
+            instrument_type=row.instrument_type,
+            side=row.side,
+            price=float(avg_price),
+            quantity=float(delta_qty),
+            total_amount=float(avg_price) * float(delta_qty),
+            fee=float(row.fee or 0.0),
+            currency=row.currency or "KRW",
+            account="kis",
+            order_id=row.order_no,
+            db=db,
+        )
+    elif row.trade_id is not None:
+        trade_id = await _advance_order_fill(
+            db,
+            trade_id=row.trade_id,
+            account="kis",
+            order_id=row.order_no,
+            symbol=row.symbol,
+            side=row.side,
+            previous_qty=previous_qty,
+            cumulative_qty=broker_cum,
+            avg_price=avg_price,
+        )
+
+    if trade_id is None:
+        base.update(
+            action="noop_unverified_trade",
+            requires_manual_review=True,
+            reason="trade_booking_conflict",
+        )
+        return False
+
+    # Broker notional is cumulative. Each new lot or FIFO close represents
+    # only the newly booked shares and their incremental cost.
+    delta_price = avg_price
+    if previous_qty > 0 and row.avg_fill_price:
+        delta_price = (
+            broker_cum * avg_price - previous_qty * row.avg_fill_price
+        ) / delta_qty
+        if delta_price <= 0:
+            base.update(
+                action="noop_inconsistent_fill_price",
+                requires_manual_review=True,
+                reason="invalid_incremental_fill_price",
+            )
+            return False
+
+    journal_id = row.journal_id
+    if row.side == "buy":
         buy_preview = {
-            "price": float(avg_price),
-            "quantity": float(broker_cum),
-            "estimated_value": float(avg_price) * float(broker_cum),
+            "price": float(delta_price),
+            "quantity": float(delta_qty),
+            "estimated_value": float(delta_price) * float(delta_qty),
         }
         journal_result = await _create_trade_journal_for_buy(
             symbol=row.symbol,
@@ -1010,23 +1135,39 @@ async def _reconcile_one_ledger_row(
             account_type="live",
             account="kis",
             correlation_id=getattr(row, "correlation_id", None),
+            db=db,
         )
-        journal_id = journal_result.get("journal_id")
-        if trade_id and journal_id:
-            await _link_journal_to_fill(
-                row.symbol, trade_id, account_type="live", account="kis"
-            )
+        booked_journal_id = journal_result["journal_id"]
+        await _link_journal_to_fill(
+            row.symbol,
+            trade_id,
+            account_type="live",
+            account="kis",
+            db=db,
+            journal_id=booked_journal_id,
+        )
+        journal_id = journal_id or booked_journal_id
     elif row.side == "sell":
         close_result = await _close_journals_on_sell(
             # Cumulative evidence does not identify a trustworthy fill time for this delta.
             exit_at=None,
             symbol=row.symbol,
             sell_quantity=float(delta_qty),
-            sell_price=float(avg_price),
+            sell_price=float(delta_price),
             exit_reason=row.exit_reason or row.reason,
             account_type="live",
             account="kis",
+            db=db,
         )
+        unmatched = close_result["unmatched_quantity"]
+        if unmatched > 0:
+            base.update(
+                action="noop_unmatched_sell",
+                requires_manual_review=True,
+                reason="unmatched_sell_quantity",
+                unmatched_quantity=float(unmatched),
+            )
+            return False
         base["journals_closed"] = close_result["journals_closed"]
         base["closed_journal_ids"] = close_result["closed_ids"]
         base["realized_pnl_pct"] = close_result["total_pnl_pct"]
@@ -1040,27 +1181,9 @@ async def _reconcile_one_ledger_row(
         # consumers that already read realized_pnl_pct for back-compat.
         base["journal_pnl_pct"] = close_result["total_pnl_pct"]
 
-    await _update_ledger_outcome(
-        ledger_id=row.id,
-        status=new_status,
-        filled_qty=broker_cum,
-        avg_fill_price=avg_price,
-        trade_id=trade_id,
-        journal_id=journal_id,
-    )
-    # Historical terminal rows are handled by the repair pre-pass. A fill
-    # booked during this scan must project immediately in the same reconcile.
-    converged = await _converge_kis_proposal_rung(
-        row,
-        ledger_status=new_status,
-        filled_qty=broker_cum,
-    )
-    if converged is not None:
-        base["proposal_rung"] = converged
-    base["action"] = f"booked_{new_status}"
     base["trade_id"] = trade_id
     base["journal_id"] = journal_id
-    return base
+    return True
 
 
 async def kis_live_reconcile_orders_impl(

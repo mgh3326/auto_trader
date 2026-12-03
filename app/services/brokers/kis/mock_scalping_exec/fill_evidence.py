@@ -109,6 +109,8 @@ def _sum_decimals(values: Iterable[Any]) -> Decimal | None:
 
 
 def _order_no_matches(target: str, candidate: Any) -> bool:
+    if candidate is None:
+        return False
     cand = str(candidate).strip()
     if not cand:
         return False
@@ -116,7 +118,10 @@ def _order_no_matches(target: str, candidate: Any) -> bool:
 
 
 def classify_fill_evidence(
-    *, order_no: str | None, rows: list[dict[str, Any]]
+    *,
+    order_no: str | None,
+    rows: list[dict[str, Any]],
+    cumulative: bool = False,
 ) -> FillEvidence:
     """Classify fill evidence for ``order_no`` from daily-execution rows."""
     target = (order_no or "").strip()
@@ -145,9 +150,27 @@ def classify_fill_evidence(
             f"no daily-execution row for odno={target}",
         )
 
-    ord_qty = _to_decimal(_get_field(matched[0], _ORD_QTY_KEYS))
-    filled_qty = _sum_decimals(_get_field(m, _FILLED_QTY_KEYS) for m in matched)
-    if ord_qty is None or filled_qty is None:
+    if cumulative:
+        # Live daily inquiry reports snapshots of an order, including across
+        # pages. Read price and order quantity from the maximum snapshot too.
+        quantities = [_to_decimal(_get_field(m, _FILLED_QTY_KEYS)) for m in matched]
+        valid_qty = [
+            q for q in quantities if q is not None and q.is_finite() and q >= 0
+        ]
+        filled_qty = max(valid_qty) if len(valid_qty) == len(matched) else None
+        matched = [
+            m
+            for m, q in zip(matched, quantities, strict=True)
+            if filled_qty is not None and q == filled_qty
+        ]
+    else:
+        filled_qty = _sum_decimals(_get_field(m, _FILLED_QTY_KEYS) for m in matched)
+    ord_qty = _to_decimal(_get_field(matched[0], _ORD_QTY_KEYS)) if matched else None
+    if (
+        ord_qty is None
+        or filled_qty is None
+        or (cumulative and (not ord_qty.is_finite() or filled_qty > ord_qty))
+    ):
         return FillEvidence(
             FillVerdict.NONE,
             None,
@@ -167,7 +190,14 @@ def classify_fill_evidence(
             f"order {target} accepted, no fill yet",
         )
 
-    avg_price = _resolve_avg_price(matched, filled_qty)
+    avg_price = (
+        next(
+            (price for m in matched if (price := _resolve_avg_price([m], filled_qty))),
+            None,
+        )
+        if cumulative
+        else _resolve_avg_price(matched, filled_qty)
+    )
     if avg_price is None or avg_price <= 0:
         return FillEvidence(
             FillVerdict.NONE,

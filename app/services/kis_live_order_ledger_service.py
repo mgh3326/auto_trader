@@ -1,10 +1,10 @@
-"""Terminal KIS ledger candidates for proposal projection repair."""
+"""KIS live ledger reconciliation and proposal projection repair."""
 
 from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import and_, literal, or_, select
+from sqlalchemy import and_, literal, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.order_proposals import OrderProposal, OrderProposalRung
@@ -31,10 +31,22 @@ _TERMINAL_SCAN_ROW_CAP_FACTOR = 10
 
 
 class KISLiveOrderLedgerService:
-    """Read-only KIS terminal candidate lookup, symmetric with Toss repair."""
+    """Reconcile outcomes and look up terminal projection candidates."""
 
     def __init__(self, db: AsyncSession) -> None:
         self._db = db
+
+    async def lock_reconcile_row(self, ledger_id: int) -> KISLiveOrderLedger | None:
+        return await self._db.get(KISLiveOrderLedger, ledger_id, with_for_update=True)
+
+    async def update_reconcile_outcome(
+        self, ledger_id: int, values: dict[str, Any]
+    ) -> None:
+        await self._db.execute(
+            update(KISLiveOrderLedger)
+            .where(KISLiveOrderLedger.id == ledger_id)
+            .values(**values)
+        )
 
     async def _terminal_candidate_page(
         self,

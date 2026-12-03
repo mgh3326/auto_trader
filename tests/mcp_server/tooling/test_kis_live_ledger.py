@@ -737,6 +737,7 @@ async def test_reconcile_filled_sell_surfaces_journal_entry_basis(db_session):
     close_result = {
         "journals_closed": 1,
         "journals_kept": 0,
+        "unmatched_quantity": Decimal("0"),
         "closed_ids": [77],
         "total_pnl_pct": -2.61,
         "realized_pnl_basis": "journal_entry",
@@ -1032,19 +1033,16 @@ async def test_reconcile_partial_rerun_is_delta_idempotent(db_session):
     from decimal import Decimal
     from unittest.mock import AsyncMock, patch
 
+    from sqlalchemy import select
+
     from app.mcp_server.tooling import kis_live_ledger as kl
-    from app.mcp_server.tooling.kis_live_ledger import (
-        _save_kis_live_order_ledger,
-        _update_ledger_outcome,
-    )
-    from app.services.brokers.kis.mock_scalping_exec.fill_evidence import (
-        FillEvidence,
-        FillVerdict,
-    )
+    from app.mcp_server.tooling.kis_live_ledger import _save_kis_live_order_ledger
+    from app.models.review import Trade
+    from app.models.trade_journal import JournalStatus, TradeJournal
 
     idem_order_no = f"TEST-RC-IDEM-{uuid.uuid4().hex[:8]}"
     lid = await _save_kis_live_order_ledger(
-        symbol="000660",
+        symbol=f"TEST-LOT-{idem_order_no}",
         instrument_type="equity_kr",
         side="buy",
         order_type="limit",
@@ -1069,66 +1067,67 @@ async def test_reconcile_partial_rerun_is_delta_idempotent(db_session):
         exit_reason=None,
         indicators_snapshot=None,
     )
-    # First reconcile already booked a partial fill of 2 with journal 7.
-    await _update_ledger_outcome(
-        ledger_id=lid,
-        status="partial",
-        filled_qty=Decimal("2"),
-        avg_fill_price=Decimal("1005"),
-        trade_id=42,
-        journal_id=7,
-    )
     row = await kl._load_ledger_row(lid)
-
-    partial_same = FillEvidence(
-        FillVerdict.PARTIAL, Decimal("2"), Decimal("1005"), None, "partial", ""
-    )
+    snapshot = {
+        "odno": idem_order_no,
+        "ord_qty": "3",
+        "tot_ccld_qty": "2",
+        "avg_prvs": "1005",
+    }
     with (
+        patch.object(kl, "_fetch_live_daily_rows", AsyncMock(return_value=[snapshot])),
         patch.object(
             kl,
-            "_fetch_live_daily_rows",
-            new=AsyncMock(return_value=[{"odno": idem_order_no}]),
+            "_create_trade_journal_for_buy",
+            AsyncMock(side_effect=RuntimeError("journal failed")),
         ),
-        patch.object(kl, "classify_fill_evidence", return_value=partial_same),
-        patch.object(kl, "_save_order_fill", new=AsyncMock()) as m_fill,
-        patch.object(kl, "_create_trade_journal_for_buy", new=AsyncMock()) as m_buy,
+        pytest.raises(RuntimeError, match="journal failed"),
     ):
-        result = await kl._reconcile_one_ledger_row(row, dry_run=False)
-
-    assert result["action"] == "noop_already_booked"
-    assert result["delta_qty"] == 0.0
-    m_fill.assert_not_awaited()
-    m_buy.assert_not_awaited()
-
-    # Cumulative fill grows 2 -> 3: book only the delta, reuse the journal.
-    row = await kl._load_ledger_row(lid)
-    partial_grown = FillEvidence(
-        FillVerdict.FILLED, Decimal("3"), Decimal("1006"), None, "filled", ""
+        await kl._reconcile_one_ledger_row(row, dry_run=False)
+    assert (await kl._load_ledger_row(lid)).status == "accepted"
+    assert (
+        await db_session.scalar(select(Trade.id).where(Trade.order_id == idem_order_no))
+        is None
     )
-    with (
-        patch.object(
-            kl,
-            "_fetch_live_daily_rows",
-            new=AsyncMock(return_value=[{"odno": idem_order_no}]),
-        ),
-        patch.object(kl, "classify_fill_evidence", return_value=partial_grown),
-        patch.object(
-            kl, "_save_order_fill", new=AsyncMock(return_value=None)
-        ) as m_fill,
-        patch.object(kl, "_create_trade_journal_for_buy", new=AsyncMock()) as m_buy,
-    ):
+
+    # Book two shares, replay that snapshot, then grow the cumulative fill.
+    with patch.object(kl, "_fetch_live_daily_rows", AsyncMock(return_value=[snapshot])):
+        first = await kl._reconcile_one_ledger_row(row, dry_run=False)
+        # Invoke with the original accepted snapshot to exercise the locked
+        # reread of the committed bookkeeping progress.
+        replay = await kl._reconcile_one_ledger_row(row, dry_run=False)
+    assert first["action"] == "booked_partial"
+    assert replay["action"] == "noop_already_booked"
+    assert replay["delta_qty"] == 0.0
+
+    final = {**snapshot, "tot_ccld_qty": "3", "avg_prvs": "1006"}
+    with patch.object(kl, "_fetch_live_daily_rows", AsyncMock(return_value=[final])):
         result = await kl._reconcile_one_ledger_row(row, dry_run=False)
 
     assert result["action"] == "booked_filled"
     assert result["delta_qty"] == 1.0
-    _, fkw = m_fill.await_args
-    assert float(fkw["quantity"]) == 1.0
-    m_buy.assert_not_awaited()  # journal_id already set — no orphan draft
-
     row = await kl._load_ledger_row(lid)
     assert row.status == "filled"
-    assert float(row.filled_qty) == 3.0
-    assert row.journal_id == 7
+    assert row.filled_qty == Decimal("3")
+    assert row.journal_id == first["journal_id"]
+    trade = await db_session.get(Trade, row.trade_id)
+    assert trade.quantity == Decimal("3")
+    assert trade.total_amount == Decimal("3018")
+    lots = (
+        (
+            await db_session.execute(
+                select(TradeJournal)
+                .where(TradeJournal.trade_id == trade.id)
+                .order_by(TradeJournal.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert [(lot.quantity, lot.entry_price, lot.status) for lot in lots] == [
+        (Decimal("2"), Decimal("1005"), JournalStatus.active),
+        (Decimal("1"), Decimal("1008"), JournalStatus.active),
+    ]
 
 
 @pytest.mark.unit

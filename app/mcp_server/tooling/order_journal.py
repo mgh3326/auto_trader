@@ -9,7 +9,7 @@ from decimal import Decimal
 from typing import Any
 from typing import cast as typing_cast
 
-from sqlalchemy import Date, desc, func, select
+from sqlalchemy import Date, desc, func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -178,12 +178,47 @@ async def _save_order_fill(
         return None
 
 
+async def _advance_order_fill(
+    db: AsyncSession,
+    *,
+    trade_id: int,
+    account: str,
+    order_id: str | None,
+    symbol: str,
+    side: str,
+    previous_qty: Decimal,
+    cumulative_qty: Decimal,
+    avg_price: Decimal,
+) -> int | None:
+    """Advance the trade already linked to this order's booked quantity."""
+    stmt = (
+        update(Trade)
+        .where(
+            Trade.id == trade_id,
+            Trade.account == account,
+            Trade.order_id == order_id,
+            Trade.symbol == symbol,
+            Trade.side == side,
+            Trade.quantity == previous_qty,
+        )
+        .values(
+            quantity=cumulative_qty,
+            price=avg_price,
+            total_amount=cumulative_qty * avg_price,
+        )
+        .returning(Trade.id)
+    )
+    return (await db.execute(stmt)).scalar_one_or_none()
+
+
 async def _link_journal_to_fill(
     symbol: str,
     trade_id: int,
     account_type: str = "live",
     account: str | None = None,
     db: AsyncSession | None = None,
+    *,
+    journal_id: int | None = None,
 ) -> None:
     """Link a draft journal to a fill: draft -> active, set trade_id, recalculate hold_until.
 
@@ -199,6 +234,8 @@ async def _link_journal_to_fill(
             )
             if account:
                 stmt = stmt.where(TradeJournal.account == account)
+            if journal_id is not None:
+                stmt = stmt.where(TradeJournal.id == journal_id)
 
             stmt = stmt.order_by(desc(TradeJournal.created_at)).limit(1)
             result = await session.execute(stmt)
