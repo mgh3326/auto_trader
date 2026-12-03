@@ -529,33 +529,23 @@ async def _update_ledger_outcome(
             await session.commit()
 
 
-async def _mark_ledger_cancelled(order_no: str | None) -> int:
-    """Mark a non-terminal live ledger row as cancelled (proactive on cancel).
-
-    Idempotent: only touches accepted/pending/partial rows for ``order_no`` so a
-    later reconcile cannot reopen it. Returns the number of rows updated.
-    """
-    if not order_no:
+async def _record_kis_live_cancel_ack(
+    order_no: str | None, *, symbol: str | None
+) -> int:
+    """Record a manual broker ACK; only fill reconciliation can terminalize."""
+    if not order_no or not symbol:
         return 0
     try:
         async with _order_session_factory()() as db:
-            result = await db.execute(
-                update(KISLiveOrderLedger)
-                .where(
-                    KISLiveOrderLedger.order_no == order_no,
-                    KISLiveOrderLedger.status.in_(("accepted", "pending", "partial")),
-                )
-                .values(
-                    status="cancelled",
-                    lifecycle_state=_status_to_lifecycle("cancelled"),
-                    reconciled_at=now_kst(),
-                )
+            changed = await KISLiveOrderLedgerService(db).record_cancel_ack(
+                order_no, symbol
             )
-            await db.commit()
-            return result.rowcount or 0
+            if changed:
+                await db.commit()
+            return int(changed)
     except Exception as exc:
         logger.warning(
-            "Failed to mark kis_live ledger cancelled order_no=%s: %s", order_no, exc
+            "Failed to record kis_live cancel ACK order_no=%s: %s", order_no, exc
         )
         return 0
 
@@ -762,8 +752,7 @@ async def _converge_kis_proposal_rung(
             if rung_id is None:
                 return None
             # A broker-confirmed cancel or DAY-expiry sweep may carry a final
-            # booked partial fill (e.g. _mark_ledger_cancelled preserves
-            # filled_qty).  Project that quantity onto the SAME validated rung
+            # booked partial fill.  Project that quantity onto the SAME validated rung
             # — record_fill_evidence re-picks a rung by broker id without a
             # symbol/market scope, which can attribute the partial to an
             # unrelated rung sharing the order number.  The terminal close then
@@ -910,31 +899,37 @@ async def _reconcile_one_ledger_row(
         else None,
     }
 
-    if evidence.verdict == FillVerdict.NONE:
-        # A cancel confirmation without usable cumulative fill evidence
-        # cannot prove that every fill has been booked.
-        base["action"] = "noop_no_evidence"
-        base["requires_manual_review"] = True
-        base["reason"] = (
-            "no broker fill evidence in lookback window; ledger left open "
-            "instead of marking cancelled"
-        )
-        return base
-
     broker_cum = evidence.filled_qty or Decimal("0")
     avg_price = evidence.avg_price or Decimal("0")
     terminal = None
-    if evidence.verdict in (FillVerdict.PENDING, FillVerdict.PARTIAL) and order_date:
+    if evidence.verdict != FillVerdict.FILLED:
         # A DAY order can still trade until NXT close. Cancel confirmation
         # carries its own authority and does not require the time guard.
         expiry = classify_day_order_expiry(
             rows=rows,
             order_no=order_no,
-            nxt_closed=nxt_session_closed(order_date=order_date, now=now_kst()),
-            filled_qty=broker_cum,
+            nxt_closed=order_date is not None
+            and nxt_session_closed(order_date=order_date, now=now_kst()),
+            filled_qty=(
+                broker_cum
+                if evidence.verdict != FillVerdict.NONE and order_date
+                else None
+            ),
         )
         if expiry in ("expired", "cancelled"):
             terminal = expiry
+        elif expiry == "evidence_incomplete":
+            base["reason"] = expiry
+
+    if evidence.verdict == FillVerdict.NONE:
+        base["action"] = "noop_no_evidence"
+        base["requires_manual_review"] = True
+        base.setdefault(
+            "reason",
+            "no broker fill evidence in lookback window; ledger left open "
+            "instead of marking cancelled",
+        )
+        return base
 
     pending = evidence.verdict == FillVerdict.PENDING
     if pending and terminal is None:

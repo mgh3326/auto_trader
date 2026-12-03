@@ -6,7 +6,7 @@ import pytest
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_live_kr_cancel_marks_ledger_cancelled():
+async def test_live_kr_cancel_records_ledger_ack():
     from app.mcp_server.tooling import orders_modify_cancel as mc
 
     with (
@@ -16,7 +16,7 @@ async def test_live_kr_cancel_marks_ledger_cancelled():
             new=AsyncMock(return_value={"success": True, "order_id": "OID-1"}),
         ),
         patch(
-            "app.mcp_server.tooling.kis_live_ledger._mark_ledger_cancelled",
+            "app.mcp_server.tooling.kis_live_ledger._record_kis_live_cancel_ack",
             new=AsyncMock(return_value=1),
         ) as mock_mark,
     ):
@@ -24,7 +24,7 @@ async def test_live_kr_cancel_marks_ledger_cancelled():
             "OID-1", symbol="035420", market="kr", is_mock=False
         )
     assert out["success"] is True
-    mock_mark.assert_awaited_once_with("OID-1")
+    mock_mark.assert_awaited_once_with("OID-1", symbol="035420")
 
 
 @pytest.mark.unit
@@ -39,7 +39,7 @@ async def test_mock_kr_cancel_does_not_touch_live_ledger():
             new=AsyncMock(return_value={"success": True, "order_id": "OID-2"}),
         ),
         patch(
-            "app.mcp_server.tooling.kis_live_ledger._mark_ledger_cancelled",
+            "app.mcp_server.tooling.kis_live_ledger._record_kis_live_cancel_ack",
             new=AsyncMock(return_value=1),
         ) as mock_mark,
     ):
@@ -59,7 +59,7 @@ async def test_failed_live_kr_cancel_does_not_mark_ledger():
             new=AsyncMock(return_value={"success": False, "order_id": "OID-3"}),
         ),
         patch(
-            "app.mcp_server.tooling.kis_live_ledger._mark_ledger_cancelled",
+            "app.mcp_server.tooling.kis_live_ledger._record_kis_live_cancel_ack",
             new=AsyncMock(return_value=1),
         ) as mock_mark,
     ):

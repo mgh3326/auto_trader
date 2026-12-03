@@ -364,7 +364,7 @@ def setup(monkeypatch):
     from app.mcp_server.tooling import kis_live_ledger, orders_kis_variants
 
     monkeypatch.setattr(
-        kis_live_ledger, "_mark_ledger_cancelled", AsyncMock(return_value=0)
+        kis_live_ledger, "_record_kis_live_cancel_ack", AsyncMock(return_value=0)
     )
     monkeypatch.setattr(
         orders_kis_variants,
@@ -1775,7 +1775,7 @@ async def test_cancel_ack_keeps_late_submit_ledger_open(setup, monkeypatch, orde
         setup.owner.journal = store
         monkeypatch.setattr(kis_live_ledger, "_save_kis_live_order_ledger", save)
         monkeypatch.setattr(kis_live_ledger, "publish_place_time_forecast", forecast)
-        monkeypatch.setattr(kis_live_ledger, "_mark_ledger_cancelled", mark)
+        monkeypatch.setattr(kis_live_ledger, "_record_kis_live_cancel_ack", mark)
         monkeypatch.setattr(
             live, "_regular_order_is_open", AsyncMock(return_value="10")
         )

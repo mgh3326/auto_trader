@@ -283,7 +283,7 @@ def classify_day_order_expiry(
     rows: list[dict[str, Any]],
     order_no: str | None,
     nxt_closed: bool,
-    filled_qty: Decimal = Decimal("0"),
+    filled_qty: Decimal | None = Decimal("0"),
 ) -> str:
     """Classify the terminal evidence for the unfilled remainder of a day order.
 
@@ -302,11 +302,15 @@ def classify_day_order_expiry(
         row = _lower_keys(raw)
         if _order_no_matches(target, _first(row, _ORDER_NO_KEYS)):
             direct.append(row)
-        elif _order_no_matches(target, _first(row, _ORIGIN_ORDER_NO_KEYS)):
+        elif _order_no_matches(
+            target, _first(row, _ORIGIN_ORDER_NO_KEYS)
+        ) and _CANCEL_TOKEN in _first(row, _SIDE_NAME_KEYS):
             cancel_confirms.append(row)
 
     if not direct and not cancel_confirms:
         return "pending"  # not this branch's responsibility (NONE-verdict path)
+    if filled_qty is None:
+        return "evidence_incomplete" if cancel_confirms else "pending"
 
     # 1) Cancel evidence — broker-confirmed, valid at any time of day.
     if any(_is_truthy_flag(_first(r, _CANCEL_FLAG_KEYS)) for r in direct):
@@ -315,10 +319,7 @@ def classify_day_order_expiry(
     # broker-confirmed quantity with no remainder can prove a full cancel.
     cancelled_quantities = set()
     for r in cancel_confirms:
-        if (
-            _CANCEL_TOKEN not in _first(r, _SIDE_NAME_KEYS)
-            or _to_decimal(_first(r, ("rmn_qty",))) != 0
-        ):
+        if _to_decimal(_first(r, ("rmn_qty",))) != 0:
             continue
         qty = _to_decimal(_first(r, ("cncl_cfrm_qty",)))
         if qty is not None and qty.is_finite():
@@ -357,4 +358,4 @@ def classify_day_order_expiry(
                 return "expired"
 
     # 3) Fail-closed: live (rmn_qty > 0) or non-informative → pending.
-    return "pending"
+    return "evidence_incomplete" if cancel_confirms else "pending"

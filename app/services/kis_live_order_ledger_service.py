@@ -49,18 +49,37 @@ class KISLiveOrderLedgerService:
             .values(**values)
         )
 
+    async def record_cancel_ack(self, order_no: str, symbol: str) -> bool:
+        """Stamp an ACK on an open row while leaving reconcile in charge."""
+        stmt = (
+            select(KISLiveOrderLedger)
+            .where(
+                KISLiveOrderLedger.order_no == order_no,
+                KISLiveOrderLedger.symbol == symbol,
+                KISLiveOrderLedger.status.in_(("accepted", "pending", "partial")),
+            )
+            .with_for_update()
+        )
+        row = (await self._db.execute(stmt)).scalar_one_or_none()
+        return row is not None and self._stamp_reconcile_detail(
+            row, "cancel_requested_at"
+        )
+
     def record_unmatched_sell(self, row: KISLiveOrderLedger) -> None:
         """Stamp the first miss on the locked row without a schema change."""
+        self._stamp_reconcile_detail(row, "unmatched_sell_since")
+
+    @staticmethod
+    def _stamp_reconcile_detail(row: KISLiveOrderLedger, key: str) -> bool:
         response = row.raw_response or {}
         detail = response.get("last_reconcile_detail") or {}
-        if "unmatched_sell_since" not in detail:
-            row.raw_response = {
-                **response,
-                "last_reconcile_detail": {
-                    **detail,
-                    "unmatched_sell_since": now_kst().isoformat(),
-                },
-            }
+        if key in detail:
+            return False
+        row.raw_response = {
+            **response,
+            "last_reconcile_detail": {**detail, key: now_kst().isoformat()},
+        }
+        return True
 
     async def _terminal_candidate_page(
         self,

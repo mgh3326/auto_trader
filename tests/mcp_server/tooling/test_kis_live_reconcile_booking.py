@@ -52,7 +52,7 @@ def booking(monkeypatch):
     async def update(**kwargs):
         events.append(("ledger", kwargs["status"], kwargs.get("db")))
         row.status = kwargs["status"]
-        for key in ("filled_qty", "trade_id", "journal_id"):
+        for key in ("filled_qty", "avg_fill_price", "trade_id", "journal_id"):
             if kwargs.get(key) is not None:
                 setattr(row, key, kwargs[key])
         return True
@@ -286,6 +286,8 @@ async def test_linked_cancel_must_account_for_entire_remainder(
     result = await kl._reconcile_one_ledger_row(row, dry_run=False)
     assert result["action"] == action
     assert (row.filled_qty or Decimal("0")) == Decimal(filled)
+    if action in ("noop_pending", "booked_partial"):
+        assert result["reason"] == "evidence_incomplete"
 
 
 @pytest.mark.parametrize(
@@ -352,3 +354,81 @@ async def test_partial_delta_uses_ledger_progress_and_linked_trade(
     assert trade.total_amount == 378000
     assert trade.order_id == original_trade_order
     assert row.filled_qty == Decimal("3")
+
+
+async def test_manual_cancel_ack_keeps_open_until_four_fills_are_booked(
+    booking, monkeypatch
+):
+    from app.mcp_server.tooling import orders_modify_cancel as mc
+    from app.services.market_close_digest.queries import SqlAlchemyDigestSources
+
+    row, fetch, events, db = booking
+    row.quantity = Decimal("10")
+    row.amount = Decimal("1260000")
+    row.trade_date = row.created_at
+    row.raw_response = {"rt_cd": "0"}
+    db.execute.return_value = Mock(rowcount=1)
+    db.execute.return_value.scalar_one_or_none.return_value = row
+    monkeypatch.setattr(
+        mc, "_cancel_kis_domestic", AsyncMock(return_value={"success": True})
+    )
+
+    result = await mc.cancel_order_impl(row.order_no, symbol=row.symbol, market="kr")
+
+    assert result["success"] is True
+    assert row.status == "accepted"
+    assert row.filled_qty is None
+    assert row.raw_response["rt_cd"] == "0"
+    assert row.raw_response.get("last_reconcile_detail", {}).get("cancel_requested_at")
+    assert events == [("commit", "accepted", db)]
+    events.clear()
+
+    original = snapshot(ord_qty="10", tot_ccld_qty="4")
+    confirm = snapshot(
+        odno="30",
+        orgn_odno="29",
+        sll_buy_dvsn_cd_name="매수취소",
+        ord_qty="6",
+        tot_ccld_qty="0",
+        cncl_cfrm_qty="6",
+        rmn_qty="0",
+    )
+    fetch.return_value = [original, confirm]
+    result = await kl._reconcile_one_ledger_row(row, dry_run=False)
+    assert result["action"] == "booked_cancelled"
+    assert row.status == "cancelled"
+    assert row.filled_qty == Decimal("4")
+    assert events == [
+        ("trade", 4.0, db),
+        ("journal", 4.0, db),
+        ("ledger", "cancelled", db),
+        ("commit", "cancelled", db),
+    ]
+
+    db.scalars.return_value = Mock()
+    db.scalars.return_value.all.return_value = [row]
+    fills = await SqlAlchemyDigestSources(db)._kis_fills(
+        row.trade_date, row.trade_date + datetime.timedelta(hours=1)
+    )
+    assert [(fill.qty, fill.price, fill.notional) for fill in fills] == [
+        (Decimal("4"), Decimal("126000"), Decimal("504000"))
+    ]
+
+
+async def test_linked_cancel_without_original_fill_snapshot_stays_open(booking):
+    row, fetch, events, _ = booking
+    fetch.return_value = [
+        snapshot(
+            odno="30",
+            orgn_odno="29",
+            sll_buy_dvsn_cd_name="매수취소",
+            ord_qty="6",
+            tot_ccld_qty="0",
+            cncl_cfrm_qty="6",
+            rmn_qty="0",
+        )
+    ]
+    result = await kl._reconcile_one_ledger_row(row, dry_run=False)
+    assert result["reason"] == "evidence_incomplete"
+    assert row.status == "accepted"
+    assert not events

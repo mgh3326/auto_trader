@@ -905,12 +905,14 @@ async def test_reconcile_orders_impl_aggregates_counts():
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_mark_ledger_cancelled_only_touches_open_rows(db_session):
+async def test_record_kis_live_cancel_ack_preserves_open_row_and_first_stamp(
+    db_session,
+):
     from sqlalchemy import select
 
     from app.mcp_server.tooling.kis_live_ledger import (
-        _mark_ledger_cancelled,
         _order_session_factory,
+        _record_kis_live_cancel_ack,
         _save_kis_live_order_ledger,
     )
 
@@ -940,7 +942,7 @@ async def test_mark_ledger_cancelled_only_touches_open_rows(db_session):
         exit_reason=None,
         indicators_snapshot=None,
     )
-    updated = await _mark_ledger_cancelled("TEST-CXL-1")
+    updated = await _record_kis_live_cancel_ack("TEST-CXL-1", symbol="012450")
     assert updated == 1
     async with _order_session_factory()() as db:
         row = (
@@ -948,14 +950,18 @@ async def test_mark_ledger_cancelled_only_touches_open_rows(db_session):
                 select(KISLiveOrderLedger).where(KISLiveOrderLedger.id == lid)
             )
         ).scalar_one()
-    assert row.status == "cancelled"
-    assert row.lifecycle_state == "cancelled"
+    assert row.status == "accepted"
+    assert row.lifecycle_state == "accepted"
+    assert row.reconciled_at is None
+    first_ack = row.raw_response["last_reconcile_detail"]["cancel_requested_at"]
 
-    # idempotent: a terminal row is not reopened/re-touched
-    assert await _mark_ledger_cancelled("TEST-CXL-1") == 0
-    # unknown order_no is a no-op
-    assert await _mark_ledger_cancelled("NOPE") == 0
-    assert await _mark_ledger_cancelled(None) == 0
+    assert await _record_kis_live_cancel_ack("TEST-CXL-1", symbol="012450") == 0
+    assert await _record_kis_live_cancel_ack("TEST-CXL-1", symbol="005930") == 0
+    assert await _record_kis_live_cancel_ack("NOPE", symbol="012450") == 0
+    assert await _record_kis_live_cancel_ack(None, symbol="012450") == 0
+    async with _order_session_factory()() as db:
+        row = await db.get(KISLiveOrderLedger, lid)
+    assert row.raw_response["last_reconcile_detail"]["cancel_requested_at"] == first_ack
 
 
 @pytest.mark.unit
@@ -1353,7 +1359,7 @@ async def test_cancelled_row_with_booked_partial_preserves_qty_on_rung(
     terminal projection closes with ``filled_qty=None`` so the pre-projected
     partial survives instead of being zeroed.  Exercised through the terminal
     repair pre-pass: a ``partial`` ledger row marked cancelled outside
-    reconcile (e.g. ``_mark_ledger_cancelled``) leaves booked qty on the row.
+    reconcile leaves booked qty on the row.
     """
     from decimal import Decimal
     from uuid import uuid4
