@@ -28,5 +28,5 @@ class PilotSettings(BaseSettings):
         default=None, validation_alias="BINANCE_USDM_LIVE_PILOT_RECEIPT_DIR"
     )
     position_limit: int = Field(
-        default=1, ge=1, le=4, validation_alias="BINANCE_USDM_LIVE_PILOT_POSITION_LIMIT"
+        default=2, ge=1, le=4, validation_alias="BINANCE_USDM_LIVE_PILOT_POSITION_LIMIT"
     )

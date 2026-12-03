@@ -628,7 +628,7 @@ async def test_approved_exit_ladder_attributes_losses_to_the_actual_kst_day(
     ("quantity", "bid", "reason"),
     [
         ("0.00002", 102100000, "dust_below_min_order"),
-        ("0.00049", 102100000, "exit_above_order_cap"),
+        ("0.002", 102100000, "exit_above_order_cap"),
     ],
 )
 @pytest.mark.asyncio
@@ -717,3 +717,13 @@ def test_offline_downgrade_emits_locked_evidence_guard_before_drop():
         < sql.index("IF EXISTS (SELECT FROM public.upbit_execution_pilot_events)")
         < sql.index("DROP TABLE public.upbit_execution_pilot_events")
     )
+
+
+def test_stage1_limits_are_pinned():
+    assert (pilot.ORDER_CAP, pilot.DAY_ORDERS, pilot.DAY_LOSS, pilot.EXPOSURE_CAP) == (
+        Decimal(200_000),
+        40,
+        Decimal(100_000),
+        Decimal(2_000_000),
+    )
+    pilot.assert_limits()
