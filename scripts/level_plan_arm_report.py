@@ -19,6 +19,7 @@ from app.services.level_plan_mock_executor.constants import (
     PRICE_ONLY,
     VENUE_BINANCE_SPOT_DEMO,
 )
+from app.services.level_plan_mock_executor.journal import is_executor_leg
 from app.services.mock_strategy.recorder import MockStrategyRecorder
 
 
@@ -28,7 +29,7 @@ def summarize(rows, *, venue: str, start: datetime, end: datetime) -> dict:
     groups = defaultdict(list)
     for row in rows:
         arm = row.meta.get("arm")
-        if arm in ARMS and row.strategy_id == f"level_plan.v1.{arm}":
+        if arm in ARMS and is_executor_leg(row):
             groups[row.account_ref, row.episode_id, arm].append(row)
 
     arms = {}
@@ -40,6 +41,11 @@ def summarize(rows, *, venue: str, start: datetime, end: datetime) -> dict:
                 continue
             entry = next((row for row in legs if row.meta["leg"] == "entry"), None)
             if entry is None or entry.opened_at is None or entry.opened_at >= end:
+                continue
+            if (
+                entry.strategy_id != f"level_plan.v1.{arm}"
+                and entry.meta.get("comparison_adopted") is not True
+            ):
                 continue
             entries += start <= entry.opened_at
             exits = [row for row in legs if row.exit_price is not None]

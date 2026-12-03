@@ -919,3 +919,58 @@ async def test_terminal_peer_does_not_delay_target_past_unrelated_abort(monkeypa
             env.executor(arm="full_score"), env.executor(arm="price_only")
         )
     assert [order.side for order in env.fake.submitted] == ["buy", "sell"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("arm", ["full_score", "price_only"])
+async def test_rollout_adopts_legacy_planned_entry_for_the_entire_report(
+    monkeypatch, arm
+):
+    from dataclasses import replace
+
+    from app.services.level_plan_mock_executor.journal import leg_intent
+    from scripts.level_plan_arm_report import summarize
+
+    common = us_plan()
+    batch = {**us_payload(common), "scoring_run_id": common.scoring_run_id}
+    env = Env(batch)
+    legacy_strategy = f"level_plan.{common.rule_version}.{arm}"
+    intent = leg_intent(
+        venue=VENUE,
+        account_ref=env.adapter.account_ref,
+        plan=common,
+        leg="entry",
+        seq=0,
+        side="buy",
+        qty=D(2),
+        price=D(100),
+        recorded_at=env.fake.now,
+        arm=arm,
+        bind_account=True,
+    )
+    await env.recorder.record(replace(intent, strategy_id=legacy_strategy))
+
+    async def ranks(payload):
+        return {common.symbol: 1}
+
+    monkeypatch.setattr(runner_module, "read_price_ranks", ranks)
+    env.fake.buying_power = D(0)
+    await env.run(arm=arm)
+    assert not env.recorder.rows[intent.client_order_id].meta.get("comparison_adopted")
+    env.fake.buying_power = D(100000)
+    await env.run(arm=arm)
+    start, end = env.fake.now, env.fake.now + timedelta(hours=1)
+
+    def metrics():
+        return summarize(env.recorder.rows.values(), venue=VENUE, start=start, end=end)[
+            "arms"
+        ][arm]
+
+    assert env.recorder.rows[intent.client_order_id].strategy_id == legacy_strategy
+    assert metrics()["entries"] == 1
+    assert metrics()["open_positions"] == 1
+    env.fake.fill(env.cid("target", arm=arm))
+    await env.run(arm=arm)
+    assert metrics()["closed_round_trips"] == 1
+    assert metrics()["open_positions"] == 0
+    assert D(metrics()["net_pnl"]) == D("19.79")

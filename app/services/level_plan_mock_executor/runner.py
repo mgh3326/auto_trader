@@ -662,7 +662,18 @@ class Executor:
                 plan, action.leg, "preflight_refused", **{**note, "reason": refusal}
             )
             return False
-        if not await self.recorder.claim(cid):
+        adopt = (
+            self.adapter.venue == VENUE_ALPACA_PAPER
+            and self.arm in ARMS
+            and action.leg == "entry"
+            and row.strategy_id != f"level_plan.v1.{self.arm}"
+        )
+        claimed = (
+            await self.recorder.claim(cid, comparison_adopted=True)
+            if adopt
+            else await self.recorder.claim(cid)
+        )
+        if not claimed:
             self._note(plan, action.leg, "replayed", **note)
             return False
         self.report.entries_started += action.leg == "entry"
