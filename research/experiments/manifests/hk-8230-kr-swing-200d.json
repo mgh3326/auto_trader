@@ -1,0 +1,129 @@
+{
+  "manifest_format": "experiment-manifest/v1",
+  "hypothesis_id": "HK-8230-kr-swing-200d",
+  "version": 1,
+  "title": "KR swing: 200-session breakout with bullish alignment and a traded-value floor",
+  "question": "On the kr-corpus-v1 main-scope PIT panel, does a confirmed close above the prior 200-session highest high, with SMA20 > SMA60 > SMA120 and a 20-session median traded value of at least 3,000,000,000 KRW, entered at the next regular-session open, return more after a 25 bp round trip than breakout alone (B) and than the same count chosen by relative strength x traded value rank (C)?",
+  "status": "draft",
+  "markets": [
+    "kr"
+  ],
+  "hashes": {
+    "preregistration_text": "hk:doc decision/2026-12-03/at-kr-swing-200d-hypothesis",
+    "preregistration_sha256": "453677b63a82b53d0d090d1ce11bb7ad73f2a9dab474add9fe76162940f5accb",
+    "dataset_manifest_sha256_kr": "b92840df072bb947ef678b07a5f3c2ee82851e746639aa92f34d063dd8cfffea",
+    "dataset_parquet_sha256_kr": "8c52275fa01f4e0540aeb4959bd217efd5d184cf135731748753b282c3e74859",
+    "evaluation_contract": "research/kr_swing/ (signals.py, outcomes.py, summary.py); every number is a literal in research/kr_swing/config.py",
+    "code_sha": {
+      "pending": "The report records the code commit and tree state at each run; a prospective test window pins the frozen commit in a later manifest version."
+    },
+    "policy": "Research only: no trading_policy key is read or changed.",
+    "cost_table": "Fixed 25 bp round trip (0.0025), applied once to every entered trade."
+  },
+  "features": [
+    {
+      "name": "Prior-200-session highest high and signal-session confirmed close",
+      "available_at": "At the signal session t close: the close of t and the highs of sessions t-200..t-1; a bar is available at 16:00 KST of its own session (export available_at). At least 180 of the 200 prior highs must be known.",
+      "source": "kr_daily_causal.v1.parquet (kr-delist-repair-v1 export of kr-corpus-v1 main scope)"
+    },
+    {
+      "name": "SMA20, SMA60, SMA120 of closes through t",
+      "available_at": "At the signal session t close; each window needs at least 90% known closes; sessions after t are never read.",
+      "source": "kr_daily_causal.v1.parquet"
+    },
+    {
+      "name": "20-session median traded value (close x volume proxy)",
+      "available_at": "At the signal session t close; known on at least 18 of the 20 sessions; a no-trade session counts as 0, an invalid_ohlc session is unknown.",
+      "source": "kr_daily_causal.v1.parquet"
+    },
+    {
+      "name": "60-session relative strength for group C",
+      "available_at": "At the signal session t close: close_t / close_(t-60) - 1, unknown when either close is unknown.",
+      "source": "kr_daily_causal.v1.parquet"
+    }
+  ],
+  "labels": [
+    {
+      "name": "net_return_d1_d5_d20",
+      "definition": "Entry at the next regular-session open (t+1); unfilled when that open is above the signal close x 1.03. D+k = close of session t+k / entry open - 1 - 0.0025, for k = 1, 5, 20 (the entry session is D+1). A listing that ends inside the window settles at its last known close and is counted apart; an incomplete window is in-window and counted apart.",
+      "horizon_sessions": 20
+    },
+    {
+      "name": "first_touch_target_stop_mfe_mae",
+      "definition": "First touch within the 20 sessions from the entry session of +10% target or -7% stop from the entry open, from daily high/low; both on one bar is unresolved; an unknown bar before a touch is unknown. MFE/MAE are the gross extreme high/low over a complete window. Reported apart from the close-to-close label (OHLC-triggered).",
+      "horizon_sessions": 20
+    }
+  ],
+  "calendar": {
+    "kr": "XKRX"
+  },
+  "splits": {
+    "scheme": "Exploration signal dates 2015-01-01..2022-12-31 (rule has no fitted parameter, so no train/validation fold). Diagnostic signal dates 2023-01-01..2024-12-31, already exposed (ROB-1441 audit) and read once with the explicit diagnostic flag; it is not a sealed test. Outcomes never read past their split's last session, so no 20-session label window crosses a boundary. The kr-corpus sealed holdout 2025-01-01..2026-07-31 is never read; the kr-corpus holdout guard runs before every read.",
+    "rules_doc": "docs/research/experiment-split-leakage-rules.md",
+    "purge_sessions": 20,
+    "gap_sessions": 20,
+    "folds": [],
+    "test": {
+      "kind": "prospective_seal",
+      "period": {
+        "pending": "Starts 2026-12-04 (forward recorder hk 8231 records each day's passes); the end date is fixed in a later manifest version at the freeze and is never extended."
+      },
+      "exposure_audit": "2015-2022 is exploration. 2023-2024 was exposed by earlier experiments (research/experiments/reports/rob-1441-kr-boosting-baseline.md exposure audit) and is diagnostic only. 2025-01..2026-07 is the corpus sealed holdout and is not opened.",
+      "seal_rule": "The verdict comes from the forward window only. Before reading the forward window, register one test_looks row and increment k in the same commit. The replay's own 2023-2024 diagnostic read is registered as a look (k=1) and is never a verdict."
+    }
+  },
+  "candidate_policies": [
+    {
+      "id": "A",
+      "description": "Rule: confirmed close > prior-200 highest high AND SMA20 > SMA60 > SMA120 AND 20-session median traded value >= 3,000,000,000 KRW; entry at the next regular-session open."
+    },
+    {
+      "id": "B",
+      "description": "Breakout only on the same dates (no alignment, no floor); entry as A. B_floor (breakout + floor) is an extra row."
+    },
+    {
+      "id": "C",
+      "description": "Per date, the same count as A chosen by the product of percentile ranks of the 60-session return and the 20-session median traded value among floor-passing confirmed bars; entry as A."
+    }
+  ],
+  "costs_fills": {
+    "cost_table": "25 bp round trip, once per entered trade; no slippage model beyond the 3% unfilled cap.",
+    "fill_models": [
+      "next regular-session open; unfilled when open > signal close x 1.03",
+      "daily-bar first touch of +10% / -7% (optimistic touch; same-bar is unresolved because the corpus has no minute bars)"
+    ]
+  },
+  "tuning_budget": {
+    "max_configurations": 1,
+    "search": "None. Every threshold (200, 20/60/120, 3e9, 1.03, +10%, -7%, 25 bp, horizons 1/5/20) is fixed before any data is read."
+  },
+  "seeds": [
+    0
+  ],
+  "metrics": {
+    "primary": "D+20 mean and median net return of A against B and C on the same dates; the forward record decides, not the replay.",
+    "secondary": [
+      "signals, entries and unfilled rate by split and group",
+      "D+1 and D+5 mean and median net return",
+      "target and stop first-touch rates and the unresolved same-bar rate (OHLC-triggered, reported apart)",
+      "MFE and MAE over complete 20-session windows",
+      "in-window samples apart from completed ones"
+    ],
+    "family": [
+      "KR 200-session breakout swing rule"
+    ],
+    "alpha": "0.05",
+    "delta_min": "0"
+  },
+  "stopping_rules": [
+    "The corpus sealed holdout 2025-01..2026-07 is never opened; the holdout guard refuses it as an exception.",
+    "Never turn a missing bar, close, volume or outcome into zero, a miss or no-touch; record it as unknown and exclude it only from the metric that needs it.",
+    "OHLC-triggered results (target, stop, MFE, MAE, breakout on highs) are reported apart from close-to-close results and are not evidence of execution on their own.",
+    "The replay never changes a live gate, score, order, watch or scheduler; it is a research comparison.",
+    "The verdict is the forward window only; interim forward results are reported as INTERIM with no verdict."
+  ],
+  "cumulative_k": {
+    "prior_k": 0,
+    "source": "registry"
+  }
+}
