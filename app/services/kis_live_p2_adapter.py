@@ -23,6 +23,7 @@ async def submit(
     price: int,
     confirm: bool,
     before_send: Callable[[], Awaitable[None]],
+    quantity: int = 1,
 ) -> dict[str, Any]:
     from app.core.config import settings
     from app.mcp_server.tooling.order_execution import _place_order_impl
@@ -45,11 +46,11 @@ async def submit(
         "market": "kr",
         "side": side,
         "order_type": "limit",
-        "quantity": 1.0,
+        "quantity": float(quantity),
         "price": float(price),
         "strategy": "kis_live_p2_nxt",
         "reason": "hk 7373 NXT execution measurement",
-        "thesis": "Measure one-share limit-order execution in the NXT extended session.",
+        "thesis": "Measure limit-order execution in the NXT extended session.",
         "client_order_id": signal_id,
         "correlation_id": signal_id,
     }
@@ -62,7 +63,14 @@ async def submit(
         }
     tracker = OrderSendOutcomeTracker()
     with pilot_dispatch(
-        PilotDispatch(symbol, side, price, before_send, account_ref=account_ref),
+        PilotDispatch(
+            symbol,
+            side,
+            price,
+            before_send,
+            account_ref=account_ref,
+            quantity=quantity,
+        ),
         confirm=confirm,
     ):
         try:
@@ -123,6 +131,7 @@ async def cancel(
     price: int,
     confirm: bool,
     before_send: Callable[[], Awaitable[None]],
+    quantity: int = 1,
 ) -> dict[str, Any]:
     from app.services.brokers.kis import KISClient
 
@@ -134,12 +143,13 @@ async def cancel(
         identity.order_no,
         identity.branch_no,
         account_ref,
+        quantity,
     )
     with pilot_dispatch(dispatch, confirm=confirm):
         return await KISClient().cancel_korea_order(
             order_number=identity.order_no,
             stock_code=symbol,
-            quantity=1,
+            quantity=quantity,
             price=price,
             order_type=side,
             krx_fwdg_ord_orgno=identity.branch_no,
@@ -223,6 +233,7 @@ async def recorded_fill_details(
     order_no: str,
     claimed_at: datetime,
     fill_price: int,
+    quantity: int = 1,
 ) -> dict[str, str]:
     from sqlalchemy import func, select
 
@@ -252,7 +263,11 @@ async def recorded_fill_details(
                 )
             )
         ).all()
-    if len(rows) != 1 or rows[0].filled_qty != 1 or rows[0].filled_price != fill_price:
+    if (
+        len(rows) != 1
+        or rows[0].filled_qty != quantity
+        or rows[0].filled_price != fill_price
+    ):
         return {}
     row = rows[0]
     details = {}
@@ -281,9 +296,9 @@ async def ensure_order_ledger(
         instrument_type="equity_kr",
         side=claim.side,
         order_type="limit",
-        quantity=1,
+        quantity=claim.quantity,
         price=claim.price,
-        amount=claim.price,
+        amount=claim.price * claim.quantity,
         currency="KRW",
         order_no=identity.order_no,
         order_time=order_time,
@@ -325,4 +340,5 @@ async def owns_pilot_order(
         price=claim.price,
         claimed_at=claim.sent_from,
         repair_branch=repair_branch,
+        quantity=claim.quantity,
     )

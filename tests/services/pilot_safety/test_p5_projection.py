@@ -331,3 +331,48 @@ async def test_p4_recovered_fill_uses_earlier_covering_income_snapshot():
         fingerprint="a" * 64,
     )
     assert ledger.realized == Decimal(-5)
+
+
+@pytest.mark.asyncio
+async def test_p6_realized_scales_gross_and_reserved_cost_with_the_claim_quantity():
+    """hk 8217: a multi-share P6 round trip counts all of its shares."""
+    from app.services.kis_us_daymarket_pilot.limits import reserve_leg_cost
+    from app.services.pilot_safety.journal_pnl import p6_ledger
+
+    buy = {"side": "buy", "quantity": 8}
+    sell = {"side": "sell", "quantity": 8, "entry_price": "181.15"}
+    ledger = await p6_ledger(
+        Rows(
+            [
+                ("b", "claim", None, buy),
+                ("b", "filled", None, {"fill_price": "181.15"}),
+                ("s", "claim", None, sell),
+                ("s", "filled", None, {"fill_price": "181.25"}),
+            ]
+        )
+    )
+    costs = (
+        reserve_leg_cost(
+            side="buy", fill_price=Decimal("181.15"), quantity=8
+        ).loss_gate_cost
+        + reserve_leg_cost(
+            side="sell", fill_price=Decimal("181.25"), quantity=8
+        ).loss_gate_cost
+    )
+    # Gross (181.25 - 181.15) x 8, not x 1.
+    assert ledger.realized == Decimal("0.80") - costs
+    one_share = await p6_ledger(
+        Rows(
+            [
+                ("b", "claim", None, {"side": "buy"}),
+                ("b", "filled", None, {"fill_price": "181.15"}),
+                ("s", "claim", None, {"side": "sell", "entry_price": "181.15"}),
+                ("s", "filled", None, {"fill_price": "181.25"}),
+            ]
+        )
+    )
+    # A claim written before hk 8217 carries no quantity and counts one share.
+    assert one_share.realized == Decimal("0.10") - (
+        reserve_leg_cost(side="buy", fill_price=Decimal("181.15")).loss_gate_cost
+        + reserve_leg_cost(side="sell", fill_price=Decimal("181.25")).loss_gate_cost
+    )

@@ -24,6 +24,7 @@ BUY = {
     "symbol": "000270",
     "session": "nxt_pre",
     "price": 96_000,
+    "quantity": 10,
 }
 
 pytestmark = pytest.mark.asyncio

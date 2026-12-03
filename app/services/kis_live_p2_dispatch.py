@@ -9,7 +9,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from app.services.kis_live_p2_limits import P2_PRICE_CAP
+from app.services.kis_live_p2_limits import P2_PRICE_CAP, p2_order_quantity
 
 GATE = "KIS_LIVE_P2_NXT_ENABLED"
 
@@ -31,6 +31,7 @@ class PilotDispatch:
     order_no: str | None = None
     branch_no: str | None = None
     account_ref: str | None = None
+    quantity: int = 1
     _started: bool = field(default=False, init=False, repr=False)
 
 
@@ -77,9 +78,11 @@ def current_pilot_dispatch(
         or order.account_ref is None
         or order.account_ref != account_ref
         or type(quantity) is not int
-        or quantity != 1
+        or quantity != order.quantity
+        or quantity < 1
         or type(price) is not int
         or not 0 < price <= P2_PRICE_CAP
+        or (side == "buy" and quantity != p2_order_quantity(price))
         or (symbol, side, price, order_no, branch_no)
         != (order.symbol, order.side, order.price, order.order_no, order.branch_no)
     ):

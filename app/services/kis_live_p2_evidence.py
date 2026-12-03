@@ -44,8 +44,11 @@ class OrderClaim:
     price: int
     sent_from: datetime
     sent_through: datetime
+    quantity: int = 1
 
     def __post_init__(self) -> None:
+        if type(self.quantity) is not int or self.quantity < 1:
+            raise ValueError("P2 requires a positive whole share quantity")
         if (
             self.sent_from.utcoffset() is None
             or self.sent_through.utcoffset() is None
@@ -70,7 +73,7 @@ def resolve_lost_ack(
         "pdno": claim.symbol,
         "sll_buy_dvsn_cd": "02" if claim.side == "buy" else "01",
         "ord_dvsn_cd": "00",
-        "ord_qty": "1",
+        "ord_qty": str(claim.quantity),
         "ord_unpr": str(claim.price),
         "excg_id_dvsn_cd": "NXT",
     }
@@ -164,7 +167,8 @@ def read_confirmed_order(
             return None
         filled = row.get("tot_ccld_qty")
         remaining = row.get("rmn_qty")
-        if filled == "1" and remaining == "0":
+        quantity = str(claim.quantity)
+        if filled == quantity and remaining == "0":
             price = row.get("avg_prvs")
             if (
                 not isinstance(price, str)
@@ -175,19 +179,19 @@ def read_confirmed_order(
             fill_price = int(price)
             if (
                 fill_price <= 0
-                or row.get("tot_ccld_amt") != str(fill_price)
+                or row.get("tot_ccld_amt") != str(fill_price * claim.quantity)
                 or (claim.side == "buy" and fill_price > claim.price)
                 or (claim.side == "sell" and fill_price < claim.price)
             ):
                 return None
             observed.add(OrderReadback("filled", order_time, fill_price))
         elif filled == "0" and (
-            (remaining == "0" and row.get("cnc_cfrm_qty") == "1") or linked_cancel
+            (remaining == "0" and row.get("cnc_cfrm_qty") == quantity) or linked_cancel
         ):
             observed.add(OrderReadback("cancelled", order_time))
-        elif filled == "0" and remaining == "0" and row.get("rjct_qty") == "1":
+        elif filled == "0" and remaining == "0" and row.get("rjct_qty") == quantity:
             observed.add(OrderReadback("rejected", order_time))
-        elif filled == "0" and remaining == "1" and row.get("cncl_yn") == "N":
+        elif filled == "0" and remaining == quantity and row.get("cncl_yn") == "N":
             observed.add(OrderReadback("open", order_time))
         else:
             return None

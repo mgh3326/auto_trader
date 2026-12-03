@@ -14,7 +14,7 @@ from typing import Any, Literal
 
 from app.services import kis_live_p2_toss_adapter as toss
 from app.services.kis_live_p2_evidence import OrderClaim, session_deadlines
-from app.services.kis_live_p2_journal import PilotEvent, PilotJournal
+from app.services.kis_live_p2_journal import PilotEvent, PilotJournal, payload_quantity
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,7 +39,7 @@ def _matches_claim(claim: OrderClaim, cid: str, order: Any) -> bool:
         and str(order.side).upper() == claim.side.upper()
         and str(order.order_type).upper() == "LIMIT"
         and order.price == Decimal(claim.price)
-        and order.quantity == Decimal(1)
+        and order.quantity == Decimal(claim.quantity)
         and order.client_order_id in (None, cid)
     )
 
@@ -73,14 +73,14 @@ def read_toss_order(
     filled = execution.get("filledQuantity")
     status = str(order.status).upper()
     order_time = str(order.ordered_at)
-    if status == "FILLED" and filled == Decimal(1):
+    if status == "FILLED" and filled == Decimal(claim.quantity):
         price = execution.get("averageFilledPrice")
         if (
             not isinstance(price, Decimal)
             or not price.is_finite()
             or price != price.to_integral_value()
             or price <= 0
-            or execution.get("filledAmount") not in (None, price)
+            or execution.get("filledAmount") not in (None, price * claim.quantity)
         ):
             return None
         fill_price = int(price)
@@ -138,6 +138,7 @@ async def recover_toss_leg(
         price=data["price"],
         sent_from=first.at,
         sent_through=first.at + timedelta(seconds=10),
+        quantity=payload_quantity(data),
     )
     now = clock()
     deadlines = session_deadlines(data["session"], first.at)
@@ -196,6 +197,7 @@ async def recover_toss_leg(
                 price=claim.price,
                 cid=cid,
                 order_id=order_id,
+                quantity=claim.quantity,
             )
         except Exception:
             ledger_bound = False
@@ -213,6 +215,7 @@ async def recover_toss_leg(
             {
                 "side": claim.side,
                 "fill_price": evidence.fill_price,
+                "quantity": claim.quantity,
                 "fill_time": costs.pop("fill_time", "[unverified]"),
                 "venue": fill_venue(execution.get("filledAt"), claim, deadlines.closes),
                 "order_no": order_id,

@@ -15,7 +15,14 @@ import pytest
 
 from app.services.kis_us_daymarket_pilot import runner
 from app.services.kis_us_daymarket_pilot.journal import MULTI_POSITION_GATE
-from app.services.kis_us_daymarket_pilot.limits import GATE
+from app.services.kis_us_daymarket_pilot.limits import (
+    DAILY_LOSS_LIMIT_USD,
+    DAILY_ORDER_LIMIT,
+    GATE,
+    order_quantity,
+    reserve_leg_cost,
+    worst_case_round_trip_loss,
+)
 from app.services.kis_us_daymarket_pilot.session import KST
 
 from .fakes import (
@@ -50,7 +57,7 @@ def _buy(symbol: str, price: str) -> dict:
         "exchange": "NASD",
         "side": "buy",
         "price": price,
-        "quantity": 1,
+        "quantity": order_quantity(Decimal(price)),
         "entry_signal_id": None,
         "entry_price": None,
     }
@@ -68,7 +75,7 @@ async def _carried_nvda(journal, at: datetime = YESTERDAY) -> None:
             "symbol": "NVDA",
             "entry_price": "181.15",
             "reason": "blocked_by_loss_sell_guard",
-            "quantity": 1,
+            "quantity": 8,
         },
     )
 
@@ -113,8 +120,9 @@ async def test_exit_carried_into_the_next_session_is_sent_by_its_own_run(gate_on
     after = await journal.snapshot(START)
     assert after.open_positions == ()
     assert after.orders_today == 1
-    # Gross 0.10 counted today; only the sell leg's cost is today's.
-    assert after.gross_realized_today == Decimal("0.10")
+    # Gross 0.10 x 8 counted today; only the sell leg's cost is today's.
+    assert [(s["side"], s["quantity"]) for s in broker.sent] == [("sell", 8)]
+    assert after.gross_realized_today == Decimal("0.10") * 8
 
 
 @pytest.mark.asyncio
@@ -190,7 +198,7 @@ async def test_exit_slot_cap_blocks_entry_and_records_the_reason(gate_on):
     would be 11 > 10, so the entry is refused (without NVDA, 8 + 2 fits)."""
     journal, storage = memory_journal()
     await _carried_nvda(journal)
-    for n in range(8):
+    for n in range(DAILY_ORDER_LIMIT - 2):
         signal = f"r{n}"
         await journal.claim(signal, START, _buy("AAPL", "100"))
         await journal.append(signal, "rejected", START, {})
@@ -206,16 +214,16 @@ async def test_exit_slot_cap_blocks_entry_and_records_the_reason(gate_on):
     assert blocked.payload["other_open_positions"] == ["NVDA"]
     # The record is not an order: the count and pending state are unchanged.
     snapshot = await journal.snapshot(START)
-    assert snapshot.orders_today == 8 and snapshot.pending == ()
+    assert snapshot.orders_today == DAILY_ORDER_LIMIT - 2 and snapshot.pending == ()
 
 
 @pytest.mark.asyncio
 async def test_carried_exit_cost_is_reserved_against_the_daily_loss_cap(gate_on):
     journal, storage = memory_journal()
     await _carried_nvda(journal, at=START - timedelta(minutes=30))
-    # Net realized today: gross -97.05, costs 0.74 + 0.52 + NVDA buy 0.47 =
-    # -98.78. QQQ's round trip at 181.15 reserves 0.96 (-99.74 fits), but
-    # NVDA's open exit leg reserves another 0.49 (-100.23 does not).
+    # Net realized today is about -190.75: gross (254 - 290) x 5 = -180 plus
+    # three reserved legs. QQQ's own 8-share round trip reserves 7.57 (still
+    # inside -200), but NVDA's open 8-share exit leg reserves another 3.86.
     entry, exit_ = "loss-b", "loss-s"
     await journal.claim(entry, START, _buy("AAPL", "290"))
     await journal.append(entry, "ack", START, {"order_no": "8000000001"})
@@ -223,13 +231,28 @@ async def test_carried_exit_cost_is_reserved_against_the_daily_loss_cap(gate_on)
     await journal.claim(
         exit_,
         START,
-        _buy("AAPL", "192.95")
-        | {"side": "sell", "entry_signal_id": entry, "entry_price": "290"},
+        _buy("AAPL", "254")
+        | {
+            "side": "sell",
+            "quantity": 5,  # the entry's floor(1,500 / 290) shares
+            "entry_signal_id": entry,
+            "entry_price": "290",
+        },
     )
     await journal.append(exit_, "ack", START, {"order_no": "8000000002"})
-    await journal.append(exit_, "filled", START, {"fill_price": "192.95"})
+    await journal.append(exit_, "filled", START, {"fill_price": "254"})
     snapshot = await journal.snapshot(START)
     assert not snapshot.daily_loss_limit_reached
+    # QQQ's own round trip (8 shares at 181.15) and NVDA's open exit leg.
+    own_round_trip = worst_case_round_trip_loss(Decimal("181.15"), 8)
+    nvda_exit = reserve_leg_cost(
+        side="sell", fill_price=Decimal("181.15"), quantity=8
+    ).loss_gate_cost
+    assert snapshot.net_realized_today - own_round_trip > -DAILY_LOSS_LIMIT_USD
+    assert (
+        snapshot.net_realized_today - own_round_trip - nvda_exit
+        <= -DAILY_LOSS_LIMIT_USD
+    )
     broker = FakeBroker(
         books=[book(bid="181.15", ask="181.25", last="181.20")],
         held_by_symbol={"NVDA": Decimal(1)},
@@ -295,7 +318,7 @@ async def test_other_symbols_resting_order_is_polled_once_not_waited_on(gate_on)
         ({"usd": Decimal("0")}, "insufficient_usd_orderable", "insufficient_usd"),
         ({"usd": None}, "usd_orderable_unknown", "usd_orderable_unknown"),
         (
-            {"books": [book(bid="1000.00", ask="1000.01", last="1000.00")]},
+            {"books": [book(bid="1500.00", ask="1500.01", last="1500.00")]},
             "new_order_blocked",
             "price_above_cap",
         ),
@@ -468,7 +491,7 @@ class _RaceBroker(FakeBroker):
     async def _race(self, order_no):
         signal = "p6-20261130-NVDA-buy-01"
         payload = (
-            {"fill_price": "181.15", "filled_qty": 1}
+            {"fill_price": "181.15", "filled_qty": 8}
             if self.race_kind == "filled"
             else {"broker_status": "cancelled"}
         )
@@ -477,11 +500,15 @@ class _RaceBroker(FakeBroker):
             filled_state("181.15") if self.race_kind == "filled" else cancelled_state()
         ]
 
-    async def cancel(self, *, order_no, symbol, exchange, before_send):
+    async def cancel(self, *, order_no, symbol, exchange, quantity, before_send):
         if self.race_at == "before_claim":
             await self._race(order_no)
         result = await super().cancel(
-            order_no=order_no, symbol=symbol, exchange=exchange, before_send=before_send
+            order_no=order_no,
+            symbol=symbol,
+            exchange=exchange,
+            quantity=quantity,
+            before_send=before_send,
         )
         if self.race_at == "before_ack":
             await self._race(order_no)

@@ -35,10 +35,10 @@ from app.services.kis_us_daymarket_pilot.limits import (
     ENDS,
     EXCHANGES,
     PRICE_CAP_USD,
-    QUANTITY,
     SYMBOLS,
     LegCost,
     daily_loss_limit_reached,
+    order_quantity,
     reserve_leg_cost,
     worst_case_round_trip_loss,
 )
@@ -85,6 +85,7 @@ class OpenPosition:
     symbol: str
     exchange: str
     entry_price: Decimal
+    quantity: int = 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,6 +123,22 @@ def money(value: Any, name: str) -> Decimal:
     if not parsed.is_finite() or parsed <= 0:
         raise ValueError(f"{name} must be positive")
     return parsed
+
+
+def claim_quantity(claim: dict[str, Any]) -> int:
+    """Whole shares of a claim; claims written before hk 8217 are 1 share."""
+    quantity = claim.get("quantity", 1)
+    if type(quantity) is not int or quantity < 1:
+        raise ValueError("pilot claim quantity must be a positive whole share count")
+    return quantity
+
+
+def fill_quantity(claim: dict[str, Any], fill: dict[str, Any]) -> int:
+    """Filled shares of a fill event; an absent field means the claimed quantity."""
+    quantity = fill.get("filled_qty", claim_quantity(claim))
+    if type(quantity) is not int or quantity != claim_quantity(claim):
+        raise ValueError("pilot fill quantity must equal its claimed quantity")
+    return quantity
 
 
 def _stamp(now: datetime) -> datetime:
@@ -178,7 +195,7 @@ def build_snapshot(now: datetime, events: tuple[PilotEvent, ...]) -> PilotSnapsh
     costs: list[LegCost] = []
     gross = Decimal(0)
     orders_today = 0
-    entries: dict[str, tuple[dict[str, Any], Decimal]] = {}
+    entries: dict[str, tuple[dict[str, Any], Decimal, int]] = {}
     exited: set[str] = set()
     for signal_id, group in group_order_events(events).items():
         claim = group[0].payload
@@ -191,7 +208,11 @@ def build_snapshot(now: datetime, events: tuple[PilotEvent, ...]) -> PilotSnapsh
         if fill is not None:
             fill_price = money(fill.payload["fill_price"], "fill_price")
             if claim["side"] == "buy":
-                entries[signal_id] = (claim, fill_price)
+                entries[signal_id] = (
+                    claim,
+                    fill_price,
+                    fill_quantity(claim, fill.payload),
+                )
             else:
                 exited.add(claim["entry_signal_id"])
         if group[0].at.date() != today:
@@ -203,14 +224,16 @@ def build_snapshot(now: datetime, events: tuple[PilotEvent, ...]) -> PilotSnapsh
                     side=claim["side"],
                     fill_price=money(fill.payload["fill_price"], "fill_price"),
                     broker_fee=_fee(fill.payload),
+                    quantity=fill_quantity(claim, fill.payload),
                 )
             )
             if claim["side"] == "sell":
-                gross += money(fill.payload["fill_price"], "fill_price") - money(
-                    claim["entry_price"], "entry_price"
-                )
+                gross += (
+                    money(fill.payload["fill_price"], "fill_price")
+                    - money(claim["entry_price"], "entry_price")
+                ) * fill_quantity(claim, fill.payload)
     positions: list[OpenPosition] = []
-    for key, (claim, price) in entries.items():
+    for key, (claim, price, quantity) in entries.items():
         if key in exited:
             continue
         if any(p.symbol == claim["symbol"] for p in positions):
@@ -226,6 +249,7 @@ def build_snapshot(now: datetime, events: tuple[PilotEvent, ...]) -> PilotSnapsh
                 symbol=claim["symbol"],
                 exchange=claim["exchange"],
                 entry_price=price,
+                quantity=quantity,
             )
         )
     return PilotSnapshot(
@@ -279,12 +303,13 @@ def check_claim(
         raise ValueError("pilot claim symbol is outside the locked set")
     if payload.get("exchange") not in EXCHANGES:
         raise ValueError("pilot claim requires a US exchange code")
-    if payload.get("quantity") != QUANTITY:
-        raise ValueError("pilot claim quantity must be exactly one share")
+    quantity = claim_quantity(payload)
     price = money(payload.get("price"), "price")
     if payload.get("side") == "buy" and price > PRICE_CAP_USD:
         raise ValueError("pilot claim price is above the locked cap")
     side = payload.get("side")
+    if side == "buy" and quantity != order_quantity(price):
+        raise ValueError("pilot buy quantity must follow the locked notional rule")
     position = snapshot.position_for(payload["symbol"])
     others = [p for p in snapshot.open_positions if p.symbol != payload["symbol"]]
     if side == "buy":
@@ -313,7 +338,9 @@ def check_claim(
         # remaining realized loss is bounded by its exit leg's cost.
         open_exit_costs = sum(
             (
-                reserve_leg_cost(side="sell", fill_price=p.entry_price).loss_gate_cost
+                reserve_leg_cost(
+                    side="sell", fill_price=p.entry_price, quantity=p.quantity
+                ).loss_gate_cost
                 for p in snapshot.open_positions
             ),
             start=Decimal(0),
@@ -321,7 +348,7 @@ def check_claim(
         projected = (
             snapshot.net_realized_today
             - open_exit_costs
-            - worst_case_round_trip_loss(price)
+            - worst_case_round_trip_loss(price, quantity)
         )
         if projected <= -DAILY_LOSS_LIMIT_USD:
             raise PilotJournalBlocked(
@@ -333,6 +360,7 @@ def check_claim(
             or payload.get("entry_signal_id") != position.signal_id
             or payload.get("symbol") != position.symbol
             or payload.get("entry_price") != str(position.entry_price)
+            or quantity != position.quantity
         ):
             raise PilotJournalBlocked(
                 "sell must match the open filled pilot entry", "exit_mismatch"
@@ -388,6 +416,7 @@ def check_append(
             raise PilotJournalBlocked(f"{kind} requires a confirmed order")
         if kind == "filled":
             fill_price = money(payload.get("fill_price"), "fill_price")
+            fill_quantity(claim, payload)
             _fee(payload)
             limit = daytime_limit_price(money(claim["price"], "price"))
             if (claim["side"] == "buy" and fill_price > limit) or (
