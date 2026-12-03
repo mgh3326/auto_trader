@@ -856,6 +856,15 @@ class BaseKISClient:
                     await pre_send_hook()
                 if send_outcome is not None:
                     send_outcome.mark_dispatched()
+                if method.upper() == "POST" and api_name in {
+                    "order_korea_stock",
+                    "cancel_korea_order",
+                }:
+                    from .domestic_attempt import current_attempt
+
+                    attempt_evidence = current_attempt()
+                    if attempt_evidence is not None:
+                        attempt_evidence.dispatched()
                 # Cancellation-phase high-water mark: once any HTTP attempt has
                 # started for this dispatch, it stays True across retries.
                 if _phase is not None:
@@ -889,6 +898,8 @@ class BaseKISClient:
                         pass
 
                 if status_code == 429:
+                    if attempt >= max_retries:
+                        break
                     retry_after = _safe_parse_retry_after(
                         response.headers.get("Retry-After")
                     )

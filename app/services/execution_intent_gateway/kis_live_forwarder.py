@@ -5,7 +5,7 @@ from __future__ import annotations
 import hmac
 import logging
 from collections.abc import Callable, Mapping
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -42,7 +42,7 @@ def _wire_account_ref() -> tuple[str | None, str | None]:
     context = DOMESTIC_SEND_CONTEXT.get()
     if context is None:
         return None, None
-    cano, product, venue = context
+    cano, product, venue = context[:3]
     return account_reference(settings, (cano, product)), venue
 
 
@@ -50,26 +50,38 @@ def _not_sent(reason: str) -> ForwardResult:
     return ForwardResult(False, None, {"success": False}, not_sent_reason=reason)
 
 
-def _broker_proved_no_order(tracker: Any) -> bool:
-    from app.services.brokers.kis.send_outcome import OrderSendDisposition
+def _wire_terms() -> tuple[int | None, int | None]:
+    from app.services.brokers.kis.pre_send import DOMESTIC_SEND_CONTEXT
 
-    status = tracker.last_http_status
-    return tracker.disposition is OrderSendDisposition.NOT_CREATED and (
-        status is None or (type(status) is int and 200 <= status < 500)
-    )
+    context = DOMESTIC_SEND_CONTEXT.get()
+    if context is None:
+        return None, None
+    try:
+        return int(context[3]), int(context[4])
+    except (TypeError, ValueError):
+        return None, None
 
 
-def _result_has_order_id(result: Mapping[str, Any]) -> bool:
-    execution = result.get("execution")
-    return any(result.get(key) for key in ("order_id", "odno", "ord_no")) or (
-        isinstance(execution, Mapping)
-        and any(execution.get(key) for key in ("order_id", "odno", "ord_no"))
-    )
+def _wire_cancel_identity() -> tuple[str | None, str | None, str | None, str | None]:
+    from app.services.brokers.kis.pre_send import DOMESTIC_SEND_CONTEXT
+
+    context = DOMESTIC_SEND_CONTEXT.get()
+    return context[5:] if context is not None else (None, None, None, None)
+
+
+def _failed_attempt(attempt: Any, gate: Any) -> ForwardResult:
+    from app.services.brokers.kis.domestic_attempt import AttemptState
+
+    if attempt.state is AttemptState.REJECTED:
+        return _not_sent(Refusal.BROKER_REJECTED.value)
+    if attempt.state is AttemptState.NOT_DISPATCHED:
+        return _not_sent(gate.refusal or Refusal.LOWER_GUARD_REFUSED.value)
+    return ForwardResult(False, None, {"success": False})
 
 
 async def _regular_order_is_open(
     intent: IntentSnapshot, order_id: str, quantity: int, price: int
-) -> bool:
+) -> str | None:
     """Bind the cancellation to the current broker order's complete terms."""
     from app.services.brokers.kis import KISClient
 
@@ -88,16 +100,23 @@ async def _regular_order_is_open(
                 and Decimal(str(row.get("ord_unpr"))) == price
             )
         except (InvalidOperation, ValueError):
-            return False
-        matches.append(same_terms)
-    return matches == [True]
+            return None
+        branch = str(row.get("ord_gno_brno") or "").strip()
+        matches.append(branch if same_terms and branch else None)
+    return matches[0] if len(matches) == 1 else None
 
 
 class _EdgeGate:
     """Re-read authority at the HTTP edge and retain its registry lock until return."""
 
     def __init__(
-        self, owner: KisLiveForwarder, intent: IntentSnapshot, *, cancel: bool
+        self,
+        owner: KisLiveForwarder,
+        intent: IntentSnapshot,
+        *,
+        cancel: bool,
+        quantity: int | None = None,
+        price: int | None = None,
     ):
         self.owner = owner
         self.intent = intent
@@ -105,6 +124,11 @@ class _EdgeGate:
         self.passed = False
         self.refusal: str | None = None
         self.routed_venue: str | None = None
+        self.quantity = quantity
+        self.price = price
+        self.order_no: str | None = None
+        self.branch_no: str | None = None
+        self.order_day: date | None = None
         self._session_cm: Any = None
         self._session: Any = None
 
@@ -144,7 +168,7 @@ class _EdgeGate:
         from app.services.brokers.kis.pre_send import PreSendFreshnessError
 
         if self.passed:
-            raise PreSendFreshnessError((Refusal.LOWER_GUARD_REFUSED.value,))
+            raise RuntimeError("a second KIS mutation is not permitted")
         try:
             refusal = await self._check()
         except Exception as exc:  # noqa: BLE001 - an unreadable guard cannot authorize
@@ -163,12 +187,28 @@ class _EdgeGate:
         actual, route = _wire_account_ref()
         if not _same_ref(self.intent.plan_account_ref, actual):
             return Refusal.ACCOUNT_MISMATCH.value
+        quantity, price = _wire_terms()
+        if price != self.price or (not self.cancel and quantity != self.quantity):
+            return Refusal.LOWER_GUARD_REFUSED.value
+        if self.cancel and (
+            quantity is None
+            or self.quantity is None
+            or not 0 < quantity <= self.quantity
+            or self.order_day != self.owner.clock().astimezone(KST).date()
+            or _wire_cancel_identity()
+            != (self.intent.symbol, self.intent.side, self.order_no, self.branch_no)
+        ):
+            return Refusal.LOWER_GUARD_REFUSED.value
         if route not in (
             {"NXT"} if self.intent.plan_venue == "NXT" else {"KRX", "SOR"}
         ):
             return Refusal.VENUE_UNAVAILABLE.value
         self.routed_venue = route
         if self.cancel:
+            if self.intent.plan_venue == "NXT" and not self.owner._nxt_cancel_window(
+                self.intent
+            ):
+                return Refusal.SESSION_CLOSED.value
             return None
         if not await self.owner.session_allowed(self.intent):
             return Refusal.SESSION_CLOSED.value
@@ -251,6 +291,15 @@ class KisLiveForwarder:
         deadlines = session_deadlines(intent.plan_session, now)
         return deadlines.opens <= now < deadlines.new_order_cutoff
 
+    def _nxt_cancel_window(self, intent: IntentSnapshot) -> bool:
+        from app.services.kis_live_p2_evidence import session_deadlines
+
+        if intent.plan_session not in ("nxt_pre", "nxt_after"):
+            return False
+        now = self.clock().astimezone(KST)
+        deadlines = session_deadlines(intent.plan_session, now)
+        return deadlines.opens <= now < deadlines.cancel_cutoff
+
     async def session_allowed(self, intent: IntentSnapshot) -> bool:
         from app.services.kis_live_p2_adapter import active_session, nxt_eligible
 
@@ -311,6 +360,14 @@ class KisLiveForwarder:
     async def submit(
         self, intent: IntentSnapshot, request: SubmitChild
     ) -> ForwardResult:
+        from app.services.brokers.kis.domestic_attempt import domestic_attempt
+
+        with domestic_attempt() as attempt:
+            return await self._submit(intent, request, attempt)
+
+    async def _submit(
+        self, intent: IntentSnapshot, request: SubmitChild, attempt: Any
+    ) -> ForwardResult:
         from app.core.config import settings
         from app.mcp_server.tooling.order_execution import _place_order_impl
         from app.mcp_server.tooling.orders_kis_variants import (
@@ -337,32 +394,41 @@ class KisLiveForwarder:
         refusal = await self._initial_refusal(intent, cancel=False)
         if refusal:
             return _not_sent(refusal)
-        if intent.plan_venue == "NXT" and settings.order_approval_hash_mode == "off":
-            return _not_sent(Refusal.LOWER_GUARD_REFUSED.value)
-        if (
-            intent.side == "buy"
-            and not (await _check_toss_warnings_for_kis_buy(intent.symbol)).ok
-        ):
-            return _not_sent(Refusal.LOWER_GUARD_REFUSED.value)
-        order = {
-            "symbol": intent.symbol,
-            "side": intent.side,
-            "market": "kr",
-            "order_type": "limit",
-            "quantity": float(request.quantity),
-            "price": float(request.limit_price_krw),
-            "strategy": intent.strategy,
-            "reason": f"intent_gateway:{intent.intent_id}",
-            "thesis": f"intent {intent.intent_id}: strategy {intent.strategy}",
-            "client_order_id": request.idempotency_key,
-        }
-        preview = await _place_order_impl(**order, dry_run=True)
-        approval_hash = preview.get("approval_hash")
-        if preview.get("success") is not True or not isinstance(approval_hash, str):
-            return _not_sent(Refusal.LOWER_GUARD_REFUSED.value)
-        gate = _EdgeGate(self, intent, cancel=False)
+        gate = _EdgeGate(
+            self,
+            intent,
+            cancel=False,
+            quantity=request.quantity,
+            price=request.limit_price_krw,
+        )
         tracker = OrderSendOutcomeTracker()
         try:
+            if (
+                intent.plan_venue == "NXT"
+                and settings.order_approval_hash_mode == "off"
+            ):
+                return _not_sent(Refusal.LOWER_GUARD_REFUSED.value)
+            if (
+                intent.side == "buy"
+                and not (await _check_toss_warnings_for_kis_buy(intent.symbol)).ok
+            ):
+                return _not_sent(Refusal.LOWER_GUARD_REFUSED.value)
+            order = {
+                "symbol": intent.symbol,
+                "side": intent.side,
+                "market": "kr",
+                "order_type": "limit",
+                "quantity": float(request.quantity),
+                "price": float(request.limit_price_krw),
+                "strategy": intent.strategy,
+                "reason": f"intent_gateway:{intent.intent_id}",
+                "thesis": f"intent {intent.intent_id}: strategy {intent.strategy}",
+                "client_order_id": request.idempotency_key,
+            }
+            preview = await _place_order_impl(**order, dry_run=True)
+            approval_hash = preview.get("approval_hash")
+            if preview.get("success") is not True or not isinstance(approval_hash, str):
+                return _not_sent(Refusal.LOWER_GUARD_REFUSED.value)
             if intent.plan_venue == "NXT":
                 dispatch = PilotDispatch(
                     intent.symbol,
@@ -388,29 +454,13 @@ class KisLiveForwarder:
                     send_outcome=tracker,
                 )
         except Exception as exc:
-            if _broker_proved_no_order(tracker):
-                return _not_sent(
-                    Refusal.BROKER_REJECTED.value
-                    if tracker.last_http_status is not None
-                    else gate.refusal or Refusal.LOWER_GUARD_REFUSED.value
-                )
-            if gate.passed:
-                raise
-            logger.error(
-                "kis live order refused before send: error_class=%s", type(exc).__name__
-            )
-            return _not_sent(gate.refusal or Refusal.LOWER_GUARD_REFUSED.value)
+            logger.error("kis live order failed: error_class=%s", type(exc).__name__)
+            return _failed_attempt(attempt, gate)
         finally:
             await gate.close()
-        if not gate.passed:
-            return _not_sent(gate.refusal or Refusal.LOWER_GUARD_REFUSED.value)
+        if not gate.passed or not attempt.accepted_response:
+            return _failed_attempt(attempt, gate)
         order_id = result.get("order_id")
-        if not _result_has_order_id(result) and _broker_proved_no_order(tracker):
-            return _not_sent(
-                Refusal.BROKER_REJECTED.value
-                if tracker.last_http_status is not None
-                else Refusal.LOWER_GUARD_REFUSED.value
-            )
         accepted = (
             result.get("success") is True
             and result.get("broker_status") == "accepted"
@@ -432,6 +482,18 @@ class KisLiveForwarder:
 
     async def cancel(
         self, intent: IntentSnapshot, request: CancelChild, *, broker_order_id: str
+    ) -> ForwardResult:
+        from app.services.brokers.kis.domestic_attempt import domestic_attempt
+
+        with domestic_attempt() as attempt:
+            return await self._cancel(intent, request, broker_order_id, attempt)
+
+    async def _cancel(
+        self,
+        intent: IntentSnapshot,
+        request: CancelChild,
+        broker_order_id: str,
+        attempt: Any,
     ) -> ForwardResult:
         from app.mcp_server.tooling.orders_modify_cancel import cancel_order_impl
         from app.services.kis_live_p2_adapter import cancel as cancel_p2
@@ -466,10 +528,15 @@ class KisLiveForwarder:
                 != self.clock().astimezone(KST).date()
             ):
                 return _not_sent(Refusal.LOWER_GUARD_REFUSED.value)
+            gate.price = target.limit_price_krw
+            gate.quantity = target.quantity
+            gate.order_no = broker_order_id
+            gate.order_day = target.created_at.astimezone(KST).date()
             if intent.plan_venue == "NXT":
                 branch = (target.result or {}).get("krx_fwdg_ord_orgno")
                 if not branch:
                     return _not_sent(Refusal.LOWER_GUARD_REFUSED.value)
+                gate.branch_no = str(branch)
                 result = await cancel_p2(
                     identity=BrokerOrderIdentity(broker_order_id, str(branch)),
                     symbol=intent.symbol,
@@ -482,10 +549,15 @@ class KisLiveForwarder:
                 )
                 accepted = bool(result.get("odno"))
             else:
-                if not await _regular_order_is_open(
+                branch = await _regular_order_is_open(
                     intent, broker_order_id, target.quantity, target.limit_price_krw
-                ):
+                )
+                recorded_branch = (getattr(target, "result", None) or {}).get(
+                    "krx_fwdg_ord_orgno"
+                )
+                if not branch or (recorded_branch and str(recorded_branch) != branch):
                     return _not_sent(Refusal.LOWER_GUARD_REFUSED.value)
+                gate.branch_no = branch
                 result = await cancel_order_impl(
                     order_id=broker_order_id,
                     symbol=intent.symbol,
@@ -494,17 +566,15 @@ class KisLiveForwarder:
                 )
                 accepted = result.get("success") is True
         except Exception as exc:
-            if gate.passed:
-                raise
             logger.error(
-                "kis live cancel refused before send: error_class=%s",
+                "kis live cancel failed: error_class=%s",
                 type(exc).__name__,
             )
-            return _not_sent(gate.refusal or Refusal.LOWER_GUARD_REFUSED.value)
+            return _failed_attempt(attempt, gate)
         finally:
             await gate.close()
-        if not gate.passed:
-            return _not_sent(gate.refusal or Refusal.LOWER_GUARD_REFUSED.value)
+        if not gate.passed or not attempt.accepted_response:
+            return _failed_attempt(attempt, gate)
         return ForwardResult(
             accepted,
             broker_order_id if accepted else None,

@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
@@ -544,8 +544,6 @@ class SqlLedgerEvidenceReader:
         lineages = _lineages(children)
         if not lineages:
             return LedgerEvidence()
-        if intent.account == "kis_live":
-            return await self._read_live(intent, lineages)
         root_by_correlation = {order_correlation_id(root): root for root in lineages}
 
         orders_by_root: dict[str, list[LedgerOrder]] = {}
@@ -580,94 +578,6 @@ class SqlLedgerEvidenceReader:
             orders_by_root={key: tuple(value) for key, value in orders_by_root.items()},
             filled_by_order_day=filled_by_order_day,
             fill_floor_by_order_day=fill_floor,
-        )
-
-    async def _read_live(
-        self, intent: IntentSnapshot, lineages: dict[str, list[ChildSnapshot]]
-    ) -> LedgerEvidence:
-        from app.models.review import KISLiveOrderLedger
-
-        orders: dict[str, list[LedgerOrder]] = {}
-        confirmed_null_fill: set[str] = set()
-        async with self._session_factory() as session:
-            await session.execute(text("SET TRANSACTION READ ONLY"))
-            rows = await session.scalars(
-                select(KISLiveOrderLedger).where(
-                    KISLiveOrderLedger.account_mode == "kis_live",
-                    KISLiveOrderLedger.symbol == intent.symbol,
-                    KISLiveOrderLedger.side == intent.side,
-                    KISLiveOrderLedger.idempotency_key.in_(list(lineages)),
-                )
-            )
-            for row in rows:
-                if (
-                    row.status in {"cancelled", "expired"}
-                    and row.filled_qty is None
-                    and getattr(row, "reconciled_at", None) is not None
-                ):
-                    confirmed_null_fill.add(str(row.idempotency_key))
-                state = {
-                    "accepted": "accepted",
-                    "pending": "pending",
-                    "partial": "fill",
-                    "filled": "reconciled",
-                    "cancelled": "cancelled",
-                    "expired": "expired",
-                }.get(row.status, "anomaly")
-                try:
-                    filled = (
-                        _whole_shares(row.filled_qty)
-                        if row.filled_qty is not None
-                        else (0 if row.status in {"accepted", "pending"} else None)
-                    )
-                    if filled is not None and filled < 0:
-                        filled = None
-                except (InvalidOperation, TypeError, ValueError):
-                    filled = None
-                orders.setdefault(str(row.idempotency_key), []).append(
-                    LedgerOrder(
-                        order_no=row.order_no,
-                        status=row.status,
-                        lifecycle_state=state,
-                        filled_qty=filled,
-                        broker_cancel_confirmed=row.status == "cancelled",
-                    )
-                )
-            executed, floor = await self._executions(
-                session,
-                symbol=intent.symbol,
-                order_days=order_days_of(lineages, orders),
-                account_mode="live",
-                side=intent.side,
-            )
-            for root in confirmed_null_fill:
-                ledger_rows = orders[root]
-                if len(ledger_rows) != 1:
-                    continue
-                order = ledger_rows[0]
-                senders = _senders(lineages[root])
-                identity = lineage_orders(lineages[root], order)
-                if (
-                    len(senders) == 1
-                    and senders[0].state is ChildState.ACCEPTED
-                    and _order_number(senders[0].broker_order_id)
-                    == _order_number(order.order_no)
-                    and identity.identity_known
-                    and identity.current is not None
-                    and identity.current.key not in executed
-                    and identity.current.key not in floor
-                ):
-                    # The live terminal writers leave filled_qty NULL on a
-                    # broker-confirmed cancel/expiry. Only their own numbered,
-                    # dated order with no effective executions can mean zero.
-                    orders[root] = [replace(order, filled_qty=0)]
-            await session.rollback()
-        return LedgerEvidence(
-            orders_by_root={key: tuple(value) for key, value in orders.items()},
-            # Distinct websocket producers can report the same fill twice.
-            # A live order cannot be closed from that potentially inflated sum.
-            filled_by_order_day=floor,
-            fill_floor_by_order_day=floor,
         )
 
     async def read_fills(
@@ -788,13 +698,8 @@ class SqlLedgerEvidenceReader:
                 )
                 .where(
                     ExecutionLedger.broker == "kis",
-                    ExecutionLedger.account_mode
-                    == ("live" if intent.account == "kis_live" else "mock"),
-                    ExecutionLedger.venue.in_(
-                        ("krx", "nxt")
-                        if intent.account == "kis_live"
-                        else (intent.venue,)
-                    ),
+                    ExecutionLedger.account_mode == "mock",
+                    ExecutionLedger.venue == intent.venue,
                     ExecutionLedger.instrument_type == "equity_kr",
                     ExecutionLedger.symbol == intent.symbol,
                     ExecutionLedger.side == intent.side,
@@ -809,40 +714,27 @@ class SqlLedgerEvidenceReader:
 
     @staticmethod
     async def _executions(
-        session: AsyncSession,
-        *,
-        symbol: str,
-        order_days: Collection[OrderDay],
-        account_mode: str = "mock",
-        side: str | None = None,
+        session: AsyncSession, *, symbol: str, order_days: Collection[OrderDay]
     ) -> tuple[dict[OrderDay, int], dict[OrderDay, int]]:
         """``(executed, floor)`` per order, from one read of the in-effect rows."""
         if not order_days:
             return {}, {}
-        statement = select(
-            ExecutionLedger.broker_order_id,
-            ExecutionLedger.filled_qty,
-            ExecutionLedger.source,
-            ExecutionLedger.filled_at,
-        ).where(
-            ExecutionLedger.broker == "kis",
-            ExecutionLedger.account_mode == account_mode,
-            ExecutionLedger.symbol == symbol,
-            func.ltrim(ExecutionLedger.broker_order_id, "0").in_(
-                list({number.lstrip("0") for number, _ in order_days})
-            ),
-            execution_ledger_in_effect(),
-        )
-        if account_mode == "live":
-            if side not in {"buy", "sell"}:
-                raise ValueError("live execution evidence requires its side")
-            statement = statement.where(
-                ExecutionLedger.instrument_type == "equity_kr",
-                ExecutionLedger.side == side,
-                ExecutionLedger.currency == "KRW",
-                ExecutionLedger.venue.in_(("krx", "nxt")),
+        rows = await session.execute(
+            select(
+                ExecutionLedger.broker_order_id,
+                ExecutionLedger.filled_qty,
+                ExecutionLedger.source,
+                ExecutionLedger.filled_at,
+            ).where(
+                ExecutionLedger.broker == "kis",
+                ExecutionLedger.account_mode == "mock",
+                ExecutionLedger.symbol == symbol,
+                func.ltrim(ExecutionLedger.broker_order_id, "0").in_(
+                    list({number.lstrip("0") for number, _ in order_days})
+                ),
+                execution_ledger_in_effect(),
             )
-        rows = await session.execute(statement)
+        )
         fills = rows.tuples().all()
         return (
             executed_by_order_day(fills, order_days),

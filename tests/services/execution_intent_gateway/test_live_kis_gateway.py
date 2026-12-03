@@ -148,6 +148,25 @@ async def test_uncertain_live_child_is_journaled_before_send_and_never_resent():
 
 
 @pytest.mark.asyncio
+async def test_live_disable_still_replays_or_conflicts_an_existing_key():
+    gateway, store, broker, _, child, _ = gateway_harness()
+    broker.raises = TimeoutError()
+    first = await gateway.handle(child, confirm=True)
+    gateway._environment[KIS_LIVE_ENABLED_ENV] = "false"
+    replay = await gateway.handle(child, confirm=True)
+    conflict = await gateway.handle(
+        child.model_copy(update={"quantity": 2}), confirm=True
+    )
+    fresh = await gateway.handle(
+        child.model_copy(update={"idempotency_key": "new-key"}), confirm=True
+    )
+    assert first.status == replay.status == "uncertain" and replay.replayed
+    assert conflict.status == "conflict"
+    assert fresh.reason == "kis_live_disabled"
+    assert len(store.children) == len(broker.calls) == 1
+
+
+@pytest.mark.asyncio
 async def test_proven_unsent_live_child_replays_as_a_refusal():
     gateway, store, broker, _, child, _ = gateway_harness()
 
@@ -161,6 +180,47 @@ async def test_proven_unsent_live_child_replays_as_a_refusal():
     assert first.reason == second.reason == "strategy_not_live"
     assert second.replayed is True
     assert store.child(child.idempotency_key).state is ChildState.NOT_SENT
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "length,expected", [(40, "accepted"), (41, "refused"), (128, "refused")]
+)
+async def test_live_submit_key_must_fit_the_existing_order_ledger(length, expected):
+    gateway, _, broker, _, child, _ = gateway_harness()
+    child = child.model_copy(update={"idempotency_key": "x" * length})
+    result = await gateway.handle(child, confirm=True)
+    assert result.status == expected
+    if length > 40:
+        assert result.reason == "child_shape_invalid_for_account"
+        assert broker.calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "first_reason,expected", [("broker_rejected", "accepted"), (None, "refused")]
+)
+async def test_live_new_submit_uses_capacity_only_after_proven_no_order(
+    first_reason, expected
+):
+    gateway, _, broker, _, child, _ = gateway_harness()
+    child = child.model_copy(update={"quantity": 10})
+    calls = []
+
+    async def submit(intent, request):
+        calls.append(request.idempotency_key)
+        if len(calls) == 1:
+            return ForwardResult(False, None, {}, not_sent_reason=first_reason)
+        return ForwardResult(True, "123", {"success": True})
+
+    broker.submit = submit
+    first = await gateway.handle(child, confirm=True)
+    second = await gateway.handle(
+        child.model_copy(update={"idempotency_key": "second-key"}), confirm=True
+    )
+    assert first.status == ("refused" if first_reason else "uncertain")
+    assert second.status == expected
+    assert len(calls) == (2 if first_reason else 1)
 
 
 @pytest.mark.asyncio

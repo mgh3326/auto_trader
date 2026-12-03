@@ -223,20 +223,21 @@ class IntentGateway:
             return _refused(Refusal.CHILD_SHAPE_INVALID_FOR_ACCOUNT)
 
         live_kis = False
+        refuse_new: Refusal | None = None
         if "kis_live" in self._forwarders:
             journal = await self._store.read_intent_journal(request.intent_id)
             live_kis = journal is not None and journal.intent.account == "kis_live"
             if live_kis and not kis_live_enabled(self._environment):
-                return _refused(Refusal.KIS_LIVE_DISABLED)
-            if (
+                refuse_new = Refusal.KIS_LIVE_DISABLED
+            elif (
                 live_kis
                 and request.action != "cancel"
                 and self._live_kill_switch is None
             ):
-                return _refused(Refusal.SUBMISSIONS_KILLED)
+                refuse_new = Refusal.SUBMISSIONS_KILLED
 
         kill_mode: KillMode | None = None
-        if request.action != "cancel":
+        if request.action != "cancel" and refuse_new is None:
             kill_switch = self._live_kill_switch if live_kis else self._kill_switch
             assert kill_switch is not None
             kill_mode = (await read_effective_kill_switch(kill_switch)).mode
@@ -260,11 +261,15 @@ class IntentGateway:
 
         detect_started_at = time.perf_counter()
         now = self._clock()
+        reservation_options = (
+            {"refuse_new": refuse_new} if refuse_new is not None else {}
+        )
         reservation = await self._store.reserve(
             request,
             request_digest=contract_digest(request),
             now=now,
             decide=decide_child,
+            **reservation_options,
         )
         intent = reservation.intent
         if intent is not None:

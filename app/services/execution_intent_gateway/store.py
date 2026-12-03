@@ -95,7 +95,13 @@ class GatewayStore(Protocol):
     async def read_intent_journal(self, intent_id: UUID) -> IntentJournal | None: ...
 
     async def reserve(
-        self, request: Child, *, request_digest: str, decide: Decide, now: datetime
+        self,
+        request: Child,
+        *,
+        request_digest: str,
+        decide: Decide,
+        now: datetime,
+        refuse_new: Refusal | None = None,
     ) -> Reservation: ...
 
     async def finish(
@@ -404,7 +410,13 @@ class SqlAlchemyGatewayStore:
         return None if row is None else _child_snapshot(row)
 
     async def reserve(
-        self, request: Child, *, request_digest: str, decide: Decide, now: datetime
+        self,
+        request: Child,
+        *,
+        request_digest: str,
+        decide: Decide,
+        now: datetime,
+        refuse_new: Refusal | None = None,
     ) -> Reservation:
         key = request.idempotency_key
         async with self._session_factory() as session:
@@ -430,6 +442,10 @@ class SqlAlchemyGatewayStore:
             if existing is not None:
                 await session.rollback()
                 return _replay_or_conflict(existing, request_digest)
+
+            if refuse_new is not None:
+                await session.rollback()
+                return Reservation(refusal_without_row=refuse_new)
 
             rows = await session.scalars(
                 select(ExecutionChildRequest)

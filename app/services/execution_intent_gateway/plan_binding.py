@@ -206,11 +206,12 @@ class KisMockLedgerSettlement:
 
 
 class KisLiveLedgerSettlement:
-    """Only a terminal KIS live ledger row can settle a live order root."""
+    """Until final-fill recording lands, only a fully filled order settles."""
 
     async def terminal(
         self, session: AsyncSession, roots: Iterable[str]
     ) -> dict[str, bool]:
+        from app.models.execution_intent import ExecutionChildRequest, ExecutionIntent
         from app.models.review import KISLiveOrderLedger
 
         keys = list(roots)
@@ -221,14 +222,50 @@ class KisLiveLedgerSettlement:
                 KISLiveOrderLedger.idempotency_key,
                 KISLiveOrderLedger.status,
                 KISLiveOrderLedger.order_no,
-            ).where(
+                KISLiveOrderLedger.symbol,
+                KISLiveOrderLedger.side,
+                ExecutionChildRequest.broker_order_id,
+                ExecutionChildRequest.state,
+                ExecutionChildRequest.action,
+                ExecutionIntent.symbol,
+                ExecutionIntent.side,
+            )
+            .join(
+                ExecutionChildRequest,
+                ExecutionChildRequest.idempotency_key
+                == KISLiveOrderLedger.idempotency_key,
+            )
+            .join(
+                ExecutionIntent, ExecutionIntent.id == ExecutionChildRequest.intent_id
+            )
+            .where(
                 KISLiveOrderLedger.account_mode == "kis_live",
+                ExecutionIntent.account == "kis_live",
                 KISLiveOrderLedger.idempotency_key.in_(keys),
             )
         )
         result: dict[str, bool] = {}
-        for key, status, order_no in rows:
-            settled = bool(order_no) and status in {"filled", "cancelled", "expired"}
+        for (
+            key,
+            status,
+            order_no,
+            symbol,
+            side,
+            child_order_no,
+            child_state,
+            child_action,
+            intent_symbol,
+            intent_side,
+        ) in rows:
+            settled = bool(
+                status == "filled"
+                and order_no
+                and order_no == child_order_no
+                and symbol == intent_symbol
+                and side == intent_side
+                and child_state == "accepted"
+                and child_action == "submit"
+            )
             result[key] = result.get(key, True) and settled
         return result
 

@@ -48,13 +48,35 @@ _MAX_TOKEN_REFRESH_RESUBMITS = 1
 
 
 def _domestic_send_context(
-    hook: PreSendHook | None, *, cano: str, product: str, venue: str
+    hook: PreSendHook | None,
+    *,
+    cano: str,
+    product: str,
+    venue: str,
+    quantity: str,
+    price: str,
+    symbol: str,
+    side: str,
+    original_order_no: str | None = None,
+    branch_no: str | None = None,
 ) -> PreSendHook | None:
     if hook is None:
         return None
 
     async def run() -> None:
-        token = DOMESTIC_SEND_CONTEXT.set((cano, product, venue))
+        token = DOMESTIC_SEND_CONTEXT.set(
+            (
+                cano,
+                product,
+                venue,
+                quantity,
+                price,
+                symbol,
+                side,
+                original_order_no,
+                branch_no,
+            )
+        )
         try:
             await hook()
         finally:
@@ -468,10 +490,24 @@ class DomesticOrderClient:
             # ROB-843 P1: mock-only freshness re-check fired at the actual HTTP
             # send boundary (None for live → identical behavior).
             pre_send_hook=_domestic_send_context(
-                pre_send_hook, cano=cano, product=acnt_prdt_cd, venue=excg_id_dvsn_cd
+                pre_send_hook,
+                cano=cano,
+                product=acnt_prdt_cd,
+                venue=excg_id_dvsn_cd,
+                quantity=body["ORD_QTY"],
+                price=body["ORD_UNPR"],
+                symbol=stock_code,
+                side=order_type.lower(),
             ),
             send_outcome=outcome,
         )
+
+        from .domestic_attempt import current_attempt
+
+        attempt = current_attempt()
+        if attempt is not None:
+            protocol = outcome.protocol_evidence or {}
+            attempt.observe(protocol.get("status_code"), js)
 
         witness = current_live_shadow_witness()
 
@@ -761,6 +797,10 @@ class DomesticOrderClient:
             f"KRX_FWDG_ORD_ORGNO: {body['KRX_FWDG_ORD_ORGNO']}"
         )
 
+        from .domestic_attempt import current_attempt
+
+        attempt = current_attempt()
+        outcome = OrderSendOutcomeTracker() if attempt is not None else None
         js = await self._parent._request_with_rate_limit(
             "POST",
             self._parent._kis_url(constants.DOMESTIC_ORDER_CANCEL_URL),
@@ -774,9 +814,23 @@ class DomesticOrderClient:
             retry_request_errors=False,
             max_retries_override=0,
             pre_send_hook=_domestic_send_context(
-                pre_send_hook, cano=cano, product=acnt_prdt_cd, venue=excg_id_dvsn_cd
+                pre_send_hook,
+                cano=cano,
+                product=acnt_prdt_cd,
+                venue=excg_id_dvsn_cd,
+                quantity=body["ORD_QTY"],
+                price=body["ORD_UNPR"],
+                symbol=stock_code,
+                side=order_type.lower(),
+                original_order_no=body["ORGN_ODNO"],
+                branch_no=body["KRX_FWDG_ORD_ORGNO"],
             ),
+            **({"send_outcome": outcome} if outcome is not None else {}),
         )
+
+        if attempt is not None and outcome is not None:
+            protocol = outcome.protocol_evidence or {}
+            attempt.observe(protocol.get("status_code"), js)
 
         if js.get("rt_cd") != "0":
             msg_cd = js.get("msg_cd", "")

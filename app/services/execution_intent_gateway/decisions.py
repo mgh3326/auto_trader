@@ -212,8 +212,8 @@ def _exposure_by_order(
     """Quantity and notional each order may have reached, keyed by its submit.
 
     Each order counts at its high-water mark, because an amend with an unknown
-    outcome may or may not have applied. Every row that was not refused counts,
-    including cancelled and failed ones: without fill evidence the gateway cannot
+    outcome may or may not have applied. Rows proven not sent do not count;
+    cancelled and uncertain ones do: without fill evidence the gateway cannot
     prove the quantity is free again, so an intent's caps bound everything it ever
     sent.
     """
@@ -221,7 +221,7 @@ def _exposure_by_order(
     exposure: dict[str, tuple[int, int]] = {}
     for child in children:
         if (
-            child.state is ChildState.REFUSED
+            child.state in NEVER_SENT_STATES
             or child.quantity is None
             or child.limit_price_krw is None
         ):
@@ -357,6 +357,8 @@ def decide(
 
         if isinstance(request, AmendChild):
             return Decision(refusal=Refusal.AMEND_UNSUPPORTED_FOR_ACCOUNT)
+        if len(request.idempotency_key) > 40:
+            return Decision(refusal=Refusal.CHILD_SHAPE_INVALID_FOR_ACCOUNT)
         if not within_stage_one_limit(
             intent.account,
             quantity=request.quantity,

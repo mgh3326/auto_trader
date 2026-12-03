@@ -604,7 +604,7 @@ async def test_http_429_records_protocol_before_retry(
             headers={"authorization": f"Bearer {_ACCESS_TOKEN}"},
             json_body={"CANO": _ACCOUNT_NO},
             retry_request_errors=False,
-            max_retries_override=0,
+            max_retries_override=1,
             api_name="order_korea_stock",
             send_outcome=tracker,
         )

@@ -67,7 +67,13 @@ class MemoryGatewayStore:
         return next(c for c in self.children if c.idempotency_key == key)
 
     async def reserve(
-        self, request: Child, *, request_digest: str, decide: Decide, now: datetime
+        self,
+        request: Child,
+        *,
+        request_digest: str,
+        decide: Decide,
+        now: datetime,
+        refuse_new: Refusal | None = None,
     ) -> Reservation:
         existing = next(
             (c for c in self.children if c.idempotency_key == request.idempotency_key),
@@ -80,6 +86,8 @@ class MemoryGatewayStore:
         intent = self.intents.get(request.intent_id)
         if intent is None:
             return Reservation(refusal_without_row=Refusal.INTENT_NOT_FOUND)
+        if refuse_new is not None:
+            return Reservation(refusal_without_row=refuse_new)
         decision = decide(intent, self._of(request.intent_id))
         refused = decision.refusal is not None
         child = ChildSnapshot(
