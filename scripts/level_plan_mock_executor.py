@@ -46,7 +46,7 @@ async def run(*, confirm: bool) -> dict:
         await adapter.aclose()
 
 
-def main(argv: list[str] | None = None) -> int:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--venue", required=True, choices=[VENUE_BINANCE_SPOT_DEMO])
     parser.add_argument(
@@ -57,7 +57,11 @@ def main(argv: list[str] | None = None) -> int:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true")
     mode.add_argument("--confirm", action="store_true")
-    args = parser.parse_args(argv)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
     try:
         report = asyncio.run(run(confirm=args.confirm))
     except (ValueError, RunAborted) as exc:

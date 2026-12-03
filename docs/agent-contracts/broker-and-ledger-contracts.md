@@ -8,6 +8,7 @@
 - Alpaca Paper 실행 레저 (ROB-84)
 - Binance Demo Order Ledger (ROB-298)
 - Binance Spot Demo 읽기 전용 스트림 수집기 (hk 6067, 6033 K4)
+- 레벨 플랜 모의 실행기 — Binance spot demo (hk 8211)
 - Binance Demo 라이브 실행 루프 — 전략 플러그형 (ROB-993)
 - H5-LS-ENV-v1 Futures Demo 수동 어댑터 (847)
 - TREND-TSMOM-v1 Futures Demo 추세추종 패키지 — 상태 코어·실행기·CLI (hk 4702 CT-3, hk 4719 CT-4, hk 4753 CT-5a)
@@ -384,6 +385,23 @@ leg를 새 심볼로 보내고(echo 검증 포함) 저널 `meta.symbol_change`�
 - 주문별 `userTrades` 수량·commission을 확인하고 거래 ID별 `REALIZED_PNL`과 `COMMISSION`
   income을 대사한다. 주문 시간 범위의 `FUNDING_FEE` 행을 기록한다. 정산 시각을 지나지 않았으면
   `funding_not_exercised`로 기록한다. 증거가 불완전하면 기존 claim을 보존하고 종료한다.
+
+### 레벨 플랜 모의 실행기 — Binance spot demo (hk 8211)
+
+운영자 방향 `decision/2026-12-03/at-intraday-validation-direction`(저장 데이터로 실제 사고판다, 모의 베뉴가 세션을 맡으면 모의 먼저). 저장된 레벨 플랜(hk 7464/8002/8003)의 최신 `binance` 배치(USDT 현물, 항상 `mock_only`)의 `active` 매수 플랜을 Binance spot demo(`demo-api.binance.com`)에서 실행하는 수동 CLI다. 🔴 모의 전용이다: 실계좌 브로커·주문·승인·MCP·라우터 모듈을 import하지 않고(정적 AST 테스트 + 새 인터프리터 `sys.modules` 검사), E1 게이트웨이·Fillwire를 쓰지 않는다. 스케줄러 등록 없음(`deploy/dagu/at-level-plan-mock/`은 미등록 사본이며 매분 24/7).
+
+- **표면**: `app/services/level_plan_mock_executor/`(`core` 순수 결정 · `journal` 식별자·episode 읽기 · `adapter` 베뉴 어댑터 · `runner` 한 번의 실행 · `constants` 잠금 상수·게이트) + `scripts/level_plan_mock_executor.py --venue binance_spot_demo [--once] [--dry-run|--confirm]`. 베뉴별 코드는 `VenueAdapter` 프로토콜 뒤에만 있다 — hk 8212(US Alpaca paper)가 같은 코어를 재사용한다. 플랜은 읽기 전용 `read_current_v2`로만 읽는다.
+- **게이트(전부 DB·네트워크 전에 거부)**: `LEVEL_PLAN_MOCK_EXECUTOR_ENABLED` 정확히 `"true"`(기본 off) AND 기존 Binance spot demo 게이트(`BINANCE_SPOT_DEMO_ENABLED`, 그리고 `build_broker`가 요구하는 기존 `MOCK_STRATEGY_ENABLED`, 호스트 allowlist, `BINANCE_SPOT_DEMO_EXPECTED_FINGERPRINT`) AND 호출별 `--confirm`. `--dry-run`(기본)은 같은 env 게이트가 필요하지만 `--confirm`은 없어도 되고, 플랜·저널·시세·거래소 필터를 읽기만 하며 어떤 행도 쓰지 않고 주문·취소를 보내지 않는다(결정은 `would_place`/`cancel`/`hold`로 출력). dry-run은 브로커 증거 갱신을 하지 않으므로 저널의 마지막 상태 기준이다.
+- **잠금 상수**(`constants.LOCKED_LIMITS`, env·CLI로 바꿀 수 없고 `assert_limits_locked`가 시작 시 독립 리터럴과 대조): **진입 주문당 명목 1,000 USDT**(수량×지정가, 청산 주문은 포지션을 막지 않도록 이 상한을 받지 않는다), **실행당 새 진입 5건**(플랜의 `scoring_rank` 순), 손절 시도 3회. 올리려면 새 운영자 결정이다.
+- **episode와 식별**: episode = (심볼, `plan_version`). hk 8003 규칙상 같은 실행 필드를 다시 말하는 새 배치는 새 `plan_id`·같은 버전의 행이므로, 진입은 journal에서 (심볼, 버전)으로 찾아 **버전당 한 번**만 낸다. `client_order_id = lpm-<leg 머리글자><seq>-<sha256 22자>`(입력 (venue, 시작 plan_id, version, leg, seq), 36자 이내)이고 한 episode의 모든 leg는 시작 plan_id를 쓴다. strategy id는 `level_plan.<rule_version>`, leg meta에 `plan_id`·`plan_version`·`batch_id`·`scoring_run_id`·`leg`·`seq`·`limit_price`·플랜 스냅샷(목표·손절·무효화·만기·트리거 — 청산은 이후 배치에 의존하지 않는다)을 둔다.
+- **진입**: 플랜이 `active`·매수·`mock_only`·트리거 `ask_at_or_below`·주문가 `limit_at_plan`이고(hk 8002 형태 `price_at_or_below`는 `trigger_not_supported`), 만기 전이고 더 새로운 버전이 없으며, 신선한(≤ 플랜 `max_quote_age_seconds`=5초) 같은 세션·venue의 호가에서 `trigger_rules.evaluate`가 발화하고, 최우선 매도호가가 무효화 가격 **초과**이고 최우선 매수호가가 손절가 **초과**일 때 `min(order_price.lower, upper)`를 호가 단위로 **내림**한 지정가 GTC 매수 하나를 낸다(플랜 상한 초과 금지). 수량은 거래소 step으로 내림하며 최소 미만이면 보내지 않는다(올림 금지).
+- **호가 신선도**: spot demo의 공개 REST `bookTicker`는 거래소 시각이 없으므로 **응답을 받은 우리 시각**을 관측 시각으로 쓴다(`observed_at`). 거래소 시각 기준 신선도가 아니다.
+- **목표**: 진입에 **증명된 체결**(venue 주문 조회 + `myTrades` 수수료 대조)이 있고 진입이 종결(전량 또는 취소 후 부분 체결)된 뒤에만, 증명된 순수신 수량(체결 − 기초자산 수수료, step 내림)으로 플랜 목표를 호가 단위로 **올림**한 지정가 매도 하나를 낸다. 응답 본문의 체결 주장은 근거가 아니다.
+- **손절·래치**: 신선한 최우선 매수호가가 손절가 이하이면 working 진입·목표를 먼저 취소하고(증거 재조회로 종결을 확인), 남은 증명 포지션에 `min(bid, stop)`를 내림한 지정가 매도 하나를 낸다. 손절 leg가 하나라도 있으면 episode는 **래치**된다: 새 진입·목표를 내지 않고, 잔량이 남으면 신선한 호가에서 다음 손절 leg(seq+1, 최대 3회)로 계속 정리한다. 매도 수량은 증명된 순수신 − 매도 체결 합이며 송신 전 거래소 free 잔고로 한 번 더 확인한다.
+- **만기·대체**: 만기는 **working 진입만** 취소한다(목표·손절은 계속). 같은 심볼의 최신 배치에 더 높은 `plan_version`이 있으면 이전 버전은 새 진입을 내지 않고, working 진입은 취소하며(플랜이 더는 그 가격을 말하지 않는다) 목표·손절은 계속된다. 심볼이 최신 배치에 없으면 대체로 보지 않는다.
+- **journal과 한 번 송신**: 모든 주문은 `MockStrategyRecorder`(유일한 writer)로 `planned` 기록 → 커밋된 `planned→sending` CAS 승자만 POST → 증거를 `update`로 기록한다. 송신 직전 거래소 잔고 확인(typed no-POST 거부)은 CAS 전에 하며, 거부된 leg는 `planned`로 남아 같은 id로 재개된다. CAS 뒤의 모든 예외는 `uncertain`이고 **재송신하지 않는다**: 다음 실행이 `client_order_id` 조회로만 풀고, 주문이 없으면(`-2013`) 같은 심볼 `myTrades`가 완전하고 이 주문으로 볼 체결이 없을 때만 recorder의 Binance 부재 규칙(`confirm_binance_spot_absence`)이 `rejected`(0 체결)로 종결한다. 401·403·418·429는 leg를 `uncertain`으로 남기고 실행 전체를 중단한다. 재생·재시작은 결정적 id·recorder CAS 때문에 두 번 보내지 않으며 실행 전체는 계좌별 advisory lock 아래 직렬화된다.
+- **범위 밖**: 실계좌, Upbit live, 점수·플랜 규칙 변경, 스케줄러 등록, 감축(`reduce`) 플랜 실행, 실현 손익 기록(체결 증거는 leg meta에 있다).
+- **테스트**: `tests/services/level_plan_mock_executor/`(`test_core.py` 결정표 · `test_runner.py` 가짜 베뉴·저널 · `test_adapter.py` · `test_gates_and_boundary.py`), `tests/scripts/test_dagu_level_plan_mock_dag.py`.
 
 ### ROB-1474 crypto paper 수동 에피소드
 
