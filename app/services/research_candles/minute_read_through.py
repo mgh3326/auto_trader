@@ -15,7 +15,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.db import AsyncSessionLocal
-from app.schemas.research_minute_read import MinuteReadKey, MinuteReadStatus
+from app.schemas.research_minute_read import (
+    LatestBar,
+    LatestMinutes,
+    MinuteReadKey,
+    MinuteReadStatus,
+)
 from app.services import kis_p2_active
 from app.services.brokers.kis.client import KISClient
 from app.services.collection_usage import record_collection_reader_hits
@@ -48,10 +53,16 @@ _STATES = {
 class MinuteRead:
     frame: pd.DataFrame
     status: MinuteReadStatus
+    latest: LatestMinutes | None = None
 
 
 async def _rows(
-    db: AsyncSession, key: requests.RequestKey, start: datetime, end: datetime
+    db: AsyncSession,
+    key: requests.RequestKey,
+    start: datetime,
+    end: datetime,
+    *,
+    latest: bool = False,
 ) -> list[dict]:
     table = collector.KR_TABLE if key.market == "kr" else collector.US_TABLE
     # Before hk 7625, the KIS NX bars at 15:40–15:59 were labeled UNKNOWN.
@@ -61,7 +72,7 @@ async def _rows(
     )
     result = await db.execute(
         text(f"""
-            SELECT time_utc, open, high, low, close, volume, value, source
+            SELECT time_utc, open, high, low, close, volume, value, source, retrieved_at
             FROM {table}
             WHERE symbol = :symbol AND venue = :venue
               AND (session_segment = :segment
@@ -81,9 +92,10 @@ async def _rows(
             "end": end,
         },
     )
-    await record_collection_reader_hits(
-        "kr_candles_1m" if key.market == "kr" else "us_candles_1m"
-    )
+    if not latest:
+        await record_collection_reader_hits(
+            "kr_candles_1m" if key.market == "kr" else "us_candles_1m"
+        )
     return [dict(row) for row in result.mappings()]
 
 
@@ -162,18 +174,22 @@ async def _read_range(
     end: datetime,
     observed: datetime,
     minutes: int,
+    latest: bool = False,
 ) -> MinuteRead:
     wire_key = MinuteReadKey(
         market=key.market, symbol=key.symbol, venue=key.venue, session=key.session
     )
-    rows = await _rows(db, key, start, end)
+    rows = await _rows(db, key, start, end, latest=latest)
     expected = {
         start + offset * collector.BAR
         for offset in range((end - start) // collector.BAR)
     }
     missing = expected.difference(row["time_utc"] for row in rows)
     current_day = day == key.trading_date(observed)
-    eligible = bool(missing) and await requests.supported(db, key)
+    eligible = bool(missing) and (latest or await requests.supported(db, key))
+    provider_calls = 0
+    provider_error = None
+    request_state = None
     if eligible:
         await db.rollback()  # Release the read transaction before network calls.
     if (
@@ -181,9 +197,11 @@ async def _read_range(
         and (max(missing) - min(missing)) // collector.BAR < 200
         and not await kis_p2_active.pilot_active()
     ):
+        provider_calls = 1
         try:
             frame = await _fetch_page(key, max(missing), None if current_day else day)
         except Exception as exc:
+            provider_error = type(exc).__name__
             logger.warning(
                 "minute read-through page failed market=%s venue=%s error=%s",
                 key.market,
@@ -215,7 +233,7 @@ async def _read_range(
                 batch_id=batch_id,
                 retrieved_at=received,
             )
-            rows = await _rows(db, key, start, end)
+            rows = await _rows(db, key, start, end, latest=latest)
             missing = expected.difference(row["time_utc"] for row in rows)
 
     providers = sorted({row["source"] for row in rows})
@@ -240,6 +258,7 @@ async def _read_range(
         except RedisError:
             pass  # Preserve the partial stored range even when queueing fails.
         else:
+            request_state = queued.state
             status = MinuteReadStatus(
                 state=_STATES[queued.state],
                 key=wire_key,
@@ -247,7 +266,71 @@ async def _read_range(
                 missing_minutes=len(missing),
                 providers=providers,
             )
+    if latest:
+        return MinuteRead(
+            pd.DataFrame(),
+            status,
+            LatestMinutes(
+                status="provider_error"
+                if provider_error
+                else "partial"
+                if missing
+                else "ok",
+                error_class=provider_error,
+                state="partial" if missing else "complete",
+                bars=[
+                    LatestBar(
+                        market_time=row["time_utc"],
+                        first_received_at=row["retrieved_at"],
+                        **{
+                            name: row[name]
+                            for name in (
+                                "open",
+                                "high",
+                                "low",
+                                "close",
+                                "volume",
+                                "value",
+                                "source",
+                            )
+                        },
+                    )
+                    for row in rows
+                ],
+                missing_minutes=len(missing),
+                remaining_start=min(missing) if missing else None,
+                remaining_end=max(missing) + collector.BAR if missing else None,
+                request_id=status.request_id,
+                request_state=request_state,
+                provider_calls=provider_calls,
+            ),
+        )
     return MinuteRead(_frame(rows, key, minutes), status)
+
+
+async def read_latest_minutes(
+    db: AsyncSession,
+    key: requests.RequestKey,
+    *,
+    count: int,
+    observed: datetime,
+    window: tuple[datetime, datetime],
+) -> LatestMinutes:
+    opens, closes = window
+    closed_end = (observed - collector.CLOSE_GRACE).replace(second=0, microsecond=0)
+    end = max(opens, min(closes, closed_end))
+    result = await _read_range(
+        db,
+        key,
+        day=key.trading_date(observed),
+        start=max(opens, end - count * collector.BAR),
+        end=end,
+        observed=observed,
+        minutes=1,
+        latest=True,
+    )
+    assert result.latest is not None
+    return result.latest
 
 
 async def read_minute_chart(

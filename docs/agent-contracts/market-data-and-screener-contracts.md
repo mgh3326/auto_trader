@@ -1610,6 +1610,10 @@ hk 6343 HTTP 경로의 수집기는 닫힌 1분봉을 토큰 인증 표면으로
 - 200분을 넘는 당일 누락이나 한 페이지 이후 남은 누락은 hk 8113의 거래소·세션 키로 합쳐 요청한다. 두 응답의 선택 필드 `minute_read`는 `state`, `key`(기존 요청 API의 네 필드), 등록된 경우 안정적인 `request_id`, `missing_minutes`를 담는다. `queued → accepted`, `collecting → running`이며, 요청 범위가 저장되면 `complete`다. 지원되지 않거나 수집기가 끝내도 범위에 빈 분이 남으면 `failed`다. 빈 분의 무거래 여부를 추정하지 않는다. 응답의 기존 봉 배열에는 그 시점의 부분 저장분을 돌려준다. 같은 조회를 반복하면 저장 범위와 요청 상태를 다시 읽는다. 완료 기록의 마지막 봉보다 새 누락이 있으면 TTL을 갱신하지 않고 같은 키를 재등록한다. 수집 게이트나 요청 예산이 꺼지면 부분 저장분과 `failed`를 반환한다.
 - hk 8113 비동기 보충은 KIS 거래소의 당일 세션에 한정한다. 지난 날짜는 짧은 누락에만 날짜 지정 페이지를 요청하고 `backfill-` 배치로 분류한다. KIS P2가 활성화된 동안에는 동기 조회를 건너뛴다. 응답 `source=research`와 `minute_read.providers`는 저장분과 실제 공급자를 나타낸다. 이전 NTX 수집의 15:40–15:59 KIS `UNKNOWN` 행은 읽을 때만 `NXT_POST` 범위에 포함한다. 집계에 포함된 원본 봉의 거래대금이 하나라도 NULL이면 집계 거래대금도 NULL이다. Toss 통합 `US_DAY`와 KR 통합 Toss 이력은 보충 범위 밖이다. 시간봉, 일봉 이상, 암호화폐는 기존 reader를 사용한다.
 
+- hk 8245의 `GET /trading/api/research-minutes/latest`는 기존 research-minutes machine-token 게이트를 사용한다. 세션 쿠키로 인증할 수 없다. `market=kr|us`, `symbol`, `venue`, `session`은 필수이고 `minutes`는 1–200(기본 30)이다. NXT의 정규화된 venue 키는 `NTX`다. KIS 분봉 수집 경로가 지원하는 거래소·세션만 조회한다. 미지원 조합은 `unsupported`, 당일 요청 세션이 열려 있지 않으면 `session_closed`를 반환한다. KRX 정규장 시간은 수능일 조정을 포함한 거래소 캘린더를 따르며 분봉 라벨에도 같은 창을 사용한다.
+- `key`는 거래소·세션을 포함하며, `read_at`은 응답을 만든 시각이다. `quote`는 KR get_quote의 거래소별 최근 체결 경로 또는 US KIS 해외 현재가 경로를 사용한다. US 현재가에 시장 시각이 없으면 같은 거래소의 분봉에서 해당 세션의 마지막 체결 가격을 읽고 `kis_overseas_minute_last_trade`로 표시한다. 요청한 거래소·세션의 시장 시각이 확인된 가격만 돌려주며 시세의 `first_received_at`은 이 조회에서 공급자 응답을 받은 시각이다. `minute_read.bars`는 같은 세션의 닫힌 1분봉이며, 각 봉에는 시장 시각·저장된 최초 수신 시각·공급자를 남긴다.
+- 각 부분의 `status`는 `ok|session_closed|confirmed_no_data|partial|unsupported|provider_error` 중 하나다. 공급자 실패는 예외 클래스만 표시한다. 범위에 빈 분이 남으면 `minute_read.state=partial`과 누락 개수, 반개구간 `[remaining_start, remaining_end)`, 등록된 경우 hk 8113의 `request_id`와 원래 `request_state`를 반환한다. 빈 분봉 페이지로 전체 범위의 무거래를 확정하지 않는다. `provider_calls`는 시세와 분봉의 공급자 요청 시도 합계다. 각 부분에도 자체 호출 수를 제공하며 분봉은 저장분이 완전하면 0회, 보충 페이지를 요청하면 1회다. KIS P2가 활성화된 동안에는 시세와 분봉 모두 KIS 호출을 건너뛰며, 저장된 분봉과 `partial` 시세 상태를 반환한다.
+
 ### TradingView alert record-only ingest (hk 7406)
 
 `POST /trading/api/tradingview/alerts` (`app/routers/tradingview_alerts.py`) stores one TradingView alert in insert-only `research.tradingview_alerts`. The token is in the closed JSON body because TradingView webhooks cannot set a custom header; `AuthMiddleware` checks the exact-string `TRADINGVIEW_ALERT_INGEST_ENABLED == "true"` gate first (default off → 404 before DB), then missing token → 403 and constant-time body-token mismatch → 401. The body is capped at 4,096 bytes before FastAPI dependencies run. Payload keys are exactly `token`, `signal_id`, `strategy`, `strategy_version`, `symbol`, `timeframe`, `bar_close`, `side`, `price`, and `alert_fired_at`; unknown keys are refused and the token is never persisted. `bar_close` accepts an aware timestamp or the Pine hidden-plot epoch-milliseconds representation; `alert_fired_at` is aware `{{timenow}}`; `received_at` is database/server generated. `signal_id` is unique and conflicts do nothing; duplicate deliveries append a receipt to insert-only `research.tradingview_alert_duplicates` and return `already_present` with per-request `duplicate_count=1`.
@@ -2374,7 +2378,17 @@ E1 의도 발급(hk 8004), Fillwire 감시(hk 7465), 회고(hk 7963/7995)가 이
 - 익절(`take_profit`)과 손절(`stop`)은 행 안의 **분리된 조건**이다(`held.take_profit`·`held.stop`, 트리거는 `target_price`·`stop_price`). 논지 이탈(thesis break)은 가격 다리가
   아니다: `held.thesis`(상태·판단·다음 검토일·`source`)에 따로 기록한다. 감축 방법은 가격 다리뿐이므로 `broken` 논지가 무조건 청산 주문이 되지는 않는다.
 
-**장기 논지** — 논지 저장소는 없다. 운영자가 `scripts/build_level_plans.py --long-term-thesis 종목=상태`(반복 가능, `intact|weakened|broken|unreviewed`, 중복·잘못된 값은 거부)로 선언한
+**운영자 논지 저장소 (hk 8235)** — `long_horizon.thesis.v1`은 `review.long_horizon_theses`에
+계좌 참조·시장·종목별 논지를 추가 기록한다. `scripts/long_horizon_thesis.py set`은
+논지 본문, 가격 조건(`--invalidate-at-or-below`, `--invalidate-at-or-above`)이나 비가격 조건
+(`--non-price-invalidation`), 다음 검토일과 `operator:<이름>`을 받는다. 기본 실행은 미리보기이고
+`--commit`으로 버전을 추가한다. 비가격 조건의 성립을 확인한 운영자는 `--non-price-invalidated`를
+붙여 새 버전을 기록한다. `list`는 계좌·시장·종목별 최신 버전을 조회한다. 버전 순서는 DB의 생성 시각과
+ID로 결정한다. `at_app` 역할에는 SELECT와 입력 열의 INSERT만 부여하며 생성 시각은 DB가 기록한다.
+`recorded_by`는 인증되지 않은 표기이며 저장된 논지는 주문 허용 여부를 결정하지 않는다.
+UPDATE·DELETE·TRUNCATE는 거부하며 기록이 있는 테이블은 다운그레이드할 수 없다.
+
+**장기 논지** — 레벨 플랜의 장기 논지 상태는 운영자 플래그로 선언한다. 운영자가 `scripts/build_level_plans.py --long-term-thesis 종목=상태`(반복 가능, `intact|weakened|broken|unreviewed`, 중복·잘못된 값은 거부)로 선언한
 종목만 장기 보유로 본다(`held.thesis.source=operator_declared`). 선언이 없으면 모든 포지션은 단기이고 논지는 `unreviewed`(`none_recorded`)다. 선언된 intact·unreviewed 는 가격과 무관하게 보류,
 weakened·broken 은 가격 다리를 그대로 두고 `judgement`(reduce·exit)와 검토일(7일·1일)만 기록한다. 선언 없이 약한 근거·낮은 수익률로 보류된 행의 논지는 `unreviewed`(검토일 7일 뒤)다.
 
@@ -3456,3 +3470,20 @@ size the add-on at zero with a reason. Sizing is scoring evidence.
 - **경계**: 패키지는 브로커·주문·원장·승인·MCP·라우터·태스크 모듈을 import 하지 않는다(`tests/services/test_kofia_freesis_parse.py` 의 import 폐쇄 검사). 마이그레이션은 UPDATE·DELETE·TRUNCATE 를 모든 역할에 거부하는 트리거를 두고 `at_app` 에 조건부 `SELECT, INSERT` 만 준다(하드룰 18, 역할이 없는 개발·CI DB 는 건너뜀). downgrade 는 행이 있으면 거부한다. hk 6786 의 네이버 예탁금·신용잔고 표(`kr_market_deposit_credit`, 단위 억원)는 건드리지 않았다. 두 소스의 정의가 같은지는 확인하지 않았다.
 - **DAG 사본**: `deploy/dagu/at-kofia-freesis/`(평일 19:40 KST, 최근 14일 `--commit`)는 등록하지 않는 복사본이다. 등록은 설계 세션이 한다.
 - **테스트**: `tests/services/test_kofia_freesis_parse.py`·`test_kofia_freesis_client.py`·`test_kofia_freesis_db.py`(CI), `tests/test_kofia_freesis_cli.py`·`test_hk8200_kofia_freesis_migration.py`, `tests/scripts/test_dagu_kofia_freesis.py`. 픽스처 `tests/fixtures/kofia_freesis/` 의 값은 모두 지어낸 것이다.
+
+## KR 200일 돌파 전향 기록 (hk 8231)
+
+운영자 결정 `decision/2026-12-03/at-kr-swing-200d-hypothesis`에 따른 사전등록 규칙을 **기록만** 한다. 주문·점수·승인·정책 경로와 연결하지 않으며, 보드 UI·코퍼스 재생(hk 8230)은 범위 밖이다. 규칙 상수는 `app/services/kr_swing/rules.py`에 한 번만 둔다(`RULE_VERSION = kr-swing-200d-v1`).
+
+- **신호(group A)**: 확정 KRX 종가 > 직전 200세션 최고 고가, AND SMA20 > SMA60 > SMA120(확정 종가 기준), AND 최근 20세션 거래대금 중앙값 ≥ 3,000,000,000 KRW. group B = 돌파 조건만. group C = 같은 세션의 A와 같은 수의 대조군으로, 20세션 수익률 순위와 거래대금 순위의 합이 낮은 순서(동률은 종목 코드)이며 A 종목은 제외한다. 표시 점검 종목 `267260`·`034020`은 기록하되 `display_only=true`로 표시하고 대조군 풀과 A 수에서 뺀다.
+- **확정 시각(capture_time)**: 확정 종가의 `first_received_at`. `public.krx_official_daily`가 있으면 그 행, 없으면 확정된 `public.kr_candles_1d` KRX 행(hk 7647 규칙: 같은 KST 날짜의 봉은 확정이 아니므로 세션 다음 날부터 쓴다). 두 출처가 같은 세션의 종가에서 다르면 공식 종가를 쓴다.
+- **첫 진입 가능 시각(first_enterable_at)**: 다음 XKRX 정규장 개장 09:00 KST. `capture_after_open`이 참이면 확정이 개장 뒤에 도착했다는 뜻이므로 조건에 표시한다(결과는 여전히 다음 개장 시가 기준).
+- **결과(outcome)**: 진입은 다음 정규장 시가이며 시가가 신호 종가의 +3%를 넘으면 `unfilled_gap`이다. D+1/D+5/D+20 순수익률은 왕복 25 bp를 뺀다. 첫 도달은 20세션 창에서 목표 +10%·손절 -7%를 일봉 고가/저가로 본다. 같은 봉에서 둘 다 닿으면 `unresolved`다. 호라이즌은 그 세션 봉이 확정되고 연속으로 존재할 때만 쓴다. 보류 중인 호라이즌은 행이 없고 조회에서는 `observing`이다. 0이나 추정으로 채우지 않는다.
+- **수집 완료 기준(hk 8231 consult 8231-e2d10657)**: 세션을 claim하기 전에 유니버스의 모든 활성 종목이 (a) 그 세션의 정산된 봉이 있거나 (b) 문서화된 무봉 처분(거래정지 `krx_trading_suspended`, 상장폐지 `delist_date`)이어야 한다. 하나라도 설명되지 않으면 `collection_incomplete`로 거부하고 아무것도 claim하지 않는다. 시계나 행 수만으로는 완료가 아니다. 빈 코호트도 모든 종목이 설명된 완료 수집이면 claim한다.
+- **정산 증거**: 봉은 첫 수신(`first_received_at`)과 최근 쓰기(`ingested_at`)가 모두 세션 날짜보다 늦은 KST 날짜일 때만 정산된다. 같은 날 쓰인 행은 모호하므로 없는 값으로 처리한다. 직전 201세션 창이 빠짐없이 정산되어야 종목이 평가되고, 빠진 세션은 `incomplete_history`로 세어 그 종목만 제외한다.
+- **진입 결정과 발행**: 신호마다 다음 정규장 시가 결정(`filled`|`unfilled_gap`)을 `research.kr_swing_entries`(신호당 한 행, 삽입 전용)에 한 번만 저장하고, 이후 모든 호라이즌과 첫 도달은 그 결정을 쓴다. 시가가 0 이하이면 결정은 보류(`pending`)다. 호라이즌 행은 그 호라이즌의 세션이 정산되는 대로 따로 발행된다.
+- **유니버스**: `kr_symbol_universe`의 활성 KOSPI·KOSDAQ `STOCK`(현재 행 기준, `universe_basis=kr_symbol_universe:current_row_at_record`). 과거 세션에 오늘의 목록을 소급하지 않는다. 행 기록은 세션 다음 날부터 가능하다.
+- **저장**: `research.kr_swing_signals`(규칙 버전·세션·종목·그룹 유일)와 `research.kr_swing_outcomes`(신호·종류·호라이즌 유일). 두 표 모두 추가 전용이며 UPDATE·DELETE·TRUNCATE를 모든 역할에서 거부한다. 쓰기는 `app/services/kr_swing/store.py` 하나이고 `ON CONFLICT DO NOTHING`이라 재실행은 0행이다. `at_app`은 조건부 SELECT·INSERT, `at_factortrail_reader`는 조건부 SELECT(두 표를 명시해 허용, hk 7788 규칙). 다운그레이드는 행이 있으면 거부한다. 마이그레이션 `20261204_hk8231_kr_swing`.
+- **명령**: `python -m scripts.kr_swing_record record|label [--date|--run-date] [--commit]`. 기본은 드라이런, `--commit`만 쓴다. 미등록 Dagu 사본은 `deploy/dagu/at-kr-swing/`(record 평일 09:30 KST, label 매일 08:45 KST). 등록은 설계 세션이 한다.
+- **읽기**: `GET /trading/api/kr-swing/signals?date=YYYY-MM-DD`. `candidate_scoring_enabled`(기본 false)와 `X-Candidate-Scoring-Read-Token`을 쓰며 DB 전에 게이트한다. 응답의 `status`는 `observing`|`completed`이고 `completed`는 20세션 첫 도달 행이 있을 때뿐이다.
+- **한계**: 2015–2022 탐색, 2023–2024 진단 전용, 2025-01..2026-07 봉인 표본 미개봉(결정 문서). OHLC로 판정한 목표·손절 결과는 종가 대 종가 결과와 따로 보고하며, 그것만으로 실행 증거가 아니다. 공식 공시로 확인되지 않은 확정 시각은 `capture_source`로 드러낸다.

@@ -1,0 +1,21 @@
+# KR 200-session swing signal record (hk 8231). Unregistered copy: this repository does not register schedules.
+# 평일 09:30 KST에 직전 KRX 세션을 기록한다. 세션 종가는 다음 날 아침 수집(KRX 공식 08:30, 일봉 07:10)을 거친 뒤에야 확정되므로 20:30이 아니라 다음 날 09:30이다.
+description: "KR 200-session swing signal record (manual collection implementation)"
+schedule:
+  - "CRON_TZ=Asia/Seoul 30 9 * * 1-5"
+max_active_runs: 1
+hist_retention_days: 30
+worker_selector:
+  host: pi
+steps:
+  - name: record
+    script: |
+      rc=0
+      docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.kr_swing_record record --commit || rc=$?
+      exit "$rc"
+    timeout_sec: 900
+handler_on:
+  success:
+    command: 'logger -t at-dagu-kr-swing "dag=at-kr-swing-record status=success"'
+  failure:
+    command: 'logger -t at-dagu-kr-swing "dag=at-kr-swing-record status=failure"'

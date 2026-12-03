@@ -16,12 +16,16 @@ from typing import Any
 
 import httpx
 
+from app.services.brokers.alpaca.exceptions import AlpacaPaperOrderNotFound
 from app.services.brokers.binance.demo.errors import BinanceDemoOrderNotFound
 from app.services.level_plan_mock_executor import core
 from app.services.level_plan_mock_executor.adapter import VenueAdapter, VenueRules
 from app.services.level_plan_mock_executor.constants import (
     LOCKED_LIMITS,
     PLAN_MARKET_BINANCE,
+    PLAN_MARKET_US,
+    VENUE_ALPACA_PAPER,
+    VENUE_BINANCE_SPOT_DEMO,
     assert_limits_locked,
     require_executor_enabled,
 )
@@ -29,6 +33,7 @@ from app.services.level_plan_mock_executor.journal import (
     build_episodes,
     client_order_id,
     leg_intent,
+    validate_arm,
 )
 from app.services.mock_strategy.crypto_orders import BelowVenueMinimum
 
@@ -39,6 +44,26 @@ OPEN_STATES = frozenset(
 )
 
 PlanReader = Callable[[], Awaitable["dict | None"]]
+
+
+#: Per venue, the lookup error that means "the venue has no such client order id".
+NOT_FOUND_ERRORS: dict[str, tuple[type[Exception], ...]] = {
+    VENUE_BINANCE_SPOT_DEMO: (BinanceDemoOrderNotFound,),
+    VENUE_ALPACA_PAPER: (AlpacaPaperOrderNotFound,),
+}
+
+
+def abort_status(exc: BaseException) -> int | None:
+    """A control-level HTTP status (401/403/418/429) carried by ``exc``, if any.
+
+    ``httpx`` errors carry it on the response, Alpaca request errors on
+    ``status_code``.
+    """
+    if isinstance(exc, httpx.HTTPStatusError):
+        code = exc.response.status_code
+    else:
+        code = getattr(exc, "status_code", None)
+    return code if code in ABORT_STATUS_CODES else None
 
 
 class RunAborted(RuntimeError):
@@ -89,13 +114,22 @@ def plan_views(payload: dict | None) -> list[core.PlanView]:
     return views
 
 
-async def read_binance_plans() -> dict | None:
-    """Latest ``binance`` level-plan batch (read-only)."""
+async def _read_plans(market: str) -> dict | None:
     from app.core.db import AsyncSessionLocal
     from app.services.level_plans.service import read_current_v2
 
     async with AsyncSessionLocal() as session:
-        return await read_current_v2(session, PLAN_MARKET_BINANCE)
+        return await read_current_v2(session, market)
+
+
+async def read_binance_plans() -> dict | None:
+    """Latest ``binance`` level-plan batch (read-only)."""
+    return await _read_plans(PLAN_MARKET_BINANCE)
+
+
+async def read_us_plans() -> dict | None:
+    """Latest ``us`` level-plan batch (read-only); ``us_day`` is never read."""
+    return await _read_plans(PLAN_MARKET_US)
 
 
 def _leg_status(evidence: Any) -> str:
@@ -136,9 +170,12 @@ class Executor:
         confirm: bool,
         dry_run: bool,
         clock: Callable[[], datetime] | None = None,
+        arm: str | None = None,
     ):
         if dry_run == bool(confirm):
             raise ValueError("exactly one of dry-run and confirm")
+        self.arm = validate_arm(arm)
+        self._bind_account = bool(getattr(adapter, "bind_account_to_client_id", False))
         self.adapter, self.recorder, self.read_plans = adapter, recorder, read_plans
         self.confirm, self.dry_run = confirm, dry_run
         self._clock = clock or (lambda: datetime.now(UTC))
@@ -148,6 +185,17 @@ class Executor:
     # ----- plumbing -----------------------------------------------------
     def _now(self) -> datetime:
         return self._clock()
+
+    def _cid(self, plan: core.PlanView, leg: str, seq: int) -> str:
+        return client_order_id(
+            self.adapter.venue,
+            plan.plan_id,
+            plan.version,
+            leg,
+            seq,
+            self.arm,
+            self.adapter.account_ref if self._bind_account else None,
+        )
 
     async def _venue_rules(self, symbol: str) -> VenueRules:
         if symbol not in self._rules:
@@ -172,16 +220,15 @@ class Executor:
         )
 
     async def _episodes(self) -> dict[tuple[str, int], core.Episode]:
-        return build_episodes(await self._journal_rows())
+        return build_episodes(await self._journal_rows(), self.arm)
 
     async def _quote(self, symbol: str) -> Any:
         try:
             return await self.adapter.quote(symbol)
-        except httpx.HTTPStatusError as exc:
-            if exc.response.status_code in ABORT_STATUS_CODES:
-                raise RunAborted(f"quote_http_{exc.response.status_code}") from exc
-            return None
-        except Exception:
+        except Exception as exc:
+            code = abort_status(exc)
+            if code is not None:
+                raise RunAborted(f"quote_http_{code}") from exc
             return None
 
     # ----- run ----------------------------------------------------------
@@ -234,6 +281,10 @@ class Executor:
         except RunAborted:
             raise
         except Exception as exc:
+            code = abort_status(exc)
+            if code is not None:
+                # control-level status in any phase (reconcile, rules, ...): stop
+                raise RunAborted(f"http_{code}") from exc
             self.report.errors.append(
                 {
                     "symbol": plan.symbol,
@@ -294,7 +345,7 @@ class Executor:
                     price=leg.price,
                     client_order_id=leg.client_order_id,
                 )
-            except BinanceDemoOrderNotFound:
+            except NOT_FOUND_ERRORS[self.adapter.venue]:
                 if leg.status in {"sending", "uncertain"}:
                     rows = rows or await self._journal_rows()
                     await self._close_absent(leg, rows)
@@ -316,9 +367,11 @@ class Executor:
         if await self.adapter.confirm_absence(
             row, window_start=recorded - timedelta(seconds=60), other_order_ids=others
         ):
-            await self.recorder.confirm_binance_spot_absence(
-                row.client_order_id, account_ref=row.account_ref
-            )
+            if self.adapter.venue == VENUE_ALPACA_PAPER:
+                close = self.recorder.confirm_alpaca_absence
+            else:
+                close = self.recorder.confirm_binance_spot_absence
+            await close(row.client_order_id, account_ref=row.account_ref)
 
     async def _save(self, cid: str, leg: core.LegView, evidence: Any) -> None:
         if evidence.filled_qty < leg.filled_qty:
@@ -373,28 +426,33 @@ class Executor:
         )
         if self.dry_run:
             return False
-        cid = client_order_id(
-            self.adapter.venue, plan.plan_id, plan.version, action.leg, action.seq
-        )
+        cid = self._cid(plan, action.leg, action.seq)
         return await self.recorder.retire_planned_exit(cid, reason=action.reason)
 
     async def _cancel(self, episode: core.Episode, action: core.Cancel) -> bool:
         plan = episode.plan
-        cid = client_order_id(
-            self.adapter.venue, plan.plan_id, plan.version, action.leg, action.seq
-        )
+        cid = self._cid(plan, action.leg, action.seq)
         leg = next(
             leg
             for leg in episode.legs
             if leg.leg == action.leg and leg.seq == action.seq
         )
+        if action.reason == "stop" and leg.status != "planned":
+            # Persist the stop trigger first: if the cancel or the quote is lost
+            # before a stop row exists, the next pass still sees a latched stop.
+            await self.recorder.update(
+                cid, status=leg.status, meta={"stop_cancel": True}
+            )
         try:
             await self.adapter.cancel(
                 symbol=plan.symbol, client_order_id=cid, confirm=self.confirm
             )
-        except httpx.HTTPStatusError as exc:
-            if exc.response.status_code in ABORT_STATUS_CODES:
-                raise RunAborted(f"cancel_http_{exc.response.status_code}") from exc
+        except Exception as exc:
+            code = abort_status(exc)
+            if code is not None:
+                raise RunAborted(f"cancel_http_{code}") from exc
+            if not isinstance(exc, httpx.HTTPStatusError):
+                raise
             # An already-finished order answers an error; the query below decides.
         evidence = await self.adapter.evidence(
             symbol=plan.symbol,
@@ -425,11 +483,14 @@ class Executor:
 
     async def _place(self, episode: core.Episode, action: core.Place) -> bool:
         plan = episode.plan
-        cid = client_order_id(
-            self.adapter.venue, plan.plan_id, plan.version, action.leg, action.seq
-        )
+        cid = self._cid(plan, action.leg, action.seq)
         row = None if self.dry_run else await self.recorder.get(cid)
         try:
+            if row is not None and (
+                row.account_ref != self.adapter.account_ref
+                or row.venue != self.adapter.venue
+            ):
+                raise ValueError("journal_row_other_account")
             if row is None:
                 price, qty = await self._order_shape(plan, action)
             else:
@@ -463,12 +524,14 @@ class Executor:
                     qty=qty,
                     price=price,
                     recorded_at=self._now(),
+                    arm=self.arm,
+                    bind_account=self._bind_account,
                 )
             )
         if row.status != "planned":
             self._note(plan, action.leg, "replayed", **note)
             return False
-        refusal = await self._preflight(plan, action.side, qty, price)
+        refusal = await self._preflight(plan, action.side, qty, price, cid)
         if refusal is not None:
             self._note(
                 plan, action.leg, "preflight_refused", **{**note, "reason": refusal}
@@ -492,6 +555,26 @@ class Executor:
             )
             await self._save(cid, leg, evidence)
         except BaseException as exc:
+            no_post = getattr(self.adapter, "pre_dispatch_refusal_types", ())
+            if no_post and isinstance(exc, no_post):
+                # Positively proven to have stopped before the POST: closed as a
+                # zero-fill no-order leg, never left ambiguous. A later stop attempt
+                # gets a fresh indexed id; the committed fence is never reset.
+                await self.recorder.update(
+                    cid,
+                    status="rejected",
+                    meta={
+                        "no_order_proven": True,
+                        "broker_terminal": True,
+                        "filled_qty": "0",
+                        "broker_status": "pre_dispatch_refused",
+                        "refusal": str(exc)[:60],
+                    },
+                )
+                self._note(plan, action.leg, "pre_dispatch_refused", **note)
+                # Cooldown: no second attempt in this run; the next scheduled run
+                # retries under a fresh indexed id (recoverable, one row per run).
+                return False
             # The committed sending fence survives; nothing grants a resend.
             try:
                 await self.recorder.update(cid, status="uncertain")
@@ -500,11 +583,9 @@ class Executor:
             self._note(plan, action.leg, "uncertain", **note)
             if not isinstance(exc, Exception):
                 raise
-            if (
-                isinstance(exc, httpx.HTTPStatusError)
-                and exc.response.status_code in ABORT_STATUS_CODES
-            ):
-                raise RunAborted(f"place_http_{exc.response.status_code}") from exc
+            code = abort_status(exc)
+            if code is not None:
+                raise RunAborted(f"place_http_{code}") from exc
             self.report.errors.append(
                 {
                     "symbol": plan.symbol,
@@ -517,9 +598,23 @@ class Executor:
         return True
 
     async def _preflight(
-        self, plan: core.PlanView, side: str, qty: Decimal, price: Decimal
+        self,
+        plan: core.PlanView,
+        side: str,
+        qty: Decimal,
+        price: Decimal,
+        cid: str = "",
     ) -> str | None:
         """Typed no-POST refusal reason, checked before the send fence is claimed."""
+        hook = getattr(self.adapter, "send_preflight", None)
+        if hook is not None:
+            try:
+                return await hook(plan.symbol, side, qty, price, cid)
+            except Exception as exc:
+                code = abort_status(exc)
+                if code is not None:
+                    raise RunAborted(f"preflight_http_{code}") from exc
+                return f"preflight_unreadable:{type(exc).__name__}"
         try:
             if side == "buy":
                 free = await self.adapter.free_balance("USDT")
