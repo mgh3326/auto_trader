@@ -1215,11 +1215,15 @@ async def cancel_order_impl(
             # ROB-395: keep the live ledger truthful — a cancelled live order must
             # not stay accepted/pending (otherwise reconcile could still act on it).
             if not is_mock and result.get("success"):
-                from app.mcp_server.tooling.kis_live_ledger import (
-                    _mark_ledger_cancelled,
-                )
+                from app.services.brokers.kis.domestic_attempt import current_attempt
 
-                await _mark_ledger_cancelled(order_id)
+                attempt = current_attempt()
+                if attempt is None or not attempt.e1_live_cancel:
+                    from app.mcp_server.tooling.kis_live_ledger import (
+                        _mark_ledger_cancelled,
+                    )
+
+                    await _mark_ledger_cancelled(order_id)
         elif market_type == "equity_us":
             result = await _cancel_kis_overseas(
                 order_id,

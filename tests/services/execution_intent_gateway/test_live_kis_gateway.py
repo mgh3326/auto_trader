@@ -2,6 +2,7 @@
 
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -19,6 +20,15 @@ from tests.services.execution_intent_gateway.support import (
     MemoryGatewayStore,
     intent_snapshot,
 )
+
+
+@pytest.fixture(autouse=True)
+def no_live_ledger_database(monkeypatch):
+    from app.mcp_server.tooling import kis_live_ledger
+
+    monkeypatch.setattr(
+        kis_live_ledger, "_mark_ledger_cancelled", AsyncMock(return_value=0)
+    )
 
 
 def live_intent(**changes):
@@ -87,11 +97,27 @@ class PassingPlanGuard:
         yield None
 
 
+class LiveFakeBroker(FakeBroker):
+    async def submit(self, intent, request):
+        from app.services.brokers.kis.domestic_attempt import current_attempt
+
+        attempt = current_attempt()
+        assert attempt is not None
+        attempt.expects_order_ack = True
+        attempt.dispatched()
+        result = await super().submit(intent, request)
+        if result.accepted:
+            attempt.observe(
+                200, {"rt_cd": "0", "output": {"ODNO": result.broker_order_id}}
+            )
+        return result
+
+
 def gateway_harness(*, flag="true", kill_mode=KillMode.ACTIVE):
     intent = live_intent()
     events = []
     store = MemoryGatewayStore(intent, events=events)
-    broker = FakeBroker(events=events)
+    broker = LiveFakeBroker(events=events)
     live_kill = FakeKillSwitch(kill_mode)
     gateway = IntentGateway(
         store=store,
@@ -208,9 +234,16 @@ async def test_live_new_submit_uses_capacity_only_after_proven_no_order(
     calls = []
 
     async def submit(intent, request):
+        from app.services.brokers.kis.domestic_attempt import current_attempt
+
+        attempt = current_attempt()
+        assert attempt is not None
+        attempt.expects_order_ack = True
+        attempt.dispatched()
         calls.append(request.idempotency_key)
         if len(calls) == 1:
             return ForwardResult(False, None, {}, not_sent_reason=first_reason)
+        attempt.observe(200, {"rt_cd": "0", "output": {"ODNO": "123"}})
         return ForwardResult(True, "123", {"success": True})
 
     broker.submit = submit

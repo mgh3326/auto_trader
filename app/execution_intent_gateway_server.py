@@ -8,9 +8,22 @@ app mounts nothing else, has no docs pages, and is started on loopback by
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 
 from app.routers import execution_intent_gateway
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    from app.services.brokers.kis.live_tasks import drain_live_tasks
+
+    try:
+        yield
+    finally:
+        await drain_live_tasks()
 
 
 def create_app() -> FastAPI:
@@ -19,6 +32,7 @@ def create_app() -> FastAPI:
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
+        lifespan=_lifespan,
     )
     app.include_router(execution_intent_gateway.router)
     return app

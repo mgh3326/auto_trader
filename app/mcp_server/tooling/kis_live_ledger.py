@@ -327,6 +327,16 @@ async def _record_kis_live_order(
         correlation_id=correlation_id,
     )
 
+    # E1 can cancel while this insert is pending. Check immediately after the
+    # ledger write, before optional forecast work can stall.
+    from app.services.brokers.kis.domestic_attempt import current_attempt
+
+    attempt = current_attempt()
+    if attempt is not None and attempt.on_ledger_saved is not None:
+        from app.services.brokers.kis.live_tasks import track_live_task
+
+        track_live_task(attempt.on_ledger_saved())
+
     if status == "accepted":
         await publish_place_time_forecast(
             correlation_id=correlation_id,
@@ -527,7 +537,13 @@ async def _update_ledger_outcome(
         )
 
 
-async def _mark_ledger_cancelled(order_no: str | None) -> int:
+async def _mark_ledger_cancelled(
+    order_no: str | None,
+    *,
+    submit_key: str | None = None,
+    symbol: str | None = None,
+    trade_day: datetime.date | None = None,
+) -> int:
     """Mark a non-terminal live ledger row as cancelled (proactive on cancel).
 
     Idempotent: only touches accepted/pending/partial rows for ``order_no`` so a
@@ -535,15 +551,29 @@ async def _mark_ledger_cancelled(order_no: str | None) -> int:
     """
     if not order_no:
         return 0
+    scoped = any(value is not None for value in (submit_key, symbol, trade_day))
+    if scoped and (not submit_key or not symbol or trade_day is None):
+        raise ValueError("cancel ledger scope must include key, symbol, and trade day")
     try:
         async with _order_session_factory()() as db:
-            result = await db.execute(
-                update(KISLiveOrderLedger)
-                .where(
-                    KISLiveOrderLedger.order_no == order_no,
-                    KISLiveOrderLedger.status.in_(("accepted", "pending", "partial")),
+            statement = update(KISLiveOrderLedger).where(
+                KISLiveOrderLedger.order_no == order_no,
+                KISLiveOrderLedger.status.in_(("accepted", "pending", "partial")),
+            )
+            if scoped and trade_day is not None:
+                start = datetime.datetime.combine(
+                    trade_day, datetime.time.min, tzinfo=KST
                 )
-                .values(
+                statement = statement.where(
+                    KISLiveOrderLedger.idempotency_key == submit_key,
+                    KISLiveOrderLedger.symbol == symbol,
+                    KISLiveOrderLedger.account_mode == "kis_live",
+                    KISLiveOrderLedger.broker == "kis",
+                    KISLiveOrderLedger.trade_date >= start,
+                    KISLiveOrderLedger.trade_date < start + datetime.timedelta(days=1),
+                )
+            result = await db.execute(
+                statement.values(
                     status="cancelled",
                     lifecycle_state=_status_to_lifecycle("cancelled"),
                     reconciled_at=now_kst(),

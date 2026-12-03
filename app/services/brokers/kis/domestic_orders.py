@@ -640,8 +640,16 @@ class DomesticOrderClient:
 
         output = js.get("output", {})
 
+        ack = None
+        if attempt is not None and attempt.expects_order_ack:
+            from .domestic_attempt import DomesticAcknowledgmentAmbiguous
+
+            ack = attempt.acknowledgment
+            if ack is None:
+                raise DomesticAcknowledgmentAmbiguous("KIS order identity is ambiguous")
+
         result = {
-            "odno": output.get("ODNO") or output.get("ORD_NO"),  # 주문번호
+            "odno": ack.order_id if ack else output.get("ODNO") or output.get("ORD_NO"),
             "ord_tmd": output.get("ORD_TMD"),  # 주문시각
             "msg": js.get("msg1"),  # 응답메시지
             # ROB-843: preserve the provider-verified accepted contract. This
@@ -651,6 +659,8 @@ class DomesticOrderClient:
             "rt_cd": js.get("rt_cd"),
             "msg_cd": js.get("msg_cd"),
         }
+        if ack is not None:
+            result["krx_fwdg_ord_orgno"] = ack.branch_no
         if pilot is not None:
             result["krx_fwdg_ord_orgno"] = output.get("KRX_FWDG_ORD_ORGNO")
             if result["odno"] and outcome.last_http_status is not None:

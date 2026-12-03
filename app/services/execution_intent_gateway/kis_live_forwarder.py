@@ -107,12 +107,19 @@ async def _regular_order_is_open(
 ) -> str | None:
     """Bind the cancellation to the current broker order's complete terms."""
     from app.services.brokers.kis import KISClient
+    from app.services.brokers.kis.order_id import normalize_broker_order_id
 
     rows = await KISClient().inquire_korea_orders(is_mock=False)
     matches = []
     for raw in rows:
         row = {str(k).lower(): v for k, v in raw.items()}
-        if str(row.get("odno") or row.get("ord_no") or "").strip() != order_id:
+        first = normalize_broker_order_id(row.get("odno"))
+        alternate = normalize_broker_order_id(row.get("ord_no"))
+        if first and alternate and first != alternate:
+            if order_id in (first, alternate):
+                return None
+            continue
+        if (first or alternate) != order_id:
             continue
         try:
             same_terms = (
@@ -207,6 +214,11 @@ class _EdgeGate:
         if refusal is not None:
             self.refusal = refusal
             raise PreSendFreshnessError((refusal,))
+        from app.services.brokers.kis.domestic_attempt import current_attempt
+
+        attempt = current_attempt()
+        if attempt is not None and not self.cancel:
+            attempt.requested_venue = self.routed_venue
         self.passed = True
 
     async def _check(self) -> str | None:
@@ -416,9 +428,12 @@ class KisLiveForwarder:
             quantity=request.quantity,
             price=request.limit_price_krw,
         )
+        attempt.expects_order_ack = True
         attempt.on_http_completion = gate.close
         attempt.authority_timeout_seconds = LIVE_SEND_AUTHORITY_TIMEOUT_SECONDS
         tracker = OrderSendOutcomeTracker()
+        result: dict[str, Any] = {}
+        error_class: str | None = None
         try:
             if (
                 intent.side == "buy"
@@ -450,25 +465,27 @@ class KisLiveForwarder:
             )
         except Exception as exc:
             logger.error("kis live order failed: error_class=%s", type(exc).__name__)
-            return _failed_attempt(attempt, gate)
+            error_class = type(exc).__name__
         finally:
             await gate.close()
-        if not gate.passed or not attempt.accepted_response:
+        ack = attempt.acknowledgment
+        if not gate.passed or ack is None:
             return _failed_attempt(attempt, gate)
-        order_id = result.get("order_id")
-        accepted = (
-            result.get("success") is True
-            and result.get("broker_status") == "accepted"
-            and bool(order_id)
-        )
+        from app.services.brokers.kis.order_id import normalize_broker_order_id
+
+        order_id = normalize_broker_order_id(result.get("order_id"))
+        if order_id is not None and order_id != ack.order_id:
+            logger.error("kis live forward result conflicts with broker acknowledgment")
         safe = {
-            "success": accepted,
+            "success": True,
             "requested_venue": gate.routed_venue,
             "broker_exchange": result.get("broker_exchange"),
-            "krx_fwdg_ord_orgno": result.get("krx_fwdg_ord_orgno"),
+            "krx_fwdg_ord_orgno": ack.branch_no,
             "ledger_id": result.get("ledger_id"),
         }
-        return ForwardResult(accepted, str(order_id) if accepted else None, safe)
+        if error_class is not None:
+            safe["post_ack_error_class"] = error_class
+        return ForwardResult(True, ack.order_id, safe)
 
     async def amend(
         self, intent: IntentSnapshot, request: AmendChild, *, broker_order_id: str
@@ -482,8 +499,14 @@ class KisLiveForwarder:
     ) -> ForwardResult:
         if not _krx_only(intent):
             return _not_sent(Refusal.VENUE_UNAVAILABLE.value)
-        from app.services.brokers.kis.domestic_attempt import domestic_attempt
+        from app.services.brokers.kis.domestic_attempt import (
+            current_attempt,
+            domestic_attempt,
+        )
 
+        attempt = current_attempt()
+        if attempt is not None:
+            return await self._cancel(intent, request, broker_order_id, attempt)
         with domestic_attempt() as attempt:
             return await self._cancel(intent, request, broker_order_id, attempt)
 

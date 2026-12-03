@@ -146,6 +146,9 @@ def _coerce_report_item_uuid(value: str | None) -> uuid.UUID | None:
 # Phase 2 strategy constants
 CRYPTO_STOP_LOSS_PCT = 0.045
 _MOCK_CRYPTO_ERROR = "crypto has no mock venue"
+_E1_CLEANUP_TIMEOUT_SECONDS = 2.0
+_E1_LEASE_CLEANUP_GRACE_SECONDS = 3.0
+_E1_HISTORY_CLEANUP_GRACE_SECONDS = 1.0
 
 # Crypto trade cooldown service singleton
 _order_cooldown_service: CryptoTradeCooldownService | None = None
@@ -1006,6 +1009,12 @@ async def _execute_and_record(
     prevalidated_wire: PrevalidatedCryptoWire | None = None,
 ) -> dict[str, Any]:
     """Execute a live order, record history, fills, and journals."""
+    from app.services.brokers.kis.domestic_attempt import current_attempt
+    from app.services.brokers.kis.live_tasks import settle_within
+
+    live_attempt = current_attempt()
+    e1_live_submit = live_attempt is not None and live_attempt.expects_order_ack
+    post_ack_warnings: list[str] = []
     total_started_at = time.perf_counter()
     submit_path = "edge" if is_mock and get_kis_mock_edge_url() else "direct"
     account_scope = (
@@ -1490,19 +1499,54 @@ async def _execute_and_record(
                     raise
         except BaseException:
             if protection_lease is not None:
-                await release_live_sell_lease_preserving_outcome(
+                cleanup = release_live_sell_lease_preserving_outcome(
                     protection_lease,
                     operation="g1_order_send",
                     broker_response_observed=False,
                 )
+                if e1_live_submit:
+                    try:
+                        await settle_within(
+                            cleanup,
+                            seconds=_E1_CLEANUP_TIMEOUT_SECONDS,
+                            grace=_E1_LEASE_CLEANUP_GRACE_SECONDS,
+                        )
+                    except Exception as exc:  # noqa: BLE001 - preserve original failure
+                        logger.error(
+                            "kis live lease cleanup failed: error_class=%s",
+                            type(exc).__name__,
+                        )
+                else:
+                    await cleanup
             raise
         else:
-            protection_lease_cleanup_warning = (
-                await release_live_sell_lease_preserving_outcome(
-                    protection_lease,
-                    operation="g1_order_send",
-                )
+            cleanup = release_live_sell_lease_preserving_outcome(
+                protection_lease,
+                operation="g1_order_send",
             )
+            if (
+                e1_live_submit
+                and live_attempt is not None
+                and live_attempt.acknowledgment
+            ):
+                try:
+                    protection_lease_cleanup_warning = await settle_within(
+                        cleanup,
+                        seconds=_E1_CLEANUP_TIMEOUT_SECONDS,
+                        grace=_E1_LEASE_CLEANUP_GRACE_SECONDS,
+                    )
+                except Exception as exc:  # noqa: BLE001 - ACK remains authoritative
+                    protection_lease_cleanup_warning = (
+                        f"live_sell_lease_cleanup_unproven:{type(exc).__name__}"
+                    )
+                    logger.error(
+                        "kis live lease cleanup failed: error_class=%s",
+                        type(exc).__name__,
+                    )
+                if protection_lease_cleanup_warning is not None:
+                    post_ack_warnings.append(protection_lease_cleanup_warning)
+            else:
+                protection_lease_cleanup_warning = await cleanup
             return broker_result
         finally:
             broker_ms = (time.perf_counter() - broker_started_at) * 1000
@@ -1650,7 +1694,7 @@ async def _execute_and_record(
         except Exception:  # noqa: BLE001 - observation setup never gates orders
             logger.error("decision_order_evidence reason=outcome_setup_failed")
 
-    await _record_order_history(
+    history = _record_order_history(
         symbol=normalized_symbol,
         side=side,
         order_type=order_type,
@@ -1668,6 +1712,23 @@ async def _execute_and_record(
         ),
         caller_source=get_caller_source() if defensive_trim_ctx else None,
     )
+    if e1_live_submit and live_attempt is not None and live_attempt.acknowledgment:
+        try:
+            await settle_within(
+                history,
+                seconds=_E1_CLEANUP_TIMEOUT_SECONDS,
+                grace=_E1_HISTORY_CLEANUP_GRACE_SECONDS,
+            )
+        except Exception as exc:  # noqa: BLE001 - history cannot discard an ACK
+            logger.error(
+                "kis live order history failed: error_class=%s", type(exc).__name__
+            )
+            post_ack_warnings.append(f"order_history_unavailable:{type(exc).__name__}")
+    else:
+        await history
+
+    if e1_live_submit and post_ack_warnings:
+        execution_result = {**execution_result, "post_ack_warnings": post_ack_warnings}
 
     total_ms = (time.perf_counter() - total_started_at) * 1000
     try:

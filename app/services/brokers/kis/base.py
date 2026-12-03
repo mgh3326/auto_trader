@@ -49,6 +49,8 @@ from app.services.redis_token_manager import redis_token_manager
 _KIS_MOCK_REST_HOSTS: frozenset[str] = frozenset(
     {"openapivts.koreainvestment.com:29443"}
 )
+_E1_EDGE_CLEANUP_TIMEOUT_SECONDS = 2.0
+_E1_EDGE_CLEANUP_GRACE_SECONDS = 0.1
 
 
 def _is_closed_loop_runtime_error(exc: RuntimeError) -> bool:
@@ -890,10 +892,10 @@ class BaseKISClient:
                                 raise LiveSendDeadlineExceeded(
                                     "KIS live send authority expired"
                                 )
-                            if send_outcome is not None:
-                                send_outcome.mark_dispatched()
                             if attempt_evidence is not None:
                                 attempt_evidence.dispatched()
+                            if send_outcome is not None:
+                                send_outcome.mark_dispatched()
                             if _phase is not None:
                                 _phase["http_started"] = True
                             response = await self._execute_http_request(
@@ -917,9 +919,31 @@ class BaseKISClient:
                         raise
                 finally:
                     if attempt_evidence is not None:
-                        await attempt_evidence.http_finished()
+                        if attempt_evidence.ack_commit_required:
+                            from app.services.brokers.kis.live_tasks import (
+                                settle_within,
+                            )
+
+                            try:
+                                await settle_within(
+                                    attempt_evidence.http_finished(),
+                                    seconds=_E1_EDGE_CLEANUP_TIMEOUT_SECONDS,
+                                    grace=_E1_EDGE_CLEANUP_GRACE_SECONDS,
+                                )
+                            except Exception as exc:  # noqa: BLE001 - retain the ACK
+                                logging.error(
+                                    "kis live edge cleanup unproven: error_class=%s",
+                                    type(exc).__name__,
+                                )
+                        else:
+                            await attempt_evidence.http_finished()
                 if attempt_evidence is not None:
                     attempt_evidence.capture_acknowledgment()
+                    if (
+                        attempt_evidence.ack_commit_required
+                        and attempt_evidence.acknowledgment is not None
+                    ):
+                        await attempt_evidence.ack_committed.wait()
                 status_code = _safe_status_code(response)
                 if send_outcome is not None:
                     send_outcome.mark_http_response(status_code)

@@ -7,8 +7,11 @@ tables under the row lock, the v3 CHECKs hold, and the journal trigger accepts
 
 from __future__ import annotations
 
+import asyncio
 import json
 import random
+from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from uuid import uuid4
@@ -20,6 +23,7 @@ from sqlalchemy.exc import DBAPIError
 
 from app.core.db import AsyncSessionLocal, engine
 from app.schemas.execution_intent import ExecutionIntentV1, SubmitChild
+from app.services.execution_intent_gateway.decisions import ChildState, Decision
 from app.services.execution_intent_gateway.gateway import IntentGateway
 from app.services.execution_intent_gateway.plan_binding import SqlPlanGuard
 from app.services.execution_intent_gateway.plan_issuer import (
@@ -277,6 +281,121 @@ async def test_live_authority_timeouts_are_transaction_local_and_never_relaxed()
         await session.rollback()
         assert tuple((await session.execute(query)).first()) == tuple(original)
         await session.rollback()
+
+
+async def _live_sending_child() -> tuple[SqlAlchemyGatewayStore, Any, Any, SubmitChild]:
+    """One valid v3 live intent and its already-committed sending child."""
+    from tests.services.execution_intent_gateway.test_live_kis_migration import (
+        MIGRATION,
+    )
+
+    intent_id, run_id = uuid4(), uuid4()
+    key = f"live-guard-{uuid4().hex[:16]}"
+    async with AsyncSessionLocal() as session:
+        await session.execute(text(MIGRATION.GUARD_DDL[0]))
+        await session.execute(
+            text(
+                "INSERT INTO review.execution_intents "
+                "(id, schema_version, strategy, account, venue, symbol, side, "
+                "max_quantity, max_notional_krw, limit_price_krw, max_slippage_bps, "
+                "position_at_authorization, min_position_after, max_position_after, "
+                "plan_version, plan_account_ref, plan_venue, plan_session, "
+                "invalidation_price_krw, level_plan_id, level_plan_batch_id, "
+                "scoring_run_id, level_plan_side, policy_version, authorization_ref, "
+                "expires_at, intent_digest) VALUES "
+                "(:id, 3, 'level_plan.v1', 'kis_live', 'krx', '005930', 'buy', "
+                "1, 70000, 70000, 0, 0, 0, 1, 1, :account, 'KRX', 'krx_regular', "
+                "69000, 1, 1, :run, 'buy', 'p', 'a', now() + interval '1 hour', 'd')"
+            ),
+            {"id": intent_id, "account": "a" * 64, "run": run_id},
+        )
+        await session.execute(
+            text(
+                "INSERT INTO review.execution_child_requests "
+                "(intent_id, idempotency_key, request_digest, action, quantity, "
+                "limit_price_krw, state) VALUES (:id, :key, 'd', 'submit', 1, 70000, 'sending')"
+            ),
+            {"id": intent_id, "key": key},
+        )
+        await session.commit()
+    store = SqlAlchemyGatewayStore(AsyncSessionLocal)
+    journal = await store.read_intent_journal(intent_id)
+    assert journal is not None and len(journal.children) == 1
+    request = SubmitChild(
+        action="submit",
+        intent_id=intent_id,
+        idempotency_key=key,
+        quantity=1,
+        limit_price_krw=70000,
+    )
+    return store, journal.intent, journal.children[0], request
+
+
+async def test_live_guard_lock_timeout_records_not_sent_and_unblocks_next_intent() -> (
+    None
+):
+    from app.services.daily_plan.row_lock import lock_plan_row
+    from app.services.execution_intent_gateway.plan_binding import (
+        KisMockLedgerSettlement,
+        SqlPlanFacts,
+    )
+
+    store, intent, child, request = await _live_sending_child()
+
+    @asynccontextmanager
+    async def timed_session() -> Any:
+        async with AsyncSessionLocal() as session:
+            await session.execute(text("SET LOCAL statement_timeout = '100ms'"))
+            yield session
+
+    guard = SqlPlanGuard(timed_session)
+    broker = FakeBroker()
+    gateway = IntentGateway(
+        store=store,
+        forwarders={"kis_live": broker},
+        kill_switch=FakeKillSwitch(),
+        environment=ENABLED,
+        plan_guard=guard,
+    )
+    async with AsyncSessionLocal() as blocker:
+        await lock_plan_row(
+            blocker, intent.plan_account_ref, intent.symbol, intent.plan_venue
+        )
+        result = await asyncio.wait_for(
+            gateway._forward_plan_bound(request, intent, child, Decision()), timeout=5
+        )
+        assert (result.status, result.reason) == ("refused", "strategy_unavailable")
+        assert broker.calls == []
+        await blocker.rollback()
+    stored = await store.read_child(request.idempotency_key)
+    assert stored is not None and stored[1].state is ChildState.NOT_SENT
+    async with AsyncSessionLocal() as reader:
+        facts = SqlPlanFacts(KisMockLedgerSettlement())
+        assert not await facts.prior_unsettled(
+            reader, replace(intent, intent_id=uuid4())
+        )
+        await reader.rollback()
+
+
+async def test_live_child_compare_and_set_allows_one_terminal_outcome() -> None:
+    store, _intent, child, _request = await _live_sending_child()
+    accepted, uncertain = await asyncio.gather(
+        store.finish(
+            child.child_id,
+            state=ChildState.ACCEPTED,
+            broker_order_id="123",
+            result={},
+            now=_now(),
+        ),
+        store.finish(
+            child.child_id,
+            state=ChildState.UNCERTAIN,
+            broker_order_id=None,
+            result={},
+            now=_now(),
+        ),
+    )
+    assert (accepted, uncertain) in {(True, False), (False, True)}
 
 
 async def test_live_send_locks_exclude_account_updates_and_level_plan_publisher() -> (

@@ -278,3 +278,45 @@ async def test_second_edge_rejection_keeps_live_send_reservation(monkeypatch):
         await Intents(None).reserve(
             account_scope="kis_live", idempotency_key="same-live-key"
         )
+
+
+@pytest.mark.parametrize(
+    "status,payload,expected",
+    [
+        (200, {"rt_cd": "0", "output": {"ODNO": "000123"}}, "000123"),
+        (200, {"rt_cd": "0", "output": {"ODNO": "123", "ORD_NO": "123"}}, "123"),
+        (200, {"rt_cd": "0", "output": {"ODNO": "123", "ORD_NO": "0123"}}, None),
+        (200, {"rt_cd": "0", "output": {"ODNO": "123", "ORD_NO": False}}, None),
+        (
+            200,
+            {"rt_cd": "0", "output": {"ODNO": "123"}, "other": {"order_id": "456"}},
+            None,
+        ),
+        (200, {"rt_cd": "0", "output": {}}, None),
+        (200, {"rt_cd": 0, "output": {"ODNO": "123"}}, None),
+        (500, {"rt_cd": "0", "output": {"ODNO": "123"}}, None),
+        (200, {"rt_cd": "0", "output": {"ODNO": "123"}, "nested": [[]] * 300}, None),
+    ],
+)
+def test_domestic_ack_requires_one_consistent_broker_identity(
+    status, payload, expected
+):
+    from app.services.brokers.kis.domestic_attempt import parse_domestic_ack
+
+    ack = parse_domestic_ack(status, payload)
+    assert (ack.order_id if ack else None) == expected
+
+
+def test_revoked_live_attempt_cannot_dispatch():
+    from app.services.brokers.kis.domestic_attempt import (
+        DomesticSendAttempt,
+        LiveSendDeadlineExceeded,
+    )
+
+    attempt = DomesticSendAttempt()
+    assert attempt.revoke()
+    with pytest.raises(LiveSendDeadlineExceeded):
+        attempt.dispatched()
+    already_sent = DomesticSendAttempt()
+    already_sent.dispatched()
+    assert not already_sent.revoke()

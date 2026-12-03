@@ -957,6 +957,92 @@ async def test_mark_ledger_cancelled_only_touches_open_rows(db_session):
     assert await _mark_ledger_cancelled(None) == 0
 
 
+@pytest.mark.asyncio
+async def test_e1_cancel_only_marks_the_matching_submit_and_trade_day(db_session):
+    import datetime
+
+    from sqlalchemy import select
+
+    from app.core.timezone import KST
+    from app.mcp_server.tooling.kis_live_ledger import (
+        _mark_ledger_cancelled,
+        _order_session_factory,
+        _save_kis_live_order_ledger,
+    )
+
+    submitted = datetime.datetime(2026, 12, 3, 10, 0, tzinfo=KST)
+    lid = await _save_kis_live_order_ledger(
+        symbol="005930",
+        instrument_type="equity_kr",
+        side="buy",
+        order_type="limit",
+        quantity=1.0,
+        price=70000.0,
+        amount=70000.0,
+        currency="KRW",
+        order_no="E1-CANCEL-SCOPE",
+        order_time="1000",
+        krx_fwdg_ord_orgno="10",
+        status="accepted",
+        response_code="0",
+        response_message=None,
+        raw_response=None,
+        reason=None,
+        thesis=None,
+        strategy=None,
+        target_price=None,
+        stop_loss=None,
+        min_hold_days=None,
+        notes=None,
+        exit_reason=None,
+        indicators_snapshot=None,
+        idempotency_key="e1-submit",
+        trade_date=submitted,
+    )
+    day = submitted.date()
+    assert (
+        await _mark_ledger_cancelled(
+            "E1-CANCEL-SCOPE", submit_key="other", symbol="005930", trade_day=day
+        )
+        == 0
+    )
+    assert (
+        await _mark_ledger_cancelled(
+            "E1-CANCEL-SCOPE", submit_key="e1-submit", symbol="000660", trade_day=day
+        )
+        == 0
+    )
+    assert (
+        await _mark_ledger_cancelled(
+            "E1-CANCEL-SCOPE",
+            submit_key="e1-submit",
+            symbol="005930",
+            trade_day=day + datetime.timedelta(days=1),
+        )
+        == 0
+    )
+    async with _order_session_factory()() as db:
+        row = (
+            await db.execute(
+                select(KISLiveOrderLedger).where(KISLiveOrderLedger.id == lid)
+            )
+        ).scalar_one()
+        assert row.status == "accepted"
+    assert (
+        await _mark_ledger_cancelled(
+            "E1-CANCEL-SCOPE", submit_key="e1-submit", symbol="005930", trade_day=day
+        )
+        == 1
+    )
+    async with _order_session_factory()() as db:
+        row = (
+            await db.execute(
+                select(KISLiveOrderLedger).where(KISLiveOrderLedger.id == lid)
+            )
+        ).scalar_one()
+        assert row.status == "cancelled"
+
+
 @pytest.mark.unit
 @pytest.mark.asyncio
 async def test_repoint_ledger_after_modify(db_session):
