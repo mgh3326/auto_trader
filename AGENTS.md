@@ -181,6 +181,7 @@ staleness 비교가 영원히 거짓이라 복구 스캔에서 보이지 않는�
    1,500,000원이다. 실행 시점 `nxt_eligible` 검사에서 부적격 종목은 계속 거부한다.
    1주·KST 일 10주문·일 손실 100,000원·2026-12-31 종료를
    공유 append-only 저널로 통제한다. 미확정 주문은 재송신하지 않고 새 주문을 막는다.
+   hk 8213: 선택 `--level-plan-id <id>`는 `kr_nxt` 레벨 플랜에서 진입 종목만 고르고 매수 claim에 플랜 출처를 남기며, 활성·매수·미만료·고정 종목이 아니면 쓰기 전에 거부하고 가격·상한·게이트는 바꾸지 않는다.
    hk 7435의 Toss 경로(`--broker toss`)는 같은 pilot·같은 저널·같은 상한이며 추가로
    기본 off `KIS_LIVE_P2_NXT_TOSS_ENABLED="true"`가 필요하고 `nxt_pre`만 허용한다
    (Toss 통합 애프터마켓은 KRX·NXT 합집합이라 NXT 체결을 보장할 수 없다).
@@ -217,6 +218,7 @@ staleness 비교가 영원히 거짓이라 복구 스캔에서 보이지 않는�
    미결 주문은 취소하지 않고 그 종목 실행에 넘긴다). 둘째 종목의 포지션은 기본 off
    `KIS_US_DAYMARKET_PILOT_MULTI_POSITION_ENABLED`가 필요하다. 진입을 막은 상한은
    `review.kis_us_daymarket_pilot_entry_blocks`와 출력에 남긴다.
+   hk 8213: 선택 `--level-plan-id <id>`는 `us_day` 레벨 플랜에서 진입 종목만 고르고 매수 claim에 플랜 출처를 남기며, 활성·매수·미만료·고정 종목이 아니면 창 조회 전에 거부하고 플랜의 가격은 쓰지 않는다.
    기존 live 원장 writer·KIS live 호스트는 바뀌지 않는다.
 5. **레저 쓰기는 서비스 레이어 경유만**: `alpaca_paper_order_ledger`,
    `binance_demo_order_ledger`, `kis_live_order_ledger`, `live_order_ledger`,

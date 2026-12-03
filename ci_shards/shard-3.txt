@@ -239,6 +239,8 @@ tests/services/brokers/kis/test_live_p2_costs.py
 tests/services/brokers/kis/test_live_p2_dispatch.py
 tests/services/brokers/kis/test_live_p2_evidence.py
 tests/services/brokers/kis/test_live_p2_journal.py
+tests/services/brokers/kis/test_live_p2_level_plan.py
+tests/services/brokers/kis/test_live_p2_no_flag_golden.py
 tests/services/brokers/kis/test_live_p2_recovery.py
 tests/services/brokers/kis/test_live_p2_resolve.py
 tests/services/brokers/kis/test_live_p2_runner.py
@@ -308,6 +310,8 @@ tests/services/kis_mock_runner/test_correlation.py
 tests/services/kis_us_daymarket_pilot/test_broker.py
 tests/services/kis_us_daymarket_pilot/test_cli.py
 tests/services/kis_us_daymarket_pilot/test_journal_and_limits.py
+tests/services/kis_us_daymarket_pilot/test_level_plan_pick.py
+tests/services/kis_us_daymarket_pilot/test_no_flag_claim_golden.py
 tests/services/kis_us_daymarket_pilot/test_overseas_daytime.py
 tests/services/kis_us_daymarket_pilot/test_runner.py
 tests/services/kis_us_daymarket_pilot/test_runner_carried.py
@@ -397,6 +401,7 @@ tests/services/paper_evaluation/test_models.py
 tests/services/paper_validation/test_migration.py
 tests/services/pilot_safety/test_global_loss.py
 tests/services/pilot_safety/test_kill_store_and_alerts.py
+tests/services/pilot_safety/test_level_plan_pick.py
 tests/services/pilot_safety/test_migration_shape.py
 tests/services/pilot_safety/test_p4_account_resolution.py
 tests/services/pilot_safety/test_p5_projection.py
