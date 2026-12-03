@@ -69,11 +69,18 @@ class PilotBroker(Protocol):
         symbol: str,
         exchange: str,
         price: Decimal,
+        quantity: int,
         before_send: BeforeSend,
     ) -> SendAttempt: ...
 
     async def cancel(
-        self, *, order_no: str, symbol: str, exchange: str, before_send: BeforeSend
+        self,
+        *,
+        order_no: str,
+        symbol: str,
+        exchange: str,
+        quantity: int,
+        before_send: BeforeSend,
     ) -> SendAttempt: ...
 
     async def order_state(
@@ -102,6 +109,7 @@ class PilotBroker(Protocol):
         symbol: str,
         exchange: str,
         price: Decimal,
+        quantity: int,
         result: DaytimeSendResult,
     ) -> int | None: ...
 
@@ -229,8 +237,11 @@ class KisDaymarketBroker:
         symbol: str,
         exchange: str,
         price: Decimal,
+        quantity: int,
         before_send: BeforeSend,
     ) -> SendAttempt:
+        if type(quantity) is not int or quantity < 1:
+            raise ValueError("P6 order quantity must be a positive whole share count")
         from app.services.protected_quantity_service import (
             ProtectionStateUnavailable,
             prepare_live_sell_lease,
@@ -251,7 +262,7 @@ class KisDaymarketBroker:
             if lease is not None and lease.active:
                 holdings = await _holdings(symbol)
                 decision = await lease.evaluate(
-                    quantity=1,
+                    quantity=quantity,
                     kind="new",
                     fresh_broker_sellable=None
                     if holdings is None
@@ -270,7 +281,7 @@ class KisDaymarketBroker:
                     side=side,
                     symbol=symbol,
                     exchange_code=exchange,
-                    quantity=1,
+                    quantity=quantity,
                     price=price,
                     pre_send_hook=before_send,
                     outcome=outcome,
@@ -290,7 +301,13 @@ class KisDaymarketBroker:
             )
 
     async def cancel(
-        self, *, order_no: str, symbol: str, exchange: str, before_send: BeforeSend
+        self,
+        *,
+        order_no: str,
+        symbol: str,
+        exchange: str,
+        quantity: int,
+        before_send: BeforeSend,
     ) -> SendAttempt:
         outcome = OrderSendOutcomeTracker()
         try:
@@ -298,7 +315,7 @@ class KisDaymarketBroker:
                 order_no=order_no,
                 symbol=symbol,
                 exchange_code=exchange,
-                quantity=1,
+                quantity=quantity,
                 pre_send_hook=before_send,
                 outcome=outcome,
             )
@@ -423,6 +440,7 @@ class KisDaymarketBroker:
         symbol: str,
         exchange: str,
         price: Decimal,
+        quantity: int,
         result: DaytimeSendResult,
     ) -> int | None:
         from app.mcp_server.tooling.live_order_ledger import _save_live_order_ledger
@@ -433,7 +451,7 @@ class KisDaymarketBroker:
             symbol=symbol,
             side=side,
             price=price,
-            quantity=Decimal(1),
+            quantity=Decimal(quantity),
             kst_trade_day=datetime.now(KST).strftime("%Y-%m-%d"),
             rung=signal_id,
         )
@@ -446,9 +464,9 @@ class KisDaymarketBroker:
             market_symbol=symbol,
             side=side,
             order_kind="limit",
-            quantity=1,
+            quantity=quantity,
             price=float(price),
-            amount=float(price),
+            amount=float(price * quantity),
             currency="USD",
             order_no=result.order_no,
             order_time=result.order_time,

@@ -12,7 +12,7 @@ from app.services.kis_live_p2_evidence import (
     resolve_lost_ack,
     session_deadlines,
 )
-from app.services.kis_live_p2_journal import PilotEvent, PilotJournal
+from app.services.kis_live_p2_journal import PilotEvent, PilotJournal, payload_quantity
 
 
 async def recover_leg(
@@ -35,6 +35,7 @@ async def recover_leg(
         price=data["price"],
         sent_from=first.at,
         sent_through=first.at + timedelta(seconds=10),
+        quantity=payload_quantity(data),
     )
     now = clock()
     deadlines = session_deadlines(data["session"], first.at)
@@ -97,6 +98,7 @@ async def recover_leg(
             order_no=identity.order_no,
             claimed_at=first.at,
             fill_price=price,
+            quantity=claim.quantity,
         )
         await journal.append(
             signal_id,
@@ -105,6 +107,7 @@ async def recover_leg(
             {
                 "side": claim.side,
                 "fill_price": price,
+                "quantity": claim.quantity,
                 "fill_time": "[unverified]",
                 "venue": "NXT",
                 "order_no": identity.order_no,
@@ -157,6 +160,7 @@ async def recover_leg(
             side=claim.side,
             account_ref=account_ref,
             price=claim.price,
+            quantity=claim.quantity,
             confirm=confirm,
             before_send=claim_cancel,
         )

@@ -20,6 +20,7 @@ BUY = {
     "symbol": "005930",
     "session": "nxt_pre",
     "price": 200_000,
+    "quantity": 5,
 }
 SELL = BUY | {
     "side": "sell",
@@ -140,7 +141,7 @@ async def test_claim_accepts_new_price_cap_and_rejects_prices_above_it(journal):
     with pytest.raises(ValueError, match="locked price range"):
         await above_cap_journal.claim("above-cap", NOW, BUY | {"price": 1_500_001})
 
-    await journal.claim("at-cap", NOW, BUY | {"price": 1_500_000})
+    await journal.claim("at-cap", NOW, BUY | {"price": 1_500_000, "quantity": 1})
 
     state = await journal.snapshot(NOW)
     assert [event.signal_id for event in state.events if event.kind == "claim"] == [
@@ -171,7 +172,9 @@ async def test_cancel_claim_requires_confirmed_order_and_stays_single_send_after
 async def _fill_entry(journal, price=199_550):
     await journal.claim("entry", NOW, BUY)
     await journal.append("entry", "ack", NOW, ACK)
-    await journal.append("entry", "filled", NOW, {"side": "buy", "fill_price": price})
+    await journal.append(
+        "entry", "filled", NOW, {"side": "buy", "fill_price": price, "quantity": 5}
+    )
 
 
 async def test_daily_count_reserves_an_exit_slot_then_resets_next_day(journal):
@@ -206,7 +209,9 @@ async def test_sell_must_match_the_one_open_fill(journal):
         await journal.claim("exit", NOW, SELL | {"symbol": "000660"})
     await journal.claim("exit", NOW, SELL)
     await journal.append("exit", "ack", NOW, ACK)
-    await journal.append("exit", "filled", NOW, {"side": "sell", "fill_price": 200_000})
+    await journal.append(
+        "exit", "filled", NOW, {"side": "sell", "fill_price": 200_000, "quantity": 5}
+    )
     with pytest.raises(PilotJournalBlocked, match="match the open"):
         await journal.claim("another-exit", NOW, SELL)
     await journal.claim("different-entry", NOW, BUY)
@@ -214,28 +219,32 @@ async def test_sell_must_match_the_one_open_fill(journal):
 
 async def test_fee_evidence_can_raise_daily_loss_and_is_appended(journal):
     await _fill_entry(journal)
-    await journal.claim("sell", NOW, SELL)
+    await journal.claim("sell", NOW, SELL | {"price": 165_000})
     await journal.append("sell", "ack", NOW, ACK)
     await journal.append(
         "sell",
         "filled",
         NOW,
-        {"side": "sell", "fill_price": 100_000, "gross_realized_pnl": "-99550"},
+        {"side": "sell", "fill_price": 165_000, "quantity": 5},
     )
     state = await journal.snapshot(NOW)
     reserved = state.events[-1].payload
+    # gross = (165,000 - 199,550) x 5 = -172,750; reserved sell cost scales with
+    # the 5 shares: ceil(165,000 x 5 x 0.00215) + 5 ticks of 100 = 2,274.
+    assert reserved["gross_realized_pnl"] == "-172750"
     assert reserved["cost_basis"] == "reserved_upper_bound"
-    assert reserved["loss_gate_cost"] == "315"
+    assert reserved["loss_gate_cost"] == "2274"
     assert not state.daily_loss_limit_reached
 
     await journal.append(
-        "sell", "cost_update", NOW, {"broker_fee": "100", "broker_tax": "220"}
+        "sell", "cost_update", NOW, {"broker_fee": "9000", "broker_tax": "18000"}
     )
     state = await journal.snapshot(NOW)
     assert state.events[-2].payload == reserved
     assert state.events[-1].payload["cost_basis"] == "broker_reported"
-    assert state.events[-1].payload["reserved_cost"] == "315"
-    assert state.events[-1].payload["loss_gate_cost"] == "320"
+    assert state.events[-1].payload["reserved_cost"] == "2274"
+    assert state.events[-1].payload["loss_gate_cost"] == "27000"
+    # 172,750 + buy reserve 650 + 27,000 reported = 200,400 >= 200,000.
     assert state.daily_loss_limit_reached
     with pytest.raises(PilotJournalBlocked, match="daily loss limit"):
         await journal.claim("next", NOW, BUY)
@@ -248,3 +257,44 @@ async def test_second_host_cannot_admit_a_different_kis_account(db, journal):
         await PilotJournal(session_factory=db.session).claim(
             "second", NOW, BUY | {"account_ref": "b" * 64}
         )
+
+
+async def test_locked_p2_daily_limits_are_the_stage_one_values():
+    from app.services.kis_live_p2_costs import DAILY_LOSS_LIMIT_KRW
+
+    assert DAILY_ORDER_LIMIT == 20
+    assert DAILY_LOSS_LIMIT_KRW == 200_000
+
+
+async def test_buy_quantity_must_follow_the_locked_notional_rule(journal):
+    # 1,158,000 KRW share -> 1 share (within the 1,500,000 per-share cap).
+    await journal.claim("hynix", NOW, BUY | {"price": 1_158_000, "quantity": 1})
+    state = await journal.snapshot(NOW)
+    assert state.orders_today == 1
+    await journal.append("hynix", "rejected", NOW, {})
+    with pytest.raises(ValueError, match="locked notional rule"):
+        await journal.claim("too-many", NOW, BUY | {"price": 1_158_000, "quantity": 2})
+    with pytest.raises(ValueError, match="locked notional rule"):
+        await journal.claim("too-few", NOW, BUY | {"price": 50_000, "quantity": 19})
+    # 50,000 KRW share -> 20 shares (1,000,000 KRW).
+    await journal.claim("cheap", NOW, BUY | {"price": 50_000, "quantity": 20})
+
+
+async def test_exit_must_sell_exactly_the_entry_quantity(journal):
+    await _fill_entry(journal)
+    with pytest.raises(PilotJournalBlocked, match="match the open"):
+        await journal.claim("short-exit", NOW, SELL | {"quantity": 4})
+    with pytest.raises(PilotJournalBlocked, match="match the open"):
+        await journal.claim("long-exit", NOW, SELL | {"quantity": 6})
+    await journal.claim("exit", NOW, SELL)
+    await journal.append("exit", "ack", NOW, ACK)
+    with pytest.raises(ValueError, match="differs from its claim"):
+        await journal.append(
+            "exit",
+            "filled",
+            NOW,
+            {"side": "sell", "fill_price": 100_000, "quantity": 4},
+        )
+    # Exit may price above the entry-sized notional rule: quantity follows the entry.
+    state = await journal.snapshot(NOW)
+    assert state.pending == ("exit",)

@@ -32,27 +32,34 @@ def reserve_fill_cost(
     *,
     side: Literal["buy", "sell"],
     fill_price: int,
+    quantity: int = 1,
     broker_fee: Decimal | None = None,
     broker_tax: Decimal | None = None,
 ) -> FillCost:
-    """Reserve costs for exactly one filled NXT share, in KRW."""
+    """Reserve costs for a filled NXT order of ``quantity`` shares, in KRW.
+
+    Charges scale with the filled notional and the slippage tick with the
+    share count; broker-reported fee/tax are totals for the whole fill.
+    """
     if side not in ("buy", "sell"):
         raise ValueError("P2 fill side must be buy or sell")
     if type(fill_price) is not int or fill_price <= 0:
         raise ValueError("P2 expects a positive whole-won fill price")
+    if type(quantity) is not int or quantity < 1:
+        raise ValueError("P2 expects a positive whole share quantity")
     for cost in (broker_fee, broker_tax):
         if cost is not None and (not cost.is_finite() or cost < 0):
             raise ValueError("broker-reported costs must be finite and non-negative")
     rate = _COMMISSION + _SELL_TAX_AND_FEES if side == "sell" else _COMMISSION
-    charges = (fill_price * rate).to_integral_value(rounding=ROUND_CEILING)
+    charges = (fill_price * quantity * rate).to_integral_value(rounding=ROUND_CEILING)
     return FillCost(
-        reserved=charges + get_tick_size_kr(fill_price),
+        reserved=charges + get_tick_size_kr(fill_price) * quantity,
         broker_fee=broker_fee,
         broker_tax=broker_tax,
     )
 
 
-DAILY_LOSS_LIMIT_KRW = Decimal("100000")
+DAILY_LOSS_LIMIT_KRW = Decimal("200000")
 
 
 def daily_loss_limit_reached(

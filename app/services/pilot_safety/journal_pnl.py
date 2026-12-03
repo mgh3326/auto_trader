@@ -196,14 +196,19 @@ async def p6_ledger(session) -> PilotLedger:
             try:
                 fill_price = _dec(fill["fill_price"])
                 fee_raw = fill.get("broker_fee")
+                # Claims written before hk 8217 carry no quantity: one share.
+                quantity = claim.get("quantity", 1)
+                if type(quantity) is not int or quantity < 1:
+                    raise ValueError("p6 claim quantity")
                 leg = reserve_leg_cost(
                     side=claim["side"],
                     fill_price=fill_price,
                     broker_fee=_dec(fee_raw) if fee_raw is not None else None,
+                    quantity=quantity,
                 )
                 costs += _dec(fee_raw) if fee_raw is not None else leg.loss_gate_cost
                 if claim["side"] == "sell":
-                    gross += fill_price - _dec(claim["entry_price"])
+                    gross += (fill_price - _dec(claim["entry_price"])) * quantity
             except (KeyError, InvalidOperation, ValueError):
                 reasons.append(f"p6_fill_unparsed:{signal_id}")
                 continue
