@@ -2,11 +2,14 @@
 
 import pytest
 
+from app.services.execution_intent_gateway import plan_binding
+from app.services.execution_intent_gateway.decisions import Refusal
 from app.services.execution_intent_gateway.live_authority import (
     SqlStrategyReader,
     StrategyStage,
     check_live_strategy,
 )
+from tests.services.execution_intent_gateway.support import intent_snapshot
 
 
 class Registry:
@@ -99,3 +102,38 @@ async def test_sql_reader_refuses_an_isolation_level_that_can_hide_a_pause():
         SqlStrategyReader(session), strategy="level_plan.v1", market="kr"
     )
     assert session.statements == []
+
+
+class PlanFacts:
+    async def latest_change_seq(self, session, intent):
+        return intent.plan_version
+
+    async def prior_unsettled(self, session, intent):
+        return False
+
+
+@pytest.mark.asyncio
+async def test_live_stage_is_rechecked_at_child_reservation(monkeypatch):
+    async def take_plan_lock(*args):
+        return None
+
+    monkeypatch.setattr(plan_binding, "lock_plan_row", take_plan_lock)
+    guard = plan_binding.SqlPlanGuard(lambda: None, facts=PlanFacts())
+    intent = intent_snapshot(
+        account="kis_live",
+        schema_version=3,
+        strategy="level_plan.v1",
+        plan_version=1,
+        plan_account_ref="acct_" + "a" * 32,
+        plan_venue="KRX",
+        level_plan_id=1,
+    )
+    active = FakeSession("read committed", (intent.strategy, "live", ["kr"]))
+    paused = FakeSession("read committed", (intent.strategy, "paused", ["kr"]))
+    assert await guard.at_reservation(active, intent, "submit") is None
+    assert (
+        await guard.at_reservation(paused, intent, "submit")
+        == Refusal.STRATEGY_NOT_LIVE
+    )
+    # A paused strategy must still be able to cancel an existing order.
+    assert await guard.at_reservation(paused, intent, "cancel") is None

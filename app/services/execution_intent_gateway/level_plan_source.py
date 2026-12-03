@@ -31,7 +31,7 @@ from app.services.execution_intent_gateway.store import (
     _intent_snapshot,
 )
 
-#: The only level plan market an E1 v3 intent can bind (kis_mock on KRX).
+#: The level-plan markets supported by the original kis_mock path.
 MARKET_OF_VENUE: Final[dict[str, str]] = {"KRX": "kr"}
 
 _PLAN = text(

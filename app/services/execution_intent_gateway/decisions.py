@@ -89,6 +89,13 @@ class Refusal(StrEnum):
     PLAN_VERSION_STALE = "plan_version_stale"
     PRIOR_INTENT_UNSETTLED = "prior_intent_unsettled"
     PLAN_GUARD_UNAVAILABLE = "plan_guard_unavailable"
+    # hk 8219 — approved-strategy KIS live path.
+    KIS_LIVE_DISABLED = "kis_live_disabled"
+    STRATEGY_NOT_LIVE = "strategy_not_live"
+    STRATEGY_UNAVAILABLE = "strategy_unavailable"
+    STAGE_ONE_CAP_EXCEEDED = "stage_one_cap_exceeded"
+    VENUE_UNAVAILABLE = "venue_unavailable"
+    SESSION_CLOSED = "session_closed"
 
 
 @dataclass(frozen=True, slots=True)

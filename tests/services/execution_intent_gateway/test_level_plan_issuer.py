@@ -1479,3 +1479,7 @@ async def test_the_sql_guard_reads_the_newest_level_plan_version_of_the_symbol()
     assert nothing is None
     unmapped = replace(snapshot, plan_venue="NXT")
     assert await facts.latest_change_seq(_VersionSession(latest=3), unmapped) is None  # type: ignore[arg-type]
+    live_nxt = replace(snapshot, account="kis_live", plan_venue="NXT")
+    live_session = _VersionSession(latest=3)
+    assert await facts.latest_change_seq(live_session, live_nxt) == 3  # type: ignore[arg-type]
+    assert live_session.params == [{"market": "kr_nxt", "symbol": SYMBOL}]

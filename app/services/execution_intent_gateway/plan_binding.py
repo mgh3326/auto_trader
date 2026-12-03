@@ -217,7 +217,11 @@ class SqlPlanFacts:
                 latest_level_plan_version,
             )
 
-            market = MARKET_OF_VENUE.get(intent.plan_venue or "")
+            market = (
+                "kr_nxt"
+                if intent.account == "kis_live" and intent.plan_venue == "NXT"
+                else MARKET_OF_VENUE.get(intent.plan_venue or "")
+            )
             if market is None:
                 return None
             return await latest_level_plan_version(
@@ -299,7 +303,24 @@ class SqlPlanGuard:
     async def at_reservation(
         self, session: AsyncSession, intent: IntentSnapshot, action: str
     ) -> Refusal | None:
-        return await decide_under_lock(session, self._facts, intent, action)
+        refusal = await decide_under_lock(session, self._facts, intent, action)
+        if refusal is not None or action == "cancel" or intent.account != "kis_live":
+            return refusal
+        if intent.level_plan_id is None:
+            return Refusal.STRATEGY_UNAVAILABLE
+        from app.services.execution_intent_gateway.live_authority import (
+            SqlStrategyReader,
+            check_live_strategy,
+        )
+
+        try:
+            live = await check_live_strategy(
+                SqlStrategyReader(session), strategy=intent.strategy, market="kr"
+            )
+        except Exception as exc:  # noqa: BLE001 - unreadable authority fails closed
+            logger.error("strategy check failed: error_class=%s", type(exc).__name__)
+            return Refusal.STRATEGY_UNAVAILABLE
+        return None if live else Refusal.STRATEGY_NOT_LIVE
 
     @asynccontextmanager
     async def pre_send(
