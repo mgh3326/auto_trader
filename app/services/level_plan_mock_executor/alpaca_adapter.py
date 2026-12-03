@@ -85,6 +85,12 @@ NONTERMINAL = frozenset(
     }
 )
 TERMINAL = frozenset({"filled", "canceled", "expired", "rejected"})
+#: Statuses from which no fill can exist yet, so an absent ``filled_qty`` is zero.
+#: Anywhere else (canceled/expired/partially_filled/...) an absent cumulative fill
+#: quantity is missing evidence, never a zero fill.
+NO_FILL_POSSIBLE = frozenset(
+    {"new", "accepted", "pending_new", "accepted_for_bidding", "rejected"}
+)
 #: A cancel answered with these means "nothing left to cancel"; the order query decides.
 CANCEL_BENIGN_STATUS = frozenset({404, 422})
 _FRACTION = re.compile(r"(\.\d{6})\d+")
@@ -175,6 +181,8 @@ def _order_evidence(
         raise ValueError("broker order identity mismatch")
     if order.qty != qty or order.limit_price != price:
         raise ValueError("broker order size/price mismatch")
+    if order.filled_qty is None and status not in NO_FILL_POSSIBLE:
+        raise ValueError("order without cumulative fill quantity")
     filled = Decimal(0) if order.filled_qty is None else order.filled_qty
     if not filled.is_finite() or filled < 0 or filled > qty:
         raise ValueError("invalid broker fill quantity")

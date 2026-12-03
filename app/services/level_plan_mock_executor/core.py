@@ -167,6 +167,9 @@ class LegView:
     #: Positively proven to have stopped before the POST (zero fill, no order). Such
     #: a leg consumed no send, so it does not spend the stop attempt budget.
     no_order: bool = False
+    #: A stop trigger was journaled before this leg was cancelled for it, so the
+    #: stop stays latched even if the quote that fired it is gone by the next pass.
+    stop_cancel: bool = False
 
     @property
     def working(self) -> bool:
@@ -383,7 +386,7 @@ def decide(
     problem = _quote_problem(quote, plan, now)
     bid = quote.best_bid if (quote is not None and problem is None) else None
     stop_hit = bid is not None and stop is not None and bid <= stop
-    latched = bool(stops)
+    latched = bool(stops) or any(leg.stop_cancel for leg in episode.legs)
 
     if latched or stop_hit:
         return _decide_stop(episode, bid, stop_hit)

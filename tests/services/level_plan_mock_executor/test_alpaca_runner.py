@@ -564,3 +564,26 @@ async def test_proven_no_post_stop_refusals_never_exhaust_the_stop_budget():
         key=lambda r: r.meta["seq"],
     )
     assert last.status == "filled" and last.meta["seq"] == 15
+
+
+@pytest.mark.asyncio
+async def test_the_stop_trigger_is_journaled_before_the_target_is_cancelled():
+    env = Env(us_payload(us_plan()))
+    await env.run()
+    target = env.cid("target")
+    assert not env.recorder.rows[target].meta.get("stop_cancel")
+    seen = {}
+    real_cancel = env.adapter.cancel
+
+    async def cancel(**kwargs):
+        # at the moment the broker cancel is sent the trigger is already persisted
+        seen["marker"] = env.recorder.rows[kwargs["client_order_id"]].meta.get(
+            "stop_cancel"
+        )
+        return await real_cancel(**kwargs)
+
+    env.adapter.cancel = cancel
+    env.fake.bid, env.fake.ask = D("94"), D("94.5")
+    await env.run()
+    assert seen["marker"] is True
+    assert env.recorder.rows[target].status == "canceled"

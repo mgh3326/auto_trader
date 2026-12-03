@@ -613,3 +613,30 @@ async def test_the_iex_window_is_judged_after_the_preflight_reads():
     assert await adapter.send_preflight("AAPL", "buy", D("2"), D("100"), CID) == (
         "outside_iex_quote_window"
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status", ["canceled", "expired", "partially_filled", "filled"]
+)
+async def test_a_missing_cumulative_fill_is_never_a_terminal_zero_fill(status):
+    fake, adapter = adapter_at(PRE, ask="150")
+    await place(adapter)
+    order = fake.orders[CID]
+    order.status = status
+    order.filled_qty = None
+    with pytest.raises(ValueError, match="cumulative fill quantity"):
+        await adapter.evidence(
+            symbol="AAPL", side="buy", qty=D("2"), price=D("100"), client_order_id=CID
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_resting_order_without_filled_qty_is_still_a_zero_fill():
+    fake, adapter = adapter_at(PRE, ask="150")
+    await place(adapter)
+    fake.orders[CID].filled_qty = None  # status stays "accepted"/"new"
+    evidence = await adapter.evidence(
+        symbol="AAPL", side="buy", qty=D("2"), price=D("100"), client_order_id=CID
+    )
+    assert evidence.filled_qty == 0 and not evidence.terminal

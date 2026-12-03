@@ -437,6 +437,12 @@ class Executor:
             for leg in episode.legs
             if leg.leg == action.leg and leg.seq == action.seq
         )
+        if action.reason == "stop" and leg.status != "planned":
+            # Persist the stop trigger first: if the cancel or the quote is lost
+            # before a stop row exists, the next pass still sees a latched stop.
+            await self.recorder.update(
+                cid, status=leg.status, meta={"stop_cancel": True}
+            )
         try:
             await self.adapter.cancel(
                 symbol=plan.symbol, client_order_id=cid, confirm=self.confirm
