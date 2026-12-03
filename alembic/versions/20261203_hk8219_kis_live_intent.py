@@ -1,7 +1,7 @@
 """Admit KIS live KR level-plan intents without changing legacy shapes.
 
 Revision ID: 20261203_hk8219_kis_live_intent
-Revises: 20261204_hk8231_kr_swing
+Revises: 20261203_hk8235_long_theses
 """
 
 # The two CHECK replacements and the child guard are additive for the new
@@ -16,7 +16,7 @@ from typing import Any
 from alembic import op
 
 revision = "20261203_hk8219_kis_live_intent"
-down_revision = "20261204_hk8231_kr_swing"
+down_revision = "20261203_hk8235_long_theses"
 branch_labels = None
 depends_on = None
 
@@ -66,6 +66,7 @@ INTENT_V3_WITH_LIVE_KIS_SQL = (
 LIVE_NOT_SENT_REASONS = (
     "account_mismatch",
     "authorization_expired",
+    "broker_rejected",
     "kis_live_disabled",
     "lower_guard_refused",
     "session_closed",

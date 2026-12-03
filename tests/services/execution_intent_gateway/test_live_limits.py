@@ -25,9 +25,12 @@ from app.services.execution_intent_gateway import live_limits
     ],
 )
 def test_stage_one_order_boundaries(account, quantity, price, allowed):
-    assert live_limits.within_stage_one_limit(
-        account, quantity=quantity, price=Decimal(price)
-    ) is allowed
+    assert (
+        live_limits.within_stage_one_limit(
+            account, quantity=quantity, price=Decimal(price)
+        )
+        is allowed
+    )
 
 
 @pytest.mark.parametrize("constant", ["P2_ORDER_NOTIONAL_KRW", "P2_PRICE_CAP"])
@@ -35,9 +38,7 @@ def test_stage_one_constants_are_locked(monkeypatch, constant):
     live_limits.assert_stage_one_limits_locked()
     monkeypatch.setattr(live_limits.p2, constant, 9_999_999)
     with pytest.raises(RuntimeError, match="unexpected approved-strategy"):
-        live_limits.within_stage_one_limit(
-            "kis_live", quantity=1, price=Decimal("1")
-        )
+        live_limits.within_stage_one_limit("kis_live", quantity=1, price=Decimal("1"))
 
 
 @pytest.mark.parametrize("quantity", [True, 1.0, -1])

@@ -23,7 +23,9 @@ class Parent:
         body = kwargs["json_body"]
         await kwargs["pre_send_hook"]()
         assert self.seen == (
-            body["CANO"], body["ACNT_PRDT_CD"], body["EXCG_ID_DVSN_CD"]
+            body["CANO"],
+            body["ACNT_PRDT_CD"],
+            body["EXCG_ID_DVSN_CD"],
         )
         return {"rt_cd": "0", "output": {"ODNO": "123", "ORD_TMD": "090000"}}
 
@@ -45,7 +47,12 @@ async def test_hook_sees_wire_account_and_route_only_during_hook(
     client = domestic_orders.DomesticOrderClient(parent)
     if cancel:
         await client.cancel_korea_order(
-            "123", "005930", 1, 70000, "buy", krx_fwdg_ord_orgno="1",
+            "123",
+            "005930",
+            1,
+            70000,
+            "buy",
+            krx_fwdg_ord_orgno="1",
             pre_send_hook=hook,
         )
     else:

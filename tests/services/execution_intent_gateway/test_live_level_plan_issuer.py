@@ -284,3 +284,107 @@ async def test_nxt_issue_uses_p2_cutoff_for_intent_expiry():
     )
     assert result["intents"][0]["status"] == "issued"
     assert result["intents"][0]["expires_at"].startswith("2026-12-01T23:35:00")
+
+
+async def _live_reduce(harness, *, leg, sellable, cancel=None):
+    from tests.services.execution_intent_gateway.reduce_support import (
+        opens_at_nine,
+        stop_quote,
+    )
+
+    return await issue_level_plan_intent(
+        harness.source,
+        harness.evidence,
+        harness.writer,
+        request=IssueRequest(
+            plan_id=90020,
+            position=80,
+            account_ref=ACCOUNT,
+            account="kis_live",
+            delivery="pre_submit",
+            leg=leg,
+            sellable=sellable,
+            quote=stop_quote() if leg == "stop" else None,
+        ),
+        now=NOW,
+        funding=harness.funding,
+        session_close=fake_close,
+        session_open=opens_at_nine,
+        cancel=cancel,
+    )
+
+
+async def _live_resting_target():
+    from app.services.execution_intent_gateway.level_plan_issuer import trigger_child
+    from tests.services.execution_intent_gateway.reduce_support import reduce_row
+
+    harness = Harness(reduce_row(account_type="live", mock_only=False, quantity=80))
+    target = await _live_reduce(harness, leg="target", sellable=80)
+    child = trigger_child(target.snapshot)
+    harness.sent(
+        target.intent_id, child.idempotency_key, "123", quantity=child.quantity
+    )
+    harness.evidence.working(child.idempotency_key, "123")
+    return harness, target, child
+
+
+@pytest.mark.asyncio
+async def test_live_stop_cancels_working_target_even_when_nothing_is_sellable():
+    harness, target, child = await _live_resting_target()
+    assert child.quantity == 80  # the resting target holds the entire position
+    with pytest.raises(LevelPlanRefused, match="prior_order_working"):
+        await _live_reduce(harness, leg="stop", sellable=0, cancel=harness.cancel)
+    assert len(harness.cancelled) == 1
+    assert list(harness.store.intents) == [target.intent_id]
+    assert child.idempotency_key in harness.evidence.ledger
+
+
+@pytest.mark.asyncio
+async def test_live_reduce_does_not_restore_another_versions_sell_reservation():
+    harness, _, _ = await _live_resting_target()
+    current = harness.table.rows[90020]
+    harness.table.rows[90020] = replace(current, plan_version=current.plan_version + 1)
+    with pytest.raises(LevelPlanRefused, match="no_remaining_quantity"):
+        await _live_reduce(harness, leg="stop", sellable=0, cancel=harness.cancel)
+    assert harness.cancelled == []
+
+
+@pytest.mark.asyncio
+async def test_live_cancel_uses_new_key_only_after_proven_unsent_attempt():
+    from types import SimpleNamespace
+
+    from app.services.execution_intent_gateway.decisions import (
+        ChildSnapshot,
+        ChildState,
+    )
+
+    harness, target, _ = await _live_resting_target()
+    keys = []
+
+    async def cancel(request):
+        keys.append(request.idempotency_key)
+        if len(keys) == 1:
+            child = ChildSnapshot(
+                child_id=len(harness.store.children) + 1,
+                idempotency_key=request.idempotency_key,
+                request_digest="digest",
+                action="cancel",
+                target_idempotency_key=request.target_idempotency_key,
+                quantity=None,
+                limit_price_krw=None,
+                state=ChildState.NOT_SENT,
+                refusal_reason="lower_guard_refused",
+                broker_order_id=None,
+                result=None,
+                created_at=NOW,
+            )
+            harness.store.children.append(child)
+            harness.store._intent_of_child[child.child_id] = target.intent_id
+        return SimpleNamespace(
+            status="refused" if len(keys) == 1 else "accepted", reason=None
+        )
+
+    for _ in range(2):
+        with pytest.raises(LevelPlanRefused, match="prior_order_working"):
+            await _live_reduce(harness, leg="stop", sellable=1, cancel=cancel)
+    assert len(keys) == 2 and keys[0] != keys[1]

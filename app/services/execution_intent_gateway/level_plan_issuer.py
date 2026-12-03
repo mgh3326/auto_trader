@@ -76,6 +76,7 @@ from zoneinfo import ZoneInfo
 
 from pydantic import ValidationError
 
+from app.core.timezone import trade_day_kst
 from app.schemas.execution_intent import (
     MAX_INTENT_NOTIONAL_KRW,
     MAX_SLIPPAGE_BPS,
@@ -88,6 +89,7 @@ from app.schemas.execution_intent import (
 from app.services.execution_intent_gateway.decisions import (
     NEVER_SENT_STATES,
     ChildSnapshot,
+    ChildState,
     IntentSnapshot,
     _root_of,
 )
@@ -275,10 +277,11 @@ def submit_key(intent_id: UUID) -> str:
     return f"lps:{intent_id}"
 
 
-def cancel_key(intent_id: UUID, target_key: str) -> str:
-    """The journal key of the cancel of one working order."""
+def cancel_key(intent_id: UUID, target_key: str, *, not_sent_attempts: int = 0) -> str:
+    """The next key changes only after a cancel is proved not to have been sent."""
     digest = hashlib.sha256(target_key.encode()).hexdigest()[:16]
-    return f"lpx:{intent_id}:{digest}"
+    base = f"lpx:{intent_id}:{digest}"
+    return base if not_sent_attempts == 0 else f"{base}:retry{not_sent_attempts}"
 
 
 def reduce_intent_id(
@@ -900,6 +903,7 @@ class PriorStatus:
     #: remainder of a new intent: a buy that filled is already in the position a sell
     #: is issued against, and a sell that filled is already out of it.
     side: str = "buy"
+    not_sent_cancels: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -1297,14 +1301,13 @@ async def _prepare(
     # the rule version, the price) and leaves out only the notional cap of the real
     # remainder, which the final build decides. A limit price above the cap fails
     # here: not even one share fits, so no remainder can cure it.
-    if live:
-        parsed = parsed_reduce if reduce else parsed_buy
-        assert parsed is not None
+    if live and not reduce:
+        assert parsed_buy is not None
         _live_intent(
             row=row,
             normalized_row=validation_row,
             account_ref=account_ref,
-            parsed=parsed,
+            parsed=parsed_buy,
             position=request.position,
             prior_filled_quantity=0,
             issue_day=issue_day,
@@ -1313,7 +1316,7 @@ async def _prepare(
             delivery=delivery,
             leg=leg,
         )
-    elif reduce:
+    elif reduce and not live:
         assert leg is not None and delivery is not None and parsed_reduce is not None
         build_reduce_intent(
             row=validation_row,
@@ -1327,7 +1330,7 @@ async def _prepare(
             delivery=delivery,
             leg=leg,
         )
-    else:
+    elif not live:
         assert parsed_buy is not None
         build_level_plan_intent(
             row=validation_row,
@@ -1362,6 +1365,7 @@ async def _prepare(
                     },
                 )
     statuses: list[PriorStatus] = []
+    own_resting_reduce = 0
     for other in others:
         # A child proven never sent (refused, or ended ``not_sent`` by the pre-send
         # guard when a newer version arrived between reservation and send) is not an
@@ -1379,6 +1383,36 @@ async def _prepare(
         blocker: str | None = None
         if reconciliation.reconciled and reconciliation.order is not None and ours:
             blocker = cancel_blocker(children, reading, reconciliation.order)
+            if (
+                live
+                and reduce
+                and other.intent.side == "sell"
+                and other.intent.plan_version == row.plan_version
+            ):
+                sender = next(
+                    child
+                    for child in children
+                    if child.idempotency_key == reconciliation.order.key
+                )
+                order_day = (
+                    _order_number(sender.broker_order_id),
+                    trade_day_kst(sender.created_at),
+                )
+                own_resting_reduce += max(
+                    0,
+                    reconciliation.order.qty
+                    - reading.filled_by_order_day.get(order_day, 0),
+                )
+        not_sent_cancels = (
+            sum(
+                child.action == "cancel"
+                and child.state is ChildState.NOT_SENT
+                and child.target_idempotency_key == reconciliation.order.key
+                for child in other.children
+            )
+            if other.intent.account == "kis_live" and reconciliation.order is not None
+            else 0
+        )
         statuses.append(
             PriorStatus(
                 intent_id=other.intent.intent_id,
@@ -1400,6 +1434,7 @@ async def _prepare(
                 ours=ours,
                 cancel_blocker=blocker,
                 side=other.intent.side,
+                not_sent_cancels=not_sent_cancels,
             )
         )
     assessment = assess_prior(statuses, side="sell" if reduce else "buy")
@@ -1428,6 +1463,24 @@ async def _prepare(
         if all(reason == OTHER_BINDING for _, _, reason in assessment.blocked):
             raise LevelPlanRefused("prior_order_working", detail)
         raise LevelPlanRefused("prior_order_status_unknown", detail)
+    if live and reduce:
+        assert parsed_reduce is not None
+        # Broker sellable excludes resting sells. Add back only this version's
+        # own proven open reduce remainder while validating before cancellation.
+        # The final issue still uses the fresh, unadjusted broker sellable value.
+        _live_intent(
+            row=row,
+            normalized_row=validation_row,
+            account_ref=account_ref,
+            parsed=parsed_reduce,
+            position=request.position,
+            prior_filled_quantity=0,
+            issue_day=issue_day,
+            session_close=close,
+            sellable=min(request.position, sellable + own_resting_reduce),
+            delivery=delivery,
+            leg=leg,
+        )
     if assessment.working:
         sent: list[str] = []
         if cancel is not None:
@@ -1435,7 +1488,11 @@ async def _prepare(
                 child = CancelChild(
                     action="cancel",
                     intent_id=status_.intent_id,
-                    idempotency_key=cancel_key(status_.intent_id, target),
+                    idempotency_key=cancel_key(
+                        status_.intent_id,
+                        target,
+                        not_sent_attempts=status_.not_sent_cancels,
+                    ),
                     target_idempotency_key=target,
                 )
                 outcome = await cancel(child)

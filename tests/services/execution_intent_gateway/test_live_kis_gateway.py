@@ -161,3 +161,47 @@ async def test_proven_unsent_live_child_replays_as_a_refusal():
     assert first.reason == second.reason == "strategy_not_live"
     assert second.replayed is True
     assert store.child(child.idempotency_key).state is ChildState.NOT_SENT
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "prior_state,expected",
+    [
+        (ChildState.NOT_SENT, "accepted"),
+        (ChildState.UNCERTAIN, "refused"),
+    ],
+)
+async def test_only_proven_unsent_cancel_allows_a_new_cancel_key(prior_state, expected):
+    from app.schemas.execution_intent import CancelChild
+    from app.services.execution_intent_gateway.decisions import ChildSnapshot
+
+    gateway, store, _, _, submit, _ = gateway_harness()
+    assert (await gateway.handle(submit, confirm=True)).status == "accepted"
+    prior = ChildSnapshot(
+        child_id=2,
+        idempotency_key="old-cancel",
+        request_digest="digest",
+        action="cancel",
+        target_idempotency_key=submit.idempotency_key,
+        quantity=None,
+        limit_price_krw=None,
+        state=prior_state,
+        refusal_reason="lower_guard_refused"
+        if prior_state == ChildState.NOT_SENT
+        else None,
+        broker_order_id=None,
+        result=None,
+        created_at=NOW,
+    )
+    store.children.append(prior)
+    store._intent_of_child[prior.child_id] = submit.intent_id
+    cancel = CancelChild(
+        action="cancel",
+        intent_id=submit.intent_id,
+        idempotency_key="new-cancel",
+        target_idempotency_key=submit.idempotency_key,
+    )
+    result = await gateway.handle(cancel, confirm=True)
+    assert result.status == expected
+    if prior_state == ChildState.UNCERTAIN:
+        assert result.reason == "target_superseded"

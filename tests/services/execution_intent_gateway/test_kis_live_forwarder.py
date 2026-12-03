@@ -56,6 +56,13 @@ class Session:
 
 @pytest.fixture
 def setup(monkeypatch):
+    from app.mcp_server.tooling import orders_kis_variants
+
+    monkeypatch.setattr(
+        orders_kis_variants,
+        "_check_toss_warnings_for_kis_buy",
+        AsyncMock(return_value=SimpleNamespace(ok=True)),
+    )
     registry = Registry()
     kill = FakeKillSwitch()
     env = {KIS_LIVE_ENABLED_ENV: "true"}
@@ -98,6 +105,144 @@ def setup(monkeypatch):
         owner=owner,
         account=account,
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [200, 400, 429])
+async def test_proven_broker_rejection_does_not_remain_uncertain(
+    setup, monkeypatch, status
+):
+    from app.mcp_server.tooling import order_execution
+
+    async def order(**kwargs):
+        if kwargs["dry_run"]:
+            return {"success": True, "approval_hash": "approved"}
+        await kwargs["pre_send_hook"]()
+        tracker = kwargs["send_outcome"]
+        tracker.mark_dispatched()
+        tracker.mark_http_response(status)
+        if status == 200:
+            tracker.mark_provider_rejected()  # rt_cd != 0 in a successful HTTP response
+        raise RuntimeError("broker rejected")
+
+    monkeypatch.setattr(order_execution, "_place_order_impl", order)
+    result = await setup.owner.submit(setup.intent, setup.request)
+    assert result.not_sent_reason == "broker_rejected"
+
+
+@pytest.mark.asyncio
+async def test_no_dispatch_after_edge_is_proven_not_sent(setup, monkeypatch):
+    from app.mcp_server.tooling import order_execution
+
+    async def order(**kwargs):
+        if kwargs["dry_run"]:
+            return {"success": True, "approval_hash": "approved"}
+        await kwargs["pre_send_hook"]()
+        raise RuntimeError("before HTTP dispatch")
+
+    monkeypatch.setattr(order_execution, "_place_order_impl", order)
+    result = await setup.owner.submit(setup.intent, setup.request)
+    assert result.not_sent_reason == "lower_guard_refused"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["server_error", "conflicting_order_id"])
+async def test_ambiguous_or_conflicting_broker_response_stays_uncertain(
+    setup, monkeypatch, case
+):
+    from app.mcp_server.tooling import order_execution
+
+    async def order(**kwargs):
+        if kwargs["dry_run"]:
+            return {"success": True, "approval_hash": "approved"}
+        await kwargs["pre_send_hook"]()
+        tracker = kwargs["send_outcome"]
+        tracker.mark_dispatched()
+        tracker.mark_http_response(500 if case == "server_error" else 200)
+        tracker.mark_provider_rejected()
+        return {
+            "success": False,
+            "order_id": "123" if case == "conflicting_order_id" else None,
+        }
+
+    monkeypatch.setattr(order_execution, "_place_order_impl", order)
+    result = await setup.owner.submit(setup.intent, setup.request)
+    assert not result.accepted and result.not_sent_reason is None
+
+
+@pytest.mark.asyncio
+async def test_krx_buy_applies_existing_toss_warning_guard(setup, monkeypatch):
+    from app.mcp_server.tooling import order_execution, orders_kis_variants
+
+    warning = AsyncMock(return_value=SimpleNamespace(ok=False))
+    order = AsyncMock()
+    monkeypatch.setattr(
+        orders_kis_variants, "_check_toss_warnings_for_kis_buy", warning
+    )
+    monkeypatch.setattr(order_execution, "_place_order_impl", order)
+    result = await setup.owner.submit(setup.intent, setup.request)
+    assert result.not_sent_reason == "lower_guard_refused"
+    warning.assert_awaited_once_with(setup.intent.symbol)
+    order.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_accepted_order_survives_registry_session_cleanup_failure(
+    setup, monkeypatch
+):
+    from app.mcp_server.tooling import order_execution
+
+    class BrokenRollback(Session):
+        async def rollback(self):
+            raise RuntimeError("connection lost during cleanup")
+
+        async def invalidate(self):
+            self.invalidated = True
+
+    sessions = [Session(setup.registry), BrokenRollback(setup.registry)]
+    broken = sessions[-1]
+    setup.owner.session_factory = lambda: sessions.pop(0)
+
+    async def order(**kwargs):
+        if kwargs["dry_run"]:
+            return {"success": True, "approval_hash": "approved"}
+        await kwargs["pre_send_hook"]()
+        return {"success": True, "broker_status": "accepted", "order_id": "123"}
+
+    monkeypatch.setattr(order_execution, "_place_order_impl", order)
+    result = await setup.owner.submit(setup.intent, setup.request)
+    assert result.accepted and result.broker_order_id == "123"
+    assert broken.invalidated and setup.registry.open == 0
+
+
+@pytest.mark.asyncio
+async def test_accepted_order_survives_registry_context_exit_failure(
+    setup, monkeypatch
+):
+    from app.mcp_server.tooling import order_execution
+
+    class BrokenExit(Session):
+        async def __aexit__(self, *args):
+            await super().__aexit__(*args)
+            raise RuntimeError("connection lost during close")
+
+        async def invalidate(self):
+            self.invalidated = True
+
+    sessions = [Session(setup.registry), BrokenExit(setup.registry)]
+    broken = sessions[-1]
+    setup.owner.session_factory = lambda: sessions.pop(0)
+
+    async def order(**kwargs):
+        if kwargs["dry_run"]:
+            return {"success": True, "approval_hash": "approved"}
+        await kwargs["pre_send_hook"]()
+        return {"success": True, "broker_status": "accepted", "order_id": "123"}
+
+    monkeypatch.setattr(order_execution, "_place_order_impl", order)
+    result = await setup.owner.submit(setup.intent, setup.request)
+    assert result.accepted and result.broker_order_id == "123"
+    assert broken.invalidated and setup.registry.open == 0
 
 
 @pytest.mark.asyncio
@@ -250,6 +395,7 @@ async def test_failure_after_edge_is_uncertain_not_proven_unsent(setup, monkeypa
         if kwargs["dry_run"]:
             return {"success": True, "approval_hash": "approved"}
         await kwargs["pre_send_hook"]()
+        kwargs["send_outcome"].mark_dispatched()
         raise TimeoutError()
 
     monkeypatch.setattr(order_execution, "_place_order_impl", order)

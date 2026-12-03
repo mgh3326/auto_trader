@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
@@ -588,6 +588,7 @@ class SqlLedgerEvidenceReader:
         from app.models.review import KISLiveOrderLedger
 
         orders: dict[str, list[LedgerOrder]] = {}
+        confirmed_null_fill: set[str] = set()
         async with self._session_factory() as session:
             await session.execute(text("SET TRANSACTION READ ONLY"))
             rows = await session.scalars(
@@ -599,6 +600,12 @@ class SqlLedgerEvidenceReader:
                 )
             )
             for row in rows:
+                if (
+                    row.status in {"cancelled", "expired"}
+                    and row.filled_qty is None
+                    and getattr(row, "reconciled_at", None) is not None
+                ):
+                    confirmed_null_fill.add(str(row.idempotency_key))
                 state = {
                     "accepted": "accepted",
                     "pending": "pending",
@@ -626,13 +633,34 @@ class SqlLedgerEvidenceReader:
                         broker_cancel_confirmed=row.status == "cancelled",
                     )
                 )
-            _, floor = await self._executions(
+            executed, floor = await self._executions(
                 session,
                 symbol=intent.symbol,
                 order_days=order_days_of(lineages, orders),
                 account_mode="live",
                 side=intent.side,
             )
+            for root in confirmed_null_fill:
+                ledger_rows = orders[root]
+                if len(ledger_rows) != 1:
+                    continue
+                order = ledger_rows[0]
+                senders = _senders(lineages[root])
+                identity = lineage_orders(lineages[root], order)
+                if (
+                    len(senders) == 1
+                    and senders[0].state is ChildState.ACCEPTED
+                    and _order_number(senders[0].broker_order_id)
+                    == _order_number(order.order_no)
+                    and identity.identity_known
+                    and identity.current is not None
+                    and identity.current.key not in executed
+                    and identity.current.key not in floor
+                ):
+                    # The live terminal writers leave filled_qty NULL on a
+                    # broker-confirmed cancel/expiry. Only their own numbered,
+                    # dated order with no effective executions can mean zero.
+                    orders[root] = [replace(order, filled_qty=0)]
             await session.rollback()
         return LedgerEvidence(
             orders_by_root={key: tuple(value) for key, value in orders.items()},

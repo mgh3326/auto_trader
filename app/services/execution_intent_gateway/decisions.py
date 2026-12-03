@@ -85,6 +85,7 @@ class Refusal(StrEnum):
     ACCOUNT_MISMATCH = "account_mismatch"
     PRICE_NORMALIZATION_MISMATCH = "price_normalization_mismatch"
     LOWER_GUARD_REFUSED = "lower_guard_refused"
+    BROKER_REJECTED = "broker_rejected"
     # hk 6991 — v3 intents bound to a daily_plan row (design 6939 §5).
     PLAN_VERSION_STALE = "plan_version_stale"
     PRIOR_INTENT_UNSETTLED = "prior_intent_unsettled"
@@ -277,7 +278,7 @@ def _order_may_have_moved(
     """
     return any(
         row.target_idempotency_key == target.idempotency_key
-        and row.state is not ChildState.REFUSED
+        and row.state not in NEVER_SENT_STATES
         for row in by_key.values()
     )
 

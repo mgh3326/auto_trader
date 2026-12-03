@@ -652,14 +652,14 @@ async def test_live_cash_uses_live_account_and_refuses_missing_raw_value() -> No
     from unittest.mock import AsyncMock
 
     client = SimpleNamespace(
-        inquire_domestic_cash_balance=AsyncMock(
-            return_value={"raw": {"stck_cash_ord_psbl_amt": "1234567"}}
+        inquire_integrated_margin=AsyncMock(
+            return_value={"raw": {"stck_cash100_max_ord_psbl_amt": "1234567.80"}}
         )
     )
     reader = KisLiveCashReader(client=client, clock=lambda: NOW)
     assert (await reader.read()).orderable_krw == 1_234_567
-    client.inquire_domestic_cash_balance.assert_awaited_once_with(is_mock=False)
-    client.inquire_domestic_cash_balance.return_value = {"raw": {}}
+    client.inquire_integrated_margin.assert_awaited_once_with(is_mock=False)
+    client.inquire_integrated_margin.return_value = {"raw": {}}
     with pytest.raises(CashUnknown, match="cash_field_missing"):
         await reader.read()
 

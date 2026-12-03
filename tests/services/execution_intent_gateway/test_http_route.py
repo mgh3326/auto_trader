@@ -118,7 +118,9 @@ def test_the_served_gateway_holds_only_mock_and_kis_live_forwarders() -> None:
 
 
 @pytest.mark.parametrize("account", ["upbit_live", "toss_live", "kis_us_live"])
-def test_the_gateway_cannot_be_built_with_an_unapproved_live_forwarder(account: str) -> None:
+def test_the_gateway_cannot_be_built_with_an_unapproved_live_forwarder(
+    account: str,
+) -> None:
     with pytest.raises(ValueError):
         IntentGateway(
             store=MemoryGatewayStore(),

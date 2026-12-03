@@ -50,6 +50,23 @@ def _not_sent(reason: str) -> ForwardResult:
     return ForwardResult(False, None, {"success": False}, not_sent_reason=reason)
 
 
+def _broker_proved_no_order(tracker: Any) -> bool:
+    from app.services.brokers.kis.send_outcome import OrderSendDisposition
+
+    status = tracker.last_http_status
+    return tracker.disposition is OrderSendDisposition.NOT_CREATED and (
+        status is None or (type(status) is int and 200 <= status < 500)
+    )
+
+
+def _result_has_order_id(result: Mapping[str, Any]) -> bool:
+    execution = result.get("execution")
+    return any(result.get(key) for key in ("order_id", "odno", "ord_no")) or (
+        isinstance(execution, Mapping)
+        and any(execution.get(key) for key in ("order_id", "odno", "ord_no"))
+    )
+
+
 async def _regular_order_is_open(
     intent: IntentSnapshot, order_id: str, quantity: int, price: int
 ) -> bool:
@@ -92,14 +109,36 @@ class _EdgeGate:
         self._session: Any = None
 
     async def close(self) -> None:
-        if self._session_cm is not None:
-            try:
-                if self._session is not None:
-                    await self._session.rollback()
-            finally:
-                await self._session_cm.__aexit__(None, None, None)
-                self._session_cm = None
-                self._session = None
+        cm, session = self._session_cm, self._session
+        self._session_cm = self._session = None
+        if cm is None:
+            return
+
+        async def invalidate() -> None:
+            if session is not None:
+                try:
+                    await session.invalidate()
+                except Exception as exc:  # noqa: BLE001 - preserve the broker outcome
+                    logger.warning(
+                        "kis live session invalidation failed: error_class=%s",
+                        type(exc).__name__,
+                    )
+
+        try:
+            if session is not None:
+                await session.rollback()
+        except Exception as exc:  # noqa: BLE001 - cleanup cannot discard a broker result
+            logger.warning(
+                "kis live rollback failed: error_class=%s", type(exc).__name__
+            )
+            await invalidate()
+        try:
+            await cm.__aexit__(None, None, None)
+        except Exception as exc:  # noqa: BLE001 - cleanup cannot discard a broker result
+            logger.warning(
+                "kis live session close failed: error_class=%s", type(exc).__name__
+            )
+            await invalidate()
 
     async def __call__(self) -> None:
         from app.services.brokers.kis.pre_send import PreSendFreshnessError
@@ -298,14 +337,13 @@ class KisLiveForwarder:
         refusal = await self._initial_refusal(intent, cancel=False)
         if refusal:
             return _not_sent(refusal)
-        if intent.plan_venue == "NXT":
-            if settings.order_approval_hash_mode == "off":
-                return _not_sent(Refusal.LOWER_GUARD_REFUSED.value)
-            if (
-                intent.side == "buy"
-                and not (await _check_toss_warnings_for_kis_buy(intent.symbol)).ok
-            ):
-                return _not_sent(Refusal.LOWER_GUARD_REFUSED.value)
+        if intent.plan_venue == "NXT" and settings.order_approval_hash_mode == "off":
+            return _not_sent(Refusal.LOWER_GUARD_REFUSED.value)
+        if (
+            intent.side == "buy"
+            and not (await _check_toss_warnings_for_kis_buy(intent.symbol)).ok
+        ):
+            return _not_sent(Refusal.LOWER_GUARD_REFUSED.value)
         order = {
             "symbol": intent.symbol,
             "side": intent.side,
@@ -350,6 +388,12 @@ class KisLiveForwarder:
                     send_outcome=tracker,
                 )
         except Exception as exc:
+            if _broker_proved_no_order(tracker):
+                return _not_sent(
+                    Refusal.BROKER_REJECTED.value
+                    if tracker.last_http_status is not None
+                    else gate.refusal or Refusal.LOWER_GUARD_REFUSED.value
+                )
             if gate.passed:
                 raise
             logger.error(
@@ -361,6 +405,12 @@ class KisLiveForwarder:
         if not gate.passed:
             return _not_sent(gate.refusal or Refusal.LOWER_GUARD_REFUSED.value)
         order_id = result.get("order_id")
+        if not _result_has_order_id(result) and _broker_proved_no_order(tracker):
+            return _not_sent(
+                Refusal.BROKER_REJECTED.value
+                if tracker.last_http_status is not None
+                else Refusal.LOWER_GUARD_REFUSED.value
+            )
         accepted = (
             result.get("success") is True
             and result.get("broker_status") == "accepted"

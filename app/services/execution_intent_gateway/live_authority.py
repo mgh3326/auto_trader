@@ -12,6 +12,7 @@ LIVE_NOT_SENT_REASONS = frozenset(
     {
         "account_mismatch",
         "authorization_expired",
+        "broker_rejected",
         "kis_live_disabled",
         "lower_guard_refused",
         "session_closed",
