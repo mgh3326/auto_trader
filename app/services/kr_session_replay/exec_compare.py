@@ -53,16 +53,6 @@ def replay(
         raise ValueError("decision outside the replay window")
     observed_end = min(end, observed_at)
     evidence = tape.evidence or {}
-    if (
-        evidence.get("rejected")
-        or evidence.get("untimed_comparison_gap")
-        or any(
-            opens_at <= marker < closes_at and marker <= observed_end
-            for marker in tape.resyncs
-        )
-    ):
-        unknown = FillCheck(UNDETERMINABLE, "unverified_tape_coverage")
-        return None, ((None, unknown), (None, unknown))
     quotes = tuple(
         quote
         for quote in tape.quotes
@@ -71,8 +61,33 @@ def replay(
         and quote.received_at <= observed_end
     )
     coverage = max((quote.received_at for quote in quotes), default=None)
-    tape = replace(tape, quotes=quotes, covered_until=coverage, resyncs=())
+    resyncs = tuple(
+        marker
+        for marker in tape.resyncs
+        if opens_at <= marker < closes_at and marker <= observed_end
+    )
+    tape = replace(tape, quotes=quotes, covered_until=coverage, resyncs=resyncs)
     line = timeline(tape, after=start, before=observed_end, standing_from=opens_at)
+    standing_at = max(
+        (quote.received_at for quote in quotes if quote.received_at <= start),
+        default=opens_at,
+    )
+    if (
+        evidence.get("rejected")
+        or evidence.get("untimed_comparison_gap")
+        or any(
+            standing_at <= marker < closes_at and marker <= observed_end
+            for marker in evidence.get("comparison_rejected_at", ())
+        )
+        or any(
+            gap.reason == "resync_gap_in_window"
+            and gap.start < observed_end
+            and (gap.end is None or gap.end > start)
+            for gap in line.unknown
+        )
+    ):
+        unknown = FillCheck(UNDETERMINABLE, "unverified_tape_coverage")
+        return None, ((None, unknown), (None, unknown))
     ask = None
     if tape.status == "available" and line.events and line.events[0].at == start:
         quote = line.events[0].quote

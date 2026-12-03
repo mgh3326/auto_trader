@@ -3499,8 +3499,11 @@ size the add-on at zero with a reason. Sizing is scoring evidence.
 세션 내 만료 시각에 호가가 없으면 `undeterminable`이다. 만료 시각의
 호가는 커버리지만 입증하고 체결에는 쓰지 않는다. KRX, 다른 종목·세션,
 파싱에 실패한 줄은 커버리지를 연장하지 않는다. 만료까지의 구간에 대상
-NXT 호가 거부나 재연결이 있거나 공백 시각을 특정할 수 없으면 두 arm을
-판정 불가로 남긴다. 빈 NXT 호가는 직전 호가를 대체한다. 수신·판단·만료
+NXT 호가 거부나 재연결 공백이 판단 또는 주문 구간에 걸치거나 공백 시각을
+특정할 수 없으면 두 arm을 판정 불가로 남긴다. 정상 호가가 판단 전에 재연결
+공백을 닫으면 그 이후 판단에는 사용할 수 있다. 정상 재연결의 종목 범위를
+보존한다. 구형 `frame_error` 행도 NXT 원본 프레임 전체가 검증되면 호가로
+사용한다. 빈 NXT 호가는 직전 호가를 대체한다. 수신·판단·만료
 시각은 나노초 정밀도로 비교한다.
 
 `uv run python -m scripts.exec_compare_kr_report --replay-jsonl <path>`는

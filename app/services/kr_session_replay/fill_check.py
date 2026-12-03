@@ -125,7 +125,8 @@ class FillCheck:
 class ComparisonLine:
     untimed_gap: bool = False
     quotes: tuple[Quote, ...] = ()
-    gap_at: datetime | None = None
+    rejected_at: datetime | None = None
+    resync_at: datetime | None = None
 
 
 def comparison_book_line(line: str, day: date, symbol: str) -> ComparisonLine:
@@ -155,7 +156,19 @@ def comparison_book_line(line: str, day: date, symbol: str) -> ComparisonLine:
     if received.astimezone(KST).date() != day:
         return ComparisonLine()
     if kind == "resync":
-        return ComparisonLine(gap_at=received)
+        owner = row.get("symbol")
+        clean_scope = (
+            not nxt
+            and not krx
+            and row.get("market") in (None, "kr")
+            and isinstance(owner, str)
+            and len(owner) == 6
+            and owner.isascii()
+            and owner.isalnum()
+        )
+        return ComparisonLine(
+            resync_at=None if clean_scope and owner != symbol else received
+        )
 
     try:
         records = (
@@ -163,14 +176,29 @@ def comparison_book_line(line: str, day: date, symbol: str) -> ComparisonLine:
         )
     except (ValueError, OverflowError):
         records = []
+    if any(
+        len(owner) != 6
+        or not owner.isascii()
+        or not owner.isalnum()
+        or len(hour) != 6
+        or not hour.isascii()
+        or not hour.isdecimal()
+        or hour[:2] > "23"
+        or hour[2:4] > "59"
+        or hour[4:] > "59"
+        for owner, hour, *_ in records
+    ):
+        records = []
     owners = {record[0] for record in records}
     envelope_symbol = row.get("symbol")
+    symbol_matches = isinstance(envelope_symbol, str) and envelope_symbol in owners
+    legacy_without_symbol = kind == "frame_error" and envelope_symbol is None
     if (
-        kind != "book"
+        kind not in ("book", "frame_error")
+        or not records
         or (venue, tr, raw_tr) != ("NXT", NXT_TR, NXT_TR)
         or row.get("market") not in (None, "kr")
-        or not isinstance(envelope_symbol, str)
-        or envelope_symbol not in owners
+        or not (symbol_matches or legacy_without_symbol)
     ):
         if (
             owners
@@ -179,7 +207,7 @@ def comparison_book_line(line: str, day: date, symbol: str) -> ComparisonLine:
             and envelope_symbol in owners
         ):
             return ComparisonLine()
-        return ComparisonLine(gap_at=received)
+        return ComparisonLine(rejected_at=received)
     return ComparisonLine(
         quotes=tuple(
             Quote(

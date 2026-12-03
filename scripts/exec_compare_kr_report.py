@@ -31,7 +31,8 @@ def comparison_tape(root: Path, day: date, symbol: str) -> QuoteTape:
     files = tape_files(root, day)
     uncertain = False
     snapshots = []
-    gaps = []
+    resyncs = []
+    rejected = []
     for path in files:
         opener = gzip.open if path.suffix == ".gz" else open
         with opener(path, "rt", encoding="utf-8") as handle:
@@ -41,14 +42,19 @@ def comparison_tape(root: Path, day: date, symbol: str) -> QuoteTape:
                 checked = comparison_book_line(line, day, symbol)
                 uncertain |= checked.untimed_gap
                 snapshots.extend(checked.quotes)
-                if checked.gap_at is not None:
-                    gaps.append(checked.gap_at)
+                if checked.resync_at is not None:
+                    resyncs.append(checked.resync_at)
+                if checked.rejected_at is not None:
+                    rejected.append(checked.rejected_at)
     return QuoteTape(
         status="available" if files else "none",
         reason=None if files else "no_book_tape_file",
         quotes=tuple(snapshots),
-        resyncs=tuple(sorted(gaps)),
-        evidence={"untimed_comparison_gap": uncertain},
+        resyncs=tuple(sorted(resyncs)),
+        evidence={
+            "untimed_comparison_gap": uncertain,
+            "comparison_rejected_at": tuple(rejected),
+        },
     )
 
 

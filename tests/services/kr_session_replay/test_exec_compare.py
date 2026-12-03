@@ -490,7 +490,10 @@ def test_comparison_only_certifies_the_observed_expiry(tmp_path, tail):
                 symbol="005930" if tail == "rejected_other_symbol" else SYMBOL,
             )
         )
-        raw_line["kind"] = "frame_error"
+        if tail == "rejected":
+            raw_line["raw"] = raw_line["raw"].rsplit("^", 1)[0]
+        else:
+            raw_line["kind"] = "trade"
         rows.append(json.dumps(raw_line))
     elif tail == "resync":
         rows.append(resync_line(time(8, 3)))
@@ -512,4 +515,74 @@ def test_comparison_only_certifies_the_observed_expiry(tmp_path, tail):
     )
     assert marketable.status == (
         "undeterminable" if tail in ("rejected", "resync") else "fillable"
+    )
+
+
+@pytest.mark.parametrize(
+    "marker", ["recovered", "other_symbol", "target", "market_wide"]
+)
+def test_comparison_reconnects_only_invalidate_affected_windows(tmp_path, marker):
+    open_at = at_kst(DAY, time(15, 40))
+    decision = at_kst(DAY, time(16, 0, 1))
+    expiry = at_kst(DAY, time(16, 5))
+    resync = json.loads(
+        resync_line(time(15, 45) if marker == "recovered" else time(16, 2))
+    )
+    if marker in ("other_symbol", "target"):
+        resync["symbol"] = "005930" if marker == "other_symbol" else SYMBOL
+    write_tape(
+        tmp_path,
+        [
+            book_line(time(16), [(103, 1)], [(99, 1)]),
+            json.dumps(resync),
+            at_receipt(book_line(time(16, 5), [(103, 1)], [(99, 1)]), expiry),
+        ],
+    )
+    _, ((_, passive), (_, marketable)) = replay(
+        Entry(1, SYMBOL, D(100), D(105), decision, expiry),
+        cli.comparison_tape(tmp_path, DAY, SYMBOL),
+        opens_at=open_at,
+        closes_at=at_kst(DAY, time(20)),
+        observed_at=expiry,
+    )
+    if marker in ("recovered", "other_symbol"):
+        assert (passive.status, marketable.status) == ("not_fillable", "fillable")
+    else:
+        assert (passive.status, marketable.status) == (
+            "undeterminable",
+            "undeterminable",
+        )
+
+
+@pytest.mark.parametrize("malformed", [False, True])
+def test_comparison_accepts_complete_legacy_frame_error_book(tmp_path, malformed):
+    from tests.services.kr_session_replay.test_book_tape import (
+        frame_error_line,
+        live_fields,
+    )
+
+    start = at_kst(DAY, time(16))
+    expiry = start + timedelta(minutes=5)
+    fields = live_fields(asks=[103] * 10, bids=[99] * 10)
+    fields[1] = "160000"
+    opening = frame_error_line(time(16), fields[:-1] if malformed else fields)
+    write_tape(
+        tmp_path,
+        [
+            opening,
+            at_receipt(book_line(time(16, 5), [(103, 1)], [(99, 1)]), expiry),
+        ],
+    )
+    ask, ((_, passive), (_, marketable)) = replay(
+        Entry(1, SYMBOL, D(100), D(105), start + timedelta(seconds=1), expiry),
+        cli.comparison_tape(tmp_path, DAY, SYMBOL),
+        opens_at=at_kst(DAY, time(15, 40)),
+        closes_at=at_kst(DAY, time(20)),
+        observed_at=expiry,
+    )
+    assert ask == (None if malformed else D(103))
+    assert (passive.status, marketable.status) == (
+        ("undeterminable", "undeterminable")
+        if malformed
+        else ("not_fillable", "fillable")
     )
