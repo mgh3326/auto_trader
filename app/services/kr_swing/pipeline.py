@@ -1,0 +1,291 @@
+"""Plan KR swing signal rows and outcome rows from settled bars (hk 8231).
+
+Reads only. The CLI writes the returned plans through ``store``. Every input
+is settled: a session is recorded only once it is strictly before the run's
+KST date, and outcomes are labelled only from sessions strictly before the run
+date. Missing data is counted, never filled.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
+from datetime import date, datetime, time, timedelta
+from decimal import Decimal
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.timezone import KST, today_kst
+from app.services.daily_candles.kr_daily_bars import kr_daily_bar_kst_date
+from app.services.kr_swing import rules
+from app.services.kr_swing.rules import Bar, OutcomeRow
+from app.services.kr_swing.store import SignalRecord
+from app.services.market_events.session_calendar import (
+    is_trading_session,
+    next_trading_session,
+)
+
+MARKET = "kr"
+UNIVERSE_BASIS = "kr_symbol_universe:current_row_at_record"
+#: Calendar days of history loaded before the signal session. 200 sessions plus
+#: the 120-session SMA fit comfortably inside 500 calendar days.
+LOOKBACK_DAYS = 500
+
+
+class SwingRefused(RuntimeError):
+    """A run that must write nothing. ``code`` is a closed reason."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+@dataclass(frozen=True)
+class SessionPlan:
+    session_date: date
+    records: tuple[SignalRecord, ...]
+    counts: dict[str, int]
+
+
+@dataclass(frozen=True)
+class LabelPlan:
+    signal_id: int
+    rows: tuple[OutcomeRow, ...]
+
+
+_UNIVERSE_SQL = text(
+    """
+    SELECT symbol FROM public.kr_symbol_universe
+    WHERE is_active AND security_type = 'STOCK'
+      AND exchange IN ('KOSPI', 'KOSDAQ')
+    ORDER BY symbol
+    """
+)
+
+_BARS_SQL = text(
+    """
+    SELECT symbol, time, open, high, low, close, value, first_received_at
+    FROM public.kr_candles_1d
+    WHERE venue = 'KRX' AND symbol = ANY(:symbols)
+      AND time >= :start AND time < :end
+    ORDER BY symbol, time
+    """
+)
+
+_OFFICIAL_SQL = text(
+    """
+    SELECT symbol, close_price, first_received_at
+    FROM public.krx_official_daily
+    WHERE session_date = :session_date AND symbol = ANY(:symbols)
+      AND close_price IS NOT NULL
+    """
+)
+
+_SIGNALS_SQL = text(
+    """
+    SELECT id, session_date, symbol, close FROM research.kr_swing_signals
+    WHERE session_date < :run_day
+    ORDER BY id
+    """
+)
+
+
+def _kst_midnight(day: date) -> datetime:
+    return datetime.combine(day, time(0), tzinfo=KST)
+
+
+@dataclass(frozen=True)
+class _Loaded:
+    bar: Bar
+    received: datetime | None
+
+
+async def _load_bars(
+    session: AsyncSession,
+    symbols: Sequence[str],
+    start_day: date,
+    end_day: date,
+) -> dict[str, list[tuple[date, _Loaded]]]:
+    """KRX daily bars whose KST session date lies in [start_day, end_day)."""
+    if not symbols:
+        return {}
+    result = await session.execute(
+        _BARS_SQL,
+        {
+            "symbols": list(symbols),
+            "start": _kst_midnight(start_day),
+            "end": _kst_midnight(end_day),
+        },
+    )
+    series: dict[str, list[tuple[date, _Loaded]]] = defaultdict(list)
+    for row in result.all():
+        session_day = kr_daily_bar_kst_date(row.time)
+        bar = Bar(
+            session=session_day,
+            open=Decimal(str(row.open)),
+            high=Decimal(str(row.high)),
+            low=Decimal(str(row.low)),
+            close=Decimal(str(row.close)),
+            value=Decimal(str(row.value)),
+        )
+        series[row.symbol].append((session_day, _Loaded(bar, row.first_received_at)))
+    return dict(series)
+
+
+async def plan_session(
+    session: AsyncSession, day: date, *, run_day: date | None = None
+) -> SessionPlan:
+    """Plan the signal rows for one settled KRX session. Reads only."""
+    current = run_day if run_day is not None else today_kst()
+    if not is_trading_session(MARKET, day):
+        raise SwingRefused("not_a_session")
+    if day >= current:
+        raise SwingRefused("session_not_settled")
+    nxt = next_trading_session(MARKET, day)
+    if nxt is None:
+        raise SwingRefused("calendar_unknown")
+    opened = datetime.combine(nxt, rules.REGULAR_OPEN, tzinfo=KST)
+
+    symbols = [row.symbol for row in (await session.execute(_UNIVERSE_SQL)).all()]
+    series = await _load_bars(
+        session,
+        symbols,
+        day - timedelta(days=LOOKBACK_DAYS),
+        day + timedelta(days=1),
+    )
+    official_rows = (
+        await session.execute(
+            _OFFICIAL_SQL, {"session_date": day, "symbols": list(symbols)}
+        )
+    ).all()
+    official = {
+        row.symbol: (Decimal(str(row.close_price)), row.first_received_at)
+        for row in official_rows
+    }
+
+    counts = {
+        "universe": len(symbols),
+        "bar_missing": 0,
+        "confirmation_missing": 0,
+        "insufficient_history": 0,
+        "evaluable": 0,
+    }
+    evaluations: dict[str, tuple[rules.Evaluation, datetime, str]] = {}
+    for symbol in symbols:
+        rows = series.get(symbol, [])
+        upto = [(sess, loaded) for sess, loaded in rows if sess <= day]
+        if not upto or upto[-1][0] != day:
+            counts["bar_missing"] += 1
+            continue
+        bars = [loaded.bar for _, loaded in upto]
+        if symbol in official:
+            close_price, capture_time = official[symbol]
+            source = "krx_official_daily"
+            bars[-1] = replace(bars[-1], close=close_price)
+        else:
+            capture_time = upto[-1][1].received
+            source = "kr_candles_1d"
+        if capture_time is None:
+            counts["confirmation_missing"] += 1
+            continue
+        evaluation = rules.evaluate(bars)
+        if evaluation is None:
+            counts["insufficient_history"] += 1
+            continue
+        counts["evaluable"] += 1
+        evaluations[symbol] = (evaluation, capture_time, source)
+
+    group_a = sorted(sym for sym, (ev, _, _) in evaluations.items() if ev.group_a)
+    group_b = sorted(sym for sym, (ev, _, _) in evaluations.items() if ev.group_b)
+    # Performance groups exclude the display-only checks; the control count
+    # matches the performance group A, so display-only names never change it.
+    performance_a = [s for s in group_a if s not in rules.DISPLAY_ONLY_SYMBOLS]
+    pool = {
+        sym: (ev.relative_strength, ev.median_value)
+        for sym, (ev, _, _) in evaluations.items()
+        if sym not in rules.DISPLAY_ONLY_SYMBOLS
+    }
+    group_c = rules.select_control(
+        pool, count=len(performance_a), exclude=frozenset(performance_a)
+    )
+    counts.update(
+        {
+            "group_a": len(group_a),
+            "group_b": len(group_b),
+            "group_c": len(group_c),
+        }
+    )
+
+    records: list[SignalRecord] = []
+    for grp, members in (
+        (rules.GROUP_A, group_a),
+        (rules.GROUP_B, group_b),
+        (rules.GROUP_C, group_c),
+    ):
+        for symbol in members:
+            evaluation, capture_time, source = evaluations[symbol]
+            conditions: dict[str, object] = dict(evaluation.conditions())
+            conditions["capture_after_open"] = capture_time > opened
+            if grp == rules.GROUP_C:
+                conditions["control"] = {
+                    "matched_to": rules.GROUP_A,
+                    "count": len(performance_a),
+                    "pool": len(pool),
+                }
+            records.append(
+                SignalRecord(
+                    rule_version=rules.RULE_VERSION,
+                    session_date=day,
+                    symbol=symbol,
+                    grp=grp,
+                    display_only=symbol in rules.DISPLAY_ONLY_SYMBOLS,
+                    close=evaluation.close,
+                    conditions=conditions,
+                    capture_time=capture_time,
+                    capture_source=source,
+                    first_enterable_at=opened,
+                    universe_basis=UNIVERSE_BASIS,
+                )
+            )
+    return SessionPlan(session_date=day, records=tuple(records), counts=counts)
+
+
+def _forward_bars(
+    series: Sequence[tuple[date, _Loaded]], signal_day: date, run_day: date
+) -> list[Bar]:
+    """Settled, contiguous sessions after the signal, up to the touch window."""
+    by_session = {sess: loaded.bar for sess, loaded in series}
+    forward: list[Bar] = []
+    cursor = signal_day
+    for _ in range(rules.TOUCH_WINDOW):
+        nxt = next_trading_session(MARKET, cursor)
+        if nxt is None or nxt >= run_day:
+            break
+        bar = by_session.get(nxt)
+        if bar is None:
+            break
+        forward.append(bar)
+        cursor = nxt
+    return forward
+
+
+async def plan_labels(
+    session: AsyncSession, *, run_day: date | None = None
+) -> list[LabelPlan]:
+    """Outcome rows for every recorded signal whose horizons are settled."""
+    current = run_day if run_day is not None else today_kst()
+    signals = (await session.execute(_SIGNALS_SQL, {"run_day": current})).all()
+    if not signals:
+        return []
+    symbols = sorted({row.symbol for row in signals})
+    earliest = min(row.session_date for row in signals)
+    series = await _load_bars(session, symbols, earliest, current)
+    plans: list[LabelPlan] = []
+    for row in signals:
+        forward = _forward_bars(series.get(row.symbol, []), row.session_date, current)
+        rows = rules.label(Decimal(str(row.close)), forward)
+        if rows:
+            plans.append(LabelPlan(signal_id=row.id, rows=tuple(rows)))
+    return plans

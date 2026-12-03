@@ -35,8 +35,7 @@ CREATE TABLE {_SIGNALS} (
     first_enterable_at TIMESTAMPTZ NOT NULL,
     universe_basis TEXT NOT NULL CHECK (btrim(universe_basis) <> ''),
     recorded_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    CONSTRAINT uq_kr_swing_signals UNIQUE (rule_version, session_date, symbol, grp),
-    CONSTRAINT ck_kr_swing_signals_enterable CHECK (first_enterable_at > capture_time)
+    CONSTRAINT uq_kr_swing_signals UNIQUE (rule_version, session_date, symbol, grp)
 )
 """
 
