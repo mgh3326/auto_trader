@@ -10,6 +10,7 @@ from app.models.execution_intent import (
     INTENT_ACCOUNT_BY_VERSION_SQL,
     INTENT_V3_WITH_LIVE_KIS_SQL,
 )
+from app.services.execution_intent_gateway.live_authority import LIVE_NOT_SENT_REASONS
 
 PATH = (
     Path(__file__).resolve().parents[3]
@@ -147,6 +148,7 @@ def test_one_share_exception_has_a_hard_per_share_ceiling():
 
 def test_child_guard_keeps_new_not_sent_reasons_account_scoped():
     guard = MIGRATION.GUARD_DDL[0]
+    assert set(MIGRATION.LIVE_NOT_SENT_REASONS) == LIVE_NOT_SENT_REASONS
     assert "intent_account = 'kis_live'" in guard
     assert "intent_account IS DISTINCT FROM 'kis_live'" in guard
     assert "strategy_not_live" in guard

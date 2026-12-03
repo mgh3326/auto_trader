@@ -20,7 +20,7 @@ import json
 import logging
 import os
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final, Literal, Protocol
@@ -52,6 +52,10 @@ from app.services.execution_intent_gateway.decisions import (
     decide,
 )
 from app.services.execution_intent_gateway.forward_result import ForwardResult
+from app.services.execution_intent_gateway.live_authority import (
+    LIVE_NOT_SENT_REASONS,
+    kis_live_enabled,
+)
 from app.services.execution_intent_gateway.store import GatewayStore
 from app.services.kis_mock_runner.control import (
     KillMode,
@@ -144,10 +148,11 @@ class IntentGateway:
         upbit: UpbitGatewayPath | None = None,
         plan_guard: PlanGuard | None = None,
         kis_us_day_shadow: KisUsDayShadowPath | None = None,
+        live_kill_switch: KillSwitchStore | None = None,
     ) -> None:
-        not_mock = set(forwarders) - MOCK_ACCOUNTS
+        not_mock = set(forwarders) - MOCK_ACCOUNTS - {"kis_live"}
         if not_mock:
-            raise ValueError(f"forwarders for non-mock accounts: {sorted(not_mock)}")
+            raise ValueError(f"forwarders for unsupported accounts: {sorted(not_mock)}")
         # hk 5441: the upbit_live account has its own path (mandate, sleeve,
         # account kill row, shadow or live forwarder). It is not a "forwarder"
         # of this class and cannot be passed as one.
@@ -159,6 +164,7 @@ class IntentGateway:
         self._store = store
         self._forwarders = dict(forwarders)
         self._kill_switch = kill_switch
+        self._live_kill_switch = live_kill_switch
         self._environment = os.environ if environment is None else environment
         self._clock = clock
 
@@ -216,17 +222,31 @@ class IntentGateway:
             # Only an upbit_live intent takes this shape; nothing was decided.
             return _refused(Refusal.CHILD_SHAPE_INVALID_FOR_ACCOUNT)
 
+        live_kis = False
+        if "kis_live" in self._forwarders:
+            journal = await self._store.read_intent_journal(request.intent_id)
+            live_kis = journal is not None and journal.intent.account == "kis_live"
+            if live_kis and not kis_live_enabled(self._environment):
+                return _refused(Refusal.KIS_LIVE_DISABLED)
+            if (
+                live_kis
+                and request.action != "cancel"
+                and self._live_kill_switch is None
+            ):
+                return _refused(Refusal.SUBMISSIONS_KILLED)
+
         kill_mode: KillMode | None = None
         if request.action != "cancel":
-            kill_mode = (await read_effective_kill_switch(self._kill_switch)).mode
+            kill_switch = self._live_kill_switch if live_kis else self._kill_switch
+            assert kill_switch is not None
+            kill_mode = (await read_effective_kill_switch(kill_switch)).mode
 
-        detect_started_at = time.perf_counter()
-        now = self._clock()
-        reservation = await self._store.reserve(
-            request,
-            request_digest=contract_digest(request),
-            now=now,
-            decide=lambda intent, children: decide(
+        def decide_child(
+            intent: IntentSnapshot, children: Sequence[ChildSnapshot]
+        ) -> Decision:
+            if live_kis and not kis_live_enabled(self._environment):
+                return Decision(refusal=Refusal.KIS_LIVE_DISABLED)
+            return decide(
                 request,
                 intent=intent,
                 children=children,
@@ -235,7 +255,16 @@ class IntentGateway:
                 now=self._clock(),
                 kill_mode=kill_mode,
                 forwarder_accounts=frozenset(self._forwarders),
-            ),
+                allow_live_kis=live_kis,
+            )
+
+        detect_started_at = time.perf_counter()
+        now = self._clock()
+        reservation = await self._store.reserve(
+            request,
+            request_digest=contract_digest(request),
+            now=now,
+            decide=decide_child,
         )
         intent = reservation.intent
         if intent is not None:
@@ -395,7 +424,19 @@ class IntentGateway:
         accepted = forwarded.accepted and (
             forwarded.broker_order_id is not None or not needs_order_id
         )
-        state = ChildState.ACCEPTED if accepted else ChildState.UNCERTAIN
+        proven_unsent = (
+            intent.account == "kis_live"
+            and not accepted
+            and forwarded.broker_order_id is None
+            and forwarded.not_sent_reason in LIVE_NOT_SENT_REASONS
+        )
+        state = (
+            ChildState.NOT_SENT
+            if proven_unsent
+            else ChildState.ACCEPTED
+            if accepted
+            else ChildState.UNCERTAIN
+        )
         broker_order_id = forwarded.broker_order_id
         result = _bounded_result(forwarded.result)
 
@@ -406,12 +447,14 @@ class IntentGateway:
                 account_kind=account_kind,
                 stage="fill_reconcile",
             ) as reconcile_observation:
+                reason = forwarded.not_sent_reason if proven_unsent else None
                 recorded = await self._store.finish(
                     child.child_id,
                     state=state,
                     broker_order_id=broker_order_id,
                     result=result,
                     now=self._clock(),
+                    **({"refusal_reason": reason} if reason is not None else {}),
                 )
                 if not recorded:
                     reconcile_observation.mark("uncertain")
@@ -431,7 +474,8 @@ class IntentGateway:
                 outcome_not_recorded=True,
             )
         return GatewayOutcome(
-            status=state.value,
+            status="refused" if state is ChildState.NOT_SENT else state.value,
+            reason=forwarded.not_sent_reason if proven_unsent else None,
             child_id=child.child_id,
             broker_order_id=broker_order_id,
             result=result,

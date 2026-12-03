@@ -130,6 +130,7 @@ class MemoryGatewayStore:
         broker_order_id: str | None,
         result: dict[str, Any],
         now: datetime,
+        refusal_reason: str | None = None,
     ) -> bool:
         if self.finish_error is not None:
             raise self.finish_error
@@ -144,7 +145,7 @@ class MemoryGatewayStore:
                     quantity=child.quantity,
                     limit_price_krw=child.limit_price_krw,
                     state=state,
-                    refusal_reason=None,
+                    refusal_reason=refusal_reason,
                     broker_order_id=broker_order_id,
                     result=result,
                     created_at=child.created_at,

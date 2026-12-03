@@ -1,11 +1,24 @@
 """Live KIS child decisions preserve the gateway's locked order boundary."""
 
+from contextlib import asynccontextmanager
 from dataclasses import replace
 
+import pytest
+
 from app.schemas.execution_intent import SubmitChild
-from app.services.execution_intent_gateway.decisions import Refusal, decide
+from app.services.execution_intent_gateway.decisions import ChildState, Refusal, decide
+from app.services.execution_intent_gateway.forward_result import ForwardResult
+from app.services.execution_intent_gateway.gateway import IntentGateway
+from app.services.execution_intent_gateway.live_authority import KIS_LIVE_ENABLED_ENV
 from app.services.kis_mock_runner.control import KillMode
-from tests.services.execution_intent_gateway.support import NOW, intent_snapshot
+from tests.services.execution_intent_gateway.support import (
+    ENABLED,
+    NOW,
+    FakeBroker,
+    FakeKillSwitch,
+    MemoryGatewayStore,
+    intent_snapshot,
+)
 
 
 def live_intent(**changes):
@@ -66,3 +79,85 @@ def test_live_child_cannot_exceed_the_stage_one_order_cap():
     )
     assert decide_submit(intent, 10, 100_000).refusal is None
     assert decide_submit(intent, 11, 100_000).refusal == Refusal.STAGE_ONE_CAP_EXCEEDED
+
+
+class PassingPlanGuard:
+    @asynccontextmanager
+    async def pre_send(self, intent, action):
+        yield None
+
+
+def gateway_harness(*, flag="true", kill_mode=KillMode.ACTIVE):
+    intent = live_intent()
+    events = []
+    store = MemoryGatewayStore(intent, events=events)
+    broker = FakeBroker(events=events)
+    live_kill = FakeKillSwitch(kill_mode)
+    gateway = IntentGateway(
+        store=store,
+        forwarders={"kis_live": broker},
+        kill_switch=FakeKillSwitch(),
+        live_kill_switch=live_kill,
+        environment={**ENABLED, KIS_LIVE_ENABLED_ENV: flag},
+        plan_guard=PassingPlanGuard(),
+        clock=lambda: NOW,
+    )
+    child = SubmitChild(
+        action="submit",
+        intent_id=intent.intent_id,
+        idempotency_key="live-child-1",
+        quantity=1,
+        limit_price_krw=70_000,
+    )
+    return gateway, store, broker, live_kill, child, events
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("flag", ["false", "TRUE", "1", ""])
+async def test_live_switch_refuses_before_reservation_or_forward(flag):
+    gateway, store, broker, kill, child, _ = gateway_harness(flag=flag)
+    outcome = await gateway.handle(child, confirm=True)
+    assert outcome.reason == "kis_live_disabled"
+    assert store.children == [] and broker.calls == [] and kill.reads == 0
+
+
+@pytest.mark.asyncio
+async def test_live_kill_refuses_before_forward():
+    gateway, store, broker, _, child, _ = gateway_harness(
+        kill_mode=KillMode.GLOBAL_FREEZE
+    )
+    outcome = await gateway.handle(child, confirm=True)
+    assert outcome.reason == "submissions_killed"
+    assert store.child(child.idempotency_key).state is ChildState.REFUSED
+    assert broker.calls == []
+
+
+@pytest.mark.asyncio
+async def test_uncertain_live_child_is_journaled_before_send_and_never_resent():
+    gateway, store, broker, _, child, events = gateway_harness()
+    broker.raises = TimeoutError()
+    first = await gateway.handle(child, confirm=True)
+    second = await gateway.handle(child, confirm=True)
+    assert first.status == second.status == "uncertain"
+    assert second.replayed is True
+    assert len(broker.calls) == 1
+    assert events.index("journal:sending:live-child-1") < events.index(
+        "forward:submit:live-child-1"
+    )
+    assert store.child(child.idempotency_key).state is ChildState.UNCERTAIN
+
+
+@pytest.mark.asyncio
+async def test_proven_unsent_live_child_replays_as_a_refusal():
+    gateway, store, broker, _, child, _ = gateway_harness()
+
+    async def refused(intent, request):
+        return ForwardResult(False, None, {}, not_sent_reason="strategy_not_live")
+
+    broker.submit = refused
+    first = await gateway.handle(child, confirm=True)
+    second = await gateway.handle(child, confirm=True)
+    assert first.status == second.status == "refused"
+    assert first.reason == second.reason == "strategy_not_live"
+    assert second.replayed is True
+    assert store.child(child.idempotency_key).state is ChildState.NOT_SENT

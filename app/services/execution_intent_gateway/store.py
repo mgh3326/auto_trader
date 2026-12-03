@@ -92,6 +92,8 @@ class GatewayReader(Protocol):
 
 
 class GatewayStore(Protocol):
+    async def read_intent_journal(self, intent_id: UUID) -> IntentJournal | None: ...
+
     async def reserve(
         self, request: Child, *, request_digest: str, decide: Decide, now: datetime
     ) -> Reservation: ...

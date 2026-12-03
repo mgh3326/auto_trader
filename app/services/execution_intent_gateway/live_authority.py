@@ -8,6 +8,20 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 KIS_LIVE_ENABLED_ENV = "EXECUTION_INTENT_GATEWAY_KIS_LIVE_ENABLED"
+LIVE_NOT_SENT_REASONS = frozenset(
+    {
+        "account_mismatch",
+        "authorization_expired",
+        "kis_live_disabled",
+        "lower_guard_refused",
+        "session_closed",
+        "stage_one_cap_exceeded",
+        "strategy_not_live",
+        "strategy_unavailable",
+        "submissions_killed",
+        "venue_unavailable",
+    }
+)
 
 
 def kis_live_enabled(environment: Mapping[str, str]) -> bool:
