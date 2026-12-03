@@ -70,7 +70,6 @@ REJECT_REASONS = (
     "bad_received_at",
     "not_kr_market",
     "tr_mismatch",
-    "venue_unproven",
     "raw_malformed",
     "encrypted_frame",
     "field_count",
@@ -164,8 +163,8 @@ def parse_nxt_records(raw: str) -> list[tuple[str, str, str, tuple, tuple]]:
     if width is None:
         raise RowRejected("field_count")
     records = []
-    for start in range(0, len(fields), width):
-        rec = fields[start : start + width]
+    for index in range(count):
+        rec = fields[index * width : (index + 1) * width]
         asks = _levels(
             rec[_ASK_PRICE : _ASK_PRICE + LEVELS], rec[_ASK_SIZE : _ASK_SIZE + LEVELS]
         )
@@ -176,25 +175,6 @@ def parse_nxt_records(raw: str) -> list[tuple[str, str, str, tuple, tuple]]:
     return records
 
 
-def _raw_tr(obj: dict[str, Any]) -> str | None:
-    raw = obj.get("raw")
-    if not isinstance(raw, str):
-        return None
-    header = raw.split("|", 2)
-    return header[1] if len(header) >= 2 else None
-
-
-def _establishes_non_nxt(obj: dict[str, Any]) -> bool:
-    """A conflicting NXT identifier prevents treating the line as coverage."""
-    if obj.get("venue") == NXT_VENUE or NXT_TR in (obj.get("tr"), _raw_tr(obj)):
-        return False
-    return (
-        obj.get("venue") == "KRX"
-        or "H0STASP0" in (obj.get("tr"), _raw_tr(obj))
-        or obj.get("kind") in ("trade", "resync")
-    )
-
-
 def parse_line(line: str) -> list[ParsedRow]:
     """Parse one tape line. Raises :class:`RowRejected` for an unusable line.
 
@@ -203,7 +183,7 @@ def parse_line(line: str) -> list[ParsedRow]:
     the frame, e.g. the live 62-column layout before fillwire hk 7646) is read
     the same way when its ``raw`` is a complete H0NXASP0 frame. A record whose
     prices are all zero (before the open) is not a book. Any other line is
-    returned as coverage only if its identifiers establish it as non-NXT.
+    returned as coverage only.
     """
     try:
         obj = json.loads(line)
@@ -219,8 +199,6 @@ def parse_line(line: str) -> list[ParsedRow]:
     if market is not None and market != "kr":
         raise RowRejected("not_kr_market")
     if kind == "resync":
-        if _raw_tr(obj) == NXT_TR:
-            raise RowRejected("unknown_kind")
         symbol = obj.get("symbol")
         return [
             ResyncRow(
@@ -232,9 +210,7 @@ def parse_line(line: str) -> list[ParsedRow]:
             )
         ]
     if obj.get("venue") != NXT_VENUE:
-        if _establishes_non_nxt(obj):
-            return [OtherRow(received_at=received)]
-        raise RowRejected("venue_unproven")
+        return [OtherRow(received_at=received)]
     if obj.get("tr") != NXT_TR:
         raise RowRejected("tr_mismatch")
     raw = obj.get("raw")
@@ -272,7 +248,6 @@ class _Accumulator:
     symbols: frozenset[str]
     books: dict[str, list[Quote]] = field(default_factory=dict)
     resyncs: list[ResyncRow] = field(default_factory=list)
-    rejected_books: list[datetime] = field(default_factory=list)
     rejected: dict[str, int] = field(default_factory=dict)
     rows_read: int = 0
     rows_in_day: int = 0
@@ -291,32 +266,11 @@ def _received_of(row: ParsedRow) -> datetime:
     return row.quote.received_at if isinstance(row, BookRow) else row.received_at
 
 
-def _rejected_book_at(
-    line: str, fallback: datetime
-) -> tuple[datetime | None, datetime | None]:
-    """Trust only the envelope for receipt and positive exclusion of non-NXT data."""
-    try:
-        obj = json.loads(line)
-    except ValueError:
-        return fallback, None
-    if not isinstance(obj, dict):
-        return fallback, None
-    try:
-        received = _received_at(obj.get("received_at"))
-    except RowRejected:
-        received = None
-    if _establishes_non_nxt(obj):
-        return None, received
-    return received or fallback, received
-
-
 def collect_rows(
     lines: Iterable[str], day: date, symbols: Sequence[str]
 ) -> _Accumulator:
     acc = _Accumulator(symbols=frozenset(symbols))
     acc.books = {symbol: [] for symbol in symbols}
-    day_start = datetime(day.year, day.month, day.day, tzinfo=KST)
-    previous = None
     for line in lines:
         if not line.strip():
             continue
@@ -325,18 +279,10 @@ def collect_rows(
             rows = parse_line(line)
         except RowRejected as exc:
             acc.rejected[exc.reason] = acc.rejected.get(exc.reason, 0) + 1
-            # Preserve file order when a readable book was the last line:
-            # the rejected line cannot invalidate that book at its own receipt.
-            fallback = previous + timedelta(microseconds=1) if previous else day_start
-            marker, received = _rejected_book_at(line, fallback)
-            if marker is not None and marker.astimezone(KST).date() == day:
-                acc.rejected_books.append(marker)
-            previous = received or previous
             continue
-        previous = _received_of(rows[0])
-        if previous.astimezone(KST).date() != day:
+        if _received_of(rows[0]).astimezone(KST).date() != day:
             continue
-        acc.note(previous)
+        acc.note(_received_of(rows[0]))
         for row in rows:
             if isinstance(row, ResyncRow):
                 acc.resyncs.append(row)
@@ -375,7 +321,6 @@ def tapes_from_rows(
             for symbol in symbols
         }
     out: dict[str, QuoteTape] = {}
-    rejected_books = tuple(sorted(set(acc.rejected_books)))
     for symbol in symbols:
         quotes = tuple(sorted(acc.books.get(symbol, ()), key=lambda q: q.received_at))
         resyncs = tuple(
@@ -392,7 +337,6 @@ def tapes_from_rows(
             evidence={**common, "nxt_books": len(quotes), "resyncs": len(resyncs)},
             resyncs=resyncs,
             covered_until=acc.last,
-            rejected_books=rejected_books,
         )
     return out
 

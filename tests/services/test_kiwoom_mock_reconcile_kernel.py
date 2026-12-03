@@ -332,7 +332,6 @@ class FakeService:
         limit: int,
         account_mode: str = "kiwoom_mock",
         include_journal_recovery: bool = False,
-        client_order_ids: set[str] | None = None,
     ):
         self.account_mode = account_mode
         open_rows = [
@@ -348,21 +347,12 @@ class FakeService:
                 if row.id not in seen
                 and (row.filled_qty or 0) > journaled_progress(row)[0]
             ]
-        if client_order_ids is not None:
-            open_rows = [
-                row for row in open_rows if row.client_order_id in client_order_ids
-            ]
-            return open_rows[:limit], len(open_rows)
         return list(open_rows[:limit]), type(self).total
 
     async def list_acknowledged_cancels(
-        self, *, originals: set[tuple[str, str]], account_mode: str = "kiwoom_mock"
+        self, *, original_order_ids: set[str], account_mode: str = "kiwoom_mock"
     ):
-        return {
-            (day, order_id)
-            for day, order_id in originals
-            if order_id in type(self).cancels
-        }
+        return type(self).cancels & original_order_ids
 
     def _row(self, ledger_id: int) -> Any:
         return next(item for item in type(self).rows if item.id == ledger_id)
@@ -1689,41 +1679,3 @@ async def test_trade_row_marker_survives_sell_recovery_and_terminal_close(
         row.last_reconcile_detail["trade_row_unrecorded"]
         == "trade_row_other_trading_day"
     )
-
-
-async def test_scoped_kr_preview_shares_the_broker_listings(fake_ledger) -> None:
-    FakeService.rows = [
-        _row(1, broker_order_id="0001"),
-        _row(2, broker_order_id="0002"),
-        _row(3, broker_order_id="0003"),
-    ]
-    FakeService.total = 3
-    reader = FakeReader(
-        detail_pages={
-            TODAY: [
-                _detail_payload(_detail_row(ord_no="0002"), _detail_row(ord_no="0003")),
-            ]
-        }
-    )
-    result = await kiwoom_mock_reconcile_orders_impl(
-        dry_run=True,
-        limit=2,
-        preview_client_order_ids={"kwoomm-2", "kwoomm-3"},
-        session_factory=FakeSession,
-        reader=reader,
-        sleep=lambda _seconds: _no_sleep(),
-        now=NOW,
-    )
-    assert result["success"]
-    assert {row["client_order_id"] for row in result["reconciled"]} == {
-        "kwoomm-2",
-        "kwoomm-3",
-    }
-    assert [endpoint for endpoint, _, _ in reader.calls] == [
-        "status",
-        f"detail:{TODAY}",
-    ]
-
-
-async def _no_sleep() -> None:
-    pass

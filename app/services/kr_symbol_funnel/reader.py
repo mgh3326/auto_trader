@@ -104,7 +104,7 @@ QUERIES: dict[str, str] = {
         SELECT 'kiwoom_mock_order_ledger', id::text, symbol, side,
                lifecycle_state, filled_qty, quantity, created_at
         FROM review.kiwoom_mock_order_ledger
-        WHERE market = 'kr' AND operation_kind = 'place' AND symbol IN :symbols
+        WHERE market = 'kr' AND symbol IN :symbols
           AND created_at >= :start_at AND created_at < :end_at
         UNION ALL
         SELECT 'kis_live_order_ledger', id::text, symbol, side,

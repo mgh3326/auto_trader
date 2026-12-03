@@ -1,9 +1,0 @@
-# 미등록 수동 실행용 사본. 기존 Kiwoom mock 게이트와 영속 저널 경로가 필요하다.
-description: "KRX 모의 지정가 실행 비교"
-max_active_runs: 1
-hist_retention_days: 30
-steps:
-  - name: compare
-    shell: bash
-    script: |
-      uv run python -m scripts.exec_compare_kr_mock --once --confirm --journal "${AT_EXEC_COMPARE_JOURNAL:?}"

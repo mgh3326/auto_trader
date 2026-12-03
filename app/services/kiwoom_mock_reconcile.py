@@ -586,7 +586,6 @@ async def kiwoom_mock_reconcile_orders_impl(
     reader: Any | None = None,
     sleep: Callable[[float], Awaitable[None]] | None = None,
     now: datetime | None = None,
-    preview_client_order_ids: set[str] | None = None,
 ) -> dict[str, Any]:
     """Classify and apply Kiwoom mock order verdicts for one market.
 
@@ -601,11 +600,8 @@ async def kiwoom_mock_reconcile_orders_impl(
     both full-mode switches for full mode.
 
     ``market`` selects the ledger account mode, the trading-day clock, the
-    listings and the gate. KR and US never share a scan. Scoped order keys
-    are supported for KR previews.
+    listings and the gate. KR and US never share a scan.
     """
-    if preview_client_order_ids is not None and (not dry_run or market != "kr"):
-        raise ValueError("scoped order preview is KR dry-run only")
     if market not in _MARKET_ACCOUNT_MODE:
         raise ValueError(f"market must be 'kr' or 'us'; got {market!r}")
     account_mode = _MARKET_ACCOUNT_MODE[market]
@@ -674,7 +670,6 @@ async def kiwoom_mock_reconcile_orders_impl(
             reader=reader,
             sleep=sleep,
             now=now,
-            preview_client_order_ids=preview_client_order_ids,
         )
 
     if full_mode:
@@ -697,7 +692,6 @@ async def _reconcile_orders(
     reader: Any,
     sleep: Callable[[float], Awaitable[None]],
     now: datetime | None,
-    preview_client_order_ids: set[str] | None = None,
 ) -> dict[str, Any]:
     """One reconcile run: read, classify, apply (the caller owns the gate)."""
     full_mode = not dry_run and not terminal_only
@@ -706,16 +700,10 @@ async def _reconcile_orders(
     try:
         async with session_factory() as db:
             service = KiwoomMockOrderLedgerService(db)
-            candidate_filter = (
-                {"client_order_ids": preview_client_order_ids}
-                if preview_client_order_ids is not None
-                else {}
-            )
             rows, open_total = await service.list_reconcile_candidates(
                 limit=limit,
                 account_mode=account_mode,
                 include_journal_recovery=full_mode,
-                **candidate_filter,
             )
             candidates = [
                 _Candidate(
@@ -734,10 +722,8 @@ async def _reconcile_orders(
                 for row in rows
             ]
             acknowledged_cancels = await service.list_acknowledged_cancels(
-                originals={
-                    (c.trading_day, c.broker_order_id)
-                    for c in candidates
-                    if c.broker_order_id
+                original_order_ids={
+                    c.broker_order_id for c in candidates if c.broker_order_id
                 },
                 account_mode=account_mode,
             )
@@ -1099,10 +1085,7 @@ async def _reconcile_orders(
                 recorded_filled_quantity=candidate.recorded_filled_quantity,
             ),
             evidence=evidence,
-            own_cancel_acknowledged=(
-                (candidate.trading_day, candidate.broker_order_id)
-                in acknowledged_cancels
-            ),
+            own_cancel_acknowledged=(candidate.broker_order_id in acknowledged_cancels),
             # Full mode books the fill, so its price is required for KR. A US
             # fill is never booked here, so the missing average price there must
             # not turn a real fill into an unclassified row.

@@ -8,8 +8,6 @@ checked in receipt order. A book is never known:
 * before the first book when no standing book exists (``no_book_at_window_start``),
 * between the last book before and the first book after a reconnect marker
   (``resync_gap_in_window``),
-* from a rejected NXT book receipt until the next valid book
-  (``rejected_book_in_window``),
 * after the tape's last row of any kind, beyond a short tolerance
   (``tape_ends_before_window_end``).
 
@@ -28,7 +26,7 @@ three closed outcomes:
 
 from __future__ import annotations
 
-from bisect import bisect_right
+import json
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -120,6 +118,29 @@ class FillCheck:
         }
 
 
+def comparison_envelope_uncertain(line: str) -> bool:
+    """Catch book identity ambiguity the legacy reader may treat as coverage."""
+    try:
+        row = json.loads(line)
+    except ValueError:
+        return True
+    if not isinstance(row, dict):
+        return True
+    kind, venue, tr = row.get("kind"), row.get("venue"), row.get("tr")
+    raw = row.get("raw")
+    header = raw.split("|", 2) if isinstance(raw, str) else []
+    raw_tr = header[1] if len(header) >= 2 else None
+    if venue == "NXT" or "H0NXASP0" in (tr, raw_tr):
+        return kind not in ("book", "frame_error") or (venue, tr, raw_tr) != (
+            "NXT",
+            "H0NXASP0",
+            "H0NXASP0",
+        )
+    return kind in ("book", "frame_error") and not (
+        venue == "KRX" or "H0STASP0" in (tr, raw_tr)
+    )
+
+
 def nxt_books(tape: QuoteTape) -> list[Quote]:
     return sorted(
         (quote for quote in tape.quotes if quote.venue == NTX),
@@ -190,16 +211,6 @@ def timeline(
     """Books in effect over ``[after, before)`` and the intervals not known."""
     books = nxt_books(tape)
     unknown = _resync_gaps(books, tape.resyncs)
-    receipts = [quote.received_at for quote in books]
-    for marker in tape.rejected_books:
-        following = bisect_right(receipts, marker)
-        unknown.append(
-            Unknown(
-                start=marker,
-                end=receipts[following] if following < len(receipts) else None,
-                reason="rejected_book_in_window",
-            )
-        )
     coverage_end = (
         tape.covered_until + TAPE_END_TOLERANCE
         if tape.covered_until is not None
@@ -219,22 +230,11 @@ def timeline(
         None,
     )
     if standing is not None and not any(
-        (
-            gap.start <= after
-            if gap.reason == "rejected_book_in_window"
-            else gap.start < after
-        )
-        and (gap.end is None or gap.end > standing.received_at)
+        gap.start < after and (gap.end is None or gap.end > standing.received_at)
         for gap in unknown
     ):
         events.append(Event(at=after, quote=standing))
-    rejected_receipts = set(tape.rejected_books)
-    later = [
-        quote
-        for quote in books
-        if after < quote.received_at < before
-        and quote.received_at not in rejected_receipts
-    ]
+    later = [quote for quote in books if after < quote.received_at < before]
     if not events:
         first = later[0].received_at if later else None
         unknown.append(

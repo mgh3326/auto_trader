@@ -430,7 +430,6 @@ class KiwoomMockLedgerPayloadConflict(Exception):
 _PAYLOAD_FIELDS: Final = (
     "account_mode",
     "operation_kind",
-    "original_order_id",
     "trading_day",
     "symbol",
     "side",
@@ -595,10 +594,6 @@ class KiwoomMockOrderLedgerService:
             order_type=order_type,
         )
 
-    async def get_order(self, client_order_id: str) -> KiwoomMockOrderLedger | None:
-        """Read an order by its reserved client key."""
-        return await self._find(client_order_id)
-
     async def get_status(self, client_order_id: str) -> str | None:
         """Read-only: the recorded status for a key, or ``None`` if no row."""
         existing = await self._find(client_order_id)
@@ -619,7 +614,6 @@ class KiwoomMockOrderLedgerService:
         limit: int,
         account_mode: str = ACCOUNT_MODE_KIWOOM_MOCK,
         include_journal_recovery: bool = False,
-        client_order_ids: set[str] | None = None,
     ) -> tuple[list[KiwoomMockOrderLedger], int]:
         """Open + uncertain place rows, oldest first, plus the open total.
 
@@ -641,10 +635,6 @@ class KiwoomMockOrderLedgerService:
             KiwoomMockOrderLedger.market == profile.market,
             KiwoomMockOrderLedger.operation_kind == "place",
         ]
-        if client_order_ids is not None:
-            where.append(
-                KiwoomMockOrderLedger.client_order_id.in_(sorted(client_order_ids))
-            )
         source = KiwoomMockOrderLedger.status.in_(_RECONCILE_SOURCE_STATUSES)
         order: list[Any] = [KiwoomMockOrderLedger.id.asc()]
         if include_journal_recovery:
@@ -694,74 +684,33 @@ class KiwoomMockOrderLedgerService:
         )
         return list(rows), int(total)
 
-    async def record_kr_cancel_ack(
-        self, *, original_client_order_id: str, child_order_id: str
-    ) -> KiwoomMockOrderLedger:
-        """Record an exact KR cancellation ACK against its original place row."""
-        original = await self._find(original_client_order_id)
-        if (
-            original is None
-            or original.account_mode != ACCOUNT_MODE_KIWOOM_MOCK
-            or original.operation_kind != "place"
-            or original.side != "buy"
-            or original.quantity != 1
-            or not original.broker_order_id
-            or not child_order_id
-            or child_order_id == original.broker_order_id
-        ):
-            raise ValueError("unbound Kiwoom KR cancel acknowledgement")
-        key = f"{original_client_order_id}:cancel"
-        return await self._record(
-            status="accepted",
-            client_order_id=key,
-            idempotency_key=key,
-            symbol=original.symbol,
-            side="buy",
-            quantity=1,
-            price=None,
-            broker_order_id=child_order_id,
-            response_code="0",
-            response_message=None,
-            raw_response=None,
-            trading_day=original.trading_day,
-            correlation_id=original.correlation_id,
-            approval_hash=None,
-            strategy=original.strategy,
-            reason=None,
-            account_mode=ACCOUNT_MODE_KIWOOM_MOCK,
-            order_type="limit",
-            operation_kind="cancel",
-            original_order_id=original.broker_order_id,
-        )
-
     async def list_acknowledged_cancels(
         self,
         *,
-        originals: set[tuple[str, str]],
+        original_order_ids: set[str],
         account_mode: str = ACCOUNT_MODE_KIWOOM_MOCK,
-    ) -> set[tuple[str, str]]:
-        """Return own acknowledged cancels by trading day and original id."""
-        if not originals:
+    ) -> set[str]:
+        """Original order ids for which we hold our own acknowledged cancel.
+
+        The first half of the design §3.2 ``cancelled`` requirement. Cancel rows
+        are not created in T-P3, so this is normally empty; it stays a real read
+        so the pair rule is enforced the day cancel rows exist.
+        """
+        if not original_order_ids:
             return set()
-        rows = await self._db.execute(
-            select(
-                KiwoomMockOrderLedger.trading_day,
-                KiwoomMockOrderLedger.original_order_id,
-            ).where(
-                KiwoomMockOrderLedger.account_mode == account_mode,
-                KiwoomMockOrderLedger.operation_kind == "cancel",
-                KiwoomMockOrderLedger.status == "accepted",
-                KiwoomMockOrderLedger.original_order_id.in_(
-                    sorted({order_id for _, order_id in originals})
-                ),
-                KiwoomMockOrderLedger.trading_day.in_(
-                    sorted({day for day, _ in originals})
-                ),
+        rows = (
+            await self._db.execute(
+                select(KiwoomMockOrderLedger.original_order_id).where(
+                    KiwoomMockOrderLedger.account_mode == account_mode,
+                    KiwoomMockOrderLedger.operation_kind == "cancel",
+                    KiwoomMockOrderLedger.status == "accepted",
+                    KiwoomMockOrderLedger.original_order_id.in_(
+                        sorted(original_order_ids)
+                    ),
+                )
             )
-        )
-        return {
-            (day, order_id) for day, order_id in rows if (day, order_id) in originals
-        }
+        ).scalars()
+        return {str(value) for value in rows if value}
 
     async def mark_terminal(
         self,
@@ -1294,8 +1243,6 @@ class KiwoomMockOrderLedgerService:
         reason: str | None,
         account_mode: str,
         order_type: str,
-        operation_kind: str = "place",
-        original_order_id: str | None = None,
     ) -> KiwoomMockOrderLedger:
         profile = account_profile(account_mode)
         now = datetime.now(UTC)
@@ -1312,8 +1259,7 @@ class KiwoomMockOrderLedgerService:
             market=profile.market,
             side=side,
             order_type=order_type,
-            operation_kind=operation_kind,
-            original_order_id=original_order_id,
+            operation_kind="place",
             quantity=qty,
             price=px,
             amount=None if px is None else qty * px,

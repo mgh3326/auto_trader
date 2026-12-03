@@ -11,13 +11,7 @@ from app.services.kr_session_replay.fill_check import (
     limit_check,
     timeline,
 )
-from app.services.kr_session_replay.model import (
-    KRX,
-    MinuteBar,
-    OfficialClose,
-    QuoteTape,
-)
-from app.services.kr_session_replay.segments import krx_regular_close, kst
+from app.services.kr_session_replay.model import NTX, MinuteBar, QuoteTape
 
 STRATEGY = "exec.passive_vs_marketable.v1"
 ARMS = ("passive", "marketable")
@@ -56,6 +50,10 @@ def replay(
     start = entry.decided_at
     if not opens_at <= start < end or observed_at <= start:
         raise ValueError("decision outside the replay window")
+    evidence = tape.evidence or {}
+    if evidence.get("rejected") or evidence.get("comparison_envelope_uncertain"):
+        unknown = FillCheck(UNDETERMINABLE, "unverified_tape_coverage")
+        return None, ((None, unknown), (None, unknown))
     observed_end = min(end, observed_at)
     line = timeline(tape, after=start, before=observed_end, standing_from=opens_at)
     ask = None
@@ -94,22 +92,13 @@ def outcome(
     fill_at: datetime | None,
     fill_price: Decimal | None,
     bars: Iterable[MinuteBar],
-    venue: str,
     closes_at: datetime,
     next_close: Decimal | None,
-    official_close: OfficialClose | None = None,
 ) -> dict[str, Decimal | None]:
     # Minute bars are keyed by start. Match exact elapsed-minute endpoints and
     # leave gaps null, rather than using the close of a later bar.
-    session_bars = [bar for bar in bars if bar.venue == venue]
-    prices = {bar.start: bar.close for bar in session_bars}
-    if venue == KRX:
-        close_text = krx_regular_close(
-            session_bars, kst(closes_at).date(), official_close
-        )["close"]
-        close = Decimal(close_text) if close_text is not None else None
-    else:
-        close = prices.get(closes_at - timedelta(minutes=1))
+    prices = {bar.start: bar.close for bar in bars if bar.venue == NTX}
+    close = prices.get(closes_at - timedelta(minutes=1))
 
     def move(price: Decimal | None, reference: Decimal | None) -> Decimal | None:
         return None if price is None or reference is None else price - reference

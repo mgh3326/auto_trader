@@ -126,14 +126,10 @@ class FakeService:
         return list(type(self).rows[:limit]), type(self).total
 
     async def list_acknowledged_cancels(
-        self, *, originals: set[tuple[str, str]], account_mode: str = "kiwoom_mock"
+        self, *, original_order_ids: set[str], account_mode: str = "kiwoom_mock"
     ):
         self.calls.append(("cancels", account_mode))
-        return {
-            (day, order_id)
-            for day, order_id in originals
-            if order_id in type(self).cancels
-        }
+        return type(self).cancels & original_order_ids
 
     async def mark_terminal(
         self, *, ledger_id, status, reason, detail=None, account_mode="kiwoom_mock"

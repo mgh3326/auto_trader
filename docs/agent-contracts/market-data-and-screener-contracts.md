@@ -3076,13 +3076,7 @@ JSON 보고서를 표준 출력에만 쓰고, `--out` 은 새 파일 하나만 �
 - **호가의 유효 구간**: 한 호가는 받은 시각부터 같은 종목의 다음 호가까지 유효하다. 주문이 살아나는 시각의 호가는
   15:40 KST 이후 그 시각까지 받은 마지막 호가(standing)다. 다음 구간은 호가를 모른다: standing 이 없을 때 첫 호가
   전(`no_book_at_window_start`), 재연결 표지 앞 마지막 호가와 뒤 첫 호가 사이(`resync_gap_in_window`), 테이프 마지막 줄
-  60초 뒤부터(`tape_ends_before_window_end`). 거부된 줄이 NXT 호가 프레임일
-  가능성이 있으면 모든 재생 종목에 공백(`rejected_book_in_window`)을 기록한다.
-  외부 venue·TR 또는 원본 헤더의 TR 중 하나라도 NXT를 가리키면, 식별자가
-  누락되거나 충돌한 줄은 커버리지로 쓰지 않고 공백을 기록한다.
-  수신 시각을 읽을 수 없으면 파일에서 직전에 읽은 수신 시각의 바로 다음 순간을
-  쓴다. 직전 시각도 없으면 재생일 00:00 KST를 쓴다. 각 종목의 다음 정상 NXT
-  호가가 그 종목의 공백을 닫는다. KRX 줄로 테이프 끝을 확인해도 공백은 닫히지 않는다.
+  60초 뒤부터(`tape_ends_before_window_end`).
 - **체결 판정 — 닫힌 세 결과**: 매수 지정가는 최우선 매도호가가 지정가 이하이고 지정가 이하 매도잔량 합이 주문 수량
   이상인 호가 하나에서만 `fillable` 이며 그 호가 시각(`book_time`, `book_received_at`)을 남긴다(매도 지정가는 매수호가로
   대칭). 창 전체에 모르는 구간 없이 호가가 있는데 한 번도 충분하지 않았으면 `not_fillable` 이고 가장 가까운 호가
@@ -3488,3 +3482,26 @@ size the add-on at zero with a reason. Sizing is scoring evidence.
 - **명령**: `python -m scripts.kr_swing_record record|label [--date|--run-date] [--commit]`. 기본은 드라이런, `--commit`만 쓴다. 미등록 Dagu 사본은 `deploy/dagu/at-kr-swing/`(record 평일 09:30 KST, label 매일 08:45 KST). 등록은 설계 세션이 한다.
 - **읽기**: `GET /trading/api/kr-swing/signals?date=YYYY-MM-DD`. `candidate_scoring_enabled`(기본 false)와 `X-Candidate-Scoring-Read-Token`을 쓰며 DB 전에 게이트한다. 응답의 `status`는 `observing`|`completed`이고 `completed`는 20세션 첫 도달 행이 있을 때뿐이다.
 - **한계**: 2015–2022 탐색, 2023–2024 진단 전용, 2025-01..2026-07 봉인 표본 미개봉(결정 문서). OHLC로 판정한 목표·손절 결과는 종가 대 종가 결과와 따로 보고하며, 그것만으로 실행 증거가 아니다. 공식 공시로 확인되지 않은 확정 시각은 `capture_source`로 드러낸다.
+
+### NXT 지정가 실행 비교 리플레이 (hk 8234)
+
+`exec.passive_vs_marketable.v1`은 같은 NXT 매수 레벨 플랜과 판단 시각의
+1주 지정가를 비교한다. passive는 플랜 주문가이고 marketable은 10초 이내
+최우선 매도호가를 플랜 상한으로 제한한 가격이다.
+
+`uv run python -m scripts.exec_compare_kr_report --replay --session nxt_after --tape-root <path> --plan <path>`
+는 로컬 KIS 테이프로 arm별 JSONL을 출력한다. `--session`은 `nxt_pre` 또는
+`nxt_after`다. 플랜 JSON은 `plan_id`, `symbol`, 문자열 `price`·`upper`, 시간대가
+포함된 ISO `decided_at`·`expires_at`을 받는다. 유효 창은 플랜 만료와 세션 마감 중
+이른 시각까지다. 테이프에서 기존 판정기의 `fillable`, `not_fillable`,
+`undeterminable`을 사용한다. 선택한 파일의 거부 기록이나 모호한 NXT 식별자로
+커버리지를 입증할 수 없으면 두 arm을 판정 불가로 남긴다.
+
+`uv run python -m scripts.exec_compare_kr_report --replay-jsonl <path>`는
+세션과 arm별 결과를 집계한다. `--with-minutes`를 추가하면 저장 분봉으로
+1주당 KRW 차이를 계산한다. 미체결 기회비용의 기준은 판단 시점 최우선
+매도호가이며 D+1은 다음 거래일 KRX 공식 종가다. 체결 후 가격 변화는 NXT
++5분·+30분·세션 마감 기준이다. 가격 증거가 없으면 null을 출력한다.
+`undeterminable`은 미체결 집계와 체결률 분모에서 제외한다. 동일 신호의
+두 arm은 실행 비교이며 독립 수익률 표본이 아니다. KRX 모의 실행과 공유
+테이프 처리 변경은 hk 8271에서 다룬다.

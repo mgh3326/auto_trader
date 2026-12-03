@@ -135,38 +135,3 @@ def test_trace_reads_inside_one_read_only_snapshot() -> None:
     assert "read_snapshot" in source
     snapshot = (REPO / "app/services/retro_v1/envelope.py").read_text()
     assert "REPEATABLE READ READ ONLY" in snapshot
-
-
-def test_kiwoom_order_query_excludes_cancel_ack_children() -> None:
-    from contextlib import closing
-    from sqlite3 import connect
-
-    clause = (
-        next(
-            part
-            for part in reader.QUERIES["orders"].split("UNION ALL")
-            if "FROM review.kiwoom_mock_order_ledger" in part
-        )
-        .replace("review.", "")
-        .replace("id::text", "CAST(id AS TEXT)")
-        .replace("IN :symbols", "IN (:symbol)")
-    )
-    with closing(connect(":memory:")) as db:
-        db.execute(
-            "CREATE TABLE kiwoom_mock_order_ledger (id, symbol, side, lifecycle_state,"
-            " filled_qty, quantity, created_at, market, operation_kind)"
-        )
-        db.executemany(
-            "INSERT INTO kiwoom_mock_order_ledger VALUES (?, '000660', 'buy',"
-            " 'accepted', 0, 1, '2026-12-03', 'kr', ?)",
-            [(1, "place"), (2, "cancel")],
-        )
-        rows = db.execute(
-            clause,
-            {
-                "symbol": "000660",
-                "start_at": "2026-12-03",
-                "end_at": "2026-12-04",
-            },
-        ).fetchall()
-    assert [row[1] for row in rows] == ["1"]

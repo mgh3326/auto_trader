@@ -327,11 +327,6 @@ IN_EFFECT_READERS: dict[tuple[str, str], str] = {
 
 #: (path, function) -> why it deliberately reads every row (EXEMPT).
 EXEMPT_READERS: dict[tuple[str, str], str] = {
-    ("scripts/exec_compare_kr_mock.py", "observed_rows"): (
-        "reads only Kiwoom mock fills; the database quarantine_scope CHECK "
-        "allows only KIS websocket rows, so a Kiwoom row cannot seed the DB "
-        "mutant. The query still ANDs execution_ledger_in_effect()."
-    ),
     ("app/services/account_value/load_report.py", "load_weekly_report"): (
         "reads only AUTHORITATIVE_SOURCES (reconciler/manual_import); the quarantine "
         "scope CHECK allows quarantine only for websocket rows. The in-effect "
