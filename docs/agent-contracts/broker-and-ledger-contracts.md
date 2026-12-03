@@ -617,6 +617,16 @@ level plan(`public.level_plans`, hk 7464/8002/8003)의 한 버전 행 하나가 
 - **드라이 재생**: `uv run python -m scripts.level_plan_intent_replay --plans <level-plans/v2 응답> --account-ref acct_… --now <ISO+offset> [--events FILE] [--expect-sends N]` — 실제 발급기·게이트웨이를 메모리 저널·메모리 원장·세지만 보내지 않는 forwarder 위에서 돌려 중복·재연결·새 버전·정산을 재생하고 전송 수를 출력한다. DB·브로커·환경 변경 없음, 스케줄러 없음.
 - **테스트**: `tests/services/execution_intent_gateway/test_level_plan_issuer.py`(결속 저장·코드별 거부·대체·결정성·상태 읽기 후 취소), `test_level_plan_trigger.py`(실제 게이트웨이: 중복·재연결·다른 키·대체·pre-send 경합·취소 후 교체), `test_level_plan_replay.py`(CLI), `test_level_plan_migration.py`(CHECK 를 SQLite 로 평가), `test_level_plan_intent_db.py`(CI: SQL 읽기·CHECK·SQL 가드).
 
+**v3 의도 — level plan 발급 라우트와 만기 규칙 (hk 8214)**:
+
+hk 8004/8063 발급기를 loopback 라우트에서 부른다. 게이트·`LOCKED_ENVELOPE`·`MAX_INTENT_NOTIONAL_KRW`·E1 insert 트리거(24시간 상한)·마이그레이션은 바뀌지 않았고 계좌는 여전히 `kis_mock`/KRX 한 곳이다. 라우트는 주문을 보내지 않는다(발급기가 자기 작업 중 주문의 취소만 게이트웨이에 넘긴다).
+
+- **plan guard 배선**: 서빙 게이트웨이(`get_intent_gateway`)가 `SqlPlanGuard` 를 게이트웨이와 `SqlAlchemyGatewayStore` 양쪽에 건다. 이전에는 둘 다 없어서 모든 v3 submit/amend 가 `plan_guard_unavailable` 로 거부됐다(`store.py`). 예약(저장소 트랜잭션 안)과 송신 직전(게이트웨이) 두 곳의 판정은 그대로다.
+- **라우트** `POST /execution-intents/level-plans/{plan_id}/versions/{version}/intents`: 게이트는 `ROUTE_ENABLED`(404) → 토큰(403/401) → `EXECUTION_INTENT_GATEWAY_ENABLED` 정확히 `true`(403 `gateway_disabled`) → confirm 헤더 `lp:<plan_id>:<version>`(403 `confirm_required`) → 본문 검증(닫힌 본문, 미지 필드 422), 모두 DB 접근 전이다. 본문은 `position`·(reduce) `delivery`·`legs[{leg, sellable, quote}]` 뿐이고 계좌·가격·수량을 이름 붙일 수 없다. 계좌 참조는 서버가 설정의 kis_mock 계좌에서 유도한다(`account_unassigned`). 응답 200 의 `intents[]` 는 레그마다 `issued|existing|refused`(+ 닫힌 `REFUSAL_CODES` 사유)와 `intent_id`·`journal_key`(`lps:<intent_id>`)·`expires_at`·`order_price` 이다. plan 없음/버전 불일치는 404, 레그 중복은 422, 저장소 장애는 503(추측하지 않는다).
+- **멱등**: 의도 id 는 (market, symbol, plan_version, KST 발급일, 레그)의 함수이므로 같은 날 같은 버전을 다시 발급하면 같은 id 의 저장된 의도(`existing`)를 돌려주고 두 번째 의도를 저장하지 않는다. 대체된 버전(같은 시장·종목의 더 높은 `plan_version`)은 `plan_version_stale` 로 거부되고 아무것도 저장하지 않는다.
+- **만기 규칙**: 의도의 `expires_at` = min(plan `valid_until`, **발급일(KST)의 KRX 정규장 마감**). plan 은 5세션 유효하지만 의도는 그 날 마감까지이고 24시간을 넘지 않아 E1 트리거를 바꿀 필요가 없다. plan 이 active 인 동안은 다음 세션 날짜에 다시 발급해 새 의도(새 id, 그 날 마감 만기)를 얻는다. 휴장일·달력 미상·마감 시각 이후 요청은 `session_closed`/`calendar_unknown` 거부이고 의도를 저장하지 않는다.
+- **테스트**: `tests/services/execution_intent_gateway/test_level_plan_http_route.py`(plan guard 배선, 라우트로 v3 submit 이 forwarder 에 도달, 멱등·대체·게이트, 세션 경계·휴장·다음 세션 재발급). `test_http_route.py` 의 닫힌 라우트 목록에 이 라우트 하나가 더해졌다.
+
 **v3 의도 — level plan 매수의 현금 예약과 예산 우선순위 (hk 8027, 방향 `decision/2026-12-02/sell-target-first` §6)**:
 
 hk 8004 발급기를 매수에 그대로 쓰고 둘만 더한다. 계좌·게이트·상한·`LOCKED_ENVELOPE`·`MAX_INTENT_NOTIONAL_KRW`·실계좌 경로는 바뀌지 않았고 주문은 여전히 `kis_mock`/KRX 한 곳이다. 순수 규칙은 `app/services/execution_intent_gateway/level_plan_funding.py`(DB·브로커·시계 없음), 잠금·현금 읽기·기록은 `level_plan_funding_io.py`, 배선은 `level_plan_issuer.issue_level_plan_intents`(요청 여러 개)와 그 한 건짜리 `issue_level_plan_intent`다. 발급기는 이제 `funding`(현금 읽기·계좌 잠금·기록기) 인자가 **필수**다 — 현금 확인 없는 발급 경로가 기본값으로 남지 않게 한다.
@@ -1626,14 +1636,14 @@ Each entry and exit uses LIMIT IOC against a fresh REST book. Buy prices
 are capped at ask × 1.002 and sell prices are floored at bid × 0.998, rounded
 inward to the exchange tick and intersected with the mark-price band.
 Both the book timestamp and elapsed request time
-must be within two seconds at send. Entry sizing uses the 60 USDT order target
-with the existing 2% sizing buffer. Query-order evidence supplies actual
-executed notional and distinguishes zero and partial IOC fills. The 63 USDT
+must be within two seconds at send. Entry sizing uses the 120 USDT order target
+(P4's own locked cap; the shared TREND 60 USDT leg cap is unchanged) with the existing 2% sizing buffer. Query-order evidence supplies actual
+executed notional and distinguishes zero and partial IOC fills. The 126 USDT
 threshold only detects an overfill and halts further entries for that run.
 There is at most one POST per invocation. An IOC is never retried at a worse
 price in the same tick. UTC-day net realized income includes trading P&L, fees,
-and funding. At or below -50 USDT the runner refuses entry. The locked maximum is four positions. The runtime limit defaults to one and
-`BINANCE_USDM_LIVE_PILOT_POSITION_LIMIT` accepts values 1 through 4. Entry authority ends at 2027-01-01 00:00 UTC. Exits use
+and funding. At or below -100 USDT the runner refuses entry. The locked maximum is four positions. The runtime limit defaults to two and
+`BINANCE_USDM_LIVE_PILOT_POSITION_LIMIT` accepts values 1 through 4 (stage 1, `decision/2026-12-03/at-live-pilot-caps-stage1`). Entry authority ends at 2027-01-01 00:00 UTC. Exits use
 reduce-only, including management after expiry.
 
 Postgres serializes invocations and commits an append-only claim under the
@@ -1805,6 +1815,8 @@ alert(hk 7406의 record-only ingest)가 mock 등록 전략이면 기존 mock 실
   `already_resolved` no-op이다. commit에는 `KIS_LIVE_P2_NXT_ENABLED="true"`가 필요하고
   `--commit`이 명시 확인이다. 이것은 일반 부재 규칙이 아니며 recovery·재송신·dispatch는
   바뀌지 않는다.
+
+- **레벨 플랜 선택 (hk 8213)**: `run-once --level-plan-id <id>`(`--symbol`과 둘 중 하나)는 `kr_nxt` 레벨 플랜의 가장 최근 버전에서 진입 종목만 고른다. 플랜은 활성·매수·라이브 계정·미만료이고 고정 종목 안에 있어야 하며, 아니면 어떤 네트워크·Redis·저널 쓰기보다 먼저 닫힌 사유(`plan_not_active` 등)로 거부한다. 가격·목표·손절·상한·세션·저널·게이트·손실매도 가드는 그대로다. 매수 claim payload에만 `level_plan_*` 출처 키(요청 id, 플랜 id·버전·배치·점수 회차)가 더해지고, 매도 claim에는 없다.
 
 ### P2 NXT 파일럿 Toss 주문 경로 (hk 7435)
 
@@ -1985,6 +1997,8 @@ runner·저널·CLI는 위 KIS 절과 공유한다.
   [unverified] 주간거래 주문이 TTTS3035R에 나타나는 형태와 호가 `dhms`의 시간대는 첫 운영자
   실행에서 확인한다.
 
+- **레벨 플랜 선택 (hk 8213)**: `run-once --level-plan-id <id>`(`--symbol`과 둘 중 하나)는 `us_day` 레벨 플랜의 가장 최근 버전에서 진입 종목만 고른다. 플랜은 활성·매수·라이브 계정·미만료이고 고정 종목 안에 있어야 하며, 아니면 창 조회(네트워크)와 저널 쓰기보다 먼저 닫힌 사유로 거부한다. 플랜의 가격·목표·손절은 쓰지 않으며 주문 상한·창·저널·가드는 그대로다. 매수 claim에만 `level_plan_*` 출처 키가 더해지고 매도 claim에는 없다.
+
 ## Upbit P1 실거래 실행 품질 파일럿 (hk 7372)
 
 운영자 결정 `decision/2026-11-29/at-live-pilots-approved`에 따라 hk 6024의
@@ -2001,8 +2015,9 @@ runner·저널·CLI는 위 KIS 절과 공유한다.
 - CLI는 `python -m scripts.upbit_execution_pilot`이다. 운영자는 같은 AT PostgreSQL을 사용하는 환경에서 `enroll --confirm`을 한 번 실행한다. 이후 `run-once`는
   기본 dry-run이며 네트워크와 저널에 접근하지 않는다. 실주문·취소는
   `UPBIT_EXECUTION_PILOT_ENABLED=true`와 호출별 `--confirm`이 함께 필요하다.
-  주문당 50,000 KRW, KST 하루 40건·실현손실 50,000 KRW, 총 노출
-  1,000,000 KRW, 종료일 2026-12-31 KST는 코드 상수다. 한 라운드씩 진행한다.
+  주문당 200,000 KRW, KST 하루 40건·실현손실 100,000 KRW, 총 노출
+  2,000,000 KRW, 종료일 2026-12-31 KST는 코드 상수다(운영자 결정
+  `decision/2026-12-03/at-live-pilot-caps-stage1`로 stage 1 상향). 한 라운드씩 진행한다.
 - `public.upbit_execution_pilot_events`는 호스트와 컨테이너 수명에 독립적인
   AT PostgreSQL 저널이다. 서비스 한 곳이 쓴다. 등록·실행은 DB advisory lock으로
   직렬화하며 송신·취소 진입 이벤트는 요청 전에 별도 트랜잭션으로 커밋한다.
@@ -2035,7 +2050,7 @@ runner·저널·CLI는 위 KIS 절과 공유한다.
 함께 저널에 추가한다. 이 명령은 브로커 조회만 수행한다. 신규 매수는 하루
 청산 슬롯 하나를 남기고, 마지막 날에는 두 대기 시간과 보유 시간을 확보한다.
 
-5,000 KRW 미만 또는 주문당 50,000 KRW 상한을 넘는 청산은 사유와 잔량을
+5,000 KRW 미만 또는 주문당 200,000 KRW 상한을 넘는 청산은 사유와 잔량을
 저널에 한 번 기록하고 운영자 인계로 전환한다. 거래소 최소 금액 미만 잔량도
 귀속과 노출에 남는다. 실현손익은 매도 체결의 KST 날짜에 귀속한다. 같은 주문의
 수수료는 체결 대금 비율로 배분하며, 여러 날에 걸쳐 수수료 귀속이 불명확하면

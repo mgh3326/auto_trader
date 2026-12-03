@@ -22,6 +22,7 @@ from app.services.kis_us_daymarket_pilot.runner import (
 )
 from app.services.kis_us_daymarket_pilot.session import KST
 from app.services.pilot_safety.alerts import alert, finish_alerts
+from app.services.pilot_safety.level_plan_pick import LevelPlanRefused
 
 _FAILURE_PREFIXES = (
     "unresolved",
@@ -36,7 +37,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("readiness", help="read account, USD cash, window, quotes")
     run = commands.add_parser("run-once", help="preview or run one foreground round")
-    run.add_argument("--symbol", choices=SYMBOLS, required=True)
+    target = run.add_mutually_exclusive_group(required=True)
+    target.add_argument("--symbol", choices=SYMBOLS)
+    target.add_argument(
+        "--level-plan-id",
+        type=int,
+        metavar="ID",
+        help="select the entry symbol from this stored us_day level plan (active, "
+        "buy, unexpired, in the locked set); it only tags the buy claim",
+    )
     run.add_argument("--confirm", action="store_true")
     status = commands.add_parser("status", help="read the shared journal state")
     status.add_argument("--events", action="store_true", help="include all events")
@@ -51,7 +60,10 @@ async def execute(args: argparse.Namespace) -> dict[str, Any]:
         return await readiness(KisDaymarketBroker())
     journal = PilotJournal()
     if args.command == "run-once":
-        return await run_once(journal, symbol=args.symbol, confirm=args.confirm)
+        plan = (
+            {} if args.level_plan_id is None else {"level_plan_id": args.level_plan_id}
+        )
+        return await run_once(journal, symbol=args.symbol, confirm=args.confirm, **plan)
     now = datetime.now(KST)
     if args.command == "kill":
         await journal.kill(now)
@@ -65,7 +77,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         result = asyncio.run(finish_alerts(execute(args)))
     except Exception as exc:
-        print(json.dumps({"status": "blocked", "error_type": type(exc).__name__}))
+        detail: dict[str, Any] = {"status": "blocked", "error_type": type(exc).__name__}
+        if isinstance(exc, LevelPlanRefused):
+            detail["reason"] = exc.reason
+        print(json.dumps(detail))
         return 2
     print(json.dumps(result, default=str))
     return 2 if str(result.get("status", "")).startswith(_FAILURE_PREFIXES) else 0
