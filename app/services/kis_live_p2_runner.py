@@ -19,8 +19,13 @@ from app.services.kis_live_p2_journal import (
     PilotJournalBlocked,
     claim_broker,
     group_order_events,
+    payload_quantity,
 )
-from app.services.kis_live_p2_limits import P2_PRICE_CAP
+from app.services.kis_live_p2_limits import (
+    P2_ORDER_NOTIONAL_KRW,
+    P2_PRICE_CAP,
+    p2_order_quantity,
+)
 from app.services.kis_live_p2_recovery import recover_leg
 from app.services.kis_live_p2_toss_recovery import recover_toss_leg
 
@@ -40,6 +45,7 @@ SYMBOLS = (
 )
 PRICE_CAP = P2_PRICE_CAP
 ENDS = date(2026, 12, 31)
+QUANTITY_RULE = f"floor({P2_ORDER_NOTIONAL_KRW} KRW / limit price), min 1 share"
 _POLL_SECONDS = 10
 _MAX_BOOK_AGE = timedelta(seconds=5)
 
@@ -134,6 +140,7 @@ async def _refresh_recorded_costs(
             order_no=fill.payload["order_no"],
             claimed_at=claim.at,
             fill_price=fill.payload["fill_price"],
+            quantity=payload_quantity(fill.payload),
         )
         previous = last_costs[fill.signal_id].payload
         if any(previous.get(key) != value for key, value in details.items()):
@@ -177,7 +184,7 @@ async def run_once(
             "session": session,
             "venue": "NXT",
             "entry": "best_ask" if marketable else "best_bid",
-            "quantity": 1,
+            "quantity": QUANTITY_RULE,
             "new_order_cutoff": deadlines.new_order_cutoff.isoformat(),
             "cancel_cutoff": deadlines.cancel_cutoff.isoformat(),
             "krx_after_market": "unsupported_by_documented_api",
@@ -189,7 +196,7 @@ async def run_once(
             "session": session,
             "venue": "NXT",
             "entry": "best_ask" if marketable else "best_bid",
-            "quantity": 1,
+            "quantity": QUANTITY_RULE,
             "new_order_cutoff": deadlines.new_order_cutoff.isoformat(),
             "cancel_cutoff": deadlines.cancel_cutoff.isoformat(),
             "krx_after_market": "unsupported_by_documented_api",
@@ -266,6 +273,7 @@ async def run_once(
         side: Literal["buy", "sell"] = "buy"
         entry_id = None
         entry_price = None
+        entry_quantity: int | None = None
         entry = _open_entry(snapshot.events)
         if entry is not None:
             claim, fill = entry
@@ -280,6 +288,7 @@ async def run_once(
             side = "sell"
             entry_id = claim.signal_id
             entry_price = fill.payload["fill_price"]
+            entry_quantity = payload_quantity(fill.payload)
         now = clock().astimezone(KST)
         global_blocked = side == "buy" and await journal.global_kill_blocked()
         if (
@@ -302,12 +311,22 @@ async def run_once(
         level: Literal["bid", "ask"] = "ask" if side == "buy" and marketable else "bid"
         book = await adapter.nxt_book(symbol)
         price = _book_price(book, clock(), level)
+        # An exit sells exactly the entry's proven quantity; an entry follows
+        # the locked notional rule (hk 8217).
+        quantity = (
+            entry_quantity if entry_quantity is not None else p2_order_quantity(price)
+        )
         claimed = False
         route: dict[str, Any] = (
             {
                 "broker": "toss",
                 "client_order_id": toss_broker.client_order_id(
-                    signal_id=signal, symbol=symbol, side=side, price=price, at=now
+                    signal_id=signal,
+                    symbol=symbol,
+                    side=side,
+                    price=price,
+                    at=now,
+                    quantity=quantity,
                 ),
             }
             if broker_name == "toss"
@@ -323,6 +342,7 @@ async def run_once(
             entry_id: str | None = entry_id,
             entry_price: int | None = entry_price,
             route: dict[str, Any] = route,
+            quantity: int = quantity,
         ) -> None:
             nonlocal claimed
             if await adapter.active_session(clock()) != expected_session:
@@ -344,7 +364,7 @@ async def run_once(
                     "account_ref": account_ref,
                     "side": side,
                     "price": price,
-                    "quantity": 1,
+                    "quantity": quantity,
                     "session": session,
                     "venue": "NXT",
                     "book": final_book,
@@ -376,6 +396,7 @@ async def run_once(
                     client_order_id=route["client_order_id"],
                     confirm=confirm,
                     before_send=claim_send,
+                    quantity=quantity,
                 )
             else:
                 result = await broker.submit(
@@ -386,6 +407,7 @@ async def run_once(
                     price=price,
                     confirm=confirm,
                     before_send=claim_send,
+                    quantity=quantity,
                 )
         except Exception:
             if not claimed:

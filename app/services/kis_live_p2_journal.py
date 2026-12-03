@@ -19,7 +19,7 @@ from app.services.kis_live_p2_costs import (
     reserve_fill_cost,
 )
 from app.services.kis_live_p2_evidence import KST
-from app.services.kis_live_p2_limits import P2_PRICE_CAP
+from app.services.kis_live_p2_limits import P2_PRICE_CAP, p2_order_quantity
 from app.services.kis_live_p2_resolve import (
     ALREADY_RESOLVED,
     ATTESTED_TERMINAL_SOURCE,
@@ -27,7 +27,7 @@ from app.services.kis_live_p2_resolve import (
     evaluate_resolve,
 )
 
-DAILY_ORDER_LIMIT = 10
+DAILY_ORDER_LIMIT = 20
 EventKind = Literal[
     "ack",
     "unresolved",
@@ -49,6 +49,14 @@ BROKERS = ("kis", "toss")
 # Toss routes KR orders through its integrated (SOR) route. Only the NXT
 # premarket is guaranteed to execute on NXT (hk 7435).
 TOSS_SESSIONS = ("nxt_pre",)
+
+
+def payload_quantity(payload: dict[str, Any]) -> int:
+    """Whole-share quantity of a leg; events written before hk 8217 are 1 share."""
+    quantity = payload.get("quantity", 1)
+    if type(quantity) is not int or quantity < 1:
+        raise ValueError("pilot event quantity must be a positive whole share count")
+    return quantity
 
 
 def claim_broker(payload: dict[str, Any]) -> str:
@@ -123,6 +131,7 @@ def _cost(payload: dict[str, Any]) -> FillCost:
     return reserve_fill_cost(
         side=cast(Literal["buy", "sell"], payload.get("side")),
         fill_price=payload["fill_price"],
+        quantity=payload_quantity(payload),
         broker_fee=_reported_cost(payload, "broker_fee"),
         broker_tax=_reported_cost(payload, "broker_tax"),
     )
@@ -183,6 +192,7 @@ def _check_position_admission(snapshot: PilotSnapshot, payload: dict[str, Any]) 
                 order["symbol"],
                 fill.payload["fill_price"],
                 claim_broker(order),
+                payload_quantity(fill.payload),
             )
         else:
             exited.add(order["entry_signal_id"])
@@ -201,7 +211,12 @@ def _check_position_admission(snapshot: PilotSnapshot, payload: dict[str, Any]) 
         raise ValueError("pilot claim requires a limit in the locked price range")
     if payload.get("session") not in ("nxt_pre", "nxt_after"):
         raise ValueError("pilot claim requires an NXT matching session")
+    quantity = payload.get("quantity", 1)
+    if type(quantity) is not int or quantity < 1:
+        raise ValueError("pilot claim requires a positive whole share quantity")
     if side == "buy":
+        if quantity != p2_order_quantity(limit):
+            raise ValueError("pilot buy quantity must follow the locked notional rule")
         if open_entries:
             raise PilotJournalBlocked("pilot already has an open position")
         if snapshot.orders_today >= DAILY_ORDER_LIMIT - 1:
@@ -218,6 +233,7 @@ def _check_position_admission(snapshot: PilotSnapshot, payload: dict[str, Any]) 
                 payload.get("symbol"),
                 payload.get("entry_price"),
                 claim_broker(payload),
+                quantity,
             )
         ):
             raise PilotJournalBlocked("sell must match the open filled pilot entry")
@@ -390,6 +406,7 @@ class PilotJournal:
                 cost = reserve_fill_cost(
                     side=fill.payload["side"],
                     fill_price=fill.payload["fill_price"],
+                    quantity=payload_quantity(fill.payload),
                     **reported,
                 )
                 payload = _with_cost(payload, cost)
@@ -435,12 +452,16 @@ class PilotJournal:
                 cost = _cost(payload)
                 fill_price = payload["fill_price"]
                 limit = order["price"]
+                if payload_quantity(payload) != payload_quantity(order):
+                    raise ValueError("fill quantity differs from its claim")
                 if (order["side"] == "buy" and fill_price > limit) or (
                     order["side"] == "sell" and fill_price < limit
                 ):
                     raise ValueError("fill price contradicts its claimed limit")
                 gross = (
-                    fill_price - order["entry_price"] if order["side"] == "sell" else 0
+                    (fill_price - order["entry_price"]) * payload_quantity(order)
+                    if order["side"] == "sell"
+                    else 0
                 )
                 payload = _with_cost(payload | {"gross_realized_pnl": str(gross)}, cost)
             elif kind not in {"unresolved", "cancelled", "rejected"}:
