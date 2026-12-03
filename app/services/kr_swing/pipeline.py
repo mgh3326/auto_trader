@@ -8,9 +8,10 @@ Evidence rules (consult 8231-e2d10657):
   either a settled bar for the session or a documented no-bar disposition (a
   KRX trading halt or a delisting). A pending or unexplained gap refuses the
   session, so nothing permanent is written.
-* A stored bar is settled only when both its first receipt and its latest write
-  fall on a KST date later than its session. Same-day rows (hk 7647
-  after-hours values, legacy writes) are ambiguous and are treated as missing.
+* A stored bar is settled when its latest write falls on a KST date later than
+  its session and its first receipt is either unknown (a legacy row) or also
+  falls after the session. Same-day rows (hk 7647 after-hours values) are
+  ambiguous and are treated as missing.
 * The next-open entry decision is taken once per signal and stored; outcome
   rows are published incrementally, each horizon as soon as it settles, all
   computed from that stored decision.
@@ -74,13 +75,17 @@ class _Loaded:
 
     @property
     def settled(self) -> bool:
-        """First receipt and latest write both fall after the session day."""
+        """The latest write and any known first receipt fall after the session."""
         return (
-            self.received is not None
-            and self.ingested is not None
-            and _kst_date(self.received) > self.session
+            self.ingested is not None
             and _kst_date(self.ingested) > self.session
+            and (self.received is None or _kst_date(self.received) > self.session)
         )
+
+    @property
+    def legacy_settled(self) -> bool:
+        """Whether this settled bar relies on an unknown legacy first receipt."""
+        return self.received is None and self.settled
 
 
 @dataclass(frozen=True)
@@ -315,6 +320,7 @@ async def plan_session(
         "official_kosdaq_complete": int("kosdaq" in complete_markets),
         "incomplete_history": 0,
         "unsettled_bar": 0,
+        "legacy_settled_bars": 0,
         "insufficient_history": 0,
         "evaluable": 0,
     }
@@ -330,6 +336,7 @@ async def plan_session(
             # and the averages wrong; skip the symbol rather than guess.
             counts["incomplete_history"] += 1
             continue
+        counts["legacy_settled_bars"] += sum(item.legacy_settled for item in window)
         if not all(item.settled for item in window):
             counts["unsettled_bar"] += 1
             continue
@@ -340,9 +347,13 @@ async def plan_session(
             source = "krx_official_daily"
             bars[-1] = replace(bars[-1], close=close_price)
         else:
-            # The stored close is the version written at ``ingested``; a later
-            # revision keeps the first receipt, so take the later of the two.
-            capture_time = max(window[-1].received, window[-1].ingested)
+            # Legacy rows have no first receipt, so their last write is the
+            # only available capture evidence.
+            capture_time = max(
+                moment
+                for moment in (window[-1].received, window[-1].ingested)
+                if moment is not None
+            )
             source = "kr_candles_1d"
         evaluation = rules.evaluate(bars)
         if evaluation is None:

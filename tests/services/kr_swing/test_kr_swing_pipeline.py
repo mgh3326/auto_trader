@@ -260,6 +260,19 @@ def test_bar_with_same_day_receipt_is_unsettled() -> None:
     assert item.settled is False
 
 
+@pytest.mark.asyncio
+async def test_legacy_settled_bars_are_counted_in_evaluation_window() -> None:
+    rows = _bars_for({"000001": True})
+    for row in rows:
+        row.first_received_at = None
+    session = _FakeSession(universe=["000001"], bars=rows, official=[])
+
+    plan = await pipeline.plan_session(session, DAY, run_day=DAY + timedelta(days=1))
+
+    assert plan.counts["legacy_settled_bars"] == rules.BREAKOUT_LOOKBACK + 1
+    assert any(row.symbol == "000001" and row.grp == "A" for row in plan.records)
+
+
 def test_forward_items_stop_at_run_date_and_at_a_gap_or_provisional_bar() -> None:
     series = []
     day = DAY
