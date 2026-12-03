@@ -2385,6 +2385,7 @@ E1 의도 발급(hk 8004), Fillwire 감시(hk 7465), 회고(hk 7963/7995)가 이
 `--commit`으로 버전을 추가한다. 비가격 조건의 성립을 확인한 운영자는 `--non-price-invalidated`를
 붙여 새 버전을 기록한다. `list`는 계좌·시장·종목별 최신 버전을 조회한다. 버전 순서는 DB의 생성 시각과
 ID로 결정한다. `at_app` 역할에는 SELECT와 입력 열의 INSERT만 부여하며 생성 시각은 DB가 기록한다.
+`recorded_by`는 인증되지 않은 표기이며 저장된 논지는 주문 허용 여부를 결정하지 않는다.
 UPDATE·DELETE·TRUNCATE는 거부하며 기록이 있는 테이블은 다운그레이드할 수 없다.
 
 **장기 논지** — 레벨 플랜의 장기 논지 상태는 운영자 플래그로 선언한다. 운영자가 `scripts/build_level_plans.py --long-term-thesis 종목=상태`(반복 가능, `intact|weakened|broken|unreviewed`, 중복·잘못된 값은 거부)로 선언한
