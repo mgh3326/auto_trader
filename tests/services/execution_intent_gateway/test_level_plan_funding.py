@@ -48,7 +48,6 @@ from app.services.execution_intent_gateway.level_plan_funding import (
     rank_key,
 )
 from app.services.execution_intent_gateway.level_plan_funding_io import (
-    KisLiveCashReader,
     KisMockCashReader,
 )
 from app.services.execution_intent_gateway.level_plan_issuer import (
@@ -645,23 +644,6 @@ async def test_the_kis_mock_reader_does_not_inherit_the_clients_zero_fallback() 
     with pytest.raises(CashUnknown) as failed:
         await KisMockCashReader(client=broken, clock=lambda: NOW).read()
     assert failed.value.reason == "cash_read_failed"
-
-
-@pytest.mark.asyncio
-async def test_live_cash_uses_live_account_and_refuses_missing_raw_value() -> None:
-    from unittest.mock import AsyncMock
-
-    client = SimpleNamespace(
-        inquire_integrated_margin=AsyncMock(
-            return_value={"raw": {"stck_cash100_max_ord_psbl_amt": "1234567.80"}}
-        )
-    )
-    reader = KisLiveCashReader(client=client, clock=lambda: NOW)
-    assert (await reader.read()).orderable_krw == 1_234_567
-    client.inquire_integrated_margin.assert_awaited_once_with(is_mock=False)
-    client.inquire_integrated_margin.return_value = {"raw": {}}
-    with pytest.raises(CashUnknown, match="cash_field_missing"):
-        await reader.read()
 
 
 def test_a_cash_read_older_than_the_limit_is_stale() -> None:

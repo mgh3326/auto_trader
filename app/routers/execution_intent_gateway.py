@@ -57,7 +57,6 @@ from app.services.execution_intent_gateway.kis_mock_forwarder import KisMockForw
 from app.services.execution_intent_gateway.kis_us_day_shadow import KisUsDayShadowPath
 from app.services.execution_intent_gateway.level_plan_funding import Funding
 from app.services.execution_intent_gateway.level_plan_funding_io import (
-    KisLiveCashReader,
     KisMockCashReader,
     SqlAccountLock,
     SqlFundingRecorder,
@@ -66,8 +65,6 @@ from app.services.execution_intent_gateway.level_plan_issue_http import (
     InvalidIssueRequest,
     IssueBody,
     IssueDeps,
-    LiveIssueDeps,
-    LiveIssueRefused,
     VersionNotFound,
     confirm_text,
     issue_version,
@@ -77,11 +74,6 @@ from app.services.execution_intent_gateway.level_plan_issuer import (
 )
 from app.services.execution_intent_gateway.level_plan_source import (
     SqlLevelPlanSource,
-)
-from app.services.execution_intent_gateway.live_authority import (
-    SqlStrategyReader,
-    check_live_strategy,
-    kis_live_enabled,
 )
 from app.services.execution_intent_gateway.plan_binding import SqlPlanGuard
 from app.services.execution_intent_gateway.query import (
@@ -115,11 +107,7 @@ from app.services.execution_intent_gateway.upbit_shadow_forwarder import (
     UpbitShadowForwarder,
 )
 from app.services.execution_intent_gateway.upbit_store import UpbitGatewayStore
-from app.services.kis_mock_runner.control import (
-    KillMode,
-    PostgresKillSwitchStore,
-    read_effective_kill_switch,
-)
+from app.services.kis_mock_runner.control import PostgresKillSwitchStore
 from app.services.strategy_sleeves.account_binding import configured_upbit_account_ref
 
 logger = logging.getLogger(__name__)
@@ -225,35 +213,6 @@ def get_level_plan_issue_deps(
         # working; the request is its own, so the confirmation is too.
         return await gateway.handle(child, confirm=True)
 
-    def live_account_ref() -> str | None:
-        from app.services.kis_live_p2_adapter import configured_account_reference
-
-        try:
-            return configured_account_reference()
-        except (AttributeError, TypeError, ValueError):
-            return None
-
-    async def live_refusal(strategy: str) -> str | None:
-        if not kis_live_enabled(os.environ):
-            return "kis_live_disabled"
-        kill = PostgresAccountControlStore("kis_live_kr", AsyncSessionLocal)
-        if (await read_effective_kill_switch(kill)).mode is not KillMode.ACTIVE:
-            return "submissions_killed"
-        try:
-            async with AsyncSessionLocal() as session:
-                try:
-                    live = await check_live_strategy(
-                        SqlStrategyReader(session), strategy=strategy, market="kr"
-                    )
-                finally:
-                    await session.rollback()
-        except Exception as exc:  # noqa: BLE001 - unreadable authority is not approval
-            logger.error(
-                "live issue authority failed: error_class=%s", type(exc).__name__
-            )
-            return "strategy_unavailable"
-        return None if live else "strategy_not_live"
-
     return IssueDeps(
         source=SqlLevelPlanSource(AsyncSessionLocal),
         evidence=SqlLedgerEvidenceReader(AsyncSessionLocal),
@@ -265,18 +224,6 @@ def get_level_plan_issue_deps(
         ),
         cancel=cancel,
         account_ref=kis_mock_account_ref,
-        live=LiveIssueDeps(
-            source=SqlLevelPlanSource(AsyncSessionLocal, account="kis_live"),
-            evidence=SqlLedgerEvidenceReader(AsyncSessionLocal),
-            funding=Funding(
-                cash=KisLiveCashReader(),
-                lock=SqlAccountLock(),
-                recorder=SqlFundingRecorder(AsyncSessionLocal),
-            ),
-            account_ref=live_account_ref,
-            environment=os.environ,
-            refusal=live_refusal,
-        ),
     )
 
 
@@ -400,8 +347,6 @@ async def post_level_plan_intents(
         raise HTTPException(status_code=404, detail=exc.code) from exc
     except InvalidIssueRequest as exc:
         raise HTTPException(status_code=422, detail=exc.code) from exc
-    except LiveIssueRefused as exc:
-        raise HTTPException(status_code=403, detail=exc.code) from exc
     except Exception as exc:  # noqa: BLE001 - nothing is guessed about what was stored
         logger.error("level plan issuance raised: error_class=%s", type(exc).__name__)
         raise HTTPException(status_code=503, detail="gateway_unavailable") from exc

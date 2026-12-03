@@ -32,10 +32,9 @@ import asyncio
 import hashlib
 import logging
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from decimal import ROUND_FLOOR, Decimal, InvalidOperation
 from typing import Any, Final, Protocol
 
 from sqlalchemy import text
@@ -227,52 +226,6 @@ class KisMockCashReader:
             raise CashUnknown("cash_read_failed") from exc
         raw = summary.get("raw") if isinstance(summary, dict) else None
         return CashRead(orderable_krw=parse_orderable_cash(raw), read_at=self._clock())
-
-
-class KisLiveCashReader(KisMockCashReader):
-    """Read the live account's orderable cash; missing data never becomes zero."""
-
-    async def read(self) -> CashRead:
-        try:
-            client = self._client
-            if client is None:
-                from app.services.brokers.kis.client import KISClient
-
-                client = KISClient(is_mock=False)
-            summary = await client.inquire_integrated_margin(is_mock=False)
-        except Exception as exc:  # noqa: BLE001 - any failed read is unknown
-            logger.warning(
-                "kis_live orderable cash read failed: error_class=%s",
-                type(exc).__name__,
-            )
-            raise CashUnknown("cash_read_failed") from exc
-        raw = summary.get("raw") if isinstance(summary, dict) else None
-        return CashRead(orderable_krw=_live_orderable_cash(raw), read_at=self._clock())
-
-
-def _live_orderable_cash(raw: Mapping[str, Any] | None) -> int:
-    """Use the same live orderable fields as the existing KIS order guard."""
-    if not isinstance(raw, Mapping):
-        raise CashUnknown("cash_field_missing")
-    zero_seen = False
-    for name in ("stck_cash100_max_ord_psbl_amt", "stck_itgr_cash100_ord_psbl_amt"):
-        value = raw.get(name)
-        if value is None or (isinstance(value, str) and not value.strip()):
-            continue
-        if isinstance(value, bool):
-            raise CashUnknown("cash_value_invalid")
-        try:
-            number = Decimal(str(value).strip().replace(",", ""))
-        except (InvalidOperation, ValueError) as exc:
-            raise CashUnknown("cash_value_invalid") from exc
-        if not number.is_finite() or number < 0:
-            raise CashUnknown("cash_value_invalid")
-        if number > 0:
-            return int(number.to_integral_value(rounding=ROUND_FLOOR))
-        zero_seen = True
-    if zero_seen:
-        return 0
-    raise CashUnknown("cash_field_missing")
 
 
 def _params(entry: FundingEntry) -> dict[str, Any]:

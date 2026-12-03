@@ -31,7 +31,7 @@ from app.services.execution_intent_gateway.store import (
     _intent_snapshot,
 )
 
-#: The level-plan markets supported by the original kis_mock path.
+#: The only level plan market an E1 v3 intent can bind (kis_mock on KRX).
 MARKET_OF_VENUE: Final[dict[str, str]] = {"KRX": "kr"}
 
 _PLAN = text(
@@ -151,13 +151,8 @@ async def latest_level_plan_version(
 class SqlLevelPlanSource:
     """Reads plan rows and the earlier intents of a lock identity."""
 
-    def __init__(
-        self, session_factory: Callable[[], AsyncSession], *, account: str = "kis_mock"
-    ) -> None:
-        if account not in {"kis_mock", "kis_live"}:
-            raise ValueError("unsupported level plan account")
+    def __init__(self, session_factory: Callable[[], AsyncSession]) -> None:
         self._session_factory = session_factory
-        self._account = account
 
     async def plan(self, plan_id: int) -> LevelPlanRow | None:
         async with self._session_factory() as session:
@@ -266,7 +261,7 @@ class SqlLevelPlanSource:
                 await session.scalars(
                     select(ExecutionIntent)
                     .where(
-                        ExecutionIntent.account == self._account,
+                        ExecutionIntent.account == "kis_mock",
                         ExecutionIntent.side == "buy",
                         ExecutionIntent.expires_at >= since,
                     )

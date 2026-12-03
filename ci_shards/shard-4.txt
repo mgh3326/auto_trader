@@ -214,7 +214,6 @@ tests/services/execution_intent_gateway/test_live_kis_gateway.py
 tests/services/execution_intent_gateway/test_live_kis_migration.py
 tests/services/execution_intent_gateway/test_live_kis_schema.py
 tests/services/execution_intent_gateway/test_live_ledger_evidence.py
-tests/services/execution_intent_gateway/test_live_level_plan_issuer.py
 tests/services/execution_intent_gateway/test_live_limits.py
 tests/services/execution_intent_gateway/test_upbit_forwarders.py
 tests/services/execution_intent_gateway/test_upbit_query.py
