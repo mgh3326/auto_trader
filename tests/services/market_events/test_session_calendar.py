@@ -42,6 +42,27 @@ def test_kr_holiday_is_not_a_session():
 
 
 @pytest.mark.unit
+def test_kr_closed_date_overrides_preserve_adjacent_sessions():
+    for closed in (date(2026, 6, 3), date(2026, 7, 17)):
+        assert trading_session_status("kr", closed) == "closed"
+        assert is_trading_session("kr", closed) is False
+
+    for opened in (
+        date(2026, 6, 2),
+        date(2026, 6, 4),
+        date(2026, 7, 16),
+        date(2026, 7, 20),
+    ):
+        assert trading_session_status("kr", opened) == "open"
+
+    assert next_trading_session("kr", date(2026, 6, 2)) == date(2026, 6, 4)
+    assert regular_session_bounds("kr", date(2026, 7, 17)) is None
+    assert date(2026, 6, 3) not in trading_sessions_in_range(
+        "kr", date(2026, 6, 2), date(2026, 6, 4)
+    )
+
+
+@pytest.mark.unit
 def test_session_status_distinguishes_closed_from_unknown():
     assert trading_session_status("kr", date(2025, 1, 1)) == "closed"
     assert trading_session_status("kr", date(2025, 1, 2)) == "open"
