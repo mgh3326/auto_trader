@@ -47,7 +47,7 @@ def _entry(panel: Panel, i: int, j: int, e_end: int) -> tuple[str, str, float]:
     price = float(panel.open[i, n])
     if not price > 0:
         return "no_entry_bar", "bad_open", NAN
-    if price > ENTRY_CAP * float(panel.close[i, j]):
+    if price > round(ENTRY_CAP * float(panel.close[i, j]), 6):
         return "unfilled", "gap_above_cap", price
     return "entered", "", price
 
@@ -88,7 +88,9 @@ def _touch(
     highs = panel.high[i, n : end + 1]
     lows = panel.low[i, n : end + 1]
     known = np.isfinite(highs) & np.isfinite(lows)
-    target, stop = entry * (1 + TARGET), entry * (1 - STOP)
+    # Prices are integer KRW, so a touch exactly at +10% is common: round the
+    # float thresholds so 11000 vs 10000 * 1.1 is not decided by float error.
+    target, stop = round(entry * (1 + TARGET), 6), round(entry * (1 - STOP), 6)
     with np.errstate(invalid="ignore"):
         hit_t = known & (highs >= target)
         hit_s = known & (lows <= stop)
