@@ -453,8 +453,16 @@
       "manifest": "research/experiments/manifests/hk-8230-kr-swing-200d.json",
       "manifest_sha256": "25f84e67b5e3ccf872d4545003d4b031c02337103c3f3274469a9013b2030e68",
       "previous_manifest_sha256": [],
-      "k": 0,
-      "test_looks": []
+      "k": 1,
+      "test_looks": [
+        {
+          "seq": 1,
+          "at": "2026-12-03",
+          "manifest_sha256": "25f84e67b5e3ccf872d4545003d4b031c02337103c3f3274469a9013b2030e68",
+          "report": "research/experiments/reports/hk-8230-kr-swing-200d-diagnostic.md",
+          "report_sha256": "cc67b081767225a80f412bdef9518996712e013de5f6b79deb2a88086e1181f6"
+        }
+      ]
     }
   ]
 }
