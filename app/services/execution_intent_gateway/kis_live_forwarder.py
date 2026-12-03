@@ -8,12 +8,9 @@ from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from app.schemas.execution_intent import AmendChild, CancelChild, SubmitChild
-from app.services.brokers.kis.pre_send import (
-    DOMESTIC_SEND_CONTEXT,
-    PreSendFreshnessError,
-)
 from app.services.execution_intent_gateway.decisions import (
     ChildState,
     IntentSnapshot,
@@ -26,16 +23,10 @@ from app.services.execution_intent_gateway.live_authority import (
     kis_live_enabled,
 )
 from app.services.execution_intent_gateway.live_limits import within_stage_one_limit
-from app.services.kis_live_p2_dispatch import GATE, PilotDispatch, pilot_dispatch
-from app.services.kis_live_p2_evidence import (
-    KST,
-    BrokerOrderIdentity,
-    session_deadlines,
-)
-from app.services.kis_live_p2_limits import p2_order_quantity
 from app.services.kis_mock_runner.control import KillMode, read_effective_kill_switch
 
 logger = logging.getLogger(__name__)
+KST = ZoneInfo("Asia/Seoul")
 
 
 def _same_ref(expected: str | None, actual: str | None) -> bool:
@@ -45,6 +36,7 @@ def _same_ref(expected: str | None, actual: str | None) -> bool:
 def _wire_account_ref() -> tuple[str | None, str | None]:
     """Fingerprint the account in the prepared request, without retaining it."""
     from app.core.config import settings
+    from app.services.brokers.kis.pre_send import DOMESTIC_SEND_CONTEXT
     from app.services.kis_live_p2_dispatch import account_reference
 
     context = DOMESTIC_SEND_CONTEXT.get()
@@ -110,6 +102,8 @@ class _EdgeGate:
                 self._session = None
 
     async def __call__(self) -> None:
+        from app.services.brokers.kis.pre_send import PreSendFreshnessError
+
         if self.passed:
             raise PreSendFreshnessError((Refusal.LOWER_GUARD_REFUSED.value,))
         try:
@@ -189,6 +183,8 @@ class KisLiveForwarder:
             krx_session_open,
         )
         from app.services.kis_live_p2_adapter import active_session, nxt_eligible
+        from app.services.kis_live_p2_dispatch import GATE
+        from app.services.kis_live_p2_evidence import session_deadlines
         from app.services.kis_live_p2_runner import ENDS, SYMBOLS
 
         now = self.clock().astimezone(KST)
@@ -271,6 +267,8 @@ class KisLiveForwarder:
             _check_toss_warnings_for_kis_buy,
         )
         from app.services.brokers.kis.send_outcome import OrderSendOutcomeTracker
+        from app.services.kis_live_p2_dispatch import PilotDispatch, pilot_dispatch
+        from app.services.kis_live_p2_limits import p2_order_quantity
 
         refusal = await self._initial_refusal(intent, cancel=False)
         if refusal:
@@ -374,6 +372,7 @@ class KisLiveForwarder:
     ) -> ForwardResult:
         from app.mcp_server.tooling.orders_modify_cancel import cancel_order_impl
         from app.services.kis_live_p2_adapter import cancel as cancel_p2
+        from app.services.kis_live_p2_evidence import BrokerOrderIdentity
 
         refusal = await self._initial_refusal(intent, cancel=True)
         if refusal:

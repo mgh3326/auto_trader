@@ -246,6 +246,7 @@ async def test_nxt_uses_existing_p2_dispatch_and_exact_entry_quantity(
     from app.core.config import settings
     from app.mcp_server.tooling import order_execution, orders_kis_variants
     from app.services.kis_live_p2_dispatch import (
+        GATE,
         current_pilot_dispatch,
         pilot_send_hook,
     )
@@ -256,8 +257,8 @@ async def test_nxt_uses_existing_p2_dispatch_and_exact_entry_quantity(
         "_check_toss_warnings_for_kis_buy",
         AsyncMock(return_value=SimpleNamespace(ok=True)),
     )
-    monkeypatch.setenv(live.GATE, "true")
-    setup.env[live.GATE] = "true"
+    monkeypatch.setenv(GATE, "true")
+    setup.env[GATE] = "true"
     setup.intent = replace(
         setup.intent, venue="nxt", plan_venue="NXT", plan_session="nxt_pre"
     )
@@ -367,3 +368,13 @@ async def test_regular_cancel_requires_matching_broker_order_terms(
     client = SimpleNamespace(inquire_korea_orders=AsyncMock(return_value=[row]))
     monkeypatch.setattr(kis, "KISClient", lambda: client)
     assert await live._regular_order_is_open(setup.intent, "123", 10, 70000) is expected
+
+
+def test_served_gateway_wires_kis_live_to_the_kr_kill_row():
+    from app.routers.execution_intent_gateway import get_intent_gateway
+
+    gateway = get_intent_gateway()
+    forwarder = gateway._forwarders["kis_live"]
+    assert isinstance(forwarder, live.KisLiveForwarder)
+    assert forwarder.kill_switch is gateway._live_kill_switch
+    assert forwarder.kill_switch._account == "kis_live_kr"
