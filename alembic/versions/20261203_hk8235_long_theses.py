@@ -1,7 +1,5 @@
 """Store append-only operator long-horizon theses (hk 8235)."""
 
-# expand-contract: contract-step 8235
-
 from alembic import op
 
 revision = "20261203_hk8235_long_theses"
@@ -11,6 +9,7 @@ depends_on = None
 
 
 def upgrade() -> None:
+    # expand-contract: contract-step 8235
     op.execute("""
         CREATE TABLE review.long_horizon_theses (
             id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -36,10 +35,12 @@ def upgrade() -> None:
                                 non_price_invalidation) > 0)
         );
     """)
+    # expand-contract: contract-step 8235
     op.execute("""
         CREATE INDEX ix_long_horizon_theses_latest ON review.long_horizon_theses
             (account_ref, market, symbol, created_at DESC, id DESC);
     """)
+    # expand-contract: contract-step 8235
     op.execute("""
         CREATE FUNCTION review.refuse_long_horizon_thesis_mutation()
         RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
@@ -48,11 +49,13 @@ def upgrade() -> None:
         END;
         $$;
     """)
+    # expand-contract: contract-step 8235
     op.execute("""
         CREATE TRIGGER long_horizon_theses_append_only
             BEFORE UPDATE OR DELETE OR TRUNCATE ON review.long_horizon_theses
             FOR EACH STATEMENT EXECUTE FUNCTION review.refuse_long_horizon_thesis_mutation();
     """)
+    # expand-contract: contract-step 8235
     op.execute("""
         DO $$
         BEGIN
