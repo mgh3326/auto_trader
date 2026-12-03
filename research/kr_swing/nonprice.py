@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import json
 import random
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime
+from pathlib import Path
 from statistics import mean, median
 from typing import Literal
 from zoneinfo import ZoneInfo
@@ -19,12 +21,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.services.daily_candles.settlement import KR_DAILY_SETTLEMENT
 from app.services.kr_swing.rules import RULE_VERSION
 from research.kr_swing.config import HORIZONS
+from scripts.ci.experiment_registry_lint import canonical_sha256
 
 KST = ZoneInfo("Asia/Seoul")
 SOURCES = ("dart", "naver_disclosure", "news", "peer_strength", "toss_ai")
 Link = Literal["direct", "industry"]
 State = Literal["present", "confirmed_none", "not_collected"]
 SEED = 0
+ROOT = Path(__file__).resolve().parents[2]
+HYPOTHESIS = "HK-8230-kr-swing-200d"
 
 
 @dataclass(frozen=True)
@@ -42,6 +47,9 @@ class Evidence:
     link: Link | None
     direction: int | None = None
     peer_score: float | None = None
+    history_unavailable: bool = False
+    observed: datetime | None = None
+    ingested: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -62,7 +70,17 @@ def attach(
         eligible = tuple(
             item
             for item in evidence
-            if item.source == source and start <= item.received < signal.capture
+            if item.source == source
+            and start <= item.received < signal.capture
+            and (
+                source != "toss_ai"
+                or (
+                    item.observed is not None
+                    and item.ingested is not None
+                    and item.observed < signal.capture
+                    and item.ingested < signal.capture
+                )
+            )
         )
         finished = collected.get(source)
         if eligible:
@@ -76,7 +94,7 @@ def attach(
 
 def direct_positive(inputs: dict[str, Input]) -> bool:
     return any(
-        item.link == "direct" and item.direction == 1
+        not item.history_unavailable and item.link == "direct" and item.direction == 1
         for value in inputs.values()
         for item in value.evidence
     )
@@ -99,17 +117,20 @@ _OUTCOMES = text(f"""
 _EVENTS = text(f"""
     WITH cohort AS ({_COHORT})
     SELECT s.id, e.source, e.first_received_at AS received,
-           CASE WHEN e.relevance = 'sector' THEN 'industry'
+           CASE WHEN e.updated_at >= s.capture_time THEN NULL
+                WHEN e.relevance = 'sector' THEN 'industry'
                 WHEN e.relevance = 'direct'
                   OR (e.relevance IS NULL AND e.symbol = s.symbol) THEN 'direct'
-           END AS link, NULL AS direction
+           END AS link, NULL AS direction,
+           e.updated_at >= s.capture_time AS history_unavailable,
+           NULL::timestamptz AS observed, NULL::timestamptz AS ingested
     FROM cohort s JOIN public.market_events e
       ON (e.symbol = s.symbol OR e.symbols @> ARRAY[s.symbol])
      AND e.market = 'kr' AND e.category = 'disclosure'
      AND e.source IN ('dart', 'naver_disclosure')
      AND e.event_date = s.session_date
      AND e.first_received_at >= s.day_start AND e.first_received_at < s.capture_time
-     AND e.created_at < s.capture_time AND e.updated_at < s.capture_time
+     AND e.created_at < s.capture_time
     UNION ALL
     SELECT s.id, 'news', GREATEST(a.first_received_at, n.first_seen_at AT TIME ZONE 'UTC'),
            CASE WHEN n.updated_at AT TIME ZONE 'UTC' < s.capture_time
@@ -118,47 +139,37 @@ _EVENTS = text(f"""
                 THEN CASE n.relationship WHEN 'direct' THEN 'direct'
                           WHEN 'material_indirect' THEN 'industry' END
            END,
-           sentiment.direction
+           sentiment.direction,
+           (n.judged_at IS NOT NULL AND n.updated_at AT TIME ZONE 'UTC' >= s.capture_time)
+             OR COALESCE(a.revised_at >= s.capture_time, FALSE)
+             OR COALESCE(sentiment.history_unavailable, FALSE),
+           NULL::timestamptz, NULL::timestamptz
     FROM cohort s
     JOIN public.symbol_news_relevance n ON n.market = 'kr' AND n.symbol = s.symbol
     JOIN public.news_articles a ON a.id = n.article_id
     LEFT JOIN LATERAL (
         SELECT CASE lower(r.sentiment::text) WHEN 'positive' THEN '1'
-                    WHEN 'negative' THEN '-1' WHEN 'neutral' THEN 'NEUTRAL' END AS direction
+                    WHEN 'negative' THEN '-1' WHEN 'neutral' THEN 'NEUTRAL' END AS direction,
+               COALESCE(r.updated_at AT TIME ZONE 'UTC' >= s.capture_time, FALSE)
+                   AS history_unavailable
         FROM public.news_analysis_results r
-        WHERE r.article_id = a.id
-          AND COALESCE(r.updated_at, r.created_at) AT TIME ZONE 'UTC' < s.capture_time
-          AND r.created_at AT TIME ZONE 'UTC' < s.capture_time
+        WHERE r.article_id = a.id AND r.created_at AT TIME ZONE 'UTC' < s.capture_time
         ORDER BY r.created_at DESC, r.id DESC LIMIT 1
-    ) sentiment ON a.revised_at IS NULL OR a.revised_at < s.capture_time
+    ) sentiment ON TRUE
     WHERE a.first_received_at >= s.day_start AND a.first_received_at < s.capture_time
       AND n.first_seen_at AT TIME ZONE 'UTC' < s.capture_time
       AND NOT (n.status = 'excluded' AND n.updated_at AT TIME ZONE 'UTC' < s.capture_time)
     UNION ALL
-    SELECT s.id, 'toss_ai', t.ingested_at, 'direct', t.signal_direction
+    SELECT s.id, 'toss_ai', t.first_received_at, 'direct', t.signal_direction,
+           FALSE, t.observed_at, t.ingested_at
     FROM cohort s JOIN public.toss_ai_signals t ON t.symbol = s.symbol
-    WHERE t.base_date = s.session_date AND t.ingested_at >= s.day_start
-      AND t.ingested_at < s.capture_time
-""")
-_PARTITIONS = text(f"""
-    WITH cohort AS ({_COHORT})
-    SELECT s.id, p.source, p.finished_at
-    FROM cohort s JOIN public.market_event_ingestion_partitions p
-      ON p.partition_date = s.session_date AND p.market = 'kr'
-     AND p.source = 'dart' AND p.category = 'disclosure'
-     AND p.status = 'succeeded' AND p.event_count > 0
-     AND p.finished_at >= s.day_start AND p.finished_at < s.capture_time
-    WHERE NOT EXISTS (
-        SELECT 1 FROM public.market_events e
-        WHERE e.market = p.market AND e.category = p.category AND e.source = p.source
-          AND e.event_date = p.partition_date
-          AND (e.first_received_at IS NULL OR e.first_received_at < s.capture_time)
-          AND (e.symbol = s.symbol OR e.symbols @> ARRAY[s.symbol])
-    )
+    WHERE t.base_date = s.session_date
+      AND t.first_received_at >= s.day_start AND t.first_received_at < s.capture_time
+      AND t.observed_at < s.capture_time AND t.ingested_at < s.capture_time
 """)
 
 
-async def read_report(db: AsyncSession, start: date, end: date) -> dict:
+async def _read_report(db: AsyncSession, start: date, end: date) -> dict:
     from app.services.candidate_scoring.event_direction import toss_direction
     from app.services.invest_sector_strength import sector_strength_at
 
@@ -168,12 +179,16 @@ async def read_report(db: AsyncSession, start: date, end: date) -> dict:
     events = defaultdict(list)
     for row in (await db.execute(_EVENTS, params)).all():
         events[row.id].append(
-            Evidence(row.source, row.received, row.link, toss_direction(row.direction))
+            Evidence(
+                row.source,
+                row.received,
+                row.link,
+                None if row.history_unavailable else toss_direction(row.direction),
+                history_unavailable=row.history_unavailable,
+                observed=row.observed,
+                ingested=row.ingested,
+            )
         )
-
-    collected = defaultdict(dict)
-    for row in (await db.execute(_PARTITIONS, params)).all():
-        collected[row.id][row.source] = row.finished_at
 
     outcomes = defaultdict(list)
     for row in (await db.execute(_OUTCOMES, params)).all():
@@ -216,7 +231,7 @@ async def read_report(db: AsyncSession, start: date, end: date) -> dict:
                     )
                 )
             signals.append(signal)
-            inputs[row.id] = attach(signal, events[row.id], collected[row.id])
+            inputs[row.id] = attach(signal, events[row.id], {})
     return compare(signals, inputs, outcomes)
 
 
@@ -284,15 +299,29 @@ def compare(
                 state: sum(value.state == state for value in source_inputs)
                 for state in ("present", "confirmed_none", "not_collected")
             }
+            coverage[source]["history_unavailable_signals"] = sum(
+                any(item.history_unavailable for item in value.evidence)
+                for value in source_inputs
+            )
             coverage[source]["direct_positive_signals"] = sum(
                 any(
-                    item.link == "direct" and item.direction == 1
+                    not item.history_unavailable
+                    and item.link == "direct"
+                    and item.direction == 1
                     for item in value.evidence
                 )
                 for value in source_inputs
             )
         groups[group] = {
             "coverage": coverage,
+            "overlay_membership_unknown": sum(
+                not direct_positive(inputs[signal.id])
+                and any(
+                    item.history_unavailable
+                    for item in inputs[signal.id]["news"].evidence
+                )
+                for signal in baseline
+            ),
             "price_only": _summarize(baseline, outcomes),
             "direct_positive": _summarize(overlay, outcomes),
             "matched_count": _summarize(matched, outcomes),
@@ -300,11 +329,63 @@ def compare(
     return {"seed": SEED, "groups": groups}
 
 
+class ForwardLookRefused(ValueError):
+    pass
+
+
+def _require_forward_look(start: date, end: date, *, today: date, root: Path) -> None:
+    registry = json.loads((root / "research/experiments/registry.json").read_text())
+    hypothesis = next(
+        item for item in registry["hypotheses"] if item["id"] == HYPOTHESIS
+    )
+    manifest = json.loads((root / hypothesis["manifest"]).read_text())
+    sha = canonical_sha256(manifest)
+    test = manifest["splits"]["test"]
+    period = test["period"]
+    if (
+        test["kind"] != "prospective_seal"
+        or manifest["hypothesis_id"] != HYPOTHESIS
+        or sha != hypothesis["manifest_sha256"]
+        or manifest["status"] != "sealed"
+        or hypothesis["status"] not in {"sealed", "running", "closed"}
+        or not isinstance(period, list)
+        or len(period) != 2
+    ):
+        raise ForwardLookRefused("forward_window_not_frozen")
+    window_start, window_end = map(date.fromisoformat, period)
+    if not window_start <= start <= end <= window_end < today:
+        raise ForwardLookRefused("forward_window_open_or_range_outside")
+
+    marker = f"KR-Swing-Forward-Look: {start.isoformat()}..{end.isoformat()}"
+    looks = hypothesis["test_looks"]
+    if hypothesis["k"] == len(looks):
+        for seq, look in enumerate(looks, 1):
+            if (
+                look["seq"] != seq
+                or look["manifest_sha256"] != sha
+                or not window_end < date.fromisoformat(look["at"]) <= today
+            ):
+                continue
+            report = (root / look["report"]).read_bytes()
+            if hashlib.sha256(report).hexdigest() != look["report_sha256"]:
+                continue
+            lines = set(report.decode().splitlines())
+            if {
+                marker,
+                f"Experiment-Manifest-Sha256: {sha}",
+                "Experiment-Test-Look: yes",
+            } <= lines:
+                return
+    raise ForwardLookRefused("forward_look_not_registered")
+
+
 async def _run(start: date, end: date) -> dict:
+    _require_forward_look(start, end, today=datetime.now(KST).date(), root=ROOT)
+
     from app.core.db import AsyncSessionLocal
 
     async with AsyncSessionLocal() as db:
-        return await read_report(db, start, end)
+        return await _read_report(db, start, end)
 
 
 def main() -> None:
@@ -315,7 +396,20 @@ def main() -> None:
     args = parser.parse_args()
     if args.start > args.end:
         parser.error("--from must be on or before --to")
-    result = asyncio.run(_run(args.start, args.end))
+    try:
+        result = asyncio.run(_run(args.start, args.end))
+    except (
+        ForwardLookRefused,
+        OSError,
+        KeyError,
+        StopIteration,
+        TypeError,
+        ValueError,
+    ) as exc:
+        reason = (
+            str(exc) if isinstance(exc, ForwardLookRefused) else "report_unavailable"
+        )
+        parser.exit(2, f"nonprice report: {reason}\n")
     print(
         json.dumps(
             {"from": str(args.start), "to": str(args.end), **result}, sort_keys=True
