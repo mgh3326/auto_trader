@@ -77,7 +77,8 @@ _US_MINUTE: Final = """
 """
 _CRYPTO_MINUTE: Final = """
     SELECT c.time, ci.venue_symbol AS symbol, ci.venue AS venue,
-           c.open, c.high, c.low, c.close, c.base_volume AS volume, c.source
+           c.open, c.high, c.low, c.close, c.base_volume AS volume, c.source,
+           c.source_event_at
     FROM public.crypto_candles_1m AS c
     JOIN public.crypto_instruments AS ci ON ci.id = c.instrument_id
     WHERE ci.venue_symbol IN :symbols AND c.time >= :lo AND c.time < :hi
@@ -114,6 +115,11 @@ def has_minute_extras(market: MarketInfo, tf: str) -> bool:
     return tf == "1m" and market.key in _EARLIEST_MINUTE
 
 
+def has_crypto_receipt(market: MarketInfo, tf: str) -> bool:
+    """Crypto 1m bars carry only the page receipt (``source_event_at``, hk 6701)."""
+    return tf == "1m" and market.key == "crypto"
+
+
 @dataclass(frozen=True, slots=True)
 class MinuteExtras:
     """Research-table fields of a kr/us 1m bar (absent for daily and crypto)."""
@@ -124,6 +130,13 @@ class MinuteExtras:
     first_received_at: datetime | None
     revised_at: datetime | None = None
     krx_official_close: Decimal | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class CryptoMinuteReceipt:
+    """First receipt of a crypto 1m bar: ``source_event_at``, None when unknown."""
+
+    source_event_at: datetime | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -138,6 +151,7 @@ class Bar:
     venue: str | None
     source: str | None
     minute: MinuteExtras | None = None
+    crypto_minute: CryptoMinuteReceipt | None = None
 
 
 def supports(market: MarketInfo, tf: str) -> bool:
@@ -177,6 +191,7 @@ async def load_bars(
         statement, {"symbols": list(symbols), "lo": lo, "hi": hi, "cap": cap}
     )
     extras = has_minute_extras(market, tf)
+    receipt = has_crypto_receipt(market, tf)
     return [
         Bar(
             symbol=str(row["symbol"]),
@@ -189,6 +204,11 @@ async def load_bars(
             venue=row["venue"],
             source=row["source"],
             minute=_minute_extras(row) if extras else None,
+            crypto_minute=(
+                CryptoMinuteReceipt(source_event_at=row.get("source_event_at"))
+                if receipt
+                else None
+            ),
         )
         for row in result.mappings().all()
     ]

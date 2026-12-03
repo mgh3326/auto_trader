@@ -80,7 +80,25 @@ def bar_row(bar: daily_bars.Bar, market: MarketInfo) -> Row:
     }
     if bar.minute is not None:
         _add_minute_fields(row, bar.minute)
+    if bar.crypto_minute is not None:
+        _add_crypto_receipt(row, bar.crypto_minute)
     return row, hints
+
+
+def _add_crypto_receipt(
+    row: dict[str, Any], receipt: daily_bars.CryptoMinuteReceipt
+) -> None:
+    """First receipt of a crypto 1m bar (hk 6701 ``source_event_at``).
+
+    The key is present only when the stored page receipt is known; a bar without
+    it, or one whose stored time has no zone, states ``unavailable`` instead of
+    borrowing another time or a null value.
+    """
+    first = iso(receipt.source_event_at)
+    if first is not None:
+        row["first_received_at"] = first
+    else:
+        row["first_received_reason"] = "unavailable"
 
 
 def _add_minute_fields(row: dict[str, Any], minute: daily_bars.MinuteExtras) -> None:
@@ -146,6 +164,9 @@ async def _fillwire_window(
         unknowns.note("chart", "unavailable")
         return []
     ordered = sorted(served, key=lambda bar: (bar.time, bar.venue or ""))
+    # fillwire carries no stored page receipt: a served crypto 1m bar is
+    # ``unavailable``, never a receipt copied from somewhere else (hk 6701).
+    receipt = daily_bars.has_crypto_receipt(market_info, tf)
     return [
         daily_bars.Bar(
             symbol=symbol,
@@ -157,6 +178,11 @@ async def _fillwire_window(
             volume=bar.volume,
             venue=bar.venue,
             source=bar.source,
+            crypto_minute=(
+                daily_bars.CryptoMinuteReceipt(source_event_at=None)
+                if receipt
+                else None
+            ),
         )
         for bar in ordered
     ]
