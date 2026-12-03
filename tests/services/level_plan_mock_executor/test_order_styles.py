@@ -340,3 +340,65 @@ async def test_buy_guard_refuses_unconfirmed_stop_and_crossing_sells(
         journal_get=env.recorder.get,
     )
     assert refusal == "opposite_open_order"
+
+
+@pytest.mark.parametrize("delay_cancel", [False, True])
+async def test_marketable_stop_waits_for_crossing_passive_entry_to_cancel(
+    monkeypatch, delay_cancel
+):
+    env, plan = setup(monkeypatch, ask="100.50")
+    await execute("marketable")
+    marketable, target = env.fake.submitted
+    env.fake.auto_fill = False
+    env.fake.ask = plan.price_lower
+    await execute("passive")
+    passive = env.fake.submitted[-1]
+    assert passive.side == "buy"
+    passive_id = passive.client_order_id
+    cancel = env.fake.cancel_order
+
+    async def cancel_order(order_id):
+        if delay_cancel and env.fake.by_id[order_id] == passive_id:
+            return
+        await cancel(order_id)
+
+    monkeypatch.setattr(env.fake, "cancel_order", cancel_order)
+    env.fake.ask = Decimal("100.25")
+    env.fake.bid = plan.stop_price
+    await execute("passive")
+    if delay_cancel:
+        assert env.fake.submitted == [marketable, target, passive]
+        (stop,) = [r for r in env.recorder.rows.values() if r.meta["leg"] == "stop"]
+        assert stop.status == "planned"
+        await cancel(env.fake.orders[passive_id].id)
+        env.fake.bid = Decimal("96")
+        await execute("passive")
+
+    stop = env.fake.submitted[-1]
+    assert (stop.side, stop.limit_price, stop.qty) == (
+        "sell",
+        plan.stop_price,
+        marketable.qty,
+    )
+    assert env.recorder.rows[passive_id].status == "canceled"
+    assert env.fake.cancels == [target.client_order_id, passive_id]
+
+
+async def test_report_counts_fill_written_by_supported_rollback_image(monkeypatch):
+    env, _ = setup(monkeypatch)
+    start = env.fake.now
+    await execute("passive")
+    buy, _ = env.fake.submitted
+    entry = env.recorder.rows[buy.client_order_id]
+    # The older evidence writer recorded the ID, first fill time and fill qty.
+    del entry.meta["broker_observed_at"]
+    del entry.meta["entry_fill_prices"]
+    result = level_plan_arm_report.summarize(
+        env.recorder.rows.values(),
+        venue=VENUE,
+        start=start,
+        end=start + timedelta(days=1),
+    )
+    passive = result["order_styles"]["passive"]
+    assert passive["entries_sent"] == passive["broker_fills"] == 1
+    assert passive["fill_rate"] == "1"

@@ -167,7 +167,7 @@ def is_executor_leg(row: Any) -> bool:
     )
 
 
-def _leg_view(row: Any) -> LegView:
+def leg_view(row: Any) -> LegView:
     meta = row.meta
     net = meta.get("net_qty")
     return LegView(
@@ -218,7 +218,7 @@ def build_episodes(
         entry = target = None
         stops: list[LegView] = []
         for row in group:
-            view = _leg_view(row)
+            view = leg_view(row)
             if view.leg == "entry":
                 entry = view
             elif view.leg == "target":

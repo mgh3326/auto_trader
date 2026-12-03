@@ -43,6 +43,7 @@ from app.services.level_plan_mock_executor.journal import (
     is_executor_leg,
     journal_arm,
     leg_intent,
+    leg_view,
     validate_arm,
 )
 from app.services.level_plan_mock_executor.ranking import price_only_ranks
@@ -617,6 +618,35 @@ class Executor:
         await self._save(cid, leg, evidence)
         return True
 
+    async def _clear_crossing_entries(
+        self, plan: core.PlanView, price: Decimal
+    ) -> bool:
+        """Require terminal broker evidence for our own buys crossing this stop."""
+        for row in await self._journal_rows():
+            if (
+                row.symbol != plan.symbol
+                or row.side != "buy"
+                or row.status not in core.WORKING | core.UNRESOLVED
+                or not is_executor_leg(row)
+                or row.meta["leg"] != "entry"
+                or Decimal(row.meta["limit_price"]) < price
+            ):
+                continue
+            peer_plan = core.PlanView.from_snapshot(row.meta["plan"])
+            await self._reconcile(core.Episode(peer_plan, leg_view(row)))
+            row = await self.recorder.get(row.client_order_id)
+            if row is None:
+                return False
+            if row.status in core.WORKING:
+                await self._cancel(
+                    core.Episode(peer_plan, leg_view(row)),
+                    core.Cancel("entry", 0, "crossing_stop"),
+                )
+                row = await self.recorder.get(row.client_order_id)
+            if row is None or row.status not in core.TERMINAL:
+                return False
+        return True
+
     async def _order_shape(
         self, plan: core.PlanView, action: core.Place
     ) -> tuple[Decimal, Decimal]:
@@ -698,6 +728,13 @@ class Executor:
             )
         if row.status != "planned":
             self._note(plan, action.leg, "replayed", **note)
+            return False
+        if (
+            self.adapter.venue == VENUE_ALPACA_PAPER
+            and action.leg == "stop"
+            and not await self._clear_crossing_entries(plan, price)
+        ):
+            self._note(plan, "stop", "hold", reason="crossing_entry_unresolved")
             return False
         refusal = await self._preflight(plan, action.side, qty, price, cid)
         if refusal is not None:
