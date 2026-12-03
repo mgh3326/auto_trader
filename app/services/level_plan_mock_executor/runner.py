@@ -272,21 +272,17 @@ class Executor:
     async def _manage_legacy(self, payload: dict | None) -> set[tuple[str, int]]:
         """Reconcile each old namespace independently before selecting new entries."""
         binance = self.adapter.venue == VENUE_BINANCE_SPOT_DEMO and self.arm is None
-        if binance:
-            labels = sorted(
-                {
-                    row.meta["arm"]
-                    for row in await self._journal_rows()
-                    if is_executor_leg(row) and row.meta.get("arm") is not None
-                }
-            )
-        elif self.arm == FULL_SCORE:
-            labels = [None]
-        else:
+        if not binance and self.arm != FULL_SCORE:
             return set()
+        current_labels = {None} if binance else set(ARMS)
+        labels = {
+            row.meta.get("arm")
+            for row in await self._journal_rows()
+            if is_executor_leg(row) and row.meta.get("arm") not in current_labels
+        }
         latest = {plan.symbol: plan.version for plan in plan_views(payload)}
         owned = set()
-        for label in labels:
+        for label in sorted(labels, key=lambda label: label or ""):
             legacy = Executor(
                 adapter=self.adapter,
                 recorder=self.recorder,
@@ -303,7 +299,7 @@ class Executor:
                 episode = episodes[key]
                 if self._needs_attention(episode):
                     await legacy._guarded(
-                        legacy._work(episode.plan, latest, allow_entry=not binance),
+                        legacy._work(episode.plan, latest, allow_entry=binance),
                         episode.plan,
                     )
         return owned
@@ -441,13 +437,15 @@ class Executor:
             ):
                 quote = await self._quote(origin.symbol)
             now = self._now()
+            entries_left = (
+                LOCKED_LIMITS["max_new_entries_per_run"] - self.report.entries_started
+            )
             decision = core.decide(
                 episode=episode,
                 quote=quote,
                 now=now,
                 superseded=superseded,
-                entries_left=LOCKED_LIMITS["max_new_entries_per_run"]
-                - self.report.entries_started,
+                entries_left=entries_left,
             )
             if not decision.actions:
                 self._note(episode.plan, "-", "hold", reason=decision.reason)
@@ -457,7 +455,7 @@ class Executor:
                 if isinstance(action, core.Place):
                     if action.leg == "target" and defer_target:
                         return True
-                    if action.leg == "entry" and not allow_entry:
+                    if action.leg == "entry" and (not allow_entry or entries_left <= 0):
                         continue
                 changed |= await self._act(episode, action, decision.reason)
             if self.dry_run or not changed:
@@ -794,16 +792,23 @@ async def run_paired(full: Executor, price: Executor) -> dict:
         ranks = await read_price_ranks(batch)
         legacy_keys = await full._manage_legacy(batch)
         defer_targets = frozenset()
-        if ranks is not None and not full.dry_run:
-            plans = plan_views(batch)
-            full_keys = {
-                (plan.symbol, plan.version) for plan in full._select(plans, batch, None)
-            }
-            price_keys = {
-                (plan.symbol, plan.version)
-                for plan in price._select(plans, batch, ranks)
-            }
-            defer_targets = frozenset((full_keys - legacy_keys) & price_keys)
+        if not full.dry_run:
+            full_keys = (await full._episodes()).keys()
+            price_keys = (await price._episodes()).keys()
+            if ranks is not None:
+                plans = plan_views(batch)
+                full_keys = full_keys | (
+                    {
+                        (plan.symbol, plan.version)
+                        for plan in full._select(plans, batch, None)
+                    }
+                    - legacy_keys
+                )
+                price_keys = price_keys | {
+                    (plan.symbol, plan.version)
+                    for plan in price._select(plans, batch, ranks)
+                }
+            defer_targets = frozenset(full_keys & price_keys)
         full_targets = await full._run_batch(
             batch,
             defer_targets=defer_targets,

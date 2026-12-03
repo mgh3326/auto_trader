@@ -418,8 +418,10 @@ def test_plan_views_reads_a_v2_payload():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("initial_status", ["filled", "planned"])
 async def test_binance_cli_manages_legacy_tagged_position_without_reentering(
     monkeypatch,
+    initial_status,
 ):
     from app.services.level_plan_mock_executor.journal import leg_intent
     from scripts import level_plan_mock_executor as cli
@@ -439,15 +441,16 @@ async def test_binance_cli_manages_legacy_tagged_position_without_reentering(
         arm="old_arm",
     )
     await env.recorder.record(intent)
-    await env.recorder.claim(intent.client_order_id)
-    await env.recorder.update(
-        intent.client_order_id,
-        status="filled",
-        opened_at=NOW,
-        entry_price=D(100),
-        meta={"filled_qty": "2", "net_qty": "2"},
-    )
-    env.venue.balances["ETH"] = D(2)
+    if initial_status == "filled":
+        await env.recorder.claim(intent.client_order_id)
+        await env.recorder.update(
+            intent.client_order_id,
+            status="filled",
+            opened_at=NOW,
+            entry_price=D(100),
+            meta={"filled_qty": "2", "net_qty": "2"},
+        )
+        env.venue.balances["ETH"] = D(2)
 
     async def build(**kwargs):
         return env.adapter
@@ -462,5 +465,9 @@ async def test_binance_cli_manages_legacy_tagged_position_without_reentering(
     expected_target = client_order_id(
         "binance_spot_demo", 11, 4, "target", 0, "old_arm"
     )
-    assert result["entries_started"] == 0
-    assert env.venue.sent == [expected_target]
+    if initial_status == "planned":
+        assert result["entries_started"] == 1
+        assert env.venue.sent == [intent.client_order_id, expected_target]
+    else:
+        assert result["entries_started"] == 0
+        assert env.venue.sent == [expected_target]

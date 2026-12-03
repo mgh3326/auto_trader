@@ -712,7 +712,9 @@ async def test_paired_dry_run_uses_each_arms_top_five_from_one_scoring_run(monke
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("recovery", ["both_planned", "one_filled"])
+@pytest.mark.parametrize(
+    "recovery", ["both_planned", "one_filled", "reranked_planned", "canceled_legacy"]
+)
 async def test_paired_recovery_runs_both_entries_before_a_new_target(
     monkeypatch, recovery
 ):
@@ -721,13 +723,15 @@ async def test_paired_recovery_runs_both_entries_before_a_new_target(
     batch["scoring_run_id"] = common.scoring_run_id
     env = Env(batch)
 
+    rank_by_symbol = {common.symbol: 1}
+
     async def ranks(payload):
-        return {common.symbol: 1}
+        return rank_by_symbol
 
     monkeypatch.setattr(runner_module, "read_price_ranks", ranks)
     full_id = env.cid("entry", arm="full_score")
     price_id = env.cid("entry", arm="price_only")
-    if recovery == "both_planned":
+    if recovery in {"both_planned", "reranked_planned"}:
         env.fake.buying_power = D(0)
         await runner_module.run_paired(
             env.executor(arm="full_score"), env.executor(arm="price_only")
@@ -737,10 +741,33 @@ async def test_paired_recovery_runs_both_entries_before_a_new_target(
             "planned",
         ]
         env.fake.buying_power = D(100000)
+        if recovery == "reranked_planned":
+            refreshed = us_plan(scoring_run_id="run-2")
+            env.payloads.append({**us_payload(refreshed), "scoring_run_id": "run-2"})
+            rank_by_symbol.clear()
     else:
         # Persist the state of an interrupted pass immediately after one entry.
         await env.executor(arm="full_score")._work(common, {}, passes=1)
         assert env.recorder.rows[full_id].status == "filled"
+        if recovery == "canceled_legacy":
+            from app.services.level_plan_mock_executor.journal import leg_intent
+
+            legacy = await env.recorder.record(
+                leg_intent(
+                    venue=VENUE,
+                    account_ref=env.adapter.account_ref,
+                    plan=common,
+                    leg="entry",
+                    seq=0,
+                    side="buy",
+                    qty=D(2),
+                    price=D(100),
+                    recorded_at=env.fake.now,
+                    bind_account=True,
+                )
+            )
+            await env.recorder.claim(legacy.client_order_id)
+            await env.recorder.update(legacy.client_order_id, status="canceled")
 
     await runner_module.run_paired(
         env.executor(arm="full_score"), env.executor(arm="price_only")
@@ -753,7 +780,8 @@ async def test_paired_recovery_runs_both_entries_before_a_new_target(
 
 
 @pytest.mark.asyncio
-async def test_full_score_keeps_both_historical_positions_separate(monkeypatch):
+@pytest.mark.parametrize("legacy_arm", [None, "trial"])
+async def test_full_score_keeps_both_historical_positions_separate(legacy_arm):
     import hashlib
 
     from app.services.level_plan_mock_executor.journal import leg_intent
@@ -766,7 +794,10 @@ async def test_full_score_keeps_both_historical_positions_separate(monkeypatch):
     labelled_id = "lpm-e0-" + hashlib.sha256(text.encode()).hexdigest()[:22]
     from dataclasses import replace
 
-    for arm, cid in [(None, env.cid("entry")), ("full_score", labelled_id)]:
+    for arm, cid in [
+        (legacy_arm, env.cid("entry", arm=legacy_arm)),
+        ("full_score", labelled_id),
+    ]:
         intent = leg_intent(
             venue=VENUE,
             account_ref=env.adapter.account_ref,
