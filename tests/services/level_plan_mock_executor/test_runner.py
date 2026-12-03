@@ -415,3 +415,52 @@ def test_plan_views_reads_a_v2_payload():
     assert (view.plan_id, view.version, view.symbol) == (11, 4, "ETHUSDT")
     assert view.price_lower == D("100") and view.target_price == D("110")
     assert runner_module.plan_views(None) == []
+
+
+@pytest.mark.asyncio
+async def test_binance_cli_manages_legacy_tagged_position_without_reentering(
+    monkeypatch,
+):
+    from app.services.level_plan_mock_executor.journal import leg_intent
+    from scripts import level_plan_mock_executor as cli
+
+    common = plan()
+    env = Env(batch_payload(common))
+    intent = leg_intent(
+        venue="binance_spot_demo",
+        account_ref=env.adapter.account_ref,
+        plan=common,
+        leg="entry",
+        seq=0,
+        side="buy",
+        qty=D(2),
+        price=D(100),
+        recorded_at=NOW,
+        arm="old_arm",
+    )
+    await env.recorder.record(intent)
+    await env.recorder.claim(intent.client_order_id)
+    await env.recorder.update(
+        intent.client_order_id,
+        status="filled",
+        opened_at=NOW,
+        entry_price=D(100),
+        meta={"filled_qty": "2", "net_qty": "2"},
+    )
+    env.venue.balances["ETH"] = D(2)
+
+    async def build(**kwargs):
+        return env.adapter
+
+    monkeypatch.setattr(
+        cli, "Executor", lambda **kwargs: Executor(clock=lambda: NOW, **kwargs)
+    )
+    monkeypatch.setattr(cli, "build_binance_spot_adapter", build)
+    monkeypatch.setattr(cli, "read_binance_plans", env.read_plans)
+    monkeypatch.setattr(cli, "MockStrategyRecorder", lambda: env.recorder)
+    result = await cli.run(confirm=True)
+    expected_target = client_order_id(
+        "binance_spot_demo", 11, 4, "target", 0, "old_arm"
+    )
+    assert result["entries_started"] == 0
+    assert env.venue.sent == [expected_target]

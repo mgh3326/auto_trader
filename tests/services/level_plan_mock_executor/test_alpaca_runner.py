@@ -709,3 +709,90 @@ async def test_paired_dry_run_uses_each_arms_top_five_from_one_scoring_run(monke
         decision["symbol"] for decision in result["arms"]["price_only"]["decisions"]
     ] == ["T6", "T5", "T4", "T3", "T2"]
     assert not env.recorder.rows and not env.fake.submitted
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recovery", ["both_planned", "one_filled"])
+async def test_paired_recovery_runs_both_entries_before_a_new_target(
+    monkeypatch, recovery
+):
+    common = us_plan()
+    batch = us_payload(common)
+    batch["scoring_run_id"] = common.scoring_run_id
+    env = Env(batch)
+
+    async def ranks(payload):
+        return {common.symbol: 1}
+
+    monkeypatch.setattr(runner_module, "read_price_ranks", ranks)
+    full_id = env.cid("entry", arm="full_score")
+    price_id = env.cid("entry", arm="price_only")
+    if recovery == "both_planned":
+        env.fake.buying_power = D(0)
+        await runner_module.run_paired(
+            env.executor(arm="full_score"), env.executor(arm="price_only")
+        )
+        assert [env.recorder.rows[cid].status for cid in (full_id, price_id)] == [
+            "planned",
+            "planned",
+        ]
+        env.fake.buying_power = D(100000)
+    else:
+        # Persist the state of an interrupted pass immediately after one entry.
+        await env.executor(arm="full_score")._work(common, {}, passes=1)
+        assert env.recorder.rows[full_id].status == "filled"
+
+    await runner_module.run_paired(
+        env.executor(arm="full_score"), env.executor(arm="price_only")
+    )
+    assert [order.client_order_id for order in env.fake.submitted[:2]] == [
+        full_id,
+        price_id,
+    ]
+    assert len(env.fake.submitted) == 4
+
+
+@pytest.mark.asyncio
+async def test_full_score_keeps_both_historical_positions_separate(monkeypatch):
+    import hashlib
+
+    from app.services.level_plan_mock_executor.journal import leg_intent
+
+    common = us_plan()
+    batch = us_payload(common)
+    batch["scoring_run_id"] = common.scoring_run_id
+    env = Env(batch)
+    text = f"level-plan-mock|{VENUE}|11|4|entry|0|arm=full_score|account={env.adapter.account_ref}"
+    labelled_id = "lpm-e0-" + hashlib.sha256(text.encode()).hexdigest()[:22]
+    from dataclasses import replace
+
+    for arm, cid in [(None, env.cid("entry")), ("full_score", labelled_id)]:
+        intent = leg_intent(
+            venue=VENUE,
+            account_ref=env.adapter.account_ref,
+            plan=common,
+            leg="entry",
+            seq=0,
+            side="buy",
+            qty=D(2),
+            price=D(100),
+            recorded_at=env.fake.now,
+            arm=arm,
+            bind_account=True,
+        )
+        await env.recorder.record(replace(intent, client_order_id=cid))
+        await env.recorder.claim(cid)
+        await env.recorder.update(
+            cid,
+            status="filled",
+            entry_price=D(100),
+            opened_at=env.fake.now,
+            meta={"filled_qty": "2", "net_qty": "2"},
+        )
+    env.fake.positions[common.symbol] = D(4)
+    result = await env.run(arm="full_score")
+    assert result["errors"] == []
+    assert result["entries_started"] == 0
+    assert len(env.fake.submitted) == 2
+    assert all(order.side == "sell" for order in env.fake.submitted)
+    assert len({order.client_order_id for order in env.fake.submitted}) == 2

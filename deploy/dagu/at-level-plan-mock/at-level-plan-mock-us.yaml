@@ -13,6 +13,8 @@
 # credentials and the expected account suffixes) in its env file; without them
 # it refuses before any DB or network access. Registration and the env switches
 # are operator work.
+# The deployed image selects its default arm mode. Paired-capable images run
+# both arms, while older images keep managing their original unlabelled orders.
 description: "Level plan mock executor: Alpaca paper entries, targets and stops for US sessions"
 schedule:
   - "CRON_TZ=America/New_York * 4-19 * * 1-5"
@@ -22,7 +24,7 @@ worker_selector:
   host: pi
 steps:
   - name: execute
-    command: docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.level_plan_mock_executor --venue alpaca_paper --once --confirm --arm both
+    command: docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.level_plan_mock_executor --venue alpaca_paper --once --confirm
     timeout_sec: 55
 handler_on:
   success:

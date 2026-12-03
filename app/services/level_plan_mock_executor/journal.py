@@ -17,8 +17,8 @@ from typing import Any
 from app.services.level_plan_mock_executor.constants import (
     ARMS,
     CLIENT_ID_PREFIX,
-    FULL_SCORE,
     STRATEGY_PREFIX,
+    VENUE_BINANCE_SPOT_DEMO,
 )
 from app.services.level_plan_mock_executor.core import (
     Episode,
@@ -51,15 +51,13 @@ def client_order_id(
 ) -> str:
     """Deterministic id from (plan, version, leg, seq); within the venue's 36 chars.
 
-    Full-score and the unlabelled arm hash the same text, so
-    ids of a venue that does not bind the account are unchanged. A venue that binds ids to the account
-    (Alpaca paper) passes its ``account_ref``: another account never derives, and
-    so never reuses or claims, this account's journal rows.
+    A venue that binds ids to the account (Alpaca paper) passes its
+    ``account_ref`` so another account cannot derive or claim its journal ids.
     """
     if leg not in LEGS:
         raise ValueError("unknown leg")
     text = f"level-plan-mock|{venue}|{plan_id}|{version}|{leg}|{seq}"
-    if validate_arm(arm) not in (None, FULL_SCORE):
+    if validate_arm(arm) is not None:
         text += f"|arm={arm}"
     if account_ref is not None:
         text += f"|account={account_ref}"
@@ -114,7 +112,11 @@ def leg_intent(
     every leg of one episode derives its id from the same plan id.
     """
     return OrderIntent(
-        strategy_id=strategy_id(plan, arm),
+        strategy_id=(
+            f"{STRATEGY_PREFIX}{plan.rule_version}.{arm}"
+            if venue == VENUE_BINANCE_SPOT_DEMO and arm is not None
+            else strategy_id(plan, arm)
+        ),
         venue=venue,
         account_ref=account_ref,
         episode_id=episode_id(plan),
@@ -148,13 +150,12 @@ def leg_intent(
     )
 
 
-def _is_ours(row: Any, arm: str | None = None) -> bool:
+def is_executor_leg(row: Any) -> bool:
     meta = row.meta or {}
     return (
         str(row.strategy_id).startswith(STRATEGY_PREFIX)
         and meta.get("executor") == "level_plan_mock"
         and meta.get("leg") in LEGS
-        and (meta.get("arm") == arm or (arm == FULL_SCORE and meta.get("arm") is None))
     )
 
 
@@ -188,14 +189,14 @@ def build_episodes(
 ) -> dict[tuple[str, int], Episode]:
     """Group the executor's journal rows by (symbol, plan version).
 
-    Full-score also manages the original unlabelled journal rows.
+    Each arm label owns its original orders and fill quantities.
 
     The plan snapshot frozen into the journal at entry time is the episode's
     plan: exits never depend on a later batch still carrying the symbol.
     """
     grouped: dict[tuple[str, int], list[Any]] = {}
     for row in rows:
-        if _is_ours(row, arm):
+        if is_executor_leg(row) and row.meta.get("arm") == arm:
             key = episode_key(row.symbol, row.meta["plan_version"])
             grouped.setdefault(key, []).append(row)
     episodes: dict[tuple[str, int], Episode] = {}

@@ -6,6 +6,7 @@
 # mock journal. The process needs LEVEL_PLAN_MOCK_EXECUTOR_ENABLED=true and the
 # existing demo gates in its env file; without them it refuses before any DB or
 # network access. Registration and the env switch are operator work.
+# Omit --arm so any deployed image keeps the unlabelled spot namespace.
 description: "Level plan mock executor: Binance spot demo entries, targets and stops"
 schedule:
   - "CRON_TZ=UTC * * * * *"
@@ -15,7 +16,7 @@ worker_selector:
   host: pi
 steps:
   - name: execute
-    command: docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.level_plan_mock_executor --venue binance_spot_demo --once --confirm --arm full_score
+    command: docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.level_plan_mock_executor --venue binance_spot_demo --once --confirm
     timeout_sec: 55
 handler_on:
   success:

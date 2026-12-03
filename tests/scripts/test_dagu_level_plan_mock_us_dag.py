@@ -43,7 +43,7 @@ def test_the_command_matches_the_real_cli() -> None:
     args = command.split("scripts.level_plan_mock_executor", 1)[1].split()
     parsed = build_parser().parse_args(args)
     assert (parsed.venue, parsed.confirm, parsed.once) == ("alpaca_paper", True, True)
-    assert parsed.arm == "both"
+    assert "--arm" not in args
 
 
 def test_the_command_reads_only_the_us_market_never_the_day_market() -> None:
