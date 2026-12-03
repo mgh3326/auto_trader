@@ -59,6 +59,7 @@ from app.routers import (
     investment_snapshots,
     investment_stage_runs,
     kospi200,
+    kr_swing,
     level_plans,
     market_calendar,
     market_events,
@@ -271,6 +272,7 @@ def create_app() -> FastAPI:
     # AuthMiddleware gate answers 404 (DB untouched) unless
     # RESEARCH_MINUTES_INGEST_ENABLED is exactly true.
     app.include_router(candidate_scoring.router)
+    app.include_router(kr_swing.router)
     app.include_router(research_minutes_ingest.router)
     app.include_router(research_minutes_latest.router)
     # hk 7464 — read-only level plans for fillwire. Always mounted; the
