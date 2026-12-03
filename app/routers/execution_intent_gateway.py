@@ -14,7 +14,9 @@ A child request cannot create an intent: a body with any field outside E1's chil
 request is refused, so a caller cannot name an account. The one way to create an
 intent is ``POST /level-plans/{plan_id}/versions/{version}/intents`` (hk 8214), which
 runs the level plan issuer over a stored plan version: the body names no account,
-price or quantity, only the holding and, for a reduce row, the legs.
+price or quantity, only the holding and, for a reduce row, the legs. The account is
+the stored row's (hk 8352): a ``live`` row is issued for ``kis_live`` by the same
+issuer, any other row for ``kis_mock``.
 """
 
 from __future__ import annotations
@@ -57,6 +59,7 @@ from app.services.execution_intent_gateway.kis_mock_forwarder import KisMockForw
 from app.services.execution_intent_gateway.kis_us_day_shadow import KisUsDayShadowPath
 from app.services.execution_intent_gateway.level_plan_funding import Funding
 from app.services.execution_intent_gateway.level_plan_funding_io import (
+    KisLiveCashReader,
     KisMockCashReader,
     SqlAccountLock,
     SqlFundingRecorder,
@@ -65,15 +68,18 @@ from app.services.execution_intent_gateway.level_plan_issue_http import (
     InvalidIssueRequest,
     IssueBody,
     IssueDeps,
+    LiveIssueDeps,
     VersionNotFound,
     confirm_text,
     issue_version,
 )
 from app.services.execution_intent_gateway.level_plan_issuer import (
+    kis_live_account_ref,
     kis_mock_account_ref,
 )
 from app.services.execution_intent_gateway.level_plan_source import (
     SqlLevelPlanSource,
+    SqlLiveFacts,
 )
 from app.services.execution_intent_gateway.plan_binding import SqlPlanGuard
 from app.services.execution_intent_gateway.query import (
@@ -205,7 +211,12 @@ def get_intent_gateway() -> IntentGateway:
 def get_level_plan_issue_deps(
     gateway: Annotated[IntentGateway, Depends(get_intent_gateway)],
 ) -> IssueDeps:
-    """The issuer's stores, the account's cash and lock, and the gateway's cancel."""
+    """The issuer's stores, the account's cash and lock, and the gateway's cancel.
+
+    A plan row whose ``account_type`` is ``live`` is issued for ``kis_live`` with the
+    live account's own cash, lock identity and reference and the registry/rule-A
+    facts (hk 8352); every other row takes the ``kis_mock`` path as before.
+    """
     store = SqlAlchemyGatewayStore(AsyncSessionLocal)
 
     async def cancel(child: Any) -> GatewayOutcome:
@@ -224,6 +235,15 @@ def get_level_plan_issue_deps(
         ),
         cancel=cancel,
         account_ref=kis_mock_account_ref,
+        live=LiveIssueDeps(
+            funding=Funding(
+                cash=KisLiveCashReader(),
+                lock=SqlAccountLock(),
+                recorder=SqlFundingRecorder(AsyncSessionLocal),
+            ),
+            account_ref=kis_live_account_ref,
+            facts=SqlLiveFacts(AsyncSessionLocal),
+        ),
     )
 
 
