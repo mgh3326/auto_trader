@@ -290,9 +290,11 @@ async def test_exit_must_sell_exactly_the_entry_quantity(journal):
     await journal.append("exit", "ack", NOW, ACK)
     with pytest.raises(ValueError, match="differs from its claim"):
         await journal.append(
-            "exit", "filled", NOW, {"side": "sell", "fill_price": 100_000, "quantity": 4}
+            "exit",
+            "filled",
+            NOW,
+            {"side": "sell", "fill_price": 100_000, "quantity": 4},
         )
     # Exit may price above the entry-sized notional rule: quantity follows the entry.
     state = await journal.snapshot(NOW)
     assert state.pending == ("exit",)
-

@@ -206,9 +206,7 @@ def test_multi_share_cancel_reject_and_open_follow_the_claimed_quantity(
         "cancelled"
     )
     assert (
-        read_confirmed_order(
-            multi_claim, identity, [cancelled | {"cnc_cfrm_qty": "1"}]
-        )
+        read_confirmed_order(multi_claim, identity, [cancelled | {"cnc_cfrm_qty": "1"}])
         is None
     )
     rejected = open_row | {"rmn_qty": "0", "rjct_qty": "14"}

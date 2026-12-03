@@ -185,7 +185,9 @@ async def test_cheap_share_round_trip_buys_by_notional_and_sells_the_entry_quant
     assert [claim["quantity"] for claim in claims] == [expected, expected]
     filled = [event.payload for event in state.events if event.kind == "filled"]
     assert [event["quantity"] for event in filled] == [expected, expected]
-    assert Decimal(filled[1]["gross_realized_pnl"]) == (sell_price - buy_price) * expected
+    assert (
+        Decimal(filled[1]["gross_realized_pnl"]) == (sell_price - buy_price) * expected
+    )
 
 
 @pytest.mark.asyncio
