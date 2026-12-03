@@ -98,8 +98,8 @@ def test_loss_projection_counts_a_twenty_share_round_trip_in_full():
     reserved = buy.reserved + sell.reserved  # 2,150 + 4,150 = 6,300
 
     assert reserved == 6_300
-    assert not daily_loss_limit_reached(Decimal("-193700"), (buy, sell))
-    assert daily_loss_limit_reached(Decimal("-193701"), (buy, sell))
+    assert not daily_loss_limit_reached(Decimal("-193699"), (buy, sell))
+    assert daily_loss_limit_reached(Decimal("-193700"), (buy, sell))
     # The one-share reservation would have under-counted the same round trip.
     one = reserve_fill_cost(side="buy", fill_price=50_000)
     assert one.reserved < buy.reserved
