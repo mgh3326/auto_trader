@@ -24,7 +24,6 @@ from app.services.level_plan_mock_executor.constants import (
     LOCKED_LIMITS,
     PLAN_MARKET_BINANCE,
     PLAN_MARKET_US,
-    STRATEGY_PREFIX,
     VENUE_ALPACA_PAPER,
     VENUE_BINANCE_SPOT_DEMO,
     assert_limits_locked,
@@ -46,10 +45,6 @@ OPEN_STATES = frozenset(
 
 PlanReader = Callable[[], Awaitable["dict | None"]]
 
-#: Journal states of another executor's short that still hold unclosed quantity.
-SHORT_EXPOSURE_STATES = frozenset(
-    {"sending", "uncertain", "accepted", "partially_filled", "filled"}
-)
 
 #: Per venue, the lookup error that means "the venue has no such client order id".
 NOT_FOUND_ERRORS: dict[str, tuple[type[Exception], ...]] = {
@@ -69,25 +64,6 @@ def abort_status(exc: BaseException) -> int | None:
     else:
         code = getattr(exc, "status_code", None)
     return code if code in ABORT_STATUS_CODES else None
-
-
-def _symbol_aliases(rows: Any, symbol: str) -> set[str]:
-    """``symbol`` plus the other ticker of any broker-verified ticker change.
-
-    ROB-1474 keeps the original ticker on a short entry and records the verified
-    replacement as ``symbol_change`` on its cover leg; both name one position.
-    """
-    aliases = {symbol}
-    for row in rows:
-        change = (row.meta or {}).get("symbol_change")
-        if (
-            isinstance(change, dict)
-            and isinstance(change.get("from"), str)
-            and isinstance(change.get("to"), str)
-            and symbol in (change["from"], change["to"])
-        ):
-            aliases |= {change["from"], change["to"]}
-    return aliases
 
 
 class RunAborted(RuntimeError):
@@ -615,52 +591,6 @@ class Executor:
         self._note(plan, action.leg, "placed", status=_leg_status(evidence), **note)
         return True
 
-    async def _opposite_exposure(self, symbol: str) -> str | None:
-        """Another executor's open opposite exposure in the shared journal.
-
-        The account is shared and netted: a buy would cover a ROB-1474 short that is
-        still open in the journal (and the later cover would then be refused because
-        the account is flat). Read from the shared journal under the account lock,
-        never from account positions (ESC 742990 B). This executor's own sells are
-        its legs, not exposure.
-        """
-        rows = await self._journal_rows()
-        aliases = _symbol_aliases(rows, symbol)
-        unnamed: list[str] = []  # open foreign shorts under another ticker
-        for row in rows:
-            if str(row.strategy_id).startswith(STRATEGY_PREFIX):
-                continue
-            exposed = row.side == "short" and row.status in SHORT_EXPOSURE_STATES
-            if row.symbol in aliases:
-                if exposed:
-                    return "opposite_journal_exposure"
-                if row.side in {"sell", "short"} and row.status in {
-                    "sending",
-                    "uncertain",
-                }:
-                    return "opposite_journal_unresolved"
-            elif exposed and row.symbol not in unnamed:
-                unnamed.append(row.symbol)
-        resolve = getattr(self.adapter, "resolve_asset", None)
-        if unnamed and resolve is not None:
-            # A short journaled under another ticker may be this very asset renamed
-            # before any exit row recorded the change: compare stable asset ids and
-            # hold while a retired or unknown ticker cannot be resolved.
-            try:
-                target_id, _ = await resolve(symbol)
-                for other in unnamed:
-                    other_id, tradable = await resolve(other)
-                    if other_id == target_id:
-                        return "opposite_journal_exposure"
-                    if not tradable:
-                        return "opposite_journal_unresolved_ticker"
-            except Exception as exc:
-                code = abort_status(exc)
-                if code is not None and code != 404:
-                    raise RunAborted(f"preflight_http_{code}") from exc
-                return "opposite_journal_unresolved_ticker"
-        return None
-
     async def _preflight(
         self,
         plan: core.PlanView,
@@ -670,10 +600,6 @@ class Executor:
         cid: str = "",
     ) -> str | None:
         """Typed no-POST refusal reason, checked before the send fence is claimed."""
-        if side == "buy" and getattr(self.adapter, "shared_netted_account", False):
-            held = await self._opposite_exposure(plan.symbol)
-            if held is not None:
-                return held
         hook = getattr(self.adapter, "send_preflight", None)
         if hook is not None:
             try:

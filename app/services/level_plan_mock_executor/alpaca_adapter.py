@@ -214,9 +214,6 @@ class AlpacaPaperLimitAdapter:
     #: Alpaca client ids carry the account identity (journal rows of another paper
     #: account can never be reused, claimed or sent under this account).
     bind_account_to_client_id = True
-    #: Other executors write the same netted account; the runner checks the shared
-    #: journal for their open opposite exposure before an opening buy.
-    shared_netted_account = True
     #: Raised only before the POST boundary; the runner records it as a proven
     #: no-order outcome (never as an ambiguous send).
     pre_dispatch_refusal_types = (PreDispatchRefusal,)
@@ -276,15 +273,6 @@ class AlpacaPaperLimitAdapter:
         if asset != CASH_USD:
             raise ValueError("only the account cash is read from the broker")
         return (await self.service.get_cash()).buying_power
-
-    async def resolve_asset(self, symbol: str) -> tuple[str, bool]:
-        """(stable broker asset id, active and tradable) of a ticker.
-
-        Lets the runner tell that a ticker found in another executor's journal and
-        the ticker being bought are one asset after a rename (the asset id survives).
-        """
-        asset = await self.service.get_asset(symbol)
-        return asset.id, asset.status == "active" and bool(asset.tradable)
 
     async def _opposite_open_orders(self, symbol: str, side: str) -> list[Order]:
         """Open orders of the opposite side of ``side`` for ``symbol``, API-filtered."""
