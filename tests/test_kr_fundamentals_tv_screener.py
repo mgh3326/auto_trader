@@ -835,7 +835,7 @@ async def test_undervalued_breakout_per_pbr_and_new_high_recency(db_session):
     52-week high made within 20 KRX *trading* sessions (week_high_52_date recency via
     XKRX, holiday-aware), NOT price/52w-high proximity.
 
-    Partition date is _SD = 2026-06-04. high-date 2026-05-25 → 8 trading sessions
+    Partition date is _SD = 2026-06-04. high-date 2026-05-25 → 7 trading sessions (2026-06-03 is a KRX holiday, hk 8289)
     (passes); 2026-04-01 → 43 sessions (excluded); NULL / future high-dates are
     fail-closed excluded.
     """
@@ -857,7 +857,7 @@ async def test_undervalued_breakout_per_pbr_and_new_high_recency(db_session):
                 per=Decimal("8"),  # 0 < per <= 10
                 pbr=Decimal("0.8"),  # 0 < pbr <= 1
                 week_high_52=Decimal("10000"),
-                week_high_52_date=dt.date(2026, 5, 25),  # 8 trading days <= 20 → recent
+                week_high_52_date=dt.date(2026, 5, 25),  # 7 trading days <= 20 → recent
                 sector="Industrials",
                 industry="Machinery",
             ),
@@ -870,7 +870,7 @@ async def test_undervalued_breakout_per_pbr_and_new_high_recency(db_session):
                 week_high_52=Decimal("10000"),
                 week_high_52_date=dt.date(
                     2026, 4, 1
-                ),  # 43 trading days > 20 → excluded
+                ),  # 42 trading days > 20 → excluded
             ),
             _snap(
                 sym_high_pbr,
@@ -922,7 +922,7 @@ async def test_undervalued_breakout_per_pbr_and_new_high_recency(db_session):
     # ROB-430 PR-②: the honest signal fields. proximity stays as an emitted column.
     assert row["week_high_52_date"] == "2026-05-25"
     # ROB-432: 8 KRX trading sessions between 2026-05-25 (a holiday) and 2026-06-04.
-    assert row["new_high_age_trading_days"] == 8
+    assert row["new_high_age_trading_days"] == 7
     assert row["high_52w_proximity"] == pytest.approx(0.97)
     assert row["week_high_52"] == 10000.0
     assert row["per"] == 8.0
