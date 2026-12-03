@@ -71,6 +71,7 @@ from app.routers import (
     order_previews,
     portfolio_actions,
     preopen,
+    research_latest_context,
     research_minutes_ingest,
     research_minutes_latest,
     research_pipeline,
@@ -273,6 +274,7 @@ def create_app() -> FastAPI:
     app.include_router(candidate_scoring.router)
     app.include_router(research_minutes_ingest.router)
     app.include_router(research_minutes_latest.router)
+    app.include_router(research_latest_context.router)
     # hk 7464 — read-only level plans for fillwire. Always mounted; the
     # AuthMiddleware gate answers 404 (DB untouched) unless
     # LEVEL_PLANS_ENABLED is exactly true.
