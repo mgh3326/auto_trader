@@ -3504,8 +3504,10 @@ size the add-on at zero with a reason. Sizing is scoring evidence.
 NXT 호가 거부나 재연결 공백이 판단 또는 주문 구간에 걸치거나 공백 시각을
 특정할 수 없으면 두 arm을 판정 불가로 남긴다. 정상 호가가 판단 전에 재연결
 공백을 닫으면 그 이후 판단에는 사용할 수 있다. 정상 재연결의 종목 범위를
-보존한다. 구형 `frame_error` 행도 NXT 원본 프레임 전체가 검증되면 호가로
-사용한다. 빈 NXT 호가는 직전 호가를 대체한다. 수신·판단·만료
+보존한다. `kind`가 누락되거나 손상돼도 `reason=reconnect`가 있으면
+범위를 특정할 수 없는 재연결로 처리한다. 구형 `frame_error` 행은 62열을
+65열로 기대했던 과거 폭 오류이고 총잔량을 포함한 필수 필드가 검증된 경우에만
+호가로 사용한다. 빈 NXT 호가는 직전 호가를 대체한다. 수신·판단·만료
 시각은 나노초 정밀도로 비교한다.
 
 `uv run python -m scripts.exec_compare_kr_report --replay-jsonl <path>`는

@@ -35,7 +35,11 @@ from typing import Any
 
 from pandas import Timestamp
 
-from app.services.kr_session_replay.book_tape import NXT_TR, parse_nxt_records
+from app.services.kr_session_replay.book_tape import (
+    LIVE_FIELDS_PER_RECORD,
+    NXT_TR,
+    parse_nxt_records,
+)
 from app.services.kr_session_replay.model import NTX, BookLevel, Quote, QuoteTape
 from app.services.kr_session_replay.segments import KST, dec, iso_kst
 
@@ -129,6 +133,20 @@ class ComparisonLine:
     resync_at: datetime | None = None
 
 
+def _recorder_book_number(value: str) -> bool:
+    """Recorder price and quantity fields are nonnegative int64s or empty."""
+    if not value:
+        return True
+    digits = value.removeprefix("+")
+    if not digits.isascii() or not digits.isdecimal():
+        return False
+    significant = digits.lstrip("0")
+    limit = "9223372036854775807"
+    return len(significant) < len(limit) or (
+        len(significant) == len(limit) and significant <= limit
+    )
+
+
 def comparison_book_line(line: str, day: date, symbol: str) -> ComparisonLine:
     """Return only target books and gaps, using the full receipt timestamp."""
     try:
@@ -143,7 +161,8 @@ def comparison_book_line(line: str, day: date, symbol: str) -> ComparisonLine:
     raw_tr = header[1] if len(header) >= 2 else None
     nxt = venue == "NXT" or NXT_TR in (tr, raw_tr)
     krx = not nxt and (venue == "KRX" or "H0STASP0" in (tr, raw_tr))
-    if kind != "resync" and (krx or (not nxt and kind not in ("book", "frame_error"))):
+    reconnect = kind == "resync" or row.get("reason") == "reconnect"
+    if not reconnect and (krx or (not nxt and kind not in ("book", "frame_error"))):
         return ComparisonLine()
 
     try:
@@ -155,10 +174,11 @@ def comparison_book_line(line: str, day: date, symbol: str) -> ComparisonLine:
         return ComparisonLine(untimed_gap=True)
     if received.astimezone(KST).date() != day:
         return ComparisonLine()
-    if kind == "resync":
+    if reconnect:
         owner = row.get("symbol")
         clean_scope = (
-            not nxt
+            kind == "resync"
+            and not nxt
             and not krx
             and row.get("market") in (None, "kr")
             and isinstance(owner, str)
@@ -189,16 +209,32 @@ def comparison_book_line(line: str, day: date, symbol: str) -> ComparisonLine:
         for owner, hour, *_ in records
     ):
         records = []
+    width = 0
+    if records:
+        fields = header[3].split("^")
+        width = len(fields) // len(records)
+        # Fields 43 and 44 are the recorder's totals. The shared parser
+        # stops at the ten price/size levels and does not validate them.
+        if any(
+            not _recorder_book_number(value)
+            for start in range(0, len(fields), width)
+            for value in fields[start + 3 : start + 45]
+        ):
+            records = []
     owners = {record[0] for record in records}
     envelope_symbol = row.get("symbol")
     symbol_matches = isinstance(envelope_symbol, str) and envelope_symbol in owners
-    legacy_without_symbol = kind == "frame_error" and envelope_symbol is None
+    legacy = (
+        kind == "frame_error"
+        and width == LIVE_FIELDS_PER_RECORD
+        and row.get("reason") == "H0NXASP0: 62 fields per record, want 65"
+    )
     if (
-        kind not in ("book", "frame_error")
+        (kind != "book" and not legacy)
         or not records
         or (venue, tr, raw_tr) != ("NXT", NXT_TR, NXT_TR)
         or row.get("market") not in (None, "kr")
-        or not (symbol_matches or legacy_without_symbol)
+        or not (symbol_matches or (legacy and envelope_symbol is None))
     ):
         if (
             owners

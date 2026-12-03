@@ -586,3 +586,52 @@ def test_comparison_accepts_complete_legacy_frame_error_book(tmp_path, malformed
         if malformed
         else ("not_fillable", "fillable")
     )
+
+
+@pytest.mark.parametrize(
+    "problem", ["missing_kind", "malformed_kind", "bad_total", "nonlegacy_reason"]
+)
+def test_comparison_preserves_gaps_from_partial_recorder_evidence(tmp_path, problem):
+    from tests.services.kr_session_replay.test_book_tape import (
+        frame_error_line,
+        live_fields,
+    )
+
+    start = at_kst(DAY, time(16))
+    expiry = start + timedelta(minutes=5)
+    if problem in ("missing_kind", "malformed_kind"):
+        damaged = json.loads(resync_line(time(16, 2)))
+        if problem == "missing_kind":
+            del damaged["kind"]
+        else:
+            damaged["kind"] = "damaged"
+    else:
+        fields = live_fields(asks=[103] * 10, bids=[99] * 10)
+        fields[1] = "160200"
+        if problem == "bad_total":
+            fields[43] = "invalid"
+        damaged = json.loads(frame_error_line(time(16, 2), fields))
+        if problem == "nonlegacy_reason":
+            damaged["reason"] = "different recorder error"
+    write_tape(
+        tmp_path,
+        [
+            book_line(time(16), [(103, 1)], [(99, 1)]),
+            json.dumps(damaged),
+            at_receipt(book_line(time(16, 5), [(103, 1)], [(99, 1)]), expiry),
+        ],
+    )
+    _, ((_, passive), (_, marketable)) = replay(
+        Entry(1, SYMBOL, D(100), D(105), start + timedelta(seconds=1), expiry),
+        cli.comparison_tape(tmp_path, DAY, SYMBOL),
+        opens_at=start,
+        closes_at=at_kst(DAY, time(20)),
+        observed_at=expiry,
+    )
+    assert (passive.status, marketable.status) == ("undeterminable", "undeterminable")
+    assert (
+        aggregate([{"venue": "nxt_after", "arm": "passive", "status": passive.status}])[
+            0
+        ]["unfilled"]
+        == 0
+    )
