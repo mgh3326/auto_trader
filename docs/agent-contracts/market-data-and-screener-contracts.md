@@ -3454,3 +3454,20 @@ size the add-on at zero with a reason. Sizing is scoring evidence.
 - **경계**: 패키지는 브로커·주문·원장·승인·MCP·라우터·태스크 모듈을 import 하지 않는다(`tests/services/test_kofia_freesis_parse.py` 의 import 폐쇄 검사). 마이그레이션은 UPDATE·DELETE·TRUNCATE 를 모든 역할에 거부하는 트리거를 두고 `at_app` 에 조건부 `SELECT, INSERT` 만 준다(하드룰 18, 역할이 없는 개발·CI DB 는 건너뜀). downgrade 는 행이 있으면 거부한다. hk 6786 의 네이버 예탁금·신용잔고 표(`kr_market_deposit_credit`, 단위 억원)는 건드리지 않았다. 두 소스의 정의가 같은지는 확인하지 않았다.
 - **DAG 사본**: `deploy/dagu/at-kofia-freesis/`(평일 19:40 KST, 최근 14일 `--commit`)는 등록하지 않는 복사본이다. 등록은 설계 세션이 한다.
 - **테스트**: `tests/services/test_kofia_freesis_parse.py`·`test_kofia_freesis_client.py`·`test_kofia_freesis_db.py`(CI), `tests/test_kofia_freesis_cli.py`·`test_hk8200_kofia_freesis_migration.py`, `tests/scripts/test_dagu_kofia_freesis.py`. 픽스처 `tests/fixtures/kofia_freesis/` 의 값은 모두 지어낸 것이다.
+
+## KR 200일 돌파 전향 기록 (hk 8231)
+
+운영자 결정 `decision/2026-12-03/at-kr-swing-200d-hypothesis`에 따른 사전등록 규칙을 **기록만** 한다. 주문·점수·승인·정책 경로와 연결하지 않으며, 보드 UI·코퍼스 재생(hk 8230)은 범위 밖이다. 규칙 상수는 `app/services/kr_swing/rules.py`에 한 번만 둔다(`RULE_VERSION = kr-swing-200d-v1`).
+
+- **신호(group A)**: 확정 KRX 종가 > 직전 200세션 최고 고가, AND SMA20 > SMA60 > SMA120(확정 종가 기준), AND 최근 20세션 거래대금 중앙값 ≥ 3,000,000,000 KRW. group B = 돌파 조건만. group C = 같은 세션의 A와 같은 수의 대조군으로, 20세션 수익률 순위와 거래대금 순위의 합이 낮은 순서(동률은 종목 코드)이며 A 종목은 제외한다. 표시 점검 종목 `267260`·`034020`은 기록하되 `display_only=true`로 표시하고 대조군 풀과 A 수에서 뺀다.
+- **확정 시각(capture_time)**: 확정 종가의 `first_received_at`. `public.krx_official_daily`가 있으면 그 행, 없으면 확정된 `public.kr_candles_1d` KRX 행(hk 7647 규칙: 같은 KST 날짜의 봉은 확정이 아니므로 세션 다음 날부터 쓴다). 두 출처가 같은 세션의 종가에서 다르면 공식 종가를 쓴다.
+- **첫 진입 가능 시각(first_enterable_at)**: 다음 XKRX 정규장 개장 09:00 KST. `capture_after_open`이 참이면 확정이 개장 뒤에 도착했다는 뜻이므로 조건에 표시한다(결과는 여전히 다음 개장 시가 기준).
+- **결과(outcome)**: 진입은 다음 정규장 시가이며 시가가 신호 종가의 +3%를 넘으면 `unfilled_gap`이다. D+1/D+5/D+20 순수익률은 왕복 25 bp를 뺀다. 첫 도달은 20세션 창에서 목표 +10%·손절 -7%를 일봉 고가/저가로 본다. 같은 봉에서 둘 다 닿으면 `unresolved`다. 호라이즌은 그 세션 봉이 확정되고 연속으로 존재할 때만 쓴다. 보류 중인 호라이즌은 행이 없고 조회에서는 `observing`이다. 0이나 추정으로 채우지 않는다.
+- **수집 완료 기준(hk 8231 consult 8231-e2d10657)**: 세션을 claim하기 전에 유니버스의 모든 활성 종목이 (a) 그 세션의 정산된 봉이 있거나 (b) 문서화된 무봉 처분(거래정지 `krx_trading_suspended`, 상장폐지 `delist_date`)이어야 한다. 하나라도 설명되지 않으면 `collection_incomplete`로 거부하고 아무것도 claim하지 않는다. 시계나 행 수만으로는 완료가 아니다. 빈 코호트도 모든 종목이 설명된 완료 수집이면 claim한다.
+- **정산 증거**: 봉은 첫 수신(`first_received_at`)과 최근 쓰기(`ingested_at`)가 모두 세션 날짜보다 늦은 KST 날짜일 때만 정산된다. 같은 날 쓰인 행은 모호하므로 없는 값으로 처리한다. 직전 201세션 창이 빠짐없이 정산되어야 종목이 평가되고, 빠진 세션은 `incomplete_history`로 세어 그 종목만 제외한다.
+- **진입 결정과 발행**: 신호마다 다음 정규장 시가 결정(`filled`|`unfilled_gap`)을 `research.kr_swing_entries`(신호당 한 행, 삽입 전용)에 한 번만 저장하고, 이후 모든 호라이즌과 첫 도달은 그 결정을 쓴다. 시가가 0 이하이면 결정은 보류(`pending`)다. 호라이즌 행은 그 호라이즌의 세션이 정산되는 대로 따로 발행된다.
+- **유니버스**: `kr_symbol_universe`의 활성 KOSPI·KOSDAQ `STOCK`(현재 행 기준, `universe_basis=kr_symbol_universe:current_row_at_record`). 과거 세션에 오늘의 목록을 소급하지 않는다. 행 기록은 세션 다음 날부터 가능하다.
+- **저장**: `research.kr_swing_signals`(규칙 버전·세션·종목·그룹 유일)와 `research.kr_swing_outcomes`(신호·종류·호라이즌 유일). 두 표 모두 추가 전용이며 UPDATE·DELETE·TRUNCATE를 모든 역할에서 거부한다. 쓰기는 `app/services/kr_swing/store.py` 하나이고 `ON CONFLICT DO NOTHING`이라 재실행은 0행이다. `at_app`은 조건부 SELECT·INSERT, `at_factortrail_reader`는 조건부 SELECT(두 표를 명시해 허용, hk 7788 규칙). 다운그레이드는 행이 있으면 거부한다. 마이그레이션 `20261204_hk8231_kr_swing`.
+- **명령**: `python -m scripts.kr_swing_record record|label [--date|--run-date] [--commit]`. 기본은 드라이런, `--commit`만 쓴다. 미등록 Dagu 사본은 `deploy/dagu/at-kr-swing/`(record 평일 09:30 KST, label 매일 08:45 KST). 등록은 설계 세션이 한다.
+- **읽기**: `GET /trading/api/kr-swing/signals?date=YYYY-MM-DD`. `candidate_scoring_enabled`(기본 false)와 `X-Candidate-Scoring-Read-Token`을 쓰며 DB 전에 게이트한다. 응답의 `status`는 `observing`|`completed`이고 `completed`는 20세션 첫 도달 행이 있을 때뿐이다.
+- **한계**: 2015–2022 탐색, 2023–2024 진단 전용, 2025-01..2026-07 봉인 표본 미개봉(결정 문서). OHLC로 판정한 목표·손절 결과는 종가 대 종가 결과와 따로 보고하며, 그것만으로 실행 증거가 아니다. 공식 공시로 확인되지 않은 확정 시각은 `capture_source`로 드러낸다.
