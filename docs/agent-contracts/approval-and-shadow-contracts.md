@@ -13,6 +13,7 @@
 - Toss US 확장세션 승인 창 (#1116)
 - 전략 슬리브 — 실계좌 안의 전략별 예산·손실 한도 (ROB-1470)
 - 운영자 워치리스트와 전략 레지스트리 (hk 7454)
+- 보드 전략 승인·일시정지 API (hk 8221)
 - Kiwoom 모의 한 계좌를 여러 전략이 나눠 쓰기 (hk 5421)
 - Kiwoom 모의 제안 집행 (hk 4732/4754 / 3797 T-P5/T-P8)
 
@@ -469,7 +470,8 @@ without blocking a commit; `blocking_data_gaps` records the required missing bar
   live_candidate는 이 조건 또는 모의 주문 경로 왕복 성공과 비용 후 기대손익 > 0 이면 된다.
   모의 경로에는 최소 거래 수나 기간이 없다. live 기록은 동일 코드·시장의 후보 기록과
   운영자 결정 증거 키를 요구한다. `at_app` 은 제한된 함수로 비실전 이벤트를 기록한다.
-  live 기록 및 live 전략 변경에는 `at_desk_login` 과 `operator_write=True` 를 사용한다.
+  live 기록 및 live 전략 변경에는 `at_desk_login` 과 `operator_write=True` 를 사용한다
+  (보드 승인·일시정지는 아래 hk 8221 함수).
   호출자가 증거의 출처를 확인하며 DB 트리거가 승격 조건을 검증한다. 위임장·실행 게이트·예약
   활성화는 전략별 운영자 결정과 기존 Execution Intent Gateway 계약을 따른다.
 - Go runner는 `GET /trading/api/strategy-registry/config?market=kr|upbit|binance|us_day` 에서
@@ -482,3 +484,38 @@ without blocking a commit; `blocking_data_gaps` records the required missing bar
   미리보기가 기본이고 `--commit` 만 쓴다. `--stage` 옵션과 `live` 기록은 없다. 백테스트가 규칙을 통과하지
   못하면 아무것도 쓰지 않는다. `register --commit` 은 대기 단계·예산 열이 없어 아무 행도 쓰지 않는다(결정 A).
   런북 `docs/runbooks/strategy-registry.md`.
+
+### 보드 전략 승인·일시정지 API (hk 8221)
+
+결정 정본은 `decision/2026-12-03/at-live-orders-by-approved-strategy` 와
+`decision/2026-12-03/at-strategy-approval-on-board` 다. 이 API는 레지스트리 단계만 기록한다.
+주문·E1 게이트·계좌 kill·상한은 바꾸지 않는다.
+
+- **읽기**: `GET /trading/api/strategy-registry/strategies[?market=]` 는 config 경로와 같은
+  `STRATEGY_REGISTRY_READ_ENABLED`·`X-Strategy-Registry-Token` 게이트를 쓴다. 전략마다 최신 단계,
+  코드 SHA, 시장, 입력, `budget`, `history`(단계 이벤트 전부, 최신순, 지표·증거 키 포함)를 준다.
+  레지스트리는 전략별 금액을 저장하지 않으므로 `budget` 은 공통 시장 예산과 기본 종목 예산이다.
+- **쓰기**: `POST /trading/api/strategy-registry/strategies/{strategy_id}/approve|pause`,
+  본문은 `request_id`·`code_sha`·`market` 뿐이다. 게이트 순서는 설정(`STRATEGY_APPROVAL_ENABLED`
+  정확히 `true`, `STRATEGY_APPROVAL_TOKEN`, `STRATEGY_APPROVAL_OPERATOR_EMAILS` 쉼표 구분; 하나라도
+  없거나 승인 토큰이 읽기 토큰과 같거나 유효한 이메일이 하나도 없으면 403) → `X-Strategy-Approval-Token`(401) → `X-Operator-Email` 정확 일치(대소문자 구분,
+  헤더 하나만, 아니면 403)이며 모두 DB 세션 전이다. 읽기 토큰과 세션 쿠키는 대체가 아니다.
+  이메일 헤더는 승인 토큰을 가진 보드가 Cloudflare Access 로 검증한 값이다.
+- **전이는 둘뿐이다**: `live_candidate → live`(approve), `live → paused`(pause). 최신 이벤트의
+  코드 SHA가 같아야 한다. approve 는 후보의 시장 집합이 정확히 그 시장 하나일 때만 된다(여러
+  시장의 후보는 시장별로 등록한다). pause 는 그 시장이 들어 있으면 전략 전체를 멈춘다.
+  재개는 새 `live_candidate` 이벤트 뒤의 새 승인이다. `paused` 는 config 응답에 나오지 않는다.
+- **거부**: 404 `strategy_not_found`, 409 `not_live_candidate`·`not_live`·`code_sha_mismatch`·
+  `market_mismatch`·`request_id_conflict`, 503 `approval_role_not_provisioned`. 쓰기 0이다.
+- **기록**: `review.strategy_approvals` 는 모든 역할의 UPDATE·DELETE·TRUNCATE를 거부한다. 승인 행과
+  증거 키가 `strategy-approval:<id>` 인 단계 이벤트는 한 트랜잭션이다. 같은 `request_id` 의 같은
+  요청은 저장된 승인(`replayed=true`)을 돌려주고 단계를 다시 바꾸지 않는다. 내용이 다르면
+  `request_id_conflict` 다. 재생 응답의 `stage` 는 그 승인이 기록한 단계이지 현재 단계가 아니다.
+- **DB 역할**: 쓰기는 `at_strategy_approver`(NOLOGIN·NOINHERIT) 소유의 SECURITY DEFINER 함수
+  `review.record_strategy_approval` 하나다. `at_app` 은 이 함수의 EXECUTE만 받고 승인 표 권한은
+  없다. `append_non_live_strategy_event` 는 `live` 와 `paused` 를 거부한다. 트리거는 `strategy-approval:`
+  참조가 같은 전략·SHA·시장의 승인 행일 때만 `live` 를 받는다. `at_desk_login` 의 `decision/` 경로는 그대로다.
+- **역할 준비**: 마이그레이션 실행자가 역할을 만들거나 소유권을 넘길 수 없으면 그 블록만 되돌리고
+  경고하며 `at_app` 은 EXECUTE를 받지 못한다(503). DB 관리자가
+  `alembic upgrade 20261203_hk8209_merge_heads:20261203_hk8221_approval --sql` 출력의
+  `DO $strategy_approver$` 블록만 다시 실행한다. downgrade 는 승인 행이나 `paused` 이벤트가 있으면 거부한다.
