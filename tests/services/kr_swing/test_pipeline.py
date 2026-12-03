@@ -341,3 +341,15 @@ def test_cli_refuses_future_dates_before_any_database_access(capsys) -> None:
     assert "run_date_in_future" in capsys.readouterr().out
     assert main(["record", "--date", "2099-01-01", "--commit"]) == 2
     assert "not_current_forward_session" in capsys.readouterr().out
+
+
+@pytest.mark.asyncio
+async def test_same_day_row_outside_the_window_does_not_drop_the_symbol() -> None:
+    """Only the 201-session window decides a symbol; an old same-day row is ignored."""
+    rows = _bars_for({"000001": True})
+    oldest = min(rows, key=lambda row: row.time)
+    oldest.ingested_at = _kst(oldest.time.date(), 20)
+    session = _FakeSession(universe=["000001"], bars=rows, official=[])
+    plan = await pipeline.plan_session(session, DAY, run_day=DAY + timedelta(days=1))
+    assert any(r.symbol == "000001" and r.grp == "A" for r in plan.records)
+    assert plan.counts["unsettled_bar"] == 0

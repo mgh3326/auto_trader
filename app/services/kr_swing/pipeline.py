@@ -264,15 +264,18 @@ async def plan_session(
         upto = [item for item in series.get(symbol, []) if item.session <= day]
         if not upto or upto[-1].session != day:
             continue  # documented no-bar disposition: counted above, not evaluated
-        if not required <= {item.session for item in upto}:
+        # Only the required window decides the symbol; older rows never do.
+        window = [item for item in upto if item.session in required]
+        if {item.session for item in window} != required:
             # A missing session inside the window makes the 200-session high
             # and the averages wrong; skip the symbol rather than guess.
             counts["incomplete_history"] += 1
             continue
-        if not all(item.settled for item in upto):
+        if not all(item.settled for item in window):
             counts["unsettled_bar"] += 1
             continue
-        bars = [item.bar for item in upto]
+        window.sort(key=lambda item: item.session)
+        bars = [item.bar for item in window]
         if symbol in official:
             close_price, capture_time = official[symbol]
             source = "krx_official_daily"
@@ -280,7 +283,7 @@ async def plan_session(
         else:
             # The stored close is the version written at ``ingested``; a later
             # revision keeps the first receipt, so take the later of the two.
-            capture_time = max(upto[-1].received, upto[-1].ingested)
+            capture_time = max(window[-1].received, window[-1].ingested)
             source = "kr_candles_1d"
         evaluation = rules.evaluate(bars)
         if evaluation is None:
