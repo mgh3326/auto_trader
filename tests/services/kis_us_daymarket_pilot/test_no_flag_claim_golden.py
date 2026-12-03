@@ -54,7 +54,8 @@ async def test_no_flag_buy_claim_payload_is_byte_identical(monkeypatch):
         "exchange": "NASD",
         "side": "buy",
         "price": "181.15",
-        "quantity": 1,
+        # hk 8217: floor(1,500 / 181.15) whole shares; no other key changed.
+        "quantity": 8,
         "session": "us_day_market",
         "book": runner._book_payload(book()),
         "entry_signal_id": None,
