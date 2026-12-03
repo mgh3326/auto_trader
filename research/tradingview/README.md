@@ -15,6 +15,7 @@ measure where Pine and AT disagree.
 | `pine/level_plan_v1.pine` | `level-plan-v1` | `app/services/level_plans/rules.py`, `app/services/level_plans/vocabulary.py` |
 | `pine/trend_tsmom_v1.pine` | `TREND-TSMOM-v1` | `app/services/brokers/binance/trend/{strategy,constants,sizing}.py` |
 | `pine/rsi_band_reentry.pine` | Upbit pullback family (RSI band re-entry, hk 7255) | `app/services/upbit_krw_strategy/{signals,exits,constants}.py` |
+| `pine/kr_swing_200d.pine` | `kr-swing-200d-v1` (hk 8230, KR 200-session breakout swing) | `research/kr_swing/{config,signals,outcomes}.py` |
 | `compare_exports.py` | replay + export comparison | the same modules, no reimplementation |
 
 Nothing here opens a database, calls a broker, sends an order, reads a clock or

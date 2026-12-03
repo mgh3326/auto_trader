@@ -55,6 +55,27 @@ HEADERS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
             "LEG_NOTIONAL_CAP_USDT=60",
         ),
     ),
+    "kr_swing_200d.pine": (
+        (
+            "research/kr_swing/config.py",
+            "research/kr_swing/signals.py",
+            "research/kr_swing/outcomes.py",
+            "kr-swing-200d-v1",
+        ),
+        (
+            "BREAKOUT_LOOKBACK=200",
+            "SMA_SHORT=20",
+            "SMA_MID=60",
+            "SMA_LONG=120",
+            "TV_WINDOW=20",
+            "TV_FLOOR_KRW=3000000000",
+            "ENTRY_CAP=1.03",
+            "TARGET=0.10",
+            "STOP=0.07",
+            "WINDOW=20",
+            "ROUND_TRIP_COST=0.0025",
+        ),
+    ),
     "rsi_band_reentry.pine": (
         (
             "app/services/upbit_krw_strategy/signals.py",
