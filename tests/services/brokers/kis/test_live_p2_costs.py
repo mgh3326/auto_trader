@@ -2,7 +2,11 @@ from decimal import Decimal
 
 import pytest
 
-from app.services.kis_live_p2_costs import daily_loss_limit_reached, reserve_fill_cost
+from app.services.kis_live_p2_costs import (
+    DAILY_LOSS_LIMIT_KRW,
+    daily_loss_limit_reached,
+    reserve_fill_cost,
+)
 
 
 @pytest.mark.parametrize(
@@ -62,5 +66,46 @@ def test_daily_loss_gate_uses_both_filled_legs_and_blocks_at_the_limit():
         ),
     )
 
-    assert not daily_loss_limit_reached(Decimal("-99588"), costs)
-    assert daily_loss_limit_reached(Decimal("-99589"), costs)
+    assert not daily_loss_limit_reached(Decimal("-199588"), costs)
+    assert daily_loss_limit_reached(Decimal("-199589"), costs)
+
+
+def test_daily_loss_limit_is_the_stage_one_value():
+    assert DAILY_LOSS_LIMIT_KRW == Decimal("200000")
+
+
+@pytest.mark.parametrize(
+    ("side", "price", "quantity", "expected"),
+    [
+        # buy: ceil(50,000 x 20 x 0.00015) = 150, plus 20 ticks of 100 KRW.
+        ("buy", 50_000, 20, 150 + 20 * 100),
+        # sell: ceil(50,000 x 20 x 0.00215) = 2,150, plus 20 ticks of 100 KRW.
+        ("sell", 50_000, 20, 2_150 + 20 * 100),
+        # a single 1,158,000 KRW share keeps the one-share reservation.
+        ("buy", 1_158_000, 1, 174 + 1_000),
+    ],
+)
+def test_reservation_scales_with_the_filled_quantity(side, price, quantity, expected):
+    cost = reserve_fill_cost(side=side, fill_price=price, quantity=quantity)
+
+    assert cost.reserved == expected
+    assert cost.loss_gate_cost == expected
+
+
+def test_loss_projection_counts_a_twenty_share_round_trip_in_full():
+    buy = reserve_fill_cost(side="buy", fill_price=50_000, quantity=20)
+    sell = reserve_fill_cost(side="sell", fill_price=50_000, quantity=20)
+    reserved = buy.reserved + sell.reserved  # 2,150 + 4,150 = 6,300
+
+    assert reserved == 6_300
+    assert not daily_loss_limit_reached(Decimal("-193700"), (buy, sell))
+    assert daily_loss_limit_reached(Decimal("-193701"), (buy, sell))
+    # The one-share reservation would have under-counted the same round trip.
+    one = reserve_fill_cost(side="buy", fill_price=50_000)
+    assert one.reserved < buy.reserved
+
+
+@pytest.mark.parametrize("quantity", [0, -1, 1.0, True])
+def test_quantity_must_be_a_positive_whole_share_count(quantity):
+    with pytest.raises(ValueError, match="positive whole share quantity"):
+        reserve_fill_cost(side="buy", fill_price=50_000, quantity=quantity)
