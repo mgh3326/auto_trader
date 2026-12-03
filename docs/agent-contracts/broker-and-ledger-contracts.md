@@ -1683,6 +1683,9 @@ retro/v1 `retro_scoreboard` 읽기(hk 3817): `app/services/account_value/retro_s
 
 ### Binance USD-M TREND-TSMOM live pilot P4 (hk 7393)
 
+`scripts/binance_p4_reconcile_report.py`는 P4 BTCUSDT 진입 저널, Binance 조회 증거, 비용 및 평가 공백을 Markdown과 JSON으로 보고한다.
+`scripts/binance_p4_reconcile_report.py`는 과거 봉으로 계산한 가정 청산과 Upbit 보유분을 합산한 BTC 노출도 표시하며, 거래소 요청은 GET만 사용한다.
+
 `python -m scripts.binance_usdm_live_pilot {readiness,run-once,manage-only,status,kill,reconcile} --confirm`
 is a manual invocation. The gate requires the exact process environment value
 `BINANCE_USDM_LIVE_PILOT_ENABLED=true`. The account must pass the USD-M account
