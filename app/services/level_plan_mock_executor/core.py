@@ -27,7 +27,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
-from typing import Final
+from hashlib import sha256
+from typing import Final, Literal
 
 from app.services.level_plan_mock_executor.constants import LOCKED_LIMITS
 from app.services.level_plans import trigger_rules
@@ -49,6 +50,16 @@ UNRESOLVED: Final = frozenset({"sending", "uncertain"})
 TERMINAL: Final = frozenset({"filled", "canceled", "rejected", "closed"})
 
 _ZERO: Final = Decimal(0)
+
+
+ORDER_STYLE_RULE = "SHA-256 of UTF-8 market|symbol|plan_version, first byte even = passive, odd = marketable"
+
+
+def order_style(
+    market: str, symbol: str, plan_version: int
+) -> Literal["passive", "marketable"]:
+    digest = sha256(f"{market}|{symbol}|{plan_version}".encode()).digest()
+    return "marketable" if digest[0] % 2 else "passive"
 
 
 def _dec(value: object) -> Decimal | None:
@@ -320,6 +331,7 @@ def _entry_gate(
     quote: trigger_rules.Quote | None,
     now: datetime,
     superseded: bool,
+    marketable: bool,
 ) -> tuple[Decimal | None, str]:
     """(limit price, reason). A ``None`` price means the entry must not start."""
     blocked = entry_precheck(plan, now, superseded)
@@ -333,26 +345,33 @@ def _entry_gate(
     if problem is not None:
         return None, problem
     assert quote is not None
-    verdict = trigger_rules.evaluate(
-        trigger_kind=plan.trigger_kind or "",
-        trigger_params=plan.trigger_params,
-        price_lower=plan.price_lower,
-        price_upper=plan.price_upper,
-        quote=quote,
-        now=now,
-    )
-    if verdict.action != "fire" or verdict.order_price is None:
-        return None, verdict.reason
     ask = quote.best_ask
+    if marketable:
+        if ask is None or ask <= 0:
+            return None, "best_ask_missing"
+        if ask > plan.price_upper:
+            return None, "ask_above_cap"
+        price, reason = ask, "ask_at_or_below_cap"
+    else:
+        verdict = trigger_rules.evaluate(
+            trigger_kind=plan.trigger_kind or "",
+            trigger_params=plan.trigger_params,
+            price_lower=plan.price_lower,
+            price_upper=plan.price_upper,
+            quote=quote,
+            now=now,
+        )
+        if verdict.action != "fire" or verdict.order_price is None:
+            return None, verdict.reason
+        price, reason = min(verdict.order_price, plan.price_upper), verdict.reason
     assert ask is not None
     if ask <= plan.invalidation_price:
         return None, "invalidated"
     if quote.best_bid is not None and quote.best_bid <= plan.stop_price:
         return None, "bid_at_or_below_stop"
-    price = min(verdict.order_price, plan.price_upper)
     if price * plan.quantity > LOCKED_LIMITS["max_order_notional_usdt"]:
         return None, "notional_cap"
-    return price, verdict.reason
+    return price, reason
 
 
 def decide(
@@ -362,6 +381,7 @@ def decide(
     now: datetime,
     superseded: bool,
     entries_left: int,
+    marketable: bool = False,
 ) -> Decision:
     """The next actions of one episode; empty means hold (reason says why)."""
     plan = episode.plan
@@ -374,7 +394,7 @@ def decide(
     if entry is None:
         if entries_left <= 0:
             return _hold("entry_budget_exhausted")
-        price, reason = _entry_gate(plan, quote, now, superseded)
+        price, reason = _entry_gate(plan, quote, now, superseded, marketable)
         if price is None:
             return _hold(reason)
         assert plan.quantity is not None
@@ -392,13 +412,26 @@ def decide(
         return _decide_stop(episode, bid, stop_hit)
 
     actions: list[Action] = []
-    # A planned (never-sent) leg resumes with the journal's own price and size.
+    # A never-sent leg keeps its journaled size. Only marketable entries reprice.
     if entry.status == "planned":
-        price, reason = _entry_gate(plan, quote, now, superseded)
+        price, reason = _entry_gate(plan, quote, now, superseded, marketable)
         if price is None:
-            return _hold(f"entry_planned_waiting:{reason}")
+            return _hold(
+                reason
+                if reason == "ask_above_cap"
+                else f"entry_planned_waiting:{reason}"
+            )
         return Decision(
-            (Place("entry", 0, "buy", entry.price, entry.qty, "entry_resume"),),
+            (
+                Place(
+                    "entry",
+                    0,
+                    "buy",
+                    price if marketable else entry.price,
+                    entry.qty,
+                    "entry_resume",
+                ),
+            ),
             "entry_resume",
         )
     if entry.working:

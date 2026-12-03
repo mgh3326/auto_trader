@@ -10,6 +10,7 @@ from app.core.config import settings
 from app.services.brokers.alpaca.exceptions import AlpacaPaperRequestError
 from app.services.level_plan_mock_executor import runner as runner_module
 from app.services.level_plan_mock_executor.constants import GATE_ENV
+from app.services.level_plan_mock_executor.core import order_style
 from app.services.level_plan_mock_executor.journal import client_order_id
 from app.services.level_plan_mock_executor.runner import Executor, RunAborted
 
@@ -73,6 +74,55 @@ def _gates(monkeypatch):
 
 def decisions(report, kind):
     return [d for d in report["decisions"] if d["decision"] == kind]
+
+
+def test_order_style_hash_vectors():
+    # SHA-256 first bytes for UTF-8 us|AAPL|4 and us|AAPL|5 are c4 and f9.
+    assert order_style("us", "AAPL", 4) == "passive"
+    assert order_style("us", "AAPL", 5) == "marketable"
+
+
+@pytest.mark.asyncio
+async def test_marketable_waits_above_cap_then_enters_at_cap():
+    env = Env(us_payload(us_plan(version=5)), ask="101.01")
+    skipped = await env.run()
+    assert any(d["reason"] == "ask_above_cap" for d in decisions(skipped, "hold"))
+    assert not env.recorder.rows
+    assert not env.fake.submitted
+
+    env.fake.ask = D("101")
+    await env.run()
+    cid = env.cid("entry", version=5)
+    buy = next(order for order in env.fake.submitted if order.client_order_id == cid)
+    assert (buy.limit_price, buy.qty) == (D("101"), D("2"))
+    assert env.recorder.rows[cid].meta["order_style"] == "marketable"
+
+
+@pytest.mark.asyncio
+async def test_marketable_planned_resume_uses_current_ask_and_same_client_id():
+    env = Env(us_payload(us_plan(version=5)), ask="100.25")
+    env.fake.buying_power = D(0)
+    await env.run()
+    cid = env.cid("entry", version=5)
+    row = env.recorder.rows[cid]
+    assert row.status == "planned"
+    assert D(row.meta["limit_price"]) == D("100.25")
+
+    env.fake.ask = D("101.01")
+    assert any(
+        d["reason"] == "ask_above_cap" for d in decisions(await env.run(), "hold")
+    )
+    assert not env.fake.submitted
+    assert row.status == "planned"
+
+    env.fake.buying_power = D(100000)
+    env.fake.ask = D("100.50")
+    result = await env.run()
+    assert result["errors"] == []
+    buy = next(order for order in env.fake.submitted if order.side == "buy")
+    assert (buy.client_order_id, buy.limit_price) == (cid, D("100.50"))
+    assert D(row.meta["limit_price"]) == buy.limit_price
+    assert row.opened_at is not None
 
 
 @pytest.mark.asyncio

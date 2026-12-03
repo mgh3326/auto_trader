@@ -259,12 +259,13 @@ class FakeRecorder:
     async def get(self, cid):
         return self.rows.get(cid)
 
-    async def claim(self, cid, *, comparison_adopted=False):
+    async def claim(self, cid, *, comparison_adopted=False, entry_dispatch=None):
         row = self.rows[cid]
         if row.status != "planned":
             return False
         self.writes += 1
         row.status = "sending"
+        row.meta.update(entry_dispatch or {})
         if comparison_adopted:
             row.meta["comparison_adopted"] = True
         return True
