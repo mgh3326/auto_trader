@@ -30,7 +30,7 @@ from .order_throttle import (
     is_provider_throttle_reject,
     throttle_backoff_seconds,
 )
-from .pre_send import PreSendHook
+from .pre_send import DOMESTIC_SEND_CONTEXT, PreSendHook
 from .send_outcome import (
     OrderSendDisposition,
     OrderSendOutcomeTracker,
@@ -45,6 +45,44 @@ if TYPE_CHECKING:
 # fail-closed(RuntimeError). KR live mutation 경로(order/cancel/modify)의 무한 재-POST
 # 및 실 주문 다중 제출 리스크를 차단한다.
 _MAX_TOKEN_REFRESH_RESUBMITS = 1
+
+
+def _domestic_send_context(
+    hook: PreSendHook | None,
+    *,
+    cano: str,
+    product: str,
+    venue: str,
+    quantity: str,
+    price: str,
+    symbol: str,
+    side: str,
+    original_order_no: str | None = None,
+    branch_no: str | None = None,
+) -> PreSendHook | None:
+    if hook is None:
+        return None
+
+    async def run() -> None:
+        token = DOMESTIC_SEND_CONTEXT.set(
+            (
+                cano,
+                product,
+                venue,
+                quantity,
+                price,
+                symbol,
+                side,
+                original_order_no,
+                branch_no,
+            )
+        )
+        try:
+            await hook()
+        finally:
+            DOMESTIC_SEND_CONTEXT.reset(token)
+
+    return run
 
 
 def _capture_witness_echo(
@@ -451,9 +489,25 @@ class DomesticOrderClient:
             max_retries_override=0,
             # ROB-843 P1: mock-only freshness re-check fired at the actual HTTP
             # send boundary (None for live → identical behavior).
-            pre_send_hook=pre_send_hook,
+            pre_send_hook=_domestic_send_context(
+                pre_send_hook,
+                cano=cano,
+                product=acnt_prdt_cd,
+                venue=excg_id_dvsn_cd,
+                quantity=body["ORD_QTY"],
+                price=body["ORD_UNPR"],
+                symbol=stock_code,
+                side=order_type.lower(),
+            ),
             send_outcome=outcome,
         )
+
+        from .domestic_attempt import current_attempt
+
+        attempt = current_attempt()
+        if attempt is not None:
+            protocol = outcome.protocol_evidence or {}
+            attempt.observe(protocol.get("status_code"), js)
 
         witness = current_live_shadow_witness()
 
@@ -586,8 +640,16 @@ class DomesticOrderClient:
 
         output = js.get("output", {})
 
+        ack = None
+        if attempt is not None and attempt.expects_order_ack:
+            from .domestic_attempt import DomesticAcknowledgmentAmbiguous
+
+            ack = attempt.acknowledgment
+            if ack is None:
+                raise DomesticAcknowledgmentAmbiguous("KIS order identity is ambiguous")
+
         result = {
-            "odno": output.get("ODNO") or output.get("ORD_NO"),  # 주문번호
+            "odno": ack.order_id if ack else output.get("ODNO") or output.get("ORD_NO"),
             "ord_tmd": output.get("ORD_TMD"),  # 주문시각
             "msg": js.get("msg1"),  # 응답메시지
             # ROB-843: preserve the provider-verified accepted contract. This
@@ -597,6 +659,8 @@ class DomesticOrderClient:
             "rt_cd": js.get("rt_cd"),
             "msg_cd": js.get("msg_cd"),
         }
+        if ack is not None:
+            result["krx_fwdg_ord_orgno"] = ack.branch_no
         if pilot is not None:
             result["krx_fwdg_ord_orgno"] = output.get("KRX_FWDG_ORD_ORGNO")
             if result["odno"] and outcome.last_http_status is not None:
@@ -743,6 +807,10 @@ class DomesticOrderClient:
             f"KRX_FWDG_ORD_ORGNO: {body['KRX_FWDG_ORD_ORGNO']}"
         )
 
+        from .domestic_attempt import current_attempt
+
+        attempt = current_attempt()
+        outcome = OrderSendOutcomeTracker() if attempt is not None else None
         js = await self._parent._request_with_rate_limit(
             "POST",
             self._parent._kis_url(constants.DOMESTIC_ORDER_CANCEL_URL),
@@ -755,8 +823,24 @@ class DomesticOrderClient:
             # but keep the no-double-submit policy uniform across order mutations.
             retry_request_errors=False,
             max_retries_override=0,
-            pre_send_hook=pre_send_hook,
+            pre_send_hook=_domestic_send_context(
+                pre_send_hook,
+                cano=cano,
+                product=acnt_prdt_cd,
+                venue=excg_id_dvsn_cd,
+                quantity=body["ORD_QTY"],
+                price=body["ORD_UNPR"],
+                symbol=stock_code,
+                side=order_type.lower(),
+                original_order_no=body["ORGN_ODNO"],
+                branch_no=body["KRX_FWDG_ORD_ORGNO"],
+            ),
+            **({"send_outcome": outcome} if outcome is not None else {}),
         )
+
+        if attempt is not None and outcome is not None:
+            protocol = outcome.protocol_evidence or {}
+            attempt.observe(protocol.get("status_code"), js)
 
         if js.get("rt_cd") != "0":
             msg_cd = js.get("msg_cd", "")

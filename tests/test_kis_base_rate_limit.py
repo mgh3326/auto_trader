@@ -199,6 +199,28 @@ class TestOrderPathNoDoubleSubmit:
         return client
 
     @pytest.mark.asyncio
+    async def test_429_without_retry_does_not_sleep(self, monkeypatch):
+        from app.services.brokers.kis.base import RateLimitExceededError
+
+        client = self._order_client(monkeypatch)
+        response = MagicMock(status_code=429, headers={"Retry-After": "3600"})
+        execute = AsyncMock(return_value=response)
+        sleep = AsyncMock()
+        monkeypatch.setattr(client, "_execute_http_request", execute)
+        monkeypatch.setattr("app.services.brokers.kis.base.asyncio.sleep", sleep)
+        with pytest.raises(RateLimitExceededError):
+            await client._request_with_rate_limit_with_headers(
+                "POST",
+                "https://host/uapi/domestic-stock/v1/trading/order-cash",
+                headers={},
+                json_body={},
+                max_retries_override=0,
+                api_name="order_korea_stock",
+            )
+        execute.assert_awaited_once()
+        sleep.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_no_retry_on_request_error_when_max_retries_zero(self, monkeypatch):
         client = self._order_client(monkeypatch)
         execute = AsyncMock(side_effect=httpx.ReadTimeout(""))

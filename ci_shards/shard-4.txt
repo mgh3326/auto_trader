@@ -207,6 +207,14 @@ tests/services/execution_intent_gateway/test_autonomous_decisions.py
 tests/services/execution_intent_gateway/test_followup_capability.py
 tests/services/execution_intent_gateway/test_intent_query.py
 tests/services/execution_intent_gateway/test_intent_schema.py
+tests/services/execution_intent_gateway/test_kis_live_forwarder.py
+tests/services/execution_intent_gateway/test_kis_live_transport_context.py
+tests/services/execution_intent_gateway/test_live_authority.py
+tests/services/execution_intent_gateway/test_live_kis_gateway.py
+tests/services/execution_intent_gateway/test_live_kis_migration.py
+tests/services/execution_intent_gateway/test_live_kis_schema.py
+tests/services/execution_intent_gateway/test_live_ledger_evidence.py
+tests/services/execution_intent_gateway/test_live_limits.py
 tests/services/execution_intent_gateway/test_upbit_forwarders.py
 tests/services/execution_intent_gateway/test_upbit_query.py
 tests/services/execution_ledger/test_fill_sinks.py

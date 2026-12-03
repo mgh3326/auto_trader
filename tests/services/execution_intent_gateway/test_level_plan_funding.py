@@ -445,13 +445,12 @@ def test_a_refused_child_does_not_release_what_the_intent_may_still_send() -> No
     )
 
 
-def test_a_child_proven_not_sent_leaves_no_capacity_and_holds_nothing() -> None:
+def test_a_child_proven_not_sent_preserves_unsent_capacity_and_cash_hold() -> None:
     intent = _intent()
     not_sent = _child("k", ChildState.NOT_SENT, order_no=None)
-    # The gateway's caps count it, so nothing more can be sent under this intent, and
-    # nothing was sent: the cash is free.
+    # No order was created, so the authorization remains usable and holds its cash.
     held = held_notional(intent, (not_sent,), LedgerEvidence(), now=NOW)
-    assert (held.amount_krw, held.basis) == (0, "released")
+    assert (held.amount_krw, held.basis) == (COST, "unsent")
 
 
 def test_an_uncertain_send_is_fully_held() -> None:

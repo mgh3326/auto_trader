@@ -65,25 +65,30 @@ class PostgresAccountControlStore:
                 await session.rollback()
         except Exception as exc:  # noqa: BLE001 - any read failure is a freeze
             raise KillSwitchReadError("account control read failed") from exc
-        if values is None:
-            raise KillSwitchReadError("account control row is missing")
-        raw_mode, reason, updated_by, updated_at = values
-        if raw_mode == DAILY_LOSS_FREEZE_MODE:
-            # hk 7119: the daily-loss freeze blocks like GLOBAL_FREEZE; the
-            # stored reason keeps the cause visible.
-            return KillSwitchState(
-                mode=KillMode.GLOBAL_FREEZE,
-                reason=f"{DAILY_LOSS_FREEZE_MODE}: {reason}",
-                updated_by=updated_by,
-                updated_at=updated_at,
-            )
+        return _state_from_row(values)
+
+    async def read_for_send(
+        self, session: AsyncSession, *, account: str
+    ) -> KillSwitchState:
+        """Hold the account row against freeze writers until the caller ends its transaction."""
+        if self._account != account:
+            raise KillSwitchReadError("unexpected account control row")
         try:
-            mode = KillMode(raw_mode)
-        except ValueError as exc:
-            raise KillSwitchReadError("account control mode is unknown") from exc
-        return KillSwitchState(
-            mode=mode, reason=reason, updated_by=updated_by, updated_at=updated_at
-        )
+            found = (
+                await session.execute(
+                    select(
+                        ExecutionAccountControl.mode,
+                        ExecutionAccountControl.reason,
+                        ExecutionAccountControl.updated_by,
+                        ExecutionAccountControl.updated_at,
+                    )
+                    .where(ExecutionAccountControl.account == account)
+                    .with_for_update(read=True)
+                )
+            ).first()
+        except Exception as exc:  # noqa: BLE001 - a failed lock cannot authorize
+            raise KillSwitchReadError("account control lock failed") from exc
+        return _state_from_row(None if found is None else tuple(found))
 
     async def set_mode(
         self, *, mode: KillMode, reason: str, updated_by: str
@@ -98,6 +103,29 @@ class PostgresAccountControlStore:
             )
             await session.commit()
         return state
+
+
+def _state_from_row(values: tuple | None) -> KillSwitchState:
+    """Decode both the ordinary read and the transaction-held send read."""
+    if values is None:
+        raise KillSwitchReadError("account control row is missing")
+    raw_mode, reason, updated_by, updated_at = values
+    if raw_mode == DAILY_LOSS_FREEZE_MODE:
+        # hk 7119: the daily-loss freeze blocks like GLOBAL_FREEZE; the
+        # stored reason keeps the cause visible.
+        return KillSwitchState(
+            mode=KillMode.GLOBAL_FREEZE,
+            reason=f"{DAILY_LOSS_FREEZE_MODE}: {reason}",
+            updated_by=updated_by,
+            updated_at=updated_at,
+        )
+    try:
+        mode = KillMode(raw_mode)
+    except ValueError as exc:
+        raise KillSwitchReadError("account control mode is unknown") from exc
+    return KillSwitchState(
+        mode=mode, reason=reason, updated_by=updated_by, updated_at=updated_at
+    )
 
 
 async def set_account_mode(

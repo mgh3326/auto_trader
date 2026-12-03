@@ -10,7 +10,8 @@ query cannot write even by accident.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+import os
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -29,6 +30,7 @@ from app.schemas.execution_intent import (
     ExecutionIntentV3,
     LevelPlanIntentV3,
     LevelPlanReduceIntentV3,
+    LiveKisLevelPlanIntentV3,
     contract_digest,
 )
 from app.services.execution_intent_gateway.decisions import (
@@ -50,7 +52,7 @@ Decide = Callable[[IntentSnapshot, Sequence[ChildSnapshot]], Decision]
 
 
 class IntentNotStorable(ValueError):
-    """The intent is already expired or its authorization window is too long."""
+    """The intent cannot be stored under its current authorization."""
 
 
 class IntentConflict(ValueError):
@@ -90,8 +92,16 @@ class GatewayReader(Protocol):
 
 
 class GatewayStore(Protocol):
+    async def read_intent_journal(self, intent_id: UUID) -> IntentJournal | None: ...
+
     async def reserve(
-        self, request: Child, *, request_digest: str, decide: Decide, now: datetime
+        self,
+        request: Child,
+        *,
+        request_digest: str,
+        decide: Decide,
+        now: datetime,
+        refuse_new: Refusal | None = None,
     ) -> Reservation: ...
 
     async def finish(
@@ -249,11 +259,13 @@ class SqlAlchemyGatewayStore:
         session_factory: Callable[[], AsyncSession],
         *,
         plan_guard: PlanGuard | None = None,
+        environment: Mapping[str, str] | None = None,
     ) -> None:
         self._session_factory = session_factory
         # hk 6991: decides a v3 child under the plan row lock, inside the
         # reservation transaction. Without it every v3 submit/amend is refused.
         self._plan_guard = plan_guard
+        self._environment = os.environ if environment is None else environment
 
     async def store_intent(
         self,
@@ -262,6 +274,7 @@ class SqlAlchemyGatewayStore:
             | ExecutionIntentV3
             | LevelPlanIntentV3
             | LevelPlanReduceIntentV3
+            | LiveKisLevelPlanIntentV3
         ),
         *,
         now: datetime,
@@ -273,6 +286,15 @@ class SqlAlchemyGatewayStore:
         """
         if intent.expires_at <= now or intent.expires_at - now > MAX_INTENT_LIFETIME:
             raise IntentNotStorable("intent expiry is outside the allowed window")
+        from app.services.execution_intent_gateway.live_authority import (
+            SqlStrategyReader,
+            check_live_strategy,
+            kis_live_enabled,
+        )
+
+        live_kis = isinstance(intent, LiveKisLevelPlanIntentV3)
+        if live_kis and not kis_live_enabled(self._environment):
+            raise IntentNotStorable(Refusal.KIS_LIVE_DISABLED.value)
         digest = contract_digest(intent)
         inventory = intent.inventory
         plan_values: dict[str, Any] = {}
@@ -320,7 +342,26 @@ class SqlAlchemyGatewayStore:
                 "plan_session": reduce_binding.session,
                 "invalidation_price_krw": None,
             }
+        elif isinstance(intent, LiveKisLevelPlanIntentV3):
+            binding = intent.level_plan
+            plan_values = {
+                "level_plan_id": binding.plan_id,
+                "level_plan_batch_id": binding.batch_id,
+                "scoring_run_id": binding.scoring_run_id,
+                "level_plan_side": binding.side,
+                "level_plan_leg": binding.leg,
+                "level_plan_delivery": binding.delivery,
+                "plan_version": binding.plan_version,
+                "plan_account_ref": binding.account_ref,
+                "plan_venue": binding.venue,
+                "plan_session": binding.session,
+                "invalidation_price_krw": binding.invalidation_price_krw,
+            }
         async with self._session_factory() as session:
+            if live_kis and not await check_live_strategy(
+                SqlStrategyReader(session), strategy=intent.strategy, market="kr"
+            ):
+                raise IntentNotStorable(Refusal.STRATEGY_NOT_LIVE.value)
             await session.execute(
                 insert(ExecutionIntent)
                 .values(
@@ -352,6 +393,8 @@ class SqlAlchemyGatewayStore:
                     ExecutionIntent.id == intent.intent_id
                 )
             )
+            if live_kis and not kis_live_enabled(self._environment):
+                raise IntentNotStorable(Refusal.KIS_LIVE_DISABLED.value)
             await session.commit()
         if stored != digest:
             raise IntentConflict("intent id is stored with different contents")
@@ -367,7 +410,13 @@ class SqlAlchemyGatewayStore:
         return None if row is None else _child_snapshot(row)
 
     async def reserve(
-        self, request: Child, *, request_digest: str, decide: Decide, now: datetime
+        self,
+        request: Child,
+        *,
+        request_digest: str,
+        decide: Decide,
+        now: datetime,
+        refuse_new: Refusal | None = None,
     ) -> Reservation:
         key = request.idempotency_key
         async with self._session_factory() as session:
@@ -393,6 +442,10 @@ class SqlAlchemyGatewayStore:
             if existing is not None:
                 await session.rollback()
                 return _replay_or_conflict(existing, request_digest)
+
+            if refuse_new is not None:
+                await session.rollback()
+                return Reservation(refusal_without_row=refuse_new)
 
             rows = await session.scalars(
                 select(ExecutionChildRequest)
