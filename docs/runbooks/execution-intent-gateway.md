@@ -8,11 +8,14 @@ The route is off by default. Merging the code enables nothing, and no scheduler 
 
 ## Before you schedule a run
 
-Every item must hold. Code availability alone does not satisfy the operator steps.
+Every item must hold. Code availability alone does not satisfy the operator steps. Rows 5–8
+belong to the coordinated evidence route (`docs/contracts/rob-1263-kis-coordination-adapter.md`),
+which an ordinary mock submit does not use since hk 3741; they apply only if the operator
+installs that route.
 
 | # | Precondition | Owner | State |
 |---|---|---|---|
-| 1 | A KR mock coordination route is installed. Without it, every submit ends `uncertain` and no order is sent | Operator. A separate, approval-gated decision: `docs/contracts/rob-1263-kis-coordination-adapter.md` §6 and §10 | **Not done** |
+| 1 | ~~A KR mock coordination route is installed.~~ **Not a precondition since hk 3741** (`decision/2026-11-09/kis-mock-like-live`): a general KR mock place/cancel does not use the coordinated route or the writer lease. It reserves its `idempotency_key` in the `kis_mock` scope before sending and, if the send result is unclear, keeps the reservation and never resends | — | Not required |
 | 2 | fillwire has a live book feed and ledger fills, its `execmock` send-mode refusal is removed, and its `Query` calls the [query endpoint](#what-the-route-serves) | fillwire PR | **Not done** |
 | 3 | The ROB-1440 migration `20261101_rob1440_intent_gw` is applied | Operator | Check with `uv run alembic current` |
 | 4 | One intent is stored through `SqlAlchemyGatewayStore.store_intent`: `account = "kis_mock"`, 1 share, `max_notional_krw` below 100,000, expiry within 30 minutes | Operator | Per run |
@@ -47,7 +50,7 @@ row to canonical defaults (plus any still-configured fingerprint), BLOCKED
 with writer/auto false and E3 policy/cap/owner/canary bindings removed; no
 recurrence is authorized.
 
-Until item 1 holds, the route can run, but it cannot place an order. That is the expected result, and you can use it to check the wiring.
+Since hk 3741 the route places a KR mock order without the coordination route, provided the intent, the gates and the kill switch allow it. Use a first run with one share to check the wiring.
 
 ## Inspect surviving dispatch claims
 
@@ -232,11 +235,10 @@ becomes one immutable v3 intent bound to its scoring run, batch, plan row and pl
 version. The rules, refusal codes and the order-status read before any cancel are
 in `docs/agent-contracts/broker-and-ledger-contracts.md` (the hk 8004 section).
 
-- **Not wired to a route or a scheduler.** `issue_level_plan_intent` is a library
-  function, like the daily_plan issuer. Nothing calls it from the loopback route;
-  a caller (Fillwire hk 7465 through a later route) must be decided and reviewed
-  separately. Applying `20261202_hk8004_level_intent` is an operator step and
-  changes no behaviour by itself.
+- **Issued through the loopback route (hk 8214), not by a scheduler.**
+  `issue_level_plan_intent` is called by `POST /execution-intents/level-plans/{plan_id}/versions/{version}/intents`
+  (next section); nothing schedules it. Applying `20261202_hk8004_level_intent` is an
+  operator step and changes no behaviour by itself.
 - **Dry replay** (no database, no broker, no environment change):
 
   ```bash
@@ -285,3 +287,48 @@ in `docs/agent-contracts/broker-and-ledger-contracts.md` (the hk 8004 section).
     `ledger_filled_qty_lower_bound_reason`) only when the fills cannot be tied to the
     order for certain or the evidence carries none (`no_ledger_evidence`); treat `null`
     as "do not size from it yet".
+
+## Issuing the intents of a level plan version (hk 8214)
+
+`POST /execution-intents/level-plans/{plan_id}/versions/{version}/intents` runs the
+hk 8004/8063 issuer for one stored `public.level_plans` row and answers with the intent
+id of each leg. Fillwire stratrun (hk 8215) calls it, then sends the entry order with
+the journal key it returns (`lps:<intent_id>`).
+
+- **Gates, in order, before any read:** `EXECUTION_INTENT_GATEWAY_ROUTE_ENABLED`
+  (off: 404), the token (403/401), `EXECUTION_INTENT_GATEWAY_ENABLED=true` (else 403
+  `gateway_disabled`) and the confirm header `X-Execution-Intent-Confirm:
+  lp:<plan_id>:<version>` (else 403 `confirm_required`). Issuing may send the cancel of
+  the plan's own working order, so it takes the same per-call confirmation as a child.
+- **Body** (closed; any other field is 422): `position` (the broker-confirmed holding,
+  default 0); for a reduce row also `delivery` (`pre_submit` or `trigger`) and `legs`
+  (`target`, `stop`; each with `sellable` and, for a triggered leg, the `quote` that
+  fired it). A buy row takes no `delivery` or `legs`. The body cannot name an account,
+  price or quantity: the account is the configured kis_mock account, everything else
+  is the plan row's.
+- **Answer** (200): `intents[]`, one per leg (`leg` is null for a buy). Each is
+  `status: issued | existing | refused`. `issued` and `existing` carry `intent_id`,
+  `journal_key`, `expires_at`, `max_quantity`, `limit_price_krw` and, for a reduce,
+  `order_price`. `refused` carries the issuer's closed `reason` and `detail`. 404 means
+  no such plan (`plan_not_found`) or the row is not that version
+  (`plan_version_not_found`); 422 is a bad body (`duplicate_leg`); 503 is an
+  unavailable store.
+- **Idempotent.** The intent id is a function of (market, symbol, plan version, KST
+  issue day, leg). Asking again for the same version on the same day returns
+  `existing` with the same `intent_id` and `journal_key`; it never stores a second
+  intent and the E1 journal replays the first answer for a repeated order key.
+- **Superseded versions are refused.** If a newer version of the symbol exists the
+  answer is `refused / plan_version_stale` and nothing is stored. The gateway repeats
+  the rule at reservation and just before sending.
+- **Expiry rule.** `expires_at` = the earlier of the plan's own `valid_until` and the
+  close of the KRX regular session of the **KST issue day**. A plan is valid for
+  several sessions; an intent is not, and it is never more than 24 hours out, so the E1
+  insert trigger (`20261101_rob1440_intent_gw`) is untouched. While the plan stays
+  active, ask again on the next session day: that is a new intent (new id) that
+  expires at that day's close. A holiday, a day the calendar cannot classify, or a
+  request at or after the close is `refused / session_closed` or `calendar_unknown`.
+  Open the next session's intent before its open if the order is to rest from the
+  start; the issue day is the KST date of the request.
+- The served gateway now carries the v3 plan guard (it was built without one, so every
+  v3 submit was refused `plan_guard_unavailable`), which is what lets the entry order
+  of an issued intent reach the forwarder.

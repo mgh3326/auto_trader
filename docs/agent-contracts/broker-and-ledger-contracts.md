@@ -617,6 +617,16 @@ level plan(`public.level_plans`, hk 7464/8002/8003)의 한 버전 행 하나가 
 - **드라이 재생**: `uv run python -m scripts.level_plan_intent_replay --plans <level-plans/v2 응답> --account-ref acct_… --now <ISO+offset> [--events FILE] [--expect-sends N]` — 실제 발급기·게이트웨이를 메모리 저널·메모리 원장·세지만 보내지 않는 forwarder 위에서 돌려 중복·재연결·새 버전·정산을 재생하고 전송 수를 출력한다. DB·브로커·환경 변경 없음, 스케줄러 없음.
 - **테스트**: `tests/services/execution_intent_gateway/test_level_plan_issuer.py`(결속 저장·코드별 거부·대체·결정성·상태 읽기 후 취소), `test_level_plan_trigger.py`(실제 게이트웨이: 중복·재연결·다른 키·대체·pre-send 경합·취소 후 교체), `test_level_plan_replay.py`(CLI), `test_level_plan_migration.py`(CHECK 를 SQLite 로 평가), `test_level_plan_intent_db.py`(CI: SQL 읽기·CHECK·SQL 가드).
 
+**v3 의도 — level plan 발급 라우트와 만기 규칙 (hk 8214)**:
+
+hk 8004/8063 발급기를 loopback 라우트에서 부른다. 게이트·`LOCKED_ENVELOPE`·`MAX_INTENT_NOTIONAL_KRW`·E1 insert 트리거(24시간 상한)·마이그레이션은 바뀌지 않았고 계좌는 여전히 `kis_mock`/KRX 한 곳이다. 라우트는 주문을 보내지 않는다(발급기가 자기 작업 중 주문의 취소만 게이트웨이에 넘긴다).
+
+- **plan guard 배선**: 서빙 게이트웨이(`get_intent_gateway`)가 `SqlPlanGuard` 를 게이트웨이와 `SqlAlchemyGatewayStore` 양쪽에 건다. 이전에는 둘 다 없어서 모든 v3 submit/amend 가 `plan_guard_unavailable` 로 거부됐다(`store.py`). 예약(저장소 트랜잭션 안)과 송신 직전(게이트웨이) 두 곳의 판정은 그대로다.
+- **라우트** `POST /execution-intents/level-plans/{plan_id}/versions/{version}/intents`: 게이트는 `ROUTE_ENABLED`(404) → 토큰(403/401) → `EXECUTION_INTENT_GATEWAY_ENABLED` 정확히 `true`(403 `gateway_disabled`) → confirm 헤더 `lp:<plan_id>:<version>`(403 `confirm_required`) → 본문 검증(닫힌 본문, 미지 필드 422), 모두 DB 접근 전이다. 본문은 `position`·(reduce) `delivery`·`legs[{leg, sellable, quote}]` 뿐이고 계좌·가격·수량을 이름 붙일 수 없다. 계좌 참조는 서버가 설정의 kis_mock 계좌에서 유도한다(`account_unassigned`). 응답 200 의 `intents[]` 는 레그마다 `issued|existing|refused`(+ 닫힌 `REFUSAL_CODES` 사유)와 `intent_id`·`journal_key`(`lps:<intent_id>`)·`expires_at`·`order_price` 이다. plan 없음/버전 불일치는 404, 레그 중복은 422, 저장소 장애는 503(추측하지 않는다).
+- **멱등**: 의도 id 는 (market, symbol, plan_version, KST 발급일, 레그)의 함수이므로 같은 날 같은 버전을 다시 발급하면 같은 id 의 저장된 의도(`existing`)를 돌려주고 두 번째 의도를 저장하지 않는다. 대체된 버전(같은 시장·종목의 더 높은 `plan_version`)은 `plan_version_stale` 로 거부되고 아무것도 저장하지 않는다.
+- **만기 규칙**: 의도의 `expires_at` = min(plan `valid_until`, **발급일(KST)의 KRX 정규장 마감**). plan 은 5세션 유효하지만 의도는 그 날 마감까지이고 24시간을 넘지 않아 E1 트리거를 바꿀 필요가 없다. plan 이 active 인 동안은 다음 세션 날짜에 다시 발급해 새 의도(새 id, 그 날 마감 만기)를 얻는다. 휴장일·달력 미상·마감 시각 이후 요청은 `session_closed`/`calendar_unknown` 거부이고 의도를 저장하지 않는다.
+- **테스트**: `tests/services/execution_intent_gateway/test_level_plan_http_route.py`(plan guard 배선, 라우트로 v3 submit 이 forwarder 에 도달, 멱등·대체·게이트, 세션 경계·휴장·다음 세션 재발급). `test_http_route.py` 의 닫힌 라우트 목록에 이 라우트 하나가 더해졌다.
+
 **v3 의도 — level plan 매수의 현금 예약과 예산 우선순위 (hk 8027, 방향 `decision/2026-12-02/sell-target-first` §6)**:
 
 hk 8004 발급기를 매수에 그대로 쓰고 둘만 더한다. 계좌·게이트·상한·`LOCKED_ENVELOPE`·`MAX_INTENT_NOTIONAL_KRW`·실계좌 경로는 바뀌지 않았고 주문은 여전히 `kis_mock`/KRX 한 곳이다. 순수 규칙은 `app/services/execution_intent_gateway/level_plan_funding.py`(DB·브로커·시계 없음), 잠금·현금 읽기·기록은 `level_plan_funding_io.py`, 배선은 `level_plan_issuer.issue_level_plan_intents`(요청 여러 개)와 그 한 건짜리 `issue_level_plan_intent`다. 발급기는 이제 `funding`(현금 읽기·계좌 잠금·기록기) 인자가 **필수**다 — 현금 확인 없는 발급 경로가 기본값으로 남지 않게 한다.
