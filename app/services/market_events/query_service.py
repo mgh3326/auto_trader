@@ -339,6 +339,8 @@ class MarketEventsQueryService:
                     source_url=row.source_url,
                     fiscal_year=row.fiscal_year,
                     fiscal_quarter=row.fiscal_quarter,
+                    first_received_at=row.first_received_at,
+                    updated_at=row.updated_at,
                     held=None,
                     watched=None,
                     values=[_value_response(v) for v in value_rows],

@@ -180,6 +180,7 @@ async def test_news_company_success_maps_payload(monkeypatch):
     assert result["market"] == "us"
     assert result["source"] == "finnhub"
     assert result["count"] == 1
+    assert result["provider_attempts"] == 1
     item = result["news"][0]
     assert item["title"] == _NEWS_ITEM["headline"]
     assert item["source"] == "Reuters"
@@ -195,6 +196,26 @@ async def test_news_company_success_maps_payload(monkeypatch):
     assert item["summary"] == _NEWS_ITEM["summary"]
     assert item["sentiment"] == {"score": 0.62}
     assert item["related"] == "AAPL"
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_provider_attempt_count_includes_finnhub_retry(monkeypatch):
+    responses = iter([httpx.Response(503), httpx.Response(200, json=[_NEWS_ITEM])])
+    attempts = 0
+
+    async def handler(_request: httpx.Request) -> httpx.Response:
+        return next(responses)
+
+    def count_attempt() -> None:
+        nonlocal attempts
+        attempts += 1
+
+    _install_transport(monkeypatch, handler)
+    result = await finnhub_news.fetch_news_finnhub(
+        "aapl", "us", 10, max_attempts=2, on_attempt=count_attempt
+    )
+    assert attempts == result["provider_attempts"] == 2
 
 
 @pytest.mark.asyncio

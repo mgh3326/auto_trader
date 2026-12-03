@@ -44,6 +44,7 @@ import asyncio
 import datetime
 import logging
 import os
+from collections.abc import Callable
 from typing import Any
 
 import httpx
@@ -176,6 +177,7 @@ async def fetch_news_finnhub(
     *,
     timeout_s: float | None = None,
     max_attempts: int | None = None,
+    on_attempt: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     """Fetch and normalize Finnhub news using the existing MCP response shape.
 
@@ -223,6 +225,7 @@ async def fetch_news_finnhub(
         }
 
     news_items: list[dict[str, Any]] = []
+    provider_attempts = 0
     async for attempt in AsyncRetrying(
         stop=stop_after_attempt(max(1, attempts)),
         wait=FINNHUB_NEWS_RETRY_WAIT,
@@ -236,6 +239,9 @@ async def fetch_news_finnhub(
                 raise TimeoutError(
                     f"non-positive attempt timeout ({per_attempt_timeout}s)"
                 )
+            provider_attempts += 1
+            if on_attempt is not None:
+                on_attempt()
             # ROB-1384 r7 (R6-F1): converted exceptions are RAISED outside
             # the except block so neither __cause__ nor __context__ keeps
             # the raw httpx/h11 exception (which can echo key material,
@@ -379,6 +385,7 @@ async def fetch_news_finnhub(
         "source": "finnhub",
         "count": len(result_items),
         "news": result_items,
+        "provider_attempts": provider_attempts,
     }
 
 
