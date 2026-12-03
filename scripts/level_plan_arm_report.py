@@ -74,14 +74,11 @@ def summarize_styles(groups, *, start: datetime, end: datetime, rate: Decimal) -
         recorded_at = datetime.fromisoformat(entry.meta["recorded_at"])
         eligible = start <= recorded_at < end
         broker_observed_at = entry.meta.get("broker_observed_at")
-        # The supported rollback image stamps first fill, but not first broker
-        # observation. A proved fill gives an upper bound on when it was sent.
-        sent_at = (
-            datetime.fromisoformat(broker_observed_at)
-            if broker_observed_at is not None
-            else entry.opened_at
+        sent = (
+            bool(entry.broker_order_id)
+            and broker_observed_at is not None
+            and datetime.fromisoformat(broker_observed_at) < end
         )
-        sent = bool(entry.broker_order_id) and sent_at is not None and sent_at < end
         filled = (
             sent
             and entry.opened_at is not None

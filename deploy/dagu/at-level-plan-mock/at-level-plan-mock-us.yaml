@@ -15,7 +15,8 @@
 # are operator work.
 # Pair this revision with a deployed digest that supports --order-style. Pause
 # the DAG while switching the digest and its matching DAG revision together.
-# Use only a rollback image listed in the broker/ledger rollback contract.
+# After order-style journal rows exist, keep a style-aware image. To back out,
+# disable the executor as described in the broker/ledger rollback contract.
 description: "Level plan mock executor: Alpaca paper entries, targets and stops for US sessions"
 schedule:
   - "CRON_TZ=America/New_York * 4-19 * * 1-5"

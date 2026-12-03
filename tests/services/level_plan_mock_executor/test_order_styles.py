@@ -192,7 +192,7 @@ async def test_single_style_places_target_without_waiting_for_peer(monkeypatch, 
     assert sell.limit_price == plan.target_price
 
 
-async def test_rollback_reader_can_partition_passive_and_marketable_by_arm(monkeypatch):
+async def test_journal_reader_partitions_passive_and_marketable_by_arm(monkeypatch):
     from app.services.level_plan_mock_executor.journal import (
         build_episodes,
         client_order_id,
@@ -384,15 +384,16 @@ async def test_marketable_stop_waits_for_crossing_passive_entry_to_cancel(
     assert env.fake.cancels == [target.client_order_id, passive_id]
 
 
-async def test_report_counts_fill_written_by_supported_rollback_image(monkeypatch):
+async def test_report_requires_broker_observation_timestamp_for_sent_entries(
+    monkeypatch,
+):
     env, _ = setup(monkeypatch)
     start = env.fake.now
     await execute("passive")
     buy, _ = env.fake.submitted
     entry = env.recorder.rows[buy.client_order_id]
-    # The older evidence writer recorded the ID, first fill time and fill qty.
+    # A fill timestamp cannot replace the recorded broker observation.
     del entry.meta["broker_observed_at"]
-    del entry.meta["entry_fill_prices"]
     result = level_plan_arm_report.summarize(
         env.recorder.rows.values(),
         venue=VENUE,
@@ -400,5 +401,5 @@ async def test_report_counts_fill_written_by_supported_rollback_image(monkeypatc
         end=start + timedelta(days=1),
     )
     passive = result["order_styles"]["passive"]
-    assert passive["entries_sent"] == passive["broker_fills"] == 1
-    assert passive["fill_rate"] == "1"
+    assert passive["entries_sent"] == passive["broker_fills"] == 0
+    assert passive["fill_rate"] is None
