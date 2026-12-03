@@ -541,3 +541,35 @@ async def test_unresolved_expiry_retries_reads_then_returns_failure(
     assert await cli.once(args) == 3
     assert scan.await_count == 5
     assert sleep.await_count == 3
+
+
+@pytest.mark.parametrize("affected", [True, False])
+def test_rejected_nxt_frame_cannot_prove_a_missed_fill(tmp_path, affected):
+    start = at_kst(DAY, time(16))
+    end = start + timedelta(minutes=5)
+    write_tape(
+        tmp_path,
+        [
+            book_line(time(16), [(103, 1)], [(99, 1)]),
+            book_line(
+                time(16, 2),
+                (),
+                (),
+                symbol=SYMBOL if affected else "005930",
+                raw="0|H0NXASP0|001|truncated",
+            ),
+            krx_line(time(16, 4, 30)),
+        ],
+    )
+    tape = read_book_tape(tmp_path, DAY, [SYMBOL])[SYMBOL]
+    _, ((_, passive), (_, marketable)) = replay(
+        Entry(1, SYMBOL, D(100), D(105), start, end),
+        tape,
+        opens_at=start,
+        closes_at=end,
+        observed_at=end,
+    )
+    assert marketable.status == "fillable"
+    assert passive.status == ("undeterminable" if affected else "not_fillable")
+    if affected:
+        assert passive.reason == "rejected_book_in_window"

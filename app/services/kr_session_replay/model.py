@@ -151,6 +151,8 @@ class QuoteTape:
     and the next book after it. ``covered_until`` is the last receipt time of
     any row in the files read; after it nothing is known. ``None`` means the
     coverage is unknown and nothing after the last book is treated as known.
+    A receipt in ``rejected_books`` invalidates the book from that receipt until
+    the next valid book for the symbol.
     """
 
     status: str
@@ -159,6 +161,7 @@ class QuoteTape:
     evidence: dict | None = None
     resyncs: tuple[datetime, ...] = ()
     covered_until: datetime | None = None
+    rejected_books: tuple[datetime, ...] = ()
 
 
 __all__ = [

@@ -248,6 +248,7 @@ class _Accumulator:
     symbols: frozenset[str]
     books: dict[str, list[Quote]] = field(default_factory=dict)
     resyncs: list[ResyncRow] = field(default_factory=list)
+    rejected_books: list[tuple[datetime, str | None]] = field(default_factory=list)
     rejected: dict[str, int] = field(default_factory=dict)
     rows_read: int = 0
     rows_in_day: int = 0
@@ -266,6 +267,25 @@ def _received_of(row: ParsedRow) -> datetime:
     return row.quote.received_at if isinstance(row, BookRow) else row.received_at
 
 
+def _rejected_book(line: str) -> tuple[datetime, str | None] | None:
+    """Recover only the envelope of an unreadable NXT book."""
+    try:
+        obj = json.loads(line)
+        if (
+            not isinstance(obj, dict)
+            or obj.get("kind") not in ("book", "frame_error")
+            or obj.get("venue") != NXT_VENUE
+            or obj.get("tr") != NXT_TR
+            or obj.get("market") not in (None, "kr")
+        ):
+            return None
+        received = _received_at(obj.get("received_at"))
+    except ValueError:
+        return None
+    symbol = obj.get("symbol")
+    return received, symbol if isinstance(symbol, str) and symbol else None
+
+
 def collect_rows(
     lines: Iterable[str], day: date, symbols: Sequence[str]
 ) -> _Accumulator:
@@ -279,6 +299,12 @@ def collect_rows(
             rows = parse_line(line)
         except RowRejected as exc:
             acc.rejected[exc.reason] = acc.rejected.get(exc.reason, 0) + 1
+            marker = _rejected_book(line)
+            if marker is not None and marker[0].astimezone(KST).date() == day:
+                received, symbol = marker
+                acc.rejected_books.append(
+                    (received, None if exc.reason == "symbol_mismatch" else symbol)
+                )
             continue
         if _received_of(rows[0]).astimezone(KST).date() != day:
             continue
@@ -330,6 +356,13 @@ def tapes_from_rows(
                 if row.symbol is None or row.symbol == symbol
             )
         )
+        rejected_books = tuple(
+            sorted(
+                received
+                for received, owner in acc.rejected_books
+                if owner in (None, symbol)
+            )
+        )
         out[symbol] = QuoteTape(
             status="available",
             reason=None,
@@ -337,6 +370,7 @@ def tapes_from_rows(
             evidence={**common, "nxt_books": len(quotes), "resyncs": len(resyncs)},
             resyncs=resyncs,
             covered_until=acc.last,
+            rejected_books=rejected_books,
         )
     return out
 
