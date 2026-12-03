@@ -10,6 +10,8 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from sqlalchemy import text
+
 from app.schemas.execution_intent import AmendChild, CancelChild, SubmitChild
 from app.services.execution_intent_gateway.decisions import (
     ChildState,
@@ -153,20 +155,22 @@ class _EdgeGate:
                     )
 
         try:
-            if session is not None:
-                await session.rollback()
-        except Exception as exc:  # noqa: BLE001 - cleanup cannot discard a broker result
-            logger.warning(
-                "kis live rollback failed: error_class=%s", type(exc).__name__
-            )
-            await invalidate()
-        try:
-            await cm.__aexit__(None, None, None)
-        except Exception as exc:  # noqa: BLE001 - cleanup cannot discard a broker result
-            logger.warning(
-                "kis live session close failed: error_class=%s", type(exc).__name__
-            )
-            await invalidate()
+            try:
+                if session is not None:
+                    await session.rollback()
+            except Exception as exc:  # noqa: BLE001 - preserve the broker outcome
+                logger.warning(
+                    "kis live rollback failed: error_class=%s", type(exc).__name__
+                )
+                await invalidate()
+        finally:
+            try:
+                await cm.__aexit__(None, None, None)
+            except Exception as exc:  # noqa: BLE001 - preserve the broker outcome
+                logger.warning(
+                    "kis live session close failed: error_class=%s", type(exc).__name__
+                )
+                await invalidate()
 
     async def __call__(self) -> None:
         from app.services.brokers.kis.pre_send import PreSendFreshnessError
@@ -219,12 +223,39 @@ class _EdgeGate:
             return Refusal.STRATEGY_NOT_LIVE.value
         if not await self.owner.session_allowed(self.intent):
             return Refusal.SESSION_CLOSED.value
+        if self.intent.level_plan_id is None or self.intent.plan_version is None:
+            return Refusal.PLAN_VERSION_STALE.value
+        from app.services.execution_intent_gateway.level_plan_source import (
+            latest_level_plan_version,
+        )
+
+        await self._session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 7464))"),
+            {"key": f"level-plan:kr:{self.intent.symbol}"},
+        )
+        latest = await latest_level_plan_version(
+            self._session, market="kr", symbol=self.intent.symbol
+        )
+        if latest != self.intent.plan_version:
+            return Refusal.PLAN_VERSION_STALE.value
+        try:
+            kill = await self.owner.kill_switch.read_for_send(
+                self._session, account="kis_live_kr"
+            )
+        except Exception as exc:  # noqa: BLE001 - a failed row lock is a freeze
+            logger.error(
+                "kis live control lock failed: error_class=%s", type(exc).__name__
+            )
+            return Refusal.SUBMISSIONS_KILLED.value
+        if kill.mode is not KillMode.ACTIVE:
+            return Refusal.SUBMISSIONS_KILLED.value
+        if not await reader.send_lock_still_owned(
+            self.intent.strategy, plan_symbol=self.intent.symbol
+        ):
+            return Refusal.STRATEGY_UNAVAILABLE.value
+        # The checks below are synchronous and follow the last database wait.
         if not kis_live_enabled(self.owner.environment):
             return Refusal.KIS_LIVE_DISABLED.value
-        if (
-            await read_effective_kill_switch(self.owner.kill_switch)
-        ).mode is not KillMode.ACTIVE:
-            return Refusal.SUBMISSIONS_KILLED.value
         if not self.owner._clock_in_session(self.intent):
             return Refusal.SESSION_CLOSED.value
         if self.owner.clock() >= self.intent.expires_at:
@@ -234,8 +265,6 @@ class _EdgeGate:
             return Refusal.ACCOUNT_MISMATCH.value
         if route != self.routed_venue:
             return Refusal.VENUE_UNAVAILABLE.value
-        if not await reader.send_lock_still_owned(self.intent.strategy):
-            return Refusal.STRATEGY_UNAVAILABLE.value
         return None
 
 
@@ -359,6 +388,7 @@ class KisLiveForwarder:
             quantity=request.quantity,
             price=request.limit_price_krw,
         )
+        attempt.on_http_completion = gate.close
         tracker = OrderSendOutcomeTracker()
         try:
             if (

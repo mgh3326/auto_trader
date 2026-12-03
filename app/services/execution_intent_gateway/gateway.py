@@ -433,7 +433,13 @@ class IntentGateway:
             intent.account == "kis_live"
             and not accepted
             and forwarded.broker_order_id is None
-            and forwarded.not_sent_reason in LIVE_NOT_SENT_REASONS
+            and (
+                forwarded.not_sent_reason in LIVE_NOT_SENT_REASONS
+                or (
+                    intent.schema_version == 3
+                    and forwarded.not_sent_reason == Refusal.PLAN_VERSION_STALE.value
+                )
+            )
         )
         state = (
             ChildState.NOT_SENT

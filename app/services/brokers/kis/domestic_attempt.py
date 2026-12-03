@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -58,10 +58,16 @@ def explicit_rejection(status: object, payload: object) -> bool:
 class DomesticSendAttempt:
     state: AttemptState = AttemptState.NOT_DISPATCHED
     accepted_response: bool = False
+    on_http_completion: Callable[[], Awaitable[None]] | None = None
 
     def dispatched(self) -> None:
         self.state = AttemptState.UNKNOWN
         self.accepted_response = False
+
+    async def http_finished(self) -> None:
+        callback, self.on_http_completion = self.on_http_completion, None
+        if callback is not None:
+            await callback()
 
     def observe(self, status: object, payload: object) -> None:
         if self.state is not AttemptState.UNKNOWN:

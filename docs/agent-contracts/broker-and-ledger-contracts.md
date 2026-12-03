@@ -703,6 +703,8 @@ hk 8004 발급기가 `reduce` 행도 받는다. 범위는 같다: `kis_mock`/KRX
 
 **승인 전략의 KIS live KR (hk 8219)**: `kis_live` forwarder는 v3 레벨 플랜 intent의 `strategy` 문자열과 정확히 일치하는 registry 항목이 child 예약·실제 전송 직전에 `live`이고 시장 `kr`을 포함해야 한다. 전송 시 registry 잠금을 해당 경계까지 유지한다. live 레벨 플랜 intent의 발급과 live 조회·최종 체결 증거 기록은 hk 8274 후속 범위이며 이 PR은 그 경로를 제공하지 않는다. 그 전까지 live 주문은 `filled`, 취소, 만료를 포함해 플랜 가드에서 모두 미종결이다. `EXECUTION_INTENT_GATEWAY_KIS_LIVE_ENABLED`는 정확히 `"true"`만 켜지고 기본 off다. 기존 E1 게이트·호출별 confirm, `kis_live_kr` kill 행 `ACTIVE`, 실제 요청 계좌의 지문, 기존 주문 가격·손실매도 가드는 그대로 필요하다. 취소는 전략 상태·kill·만료를 검사하지 않으며 같은 계좌 지문과 E1 저널 대상 결속을 확인한다.
 
+KRX 신규 송신 경계는 registry 잠금 → `level-plan:kr:<symbol>` 게시자 잠금 → `kis_live_kr` 행 `FOR SHARE` 순서로 같은 트랜잭션에서 잡는다. 게시자 잠금 아래 최신 플랜 버전을 다시 읽고, 두 advisory 잠금과 최초 백엔드의 소유를 마지막 DB 조회로 확인한다. 이후 동기적으로 정규장과 intent 만료를 재검사하고, 첫 HTTP 시도가 응답 또는 예외로 끝나는 즉시 잠금을 해제한다. 먼저 커밋된 동결·상위 버전은 송신을 막고, 송신이 잠금을 먼저 잡으면 동결·새 플랜 저장은 잠금 해제까지 기다린다. 잠금을 확인한 뒤 DB 백엔드가 죽는 경우까지 HTTP와 원자적으로 묶는 브로커 fencing은 없다. 이 추가 게시자 잠금은 KIS live에만 적용하며 위 kis_mock 경로의 경합 설명은 그대로다.
+
 KRX 정규장은 기존 국내 주문 경로로 보내며 선택된 KRX/SOR 경로를 저널 결과에 남긴다. NXT 적격 종목의 SOR day order는 기존 계약대로 KRX 마감 후 NXT 세션에서도 체결될 수 있다. E1 forwarder는 NXT 신규·취소·정정을 `venue_unavailable`로 거부한다. 기존 NXT 주문은 P2 runner가 관리하며 P2 공유 저널과 안전하게 통합하는 작업은 hk 8288로 옮겼다. 건별 상한은 1,000,000원이며 주당 1,500,000원 이하의 1주는 허용한다. registry 예산은 아직 상한에 읽지 않는다. 실전 Toss US와 US 레벨 플랜은 이 범위에 포함되지 않으며 US 주간거래는 기존 KIS P6에 남는다. 예약 저널을 먼저 커밋하고 송신 여부가 불명확한 키는 재송신하지 않는다.
 
 **upbit_live 계좌 (hk 5441, 설계 `docs/design/5438-go-execution-path.md` §2~§4·§8.2, 운영자 결정 `decision/2026-11-20/at-5438-d1-d19`)**:

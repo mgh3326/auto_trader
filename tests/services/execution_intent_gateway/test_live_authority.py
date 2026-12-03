@@ -127,6 +127,75 @@ async def test_sql_send_lock_proof_requires_original_backend_and_exact_lock(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "new_pid,strategy_held,plan_held,expected",
+    [
+        (101, True, True, True),
+        (102, True, True, False),
+        (101, False, True, False),
+        (101, True, False, False),
+    ],
+)
+async def test_live_send_proof_requires_both_exact_locks_on_original_backend(
+    new_pid, strategy_held, plan_held, expected
+):
+    class ProofSession(FakeSession):
+        async def execute(self, statement, params):
+            sql = str(statement)
+            self.statements.append((sql, params))
+            if "pg_locks" in sql:
+                return FakeResult((new_pid, strategy_held, plan_held))
+            if "pg_advisory_xact_lock" in sql:
+                return FakeResult((None, 101))
+            return FakeResult(self.row)
+
+    fake_db = ProofSession("read committed", ("level_plan.v1", "live", ["kr"]))
+    reader = SqlStrategyReader(fake_db, prove_send_lock=True)
+    assert await check_live_strategy(reader, strategy="level_plan.v1", market="kr")
+    assert (
+        await reader.send_lock_still_owned("level_plan.v1", plan_symbol="005930")
+        is expected
+    )
+    statement, params = fake_db.statements[-1]
+    assert "hashtextextended(:plan_key, 7464)" in statement
+    assert params == {
+        "key": "strategy:level_plan.v1",
+        "plan_key": "level-plan:kr:005930",
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "mode,expected",
+    [
+        ("ACTIVE", "ACTIVE"),
+        ("GLOBAL_FREEZE", "GLOBAL_FREEZE"),
+        ("DAILY_LOSS_FREEZE", "GLOBAL_FREEZE"),
+    ],
+)
+async def test_send_control_reads_the_exact_account_with_postgres_share_lock(
+    mode, expected
+):
+    from sqlalchemy.dialects import postgresql
+
+    from app.services.execution_intent_gateway.account_control import (
+        PostgresAccountControlStore,
+    )
+
+    class AccountSession:
+        async def execute(self, statement):
+            self.query = statement.compile(dialect=postgresql.dialect())
+            return FakeResult((mode, "test", "operator", None))
+
+    session = AccountSession()
+    store = PostgresAccountControlStore("kis_live_kr", lambda: None)
+    state = await store.read_for_send(session, account="kis_live_kr")
+    assert state.mode.value == expected
+    assert "FOR SHARE" in str(session.query)
+    assert "kis_live_kr" in session.query.params.values()
+
+
+@pytest.mark.asyncio
 async def test_sql_reader_refuses_an_isolation_level_that_can_hide_a_pause():
     session = FakeSession("repeatable read", ("level_plan.v1", "live", ["kr"]))
     assert not await check_live_strategy(

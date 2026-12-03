@@ -94,14 +94,31 @@ class SqlStrategyReader:
             return None
         return StrategyStage(strategy_id=row[0], stage=row[1], markets=row[2])
 
-    async def send_lock_still_owned(self, strategy: str) -> bool:
-        """Check the same backend still holds the exact lock acquired for send."""
+    async def send_lock_still_owned(
+        self, strategy: str, *, plan_symbol: str | None = None
+    ) -> bool:
+        """Check the original backend still holds the send's advisory locks."""
         if self._lock_pid is None:
             return False
+        wanted = "hashtextextended(:key, 7454) AS value"
+        plan_proof = ""
+        params = {"key": f"strategy:{strategy}"}
+        if plan_symbol is not None:
+            wanted += ", hashtextextended(:plan_key, 7464) AS plan_value"
+            plan_proof = (
+                ", EXISTS (SELECT 1 FROM pg_locks AS l, wanted AS w "
+                "WHERE l.locktype = 'advisory' AND l.pid = pg_backend_pid() "
+                "AND l.mode = 'ExclusiveLock' AND l.granted AND l.objsubid = 1 "
+                "AND CAST(l.classid AS bigint) = "
+                "((w.plan_value >> 32) & CAST(4294967295 AS bigint)) "
+                "AND CAST(l.objid AS bigint) = "
+                "(w.plan_value & CAST(4294967295 AS bigint)))"
+            )
+            params["plan_key"] = f"level-plan:kr:{plan_symbol}"
         row = (
             await self._session.execute(
                 text(
-                    "WITH wanted AS (SELECT hashtextextended(:key, 7454) AS value) "
+                    f"WITH wanted AS (SELECT {wanted}) "
                     "SELECT pg_backend_pid(), EXISTS ("
                     "SELECT 1 FROM pg_locks AS l, wanted AS w "
                     "WHERE l.locktype = 'advisory' AND l.pid = pg_backend_pid() "
@@ -109,12 +126,17 @@ class SqlStrategyReader:
                     "AND CAST(l.classid AS bigint) = "
                     "((w.value >> 32) & CAST(4294967295 AS bigint)) "
                     "AND CAST(l.objid AS bigint) = "
-                    "(w.value & CAST(4294967295 AS bigint)))"
+                    "(w.value & CAST(4294967295 AS bigint)))" + plan_proof
                 ),
-                {"key": f"strategy:{strategy}"},
+                params,
             )
         ).first()
-        return bool(row is not None and row[0] == self._lock_pid and row[1] is True)
+        return bool(
+            row is not None
+            and row[0] == self._lock_pid
+            and row[1] is True
+            and (plan_symbol is None or row[2] is True)
+        )
 
 
 async def check_live_strategy(

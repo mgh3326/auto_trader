@@ -856,6 +856,7 @@ class BaseKISClient:
                     await pre_send_hook()
                 if send_outcome is not None:
                     send_outcome.mark_dispatched()
+                attempt_evidence = None
                 if method.upper() == "POST" and api_name in {
                     "order_korea_stock",
                     "cancel_korea_order",
@@ -869,15 +870,19 @@ class BaseKISClient:
                 # started for this dispatch, it stays True across retries.
                 if _phase is not None:
                     _phase["http_started"] = True
-                response = await self._execute_http_request(
-                    client,
-                    method,
-                    url,
-                    headers=headers,
-                    params=params,
-                    json_body=json_body,
-                    timeout=timeout,
-                )
+                try:
+                    response = await self._execute_http_request(
+                        client,
+                        method,
+                        url,
+                        headers=headers,
+                        params=params,
+                        json_body=json_body,
+                        timeout=timeout,
+                    )
+                finally:
+                    if attempt_evidence is not None:
+                        await attempt_evidence.http_finished()
                 if _phase is not None:
                     _phase["response_seen"] = True
                 status_code = _safe_status_code(response)

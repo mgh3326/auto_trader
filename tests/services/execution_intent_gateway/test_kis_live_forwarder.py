@@ -1,5 +1,6 @@
 """The KR live forwarder refuses stale authority before the mutation edge."""
 
+import asyncio
 from dataclasses import replace
 from datetime import timedelta
 from types import SimpleNamespace
@@ -30,6 +31,9 @@ class Registry:
         self.open = 0
         self.backend_pid = 101
         self.lock_held = True
+        self.plan_version = 1
+        self.plan_lock = asyncio.Lock()
+        self.plan_lock_held = True
 
     def session(self):
         return Session(self)
@@ -38,6 +42,7 @@ class Registry:
 class Session:
     def __init__(self, registry):
         self.registry = registry
+        self.locks = []
 
     async def __aenter__(self):
         self.registry.open += 1
@@ -47,7 +52,9 @@ class Session:
         self.registry.open -= 1
 
     async def rollback(self):
-        pass
+        for lock in reversed(self.locks):
+            lock.release()
+        self.locks.clear()
 
     async def scalar(self, statement):
         return "read committed"
@@ -55,18 +62,48 @@ class Session:
     async def execute(self, statement, params):
         if "pg_locks" in str(statement):
             return SimpleNamespace(
-                first=lambda: (self.registry.backend_pid, self.registry.lock_held)
+                first=lambda: (
+                    (
+                        self.registry.backend_pid,
+                        self.registry.lock_held,
+                        self.registry.plan_lock_held,
+                    )
+                    if "plan_key" in params
+                    else (self.registry.backend_pid, self.registry.lock_held)
+                )
             )
+        if "pg_advisory_xact_lock" in str(statement) and "7464" in str(statement):
+            await self.registry.plan_lock.acquire()
+            self.locks.append(self.registry.plan_lock)
+            return SimpleNamespace(first=lambda: None)
         if "pg_advisory_xact_lock" in str(statement) and "pg_backend_pid" in str(
             statement
         ):
             return SimpleNamespace(first=lambda: (None, self.registry.backend_pid))
+        if "max(plan_version)" in str(statement):
+            return SimpleNamespace(scalar=lambda: self.registry.plan_version)
         if "SELECT strategy_id" in str(statement):
             self.registry.reads += 1
             return SimpleNamespace(
                 first=lambda: ("level_plan.v1", self.registry.stage, ["kr"])
             )
         return SimpleNamespace(first=lambda: None)
+
+
+class LiveKillSwitch(FakeKillSwitch):
+    def __init__(self):
+        super().__init__()
+        self.row_lock = asyncio.Lock()
+
+    async def read_for_send(self, session, *, account):
+        assert account == "kis_live_kr"
+        await self.row_lock.acquire()
+        session.locks.append(self.row_lock)
+        return await self.read()
+
+    async def freeze(self):
+        async with self.row_lock:
+            self.mode = KillMode.GLOBAL_FREEZE
 
 
 def _accepted_wire():
@@ -85,7 +122,7 @@ def setup(monkeypatch):
         AsyncMock(return_value=SimpleNamespace(ok=True)),
     )
     registry = Registry()
-    kill = FakeKillSwitch()
+    kill = LiveKillSwitch()
     env = {KIS_LIVE_ENABLED_ENV: "true"}
     account = "a" * 64
     intent = intent_snapshot(
@@ -93,6 +130,7 @@ def setup(monkeypatch):
         schema_version=3,
         strategy="level_plan.v1",
         level_plan_id=1,
+        plan_version=1,
         venue="krx",
         plan_venue="KRX",
         plan_session="krx_regular",
@@ -832,6 +870,33 @@ async def test_accepted_order_survives_registry_context_exit_failure(
 
 
 @pytest.mark.asyncio
+async def test_cancelled_cleanup_still_exits_the_locked_session(setup):
+    entered = asyncio.Event()
+    exited = asyncio.Event()
+
+    class InterruptedSession(Session):
+        async def rollback(self):
+            entered.set()
+            await asyncio.Event().wait()
+
+        async def __aexit__(self, *args):
+            exited.set()
+            await super().__aexit__(*args)
+
+    session = InterruptedSession(setup.registry)
+    await session.__aenter__()
+    gate = live._EdgeGate(setup.owner, setup.intent, cancel=False)
+    gate._session_cm = gate._session = session
+    cleanup = asyncio.create_task(gate.close())
+    await asyncio.wait_for(entered.wait(), timeout=2)
+    cleanup.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await cleanup
+    assert exited.is_set()
+    assert setup.registry.open == 0
+
+
+@pytest.mark.asyncio
 async def test_live_order_keeps_registry_lock_through_send_and_records_actual_route(
     setup, monkeypatch
 ):
@@ -884,6 +949,329 @@ async def test_registry_lock_loss_before_send_refuses_even_after_reconnect(
     result = await setup.owner.submit(setup.intent, setup.request)
     assert posted == []
     assert result.not_sent_reason == "strategy_unavailable"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "change,reason",
+    [("expiry", "authorization_expired"), ("session", "session_closed")],
+)
+async def test_clock_rechecked_after_final_database_wait(
+    setup, monkeypatch, change, reason
+):
+    from app.mcp_server.tooling import order_execution
+    from app.services.execution_intent_gateway.live_authority import SqlStrategyReader
+
+    posted = []
+    prove = SqlStrategyReader.send_lock_still_owned
+
+    async def delayed_proof(reader, *args, **kwargs):
+        owned = await prove(reader, *args, **kwargs)
+        if change == "expiry":
+            setup.owner.clock = lambda: setup.intent.expires_at
+        else:
+            monkeypatch.setattr(setup.owner, "_clock_in_session", lambda _: False)
+        return owned
+
+    async def order(**kwargs):
+        if kwargs["dry_run"]:
+            return {"success": True, "approval_hash": "approved"}
+        await kwargs["pre_send_hook"]()
+        posted.append(True)
+        _accepted_wire()
+        return {"success": True, "broker_status": "accepted", "order_id": "123"}
+
+    monkeypatch.setattr(SqlStrategyReader, "send_lock_still_owned", delayed_proof)
+    monkeypatch.setattr(order_execution, "_place_order_impl", order)
+    result = await setup.owner.submit(setup.intent, setup.request)
+    assert result.not_sent_reason == reason
+    assert posted == []
+
+
+@pytest.mark.asyncio
+async def test_freeze_waits_for_inflight_send_authority(setup, monkeypatch):
+    from app.mcp_server.tooling import order_execution
+    from app.services.execution_intent_gateway.live_authority import SqlStrategyReader
+
+    posted_modes = []
+    prove = SqlStrategyReader.send_lock_still_owned
+    freeze_task = None
+
+    async def delayed_proof(reader, *args, **kwargs):
+        nonlocal freeze_task
+        freeze_task = asyncio.create_task(setup.kill.freeze())
+        await asyncio.sleep(0)
+        return await prove(reader, *args, **kwargs)
+
+    async def order(**kwargs):
+        if kwargs["dry_run"]:
+            return {"success": True, "approval_hash": "approved"}
+        await kwargs["pre_send_hook"]()
+        posted_modes.append(setup.kill.mode)
+        _accepted_wire()
+        return {"success": True, "broker_status": "accepted", "order_id": "123"}
+
+    monkeypatch.setattr(SqlStrategyReader, "send_lock_still_owned", delayed_proof)
+    monkeypatch.setattr(order_execution, "_place_order_impl", order)
+    result = await setup.owner.submit(setup.intent, setup.request)
+    assert freeze_task is not None
+    await freeze_task
+    assert result.accepted
+    assert posted_modes == [KillMode.ACTIVE]
+    assert setup.kill.mode is KillMode.GLOBAL_FREEZE
+
+
+@pytest.mark.asyncio
+async def test_freeze_committed_before_account_lock_refuses_send(setup, monkeypatch):
+    from app.mcp_server.tooling import order_execution
+
+    posted = []
+    waiting = asyncio.Event()
+    read_for_send = setup.kill.read_for_send
+    await setup.kill.row_lock.acquire()
+
+    async def blocked_read(*args, **kwargs):
+        waiting.set()
+        return await read_for_send(*args, **kwargs)
+
+    async def order(**kwargs):
+        if kwargs["dry_run"]:
+            return {"success": True, "approval_hash": "approved"}
+        await kwargs["pre_send_hook"]()
+        posted.append(True)
+        return {}
+
+    monkeypatch.setattr(setup.kill, "read_for_send", blocked_read)
+    monkeypatch.setattr(order_execution, "_place_order_impl", order)
+    submission = asyncio.create_task(setup.owner.submit(setup.intent, setup.request))
+    try:
+        await asyncio.wait_for(waiting.wait(), timeout=2)
+        setup.kill.mode = KillMode.GLOBAL_FREEZE
+    finally:
+        setup.kill.row_lock.release()
+    result = await submission
+    assert result.not_sent_reason == "submissions_killed"
+    assert posted == []
+
+
+@pytest.mark.asyncio
+async def test_transport_releases_authority_before_post_response_work(
+    setup, monkeypatch
+):
+    import httpx
+
+    from app.mcp_server.tooling import order_execution
+    from app.services.brokers.kis import domestic_orders
+    from tests.test_kis_base_rate_limit import _FastRetryClient, _FastRetrySettings
+
+    class WireSettings(_FastRetrySettings):
+        kis_account_no = "12345678-90"
+
+    class WireParent(_FastRetryClient):
+        _hdr_base = {}
+
+        @property
+        def _settings(self):
+            return WireSettings()
+
+        async def _ensure_token(self):
+            pass
+
+        def _kis_url(self, path):
+            return "https://kis.invalid" + path
+
+    parent = WireParent()
+    monkeypatch.setattr(
+        parent,
+        "_get_limiter",
+        AsyncMock(return_value=SimpleNamespace(acquire=AsyncMock())),
+    )
+    monkeypatch.setattr(parent, "_ensure_client", AsyncMock(return_value=object()))
+    monkeypatch.setattr(
+        parent,
+        "_request_with_rate_limit_with_headers",
+        parent._dispatch_rate_limited_with_headers,
+    )
+
+    async def response(*args, **kwargs):
+        assert setup.kill.row_lock.locked()
+        assert setup.registry.plan_lock.locked()
+        return httpx.Response(
+            200,
+            json={"rt_cd": "0", "output": {"ODNO": "123"}},
+            request=httpx.Request("POST", "https://kis.invalid/order"),
+        )
+
+    monkeypatch.setattr(parent, "_execute_http_request", response)
+    domestic = domestic_orders.DomesticOrderClient(parent)
+    monkeypatch.setattr(
+        domestic_orders, "is_nxt_eligible", AsyncMock(return_value=False)
+    )
+    monkeypatch.setattr(
+        order_execution, "get_kr_security_type", AsyncMock(return_value=None)
+    )
+    monkeypatch.setattr(order_execution, "_create_kis_client", lambda **_: domestic)
+    monkeypatch.setattr(
+        order_execution, "start_kis_live_shadow_witness", lambda **_: None
+    )
+    post_response = []
+    tasks = []
+
+    async def publish():
+        async with setup.registry.plan_lock:
+            setup.registry.plan_version = 2
+
+    async def place(**kwargs):
+        if kwargs["dry_run"]:
+            return {"success": True, "approval_hash": "approved"}
+        wire = await order_execution._execute_kr_order(
+            kwargs["symbol"],
+            kwargs["side"],
+            kwargs["order_type"],
+            kwargs["quantity"],
+            kwargs["price"],
+            pre_send_hook=kwargs["pre_send_hook"],
+            send_outcome=kwargs["send_outcome"],
+        )
+        tasks.extend(
+            [asyncio.create_task(setup.kill.freeze()), asyncio.create_task(publish())]
+        )
+        await asyncio.sleep(0)
+        post_response.append(tuple(task.done() for task in tasks))
+        return {"success": True, "broker_status": "accepted", "order_id": wire["odno"]}
+
+    monkeypatch.setattr(order_execution, "_place_order_impl", place)
+    result = await setup.owner.submit(setup.intent, setup.request)
+    await asyncio.gather(*tasks)
+    assert result.accepted
+    assert post_response == [(True, True)]
+
+
+@pytest.mark.asyncio
+async def test_level_plan_superseded_during_preview_is_not_sent(setup, monkeypatch):
+    from app.mcp_server.tooling import order_execution
+
+    posted = []
+
+    async def order(**kwargs):
+        if kwargs["dry_run"]:
+            setup.registry.plan_version = 2
+            return {"success": True, "approval_hash": "approved"}
+        await kwargs["pre_send_hook"]()
+        posted.append(True)
+        _accepted_wire()
+        return {"success": True, "broker_status": "accepted", "order_id": "123"}
+
+    monkeypatch.setattr(order_execution, "_place_order_impl", order)
+    result = await setup.owner.submit(setup.intent, setup.request)
+    assert result.not_sent_reason == "plan_version_stale"
+    assert posted == []
+
+
+@pytest.mark.asyncio
+async def test_stale_level_plan_is_journaled_as_not_sent_and_replayed(
+    setup, monkeypatch
+):
+    from app.mcp_server.tooling import order_execution
+    from app.services.execution_intent_gateway.decisions import ChildState
+    from app.services.execution_intent_gateway.gateway import IntentGateway
+    from tests.services.execution_intent_gateway.support import (
+        ENABLED,
+        MemoryGatewayStore,
+    )
+    from tests.services.execution_intent_gateway.test_live_kis_gateway import (
+        PassingPlanGuard,
+    )
+
+    posted = []
+
+    async def order(**kwargs):
+        if kwargs["dry_run"]:
+            setup.registry.plan_version = 2
+            return {"success": True, "approval_hash": "approved"}
+        await kwargs["pre_send_hook"]()
+        posted.append(True)
+        _accepted_wire()
+        return {"success": True, "broker_status": "accepted", "order_id": "123"}
+
+    monkeypatch.setattr(order_execution, "_place_order_impl", order)
+    store = MemoryGatewayStore(setup.intent)
+    gateway = IntentGateway(
+        store=store,
+        forwarders={"kis_live": setup.owner},
+        kill_switch=FakeKillSwitch(),
+        live_kill_switch=setup.kill,
+        environment=ENABLED | setup.env,
+        clock=lambda: NOW,
+        plan_guard=PassingPlanGuard(),
+    )
+    first = await gateway.handle(setup.request, confirm=True)
+    replay = await gateway.handle(setup.request, confirm=True)
+    assert (first.status, first.reason) == ("refused", "plan_version_stale")
+    assert (replay.status, replay.reason, replay.replayed) == (
+        "refused",
+        "plan_version_stale",
+        True,
+    )
+    assert store.child(setup.request.idempotency_key).state is ChildState.NOT_SENT
+    assert posted == []
+
+
+@pytest.mark.asyncio
+async def test_level_plan_publisher_waits_for_inflight_send(setup, monkeypatch):
+    from app.mcp_server.tooling import order_execution
+    from app.services.execution_intent_gateway.live_authority import SqlStrategyReader
+
+    posted_versions = []
+    prove = SqlStrategyReader.send_lock_still_owned
+    publish_task = None
+
+    async def publish():
+        async with setup.registry.plan_lock:
+            setup.registry.plan_version = 2
+
+    async def delayed_proof(reader, *args, **kwargs):
+        nonlocal publish_task
+        publish_task = asyncio.create_task(publish())
+        await asyncio.sleep(0)
+        return await prove(reader, *args, **kwargs)
+
+    async def order(**kwargs):
+        if kwargs["dry_run"]:
+            return {"success": True, "approval_hash": "approved"}
+        await kwargs["pre_send_hook"]()
+        posted_versions.append(setup.registry.plan_version)
+        _accepted_wire()
+        return {"success": True, "broker_status": "accepted", "order_id": "123"}
+
+    monkeypatch.setattr(SqlStrategyReader, "send_lock_still_owned", delayed_proof)
+    monkeypatch.setattr(order_execution, "_place_order_impl", order)
+    result = await setup.owner.submit(setup.intent, setup.request)
+    assert publish_task is not None
+    await publish_task
+    assert result.accepted
+    assert posted_versions == [1]
+    assert setup.registry.plan_version == 2
+
+
+@pytest.mark.asyncio
+async def test_lost_level_plan_lock_refuses_before_broker_send(setup, monkeypatch):
+    from app.mcp_server.tooling import order_execution
+
+    setup.registry.plan_lock_held = False
+    posted = []
+
+    async def order(**kwargs):
+        if kwargs["dry_run"]:
+            return {"success": True, "approval_hash": "approved"}
+        await kwargs["pre_send_hook"]()
+        posted.append(True)
+        return {}
+
+    monkeypatch.setattr(order_execution, "_place_order_impl", order)
+    result = await setup.owner.submit(setup.intent, setup.request)
+    assert result.not_sent_reason == "strategy_unavailable"
+    assert posted == []
 
 
 @pytest.mark.asyncio

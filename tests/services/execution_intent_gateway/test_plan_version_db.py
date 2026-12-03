@@ -251,3 +251,73 @@ async def test_strategy_send_lock_probe_requires_a_held_postgres_lock() -> None:
         await session.rollback()
         assert not await reader.send_lock_still_owned(strategy)
         await session.rollback()
+
+
+async def test_live_send_locks_exclude_account_updates_and_level_plan_publisher() -> (
+    None
+):
+    """The real PostgreSQL locks fence both existing writers until rollback."""
+    from app.services.execution_intent_gateway.account_control import (
+        PostgresAccountControlStore,
+    )
+    from app.services.execution_intent_gateway.live_authority import SqlStrategyReader
+
+    strategy = f"test-strategy-{uuid4().hex}"
+    symbol = f"lock-test-{uuid4().hex}"
+    async with AsyncSessionLocal() as send, AsyncSessionLocal() as writer:
+        acquired = (
+            await send.execute(
+                text(
+                    "SELECT pg_advisory_xact_lock(hashtextextended(:key, 7454)), "
+                    "pg_backend_pid()"
+                ),
+                {"key": f"strategy:{strategy}"},
+            )
+        ).first()
+        await send.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 7464))"),
+            {"key": f"level-plan:kr:{symbol}"},
+        )
+        await PostgresAccountControlStore(
+            "kis_live_kr", AsyncSessionLocal
+        ).read_for_send(send, account="kis_live_kr")
+        reader = SqlStrategyReader(send, prove_send_lock=True)
+        reader._lock_pid = acquired[1]
+        assert await reader.send_lock_still_owned(strategy, plan_symbol=symbol)
+
+        await writer.execute(text("SET LOCAL lock_timeout = '200ms'"))
+        with pytest.raises(DBAPIError) as account_timeout:
+            await writer.execute(
+                text(
+                    "UPDATE review.execution_account_control SET mode = mode, "
+                    "updated_by = 'operator:test' "
+                    "WHERE account = 'kis_live_kr'"
+                )
+            )
+        assert account_timeout.value.orig.sqlstate == "55P03"
+        await writer.rollback()
+
+        await writer.execute(text("SET LOCAL lock_timeout = '200ms'"))
+        with pytest.raises(DBAPIError) as plan_timeout:
+            await writer.execute(
+                text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 7464))"),
+                {"key": f"level-plan:kr:{symbol}"},
+            )
+        assert plan_timeout.value.orig.sqlstate == "55P03"
+        await writer.rollback()
+
+        await send.rollback()
+        assert not await reader.send_lock_still_owned(strategy, plan_symbol=symbol)
+        await send.rollback()
+        await writer.execute(
+            text(
+                "UPDATE review.execution_account_control SET mode = mode, "
+                "updated_by = 'operator:test' "
+                "WHERE account = 'kis_live_kr'"
+            )
+        )
+        await writer.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 7464))"),
+            {"key": f"level-plan:kr:{symbol}"},
+        )
+        await writer.rollback()
