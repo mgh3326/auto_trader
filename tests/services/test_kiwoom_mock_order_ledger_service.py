@@ -355,3 +355,24 @@ def test_the_service_module_is_the_only_one_that_inserts_ledger_rows():
     # Raw SQL write verbs never appear; rows go through the ORM session only.
     assert not re.search(r"\b(insert|update|delete)\s*\(", source, re.IGNORECASE)
     assert "text(" not in source
+
+
+@pytest.mark.asyncio
+async def test_kr_cancel_ack_is_durable_and_bound_to_the_original_trading_day():
+    session = FakeSession()
+    service = KiwoomMockOrderLedgerService(session)
+    original = await service.record_send(**_send_kwargs(quantity=1))
+    kwargs = {
+        "original_client_order_id": original.client_order_id,
+        "child_order_id": "0000111223",
+    }
+    ack = await service.record_kr_cancel_ack(**kwargs)
+    assert await service.record_kr_cancel_ack(**kwargs) is ack
+    assert (
+        ack.operation_kind,
+        ack.trading_day,
+        ack.original_order_id,
+        ack.broker_order_id,
+    ) == ("cancel", "20261116", "0000111222", "0000111223")
+    assert original.status == "accepted"
+    assert session.commits == 2

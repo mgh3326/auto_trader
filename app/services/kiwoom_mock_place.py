@@ -1198,6 +1198,8 @@ async def _kr_after_signal(
         "price": price_int,
         "trading_day": trading_day,
     }
+    if kiwoom_attribution is not None:
+        ledger_kwargs["correlation_id"] = kiwoom_attribution.correlation_id
 
     async def _post() -> dict[str, Any]:
         if side == "buy":

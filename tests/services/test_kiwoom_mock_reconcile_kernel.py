@@ -350,9 +350,13 @@ class FakeService:
         return list(open_rows[:limit]), type(self).total
 
     async def list_acknowledged_cancels(
-        self, *, original_order_ids: set[str], account_mode: str = "kiwoom_mock"
+        self, *, originals: set[tuple[str, str]], account_mode: str = "kiwoom_mock"
     ):
-        return type(self).cancels & original_order_ids
+        return {
+            (day, order_id)
+            for day, order_id in originals
+            if order_id in type(self).cancels
+        }
 
     def _row(self, ledger_id: int) -> Any:
         return next(item for item in type(self).rows if item.id == ledger_id)

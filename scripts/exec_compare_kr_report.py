@@ -72,6 +72,7 @@ async def read_rows(args: argparse.Namespace, replay_rows: list[dict]) -> list[d
                 )
                 next_close = next_rows.get(symbol)
                 fill_at = row["fill_at"] if not row["unobserved_before_fill"] else None
+                fill_price = row["fill_price"] if fill_at else None
                 row.update(
                     outcome(
                         status=row["status"],
@@ -79,8 +80,8 @@ async def read_rows(args: argparse.Namespace, replay_rows: list[dict]) -> list[d
                         if row["decision_price"]
                         else None,
                         fill_at=datetime.fromisoformat(fill_at) if fill_at else None,
-                        fill_price=Decimal(row["fill_price"])
-                        if row["fill_price"]
+                        fill_price=Decimal(fill_price)
+                        if fill_price is not None
                         else None,
                         bars=bars,
                         venue="NTX",

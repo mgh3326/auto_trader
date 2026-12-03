@@ -11,7 +11,13 @@ from app.services.kr_session_replay.fill_check import (
     limit_check,
     timeline,
 )
-from app.services.kr_session_replay.model import MinuteBar, QuoteTape
+from app.services.kr_session_replay.model import (
+    KRX,
+    MinuteBar,
+    OfficialClose,
+    QuoteTape,
+)
+from app.services.kr_session_replay.segments import krx_regular_close, kst
 
 STRATEGY = "exec.passive_vs_marketable.v1"
 ARMS = ("passive", "marketable")
@@ -91,11 +97,19 @@ def outcome(
     venue: str,
     closes_at: datetime,
     next_close: Decimal | None,
+    official_close: OfficialClose | None = None,
 ) -> dict[str, Decimal | None]:
     # Minute bars are keyed by start. Match exact elapsed-minute endpoints and
     # leave gaps null, rather than using the close of a later bar.
-    prices = {bar.start: bar.close for bar in bars if bar.venue == venue}
-    close = prices.get(closes_at) or prices.get(closes_at - timedelta(minutes=1))
+    session_bars = [bar for bar in bars if bar.venue == venue]
+    prices = {bar.start: bar.close for bar in session_bars}
+    if venue == KRX:
+        close_text = krx_regular_close(
+            session_bars, kst(closes_at).date(), official_close
+        )["close"]
+        close = Decimal(close_text) if close_text is not None else None
+    else:
+        close = prices.get(closes_at - timedelta(minutes=1))
 
     def move(price: Decimal | None, reference: Decimal | None) -> Decimal | None:
         return None if price is None or reference is None else price - reference
@@ -113,7 +127,7 @@ def outcome(
             else None
             for minutes in (5, 30)
         )
-        if fill_at is not None
+        if status == "fillable" and fill_at is not None
         else (None, None)
     )
     return {
