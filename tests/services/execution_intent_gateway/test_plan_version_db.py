@@ -253,6 +253,32 @@ async def test_strategy_send_lock_probe_requires_a_held_postgres_lock() -> None:
         await session.rollback()
 
 
+async def test_live_authority_timeouts_are_transaction_local_and_never_relaxed() -> (
+    None
+):
+    from app.services.execution_intent_gateway.kis_live_forwarder import (
+        _arm_transaction_timeouts,
+    )
+
+    query = text(
+        "SELECT CAST(s.setting AS bigint), CAST(i.setting AS bigint) "
+        "FROM pg_settings AS s CROSS JOIN pg_settings AS i "
+        "WHERE s.name = 'statement_timeout' "
+        "AND i.name = 'idle_in_transaction_session_timeout'"
+    )
+    async with AsyncSessionLocal() as session:
+        original = (await session.execute(query)).first()
+        await session.execute(text("SET LOCAL statement_timeout = '4000ms'"))
+        await session.execute(
+            text("SET LOCAL idle_in_transaction_session_timeout = '20000ms'")
+        )
+        assert await _arm_transaction_timeouts(session)
+        assert tuple((await session.execute(query)).first()) == (4000, 20000)
+        await session.rollback()
+        assert tuple((await session.execute(query)).first()) == tuple(original)
+        await session.rollback()
+
+
 async def test_live_send_locks_exclude_account_updates_and_level_plan_publisher() -> (
     None
 ):

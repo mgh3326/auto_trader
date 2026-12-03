@@ -34,6 +34,10 @@ class Registry:
         self.plan_version = 1
         self.plan_lock = asyncio.Lock()
         self.plan_lock_held = True
+        self.statement_timeout_ms = 0
+        self.idle_timeout_ms = 0
+        self.transaction_timeout_ms = 0
+        self.configured_timeouts = None
 
     def session(self):
         return Session(self)
@@ -60,6 +64,17 @@ class Session:
         return "read committed"
 
     async def execute(self, statement, params):
+        if "FROM pg_settings" in str(statement):
+            return SimpleNamespace(
+                first=lambda: (
+                    self.registry.statement_timeout_ms,
+                    self.registry.idle_timeout_ms,
+                    self.registry.transaction_timeout_ms,
+                )
+            )
+        if "set_config('statement_timeout'" in str(statement):
+            self.registry.configured_timeouts = params
+            return SimpleNamespace(first=lambda: None)
         if "pg_locks" in str(statement):
             return SimpleNamespace(
                 first=lambda: (
@@ -110,6 +125,166 @@ def _accepted_wire():
     attempt = current_attempt()
     attempt.dispatched()
     attempt.observe(200, {"rt_cd": "0"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "statement_ms,idle_ms,transaction_ms,expected",
+    [
+        (0, 0, 0, {"statement": "15000ms", "idle": "30000ms"}),
+        (4000, 20000, 20000, {"statement": "4000ms", "idle": "20000ms"}),
+        (30000, 50000, 0, {"statement": "15000ms", "idle": "30000ms"}),
+        (0, 12000, 0, None),
+        (0, 0, 12000, None),
+    ],
+)
+async def test_authority_transaction_fuses_never_relax_existing_timeouts(
+    statement_ms, idle_ms, transaction_ms, expected
+):
+    registry = Registry()
+    registry.statement_timeout_ms = statement_ms
+    registry.idle_timeout_ms = idle_ms
+    registry.transaction_timeout_ms = transaction_ms
+    async with registry.session() as session:
+        accepted = await live._arm_transaction_timeouts(session)
+        await session.rollback()
+    assert accepted is (expected is not None)
+    assert registry.configured_timeouts == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "idle_ms,transaction_ms,allowed",
+    [(0, 0, True), (70000, 70000, True), (62000, 0, False), (0, 62000, False)],
+)
+async def test_live_plan_guard_sets_safe_timeout_before_lock(
+    setup, monkeypatch, idle_ms, transaction_ms, allowed
+):
+    from app.services.execution_intent_gateway import plan_binding
+
+    setup.registry.idle_timeout_ms = idle_ms
+    setup.registry.transaction_timeout_ms = transaction_ms
+    decide = AsyncMock(return_value=None)
+    monkeypatch.setattr(plan_binding, "decide_under_lock", decide)
+    guard = plan_binding.SqlPlanGuard(setup.registry.session)
+    if not allowed:
+        with pytest.raises(RuntimeError, match="timeout is too short"):
+            async with guard.pre_send(setup.intent, "submit"):
+                pytest.fail("short idle timeout must fail closed")
+        assert decide.await_count == 0
+        return
+    async with guard.pre_send(setup.intent, "submit") as refusal:
+        assert refusal is None
+        assert setup.registry.configured_timeouts == {
+            "statement": "15000ms",
+            "idle": f"{idle_ms or 75000}ms",
+        }
+        assert decide.await_count == 1
+
+
+def _gateway_with_real_kis_transport(setup, monkeypatch, client, ledger_id=123):
+    from app.mcp_server.tooling import kis_live_ledger, order_execution
+    from app.services.brokers.kis import domestic_orders
+    from app.services.execution_intent_gateway.gateway import IntentGateway
+    from tests.services.execution_intent_gateway.support import (
+        ENABLED,
+        MemoryGatewayStore,
+    )
+    from tests.services.execution_intent_gateway.test_live_kis_gateway import (
+        PassingPlanGuard,
+    )
+    from tests.test_kis_base_rate_limit import _FastRetryClient, _FastRetrySettings
+
+    class WireSettings(_FastRetrySettings):
+        kis_account_no = "12345678-90"
+
+    class WireParent(_FastRetryClient):
+        _hdr_base = {}
+
+        @property
+        def _settings(self):
+            return WireSettings()
+
+        async def _ensure_token(self):
+            pass
+
+        def _kis_url(self, path):
+            return "https://kis.invalid" + path
+
+    parent = WireParent()
+    monkeypatch.setattr(
+        parent,
+        "_get_limiter",
+        AsyncMock(return_value=SimpleNamespace(acquire=AsyncMock())),
+    )
+    monkeypatch.setattr(parent, "_ensure_client", AsyncMock(return_value=client))
+    monkeypatch.setattr(
+        parent,
+        "_request_with_rate_limit_with_headers",
+        parent._dispatch_rate_limited_with_headers,
+    )
+    domestic = domestic_orders.DomesticOrderClient(parent)
+    monkeypatch.setattr(
+        domestic_orders, "is_nxt_eligible", AsyncMock(return_value=False)
+    )
+    monkeypatch.setattr(
+        order_execution, "get_kr_security_type", AsyncMock(return_value=None)
+    )
+    monkeypatch.setattr(order_execution, "_create_kis_client", lambda **_: domestic)
+    monkeypatch.setattr(
+        order_execution, "start_kis_live_shadow_witness", lambda **_: None
+    )
+    save_ledger = AsyncMock(return_value=ledger_id)
+    monkeypatch.setattr(kis_live_ledger, "_save_kis_live_order_ledger", save_ledger)
+    monkeypatch.setattr(kis_live_ledger, "publish_place_time_forecast", AsyncMock())
+
+    async def place(**kwargs):
+        if kwargs["dry_run"]:
+            return {"success": True, "approval_hash": "approved"}
+        wire = await order_execution._execute_kr_order(
+            kwargs["symbol"],
+            kwargs["side"],
+            kwargs["order_type"],
+            kwargs["quantity"],
+            kwargs["price"],
+            pre_send_hook=kwargs["pre_send_hook"],
+            send_outcome=kwargs["send_outcome"],
+        )
+        return await kis_live_ledger._record_kis_live_order(
+            normalized_symbol=kwargs["symbol"],
+            market_type="equity_kr",
+            side=kwargs["side"],
+            order_type=kwargs["order_type"],
+            dry_run_result={
+                "price": kwargs["price"],
+                "quantity": kwargs["quantity"],
+                "estimated_value": kwargs["price"] * kwargs["quantity"],
+            },
+            execution_result=wire,
+            reason=kwargs["reason"],
+            exit_reason=None,
+            thesis=kwargs["thesis"],
+            strategy=kwargs["strategy"],
+            target_price=None,
+            stop_loss=None,
+            min_hold_days=None,
+            notes=None,
+            indicators_snapshot=None,
+            idempotency_key=kwargs["client_order_id"],
+        )
+
+    monkeypatch.setattr(order_execution, "_place_order_impl", place)
+    store = MemoryGatewayStore(setup.intent)
+    gateway = IntentGateway(
+        store=store,
+        forwarders={"kis_live": setup.owner},
+        kill_switch=FakeKillSwitch(),
+        live_kill_switch=setup.kill,
+        environment=ENABLED | setup.env,
+        clock=lambda: NOW,
+        plan_guard=PassingPlanGuard(),
+    )
+    return gateway, store, save_ledger
 
 
 @pytest.fixture
@@ -1145,6 +1320,686 @@ async def test_transport_releases_authority_before_post_response_work(
     await asyncio.gather(*tasks)
     assert result.accepted
     assert post_response == [(True, True)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ledger_id", [123, None])
+async def test_cancel_during_ack_cleanup_preserves_order_evidence(
+    setup, monkeypatch, ledger_id
+):
+    import httpx
+
+    from app.services.execution_intent_gateway.decisions import ChildState
+
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    posts = []
+
+    class DelayedRollback(Session):
+        async def rollback(self):
+            entered.set()
+            await release.wait()
+            await super().rollback()
+
+    sessions = [Session(setup.registry), DelayedRollback(setup.registry)]
+    setup.owner.session_factory = lambda: sessions.pop(0)
+
+    async def reply(request):
+        posts.append(request.url.path)
+        return httpx.Response(200, json={"rt_cd": "0", "output": {"ODNO": "123"}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as client:
+        gateway, store, ledger = _gateway_with_real_kis_transport(
+            setup, monkeypatch, client, ledger_id=ledger_id
+        )
+        request = asyncio.create_task(gateway.handle(setup.request, confirm=True))
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        request.cancel()
+        await asyncio.sleep(0)
+        request.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(request, timeout=2)
+        child = store.child(setup.request.idempotency_key)
+        assert ledger.await_count == 1
+        assert (child.state, child.broker_order_id) == (ChildState.ACCEPTED, "123")
+        replay = await gateway.handle(setup.request, confirm=True)
+        assert (replay.status, replay.broker_order_id, replay.replayed) == (
+            "accepted",
+            "123",
+            True,
+        )
+        assert len(posts) == 1
+
+
+@pytest.mark.asyncio
+async def test_repeated_cancellation_during_journal_commit_preserves_ack(
+    setup, monkeypatch
+):
+    import httpx
+
+    from app.services.execution_intent_gateway.decisions import ChildState
+
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    posts = []
+
+    async def reply(request):
+        posts.append(request.url.path)
+        return httpx.Response(200, json={"rt_cd": "0", "output": {"ODNO": "123"}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as client:
+        gateway, store, ledger = _gateway_with_real_kis_transport(
+            setup, monkeypatch, client
+        )
+        finish = store.finish
+
+        async def blocked_finish(*args, **kwargs):
+            entered.set()
+            await release.wait()
+            return await finish(*args, **kwargs)
+
+        monkeypatch.setattr(store, "finish", blocked_finish)
+        request = asyncio.create_task(gateway.handle(setup.request, confirm=True))
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        request.cancel()
+        await asyncio.sleep(0)
+        request.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(request, timeout=2)
+        child = store.child(setup.request.idempotency_key)
+        assert (child.state, child.broker_order_id) == (ChildState.ACCEPTED, "123")
+        assert ledger.await_count == 1 and len(posts) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "field,order_id,padding",
+    [("ODNO", "123", ""), ("ORD_NO", "000123", "x" * 17000)],
+)
+async def test_cancelled_send_task_recovers_ack_to_journal_before_cancel(
+    setup, monkeypatch, field, order_id, padding
+):
+    import httpx
+
+    from app.services.execution_intent_gateway.decisions import ChildState
+
+    cleanup_entered = asyncio.Event()
+    finish_entered = asyncio.Event()
+    finish_release = asyncio.Event()
+    posts = []
+    worker = None
+
+    class CancelledRollback(Session):
+        async def rollback(self):
+            nonlocal worker
+            worker = asyncio.current_task()
+            cleanup_entered.set()
+            await asyncio.Event().wait()
+
+        async def __aexit__(self, *args):
+            await super().rollback()
+            await super().__aexit__(*args)
+
+    sessions = [Session(setup.registry), CancelledRollback(setup.registry)]
+    setup.owner.session_factory = lambda: sessions.pop(0)
+
+    async def reply(request):
+        posts.append(request.url.path)
+        return httpx.Response(
+            200, json={"rt_cd": "0", "output": {field: order_id}, "padding": padding}
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as client:
+        gateway, store, ledger = _gateway_with_real_kis_transport(
+            setup, monkeypatch, client
+        )
+        finish = store.finish
+
+        async def blocked_finish(*args, **kwargs):
+            finish_entered.set()
+            await finish_release.wait()
+            return await finish(*args, **kwargs)
+
+        monkeypatch.setattr(store, "finish", blocked_finish)
+        request = asyncio.create_task(gateway.handle(setup.request, confirm=True))
+        await asyncio.wait_for(cleanup_entered.wait(), timeout=2)
+        assert worker is not None
+        worker.cancel()
+        await asyncio.wait_for(finish_entered.wait(), timeout=2)
+        request.cancel()
+        await asyncio.sleep(0)
+        finish_release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(request, timeout=2)
+        child = store.child(setup.request.idempotency_key)
+        assert (child.state, child.broker_order_id) == (ChildState.ACCEPTED, order_id)
+        replay = await gateway.handle(setup.request, confirm=True)
+        assert (replay.status, replay.broker_order_id, replay.replayed) == (
+            "accepted",
+            order_id,
+            True,
+        )
+        assert len(posts) == 1 and ledger.await_count == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status,payload",
+    [
+        (500, {"rt_cd": "0", "output": {"ODNO": "123"}}),
+        (200, {"rt_cd": "0", "output": {}}),
+        (200, {"rt_cd": "1", "output": {"ODNO": "123"}}),
+        (200, {"rt_cd": "0", "output": {"ODNO": "123", "ORD_NO": "456"}}),
+    ],
+)
+async def test_cancelled_send_does_not_treat_ambiguous_reply_as_ack(
+    setup, monkeypatch, status, payload
+):
+    import httpx
+
+    from app.services.execution_intent_gateway.decisions import ChildState
+
+    entered = asyncio.Event()
+    posts = []
+    worker = None
+
+    class CancelledRollback(Session):
+        async def rollback(self):
+            nonlocal worker
+            worker = asyncio.current_task()
+            entered.set()
+            await asyncio.Event().wait()
+
+        async def __aexit__(self, *args):
+            await super().rollback()
+            await super().__aexit__(*args)
+
+    sessions = [Session(setup.registry), CancelledRollback(setup.registry)]
+    setup.owner.session_factory = lambda: sessions.pop(0)
+
+    async def reply(request):
+        posts.append(request.url.path)
+        return httpx.Response(status, json=payload)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as client:
+        gateway, store, ledger = _gateway_with_real_kis_transport(
+            setup, monkeypatch, client
+        )
+        request = asyncio.create_task(gateway.handle(setup.request, confirm=True))
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        assert worker is not None
+        worker.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(request, timeout=2)
+        child = store.child(setup.request.idempotency_key)
+        assert (child.state, child.broker_order_id) == (ChildState.SENDING, None)
+        replay = await gateway.handle(setup.request, confirm=True)
+        assert (replay.status, replay.replayed) == ("sending", True)
+        assert len(posts) == 1 and ledger.await_count == 0
+
+
+@pytest.mark.asyncio
+async def test_cancelled_ack_retries_journal_after_releasing_plan_guard(
+    setup, monkeypatch
+):
+    from contextlib import asynccontextmanager
+
+    import httpx
+
+    from app.services.execution_intent_gateway.decisions import ChildState
+
+    cleanup_entered = asyncio.Event()
+    cleanup_release = asyncio.Event()
+    guard_released = asyncio.Event()
+    retry_entered = asyncio.Event()
+    retry_release = asyncio.Event()
+    writes = []
+    posts = []
+
+    class DelayedRollback(Session):
+        async def rollback(self):
+            cleanup_entered.set()
+            await cleanup_release.wait()
+            await super().rollback()
+
+    class Guard:
+        @asynccontextmanager
+        async def pre_send(self, intent, action):
+            try:
+                yield None
+            finally:
+                guard_released.set()
+
+    sessions = [Session(setup.registry), DelayedRollback(setup.registry)]
+    setup.owner.session_factory = lambda: sessions.pop(0)
+
+    async def reply(request):
+        posts.append(request.url.path)
+        return httpx.Response(200, json={"rt_cd": "0", "output": {"ODNO": "123"}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as client:
+        gateway, store, ledger = _gateway_with_real_kis_transport(
+            setup, monkeypatch, client, ledger_id=None
+        )
+        gateway._plan_guard = Guard()
+        finish = store.finish
+
+        async def flaky_finish(*args, **kwargs):
+            writes.append(True)
+            if len(writes) <= 2:
+                raise ConnectionError("journal unavailable")
+            assert guard_released.is_set()
+            retry_entered.set()
+            await retry_release.wait()
+            return await finish(*args, **kwargs)
+
+        monkeypatch.setattr(store, "finish", flaky_finish)
+        request = asyncio.create_task(gateway.handle(setup.request, confirm=True))
+        await asyncio.wait_for(cleanup_entered.wait(), timeout=2)
+        request.cancel()
+        cleanup_release.set()
+        await asyncio.wait_for(retry_entered.wait(), timeout=2)
+        assert not request.done() and guard_released.is_set()
+        request.cancel()
+        await asyncio.sleep(0)
+        retry_release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(request, timeout=2)
+        child = store.child(setup.request.idempotency_key)
+        assert (child.state, child.broker_order_id) == (ChildState.ACCEPTED, "123")
+        assert ledger.await_count == 1 and len(posts) == 1
+
+
+@pytest.mark.asyncio
+async def test_stalled_plan_guard_cleanup_does_not_block_ack_recovery(
+    setup, monkeypatch
+):
+    from contextlib import asynccontextmanager
+
+    import httpx
+
+    from app.services.execution_intent_gateway import gateway as gateway_module
+    from app.services.execution_intent_gateway.decisions import ChildState
+
+    monkeypatch.setattr(gateway_module, "_LIVE_PLAN_GUARD_CLOSE_TIMEOUT_SECONDS", 0.05)
+    edge_cleanup_entered = asyncio.Event()
+    guard_cleanup_cancelled = asyncio.Event()
+    worker = None
+    posts = []
+
+    class CancelledRollback(Session):
+        async def rollback(self):
+            nonlocal worker
+            worker = asyncio.current_task()
+            edge_cleanup_entered.set()
+            await asyncio.Event().wait()
+
+        async def __aexit__(self, *args):
+            await super().rollback()
+            await super().__aexit__(*args)
+
+    class StalledGuard:
+        @asynccontextmanager
+        async def pre_send(self, intent, action):
+            try:
+                yield None
+            finally:
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    guard_cleanup_cancelled.set()
+                    raise
+
+    sessions = [Session(setup.registry), CancelledRollback(setup.registry)]
+    setup.owner.session_factory = lambda: sessions.pop(0)
+
+    async def reply(request):
+        posts.append(request.url.path)
+        return httpx.Response(200, json={"rt_cd": "0", "output": {"ODNO": "123"}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as client:
+        gateway, store, ledger = _gateway_with_real_kis_transport(
+            setup, monkeypatch, client
+        )
+        gateway._plan_guard = StalledGuard()
+        submission = asyncio.create_task(gateway.handle(setup.request, confirm=True))
+        await asyncio.wait_for(edge_cleanup_entered.wait(), timeout=2)
+        assert worker is not None
+        worker.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(submission, timeout=1)
+        await asyncio.wait_for(guard_cleanup_cancelled.wait(), timeout=1)
+        child = store.child(setup.request.idempotency_key)
+        assert (child.state, child.broker_order_id) == (ChildState.ACCEPTED, "123")
+        assert len(posts) == 1 and ledger.await_count == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failure",
+    ["lost_reply", "stalled_write", "slow_write_and_read", "slow_false_and_read"],
+)
+async def test_cancelled_ack_recovers_after_journal_write_failure(
+    setup, monkeypatch, failure
+):
+    import httpx
+
+    from app.services.execution_intent_gateway import gateway as gateway_module
+    from app.services.execution_intent_gateway.decisions import ChildState
+
+    monkeypatch.setattr(gateway_module, "_LIVE_ACK_JOURNAL_TIMEOUT_SECONDS", 0.05)
+    entered = asyncio.Event()
+    posts = []
+    worker = None
+
+    class CancelledRollback(Session):
+        async def rollback(self):
+            nonlocal worker
+            worker = asyncio.current_task()
+            entered.set()
+            await asyncio.Event().wait()
+
+        async def __aexit__(self, *args):
+            await super().rollback()
+            await super().__aexit__(*args)
+
+    sessions = [Session(setup.registry), CancelledRollback(setup.registry)]
+    setup.owner.session_factory = lambda: sessions.pop(0)
+
+    async def reply(request):
+        posts.append(request.url.path)
+        return httpx.Response(200, json={"rt_cd": "0", "output": {"ODNO": "123"}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as client:
+        gateway, store, ledger = _gateway_with_real_kis_transport(
+            setup, monkeypatch, client
+        )
+        finish = store.finish
+        read_child = store.read_child
+        calls = []
+
+        async def lost_reply(*args, **kwargs):
+            calls.append(True)
+            if len(calls) == 1 and failure == "stalled_write":
+                await asyncio.Event().wait()
+            if failure in {"slow_write_and_read", "slow_false_and_read"}:
+                await asyncio.sleep(0.03)
+            recorded = await finish(*args, **kwargs)
+            if failure in {"lost_reply", "slow_write_and_read"} or (
+                failure == "slow_false_and_read" and len(calls) == 1
+            ):
+                raise ConnectionError("commit response lost")
+            return recorded
+
+        async def delayed_read(*args, **kwargs):
+            if failure == "slow_false_and_read" and len(calls) == 1:
+                return None
+            if failure in {"slow_write_and_read", "slow_false_and_read"} and calls:
+                await asyncio.sleep(0.03)
+            return await read_child(*args, **kwargs)
+
+        monkeypatch.setattr(store, "finish", lost_reply)
+        monkeypatch.setattr(store, "read_child", delayed_read)
+        request = asyncio.create_task(gateway.handle(setup.request, confirm=True))
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        assert worker is not None
+        worker.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(request, timeout=2)
+        child = store.child(setup.request.idempotency_key)
+        assert (child.state, child.broker_order_id) == (ChildState.ACCEPTED, "123")
+        assert len(calls) == (
+            2 if failure in {"stalled_write", "slow_false_and_read"} else 1
+        )
+        assert len(posts) == 1 and ledger.await_count == 0
+
+
+@pytest.mark.asyncio
+async def test_trickling_http_response_deadline_releases_freeze_and_is_uncertain(
+    setup, monkeypatch
+):
+    import httpx
+
+    from app.services.execution_intent_gateway.decisions import ChildState
+
+    monkeypatch.setattr(
+        live, "LIVE_SEND_AUTHORITY_TIMEOUT_SECONDS", 0.05, raising=False
+    )
+    started = asyncio.Event()
+    closed = asyncio.Event()
+    chunks = []
+    posts = []
+
+    class DripStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            try:
+                for _ in range(100):
+                    chunks.append(b" ")
+                    started.set()
+                    yield b" "
+                    await asyncio.sleep(0.005)
+            finally:
+                closed.set()
+
+        async def aclose(self):
+            closed.set()
+
+    async def reply(request):
+        posts.append(request.url.path)
+        return httpx.Response(200, stream=DripStream())
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as client:
+        gateway, store, ledger = _gateway_with_real_kis_transport(
+            setup, monkeypatch, client
+        )
+        submission = asyncio.create_task(gateway.handle(setup.request, confirm=True))
+        await asyncio.wait_for(started.wait(), timeout=2)
+        freeze = asyncio.create_task(setup.kill.freeze())
+        await asyncio.sleep(0)
+        assert not freeze.done()
+        done, _ = await asyncio.wait({submission}, timeout=0.25)
+        result = await asyncio.wait_for(submission, timeout=2)
+        await asyncio.wait_for(freeze, timeout=2)
+        assert done, "trickling response exceeded the total send deadline"
+        assert result.status == "uncertain"
+        assert store.child(setup.request.idempotency_key).state is ChildState.UNCERTAIN
+        replay = await gateway.handle(setup.request, confirm=True)
+        assert (replay.status, replay.replayed) == ("uncertain", True)
+        assert len(posts) == 1 and len(chunks) > 1 and closed.is_set()
+        assert ledger.await_count == 0
+
+
+@pytest.mark.asyncio
+async def test_cancel_after_post_waits_for_deadline_and_never_resends(
+    setup, monkeypatch
+):
+    import httpx
+
+    from app.services.execution_intent_gateway.decisions import ChildState
+
+    monkeypatch.setattr(
+        live, "LIVE_SEND_AUTHORITY_TIMEOUT_SECONDS", 0.05, raising=False
+    )
+    started = asyncio.Event()
+    posts = []
+
+    async def reply(request):
+        posts.append(request.url.path)
+        started.set()
+        await asyncio.Event().wait()
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as client:
+        gateway, store, ledger = _gateway_with_real_kis_transport(
+            setup, monkeypatch, client
+        )
+        request = asyncio.create_task(gateway.handle(setup.request, confirm=True))
+        await asyncio.wait_for(started.wait(), timeout=2)
+        request.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(request, timeout=2)
+        child = store.child(setup.request.idempotency_key)
+        assert child.state is ChildState.UNCERTAIN
+        replay = await gateway.handle(setup.request, confirm=True)
+        assert (replay.status, replay.replayed) == ("uncertain", True)
+        assert len(posts) == 1 and ledger.await_count == 0
+
+
+@pytest.mark.asyncio
+async def test_plan_guard_deadline_expires_during_preview_without_a_send(
+    setup, monkeypatch
+):
+    import httpx
+
+    from app.mcp_server.tooling import order_execution
+    from app.services.execution_intent_gateway import plan_binding
+    from app.services.execution_intent_gateway.decisions import ChildState
+
+    monkeypatch.setattr(plan_binding, "LIVE_PLAN_GUARD_BUDGET_SECONDS", 0.05)
+    posts = []
+
+    async def reply(request):
+        posts.append(request.url.path)
+        return httpx.Response(200, json={"rt_cd": "0", "output": {"ODNO": "123"}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as client:
+        gateway, store, ledger = _gateway_with_real_kis_transport(
+            setup, monkeypatch, client
+        )
+        place = order_execution._place_order_impl
+
+        async def slow_preview(**kwargs):
+            if kwargs["dry_run"]:
+                await asyncio.sleep(0.08)
+            return await place(**kwargs)
+
+        monkeypatch.setattr(order_execution, "_place_order_impl", slow_preview)
+        result = await asyncio.wait_for(
+            gateway.handle(setup.request, confirm=True), timeout=2
+        )
+        assert (result.status, result.reason) == ("refused", "lower_guard_refused")
+        assert store.child(setup.request.idempotency_key).state is ChildState.NOT_SENT
+        assert posts == [] and ledger.await_count == 0
+
+
+@pytest.mark.asyncio
+async def test_deadline_during_final_lock_proof_refuses_before_http(setup, monkeypatch):
+    import httpx
+
+    from app.services.execution_intent_gateway.decisions import ChildState
+    from app.services.execution_intent_gateway.live_authority import SqlStrategyReader
+
+    monkeypatch.setattr(
+        live, "LIVE_SEND_AUTHORITY_TIMEOUT_SECONDS", 0.05, raising=False
+    )
+    entered = asyncio.Event()
+    posts = []
+
+    async def stalled_proof(*args, **kwargs):
+        entered.set()
+        await asyncio.Event().wait()
+
+    async def reply(request):
+        posts.append(request.url.path)
+        return httpx.Response(200, json={})
+
+    monkeypatch.setattr(SqlStrategyReader, "send_lock_still_owned", stalled_proof)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as client:
+        gateway, store, ledger = _gateway_with_real_kis_transport(
+            setup, monkeypatch, client
+        )
+        submission = asyncio.create_task(gateway.handle(setup.request, confirm=True))
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        freeze = asyncio.create_task(setup.kill.freeze())
+        await asyncio.sleep(0)
+        assert not freeze.done()
+        result = await asyncio.wait_for(submission, timeout=2)
+        await asyncio.wait_for(freeze, timeout=2)
+        assert (result.status, result.reason) == ("refused", "lower_guard_refused")
+        assert store.child(setup.request.idempotency_key).state is ChildState.NOT_SENT
+        assert posts == [] and ledger.await_count == 0
+
+
+@pytest.mark.asyncio
+async def test_stalled_cleanup_after_ack_is_bounded_and_preserves_order(
+    setup, monkeypatch
+):
+    import httpx
+
+    from app.services.execution_intent_gateway.decisions import ChildState
+
+    monkeypatch.setattr(live, "LIVE_SEND_CLEANUP_TIMEOUT_SECONDS", 0.05, raising=False)
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    invalidated = asyncio.Event()
+
+    class StalledSession(Session):
+        async def rollback(self):
+            entered.set()
+            await release.wait()
+            await super().rollback()
+
+        async def invalidate(self):
+            invalidated.set()
+            await super().rollback()
+
+    sessions = [Session(setup.registry), StalledSession(setup.registry)]
+    setup.owner.session_factory = lambda: sessions.pop(0)
+
+    async def reply(request):
+        return httpx.Response(200, json={"rt_cd": "0", "output": {"ODNO": "123"}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as client:
+        gateway, store, ledger = _gateway_with_real_kis_transport(
+            setup, monkeypatch, client
+        )
+        submission = asyncio.create_task(gateway.handle(setup.request, confirm=True))
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        done, _ = await asyncio.wait({submission}, timeout=0.3)
+        release.set()
+        result = await asyncio.wait_for(submission, timeout=2)
+        assert done, "session cleanup blocked after the HTTP response"
+        assert invalidated.is_set()
+        assert (result.status, result.broker_order_id) == ("accepted", "123")
+        assert ledger.await_count == 1
+        assert store.child(setup.request.idempotency_key).state is ChildState.ACCEPTED
+
+
+@pytest.mark.asyncio
+async def test_cancel_before_dispatch_never_sends(setup, monkeypatch):
+    import httpx
+
+    from app.mcp_server.tooling import orders_kis_variants
+    from app.services.execution_intent_gateway.decisions import ChildState
+
+    entered = asyncio.Event()
+    posts = []
+
+    async def waiting_warning(_symbol):
+        entered.set()
+        await asyncio.Event().wait()
+
+    async def reply(request):
+        posts.append(request.url.path)
+        return httpx.Response(200, json={})
+
+    monkeypatch.setattr(
+        orders_kis_variants, "_check_toss_warnings_for_kis_buy", waiting_warning
+    )
+    async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as client:
+        gateway, store, ledger = _gateway_with_real_kis_transport(
+            setup, monkeypatch, client
+        )
+        request = asyncio.create_task(gateway.handle(setup.request, confirm=True))
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        request.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(request, timeout=2)
+        assert store.child(setup.request.idempotency_key).state is ChildState.SENDING
+        replay = await gateway.handle(setup.request, confirm=True)
+        assert replay.status == "sending" and replay.replayed
+        assert posts == [] and ledger.await_count == 0
 
 
 @pytest.mark.asyncio

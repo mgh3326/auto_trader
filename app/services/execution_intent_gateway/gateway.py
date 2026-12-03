@@ -16,6 +16,7 @@ happened, and the gateway does not read it.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -74,6 +75,8 @@ logger = logging.getLogger(__name__)
 
 GATEWAY_ENABLED_ENV: Final = "EXECUTION_INTENT_GATEWAY_ENABLED"
 _MAX_RESULT_BYTES: Final = 16_384
+_LIVE_PLAN_GUARD_CLOSE_TIMEOUT_SECONDS = 2.0
+_LIVE_ACK_JOURNAL_TIMEOUT_SECONDS = 5.0
 
 #: ``shadowed`` (hk 5441): a shadow intent's child passed every check and nothing
 #: was sent. A child proven not sent is answered as ``refused`` with its reason.
@@ -82,6 +85,17 @@ OutcomeStatus = Literal[
 ]
 
 __all__ = ["ForwardResult", "GatewayOutcome", "IntentGateway"]
+
+
+def _consume_guard_close(task: asyncio.Future[Any]) -> None:
+    try:
+        task.result()
+    except asyncio.CancelledError:
+        pass
+    except Exception as exc:  # noqa: BLE001 - preserve the ACK
+        logger.error(
+            "kis live plan guard close failed: error_class=%s", type(exc).__name__
+        )
 
 
 class BrokerForwarder(Protocol):
@@ -107,6 +121,12 @@ class GatewayOutcome:
     result: dict[str, Any] | None = None
     replayed: bool = False
     outcome_not_recorded: bool = False
+
+
+class _LiveAckRecovery(Exception):
+    def __init__(self, acknowledgment: Any, *, cancelled: bool) -> None:
+        self.acknowledgment = acknowledgment
+        self.cancelled = cancelled
 
 
 def _refused(reason: Refusal, child_id: int | None = None) -> GatewayOutcome:
@@ -349,6 +369,16 @@ class IntentGateway:
             return GatewayOutcome(
                 status="sending", child_id=child.child_id, outcome_not_recorded=True
             )
+        live_submit = intent.account == "kis_live" and request.action == "submit"
+        plan_deadline = None
+        if live_submit:
+            from app.services.execution_intent_gateway.plan_binding import (
+                LIVE_PLAN_GUARD_BUDGET_SECONDS,
+            )
+
+            plan_deadline = (
+                asyncio.get_running_loop().time() + LIVE_PLAN_GUARD_BUDGET_SECONDS
+            )
         try:
             hook = self._plan_guard.pre_send(intent, request.action)
             refusal = await hook.__aenter__()
@@ -361,6 +391,8 @@ class IntentGateway:
             return GatewayOutcome(
                 status="sending", child_id=child.child_id, outcome_not_recorded=True
             )
+        pending_ack = None
+        cancellation_in_progress = False
         try:
             if refusal is not None:
                 try:
@@ -387,9 +419,183 @@ class IntentGateway:
                         outcome_not_recorded=True,
                     )
                 return _refused(refusal, child.child_id)
+            if live_submit:
+                return await self._forward_live_and_record(
+                    request, intent, child, decision, plan_deadline=plan_deadline
+                )
             return await self._forward_and_record(request, intent, child, decision)
+        except _LiveAckRecovery as exc:
+            pending_ack = exc.acknowledgment
+            cancellation_in_progress = exc.cancelled
+        except asyncio.CancelledError:
+            cancellation_in_progress = True
+            raise
         finally:
-            await hook.__aexit__(None, None, None)
+            if not live_submit:
+                await hook.__aexit__(None, None, None)
+            else:
+                # Release the plan lock before a potentially long journal retry.
+                close = asyncio.ensure_future(hook.__aexit__(None, None, None))
+                deadline = (
+                    asyncio.get_running_loop().time()
+                    + _LIVE_PLAN_GUARD_CLOSE_TIMEOUT_SECONDS
+                )
+                while not close.done():
+                    try:
+                        remaining = deadline - asyncio.get_running_loop().time()
+                        if remaining <= 0:
+                            close.cancel()
+                            break
+                        await asyncio.wait({close}, timeout=remaining)
+                    except asyncio.CancelledError:
+                        cancellation_in_progress = True
+                        continue
+                    except Exception:  # noqa: BLE001 - preserve the ACK
+                        break
+                if close.done():
+                    _consume_guard_close(close)
+                else:
+                    # Do not let an unresponsive guard prevent the journal
+                    # retry; cancellation asks the DB driver to invalidate it.
+                    close.add_done_callback(_consume_guard_close)
+                if cancellation_in_progress and pending_ack is None:
+                    raise asyncio.CancelledError
+        if pending_ack is not None:
+            outcome, cancelled = await self._persist_ack(
+                request, intent, child, pending_ack
+            )
+            if cancellation_in_progress or cancelled:
+                raise asyncio.CancelledError
+            return outcome
+        raise RuntimeError("live cancellation lost its acknowledgment")
+
+    async def _persist_ack(
+        self, request: Child, intent: IntentSnapshot, child: ChildSnapshot, ack: Any
+    ) -> tuple[GatewayOutcome, bool]:
+        """Retry only the idempotent journal write until this ACK is durable."""
+        from app.services.brokers.kis.order_id import normalize_broker_order_id
+
+        delay = 0.05
+        cancelled = False
+        result = {
+            "success": True,
+            "ledger_id": None,
+            "krx_fwdg_ord_orgno": ack.branch_no,
+        }
+        while True:
+            try:
+                async with asyncio.timeout(_LIVE_ACK_JOURNAL_TIMEOUT_SECONDS):
+                    recorded = await self._store.finish(
+                        child.child_id,
+                        state=ChildState.ACCEPTED,
+                        broker_order_id=ack.order_id,
+                        result=result,
+                        now=self._clock(),
+                    )
+                    if recorded:
+                        return GatewayOutcome(
+                            status="accepted",
+                            child_id=child.child_id,
+                            broker_order_id=ack.order_id,
+                            result=result,
+                        ), cancelled
+            except asyncio.CancelledError:
+                cancelled = True
+            except Exception as exc:  # noqa: BLE001 - commit may have succeeded
+                logger.error(
+                    "kis live ACK journal write failed: error_class=%s",
+                    type(exc).__name__,
+                )
+            try:
+                async with asyncio.timeout(_LIVE_ACK_JOURNAL_TIMEOUT_SECONDS):
+                    found = await self._store.read_child(request.idempotency_key)
+                if found is not None:
+                    found_intent, stored = found
+                    if (
+                        found_intent == intent.intent_id
+                        and stored.child_id == child.child_id
+                        and stored.request_digest == child.request_digest
+                        and stored.state in (ChildState.ACCEPTED, ChildState.UNCERTAIN)
+                        and normalize_broker_order_id(stored.broker_order_id)
+                        == ack.order_id
+                    ):
+                        return GatewayOutcome(
+                            status=stored.state.value,
+                            child_id=stored.child_id,
+                            broker_order_id=stored.broker_order_id,
+                            result=stored.result,
+                        ), cancelled
+                logger.error("kis live ACK journal conflicts with existing child")
+            except asyncio.CancelledError:
+                cancelled = True
+            except Exception as exc:  # noqa: BLE001 - retain ACK for a safe retry
+                logger.error(
+                    "kis live ACK journal retry: error_class=%s", type(exc).__name__
+                )
+            try:
+                await asyncio.sleep(delay)
+            except asyncio.CancelledError:
+                cancelled = True
+            delay = min(delay * 2, 5.0)
+
+    async def _forward_live_and_record(
+        self,
+        request: Child,
+        intent: IntentSnapshot,
+        child: ChildSnapshot,
+        decision: Decision,
+        *,
+        plan_deadline: float | None,
+    ) -> GatewayOutcome:
+        """Do not let caller cancellation discard an already dispatched order."""
+        from app.services.brokers.kis.domestic_attempt import (
+            AttemptState,
+            domestic_attempt,
+        )
+        from app.services.brokers.kis.order_id import normalize_broker_order_id
+
+        with domestic_attempt() as attempt:
+            attempt.plan_deadline = plan_deadline
+            work = asyncio.create_task(
+                self._forward_and_record(request, intent, child, decision)
+            )
+            try:
+                outcome = await asyncio.shield(work)
+                if attempt.acknowledgment is not None and outcome.outcome_not_recorded:
+                    raise _LiveAckRecovery(attempt.acknowledgment, cancelled=False)
+                return outcome
+            except asyncio.CancelledError:
+                if attempt.state is AttemptState.NOT_DISPATCHED:
+                    work.cancel()
+                # A second cancellation must not interrupt journal or ledger
+                # recording after dispatch. No task is left running on return.
+                while not work.done():
+                    try:
+                        await asyncio.shield(work)
+                    except asyncio.CancelledError:
+                        continue
+                    except Exception:  # noqa: BLE001 - retain the cancellation
+                        break
+                outcome = None
+                if not work.cancelled():
+                    try:
+                        outcome = work.result()
+                    except Exception as exc:  # noqa: BLE001 - retain cancellation
+                        logger.error(
+                            "kis live cancelled work failed: error_class=%s",
+                            type(exc).__name__,
+                        )
+                attempt.capture_acknowledgment()
+                ack = attempt.acknowledgment
+                if ack is not None and not (
+                    outcome is not None
+                    and not outcome.outcome_not_recorded
+                    and normalize_broker_order_id(outcome.broker_order_id)
+                    == ack.order_id
+                    and outcome.status in ("accepted", "uncertain")
+                ):
+                    raise _LiveAckRecovery(ack, cancelled=True) from None
+                raise
 
     async def _forward_and_record(
         self,
@@ -449,6 +655,12 @@ class IntentGateway:
             else ChildState.UNCERTAIN
         )
         broker_order_id = forwarded.broker_order_id
+        if broker_order_id is None and intent.account == "kis_live":
+            from app.services.brokers.kis.domestic_attempt import current_attempt
+
+            attempt = current_attempt()
+            if attempt is not None and attempt.acknowledgment is not None:
+                broker_order_id = attempt.acknowledgment.order_id
         result = _bounded_result(forwarded.result)
 
         try:

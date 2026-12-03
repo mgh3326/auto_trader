@@ -2,17 +2,31 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Awaitable, Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
+from typing import Any
+
+from app.services.brokers.kis.order_id import normalize_broker_order_id
 
 
 class AttemptState(StrEnum):
     NOT_DISPATCHED = "not_dispatched"
     UNKNOWN = "unknown"
     REJECTED = "rejected"
+
+
+class LiveSendDeadlineExceeded(TimeoutError):
+    """The E1 authority deadline elapsed before the HTTP attempt finished."""
+
+
+@dataclass(frozen=True, slots=True)
+class BrokerAcknowledgment:
+    order_id: str
+    branch_no: str | None
 
 
 def explicit_rejection(status: object, payload: object) -> bool:
@@ -59,6 +73,10 @@ class DomesticSendAttempt:
     state: AttemptState = AttemptState.NOT_DISPATCHED
     accepted_response: bool = False
     on_http_completion: Callable[[], Awaitable[None]] | None = None
+    authority_timeout_seconds: float | None = None
+    plan_deadline: float | None = None
+    acknowledgment: BrokerAcknowledgment | None = None
+    _response_body: bytes | None = field(default=None, repr=False)
 
     def dispatched(self) -> None:
         self.state = AttemptState.UNKNOWN
@@ -68,6 +86,46 @@ class DomesticSendAttempt:
         callback, self.on_http_completion = self.on_http_completion, None
         if callback is not None:
             await callback()
+
+    def retain_response(self, response: Any) -> None:
+        """Keep the buffered response in memory before the first cleanup await."""
+        if self.on_http_completion is None:
+            return
+        status = getattr(response, "status_code", None)
+        if type(status) is not int or not 200 <= status < 300:
+            return
+        try:
+            body = response.content
+        except Exception:  # noqa: BLE001 - malformed response is not evidence
+            return
+        if type(body) is bytes:
+            self._response_body = body
+
+    def capture_acknowledgment(self) -> None:
+        """Parse only after releasing the edge lock, including after cancellation."""
+        body, self._response_body = self._response_body, None
+        if body is None:
+            return
+        try:
+            payload = json.loads(body)
+        except Exception:  # noqa: BLE001 - malformed response is not evidence
+            return
+        if type(payload) is not dict or payload.get("rt_cd") != "0":
+            return
+        output = payload.get("output")
+        if type(output) is not dict:
+            return
+        order_id = normalize_broker_order_id(output.get("ODNO"))
+        alternate = normalize_broker_order_id(output.get("ORD_NO"))
+        if order_id and alternate and order_id != alternate:
+            return
+        order_id = order_id or alternate
+        if not order_id or not order_id.isprintable():
+            return
+        branch = normalize_broker_order_id(output.get("KRX_FWDG_ORD_ORGNO"))
+        if branch is not None and not branch.isprintable():
+            branch = None
+        self.acknowledgment = BrokerAcknowledgment(order_id, branch)
 
     def observe(self, status: object, payload: object) -> None:
         if self.state is not AttemptState.UNKNOWN:

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import logging
+import math
 from collections.abc import Callable, Mapping
 from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
@@ -21,6 +23,7 @@ from app.services.execution_intent_gateway.decisions import (
 from app.services.execution_intent_gateway.forward_result import ForwardResult
 from app.services.execution_intent_gateway.live_authority import (
     SqlStrategyReader,
+    arm_transaction_timeouts,
     check_live_strategy,
     kis_live_enabled,
 )
@@ -29,6 +32,20 @@ from app.services.kis_mock_runner.control import KillMode, read_effective_kill_s
 
 logger = logging.getLogger(__name__)
 KST = ZoneInfo("Asia/Seoul")
+LIVE_SEND_AUTHORITY_TIMEOUT_SECONDS = 10.0
+LIVE_SEND_CLEANUP_TIMEOUT_SECONDS = 2.0
+LIVE_SEND_DB_STATEMENT_TIMEOUT_MS = 15_000
+LIVE_SEND_DB_IDLE_TIMEOUT_MS = 30_000
+
+
+async def _arm_transaction_timeouts(session: Any) -> bool:
+    """Bound a stranded authority transaction without relaxing stricter settings."""
+    return await arm_transaction_timeouts(
+        session,
+        statement_limit_ms=LIVE_SEND_DB_STATEMENT_TIMEOUT_MS,
+        idle_limit_ms=LIVE_SEND_DB_IDLE_TIMEOUT_MS,
+        minimum_idle_ms=math.ceil(LIVE_SEND_AUTHORITY_TIMEOUT_SECONDS * 1000) + 2_000,
+    )
 
 
 def _same_ref(expected: str | None, actual: str | None) -> bool:
@@ -147,7 +164,8 @@ class _EdgeGate:
         async def invalidate() -> None:
             if session is not None:
                 try:
-                    await session.invalidate()
+                    async with asyncio.timeout(LIVE_SEND_CLEANUP_TIMEOUT_SECONDS):
+                        await session.invalidate()
                 except Exception as exc:  # noqa: BLE001 - preserve the broker outcome
                     logger.warning(
                         "kis live session invalidation failed: error_class=%s",
@@ -157,7 +175,8 @@ class _EdgeGate:
         try:
             try:
                 if session is not None:
-                    await session.rollback()
+                    async with asyncio.timeout(LIVE_SEND_CLEANUP_TIMEOUT_SECONDS):
+                        await session.rollback()
             except Exception as exc:  # noqa: BLE001 - preserve the broker outcome
                 logger.warning(
                     "kis live rollback failed: error_class=%s", type(exc).__name__
@@ -165,7 +184,8 @@ class _EdgeGate:
                 await invalidate()
         finally:
             try:
-                await cm.__aexit__(None, None, None)
+                async with asyncio.timeout(LIVE_SEND_CLEANUP_TIMEOUT_SECONDS):
+                    await cm.__aexit__(None, None, None)
             except Exception as exc:  # noqa: BLE001 - preserve the broker outcome
                 logger.warning(
                     "kis live session close failed: error_class=%s", type(exc).__name__
@@ -216,6 +236,8 @@ class _EdgeGate:
             return Refusal.SESSION_CLOSED.value
         self._session_cm = self.owner.session_factory()
         self._session = await self._session_cm.__aenter__()
+        if not await _arm_transaction_timeouts(self._session):
+            return Refusal.STRATEGY_UNAVAILABLE.value
         reader = SqlStrategyReader(self._session, prove_send_lock=True)
         if not await check_live_strategy(
             reader, strategy=self.intent.strategy, market="kr"
@@ -356,8 +378,14 @@ class KisLiveForwarder:
     ) -> ForwardResult:
         if not _krx_only(intent):
             return _not_sent(Refusal.VENUE_UNAVAILABLE.value)
-        from app.services.brokers.kis.domestic_attempt import domestic_attempt
+        from app.services.brokers.kis.domestic_attempt import (
+            current_attempt,
+            domestic_attempt,
+        )
 
+        attempt = current_attempt()
+        if attempt is not None:
+            return await self._submit(intent, request, attempt)
         with domestic_attempt() as attempt:
             return await self._submit(intent, request, attempt)
 
@@ -389,6 +417,7 @@ class KisLiveForwarder:
             price=request.limit_price_krw,
         )
         attempt.on_http_completion = gate.close
+        attempt.authority_timeout_seconds = LIVE_SEND_AUTHORITY_TIMEOUT_SECONDS
         tracker = OrderSendOutcomeTracker()
         try:
             if (

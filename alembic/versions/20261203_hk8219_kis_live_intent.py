@@ -7,6 +7,7 @@ Revises: 20261203_hk8270_krx_completeness
 # The two CHECK replacements and the child guard are additive for the new
 # account. Existing rows retain their old predicates. No history is deleted.
 # expand-contract: contract-step 8219
+# expand-contract: contract-step 8297
 from __future__ import annotations
 
 import importlib.util

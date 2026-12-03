@@ -51,6 +51,8 @@ from app.services.execution_intent_gateway.decisions import (
 )
 
 logger = logging.getLogger(__name__)
+LIVE_PLAN_GUARD_BUDGET_SECONDS = 60.0
+LIVE_PLAN_DB_IDLE_TIMEOUT_MS = 75_000
 
 #: Why a reserved v3 child was proven never to have reached the broker. The
 #: journal trigger accepts ``sending -> not_sent`` on a v3 intent only with one
@@ -347,6 +349,18 @@ class SqlPlanGuard:
         self, intent: IntentSnapshot, action: str
     ) -> AsyncIterator[Refusal | None]:
         async with self._session_factory() as session:
+            if intent.account == "kis_live" and action == "submit":
+                from app.services.execution_intent_gateway.live_authority import (
+                    arm_transaction_timeouts,
+                )
+
+                if not await arm_transaction_timeouts(
+                    session,
+                    statement_limit_ms=15_000,
+                    idle_limit_ms=LIVE_PLAN_DB_IDLE_TIMEOUT_MS,
+                    minimum_idle_ms=int(LIVE_PLAN_GUARD_BUDGET_SECONDS * 1000) + 2_000,
+                ):
+                    raise RuntimeError("plan guard timeout is too short for live send")
             # The lock and the read share this transaction; it ends (and the
             # lock is released) only after the caller's first send returned.
             refusal = await decide_under_lock(session, self._facts, intent, action)

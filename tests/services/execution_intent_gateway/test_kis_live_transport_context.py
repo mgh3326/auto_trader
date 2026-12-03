@@ -1,12 +1,57 @@
 """The KIS hook sees the account and venue actually put in the request."""
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from app.services.brokers.kis import domestic_orders
 from app.services.brokers.kis.pre_send import DOMESTIC_SEND_CONTEXT
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "phase,expected",
+    [
+        ({"http_started": False, "response_seen": False}, "release_probe"),
+        ({"http_started": True, "response_seen": False}, "record_indeterminate"),
+        ({"http_started": True, "response_seen": True}, "record_reachable_error"),
+    ],
+)
+async def test_live_deadline_keeps_breaker_phase_authority(
+    monkeypatch, phase, expected
+):
+    from app.services.brokers.kis import base
+    from app.services.brokers.kis.domestic_attempt import LiveSendDeadlineExceeded
+    from tests.test_kis_base_rate_limit import _FastRetryClient
+
+    breaker = SimpleNamespace(
+        before_request=Mock(return_value="lease"),
+        release_probe=Mock(),
+        record_indeterminate=Mock(),
+        record_reachable_error=Mock(),
+    )
+    monkeypatch.setattr(base, "get_kis_circuit_breaker", lambda: breaker)
+    monkeypatch.setattr(base, "assert_broker_credentials_allowed", lambda *_: None)
+    client = _FastRetryClient()
+
+    async def expire(*args, **kwargs):
+        kwargs["_phase"].update(phase)
+        raise LiveSendDeadlineExceeded("deadline")
+
+    monkeypatch.setattr(client, "_dispatch_rate_limited_with_headers", expire)
+    with pytest.raises(LiveSendDeadlineExceeded):
+        await client._request_with_rate_limit_with_headers(
+            "POST",
+            "https://kis.invalid/order",
+            headers={},
+            api_name="order_korea_stock",
+        )
+    for name in ("release_probe", "record_indeterminate", "record_reachable_error"):
+        if name == expected:
+            getattr(breaker, name).assert_called_once_with("lease")
+        else:
+            getattr(breaker, name).assert_not_called()
 
 
 class Parent:

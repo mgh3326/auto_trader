@@ -30,6 +30,55 @@ def kis_live_enabled(environment: Mapping[str, str]) -> bool:
     return environment.get(KIS_LIVE_ENABLED_ENV) == "true"
 
 
+async def arm_transaction_timeouts(
+    session: AsyncSession,
+    *,
+    statement_limit_ms: int,
+    idle_limit_ms: int,
+    minimum_idle_ms: int,
+) -> bool:
+    """Set transaction-local limits without extending any existing limit."""
+    settings = (
+        await session.execute(
+            text(
+                "SELECT CAST(s.setting AS bigint), CAST(i.setting AS bigint), "
+                "CAST(COALESCE(t.setting, '0') AS bigint) "
+                "FROM pg_settings AS s CROSS JOIN pg_settings AS i "
+                "LEFT JOIN pg_settings AS t ON t.name = 'transaction_timeout' "
+                "WHERE s.name = 'statement_timeout' "
+                "AND i.name = 'idle_in_transaction_session_timeout'"
+            ),
+            {},
+        )
+    ).first()
+    if settings is None:
+        return False
+    statement_ms, idle_ms, transaction_ms = settings
+    if (
+        type(statement_ms) is not int
+        or type(idle_ms) is not int
+        or type(transaction_ms) is not int
+        or statement_ms < 0
+        or idle_ms < 0
+        or transaction_ms < 0
+        or (idle_ms and idle_ms <= minimum_idle_ms)
+        or (transaction_ms and transaction_ms <= minimum_idle_ms)
+    ):
+        return False
+    statement_ms = min(statement_ms or statement_limit_ms, statement_limit_ms)
+    idle_ms = min(idle_ms or idle_limit_ms, idle_limit_ms)
+    if idle_ms <= minimum_idle_ms:
+        return False
+    await session.execute(
+        text(
+            "SELECT set_config('statement_timeout', :statement, true), "
+            "set_config('idle_in_transaction_session_timeout', :idle, true)"
+        ),
+        {"statement": f"{statement_ms}ms", "idle": f"{idle_ms}ms"},
+    )
+    return True
+
+
 @dataclass(frozen=True, slots=True)
 class StrategyStage:
     strategy_id: str
