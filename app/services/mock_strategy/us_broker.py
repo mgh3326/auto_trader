@@ -193,15 +193,16 @@ class UsPaperBroker:
             raise PreDispatchRefusal(
                 "short requires shorting enabled and easy-to-borrow asset"
             )
-        position = await self._service.get_position(symbol)
-        held = position.qty if position is not None else Decimal(0)
-        if side == "short" and any(
-            order.symbol == symbol and order.side == "buy"
-            for order in await self._service.list_orders(status="open", limit=500)
+        # resting orders first, then the position: an order that fills between the two
+        # reads shows up in the position read instead of slipping through
+        if side == "short" and await self._service.list_open_orders(
+            symbol=symbol, side="buy"
         ):
             # another executor's resting buy (level-plan mock, hk 8212) would cover
             # this short when it fills on the shared netted paper account
             raise PreDispatchRefusal("open buy order would net this short")
+        position = await self._service.get_position(symbol)
+        held = position.qty if position is not None else Decimal(0)
         if (side == "buy" and held < 0) or (side == "short" and held > 0):
             raise PreDispatchRefusal(
                 "opposite account position would net another episode"

@@ -228,6 +228,8 @@ class AlpacaPaperLimitAdapter:
         return UsVenueRules(whole, Decimal("0.01"))
 
     async def quote(self, symbol: str) -> trigger_rules.Quote:
+        # a failed or one-sided read must never leave an earlier authorization behind
+        self._authorized.pop(symbol, None)
         response = await self.data.get(
             f"/v2/stocks/{symbol}/quotes/latest", params={"feed": QUOTE_FEED}
         )
@@ -262,21 +264,16 @@ class AlpacaPaperLimitAdapter:
         return quote
 
     async def free_balance(self, asset: str) -> Decimal:
-        """Buying power for ``CASH_USD``; otherwise the available long shares."""
-        if asset == CASH_USD:
-            return (await self.service.get_cash()).buying_power
-        return await self._available_long(asset)
+        """Buying power for ``CASH_USD``. Share counts are never read from the account:
+        the executor sizes and exits only from its own journaled fills (ESC 742990)."""
+        if asset != CASH_USD:
+            raise ValueError("only the account cash is read from the broker")
+        return (await self.service.get_cash()).buying_power
 
-    async def _available_long(self, symbol: str) -> Decimal:
-        position = await self.service.get_position(symbol)
-        if (
-            position is None
-            or position.qty <= 0
-            or position.side != "long"
-            or position.qty_available is None
-        ):
-            return Decimal(0)
-        return min(position.qty, position.qty_available)
+    async def _opposite_open_orders(self, symbol: str, side: str) -> list[Order]:
+        """Open orders of the opposite side of ``side`` for ``symbol``, API-filtered."""
+        opposite = "sell" if side == "buy" else "buy"
+        return await self.service.list_open_orders(symbol=symbol, side=opposite)
 
     def _authorization_problem(
         self, symbol: str, *, check_age: bool = True
@@ -292,10 +289,6 @@ class AlpacaPaperLimitAdapter:
         if check_age and not timedelta(0) <= now - fetched_at <= AUTHORIZATION_MAX_AGE:
             return "quote_authorization_expired"
         return None
-
-    async def _open_orders(self, symbol: str) -> list[Order]:
-        orders = await self.service.list_orders(status="open", limit=500)
-        return [o for o in orders if o.symbol == symbol]
 
     async def send_preflight(
         self, symbol: str, side: str, qty: Decimal, price: Decimal, client_order_id: str
@@ -336,18 +329,13 @@ class AlpacaPaperLimitAdapter:
         asset = await self.service.get_asset(symbol)
         if asset.status != "active" or not asset.tradable:
             return "asset_not_tradable"
-        position = await self.service.get_position(symbol)
-        held = Decimal(0) if position is None else position.qty
         if side == "buy":
-            if held < 0:
-                # the shared netted account: a buy would cover another episode's short
-                return "opposite_account_position"
-            if any(o.side != "buy" for o in await self._open_orders(symbol)):
+            # Netting guard: a resting opposite-side order (another executor's short)
+            # would be covered by this buy. Shares are never read from the account.
+            if await self._opposite_open_orders(symbol, side):
                 return "opposite_open_order"
             if await self.free_balance(CASH_USD) < qty * price:
                 return "insufficient_buying_power"
-        elif await self._available_long(symbol) < qty:
-            return "insufficient_available_long_quantity"
         if quote_driven:
             # last: the reads above may have taken seconds
             return self._authorization_problem(symbol)
@@ -373,9 +361,12 @@ class AlpacaPaperLimitAdapter:
         extended: bool | None = None
         if tif == "day":
             # quote-driven (entry, stop): the session must still be the quote's own
-            session = us_session(self._clock())
+            now = self._clock()
+            session = us_session(now)
             if session is None:
                 raise PreDispatchRefusal("us session closed")
+            if not QUOTE_WINDOW_START <= now.astimezone(ET).time() < QUOTE_WINDOW_END:
+                raise PreDispatchRefusal("outside the IEX quote window")
             problem = self._authorization_problem(symbol, check_age=False)
             if problem is not None:
                 raise PreDispatchRefusal(problem)
@@ -482,7 +473,7 @@ async def build_alpaca_paper_adapter(
 ) -> AlpacaPaperLimitAdapter:
     """Gated adapter: paper URL, expected suffixes and the US paper env gates apply.
 
-    The env gates are required for a dry run too (like the Binance venue) and
+    The env gates are required for a dry run too (like the first venue) and
     run, with the exact paper URL and expected account suffixes, before any
     network access.
     """

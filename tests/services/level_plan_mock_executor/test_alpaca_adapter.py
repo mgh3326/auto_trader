@@ -325,14 +325,6 @@ async def test_preflight_refusal_reasons():
     assert await adapter.send_preflight("AAPL", "buy", D("2"), D("100"), CID) == (
         "insufficient_buying_power"
     )
-    assert await adapter.send_preflight("AAPL", "sell", D("2"), D("100"), STOP) == (
-        "insufficient_available_long_quantity"
-    )
-    fake.positions["AAPL"] = D("2")
-    assert await adapter.send_preflight("AAPL", "sell", D("2"), D("100"), STOP) is None
-    assert await adapter.send_preflight("AAPL", "sell", D("3"), D("100"), STOP) == (
-        "insufficient_available_long_quantity"
-    )
     fake.account_status = "ACCOUNT_UPDATED"
     assert await adapter.send_preflight("AAPL", "sell", D("2"), D("100"), STOP) == (
         "paper_account_not_active"
@@ -340,29 +332,55 @@ async def test_preflight_refusal_reasons():
 
 
 @pytest.mark.asyncio
-async def test_a_buy_never_covers_another_episodes_short():
+async def test_exits_are_sized_from_the_journal_never_from_account_positions():
+    # ESC 742990: the account is shared and netted, so no executor sizes or exits
+    # from an account-wide position read; only its own journaled fills count.
     fake, adapter = adapter_at(PRE)
     await adapter.quote("AAPL")
-    fake.positions["AAPL"] = D("-2")  # a short held by another strategy
-    assert await adapter.send_preflight("AAPL", "buy", D("2"), D("100"), CID) == (
-        "opposite_account_position"
-    )
-    # and a sell never trades against a short: it needs a real long position
-    assert await adapter.send_preflight("AAPL", "sell", D("2"), D("100"), STOP) == (
-        "insufficient_available_long_quantity"
-    )
+    assert await adapter.send_preflight("AAPL", "sell", D("2"), D("100"), STOP) is None
+    assert await adapter.send_preflight("AAPL", "buy", D("2"), D("100"), CID) is None
+    assert fake.position_reads == 0
+    with pytest.raises(ValueError):
+        await adapter.free_balance("AAPL")
 
 
 @pytest.mark.asyncio
-async def test_a_ticker_named_usd_is_not_read_as_cash():
+async def test_open_orders_are_queried_filtered_by_symbol_and_opposite_side():
     fake, adapter = adapter_at(PRE)
-    await adapter.quote("USD")
-    # plenty of buying power, no USD shares held: the sell must still be refused
-    assert fake.buying_power > D("1000")
-    assert await adapter.send_preflight("USD", "sell", D("2"), D("100"), STOP) == (
-        "insufficient_available_long_quantity"
-    )
-    assert await adapter.free_balance("USD") == D("0")
+    await adapter.quote("AAPL")
+    await adapter.send_preflight("AAPL", "buy", D("2"), D("100"), CID)
+    assert fake.open_order_queries == [("AAPL", "sell")]
+
+
+@pytest.mark.asyncio
+async def test_a_malformed_open_orders_answer_is_never_an_empty_book():
+    from app.services.brokers.alpaca.exceptions import AlpacaPaperRequestError
+
+    fake, adapter = adapter_at(PRE)
+    await adapter.quote("AAPL")
+    fake.open_orders_malformed = True
+    with pytest.raises(AlpacaPaperRequestError):
+        await adapter.send_preflight("AAPL", "buy", D("2"), D("100"), CID)
+
+
+@pytest.mark.asyncio
+async def test_a_dispatch_outside_the_iex_window_is_refused_before_the_post():
+    from datetime import UTC, datetime
+
+    fake, adapter = adapter_at(datetime(2026, 12, 3, 21, 59, 0, tzinfo=UTC))  # 16:59 ET
+    await adapter.quote("AAPL")  # a post-session quote inside the IEX window
+    fake.now = datetime(2026, 12, 3, 22, 0, 2, tzinfo=UTC)  # 17:00:02 ET at dispatch
+    adapter._authorized["AAPL"] = ("us_post", fake.now)
+    with pytest.raises(PreDispatchRefusal, match="IEX quote window"):
+        await adapter.place_limit(
+            symbol="AAPL",
+            side="buy",
+            qty=D("2"),
+            price=D("100"),
+            client_order_id=CID,
+            confirm=True,
+        )
+    assert fake.submitted == []
 
 
 @pytest.mark.asyncio
@@ -504,8 +522,11 @@ async def test_a_stale_quote_never_authorizes_and_clears_an_earlier_authorizatio
 
 
 @pytest.mark.asyncio
-async def test_a_one_sided_quote_never_authorizes():
-    fake, adapter = adapter_at(PRE, bid="0")
+async def test_a_one_sided_quote_after_a_valid_one_clears_the_authorization():
+    fake, adapter = adapter_at(PRE)
+    await adapter.quote("AAPL")
+    assert await adapter.send_preflight("AAPL", "buy", D("2"), D("100"), CID) is None
+    fake.bid = D("0")  # the next read of the same symbol is one-sided
     with pytest.raises(ValueError):
         await adapter.quote("AAPL")
     assert await adapter.send_preflight("AAPL", "buy", D("2"), D("100"), CID) == (

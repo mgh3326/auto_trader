@@ -50,7 +50,7 @@ def client_order_id(
     """Deterministic id from (plan, version, leg, seq); within the venue's 36 chars.
 
     The default arm and no ``account_ref`` hash exactly the original text, so
-    existing (Binance) ids are unchanged. A venue that binds ids to the account
+    ids of a venue that does not bind the account are unchanged. A venue that binds ids to the account
     (Alpaca paper) passes its ``account_ref``: another account never derives, and
     so never reuses or claims, this account's journal rows.
     """

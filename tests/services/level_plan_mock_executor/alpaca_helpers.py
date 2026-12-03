@@ -7,7 +7,10 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 
-from app.services.brokers.alpaca.exceptions import AlpacaPaperOrderNotFound
+from app.services.brokers.alpaca.exceptions import (
+    AlpacaPaperOrderNotFound,
+    AlpacaPaperRequestError,
+)
 from app.services.brokers.alpaca.schemas import (
     AccountSnapshot,
     Asset,
@@ -90,6 +93,9 @@ class AlpacaFake:
         self.counter = 0
         self.quote_time: datetime | None = None
         self.quote_calls = 0
+        self.open_order_queries: list[tuple[str, str]] = []
+        self.open_orders_malformed = False
+        self.position_reads = 0
 
     # ----- trading service ---------------------------------------------
     async def get_account(self):
@@ -109,12 +115,16 @@ class AlpacaFake:
     async def get_clock(self):
         return MarketClock(timestamp=self.now, is_open=REGULAR_OPEN(self.now))
 
-    async def list_orders(self, *, status=None, limit=None):
-        assert status == "open"
+    async def list_open_orders(self, *, symbol, side):
+        self.open_order_queries.append((symbol, side))
+        if self.open_orders_malformed:
+            raise AlpacaPaperRequestError("malformed open-orders response")
         return [
             o
             for o in self.orders.values()
-            if o.status in {"new", "partially_filled", "accepted"}
+            if o.symbol == symbol
+            and o.side == side
+            and o.status in {"new", "partially_filled", "accepted"}
         ]
 
     async def get_asset(self, symbol):
@@ -141,6 +151,7 @@ class AlpacaFake:
         return held - reserved
 
     async def get_position(self, symbol):
+        self.position_reads += 1
         held = self.positions.get(symbol, D(0))
         if held == 0:
             return None
