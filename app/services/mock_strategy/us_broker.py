@@ -67,6 +67,11 @@ class UsPaperBroker:
         self._service = AlpacaPaperBrokerService(settings=settings, transport=transport)
         self.account_ref: str | None = None
 
+    @property
+    def service(self) -> AlpacaPaperBrokerService:
+        """The paper-only broker service this gated boundary already built."""
+        return self._service
+
     async def refresh_account_ref(self) -> str:
         """Bind a read-only refresh to the physically configured paper account."""
         if not self._read_only:

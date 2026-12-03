@@ -8,6 +8,7 @@ rows back into ``core.Episode`` values.
 from __future__ import annotations
 
 import hashlib
+import re
 from collections.abc import Iterable
 from datetime import datetime
 from decimal import Decimal
@@ -27,18 +28,40 @@ from app.services.mock_strategy.recorder import OrderIntent
 LEGS = ("entry", "target", "stop")
 
 
-def client_order_id(venue: str, plan_id: int, version: int, leg: str, seq: int) -> str:
-    """Deterministic id from (plan, version, leg, seq); within the venue's 36 chars."""
+ARM_PATTERN = re.compile(r"[a-z0-9_]{1,24}")
+
+
+def validate_arm(arm: str | None) -> str | None:
+    """An optional comparison-arm label (hk 8225); ``None`` is the default arm."""
+    if arm is not None and ARM_PATTERN.fullmatch(arm) is None:
+        raise ValueError("arm must match [a-z0-9_]{1,24}")
+    return arm
+
+
+def client_order_id(
+    venue: str,
+    plan_id: int,
+    version: int,
+    leg: str,
+    seq: int,
+    arm: str | None = None,
+) -> str:
+    """Deterministic id from (plan, version, leg, seq); within the venue's 36 chars.
+
+    The default arm hashes exactly the pre-arm text, so existing ids are unchanged.
+    """
     if leg not in LEGS:
         raise ValueError("unknown leg")
-    digest = hashlib.sha256(
-        f"level-plan-mock|{venue}|{plan_id}|{version}|{leg}|{seq}".encode()
-    ).hexdigest()[:22]
+    text = f"level-plan-mock|{venue}|{plan_id}|{version}|{leg}|{seq}"
+    if validate_arm(arm) is not None:
+        text += f"|arm={arm}"
+    digest = hashlib.sha256(text.encode()).hexdigest()[:22]
     return f"{CLIENT_ID_PREFIX}-{leg[0]}{seq}-{digest}"
 
 
-def strategy_id(plan: PlanView) -> str:
-    return f"{STRATEGY_PREFIX}{plan.rule_version}"
+def strategy_id(plan: PlanView, arm: str | None = None) -> str:
+    base = f"{STRATEGY_PREFIX}{plan.rule_version}"
+    return base if validate_arm(arm) is None else f"{base}.{arm}"
 
 
 def episode_id(plan: PlanView) -> str:
@@ -60,6 +83,7 @@ def leg_intent(
     qty: Decimal,
     price: Decimal,
     recorded_at: datetime,
+    arm: str | None = None,
 ) -> OrderIntent:
     """The immutable journal intent of one leg of an episode.
 
@@ -67,7 +91,7 @@ def leg_intent(
     every leg of one episode derives its id from the same plan id.
     """
     return OrderIntent(
-        strategy_id=strategy_id(plan),
+        strategy_id=strategy_id(plan, arm),
         venue=venue,
         account_ref=account_ref,
         episode_id=episode_id(plan),
@@ -75,7 +99,9 @@ def leg_intent(
         side=side,
         qty=qty,
         notional=None,
-        client_order_id=client_order_id(venue, plan.plan_id, plan.version, leg, seq),
+        client_order_id=client_order_id(
+            venue, plan.plan_id, plan.version, leg, seq, arm
+        ),
         exit_due_at=None,
         meta={
             "executor": "level_plan_mock",
@@ -88,16 +114,18 @@ def leg_intent(
             "limit_price": str(price),
             "plan": plan.snapshot(),
             "recorded_at": recorded_at.isoformat(),
+            **({} if arm is None else {"arm": arm}),
         },
     )
 
 
-def _is_ours(row: Any) -> bool:
+def _is_ours(row: Any, arm: str | None = None) -> bool:
     meta = row.meta or {}
     return (
         str(row.strategy_id).startswith(STRATEGY_PREFIX)
         and meta.get("executor") == "level_plan_mock"
         and meta.get("leg") in LEGS
+        and meta.get("arm") == arm
     )
 
 
@@ -117,15 +145,19 @@ def _leg_view(row: Any) -> LegView:
     )
 
 
-def build_episodes(rows: Iterable[Any]) -> dict[tuple[str, int], Episode]:
+def build_episodes(
+    rows: Iterable[Any], arm: str | None = None
+) -> dict[tuple[str, int], Episode]:
     """Group the executor's journal rows by (symbol, plan version).
+
+    Only rows of ``arm`` count: an arm never sees another arm's legs.
 
     The plan snapshot frozen into the journal at entry time is the episode's
     plan: exits never depend on a later batch still carrying the symbol.
     """
     grouped: dict[tuple[str, int], list[Any]] = {}
     for row in rows:
-        if _is_ours(row):
+        if _is_ours(row, arm):
             key = episode_key(row.symbol, row.meta["plan_version"])
             grouped.setdefault(key, []).append(row)
     episodes: dict[tuple[str, int], Episode] = {}
