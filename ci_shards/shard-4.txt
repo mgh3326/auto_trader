@@ -119,6 +119,7 @@ tests/scripts/test_dagu_kofia_freesis.py
 tests/scripts/test_dagu_kr_short_credit.py
 tests/scripts/test_dagu_level_plan_mock_dag.py
 tests/scripts/test_dagu_level_plan_mock_us_dag.py
+tests/scripts/test_dagu_p4_evaluation_watch.py
 tests/scripts/test_dagu_upbit_1m_dag.py
 tests/scripts/test_dagu_upbit_intraday_shadow_dag.py
 tests/scripts/test_diagnose_collection_usage.py
@@ -129,6 +130,7 @@ tests/scripts/test_execution_mandates_cli.py
 tests/scripts/test_invest_reports_us_schedule_cli.py
 tests/scripts/test_lane_event_kickoff.py
 tests/scripts/test_nhplug_collect_period.py
+tests/scripts/test_p4_evaluation_watch.py
 tests/scripts/test_run_rob1040_crs24_refreeze.py
 tests/services/account_value/test_completeness.py
 tests/services/account_value/test_market_return.py
