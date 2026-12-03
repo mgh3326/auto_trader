@@ -81,11 +81,16 @@ async def collect_series(
             requests += 1
             fetched = await client.fetch_window(spec, window_start, window_end)
             byte_count += fetched.byte_count
-            parsed.merge(
-                parse_rows(spec, fetched.payload, received_at=fetched.received_at)
+            window_rows = parse_rows(
+                spec, fetched.payload, received_at=fetched.received_at
             )
-        if not parsed.rows and (end - start).days + 1 >= MIN_EXPECT_ROW_DAYS:
-            raise FreesisError(KIND_NO_ROWS)
+            # Judged per window: rows in another window must not hide an empty one.
+            if (
+                not window_rows.rows
+                and (window_end - window_start).days + 1 >= MIN_EXPECT_ROW_DAYS
+            ):
+                raise FreesisError(KIND_NO_ROWS)
+            parsed.merge(window_rows)
     except FreesisError as exc:
         report.update(
             status="failed",

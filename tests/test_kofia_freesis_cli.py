@@ -187,6 +187,40 @@ async def test_an_empty_answer_for_a_long_range_is_a_failure_not_a_quiet_market(
 
 
 @pytest.mark.asyncio
+async def test_one_empty_long_window_inside_a_backfill_fails_the_series(
+    cli, monkeypatch, capsys
+) -> None:
+    """Other windows having rows must not hide a 10+ day window that came back empty."""
+    wrote: list[str] = []
+
+    async def write(spec, rows):
+        wrote.append(spec.name)
+        return len(rows)
+
+    monkeypatch.setattr(cli, "_session_writer", lambda: write)
+    original = cli.fake.fetch_window
+    calls = {"n": 0}
+
+    async def fetch_window(spec, start, end):
+        calls["n"] += 1
+        fetched = await original(spec, start, end)
+        if calls["n"] == 2:
+            fetched.payload["ds1"] = []
+        return fetched
+
+    cli.fake.fetch_window = fetch_window
+    code = await cli.run(
+        cli.parse_args(
+            ["--commit", "--series", "market_funds", "--backfill", "--to", "2001-01-01"]
+        )
+    )
+    assert code == cli.EXIT_FAILURE
+    report = json.loads(capsys.readouterr().out)["series"][0]
+    assert report["error"] == {"kind": "no_rows", "http_status": None}
+    assert wrote == [], "an incomplete history is never written"
+
+
+@pytest.mark.asyncio
 async def test_commit_writes_each_series_once_and_reports_inserted_counts(
     cli, monkeypatch, capsys
 ) -> None:
