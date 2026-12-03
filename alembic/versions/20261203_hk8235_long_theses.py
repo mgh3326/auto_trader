@@ -1,0 +1,58 @@
+"""Store append-only operator long-horizon theses (hk 8235)."""
+
+from alembic import op
+
+revision = "20261203_hk8235_long_theses"
+down_revision = "20261203_hk8221_approval"
+branch_labels = None
+depends_on = None
+
+
+def upgrade() -> None:
+    op.execute("""
+        CREATE TABLE review.long_horizon_theses (
+            id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+            account_ref text NOT NULL CHECK (length(btrim(account_ref)) BETWEEN 1 AND 128),
+            market text NOT NULL CHECK (market IN ('kr','kr_nxt','us','us_day','upbit','binance')),
+            symbol text NOT NULL CHECK (length(btrim(symbol)) > 0),
+            thesis text NOT NULL CHECK (length(btrim(thesis)) > 0),
+            invalidate_at_or_below numeric,
+            invalidate_at_or_above numeric,
+            non_price_invalidation text CHECK (length(btrim(non_price_invalidation)) > 0),
+            non_price_invalidated boolean NOT NULL,
+            next_review_date date NOT NULL,
+            recorded_by text NOT NULL CHECK (recorded_by ~ '^operator:[^[:space:]]+$'),
+            created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+            CHECK (invalidate_at_or_below > 0 AND invalidate_at_or_below < 'Infinity'),
+            CHECK (invalidate_at_or_above > 0 AND invalidate_at_or_above < 'Infinity'),
+            CHECK (invalidate_at_or_below < invalidate_at_or_above),
+            CHECK (NOT non_price_invalidated OR non_price_invalidation IS NOT NULL),
+            CHECK (num_nonnulls(invalidate_at_or_below, invalidate_at_or_above,
+                                non_price_invalidation) > 0)
+        );
+        CREATE INDEX ix_long_horizon_theses_latest ON review.long_horizon_theses
+            (account_ref, market, symbol, created_at DESC, id DESC);
+        CREATE FUNCTION review.refuse_long_horizon_thesis_mutation()
+        RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+        BEGIN
+            RAISE EXCEPTION 'long_horizon_theses is append-only';
+        END;
+        $$;
+        CREATE TRIGGER long_horizon_theses_append_only
+            BEFORE UPDATE OR DELETE OR TRUNCATE ON review.long_horizon_theses
+            FOR EACH STATEMENT EXECUTE FUNCTION review.refuse_long_horizon_thesis_mutation();
+        DO $$
+        BEGIN
+            IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'at_app') THEN
+                GRANT SELECT ON review.long_horizon_theses TO at_app;
+                GRANT INSERT (account_ref, market, symbol, thesis, invalidate_at_or_below,
+                    invalidate_at_or_above, non_price_invalidation, non_price_invalidated,
+                    next_review_date, recorded_by) ON review.long_horizon_theses TO at_app;
+            END IF;
+        END;
+        $$;
+    """)
+
+
+def downgrade() -> None:
+    raise RuntimeError("long_horizon_theses is append-only and cannot be downgraded")
