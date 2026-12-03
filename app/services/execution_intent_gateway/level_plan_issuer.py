@@ -67,7 +67,7 @@ import re
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import AsyncExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any, Final, Protocol
@@ -82,6 +82,7 @@ from app.schemas.execution_intent import (
     CancelChild,
     LevelPlanIntentV3,
     LevelPlanReduceIntentV3,
+    LiveKisLevelPlanIntentV3,
     SubmitChild,
 )
 from app.services.execution_intent_gateway.decisions import (
@@ -128,7 +129,10 @@ from app.services.execution_intent_gateway.query import (
     _order_number,
     build_reconciliation,
 )
-from app.services.execution_intent_gateway.store import IntentConflict
+from app.services.execution_intent_gateway.store import (
+    IntentConflict,
+    IntentNotStorable,
+)
 from app.services.level_plans import trigger_rules
 
 logger = logging.getLogger(__name__)
@@ -221,6 +225,9 @@ REFUSAL_CODES: Final[frozenset[str]] = frozenset(
         "session_not_open",
         "sellable_unproven",
         "reduce_bounds_invalid",
+        "kis_live_disabled",
+        "strategy_not_live",
+        "strategy_unavailable",
     }
 )
 
@@ -753,6 +760,120 @@ def build_reduce_intent(
         raise LevelPlanRefused("intent_invalid") from exc
 
 
+def _live_row_for_validation(row: LevelPlanRow) -> LevelPlanRow:
+    """Check live scope before using the unchanged plan-number validators."""
+    if row.account_type != "live" or row.mock_only:
+        raise LevelPlanRefused("account_type_not_mock")
+    if (row.market, row.venue, row.session) not in {
+        ("kr", "KRX", "krx_regular"),
+        ("kr_nxt", "NXT", "nxt_pre"),
+        ("kr_nxt", "NXT", "nxt_after"),
+    }:
+        raise LevelPlanRefused("market_not_supported")
+    if row.venue == "NXT":
+        from app.services.kis_live_p2_runner import SYMBOLS
+
+        if row.symbol not in SYMBOLS:
+            raise LevelPlanRefused("symbol_invalid")
+    return replace(
+        row,
+        account_type="mock",
+        mock_only=True,
+        market="kr",
+        venue="KRX",
+        session="krx_regular",
+    )
+
+
+def _live_intent_id(base_id: UUID, account_ref: str) -> UUID:
+    return uuid5(_NAMESPACE, f"kis-live:{account_ref}:{base_id}")
+
+
+def _live_intent(
+    *,
+    row: LevelPlanRow,
+    normalized_row: LevelPlanRow,
+    account_ref: str,
+    parsed: ParsedRow | ParsedReduce,
+    position: int,
+    prior_filled_quantity: int,
+    issue_day: date,
+    session_close: datetime,
+    sellable: int = 0,
+    delivery: str | None = None,
+    leg: str | None = None,
+) -> LiveKisLevelPlanIntentV3:
+    """Cap a live authorization using the locked P2 rule and the plan remainder."""
+    from app.services.execution_intent_gateway.live_limits import (
+        assert_stage_one_limits_locked,
+    )
+    from app.services.kis_live_p2_limits import p2_order_quantity
+
+    assert_stage_one_limits_locked()
+    price = (
+        parsed.limit
+        if isinstance(parsed, ParsedRow)
+        else (parsed.target if leg == "target" else parsed.stop)
+    )
+    try:
+        cap = p2_order_quantity(price)
+    except ValueError as exc:
+        raise LevelPlanRefused("notional_cap_exceeded") from exc
+    available = parsed.approved - prior_filled_quantity
+    if available < 1:
+        raise LevelPlanRefused("no_remaining_quantity")
+    quantity = min(available, cap)
+    if isinstance(parsed, ParsedRow):
+        if row.venue == "NXT" and quantity != cap:
+            raise LevelPlanRefused("notional_cap_exceeded")
+        base = build_level_plan_intent(
+            row=normalized_row,
+            parsed=replace(parsed, approved=quantity),
+            account_ref=account_ref,
+            position=position,
+            prior_filled_quantity=0,
+            issue_day=issue_day,
+            session_close=session_close,
+        )
+        base_id = level_plan_intent_id(
+            row.market, row.symbol, row.plan_version, issue_day
+        )
+    else:
+        if delivery is None or leg is None:
+            raise LevelPlanRefused("leg_required")
+        quantity = min(quantity, sellable)
+        if quantity < 1:
+            raise LevelPlanRefused("no_remaining_quantity")
+        base = build_reduce_intent(
+            row=normalized_row,
+            parsed=replace(parsed, approved=quantity),
+            account_ref=account_ref,
+            position=position,
+            sellable=quantity,
+            prior_filled_quantity=0,
+            issue_day=issue_day,
+            session_close=session_close,
+            delivery=delivery,
+            leg=leg,
+        )
+        base_id = reduce_intent_id(
+            row.market, row.symbol, row.plan_version, issue_day, leg
+        )
+    payload = base.model_dump()
+    payload.update(
+        account="kis_live",
+        venue=(row.venue or "").lower(),
+        intent_id=_live_intent_id(base_id, account_ref),
+    )
+    payload["level_plan"].update(
+        market=row.market, venue=row.venue, session=row.session
+    )
+    try:
+        return LiveKisLevelPlanIntentV3.model_validate(payload)
+    except ValidationError as exc:
+        raise LevelPlanRefused("intent_invalid") from exc
+
+
 # --- earlier orders -----------------------------------------------------------
 
 
@@ -929,7 +1050,10 @@ class EvidenceReader(Protocol):
 
 class IntentWriter(Protocol):
     async def store_intent(
-        self, intent: LevelPlanIntentV3 | LevelPlanReduceIntentV3, *, now: datetime
+        self,
+        intent: LevelPlanIntentV3 | LevelPlanReduceIntentV3 | LiveKisLevelPlanIntentV3,
+        *,
+        now: datetime,
     ) -> None: ...
 
 
@@ -957,6 +1081,7 @@ class IssueRequest:
     sellable: int | None = None
     #: The book quote that fired the leg (every leg but a resting take-profit).
     quote: trigger_rules.Quote | None = None
+    account: str = "kis_mock"
 
 
 @dataclass(frozen=True, slots=True)
@@ -965,7 +1090,9 @@ class IssueResult:
     #: ``False`` when an intent for this plan and day already existed.
     created: bool
     #: What was built (``None`` when an existing intent was returned as stored).
-    intent: LevelPlanIntentV3 | LevelPlanReduceIntentV3 | None
+    intent: (
+        LevelPlanIntentV3 | LevelPlanReduceIntentV3 | LiveKisLevelPlanIntentV3 | None
+    )
     #: The intent as the journal reads it; the entry order is built from this.
     snapshot: IntentSnapshot
     prior_filled_quantity: int = 0
@@ -1028,7 +1155,7 @@ class Prepared:
     request: IssueRequest
     row: LevelPlanRow
     account_ref: str
-    intent: LevelPlanIntentV3 | LevelPlanReduceIntentV3
+    intent: LevelPlanIntentV3 | LevelPlanReduceIntentV3 | LiveKisLevelPlanIntentV3
     prior_filled_quantity: int
     #: A reduce only: the price its order is sent at.
     order_price: int | None = None
@@ -1056,13 +1183,17 @@ async def _prepare(
     row = await source.plan(request.plan_id)
     if row is None:
         raise LevelPlanRefused("plan_not_found")
+    if request.account not in {"kis_mock", "kis_live"}:
+        raise LevelPlanRefused("account_type_not_mock")
+    live = request.account == "kis_live"
+    validation_row = _live_row_for_validation(row) if live else row
     reduce = row.side == REDUCE_SIDE
     parsed_buy: ParsedRow | None = None
     parsed_reduce: ParsedReduce | None = None
     if reduce:
-        parsed_reduce = check_reduce_row(row, now=now)
+        parsed_reduce = check_reduce_row(validation_row, now=now)
     else:
-        parsed_buy = check_row(row, now=now)
+        parsed_buy = check_row(validation_row, now=now)
         if (
             request.delivery is not None
             or request.leg is not None
@@ -1114,11 +1245,23 @@ async def _prepare(
         intent_id = level_plan_intent_id(
             row.market, row.symbol, row.plan_version, issue_day
         )
+    if live:
+        intent_id = _live_intent_id(intent_id, account_ref)
     existing = await source.intent(intent_id)
     if existing is not None:
         # The intent binds the first row of this version that was issued; a row
         # that restates the same version is the same plan and the same intent.
-        if existing.plan_version != row.plan_version or existing.symbol != row.symbol:
+        if (
+            existing.plan_version != row.plan_version
+            or existing.symbol != row.symbol
+            or (
+                live
+                and (
+                    existing.account != "kis_live"
+                    or existing.plan_account_ref != account_ref
+                )
+            )
+        ):
             raise LevelPlanRefused("intent_conflict")
         if reduce and existing.level_plan_delivery != delivery:
             # The version was delivered the other way first: not this way too.
@@ -1154,10 +1297,26 @@ async def _prepare(
     # the rule version, the price) and leaves out only the notional cap of the real
     # remainder, which the final build decides. A limit price above the cap fails
     # here: not even one share fits, so no remainder can cure it.
-    if reduce:
+    if live:
+        parsed = parsed_reduce if reduce else parsed_buy
+        assert parsed is not None
+        _live_intent(
+            row=row,
+            normalized_row=validation_row,
+            account_ref=account_ref,
+            parsed=parsed,
+            position=request.position,
+            prior_filled_quantity=0,
+            issue_day=issue_day,
+            session_close=close,
+            sellable=sellable,
+            delivery=delivery,
+            leg=leg,
+        )
+    elif reduce:
         assert leg is not None and delivery is not None and parsed_reduce is not None
         build_reduce_intent(
-            row=row,
+            row=validation_row,
             parsed=parsed_reduce,
             account_ref=account_ref,
             position=request.position,
@@ -1171,7 +1330,7 @@ async def _prepare(
     else:
         assert parsed_buy is not None
         build_level_plan_intent(
-            row=row,
+            row=validation_row,
             parsed=parsed_buy,
             account_ref=account_ref,
             position=request.position,
@@ -1303,17 +1462,24 @@ async def _prepare(
     prior_filled = assessment.filled_quantity or 0
     if reduce:
         assert leg is not None and delivery is not None and parsed_reduce is not None
-        reduce_intent = build_reduce_intent(
-            row=row,
-            parsed=parsed_reduce,
-            account_ref=account_ref,
-            position=request.position,
-            sellable=sellable,
-            prior_filled_quantity=prior_filled,
-            issue_day=issue_day,
-            session_close=close,
-            delivery=delivery,
-            leg=leg,
+        reduce_args = {
+            "row": validation_row,
+            "parsed": parsed_reduce,
+            "account_ref": account_ref,
+            "position": request.position,
+            "sellable": sellable,
+            "prior_filled_quantity": prior_filled,
+            "issue_day": issue_day,
+            "session_close": close,
+            "delivery": delivery,
+            "leg": leg,
+        }
+        reduce_intent = (
+            _live_intent(
+                **(reduce_args | {"row": row, "normalized_row": validation_row})
+            )
+            if live
+            else build_reduce_intent(**reduce_args)
         )
         return Prepared(
             request=request,
@@ -1324,14 +1490,19 @@ async def _prepare(
             order_price=order_price,
         )
     assert parsed_buy is not None
-    intent = build_level_plan_intent(
-        row=row,
-        parsed=parsed_buy,
-        account_ref=account_ref,
-        position=request.position,
-        prior_filled_quantity=prior_filled,
-        issue_day=issue_day,
-        session_close=close,
+    buy_args = {
+        "row": validation_row,
+        "parsed": parsed_buy,
+        "account_ref": account_ref,
+        "position": request.position,
+        "prior_filled_quantity": prior_filled,
+        "issue_day": issue_day,
+        "session_close": close,
+    }
+    intent = (
+        _live_intent(**(buy_args | {"row": row, "normalized_row": validation_row}))
+        if live
+        else build_level_plan_intent(**buy_args)
     )
     return Prepared(
         request=request,
@@ -1374,7 +1545,11 @@ async def reserved_for_account(
     async def superseded(intent: IntentSnapshot) -> bool:
         if intent.level_plan_id is None or intent.plan_version is None:
             return False
-        market = MARKET_OF_VENUE.get(intent.plan_venue or "")
+        market = (
+            "kr_nxt"
+            if intent.account == "kis_live" and intent.plan_venue == "NXT"
+            else MARKET_OF_VENUE.get(intent.plan_venue or "")
+        )
         if market is None:
             return False
         slot = (market, intent.symbol)
@@ -1577,6 +1752,15 @@ async def _fund_round(
                     entry = BatchEntry(
                         prepared.request, refusal=LevelPlanRefused("intent_conflict")
                     )
+                except IntentNotStorable as exc:
+                    reason = (
+                        str(exc)
+                        if str(exc) in {"kis_live_disabled", "strategy_not_live"}
+                        else "strategy_unavailable"
+                    )
+                    entry = BatchEntry(
+                        prepared.request, refusal=LevelPlanRefused(reason)
+                    )
                 else:
                     available = step.available_krw
                     record = _funding_entry(
@@ -1646,8 +1830,17 @@ async def _store_reduces(
             entry = BatchEntry(
                 prepared.request, refusal=LevelPlanRefused("intent_conflict")
             )
+        except IntentNotStorable as exc:
+            reason = (
+                str(exc)
+                if str(exc) in {"kis_live_disabled", "strategy_not_live"}
+                else "strategy_unavailable"
+            )
+            entry = BatchEntry(prepared.request, refusal=LevelPlanRefused(reason))
         else:
-            if not isinstance(intent, LevelPlanReduceIntentV3):  # pragma: no cover
+            if not isinstance(
+                intent, (LevelPlanReduceIntentV3, LiveKisLevelPlanIntentV3)
+            ):  # pragma: no cover
                 raise RuntimeError("a reduce row prepared a buy intent")
             entry = BatchEntry(
                 prepared.request,
@@ -1655,7 +1848,11 @@ async def _store_reduces(
                     intent_id=intent_id,
                     created=True,
                     intent=intent,
-                    snapshot=snapshot_of_level_plan_reduce(intent),
+                    snapshot=(
+                        snapshot_of_level_plan(intent)
+                        if isinstance(intent, LiveKisLevelPlanIntentV3)
+                        else snapshot_of_level_plan_reduce(intent)
+                    ),
                     prior_filled_quantity=prepared.prior_filled_quantity,
                     order_price=prepared.order_price,
                 ),

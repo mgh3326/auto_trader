@@ -500,6 +500,9 @@ def test_the_refusal_vocabulary_is_closed_and_every_code_is_exercised() -> None:
         "not_funded",
         "cash_unknown",
         "account_busy",
+        "kis_live_disabled",
+        "strategy_not_live",
+        "strategy_unavailable",
         # hk 8063: exercised in test_level_plan_reduce.py
         *REDUCE_REFUSALS,
     }
