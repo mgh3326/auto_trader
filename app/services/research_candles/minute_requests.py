@@ -80,6 +80,11 @@ class RequestKey(BaseModel):
     def trading_date(self, now: datetime) -> date:
         return now.astimezone(_ZONES[self.market]).date()
 
+    def is_kis_minute_session(self) -> bool:
+        if self.market == "kr":
+            return (self.venue, self.session) in _KR_WINDOWS
+        return self.venue in segments.US_VENUES and self.session in _US_SESSIONS
+
     def window(self, day: date) -> tuple[datetime, datetime] | None:
         zone = _ZONES[self.market]
         if self.market == "kr":
@@ -105,9 +110,9 @@ class RequestKey(BaseModel):
 
 
 async def supported(db: AsyncSession, key: RequestKey) -> bool:
+    if not key.is_kis_minute_session():
+        return False
     if key.market == "us":
-        if key.venue not in segments.US_VENUES or key.session not in _US_SESSIONS:
-            return False
         exchange = await db.scalar(
             text(
                 "SELECT exchange FROM public.us_symbol_universe "
@@ -116,9 +121,7 @@ async def supported(db: AsyncSession, key: RequestKey) -> bool:
             {"symbol": key.symbol},
         )
         return exchange == key.venue
-    if (key.venue, key.session) not in _KR_WINDOWS or not re.fullmatch(
-        r"[A-Z0-9]{6}", key.symbol
-    ):
+    if not re.fullmatch(r"[A-Z0-9]{6}", key.symbol):
         return False
     return bool(
         await db.scalar(
