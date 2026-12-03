@@ -18,14 +18,23 @@ def upgrade() -> None:
                 account_ref ~ '^([a-z][a-z0-9_-]*:[0-9a-f]{16}|acct_[0-9a-f]{32})$'
             ),
             market text NOT NULL CHECK (market IN ('kr','kr_nxt','us','us_day','upbit')),
-            symbol text NOT NULL CHECK (length(btrim(symbol)) > 0),
-            thesis text NOT NULL CHECK (length(btrim(thesis)) > 0),
+            symbol text NOT NULL CHECK (
+                CASE
+                    WHEN market IN ('kr','kr_nxt') THEN symbol ~ '^[0-9A-Z]{6}$'
+                    WHEN market IN ('us','us_day') THEN
+                        symbol ~ '^[A-Z][A-Z0-9]{0,9}([.][A-Z0-9]{1,4})?$'
+                    ELSE symbol ~ '^KRW-[A-Z0-9]{1,20}$'
+                END
+            ),
+            thesis text NOT NULL CHECK (thesis ~ '[^[:space:]]'),
             invalidate_at_or_below numeric,
             invalidate_at_or_above numeric,
-            non_price_invalidation text CHECK (length(btrim(non_price_invalidation)) > 0),
+            non_price_invalidation text CHECK (non_price_invalidation ~ '[^[:space:]]'),
             non_price_invalidated boolean NOT NULL,
             next_review_date date NOT NULL,
-            recorded_by text NOT NULL CHECK (recorded_by ~ '^operator:[^[:space:]]+$'),
+            recorded_by text NOT NULL CHECK (
+                length(recorded_by) <= 128 AND recorded_by ~ '^operator:[^[:space:]]+$'
+            ),
             created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
             CHECK (invalidate_at_or_below > 0 AND invalidate_at_or_below < 'Infinity'),
             CHECK (invalidate_at_or_above > 0 AND invalidate_at_or_above < 'Infinity'),
@@ -59,11 +68,22 @@ def upgrade() -> None:
     op.execute("""
         DO $$
         BEGIN
+            REVOKE ALL ON review.long_horizon_theses FROM PUBLIC;
             IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'at_app') THEN
+                REVOKE ALL ON review.long_horizon_theses FROM at_app;
                 GRANT SELECT ON review.long_horizon_theses TO at_app;
+            END IF;
+            IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'at_thesis_operator') THEN
+                IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'at_app') THEN
+                    IF pg_has_role('at_app', 'at_thesis_operator', 'MEMBER') THEN
+                        RAISE EXCEPTION 'at_app must not be a member of at_thesis_operator';
+                    END IF;
+                END IF;
+                GRANT USAGE ON SCHEMA review TO at_thesis_operator;
+                GRANT SELECT ON review.long_horizon_theses TO at_thesis_operator;
                 GRANT INSERT (account_ref, market, symbol, thesis, invalidate_at_or_below,
                     invalidate_at_or_above, non_price_invalidation, non_price_invalidated,
-                    next_review_date, recorded_by) ON review.long_horizon_theses TO at_app;
+                    next_review_date, recorded_by) ON review.long_horizon_theses TO at_thesis_operator;
             END IF;
         END;
         $$;

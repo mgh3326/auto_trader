@@ -112,6 +112,9 @@ def test_insert_only_migration_refuses_mutation_and_downgrade(monkeypatch):
     assert "BEFORE UPDATE OR DELETE OR TRUNCATE" in ddl
     assert "IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'at_app')" in ddl
     assert "GRANT INSERT (account_ref" in ddl
+    assert "recorded_by) ON review.long_horizon_theses TO at_thesis_operator" in ddl
+    assert "recorded_by) ON review.long_horizon_theses TO at_app" not in ddl
+    assert "length(recorded_by) <= 128" in ddl
     with pytest.raises(RuntimeError, match="append-only"):
         migration.downgrade()
 
@@ -255,3 +258,71 @@ async def test_mock_balance_chooses_latest_batch_before_filtering_symbol():
         return None if sql.index("LIMIT 1") < sql.index("p.symbol =") else "10"
 
     assert await _quantity(SimpleNamespace(scalar=scalar), thesis, NOW) is None
+
+
+@pytest.mark.asyncio
+async def test_commit_requires_operator_database_configuration(monkeypatch):
+    monkeypatch.delenv("HK8235_MISSING_OPERATOR_DSN", raising=False)
+    args = cli.parse_args(
+        [
+            "set",
+            "--account-ref",
+            REF,
+            "--market",
+            "kr",
+            "--symbol",
+            "005930",
+            "--thesis",
+            "durable economics",
+            "--invalidate-at-or-below",
+            "90",
+            "--next-review-date",
+            "2026-12-15",
+            "--recorded-by",
+            "operator:tester",
+            "--commit",
+            "--database-url-env",
+            "HK8235_MISSING_OPERATOR_DSN",
+        ]
+    )
+    with pytest.raises(ValueError, match="operator_database_url_required"):
+        await cli.run(args)
+
+
+@pytest.mark.asyncio
+async def test_a_bound_fill_cannot_prove_interval_coverage():
+    from app.services.long_horizon_thesis_report import _read_fills
+
+    thesis = Thesis(**thesis_input().model_dump(), id=1, created_at=NOW)
+    end = NOW + timedelta(days=1)
+    trade = SimpleNamespace(id=2, side="buy", quantity=1, price=100, fee=0)
+    db = SimpleNamespace(
+        execute=AsyncMock(return_value=SimpleNamespace(all=lambda: [(trade, True)]))
+    )
+    assert await _read_fills(db, thesis, end) == (None, "fill_coverage_unproven")
+    from app.services.long_horizon_thesis_report import FillCoverage
+
+    coverage = FillCoverage(
+        account_ref=REF,
+        market="kr",
+        symbol=thesis.symbol,
+        start_exclusive=NOW,
+        end_inclusive=end,
+        trade_ids={2, 3, 4},
+        evidence_ref="broker-confirmed inventory",
+    )
+    assert await _read_fills(db, thesis, end, coverage) == (
+        None,
+        "fill_coverage_unproven",
+    )
+    fills, _ = await _read_fills(
+        db, thesis, end, coverage.model_copy(update={"trade_ids": {2}})
+    )
+    assert fills == (Fill("buy", Decimal(1), Decimal(100), Decimal(0), True),)
+
+
+def test_report_accepts_explicit_coverage_file():
+    args = cli.parse_args(
+        ["report", "--month", "2026-11", "--fill-coverage", "fills.json"]
+    )
+    assert args.fill_coverage == Path("fills.json")

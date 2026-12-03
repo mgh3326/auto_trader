@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
+from pydantic import AwareDatetime, BaseModel, Field
 from sqlalchemy import exists, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -60,6 +61,26 @@ class Fill:
     price: Decimal
     fee: Decimal
     strategy: bool
+
+
+class FillCoverage(BaseModel, extra="forbid", str_strip_whitespace=True):
+    """Operator's independent inventory of booked fill IDs for this interval."""
+
+    account_ref: str
+    market: str
+    symbol: str
+    start_exclusive: AwareDatetime
+    end_inclusive: AwareDatetime
+    trade_ids: frozenset[int]
+    evidence_ref: str = Field(min_length=1)
+
+    def matches(self, thesis: Thesis, cutoff: datetime) -> bool:
+        return (
+            (self.account_ref, self.market, self.symbol)
+            == (thesis.account_ref, thesis.market, thesis.symbol)
+            and self.start_exclusive == thesis.created_at
+            and self.end_inclusive == cutoff
+        )
 
 
 def performance(
@@ -194,7 +215,10 @@ def _mark(bars: tuple[Bar, ...], at: datetime) -> Decimal | None:
 
 
 async def _read_fills(
-    db: AsyncSession, thesis: Thesis, cutoff: datetime
+    db: AsyncSession,
+    thesis: Thesis,
+    cutoff: datetime,
+    coverage: FillCoverage | None = None,
 ) -> tuple[tuple[Fill, ...] | None, str]:
     # A configured account reference does not bind historical mode-only fills.
     account = thesis.account_ref
@@ -219,8 +243,12 @@ async def _read_fills(
             .order_by(Trade.trade_date, Trade.id)
         )
     ).all()
-    if not records:
+    if not records and (coverage is None or coverage.trade_ids):
         return None, "account_binding_unproven"
+    if coverage is None or not coverage.matches(thesis, cutoff):
+        return None, "fill_coverage_unproven"
+    if coverage.trade_ids != {trade.id for trade, _ in records}:
+        return None, "fill_coverage_unproven"
     fills = [
         Fill(
             trade.side,
@@ -249,6 +277,7 @@ async def monthly_report(
     *,
     market: str | None = None,
     account_refs: Collection[str] | None = None,
+    coverage: Sequence[FillCoverage] = (),
 ) -> dict:
     cutoff = _month_end(month)
     if cutoff > now:
@@ -264,11 +293,16 @@ async def monthly_report(
         end = await readers.bars_for(db, thesis.market, [thesis.symbol], cutoff=cutoff)
         start_close = _mark(baseline.get(thesis.symbol, ()), thesis.created_at)
         end_close = _mark(end.get(thesis.symbol, ()), cutoff)
-        fills, evidence_reason = await _read_fills(db, thesis, cutoff)
+        evidence = [entry for entry in coverage if entry.matches(thesis, cutoff)]
+        confirmed = evidence[0] if len(evidence) == 1 else None
+        fills, evidence_reason = await _read_fills(db, thesis, cutoff, confirmed)
         rows.append(
             {
                 **thesis.model_dump(mode="json"),
                 "currency": QUOTE_CURRENCY[thesis.market],
+                "fill_coverage_ref": confirmed.evidence_ref
+                if fills is not None and confirmed
+                else None,
                 "review_reason": thesis.review_reason(end_close, cutoff.date()),
                 **performance(
                     opening,

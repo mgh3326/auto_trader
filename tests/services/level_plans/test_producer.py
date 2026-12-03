@@ -1205,3 +1205,89 @@ async def test_thesis_watch_wins_even_when_holding_is_buy_ranked(monkeypatch):
         None, "kr", top_n=20, now=NOW, scoring_run=run
     )
     assert "held" not in control.inputs["068270"]
+
+
+async def test_unusable_holdings_cannot_reactivate_buy_ranked_thesis(monkeypatch):
+    from app.services.long_horizon_thesis import Thesis
+
+    run = _held_run()
+    run = replace(
+        run,
+        boards={
+            **run.boards,
+            "buy": (scoring.ScoringPick("068270", "buy", 1, "1"),),
+        },
+    )
+    thesis = Thesis(
+        id=7,
+        account_ref=HELD_REF,
+        market="kr",
+        symbol="068270",
+        thesis="durable demand",
+        non_price_invalidation="customer loss",
+        non_price_invalidated=True,
+        recorded_by="operator:tester",
+        next_review_date=SESSION,
+        created_at=HELD_AT,
+    )
+
+    async def latest(*args, **scope):
+        return [thesis]
+
+    async def missing_holdings(*args):
+        return []
+
+    _peak_patch(monkeypatch, latest_theses=latest, held_accounts=missing_holdings)
+    batch = await producer.build_market(None, "kr", top_n=20, now=NOW, scoring_run=run)
+    (plan,) = batch.plans
+    assert plan.state == "watch" and plan.v2.trigger_kind is None
+    assert batch.inputs["068270"]["held"]["quantity"]["held"] is None
+
+
+async def test_us_day_screener_uses_us_holdings_for_stored_thesis(monkeypatch):
+    from app.services.long_horizon_thesis import Thesis
+
+    thesis = Thesis(
+        id=8,
+        account_ref=HELD_REF,
+        market="us_day",
+        symbol="AAPL",
+        thesis="durable demand",
+        non_price_invalidation="customer loss",
+        non_price_invalidated=True,
+        recorded_by="operator:tester",
+        next_review_date=SESSION,
+        created_at=HELD_AT,
+    )
+
+    async def latest(*args, **scope):
+        assert scope["market"] == "us_day"
+        return [thesis]
+
+    async def candidates(*args, **kwargs):
+        return ["AAPL"]
+
+    async def positions(db, market, cutoff):
+        assert market == "us" and cutoff == NOW
+        return [HeldAccount(HELD_REF, NOW, True, {"AAPL": Decimal(10)})]
+
+    _patch(
+        monkeypatch,
+        latest_theses=latest,
+        candidates_for=candidates,
+        held_accounts=positions,
+    )
+    batch = await producer.build_market(None, "us_day", top_n=20, now=NOW)
+    (plan,) = batch.plans
+    assert plan.state == "watch" and plan.v2.trigger_kind is None
+    assert batch.inputs["AAPL"]["held"]["thesis"]["state"] == "broken"
+
+
+async def test_derived_query_allows_thesis_watch_to_supersede_older_buy():
+    from app.services.level_plans.service import _DERIVED
+
+    sql = str(_DERIVED)
+    assert "account_reviews" in sql
+    assert sql.index("ORDER BY level_plans.symbol") < sql.index(
+        "WHERE side IS DISTINCT"
+    )

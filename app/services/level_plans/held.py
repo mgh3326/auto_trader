@@ -206,10 +206,10 @@ def plan_held(request: PlanRequest, held: HeldContext) -> HeldPlan:
     quantity_record = _quantity_record(held)
     base = {"quantity": quantity_record, "table": decision_table(market)}
 
-    if held.held_quantity is None or held.held_quantity <= 0:
-        return _short_watch(request, "held_quantity_unknown", record=base)
     if held.stored_theses:
         return _stored_thesis_watch(request, held, base)
+    if held.held_quantity is None or held.held_quantity <= 0:
+        return _short_watch(request, "held_quantity_unknown", record=base)
     if request.watchlist is not None and request.watchlist.allowed_side == "buy":
         # The operator allowed buys only for this symbol: no sell order is planned.
         return _short_watch(request, "watchlist_side_buy_only", record=base)

@@ -12,13 +12,14 @@ import hashlib
 import json
 import logging
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.candidate_scoring.arm_rules import HOLDINGS_STALE_AFTER
 from app.services.level_plans import held as held_rules
 from app.services.level_plans import mock_account as mock_rules
 from app.services.level_plans import readers, scoring
@@ -215,6 +216,7 @@ async def build_market(
             watchlist=watchlist,
             configured=configured,
         )
+        held_inputs = await _screener_theses(db, market, cutoff_at, candidates, theses)
     else:
         # A scoring build takes its candidates from the run's boards only: the
         # watchlist first (its bounds still apply), then ranked buys, then the
@@ -256,7 +258,11 @@ async def build_market(
         if held_inputs.sell_symbols and not held_inputs.positions.usable:
             # No reduce row without a confirmed holdings read, and no empty list
             # either: the sell-board symbols are left out and the batch says why.
-            candidates = [s for s in candidates if s not in held_inputs.sell_symbols]
+            candidates = [
+                s
+                for s in candidates
+                if s not in held_inputs.sell_symbols or s in held_inputs.stored_theses
+            ]
             warnings.append("held_reduce_skipped")
     # A candidate whose symbol cannot be stored is skipped and counted, so one
     # malformed screener row never fails the whole market batch.
@@ -429,19 +435,12 @@ async def _held_inputs(
             sell_symbols,
         )
     state = scoring.holdings_state(run)
-    if state not in ("ok", "confirmed_empty"):
-        return HeldInputs(
-            scoring.HeldPositions(False, f"holdings_{state}"),
-            readers.SellReservations(False, "not_read"),
-            theses,
-            sell_symbols,
-        )
-    try:
-        accounts = await readers.held_accounts(db, run.market, run.cutoff_at)
-        positions = scoring.resolve_held(run, accounts)
-    except Exception as exc:  # noqa: BLE001 - a failed read is reported, never "none"
-        logger.warning("level_plans held positions failed: %s", type(exc).__name__)
-        positions = scoring.HeldPositions(False, "holdings_snapshot_unread")
+    if state == "confirmed_empty":
+        positions = scoring.HeldPositions(True, None)
+    elif state != "ok":
+        positions = scoring.HeldPositions(False, f"holdings_{state}")
+    else:
+        positions = await _scoring_holdings(db, run)
     stored = await _stored_theses(
         db, market, cutoff, positions, frozenset(selection.symbols)
     )
@@ -455,6 +454,79 @@ async def _held_inputs(
     )
 
 
+async def _scoring_holdings(
+    db: AsyncSession, run: scoring.ScoringRun
+) -> scoring.HeldPositions:
+    try:
+        accounts = await readers.held_accounts(db, run.market, run.cutoff_at)
+        return scoring.resolve_held(run, accounts)
+    except Exception as exc:  # noqa: BLE001 - a failed read is reported, never "none"
+        logger.warning("level_plans held positions failed: %s", type(exc).__name__)
+        return scoring.HeldPositions(False, "holdings_snapshot_unread")
+
+
+async def _screener_theses(
+    db: AsyncSession,
+    market: str,
+    cutoff: datetime,
+    candidates: Sequence[str],
+    overrides: Mapping[str, str],
+) -> HeldInputs | None:
+    if market == "binance" or not candidates:
+        return None
+    theses = await latest_theses(db, cutoff, market=market, symbols=set(candidates))
+    theses = [row for row in theses if not row.account_ref.startswith("acct_")]
+    if not theses:
+        return None
+    holdings_market = {"us_day": "us", "kr_nxt": "kr"}.get(market, market)
+    try:
+        accounts = await readers.held_accounts(db, holdings_market, cutoff)
+    except Exception as exc:  # noqa: BLE001 - keep thesis candidates review-only
+        logger.warning(
+            "level_plans screener thesis positions failed: %s", type(exc).__name__
+        )
+        accounts = []
+    complete = {
+        account.ref: account
+        for account in accounts
+        if account.complete
+        and timedelta(0) <= cutoff - account.observed_at <= HOLDINGS_STALE_AFTER
+    }
+    quantities: dict[str, Decimal] = {}
+    by_account: dict[str, list[tuple[str, Decimal]]] = {}
+    applicable = []
+    for thesis in theses:
+        account = complete.get(thesis.account_ref)
+        if account is None:
+            applicable.append(thesis)
+            continue
+        quantity = account.quantities.get(thesis.symbol)
+        if quantity is not None and quantity > 0:
+            applicable.append(thesis)
+            quantities[thesis.symbol] = (
+                quantities.get(thesis.symbol, Decimal(0)) + quantity
+            )
+            by_account.setdefault(thesis.symbol, []).append(
+                (thesis.account_ref, quantity)
+            )
+    stored = _group_theses(applicable)
+    if not stored:
+        return None
+    positions = scoring.HeldPositions(
+        True,
+        None,
+        quantities,
+        {key: tuple(values) for key, values in by_account.items()},
+    )
+    return HeldInputs(
+        positions,
+        readers.SellReservations(False, "not_read"),
+        overrides,
+        frozenset(stored),
+        stored,
+    )
+
+
 async def _stored_theses(
     db: AsyncSession,
     market: str,
@@ -462,8 +534,18 @@ async def _stored_theses(
     positions: scoring.HeldPositions,
     symbols: frozenset[str],
 ) -> dict[str, tuple[Thesis, ...]]:
-    if not positions.usable:
+    if market == "binance" or not symbols:
         return {}
+    if not positions.usable:
+        return _group_theses(
+            [
+                row
+                for row in await latest_theses(
+                    db, cutoff, market=market, symbols=symbols
+                )
+                if not row.account_ref.startswith("acct_")
+            ]
+        )
     keys = {
         (symbol, ref)
         for symbol in symbols
@@ -479,10 +561,13 @@ async def _stored_theses(
         account_refs={ref for _, ref in keys},
         symbols={symbol for symbol, _ in keys},
     )
+    return _group_theses(row for row in rows if (row.symbol, row.account_ref) in keys)
+
+
+def _group_theses(rows: Iterable[Thesis]) -> dict[str, tuple[Thesis, ...]]:
     grouped: dict[str, list[Thesis]] = {}
     for row in rows:
-        if (row.symbol, row.account_ref) in keys:
-            grouped.setdefault(row.symbol, []).append(row)
+        grouped.setdefault(row.symbol, []).append(row)
     return {symbol: tuple(items) for symbol, items in grouped.items()}
 
 

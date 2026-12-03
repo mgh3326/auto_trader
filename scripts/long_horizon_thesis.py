@@ -4,6 +4,7 @@
 import argparse
 import asyncio
 import json
+import os
 import sys
 from collections.abc import Callable
 from datetime import UTC, date, datetime
@@ -13,6 +14,7 @@ from typing import Any
 
 from pydantic import ValidationError
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -36,12 +38,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     write.add_argument("--non-price-invalidated", action="store_true")
     write.add_argument("--next-review-date", type=date.fromisoformat, required=True)
     write.add_argument("--commit", action="store_true")
+    write.add_argument("--database-url-env", help="운영자 DB URL 환경 변수 이름")
     listing = commands.add_parser("list", help="현재 논지 조회")
     report = commands.add_parser("report", help="월말 기준 손익 및 귀속 보고서")
     for command in (listing, report):
         command.add_argument("--account-ref")
         command.add_argument("--market")
     report.add_argument("--month", required=True, help="검토 월 YYYY-MM")
+    report.add_argument(
+        "--fill-coverage", type=Path, help="계좌·기간별 체결 커버리지 증거 JSON"
+    )
     return parser.parse_args(argv)
 
 
@@ -56,6 +62,15 @@ async def run(
     thesis = ThesisInput.model_validate(vars(args)) if args.command == "set" else None
     if thesis is not None and not args.commit:
         return {**out, "persisted": False, "thesis": thesis.model_dump(mode="json")}
+    if thesis is not None and session_factory is None:
+        url = os.environ.get(args.database_url_env or "")
+        if not url:
+            raise ValueError("operator_database_url_required")
+        engine = create_async_engine(url)
+        try:
+            return await run(args, async_sessionmaker(engine), now=now)
+        finally:
+            await engine.dispose()
     if session_factory is None:
         from app.core.db import AsyncSessionLocal
 
@@ -71,12 +86,26 @@ async def run(
                 db, now, market=args.market, account_refs=account_refs
             )
             return {**out, "theses": [row.model_dump(mode="json") for row in rows]}
-        from app.services.long_horizon_thesis_report import monthly_report
+        from app.services.long_horizon_thesis_report import FillCoverage, monthly_report
+
+        coverage = (
+            [
+                FillCoverage.model_validate(item)
+                for item in json.loads(args.fill_coverage.read_text())
+            ]
+            if args.fill_coverage is not None
+            else []
+        )
 
         return {
             **out,
             **await monthly_report(
-                db, args.month, now, market=args.market, account_refs=account_refs
+                db,
+                args.month,
+                now,
+                market=args.market,
+                account_refs=account_refs,
+                coverage=coverage,
             ),
         }
 
@@ -91,7 +120,7 @@ def main() -> int:
             )
         )
         return 2
-    except (ValueError, ArithmeticError, SQLAlchemyError) as exc:
+    except (ValueError, ArithmeticError, OSError, SQLAlchemyError) as exc:
         print(json.dumps({"error": type(exc).__name__}))
         return 2
     print(json.dumps(result, ensure_ascii=False, default=str))
