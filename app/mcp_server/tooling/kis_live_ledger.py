@@ -1194,6 +1194,7 @@ async def bind_pilot_ledger_identity(
     price: int,
     claimed_at: datetime.datetime,
     repair_branch: bool,
+    quantity: int = 1,
 ) -> bool:
     """Verify independently persisted ownership before any pilot recovery."""
     day = claimed_at.astimezone(KST).replace(hour=0, minute=0, second=0, microsecond=0)
@@ -1207,7 +1208,7 @@ async def bind_pilot_ledger_identity(
                 KISLiveOrderLedger.symbol == symbol,
                 KISLiveOrderLedger.side == side,
                 KISLiveOrderLedger.price == price,
-                KISLiveOrderLedger.quantity == 1,
+                KISLiveOrderLedger.quantity == quantity,
                 KISLiveOrderLedger.trade_date >= day,
                 KISLiveOrderLedger.trade_date < day + datetime.timedelta(days=1),
             )

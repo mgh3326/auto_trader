@@ -68,7 +68,13 @@ def configured_account_reference() -> str:
 
 
 def client_order_id(
-    *, signal_id: str, symbol: str, side: Side, price: int, at: datetime
+    *,
+    signal_id: str,
+    symbol: str,
+    side: Side,
+    price: int,
+    at: datetime,
+    quantity: int = 1,
 ) -> str:
     """ROB-651 deterministic clientOrderId bound to the pilot signal."""
     canonical = build_canonical_payload(
@@ -77,7 +83,7 @@ def client_order_id(
         side=side,
         order_type="limit",
         time_in_force="DAY",
-        quantity="1",
+        quantity=str(quantity),
         price=str(price),
         order_amount=None,
     )
@@ -124,8 +130,9 @@ async def submit(
     client_order_id: str,
     confirm: bool,
     before_send: Callable[[], Awaitable[None]],
+    quantity: int = 1,
 ) -> dict[str, Any]:
-    """Preview, then place one limit share through the existing Toss order tool."""
+    """Preview, then place one whole-share limit order through the Toss tool."""
     from app.core.config import settings
     from app.mcp_server.tooling.orders_toss_variants import (
         _bind_toss_pre_send_hook,
@@ -143,7 +150,7 @@ async def submit(
         "symbol": symbol,
         "side": side,
         "order_type": "limit",
-        "quantity": "1",
+        "quantity": str(quantity),
         "price": str(price),
         "market": "kr",
         "time_in_force": "DAY",
@@ -162,7 +169,7 @@ async def submit(
             dry_run=False,
             confirm=True,
             reason="hk 7373 NXT execution measurement (hk 7435 Toss route)",
-            thesis="Measure one-share limit-order execution in the NXT premarket.",
+            thesis="Measure limit-order execution in the NXT premarket.",
             strategy=STRATEGY,
             approval_hash=approval_hash,
             client_order_id_override=client_order_id,
@@ -269,6 +276,7 @@ async def recorded_fill_details(
     order_no: str,
     claimed_at: datetime,
     fill_price: int,
+    quantity: int = 1,
 ) -> dict[str, str]:
     """Broker-reported commission, tax and fill time from the order detail."""
     order = await get_order(order_no)
@@ -279,6 +287,7 @@ async def recorded_fill_details(
         or str(order.side).upper() != side.upper()
         or str(order.status).upper() != "FILLED"
         or execution.get("averageFilledPrice") != Decimal(fill_price)
+        or execution.get("filledQuantity") != Decimal(quantity)
     ):
         return {}
     return reported_costs(execution)
@@ -297,7 +306,14 @@ def reported_costs(execution: dict[str, Any]) -> dict[str, str]:
 
 
 async def ensure_order_ledger(
-    *, signal_id: str, symbol: str, side: Side, price: int, cid: str, order_id: str
+    *,
+    signal_id: str,
+    symbol: str,
+    side: Side,
+    price: int,
+    cid: str,
+    order_id: str,
+    quantity: int = 1,
 ) -> bool:
     """Record a readback-bound order accepted-only so toss_reconcile can book it."""
     from sqlalchemy import select
@@ -322,7 +338,7 @@ async def ensure_order_ledger(
         side=side,
         order_type="limit",
         time_in_force="DAY",
-        quantity=Decimal(1),
+        quantity=Decimal(quantity),
         price=Decimal(price),
         order_amount=None,
         currency="KRW",

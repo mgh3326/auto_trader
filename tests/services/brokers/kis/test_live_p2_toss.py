@@ -43,7 +43,7 @@ class FakeOrder:
     time_in_force: str = "DAY"
     status: str = "FILLED"
     price: Decimal | None = Decimal(70000)
-    quantity: Decimal = Decimal(1)
+    quantity: Decimal = Decimal(14)
     order_amount: Decimal | None = None
     currency: str = "KRW"
     ordered_at: str = "2026-12-01T08:01:01+09:00"
@@ -52,11 +52,13 @@ class FakeOrder:
     client_order_id: str | None = None
 
 
-def _filled(price: int, filled_at: str = "2026-12-01T08:01:02+09:00"):
+def _filled(
+    price: int, filled_at: str = "2026-12-01T08:01:02+09:00", quantity: int = 14
+):
     return {
-        "filledQuantity": Decimal(1),
+        "filledQuantity": Decimal(quantity),
         "averageFilledPrice": Decimal(price),
-        "filledAmount": Decimal(price),
+        "filledAmount": Decimal(price * quantity),
         "commission": Decimal("10"),
         "tax": Decimal("0"),
         "filledAt": filled_at,
@@ -71,6 +73,7 @@ def _claim(side="buy", price=70000):
         price=price,
         sent_from=_NOW,
         sent_through=_NOW + timedelta(seconds=10),
+        quantity=14,
     )
 
 
@@ -148,7 +151,8 @@ async def test_toss_round_trip_journals_broker_evidenced_fills(monkeypatch):
             order_id,
             side=kwargs["side"].upper(),
             price=Decimal(kwargs["price"]),
-            execution=_filled(kwargs["price"]),
+            quantity=Decimal(kwargs["quantity"]),
+            execution=_filled(kwargs["price"], quantity=kwargs["quantity"]),
             client_order_id=kwargs["client_order_id"],
         )
         return {
@@ -202,6 +206,7 @@ async def test_kis_run_leaves_a_pending_toss_leg_alone(monkeypatch):
             "symbol": "005930",
             "side": "buy",
             "price": 70000,
+            "quantity": 14,
             "session": "nxt_pre",
             "account_ref": _TOSS_REF,
             "broker": "toss",
@@ -230,6 +235,7 @@ async def test_open_kis_position_cannot_exit_through_toss(monkeypatch):
         "symbol": "005930",
         "side": "buy",
         "price": 70000,
+        "quantity": 14,
         "session": "nxt_pre",
         "account_ref": _KIS_REF,
     }
@@ -238,7 +244,10 @@ async def test_open_kis_position_cannot_exit_through_toss(monkeypatch):
         "kis-entry", "ack", _NOW, {"order_no": "0000000001", "branch_no": "99999"}
     )
     await journal.append(
-        "kis-entry", "filled", _NOW, {"side": "buy", "fill_price": 70000}
+        "kis-entry",
+        "filled",
+        _NOW,
+        {"side": "buy", "fill_price": 70000, "quantity": 14},
     )
     submit = AsyncMock()
     monkeypatch.setattr(toss, "submit", submit)
@@ -275,6 +284,7 @@ async def test_account_binding_is_per_broker():
         "symbol": "005930",
         "side": "buy",
         "price": 70000,
+        "quantity": 14,
         "session": "nxt_pre",
         "account_ref": _KIS_REF,
     }
@@ -322,6 +332,7 @@ async def test_toss_ack_must_carry_the_claimed_client_order_id():
             "symbol": "005930",
             "side": "buy",
             "price": 70000,
+            "quantity": 14,
             "session": "nxt_pre",
             "account_ref": _TOSS_REF,
             "broker": "toss",
@@ -559,6 +570,7 @@ async def _toss_claim(journal, at=_NOW):
             "symbol": "005930",
             "side": "buy",
             "price": 70000,
+            "quantity": 14,
             "session": "nxt_pre",
             "account_ref": _TOSS_REF,
             "broker": "toss",
@@ -709,3 +721,66 @@ async def test_fill_is_not_journaled_until_the_ledger_row_is_bound(monkeypatch):
     )
     assert status == "filled"
     assert (await journal.snapshot(later)).pending == ()
+
+
+def test_client_order_id_binds_the_share_quantity():
+    base = {"signal_id": "p2-a", "symbol": "005930", "side": "buy", "price": 70000}
+    assert toss.client_order_id(**base, at=_NOW, quantity=14) == toss.client_order_id(
+        **base, at=_NOW, quantity=14
+    )
+    assert toss.client_order_id(**base, at=_NOW, quantity=14) != toss.client_order_id(
+        **base, at=_NOW, quantity=1
+    )
+
+
+@pytest.mark.asyncio
+async def test_submit_sends_the_claimed_whole_share_quantity(monkeypatch):
+    from app.mcp_server.tooling import orders_toss_variants as variants
+
+    _open_gates(monkeypatch)
+    monkeypatch.setattr(toss, "configured_account_reference", lambda: _TOSS_REF)
+    monkeypatch.setattr(toss, "_pinned_account_seq", lambda: "7")
+    preview = AsyncMock(
+        return_value={
+            "success": True,
+            "approval_hash": "p6a1.x",
+            "payload_preview": {"clientOrderId": "tossp6-mine"},
+        }
+    )
+    monkeypatch.setattr(variants, "toss_preview_order", preview)
+    place = AsyncMock(
+        return_value={"success": True, "mutation_sent": False, "error": "stop"}
+    )
+    monkeypatch.setattr(variants, "_toss_place_order_impl", place)
+    await toss.submit(
+        signal_id="sig",
+        symbol="005930",
+        side="buy",
+        account_ref=_TOSS_REF,
+        price=70000,
+        client_order_id="tossp6-mine",
+        confirm=True,
+        before_send=AsyncMock(),
+        quantity=14,
+    )
+    assert preview.await_args.kwargs["quantity"] == "14"
+    assert place.await_args.kwargs["quantity"] == "14"
+
+
+def test_toss_fill_must_match_the_claimed_quantity_and_notional():
+    claim = _claim()
+    one_share = FakeOrder("o1", execution=_filled(70000, quantity=1))
+    assert read_toss_order(claim, "cid", "o1", one_share) is None
+    partial = FakeOrder("o1", execution=_filled(70000, quantity=13))
+    assert read_toss_order(claim, "cid", "o1", partial) is None
+    wrong_amount = FakeOrder(
+        "o1", execution=_filled(70000) | {"filledAmount": Decimal(70000)}
+    )
+    assert read_toss_order(claim, "cid", "o1", wrong_amount) is None
+    full = read_toss_order(
+        claim, "cid", "o1", FakeOrder("o1", execution=_filled(70000))
+    )
+    assert full is not None and full.status == "filled"
+    # An order for a different quantity is not the claimed order at all.
+    other = FakeOrder("o1", quantity=Decimal(1), execution=_filled(70000, quantity=1))
+    assert read_toss_order(claim, "cid", "o1", other) is None

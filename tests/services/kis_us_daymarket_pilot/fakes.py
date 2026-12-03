@@ -3,7 +3,7 @@
 import asyncio
 import json
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -140,7 +140,7 @@ class FakeBroker:
     submits: list[str] = field(default_factory=lambda: ["accepted"])
     states: dict[str, list[OrderState | None]] = field(default_factory=dict)
     average: Decimal | None = Decimal("170")
-    usd: Decimal | None = Decimal("1000")
+    usd: Decimal | None = Decimal("2000")
     held: Decimal | Exception = Decimal(0)
     held_by_symbol: dict[str, Decimal] = field(default_factory=dict)
     book_reads: list[str] = field(default_factory=list)
@@ -148,6 +148,7 @@ class FakeBroker:
     cancels: list[dict[str, Any]] = field(default_factory=list)
     ledger: list[dict[str, Any]] = field(default_factory=list)
     clock: Clock | None = None
+    fill_quantity: int | None = None
     _order_seq: int = 0
 
     def account_reference(self) -> str:
@@ -160,9 +161,11 @@ class FakeBroker:
         self.book_reads.append(symbol)
         return self.books[0] if len(self.books) == 1 else self.books.pop(0)
 
-    async def submit(self, *, side, symbol, exchange, price, before_send):
+    async def submit(self, *, side, symbol, exchange, price, quantity, before_send):
         await before_send()
-        self.sent.append({"side": side, "symbol": symbol, "price": price})
+        self.sent.append(
+            {"side": side, "symbol": symbol, "price": price, "quantity": quantity}
+        )
         status = self.submits.pop(0) if self.submits else "accepted"
         if status == "accepted":
             self._order_seq += 1
@@ -171,9 +174,11 @@ class FakeBroker:
             return SendAttempt("rejected", None, "RuntimeError")
         return SendAttempt("unknown", None, "TimeoutError")
 
-    async def cancel(self, *, order_no, symbol, exchange, before_send):
+    async def cancel(self, *, order_no, symbol, exchange, quantity, before_send):
         await before_send()
-        self.cancels.append({"order_no": order_no, "symbol": symbol})
+        self.cancels.append(
+            {"order_no": order_no, "symbol": symbol, "quantity": quantity}
+        )
         return SendAttempt(
             "accepted", DaytimeSendResult("accepted", order_no=f"C{order_no}")
         )
@@ -182,7 +187,12 @@ class FakeBroker:
         self, *, order_no, symbol, branch_no, claimed_at, side, quantity, price
     ):
         queue = self.states.get(order_no, [None])
-        return queue[0] if len(queue) == 1 else queue.pop(0)
+        state = queue[0] if len(queue) == 1 else queue.pop(0)
+        if state is not None and state.status == "filled":
+            # The broker fills what was ordered, unless a test forces otherwise.
+            filled = quantity if self.fill_quantity is None else self.fill_quantity
+            state = replace(state, filled_qty=filled)
+        return state
 
     async def average_price(self, symbol: str) -> Decimal | None:
         return self.average

@@ -63,6 +63,7 @@ class Lease:
         self.release_error = release_error
 
     async def evaluate(self, **kwargs):
+        self.evaluated = kwargs
         return SimpleNamespace(allowed=self.allowed)
 
     async def release(self):
@@ -104,6 +105,7 @@ async def test_protected_floor_refuses_the_sell_before_any_post(lease):
         symbol="NVDA",
         exchange="NASD",
         price=Decimal("181.25"),
+        quantity=8,
         before_send=_noop,
     )
     assert (attempt.status, attempt.error_type) == (
@@ -122,6 +124,7 @@ async def test_allowed_sell_posts_once_and_releases_the_lease(lease):
         symbol="NVDA",
         exchange="NASD",
         price=Decimal("181.25"),
+        quantity=8,
         before_send=_noop,
     )
     assert attempt.status == "accepted"
@@ -140,6 +143,7 @@ async def test_failing_pre_send_hook_is_a_proven_unsent_rejection(lease):
         symbol="NVDA",
         exchange="NASD",
         price=Decimal("181.15"),
+        quantity=8,
         before_send=refuse,
     )
     assert (attempt.status, attempt.error_type) == ("rejected", "PermissionError")
@@ -225,6 +229,7 @@ async def test_ledger_write_goes_through_the_service_writer(monkeypatch):
         symbol="NVDA",
         exchange="NASD",
         price=Decimal("181.15"),
+        quantity=8,
         result=DaytimeSendResult("accepted", order_no="0000004336"),
     )
     assert ledger_id == 7
@@ -233,6 +238,8 @@ async def test_ledger_write_goes_through_the_service_writer(monkeypatch):
     assert captured["market"] == "us"
     assert captured["status"] == "accepted"
     assert captured["order_no"] == "0000004336"
+    assert captured["quantity"] == 8
+    assert captured["amount"] == pytest.approx(8 * 181.15)
     assert captured["idempotency_key"] == "p6-20261130-NVDA-buy-01"
     assert captured["strategy"] == "kis_us_daymarket_pilot_p6"
 
@@ -301,6 +308,7 @@ async def test_verified_lease_cleanup_error_keeps_the_accepted_sell(lease):
         symbol="NVDA",
         exchange="NASD",
         price=Decimal("181.25"),
+        quantity=8,
         before_send=_noop,
     )
     assert attempt.status == "accepted"
@@ -447,3 +455,45 @@ async def test_order_state_recovers_exact_terminal_row_on_continuation_error(
     assert params["ODNO"] == ""
     assert second.kwargs["headers"]["tr_cont"] == "N"
     assert second.kwargs["params"]["CTX_AREA_NK200"] == "NK"
+
+
+@pytest.mark.asyncio
+async def test_submit_and_cancel_carry_the_whole_share_quantity(lease):
+    """hk 8217: the POST bodies and the protected floor see the real quantity."""
+    client = FakeClient()
+    broker = KisDaymarketBroker(client)
+    attempt = await broker.submit(
+        side="sell",
+        symbol="NVDA",
+        exchange="NASD",
+        price=Decimal("181.25"),
+        quantity=8,
+        before_send=_noop,
+    )
+    assert attempt.status == "accepted"
+    assert lease["lease"].evaluated["quantity"] == 8
+    assert client.posts[0]["ORD_QTY"] == "8"
+    await broker.cancel(
+        order_no="0000004336",
+        symbol="NVDA",
+        exchange="NASD",
+        quantity=8,
+        before_send=_noop,
+    )
+    assert client.posts[1]["ORD_QTY"] == "8"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("quantity", [0, -1, 1.0, True])
+async def test_submit_refuses_a_non_positive_or_fractional_quantity(lease, quantity):
+    client = FakeClient()
+    with pytest.raises(ValueError, match="positive whole share"):
+        await KisDaymarketBroker(client).submit(
+            side="buy",
+            symbol="NVDA",
+            exchange="NASD",
+            price=Decimal("181.15"),
+            quantity=quantity,
+            before_send=_noop,
+        )
+    assert client.posts == []

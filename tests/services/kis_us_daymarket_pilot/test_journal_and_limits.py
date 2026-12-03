@@ -13,31 +13,56 @@ from app.services.brokers.toss.market_calendar import (
 from app.services.kis_us_daymarket_pilot import limits
 from app.services.kis_us_daymarket_pilot.journal import PilotJournalBlocked
 from app.services.kis_us_daymarket_pilot.limits import (
+    DAILY_LOSS_LIMIT_USD,
     DAILY_ORDER_LIMIT,
+    ORDER_NOTIONAL_USD,
+    PRICE_CAP_USD,
     assert_limits_locked,
+    order_quantity,
     reserve_leg_cost,
+    worst_case_round_trip_loss,
 )
 from app.services.kis_us_daymarket_pilot.session import KST, window_for
 
 from .fakes import ACCOUNT_REF, memory_journal
 
 NOW = datetime(2026, 11, 30, 11, 0, tzinfo=KST)
-BUY = {
-    "account_ref": ACCOUNT_REF,
-    "symbol": "NVDA",
-    "exchange": "NASD",
-    "side": "buy",
-    "price": "181.15",
-    "quantity": 1,
-    "entry_signal_id": None,
-    "entry_price": None,
-}
+
+
+class _Claim(dict):
+    """A buy claim whose quantity follows its price, as the runner sizes it."""
+
+    def __or__(self, other):
+        merged = _Claim(dict(self) | dict(other))
+        if (
+            merged.get("side") == "buy"
+            and "quantity" not in other
+            and isinstance(merged.get("price"), str)
+        ):
+            merged["quantity"] = order_quantity(Decimal(merged["price"]))
+        return merged
+
+
+BUY = _Claim(
+    {
+        "account_ref": ACCOUNT_REF,
+        "symbol": "NVDA",
+        "exchange": "NASD",
+        "side": "buy",
+        "price": "181.15",
+        "quantity": 8,  # floor(1,500 / 181.15)
+        "entry_signal_id": None,
+        "entry_price": None,
+    }
+)
 
 
 def _sell(entry: str, entry_price: str, price: str) -> dict:
-    return BUY | {
+    # A sell sells exactly the entry's journaled quantity.
+    return dict(BUY) | {
         "side": "sell",
         "price": price,
+        "quantity": order_quantity(Decimal(entry_price)),
         "entry_signal_id": entry,
         "entry_price": entry_price,
     }
@@ -83,7 +108,8 @@ async def test_kill_blocks_and_is_idempotent():
     [
         ({"symbol": "ZZZZ"}, ValueError),
         ({"quantity": 2}, ValueError),
-        ({"price": "1000.01"}, ValueError),
+        ({"price": "1500.01"}, ValueError),
+        ({"quantity": 1}, ValueError),  # 181.15 USD sizes to 8 shares, not 1
         ({"price": 181.15}, ValueError),
         ({"account_ref": "short"}, ValueError),
         ({"exchange": "SEHK"}, ValueError),
@@ -103,6 +129,7 @@ async def test_sell_must_match_the_open_entry_and_buy_waits_for_exit():
     await journal.append("b1", "filled", NOW, {"fill_price": "181.15"})
     snapshot = await journal.snapshot(NOW)
     assert snapshot.position_for("NVDA").signal_id == "b1"
+    assert snapshot.position_for("NVDA").quantity == 8
     with pytest.raises(PilotJournalBlocked, match="open position") as exc:
         await journal.claim("b2", NOW, BUY)
     assert exc.value.code == "open_position_in_symbol"
@@ -140,10 +167,10 @@ async def test_fill_requires_ack_and_respects_the_limit():
 @pytest.mark.asyncio
 async def test_daily_order_limit_keeps_an_exit_slot():
     journal, _ = memory_journal()
-    for n in range(4):
+    for n in range(DAILY_ORDER_LIMIT // 2 - 1):
         await _round_trip(journal, n, "100", "101", NOW)
     snapshot = await journal.snapshot(NOW)
-    assert snapshot.orders_today == 8
+    assert snapshot.orders_today == DAILY_ORDER_LIMIT - 2
     await journal.claim("b9", NOW, BUY | {"price": "100"})
     await journal.append("b9", "rejected", NOW, {})
     snapshot = await journal.snapshot(NOW)
@@ -157,10 +184,17 @@ async def test_daily_order_limit_keeps_an_exit_slot():
 @pytest.mark.asyncio
 async def test_daily_loss_limit_counts_costs_and_projects_the_next_round():
     journal, _ = memory_journal()
-    await _round_trip(journal, 1, "290", "192", NOW)
+    await _round_trip(journal, 1, "290", "252", NOW)
     snapshot = await journal.snapshot(NOW)
-    # gross -98, costs 0.74 + 0.51
-    assert snapshot.net_realized_today == Decimal("-99.25")
+    # 5 shares (floor(1,500 / 290)): gross (252 - 290) x 5 = -190, with both
+    # legs' reserved costs scaled to the 5-share notional.
+    buy = reserve_leg_cost(side="buy", fill_price=Decimal("290"), quantity=5)
+    sell = reserve_leg_cost(side="sell", fill_price=Decimal("252"), quantity=5)
+    assert snapshot.gross_realized_today == Decimal("-190")
+    assert snapshot.net_realized_today == Decimal("-190") - (
+        buy.loss_gate_cost + sell.loss_gate_cost
+    )
+    assert Decimal("-200") < snapshot.net_realized_today
     assert not snapshot.daily_loss_limit_reached
     with pytest.raises(PilotJournalBlocked, match="could breach"):
         await journal.claim("b2", NOW, BUY | {"price": "290"})
@@ -169,7 +203,8 @@ async def test_daily_loss_limit_counts_costs_and_projects_the_next_round():
 @pytest.mark.asyncio
 async def test_daily_loss_limit_reached_blocks_new_claims():
     journal, _ = memory_journal()
-    await _round_trip(journal, 1, "290", "191", NOW)
+    await _round_trip(journal, 1, "290", "250", NOW)
+    # gross (250 - 290) x 5 = -200 before any cost.
     assert (await journal.snapshot(NOW)).daily_loss_limit_reached
     with pytest.raises(PilotJournalBlocked, match="daily loss"):
         await journal.claim("b2", NOW, BUY | {"price": "1"})
@@ -191,6 +226,12 @@ def test_leg_cost_reservation_is_conservative():
     sell = reserve_leg_cost(side="sell", fill_price=Decimal("181.15"))
     assert buy.reserved == Decimal("0.47")  # ceil(0.452875)=0.46 + tick
     assert sell.reserved == Decimal("0.49")  # 0.46 + 0.02 + tick
+    eight_buy = reserve_leg_cost(side="buy", fill_price=Decimal("181.15"), quantity=8)
+    eight_sell = reserve_leg_cost(side="sell", fill_price=Decimal("181.15"), quantity=8)
+    # notional 1,449.20: ceil(3.623)=3.63 commission + 8 ticks.
+    assert eight_buy.reserved == Decimal("3.63") + Decimal("0.08")
+    # sell adds ceil(0.14492)=0.15 regulatory fee.
+    assert eight_sell.reserved == Decimal("3.63") + Decimal("0.15") + Decimal("0.08")
     reported = reserve_leg_cost(
         side="buy", fill_price=Decimal("181.15"), broker_fee=Decimal("0.90")
     )
@@ -199,6 +240,11 @@ def test_leg_cost_reservation_is_conservative():
 
 def test_limits_are_locked(monkeypatch):
     assert_limits_locked()
+    # hk 8217 stage-1 values (decision/2026-12-03/at-live-pilot-caps-stage1).
+    assert ORDER_NOTIONAL_USD == Decimal("1500")
+    assert PRICE_CAP_USD == Decimal("1500")
+    assert DAILY_ORDER_LIMIT == 20
+    assert DAILY_LOSS_LIMIT_USD == Decimal("200")
     monkeypatch.setattr(limits, "DAILY_ORDER_LIMIT", 11)
     with pytest.raises(RuntimeError):
         limits.assert_limits_locked()
@@ -215,7 +261,9 @@ async def test_claim_accepts_every_locked_symbol(symbol):
 @pytest.mark.asyncio
 async def test_claim_accepts_price_at_expanded_cap():
     journal, _ = memory_journal()
-    await journal.claim("b1", NOW, BUY | {"price": "1000"})
+    # A share at the 1,500 USD cap is still one whole share.
+    await journal.claim("b1", NOW, BUY | {"price": "1500"})
+    assert order_quantity(Decimal("1500")) == 1
 
 
 def _calendar(start: datetime, end: datetime) -> TossMarketCalendar:
@@ -289,10 +337,10 @@ async def test_one_open_position_per_symbol_and_sells_match_by_symbol(multi_on):
 async def test_each_open_position_reserves_an_exit_slot(multi_on):
     journal, _ = memory_journal()
     await _filled_buy(journal, "b1", "NVDA", "100")
-    for n in range(6):
+    for n in range(DAILY_ORDER_LIMIT - 4):
         await journal.claim(f"r{n}", NOW, BUY | {"symbol": "AAPL", "price": "100"})
         await journal.append(f"r{n}", "rejected", NOW, {})
-    # 7 orders + QQQ buy + QQQ exit + NVDA exit = 10.
+    # 1 + 16 rejected orders + QQQ buy + QQQ exit + NVDA exit = 20.
     await journal.claim("q1", NOW, BUY | {"symbol": "QQQ", "price": "100"})
     await journal.append("q1", "rejected", NOW, {})
     with pytest.raises(PilotJournalBlocked, match="exit slot") as exc:
@@ -341,21 +389,20 @@ async def test_entry_block_is_a_record_not_an_order():
 
 @pytest.mark.asyncio
 async def test_a_retried_exit_cannot_spend_another_positions_slot(multi_on):
-    """F r4738814404/r4738814617: NVDA and QQQ open with eight orders used.
-    NVDA's first exit (order 9) is rejected; its retry may not take order 10,
-    which QQQ's exit still needs."""
+    """F r4738814404/r4738814617: NVDA and QQQ open with two orders used.
+    NVDA's retries may not take the last order, which QQQ's exit still needs."""
     journal, _ = memory_journal()
     await _filled_buy(journal, "b1", "NVDA", "100")
     await _filled_buy(journal, "b2", "QQQ", "100")
-    for n in range(4):
+    for n in range(DAILY_ORDER_LIMIT - 6):
         await journal.claim(f"r{n}", NOW, BUY | {"symbol": "AAPL", "price": "100"})
         await journal.append(f"r{n}", "rejected", NOW, {})
-    assert (await journal.snapshot(NOW)).orders_today == 6
+    assert (await journal.snapshot(NOW)).orders_today == DAILY_ORDER_LIMIT - 4
     for n in range(2):
         await journal.claim(f"s{n}", NOW, _sell("b1", "100", "101"))
         await journal.append(f"s{n}", "rejected", NOW, {})
-    assert (await journal.snapshot(NOW)).orders_today == 8
-    # Order 9 for NVDA leaves order 10 for QQQ.
+    assert (await journal.snapshot(NOW)).orders_today == DAILY_ORDER_LIMIT - 2
+    # The next NVDA exit still leaves the final order for QQQ.
     await journal.claim("s2", NOW, _sell("b1", "100", "101"))
     await journal.append("s2", "rejected", NOW, {})
     with pytest.raises(PilotJournalBlocked, match="other open position") as exc:
@@ -372,14 +419,14 @@ async def test_identical_terminal_evidence_is_recorded_once():
     journal, storage = memory_journal()
     await journal.claim("b1", NOW, BUY)
     await journal.append("b1", "ack", NOW, {"order_no": "1"})
-    evidence = {"fill_price": "181.15", "filled_qty": 1}
+    evidence = {"fill_price": "181.15", "filled_qty": 8}
     await journal.append("b1", "filled", NOW, evidence)
     await journal.append("b1", "filled", NOW, dict(evidence))
     assert [e.kind for e in storage.rows].count("filled") == 1
     # Contradicting evidence is still refused.
     with pytest.raises(PilotJournalBlocked, match="terminal"):
         await journal.append(
-            "b1", "filled", NOW, {"fill_price": "181.10", "filled_qty": 1}
+            "b1", "filled", NOW, {"fill_price": "181.10", "filled_qty": 8}
         )
     with pytest.raises(PilotJournalBlocked, match="terminal"):
         await journal.append("b1", "cancelled", NOW, {})
@@ -398,3 +445,80 @@ async def test_second_symbol_entry_needs_the_multi_position_gate(monkeypatch):
     monkeypatch.setenv(MULTI_POSITION_GATE, "TRUE")
     with pytest.raises(PilotJournalBlocked):
         await journal.claim("b2", NOW, BUY | {"symbol": "QQQ", "price": "100"})
+
+
+@pytest.mark.parametrize(
+    ("price", "expected"),
+    [
+        ("1500", 1),  # at the per-share cap: still one share
+        ("1499.99", 1),
+        ("750", 2),
+        ("181.15", 8),
+        ("150", 10),
+        ("100", 15),
+        ("0.5", 3000),
+    ],
+)
+def test_order_quantity_is_the_whole_shares_inside_the_notional(price, expected):
+    quantity = order_quantity(Decimal(price))
+    assert quantity == expected
+    assert quantity * Decimal(price) <= ORDER_NOTIONAL_USD
+
+
+@pytest.mark.parametrize("price", ["0", "-1", "1500.01", "NaN"])
+def test_order_quantity_refuses_prices_outside_the_cap(price):
+    with pytest.raises(ValueError):
+        order_quantity(Decimal(price))
+
+
+def test_cost_reservation_and_projection_scale_with_quantity():
+    one = reserve_leg_cost(side="buy", fill_price=Decimal("100"), quantity=1)
+    fifteen = reserve_leg_cost(side="buy", fill_price=Decimal("100"), quantity=15)
+    # commission ceil(1,500 x 0.0025)=3.75 and 15 ticks, vs 1 share's 0.25+0.01.
+    assert one.reserved == Decimal("0.26")
+    assert fifteen.reserved == Decimal("3.75") + Decimal("0.15")
+    assert worst_case_round_trip_loss(Decimal("100"), 15) > worst_case_round_trip_loss(
+        Decimal("100"), 1
+    )
+    with pytest.raises(ValueError, match="positive whole share"):
+        reserve_leg_cost(side="buy", fill_price=Decimal("100"), quantity=0)
+
+
+@pytest.mark.asyncio
+async def test_exit_sells_exactly_the_journaled_entry_quantity():
+    """hk 8217: an add-on entry owns only its proven quantity."""
+    journal, _ = memory_journal()
+    await journal.claim("b1", NOW, BUY | {"price": "100"})
+    await journal.append("b1", "ack", NOW, {"order_no": "1"})
+    await journal.append("b1", "filled", NOW, {"fill_price": "100", "filled_qty": 15})
+    position = (await journal.snapshot(NOW)).position_for("NVDA")
+    assert position.quantity == 15
+    # Neither the account's whole holding (65) nor a different count is the pilot's.
+    for quantity in (1, 14, 16, 65):
+        with pytest.raises(PilotJournalBlocked, match="open filled") as exc:
+            await journal.claim(
+                f"s{quantity}",
+                NOW,
+                _sell("b1", "100", "101") | {"quantity": quantity},
+            )
+        assert exc.value.code == "exit_mismatch"
+    await journal.claim("s1", NOW, _sell("b1", "100", "101"))
+
+
+@pytest.mark.asyncio
+async def test_fill_quantity_must_equal_the_claimed_quantity():
+    journal, _ = memory_journal()
+    await journal.claim("b1", NOW, BUY)
+    await journal.append("b1", "ack", NOW, {"order_no": "1"})
+    with pytest.raises(ValueError, match="claimed quantity"):
+        await journal.append(
+            "b1", "filled", NOW, {"fill_price": "181.15", "filled_qty": 1}
+        )
+
+
+@pytest.mark.asyncio
+async def test_realized_pnl_scales_with_the_exit_quantity():
+    journal, _ = memory_journal()
+    await _round_trip(journal, 1, "100", "104", NOW)
+    snapshot = await journal.snapshot(NOW)
+    assert snapshot.gross_realized_today == Decimal("60")  # (104 - 100) x 15
