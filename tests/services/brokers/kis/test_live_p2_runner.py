@@ -1,4 +1,5 @@
 from datetime import datetime
+from decimal import Decimal
 from unittest.mock import AsyncMock
 
 import pytest
@@ -71,12 +72,12 @@ async def test_dry_run_does_not_read_the_database_or_broker():
         PilotJournal(), session="nxt_pre", symbol="005930", clock=lambda: _NOW
     )
     assert result["mode"] == "dry_run"
-    assert result["quantity"] == 1
+    assert result["quantity"] == runner.QUANTITY_RULE
+    assert "1000000 KRW" in result["quantity"] and "min 1 share" in result["quantity"]
     assert result["krx_after_market"] == "unsupported_by_documented_api"
 
 
-@pytest.mark.asyncio
-async def test_confirmed_round_trip_journals_only_broker_evidenced_fills(monkeypatch):
+async def _round_trip(monkeypatch, *, bid: str, ask: str, symbol: str = "000270"):
     monkeypatch.setenv(GATE, "true")
     monkeypatch.setattr(runner.broker, "configured_account_reference", lambda: "a" * 64)
     journal = PilotJournal(session_factory=FakeDatabase().session)
@@ -89,8 +90,8 @@ async def test_confirmed_round_trip_journals_only_broker_evidenced_fills(monkeyp
         "nxt_book",
         AsyncMock(
             return_value={
-                "bid": "1499900",
-                "ask": "1500000",
+                "bid": bid,
+                "ask": ask,
                 "bid_size": "2",
                 "ask_size": "1",
                 "provider_time": "080101",
@@ -105,11 +106,14 @@ async def test_confirmed_round_trip_journals_only_broker_evidenced_fills(monkeyp
         runner.broker, "recorded_fill_details", AsyncMock(return_value={})
     )
     rows = []
+    submitted = []
 
     async def fake_submit(**kwargs):
         await kwargs["before_send"]()
+        submitted.append(kwargs)
         odno = f"{len(rows) + 1:010}"
         price = str(kwargs["price"])
+        quantity = str(kwargs["quantity"])
         rows.append(
             {
                 "ord_dt": "20261201",
@@ -119,13 +123,13 @@ async def test_confirmed_round_trip_journals_only_broker_evidenced_fills(monkeyp
                 "pdno": kwargs["symbol"],
                 "sll_buy_dvsn_cd": "02" if kwargs["side"] == "buy" else "01",
                 "ord_dvsn_cd": "00",
-                "ord_qty": "1",
+                "ord_qty": quantity,
                 "ord_unpr": price,
                 "excg_id_dvsn_cd": "NXT",
-                "tot_ccld_qty": "1",
+                "tot_ccld_qty": quantity,
                 "rmn_qty": "0",
                 "avg_prvs": price,
-                "tot_ccld_amt": price,
+                "tot_ccld_amt": str(int(price) * int(quantity)),
             }
         )
         return {
@@ -138,10 +142,17 @@ async def test_confirmed_round_trip_journals_only_broker_evidenced_fills(monkeyp
     monkeypatch.setattr(runner.broker, "submit", fake_submit)
     monkeypatch.setattr(runner.broker, "daily_orders", AsyncMock(return_value=rows))
     result = await runner.run_once(
-        journal, session="nxt_pre", symbol="000270", confirm=True, clock=lambda: _NOW
+        journal, session="nxt_pre", symbol=symbol, confirm=True, clock=lambda: _NOW
+    )
+    return result, await journal.snapshot(_NOW), submitted
+
+
+@pytest.mark.asyncio
+async def test_confirmed_round_trip_journals_only_broker_evidenced_fills(monkeypatch):
+    result, state, submitted = await _round_trip(
+        monkeypatch, bid="1499900", ask="1500000"
     )
     assert result["status"] == "filled"
-    state = await journal.snapshot(_NOW)
     assert state.orders_today == 2
     assert state.pending == ()
     filled = [event.payload for event in state.events if event.kind == "filled"]
@@ -150,6 +161,31 @@ async def test_confirmed_round_trip_journals_only_broker_evidenced_fills(monkeyp
     assert [event["price"] for event in claims] == [1_500_000, 1_499_900]
     assert all(event["fill_time"] == "[unverified]" for event in filled)
     assert all(event["cost_basis"] == "reserved_upper_bound" for event in filled)
+    # A share priced above the 1,000,000 KRW target is still one whole share.
+    assert [item["quantity"] for item in submitted] == [1, 1]
+    assert [event["quantity"] for event in filled] == [1, 1]
+
+
+@pytest.mark.asyncio
+async def test_cheap_share_round_trip_buys_by_notional_and_sells_the_entry_quantity(
+    monkeypatch,
+):
+    result, state, submitted = await _round_trip(
+        monkeypatch, bid="50000", ask="50100", symbol="005930"
+    )
+    assert result["status"] == "filled"
+    claims = [event.payload for event in state.events if event.kind == "claim"]
+    buy_price, sell_price = (claim["price"] for claim in claims)
+    assert [claim["side"] for claim in claims] == ["buy", "sell"]
+    expected = 1_000_000 // buy_price
+    assert expected >= 19 and sell_price == 50_000
+    # The buy follows floor(1,000,000 / price); the sell sells that proven
+    # quantity even though the sell price alone would size differently.
+    assert [item["quantity"] for item in submitted] == [expected, expected]
+    assert [claim["quantity"] for claim in claims] == [expected, expected]
+    filled = [event.payload for event in state.events if event.kind == "filled"]
+    assert [event["quantity"] for event in filled] == [expected, expected]
+    assert Decimal(filled[1]["gross_realized_pnl"]) == (sell_price - buy_price) * expected
 
 
 @pytest.mark.asyncio
@@ -168,6 +204,7 @@ async def test_recovery_retries_before_cancel_cutoff_after_transient_lookup(
             "symbol": "005930",
             "side": "buy",
             "price": 70000,
+            "quantity": 14,
             "session": "nxt_pre",
             "account_ref": "a" * 64,
         },
@@ -256,6 +293,7 @@ async def test_pending_claim_is_recovered_after_a_same_signal_ceiling_observatio
             "symbol": "005930",
             "side": "buy",
             "price": 70000,
+            "quantity": 14,
             "session": "nxt_pre",
             "account_ref": "a" * 64,
         },
@@ -269,7 +307,7 @@ async def test_pending_claim_is_recovered_after_a_same_signal_ceiling_observatio
                 "pdno": "005930",
                 "sll_buy_dvsn_cd": "02",
                 "ord_dvsn_cd": "00",
-                "ord_qty": "1",
+                "ord_qty": "14",
                 "ord_unpr": "70000",
                 "excg_id_dvsn_cd": "NXT",
                 "ord_dt": "20261201",
@@ -278,7 +316,7 @@ async def test_pending_claim_is_recovered_after_a_same_signal_ceiling_observatio
                 "ord_gno_brno": "99999",
                 "tot_ccld_qty": "0",
                 "rmn_qty": "0",
-                "cnc_cfrm_qty": "1",
+                "cnc_cfrm_qty": "14",
             }
         ]
     )
