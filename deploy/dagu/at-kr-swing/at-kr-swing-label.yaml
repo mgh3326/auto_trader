@@ -1,0 +1,21 @@
+# KR 200-session swing outcome label (hk 8231). Unregistered copy: this repository does not register schedules.
+# 매일 08:45 KST에 호라이즌이 확정된 결과 행만 추가한다. 미확정 호라이즌은 쓰지 않는다.
+description: "KR 200-session swing outcome label (manual collection implementation)"
+schedule:
+  - "CRON_TZ=Asia/Seoul 45 8 * * *"
+max_active_runs: 1
+hist_retention_days: 30
+worker_selector:
+  host: pi
+steps:
+  - name: label
+    script: |
+      rc=0
+      docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.kr_swing_record label --commit || rc=$?
+      exit "$rc"
+    timeout_sec: 900
+handler_on:
+  success:
+    command: 'logger -t at-dagu-kr-swing "dag=at-kr-swing-label status=success"'
+  failure:
+    command: 'logger -t at-dagu-kr-swing "dag=at-kr-swing-label status=failure"'

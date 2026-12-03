@@ -937,7 +937,11 @@ _NXT_PRICE_SOURCE_BY_KIND = {
 
 
 async def _fetch_venue_last_trade(
-    symbol: str, *, venue: str, kis_market_code: str
+    symbol: str,
+    *,
+    venue: str,
+    kis_market_code: str,
+    window: tuple[datetime.datetime, datetime.datetime] | None = None,
 ) -> kr_quote_price.LastTrade | None:
     """hk 6498: the venue's latest trade from the KIS minute chart, else None.
 
@@ -953,8 +957,20 @@ async def _fetch_venue_last_trade(
             code=symbol, market=kis_market_code, time_unit=1, n=30
         )
     except Exception as exc:  # noqa: BLE001 - last trade is optional evidence
+        if window is not None:
+            raise
         logger.info("KR last trade unavailable for %s (%s): %s", symbol, venue, exc)
         return None
+    return _last_trade_from_minute_frame(frame, venue=venue, zone=_KST, window=window)
+
+
+def _last_trade_from_minute_frame(
+    frame: pd.DataFrame,
+    *,
+    venue: str,
+    zone: ZoneInfo,
+    window: tuple[datetime.datetime, datetime.datetime] | None,
+) -> kr_quote_price.LastTrade | None:
     if frame is None or frame.empty:
         return None
     for _, row in frame.iloc[::-1].iterrows():
@@ -963,8 +979,13 @@ async def _fetch_venue_last_trade(
         bar_start = row.get("datetime")
         if volume is None or price is None or pd.isna(bar_start):
             continue
-        traded_at = pd.Timestamp(bar_start).to_pydatetime().replace(tzinfo=_KST)
-        return kr_quote_price.LastTrade(venue=venue, price=price, traded_at=traded_at)
+        traded_at = pd.Timestamp(bar_start).to_pydatetime()
+        if traded_at.tzinfo is None or window is None:
+            traded_at = traded_at.replace(tzinfo=zone)
+        if window is None or window[0] <= traded_at < window[1]:
+            return kr_quote_price.LastTrade(
+                venue=venue, price=price, traded_at=traded_at
+            )
     return None
 
 
@@ -1827,20 +1848,25 @@ async def _fetch_kr_live_quote(symbol: str) -> dict[str, Any] | None:
     }
 
 
-async def _fetch_us_quote_from_kis(normalized_symbol: str) -> dict[str, Any] | None:
+async def _fetch_us_quote_from_kis(
+    normalized_symbol: str, *, exchange_code: str | None = None
+) -> dict[str, Any] | None:
     """KIS 해외 현재가(HHDFS00000300) primary arm.
 
     dict → 성공. None → Yahoo fallback 신호(KIS가 응답했으나 무가격, 또는
     거래소 미해석). KIS HTTP/transport 에러는 호출자가 infra로 처리하도록 전파.
     """
-    try:
-        exchange_code = await get_us_exchange_by_symbol(to_db_symbol(normalized_symbol))
-    except (
-        USSymbolNotRegisteredError,
-        USSymbolInactiveError,
-        USSymbolUniverseEmptyError,
-    ):
-        return None
+    if exchange_code is None:
+        try:
+            exchange_code = await get_us_exchange_by_symbol(
+                to_db_symbol(normalized_symbol)
+            )
+        except (
+            USSymbolNotRegisteredError,
+            USSymbolInactiveError,
+            USSymbolUniverseEmptyError,
+        ):
+            return None
 
     df = await KISClient().inquire_overseas_price(normalized_symbol, exchange_code)
     if df.empty:
@@ -1867,6 +1893,23 @@ async def _fetch_us_quote_from_kis(normalized_symbol: str) -> dict[str, Any] | N
     if quote_asof is not None:
         quote["quote_asof"] = quote_asof
     return quote
+
+
+async def _fetch_us_minute_last_trade(
+    symbol: str,
+    exchange_code: str,
+    window: tuple[datetime.datetime, datetime.datetime],
+) -> kr_quote_price.LastTrade | None:
+    """Read timestamped trade evidence from the same KIS listing exchange."""
+    page = await KISClient().inquire_overseas_minute_chart(
+        symbol, exchange_code=exchange_code, n=30
+    )
+    return _last_trade_from_minute_frame(
+        page.frame,
+        venue=exchange_code,
+        zone=_OHLCV_MARKET_TZ["equity_us"],
+        window=window,
+    )
 
 
 def _is_yahoo_symbol_not_found_error(exc: BaseException) -> bool:
