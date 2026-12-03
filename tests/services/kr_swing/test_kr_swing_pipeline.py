@@ -239,6 +239,44 @@ def _item(day: date, *, settled: bool = True) -> pipeline._Loaded:
     return pipeline._Loaded(day, bar, received, ingested)
 
 
+def test_legacy_bar_written_after_session_is_settled() -> None:
+    item = _item(DAY)
+    item = pipeline._Loaded(
+        item.session, item.bar, None, _kst(DAY + timedelta(days=1), 8)
+    )
+
+    assert item.settled is True
+
+
+def test_legacy_bar_written_on_session_day_is_unsettled() -> None:
+    item = _item(DAY)
+    item = pipeline._Loaded(item.session, item.bar, None, _kst(DAY, 20))
+
+    assert item.settled is False
+
+
+def test_bar_with_same_day_receipt_is_unsettled() -> None:
+    item = _item(DAY)
+    item = pipeline._Loaded(
+        item.session, item.bar, _kst(DAY, 20), _kst(DAY + timedelta(days=1), 8)
+    )
+
+    assert item.settled is False
+
+
+@pytest.mark.asyncio
+async def test_legacy_settled_bars_are_counted_in_evaluation_window() -> None:
+    rows = _bars_for({"000001": True})
+    for row in rows:
+        row.first_received_at = None
+    session = _FakeSession(universe=["000001"], bars=rows, official=[])
+
+    plan = await pipeline.plan_session(session, DAY, run_day=DAY + timedelta(days=1))
+
+    assert plan.counts["legacy_settled_bars"] == rules.BREAKOUT_LOOKBACK + 1
+    assert any(row.symbol == "000001" and row.grp == "A" for row in plan.records)
+
+
 def test_forward_items_stop_at_run_date_and_at_a_gap_or_provisional_bar() -> None:
     series = []
     day = DAY
@@ -289,6 +327,25 @@ async def test_candle_capture_is_the_later_of_first_receipt_and_last_write() -> 
     assert record.capture_time == datetime.combine(
         DAY + timedelta(days=2), time(9), tzinfo=KST
     )
+
+
+@pytest.mark.asyncio
+async def test_lookback_revision_after_entry_open_delays_signal_capture() -> None:
+    rows = _bars_for({"000001": True})
+    required = pipeline._trailing_sessions(DAY, rules.BREAKOUT_LOOKBACK + 1)
+    lookback = min(
+        (row for row in rows if row.time.date() in required), key=lambda row: row.time
+    )
+    lookback.ingested_at = _kst(DAY + timedelta(days=1), 9).replace(minute=15)
+    session = _FakeSession(universe=["000001"], bars=rows, official=[])
+
+    plan = await pipeline.plan_session(session, DAY, run_day=DAY + timedelta(days=2))
+
+    (record,) = [row for row in plan.records if row.grp == "A"]
+    entry_session = next_trading_session("kr", DAY)
+    assert entry_session is not None
+    assert record.capture_time == _kst(DAY + timedelta(days=1), 9).replace(minute=15)
+    assert pipeline.next_open_is_enterable(record.capture_time, entry_session) is False
 
 
 @pytest.mark.asyncio
