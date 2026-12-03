@@ -137,6 +137,7 @@ _POST_PARENT_TABLES: tuple[str, ...] = (
     "public.kr_krx_short_balance_daily",
     # hk 6586 KRX official daily table is migration-owned and also later than the parent.
     "public.krx_official_daily",
+    "public.krx_official_daily_market_completions",
     "public.krx_short_daily",
     # hk 7356 Upbit candidate snapshots (rows reference snapshots, so first).
     "public.upbit_exec_candidate_rows",
@@ -371,6 +372,8 @@ async def scratch_database() -> AsyncIterator[str]:
                     "kr_market_investor_net_revisions",
                     "kr_market_investor_intraday",
                     "krx_official_daily",
+                    # hk 8270: completion evidence has its own insert-only triggers.
+                    "krx_official_daily_market_completions",
                     "krx_short_daily",
                 ):
                     for suffix in ("insert_only", "no_truncate"):
