@@ -38,6 +38,12 @@ def test_schedule_is_weekday_new_york_and_single_run() -> None:
     assert doc["worker_selector"] == {"host": "pi"}
 
 
+def test_the_window_reaches_the_previous_scheduled_run() -> None:
+    (step,) = _doc()["steps"]
+    assert "date -d '3 days ago' +%F" in step["command"]
+    assert "TZ=America/New_York date +%F" in step["command"]
+
+
 def test_the_command_is_gated_committing_and_carries_no_key() -> None:
     (step,) = _doc()["steps"]
     command = step["command"]
@@ -47,9 +53,3 @@ def test_the_command_is_gated_committing_and_carries_no_key() -> None:
     assert "--force" in command
     assert "BENZINGA_API_KEY=" not in command
     assert "--env-file /root/at-secrets/.env.benzinga" in command
-
-
-def test_the_window_is_yesterday_through_today_in_new_york() -> None:
-    (step,) = _doc()["steps"]
-    assert "date -d '1 day ago' +%F" in step["command"]
-    assert "TZ=America/New_York date +%F" in step["command"]

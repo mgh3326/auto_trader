@@ -166,8 +166,9 @@ def test_delivery_paging_params_shift_page_and_filter_symbol():
     # The delivery API counts pages from 1; our pager counts from 0.
     assert bare["page"] == 1
     assert bare["page_size"] == endpoint.page_size
-    assert bare["from"] == "2026-11-20T00:00:00Z"
-    assert bare["to"] == "2026-11-25T23:59:59Z"
+    # November is EST (UTC-5): the window covers whole ET days in UTC.
+    assert bare["from"] == "2026-11-20T05:00:00Z"
+    assert bare["to"] == "2026-11-26T04:59:59Z"
     assert bare["sort_by"] == "created_at"
     assert "symbol" not in bare
 
@@ -180,6 +181,23 @@ def test_delivery_paging_params_shift_page_and_filter_symbol():
     )
     assert filtered["page"] == 3
     assert filtered["symbol"] == "NVDA"
+
+
+def test_delivery_window_follows_dst():
+    """July is EDT (UTC-4): the same ET day maps to a different UTC window."""
+    from app.services.benzinga_calendars.client import build_params
+    from app.services.benzinga_calendars.spec import endpoint_for
+
+    endpoint = endpoint_for("call_summary")
+    params = build_params(
+        endpoint,
+        page=0,
+        from_date=date(2026, 7, 10),
+        to_date=date(2026, 7, 10),
+        symbols=None,
+    )
+    assert params["from"] == "2026-07-10T04:00:00Z"
+    assert params["to"] == "2026-07-11T03:59:59Z"
 
 
 def test_extract_rows_reads_the_data_list_and_rejects_envelopes():

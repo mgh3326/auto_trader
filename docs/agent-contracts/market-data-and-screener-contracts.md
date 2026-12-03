@@ -356,15 +356,16 @@ KR Naver 업종과 US Yahoo Finance Industry/Sector를 `symbol_sectors` 테이�
   ingestion은 disclosure를 놓치지 않도록 category 조회/파티션 창을 30일 뒤로 확장하며 `report_date`를 event_date로 쓴다;
   선택 `--symbols`는 `search_keys_type=ticker`와 `search_keys`로 보낸다. analyst insights는 `page`/`pageSize`와
   `date_from`/`date_to`(선택 `symbols`)를 쓴다.
-  Transcript summaries(hk 7920)는 delivery API라 `page`(1부터)+`page_size`와 RFC 3339 `from`/`to`(창 날짜의
-  `00:00:00Z`~`23:59:59Z`), `sort_by=created_at`을 쓰고, 선택 `--symbols`는 `symbol` 하나로 보낸다.
+  Transcript summaries(hk 7920)는 delivery API라 `page`(1부터)+`page_size`와 ET 날짜 경계를 UTC 로 바꾼 RFC 3339
+  `from`/`to`(ET 자정~23:59:59, DST 반영 — UTC 자정 경계는 ET 저녁 콜을 빠뜨린다), `sort_by=created_at`을 쓰고,
+  선택 `--symbols`는 `symbol` 하나로 보낸다.
   `call_summary`=`created_at`(ISO instant, 오프셋 없음은 UTC)의 ET 날짜(`event_date`), `symbol`, `released` 상태이며,
   정체성은 `summary_id`→`call_id`→`transcript_id`→`symbol:date` 순이다. 서사는 bounded raw payload에만 두고
   수치 `sentiment`만 `score` 단위 값 행으로 저장한다(없으면 값 없이 보관, 있으나 숫자가 아니면 행 실패).
   수집 CLI는 `scripts/ingest_benzinga_call_summaries.py`(dry-run 기본, `--date`/`--from-date`/`--to-date`·선택
   `--symbols`·`--commit`·`--force`·`--max-pages`, 미지정 창은 ET 오늘-6일~오늘)이며 같은
   `BENZINGA_CALENDARS_ENABLED` 게이트·키·토큰 규칙을 따른다. DAG 사본은
-  `deploy/dagu/at-benzinga-call-summaries/`(평일 ET 07:15, 어제~오늘 `--force`, 미등록)뿐이다.
+  `deploy/dagu/at-benzinga-call-summaries/`(평일 ET 07:15, ET 3일전~오늘 `--force` — 월요일 실행이 금요일 실행 뒤 요약을 받는다, 미등록)뿐이다.
   새 category의 날짜·값 정규화는 문서 필드에 한정한다: split=`date_announced`(ratio 분자/분모, shares),
   merger_acquisition=`date`(deal_size, 통화), offering=`date`(주식 수와 금액은 각각 shares/통화), fda=`date`,
   ipo=`date`(`pricing_date`는 date가 유효하지 않을 때만 대체; 둘 다 날짜 정밀도가 없으면 해당 row를 건너뜀),
