@@ -122,6 +122,9 @@ _POST_PARENT_TABLES: tuple[str, ...] = (
     "public.kr_market_breadth",
     "public.kr_market_investor_net",
     "public.kr_market_deposit_credit",
+    # hk 8034 investor-flow revision/intraday tables are migration-owned and later.
+    "public.kr_market_investor_net_revisions",
+    "public.kr_market_investor_intraday",
     # hk 7288 KR short/lending/credit tables are migration-owned and later than the parent.
     "public.kr_short_selling_daily",
     "public.kr_securities_lending_daily",
@@ -137,6 +140,8 @@ _POST_PARENT_TABLES: tuple[str, ...] = (
     # hk 7464 level plans (rows reference batches, so rows first).
     "public.level_plans",
     "public.level_plan_batches",
+    # hk 8035 KR program-trading observations are migration-owned and later than the parent.
+    "public.kr_program_trading_observations",
     # hk 5421 sleeve send records are migration-owned and later than the parent.
     "review.kiwoom_mock_sleeve_sends",
     # hk 6409 official-event backfill requests are later than the parent.
@@ -275,6 +280,10 @@ async def scratch_database() -> AsyncIterator[str]:
                     text("DROP TABLE research.tradingview_alert_duplicates")
                 )
                 await connection.execute(text("DROP TABLE research.tradingview_alerts"))
+                # hk 7857 tables are migration-owned but current metadata creates
+                # them here; drop them so the upgrade chain exercises their DDL.
+                await connection.execute(text("DROP TABLE public.toss_ai_signal_news"))
+                await connection.execute(text("DROP TABLE public.toss_ai_signals"))
                 # hk 6784 fee fields are post-parent columns materialized by
                 # current metadata; let the migration add them during replay.
                 await connection.execute(
@@ -355,6 +364,8 @@ async def scratch_database() -> AsyncIterator[str]:
                     "kr_market_breadth",
                     "kr_market_investor_net",
                     "kr_market_deposit_credit",
+                    "kr_market_investor_net_revisions",
+                    "kr_market_investor_intraday",
                     "krx_official_daily",
                     "krx_short_daily",
                 ):

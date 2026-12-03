@@ -7,6 +7,11 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.schemas.level_plans import LevelPlanRow
+from app.services.candidate_scoring.add_on_budget import (
+    BindingConstraint,
+    BudgetBlocker,
+)
+from app.services.candidate_scoring.add_ons import AddOnReason
 from app.services.candidate_scoring.policy import Market
 
 DecimalString = Annotated[
@@ -30,6 +35,17 @@ class NameFields(Projection):
     name_reason: Literal["name_unknown"] | None = None
 
 
+class ScheduleTrigger(Projection):
+    kind: Literal["schedule"]
+
+
+class ChangeTrigger(Projection):
+    kind: Literal["change"]
+    sources: list[str]
+    symbols: int
+    base_run_id: UUID
+
+
 class RunMetadata(Projection):
     run_id: UUID
     market: Market
@@ -38,6 +54,9 @@ class RunMetadata(Projection):
     cutoff_at: datetime
     stored_at: datetime
     policy_version: str
+    trigger: ScheduleTrigger | ChangeTrigger | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     price_basis_at: datetime | None = None
     price_basis: Literal["latest_price_factor_bar"] | None = None
     price_basis_reason: Literal["not_recorded", "no_used_price_factors"] | None = None
@@ -56,9 +75,46 @@ class RunSummary(RunMetadata):
     board_counts: BoardCounts
 
 
+class ScoringRun(Projection):
+    """The market's latest stored run and how fresh its inputs were (hk 8012)."""
+
+    run_id: UUID
+    session: str
+    cutoff_at: datetime
+    stored_at: datetime
+    price_basis_at: datetime | None
+    price_basis_reason: Literal["not_recorded", "no_used_price_factors"] | None
+    last_input_received_at: datetime | None
+    last_input_received_reason: Literal["no_receipt_in_window", "not_recorded"] | None
+
+
+class ScoringAttempt(Projection):
+    attempt_id: UUID
+    market: Market
+    trigger_kind: Literal["schedule", "change"]
+    cutoff_at: datetime
+    started_at: datetime
+    finished_at: datetime
+    outcome: Literal["stored", "failed"]
+    failure_reason: Literal["database_error", "timeout", "build_error"] | None
+    exception_class: str | None
+    run_id: UUID | None
+
+
+class ScoringStatus(Projection):
+    market: Market
+    latest_run: ScoringRun | None
+    latest_attempt: ScoringAttempt | None
+    # Set only while a failure is unresolved: it finished after the latest run
+    # was stored (or no run exists).
+    latest_failed_attempt: ScoringAttempt | None
+    attempts_reason: Literal["source_unavailable", "none_recorded"] | None
+
+
 class RunPage(Projection):
     runs: list[RunSummary]
     next_offset: int | None
+    scoring_status: ScoringStatus | None = None
 
 
 class Observation(Projection):
@@ -91,9 +147,114 @@ class ProvisionalFactor(Projection):
     weight: DecimalString | None
     source: str | None
     label: Literal["점수 반영 · 미검증"] | None
+    provisional: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+
+class PostAddConcentration(Projection):
+    basis: Literal["marked_holdings_plus_add_notional"]
+    holdings_notional: ExactScore | None
+    symbol_notional: ExactScore | None
+    sector_id: int | None
+    sector_notional: ExactScore | None
+
+
+class AddOnEvidence(Projection):
+    price_as_of: datetime
+    close: DecimalString
+    thesis_state: str
+    stop_or_invalidation: DecimalString | None
+    downside_pct: ExactScore | None
+    post_add_concentration: dict[str, PostAddConcentration]
+
+
+class AddOnSecondCondition(Projection):
+    price_at_or_below: DecimalString
+    requires_first_fill: Literal[True]
+    requires_unchanged_thesis: Literal[True]
+
+
+class AddOnSizing(Projection):
+    amount: DecimalString
+    total_cap: DecimalString | None
+    binding_constraints: list[BindingConstraint]
+    blockers: list[BudgetBlocker]
+    # Legacy runs stored the valuation-snapshot cash under this key.
+    settled_cash: DecimalString | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    orderable_cash: DecimalString | None = None
+    reserved_notional: DecimalString | None
+    limits: dict[BindingConstraint, DecimalString | None]
+    first_price: DecimalString | None
+    first_quantity: DecimalString
+    second_condition: AddOnSecondCondition | None
+    second_quantity: DecimalString | None = None
+    estimated_loss_budget: DecimalString | None = None
+    reserved_estimated_loss: DecimalString | None = None
+    estimated_loss_per_unit: DecimalString | None = None
+    estimated_loss: DecimalString | None = None
+    invalidation: DecimalString | None
+
+
+class AddOnOutcome(Projection):
+    score: ExactScore | None
+    no_add_floor_state: Literal[
+        "not_applicable", "lot_cost_unproven", "at_or_below_no_add_floor"
+    ]
+    add_on: Literal[0] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    reason: AddOnReason | BudgetBlocker | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    sizing: AddOnSizing | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+
+class AddOnSymbolExposure(Projection):
+    holdings_notional: DecimalString | None
+    open_buy_notional: DecimalString | None
+    open_sell_notional: DecimalString | None
+    total_notional: DecimalString | None
+
+
+class AddOnPortfolio(Projection):
+    quote_currency: Literal["KRW", "USD"]
+    symbol_exposure: dict[str, AddOnSymbolExposure]
+    open_add_on_estimated_loss: dict[str, DecimalString | None] | None
+    aggregate_known_estimated_loss: DecimalString
+    aggregate_estimated_loss: DecimalString | None
+
+
+class AddOnAccountComparison(Projection):
+    winner: Literal["add_on", "new_buy", "cash"] | None
+    reason: AddOnReason | None
+    holdings_observed_at: datetime
+    new_buy_symbol: str | None
+    new_buy_score: ExactScore | None
+    add_ons: dict[str, AddOnOutcome]
+    portfolio: AddOnPortfolio | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+
+class AddOnComparison(Projection):
+    cash_score: ExactScore
+    no_add_floor_pct: DecimalString | None
+    no_add_floor_scope: Literal["kr_only"]
+    accounts: dict[str, AddOnAccountComparison]
 
 
 class BoardRow(NameFields):
+    row_kind: Literal["add_on"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    add_on_evidence: AddOnEvidence | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     symbol: str
     rank: int | None
     buy_strength: ExactScore | None
@@ -123,6 +284,13 @@ class BoardRow(NameFields):
     holdings_snapshot_stale: bool | None = None
     # hk 7900. Null for a row stored before the field existed.
     provisional_factors: dict[str, ProvisionalFactor] | None = None
+    # hk 7906: the newest plan a level-plan build made from this run. Null for
+    # runs no build used yet; ``level_plan`` above stays point-in-time.
+    derived_level_plan: "DerivedLevelPlan | None" = None
+    derived_level_plan_reason: (
+        Literal["no_plan_for_run", "plan_product_unsupported", "source_unavailable"]
+        | None
+    ) = None
 
 
 class Boards(Projection):
@@ -176,6 +344,9 @@ class BoardStates(Projection):
 
 
 class RunDetail(RunMetadata):
+    add_on_comparison: AddOnComparison | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     boards: Boards
     board_states: BoardStates | None = Field(
         default=None, description="Null for a run stored before policy v4."
@@ -190,6 +361,20 @@ class StoredLevelPlan(LevelPlanRow):
     observed_at: datetime
 
 
+class DerivedLevelPlan(StoredLevelPlan):
+    """A plan built from this scoring run (hk 7906).
+
+    It is derived evidence, not point-in-time evidence: it exists only because
+    a level-plan build read the run afterwards, so ``derived_after_cutoff`` is
+    always true and the run cutoff does not bound it.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    scoring_run_id: str
+    derived_after_cutoff: Literal[True] = True
+
+
 class SymbolDetail(RunDetail, NameFields):
     symbol: str
     level_plan: StoredLevelPlan | None
@@ -199,3 +384,7 @@ class SymbolDetail(RunDetail, NameFields):
         ]
         | None
     )
+
+
+# ``BoardRow`` names its derived plan before the class exists; resolve it now.
+BoardRow.model_rebuild()

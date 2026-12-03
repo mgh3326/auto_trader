@@ -36,7 +36,7 @@ def test_dag_uses_the_eastern_date_and_forces_a_refresh(name: str) -> None:
     partition so provider revisions are captured.
     """
     command = _step(name)
-    assert "$(TZ=America/New_York date +%F)" in command
+    assert "$(TZ=America/New_York date" in command
     assert "TZ=Asia/Seoul" not in command
     assert "--force" in command
     assert "--commit" in command
@@ -87,5 +87,5 @@ def test_the_intraday_step_targets_a_single_day_and_the_premarket_a_week() -> No
     assert "--from-date" not in intraday
 
     premarket = _step("at-benzinga-calendars-premarket.yaml")
-    assert "--from-date $(TZ=America/New_York date +%F)" in premarket
+    assert "--from-date $(TZ=America/New_York date -d '3 days ago' +%F)" in premarket
     assert "--to-date $(TZ=America/New_York date -d '7 days' +%F)" in premarket

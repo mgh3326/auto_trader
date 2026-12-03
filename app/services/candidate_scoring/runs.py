@@ -11,12 +11,13 @@ from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.candidate_scoring.add_ons import AddOnInputs, compare_accounts
+from app.services.candidate_scoring.changes import RECEIPT_FIELD
 from app.services.candidate_scoring.policy import Market, Policy
 from app.services.candidate_scoring.price_factors import PRICE_FACTOR_NAMES
 from app.services.candidate_scoring.provisional import (
     FACTOR_MARKETS,
     FACTOR_SOURCES,
-    PENDING_FACTORS,
     USED_LABEL,
     UnusedReason,
     inapplicable_factors,
@@ -279,22 +280,13 @@ def _factor_validation(
     of what a read happened to return: a factor outside its declared markets is
     ``not_applicable``, a tracked factor whose evidence is missing is
     ``unavailable``/``evidence_missing``, and ``not_tracked`` is reserved for
-    factors with no source at all. A declared slot without a reader reports
-    ``not_collected``.
+    factors with no source at all.
     """
     entries: dict[str, dict[str, Any]] = {}
     runtime = sources or {}
     for name in policy.factors["buy"]:
         state = policy.factor_validation.get(name, "validated")
-        if name in PENDING_FACTORS and market in FACTOR_MARKETS.get(name, frozenset()):
-            entries[name] = _validation_entry(
-                state,
-                source=PENDING_FACTORS[name],
-                source_state="not_collected",
-                first_reason="source_not_collected",
-            )
-            continue
-        declared = FACTOR_SOURCES.get(name, PENDING_FACTORS.get(name))
+        declared = FACTOR_SOURCES.get(name)
         if declared is None:
             entries[name] = _validation_entry(
                 state,
@@ -365,6 +357,11 @@ def _provisional_entry(
             "weight": str(weight),
             "source": (reader or {}).get("source") or observation["source"],
             "label": USED_LABEL,
+            **(
+                {"provisional": reader["provisional"]}
+                if reader and "provisional" in reader
+                else {}
+            ),
         }
     reason: UnusedReason | None = (reader or {}).get("reason")
     if reason is None:
@@ -410,6 +407,38 @@ def _provisional_block(
     return block
 
 
+def _factor_source_counts(
+    boards: Mapping[Board, Sequence[Mapping[str, Any]]],
+    sources: Mapping[str, Mapping[str, Any]],
+) -> dict[str, dict[str, int]]:
+    counts = {}
+    for name in (
+        "rsi_5m",
+        "sector_strength",
+        "event_direction",
+        "intraday_investor_flow",
+    ):
+        evidence = sources.get(name, {})
+        used = set()
+        for rows in boards.values():
+            for row in rows:
+                if row["rank"] is None:
+                    continue
+                factor = row["provisional_factors"].get(name)
+                if (
+                    factor
+                    and factor["state"] == "used"
+                    and (name != "event_direction" or factor["source"] == "toss_ai")
+                ):
+                    used.add(row["symbol"])
+        counts[name] = {
+            "loaded": evidence.get("loaded", 0),
+            "usable_before_cutoff": evidence.get("usable_before_cutoff", 0),
+            "used": len(used),
+        }
+    return counts
+
+
 def build_payload(
     universe: Mapping[Board, Sequence[Candidate]],
     cutoff: datetime,
@@ -417,6 +446,8 @@ def build_payload(
     policy: Policy,
     coverage: Mapping[str, Any] | None = None,
     factor_sources: Mapping[str, Mapping[str, Any]] | None = None,
+    *,
+    add_ons: AddOnInputs | None = None,
 ) -> dict[str, Any]:
     inapplicable = {
         "kr": set(),
@@ -537,12 +568,14 @@ def build_payload(
             stored.append(candidate)
         return stored
 
-    boards: dict[Board, list[dict[str, Any]]] = {}
-    for board, rules in board_rules.items():
-        boards[board] = rows(
+    def ranked_rows(
+        board: Board, candidates: Sequence[Candidate]
+    ) -> list[dict[str, Any]]:
+        rules = board_rules[board]
+        return rows(
             board,
             rank_candidates(
-                universe.get(board, ()),
+                candidates,
                 cutoff,
                 rules,
                 applicable=rules.keys() - inapplicable - provisional,
@@ -553,7 +586,82 @@ def build_payload(
                 held_reason=holds[board],
             ),
         )
+
+    discovered = universe.get("buy", ())
+    if add_ons is not None:
+        discovered = [
+            candidate
+            for candidate in discovered
+            if candidate.symbol in add_ons.discovered_buys
+        ]
+    boards = {
+        board: ranked_rows(
+            board, discovered if board == "buy" else universe.get(board, ())
+        )
+        for board in board_rules
+    }
     ranked_buys = sum(row["rank"] is not None for row in boards["buy"])
+    add_on_comparison = None
+    if add_ons is not None:
+        fresh_accounts = {
+            ref
+            for ref, account in add_ons.accounts.items()
+            if account.complete
+            and cutoff - account.observed_at
+            <= timedelta(days=policy.holdings_stale_after_days)
+        }
+        eligible_adds = {
+            symbol
+            for symbol, evidence in add_ons.evidence.items()
+            if not evidence["reason"]
+            and fresh_accounts.intersection(evidence["post_add_concentration"])
+        }
+        # Keep discovery rows and ranks intact for existing consumers. The
+        # account comparison uses a joint research pool so scores share a basis.
+        research = (
+            ranked_rows(
+                "buy",
+                [
+                    candidate
+                    for candidate in universe.get("buy", ())
+                    if candidate.symbol in add_ons.discovered_buys
+                    or candidate.symbol in eligible_adds
+                ],
+            )
+            if eligible_adds
+            else boards["buy"]
+        )
+        for row in research:
+            symbol = row["symbol"]
+            if symbol not in eligible_adds or row["rank"] is None:
+                continue
+            evidence = add_ons.evidence[symbol]
+            boards["buy"].append(
+                {
+                    **row,
+                    "row_kind": "add_on",
+                    "add_on_evidence": {
+                        **{
+                            key: value
+                            for key, value in evidence.items()
+                            if key != "reason"
+                        },
+                        "post_add_concentration": {
+                            ref: values
+                            for ref, values in evidence[
+                                "post_add_concentration"
+                            ].items()
+                            if ref in fresh_accounts
+                        },
+                    },
+                }
+            )
+        add_on_comparison = compare_accounts(
+            research,
+            add_ons,
+            cutoff,
+            policy.holdings_stale_after_days,
+        )
     holds["cash_raising"] = held or (None if ranked_buys else "no_ranked_buy_to_fund")
     boards["cash_raising"] = rows(
         "cash_raising",
@@ -637,6 +745,7 @@ def build_payload(
         "holdings_stale_after_days": policy.holdings_stale_after_days,
         "cash_raising_order_factor": policy.cash_raising_order_factor,
         "factor_validation": _factor_validation(policy, market, factor_sources),
+        "factor_source_counts": _factor_source_counts(boards, factor_sources or {}),
         "rules": {
             board: {
                 name: {"direction": rule.direction, "weight": str(rule.weight)}
@@ -645,6 +754,11 @@ def build_payload(
             for board, rules in board_rules.items()
         },
         "board_states": states,
+        **(
+            {"add_on_comparison": add_on_comparison}
+            if add_on_comparison is not None
+            else {}
+        ),
         **{board: boards[board] for board in BOARDS},
     }
 
@@ -657,6 +771,10 @@ async def append_run(
     policy: Policy,
     coverage: Mapping[str, Any],
     factor_sources: Mapping[str, Mapping[str, Any]] | None = None,
+    *,
+    trigger: Mapping[str, Any] | None = None,
+    receipt_state: Mapping[str, Any] | None = None,
+    add_ons: AddOnInputs | None = None,
 ) -> UUID:
     """Insert one scoring snapshot. The caller owns the transaction."""
     run_id = uuid4()
@@ -669,9 +787,21 @@ async def append_run(
             "cutoff_at": cutoff,
             "payload": {
                 **build_payload(
-                    universe, cutoff, market, policy, coverage, factor_sources
+                    universe,
+                    cutoff,
+                    market,
+                    policy,
+                    coverage,
+                    factor_sources,
+                    add_ons=add_ons,
                 ),
                 "coverage": dict(coverage),
+                **({"trigger": dict(trigger)} if trigger is not None else {}),
+                **(
+                    {RECEIPT_FIELD: dict(receipt_state)}
+                    if receipt_state is not None
+                    else {}
+                ),
             },
         },
     )
@@ -694,7 +824,11 @@ async def read_names(
 
 
 async def read_run(
-    db: AsyncSession, market: Market | None, run_id: UUID | None = None
+    db: AsyncSession,
+    market: Market | None,
+    run_id: UUID | None = None,
+    *,
+    include_receipts: bool = False,
 ) -> dict[str, Any] | None:
     if market is None and run_id is None:
         raise ValueError("market or run_id is required")
@@ -723,7 +857,11 @@ async def read_run(
         "as_of": row["cutoff_at"].isoformat(),
         "cutoff_at": row["cutoff_at"].isoformat(),
         "stored_at": row["stored_at"].isoformat(),
-        **row["payload"],
+        **{
+            key: value
+            for key, value in row["payload"].items()
+            if include_receipts or key != RECEIPT_FIELD
+        },
     }
 
 
@@ -738,7 +876,7 @@ async def list_runs(
             await db.execute(
                 text("""
                 SELECT id, market, venue, session, cutoff_at, stored_at,
-                       payload->>'policy_version' AS policy_version
+                       payload->>'policy_version' AS policy_version, payload->'trigger' AS trigger
                 FROM review.candidate_scoring_runs
                 WHERE market = :market
                 ORDER BY cutoff_at DESC, stored_at DESC, id DESC
@@ -759,6 +897,7 @@ async def list_runs(
             "cutoff_at": row["cutoff_at"].isoformat(),
             "stored_at": row["stored_at"].isoformat(),
             "policy_version": row["policy_version"],
+            **({"trigger": row["trigger"]} if row.get("trigger") is not None else {}),
         }
         for row in rows
     ]
@@ -787,6 +926,7 @@ async def read_run_page(
                 text("""
                 SELECT id AS run_id, market, venue, session, cutoff_at, stored_at,
                        payload->>'policy_version' AS policy_version,
+                       payload->'trigger' AS trigger,
                        payload->>'price_basis_at' AS price_basis_at,
                        payload->>'price_basis' AS price_basis,
                        payload->>'price_basis_reason' AS price_basis_reason,
@@ -824,6 +964,11 @@ async def read_run_page(
                         "policy_version",
                     )
                 },
+                **(
+                    {"trigger": row["trigger"]}
+                    if row.get("trigger") is not None
+                    else {}
+                ),
                 "price_basis_at": row.get("price_basis_at"),
                 "price_basis": row.get("price_basis"),
                 "price_basis_reason": row.get("price_basis_reason")

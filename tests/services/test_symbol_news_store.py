@@ -1053,3 +1053,37 @@ async def test_upsert_kr_wrapper_unchanged(db_session) -> None:
     ).scalar_one()
     assert article.market == "kr"
     assert article.feed_source == "naver_item_news"
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_identical_judgment_preserves_receipt_timestamp(monkeypatch) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    old = datetime(2026, 11, 30, 15)
+    later = datetime(2026, 11, 30, 16)
+    fields = {
+        "relationship": "direct",
+        "relevance": "high",
+        "price_relevance": "catalyst",
+        "score": 0.9,
+        "reason": "fixture",
+        "judged_by": "hermes",
+    }
+    link = SimpleNamespace(**fields, status="confirmed", judged_at=old, updated_at=old)
+    db = SimpleNamespace(
+        execute=AsyncMock(
+            return_value=SimpleNamespace(scalar_one_or_none=lambda: link)
+        ),
+        flush=AsyncMock(),
+    )
+    monkeypatch.setattr(symbol_news_store, "_utcnow", lambda: later)
+    assert (
+        await symbol_news_store.apply_judgment(
+            db, article_id=1, market="kr", symbol="005930", **fields
+        )
+        == "confirmed"
+    )
+    assert (link.judged_at, link.updated_at) == (old, old)
+    db.flush.assert_not_awaited()

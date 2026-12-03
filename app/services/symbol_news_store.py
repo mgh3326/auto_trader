@@ -699,25 +699,37 @@ async def apply_judgment(
     """
     link = (
         await db.execute(
-            select(SymbolNewsRelevance).where(
+            select(SymbolNewsRelevance)
+            .where(
                 SymbolNewsRelevance.article_id == article_id,
                 SymbolNewsRelevance.market == market,
                 SymbolNewsRelevance.symbol == symbol,
             )
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
     ).scalar_one_or_none()
     if link is None:
         return None
-    now = _utcnow()
-    link.relationship = relationship
-    link.relevance = relevance
-    link.price_relevance = price_relevance
-    link.score = score
-    link.reason = reason
-    link.judged_by = judged_by
-    link.judged_at = now
-    link.updated_at = now
-    link.status = derive_status(relationship, relevance)
+
+    judgment = {
+        "relationship": relationship,
+        "relevance": relevance,
+        "price_relevance": price_relevance,
+        "score": score,
+        "reason": reason,
+        "judged_by": judged_by,
+        "status": derive_status(relationship, relevance),
+    }
+    if (
+        all(getattr(link, key) == value for key, value in judgment.items())
+        and link.judged_at is not None
+    ):
+        return link.status
+
+    for key, value in judgment.items():
+        setattr(link, key, value)
+    link.judged_at = link.updated_at = _utcnow()
     await db.flush()
     return link.status
 

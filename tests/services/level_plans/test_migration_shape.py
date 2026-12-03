@@ -61,6 +61,16 @@ def _table(sql: str, table: str) -> str:
     return sql[start : sql.index(";", start)]
 
 
+def _v2_columns() -> set[str]:
+    spec = importlib.util.spec_from_file_location(
+        "hk8002_columns", ROOT / "alembic/versions/20261202_hk8002_plan_v2.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return set(module.NEW_COLUMNS)
+
+
 @pytest.mark.parametrize(
     ("name", "model"),
     [("level_plan_batches", batches), ("level_plans", plans)],
@@ -68,7 +78,11 @@ def _table(sql: str, table: str) -> str:
 def test_migration_matches_the_orm_model(name: str, model: Any) -> None:
     rendered = _table(_render("upgrade"), name)
     orm = str(CreateTable(model).compile(dialect=postgresql.dialect()))
-    assert _columns(rendered) == _columns(orm)
+    # hk 8002 added the v2 columns to ``level_plans`` in its own revision; the
+    # creating revision plus that one describe the model.
+    # hk 8003 added ``price_params``.
+    later = _v2_columns() | {"price_params"} if name == "level_plans" else set()
+    assert _columns(rendered) | later == _columns(orm)
 
 
 def test_market_symbol_check_matches_the_migration() -> None:
@@ -85,10 +99,52 @@ def test_market_symbol_check_matches_the_migration() -> None:
     assert expected in rendered
 
 
+def _exclusion_sql(fn: str) -> str:
+    spec = importlib.util.spec_from_file_location(
+        "hk8005_migration", ROOT / "alembic/versions/20261202_hk8005_plan_excluded.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    buffer = io.StringIO()
+    context = MigrationContext.configure(
+        dialect_name="postgresql",
+        opts={"as_sql": True, "output_buffer": buffer},
+    )
+    with Operations.context(context):
+        getattr(module, fn)()
+    return buffer.getvalue()
+
+
+def _array_codes(sql: str) -> tuple[str, ...]:
+    start = sql.index("rationale_codes <@ ARRAY[") + len("rationale_codes <@ ARRAY[")
+    end = sql.index("]::text[]", start)
+    return tuple(item.strip().strip("'") for item in sql[start:end].split(","))
+
+
 def test_vocabulary_matches_the_migration_literals() -> None:
     module = _load()
     assert tuple(module.MARKET_VALUES) == vocabulary.MARKETS
-    assert tuple(module.RATIONALE_VALUES) == vocabulary.RATIONALE_CODES
+    # hk 7464 created the CHECK; hk 8005 widened it by one code (hk 8003 adds a
+    # later one, pinned in test_migration_v2_rule_shape).
+    previous = tuple(module.RATIONALE_VALUES)
+    cut = vocabulary.RATIONALE_CODES.index("scoring_run_excluded")
+    assert previous == vocabulary.RATIONALE_CODES[:cut]
+    assert "scoring_run_excluded" in vocabulary.WATCH_REASONS
+    assert (
+        _array_codes(_exclusion_sql("upgrade")) == vocabulary.RATIONALE_CODES[: cut + 1]
+    )
+    assert _array_codes(_exclusion_sql("downgrade")) == previous
+
+
+def test_the_widening_finds_the_check_by_definition_and_refuses_downgrade() -> None:
+    up = _exclusion_sql("upgrade")
+    assert "pg_get_constraintdef(oid) LIKE" in up
+    assert "FROM pg_constraint" in up
+    assert "ck_level_plans_rationale_codes" in up
+    down = _exclusion_sql("downgrade")
+    assert "refusing to downgrade" in down
+    assert down.index("refusing to downgrade") < down.index("DROP CONSTRAINT")
 
 
 def test_guard_ddl_refuses_updates_and_truncates() -> None:

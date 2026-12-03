@@ -65,6 +65,32 @@ Review the block before applying it. It grants schema USAGE on `public`,
 column SELECT on `crypto_instruments.id`, `.venue`, and `.venue_symbol`.
 It must not grant writes or sequence access.
 
+## Recover hk 7826 Toss reader grants
+
+The hk 7788 grant block has a closed table allowlist and intentionally does
+not include Toss tables. The hk 7826 migration grants `SELECT` on its seven
+Toss tables only when both `at_factortrail_reader` and
+`factortrail_board_login` exist. If either role was absent when either
+migration ran, provision both roles first, then recover grants in this order:
+
+1. If hk 7788's reader grants were skipped, render
+   `20261201_hk7786_scoring_holdings:20261201_hk7788_ft_reader` and apply only
+   its original reader grant DO block. Its approved list remains unchanged.
+2. Render
+   `20261201_hk7868_hold_drop:20261201_hk7826_toss_flow` and apply only the
+   hk 7826 reader grant DO blocks for these seven tables:
+   `research.toss_investor_ranking_snapshots`,
+   `research.toss_investor_ranking_rows`,
+   `research.toss_sector_tree_versions`, `research.toss_sectors`,
+   `research.toss_sector_members`,
+   `research.toss_sector_ranking_snapshots`, and
+   `research.toss_sector_ranking_rows`.
+
+Do not replay the hk 7788 grant block after applying hk 7826. Its historical
+closed allowlist is intentionally not expanded; the hk 7826 blocks are the
+approved recovery path for the added tables. Keep Alembic's version record
+intact and verify the effective login permissions using the checks below.
+
 ## Bind and verify the login before activation
 
 After the grants exist, an administrator binds the dedicated login with

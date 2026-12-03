@@ -7,6 +7,7 @@ from decimal import Decimal, InvalidOperation
 
 import httpx
 
+from app.core.symbol import to_alpaca_position_symbol
 from app.services.brokers.alpaca.config import AlpacaPaperSettings
 from app.services.brokers.binance.rest_client import BinancePublicRestClient
 from app.services.crypto_execution_mapping import (
@@ -48,7 +49,11 @@ class AlpacaCryptoQuoteClient:
         asset_client: httpx.AsyncClient | None = None,
         alpaca_settings: AlpacaPaperSettings | None = None,
     ) -> None:
-        configured = alpaca_settings or AlpacaPaperSettings.from_app_settings()
+        # Crypto quotes read the clean crypto route only. The default profile is
+        # the equity account and must never serve a crypto quote (hk 7994).
+        configured = alpaca_settings or AlpacaPaperSettings.from_app_settings(
+            profile="clean"
+        )
         headers = {
             "APCA-API-KEY-ID": configured.api_key,
             "APCA-API-SECRET-KEY": configured.api_secret,
@@ -68,7 +73,7 @@ class AlpacaCryptoQuoteClient:
                 "/v1beta3/crypto/us/latest/quotes", params={"symbols": symbol}
             )
             asset_response = await self._assets.get(
-                f"/v2/assets/{symbol.replace('/', '')}"
+                f"/v2/assets/{to_alpaca_position_symbol(symbol)}"
             )
             quote_response.raise_for_status()
             asset_response.raise_for_status()

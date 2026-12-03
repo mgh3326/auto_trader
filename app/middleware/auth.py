@@ -245,12 +245,15 @@ class AuthMiddleware:
         is_scoring_run = scoring_path == scoring_runs or scoring_path.startswith(
             f"{scoring_runs}/"
         )
-        if scoring_path == scoring_base or is_scoring_run:
+        is_scoring_detail = (
+            is_scoring_run or scoring_path == f"{scoring_base}/plan-outcomes"
+        )
+        if scoring_path == scoring_base or is_scoring_detail:
             if not settings.candidate_scoring_enabled or request.method != "GET":
                 return JSONResponse(status_code=404, content={"detail": "Not Found"})
             expected = settings.candidate_scoring_read_token
             supplied = request.headers.get("X-Candidate-Scoring-Read-Token", "")
-            if not expected or (is_scoring_run and not supplied):
+            if not expected or (is_scoring_detail and not supplied):
                 return JSONResponse(status_code=403, content={"detail": "Scope denied"})
             if not hmac.compare_digest(supplied.encode(), expected.encode()):
                 return JSONResponse(

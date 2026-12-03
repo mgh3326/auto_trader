@@ -1,0 +1,271 @@
+{
+ "scoring_run_live": {
+  "batch": {
+   "cutoff_at": "2026-11-27T00:30:00+00:00",
+   "market": "kr",
+   "observed_at": "2026-11-27T00:30:00+00:00",
+   "params": {
+    "declared_symbols": [],
+    "held": {
+     "hold_rows": 0,
+     "reduce_rows": 1,
+     "reservation_reason": null,
+     "reservation_state": "known",
+     "sell_symbols": 1,
+     "watch_rows": 0
+    },
+    "holdings_state": "ok",
+    "scoring_run_id": "11111111-1111-4111-8111-111111111111",
+    "top_n": 20,
+    "watchlist_state": "absent"
+   },
+   "plans": [
+    {
+     "budget": "1500000",
+     "budget_source": "default",
+     "buy_limit_price": "9820",
+     "buy_max_price": "10000",
+     "invalidation_price": "9680",
+     "mock_only": true,
+     "notional": "1492640",
+     "quantity": "152",
+     "quote_currency": "KRW",
+     "rationale_codes": [
+      "swing_support",
+      "swing_resistance",
+      "atr_stop",
+      "support_invalidation",
+      "budget_default",
+      "mock_unlisted_candidate"
+     ],
+     "reason_code": null,
+     "sell_target_price": "10900",
+     "side": "buy",
+     "state": "active",
+     "stop_price": "9700",
+     "symbol": "005930",
+     "valid_until": "2026-12-04T14:59:00+00:00"
+    },
+    {
+     "budget": "1500000",
+     "budget_source": "default",
+     "buy_limit_price": null,
+     "buy_max_price": null,
+     "invalidation_price": "9680",
+     "mock_only": true,
+     "notional": "1090000",
+     "quantity": "100",
+     "quote_currency": "KRW",
+     "rationale_codes": [
+      "swing_support",
+      "atr_stop",
+      "support_invalidation",
+      "swing_resistance",
+      "held_reduce"
+     ],
+     "reason_code": null,
+     "sell_target_price": "10900",
+     "side": "reduce",
+     "state": "active",
+     "stop_price": "9740",
+     "symbol": "068270",
+     "valid_until": "2026-12-04T14:59:00+00:00"
+    }
+   ],
+   "rules_version": "level-plan-v1",
+   "session_date": "2026-11-27",
+   "warnings": [
+    "registry_absent"
+   ],
+   "watchlist_state": "absent"
+  },
+  "inputs": {
+   "005930": {
+    "bars": {
+     "count": 40,
+     "first_at": "2026-10-18T00:30:00+00:00",
+     "last_at": "2026-11-26T00:30:00+00:00",
+     "last_close": "10000"
+    },
+    "budget": {
+     "source": "default",
+     "value": "1500000"
+    },
+    "cutoff": "2026-11-27T00:30:00+00:00",
+    "daily_plan": null,
+    "fx": null,
+    "market": "kr",
+    "non_price": {
+     "consensus_upside_pct": null,
+     "disclosures_recent": null,
+     "foreign_net_5s": null
+    },
+    "scoring_board": "buy",
+    "scoring_rank": 1,
+    "scoring_run_id": "11111111-1111-4111-8111-111111111111",
+    "scoring_score": "1",
+    "structure": {
+     "atr": "110.7142857142857142857142857",
+     "resistance": "10900",
+     "support": "9800"
+    },
+    "watchlist": null
+   },
+   "068270": {
+    "bars": {
+     "count": 40,
+     "first_at": "2026-10-18T00:30:00+00:00",
+     "last_at": "2026-11-26T00:30:00+00:00",
+     "last_close": "10000"
+    },
+    "budget": {
+     "source": "default",
+     "value": "1500000"
+    },
+    "cutoff": "2026-11-27T00:30:00+00:00",
+    "daily_plan": null,
+    "fx": null,
+    "held": {
+     "decision": "reduce",
+     "quantity": {
+      "accounts": [
+       {
+        "account_ref": "kis:0123456789abcdef",
+        "quantity": "120"
+       }
+      ],
+      "held": "120",
+      "planned": "100",
+      "reservation_reason": null,
+      "reservation_state": "known",
+      "reserved_sell": "20"
+     },
+     "reason": null,
+     "stop": {
+      "max_slippage_bps": "100",
+      "price_basis": "swing_support",
+      "stop_price": "9740",
+      "support_price": "9800"
+     },
+     "table": {
+      "cost_bps": "25",
+      "max_slippage_bps": "100",
+      "min_net_return": "0.02",
+      "prior_high_bars": "20"
+     },
+     "take_profit": {
+      "basis_known_at": "2026-11-26T00:30:00+00:00",
+      "basis_price": "10900",
+      "cost_bps": "25",
+      "gross_return": "0.09",
+      "min_net_return": "0.02",
+      "net_below_minimum": false,
+      "net_return": "0.0875",
+      "price_basis": "swing_resistance",
+      "reference_close": "10000",
+      "target_price": "10900",
+      "weak_basis": false
+     },
+     "thesis": {
+      "judgement": "hold",
+      "next_review_date": "2026-12-04",
+      "note": "a thesis break is not a price leg; the order legs are take_profit and stop only",
+      "source": "none_recorded",
+      "state": "unreviewed"
+     }
+    },
+    "market": "kr",
+    "non_price": {
+     "consensus_upside_pct": null,
+     "disclosures_recent": null,
+     "foreign_net_5s": null
+    },
+    "scoring_board": "sell",
+    "scoring_rank": null,
+    "scoring_run_id": "11111111-1111-4111-8111-111111111111",
+    "scoring_score": "-0.5",
+    "structure": {
+     "atr": "110.7142857142857142857142857",
+     "resistance": "10900",
+     "support": "9800"
+    },
+    "watchlist": null
+   }
+  }
+ },
+ "screener_live": {
+  "batch": {
+   "cutoff_at": "2026-11-27T00:30:00+00:00",
+   "market": "kr",
+   "observed_at": "2026-11-27T00:30:00+00:00",
+   "params": {
+    "declared_symbols": [],
+    "top_n": 20,
+    "watchlist_state": "absent"
+   },
+   "plans": [
+    {
+     "budget": "1500000",
+     "budget_source": "default",
+     "buy_limit_price": "117",
+     "buy_max_price": "119",
+     "invalidation_price": "115",
+     "mock_only": true,
+     "notional": "1499940",
+     "quantity": "12820",
+     "quote_currency": "KRW",
+     "rationale_codes": [
+      "atr_support_fallback",
+      "recent_range_target",
+      "atr_stop",
+      "support_invalidation",
+      "budget_default",
+      "mock_unlisted_candidate"
+     ],
+     "reason_code": null,
+     "sell_target_price": "121",
+     "side": "buy",
+     "state": "active",
+     "stop_price": "115",
+     "symbol": "005930",
+     "valid_until": "2026-12-04T14:59:00+00:00"
+    }
+   ],
+   "rules_version": "level-plan-v1",
+   "session_date": "2026-11-27",
+   "warnings": [
+    "registry_absent"
+   ],
+   "watchlist_state": "absent"
+  },
+  "inputs": {
+   "005930": {
+    "bars": {
+     "count": 40,
+     "first_at": "2026-10-18T00:30:00+00:00",
+     "last_at": "2026-11-26T00:30:00+00:00",
+     "last_close": "119.5"
+    },
+    "budget": {
+     "source": "default",
+     "value": "1500000"
+    },
+    "cutoff": "2026-11-27T00:30:00+00:00",
+    "daily_plan": null,
+    "fx": null,
+    "market": "kr",
+    "non_price": {
+     "consensus_upside_pct": null,
+     "disclosures_recent": null,
+     "foreign_net_5s": null
+    },
+    "structure": {
+     "atr": "1.2",
+     "resistance": "120.1",
+     "support": "117.1"
+    },
+    "watchlist": null
+   }
+  }
+ }
+}

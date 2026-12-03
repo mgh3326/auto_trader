@@ -7,6 +7,7 @@
 - KR 공매도·대차·신용 일별 수집 (hk 7288)
 - KRX 공매도 잔고 운영자 추출 이관 (hk 7347)
 - get_orderbook 암호화폐 시각·시장 추론 (hk 6371)
+- KR 시장 투자자 순매수 — 전 거래일 확정 재수집·장중 잠정 (hk 8034)
 - KRX 일별 공매도 횡단면 — 거래일별 공매도·업틱 규칙 분할 (hk 7302)
 - KRX Open API 일별 매매 — 공식 종가·거래 없음 사실 (hk 6586)
 - KR/US Category Normalization & Lazy Fill (ROB-512)
@@ -53,6 +54,8 @@
 - 레벨 플랜 — fillwire 대기 주문 (hk 7464)
 - KR 세션 재생 — 정규장 종가·15:40 창·NXT 애프터와 호가 기준 체결 판정 (hk 7589, NXT 호가 테이프 hk 7639)
 - 후보 이벤트 방향 입력 `event_direction` (hk 7859)
+- KR 종목 퍼널 추적 `get_kr_symbol_funnel` (hk 8013)
+- KR 프로그램 매매 수급 — Naver trendProgram 차익·비차익·전체 (hk 8035)
 
 ## 기준 원문 계약
 
@@ -88,8 +91,23 @@
 - 투자자 자료는 `/api/domestic/market/trend/daily`의 `diffValue`, `buyPrice`, `sellPrice`, `buyQuant`, `sellQuant`를 소수점 손실 없이 저장한다. 단위는 KRW와 주다. 시장·거래일·원시 `investorGubun`이 키다. 알려진 코드만 이름에 연결하고 미등록 코드는 원시 코드와 `null` 이름으로 저장한다.
 - 예수금/신용 자료는 `/api/domestic/market/trendDeposit`의 사업일자별 `customerDeposit`, `creditLoan`, `creditLoanDiff`, 제공 시 `beneficiaryCertificate`를 저장한다. 금액 단위는 페이지가 표시하는 억원이며 DB에도 `amount_unit="억원"`을 명시한다. 시장 공통 사업일자가 키다.
 - 세 테이블은 추가형 마이그레이션으로 만들고 `Numeric`에 십진 값을 저장한다. `(market, trade_date, observed_at)`, `(market, trade_date, investor_code)`, `bizdate` 키를 insert-only로 유지한다. breadth의 `session_label`은 관측 시각과 함께 보존한다. `first_received_at`은 최초 관측이며 재수집이 덮어쓰지 않는다. 다운그레이드는 어느 테이블이든 행이 남아 있으면 거부한다. `at_app`이 있을 때 `SELECT, INSERT`만 조건부 부여한다.
-- `read_market_daily_context(session, today)`는 최신 breadth, 지정한 오늘의 KOSPI/KOSDAQ 투자자 그룹, 독립 business date가 붙은 최신 예수금/신용 자료를 제공한다. 소스가 없으면 값은 `null`이고 각 블록에 닫힌 `reason`을 넣는다. 이 저장소는 기존 closing summary나 intraday alert에 배선하지 않는다.
-- `deploy/dagu/at-kr-market-daily/`는 평일 15:40·18:30 KST 수집을 적은 정적 복사본일 뿐 등록하지 않는다. 주문·계좌 경로, 장중 반복 폴링, KRX/KOFIA 대체 원천은 범위 밖이다.
+- `read_market_daily_context(session, today)`는 최신 breadth, 지정한 날짜의 KOSPI/KOSDAQ 투자자 그룹, 독립 business date가 붙은 최신 예수금/신용 자료를 제공한다. 투자자 그룹은 확정 우선이고 각 행·시장에 `basis`를 싣는다(hk 8034, 아래). 소스가 없으면 값은 `null`이고 각 블록에 닫힌 `reason`을 넣는다. 이 저장소는 기존 closing summary나 intraday alert에 배선하지 않는다.
+- `deploy/dagu/at-kr-market-daily/at-kr-market-daily.yaml`은 평일 15:40·18:30 KST 수집을 적은 정적 복사본일 뿐 등록하지 않는다(확정 재수집·장중 복사본은 아래 hk 8034). 주문·계좌 경로, KRX/KOFIA 대체 원천은 범위 밖이다.
+
+### KR 시장 투자자 순매수 — 전 거래일 확정 재수집·장중 잠정 (hk 8034)
+
+hk 6786은 투자자 행을 `(market, trade_date, investor_code)` 첫 관측으로 남기므로 18:30 잠정값이 영구히 남는다. 실측(2026-12-01 → 12-02, finance-ref-analysis@de61e9f)에서 Naver `trend/daily`의 T-1 행은 08:00 전에는 없고(`daily=None`), 이후 약 09:42까지 수정되며(KRX KOSPI 12개 그룹 중 6개 코드: 1000·5000·7100·8000·9000·9001) 18:30의 장중 마지막 행은 daily와 같다(잠정). 그래서 값을 덮지 않고 **개정 행을 추가**한다.
+
+- **확정 재수집**: `python -m scripts.collect_kr_market_daily --mode confirm [--date YYYY-MM-DD] [--dry-run|--commit]`. `--date`가 없으면 오늘 직전 XKRX 세션 T를 재수집하며 오늘이 세션이 아니면 아무것도 읽지 않는 성공(`not_a_session`)이다. 명시한 `--date`는 이 검사를 건너뛴다. KRX KOSPI/KOSDAQ `trend/daily`만 읽는다(NXT daily는 저장하지 않는다 — 기존 표에 venue 키가 없다).
+- **basis**: `tentative|confirmed`. 응답 수신 시각이 **T 다음 XKRX 세션 10:00 KST 이상**일 때만 `confirmed`이고(`revisions.basis_for`), 달력이 그 세션을 답하지 못하거나 그 전이면 `tentative`다. 최초 관측(`kr_market_investor_net`)은 항상 tentative로 읽힌다(개정 번호 0). 확정값은 tentative 관측으로 대체되지 않는다.
+- **개정 표** `kr_market_investor_net_revisions`(키 `(market, trade_date, investor_code, revision_seq)`, `revision_seq >= 1`, 마이그레이션 `20261202_hk8034_flow_confirm`, 추가형): 값 열은 기존 표와 같고 `basis`, `first_received_at`(그 값을 처음 받은 시각)이 더해진다. 그룹마다 직전 저장값(마지막 개정, 없으면 최초 관측)과 순매수·매수/매도 금액·수량 중 하나라도 다르면 추가한다. 또 `basis=confirmed`인데 그 그룹에 확정 행이 아직 없으면 값이 같아도 추가한다(확정이라는 사실의 기록). 확정 뒤의 같은 값 재실행은 0행이다. `(market, trade_date)`별 `pg_advisory_xact_lock` 아래에서 읽고 쓰므로 `revision_seq`에 공백이 없다. 읽은 응답에 없는 그룹은 지우지 않는다.
+- **종료 코드**: `--mode confirm`은 두 시장의 daily 행이 모두 있고 `confirmed=true`일 때만 0이다. 행이 없거나(`daily_row_absent`, 빈 목록을 "변화 없음"으로 읽지 않는다) 10:00 전이어서 `tentative`면 1이다(그때 얻은 tentative 개정은 이미 커밋된다).
+- **장중 잠정** `python -m scripts.collect_kr_market_daily --mode intraday [--dry-run|--commit]`: `GET https://stock.naver.com/api/domestic/market/trend/time?tradeType=KRX|NXT&marketType=KOSPI|KOSDAQ&startIdx=0&pageSize=100`(공개, 무인증, 요청 간 1초 이상, 호스트·redirect 규칙은 6786과 같다)로 4개 계열의 당일 누적 12그룹 스냅샷 목록을 읽는다. `pageSize`는 100 이하이고 `bizdate`/`date` 파라미터는 무시된다(항상 당일). `startIdx`로 더 과거를 읽지 않는다(불규칙) — 2분 주기 폴링이 100개 스냅샷(60~120초 간격이므로 100분 이상)을 덮는다. 최상위 형태는 기록된 캡처의 스냅샷 객체 목록이며(`[unverified]` 실제 응답의 최상위 형태) `content` 목록을 가진 객체도 받는다. 순서에 의존하지 않고 같은 시각이 다른 값으로 반복되면 응답 전체가 오류다.
+- **장중 표** `kr_market_investor_intraday`(키 `(venue, market, provider_at, investor_code)`, venue `KRX|NXT`, 삽입 전용): `provider_at`은 스냅샷 `bizdate`+`time`(HHMMSS, KST)이고 원문은 `provider_time_raw`, `trade_date`는 `bizdate`다. `first_received_at`은 그 시각을 처음 받은 실행의 수신 시각이다(재수신은 `ON CONFLICT DO NOTHING`). 값은 그 시각까지의 **누적**이며 확정값이 아니다. 시계열 저장은 늦게 시작한 실행이 이미 지나간 스냅샷을 나중에 받을 수 있으므로 `first_received_at − provider_at`이 폴링 주기보다 크면 실시간 관측이 아니다. 한 번의 INSERT는 1,000행 단위로 나눈다(asyncpg 바인드 상한). 한 계열의 실패는 `errors`에 기록하고 다른 계열은 계속 저장한다(종료 코드 1). 오늘이 XKRX 세션이 아니면 읽지 않는다.
+- **읽기** `read_market_daily_context(session, today)`: `investor_groups`는 그룹마다 **최신 확정값, 없으면 최신값**을 고르고 행마다 `basis`·`revision_seq`·`first_received_at`을, 블록에 시장별 `basis`(`confirmed`는 그 시장의 모든 그룹이 확정일 때만, 그 밖은 `tentative`, 값 없음은 `null`)를 싣는다. 새 키 `investor_intraday`는 계열별 최신 스냅샷(`basis="provisional"`, `provider_at`, `first_received_at`, 12그룹)이며 `investor_groups`를 채우는 데 쓰지 않는다. 없으면 `null`과 닫힌 `reason`(`intraday_missing`·`intraday_series_missing`)이다. 기존 키와 값은 그대로다.
+- **복사본**: `deploy/dagu/at-kr-market-daily/at-kr-market-daily-confirm.yaml`(평일 10:05 KST, `--mode confirm --commit`)과 `at-kr-market-daily-intraday.yaml`(평일 08:00–19:58 KST 2분 간격 + 20:00, `--mode intraday --commit`, 타임아웃 100초)는 등록하지 않는 정적 복사본이다. 스케줄 등록은 설계 세션이 한다.
+- **경계**: 두 표는 UPDATE·DELETE·TRUNCATE를 모든 역할에 거부하고(6786의 `kr_market_daily_reject_mutation` 재사용) `at_app`이 있을 때만 조건부 `SELECT, INSERT`를 받으며, 행이 있으면 downgrade를 거부한다. 공개 무인증 Naver 읽기뿐이다 — 로그인·브로커·주문·시크릿·스케줄러 등록은 없다. 투자자 그룹 점수화나 매수 판단 입력으로 연결하지 않았다.
+- **테스트**: `tests/services/test_kr_market_daily_flow_confirm.py`(기록된 캡처 픽스처 `tests/fixtures/kr_market_daily/`: basis 경계·개정 계획·저장 쿼리·수집기·읽기), `tests/scripts/test_collect_kr_market_daily.py`, `tests/scripts/test_dagu_kr_market_daily.py`, `tests/test_hk8034_flow_confirm_migration.py`. DB 왕복은 CI다.
 
 ### KRX 일별 공매도 횡단면 — 거래일별 공매도·업틱 규칙 분할 (hk 7302)
 
@@ -351,8 +369,10 @@ KR Naver 업종과 US Yahoo Finance Industry/Sector를 `symbol_sectors` 테이�
   merger_acquisition=`date`(deal_size, 통화), offering=`date`(주식 수와 금액은 각각 shares/통화), fda=`date`,
   ipo=`date`(`pricing_date`는 date가 유효하지 않을 때만 대체; 둘 다 날짜 정밀도가 없으면 해당 row를 건너뜀),
   option_activity=`date`(가격·계약 수·비용 basis는 USD/contract·contracts·USD), insider_trade=`filing_date`
-  (중첩 transaction shares와 price_per_share는 shares·USD/share), congress_trade=`report_date`
-  (amount 구간의 최소/최대는 USD, 값 period에는 `transaction_date`), analyst_insight=`date`(pt는 USD/share).
+  (중첩 transaction shares·price_per_share는 shares·USD/share, transaction_code·acquired_or_disposed는
+  거래별 텍스트 값), congress_trade=`report_date`
+  (amount 구간의 최소/최대는 USD, 값 period에는 `transaction_date`), analyst_insight=`date`(pt는 USD/share,
+  action·rating·rating_prior는 텍스트 값, pt_prior는 USD/share; prior 둘은 있을 때만 저장).
   IPO status는 `deal_status`를 따라 Priced→released, Withdrawn→cancelled, Postponed→tentative, 기타→scheduled다.
   `date`가 연도뿐이고 유효한 `pricing_date`도 없으면 정밀도를 꾸며내지 않고 행을 건너뛴다. `ipo_doc_example.json`은
   이 비정밀 실제 응답을 그대로 보존하고, 유효한 정규화 예제는 docs의 schema field examples를 표시한
@@ -360,10 +380,16 @@ KR Naver 업종과 US Yahoo Finance Industry/Sector를 `symbol_sectors` 테이�
   비수치 FDA 본문은 raw evidence에만 둔다.
   Insider filing의 provider id는 filing `id`, 각 나머지는 row `id`다. 이 아홉 예시 응답은
   `tests/fixtures/benzinga_calendars/*_doc_example.json`에 문서 예시 그대로 보존하고 출처를 README에 기록한다.
-  `ok=false` 오류 봉투·키 누락·비객체·비리스트 행은 **페이지 전체 실패**이고, 읽기 종료는
+  `ok=false` 오류 봉투·키 누락·비객체·비리스트 행은 **페이지 전체 실패**이고, 캘린더 계열의 읽기 종료는
   `len(rows) < pagesize` 가 아니라 **빈 페이지**로만 판정한다 — 제공자가 요청한 `pagesize` 를 조용히 낮게
   캡해도 페이지 0,1,2… 를 끝까지 읽으므로 잘린 첫 페이지를 완전한 읽기로 오인하지 않는다. 페이지 상한
   (기본 20)에 닿았는데 그 페이지가 비어 있지 않으면 잘린 읽기이므로 실패다 — 빈 날로 읽지 않는다.
+  **news/WIIM 예외(hk 7919)**: `/api/v2/news` 는 `pageSize` 와 무관하게 페이지를 25행에서 자른다
+  (2026-12-01 실측: 50·100 요청 모두 25행). 그래서 news 모양 읽기(그림자 `fetch_benzinga_news_all`,
+  캘린더 클라이언트의 `row_key is None` 경로)는 25행보다 짧은 페이지를 빈 페이지와 같은 읽기 종료로 본다.
+  상한에서 멈췄는데 마지막 페이지가 가득 찼으면 잘림을 기록한다 — 그림자는 poll_status 에
+  `truncated=true`·`pages_fetched`·`count` 를 남기고, 캘린더 클라이언트는 모은 행 수와 함께 상한 초과를
+  실패로 올린다. 요청한 `pageSize` 와 비교해 짧다고 끝내지 마라 — 기준은 유효 페이지 크기 25다.
   **빈 결과의 정본은 제공자 문서의 404 다**: Benzinga 캘린더·WIIM 문서는 행이 없는 답을
   `HTTP 404` + `{"ok": false, "errors": [{"code": "no_data_found", …}]}` 로 적는다. 그래서 **정확히 그 404**
   (모든 `errors[].code` 가 `no_data_found`)만 **빈 페이지**로 읽는다 — 0페이지면 빈 날(파티션 `succeeded`,
@@ -385,6 +411,12 @@ KR Naver 업종과 US Yahoo Finance Industry/Sector를 `symbol_sectors` 테이�
   seconds, WIIM `created`/`updated` 는 RFC 2822(`-0400`)다. 해석 불가는 `null` 이며 0 으로 채우지 않는다.
   WIIM 의 `event_date`(파티션 날짜)는 제공자 오프셋대로 `America/New_York` 날짜다 — 20:00 ET 이후 기사는
   UTC 로는 다음 날이지만 ET 로는 같은 날이며, 그 시간대가 WIIM 의 주 모집단이다.
+- **WIIM 다중 태그(hk 7919)**: WIIM 항목은 기사 속 모든 이동 종목에 태그된다(업종 단위 항목은 수십 개).
+  정규화는 태그 전부를 정렬·중복 제거해 `market_events.symbols` 배열(v2 공통 형식)에 저장하고, 레거시
+  `symbol` 열에는 첫 태그를 남겨 옛 리더가 그대로 동작한다. WIIM 을 읽는 리더는 두 열을 함께 본다
+  (`symbol == X OR symbols @> [X]` — `us_mover_causes`·`retro_symbol_events`·시장 이벤트 조회가 같은 규칙):
+  이벤트는 태그된 모든 심볼에서 발견된다. 다른 카테고리는 `symbols` 키를 보내지 않으므로 저장된 합집합
+  (예: SEC 티커 병합)을 지우지 않는다. 개정 해시는 원문 행 기준이라 태그 목록은 개정으로만 바뀐다.
 - **revision**: `market_event_revisions`(append-only, UPDATE/DELETE/TRUNCATE 는 **모든 역할**에 대해 트리거가
   거부). 레코드의 정규화 payload 해시가 최신 revision 과 같으면 아무것도 쓰지 않고(값·`first_received_at`·
   `updated_at` 불변), 다르면 새 revision 행을 추가한 뒤 현재 `market_events` 행을 갱신한다 — **덮어써서
@@ -431,21 +463,28 @@ KR Naver 업종과 US Yahoo Finance Industry/Sector를 `symbol_sectors` 테이�
   대체 판정용 읽기이며 어떤 정책·게이트도 바꾸지 않는다.
 - **DAG 사본**: `deploy/dagu/at-benzinga-calendars/`(장전 1회, 장중 30분). 둘 다 스케줄이
   `America/New_York` 이므로 **날짜도 `TZ=America/New_York date +%F`** 로 계산한다(KST 날짜는 10:00 ET 이후
-  하루 앞서고, Benzinga 캘린더의 `date` 도 미국 날짜다). 개정을 잡기 위해 두 DAG 모두 `--force` 를 준다 —
+  하루 앞서고, Benzinga 캘린더의 `date` 도 미국 날짜다). 장전은 `--from-date` 에 ET 3일 전을 주어
+  장후 실적 실제값·가이던스·개정 행을 다음 날 다시 읽는다(hk 7917; 등록본은 2026-12-01 설계 세션이 바꿨다).
+  개정을 잡기 위해 두 DAG 모두 `--force` 를 준다 —
   없으면 장전이 오늘 파티션을 `succeeded` 로 만들어 장중 틱이 fetch 전에 건너뛴다. **등록되지 않았다** —
-  등록은 설계 세션 몫이고, `short_interest` 는 symbols 필수라 DAG 에 넣지 않는다(수동 CLI). 그래서
-  `market_events/expected_sources` 의 `EXPECTED_SOURCES` 에도 넣지 않았다 — 스케줄이 없는데 기대 소스로 두면
+  등록은 설계 세션 몫이다. `short_interest` DAG 사본(`deploy/dagu/at-benzinga-short-interest/`)은
+  2026-12-01 설계 세션이 등록했다(hk 7917). 그래서 캘린더 쪽은
+  `market_events/expected_sources` 의 `EXPECTED_SOURCES` 에 넣지 않았다 — 스케줄이 없는데 기대 소스로 두면
   신선도·`data_gaps` 가 매일 누락을 보고한다. DAG 를 등록할 때 같은 PR 에서 함께 정한다.
 - **마이그레이션** `20261125_hk6513_benzinga`: 추가형. `market_events` 에 5개 nullable 열과
   `market_event_revisions` 표를 더하고 `at_app` 에 조건부 GRANT(SELECT·INSERT, 시퀀스 USAGE·SELECT)를 준다.
   downgrade 는 revision 행이나 provider 증거 열이 채워진 `market_events` 행이 있으면 거부한다.
 - **범위 밖**: 뉴스(hk 6511·후속), Benzinga Pro 웹 엔드포인트, short interest 의 기본 symbol 목록 자동 결정,
   스케줄 등록, 주문 경로.
-- **테스트**: `tests/services/benzinga_calendars/`(픽스처 정규화·idempotency·revision·client 계약·비교),
+- **테스트**: `tests/services/benzinga_calendars/`(픽스처 정규화·idempotency·revision·client 계약·비교,
+  hk 7919: WIIM 전 태그 저장·`symbols` 중복 제거·news 짧은 페이지 종료·상한 초과 행 수),
   `tests/mcp_server/test_benzinga_earnings_union.py`(union·게이트 off golden), `tests/test_benzinga_calendars_cli.py`,
   `tests/services/benzinga_calendars/test_call_summary.py`(hk 7920: docs형 픽스처·ET 날짜·sentiment·delivery 페이징),
   `tests/test_ingest_benzinga_call_summaries_cli.py`(게이트·드라이런·키 실패), DB 왕복
-  `tests/services/benzinga_calendars/test_ingestion_db.py`(CI).
+  `tests/services/benzinga_calendars/test_ingestion_db.py`(CI),
+  `tests/services/test_market_events_query_service.py`(CI, hk 7919: WIIM 비첫 태그 조회).
+  뉴스 그림자 페이징·잘림 기록은 `tests/services/test_benzinga_news.py`·
+  `tests/scripts/test_benzinga_news_shadow.py`(합성 픽스처, 네트워크 없음).
 
 ### US 공매도 잔고 수집 — Benzinga short interest (hk 7289)
 
@@ -453,7 +492,8 @@ KR Naver 업종과 US Yahoo Finance Industry/Sector를 `symbol_sectors` 테이�
 키 `BENZINGA_API_KEY`)를 hk 6513 캘린더 ingestion의 writer로 적재하는 수동 수집기다. 🔴 기본은 드라이런이며
 드라이런은 네트워크·DB 세션·키 읽기를 하지 않는다(게이트만 본다). `--commit`만 쓴다. 게이트
 `BENZINGA_CALENDARS_ENABLED`가 정확히 `"true"`가 아니면 어떤 모드도 exit 2다. 주문·브로커·원장·승인·MCP
-모듈을 import하지 않는다(정적 테스트). 스케줄은 `deploy/dagu/at-benzinga-short-interest/`의 미등록 사본뿐이다.
+  모듈을 import하지 않는다(정적 테스트). 스케줄 사본은 `deploy/dagu/at-benzinga-short-interest/`이며
+  2026-12-01 설계 세션이 등록했다(hk 7917).
 
 - **키와 행 정체성**: `source_event_id` = `benzinga:short_interest:<심볼>:<settlementDate>`. 같은 결제일의 다른
   payload는 `market_event_revisions`에 판본을 더하고 현재 행을 갱신한다(삭제·덮어쓰기 없음). 같은 payload 재수집은
@@ -1349,6 +1389,8 @@ ROB-888 주석도 같은 근거를 설명한다: 장후 KRX 종가는 overlay �
 
 일봉 동기화(`DailyCandleSyncService`)와 읽기 경로의 write-back 은 모두 `DailyCandlesRepository` 를 거친다. 새 봉은 `first_received_at` 과 함께 삽입하고, 기존 봉은 값이 달라지고 소스 우선순위가 허용할 때만 갱신하며 이전 값·새 값을 `public.{kr,us,crypto}_candles_1d_revisions` 에 함께 남긴다. 동일 값 재작성은 아무것도 쓰지 않는다(`ingested_at` 불변). 단 저장된 쓰기가 봉의 정착 시각(KR 20:00 KST, US 그 날짜의 XNYS 정규장 마감, crypto 다음 UTC 자정)보다 이르고, 동기화가 그 시각 이후에 시작한 요청으로 같은 값을 받으면 `confirmation` 개정 1행과 함께 `ingested_at` 을 한 번 올린다. 동기화는 각 제공자 요청 직전 시각을 `fetch_started_at` 으로 싣는다(읽기 경로 write-back 은 싣지 않는다). 계약 정본은 데이터 모델 계약 「일봉 최초 수신과 값 개정」, 읽기는 MCP·분석 계약 `retro_symbol_events` 절이다. 과거 행 소급·분봉·다른 리더·스케줄 변경은 없다.
 
+🔴 **KR 봉 쓰기 (hk 7647)**: `kr_candles_1d` 의 KR 봉은 KST 세션 날짜가 그 실행의 KST 오늘보다 엄격히 앞설 때만 저장한다 — 당일 봉은 장중·애프터마켓 가격이지 정착 종가가 아니고, 위 20:00 KST 정착 시계가 그 값을 정착으로 읽는다(hk 7647 감사: 105,560 2026-12-01 행 151,000 vs KRX 정규장 종가 150,100; 11-30 에 351 후보 중 269 가 20:25 값과 다음 날 정착 값이 달랐다). 정본은 순수 헬퍼 `app/services/daily_candles/kr_daily_bars.py` 이고 네 writer 가 모두 그것을 쓴다: 일봉 동기화(위 단락의 `DailyCandleSyncService`), 읽기 경로 write-back `read_service.write_back_kr`·`market_data_indicators._cache_first_kr`, `kr_candles_1d` 에 직접 쓰는 운영 수집기(Kiwoom Stage 2·NHPLUG live periods). 읽기 경로는 **저장만** 거르고 호출자에게는 라이브 프레임(당일 봉 포함)을 그대로 돌려준다. 🔴 읽기 게이트도 같은 규칙을 따른다: `cache_is_fresh_equity`(`read_service.py`; 소비자 `cache_first_kr`·`market_data_indicators._cache_first_kr`·`get_holdings` 배치 프리페치 `portfolio_holdings.py`)는 `SETTLED_ONLY_EXCHANGES`(XKRX)에서 최신 **정착** 세션(오늘 이전 마지막 XKRX 세션)을 신선 기준으로 쓴다. 저장소가 전일 봉까지인 것은 결손이 아니라 계약이므로, 장 마감(15:30 KST) 뒤에도 `get_ohlcv(day)` 와 지표 경로는 캐시를 서빙하고 라이브 KIS fetch 로 떨어지지 않는다. 🔴 단 **가격**으로 쓰는 호출은 완화를 받지 않는다: `get_holdings` 의 종목별 현재가 보강(`portfolio_holdings.fetch_equity_price`)과 그 요청 범위 배치 프리페치(`_prefetch_kr_candle_frames`)는 `cache_first_kr(..., require_latest_closed=True)`/`install_kr_batch_cache(..., require_latest_closed=True)` 로 최신 마감 세션 규칙을 유지해, 장 마감 뒤에는 전일 종가를 현재가로 덮어쓰지 않고 **보유 종목마다 라이브 KIS 시세로 내려간다**(as-of 없는 값으로 평가액·손익을 재계산하지 않는다). 그래서 장 마감 뒤 `get_holdings` 는 보유 수만큼 라이브 시세 호출이 늘어난다 — 의도된 가격 의미이며 캐시 완화 대상이 아니다. US(`XNYS`)는 당일 종가가 정착이므로 규칙이 그대로다. 같은 날 봉이 저장소에 도달하지 않으므로 개정 행도 생기지 않는다. 정착된 봉은 다음 KST 날짜의 실행(07:10 동기화 포함)이 쓴다. 테스트 `tests/unit/services/daily_candles/test_kr_daily_bars.py`·`tests/test_get_ohlcv_day_db_first.py`·`tests/unit/mcp_server/tooling/test_market_data_indicators_cache_first.py`.
+
 ### US 장전 전향 기록 — 가격·가격+이벤트·대조군 신호 (hk 7360)
 
 `app/services/us_premarket_forward/`(규칙·읽기·쓰기·서비스), 수동 CLI
@@ -1394,6 +1436,20 @@ ROB-888 주석도 같은 근거를 설명한다: 장후 KRX 종가는 overlay �
 - **한계**: 1분봉은 수집기가 받은 시각만큼 늦다(`retrieved_at`). 10분 이내 완결 봉이 없으면 진입은 없다. 후보 풀은
   운영 관측에 있는 종목뿐이다. 사건의 정정은 정정 시각이 판단 이후면 쓰지 않는다. 이 기록은 전향 증거이며 정책·
   주문·게이트를 바꾸지 않는다.
+
+### KR 프로그램 매매 수급 — Naver trendProgram 차익·비차익·전체 (hk 8035)
+
+`scripts/collect_kr_program_trading.py`는 Naver 공개 JSON `trendProgram`을 시장(`KOSPI`·`KOSDAQ`)·거래 경로(`KRX`·`NXT`)·기간(`DATE`·`TIME`)별로 읽어 `public.kr_program_trading_observations`에 추가 전용으로 저장하는 수동 수집기다. 기본은 드라이런이고 `--commit`만 쓴다. 주문·계좌·원장·승인·MCP·스케줄 경로와 로그인 세션을 쓰지 않는다. 정적 테스트 `tests/services/test_kr_program_trading_static_guard.py`가 이를 고정한다.
+
+- **출처와 요청**: 호스트는 `stock.naver.com` 하나이고 경로는 `/api/domestic/market/trendProgram`이다(2026-12-02 익명 탐침에서 같은 경로의 `m.stock.naver.com`은 HTTP 404, `stock.naver.com`은 200 `application/json`). 쿼리는 `tradeType`(`KRX`|`NXT`), `krxMarketType`(`KOSPI`|`KOSDAQ`), `bizdate`(YYYYMMDD), `startIdx`(30의 배수), `pageSize=30`, `periodType`(`DATE`|`TIME`)이다. 리다이렉트를 따르지 않고 응답 `Content-Type`이 `application/json`이어야 하며, 요청 사이 최소 1초를 둔다. 404·비 JSON·전송 오류는 실패이며 빈 데이터로 바꾸지 않는다. 이 엔드포인트는 공식 API가 아니므로 형식이 바뀌면 파서가 실패한다.
+- **값과 단위**: 차익(`diff*`), 비차익(`biDi*`), 전체(`totalDiff*`) 각각에 매수 금액·매도 금액·순매수 금액(`PureBuyAmt`)이 있다. 금액은 KRW이며 원문 문자열을 `Decimal`로 그대로 저장한다(float 금지). 모든 행은 `매수 − 매도 = 순매수`가 정확히 성립해야 하고, 성립하지 않거나 필드가 없거나 숫자가 아니면 그 행만 거부하고 사유를 센다(0으로 채우지 않는다). 2026-12-01 KOSPI DATE 30행은 전부 성립한다(픽스처 `tests/fixtures/kr_program_trading/`).
+- **DATE와 TIME**: `DATE`는 거래일별 행이다. 같은 거래일의 값이 공개 후에도 바뀐다. 증거 저장소는 투자자별 일별 수급이 다음 날 09:42 재조회에서 5~6개 코드가 수정되었다고 기록했고, 2026-12-02 탐침에서 KOSPI 프로그램 DATE 2026-12-01의 전체 순매수는 증거 캡처의 143,197,970,488에서 188,391,549,014로 바뀌었다. 그래서 DATE 행은 재조회마다 다시 쓰고 바뀐 값만 새 개정으로 추가한다. `TIME`은 장중 시각별 행이며 `time`(HHMMSS)이 있고 `basis=provisional`이다. 🔴 **`TIME`은 `bizdate` 인자를 무시하고 현재 세션의 행을 돌려준다**(2026-12-02 탐침: `bizdate=20261201` 요청이 `20261202` 행 30개를 돌려줌). 그래서 과거 거래일의 `TIME` 조회는 어떤 행도 저장하지 않고 `not_found`로 끝난다.
+- **페이지**: `totalElements`가 크므로 페이지를 `startIdx`로 넘긴다. 현재 페이지의 가장 오래된 `bizdate`가 목표보다 오래되면 멈춘다(DATE 결과는 최신순). 목록 끝(`last`=true 또는 빈 페이지)에서도 멈춘다. `--max-pages`(기본 20)에 닿고도 끝나지 않으면 `truncated`이며 그 대상은 아무것도 쓰지 않는다. 같은 키가 두 페이지에 나오면 페이지 조작으로 보고 실패한다.
+- **저장과 개정**: `kr_program_trading_observations`는 키 `(market, venue, bizdate, period_type, time_bucket, revision_seq)`로 추가 전용이다. `time_bucket`은 DATE에서 빈 문자열, TIME에서 HHMMSS다. 쓰기 전 같은 키의 최신 개정과 내용 해시(`payload_sha256`)를 비교하여 같으면 아무것도 쓰지 않고, 다르면 `revision_seq`를 하나 올려 새 행을 쓴다(A→B→A는 세 개정). 키별 트랜잭션 advisory lock으로 같은 키의 동시 쓰기를 직렬화한다. `first_received_at`은 우리가 그 페이지를 받은 시각이며 재조회가 바꾸지 않는다. `basis`는 DB CHECK가 `TIME→provisional`, `DATE→daily`로 강제한다. DB CHECK는 세 쌍의 순매수 항등식도 강제한다.
+- **쓰기 규칙**: 완전히 읽은 대상(`ok`·`not_found`)만 쓰며, 하나라도 `truncated`·`error`·`failed_rows`이면 그 실행 종료 코드는 1이다. 모든 대상을 읽은 뒤 한 트랜잭션으로 쓴다. 쓰기 권한은 `at_app`의 조건부 SELECT·INSERT뿐이며 UPDATE·DELETE·TRUNCATE는 트리거가 모든 역할에 거부한다. downgrade는 행이 있으면 거부한다(마이그레이션 `20261202_hk8035_kr_program_trading`).
+- **시각·정체성**: 수신 시각은 우리 시계이고 제공자 발표 시각은 원문에 없다(공급자 시각 열을 만들지 않았다). `source`는 `naver`다. 2026-12-02 익명 탐침에서 KOSPI·KOSDAQ의 KRX와 KOSPI의 NXT 응답(DATE·TIME)이 모두 같은 모양으로 파싱되었고 거부된 행은 없었다. 과거 거래일의 TIME 이력과 NXT·KOSDAQ 페이지 수는 확인하지 않았다.
+- **의미**: `diff`는 차익, `biDiff`는 비차익, `totalDiff`는 둘의 합이다. 이 수집기는 해석이나 판단 입력을 만들지 않는다. 점수·정책·주문 입력으로 연결하려면 별도 계약 변경이 필요하다. MCP 도구는 없다.
+- **스케줄**: `deploy/dagu/at-kr-program-trading/`는 평일 08–20시 15분 간격의 미등록 Dagu 복사본이다. 등록은 설계 세션의 결정이다.
 
 ## 유지 규약
 
@@ -1491,7 +1547,7 @@ CLI는 `scripts/prune_nonprice_history.py` 하나이며 정본 설명은 `docs/r
 - **세션 표지**: `app/services/research_candles/session_segment.py::session_segment_of(market, venue, bar_start_utc)` — 시장 무관 순수 함수(hk 6148 이 재사용). KR 경계는 `live_order_expiry` 의 `KR_*_KST`/`KRX_AFTER_*_KST`, US 는 `market_session.us_market_session`(XNYS 정규장·조기 폐장, 04:00–20:00 ET), 거래일 판정은 `session_calendar.is_trading_session`(fail-closed). 시작 포함·끝 배타: KRX 09:00–15:30 `KRX_REGULAR`, 16:00–20:00 `KRX_AFTER`; NTX 08:00–08:50 `NXT_PRE`, 09:00–15:20 `NXT_OVERLAP`, 15:40–20:00 `NXT_POST`(hk 7625: KIS NX frame은 NXT 전용. 15:20–15:40은 NXT 연속매매가 없어 `UNKNOWN`); 그 밖·휴장일은 `UNKNOWN`(저장하되 추측하지 않는다). 예상 분 분모는 이 표지에서 나오므로 `UNKNOWN` 분은 결손으로 세지 않는다. 기존 저장 행은 재라벨하지 않는다. US 20:00–04:00 ET 는 달력 없이는 `UNKNOWN` 이다. 토스 US 달력(hk 6322)이 있을 때만 dayMarket 창 안의 봉이 `US_DAY` 가 된다(KIS 행 포함). 달력이 없으면 추측하지 않는다.
 - **수집기**: `app/services/research_candles/session_minutes_collector.py` + 수동 CLI `scripts/collect_session_minutes.py --market kr|us [--symbols …] [--dry-run]`. KIS 분봉은 **시작 라벨·현지 시각**(KR=KST, US=ET)이고 형성 중인 분을 포함한다. 🔴 `bar_start + 1분 + 10초 <= 요청 직전 시각` 인 닫힌 봉만 쓴다. 삽입은 `ON CONFLICT (time_utc, symbol, venue) DO NOTHING` 뿐이라 재실행은 0행이고 `retrieved_at`(최초 수신)은 바뀌지 않는다. KR 은 KIS `J`(venue KRX)와 `NX`(venue NTX, `kr_symbol_universe.nxt_eligible` 종목만), US 는 해외 분봉(거래소는 `us_symbol_universe`). KIS 객체는 읽기 4종(`inquire_minute_chart`, `inquire_overseas_minute_chart`, `fetch_my_stocks`, `fetch_my_us_stocks`)만 쓰고 주문·원장·승인 모듈을 import 하지 않는다(정적 테스트). 출력 JSON: `inserted`/`already_present`/`skipped_forming`/`errors`(+`targets_by_origin`, `targets_truncated`); 오류가 있으면 종료 코드 1. 소급 채움 없음. KR `value`: KIS 분봉의 `acml_tr_pbmn` 은 그날의 **누적** 거래대금이라, 봉 단위 값은 **증명될 때만** 저장한다 — 같은 KST 일의 직전 행(같은 프레임)과의 차이이거나, 정확히 venue 의 그날 첫 분(KRX 09:00·NTX 08:00)의 누적값 자체. 그 밖에는 `value` 를 NULL 로 두고 봉은 유지한다(마이그레이션이 `research.kr_candles_1m.value` 의 NOT NULL 을 해제; 모르는 값은 0도 추정도 아니다). 프레임 길이로 장 시작 도달을 추론하지 않는다. 누적값이 줄어든 행과 그 다음 행, 유효하지 않아 버려진 행(또는 값을 읽을 수 없는 행) 바로 뒤 행도 NULL 이다. 수집 JSON 의 `null_value` 와 진단의 세션별 `value_null`/`value_null_ratio` 로 센다. 🔴 기존 KR 연속 집계(`research.kr_candles_{5m,15m,30m,1h}`)의 `SUM(value)` 는 NULL 을 무시하므로 1분봉 `value` 가 NULL 인 분이 있으면 그 버킷 값은 **부분합**이다(cagg 정의 변경은 이 PR 범위 밖). US `value` 는 봉 단위 그대로다. 수집기·진단 모듈의 import 폐쇄는 `execution_ledger` 패키지에 닿지 않는다(정적 테스트). `research.kr_candles_1m` 의 `session_segment` CHECK 는 deep-history 하이퍼테이블 스캔을 피하려 NOT VALID 로 넓힌다.
 - **KRX 단일가 정정 (hk 6757)**: 거래일 KIS `J` 정규 수집을 KST 09:05–09:30에 실행하면 08:59–09:00 시작 라벨, 15:35–16:00에 실행하면 15:19–15:30 시작 라벨을 재확인한다(조회 창 끝 배타). 기존 조회의 페이지에서 받은 양수 체결량 봉만 사용한다. 조회 시작 전에 수신한 기존 행에만 `research.kr_auction_minute_revisions`에 OHLCV·봉 거래대금·`revised_at`을 기록한다. 키는 원본과 같은 `(time_utc, symbol, venue)`이며 첫 정정 이후 충돌은 건너뛴다. 원본 및 `retrieved_at`은 보존한다. 백필·승격 행은 정정 대상에서 제외한다. 마이그레이션은 추가형이며 `at_app`에 조건부 SELECT·INSERT를 부여하고 정정 행이 있으면 downgrade를 거부한다. 진단의 거래대금 결손률과 retro/v1 `get_bars`(Factortrail)는 정정을 우선하며, 정정이 있는 봉은 최초 수신과 정정 수신을 함께 표시한다. 정정된 KRX 15:30 봉의 종가를 당일 `krx_official_close`로 제공한다. KST 당일 일봉 cutoff는 유지한다. 15:30–16:00은 KIS 장 구분 필드가 없고 해당 시간대가 연속매매 세션에 속하지 않으므로 기존 `UNKNOWN` 표지를 유지한다.
-- **대상 선정 (hk 6299, 단계별 예산 — 우선순위 순)**: ① **고정** = KIS·수동 보유 전부 + 고정 목록 (`SESSION_MINUTES_FIXED_SYMBOLS_KR/US`, 기본 KR `069500,229200` · US `SPY,QQQ,SMH`, 예산 `SESSION_MINUTES_BUDGET_FIXED` 50). 고정 단계는 **절대 자르지 않는다**(예산보다 많아도 전부 받고 아래 단계가 줄어든다). ② **장중 승격** = 당일 `invest_momentum_event_snapshots` 최초 포착(hk 6154 KR, hk 6510 US — 시장별 `market`·거래일은 KR=KST 날짜, US=ET 거래일)을 최초 포착 시각 → 순위 순으로, 예산 `SESSION_MINUTES_BUDGET_INTRADAY` 40. 당일 분봉이 이미 있는 종목은 예산에서 보호되어 같은 날 내려가지 않는다. ③ **장전 스크리너** = `preset_definitions` 중 `availability == "active"` 프리셋마다 상위 `SESSION_MINUTES_SCREENER_TOP_N`(기본 20)의 합집합(최고 순위 순), `screen_stocks_snapshot_impl(limit=N)` — DB 전용·HTTP 0회 — 예산 `SESSION_MINUTES_BUDGET_SCREENER` 60. ④ **pick log** = 당일 `review.screener_pick_log` `admitted`(KR=KST 당일, US=최근 24시간)의 나머지. 쓰지 않은 예산은 다음 단계로 넘어가고, 전체는 `SESSION_MINUTES_MAX_SYMBOLS_KR/US`(기본 150)로 상한을 건다. US 에는 ② 가 없다. 어느 단계도 뽑지 않은 종목만 `targets_cuts`(symbol·tier·reason `budget_cut`)로 보고하고, 단계별 `targets_tiers`(budget·allowance·candidates·selected·cut)를 함께 낸다. 0행 요청 종목의 사유는 진단이 `fetch_error`·`no_trades_reported`·`cut_by_budget`·`not_selected` 네 닫힌 코드 중 하나로 붙인다(수집 JSON 을 `--collect-report` 로 주면 선택적으로 붙는다. 우선순위는 오류 > 예산 잘림 > 대상 > 미선택이며, `dry_run` 보고는 근거가 아니다). 🔴 스냅샷 호출은 impl 직접 호출이라 pick log 를 쓰지 않는다(하드룰 13: 관측자 배선은 등록 계층 `analysis_registration` 뿐, 테스트로 단언). `--symbols` 는 이 합집합을 대체한다.
+- **대상 선정 (hk 6299, hk 8111, 단계별 예산 — 우선순위 순)**: ① **고정** = KIS·수동 보유 전부 + 고정 목록 (`SESSION_MINUTES_FIXED_SYMBOLS_KR/US`, 기본 KR `069500,229200` · US `SPY,QQQ,SMH`, 예산 `SESSION_MINUTES_BUDGET_FIXED` 50). 고정 단계는 **절대 자르지 않는다**(예산보다 많아도 전부 받고 아래 단계가 줄어든다). ② **후보 점수** = 최신 시장별 `review.candidate_scoring_runs` 회차에서 순위가 있는 매수 보드 상위 `SESSION_MINUTES_SCORING_TOP_N`(기본 30), 매도 보드 전부, 자금 마련(cash_raising) 보드 전부와 `public.operator_watchlist_current` 현재 종목의 합집합. 자체 예산은 `SESSION_MINUTES_BUDGET_SCORING`(기본 60)이며 `candidate_scoring` 출처와 잘림을 다른 단계처럼 보고한다. 이 예산은 고정 단계의 미사용분을 받지 않고, 미사용분도 다음 단계로 넘기지 않아 뒤 단계의 기존 예산·결과를 보존한다. 최신 회차의 `stored_at`이 현재보다 1일 넘게 오래됐거나 회차가 없으면 점수 보드는 비우고 해당 tier의 `reason`을 `scoring_run_stale` 또는 `no_scoring_run`으로 보고한다. 워치리스트는 회차 신선도와 관계없이 읽는다. 분봉 `us` 시장은 워치리스트의 `us_day` 시장을 읽는다. ③ **장중 승격** = 당일 `invest_momentum_event_snapshots` 최초 포착(hk 6154 KR, hk 6510 US — 시장별 `market`·거래일은 KR=KST 날짜, US=ET 거래일)을 최초 포착 시각 → 순위 순으로, 예산 `SESSION_MINUTES_BUDGET_INTRADAY` 40. 당일 분봉이 이미 있는 종목은 예산에서 보호되어 같은 날 내려가지 않는다. ④ **장전 스크리너** = `preset_definitions` 중 `availability == "active"` 프리셋마다 상위 `SESSION_MINUTES_SCREENER_TOP_N`(기본 20)의 합집합(최고 순위 순), `screen_stocks_snapshot_impl(limit=N)` — DB 전용·HTTP 0회 — 예산 `SESSION_MINUTES_BUDGET_SCREENER` 60. ⑤ **pick log** = 당일 `review.screener_pick_log` `admitted`(KR=KST 당일, US=최근 24시간)의 나머지. 쓰지 않은 예산은 다음 단계로 넘어가고, 전체는 `SESSION_MINUTES_MAX_SYMBOLS_KR/US`(기본 150)로 상한을 건다. 각 단계에서 이미 높은 단계에 뽑힌 종목은 중복되지 않는다. 어느 단계도 뽑지 않은 종목만 `targets_cuts`(symbol·tier·reason `budget_cut`)로 보고하고, 단계별 `targets_tiers`(budget·allowance·candidates·selected·cut)를 함께 낸다. 점수 회차 부재·노후는 오류가 아닌 빈 tier reason이다. 0행 요청 종목의 사유는 진단이 `fetch_error`·`no_trades_reported`·`cut_by_budget`·`not_selected` 네 닫힌 코드 중 하나로 붙인다(수집 JSON 을 `--collect-report` 로 주면 선택적으로 붙는다. 우선순위는 오류 > 예산 잘림 > 대상 > 미선택이며, `dry_run` 보고는 근거가 아니다). 🔴 스냅샷 호출은 impl 직접 호출이라 pick log 를 쓰지 않는다(하드룰 13: 관측자 배선은 등록 계층 `analysis_registration` 뿐, 테스트로 단언). `--symbols` 는 이 합집합을 대체한다.
 - **고정 목록 출처 가시성 (hk 6700)**: `scripts.collect_session_minutes` 실행 보고서는 선택된 market의 정규화 고정 목록을 `fixed_list_symbols`로, Pydantic Settings source가 해당 필드를 제공했으면 `fixed_list_source="env"`, 아니면 `"default"`로 기록한다. 이 구분은 실제 값 비교가 아니라 source field presence를 따른다(기본값과 같은 값을 명시적으로 override한 경우도 `env`).
 - **진단**: `scripts/diagnose_session_coverage.py --market kr|us --date D [--symbols …]` — 읽기 전용 트랜잭션(`SET TRANSACTION READ ONLY`), 8초 `statement_timeout`, SELECT 뿐. 종목 × venue × session_segment 별 `rows`/`expected_minutes`(그 시각에 이미 닫힌 분)/`missing_minutes`/`retrieved_at − (time_utc + 1분)` p50·p95. `batch_id` 가 `%backfill%` 또는 `promote-%` 인 행(최초 수신이 아님)은 제외한다. 계산은 `session_coverage.py`(순수).
 - **범위 밖**: 선물, `market_timeline` 이벤트, retro/v1, 급등 귀속, DART·뉴스 시각, KRX 애프터 적격 목록 갱신, 주문·승인·정책 경로, DAG 등록, 과거 백필.
@@ -1522,15 +1578,39 @@ fillwire(hk 6347)가 보내는 KIS 주간거래(day-market) 분봉(TR `HHDFS7695
 
 ### research 분봉 HTTP ingest·대상 읽기 (hk 6343, 설계 hk 6321 T2)
 
-hk 6343 HTTP 경로의 수집기는 닫힌 1분봉을 토큰 인증 표면으로 보내고 서버가 기존 writer 로 쓴다. hk 7488의 Fillwire 직접 쓰기는 전용 역할과 [시세 writer 계약](../contracts/market-data-writer.md)을 따르며, HTTP 경로의 서버 검증은 그대로 적용된다. 표면은 `/trading/api/research-minutes/` 아래 둘이며 `app/routers/research_minutes_ingest.py`·`app/schemas/research_minutes_ingest.py`·`app/services/research_candles/minute_ingest.py` 에 있고, 게이트·토큰 검사는 `AuthMiddleware` 의 전용 분기다(게이트 `RESEARCH_MINUTES_INGEST_ENABLED` 는 정확히 `"true"` 일 때만 열리고, 꺼져 있으면 어떤 경로든 DB 접근 전에 404, 토큰 `RESEARCH_MINUTES_INGEST_TOKEN` 이 비면 403, 틀리면 401 이며 세션 쿠키는 대체가 아니다). `POST .../ingest` 는 한 시장의 배치(최대 1,000봉)를 받아 봉마다 자기 SAVEPOINT 로 `SqlMinuteWriter.insert_one` 을 실행한다 — `ON CONFLICT (time_utc, symbol, venue) DO NOTHING` 이므로 재전송은 0행이고 `retrieved_at`(최초 수신)은 먼저 도착한 쪽이 고정한다. 응답 `results[]` 는 요청 `bars[]` 와 위치로 대응하며 `inserted`/`already_present`/`rejected`(사유는 닫힌 어휘 또는 쓰기 실패의 예외 클래스 이름)만 담는다. 서버가 소유한 필드는 클라이언트에서 받지 않는다: `session_segment` 는 `session_segment_of`, `session_date`/`session_date_kst` 는 `time_utc` 에서 유도하고, `received_at` 은 시간대가 있어야 하고 서버 시계 +5초를 넘는 미래이거나 봉 시작보다 이르면 그 항목을 거부한다(재시도·백필이 더 이른 수신을 주장할 수 없다). 🔴 닫힌 봉만 저장한다 — 수집기와 같은 `is_closed(bar_start, min(received_at, now))`(시작 + 1분 + 10초)를 통과하지 못하면 `bar_not_closed` 로 항목 거부하고, `time_utc` 는 정렬된 분이어야 하며 2000-01-01 UTC 이전(Go zero time)·오버플로 시각(예: `9999-12-31T23:59:59-01:00`)은 항목 단위 `bar_time_invalid`/`received_at_invalid` 다(형성 중 봉이나 영구 partial 행을 남기지 않는다). `source` 는 시장별 닫힌 집합(KR `KIWOOM|KIS|TOSS|UNKNOWN`, US `KIS|TOSS|YAHOO|UNKNOWN`)이며 이는 두 표의 CHECK 와 같다 — 새 소스는 그 소스 티켓의 추가형 마이그레이션 없이는 받지 않는다(이 표면에는 마이그레이션이 없다). `GET .../targets?market=kr|us` 는 읽기 전용으로 `build_targets`(hk 6299 단계·예산)와 `targets_report` 를 그대로 돌려주므로 계층 규칙의 정본은 Python 하나다. 정적 테스트 `tests/routers/test_research_minutes_ingest_static_guard.py` 가 라우터(함수 내부 import 포함)와 모듈 수준 import 폐쇄에서 상대 import·부모 패키지를 해석해 주문·원장·승인·슬리브·판단근거 모듈의 도달을 검사하고, writer SQL 이 두 research 표만 건드림을 고정한다. 리뷰 예외 하나를 명시한다: targets 의 KIS 보유 읽기는 `app.services.brokers.kis` 패키지를 거치는데 그 `__init__` 이 주문 클라이언트를 import 하므로(hk 6145 `session_segment` 가 이미 같은 패키지의 `live_order_expiry` 에 의존한다) 그 루트를 경유한 도달만 허용 목록으로 인정하고, 라우터는 KIS 클라이언트를 `_HoldingsOnlyReader`(`fetch_my_stocks`/`fetch_my_us_stocks` 두 메서드만)로 감싼다. KIS 루트 밖에서 도달하는 주문 모듈은 테스트 실패다. 스케줄러·과거 백필·Go 클라이언트·주문 경로는 범위 밖이고, 테스트는 `tests/routers/test_research_minutes_ingest{,_auth,_db,_static_guard}.py`·`tests/services/research_candles/test_minute_ingest.py`(DB 는 CI)다.
+hk 6343 HTTP 경로의 수집기는 닫힌 1분봉을 토큰 인증 표면으로 보내고 서버가 기존 writer 로 쓴다. hk 7488의 Fillwire 직접 쓰기는 전용 역할과 [시세 writer 계약](../contracts/market-data-writer.md)을 따르며, HTTP 경로의 서버 검증은 그대로 적용된다. 표면은 `/trading/api/research-minutes/` 아래에 있으며 `app/routers/research_minutes_ingest.py`·`app/schemas/research_minutes_ingest.py`·`app/services/research_candles/minute_ingest.py` 에 있고, 게이트·토큰 검사는 `AuthMiddleware` 의 전용 분기다(게이트 `RESEARCH_MINUTES_INGEST_ENABLED` 는 정확히 `"true"` 일 때만 열리고, 꺼져 있으면 어떤 경로든 DB 접근 전에 404, 토큰 `RESEARCH_MINUTES_INGEST_TOKEN` 이 비면 403, 틀리면 401 이며 세션 쿠키는 대체가 아니다). `POST .../ingest` 는 한 시장의 배치(최대 1,000봉)를 받아 봉마다 자기 SAVEPOINT 로 `SqlMinuteWriter.insert_one` 을 실행한다 — `ON CONFLICT (time_utc, symbol, venue) DO NOTHING` 이므로 재전송은 0행이고 `retrieved_at`(최초 수신)은 먼저 도착한 쪽이 고정한다. 응답 `results[]` 는 요청 `bars[]` 와 위치로 대응하며 `inserted`/`already_present`/`rejected`(사유는 닫힌 어휘 또는 쓰기 실패의 예외 클래스 이름)만 담는다. 서버가 소유한 필드는 클라이언트에서 받지 않는다: `session_segment` 는 `session_segment_of`, `session_date`/`session_date_kst` 는 `time_utc` 에서 유도하고, `received_at` 은 시간대가 있어야 하고 서버 시계 +5초를 넘는 미래이거나 봉 시작보다 이르면 그 항목을 거부한다(재시도·백필이 더 이른 수신을 주장할 수 없다). 🔴 닫힌 봉만 저장한다 — 수집기와 같은 `is_closed(bar_start, min(received_at, now))`(시작 + 1분 + 10초)를 통과하지 못하면 `bar_not_closed` 로 항목 거부하고, `time_utc` 는 정렬된 분이어야 하며 2000-01-01 UTC 이전(Go zero time)·오버플로 시각(예: `9999-12-31T23:59:59-01:00`)은 항목 단위 `bar_time_invalid`/`received_at_invalid` 다(형성 중 봉이나 영구 partial 행을 남기지 않는다). `source` 는 시장별 닫힌 집합(KR `KIWOOM|KIS|TOSS|UNKNOWN`, US `KIS|TOSS|YAHOO|UNKNOWN`)이며 이는 두 표의 CHECK 와 같다 — 새 소스는 그 소스 티켓의 추가형 마이그레이션 없이는 받지 않는다(이 표면에는 마이그레이션이 없다). `GET .../targets?market=kr|us` 는 읽기 전용으로 `build_targets`(hk 6299 단계·예산)와 `targets_report` 를 그대로 돌려주므로 계층 규칙의 정본은 Python 하나다. 정적 테스트 `tests/routers/test_research_minutes_ingest_static_guard.py` 가 라우터(함수 내부 import 포함)와 모듈 수준 import 폐쇄에서 상대 import·부모 패키지를 해석해 주문·원장·승인·슬리브·판단근거 모듈의 도달을 검사하고, writer SQL 이 두 research 표만 건드림을 고정한다. 리뷰 예외 하나를 명시한다: targets 의 KIS 보유 읽기는 `app.services.brokers.kis` 패키지를 거치는데 그 `__init__` 이 주문 클라이언트를 import 하므로(hk 6145 `session_segment` 가 이미 같은 패키지의 `live_order_expiry` 에 의존한다) 그 루트를 경유한 도달만 허용 목록으로 인정하고, 라우터는 KIS 클라이언트를 `_HoldingsOnlyReader`(`fetch_my_stocks`/`fetch_my_us_stocks` 두 메서드만)로 감싼다. KIS 루트 밖에서 도달하는 주문 모듈은 테스트 실패다. 스케줄러·과거 백필·Go 클라이언트·주문 경로는 범위 밖이고, 테스트는 `tests/routers/test_research_minutes_ingest{,_auth,_db,_static_guard}.py`·`tests/services/research_candles/test_minute_ingest.py`(DB 는 CI)다.
 
 **선물 market (hk 6424)**: `market="futures"` 항목은 같은 게이트·토큰·항목별 결과 모양으로 `research.kr_futures_candles_1m`에만 쓰며, 쓰기는 `ON CONFLICT (time_utc, symbol) DO NOTHING`이고 재전송은 0행이다(`retrieved_at`은 첫 수신). `symbol`은 `<PRODUCT>.<YYMM>` 정본이며 `product`·`contract_month`(YYMM)·`roll_state`·`session_segment`·`session_date`는 서버가 같은 Python 규칙(`parse_futures_contract_symbol`, `roll_state`, `session_segment_of("futures", …)`, `futures_session_date`)으로 다시 계산한다. 보내온 값은 선택 필드이며 서버 값과 다르면 항목별 `*_mismatch`로 거부하고, 서버는 그 값을 채택하지 않는다. `roll_state`의 앞/다음 판정에는 종목마스터의 상장 결제월이 필요하다: 공개 마스터(`fetch_master_rows`, 자격증명·선물 시세 게이트 없음)를 프로세스 안에서 1시간 캐시하며, 읽지 못하면 선물 항목은 `master_unavailable`로 거부한다(상태를 추측해 저장하지 않으며 재전송 가능). `venue`는 `KRX`만 받고 `value`는 없어야 한다(`field_not_applicable`). 주식 시장(kr/us) 항목에 선물 전용 필드가 실리면 같은 사유로 거부한다.
+
+### 요청형 세션 분봉 보충 (hk 8113)
+
+- `POST /trading/api/research-minutes/requests` 의 JSON과 같은 경로 `GET`의 query는 `market`, `symbol`, `venue`, `session` 네 필드만 받는다. 게이트와 토큰은 위 ingest 계약과 같다. KR은 현재 KST 날짜, US는 현재 ET 날짜의 요청으로 고정한다. 세션이 시작되기 전에는 대기한다. 지원 조합은 KRX의 `KRX_REGULAR|KRX_AFTER`, NTX의 `NXT_PRE|NXT_OVERLAP|NXT_POST`, NASD/NYSE/AMEX의 `US_PRE|US_REGULAR|US_POST`다. 활성 종목 마스터, NTX 적격 여부, US 거래소 일치도 확인한다. 문법상 유효하지만 지원하지 않는 조합은 `unsupported`다. `US_DAY` 보충과 날짜 지정은 범위 밖이다.
+- API와 수집기가 기존 Redis를 공유한다. 정규화한 네 필드로 만든 키에 원자적으로 등록하고 1시간 TTL을 둔다. 중복 등록과 상태 갱신은 TTL을 연장하지 않는다. GET은 `queued|collecting|filled|unsupported|expired`를 반환하며 Redis에 키가 없으면 `expired`다. `filled`에는 `first_bar_time`과 `last_bar_time`을 반환한다. Redis를 사용할 수 없으면 요청 API는 503을 반환한다. 수집기의 중단된 claim은 10분 후에 다시 처리할 수 있다.
+- 자동 대상에 `on_demand`를 고정 다음, 후보 점수 앞에 둔다. `SESSION_MINUTES_BUDGET_ON_DEMAND`는 기본 시장당 5종목이며 0은 수집 중지다. 예산 이월 없이 기존 시장별 상한을 적용하고 `targets_tiers`, `targets_cuts`, `on_demand_cuts`에 컷을 보고한다. 선택한 키와 요청 전용 종목은 `on_demand_requests`, `on_demand_only`로 제공한다. 요청 전용 종목은 키의 거래소·세션으로만 읽고 쓴다. 기존 `GET .../targets`의 종목 전용 `targeted_symbols` 배열에서는 이를 제외한다. 다른 단계에서도 독립적으로 선정된 종목의 일반 수집은 계속된다. 고정 종목에 대한 요청은 잔여 요청 예산에서 추가 페이지를 할당한다.
+- 기존 Python 수집기가 KIS 속도 제한 아래 KR 시간 커서 또는 US `keyb`로 요청 세션 시작까지 거슬러 간다. KR은 추가 26페이지, US는 추가 8페이지 상한을 적용한다. 시작에 도달한 증거와 대상 세션 봉의 커밋을 확인한 뒤 `filled`로 바꾼다. 증거가 부족하면 요청은 재시도 가능하다. KRX와 NTX의 봉을 합치지 않으며 요청형 쓰기는 닫힌 봉만 기존 research 표에 최초 수신 시각과 함께 삽입한다. 기존 봉, 저장된 점수 회차, 스케줄에는 쓰지 않는다.
+
+### 종목 상세 분봉 read-through (hk 8126)
+
+- MCP `get_ohlcv`와 웹 `/stock-detail/{market}/{symbol}/candles`의 KR/US `1m|5m|15m|30m`은 같은 research 분봉 reader를 사용한다. KR의 선택 인자 `venue` 기본값은 `KRX`이며 `NTX`로 NXT를 읽는다. US 거래소는 활성 종목 마스터에서 해석한다. 조회 시각(또는 MCP의 시장 현지 `end_date` cutoff) 기준 해당 거래소의 마지막 시작 세션에서 요청 개수만큼 역산한다. 다른 거래소·세션으로 범위를 채우지 않는다.
+- 닫힌 원본 1분봉을 `(symbol, venue, session_segment, time_utc 범위)`로 읽는다. 전 범위가 저장되어 있으면 provider 호출은 0회다. 누락 범위가 최대 200분이고 활성 종목·거래소 조합이면 KIS 수집기와 같은 거래소·분봉 API로 최대 한 페이지를 읽는다. 실제 페이지는 더 짧을 수 있다(KR 약 30봉, US 최대 120봉). 수집기와 같은 닫힘 판정과 파서를 사용하고 `SqlMinuteWriter`로 수신 시각과 함께 삽입한다. 충돌 키 `(time_utc, symbol, venue)`는 기존 행과 최초 수신 시각을 보존한다. 집계는 같은 세션의 저장분에만 적용한다.
+- 200분을 넘는 당일 누락이나 한 페이지 이후 남은 누락은 hk 8113의 거래소·세션 키로 합쳐 요청한다. 두 응답의 선택 필드 `minute_read`는 `state`, `key`(기존 요청 API의 네 필드), 등록된 경우 안정적인 `request_id`, `missing_minutes`를 담는다. `queued → accepted`, `collecting → running`이며, 요청 범위가 저장되면 `complete`다. 지원되지 않거나 수집기가 끝내도 범위에 빈 분이 남으면 `failed`다. 빈 분의 무거래 여부를 추정하지 않는다. 응답의 기존 봉 배열에는 그 시점의 부분 저장분을 돌려준다. 같은 조회를 반복하면 저장 범위와 요청 상태를 다시 읽는다. 완료 기록의 마지막 봉보다 새 누락이 있으면 TTL을 갱신하지 않고 같은 키를 재등록한다. 수집 게이트나 요청 예산이 꺼지면 부분 저장분과 `failed`를 반환한다.
+- hk 8113 비동기 보충은 KIS 거래소의 당일 세션에 한정한다. 지난 날짜는 짧은 누락에만 날짜 지정 페이지를 요청하고 `backfill-` 배치로 분류한다. KIS P2가 활성화된 동안에는 동기 조회를 건너뛴다. 응답 `source=research`와 `minute_read.providers`는 저장분과 실제 공급자를 나타낸다. 이전 NTX 수집의 15:40–15:59 KIS `UNKNOWN` 행은 읽을 때만 `NXT_POST` 범위에 포함한다. 집계에 포함된 원본 봉의 거래대금이 하나라도 NULL이면 집계 거래대금도 NULL이다. Toss 통합 `US_DAY`와 KR 통합 Toss 이력은 보충 범위 밖이다. 시간봉, 일봉 이상, 암호화폐는 기존 reader를 사용한다.
 
 ### TradingView alert record-only ingest (hk 7406)
 
 `POST /trading/api/tradingview/alerts` (`app/routers/tradingview_alerts.py`) stores one TradingView alert in insert-only `research.tradingview_alerts`. The token is in the closed JSON body because TradingView webhooks cannot set a custom header; `AuthMiddleware` checks the exact-string `TRADINGVIEW_ALERT_INGEST_ENABLED == "true"` gate first (default off → 404 before DB), then missing token → 403 and constant-time body-token mismatch → 401. The body is capped at 4,096 bytes before FastAPI dependencies run. Payload keys are exactly `token`, `signal_id`, `strategy`, `strategy_version`, `symbol`, `timeframe`, `bar_close`, `side`, `price`, and `alert_fired_at`; unknown keys are refused and the token is never persisted. `bar_close` accepts an aware timestamp or the Pine hidden-plot epoch-milliseconds representation; `alert_fired_at` is aware `{{timenow}}`; `received_at` is database/server generated. `signal_id` is unique and conflicts do nothing; duplicate deliveries append a receipt to insert-only `research.tradingview_alert_duplicates` and return `already_present` with per-request `duplicate_count=1`.
 
 The read-only `scripts/compare_tradingview_signals.py --from ... --to ...` compares the `TREND-TSMOM`/`v1`, `BINANCE:BTCUSDT.P`, 4h alert contract to AT `BTCUSDT` signals recomputed from the sealed strategy evaluator and existing complete-only 1m → UTC 4h aggregator. It bounds the requested window to 31 days and reports matched/missing/extra/direction mismatch counts, duplicate delivery receipts joined to the selected alert contract and bar-close window, repeated stored signal keys, price delta, and bar-close→alert and alert→receive latency. If a required complete-only AT bar is unavailable, its close is inconclusive and its alerts are excluded from signal-key comparison rather than called extra. It does not query fills. Any TradingView strategy tester fills are virtual and explicitly reported apart from broker fills. Operator setup and the one record-only alert Pine example are in `docs/runbooks/tradingview-alert-ingest.md`. The ingest endpoint itself stays record-only — no scheduler, order, or forwarding path is connected to it. A separately gated manual consumer, the hk 7442 TradingView alert → mock order bridge (see the broker·ledger contract), may read recorded alerts and produce at most one mock order per registered alert; its env gate, registry, dedupe on this table's `signal_id`, and mock-venue-only boundary are contracted there, not here. Tests: `tests/routers/test_tradingview_alerts.py`, `tests/services/test_hk7406_tradingview_comparison.py`, and `tests/test_hk7406_tradingview_migration.py`.
+
+### TradingView Pine mirrors and export comparison (hk 7914)
+
+`research/tradingview/` holds one Pine v6 strategy per AT rule and a read-only comparison between a Strategy Tester trade export and an AT replay of the same rule. 🔴 It has no runtime path: no database, broker, order, scheduler or clock access, and no MCP tool. `strategy.*` results in TradingView are virtual backtester fills and are never broker fills or ledger evidence.
+
+- **Pine mirrors**: `pine/level_plan_v1.pine` (`level-plan-v1`, `app/services/level_plans/rules.py` + `vocabulary.py`), `pine/trend_tsmom_v1.pine` (`TREND-TSMOM-v1`, `app/services/brokers/binance/trend/{strategy,constants,sizing}.py`), `pine/rsi_band_reentry.pine` (Upbit pullback family, hk 7255 RSI band re-entry, `app/services/upbit_krw_strategy/{signals,exits,constants}.py`). Each header names its AT source paths and the mirrored constants with their AT values, and states that fills are virtual. Inputs default to those constants. Pine rounds to `syminfo.mintick`, not the venue tick table, so a level can differ by under one tick.
+- **Playbook**: `research/tradingview/README.md` — paste, set symbol/timeframe, zero commission/slippage, set the window, export "List of trades"; the suggested symbols are KR `005930`/`000660`/`105560`, US `SPY`/`QQQ`/`NVDA`, crypto `BTC`/`ETH` on the matching exchange.
+- **Comparison**: `uv run python -m research.tradingview.compare_exports --rule level_plan|trend_tsmom|rsi_band --symbol S --bars BARS.csv --export TRADES.csv [--market M] [--export-tz ZONE] [--tolerance T]`. The export header contract is closed (unknown column → exit 2 with a message); dates without an offset need `--export-tz`. Bars come from the caller as `time,open,high,low,close[,volume]` (bar-end, timezone-aware) — the tool never reads a database. Exit code 0 whenever a comparison ran (diffs or not); the last stdout line is one JSON summary whose `mismatches = missing_in_export + extra_in_export + price_mismatches`, with per-pair entry/exit price, time and P&L deltas.
+- **Replays use the AT rule modules, not copies**: `level_plan` calls `level_plans.rules.build_plan` per bar (test-spied), `trend_tsmom` calls `momentum_sign`/`realized_vol_annual`/`target_notional`, `rsi_band` calls `evaluate_pullback`/`evaluate_exit`/`hard_stop_price`/`triggers_reentry_ban`. Only the execution model (fill ordering, stop-first on a same-bar stop+target, no re-entry on a stopped/timed-out bar) is local and documented.
+- **Tests**: `tests/research/tradingview/` (synthetic export+bars → 0 mismatches, shifted exit delta, unknown header, rule-module spy, Pine header contract, import boundary).
 
 ### 장중 급등·급락 관측 로그 (hk 6154)
 
@@ -1613,6 +1693,13 @@ DELL·URBN 이 프리마켓(04:xx ET) 급락 목록에 있었지만 그 세션�
 ### Go↔Python 분봉 전환 비교 (hk 6345)
 
 `scripts/compare_go_py_minutes.py` 는 Go `market-tap` JSONL 과 `research.{kr,us}_candles_1m` 을 `(time_utc, symbol, venue)` 로 맞춰 전환 판정을 낸다. 판정 함수는 `app/services/research_candles/go_py_compare.py`(순수, DB·네트워크 없음)이며 막는 조건은 **통째로 없는 종목 또는 (종목, venue, 거래일) 세션**뿐이다. 비교할 근거가 없으면(한쪽 0행, 겹치는 봉 0개, 요청 종목이 양쪽에 없음) PASS 가 아니라 `INCONCLUSIVE`(종료 코드 4)다. Python 쪽은 세션 수집기 행(`batch_id` 접두어 `session-minutes-`)만 본다. 행 수 허용오차 밖, 표본 OHLCV 불일치, value 차이, 부분 결손은 목록에만 남는다. CLI 는 `READ ONLY` 트랜잭션과 `statement_timeout 8s` 안에서 SELECT 만 실행하고 주문·원장·브로커 모듈을 import 하지 않는다(정적 테스트 고정). Go JSONL 에는 수신 시각이 없어 수신 지연은 `unavailable` 로 보고한다. 실패 코드는 hk 6299 어휘로 매핑하는 표(`FAILURE_CODE_MAP`)를 가지며 테스트가 고정한다. 런북 `docs/runbooks/session-minutes.md` §5.
+
+### KR 5분봉 RSI 관측 저장소 (hk 7790, 마이그레이션 hk 7901)
+
+`research.kr_rsi_5m`은 저장된 `research.kr_candles_1m` 분봉에서 계산한 종목·venue(`KRX`|`NTX`)·5분 버킷 시작·정책 버전별 RSI(14) 관측의 추가 전용 저장소다. 기본 키는 `(symbol, venue, bucket_start, policy_version)`이고 `rsi`가 NULL이면 `reason`이 `insufficient_bars`|`undefined_rsi` 중 하나여야 하며 둘은 항상 한쪽만 채워진다(CHECK `(rsi IS NULL) = (reason IS NOT NULL)`). `first_received_at`은 Wilder 입력 접두사의 실행 최대 수신 시각, `late`는 입력 5분 봉이 마감+180초 뒤에 수신됐는지, `stored_at`은 DB `clock_timestamp()` 기본값이다. 마이그레이션 `20261202_hk7901_kr_rsi_5m`이 hk 7790 초안 DDL을 그대로 적용했고 초안 파일은 폐기했다. BEFORE UPDATE OR DELETE OR TRUNCATE 문장 트리거 `reject_mutation`이 `research.kr_rsi_5m_reject_mutation()`을 통해 `restrict_violation`을 던진다. `at_app`에는 역할이 있을 때만 schema `research` USAGE + SELECT·INSERT, `at_factortrail_reader`에는 역할이 있을 때만 schema `research` USAGE + SELECT를 준다(하드룰 18). 행이 있으면 downgrade를 거부한다.
+
+- **기록기**: `scripts.record_rsi_5m --date YYYY-MM-DD [--symbols …] [--commit]` — 기본은 드라이런으로 읽기 전용 트랜잭션이고, `--symbols`를 생략하면 그 KST 날짜에 `research.kr_candles_1m` 분봉이 저장된 모든 종목을 대상으로 한다. `--commit`만 `ON CONFLICT (symbol, venue, bucket_start, policy_version) DO NOTHING`으로 쓰며 첫 저장 관측과 그 수신 시각을 유지한다. 스케줄은 `deploy/dagu/at-rsi-5m/`의 미등록 복사본(평일 08:02–20:12 KST 5분 간격, 분봉 수집기 +2분)이며 저장소가 등록하지 않는다.
+- **읽기**: 후보 점수 정책 v5의 잠정 요인 `rsi_5m`이 이 표를 읽는다(위 「정책 v5」 절). 표가 없는 DB는 회차를 실패시키지 않고 `not_collected`로 읽는다.
 
 ### FnGuide 컨센서스·추정치·투자지표 일별 스냅샷 (hk 6508)
 
@@ -2103,14 +2190,273 @@ KR 단축코드만(hk 6970): `validator.KR_SHORT_CODE`와 같은 `[0-9A-Z]{6}`�
   때만 열리고(아니면 DB 접근 전 404), 토큰 미설정은 403·불일치는 401 이며 세션 쿠키는 대체가 아니다
   (헤더 기본 `X-Level-Plans-Token`). 배치가 없으면 `success=false, error="no_batch"` 다.
 - **생산**: 수동 `uv run python -m scripts.build_level_plans [--markets …] [--top-n N] [--symbols …]
-  [--commit]`(기본 드라이런, 종료 0 정상·1 일부 시장 실패·2 거부). 후보는 워치리스트 종목 먼저,
-  그다음 스크리너 거래대금 상위(KR 은 활성 보통주, `kr_nxt` 는 NXT 적격), Upbit 은 최근 3일 거래대금,
-  Binance 는 `BTCUSDT`·`ETHUSDT`·`SOLUSDT`·`XRPUSDT` 다.
+  [--from-scoring-run latest|RUN_ID] [--commit]`(기본 드라이런, 종료 0 정상·1 일부 시장 실패·2 거부).
+  후보는 워치리스트 종목 먼저, 그다음 스크리너 거래대금 상위(KR 은 활성 보통주, `kr_nxt` 는 NXT 적격),
+  Upbit 은 최근 3일 거래대금, Binance 는 `BTCUSDT`·`ETHUSDT`·`SOLUSDT`·`XRPUSDT` 다.
+- **점수 회차에서 후보 받기 (hk 7906)**: `--from-scoring-run`(값 생략 시 `latest`)을 주면 후보를
+  저장된 후보 점수 회차(`review.candidate_scoring_runs`)의 보드에서 가져온다. 순서는 ① 워치리스트
+  종목(운영자 경계는 그대로 적용), ② 매수 보드의 **순위가 있는** 행을 순위 순으로 `--top-n`(기본 20)개까지,
+  ③ 매도 보드의 모든 종목(보유 종목)이다. 회차가 순위를 주지 않은 매수 행(시장 위험·자산군 제외,
+  필수 요인 누락, 준비도 미달)은 **후보가 아니다** — 제외된 종목에 매수 구간 계획을 만들지 않는다.
+  같은 종목이 두 보드에 있으면 매수 행이 그 종목의
+  `scoring_board`/`scoring_rank`/`scoring_score` 가 된다. 시장 매핑은 점수 `kr` → 계획 `kr`(전체)과
+  `kr_nxt`(`kr_symbol_universe.nxt_eligible` 부분집합만), `us` → `us`, `upbit` → `upbit` 이고,
+  `binance` 점수는 USD-M 선물 인데 계획 `binance` 는 USDT 현물이라 `plan_product_unsupported` 로
+  건너뛰며(배치 행 없음), `us_day` 는 대응 점수 회차가 없어 `scoring_market_unmapped` 다.
+  `latest` 는 매핑된 점수 시장의 **컷오프가 6시간 이내**인 최신 회차만 쓰고, 없으면 기존
+  워치리스트·스크리너 후보로 그대로 폴백한다(사유 `no_recent_scoring_run`; 명시 RUN_ID 는
+  `scoring_run_not_found`/`scoring_run_market_mismatch`). 매수 규칙(`level-plan-v1`)은 바뀌지 않는다. 매도 보드(보유) 종목은
+  hk 8024 부터 매수 구간을 받지 않고 보유 종목 전용 규칙(아래 「보유 종목의 감축·보류 행」)을 받는다. 계획 행의 `inputs` 에
+  `scoring_run_id`·`scoring_board`·`scoring_rank`·`scoring_score` 가 실리고(회차에서 온 종목만),
+  배치 `params.scoring_run_id` 가 그 회차를 가리킨다. 이 키들은 읽기 API 의 `derived_level_plan`
+  연결의 정본이다.
+- **점수 회차의 매수 제외와 보유 읽기 상태 (hk 8005)**: 회차가 매수 보드에서 순위를 주지 않은 행
+  (`rank` 없음: 시장 위험·자산군 제외·필수 요인 누락·준비도 미달)의 종목은 **어느 경로로 들어와도
+  매수 계획을 만들지 않는다.** 워치리스트가 강제로 넣은 종목이 이런 행이고 매도 보드에 없으면 계획
+  행은 `watch`, `reason_code="scoring_run_excluded"`, `reason_detail` = 회차가 저장한 이유
+  (`exclusion_reason`, 없으면 `score_unavailable_reason`, 둘 다 없으면 `not_ranked`: `market_risk`·
+  `stable_list`·`required_factor_missing:<요인>` 등)이고 가격·수량 필드는 비어 있다. 워치리스트에도
+  없는 제외 행은 전과 같이 후보가 아니며 행도 없다. 🔴 같은 종목이 매도 보드(보유)에도 있으면
+  감축 결정은 매수 제외와 별개이므로 기존대로 매도 보드 행으로 계획이 만들어진다. 이때 매수 제외는
+  계획 행의 `inputs.scoring_buy_exclusion = {scoring_run_id, reason, outcome}` 에만 기록되고
+  (`outcome` = 계획이 막힌 `watch`, 보유라 계획이 유지된 `reduce`) 계획 필드는 바뀌지 않는다.
+  새 닫힌 코드 `scoring_run_excluded` 는 `RATIONALE_CODES`·`WATCH_REASONS` 에 더해졌고 마이그레이션
+  `20261202_hk8005_plan_excluded` 가 rationale CHECK 를 정의로 찾아 그 목록으로 바꾼다(추가형,
+  downgrade 는 그 코드를 쓴 행이 있으면 거부). 점수 회차 빌드는 회차의 보유 읽기 상태를 배치
+  `params.holdings_state` 에 싣는다 — `read_failed`(어느 계좌든 읽기 실패)·`unavailable`(쓸 수 있는
+  스냅샷 없음)·`unconfirmed`(오래됨·일부)·`confirmed_empty`(완전한 읽기에서 포지션 0)·`ok`·
+  `not_applicable`·`not_recorded`(상태 블록 없는 옛 회차). 앞 세 가지는 배치 경고
+  `holdings_read_failed`·`holdings_unavailable`·`holdings_unconfirmed` 도 남긴다. 읽기 실패나
+  미확인은 "보유 없음"이 아니며 `confirmed_empty` 만 사실이다(경고 없음). 스크리너 빌드에는 이
+  키들이 없다.
 - **경계**: 생산자·저장소·API 는 주문·원장·승인·브로커 주문 모듈을 import 하지 않는다(정적 테스트).
   유일한 브로커 import 는 공개 데모 마켓데이터 리더다. 스케줄러 등록 없음 —
-  `deploy/dagu/at-level-plans/` 는 미등록 사본이다.
-- **테스트**: `tests/services/level_plans/`(규칙·생산자·정적 가드·마이그레이션 형태),
-  `tests/routers/test_level_plans.py`, `tests/scripts/test_build_level_plans_cli.py`; DB 왕복은 CI.
+  `deploy/dagu/at-level-plans/` 는 미등록 사본이고, 점수 회차 DAG 사본 세 개
+  (`deploy/dagu/at-candidate-scoring/at-candidate-scoring-{kr,us,crypto}.yaml`)가 보유 캡처 →
+  점수 → `build_level_plans --commit --from-scoring-run latest` 단계를 그대로 옮겨 적는다.
+- **테스트**: `tests/services/level_plans/`(규칙·생산자·점수 후보·정적 가드·마이그레이션 형태),
+  `tests/routers/test_level_plans.py`, `tests/scripts/test_build_level_plans_cli.py`,
+  `tests/scripts/test_dagu_candidate_scoring_dags.py`; DB 왕복은 CI.
+
+### 레벨 플랜 v2 저장 필드와 읽기 계약 (hk 8002)
+
+배관이다 — `level-plan-v1` 규칙·숫자·후보 선정은 바뀌지 않고, 기존 값이 새 필드로 사상된다(hk 8003이 이 위에 매수/감축 규칙을 얹었다: 아래 "레벨 플랜 v2 규칙" 절). 이 절의 낱말·사상 중 hk 8003 이 바꾼 것은 그 절이 우선한다. 매수/감축 방법(hk 8003),
+E1 의도 발급(hk 8004), Fillwire 감시(hk 7465), 회고(hk 7963/7995)가 이 필드로 조인한다. 방향 정본은
+`decision/2026-12-02/score-plan-trigger-retro-loop` §2b.
+
+- **마이그레이션** `20261202_hk8002_plan_v2`(추가형, 기존 열 변경 없음): `public.level_plans` 에 nullable 열만 더한다.
+  `scoring_run_id`(uuid, 인덱스 `ix_level_plans_scoring_run`) · 묶음 `session`/`venue`/`account_type`/`side`/`rule_version`/`horizon` ·
+  트리거 `trigger_kind`+`trigger_params`(jsonb) 와 주문 가격 `price_method`+`price_lower`+`price_upper`(서로 분리 저장) ·
+  장기 `judgement`/`thesis_state`/`next_review_date`. 수량·만기·무효화는 기존 `quantity`/`valid_until`/`invalidation_price` 를 쓴다.
+  v2 이전에 저장된 행은 모든 v2 열이 NULL 이고 소급 채움은 없다(테이블은 계속 추가 전용: UPDATE·DELETE·TRUNCATE 트리거 불변).
+  새 테이블·시퀀스·함수가 없어 새 객체 GRANT 는 없고, 기존 `at_app` SELECT·INSERT 테이블 GRANT 를 조건부로 다시 건다(하드룰 18).
+  CHECK 는 `NOT VALID` 추가 후 같은 트랜잭션에서 `VALIDATE`. downgrade 는 v2 값이 든 행이 하나라도 있으면 거부한다.
+- **닫힌 어휘**(`app/services/level_plans/vocabulary.py`, 마이그레이션 리터럴과 모델 CHECK 가 같은 텍스트이고 테스트가 대조):
+  `session` = `krx_regular|nxt_pre|nxt_after|us_pre|us_regular|us_post|us_day|crypto_24h`(`us_day` 는 토스/KIS 미국 데이마켓 시장 때문에
+  더한 값) · `venue` = `KRX|NXT|US|US_DAY|UPBIT|BINANCE`(점수 회차의 venue 와 같고 `US_DAY` 만 더했다) ·
+  `account_type` = `live|mock|demo|shadow` · `side` = `buy|reduce` · `horizon` = `short|long` · `judgement` = `hold|reduce|exit`(NULL 가능) ·
+  `thesis_state` = `intact|weakened|broken|unreviewed` · `trigger_kind` = `price_at_or_below|price_at_or_above`(hk 8002; hk 8003 이 `ask_at_or_below|bid_target_or_stop` 을 더했다) · `price_method` = `limit_zone`(hk 8002; hk 8003 이 `limit_at_plan|limit_at_bid` 를 더했다).
+  (시장, venue, 세션) 조합은 닫혀 있다(`MARKET_VENUE_SESSIONS`). 🔴 이 어휘를 늘리는 것은 새 마이그레이션이다(hk 8003 이 `20261202_hk8003_plan_v2_rule` 로 그렇게 했다).
+- **불변식(DB CHECK)**: 그룹 6열은 모두 NULL(v2 이전 행) 이거나 모두 값. `active` v2 행은 트리거·가격 5열이 전부 값이고
+  `watch` v2 행은 전부 NULL. `account_type='live'` 는 `mock_only=false` 와 정확히 같다. `price_lower > 0`, `price_upper >= price_lower`.
+  `horizon='long'` 은 `thesis_state`·`next_review_date` 필수, `horizon='short'` 는 `judgement`·`thesis_state`·`next_review_date` 가 NULL.
+- **사상(순수 `app/services/level_plans/v2.py::derive` — hk 8003 이후에는 v2 이전 행을 읽을 때만 쓴다; 매수 행 저장은 `derive_buy`, 보유 종목은 hk 8024 의 `held.plan_held`)**: `side='buy'`, `horizon='short'`,
+  `rule_version=배치 rules_version`; `session`: `kr→krx_regular`, `us→us_regular`, `us_day→us_day`, `upbit/binance→crypto_24h`,
+  `kr_nxt→` 컷오프 KST 08:50 이전 `nxt_pre`·그 뒤 `nxt_after`; `venue` 는 시장별 하나; `account_type`: `mock_only=false→live`,
+  `binance→demo`, 그 밖 `mock`(`shadow` 는 기록 전용 예약값이라 이 생산자가 만들지 않는다); `active` 면 트리거 `price_at_or_below`
+  `{"price": 매수 지정가}` 와 주문 가격 `limit_zone` 하한=`buy_limit_price`·상한=`buy_max_price`, `watch` 면 둘 다 NULL.
+  이 사상의 트리거(`price_at_or_below`)는 기준 호가를 말하지 않으므로 **어떤 시세로도 주문을 일으키지 않는다** — hk 8002 시절에 저장된 행을
+  Fillwire·E1 이 실행 대상으로 읽으면 안 된다. 감축(`reduce`)·장기 행은 hk 8024 가 보유 종목에 대해 쓴다(아래). 매도 보드 종목이 이 사상을 받던
+  hk 8003 의 임시 분기(`derive_for_store`)는 사라졌다: 보유 종목의 v2 필드는 `held.plan_held` 가 정하고 `Plan.v2` 로 실려 `store` 가 그대로 쓴다.
+- **`scoring_run_id`**: 배치 `params.scoring_run_id` 를 정규 UUID 로 행마다 저장한다(점수 회차 없이 만든 배치는 NULL, UUID 가 아니면
+  어떤 쓰기 전에 `ValueError`). v2 이전 행은 읽을 때 `inputs->>'scoring_run_id'` 로 채운다.
+- **읽기 API v2**: `GET /trading/api/level-plans/v2?market=…[&state=…][&symbol=…]` — v1 과 같은 게이트·토큰(접두 `/trading/api/level-plans`)이고
+  같은 최신 배치를 낸다. 응답 `schema_version="level-plans/v2"`, 배치 `batch_id`·`scoring_run_id`, 행마다 `plan_id`·`batch_id`·`plan_version`·
+  `scoring_run_id`(조인 키)·`session`/`venue`/`account_type`/`side`/`rule_version`/`horizon`·`trigger{kind,params}`·
+  `order_price{method,lower_bound,upper_bound,params}`·`scoring_board`/`scoring_rank`/`scoring_score`·`quantity`·`expiry`·`invalidation_price`·`stop_price`·`sell_target_price`·
+  `long_horizon{judgement,thesis_state,next_review_date}`(장기일 때만)·`v2_source`(`stored`|`derived`: 저장된 v2 열을 쓰면 `stored`,
+  v2 이전 행을 같은 사상으로 만들면 `derived`)와 v1 의 나머지 정보 필드. 수치는 지수·패딩 없는 정확한 십진 문자열(`plain`)이고
+  v1 은 DB 가 주는 문자열 그대로라 둘의 자릿수 표기가 다를 수 있다. 🔴 v1 경로·응답은 바이트 동일하다
+  (`tests/fixtures/level_plans/v1_read_golden.json` 은 변경 전 origin/main 에서 캡처했고 `test_v2.py::test_the_v1_read_is_unchanged_byte_for_byte` 가 고정).
+- **계약 파일**: `contracts/level-plans/v2/openapi.yaml`(스키마) + `examples/active_kr.yaml`(저장 행과 v2 이전 watch 행)·
+  `examples/long_horizon_reduce.yaml`·`reduce_short_kr.yaml`·`long_horizon_hold.yaml`(hk 8003 규칙 예시). `tests/contracts/test_level_plans_v2_contract.py` 가 예시·실제 라우트 응답을
+  스키마로 검증하고 Pydantic 모델과 파일의 필드 집합이 같음을 고정한다. 소비자 핀(`consumers.lock`)은 이 계약에 아직 없다.
+- **테스트**: `tests/services/level_plans/test_v2.py`(사상·읽기 모양·v1 골든), `test_migration_v2_shape.py`(오프라인 렌더, 어휘·CHECK 대조),
+- **E1 소비 (hk 8004)**: level plan 버전 행 하나가 `kis_mock`/KRX 의 불변 E1 v3 의도가 된다 — `scoring_run_id`·batch·plan row·plan 버전을 의도에 결속하고, 같은 (market, symbol)에 더 높은 `plan_version` 이 있으면 아무것도 발급하지 않는다. 규칙·거부 코드·결정성·기존 주문 상태 읽기는 브로커·레저 계약의 「v3 의도 — level plan 버전 결속 (hk 8004)」 절이다. 이 읽기 계약의 필드·어휘는 바뀌지 않았다.
+- **매수 현금 예약 (hk 8027)**: 같은 시점에 트리거된 매수 계획은 `inputs.scoring_rank`/`scoring_score`(읽기 API 의 `scoring_rank`/`scoring_score`와 같은 값) 순으로 모의 계좌의 주문가능현금에서 차례로 예약된다. 읽기 계약의 필드·어휘는 바뀌지 않았고, 규칙은 브로커·레저 계약의 「v3 의도 — level plan 매수의 현금 예약과 예산 우선순위 (hk 8027)」 절이다.
+  `test_store_db.py`(CI DB: 쓰기 왕복·v2 이전 행 파생·CHECK 거부), `tests/contracts/test_level_plans_v2_contract.py`.
+
+### 레벨 플랜 v2 규칙 — 매수 방법 하나, 감축 방법 하나 (hk 8003)
+
+방향 정본은 `decision/2026-12-02/score-plan-trigger-retro-loop` §2c다. 순수 규칙은 `app/services/level_plans/trigger_rules.py`(DB·시계·네트워크·브로커 없음)이고
+저장 매핑은 `v2.py`의 `derive_buy`·`derive_reduce`·`derive_long_hold`다. 🔴 hk 8002의 `derive`는 v2 이전 행을 읽을 때 쓰므로 **그대로**다 — 규칙이 없던 때의 행이
+새 규칙을 주장하지 않는다. 행 단위 `rule_version`은 `level-plan-v2-rule-1`(새 규칙으로 저장한 행)이고 배치 `rules_version`은 `level-plan-v1` 그대로다(수준 숫자는 안 바뀌었다).
+마이그레이션 `20261202_hk8003_plan_v2_rule`(추가형, 운영자 적용): 트리거 종류·가격 방법·근거 코드 어휘 CHECK를 넓히고 `price_params`(nullable jsonb) 열과 CHECK를 더한다.
+기존 낱말(`price_at_or_below`·`price_at_or_above`·`limit_zone`)은 hk 8002 행이 쓰므로 남는다. downgrade는 새 낱말·`price_params`를 쓴 행이 있으면 거부한다.
+
+**결정표**
+
+| | 매수 (side buy, short) | 감축 (side reduce, 보유 종목) |
+|---|---|---|
+| 트리거 | `ask_at_or_below`: 최우선 매도호가 ≤ 매수 지정가(`params.price`) | `bid_target_or_stop`: 목표 다리 = 최우선 매수호가 ≥ `params.target_price` **그리고** 최우선 매수호가 가격에 쌓인 잔량(하위 호가 누적 아님) ≥ `params.min_bid_depth`(= 수량); 손절 다리 = 최우선 매수호가 ≤ `params.stop_price`(잔량 불필요, 먼저 판정) |
+| 주문 가격 | `limit_at_plan`: 매수 지정가(`lower_bound`)에 지정가, `upper_bound`(= `buy_max_price`)를 넘지 않는다(추격 금지) | `limit_at_bid`: 최우선 매수호가를 `[lower_bound, upper_bound]`로 자른 지정가. `upper_bound`=목표, `lower_bound`=보호 하한 |
+| 보호 하한 | — | `lower_bound = ceil_tick(stop_price × (1 − max_slippage_bps / 10000))`, `max_slippage_bps = 100`(초기값, 행마다 `order_price.params`에 `stop_price`와 함께 저장). 틱 올림은 주문 가격이 호가 단위여야 해서이며 하한은 손절가를 넘지 않는다 |
+| 수량 | 계획 수량 | 계획 수량 ≤ 증명된 보유 수량(미상·초과는 `RuleRefused`) |
+| 만기·무효화 | 계획의 `expiry`·`invalidation_price` | 같음 |
+
+손절 다리 틈 사례(표의 한 줄): 매수호가가 하한과 손절가 사이면 그 호가에 판다. 하한 아래로 갭이 나면 하한으로 올려 지정가를 두므로 **체결되지 않고 걸려 있을 수 있다** — 규칙은 하한 아래 체결가를 만들지 않는다.
+목표 다리에서 매수호가가 목표보다 높으면 목표로 자른다(시장성 지정가). 목표에 닿았으나 잔량이 부족하면 `wait`(부분 청산을 내지 않는다); 잔량을 모르면 거부한다.
+
+**시세 유효성 (고정 규칙)** — 시세는 계획의 `session`·`venue`와 같고 관측 시각이 `params.max_quote_age_seconds`(`5`) 이내일 때만 트리거를 일으킨다. 이 규칙은 모든 행의 `trigger.params`
+(`session`, `venue`, `max_quote_age_seconds`, 모두 문자열)에 적혀 있고 소비자는 모듈 기본값이 아니라 그 값을 읽는다. 거부 코드: `quote_other_session`·`quote_other_venue`·`quote_time_unknown`
+(시각 없음·시간대 없음)·`quote_from_future`·`quote_stale`·`max_quote_age_unknown`. 5초는 새로 정한 값이 아니라 E1 게이트의 호가 신선도(`autonomous_decisions.BOOK_MAX_AGE`)와 mandate 매도호가 검사(`ASK_MAX_AGE`)가
+이미 쓰는 값이고 `test_trigger_rules.py`가 E1 값과 같음을 고정한다. 평가 함수 `evaluate`는 순수 참조 구현이다 — Fillwire가 같은 판정을 하는지 비교하는 기준이다.
+
+**행별 순위 필드** — 읽기 API v2 행은 `scoring_board`·`scoring_rank`·`scoring_score`(점수 회차가 준 값, 계획 `inputs`에 이미 저장됨; 회차 없이 만든 계획은 null)를 싣는다. 동시에 트리거된 계획을 정책·가격·계좌 한도를 통과한 것만 점수로 순위 매기는 데(Fillwire hk 7465)
+쓴다. `scoring_score`는 회차가 저장한 정확한 문자열이고 순위 없는 행은 `scoring_rank=null`이다. `order_price.params`는 `limit_at_bid`에만 있다(`stop_price`, `max_slippage_bps`); 다른 방법은 null.
+
+**`plan_version` 규칙** — 버전은 행의 **실행 필드**가 바뀔 때만 오른다: `state`·`side`·`horizon`·`rule_version`·`venue`·`session`·`account_type`·트리거(종류·params)·주문 가격(방법·하한·상한·params)·`quantity`·`expiry`·`invalidation_price`·`stop_price`·`sell_target_price`·장기 판단 열(`app/services/level_plans/versioning.py::EXECUTION_FIELDS`). 설명용 필드(사유·근거·예산·ATR·지지/저항·`data_cutoff`·입력 해시·점수 id)는 배치마다 움직여도 버전을 올리지 않는다. 같은 실행 필드의 새 배치는 **같은 `plan_version` 의 새 행**이라 실행 중인 Fillwire 계획이 매 배치 폐기되지 않는다. 같은 시각의 다른 오프셋은 같은 값이고 v2 이전 행(v2 열 NULL)은 v2 행과 같지 않다. 그래서 `uq_level_plans_version (market, symbol, plan_version)` 은 일반 인덱스가 되고 배치당 종목당 한 행(`uq_level_plans_batch_symbol`)이 유일성을 맡는다. 🔴 `stop_price`·`sell_target_price` 는 요청 목록(side·트리거·주문 가격·수량·만기·무효화·venue/session/account)에 없었지만 매수 계획의 출구 다리가 쓰므로 실행 필드에 넣었다 — 바꾸려면 `EXECUTION_FIELDS` 한 곳이다.
+
+**장기 판단** — 단기 목표 도달은 단기 감축 행의 `target` 다리 기록일 뿐 장기 판단에 들어가지 않는다. `judge_long_horizon(thesis_state, as_of)`만 장기 `judgement`를 정한다:
+`intact`·`unreviewed` → `hold`, `weakened` → `reduce`, `broken` → `exit`; `next_review_date`는 14·7·7·1일 뒤. `hold`는 주문이 없으므로 `state=watch`, `reason_code=long_horizon_hold`로 저장한다(`v2_order_fields`).
+
+🔴 **보유 종목의 감축·보류 행은 hk 8024 가 쓴다** — 아래 「보유 종목의 감축·보류 행」. 매도 보드 종목이 매수 구간 숫자를 가진 `buy` 행을 받던 hk 7906 동작은 끝났다.
+비교(눌림목 대 돌파)는 첫 루프 뒤다.
+
+테스트: `tests/services/level_plans/test_trigger_rules.py`(트리거·가격 표, 오래됨·다른 세션·다른 거래소 거부, 보호 하한, 장기 hold), `test_v2.py`(저장 사상·읽기 모양·v1 골든·매도 보드 사상), `test_versioning.py`(버전 규칙, 가짜 세션), `test_migration_v2_rule_shape.py`.
+마이그레이션은 코드보다 **먼저** 적용해야 한다(새 낱말·열·유일 제약). 로컬에서는 DB 테스트(`test_store_db.py`)를 돌리지 않았고 CI 가 증거다.
+
+### 보유 종목의 감축·보류 행 (hk 8024)
+
+방향: `decision/2026-12-02/sell-target-first` §2, `decision/2026-12-02/score-plan-trigger-retro-loop`. 점수 회차의 **매도 보드**(보유 종목,
+주차 종목 제외)에 오른 종목은 매수 후보가 아니라 보유 포지션이다. 생산자(`producer._assemble`)는 이 종목을 `build_plan`(매수 구간) 대신 순수 규칙
+`app/services/level_plans/held.py::plan_held` 에 넘기고, 종목마다 배치당 정확히 한 행을 얻는다 — 감축 행과 보류 행을 **함께** 내지 않는다.
+같은 종목이 매수 보드에도 순위가 있으면 매수 행이 이긴다(기존 규칙, `scoring.select`). 🔴 매도 보드 행은 순위가 없는 경우가 보통이라 순위로 걸러지지 않는다.
+
+**세 가지 행**
+
+| 행 | 저장 | 언제 |
+|---|---|---|
+| 감축 행 | `state=active`, `side=reduce`, `horizon=short`, hk 8003 감축 방법(`bid_target_or_stop` + `limit_at_bid`) | 가격 근거가 강하고 비용 후 목표 수익률이 최소 이상, 장기 보유 선언이 없거나 논지가 약화·붕괴 |
+| 보류 행 | `state=watch`, `reason_code=long_horizon_hold`, `side=reduce`, `horizon=long`, `judgement=hold`, `thesis_state`, `next_review_date` | 가격 근거가 약하거나(`held_weak_price_basis`) 비용 후 수익률이 최소 미만(`held_net_return_below_minimum`)이거나, 장기 보유로 선언된 종목의 논지가 intact·unreviewed(`thesis_intact`). `reason_detail` 에 사유 |
+| 감시 행 | `state=watch`, `side=reduce`, `horizon=short`, 트리거·주문 가격 없음, 닫힌 `reason_code` | 쓸 수 있는 봉이 없음(`insufficient_history`·`stale_bars`·`price_missing`·`halted_suspect`·`calendar_unknown`·`expiry_passed`·`symbol_not_nxt_eligible`), 보유 수량 미상(`held_quantity_unknown`), 미체결 매도가 전량 예약(`held_fully_reserved`), 정수 단위·최소 주문액 미만, 워치리스트가 매수 전용(`watchlist_side_buy_only`), 논지가 약화·붕괴인데 가격 근거가 약함 |
+
+감축 행은 매수 구간 열(`buy_limit_price`·`buy_max_price`)을 **갖지 않는다**. `quantity`·`notional`(= 수량 × 목표)·`sell_target_price`·`stop_price`·`invalidation_price`·`valid_until`
+이 채워진다. 마이그레이션 `20261202_hk8024_reduce_rows`(추가형, 운영자 적용)가 `state_fields` 를 "active 행은 감축 행이 아니면 매수 구간 필수"로 완화하고
+`v2_reduce_buy_zone`(감축 행은 매수 구간 NULL)을 더한다. 🔴 완화 식은 `side IS NOT DISTINCT FROM 'reduce'` 다 — `side = 'reduce'` 로 쓰면 v2 이전 행(side NULL)에서 CHECK 가 NULL 이 되어
+통과한다. 구 CHECK 는 이름이 아니라 정의로 찾아 교체한다. 근거 코드 7개(`held_reduce`·`held_sell_reservation_unread`·`held_weak_price_basis`·
+`held_net_return_below_minimum`·`held_fully_reserved`·`held_quantity_unknown`·`watchlist_side_buy_only`)가 더해졌다. 🔴 마이그레이션을 코드보다 **먼저** 적용해야 한다
+(감축 행은 옛 `state_fields` 에서 거부된다). downgrade 는 활성 감축 행이나 새 코드가 있으면 거부한다.
+
+**결정표** (`held.decision_table`, 모든 행의 `held.table` 에 기록)
+
+- 가격 근거: 컷오프까지의 마지막 종가 위에 **이미 관측된** 가격. ① 종가 위 가장 가까운 스윙 고점(`swing_resistance`), 없으면 ② 최근 20봉(`prior_high_bars`)의 최고가가
+  종가보다 높을 때 그 값(`recent_range_target`, 직전 고점). 둘 다 없으면 종가 + 3 ATR 만 남는데 이것은 관측된 가격이 아니므로 **약한 근거**(`atr_target_fallback`)다.
+- 목표 = 근거 가격의 호가 단위 올림. 워치리스트·일일 계획의 `min_sell_price` 가 더 높으면 올린다(근거 종류는 그대로).
+- 비용 후 수익률 = `(목표 − 마지막 종가) / 마지막 종가 − 비용`. 비용 = 후보 점수 정책의 시장별 왕복 bp(`COST_BPS`: KR 25, US 10, Upbit 15, Binance 25; `kr_nxt`→KR, `us_day`→US)를
+  **전액** 뺀다(목표 매도를 왕복 완료로 본다). 최소 수익률 = 레벨 플랜 최소(주식 2%, 크립토 1.5%). 최소 미만이면 보류.
+- 손절 = `floor_tick(지지 − ATR/2)`, 무효화 = `floor_tick(지지 − ATR)`, 지지 = 종가 아래 최근 스윙 저점(없으면 종가 − 2 ATR). 보호 하한 = `ceil_tick(손절 × (1 − 100bp))`(hk 8003).
+- 수량 = 보유 수량 − 열린 매도 주문 수량. 주식은 정수 주 내림, 크립토는 8자리 내림이며 Upbit 5,000 KRW·Binance 5 USDT 최소 주문액 미만은 감시 행이다. 가격은 호가 단위를 지킨다.
+- 익절(`take_profit`)과 손절(`stop`)은 행 안의 **분리된 조건**이다(`held.take_profit`·`held.stop`, 트리거는 `target_price`·`stop_price`). 논지 이탈(thesis break)은 가격 다리가
+  아니다: `held.thesis`(상태·판단·다음 검토일·`source`)에 따로 기록한다. 감축 방법은 가격 다리뿐이므로 `broken` 논지가 무조건 청산 주문이 되지는 않는다.
+
+**장기 논지** — 논지 저장소는 없다. 운영자가 `scripts/build_level_plans.py --long-term-thesis 종목=상태`(반복 가능, `intact|weakened|broken|unreviewed`, 중복·잘못된 값은 거부)로 선언한
+종목만 장기 보유로 본다(`held.thesis.source=operator_declared`). 선언이 없으면 모든 포지션은 단기이고 논지는 `unreviewed`(`none_recorded`)다. 선언된 intact·unreviewed 는 가격과 무관하게 보류,
+weakened·broken 은 가격 다리를 그대로 두고 `judgement`(reduce·exit)와 검토일(7일·1일)만 기록한다. 선언 없이 약한 근거·낮은 수익률로 보류된 행의 논지는 `unreviewed`(검토일 7일 뒤)다.
+
+**보유 수량** — 점수 회차가 매도 보드를 만든 바로 그 보유 스냅샷에서만 온다. `candidate_scoring.inputs.held_quantities` 가 회차와 같은 SQL·같은 컷오프·같은 활성 계좌 규칙으로
+계좌별 수량을 읽고, `scoring.resolve_held` 가 회차에 저장된 계좌 상태(`board_states.sell.holdings_accounts`: 계좌 참조·`ok`·`last_good_snapshot_at`)와 맞춘다. 상태가 `ok`
+이고 관측 시각이 정확히 같고 읽기가 완전할 때만 수량을 쓴다. 한 종목이 여러 계좌에 있으면 합산하고 `held.quantity.accounts` 에 계좌 참조별로 남긴다(행은 종목당 하나이므로 계좌 분배는 E1 발급기 몫).
+열린 매도 주문(`readers.sell_reservations`)은 KIS·Toss·Upbit 실계좌와 KIS·키움 모의 원장의 `accepted|pending|partial` 매도 주문의 남은 수량(원장이 체결량을 가지면 주문 수량 − 체결량)을
+시장별로 합산한다(14일 이내). 단 모의 원장에서는 E1 발급기가 level plan reduce 의도로 낸 주문을 세지 않는다(아래 hk 8051 절, hk 8063). 체결이 아직 대사되지 않은 주문도 열린 것으로 세므로 수량이 작아지는 쪽(안전)으로만 틀린다. **읽기에 실패하거나 크기를 읽을 수 없는 열린 주문이 있으면**
+예약을 모르는 것으로 두고 수량은 보유 수량 전부, 근거 코드 `held_sell_reservation_unread` 와 `held.quantity.reservation_reason` 을 남긴다.
+
+**보유 읽기 실패 (🔴 빈 목록이 아니다)** — 회차의 보유 상태(`scoring.holdings_state`)가 `ok`·`confirmed_empty` 가 아니면(`read_failed`·`unavailable`·`unconfirmed`(stale·부분)·`not_recorded`),
+계좌 스냅샷을 다시 읽지 못하거나 저장된 상태와 맞지 않으면(`holdings_snapshot_mismatch`·`holdings_snapshot_unread`·`holdings_accounts_unverified`) 매도 보드 종목에는 **행을 만들지 않는다**. 배치는
+이유를 남긴다: 경고 `held_reduce_skipped`(그리고 기존 `holdings_read_failed`·`holdings_unavailable`·`holdings_unconfirmed`), `params.held = {sell_symbols, rows: 0, skipped_reason,
+skipped_symbols}`, `params.holdings_state`. 확인된 빈 보유(`confirmed_empty`)는 `params.held = {sell_symbols: 0}` 다 — 읽기 실패와 다른 사실이다. 정상일 때 `params.held` 는
+`{sell_symbols, reduce_rows, hold_rows, watch_rows, reservation_state, reservation_reason}` 를 센다.
+
+**읽기·소비자** — 읽기 API v2 행에 `held`(계약 `HeldBasis`: `decision`·`reason`·`table`·`quantity`·`take_profit`·`stop`·`thesis`)가 더해졌다(매수 행은 null, 추가형이라 기존 v2 필드는 그대로). 🔴 v1 읽기(`read_current`·점수 회차 `derived_level_plan` 용 `read_derived_for_run`·시점 `read_as_of`)는 매수 구간 모양이고 `side` 가 없으므로 감축 행을 **모두 제외**한다(`side IS DISTINCT FROM 'reduce'`) — v1 소비자가 매수 지정가 null 인 active 행을 보면 안 된다. 감축 행은 v2 읽기로만 나간다(v1 `plan_count` 는 배치 값 그대로라 행 수보다 클 수 있다).
+재료는 `inputs.held`(입력 해시에 들어가므로 근거가 바뀌면 해시가 바뀐다)다. `plan_version` 은 hk 8003 규칙 그대로 실행 필드(수량·트리거·가격·만기·손절·목표·논지)가 바뀔 때만
+오른다 — 같은 보유가 다음 배치에서 다시 계산돼도 설명 필드(ATR·지지·근거 코드·`held` 블록)만 움직이면 같은 버전이다. 매수 구간을 읽는 두 소비자는 감축 행을 제외한다:
+결과 회고(`outcomes._COHORT`)와 KR 종목 퍼널(`kr_symbol_funnel` 의 `plans` 읽기)에 `p.side IS DISTINCT FROM 'reduce'` 가 걸린다.
+감축 행의 체결 회고·가상 체결은 이 PR 에 없다(후속: hk 7963/7995 계열).
+
+테스트: `tests/services/level_plans/test_held.py`(결정표: 강한 근거→감축·약한 근거→보류·장기 논지→보류·수량·예약·거부 사유·크립토), `test_held_readers.py`(회차 보유 상태와 수량 대조,
+읽기 실패·불일치·불완전 → 사용 불가, 예약 SQL), `test_producer.py`(회차 단위: 감축 행·읽기 실패/stale/불일치 → 행 없음+사유), `test_versioning.py`(버전 안정),
+`test_migration_reduce_rows_shape.py`, `test_v2.py`·`tests/contracts/test_level_plans_v2_contract.py`(`held` 읽기·계약 예시: `reduce_short_kr`, `long_horizon_hold`,
+`hold_weak_basis_kr`), CI 전용 `test_store_db.py`(CHECK 왕복).
+
+### kis_mock 계정 레벨 플랜 (hk 8051)
+
+E1 발급기(hk 8004)는 `account_type=mock`·`kis_mock`·KRX 행만 받지만 점수 회차의 보유는 실계좌 스냅샷에서 오므로, 모의 계정(hk 6667 첫 매도 경로 검증)용 보유 기반 행이 없었다. `uv run python -m scripts.build_level_plans --account kis_mock --from-scoring-run [latest|RUN_ID] [--commit]` 가 그 계정의 플랜 묶음을 만든다. 🔴 `--account` 가 없으면 코드 경로·출력은 바이트 동일하다(`tests/fixtures/level_plans/hk8051_live_batch_golden.json` 이 변경 전 HEAD 에서 캡처한 골든이고 `test_live_batches_are_unchanged` 가 고정한다). 주문·게이트·스케줄은 없다.
+
+- **범위**: 시장 `kr` 하나(`--markets` 생략 시 kr, 다른 시장은 종료 코드 2 `account_market_unsupported`), 점수 회차 필수(없으면 `account_requires_scoring_run`; 회차를 쓸 수 없으면 스크리너로 폴백하지 않고 그 시장은 만들지 않는다 — `from_scoring_run.skipped`). 모든 행은 `account_type=mock`·`venue=KRX`·`session=krx_regular`이고 같은 회차 id 에 결속된다(배치 `params.scoring_run_id` 와 행 `inputs.scoring_run_id`, 순위가 없는 행도).
+- **보유**: `app/services/kis_mock_level_plan_holdings.py`(레벨 플랜 패키지 밖 — 그 패키지는 브로커·원장을 import 할 수 없다)가 읽는다. ① KIS 모의 잔고(`KISClient(is_mock=True).fetch_my_stocks_with_completion`, `validate_kis_mock_config()` 게이트 뒤, 읽기 전용)가 완전(`complete`)하고 모든 행이 읽히면 `basis=kis_mock_balance`(포지션이 0이어도 완전한 읽기만 `confirmed_empty`). ② 아니면 in-effect `kis_mock` 원장 순수량(`ExecutionLedgerRepository.net_quantity_by_match_key_since`, 365일 창, 음수 순량·행 없음은 사용 불가) `basis=kis_mock_ledger_net`; 창 밖 시작 lot 은 포함되지 않는 한계가 있다. 둘 다 안 되면 `MockAccount(state=read_failed|unavailable)`이고 reduce/hold 행은 만들지 않으며 배치가 `params.held.skipped_reason`·경고 `mock_holdings_unavailable`·`held_reduce_skipped` 로 이유를 남긴다 — 읽기 실패는 "보유 없음"이 아니다. 회차의 매도 보드(실계좌 보유)는 모의 빌드에서 쓰지 않는다. 계정 식별은 `derive_account_ref("kis_mock", KIS_MOCK_ACCOUNT_NO)`(발급기와 같은 규칙)이며 원문 번호는 저장하지 않는다.
+- **규칙**: 매수 행은 hk 8003, 보유 행은 hk 8024 규칙 그대로이다. 열린 매도 주문 예약은 `review.kis_mock_order_ledger` 만 읽는다(`readers.sell_reservations(..., kis_mock_only=True)`). 🔴 단 E1 발급기가 level plan *reduce* 의도로 낸 주문(원장 `correlation_id = 'intent-gateway:lps:<intent id>'` 이고 그 의도의 `level_plan_side='reduce'`, hk 8063)은 예약에 세지 않는다(`readers._KIS_MOCK_OPEN_SELLS`, 실전 KR 합집합의 모의 원장 분기도 같다). 세면 resting 익절이 포지션 전체를 쥔 채로 다음 빌드가 `held_fully_reserved` watch 행(새 버전)을 내고, 이전 버전의 손절은 `plan_version_stale`·새 행은 `row_not_active` 라 포지션이 보호 없이 남는다. 발급기는 자기 주문을 읽고 취소를 요청한 뒤 `prior_order_working` 으로, 원장이 취소 확인을 보일 때까지 `prior_intent_unsettled` 로 거부할 뿐 다음 다리까지 이어서 내지 않는다 — 🔴 호출자(Fillwire)가 원장 정산을 확인한 뒤 같은 다리를 **다시 요청**해야 하며, 그때 현재 `sellable`·`position` 과 새로 조건을 만족하는 호가를 실어야 한다(안 하면 취소 뒤 포지션이 손절 없이 남는다). 그 주식은 계획이 다시 쓸 몫이고, 과매도는 호출자가 읽는 브로커 `sellable` 이 막는다. 다른 출처의 주문과 매수 의도의 게이트웨이 주문은 계속 센다. 운영자 워치리스트는 모의 계획에 적용하지 않는다(`mock_account_watchlist_not_applicable`).
+- 🔴 **실계좌 계획과의 격리**: 한 (시장, 종목)의 `plan_version` 순서는 계정과 무관하게 공유되므로(`account_type` 이 실행 필드다) 실전 워치리스트에 오른 종목의 모의 행은 실전 계획의 버전을 올려 Fillwire 가 쥔 버전을 폐기시킨다. 모의 배치는 시장 키를 공유하므로 시장 단위 "최신 배치" 읽기가 모의 배치를 고르지 않도록 모든 실전 읽기(`service._BATCH`·`_DERIVED`·`_AS_OF`, 결과 회고 코호트, `kr_symbol_funnel` 계획 읽기)에 `params->>'account' IS DISTINCT FROM 'kis_mock'`(`vocabulary.live_batch_predicate`)를 건다; 모의 행은 plan id 로 읽는 E1 발급기만 본다. 그래서 워치리스트에 오른 종목은 모의 묶음에서 빼고 `params.mock_account.live_listed_skipped` 와 경고 `mock_account_live_listed_skipped` 로 남긴다. 계정 분리를 표로 하려면 새 시장 키/열이 필요하다(마이그레이션; 미결 설계 결정).
+- **한계**: 행은 `account` 열이 없어 모의 계정 묶음은 배치 `params.account=kis_mock` 과 행 `inputs.account` 로만 구별된다. 발급기는 이 구분을 읽지 않는다(실전 빌드의 미등록 종목 행도 `account_type=mock` 이다). 모의 감축(reduce) 행은 E1 발급기가 의도로 발급한다(hk 8063, `kis_mock`/KRX 한 곳뿐, 규칙은 브로커·레저 계약의 「level plan 감축(reduce) 행의 매도 의도」). 아직 열린 것은 이 배치/행 표지를 발급기가 읽지 않는다는 점이다.
+- **테스트**: `tests/services/level_plans/test_mock_account.py`(보유 → reduce/hold 행 결속, 읽기 실패 사유, 실계좌 골든, 워치리스트 격리, 잔고·원장 리더, CLI 거부, 모의 행의 `level_plan_intent_replay` 드라이 재생이 의도 1건).
+
+### 레벨 플랜 결과 회고 (hk 7963)
+
+- 후보 점수 읽기 게이트와 동일한 토큰으로
+  `GET /trading/api/candidate-scoring/plan-outcomes?market=kr|kr_nxt|us|upbit[&from=YYYY-MM-DD&to=YYYY-MM-DD]`
+  를 조회한다. CLI는 `uv run python -m scripts.level_plan_outcomes --market M [--from D --to D] [--run-id UUID]`다.
+  날짜 경계는 배치의 세션 날짜를 양끝 포함해 거른다. 필터를 생략하면 시장의 최신 배치 하나를 읽고,
+  300개 플랜을 넘는 조회는 날짜 또는 `run_id`로 범위를 좁히도록 거부한다. API의 `limit`(기본 50, 최대 100)과
+  `offset`(기본 0)은 플랜 ID 순서로 행을 나눈다. `total`과 집계는 필터에 맞는 전체 플랜을 반영하며
+  `next_offset`은 다음 페이지가 있을 때 반환한다. CLI는 해당 범위의 행을 모두 반환한다.
+  두 경로 모두 READ ONLY 스냅샷과 8초 문장 제한을 쓰고 분봉은 한 플랜씩 모아 평가한다.
+- 분봉 시작이 배치의 입력 컷오프 이상이고 종료가 만료·평가 시각 중 이른 시각 이하여야 한다.
+  입력 컷오프부터의 가상 레벨 터치를 평가한다.
+  KR은 research 1분봉의 KRX 정규 또는 NTX 프리·애프터, US는 research 1분봉의 상장 거래소 정규장을 쓴다.
+  US 상장 거래소는 컷오프까지 존재하고 마지막 갱신까지 확인된 거래소를 쓴다. 증명이 없으면
+  `no_minute_bars`와 `listing_venue_unproven`을 반환한다.
+  Upbit은 spot의 닫힌 1분봉을 쓴다. 양의 거래량과 평가 시각까지의 최초 수신이 필수다.
+  Upbit의 최초 수신은 `greatest(ingested_at, coalesce(source_event_at, ingested_at))`이다
+  (`ingested_at`은 쓰기 트랜잭션 시작 시각이라 페이지 수신보다 이를 수 있다; hk 7974).
+  최초 수신을 증명하지 못하는 research backfill·promotion 배치는 제외한다.
+  KR 경매 개정도 `revised_at`이 평가 시각 이하여야 한다. 적격 봉이 없으면 `no_minute_bars`다.
+  워치는 `not_evaluated`와 원래 사유를 반환한다. KR은 입력에 저장된 마지막 종가의 세션에서
+  평가 시각까지 수신된 KRX 공식 종가가 다르면 `excluded_unreconciled_close`다.
+- 저가가 매수 지정가 이하인 첫 봉을 `touch, not a fill`로 표시한다. 이후 첫 사건은
+  손절(저가), 목표(고가), 동시 충족(`ambiguous_same_bar`), 무효화(종가 미만)로 판정한다.
+  진입 봉은 봉내 순서를 증명할 수 없어 청산·MFE·MAE에서 제외한다. 만료까지 사건이 없고
+  수집 연속성이 만료까지 증명되면 터치한 계획은 `expired_open`과 만료 전 마지막 적격 종가,
+  미터치 계획은 `not_touched`다. 창이 열려 있고 종결 사건이 없으면 `pending`이다.
+- **수집 연속성 증거 (hk 7974)**: 종결 결과(첫 사건과 만료)는 계획의 첫 분봉부터 그 사건 또는 만료까지
+  수집이 끊기지 않았다는 증거가 있을 때만 낸다. 증거가 닿는 시각(`covered_until`)보다 늦게 닫히는 봉은
+  첫 사건이 될 수 없다 — 그 앞의 미수집 구간에 더 이른 사건이 있었을 수 있기 때문이다.
+  사건이 없는 결과(열린 `pending`, `not_touched`, `expired_open`)는 증거가 평가 시각(만료가 먼저면
+  만료)까지 닿을 때만 낸다. 증거가 모자라면(끝쪽 미수집 분 포함) `pending`과 닫힌 사유를 낸다:
+  `collection_coverage_unproven`(시작 시점의 증거가 없음), `collection_gap`(증거가 중간에 끊김).
+  어느 쪽도 미체결·미도달(miss)이 아니며 이 행은 집계의 비율·평균에서 빠지고 `counts`에만 남는다.
+  Upbit의 증거는 수집기가 게시하는 `public.upbit_minute_collection_coverage`(평가 시각까지 완료된
+  범위의 합집합 중 첫 분을 담은 구간의 끝)다. 이 범위는 고정 마켓(KRW-BTC·ETH·XRP)만 게시하므로
+  그 밖의 Upbit 종목은 항상 `collection_coverage_unproven`이다. KR·US에는 수집 영수증이 없어
+  행 자체가 증거다: 연속매매 구간(KRX 09:00–15:20 — 15:20–15:30 종가 단일가 제외, NXT 프리 08:00–08:50·
+  애프터 15:40–20:00, US 정규장 달력 개폐장)의 모든 분 시작에 저장된 행(거래량 0 포함)이 있어야
+  연속이다. 빠진 분은 공급자의 무체결 생략과 수집 누락을 구분할 수 없어 공백으로 본다(얇은 종목은
+  잠정 상태로 남을 수 있다). 달력이 분류하지 못하는 날짜도 공백이다. 창 상수는 `session_segment_of`의
+  복사본이며 `tests/services/level_plans/test_outcomes.py`가 일치를 고정한다.
+- **페이지 고정 (hk 7974)**: 응답의 `evaluated_at`을 다음 페이지 요청의 `evaluated_at` 쿼리로 보내면
+  평가 시각이 고정되어, 그 시각 뒤에 관측·수신된 배치·분봉이 `total`, 행, 집계를 바꾸지 못한다.
+  코호트가 한 배치이면 응답에 `batch_id`가 있고(여러 배치이면 null), 이를 `batch_id` 쿼리로 함께 보내면
+  기본 코호트(최신 배치)는 완전히 고정된다. `batch_id`는 `evaluated_at` 없이 보낼 수 없다(422). 고정하지
+  않은 요청은 매번 최신 배치와 현재 시각으로 읽는다. 날짜·`run_id` 필터 코호트는 `evaluated_at`만으로
+  고정하며, 평가 시각 이전의 관측 시각으로 늦게 커밋된 배치는 그 코호트에 끼어들 수 있다. CLI는
+  `--evaluated-at`(과 `--batch-id`)로 같은 코호트를 다시 읽는다.
+- 수익률은 매수 지정가 대비 비율이며 순수익률은 왕복 10/25bp를 뺀 값이다.
+  손절·목표는 해당 레벨, 무효화는 봉 종가를 쓴다. 동시 충족은 청산 가격을 확정할 수 없어
+  수익률이 비어 있다. MFE와 MAE는 진입 이후 청산 사건 봉까지의 고가·저가를 매수 지정가 대비
+  부호 있는 백분율로 표시한다. 유리한 방향은 0 이상, 불리한 방향은 0 이하이며,
+  진입 이후 봉이 없으면 두 값 모두 비어 있다. 숫자는 10진 문자열이다.
+- 시장·보드·순위 구간(1–5, 6–10, 11–20, 21+)별로 판정 건수를 반환한다.
+  보드나 순위가 없는 플랜도 개별 행에는 남는다. 터치율 분모는 적격 봉이 있는 평가 대상,
+  목표 우선율 분모는 터치한 플랜이다. 평균은 값이 있는 행만 사용한다. 잠정(`pending`과
+  `collection_*` 사유) 행은 `counts`에만 들어가고 비율과 평균에는 들어가지 않는다.
 
 ### KRX 종가 결정 입력 (hk 7624)
 
@@ -2136,6 +2482,22 @@ KR 단축코드만(hk 6970): `validator.KR_SHORT_CODE`와 같은 `[0-9A-Z]{6}`�
 암호화폐 매수 후보는 저장 일봉 거래대금과 운영자 워치리스트를 사용한다.
 Binance의 일봉 범위는 USDT USD-M이다. 이 계좌 스냅샷은
 Binance 실보유를 제공하지 않으며 해당 범위는 `snapshot_unavailable`로 표시한다.
+
+**변경 감지 (hk 7911)**: `scripts.candidate_scoring_follower`는 최신 회차의
+보드 또는 운영자 워치리스트 종목에 한해 저장 입력의 수신·기록 시각을 확인한다.
+국내(KRX·NXT)와 미국(프리·정규·애프터)은 거래 시간 중 시장별 최소 5분,
+암호화폐는 최소 15분 간격으로만 다시 계산한다. 각 회차는 기존 빌더로
+현재 컷오프의 시점 기준 전체 스냅샷을 추가한다. 변경 회차의 `trigger`는
+`kind="change"`, `sources`(변경 저장소 목록), `symbols`(고유 종목 수),
+`base_run_id`를 담는다. CLI `build`는 `kind="schedule"`을 저장하며
+기존 회차의 payload에는 `trigger`가 없다. 커밋 뒤
+`scoring:runs:<market>` Redis 스트림에 `run_id`, `market`, `cutoff_at`,
+`trigger_kind`를 발행한다(약 1,000개 보존). 발행 실패는 로그에 남기며
+커밋된 스냅샷은 조회할 수 있다. 스케줄·변경 회차는 빌드와 동일한 PostgreSQL
+스냅샷에서 직전 30분 수신 기록의 종목별 해시를 내부에 저장한다. 다음 감지는
+지난 컷오프 이전에 수신됐지만 커밋이 늦어 당시 보이지 않았던 기록도 이 구간에서
+확인한다. 해시가 없는 이전 회차에는 기존 컷오프 경계를 적용한다. 이전 컷오프보다
+30분 넘게 앞선 수신 시각은 이 재확인 범위 밖이다.
 
 **보드 분리 (hk 7551, 정책 v4)**: 한 회차는 다섯 보드를 저장한다.
 - `buy`: 진입 후보. 주차 종목(`is_parking_instrument`, 459580·357870·SGOV·BIL)은
@@ -2201,16 +2563,30 @@ writer(`review.candidate_scoring_holdings`, broker `binance-usdm`, market
 Dagu 사본은 `deploy/dagu/at-candidate-scoring/
 at-candidate-scoring-binance-usdm.yaml`(미등록)이다.
 
+**점수 회차 → 레벨 플랜 (hk 7906)**: 회차는 레벨 플랜 생산자의 후보 원천이기도 하다.
+`deploy/dagu/at-candidate-scoring/at-candidate-scoring-{kr,us,crypto}.yaml`은 등록된
+OCI 일정(KR 평일 07:52·09:33·11:33·14:33·15:47·19:33 KST, US 평일 07:13·09:43·12:43·15:43 ET,
+crypto 매 2시간 :17)을 그대로 옮긴 미등록 사본으로, 보유 캡처(`account_value_snapshot
+--scoring-market … --commit`) → 점수 `build` → `scripts.build_level_plans --commit
+--from-scoring-run latest` 순서의 체인이다. 생산자는 회차의 매수·매도 보드를 후보로 쓰고
+계획 `inputs`에 `scoring_run_id`·`scoring_board`·`scoring_rank`·`scoring_score`를 남기며,
+읽기 API는 그 키로 `derived_level_plan`을 붙인다(레벨 플랜 절·`derived_level_plan` 항목).
+회차가 없거나 6시간보다 오래되면 생산자는 기존 스크리너 후보로 폴백한다. 점수·계획 규칙과
+주문 경로는 바뀌지 않는다.
+
 일일 계획과 같은 동점 평균 백분위 공식을 적용한다. 미관측 값과 표본이 1개인 요인은
 가중평균에서 제외하고 사유를 저장한다. 확인된 시장 경보는 후보를 순위에서
 제외한다. 정책 버전, 실제 가중치, 원시 요인 값과 시각, 점수와 동점 순위를
 보존한다. 회차는 시장, 일봉 출처 거래소, 컷오프 당시 정규 세션 상태,
 `as_of`를 기록한다. 초기 국내 보드는 KRX 일봉만 사용한다. 매수와 매도는
 각각 `buy_strength`와 `reduce_basis`를 기록한다. `data_readiness`는 시장에
-해당하는 정책 요인과 확인 대기 뉴스 링크를 분모로 삼고 관측 가능한 요인 수를
-분자로 삼는다. 대기 뉴스는 `pending_news`에 포함하고 채점에서 제외한다.
-컷오프 이후 링크가 갱신되어 당시 상태를 입증할 수 없으면
-`pending_news`와 `data_readiness`는 null이다.
+해당하는 정책 요인 수를 분모로 삼고 관측 가능한 요인 수를 분자로 삼는다
+(정책 v6, hk 8014). 확인 대기(미판정) 뉴스 링크는 분자와 분모 어디에도 넣지
+않고 `pending_news`에 별도 개수로만 기록하며 채점에서도 제외한다. 이전에는
+대기 뉴스가 분모에 들어가 최상위 급등 종목이 준비도 하한 미만으로 순위에서
+빠졌다. 컷오프 이후 링크가 갱신되어 당시 대기 상태를 입증할 수 없으면
+`pending_news`만 null이고 `data_readiness`는 요인 수로 계산된다. v6 이전에
+저장된 회차는 다시 쓰지 않는다.
 정책은 관측 준비도가 0.5 미만이거나 미상인 행을 순위 없이 저장한다.
 v3 매수 보드는 정책에 지정한 필수 가격 요인이 하나라도 없으면
 `required_factor_missing:<name>`을 기록한다. 시장별 첫 누락 요인은 정책 목록
@@ -2265,7 +2641,8 @@ Upbit 시장 경보 제외의 `detail`은 관측 상태(`upbit:warning`·`upbit:
   참여하고 `data_readiness`의 분모에서 빠진다. 검증되지 않은 요인이 보드를 통째로
   순위 없이 만들면 "게이트 추가"가 되기 때문이다.
 - **`rsi_5m`** (KR 전용, 가중치 1 → 0.5, buy −1·sell +1 — 일봉 `rsi`와 같은 방향):
-  hk 7790 저장소 `research.kr_rsi_5m`에서 **가장 늦은 닫힌** 5분 봉 RSI(14)를
+  hk 7790 저장소 `research.kr_rsi_5m`(마이그레이션 `20261202_hk7901_kr_rsi_5m`,
+  위 「KR 5분봉 RSI 관측 저장소」 절)에서 **가장 늦은 닫힌** 5분 봉 RSI(14)를
   쓴다(hk 7900). 닫힘이란 봉 종료(`bucket_start + 5분`)가 컷오프보다 엄격히 앞선
   것이다. 🔴 **그 봉 하나만 판단한다**: 그 봉의 행이 컷오프보다 엄격히 앞서
   수신(`first_received_at`)·저장(`stored_at`)되지 않았거나 수신이 봉 시작보다
@@ -2277,8 +2654,8 @@ Upbit 시장 경보 제외의 `detail`은 관측 상태(`upbit:warning`·`upbit:
   KRX를 NTX보다 먼저 쓴다. 결정 봉이 컷오프의 KST 세션 날짜가 아니면 `stale`이다.
   결정 봉의 첫 행의 `rsi`가 NULL·범위 밖이면(저장소의 `undefined_rsi` 등)
   `not_collected`이며 더 오래된 봉으로 대체하지 않는다. 최근 14일 안에 닫힌 봉이
-  없는 종목은 `not_collected`다. 표가 없는 DB(마이그레이션 전, SQLSTATE `42P01`,
-  hk 7901 전 운영 상태)는 회차를 실패시키지 않고 `source_state="not_collected"`이며
+  없는 종목은 `not_collected`다. 마이그레이션 미적용 DB(표 없음, SQLSTATE
+  `42P01`)는 회차를 실패시키지 않고 `source_state="not_collected"`이며
   모든 KR 행의 `rsi_5m`이 `not_collected`다.
 - **`sector_strength`** (KR·US, 가중치 1 → 0.5, buy +1·sell −1): hk 7325 뷰
   (`app/services/invest_sector_strength.py`)를 컷오프 기준으로 다시 계산한다
@@ -2304,12 +2681,74 @@ Upbit 시장 경보 제외의 `detail`은 관측 상태(`upbit:warning`·`upbit:
   `toss_ai`·`analyst_action`(Benzinga 등급·Naver 목표가)·`earnings_result`이고,
   관측의 `source`는 원 소스와 사건 참조(`benzinga:analyst_rating:evt-…`)다. 회차
   증거의 `first_stored_session_reason`은 여러 저장소의 합성이라 `not_tracked`다.
-- **선언만 된 슬롯**: `intraday_investor_flow`(hk 7826/7827, KR)는 소스 표가 아직
-  없어 아무것도 읽지 않는다. KR `factor_validation`에서
-  `source_state="not_collected"`이고 요인 값은 `missing`이며, KR 밖에서는
-  `not_applicable`이다. 0으로 채우지 않고 준비도 분모에도 넣지 않는다. 시장 적용
-  범위가 아닌 요인은 `not_applicable`다(예: KR 밖의 `rsi_5m`, 암호화폐의
-  `sector_strength`·`event_direction`).
+- **`intraday_move`** (KR·US·upbit, 가중치 1 → 0.5, buy +1·sell −1, hk 7912): 값은
+  `(P_now / P_ref) − 1`의 정확한 Decimal이고, `P_now`는 컷오프까지 **닫힌** 1분 봉의
+  최신 체결 종가, `P_ref`는 직전 정산 종가다. 일봉만 쓰던 점수가 세션 안에서 새
+  분봉이 들어올 때 움직이게 하는 요인이다(hk 7911의 분봉 추종 재구성).
+  - **읽는 표**: `research.kr_candles_1m`·`research.us_candles_1m`·
+    `public.crypto_candles_1m`뿐이다. `batch_id`가 backfill/promote 인 행은 최초
+    수신이 아니므로 버린다.
+  - **닫힘·수용**: `bar_start + 1분 + 10초 <= cutoff`이고 최초 수신
+    (`retrieved_at`, 크립토는 `coalesce(source_event_at, ingested_at)`, KRX 단일가
+    정정은 `revised_at`)이 컷오프보다 엄격히 앞서야 한다. 정정이 컷오프 뒤에
+    저장됐으면 원본 값을 쓴다(hk 7624의 `known_at` 규칙). 거래량 0 봉은 체결이
+    아니라 carry 라서 건너뛰고, 15분보다 오래된 봉은 읽지 않는다.
+  - **venue (KR)**: 컷오프가 든 세션의 venue다 — `session_segment_of`가 KRX
+    창(정규 09:00–15:30, 애프터 16:00–20:00)을 먼저 보므로 겹치는 09:00–15:20은
+    KRX, 15:40–20:00·08:00–08:50은 NXT다. 세션 밖(08:50–09:00·15:30–15:40 등)이거나
+    비거래일이면 행을 읽지 않고 전 종목 `stale`이다.
+  - **venue (US)**: 저장 표지는 KIS 창(`us_pre`/`us_regular`/`us_post`)에서 정하고,
+    그 창 안에서는 `US_DAY` 표지도 함께 받는다(데이마켓 봉은 달력이 있으면 US_DAY로
+    저장된다 — hk 6322). KIS 창 밖에서는 `US_DAY` 표지만 읽는다. 🔴 상장 거래소는
+    컷오프 시점에 증명된 행(`us_symbol_universe`가 `is_active`이고
+    `created_at < cutoff`·`updated_at < cutoff`)에서만 온다: 증명된 거래소의 행이
+    먼저이고, 같은 심볼의 다른 거래소 행이나 자동 등록 행은 섞지 않는다. 증명된
+    상장이 없으면 데이마켓 venue(`TOSS_INTEGRATED`·`KIS_DAY`)만 답할 수 있다. 한
+    시작 시각에 허용 venue가 여럿이면 상장 거래소 → `TOSS_INTEGRATED` → `KIS_DAY`
+    순서이고 `source`는 `intraday_move:<venue>`다.
+  - **P_ref (KR)**: 기준 세션은 **달력이 정한다** — 컷오프의 KST 날짜보다 엄격히
+    앞선 마지막 XKRX 세션이고, 달력이 답하지 못하면 기준이 없다(`not_collected`).
+    보이는 행에서 세션을 추론하지 않으므로 목요일 봉 하나만 있을 때 금요일 기준을
+    목요일로 늘리지 않는다. 그 세션의 `krx_official_daily` 행이 컷오프 이전에
+    수신됐으면 그 종가, 아니면 같은 세션의 정산된 `public.kr_candles_1d` KRX 봉이다
+    (정산 = `event_at`·최초 관측이 모두 컷오프 이전; 컷오프 뒤 재작성은 기존 일봉
+    PIT 재생으로 revision 이전 판본을 복원한다). 🔴 컷오프 당일 세션의 봉은 어떤
+    경우에도 P_ref가 아니다(hk 6245/hk 7624). US는 컷오프 아래 마지막 정산 정규장
+    종가, upbit는 마지막으로 끝난 UTC 일봉 종가다. P_ref가 없으면 `not_collected`다.
+  - **upbit 가용성**: `greatest(retrieved_at, coalesce(source_event_at,
+    ingested_at)) < cutoff`다 — 페이지를 나중에 받아 쓴 봉은 컷오프 시점에 없었으므로
+    `time_unproven`이고, 15분 stale 판정도 그 값을 쓴다(늦게 쓴 봉을 stale로 오인하지
+    않는다).
+  - **사유**: 세션 안에서 닫힌 체결 봉이 오늘 없으면 `not_collected`, 닫힌 봉이
+    있지만 어느 것도 컷오프 이전에 수용되지 않았으면 `time_unproven`, 15분 창 밖의
+    체결 봉이 **컷오프 이전에 수신되어** 있으면 `stale`이다. 그래서 컷오프 뒤에
+    처음 저장된 봉은 수집 증거가 아니다 — 과거 컷오프를 다시 계산할 때 첫 봉을
+    늦게 받은 종목이 `stale`(수집은 되는데 창 안에 없음)로 오인되지 않고
+    `not_collected`다. Binance는 이 레포에 분봉 표가 없어 `not_applicable`이다.
+  - `first_stored_session`은 그 시장 분봉 표가 컷오프 이전 수신으로 저장한 첫
+    세션이다 — **시장 전체** 기준이고 같은 최초 수신 규칙을 쓴다. 보드 후보가
+    바뀌어도 움직이지 않으며 `backfill`·`promote-` 행은 시작이 아니다(hk 7858의
+    검증 기준).
+- **장중 투자자 수급 (hk 8116)**: KR의 `intraday_investor_flow`는
+  `research.toss_investor_ranking_snapshots`와 순위 행을 읽는다. 컷오프 KST
+  날짜에 속하며 `ranked_at`과 `first_received_at`이 둘 다 컷오프보다 이른
+  최신 스냅샷을 외국인·기관의 매수·매도별로 각각 고른다. 네 목록이 모두 있고
+  각 투자자의 한 방향에만 종목이 한 번 나온 경우, 매수는 양수, 매도는 음수로
+  두 순거래대금을 합한다. Toss 금액은 총거래대금이 아닌 방향별 순액이다.
+  한 투자자가 양쪽 목록에 없거나 중복·상충하면 그 순액은 미상이다. 컷오프에
+  늦은 결정 후보는 `time_unproven`, 당일 목록이 불완전하고 과거 적격 목록에만
+  근거가 있으면 `stale`, 그 밖의 누락은 `not_collected`다. KR 밖은
+  `not_applicable`이다. 사용 행의 `provisional`은 기여한 순위 행의 스냅샷
+  플래그 중 하나라도 참이면 참이다. 요인 자체는 정책 가중치 0.5를 적용하며
+  준비도 분모는 검증된 요인으로 계산한다. 첫 저장 세션은 후보와 무관하게
+  두 시각이 컷오프보다 이른 외국인·기관 스냅샷 중 가장 이른 KST 날짜다.
+- **원천별 회차 개수 (hk 8116)**: `factor_source_counts`는 `rsi_5m`,
+  `sector_strength`, `event_direction`(Toss AI만), `intraday_investor_flow`별
+  고유 후보 종목 수를 저장한다. `loaded`는 읽기 범위에 입력 행이 있는 후보,
+  `usable_before_cutoff`는 원천 판정 후 값을 제공한 후보, `used`는 하나 이상의
+  저장 보드 행에서 해당 값을 점수에 반영한 종목이다. 섹터는 기존 일봉 정착·저장
+  필터가 적용된 읽기 범위로 센다. 수급은 선택된 당일 적격·시각 미증명 및 이전
+  세션 목록으로 센다. 기존 회차는 다시 쓰지 않는다.
 - **행별 판정 `provisional_factors` (hk 7900)**: 새 회차의 모든 보드 행은 정책의
   잠정 요인마다 하나의 판정을 저장한다 — `used`(값이 순위 검사를 통과해 잠정
   가중치로 들어감: `value`, `weight`(예: `"0.5"`), `source`, 라벨
@@ -2376,6 +2815,15 @@ DB 읽기 오류는 세부 내용 없이 503으로 반환한다.
   플랜 테이블이 없으면 `source_unavailable`이다. NXT 회차는 `kr_nxt`를 읽는다.
   Binance USD-M 회차의 사유는 `plan_product_unsupported`다. hk 7464의
   Binance 계획은 현물이다. 역사적 계획의 `valid_until`을 보존한다.
+- **`derived_level_plan` (hk 7906, 호환 확장)**: 회차 상세와 종목 상세의 **모든 보드 행**에
+  추가 필드가 붙는다. `derived_level_plan`은 `inputs.scoring_run_id`가 이 회차인 계획 중
+  (시장, 종목)마다 관측 시각·플랜 버전 내림차순 최신 하나이고, `scoring_run_id`와
+  `derived_after_cutoff: true`를 함께 싣는다 — 회차 **뒤에** 만든 계획이므로 시점 증거가
+  아니다. 없으면 `null` + `derived_level_plan_reason`(`no_plan_for_run`; 계획 표가 없으면
+  `source_unavailable`, Binance 회차는 `plan_product_unsupported`)이다. 위의 점시점
+  `level_plan`과 그 규칙은 바뀌지 않는다(컷오프 뒤 계획은 계속 `no_plan_proven_at_cutoff`).
+  계약 `contracts/candidate-scoring/v1/openapi.yaml`의 `BoardRow`에 두 필드와
+  `DerivedLevelPlan` 스키마가 더해졌고 예제도 같은 모양이다(v1 기존 필드·의미 불변).
 - 가격·금액·수량·관측 값은 정확한 십진 문자열이다. 점수와 백분위는 십진수로
   정확히 표현할 수 있으면 십진 문자열로, 순환소수는 저장된 정확한 분수 문자열로
   낸다. 준비도는 저장된 수치의 문자열 표현이다. 미상 점수·준비도·대기 뉴스·요인은
@@ -2619,6 +3067,42 @@ JSON 보고서를 표준 출력에만 쓰고, `--out` 은 새 파일 하나만 �
   (문서화된 테이프 형식으로 만든 합성 줄: 체결 가능·가격 부족·잔량 부족·행 없음·재연결 공백·결정 뒤 수신 행). 실데이터 값은
   운영 리더로 CLI 를 돌려 확인한다.
 
+### 후보 점수 빌드 시도 기록과 신선도 블록 (hk 8012)
+
+2026-12-02 07:52 KST KR 점수 빌드가 실패했지만(hk 8010) 보드는 12-01 회차를 그대로 보였다. 실패한 빌드는
+롤백되어 아무 흔적도 남기지 않았기 때문이다. 이제 모든 빌드 시도가 추가 전용 행을 남기고, 읽기가 그것을
+회차 옆에 보여 준다. 🔴 기록은 증거이지 권한이 아니다: 기록 쓰기가 실패하거나 표가 없어도 빌드·커밋은 막히지 않고
+막히면 안 된다(경고 로그만).
+
+- **표** `review.candidate_scoring_attempts`(마이그레이션 `20261202_hk8012_attempts`, 추가형): `id`, `market`,
+  `trigger_kind`(`schedule`|`change`), `cutoff_at`, `started_at`, `finished_at`, `outcome`(`stored`|`failed`),
+  `failure_reason`(닫힌 `database_error`|`timeout`|`build_error`), `exception_class`(예외 클래스 이름만, 메시지 없음, 100자 이하),
+  `run_id`(저장된 회차 FK). CHECK 가 `stored` ⇒ `run_id` 있음·실패 열 없음, `failed` ⇒ `run_id` 없음·사유와 클래스 있음을 강제한다.
+  UPDATE·DELETE·TRUNCATE 는 모든 역할에 거부, `at_app` 은 조건부 SELECT·INSERT 만(하드룰 18), downgrade 는 행이 있으면 거부한다.
+  어휘의 두 사본(코드 `attempts.py` 와 마이그레이션)은 테스트가 같은 값임을 고정한다.
+- **쓰기** `app/services/candidate_scoring/attempts.py::build_and_commit`: `scripts.candidate_scoring build`(`schedule`)와
+  팔로워(`change`)가 `build_run`+`commit` 대신 이것을 부른다. `stored` 행은 회차와 같은 트랜잭션(savepoint)에서 커밋되고,
+  실패하면 롤백 뒤 새 트랜잭션에서 `failed` 행을 쓰고 원래 예외를 그대로 다시 올린다(팔로워 종료 동작 불변).
+  🔴 한계: SIGKILL·OOM·프로세스 시간 초과로 죽은 빌드는 아무것도 남기지 않는다(시작 행을 먼저 쓰면 UPDATE 가 필요한데
+  추가 전용이다). 스냅샷 고정·`detect_changes` 의 실패는 빌드 시도가 아니라서 기록하지 않는다.
+- **입력 수신 시각** 회차 payload 의 `_receipt_digests.last_received_at`(`receipt_digests` 가 쓴다): 기존 30분 수신 창
+  (`RECEIPT_OVERLAP`) 안에서 추적 종목 전체·모든 수신 소스의 가장 늦은 수신 시각이다. 창 안에 수신이 없으면 null 이고
+  이 필드가 없던 시절 회차는 키 자체가 없다. 읽을 때 사유는 `no_receipt_in_window`(기록됨, 창 안에 없음) /
+  `not_recorded`(옛 회차)다. 변경 감지 로직은 이 값을 읽지 않는다.
+- **읽기 블록** `scoring_status`(`read_scoring_status(db, market)` 하나): `latest_run`(`run_id`·`session`·`cutoff_at`·`stored_at`·
+  `price_basis_at`·`price_basis_reason`·`last_input_received_at`·`last_input_received_reason`), `latest_attempt`(결과 불문 최신),
+  `latest_failed_attempt`, `attempts_reason`. 🔴 `latest_failed_attempt` 는 **미해소 실패**일 때만 값이다: 최신 실패 시도가
+  최신 회차의 `stored_at` 뒤에 끝났거나 회차가 없을 때. 실패 뒤 회차가 저장됐으면 이력일 뿐이라 null 이다.
+  `attempts_reason` 은 `latest_attempt` 가 null 인 이유(`source_unavailable`: 표 없음, `none_recorded`: 기록 없음).
+  같은 블록이 `GET /trading/api/candidate-scoring`(`scoring_status` 키), MCP `get_candidate_scoring`(같은 키),
+  v1 `GET .../runs`(`RunPage.scoring_status`, 선택 필드)에 실린다. 요청한 `run_id` 가 옛 회차여도 블록은 시장의 최신 상태다.
+  기존 v1 필드·의미는 그대로다(추가만). 회차가 하나도 없으면 기존대로 404 / `candidate_scoring_run_not_found` 이며
+  그 경우 실패 시도는 보이지 않는다(첫 회차 이전의 한계).
+- **후속(이 PR 밖)** Factortrail 보드 머리말은 이 블록을 읽어 "마지막 성공 회차 시각 + 그 뒤 실패" 를 보여야 한다.
+  보드가 PostgreSQL 을 직접 읽는 경로를 쓰려면 위 hk 7788 의 명시 표 목록에 이 표를 넣는 별도 추가형 마이그레이션이 필요하다.
+- **테스트** `tests/services/candidate_scoring/test_attempts.py`(실패 행·사유·회차 없음, HTTP 와 MCP 동일 블록, 수신 시각),
+  `test_attempts_db.py`(CI), `tests/test_hk8012_scoring_attempts_migration.py`, v1 계약 `test_candidate_scoring_v1_contract.py`.
+
 ### Factortrail live board PostgreSQL reader (hk 7788)
 
 Factortrail's live board may read AT PostgreSQL through the dedicated
@@ -2649,6 +3133,66 @@ Adding a table to the board's PostgreSQL reads requires an explicit table-list
 change in a new additive migration; do not broaden the role to schema-wide or
 future-table grants. Redis access for the board is governed separately by the
 Factortrail direct-read decision.
+### Toss investor flow and sector snapshots (hk 7826)
+
+`research.toss_investor_ranking_snapshots` and `research.toss_investor_ranking_rows`
+store the latest-business-day investor rankings from Toss OpenAPI as immutable
+snapshots. A snapshot is one `(investor, side, ranked_at)` view for market KR;
+`ranked_at` is the provider's `rankedAt`, and a null provider time or failed
+request creates no snapshot. Rows keep rank, the provider symbol, exact KRW
+`amount_krw`, and currency. The endpoint reports positive net traded value,
+not quantity, so the schema has no quantity field. `first_received_at` is our
+receipt time, `source` is `toss_openapi`, and `provisional` marks intraday
+foreign/institution data; the writer records a new snapshot only when that
+investor/side's provider time changes. It does not fill an unavailable result
+with zero rows or zero amounts.
+
+`research.toss_sector_tree_versions`, `research.toss_sectors`, and
+`research.toss_sector_members` preserve daily versions of the Toss sector tree
+and its symbol memberships. The version's SHA-256 identifies normalized tree
+content and is globally unique, so a tree seen before is not stored again.
+Sector IDs and
+symbols remain provider strings (current member collection is KR). A sector may
+have multiple member symbols, and a symbol may occur under multiple sectors.
+
+`research.toss_sector_ranking_snapshots` and `research.toss_sector_ranking_rows`
+store Toss rankings by market (`KR` or `US`), type (`TOP_GAINERS` or
+`MARKET_TRADING_AMOUNT`), and duration (`1d`, `1w`, `1mo`, `3mo`, `6mo`, or
+`1y`). Current collection is the KR `1d` pair of types. The endpoint does not
+return a provider timestamp, so `provider_time` is null with
+`provider_time_reason='not_provided'`; `first_received_at` is the local receipt
+time. The writer compares a normalized content hash with the latest snapshot
+for the same market/type/duration and appends only on change; the hash is not
+unique across history, so a previously seen state can be recorded again after
+the ranking changes away and returns. Ranking amounts, market caps, and change
+rates are exact numeric values; nullable provider amounts remain null, and
+currency is retained from each row. The endpoint shapes and provider timing
+rules follow the [Toss OpenAPI specification](https://openapi.tossinvest.com/openapi-docs/latest/openapi.json).
+
+All seven tables reject UPDATE, DELETE, and TRUNCATE with ALWAYS triggers.
+`at_marketdata_writer` receives INSERT on all seven tables, plus column SELECT
+on `id` only for `toss_investor_ranking_snapshots`,
+`toss_sector_tree_versions`, and `toss_sector_ranking_snapshots` so INSERT
+`RETURNING id` works. On `toss_sector_ranking_snapshots` it also receives
+column SELECT on `market`, `ranking_type`, `duration`, `content_sha256`, and
+`first_received_at` to recover the latest series state after restart. It gets
+It gets no other SELECT columns.
+`at_factortrail_reader` and `at_app` receive SELECT
+only, with the Factortrail grant conditional on both `at_factortrail_reader`
+and `factortrail_board_login` existing. The writer also receives `USAGE` on
+the three identity sequences so inserts can allocate IDs. Sector tree hashes
+remain globally unique. Sector ranking content hashes are not globally unique:
+the writer serializes each
+`(market, ranking_type, duration)` series within a transaction (advisory lock
+or equivalent), compares against that
+series' latest snapshot, and appends only when content changes. Thus A→B→A
+records the return to A. Downgrade
+locks the tables and refuses if any contains rows. These tables are storage only: the
+design-session decision `decision/2026-12-01/live-board-flows-sectors-transport`
+assigns scheduled collection to Fillwire, sets investor polling to 60 seconds
+in the 08:00–20:00 KST sessions and sector-tree polling to daily, and leaves
+factor scores unchanged until a same-symbol/same-time comparison justifies a
+new factor.
 
 ### 후보 이벤트 방향 입력 `event_direction` (hk 7859)
 
@@ -2698,7 +3242,7 @@ Naver 보고서는 `rr-<sha256(dedup_key)[:20]>`, Toss 신호는 `toss-ai:<baseD
 그래야 실패한 시도가 호출자 트랜잭션을 abort 시키지 않는다. 저장소 모양이 아직 맞지 않아 나는
 `ProgrammingError` 중 **sqlstate `42P01`(정의되지 않은 테이블)·`42703`(정의되지 않은 열)·
 `42501`(SELECT 권한 없음)** 만 missing 으로 처리하고, 그 밖의 `ProgrammingError` 는 숨기지 않고
-그대로 올린다. hk 7857 의 정의가 확정되면 이 상수·질의를 그 저장소에 맞춘다.
+그대로 올린다. hk 7857 저장소가 머지되면서 이 상수·질의는 그 표의 `observed_at`·`DATE` `base_date`·`ingested_at` 과 일치하며(`ingested_at < :cutoff` 도 요구한다), 그 형태는 `tests/services/toss_ai_signals/test_migration_shape.py` 가 고정한다(아래 「Toss AI signal store」 절).
 
 **배선 (hk 7900)**: 정책 v5 의 잠정 요인 `event_direction` 이 이 함수를 읽는다(`provisional.py`
 `_add_event_direction`, 위 「정책 v5」 절). 점수 회차·후보 순위만 읽고 주문·승인 경로는 이 값을
@@ -2706,3 +3250,153 @@ Naver 보고서는 `rr-<sha256(dedup_key)[:20]>`, Toss 신호는 `toss-ai:<baseD
 
 **테스트**: `tests/services/candidate_scoring/test_event_direction.py`(소스별·우선순위·세션 창·
 수신 지연 제외·missing vs neutral·KR/US·Toss 부재/모양 불일치), `..._db.py`(CI DB 왕복).
+### Toss AI signal store (hk 7857)
+
+`public.toss_ai_signals` and `public.toss_ai_signal_news` preserve the
+`at-toss-ai-signals-capture` DAG's `signals.jsonl[.gz]` lines as an
+append-only store. One signal row per capture `trace_id`: Toss `signalId`,
+product code, mapped `symbol` (KR 6-digit, or US DB dot symbol via
+`app/core/symbol.py`; unmapped codes stay stored with `symbol_reason`),
+`asset_type`, raw `signal_direction`, feed `category_type`/`investment_type`,
+provider time, `base_date`, `profit_loss_rate` as an exact decimal,
+reasoning/related-reasoning payloads. News rows are keyed `(trace_id, news_id)`
+with the provider id, source, agency, title and provider time. Detail lines
+carry the trace; feed entries join by explicit trace id, or by signal id to a
+detail trace proved in the same commit window — unmatched feed entries are
+counted, never guessed into traces, and the Toss signalId is never stored as a
+trace id. A numeric `profitLossRate` 0 is a value, not absence; a JSON float is
+kept exactly (`Decimal(repr(...))`) and `NaN`/`Infinity` are missing; a bare number
+keeps the provider's ratio scale and a percent string is divided by 100 once.
+
+**Column contract (shared with the hk 7856/7859 scoring path).**
+`app/services/candidate_scoring/event_direction.py` (hk 7859, wired into the
+hk 7856 provisional factor) reads `symbol`, `base_date`, `signal_direction`,
+`observed_at`, `first_received_at`, `ingested_at` from this table with
+`base_date = :day` (a Python `date`) and calls `base_date.isoformat()`, so:
+
+|column|meaning|
+|---|---|
+|`observed_at`|provider `createdAt` (UTC); raw kept in `observed_at_raw`|
+|`base_date`|provider `baseDate` as a SQL `DATE`; raw kept in `base_date_raw`|
+|`first_received_at`|receipt of the **detail line that supplied the signal**; later feed metadata can join before insertion|
+|`ingested_at`|when the loader committed the row (server `now()`)|
+
+`tests/services/toss_ai_signals/test_migration_shape.py` pins the names and the
+`DATE` type against `event_direction._TOSS_AI`.
+
+**Loader.** `scripts/load_toss_ai_signals.py --from-date --to-date [--commit]`
+is the manual lever (dry-run default, no DB session; `--commit` writes through
+`app/services/toss_ai_signals/store.py`, `ON CONFLICT DO NOTHING`, so a rerun
+inserts zero rows). Rules:
+
+- Any line whose `status` is not `200`/`ok`/absent, or that carries an `error`
+  key, is skipped before parsing — an error response with an object body is
+  never read as a detail.
+- Only complete, provable traces are committed. Feed-only traces are reported
+  as `feed_only_deferred`; a detail-only trace is held for
+  `DETAIL_FEED_GRACE` (60 min), so a feed line captured in a later tick can
+  still join it before the insert-only row is frozen.
+- The preceding KST day is read as join context, so a feed at 23:50 on D and
+  its detail at 00:05 on D+1 (or the reverse) still join. An absent context
+  file is allowed. Context read errors are reported in `summary.context` and
+  prevent the whole run from committing.
+- A run whose file read failed partway commits nothing
+  (`commit_skipped="read_failed"`); the next run retries the whole window.
+
+Residual limit: a feed line first captured after the grace window cannot
+complete an already committed detail-only row (the store is insert-only), so
+that row keeps `category_type`/`investment_type` NULL — the fields the feed
+would have supplied stay unknown rather than being back-filled.
+
+`deploy/dagu/at-toss-ai-signals/` is the unregistered copy running every 15
+minutes after the capture; the container mounts the host capture dir
+read-only. Both tables reject UPDATE/DELETE/TRUNCATE for every role; `at_app`
+gets conditional SELECT+INSERT; downgrade refuses on any row. Read-path
+indexes: `(first_received_at)`, `(symbol, first_received_at)`,
+`(symbol, observed_at)`.
+
+`get_toss_ai_signals(symbol=None, since=None, limit)` (DEFAULT only,
+`config/mcp_lane_allowlists/{kr,us}.txt` as `spec:toss-ai-signals`, advisory
+on the DEFAULT route) reads stored rows newest-receipt-first (ties break on
+`trace_id`) with nested news and labels every row as an external AI reference:
+source Toss, provider `createdAt`, our first receipt, `base_date`, direction,
+category, news. `since` filters our first receipt and must carry a timezone.
+
+`read_latest_signal_before(session, symbol, cutoff)` is the same rule as a
+reusable reader for callers that take one symbol: the latest row whose
+`observed_at`, `first_received_at` **and** `ingested_at` are at or before
+`cutoff`, mapped to +1 (`buy`-family) or -1 (`sell`-family); anything else is
+missing with a reason (`no_signal_before_cutoff`, `direction_unknown`). The
+`ingested_at` predicate is what makes a historical cutoff reproducible when the
+loader commits up to 15 minutes after the capture; `event_direction` applies the
+same predicate in its SQL. Rows without a parsable provider time never qualify
+(the MCP read still shows them). Missing is never zero.
+
+🔴 **Provisional reference input (hk 7858)**: a Toss AI signal is an external
+AI summary. It is reference evidence for scoring, never a verified fact and
+never an order basis: the MCP response carries `provisional=true`, and no
+policy, gate, approval or order path reads these tables.
+
+### KR 종목 퍼널 추적 — "왜 안 샀나"를 저장 데이터로 (hk 8013)
+
+KR 종목 하나를 세션별로 저장된 데이터만으로 추적해 단계마다 닫힌 사유 하나를 낸다. 🔴 읽기 전용이다: 모든 문장이 SELECT 이고
+`REPEATABLE READ READ ONLY` 스냅샷 하나(`retro_v1.envelope.read_snapshot`) 안에서만 돈다. 브로커·주문·승인·원장 쓰기·스케줄러·라이브 조회는 없다
+(`tests/services/kr_symbol_funnel/test_static_guard.py` 가 import 폐쇄와 SELECT 전용을 고정). 마이그레이션 없음.
+
+- **표면**: `app/services/kr_symbol_funnel/`(`vocabulary`·`rules`(순수)·`reader`(SELECT 전용)·`service.trace`·`render`), CLI
+  `scripts/kr_symbol_funnel.py`, DEFAULT 프로필 MCP 도구 `get_kr_symbol_funnel(symbols, date=None, sessions=None)`(무게이트, KR 레인 allowlist
+  `spec:kr-symbol-funnel`). CLI 와 MCP 는 같은 `service.trace` 의 같은 행을 낸다(`render.payload`: `rows`·`summary`).
+- **세션**: `nxt_pre`(NTX 08:00–08:50), `regular`(KRX 09:00–15:30), `nxt_after`(NTX 15:40–20:00), KST. 한 호출 최대 30종목.
+- **단계(순서)와 행**: `nxt_eligibility`, `collection_target`, `first_minute`, `candidate_scoring`, `level_plan`, `trigger_order`, 그리고 `verdict`.
+  행 키는 `symbol, date, session, stage, state, reason, known_at, missing_source, detail`. `state` ∈ `passed`·`blocked`·`unknown`·`not_reached`.
+  `blocked` 의 `reason` 은 닫힌 다섯 — `not_targeted | delayed | condition_not_met | policy_hold | order_unfilled`. `unknown` 은 `reason="unknown"` 이고
+  `missing_source` 가 답을 줄 소스를 이름으로 댄다(비면 거부). `verdict` 는 `passed` 가 아닌 첫 단계(`detail.blocking_stage`)이고 전부 통과하면 `passed`(= 샀다).
+- **단계 규칙**: ① `nxt_eligibility` — NXT 세션만 `kr_symbol_universe.nxt_eligible`(false=`not_targeted`, NULL·행 없음=`unknown`). ② `collection_target` — 저장된
+  분봉 행(`research.kr_candles_1m`, backfill·promote 배치 제외)이 있으면 통과, 같은 venue·세그먼트에 다른 종목 행이 있는데 이 종목에 행도 저장된 출처
+  (pick log·최초 포착·보유 스냅샷·고정 목록)도 없으면 `not_targeted`, 출처는 있는데 행이 없으면 `unknown`(수집기 `targets_report` 는 저장되지 않는다), 그 구간에 어떤 종목 행도 없으면 `unknown`.
+  ③ `first_minute` — 첫 닫힌 분의 수신 지연(`first_receipt − (first_bar+1분)`) > 600초면 `delayed`, 행 없음은 `unknown`; 첫 호가 시각은 `--book-tape-dir`(CLI, NXT 세션만)를 줄 때만 `detail` 에 붙는다.
+  ④ `candidate_scoring` — 세션 종료 전에 저장된 KR 점수 회차: 당일 회차에서 순위가 있으면 통과, 최신 회차 매수판에 없으면 `not_targeted`, 제외·시장위험이면 `policy_hold`,
+  `below_minimum_readiness` + 대기 뉴스면 `delayed`(hk 8014), 필수 요인 결측 등은 `unknown`(요인 이름을 소스에 적는다), 회차가 없으면 `unknown`(실패한 시도는 저장되지 않는다, hk 8012).
+  ⑤ `level_plan` — 세션 종료 전에 관측된 해당 시장(`kr`/`kr_nxt`)의 유효 계획: `active` 통과, `watch` 는 `vocabulary.PLAN_WATCH_REASON` 로 정책성(`policy_hold`)·지연(`delayed`)·데이터 결측(`unknown`)으로 접고,
+  배치는 있는데 계획이 없으면 `not_targeted`, 배치가 없으면 `unknown`. ⑥ `trigger_order` — `active` 계획만: hk 7974 `evaluate_plan_ids`(수집 연속성 규칙 그대로, 평가 시각 = min(지금, 세션 종료 + 30분))의 결과로
+  미접촉·연속 증명 → `condition_not_met`, 연속 미증명 → `delayed`, 접촉은 체결이 아니다(`touch, not a fill`). 세션 구간의 매수 주문 기록(kis/kiwoom 모의·kis/toss 실계좌 원장의 `filled_qty`·상태, E1 child)이 있으면 — `review.execution_ledger` 는 읽지 않는다(원장 raw SQL 금지 가드, #1175; 체결 증거는 주문 원장의 `filled_qty` 뿐이라 원장 부킹 전의 체결은 보이지 않는다):
+  체결 → 통과, 열림·부분·거절(브로커)·취소 → `order_unfilled`, E1 거부 → `policy_hold`; 접촉했는데 주문 기록이 없으면 `unknown`.
+- **원칙**: 저장된 근거로 증명되지 않는 것은 `unknown` + 소스 이름이며 0·미체결·미접촉으로 채우지 않는다. `known_at` 은 우리가 처음 받은 시각(수신·저장)이다.
+- **실행(운영 데이터)**: `DATABASE_URL=<reader> uv run python -m scripts.kr_symbol_funnel --date YYYY-MM-DD --symbols 005930,000660 [--sessions nxt_pre,regular] [--format md|json] [--out NEW_FILE] [--book-tape-dir DIR]`.
+  로컬·CI 테스트는 DB 에 닿지 않고(`tests/services/kr_symbol_funnel/`, `tests/scripts/test_kr_symbol_funnel_cli.py`, `tests/mcp_server/test_kr_symbol_funnel_tool.py`), 실데이터 표는 배포된 이미지로 설계 세션이 pi 에서 돌린다.
+- `level_plans.outcomes.evaluate_plan_ids` 는 `read_outcomes` 에서 꺼낸 함수다(동작 불변, 호출자가 스냅샷을 소유).
+
+### KR 사례 회고 스크립트 (hk 7995)
+
+`scripts/kr_case_retro.py`는 종목·거래일별 KR 사례 회고 표(각 입력이 우리에게 알려진 시각, 후보 점수 회차 행, 분봉 수집 범위,
+일봉, 레벨 플랜 존재 여부, hk 7589 세션 재생 요약)를 저장된 데이터에서 다시 만드는 읽기 전용 도구다. 모든 질의는
+`REPEATABLE READ READ ONLY` 트랜잭션 하나의 SELECT뿐이며(`tests/scripts/test_kr_case_retro.py`가 질의 집합·트랜잭션 순서·
+주문/브로커 import 부재를 고정), 쓰기·스케줄러·MCP 연결이 없다. 저장된 데이터가 답하지 못하는 값은 0이 아니라 `unknown`과 그 출처로
+표시한다. 첫 보고서: `docs/research/kr-case-retro-2026-12-01.md`.
+
+### Scored add-on sizing (hk 8080)
+
+The scoring run records sizing under `add_on_comparison.accounts[account_ref].add_ons[symbol]`.
+The KR-only `daily_plan.no_add_floor_pct` verdict and the ranking against new buys and
+cash take precedence. A rejected row retains its closed reason and zero amount.
+Only the winning add-on gets a sizing record.
+
+The scoring rule budgets estimated loss at `daily_plan.add_on_estimated_loss_budget_pct`
+of the account's net assets in the plan's quote currency (0.5% under
+`decision/2026-12-02/at-addon-loss-budget-0p5`). It deducts reserved loss for the
+same plan, then divides the remainder by the loss per unit at the first entry
+ceiling. The estimate uses the higher of the plan's stop and close invalidation,
+the existing level-plan slippage bound, and the scoring round-trip cost. Both
+tranches share the resulting quantity ceiling, which also respects confirmed
+orderable cash and the existing remaining symbol and sector notional caps. The
+quantity rounds down to the market step. The second condition requires the first
+fill and an unchanged thesis.
+
+The account comparison reports marked holdings, open buy and sell notional, and
+aggregate estimated loss where supported by the scoring inputs. A pending sell
+leaves current exposure intact. Cash from a fill enters sizing when the next run
+has confirmed orderable cash. Aggregate risk is informational. Under the rule-only
+scope, the
+existing live valuation snapshot supplies net assets and valuation cash, but
+does not prove orderable cash or open orders. Unknown inputs remain null and
+size the add-on at zero with a reason. Sizing is scoring evidence.

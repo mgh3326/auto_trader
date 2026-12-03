@@ -28,6 +28,7 @@ tests/mcp_server/test_investment_report_create_handler.py
 tests/mcp_server/test_kis_live_tool_descriptions.py
 tests/mcp_server/test_kis_mock_terminal_registration.py
 tests/mcp_server/test_kr_flow_signals.py
+tests/mcp_server/test_kr_symbol_funnel_tool.py
 tests/mcp_server/test_live_prompt_profile_contract.py
 tests/mcp_server/test_market_normalization.py
 tests/mcp_server/test_mirror_counterfactual_tool.py
@@ -43,6 +44,7 @@ tests/mcp_server/test_session_bootstrap_profile_sections.py
 tests/mcp_server/test_shared_converters.py
 tests/mcp_server/test_support_resistance_single_source.py
 tests/mcp_server/test_support_resistance_tick_precision.py
+tests/mcp_server/test_toss_ai_signals_tool.py
 tests/mcp_server/test_toss_proposal_accounts.py
 tests/mcp_server/test_upbit_exec_candidates_tool.py
 tests/mcp_server/test_us_peers_iv_tools.py
@@ -153,11 +155,14 @@ tests/scripts/test_dagu_news_shadow_dag.py
 tests/scripts/test_dagu_official_events_dags.py
 tests/scripts/test_dagu_snapshot_refresh_dags.py
 tests/scripts/test_dagu_terminal_reconcile_dag.py
+tests/scripts/test_dagu_toss_ai_signals_dag.py
 tests/scripts/test_dagu_toss_fill_poll_dag.py
 tests/scripts/test_dagu_us_premarket_forward.py
 tests/scripts/test_daily_candle_and_night_sweep_clis.py
 tests/scripts/test_deploy_ci_gate_anonymous.py
+tests/scripts/test_kr_symbol_funnel_cli.py
 tests/scripts/test_list_recent_watch_events_cli.py
+tests/scripts/test_load_toss_ai_signals_cli.py
 tests/scripts/test_mcp_tool_usage_audit.py
 tests/scripts/test_mock_data_refresh.py
 tests/scripts/test_mock_signal_fanout.py
@@ -246,11 +251,15 @@ tests/services/buy_gate_ab_shadow/test_v2_server_guards.py
 tests/services/candidate_scoring/test_arm_comparison.py
 tests/services/candidate_scoring/test_arm_comparison_db.py
 tests/services/candidate_scoring/test_arm_rules.py
+tests/services/candidate_scoring/test_attempts.py
+tests/services/candidate_scoring/test_attempts_db.py
 tests/services/candidate_scoring/test_binance_usdm_positions.py
 tests/services/candidate_scoring/test_board_reasons.py
 tests/services/candidate_scoring/test_boards.py
 tests/services/candidate_scoring/test_early_detection.py
 tests/services/candidate_scoring/test_early_detection_db.py
+tests/services/candidate_scoring/test_follower.py
+tests/services/candidate_scoring/test_follower_db.py
 tests/services/candidate_scoring/test_provisional_factors.py
 tests/services/candidate_scoring/test_provisional_factors_db.py
 tests/services/candidate_scoring/test_provisional_reasons.py
@@ -418,6 +427,7 @@ tests/services/test_journal_exit_correction.py
 tests/services/test_journal_exit_correction_db.py
 tests/services/test_kis_mock_holdings_reconciler.py
 tests/services/test_kis_mock_inference_expiry_db.py
+tests/services/test_kis_mock_level_plan_holdings_balance.py
 tests/services/test_kis_mock_terminal_expiry.py
 tests/services/test_kis_news_shadow.py
 tests/services/test_kr_news_collector.py
@@ -501,6 +511,7 @@ tests/test_fundamentals_helpers.py
 tests/test_get_ohlcv_end_date_cutoff.py
 tests/test_hk4902_drop_unused_tables_migration.py
 tests/test_hk6968_news_findings.py
+tests/test_hk8012_scoring_attempts_migration.py
 tests/test_intraday_order_review_jobs.py
 tests/test_invest_account_panel_router.py
 tests/test_invest_api_crypto_router.py
@@ -664,6 +675,7 @@ tests/test_yahoo_ohlcv_cache.py
 tests/unit/scripts/test_backfill_daily_candles.py
 tests/unit/services/daily_candles/test_constants.py
 tests/unit/services/daily_candles/test_fetch_recent_query.py
+tests/unit/services/daily_candles/test_kr_daily_bars.py
 tests/unit/services/daily_candles/test_repository.py
 tests/unit/services/daily_candles/test_toss_ohlcv_daily_adjusted.py
 tests/upbit_public_read_model/test_trades_cache.py

@@ -47,14 +47,21 @@ logger = logging.getLogger(__name__)
 # (count == 2, end is None) serves from it without opening a session, so N
 # symbols cost 1 batched SELECT instead of N. Fail-open: miss means "not
 # prefetched", never a DB statement.
-_KR_BATCH_CACHE: ContextVar[dict[str, object] | None] = ContextVar(
+_KR_BATCH_CACHE: ContextVar[tuple[dict[str, object | None], bool] | None] = ContextVar(
     "kr_batch_cache", default=None
 )
 
 
-def install_kr_batch_cache(frames: dict[str, object | None]) -> None:
-    """Install a request-scoped KR frame map for count == 2 lookups."""
-    _KR_BATCH_CACHE.set(dict(frames))
+def install_kr_batch_cache(
+    frames: dict[str, object | None], *, require_latest_closed: bool
+) -> None:
+    """Install a request-scoped KR frame map for count == 2 lookups.
+
+    ``require_latest_closed`` records the gate the frames were built with: a
+    strict frame may serve a relaxed caller, never the other way round (hk
+    7647 review — the flag must not depend on two independent gates agreeing).
+    """
+    _KR_BATCH_CACHE.set((dict(frames), require_latest_closed))
 
 
 def clear_kr_batch_cache() -> None:
@@ -66,6 +73,12 @@ def clear_kr_batch_cache() -> None:
 # consumers (``market_data_indicators`` and ``get_ohlcv``) share one source of
 # truth for the frame shape.
 OHLCV_COLUMNS = ["date", "open", "high", "low", "close", "volume", "value"]
+
+# Exchanges whose daily store only ever holds *settled* bars (hk 7647): every
+# KR writer drops a bar dated on the run's KST day, so the store's newest KR
+# row is the previous session until the next day's sync. US bars settle at the
+# same-day close and are written on their own session day.
+SETTLED_ONLY_EXCHANGES = frozenset({"XKRX"})
 
 
 @lru_cache(maxsize=4)
@@ -134,6 +147,29 @@ def kr_daily_bar_may_be_forming(now: datetime.datetime | None = None) -> bool:
     return current.time() < KRX_DAILY_CACHE_CUTOFF
 
 
+def latest_settled_session(
+    exchange: str, now: datetime.datetime | None = None
+) -> datetime.date | None:
+    """Most-recent session whose daily bar may exist in the store as settled.
+
+    For ``SETTLED_ONLY_EXCHANGES`` (XKRX) the latest *closed* session is
+    stepped back one session when it is the run's own KST day: hk 7647 writers
+    never store a same-day KR bar, so a store holding the previous session's
+    close is as fresh as it can be until the next day's sync writes today's
+    settled bar (hk 6245/7647). Other exchanges are unchanged.
+    """
+    latest = latest_exchange_session(exchange, now=now)
+    if latest is None or exchange not in SETTLED_ONLY_EXCHANGES:
+        return latest
+    if latest < _coerce_kst(now).date():
+        return latest
+    try:
+        cal = get_calendar(exchange)
+        return pd.Timestamp(cal.previous_session(pd.Timestamp(latest))).date()
+    except Exception:
+        return None
+
+
 def last_final_session_kr(now: datetime.datetime | None = None) -> datetime.date | None:
     """Most recent XKRX session whose daily bar is final (15:35 KST cutoff).
 
@@ -169,6 +205,10 @@ def drop_forming_daily_rows(
     never persisted into ``kr/us_candles_1d`` as an authoritative daily row.
     ``market`` is ``'kr'`` or ``'us'``. If the last final session cannot be
     determined, the frame is returned unchanged (best-effort write-back).
+
+    🔴 KR writers use ``daily_candles.kr_daily_bars.drop_same_day_kr_rows``
+    instead (hk 7647): a KRX day is final only from the next KST date, so this
+    15:35-cutoff view must not gate a KR write.
     """
     if frame is None or frame.empty:
         return frame
@@ -203,16 +243,35 @@ def cache_is_fresh_equity(
     rows: list[DailyCandleRow],
     exchange: str,
     now: datetime.datetime | None = None,
+    *,
+    require_latest_closed: bool = False,
 ) -> bool:
-    """Cache is fresh if the newest row covers the latest closed exchange session.
+    """Cache is fresh if the newest row covers the expected session.
 
-    For KR this encodes the 15:30 KST (06:30 UTC) session close of ``XKRX`` —
-    a row timestamped after the latest session's close satisfies the rule.
-    ``now`` is injectable for tests; defaults to the real clock.
+    Candle-frame consumers (``get_ohlcv`` and indicator reads) accept the
+    latest *settled* session: hk 7647 writers never store a same-day KR
+    bar, so for ``XKRX`` a store holding the previous session's close is as
+    fresh as it can be from the 15:30 KST close until the next day's sync
+    (``latest_settled_session``). Otherwise the store would miss on every
+    call and issue a live KIS fetch that can never be cached.
+
+    ``require_latest_closed=True`` keeps the strict latest-closed-session rule
+    for callers that use the close as a *price* (``get_holdings`` values KR
+    positions at ``cached["close"].iloc[-1]`` with no as-of marker; its batch
+    prefetch installs the request cache under this same flag): those
+    must mismatch and fall through to a live quote rather than silently value
+    the position at yesterday's close for the rest of the session.
+
+    US (``XNYS``) bars settle on their own session day, so both rules agree
+    there. ``now`` is injectable for tests; defaults to the real clock.
     """
     if not rows:
         return False
-    latest_session = latest_exchange_session(exchange, now=now)
+    latest_session = (
+        latest_exchange_session(exchange, now=now)
+        if require_latest_closed
+        else latest_settled_session(exchange, now=now)
+    )
     if latest_session is None:
         return False
     latest_row = max(r.time_utc for r in rows)
@@ -263,6 +322,7 @@ async def cache_first_kr(
     end: datetime.datetime | None = None,
     *,
     now: datetime.datetime | None = None,
+    require_latest_closed: bool = False,
 ) -> pd.DataFrame | None:
     """DB-first read for KR daily candles. Returns ``None`` on miss/stale/error.
 
@@ -279,6 +339,12 @@ async def cache_first_kr(
     Fail-open: any DB/calendar exception is logged and swallowed, returning
     ``None`` so the caller's live path serves.
 
+    The freshness gate accepts the latest *settled* session (hk 7647) because
+    no writer stores a same-day KR bar — pass ``require_latest_closed=True``
+    when the caller uses the newest close as a **price** (``get_holdings``),
+    so it falls through to a live quote instead of valuing a position at
+    yesterday's close.
+
     ``end`` is currently a forward-compatibility placeholder: when non-None
     (historical query), the cache is bypassed and ``None`` is returned, so
     the caller's live path can apply the historical end-date filter.
@@ -291,10 +357,11 @@ async def cache_first_kr(
     try:
         if end is None and count == 2 and now is None:
             batched = _KR_BATCH_CACHE.get()
-            if batched is not None and symbol in batched:
-                cached_frame = batched[symbol]
-                # None means the batch already proved miss/stale: no DB stmt.
-                return cached_frame  # type: ignore[return-value]
+            if batched is not None:
+                frames, cached_strict = batched
+                if symbol in frames and (cached_strict or not require_latest_closed):
+                    # None means the batch already proved miss/stale: no DB stmt.
+                    return frames[symbol]  # type: ignore[return-value]
         if kr_daily_bar_may_be_forming(now):
             # ROB-639: intraday KRX — serve live so today's forming bar is
             # included (parity with the pre-DB-first live path).
@@ -311,7 +378,12 @@ async def cache_first_kr(
             cached = await repo.fetch_recent(
                 market=MarketKey.KR, symbol=symbol, partition=partition, count=count
             )
-            if len(cached) >= count and cache_is_fresh_equity(cached, "XKRX", now=now):
+            if len(cached) >= count and cache_is_fresh_equity(
+                cached,
+                "XKRX",
+                now=now,
+                require_latest_closed=require_latest_closed,
+            ):
                 logger.debug(
                     "daily_candles cache hit market=kr symbol=%s rows=%d",
                     symbol,
@@ -404,9 +476,11 @@ async def write_back_kr(
 ) -> int:
     """Write a freshly fetched KR daily frame back into ``kr_candles_1d``.
 
-    Rows whose session is not yet final (today's forming intraday bar) are
-    dropped before the upsert so a partial bar is never persisted as an
-    authoritative daily row.
+    Rows whose KST session day is the run's KST today are dropped before the
+    upsert: a KST trading day is still trading on its own date (after-market
+    included), so its bar is not the settled close and only the daily sync may
+    store it, once a later run sees it settled. Reads elsewhere still serve the
+    live frame to their caller.
 
     Best-effort: any error is swallowed and logged so that write-back
     failures never propagate to the caller's read path. Returns the number
@@ -417,15 +491,25 @@ async def write_back_kr(
     try:
         from app.core.db import AsyncSessionLocal
         from app.services.daily_candles.converters import frame_to_rows
+        from app.services.daily_candles.kr_daily_bars import (
+            drop_same_day_kr_rows,
+            kr_run_date,
+        )
         from app.services.daily_candles.repository import (
             DailyCandlesRepository,
             MarketKey,
         )
 
-        frame = drop_forming_daily_rows(frame, market="kr", now=now)
-        repo_rows = frame_to_rows(
-            frame, symbol=symbol, partition=partition, source=source
+        repo_rows, dropped = drop_same_day_kr_rows(
+            frame_to_rows(frame, symbol=symbol, partition=partition, source=source),
+            run_date=kr_run_date(now),
         )
+        if dropped:
+            logger.debug(
+                "write_back_kr dropped %d same-day row(s) symbol=%s",
+                dropped,
+                symbol,
+            )
         if not repo_rows:
             return 0
         async with AsyncSessionLocal() as session:
@@ -518,6 +602,7 @@ async def write_back_us(
 
 __all__ = [
     "OHLCV_COLUMNS",
+    "SETTLED_ONLY_EXCHANGES",
     "cache_first_kr",
     "cache_first_us",
     "cache_is_fresh_crypto",
@@ -530,6 +615,7 @@ __all__ = [
     "last_final_session_kr",
     "last_final_session_us",
     "latest_exchange_session",
+    "latest_settled_session",
     "rows_to_frame",
     "write_back_kr",
     "write_back_us",

@@ -463,6 +463,7 @@ class SectorStrengthSnapshot:
     event_at: datetime | None
     points: dict[str, SectorStrengthPoint]
     first_stored_session: date | None
+    loaded_symbols: frozenset[str] = frozenset()
 
 
 def _settlement_at(market: str, day: date) -> datetime | None:
@@ -528,7 +529,11 @@ async def sector_strength_at(
         text(sql),
         {"known_at": known_at, "settled_through": settled_through},
     )
-    members = _read_members(result.mappings().all())
+    rows = result.mappings().all()
+    loaded_symbols = frozenset(
+        row["symbol"] for row in rows if row["session_date"] is not None
+    )
+    members = _read_members(rows)
     for member in members.values():
         for day in list(member.bars):
             settled = _settlement_at(market, day)
@@ -548,7 +553,14 @@ async def sector_strength_at(
     event_at = _settlement_at(market, view.as_of) if view.as_of else None
     if view.state != "ready" or view.as_of is None or event_at is None:
         return SectorStrengthSnapshot(
-            market, view.state, view.reason, None, None, {}, first_stored
+            market,
+            view.state,
+            view.reason,
+            None,
+            None,
+            {},
+            first_stored,
+            loaded_symbols,
         )
     groups: dict[str, list[_Member]] = defaultdict(list)
     for member in members.values():
@@ -578,5 +590,12 @@ async def sector_strength_at(
         for member in group:
             points[member.symbol] = point
     return SectorStrengthSnapshot(
-        market, view.state, view.reason, view.as_of, event_at, points, first_stored
+        market,
+        view.state,
+        view.reason,
+        view.as_of,
+        event_at,
+        points,
+        first_stored,
+        loaded_symbols,
     )

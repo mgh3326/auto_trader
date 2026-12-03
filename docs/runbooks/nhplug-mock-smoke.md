@@ -92,7 +92,7 @@ MCP 서버가 `NH_MOCK_MCP_ENABLED=true` 일 때 DEFAULT 프로필에만 아홉 
 ### 사전 조건 (운영자)
 
 1. #711 마이그레이션(`20260926_task711_nhplug_dispatch`) 적용, 키 버전 표 v1 을 운영자 역할로 등록(설계 §8 D-KEY), 해당 `NHPLUG_STAGE2_ROOT_SECRET_V1` 을 MCP 서버 런타임에 배치.
-2. 설계 §8 차단 조건(B-DB·B-HOST·B-VENDOR)을 확인한 뒤에만 `NHPLUG_STAGE2_{KEY,TIME,DB,HOST,VENDOR}_CONFIRMED=true`, `NHPLUG_MOCK_ENABLED=true`, `NH_MOCK_MCP_ENABLED=true` 를 켠다. 자격증명 `NHPLUG_APP_KEY`·`NHPLUG_APP_SECRET`·`NHPLUG_MOCK_ACCOUNT_NO` 는 운영자가 런타임 env 에 둔다(도구는 누락 시 키 **이름만** 보고).
+2. `NHPLUG_MOCK_ENABLED=true`, `NH_MOCK_MCP_ENABLED=true` 를 켠다(둘 다 기본 off; 운영자 결정 `decision/2026-12-02/at-nh-mock-gates-simplified` 로 B-DB·B-HOST·B-VENDOR 전제 확인 플래그 `NHPLUG_STAGE2_{KEY,TIME,DB,HOST,VENDOR}_CONFIRMED` 는 폐지됐고 설정해도 효과가 없다). 자격증명 `NHPLUG_APP_KEY`·`NHPLUG_APP_SECRET`·`NHPLUG_MOCK_ACCOUNT_NO` 는 운영자가 런타임 env 에 둔다(도구는 누락 시 키 **이름만** 보고).
 3. KRX 정규장 중. 테스트 종목·가격을 정해 둔다: 예) `005930` 1주, 가격은 `get_quote` 현재가 대비 약 −20% 이면서 **하한가 이내**, 호가 단위에 맞춘 값(체결되지 않을 만큼 멀리).
 4. 멱등키 세 개를 미리 정해 기록한다(16–64자 `[A-Za-z0-9_-]`, 예: `ltref849-place-20261001a`). **재시도는 반드시 같은 키로**. 새 키로 다시 보내면 중복 주문 위험이 있으며, 대부분은 진행 중 예약(`in_flight_order_exists`)이 막는다.
 

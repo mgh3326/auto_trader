@@ -223,7 +223,15 @@ from app.models.rung_reason_vocabulary import RUNG_VOID_REASON_GROUPS, sql_in_li
 # v85 (hk 7369): insert-only trigger guard for review.binance_usdm_income, loaded
 # from the production migration 20261129_hk7369_usdm_income.
 # v86 (hk 7456): v4 KIS US day shadow journal guards and frozen account seed.
-SCHEMA_BOOTSTRAP_VERSION = 86
+# v87 (hk 8004): review.execution_intents gains the level plan binding columns
+# (ADD COLUMN IF NOT EXISTS for a persistent test DB) and the two replaced v3
+# CHECKs, loaded from the production migration 20261202_hk8004_level_intent.
+# It must run after the hk 6991 v3 CHECKs it replaces.
+# v88 (hk 8063): review.execution_intents gains the level plan reduce columns
+# (leg, delivery) and the two v3 CHECKs are replaced again, loaded from the
+# production migration 20261202_hk8063_reduce_intent. It must run after the
+# hk 8004 CHECKs it replaces.
+SCHEMA_BOOTSTRAP_VERSION = 88
 
 # ---- constraints + enums (moved verbatim from conftest.py) ----
 MARKET_VALUATION_SOURCE_CHECK_NAME = "ck_market_valuation_snapshots_source"
@@ -2784,6 +2792,48 @@ def _hk6991_intent_v3_ddl() -> tuple[str, ...]:
 _DDL_STATEMENTS = _DDL_STATEMENTS + _hk6991_intent_v3_ddl()
 
 
+def _hk8004_level_plan_intent_ddl() -> tuple[str, ...]:
+    """hk 8004 DDL, read from the production migration (one source)."""
+    import importlib.util
+    from pathlib import Path
+
+    path = (
+        Path(__file__).resolve().parents[1]
+        / "alembic/versions/20261202_hk8004_level_intent.py"
+    )
+    spec = importlib.util.spec_from_file_location(
+        "hk8004_level_plan_intent_migration", path
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.ALTER_DDL
+
+
+_DDL_STATEMENTS = _DDL_STATEMENTS + _hk8004_level_plan_intent_ddl()
+
+
+def _hk8063_level_reduce_intent_ddl() -> tuple[str, ...]:
+    """hk 8063 DDL, read from the production migration (one source)."""
+    import importlib.util
+    from pathlib import Path
+
+    path = (
+        Path(__file__).resolve().parents[1]
+        / "alembic/versions/20261202_hk8063_level_reduce_intent.py"
+    )
+    spec = importlib.util.spec_from_file_location(
+        "hk8063_level_reduce_intent_migration", path
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.ALTER_DDL
+
+
+_DDL_STATEMENTS = _DDL_STATEMENTS + _hk8063_level_reduce_intent_ddl()
+
+
 # --------------------------------------------------------------------------- #
 # ROB-534 — Toss symbol master columns. Conditional ALTER (per-column probe)  #
 # so persistent local DBs don't take unconditional AccessExclusive locks on   #
@@ -3222,6 +3272,62 @@ def _hk7095_daily_receipt_ddl() -> tuple[str, ...]:
 _DDL_STATEMENTS = _DDL_STATEMENTS + _hk7095_daily_receipt_ddl()
 
 
+_INTENT_CHECK_STATEMENT = re.compile(
+    r"ALTER TABLE review\.execution_intents "
+    r"(DROP CONSTRAINT IF EXISTS|ADD CONSTRAINT) (ck_\w+)\b"
+)
+
+
+def _each_intent_check_once(statements: tuple[str, ...]) -> tuple[str, ...]:
+    """Keep only the last ``DROP``/``ADD`` of every ``review.execution_intents`` CHECK.
+
+    hk 5441, hk 6991, hk 8004 and hk 8063 each redefine the same intent CHECKs, and
+    ``ADD CONSTRAINT ... CHECK`` validates the rows already stored. Replaying the
+    generations in order would put an older, narrower definition in front of
+    the final one: a database that already holds a v3 intent fails
+    ``schema_version IN (1, 2)`` before hk 6991 widens it, one that holds a
+    level plan intent fails the daily-plan-only v3 shape before hk 8004 replaces it,
+    and one that holds a reduce intent fails the buy-only level plan shape before
+    hk 8063 replaces it.
+    The final definition is the only one that has to run. Every other statement,
+    the CHECKs only one migration defines and the order, is unchanged.
+    """
+    last_add: dict[str, int] = {}
+    for index, statement in enumerate(statements):
+        match = _INTENT_CHECK_STATEMENT.match(statement)
+        if match and match.group(1) == "ADD CONSTRAINT":
+            last_add[match.group(2)] = index
+    first_kept: dict[str, int] = {}
+    for name, add_index in last_add.items():
+        # ``_swap_check`` drops the name right before it adds it: keep that pair.
+        first_kept[name] = add_index
+        for index in range(add_index - 1, -1, -1):
+            match = _INTENT_CHECK_STATEMENT.match(statements[index])
+            if match and match.group(2) == name:
+                if match.group(1) == "DROP CONSTRAINT IF EXISTS":
+                    first_kept[name] = index
+                break
+    return tuple(
+        statement
+        for index, statement in enumerate(statements)
+        if not (
+            (match := _INTENT_CHECK_STATEMENT.match(statement))
+            and match.group(2) in last_add
+            and index < first_kept[match.group(2)]
+        )
+    )
+
+
+def installable_ddl() -> tuple[str, ...]:
+    """What ``apply_test_schema`` runs and ``schema_content_hash`` hashes.
+
+    ``_DDL_STATEMENTS`` is the raw accumulation (statements are appended after this
+    function is defined); the superseded intent CHECK replays are left out here, at
+    the one place both readers share.
+    """
+    return _each_intent_check_once(_DDL_STATEMENTS)
+
+
 def schema_content_hash() -> str:
     """SHA256 hex of the bootstrap version + the DDL tuple.
 
@@ -3229,7 +3335,7 @@ def schema_content_hash() -> str:
     changes the sentinel hash so a persistent local DB re-bootstraps exactly
     once.
     """
-    payload = f"{SCHEMA_BOOTSTRAP_VERSION}\n" + "\n".join(_DDL_STATEMENTS)
+    payload = f"{SCHEMA_BOOTSTRAP_VERSION}\n" + "\n".join(installable_ddl())
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
@@ -3367,7 +3473,7 @@ async def apply_test_schema(conn) -> None:
     await _ensure_alpaca_paper_ledger_account_mode_constraint(conn)
     await _ensure_order_proposals_account_mode_constraint(conn)
 
-    for stmt in _DDL_STATEMENTS:
+    for stmt in installable_ddl():
         await conn.execute(text(stmt))
     await _assert_approval_dispatch_schema_contract(conn)
 
@@ -3389,6 +3495,25 @@ def _hk7302_krx_short_ddl() -> tuple[str, ...]:
 
 
 _DDL_STATEMENTS = _DDL_STATEMENTS + _hk7302_krx_short_ddl()
+
+
+def _hk8035_kr_program_ddl() -> tuple[str, ...]:
+    """hk 8035 insert-only guard DDL, read from the production migration (one source)."""
+    import importlib.util
+    from pathlib import Path
+
+    path = (
+        Path(__file__).resolve().parents[1]
+        / "alembic/versions/20261202_hk8035_kr_program_trading.py"
+    )
+    spec = importlib.util.spec_from_file_location("hk8035_kr_program_migration", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.GUARD_DDL
+
+
+_DDL_STATEMENTS = _DDL_STATEMENTS + _hk8035_kr_program_ddl()
 
 
 def _hk7356_upbit_exec_candidates_ddl() -> tuple[str, ...]:
@@ -3446,3 +3571,22 @@ def _hk7464_level_plans_ddl() -> tuple[str, ...]:
 
 
 _DDL_STATEMENTS = _DDL_STATEMENTS + _hk7464_level_plans_ddl()
+
+
+def _hk7857_toss_ai_signals_ddl() -> tuple[str, ...]:
+    """hk 7857 insert-only guard DDL, read from the production migration (one source)."""
+    import importlib.util
+    from pathlib import Path
+
+    path = (
+        Path(__file__).resolve().parents[1]
+        / "alembic/versions/20261201_hk7857_toss_ai_signals.py"
+    )
+    spec = importlib.util.spec_from_file_location("hk7857_toss_ai_migration", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.GUARD_DDL
+
+
+_DDL_STATEMENTS = _DDL_STATEMENTS + _hk7857_toss_ai_signals_ddl()

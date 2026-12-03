@@ -54,6 +54,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any
@@ -82,6 +83,15 @@ _TOKEN_PARAM_RE = re.compile(r"token=[^&\s]*")
 
 DEFAULT_TIMEOUT_S = 15.0
 DEFAULT_PAGE_SIZE = 50
+
+# The provider caps /api/v2/news pages at 25 rows no matter what pageSize we
+# ask for (observed 2026-12-01: pageSize=50 and pageSize=100 both return at
+# most 25 rows). A page shorter than this is a short page and ends a paged
+# read; a full page means there may be more, so the reader keeps paging until
+# a short (or empty) page or records truncated=true when the page cap stops
+# it. Compare against this constant, never against the requested pageSize.
+EFFECTIVE_PAGE_SIZE = 25
+DEFAULT_MAX_PAGES = 10
 
 # The four symbols the Dagu copy polls during US sessions (brief §Desired).
 DAGU_SYMBOLS = ("NVDA", "AMD", "QQQ", "SMH")
@@ -293,6 +303,25 @@ def _new_http_client(timeout_s: float) -> httpx.AsyncClient:
     return httpx.AsyncClient(timeout=httpx.Timeout(timeout_s), follow_redirects=False)
 
 
+@dataclass
+class BenzingaNewsPage:
+    """One /api/v2/news page: normalized records plus paging facts.
+
+    ``truncated`` is True only when the page cap stopped the read while the
+    last page was still full (``len == EFFECTIVE_PAGE_SIZE``), i.e. more rows
+    may exist that this read did not fetch. A short (< 25) or empty page ends
+    the read with ``truncated=False``. ``count`` is the rows actually fetched.
+    """
+
+    records: list[dict[str, Any]]
+    truncated: bool
+    pages_fetched: int
+
+    @property
+    def count(self) -> int:
+        return len(self.records)
+
+
 async def fetch_benzinga_news(
     ticker: str,
     *,
@@ -305,8 +334,9 @@ async def fetch_benzinga_news(
     timeout_s: float = DEFAULT_TIMEOUT_S,
     client_factory: Any = None,
     ticker_param: str = "primaryTickers",
+    page: int = 0,
 ) -> list[dict[str, Any]]:
-    """Fetch one ticker's window and return normalized shadow records.
+    """Fetch one page of one ticker's window; normalize to shadow records.
 
     One ticker per call, one request parameter per call: the caller loops
     over symbols and over ``("primaryTickers", "tickers")``, recording
@@ -316,6 +346,10 @@ async def fetch_benzinga_news(
     ``tickers`` is evidence for the comparison. The ``token`` param is
     built inside this call only; failures carry status + ticker, never
     the URL or key material.
+
+    Use :func:`fetch_benzinga_news_all` for a full window read: this function
+    fetches exactly one page, so a lone call silently drops everything past
+    the provider's 25-row page cap.
     """
     symbol = ticker.strip().upper()
     params: dict[str, Any] = {
@@ -323,6 +357,7 @@ async def fetch_benzinga_news(
         ticker_param: symbol,
         "displayOutput": "full",
         "pageSize": max(1, page_size),
+        "page": max(0, page),
     }
     if date_from:
         params["dateFrom"] = date_from
@@ -391,6 +426,56 @@ async def fetch_benzinga_news(
     return [
         normalize_record(row, poll_id=poll_id, first_received_at=now) for row in payload
     ]
+
+
+async def fetch_benzinga_news_all(
+    ticker: str,
+    *,
+    api_key: str,
+    poll_id: str,
+    now: datetime,
+    page_size: int = DEFAULT_PAGE_SIZE,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    timeout_s: float = DEFAULT_TIMEOUT_S,
+    client_factory: Any = None,
+    ticker_param: str = "primaryTickers",
+    max_pages: int = DEFAULT_MAX_PAGES,
+) -> BenzingaNewsPage:
+    """Page one ticker's window until a short page; never silently truncate.
+
+    Requests pages 0, 1, … with the same window parameters. A page shorter
+    than ``EFFECTIVE_PAGE_SIZE`` (or empty) ends the read: everything the
+    provider has for this window is in hand. When ``max_pages`` pages all
+    come back full, the read stops and reports ``truncated=True`` with the
+    rows fetched so far — the caller records that flag and count instead of
+    mistaking a capped read for a complete window.
+    """
+    collected: list[dict[str, Any]] = []
+    pages_fetched = 0
+    for page in range(max(1, max_pages)):
+        rows = await fetch_benzinga_news(
+            ticker,
+            api_key=api_key,
+            poll_id=poll_id,
+            now=now,
+            page_size=page_size,
+            date_from=date_from,
+            date_to=date_to,
+            timeout_s=timeout_s,
+            client_factory=client_factory,
+            ticker_param=ticker_param,
+            page=page,
+        )
+        collected.extend(rows)
+        pages_fetched += 1
+        if len(rows) < EFFECTIVE_PAGE_SIZE:
+            return BenzingaNewsPage(
+                records=collected, truncated=False, pages_fetched=pages_fetched
+            )
+    return BenzingaNewsPage(
+        records=collected, truncated=True, pages_fetched=pages_fetched
+    )
 
 
 # Query parameters that never identify an article — stripped from the
@@ -733,12 +818,16 @@ def summarize_shadow(
 __all__ = [
     "API_KEY_ENV",
     "DAGU_SYMBOLS",
+    "DEFAULT_MAX_PAGES",
+    "EFFECTIVE_PAGE_SIZE",
     "SHADOW_ENABLED_ENV",
     "BenzingaApiKeyMissing",
     "BenzingaNewsHTTPError",
+    "BenzingaNewsPage",
     "BenzingaNewsTransportError",
     "BenzingaShadowDisabled",
     "fetch_benzinga_news",
+    "fetch_benzinga_news_all",
     "normalize_finnhub_record",
     "normalize_record",
     "normalize_title",

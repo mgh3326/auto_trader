@@ -27,6 +27,8 @@ from app.models.kis_us_day_shadow import KisUsDayShadowChild
 from app.schemas.execution_intent import (
     ExecutionIntentV1,
     ExecutionIntentV3,
+    LevelPlanIntentV3,
+    LevelPlanReduceIntentV3,
     contract_digest,
 )
 from app.services.execution_intent_gateway.decisions import (
@@ -150,6 +152,12 @@ def _intent_snapshot(row: ExecutionIntent) -> IntentSnapshot:
             "plan_session": row.plan_session,
             "plan_action": row.plan_action,
             "invalidation_price_krw": row.invalidation_price_krw,
+            "level_plan_id": row.level_plan_id,
+            "level_plan_batch_id": row.level_plan_batch_id,
+            "scoring_run_id": row.scoring_run_id,
+            "level_plan_side": row.level_plan_side,
+            "level_plan_leg": row.level_plan_leg,
+            "level_plan_delivery": row.level_plan_delivery,
             "created_at": row.created_at,
         }
     return IntentSnapshot(
@@ -248,7 +256,15 @@ class SqlAlchemyGatewayStore:
         self._plan_guard = plan_guard
 
     async def store_intent(
-        self, intent: ExecutionIntentV1 | ExecutionIntentV3, *, now: datetime
+        self,
+        intent: (
+            ExecutionIntentV1
+            | ExecutionIntentV3
+            | LevelPlanIntentV3
+            | LevelPlanReduceIntentV3
+        ),
+        *,
+        now: datetime,
     ) -> None:
         """Insert an authorized intent. Same contents again is a no-op.
 
@@ -275,6 +291,34 @@ class SqlAlchemyGatewayStore:
                 "plan_session": plan.session,
                 "plan_action": plan.action,
                 "invalidation_price_krw": plan.invalidation_price_krw,
+            }
+        elif isinstance(intent, LevelPlanIntentV3):
+            binding = intent.level_plan
+            plan_values = {
+                "level_plan_id": binding.plan_id,
+                "level_plan_batch_id": binding.batch_id,
+                "scoring_run_id": binding.scoring_run_id,
+                "level_plan_side": binding.side,
+                "plan_version": binding.plan_version,
+                "plan_account_ref": binding.account_ref,
+                "plan_venue": binding.venue,
+                "plan_session": binding.session,
+                "invalidation_price_krw": binding.invalidation_price_krw,
+            }
+        elif isinstance(intent, LevelPlanReduceIntentV3):
+            reduce_binding = intent.level_plan
+            plan_values = {
+                "level_plan_id": reduce_binding.plan_id,
+                "level_plan_batch_id": reduce_binding.batch_id,
+                "scoring_run_id": reduce_binding.scoring_run_id,
+                "level_plan_side": reduce_binding.side,
+                "level_plan_leg": reduce_binding.leg,
+                "level_plan_delivery": reduce_binding.delivery,
+                "plan_version": reduce_binding.plan_version,
+                "plan_account_ref": reduce_binding.account_ref,
+                "plan_venue": reduce_binding.venue,
+                "plan_session": reduce_binding.session,
+                "invalidation_price_krw": None,
             }
         async with self._session_factory() as session:
             await session.execute(

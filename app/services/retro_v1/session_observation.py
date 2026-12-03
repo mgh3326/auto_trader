@@ -38,6 +38,7 @@ from typing import Any, Final
 from sqlalchemy import bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.collection_usage import record_collection_reader_hits
 from app.services.market_events.session_calendar import SessionStatus
 from app.services.retro_v1.envelope import (
     DEFAULT_LIMIT,
@@ -452,6 +453,10 @@ def _time_bounds(market: str, day: date) -> tuple[datetime, datetime]:
 async def load_session_bars(
     session: AsyncSession, market: str, day: date, symbols: Sequence[str]
 ) -> list[tuple[BarKey, SessionBars]]:
+    if market == "kr":
+        await record_collection_reader_hits("kr_candles_1m")
+    elif market == "us":
+        await record_collection_reader_hits("us_candles_1m")
     params: dict[str, Any] = {"symbols": list(symbols), "cap": MAX_SOURCE_ROWS}
     params["lo"], params["hi"] = _time_bounds(market, day)
     if market != "kr":

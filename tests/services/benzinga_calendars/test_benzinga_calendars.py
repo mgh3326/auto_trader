@@ -229,6 +229,69 @@ def test_rating_normalizer_keeps_old_and_new_price_target():
 
 
 @pytest.mark.unit
+def test_analyst_insight_normalizer_stores_action_and_rating_as_text_values():
+    from app.services.benzinga_calendars.normalizers import normalize_row
+
+    row = ROWS_BY_CATEGORY["analyst_insight"][0]
+    item = normalize_row(
+        "analyst_insight", row, first_received_at=OBSERVED, fetched_at=OBSERVED
+    )
+    assert item is not None
+    by_name = {v["metric_name"]: v for v in item.values}
+    assert by_name["action"]["value_details"] == {"value": "Upgrades"}
+    assert by_name["action"]["actual"] is None
+    assert by_name["rating"]["value_details"] == {"value": "Top Pick"}
+    assert by_name["rating"]["actual"] is None
+    assert by_name["price_target"]["actual"] == Decimal("110.00")
+    assert by_name["price_target"]["unit"] == "USD/share"
+    assert "rating_prior" not in by_name
+    assert "price_target_prior" not in by_name
+
+
+@pytest.mark.unit
+def test_analyst_insight_normalizer_stores_prior_fields_when_present():
+    from app.services.benzinga_calendars.normalizers import normalize_row
+
+    row = {
+        **ROWS_BY_CATEGORY["analyst_insight"][0],
+        "rating_prior": "Buy",
+        "pt_prior": "95.00",
+    }
+    item = normalize_row(
+        "analyst_insight", row, first_received_at=OBSERVED, fetched_at=OBSERVED
+    )
+    assert item is not None
+    by_name = {v["metric_name"]: v for v in item.values}
+    assert by_name["rating_prior"]["value_details"] == {"value": "Buy"}
+    assert by_name["rating_prior"]["actual"] is None
+    assert by_name["price_target_prior"]["actual"] == Decimal("95.00")
+    assert by_name["price_target_prior"]["unit"] == "USD/share"
+    assert by_name["price_target"]["actual"] == Decimal("110.00")
+
+
+@pytest.mark.unit
+def test_insider_trade_normalizer_stores_code_and_acquired_per_transaction():
+    from app.services.benzinga_calendars.normalizers import normalize_row
+
+    row = ROWS_BY_CATEGORY["insider_trade"][0]
+    item = normalize_row(
+        "insider_trade", row, first_received_at=OBSERVED, fetched_at=OBSERVED
+    )
+    assert item is not None
+    by_name = {v["metric_name"]: v for v in item.values}
+    assert by_name["transaction_1_code"]["value_details"] == {"value": "a"}
+    assert by_name["transaction_1_code"]["actual"] is None
+    assert by_name["transaction_1_acquired_or_disposed"]["value_details"] == {
+        "value": "A"
+    }
+    assert by_name["transaction_1_shares"]["actual"] == Decimal("233")
+    assert (
+        by_name["transaction_1_code"]["period"]
+        == by_name["transaction_1_shares"]["period"]
+    )
+
+
+@pytest.mark.unit
 def test_wiim_keeps_rfc2822_times_as_given_and_as_utc():
     from app.services.benzinga_calendars.normalizers import normalize_row
 
@@ -1479,3 +1542,60 @@ async def test_empty_window_is_a_succeeded_partition_with_zero_rows():
     ]
     assert repo.partitions[("earnings", day)].status == "succeeded"
     assert repo.partitions[("earnings", day)].event_count == 0
+
+
+@pytest.mark.unit
+def test_wiim_stores_every_tagged_symbol():
+    """hk 7919: WIIM keeps every tagged US symbol; legacy column = first."""
+    from app.services.benzinga_calendars.normalizers import normalize_row
+
+    row = ROWS_BY_CATEGORY["wiim"][0]
+    item = normalize_row("wiim", row, first_received_at=OBSERVED, fetched_at=OBSERVED)
+    assert item is not None
+    assert item.event["symbol"] == "AAPL"
+    assert item.event["symbols"] == ["AAPL", "CLSK", "NVDA"]
+
+
+@pytest.mark.unit
+def test_wiim_dedupes_and_sorts_tagged_symbols():
+    """hk 7919: duplicate and strangely-shaped tags collapse to one sorted list."""
+    from app.services.benzinga_calendars.normalizers import normalize_row
+
+    row = {
+        **ROWS_BY_CATEGORY["wiim"][0],
+        "stocks": [
+            {"name": "NVDA"},
+            {"name": "nvda"},
+            "AAPL",
+            {"name": "  "},
+            {"name": None},
+        ],
+    }
+    item = normalize_row("wiim", row, first_received_at=OBSERVED, fetched_at=OBSERVED)
+    assert item is not None
+    assert item.event["symbol"] == "AAPL"
+    assert item.event["symbols"] == ["AAPL", "NVDA"]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_wiim_client_stops_on_short_news_page():
+    """hk 7919: a news-shaped page shorter than 25 ends the read (no +1 request)."""
+    client, http = _client([_FakeResponse(ROWS_BY_CATEGORY["wiim"])])
+    got = await client.fetch(
+        "wiim", from_date=date(2024, 1, 1), to_date=date(2024, 1, 2)
+    )
+    assert got == ROWS_BY_CATEGORY["wiim"]
+    assert len(http.requests) == 1
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_wiim_cap_error_counts_collected_rows():
+    """hk 7919: a capped WIIM read names how many rows it kept."""
+    from app.services.benzinga_http import BenzingaPaginationCapExceeded
+
+    full_page = [{"id": i, "title": f"t{i}"} for i in range(25)]
+    client, _ = _client([_FakeResponse(full_page)], max_pages=1)
+    with pytest.raises(BenzingaPaginationCapExceeded, match="25 rows collected"):
+        await client.fetch("wiim", from_date=date(2024, 1, 1), to_date=date(2024, 1, 2))

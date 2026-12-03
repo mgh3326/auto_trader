@@ -4,8 +4,13 @@
 ``python -m scripts.build_level_plans --dry-run`` reads the database (and, for
 the ``binance`` market, public Binance daily klines) and prints the plans it
 would store. ``--commit`` runs the same build and stores one append-only batch
-per market. It never sends an order, never touches a ledger, and registers no
-schedule.
+per market. ``--from-scoring-run`` names a stored candidate-scoring run
+(``latest`` by default) and takes the candidates from its boards; when no
+recent run exists the screener candidates are used unchanged. ``--account
+kis_mock`` (hk 8051) builds the KIS mock account's plan set instead: its held
+positions come from the mock balance (else the in-effect mock ledger rows), every
+row is a mock row bound to the scoring run, and live output is unchanged without
+the flag. It never sends an order, never writes a ledger, and registers no schedule.
 
 Exit 0 = every requested market built, 1 = at least one market failed,
 2 = refused (bad arguments).
@@ -20,9 +25,11 @@ import logging
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from typing import Any
+from uuid import UUID
 
-from app.services.level_plans import producer, readers, store
-from app.services.level_plans.vocabulary import MARKETS
+from app.services.level_plans import mock_account as mock_rules
+from app.services.level_plans import producer, readers, scoring, store
+from app.services.level_plans.vocabulary import MARKETS, THESIS_STATES
 
 logger = logging.getLogger(__name__)
 
@@ -33,8 +40,19 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--markets",
-        default=",".join(MARKETS),
-        help=f"Comma-separated markets (default: {','.join(MARKETS)}).",
+        default=None,
+        help=f"Comma-separated markets (default: {','.join(MARKETS)}; "
+        "kr with --account kis_mock).",
+    )
+    parser.add_argument(
+        "--account",
+        choices=[mock_rules.ACCOUNT],
+        default=None,
+        help="Build the plan set of one mock account instead of the live one: its "
+        "held positions are read from that account (the KIS mock balance, else the "
+        "in-effect kis_mock ledger rows) and every row is a mock row bound to the "
+        "scoring run. Needs --from-scoring-run and market kr. Live output is "
+        "unchanged without this flag.",
     )
     parser.add_argument(
         "--top-n",
@@ -47,14 +65,47 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default="",
         help="Comma-separated symbols to include first (also the Binance universe).",
     )
+    parser.add_argument(
+        "--from-scoring-run",
+        nargs="?",
+        const="latest",
+        default=None,
+        metavar="latest|RUN_ID",
+        help="Take candidates from a candidate-scoring run (value defaults to "
+        "latest: the newest run of the mapped market within 6 hours). Without "
+        "a recent run the screener candidates are used unchanged.",
+    )
+    parser.add_argument(
+        "--long-term-thesis",
+        action="append",
+        default=[],
+        metavar="SYMBOL=STATE",
+        help="Declare a held symbol long-term with its thesis state (intact, "
+        "weakened, broken or unreviewed); repeatable. No thesis store exists, so "
+        "without a declaration every held position is judged short-horizon. An "
+        "intact or unreviewed long-term thesis makes the row a hold.",
+    )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="Build and print only.")
     mode.add_argument("--commit", action="store_true", help="Store the batches.")
     return parser.parse_args(argv)
 
 
-def _markets(value: str) -> list[str]:
-    requested = [part.strip() for part in value.split(",") if part.strip()]
+def _theses(values: list[str]) -> dict[str, str]:
+    """``SYMBOL=STATE`` declarations; a repeated symbol or a state outside the closed
+    vocabulary is an error, never a guess."""
+    theses: dict[str, str] = {}
+    for value in values:
+        symbol, _, state = value.partition("=")
+        symbol, state = symbol.strip(), state.strip()
+        if not symbol or state not in THESIS_STATES or symbol in theses:
+            raise ValueError(f"invalid --long-term-thesis {value!r}")
+        theses[symbol] = state
+    return theses
+
+
+def _markets(value: str | None) -> list[str]:
+    requested = [part.strip() for part in (value or "").split(",") if part.strip()]
     unknown = [market for market in requested if market not in MARKETS]
     if unknown:
         raise ValueError(f"unknown market(s): {','.join(unknown)}")
@@ -73,9 +124,11 @@ def _plan_payload(batch: producer.MarketPlans) -> dict[str, Any]:
         "rules_version": batch.rules_version,
         "watchlist_state": batch.watchlist_state,
         "warnings": list(batch.warnings),
+        "params": batch.params,
         "plans": [
             {
                 "symbol": plan.symbol,
+                "side": "buy" if plan.v2 is None else plan.v2.side,
                 "state": plan.state,
                 "reason_code": plan.reason_code,
                 "rationale_codes": list(plan.rationale_codes),
@@ -99,23 +152,94 @@ def _plan_payload(batch: producer.MarketPlans) -> dict[str, Any]:
     }
 
 
+async def _read_mock_account(
+    session_factory: Callable[[], Any], now: datetime
+) -> mock_rules.MockAccount:
+    from app.services.kis_mock_level_plan_holdings import read_kis_mock_holdings
+
+    async with session_factory() as db:
+        return await read_kis_mock_holdings(db, now=now)
+
+
 async def run(
     args: argparse.Namespace,
     *,
     session_factory: Callable[[], Any],
     now: datetime | None = None,
     top_n: int = 20,
+    mock_account_reader: Callable[..., Any] | None = None,
 ) -> tuple[int, dict[str, Any]]:
+    account = getattr(args, "account", None)
     markets = _markets(args.markets)
+    if account is not None:
+        if getattr(args, "from_scoring_run", None) is None:
+            return 2, {"status": "refused", "reason": "account_requires_scoring_run"}
+        if getattr(args, "markets", None) is None:
+            markets = sorted(mock_rules.SUPPORTED_MARKETS)
+        elif not set(markets) <= mock_rules.SUPPORTED_MARKETS:
+            return 2, {"status": "refused", "reason": "account_market_unsupported"}
     limit = args.top_n if args.top_n is not None else top_n
     if not 1 <= limit <= 200:
         return 2, {"status": "refused", "reason": "invalid_top_n"}
+    try:
+        theses = _theses(list(getattr(args, "long_term_thesis", None) or []))
+    except ValueError:
+        return 2, {"status": "refused", "reason": "invalid_long_term_thesis"}
+    selection = getattr(args, "from_scoring_run", None)
+    if selection is not None and selection != "latest":
+        try:
+            UUID(selection)
+        except ValueError:
+            return 2, {"status": "refused", "reason": "invalid_scoring_run_id"}
     configured = tuple(part.strip() for part in args.symbols.split(",") if part.strip())
     observed = (now or datetime.now(UTC)).astimezone(UTC)
 
     batches: list[producer.MarketPlans] = []
     failures: dict[str, str] = {}
+    runs: dict[str, str] = {}
+    skipped: dict[str, str] = {}
+    fallbacks: dict[str, str] = {}
     for market in markets:
+        run: scoring.ScoringRun | None = None
+        if selection is not None:
+            try:
+                async with session_factory() as db:
+                    resolution = await scoring.resolve(db, market, selection, observed)
+            except Exception as exc:  # noqa: BLE001 - one market, never hidden
+                logger.warning(
+                    "level plans scoring lookup %s failed: %s",
+                    market,
+                    type(exc).__name__,
+                )
+                failures[market] = type(exc).__name__
+                continue
+            if resolution.status == "skipped":
+                skipped[market] = resolution.reason or ""
+                continue
+            if resolution.status == "fallback":
+                fallbacks[market] = resolution.reason or ""
+            else:
+                run = resolution.run
+                runs[market] = run.run_id if run is not None else ""
+        mock_account: mock_rules.MockAccount | None = None
+        if account is not None:
+            if run is None:
+                # The run could not be used (no recent run, wrong market): a mock
+                # build has no screener fallback, so it builds nothing.
+                skipped[market] = fallbacks.pop(market, "no_scoring_run")
+                continue
+            try:
+                mock_account = await (mock_account_reader or _read_mock_account)(
+                    session_factory, observed
+                )
+            except Exception as exc:  # noqa: BLE001 - one market, never hidden
+                logger.warning(
+                    "level plans mock account read %s failed: %s",
+                    market,
+                    type(exc).__name__,
+                )
+                failures[market] = type(exc).__name__
+                continue
         try:
             async with session_factory() as db:
                 batches.append(
@@ -125,6 +249,9 @@ async def run(
                         top_n=limit,
                         now=observed,
                         configured_symbols=configured,
+                        scoring_run=run,
+                        long_term_theses=theses,
+                        mock_account=mock_account,
                     )
                 )
         except readers.CalendarUnavailable as exc:
@@ -142,6 +269,15 @@ async def run(
         "markets": {batch.market: _plan_payload(batch) for batch in batches},
         "failures": failures,
     }
+    if account is not None:
+        report["account"] = account
+    if selection is not None:
+        report["from_scoring_run"] = {
+            "selection": selection,
+            "runs": runs,
+            "skipped": skipped,
+            "fallback": fallbacks,
+        }
 
     if args.commit:
         stored: dict[str, int] = {}

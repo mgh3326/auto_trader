@@ -1,0 +1,20 @@
+# KR 프로그램 매매(차익·비차익·전체) 수집의 Dagu 복사본이며 저장소가 등록하지 않는다.
+description: "Naver KR program-trading flows (manual collection implementation, unregistered copy)"
+schedule:
+  - "CRON_TZ=Asia/Seoul */15 8-20 * * 1-5"
+max_active_runs: 1
+hist_retention_days: 30
+worker_selector:
+  host: pi
+steps:
+  - name: collect
+    script: |
+      rc=0
+      docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.collect_kr_program_trading --bizdate "$(TZ=Asia/Seoul date +%F)" --commit || rc=$?
+      exit "$rc"
+    timeout_sec: 600
+handler_on:
+  success:
+    command: 'logger -t at-dagu-kr-program-trading "dag=at-kr-program-trading status=success"'
+  failure:
+    command: 'logger -t at-dagu-kr-program-trading "dag=at-kr-program-trading status=failure"'

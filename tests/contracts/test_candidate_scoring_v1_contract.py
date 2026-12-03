@@ -19,6 +19,7 @@ from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from app.core.config import settings
 from app.core.db import get_db
 from app.middleware.auth import AuthMiddleware
+from app.routers import candidate_scoring
 from app.routers.candidate_scoring import PATH, router
 
 CONTRACT = Path(__file__).resolve().parents[2] / "contracts/candidate-scoring/v1"
@@ -26,6 +27,7 @@ RUN_ID = UUID("11111111-1111-4111-8111-111111111111")
 CUTOFF = datetime(2026, 11, 30, 5, tzinfo=UTC)
 RUNS = f"{PATH}/runs"
 RUN = f"{RUNS}/{RUN_ID}"
+OUTCOMES = f"{PATH}/plan-outcomes"
 SYMBOL = f"{RUN}/symbols/123456"
 ROUTES = [
     (f"{RUNS}?market=kr&limit=1", f"{RUNS}", "run_page"),
@@ -117,10 +119,39 @@ PLAN = {
 }
 
 
+class AttributeMapping(dict):
+    __getattr__ = dict.__getitem__
+
+
+class FixtureStream:
+    def __init__(self, records):
+        self.records = records
+
+    def mappings(self):
+        return self
+
+    def yield_per(self, size):
+        assert size == 256
+        return self
+
+    async def __aiter__(self):
+        for record in self.records:
+            yield record
+
+    async def close(self):
+        pass
+
+
 class StoredScoringDB:
     """Route fixture for the database boundary. Records transaction and bound SQL."""
 
     def __init__(self):
+        self.outcome_plan_ids = [812]
+        # hk 7974: the newest batch; a newer one lands after the first page.
+        self.outcome_batch_id = 41
+        self.older_batches = {}
+        self.read_batch = None
+        self.outcome_params = []
         self.entered = 0
         self.active = False
         self.statements = []
@@ -133,6 +164,8 @@ class StoredScoringDB:
         self.counts = {}
         self.plan_symbol = None
         self.catalog = {"123456": "가상전자"}
+        # hk 7906: the symbol whose plan was built from this scoring run.
+        self.derived_symbol: str | None = "123456"
 
     def in_transaction(self):
         return self.active
@@ -150,6 +183,85 @@ class StoredScoringDB:
         assert self.active
         assert str(statement).strip().startswith("SELECT to_regclass")
         return self.available
+
+    async def scalars(self, statement, params):
+        assert self.active
+        sql = " ".join(str(statement).split())
+        self.statements.append(sql)
+        assert "LIMIT :cohort_probe_limit" in sql
+        assert params["cohort_probe_limit"] == 301
+        assert params["market"] == "kr"
+        self.outcome_params.append(params)
+        if params["latest_only"]:
+            assert params["start_date"] is None and params["end_date"] is None
+            assert params["batch_id"] is None
+        elif params["batch_id"] is None:
+            assert params["start_date"].isoformat() == "2026-12-01"
+            assert params["end_date"].isoformat() == "2026-12-01"
+        self.read_batch = (
+            self.outcome_batch_id if params["batch_id"] is None else params["batch_id"]
+        )
+        return SimpleNamespace(all=lambda: self._batch_plan_ids())
+
+    def _batch_plan_ids(self):
+        if self.read_batch == self.outcome_batch_id:
+            return self.outcome_plan_ids
+        return self.older_batches[self.read_batch]
+
+    async def stream(self, statement, params):
+        assert self.active
+        self.statements.append(str(statement))
+        plan_ids = self._batch_plan_ids()
+        assert params["plan_ids"] == plan_ids
+        assert params["segments"] == ["KRX_REGULAR"]
+        day = datetime(2026, 12, 1, 1, tzinfo=UTC)
+        base = {
+            "id": 812,
+            "batch_id": self.read_batch,
+            "window_start": day,
+            "covered_until": None,
+            "state": "active",
+            "cutoff_at": day,
+            "reason_code": None,
+            "unreconciled_close": False,
+            "symbol": "123456",
+            "mock_only": True,
+            "valid_until": day + timedelta(hours=5),
+            "scoring_run_id": str(RUN_ID),
+            "board": "buy",
+            "rank": 3,
+            "buy_limit_price": Decimal(100),
+            "sell_target_price": Decimal(110),
+            "stop_price": Decimal(90),
+            "invalidation_price": Decimal(95),
+            "volume": Decimal(1),
+        }
+        records = []
+        # Every minute of the continuous KRX session is stored, so the first
+        # event is provable; the minute at 03 touches and the one at 61 hits.
+        quiet = (101, 102)
+        for minute, low, high in [
+            (minute, *{3: (99, 102), 61: (98, 111)}.get(minute, quiet))
+            for minute in range(62)
+        ]:
+            start = day + timedelta(minutes=minute)
+            records.append(
+                AttributeMapping(
+                    **base,
+                    start=start,
+                    received_at=start + timedelta(minutes=1),
+                    low=Decimal(low),
+                    high=Decimal(high),
+                    close=Decimal(100),
+                )
+            )
+        return FixtureStream(
+            [
+                AttributeMapping(record, id=plan_id)
+                for plan_id in plan_ids
+                for record in records
+            ]
+        )
 
     async def execute(self, statement, params=None):
         assert self.active
@@ -175,7 +287,12 @@ class StoredScoringDB:
                 "sell_count": 1,
                 **{
                     key: (self.payload or {}).get(key)
-                    for key in ("price_basis_at", "price_basis", "price_basis_reason")
+                    for key in (
+                        "price_basis_at",
+                        "price_basis",
+                        "price_basis_reason",
+                        "trigger",
+                    )
                 },
                 **self.counts,
             }
@@ -186,9 +303,62 @@ class StoredScoringDB:
             }
             rows = [summary, older][params["offset"] :][: params["limit"]]
             return SimpleNamespace(mappings=lambda: SimpleNamespace(all=lambda: rows))
+        if "has_receipts" in sql:
+            # hk 8012: the market's latest run, with its input-receipt evidence.
+            assert params == {"market": self.market}
+            row = {
+                "id": RUN_ID,
+                "session": META["session"],
+                "cutoff_at": META["cutoff_at"],
+                "stored_at": META["stored_at"],
+                "price_basis_at": None,
+                "price_basis_reason": None,
+                "has_receipts": True,
+                "last_input_received_at": (CUTOFF - timedelta(minutes=2)).isoformat(),
+            }
+            return SimpleNamespace(
+                mappings=lambda: SimpleNamespace(one_or_none=lambda: row)
+            )
+        if "FROM review.candidate_scoring_attempts" in sql:
+            assert params["market"] == self.market
+            row = {
+                "id": UUID("33333333-3333-4333-8333-333333333333"),
+                "market": self.market,
+                "trigger_kind": "schedule",
+                "cutoff_at": CUTOFF + timedelta(minutes=5),
+                "started_at": CUTOFF + timedelta(minutes=5, seconds=1),
+                "finished_at": CUTOFF + timedelta(minutes=5, seconds=3),
+                "outcome": "failed",
+                "failure_reason": "build_error",
+                "exception_class": "DataError",
+                "run_id": None,
+            }
+            return SimpleNamespace(
+                mappings=lambda: SimpleNamespace(one_or_none=lambda: row)
+            )
         symbol = self.plan_symbol or (
             "BTCUSDT" if self.market == "binance" else "123456"
         )
+        if "scoring_run_id" in sql:
+            # Derived plan for this run: the newest plan whose inputs name it.
+            assert "level_plans.inputs->>'scoring_run_id' = :run_id" in sql
+            assert params["run_id"] == str(RUN_ID)
+            rows = [
+                SimpleNamespace(
+                    **{
+                        **self.plan,
+                        "symbol": candidate,
+                        "market": self.market,
+                        "rules_version": PLAN["rules_version"],
+                        "observed_at": PLAN["observed_at"],
+                        "scoring_run_id": params["run_id"],
+                        "derived_after_cutoff": True,
+                    }
+                )
+                for candidate in params["symbols"]
+                if candidate == self.derived_symbol and self.plan is not None
+            ]
+            return SimpleNamespace(all=lambda: rows)
         if "FROM public.level_plans" in sql:
             assert params == {"market": self.market, "symbol": symbol, "cutoff": CUTOFF}
             for column in (
@@ -365,6 +535,32 @@ async def test_http_response_matches_contract(scoring_http, url, path, example):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("url,path,_example", ROUTES)
+@pytest.mark.parametrize(
+    "trigger",
+    [
+        {"kind": "schedule"},
+        {
+            "kind": "change",
+            "sources": ["research.kr_candles_1m"],
+            "symbols": 1,
+            "base_run_id": "33333333-3333-4333-8333-333333333333",
+        },
+    ],
+)
+async def test_trigger_is_exposed_in_scoring_reads(
+    scoring_http, url, path, _example, trigger
+):
+    client, db = scoring_http
+    db.payload = {**_example_payload(), "trigger": trigger}
+    response = await client.get("/mount" + url, headers=TOKEN)
+    assert response.status_code == 200
+    body = response.json()
+    validate(path, 200, body)
+    assert (body["runs"][0] if "runs" in body else body)["trigger"] == trigger
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("url,path,_example", [*ROUTES, (OUTCOMES, OUTCOMES, "")])
 @pytest.mark.parametrize(
     "enabled,configured,headers,status",
     [
@@ -630,3 +826,207 @@ async def test_stale_source_usage_reaches_the_board_without_changing_readiness(
         }
     assert row["factors"]["turnover"]["usage"] == "missing"
     assert body["price_basis_reason"] == "no_used_price_factors"
+
+
+@pytest.mark.asyncio
+async def test_derived_plan_comes_from_the_run_not_the_cutoff(scoring_http):
+    """hk 7906: a plan built after the run is derived evidence, not PIT."""
+    client, db = scoring_http
+    db.payload = _v4_payload()
+    db.derived_symbol = "654321"
+    # The point-in-time rule is unchanged: a plan committed after the cutoff is
+    # still omitted there, while the run-derived plan is attached.
+    db.plan_committed_at = CUTOFF + timedelta(seconds=1)
+
+    response = await client.get("/mount" + RUN, headers=TOKEN)
+    assert response.status_code == 200
+    body = response.json()
+    validate(ROUTES[1][1], 200, body)
+    rows = {row["symbol"]: row for row in body["boards"]["buy"]}
+    derived = rows["654321"]["derived_level_plan"]
+    assert derived["scoring_run_id"] == str(RUN_ID)
+    assert derived["derived_after_cutoff"] is True
+    assert derived["symbol"] == "654321"
+    assert rows["654321"]["derived_level_plan_reason"] is None
+    for symbol in ("223344", "123456"):
+        row = rows.get(symbol) or next(
+            item for item in body["boards"]["sell"] if item["symbol"] == symbol
+        )
+        assert row["derived_level_plan"] is None
+        assert row["derived_level_plan_reason"] == "no_plan_for_run"
+
+    db.plan_symbol = "654321"
+    db.catalog = {"654321": "가상전자"}
+    detail = await client.get(f"/mount{RUN}/symbols/654321", headers=TOKEN)
+    assert detail.status_code == 200
+    symbol_body = detail.json()
+    validate(ROUTES[-1][1], 200, symbol_body)
+    assert symbol_body["level_plan"] is None
+    assert symbol_body["level_plan_reason"] == "no_plan_proven_at_cutoff"
+    assert symbol_body["boards"]["buy"][0]["derived_level_plan"][
+        "scoring_run_id"
+    ] == str(RUN_ID)
+
+
+@pytest.mark.asyncio
+async def test_derived_plan_reports_a_missing_source(scoring_http):
+    client, db = scoring_http
+    db.available = False
+    response = await client.get("/mount" + RUN, headers=TOKEN)
+    assert response.status_code == 200
+    body = response.json()
+    validate(ROUTES[1][1], 200, body)
+    row = body["boards"]["buy"][0]
+    assert row["derived_level_plan"] is None
+    assert row["derived_level_plan_reason"] == "source_unavailable"
+
+
+@pytest.mark.asyncio
+async def test_binance_rows_carry_no_derived_plan(scoring_http):
+    client, db = scoring_http
+    db.market = "binance"
+    response = await client.get("/mount" + RUN, headers=TOKEN)
+    assert response.status_code == 200
+    body = response.json()
+    validate(ROUTES[1][1], 200, body)
+    row = body["boards"]["buy"][0]
+    assert row["derived_level_plan"] is None
+    assert row["derived_level_plan_reason"] == "plan_product_unsupported"
+    assert not any("FROM public.level_plans" in sql for sql in db.statements)
+
+
+@pytest.mark.asyncio
+async def test_plan_outcome_read_matches_contract(scoring_http, monkeypatch):
+    client, db = scoring_http
+    read = candidate_scoring.read_outcomes
+
+    async def read_at_fixture_time(*args, **kwargs):
+        kwargs["evaluated_at"] = kwargs["evaluated_at"] or datetime(
+            2026, 12, 1, 4, tzinfo=UTC
+        )
+        return await read(*args, **kwargs)
+
+    monkeypatch.setattr(candidate_scoring, "read_outcomes", read_at_fixture_time)
+    response = await client.get(
+        f"/mount{OUTCOMES}?market=kr&from=2026-12-01&to=2026-12-01",
+        headers=TOKEN,
+    )
+    assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "no-store"
+    assert len(db.statements) == 4
+    assert not db.active
+    body = response.json()
+    validate(OUTCOMES, 200, body)
+    example = yaml.safe_load((CONTRACT / "examples/plan_outcomes.yaml").read_text())
+    validate(OUTCOMES, 200, example)
+    assert body == example
+
+
+@pytest.mark.asyncio
+async def test_plan_outcome_inverted_range(scoring_http):
+    client, db = scoring_http
+    response = await client.get(
+        f"/mount{OUTCOMES}?market=kr&from=2026-12-02&to=2026-12-01",
+        headers=TOKEN,
+    )
+    assert response.status_code == 422
+    validate(OUTCOMES, 422, response.json())
+    assert not db.statements
+
+
+@pytest.mark.asyncio
+async def test_plan_outcomes_bound_the_cohort_before_streaming(scoring_http):
+    client, db = scoring_http
+    db.outcome_plan_ids = list(range(301))
+    response = await client.get(f"/mount{OUTCOMES}?market=kr", headers=TOKEN)
+    assert response.status_code == 422
+    validate(OUTCOMES, 422, response.json())
+    assert "300 plans" in response.json()["detail"]
+    assert len(db.statements) == 3
+
+
+@pytest.mark.asyncio
+async def test_plan_outcomes_page_rows_but_keep_the_cohort_aggregate(
+    scoring_http, monkeypatch
+):
+    client, db = scoring_http
+    read = candidate_scoring.read_outcomes
+
+    async def read_at_fixture_time(*args, **kwargs):
+        kwargs["evaluated_at"] = kwargs["evaluated_at"] or datetime(
+            2026, 12, 1, 4, tzinfo=UTC
+        )
+        return await read(*args, **kwargs)
+
+    monkeypatch.setattr(candidate_scoring, "read_outcomes", read_at_fixture_time)
+    db.outcome_plan_ids = [812, 813]
+    response = await client.get(f"/mount{OUTCOMES}?market=kr&limit=1", headers=TOKEN)
+    assert response.status_code == 200
+    body = response.json()
+    assert len(body["rows"]) == 1
+    assert body["total"] == 2 and body["next_offset"] == 1
+    assert body["aggregate"][0]["counts"] == {"target_hit": 2}
+
+    assert body["batch_id"] == 41
+    validate(OUTCOMES, 200, body)
+
+    # A newer batch lands before page two. Page two names batch 41 and the first
+    # page's cutoff, so it still reads batch 41 and the same cohort.
+    db.older_batches[41] = [812, 813]
+    db.outcome_batch_id, db.outcome_plan_ids = 42, [900]
+    pinned = f"batch_id={body['batch_id']}&evaluated_at={body['evaluated_at']}"
+    page_two = await client.get(
+        f"/mount{OUTCOMES}?market=kr&limit=1&offset=1&{pinned}", headers=TOKEN
+    )
+    assert page_two.status_code == 200, page_two.text
+    assert page_two.json()["rows"][0]["plan_id"] == 813
+    assert page_two.json()["next_offset"] is None
+    assert page_two.json()["total"] == 2 and page_two.json()["batch_id"] == 41
+    assert page_two.json()["evaluated_at"] == body["evaluated_at"]
+    assert page_two.json()["aggregate"] == body["aggregate"]
+    assert db.outcome_params[-1]["batch_id"] == 41
+    assert db.outcome_params[-1]["latest_only"] is False
+
+    # Without the pin the cohort moves to the newest batch.
+    unpinned = await client.get(
+        f"/mount{OUTCOMES}?market=kr&limit=1&offset=0", headers=TOKEN
+    )
+    assert unpinned.json()["batch_id"] == 42 and unpinned.json()["total"] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "query",
+    [
+        "batch_id=41",
+        "evaluated_at=2026-12-01T04:00:00",
+        "batch_id=41&evaluated_at=2026-12-01T04:00:00",
+        "batch_id=41&evaluated_at=2999-01-01T00:00:00Z",
+        "batch_id=0&evaluated_at=2026-12-01T04:00:00Z",
+    ],
+)
+async def test_plan_outcome_continuation_pin_must_be_valid(scoring_http, query):
+    client, db = scoring_http
+    response = await client.get(f"/mount{OUTCOMES}?market=kr&{query}", headers=TOKEN)
+    assert response.status_code == 422
+    validate(OUTCOMES, 422, response.json())
+    assert not db.statements
+
+
+@pytest.mark.asyncio
+async def test_plan_outcome_evaluated_at_alone_pins_a_date_filtered_page(scoring_http):
+    client, db = scoring_http
+    first = await client.get(
+        f"/mount{OUTCOMES}?market=kr&from=2026-12-01&to=2026-12-01&limit=1",
+        headers=TOKEN,
+    )
+    assert first.status_code == 200
+    pin = "evaluated_at=2026-12-01T04:00:00Z"
+    page = await client.get(
+        f"/mount{OUTCOMES}?market=kr&from=2026-12-01&to=2026-12-01&{pin}",
+        headers=TOKEN,
+    )
+    assert page.status_code == 200
+    validate(OUTCOMES, 200, page.json())
+    assert page.json()["evaluated_at"] == "2026-12-01T04:00:00Z"
+    assert db.outcome_params[-1]["batch_id"] is None

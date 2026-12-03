@@ -47,13 +47,14 @@ def priced(value: int) -> dict[str, Observation]:
 def test_v5_policy_loads_with_provisional_weights_halved():
     policy = load_policy()
 
-    assert policy.version == "v5"
+    assert policy.version == "v6"
     assert policy.factor_validation["momentum"] == "validated"
     assert policy.factor_validation["rsi_5m"] == "provisional"
     assert policy.provisional_factors == {
         "rsi_5m",
         "sector_strength",
         "event_direction",
+        "intraday_move",
         "intraday_investor_flow",
     }
     assert policy.factor_validation["event_direction"] == "provisional"
@@ -108,6 +109,39 @@ half = { weight = "1", buy = 1, sell = 1, validation_state = "provisional" }
     assert str(score["B"]) == "1/3"
 
 
+def test_intraday_move_flips_the_rank_at_half_weight():
+    # Two symbols identical on every validated price factor: the only difference
+    # is the intraday move, so the provisional factor decides the rank.
+    policy = load_policy()
+    known = CUTOFF - timedelta(hours=1)
+
+    def candidate(symbol: str, move: str) -> Candidate:
+        return Candidate(
+            symbol,
+            {
+                **priced(1),
+                "intraday_move": Observation(
+                    Decimal(move), known, known, "intraday_move:KRX"
+                ),
+            },
+        )
+
+    payload = build_payload(
+        {"buy": [candidate("000660", "0.02"), candidate("000270", "-0.02")]},
+        CUTOFF,
+        "kr",
+        policy,
+    )
+
+    rows = {row["symbol"]: row for row in payload["buy"]}
+    up, down = rows["000660"], rows["000270"]
+    assert (up["rank"], down["rank"]) == (1, 2)
+    assert up["provisional_factors"]["intraday_move"]["state"] == "used"
+    assert up["provisional_factors"]["intraday_move"]["weight"] == "0.5"
+    assert down["provisional_factors"]["intraday_move"]["state"] == "used"
+    assert up["buy_strength"] > down["buy_strength"]
+
+
 def test_policy_rejects_unknown_validation_state(tmp_path):
     broken = tmp_path / "policy.toml"
     broken.write_text(
@@ -133,7 +167,7 @@ def test_policy_rejects_provisional_weight_outside_unit_interval(tmp_path):
 # --- applicability and stored evidence ------------------------------------
 
 
-def test_declared_slot_is_never_read_and_never_zero():
+def test_missing_flow_reader_evidence_is_unavailable_and_never_zero():
     payload = build_payload(
         {
             "buy": [
@@ -150,9 +184,9 @@ def test_declared_slot_is_never_read_and_never_zero():
     validation = payload["factor_validation"]
     name = "intraday_investor_flow"
     assert validation[name]["validation_state"] == "provisional"
-    assert validation[name]["source_state"] == "not_collected"
+    assert validation[name]["source_state"] == "unavailable"
     assert validation[name]["first_stored_session"] is None
-    assert validation[name]["source_reason"] is None
+    assert validation[name]["source_reason"] == "evidence_missing"
     factor = row["factors"][name]
     assert factor["observation"] is None
     assert factor["percentile"] is None
@@ -264,7 +298,7 @@ def test_rsi_5m_is_not_applicable_outside_kr():
     assert "rsi_5m" in provisional.inapplicable_factors("us")
     assert "sector_strength" in provisional.inapplicable_factors("upbit")
     assert "event_direction" in provisional.inapplicable_factors("upbit")
-    assert provisional.inapplicable_factors("kr") == {"intraday_investor_flow"}
+    assert provisional.inapplicable_factors("kr") == set()
     assert provisional.inapplicable_factors("us") == {
         "rsi_5m",
         "intraday_investor_flow",
@@ -493,12 +527,20 @@ async def test_empty_run_still_records_source_evidence():
         _Rows([]),  # no minute rows for an empty candidate set
         _Scalar(None),
         _Rows(sector_rows()),
+        _Rows([]),  # no matching Toss rank rows
+        _Scalar(None),
     )
     values: dict[str, dict[str, Observation]] = {}
 
     sources = await provisional.add_provisional_factors(db, "kr", CUTOFF, values)
 
-    assert set(sources) == {"rsi_5m", "sector_strength", "event_direction"}
+    assert set(sources) == {
+        "rsi_5m",
+        "sector_strength",
+        "event_direction",
+        "intraday_move",
+        "intraday_investor_flow",
+    }
     assert sources["event_direction"]["source_state"] == "wired"
     assert sources["event_direction"]["covered_symbols"] == 0
     assert sources["rsi_5m"]["source_state"] == "wired"
@@ -507,16 +549,25 @@ async def test_empty_run_still_records_source_evidence():
     assert sources["sector_strength"]["source_state"] == "wired"
     assert sources["sector_strength"]["covered_symbols"] == 0
     assert sources["sector_strength"]["first_stored_session"] is not None
+    # No candidate set means no settled bars and nothing to read.
+    assert sources["intraday_move"]["source_state"] == "wired"
+    assert sources["intraday_move"]["covered_symbols"] == 0
+    assert sources["intraday_move"]["symbols"] == {}
 
 
 @pytest.mark.asyncio
-async def test_crypto_markets_read_no_provisional_source():
+async def test_crypto_markets_read_only_the_intraday_move():
+    # Upbit has no rsi_5m/sector/event reader; the move needs settled bars, so a
+    # call without them reads nothing and reports the source as wired.
     db = FakeDb()
 
-    assert (
-        await provisional.add_provisional_factors(db, "upbit", CUTOFF, {"KRW-BTC": {}})
-        == {}
+    sources = await provisional.add_provisional_factors(
+        db, "upbit", CUTOFF, {"KRW-BTC": {}}
     )
+
+    assert set(sources) == {"intraday_move"}
+    assert sources["intraday_move"]["covered_symbols"] == 0
+    assert sources["intraday_move"]["source_reason"] == "no_settled_bars"
     assert db.calls == []
 
 
@@ -708,3 +759,102 @@ async def test_gated_sector_market_reports_unavailable_source():
 async def test_sector_strength_rejects_a_timezone_free_cutoff():
     with pytest.raises(ValueError, match="timezone"):
         await sector_strength_at(FakeDb(), "kr", known_at=datetime(2026, 11, 30))
+
+
+def flow_rank(investor, side, symbol=None, amount=None, timing="usable"):
+    return {
+        "investor": investor,
+        "side": side,
+        "symbol": symbol,
+        "amount_krw": Decimal(amount) if amount is not None else None,
+        "timing": timing,
+        "ranked_at": CUTOFF - timedelta(minutes=10),
+        "first_received_at": CUTOFF - timedelta(minutes=9),
+        "provisional": investor == "foreign",
+    }
+
+
+@pytest.mark.asyncio
+async def test_flow_payload_counts_and_other_factors_golden():
+    symbols = ("000660", "000270", "005930", "207940")
+    values = {symbol: priced(i) for i, symbol in enumerate(symbols, 1)}
+    cutoff = CUTOFF
+
+    def build(sources=None):
+        return build_payload(
+            {"buy": [Candidate(symbol, factors) for symbol, factors in values.items()]},
+            cutoff,
+            "kr",
+            load_policy(),
+            factor_sources=sources,
+        )
+
+    baseline = {row["symbol"]: row for row in build()["buy"]}
+    db = FakeDb(
+        _Rows(
+            [
+                flow_rank("foreign", "buy", "000660", 1000),
+                flow_rank("institution", "sell", "000660", 600),
+                flow_rank("foreign", "sell", "000270", 1200),
+                flow_rank("institution", "buy", "000270", 300),
+                flow_rank("foreign", "buy", "005930", 500),
+                flow_rank("institution", "buy", "207940", 2000, "unproven"),
+            ]
+        ),
+        _Scalar(DAY),
+    )
+    flow = await provisional._add_investor_flow(db, cutoff, values)
+    payload = build({"intraday_investor_flow": flow})
+    by_symbol = {row["symbol"]: row for row in payload["buy"]}
+    for symbol, expected in zip(symbols, ("400", "-900", None, None), strict=True):
+        row = by_symbol[symbol]
+        verdict = row["provisional_factors"]["intraday_investor_flow"]
+        assert verdict["value"] == expected
+        if expected is not None:
+            assert verdict["state"] == "used"
+            assert verdict["weight"] == "0.5"
+            assert verdict["provisional"] is True
+        for field in ("factors", "provisional_factors"):
+            assert {
+                k: v for k, v in row[field].items() if k != "intraday_investor_flow"
+            } == {
+                k: v
+                for k, v in baseline[symbol][field].items()
+                if k != "intraday_investor_flow"
+            }
+        assert row["data_readiness"] == baseline[symbol]["data_readiness"]
+    assert (
+        by_symbol["005930"]["provisional_factors"]["intraday_investor_flow"]["reason"]
+        == "not_collected"
+    )
+    assert (
+        by_symbol["207940"]["provisional_factors"]["intraday_investor_flow"]["reason"]
+        == "time_unproven"
+    )
+    assert payload["factor_source_counts"]["intraday_investor_flow"] == {
+        "loaded": 4,
+        "usable_before_cutoff": 2,
+        "used": 2,
+    }
+    assert payload["factor_validation"]["intraday_investor_flow"] == {
+        "validation_state": "provisional",
+        "source": "research.toss_investor_ranking_snapshots",
+        "source_state": "wired",
+        "first_stored_session": DAY.isoformat(),
+        "first_stored_session_reason": None,
+        "source_reason": None,
+    }
+
+
+@pytest.mark.asyncio
+async def test_flow_is_stale_when_only_previous_session_has_data():
+    values = {"000660": priced(1)}
+    db = FakeDb(
+        _Rows([flow_rank("foreign", "buy", "000660", 1000, "prior")]),
+        _Scalar(DAY - timedelta(days=1)),
+    )
+    evidence = await provisional._add_investor_flow(db, CUTOFF, values)
+    assert evidence["symbols"]["000660"]["reason"] == "stale"
+    assert evidence["loaded"] == 1
+    assert evidence["usable_before_cutoff"] == 0
+    assert "intraday_investor_flow" not in values["000660"]

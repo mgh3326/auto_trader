@@ -49,6 +49,7 @@ from app.services.kis_futures_quotes.contracts import (
     roll_state as roll_state_of,
 )
 from app.services.research_candles.futures_minutes_collector import FuturesBar
+from app.services.research_candles.minute_requests import RequestStore
 from app.services.research_candles.session_minutes_collector import (
     KisMinuteReader,
     MinuteBar,
@@ -520,6 +521,10 @@ async def build_targets_payload(
     fixed_budget: int,
     intraday_budget: int,
     screener_budget: int,
+    scoring_top_n: int = 30,
+    scoring_budget: int = 60,
+    on_demand_budget: int = 5,
+    request_store: RequestStore | None = None,
 ) -> dict[str, object]:
     """The read-only ``targets`` answer: ``build_targets`` + ``targets_report``.
 
@@ -539,8 +544,17 @@ async def build_targets_payload(
         fixed_budget=fixed_budget,
         intraday_budget=intraday_budget,
         screener_budget=screener_budget,
+        scoring_top_n=scoring_top_n,
+        scoring_budget=scoring_budget,
+        on_demand_budget=on_demand_budget,
+        request_store=request_store,
     )
     payload = targets_report(targets)
+    # Legacy chart consumers accept symbol-only targets and expand venues.
+    # The Python collector owns the exact venue/session request records.
+    payload["targeted_symbols"] = [
+        symbol for symbol in targets.symbols if symbol not in targets.on_demand_only
+    ]
     payload["market"] = market
     payload["generated_at"] = now.isoformat()
     payload["errors"] = [dict(item) for item in targets.errors]

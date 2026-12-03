@@ -313,6 +313,15 @@ _ALLOWED_REFERENCES = {
     # writes the ledger (the INSERT check below still pins the only writer).
     # The companion test pins that use to one SELECT.
     "app/services/mock_signal_fanout.py",
+    # hk 8013 — the KR symbol funnel reads this ledger in one plain SELECT of a
+    # UNION (reader.QUERIES["orders"]); tests/services/kr_symbol_funnel/
+    # test_static_guard.py pins every funnel statement to SELECT-only.
+    "app/services/kr_symbol_funnel/reader.py",
+    # hk 8024 — the held-position reduce rows net the open sell orders out of the
+    # held quantity: one plain SELECT in a UNION of order ledgers
+    # (readers._RESERVATION_SQL); tests/services/level_plans/test_held_readers.py
+    # pins every statement to SELECT-only.
+    "app/services/level_plans/readers.py",
 }
 
 

@@ -630,6 +630,8 @@ READ_ONLY_ADVISORY_TOOLS: frozenset[str] = frozenset(
         # hk 6664: read-only KR flow and investor-ranking evidence.
         "get_kr_flow_signals",
         "get_kr_investor_rankings",
+        # hk 8013: read-only KR symbol funnel trace over stored data.
+        "get_kr_symbol_funnel",
         "get_krx_session_health",
         "get_latest_market_brief",
         "get_market_index",
@@ -656,6 +658,8 @@ READ_ONLY_ADVISORY_TOOLS: frozenset[str] = frozenset(
         "get_theme_events",
         "get_top_stocks",
         "get_toss_ai_signal",
+        # hk 7857: stored Toss AI signals; append-only capture read, never live.
+        "get_toss_ai_signals",
         "get_toss_buy_balance",
         "get_trade_journal",
         "get_trade_retrospectives",

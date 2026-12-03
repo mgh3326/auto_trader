@@ -39,6 +39,12 @@ class _Result:
     def all(self):
         return list(self._values)
 
+    def mappings(self):
+        return self
+
+    def one_or_none(self):
+        return self._values[0] if self._values else None
+
 
 class _Session:
     def __init__(self, pick_symbols, mover_rows, have_today):
@@ -48,6 +54,11 @@ class _Session:
 
     async def execute(self, statement, params=None):
         text = str(statement)
+        if (
+            "review.candidate_scoring_runs" in text
+            or "operator_watchlist_current" in text
+        ):
+            return _Result([])
         if "invest_momentum_event_snapshots" in text:
             return _Result(self._movers)
         if "kr_candles_1m" in text:

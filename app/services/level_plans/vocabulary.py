@@ -105,6 +105,21 @@ RATIONALE_CODES: Final[tuple[str, ...]] = (
     "halted_suspect",
     "symbol_not_nxt_eligible",
     "expiry_passed",
+    # hk 8005: the scoring run excluded the symbol from its buy board
+    "scoring_run_excluded",
+    # hk 8003: a long-horizon hold has no order, so it is a watch row with this reason
+    "long_horizon_hold",
+    # hk 8024: held positions (the sell board). ``held_reduce`` marks the active
+    # reduce row and ``held_sell_reservation_unread`` that its quantity is the held
+    # quantity because the open sell orders could not be read; the others are the
+    # reasons a held symbol has no order.
+    "held_reduce",
+    "held_sell_reservation_unread",
+    "held_weak_price_basis",
+    "held_net_return_below_minimum",
+    "held_fully_reserved",
+    "held_quantity_unknown",
+    "watchlist_side_buy_only",
 )
 
 WATCH_REASONS: Final[frozenset[str]] = frozenset(
@@ -126,6 +141,13 @@ WATCH_REASONS: Final[frozenset[str]] = frozenset(
         "halted_suspect",
         "symbol_not_nxt_eligible",
         "expiry_passed",
+        "scoring_run_excluded",
+        "long_horizon_hold",
+        "held_weak_price_basis",
+        "held_net_return_below_minimum",
+        "held_fully_reserved",
+        "held_quantity_unknown",
+        "watchlist_side_buy_only",
     }
 )
 
@@ -184,3 +206,87 @@ DEFAULT_BUDGET: Final[dict[str, Decimal]] = {
     "upbit": Decimal("100000"),
     "binance": Decimal("100"),
 }
+
+# ---------------------------------------------------------------------------
+# Plan v2 (hk 8002 plumbing, hk 8003 rule). Closed vocabularies for the stored v2
+# fields. The rule that fills them is ``trigger_rules``; the migrations repeat these
+# literals and tests compare the two.
+# ---------------------------------------------------------------------------
+
+#: Trading session a plan row is meant to trade in. ``us_day`` is the Toss/KIS
+#: US day market (a plan market of its own); the other values are the sessions
+#: the daily plan and the E1 intent already use.
+PLAN_SESSIONS: Final[tuple[str, ...]] = (
+    "krx_regular",
+    "nxt_pre",
+    "nxt_after",
+    "us_pre",
+    "us_regular",
+    "us_post",
+    "us_day",
+    "crypto_24h",
+)
+#: Venue. The values match the candidate-scoring run venues, plus ``US_DAY``.
+PLAN_VENUES: Final[tuple[str, ...]] = (
+    "KRX",
+    "NXT",
+    "US",
+    "US_DAY",
+    "UPBIT",
+    "BINANCE",
+)
+#: Which account class the plan is eligible for. ``live`` means the operator
+#: listed the symbol (``mock_only`` is false); ``demo`` is the Binance demo
+#: host; ``shadow`` is reserved for record-only plans.
+ACCOUNT_TYPES: Final[tuple[str, ...]] = ("live", "mock", "demo", "shadow")
+PLAN_SIDES: Final[tuple[str, ...]] = ("buy", "reduce")
+HORIZONS: Final[tuple[str, ...]] = ("short", "long")
+#: Long-horizon judgement of a held position (``None`` when not yet judged).
+JUDGEMENTS: Final[tuple[str, ...]] = ("hold", "reduce", "exit")
+THESIS_STATES: Final[tuple[str, ...]] = ("intact", "weakened", "broken", "unreviewed")
+#: What starts the order. ``price_at_or_below``/``price_at_or_above`` are the hk 8002
+#: kinds (no reference price named); rows stored then keep them. hk 8003 adds the
+#: two kinds of the v2 rule (``trigger_rules``): ``ask_at_or_below`` (buy, best ask
+#: against the buy limit) and ``bid_target_or_stop`` (reduce, best bid against the
+#: target with depth, or the stop).
+TRIGGER_KINDS: Final[tuple[str, ...]] = (
+    "price_at_or_below",
+    "price_at_or_above",
+    "ask_at_or_below",
+    "bid_target_or_stop",
+)
+#: How the order price is chosen once triggered. ``limit_zone`` (hk 8002) is a
+#: limit priced between ``lower_bound`` and ``upper_bound``. hk 8003: ``limit_at_plan``
+#: is a limit at ``lower_bound`` (the buy limit) that never exceeds ``upper_bound``;
+#: ``limit_at_bid`` is a limit at the best bid clamped into
+#: ``[lower_bound, upper_bound]`` (= ``[stop, target]``).
+PRICE_METHODS: Final[tuple[str, ...]] = ("limit_zone", "limit_at_plan", "limit_at_bid")
+
+#: The (market, venue, session) combinations a row may carry.
+MARKET_VENUE_SESSIONS: Final[tuple[tuple[str, str, str], ...]] = (
+    ("kr", "KRX", "krx_regular"),
+    ("kr_nxt", "NXT", "nxt_pre"),
+    ("kr_nxt", "NXT", "nxt_after"),
+    ("us", "US", "us_pre"),
+    ("us", "US", "us_regular"),
+    ("us", "US", "us_post"),
+    ("us_day", "US_DAY", "us_day"),
+    ("upbit", "UPBIT", "crypto_24h"),
+    ("binance", "BINANCE", "crypto_24h"),
+)
+
+
+#: The mock account whose plan set is built apart from the live one (hk 8051).
+MOCK_ACCOUNT: Final = "kis_mock"
+
+
+def live_batch_predicate(alias: str = "") -> str:
+    """SQL that keeps a batch read on the live plan set (hk 8051).
+
+    A mock-account batch (``params.account = kis_mock``) is stored under the same
+    market as the live batch, so a market-level "newest batch" read would return
+    it and hide the live plans. Every live reader of ``public.level_plan_batches``
+    adds this predicate; the mock set is read by plan id (the E1 issuer) only.
+    """
+    prefix = f"{alias}." if alias else ""
+    return f"{prefix}params ->> 'account' IS DISTINCT FROM '{MOCK_ACCOUNT}'"

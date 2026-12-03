@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
@@ -232,6 +232,25 @@ async def test_kr_goal_price_series_uses_the_same_broker(db_session):
                     ),
                 },
             )
+        # hk 8010: most stored reports carry a JSON null (not SQL NULL) in
+        # symbol_candidates; jsonb_array_elements on that scalar failed the
+        # whole KR scoring run. Such a row is simply not a candidate.
+        await db_session.execute(
+            text(
+                """
+                INSERT INTO public.research_reports
+                    (dedup_key, report_type, source, analyst, published_date,
+                     published_at_text, first_received_at, symbol_candidates,
+                     created_at, updated_at)
+                VALUES ('hk8010:naver:json-null', 'market_research',
+                        'naver_research', '미래에셋증권', DATE '2026-11-27',
+                        '2026-11-27', :received, 'null'::jsonb, :received,
+                        :received)
+                ON CONFLICT (dedup_key) DO NOTHING
+                """
+            ),
+            {"received": datetime(2026, 11, 27, 8, 0, tzinfo=KR).astimezone(UTC)},
+        )
         result = await ed.event_direction(db_session, ["HK7859D"], "kr", KR_CUTOFF)
         value = result["HK7859D"]
         assert (value.direction, value.source) == (1, ed.SOURCE_NAVER_ANALYST)
@@ -242,3 +261,36 @@ async def test_absent_toss_store_is_skipped(db_session):
     async with _isolated(db_session):
         result = await ed.event_direction(db_session, ["005930"], "kr", KR_CUTOFF)
         assert result["005930"].missing
+
+
+async def test_toss_store_filters_late_receipt_and_ingestion_before_ranking(db_session):
+    from app.models.toss_ai_signals import TossAISignal
+
+    symbol = "HK7909"
+    async with _isolated(db_session):
+        for label, direction, observed_minutes, received_minutes, ingested_minutes in (
+            ("available", "BUY", -30, -25, -20),
+            ("late-receipt", "SELL", -10, 1, 3),
+            ("late-ingestion", "SELL", -5, -2, 2),
+        ):
+            db_session.add(
+                TossAISignal(
+                    trace_id=f"hk7909-{label}",
+                    symbol=symbol,
+                    product_code=symbol,
+                    base_date=KR_CUTOFF.date(),
+                    signal_direction=direction,
+                    observed_at=KR_CUTOFF + timedelta(minutes=observed_minutes),
+                    first_received_at=KR_CUTOFF + timedelta(minutes=received_minutes),
+                    ingested_at=KR_CUTOFF + timedelta(minutes=ingested_minutes),
+                    source="toss_ai_capture",
+                    keywords=[],
+                    issue_payload={},
+                    related_payload={},
+                )
+            )
+        await db_session.flush()
+        result = await ed.event_direction(db_session, [symbol], "kr", KR_CUTOFF)
+        signal = result[symbol]
+        assert (signal.direction, signal.source) == (1, ed.SOURCE_TOSS_AI)
+        assert signal.event_ref == f"toss-ai:2026-11-30:{symbol}"

@@ -41,22 +41,22 @@ LANE_COUNTS = {
     "claude-mock": 10,
     "crypto": 67,
     "fill-handoff": 55,
-    "kr": 74,
+    "kr": 76,
     "orch-live": 54,
     "orch-mock": 10,
     "shadow-crypto": 1,
-    "us": 71,
+    "us": 72,
     "watch-alert-relay": 53,
 }
 LANE_SHA256 = {
     "claude-mock": "e942cf3f43f184fb6c5893e53582ad027d2e9abd50a19126d6e52c1fd905cd36",
     "crypto": "fe2932358b37e57033d5af49eb5a0f91b3914065b534e09437b6c4653970ecb5",
     "fill-handoff": "67540b76dabb9f4f6c957fcde0f8c437d1f189802f119ca0da5cc4c25057fad4",
-    "kr": "c2b150df2f16a5e0cd861407575a802d1a04906d07c276ced9fb2d53518ca56e",
+    "kr": "dc00b85f7db47419bb4b43db3e0afff648447085a1cc0f7de93fa7a92245f5b3",
     "orch-live": "7ed64733f151151a62acdb2bb73ec2dbc9ee29416826b69383e4b87de9e6e268",
     "orch-mock": "e942cf3f43f184fb6c5893e53582ad027d2e9abd50a19126d6e52c1fd905cd36",
     "shadow-crypto": "ca565c27d6d8bfb34386f1fa0bc3457afa194961c9a1797d1d1c94e59195500a",
-    "us": "ef74222ab04969d3b240e53a3df0cbc7a84889805a5700cc13c129fb94fc4045",
+    "us": "f5c68118b615cb7c5ad4cc36e153c3c8f704b7e24ca2459b3d0ebdfb0b95a622",
     "watch-alert-relay": "498771db46fccff866639e6991e57779418b51d36f11091595398ae0c02dd2eb",
 }
 
@@ -68,11 +68,11 @@ AUDITED_ROWS_SHA256 = {
     "claude-mock": "6f5072d656d6aa671f80268c91423fcfa5140194c8dbd8ecc56f8706eeb3fd83",
     "crypto": "a73eec447ca382b9ec317e283fc95021ceee92716f664352cf537da08ca18ab7",
     "fill-handoff": "35b3aeddfd08342fb85be412a40974c316e7dd3a94cdf4e19d975252a9d1bc30",
-    "kr": "4b9d9698abff9ac521ec4afa359a7592b1f9f50c1a9062674644d72afe67dda6",
+    "kr": "448beed038d0dca0a57fb9cd671afc28d382f60b57abab55a7a1df7897fdcc8f",
     "orch-live": "9fa243f3443a135c9c9d3626328c6376a0f34ade1303032e73b78b45fbf2d2cf",
     "orch-mock": "6f5072d656d6aa671f80268c91423fcfa5140194c8dbd8ecc56f8706eeb3fd83",
     "shadow-crypto": "7c87e18cf88915f4e64bdcccc72af68625cee7c7a8054a1e51b467fc4fa81337",
-    "us": "aa2c0de4d2d345e28387b415a5df81616895bb2e6946b16fac0b673d7f6e3b7f",
+    "us": "db2bd6b7de3a22d7a2af44cec81612e8b2da5f388c5cf239352a042baa1ae44f",
     "watch-alert-relay": "9bb160230a0b330024d4b1a41fbae8853d50b2e9319b6e15d35b7f231517d1e4",
 }
 

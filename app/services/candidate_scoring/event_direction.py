@@ -59,9 +59,11 @@ SOURCE_TOSS_AI = "toss_ai"
 SOURCE_BENZINGA_ANALYST = "benzinga:analyst_rating"
 SOURCE_NAVER_ANALYST = "naver_research:goal_price"
 
-# The hk 7857 store's relation, filled in when that store lands. The read below
-# is provisional: a missing relation (or a shape that does not match these
-# columns yet) is treated as "no Toss signal", never as an error.
+# The hk 7857 store's relation. Its column contract (symbol, base_date DATE,
+# signal_direction, observed_at, first_received_at, ingested_at) is pinned by
+# tests/services/toss_ai_signals/test_migration_shape.py. The read stays
+# provisional: a missing relation (or a shape that does not match these
+# columns) is treated as "no Toss signal", never as an error.
 TOSS_AI_SIGNALS_TABLE = "public.toss_ai_signals"
 
 ANALYST_WINDOW_SESSIONS = 3
@@ -315,11 +317,12 @@ async def _has_relation(db: AsyncSession, name: str) -> bool:
 
 _TOSS_AI = f"""
     SELECT DISTINCT ON (symbol)
-           symbol, base_date, signal_direction, observed_at, first_received_at
+           symbol, base_date, signal_direction, observed_at, first_received_at,
+           coalesce(observed_at < :cutoff AND first_received_at < :cutoff
+                    AND ingested_at < :cutoff, false) AS before_cutoff
     FROM {TOSS_AI_SIGNALS_TABLE}
     WHERE symbol IN :symbols AND base_date = :day
-      AND observed_at < :cutoff AND first_received_at < :cutoff
-    ORDER BY symbol, observed_at DESC, first_received_at DESC
+    ORDER BY symbol, before_cutoff DESC, observed_at DESC, first_received_at DESC
 """
 
 _US_ANALYST = """
@@ -353,7 +356,8 @@ _KR_ANALYST = """
       AND EXISTS (
           SELECT 1
           FROM jsonb_array_elements(
-                   coalesce(r.symbol_candidates, '[]'::jsonb)) AS candidate
+                   CASE WHEN jsonb_typeof(r.symbol_candidates) = 'array'
+                        THEN r.symbol_candidates ELSE '[]'::jsonb END) AS candidate
           WHERE candidate->>'symbol' = ANY(CAST(:symbol_array AS text[]))
       )
     ORDER BY r.published_date DESC, r.first_received_at DESC, r.id DESC
@@ -400,6 +404,7 @@ async def _apply_toss(
     result: dict[str, EventDirection],
     cutoff: datetime,
     day: date,
+    counts: dict[str, int] | None,
 ) -> None:
     try:
         rows = await _toss_rows(
@@ -416,7 +421,12 @@ async def _apply_toss(
         return
     if rows is None:
         return
+    if counts is not None:
+        counts["loaded"] = len(rows)
+        counts["usable_before_cutoff"] = 0
     for row in rows:
+        if not row["before_cutoff"]:
+            continue
         direction = toss_direction(row["signal_direction"])
         if direction is None or not result[row["symbol"]].missing:
             continue
@@ -426,6 +436,8 @@ async def _apply_toss(
             observed_at=observed_at, received_at=received_at, cutoff=cutoff
         ):
             continue
+        if counts is not None:
+            counts["usable_before_cutoff"] += 1
         result[row["symbol"]] = EventDirection(
             direction,
             SOURCE_TOSS_AI,
@@ -656,6 +668,8 @@ async def event_direction(
     symbols: Iterable[str],
     market: Market,
     cutoff: datetime,
+    *,
+    toss_counts: dict[str, int] | None = None,
 ) -> dict[str, EventDirection]:
     """Direction input for ``symbols`` as provable at ``cutoff``.
 
@@ -670,7 +684,7 @@ async def event_direction(
     zone = _LOCAL_ZONE[market]
     day = cutoff.astimezone(zone).date()
     if market == "kr":
-        await _apply_toss(db, requested, result, cutoff, day)
+        await _apply_toss(db, requested, result, cutoff, day, toss_counts)
         await _apply_kr_analyst(db, requested, result, cutoff, day, zone)
     else:
         await _apply_us_analyst(db, requested, result, cutoff, day)

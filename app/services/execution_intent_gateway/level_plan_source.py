@@ -1,0 +1,314 @@
+"""hk 8004 — SELECT-only readers for the level plan issuer.
+
+``public.level_plans`` / ``public.level_plan_batches`` (hk 7464/8002) are written
+only by the level plan producer. This module reads one plan row, the newest
+version of a symbol, and the earlier E1 intents of one lock identity with their
+journal rows. It never writes, and it imports no broker or order surface: the
+ledger evidence reader (:class:`query.SqlLedgerEvidenceReader`) is injected by
+the caller.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Any, Final
+from uuid import UUID
+
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.execution_intent import ExecutionChildRequest, ExecutionIntent
+from app.services.execution_intent_gateway.decisions import (
+    ChildSnapshot,
+    IntentSnapshot,
+)
+from app.services.execution_intent_gateway.store import (
+    _child_snapshot,
+    _intent_snapshot,
+)
+
+#: The only level plan market an E1 v3 intent can bind (kis_mock on KRX).
+MARKET_OF_VENUE: Final[dict[str, str]] = {"KRX": "kr"}
+
+_PLAN = text(
+    """
+    SELECT p.id AS plan_id, p.batch_id, p.market, p.symbol, p.plan_version,
+           p.scoring_run_id, b.session_date, b.cutoff_at, p.state, p.reason_code,
+           p.session, p.venue, p.account_type, p.side, p.rule_version, p.horizon,
+           p.trigger_kind, p.trigger_params, p.price_method, p.price_lower,
+           p.price_upper, p.quantity, p.valid_until, p.invalidation_price,
+           p.mock_only, p.data_cutoff, p.price_params, p.stop_price,
+           p.sell_target_price,
+           CAST(p.inputs ->> 'scoring_rank' AS integer) AS scoring_rank,
+           p.inputs ->> 'scoring_score' AS scoring_score
+      FROM public.level_plans p
+      JOIN public.level_plan_batches b ON b.id = p.batch_id
+     WHERE p.id = :plan_id
+    """
+)
+
+_LATEST = text(
+    """
+    SELECT max(plan_version)
+      FROM public.level_plans
+     WHERE market = :market AND symbol = :symbol
+    """
+)
+
+
+@dataclass(frozen=True, slots=True)
+class LevelPlanRow:
+    """One stored level plan version, as the producer wrote it.
+
+    A row stored before hk 8002 has every v2 field ``None``; the issuer refuses
+    it rather than derive them.
+    """
+
+    plan_id: int
+    batch_id: int
+    market: str
+    symbol: str
+    plan_version: int
+    scoring_run_id: UUID | None
+    session_date: date
+    cutoff_at: datetime
+    state: str
+    reason_code: str | None
+    session: str | None
+    venue: str | None
+    account_type: str | None
+    side: str | None
+    rule_version: str | None
+    horizon: str | None
+    trigger_kind: str | None
+    trigger_params: dict[str, Any] | None
+    price_method: str | None
+    price_lower: Decimal | None
+    price_upper: Decimal | None
+    quantity: Decimal | None
+    valid_until: datetime | None
+    invalidation_price: Decimal | None
+    mock_only: bool
+    data_cutoff: datetime
+    #: The scoring run's rank and score for this symbol (hk 7906 writes both into the
+    #: plan's inputs). ``None`` for a plan made without a scoring run: it is funded
+    #: after every ranked plan (hk 8027).
+    scoring_rank: int | None = None
+    scoring_score: str | None = None
+    #: hk 8063, a reduce row's own record of its price legs: the order price method's
+    #: parameters (``stop_price``, ``max_slippage_bps``), the stop and the take-profit
+    #: target. ``None`` on a buy row, which has none of them.
+    price_params: dict[str, Any] | None = None
+    stop_price: Decimal | None = None
+    sell_target_price: Decimal | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class PriorIntent:
+    """An earlier v3 intent on the same lock identity, with its journal.
+
+    ``batch_session_date`` is set for a level plan intent (its batch's session
+    date) and ``None`` for a daily_plan-bound one.
+    """
+
+    intent: IntentSnapshot
+    children: tuple[ChildSnapshot, ...]
+    batch_session_date: date | None
+
+
+def _uuid(value: Any) -> UUID | None:
+    return None if value is None else UUID(str(value))
+
+
+def _decimal(value: Any) -> Decimal | None:
+    return None if value is None else Decimal(str(value))
+
+
+def _json_object(value: Any) -> dict[str, Any] | None:
+    """A JSONB column as a dict, whether the driver decoded it or left it as text."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return None
+    return value if isinstance(value, dict) else None
+
+
+async def latest_level_plan_version(
+    session: AsyncSession, *, market: str, symbol: str
+) -> int | None:
+    """The newest version stored for the symbol: active or watch, any batch."""
+    value = (
+        await session.execute(_LATEST, {"market": market, "symbol": symbol})
+    ).scalar()
+    return None if value is None else int(value)
+
+
+class SqlLevelPlanSource:
+    """Reads plan rows and the earlier intents of a lock identity."""
+
+    def __init__(self, session_factory: Callable[[], AsyncSession]) -> None:
+        self._session_factory = session_factory
+
+    async def plan(self, plan_id: int) -> LevelPlanRow | None:
+        async with self._session_factory() as session:
+            await session.execute(text("SET TRANSACTION READ ONLY"))
+            row = (
+                (await session.execute(_PLAN, {"plan_id": plan_id})).mappings().first()
+            )
+            await session.rollback()
+        if row is None:
+            return None
+        return LevelPlanRow(
+            plan_id=int(row["plan_id"]),
+            batch_id=int(row["batch_id"]),
+            market=row["market"],
+            symbol=row["symbol"],
+            plan_version=int(row["plan_version"]),
+            scoring_run_id=_uuid(row["scoring_run_id"]),
+            session_date=row["session_date"],
+            cutoff_at=row["cutoff_at"],
+            state=row["state"],
+            reason_code=row["reason_code"],
+            session=row["session"],
+            venue=row["venue"],
+            account_type=row["account_type"],
+            side=row["side"],
+            rule_version=row["rule_version"],
+            horizon=row["horizon"],
+            trigger_kind=row["trigger_kind"],
+            trigger_params=_json_object(row["trigger_params"]),
+            price_method=row["price_method"],
+            price_lower=_decimal(row["price_lower"]),
+            price_upper=_decimal(row["price_upper"]),
+            quantity=_decimal(row["quantity"]),
+            valid_until=row["valid_until"],
+            invalidation_price=_decimal(row["invalidation_price"]),
+            mock_only=bool(row["mock_only"]),
+            data_cutoff=row["data_cutoff"],
+            scoring_rank=(
+                None if row["scoring_rank"] is None else int(row["scoring_rank"])
+            ),
+            scoring_score=(
+                None if row["scoring_score"] is None else str(row["scoring_score"])
+            ),
+            price_params=_json_object(row["price_params"]),
+            stop_price=_decimal(row["stop_price"]),
+            sell_target_price=_decimal(row["sell_target_price"]),
+        )
+
+    async def latest_version(self, *, market: str, symbol: str) -> int | None:
+        async with self._session_factory() as session:
+            await session.execute(text("SET TRANSACTION READ ONLY"))
+            latest = await latest_level_plan_version(
+                session, market=market, symbol=symbol
+            )
+            await session.rollback()
+        return latest
+
+    async def intent(self, intent_id: UUID) -> IntentSnapshot | None:
+        async with self._session_factory() as session:
+            await session.execute(text("SET TRANSACTION READ ONLY"))
+            row = await session.scalar(
+                select(ExecutionIntent).where(ExecutionIntent.id == intent_id)
+            )
+            snapshot = None if row is None else _intent_snapshot(row)
+            await session.rollback()
+        return snapshot
+
+    async def other_intents(
+        self, *, account_ref: str, symbol: str, venue: str, exclude: UUID
+    ) -> list[PriorIntent]:
+        """Every other v3 intent on the lock identity, daily_plan or level plan.
+
+        The same set ``plan_binding.SqlPlanFacts.prior_unsettled`` reads, so the
+        issuer and the gateway agree on what "earlier" means.
+        """
+        async with self._session_factory() as session:
+            await session.execute(text("SET TRANSACTION READ ONLY"))
+            rows = list(
+                await session.scalars(
+                    select(ExecutionIntent)
+                    .where(
+                        ExecutionIntent.schema_version == 3,
+                        ExecutionIntent.plan_account_ref == account_ref,
+                        ExecutionIntent.symbol == symbol,
+                        ExecutionIntent.plan_venue == venue,
+                        ExecutionIntent.id != exclude,
+                    )
+                    .order_by(ExecutionIntent.created_at, ExecutionIntent.id)
+                )
+            )
+            prior = await _prior_intents(session, rows)
+            await session.rollback()
+        return prior
+
+    async def account_buy_intents(self, *, since: datetime) -> list[PriorIntent]:
+        """Every kis_mock buy intent, any symbol and any schema, still alive at ``since``.
+
+        These are the intents that can still hold the mock account's cash (hk 8027).
+        The mock account is one account, so the filter is the account, not a
+        reference: an older intent without a plan binding holds cash like any other,
+        and counting it can only reserve more.
+        """
+        async with self._session_factory() as session:
+            await session.execute(text("SET TRANSACTION READ ONLY"))
+            rows = list(
+                await session.scalars(
+                    select(ExecutionIntent)
+                    .where(
+                        ExecutionIntent.account == "kis_mock",
+                        ExecutionIntent.side == "buy",
+                        ExecutionIntent.expires_at >= since,
+                    )
+                    .order_by(ExecutionIntent.created_at, ExecutionIntent.id)
+                )
+            )
+            prior = await _prior_intents(session, rows)
+            await session.rollback()
+        return prior
+
+
+async def _prior_intents(
+    session: AsyncSession, rows: Sequence[ExecutionIntent]
+) -> list[PriorIntent]:
+    """The journal of each intent row, and the session date of its level plan batch."""
+    batch_ids = {
+        row.level_plan_batch_id for row in rows if row.level_plan_batch_id is not None
+    }
+    dates: dict[int, date] = {}
+    if batch_ids:
+        found = await session.execute(
+            text(
+                "SELECT id, session_date FROM public.level_plan_batches "
+                "WHERE id = ANY(:ids)"
+            ),
+            {"ids": sorted(batch_ids)},
+        )
+        dates = {int(i): d for i, d in found.all()}
+    prior: list[PriorIntent] = []
+    for row in rows:
+        children = tuple(
+            _child_snapshot(child)
+            for child in await session.scalars(
+                select(ExecutionChildRequest)
+                .where(ExecutionChildRequest.intent_id == row.id)
+                .order_by(ExecutionChildRequest.id)
+            )
+        )
+        prior.append(
+            PriorIntent(
+                intent=_intent_snapshot(row),
+                children=children,
+                batch_session_date=(
+                    None
+                    if row.level_plan_batch_id is None
+                    else dates.get(int(row.level_plan_batch_id))
+                ),
+            )
+        )
+    return prior

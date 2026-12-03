@@ -43,6 +43,16 @@ ALLOWED_PACKAGE_PATHS: frozenset[str] = frozenset(
 # must live inside ``ALLOWED_PACKAGE_PATHS`` and must not be added here.
 ALLOWED_LEGACY_FILES: frozenset[str] = frozenset(
     {
+        # hk 7906 — the plan candidate module names "binance" only as the
+        # scoring-market label it skips (USD-M scoring vs the spot plan). It
+        # has no HTTP/WS client or signed endpoint; the level-plan package's
+        # one broker import is the public daily-kline reader in producer.py.
+        "app/services/level_plans/scoring.py",
+        # hk 8002 — the plan v2 venue/market vocabulary names ``BINANCE`` and
+        # ``binance`` as closed labels (plan market, venue, demo account type).
+        # Neither file has an HTTP/WS client, a signed endpoint or a broker import.
+        "app/schemas/level_plans_v2.py",
+        "app/services/level_plans/v2.py",
         # hk 7545 — market label for assigning UTC daily candle settlement
         # to its session date. The scorer uses its existing input readers.
         "app/services/candidate_scoring/early_detection.py",
@@ -245,6 +255,7 @@ ALLOWED_LEGACY_FILES: frozenset[str] = frozenset(
         # credential or endpoint; the only network read goes through the
         # allow-listed public adapter.
         "app/routers/level_plans.py",
+        "app/services/level_plans/held.py",
         "app/services/level_plans/producer.py",
         "app/services/level_plans/readers.py",
         "app/services/level_plans/rules.py",
@@ -255,6 +266,7 @@ ALLOWED_LEGACY_FILES: frozenset[str] = frozenset(
         "app/models/level_plan.py",
         # hk 7457: DB-only scoring uses Binance as a market, product,
         # or venue label. These files contain no broker transport or signing.
+        "app/services/candidate_scoring/changes.py",  # Stored market/venue keys only.
         "app/services/candidate_scoring/inputs.py",
         "app/services/candidate_scoring/non_price.py",
         "app/services/candidate_scoring/policy.py",

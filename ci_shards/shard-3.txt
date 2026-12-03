@@ -136,9 +136,11 @@ tests/scripts/test_binance_trend_tick_export.py
 tests/scripts/test_build_policy_table_out_dir.py
 tests/scripts/test_collect_economic_calendar_cli.py
 tests/scripts/test_collect_kr_market_daily.py
+tests/scripts/test_collect_kr_program_trading_cli.py
 tests/scripts/test_collect_sec_edgar.py
 tests/scripts/test_dagu_economic_calendar_dag.py
 tests/scripts/test_dagu_kr_market_daily.py
+tests/scripts/test_dagu_kr_program_trading.py
 tests/scripts/test_dagu_kr_symbol_sectors.py
 tests/scripts/test_deploy_ci_gate.py
 tests/scripts/test_diagnose_kr_trading_flags_toss.py
@@ -265,6 +267,9 @@ tests/services/execution_intent_gateway/test_intent_fills_db.py
 tests/services/execution_intent_gateway/test_kis_mock_forwarder.py
 tests/services/execution_intent_gateway/test_kis_us_day_shadow.py
 tests/services/execution_intent_gateway/test_kis_us_day_shadow_db.py
+tests/services/execution_intent_gateway/test_level_plan_funding.py
+tests/services/execution_intent_gateway/test_level_plan_funding_db.py
+tests/services/execution_intent_gateway/test_level_plan_reservation_check.py
 tests/services/execution_ledger/test_fill_intent_alert.py
 tests/services/execution_ledger/test_kis_lots.py
 tests/services/execution_ledger/test_kis_lots_sell_evidence.py
@@ -437,6 +442,12 @@ tests/services/test_kis_mock_inference_expiry_mutants.py
 tests/services/test_kis_mock_lifecycle_service.py
 tests/services/test_kiwoom_mock_attribution.py
 tests/services/test_kr_market_daily.py
+tests/services/test_kr_market_daily_flow_confirm.py
+tests/services/test_kr_program_trading_collector.py
+tests/services/test_kr_program_trading_db.py
+tests/services/test_kr_program_trading_rows.py
+tests/services/test_kr_program_trading_static_guard.py
+tests/services/test_kr_program_trading_store.py
 tests/services/test_kr_symbol_sectors.py
 tests/services/test_krx_short_balance_availability_reader.py
 tests/services/test_krx_short_balance_db.py
@@ -534,6 +545,9 @@ tests/test_hk6758_kr_mover_source_migration.py
 tests/test_hk6968_news_timing_responses.py
 tests/test_hk7205_tv_dead_fields.py
 tests/test_hk7347_krx_short_balance_migration.py
+tests/test_hk8027_level_plan_funding_migration.py
+tests/test_hk8034_flow_confirm_migration.py
+tests/test_hk8035_kr_program_trading_migration.py
 tests/test_invest_action_readiness.py
 tests/test_invest_benchmark_gap.py
 tests/test_invest_calendar_weekly_summary_router.py

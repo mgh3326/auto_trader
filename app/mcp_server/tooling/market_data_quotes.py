@@ -13,7 +13,7 @@ import logging
 from contextvars import ContextVar
 from dataclasses import dataclass
 from statistics import median
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -79,7 +79,6 @@ from app.services.execution_strength.query_service import compute_execution_stre
 from app.services.fillwire_chart import client as fillwire_chart
 from app.services.kr_hourly_candles_read_service import (
     read_kr_hourly_candles_1h,
-    read_kr_intraday_candles,
 )
 from app.services.kr_symbol_universe_service import (
     get_kr_krx_after_tradability,
@@ -97,7 +96,6 @@ from app.services.market_data.constants import (
 )
 from app.services.market_data.toss_ohlcv import (
     fetch_daily_toss_frame,
-    fetch_kr_intraday_toss_frame,
 )
 from app.services.symbol_analysis.freshness import compute_is_stale
 from app.services.upbit_symbol_universe_service import search_upbit_symbols
@@ -2280,39 +2278,6 @@ async def _fetch_ohlcv_equity_kr(
             count=capped_count,
             end_date=end_date,
         )
-    elif period in KR_INTRADAY_OHLCV_PERIODS:
-        try:
-            df = await fetch_kr_intraday_toss_frame(
-                symbol=symbol,
-                period=period,
-                count=capped_count,
-                end_date=end_date,
-            )
-            df = _apply_end_date_cutoff(
-                df, cutoff, market_type="equity_kr", count=capped_count
-            )
-            return _build_ohlcv_payload(
-                symbol=symbol,
-                instrument_type="equity_kr",
-                source="toss",
-                period=period,
-                count=capped_count,
-                df=df,
-                include_indicators=include_indicators,
-            )
-        except Exception as toss_exc:
-            logger.info(
-                "Toss KR intraday OHLCV fallback to KIS (MCP) symbol=%s period=%s error=%s",
-                symbol,
-                period,
-                toss_exc,
-            )
-            df = await read_kr_intraday_candles(
-                symbol=symbol,
-                period=period,
-                count=capped_count,
-                end_date=end_date,
-            )
     else:
         kis_period_map = {"week": "W", "month": "M"}
         df = await kis.inquire_daily_itemchartprice(
@@ -2351,7 +2316,7 @@ async def _fetch_ohlcv_equity_us(
 ) -> dict[str, Any]:
     """Fetch US equity OHLCV - intraday from KIS, daily from Yahoo Finance."""
     # Intraday periods use KIS via DB-first reader
-    if period in US_INTRADAY_OHLCV_PERIODS:
+    if period == "1h":
         capped_count = min(count, 100)
         df = await read_us_intraday_candles(
             symbol=symbol,
@@ -2698,6 +2663,7 @@ async def _get_ohlcv_impl(
     end_date: str | None = None,
     market: str | None = None,
     include_indicators: bool = False,
+    venue: Literal["KRX", "NTX"] | None = None,
 ) -> dict[str, Any]:
     """Implementation for get_ohlcv tool.
 
@@ -2713,6 +2679,7 @@ async def _get_ohlcv_impl(
             end_date,
             market,
             include_indicators,
+            venue,
         )
     status: dict[str, Any] = {
         "attempted": False,
@@ -2728,6 +2695,7 @@ async def _get_ohlcv_impl(
             end_date,
             market,
             include_indicators,
+            venue,
         )
     finally:
         _CHART_STATUS.reset(token)
@@ -2750,8 +2718,9 @@ async def _get_ohlcv_core(
     end_date: str | None,
     market: str | None,
     include_indicators: bool,
+    venue: Literal["KRX", "NTX"] | None = None,
 ) -> dict[str, Any]:
-    """Body of get_ohlcv (unchanged by hk 7491)."""
+    """Route validated chart requests to their market and period readers."""
     symbol = (symbol or "").strip()
     if not symbol:
         raise CallerInputError("symbol is required")
@@ -2797,7 +2766,37 @@ async def _get_ohlcv_core(
     else:
         source_map = {"crypto": "upbit", "equity_kr": "kis", "equity_us": "yahoo"}
         source = source_map[market_type]
+    from app.services.research_candles.minute_read_through import (
+        PERIOD_MINUTES,
+        read_minute_chart,
+    )
+
+    if venue is not None and (
+        market_type != "equity_kr" or period not in PERIOD_MINUTES
+    ):
+        raise CallerInputError("venue is supported only for KR minute candles")
     try:
+        if market_type != "crypto" and period in PERIOD_MINUTES:
+            capped_count = min(count, 200 if market_type == "equity_kr" else 100)
+            result = await read_minute_chart(
+                market="kr" if market_type == "equity_kr" else "us",
+                symbol=symbol,
+                period=period,
+                count=capped_count,
+                cutoff=cutoff.local_datetime if cutoff is not None else None,
+                venue=venue,
+            )
+            payload = _build_ohlcv_payload(
+                symbol=symbol,
+                instrument_type=market_type,
+                source="research",
+                period=period,
+                count=capped_count,
+                df=result.frame,
+                include_indicators=include_indicators,
+            )
+            payload["minute_read"] = result.status.model_dump(mode="json")
+            return payload
         if market_type == "crypto":
             return await _fetch_ohlcv_crypto(
                 symbol,
@@ -2998,7 +2997,9 @@ def _register_market_data_tools_impl(mcp: FastMCP) -> None:
             "plus 1m/5m/15m/30m for KR/US equity and crypto, 4h for crypto, 1h for KR/US equity/crypto, "
             "and date-based pagination. end_date is an inclusive cutoff: a date (YYYY-MM-DD) covers that "
             "whole market-local day (KST for crypto/KR, America/New_York for US), a timestamp cuts at that "
-            "instant; count fills backwards from the cutoff and no row after it is returned."
+            "instant. Equity minute reads count backwards within one venue/session and "
+            "may return a partial range with a minute_read status and request id. "
+            "KR minute venue defaults to KRX; pass NTX for NXT."
         ),
     )
     async def get_ohlcv(
@@ -3008,6 +3009,7 @@ def _register_market_data_tools_impl(mcp: FastMCP) -> None:
         end_date: str | None = None,
         market: str | None = None,
         include_indicators: bool = False,
+        venue: Literal["KRX", "NTX"] | None = None,
     ) -> dict[str, Any]:
         return await _get_ohlcv_impl(
             symbol=symbol,
@@ -3016,6 +3018,7 @@ def _register_market_data_tools_impl(mcp: FastMCP) -> None:
             end_date=end_date,
             market=market,
             include_indicators=include_indicators,
+            venue=venue,
         )
 
     @mcp.tool(

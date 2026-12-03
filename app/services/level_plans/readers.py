@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from functools import lru_cache
@@ -270,6 +271,69 @@ async def halted_symbols(db: AsyncSession, symbols: Sequence[str]) -> set[str]:
     if not (await db.execute(_FLAGS_PRESENT)).scalar_one():
         return set()
     rows = await _rows(db, _HALTED, {"symbols": list(symbols)})
+    return {row.symbol for row in rows}
+
+
+_SCORING_RUNS_PRESENT = text(
+    "SELECT to_regclass('review.candidate_scoring_runs') IS NOT NULL"
+)
+
+#: One stored scoring run: the newest match of the given bounds. A ``latest``
+#: build asks for the mapped market since a cutoff, a pinned build asks by id.
+_SCORING_RUN = text(
+    """
+    SELECT id, market, cutoff_at, stored_at, payload
+      FROM review.candidate_scoring_runs
+     WHERE (CAST(:run_id AS uuid) IS NULL OR id = CAST(:run_id AS uuid))
+       AND (CAST(:market AS text) IS NULL OR market = CAST(:market AS text))
+       AND (
+           CAST(:since AS timestamptz) IS NULL
+           OR cutoff_at >= CAST(:since AS timestamptz)
+       )
+     ORDER BY cutoff_at DESC, stored_at DESC, id DESC
+     LIMIT 1
+    """
+)
+
+
+async def scoring_run(
+    db: AsyncSession,
+    *,
+    market: str | None = None,
+    run_id: str | None = None,
+    since: datetime | None = None,
+) -> dict | None:
+    """A stored candidate-scoring run, or ``None`` when no row matches.
+
+    The scoring table is read only when it exists; a missing table is a missing
+    run, never an error of the plan build.
+    """
+    if not (await db.execute(_SCORING_RUNS_PRESENT)).scalar_one():
+        return None
+    row = (
+        (
+            await db.execute(
+                _SCORING_RUN,
+                {"market": market, "run_id": run_id, "since": since},
+            )
+        )
+        .mappings()
+        .one_or_none()
+    )
+    return None if row is None else dict(row)
+
+
+_NXT_ELIGIBLE = text(
+    "SELECT symbol FROM public.kr_symbol_universe "
+    "WHERE nxt_eligible AND symbol IN :symbols"
+).bindparams(bindparam("symbols", expanding=True))
+
+
+async def nxt_eligible_symbols(db: AsyncSession, symbols: Sequence[str]) -> set[str]:
+    """The subset of ``symbols`` the stored universe marks NXT-eligible."""
+    if not symbols:
+        return set()
+    rows = await _rows(db, _NXT_ELIGIBLE, {"symbols": list(symbols)})
     return {row.symbol for row in rows}
 
 
@@ -704,3 +768,171 @@ async def exchange_rate(now: datetime) -> tuple[Decimal, str, datetime] | None:
     if rate is None or not rate.is_finite() or rate <= 0:
         return None
     return rate, str(quote.source), now
+
+
+# ---------------------------------------------------------------------------
+# Held positions (hk 8024)
+# ---------------------------------------------------------------------------
+
+#: A sell order counts as a reservation until the ledger shows it terminal. Both
+#: ``status`` and ``lifecycle_state`` are tested because the ledgers update the two
+#: at different times; counting an order whose fill is not yet reconciled only
+#: shrinks the quantity a plan may sell (the safe direction).
+_OPEN_ORDER_STATES = "('accepted', 'pending', 'partial')"
+_RESERVATION_WINDOW = timedelta(days=14)
+#: ``greatest`` skips NULL arguments, so an open order with no stored quantity must
+#: stay NULL (unreadable) instead of reading as zero.
+_REMAINING = (
+    "CASE WHEN quantity IS NULL THEN NULL "
+    "ELSE greatest(quantity - coalesce(filled_qty, 0), 0) END"
+)
+
+#: The mock account's open sell orders, less the ones the E1 issuer itself placed for a
+#: level plan *reduce* intent (hk 8063): a resting take-profit (``pre_submit``) or a
+#: stop order. A plan must not count them as reserved. Counted, the next build would
+#: see the whole position on that order, plan ``held_fully_reserved`` (a watch row,
+#: so a new version) and strand the protective stop: the old version's stop request is
+#: ``plan_version_stale`` and the new row is not active. The issuer replaces its own
+#: order (it reads it, cancels it, waits for the ledger, then issues the next leg), so
+#: the shares on it are the plan's to plan, while the broker's own sellable quantity
+#: (which the caller reads) still bounds what a new order may sell. A gateway order of
+#: any other binding, and every order of another origin, still counts.
+#: A gateway order carries ``correlation_id = 'intent-gateway:' || <submit key>`` and
+#: a level plan intent's submit key is ``lps:<intent id>``. The LEFT JOIN with
+#: ``i.id IS NULL`` is the anti-join (an intent id is unique, so no order doubles).
+_KIS_MOCK_OPEN_SELLS = f"""
+        SELECT l.symbol AS symbol, l.quantity AS remaining
+          FROM review.kis_mock_order_ledger l
+          LEFT JOIN review.execution_intents i
+            ON i.level_plan_side = 'reduce'
+           AND l.correlation_id = 'intent-gateway:lps:' || CAST(i.id AS TEXT)
+         WHERE l.side = 'sell' AND l.currency = 'KRW' AND l.created_at >= :since
+           AND l.lifecycle_state IN {_OPEN_ORDER_STATES}
+           AND i.id IS NULL
+"""
+
+#: Per plan market: one SELECT of ``symbol, remaining`` over every order ledger an
+#: order for that market can sit in (live and mock, any account), open SELL orders
+#: only. ``remaining`` is quantity less the filled quantity where the ledger keeps
+#: one, else the whole quantity (a mock ledger without fills over-reserves).
+_RESERVATION_SQL: dict[str, str] = {
+    "kr": f"""
+        SELECT symbol, {_REMAINING} AS remaining
+          FROM review.kis_live_order_ledger
+         WHERE side = 'sell' AND currency = 'KRW' AND created_at >= :since
+           AND (status IN {_OPEN_ORDER_STATES} OR lifecycle_state IN {_OPEN_ORDER_STATES})
+        UNION ALL
+        SELECT symbol, {_REMAINING}
+          FROM review.toss_live_order_ledger
+         WHERE side = 'sell' AND market = 'kr' AND operation_kind = 'place'
+           AND created_at >= :since AND status IN {_OPEN_ORDER_STATES}
+        UNION ALL
+        {_KIS_MOCK_OPEN_SELLS}
+        UNION ALL
+        SELECT symbol, {_REMAINING}
+          FROM review.kiwoom_mock_order_ledger
+         WHERE side = 'sell' AND market = 'kr' AND operation_kind = 'place'
+           AND created_at >= :since AND status IN {_OPEN_ORDER_STATES}
+    """,
+    "us": f"""
+        SELECT symbol, {_REMAINING} AS remaining
+          FROM review.live_order_ledger
+         WHERE side = 'sell' AND market = 'us' AND created_at >= :since
+           AND (status IN {_OPEN_ORDER_STATES} OR lifecycle_state IN {_OPEN_ORDER_STATES})
+        UNION ALL
+        SELECT symbol, {_REMAINING}
+          FROM review.toss_live_order_ledger
+         WHERE side = 'sell' AND market = 'us' AND operation_kind = 'place'
+           AND created_at >= :since AND status IN {_OPEN_ORDER_STATES}
+        UNION ALL
+        SELECT symbol, quantity
+          FROM review.kis_mock_order_ledger
+         WHERE side = 'sell' AND currency = 'USD' AND created_at >= :since
+           AND lifecycle_state IN {_OPEN_ORDER_STATES}
+        UNION ALL
+        SELECT symbol, {_REMAINING}
+          FROM review.kiwoom_mock_order_ledger
+         WHERE side = 'sell' AND market = 'us' AND operation_kind = 'place'
+           AND created_at >= :since AND status IN {_OPEN_ORDER_STATES}
+    """,
+    "upbit": f"""
+        SELECT market_symbol AS symbol,
+               {_REMAINING} AS remaining
+          FROM review.live_order_ledger
+         WHERE side = 'sell' AND market = 'crypto' AND created_at >= :since
+           AND (status IN {_OPEN_ORDER_STATES} OR lifecycle_state IN {_OPEN_ORDER_STATES})
+    """,
+}
+
+
+#: The kis_mock plan set (hk 8051) reserves against the mock account's own open sell
+#: orders only: a live order on the same symbol belongs to another account.
+_KIS_MOCK_RESERVATION_SQL = _KIS_MOCK_OPEN_SELLS
+
+
+@dataclass(frozen=True, slots=True)
+class SellReservations:
+    """Open sell-order quantity per symbol, or why it could not be read.
+
+    ``known`` is false when any ledger read failed: the producer then keeps the
+    held quantity and records ``reason`` rather than guessing a smaller one.
+    """
+
+    known: bool
+    reason: str | None
+    by_symbol: dict[str, Decimal] = field(default_factory=dict)
+
+
+async def sell_reservations(
+    db: AsyncSession,
+    market: str,
+    cutoff: datetime,
+    *,
+    kis_mock_only: bool = False,
+    older_open_orders: bool = False,
+) -> SellReservations:
+    """Open sell orders for ``market`` as the order ledgers show them at ``cutoff``.
+
+    A market with no reservation query (``binance``, ``us_day``) is unknown, not
+    empty. A read error is reported, never turned into "no reservations".
+    The report can read the complementary age range to flag still-open orders
+    excluded by the producer's reservation window.
+    """
+    plan_market = "kr" if market in ("kr", "kr_nxt") else market
+    if kis_mock_only:
+        sql = _KIS_MOCK_RESERVATION_SQL if plan_market == "kr" else None
+    else:
+        sql = _RESERVATION_SQL.get(plan_market)
+    if sql is None:
+        return SellReservations(False, "sell_reservation_market_unsupported")
+    if older_open_orders:
+        sql = sql.replace("created_at >= :since", "created_at < :since")
+    try:
+        async with db.begin_nested():
+            rows = await _rows(db, text(sql), {"since": cutoff - _RESERVATION_WINDOW})
+    except Exception as exc:  # noqa: BLE001 - reported, never swallowed as "none"
+        logger.warning("level_plans sell reservations failed: %s", type(exc).__name__)
+        return SellReservations(False, "sell_reservation_read_failed")
+    by_symbol: dict[str, Decimal] = {}
+    for row in rows:
+        if row.symbol is None or row.remaining is None:
+            # An open order whose size cannot be read: its symbol is unknown.
+            return SellReservations(False, "sell_reservation_unreadable")
+        by_symbol[row.symbol] = by_symbol.get(row.symbol, Decimal(0)) + Decimal(
+            row.remaining
+        )
+    return SellReservations(True, None, by_symbol)
+
+
+async def held_accounts(db: AsyncSession, market: str, cutoff: datetime):
+    """Active-account holdings of a scoring run's market at its cutoff (hk 8024).
+
+    A thin wrapper so the producer reads holdings through this module (and tests
+    replace one name). The scoring package owns the query and the account rule. The
+    read runs in a savepoint: a failed query must not leave the caller's transaction
+    aborted for the bars and inputs read after it.
+    """
+    from app.services.candidate_scoring.inputs import held_quantities
+
+    async with db.begin_nested():
+        return await held_quantities(db, market, cutoff)  # type: ignore[arg-type]

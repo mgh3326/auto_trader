@@ -608,3 +608,93 @@ def test_summarize_counts_benzinga_by_query_param() -> None:
     summary = bz.summarize_shadow(ben, [])
     assert summary["benzinga_by_query_param"] == {"primaryTickers": 1, "tickers": 1}
     assert summary["incomplete_polls"] == []
+
+
+def _paged_item(i: int) -> dict:
+    return {
+        "id": i,
+        "title": f"story {i}",
+        "url": f"https://www.benzinga.com/news/25/11/{i}/story-{i}",
+        "created": "Tue, 25 Nov 2025 09:30:00 -0400",
+        "updated": "Tue, 25 Nov 2025 09:31:00 -0400",
+        "stocks": [{"name": "NVDA"}],
+        "channels": [{"name": "News"}],
+    }
+
+
+def _paged_factory(pages: list[list[dict]]) -> tuple:
+    seen: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(dict(request.url.params))
+        page = int(request.url.params.get("page", 0))
+        payload = pages[page] if page < len(pages) else []
+        return httpx.Response(200, json=payload)
+
+    def factory(timeout_s: float) -> httpx.AsyncClient:
+        return httpx.AsyncClient(
+            transport=httpx.MockTransport(handler), follow_redirects=False
+        )
+
+    return factory, seen
+
+
+@pytest.mark.asyncio
+async def test_fetch_all_pages_until_short_page() -> None:
+    """hk 7919: full 25-row pages keep paging; a short page ends the read."""
+    pages = [
+        [_paged_item(i) for i in range(25)],
+        [_paged_item(25 + i) for i in range(25)],
+        [_paged_item(50 + i) for i in range(10)],
+    ]
+    factory, seen = _paged_factory(pages)
+    result = await bz.fetch_benzinga_news_all(
+        "NVDA",
+        api_key="KEY-123",
+        poll_id="p1",
+        now=FIXED_NOW,
+        page_size=50,
+        client_factory=factory,
+    )
+    assert result.truncated is False
+    assert result.count == 60
+    assert result.pages_fetched == 3
+    assert [int(p.get("page", -1)) for p in seen] == [0, 1, 2]
+
+
+@pytest.mark.asyncio
+async def test_fetch_all_reports_truncated_on_page_cap() -> None:
+    """hk 7919: every page full at the cap means rows may be missing."""
+    pages = [[_paged_item(p * 25 + i) for i in range(25)] for p in range(3)]
+    factory, seen = _paged_factory(pages)
+    result = await bz.fetch_benzinga_news_all(
+        "NVDA",
+        api_key="KEY-123",
+        poll_id="p1",
+        now=FIXED_NOW,
+        page_size=50,
+        client_factory=factory,
+        max_pages=3,
+    )
+    assert result.truncated is True
+    assert result.count == 75
+    assert result.pages_fetched == 3
+    assert len(seen) == 3
+
+
+@pytest.mark.asyncio
+async def test_fetch_single_page_sends_page_param() -> None:
+    """hk 7919: one page is one request; the page number goes on the wire."""
+    factory, seen = _paged_factory(
+        [[_paged_item(0)], [_paged_item(1)], [_paged_item(2)]]
+    )
+    records = await bz.fetch_benzinga_news(
+        "NVDA",
+        api_key="KEY-123",
+        poll_id="p1",
+        now=FIXED_NOW,
+        client_factory=factory,
+        page=2,
+    )
+    assert len(records) == 1
+    assert seen[0].get("page") == "2"

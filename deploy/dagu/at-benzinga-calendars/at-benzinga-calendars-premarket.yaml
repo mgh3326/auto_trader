@@ -1,11 +1,12 @@
-# Benzinga 캘린더 DAG 사본 — 등록은 merge 후 설계 세션이 한다.
+# Benzinga 캘린더 DAG 사본 — 등록본은 2026-12-01 설계 세션이 today-3일로 바꿨다.
 # 운영자 결정 hk:doc decision/2026-11-25/at-benzinga-trial-front-use: 체험 기간 동안 결정 흐름 앞단에서 쓴다.
 #
 # 장전 1회: 미국 개장 전에 실적·등급·가이던스·배당·경제지표·컨퍼런스콜을 받아 둔다.
 #
 # 날짜: 스케줄이 America/New_York 이므로 날짜도 ET 로 계산한다. KST 날짜를 쓰면 10:00 ET
 # 이후(00:00 KST) 하루 앞선 날짜를 조회하게 된다. Benzinga 캘린더의 date 도 미국 날짜다.
-# 창: ET 오늘 ~ +7일. 엔드포인트당 요청은 날짜 범위 1회고 페이지 상한(기본 20)이 있다.
+# 창: ET 3일 전 ~ +7일. 엔드포인트당 요청은 날짜 범위 1회고 페이지 상한(기본 20)이 있다.
+# 과거 3일을 다시 읽어 장후 실적 실제값·가이던스·개정 행을 잡는다(hk 7917).
 #
 # --force: 파티션은 (category, date) 로 succeeded 가 되면 재조회되지 않는다. 개정(추정치·날짜·
 # 등급 변경)은 재조회로만 보이므로, 갱신 대상 날짜는 매 실행 다시 받는다. 같은 payload 재수집은
@@ -22,7 +23,7 @@ worker_selector:
   host: pi
 steps:
   - name: premarket
-    command: docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api --env-file /root/at-secrets/.env.benzinga -e BENZINGA_CALENDARS_ENABLED=true "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.ingest_benzinga_calendars --category earnings,analyst_rating,guidance,dividend,economic,conference,split,merger_acquisition,offering,fda,ipo,option_activity,insider_trade,congress_trade,analyst_insight --from-date $(TZ=America/New_York date +%F) --to-date $(TZ=America/New_York date -d '7 days' +%F) --force --commit
+    command: docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api --env-file /root/at-secrets/.env.benzinga -e BENZINGA_CALENDARS_ENABLED=true "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.ingest_benzinga_calendars --category earnings,analyst_rating,guidance,dividend,economic,conference,split,merger_acquisition,offering,fda,ipo,option_activity,insider_trade,congress_trade,analyst_insight --from-date $(TZ=America/New_York date -d '3 days ago' +%F) --to-date $(TZ=America/New_York date -d '7 days' +%F) --force --commit
     timeout_sec: 900
     retry_policy:
       limit: 1

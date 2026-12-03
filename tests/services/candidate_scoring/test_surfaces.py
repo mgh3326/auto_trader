@@ -12,7 +12,7 @@ from app.core.config import settings
 from app.core.db import get_db
 from app.middleware.auth import AuthMiddleware
 from app.routers import candidate_scoring
-from app.services.candidate_scoring import forward, inputs
+from app.services.candidate_scoring import attempts, forward, inputs
 from app.services.candidate_scoring.policy import load_policy
 from app.services.candidate_scoring.price_factors import Bar, price_factors
 from app.services.candidate_scoring.ranking import Candidate, Observation
@@ -115,6 +115,11 @@ async def test_read_api_token_gates_before_session(
     monkeypatch.setattr(settings, "candidate_scoring_read_token", configured)
     read = AsyncMock(return_value={"buy": [{"symbol": "A", "rank": 1}], "sell": []})
     monkeypatch.setattr(candidate_scoring, "read_run", read)
+    # The freshness block has its own tests; here only the gates are under test.
+    scoring = {"market": "kr", "latest_run": None, "latest_attempt": None}
+    monkeypatch.setattr(
+        attempts, "read_scoring_status", AsyncMock(return_value=scoring)
+    )
     app = FastAPI()
     from contextlib import nullcontext
 
@@ -139,7 +144,11 @@ async def test_read_api_token_gates_before_session(
         )
     assert response.status_code == status
     if status == 200:
-        assert response.json() == {"buy": [{"symbol": "A", "rank": 1}], "sell": []}
+        assert response.json() == {
+            "buy": [{"symbol": "A", "rank": 1}],
+            "sell": [],
+            "scoring_status": scoring,
+        }
         assert calls == ["entered"]
     else:
         assert not calls
@@ -312,10 +321,11 @@ def test_readiness_floor_and_unknown_reduce_basis_are_stored():
     assert buy["LOW"]["rank"] is None
     assert buy["LOW"]["buy_strength"] is None
     assert buy["LOW"]["score_unavailable_reason"] == "required_factor_missing:rsi"
-    assert buy["LOW"]["data_readiness"] == 1 / 8
+    assert buy["LOW"]["data_readiness"] == 1 / 6
     assert buy["LOW"]["pending_news"] == 2
     assert buy["NO_DATA"]["data_readiness"] == 0
-    assert buy["UNKNOWN"]["score_unavailable_reason"] == "readiness_unknown"
+    assert buy["UNKNOWN"]["score_unavailable_reason"] != "readiness_unknown"
+    assert buy["UNKNOWN"]["pending_news"] is None
     assert buy["WELL_OBSERVED"]["rank"] in (1, 2)
     sell = {row["symbol"]: row for row in payload["sell"]}
     assert sell["NO_DATA"]["reduce_basis"] is None
@@ -361,13 +371,22 @@ def test_bar_replay_uses_captured_current_version(legacy):
     )
 
 
-def test_unproven_pending_news_coverage_keeps_readiness_unknown():
-    candidates = [Candidate("A", {}, pending_news=None)]
+def test_pending_news_does_not_change_readiness_and_is_still_recorded():
+    base = Candidate("BASE", observed_prices(5), pending_news=0)
+    pending = Candidate("PENDING", observed_prices(5), pending_news=7)
+    unproven = Candidate("UNPROVEN", observed_prices(5), pending_news=None)
+    candidates = [base, pending, unproven]
     payload = build_payload(
-        {"buy": candidates, "sell": candidates}, CUTOFF, "upbit", load_policy()
+        {"buy": candidates, "sell": candidates}, CUTOFF, "upbit", load_policy(), FRESH
     )
-    assert payload["buy"][0]["pending_news"] is None
-    assert payload["buy"][0]["data_readiness"] is None
+    rows = {row["symbol"]: row for row in payload["buy"]}
+    assert rows["PENDING"]["data_readiness"] == rows["BASE"]["data_readiness"]
+    assert rows["UNPROVEN"]["data_readiness"] == rows["BASE"]["data_readiness"]
+    assert rows["PENDING"]["pending_news"] == 7
+    assert rows["BASE"]["pending_news"] == 0
+    assert rows["UNPROVEN"]["pending_news"] is None
+    assert rows["PENDING"]["rank"] is not None
+    assert rows["PENDING"]["score_unavailable_reason"] is None
 
 
 @pytest.mark.asyncio

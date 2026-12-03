@@ -3,6 +3,126 @@ info:
   title: Candidate Scoring Read API
   version: 1.0.0
 paths:
+  /trading/api/candidate-scoring/plan-outcomes:
+    get:
+      tags:
+      - candidate-scoring
+      summary: Evaluate stored level plans using closed one-minute bars
+      description: Defaults to the newest batch. At most 300 plans may match the selected filters.
+        The aggregate covers the selected cohort, and limit and offset page the rows.
+        To read a later page from the same cohort, send the first response's evaluated_at
+        back with the next offset, together with its batch_id when it has one. The cutoff is
+        pinned, so a batch or minute observed after it changes nothing; a batch committed
+        late with an earlier observation time can still join a date or run_id cohort.
+        The default cohort (newest batch) is fully pinned by batch_id. A row whose outcome is pending and whose reason is
+        collection_coverage_unproven or collection_gap is provisional, not a miss. The
+        collector is not proven to have covered every minute through the evaluation (or the
+        expiry, whichever is first), so the row is left out of the aggregate rates and means.
+      operationId: get_level_plan_outcomes
+      parameters:
+      - name: market
+        in: query
+        required: true
+        schema:
+          type: string
+          enum:
+          - kr
+          - kr_nxt
+          - us
+          - upbit
+      - name: from
+        in: query
+        required: false
+        description: Inclusive plan session date (lower bound)
+        schema:
+          type: string
+          format: date
+      - name: to
+        in: query
+        required: false
+        description: Inclusive plan session date (upper bound)
+        schema:
+          type: string
+          format: date
+      - name: run_id
+        in: query
+        required: false
+        description: Candidate-scoring run ID
+        schema:
+          type: string
+          format: uuid
+      - name: batch_id
+        in: query
+        required: false
+        description: Level-plan batch of a previous response; needs evaluated_at
+        schema:
+          type: integer
+          minimum: 1
+      - name: evaluated_at
+        in: query
+        required: false
+        description: Past instant with a timezone, from a previous response; pins the cutoff of the whole cohort
+        schema:
+          type: string
+          format: date-time
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 50
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+          default: 0
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OutcomeReport'
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+        '422':
+          description: Invalid query, inverted session date range, or cohort exceeds 300 plans
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OutcomeQueryError'
+        '401':
+          description: Read token mismatch
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: Read token missing or unconfigured
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Surface disabled or requested resource absent
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Read storage unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /trading/api/candidate-scoring/runs:
     get:
       tags:
@@ -203,6 +323,286 @@ paths:
                 $ref: '#/components/schemas/Error'
 components:
   schemas:
+    OutcomeQueryError:
+      oneOf:
+      - $ref: '#/components/schemas/HTTPValidationError'
+      - $ref: '#/components/schemas/Error'
+    OutcomeGroup:
+      properties:
+        market:
+          enum:
+          - kr
+          - kr_nxt
+          - us
+          - upbit
+          title: Market
+          type: string
+        board:
+          title: Board
+          type: string
+        rank_bucket:
+          enum:
+          - 1-5
+          - 6-10
+          - 11-20
+          - 21+
+          title: Rank Bucket
+          type: string
+        counts:
+          additionalProperties:
+            type: integer
+          propertyNames:
+            enum:
+            - not_evaluated
+            - excluded_unreconciled_close
+            - no_minute_bars
+            - pending
+            - not_touched
+            - expired_open
+            - stopped
+            - target_hit
+            - ambiguous_same_bar
+            - invalidated
+          title: Counts
+          type: object
+        touch_rate:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          title: Touch Rate
+        target_first_rate:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          title: Target First Rate
+        mean_net_return_10bp:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          title: Mean Net Return 10Bp
+        mean_net_return_25bp:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          title: Mean Net Return 25Bp
+        mean_mfe_pct:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          title: Mean Mfe Pct
+        mean_mae_pct:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          title: Mean Mae Pct
+      required:
+      - market
+      - board
+      - rank_bucket
+      - counts
+      - touch_rate
+      - target_first_rate
+      - mean_net_return_10bp
+      - mean_net_return_25bp
+      - mean_mfe_pct
+      - mean_mae_pct
+      title: OutcomeGroup
+      type: object
+    OutcomeRow:
+      properties:
+        outcome:
+          enum:
+          - not_evaluated
+          - excluded_unreconciled_close
+          - no_minute_bars
+          - pending
+          - not_touched
+          - expired_open
+          - stopped
+          - target_hit
+          - ambiguous_same_bar
+          - invalidated
+          title: Outcome
+          type: string
+        reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          title: Reason
+        touched_at:
+          anyOf:
+          - format: date-time
+            type: string
+          - type: 'null'
+          default: null
+          title: Touched At
+        touch_label:
+          anyOf:
+          - const: touch, not a fill
+            type: string
+          - type: 'null'
+          default: null
+          title: Touch Label
+        exit_at:
+          anyOf:
+          - format: date-time
+            type: string
+          - type: 'null'
+          default: null
+          title: Exit At
+        entry_reference:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          default: null
+          title: Entry Reference
+        exit_reference:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          default: null
+          title: Exit Reference
+        gross_return:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          default: null
+          title: Gross Return
+        net_return_10bp:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          default: null
+          title: Net Return 10Bp
+        net_return_25bp:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          default: null
+          title: Net Return 25Bp
+        mfe_pct:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          default: null
+          title: Mfe Pct
+        mae_pct:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          default: null
+          title: Mae Pct
+        plan_id:
+          title: Plan Id
+          type: integer
+        market:
+          enum:
+          - kr
+          - kr_nxt
+          - us
+          - upbit
+          title: Market
+          type: string
+        symbol:
+          title: Symbol
+          type: string
+        cutoff_at:
+          format: date-time
+          title: Cutoff At
+          type: string
+        valid_until:
+          anyOf:
+          - format: date-time
+            type: string
+          - type: 'null'
+          title: Valid Until
+        mock_only:
+          title: Mock Only
+          type: boolean
+        scoring_run_id:
+          anyOf:
+          - format: uuid
+            type: string
+          - type: 'null'
+          title: Scoring Run Id
+        board:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Board
+        rank:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Rank
+      required:
+      - outcome
+      - plan_id
+      - market
+      - symbol
+      - cutoff_at
+      - valid_until
+      - mock_only
+      - scoring_run_id
+      - board
+      - rank
+      title: OutcomeRow
+      type: object
+    OutcomeReport:
+      properties:
+        evaluated_at:
+          format: date-time
+          title: Evaluated At
+          type: string
+        batch_id:
+          type:
+          - integer
+          - 'null'
+          description: The one batch every row belongs to, or null when the cohort spans
+            several batches or is empty
+        rows:
+          items:
+            $ref: '#/components/schemas/OutcomeRow'
+          title: Rows
+          type: array
+        total:
+          type: integer
+          minimum: 0
+          maximum: 300
+          description: Number of plans in the selected cohort
+        next_offset:
+          type:
+          - integer
+          - 'null'
+          description: Next row offset, or null at the end of the cohort
+        aggregate:
+          items:
+            $ref: '#/components/schemas/OutcomeGroup'
+          title: Aggregate
+          type: array
+      required:
+      - evaluated_at
+      - batch_id
+      - rows
+      - total
+      - next_offset
+      - aggregate
+      title: OutcomeReport
+      type: object
     BoardCounts:
       properties:
         buy:
@@ -362,6 +762,22 @@ components:
           description: 'hk 7900. Every provisional factor of the run''s policy on
             this row: used at the provisional weight, or unused with exactly one
             reason. Null for a row stored before the field existed.'
+        derived_level_plan:
+          anyOf:
+          - $ref: '#/components/schemas/DerivedLevelPlan'
+          - type: 'null'
+          description: 'Newest plan a level-plan build made from this run (hk 7906).
+            Null when no build has used the run yet; it is derived evidence, not
+            point-in-time evidence.'
+        derived_level_plan_reason:
+          anyOf:
+          - type: string
+            enum:
+            - no_plan_for_run
+            - plan_product_unsupported
+            - source_unavailable
+          - type: 'null'
+          description: 'Why no derived plan is attached. Null when one is.'
       additionalProperties: false
       type: object
       required:
@@ -475,7 +891,9 @@ components:
             receipt/stored time is not provably before the cutoff (including rows
             received or revised after it). stale: the latest admissible value is
             older than the factor allows (rsi_5m: not the cutoff''s KST session
-            day). not_applicable: the market or board does not use the factor.'
+            day; intraday_move: older than 15 minutes, or the cutoff is outside
+            every session of the market). not_applicable: the market or board
+            does not use the factor.'
         value:
           anyOf:
           - type: string
@@ -493,6 +911,9 @@ components:
             or earnings_result.'
         label:
           enum: [점수 반영 · 미검증, null]
+        provisional:
+          type: boolean
+          description: Toss intraday flag for the contributing investor ranks.
       additionalProperties: false
       type: object
       required: [state, reason, value, weight, source, label]
@@ -531,6 +952,30 @@ components:
       - event_at
       - first_observed_at
       title: Observation
+    RunTrigger:
+      description: What caused the snapshot to be stored. Omitted on older runs.
+      oneOf:
+      - type: object
+        additionalProperties: false
+        required: [kind]
+        properties:
+          kind:
+            const: schedule
+      - type: object
+        additionalProperties: false
+        required: [kind, sources, symbols, base_run_id]
+        properties:
+          kind:
+            const: change
+          sources:
+            type: array
+            items:
+              type: string
+          symbols:
+            type: integer
+          base_run_id:
+            type: string
+            format: uuid
     RunDetail:
       properties:
         price_basis_at:
@@ -570,6 +1015,8 @@ components:
         policy_version:
           type: string
           title: Policy Version
+        trigger:
+          $ref: '#/components/schemas/RunTrigger'
         boards:
           $ref: '#/components/schemas/Boards'
         board_states:
@@ -601,12 +1048,113 @@ components:
           - type: integer
           - type: 'null'
           title: Next Offset
+        scoring_status:
+          anyOf:
+          - $ref: '#/components/schemas/ScoringStatus'
+          - type: 'null'
+          description: >-
+            hk 8012. The market's latest stored run and latest build attempt,
+            including a failed attempt newer than that run. Additive; omitted
+            by servers that predate it.
       additionalProperties: false
       type: object
       required:
       - runs
       - next_offset
       title: RunPage
+    ScoringStatus:
+      properties:
+        market:
+          enum: [kr, us, upbit, binance]
+        latest_run:
+          anyOf:
+          - $ref: '#/components/schemas/ScoringRun'
+          - type: 'null'
+        latest_attempt:
+          anyOf:
+          - $ref: '#/components/schemas/ScoringAttempt'
+          - type: 'null'
+        latest_failed_attempt:
+          anyOf:
+          - $ref: '#/components/schemas/ScoringAttempt'
+          - type: 'null'
+          description: >-
+            Set only while a failure is unresolved: the latest failed attempt
+            finished after the latest run was stored, or no run exists.
+        attempts_reason:
+          enum: [source_unavailable, none_recorded, null]
+          description: Why latest_attempt is null.
+      additionalProperties: false
+      type: object
+      required: [market, latest_run, latest_attempt, latest_failed_attempt, attempts_reason]
+      title: ScoringStatus
+    ScoringRun:
+      properties:
+        run_id: {type: string, format: uuid}
+        session: {type: string}
+        cutoff_at: {type: string, format: date-time}
+        stored_at: {type: string, format: date-time}
+        price_basis_at:
+          type: [string, 'null']
+          format: date-time
+        price_basis_reason:
+          enum: [not_recorded, no_used_price_factors, null]
+        last_input_received_at:
+          type: [string, 'null']
+          format: date-time
+          description: >-
+            Newest input receipt in the 30-minute window before the run's
+            cutoff, across every receipt source and tracked symbol.
+        last_input_received_reason:
+          enum: [no_receipt_in_window, not_recorded, null]
+          description: >-
+            no_receipt_in_window: recorded, nothing arrived in the window.
+            not_recorded: the run predates the field.
+      additionalProperties: false
+      type: object
+      required:
+      - run_id
+      - session
+      - cutoff_at
+      - stored_at
+      - price_basis_at
+      - price_basis_reason
+      - last_input_received_at
+      - last_input_received_reason
+      title: ScoringRun
+    ScoringAttempt:
+      properties:
+        attempt_id: {type: string, format: uuid}
+        market:
+          enum: [kr, us, upbit, binance]
+        trigger_kind:
+          enum: [schedule, change]
+        cutoff_at: {type: string, format: date-time}
+        started_at: {type: string, format: date-time}
+        finished_at: {type: string, format: date-time}
+        outcome:
+          enum: [stored, failed]
+        failure_reason:
+          enum: [database_error, timeout, build_error, null]
+        exception_class:
+          type: [string, 'null']
+        run_id:
+          type: [string, 'null']
+          format: uuid
+      additionalProperties: false
+      type: object
+      required:
+      - attempt_id
+      - market
+      - trigger_kind
+      - cutoff_at
+      - started_at
+      - finished_at
+      - outcome
+      - failure_reason
+      - exception_class
+      - run_id
+      title: ScoringAttempt
     RunSummary:
       properties:
         price_basis_at:
@@ -646,6 +1194,8 @@ components:
         policy_version:
           type: string
           title: Policy Version
+        trigger:
+          $ref: '#/components/schemas/RunTrigger'
         board_counts:
           $ref: '#/components/schemas/BoardCounts'
       additionalProperties: false
@@ -797,6 +1347,152 @@ components:
       - rules_version
       - observed_at
       title: StoredLevelPlan
+    DerivedLevelPlan:
+      properties:
+        symbol:
+          type: string
+          title: Symbol
+        plan_version:
+          type: integer
+          title: Plan Version
+        state:
+          type: string
+          enum:
+          - active
+          - watch
+          title: State
+        reason_code:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Reason Code
+        rationale_codes:
+          items:
+            type: string
+          type: array
+          title: Rationale Codes
+        quote_currency:
+          type: string
+          title: Quote Currency
+        buy_limit_price:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Buy Limit Price
+        buy_max_price:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Buy Max Price
+        quantity:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Quantity
+        notional:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Notional
+        sell_target_price:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Sell Target Price
+        stop_price:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Stop Price
+        invalidation_price:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Invalidation Price
+        valid_until:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Valid Until
+        budget:
+          type: string
+          title: Budget
+        budget_source:
+          type: string
+          enum:
+          - default
+          - watchlist
+          title: Budget Source
+        data_cutoff:
+          type: string
+          title: Data Cutoff
+        last_bar_at:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Last Bar At
+        mock_only:
+          type: boolean
+          title: Mock Only
+        atr:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Atr
+        support_price:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Support Price
+        resistance_price:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Resistance Price
+        reason_detail:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Reason Detail
+        input_sha256:
+          type: string
+          title: Input Sha256
+        market:
+          type: string
+          title: Market
+        rules_version:
+          type: string
+          title: Rules Version
+        observed_at:
+          type: string
+          format: date-time
+          title: Observed At
+        scoring_run_id:
+          type: string
+          title: Scoring Run Id
+        derived_after_cutoff:
+          type: boolean
+          const: true
+          title: Derived After Cutoff
+      additionalProperties: false
+      type: object
+      required:
+      - symbol
+      - plan_version
+      - state
+      - rationale_codes
+      - quote_currency
+      - budget
+      - budget_source
+      - data_cutoff
+      - mock_only
+      - input_sha256
+      - market
+      - rules_version
+      - observed_at
+      - scoring_run_id
+      - derived_after_cutoff
+      title: DerivedLevelPlan
     SymbolDetail:
       properties:
         name:
@@ -841,6 +1537,8 @@ components:
         policy_version:
           type: string
           title: Policy Version
+        trigger:
+          $ref: '#/components/schemas/RunTrigger'
         boards:
           $ref: '#/components/schemas/Boards'
         board_states:

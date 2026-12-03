@@ -1,6 +1,7 @@
-version = "v5"
+version = "v6"
 
-# Observed applicable factors / (applicable factors + pending news).
+# Observed applicable factors / applicable factors. Pending (unjudged) news
+# links are recorded as pending_news but count in neither term (hk 8014).
 # Provisional factors do not count here: they add rank weight but cannot gate
 # a board while their source is being validated (hk 7858).
 minimum_rank_readiness = "0.5"
@@ -61,8 +62,12 @@ sector_strength = { weight = "1", buy = 1, sell = -1, validation_state = "provis
 # Toss AI signal -> analyst action -> earnings result. +1 up, -1 down, 0 an
 # explicit neutral; missing is not_collected, never 0. KR and US only.
 event_direction = { weight = "1", buy = 1, sell = -1, validation_state = "provisional" }
-# Declared slot: no reader until its table lands (hk 7826/7827). It reports
-# source_state "not_collected", never a zero value.
+# intraday_move (hk 7912): (last closed 1-minute trade / previous settled
+# close) - 1, so a rebuild on new minute bars moves the score within the
+# session. A rising move favors buy and disfavors sell. KR, US and Upbit only:
+# Binance records no minute bars here.
+intraday_move = { weight = "1", buy = 1, sell = -1, validation_state = "provisional" }
+# hk 8116: signed foreign + institution net KRW from point-in-time Toss rankings.
 intraday_investor_flow = { weight = "1", buy = 1, sell = -1, validation_state = "provisional" }
 
 # Optional intraday factors for a separately versioned research policy.

@@ -16,6 +16,10 @@ from app.services.execution_ledger.normalizers import (
     normalize_upbit_order,
 )
 from app.services.filled_orders_indicators import _enrich_with_indicators
+from app.services.kis_us_history_narrowing import (
+    collect_overseas_history,
+    ledger_hints_provider,
+)
 from app.services.market_data import get_quote
 
 logger = logging.getLogger(__name__)
@@ -189,6 +193,22 @@ async def _fetch_kis_domestic_filled(
         return [], [{"market": "kr", "error": str(exc)}]
 
 
+async def _collect_overseas_history(
+    kis: KISClient,
+    start_kst: datetime,
+    end_kst: datetime,
+    max_pages: int,
+) -> list[dict]:
+    """hk 8026/8059: wide read, narrowing by day, side, symbol and order number."""
+    return await collect_overseas_history(
+        kis,
+        start_kst,
+        end_kst,
+        max_pages,
+        hints_provider=ledger_hints_provider(kis, start_kst, end_kst),
+    )
+
+
 async def _fetch_kis_overseas_filled(
     days: int,
     start_at: datetime | None = None,
@@ -204,15 +224,8 @@ async def _fetch_kis_overseas_filled(
         all_orders: list[dict] = []
         seen_fill_keys: set[tuple[str, int]] = set()
 
-        raw_orders = await kis.inquire_daily_order_overseas(
-            start_date=start_kst.strftime("%Y%m%d"),
-            end_date=end_kst.strftime("%Y%m%d"),
-            symbol="%",
-            exchange_code="NASD",
-            side="00",
-            max_pages=max_pages,
-        )
-        for raw in raw_orders or []:
+        raw_orders = await _collect_overseas_history(kis, start_kst, end_kst, max_pages)
+        for raw in raw_orders:
             normalized = _normalize_kis_overseas_filled(raw)
             if normalized:
                 fill_key = (normalized["order_id"], normalized["fill_seq"])

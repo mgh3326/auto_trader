@@ -58,6 +58,7 @@ from app.services.kiwoom_mock_place import (
     preflight_to_response as _preflight_to_response,
 )
 from app.services.kr_quote_price import PRICE_KIND_EXPECTED
+from app.services.mock_send_fields import attach_missing_send_fields
 
 if TYPE_CHECKING:
     from fastmcp import FastMCP
@@ -409,6 +410,50 @@ def _kiwoom_place_deps() -> KiwoomMockPlaceDeps:
 
 def _utc_now() -> datetime:
     return datetime.now(UTC)
+
+
+async def _kiwoom_mock_place_order_checked(
+    *,
+    symbol: str,
+    side: Literal["buy", "sell"],
+    quantity: int,
+    price: int,
+    market: str | None,
+    exchange: str | None,
+    strategy: str | None,
+    dry_run: bool,
+    confirm: bool,
+    rung: str | int | None,
+) -> dict[str, Any]:
+    """Guards, the confirm gate, then the shared place service (hk 7514 split)."""
+    for guard in (
+        _mock_config_error(),
+        _symbol_error(symbol),
+        _market_error(market),
+        _exchange_error(exchange),
+        _positive_amount_error("quantity", quantity),
+        _positive_amount_error("price", price),
+    ):
+        if guard:
+            return guard
+    if not dry_run and not confirm:
+        return {
+            "success": False,
+            "error": "kiwoom_mock_place_order requires confirm=True when dry_run=False.",
+            "source": "kiwoom",
+            "account_mode": ACCOUNT_MODE_KIWOOM_MOCK,
+        }
+    symbol = normalize_krx_symbol(symbol)
+    return await _kiwoom_mock_place_order_impl(
+        symbol=symbol,
+        side=side,
+        quantity=quantity,
+        price=price,
+        exchange=exchange,
+        strategy=strategy,
+        dry_run=dry_run,
+        rung=rung,
+    )
 
 
 async def _kiwoom_mock_place_order_impl(**kwargs: Any) -> dict[str, Any]:
@@ -791,9 +836,12 @@ def register(mcp: FastMCP) -> None:
     @mcp.tool(
         name="kiwoom_mock_place_order",
         description=(
-            "Place a KRX-only Kiwoom mock order. dry_run defaults to True. "
-            "A confirmed order requires a non-blank strategy: the attribution "
-            "is committed to the signal ledger before the send reservation."
+            "Place a KRX-only Kiwoom mock order. dry_run defaults to True and only "
+            "previews. A send requires dry_run=False, confirm=True and a non-blank "
+            "strategy (the attribution is committed to the signal ledger before the "
+            "send reservation). rung separates orders with identical terms. A preview "
+            "lists the fields a send still needs in missing_send_fields as "
+            "{field, reason}."
         ),
     )
     async def kiwoom_mock_place_order(
@@ -808,34 +856,23 @@ def register(mcp: FastMCP) -> None:
         confirm: bool = False,
         rung: str | int | None = None,
     ) -> dict[str, Any]:
-        for guard in (
-            _mock_config_error(),
-            _symbol_error(symbol),
-            _market_error(market),
-            _exchange_error(exchange),
-            _positive_amount_error("quantity", quantity),
-            _positive_amount_error("price", price),
-        ):
-            if guard:
-                return guard
-        if not dry_run and not confirm:
-            return {
-                "success": False,
-                "error": "kiwoom_mock_place_order requires confirm=True when dry_run=False.",
-                "source": "kiwoom",
-                "account_mode": ACCOUNT_MODE_KIWOOM_MOCK,
-            }
-        symbol = normalize_krx_symbol(symbol)
-        return await _kiwoom_mock_place_order_impl(
+        response = await _kiwoom_mock_place_order_checked(
             symbol=symbol,
             side=side,
             quantity=quantity,
             price=price,
+            market=market,
             exchange=exchange,
             strategy=strategy,
             dry_run=dry_run,
+            confirm=confirm,
             rung=rung,
         )
+        if dry_run:
+            # hk 7514: a preview names the fields a send still needs (strategy,
+            # confirm). It changes nothing on the send path.
+            attach_missing_send_fields(response, strategy=strategy, confirm=confirm)
+        return response
 
     @mcp.tool(
         name="kiwoom_mock_cancel_order",

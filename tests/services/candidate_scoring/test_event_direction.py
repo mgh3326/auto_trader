@@ -142,6 +142,7 @@ def _toss_row(
     return {
         "symbol": symbol,
         "base_date": base_date,
+        "before_cutoff": received < CUTOFF_KR,
         "signal_direction": signal_direction,
         "observed_at": received,
         "first_received_at": received,
@@ -228,6 +229,14 @@ async def test_toss_signal_wins_over_analyst_and_earnings(monkeypatch):
     value = result["005930"]
     assert (value.direction, value.source) == (-1, ed.SOURCE_TOSS_AI)
     assert value.event_ref == "toss-ai:2026-11-30:005930"
+
+
+async def test_toss_signal_received_after_cutoff_is_unused(monkeypatch):
+    row = _toss_row(received_at=CUTOFF_KR + timedelta(minutes=1))
+    row["observed_at"] = CUTOFF_KR - timedelta(minutes=20)
+    _patch(monkeypatch, toss=[row])
+    result = await _run("kr", CUTOFF_KR, ["005930"])
+    assert result["005930"].missing
 
 
 async def test_toss_unknown_token_falls_through_to_analyst(monkeypatch):
@@ -643,3 +652,20 @@ async def test_reader_sql_only_selects():
     )
     for word in ("INSERT ", "UPDATE ", "DELETE ", "TRUNCATE ", "COMMIT"):
         assert word not in source, word
+
+
+async def test_toss_counts_distinguish_loaded_from_usable(monkeypatch):
+    _patch(
+        monkeypatch,
+        toss=[
+            _toss_row(signal_direction="HOLD"),
+            _toss_row(symbol="000660", received_at=CUTOFF_KR),
+        ],
+    )
+    counts = {}
+    result = await ed.event_direction(
+        _FakeDB(), ["005930", "000660"], "kr", CUTOFF_KR, toss_counts=counts
+    )
+    assert result["005930"].direction == 0
+    assert result["000660"].missing
+    assert counts == {"loaded": 2, "usable_before_cutoff": 1}

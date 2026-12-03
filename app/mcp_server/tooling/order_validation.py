@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime
 import json
 import math
+import time
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -12,6 +13,7 @@ import app.services.brokers.upbit.client as upbit_service
 import app.services.market_data as market_data_service
 from app.core.config import settings
 from app.core.symbol import to_upbit_symbol
+from app.core.timezone import now_kst
 from app.mcp_server.caller_identity import get_caller_agent_id, get_caller_source
 from app.mcp_server.caller_input_errors import CallerInputError
 from app.mcp_server.tooling.kis_mock_ledger import _get_kis_mock_shadow_exposure
@@ -31,6 +33,7 @@ from app.mcp_server.tooling.shared import to_float as _to_float
 from app.services.brokers.kis import (
     KISClient,
 )
+from app.services.brokers.kis.domestic_orders import _domestic_exchange_route
 from app.services.brokers.kis.overseas_cash import (
     KIS_OVERSEAS_USD_BALANCE_ORDERABLE_MISMATCH,
     KISOverseasUsdCashUnavailable,
@@ -39,6 +42,7 @@ from app.services.brokers.upbit.client import (
     parse_upbit_account_row as _parse_upbit_account_row,
 )
 from app.services.order_proposals.cash_funding_exemption import CashFundingVerdict
+from app.services.order_proposals.mandate_quote import parse_kis_book, resolve_book_at
 from app.services.order_proposals.parking_sell_exemption import ParkingSellContext
 from app.services.protected_quantity_service import apply_holdings_protection
 
@@ -61,6 +65,13 @@ _TRADER_AGENT_ID_DEFAULT = "6b2192cc-14fa-4335-b572-2fe1e0cb54a7"
 SELL_MARKETABLE_MAX_DISCOUNT: Final[float] = 0.02
 # Marketable parking buys mirror the sell-side fat-finger band on the upside.
 BUY_MARKETABLE_MAX_PREMIUM: Final[float] = 0.02
+# hk 8071 — a limit buy above the last trade may reach the
+# fresh best ask, never above last * (1 + BUY_MARKETABLE_MAX_PREMIUM). The ask
+# must be at most this old when read (same 5s bound as the proposal gate).
+BUY_ASK_MAX_AGE_SECONDS: Final[float] = 5.0
+BUY_ASK_MAX_FUTURE_SKEW_SECONDS: Final[float] = 2.0
+_SECTOR_WEIGHTS_CACHE_TTL_SECONDS: Final[float] = 30.0
+_SECTOR_WEIGHTS_CACHE: dict[bool, tuple[float, dict[str, Any]]] = {}
 
 
 @dataclass(frozen=True)
@@ -247,64 +258,165 @@ def evaluate_market_sell_loss_guard(
 async def compute_sector_cluster_weights(
     *, market: str, account_ctx: dict[str, Any]
 ) -> dict[str, Any]:
-    """Best-effort current portfolio weight by sector cluster (KRW).
+    """Best-effort sector weights from stored holdings, closes and FX only.
 
-    ROB-646 — reuses ``get_portfolio_allocation_impl(include_positions=True)`` for
-    per-position KRW values + ``usd_krw``, joins each holding's sector label to
-    ``sector_cluster_for``, and groups by sector cluster.
-
-    The allocation impl does not currently populate ``sector`` / ``sector_name``
-    on position rows, so for any position missing a label we fall back to a
-    per-position universe→``symbol_sectors`` lookup via ``_lookup_symbol_sector_label``
-    (best-effort, fails open). Without this enrichment the cap silently maps 0
-    holdings in prod; with it, real cluster weights are aggregated.
-
-    May raise on any data gap; the orchestrator (``evaluate_sector_concentration``)
-    fails open.
+    This is advisory preview data. Missing/stale stored evidence raises to the
+    caller, which reports ``unknown`` and fails open. The short cache lets the
+    dry-run preview and its send-adjacent revalidation share one DB projection.
     """
+    from datetime import UTC, timedelta
+
+    from sqlalchemy import bindparam, text
+
     from app.core.db import AsyncSessionLocal
-    from app.mcp_server.tooling.portfolio_allocation import (
-        get_portfolio_allocation_impl,
-    )
+    from app.services.candidate_scoring.policy import load_policy
     from app.services.trading_policy_service import sector_cluster_for
 
-    # ROB-646 Finding 1: measure against the WHOLE portfolio consistently.
-    # Both call sites pass account_ctx with only ``is_mock`` (no account/market
-    # filter), so the denominator is the full cross-broker book for that
-    # mock/live scope — the KIS and Toss buy paths now agree.
-    alloc = await get_portfolio_allocation_impl(
-        account=account_ctx.get("account"),
-        market=account_ctx.get("market"),
-        include_positions=True,
-        is_mock=account_ctx.get("is_mock", False),
+    cache_key = bool(account_ctx.get("is_mock", False))
+    if cache_key:
+        raise ValueError("mock holdings snapshot unavailable")
+    cached = _SECTOR_WEIGHTS_CACHE.get(cache_key)
+    now = time.monotonic()
+    if cached is not None and now - cached[0] < _SECTOR_WEIGHTS_CACHE_TTL_SECONDS:
+        return dict(cached[1])
+
+    snapshot_sql = text("""
+        WITH snapshots AS (
+            SELECT account, market, observed_at, holdings, reasons, fx, 0 AS priority
+            FROM review.account_value_snapshots
+            WHERE market IN ('kr', 'us', 'crypto')
+              AND observed_at >= :fresh_after
+            UNION ALL
+            SELECT s.account, s.market, s.observed_at, s.holdings, s.reasons,
+                   '{}'::jsonb AS fx, 1 AS priority
+            FROM review.candidate_scoring_holdings AS s
+            JOIN review.candidate_scoring_holdings_publications AS p
+              ON p.snapshot_id = s.id
+            WHERE s.market IN ('kr', 'us', 'crypto')
+              AND s.observed_at >= :fresh_after
+              AND p.published_at >= :fresh_after
+        ), latest AS (
+            SELECT DISTINCT ON (account, market)
+                   account, market, observed_at, holdings, reasons, fx
+            FROM snapshots
+            ORDER BY account, market, observed_at DESC, priority DESC
+        ), fx AS (
+            SELECT DISTINCT ON (account) account, fx, reasons, observed_at
+            FROM review.account_value_snapshots
+            WHERE market = 'account' AND observed_at >= :fresh_after
+            ORDER BY account, observed_at DESC
+        )
+        SELECT l.account, l.market, l.observed_at, l.holdings, l.reasons,
+               f.fx AS account_fx, f.reasons AS account_reasons
+        FROM latest AS l
+        LEFT JOIN fx AS f USING (account)
+    """)
+    fresh_after = datetime.datetime.now(UTC) - timedelta(
+        days=load_policy().holdings_stale_after_days
     )
-    usd_krw = float(alloc.get("currency", {}).get("usd_krw") or 0.0)
-    positions = alloc.get("positions") or []
+    async with AsyncSessionLocal() as db:
+        rows = (
+            (await db.execute(snapshot_sql, {"fresh_after": fresh_after}))
+            .mappings()
+            .all()
+        )
+        if not rows:
+            raise ValueError("stored holdings snapshot missing")
+
+        holdings: list[dict[str, Any]] = []
+        usd_krw = 0.0
+        for row in rows:
+            reasons = set(row["reasons"] or [])
+            if reasons & {
+                "holdings_read_failed",
+                "invalid_broker_balance",
+                "invalid_broker_holding",
+                "duplicate_holding_symbol",
+                "account_identity_unknown",
+                "holdings_completeness_unknown",
+            }:
+                raise ValueError("stored holdings snapshot incomplete")
+            account_fx = row.get("account_fx") or {}
+            stored_rate = account_fx.get("USD/KRW", {}).get("rate")
+            if stored_rate and usd_krw == 0.0:
+                usd_krw = float(stored_rate)
+            if row["market"] == "us" and (
+                "fx_unknown" in (row.get("account_reasons") or []) or not stored_rate
+            ):
+                raise ValueError("stored USD/KRW rate missing")
+            for item in row["holdings"] or []:
+                qty = float(item.get("quantity") or 0)
+                if qty <= 0:
+                    continue
+                holdings.append(
+                    {
+                        "account": row["account"],
+                        "market": row["market"],
+                        "symbol": str(item["symbol"]),
+                        "quantity": qty,
+                        "usd_krw": float(
+                            account_fx.get("USD/KRW", {}).get("rate") or 0
+                        ),
+                    }
+                )
+        if not holdings:
+            raise ValueError("stored portfolio is empty")
+
+        closes: dict[tuple[str, str], float] = {}
+        for position_market in ("kr", "us", "crypto"):
+            symbols = sorted(
+                {p["symbol"] for p in holdings if p["market"] == position_market}
+            )
+            if not symbols:
+                continue
+            if position_market == "kr":
+                stmt = text("""
+                    SELECT DISTINCT ON (symbol) symbol, close
+                    FROM public.kr_candles_1d
+                    WHERE venue = 'KRX' AND symbol IN :symbols AND time >= :fresh_after
+                    ORDER BY symbol, time DESC
+                """).bindparams(bindparam("symbols", expanding=True))
+                params = {"symbols": symbols, "fresh_after": fresh_after}
+            elif position_market == "us":
+                stmt = text("""
+                    SELECT DISTINCT ON (symbol) symbol, close
+                    FROM public.us_candles_1d
+                    WHERE symbol IN :symbols AND time >= :fresh_after
+                    ORDER BY symbol, time DESC
+                """).bindparams(bindparam("symbols", expanding=True))
+                params = {"symbols": symbols, "fresh_after": fresh_after}
+            else:
+                stmt = text("""
+                    SELECT DISTINCT ON (i.venue_symbol) i.venue_symbol AS symbol, c.close
+                    FROM public.crypto_candles_1d AS c
+                    JOIN public.crypto_instruments AS i ON i.id = c.instrument_id
+                    WHERE i.venue = 'upbit' AND i.product = 'spot'
+                      AND i.quote_asset = 'KRW' AND i.venue_symbol IN :symbols
+                      AND c.is_closed AND c.time >= :fresh_after
+                    ORDER BY i.venue_symbol, c.time DESC
+                """).bindparams(bindparam("symbols", expanding=True))
+                params = {"symbols": symbols, "fresh_after": fresh_after}
+            for close_row in (await db.execute(stmt, params)).mappings():
+                closes[(position_market, close_row["symbol"])] = float(
+                    close_row["close"]
+                )
+
     clusters: dict[str, float] = {}
     total = 0.0
     # Positions with no inline sector label need a universe lookup; defer them
     # so a portfolio of already-labelled holdings never opens a DB session.
     pending_lookups: list[tuple[str, str, float]] = []
-    for pos in positions:
-        value_krw = pos.get("value_krw")
-        if value_krw is None:
-            continue
-        value = float(value_krw)
+    for pos in holdings:
+        close = closes.get((pos["market"], pos["symbol"]))
+        if close is None or close <= 0:
+            raise ValueError(f"stored daily close missing for {pos['symbol']}")
+        value = pos["quantity"] * close
+        if pos["market"] == "us":
+            value *= pos["usd_krw"]
         total += value
-        label = pos.get("sector") or pos.get("sector_name")
-        if label is not None:
-            cluster = sector_cluster_for(label)
-            if cluster is not None:
-                clusters[cluster] = clusters.get(cluster, 0.0) + value
-            continue
-        # ROB-646 Finding 1/5: resolve each holding via its OWN market, not the
-        # buy's market, so a US holding is looked up in the US universe.
-        pos_market = _position_market(pos) or (
-            market if market in ("kr", "us") else None
-        )
-        symbol_val = pos.get("symbol")
-        if pos_market and symbol_val:
-            pending_lookups.append((str(symbol_val), pos_market, value))
+        pos_market = pos["market"] if pos["market"] in ("kr", "us") else None
+        if pos_market:
+            pending_lookups.append((pos["symbol"], pos_market, value))
 
     if pending_lookups:
         async with AsyncSessionLocal() as db:
@@ -315,7 +427,9 @@ async def compute_sector_cluster_weights(
                 cluster = sector_cluster_for(label)
                 if cluster is not None:
                     clusters[cluster] = clusters.get(cluster, 0.0) + value
-    return {"clusters": clusters, "total_krw": total, "usd_krw": usd_krw}
+    result = {"clusters": clusters, "total_krw": total, "usd_krw": usd_krw}
+    _SECTOR_WEIGHTS_CACHE[cache_key] = (now, result)
+    return dict(result)
 
 
 async def resolve_symbol_cluster(*, symbol: str, market: str) -> str | None:
@@ -692,6 +806,48 @@ async def _premarket_nxt_price_for_kr(symbol: str) -> float | None:
     return float(single) if single else None
 
 
+async def _fresh_best_ask_for_buy(
+    symbol: str, market_type: str, *, is_mock: bool
+) -> float | None:
+    """Read the execution venue's ask when its freshness can be established."""
+    try:
+        if market_type == "equity_kr":
+            route = await _domestic_exchange_route(symbol, is_mock=is_mock)
+            market_code = "UN" if route == "SOR" else "J"
+            output1, output2 = await KISClient().inquire_orderbook_snapshot(
+                symbol, market_code
+            )
+            received_at = now_kst()
+            book = parse_kis_book(output1, output2=output2)
+            best_ask = book.best_ask
+            as_of = resolve_book_at(
+                book.broker_book_time, book.broker_book_date, received_at
+            )
+        elif market_type == "crypto":
+            snapshot = await market_data_service.get_orderbook(symbol, "crypto")
+            if snapshot is None or snapshot.is_empty_book or not snapshot.asks:
+                return None
+            best_ask = snapshot.asks[0].price
+            as_of = snapshot.as_of
+        else:
+            # KIS's US day-market book does not cover ordinary US orders.
+            return None
+    except Exception as exc:
+        logger.warning("Buy ask read failed for %s: %s", symbol, type(exc).__name__)
+        return None
+    if best_ask is None or not math.isfinite(best_ask) or best_ask <= 0:
+        return None
+    if as_of is None or as_of.utcoffset() is None:
+        return None
+    age_seconds = (now_kst() - as_of).total_seconds()
+    if (
+        age_seconds > BUY_ASK_MAX_AGE_SECONDS
+        or age_seconds < -BUY_ASK_MAX_FUTURE_SKEW_SECONDS
+    ):
+        return None
+    return float(best_ask)
+
+
 async def _get_current_price_for_order(symbol: str, market_type: str) -> float | None:
     if market_type == "crypto":
         prices = await upbit_service.fetch_multiple_current_prices(
@@ -755,21 +911,6 @@ def _order_value_to_krw(
     if cur in ("USD", "$"):
         rate = float(usd_krw or 0.0)
         return float(value) * rate if rate > 0 else None
-    return None
-
-
-def _position_market(pos: dict[str, Any]) -> str | None:
-    """ROB-646 — map a portfolio position's asset class to its sector-lookup market.
-
-    Returns ``kr`` / ``us`` for equities; ``None`` for crypto / cash / other
-    (which have no sector cluster). Uses ``effective_asset_class`` (falls back to
-    ``surface_asset_class``) from ``get_portfolio_allocation_impl``.
-    """
-    cls = pos.get("effective_asset_class") or pos.get("surface_asset_class")
-    if cls == "kr_equity":
-        return "kr"
-    if cls == "us_equity":
-        return "us"
     return None
 
 
@@ -1077,6 +1218,7 @@ async def _preview_buy(
     current_price: float,
     market_type: str,
     allow_marketable_parking_buy: bool = False,
+    is_mock: bool = False,
 ) -> dict[str, Any]:
     """Build a dry-run preview dict for a buy order."""
     result: dict[str, Any] = {
@@ -1119,8 +1261,38 @@ async def _preview_buy(
         result["error"] = "price is required for limit buy orders"
         return result
     if price > current_price and not allow_marketable_parking_buy:
-        result["error"] = f"Buy price {price} exceeds current price {current_price}"
-        return result
+        ask = await _fresh_best_ask_for_buy(symbol, market_type, is_mock=is_mock)
+        band_ceiling = current_price * (1.0 + BUY_MARKETABLE_MAX_PREMIUM)
+        if ask is None:
+            reason = (
+                "KIS US order path has no proven ask source"
+                if market_type == "equity_us"
+                else "fresh best ask unavailable"
+            )
+            result["error"] = (
+                f"Buy price {price} exceeds current price {current_price} "
+                f"(reference=last; {reason})"
+            )
+            return result
+        if ask <= band_ceiling:
+            ceiling, reference = ask, "ask"
+        else:
+            ceiling, reference = band_ceiling, "last"
+        if price > ceiling:
+            if reference == "ask":
+                result["error"] = (
+                    f"Buy price {price} above fresh best ask {ask} "
+                    f"(reference=ask; current price {current_price})"
+                )
+            else:
+                result["error"] = (
+                    f"Buy price {price} above marketable band ceiling "
+                    f"{band_ceiling:.4f} (reference=last: current {current_price} * "
+                    f"(1 + {BUY_MARKETABLE_MAX_PREMIUM}))"
+                )
+            return result
+        result["price_reference"] = "ask"
+        result["ask_price"] = ask
     if allow_marketable_parking_buy:
         band_ceiling = current_price * (1.0 + BUY_MARKETABLE_MAX_PREMIUM)
         if price > band_ceiling:
@@ -1339,6 +1511,7 @@ async def _preview_order(
             current_price=current_price,
             market_type=market_type,
             allow_marketable_parking_buy=allow_marketable_parking_buy,
+            is_mock=is_mock,
         )
     return await _preview_sell(
         symbol=symbol,

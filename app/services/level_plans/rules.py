@@ -12,6 +12,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
+from typing import Any
 
 from app.core.upbit_tick import upbit_krw_tick
 from app.services.level_plans.vocabulary import (
@@ -113,6 +114,10 @@ class PlanRequest:
     halted: bool = False
     #: ``False`` when the symbol is not NXT eligible (kr_nxt plans only).
     nxt_eligible: bool = True
+    #: The scoring run's exclusion reason when the run left this symbol off its
+    #: buy board and no sell-board row holds it (hk 8005). Such a symbol is never
+    #: a buy plan; it is recorded as ``watch``.
+    scoring_excluded: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,6 +145,9 @@ class Plan:
     support_price: Decimal | None
     resistance_price: Decimal | None
     reason_detail: str | None = None
+    #: The v2 fields a writer stores for this plan, when the producer already fixed
+    #: them (a held symbol's reduce or hold row, hk 8024). ``None``: the buy mapping.
+    v2: Any | None = None
 
 
 def _tick(market: str, price: Decimal) -> Decimal:
@@ -294,6 +302,8 @@ def build_plan(request: PlanRequest) -> Plan:
     if request.watchlist is not None and request.watchlist.budget_krw <= 0:
         raise ValueError("invalid_budget")
 
+    if request.scoring_excluded is not None:
+        return _watch(request, "scoring_run_excluded", detail=request.scoring_excluded)
     if market == "kr_nxt" and not request.nxt_eligible:
         return _watch(request, "symbol_not_nxt_eligible")
     if request.halted:

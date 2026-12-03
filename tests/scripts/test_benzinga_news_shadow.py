@@ -1437,3 +1437,47 @@ async def test_saveticker_view_count_new_articles_are_counted(
     )
     assert status["status"] == "ok"
     assert status["count"] == 1
+
+
+def test_poll_status_records_truncation_with_count(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    """hk 7919: a capped page is recorded as truncated with its row count."""
+    _enable(monkeypatch)
+
+    async def _fake_all(ticker, **kwargs):
+        record = bz.normalize_record(
+            _benzinga_item(f"{ticker} story", f"https://x.com/{ticker.lower()}"),
+            poll_id=kwargs["poll_id"],
+            first_received_at=kwargs["now"],
+        )
+        return bz.BenzingaNewsPage(records=[record], truncated=True, pages_fetched=4)
+
+    monkeypatch.setattr(bz, "fetch_benzinga_news_all", _fake_all)
+    out_dir = tmp_path / "shadow"
+    argv = [
+        "poll",
+        "--skip-kis",
+        "--symbols",
+        "NVDA",
+        "--out-dir",
+        str(out_dir),
+        "--poll-id",
+        "p-trunc",
+        "--skip-finnhub",
+    ]
+    assert cli.main(argv) == 0
+    rows = [
+        json.loads(line)
+        for line in (out_dir / "p-trunc.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    statuses = [
+        r
+        for r in rows
+        if r.get("record_type") == "poll_status" and r.get("source") == "benzinga"
+    ]
+    assert len(statuses) == 2  # primaryTickers + tickers
+    assert all(s["status"] == "ok" for s in statuses)
+    assert all(s["truncated"] is True for s in statuses)
+    assert all(s["pages_fetched"] == 4 for s in statuses)
+    assert all(s["count"] == 1 for s in statuses)

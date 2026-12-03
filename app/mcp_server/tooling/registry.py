@@ -456,6 +456,19 @@ def register_all_tools(mcp: FastMCP, profile: McpProfile = McpProfile.DEFAULT) -
             )
 
             register_candidate_scoring(mcp)
+        # hk 7857: stored Toss AI signals (append-only capture store read).
+        # Ungated DB-only read; a DB failure fails the call, never an empty ok.
+        from app.mcp_server.tooling.toss_ai_signals_registration import (
+            register_toss_ai_signals_tools,
+        )
+
+        register_toss_ai_signals_tools(mcp)
+        # hk 8013: KR symbol funnel trace (SELECT-only over stored data).
+        from app.mcp_server.tooling.kr_symbol_funnel_registration import (
+            register_kr_symbol_funnel_tools,
+        )
+
+        register_kr_symbol_funnel_tools(mcp)
         if settings.daily_plan_enabled:
             register_daily_plan_tools(mcp)
         # hk 7356: read-only Upbit watch-vs-executable candidate snapshot.

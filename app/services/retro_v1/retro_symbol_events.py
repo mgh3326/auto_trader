@@ -48,6 +48,7 @@ from app.models.market_events import (
     MarketEventRevision,
     MarketEventSource,
 )
+from app.services.collection_usage import record_collection_reader_hits
 from app.services.market_events import collection as coverage
 from app.services.market_events.collection import (
     FAILURE_CODES as FAILURE_CODES,
@@ -890,6 +891,7 @@ async def _collection(
     today: date,
 ) -> dict[str, Any]:
     """The shared projection (:mod:`app.services.market_events.collection`)."""
+    await record_collection_reader_hits("market_events")
     names = SOURCES_BY_MARKET[market.key]
 
     async def read() -> tuple[list[Any], list[Any]]:
