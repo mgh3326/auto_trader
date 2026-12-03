@@ -411,6 +411,11 @@ class Executor:
                 now=now,
                 superseded=superseded,
                 entries_left=entries_left,
+                marketable=(
+                    self.adapter.venue == VENUE_ALPACA_PAPER
+                    and core.order_style(origin.market, origin.symbol, origin.version)
+                    == "marketable"
+                ),
             )
             if not decision.actions:
                 self._note(episode.plan, "-", "hold", reason=decision.reason)
@@ -609,6 +614,11 @@ class Executor:
             ),
             self._cid(plan, action.leg, action.seq),
         )
+        style = (
+            core.order_style(plan.market, plan.symbol, plan.version)
+            if self.adapter.venue == VENUE_ALPACA_PAPER and action.leg == "entry"
+            else None
+        )
         row = None if self.dry_run else await self.recorder.get(cid)
         try:
             if row is not None and (
@@ -618,8 +628,13 @@ class Executor:
                 raise ValueError("journal_row_other_account")
             if row is None:
                 price, qty = await self._order_shape(plan, action)
+            elif style == "marketable":
+                rules = await self._venue_rules(plan.symbol)
+                price, qty = rules.price_down(action.price), row.qty
             else:
                 price, qty = Decimal(row.meta["limit_price"]), row.qty
+            if style == "marketable" and price != action.price:
+                raise ValueError("ask_off_tick")
         except BelowVenueMinimum:
             self._note(plan, action.leg, "skip", reason="below_venue_minimum")
             return False
@@ -651,6 +666,7 @@ class Executor:
                     recorded_at=self._now(),
                     arm=self.arm,
                     bind_account=self._bind_account,
+                    order_style=style,
                 )
             )
         if row.status != "planned":
@@ -662,17 +678,20 @@ class Executor:
                 plan, action.leg, "preflight_refused", **{**note, "reason": refusal}
             )
             return False
-        adopt = (
-            self.adapter.venue == VENUE_ALPACA_PAPER
-            and self.arm in ARMS
-            and action.leg == "entry"
-            and row.strategy_id != f"level_plan.v1.{self.arm}"
-        )
-        claimed = (
-            await self.recorder.claim(cid, comparison_adopted=True)
-            if adopt
-            else await self.recorder.claim(cid)
-        )
+        if style is None:
+            claimed = await self.recorder.claim(cid)
+        else:
+            claimed = await self.recorder.claim(
+                cid,
+                comparison_adopted=(
+                    self.arm in ARMS and row.strategy_id != f"level_plan.v1.{self.arm}"
+                ),
+                entry_dispatch={
+                    "order_style": style,
+                    "limit_price": str(price),
+                    "entry_claimed_at": self._now().isoformat(),
+                },
+            )
         if not claimed:
             self._note(plan, action.leg, "replayed", **note)
             return False
