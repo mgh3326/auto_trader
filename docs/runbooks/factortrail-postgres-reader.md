@@ -65,6 +65,25 @@ Review the block before applying it. It grants schema USAGE on `public`,
 column SELECT on `crypto_instruments.id`, `.venue`, and `.venue_symbol`.
 It must not grant writes or sequence access.
 
+## Recover hk 8203 mover reader grants
+
+The hk 8203 migration `20261202_hk8203_mover_grants` grants `SELECT` on six
+mover and daily-close tables only when both `at_factortrail_reader` and
+`factortrail_board_login` exist. If either was absent when it ran, provision
+both roles, then render only that revision's range and have an authorized
+object owner apply its grant DO block. Keep the Alembic version record intact:
+
+```sh
+uv run alembic upgrade --sql 20261202_hk8063_reduce_intent:20261202_hk8203_mover_grants > /tmp/factortrail-mover-grants.sql
+```
+
+Review the block before applying it. It grants table SELECT on
+`public.invest_momentum_event_snapshots`, `public.invest_momentum_event_runs`,
+`public.kr_candles_1d`, `public.krx_official_daily`, `public.us_candles_1d`,
+and `public.symbol_sectors`. It grants no write, sequence, schema, or future-table
+access. The schema USAGE it relies on comes from hk 7788 and is not repeated.
+Do not replay the hk 7788 grant block to recover these tables.
+
 ## Recover hk 7826 Toss reader grants
 
 The hk 7788 grant block has a closed table allowlist and intentionally does
