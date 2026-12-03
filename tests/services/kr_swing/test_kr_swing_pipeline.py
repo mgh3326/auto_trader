@@ -60,13 +60,22 @@ class _FakeSession:
     """Answers the planning queries by the table each one names."""
 
     def __init__(
-        self, universe, bars, official, markets=None, market_completions=()
+        self,
+        universe,
+        bars,
+        official,
+        markets=None,
+        market_completions=(),
+        market_completions_after_official_read=None,
     ) -> None:
         self._universe = universe
         self._bars = bars
         self._official = official
         self._markets = markets or {}
         self._market_completions = market_completions
+        self._market_completions_after_official_read = (
+            market_completions_after_official_read
+        )
 
     async def execute(self, statement, params=None):
         text = str(statement)
@@ -83,21 +92,53 @@ class _FakeSession:
                 ]
             )
         if "krx_official_daily_market_completions" in text:
-            market_completions = self._market_completions
-            if "rejected_count = 0" in text:
-                market_completions = [
-                    (market, rejected_count)
-                    for market, rejected_count in market_completions
-                    if rejected_count == 0
+            complete_markets = self._clean_markets(self._market_completions, text)
+            if "LEFT JOIN public.krx_official_daily" not in text:
+                return _Rows(
+                    [SimpleNamespace(market=market) for market in complete_markets]
+                )
+            rows = [
+                SimpleNamespace(
+                    symbol=row.symbol,
+                    market=row.market,
+                    close_price=row.close_price,
+                    first_received_at=row.first_received_at,
+                    full_day_zero_volume=row.full_day_zero_volume,
+                    complete_markets=complete_markets,
+                )
+                for row in self._official
+            ]
+            if not rows:
+                rows = [
+                    SimpleNamespace(
+                        symbol=None,
+                        market=None,
+                        close_price=None,
+                        first_received_at=None,
+                        full_day_zero_volume=None,
+                        complete_markets=complete_markets,
+                    )
                 ]
-            return _Rows(
-                [SimpleNamespace(market=market) for market, _ in market_completions]
-            )
+            if self._market_completions_after_official_read is not None:
+                self._market_completions = self._market_completions_after_official_read
+            return _Rows(rows)
         if "krx_official_daily" in text:
+            if self._market_completions_after_official_read is not None:
+                self._market_completions = self._market_completions_after_official_read
             return _Rows(self._official)
         if "kr_candles_1d" in text:
             return _Rows(self._bars)
         raise AssertionError(f"unexpected statement: {text[:60]}")
+
+    @staticmethod
+    def _clean_markets(market_completions, statement: str) -> list[str]:
+        if "rejected_count = 0" in statement:
+            market_completions = [
+                (market, rejected_count)
+                for market, rejected_count in market_completions
+                if rejected_count == 0
+            ]
+        return [market for market, _ in market_completions]
 
 
 def _bars_for(symbols_rising: dict[str, bool]) -> list[SimpleNamespace]:
@@ -353,12 +394,13 @@ def _official_row(
     *,
     zero_volume: bool = False,
     close_price: str = "100",
+    first_received_at: datetime = RECEIVED,
 ):
     return SimpleNamespace(
         symbol=symbol,
         market=market,
         close_price=close_price if not zero_volume else None,
-        first_received_at=RECEIVED,
+        first_received_at=first_received_at,
         full_day_zero_volume=zero_volume,
     )
 
@@ -403,6 +445,27 @@ async def test_complete_official_lists_document_full_day_zero_volume_row() -> No
     assert plan.counts["documented_no_bar_official_absent"] == 0
     assert plan.counts["documented_no_bar_official_zero_volume"] == 1
     assert plan.counts["documented_no_bar"] == 1
+
+
+@pytest.mark.asyncio
+async def test_same_day_zero_volume_row_does_not_document_gap() -> None:
+    session = _FakeSession(
+        universe=["000001", "474930"],
+        bars=_bars_for({"000001": True}),
+        official=[
+            _official_row("000001", "kospi"),
+            _official_row(
+                "474930", "kosdaq", zero_volume=True, first_received_at=_kst(DAY, 15)
+            ),
+        ],
+        markets={"474930": "KOSDAQ"},
+        market_completions=(("kospi", 0), ("kosdaq", 0)),
+    )
+
+    with pytest.raises(pipeline.SwingRefused) as refused:
+        await pipeline.plan_session(session, DAY, run_day=DAY + timedelta(days=1))
+
+    assert refused.value.code == "collection_incomplete"
 
 
 @pytest.mark.asyncio
@@ -453,6 +516,27 @@ async def test_rows_from_partial_collection_do_not_prove_list_completeness() -> 
         markets={"0231Y0": "KOSPI"},
         # KOSPI stored a partial parse with one rejected member; KOSDAQ was clean.
         market_completions=(("kospi", 1), ("kosdaq", 0)),
+    )
+
+    with pytest.raises(pipeline.SwingRefused) as refused:
+        await pipeline.plan_session(session, DAY, run_day=DAY + timedelta(days=1))
+
+    assert refused.value.code == "collection_incomplete"
+
+
+@pytest.mark.asyncio
+async def test_official_rows_and_markers_use_one_snapshot() -> None:
+    session = _FakeSession(
+        universe=["000001", "0231Y0"],
+        bars=_bars_for({"000001": True}),
+        official=[
+            _official_row("000001", "kospi"),
+            _official_row("900001", "kosdaq"),
+        ],
+        markets={"0231Y0": "KOSPI"},
+        market_completions=(("kospi", 1), ("kosdaq", 0)),
+        # Simulate a clean collector commit after the planner's evidence read.
+        market_completions_after_official_read=(("kospi", 0), ("kosdaq", 0)),
     )
 
     with pytest.raises(pipeline.SwingRefused) as refused:

@@ -117,21 +117,21 @@ _BARS_SQL = text(
     """
 )
 
-_OFFICIAL_SQL = text(
+_OFFICIAL_EVIDENCE_SQL = text(
     """
-    SELECT symbol, market, close_price, first_received_at, full_day_zero_volume
-    FROM public.krx_official_daily
-    WHERE session_date = :session_date
-    """
-)
-
-_OFFICIAL_COMPLETENESS_SQL = text(
-    """
-    SELECT market
-    FROM public.krx_official_daily_market_completions
-    WHERE session_date = :session_date
-      AND row_count > 0
-      AND rejected_count = 0
+    WITH clean_markets AS (
+        SELECT array_agg(market) AS markets
+        FROM public.krx_official_daily_market_completions
+        WHERE session_date = :session_date
+          AND row_count > 0
+          AND rejected_count = 0
+    )
+    SELECT official.symbol, official.market, official.close_price,
+           official.first_received_at, official.full_day_zero_volume,
+           clean_markets.markets AS complete_markets
+    FROM clean_markets
+    LEFT JOIN public.krx_official_daily AS official
+      ON official.session_date = :session_date
     """
 )
 
@@ -239,17 +239,15 @@ async def plan_session(
         day + timedelta(days=1),
     )
 
-    official_rows = (await session.execute(_OFFICIAL_SQL, {"session_date": day})).all()
+    evidence_rows = (
+        await session.execute(_OFFICIAL_EVIDENCE_SQL, {"session_date": day})
+    ).all()
+    complete_markets = set(evidence_rows[0].complete_markets or ())
+    official_rows = [row for row in evidence_rows if row.symbol is not None]
     official_by_symbol = {row.symbol: row for row in official_rows}
     official_market_counts = {
         market: sum(row.market == market for row in official_rows)
         for market in ("kospi", "kosdaq")
-    }
-    complete_markets = {
-        row.market
-        for row in (
-            await session.execute(_OFFICIAL_COMPLETENESS_SQL, {"session_date": day})
-        ).all()
     }
     official_complete = {"kospi", "kosdaq"} <= complete_markets
 
@@ -285,6 +283,8 @@ async def plan_session(
             and official_row is not None
             and official_row.market == row.exchange.lower()
             and official_row.full_day_zero_volume is True
+            and official_row.first_received_at is not None
+            and _kst_date(official_row.first_received_at) > day
         ):
             documented["official_zero_volume"] += 1
             continue
