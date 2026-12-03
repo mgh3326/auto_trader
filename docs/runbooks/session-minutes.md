@@ -41,6 +41,19 @@ uv run python -m scripts.diagnose_session_coverage --market kr|us --date 2026-11
 
 읽기 전용(8초 timeout). 종목 × venue × session_segment 별 `rows`, `expected_minutes`, `missing_minutes`, `value_null`/`value_null_ratio`(세션별 NULL `value` 분 수·비율), `latency_p50_s`/`latency_p95_s`(= `retrieved_at − (time_utc + 1분)`). 백필·승격(`%backfill%`, `promote-%`) 배치 행은 제외한다. `UNKNOWN` 세그먼트 행은 예상 분이 0 으로 따로 나온다.
 
+### 3-1. 실행 간격과 분봉 지연 읽기 (hk 8200)
+
+진단의 `run_timeline` 은 그 거래일에 저장된 행의 `batch_id`(`session-minutes-<시장>-<UTC 시작>-<8 hex>`)에서 수집기 실행 시작 시각을 얻는다. 같은 거래일의 모든 행을 본다(`--symbols` 와 무관하다). 다른 기록 장치의 batch id(fillwire, 백필, 승격)는 실행이 아니며 간격도 만들지 않는다.
+
+- `run_gaps`: 관측된 두 실행 사이에 5분 간격 슬롯이 1분 허용 오차를 넘어 빠진 구간이다. `missing_window_start_kst`–`missing_window_end_kst` 는 빠진 첫 슬롯과 마지막 슬롯의 시작 시각이다(예: 09:05 와 09:20 실행 사이 → 09:10–09:15). 간격은 관측된 실행 사이에서만 판정하며 첫 실행 전과 마지막 실행 뒤는 판정하지 않는다.
+- 🔴 한계: 실행은 돌았지만 그 거래일에 새 행을 쓰지 않은 경우(예: 모든 대상이 무체결)는 실행 기록이 없으므로 간격으로 보인다. `evidence_note` 가 이 점을 밝힌다. 간격이 보이면 Dagu 실행 이력(`at-session-minutes-kr` 등)을 함께 확인한다. 온디맨드 읽기(hk 8113)도 같은 접두어를 쓰므로 실행으로 셀 수 있다.
+- `lag_classes`(종목 × venue × 세그먼트별)와 `bar_lag`(`on_time` 이 아닌 봉의 목록, 최대 200건, `bar_lag_total`·`bar_lag_truncated`):
+  - `on_time`: 봉이 닫힌 뒤 처음 도는 실행(닫힘 10초 여유 적용)에서 저장되었다.
+  - `late_in_run`: 첫 실행이 관측되었는데 그 실행에 없었고 그 뒤 실행에 저장되었다. 빠진 실행은 없다.
+  - `after_missed_run`: 첫 가능 실행 또는 그 뒤의 실행 슬롯 하나가 빠진 뒤에 저장되었다.
+  - `unclassified`: `no_run_timeline`(그 날 실행이 없음), `other_writer_batch`(다른 기록 장치), `no_run_after_bar_close`, `stored_before_first_slot`.
+- `requested_zero_row` 의 사유: `fetch_error`·`cut_by_budget`·`no_trades_reported` 는 실행 보고(`--collect-report`)의 증거다. `offered_unread` 는 그 날 급등 목록 행 또는 승인된 스크리너 후보가 있었지만 어느 실행도 대상으로 읽지 않았다. `not_selected` 는 실행 목록과 DB 증거 모두 이 종목을 제공하지 않았을 때만 나온다. `zero_row_basis`(`runs_and_db`·`runs_only`·`db_only`)는 어떤 증거가 있었는지 알려준다. `db_only` 이면 실행 대상 목록을 확인하지 못했다는 뜻이다(고정 목록·보유 종목은 실행 보고 없이 `not_selected` 로 보일 수 있다).
+
 ## 3a. NXT 세션 경계 (hk 6298)
 
 NTX 표지는 NXT 공식 시간을 따른다(출처: nextrade.co.kr 거래시스템 안내, 2026-11-25 확인, hk 6039 c32602).

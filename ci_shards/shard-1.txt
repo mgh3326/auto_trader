@@ -395,6 +395,7 @@ tests/services/research_candles/test_minute_read_through.py
 tests/services/research_candles/test_minute_requests.py
 tests/services/research_candles/test_rsi_5m.py
 tests/services/research_candles/test_session_coverage.py
+tests/services/research_candles/test_session_coverage_runs.py
 tests/services/research_candles/test_session_minutes_collector.py
 tests/services/research_candles/test_session_minutes_db.py
 tests/services/research_candles/test_session_minutes_earlier_page.py
