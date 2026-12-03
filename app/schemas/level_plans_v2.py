@@ -48,7 +48,7 @@ class OrderPrice(_Strict):
 
 
 class LongHorizon(_Strict):
-    judgement: Literal["hold", "reduce", "exit", "review"] | None = None
+    judgement: Literal["hold", "reduce", "exit"] | None = None
     thesis_state: Literal["intact", "weakened", "broken", "unreviewed"]
     next_review_date: str
 
@@ -97,41 +97,12 @@ class HeldStop(_Strict):
     max_slippage_bps: str
 
 
-ThesisState = Literal["intact", "weakened", "broken", "unreviewed"]
-ThesisReviewReason = Literal[
-    "non_price_invalidated",
-    "price_invalidated",
-    "review_due",
-    "close_unavailable",
-    "thesis_intact",
-    "operator_override",
-]
-
-
-class HeldAccountThesis(_Strict):
-    thesis_id: int
-    account_ref: str
-    state: ThesisState
-    reason: ThesisReviewReason
-    next_review_date: str
-
-
 class HeldThesis(_Strict):
-    state: ThesisState
-    judgement: Literal["hold", "reduce", "exit", "review"]
+    state: Literal["intact", "weakened", "broken", "unreviewed"]
+    judgement: Literal["hold", "reduce", "exit"]
     next_review_date: str
-    source: Literal["operator_declared", "none_recorded", "stored_thesis"]
+    source: Literal["operator_declared", "none_recorded"]
     note: str
-    thesis_id: int | None = Field(default=None, exclude_if=lambda value: value is None)
-    account_ref: str | None = Field(
-        default=None, exclude_if=lambda value: value is None
-    )
-    reason: ThesisReviewReason | None = Field(
-        default=None, exclude_if=lambda value: value is None
-    )
-    account_reviews: list[HeldAccountThesis] | None = Field(
-        default=None, exclude_if=lambda value: value is None
-    )
 
 
 class HeldBasis(_Strict):

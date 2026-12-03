@@ -121,22 +121,17 @@ def _plan(row) -> dict[str, Any]:
 #: point-in-time evidence for it.
 _DERIVED = text(
     f"""
-    WITH latest AS (
-        SELECT DISTINCT ON (level_plans.symbol)
-               {_PLAN_COLUMNS}, level_plans.market, b.rules_version, b.observed_at,
-               level_plans.side
-          FROM public.level_plans
-          JOIN public.level_plan_batches b
-            ON b.id = level_plans.batch_id AND b.market = level_plans.market
-         WHERE level_plans.market = :market
-           AND level_plans.inputs->>'scoring_run_id' = :run_id
-           AND {live_batch_predicate("b")}
-           AND (level_plans.side IS DISTINCT FROM 'reduce'
-                OR level_plans.inputs #> '{{held,thesis,account_reviews}}' IS NOT NULL)
-           AND level_plans.symbol IN :symbols
-         ORDER BY level_plans.symbol, b.observed_at DESC, level_plans.plan_version DESC
-    )
-    SELECT * FROM latest WHERE side IS DISTINCT FROM 'reduce'
+    SELECT DISTINCT ON (level_plans.symbol)
+           {_PLAN_COLUMNS}, level_plans.market, b.rules_version, b.observed_at
+      FROM public.level_plans
+      JOIN public.level_plan_batches b
+        ON b.id = level_plans.batch_id AND b.market = level_plans.market
+     WHERE level_plans.market = :market
+       AND level_plans.inputs->>'scoring_run_id' = :run_id
+       AND {live_batch_predicate("b")}
+       AND level_plans.side IS DISTINCT FROM 'reduce'
+       AND level_plans.symbol IN :symbols
+     ORDER BY level_plans.symbol, b.observed_at DESC, level_plans.plan_version DESC
     """
 ).bindparams(bindparam("symbols", expanding=True))
 
@@ -309,16 +304,8 @@ def _plan_v2(row, batch) -> dict[str, Any]:
         )
     long_horizon = None
     if fields.horizon == "long":
-        thesis = (row.held or {}).get("thesis") or {}
-        judgement = fields.judgement
-        if (
-            judgement is None
-            and thesis.get("account_reviews")
-            and thesis.get("judgement") == "review"
-        ):
-            judgement = "review"
         long_horizon = {
-            "judgement": judgement,
+            "judgement": fields.judgement,
             "thesis_state": fields.thesis_state,
             "next_review_date": fields.next_review_date,
         }

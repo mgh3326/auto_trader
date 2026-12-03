@@ -130,7 +130,7 @@ _HOLDINGS_INCOMPLETE = frozenset(
 )
 _READ_FAILED = "holdings_read_failed"
 _BAD_HOLDINGS_REASONS = sorted(_HOLDINGS_INCOMPLETE | {_READ_FAILED})
-HOLDINGS_PREFIXES = {
+_HOLDINGS_PREFIXES = {
     "upbit": ("upbit:",),
     "kr": ("kis:", "toss:"),
     "us": ("kis:", "toss:"),
@@ -195,51 +195,6 @@ def _active_positions(rows, boards: dict[Board, set[str]]) -> dict[str, Any]:
     return coverage
 
 
-def _broker_snapshot(rows, prefix: str, snapshot_market: str):
-    """Select the active snapshot and any unidentified failure that supersedes it."""
-    series = sorted(
-        (row for row in rows if row["account"].startswith(prefix)),
-        key=lambda row: (row["observed_at"], row["account"]),
-        reverse=True,
-    )
-    identified = [
-        row
-        for row in series
-        if valid_account(row["account"])
-        and not row["account"].endswith(":identity_unknown")
-        and "account_identity_unknown" not in row["reasons"]
-    ]
-    active_account = identified[0]["account"] if identified else None
-    active = next(
-        (
-            row
-            for row in identified
-            if row["account"] == active_account and row["market"] == snapshot_market
-        ),
-        None,
-    )
-    failure = next(
-        (
-            row
-            for row in series
-            if _READ_FAILED in row["reasons"]
-            and row not in identified
-            and row["market"] == snapshot_market
-        ),
-        None,
-    )
-    unknown_failed = failure is not None and (
-        active is None or failure["observed_at"] >= active["observed_at"]
-    )
-    return (
-        series,
-        identified,
-        active_account,
-        active,
-        failure if unknown_failed else None,
-    )
-
-
 def _active_holdings(
     rows,
     market: Market,
@@ -253,21 +208,52 @@ def _active_holdings(
     observed = []
     missing = []
     snapshot_market = "crypto" if market == "upbit" else market
-    for prefix in HOLDINGS_PREFIXES[market]:
-        series, identified, active_account, active, failure = _broker_snapshot(
-            rows, prefix, snapshot_market
+    for prefix in _HOLDINGS_PREFIXES[market]:
+        series = sorted(
+            (row for row in rows if row["account"].startswith(prefix)),
+            key=lambda row: (row["observed_at"], row["account"]),
+            reverse=True,
+        )
+        identified = [
+            row
+            for row in series
+            if valid_account(row["account"])
+            and not row["account"].endswith(":identity_unknown")
+            and "account_identity_unknown" not in row["reasons"]
+        ]
+        active_account = identified[0]["account"] if identified else None
+        active = next(
+            (
+                row
+                for row in identified
+                if row["account"] == active_account and row["market"] == snapshot_market
+            ),
+            None,
         )
         for row in series:
             if row["account"] != active_account:
                 excluded[_account_ref(row["account"])] = (
                     "retired" if row in identified else "unidentified"
                 )
-        if active is None and failure is None:
+        failure = next(
+            (
+                row
+                for row in series
+                if _READ_FAILED in row["reasons"]
+                and row not in identified
+                and row["market"] == snapshot_market
+            ),
+            None,
+        )
+        unknown_failed = failure is not None and (
+            active is None or failure["observed_at"] >= active["observed_at"]
+        )
+        if active is None and not unknown_failed:
             missing.append(
                 _account_ref(active_account) if active_account else prefix[:-1]
             )
             continue
-        row = failure if failure is not None else active
+        row = failure if unknown_failed else active
         ref = (
             prefix + "unidentified"
             if active is None
@@ -499,22 +485,30 @@ async def held_quantities(
     )
     snapshot_market = "crypto" if market == "upbit" else market
     accounts: list[HeldAccount] = []
-    for prefix in HOLDINGS_PREFIXES[market]:
-        _, _, active_account, active, failure = _broker_snapshot(
-            rows, prefix, snapshot_market
+    for prefix in _HOLDINGS_PREFIXES[market]:
+        series = sorted(
+            (row for row in rows if row["account"].startswith(prefix)),
+            key=lambda row: (row["observed_at"], row["account"]),
+            reverse=True,
         )
-        if failure is not None:
-            accounts.append(
-                HeldAccount(
-                    ref=prefix + "unidentified"
-                    if active_account is None
-                    else _account_ref(active_account),
-                    observed_at=failure["observed_at"],
-                    complete=False,
-                    quantities={},
-                )
-            )
+        identified = [
+            row
+            for row in series
+            if valid_account(row["account"])
+            and not row["account"].endswith(":identity_unknown")
+            and "account_identity_unknown" not in row["reasons"]
+        ]
+        if not identified:
             continue
+        active_account = identified[0]["account"]
+        active = next(
+            (
+                row
+                for row in identified
+                if row["account"] == active_account and row["market"] == snapshot_market
+            ),
+            None,
+        )
         if active is None:
             continue
         quantities: dict[str, Decimal] = {}

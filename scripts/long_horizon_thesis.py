@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""장기 보유 논지 등록, 조회 및 월간 검토."""
+"""장기 보유 논지 등록 및 조회."""
 
 import argparse
 import asyncio
@@ -11,7 +11,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from pydantic import TypeAdapter, ValidationError
+from pydantic import ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -37,14 +37,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     write.add_argument("--next-review-date", type=date.fromisoformat, required=True)
     write.add_argument("--commit", action="store_true")
     listing = commands.add_parser("list", help="현재 논지 조회")
-    report = commands.add_parser("report", help="월말 기준 손익 및 귀속 보고서")
-    for command in (listing, report):
-        command.add_argument("--account-ref")
-        command.add_argument("--market")
-    report.add_argument("--month", required=True, help="검토 월 YYYY-MM")
-    report.add_argument(
-        "--fill-coverage", type=Path, help="계좌·기간별 체결 커버리지 증거 JSON"
-    )
+    listing.add_argument("--account-ref")
+    listing.add_argument("--market")
     return parser.parse_args(argv)
 
 
@@ -59,17 +53,6 @@ async def run(
     thesis = ThesisInput.model_validate(vars(args)) if args.command == "set" else None
     if thesis is not None and not args.commit:
         return {**out, "persisted": False, "thesis": thesis.model_dump(mode="json")}
-    coverage = []
-    if args.command == "report":
-        from app.services.long_horizon_thesis_report import FillCoverage
-
-        coverage = (
-            TypeAdapter(list[FillCoverage]).validate_json(
-                args.fill_coverage.read_text()
-            )
-            if args.fill_coverage is not None
-            else []
-        )
     if session_factory is None:
         from app.core.db import AsyncSessionLocal
 
@@ -80,25 +63,10 @@ async def run(
                 saved = await append_thesis(db, thesis)
             return {**out, "persisted": True, "thesis": saved.model_dump(mode="json")}
         account_refs = None if args.account_ref is None else {args.account_ref}
-        if args.command == "list":
-            rows = await latest_theses(
-                db, now, market=args.market, account_refs=account_refs
-            )
-            return {**out, "theses": [row.model_dump(mode="json") for row in rows]}
-
-        from app.services.long_horizon_thesis_report import monthly_report
-
-        return {
-            **out,
-            **await monthly_report(
-                db,
-                args.month,
-                now,
-                market=args.market,
-                account_refs=account_refs,
-                coverage=coverage,
-            ),
-        }
+        rows = await latest_theses(
+            db, now, market=args.market, account_refs=account_refs
+        )
+        return {**out, "theses": [row.model_dump(mode="json") for row in rows]}
 
 
 def main() -> int:
@@ -111,7 +79,7 @@ def main() -> int:
             )
         )
         return 2
-    except (ValueError, ArithmeticError, OSError, SQLAlchemyError) as exc:
+    except (ValueError, ArithmeticError, SQLAlchemyError) as exc:
         print(json.dumps({"error": type(exc).__name__}))
         return 2
     print(json.dumps(result, ensure_ascii=False, default=str))

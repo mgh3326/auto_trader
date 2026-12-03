@@ -77,29 +77,6 @@ class Thesis(ThesisInput):
     id: int
     created_at: datetime
 
-    def review_reason(self, close: Decimal | None, session: date) -> str:
-        if self.non_price_invalidated:
-            return "non_price_invalidated"
-        if close is not None and (
-            (
-                self.invalidate_at_or_below is not None
-                and close <= self.invalidate_at_or_below
-            )
-            or (
-                self.invalidate_at_or_above is not None
-                and close >= self.invalidate_at_or_above
-            )
-        ):
-            return "price_invalidated"
-        if session >= self.next_review_date:
-            return "review_due"
-        if close is None and (
-            self.invalidate_at_or_below is not None
-            or self.invalidate_at_or_above is not None
-        ):
-            return "close_unavailable"
-        return "thesis_intact"
-
 
 async def append_thesis(db: AsyncSession, thesis: ThesisInput) -> Thesis:
     result = await db.execute(
@@ -114,7 +91,6 @@ async def latest_theses(
     *,
     market: str | None = None,
     account_refs: Collection[str] | None = None,
-    symbols: Collection[str] | None = None,
 ) -> list[Thesis]:
     scope = (THESES.c.account_ref, THESES.c.market, THESES.c.symbol)
     query = (
@@ -127,6 +103,4 @@ async def latest_theses(
         query = query.where(THESES.c.market == market)
     if account_refs is not None:
         query = query.where(THESES.c.account_ref.in_(sorted(account_refs)))
-    if symbols is not None:
-        query = query.where(THESES.c.symbol.in_(sorted(symbols)))
     return [Thesis.model_validate(row) for row in (await db.execute(query)).mappings()]

@@ -1,7 +1,6 @@
 """Operator thesis storage, review decisions, and performance evidence."""
 
-from datetime import UTC, datetime, timedelta
-from decimal import Decimal
+from datetime import UTC, datetime
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,7 +11,6 @@ from pydantic import ValidationError
 from sqlalchemy.dialects import postgresql
 
 from app.services.long_horizon_thesis import Thesis, ThesisInput, latest_theses
-from app.services.long_horizon_thesis_report import Fill, monthly_report, performance
 from scripts import long_horizon_thesis as cli
 
 pytestmark = pytest.mark.unit
@@ -35,12 +33,7 @@ def thesis_input(**overrides):
     )
 
 
-def test_price_and_non_price_invalidation_and_invalid_inputs():
-    thesis = Thesis(**thesis_input().model_dump(), id=1, created_at=NOW)
-    assert thesis.review_reason(Decimal(90), NOW.date()) == "price_invalidated"
-    assert thesis.review_reason(Decimal(91), NOW.date()) == "thesis_intact"
-    assert thesis.review_reason(None, NOW.date()) == "close_unavailable"
-    assert thesis.review_reason(None, thesis.next_review_date) == "review_due"
+def test_invalid_non_price_condition_and_actor():
     with pytest.raises(ValidationError, match="missing_non_price_condition"):
         thesis_input(non_price_invalidated=True)
     with pytest.raises(ValidationError, match="recorded_by"):
@@ -149,98 +142,6 @@ def test_append_only_migration_uses_standard_grants_and_row_guard(monkeypatch, c
     ]
 
 
-def test_monthly_account_change_and_buy_hold_keep_legacy_and_strategy_separate():
-    result = performance(
-        Decimal(10),
-        Decimal(9),
-        Decimal(100),
-        Decimal(120),
-        [
-            Fill("buy", Decimal(3), Decimal(105), Decimal(3), True),
-            Fill("sell", Decimal(4), Decimal(110), Decimal(4), False),
-        ],
-    )
-    assert result["status"] == "measured"
-    assert result["buy_and_hold_change"] == 200
-    assert result["realized_change"] == 36
-    assert result["unrealized_change"] == 162
-    assert result["change_vs_buy_and_hold"] == -2
-    assert result["strategy_bought_quantity"] == 3
-    assert result["attribution"]["legacy"]["ending_quantity"] == 6
-    assert result["attribution"]["strategy"]["ending_quantity"] == 3
-
-
-def test_unbound_account_preserves_the_benchmark_but_never_claims_zero_pnl():
-    result = performance(Decimal(10), Decimal(10), Decimal(100), Decimal(120), None)
-    assert result["status"] == "unmeasured"
-    assert result["reason"] == "account_binding_unproven"
-    assert result["buy_and_hold_change"] == 200
-    assert result["realized_change"] is None
-    assert result["attribution"] is None
-    mismatch = performance(Decimal(10), Decimal(9), Decimal(100), Decimal(120), [])
-    assert mismatch["reason"] == "fills_do_not_reconcile"
-
-
-@pytest.mark.asyncio
-async def test_monthly_report_uses_period_cutoff_and_retains_unmeasured_positions(
-    monkeypatch,
-):
-    from app.services import long_horizon_thesis_report as report
-
-    created = datetime(2026, 11, 4, tzinfo=UTC)
-    thesis = Thesis(**thesis_input().model_dump(), id=1, created_at=created)
-    latest = AsyncMock(return_value=[thesis])
-    quantity = AsyncMock(side_effect=[Decimal(10), Decimal(13)])
-    bars = AsyncMock(
-        side_effect=[
-            {"005930": (SimpleNamespace(close=Decimal(100), time=created),)},
-            {
-                "005930": (
-                    SimpleNamespace(
-                        close=Decimal(120), time=NOW.replace(month=11, day=30)
-                    ),
-                )
-            },
-        ]
-    )
-    monkeypatch.setattr(report, "latest_theses", latest)
-    monkeypatch.setattr(report, "_quantity", quantity)
-    monkeypatch.setattr(report.readers, "bars_for", bars)
-    monkeypatch.setattr(
-        report,
-        "_read_fills",
-        AsyncMock(return_value=(None, "account_binding_unproven")),
-    )
-    result = await monthly_report(None, "2026-11", NOW, account_refs={REF})
-    assert result["cutoff"] == "2026-11-30T23:59:59.999999+09:00"
-    assert latest.call_args.kwargs["account_refs"] == {REF}
-    (row,) = result["positions"]
-    assert row["legacy_quantity_at_thesis"] == 10
-    assert row["ending_quantity"] == 13
-    assert row["status"] == "unmeasured"
-
-
-@pytest.mark.asyncio
-async def test_fills_never_fall_back_from_an_unbound_ref_to_account_mode(monkeypatch):
-    from app.services import kis_mock_level_plan_holdings
-    from app.services.long_horizon_thesis_report import _read_fills
-
-    monkeypatch.setattr(
-        kis_mock_level_plan_holdings, "_account_ref", lambda: "acct_" + "ab" * 16
-    )
-    thesis = Thesis(**thesis_input().model_dump(), id=1, created_at=NOW)
-    db = SimpleNamespace(
-        execute=AsyncMock(return_value=SimpleNamespace(all=lambda: []))
-    )
-    assert await _read_fills(db, thesis, NOW + timedelta(days=1)) == (
-        None,
-        "account_binding_unproven",
-    )
-    query = db.execute.call_args.args[0].compile(dialect=postgresql.dialect())
-    assert REF in query.params.values()
-    assert "kis_mock" not in query.params.values()
-
-
 def test_upbit_symbol_is_preserved_on_registration_and_reload():
     data = thesis_input(market="upbit", symbol="krw-btc")
     assert data.symbol == "KRW-BTC"
@@ -250,111 +151,3 @@ def test_upbit_symbol_is_preserved_on_registration_and_reload():
 def test_binance_registration_refuses_unsupported_report_market():
     with pytest.raises(ValidationError, match="unsupported_thesis_market"):
         thesis_input(market="binance", symbol="BTCUSDT")
-
-
-@pytest.mark.asyncio
-async def test_configured_kis_mock_ref_without_exact_fill_evidence_remains_unmeasured(
-    monkeypatch,
-):
-    from app.services import kis_mock_level_plan_holdings
-    from app.services.long_horizon_thesis_report import _read_fills
-
-    ref = "acct_" + "ab" * 16
-    monkeypatch.setattr(kis_mock_level_plan_holdings, "_account_ref", lambda: ref)
-    thesis = Thesis(**thesis_input(account_ref=ref).model_dump(), id=1, created_at=NOW)
-    db = SimpleNamespace(
-        execute=AsyncMock(return_value=SimpleNamespace(all=lambda: [])),
-        scalars=AsyncMock(return_value=SimpleNamespace(all=lambda: [])),
-    )
-    fills, reason = await _read_fills(db, thesis, NOW + timedelta(days=1))
-    assert fills is None and reason == "account_binding_unproven"
-    db.scalars.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_mock_balance_chooses_latest_batch_before_filtering_symbol():
-    from app.services.long_horizon_thesis_report import _quantity
-
-    thesis = Thesis(
-        **thesis_input(account_ref="acct_" + "ab" * 16).model_dump(),
-        id=1,
-        created_at=NOW,
-    )
-
-    async def scalar(query, params):
-        # Simulate a later complete balance that has no plan row for the symbol.
-        # Filtering first would instead find the prior day's ten-share row.
-        sql = str(query)
-        return None if sql.index("LIMIT 1") < sql.index("p.symbol =") else "10"
-
-    assert await _quantity(SimpleNamespace(scalar=scalar), thesis, NOW) is None
-
-
-@pytest.mark.asyncio
-async def test_a_bound_fill_cannot_prove_interval_coverage():
-    from app.services.long_horizon_thesis_report import _read_fills
-
-    thesis = Thesis(**thesis_input().model_dump(), id=1, created_at=NOW)
-    end = NOW + timedelta(days=1)
-    trade = SimpleNamespace(id=2, side="buy", quantity=1, price=100, fee=0)
-    db = SimpleNamespace(
-        execute=AsyncMock(return_value=SimpleNamespace(all=lambda: [(trade, True)]))
-    )
-    assert await _read_fills(db, thesis, end) == (None, "fill_coverage_unproven")
-    from app.services.long_horizon_thesis_report import FillCoverage
-
-    coverage = FillCoverage(
-        account_ref=REF,
-        market="kr",
-        symbol=thesis.symbol,
-        start_exclusive=NOW,
-        end_inclusive=end,
-        trade_ids={2, 3, 4},
-        evidence_ref="broker-confirmed inventory",
-    )
-    assert await _read_fills(db, thesis, end, coverage) == (
-        None,
-        "fill_coverage_unproven",
-    )
-    fills, _ = await _read_fills(
-        db, thesis, end, coverage.model_copy(update={"trade_ids": {2}})
-    )
-    assert fills == (Fill("buy", Decimal(1), Decimal(100), Decimal(0), True),)
-
-
-def test_report_accepts_explicit_coverage_file():
-    args = cli.parse_args(
-        ["report", "--month", "2026-11", "--fill-coverage", "fills.json"]
-    )
-    assert args.fill_coverage == Path("fills.json")
-
-
-@pytest.mark.parametrize("malformed", ["null", "{}"])
-def test_malformed_coverage_file_returns_structured_error(
-    monkeypatch, tmp_path, capsys, malformed
-):
-    import json
-    import sys
-
-    from app.core import db
-
-    def never_connect():
-        pytest.fail("malformed coverage reached the session boundary")
-
-    monkeypatch.setattr(db, "AsyncSessionLocal", never_connect)
-    path = tmp_path / "fills.json"
-    path.write_text(malformed)
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        [
-            "long_horizon_thesis",
-            "report",
-            "--month",
-            "2026-11",
-            "--fill-coverage",
-            str(path),
-        ],
-    )
-    assert cli.main() == 2
-    assert json.loads(capsys.readouterr().out)["error"] == "invalid_thesis"

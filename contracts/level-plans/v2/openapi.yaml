@@ -344,7 +344,7 @@ components:
       description: >-
         decision reduce = an active reduce row (side reduce, horizon short);
         hold = a long-horizon hold row (no order; judgement, thesis state and
-        next review date are the row's long_horizon block); watch = a stored thesis review or a short reduce
+        next review date are the row's long_horizon block); watch = a short reduce
         watch row with a closed reason_code (no usable bars, quantity unknown or
         fully reserved, buy-only watchlist). A row is exactly one of the three.
         take_profit and stop are the two price legs of a reduce row; a thesis break
@@ -522,9 +522,8 @@ components:
             - note
             description: >-
               source operator_declared = the operator declared the position
-              long-term with this thesis state; none_recorded = no declaration
-              applies. Stored theses add account_reviews and may require review
-              without any order trigger.
+              long-term with this thesis state; none_recorded = no thesis store
+              exists, the state is unreviewed and the position is short-horizon.
             properties:
               state:
                 enum:
@@ -537,7 +536,6 @@ components:
                 - hold
                 - reduce
                 - exit
-                - review
               next_review_date:
                 type: string
                 format: date
@@ -545,33 +543,8 @@ components:
                 enum:
                 - operator_declared
                 - none_recorded
-                - stored_thesis
               note:
                 type: string
-              thesis_id:
-                type: integer
-              account_ref:
-                type: string
-              reason:
-                type: string
-              account_reviews:
-                type: array
-                items:
-                  type: object
-                  additionalProperties: false
-                  required: [thesis_id, account_ref, state, reason, next_review_date]
-                  properties:
-                    thesis_id:
-                      type: integer
-                    account_ref:
-                      type: string
-                    state:
-                      enum: [intact, weakened, broken, unreviewed]
-                    reason:
-                      type: string
-                    next_review_date:
-                      type: string
-                      format: date
     Trigger:
       type: object
       additionalProperties: false
@@ -649,15 +622,13 @@ components:
         is state watch with reason_code long_horizon_hold. Reaching the short-term
         target is recorded on the short reduce row (target leg) and never changes
         the long-horizon judgement; only thesis_state does (intact/unreviewed ->
-        hold, weakened -> reduce, broken -> exit). A stored thesis requiring
-        review has judgement review and leaves all order fields empty.
+        hold, weakened -> reduce, broken -> exit).
       properties:
         judgement:
           enum:
           - hold
           - reduce
           - exit
-          - review
           - null
         thesis_state:
           enum:
