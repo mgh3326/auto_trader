@@ -23,10 +23,10 @@ from app.services.upbit_execution_pilot_journal import (
 KST = ZoneInfo("Asia/Seoul")
 MARKETS = ("KRW-BTC", "KRW-ETH")
 ARMS = ("taker_now", "join_touch", "inside_tick")
-ORDER_CAP = Decimal(50_000)
+ORDER_CAP = Decimal(200_000)
 DAY_ORDERS = 40
-DAY_LOSS = Decimal(50_000)
-EXPOSURE_CAP = Decimal(1_000_000)
+DAY_LOSS = Decimal(100_000)
+EXPOSURE_CAP = Decimal(2_000_000)
 END = date(2026, 12, 31)
 ENABLE = "UPBIT_EXECUTION_PILOT_ENABLED"
 HOLD = timedelta(minutes=15)
@@ -35,10 +35,10 @@ REST = timedelta(seconds=60)
 
 def assert_limits() -> None:
     if (ORDER_CAP, DAY_ORDERS, DAY_LOSS, EXPOSURE_CAP, END) != (
-        50_000,
+        200_000,
         40,
-        50_000,
-        1_000_000,
+        100_000,
+        2_000_000,
         date(2026, 12, 31),
     ):
         raise RuntimeError("pilot_limits_changed")
@@ -499,7 +499,7 @@ async def _run_once(journal: Journal, lock, *, account: str, confirm: bool) -> d
     quantity = (
         decimal(terminals[open_buy["key"]]["quantity"])
         if open_buy
-        else (min(Decimal(49_000), DAY_LOSS - realized_loss - 1000) / price).quantize(
+        else (min(ORDER_CAP - 1000, DAY_LOSS - realized_loss - 1000) / price).quantize(
             Decimal("0.00000001"), rounding=ROUND_DOWN
         )
     )

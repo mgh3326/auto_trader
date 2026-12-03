@@ -20,13 +20,27 @@ from scripts.binance_usdm_live_pilot import (
 pytestmark = pytest.mark.unit
 
 
+def test_stage1_caps_are_pinned():
+    from scripts import binance_usdm_live_pilot as module
+
+    assert (module.ENTRY_CAP, module.FILL_HALT, module.DAILY_LOSS) == (
+        Decimal(120),
+        Decimal(126),
+        Decimal(100),
+    )
+    assert module.MAX_POSITIONS == 4
+    # P4 sizing is its own cap; the TREND leg cap stays at 60.
+    assert module.entry_target(Decimal("0.3")) == Decimal(120)
+    assert module.entry_target(Decimal("1.2")) == Decimal(60)
+
+
 def test_entry_quantity_is_floored_under_buffered_cap():
     assert_limits_locked()
-    assert size_entry(Decimal(60), Decimal(100), Decimal(".01")) == Decimal(".58")
+    assert size_entry(Decimal(120), Decimal(100), Decimal(".01")) == Decimal("1.17")
     assert size_entry(Decimal(10), Decimal(100), Decimal(".03")) == Decimal(".09")
 
 
-@pytest.mark.parametrize(("notional", "overrun"), [("63", False), ("63.01", True)])
+@pytest.mark.parametrize(("notional", "overrun"), [("126", False), ("126.01", True)])
 def test_query_proves_executed_notional(notional, overrun):
     claim = {
         "key": "p4-test",
