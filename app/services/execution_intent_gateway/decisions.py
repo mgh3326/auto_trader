@@ -100,6 +100,20 @@ class Refusal(StrEnum):
     # hk 8354 — the Toss live US path, switched off in the account row itself the
     # way :class:`Refusal` owns ``kis_live_disabled`` (``store_intent`` says it).
     TOSS_LIVE_US_DISABLED = "toss_live_us_disabled"
+    # hk 8288 — KIS live NXT submit through the P2 shared journal. The pilot codes
+    # are PilotJournalBlocked.code values; each proves the claim (and so the send)
+    # never happened.
+    KIS_LIVE_NXT_DISABLED = "kis_live_nxt_disabled"
+    PILOT_KILLED = "pilot_killed"
+    PILOT_ORDER_PENDING = "pilot_order_pending"
+    PILOT_DAILY_ORDER_LIMIT = "pilot_daily_order_limit"
+    PILOT_DAILY_LOSS_LIMIT = "pilot_daily_loss_limit"
+    PILOT_GLOBAL_KILL = "pilot_global_kill"
+    PILOT_ACCOUNT_BINDING = "pilot_account_binding"
+    PILOT_POSITION_OPEN = "pilot_position_open"
+    PILOT_ENVELOPE_REFUSED = "pilot_envelope_refused"
+    PILOT_ORDER_TERMS_REFUSED = "pilot_order_terms_refused"
+    PILOT_SELL_ENTRY_MISMATCH = "pilot_sell_entry_mismatch"
 
 
 @dataclass(frozen=True, slots=True)

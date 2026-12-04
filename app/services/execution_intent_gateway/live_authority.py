@@ -17,6 +17,22 @@ TOSS_LIVE_US_ENABLED_ENV = "EXECUTION_INTENT_GATEWAY_TOSS_LIVE_US_ENABLED"
 #: the regular session only: a typo never opens a session.
 TOSS_LIVE_US_SESSIONS_ENV = "EXECUTION_INTENT_GATEWAY_TOSS_LIVE_US_SESSIONS"
 TOSS_LIVE_US_EXTENDED_SESSIONS: frozenset[str] = frozenset({"pre", "post"})
+#: hk 8288: the NXT switch, required in addition to the KIS live one.
+KIS_LIVE_NXT_ENABLED_ENV = "EXECUTION_INTENT_GATEWAY_KIS_LIVE_NXT_ENABLED"
+#: hk 8288: the reasons an NXT child is proven unsent (the claim never happened).
+KIS_LIVE_NXT_NOT_SENT_REASONS = (
+    "kis_live_nxt_disabled",
+    "pilot_killed",
+    "pilot_order_pending",
+    "pilot_daily_order_limit",
+    "pilot_daily_loss_limit",
+    "pilot_global_kill",
+    "pilot_account_binding",
+    "pilot_position_open",
+    "pilot_envelope_refused",
+    "pilot_order_terms_refused",
+    "pilot_sell_entry_mismatch",
+)
 LIVE_NOT_SENT_REASONS = frozenset(
     {
         "account_mismatch",
@@ -31,6 +47,7 @@ LIVE_NOT_SENT_REASONS = frozenset(
         "strategy_unavailable",
         "submissions_killed",
         "venue_unavailable",
+        *KIS_LIVE_NXT_NOT_SENT_REASONS,
     }
 )
 
@@ -38,6 +55,11 @@ LIVE_NOT_SENT_REASONS = frozenset(
 def kis_live_enabled(environment: Mapping[str, str]) -> bool:
     """The account switch is off unless its value is exactly ``true``."""
     return environment.get(KIS_LIVE_ENABLED_ENV) == "true"
+
+
+def kis_live_nxt_enabled(environment: Mapping[str, str]) -> bool:
+    """The NXT switch is off unless its value is exactly ``true`` (hk 8288)."""
+    return environment.get(KIS_LIVE_NXT_ENABLED_ENV) == "true"
 
 
 def toss_live_us_enabled(environment: Mapping[str, str]) -> bool:

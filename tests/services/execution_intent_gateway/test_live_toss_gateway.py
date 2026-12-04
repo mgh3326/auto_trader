@@ -220,6 +220,9 @@ async def test_toss_uncertain_send_is_never_resent():
         ("broker_rejected", ChildState.NOT_SENT),
         # The other account's gate never proves a Toss child unsent.
         ("kis_live_disabled", ChildState.UNCERTAIN),
+        # hk 8288's NXT pilot reasons prove nothing about a Toss child.
+        ("pilot_killed", ChildState.UNCERTAIN),
+        ("kis_live_nxt_disabled", ChildState.UNCERTAIN),
         ("not_a_live_reason", ChildState.UNCERTAIN),
     ],
 )
