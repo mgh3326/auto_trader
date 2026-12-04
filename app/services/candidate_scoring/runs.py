@@ -11,7 +11,11 @@ from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.services.candidate_scoring.add_ons import AddOnInputs, compare_accounts
+from app.services.candidate_scoring.add_ons import (
+    AddOnInputs,
+    attach_add_on_plans,
+    compare_accounts,
+)
 from app.services.candidate_scoring.changes import RECEIPT_FIELD
 from app.services.candidate_scoring.policy import Market, Policy
 from app.services.candidate_scoring.price_factors import PRICE_FACTOR_NAMES
@@ -666,6 +670,8 @@ def build_payload(
             cutoff,
             policy.holdings_stale_after_days,
         )
+        if market == "upbit":
+            attach_add_on_plans(boards["buy"], boards["sell"], add_ons, cutoff)
     holds["cash_raising"] = held or (None if ranked_buys else "no_ranked_buy_to_fund")
     boards["cash_raising"] = rows(
         "cash_raising",

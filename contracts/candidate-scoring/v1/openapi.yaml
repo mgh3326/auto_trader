@@ -648,6 +648,18 @@ components:
             row; add_on is the row a held symbol gets for adding to its position.
             Absent (null) for a row a run stored before the key existed, and on the
             sell board.'
+        add_on_evidence:
+          type: [object, 'null']
+          description: 'Buy board add_on rows only (hk 8079/8080), as stored; fields
+            are described in the market-data contract. Absent on every other row.'
+        add_on_plan:
+          anyOf:
+          - $ref: '#/components/schemas/AddOnPlan'
+          - type: 'null'
+          description: 'Upbit add_on rows only (hk 8467): account weight, KRW cash
+            and invalidation loss after the add-on, an exit-signal conflict and a
+            closed status. A stored label; it places, approves and sizes no order.
+            Null on every other row and for a run stored before the field existed.'
         symbol:
           type: string
           title: Symbol
@@ -803,6 +815,341 @@ components:
       - market_risk_state
       - factors
       title: BoardRow
+    AddOnAccountEffect:
+      additionalProperties: false
+      description: Percent weights, KRW cash and KRW loss. Unknown is null with a reason.
+      properties:
+        weight_before_pct:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$
+            type: string
+          - type: 'null'
+          title: Weight Before Pct
+        weight_before_reason:
+          anyOf:
+          - enum:
+            - no_add_on_plan
+            - plan_levels_unknown
+            - cash_unknown
+            - cash_stale
+            - holding_price_missing
+            - insufficient_cash
+            - mark_at_or_below_invalidation
+            type: string
+          - type: 'null'
+          title: Weight Before Reason
+        weight_after_pct:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$
+            type: string
+          - type: 'null'
+          title: Weight After Pct
+        weight_after_reason:
+          anyOf:
+          - enum:
+            - no_add_on_plan
+            - plan_levels_unknown
+            - cash_unknown
+            - cash_stale
+            - holding_price_missing
+            - insufficient_cash
+            - mark_at_or_below_invalidation
+            type: string
+          - type: 'null'
+          title: Weight After Reason
+        cash_before:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$
+            type: string
+          - type: 'null'
+          title: Cash Before
+        cash_before_reason:
+          anyOf:
+          - enum:
+            - no_add_on_plan
+            - plan_levels_unknown
+            - cash_unknown
+            - cash_stale
+            - holding_price_missing
+            - insufficient_cash
+            - mark_at_or_below_invalidation
+            type: string
+          - type: 'null'
+          title: Cash Before Reason
+        cash_after:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$
+            type: string
+          - type: 'null'
+          title: Cash After
+        cash_after_reason:
+          anyOf:
+          - enum:
+            - no_add_on_plan
+            - plan_levels_unknown
+            - cash_unknown
+            - cash_stale
+            - holding_price_missing
+            - insufficient_cash
+            - mark_at_or_below_invalidation
+            type: string
+          - type: 'null'
+          title: Cash After Reason
+        invalidation_loss:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$
+            type: string
+          - type: 'null'
+          title: Invalidation Loss
+        invalidation_loss_reason:
+          anyOf:
+          - enum:
+            - no_add_on_plan
+            - plan_levels_unknown
+            - cash_unknown
+            - cash_stale
+            - holding_price_missing
+            - insufficient_cash
+            - mark_at_or_below_invalidation
+            type: string
+          - type: 'null'
+          title: Invalidation Loss Reason
+        unpriced_holdings:
+          items:
+            type: string
+          title: Unpriced Holdings
+          type: array
+      required:
+      - weight_before_pct
+      - weight_before_reason
+      - weight_after_pct
+      - weight_after_reason
+      - cash_before
+      - cash_before_reason
+      - cash_after
+      - cash_after_reason
+      - invalidation_loss
+      - invalidation_loss_reason
+      - unpriced_holdings
+      title: AddOnAccountEffect
+      type: object
+    AddOnConflict:
+      additionalProperties: false
+      description: Both sides' evidence. Neither side wins.
+      properties:
+        add:
+          items:
+            $ref: '#/components/schemas/AddOnSignal'
+          title: Add
+          type: array
+        exit:
+          items:
+            $ref: '#/components/schemas/AddOnSignal'
+          title: Exit
+          type: array
+      required:
+      - add
+      - exit
+      title: AddOnConflict
+      type: object
+    AddOnPlanBasis:
+      additionalProperties: false
+      properties:
+        source:
+          const: level_plan_buy
+          title: Source
+          type: string
+        entry_price:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$
+            type: string
+          - type: 'null'
+          description: The live buy level plan's price ceiling.
+          title: Entry Price
+        quantity:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$
+            type: string
+          - type: 'null'
+          title: Quantity
+        invalidation_price:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$
+            type: string
+          - type: 'null'
+          title: Invalidation Price
+        reason:
+          anyOf:
+          - enum:
+            - no_add_on_plan
+            - plan_levels_unknown
+            type: string
+          - type: 'null'
+          title: Reason
+      required:
+      - source
+      - entry_price
+      - quantity
+      - invalidation_price
+      - reason
+      title: AddOnPlanBasis
+      type: object
+    AddOnQuoteCheck:
+      additionalProperties: false
+      properties:
+        state:
+          enum:
+          - verified
+          - unverified
+          title: State
+          type: string
+        reason:
+          anyOf:
+          - enum:
+            - no_stored_book
+            - book_not_executable
+            type: string
+          - type: 'null'
+          title: Reason
+        book_received_at:
+          anyOf:
+          - format: date-time
+            type: string
+          - type: 'null'
+          title: Book Received At
+        best_bid:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$
+            type: string
+          - type: 'null'
+          title: Best Bid
+        book_reasons:
+          items:
+            type: string
+          title: Book Reasons
+          type: array
+      required:
+      - state
+      - reason
+      - book_received_at
+      - best_bid
+      - book_reasons
+      title: AddOnQuoteCheck
+      type: object
+    AddOnSignal:
+      additionalProperties: false
+      properties:
+        code:
+          enum:
+          - add_on_ranked
+          - level_plan_buy
+          - sell_board_reduce
+          - mechanical_loss_cut
+          - plan_stop_breached
+          title: Code
+          type: string
+        values:
+          additionalProperties:
+            type: string
+          title: Values
+          type: object
+      required:
+      - code
+      - values
+      title: AddOnSignal
+      type: object
+    AddOnWeightCap:
+      additionalProperties: false
+      properties:
+        limit_pct:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$
+            type: string
+          - type: 'null'
+          title: Limit Pct
+        source:
+          const: portfolio.sector_cluster_cap_pct
+          description: 'Policy key reused as a per-coin label threshold: one coin counts as one
+            cluster. Storage label only.'
+          title: Source
+          type: string
+        reason:
+          anyOf:
+          - const: weight_cap_unknown
+            type: string
+          - type: 'null'
+          title: Reason
+      required:
+      - limit_pct
+      - source
+      - reason
+      title: AddOnWeightCap
+      type: object
+    AddOnPlan:
+      additionalProperties: false
+      description: 'What an Upbit add-on would do to the account (hk 8467). A stored label:
+
+        it places, approves and sizes no order.'
+      properties:
+        status:
+          anyOf:
+          - enum:
+            - ready
+            - wait_quote_check
+            - held_by_weight
+            - blocked_by_conflict
+            type: string
+          - type: 'null'
+          title: Status
+        status_reason:
+          anyOf:
+          - enum:
+            - no_add_on_plan
+            - plan_levels_unknown
+            - cash_unknown
+            - cash_stale
+            - holding_price_missing
+            - insufficient_cash
+            - mark_at_or_below_invalidation
+            - weight_cap_unknown
+            type: string
+          - type: 'null'
+          title: Status Reason
+        quote_currency:
+          const: KRW
+          title: Quote Currency
+          type: string
+        cost_bps:
+          pattern: ^-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$
+          title: Cost Bps
+          type: string
+        plan:
+          $ref: '#/components/schemas/AddOnPlanBasis'
+        weight_cap:
+          $ref: '#/components/schemas/AddOnWeightCap'
+        accounts:
+          additionalProperties:
+            $ref: '#/components/schemas/AddOnAccountEffect'
+          title: Accounts
+          type: object
+        quote_check:
+          $ref: '#/components/schemas/AddOnQuoteCheck'
+        conflict:
+          anyOf:
+          - $ref: '#/components/schemas/AddOnConflict'
+          - type: 'null'
+      required:
+      - status
+      - status_reason
+      - quote_currency
+      - cost_bps
+      - plan
+      - weight_cap
+      - accounts
+      - quote_check
+      - conflict
+      title: AddOnPlan
+      type: object
     Boards:
       properties:
         buy:
@@ -987,6 +1334,10 @@ components:
             format: uuid
     RunDetail:
       properties:
+        add_on_comparison:
+          type: [object, 'null']
+          description: 'Account comparison of add-ons, new buys and cash (hk
+            8079/8080), as stored. Absent when the run stored none.'
         price_basis_at:
           type: [string, 'null']
           format: date-time
@@ -1504,6 +1855,10 @@ components:
       title: DerivedLevelPlan
     SymbolDetail:
       properties:
+        add_on_comparison:
+          type: [object, 'null']
+          description: 'Account comparison of add-ons, new buys and cash (hk
+            8079/8080), as stored. Absent when the run stored none.'
         name:
           type: [string, 'null']
           description: Current catalog display name.

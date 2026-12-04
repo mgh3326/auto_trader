@@ -3471,6 +3471,54 @@ existing live valuation snapshot supplies net assets and valuation cash, but
 does not prove orderable cash or open orders. Unknown inputs remain null and
 size the add-on at zero with a reason. Sizing is scoring evidence.
 
+### Upbit add-on account plan (hk 8467)
+
+**Storage label only (저장 라벨 전용).** `add_on_plan` places, approves, sizes and
+blocks no order, changes no score, rank, weight or cap, and no order, proposal or
+reserve-net path reads it. Upbit runs store it on buy-board `add_on` rows; KR, US,
+Binance and new-entry rows carry none. The candidate-scoring v1 read API serves
+`add_on_plan` on every board row, null where none was stored, including older runs.
+
+- **Add-on quantity.** The latest live Upbit buy level plan proven before the
+  cutoff (active, unexpired, `limit_at_plan` or `limit_zone`): its quantity, its
+  price ceiling `price_upper` as the entry price and its invalidation price. The
+  hk 8080 sizing stays as it is and is not the quantity here. A missing plan is
+  `no_add_on_plan`; unusable levels are `plan_levels_unknown`.
+- **Account effect**, per account holding the coin. The mark is the run's daily
+  close. KRW cash (balance plus locked) comes from the same holdings observation;
+  it is null as `cash_unknown` (missing, invalid or duplicated) or `cash_stale`
+  (older than two days). One unpriced holding makes both weights null as
+  `holding_price_missing`, listed in `unpriced_holdings`. Cost is the Upbit
+  round-trip 15 bp, applied in full. `cash_after = cash - qty*entry*(1+cost)`; a
+  negative value is shown with `insufficient_cash` and no weight after.
+  `weight_after = (held+qty)*mark / (cash_after + holdings at mark + qty*mark)`.
+  `invalidation_loss = (held+qty)*(mark-invalidation) + (held+qty)*mark*cost`,
+  with no slippage added; it is null as `mark_at_or_below_invalidation` when the
+  mark is already there. Unknown is null with a closed reason, never 0.
+- **Weight cap.** The policy has no per-coin cap. The design lane's decision for
+  hk 8467 reuses `portfolio.sector_cluster_cap_pct` (10%) with one coin counting
+  as one cluster. The value is unchanged, the key stays advisory for its other
+  consumers, and each row records it as `weight_cap.source`.
+- **Quote check.** The latest stored hk 7356 order book received within 30 seconds
+  before the cutoff verifies the quote only when that row is executable. No fill
+  evidence of any kind is read, so order tests and virtual, mock or shadow fills
+  never count as real fills.
+- **Conflict, with no winner.** `conflict` keeps the add side (`add_on_ranked`,
+  `level_plan_buy`) beside the exit side: `sell_board_reduce` (the same run's
+  ranked sell row with `reduce_basis` above 1/2; every holding is on that board,
+  so membership alone is no signal), `mechanical_loss_cut` (the latest recorded
+  shadow or live decision before the cutoff whose stop is above the run price) and
+  `plan_stop_breached` (the stored best bid at or below the live buy plan's higher
+  of stop and invalidation, or the live reduce plan's level; a stale or
+  unavailable book gives no bid). A run price already at or below a plan level
+  creates no add-on row at all (hk 8080 `below_invalidation`).
+- **Status**, first match: `blocked_by_conflict`; `held_by_weight` (the existing
+  weight in any account is above the cap); null with `status_reason` when the plan,
+  cash, a weight, the cap or the loss is unknown or cash is short;
+  `wait_quote_check`; `ready`.
+- **Limit.** Nothing schedules an hk 7356 book capture at the scoring cutoff, so a
+  row without a stored book in the window reads `wait_quote_check`.
+
 ### KOFIA FreeSIS 일별 통계 — 증시자금·신용공여·대차거래 (hk 8200)
 
 `scripts/collect_kofia_freesis.py`는 금융투자협회 FreeSIS(`https://freesis.kofia.or.kr`)의 공개 JSON 서비스에서 세 시계열을 읽어 추가형 표에 쌓는 수동 수집기다. 요청·응답 형태와 serviceId 별 실측은 `docs/research/7290-kofia-freesis-services.md` 가 정본이다. 기본은 드라이런이며 드라이런은 DB 세션도 애플리케이션 설정도 열지 않는다(`--series`, `--from/--to`, `--backfill`, `--sample`, `--commit`). 종료 코드 0 모두 성공, 1 어느 시리즈든 실패, 2 입력 오류. 스케줄 등록·점수 입력·주문 경로 연결은 없다.

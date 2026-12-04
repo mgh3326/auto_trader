@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from fractions import Fraction
-from typing import Any
+from typing import Any, Literal
 
 from app.services.candidate_scoring.add_on_budget import decimal_text
 from app.services.candidate_scoring.arm_rules import COST_BPS
@@ -23,6 +23,30 @@ _BAD_CASH = frozenset(
     {"invalid_broker_balance", "duplicate_cash", "cash_duplicate_currency"}
 )
 _UNUSABLE_BID = frozenset({"stale_book", "book_unavailable"})
+
+AddOnStatus = Literal[
+    "ready", "wait_quote_check", "held_by_weight", "blocked_by_conflict"
+]
+AddOnPlanReason = Literal["no_add_on_plan", "plan_levels_unknown"]
+AddOnEffectReason = Literal[
+    "no_add_on_plan",
+    "plan_levels_unknown",
+    "cash_unknown",
+    "cash_stale",
+    "holding_price_missing",
+    "insufficient_cash",
+    "mark_at_or_below_invalidation",
+]
+# Why a row has no status: some input of the account effect is unknown.
+AddOnStatusReason = Literal[AddOnEffectReason, "weight_cap_unknown"]
+AddOnQuoteReason = Literal["no_stored_book", "book_not_executable"]
+AddOnSignalCode = Literal[
+    "add_on_ranked",
+    "level_plan_buy",
+    "sell_board_reduce",
+    "mechanical_loss_cut",
+    "plan_stop_breached",
+]
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,7 +77,7 @@ class LossCut:
 @dataclass(frozen=True, slots=True)
 class AccountState:
     observed_at: datetime
-    quantities: Mapping[str, Decimal | None]
+    quantities: Mapping[str, Decimal]
     cash: Mapping[str, object]
     reasons: Sequence[str]
 
@@ -89,11 +113,9 @@ def _effect(
 ) -> tuple[dict[str, Any], Fraction | None]:
     cash, cash_reason = _krw_cash(account, cutoff)
     cost_rate = Fraction(COST_BPS["upbit"]) / 10_000
-    held = account.quantities.get(symbol)
+    held = Fraction(account.quantities[symbol])
     unpriced = sorted(
-        key
-        for key, quantity in account.quantities.items()
-        if not _positive(quantity) or not _positive(marks.get(key))
+        key for key in account.quantities if not _positive(marks.get(key))
     )
     valued = None
     if not unpriced:
@@ -107,14 +129,12 @@ def _effect(
     before_reason = cash_reason or ("holding_price_missing" if unpriced else None)
     weight_before = None
     if before_reason is None:
-        weight_before = Fraction(held) * Fraction(mark) * 100 / (cash + valued)
+        weight_before = held * Fraction(mark) * 100 / (cash + valued)
 
     cash_after = weight_after = loss = None
     after_cash_reason = cash_reason or plan_reason
     after_weight_reason = before_reason or plan_reason
-    loss_reason = plan_reason or (
-        None if _positive(held) else "holding_quantity_unknown"
-    )
+    loss_reason = plan_reason
     if plan_reason is None:
         added = Fraction(plan.quantity)
         notional = added * Fraction(plan.entry)
@@ -124,7 +144,7 @@ def _effect(
                 after_cash_reason = "insufficient_cash"
                 after_weight_reason = after_weight_reason or "insufficient_cash"
         if after_weight_reason is None:
-            position = (Fraction(held) + added) * Fraction(mark)
+            position = (held + added) * Fraction(mark)
             weight_after = (
                 position * 100 / (cash_after + valued + added * Fraction(mark))
             )
@@ -132,7 +152,7 @@ def _effect(
             if mark <= plan.invalidation:
                 loss_reason = "mark_at_or_below_invalidation"
             else:
-                units = Fraction(held) + added
+                units = held + added
                 loss = units * (Fraction(mark) - Fraction(plan.invalidation))
                 loss += units * Fraction(mark) * cost_rate
     return {
@@ -233,7 +253,7 @@ def build_add_on_plan(
         plan_reason = "plan_levels_unknown"
     effects: dict[str, dict[str, Any]] = {}
     over_cap = False
-    unknown = plan_reason or (None if accounts else "holdings_unknown")
+    unknown = plan_reason
     for ref, account in sorted(accounts.items()):
         effect, weight = _effect(
             symbol, account, cutoff, mark, marks, plan, plan_reason
