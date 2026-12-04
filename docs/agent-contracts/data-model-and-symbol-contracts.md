@@ -17,16 +17,20 @@
 
 마이그레이션 `20261204_hk8374_rr`은 `at_research_reader`를 조건부로 생성하는
 `NOLOGIN NOINHERIT` 그룹 역할이다. 실행 주체가 역할을 만들 수 없고 그룹이 없으면
-경고를 남기고 권한 적용을 건너뛴다. 그룹은 `public`, `research`, `review`에 USAGE,
-현재 모든 테이블에 SELECT를 받는다. `at_migration_owner` 역할이 있을 때는 그 역할이
-해당 스키마에서 새로 만드는 테이블에도 SELECT 기본 권한을 설정한다. 쓰기, 시퀀스,
-함수 EXECUTE 권한은 부여하지 않는다.
+경고를 남기고 권한 적용을 건너뛴다. 전용 로그인 `research_reader_login`이 없을 때도
+경고 후 권한 적용을 건너뛴다. 그룹은 `public`, `research`, `review`에 USAGE와 migration의
+명시적 `RESEARCH_TABLES`, `PUBLIC_TABLES`, `REVIEW_TABLES` allowlist에 있는 테이블에만
+SELECT를 받는다. 테이블은 migration owner가 SELECT grant option을 가질 때만 grant되고,
+`nhplug_security_owner` 소유 테이블은 제외된다. 미래 테이블 기본 권한은 설정하지 않는다.
+`users`, `telegram_callback_*`, 주문·원장·승인·mandate 관계를 허용하지 않는다. 쓰기,
+시퀀스, 함수 EXECUTE 권한도 부여하지 않는다.
 
 DB 관리자는 전용 `research_reader_login`을 만들고 `default_transaction_read_only=on`,
 `statement_timeout=120s`를 설정한 뒤 `at_research_reader`만 `INHERIT TRUE`,
 `SET FALSE`, `ADMIN FALSE` 멤버십으로 부여한다. 로그인 정보는 레포 밖에서 관리한다.
-다운그레이드는 로그인 역할이 그룹의 멤버이면 거부하고, 멤버가 없으면 ACL과 기본 권한을
-회수한 뒤 그룹 역할을 삭제한다. 데스크톱 SSH 터널과 추후 제한 LAN 접속 절차는
+다운그레이드는 LOGIN 역할이 그룹을 직접 또는 간접 상속하면 거부하고, 그렇지 않으면
+allowlist ACL을 회수한 뒤 실행 주체의 권한이 허용할 때 그룹 역할을 삭제한다. 데스크톱
+SSH 터널과 추후 제한 LAN 접속 절차는
 [`research-reader` 런북](../runbooks/research-reader.md)에 있다.
 
 ### 데이터베이스 정규화 구조

@@ -1,7 +1,6 @@
 """Static ACL contract for hk 8374's research reader role."""
 
 import re
-from pathlib import Path
 
 import pytest
 from alembic.script import ScriptDirectory
@@ -10,7 +9,7 @@ from scripts.export_market_data_schema import ROOT, offline_sql
 
 REVISION = "20261204_hk8374_rr"
 ROLE = "at_research_reader"
-SCHEMAS = "public, research, review"
+SCHEMAS = ("public", "research", "review")
 
 
 def _migration():
@@ -25,36 +24,57 @@ def test_migration_chains_from_current_head_and_is_the_only_head() -> None:
     assert directory.get_heads() == [REVISION]
 
 
-def test_upgrade_renders_only_select_and_schema_usage_grants(monkeypatch) -> None:
+def test_upgrade_renders_only_the_approved_select_and_schema_usage_grants(monkeypatch) -> None:
     migration = _migration()
     upgrade = offline_sql(migration)
     with monkeypatch.context() as patch:
         patch.setattr(migration, "upgrade", migration.downgrade)
         downgrade = offline_sql(migration)
-    upgrade_flat = re.sub(r"\s+", " ", upgrade)
     downgrade_flat = re.sub(r"\s+", " ", downgrade)
 
     assert f"CREATE ROLE {ROLE} NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB" in upgrade
-    assert f"GRANT USAGE ON SCHEMA {SCHEMAS} TO {ROLE};" in upgrade
-    assert f"GRANT SELECT ON ALL TABLES IN SCHEMA {SCHEMAS} TO {ROLE};" in upgrade
-    assert (
-        f"ALTER DEFAULT PRIVILEGES FOR ROLE at_migration_owner IN SCHEMA {SCHEMAS} "
-        f"GRANT SELECT ON TABLES TO {ROLE};"
-    ) in upgrade_flat
     assert "cannot create at_research_reader" in upgrade
     assert "rolname = current_user AND (rolsuper OR rolcreaterole)" in upgrade
     assert "RAISE WARNING 'Research reader grants skipped" in upgrade
+    assert "Research reader grants skipped: research_reader_login is absent" in upgrade
     assert "RETURN;" in upgrade
     assert "at_research_reader must not inherit another role" in upgrade
+    assert "SELECT WITH GRANT OPTION" in upgrade
+    assert "owner.rolname = 'nhplug_security_owner'" in upgrade
+    assert "no grant option" in upgrade
+    assert "ALTER DEFAULT PRIVILEGES" not in upgrade
+    assert "ON ALL TABLES" not in upgrade
+
+    expected_grants = {
+        f"USAGE ON SCHEMA {schema}" for schema in SCHEMAS
+    } | {f"SELECT ON TABLE {table}" for table in migration.TABLES}
+    grant_clauses = set(
+        re.findall(
+            rf"^\s*GRANT\s+(.+?)\s+TO\s+{ROLE}\s*;",
+            upgrade,
+            re.MULTILINE | re.DOTALL,
+        )
+    )
+    assert grant_clauses == expected_grants
 
     forbidden = re.compile(
         r"\b(?:INSERT|UPDATE|DELETE|TRUNCATE|EXECUTE|USAGE\s+ON\s+SEQUENCE|"
-        r"ALL\s+ON\s+(?:TABLES|SEQUENCES|FUNCTIONS))\b",
+        r"ALL\s+ON\s+(?:TABLES|SEQUENCES|FUNCTIONS)|SELECT\s+ON\s+SEQUENCE|"
+        r"SELECT\s+ON\s+ALL\s+SEQUENCES)\b",
         re.IGNORECASE,
     )
     assert not forbidden.search(upgrade)
-    assert f"REVOKE SELECT ON ALL TABLES IN SCHEMA {SCHEMAS} FROM {ROLE};" in downgrade_flat
-    assert f"REVOKE USAGE ON SCHEMA {SCHEMAS} FROM {ROLE};" in downgrade_flat
+    revoke_clauses = set(
+        re.findall(
+            rf"^\s*REVOKE\s+(.+?)\s+FROM\s+{ROLE}\s*;",
+            downgrade,
+            re.MULTILINE | re.DOTALL,
+        )
+    )
+    expected_revokes = {
+        f"SELECT ON TABLE {table}" for table in migration.TABLES
+    } | {f"USAGE ON SCHEMA {schema}" for schema in SCHEMAS}
+    assert revoke_clauses == expected_revokes
     assert f"DROP ROLE {ROLE};" in downgrade_flat
 
 
@@ -63,13 +83,52 @@ def test_downgrade_refuses_while_a_login_is_a_member() -> None:
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(migration, "upgrade", migration.downgrade)
         downgrade = offline_sql(migration)
-    assert "AND member.rolcanlogin" in downgrade
-    assert f"Cannot drop {ROLE}: a login role is a member" in downgrade
+    assert "pg_catalog.pg_has_role(member.oid, reader.oid, 'MEMBER')" in downgrade
+    assert f"Cannot downgrade {ROLE}: a login role inherits it" in downgrade
     assert f"DROP ROLE {ROLE};" in downgrade
+    assert f"DBA must drop {ROLE}" in downgrade
 
 
-def test_future_table_privileges_are_conditional_on_owner_role() -> None:
-    source = Path(_migration().__file__).read_text(encoding="utf-8")
-    assert "OWNER_ROLE = \"at_migration_owner\"" in source
-    assert "rolname = '{OWNER_ROLE}'" in source
-    assert "ALTER DEFAULT PRIVILEGES FOR ROLE {OWNER_ROLE}" in source
+def test_allowlist_excludes_sensitive_and_nhplug_security_owned_relations() -> None:
+    migration = _migration()
+    assert set(migration.PUBLIC_TABLES) == {
+        "crypto_candles_1d",
+        "crypto_candles_1d_revisions",
+        "crypto_candles_1m",
+        "crypto_instruments",
+        "invest_momentum_event_runs",
+        "invest_momentum_event_snapshots",
+        "invest_screener_snapshots",
+        "investor_flow_snapshots",
+        "kr_candles_1d",
+        "kr_candles_1d_revisions",
+        "kr_candles_1m",
+        "kr_symbol_universe",
+        "krx_official_daily",
+        "level_plan_batches",
+        "level_plans",
+        "market_event_ingestion_partitions",
+        "market_event_revisions",
+        "market_event_sources",
+        "market_event_values",
+        "market_events",
+        "market_valuation_snapshots",
+        "news_articles",
+        "research_reports",
+        "symbol_news_relevance",
+        "symbol_sectors",
+        "upbit_symbol_universe",
+        "us_candles_1d",
+        "us_candles_1d_revisions",
+        "us_candles_1m",
+        "us_symbol_universe",
+    }
+    assert set(migration.REVIEW_TABLES) == {
+        "account_value_snapshots",
+        "candidate_scoring_attempts",
+        "candidate_scoring_holdings",
+        "candidate_scoring_runs",
+    }
+    assert not {"users", "telegram_callback_inbox", "nhplug_mock_key_version"} & {
+        table.rsplit(".", 1)[-1] for table in migration.TABLES
+    }

@@ -1,5 +1,6 @@
 """Grant read-only access to public, research, and review tables."""
 
+# expand-contract: contract-step 8374
 from alembic import op
 
 revision = "20261204_hk8374_rr"
@@ -8,8 +9,185 @@ branch_labels = None
 depends_on = None
 
 ROLE = "at_research_reader"
-OWNER_ROLE = "at_migration_owner"
-SCHEMAS = "public, research, review"
+LOGIN_ROLE = "research_reader_login"
+SCHEMAS = ("public", "research", "review")
+
+RESEARCH_TABLES = (
+    "backtest_pairs",
+    "backtest_runs",
+    "bithumb_market_observations",
+    "bithumb_private_observations",
+    "canonical_market_snapshots",
+    "dbsec_mini_futures_day_quotes",
+    "dbsec_mini_futures_night_events",
+    "evaluation_configs",
+    "evaluation_epochs",
+    "evaluation_scorecards",
+    "evaluation_verdicts",
+    "kr_auction_minute_revisions",
+    "kr_auction_observations",
+    "kr_candle_promotion_conflicts",
+    "kr_candle_promotion_watermark",
+    "kr_candles_1m",
+    "kr_candles_1m_toss",
+    "kr_candles_5m",
+    "kr_candles_5m_toss",
+    "kr_candles_15m",
+    "kr_candles_15m_toss",
+    "kr_candles_30m",
+    "kr_candles_30m_toss",
+    "kr_candles_1h",
+    "kr_candles_1h_toss",
+    "kr_futures_candles_1m",
+    "kr_rsi_5m",
+    "kr_swing_entries",
+    "kr_swing_outcomes",
+    "kr_swing_sessions",
+    "kr_swing_signals",
+    "paper_cohort_decisions",
+    "paper_cohort_run_claims",
+    "paper_cohort_target_reservations",
+    "paper_cohort_terminal_fences",
+    "paper_cohort_venue_intents",
+    "paper_run_order_links",
+    "paper_validation_cohort_assignments",
+    "paper_validation_cohorts",
+    "paper_validation_postmortem_reviews",
+    "paper_validation_state_transitions",
+    "promotion_candidates",
+    "strategy_experiments",
+    "strategy_hypothesis_drafts",
+    "strategy_learning_events",
+    "sync_jobs",
+    "toss_investor_ranking_rows",
+    "toss_investor_ranking_snapshots",
+    "toss_sector_members",
+    "toss_sector_ranking_rows",
+    "toss_sector_ranking_snapshots",
+    "toss_sector_tree_versions",
+    "toss_sectors",
+    "tradingview_alert_duplicates",
+    "tradingview_alerts",
+    "upbit_shadow_candidates",
+    "upbit_shadow_virtual_trades",
+    "upbit_squeeze_shadow_bars",
+    "upbit_squeeze_shadow_outcomes",
+    "upbit_squeeze_shadow_source_checks",
+    "us_candles_1m",
+    "us_candles_5m",
+    "us_candles_15m",
+    "us_candles_30m",
+    "us_candles_1h",
+    "us_premarket_forward_labels",
+    "us_premarket_forward_signals",
+)
+PUBLIC_TABLES = (
+    "crypto_candles_1d",
+    "crypto_candles_1d_revisions",
+    "crypto_candles_1m",
+    "crypto_instruments",
+    "invest_momentum_event_runs",
+    "invest_momentum_event_snapshots",
+    "invest_screener_snapshots",
+    "investor_flow_snapshots",
+    "kr_candles_1d",
+    "kr_candles_1d_revisions",
+    "kr_candles_1m",
+    "kr_symbol_universe",
+    "krx_official_daily",
+    "level_plan_batches",
+    "level_plans",
+    "market_event_ingestion_partitions",
+    "market_event_revisions",
+    "market_event_sources",
+    "market_event_values",
+    "market_events",
+    "market_valuation_snapshots",
+    "news_articles",
+    "research_reports",
+    "symbol_news_relevance",
+    "symbol_sectors",
+    "upbit_symbol_universe",
+    "us_candles_1d",
+    "us_candles_1d_revisions",
+    "us_candles_1m",
+    "us_symbol_universe",
+)
+REVIEW_TABLES = (
+    "account_value_snapshots",
+    "candidate_scoring_attempts",
+    "candidate_scoring_holdings",
+    "candidate_scoring_runs",
+)
+TABLES = tuple(f"research.{table}" for table in RESEARCH_TABLES) + tuple(
+    f"public.{table}" for table in PUBLIC_TABLES
+) + tuple(f"review.{table}" for table in REVIEW_TABLES)
+
+
+def _table_grants(*, grant: bool) -> str:
+    statements = []
+    for table in TABLES:
+        if grant:
+            statements.append(f"""
+                IF pg_catalog.to_regclass('{table}') IS NULL THEN
+                    RAISE WARNING 'Research reader table skipped: {table} is absent';
+                ELSIF EXISTS (
+                    SELECT 1
+                    FROM pg_catalog.pg_class c
+                    JOIN pg_catalog.pg_roles owner ON owner.oid = c.relowner
+                    WHERE c.oid = pg_catalog.to_regclass('{table}')
+                      AND owner.rolname = 'nhplug_security_owner'
+                ) THEN
+                    RAISE WARNING 'Research reader table skipped: {table} is security-owned';
+                ELSIF pg_catalog.has_table_privilege(
+                    current_user, '{table}', 'SELECT WITH GRANT OPTION'
+                ) THEN
+                    GRANT SELECT ON TABLE {table} TO {ROLE};
+                ELSE
+                    RAISE WARNING 'Research reader table skipped: no grant option on {table}';
+                END IF;
+            """)
+        else:
+            statements.append(f"""
+                IF pg_catalog.to_regclass('{table}') IS NOT NULL
+                   AND pg_catalog.has_table_privilege(
+                       current_user, '{table}', 'SELECT WITH GRANT OPTION'
+                   ) THEN
+                    REVOKE SELECT ON TABLE {table} FROM {ROLE};
+                ELSIF pg_catalog.to_regclass('{table}') IS NOT NULL THEN
+                    RAISE WARNING 'Research reader ACL not revoked: no grant option on {table}';
+                END IF;
+            """)
+    return "\n".join(statements)
+
+
+def _schema_grants(*, grant: bool) -> str:
+    statements = []
+    for schema in SCHEMAS:
+        if grant:
+            statements.append(f"""
+                IF pg_catalog.to_regnamespace('{schema}') IS NULL THEN
+                    RAISE WARNING 'Research reader schema skipped: {schema} is absent';
+                ELSIF pg_catalog.has_schema_privilege(
+                    current_user, '{schema}', 'USAGE WITH GRANT OPTION'
+                ) THEN
+                    GRANT USAGE ON SCHEMA {schema} TO {ROLE};
+                ELSE
+                    RAISE WARNING 'Research reader schema skipped: no grant option on {schema}';
+                END IF;
+            """)
+        else:
+            statements.append(f"""
+                IF pg_catalog.to_regnamespace('{schema}') IS NOT NULL
+                   AND pg_catalog.has_schema_privilege(
+                       current_user, '{schema}', 'USAGE WITH GRANT OPTION'
+                   ) THEN
+                    REVOKE USAGE ON SCHEMA {schema} FROM {ROLE};
+                ELSIF pg_catalog.to_regnamespace('{schema}') IS NOT NULL THEN
+                    RAISE WARNING 'Research reader schema ACL not revoked: no grant option on {schema}';
+                END IF;
+            """)
+    return "\n".join(statements)
 
 
 def _acl(*, grant: bool) -> None:
@@ -30,16 +208,6 @@ def _acl(*, grant: bool) -> None:
                 END IF;
             END IF;
         """
-        grant_sql = f"""
-            GRANT USAGE ON SCHEMA {SCHEMAS} TO {ROLE};
-            GRANT SELECT ON ALL TABLES IN SCHEMA {SCHEMAS} TO {ROLE};
-            IF EXISTS (
-                SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '{OWNER_ROLE}'
-            ) THEN
-                ALTER DEFAULT PRIVILEGES FOR ROLE {OWNER_ROLE}
-                    IN SCHEMA {SCHEMAS} GRANT SELECT ON TABLES TO {ROLE};
-            END IF;
-        """
         final_sql = f"""
             IF EXISTS (
                 SELECT 1 FROM pg_catalog.pg_roles
@@ -58,7 +226,22 @@ def _acl(*, grant: bool) -> None:
             ) THEN
                 RAISE EXCEPTION '{ROLE} must not inherit another role';
             END IF;
-            {grant_sql}
+            IF NOT EXISTS (
+                SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '{LOGIN_ROLE}'
+            ) THEN
+                RAISE WARNING 'Research reader grants skipped: {LOGIN_ROLE} is absent';
+                RETURN;
+            END IF;
+            IF EXISTS (
+                SELECT 1 FROM pg_catalog.pg_roles
+                WHERE rolname = '{LOGIN_ROLE}'
+                  AND (NOT rolcanlogin OR NOT rolinherit OR rolsuper OR rolcreatedb
+                       OR rolcreaterole OR rolreplication OR rolbypassrls)
+            ) THEN
+                RAISE EXCEPTION '{LOGIN_ROLE} has unsafe role attributes';
+            END IF;
+            {_schema_grants(grant=True)}
+            {_table_grants(grant=True)}
         """
     else:
         role_bootstrap = ""
@@ -68,25 +251,49 @@ def _acl(*, grant: bool) -> None:
             ) THEN
                 IF EXISTS (
                     SELECT 1
-                    FROM pg_catalog.pg_auth_members m
-                    JOIN pg_catalog.pg_roles member ON member.oid = m.member
-                    WHERE m.roleid = (
-                        SELECT oid FROM pg_catalog.pg_roles WHERE rolname = '{ROLE}'
-                    )
-                      AND member.rolcanlogin
+                    FROM pg_catalog.pg_roles member
+                    JOIN pg_catalog.pg_roles reader ON reader.rolname = '{ROLE}'
+                    WHERE member.rolcanlogin
+                      AND pg_catalog.pg_has_role(member.oid, reader.oid, 'MEMBER')
                 ) THEN
-                    RAISE EXCEPTION 'Cannot drop {ROLE}: a login role is a member';
+                    RAISE EXCEPTION 'Cannot downgrade {ROLE}: a login role inherits it';
                 END IF;
 
-                REVOKE SELECT ON ALL TABLES IN SCHEMA {SCHEMAS} FROM {ROLE};
-                REVOKE USAGE ON SCHEMA {SCHEMAS} FROM {ROLE};
+                {_table_grants(grant=False)}
+                {_schema_grants(grant=False)}
                 IF EXISTS (
-                    SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '{OWNER_ROLE}'
+                    SELECT 1
+                    FROM pg_catalog.pg_roles actor
+                    JOIN pg_catalog.pg_roles reader ON reader.rolname = '{ROLE}'
+                    WHERE actor.rolname = current_user
+                      AND actor.rolsuper
+                      AND NOT EXISTS (
+                          SELECT 1 FROM pg_catalog.pg_auth_members membership
+                          WHERE membership.roleid = reader.oid
+                      )
+                ) OR EXISTS (
+                    SELECT 1
+                    FROM pg_catalog.pg_roles actor
+                    JOIN pg_catalog.pg_roles reader ON reader.rolname = '{ROLE}'
+                    JOIN pg_catalog.pg_auth_members membership
+                      ON membership.roleid = reader.oid AND membership.member = actor.oid
+                    WHERE actor.rolname = current_user
+                      AND actor.rolcreaterole
+                      AND membership.admin_option
+                      AND NOT EXISTS (
+                          SELECT 1 FROM pg_catalog.pg_auth_members other_membership
+                          WHERE other_membership.roleid = reader.oid
+                      )
                 ) THEN
-                    ALTER DEFAULT PRIVILEGES FOR ROLE {OWNER_ROLE}
-                        IN SCHEMA {SCHEMAS} REVOKE SELECT ON TABLES FROM {ROLE};
+                    BEGIN
+                        DROP ROLE {ROLE};
+                    EXCEPTION
+                        WHEN insufficient_privilege OR dependent_objects_still_exist THEN
+                            RAISE WARNING 'Research reader ACLs revoked; DBA must drop {ROLE}';
+                    END;
+                ELSE
+                    RAISE WARNING 'Research reader ACLs revoked; DBA must drop {ROLE}';
                 END IF;
-                DROP ROLE {ROLE};
             END IF;
         """
 
