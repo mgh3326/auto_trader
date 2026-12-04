@@ -27,6 +27,9 @@ _MARKET_PLAN_MARKETS = {
 }
 
 
+#: Active plan rows returned per plan market (one more is read to detect a cut).
+PLANNED_ORDERS_PER_MARKET = 20
+
 #: Every rule version a level plan row is stored with.
 _PLAN_RULE_VERSIONS: tuple[str, ...] = (PLAN_V1_RULE_VERSION, PLAN_V2_RULE_VERSION)
 
@@ -219,27 +222,55 @@ async def strategy_activity(
             db,
             "planned_orders",
             f"""
-            SELECT p.id AS plan_id, p.market, p.symbol, p.plan_version, p.side,
-                   p.session, p.venue, p.account_type, p.horizon, p.quote_currency,
-                   p.price_lower, p.price_upper, p.buy_limit_price, p.quantity,
-                   p.notional, p.sell_target_price, p.stop_price,
-                   p.invalidation_price, p.valid_until, p.mock_only,
-                   p.trigger_kind, p.trigger_params, p.price_method,
-                   p.rule_version, p.created_at
-              FROM public.level_plan_batches b
-              JOIN public.level_plans p ON p.batch_id = b.id AND p.market = b.market
-             WHERE b.market = ANY(CAST(:markets AS text[]))
-               AND {live_batch_predicate("b")} AND p.state = 'active'
-               AND p.rule_version = ANY(CAST(:rule_versions AS text[]))
-               AND b.id = (SELECT latest.id FROM public.level_plan_batches latest
-                            WHERE latest.market = b.market
-                              AND {live_batch_predicate("latest")}
-                            ORDER BY latest.observed_at DESC, latest.id DESC LIMIT 1)
-             ORDER BY p.market, p.symbol, p.plan_version DESC, p.id DESC
-             LIMIT 50
+            SELECT * FROM (
+                SELECT p.id AS plan_id, p.market, p.symbol, p.plan_version, p.side,
+                       p.session, p.venue, p.account_type, p.horizon,
+                       p.quote_currency, p.price_lower, p.price_upper,
+                       p.buy_limit_price, p.quantity, p.notional,
+                       p.sell_target_price, p.stop_price, p.invalidation_price,
+                       p.valid_until, p.mock_only, p.trigger_kind, p.trigger_params,
+                       p.price_method, p.rule_version, p.created_at,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY p.market
+                           ORDER BY p.symbol, p.plan_version DESC, p.id DESC
+                       ) AS market_rank
+                  FROM public.level_plan_batches b
+                  JOIN public.level_plans p
+                    ON p.batch_id = b.id AND p.market = b.market
+                 WHERE b.market = ANY(CAST(:markets AS text[]))
+                   AND {live_batch_predicate("b")} AND p.state = 'active'
+                   AND p.rule_version = ANY(CAST(:rule_versions AS text[]))
+                   AND b.id = (SELECT latest.id FROM public.level_plan_batches latest
+                                WHERE latest.market = b.market
+                                  AND {live_batch_predicate("latest")}
+                                ORDER BY latest.observed_at DESC, latest.id DESC
+                                LIMIT 1)
+            ) ranked
+             WHERE market_rank <= :per_market_probe
+             ORDER BY market, market_rank
             """,
-            {"markets": plan_markets, "rule_versions": rule_versions},
+            {
+                "markets": plan_markets,
+                "rule_versions": rule_versions,
+                "per_market_probe": PLANNED_ORDERS_PER_MARKET + 1,
+            },
         )
+        # One extra row per market proves truncation; a market cut at the
+        # bound is named so the board never reads the cut as "no more plans".
+        truncated = sorted(
+            {
+                row["market"]
+                for row in planned_orders
+                if row["market_rank"] > PLANNED_ORDERS_PER_MARKET
+            }
+        )
+        planned_orders = [
+            {key: value for key, value in row.items() if key != "market_rank"}
+            for row in planned_orders
+            if row["market_rank"] <= PLANNED_ORDERS_PER_MARKET
+        ]
+        if sources["planned_orders"].get("available"):
+            sources["planned_orders"]["truncated_markets"] = truncated
     else:
         sources["planned_orders"] = {"available": True}
 
@@ -252,9 +283,13 @@ async def strategy_activity(
         """
         SELECT i.id AS intent_id, i.account, i.venue, i.symbol, i.side,
                i.level_plan_id, i.plan_version, i.level_plan_leg,
-               i.limit_price_krw AS intent_limit_price, i.max_quantity,
+               i.limit_price_krw AS intent_limit_price,
+               CAST(COALESCE(i.max_quantity_decimal, i.max_quantity) AS text)
+                   AS max_quantity,
                i.expires_at, i.created_at AS issued_at,
-               c.idempotency_key, c.action, c.quantity, c.limit_price_krw,
+               c.idempotency_key, c.action,
+               CAST(COALESCE(c.quantity_decimal, c.quantity) AS text) AS quantity,
+               c.limit_price_krw,
                c.state, c.refusal_reason, c.broker_order_id,
                c.created_at AS requested_at, c.finished_at,
                COALESCE(c.created_at, i.created_at) AS created_at

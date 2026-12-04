@@ -80,7 +80,12 @@ class _ReadDb:
                         "side": "buy",
                         "price_lower": "70000",
                         "quantity": "3",
+                        "market_rank": 1,
                     }
+                ]
+                + [
+                    {"plan_id": 100 + n, "market": "kr_nxt", "market_rank": n}
+                    for n in range(1, 22)
                 ]
             )
         if "review.execution_intents" in sql:
@@ -293,23 +298,31 @@ async def test_planned_orders_read_the_strategy_rule_version_in_the_live_batch()
         history=[],
     )
 
-    assert activity["sources"]["planned_orders"] == {"available": True}
-    assert activity["planned_orders"] == [
-        {
-            "plan_id": 31,
-            "market": "kr",
-            "symbol": "005930",
-            "side": "buy",
-            "price_lower": "70000",
-            "quantity": "3",
-        }
-    ]
+    # A market cut at the per-market bound is named, and no market starves
+    # another: kr keeps its row although kr_nxt has more than the bound.
+    assert activity["sources"]["planned_orders"] == {
+        "available": True,
+        "truncated_markets": ["kr_nxt"],
+    }
+    assert activity["planned_orders"][0] == {
+        "plan_id": 31,
+        "market": "kr",
+        "symbol": "005930",
+        "side": "buy",
+        "price_lower": "70000",
+        "quantity": "3",
+    }
+    assert [row["plan_id"] for row in activity["planned_orders"][1:]] == list(
+        range(101, 121)
+    )
     planned_sql = next(sql for sql in db.statements if "p.state = 'active'" in sql)
     assert "p.rule_version = ANY(CAST(:rule_versions AS text[]))" in planned_sql
+    assert "PARTITION BY p.market" in planned_sql
     assert "params ->> 'account' IS DISTINCT FROM 'kis_mock'" in planned_sql
     assert db.parameters[db.statements.index(planned_sql)] == {
         "markets": ["kr", "kr_nxt"],
         "rule_versions": ["v2"],
+        "per_market_probe": 21,
     }
 
 
@@ -351,6 +364,9 @@ async def test_execution_children_carry_price_unit_and_shadow_decisions_report_g
         "strategies": ["level_plan.v1"]
     }
     assert "LEFT JOIN review.execution_child_requests c" in e1_sql
+    # Upbit v2 intents and children keep quantities in the decimal columns.
+    assert "COALESCE(i.max_quantity_decimal, i.max_quantity)" in e1_sql
+    assert "COALESCE(c.quantity_decimal, c.quantity)" in e1_sql
     assert "LIMIT 20" in e1_sql
     assert activity["stratrun_shadow_decisions"] == []
     assert activity["sources"]["stratrun_shadow_decisions"] == {
