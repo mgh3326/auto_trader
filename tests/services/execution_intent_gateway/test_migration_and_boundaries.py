@@ -213,6 +213,16 @@ def test_intent_expiry_guard_matches_the_store_window() -> None:
     assert "now() + interval '24 hours'" in _render_upgrade()
 
 
+def test_the_toss_branch_repeats_the_stage_one_bound() -> None:
+    """hk 8217: the DB CHECK, not only the schema, bounds a Toss live order."""
+    from app.schemas.execution_intent import TOSS_LIVE_STAGE_ONE_NOTIONAL_CENTS
+
+    alters = _hk8354_alters("execution_intents")
+    bound = TOSS_LIVE_STAGE_ONE_NOTIONAL_CENTS
+    assert f"max_notional_krw <= {bound}" in alters
+    assert f"max_quantity * limit_price_krw <= {bound}" in alters
+
+
 @pytest.mark.parametrize("model", [ExecutionIntent, ExecutionChildRequest])
 def test_migration_columns_and_checks_match_the_model(model: type) -> None:
     table: sa.Table = model.__table__  # type: ignore[attr-defined]

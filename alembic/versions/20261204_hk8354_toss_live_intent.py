@@ -1,7 +1,7 @@
 """Admit Toss US live level-plan intents without changing legacy shapes (hk 8354).
 
 Revision ID: 20261204_hk8354_toss_live_intent
-Revises: 20261204_hk8274_final_fill
+Revises: 20261204_hk8385_dp
 
 A US regular-session level plan whose plan strategy is ``live`` for market ``us``
 in the registry is issued as a live E1 v3 intent for the Toss live account. The
@@ -38,7 +38,7 @@ from typing import Any
 from alembic import op
 
 revision: str = "20261204_hk8354_toss_live_intent"
-down_revision: str | None = "20261204_hk8274_final_fill"
+down_revision: str | None = "20261204_hk8385_dp"
 branch_labels: str | None = None
 depends_on: str | None = None
 
@@ -75,7 +75,9 @@ _V3_LIVE_BASE_SQL = _LEGACY_V3_SHAPE_SQL.replace(
 )
 #: hk 8354: the Toss US branch. Whole USD cents in the ``*_krw`` columns, a buy with
 #: its invalidation price below the limit, and the inventory range a buy leaves
-#: exactly ``[held, held + quantity]``.
+#: exactly ``[held, held + quantity]``. The hk 8217 stage-one order bound is cents
+#: too: 1,500 USD = 150,000 cents, so an order is floor(cap / limit) whole shares
+#: (one share only when the limit is at or below the cap).
 _TOSS_LIVE_BRANCH = (
     "account = 'toss_live' AND schema_version = 3 AND (" + _V3_LIVE_BASE_SQL + ") "
     "AND level_plan_id IS NOT NULL AND level_plan_side = 'buy' "
@@ -84,6 +86,8 @@ _TOSS_LIVE_BRANCH = (
     "AND invalidation_price_krw IS NOT NULL "
     "AND limit_price_krw IS NOT NULL AND max_notional_krw IS NOT NULL "
     "AND max_notional_krw >= max_quantity * limit_price_krw "
+    "AND max_notional_krw <= 150000 "
+    "AND max_quantity * limit_price_krw <= 150000 "
     "AND min_position_after = position_at_authorization "
     "AND max_position_after = position_at_authorization + max_quantity"
 )

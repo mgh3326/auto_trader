@@ -82,6 +82,7 @@ from pydantic import ValidationError
 from app.schemas.execution_intent import (
     MAX_INTENT_NOTIONAL_KRW,
     MAX_SLIPPAGE_BPS,
+    TOSS_LIVE_STAGE_ONE_NOTIONAL_CENTS,
     CancelChild,
     LevelPlanIntentV3,
     LevelPlanReduceIntentV3,
@@ -266,6 +267,10 @@ REFUSAL_CODES: Final[frozenset[str]] = frozenset(
         # the Toss live path is off at the store (``toss_live_us_disabled``).
         "toss_live_us_disabled",
         "price_not_whole_cent",
+        # hk 8217/8354: the Toss live buy does not fit its stage-one per-order
+        # bound (1,500 USD = 150,000 cents): floor(cap / limit) whole shares, one
+        # share only when the limit is at or below the cap.
+        "stage_one_cap_exceeded",
     }
 )
 
@@ -561,6 +566,16 @@ def build_level_plan_intent(
     quantity = parsed.approved - prior_filled_quantity
     if quantity < 1:
         raise LevelPlanRefused("no_remaining_quantity")
+    if (
+        account == TOSS_LIVE_ACCOUNT
+        and quantity * parsed.limit > TOSS_LIVE_STAGE_ONE_NOTIONAL_CENTS
+    ):
+        # hk 8217/8354: one Toss order is floor(1,500 USD / limit) whole shares.
+        # The schema and the DB CHECK carry the same bound; refusing here names it.
+        raise LevelPlanRefused(
+            "stage_one_cap_exceeded",
+            {"notional_cents": quantity * parsed.limit},
+        )
     if quantity * parsed.limit > MAX_INTENT_NOTIONAL_KRW:
         raise LevelPlanRefused("notional_cap_exceeded")
     if position < 0:

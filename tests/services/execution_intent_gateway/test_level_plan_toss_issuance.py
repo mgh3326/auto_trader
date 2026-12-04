@@ -65,6 +65,7 @@ TOSS_REFUSALS = frozenset(
         "strategy_unavailable",
         "toss_live_us_disabled",
         "price_not_whole_cent",
+        "stage_one_cap_exceeded",
         "market_not_supported",
         "venue_not_supported",
         "session_not_supported",
@@ -342,6 +343,85 @@ def test_a_toss_reduce_row_is_not_a_shape_the_toss_path_issues() -> None:
 
 def test_us_venue_maps_to_the_us_market_for_the_staleness_read() -> None:
     assert MARKET_OF_VENUE == {"KRX": "kr", "US": "us"}
+
+
+# --- the stage-one order bound (hk 8217, in cents) ---------------------------------
+
+
+def _toss_intent(row: LevelPlanRow) -> TossLiveLevelPlanIntentV3:
+    intent = build_level_plan_intent(
+        row=row,
+        parsed=check_row(row, now=NOW_TOSS, account="toss_live"),
+        account_ref=TOSS_ACCOUNT_REF,
+        position=0,
+        prior_filled_quantity=0,
+        issue_day=DAY,
+        session_close=us_session_close(DAY)[1],
+        account="toss_live",
+    )
+    assert isinstance(intent, TossLiveLevelPlanIntentV3)
+    return intent
+
+
+def _priced_row(limit: str, quantity: str, **overrides: Any) -> LevelPlanRow:
+    return toss_row(
+        price_lower=Decimal(limit),
+        price_upper=Decimal(limit),
+        invalidation_price=Decimal(limit) - Decimal("1"),
+        quantity=Decimal(quantity),
+        **overrides,
+    )
+
+
+def test_the_stage_one_bound_is_floor_of_the_cap_over_the_limit() -> None:
+    # $400 a share: floor(1,500 USD / 400 USD) = 3 whole shares fit; 4 do not.
+    intent = _toss_intent(_priced_row("400", "3"))
+    assert intent.max_quantity == 3
+    assert intent.max_notional_krw == 120_000  # 3 x $400 in cents
+
+    with pytest.raises(LevelPlanRefused) as refused:
+        _toss_intent(_priced_row("400", "4"))
+    assert refused.value.code == "stage_one_cap_exceeded"
+
+
+def test_one_share_is_allowed_up_to_the_per_share_cap() -> None:
+    intent = _toss_intent(_priced_row("1500", "1"))
+    assert intent.max_quantity == 1
+    assert intent.max_notional_krw == 150_000
+
+    with pytest.raises(LevelPlanRefused) as refused:
+        _toss_intent(_priced_row("1500.01", "1"))
+    assert refused.value.code == "stage_one_cap_exceeded"
+
+
+def test_the_schema_repeats_the_stage_one_bound() -> None:
+    from pydantic import ValidationError
+
+    payload = _toss_intent(_priced_row("100", "2")).model_dump()
+    # quantity x limit is the order's bound; the intent's own ceiling may not be
+    # looser than it. Each override is otherwise self-consistent, so only the
+    # stage-one bound can refuse it.
+    inventory = dict(payload["inventory"])
+    for override in (
+        {
+            "max_quantity": 16,
+            "max_notional_krw": 16 * 10_000,
+            "inventory": {
+                **inventory,
+                "max_position_after": inventory["position_at_authorization"] + 16,
+            },
+        },
+        {"max_notional_krw": 150_001},
+    ):
+        with pytest.raises(ValidationError, match="stage-one order bound"):
+            TossLiveLevelPlanIntentV3.model_validate({**payload, **override})
+
+
+def test_the_stage_one_bound_is_a_pinned_literal() -> None:
+    from app.schemas.execution_intent import TOSS_LIVE_STAGE_ONE_NOTIONAL_CENTS
+
+    # hk 8217: 1,500 USD, in the cents this account's fields carry.
+    assert TOSS_LIVE_STAGE_ONE_NOTIONAL_CENTS == 150_000
 
 
 # --- the issue path ----------------------------------------------------------------

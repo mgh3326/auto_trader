@@ -51,6 +51,13 @@ MAX_INTENT_QUANTITY: Final = 1_000_000
 MAX_LIMIT_PRICE_KRW: Final = 10_000_000
 MAX_SLIPPAGE_BPS: Final = 500
 MAX_STRATEGY_LENGTH: Final = 128
+#: hk 8217 stage-one order bound for the Toss live US level-plan path, in whole
+#: USD cents (1,500 USD). One order is floor(cap / limit) whole shares, and a share
+#: priced at or below the cap is always buyable with at least one — both follow
+#: from ``max_quantity * limit_price_krw <= cap`` with a quantity of at least one.
+#: The ``*_krw`` fields are shared with the KR path, whose unit is whole won, so a
+#: Toss intent's unit here is cents. A test pins the literal.
+TOSS_LIVE_STAGE_ONE_NOTIONAL_CENTS: Final = 150_000
 
 
 def _attributable_strategy(value: str) -> str:
@@ -436,9 +443,11 @@ class TossLiveLevelPlanIntentV3(ExecutionIntentV1):
     in that unit: ``max_notional_krw <= MAX_INTENT_NOTIONAL_KRW`` (5,000,000) is
     **USD 50,000** for a Toss intent, and the gateway's ``LOCKED_ENVELOPE`` check
     compares the same integer. The quantity is a whole number of shares, never a
-    fraction. The hk 8219 stage-one caps are KRW magnitudes and do **not** apply:
-    no Toss-specific cap has been decided (the task's boundary is "envelope/caps
-    unchanged"), so this account's bound is that shared ceiling alone.
+    fraction. On top of that envelope this account carries the hk 8217 stage-one
+    order bound (:data:`TOSS_LIVE_STAGE_ONE_NOTIONAL_CENTS`): one order can never
+    authorize more than 1,500 USD, so ``max_quantity * limit_price_krw`` and the
+    intent's own ceiling stay at or below it — that is floor(1,500 USD / limit)
+    whole shares, and one share for a name at or below 1,500 USD.
     """
 
     schema_version: Literal[3]  # type: ignore[assignment]
@@ -463,6 +472,12 @@ class TossLiveLevelPlanIntentV3(ExecutionIntentV1):
             != inventory.position_at_authorization + self.max_quantity
         ):
             raise ValueError("invalid Toss live level-plan buy binding")
+        if (
+            self.max_notional_krw > TOSS_LIVE_STAGE_ONE_NOTIONAL_CENTS
+            or self.max_quantity * self.limit_price_krw
+            > TOSS_LIVE_STAGE_ONE_NOTIONAL_CENTS
+        ):
+            raise ValueError("stage-one order bound exceeded")
         return self
 
 
