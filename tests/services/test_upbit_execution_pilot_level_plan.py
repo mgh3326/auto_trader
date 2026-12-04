@@ -325,3 +325,64 @@ async def test_unreadable_plan_blocks_entry_but_still_manages_claims(live_env):
     assert result["kind"] == "uncertain"
     live_env["lookup"].assert_awaited_once_with("p1-open")
     assert live_env["sent"] == []
+
+
+@pytest.mark.asyncio
+async def test_plan_expiring_before_the_claim_writes_and_sends_nothing(
+    live_env, monkeypatch
+):
+    clock = iter([NOW, NOW + timedelta(seconds=2)])
+    last = [NOW]
+
+    def tick():
+        last[0] = next(clock, last[0])
+        return last[0]
+
+    monkeypatch.setattr(pilot, "now", tick)
+    journal = await _journal()
+    before = list(await journal.events())
+    result = await pilot.run_once(
+        journal,
+        account="account",
+        confirm=True,
+        level_plan_id=77,
+        plan_loader=_loader(_plan(valid_until=NOW + timedelta(seconds=1))),
+    )
+    assert result == {"state": "level_plan_refused", "reason": "plan_expired"}
+    assert await journal.events() == before
+    assert live_env["sent"] == []
+
+
+@pytest.mark.asyncio
+async def test_plan_expiring_before_the_send_is_not_sent(live_env, monkeypatch):
+    from app.mcp_server.tooling import order_execution
+
+    current = [NOW]
+    monkeypatch.setattr(pilot, "now", lambda: current[0])
+    sent = []
+
+    async def place(**kwargs):
+        if kwargs["dry_run"]:
+            current[0] = NOW + timedelta(seconds=2)
+            return {"approval_hash": "synthetic-approval"}
+        await kwargs["pre_send_hook"]()
+        sent.append(kwargs)
+        return {"broker_status": "accepted"}
+
+    monkeypatch.setattr(order_execution, "_place_order_impl", place)
+    journal = await _journal()
+    result = await pilot.run_once(
+        journal,
+        account="account",
+        confirm=True,
+        level_plan_id=77,
+        plan_loader=_loader(_plan(valid_until=NOW + timedelta(seconds=1))),
+    )
+    assert sent == []
+    assert (result["kind"], result["state"], result["reason"]) == (
+        "terminal",
+        "not_sent",
+        "plan_expired",
+    )
+    kinds = [row["kind"] for row in await journal.events()]
+    assert "send_entered" not in kinds

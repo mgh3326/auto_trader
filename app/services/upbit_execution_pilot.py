@@ -561,6 +561,8 @@ async def _run_once(
         touch = book["orderbook_units"][0]
         ask = decimal(touch["ask_price"])
         bid = decimal(touch["bid_price"])
+        if pick.valid_until is None or now() >= pick.valid_until:
+            return {"state": "level_plan_refused", "reason": "plan_expired"}
         if limit is None:
             return {"state": "plan_buy_limit_unknown", **pick.report()}
         if pick.invalidation_price is None or pick.stop_price is None:
@@ -704,6 +706,10 @@ async def _run_once(
             refusal = str(exc)
             raise PreSendFreshnessError(("pilot_inventory_or_price",)) from None
         await fence(submit=True)
+        if plan_entry and (pick.valid_until is None or now() >= pick.valid_until):
+            # hk 8442: the plan expired between its read and this send.
+            refusal = "plan_expired"
+            raise PreSendFreshnessError(("pilot_plan_expired",))
         if (
             entered_at is not None
             or now().date() != current.date()

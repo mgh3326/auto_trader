@@ -63,6 +63,9 @@ class LevelPlanPick:
     #: hk 8442: the plan's own invalidation and stop levels (same pilot only).
     invalidation_price: Decimal | None = None
     stop_price: Decimal | None = None
+    #: hk 8442: the plan's expiry, for a pilot that re-checks it right before
+    #: its entry claim and send (the pick itself checks it once, at load).
+    valid_until: datetime | None = None
 
     def claim_tag(self) -> dict[str, Any]:
         """Provenance keys merged into a buy claim payload; sells carry none."""
@@ -157,6 +160,7 @@ def check_plan(
         buy_limit_price=_limit(row.get("buy_limit_price")),
         invalidation_price=_limit(row.get("invalidation_price")),
         stop_price=_limit(row.get("stop_price")),
+        valid_until=valid_until,
     )
 
 
