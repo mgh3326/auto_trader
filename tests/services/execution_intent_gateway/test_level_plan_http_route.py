@@ -16,8 +16,11 @@ Three things are proven, with the real gateway, guard, journal rules and issuer
 from __future__ import annotations
 
 import json
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -25,7 +28,11 @@ from fastapi.testclient import TestClient
 from app.core.config import settings
 from app.execution_intent_gateway_server import create_app
 from app.routers import execution_intent_gateway as route
+from app.services import kis_mock_level_plan_holdings as mock_holdings
 from app.services.execution_intent_gateway.level_plan_funding import CashRead, Funding
+from app.services.execution_intent_gateway.level_plan_funding_io import (
+    KisMockReduceQuantityReader,
+)
 from app.services.execution_intent_gateway.level_plan_issue_http import (
     IssueDeps,
     confirm_text,
@@ -45,6 +52,7 @@ from tests.services.execution_intent_gateway.level_plan_support import (
 from tests.services.execution_intent_gateway.reduce_support import (
     HELD,
     PLANNED,
+    TARGET,
     opens_at_nine,
     reduce_row,
 )
@@ -88,6 +96,7 @@ class Client:
         self.w = w
         self.clock = clock
         self.close = close
+        self.reduce_quantities = None
         self.app = create_app()
         self.app.dependency_overrides[route.get_intent_gateway] = lambda: w.gateway
         self.app.dependency_overrides[route.get_level_plan_issue_deps] = self.deps
@@ -111,6 +120,7 @@ class Client:
             clock=self.clock,
             session_close=self.close,
             session_open=opens_at_nine,
+            reduce_quantities=self.reduce_quantities,
         )
 
     def issue(
@@ -151,6 +161,10 @@ def test_the_served_gateway_and_its_store_hold_the_plan_guard() -> None:
     gateway = route.get_intent_gateway()
     assert isinstance(gateway._plan_guard, SqlPlanGuard)
     assert gateway._store._plan_guard is gateway._plan_guard
+    assert isinstance(
+        route.get_level_plan_issue_deps(gateway).reduce_quantities,
+        KisMockReduceQuantityReader,
+    )
 
 
 def test_a_v3_submit_through_the_route_reaches_the_forwarder(world: World) -> None:  # noqa: F811
@@ -302,6 +316,9 @@ def test_a_reduce_version_returns_one_intent_per_leg(world: World) -> None:  # n
     row = reduce_row(symbol="234567")
     world.table.rows[row.plan_id] = row
     client = Client(world)
+    client.reduce_quantities = AsyncMock(
+        side_effect=AssertionError("supplied quantities")
+    )
     body = {
         "position": HELD,
         "delivery": "pre_submit",
@@ -314,6 +331,8 @@ def test_a_reduce_version_returns_one_intent_per_leg(world: World) -> None:  # n
     assert first.status_code == 200, first.text
     (target,) = first.json()["intents"]
     assert (target["leg"], target["status"]) == ("target", "issued")
+    assert target["max_quantity"] == PLANNED
+    client.reduce_quantities.assert_not_awaited()
     (replay,) = again.json()["intents"]
     assert replay["status"] == "existing"
     assert replay["intent_id"] == target["intent_id"]
@@ -326,6 +345,125 @@ def test_a_reduce_version_returns_one_intent_per_leg(world: World) -> None:  # n
         422,
         "duplicate_leg",
     )
+
+
+@pytest.mark.parametrize(
+    ("failure", "reason"),
+    [
+        (None, None),
+        ("incomplete_balance", "position_unproven"),
+        ("balance_error", "position_unproven"),
+        ("in_flight", "sellable_unproven"),
+        ("open_orders", "sellable_unproven"),
+        ("incomplete_order", "sellable_unproven"),
+        ("protection", "sellable_unproven"),
+        ("excess_protection", "protected_exceeds_position"),
+    ],
+)
+def test_reduce_resolves_omitted_quantities(
+    world: World,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    failure: str | None,
+    reason: str | None,
+) -> None:
+    row = reduce_row(symbol="234567")
+    world.table.rows[row.plan_id] = row
+    balance = AsyncMock(
+        return_value={
+            "rows": [{"pdno": row.symbol, "hldg_qty": str(HELD)}],
+            "complete": failure != "incomplete_balance",
+        },
+        side_effect=OSError if failure == "balance_error" else None,
+    )
+    monkeypatch.setattr(mock_holdings, "_configured", lambda: True)
+    monkeypatch.setattr(mock_holdings, "_kis_mock_balance", balance)
+
+    @asynccontextmanager
+    async def session():
+        async def scalars(statement):
+            model = statement.column_descriptions[0]["entity"]
+            if model.__name__ == "ExecutionChildRequest":
+                if failure == "in_flight":
+                    raise OSError
+                return [11]
+            if failure == "open_orders":
+                raise OSError
+            return [
+                SimpleNamespace(
+                    lifecycle_state="fill",
+                    quantity=30,
+                    last_reconcile_detail=(
+                        {}
+                        if failure == "incomplete_order"
+                        else {"attributed_fill_qty": 10}
+                    ),
+                )
+            ]
+
+        yield SimpleNamespace(scalars=scalars)
+
+    resolver = KisMockReduceQuantityReader(session)
+    protected = AsyncMock(
+        return_value=HELD + 1 if failure == "excess_protection" else 7,
+        side_effect=OSError if failure == "protection" else None,
+    )
+    monkeypatch.setattr(resolver, "protected_quantity", protected)
+    client = Client(world)
+    client.reduce_quantities = resolver
+    body = {
+        "delivery": "trigger",
+        "legs": [
+            {
+                "leg": "target",
+                "quote": {
+                    "session": "krx_regular",
+                    "venue": "KRX",
+                    "observed_at": NOW.isoformat(),
+                    "best_bid": TARGET,
+                    "bid_depth": PLANNED,
+                },
+            }
+        ],
+    }
+
+    response = client.issue(row.plan_id, row.plan_version, body)
+    assert response.status_code == 200, response.text
+    (entry,) = response.json()["intents"]
+    if reason is not None:
+        assert (entry["status"], entry["reason"]) == ("refused", reason)
+        assert world.writer.stored == []
+        return
+
+    assert entry["status"] == "issued"
+    assert entry["max_quantity"] == HELD - 20 - 11 - 7
+    assert (
+        world.store.intents[next(iter(world.store.intents))].position_at_authorization
+        == HELD
+    )
+    protected.assert_awaited_once_with(row.symbol, HELD)
+    balance.side_effect = OSError  # Moving evidence cannot invalidate an existing id.
+    replay = client.issue(row.plan_id, row.plan_version, body)
+    (existing,) = replay.json()["intents"]
+    assert (existing["status"], existing["intent_id"]) == (
+        "existing",
+        entry["intent_id"],
+    )
+    assert len(world.writer.stored) == 1
+    balance.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_mock_protection_policy_never_reads_a_live_declaration(
+    monkeypatch,
+) -> None:
+    from app.services import protected_quantity_service
+
+    lookup = AsyncMock(side_effect=AssertionError("live declaration lookup"))
+    monkeypatch.setattr(protected_quantity_service, "_read_head_snapshot", lookup)
+
+    resolver = KisMockReduceQuantityReader(route.AsyncSessionLocal)
+    assert await resolver.protected_quantity("234567", HELD) == 0
+    lookup.assert_not_awaited()
 
 
 # --- 3. expiry is the session close -------------------------------------------------

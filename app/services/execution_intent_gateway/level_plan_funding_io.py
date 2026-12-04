@@ -17,6 +17,9 @@
   itself rather than ``KISClient.inquire_domestic_cash_balance``'s summary, whose
   ``stck_cash_ord_psbl_amt`` falls back to ``0.0`` when the field is blank: a blank
   figure must stay unknown here.
+* :class:`KisMockReduceQuantityReader` — the completed mock balance less open
+  ledger sells, in-flight E1 sells and protected shares. Missing evidence refuses
+  issuance.
 * :class:`SqlFundingRecorder` — appends the decisions to
   ``review.level_plan_funding_decisions``. The record is evidence, not authority:
   a missing table or a failed insert is logged and the round carries on, because
@@ -38,9 +41,11 @@ from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any, Final, Protocol
 
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models.execution_intent import ExecutionChildRequest, ExecutionIntent
+from app.models.review import KISMockOrderLedger
 from app.services.execution_intent_gateway.level_plan_funding import (
     AccountLockBusy,
     AccountLockLost,
@@ -50,6 +55,9 @@ from app.services.execution_intent_gateway.level_plan_funding import (
     HeldLock,
     parse_orderable_cash,
 )
+from app.services.execution_intent_gateway.level_plan_issuer import LevelPlanRefused
+from app.services.execution_intent_gateway.plan_binding import ledger_row_settled
+from app.services.kis_mock_level_plan_holdings import read_confirmed_mock_quantities
 from app.services.order_proposals.callback_inbox.locks import PostgresJobAdvisoryLock
 
 logger = logging.getLogger(__name__)
@@ -227,6 +235,117 @@ class KisMockCashReader:
             raise CashUnknown("cash_read_failed") from exc
         raw = summary.get("raw") if isinstance(summary, dict) else None
         return CashRead(orderable_krw=parse_orderable_cash(raw), read_at=self._clock())
+
+
+def _whole_shares(raw: object) -> int:
+    value = Decimal(str(raw))
+    if not value.is_finite() or value < 0 or value != value.to_integral_value():
+        raise ValueError("invalid KIS mock share quantity")
+    return int(value)
+
+
+class KisMockReduceQuantityReader:
+    """Read the configured mock account's holding and outstanding sell reservations."""
+
+    def __init__(self, session_factory: Callable[[], AsyncSession]) -> None:
+        self._session_factory = session_factory
+
+    async def __call__(
+        self, symbol: str, position: int | None, sellable: int | None
+    ) -> tuple[int, int]:
+        reserved = 0
+        if sellable is None:
+            # Read claims before the ledger and reservations before the balance.
+            # A send settling during these reads can leave an extra reservation.
+            try:
+                async with self._session_factory() as session:
+                    reserved = await self.in_flight_sells(session, symbol)
+                    reserved += await self.open_sells(session, symbol)
+            except Exception as exc:  # noqa: BLE001 - unknown reservations refuse issuance
+                raise LevelPlanRefused("sellable_unproven") from exc
+
+        if position is None:
+            try:
+                holdings = await read_confirmed_mock_quantities()
+                position = _whole_shares(holdings.get(symbol, 0))
+            except Exception as exc:  # noqa: BLE001 - unknown holdings refuse issuance
+                raise LevelPlanRefused("position_unproven") from exc
+        if sellable is not None:
+            return position, sellable
+
+        try:
+            protected = _whole_shares(await self.protected_quantity(symbol, position))
+        except Exception as exc:  # noqa: BLE001 - unknown reservations refuse issuance
+            raise LevelPlanRefused("sellable_unproven") from exc
+        if protected > position:
+            raise LevelPlanRefused("protected_exceeds_position")
+        return position, max(0, position - reserved - protected)
+
+    async def in_flight_sells(self, session: AsyncSession, symbol: str) -> int:
+        child = ExecutionChildRequest
+        intent = ExecutionIntent
+        quantities = await session.scalars(
+            select(child.quantity)
+            .join(intent, child.intent_id == intent.id)
+            .where(
+                intent.account == "kis_mock",
+                intent.side == "sell",
+                intent.symbol == symbol,
+                child.action.in_(("submit", "amend")),
+                child.state.in_(("sending", "uncertain")),
+            )
+        )
+        return sum(_whole_shares(quantity) for quantity in quantities)
+
+    async def open_sells(self, session: AsyncSession, symbol: str) -> int:
+        ledger = KISMockOrderLedger
+        orders = await session.scalars(
+            select(ledger).where(
+                ledger.symbol == symbol,
+                ledger.side == "sell",
+                ledger.instrument_type == "equity_kr",
+                ledger.lifecycle_state.not_in(
+                    ("planned", "previewed", "failed", "reconciled", "expired")
+                ),
+            )
+        )
+        remaining = 0
+        for order in orders:
+            detail = order.last_reconcile_detail
+            if detail is None:
+                detail = {}
+            if not isinstance(detail, dict):
+                raise ValueError("invalid KIS mock order evidence")
+            if ledger_row_settled(order.lifecycle_state, detail):
+                continue
+            if (
+                order.lifecycle_state == "fill"
+                and detail.get("reason_code") == "fill_detected"
+            ):
+                continue
+            quantity = _whole_shares(order.quantity)
+            # A fill row without a full-fill marker needs an observed cumulative fill.
+            default_filled = None if order.lifecycle_state == "fill" else 0
+            filled = _whole_shares(detail.get("attributed_fill_qty", default_filled))
+            if filled > quantity:
+                raise ValueError("KIS mock fill exceeds order quantity")
+            remaining += quantity - filled
+        return remaining
+
+    async def protected_quantity(self, symbol: str, position: int) -> Decimal:
+        from app.services.protected_quantity_service import headroom_for_observation
+
+        # The mock policy returns zero without reading any live declaration.
+        headroom = await headroom_for_observation(
+            account_scope="kis_mock",
+            market="kr",
+            symbol=symbol,
+            broker_sellable=position,
+            broker_held=position,
+            sellable_observed=True,
+            is_mock=True,
+        )
+        return headroom.protected_quantity
 
 
 class KisLiveCashReader:

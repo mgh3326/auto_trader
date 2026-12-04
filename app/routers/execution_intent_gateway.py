@@ -61,6 +61,7 @@ from app.services.execution_intent_gateway.level_plan_funding import Funding
 from app.services.execution_intent_gateway.level_plan_funding_io import (
     KisLiveCashReader,
     KisMockCashReader,
+    KisMockReduceQuantityReader,
     SqlAccountLock,
     SqlFundingRecorder,
     TossLiveCashReader,
@@ -242,6 +243,7 @@ def get_level_plan_issue_deps(
         ),
         cancel=cancel,
         account_ref=kis_mock_account_ref,
+        reduce_quantities=KisMockReduceQuantityReader(AsyncSessionLocal),
         live=LiveIssueDeps(
             funding=Funding(
                 cash=KisLiveCashReader(),

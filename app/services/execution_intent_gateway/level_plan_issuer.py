@@ -48,9 +48,9 @@ under the same rules, in the same kis_mock/KRX/krx_regular scope:
   cancels a working order first and refuses (``prior_order_working``) until the
   ledger shows the cancel confirmed, and the gateway's own ``prior_intent_unsettled``
   rule refuses a submit beside any order without terminal ledger evidence;
-* the quantity is the broker-proven sellable quantity (the caller supplies it: held
-  less every open sell order), never above the quantity the plan row planned less
-  what the same lineage already sold, and never above the position;
+* the quantity is the broker-proven sellable quantity (supplied by the caller or
+  resolved from the mock balance and reservations), bounded by the position and
+  the plan quantity less what the same lineage already sold;
 * a version is delivered one way only. ``pre_submit`` rests the take-profit limit at
   the broker once the regular session is open; ``trigger`` has Fillwire send when the
   best bid reaches the target with depth. The stop leg is a trigger in both modes
@@ -221,6 +221,8 @@ REFUSAL_CODES: Final[frozenset[str]] = frozenset(
         "row_expired",
         "account_unassigned",
         "position_invalid",
+        "position_unproven",
+        "protected_exceeds_position",
         "calendar_unknown",
         "session_closed",
         "plan_version_stale",
@@ -1157,6 +1159,9 @@ class CancelOutcome(Protocol):
 
 
 CancelSender = Callable[[CancelChild], Awaitable[CancelOutcome]]
+ReduceQuantityReader = Callable[
+    [str, int | None, int | None], Awaitable[tuple[int, int]]
+]
 
 
 @dataclass(frozen=True, slots=True)
@@ -1178,6 +1183,8 @@ class IssueRequest:
     #: hk 8274: ``kis_mock`` (default) or ``kis_live``. ``account_ref`` must be the
     #: reference of this account (``derive_account_ref(account, ...)``).
     account: str = "kis_mock"
+    #: The mock reduce HTTP caller omitted position rather than asserting zero.
+    resolve_position: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -1342,6 +1349,7 @@ async def _prepare(
     session_open: Callable[[date], datetime | None] = krx_session_open,
     live: LiveFacts | None = None,
     toss: TossFacts | None = None,
+    reduce_quantities: ReduceQuantityReader | None = None,
 ) -> Prepared | IssueResult:
     """Everything an issue checks before it needs the account's cash.
 
@@ -1353,7 +1361,8 @@ async def _prepare(
     if request.account not in ACCOUNTS:
         raise LevelPlanRefused("account_not_supported", {"account": request.account})
     account = request.account
-    if request.position < 0:
+    position = request.position
+    if position < 0:
         raise LevelPlanRefused("position_invalid")
     row = await source.plan(request.plan_id)
     if row is None:
@@ -1408,11 +1417,18 @@ async def _prepare(
     delivery: str | None = None
     leg: str | None = None
     sellable = 0
+    resolve = (
+        reduce_quantities is not None
+        and reduce
+        and account == "kis_mock"
+        and (request.resolve_position or request.sellable is None)
+    )
     if reduce:
-        if request.position < 1:
+        if position < 1 and not (resolve and request.resolve_position):
             raise LevelPlanRefused("position_invalid")
         delivery, leg = check_delivery(request)
-        sellable = check_sellable(request.position, request.sellable)
+        if not resolve:
+            sellable = check_sellable(position, request.sellable)
 
     scope = scope_for(account)
     issue_day = now.astimezone(ZoneInfo(scope.day_zone)).date()
@@ -1471,6 +1487,17 @@ async def _prepare(
             now=now,
         )
 
+    if resolve:
+        assert reduce_quantities is not None
+        position, sellable = await reduce_quantities(
+            row.symbol,
+            None if request.resolve_position else position,
+            request.sellable,
+        )
+        if position < 1:
+            raise LevelPlanRefused("position_invalid")
+        sellable = check_sellable(position, sellable)
+
     # Everything that does not depend on the remainder is decided before any order
     # can be cancelled: an intent that cannot be issued must not cost a working
     # order. Fills of the earlier order can only shrink the quantity, never below
@@ -1484,7 +1511,7 @@ async def _prepare(
             row=row,
             parsed=parsed_reduce,
             account_ref=account_ref,
-            position=request.position,
+            position=position,
             sellable=1,
             prior_filled_quantity=parsed_reduce.approved - 1,
             issue_day=issue_day,
@@ -1499,7 +1526,7 @@ async def _prepare(
             row=row,
             parsed=parsed_buy,
             account_ref=account_ref,
-            position=request.position,
+            position=position,
             prior_filled_quantity=parsed_buy.approved - 1,
             issue_day=issue_day,
             session_close=close,
@@ -1542,7 +1569,7 @@ async def _prepare(
             row=row,
             parsed=parsed_reduce,
             account_ref=account_ref,
-            position=request.position,
+            position=position,
             sellable=sellable,
             prior_filled_quantity=prior_filled,
             issue_day=issue_day,
@@ -1564,7 +1591,7 @@ async def _prepare(
         row=row,
         parsed=parsed_buy,
         account_ref=account_ref,
-        position=request.position,
+        position=position,
         prior_filled_quantity=prior_filled,
         issue_day=issue_day,
         session_close=close,
@@ -2275,6 +2302,7 @@ async def issue_level_plan_intents(
     session_open: Callable[[date], datetime | None] = krx_session_open,
     live: LiveFacts | None = None,
     toss: TossFacts | None = None,
+    reduce_quantities: ReduceQuantityReader | None = None,
 ) -> list[BatchEntry]:
     """Issue the intents of plans that triggered together, funded in rank order.
 
@@ -2340,6 +2368,7 @@ async def issue_level_plan_intents(
                     session_open=session_open,
                     live=live,
                     toss=toss,
+                    reduce_quantities=reduce_quantities,
                 )
             except LevelPlanRefused as refused:
                 entries[index] = BatchEntry(request, refusal=refused)
