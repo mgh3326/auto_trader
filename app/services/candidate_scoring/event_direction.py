@@ -54,6 +54,7 @@ from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.candidate_scoring.policy import Market
+from app.services.collection_usage import record_collection_reader_hits
 from app.services.market_events.session_calendar import (
     next_trading_session,
     previous_trading_session,
@@ -544,6 +545,8 @@ async def _apply_toss(
         return
     if rows is None:
         return
+    if rows:
+        await record_collection_reader_hits("toss_ai_signals", kind="strategy")
     if counts is not None:
         counts["loaded"] = len(rows)
         counts["usable_before_cutoff"] = 0
@@ -590,6 +593,10 @@ async def _apply_us_analyst(
             "cutoff": cutoff,
         },
     )
+    if rows:
+        await record_collection_reader_hits(
+            "market_events:benzinga_calendars", kind="strategy"
+        )
     for row in rows:
         symbol = row["symbol"]
         if not result[symbol].missing:
@@ -838,6 +845,12 @@ async def _apply_earnings(
             "cutoff": cutoff,
         },
     )
+    sources = {
+        f"market_events:{row['source']}"
+        for row in rows
+        if row["source"] in {"benzinga", "finnhub", "wisefn"}
+    }
+    await record_collection_reader_hits(*sorted(sources), kind="strategy")
     for row in rows:
         symbol = row["symbol"]
         if not result[symbol].missing:
