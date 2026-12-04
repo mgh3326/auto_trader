@@ -2562,8 +2562,9 @@ E1 발급기(hk 8004)는 `account_type=mock`·`kis_mock`·KRX 행만 받지만 �
   다음 조건은 `new_plan_needed` 다. 🔴 `gate_off` 의 `basis=evaluator_environment` 는 **평가한 프로세스의
   설정**이며 그날 실행기 설정의 이력이 아니다(스위치 이름만 내고 값은 내지 않는다).
   경로: `kr` live → E1 `kis_live`(전략 레지스트리 `live` 포함), `kr` 모의 → E1 `kis_mock`(모의 계정 매수는
-  모의 실행기도), `kr_nxt` live 고정 종목 → P2, `us` 모의 → Alpaca paper 실행기, `us` live → 없음(Toss
-  forwarder 미배선), `upbit` live KRW-BTC·KRW-ETH 매수 → P1.
+  모의 실행기도), `kr_nxt` live 고정 종목 → P2(레벨 플랜 intent 는 NXT 로 발급되지 않는다), `us` 모의 →
+  Alpaca paper 실행기, `us` live 매수 → E1 `toss_live`(hk 8463, 전략 레지스트리 `live` 포함), `us` 감축 →
+  없음, `upbit` live KRW-BTC·KRW-ETH 매수 → P1.
 - **읽지 않는 것**: Kiwoom 모의 원장(레벨 플랜 결속 없음), `us_day`·P6(이 조회의 플랜 시장 아님),
   `level_plan_funding_decisions` 의 현금 부족 결정(주문 원천이 아니다).
 - **테스트**: `tests/services/candidate_outcomes/`(결과별 fixture, 터치≠체결, 손 계산 수익·MAE, pending,

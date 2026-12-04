@@ -484,12 +484,12 @@ async def candidate_section(
                 need_touch[primary.plan_id] = primary
     touches = await _touches(db, market, cohort, list(need_touch.values()), now)
     live = None
-    if market == "kr":
+    if market in ("kr", "us"):
         live = await _guarded(
             db,
             sources,
             "strategy_registry",
-            lambda: readers.read_live_strategies(db),
+            lambda: readers.read_live_strategies(db, market),
             None,
         )
     gates = paths.gate_snapshot()

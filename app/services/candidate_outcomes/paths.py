@@ -21,6 +21,7 @@ from app.services.level_plans.outcomes import OutcomeMarket, session_windows
 GATEWAY = "EXECUTION_INTENT_GATEWAY_ENABLED"
 GATEWAY_ROUTE = "EXECUTION_INTENT_GATEWAY_ROUTE_ENABLED"
 GATEWAY_KIS_LIVE = "EXECUTION_INTENT_GATEWAY_KIS_LIVE_ENABLED"
+GATEWAY_TOSS_US = "EXECUTION_INTENT_GATEWAY_TOSS_LIVE_US_ENABLED"
 KIS_MOCK = "KIS_MOCK_ENABLED"
 MOCK_EXECUTOR = "LEVEL_PLAN_MOCK_EXECUTOR_ENABLED"
 MOCK_STRATEGY_US = "MOCK_STRATEGY_US_ENABLED"
@@ -53,6 +54,7 @@ def gate_snapshot() -> dict[str, bool]:
         GATEWAY: env.get(GATEWAY) == "true",
         GATEWAY_ROUTE: settings.EXECUTION_INTENT_GATEWAY_ROUTE_ENABLED is True,
         GATEWAY_KIS_LIVE: env.get(GATEWAY_KIS_LIVE) == "true",
+        GATEWAY_TOSS_US: env.get(GATEWAY_TOSS_US) == "true",
         KIS_MOCK: settings.kis_mock_enabled is True,
         MOCK_EXECUTOR: env.get(MOCK_EXECUTOR) == "true",
         MOCK_STRATEGY_US: settings.mock_strategy_us_enabled is True,
@@ -64,13 +66,22 @@ def gate_snapshot() -> dict[str, bool]:
 
 def live_path_exists(market: OutcomeMarket, symbol: str, day: date) -> bool:
     """Whether any live order path can act on a live plan of this symbol."""
-    if market == "kr":
+    if market in ("kr", "us"):
         return True
     if market == "kr_nxt":
         return symbol in P2_SYMBOLS and day <= P2_ENDS
     if market == "upbit":
         return symbol in UPBIT_P1_MARKETS and day <= UPBIT_P1_END
     return False
+
+
+def _live_intent_path(name: str, switch: str, plan: PlanFact) -> OrderPath:
+    """A live intent path: gateway switches and a ``live`` registry strategy."""
+    return OrderPath(
+        name,
+        (GATEWAY, GATEWAY_ROUTE, switch),
+        None if plan.rule_version is None else f"{STRATEGY_PREFIX}{plan.rule_version}",
+    )
 
 
 def order_paths(
@@ -86,18 +97,11 @@ def order_paths(
             return (e1_mock,) if plan.side == "reduce" else (executor, e1_mock)
         if plan.mock_only:
             return (e1_mock,)
-        return (
-            OrderPath(
-                "e1:kis_live",
-                (GATEWAY, GATEWAY_ROUTE, GATEWAY_KIS_LIVE),
-                None
-                if plan.rule_version is None
-                else f"{STRATEGY_PREFIX}{plan.rule_version}",
-            ),
-        )
+        return (_live_intent_path("e1:kis_live", GATEWAY_KIS_LIVE, plan),)
     if market == "us":
         if not plan.mock_only:
-            return ()
+            # The live Toss intent path buys only (hk 8354, wired by hk 8463).
+            return (_live_intent_path("e1:toss_live", GATEWAY_TOSS_US, plan),)
         return (
             OrderPath(
                 "level_plan_mock:alpaca_paper",

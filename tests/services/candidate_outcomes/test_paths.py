@@ -49,6 +49,15 @@ def test_gates_off_are_named_without_values():
     ]
 
 
+def test_a_live_us_buy_plan_waits_on_the_toss_intent_switches():
+    row = fx.candidate(market="us", symbol="AAPL")
+    plan = fx.plan(symbol="AAPL", mock_only=False, account_type="live")
+    at = datetime(2026, 12, 2, 20, tzinfo=UTC)
+    found = block(plan, row=row, gates=ALL_OFF, live=set(), at=at)
+    assert found.reason == "gate_off"
+    assert "e1:toss_live:EXECUTION_INTENT_GATEWAY_TOSS_LIVE_US_ENABLED" in found.detail
+
+
 def test_an_unlisted_mock_plan_needs_the_watchlist():
     row = fx.candidate(market="upbit", symbol="KRW-BTC")
     plan = fx.plan(symbol="KRW-BTC", rationale_codes=("mock_unlisted_candidate",))
@@ -61,13 +70,19 @@ def test_an_unlisted_mock_plan_needs_the_watchlist():
 
 
 @pytest.mark.parametrize(
-    ("market", "symbol", "mock_only"),
-    [("us", "AAPL", False), ("upbit", "KRW-XRP", False), ("kr_nxt", "123456", False)],
+    ("market", "symbol", "side"),
+    [
+        ("us", "AAPL", "reduce"),
+        ("upbit", "KRW-XRP", "buy"),
+        ("kr_nxt", "123456", "buy"),
+    ],
 )
-def test_a_plan_no_order_path_can_act_on(market, symbol, mock_only):
-    row = fx.candidate(market=market, symbol=symbol)
+def test_a_plan_no_order_path_can_act_on(market, symbol, side):
+    row = fx.candidate(
+        market=market, symbol=symbol, board="sell" if side == "reduce" else "buy"
+    )
     at = datetime(2026, 12, 2, 20, tzinfo=UTC)
-    found = block(fx.plan(symbol=symbol, mock_only=mock_only), row=row, at=at)
+    found = block(fx.plan(symbol=symbol, side=side, mock_only=False), row=row, at=at)
     assert reason(found) == ("no_live_path", "live_order_path_exists", "plan_row")
 
 
@@ -129,6 +144,7 @@ def test_mirrored_names_match_their_owners():
     assert paths.MOCK_EXECUTOR == mock_constants.GATE_ENV
     assert paths.GATEWAY == gateway.GATEWAY_ENABLED_ENV
     assert paths.GATEWAY_KIS_LIVE == live_authority.KIS_LIVE_ENABLED_ENV
+    assert paths.GATEWAY_TOSS_US == live_authority.TOSS_LIVE_US_ENABLED_ENV
     assert records.E1_CORRELATION_PREFIX == kis_mock_forwarder.ORDER_CORRELATION_PREFIX
     assert paths.UNLISTED_RATIONALE in vocabulary.RATIONALE_CODES
 

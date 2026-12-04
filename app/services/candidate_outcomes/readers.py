@@ -164,7 +164,7 @@ _NXT_PILOT = text("""
 
 _LIVE_STRATEGIES = text("""
     SELECT strategy_id FROM public.strategy_registry_current
-     WHERE stage = 'live' AND 'kr' = ANY(markets)
+     WHERE stage = 'live' AND :market = ANY(markets)
 """)
 
 _KR_FILL_BARS = text("""
@@ -386,8 +386,10 @@ async def read_nxt_pilot(db: AsyncSession, plan_ids, evaluated_at) -> list:
     ]
 
 
-async def read_live_strategies(db: AsyncSession) -> set[str]:
-    return {row["strategy_id"] for row in await _rows(db, _LIVE_STRATEGIES, {})}
+async def read_live_strategies(db: AsyncSession, market: str) -> set[str]:
+    """Strategies the registry has ``live`` for ``kr`` or ``us``."""
+    rows = await _rows(db, _LIVE_STRATEGIES, {"market": market})
+    return {row["strategy_id"] for row in rows}
 
 
 def _minutes(rows: Sequence[Mapping[str, Any]]) -> list[Minute]:

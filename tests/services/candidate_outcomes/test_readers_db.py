@@ -111,7 +111,7 @@ async def test_every_candidate_read_runs_against_the_schema(db_session):
         await readers.read_upbit_pilot(db_session, [1], NOW)
         await readers.read_nxt_pilot(db_session, [1], NOW)
         if not await _absent(db_session, "public.strategy_registry_current"):
-            await readers.read_live_strategies(db_session)
+            await readers.read_live_strategies(db_session, "us")
     finally:
         await db_session.rollback()
 
