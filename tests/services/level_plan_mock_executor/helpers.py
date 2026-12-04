@@ -326,7 +326,7 @@ class FakeRecorder:
         return row
 
 
-def batch_payload(*plans, batch_id=3):
+def batch_payload(*plans, batch_id=3, market="binance"):
     """A ``level-plans/v2`` payload carrying ``plans`` (core views)."""
 
     def row(p: core.PlanView) -> dict:
@@ -362,7 +362,7 @@ def batch_payload(*plans, batch_id=3):
         }
 
     return {
-        "market": "binance",
+        "market": market,
         "batch_id": batch_id,
         "rules_version": "level-plan-v1",
         "plans": [row(p) for p in plans],

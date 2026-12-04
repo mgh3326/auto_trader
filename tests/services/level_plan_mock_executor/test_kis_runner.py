@@ -1,0 +1,259 @@
+"""KIS mock KR venue through the real executor (hk 8411).
+
+The decision core stays unchanged; these tests drive it with the KR adapter over
+a fake KRX book and a fake mock ledger, and assert the journal + send trace.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+
+import pytest
+
+from app.services.level_plan_mock_executor import runner as runner_module
+from app.services.level_plan_mock_executor.constants import GATE_ENV, VENUE_KIS_MOCK
+from app.services.level_plan_mock_executor.journal import strategy_for
+from app.services.level_plan_mock_executor.runner import Executor, run_paired
+from app.services.level_plans import trigger_rules
+from tests.services.level_plan_mock_executor.helpers import (
+    FakeRecorder,
+    batch_payload,
+    plan,
+)
+from tests.services.level_plan_mock_executor.test_kis_adapter import KisVenue, NOW
+
+pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+
+D = Decimal
+SYMBOL = "005930"
+
+KR_TRIGGER_PARAMS = {
+    "price": "70000",
+    "session": "krx_regular",
+    "venue": "KRX",
+    "max_quote_age_seconds": "5",
+}
+
+
+def kr_plan(**overrides):
+    base = {
+        "market": "kr",
+        "symbol": SYMBOL,
+        "account_type": "mock",
+        "session": "krx_regular",
+        "venue": "KRX",
+        "trigger_kind": trigger_rules.BUY_TRIGGER_KIND,
+        "trigger_params": dict(KR_TRIGGER_PARAMS),
+        "price_method": trigger_rules.BUY_PRICE_METHOD,
+        "price_lower": D("70000"),
+        "price_upper": D("70500"),
+        "quantity": D("3"),
+        "target_price": D("75000"),
+        "stop_price": D("66000"),
+        "invalidation_price": D("65000"),
+        "expiry": NOW + timedelta(hours=2),
+        "mock_only": True,
+        "scoring_rank": 1,
+    }
+    return plan(**{**base, **overrides})
+
+
+def kr_batch(*plans, batch_id=9):
+    return {
+        "scoring_run_id": "run-1",
+        **batch_payload(*plans, batch_id=batch_id, market="kr"),
+    }
+
+
+def executor(venue: KisVenue, recorder: FakeRecorder, batch, *, arm=None, now=NOW) -> Executor:
+    async def read_plans():
+        return batch
+
+    return Executor(
+        adapter=venue.adapter(),
+        recorder=recorder,
+        read_plans=read_plans,
+        confirm=True,
+        dry_run=False,
+        clock=lambda: now,
+        arm=arm,
+    )
+
+
+def rows(recorder: FakeRecorder) -> list:
+    return sorted(recorder.rows.values(), key=lambda row: row.client_order_id)
+
+
+@pytest.fixture(autouse=True)
+def _executor_gate(monkeypatch):
+    monkeypatch.setenv(GATE_ENV, "true")
+
+
+async def test_an_entry_fires_in_the_regular_session_and_the_journal_carries_attribution():
+    venue, recorder = KisVenue(), FakeRecorder()
+    report = await executor(venue, recorder, kr_batch(kr_plan())).run()
+
+    (sent,) = [send for send in venue.sent if send["side"] == "buy"]
+    assert sent["side"] == "buy"
+    assert (sent["qty"], sent["price"]) == (D("3"), D("70000"))
+    assert sent["strategy"] == "level_plan.level-plan-v2-rule-1"
+    assert sent["pre_send_hook"] is not None
+    journal = {row.meta["leg"]: row for row in rows(recorder)}
+    assert journal["entry"].status == "filled"
+    assert journal["entry"].strategy_id == "level_plan.level-plan-v2-rule-1"
+    # the target follows the proven fill but does not fill at a 75,000 target
+    assert journal["target"].status == "accepted"
+    assert report["entries_started"] == 1
+
+
+async def test_no_entry_outside_the_krx_session():
+    venue, recorder = KisVenue(), FakeRecorder()
+    closed = datetime(2026, 12, 4, 16, 0, tzinfo=UTC)  # 01:00 KST Saturday
+    report = await executor(venue, recorder, kr_batch(kr_plan()), now=closed).run()
+
+    assert venue.sent == []
+    assert recorder.rows == {}
+    assert report["decisions"][0]["decision"] == "hold"
+
+
+async def test_a_stale_book_starts_no_entry():
+    venue, recorder = KisVenue(), FakeRecorder()
+    venue.book_at = NOW - timedelta(seconds=30)
+    report = await executor(venue, recorder, kr_batch(kr_plan())).run()
+
+    assert venue.sent == []
+    assert report["decisions"][0]["reason"] == "quote_stale"
+
+
+async def test_a_missing_attribution_refusal_sends_nothing_and_closes_the_leg():
+    venue, recorder = KisVenue(), FakeRecorder()
+    venue.place_result = {"success": False, "error_code": "attribution_required"}
+    report = await executor(venue, recorder, kr_batch(kr_plan())).run()
+
+    assert len(venue.sent) == 1  # the place call was refused before the POST
+    entry = rows(recorder)[0]
+    assert entry.status == "rejected"
+    assert entry.meta["no_order_proven"] is True
+    assert entry.meta["filled_qty"] == "0"
+    assert report["decisions"][0]["decision"] == "pre_dispatch_refused"
+    assert report["errors"] == []
+
+
+async def test_the_target_waits_for_a_proven_fill():
+    venue, recorder = KisVenue(), FakeRecorder()
+    venue.auto_fill = False
+    batch = kr_batch(kr_plan())
+
+    await executor(venue, recorder, batch).run()
+    assert [sent["side"] for sent in venue.sent] == ["buy"]
+
+    entry_cid = rows(recorder)[0].client_order_id
+    venue.fill(entry_cid)
+    await executor(venue, recorder, batch).run()
+
+    assert [sent["side"] for sent in venue.sent] == ["buy", "sell"]
+    target = venue.sent[1]
+    assert (target["qty"], target["price"]) == (D("3"), D("75000"))
+    kinds = {row.meta["leg"]: row for row in rows(recorder)}
+    assert kinds["target"].status == "accepted"
+
+
+async def test_a_stop_latches_and_sells_the_proven_position():
+    venue, recorder = KisVenue(), FakeRecorder()
+    venue.auto_fill = False
+    batch = kr_batch(kr_plan())
+    await executor(venue, recorder, batch).run()
+    venue.fill(rows(recorder)[0].client_order_id)
+
+    venue.bid = D("65000")
+    await executor(venue, recorder, batch).run()
+
+    stop = [sent for sent in venue.sent if sent["side"] == "sell"]
+    assert len(stop) == 1
+    assert stop[0]["price"] == D("65000")  # min(bid, stop), floored to the tick
+    assert any(row.meta["leg"] == "stop" for row in rows(recorder))
+
+    # the bid recovers: the latched stop keeps managing, no new entry starts
+    venue.bid = D("69900")
+    await executor(venue, recorder, batch).run()
+    assert [sent["side"] for sent in venue.sent].count("buy") == 1
+    assert len({sent["client_order_id"] for sent in venue.sent}) == len(venue.sent)
+
+
+async def test_expiry_cancels_a_working_entry():
+    venue, recorder = KisVenue(), FakeRecorder()
+    venue.auto_fill = False
+    # the episode's plan expires one minute after it started the entry
+    batch = kr_batch(kr_plan(expiry=NOW + timedelta(minutes=1)))
+    await executor(venue, recorder, batch).run()
+    entry = rows(recorder)[0]
+    assert entry.status == "accepted"
+
+    await executor(venue, recorder, batch, now=NOW + timedelta(minutes=2)).run()
+
+    assert venue.cancels == [venue.orders[entry.client_order_id]["broker_order_id"]]
+    assert rows(recorder)[0].status == "canceled"
+
+
+async def test_a_newer_plan_version_cancels_the_working_entry_and_starts_none():
+    venue, recorder = KisVenue(), FakeRecorder()
+    venue.auto_fill = False
+    await executor(venue, recorder, kr_batch(kr_plan())).run()
+    old = rows(recorder)[0]
+    assert old.meta["plan_version"] == 4
+
+    superseded = kr_plan(version=5, state="watch", trigger_params=None)
+    await executor(venue, recorder, kr_batch(superseded)).run()
+
+    assert old.client_order_id in venue.cancels or venue.cancels
+    assert [sent["side"] for sent in venue.sent] == ["buy"]  # no second entry
+    assert rows(recorder)[0].status == "canceled"
+
+
+async def test_an_unknown_outcome_stays_uncertain_and_is_never_resent():
+    venue, recorder = KisVenue(), FakeRecorder()
+    venue.place_result = {}  # the service answered nothing provable
+    batch = kr_batch(kr_plan())
+    await executor(venue, recorder, batch).run()
+
+    entry = rows(recorder)[0]
+    assert entry.status == "uncertain"
+    assert len(venue.sent) == 1
+
+    venue.place_result = None
+    await executor(venue, recorder, batch).run()
+    assert len(venue.sent) == 1, "an uncertain leg is never resent"
+    assert rows(recorder)[0].status == "uncertain"
+
+
+async def test_both_arms_run_from_one_batch(monkeypatch):
+    venue, recorder = KisVenue(), FakeRecorder()
+    venue.auto_fill = False
+    batch = kr_batch(kr_plan())
+
+    async def ranks(_payload):
+        return {SYMBOL: 1}
+
+    monkeypatch.setattr(runner_module, "read_price_ranks", ranks)
+    full = executor(venue, recorder, batch, arm="full_score")
+    price = executor(venue, recorder, batch, arm="price_only")
+    report = await run_paired(full, price)
+
+    assert report["arm_status"] == "paired"
+    assert set(report["arms"]) == {"full_score", "price_only"}
+    strategies = {sent["strategy"] for sent in venue.sent}
+    assert strategies == {
+        "level_plan.level-plan-v2-rule-1.full_score",
+        "level_plan.level-plan-v2-rule-1.price_only",
+    }
+    assert len({sent["client_order_id"] for sent in venue.sent}) == 2
+    assert {row.strategy_id for row in rows(recorder)} == strategies
+
+
+def test_the_strategy_label_is_shared_between_journal_and_attribution():
+    for arm, expected in (
+        (None, "level_plan.level-plan-v2-rule-1"),
+        ("price_only", "level_plan.level-plan-v2-rule-1.price_only"),
+    ):
+        assert strategy_for(VENUE_KIS_MOCK, kr_plan(), arm) == expected

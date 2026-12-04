@@ -46,8 +46,9 @@ from app.services.level_plan_mock_executor.constants import (
 from app.services.level_plan_mock_executor.journal import leg_of_client_order_id
 from app.services.level_plans import trigger_rules
 from app.services.market_events.session_calendar import regular_session_bounds
-from app.services.mock_strategy.crypto_brokers import FillEvidence, PreDispatchRefusal
+from app.services.mock_strategy.crypto_brokers import FillEvidence
 from app.services.mock_strategy.crypto_orders import MarketRules, positive
+from app.services.mock_strategy.us_broker import PreDispatchRefusal
 
 KST = ZoneInfo("Asia/Seoul")
 VENUE_LABEL = "KRX"
@@ -221,19 +222,11 @@ def kr_tick(price: Decimal, security_type: str | None) -> Decimal:
     return Decimal(get_tick_size_kr(float(price), security_type))
 
 
+@dataclass(frozen=True, slots=True)
 class KrxVenueRules(VenueRules):
     """KRX rules: one-share step, price-dependent tick from the KRX table."""
 
-    def __init__(self, security_type: str | None):
-        super().__init__(
-            MarketRules(
-                step=Decimal(1),
-                min_qty=Decimal(1),
-                min_notional=Decimal(0),
-            ),
-            Decimal(1),
-        )
-        self.security_type = security_type
+    security_type: str | None = None
 
     def price_down(self, price: Decimal) -> Decimal:
         return _snap_kr(price, self.security_type, ROUND_FLOOR)
@@ -296,7 +289,12 @@ class KisMockLimitAdapter:
 
     # ----- reads --------------------------------------------------------
     async def rules(self, symbol: str) -> VenueRules:
-        return KrxVenueRules(await self._read_security_type(symbol))
+        one_share = MarketRules(
+            step=Decimal(1), min_qty=Decimal(1), min_notional=Decimal(0)
+        )
+        return KrxVenueRules(
+            one_share, Decimal(1), await self._read_security_type(symbol)
+        )
 
     async def quote(self, symbol: str) -> trigger_rules.Quote:
         # A failed or unusable read must never leave an earlier authorization.
