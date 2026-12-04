@@ -70,7 +70,7 @@ _LEDGER_ROWS = text(
 )
 
 
-def _explicit_filled_qty(raw: object) -> int | None:
+def _explicit_filled_qty(raw: object, *, order_id: str) -> int | None:
     """The broker's explicit cumulative quantity from a stored order snapshot.
 
     The snapshot is ``GET /orders/{orderId}`` as the reconcile kernel persisted it in
@@ -78,8 +78,16 @@ def _explicit_filled_qty(raw: object) -> int | None:
     NULL on its no-fill branch, so a terminal zero-fill cancel or rejection carries
     its quantity only here. ``None`` when the snapshot does not carry a readable
     integer — a missing quantity stays unknown, never read as a zero fill.
+
+    🔴 The snapshot must name the order it is stored under: the reconcile path
+    classifies the fetched DTO without comparing its ``orderId`` to the requested
+    one, so a mismatched detail (order B's cancel under order A's row) would
+    otherwise settle A. A missing or different ``orderId`` is not evidence about
+    this order.
     """
     if not isinstance(raw, dict):
+        return None
+    if str(raw.get("orderId") or "").strip() != order_id.strip():
         return None
     execution = raw.get("execution")
     if not isinstance(execution, dict):
@@ -172,7 +180,9 @@ async def _terminal_rows(
         # evidence, always — the booked column is the kernel's rounded delta
         # (``Numeric(20, 8)``), so a fractional broker total can hide behind a
         # whole booked one. No snapshot quantity means the row proves nothing.
-        quantity = _explicit_filled_qty(row.raw_response)
+        quantity = _explicit_filled_qty(
+            row.raw_response, order_id=str(row.broker_order_id or "")
+        )
         if quantity is None:
             continue
         if row.filled_qty is not None:

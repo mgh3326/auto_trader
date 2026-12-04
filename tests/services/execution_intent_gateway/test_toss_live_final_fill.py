@@ -18,9 +18,25 @@ pytestmark = pytest.mark.unit
 
 
 def test_the_brokers_explicit_zero_is_a_value() -> None:
-    assert _explicit_filled_qty({"execution": {"filledQuantity": "0"}}) == 0
-    assert _explicit_filled_qty({"execution": {"filledQuantity": 0}}) == 0
-    assert _explicit_filled_qty({"execution": {"filledQuantity": "3"}}) == 3
+    def raw(qty: object, order: str = "T1") -> dict:
+        return {"orderId": order, "execution": {"filledQuantity": qty}}
+
+    assert _explicit_filled_qty(raw("0"), order_id="T1") == 0
+    assert _explicit_filled_qty(raw(0), order_id="T1") == 0
+    assert _explicit_filled_qty(raw("3"), order_id="T1") == 3
+
+
+@pytest.mark.parametrize(
+    "snapshot",
+    [
+        {"execution": {"filledQuantity": "0"}},  # no order id at all
+        {"orderId": "", "execution": {"filledQuantity": "0"}},
+        {"orderId": "OTHER", "execution": {"filledQuantity": "0"}},
+        {"orderId": 7, "execution": {"filledQuantity": "0"}},
+    ],
+)
+def test_a_snapshot_of_another_order_proves_nothing(snapshot: dict) -> None:
+    assert _explicit_filled_qty(snapshot, order_id="T1") is None
 
 
 def test_the_settlement_requires_the_broker_snapshot_quantity() -> None:
@@ -32,7 +48,7 @@ def test_the_settlement_requires_the_broker_snapshot_quantity() -> None:
     source = inspect.getsource(module._terminal_rows)
     # The explicit snapshot read decides the quantity; the booked column only has
     # to agree with it.
-    assert "quantity = _explicit_filled_qty(row.raw_response)" in source
+    assert "quantity = _explicit_filled_qty(" in source
     assert source.index("quantity = _explicit_filled_qty") < source.index(
         "row.filled_qty is not None"
     )
@@ -43,17 +59,17 @@ def test_the_settlement_requires_the_broker_snapshot_quantity() -> None:
     [
         None,
         {},
-        {"execution": None},
-        {"execution": {}},
-        {"execution": {"filledQuantity": None}},
-        {"execution": {"filledQuantity": ""}},
-        {"execution": {"filledQuantity": "abc"}},
-        {"execution": {"filledQuantity": "-1"}},
-        {"execution": {"filledQuantity": "1.5"}},
-        {"execution": {"filledQuantity": True}},
-        {"execution": {"filledQuantity": float("nan")}},
-        {"filledQuantity": "3"},
+        {"orderId": "T1", "execution": None},
+        {"orderId": "T1", "execution": {}},
+        {"orderId": "T1", "execution": {"filledQuantity": None}},
+        {"orderId": "T1", "execution": {"filledQuantity": ""}},
+        {"orderId": "T1", "execution": {"filledQuantity": "abc"}},
+        {"orderId": "T1", "execution": {"filledQuantity": "-1"}},
+        {"orderId": "T1", "execution": {"filledQuantity": "1.5"}},
+        {"orderId": "T1", "execution": {"filledQuantity": True}},
+        {"orderId": "T1", "execution": {"filledQuantity": float("nan")}},
+        {"orderId": "T1", "filledQuantity": "3"},
     ],
 )
 def test_an_unreadable_or_missing_quantity_is_unknown(raw: object) -> None:
-    assert _explicit_filled_qty(raw) is None
+    assert _explicit_filled_qty(raw, order_id="T1") is None
