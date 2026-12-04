@@ -47,7 +47,15 @@ _TERMINAL = frozenset({"filled", "cancelled", "rejected"})
 
 
 class PilotJournalBlocked(RuntimeError):
-    """A durable pilot restriction prevented the requested transition."""
+    """A durable pilot restriction prevented the requested transition.
+
+    ``code`` is a closed refusal name (hk 8288) an E1 caller records as its
+    child's not_sent reason; the P2 runner reads only the message.
+    """
+
+    def __init__(self, message: str, code: str = "pilot_refused") -> None:
+        super().__init__(message)
+        self.code = code
 
 
 BROKERS = ("kis", "toss")
@@ -88,17 +96,21 @@ def check_envelope(now: datetime, payload: dict[str, Any]) -> None:
     if claim_origin(payload) not in ORIGINS:
         raise ValueError("pilot claim names an unknown origin")
     if payload.get("symbol") not in P2_SYMBOLS:
-        raise PilotJournalBlocked("symbol is outside the fixed P2 list")
+        raise PilotJournalBlocked(
+            "symbol is outside the fixed P2 list", "pilot_envelope_refused"
+        )
     session = payload.get("session")
     if session not in ("nxt_pre", "nxt_after"):
         raise ValueError("pilot claim requires an NXT matching session")
     local = now.astimezone(KST)
     if local.date() > P2_ENDS:
-        raise PilotJournalBlocked("P2 period has ended")
+        raise PilotJournalBlocked("P2 period has ended", "pilot_envelope_refused")
     if payload.get("side") == "buy":
         deadlines = session_deadlines(session, local)
         if not deadlines.opens <= local < deadlines.new_order_cutoff:
-            raise PilotJournalBlocked("buy is outside the session new-order window")
+            raise PilotJournalBlocked(
+                "buy is outside the session new-order window", "pilot_envelope_refused"
+            )
 
 
 @dataclass(frozen=True, slots=True)
@@ -231,6 +243,7 @@ def _check_position_admission(snapshot: PilotSnapshot, payload: dict[str, Any]) 
                 claim_broker(order),
                 payload_quantity(fill.payload),
                 claim_origin(order),
+                order.get("strategy"),
             )
         else:
             exited.add(order["entry_signal_id"])
@@ -256,9 +269,13 @@ def _check_position_admission(snapshot: PilotSnapshot, payload: dict[str, Any]) 
         if quantity != p2_order_quantity(limit):
             raise ValueError("pilot buy quantity must follow the locked notional rule")
         if open_entries:
-            raise PilotJournalBlocked("pilot already has an open position")
+            raise PilotJournalBlocked(
+                "pilot already has an open position", "pilot_position_open"
+            )
         if snapshot.orders_today >= DAILY_ORDER_LIMIT - 1:
-            raise PilotJournalBlocked("daily order limit requires an exit slot")
+            raise PilotJournalBlocked(
+                "daily order limit requires an exit slot", "pilot_daily_order_limit"
+            )
         if payload.get("entry_signal_id") is not None:
             raise ValueError("buy claim cannot name a pilot entry")
     elif side == "sell":
@@ -273,9 +290,13 @@ def _check_position_admission(snapshot: PilotSnapshot, payload: dict[str, Any]) 
                 claim_broker(payload),
                 quantity,
                 claim_origin(payload),
+                payload.get("strategy"),
             )
         ):
-            raise PilotJournalBlocked("sell must match the open filled pilot entry")
+            raise PilotJournalBlocked(
+                "sell must match the open filled pilot entry",
+                "pilot_sell_entry_mismatch",
+            )
     else:
         raise ValueError("pilot claim requires buy or sell side")
 
@@ -366,15 +387,23 @@ class PilotJournal:
                 event.kind == "claim" and event.signal_id == signal_id
                 for event in snapshot.events
             ):
-                raise PilotJournalBlocked("signal was already claimed")
+                raise PilotJournalBlocked(
+                    "signal was already claimed", "pilot_signal_claimed"
+                )
             if snapshot.killed:
-                raise PilotJournalBlocked("pilot is killed")
+                raise PilotJournalBlocked("pilot is killed", "pilot_killed")
             if snapshot.pending:
-                raise PilotJournalBlocked("pilot has a pending or unresolved order")
+                raise PilotJournalBlocked(
+                    "pilot has a pending or unresolved order", "pilot_order_pending"
+                )
             if snapshot.orders_today >= DAILY_ORDER_LIMIT:
-                raise PilotJournalBlocked("daily order limit reached")
+                raise PilotJournalBlocked(
+                    "daily order limit reached", "pilot_daily_order_limit"
+                )
             if snapshot.daily_loss_limit_reached:
-                raise PilotJournalBlocked("daily loss limit reached")
+                raise PilotJournalBlocked(
+                    "daily loss limit reached", "pilot_daily_loss_limit"
+                )
             account_ref = payload.get("account_ref")
             if not isinstance(account_ref, str) or len(account_ref) != 64:
                 raise ValueError("P2 requires a durable account reference")
@@ -385,7 +414,8 @@ class PilotJournal:
                 client_order_id = payload.get("client_order_id")
                 if payload.get("session") not in TOSS_SESSIONS:
                     raise PilotJournalBlocked(
-                        "Toss cannot guarantee NXT execution in this session"
+                        "Toss cannot guarantee NXT execution in this session",
+                        "pilot_envelope_refused",
                     )
                 if not isinstance(client_order_id, str) or not client_order_id:
                     raise ValueError("Toss claim requires its clientOrderId")
@@ -397,7 +427,9 @@ class PilotJournal:
                 and event.payload.get("account_ref") != account_ref
                 for event in snapshot.events
             ):
-                raise PilotJournalBlocked("pilot account binding differs")
+                raise PilotJournalBlocked(
+                    "pilot account binding differs", "pilot_account_binding"
+                )
             _check_position_admission(snapshot, payload)
             from app.services.pilot_safety.kill_store import entry_blocked_at_fence
 
@@ -405,7 +437,9 @@ class PilotJournal:
             if not blocked:
                 await self._write(db, signal_id, "claim", now, payload)
         if blocked:
-            raise PilotJournalBlocked("global loss kill blocks new entries")
+            raise PilotJournalBlocked(
+                "global loss kill blocks new entries", "pilot_global_kill"
+            )
 
     async def kill(self, now: datetime) -> None:
         async with self._transaction() as db:

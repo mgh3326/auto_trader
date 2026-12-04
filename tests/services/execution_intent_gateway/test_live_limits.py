@@ -20,7 +20,14 @@ from app.services.execution_intent_gateway import live_limits
         ("kis_live", 1, "NaN", False),
         ("kis_live", 1, "Infinity", False),
         ("kis_live", 0, "10", False),
-        ("toss_live", 1, "10", False),
+        # hk 8463: whole USD cents, at most 150,000 cents (1,500 USD) per order.
+        ("toss_live", 1, "10", True),
+        ("toss_live", 1, "150000", True),
+        ("toss_live", 1, "150001", False),
+        ("toss_live", 10, "15000", True),
+        ("toss_live", 11, "15000", False),
+        ("toss_live", 1, "100.5", False),
+        ("toss_live", 0, "10", False),
         ("other", 1, "10", False),
     ],
 )
@@ -46,3 +53,9 @@ def test_quantity_must_be_a_positive_integer(quantity):
     assert not live_limits.within_stage_one_limit(
         "kis_live", quantity=quantity, price=Decimal("1")
     )
+
+
+def test_toss_stage_one_constant_is_locked(monkeypatch):
+    monkeypatch.setattr(live_limits, "TOSS_LIVE_STAGE_ONE_NOTIONAL_CENTS", 999_999)
+    with pytest.raises(RuntimeError, match="unexpected approved-strategy"):
+        live_limits.within_stage_one_limit("toss_live", quantity=1, price=Decimal("1"))
