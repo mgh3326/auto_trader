@@ -74,6 +74,7 @@ from app.services.order_proposals.buying_power import (
 from app.services.order_proposals.cash_funding_exemption import (
     CASH_FUNDING_EXIT_INTENT,
 )
+from app.services.order_proposals.defensive_ttl import DEFENSIVE_EXIT_INTENTS
 from app.services.order_proposals.errors import (
     OrderProposalDispatchNoLongerAuthorized,
     OrderProposalError,
@@ -1881,11 +1882,12 @@ async def _revalidate_place_rung(
             eligibility_gate is not None and group.exit_intent == "loss_cut"
         ),
         # hk 8464: the Toss US auto lane is regular-session only (pre/post are
-        # operator cards). A protective exit's ``exempt`` evidence never takes
-        # the auto lane (the classifier refuses exit intents).
+        # operator cards). Every auto send needs ``regular`` evidence, including
+        # an exit the classifier admits (``cash_funding``); only a defensive exit
+        # carries ``exempt`` evidence and keeps its existing exemption.
         require_regular_evidence=(
             eligibility_gate is not None
-            and group.exit_intent is None
+            and group.exit_intent not in DEFENSIVE_EXIT_INTENTS
             and _toss_us_auto(group)
         ),
     )

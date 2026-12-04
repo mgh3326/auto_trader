@@ -641,6 +641,65 @@ async def test_auto_lane_transport_hook_refuses_a_regular_to_post_roll(monkeypat
     assert manual_post.blocked_decision is None
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("exit_intent", "auto", "wire"),
+    [
+        (None, True, 0),
+        ("cash_funding", True, 0),
+        ("cash_funding", False, 1),
+    ],
+    ids=["auto-entry", "auto-cash_funding", "manual-cash_funding"],
+)
+async def test_auto_send_rolling_regular_to_post_never_reaches_the_wire(
+    monkeypatch, exit_intent, auto, wire
+):
+    """hk 8464 r3: an auto send that dispatch sampled in regular and whose broker
+    I/O crosses the close refuses at the transport hook -- an exit the classifier
+    admits (``cash_funding``) included. A manual card may still send in post."""
+    _use_calendar(monkeypatch, _SUMMER)
+    _use_key(monkeypatch, ("pre", "regular", "post"))
+    item = _toss_revalidation_service()
+    if exit_intent is not None:
+        item.group.side = item.rung.side = "sell"
+        item.group.exit_intent = exit_intent
+    regular_now = _kst(2026, 10, 1, 4, 59, 59)
+    post_now = _kst(2026, 10, 1, 5, 0, 0)
+    current = regular_now
+    calls = {"preview": 0, "wire": 0}
+
+    async def place(**kwargs):
+        nonlocal current
+        if kwargs["dry_run"]:
+            calls["preview"] += 1
+            current = post_now  # the preview I/O crosses the close
+            return _fake_valid_toss_preview(kwargs)
+        await kwargs["pre_send_hook"]()
+        calls["wire"] += 1
+        return {"success": True, "status": "resting", "broker_order_id": "hk8464"}
+
+    async def always_eligible(**ignored):
+        return {"eligible": True, "reason": "test", "details": {}}
+
+    stamp = (await evaluate_approval_window(item.group, now=regular_now)).policy_stamp
+    outcomes = await revalidate_and_submit(
+        service=item,
+        proposal_id=item.group.proposal_id,
+        now=regular_now,
+        now_fn=lambda: current,
+        place_order_fn=place,
+        window_evaluator=evaluate_approval_window,
+        expected_policy_stamp=stamp,
+        eligibility_gate=always_eligible if auto else None,
+        correlation_mint=lambda **ignored: "hk8464-corr",
+    )
+
+    assert calls == {"preview": 1, "wire": wire}
+    if wire == 0:
+        assert outcomes[0].result == "defer_session_closed"
+        assert item.rung.state == "pending_approval"
+
+
 @pytest.mark.parametrize(
     ("rung", "reason"),
     [
