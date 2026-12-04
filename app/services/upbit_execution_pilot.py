@@ -212,17 +212,24 @@ async def run_once(
     if os.environ.get(ENABLE) != "true" or confirm is not True:
         return {"state": "dry_run"}
     pick = None
+    plan_refusal = None
     if level_plan_id is not None:
-        # Checked before the lock and any journal write: a refused plan id
-        # writes nothing.
+        # A refused plan id blocks only a new entry: claim recovery and the exit
+        # or handoff of an open buy still run, and the refusal itself writes
+        # nothing.
         try:
             pick = await pick_level_plan(level_plan_id, loader=plan_loader)
         except LevelPlanRefused as refused:
-            return {"state": "level_plan_refused", "reason": refused.reason}
+            plan_refusal = refused.reason
     try:
         async with journal.runner_lock() as lock:
             return await _run_once(
-                journal, lock, account=account, confirm=confirm, pick=pick
+                journal,
+                lock,
+                account=account,
+                confirm=confirm,
+                pick=pick,
+                plan_refusal=plan_refusal,
             )
     except PilotBusy:
         return {"state": "pilot_busy"}
@@ -235,6 +242,7 @@ async def _run_once(
     account: str,
     confirm: bool,
     pick: LevelPlanPick | None = None,
+    plan_refusal: str | None = None,
 ) -> dict:
     from app.mcp_server.tooling.crypto_prevalidated_wire import PrevalidatedCryptoWire
     from app.mcp_server.tooling.order_execution import _place_order_impl
@@ -475,6 +483,9 @@ async def _run_once(
     if realized_loss >= DAY_LOSS:
         return {"state": "daily_loss_cap"}
 
+    if not open_buy and plan_refusal is not None:
+        return {"state": "level_plan_refused", "reason": plan_refusal}
+
     round_index = len(buys) + sum(
         row["kind"] == "decision"
         and row.get("reason") in {"no_inside_tick", "entry_blocked_by_buy_price_guard"}
@@ -542,10 +553,24 @@ async def _run_once(
         # hk 8442: the plan's own buy trigger (ask at or below the buy limit). Every
         # arm prices at or below the touch ask, so the order is then at or below
         # the plan limit too. Not met: nothing is written, the next run looks again.
+        # As in the level-plan mock executor (hk 8211), a plan whose own levels are
+        # broken (ask at or below invalidation, bid at or below stop) starts nothing.
         limit = pick.buy_limit_price
-        ask = decimal(book["orderbook_units"][0]["ask_price"])
+        touch = book["orderbook_units"][0]
+        ask = decimal(touch["ask_price"])
+        bid = decimal(touch["bid_price"])
         if limit is None:
             return {"state": "plan_buy_limit_unknown", **pick.report()}
+        if pick.invalidation_price is None or pick.stop_price is None:
+            return {"state": "plan_levels_unknown", **pick.report()}
+        if ask <= pick.invalidation_price:
+            return {"state": "plan_invalidated", "ask": str(ask), **pick.report()}
+        if bid <= pick.stop_price:
+            return {
+                "state": "plan_bid_at_or_below_stop",
+                "bid": str(bid),
+                **pick.report(),
+            }
         if ask > limit:
             return {
                 "state": "above_plan_buy_limit",
@@ -732,7 +757,14 @@ async def _run_once(
         )
 
     await asyncio.sleep(max(0.0, (entered_at + REST - now()).total_seconds()))
-    return await _run_once(journal, lock, account=account, confirm=confirm, pick=pick)
+    return await _run_once(
+        journal,
+        lock,
+        account=account,
+        confirm=confirm,
+        pick=pick,
+        plan_refusal=plan_refusal,
+    )
 
 
 async def settle_handoff(

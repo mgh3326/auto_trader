@@ -60,6 +60,9 @@ class LevelPlanPick:
     #: hk 8442: the plan's buy limit, for a pilot that adds the plan's own
     #: ``ask_at_or_below`` entry check. P2/P6 do not read it.
     buy_limit_price: Decimal | None = None
+    #: hk 8442: the plan's own invalidation and stop levels (same pilot only).
+    invalidation_price: Decimal | None = None
+    stop_price: Decimal | None = None
 
     def claim_tag(self) -> dict[str, Any]:
         """Provenance keys merged into a buy claim payload; sells carry none."""
@@ -91,7 +94,7 @@ PLAN_ROW_SQL = text(
     )
     SELECT p.id, p.market, p.symbol, p.plan_version, p.state, p.side,
            p.mock_only, p.account_type, p.valid_until, p.batch_id,
-           p.buy_limit_price,
+           p.buy_limit_price, p.invalidation_price, p.stop_price,
            COALESCE(CAST(p.scoring_run_id AS text), p.inputs->>'scoring_run_id')
                AS scoring_run_id,
            b.observed_at
@@ -152,6 +155,8 @@ def check_plan(
         batch_id=int(row["batch_id"]),
         scoring_run_id=row["scoring_run_id"],
         buy_limit_price=_limit(row.get("buy_limit_price")),
+        invalidation_price=_limit(row.get("invalidation_price")),
+        stop_price=_limit(row.get("stop_price")),
     )
 
 

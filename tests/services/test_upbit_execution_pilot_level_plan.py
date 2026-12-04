@@ -24,6 +24,8 @@ def _plan(**overrides):
         "valid_until": NOW + timedelta(days=1),
         "batch_id": 5,
         "buy_limit_price": Decimal("4500000"),
+        "invalidation_price": Decimal("4200000"),
+        "stop_price": Decimal("4100000"),
         "scoring_run_id": "11111111-1111-4111-8111-111111111111",
         "observed_at": NOW,
     }
@@ -61,9 +63,8 @@ def live_env(monkeypatch):
     fetch_book = AsyncMock(return_value=book)
     monkeypatch.setattr(upbit_orderbook, "fetch_orderbook", fetch_book)
     monkeypatch.setattr(orders, "fetch_pending_orders", AsyncMock(return_value=[]))
-    monkeypatch.setattr(
-        orders, "fetch_order_by_identifier", AsyncMock(side_effect=TimeoutError)
-    )
+    lookup = AsyncMock(side_effect=TimeoutError)
+    monkeypatch.setattr(orders, "fetch_order_by_identifier", lookup)
     sent = []
 
     async def place(**kwargs):
@@ -74,7 +75,7 @@ def live_env(monkeypatch):
         raise TimeoutError
 
     monkeypatch.setattr(order_execution, "_place_order_impl", place)
-    return {"book": book, "fetch_book": fetch_book, "sent": sent}
+    return {"book": book, "fetch_book": fetch_book, "sent": sent, "lookup": lookup}
 
 
 async def _journal():
@@ -234,3 +235,63 @@ def test_cli_dry_run_reports_the_pick(monkeypatch, capsys):
     assert out["market"] == "KRW-ETH"
     assert out["buy_limit_price"] == "4500000"
     assert out["level_plan"]["level_plan_id"] == 77
+
+
+@pytest.mark.parametrize(
+    ("ask", "bid", "overrides", "state"),
+    [
+        (4200000, 4199000, {}, "plan_invalidated"),
+        (
+            4101000,
+            4100000,
+            {"invalidation_price": Decimal("4000000")},
+            ("plan_bid_at_or_below_stop"),
+        ),
+        (4500000, 4499000, {"stop_price": None}, "plan_levels_unknown"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_broken_plan_levels_write_and_send_nothing(
+    live_env, ask, bid, overrides, state
+):
+    live_env["book"]["orderbook_units"][0].update(ask_price=ask, bid_price=bid)
+    journal = await _journal()
+    before = list(await journal.events())
+    result = await pilot.run_once(
+        journal,
+        account="account",
+        confirm=True,
+        level_plan_id=77,
+        plan_loader=_loader(_plan(**overrides)),
+    )
+    assert result["state"] == state
+    assert await journal.events() == before
+    assert live_env["sent"] == []
+
+
+@pytest.mark.asyncio
+async def test_refused_plan_still_manages_an_unresolved_claim(live_env):
+    """A refused plan blocks only a new entry; recovery of a sent order still runs."""
+    journal = await _journal()
+    await journal.append(
+        "claim",
+        at=NOW,
+        key="p1-open",
+        signal_id="signal",
+        account_ref="account",
+        market="KRW-ETH",
+        side="buy",
+        price="4500000",
+        quantity="0.04",
+    )
+    await journal.append("send_entered", at=NOW, key="p1-open", signal_id="signal")
+    result = await pilot.run_once(
+        journal,
+        account="account",
+        confirm=True,
+        level_plan_id=77,
+        plan_loader=_loader(_plan(valid_until=NOW - timedelta(seconds=1))),
+    )
+    assert result["kind"] == "uncertain"
+    live_env["lookup"].assert_awaited_once_with("p1-open")
+    assert live_env["sent"] == []

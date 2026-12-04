@@ -2156,10 +2156,14 @@ runner·저널·CLI는 위 KIS 절과 공유한다.
 - hk 8442 레벨 플랜 진입: `run-once --level-plan-id <id>`는 `pilot_safety.level_plan_pick`
   으로 `upbit` 라이브 배치의 최신 플랜을 읽어(SELECT 하나) 새 매수의 마켓을 정한다.
   마켓은 KRW-BTC·KRW-ETH만, 활성·매수·라이브(`mock_only=false`)·미만료여야 하며 아니면
-  잠금·저널 쓰기 전에 `level_plan_refused`와 닫힌 사유를 돌려준다. 새 진입은 최우선
+  새 진입만 막고 `level_plan_refused`와 닫힌 사유를 돌려준다. 거부 자체는 아무것도 쓰지
+  않으며, 미해결 claim 복구와 열린 매수의 청산·인계는 플랜과 무관하게 그대로 진행한다. 새 진입은 최우선
   매도호가가 플랜 `buy_limit_price` 이하일 때만 보낸다(플랜 자체의 `ask_at_or_below`
   트리거; 모든 가격 방식이 매도호가 이하라 주문가도 플랜 지정가 이하). 조건이 맞지 않으면
   아무것도 쓰지 않고 `above_plan_buy_limit` 또는 `plan_buy_limit_unknown`을 돌려준다.
+  레벨 플랜 모의 실행기(hk 8211)와 같이 매도호가가 플랜 `invalidation_price` 이하면
+  `plan_invalidated`, 매수호가가 `stop_price` 이하면 `plan_bid_at_or_below_stop`, 둘 중
+  하나가 없으면 `plan_levels_unknown`으로 쓰기 없이 진입하지 않는다.
   매수 claim에 플랜 id·버전·배치·채점 실행·매수 지정가를 남긴다. 열린 매수의 청산,
   가격 방식, 상한, 게이트, 저널, 재송신 금지, 손실매도 가드는 바뀌지 않는다. dry-run은
   플랜만 읽어 고른 마켓과 지정가를 보여 준다.
