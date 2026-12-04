@@ -54,8 +54,10 @@ from app.services.execution_intent_gateway.decisions import (
 )
 from app.services.execution_intent_gateway.forward_result import ForwardResult
 from app.services.execution_intent_gateway.live_authority import (
+    KIS_LIVE_NXT_NOT_SENT_REASONS,
     LIVE_NOT_SENT_REASONS,
     kis_live_enabled,
+    toss_live_us_enabled,
 )
 from app.services.execution_intent_gateway.store import GatewayStore
 from app.services.kis_mock_runner.control import (
@@ -72,6 +74,40 @@ if TYPE_CHECKING:
     from app.services.execution_intent_gateway.upbit_gateway import UpbitGatewayPath
 
 logger = logging.getLogger(__name__)
+
+#: hk 8463: the real-money accounts the gateway forwards a level plan v3 intent for.
+LIVE_FORWARDER_ACCOUNTS: Final = frozenset({"kis_live", "toss_live"})
+#: Each live account's own gate reason; it never proves the other account unsent
+#: (the hk 8354 child guard keeps the two lists apart).
+_OTHER_LIVE_GATE_REASON: Final = {
+    "kis_live": "toss_live_us_disabled",
+    "toss_live": "kis_live_disabled",
+}
+
+
+def _live_gate_open(account: str, environment: Mapping[str, str]) -> bool:
+    if account == "kis_live":
+        return kis_live_enabled(environment)
+    if account == "toss_live":
+        return toss_live_us_enabled(environment)
+    return False
+
+
+def _live_gate_refusal(account: str) -> Refusal:
+    return (
+        Refusal.TOSS_LIVE_US_DISABLED
+        if account == "toss_live"
+        else Refusal.KIS_LIVE_DISABLED
+    )
+
+
+def _metric_labels(account: str) -> tuple[Any, Any]:
+    if account == UPBIT_LIVE_ACCOUNT:
+        return "upbit", "crypto"
+    if account == "toss_live":
+        return "toss", "us"
+    return "kis", "kr"
+
 
 GATEWAY_ENABLED_ENV: Final = "EXECUTION_INTENT_GATEWAY_ENABLED"
 _MAX_RESULT_BYTES: Final = 16_384
@@ -155,8 +191,9 @@ class IntentGateway:
         plan_guard: PlanGuard | None = None,
         kis_us_day_shadow: KisUsDayShadowPath | None = None,
         live_kill_switch: KillSwitchStore | None = None,
+        toss_live_kill_switch: KillSwitchStore | None = None,
     ) -> None:
-        not_mock = set(forwarders) - MOCK_ACCOUNTS - {"kis_live"}
+        not_mock = set(forwarders) - MOCK_ACCOUNTS - LIVE_FORWARDER_ACCOUNTS
         if not_mock:
             raise ValueError(f"forwarders for unsupported accounts: {sorted(not_mock)}")
         # hk 5441: the upbit_live account has its own path (mandate, sleeve,
@@ -171,6 +208,8 @@ class IntentGateway:
         self._forwarders = dict(forwarders)
         self._kill_switch = kill_switch
         self._live_kill_switch = live_kill_switch
+        # hk 8463: the Toss live US account's own kill row (``toss_live_us``).
+        self._toss_live_kill_switch = toss_live_kill_switch
         self._environment = os.environ if environment is None else environment
         self._clock = clock
 
@@ -228,31 +267,41 @@ class IntentGateway:
             # Only an upbit_live intent takes this shape; nothing was decided.
             return _refused(Refusal.CHILD_SHAPE_INVALID_FOR_ACCOUNT)
 
-        live_kis = False
+        live_account: str | None = None
         refuse_new: Refusal | None = None
-        if "kis_live" in self._forwarders:
+        if LIVE_FORWARDER_ACCOUNTS & set(self._forwarders):
             journal = await self._store.read_intent_journal(request.intent_id)
-            live_kis = journal is not None and journal.intent.account == "kis_live"
-            if live_kis and not kis_live_enabled(self._environment):
-                refuse_new = Refusal.KIS_LIVE_DISABLED
-            elif (
-                live_kis
-                and request.action != "cancel"
-                and self._live_kill_switch is None
-            ):
+            account = journal.intent.account if journal is not None else None
+            if account in LIVE_FORWARDER_ACCOUNTS and account in self._forwarders:
+                live_account = account
+        live_kis = live_account == "kis_live"
+        live_toss = live_account == "toss_live"
+        live_kill = (
+            self._live_kill_switch
+            if live_kis
+            else self._toss_live_kill_switch
+            if live_toss
+            else None
+        )
+        if live_account is not None:
+            if not _live_gate_open(live_account, self._environment):
+                refuse_new = _live_gate_refusal(live_account)
+            elif request.action != "cancel" and live_kill is None:
                 refuse_new = Refusal.SUBMISSIONS_KILLED
 
         kill_mode: KillMode | None = None
         if request.action != "cancel" and refuse_new is None:
-            kill_switch = self._live_kill_switch if live_kis else self._kill_switch
+            kill_switch = live_kill if live_account is not None else self._kill_switch
             assert kill_switch is not None
             kill_mode = (await read_effective_kill_switch(kill_switch)).mode
 
         def decide_child(
             intent: IntentSnapshot, children: Sequence[ChildSnapshot]
         ) -> Decision:
-            if live_kis and not kis_live_enabled(self._environment):
-                return Decision(refusal=Refusal.KIS_LIVE_DISABLED)
+            if live_account is not None and not _live_gate_open(
+                live_account, self._environment
+            ):
+                return Decision(refusal=_live_gate_refusal(live_account))
             return decide(
                 request,
                 intent=intent,
@@ -263,6 +312,7 @@ class IntentGateway:
                 kill_mode=kill_mode,
                 forwarder_accounts=frozenset(self._forwarders),
                 allow_live_kis=live_kis,
+                allow_live_toss=live_toss,
             )
 
         detect_started_at = time.perf_counter()
@@ -279,8 +329,7 @@ class IntentGateway:
         )
         intent = reservation.intent
         if intent is not None:
-            venue = "upbit" if intent.account == UPBIT_LIVE_ACCOUNT else "kis"
-            market = "crypto" if venue == "upbit" else "kr"
+            venue, market = _metric_labels(intent.account)
             account_kind = account_kind_for_mode(
                 intent.account, shadow=intent.execution_mode == "shadow"
             )
@@ -352,6 +401,24 @@ class IntentGateway:
             )
         if intent.account == "kis_live" and request.action == "submit":
             return await self._observe_live_submit(request, intent, child, decision)
+        if intent.account == "toss_live":
+            # hk 8463: a real-money send is not abandoned when its caller goes
+            # away: the guarded send and its journal write finish on their own.
+            from app.services.brokers.kis.live_tasks import track_live_task
+
+            return await asyncio.shield(
+                track_live_task(self._guarded_forward(request, intent, child, decision))
+            )
+        return await self._guarded_forward(request, intent, child, decision)
+
+    async def _guarded_forward(
+        self,
+        request: Child,
+        intent: IntentSnapshot,
+        child: ChildSnapshot,
+        decision: Decision,
+    ) -> GatewayOutcome:
+        assert self._plan_guard is not None
         try:
             hook = self._plan_guard.pre_send(intent, request.action)
             refusal = await hook.__aenter__()
@@ -661,6 +728,22 @@ class IntentGateway:
                         )
                 elif revoked:
                     outcome = await persist_not_sent(Refusal.LOWER_GUARD_REFUSED)
+                elif (
+                    forwarded is not None
+                    and intent.venue == "nxt"
+                    and forwarded.accepted
+                    and forwarded.broker_order_id is not None
+                ):
+                    # hk 8288: an NXT forward is accepted only after the P2
+                    # journal ACK (order and branch numbers) was written.
+                    outcome = await self._persist_live_outcome(
+                        request,
+                        intent,
+                        child,
+                        state=ChildState.ACCEPTED,
+                        broker_order_id=forwarded.broker_order_id,
+                        result=_bounded_result(forwarded.result),
+                    )
                 elif forwarded is not None and (
                     forwarded.not_sent_reason in LIVE_NOT_SENT_REASONS
                     or forwarded.not_sent_reason == Refusal.PLAN_VERSION_STALE.value
@@ -979,8 +1062,7 @@ class IntentGateway:
         child: ChildSnapshot,
         decision: Decision,
     ) -> GatewayOutcome:
-        venue = "upbit" if intent.account == UPBIT_LIVE_ACCOUNT else "kis"
-        market = "crypto" if venue == "upbit" else "kr"
+        venue, market = _metric_labels(intent.account)
         account_kind = account_kind_for_mode(
             intent.account, shadow=intent.execution_mode == "shadow"
         )
@@ -1016,8 +1098,7 @@ class IntentGateway:
         decision: Decision,
         forwarded: ForwardResult,
     ) -> GatewayOutcome:
-        venue = "upbit" if intent.account == UPBIT_LIVE_ACCOUNT else "kis"
-        market = "crypto" if venue == "upbit" else "kr"
+        venue, market = _metric_labels(intent.account)
         account_kind = account_kind_for_mode(
             intent.account, shadow=intent.execution_mode == "shadow"
         )
@@ -1026,9 +1107,14 @@ class IntentGateway:
             forwarded.broker_order_id is not None or not needs_order_id
         )
         proven_unsent = (
-            intent.account == "kis_live"
+            intent.account in LIVE_FORWARDER_ACCOUNTS
             and not accepted
             and forwarded.broker_order_id is None
+            and forwarded.not_sent_reason != _OTHER_LIVE_GATE_REASON[intent.account]
+            and not (
+                intent.account == "toss_live"
+                and forwarded.not_sent_reason in KIS_LIVE_NXT_NOT_SENT_REASONS
+            )
             and (
                 forwarded.not_sent_reason in LIVE_NOT_SENT_REASONS
                 or (

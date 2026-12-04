@@ -132,7 +132,7 @@ def test_gateway_cannot_be_built_with_an_unsupported_forwarder() -> None:
     with pytest.raises(ValueError, match="unsupported"):
         IntentGateway(
             store=MemoryGatewayStore(),
-            forwarders={"toss_live": FakeBroker()},
+            forwarders={"kis_us_live": FakeBroker()},
             kill_switch=FakeKillSwitch(),
             environment=ENABLED,
         )

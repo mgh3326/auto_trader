@@ -240,6 +240,7 @@ _KNOWN_REASON_CODES = frozenset(
         "target_evidence_missing",
         "thesis_required_for_veto_card",
         "toss_auto_submission_frozen",
+        "toss_us_extended_session_manual_only",
         "unknown_auto_approve_mode",
     }
     # ROB-1470: every sleeve gate demotion names its own reason on the card.

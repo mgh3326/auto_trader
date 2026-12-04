@@ -239,8 +239,14 @@ _SUMMER_INSTANTS = [
 # --- A1: the default key is byte-identical to main ---------------------------
 
 
-def test_shipped_policy_key_defaults_to_regular_only():
-    assert toss_live_us_approval_sessions() == ("regular",)
+def test_shipped_policy_key_opens_pre_and_post():
+    """hk 8463: the shipped key opens Toss US pre/post for place proposals.
+
+    The code default stays regular only
+    (``test_policy_key_schema_is_closed_and_canonical``); the tests below pin
+    that default explicitly with ``_use_key`` instead of reading the YAML.
+    """
+    assert toss_live_us_approval_sessions() == ("pre", "regular", "post")
 
 
 @pytest.mark.asyncio
@@ -252,8 +258,9 @@ def test_shipped_policy_key_defaults_to_regular_only():
 async def test_default_key_decisions_equal_main_for_every_session(
     monkeypatch, now, order_type, action
 ):
-    """A1: the shipped key (no monkeypatch) decides exactly like main."""
+    """A1: the default key (regular only) decides exactly like main."""
     _use_calendar(monkeypatch, _SUMMER)
+    _use_key(monkeypatch, ("regular",))
     group = _group(order_type=order_type, action=action)
 
     new = await evaluate_approval_window(group, now=now)
@@ -274,6 +281,7 @@ async def test_default_key_decisions_equal_main_for_every_session(
 @pytest.mark.asyncio
 async def test_default_key_calendar_unavailable_equals_main(monkeypatch):
     _use_calendar(monkeypatch, None)
+    _use_key(monkeypatch, ("regular",))
     group = _group()
     now = _kst(2026, 9, 30, 17, 0, 0)
     new = await evaluate_approval_window(group, now=now)
@@ -589,6 +597,107 @@ async def test_transport_hook_refuses_fractional_after_regular_rolls_into_post(
     )
     await open_gate()
     assert open_gate.blocked_decision is None
+
+
+@pytest.mark.asyncio
+async def test_auto_lane_transport_hook_refuses_a_regular_to_post_roll(monkeypatch):
+    """hk 8464: the auto lane is regular-only; a manual card may send in post."""
+    from app.services.order_proposals.revalidation import _toss_us_auto
+
+    _use_calendar(monkeypatch, _SUMMER)
+    _use_key(monkeypatch, ("pre", "regular", "post"))
+    integer = _toss_revalidation_service()
+    assert _toss_us_auto(integer.group)
+    assert not _toss_us_auto(_group(account_mode="kis_live"))
+    assert not _toss_us_auto(_group(market="equity_kr"))
+    regular_now = _kst(2026, 9, 30, 23, 0, 0)
+    stamp = (
+        await evaluate_approval_window(integer.group, now=regular_now)
+    ).policy_stamp
+    post_now = _kst(2026, 10, 1, 5, 0, 0)
+
+    def gate(now, *, auto):
+        return ApprovalWindowPreSendGate(
+            group=integer.group,
+            rung=integer.rung,
+            window_evaluator=evaluate_approval_window,
+            expected_policy_stamp=stamp,
+            now_fn=lambda: now,
+            require_regular_evidence=auto,
+        )
+
+    auto_regular = gate(regular_now, auto=True)
+    await auto_regular()
+    assert auto_regular.blocked_decision is None
+
+    auto_post = gate(post_now, auto=True)
+    with pytest.raises(PreSendFreshnessError):
+        await auto_post()
+    assert auto_post.blocked_decision is not None
+    assert auto_post.blocked_decision.detail == "toss_us_auto_regular_session_only"
+
+    manual_post = gate(post_now, auto=False)
+    await manual_post()
+    assert manual_post.blocked_decision is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("exit_intent", "auto", "wire"),
+    [
+        (None, True, 0),
+        ("cash_funding", True, 0),
+        ("cash_funding", False, 1),
+    ],
+    ids=["auto-entry", "auto-cash_funding", "manual-cash_funding"],
+)
+async def test_auto_send_rolling_regular_to_post_never_reaches_the_wire(
+    monkeypatch, exit_intent, auto, wire
+):
+    """hk 8464 r3: an auto send that dispatch sampled in regular and whose broker
+    I/O crosses the close refuses at the transport hook -- an exit the classifier
+    admits (``cash_funding``) included. A manual card may still send in post."""
+    _use_calendar(monkeypatch, _SUMMER)
+    _use_key(monkeypatch, ("pre", "regular", "post"))
+    item = _toss_revalidation_service()
+    if exit_intent is not None:
+        item.group.side = item.rung.side = "sell"
+        item.group.exit_intent = exit_intent
+    regular_now = _kst(2026, 10, 1, 4, 59, 59)
+    post_now = _kst(2026, 10, 1, 5, 0, 0)
+    current = regular_now
+    calls = {"preview": 0, "wire": 0}
+
+    async def place(**kwargs):
+        nonlocal current
+        if kwargs["dry_run"]:
+            calls["preview"] += 1
+            current = post_now  # the preview I/O crosses the close
+            return _fake_valid_toss_preview(kwargs)
+        await kwargs["pre_send_hook"]()
+        calls["wire"] += 1
+        return {"success": True, "status": "resting", "broker_order_id": "hk8464"}
+
+    async def always_eligible(**ignored):
+        return {"eligible": True, "reason": "test", "details": {}}
+
+    stamp = (await evaluate_approval_window(item.group, now=regular_now)).policy_stamp
+    outcomes = await revalidate_and_submit(
+        service=item,
+        proposal_id=item.group.proposal_id,
+        now=regular_now,
+        now_fn=lambda: current,
+        place_order_fn=place,
+        window_evaluator=evaluate_approval_window,
+        expected_policy_stamp=stamp,
+        eligibility_gate=always_eligible if auto else None,
+        correlation_mint=lambda **ignored: "hk8464-corr",
+    )
+
+    assert calls == {"preview": 1, "wire": wire}
+    if wire == 0:
+        assert outcomes[0].result == "defer_session_closed"
+        assert item.rung.state == "pending_approval"
 
 
 @pytest.mark.parametrize(
@@ -984,6 +1093,7 @@ async def test_default_key_loss_cut_exemption_is_unchanged_and_io_free(monkeypat
     # Counted, not raised: the exit session lookup is fail-open and would
     # swallow an exception, hiding the read.
     calendar_calls = _use_calendar(monkeypatch, _SUMMER)
+    _use_key(monkeypatch, ("regular",))
     item = _loss_cut_service("0.5")
     now = _kst(2026, 9, 30, 17, 0, 0)
     with_rungs = await policy.evaluate_approval_window_boundary(

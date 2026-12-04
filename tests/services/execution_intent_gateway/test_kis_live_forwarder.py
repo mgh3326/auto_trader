@@ -511,7 +511,14 @@ async def test_nxt_mutation_is_refused_without_any_broker_call(
         )
         result = await setup.owner.amend(intent, request, broker_order_id="123")
     assert calls == []
-    assert result.not_sent_reason == "venue_unavailable"
+    # hk 8288: an NXT submit goes to the P2 shared journal path, whose own gate
+    # is off here; cancel/amend and half-NXT shapes stay venue-refused.
+    expected = (
+        "kis_live_nxt_disabled"
+        if action == "submit" and (venue, plan_venue) == ("nxt", "NXT")
+        else "venue_unavailable"
+    )
+    assert result.not_sent_reason == expected
 
 
 @pytest.mark.asyncio
@@ -552,7 +559,7 @@ async def test_nxt_refusal_is_journaled_and_same_key_replays(setup, monkeypatch)
     first = await gateway.handle(request, confirm=True)
     replay = await gateway.handle(request, confirm=True)
     assert first.status == replay.status == "refused"
-    assert first.reason == replay.reason == "venue_unavailable" and replay.replayed
+    assert first.reason == replay.reason == "kis_live_nxt_disabled" and replay.replayed
     assert store.child(request.idempotency_key).state is ChildState.NOT_SENT
     broker.assert_not_awaited()
 

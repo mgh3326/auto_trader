@@ -312,6 +312,8 @@ class KisLiveForwarder:
         environment: Mapping[str, str],
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         account_ref: Callable[[], str | None] | None = None,
+        p2_journal: Callable[[], Any] | None = None,
+        p2_submit: Callable[..., Any] | None = None,
     ) -> None:
         from app.services.kis_live_p2_adapter import configured_account_reference
 
@@ -321,6 +323,24 @@ class KisLiveForwarder:
         self.environment = environment
         self.clock = clock
         self.account_ref = account_ref or configured_account_reference
+        self._p2_journal = p2_journal
+        self._p2_submit = p2_submit
+
+    def p2_journal(self) -> Any:
+        """The P2 shared journal an NXT submit claims through (hk 8288)."""
+        if self._p2_journal is not None:
+            return self._p2_journal()
+        from app.services.kis_live_p2_journal import PilotJournal
+
+        return PilotJournal()
+
+    async def p2_submit(self, **kwargs: Any) -> dict[str, Any]:
+        """The existing P2 transport; the only NXT send path."""
+        if self._p2_submit is not None:
+            return await self._p2_submit(**kwargs)
+        from app.services.kis_live_p2_adapter import submit
+
+        return await submit(**kwargs)
 
     def _clock_in_session(self, intent: IntentSnapshot) -> bool:
         from app.services.execution_intent_gateway.level_plan_issuer import (
@@ -338,6 +358,15 @@ class KisLiveForwarder:
                 and closes is not None
                 and opens <= now < closes
             )
+        if intent.plan_venue == "NXT" and intent.plan_session in (
+            "nxt_pre",
+            "nxt_after",
+        ):
+            from app.services.kis_live_p2_evidence import session_deadlines
+
+            status, _closes = krx_session_close(now.date())
+            deadlines = session_deadlines(intent.plan_session, now)
+            return status == "open" and deadlines.opens <= now < deadlines.closes
         return False
 
     async def session_allowed(self, intent: IntentSnapshot) -> bool:
@@ -388,6 +417,13 @@ class KisLiveForwarder:
     async def submit(
         self, intent: IntentSnapshot, request: SubmitChild
     ) -> ForwardResult:
+        from app.services.execution_intent_gateway.kis_live_nxt import (
+            is_nxt_intent,
+            submit_nxt,
+        )
+
+        if is_nxt_intent(intent):
+            return await submit_nxt(self, intent, request)
         if not _krx_only(intent):
             return _not_sent(Refusal.VENUE_UNAVAILABLE.value)
         from app.services.brokers.kis.domestic_attempt import (
