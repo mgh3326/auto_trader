@@ -741,9 +741,36 @@ hk 8004/8063 발급기를 loopback 라우트에서 부른다. 게이트·`LOCKED
   않으며, 체결을 부킹하지 않는다 — 아무것도 쓰지 않고 행을 열린 채 두어 다음 패스가 다시 조회한다.
   저장된 스냅샷의 `orderId` 도 정산 읽기에서 같은 대조를 통과해야 한다.
 - **게이트웨이 쪽 판정도 같은 규칙**: `SqlPlanFacts.prior_unsettled` 가 Toss 의도에 대해 위 정산 읽기를 쓰고,
-  `latest_change_seq` 는 `plan_venue='US'` 를 시장 `us` 로 읽어 superseded 판정을 KR 과 같게 한다. 아직
-  **Toss forwarder 는 게이트웨이에 배선되지 않았다**(hk 8243 이 forwarder 만 냈고 `decide` 의 live 허용도
-  KIS 전용) — 게이트가 꺼져 있으므로 저장된 Toss 의도가 전송되는 경로는 없다(후속).
+  `latest_change_seq` 는 `plan_venue='US'` 를 시장 `us` 로 읽어 superseded 판정을 KR 과 같게 한다.
+
+**E1 게이트웨이 toss_live 전송 (hk 8463, 운영자 2026-12-05 "모의가 없는 미국 프리·애프터는 실전으로")**:
+`get_intent_gateway` 가 `toss_live` 에 `TossLiveGatewayForwarder`
+(`app/services/execution_intent_gateway/toss_live_gateway_forwarder.py`)를 등록하고, 계좌 kill 행
+`toss_live_us`(hk 7119 시드 `GLOBAL_FREEZE`)를 `toss_live_kill_switch` 로 쓴다. 🔴 켜는 것은 모두 운영자 몫이다:
+게이트 `EXECUTION_INTENT_GATEWAY_TOSS_LIVE_US_ENABLED`(정확히 `true`), kill 행 `ACTIVE`, 레지스트리 전략 `live`(시장 `us`).
+- **게이트웨이**: `decide(allow_live_toss=...)` 는 `toss_live`·v3·`level_plan_id` 의도만 live 로 받고, KIS 와 같은
+  규칙(정정 `amend_unsupported_for_account`, 키 40자, 계정별 stage-one)을 적용한다. stage-one 은 정수 센트로
+  `수량 × 지정가 ≤ 150,000`(1,500 USD, hk 8217). 게이트가 꺼져 있으면 `toss_live_us_disabled` 로 행 없이 거부하고,
+  kill 저장소가 없으면 `submissions_killed`. KIS 게이트는 Toss 를 열지 않고 그 반대도 같다. 미전송 증명
+  (`not_sent`)은 공용 사유 + `toss_live_us_disabled` 뿐이며 `kis_live_disabled` 는 Toss 자식을 미전송으로
+  증명하지 못한다(hk 8354 자식 가드와 같다). Toss 제출은 plan guard 안에서 보내고, 호출자가 끊겨도 송신·기록이
+  끝나도록 `track_live_task`+`shield` 로 돈다. 계획 가드의 예약 시점 레지스트리 확인도 Toss 는 시장 `us` 로 본다.
+- **전송기**: 브로커 전에 게이트·venue(`us`/`US`)·stage-one·레지스트리 live·계좌 지문·kill·만료·세션을 보고,
+  Toss 클라이언트가 POST 직전에 부르는 hook 에서 레지스트리 send lock(`prove_send_lock`)·level plan 버전 잠금
+  (`level-plan:us:<심볼>`, 7464)·kill 행 잠금(`read_for_send(account="toss_live_us")`)·잠금 소유 증명을 다시 하고
+  마지막에 게이트·계좌·세션 끝·만료를 동기로 본다. hook 은 HTTP 한 번만 허용한다(재시도 → `uncertain`).
+  주문은 hk 8243 `ToolTossBroker`(preview→`_toss_place_order_impl`, 결정적 clientOrderId, 손실매도·경고·반대방향
+  가드, accepted-only 원장)로만 나간다. `accepted` 는 orderId + clientOrderId echo + 원장 행이 있을 때만이고,
+  원장 행이 없으면 orderId 를 남긴 `uncertain` 이다. 지정가는 센트/100 USD, 수량은 정수 주. 취소는 이 의도의
+  accepted submit 주문번호만, 세션과 무관하게 한 번. 정정은 거부.
+- **세션**: 기본은 XNYS 정규장만. `EXECUTION_INTENT_GATEWAY_TOSS_LIVE_US_SESSIONS` 가 `pre`·`post` 만으로 된
+  쉼표 목록일 때만 그 세션을 **Toss 시장 달력의 pre/after 창 안에서** 연다. 다른 토큰(`day` 포함)이 하나라도
+  있으면 전체 무효(정규장만). 달력을 못 읽으면 거부. 데이마켓은 열지 않는다. 발급기
+  `toss_live_session_close` 는 `post` 가 목록에 있을 때만 Toss 의도 만료 상한을 정규장 종료 + 4시간(XNYS
+  애프터 끝)으로 늘린다 — 실제 송신은 전송기의 Toss 달력 창이 다시 막는다. `pre` 는 같은 ET 날짜의 정규장
+  종료 전이라 발급기 변경이 없다. 스키마·마이그레이션 변경 없음(plan session 은 `us_regular` 그대로).
+- 테스트: `tests/services/execution_intent_gateway/test_live_toss_gateway.py`,
+  `test_toss_live_gateway_forwarder.py`.
 
 **v3 의도 — level plan 매수의 현금 예약과 예산 우선순위 (hk 8027, 방향 `decision/2026-12-02/sell-target-first` §6)**:
 
@@ -792,7 +819,7 @@ KRX 정규장은 기존 국내 주문 경로로 보내며 선택된 KRX/SOR 경�
 
 **E1 NXT 신규 주문 — P2 공유 저널 (hk 8288, `decision/2026-12-05/at-8288-nxt-shared-journal` D2·D4·D6)**: plan venue `NXT`·세션 `nxt_pre`|`nxt_after`인 kis_live v3 의도의 submit은 `app/services/execution_intent_gateway/kis_live_nxt.py`가 처리한다. 새 전송 경로는 없다: 기존 P2 어댑터 `kis_live_p2_adapter.submit`(유일한 `PilotDispatch`)만 쓰고, 그 송신 직전 훅에서 `PilotJournal.claim`을 origin `e1`로 쓴다. 그래서 주문 하나·포지션 하나·일 20건·일 손실·kill·전역 kill·계좌 결속·고정 종목·종료일·컷오프·가격 상한·`p2_order_quantity`를 P2 runner와 같은 advisory lock 아래 공유한다(먼저 claim한 쪽이 쓴다). P2 signal id는 E1 child 키의 결정적 함수(`e1-` + sha256 앞 32자)이고 child 결과의 `p2_signal_id`에 남는다. 게이트: 기존 kis_live 게이트 AND 기본 off `EXECUTION_INTENT_GATEWAY_KIS_LIVE_NXT_ENABLED`(정확히 `"true"`) AND `KIS_LIVE_P2_NXT_ENABLED`, 그리고 레지스트리 `live`·계좌 kill 행 `ACTIVE`·계좌 지문·만기·세션을 예약 시점과 송신 직전(claim 직전)에 다시 읽는다. 송신 직전 확인은 KRX edge와 같이 한 트랜잭션에서 레지스트리 send lock, `level-plan:kr_nxt:<symbol>` 게시자 잠금과 플랜 버전 재확인, `kis_live_kr` kill 행 FOR SHARE를 잡고 HTTP 시도가 끝날 때까지 유지한다. claim 후 송신 전에 취소되면 attempt를 revoke해 미전송이 증명될 때 저널에 `rejected`, 아니면 `unresolved`를 남긴다. 매도 진입은 체결된 매도만 닫는다(저널 admission과 같은 규칙). claim 전의 모든 거부와 claim 거부(`PilotJournalBlocked.code`)는 브로커 호출 없이 닫힌 사유로 child를 `not_sent`로 끝낸다: `kis_live_nxt_disabled`·`pilot_killed`·`pilot_order_pending`·`pilot_daily_order_limit`·`pilot_daily_loss_limit`·`pilot_global_kill`·`pilot_account_binding`·`pilot_position_open`·`pilot_envelope_refused`·`pilot_order_terms_refused`·`pilot_sell_entry_mismatch`(마이그레이션 `20261205_hk8288_kis_live_nxt`가 kis_live child guard 목록에 더한다). 같은 signal의 중복 claim은 첫 송신이 있었을 수 있으므로 `not_sent`가 아니라 불명이다. `accepted`는 브로커가 주문번호와 지점번호를 주고 저널 ACK가 기록됐을 때만이고, 그 밖의 claim 이후 결과는 불명(`unresolved` 이벤트)이며 재송신하지 않는다(복구는 hk 8458). 매도는 같은 전략·같은 종목의 e1 origin 열린 진입 하나(`entry_signal_id`, claim payload의 `strategy`를 저널 admission이 대조)만 팔고, 기존 보유분 NXT 매도는 `pilot_sell_entry_mismatch`로 거부한다. 게이트를 켜는 것은 origin을 아는 러너 이미지가 롤백 대상이 된 뒤의 별도 결정이다(D6). 건별 상한은 1,000,000원이며 주당 1,500,000원 이하의 1주는 허용한다. registry 예산은 아직 상한에 읽지 않는다. 실전 Toss US와 US 레벨 플랜은 이 범위에 포함되지 않으며 US 주간거래는 기존 KIS P6에 남는다. 예약 저널을 먼저 커밋하고 송신 여부가 불명확한 키는 재송신하지 않는다.
 
-**toss_live 미국 정규장 forwarder (hk 8243)**: `app/services/execution_intent_gateway/toss_live_us_forwarder.py`의 `TossLiveUsForwarder`는 `toss_live`·`equity_us` 주문을 XNYS 정규장(`us_market_session == "regular"`, 조기 폐장 반영)에서만 보낸다. 게이트는 기본 off `EXECUTION_INTENT_GATEWAY_TOSS_LIVE_US_ENABLED`(정확히 `"true"`)와 호출별 `confirm=True`이며, 둘 중 하나라도 없으면 claim·브로커 호출이 없다. 프리·애프터·데이마켓·휴장(`session_unsupported`), 시장가(`market_order_unsupported`), 금액 주문(`notional_unsupported`), 소수·0 수량(`fractional_unsupported`)은 claim 전에 거부하고 정정은 `amend_unsupported`다. 🔴 claim 행은 브로커 호출 전에 journal(`ClaimJournal` 프로토콜)에 커밋되고 claim 하나에 송신 하나다 — pre-send hook 은 두 번째 HTTP 시도를 거부하고 게이트·stopping·세션·만료를 송신 직전에 다시 본다. 같은 키는 첫 답을 재생하고 내용이 다르면 `conflict`다. `accepted` 는 Toss `orderId` 와 claim 의 clientOrderId echo 가 일치할 때만이고, 그 밖(echo 없음·불일치·재시도된 송신·판독 불가·예외)은 `uncertain` 으로 남아 재송신하지 않으며 `resolve` 가 같은 종목·방향·수량·지정가의 clientOrderId 주문이 정확히 하나일 때만 묶는다. Toss 가 400·401·403·404·422 로 거절했고 시도가 하나였을 때만 `broker_rejected`(미생성 증명)다. 주문은 기존 `toss_preview_order`(approval_hash)→`_toss_place_order_impl`(결정적 clientOrderId) 경로로만 나가므로 손실매도·경고·반대방향 대기 가드가 그대로 적용되고, hook 이 불리기 전의 가드 거부는 `not_sent`다. 원장은 `record_toss_place_order`(accepted-only)로만 쓰고 체결은 `toss_reconcile` 몫이다. 취소는 이 forwarder 가 accepted 로 기록한 자기 submit 의 주문번호만이다. `begin_shutdown` 뒤에는 send edge 에 닿지 않은 submit 을 보내지 않는다. 🔴 `toss_live` 의도 스키마·저장·발급과 게이트웨이 배선은 후속(hk follow-up)이며, 이 PR 은 어떤 라우트에도 forwarder 를 등록하지 않고 env·LOCKED_ENVELOPE·상한·KIS/Upbit forwarder·수동 Toss 도구 동작을 바꾸지 않는다. 테스트 `tests/services/execution_intent_gateway/test_toss_live_us_forwarder.py`.
+**toss_live 미국 정규장 forwarder (hk 8243)**: `app/services/execution_intent_gateway/toss_live_us_forwarder.py`의 `TossLiveUsForwarder`는 `toss_live`·`equity_us` 주문을 XNYS 정규장(`us_market_session == "regular"`, 조기 폐장 반영)에서만 보낸다. 게이트는 기본 off `EXECUTION_INTENT_GATEWAY_TOSS_LIVE_US_ENABLED`(정확히 `"true"`)와 호출별 `confirm=True`이며, 둘 중 하나라도 없으면 claim·브로커 호출이 없다. 프리·애프터·데이마켓·휴장(`session_unsupported`), 시장가(`market_order_unsupported`), 금액 주문(`notional_unsupported`), 소수·0 수량(`fractional_unsupported`)은 claim 전에 거부하고 정정은 `amend_unsupported`다. 🔴 claim 행은 브로커 호출 전에 journal(`ClaimJournal` 프로토콜)에 커밋되고 claim 하나에 송신 하나다 — pre-send hook 은 두 번째 HTTP 시도를 거부하고 게이트·stopping·세션·만료를 송신 직전에 다시 본다. 같은 키는 첫 답을 재생하고 내용이 다르면 `conflict`다. `accepted` 는 Toss `orderId` 와 claim 의 clientOrderId echo 가 일치할 때만이고, 그 밖(echo 없음·불일치·재시도된 송신·판독 불가·예외)은 `uncertain` 으로 남아 재송신하지 않으며 `resolve` 가 같은 종목·방향·수량·지정가의 clientOrderId 주문이 정확히 하나일 때만 묶는다. Toss 가 400·401·403·404·422 로 거절했고 시도가 하나였을 때만 `broker_rejected`(미생성 증명)다. 주문은 기존 `toss_preview_order`(approval_hash)→`_toss_place_order_impl`(결정적 clientOrderId) 경로로만 나가므로 손실매도·경고·반대방향 대기 가드가 그대로 적용되고, hook 이 불리기 전의 가드 거부는 `not_sent`다. 원장은 `record_toss_place_order`(accepted-only)로만 쓰고 체결은 `toss_reconcile` 몫이다. 취소는 이 forwarder 가 accepted 로 기록한 자기 submit 의 주문번호만이다. `begin_shutdown` 뒤에는 send edge 에 닿지 않은 submit 을 보내지 않는다. 의도 스키마·발급은 hk 8354, 게이트웨이 배선은 hk 8463(`TossLiveGatewayForwarder` 가 이 모듈의 `ToolTossBroker`·`classify_submit` 을 쓴다)이다. 테스트 `tests/services/execution_intent_gateway/test_toss_live_us_forwarder.py`.
 
 **upbit_live 계좌 (hk 5441, 설계 `docs/design/5438-go-execution-path.md` §2~§4·§8.2, 운영자 결정 `decision/2026-11-20/at-5438-d1-d19`)**:
 
