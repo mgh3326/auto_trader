@@ -34,8 +34,9 @@ version check, the call into :func:`issue_level_plan_intents` and the answer.
   regular session as the expiry bound, whole shares, and settlement only on
   terminal Toss order detail that still equals the execution ledger.
 
-Nothing here sends an order. The issuer's one broker-facing act is the cancel it
-hands to the gateway for an order of its own that is still working.
+The mock reduce path can read broker holdings to resolve omitted quantities.
+The route places no orders and delegates cancellation of its own working order
+to the gateway.
 """
 
 from __future__ import annotations
@@ -61,6 +62,7 @@ from app.services.execution_intent_gateway.level_plan_issuer import (
     IssueRequest,
     LiveFacts,
     PlanSource,
+    ReduceQuantityReader,
     TossFacts,
     issue_level_plan_intents,
     krx_session_close,
@@ -183,6 +185,7 @@ class IssueDeps:
     #: ``None``: a live US regular plan row is not a Toss issuance here. It is then
     #: a ``kis_live`` request, which refuses ``market_not_supported`` as before.
     toss: TossLiveIssueDeps | None = None
+    reduce_quantities: ReduceQuantityReader | None = None
 
 
 class VersionNotFound(Exception):
@@ -257,6 +260,7 @@ def _requests(
                 delivery=body.delivery,
                 leg=item.leg,
                 sellable=item.sellable,
+                resolve_position="position" not in body.model_fields_set,
                 quote=item.quote.to_quote() if item.quote is not None else None,
                 account=account,
             )
@@ -339,6 +343,7 @@ async def issue_version(
         session_open=deps.session_open,
         live=live.facts if live is not None else None,
         toss=toss.facts if toss is not None else None,
+        reduce_quantities=deps.reduce_quantities,
     )
     return {
         "plan_id": plan_id,

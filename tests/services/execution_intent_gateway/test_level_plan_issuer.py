@@ -505,6 +505,9 @@ def test_the_refusal_vocabulary_is_closed_and_every_code_is_exercised() -> None:
         "account_busy",
         # hk 8063: exercised in test_level_plan_reduce.py
         *REDUCE_REFUSALS,
+        # hk 8426: exercised in test_level_plan_http_route.py
+        "position_unproven",
+        "protected_exceeds_position",
         # hk 8274: exercised in test_level_plan_live_issuance.py
         *LIVE_REFUSALS,
         # hk 8354: exercised in test_level_plan_toss_issuance.py
