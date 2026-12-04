@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,14 @@ MIGRATION = (
 @pytest.mark.unit
 def test_data_plane_registry_migration_is_insert_only_and_refuses_data_loss():
     source = MIGRATION.read_text()
+    revision = re.search(r'^revision:.*?= "([^"]+)"', source, re.MULTILINE)
+    assert revision is not None
+    assert len(revision.group(1)) <= 32
+    assert re.search(
+        r'sa\.Column\(\s*"available_at",\s*sa\.DateTime\(timezone=True\),\s*nullable=True',
+        source,
+        re.DOTALL,
+    )
 
     assert '"data_plane_partitions"' in source
     for column in (

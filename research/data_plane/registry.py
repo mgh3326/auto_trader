@@ -28,7 +28,7 @@ class RegistryPartition:
     file_sha256: str
     file_bytes: int
     served_by: str | None
-    available_at: datetime
+    available_at: datetime | None
 
     def as_insert_params(self) -> dict[str, Any]:
         return {
@@ -104,8 +104,6 @@ def _read_partition(root: Path, manifest: Path, raw_line: bytes) -> RegistryPart
     if type(row_count) is not int or row_count < 0 or row_count != len(rows):
         raise ValueError("partition row count differs from manifest")
     available = [_aware_timestamp(row.get("available_at")) for row in rows]
-    if not available:
-        raise ValueError("partition has no rows from which to derive available_at")
 
     coverage = entry.get("coverage")
     if coverage is not None:
@@ -147,12 +145,16 @@ def _read_partition(root: Path, manifest: Path, raw_line: bytes) -> RegistryPart
         file_sha256=file_sha,
         file_bytes=len(raw_file),
         served_by=served_by,
-        available_at=max(available),
+        available_at=max(available) if available else None,
     )
 
 
 def read_partitions(root: Path) -> RegisterReport:
     """Read every published partition manifest below ``root`` and verify files."""
+    if not root.exists():
+        raise FileNotFoundError(f"data-plane root does not exist: {root}")
+    if not root.is_dir():
+        raise NotADirectoryError(f"data-plane root is not a directory: {root}")
     report = RegisterReport()
     root = root.resolve()
     for manifest in sorted(root.rglob("manifest.jsonl")):
@@ -167,7 +169,8 @@ def read_partitions(root: Path) -> RegisterReport:
                 )
             )
             continue
-        for number, line in enumerate(content.splitlines(), start=1):
+        complete_lines = content.split(b"\n")[:-1]
+        for number, line in enumerate(complete_lines, start=1):
             if not line.strip():
                 continue
             partition = f"{manifest}:{number}"

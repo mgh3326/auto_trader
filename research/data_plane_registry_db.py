@@ -24,10 +24,14 @@ async def insert_partitions(rows: list[Mapping[str, Any]], database_url: str) ->
             :row_count, :coverage_ratio, :gap_reason, :file_path, :file_sha256,
             :file_bytes, :served_by, :available_at
         ) ON CONFLICT DO NOTHING
+        RETURNING 1
     """)
     try:
         async with engine.begin() as connection:
-            result = await connection.execute(statement, list(rows))
-            return result.rowcount or 0
+            inserted = 0
+            for row in rows:
+                result = await connection.execute(statement, row)
+                inserted += result.scalar_one_or_none() is not None
+            return inserted
     finally:
         await engine.dispose()

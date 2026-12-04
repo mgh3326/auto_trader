@@ -10,7 +10,7 @@ import sqlalchemy as sa
 
 from alembic import op
 
-revision: str = "20261204_hk8385_data_plane_partitions"
+revision: str = "20261204_hk8385_dp"
 down_revision: str | Sequence[str] | None = "20261204_hk8274_final_fill"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
@@ -35,7 +35,7 @@ def upgrade() -> None:
         sa.Column("file_sha256", sa.String(length=64), nullable=False),
         sa.Column("file_bytes", sa.BigInteger(), nullable=False),
         sa.Column("served_by", sa.Text(), nullable=True),
-        sa.Column("available_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("available_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column(
             "first_registered_at",
             sa.DateTime(timezone=True),

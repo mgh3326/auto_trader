@@ -6,7 +6,7 @@ import pytest
 
 from research.data_plane import cli
 from research.data_plane.calendars import bar_available_at
-from research.data_plane.contract import DATASET_BARS, iso, make_row
+from research.data_plane.contract import DATASET_ACTIONS, DATASET_BARS, iso, make_row
 from research.data_plane.registry import register_root
 from research.data_plane.store import dataset_lock, partition_path, publish_partition
 
@@ -120,3 +120,50 @@ def test_register_cli_reports_corrupt_partition(tmp_path, capsys):
     assert code == 1
     assert "거부 1개" in out.out
     assert "sha256 differs from manifest" in out.err
+
+
+@pytest.mark.unit
+def test_register_accepts_empty_partition_from_publisher(tmp_path):
+    day = date(2026, 10, 30)
+    with dataset_lock(tmp_path, DATASET_ACTIONS, "kr"):
+        publish_partition(
+            tmp_path,
+            dataset=DATASET_ACTIONS,
+            market="kr",
+            day=day,
+            rows=[],
+            meta={"coverage": 1.0, "missing": []},
+        )
+
+    report = register_root(tmp_path)
+
+    assert report.failures == []
+    assert len(report.valid) == 1
+    assert report.valid[0].row_count == 0
+    assert report.valid[0].available_at is None
+
+
+@pytest.mark.unit
+def test_register_rejects_missing_or_non_directory_root(tmp_path):
+    missing = tmp_path / "missing"
+    file_root = tmp_path / "not-a-directory"
+    file_root.write_text("file")
+
+    with pytest.raises(FileNotFoundError):
+        register_root(missing)
+    with pytest.raises(NotADirectoryError):
+        register_root(file_root)
+
+    assert cli.main(["register", "--root", str(missing)]) == 2
+
+
+@pytest.mark.unit
+def test_register_ignores_valid_json_manifest_tail_without_newline(tmp_path):
+    _publish(tmp_path)
+    manifest = tmp_path / DATASET_BARS / "kr" / "manifest.jsonl"
+    manifest.write_bytes(manifest.read_bytes().rstrip(b"\n"))
+
+    report = register_root(tmp_path)
+
+    assert report.valid == []
+    assert report.failures == []
