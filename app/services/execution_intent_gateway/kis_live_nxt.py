@@ -1,0 +1,315 @@
+"""KIS live NXT submit through the P2 shared journal (hk 8288).
+
+An E1 kis_live v3 intent whose plan venue is NXT is sent only by the existing P2
+transport (:func:`app.services.kis_live_p2_adapter.submit`, which opens the one
+``PilotDispatch``) and only after ``PilotJournal.claim`` admits it with origin
+``e1``. The claim runs at the send edge, so P2 and E1 share the one-order,
+one-position, daily and kill limits atomically (decision
+``decision/2026-12-05/at-8288-nxt-shared-journal`` D2, D4, D6).
+
+Outcomes:
+
+- every refusal before the claim, and every claim refusal, is ``not_sent`` with a
+  closed reason (no broker call happened);
+- ``accepted`` only when the broker returned order and branch numbers and the
+  journal ACK was written;
+- anything else after the claim is uncertain and is never resent (recovery is
+  hk 8458).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import os
+import re
+from typing import TYPE_CHECKING, Any
+
+from app.schemas.execution_intent import SubmitChild
+from app.services.execution_intent_gateway.decisions import IntentSnapshot, Refusal
+from app.services.execution_intent_gateway.forward_result import ForwardResult
+from app.services.execution_intent_gateway.live_authority import (
+    SqlStrategyReader,
+    check_live_strategy,
+    kis_live_enabled,
+    kis_live_nxt_enabled,
+)
+from app.services.kis_live_p2_dispatch import GATE as P2_GATE
+from app.services.kis_live_p2_journal import (
+    E1_ORIGIN,
+    PilotJournalBlocked,
+    check_envelope,
+    claim_origin,
+    group_order_events,
+    payload_quantity,
+)
+from app.services.kis_live_p2_limits import P2_PRICE_CAP, p2_order_quantity
+from app.services.kis_mock_runner.control import KillMode, read_effective_kill_switch
+
+if TYPE_CHECKING:
+    from app.services.execution_intent_gateway.kis_live_forwarder import (
+        KisLiveForwarder,
+    )
+
+logger = logging.getLogger(__name__)
+
+NXT_SESSIONS = ("nxt_pre", "nxt_after")
+#: Pilot claim codes that prove the claim (and so the send) never happened. A
+#: duplicate claim of the same signal is deliberately absent: its first send may
+#: have happened, so it is never a proof of "not sent".
+CLAIM_REFUSALS = frozenset(
+    {
+        Refusal.PILOT_KILLED.value,
+        Refusal.PILOT_ORDER_PENDING.value,
+        Refusal.PILOT_DAILY_ORDER_LIMIT.value,
+        Refusal.PILOT_DAILY_LOSS_LIMIT.value,
+        Refusal.PILOT_GLOBAL_KILL.value,
+        Refusal.PILOT_ACCOUNT_BINDING.value,
+        Refusal.PILOT_POSITION_OPEN.value,
+        Refusal.PILOT_ENVELOPE_REFUSED.value,
+        Refusal.PILOT_SELL_ENTRY_MISMATCH.value,
+    }
+)
+_DIGITS = re.compile(r"[0-9]+")
+
+
+def is_nxt_intent(intent: IntentSnapshot) -> bool:
+    return (
+        intent.account == "kis_live"
+        and intent.venue == "nxt"
+        and intent.plan_venue == "NXT"
+        and intent.plan_session in NXT_SESSIONS
+    )
+
+
+def signal_id_for(idempotency_key: str) -> str:
+    """The P2 signal id of an E1 child: a pure function of its journal key."""
+    digest = hashlib.sha256(idempotency_key.encode()).hexdigest()[:32]
+    return f"e1-{digest}"
+
+
+def _not_sent(reason: str, signal_id: str | None = None) -> ForwardResult:
+    result: dict[str, Any] = {"success": False}
+    if signal_id is not None:
+        result["p2_signal_id"] = signal_id
+    return ForwardResult(False, None, result, not_sent_reason=reason)
+
+
+def _gates_on(environment: Any) -> str | None:
+    if not kis_live_enabled(environment):
+        return Refusal.KIS_LIVE_DISABLED.value
+    if not kis_live_nxt_enabled(environment) or os.environ.get(P2_GATE) != "true":
+        return Refusal.KIS_LIVE_NXT_DISABLED.value
+    return None
+
+
+def e1_open_entry(
+    events: tuple[Any, ...], *, symbol: str, strategy: str
+) -> tuple[str, int, int] | None:
+    """The one open e1-origin entry of this strategy and symbol, if exactly one."""
+    entries: dict[str, tuple[str, int, int]] = {}
+    exited: set[str] = set()
+    for signal_id, group in group_order_events(events).items():
+        order = group[0].payload
+        if order.get("side") == "sell":
+            exited.add(order.get("entry_signal_id"))
+            continue
+        fill = next((event for event in group if event.kind == "filled"), None)
+        if (
+            fill is not None
+            and claim_origin(order) == E1_ORIGIN
+            and order.get("strategy") == strategy
+            and order.get("symbol") == symbol
+        ):
+            entries[signal_id] = (
+                signal_id,
+                fill.payload["fill_price"],
+                payload_quantity(fill.payload),
+            )
+    open_entries = [entry for key, entry in entries.items() if key not in exited]
+    return open_entries[0] if len(open_entries) == 1 else None
+
+
+async def submit_nxt(
+    owner: KisLiveForwarder, intent: IntentSnapshot, request: SubmitChild
+) -> ForwardResult:
+    signal = signal_id_for(request.idempotency_key)
+    refusal = _gates_on(owner.environment)
+    if refusal:
+        return _not_sent(refusal)
+    session = intent.plan_session
+    price, quantity = request.limit_price_krw, request.quantity
+    if type(price) is not int or not 0 < price <= P2_PRICE_CAP:
+        return _not_sent(Refusal.PILOT_ORDER_TERMS_REFUSED.value)
+    if intent.side == "buy" and quantity != p2_order_quantity(price):
+        return _not_sent(Refusal.PILOT_ORDER_TERMS_REFUSED.value)
+    refusal = await owner._initial_refusal(intent, cancel=False)
+    if refusal:
+        return _not_sent(refusal)
+    journal = owner.p2_journal()
+    payload: dict[str, Any] = {
+        "symbol": intent.symbol,
+        "account_ref": intent.plan_account_ref,
+        "side": intent.side,
+        "price": price,
+        "quantity": quantity,
+        "session": session,
+        "venue": "NXT",
+        "entry_signal_id": None,
+        "entry_price": None,
+        "origin": E1_ORIGIN,
+        "strategy": intent.strategy,
+        "intent_id": str(intent.intent_id),
+        "e1_child_key": request.idempotency_key,
+    }
+    if intent.side == "sell":
+        try:
+            snapshot = await journal.snapshot(owner.clock())
+        except Exception as exc:  # noqa: BLE001 - unreadable journal is not approval
+            logger.error("p2 journal read failed: error_class=%s", type(exc).__name__)
+            return _not_sent(Refusal.STRATEGY_UNAVAILABLE.value)
+        entry = e1_open_entry(
+            snapshot.events, symbol=intent.symbol, strategy=intent.strategy
+        )
+        if entry is None or entry[2] != quantity:
+            return _not_sent(Refusal.PILOT_SELL_ENTRY_MISMATCH.value)
+        payload["entry_signal_id"], payload["entry_price"] = entry[0], entry[1]
+    elif intent.side != "buy":
+        return _not_sent(Refusal.LOWER_GUARD_REFUSED.value)
+    try:
+        check_envelope(owner.clock(), payload)
+    except PilotJournalBlocked as exc:
+        return _not_sent(exc.code)
+    except ValueError:
+        return _not_sent(Refusal.PILOT_ORDER_TERMS_REFUSED.value)
+
+    state: dict[str, Any] = {"claimed": False, "refusal": None}
+
+    async def claim_send() -> None:
+        state["refusal"] = await _edge_refusal(owner, intent)
+        if state["refusal"] is not None:
+            raise PermissionError("E1 NXT authority refused before claim")
+        try:
+            await journal.claim(signal, owner.clock(), payload)
+        except PilotJournalBlocked as exc:
+            if exc.code in CLAIM_REFUSALS:
+                state["refusal"] = exc.code
+            raise
+        except ValueError:
+            state["refusal"] = Refusal.PILOT_ORDER_TERMS_REFUSED.value
+            raise
+        state["claimed"] = True
+
+    result: dict[str, Any] = {}
+    try:
+        result = await owner.p2_submit(
+            signal_id=signal,
+            symbol=intent.symbol,
+            side=intent.side,
+            account_ref=intent.plan_account_ref,
+            price=price,
+            confirm=True,
+            before_send=claim_send,
+            quantity=quantity,
+        )
+    except Exception as exc:  # noqa: BLE001 - classified below
+        logger.error("kis live nxt send failed: error_class=%s", type(exc).__name__)
+        result = {"error_class": type(exc).__name__}
+    if not state["claimed"]:
+        # No claim was written, so the P2 transport never reached the wire.
+        return _not_sent(state["refusal"] or Refusal.LOWER_GUARD_REFUSED.value, signal)
+    return await _after_claim(owner, journal, signal, result)
+
+
+async def _edge_refusal(owner: KisLiveForwarder, intent: IntentSnapshot) -> str | None:
+    """Every gate re-read at the send edge, just before the claim."""
+    from app.services.execution_intent_gateway.kis_live_forwarder import (
+        _same_ref,
+        _wire_account_ref,
+    )
+
+    refusal = _gates_on(owner.environment)
+    if refusal:
+        return refusal
+    try:
+        async with owner.session_factory() as session:
+            try:
+                live = await check_live_strategy(
+                    SqlStrategyReader(session), strategy=intent.strategy, market="kr"
+                )
+            finally:
+                await session.rollback()
+        if not live:
+            return Refusal.STRATEGY_NOT_LIVE.value
+        if (
+            await read_effective_kill_switch(owner.kill_switch)
+        ).mode is not KillMode.ACTIVE:
+            return Refusal.SUBMISSIONS_KILLED.value
+    except Exception as exc:  # noqa: BLE001 - unreadable authority is not approval
+        logger.error("kis live nxt edge failed: error_class=%s", type(exc).__name__)
+        return Refusal.STRATEGY_UNAVAILABLE.value
+    actual, _route = _wire_account_ref()
+    if not _same_ref(intent.plan_account_ref, actual):
+        return Refusal.ACCOUNT_MISMATCH.value
+    if owner.clock() >= intent.expires_at:
+        return Refusal.AUTHORIZATION_EXPIRED.value
+    if not owner._clock_in_session(intent):
+        return Refusal.SESSION_CLOSED.value
+    return _gates_on(owner.environment)
+
+
+async def _after_claim(
+    owner: KisLiveForwarder, journal: Any, signal: str, result: dict[str, Any]
+) -> ForwardResult:
+    safe: dict[str, Any] = {"p2_signal_id": signal, "requested_venue": "NXT"}
+    if result.get("proven_not_created") is True:
+        try:
+            await journal.append(
+                signal, "rejected", owner.clock(), {"reason": "broker_proved_no_order"}
+            )
+        except Exception as exc:  # noqa: BLE001 - the broker proof still holds
+            logger.error("p2 reject append failed: error_class=%s", type(exc).__name__)
+        return ForwardResult(
+            False, None, safe | {"success": False}, not_sent_reason="broker_rejected"
+        )
+    odno, branch = result.get("order_id"), result.get("krx_fwdg_ord_orgno")
+    if (
+        result.get("confirmed_accepted") is True
+        and result.get("broker_status") == "accepted"
+        and isinstance(odno, str)
+        and _DIGITS.fullmatch(odno)
+        and odno.strip("0")
+        and isinstance(branch, str)
+        and _DIGITS.fullmatch(branch)
+    ):
+        try:
+            await journal.append(
+                signal,
+                "ack",
+                owner.clock(),
+                {
+                    "order_no": odno,
+                    "branch_no": branch,
+                    "source": "e1_submit_ack",
+                    "order_time": result.get("order_time"),
+                    "ledger_id": result.get("ledger_id"),
+                },
+            )
+        except Exception as exc:  # noqa: BLE001 - unwritten ACK stays uncertain
+            logger.error("p2 ack append failed: error_class=%s", type(exc).__name__)
+            return ForwardResult(False, None, safe | {"success": False})
+        return ForwardResult(
+            True,
+            odno,
+            safe
+            | {
+                "success": True,
+                "krx_fwdg_ord_orgno": branch,
+                "ledger_id": result.get("ledger_id"),
+            },
+        )
+    try:
+        await journal.append(signal, "unresolved", owner.clock(), {"source": "e1"})
+    except Exception as exc:  # noqa: BLE001 - the pending claim already blocks
+        logger.error("p2 unresolved append failed: error_class=%s", type(exc).__name__)
+    return ForwardResult(False, None, safe | {"success": False})
