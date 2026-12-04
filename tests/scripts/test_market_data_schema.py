@@ -150,13 +150,26 @@ def test_upbit_minute_holdings_snapshot_grant_is_table_scoped(monkeypatch):
         patch.setattr(migration, "upgrade", migration.downgrade)
         downgrade = offline_sql(migration)
 
-    grant = "GRANT SELECT ON TABLE review.account_value_snapshots TO at_marketdata_writer;"
-    revoke = "REVOKE SELECT ON TABLE review.account_value_snapshots FROM at_marketdata_writer;"
-    assert upgrade.count(grant) == 1
-    assert downgrade.count(revoke) == 1
-    assert upgrade.count("GRANT ") == 1
-    assert downgrade.count("REVOKE ") == 1
-    assert "rolname = 'at_marketdata_writer'" in upgrade
+    schema_grant = "GRANT USAGE ON SCHEMA review TO at_marketdata_writer;"
+    table_grant = (
+        "GRANT SELECT ON TABLE review.account_value_snapshots TO at_marketdata_writer;"
+    )
+    schema_revoke = "REVOKE USAGE ON SCHEMA review FROM at_marketdata_writer;"
+    table_revoke = "REVOKE SELECT ON TABLE review.account_value_snapshots FROM at_marketdata_writer;"
+    assert upgrade.count(schema_grant) == 1
+    assert upgrade.count(table_grant) == 1
+    assert downgrade.count(schema_revoke) == 1
+    assert downgrade.count(table_revoke) == 1
+    role_guard = "rolname = 'at_marketdata_writer'"
+    assert role_guard in upgrade
+    assert (
+        upgrade.index(role_guard)
+        < upgrade.index(schema_grant)
+        < upgrade.index(table_grant)
+    )
+    assert downgrade.index(role_guard) < min(
+        downgrade.index(table_revoke), downgrade.index(schema_revoke)
+    )
     assert (
         "RAISE WARNING 'Market-data grants skipped: at_marketdata_writer is absent'"
         in upgrade

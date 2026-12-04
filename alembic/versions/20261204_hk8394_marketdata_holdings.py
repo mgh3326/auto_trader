@@ -25,6 +25,7 @@ def _acl(*, grant: bool) -> None:
             IF EXISTS (
                 SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '{ROLE}'
             ) THEN
+                {verb} USAGE ON SCHEMA review {direction} {ROLE};
                 {verb} SELECT ON TABLE {TABLE} {direction} {ROLE};
             {missing_role}
             END IF;

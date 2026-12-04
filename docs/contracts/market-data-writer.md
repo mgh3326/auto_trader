@@ -29,11 +29,12 @@ The group has SELECT and INSERT on base chart tables, the KR auction minute
 revisions and `research.kr_auction_observations`. It has schema USAGE and SELECT on the three daily revision tables,
 the KR, US and Upbit symbol universes, and `public.operator_watchlist_current`.
 The watchlist history and strategy registry stay outside the role.
-For Fillwire `upbit-minute` holdings selection, it also has SELECT on
-`review.account_value_snapshots` only; migration hk 8394 adds and revokes this
-single table grant. `UPBIT_MINUTE_HOLDINGS_DSN` uses this existing group for
-the latest Upbit account snapshot. This grant does not add any other account,
-approval, order, journal or execution-ledger access.
+For Fillwire `upbit-minute` holdings selection, it also has USAGE on schema
+`review` and SELECT on `review.account_value_snapshots` only; migration hk 8394
+adds and revokes these two required ACLs. `UPBIT_MINUTE_HOLDINGS_DSN` uses this
+existing group for the latest Upbit account snapshot. Schema USAGE does not
+grant access to other tables. This does not add any other account, approval,
+order, journal or execution-ledger access.
 The role has SELECT and INSERT on `public.crypto_instruments` and USAGE on its
 ID sequence for the seed path below. The hk 7715 revision grants SELECT and
 INSERT on `public.market_events` and USAGE on its ID sequence. If the role is
@@ -246,20 +247,21 @@ preserves the stored `first_received_at` on conflict.
 
 The `fillwire upbit-minute` process reads the latest Upbit account snapshot
 from `review.account_value_snapshots` using `UPBIT_MINUTE_HOLDINGS_DSN` in every
-enabled mode. It needs SELECT on that table and no other account data. The
-existing NOLOGIN group `at_marketdata_writer` receives only this table grant
-from the hk 8394 migration; the migration skips with a warning if the role is
-absent and never creates the role or default privileges. Its downgrade revokes
-the grant. Keep the holdings login scoped to this group and use the Upbit
-snapshot account ID. The latest snapshot can lag intraday balance changes.
+enabled mode. It needs SELECT on that table and no other account data. The existing NOLOGIN group `at_marketdata_writer` receives USAGE on schema
+`review` and SELECT on this table only from the hk 8394 migration; schema USAGE
+does not grant access to other tables. The migration skips with a warning if
+the role is absent and never creates the role or default privileges. Its
+downgrade revokes both ACLs. Keep the holdings login scoped to this group and
+use the Upbit snapshot account ID. The latest snapshot can lag intraday balance changes.
 
 ### 한국어 번역
 
 `fillwire upbit-minute` 프로세스는 활성화된 모든 모드에서
 `UPBIT_MINUTE_HOLDINGS_DSN`을 사용해 `review.account_value_snapshots`의 최신
-Upbit 계좌 스냅샷을 읽는다. 필요한 권한은 이 표의 SELECT뿐이며 다른 계좌
-데이터는 읽지 않는다. 기존 NOLOGIN 그룹 `at_marketdata_writer`에는 hk 8394
-마이그레이션이 이 표의 권한만 부여한다. 역할이 없으면 경고 후 건너뛰며,
-역할이나 기본 권한은 만들지 않는다. 다운그레이드는 이 권한을 취소한다.
+Upbit 계좌 스냅샷을 읽는다. 필요한 권한은 `review` 스키마 USAGE와 이 표의
+SELECT뿐이며 다른 계좌 데이터는 읽지 않는다. 스키마 USAGE는 다른 표 접근을
+허용하지 않는다. 기존 NOLOGIN 그룹 `at_marketdata_writer`에는 hk 8394
+마이그레이션이 두 ACL만 부여한다. 역할이 없으면 경고 후 건너뛰며, 역할이나
+기본 권한은 만들지 않는다. 다운그레이드는 두 ACL을 취소한다.
 보유 조회 로그인은 이 그룹만 상속하도록 제한하고 Upbit 스냅샷 계좌 ID를
 사용한다. 최신 스냅샷은 장중 잔액 변경보다 늦을 수 있다.
